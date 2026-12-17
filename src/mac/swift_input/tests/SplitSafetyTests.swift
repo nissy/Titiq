@@ -1365,14 +1365,42 @@ extension SplitSafetyTests {
         #expect(doc.text == "前この端後" && doc.mark == 3..<4)
     }
 
-    // Waiting needs every other check to pass, at the first look or the last.
+    // The last report decides. One taken before the text was read neither
+    // allows a write nor delays it.
+    @Test(arguments: [false, true], [false, true])
+    func lastReportOfTheMarkDecides(live: Bool, ends: Bool) throws {
+        let rig = try unplaced(live)
+        let doc = rig.document
+        doc.reportedSelection = nil
+        var reads = 0
+        rig.beforeWrite = { (_: CoreRig) in
+            doc.reportedMark = ends ? .unavailable : nil
+            doc.onTextRead = { [weak doc] in
+                reads += 1
+                doc?.reportedMark = ends ? nil : .unavailable
+            }
+        }
+        rig.duringWrite = { _ in doc.onTextRead = nil }
+        let reply = ends ? scriptedReply(commit: "箸", live: live) : nil
+        let answer = try rig.drive(.key(rig.owner, .return), reply: reply, then: nil)
+        doc.onTextRead = nil
+        #expect(reads == 1 && answer == .consumed)
+        #expect(pending(rig) == (ends ? nil : "箸"))
+        #expect(rig.log.filter { $0 == .mark }.count == (ends ? 1 : 0))
+        #expect(doc.text == (ends ? "前この箸後" : "前この後"))
+    }
+
+    // Waiting needs every other check to pass, whether the mismatch was there
+    // when the key arrived or appeared before the check.
     @Test(arguments: [false, true], [false, true])
     func hiddenMarkDoesNotExcuseAnotherMismatch(live: Bool, atWrite: Bool) throws {
         let changes: [(CoreRig) throws -> Void] = [
             { try $0.document.replace("その", at: 1..<3); $0.document.selection = 3..<3 },
             { $0.document.readable = false },
             { $0.document.selection = 4..<4 },
-            { $0.document.reportedMark = try self.mark(1, 2) }
+            { $0.document.reportedMark = try self.mark(1, 2) },
+            // The prefix and the caret still match, but the length does not.
+            { try $0.document.replace("後ろ", at: 3..<4); $0.document.selection = 3..<3 }
         ]
         for (index, change) in changes.enumerated() {
             let rig = try unplaced(live)

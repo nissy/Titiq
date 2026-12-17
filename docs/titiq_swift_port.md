@@ -29,7 +29,7 @@ Swift 側では [CoreRig](../src/mac/swift_input/tests/CoreTests.swift) と [Fak
 | 条件 | 決定 | 検査 |
 | --- | --- | --- |
 | 再変換の下線をアプリが付けなかった後の Space | 変換は始まっていないので、ふつうの Space とする。選択した文字は空白に置き換わる。直前の失敗でキーの役割を変えない | [Swift](../src/mac/swift_input/tests/SplitSafetyTests.swift#L733)と旧受け口の同名の試験。期待値を決定に合わせて変更 |
-| 部分確定の後半の位置は分かっているが、今のカーソル位置だけを読めない（保護中を除く） | Return・Space・Delete・Tab・Ctrl+N などは後半を残して消費する。矢印は残してアプリに渡す。Esc は捨てて消費し、次の文字は捨てて新しく入力し、英数・かなは捨てて入力の種類を切り替え、対象外のキーは捨ててアプリに渡す。書く・待つ・捨てるの条件は[下の表](#後半を書くか待つか捨てるか)。位置を読め、下線の終了も報告された次のキーで後半を一度だけ戻す。別の位置・文書長や本文の不一致と取得不能・保護は従来どおり待たない。Shift などの単独押しは、後半を残してアプリに渡す | [待つキー](../src/mac/swift_input/tests/SplitSafetyTests.swift#L1187)、[書き込み直前に読めない場合](../src/mac/swift_input/tests/SplitSafetyTests.swift#L1210)、[その他のキー](../src/mac/swift_input/tests/SplitSafetyTests.swift#L1474)、[別の位置と保護](../src/mac/swift_input/tests/SplitSafetyTests.swift#L1461)、[本文の不一致](../src/mac/swift_input/tests/SplitSafetyTests.swift#L1425)、[下線の報告との矛盾](../src/mac/swift_input/tests/SplitSafetyTests.swift#L1246)、[遅れた補正](../src/mac/swift_input/tests/SplitSafetyTests.swift#L1439)、[最後の報告が書き込み先か](../src/mac/swift_input/tests/SplitSafetyTests.swift#L1527)、[結果不明を再送しない](../src/mac/swift_input/tests/SplitSafetyTests.swift#L1600)。旧受け口は変更せず、`SplitCommitUnavailableCaretDefersReturn` は旧受け口でのみ不合格 |
+| 部分確定の後半の位置は分かっているが、今のカーソル位置だけを読めない（保護中を除く） | Return・Space・Delete・Tab・Ctrl+N などは後半を残して消費する。矢印は残してアプリに渡す。Esc は捨てて消費し、次の文字は捨てて新しく入力し（下線の報告が隠れている間は、変換せずアプリに渡す）、英数・かなは捨てて入力の種類を切り替え、対象外のキーは捨ててアプリに渡す。書く・待つ・捨てるの条件は[下の表](#後半を書くか待つか捨てるか)。位置を読め、下線の終了も報告された次のキーで後半を一度だけ戻す。別の位置・文書長や本文の不一致と取得不能・保護は従来どおり待たない。Shift などの単独押しは、後半を残してアプリに渡す | [待つキー](../src/mac/swift_input/tests/SplitSafetyTests.swift#L1187)、[書き込み直前に読めない場合](../src/mac/swift_input/tests/SplitSafetyTests.swift#L1210)、[その他のキー](../src/mac/swift_input/tests/SplitSafetyTests.swift#L1502)、[別の位置と保護](../src/mac/swift_input/tests/SplitSafetyTests.swift#L1489)、[本文の不一致](../src/mac/swift_input/tests/SplitSafetyTests.swift#L1453)、[下線の報告との矛盾](../src/mac/swift_input/tests/SplitSafetyTests.swift#L1246)、[遅れた補正](../src/mac/swift_input/tests/SplitSafetyTests.swift#L1467)、[最後の報告が書き込み先か](../src/mac/swift_input/tests/SplitSafetyTests.swift#L1555)、[結果不明を再送しない](../src/mac/swift_input/tests/SplitSafetyTests.swift#L1628)。旧受け口は変更せず、`SplitCommitUnavailableCaretDefersReturn` は旧受け口でのみ不合格 |
 | 後半の下線を書いている間の打鍵の割り込み | 第2-C では変更しない。[#174](https://github.com/nissy/Titiq/issues/174) で追い、実アプリで起きたら最優先で直す | `nativeKeyDuringRemainderPreservesTheClause` は両版で不合格のまま |
 
 ### 後半を書くか、待つか、捨てるか
@@ -43,11 +43,11 @@ Swift 側では [CoreRig](../src/mac/swift_input/tests/CoreTests.swift) と [Fak
 | 隠れている（位置・長さとも `NSNotFound`）。前半直後の1回 | 続ける | 待つ | 捨てる |
 | 隠れている。次のキー以降 | 待つ | 待つ | 捨てる |
 
-「待つ」は、前半の本文と必要な文書長が合っている場合だけ（[試験](../src/mac/swift_input/tests/SplitSafetyTests.swift#L1370)）。ただしカーソルを読めない場合は、本文を照合せずに待つ。
+下線が終了したかは、2回目の報告で決める。1回目が隠れていても、2回目が終了なら書く。「待つ」は、前半の本文と必要な文書長が合っている場合だけ（[試験](../src/mac/swift_input/tests/SplitSafetyTests.swift#L1396)）。ただしカーソルを読めない場合は、本文を照合せずに待つ。
 
-**隠れている報告の扱い**　隠れた報告は「下線なし」と「答えられない」のどちらにも使われ、区別できない。書ける根拠にはせず、捨てる根拠にもしない（2026-12-17 のユーザーの決定「残して待つ」）。隠れた報告を根拠に書けるのは前半直後の1回だけ（[条件](titiq_input.md#inserting-the-rest-of-a-combined-commit-on-mac)）。前半直後の根拠や本文の変化を次のキーに持ち越す案は、一部だけ反映された場合に後半を二重に書き得るため採用しない。[#252](https://github.com/nissy/Titiq/issues/252) で追う。
+**隠れている報告の扱い**　隠れた報告は「下線なし」と「答えられない」のどちらにも使われ、区別できない。書ける根拠にはせず、捨てる根拠にもしない（[2026-12-17 のユーザーの決定](https://github.com/nissy/Titiq/issues/223#issuecomment-7805622580)「残して待つ」）。隠れた報告を根拠に書けるのは前半直後の1回だけ（[条件](titiq_input.md#inserting-the-rest-of-a-combined-commit-on-mac)）。前半直後の根拠や本文の変化を次のキーに持ち越す案は、一部だけ反映された場合に後半を二重に書き得るため採用しない。[#252](https://github.com/nissy/Titiq/issues/252) で追う。
 
-**限界**　下線の報告が隠れ続けるアプリでは、後半は戻らず、Return・Space・Delete・Tab などが効かない状態が続く。TextEdit の実測では隠れた報告が続いたため、後半を前半の直後に書けなかった場合に起き得る。抜けられるのは Esc・次の文字・英数・かな・Cmd を使うキー・別の欄への移動で、次の文字は変換されずにアプリへそのまま渡る（[待ち続ける場合](../src/mac/swift_input/tests/SplitSafetyTests.swift#L1351)、[抜けるキー](../src/mac/swift_input/tests/SplitSafetyTests.swift#L1391)）。待っている間にクリックしてもカーソルを読めなければ待ち続ける。実アプリでの頻度は未確認。
+**限界**　下線の報告が隠れ続けるアプリでは、後半は戻らず、Return・Space・Delete・Tab などが効かない状態が続く。TextEdit の実測では隠れた報告が続いたため、後半を前半の直後に書けなかった場合に起き得る。抜けられるのは Esc・次の文字・英数・かな・Cmd を使うキー・別の欄への移動で、次の文字は変換されずにアプリへそのまま渡る（[待ち続ける場合](../src/mac/swift_input/tests/SplitSafetyTests.swift#L1351)、[抜けるキー](../src/mac/swift_input/tests/SplitSafetyTests.swift#L1419)）。待っている間にクリックしてもカーソルを読めなければ待ち続ける。実アプリでの頻度は未確認。
 
 Swift 版の既知の不合格は6本から4本（上記の割り込み、`SplitCommitCannotDisableTheNextFreshKey`、`ignoredInsertWithIdenticalReports`、`reportStillHiddenAfterSuccessfulMark`）になった。
 
