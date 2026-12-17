@@ -218,6 +218,16 @@ struct Request: Sendable {
         case candidate(CandidateAction)
         case reconvert(SelectedText)
         case prepareUndo(UInt64), undo(UInt64)
+
+        // An ordinary reply to the current edit is written under the
+        // protection it arrived with, whichever key or request asked (#257).
+        // Reconversion and Undo verify their own text; the rest write nothing.
+        var continuesTheEdit: Bool {
+            switch self {
+            case .key, .candidate, .correct, .toggleKana, .commitRaw, .submit, .turnOff: true
+            default: false
+            }
+        }
     }
 
     let token: Token
