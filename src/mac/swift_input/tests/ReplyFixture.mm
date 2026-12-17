@@ -39,3 +39,35 @@ TitiqKeyReply *TitiqImmediateReply(BOOL reconvert) {
   output.set_url("https://example.invalid/");
   return [[TitiqKeyReply alloc] initWithOutput:output sent:YES];
 }
+
+TitiqKeyReply *TitiqPendingSuggestion(uint64_t session, uint32_t generation,
+                                     BOOL changed, BOOL live) {
+  Output output;
+  output.set_id(session);
+  output.set_consumed(true);
+  output.set_live_conversion(live);
+  output.set_zenz_live_correction_pending(true);
+  auto *preedit = output.mutable_preedit();
+  preedit->set_cursor(2);
+  auto *segment = preedit->add_segment();
+  segment->set_annotation(mozc::commands::Preedit::Segment::UNDERLINE);
+  segment->set_value("はし");
+  segment->set_value_length(2);
+  auto *window = output.mutable_candidate_window();
+  window->set_category(mozc::commands::SUGGESTION);
+  window->set_position(0);
+  window->set_size(2);
+  for (int i = 0; i < 2; ++i) {
+    auto *row = window->add_candidate();
+    row->set_index(i);
+    row->set_id(i);
+    row->set_value(i == 1 ? "橋" : (changed ? "端" : "箸"));
+  }
+  auto *callback = output.mutable_callback();
+  callback->set_delay_millisec(10);
+  auto *command = callback->mutable_session_command();
+  command->set_type(SessionCommand::APPLY_ZENZ_LIVE_CORRECTION);
+  command->set_live_conversion_generation(generation);
+  command->set_live_conversion_key("はし");
+  return [[TitiqKeyReply alloc] initWithOutput:output sent:YES];
+}

@@ -150,6 +150,9 @@ extension Core {
             if case .commitRaw = kind { return switchMode(phase.mark == nil ? .direct : .halfASCII, frame) }
             return finish(frame)
         }
+        if case .correct(let poll) = kind {
+            facts.continuedList = continuingSuggestion(poll, reply, frame)
+        }
         facts.reply = reply
         if let selected = facts.selected {
             guard reply.result?.text.isEmpty == false || reply.preedit?.text.isEmpty == false

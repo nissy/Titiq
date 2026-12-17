@@ -174,7 +174,6 @@ extension Core {
         // spelling still inside that mark.
         mark.anchored = true
         recover(mark)
-        reservation = nil
         return hideRecoveredCandidates(frame, then: .finish)
     }
 
@@ -275,12 +274,6 @@ extension Core {
             }
         }
         return hideRecoveredCandidates(frame, then: next)
-    }
-
-    private func hideRecoveredCandidates(_ frame: InputContext, then next: FollowUp) -> Step {
-        guard let (id, _) = candidate else { return advance(frame, next) }
-        candidate = nil
-        return awaitHost(.presenting, frame, then: next, .present(frame.token, .hideCandidates(id)))
     }
 }
 

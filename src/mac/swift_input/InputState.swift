@@ -170,6 +170,7 @@ struct EditEvidence {
     var selection: DocumentRange?
     var documentLength: Int?
     var reply: Reply?
+    var continuedList: ListID?
     var selected: SelectedText?
     var doubleTap = false
     var restoring = false
@@ -564,7 +565,14 @@ final class Core {
 
     func recover(_ mark: Mark) {
         guard case .ready(let prior) = state.stage, prior.mark?.version == mark.version else { return }
+        stageCandidates(nil)
+        reservation = nil
         state.stage = .ready(.recovering(mark))
+    }
+
+    func hideRecoveredCandidates(_ frame: InputContext, then next: FollowUp) -> Step {
+        guard state.candidates?.list != nil else { return advance(frame, next) }
+        return awaitHost(.presenting, frame, then: next, .present(frame.token, withdrawCandidates()))
     }
 
     func awaitHost(_ result: HostResult, _ context: InputContext, then next: FollowUp = .finish,
@@ -835,8 +843,6 @@ final class Core {
             }
         } else if detach, let mark = phase.mark {
             recover(mark)
-            stageCandidates(nil)
-            reservation = nil
         }
         owner = target
         capabilities = []

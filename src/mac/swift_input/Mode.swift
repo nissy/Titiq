@@ -50,6 +50,22 @@ extension Core {
         return awaitHost(.presenting, frame, then: next, .present(frame.token, display))
     }
 
+    func continuingSuggestion(_ poll: Reply.Callback, _ reply: Reply, _ frame: InputContext) -> ListID? {
+        guard case .callback = frame.trigger, case .editing(let mark) = phase,
+              frame.token.edit == mark.version, facts.protection == .normal,
+              let list = shownCandidateList(for: frame.token), let shown = candidateReply,
+              let session = shown.sessionID, session == reply.sessionID,
+              shown.privateInput == reply.privateInput, reply.result == nil, reply.deletion == nil,
+              shown.candidates?.category == .suggestion, shown.candidates?.rows.isEmpty == false,
+              shown.live.correctionPending == true, reply.live.correctionPending == true,
+              let display = shown.renderData, !display.isEmpty, display == reply.renderData,
+              poll.generation != nil, poll.reading?.isEmpty == false,
+              let command = poll.commandData, !command.isEmpty,
+              command == shown.callback?.commandData, command == reply.callback?.commandData
+        else { return nil }
+        return list
+    }
+
     func present(_ frame: InputContext) -> Step {
         guard active else { return finish(frame) }
         if frame.key == .eisu && facts.doubleTap && facts.modeTarget == nil {
@@ -57,7 +73,7 @@ extension Core {
         }
         if mode == .halfASCII && phase.mark == nil { return switchMode(.direct, frame) }
         if let reply = facts.reply, phase.mark != nil || reply.candidates != nil {
-            return requestCandidatePresentation(reply, frame, then: .schedule)
+            return requestCandidatePresentation(reply, frame, then: .schedule, reusing: facts.continuedList)
         }
         return awaitHost(.presenting, frame, then: .schedule, .present(frame.token, withdrawCandidates()))
     }

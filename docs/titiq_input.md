@@ -279,11 +279,13 @@ action to the converter. The ID never enters the conversion history.
 The Swift controller follows the same pointer rules, but separates a
 candidate action from a rendering request:
 
-1. [Core](../src/mac/swift_input/Mode.swift#L58-L70) keeps an accepted list's
+1. [Core](../src/mac/swift_input/Mode.swift#L53-L87) keeps an accepted list's
    local ID only when explicitly presenting that same list again in the
-   same activation. A new reply, even with identical rows, gets a new ID.
+   same activation or when an intermediate correction reply proves that the
+   same pending suggestion list continues (see the table below). Identical
+   rows alone never identify a list.
    A field departure or an unaccepted request cannot authorize an old action.
-   [Core's acknowledgement](../src/mac/swift_input/InputState.swift#L1017-L1022)
+   [Core's acknowledgement](../src/mac/swift_input/InputState.swift#L1023-L1027)
    records that the [bridge accepted the request](../src/mac/swift_input/InputDriver.swift#L198-L205),
    not that the candidate window has been drawn.
 2. [The bridge](../src/mac/swift_input/RendererBridge.mm#L277-L307) keeps the
@@ -302,7 +304,10 @@ candidate action from a rendering request:
 
 | Pointer operation | Expected behavior | Renderer or receiver test |
 | --- | --- | --- |
-| Redraw or drag within the same field | Keep a valid press. A suggestion follows the last dragged candidate. A selection must also match the release row. | `RefreshPreservesTheLastDraggedRowInOneField` |
+| A correction request fails to restore the session during a press (both modes) | Leave the mark for recovery. Withdraw the list. Neither redraw nor release may send a candidate command or finish the mark. | `failedCorrectionRetiresPressedRowsWithoutFinishingTheMark` |
+| A live correction poll republishes the same suggestion while the pointer is down | Keep the press only in the current edit and session with the same pending command and identical serialized display. A new check, a changed display or missing proof expires the action. With live conversion off the first Space check normally has no rows. | `onlyTheSamePendingSuggestionKeepsThePress` |
+| Redraw or drag within the same field | Keep the pressed row highlighted in either layout. A suggestion follows the last dragged candidate. A selection must also match the release row. | `RedrawKeepsPressedRowUntilSingleRelease`, `RefreshPreservesTheLastDraggedRowInOneField` |
+| Protection changes before the candidate list is withdrawn | An otherwise valid click uses the current protection. Once the list is withdrawn the old action expires. | `candidateClickUsesCurrentInputProtection` |
 | Leave while holding a button or using a context menu | Further dragging cannot revive the press. The menu acts only on its original row, reading and pin state. | `DragCannotReviveAnotherFieldsPress`, `PinMenuCapturesItsOwnActionAndInputSession` |
 | Deliver an untagged or expired action | Drop it before it can change the text, learning or undo history. | `OnlyMatchingClicksReachTheControllerWithoutTheirSessionID`, `ClicksExpireOnLeavingEvenWhenReturningToTheSameController` |
 

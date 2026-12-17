@@ -437,7 +437,9 @@ Swift は両構成とも165本中163本合格、保留2本で計16箇所の不�
 
 ### 候補の再提示（#223 操作群3）
 
-[#119・#120 の操作規則](titiq_input.md#candidate-windows-when-switching-input-fields-on-mac)を Swift 版でも維持する。Swift の受付、描画サービスへの表示要求、実際の候補窓は別々に判定する。旧試験166本との対応件数には加えない。
+[#119・#120 の操作規則](titiq_input.md#candidate-windows-when-switching-input-fields-on-mac)を Swift 版でも維持する。Swift の受付、描画サービスへの表示要求、実際の候補窓は別々に判定する。旧試験166本との対応件数には加えない。下表の非UI検査は保存点 `57efa9e7b` までの記録。
+
+[復元失敗](https://github.com/nissy/Titiq/issues/237)と[補正待ちの再表示](https://github.com/nissy/Titiq/issues/238)は別に追う。2行目を押した状態で再提示し、強調、解放時の要求・確定回数、次打「い」と保存後の本文を照合する。ライブオフで最初の Space 後に予測が消える場合は、模型の同一一覧の再送とは条件が異なる。
 
 | 検査範囲 | 結果 |
 | --- | --- |

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 import Testing
+import TitiqReplyFixture
 @testable import TitiqInput
 
 // Mac controller regressions from 1c4a350f6. The comparison is the text,
@@ -1102,5 +1103,77 @@ extension WriteBoundaryTests {
         #expect(rig.writes.count == 1)
         #expect(rig.document.text == text && rig.document.markedText == action.value)
         #expect(!rig.log.contains(.commit))
+    }
+}
+
+extension WriteBoundaryTests {
+    private func pendingPress(_ rig: CoreRig, live: Bool) throws -> (Token, CandidateAction) {
+        try rig.key(.character, Reply(TitiqPendingSuggestion(1, 7, false, live)))
+        let (token, list, page) = try #require(rig.page)
+        try #require(page.rows.count == 2)
+        let row = page.rows[1]
+        try #require(row.value == "橋" && rig.document.markedText == "はし")
+        rig.clearLog()
+        return (token, CandidateAction(list: list, kind: .submit, category: .suggestion,
+                                       id: try #require(row.id), value: row.value))
+    }
+
+    private func deliverPoll(_ rig: CoreRig, _ reply: Reply) throws {
+        let pending = try #require(rig.reservation)
+        rig.now = pending.2
+        try rig.notify(.correctionDue(pending.0, pending.1), reply: reply)
+        let request = try #require(rig.requests.first)
+        guard case .correct(let callback) = request.kind else { throw CoreRig.Failure.unexpectedCommand }
+        #expect(callback.commandData?.isEmpty == false)
+        #expect(rig.requests.count == 1)
+    }
+
+    @Test(arguments: [false, true])
+    func failedCorrectionRetiresPressedRowsWithoutFinishingTheMark(live: Bool) throws {
+        let rig = try CoreRig(live: live)
+        rig.viaHost = true
+        let (token, pressed) = try pendingPress(rig, live: live)
+        try deliverPoll(rig, scriptedReply(consumed: nil, sent: false, error: .restoreFailed))
+        #expect(rig.log.filter { $0 == .hide }.count == 1)
+        #expect(rig.page == nil && rig.core.currentReservation == nil && rig.writes.isEmpty)
+        rig.clearLog()
+        try rig.notify(.click(rig.owner))
+        try rig.notify(.candidate(token, pressed))
+        #expect(rig.page == nil && rig.log.isEmpty && rig.requests.isEmpty && rig.writes.isEmpty)
+        #expect(rig.document.text == "前はし後" && rig.document.markedText == "はし")
+        try rig.press(.text("い"), character: "i")
+        #expect(rig.document.text == "前はしい後" && rig.document.markedText == "い")
+        try rig.press(.enter)
+        #expect(rig.document.text == "前はしい後" && rig.document.mark == nil)
+    }
+
+    enum PollChange: CaseIterable { case none, otherRow, session, generation, missingDisplay }
+
+    @Test(arguments: [false, true], PollChange.allCases)
+    func onlyTheSamePendingSuggestionKeepsThePress(live: Bool, change: PollChange) throws {
+        let rig = try CoreRig(live: live)
+        rig.viaHost = true
+        let (_, pressed) = try pendingPress(rig, live: live)
+        var reply = Reply(TitiqPendingSuggestion(change == .session ? 2 : 1,
+                                                 change == .generation ? 8 : 7, change == .otherRow, live))
+        if change == .missingDisplay { reply.renderData = nil }
+        try deliverPoll(rig, reply)
+        let (token, list, _) = try #require(rig.page)
+        #expect((list == pressed.list) == (change == .none))
+        #expect(!rig.log.contains(.commit) && rig.document.markedText == "はし")
+        rig.clearLog()
+        if change != .none {
+            try rig.notify(.candidate(token, pressed))
+            #expect(rig.log.isEmpty && rig.requests.isEmpty && rig.writes.isEmpty)
+            #expect(rig.document.text == "前はし後" && rig.document.markedText == "はし")
+            return
+        }
+        try rig.notify(.candidate(token, pressed), reply: scriptedReply(commit: pressed.value))
+        #expect(rig.requests.count == 1 && rig.log.filter { $0 == .candidate }.count == 1)
+        #expect(rig.log.filter { $0 == .commit }.count == 1)
+        #expect(rig.document.text == "前橋後" && rig.document.mark == nil)
+        try rig.press(.text("い"), character: "i")
+        try rig.press(.enter)
+        #expect(rig.document.text == "前橋い後" && rig.document.mark == nil)
     }
 }

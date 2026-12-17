@@ -165,7 +165,7 @@ TEST(MacCandidateInteractionTest, DragCannotReviveAnotherFieldsPress) {
 
     CandidatePress press;
     ASSERT_TRUE(press.Begin(first, 0));
-    EXPECT_TRUE(press.CancelIfStale(second));
+    EXPECT_FALSE(press.Refresh(second));
     EXPECT_FALSE(press.Drag(second, 1));
     EXPECT_FALSE(press.Release(second, 1));
     EXPECT_FALSE(press.Release(first, 0));
@@ -187,6 +187,26 @@ TEST(MacCandidateInteractionTest, DragCannotReviveAnotherFieldsPress) {
   }
 }
 
+TEST(MacCandidateInteractionTest, RedrawKeepsPressedRowUntilSingleRelease) {
+  for (const auto category : {commands::SUGGESTION, commands::PREDICTION,
+                              commands::CONVERSION}) {
+    SCOPED_TRACE(category);
+    auto window = MakePassiveSuggestionWindow();
+    window.set_category(category);
+    window.set_focused_index(0);
+    CandidatePress press;
+    EXPECT_FALSE(press.Refresh(window));
+    ASSERT_TRUE(press.Begin(window, 1));
+    EXPECT_EQ(press.Refresh(window), 1);
+    EXPECT_EQ(press.Refresh(window), 1);
+    const auto click = press.Release(window, 1);
+    ASSERT_TRUE(click);
+    EXPECT_EQ(click->id(), 20);
+    EXPECT_FALSE(press.Refresh(window));
+    EXPECT_FALSE(press.Release(window, 1));
+  }
+}
+
 TEST(MacCandidateInteractionTest, RefreshPreservesTheLastDraggedRowInOneField) {
   for (const auto category : {commands::SUGGESTION, commands::CONVERSION}) {
     SCOPED_TRACE(category);
@@ -197,7 +217,7 @@ TEST(MacCandidateInteractionTest, RefreshPreservesTheLastDraggedRowInOneField) {
     ASSERT_TRUE(press.Drag(window, 1));
     EXPECT_FALSE(press.Drag(window, -1));
     window.mutable_candidate()->SwapElements(0, 1);
-    EXPECT_FALSE(press.CancelIfStale(window));
+    EXPECT_EQ(press.Refresh(window), 0);
     const auto moved = press.Release(window, 1);
     if (category == commands::SUGGESTION) {
       ASSERT_TRUE(moved);
@@ -208,7 +228,7 @@ TEST(MacCandidateInteractionTest, RefreshPreservesTheLastDraggedRowInOneField) {
 
     ASSERT_TRUE(press.Begin(window, 0));
     window.mutable_candidate(0)->set_value("changed");
-    EXPECT_TRUE(press.CancelIfStale(window));
+    EXPECT_FALSE(press.Refresh(window));
     EXPECT_FALSE(press.Drag(window, 1));
     EXPECT_FALSE(press.Release(window, 1));
   }
