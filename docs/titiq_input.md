@@ -380,15 +380,21 @@ application and a tool result alike:
 - **A write follows the field as it is now.** A reply is written under the
   protection it arrived with, however often protection changed. If protection
   changes after a write was planned but before it began, an ordinary write to
-  a mark whose place was never fixed is planned once more under the new
-  protection; a write planned again is not planned a third time. Nothing is
+  a mark whose place was never fixed, or with no mark, is planned once more
+  under the new protection; a write planned again is not planned a third time. Nothing is
   sent to the conversion again. If protection changes while the field is
   looked at, the field is looked at once more.
-- **Evidence that protection invalidated never returns.** The mark is still
-  checked where the application reports it, but nothing seen before the change
-  locates a commit, reads text or makes an Undo target. A split part, a mark
-  whose place must be proved, a recovery and an Undo still stop: nothing is
-  written and the shown mark stays.
+- **Evidence that protection invalidated never returns.** The write still
+  records where it went, so a later operation can use the mark. Text and
+  carets seen before the change neither verify the write nor move its caret,
+  and it makes no Undo target. When protection changes just before a write, a
+  split part, a mark whose place must be proved, a recovery and an Undo are
+  not planned again: nothing is written and the shown mark stays.
+
+An ordinary write to a mark whose place was never fixed checks only that the
+mark has not ended, because the application owns it and its report can lag
+several keys. This holds after a change of protection as for every key. A
+stricter check would belong to that rule as a whole, not to protection.
 
 If protection changes while the first part of a split is written, the
 remainder is dropped as in the table below. This is a known limit of #257.

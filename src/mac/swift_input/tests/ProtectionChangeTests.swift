@@ -225,10 +225,13 @@ extension ReceiverTests {
         try rig.key(.character, scriptedReply("かり", live: live))
         try #require(doc.mark == 1..<3)
         doc.secure = true
+        let reads = doc.textReads
         rig.beforeWrite = { _ in doc.secure = false }
         try rig.notify(.toolResult(rig.owner, scriptedReply(commit: "新", consumed: nil, undoID: 7)))
         #expect(doc.text == "前新後" && doc.mark == nil)
         #expect(rig.core.phase.undoTarget == nil)
+        // The text seen before the change does not verify the commit.
+        #expect(doc.textReads == reads && doc.readSpans.isEmpty)
     }
 
     // Protection that starts as the key is sent and lasts is one change:
@@ -245,5 +248,42 @@ extension ReceiverTests {
         _ = try rig.drive(event, reply: scriptedReply("新"), then: nil)
         #expect(doc.text == "前新後" && doc.mark == 1..<2)
         #expect(!rig.log.contains(.reset))
+    }
+
+    // A mark written after protection changed still records where it is,
+    // so the next operation can commit its first part and keep the rest.
+    @Test(arguments: [false, true])
+    func markWrittenAcrossAChangeCanBeSplitLater(live: Bool) throws {
+        let (rig, event) = try prepared(.key, live: live)
+        let doc = rig.document
+        rig.duringSend = { _ in doc.secure = true }
+        rig.beforeWrite = { _ in doc.secure = false }
+        _ = try rig.drive(event, reply: scriptedReply("新", live: live), then: nil)
+        try #require(doc.text == "前新後" && doc.mark == 1..<2)
+        #expect(rig.core.phase.mark?.range?.location == 1 && rig.core.phase.mark?.range?.length == 1)
+        try rig.key(.character, scriptedReply("天気", commit: "今日は", live: live))
+        #expect(doc.text == "前今日は天気後" && doc.mark == 4..<6)
+    }
+
+    // With no mark, the first key and a tool result are written too when
+    // protection changes just before the write.
+    @Test(arguments: [false, true], [false, true])
+    func writeWithoutAMarkIsPlannedOnceMore(live: Bool, tool: Bool) throws {
+        for starts in [true, false] {
+            let doc = FakeDocument()
+            doc.secure = !starts
+            let rig = try CoreRig(doc, live: live)
+            rig.viaHost = true
+            rig.beforeWrite = { _ in doc.secure = starts }
+            if tool {
+                try rig.notify(.toolResult(rig.owner, scriptedReply(commit: "新", consumed: nil, undoID: 7)))
+                #expect(doc.text == "前新後" && doc.mark == nil, "\(starts)")
+                #expect(rig.core.phase.undoTarget == nil, "\(starts)")
+            } else {
+                try rig.key(.character, scriptedReply("あ", live: live))
+                #expect(doc.text == "前あ後" && doc.mark == 1..<2, "\(starts)")
+            }
+            #expect(!rig.log.contains(.reset), "\(starts)")
+        }
     }
 }
