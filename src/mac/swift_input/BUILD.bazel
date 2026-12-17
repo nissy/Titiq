@@ -215,6 +215,7 @@ swift_test(
     name = "input_contract_test",
     srcs = [
         "GeneratedMatrix.swift",
+        "tests/CandidateDisplayTests.swift",
         "tests/ContractTests.swift",
         "tests/CoreTests.swift",
         "tests/EditProofTests.swift",

@@ -8,15 +8,21 @@
 using mozc::commands::Output;
 using mozc::commands::SessionCommand;
 
-TitiqKeyReply *TitiqCorrectionReply(NSString *reading) {
-  Output output;
-  output.set_consumed(true);
+namespace {
+void AttachCorrection(Output &output, uint32_t generation, const char *reading) {
   auto *callback = output.mutable_callback();
   callback->set_delay_millisec(10);
   auto *command = callback->mutable_session_command();
   command->set_type(SessionCommand::APPLY_ZENZ_LIVE_CORRECTION);
-  command->set_live_conversion_generation(7);
-  command->set_live_conversion_key(reading.UTF8String);
+  command->set_live_conversion_generation(generation);
+  command->set_live_conversion_key(reading);
+}
+}  // namespace
+
+TitiqKeyReply *TitiqCorrectionReply(NSString *reading) {
+  Output output;
+  output.set_consumed(true);
+  AttachCorrection(output, 7, reading.UTF8String);
   return [[TitiqKeyReply alloc] initWithOutput:output sent:YES];
 }
 
@@ -83,11 +89,6 @@ TitiqKeyReply *TitiqPendingSuggestion(uint64_t session, uint32_t generation,
     row->set_id(i);
     row->set_value(i == 1 ? "橋" : (changed ? "端" : "箸"));
   }
-  auto *callback = output.mutable_callback();
-  callback->set_delay_millisec(10);
-  auto *command = callback->mutable_session_command();
-  command->set_type(SessionCommand::APPLY_ZENZ_LIVE_CORRECTION);
-  command->set_live_conversion_generation(generation);
-  command->set_live_conversion_key("はし");
+  AttachCorrection(output, generation, "はし");
   return [[TitiqKeyReply alloc] initWithOutput:output sent:YES];
 }
