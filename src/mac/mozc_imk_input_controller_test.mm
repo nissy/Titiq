@@ -8222,7 +8222,9 @@ TEST_F(InputComparisonTest, SplitCommitSurvivesRepeatedActivationDuringInsert) {
   }
 }
 
-TEST_F(InputComparisonTest, ReconvertRejectedMarkPreservesSelectionOnSpace) {
+// Without a mark there is no conversion to continue. Space is then the
+// ordinary key and replaces the selection, whatever happened before it.
+TEST_F(InputComparisonTest, ReconvertRejectedMarkLeavesSpaceOrdinary) {
   const NSRange selection = NSMakeRange(1, 2);
   const NSRange noMark = NSMakeRange(NSNotFound, 0);
   for (bool live : {false, true}) {
@@ -8247,12 +8249,11 @@ TEST_F(InputComparisonTest, ReconvertRejectedMarkPreservesSelectionOnSpace) {
           .Times(testing::AtMost(1)).WillRepeatedly(Return(true));
       EXPECT_CALL(*mock_mozc_client_,
                   SendKeyWithContext(HasSpecialKey(commands::KeyEvent::SPACE), _, NotNull()))
-          .Times(testing::Between(refuses ? 0 : 1, 1))
-          .WillRepeatedly(DoAll(SetArgPointee<2>(space), Return(true)));
+          .WillOnce(DoAll(SetArgPointee<2>(space), Return(true)));
       EXPECT_TRUE(SendOrDelegate(kVK_Space, @" "));
-      ExpectDocument(refuses ? @"前日本後" : @"前二本後", refuses ? noMark : selection,
-                     refuses ? selection : NSMakeRange(3, 0));
-      EXPECT_EQ([mock_client_ getCounter:kInserts], 0);
+      ExpectDocument(refuses ? @"前　後" : @"前二本後", refuses ? noMark : selection,
+                     NSMakeRange(refuses ? 2 : 3, 0));
+      EXPECT_EQ([mock_client_ getCounter:kInserts], refuses ? 1 : 0);
       EXPECT_EQ([mock_client_ getCounter:kMarks], refuses ? 1 : 2);
       Mock::VerifyAndClearExpectations(mock_mozc_client_);
     }

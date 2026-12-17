@@ -145,7 +145,9 @@ struct HostAdapter {
     func apply(_ plan: WritePlan, to client: AnyObject, current: () -> Bool,
                issue: () -> WriteAuthorization) -> WriteOutcome {
         func stable() -> Bool { current() && Self.protection == plan.protection }
-        guard let before = destination(plan, client: client, current: stable), stable() else {
+        let found = destination(plan, client: client, current: stable)
+        guard stable(), case .observed(let before) = found else {
+            if stable(), case .caretUnavailable = found { return .caretUnavailable }
             return .notAttempted
         }
         if let path = plan.suffix?.destination.path, path == .located || path == .caret,
@@ -267,7 +269,8 @@ struct HostAdapter {
         if verify {
             guard capabilities.contains(.surroundingText),
                   verifyCommit(client, range: expected.written, text: text,
-                               selection: expected.selection, current: current) else { return .unlocatedPrefix }
+                               selection: expected.selection, current: current) == .current
+            else { return .unlocatedPrefix }
         }
         return .confirmed
     }

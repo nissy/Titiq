@@ -179,7 +179,8 @@ public final class InputDriver: NSObject {
             return .recovered(token, host.recover(query, client: sender) { valid(token) })
         case .observe(let token):
             let observation = host.observe(sender) { valid(token) }
-            if case .normal(_, .value) = observation, valid(token) {
+            // The caret can still become readable in the check before a write.
+            if case .normal(_, let caret) = observation, caret != .forbidden, valid(token) {
                 let length = HostAdapter.documentLength(sender) { valid(token) }
                 core.observeLength(length, for: token)
             }

@@ -727,8 +727,10 @@ extension SplitSafetyTests {
         #expect(doc.selection == 5..<5)
     }
 
+    // Without a mark there is no conversion to continue. Space is then the
+    // ordinary key and replaces the selection, whatever happened before it.
     @Test(arguments: [false, true], [false, true])
-    func ReconvertRejectedMarkPreservesSelectionOnSpace(live: Bool, refuses: Bool) throws {
+    func ReconvertRejectedMarkLeavesSpaceOrdinary(live: Bool, refuses: Bool) throws {
         let doc = FakeDocument("前日本後", selection: 1..<3)
         let rig = try CoreRig(doc, live: live)
         rig.viaHost = true
@@ -742,13 +744,13 @@ extension SplitSafetyTests {
         rig.replyIfKeySent = reply
         let answer = try rig.key(.space)
         let sends = rig.log.filter { $0 == .key }.count
-        #expect(sends == 1 || (refuses && sends == 0))
+        #expect(sends == 1)
         #expect(answer == .consumed)
         #expect(!rig.log.contains(.delegate))
-        #expect(doc.selection == (refuses ? 1..<3 : 3..<3))
-        #expect(doc.text == (refuses ? "前日本後" : "前二本後"), "本文 \(doc.text.debugDescription)")
+        #expect(doc.selection == (refuses ? 2..<2 : 3..<3))
+        #expect(doc.text == (refuses ? "前　後" : "前二本後"), "本文 \(doc.text.debugDescription)")
         #expect(doc.mark == (refuses ? nil : 1..<3))
-        #expect(!rig.log.contains(.commit))
+        #expect(rig.log.filter { $0 == .commit }.count == (refuses ? 1 : 0))
     }
 
     @Test(arguments: [false, true], [false, true])
@@ -812,15 +814,23 @@ extension SplitSafetyTests {
 }
 
 extension SplitSafetyTests {
-    @Test(arguments: [false, true], [false, true])
-    func consecutiveClauseCommitsKeepTheLastClause(live: Bool, deferred: Bool) throws {
+    enum Delay: CaseIterable { case none, moved, unreadable }
+
+    @Test(arguments: [false, true], Delay.allCases)
+    func consecutiveClauseCommitsKeepTheLastClause(live: Bool, delay: Delay) throws {
         let rig = try start(live, text: "きょうはいいてんき", replyLive: live)
         let doc = rig.document
-        if deferred { rig.afterWrite = { $0.document.selection = 4..<5 } }
+        switch delay {
+        case .none: break
+        case .moved: rig.afterWrite = { $0.document.selection = 4..<5 }
+        case .unreadable: rig.afterWrite = { $0.document.reportedSelection = .unavailable }
+        }
         try rig.key(.other, scriptedReply("いい天気", commit: "今日は", live: live))
-        if deferred {
+        if delay != .none {
             try #require(doc.text == "前今日は後" && doc.mark == nil)
             doc.selection = 4..<4
+            // Only the check before the write can read the caret again.
+            rig.beforeWrite = { $0.document.reportedSelection = nil }
         }
         rig.duringSend = { driver in
             #expect(driver.log.last == .key)
@@ -1153,5 +1163,395 @@ extension SplitSafetyTests {
         #expect(first.selection == 4..<4)
         #expect(other.text == "別う欄")
         #expect(other.mark == 1..<2)
+    }
+}
+
+// The caret was known when the first part was written. Being unable to read
+// it now is no reason to lose the rest: an editing key waits for the caret.
+extension SplitSafetyTests {
+    private func unplaced(_ live: Bool) throws -> CoreRig {
+        let rig = try start(live, replyLive: live)
+        rig.afterWrite = { $0.document.reportedSelection = .unavailable }
+        try rig.key(.other, scriptedReply("箸", commit: "この", live: live))
+        try #require(rig.document.text == "前この後" && rig.document.mark == nil)
+        rig.clearLog()
+        return rig
+    }
+
+    private func pending(_ rig: CoreRig) -> String? {
+        guard case .remainder(let rest?) = rig.core.phase else { return nil }
+        return rest.text
+    }
+
+    @Test(arguments: [false, true], [KeyKind.return, .space, .delete, .tab, .other])
+    func editingKeyWaitsForTheCaretOfTheRemainder(live: Bool, key: KeyKind) throws {
+        let rig = try unplaced(live)
+        let doc = rig.document
+        for _ in 0..<2 {
+            let answer = try rig.key(key)
+            #expect(answer == .consumed)
+            #expect(pending(rig) == "箸")
+        }
+        #expect(!rig.log.contains(.reset) && !rig.log.contains(.key) && rig.writes.isEmpty)
+        #expect(doc.text == "前この後" && doc.selection == 3..<3)
+        // The next key restores the rest once and then has its own meaning.
+        doc.reportedSelection = nil
+        rig.duringSend = { _ in #expect(doc.text == "前この箸後" && doc.mark == 3..<4) }
+        let answer = try rig.key(.return, scriptedReply(commit: "箸", live: live))
+        #expect(answer == .consumed)
+        #expect(doc.text == "前この箸後" && doc.mark == nil && doc.selection == 4..<4)
+        #expect(rig.log.filter { $0 == .key || $0 == .mark || $0 == .commit } == [.mark, .key, .commit])
+    }
+
+    // The caret can also become unreadable after the key has observed it.
+    enum Moment: CaseIterable { case beforeWrite, whileReadingThePrefix }
+
+    @Test(arguments: [false, true], Moment.allCases)
+    func editingKeyWaitsWhenTheCaretDisappearsBeforeTheWrite(live: Bool, moment: Moment) throws {
+        for key in [KeyKind.return, .space, .delete, .tab, .other, .character, .escape] {
+            let rig = try unplaced(live)
+            let doc = rig.document
+            doc.reportedSelection = nil
+            switch moment {
+            case .beforeWrite: rig.beforeWrite = { (_: CoreRig) in doc.reportedSelection = .unavailable }
+            case .whileReadingThePrefix: doc.onTextRead = { doc.reportedSelection = .unavailable }
+            }
+            let typing = key == .character
+            let answer = try rig.key(key, typing ? scriptedReply("い", live: live) : nil)
+            doc.onTextRead = nil
+            let waits = !typing && key != .escape
+            #expect(answer == .consumed, "\(key)")
+            #expect(pending(rig) == (waits ? "箸" : nil), "\(key)")
+            #expect(doc.text == (typing ? "前このい後" : "前この後"), "\(key)")
+            guard waits else { continue }
+            #expect(!rig.log.contains(.reset) && !rig.log.contains(.key) && rig.writes.isEmpty, "\(key)")
+        }
+    }
+
+    @Test(arguments: [false, true], [KeyKind.arrow, .eisu, .kana])
+    func otherKeysKeepTheirRoleWhenTheCaretDisappearsBeforeTheWrite(live: Bool, key: KeyKind) throws {
+        let rig = try unplaced(live)
+        rig.document.reportedSelection = nil
+        rig.beforeWrite = { $0.document.reportedSelection = .unavailable }
+        let answer = try rig.drive(.key(rig.owner, key), reply: nil, then: nil)
+        #expect(answer == (key == .arrow ? .passThrough : .consumed))
+        #expect(pending(rig) == (key == .arrow ? "箸" : nil))
+        #expect(rig.core.mode == (key == .eisu ? .direct : .hiragana))
+        #expect(rig.writes.isEmpty && rig.document.text == "前この後")
+    }
+
+    // A reported mark contradicts the destination even if the caret is
+    // unreadable. A hidden report contradicts nothing, so the key still waits.
+    @Test(arguments: [false, true], [false, true])
+    func reportedMarkOutweighsAnUnreadableCaret(live: Bool, atWrite: Bool) throws {
+        let reports: [(ObservedRange, waits: Bool)] = [
+            (try mark(1, 2), false), (try mark(3, 1), false), (try mark(3, 0), true),
+            (.absent, true), (.unavailable, true)
+        ]
+        for (report, waits) in reports {
+            for key in [KeyKind.return, .space, .delete, .tab, .other] {
+                let rig = try unplaced(live)
+                let doc = rig.document
+                let hide = {
+                    doc.reportedMark = report
+                    doc.reportedSelection = .unavailable
+                }
+                if atWrite {
+                    doc.reportedSelection = nil
+                    rig.beforeWrite = { (_: CoreRig) in hide() }
+                } else { hide() }
+                // The application gets the key back once the rest is gone.
+                let answer = try rig.drive(.key(rig.owner, key), reply: nil, then: nil)
+                #expect(answer == (waits ? .consumed : .passThrough), "\(report) \(key)")
+                #expect(pending(rig) == (waits ? "箸" : nil), "\(report) \(key)")
+                #expect(rig.writes.isEmpty && doc.text == "前この後", "\(report) \(key)")
+            }
+        }
+    }
+
+    // The latest report decides. One taken before the check neither waits nor
+    // drops anything on its own, whichever of the two reports it was.
+    @Test(arguments: [false, true])
+    func reportsBeforeTheCheckDoNotDecide(live: Bool) throws {
+        for key in [KeyKind.return, .character] {
+            let rig = try unplaced(live)
+            let doc = rig.document
+            rig.beforeWrite = { (_: CoreRig) in doc.reportedSelection = nil }
+            let typing = key == .character
+            try rig.key(key, typing ? scriptedReply("箸い", live: live) : scriptedReply(commit: "箸", live: live))
+            #expect(doc.text == (typing ? "前この箸い後" : "前この箸後"), "\(key)")
+            #expect(rig.log.filter { $0 == .mark }.count == (typing ? 2 : 1), "\(key)")
+        }
+        // A mark seen first and then hidden still never allows a write.
+        for readable in [false, true] {
+            let rig = try unplaced(live)
+            let doc = rig.document
+            doc.reportedMark = try mark(1, 2)
+            rig.beforeWrite = { (_: CoreRig) in
+                doc.reportedMark = .unavailable
+                doc.reportedSelection = readable ? nil : .unavailable
+            }
+            let answer = try rig.drive(.key(rig.owner, .return), reply: nil, then: nil)
+            #expect(answer == (readable ? .passThrough : .consumed))
+            #expect(pending(rig) == (readable ? nil : "箸"))
+            #expect(rig.writes.isEmpty && doc.text == "前この後")
+        }
+    }
+
+    // When only the first look fails, every key acts as if it had succeeded.
+    @Test(arguments: [false, true], [KeyKind.escape, .eisu, .kana, .arrow])
+    func keyActsAlikeOnceTheCheckReadsTheCaret(live: Bool, key: KeyKind) throws {
+        func press(readable: Bool) throws -> [String] {
+            let rig = try unplaced(live)
+            let doc = rig.document
+            if readable { doc.reportedSelection = nil }
+            rig.beforeWrite = { (_: CoreRig) in doc.reportedSelection = nil }
+            rig.replyIfKeySent = scriptedReply("箸", live: live)
+            let answer = try rig.drive(.key(rig.owner, key), reply: nil, then: nil)
+            #expect(rig.log.filter { $0 == .mark }.count >= 1)
+            return ["\(answer)", doc.text, "\(String(describing: doc.mark))", "\(rig.core.mode)", "\(rig.log)"]
+        }
+        #expect(try press(readable: false) == press(readable: true))
+    }
+
+    // Pressing and releasing Shift alone asks for nothing here. The rest stays
+    // and the application still sees the release.
+    @Test(arguments: [false, true], [false, true])
+    func modifierAloneKeepsTheUnplacedRemainder(live: Bool, atWrite: Bool) throws {
+        let rig = try unplaced(live)
+        if atWrite {
+            rig.document.reportedSelection = nil
+            rig.beforeWrite = { $0.document.reportedSelection = .unavailable }
+        }
+        let answer = try rig.drive(.modifier(rig.owner, .other), reply: nil, then: nil)
+        #expect(answer == .passThrough && pending(rig) == "箸")
+        #expect(rig.writes.isEmpty && !rig.log.contains(.key) && !rig.log.contains(.reset))
+    }
+
+    @Test(arguments: [false, true])
+    func modeSwitchLeavesTheUnplacedRemainder(live: Bool) throws {
+        let rig = try unplaced(live)
+        try rig.notify(.mode(rig.owner, .direct))
+        #expect(rig.core.mode == .direct && !rig.core.hasRemainder)
+        #expect(rig.writes.isEmpty && rig.document.text == "前この後")
+    }
+
+    // A known limit. A hidden mark never proves that the old one ended, so the
+    // rest cannot return even when the caret does. The key has its own meaning.
+    @Test(arguments: [false, true], [KeyKind.return, .space, .delete, .tab, .other])
+    func hiddenMarkDropsTheRemainderOnceTheCaretReturns(live: Bool, key: KeyKind) throws {
+        let rig = try unplaced(live)
+        let doc = rig.document
+        doc.reportedMark = .unavailable
+        var answer = try rig.drive(.key(rig.owner, key), reply: nil, then: nil)
+        #expect(answer == .consumed && pending(rig) == "箸")
+        doc.reportedSelection = nil
+        answer = try rig.drive(.key(rig.owner, key), reply: nil, then: nil)
+        #expect(answer == .passThrough && !rig.core.hasRemainder)
+        #expect(rig.writes.isEmpty && doc.text == "前この後")
+    }
+
+    private func mark(_ location: Int, _ length: Int) throws -> ObservedRange {
+        .value(try #require(DocumentRange(location: location, length: length)))
+    }
+
+    @Test(arguments: [false, true], [KeyKind.space, .delete, .tab, .other])
+    func firstKeyAfterTheCaretReturnsActsOnTheRemainder(live: Bool, key: KeyKind) throws {
+        let rig = try unplaced(live)
+        try rig.drive(.key(rig.owner, key), reply: nil, then: nil)
+        rig.document.reportedSelection = nil
+        rig.duringSend = { #expect($0.document.text == "前この箸後" && $0.document.mark == 3..<4) }
+        let answer = try rig.key(key, scriptedReply("端", live: live))
+        #expect(answer == .consumed && !rig.core.hasRemainder)
+        #expect(rig.document.text == "前この端後" && rig.document.mark == 3..<4)
+    }
+
+    // The same caret and length do not prove the text before it.
+    @Test(arguments: [false, true])
+    func editingKeyDoesNotRestoreAfterAChangedPrefix(live: Bool) throws {
+        let rig = try unplaced(live)
+        let doc = rig.document
+        doc.reportedSelection = nil
+        try doc.replace("その", at: 1..<3)
+        doc.selection = 3..<3
+        let answer = try rig.drive(.key(rig.owner, .return), reply: nil, then: nil)
+        #expect(answer == .passThrough && !rig.core.hasRemainder)
+        #expect(rig.writes.isEmpty && doc.text == "前その後")
+    }
+
+    // Nobody pressed a key, so a late correction may not discard anything. The
+    // deferral retires the one for the whole clause and never reserves another.
+    @Test(arguments: [false, true])
+    func lateCorrectionKeepsTheUnplacedRemainder(live: Bool) throws {
+        func correction(_ reading: String) -> Reply.Callback {
+            .init(commandType: 29, generation: 1, reading: reading, delayMilliseconds: 10)
+        }
+        let rig = try CoreRig(live: live)
+        rig.viaHost = true
+        try rig.key(.character, scriptedReply("この箸", callback: correction("このはし"), live: live))
+        let due = try #require(rig.reservation)
+        try #require(rig.core.currentReservation?.id == due.1)
+        rig.afterWrite = { $0.document.reportedSelection = .unavailable }
+        try rig.key(.other, scriptedReply("箸", commit: "この", callback: correction("はし"), live: live))
+        try #require(pending(rig) == "箸")
+        #expect(rig.core.currentReservation == nil)
+        rig.clearLog()
+        rig.now = due.2
+        try rig.notify(.correctionDue(due.0, due.1))
+        #expect(pending(rig) == "箸" && rig.log.isEmpty)
+    }
+
+    // A caret that is readable elsewhere, or protection, is evidence that the
+    // old position is no longer ours to wait for.
+    @Test(arguments: [false, true], [false, true])
+    func editingKeyDoesNotWaitAfterTheCaretMovedOrProtectionBegan(live: Bool, secure: Bool) throws {
+        let rig = try unplaced(live)
+        let doc = rig.document
+        doc.reportedSelection = nil
+        if secure { doc.secure = true } else { doc.selection = 4..<4 }
+        let answer = try rig.key(.return)
+        #expect(answer == .passThrough)
+        #expect(!rig.core.hasRemainder && rig.writes.isEmpty)
+        #expect(doc.text.hasPrefix("前この"))
+    }
+
+    // Every other role is unchanged while the caret is unreadable.
+    @Test(arguments: [false, true])
+    func otherKeysStillLeaveTheUnplacedRemainder(live: Bool) throws {
+        var rig = try unplaced(live)
+        var answer = try rig.drive(.key(rig.owner, .arrow), reply: nil, then: nil)
+        #expect(answer == .passThrough && pending(rig) == "箸")
+        answer = try rig.key(.escape)
+        #expect(answer == .consumed && !rig.core.hasRemainder && rig.writes.isEmpty)
+        #expect(rig.document.text == "前この後")
+
+        rig = try unplaced(live)
+        try rig.key(.character, scriptedReply("い", live: live))
+        #expect(!rig.core.hasRemainder && rig.document.text == "前このい後")
+
+        rig = try unplaced(live)
+        answer = try rig.drive(.key(rig.owner, .unmapped), reply: nil, then: nil)
+        #expect(answer == .passThrough && !rig.core.hasRemainder && rig.writes.isEmpty)
+
+        for (key, mode) in [(KeyKind.eisu, InputMode.direct), (.kana, .hiragana)] {
+            rig = try unplaced(live)
+            try rig.key(key)
+            #expect(rig.core.mode == mode && !rig.core.hasRemainder)
+            #expect(rig.document.text == "前この後")
+        }
+    }
+}
+
+// The application can move its caret while we read it. Only the last report
+// before the write counts, and it has to name the destination itself.
+extension SplitSafetyTests {
+    enum Fate { case writes, waits, drops }
+    struct Carets: CustomStringConvertible {
+        // nil is an unreadable caret.
+        let reports: [Int?], result: Fate
+        var description: String { "\(reports.map { $0 ?? -1 })" }
+        static let all = [
+            Carets(reports: [3, 3], result: .writes), Carets(reports: [3, 4], result: .drops),
+            Carets(reports: [4, 3], result: .drops), Carets(reports: [4, 3, 3, 4], result: .drops),
+            Carets(reports: [nil, 3], result: .waits), Carets(reports: [3, nil], result: .waits),
+            Carets(reports: [4, nil], result: .drops), Carets(reports: [nil, 4], result: .waits),
+            // Nothing is read between the last check and the write.
+            Carets(reports: [3, 3, 4], result: .writes), Carets(reports: [3, 3, nil], result: .writes)
+        ]
+    }
+
+    private func script(_ carets: [Range<Int>?], on doc: FakeDocument) {
+        var rest = carets[...]
+        doc.onSelectedRangeRead = { [weak doc] in
+            guard let doc, let next = rest.popFirst() else { return }
+            doc.reportedSelection = next == nil ? .unavailable : nil
+            if let next { doc.selection = next }
+        }
+    }
+
+    @Test(arguments: Carets.all, [false, true])
+    func remainderNeedsItsOwnCaretInTheLastReport(carets: Carets, ignores: Bool) throws {
+        for live in [false, true] {
+            let rig = try unplaced(live)
+            let doc = rig.document
+            doc.reportedSelection = nil
+            doc.ignoresReplacement = ignores
+            var caretAtWrite: Range<Int>?
+            rig.beforeWrite = { _ in self.script(carets.reports.map { $0.map { $0..<$0 } }, on: doc) }
+            rig.duringWrite = { _ in
+                caretAtWrite = doc.selection
+                doc.onSelectedRangeRead = nil
+            }
+            let writes = carets.result == .writes
+            let reply = writes ? scriptedReply("箸", live: live) : nil
+            let answer = try rig.drive(.key(rig.owner, .space), reply: reply, then: nil)
+            doc.onSelectedRangeRead = nil
+            #expect(answer == (carets.result == .drops ? .passThrough : .consumed))
+            #expect(pending(rig) == (carets.result == .waits ? "箸" : nil))
+            #expect(caretAtWrite == (writes ? 3..<3 : nil))
+            #expect(doc.text == (writes ? "前この箸後" : "前この後"))
+            #expect(doc.mark == (writes ? 3..<4 : nil))
+        }
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func reconversionNeedsItsOwnSelectionInTheLastReport(live: Bool, returns: Bool) throws {
+        let doc = FakeDocument("前日本後", selection: 1..<3)
+        let rig = try CoreRig(doc, live: live)
+        rig.viaHost = true
+        rig.beforeWrite = { _ in
+            self.script(returns ? [4..<4, 1..<3, 1..<3] : [1..<3, 1..<3, 4..<4], on: doc)
+        }
+        rig.duringWrite = { _ in doc.onSelectedRangeRead = nil }
+        try rig.notify(.reedit(rig.owner), reply: scriptedReply("にほん", live: live))
+        doc.onSelectedRangeRead = nil
+        #expect(doc.text == (returns ? "前にほん後" : "前日本後"))
+        #expect(doc.mark == (returns ? 1..<4 : nil))
+    }
+
+    // The same reads without a move restore the rest once.
+    @Test(arguments: [false, true])
+    func steadyCaretRestoresTheRemainderOnce(live: Bool) throws {
+        let rig = try unplaced(live)
+        let doc = rig.document
+        doc.reportedSelection = nil
+        rig.beforeWrite = { _ in self.script([3..<3, 3..<3], on: doc) }
+        try rig.key(.return, scriptedReply(commit: "箸", live: live))
+        #expect(doc.text == "前この箸後" && rig.log.filter { $0 == .mark }.count == 1)
+        doc.onSelectedRangeRead = nil
+        try rig.key(.character, scriptedReply("い", live: live))
+        #expect(doc.text == "前この箸い後" && doc.mark == 4..<5)
+    }
+
+    @Test(arguments: [false, true], 1...2)
+    func protectionStartingDuringTheCheckStopsTheRemainder(live: Bool, read: Int) throws {
+        let rig = try unplaced(live)
+        let doc = rig.document
+        doc.reportedSelection = nil
+        var reads = 0
+        rig.beforeWrite = { _ in
+            doc.onSelectedRangeRead = {
+                reads += 1
+                if reads == read { doc.secure = true }
+            }
+        }
+        let answer = try rig.drive(.key(rig.owner, .return), reply: nil, then: nil)
+        #expect(reads == read && rig.writes.isEmpty)
+        #expect(answer == .passThrough && !rig.core.hasRemainder)
+        #expect(doc.text == "前この後" && doc.mark == nil)
+    }
+
+    // Once the write began, its result is the application's. Never offer it again.
+    @Test(arguments: [false, true])
+    func ignoredRemainderIsNotWrittenAgain(live: Bool) throws {
+        let rig = try unplaced(live)
+        let doc = rig.document
+        doc.reportedSelection = nil
+        rig.nextWriteApplies = false
+        try rig.drive(.key(rig.owner, .return), reply: nil, then: nil)
+        #expect(rig.outcomes.last == .unconfirmed && !rig.core.hasRemainder)
+        try rig.key(.character, scriptedReply("い", live: live))
+        #expect(doc.text == "前このい後")
+        #expect(rig.writes.filter { if case .mark("箸", _) = $0.action { true } else { false } }.count == 1)
     }
 }

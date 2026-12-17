@@ -234,7 +234,7 @@ private extension Completion {
         switch self {
         case .write:
             guard case .wrote(_, _, let outcome) = event else { return false }
-            return started == (outcome != .notAttempted)
+            return started == outcome.attempted
         case .request:
             if case .cancelledBeforeCall = event { return true }
             return started
@@ -1053,9 +1053,9 @@ final class Core {
         case .confirmingUndo(let mark, let call):
             return receive(event, call, .recovering(mark), approving: mark.original)
         case .planned(let prior, let write):
-            guard case .wrote(_, _, .notAttempted) = event else { return .idle }
+            guard case .wrote(_, _, let outcome) = event, !outcome.attempted else { return .idle }
             state.stage = .ready(prior)
-            return written(write.plan, .notAttempted, write.context, then: write.next, original: prior.undoTarget)
+            return written(write.plan, outcome, write.context, then: write.next, original: prior.undoTarget)
         case .writing(let prior, let offered, let write):
             guard case .wrote(_, _, let result) = event else { return .idle }
             var plan = write.plan

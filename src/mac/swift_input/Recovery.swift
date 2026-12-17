@@ -240,7 +240,7 @@ extension Core {
             facts.typingTarget = nil
             // The ordinary response owns this new edit. On a stale target
             // keep the old recovery record and forget the server's reply.
-            if outcome == .notAttempted { return discardSession(frame) }
+            if !outcome.attempted { return discardSession(frame) }
             return nil
         }
         guard let receipt else {
