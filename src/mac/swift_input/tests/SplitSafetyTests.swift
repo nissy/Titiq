@@ -1076,3 +1076,82 @@ struct CombinedCommitTests {
         }
     }
 }
+
+extension SplitSafetyTests {
+    // SplitNextKeyChoosesTheCurrentRecoveryRecordOnce: kChangesField.
+    // Compare direct activation with InputDriver's deactivate-then-activate.
+    @Test(arguments: [false, true], [false, true])
+    func switchingFieldsWhileReadingTheSplitMarkRetiresTheKey(live: Bool, secure: Bool) throws {
+        for deactivateFirst in [false, true] {
+            let rig = try start(live, replyLive: live)
+            try split(rig, live: live)
+            let first = rig.document
+            let firstField = rig.owner.field
+            try #require(first.text == "前この箸後" && first.mark == 3..<4)
+            try #require(rig.core.candidate != nil)
+            let other = FakeDocument("別欄", selection: 1..<1)
+            first.selection = 4..<4
+            first.secure = secure
+            other.secure = secure
+            let baseline = (selections: first.selectedRangeReads, text: first.textReads)
+            rig.clearLog()
+            first.onMarkRead = {
+                first.onMarkRead = nil
+                do {
+                    try rig.activate(other, deactivateFirst: deactivateFirst)
+                } catch { Issue.record(error) }
+            }
+            defer { first.onMarkRead = nil }
+            let answer = try rig.key(.character, character: "i")
+            #expect(answer == .consumed)
+            #expect(rig.log.filter { $0 == .finish(.consumed) }.count == 1)
+            let owner = try #require(rig.core.owner)
+            try #require(rig.core.active && rig.document === other && owner.field != firstField)
+            #expect(rig.log.filter { $0 == .reset }.count == 1)
+            #expect(rig.requests.count == 1)
+            #expect(rig.requests.first?.token.owner == owner)
+            #expect(!rig.log.contains(.key))
+            #expect(!rig.log.contains(.delegate))
+            #expect(rig.writes.isEmpty)
+            #expect(rig.core.candidate == nil)
+            if deactivateFirst { #expect(rig.page == nil) }
+            #expect(first.text == "前この箸後")
+            #expect(first.mark == 3..<4)
+            #expect(first.selection == 4..<4)
+            #expect(other.text == "別欄")
+            #expect(other.mark == nil)
+            #expect(other.selection == 1..<1)
+            if secure { expectNoProtectedReads(first, other, since: baseline) }
+
+            try expectFreshInput(in: rig, owner: owner, leaving: first)
+            if secure { expectNoProtectedReads(first, other, since: baseline) }
+        }
+    }
+
+    private func expectNoProtectedReads(_ first: FakeDocument, _ other: FakeDocument,
+                                        since baseline: (selections: Int, text: Int)) {
+        #expect(first.selectedRangeReads == baseline.selections)
+        #expect(first.textReads == baseline.text)
+        #expect(other.selectedRangeReads == 0)
+        #expect(other.textReads == 0)
+    }
+
+    private func expectFreshInput(in rig: CoreRig, owner: Owner, leaving first: FakeDocument) throws {
+        let other = rig.document
+        // Use the fake session's reading to detect a leaked suffix, rather
+        // than supplying a fixed reply for this fresh key.
+        rig.clearLog()
+        let next = try rig.press(.text("う"), character: "u")
+        #expect(next == .consumed)
+        #expect(rig.requests.count == 1)
+        #expect(rig.requests.first?.token.owner == owner)
+        #expect(rig.log.filter { $0 == .key }.count == 1)
+        #expect(rig.log.filter { $0 == .mark || $0 == .commit } == [.mark])
+        #expect(!rig.log.contains(.delegate))
+        #expect(first.text == "前この箸後")
+        #expect(first.mark == 3..<4)
+        #expect(first.selection == 4..<4)
+        #expect(other.text == "別う欄")
+        #expect(other.mark == 1..<2)
+    }
+}
