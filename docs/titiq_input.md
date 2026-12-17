@@ -385,7 +385,10 @@ application and a tool result alike:
   sent to the conversion again. If protection changes while the field is
   looked at, the field is looked at once more.
 - **Evidence that protection invalidated never returns.** The write still
-  records where it went, so a later operation can use the mark. Text and
+  records where it went when that place was known, so a later operation can
+  use the mark. A write with no mark planned again after protection ended
+  records no place, like any mark written under protection; a later split then
+  keeps only its first part (a known limit of #257). Text and
   carets seen before the change neither verify the write nor move its caret,
   and it makes no Undo target. When protection changes just before a write, a
   split part, a mark whose place must be proved, a recovery and an Undo are
