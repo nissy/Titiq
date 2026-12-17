@@ -8,6 +8,7 @@ SPDX-License-Identifier: BSD-3-Clause
 **対象は [#222](https://github.com/nissy/Titiq/pull/222) を取り込んだ [main `c759ed183`](https://github.com/nissy/Titiq/tree/c759ed183297c976ca06240ffdcfc05e6e98f5c1) の実装。**
 第4回の再構築で採用した Swift 版（刷新2回目）の先行確認版 `7a405ebd3` と同じ内容。
 `c759ed183` から [#159](https://github.com/nissy/Titiq/issues/159) の資料を反映した `fb8b89667` までの差分は文書のみ。
+第2-C の統合ブランチ `codex/feature-swift-phase2c` では、その後 Swift 入力の製品変更（#257、#259〜#261、#269 など）が入った。この資料の共通の変換処理の記述は `f4b3ea25c` で照合した。Swift 側は [Swift 設計](titiq_swift_design.md)を正とする。
 旧試作 `368810600` は比較用。新しい作業は `main` から始める。
 
 Mac の入力処理は[ビルド時に一方を選ぶ](../src/mac/BUILD.bazel#L150-L172)。
@@ -86,7 +87,7 @@ flowchart TD
 
 ## 現行の入口と変更目標
 
-以下は共通の変換処理と、従来の Mac 入力処理に対する第2-Bの受入条件。
+以下は共通の変換処理と、従来の Mac 入力処理に対する第2-Bの受入条件。表は第2-Bの目標として [#150 の範囲決定](https://github.com/nissy/Titiq/issues/150#issuecomment-7703243101) で合意し、#138 で実装した。部分確定の残り（[#174](https://github.com/nissy/Titiq/issues/174)）と反映と照会の不一致（[#211](https://github.com/nissy/Titiq/issues/211)）は両方の版で追跡中で、関わる行は完了とみなさない。Swift 版だけの保護の変化は [#257](https://github.com/nissy/Titiq/issues/257) で追う。
 Swift での同等性を示すには、上の対応箇所と実アプリの結果も照合する。
 
 | 現行の入口 | 更新する情報と失効の境界（目標） | 変更前から比較する操作 |
