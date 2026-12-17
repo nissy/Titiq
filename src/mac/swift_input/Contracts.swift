@@ -218,16 +218,6 @@ struct Request: Sendable {
         case candidate(CandidateAction)
         case reconvert(SelectedText)
         case prepareUndo(UInt64), undo(UInt64)
-
-        // A key, a candidate choice and a correction all write the reply over
-        // the same mark, so they take the protection the reply arrived under
-        // (#223). The others keep their own checks of the text they verify.
-        var continuesTheEdit: Bool {
-            switch self {
-            case .key, .candidate, .correct: true
-            default: false
-            }
-        }
     }
 
     let token: Token

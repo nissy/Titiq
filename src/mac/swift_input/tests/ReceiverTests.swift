@@ -40,7 +40,9 @@ struct ReceiverTests {
 
     // EditingRoutesKeepTheSameActiveEditChecks: a key, a candidate click and
     // a correction follow one rule when something happens during the send.
-    // A same-length change of protected text at that moment is #239.
+    // When protection starts or ends then, only the key writes its result;
+    // the others leave the mark and reset. That difference is #257, so here
+    // those rows only require that nothing is lost.
     @Test(arguments: [false, true], Route.allCases)
     func everyRouteKeepsTheSameChecksDuringItsSend(live: Bool, route: Route) throws {
         for change in Change.allCases {
@@ -49,8 +51,13 @@ struct ReceiverTests {
             let other = FakeDocument("別欄")
             if change == .protected || change == .protectionEnds { doc.secure = true }
             rig.clearLog()
-            let reads = doc.textReads
-            rig.duringSend = { try Self.interrupt($0, change, other) }
+            // Count the reads made once protection applies.
+            var reads = doc.textReads
+            var selections = doc.selectedRangeReads
+            rig.duringSend = {
+                try Self.interrupt($0, change, other)
+                if change == .protectionStarts { (reads, selections) = (doc.textReads, doc.selectedRangeReads) }
+            }
             let answer = try rig.drive(event, reply: scriptedReply("新"), then: nil)
             #expect(answer == (route == .key ? .consumed : nil), "\(change)")
             #expect(!rig.log.contains(.commit), "\(change)")
@@ -60,11 +67,16 @@ struct ReceiverTests {
                 #expect(rig.log.filter { $0 == .reset }.count == 1, "\(change)")
             case .nestedKey:
                 #expect(doc.text == "前別後" && doc.mark == 1..<2, "\(change)")
+            case .protectionStarts, .protectionEnds where route != .key:
+                #expect(["前新後", "前かり後"].contains(doc.text) && doc.mark != nil, "\(change)")
+                #expect(other.text == "別欄", "\(change)")
             default:
                 #expect(doc.text == "前新後" && doc.mark == 1..<2, "\(change)")
                 #expect(!rig.log.contains(.reset), "\(change)")
             }
-            if change == .protected || change == .protectionStarts { #expect(doc.textReads == reads, "\(change)") }
+            if change == .protected || change == .protectionStarts {
+                #expect(doc.textReads == reads && doc.selectedRangeReads == selections, "\(change)")
+            }
         }
     }
 
@@ -109,8 +121,9 @@ struct ReceiverTests {
         rig.viaHost = true
         let first = rig.document
         try rig.key(.character, scriptedReply("きょう", candidates: samplePage(.conversion, ["今日"], focus: 0), live: live))
+        let away = rig.owner
         try rig.activate(FakeDocument("別"))
-        if press == .submitWhileAway { try rig.notify(.submit(rig.owner)) }
+        if press == .submitWhileAway { try rig.notify(.submit(away)) }
         first.mark = nil
         first.selection = 4..<4
         rig.clearLog()
@@ -158,8 +171,8 @@ struct ReceiverTests {
 
     // NewPreeditDuringCommitSurvivesTheOldResponse. A key nested in the
     // commit goes to the application and the session is reset. Before the
-    // write the commit is dropped; the old controller converted that key
-    // instead. Kept until the virtual Mac shows it can happen (#223).
+    // write the word is lost, as in the old test, and the key is not
+    // converted. A known limit until the virtual Mac shows it can happen (#258).
     @Test(arguments: [false, true], [false, true])
     func keyNestedInACommitGoesToTheApplication(live: Bool, afterWrite: Bool) throws {
         let rig = try CoreRig(live: live)
@@ -210,7 +223,7 @@ struct ReceiverTests {
 
     // UndoCannotConfirmOrReplaceANewerEdit while the preview is verified.
     // Here the new key first restores the verified 日本, so it is kept; the
-    // old controller lost it. A key nested in the Undo send is not modelled.
+    // old test expected only 東京.
     @Test(arguments: [false, true])
     func newKeyWhileTheUndoPreviewIsVerifiedKeepsTheWord(live: Bool) throws {
         let rig = try CoreRig(FakeDocument("", selection: 0..<0), live: live)
@@ -231,6 +244,34 @@ struct ReceiverTests {
         #expect(failure == nil && inner == .consumed)
         #expect(!rig.log.contains(.undo(42)))
         #expect(doc.text == "日本東京" && doc.mark == 2..<4)
+    }
+
+}
+
+extension ReceiverTests {
+    // UndoCannotConfirmOrReplaceANewerEdit while Undo is sent: the new key
+    // goes to the application and the session is reset. A known limit until
+    // the virtual Mac shows it can happen (#258).
+    @Test(arguments: [false, true])
+    func newKeyWhileUndoIsSentGoesToTheApplication(live: Bool) throws {
+        let rig = try CoreRig(FakeDocument("", selection: 0..<0), live: live)
+        rig.viaHost = true
+        try rig.key(.character, scriptedReply(commit: "日本", undoID: 42, live: live))
+        rig.clearLog()
+        let doc = rig.document
+        var inner: Disposition?
+        rig.duringSend = { preparing in
+            preparing.duringSend = { confirming in
+                try #require(confirming.log.last == .undo(42))
+                inner = try confirming.key(.character, character: "t")
+            }
+        }
+        let preview = scriptedReply("よみ", deletion: .init(offset: -2, length: 2))
+        try rig.notify(.reedit(rig.owner), reply: preview, then: preview)
+        #expect(inner == .passThrough)
+        #expect(rig.log.filter { $0 == .reset }.count == 1)
+        // The key replaced the preview of 日本; the word is lost (#258).
+        #expect(doc.text == "t" && doc.mark == nil)
     }
 
     // UndoNeverGuessesBetweenIdenticalSpans, protection starting while the
