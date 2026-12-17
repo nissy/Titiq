@@ -51,7 +51,11 @@ final class CoreRig {
     }
 
     let core: Core
-    var host: HostAdapter { HostAdapter(capabilities: core.capabilities) }
+    // Protection is the fake field's, read anew on each call as the system's
+    // is in the product: the rig drives the same checks (#268).
+    var host: HostAdapter {
+        HostAdapter(capabilities: core.capabilities) { [unowned self] in document.secure }
+    }
     private(set) var session: FakeSession
 
     // A step-by-step test may delay delivery of the returned event.
@@ -246,18 +250,23 @@ final class CoreRig {
             return .observed(token, report)
         case .readSelection(let token, let protection):
             log.append(.readSelection)
-            let selection = document.selectedText()
+            let sender = document
+            sender.countSelectionRead()
+            func current() -> Bool { core.isCurrent(token) && document === sender }
+            let selection = host.selection(DocumentClient(sender), protection: protection, current: current)
+            // An event between the read and its delivery: the answer reaches
+            // the core only from the same field under the same protection.
             let hook = duringSelectionRead
             duringSelectionRead = nil
             try hook?(self)
-            let stable = core.isCurrent(token) && document.secure == (protection == .protected)
+            let stable = current() && host.protection == protection
             return .readSelection(token, protection, stable ? selection : .unavailable)
         case .check(let token, let proof):
             log.append(.check)
             let sender = document
-            guard viaHost, !sender.secure else { return .checked(token, sender.check(proof)) }
+            guard viaHost else { return .checked(token, sender.check(proof)) }
             let client = DocumentClient(sender)
-            func current() -> Bool { core.isCurrent(token) && document === sender && !sender.secure }
+            func current() -> Bool { core.isCurrent(token) && document === sender }
             return .checked(token, host.check(proof, in: client, current: current))
         case .recover(let token, let query):
             log.append(.check)
@@ -369,16 +378,15 @@ final class CoreRig {
         nextWriteApplies = true
         nextWriteOutcome = nil
 
-        func current() -> Bool {
-            target === document && core.isCurrent(plan.token) &&
-                target.secure == (plan.protection == .protected)
-        }
+        // As InputDriver: the field and the token. The adapter compares the
+        // protection itself; the scripted write below does the same.
+        func current() -> Bool { target === document && core.isCurrent(plan.token) }
+        func stable() -> Bool { current() && host.protection == plan.protection }
         guard core.isCurrent(plan.token), plan.token.owner == owner else { throw Failure.unauthorizedWrite }
         try before?(self)
-        guard current(), scripted != .notAttempted else {
+        guard stable(), scripted != .notAttempted else {
             // As HostAdapter.apply: the same field changed only its protection.
-            let reprotected = scripted != .notAttempted && target === document && core.isCurrent(plan.token)
-            return reprotected ? .protectionChanged : .notAttempted
+            return scripted != .notAttempted && current() ? .protectionChanged : .notAttempted
         }
 
         func entered() throws {
@@ -389,13 +397,11 @@ final class CoreRig {
             try during?(self)
         }
 
-        // Pass normal split destinations and explicit boundary cases through
-        // the actual SDK adapter. Protected writes still use the scripted
-        // executor; moving them onto the same protection reader is #268.
+        // Pass protected writes, split destinations and explicit boundary
+        // cases through the actual SDK adapter with the field's protection.
         let checked = plan.splitPrefix || plan.anchor?.prefix != nil || plan.recovery != nil || plan.undoID != nil
             || plan.verification == .undoPreview || plan.undoRollback != nil
-        if !target.secure && (viaHost || checked) {
-            try #require(HostAdapter(capabilities: []).protection == .normal)
+        if viaHost || checked || target.secure {
             let client = DocumentClient(target)
             client.applies = applies
             client.onWrite = entered
@@ -414,11 +420,6 @@ final class CoreRig {
             if !outcome.attempted || outcome == .targetChanged { return outcome }
             return scripted ?? outcome
         } else {
-            let protected = HostAdapter(capabilities: core.capabilities) { target.secure }
-            if target.secure && plan.recovery != nil,
-               protected.recoveryDestination(plan, client: DocumentClient(target), current: current) == nil {
-                return .notAttempted
-            }
             guard case .issued(let permit) = core.issuePermit(plan) else { throw Failure.unauthorizedWrite }
             log.append(.permit)
             writes.append(plan)
@@ -426,7 +427,7 @@ final class CoreRig {
             if applies { try target.write(permit) }
             try after?(self)
         }
-        guard current() else { return .targetChanged }
+        guard stable() else { return .targetChanged }
         if case .endProtected = plan.recovery, !EditProof.noMark(target.underline) {
             return .unconfirmed
         }
@@ -611,8 +612,11 @@ struct CoreTests {
         try rig.notify(.reedit(rig.owner), reply: scriptedReply("nihon", live: live))
         #expect(rig.requests.map(\.context.text) == [.protected])
         #expect(doc.selectionReads == 2)
-        // The receiver compares the selection once more just before the call.
-        #expect(doc.protectedReadSpans == [try #require(DocumentRange(location: 1, length: 5))])
+        // The core reads the selection, the receiver compares it once more
+        // just before the call, and the write of the mark compares it again
+        // (EditProof.canReplace): every read is of the selected range (#268).
+        let own = try #require(DocumentRange(location: 1, length: 5))
+        #expect(doc.protectedReadSpans == [own, own, own])
         #expect(doc.mark == 1..<6)
         #expect(doc.text == "前nihon後")
     }

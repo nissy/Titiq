@@ -82,9 +82,12 @@ final class FakeDocument {
         return substring(span)
     }
 
+    // One request for the selected text, read by the adapter or by check().
+    func countSelectionRead() { selectionReads += 1 }
+
     // Only explicit selection reconversion may call this under protection.
     func selectedText() -> Observed<SelectedText> {
-        selectionReads += 1
+        countSelectionRead()
         guard capabilities.contains(.selectedRange) else { return .forbidden }
         guard case .value(let span) = selectedRange() else { return .unavailable }
         guard span.length > 0 else { return .absent }

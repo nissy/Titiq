@@ -306,3 +306,31 @@ extension ReceiverTests {
         #expect(doc.protectedReads == 0)
     }
 }
+
+extension ReceiverTests {
+    // The adapter's own check of the destination sees protection change
+    // before anything is written: the write reports it as such (#268).
+    @Test(arguments: [false, true], [Change.protectionStarts, .protectionEnds])
+    func protectionChangedWhileLocatingTheWriteIsReported(live: Bool, change: Change) throws {
+        let doc = FakeDocument("前後", selection: 1..<1)
+        doc.secure = change == .protectionEnds
+        let rig = try CoreRig(doc, live: live)
+        rig.viaHost = true
+        try rig.key(.character, scriptedReply("あ", live: live))
+        try #require(doc.text == "前あ後" && doc.mark == 1..<2)
+        rig.clearLog()
+        rig.beforeWrite = { _ in
+            doc.onMarkRead = {
+                doc.onMarkRead = nil
+                doc.secure.toggle()
+            }
+        }
+        try rig.key(.character, scriptedReply("あい", live: live))
+        // Then the same key writes once under the new protection (#257).
+        #expect(rig.outcomes == [.protectionChanged, .confirmed], "\(rig.outcomes)")
+        let now: Protection = doc.secure ? .protected : .normal
+        #expect(rig.writes.map(\.protection) == [now])
+        #expect(rig.log.filter { $0 == .mark }.count == 1 && !rig.log.contains(.commit))
+        #expect(doc.text == "前あい後" && doc.mark == 1..<3)
+    }
+}

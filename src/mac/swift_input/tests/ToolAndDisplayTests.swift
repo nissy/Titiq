@@ -36,9 +36,8 @@ struct ToolAndDisplayTests {
     enum ProtectionStart: CaseIterable { case already, duringSelectionRead }
 
     // ProtectionStopsFurtherQueries: protection, from the start or from inside
-    // the selection query, opens the word register empty. The model reads its
-    // selection apart from the adapter (#268), so the queries are counted on
-    // the adapter below.
+    // the selection query, opens the word register empty. The queries are
+    // counted stage by stage on the adapter below.
     @MainActor
     @Test(arguments: [false, true], [false, true])
     func protectionOpensTheWordRegisterEmpty(live: Bool, withMark: Bool) throws {
