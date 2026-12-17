@@ -189,12 +189,12 @@ struct RecoveryTests {
         #expect(rig.document.text == "前😀後")
     }
 
-    fileprivate func waiting(live: Bool) throws -> CoreRig {
+    fileprivate func waiting(live: Bool, reading: String = "にほん") throws -> CoreRig {
         let rig = try CoreRig(live: live)
         let callback = Reply.Callback(commandType: 29, generation: 7,
-                                      reading: "にほん", delayMilliseconds: 10)
-        if !live { try rig.key(.character, scriptedReply("にほん")) }
-        try rig.key(live ? .character : .space, scriptedReply("にほん", callback: callback))
+                                      reading: reading, delayMilliseconds: 10)
+        if !live { try rig.key(.character, scriptedReply(reading)) }
+        try rig.key(live ? .character : .space, scriptedReply(reading, callback: callback))
         try #require(rig.reservation != nil)
         rig.clearLog()
         return rig
@@ -780,5 +780,67 @@ extension RecoveryTests {
         #expect(rig.log.filter { order.contains($0) } == order)
         #expect(rig.writes.map(\.target) == [.selection(committed)])
         #expect(!rig.log.contains(.delegate))
+    }
+}
+
+extension RecoveryTests {
+    @Test(arguments: [false, true], [false, true])
+    func successfulCorrectionCannotRewriteTheNextEditAfterReturn(live: Bool, delayed: Bool) throws {
+        let rig = try waiting(live: live, reading: "はし")
+        rig.viaHost = true
+        let doc = rig.document
+        let owner = rig.owner
+        let original = try #require(rig.core.phase.mark?.version.edit)
+        let poll = try #require(rig.reservation)
+        try #require(rig.core.currentReservation?.id == poll.1)
+        try #require(doc.text == "前はし後" && doc.mark == 1..<3)
+        var next: EditVersion?
+        var afterTyping: [CoreRig.Action]?
+        if delayed {
+            // CoreRig applies the successful result to the session model
+            // first. Delay only delivery to Core, not the engine's answer.
+            rig.duringSend = { driver in
+                try #require(driver.log.last == .correct && driver.session.reading == "箸")
+                try #require(doc.text == "前はし後" && doc.mark == 1..<3)
+                next = try finishCorrectionAndType(in: driver)
+                afterTyping = driver.log
+            }
+        }
+        rig.now = poll.2
+        try rig.notify(.correctionDue(poll.0, poll.1), reply: scriptedReply("箸", live: live))
+        if delayed {
+            let beforeDelivery = try #require(afterTyping)
+            #expect(rig.log == beforeDelivery)
+        } else {
+            try #require(doc.text == "前箸後" && doc.mark == 1..<2)
+            next = try finishCorrectionAndType(in: rig)
+        }
+        // Manual delivery leaves CoreRig's record of the one-shot schedule.
+        // Core has consumed it; repeating the old notification must do nothing.
+        #expect(rig.core.currentReservation == nil)
+        let beforeRepeatedDue = rig.log
+        try rig.notify(.correctionDue(poll.0, poll.1))
+        #expect(rig.log == beforeRepeatedDue)
+
+        let edit = try #require(next)
+        #expect(rig.core.active && rig.core.owner == owner)
+        #expect(edit.edit != original && rig.core.phase.mark?.version == edit)
+        #expect(doc.text == "前箸い後" && doc.mark == 2..<3 && doc.selection == 3..<3)
+        let actions: [CoreRig.Action] = [.correct, .key, .mark, .commit, .reset, .delegate, .reserve]
+        let prefix: [CoreRig.Action] = delayed ? [.correct] : [.correct, .mark]
+        #expect(rig.log.filter { actions.contains($0) } == prefix + [.key, .commit, .key, .mark])
+        #expect(rig.requests.count == 3 && rig.writes.count == (delayed ? 2 : 3))
+        #expect(rig.requests.allSatisfy { $0.token.owner == owner && $0.context.settings.liveConversion == live })
+        #expect(rig.session.commits == 1)
+    }
+
+    private func finishCorrectionAndType(in rig: CoreRig) throws -> EditVersion {
+        let enter = try rig.press(.enter)
+        #expect(enter == .consumed)
+        try #require(rig.document.text == "前箸後" && rig.document.mark == nil && rig.document.selection == 2..<2)
+        let next = try rig.press(.text("い"), character: "i")
+        #expect(next == .consumed)
+        try #require(rig.document.text == "前箸い後" && rig.document.mark == 2..<3 && rig.document.selection == 3..<3)
+        return try #require(rig.core.phase.mark?.version)
     }
 }
