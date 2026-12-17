@@ -506,11 +506,12 @@ extension UndoSafetyTests {
     }
 }
 
-// commitComposition in the old controller advances the context before anything
-// else. A submit therefore ends the permission to undo at every step that
-// still has only the committed word. It never takes the key being handled.
+// commitComposition in the old controller advances the context, which ends the
+// permission to undo at every step that still has only the committed word.
+// The old controller also lost the key being handled. This receiver keeps it,
+// as submitDuringInitialObservationKeepsTheFirstKey requires.
 extension UndoSafetyTests {
-    enum UndoStep: CaseIterable { case selection, firstCheck, prepare, secondCheck, lastCheck }
+    enum UndoStep: CaseIterable { case observation, selection, firstCheck, prepare, secondCheck, lastCheck }
 
     @Test(arguments: [false, true], UndoStep.allCases)
     func submitDuringUndoKeepsTheCommittedWord(live: Bool, step: UndoStep) throws {
@@ -524,6 +525,12 @@ extension UndoSafetyTests {
         }
         let read: Int
         switch step {
+        case .observation:
+            read = 0
+            doc.onMarkRead = {
+                doc.onMarkRead = nil
+                do { try submit(rig) } catch { Issue.record(error) }
+            }
         case .selection:
             read = 0
             rig.duringSelectionRead = submit
@@ -537,19 +544,37 @@ extension UndoSafetyTests {
         case .secondCheck: read = 2
         case .lastCheck: read = 3
         }
-        if step != .selection && step != .prepare {
+        if read > 0 && step != .prepare {
             doc.onTextRead = {
                 guard doc.textReads - before == read else { return }
                 do { try submit(rig) } catch { Issue.record(error) }
             }
         }
-        let prepares = step != .selection && step != .firstCheck
+        let prepares = read > 1 || step == .prepare
+        let revision = rig.core.revision
         try rig.notify(.reedit(rig.owner), reply: prepares ? preview() : nil)
         doc.onTextRead = nil
         #expect(submits == 1)
+        #expect(rig.core.revision != revision)
         #expect(doc.textReads - before == read)
         #expect(rig.log.filter { $0 == .prepareUndo(42) }.count == (prepares ? 1 : 0))
         #expect(rig.core.phase.undoTarget == nil)
+        expectUntouched(rig, "日本")
+        try expectTypingAtEnd(rig, "日本")
+    }
+
+    @Test(arguments: [false, true])
+    func submitDuringTwoKanaTapsAnswersTheKeyOnce(live: Bool) throws {
+        let rig = try committed(live)
+        try rig.key(.kana)
+        rig.duringSend = { driver in
+            try #require(driver.log.last == .prepareUndo(42))
+            try driver.notify(.submit(driver.owner))
+        }
+        let second = try rig.key(.kana, preview())
+        #expect(second == .consumed)
+        #expect(rig.log.filter { $0 == .prepareUndo(42) }.count == 1)
+        #expect(rig.log.filter { $0 == .finish(.consumed) }.count == 2)
         expectUntouched(rig, "日本")
         try expectTypingAtEnd(rig, "日本")
     }
@@ -571,8 +596,10 @@ extension UndoSafetyTests {
                 do { try submit(rig) } catch { Issue.record(error) }
             }
         }
+        let revision = rig.core.revision
         try rig.key(.character, scriptedReply("い", live: live), character: "i")
         #expect(submits == 1)
+        #expect(rig.core.revision == revision &+ 1)
         #expect(rig.log.filter { $0 == .key || $0 == .submit || $0 == .reset || $0 == .delegate } == [.key])
         #expect(doc.text == "日本い" && doc.mark == 2..<3)
         try rig.key(.return, scriptedReply(commit: "い", undoID: 43, live: live))
