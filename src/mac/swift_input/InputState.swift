@@ -228,21 +228,26 @@ private enum Completion: Equatable {
 }
 
 // Once a different edit takes ownership, keep only the outstanding
-// completion and key answer. Never retain the client's text for cleanup.
+// completion, key answer and word registration. Never retain the client's
+// text for cleanup.
 private struct ExecutionLedger {
     private struct Entry {
         let completion: Completion
         let answer: Disposition?
         let started: Bool
         let blocksServer: Bool
+        // Opening the word register does not depend on the field; the field
+        // only supplies its initial text (#261).
+        let registration: Int32?
     }
     private var pending: [Token: Entry] = [:]
 
-    mutating func retire(_ state: EditStage, answer: Disposition) {
+    mutating func retire(_ state: EditStage, answer: Disposition, registration: Int32?) {
         guard let context = state.context, let completion = state.completion else { return }
         pending[context.token] = Entry(completion: completion,
             answer: context.key == nil ? nil : answer,
-            started: state.started, blocksServer: state.blocksServer)
+            started: state.started, blocksServer: state.blocksServer,
+            registration: registration)
     }
 
     func blocksReentry(_ owner: Owner) -> Bool {
@@ -255,6 +260,11 @@ private struct ExecutionLedger {
         guard let entry = pending[token] else { return nil }
         guard entry.completion == completion, completion.accepts(event, started: entry.started)
         else { return Step.idle }
+        if let tool = entry.registration {
+            pending[token] = Entry(completion: .external, answer: entry.answer, started: true,
+                                   blocksServer: entry.blocksServer, registration: nil)
+            return .perform(.external(token, .registerEmpty(tool)))
+        }
         pending.removeValue(forKey: token)
         return entry.answer.map(Step.finish) ?? Step.idle
     }
@@ -753,16 +763,22 @@ final class Core {
             content = .recovering(mark)
         }
         // Never hand an old key to the application in a different field.
-        ledger.retire(state.stage, answer: state.stage.context?.disposition ?? .consumed)
+        retire(answer: state.stage.context?.disposition ?? .consumed)
         state.stage = .ready(content.afterLeaving)
         facts = EditEvidence(previousMode: mode)
         return detach
     }
 
+    // The retired operation keeps its outstanding completion, key answer
+    // and word registration.
+    private func retire(answer: Disposition) {
+        ledger.retire(state.stage, answer: answer, registration: facts.registration)
+    }
+
     private func revokePreview(_ offered: EditPhase) {
         guard case .writing(_, _, let write, _) = state.stage,
               write.plan.verification == .undoPreview, var mark = offered.mark else { return }
-        ledger.retire(state.stage, answer: .consumed)
+        retire(answer: .consumed)
         mark.anchored = true
         state.stage = .ready(.recovering(mark))
         facts = EditEvidence(previousMode: mode)
@@ -818,7 +834,7 @@ final class Core {
             if state.stage.isSplitting { next = .detach }
             else { next = state.stage.blocksServer ? .reset : .proceed }
         }
-        ledger.retire(state.stage, answer: retiredAnswer())
+        retire(answer: retiredAnswer())
         state.stage = .ready(content)
         return next
     }

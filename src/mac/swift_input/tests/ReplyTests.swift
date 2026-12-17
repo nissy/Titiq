@@ -263,4 +263,27 @@ extension ResilienceTests {
     func switchingFieldsDuringSendInvalidatesTheImmediateResume(live: Bool) throws {
         try CallbackTests().checkResume(live: live, delay: 0)
     }
+
+    // The word register opens once with the selected text, or empty when
+    // the field changes while the selection is read (#261).
+    @MainActor
+    @Test(arguments: [false, true], [false, true])
+    func wordRegisterOpensEmptyWhenTheFieldChangesWhileReading(live: Bool, viaKey: Bool) throws {
+        for moves in [false, true] {
+            let first = FakeDocument("前日本後", selection: 1..<3)
+            let rig = try CoreRig(first, live: live)
+            let other = FakeDocument("別")
+            if moves { rig.duringSelectionRead = { rig in try rig.activate(other, deactivateFirst: false) } }
+            if viaKey {
+                var reply = scriptedReply(nil)
+                reply.launchToolMode = 3
+                #expect(try rig.key(.other, reply) == .consumed, "\(moves)")
+            } else {
+                try rig.notify(.registerWord(rig.owner))
+            }
+            let expected = CoreRig.Launch(mode: 3, selection: moves ? nil : "日本")
+            #expect(rig.launches == [expected], "\(moves)")
+            #expect(rig.document === (moves ? other : first), "\(moves)")
+        }
+    }
 }

@@ -323,6 +323,10 @@ enum Proof: Sendable {
 
 enum ExternalAction: Sendable {
     case open(String), launch(Int32, selection: String?)
+    // The word register chosen in an operation that another field has since
+    // replaced. It opens empty even though its token is no longer current
+    // (#261); every other action needs the current field.
+    case registerEmpty(Int32)
 }
 
 enum Effect: Sendable {

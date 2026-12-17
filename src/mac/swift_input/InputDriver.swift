@@ -164,6 +164,9 @@ public final class InputDriver: NSObject {
             guard valid(token) else { return .settingsRefreshed(token, nil) }
             let settings = link.configure(client: sender, capabilities: caps, mode: core.mode)
             return .settingsRefreshed(token, valid(token) ? settings : nil)
+        case .external(let token, .registerEmpty(let mode)):
+            _ = TitiqToolActions.launch(mode, selection: nil)
+            return .externalDone(token)
         case .external(let token, let action):
             guard valid(token) else { return .externalDone(token) }
             switch action {
@@ -173,6 +176,7 @@ public final class InputDriver: NSObject {
             case .launch(let mode, let selection):
                 let text = HostAdapter.protection == .normal ? selection : nil
                 _ = TitiqToolActions.launch(mode, selection: text)
+            case .registerEmpty: break
             }
             return .externalDone(token)
         case .recover(let token, let query):
