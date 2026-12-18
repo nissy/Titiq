@@ -37,26 +37,39 @@
 #ifdef __APPLE__
 #ifdef __OBJC__
 @class NSDictionary;
+@class NSURL;
 #endif
 
 namespace mozc {
 #ifdef __OBJC__
 // Launch Services receives the initial selection only for this invocation.
 bool LaunchWordRegisterDialog(NSDictionary *environment);
+
+// The application that opens `tool_name` and the environment of that launch
+// only. Exposed for tests; launching goes through MacProcess.
+struct MacToolLaunch {
+  NSURL *url;
+  NSDictionary *environment;
+};
+MacToolLaunch MacToolLaunchFor(absl::string_view tool_name, NSDictionary *environment);
 #endif
 
+// The launches below ask NSWorkspace to open an application and return
+// without waiting for it (#282). True means NSWorkspace took the request.
+// Any failure to open, a missing application included, is logged when
+// NSWorkspace reports it; it never reaches the caller.
 class MacProcess {
  public:
   // Open a browser in mac way using NSFoundation framework.
   static bool OpenBrowserForMac(absl::string_view url);
 
-  // Open an application in mac way using NSWorkspace.
+  // Ask NSWorkspace to open the application at `path`.
   static bool OpenApplication(absl::string_view path);
 
-  // Open GoogleJapaneseInputTool.app as the specified tool name.
+  // Ask NSWorkspace to open the Titiq tool for `tool_name`.
   static bool LaunchMozcTool(absl::string_view tool_name);
 
-  // Open GoogleJapaneseInputTool.app as the error message dialog.
+  // Ask NSWorkspace to open the error message dialog.
   static bool LaunchErrorMessageDialog(absl::string_view error_type);
 };
 }  // namespace mozc

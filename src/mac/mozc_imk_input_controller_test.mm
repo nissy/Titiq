@@ -2957,24 +2957,30 @@ class WordRegistrationTest : public MozcImkInputControllerTest {
 
   void WithLauncher(void (^test)()) {
     NSWorkspace *workspace = NSWorkspace.sharedWorkspace;
-    const SEL launch = @selector(launchApplicationAtURL:options:configuration:error:);
+    const SEL launch = @selector(openApplicationAtURL:configuration:completionHandler:);
     Method method = class_getInstanceMethod(object_getClass(workspace), launch);
     ASSERT_TRUE(method != nullptr);
     const IMP original = method_getImplementation(method);
     ASSERT_TRUE(original != nullptr);
 
     const RegistrationValues saved = RegistrationEnvironment();
-    const IMP stub = imp_implementationWithBlock(^NSRunningApplication *(
-        id, NSURL *url, NSWorkspaceLaunchOptions, NSDictionary *configuration, NSError **) {
+    const IMP stub = imp_implementationWithBlock(^(
+        id, NSURL *url, NSWorkspaceOpenConfiguration *configuration,
+        void (^completion)(NSRunningApplication *, NSError *)) {
       ++calls_;
       EXPECT_TRUE(RegistrationEnvironment() == parent_);
-      NSDictionary *environment = configuration[NSWorkspaceLaunchConfigurationEnvironment];
+      NSDictionary *environment = configuration.environment;
       EXPECT_TRUE([url.lastPathComponent isEqualToString:expected_app_]);
-      EXPECT_EQ(environment.count, expected_word_ ? 1 : 0);
+      EXPECT_FALSE(configuration.allowsRunningApplicationSubstitution);
+      EXPECT_EQ(environment.count, expected_word_ ? 1u : 0u);
       if (expected_word_) {
         EXPECT_TRUE([environment[@"TITIQ_REGISTER_WORD"] isEqualToString:expected_word_]);
       }
-      return succeed_ ? NSRunningApplication.currentApplication : nil;
+      // A launch that fails later reports it here, after the caller returned.
+      if (completion) {
+        completion(succeed_ ? NSRunningApplication.currentApplication : nil,
+                   succeed_ ? nil : [NSError errorWithDomain:NSCocoaErrorDomain code:4 userInfo:nil]);
+      }
     });
     ASSERT_TRUE(stub != nullptr);
     @try {
@@ -3002,7 +3008,8 @@ class WordRegistrationTest : public MozcImkInputControllerTest {
       if (route == Menu) {
         [controller_ registerWordClicked:nil];
       } else if (route == Generic) {
-        EXPECT_EQ(MacProcess::LaunchMozcTool("word_register_dialog"), succeed_);
+        // True means the request was made; a later failure never returns (#282).
+        EXPECT_TRUE(MacProcess::LaunchMozcTool("word_register_dialog"));
       } else {
         commands::Output output;
         output.set_consumed(true);
