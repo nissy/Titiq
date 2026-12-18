@@ -44,31 +44,21 @@ RegistrationResult RegisterInputSource(InputSourceSystem &system) {
   }
   result.id = "ok";
 
-  const std::optional<std::vector<InputSourceSystem::Source>> sources = system.List();
+  const std::optional<std::vector<InputSourceSystem::Source>> sources = system.List(*bundle_id);
   if (!sources.has_value()) {
     result.listed = "unavailable";
     return result;
   }
-  std::optional<size_t> first;
-  size_t count = 0;
-  for (size_t i = 0; i < sources->size(); ++i) {
-    if ((*sources)[i].id != *bundle_id) {
-      continue;
-    }
-    if (!first.has_value()) {
-      first = i;
-    }
-    ++count;
-  }
-  if (!first.has_value()) {
+  if (sources->empty()) {
     result.listed = "missing";
     return result;
   }
-  // The earlier version acted on the first match. Keep that, and report a
-  // duplicate as a failure.
-  result.listed = count == 1 ? "one" : "duplicate";
+  // The earlier version acted on the first match of the full list, whose
+  // order TIS keeps in a filtered one (measured on #282). Keep that, and
+  // report a duplicate as a failure.
+  result.listed = sources->size() == 1 ? "one" : "duplicate";
 
-  const InputSourceSystem::Source &source = (*sources)[*first];
+  const InputSourceSystem::Source &source = sources->front();
   result.selectable =
       !source.selectable.has_value() ? "unknown" : (*source.selectable ? "yes" : "no");
   if (!source.enabled.has_value()) {
@@ -80,8 +70,8 @@ RegistrationResult RegisterInputSource(InputSourceSystem &system) {
     result.state = "disabled";
   }
   // An unknown flag is treated as not enabled, as before.
-  result.enable = system.Enable(*first) ? "requested" : "failed";
-  result.select = system.Select(*first) ? "ok" : "failed";
+  result.enable = system.Enable(0) ? "requested" : "failed";
+  result.select = system.Select(0) ? "ok" : "failed";
   return result;
 }
 
@@ -114,8 +104,15 @@ class SystemInputSources : public InputSourceSystem {
     return TISRegisterInputSource((__bridge CFURLRef)bundle_.bundleURL) == noErr;
   }
 
-  std::optional<std::vector<Source>> List() override {
-    NSArray *list = CFBridgingRelease(TISCreateInputSourceList(nullptr, true));
+  std::optional<std::vector<Source>> List(const std::string &source_id) override {
+    refs_ = nil;
+    NSString *wanted = [NSString stringWithUTF8String:source_id.c_str()];
+    if (wanted == nil) {
+      return std::nullopt;
+    }
+    NSDictionary *filter = @{(__bridge NSString *)kTISPropertyInputSourceID : wanted};
+    NSArray *list =
+        CFBridgingRelease(TISCreateInputSourceList((__bridge CFDictionaryRef)filter, true));
     if (list == nil) {
       return std::nullopt;
     }
@@ -123,15 +120,7 @@ class SystemInputSources : public InputSourceSystem {
     std::vector<Source> sources;
     for (id object in list) {
       TISInputSourceRef source = (__bridge TISInputSourceRef)object;
-      CFTypeRef raw_id = TISGetInputSourceProperty(source, kTISPropertyInputSourceID);
-      std::string source_id;
-      if (raw_id != nullptr && CFGetTypeID(raw_id) == CFStringGetTypeID()) {
-        // nullptr for an identifier that UTF-8 cannot hold: no match.
-        const char *utf8 = ((__bridge NSString *)raw_id).UTF8String;
-        source_id = utf8 == nullptr ? "" : utf8;
-      }
-      sources.push_back({source_id,
-                         BooleanProperty(source, kTISPropertyInputSourceIsEnabled),
+      sources.push_back({BooleanProperty(source, kTISPropertyInputSourceIsEnabled),
                          BooleanProperty(source, kTISPropertyInputSourceIsSelectCapable)});
     }
     return sources;
