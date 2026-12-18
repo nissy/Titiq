@@ -327,8 +327,9 @@ save_doc() {
 }
 collect_trace() {
   phase=trace-collection
-  if [[ ! -f $trace || -L $trace ]] || ! mv "$trace" "$OUT/trace.log" ||
-     [[ ! -s $OUT/trace.log ]]; then
+  # Titiq stops writing at 4 MiB (Trace.mm), without a gap in its numbers.
+  if [[ ! -f $trace || -L $trace ]] || (( $(stat -f %z "$trace") >= 4 * 1024 * 1024 )) ||
+     ! mv "$trace" "$OUT/trace.log" || [[ ! -s $OUT/trace.log ]]; then
     print -r -- "FAIL: trace missing or empty" >> "$OUT/result.txt"
     stop_check missing-trace
   fi
@@ -337,10 +338,14 @@ collect_trace() {
 # trace_words.awk uses to judge that document alone. The marker carries no
 # text. Titiq appends to the same file.
 trace_mark() { print -r -- "0 0 doc $1" >> "$trace"; }
+# Around keys sent in one call. The end follows the observation, after
+# Titiq has handled those keys.
+trace_burst() { print -r -- "0 0 burst $1" >> "$trace"; }
 # One fixed word for the saved text against the expected text, compared
 # byte for byte (a trailing newline differs); the text stays in the guest.
 # doubled: the expected text followed again by one of its own endings, as a
-# second half written twice would leave it.
+# second half written twice would leave it. prefix: only a beginning of the
+# expected text, as a lost second half would leave it.
 text_word() {
   local saved=$evidence/$label.saved word k size want
   if printf '%s' "$1" | cmp -s - "$saved"; then
@@ -348,6 +353,9 @@ text_word() {
   else
     for (( k = 1; k < ${#1}; k++ )); do
       if printf '%s%s' "$1" "${1:$k}" | cmp -s - "$saved"; then word=doubled; break; fi
+    done
+    for (( k = 1; k < ${#1} && -z ${word-}; k++ )); do
+      if printf '%s' "${1:0:$k}" | cmp -s - "$saved"; then word=prefix; fi
     done
     if [[ -z ${word-} ]]; then
       size=$(stat -f %z "$saved") want=$(printf '%s' "$1" | wc -c | tr -d ' ')
@@ -383,8 +391,10 @@ if [[ $scenario == group1-* ]]; then
   send_key space
   observe converted 日本
   [[ $observed == 日本 ]] || stop_check unconfirmed-conversion
+  trace_burst begin
   send_key returnA
-  observe burst
+  observe burst 日本あ
+  trace_burst end
   send_key return
   observe entered 日本あ
   save_doc 日本あ
@@ -400,8 +410,10 @@ if [[ $scenario == group1-* ]]; then
   send_key return
   observe committed 日本
   [[ $observed == 日本 ]] || stop_check unconfirmed-commit
+  trace_burst begin
   send_key kanaPairHA
-  observe after-a
+  observe after-a 日本は
+  trace_burst end
   send_key return
   observe entered 日本は
   save_doc 日本は

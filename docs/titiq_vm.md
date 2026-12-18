@@ -443,32 +443,51 @@ The guest keeps its observations, screenshots and saved copies in a folder
 that stays in the guest, and compares each saved document with the expected
 text byte for byte. Only a fixed word leaves the guest, in `text-words.txt`:
 `match`, `doubled` (the expected text followed again by one of its own
-endings), `longer`, `shorter` or `differ`. On the host, judge the trace:
+endings), `prefix` (only a beginning of it), `longer`, `shorter` or
+`differ`. Around the keys it sends in one call, the guest also adds
+`0 0 burst begin` and, after observing their result, `0 0 burst end`. On
+the host, judge the trace:
 
 ```sh
 awk -f tools/titiq_vm/trace_words.awk "$out/text-words.txt" "$out/trace.log"
 ```
 
-It prints one line per document:
+The checker reads the trace as the runs of `InputDriver.run`, which can
+nest. A run starts with an event of an initial kind (`key`, `activate`,
+`cursor` and the like), alternates `step <effect>` with the event that is
+its result, and always ends with `step finish`, `idle` or
+`openEmptyWordRegister`. An initial event that arrives while a run waits for
+the result of its effect is a nested run inside that effect. It prints one
+line per document:
 
-- `tail=written|waiting|lost|doubled|unknown` (#252): `written` when the
-  second half's write was confirmed and the text matched; `waiting` when
-  the text matched without that confirmed write, or when the text is short
-  and the edit still holds the second half (`state=…/remainder` or
-  `…/unlocated` on the document's last line); `lost` when the text is short
-  and nothing holds it; `doubled` only for `text=doubled`.
-- `nested=none|write|undo|unknown` (#258): in `QABurst`, a key event between
-  `step write … action=commit` and its permit `write.issued` (or its
-  `event wrote` when it never got one); in `QAUndoBurst`, between
-  `step send … kind=undo` and its `event replied`.
-- `moved=none|reported|unknown` (#264): `reported` when TextEdit answered a
-  mark of another length than our last `setMark`, or at another location
-  without a write of ours, while the text still matched.
+- `tail=written|late|waiting|lost|doubled|unknown` (#252), only when the
+  first half's write ended `confirmed` or `prefix(…)`: `waiting` when the
+  edit still holds the second half at the end (`state=…/remainder` or
+  `…/unlocated`); otherwise `written` when the text matched after the
+  second half's own write was confirmed, `late` when it matched without
+  that, `lost` for `text=prefix` and `doubled` for `text=doubled`.
+- `nested=<effects>|none|unknown` (#258): the effects that keys arrived
+  inside, joined with `+`: `write-before-permit` and `write-after-permit`
+  (a commit's write before and after `write.issued`; together the interval
+  from `step write` to its `event wrote`), `undo`, `prepare-undo`,
+  `mark-write` or `other`. `none` needs the burst markers, as many runs
+  started between them as keys sent in the one call (2 for `QABurst`, 4 for
+  `QAUndoBurst`) and `text=match`.
+- `moved=none|reported|unknown` (#264): the first mark that TextEdit reports
+  in a later run than our last `setMark`, with another length, or at another
+  location than the previous such report, while the text matched. Within
+  the run of our own `setMark`, IMK can still report the mark before it,
+  so those answers are not compared. A `setMark` that did not end leaves no
+  length to compare.
 
-Each word is `unknown` when the trace has more than one process, its
-sequence numbers go back, or it lacks the steps the question needs.
-`trace_words_test.zsh` holds model traces for every word and checks that the
-product still writes the trace words the checker reads.
+Each word is `unknown` when the trace has another process, a gap in its
+sequence numbers, a run that does not end, a result without its effect, an
+event of a kind the checker does not know, or not the steps the question
+needs. Titiq writes nothing while Secure Event Input is on or past 4 MiB,
+without a gap in its numbers; the guest refuses a trace of 4 MiB, but a
+protected interval cannot be seen. `trace_words_test.zsh` holds model traces
+for every word, and checks that the product still writes the trace words
+the checker reads and that every kind of `Event.Kind` is classified.
 
 These runs send keys with `osascript` and record a trace, which changes the
 timing. A `nested=none` result does not show that a physical key can never
