@@ -320,6 +320,7 @@ enters the conversion history.
 
 | Pointer operation | Expected behavior | Renderer or receiver test |
 | --- | --- | --- |
+| The mark enters recovery during a press, for example when a correction fails to restore the session (both modes, #237) | Leave the mark for recovery. The list and its reserved correction expire with it ([`Core.enterRecovery`](../src/mac/swift_input/InputState.swift)), and hiding its window is requested before the operation ends, or at the next boundary when a revoked Undo preview ends the operation without one. Neither redraw nor release may send a candidate command or finish the mark. | `CandidateDisplayTests.failedCorrectionRetiresPressedRowsWithoutFinishingTheMark` |
 | Redraw or drag within the same field | Keep a valid press. A suggestion follows the last dragged candidate. A selection must also match the release row. | `RefreshPreservesTheLastDraggedRowInOneField` |
 | Leave while holding a button or using a context menu | Further dragging cannot revive the press. The menu acts only on its original row, reading and pin state. | `DragCannotReviveAnotherFieldsPress`, `PinMenuCapturesItsOwnActionAndInputSession` |
 | Deliver an untagged or expired action | Drop it before it can change the text, learning or undo history. | `OnlyMatchingClicksReachTheControllerWithoutTheirSessionID`, `ClicksExpireOnLeavingEvenWhenReturningToTheSameController` |
