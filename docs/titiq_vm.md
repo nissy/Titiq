@@ -327,6 +327,10 @@ Run each case once per fresh clone.
 - `group1-on` and `group1-off` use MS-IME with live conversion on and off,
   in `trace` mode only. They check whether TextEdit shows the timings of
   #252, #258 and #264. See [write timing in TextEdit](#write-timing-in-textedit).
+- `group1web-on` and `group1web-off` do the same in Safari pages, with a
+  page that moves the mark. Also put `tools/titiq_vm/trace_words.awk`
+  (`--put=tools/titiq_vm/trace_words.awk`). See
+  [write timing in Safari](#write-timing-in-safari).
 
 From the repository root, set `stage` to the directory holding `Titiq.pkg`
 and `tis_tool` prepared as in [the standard check](../tools/titiq_vm/e2e_textedit.zsh).
@@ -510,7 +514,61 @@ the checker reads and that every kind of `Event.Kind` is classified.
 These runs send keys with `osascript` and record a trace, which changes the
 timing. A `nested=none` result does not show that a physical key can never
 arrive inside a write. A deliberate move of the mark (#264) needs the Safari
-test page, which is not part of these scenarios.
+pages below.
+
+### Write timing in Safari
+
+`group1web-on` and `group1web-off` confirm Japanese input in TextEdit as
+`group1-*` do, then type in local pages in Safari, one page per document,
+written to the folder that stays in the guest. Documents ending in `T` use
+a `textarea`; those ending in `E` a `div` with `contenteditable` and
+`role="textbox"`, which macOS reports as a text area.
+
+| Document | Keys | Expected | Question |
+| --- | --- | --- | --- |
+| `QAWSplitT`, `QAWSplitE` | as `QASplit` | 今日はいい天気 | #252 |
+| `QAWBurstT`, `QAWBurstE` | `nihonn`, Space, then Return and `a` in one call, Return | 日本あ | #258 |
+| `QAWMoveE` | `n`, then the page puts X before the composition; `ihonn`, Space, Return | X日本 | #264: does Titiq write over a mark that the page moved? |
+| `QAWMoveT` | the same in a `textarea` | X日本 | #264, observed only: WebKit may end the composition instead |
+
+A page writes no text anywhere. Its title, which is the window's name,
+reports only events: an update number, focus, whether it is composing, the
+number of composition ends, and on the `QAWMove*` pages whether it put X
+before the composition (`inserted`, after the first composed text is in the
+field, before the next key) and whether the composition went on after that
+(`insertcomp`). The guest reads the field's text through accessibility as
+in TextEdit. In Safari, each call that sends keys waits until
+`trace_words.awk -v settle=<n>`, put in the guest with the package, finds
+as many more keys in the trace as it sent and no run open, so their runs
+have ended and the count before the next call is settled. A trace that
+cannot be read as runs stops the check as `unreadable-trace`. Runs belong
+to Titiq, not to a document: one still open when the next document starts
+carries over, and that document's words are then `unknown`. Nothing is saved:
+`0 0 saved` follows the last Return once it has been handled so, the text
+is read and the title shows the field still focused. The page's words come
+from a title newer than the one before Return, once the composition has
+ended; otherwise they are `-`. A Return that
+Titiq consumes without a change still shows in the trace. So the Safari
+words rest on the text shown, not on a file. A run that stops early still
+collects the trace recorded so far, which holds no text, and records the
+stop in `.safety-stop`, also when a command fails inside a function: zsh
+5.9 skips the EXIT trap then, so a ZERR trap does the same once.
+`text-words.txt` adds the page's `inserted=`, `insertcomp=` and `ends=`,
+and `marker-lost` when the text is the expected one without X.
+
+`trace_words.awk` keeps, in one table, what each document checks, and judges
+the Safari `Split` and `Burst` pages as their TextEdit counterparts. It adds:
+
+- `QAWMoveE moved=none|reported|replaced|unknown`: as in TextEdit while X
+  stays (`text=match`); `replaced` when X is gone (`marker-lost`), the
+  composition went on after X with a single end (WebKit may end it later
+  than the page's next tick) and the application reported the mark at
+  another location, not only with another length;
+  otherwise `unknown`. In every document, an empty mark reported while ours
+  is set means the application ended the composition: it is not a move,
+  and `moved` is then `unknown` rather than `none`.
+- `QAWMoveT mark-moved=yes|no|unknown`, with the page's words, for the
+  record only.
 
 To run another script in a throwaway VM:
 

@@ -28,16 +28,30 @@ case $scenario in
   returnfield) target=QAReturnA; proof=にほん; conversion=日本; expected=日本い ;;
   # #252, #258 and #264 in three documents (MS-IME keymap): see
   # docs/titiq_vm.md, "Write timing in TextEdit".
-  group1-on|group1-off)
+  # The same in Safari pages, and a page that moves the mark (#264): see
+  # docs/titiq_vm.md, "Write timing in Safari".
+  group1-on|group1-off|group1web-on|group1web-off)
     target=QASplit; proof=にほん; conversion=今日はいい天気; expected=$conversion
-    if [[ $scenario == group1-on ]]; then proof=日本; fi
+    if [[ $scenario == group1*-on ]]; then proof=日本; fi
     [[ $recording == trace ]] || exit 2 ;;
   *) exit 2 ;;
 esac
 
 source ./textedit_setup.zsh || exit 4
 phase=preflight
-trap 'rc=$?; input_record; if (( rc != 0 && rc != 3 )); then print -r -- "$phase rc=$rc" >> "$OUT/.safety-stop"; fi' EXIT
+# A trace holds no text; what it recorded before a stop is still collected.
+rescue_trace() {
+  [[ ${trace_ours-0} == 1 && -f $trace && ! -L $trace && ! -e $OUT/trace.log ]] &&
+    (( $(stat -f %z "$trace") < 4 * 1024 * 1024 )) && mv "$trace" "$OUT/trace.log"
+}
+# However the run ends (at_end in setup_flow.zsh).
+guest_end() {
+  rescue_trace || :
+  input_record
+  if (( $1 != 0 && $1 != 3 )); then print -r -- "$phase rc=$1" >> "$OUT/.safety-stop"; fi
+}
+trap 'at_end $?' EXIT
+trap 'at_end $?' ZERR
 stop_check() { step "STOP $phase $*"; exit 4; }
 [[ ! -e $OUT/.safety-stop && ! -e $OUT/result.txt ]] ||
   stop_check initial-state
@@ -68,8 +82,8 @@ if [[ $TITIQ_VM_PASS == 1 ]]; then
   mkdir -p "$profile"
   # config.proto fields 41 (session_keymap) and 69 (use_live_conversion).
   case $scenario in
-    segment|group1-on) printf '\310\002\002\250\004\001' ;;
-    group1-off) printf '\310\002\002\250\004\000' ;;
+    segment|group1-on|group1web-on) printf '\310\002\002\250\004\001' ;;
+    group1-off|group1web-off) printf '\310\002\002\250\004\000' ;;
     daily-on) printf '\310\002\003\250\004\001' ;;
     continue|undo|returnfield|daily-off) printf '\310\002\003\250\004\000' ;;
   esac > "$profile/config1.db"
@@ -81,12 +95,17 @@ if [[ $TITIQ_VM_PASS == 1 ]]; then
   umask 077
 fi
 
+# The application that holds the document: TextEdit, or Safari for the
+# group1web pages, whose window name is the page's title.
+app=TextEdit
 editor() {
-  /usr/bin/osascript - "$label" "$1" "${2:-}" <<'AS'
+  /usr/bin/osascript - "$label" "$1" "${2:-}" "$app" "${3:-}" <<'AS'
 on run argv
   set docName to item 1 of argv
   set opName to item 2 of argv
   set wanted to item 3 of argv
+  set appName to item 4 of argv
+  set modName to item 5 of argv
   tell application "System Events"
     if exists process "SecurityAgent" then
       if frontmost of process "SecurityAgent" then error "authentication requested"
@@ -100,11 +119,14 @@ on run argv
     end if
     if opName is "ready" then
       repeat 80 times
-        if exists process "TextEdit" then
-          tell process "TextEdit"
+        if exists process appName then
+          tell process appName
             if frontmost and (count of windows) > 0 then
               if name of front window contains docName then
-                if role of (value of attribute "AXFocusedUIElement") is "AXTextArea" then exit repeat
+                -- A page still loading has no focused element yet.
+                try
+                  if role of (value of attribute "AXFocusedUIElement") is "AXTextArea" then exit repeat
+                end try
               end if
             end if
           end tell
@@ -112,9 +134,10 @@ on run argv
         delay 0.1
       end repeat
     end if
-    tell process "TextEdit"
+    tell process appName
       if not frontmost or name of front window does not contain docName then error "wrong document"
       if (count of sheets of front window) > 0 then error "unexpected sheet"
+      if opName is "title" then return name of front window
       set area to value of attribute "AXFocusedUIElement"
       if role of area is not "AXTextArea" then error "not a text area"
       if opName is "ready" then
@@ -131,39 +154,19 @@ on run argv
         end repeat
         if not frontmost or name of front window does not contain docName then error "document changed"
         return (value of area as text) & "###END"
-      else if opName is "nihonn" then
-        key code {45,34,4,31,45,45}
-      else if opName is "escape" then
-        key code 53
-      else if opName is "kyouha" then
-        key code {40,16,31,32,4,0}
-      else if opName is "kyouhaiitenki" then
-        key code {40,16,31,32,4,0,34,34,17,14,45,40,34}
-      else if opName is "ctrlN" then
-        key code 45 using control down
-      else if opName is "space" then
-        key code 49
-      else if opName is "return" then
-        key code 36
-      else if opName is "kanaPair" then
-        key code {104,104}
-      else if opName is "returnA" then
-        -- One call, no pause: the next key can arrive inside the commit (#258).
-        key code {36,0}
-      else if opName is "kanaPairHA" then
-        key code {104,104,4,0}
-      else if opName is "kana" then
-        key code 104
-      else if opName is "eisu" then
-        key code 102
-      else if opName is "delete" then
-        key code 51
-      else if opName is "h" then
-        key code 4
-      else if opName is "a" then
-        key code 0
-      else if opName is "i" then
-        key code 34
+      else if opName is "keys" then
+        -- Key codes from the table in the script, in one call: Return and
+        -- the next key arrive without a pause (#258).
+        set AppleScript's text item delimiters to ","
+        set codes to {}
+        repeat with c in text items of wanted
+          set end of codes to (c as integer)
+        end repeat
+        if modName is "control" then
+          key code codes using control down
+        else
+          key code codes
+        end if
       else if opName is "save" then
         keystroke "s" using command down
       else if opName is "saveMenu" then
@@ -216,11 +219,28 @@ open_doc() {
   ( setopt no_clobber; : > "$root/$1.txt" ) || stop_check duplicate
   focus_doc "$1"
 }
+# The keys of each action, sent in one call: "<key codes>[|control]".
+typeset -A keycodes=(
+  nihonn 45,34,4,31,45,45  escape 53  n 45  ihonn 34,4,31,45,45
+  kyouha 40,16,31,32,4,0  kyouhaiitenki 40,16,31,32,4,0,34,34,17,14,45,40,34
+  ctrlN '45|control'  space 49  return 36  kanaPair 104,104  returnA 36,0
+  kanaPairHA 104,104,4,0  kana 104  eisu 102  delete 51  h 4  a 0  i 34
+)
 send_key() {
+  local spec codes before
+  local -a list
   phase="$label-$1"
   ensure_source
   step "$phase"
-  editor "$1"
+  spec=${keycodes[$1]-}
+  [[ -n $spec ]] || { editor "$1"; return; }
+  codes=${spec%%|*}
+  list=(${(s:,:)codes})
+  # In Safari, each call waits until Titiq has handled its keys, so the
+  # count before the next call is settled (keys_handled).
+  if [[ $app == Safari ]]; then before=$(trace_keys); fi
+  editor keys "$codes" "${${spec#$codes}#|}"
+  if [[ $app == Safari ]]; then keys_handled $(( before + ${#list} )); fi
 }
 # Where observations and saved copies go: $OUT, which the host collects, or
 # for group1 a folder that stays in the guest, so only fixed words leave it.
@@ -256,7 +276,7 @@ sleep 3
 # TIS may already report Hiragana while the focused editor still types
 # Latin text. Explicitly select the menu item in the focused application.
 ./tis_tool current > "$OUT/source-after-focus.txt"
-if [[ $scenario != segment && $scenario != daily-* && $scenario != group1-* ]]; then
+if [[ $scenario != segment && $scenario != daily-* && $scenario != group1* ]]; then
   /usr/bin/osascript <<'AS'
 tell application "System Events"
   tell process "TextEdit"
@@ -289,17 +309,17 @@ AS
   editor ready
 fi
 record_startup before-input
-if [[ $scenario == daily-* || $scenario == group1-* ]]; then
+if [[ $scenario == daily-* || $scenario == group1* ]]; then
   # Confirm actual Japanese text in the blank editor, not a menu label.
   # The converter can start on demand on this first keystroke.
   phase=proof-input
-  editor kana
+  editor keys "${keycodes[kana]}"
   input_current=unknown
   proof_source=$(./tis_tool current) || proof_source=''
   input_current=$(setup_source_word "$proof_source" "$HIRAGANA")
   [[ $proof_source == "$HIRAGANA" ]] || stop_check input-source
   input_typed=unknown
-  editor nihonn
+  editor keys "${keycodes[nihonn]}"
 else
   input_current=unknown
   input_typed=unknown
@@ -312,7 +332,7 @@ if [[ $TITIQ_VM_PASS == 1 && $scenario == daily-* && $recording == normal &&
       $observed == nihonn ]]; then
   step "Japanese input unconfirmed (#221), retry the proof after one guest reboot"
   print -r -- "$scenario $pkg_digest $tool_digest" > "$OUT/relogin.txt"
-  trap - EXIT
+  trap - EXIT ZERR
   exit 100
 fi
 [[ $observed == "$proof" ]] || stop_check unconfirmed-mode
@@ -328,7 +348,24 @@ if [[ $recording == trace ]]; then
   ( setopt no_clobber; umask 077; : > "$trace" )
   [[ -f $trace && ! -L $trace && $(stat -f '%Su:%Lp' "$trace") == admin:600 ]] ||
     stop_check bad-trace
+  # Only this file, made here, is collected after a stop.
+  trace_ours=1
 fi
+# Titiq's key runs in the trace. Keys have been handled once
+# trace_words.awk, reading the runs as the host does, finds the n-th key and
+# no run open, so its run has ended.
+trace_keys() { grep -c ' event key ' "$trace" || :; }
+keys_handled() {
+  local i
+  for i in {1..100}; do
+    case $(awk -v settle=$1 -f ./trace_words.awk /dev/null "$trace") in
+      settled) return 0 ;;
+      broken) stop_check unreadable-trace ;;
+    esac
+    sleep 0.1
+  done
+  stop_check unhandled-key
+}
 save_doc() {
   local i stored=0
   # group1 saves without a key: Command-S would reach Titiq and resume a
@@ -373,10 +410,13 @@ trace_end() { print -r -- "0 0 end" >> "$trace"; }
 # doubled: the expected text followed again by one of its own endings, as a
 # second half written twice would leave it. prefix: only a beginning of the
 # expected text, as a lost second half would leave it.
+# marker-lost: the text without the mark a page put before it ($2).
 text_word() {
   local saved=$evidence/$label.saved word k size want
   if printf '%s' "$1" | cmp -s - "$saved"; then
     word=match
+  elif [[ -n ${2-} ]] && printf '%s' "$2" | cmp -s - "$saved"; then
+    word=marker-lost
   else
     for (( k = 1; k < ${#1}; k++ )); do
       if printf '%s%s' "$1" "${1:$k}" | cmp -s - "$saved"; then word=doubled; break; fi
@@ -394,11 +434,171 @@ text_word() {
     fi
   fi
   # UTF-16 lengths, as the trace counts the halves (Trace.swift, HostCalls.mm).
-  print -r -- "$label text=$word saved16=$(len16 < "$saved") expected16=$(printf '%s' "$1" | len16)" \
+  print -r -- "$label text=$word saved16=$(len16 < "$saved") expected16=$(printf '%s' "$1" | len16)${page_words:+ $page_words}" \
     >> "$OUT/text-words.txt"
   trace_end
 }
 len16() { print $(( $(iconv -f UTF-8 -t UTF-16LE | wc -c) / 2 )); }
+page_words=''
+if [[ $scenario == group1web-* ]]; then
+  result=0
+  # The host's checker, put next to the package, decides when a key is handled.
+  [[ -f ./trace_words.awk && ! -L ./trace_words.awk ]] || stop_check missing-checker
+  shasum -a 256 trace_words.awk >> "$OUT/digests.txt"
+  evidence=$root/private
+  mkdir -m 700 "$evidence"
+  app=Safari
+  # The page reports only events in its title, never text: the update
+  # number, focus, whether it is composing, the number of composition ends,
+  # and for QAWMove* whether it put X before the composition (after the
+  # first composed text is in the field, before the next key) and whether
+  # the composition went on after that.
+  web_page=$(cat <<'HTML'
+<!doctype html><meta charset="utf-8"><title>loading</title>
+<style>textarea,div{width:500px;height:160px;font:24px sans-serif;border:1px solid #888}</style>
+<body><script>
+const doc = decodeURIComponent(location.pathname.split('/').pop().replace(/\.html$/, ''));
+const area = doc.endsWith('T');
+const f = document.createElement(area ? 'textarea' : 'div');
+if (!area) { f.contentEditable = 'true'; f.setAttribute('role', 'textbox'); f.setAttribute('aria-multiline', 'true'); }
+document.body.appendChild(f);
+const s = {n: 0, focus: 0, composing: 0, ends: 0, inserted: 0, insertcomp: '-'};
+const show = () => { s.n++; document.title = `${doc} n=${s.n} focus=${s.focus} composing=${s.composing} ends=${s.ends} inserted=${s.inserted} insertcomp=${s.insertcomp}`; };
+f.addEventListener('focus', () => { s.focus = 1; show(); });
+f.addEventListener('blur', () => { s.focus = 0; show(); });
+f.addEventListener('compositionstart', () => { s.composing = 1; show(); });
+f.addEventListener('compositionupdate', show);
+f.addEventListener('compositionend', () => { s.composing = 0; s.ends++; show(); });
+f.addEventListener('beforeinput', show);
+f.addEventListener('input', e => {
+  show();
+  const text = area ? f.value : f.textContent;
+  if (doc.startsWith('QAWMove') && !s.inserted && e.isComposing && text.length > 0) {
+    s.inserted = -1;
+    setTimeout(() => {
+      if (area) f.setRangeText('X', 0, 0, 'preserve');
+      else f.insertBefore(document.createTextNode('X'), f.firstChild);
+      s.inserted = 1; show();
+      setTimeout(() => { s.insertcomp = s.composing; show(); }, 0);
+    }, 0);
+  }
+});
+f.focus(); show();
+</script>
+HTML
+)
+  page_word() { local w=${${(M)${=1}:#$2=*}#$2=}; print -r -- "$w"; }
+  # Waits for a title word; the page sets them as events arrive and Safari
+  # shows the title as the window's name a little later. The last title
+  # read is left in $title.
+  page_wait() {
+    local i
+    for i in {1..50}; do
+      title=$(editor title) || stop_check unreadable-title
+      [[ " $title " == *" $1 "* ]] && return 0
+      sleep 0.1
+    done
+    stop_check "page-${1%%=*}"
+  }
+  web_open() {
+    label=$1
+    phase="$1-create"
+    [[ ! -e $evidence/$1.html ]] || stop_check duplicate
+    print -r -- "$web_page" > "$evidence/$1.html"
+    trace_mark "$1"
+    /usr/bin/open -a Safari "$evidence/$1.html"
+    editor ready
+    page_wait focus=1
+  }
+  # The observed text stands for the saved one: after the last Return has
+  # been handled in the trace (send_key), the text is read and the field
+  # still has focus, "0 0 saved". The page's words come from a title newer
+  # than $1, its update number before Return, once the composition has
+  # ended; a held second half may keep it going, and then the page's words
+  # are left unknown.
+  web_done() {
+    local i n fresh=''
+    phase="$label-done"
+    observe entered "$2"
+    for i in {1..50}; do
+      title=$(editor title) || stop_check unreadable-title
+      n=$(page_word "$title" n)
+      if [[ $n == <-> && $1 == <-> ]] && (( n > $1 )) &&
+         [[ $(page_word "$title" composing) == 0 ]]; then
+        fresh=$title; break
+      fi
+      sleep 0.1
+    done
+    page_wait focus=1
+    print -r -- "0 0 saved" >> "$trace"
+    printf '%s' "$observed" > "$evidence/$label.saved"
+    if [[ -n $fresh ]]; then
+      page_words="inserted=$(page_word "$fresh" inserted) insertcomp=$(page_word "$fresh" insertcomp) ends=$(page_word "$fresh" ends)"
+    else
+      page_words="inserted=- insertcomp=- ends=-"
+    fi
+    text_word "$2" "${3-}"
+    page_words=''
+    [[ -n ${3-} ]] || [[ $(tail -1 "$OUT/text-words.txt") == "$label text=match "* ]] || result=3
+  }
+  for field in T E; do
+    # #252
+    web_open QAWSplit$field
+    send_key kyouhaiitenki
+    observe typed
+    send_key space
+    observe converted 今日はいい天気
+    [[ $observed == 今日はいい天気 ]] || stop_check unconfirmed-conversion
+    send_key ctrlN
+    observe partial 今日はいい天気
+    page_wait focus=1
+    before=$(page_word "$title" n)
+    send_key return
+    web_done "$before" 今日はいい天気
+    # #258
+    web_open QAWBurst$field
+    send_key nihonn
+    send_key space
+    observe converted 日本
+    [[ $observed == 日本 ]] || stop_check unconfirmed-conversion
+    trace_burst begin
+    send_key returnA
+    observe burst 日本あ
+    trace_burst end
+    page_wait focus=1
+    before=$(page_word "$title" n)
+    send_key return
+    web_done "$before" 日本あ
+  done
+  # #264: X before the composition after its first character. Only observed
+  # in the textarea, where WebKit may end the composition instead.
+  for field in E T; do
+    web_open QAWMove$field
+    send_key n
+    page_wait inserted=1
+    # The composition after X; the words stay "-" if it never shows.
+    for i in {1..50}; do
+      title=$(editor title) || stop_check unreadable-title
+      [[ $(page_word "$title" insertcomp) != - ]] && break
+      sleep 0.1
+    done
+    send_key ihonn
+    observe typed
+    send_key space
+    observe converted X日本
+    page_wait focus=1
+    before=$(page_word "$title" n)
+    send_key return
+    web_done "$before" X日本 日本
+  done
+  collect_trace
+  if (( result == 0 )); then
+    print -r -- "Observed text matched. Judge the trace with trace_words.awk." > "$OUT/result.txt"
+  else
+    print -r -- "FAIL: observed text differed" > "$OUT/result.txt"
+  fi
+  exit "$result"
+fi
 if [[ $scenario == group1-* ]]; then
   result=0
   evidence=$root/private

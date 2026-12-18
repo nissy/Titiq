@@ -253,7 +253,7 @@ check nested-elsewhere 'QAUndoBurst nested=prepare-undo+mark-write moved=unknown
   line "step write id=$(( ++wid )) action=commit part=single proof=x $st"; line "event wrote id=$wid outcome=notAttempted $st"
   fin; mark_run 1; burst end } > $tmp/trace
 check insert-of-earlier-doc 'QASplit tail=unknown moved=unknown text=match
-QABurst nested=unknown moved=none text=match' $'QASplit text=match\nQABurst text=match'
+QABurst nested=unknown moved=unknown text=match' $'QASplit text=match\nQABurst text=match'
 # Keys nested outside the burst are not the burst's.
 { wid=0; burst_trace; commit_run 'key; fin' before } > $tmp/trace
 check nested-outside-burst 'QABurst nested=none moved=none text=match' 'QABurst text=match'
@@ -310,11 +310,124 @@ check not-found 'QABurst nested=unknown moved=unknown text=match' 'QABurst text=
   key; line "step observe $st"; line 'host.mark end range={0, 7}'; line "event observed $st"; fin } > $tmp/trace
 check set-mark-failed 'QABurst nested=unknown moved=none text=match' 'QABurst text=match'
 
+# Safari pages: the same kinds by name, and a page that put X before the
+# composition. The page's words come after the lengths.
+{ wid=0; split_trace confirmed | sed 's/^0 0 doc QASplit$/0 0 doc QAWSplitE/' } > $tmp/trace
+check web-split 'QAWSplitE tail=written moved=none text=match' 'QAWSplitE text=match saved16=7 expected16=7 inserted=0 insertcomp=- ends=1'
+{ wid=0; burst_trace | sed 's/^0 0 doc QABurst$/0 0 doc QAWBurstT/' } > $tmp/trace
+check web-burst 'QAWBurstT nested=none moved=none text=match' 'QAWBurstT text=match'
+# The mark reported one later after X, as the page would move it.
+move() {
+  wid=0; doc $1; mark_run 2
+  [[ -z ${2-} ]] || { key; line "step observe $st"; line "host.mark end range={$2}"; line "event observed $st"; fin editing editing; }
+}
+{ move QAWMoveE '1, 2' } > $tmp/trace
+check move-kept 'QAWMoveE moved=reported text=match' 'QAWMoveE text=match saved16=3 expected16=3 inserted=1 insertcomp=1 ends=1'
+check move-replaced 'QAWMoveE moved=replaced text=marker-lost' 'QAWMoveE text=marker-lost saved16=2 expected16=3 inserted=1 insertcomp=1 ends=1'
+# WebKit ended the composition after the page's tick: two ends.
+check move-ended-late 'QAWMoveE moved=unknown text=marker-lost' 'QAWMoveE text=marker-lost saved16=2 expected16=3 inserted=1 insertcomp=1 ends=2'
+# An empty mark is the composition ending, not a mark moved.
+{ move QAWMoveE '0, 0' } > $tmp/trace
+check empty-mark 'QAWMoveE moved=unknown text=match' 'QAWMoveE text=match saved16=3 expected16=3 inserted=1 insertcomp=1 ends=1'
+{ move QAWMoveE '1, 2' } > $tmp/trace
+check move-ended 'QAWMoveE moved=unknown text=marker-lost' 'QAWMoveE text=marker-lost saved16=2 expected16=3 inserted=1 insertcomp=0 ends=1'
+check move-not-inserted 'QAWMoveE moved=unknown text=match' 'QAWMoveE text=match saved16=3 expected16=3 inserted=0 insertcomp=- ends=1'
+{ move QAWMoveE } > $tmp/trace
+check move-still 'QAWMoveE moved=unknown text=marker-lost' 'QAWMoveE text=marker-lost saved16=2 expected16=3 inserted=1 insertcomp=1 ends=1'
+check move-none 'QAWMoveE moved=none text=match' 'QAWMoveE text=match saved16=3 expected16=3 inserted=1 insertcomp=1 ends=1'
+{ move QAWMoveT '1, 2' } > $tmp/trace
+check observe-moved 'QAWMoveT mark-moved=yes text=differ inserted=1 insertcomp=0 ends=2' 'QAWMoveT text=differ saved16=4 expected16=3 inserted=1 insertcomp=0 ends=2'
+{ move QAWMoveT '0, 0' } > $tmp/trace
+check observe-emptied 'QAWMoveT mark-moved=unknown text=match inserted=1 insertcomp=1 ends=1' 'QAWMoveT text=match saved16=3 expected16=3 inserted=1 insertcomp=1 ends=1'
+{ move QAWMoveT; key } > $tmp/trace
+check observe-broken 'QAWMoveT mark-moved=unknown text=match inserted=1 insertcomp=1 ends=1' 'QAWMoveT text=match saved16=3 expected16=3 inserted=1 insertcomp=1 ends=1'
+
+# Only a length that changed at the same location is not a move by the page.
+{ move QAWMoveE '0, 1' } > $tmp/trace
+check length-only 'QAWMoveE moved=unknown text=marker-lost' 'QAWMoveE text=marker-lost saved16=2 expected16=3 inserted=1 insertcomp=1 ends=1'
+
+# settle=<n>: whether the run of the n-th key has ended and none is open.
+settle() { awk -v settle=$1 -f $awk_file /dev/null $tmp/trace; }
+{ wid=0; burst_trace } > $tmp/trace
+[[ $(settle 3) == settled && $(settle 9) == open ]] || { print -u2 "FAIL settle ended"; exit 1; }
+{ wid=0; doc QABurst; mark_run 2; key; line "step write id=9 action=commit part=single proof=x $st" } > $tmp/trace
+[[ $(settle 4) == open ]] || { print -u2 "FAIL settle open"; exit 1; }
+{ wid=0; doc QABurst; mark_run 2; key; line "step observe $st"; key; fin; line "event observed $st" } > $tmp/trace
+[[ $(settle 4) == open && $(settle 5) == open ]] || { print -u2 "FAIL settle nested"; exit 1; }
+{ wid=0; doc QABurst; mark_run 2; key; fin; (( seq += 2 )); key; fin } > $tmp/trace
+[[ $(settle 4) == broken ]] || { print -u2 "FAIL settle broken"; exit 1; }
+# A timer's run open when the next document starts carries over: readable,
+# settled once it ends, and the new document's words are unknown.
+{ wid=0; doc QAWBurstT; mark_run 2; line "event correctionDue $st"; line "step observe $st"
+  doc QAWBurstE; line "event observed $st"; fin editing editing; key; fin } > $tmp/trace
+[[ $(settle 4) == settled ]] || { print -u2 "FAIL settle carried"; exit 1; }
+check carried $'QAWBurstT nested=unknown moved=unknown text=match\nQAWBurstE nested=unknown moved=unknown text=match' $'QAWBurstT text=match\nQAWBurstE text=match'
+
+# The guest's own send_key and keys_handled over pages, with Titiq faked:
+# each key is a run in the trace. Every call must settle on its own keys.
+cat > $tmp/send_key.zsh <<'EOF'
+emulate -L zsh
+setopt err_exit no_unset pipe_fail
+guest=$1 trace=$2/trace.log app=Safari label=Q seq=0
+cd ${guest:A:h:h}
+: > $trace
+stop_check() { print -r -- "STOP $*"; exit 4; }
+ensure_source() { :; }
+step() { :; }
+eval "$(sed -n '/^typeset -A keycodes=($/,/^)$/p' $guest)"
+eval "$(sed -n '/^send_key() {$/,/^}$/p' $guest)"
+eval "$(sed -n '/^trace_keys() /p' $guest)"
+eval "$(sed -n '/^keys_handled() {$/,/^}$/p' $guest)"
+# Titiq answers each key with a run, a moment later.
+editor() {
+  local -a list=(${(s:,:)2})
+  ( sleep 0.2; for k in $list; do
+      seq=$(grep -c '^100 ' $trace || :)
+      print -r -- "100 $(( seq + 1 )) event key field=1 state=editing/editing" >> $trace
+      print -r -- "100 $(( seq + 2 )) step finish handled field=1 state=editing/editing" >> $trace
+    done ) &
+}
+# After each call, every key sent so far has its run ended in the trace.
+sent=0
+for page in A B; do
+  print -r -- "0 0 doc QAWSplit$page" >> $trace
+  for op count in nihonn 6 space 1 ctrlN 1 returnA 2 return 1; do
+    send_key $op
+    (( sent += count ))
+    [[ $(trace_keys) == $sent && $(grep '^100 ' $trace | tail -1) == *' step finish '* ]] ||
+      { print -r -- "EARLY $op"; exit 5; }
+  done
+  wait
+done
+print "keys=$(trace_keys)"
+EOF
+mkdir -p $tmp/guest_keys
+got=$(/bin/zsh -f $tmp/send_key.zsh ${awk_file:h}/guest/split_textedit.zsh $tmp/guest_keys 2>&1) || :
+[[ $got == keys=22 ]] || { print -u2 -r -- "FAIL guest send_key: $got"; exit 1; }
+
+# The guest's stop handling: a failure inside a function, which zsh 5.9 ends
+# without the EXIT trap, still collects the trace and records the stop, once;
+# a failure in a guarded command substitution does neither.
+cat > $tmp/end.zsh <<'EOF'
+emulate -L zsh
+setopt err_exit no_unset pipe_fail
+OUT=$1; phase=test; trace=$OUT/t.log; trace_ours=1; : > $trace
+input_record() { print rec >> $OUT/rec; }
+eval "$(sed -n '/^at_end() {$/,/^}$/p' ${2:h}/setup_flow.zsh)"
+eval "$(sed -n '/^rescue_trace() {$/,/^}$/p;/^guest_end() {$/,/^trap .at_end \$?. ZERR$/p' $2)"
+f() { x=$(/usr/bin/false) || :; /usr/bin/false; }
+f
+EOF
+mkdir -p $tmp/end
+/bin/zsh -f $tmp/end.zsh $tmp/end ${awk_file:h}/guest/split_textedit.zsh 2>/dev/null || :
+[[ -f $tmp/end/trace.log && $(<$tmp/end/.safety-stop) == 'test rc=1' && $(<$tmp/end/rec) == rec ]] ||
+  { print -u2 "FAIL guest stop handling"; exit 1; }
+
 # The guest's text words, from its own text_word, in the C locale as over SSH.
 cat > $tmp/text_word.zsh <<'EOF'
 emulate -L zsh
 setopt err_exit no_unset pipe_fail
-OUT=$1 evidence=$1 label=Q
+OUT=$1 evidence=$1 label=Q page_words=
 eval "$(sed -n '/^text_word() {$/,/^}$/p' $2)"
 eval "$(grep '^len16() ' $2)"
 trace_end() { :; }
@@ -323,9 +436,13 @@ for saved in 今日はいい天気 今日は 今日はいい天気いい天気 �
   printf '%s' "$saved" > $evidence/Q.saved
   text_word 今日はいい天気
 done
+printf '%s' 日本 > $evidence/Q.saved
+page_words='inserted=1 insertcomp=1 ends=1'
+text_word X日本 日本
+text_word X日本
 EOF
 mkdir $tmp/guest
 LANG= LC_ALL=C /bin/zsh -f $tmp/text_word.zsh $tmp/guest ${0:A:h}/guest/split_textedit.zsh
-[[ $(<$tmp/guest/text-words.txt) == $'Q text=match saved16=7 expected16=7\nQ text=prefix saved16=3 expected16=7\nQ text=doubled saved16=11 expected16=7\nQ text=longer saved16=8 expected16=7\nQ text=differ saved16=7 expected16=7\nQ text=longer saved16=8 expected16=7\nQ text=shorter saved16=0 expected16=7' ]] || {
+[[ $(<$tmp/guest/text-words.txt) == $'Q text=match saved16=7 expected16=7\nQ text=prefix saved16=3 expected16=7\nQ text=doubled saved16=11 expected16=7\nQ text=longer saved16=8 expected16=7\nQ text=differ saved16=7 expected16=7\nQ text=longer saved16=8 expected16=7\nQ text=shorter saved16=0 expected16=7\nQ text=marker-lost saved16=2 expected16=3 inserted=1 insertcomp=1 ends=1\nQ text=shorter saved16=2 expected16=3 inserted=1 insertcomp=1 ends=1' ]] || {
   print -u2 -r -- "FAIL text words: $(<$tmp/guest/text-words.txt)"; exit 1; }
 print 'PASS trace words'

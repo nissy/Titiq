@@ -447,13 +447,15 @@ check_stages 'input_select=ok input_current=other input_typed=latin' 'select=ok 
 # it, and the e2e check keeps its original exit path for the read-back.
 e2e=$(<"$guest_dir/e2e_textedit.zsh")
 split=$(<"$guest_dir/split_textedit.zsh")
-[[ $e2e == *$'\ntrap \'input_record\' EXIT\n'* &&
-   $split == *$'\ntrap \'rc=$?; input_record; '* &&
+ends=$'\ntrap \'at_end $?\' EXIT\ntrap \'at_end $?\' ZERR\n'
+[[ $e2e == *$'\nguest_end() { input_record; }'$ends* &&
+   $split == *$'\nguest_end() {\n  rescue_trace || :\n  input_record\n'*$'\n}'$ends* &&
+   $(<"$guest_dir/setup_flow.zsh") == *$'\nat_end() {\n  (( ZSH_SUBSHELL == 0 && ! ${guest_ended:-0} )) || return 0\n  guest_ended=1\n  guest_end $1\n}'* &&
    $e2e == *$'  input_select=failed\n  ./tis_tool select'* &&
    $e2e == *$'  input_current=unknown\n  current=$(./tis_tool current)\n'* &&
    $e2e == *$'  input_typed=unknown\n  keys \'key code {45'* &&
    $split == *$'input_select=failed\n./tis_tool select'* &&
-   $split == *$'  input_typed=unknown\n  editor nihonn'* &&
+   $split == *$'  input_typed=unknown\n  editor keys "${keycodes[nihonn]}"'* &&
    $split == *$'  input_typed=unknown\n  send_key nihonn'* &&
    $split == *$'[[ -z ${input_label-} ]] || input_current=$(setup_source_word "$now" "$HIRAGANA")\n'* &&
    ${split%%$'\n  trap - EXIT'*} == *$'\ninput_record\n'* ]] || {

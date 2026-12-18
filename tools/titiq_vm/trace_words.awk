@@ -1,13 +1,19 @@
 # Copyright 2026 Titiq contributors.
 # SPDX-License-Identifier: BSD-3-Clause
 #
-# Judges a group1 trace (split_textedit.zsh group1-on|group1-off) with fixed
-# words, one line per document (#252, #258, #264):
+# Judges a group1 trace (split_textedit.zsh group1-on|off, group1web-on|off)
+# with fixed words, one line per document (#252, #258, #264):
 #   awk -f trace_words.awk text-words.txt trace.log
-# text-words.txt holds "<document> text=match|doubled|prefix|longer|shorter|
-# differ saved16=<n> expected16=<n>" from the guest: a word for the saved
-# text and the UTF-16 lengths of it and of the expected text, as the trace
-# counts them. Every word is unknown when the trace does not show enough.
+# With -v settle=<n>, it prints instead whether the trace has its n-th key
+# and no run open at the end, so that key's run has ended, by the same
+# reading ("settled"), or not yet ("open"), or the document's trace cannot be
+# read so ("broken"): the guest waits for a key to be handled.
+# text-words.txt holds "<document> text=match|doubled|prefix|marker-lost|
+# longer|shorter|differ saved16=<n> expected16=<n>" from the guest: a word for
+# the text it observed and the UTF-16 lengths of it and of the expected
+# text, as the trace counts them; a Safari page adds what it saw:
+# "inserted=0|1 insertcomp=0|1|- ends=<n>". Every word is unknown when the
+# trace does not show enough.
 #
 # The trace is read as the runs of InputDriver.run, which can nest: a run
 # starts with an event of an initial kind, alternates "step <effect>" and the
@@ -16,7 +22,8 @@
 # run waits for the result of its effect starts a nested run inside that
 # effect. Lines are "<pid> <sequence> <payload>"; the guest adds
 # "0 0 doc <document>" before each document, "0 0 burst begin|end" around
-# keys that it sends in one call, and "0 0 end" once the document is saved.
+# keys that it sends in one call, "0 0 saved" once its text is observed (in
+# TextEdit, saved to disk) and "0 0 end" after it.
 # The state a document is left in is read from its own field's lines before
 # that end: opening the next document deactivates it.
 
@@ -27,19 +34,27 @@ BEGIN {
   split("observed recovered checked readSelection prepared settingsRefreshed externalDone " \
         "cancelledBeforeCall replied wrote presented scheduled", v, " ")
   for (i in v) result[v[i]] = 1
-  # Keys the guest sends in one call: Return and a; Kana, Kana, h and a.
-  burst_keys["QABurst"] = 2; burst_keys["QAUndoBurst"] = 4
+  # What each document checks, in one place. split: a first half committed
+  # alone (#252); burst: Return and a in one call; undo: Kana, Kana, h and a
+  # in one call (#258); move: a Safari page that puts X before the
+  # composition (#264); observe: the same in a textarea, only observed.
+  split("QASplit=split QABurst=burst QAUndoBurst=undo QAWSplitT=split QAWSplitE=split " \
+        "QAWBurstT=burst QAWBurstE=burst QAWMoveE=move QAWMoveT=observe", v, " ")
+  for (i in v) { split(v[i], kv, "="); kind[kv[1]] = kv[2] }
+  burst_keys["burst"] = 2; burst_keys["undo"] = 4
   pid = ""; last_seq = -1
 }
+# The runs belong to Titiq, not to a document: a run still open when the
+# guest starts the next document carries over, and that document's words are
+# then unknown, without making its trace unreadable.
 function reset_doc() {
-  broken = 0; depth = 0; top_runs = 0
-  delete waiting; delete wait_id; delete permitted; delete wait_part; delete inserted
+  broken = 0; top_runs = 0; carried = depth > 0
   nested = ""
   burst = 0; burst_seen = 0; burst_keys_seen = 0; burst_done = 0
   prefix_ok = 0; prefix_len = -1; remainder_len = -1; remainder_outcome = ""
   content = ""; field = ""; ended = 0; saved = 0; saved_content = ""; doc_unsure = 0
   pending_key = 0; key_unsure = 0; remainder_plans = 0; remainder_writes = 0
-  set_len = -1; set_run = -1; checked_run = -1; mark_loc = -1; compared = 0; moved = 0
+  set_len = -1; set_run = -1; checked_run = -1; mark_loc = -1; compared = 0; moved = 0; relocated = 0; emptied = 0
 }
 function add_nested(word) {
   if (index("+" nested "+", "+" word "+") == 0) nested = nested == "" ? word : nested "+" word
@@ -48,10 +63,10 @@ function nested_in(d) {
   if (waiting[d] == "write") add_nested(permitted[d] ? "write-after-permit" : "write-before-permit")
   else add_nested(waiting[d])
 }
-function finish_doc(   text, tail, nest, move, held) {
-  if (doc == "") return
+function finish_doc(   text, tail, nest, move, held, seen) {
+  if (doc == "" || settle != "") return
   text = (doc in texts) ? texts[doc] : "unknown"
-  if (broken || depth != 0) { tail = nest = move = "unknown" }
+  if (broken || depth != 0 || carried) { tail = nest = move = "unknown" }
   else {
     # #252, from the first half's write, the second half's and the state the
     # edit is left in (InputState.traceState: remainder or unlocated while
@@ -75,27 +90,44 @@ function finish_doc(   text, tail, nest, move, held) {
     # #258: what each nested key between the burst markers arrived inside.
     # none needs every key of the one call to have started a run, the effect
     # in question to have run between the markers (a commit's write that
-    # reached insertText for QABurst, an UNDO request that was sent for
-    # QAUndoBurst), and the text to match.
+    # reached insertText for a burst, an UNDO request that was sent for an
+    # undo), and the text to match.
     if (key_unsure || pending_key) nest = "unknown"
     else if (nested != "") nest = nested
-    else if ((doc in burst_keys) && burst_seen && !burst && burst_keys_seen >= burst_keys[doc] &&
+    else if ((kind[doc] in burst_keys) && burst_seen && !burst && burst_keys_seen >= burst_keys[kind[doc]] &&
              burst_done && text == "match") nest = "none"
     else nest = "unknown"
     # #264: a mark the application reports in a later run than our setMark.
     # none needs at least one location compared with an earlier report.
     if (moved) move = text == "match" ? "reported" : "unknown"
-    else if (compared == 0) move = "unknown"
+    else if (compared == 0 || emptied) move = "unknown"
     else move = "none"
+    # A page that put X before the composition: replaced when X is gone,
+    # the composition went on after X until the last Return (one end only;
+    # WebKit may end it later, after the page's next tick) and the
+    # application reported the mark at another location (not only another
+    # length); otherwise X stayed and the mark is judged as above.
+    if (kind[doc] == "move" && text == "marker-lost")
+      move = page[doc, "inserted"] == "1" && page[doc, "insertcomp"] == "1" && page[doc, "ends"] == "1" &&
+        relocated ? "replaced" : "unknown"
+    else if (kind[doc] == "move" && page[doc, "inserted"] != "1") move = "unknown"
+    seen = moved ? "yes" : !compared || emptied ? "unknown" : "no"
   }
-  if (doc == "QASplit") print doc " tail=" tail " moved=" move " text=" text
+  if (broken || depth != 0 || carried) seen = "unknown"
+  if (kind[doc] == "split") print doc " tail=" tail " moved=" move " text=" text
+  else if (kind[doc] == "move") print doc " moved=" move " text=" text
+  else if (kind[doc] == "observe")
+    print doc " mark-moved=" seen " text=" text " inserted=" page[doc, "inserted"] \
+      " insertcomp=" page[doc, "insertcomp"] " ends=" page[doc, "ends"]
   else print doc " nested=" nest " moved=" move " text=" text
 }
-FNR == NR {
-  if ($2 ~ /^text=(match|doubled|prefix|longer|shorter|differ)$/) {
+FILENAME == ARGV[1] {
+  if ($2 ~ /^text=(match|doubled|prefix|marker-lost|longer|shorter|differ)$/) {
     texts[$1] = substr($2, 6)
     if ($3 ~ /^saved16=[0-9]+$/) saved16[$1] = substr($3, 9) + 0
     if ($4 ~ /^expected16=[0-9]+$/) expected16[$1] = substr($4, 12) + 0
+    for (i = 5; i <= NF; i++)
+      if ($i ~ /^(inserted|insertcomp|ends)=[0-9-]+$/) { split($i, kv, "="); page[$1, kv[1]] = kv[2] }
   }
   next
 }
@@ -147,6 +179,7 @@ $3 == "imk.handleEvent" {
 }
 $3 == "event" && ($4 in initial) {
   if (depth > 0 && !(depth in waiting)) { broken = 1; next }
+  if ($4 == "key" && ++keys_total == settle + 0) settle_seen = 1
   if (depth == 0) top_runs++
   else if ($4 == "key" && burst) nested_in(depth)
   if (burst && $4 == "key") burst_keys_seen++
@@ -161,9 +194,9 @@ $3 == "event" && ($4 in result) {
       ($6 == "outcome=confirmed" || $6 ~ /^outcome=prefix\(/)) prefix_ok = 1
   # The effect in question ran: the commit reached insertText, the UNDO was
   # sent.
-  if (burst && doc == "QABurst" && $4 == "wrote" && waiting[depth] == "write" && inserted[depth])
+  if (burst && kind[doc] == "burst" && $4 == "wrote" && waiting[depth] == "write" && inserted[depth])
     burst_done = 1
-  if (burst && doc == "QAUndoBurst" && $4 == "replied" && waiting[depth] == "undo" &&
+  if (burst && kind[doc] == "undo" && $4 == "replied" && waiting[depth] == "undo" &&
       $6 == "sent=true") burst_done = 1
   if ($4 == "wrote" && wait_part[depth] == "remainder" && !saved) {
     remainder_plans++
@@ -219,10 +252,20 @@ $3 == "host.mark" && $4 == "end" {
   if (set_len < 0 || top_runs == set_run || top_runs == checked_run) next
   checked_run = top_runs
   r = $0; sub(/.*range=\{/, "", r); sub(/\}.*/, "", r); split(r, a, ", ")
+  # An empty mark while ours is set: the application ended the composition
+  # itself. Not a move, and no ground for none either.
   if (a[1] == "9223372036854775807") next
+  if (a[2] + 0 == 0) { emptied = 1; next }
   if (mark_loc >= 0) compared++
   if (a[2] + 0 != set_len || (mark_loc >= 0 && a[1] + 0 != mark_loc)) moved = 1
+  if (mark_loc >= 0 && a[1] + 0 != mark_loc) relocated = 1
   mark_loc = a[1] + 0
   next
 }
-END { finish_doc() }
+END {
+  if (settle != "") {
+    print (broken ? "broken" : (settle_seen && depth == 0) ? "settled" : "open")
+    exit
+  }
+  finish_doc()
+}
