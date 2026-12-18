@@ -419,7 +419,9 @@ split=$(<"$guest_dir/split_textedit.zsh")
    $e2e == *$'  input_typed=unknown\n  keys \'key code {45'* &&
    $split == *$'input_select=failed\n./tis_tool select'* &&
    $split == *$'  input_typed=unknown\n  editor nihonn'* &&
-   $split == *$'  input_typed=unknown\n  send_key nihonn'* ]] || {
+   $split == *$'  input_typed=unknown\n  send_key nihonn'* &&
+   $split == *$'[[ -z ${input_label-} ]] || input_current=$(setup_source_word "$now" "$HIRAGANA")\n'* &&
+   ${split%%$'\n  trap - EXIT'*} == *$'\ninput_record\n'* ]] || {
   print -u2 'FAIL input stage wiring'; exit 1; }
 [[ $(<"$guest_dir/textedit_setup.zsh") != *input_record* ]] || exit 1
 print 'PASS input stage records'

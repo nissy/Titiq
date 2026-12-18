@@ -221,8 +221,10 @@ No screen text is saved.
   proof document.
 
 A stage that did not run is `not-run`. A stage that ran without an answer
-is `unknown`. Both checks write the line from their EXIT trap, so every way
-out leaves one line per proof. The selected source and the text that reached the document
+is `unknown`. Each check writes the line when the proof ends, and its EXIT
+trap writes any line still pending, so every way out leaves one line per
+proof. In the split check, a stop by the input source check just before a
+key is sent leaves `typed=unknown`. The selected source and the text that reached the document
 are judged separately. The pass condition is still the exact comparison
 of the saved file.
 
