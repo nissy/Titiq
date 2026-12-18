@@ -1,6 +1,7 @@
 // Copyright 2026 Titiq contributors.
 // SPDX-License-Identifier: BSD-3-Clause
 
+import Carbon
 import Foundation
 import TitiqBridge
 import TitiqSplitMark
@@ -23,7 +24,7 @@ struct HostAdapter {
     // the tests supplies its own field state here.
     private let secureInput: () -> Bool
 
-    init(capabilities: FieldCapabilities, secureInput: @escaping () -> Bool = { TitiqSecureInput() }) {
+    init(capabilities: FieldCapabilities, secureInput: @escaping () -> Bool = HostAdapter.secureInput) {
         self.capabilities = capabilities
         self.secureInput = secureInput
     }
@@ -351,9 +352,23 @@ struct HostAdapter {
             case .mark(let text, let selection):
                 let cursor = plan.styling.unspecifiedSelection ? NSRange(location: NSNotFound, length: 0)
                     : NSRange(location: selection.location, length: selection.length)
-                let highlights = plan.styling.highlights.map { NSValue(range: NSRange($0)) }
-                return TitiqSetMarkedText(client, text, cursor, replacement(for: plan), highlights)
+                guard let mark = MarkLook.current.mark(text, highlights: plan.styling.highlights) else { return false }
+                return TitiqSetMarkedText(client, mark, cursor, replacement(for: plan))
             }
         }
+    }
+}
+
+extension HostAdapter {
+    // The process-wide secure input state (Carbon). It throws nothing (#302).
+    nonisolated static func secureInput() -> Bool {
+        #if TITIQ_SWIFT_TRACE
+        TitiqTrace("host.secure begin")
+        #endif
+        let secure = IsSecureEventInputEnabled()
+        #if TITIQ_SWIFT_TRACE
+        if !secure { TitiqTrace("host.secure end protected=0") }
+        #endif
+        return secure
     }
 }

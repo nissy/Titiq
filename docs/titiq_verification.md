@@ -228,10 +228,9 @@ bazelisk test --config=oss_macos --define=TITIQ_SWIFT_INPUT=1 -c opt \
   --features=swift.enable_testing //mac/swift_input:input_contract_test
 ```
 
-For changes to marked text, include `//mac/swift_input:mark_styles_test` in
-both commands. This separate test process compares the bridge's output with
-the system's IMK attributes. The Swift tests use fallback styles and simulated
-input fields. To check the Swift controller in
+For changes to marked text, `MarkLookTests` in `input_contract_test` compares
+the mark Swift builds and the bridge writes with the system's IMK attributes.
+Other Swift tests use simulated input fields. To check the Swift controller in
 TextEdit, [pass the selected package to the VM](titiq_vm.md#run-the-check).
 
 ## The two checkers

@@ -443,7 +443,7 @@ Swift は両構成とも165本中163本合格、保留2本で計16箇所の不�
 
 [EditProofTests](../src/mac/swift_input/tests/EditProofTests.swift) では変換応答を与え、標準の代替属性で本文・下線の範囲、太さ、色、属性の種類、選択位置を照合する。位置は UTF-16 単位。位置属性の照会回数は下線の書き込みまでを対象とし、候補の描画は含めない。
 
-[mark_styles_test](../src/mac/swift_input/tests/MarkStyles_test.mm) は別プロセスで macOS の IMKInputController による通常・強調の属性を製品の初期化関数に渡す。「abcdef」の中の「bc」を強調し、入力欄が受け取った各範囲の属性名・太さを IMK、色を Titiq の指定と照合する。実際の IME 起動や変換応答の生成はこの試験の対象外。
+[MarkLookTests](../src/mac/swift_input/tests/MarkLookTests.swift) は macOS の IMKInputController による通常・強調の属性を製品の初期化関数に渡す。「abcdef」の中の「bc」を強調し、入力欄が受け取った各範囲の属性名・太さを IMK、色を Titiq の指定と照合する。強調が本文の外に出るときは、下線を書かないことも確かめる（[#302](https://github.com/nissy/Titiq/issues/302)）。実際の IME 起動や変換応答の生成はこの試験の対象外。
 
 モードは [CoreTests](../src/mac/swift_input/tests/CoreTests.swift) で要求の種類と順序、応答後の状態を確認する。通信形式や画面の描画は対象外。
 

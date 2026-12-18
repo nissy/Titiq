@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 import AppKit
+import InputMethodKit
 import TitiqBridge
 
 // This object owns SDK references and the synchronous calling stack. Only
@@ -30,6 +31,12 @@ public final class InputDriver: NSObject {
     // The process-wide serial of this driver's latest IMK activation or
     // deactivation. A nested one changes it while IMK is still running.
     @objc public private(set) var switching: UInt64 = 0
+
+    // Each controller sets the look of marks from IMK when it is created.
+    @objc(configureMarkStyles:)
+    public static func configureMarkStyles(_ controller: IMKInputController) {
+        MarkLook.current = MarkLook(controller)
+    }
 
     @objc(initWithSink:)
     public init(sink: TitiqRendererSink) {

@@ -42,7 +42,7 @@
   self = [super initWithServer:server delegate:delegate client:inputClient];
 #endif
   if (!self) return nil;
-  TitiqConfigureMarkStyles(self);
+  [TitiqInputDriver configureMarkStyles:self];
   driver_ = [[TitiqInputDriver alloc] initWithSink:self];
   [[NSBundle mainBundle] loadNibNamed:@"Config" owner:self topLevelObjects:nil];
   return self;
