@@ -11,8 +11,10 @@ readonly enabled_row="$BUNDLE_ID enabled=true selected=false selectable=false"
 readonly disabled_row="$BUNDLE_ID enabled=false selected=false selectable=false"
 readonly mode_row="$BUNDLE_ID.base enabled=true selected=true selectable=true"
 
-# Observation models (#221). A broken observation must not change anything.
-setup_read_sources() {
+# Observation models (#221). A broken observation must not change anything,
+# and it never uses the gate's unbounded reader.
+setup_read_sources() { print -u2 'FAIL observation used the gate reader'; exit 1; }
+setup_observe_read() {
   (( ++observation_reads ))
   [[ $observation == working ]] || return 1
   sources="$enabled_row"$'\n'"$mode_row"
@@ -20,6 +22,7 @@ setup_read_sources() {
 setup_record_source() {
   [[ $observation == working ]] || return 1
   records+=("$1 $2")
+  record_phases+=("$1=${phase-}")
 }
 
 readonly -a sequence=(open-settings ready-before ready ready-after install expand
@@ -43,7 +46,7 @@ setup_action() {
 check_setup() {
   local interrupted=$1 response=$2 command_rc=$3 wanted=$4
   local phase=initial rc=0 expected_rc=4 observed_sources=''
-  local -a calls=() expected=() records=() wanted_records=()
+  local -a calls=() expected=() records=() wanted_records=() record_phases=() wanted_phases=()
   local -i observation_reads=0
   local action
   for action in $sequence; do
@@ -66,13 +69,22 @@ check_setup() {
     elif [[ $command_rc == 0 ]]; then points+=("$wanted")
     fi
   fi
+  # The stop reason is settled before the observation that follows it.
   if [[ $observation == working ]]; then
-    for action in $points; do wanted_records+=("$action titiq=enabled hiragana=enabled"); done
+    for action in $points; do
+      wanted_records+=("$action titiq=enabled hiragana=enabled")
+      case $action in
+        registered) wanted_phases+=("$action=postinstall") ;;
+        allow-clicked) wanted_phases+=("$action=allow") ;;
+        *) wanted_phases+=("$action=$action") ;;
+      esac
+    done
   fi
 
   setup_input || rc=$?
   if [[ $rc != $expected_rc || $phase != "$wanted" || "${(j:,:)calls}" != "${(j:,:)expected}" ||
-        "${(j:,:)records}" != "${(j:,:)wanted_records}" || $observation_reads != ${#points} ]]; then
+        "${(j:,:)records}" != "${(j:,:)wanted_records}" || $observation_reads != ${#points} ||
+        "${(j:,:)record_phases}" != "${(j:,:)wanted_phases}" ]]; then
     print -u2 -r -- "FAIL $interrupted ($response, $command_rc): $phase/$rc, expected $wanted/$expected_rc"
     print -u2 -r -- "actions: $calls"
     print -u2 -r -- "records: $records / $wanted_records"
@@ -285,7 +297,7 @@ check_observe "${enabled_row/true/unknown}"$'\n'"$inactive_mode" 'titiq=unknown 
 check_observe "$enabled_row"$'\n'"$active_mode"$'\ninvalid' 'titiq=unknown hiragana=unknown'
 check_observe '' 'titiq=unknown hiragana=unknown'
 # A failed read or record is reported as unknown and never as a failure.
-setup_read_sources() { (( ++observation_reads )); return 1; }
+setup_observe_read() { (( ++observation_reads )); return 1; }
 () {
   local observation=broken observed_sources=x observation_reads=0 rc=0
   local -a records=()
@@ -358,4 +370,7 @@ loop=$(sed -n '/^on observeSettings(/,/^end observeSettings$/p' "$guest_dir/allo
   print -u2 -r -- "FAIL observation position"; exit 1; }
 [[ ${${loop#*my checkedAllowButton()}%%click allowButton*} != *observe* ]] || exit 1
 grep -q 'observe_sources.zsh; do' "${0:A:h}/run.zsh" || { print -u2 'FAIL helper not sent'; exit 1; }
+grep -qx "setup_observe_read() { sources=\$(/usr/bin/perl -e 'alarm 2; exec @ARGV' ./tis_tool list) }" \
+  "$guest_dir/setup_guest.zsh" || { print -u2 'FAIL unbounded observation read'; exit 1; }
+! grep -q 'setup_read_sources' "$guest_dir/observe_sources.zsh" || { print -u2 'FAIL helper uses gate reader'; exit 1; }
 print 'PASS stop words and observation position'

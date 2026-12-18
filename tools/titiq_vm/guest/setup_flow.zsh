@@ -24,8 +24,11 @@ setup_steps() {
           */(ready|clicked)) word=ui-error ;;
           *) [[ $word == (${(j:|:)~setup_ui_words}) ]] || word=ui-error ;;
         esac
+        # Settle the stop reason before observing, so a slow observation can
+        # never hide it.
+        [[ $action/$word == (ready/ready|allow/clicked) ]] || phase="$action-$word"
         [[ $action == ready ]] || setup_observe "allow-$word"
-        [[ $action/$word == (ready/ready|allow/clicked) ]] || { phase="$action-$word"; return 4; } ;;
+        [[ $action/$word == (ready/ready|allow/clicked) ]] || return 4 ;;
       postinstall) setup_observe registered ;;
     esac
   done
@@ -126,14 +129,15 @@ setup_state_word() {
   esac
 }
 
-# setup_observe <point> [list]: without a list it reads one; with one (even
-# empty) it uses that list, so the caller's gate and the record agree.
+# setup_observe <point> [list]: without a list it reads one through the
+# bounded setup_observe_read, never the gate's setup_read_sources; with one
+# (even empty) it uses that list, so the caller's gate and the record agree.
 setup_observe() {
   local sources=''
   if (( $# > 1 )); then
     sources=$2
   else
-    setup_read_sources 2>/dev/null || sources=''
+    setup_observe_read 2>/dev/null || sources=''
   fi
   setup_observe_quiet "$sources"
   setup_record_source "$1" "$observed_sources" 2>/dev/null || true

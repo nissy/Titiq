@@ -11,11 +11,9 @@ emulate -L zsh
 setopt no_unset pipe_fail
 (( $# == 1 )) || exit 2
 source ./textedit_setup.zsh || exit 4
-# Bound the read so the caller's deadline stays meaningful.
-setup_read_sources() { sources=$(/usr/bin/perl -e 'alarm 2; exec @ARGV' ./tis_tool list) }
 readonly last=$OUT/.source-last
 observed_sources=''
 [[ -f $last && ! -L $last ]] && observed_sources=$(<"$last")
 sources=''
-setup_read_sources 2>/dev/null || sources=''
+setup_observe_read 2>/dev/null || sources=''
 setup_observe_change "$1" "$sources"

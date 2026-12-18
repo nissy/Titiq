@@ -36,4 +36,6 @@ setup_action() {
 }
 
 setup_read_sources() { sources=$(./tis_tool list) }
+# Observation reads (#221) are bounded so they can never hold up a step.
+setup_observe_read() { sources=$(/usr/bin/perl -e 'alarm 2; exec @ARGV' ./tis_tool list) }
 setup_pause() { sleep 0.2 }
