@@ -84,6 +84,23 @@ std::optional<uint64_t> EditNumber(NSNumber *edit) {
   return edit.unsignedLongLongValue;
 }
 
+// One firstRect query. The rectangle is standardized: a right-to-left run can
+// have a negative width (NSTextInputClient.h, IMKInputSession.h). `actual`
+// keeps NSNotFound when the application does not answer.
+struct FirstRect {
+  NSRect rect;
+  NSRange actual;
+};
+FirstRect QueryFirstRect(id client, NSRange range) {
+  NSRange actual = NSMakeRange(NSNotFound, 0);
+  const NSRect rect = [client firstRectForCharacterRange:range actualRange:&actual];
+  return {NSRectFromCGRect(CGRectStandardize(NSRectToCGRect(rect))), actual};
+}
+
+bool Covers(const FirstRect &measured, NSUInteger target) {
+  return titiq::RangeCovers(target, measured.actual.location, measured.actual.length, NSNotFound);
+}
+
 bool StoreBounds(NSRect rect, double x, double y, RendererCommand::Rectangle *box) {
   const double left = x + NSMinX(rect), right = x + NSMaxX(rect);
   const double top = y - NSMaxY(rect), bottom = y - NSMinY(rect);
@@ -102,20 +119,21 @@ template <typename Current>
 std::optional<titiq::Rectangle> MeasureSpan(id client, NSRange mark, NSUInteger position,
                                             const titiq::Rectangle &anchor, const Current &current) {
   if (!mark.length || mark.length > 1024 || position >= mark.length) return std::nullopt;
-  NSRect reference = [client firstRectForCharacterRange:NSMakeRange(mark.location + position, 1)
-                                           actualRange:nullptr];
-  if (!current() || NSIsEmptyRect(reference)) return std::nullopt;
+  const NSUInteger at = mark.location + position;
+  const FirstRect first = QueryFirstRect(client, NSMakeRange(at, 1));
+  const NSRect reference = first.rect;
+  if (!current() || NSIsEmptyRect(reference) || !Covers(first, at)) return std::nullopt;
   const NSUInteger end = NSMaxRange(mark);
   NSUInteger cursor = mark.location;
   NSRect total = NSZeroRect;
   for (int line = 0; cursor < end && line < 64; ++line) {
-    NSRange actual = NSMakeRange(NSNotFound, 0);
-    const NSRect part = [client firstRectForCharacterRange:NSMakeRange(cursor, end - cursor)
-                                             actualRange:&actual];
-    if (!current() || NSIsEmptyRect(part) || actual.location > cursor ||
-        actual.length > end - actual.location || NSMaxRange(actual) <= cursor) return std::nullopt;
-    total = cursor == mark.location ? part : NSUnionRect(total, part);
-    cursor = NSMaxRange(actual);
+    const FirstRect part = QueryFirstRect(client, NSMakeRange(cursor, end - cursor));
+    // Each line must hold the cursor and end within the mark; it may start
+    // before the cursor, as before.
+    if (!current() || NSIsEmptyRect(part.rect) || !Covers(part, cursor) ||
+        part.actual.length > end - part.actual.location) return std::nullopt;
+    total = cursor == mark.location ? part.rect : NSUnionRect(total, part.rect);
+    cursor = NSMaxRange(part.actual);
   }
   if (cursor != end) return std::nullopt;
   RendererCommand::Rectangle bounds;
@@ -137,17 +155,18 @@ std::optional<titiq::Rectangle> MeasureCorrection(id client, NSRange mark, NSUIn
   RendererCommand::Rectangle box;
   @try {
     NSRange target = NSMakeRange(mark.location + start, word.length);
-    NSRange actual = NSMakeRange(NSNotFound, 0);
-    NSRect rect = [client firstRectForCharacterRange:target actualRange:&actual];
+    FirstRect measured = QueryFirstRect(client, target);
     if (!current()) return std::nullopt;
-    if (actual.location == target.location && actual.length && actual.length < target.length) {
+    if (measured.actual.location == target.location && measured.actual.length &&
+        measured.actual.length < target.length) {
       target = NSMakeRange(target.location + tail.location, tail.length);
-      actual = NSMakeRange(NSNotFound, 0);
-      rect = [client firstRectForCharacterRange:target actualRange:&actual];
+      measured = QueryFirstRect(client, target);
       if (!current()) return std::nullopt;
     }
+    // The box must be exactly the word or its last fragment.
     NSScreen *screen = NSScreen.screens.firstObject;
-    if (screen && NSEqualRanges(target, actual) && StoreBounds(rect, 0, NSMaxY(screen.frame), &box)) {
+    if (screen && NSEqualRanges(target, measured.actual) &&
+        StoreBounds(measured.rect, 0, NSMaxY(screen.frame), &box)) {
       return box;
     }
   } @catch (NSException *) {
