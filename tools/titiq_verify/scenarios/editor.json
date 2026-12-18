@@ -775,11 +775,12 @@
     "requires": ["zenz"],
     "config": {"zenz": true, "live_conversion": true},
     "steps": [
+      {"hold_zenz": "かたが"},
       {"type": "kataga", "fast": true},
-      {"pause": 0.19},
+      {"wait_zenz_held": 15},
       {"type": "koru", "fast": true},
       {"wait_zenz": 15},
-      {"check": {"zenz_settled": true, "marked": "肩がこる", "marked_seen": "方がこ"}, "label": "after the keys"},
+      {"check": {"zenz_held_until_key": true, "zenz_settled": true, "marked": "肩がこる", "marked_seen": "方がこ"}, "label": "after the keys"},
       {"key": "Enter"},
       {"check": {"text_suffix": "肩がこる"}, "label": "committed"}
     ]
@@ -817,12 +818,13 @@
     "requires": ["zenz"],
     "config": {"zenz": true, "live_conversion": true},
     "steps": [
+      {"hold_zenz": "かたがこる"},
       {"type": "katagakoru", "fast": true},
-      {"pause": 0.24},
+      {"wait_zenz_held": 15},
       {"key": "Enter", "fast": true},
       {"type": "kyou", "fast": true},
       {"wait_zenz": 15},
-      {"check": {"text": "肩がこる今日", "marked": "今日"}, "label": "committed the checked text, keys after it arrive"},
+      {"check": {"zenz_held_until_key": true, "text": "肩がこる今日", "marked": "今日"}, "label": "committed the checked text, keys after it arrive"},
       {"key": "Enter"}
     ]
   },
@@ -832,11 +834,12 @@
     "requires": ["zenz"],
     "config": {"zenz": true, "live_conversion": true},
     "steps": [
+      {"hold_zenz": "かたがこる"},
       {"type": "katagakoru", "fast": true},
-      {"pause": 0.24},
+      {"wait_zenz_held": 15},
       {"key": "Shift+t", "fast": true},
       {"wait_zenz": 15},
-      {"check": {"text_suffix": "肩がこるT"}, "label": "committed the checked text, then the letter"},
+      {"check": {"zenz_held_until_key": true, "text_suffix": "肩がこるT"}, "label": "committed the checked text, then the letter"},
       {"key": "Enter"}
     ]
   },

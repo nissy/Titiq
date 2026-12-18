@@ -63,6 +63,7 @@
 #include "protocol/user_dictionary_storage.pb.h"
 #include "session/session.h"
 #include "session/session_handler.h"
+#include "session/zenz_client_factory.h"
 #include "session/zenz_test_peer.h"
 #include "zenz/zenz_unix_socket_path.h"
 
@@ -201,6 +202,55 @@ void NoteZenz(const mozc::commands::Output &output, bool callback) {
   g_zenz.debug = output.zenz_live_correction_debug();
 }
 
+// #293: a scenario's "hold_zenz" holds the real Zenz answer for one reading
+// (the first successful check of it) until the next SEND_KEY reaches the
+// session, so that key is typed while the check is in progress. The session
+// still ends a check at its own limit (kZenzLiveHoldMaxMsec, real time):
+// a hold that outlasts it is cancelled and the scenario fails. Shared between
+// the main thread and the Zenz worker: only under `mutex`. The first end
+// stays.
+struct ZenzHold {
+  // kKey: a key arrived while the session still showed the check pending.
+  // kLate: a key arrived, but the session had already given the check up.
+  enum class End { kNone, kKey, kLate, kCancel };
+  std::mutex mutex;
+  std::condition_variable wake;
+  std::string reading;  // Armed while not empty and nothing has ended it.
+  bool holding = false;
+  End end = End::kNone;
+
+  // False when an answer is still held: a second hold would leave it.
+  bool Arm(std::string value) {
+    std::lock_guard lock(mutex);
+    if (holding) return false;
+    reading = std::move(value);
+    end = End::kNone;
+    return true;
+  }
+  void Finish(End how) {
+    if (!holding) return;
+    holding = false;
+    end = how;
+    reading.clear();
+    wake.notify_all();
+  }
+  // The next key is on its way into the session: let the answer go after
+  // it. Only a held answer counts.
+  void KeyArrives(bool pending) {
+    std::lock_guard lock(mutex);
+    Finish(pending ? End::kKey : End::kLate);
+  }
+  bool Holding() {
+    std::lock_guard lock(mutex);
+    return holding;
+  }
+  End Ended() {
+    std::lock_guard lock(mutex);
+    return end;
+  }
+};
+ZenzHold g_hold;
+
 class DirectClient : public mozc::client::Client {
  public:
   explicit DirectClient(std::unique_ptr<mozc::session::Session> s) : session_(std::move(s)) {}
@@ -214,6 +264,9 @@ class DirectClient : public mozc::client::Client {
     c.mutable_input()->set_type(mozc::commands::Input::SEND_KEY);
     *c.mutable_input()->mutable_key() = key;
     *c.mutable_input()->mutable_context() = context;
+    // Here, not after the controller returns: a commit waits in SendKey for
+    // the very answer the hold keeps.
+    g_hold.KeyArrives(g_zenz.pending);
     const bool ok = session_->SendKey(&c);
     *output = c.output();
     if (ok) NoteZenz(*output, false);
@@ -665,6 +718,17 @@ void SettleAll(double max = 8) {
   StopAfterTimeout();
 }
 
+void WaitZenzHeld(double max) {
+  NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:max];
+  SettleKeys(deadline);
+  while (!(g_hold.Holding() && g_zenz.pending) && deadline.timeIntervalSinceNow > 0) Pump();
+  if (g_hold.Holding() && g_zenz.pending) return;
+  Expect(false, "the Zenz check was held in progress before the next key",
+         std::string(g_hold.Holding() ? "held, " : "not held, ") +
+             (g_zenz.pending ? "pending" : "not pending"));
+  StopAfterTimeout();
+}
+
 // "pause": exactly that long, whatever happens meanwhile.
 void Pause(double seconds) {
   NSDate *until = [NSDate dateWithTimeIntervalSinceNow:seconds];
@@ -1102,6 +1166,14 @@ void RunChecks(NSDictionary *want, const std::string &label) {
       const std::string expected = Str(v);
       Expect(!g_zenz.pending && g_zenz.debug == expected, at + "Zenz reason " + expected,
              g_zenz.pending ? "pending" : g_zenz.debug);
+    } else if (k == "zenz_held_until_key") {
+      const ZenzHold::End end = g_hold.Ended();
+      const bool key = end == ZenzHold::End::kKey;
+      Expect(key == [v boolValue], at + "the held Zenz answer waited for a key during the check",
+             key                             ? "a key"
+             : end == ZenzHold::End::kLate   ? "a key after the session gave the check up"
+             : end == ZenzHold::End::kCancel ? "a cancel or a stop"
+                                             : "nothing");
     } else if (k == "zenz_settled") {
       const std::string &debug = g_zenz.debug;
       const bool expected = [v boolValue];
@@ -1320,6 +1392,12 @@ void RunSteps(NSArray *steps) {
     // "wait_zenz": as "wait", without moving the clock: the keys sent, then
     // Zenz's answer, within that many seconds.
     if (step[@"wait_zenz"]) SettleAll([step[@"wait_zenz"] doubleValue]);
+    if (step[@"hold_zenz"]) {
+      Expect(g_hold.Arm(Str(step[@"hold_zenz"])), "no Zenz answer is still held");
+    }
+    // "wait_zenz_held": the keys sent are handled and the held check is
+    // still in progress, so the next key is typed during it (#293).
+    if (step[@"wait_zenz_held"]) WaitZenzHeld([step[@"wait_zenz_held"] doubleValue]);
     if (step[@"times"]) {
       for (int i = 0; i < [step[@"times"] intValue]; ++i) RunSteps(step[@"steps"]);
     }
@@ -1385,6 +1463,55 @@ class ScriptedScorer final : public mozc::session::ZenzClient {
  private:
   const std::string target_;
   const std::string prefer_;
+};
+
+bool HoldsZenz(NSArray *steps) {
+  for (NSDictionary *step in steps) {
+    if (step[@"hold_zenz"] || HoldsZenz(step[@"steps"])) return true;
+  }
+  return false;
+}
+
+// The real scorer, holding its answer for the reading of "hold_zenz" (#293).
+// What Zenz decides is the real one; only when it is returned changes.
+class HeldScorer final : public mozc::session::ZenzClient {
+ public:
+  explicit HeldScorer(std::unique_ptr<mozc::session::ZenzClient> inner) : inner_(std::move(inner)) {}
+
+  bool IsAvailable() const override { return inner_->IsAvailable(); }
+  bool RefusesVerify() override { return inner_->RefusesVerify(); }
+
+  mozc::session::ZenzLiveResponse Convert(const mozc::session::ZenzLiveRequest &request) override {
+    mozc::session::ZenzLiveResponse result;
+    {
+      // A cancel or a stop of this client reaches the scorer it wraps.
+      inner_->ResetCancel();
+      ScopedInterrupt forward(*this, [this] {
+        if (IsStopRequested()) inner_->RequestStop();
+        if (IsCancelRequested()) inner_->RequestCancel();
+      });
+      result = inner_->Convert(request);
+    }
+    // A failed or late answer is never held: the hold is for a real answer.
+    if (!request.verify || !result.ok || result.timeout) return result;
+    // A cancel or a stop ends the hold where it happens, so a key that
+    // arrives after it never counts as the hold's success.
+    ScopedInterrupt interrupt(*this, [] {
+      std::lock_guard lock(g_hold.mutex);
+      g_hold.Finish(ZenzHold::End::kCancel);
+    });
+    std::unique_lock lock(g_hold.mutex);
+    if (g_hold.reading.empty() || g_hold.reading != request.key || g_hold.holding ||
+        g_hold.end != ZenzHold::End::kNone || IsCancelRequested() || IsStopRequested()) {
+      return result;
+    }
+    g_hold.holding = true;
+    g_hold.wake.wait(lock, [&] { return !g_hold.holding; });
+    return result;
+  }
+
+ private:
+  const std::unique_ptr<mozc::session::ZenzClient> inner_;
 };
 
 // A Zenz runtime staged by verify.zsh from the build output (the scorer and
@@ -1564,6 +1691,10 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
   NSDictionary *script = scenario[@"zenz_response"];
   const auto needs = Strings(scenario[@"requires"]);
   const bool real = std::find(needs.begin(), needs.end(), "zenz") != needs.end();
+  if (!real && HoldsZenz(scenario[@"steps"])) {
+    WriteJson(name, "FAIL", "hold_zenz holds the real scorer: it needs requires zenz");
+    return 1;
+  }
   if (script && (real || g_manual || !ScriptedScorer::Valid(script))) {
     WriteJson(name, "FAIL", "zenz_response needs a target and either prefer or wait_for_cancel, "
                             "without a real scorer");
@@ -1649,6 +1780,11 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
   }
   auto handler = std::make_unique<mozc::SessionHandler>(std::move(engine));
   auto session = handler->NewSession();
+  if (real && HoldsZenz(scenario[@"steps"])) {
+    g_log << "Zenz answers held for a key" << std::endl;
+    mozc::session::SessionTestPeer::SetScorer(
+        *session, std::make_unique<HeldScorer>(mozc::session::CreateZenzClient()));
+  }
   if (script) {
     g_log << "scripted Zenz response" << std::endl;
     mozc::session::SessionTestPeer::SetScorer(
