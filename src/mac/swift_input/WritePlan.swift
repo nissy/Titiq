@@ -241,8 +241,7 @@ extension Core {
             var target: Committed?
             // The session undoes only its last commit: with a held prefix,
             // the text after it at the end of what was written (#211).
-            let units = Array(text.utf16)
-            let last = String(decoding: units.dropFirst(min(plan.held, units.count)), as: UTF16.self)
+            let last = String(decoding: text.utf16.dropFirst(plan.held), as: UTF16.self)
             if let change, let id = plan.undoID, outcome != .unlocatedPrefix, !last.isEmpty,
                let span = DocumentRange(location: change.written.end - last.utf16.count,
                                         length: last.utf16.count),

@@ -98,7 +98,7 @@ struct MarkedRange: Equatable, Sendable {
               length <= units.count - location else { return nil }
         func isBoundary(_ offset: Int) -> Bool {
             let index = units.index(units.startIndex, offsetBy: offset)
-            return index == units.endIndex || !(0xDC00...0xDFFF).contains(units[index])
+            return index == units.endIndex || !UTF16.isTrailSurrogate(units[index])
         }
         guard isBoundary(location), isBoundary(location + length) else { return nil }
         self.location = location
