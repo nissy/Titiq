@@ -549,6 +549,11 @@ class Session {
   // Only a commit made by this operation can identify itself to the client
   // and record the corrections it turned down.
   bool undo_entry_pushed_ = false;
+  // The learning of the last commit once typing has taken its text Undo:
+  // when the typed characters are deleted, Backspace deletes that commit's
+  // text again (b8690065). Moved here from the Undo entry, never copied;
+  // ended with text Undo (ClearUndoContext) and by the next commit.
+  uint64_t learning_after_input_ = 0;
 
   std::unique_ptr<ImeContext> CreateContext(
       const EngineInterface& engine) const;
@@ -562,6 +567,11 @@ class Session {
   void PopUndoContext();
   enum class LearningDisposition { kKeep, kRevert, kRevertAll };
   void ResolveLearning(uint64_t& learning_id, LearningDisposition disposition);
+  // The learning of the last commit: the newest Undo entry's, or the one
+  // moved out of text Undo by typing.
+  uint64_t& LastCommitLearning();
+  // ClearUndoContext for an edit of the composition: keeps the learning.
+  void ClearUndoForCompositionEdit();
   // Clear the undo context.
   // This should be called when the composer's preedit or cursor position
   // is updated by non-undo related operations. This achieves intuitive

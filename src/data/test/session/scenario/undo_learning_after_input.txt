@@ -1,0 +1,101 @@
+# Backspace after a commit reverts its learning (b8690065_scenario.txt), also
+# when characters were typed, edited and deleted in between. Anything else
+# that ends text Undo ends it too, and the next commit takes it over.
+
+SEND_KEY	ON
+RESET_CONTEXT
+SET_MOBILE_REQUEST
+UPDATE_MOBILE_KEYBOARD	QWERTY_MOBILE_TO_HIRAGANA	SPACE_OR_CONVERT_KEEPING_COMPOSITION
+SWITCH_COMPOSITION_MODE	HIRAGANA
+
+# 1. Commit "かかかかか", type "ka", move the cursor in it, delete it, then
+#    Backspace: the learning is reverted.
+SEND_KEYS	kakakakaka
+EXPECT_IN_ALL_CANDIDATE_WORDS	かかかかか
+SEND_KEY	Enter
+SEND_KEYS	ka
+SEND_KEY	Left
+SEND_KEY	Right
+SEND_KEY	Backspace
+SEND_KEY	Backspace
+SEND_KEYS	kakaka
+EXPECT_NOT_IN_ALL_CANDIDATE_WORDS	かかかかか
+
+RESET_CONTEXT
+
+# 2. A word converted on a desktop and committed by the next character:
+#    deleting that character, then Backspace, reverts its learning. The
+#    prediction is looked up on mobile, after the Backspace: changing the
+#    request ends text Undo.
+SEND_KEYS	kikiki
+EXPECT_NOT_IN_ALL_CANDIDATE_WORDS	気機器機器
+RESET_CONTEXT
+SET_DEFAULT_REQUEST
+SWITCH_COMPOSITION_MODE	HIRAGANA
+SEND_KEYS	kikikikiki
+SEND_KEY	Space
+SEND_KEY	k
+EXPECT_RESULT	気機器機器
+SEND_KEY	Backspace
+SEND_KEY	Backspace
+SET_MOBILE_REQUEST
+UPDATE_MOBILE_KEYBOARD	QWERTY_MOBILE_TO_HIRAGANA	SPACE_OR_CONVERT_KEEPING_COMPOSITION
+SWITCH_COMPOSITION_MODE	HIRAGANA
+SEND_KEYS	kikiki
+EXPECT_NOT_IN_ALL_CANDIDATE_WORDS	気機器機器
+
+RESET_CONTEXT
+
+# 3. Another commit in between: only the newer learning is reverted.
+SEND_KEYS	kukukukuku
+EXPECT_IN_ALL_CANDIDATE_WORDS	くくくくく
+SEND_KEY	Enter
+SEND_KEYS	sa
+SEND_KEY	Enter
+SEND_KEYS	ke
+SEND_KEY	Backspace
+SEND_KEY	Backspace
+SEND_KEYS	kukuku
+EXPECT_IN_ALL_CANDIDATE_WORDS	くくくくく
+
+RESET_CONTEXT
+
+# 4. The field was reset: the old learning is kept.
+SEND_KEYS	kokokokoko
+EXPECT_IN_ALL_CANDIDATE_WORDS	こここここ
+SEND_KEY	Enter
+SEND_KEYS	ka
+SEND_KEY	Backspace
+RESET_CONTEXT
+SEND_KEY	Backspace
+SEND_KEYS	kokoko
+EXPECT_IN_ALL_CANDIDATE_WORDS	こここここ
+
+RESET_CONTEXT
+
+# 5. The IME was turned off and on: the old learning is kept.
+SEND_KEYS	sasasasasa
+EXPECT_IN_ALL_CANDIDATE_WORDS	さささささ
+SEND_KEY	Enter
+SEND_KEYS	ka
+SEND_KEY	Backspace
+SEND_KEY	OFF
+SEND_KEY	ON
+SWITCH_COMPOSITION_MODE	HIRAGANA
+SEND_KEY	Backspace
+SEND_KEYS	sasasa
+EXPECT_IN_ALL_CANDIDATE_WORDS	さささささ
+
+RESET_CONTEXT
+
+# 6. With learning kept on Undo, nothing is reverted.
+SET_CONFIG	preserve_learning_on_commit_undo	true
+SEND_KEYS	sisisisisi
+EXPECT_IN_ALL_CANDIDATE_WORDS	ししししし
+SEND_KEY	Enter
+SEND_KEYS	ka
+SEND_KEY	Backspace
+SEND_KEY	Backspace
+SEND_KEYS	sisisi
+EXPECT_IN_ALL_CANDIDATE_WORDS	ししししし
+SET_CONFIG	preserve_learning_on_commit_undo	false
