@@ -7,13 +7,17 @@ import TitiqBridge
 @MainActor
 final class MozcLink {
     private let bridge = TitiqMozcBridge()
-    let renderer = TitiqRendererBridge()
+    let renderer: TitiqRendererBridge
     var reconversionLength: UInt32 { bridge.reconversionLength }
 
     // The modifier tracker must see each event once, including when Session
     // asks for a probe before the actual key. The driver pops this frame on
     // return from IMK, even if an intervening activation cancelled the key.
     private var keys: [(ObjectIdentifier, TitiqMappedKey?)] = []
+
+    init(sink: TitiqRendererSink) {
+        renderer = TitiqRendererBridge(sink: sink)
+    }
 
     func prepare() -> Bool { bridge.prepare() }
 

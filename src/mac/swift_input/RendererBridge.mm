@@ -28,12 +28,9 @@ using mozc::commands::Output;
 using mozc::commands::RendererCommand;
 using mozc::commands::SessionCommand;
 
-// RendererReceiver is process-wide. Only one controller owns its windows.
-// Keep the IMK participants weak across run loop turns.
+// RendererReceiver is process-wide. Only the input driver that holds the
+// field owns its windows; the driver tells each bridge through `owner`.
 RendererReceiver *receiver;
-__weak id<TitiqRendererSink> activeSink;
-__weak id activeClient;
-__weak TitiqRendererBridge *presenter;
 
 NSString *ModeIdentifier(int32_t mode) {
   switch (mode) {
@@ -180,6 +177,8 @@ uint64_t PreeditOffset(NSString *text, uint32_t points) {
   std::unique_ptr<mozc::renderer::RendererClient> renderer_;
   __weak id client_;
   __weak id<TitiqRendererSink> sink_;
+  // Bound to client_ and not released since.
+  BOOL presenting_;
   uint64_t revision_;
   std::optional<uint64_t> list_;
   titiq::LayoutMemory layout_;
@@ -191,22 +190,15 @@ uint64_t PreeditOffset(NSString *text, uint32_t points) {
   receiver = value;
 }
 
-+ (void)activateSink:(id<TitiqRendererSink>)sink client:(id)client {
-  if (activeSink == sink && activeClient == client) return;
-  TitiqRendererBridge *old = presenter;
-  presenter = nil;
-  activeSink = sink;
-  activeClient = client;
-  [old forget];
+- (instancetype)initWithSink:(id<TitiqRendererSink>)sink {
+  self = [super init];
+  if (self) sink_ = sink;
+  return self;
 }
 
-+ (void)deactivateSink:(id<TitiqRendererSink>)sink client:(id)client {
-  if (![self ownsClient:client sink:sink]) return;
-  [self activateSink:nil client:nil];
-}
-
-+ (BOOL)ownsClient:(id)client sink:(id<TitiqRendererSink>)sink {
-  return client && sink && client == activeClient && sink == activeSink;
+- (BOOL)owns:(id)client {
+  BOOL (^owner)(id) = self.owner;
+  return client && owner && owner(client);
 }
 
 + (NSNumber *)modeForIdentifier:(id)value {
@@ -220,15 +212,13 @@ uint64_t PreeditOffset(NSString *text, uint32_t points) {
 }
 
 - (BOOL)current:(id)client {
-  return presenter == self && client == client_ &&
-         [TitiqRendererBridge ownsClient:client sink:sink_];
+  return presenting_ && client == client_ && [self owns:client];
 }
 
 - (BOOL)bind:(id)client japaneseLayout:(BOOL)japaneseLayout {
-  if (!activeSink || activeClient != client) return NO;
-  presenter = self;
+  if (![self owns:client]) return NO;
+  presenting_ = YES;
   client_ = client;
-  sink_ = activeSink;
   // Tool results can arrive before any candidate window has been shown.
   receiver.currentController = self;
   if (japaneseLayout) {
@@ -279,14 +269,16 @@ uint64_t PreeditOffset(NSString *text, uint32_t points) {
   layout_ = titiq::LayoutMemory();
 }
 
+- (void)releaseClaim {
+  if (!presenting_) return;
+  presenting_ = NO;
+  [self forget];
+}
+
 - (void)deactivate:(id)client {
   if (client != client_) return;
-  if (presenter == self) {
-    presenter = nil;
-    [self forget];
-  }
+  [self releaseClaim];
   client_ = nil;
-  sink_ = nil;
 }
 
 - (BOOL)verticalForEdit:(NSNumber *)edit {
