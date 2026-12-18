@@ -133,7 +133,8 @@ extension Core {
             guard succeeded, let target = phase.undoTarget else { return finish(frame) }
             return send(.prepareUndo(target.id), frame)
         case .afterPreview:
-            guard succeeded, let original = phase.undoTarget, let preview = facts.reply?.preedit, let cursor = preview.cursor,
+            guard succeeded, let original = phase.undoTarget, let preview = facts.reply?.preedit,
+                  let cursor = preview.cursor,
                   let position = MarkedRange(cursor: cursor, in: preview.text) else { return finish(frame) }
             return write(.mark(preview.text, selection: position), frame, then: .finish, preview: original)
         case .afterSelection:

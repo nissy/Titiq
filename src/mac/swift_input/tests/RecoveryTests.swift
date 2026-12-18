@@ -45,7 +45,7 @@ struct RecoveryTests {
     }
 
     @Test(arguments: [false, true])
-    func UnverifiedRestorationDoesNotCommitOrLearn(live: Bool) throws {
+    func unverifiedRestorationDoesNotCommitOrLearn(live: Bool) throws {
         let rig = try commitForUndo(live: live)
         let doc = rig.document
         rig.duringSend = { driver in
@@ -84,7 +84,7 @@ struct RecoveryTests {
     }
 
     @Test(arguments: [false, true], [false, true])
-    func CommitCompositionChangesTheRevision(live: Bool, composing: Bool) throws {
+    func commitCompositionChangesTheRevision(live: Bool, composing: Bool) throws {
         let rig = try CoreRig(FakeDocument("", selection: 0..<0), live: live)
         if composing { try rig.key(.character, scriptedReply("あ")) }
         rig.clearLog()
@@ -470,7 +470,7 @@ extension RecoveryTests {
         #expect(rig.requests.isEmpty && rig.writes.isEmpty)
     }
 
-    // SplitCommitBlocksReentrantRequestsWhileMarkingItsRemainder.
+    // splitCommitBlocksReentrantRequestsWhileMarkingItsRemainder.
     @Test(arguments: [false, true])
     func keyDuringTheSecondWriteGoesToTheApplication(live: Bool) throws {
         let rig = try CoreRig(live: live)
@@ -544,7 +544,6 @@ extension RecoveryTests {
         #expect(second.mark == nil)
     }
 }
-
 
 extension RecoveryTests {
     @Test(arguments: [false, true])

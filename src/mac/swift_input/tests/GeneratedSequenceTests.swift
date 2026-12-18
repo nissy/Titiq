@@ -104,8 +104,11 @@ struct GeneratedSequenceTests {
                         try #require(driver.document.markedText != nil)
                         try driver.activate(driver.document)
                     }
-                    if stroke == .reactivateDuringSend { rig.duringSend = interrupt }
-                    else { rig.duringWrite = interrupt }
+                    if stroke == .reactivateDuringSend {
+                        rig.duringSend = interrupt
+                    } else {
+                        rig.duringWrite = interrupt
+                    }
                 }
                 input = .enter
                 if editing { commit = pending }

@@ -142,9 +142,9 @@ struct MarkStyle: Sendable {
         highlights = ranges
     }
 
-    // The same style after n held units shown ahead of the reply (#211).
-    init(_ other: MarkStyle, shiftedBy n: Int) {
+    // The same style after `count` held units shown ahead of the reply (#211).
+    init(_ other: MarkStyle, shiftedBy count: Int) {
         unspecifiedSelection = other.unspecifiedSelection
-        highlights = other.highlights.map { ($0.lowerBound + n)..<($0.upperBound + n) }
+        highlights = other.highlights.map { ($0.lowerBound + count)..<($0.upperBound + count) }
     }
 }

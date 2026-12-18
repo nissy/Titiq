@@ -251,9 +251,9 @@ public final class InputDriver: NSObject {
         switch effect {
         case .prepare(let token):
             return HostAdapter.prepare(sender, token: token, current: { valid(token) },
-                                       suppressSuggestion: TitiqSuppressSuggestion) { caps in
+                                       suppressSuggestion: TitiqSuppressSuggestion, configure: { caps in
                 link.configure(client: sender, capabilities: caps, mode: core.mode)
-            }
+            })
         case .refreshSettings(let token, let caps):
             guard valid(token) else { return .settingsRefreshed(token, nil) }
             let settings = link.configure(client: sender, capabilities: caps, mode: core.mode)

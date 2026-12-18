@@ -206,9 +206,9 @@ mozc_objc_test(
 
 mozc_cc_library(
     name = "zenz_context_acquisition",
-    visibility = ["//mac/swift_input:__pkg__"],
     srcs = ["zenz_context_acquisition.cc"],
     hdrs = ["zenz_context_acquisition.h"],
+    visibility = ["//mac/swift_input:__pkg__"],
     deps = ["//base:util"],
 )
 
@@ -335,10 +335,10 @@ mozc_objc_test(
 
 mozc_objc_library(
     name = "renderer_receiver",
-    visibility = ["//mac/swift_input:__pkg__"],
     srcs = ["renderer_receiver.mm"],
     hdrs = ["renderer_receiver.h"],
     sdk_frameworks = ["Foundation"],
+    visibility = ["//mac/swift_input:__pkg__"],
     deps = [
         ":common",
         "//protocol:candidate_window_cc_proto",

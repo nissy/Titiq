@@ -151,7 +151,8 @@ extension Core {
     func reserve(_ callback: Reply.Callback, due: UInt64, _ frame: InputContext) -> Step {
         let id = ReservationID(number())
         reservation = (id, callback, due, phase.mark?.version)
-        return awaitHost(.scheduling(id), frame, .schedule(frame.token, .reserve(id, callback, atUptimeNanoseconds: due)))
+        let reservation = CorrectionSchedule.reserve(id, callback, atUptimeNanoseconds: due)
+        return awaitHost(.scheduling(id), frame, .schedule(frame.token, reservation))
     }
 
     func dispatch(_ callback: Reply.Callback, _ frame: InputContext) -> Step {

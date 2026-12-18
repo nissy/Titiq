@@ -16,7 +16,8 @@ enum Trace {
         case .replied(_, let id, let reply, let protection, _):
             let summary = "replied id=\(id.rawValue) sent=\(reply.sent) consumed=\(reply.consumed == true)"
             guard protection == .normal, reply.privateInput != true else { return summary }
-            return summary + " commit=\(reply.result?.text.utf16.count ?? 0) preedit=\(reply.preedit?.text.utf16.count ?? 0)"
+            let commit = reply.result?.text.utf16.count ?? 0, preedit = reply.preedit?.text.utf16.count ?? 0
+            return summary + " commit=\(commit) preedit=\(preedit)"
         case .wrote(_, let ordinal, let outcome):
             let result: String
             switch outcome {
@@ -57,7 +58,8 @@ enum Trace {
             return "send id=\(request.id.rawValue) kind=\(name)"
         case .perform(.write(let plan)):
             let part = plan.splitPrefix ? "prefix" : (plan.splitMark ? "remainder" : "single")
-            return "write id=\(plan.ordinal.rawValue) action=\(label(plan.action)) part=\(part) proof=\(plan.verification) held=\(plan.held)"
+            return "write id=\(plan.ordinal.rawValue) action=\(label(plan.action)) part=\(part) proof="
+                + "\(plan.verification) held=\(plan.held)"
         case .perform(let effect): return label(effect)
         }
     }

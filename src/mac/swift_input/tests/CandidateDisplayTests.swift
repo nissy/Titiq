@@ -216,7 +216,8 @@ extension CandidateDisplayTests {
         let old = CandidateAction(list: list, kind: .select, category: category, id: id, value: row.value)
         rig.clearLog()
 
-        guard case .perform(.present(let token, .showCandidates(let redisplay, _, _, _, _))) = rig.step(.click(rig.owner))
+        let clicked = rig.step(.click(rig.owner))
+        guard case .perform(.present(let token, .showCandidates(let redisplay, _, _, _, _))) = clicked
         else { throw CoreRig.Failure.unexpectedCommand }
         #expect(redisplay == list)
         try rig.notify(.candidate(token, old))

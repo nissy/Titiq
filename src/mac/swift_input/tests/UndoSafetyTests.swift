@@ -70,7 +70,7 @@ struct UndoSafetyTests {
     // A nonempty selection is an explicit reconversion in this receiver. See
     // explicitSelectionNeverUndoesThePreviousCommit.
     @Test(arguments: [false, true], 0..<4)
-    func UndoRejectsInvalidSelectionBeforeRevertingLearning(live: Bool, row: Int) throws {
+    func undoRejectsInvalidSelectionBeforeRevertingLearning(live: Bool, row: Int) throws {
         let rig = try committed(live, suffix: "日本")
         let reports: [ObservedRange] = [try at(1), .absent, .unavailable, try at(4)]
         rig.document.reportedSelection = reports[row]
@@ -107,7 +107,7 @@ struct UndoSafetyTests {
     }
 
     @Test(arguments: [false, true])
-    func UndoCannotReuseAnIdForAnIdenticalUntaggedCommit(live: Bool) throws {
+    func undoCannotReuseAnIdForAnIdenticalUntaggedCommit(live: Bool) throws {
         let rig = try committed(live)
         rig.document.selection = 0..<2
         try rig.key(.character, scriptedReply(commit: "日本", live: live))
@@ -118,7 +118,7 @@ struct UndoSafetyTests {
     }
 
     @Test(arguments: [false, true], [false, true])
-    func UndoRequiresTheSameTextAtTheSamePosition(live: Bool, readable: Bool) throws {
+    func undoRequiresTheSameTextAtTheSamePosition(live: Bool, readable: Bool) throws {
         let rig = try committed(live)
         if readable { try rig.document.replace("東京", at: 0..<2) }
         rig.document.readable = readable
@@ -128,7 +128,7 @@ struct UndoSafetyTests {
     }
 
     @Test(arguments: [false, true])
-    func UndoNeverReadsOrReusesSecureText(live: Bool) throws {
+    func undoNeverReadsOrReusesSecureText(live: Bool) throws {
         let rig = try committed(live)
         let doc = rig.document
         doc.secure = true
@@ -148,7 +148,7 @@ struct UndoSafetyTests {
     }
 
     @Test(arguments: [false, true])
-    func UndoDoesNotMatchAnotherClientWithTheSameTextAndCaret(live: Bool) throws {
+    func undoDoesNotMatchAnotherClientWithTheSameTextAndCaret(live: Bool) throws {
         let rig = try committed(live)
         let first = rig.document
         // The old test asks from another client that was never activated.
@@ -176,7 +176,7 @@ struct UndoSafetyTests {
     // Read 1 precedes PREPARE_UNDO, 2 follows its reply and 3 is the last
     // check before the preview is marked.
     @Test(arguments: [false, true], [1, 2, 3])
-    func UndoChecksTheCaretAndPrivacyAfterReadingText(live: Bool, read: Int) throws {
+    func undoChecksTheCaretAndPrivacyAfterReadingText(live: Bool, read: Int) throws {
         for secure in [false, true] {
             let rig = try committed(live, suffix: "日本")
             let doc = rig.document
@@ -197,7 +197,7 @@ struct UndoSafetyTests {
     }
 
     @Test(arguments: [false, true])
-    func UndoStopsIfTheClientDeactivatesDuringTheRead(live: Bool) throws {
+    func undoStopsIfTheClientDeactivatesDuringTheRead(live: Bool) throws {
         let rig = try committed(live)
         let doc = rig.document
         let reads = doc.textReads
@@ -216,7 +216,7 @@ struct UndoSafetyTests {
 
 extension UndoSafetyTests {
     @Test(arguments: [false, true])
-    func UndoResponseCannotReplaceOrResetANewerCommit(live: Bool) throws {
+    func undoResponseCannotReplaceOrResetANewerCommit(live: Bool) throws {
         let rig = try committed(live)
         let doc = rig.document
         rig.duringSend = { driver in
@@ -236,7 +236,7 @@ extension UndoSafetyTests {
     }
 
     @Test(arguments: [false, true])
-    func UndoResponseCannotReplaceOrResetANewerComposition(live: Bool) throws {
+    func undoResponseCannotReplaceOrResetANewerComposition(live: Bool) throws {
         let rig = try committed(live)
         let doc = rig.document
         rig.duringSend = { driver in
@@ -252,7 +252,7 @@ extension UndoSafetyTests {
     }
 
     @Test(arguments: [false, true], [false, true])
-    func UndoDiscardsTheResponseIfOnlyTheInputFieldChanged(live: Bool, deactivates: Bool) throws {
+    func undoDiscardsTheResponseIfOnlyTheInputFieldChanged(live: Bool, deactivates: Bool) throws {
         let rig = try committed(live)
         rig.duringSend = { driver in
             try #require(driver.log.last == .prepareUndo(42))
@@ -265,7 +265,7 @@ extension UndoSafetyTests {
     }
 
     @Test(arguments: [false, true], 0..<4)
-    func UndoChecksSelectionAgainWhenTheResponseArrives(live: Bool, row: Int) throws {
+    func undoChecksSelectionAgainWhenTheResponseArrives(live: Bool, row: Int) throws {
         let rig = try committed(live, suffix: "日本")
         let reports: [ObservedRange] = [.absent, .unavailable, try at(1), try at(4)]
         rig.duringSend = { driver in
@@ -278,7 +278,7 @@ extension UndoSafetyTests {
     }
 
     @Test(arguments: [false, true], [false, true])
-    func ReconvertResponseCannotReplaceOrResetANewerEdit(live: Bool, composing: Bool) throws {
+    func reconvertResponseCannotReplaceOrResetANewerEdit(live: Bool, composing: Bool) throws {
         let doc = FakeDocument("前日本後", selection: 1..<3)
         let rig = try CoreRig(doc, live: live)
         rig.viaHost = true
@@ -304,7 +304,7 @@ extension UndoSafetyTests {
 // caret. The original absolute range is the only safe destination.
 extension UndoSafetyTests {
     @Test(arguments: [false, true], [false, true])
-    func RecommitUsesTheVerifiedSpanAtAnInteriorCaret(live: Bool, settled: Bool) throws {
+    func recommitUsesTheVerifiedSpanAtAnInteriorCaret(live: Bool, settled: Bool) throws {
         let rig = try committed(live)
         let doc = rig.document
         let interior: CoreRig.Hook = { _ in doc.selection = 2..<2 }
@@ -333,7 +333,7 @@ extension UndoSafetyTests {
     }
 
     @Test(arguments: [false, true], Ambiguity.allCases)
-    func UndoNeverGuessesBetweenIdenticalSpans(live: Bool, route: Ambiguity) throws {
+    func undoNeverGuessesBetweenIdenticalSpans(live: Bool, route: Ambiguity) throws {
         let doc = FakeDocument("日本", selection: 0..<0)
         if route == .noSurrounding { doc.capabilities.remove(.surroundingText) }
         let rig = try CoreRig(doc, live: live)
@@ -372,7 +372,7 @@ extension UndoSafetyTests {
     }
 
     @Test(arguments: [false, true])
-    func UndoWithMarkAtOldCaretKeepsTextOnNextKey(live: Bool) throws {
+    func undoWithMarkAtOldCaretKeepsTextOnNextKey(live: Bool) throws {
         let word = live ? "きょうはい" : "い"
         let count = word.utf16.count
         let rig = try committed(live, word, prefix: live ? "" : "きょうは")
@@ -397,7 +397,7 @@ extension UndoSafetyTests {
     // suspension while UNDO is in flight now retires that session, so its
     // next character is a new edit after the restored word.
     @Test(arguments: [false, true], Detour.allCases)
-    func UndoChangesOnlyTheVerifiedWordWhenTheNextMarkLooksIdentical(live: Bool, route: Detour) throws {
+    func undoChangesOnlyTheVerifiedWordWhenTheNextMarkLooksIdentical(live: Bool, route: Detour) throws {
         let rig = try committed(live, suffix: "日本")
         let doc = rig.document
         rig.afterWrite = { _ in
@@ -428,7 +428,7 @@ extension UndoSafetyTests {
     }
 
     @Test(arguments: [false, true])
-    func ReturningToSelectedRestoredWordKeepsTheFirstKey(live: Bool) throws {
+    func returningToSelectedRestoredWordKeepsTheFirstKey(live: Bool) throws {
         let rig = try committed(live, suffix: "日本")
         let doc = rig.document
         rig.afterWrite = { _ in
@@ -448,7 +448,7 @@ extension UndoSafetyTests {
     enum Evidence: CaseIterable { case noText, noSelection, changedText }
 
     @Test(arguments: [false, true], Evidence.allCases)
-    func UndoNeedsTextAndCaretToVerifyAnInferredMark(live: Bool, missing: Evidence) throws {
+    func undoNeedsTextAndCaretToVerifyAnInferredMark(live: Bool, missing: Evidence) throws {
         let rig = try committed(live, prefix: "前", suffix: "後")
         let doc = rig.document
         doc.readLimit = 2
@@ -474,7 +474,7 @@ extension UndoSafetyTests {
     }
 
     @Test(arguments: [false, true], [false, true])
-    func FirstKeySurvivesWhenTheAppEndsTheRestoredMark(live: Bool, secure: Bool) throws {
+    func firstKeySurvivesWhenTheAppEndsTheRestoredMark(live: Bool, secure: Bool) throws {
         let rig = try committed(live)
         let doc = rig.document
         reportMarkAtCaret(doc)
@@ -496,7 +496,7 @@ extension UndoSafetyTests {
     }
 
     @Test(arguments: [false, true])
-    func UndoChecksALongerReadingInASizeLimitedClient(live: Bool) throws {
+    func undoChecksALongerReadingInASizeLimitedClient(live: Bool) throws {
         let rig = try committed(live, prefix: "前", suffix: "後")
         rig.document.readLimit = 2
         try rig.notify(.reedit(rig.owner), reply: preview("にほん"), then: preview("にほん"))

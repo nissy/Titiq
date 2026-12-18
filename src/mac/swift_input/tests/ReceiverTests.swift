@@ -306,7 +306,7 @@ extension ReceiverTests {
         #expect(doc.text == "t" && doc.mark == nil)
     }
 
-    // UndoNeverGuessesBetweenIdenticalSpans, protection starting while the
+    // undoNeverGuessesBetweenIdenticalSpans, protection starting while the
     // mark of the first 日本 is reported and ending after the insert: no text
     // is read, and neither identical 日本 is offered for Undo.
     @Test(arguments: [false, true])

@@ -1,0 +1,548 @@
+[
+ {
+  "file": "src/mac/Uninstaller/Uninstall.swift",
+  "rule": "cyclomatic_complexity",
+  "text": "func run(_ system: UninstallSystem) -> UninstallResult {",
+  "value": 11
+ },
+ {
+  "file": "src/mac/swift_input/Contracts.swift",
+  "rule": "file_length",
+  "text": "",
+  "value": 404
+ },
+ {
+  "file": "src/mac/swift_input/EditProof.swift",
+  "rule": "cyclomatic_complexity",
+  "text": "private func ordinaryDestination(_ plan: WritePlan, client: AnyObject,",
+  "value": 27
+ },
+ {
+  "file": "src/mac/swift_input/EditProof.swift",
+  "rule": "cyclomatic_complexity",
+  "text": "static func readText(_ client: AnyObject, range: DocumentRange, text: String? = nil,",
+  "value": 11
+ },
+ {
+  "file": "src/mac/swift_input/EditProof.swift",
+  "rule": "function_body_length",
+  "text": "private func ordinaryDestination(_ plan: WritePlan, client: AnyObject,",
+  "value": 57
+ },
+ {
+  "file": "src/mac/swift_input/HostAdapter.swift",
+  "rule": "cyclomatic_complexity",
+  "text": "func apply(_ plan: WritePlan, to client: AnyObject, current: () -> Bool,",
+  "value": 29
+ },
+ {
+  "file": "src/mac/swift_input/HostAdapter.swift",
+  "rule": "function_body_length",
+  "text": "func apply(_ plan: WritePlan, to client: AnyObject, current: () -> Bool,",
+  "value": 80
+ },
+ {
+  "file": "src/mac/swift_input/HostAdapter.swift",
+  "rule": "type_body_length",
+  "text": "struct HostAdapter {",
+  "value": 290
+ },
+ {
+  "file": "src/mac/swift_input/InputDriver.swift",
+  "rule": "cyclomatic_complexity",
+  "text": "private func execute(_ effect: Effect, _ sender: AnyObject, _ key: NSEvent?) -> Event.Kind {",
+  "value": 24
+ },
+ {
+  "file": "src/mac/swift_input/InputDriver.swift",
+  "rule": "function_body_length",
+  "text": "private func execute(_ effect: Effect, _ sender: AnyObject, _ key: NSEvent?) -> Event.Kind {",
+  "value": 69
+ },
+ {
+  "file": "src/mac/swift_input/InputDriver.swift",
+  "rule": "function_parameter_count",
+  "text": "public func select(_ id: UInt64, kind: Int32, category: Int32, identifier: Int32,",
+  "value": 6
+ },
+ {
+  "file": "src/mac/swift_input/InputDriver.swift",
+  "rule": "type_body_length",
+  "text": "public final class InputDriver: NSObject {",
+  "value": 289
+ },
+ {
+  "file": "src/mac/swift_input/InputState.swift",
+  "rule": "cyclomatic_complexity",
+  "text": "func reduce(_ event: Event) -> Step {",
+  "value": 48
+ },
+ {
+  "file": "src/mac/swift_input/InputState.swift",
+  "rule": "cyclomatic_complexity",
+  "text": "private func complete(_ token: Token, _ completion: Completion, _ event: Event.Kind) -> Step {",
+  "value": 34
+ },
+ {
+  "file": "src/mac/swift_input/InputState.swift",
+  "rule": "cyclomatic_complexity",
+  "text": "private func key(_ target: Owner, _ key: KeyKind, _ now: UInt64, modifier: Bool) -> Step {",
+  "value": 11
+ },
+ {
+  "file": "src/mac/swift_input/InputState.swift",
+  "rule": "cyclomatic_complexity",
+  "text": "private func receive(_ event: Event.Kind, _ call: Exchange, _ prior: EditPhase,",
+  "value": 14
+ },
+ {
+  "file": "src/mac/swift_input/InputState.swift",
+  "rule": "file_length",
+  "text": "",
+  "value": 1264
+ },
+ {
+  "file": "src/mac/swift_input/InputState.swift",
+  "rule": "function_body_length",
+  "text": "func reduce(_ event: Event) -> Step {",
+  "value": 80
+ },
+ {
+  "file": "src/mac/swift_input/InputState.swift",
+  "rule": "function_body_length",
+  "text": "private func complete(_ token: Token, _ completion: Completion, _ event: Event.Kind) -> Step {",
+  "value": 75
+ },
+ {
+  "file": "src/mac/swift_input/InputState.swift",
+  "rule": "large_tuple",
+  "text": "typealias Reservation = (id: ReservationID, callback: Reply.Callback, due: UInt64, edit: EditVersion?)",
+  "reason": "Tuples should have at most 2 members"
+ },
+ {
+  "file": "src/mac/swift_input/InputState.swift",
+  "rule": "type_body_length",
+  "text": "final class Core {",
+  "value": 705
+ },
+ {
+  "file": "src/mac/swift_input/Interrupted.swift",
+  "rule": "cyclomatic_complexity",
+  "text": "func recoveryDestination(_ plan: WritePlan, client: AnyObject, current: () -> Bool) -> Observation? {",
+  "value": 14
+ },
+ {
+  "file": "src/mac/swift_input/Interrupted.swift",
+  "rule": "cyclomatic_complexity",
+  "text": "private func anchoredStatus(_ client: AnyObject, range: DocumentRange, text: String,",
+  "value": 11
+ },
+ {
+  "file": "src/mac/swift_input/Interrupted.swift",
+  "rule": "cyclomatic_complexity",
+  "text": "private func finishInterruptedMark(_ query: RecoveryQuery, client: AnyObject,",
+  "value": 14
+ },
+ {
+  "file": "src/mac/swift_input/Interrupted.swift",
+  "rule": "cyclomatic_complexity",
+  "text": "private static func resolveComposition(_ query: RecoveryQuery, client: AnyObject,",
+  "value": 20
+ },
+ {
+  "file": "src/mac/swift_input/Interrupted.swift",
+  "rule": "function_body_length",
+  "text": "private static func resolveComposition(_ query: RecoveryQuery, client: AnyObject,",
+  "value": 65
+ },
+ {
+  "file": "src/mac/swift_input/Interrupted.swift",
+  "rule": "function_parameter_count",
+  "text": "func checkAnchoredMark(_ client: AnyObject, range: DocumentRange, text: String,",
+  "value": 6
+ },
+ {
+  "file": "src/mac/swift_input/Interrupted.swift",
+  "rule": "function_parameter_count",
+  "text": "private func anchoredStatus(_ client: AnyObject, range: DocumentRange, text: String,",
+  "value": 6
+ },
+ {
+  "file": "src/mac/swift_input/KeyRouting.swift",
+  "rule": "cyclomatic_complexity",
+  "text": "func advance(_ frame: InputContext, _ next: FollowUp) -> Step {",
+  "value": 15
+ },
+ {
+  "file": "src/mac/swift_input/KeyRouting.swift",
+  "rule": "cyclomatic_complexity",
+  "text": "func apply(_ reply: Reply, _ frame: InputContext) -> Step {",
+  "value": 15
+ },
+ {
+  "file": "src/mac/swift_input/KeyRouting.swift",
+  "rule": "cyclomatic_complexity",
+  "text": "func received(_ response: ServerResponse, _ frame: InputContext, then next: FollowUp) -> Step {",
+  "value": 32
+ },
+ {
+  "file": "src/mac/swift_input/KeyRouting.swift",
+  "rule": "cyclomatic_complexity",
+  "text": "func route(_ frame: InputContext) -> Step {",
+  "value": 21
+ },
+ {
+  "file": "src/mac/swift_input/KeyRouting.swift",
+  "rule": "function_body_length",
+  "text": "func received(_ response: ServerResponse, _ frame: InputContext, then next: FollowUp) -> Step {",
+  "value": 72
+ },
+ {
+  "file": "src/mac/swift_input/MozcLink.swift",
+  "rule": "cyclomatic_complexity",
+  "text": "func classify(_ event: NSEvent, mode: InputMode) -> KeyKind? {",
+  "value": 15
+ },
+ {
+  "file": "src/mac/swift_input/MozcLink.swift",
+  "rule": "cyclomatic_complexity",
+  "text": "func send(_ request: Request, event: NSEvent?) -> Reply? {",
+  "value": 23
+ },
+ {
+  "file": "src/mac/swift_input/MozcLink.swift",
+  "rule": "function_body_length",
+  "text": "func send(_ request: Request, event: NSEvent?) -> Reply? {",
+  "value": 51
+ },
+ {
+  "file": "src/mac/swift_input/Recovery.swift",
+  "rule": "cyclomatic_complexity",
+  "text": "func checked(_ status: MarkStatus, _ purpose: CheckPurpose, _ frame: InputContext) -> Step {",
+  "value": 12
+ },
+ {
+  "file": "src/mac/swift_input/Recovery.swift",
+  "rule": "cyclomatic_complexity",
+  "text": "func observed(_ observation: Observation, _ frame: InputContext, then next: FollowUp) -> Step {",
+  "value": 17
+ },
+ {
+  "file": "src/mac/swift_input/Recovery.swift",
+  "rule": "cyclomatic_complexity",
+  "text": "func recovered(_ result: RecoveryResult, _ frame: InputContext, then next: FollowUp) -> Step {",
+  "value": 12
+ },
+ {
+  "file": "src/mac/swift_input/Trace.swift",
+  "rule": "cyclomatic_complexity",
+  "text": "static func event(_ event: Event.Kind) -> String {",
+  "value": 14
+ },
+ {
+  "file": "src/mac/swift_input/Trace.swift",
+  "rule": "cyclomatic_complexity",
+  "text": "static func step(_ step: Step) -> String {",
+  "value": 15
+ },
+ {
+  "file": "src/mac/swift_input/Undo.swift",
+  "rule": "cyclomatic_complexity",
+  "text": "func undoWritten(_ plan: WritePlan, _ outcome: WriteOutcome, _ frame: InputContext,",
+  "value": 12
+ },
+ {
+  "file": "src/mac/swift_input/Undo.swift",
+  "rule": "cyclomatic_complexity",
+  "text": "private static func checkUndoMark(_ client: AnyObject, text: String, range: DocumentRange,",
+  "value": 17
+ },
+ {
+  "file": "src/mac/swift_input/Undo.swift",
+  "rule": "function_body_length",
+  "text": "private static func checkUndoMark(_ client: AnyObject, text: String, range: DocumentRange,",
+  "value": 53
+ },
+ {
+  "file": "src/mac/swift_input/Undo.swift",
+  "rule": "function_parameter_count",
+  "text": "func undoWritten(_ plan: WritePlan, _ outcome: WriteOutcome, _ frame: InputContext,",
+  "value": 6
+ },
+ {
+  "file": "src/mac/swift_input/Undo.swift",
+  "rule": "function_parameter_count",
+  "text": "private static func checkUndoMark(_ client: AnyObject, text: String, range: DocumentRange,",
+  "value": 8
+ },
+ {
+  "file": "src/mac/swift_input/WritePlan.swift",
+  "rule": "cyclomatic_complexity",
+  "text": "func write(_ action: WriteAction, _ frame: InputContext, then next: FollowUp,",
+  "value": 15
+ },
+ {
+  "file": "src/mac/swift_input/WritePlan.swift",
+  "rule": "cyclomatic_complexity",
+  "text": "func written(_ plan: WritePlan, _ outcome: WriteOutcome, _ frame: InputContext,",
+  "value": 14
+ },
+ {
+  "file": "src/mac/swift_input/WritePlan.swift",
+  "rule": "function_body_length",
+  "text": "func write(_ action: WriteAction, _ frame: InputContext, then next: FollowUp,",
+  "value": 76
+ },
+ {
+  "file": "src/mac/swift_input/WritePlan.swift",
+  "rule": "function_parameter_count",
+  "text": "func makeMark(_ text: String, _ selection: MarkedRange, _ styling: MarkStyle,",
+  "value": 6
+ },
+ {
+  "file": "src/mac/swift_input/tests/CoreTests.swift",
+  "rule": "cyclomatic_complexity",
+  "text": "private func complete(_ effect: Effect, reply: inout [Reply], input: FakeSession.Input?) throws -> Event.Kind {",
+  "value": 34
+ },
+ {
+  "file": "src/mac/swift_input/tests/CoreTests.swift",
+  "rule": "cyclomatic_complexity",
+  "text": "private func send(_ kind: Request.Kind, pending: inout [Reply], input: FakeSession.Input?) throws -> Reply {",
+  "value": 18
+ },
+ {
+  "file": "src/mac/swift_input/tests/CoreTests.swift",
+  "rule": "file_length",
+  "text": "",
+  "value": 1026
+ },
+ {
+  "file": "src/mac/swift_input/tests/CoreTests.swift",
+  "rule": "function_body_length",
+  "text": "private func complete(_ effect: Effect, reply: inout [Reply], input: FakeSession.Input?) throws -> Event.Kind {",
+  "value": 132
+ },
+ {
+  "file": "src/mac/swift_input/tests/CoreTests.swift",
+  "rule": "function_body_length",
+  "text": "private func write(_ plan: WritePlan) throws -> WriteOutcome {",
+  "value": 51
+ },
+ {
+  "file": "src/mac/swift_input/tests/CoreTests.swift",
+  "rule": "large_tuple",
+  "text": "var page: (Token, ListID, CandidatePage)?",
+  "reason": "Tuples should have at most 2 members"
+ },
+ {
+  "file": "src/mac/swift_input/tests/CoreTests.swift",
+  "rule": "large_tuple",
+  "text": "var reservation: (Token, ReservationID, UInt64)?",
+  "reason": "Tuples should have at most 2 members"
+ },
+ {
+  "file": "src/mac/swift_input/tests/CoreTests.swift",
+  "rule": "type_body_length",
+  "text": "final class CoreRig {",
+  "value": 397
+ },
+ {
+  "file": "src/mac/swift_input/tests/EditProofTests.swift",
+  "rule": "cyclomatic_complexity",
+  "text": "private func dispatch(_ event: Event.Kind, to rig: CoreRig, client: ProofClient,",
+  "value": 15
+ },
+ {
+  "file": "src/mac/swift_input/tests/EditProofTests.swift",
+  "rule": "file_length",
+  "text": "",
+  "value": 999
+ },
+ {
+  "file": "src/mac/swift_input/tests/EditProofTests.swift",
+  "rule": "function_body_length",
+  "text": "func changingTheTargetDuringContextQueriesCancelsTheUnsentKey(live: Bool, point: ReadPoint) throws {",
+  "value": 55
+ },
+ {
+  "file": "src/mac/swift_input/tests/EditProofTests.swift",
+  "rule": "function_body_length",
+  "text": "private func dispatch(_ event: Event.Kind, to rig: CoreRig, client: ProofClient,",
+  "value": 51
+ },
+ {
+  "file": "src/mac/swift_input/tests/EditProofTests.swift",
+  "rule": "type_body_length",
+  "text": "struct EditProofTests {",
+  "value": 600
+ },
+ {
+  "file": "src/mac/swift_input/tests/GeneratedSequenceTests.swift",
+  "rule": "cyclomatic_complexity",
+  "text": "private func replay(_ strokes: [Stroke], live: Bool) throws -> Mismatch? {",
+  "value": 25
+ },
+ {
+  "file": "src/mac/swift_input/tests/GeneratedSequenceTests.swift",
+  "rule": "function_body_length",
+  "text": "private func replay(_ strokes: [Stroke], live: Bool) throws -> Mismatch? {",
+  "value": 102
+ },
+ {
+  "file": "src/mac/swift_input/tests/InterruptedTests.swift",
+  "rule": "cyclomatic_complexity",
+  "text": "fileprivate func checkSeparateSelection(live: Bool, host: Host) throws {",
+  "value": 20
+ },
+ {
+  "file": "src/mac/swift_input/tests/InterruptedTests.swift",
+  "rule": "cyclomatic_complexity",
+  "text": "func failedReplayKeepsOrphanedMarkThroughTheNextKey(live: Bool, commit: Bool) throws {",
+  "value": 15
+ },
+ {
+  "file": "src/mac/swift_input/tests/InterruptedTests.swift",
+  "rule": "file_length",
+  "text": "",
+  "value": 1133
+ },
+ {
+  "file": "src/mac/swift_input/tests/InterruptedTests.swift",
+  "rule": "function_body_length",
+  "text": "fileprivate func checkSeparateSelection(live: Bool, host: Host) throws {",
+  "value": 80
+ },
+ {
+  "file": "src/mac/swift_input/tests/InterruptedTests.swift",
+  "rule": "function_body_length",
+  "text": "func failedReplayKeepsOrphanedMarkThroughTheNextKey(live: Bool, commit: Bool) throws {",
+  "value": 69
+ },
+ {
+  "file": "src/mac/swift_input/tests/InterruptedTests.swift",
+  "rule": "large_tuple",
+  "text": "let rows: [(Report, Int, Int)] = [",
+  "reason": "Tuples should have at most 2 members"
+ },
+ {
+  "file": "src/mac/swift_input/tests/InterruptedTests.swift",
+  "rule": "large_tuple",
+  "text": "let rows: [(State, String, Int)] = [",
+  "reason": "Tuples should have at most 2 members"
+ },
+ {
+  "file": "src/mac/swift_input/tests/MatrixCases.swift",
+  "rule": "nesting",
+  "text": "enum Candidate: String, Decodable, Sendable {",
+  "reason": "Types should be nested at most 1 level deep"
+ },
+ {
+  "file": "src/mac/swift_input/tests/MatrixCases.swift",
+  "rule": "nesting",
+  "text": "enum Operation: String, Decodable, Sendable {",
+  "reason": "Types should be nested at most 1 level deep"
+ },
+ {
+  "file": "src/mac/swift_input/tests/MatrixReplayTests.swift",
+  "rule": "cyclomatic_complexity",
+  "text": "@MainActor func makeRig(firstChoice: Bool) throws -> CoreRig {",
+  "value": 13
+ },
+ {
+  "file": "src/mac/swift_input/tests/MatrixReplayTests.swift",
+  "rule": "cyclomatic_complexity",
+  "text": "private func exercise(_ item: MatrixCase, list: Bool = false,",
+  "value": 28
+ },
+ {
+  "file": "src/mac/swift_input/tests/MatrixReplayTests.swift",
+  "rule": "function_body_length",
+  "text": "private func exercise(_ item: MatrixCase, list: Bool = false,",
+  "value": 87
+ },
+ {
+  "file": "src/mac/swift_input/tests/RecoveryTests.swift",
+  "rule": "file_length",
+  "text": "",
+  "value": 933
+ },
+ {
+  "file": "src/mac/swift_input/tests/RecoveryTests.swift",
+  "rule": "type_body_length",
+  "text": "struct RecoveryTests {",
+  "value": 261
+ },
+ {
+  "file": "src/mac/swift_input/tests/SplitSafetyTests.swift",
+  "rule": "cyclomatic_complexity",
+  "text": "func firstInsertionCannotGrantPermissionAfterAChange(live: Bool, change: Change) throws {",
+  "value": 16
+ },
+ {
+  "file": "src/mac/swift_input/tests/SplitSafetyTests.swift",
+  "rule": "file_length",
+  "text": "",
+  "value": 1901
+ },
+ {
+  "file": "src/mac/swift_input/tests/SplitSafetyTests.swift",
+  "rule": "large_tuple",
+  "text": "let rows: [(Int32, Int32, String)] = [",
+  "reason": "Tuples should have at most 2 members"
+ },
+ {
+  "file": "src/mac/swift_input/tests/SplitSafetyTests.swift",
+  "rule": "large_tuple",
+  "text": "let rows: [(String, String, Int32, Int32, Int)] = [",
+  "reason": "Tuples should have at most 2 members"
+ },
+ {
+  "file": "src/mac/swift_input/tests/SplitSafetyTests.swift",
+  "rule": "type_body_length",
+  "text": "struct CombinedCommitTests {",
+  "value": 372
+ },
+ {
+  "file": "src/mac/swift_input/tests/TransitionTests.swift",
+  "rule": "cyclomatic_complexity",
+  "text": "private func trace(_ rig: CoreRig, _ input: Event.Kind, _ path: [(Phase, Wait)],",
+  "value": 21
+ },
+ {
+  "file": "src/mac/swift_input/tests/TransitionTests.swift",
+  "rule": "function_body_length",
+  "text": "private func interrupt(_ rig: CoreRig, token: Token? = nil,",
+  "value": 54
+ },
+ {
+  "file": "src/mac/swift_input/tests/TransitionTests.swift",
+  "rule": "function_body_length",
+  "text": "private func trace(_ rig: CoreRig, _ input: Event.Kind, _ path: [(Phase, Wait)],",
+  "value": 69
+ },
+ {
+  "file": "src/mac/swift_input/tests/UndoSafetyTests.swift",
+  "rule": "file_length",
+  "text": "",
+  "value": 1003
+ },
+ {
+  "file": "src/mac/swift_input/tests/WriteBoundaryTests.swift",
+  "rule": "file_length",
+  "text": "",
+  "value": 969
+ },
+ {
+  "file": "src/mac/swift_input/tests/WriteBoundaryTests.swift",
+  "rule": "function_body_length",
+  "text": "func scheduledPageAndCorrectionExpireTogether(live: Bool, change: AfterScheduling) throws {",
+  "value": 52
+ },
+ {
+  "file": "src/mac/swift_input/tests/WriteBoundaryTests.swift",
+  "rule": "function_body_length",
+  "text": "func switchingFieldsKeepsTheOfferedMarkWithItsOriginalClient(live: Bool, point: SwitchPoint) throws {",
+  "value": 52
+ }
+]

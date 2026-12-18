@@ -31,7 +31,7 @@ struct SplitSafetyTests {
     enum Host: CaseIterable { case sameCaret, movedCaret, selectedSuffix, protectionStarts, keepsOldText }
 
     @Test(arguments: [false, true], Host.allCases)
-    func SplitCommitNeverUsesTheMovedSelectionForItsPreedit(_ live: Bool, _ host: Host) throws {
+    func splitCommitNeverUsesTheMovedSelectionForItsPreedit(_ live: Bool, _ host: Host) throws {
         let rig = try start(live)
         let doc = rig.document
         var selectionReads = 0
@@ -72,7 +72,7 @@ struct SplitSafetyTests {
     }
 
     @Test(arguments: [false, true], [false, true])
-    func SplitCommitRecoversOnlyTheUnwrittenPartBeforeTheNextKey(live: Bool, reconnect: Bool) throws {
+    func splitCommitRecoversOnlyTheUnwrittenPartBeforeTheNextKey(live: Bool, reconnect: Bool) throws {
         enum Host { case unnotified, notified, protects }
         for host in [Host.unnotified, .notified, .protects] {
             let rig = try start(live)
@@ -119,7 +119,7 @@ struct SplitSafetyTests {
     }
 
     @Test(arguments: [false, true], [false, true])
-    func SplitCommitUsesTheResultCaretInUtf16(live: Bool, moves: Bool) throws {
+    func splitCommitUsesTheResultCaretInUtf16(live: Bool, moves: Bool) throws {
         let rig = try start(live, text: "😀本箸")
         if moves { rig.afterWrite = { $0.document.selection = 3..<3 } }
         try rig.key(.character, scriptedReply("箸", commit: "😀本", cursorOffset: -1))
@@ -128,7 +128,7 @@ struct SplitSafetyTests {
     }
 
     @Test(arguments: [false, true])
-    func SplitCommitDoesNotFollowAReusedControllerToAnotherField(_ live: Bool) throws {
+    func splitCommitDoesNotFollowAReusedControllerToAnotherField(_ live: Bool) throws {
         let rig = try start(live)
         let first = rig.document
         rig.afterWrite = { $0.document.selection = 3..<4 }
@@ -146,7 +146,7 @@ struct SplitSafetyTests {
     }
 
     @Test(arguments: [false, true], [false, true])
-    func SplitCommitCannotResumeAfterAnotherControllerTakesFocus(live: Bool, duringInsert: Bool) throws {
+    func splitCommitCannotResumeAfterAnotherControllerTakesFocus(live: Bool, duringInsert: Bool) throws {
         let rig = try start(live)
         let doc = rig.document
         rig.afterWrite = { driver in
@@ -163,7 +163,7 @@ struct SplitSafetyTests {
     }
 
     @Test(arguments: [false, true], [false, true])
-    func SplitCommitBlocksReentrantServerRequestsDuringFirstWrite(live: Bool, duringLookup: Bool) throws {
+    func splitCommitBlocksReentrantServerRequestsDuringFirstWrite(live: Bool, duringLookup: Bool) throws {
         let rig = try start(live)
         let native: CoreRig.Hook = { driver in
             let chosen = duringLookup ? 4..<5 : 3..<4
@@ -185,7 +185,7 @@ struct SplitSafetyTests {
     }
 
     @Test(arguments: [false, true])
-    func SplitCommitChecksTheCaretAfterReadingTheLastMark(_ live: Bool) throws {
+    func splitCommitChecksTheCaretAfterReadingTheLastMark(_ live: Bool) throws {
         let rig = try start(live)
         let doc = rig.document
         doc.ignoresReplacement = true
@@ -204,7 +204,7 @@ struct SplitSafetyTests {
     }
 
     @Test(arguments: [false, true], [false, true])
-    func SplitCommitBlocksReentrantRequestsWhileMarkingItsRemainder(live: Bool, deferred: Bool) throws {
+    func splitCommitBlocksReentrantRequestsWhileMarkingItsRemainder(live: Bool, deferred: Bool) throws {
         let rig = try start(live)
         let nested: CoreRig.Hook = { driver in
             #expect(driver.document.mark == 3..<4)
@@ -234,7 +234,7 @@ struct SplitSafetyTests {
     }
 
     @Test(arguments: [false, true], [false, true])
-    func SplitCommitCannotDisableTheNextFreshKey(live: Bool, secure: Bool) throws {
+    func splitCommitCannotDisableTheNextFreshKey(live: Bool, secure: Bool) throws {
         let rig = try start(live, secure: secure)
         let doc = rig.document
         let selections = doc.selectedRangeReads
@@ -294,7 +294,7 @@ extension SplitSafetyTests {
     }
 
     @Test(arguments: [false, true])
-    func UndoReplacesOnlyTheCommittedUtf16Range(_ live: Bool) throws {
+    func undoReplacesOnlyTheCommittedUtf16Range(_ live: Bool) throws {
         let rows: [(String, String, Int32, Int32, Int)] = [
             ("", "日本", 2, 0, 0), ("", "😀", 1, 0, 0), ("", "𠮷野", 2, 0, 0),
             ("前😀", "日本", 2, 0, 0), ("前😀", "𠮷", 1, 0, 0), ("前😀", "👩‍💻", 3, 0, 0),
@@ -319,7 +319,7 @@ extension SplitSafetyTests {
     }
 
     @Test(arguments: [false, true], [false, true])
-    func UndoRequiresTheApplicationToAcceptTheMark(live: Bool, refuses: Bool) throws {
+    func undoRequiresTheApplicationToAcceptTheMark(live: Bool, refuses: Bool) throws {
         let rig = try committed(live)
         rig.document.reportedMark = .absent
         rig.nextWriteApplies = !refuses
@@ -330,7 +330,7 @@ extension SplitSafetyTests {
     }
 
     @Test(arguments: [false, true], [false, true])
-    func UndoRequiresTheSameTextInsideTheMark(live: Bool, atCaret: Bool) throws {
+    func undoRequiresTheSameTextInsideTheMark(live: Bool, atCaret: Bool) throws {
         let rig = try committed(live)
         let doc = rig.document
         rig.afterWrite = { _ in
@@ -348,7 +348,7 @@ extension SplitSafetyTests {
     }
 
     @Test(arguments: [false, true])
-    func UndoWithAReportedMarkButNoMarkedSubstring(_ live: Bool) throws {
+    func undoWithAReportedMarkButNoMarkedSubstring(_ live: Bool) throws {
         let rig = try committed(live)
         rig.afterWrite = { $0.document.readable = false }
         try rig.notify(.reedit(rig.owner), reply: undo(), then: undo())
@@ -360,7 +360,7 @@ extension SplitSafetyTests {
     }
 
     @Test(arguments: [false, true])
-    func UndoWithCaretMarkAndLongerReadingLeavesSuffixAlone(_ live: Bool) throws {
+    func undoWithCaretMarkAndLongerReadingLeavesSuffixAlone(_ live: Bool) throws {
         let rig = try committed(live, suffix: "後段")
         let doc = rig.document
         doc.readLimit = 2
@@ -376,7 +376,7 @@ extension SplitSafetyTests {
     }
 
     @Test(arguments: [false, true], [false, true])
-    func UndoWithoutMarkedRangeDoesNotLeaveAnAmbiguousMark(live: Bool, refuses: Bool) throws {
+    func undoWithoutMarkedRangeDoesNotLeaveAnAmbiguousMark(live: Bool, refuses: Bool) throws {
         let rig = try committed(live)
         rig.document.reportedMark = .absent
         rig.nextWriteApplies = !refuses
@@ -387,7 +387,7 @@ extension SplitSafetyTests {
     }
 
     @Test(arguments: [false, true], [false, true])
-    func UndoWithoutMarkedRangeChecksTheCaretForOverlappingText(live: Bool, refuses: Bool) throws {
+    func undoWithoutMarkedRangeChecksTheCaretForOverlappingText(live: Bool, refuses: Bool) throws {
         let rig = try committed(live, suffix: "語後")
         rig.document.reportedMark = .absent
         rig.nextWriteApplies = !refuses
@@ -397,7 +397,7 @@ extension SplitSafetyTests {
     }
 
     @Test(arguments: [false, true], [false, true])
-    func UndoRestoresOnlyItsOwnMarkOnFailure(live: Bool, disconnected: Bool) throws {
+    func undoRestoresOnlyItsOwnMarkOnFailure(live: Bool, disconnected: Bool) throws {
         let rig = try committed(live, text: "𠮷山")
         try rig.notify(.reedit(rig.owner), reply: undo(), then: scriptedReply(sent: !disconnected))
         #expect(rig.log.contains(.undo(42)))
@@ -407,7 +407,7 @@ extension SplitSafetyTests {
     }
 
     @Test(arguments: [false, true], [false, true])
-    func ReconvertResultReplacesTheSelectionOnlyOnce(live: Bool, reportsMark: Bool) throws {
+    func reconvertResultReplacesTheSelectionOnlyOnce(live: Bool, reportsMark: Bool) throws {
         let doc = FakeDocument("前あ後", selection: 1..<2)
         doc.reportedMark = reportsMark ? .absent : .unavailable
         let rig = try CoreRig(doc, live: live)
@@ -423,7 +423,7 @@ extension SplitSafetyTests {
     }
 
     @Test(arguments: [false, true], [false, true])
-    func ReconvertChecksTheSelectionAndItsTextAfterTheResponse(live: Bool, moved: Bool) throws {
+    func reconvertChecksTheSelectionAndItsTextAfterTheResponse(live: Bool, moved: Bool) throws {
         let doc = FakeDocument("前日本後", selection: 1..<3)
         let rig = try CoreRig(doc, live: live)
         rig.viaHost = true
@@ -443,7 +443,7 @@ extension SplitSafetyTests {
 
 extension SplitSafetyTests {
     @Test(arguments: [false, true])
-    func ReconvertWithoutTextNeverReplacesAnEarlierSelection(_ live: Bool) throws {
+    func reconvertWithoutTextNeverReplacesAnEarlierSelection(_ live: Bool) throws {
         // The integrated three cases plus a present but empty Result.
         for response in [scriptedReply(), scriptedReply(consumed: false), scriptedReply(""),
                          scriptedReply(commit: "")] {
@@ -461,7 +461,7 @@ extension SplitSafetyTests {
     }
 
     @Test(arguments: [false, true], [false, true])
-    func SplitNextKeyChoosesTheCurrentRecoveryRecordOnce(live: Bool, secure: Bool) throws {
+    func splitNextKeyChoosesTheCurrentRecoveryRecordOnce(live: Bool, secure: Bool) throws {
         // kKeepsMark / kEndsMark. The original candidate-only mutation is
         // not an IMK event and cannot be injected through the Swift driver.
         for ends in [false, true] {
@@ -490,7 +490,7 @@ extension SplitSafetyTests {
     }
 
     @Test(arguments: [false, true])
-    func UnwrittenNextKeyRechecksTheOldEditAtEachBoundary(_ live: Bool) throws {
+    func unwrittenNextKeyRechecksTheOldEditAtEachBoundary(_ live: Bool) throws {
         try checkReset(live: live, cancel: true)
     }
 
@@ -516,7 +516,7 @@ extension SplitSafetyTests {
 
 extension SplitSafetyTests {
     @Test(arguments: [false, true])
-    func UndoDoesNotClaimAnIdenticalAdjacentMark(_ live: Bool) throws {
+    func undoDoesNotClaimAnIdenticalAdjacentMark(_ live: Bool) throws {
         let rig = try committed(live, prefix: "", suffix: "日本")
         let doc = rig.document
         rig.afterWrite = { _ in
@@ -534,7 +534,7 @@ extension SplitSafetyTests {
     }
 
     @Test(arguments: [false, true], [false, true])
-    func UndoAtPreviousCaretNeverRedirectsTheNextKeyIntoTheSuffix(live: Bool, reconnect: Bool) throws {
+    func undoAtPreviousCaretNeverRedirectsTheNextKeyIntoTheSuffix(live: Bool, reconnect: Bool) throws {
         let rig = try committed(live, prefix: "", suffix: "日本")
         let doc = rig.document
         doc.readLimit = 2
@@ -558,7 +558,7 @@ extension SplitSafetyTests {
     }
 
     @Test(arguments: [false, true])
-    func UndoRejectsDeletionOutsideTheLastCommit(_ live: Bool) throws {
+    func undoRejectsDeletionOutsideTheLastCommit(_ live: Bool) throws {
         let rows: [(Int32, Int32, String)] = [
             (-3, 2, "よみ"), (-2, -1, "よみ"), (-2, 0, "よみ"), (-2, 3, "よみ"),
             (-1, 1, "よみ"), (1, 2, "よみ"), (-2, 2, "")
@@ -602,7 +602,7 @@ extension SplitSafetyTests {
     }
 
     @Test(arguments: [false, true])
-    func ReplacementRangeIsUsedOnceForTheMarkedText(_ live: Bool) throws {
+    func replacementRangeIsUsedOnceForTheMarkedText(_ live: Bool) throws {
         let doc = FakeDocument("前肩がこる後", selection: 1..<5)
         let rig = try CoreRig(doc, live: live)
         rig.viaHost = true
@@ -636,7 +636,7 @@ extension SplitSafetyTests {
     }
 
     @Test(arguments: [false, true], [false, true])
-    func UndoWithCaretReportedOnlyAfterMarkSupportsCtrlKAndEnter(live: Bool, wholeWord: Bool) throws {
+    func undoWithCaretReportedOnlyAfterMarkSupportsCtrlKAndEnter(live: Bool, wholeWord: Bool) throws {
         let restored = wholeWord ? "日本" : "にほん"
         let suffix = wholeWord ? "" : "日本"
         let rig = try committed(live, prefix: "", suffix: suffix)
@@ -665,37 +665,37 @@ extension SplitSafetyTests {
 // MockClient. Keep both suites' callback timing and next-key checks in sync.
 extension SplitSafetyTests {
     @Test(arguments: [false, true], [false, true])
-    func ProtectedReturnAfterFieldSwitchPreservesChangedMark(live: Bool, secure: Bool) throws {
+    func protectedReturnAfterFieldSwitchPreservesChangedMark(live: Bool, secure: Bool) throws {
         let rig = try start(live, text: "きょう", replyLive: live)
-        let a = rig.document
-        let b = FakeDocument("別欄")
-        try rig.activate(b)
-        try a.replace("あした", cursor: 3..<3)
-        try #require(a.mark == 1..<4 && a.selection == 4..<4)
-        let selections = a.selectedRangeReads
-        let reads = a.textReads
-        a.secure = secure
+        let first = rig.document
+        let second = FakeDocument("別欄")
+        try rig.activate(second)
+        try first.replace("あした", cursor: 3..<3)
+        try #require(first.mark == 1..<4 && first.selection == 4..<4)
+        let selections = first.selectedRangeReads
+        let reads = first.textReads
+        first.secure = secure
         rig.clearLog()
-        try rig.activate(a)
+        try rig.activate(first)
         #expect(rig.writes.isEmpty)
         let answer = try rig.key(.character, scriptedReply("い", live: live), character: "i")
         #expect(answer == .consumed)
-        #expect(a.text == "前あしたい後", "本文 \(a.text.debugDescription)")
-        #expect(a.mark == 4..<5)
-        #expect(a.selection == 5..<5)
-        #expect(b.text == "別欄")
-        #expect(b.mark == nil)
-        #expect(b.selection == 1..<1)
+        #expect(first.text == "前あしたい後", "本文 \(first.text.debugDescription)")
+        #expect(first.mark == 4..<5)
+        #expect(first.selection == 5..<5)
+        #expect(second.text == "別欄")
+        #expect(second.mark == nil)
+        #expect(second.selection == 1..<1)
         #expect(rig.log.filter { $0 == .key || $0 == .commit || $0 == .mark } == [.commit, .key, .mark])
         if secure {
-            #expect(a.selectedRangeReads == selections)
-            #expect(a.textReads == reads)
+            #expect(first.selectedRangeReads == selections)
+            #expect(first.textReads == reads)
             #expect(rig.requests.last?.context.text == .protected)
         }
     }
 
     @Test(arguments: [false, true], [false, true])
-    func SplitCommitSurvivesRepeatedActivationDuringInsert(live: Bool, moved: Bool) throws {
+    func splitCommitSurvivesRepeatedActivationDuringInsert(live: Bool, moved: Bool) throws {
         let rig = try start(live, replyLive: live)
         let doc = rig.document
         rig.afterWrite = { driver in
@@ -730,7 +730,7 @@ extension SplitSafetyTests {
     // Without a mark there is no conversion to continue. Space is then the
     // ordinary key and replaces the selection, whatever happened before it.
     @Test(arguments: [false, true], [false, true])
-    func ReconvertRejectedMarkLeavesSpaceOrdinary(live: Bool, refuses: Bool) throws {
+    func reconvertRejectedMarkLeavesSpaceOrdinary(live: Bool, refuses: Bool) throws {
         let doc = FakeDocument("前日本後", selection: 1..<3)
         let rig = try CoreRig(doc, live: live)
         rig.viaHost = true
@@ -754,7 +754,7 @@ extension SplitSafetyTests {
     }
 
     @Test(arguments: [false, true], [false, true])
-    func SplitCommitUnavailableCaretDefersReturn(live: Bool, unavailable: Bool) throws {
+    func splitCommitUnavailableCaretDefersReturn(live: Bool, unavailable: Bool) throws {
         let rig = try start(live, replyLive: live)
         let doc = rig.document
         rig.afterWrite = { _ in
@@ -1196,7 +1196,7 @@ struct CombinedCommitTests {
     }
 
     @Test(arguments: [false, true], [Field.ordinary, Field.evernote])
-    func SplitCommitRequiresTheWholeOriginalMarkBeforeInserting(live: Bool, field: Field) throws {
+    func splitCommitRequiresTheWholeOriginalMarkBeforeInserting(live: Bool, field: Field) throws {
         for changed in [1..<3, 2..<5] {
             let rig = try converted(.typing, in: field, live: live)
             let doc = rig.document
@@ -1312,7 +1312,7 @@ struct CombinedCommitTests {
 }
 
 extension SplitSafetyTests {
-    // SplitNextKeyChoosesTheCurrentRecoveryRecordOnce: kChangesField.
+    // splitNextKeyChoosesTheCurrentRecoveryRecordOnce: kChangesField.
     // Compare direct activation with InputDriver's deactivate-then-activate.
     @Test(arguments: [false, true], [false, true])
     func switchingFieldsWhileReadingTheSplitMarkRetiresTheKey(live: Bool, secure: Bool) throws {

@@ -30,7 +30,7 @@ jobs:
 
       - name: Lint Swift sources and tests
         shell: bash
-        run: git ls-files -z --cached --others --exclude-standard -- '*.swift' | xargs -0 "$RUNNER_TEMP/swiftlint-tool/swiftlint" lint --strict
+        run: git ls-files -z --cached --others --exclude-standard -- '*.swift' | python3 -I tools/swiftlint_baseline.py check "$RUNNER_TEMP/swiftlint-tool/swiftlint" tools/swiftlint_baseline.json
 
   buildifier:
     runs-on: macos-15

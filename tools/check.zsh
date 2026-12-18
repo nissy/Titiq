@@ -14,7 +14,7 @@
 # no window appears in front of the person working and no key typed here
 # reaches them.
 #
-#   check.zsh [--all | --base=<ref>] [--no-verify] [--no-vm] [--lint-only]
+#   check.zsh [--all | --base=<ref>] [--no-verify] [--no-vm] [--lint-only | --tests-only]
 #
 #   --all        Run every macOS test instead of the affected ones, and the
 #                VM check whatever changed.
@@ -23,6 +23,8 @@
 #   --no-verify  Skip verify.zsh.
 #   --no-vm      Skip the VM check and the tests that run in a VM.
 #   --lint-only  Run the input boundary checks, SwiftLint and buildifier.
+#   --tests-only Run only the Bazel tests the change affects
+#                (tools/check_selection_test.zsh).
 #
 # The VM check runs when something under src/ or tools/titiq_vm/ changed.
 # It and the tests that run in a VM are skipped, with the reason, when Tart or
@@ -52,15 +54,16 @@ readonly BAZEL_OPTS=(-c opt --config=oss_macos)
 die() { print -u2 -- "check: $*"; exit 2; }
 note() { print -- "check: $*"; }
 
-all=0 base=main run_verify=1 run_vm=1 lint_only=0
+all=0 base=main run_verify=1 run_vm=1 only=
 for arg in "$@"; do
   case $arg in
     --all) all=1 ;;
     --base=*) base=${arg#--base=} ;;
     --no-verify) run_verify=0 ;;
     --no-vm) run_vm=0 ;;
-    --lint-only) lint_only=1 ;;
-    -h|--help) sed -n '2,32p' $0; exit 0 ;;
+    --lint-only) only=lint ;;
+    --tests-only) only=tests ;;
+    -h|--help) sed -n '2,34p' $0; exit 0 ;;
     *) die "unknown option: $arg (see --help)" ;;
   esac
 done
@@ -100,7 +103,13 @@ stage_swiftlint() {
     note "no Swift files"
     return 0
   fi
-  (cd $ROOT && swiftlint lint --strict -- $files)
+  # The violations that wait for #316 and #317 are in the baseline; any
+  # other fails. Its rules are in swiftlint_baseline.py, which CI runs too.
+  local python
+  python=$(find_python) || return 1
+  zsh -f "$HERE/swiftlint_baseline_test.zsh" "$python" >/dev/null || return 1
+  (cd $ROOT && print -rn -- ${(pj:\0:)files} |
+    "$python" -I tools/swiftlint_baseline.py check swiftlint tools/swiftlint_baseline.json)
 }
 
 buildifier_version() {
@@ -473,51 +482,39 @@ stage_check_tests() {
   zsh -f "$HERE/check_input_test.zsh" && zsh -f "$HERE/check_selection_test.zsh"
 }
 
-cd $ROOT
-run "Swift input boundaries" stage_input
-run "Launch boundary" stage_launch
-run swiftlint stage_swiftlint
-run buildifier stage_buildifier
-if (( lint_only )); then
-  skip "input boundaries and test selection examples" --lint-only
-  skip "VM setup model" --lint-only
-  skip "XCTest result checks" --lint-only
-  skip "Trace word checks" --lint-only
-  skip "Session result checks" --lint-only
-  skip "Postinstall session steps" --lint-only
-  skip "Installer file checks" --lint-only
-  skip "bazel test" --lint-only
-  skip "window tests (VM)" --lint-only
-  skip verify --lint-only
-  skip vm-e2e --lint-only
-else
-  run "input boundaries and test selection examples" stage_check_tests
-  run "VM setup model" "$HERE/titiq_vm/setup_test.zsh"
-  run "XCTest result checks" "$HERE/titiq_vm/xctests_test.zsh"
-  run "Trace word checks" "$HERE/titiq_vm/trace_words_test.zsh"
-  run "Session result checks" stage_session_results
-  run "Postinstall session steps" "$ROOT/src/mac/postflight_titiq_session_test.zsh"
-  run "Installer file checks" stage_installer_files
-  run "bazel test" stage_test
-  if (( run_vm )); then
-    run "window tests (VM)" stage_window_tests
+# Each stage names its group once: --lint-only runs the lint group and
+# --tests-only the tests group. A stage that is off says why.
+stage() {
+  local name=$1 group=$2 fn=$3 off=${4-}
+  if [[ -n $only && $group != $only ]]; then
+    skip $name --$only-only
+  elif [[ -n $off ]]; then
+    skip $name $off
   else
-    skip "window tests (VM)" --no-vm
+    run $name $fn
   fi
-  if (( run_verify )); then
-    run verify stage_verify
-  else
-    skip verify --no-verify
-  fi
-  if (( failed == 4 )); then
-    skip vm-e2e "window safety stop"
-  elif (( run_vm )); then
-    run vm-e2e stage_vm_e2e
-  else
-    skip vm-e2e --no-vm
-  fi
-fi
+}
 
+cd $ROOT
+stage "Swift input boundaries" lint stage_input
+stage "Launch boundary" lint stage_launch
+stage swiftlint lint stage_swiftlint
+stage buildifier lint stage_buildifier
+stage "input boundaries and test selection examples" checks stage_check_tests
+stage "VM setup model" checks "$HERE/titiq_vm/setup_test.zsh"
+stage "XCTest result checks" checks "$HERE/titiq_vm/xctests_test.zsh"
+stage "Trace word checks" checks "$HERE/titiq_vm/trace_words_test.zsh"
+stage "Session result checks" checks stage_session_results
+stage "Postinstall session steps" checks "$ROOT/src/mac/postflight_titiq_session_test.zsh"
+stage "Installer file checks" checks stage_installer_files
+stage "bazel test" tests stage_test
+stage "window tests (VM)" vm stage_window_tests "$( (( run_vm )) || print -- --no-vm)"
+stage verify verify stage_verify "$( (( run_verify )) || print -- --no-verify)"
+if (( failed == 4 )); then
+  skip vm-e2e "window safety stop"
+else
+  stage vm-e2e vm stage_vm_e2e "$( (( run_vm )) || print -- --no-vm)"
+fi
 print -- "\n== summary"
 print -l -- $results
 exit $failed
