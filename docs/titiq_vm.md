@@ -328,7 +328,9 @@ Run each case once per fresh clone.
   in `trace` mode only. They check whether TextEdit shows the timings of
   #252, #258 and #264. See [write timing in TextEdit](#write-timing-in-textedit).
 - `group1web-on` and `group1web-off` do the same in Safari pages, with a
-  page that moves the mark. See [write timing in Safari](#write-timing-in-safari).
+  page that moves the mark. Also put `tools/titiq_vm/trace_words.awk`
+  (`--put=tools/titiq_vm/trace_words.awk`). See
+  [write timing in Safari](#write-timing-in-safari).
 
 From the repository root, set `stage` to the directory holding `Titiq.pkg`
 and `tis_tool` prepared as in [the standard check](../tools/titiq_vm/e2e_textedit.zsh).
@@ -536,8 +538,9 @@ before the composition (`inserted`, after the first composed text is in the
 field, before the next key) and whether the composition went on after that
 (`insertcomp`). The guest reads the field's text through accessibility as
 in TextEdit. Nothing is saved: `0 0 saved` follows the last Return once
-the trace has one more key run than before it and has stopped growing, the
-text is read and the title shows the field still focused. A Return that
+`trace_words.awk -v settle=<n>`, put in the guest with the package, finds
+that key in the trace and no run open (so its run has ended), the text is
+read and the title shows the field still focused. A Return that
 Titiq consumes without a change still shows in the trace. So the Safari
 words rest on the text shown, not on a file. A run that stops early still
 collects the trace recorded so far, which holds no text.
@@ -550,7 +553,8 @@ the Safari `Split` and `Burst` pages as their TextEdit counterparts. It adds:
 - `QAWMoveE moved=none|reported|replaced|unknown`: as in TextEdit while X
   stays (`text=match`); `replaced` when X is gone (`marker-lost`), the
   composition went on after X with a single end (WebKit may end it later
-  than the page's next tick) and the application reported the mark moved;
+  than the page's next tick) and the application reported the mark at
+  another location, not only with another length;
   otherwise `unknown`. In every document, an empty mark reported is the
   composition ending, not a mark moved.
 - `QAWMoveT mark-moved=yes|no|unknown`, with the page's words, for the

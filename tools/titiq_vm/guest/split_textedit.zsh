@@ -41,7 +41,7 @@ source ./textedit_setup.zsh || exit 4
 phase=preflight
 # A trace holds no text; what it recorded before a stop is still collected.
 rescue_trace() {
-  [[ -n ${trace-} && -f $trace && ! -L $trace && ! -e $OUT/trace.log ]] &&
+  [[ ${trace_ours-0} == 1 && -f $trace && ! -L $trace && ! -e $OUT/trace.log ]] &&
     (( $(stat -f %z "$trace") < 4 * 1024 * 1024 )) && mv "$trace" "$OUT/trace.log"
 }
 trap 'rc=$?; rescue_trace || :; input_record; if (( rc != 0 && rc != 3 )); then print -r -- "$phase rc=$rc" >> "$OUT/.safety-stop"; fi' EXIT
@@ -344,6 +344,8 @@ if [[ $recording == trace ]]; then
   ( setopt no_clobber; umask 077; : > "$trace" )
   [[ -f $trace && ! -L $trace && $(stat -f '%Su:%Lp' "$trace") == admin:600 ]] ||
     stop_check bad-trace
+  # Only this file, made here, is collected after a stop.
+  trace_ours=1
 fi
 save_doc() {
   local i stored=0
@@ -421,6 +423,9 @@ len16() { print $(( $(iconv -f UTF-8 -t UTF-16LE | wc -c) / 2 )); }
 page_words=''
 if [[ $scenario == group1web-* ]]; then
   result=0
+  # The host's checker, put next to the package, decides when a key is handled.
+  [[ -f ./trace_words.awk && ! -L ./trace_words.awk ]] || stop_check missing-checker
+  shasum -a 256 trace_words.awk >> "$OUT/digests.txt"
   evidence=$root/private
   mkdir -m 700 "$evidence"
   app=Safari
@@ -476,18 +481,15 @@ HTML
     done
     stop_check "page-${1%%=*}"
   }
-  # Titiq's key runs in the trace: the last key has been handled once there
-  # is one more and the trace has stopped growing.
+  # Titiq's key runs in the trace. The next key has been handled once
+  # trace_words.awk, reading the runs as the host does, finds its run ended
+  # and no run open.
   trace_keys() { grep -c ' event key ' "$trace" || :; }
   keys_handled() {
-    local i size last=-1
-    for i in {1..50}; do
-      if (( $(trace_keys) > $1 )); then
-        size=$(stat -f %z "$trace")
-        (( size == last )) && return 0
-        last=$size
-      fi
-      sleep 0.2
+    local i
+    for i in {1..100}; do
+      [[ $(awk -v settle=$(( $1 + 1 )) -f ./trace_words.awk /dev/null "$trace") == settled ]] && return 0
+      sleep 0.1
     done
     stop_check unhandled-key
   }

@@ -4,6 +4,10 @@
 # Judges a group1 trace (split_textedit.zsh group1-on|off, group1web-on|off)
 # with fixed words, one line per document (#252, #258, #264):
 #   awk -f trace_words.awk text-words.txt trace.log
+# With -v settle=<n>, it prints instead whether the trace has its n-th key
+# and no run open at the end, so that key's run has ended, by the same
+# reading ("settled"), or not ("open"): the guest waits for a key to be
+# handled.
 # text-words.txt holds "<document> text=match|doubled|prefix|marker-lost|
 # longer|shorter|differ saved16=<n> expected16=<n>" from the guest: a word for
 # the text it observed and the UTF-16 lengths of it and of the expected
@@ -48,7 +52,7 @@ function reset_doc() {
   prefix_ok = 0; prefix_len = -1; remainder_len = -1; remainder_outcome = ""
   content = ""; field = ""; ended = 0; saved = 0; saved_content = ""; doc_unsure = 0
   pending_key = 0; key_unsure = 0; remainder_plans = 0; remainder_writes = 0
-  set_len = -1; set_run = -1; checked_run = -1; mark_loc = -1; compared = 0; moved = 0
+  set_len = -1; set_run = -1; checked_run = -1; mark_loc = -1; compared = 0; moved = 0; relocated = 0
 }
 function add_nested(word) {
   if (index("+" nested "+", "+" word "+") == 0) nested = nested == "" ? word : nested "+" word
@@ -99,11 +103,11 @@ function finish_doc(   text, tail, nest, move, held, seen) {
     # A page that put X before the composition: replaced when X is gone,
     # the composition went on after X until the last Return (one end only;
     # WebKit may end it later, after the page's next tick) and the
-    # application reported the mark moved; otherwise X stayed and the mark
-    # is judged as above.
+    # application reported the mark at another location (not only another
+    # length); otherwise X stayed and the mark is judged as above.
     if (kind[doc] == "move" && text == "marker-lost")
       move = page[doc, "inserted"] == "1" && page[doc, "insertcomp"] == "1" && page[doc, "ends"] == "1" &&
-        moved ? "replaced" : "unknown"
+        relocated ? "replaced" : "unknown"
     else if (kind[doc] == "move" && page[doc, "inserted"] != "1") move = "unknown"
     seen = !compared && !moved ? "unknown" : moved ? "yes" : "no"
   }
@@ -115,7 +119,7 @@ function finish_doc(   text, tail, nest, move, held, seen) {
       " insertcomp=" page[doc, "insertcomp"] " ends=" page[doc, "ends"]
   else print doc " nested=" nest " moved=" move " text=" text
 }
-FNR == NR {
+FILENAME == ARGV[1] {
   if ($2 ~ /^text=(match|doubled|prefix|marker-lost|longer|shorter|differ)$/) {
     texts[$1] = substr($2, 6)
     if ($3 ~ /^saved16=[0-9]+$/) saved16[$1] = substr($3, 9) + 0
@@ -173,6 +177,7 @@ $3 == "imk.handleEvent" {
 }
 $3 == "event" && ($4 in initial) {
   if (depth > 0 && !(depth in waiting)) { broken = 1; next }
+  if ($4 == "key" && ++keys_total == settle + 0) settle_seen = 1
   if (depth == 0) top_runs++
   else if ($4 == "key" && burst) nested_in(depth)
   if (burst && $4 == "key") burst_keys_seen++
@@ -249,7 +254,14 @@ $3 == "host.mark" && $4 == "end" {
   if (a[1] == "9223372036854775807" || a[2] + 0 == 0) next
   if (mark_loc >= 0) compared++
   if (a[2] + 0 != set_len || (mark_loc >= 0 && a[1] + 0 != mark_loc)) moved = 1
+  if (mark_loc >= 0 && a[1] + 0 != mark_loc) relocated = 1
   mark_loc = a[1] + 0
   next
 }
-END { finish_doc() }
+END {
+  if (settle != "") {
+    print ((settle_seen && !broken && depth == 0) ? "settled" : "open")
+    exit
+  }
+  finish_doc()
+}

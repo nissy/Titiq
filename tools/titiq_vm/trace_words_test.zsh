@@ -340,6 +340,21 @@ check observe-moved 'QAWMoveT mark-moved=yes text=differ inserted=1 insertcomp=0
 { move QAWMoveT; key } > $tmp/trace
 check observe-broken 'QAWMoveT mark-moved=unknown text=match inserted=1 insertcomp=1 ends=1' 'QAWMoveT text=match saved16=3 expected16=3 inserted=1 insertcomp=1 ends=1'
 
+# Only a length that changed at the same location is not a move by the page.
+{ move QAWMoveE '0, 1' } > $tmp/trace
+check length-only 'QAWMoveE moved=unknown text=marker-lost' 'QAWMoveE text=marker-lost saved16=2 expected16=3 inserted=1 insertcomp=1 ends=1'
+
+# settle=<n>: whether the run of the n-th key has ended and none is open.
+settle() { awk -v settle=$1 -f $awk_file /dev/null $tmp/trace; }
+{ wid=0; burst_trace } > $tmp/trace
+[[ $(settle 3) == settled && $(settle 9) == open ]] || { print -u2 "FAIL settle ended"; exit 1; }
+{ wid=0; doc QABurst; mark_run 2; key; line "step write id=9 action=commit part=single proof=x $st" } > $tmp/trace
+[[ $(settle 4) == open ]] || { print -u2 "FAIL settle open"; exit 1; }
+{ wid=0; doc QABurst; mark_run 2; key; line "step observe $st"; key; fin; line "event observed $st" } > $tmp/trace
+[[ $(settle 4) == open && $(settle 5) == open ]] || { print -u2 "FAIL settle nested"; exit 1; }
+{ wid=0; doc QABurst; mark_run 2; key; fin; (( seq += 2 )); key; fin } > $tmp/trace
+[[ $(settle 4) == open ]] || { print -u2 "FAIL settle broken"; exit 1; }
+
 # The guest's text words, from its own text_word, in the C locale as over SSH.
 cat > $tmp/text_word.zsh <<'EOF'
 emulate -L zsh
