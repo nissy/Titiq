@@ -528,6 +528,18 @@ A script switch can also be interrupted while checking the mark or waiting
 for the reply. Only send and apply it to the original edit. See
 `ScriptSwitchCannotReplaceANewerEdit`.
 
+**Known limitation (decided 2026-12-18).** While protection is on, Titiq
+finishes its own unchanged mark with the text it displayed, as Google
+Japanese Input and azooKey do in `commitComposition`. If the app changed
+the text inside that mark to another text of the same length, Titiq's text
+replaces the app's edit ([#239](https://github.com/nissy/Titiq/issues/239)).
+Writing nothing instead is not an option: the next key would then replace
+the app's mark and drop the text the user typed. Stopping keys until the
+mark can be read is not an option either: no other input method does that,
+and input would stop while another app leaves secure input on.
+[#285](https://github.com/nissy/Titiq/issues/285) shortens the time this
+applies by treating only the current app's secure input as protection.
+
 While protection is on, the range alone cannot reveal a change of text
 with the same start and length. A client reporting the cursor as the start
 of the mark may also prevent a match. See `FailedReplayDoesNotReinsertAnAlreadyProtectedMark`,
