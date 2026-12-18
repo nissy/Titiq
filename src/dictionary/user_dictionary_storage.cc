@@ -236,9 +236,21 @@ absl::Status UserDictionaryStorage::ExportDictionary(
     const UserDictionaryEntry& entry = dic.entries(i);
     ofs << entry.key() << "\t" << entry.value() << "\t"
         << dictionary::UserPos::GetStringPosType(entry.pos()) << "\t"
-        << entry.comment() << std::endl;
+        << entry.comment() << "\n";
   }
 
+  // Titiq: report a failed write or close, so a caller that replaces an
+  // earlier export only does so with a complete file (#308). Drop this
+  // difference when upstream checks the stream the same way.
+  if (!ofs) {
+    return absl::DataLossError(
+        absl::StrCat("Failed to write export file: ", filename));
+  }
+  ofs.close();
+  if (ofs.fail()) {
+    return absl::DataLossError(
+        absl::StrCat("Failed to close export file: ", filename));
+  }
   return absl::OkStatus();
 }
 
