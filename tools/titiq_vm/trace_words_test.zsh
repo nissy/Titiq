@@ -253,7 +253,7 @@ check nested-elsewhere 'QAUndoBurst nested=prepare-undo+mark-write moved=unknown
   line "step write id=$(( ++wid )) action=commit part=single proof=x $st"; line "event wrote id=$wid outcome=notAttempted $st"
   fin; mark_run 1; burst end } > $tmp/trace
 check insert-of-earlier-doc 'QASplit tail=unknown moved=unknown text=match
-QABurst nested=unknown moved=none text=match' $'QASplit text=match\nQABurst text=match'
+QABurst nested=unknown moved=unknown text=match' $'QASplit text=match\nQABurst text=match'
 # Keys nested outside the burst are not the burst's.
 { wid=0; burst_trace; commit_run 'key; fin' before } > $tmp/trace
 check nested-outside-burst 'QABurst nested=none moved=none text=match' 'QABurst text=match'
@@ -356,6 +356,12 @@ settle() { awk -v settle=$1 -f $awk_file /dev/null $tmp/trace; }
 [[ $(settle 4) == open && $(settle 5) == open ]] || { print -u2 "FAIL settle nested"; exit 1; }
 { wid=0; doc QABurst; mark_run 2; key; fin; (( seq += 2 )); key; fin } > $tmp/trace
 [[ $(settle 4) == broken ]] || { print -u2 "FAIL settle broken"; exit 1; }
+# A timer's run open when the next document starts carries over: readable,
+# settled once it ends, and the new document's words are unknown.
+{ wid=0; doc QAWBurstT; mark_run 2; line "event correctionDue $st"; line "step observe $st"
+  doc QAWBurstE; line "event observed $st"; fin editing editing; key; fin } > $tmp/trace
+[[ $(settle 4) == settled ]] || { print -u2 "FAIL settle carried"; exit 1; }
+check carried $'QAWBurstT nested=unknown moved=unknown text=match\nQAWBurstE nested=unknown moved=unknown text=match' $'QAWBurstT text=match\nQAWBurstE text=match'
 
 # The guest's own send_key and keys_handled over pages, with Titiq faked:
 # each key is a run in the trace. Every call must settle on its own keys.
@@ -381,9 +387,16 @@ editor() {
       print -r -- "100 $(( seq + 2 )) step finish handled field=1 state=editing/editing" >> $trace
     done ) &
 }
+# After each call, every key sent so far has its run ended in the trace.
+sent=0
 for page in A B; do
   print -r -- "0 0 doc QAWSplit$page" >> $trace
-  send_key nihonn; send_key space; send_key ctrlN; send_key returnA; send_key return
+  for op count in nihonn 6 space 1 ctrlN 1 returnA 2 return 1; do
+    send_key $op
+    (( sent += count ))
+    [[ $(trace_keys) == $sent && $(grep '^100 ' $trace | tail -1) == *' step finish '* ]] ||
+      { print -r -- "EARLY $op"; exit 5; }
+  done
   wait
 done
 print "keys=$(trace_keys)"

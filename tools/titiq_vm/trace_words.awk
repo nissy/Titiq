@@ -44,9 +44,11 @@ BEGIN {
   burst_keys["burst"] = 2; burst_keys["undo"] = 4
   pid = ""; last_seq = -1
 }
+# The runs belong to Titiq, not to a document: a run still open when the
+# guest starts the next document carries over, and that document's words are
+# then unknown, without making its trace unreadable.
 function reset_doc() {
-  broken = 0; depth = 0; top_runs = 0
-  delete waiting; delete wait_id; delete permitted; delete wait_part; delete inserted
+  broken = 0; top_runs = 0; carried = depth > 0
   nested = ""
   burst = 0; burst_seen = 0; burst_keys_seen = 0; burst_done = 0
   prefix_ok = 0; prefix_len = -1; remainder_len = -1; remainder_outcome = ""
@@ -64,7 +66,7 @@ function nested_in(d) {
 function finish_doc(   text, tail, nest, move, held, seen) {
   if (doc == "" || settle != "") return
   text = (doc in texts) ? texts[doc] : "unknown"
-  if (broken || depth != 0) { tail = nest = move = "unknown" }
+  if (broken || depth != 0 || carried) { tail = nest = move = "unknown" }
   else {
     # #252, from the first half's write, the second half's and the state the
     # edit is left in (InputState.traceState: remainder or unlocated while
@@ -111,7 +113,7 @@ function finish_doc(   text, tail, nest, move, held, seen) {
     else if (kind[doc] == "move" && page[doc, "inserted"] != "1") move = "unknown"
     seen = moved ? "yes" : !compared || emptied ? "unknown" : "no"
   }
-  if (broken || depth != 0) seen = "unknown"
+  if (broken || depth != 0 || carried) seen = "unknown"
   if (kind[doc] == "split") print doc " tail=" tail " moved=" move " text=" text
   else if (kind[doc] == "move") print doc " moved=" move " text=" text
   else if (kind[doc] == "observe")
