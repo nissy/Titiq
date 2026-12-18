@@ -324,6 +324,10 @@ Run each case once per fresh clone.
   respectively. Run [everyday typing](#everyday-typing-in-textedit) with
   `recording=normal` for each setting.
 
+- `group1-on` and `group1-off` use MS-IME with live conversion on and off,
+  in `trace` mode only. They check whether TextEdit shows the timings of
+  #252, #258 and #264. See [write timing in TextEdit](#write-timing-in-textedit).
+
 From the repository root, set `stage` to the directory holding `Titiq.pkg`
 and `tis_tool` prepared as in [the standard check](../tools/titiq_vm/e2e_textedit.zsh).
 Set `out` to a new output directory, `scenario` to one of the cases above
@@ -422,6 +426,48 @@ also finish successfully. Its zero-test summary alone cannot prove that
 XCTest passed. Check each bundle's `test.log` for the failing step.
 `tools/check.zsh` also runs `tools/titiq_vm/xctests_test.zsh` locally
 with sample results, even with `--no-vm`.
+
+### Write timing in TextEdit
+
+`group1-on` and `group1-off` confirm Japanese input as `daily-*` do, then
+use three new documents. Before each one the guest adds the line
+`0 0 doc <document>` to the trace.
+
+| Document | Keys | Expected | Question |
+| --- | --- | --- | --- |
+| `QASplit` | `kyouhaiitenki`, Space, Ctrl+N, Return | 今日はいい天気 | #252: is the second half written after the first? |
+| `QABurst` | `nihonn`, Space, then Return and `a` in one call, Return | 日本あ | #258: does `a` arrive inside the commit's write? |
+| `QAUndoBurst` | `nihonn`, Space, Return, then Kana twice, `h` and `a` in one call, Return | 日本は | #258: does a key arrive inside the UNDO request? |
+
+The guest compares each saved document with the expected text and writes
+only a fixed word to `text-words.txt`: `match`, `longer`, `shorter` or
+`differ`. On the host, judge the trace:
+
+```sh
+awk -f tools/titiq_vm/trace_words.awk "$out/text-words.txt" "$out/trace.log"
+```
+
+It prints one line per document:
+
+- `tail=written|waiting|lost|doubled|unknown` (#252): `written` when the
+  second half's write was confirmed and the text matched, `waiting` when
+  the text matched without that confirmed write.
+- `nested=none|write|undo|unknown` (#258): a key event between `step write`
+  and its `event wrote` (also when the write was never issued), or between
+  `step send … kind=undo` and its `event replied`.
+- `moved=none|reported|unknown` (#264): `reported` when TextEdit answered a
+  mark of another length than our last `setMark`, or at another location
+  without a write of ours, while the text still matched.
+
+Each word is `unknown` when the trace has more than one process, its
+sequence numbers go back, or it lacks the steps the question needs.
+`trace_words_test.zsh` holds model traces for every word and checks that the
+product still writes the trace words the checker reads.
+
+These runs send keys with `osascript` and record a trace, which changes the
+timing. A `nested=none` result does not show that a physical key can never
+arrive inside a write. A deliberate move of the mark (#264) needs the Safari
+test page, which is not part of these scenarios.
 
 To run another script in a throwaway VM:
 
