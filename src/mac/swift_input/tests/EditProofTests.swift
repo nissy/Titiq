@@ -63,13 +63,26 @@ private final class ProofClient: NSObject {
         return selection
     }
 
-    @objc(attributedSubstringFromRange:)
-    func read(_ range: NSRange) -> NSAttributedString? {
+    // The range the application names for its answer: the request unless
+    // set; nil leaves it unset.
+    var answeredRange: ((NSRange) -> NSRange?)?
+    // The text it returns instead of the document's, if set.
+    var answeredText: String?
+
+    @objc(stringFromRange:actualRange:)
+    func read(_ range: NSRange, actualRange: NSRangePointer?) -> String? {
         reads.append(range)
         onRead?()
         let reported = reportedDocument ?? document
         guard range.length <= limit, NSMaxRange(range) <= reported.utf16.count else { return nil }
-        return NSAttributedString(string: (reported as NSString).substring(with: range))
+        guard let answered = answeredRange.map({ $0(range) }) ?? range else {
+            return (reported as NSString).substring(with: range)
+        }
+        actualRange?.pointee = answered
+        if let answeredText { return answeredText }
+        // A part of the request comes back as that part's text.
+        let inside = answered.location >= range.location && NSMaxRange(answered) <= NSMaxRange(range)
+        return (reported as NSString).substring(with: inside ? answered : range)
     }
 
     @objc(setMarkedText:selectionRange:replacementRange:)
@@ -528,6 +541,55 @@ struct EditProofTests {
         #expect(valid == .current)
         #expect(client.reads.map(\.length) == [3, 1, 2])
         #expect(client.reads.map(\.location) == [1, 1, 2])
+    }
+
+    // #282: the range the application names for its text. A missing answer
+    // falls back to the length; another range is never the requested text,
+    // even when the text itself matches, nor in one piece of a split read.
+    @Test func aReadNamingAnotherRangeIsContradicted() throws {
+        let client = ProofClient()
+        client.document = "前にほん後"
+        let span = try #require(DocumentRange(location: 1, length: 3))
+        #expect(HostAdapter.readText(client, range: span) { true } == .text("にほん"))
+        client.answeredRange = { _ in nil }
+        #expect(HostAdapter.readText(client, range: span) { true } == .text("にほん"))
+        client.answeredRange = { NSRange(location: $0.location + 1, length: $0.length) }
+        #expect(HostAdapter.readText(client, range: span) { true } == .contradicted)
+        client.answeredRange = { $0.length == 1 ? NSRange(location: 0, length: 1) : $0 }
+        client.limit = 2
+        client.reads = []
+        #expect(HostAdapter.readText(client, range: span, text: "にほん", knownLength: 2) { true }
+                == .contradicted)
+        #expect(client.reads.map(\.length) == [3, 2, 1])
+        // Text of another length than the range it is answered for, even
+        // the exact one.
+        client.limit = Int.max
+        client.answeredRange = { $0 }
+        client.answeredText = "にほ"
+        #expect(HostAdapter.readText(client, range: span) { true } == .contradicted)
+        client.answeredRange = { NSRange(location: $0.location, length: 2) }
+        client.answeredText = "に"
+        #expect(HostAdapter.readText(client, range: span) { true } == .contradicted)
+        client.answeredText = nil
+        // A contradiction outlasts a field that cannot be read just after.
+        client.limit = Int.max
+        client.answeredRange = { NSRange(location: $0.location + 1, length: $0.length) }
+        var calls = 0
+        #expect(HostAdapter.readText(client, range: span) { calls += 1; return calls == 1 } == .contradicted)
+    }
+
+    // An application that shortens a read at a limit answers for the part
+    // it returns: not a contradiction, and the split read still serves.
+    @Test func aShortenedReadFallsBackToTheSplitRead() throws {
+        let client = ProofClient()
+        client.document = "前にほん後"
+        client.answeredRange = { NSRange(location: $0.location, length: min($0.length, 2)) }
+        let span = try #require(DocumentRange(location: 1, length: 3))
+        #expect(HostAdapter.readText(client, range: span) { true } == .unreadable)
+        client.reads = []
+        #expect(HostAdapter.readText(client, range: span, text: "にほん", knownLength: 2) { true }
+                == .text("にほん"))
+        #expect(client.reads.map(\.length) == [3, 2, 1])
     }
 
     @Test func adjacentMatchingWordCannotProveTheOriginalMark() throws {

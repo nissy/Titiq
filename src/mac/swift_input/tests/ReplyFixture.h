@@ -26,7 +26,7 @@ FOUNDATION_EXPORT TitiqKeyReply *TitiqImmediateReply(BOOL reconvert);
 @property(nonatomic, copy, nullable) void (^onRead)(void);
 - (NSRange)selectedRange;
 - (NSUInteger)length;
-- (nullable NSAttributedString *)attributedSubstringFromRange:(NSRange)range;
+- (nullable NSString *)stringFromRange:(NSRange)range actualRange:(nullable NSRangePointer)actualRange;
 @end
 
 NS_ASSUME_NONNULL_END

@@ -101,7 +101,7 @@ struct HostAdapter {
         guard capabilities.contains(.selectedRange), stable() else { return .forbidden }
         guard case .value(let range) = Self.selected(client), stable() else { return .unavailable }
         guard range.length > 0 else { return .absent }
-        guard let text = TitiqReadText(client, range.native, false), stable(),
+        guard let text = TitiqReadText(client, range.native, false, nil), stable(),
               Self.selected(client) == .value(range), stable(),
               let result = SelectedText(range: range, text: text) else { return .unavailable }
         return .value(result)
@@ -181,7 +181,7 @@ struct HostAdapter {
         if position == 0 { return "" }
         for read in TitiqPrecedingReads(UInt(position), limit) {
             guard current() else { return nil }
-            let answer = TitiqReadText(client, read.rangeValue, true)
+            let answer = TitiqReadText(client, read.rangeValue, true, nil)
             guard current() else { return nil }
             if let answer, !answer.isEmpty { return answer }
         }

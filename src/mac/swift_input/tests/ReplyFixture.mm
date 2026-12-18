@@ -87,14 +87,15 @@ TitiqKeyReply *TitiqImmediateReply(BOOL reconvert) {
   return _document.length;
 }
 
-- (NSAttributedString *)attributedSubstringFromRange:(NSRange)range {
+- (NSString *)stringFromRange:(NSRange)range actualRange:(NSRangePointer)actualRange {
   [_reads addObject:[NSValue valueWithRange:range]];
   if (_onRead) _onRead();
   if (range.length > _limit) {
     [NSException raise:NSRangeException format:@"read of %lu units", static_cast<unsigned long>(range.length)];
   }
   if (NSMaxRange(range) > _document.length) return nil;
-  return [[NSAttributedString alloc] initWithString:[_document substringWithRange:range]];
+  if (actualRange) *actualRange = range;
+  return [_document substringWithRange:range];
 }
 
 @end

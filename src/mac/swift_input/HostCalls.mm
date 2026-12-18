@@ -121,14 +121,36 @@ NSInteger TitiqDocumentLength(id client) {
   }
 }
 
-NSString *TitiqReadText(id client, NSRange range, BOOL preceding) {
+NSString *TitiqReadText(id client, NSRange range, BOOL preceding, TitiqReadAnswer *outAnswer) {
+  TitiqReadAnswer ignored;
+  TitiqReadAnswer &answer = outAnswer ? *outAnswer : ignored;
+  answer = TitiqReadAnswerUnanswered;
   @try {
     TRACE_BEGIN("read");
-    NSString *text = [[(id<IMKTextInput>)client attributedSubstringFromRange:range] string];
+    NSRange actual = NSMakeRange(NSNotFound, 0);
+    NSString *text = [(id<IMKTextInput>)client stringFromRange:range actualRange:&actual];
     const NSUInteger length = text ? text.length : 0;
-    TRACE_END("read", "range=%@ preceding=%d present=%d length=%lu", NSStringFromRange(range),
-              preceding, text != nil, static_cast<unsigned long>(length));
+    if (actual.location != NSNotFound) {
+      const bool inside = actual.location >= range.location && actual.length <= range.length &&
+                          NSMaxRange(actual) <= NSMaxRange(range);
+      const bool fits = preceding ? NSMaxRange(actual) == NSMaxRange(range)
+                                  : NSEqualRanges(actual, range);
+      // Text that does not fill the range it is answered for contradicts it.
+      const bool filled = !text || length == actual.length;
+      answer = !inside || !filled ? TitiqReadAnswerContradicted
+               : fits && text     ? TitiqReadAnswerMatched
+                                  : TitiqReadAnswerPartial;
+    }
+    // Positions only: the answer carries no text.
+    TRACE_END("read", "range=%@ preceding=%d present=%d length=%lu answer=%s actual=%@",
+              NSStringFromRange(range), preceding, text != nil, static_cast<unsigned long>(length),
+              answer == TitiqReadAnswerMatched       ? "matched"
+              : answer == TitiqReadAnswerUnanswered ? "unanswered"
+              : answer == TitiqReadAnswerPartial    ? "partial"
+                                                     : "contradicted",
+              NSStringFromRange(actual));
     if (!text || length > range.length) return nil;
+    if (answer == TitiqReadAnswerPartial || answer == TitiqReadAnswerContradicted) return nil;
     // Swift String repairs unpaired surrogates. Trim only the edges of a
     // bounded prefix, and reject malformed exact reads before bridging.
     if (preceding && text.length) {
