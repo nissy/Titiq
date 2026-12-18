@@ -67,16 +67,38 @@ bool MacProcess::OpenBrowserForMac(const absl::string_view url) {
   return success;
 }
 
+namespace {
+// Asks NSWorkspace to open the application and returns without waiting: its
+// completion can wait for the user, e.g. for an authorization dialog. A
+// missing application is one of the failures NSWorkspace reports there. Only
+// the application's name is logged, never the environment.
+bool RequestApplicationLaunch(NSURL *url, NSDictionary *environment, bool bundled) {
+  if (!url.fileURL) return false;
+  NSWorkspaceOpenConfiguration *configuration = [NSWorkspaceOpenConfiguration configuration];
+  configuration.environment = environment ?: @{};
+  // A Titiq tool opens from the bundle that holds this server, not another
+  // copy with the same identifier.
+  if (bundled) configuration.allowsRunningApplicationSubstitution = NO;
+  NSString *name = url.lastPathComponent;
+  [[NSWorkspace sharedWorkspace]
+      openApplicationAtURL:url
+             configuration:configuration
+         completionHandler:^(NSRunningApplication *app, NSError *error) {
+           if (!app) LOG(ERROR) << "Cannot open " << name.UTF8String << ": " << error.code;
+         }];
+  return true;
+}
+}  // namespace
+
 bool MacProcess::OpenApplication(const absl::string_view path) {
   NSString *nsStr = [[NSString alloc] initWithBytes:path.data()
                                              length:path.size()
                                            encoding:NSUTF8StringEncoding];
-  [[NSWorkspace sharedWorkspace] launchApplication:nsStr];
-  return true;
+  if (nsStr.length == 0) return false;
+  return RequestApplicationLaunch([NSURL fileURLWithPath:nsStr isDirectory:YES], @{}, false);
 }
 
-namespace {
-bool LaunchMozcToolInternal(absl::string_view tool_name, NSDictionary *environment) {
+MacToolLaunch MacToolLaunchFor(absl::string_view tool_name, NSDictionary *environment) {
   // If normal expected tool_name is specified, we invoke specific application.
   NSString *appName = nil;
   if (tool_name == "about_dialog") {
@@ -106,10 +128,13 @@ bool LaunchMozcToolInternal(absl::string_view tool_name, NSDictionary *environme
     environment = @{@"FLAGS_mode" : @(std::string(tool_name).c_str())};
     toolAppPath = [toolAppPath stringByAppendingPathComponent:@kProductPrefix "Tool.app"];
   }
-  NSURL *url = [NSURL fileURLWithPath:toolAppPath isDirectory:YES];
-  NSDictionary *configuration = @{NSWorkspaceLaunchConfigurationEnvironment:environment};
-  return [[NSWorkspace sharedWorkspace] launchApplicationAtURL:url
-      options:NSWorkspaceLaunchDefault configuration:configuration error:nil] != nil;
+  return {[NSURL fileURLWithPath:toolAppPath isDirectory:YES], environment ?: @{}};
+}
+
+namespace {
+bool LaunchMozcToolInternal(absl::string_view tool_name, NSDictionary *environment) {
+  const MacToolLaunch launch = MacToolLaunchFor(tool_name, environment);
+  return RequestApplicationLaunch(launch.url, launch.environment, true);
 }
 }  // namespace
 

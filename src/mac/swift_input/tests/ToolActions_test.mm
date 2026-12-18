@@ -244,12 +244,14 @@ TEST(SwiftToolActions, MenuOutletsAndActions) {
   self.opens++;
   return YES;
 }
-- (NSRunningApplication *)launchApplicationAtURL:(NSURL *)url options:(NSWorkspaceLaunchOptions)options
-                                   configuration:(NSDictionary *)configuration error:(NSError **)error {
+- (void)openApplicationAtURL:(NSURL *)url
+               configuration:(NSWorkspaceOpenConfiguration *)configuration
+           completionHandler:(void (^)(NSRunningApplication *, NSError *))completion {
   self.application = url.lastPathComponent;
-  self.environment = configuration[NSWorkspaceLaunchConfigurationEnvironment];
+  self.environment = configuration.environment;
   self.launches++;
-  return nil;  // Include a failed launch followed by an empty selection.
+  // Include a failed launch followed by an empty selection.
+  if (completion) completion(nil, [NSError errorWithDomain:NSCocoaErrorDomain code:4 userInfo:nil]);
 }
 @end
 
@@ -268,15 +270,15 @@ TEST(SwiftToolActions, LaunchesUseTheCorrectAppAndOnlyTheCurrentSelection) {
     EXPECT_FALSE([TitiqToolActions open:address from:@"com.apple.securityagent"]);
     EXPECT_FALSE([TitiqToolActions open:address from:nil]);
     EXPECT_EQ(workspace.opens, 1);
-    EXPECT_FALSE([TitiqToolActions launch:Output::WORD_REGISTER_DIALOG selection:@"　単\r語\n例 "]);
+    EXPECT_TRUE([TitiqToolActions launch:Output::WORD_REGISTER_DIALOG selection:@"　単\r語\n例 "]);
     EXPECT_TRUE([workspace.application isEqualToString:@"WordRegisterDialog.app"]);
     EXPECT_TRUE([workspace.environment[@"TITIQ_REGISTER_WORD"] isEqualToString:@"単語例"]);
-    EXPECT_FALSE([TitiqToolActions launch:Output::WORD_REGISTER_DIALOG selection:nil]);
+    EXPECT_TRUE([TitiqToolActions launch:Output::WORD_REGISTER_DIALOG selection:nil]);
     EXPECT_TRUE([workspace.environment[@"TITIQ_REGISTER_WORD"] isEqualToString:@""]);
-    EXPECT_FALSE([TitiqToolActions launch:Output::CONFIG_DIALOG selection:@"語"]);
+    EXPECT_TRUE([TitiqToolActions launch:Output::CONFIG_DIALOG selection:@"語"]);
     EXPECT_TRUE([workspace.application isEqualToString:@"ConfigDialog.app"]);
     EXPECT_EQ(workspace.environment.count, 0);
-    EXPECT_FALSE([TitiqToolActions launch:Output::DICTIONARY_TOOL selection:nil]);
+    EXPECT_TRUE([TitiqToolActions launch:Output::DICTIONARY_TOOL selection:nil]);
     EXPECT_TRUE([workspace.application isEqualToString:@"DictionaryTool.app"]);
     EXPECT_FALSE([TitiqToolActions launch:Output::NO_TOOL selection:nil]);
     EXPECT_EQ(workspace.launches, 4);

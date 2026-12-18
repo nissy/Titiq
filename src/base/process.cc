@@ -189,7 +189,7 @@ bool Process::SpawnProcessWithFileDescriptorPolicy(
     if (fd_policy != FileDescriptorPolicy::kDefault) {
       return false;
     }
-    // In mac launchApplication cannot accept any arguments.
+    // NSWorkspace opens an application without command line arguments.
     return MacProcess::OpenApplication(path);
   }
 #endif  // __APPLE__
