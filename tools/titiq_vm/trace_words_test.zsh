@@ -118,8 +118,9 @@ split_trace() {  # $1 remainder outcome, $2 prefix outcome, $3 final content
   line 'host.setMark begin'; line "host.setMark end length=4 selection={4, 0} replacement={3, 4}"
   line "event wrote id=$wid outcome=$1 $st"
   fin idle ${3:-idle}
-  print -r -- '0 0 saved'
   eval "${4-}"
+  print -r -- '0 0 saved'
+  eval "${5-}"
   print -r -- '0 0 end'
   # Opening the next document deactivates this one, in another state.
   line "event deactivate field=1 activation=1 op=0 state=idle/idle"; line "step idle field=1 state=idle/idle"
@@ -161,12 +162,19 @@ check normal $'QASplit tail=written moved=none text=match\nQABurst nested=none m
 { split_trace notAttempted } > $tmp/trace
 check late 'QASplit tail=late moved=none text=match' 'QASplit text=match'
 # A run between the save and the end that changes the state.
-{ split_trace unproven '' unlocated 'line "event correctionDue $st"; fin' } > $tmp/trace
+{ split_trace unproven '' unlocated '' 'line "event correctionDue $st"; fin' } > $tmp/trace
 check changed-after-save 'QASplit tail=unknown moved=none text=prefix' 'QASplit text=prefix saved16=3 expected16=7'
 # Two writes of the second half.
-{ split_trace confirmed '' idle 'key; line "step write id=$(( ++wid )) action=mark part=remainder proof=x $st"
-  line "event wrote id=$wid outcome=notAttempted $st"; fin' } > $tmp/trace
-check second-remainder 'QASplit tail=unknown moved=none text=match' 'QASplit text=match'
+# The second half written again before the save, as a key would make it.
+again='key; line "step write id=$(( ++wid )) action=mark part=remainder proof=x $st"
+  line "event wrote id=$wid outcome=REPLACE $st"; fin idle STATE'
+{ split_trace unproven '' remainder "${${again/REPLACE/unproven}/STATE/remainder}" } > $tmp/trace
+check rewritten-held 'QASplit tail=unknown moved=none text=prefix' 'QASplit text=prefix saved16=3 expected16=7'
+{ split_trace unproven '' remainder "${${again/REPLACE/confirmed}/STATE/idle}" } > $tmp/trace
+check rewritten-written 'QASplit tail=unknown moved=none text=match' 'QASplit text=match'
+# A write after the save that leaves the state as it was is not counted.
+{ split_trace confirmed '' idle '' "${${again/REPLACE/notAttempted}/STATE/idle}" } > $tmp/trace
+check after-save-write 'QASplit tail=written moved=none text=match' 'QASplit text=match'
 { split_trace confirmed confirmed } > $tmp/trace
 check prefix-confirmed 'QASplit tail=written moved=none text=match' 'QASplit text=match'
 for held in remainder unlocated; do
@@ -192,7 +200,7 @@ check no-state 'QASplit tail=unknown moved=unknown text=match' 'QASplit text=mat
 check no-remainder-write 'QASplit tail=unknown moved=none text=match' 'QASplit text=match'
 # Another field's lines before the end leave the document's state unsure.
 { split_trace unproven '' remainder | grep -v '^0 0 saved$' } > $tmp/trace
-check no-saved 'QASplit tail=unknown moved=unknown text=prefix' 'QASplit text=prefix saved16=3 expected16=7'
+check no-saved 'QASplit tail=unknown moved=none text=prefix' 'QASplit text=prefix saved16=3 expected16=7'
 { split_trace unproven '' remainder | sed 's/^0 0 end$/100 0 event activate field=2 activation=2 op=0 state=idle\/idle\
 100 0 step idle field=2 state=idle\/idle\
 0 0 end/' | awk '$1 == 100 { $2 = ++n } { print }' } > $tmp/trace
@@ -231,6 +239,18 @@ check cancelled-undo 'QAUndoBurst nested=unknown moved=none text=match' 'QAUndoB
   line "event replied id=1 sent=true $st"; fin; key; line "step write id=2 action=mark part=single proof=x $st"
   key; fin; line "event wrote id=2 outcome=confirmed $st"; fin; burst end } > $tmp/trace
 check nested-elsewhere 'QAUndoBurst nested=prepare-undo+mark-write moved=unknown text=match' 'QAUndoBurst text=match'
+# An insert of an earlier document, cut off, does not stand for this one's.
+{ wid=0; doc QASplit; key; line "step write id=1 action=commit part=single proof=x $st"; line 'write.issued id=1'
+  line 'host.insert end length=1 replacement={0, 1}'; doc QABurst; burst begin; key
+  line "step write id=$(( ++wid )) action=commit part=single proof=x $st"; line "event wrote id=$wid outcome=notAttempted $st"
+  fin; mark_run 1; burst end } > $tmp/trace
+check insert-of-earlier-doc 'QASplit tail=unknown moved=unknown text=match
+QABurst nested=unknown moved=none text=match' $'QASplit text=match\nQABurst text=match'
+# Keys nested outside the burst are not the burst's.
+{ wid=0; burst_trace; commit_run 'key; fin' before } > $tmp/trace
+check nested-outside-burst 'QABurst nested=none moved=none text=match' 'QABurst text=match'
+{ wid=0; burst_trace; commit_run 'line imk.handleEvent' after } > $tmp/trace
+check report-outside-burst 'QABurst nested=none moved=none text=match' 'QABurst text=match'
 # The keys of the one call did not all reach Titiq.
 { wid=0; doc QABurst; burst begin; commit_run; burst end; mark_run 1 } > $tmp/trace
 check missing-key 'QABurst nested=unknown moved=none text=match' 'QABurst text=match'

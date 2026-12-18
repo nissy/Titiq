@@ -166,6 +166,24 @@ on run argv
         key code 34
       else if opName is "save" then
         keystroke "s" using command down
+      else if opName is "saveMenu" then
+        -- Save without a key, which Titiq would see (#252): the item with
+        -- Command-S alone in the menu bar.
+        set done to false
+        repeat with bar in menu bar items of menu bar 1
+          repeat with entry in menu items of menu 1 of bar
+            try
+              if value of attribute "AXMenuItemCmdChar" of entry is "S" and ¬
+                value of attribute "AXMenuItemCmdModifiers" of entry is 0 then
+                click entry
+                set done to true
+                exit repeat
+              end if
+            end try
+          end repeat
+          if done then exit repeat
+        end repeat
+        if not done then error "no save item"
       else
         error "unknown action"
       end if
@@ -312,14 +330,16 @@ if [[ $recording == trace ]]; then
     stop_check bad-trace
 fi
 save_doc() {
-  local i
-  send_key save
+  local i stored=0
+  if [[ $recording == trace ]]; then send_key saveMenu; else send_key save; fi
   for i in {1..32}; do
-    if cmp -s "$evidence/$label-entered.ax" "$doc"; then break; fi
+    if cmp -s "$evidence/$label-entered.ax" "$doc"; then stored=1; break; fi
     sleep 0.1
   done
-  # The trace's state at the save; the end follows once the text is judged.
-  if [[ $recording == trace ]]; then print -r -- "0 0 saved" >> "$trace"; fi
+  # The trace's state once the file holds the document; without it the
+  # trace's words for the document are unknown. The end follows once the
+  # text is judged.
+  if [[ $recording == trace ]] && (( stored )); then print -r -- "0 0 saved" >> "$trace"; fi
   observe saved
   cp "$doc" "$evidence/$label.saved"
   phase="$label-compare"

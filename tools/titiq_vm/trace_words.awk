@@ -33,7 +33,7 @@ BEGIN {
 }
 function reset_doc() {
   broken = 0; depth = 0; top_runs = 0
-  delete waiting; delete wait_id; delete permitted; delete wait_part
+  delete waiting; delete wait_id; delete permitted; delete wait_part; delete inserted
   nested = ""
   burst = 0; burst_seen = 0; burst_keys_seen = 0; burst_done = 0
   prefix_ok = 0; prefix_len = -1; remainder_len = -1; remainder_outcome = ""
@@ -69,10 +69,11 @@ function finish_doc(   text, tail, nest, move, held) {
       tail = "doubled"
     else if (text == "prefix" && prefix_len > 0 && saved16[doc] == prefix_len) tail = "lost"
     else tail = "unknown"
-    # #258: what each nested key arrived inside. none needs every key of the
-    # one call to have started a run, the effect in question to have run
-    # between the markers (a commit's write for QABurst, an UNDO request
-    # that got its reply for QAUndoBurst), and the text to match.
+    # #258: what each nested key between the burst markers arrived inside.
+    # none needs every key of the one call to have started a run, the effect
+    # in question to have run between the markers (a commit's write that
+    # reached insertText for QABurst, an UNDO request that was sent for
+    # QAUndoBurst), and the text to match.
     if (key_unsure || pending_key) nest = "unknown"
     else if (nested != "") nest = nested
     else if ((doc in burst_keys) && burst_seen && !burst && burst_keys_seen >= burst_keys[doc] &&
@@ -101,7 +102,7 @@ doc == "" { next }
 # run writing the second half would make, leaves it unsure.
 $1 == 0 && $2 == 0 && $3 == "saved" { if (saved) broken = 1; saved = 1; saved_content = content; next }
 $1 == 0 && $2 == 0 && $3 == "end" {
-  if (ended || !saved) broken = 1
+  if (ended) broken = 1
   if (content != saved_content) doc_unsure = 1
   ended = 1; next
 }
@@ -138,13 +139,13 @@ $3 == "imk.handleEvent" {
   # A key that reaches IMK inside an effect, even one that Titiq then leaves
   # to the application.
   if (depth > 0 && !(depth in waiting)) { broken = 1; next }
-  if (depth > 0) pending_key = 1
+  if (depth > 0 && burst) pending_key = 1
   next
 }
 $3 == "event" && ($4 in initial) {
   if (depth > 0 && !(depth in waiting)) { broken = 1; next }
   if (depth == 0) top_runs++
-  else if ($4 == "key") nested_in(depth)
+  else if ($4 == "key" && burst) nested_in(depth)
   if (burst && $4 == "key") burst_keys_seen++
   depth++
   next
@@ -161,7 +162,7 @@ $3 == "event" && ($4 in result) {
     burst_done = 1
   if (burst && doc == "QAUndoBurst" && $4 == "replied" && waiting[depth] == "undo" &&
       $6 == "sent=true") burst_done = 1
-  if ($4 == "wrote" && wait_part[depth] == "remainder") {
+  if ($4 == "wrote" && wait_part[depth] == "remainder" && !saved) {
     remainder_writes++
     remainder_outcome = $6; sub(/^outcome=/, "", remainder_outcome)
   }

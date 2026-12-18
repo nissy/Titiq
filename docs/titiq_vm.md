@@ -448,7 +448,8 @@ endings), `prefix` (only a beginning of it), `longer`, `shorter` or
 (`saved16=`, `expected16=`), as the trace counts its halves. Around the keys
 it sends in one call, the guest also adds `0 0 burst begin` and, after
 observing their result, `0 0 burst end`; `0 0 saved` as soon as the file on
-disk holds the document, and `0 0 end` once its text is judged, before the
+disk holds the document (not at all if it never does; the trace runs save
+from the menu, since the Command-S key would resume the held second half), and `0 0 end` once its text is judged, before the
 next document deactivates it. On the host, judge the trace:
 
 ```sh
@@ -473,10 +474,10 @@ line per document:
   first half's insert, and `doubled` for `text=doubled` whose length is the
   expected text plus the second half's mark. It is `unknown` when the
   state changes between `0 0 saved` and `0 0 end`, when a line of another
-  field comes before the end, or when the second half was written other
-  than once.
-- `nested=<effects>|none|unknown` (#258): the effects that keys arrived
-  inside, joined with `+`. IMK reports modifier keys and clicks as
+  field comes before the end, when the second half was written other than
+  once before the save, or when the save was not confirmed.
+- `nested=<effects>|none|unknown` (#258): the effects that keys between the
+  burst markers arrived inside, joined with `+`. IMK reports modifier keys and clicks as
   `imk.handleEvent` too, so such a report inside an effect without Titiq's
   key run right after it makes the word `unknown`: `write-before-permit` and `write-after-permit`
   (a commit's write before and after `write.issued`; together the interval
