@@ -29,6 +29,9 @@ has Trace.swift 'case .idle: return "idle"'
 has Trace.swift 'case .openEmptyWordRegister: return "openEmptyWordRegister"'
 has InputDriver.swift 'TitiqTrace("event \(Trace.event(event.kind)) \(core.traceState)")'
 has InputDriver.swift 'TitiqTrace("step \(Trace.step(step)) \(core.traceState)")'
+has Trace.swift '"replied id=\(id.rawValue) sent=\(reply.sent)'
+has HostCalls.mm 'TRACE_END("insert", "length=%lu'
+has IMKController.mm 'TitiqTrace(@"imk.handleEvent");'
 has HostAdapter.swift 'TitiqTrace("write.issued id=\(plan.ordinal.rawValue)")'
 has InputState.swift 'state=\(stage)/\(content)"'
 has InputState.swift 'case .remainder(nil): content = "unlocated"'
@@ -115,6 +118,8 @@ split_trace() {  # $1 remainder outcome, $2 prefix outcome, $3 final content
   line 'host.setMark begin'; line "host.setMark end length=4 selection={4, 0} replacement={3, 4}"
   line "event wrote id=$wid outcome=$1 $st"
   fin idle ${3:-idle}
+  print -r -- '0 0 saved'
+  eval "${4-}"
   print -r -- '0 0 end'
   # Opening the next document deactivates this one, in another state.
   line "event deactivate field=1 activation=1 op=0 state=idle/idle"; line "step idle field=1 state=idle/idle"
@@ -155,6 +160,13 @@ check normal $'QASplit tail=written moved=none text=match\nQABurst nested=none m
 # #252
 { split_trace notAttempted } > $tmp/trace
 check late 'QASplit tail=late moved=none text=match' 'QASplit text=match'
+# A run between the save and the end that changes the state.
+{ split_trace unproven '' unlocated 'line "event correctionDue $st"; fin' } > $tmp/trace
+check changed-after-save 'QASplit tail=unknown moved=none text=prefix' 'QASplit text=prefix saved16=3 expected16=7'
+# Two writes of the second half.
+{ split_trace confirmed '' idle 'key; line "step write id=$(( ++wid )) action=mark part=remainder proof=x $st"
+  line "event wrote id=$wid outcome=notAttempted $st"; fin' } > $tmp/trace
+check second-remainder 'QASplit tail=unknown moved=none text=match' 'QASplit text=match'
 { split_trace confirmed confirmed } > $tmp/trace
 check prefix-confirmed 'QASplit tail=written moved=none text=match' 'QASplit text=match'
 for held in remainder unlocated; do
@@ -176,13 +188,15 @@ check prefix-unconfirmed 'QASplit tail=unknown moved=none text=match' 'QASplit t
 check no-state 'QASplit tail=unknown moved=unknown text=match' 'QASplit text=match'
 
 { doc QASplit; mark_run 7; key; line "step write id=$(( ++wid )) action=commit part=prefix proof=x $st"
-  line "event wrote id=$wid outcome=confirmed $st"; fin; print -r -- '0 0 end' } > $tmp/trace
+  line "event wrote id=$wid outcome=confirmed $st"; fin; print -r -- '0 0 saved'; print -r -- '0 0 end' } > $tmp/trace
 check no-remainder-write 'QASplit tail=unknown moved=none text=match' 'QASplit text=match'
-# Another field's lines before the end do not change this document's state.
+# Another field's lines before the end leave the document's state unsure.
+{ split_trace unproven '' remainder | grep -v '^0 0 saved$' } > $tmp/trace
+check no-saved 'QASplit tail=unknown moved=unknown text=prefix' 'QASplit text=prefix saved16=3 expected16=7'
 { split_trace unproven '' remainder | sed 's/^0 0 end$/100 0 event activate field=2 activation=2 op=0 state=idle\/idle\
 100 0 step idle field=2 state=idle\/idle\
 0 0 end/' | awk '$1 == 100 { $2 = ++n } { print }' } > $tmp/trace
-check other-field 'QASplit tail=waiting moved=none text=prefix' 'QASplit text=prefix saved16=3 expected16=7'
+check other-field 'QASplit tail=unknown moved=none text=prefix' 'QASplit text=prefix saved16=3 expected16=7'
 { split_trace unproven '' remainder | grep -v "^0 0 end" } > $tmp/trace
 check no-end 'QASplit tail=unknown moved=none text=prefix' 'QASplit text=prefix saved16=3 expected16=7'
 
@@ -193,9 +207,23 @@ check nested-before-permit 'QABurst nested=write-before-permit moved=none text=m
 check nested-in-insert 'QABurst nested=write-after-permit moved=none text=match' 'QABurst text=match'
 { wid=0; undo_trace 'key; fin' } > $tmp/trace
 check nested-undo 'QAUndoBurst nested=undo moved=none text=match' 'QAUndoBurst text=match'
-# A key that reaches IMK inside the write but is not Titiq's still counts.
+# IMK reports modifier keys and clicks too: a report inside the write without
+# Titiq's key run after it is not known to be a key.
 { wid=0; burst_trace "line imk.handleEvent" after } > $tmp/trace
-check nested-unowned 'QABurst nested=write-after-permit moved=none text=match' 'QABurst text=match'
+check report-without-key 'QABurst nested=unknown moved=none text=match' 'QABurst text=match'
+{ wid=0; burst_trace "line imk.handleEvent; key; fin" after } > $tmp/trace
+check report-with-key 'QABurst nested=write-after-permit moved=none text=match' 'QABurst text=match'
+# Reports before each key in the normal flow change nothing.
+{ wid=0; burst_trace | awk '$3 == "event" && $4 == "key" { print $1, 0, "imk.handleEvent" } { print }' |
+  awk '$1 == 100 { $2 = ++n } { print }' } > $tmp/trace
+check reports-before-keys 'QABurst nested=none moved=none text=match' 'QABurst text=match'
+# The effect in question did not run: no insert, or the UNDO was not sent.
+{ wid=0; doc QABurst; mark_run 2; burst begin; key; line "step write id=$(( ++wid )) action=commit part=single proof=x $st"
+  line "event wrote id=$wid outcome=notAttempted $st"; fin; mark_run 1; burst end } > $tmp/trace
+check write-not-attempted 'QABurst nested=unknown moved=none text=match' 'QABurst text=match'
+{ wid=0; undo_trace | sed 's/preedit=2/preedit=0/; s/sent=true consumed=true commit=0 preedit=0 \(.*\)$/&/' |
+  awk '/kind=undo/ { u = 1 } u && /event replied/ { sub(/sent=true/, "sent=false"); u = 0 } { print }' } > $tmp/trace
+check undo-not-sent 'QAUndoBurst nested=unknown moved=none text=match' 'QAUndoBurst text=match'
 { wid=0; undo_trace '' cancel } > $tmp/trace
 check cancelled-undo 'QAUndoBurst nested=unknown moved=none text=match' 'QAUndoBurst text=match'
 # A key inside prepareUndo or a mark write is named as such.

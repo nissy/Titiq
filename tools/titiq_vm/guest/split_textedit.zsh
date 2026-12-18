@@ -318,6 +318,8 @@ save_doc() {
     if cmp -s "$evidence/$label-entered.ax" "$doc"; then break; fi
     sleep 0.1
   done
+  # The trace's state at the save; the end follows once the text is judged.
+  if [[ $recording == trace ]]; then print -r -- "0 0 saved" >> "$trace"; fi
   observe saved
   cp "$doc" "$evidence/$label.saved"
   phase="$label-compare"

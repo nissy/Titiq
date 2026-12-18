@@ -37,7 +37,8 @@ function reset_doc() {
   nested = ""
   burst = 0; burst_seen = 0; burst_keys_seen = 0; burst_done = 0
   prefix_ok = 0; prefix_len = -1; remainder_len = -1; remainder_outcome = ""
-  content = ""; field = ""; ended = 0
+  content = ""; field = ""; ended = 0; saved = 0; saved_content = ""; doc_unsure = 0
+  pending_key = 0; key_unsure = 0; remainder_writes = 0
   set_len = -1; set_run = -1; checked_run = -1; mark_loc = -1; compared = 0; moved = 0
 }
 function add_nested(word) {
@@ -59,7 +60,8 @@ function finish_doc(   text, tail, nest, move, held) {
     # text is the first half alone, or the whole followed by the second
     # half again.
     held = content == "remainder" || content == "unlocated"
-    if (!prefix_ok || content == "" || !ended) tail = "unknown"
+    if (!prefix_ok || content == "" || !ended || !saved || doc_unsure || remainder_writes != 1)
+      tail = "unknown"
     else if (held) tail = "waiting"
     else if (text == "match" && remainder_outcome == "confirmed") tail = "written"
     else if (text == "match" && remainder_outcome != "") tail = "late"
@@ -71,7 +73,8 @@ function finish_doc(   text, tail, nest, move, held) {
     # one call to have started a run, the effect in question to have run
     # between the markers (a commit's write for QABurst, an UNDO request
     # that got its reply for QAUndoBurst), and the text to match.
-    if (nested != "") nest = nested
+    if (key_unsure || pending_key) nest = "unknown"
+    else if (nested != "") nest = nested
     else if ((doc in burst_keys) && burst_seen && !burst && burst_keys_seen >= burst_keys[doc] &&
              burst_done && text == "match") nest = "none"
     else nest = "unknown"
@@ -94,7 +97,14 @@ FNR == NR {
 }
 $1 == 0 && $2 == 0 && $3 == "doc" { finish_doc(); doc = $4; reset_doc(); next }
 doc == "" { next }
-$1 == 0 && $2 == 0 && $3 == "end" { if (ended) broken = 1; ended = 1; next }
+# The state when the document was saved; a change before the end, as a later
+# run writing the second half would make, leaves it unsure.
+$1 == 0 && $2 == 0 && $3 == "saved" { if (saved) broken = 1; saved = 1; saved_content = content; next }
+$1 == 0 && $2 == 0 && $3 == "end" {
+  if (ended || !saved) broken = 1
+  if (content != saved_content) doc_unsure = 1
+  ended = 1; next
+}
 $1 == 0 && $2 == 0 && $3 == "burst" {
   if ($4 == "begin" && !burst_seen) { burst = 1; burst_seen = 1 }
   else if ($4 == "end" && burst) burst = 0
@@ -107,6 +117,10 @@ $1 == 0 && $2 == 0 && $3 == "burst" {
   if (pid == "") pid = $1
   if ($1 != pid || (last_seq >= 0 && $2 + 0 != last_seq + 1)) broken = 1
   last_seq = $2 + 0
+  # IMK also reports modifier keys and clicks: a report inside an effect is a
+  # key only when Titiq's key run follows at once.
+  if (pending_key && !($3 == "event" && $4 == "key")) key_unsure = 1
+  if (!($3 == "imk.handleEvent")) pending_key = 0
   # The document's field is that of its first key; its state, from its own
   # lines before the end.
   if (!ended && ($3 == "event" || $3 == "step")) {
@@ -116,6 +130,7 @@ $1 == 0 && $2 == 0 && $3 == "burst" {
       if ($i ~ /^state=/) { c = $i; sub(/^state=[^\/]*\//, "", c) }
     }
     if (field == "" && $3 == "event" && $4 == "key") field = f
+    if (field != "" && f != "" && f != field) doc_unsure = 1
     if (field != "" && f == field && c != "") content = c
   }
 }
@@ -123,7 +138,7 @@ $3 == "imk.handleEvent" {
   # A key that reaches IMK inside an effect, even one that Titiq then leaves
   # to the application.
   if (depth > 0 && !(depth in waiting)) { broken = 1; next }
-  if (depth > 0) nested_in(depth)
+  if (depth > 0) pending_key = 1
   next
 }
 $3 == "event" && ($4 in initial) {
@@ -140,12 +155,18 @@ $3 == "event" && ($4 in result) {
   if (($4 == "wrote" || $4 == "replied") && id != wait_id[depth]) { broken = 1; next }
   if ($4 == "wrote" && wait_part[depth] == "prefix" &&
       ($6 == "outcome=confirmed" || $6 ~ /^outcome=prefix\(/)) prefix_ok = 1
-  if (burst && doc == "QABurst" && $4 == "wrote" && waiting[depth] == "write") burst_done = 1
-  if (burst && doc == "QAUndoBurst" && $4 == "replied" && waiting[depth] == "undo") burst_done = 1
+  # The effect in question ran: the commit reached insertText, the UNDO was
+  # sent.
+  if (burst && doc == "QABurst" && $4 == "wrote" && waiting[depth] == "write" && inserted[depth])
+    burst_done = 1
+  if (burst && doc == "QAUndoBurst" && $4 == "replied" && waiting[depth] == "undo" &&
+      $6 == "sent=true") burst_done = 1
   if ($4 == "wrote" && wait_part[depth] == "remainder") {
+    remainder_writes++
     remainder_outcome = $6; sub(/^outcome=/, "", remainder_outcome)
   }
   delete waiting[depth]; delete wait_id[depth]; delete permitted[depth]; delete wait_part[depth]
+  delete inserted[depth]
   next
 }
 $3 == "event" { broken = 1; next }
@@ -181,6 +202,7 @@ $3 == "host.insert" && $4 == "begin" { set_len = -1; mark_loc = -1; next }
 $3 == "host.insert" && $4 == "end" {
   l = $5; sub(/^length=/, "", l)
   if (depth > 0 && wait_part[depth] == "prefix") prefix_len = l + 0
+  if (depth > 0 && waiting[depth] == "write" && permitted[depth]) inserted[depth] = 1
   next
 }
 $3 == "host.mark" && $4 == "end" {

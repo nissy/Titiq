@@ -447,8 +447,9 @@ endings), `prefix` (only a beginning of it), `longer`, `shorter` or
 `differ`, with the UTF-16 lengths of the saved and the expected text
 (`saved16=`, `expected16=`), as the trace counts its halves. Around the keys
 it sends in one call, the guest also adds `0 0 burst begin` and, after
-observing their result, `0 0 burst end`; once a document is saved, before
-the next one deactivates it, `0 0 end`. On the host, judge the trace:
+observing their result, `0 0 burst end`; `0 0 saved` as soon as the file on
+disk holds the document, and `0 0 end` once its text is judged, before the
+next document deactivates it. On the host, judge the trace:
 
 ```sh
 awk -f tools/titiq_vm/trace_words.awk "$out/text-words.txt" "$out/trace.log"
@@ -464,22 +465,26 @@ line per document:
 
 - `tail=written|late|waiting|lost|doubled|unknown` (#252), only when the
   first half's write ended `confirmed` or `prefix(…)` and the document
-  ended: `waiting` when the edit still holds the second half at its end
+  ended: `waiting` when the edit still holds the second half when saved
   (`state=…/remainder` or `…/unlocated` on the last line of the document's
-  own field before `0 0 end`); otherwise `written` when the text matched
+  own field before `0 0 saved`); otherwise `written` when the text matched
   after the second half's write was confirmed, `late` when it matched and
   that write ended otherwise, `lost` for `text=prefix` whose length is the
   first half's insert, and `doubled` for `text=doubled` whose length is the
-  expected text plus the second half's mark.
+  expected text plus the second half's mark. It is `unknown` when the
+  state changes between `0 0 saved` and `0 0 end`, when a line of another
+  field comes before the end, or when the second half was written other
+  than once.
 - `nested=<effects>|none|unknown` (#258): the effects that keys arrived
-  inside (an `imk.handleEvent` line or a key run there, so a key that Titiq
-  leaves to the application counts too), joined with `+`: `write-before-permit` and `write-after-permit`
+  inside, joined with `+`. IMK reports modifier keys and clicks as
+  `imk.handleEvent` too, so such a report inside an effect without Titiq's
+  key run right after it makes the word `unknown`: `write-before-permit` and `write-after-permit`
   (a commit's write before and after `write.issued`; together the interval
   from `step write` to its `event wrote`), `undo`, `prepare-undo`,
   `mark-write` or `other`. `none` needs the burst markers, as many key runs
   started between them as keys sent in the one call (2 for `QABurst`, 4 for
-  `QAUndoBurst`), the effect in question between them (the commit's
-  `event wrote`; the UNDO request's `event replied`, not a cancellation)
+  `QAUndoBurst`), the effect in question between them (the commit's write
+  that reached `host.insert`; the UNDO request replied with `sent=true`)
   and `text=match`.
 - `moved=none|reported|unknown` (#264): the first mark that TextEdit reports
   in a later run than our last `setMark`, with another length, or at another
