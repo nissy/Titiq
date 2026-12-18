@@ -87,6 +87,10 @@ class RendererServer : public IPCServer {
   // of AsyncExecCommand()
   bool ExecCommandInternal(const commands::RendererCommand& command);
 
+  // Ends the watch dog and its thread, which calls AsyncExecCommand when the
+  // parent ends. A subclass calls it first in its destructor.
+  void StopWatchDog() { watch_dog_.reset(); }
+
   RendererInterface* renderer_interface_ = nullptr;
 
  private:

@@ -270,6 +270,16 @@ mozc_objc_library(
 )
 
 mozc_objc_test(
+    name = "mac_latest_command_test",
+    size = "small",
+    srcs = ["mac/latest_command_test.mm"],
+    deps = [
+        ":mozc_renderer_lib_macos",
+        "//testing:gunit_main_objc",
+    ],
+)
+
+mozc_objc_test(
     name = "mac_live_reading_test",
     size = "small",
     srcs = ["mac/live_reading_test.mm"],
@@ -530,6 +540,7 @@ mozc_objc_library(
         "mac/RendererBaseWindow.mm",
         "mac/RendererShadowWindow.mm",
         "mac/RubyWindow.mm",
+        "mac/latest_command.cc",
         "mac/mac_server.mm",
         "mac/mac_server_send_command.mm",
         "mac/mac_view_util.mm",
@@ -546,6 +557,7 @@ mozc_objc_library(
         "mac/RendererShadowWindow.h",
         "mac/RubyWindow.h",
         "mac/WindowContent.h",
+        "mac/latest_command.h",
         "mac/mac_server.h",
         "mac/mac_server_send_command.h",
         "mac/mac_view_util.h",
@@ -583,6 +595,7 @@ mozc_objc_library(
         "//protocol:candidate_window_cc_proto",
         "//protocol:commands_cc_proto",
         "//protocol:renderer_cc_proto",
+        "@com_google_absl//absl/base:core_headers",
         "@com_google_absl//absl/log",
         "@com_google_absl//absl/strings",
         "@com_google_absl//absl/strings:str_format",

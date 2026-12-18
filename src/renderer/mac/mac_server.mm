@@ -31,16 +31,10 @@
 
 #import <Cocoa/Cocoa.h>
 
-#include <Carbon/Carbon.h>
-#include <pthread.h>
-
-#include <iterator>
 #include <string>
 
 #include "absl/log/log.h"
 #include "absl/strings/string_view.h"
-#include "absl/synchronization/mutex.h"
-#include "base/util.h"
 #include "protocol/commands.pb.h"
 #include "renderer/mac/CandidateController.h"
 #include "renderer/mac/mac_server_send_command.h"
@@ -49,42 +43,27 @@ namespace mozc {
 namespace renderer {
 namespace mac {
 
-namespace {
-OSStatus EventHandler(EventHandlerCallRef handlerCallRef, EventRef carbonEvent, void *userData) {
-  MacServer *server = reinterpret_cast<MacServer *>(userData);
-  server->RunExecCommand();
-  return noErr;
-}
-}  // namespace
+MacServer::MacServer(int argc, const char **argv)
+    : argc_(argc),
+      argv_(argv),
+      latest_(CFRunLoopGetMain(), [this](std::string message) { RunExecCommand(message); }) {}
 
-MacServer::MacServer(int argc, const char **argv) : argc_(argc), argv_(argv) {
-  pthread_cond_init(&event_, nullptr);
-  EventHandlerUPP handler = ::NewEventHandlerUPP(EventHandler);
-  EventTypeSpec spec[] = {{kEventClassApplication, 0}};
-  ::InstallEventHandler(GetApplicationEventTarget(), handler, std::size(spec), spec, this, nullptr);
+// The renderer normally ends in NSApplicationMain's exit(), without this.
+// It runs on an early return from StartServer and in tests. The mailbox
+// closes first, so nothing pending runs against a stopped watch dog; then the
+// watch dog, which posts a hide when the parent ends (renderer_server.cc),
+// stops its thread. The IPC thread is not stopped here: its receive never
+// times out (ipc/mach_ipc.cc), and a post from it after Close is dropped.
+MacServer::~MacServer() {
+  latest_.Close();
+  StopWatchDog();
 }
 
 bool MacServer::AsyncExecCommand(absl::string_view proto_message) {
-  {
-    absl::MutexLock l(&mutex_);
-    message_.assign(proto_message.data(), proto_message.size());
-    ::pthread_cond_signal(&event_);
-  }
-
-  EventRef event_ref = nullptr;
-  ::CreateEvent(nullptr, kEventClassApplication, 0, 0, kEventAttributeNone, &event_ref);
-  ::PostEventToQueue(::GetMainEventQueue(), event_ref, kEventPriorityHigh);
-  ::ReleaseEvent(event_ref);
-
-  return true;
+  return latest_.Post(proto_message);
 }
 
-void MacServer::RunExecCommand() {
-  std::string message;
-  {
-    absl::MutexLock l(&mutex_);
-    message.swap(message_);
-  }
+void MacServer::RunExecCommand(const std::string &message) {
   commands::RendererCommand command;
   if (!command.ParseFromString(message)) {
     LOG(ERROR) << "ParseFromString failed";
