@@ -233,11 +233,31 @@ run_editor_check() {
   fi
 }
 
+# A set of scenarios none of which ran (all skipped, or none started) checked
+# nothing, so it cannot count as a pass (#313). Count the reports each
+# scenario wrote, not the printed lines: PASS, FAIL, KNOWN and FIXED ran;
+# SKIP did not. A first try kept for a retry is not counted. $1 names the
+# set, $2 is its output directory.
+require_a_run() {
+  local ran
+  ran=$($python -I -c '
+import json, sys
+from pathlib import Path
+print(sum(json.loads(p.read_text()).get("status") in ("PASS", "FAIL", "KNOWN", "FIXED")
+          for p in Path(sys.argv[1]).glob("*/result.json")
+          if not p.parent.name.endswith(".first_try")))' $2 2>/dev/null) || ran=0
+  if (( ran == 0 && rc != 4 )); then
+    print "FAIL $1: no scenario ran (all were skipped or none started)" | tee -a $summary
+    rc=1
+  fi
+}
+
 if (( run_session )); then
   print "== session scenarios (${session_file:t})" | tee -a $summary
   $python -I $HERE/session_matrix.py --binary=$SESSION_BIN --scenarios=$session_file \
     --out=$RUN/session ${session_only:+--only=$session_only} \
     ${zenz_runtime:+--zenz_runtime=$zenz_runtime} --trace 2>&1 | tee -a $summary || rc=1
+  require_a_run "session scenarios" $RUN/session
   print | tee -a $summary
 fi
 if (( run_editor )); then
@@ -251,6 +271,15 @@ if (( run_editor )); then
   print "== LiveEditor scenarios (${editor_file:t})" | tee -a $summary
   run_editor_check $EDITOR_BIN --scenarios=$editor_file --out=$RUN/editor ${editor_only:+--only=$editor_only} \
     --zenz_runtime=$zenz_runtime --jobs=$jobs --trace=1
+  require_a_run "LiveEditor scenarios" $RUN/editor
+  print | tee -a $summary
+fi
+
+# The scenario checker itself: scenarios that would check nothing must fail
+# (#313). Whenever every LiveEditor scenario runs, with or without Session.
+if (( run_editor && rc != 4 )) && [[ -z $only ]]; then
+  print "== LiveEditor scenario mistakes" | tee -a $summary
+  run_editor_check $python -I $HERE/scenario_errors_test.py --editor=$EDITOR_BIN
   print | tee -a $summary
 fi
 

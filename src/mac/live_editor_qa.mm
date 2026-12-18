@@ -972,7 +972,24 @@ std::string FocusedCandidate() {
   return "";
 }
 
+// The scenario's own comparisons made so far. A scenario that compares
+// nothing of its own cannot pass on the window and key checks alone (#313).
+size_t g_scenario_checks = 0;
+// Mistakes in the scenario itself (#313): an empty check, an unknown check or
+// step, or no comparison at all. They fail the scenario whatever its
+// known_issue says, and are not retried, since running again cannot fix them.
+size_t g_definition_errors = 0;
+
+void DefinitionError(const std::string &what) {
+  ++g_definition_errors;
+  Expect(false, what);
+}
+
 void RunChecks(NSDictionary *want, const std::string &label) {
+  if (want.count == 0) DefinitionError(label + ": the check lists something");
+  // Count the comparisons actually made: a check such as "below" compares
+  // nothing when there is nothing to place.
+  const size_t checks_before = g_checks.size(), errors_before = g_definition_errors;
   SettleKeys();
   Describe(label);
   const std::string at = label + ": ";
@@ -1216,10 +1233,11 @@ void RunChecks(NSDictionary *want, const std::string &label) {
              at + (expected ? "Zenz answered" : "Zenz gave no answer"),
              g_zenz.pending ? "pending" : debug.empty() ? "no answer" : debug);
     } else {
-      Expect(false, at + "unknown check " + k);
+      DefinitionError(at + "unknown check " + k);
     }
   }
   g_marked_seen.clear();
+  g_scenario_checks += (g_checks.size() - checks_before) - (g_definition_errors - errors_before);
 }
 
 // Draws this process's own windows (editor, ruby, candidates, status) into one
@@ -1359,11 +1377,18 @@ void ApplyConfig(NSDictionary *c) {
 
 void RunSteps(NSArray *steps) {
   for (NSDictionary *step in steps) {
+    // Every name a step gives must be read by this step; a misspelled name
+    // would otherwise be skipped, and its check never run (#313).
+    NSMutableSet<NSString *> *used = [NSMutableSet setWithObject:@"comment"];
+    const auto use = [&](NSString *name) -> id {
+      [used addObject:name];
+      return step[name];
+    };
     // "fast": the next step follows at once, as when the next key is already
     // on its way. "pause" then waits exactly that long, whatever is drawn.
-    const bool fast = [step[@"fast"] boolValue];
-    if (step[@"type"]) {
-      for (char ch : Str(step[@"type"])) {
+    const bool fast = [use(@"fast") boolValue];
+    if (use(@"type")) {
+      for (char ch : Str(use(@"type"))) {
         const int code = CharCode(ch);
         if (code < 0) {
           Expect(false, std::string("cannot type ") + ch);
@@ -1373,8 +1398,8 @@ void RunSteps(NSArray *steps) {
       }
       if (!fast) SettleKeys();
     }
-    if (step[@"key"]) {
-      std::string name = Str(step[@"key"]);
+    if (use(@"key")) {
+      std::string name = Str(use(@"key"));
       CGEventFlags flags = 0;
       for (bool modifier = true; modifier;) {
         modifier = false;
@@ -1393,7 +1418,7 @@ void RunSteps(NSArray *steps) {
       const int code = it != KeyCodes().end() ? it->second
                        : name.size() == 1     ? CharCode(name[0])
                                               : -1;
-      const int repeat = step[@"repeat"] ? [step[@"repeat"] intValue] : 1;
+      const int repeat = use(@"repeat") ? [use(@"repeat") intValue] : 1;
       for (int i = 0; i < repeat; ++i) {
         if (code < 0) {
           Expect(false, "unknown key " + name);
@@ -1403,31 +1428,31 @@ void RunSteps(NSArray *steps) {
       }
       if (!fast) SettleKeys();
     }
-    if (step[@"insert"]) {
+    if (use(@"insert")) {
       // Text already in the document, entered without the IME.
-      [g_editor insertText:step[@"insert"] replacementRange:g_editor.selectedRange];
+      [g_editor insertText:use(@"insert") replacementRange:g_editor.selectedRange];
       SettleKeys();
     }
-    if (step[@"select"]) {
+    if (use(@"select")) {
       // Selects that many characters before the caret, e.g. to reconvert.
       const NSUInteger caret = g_editor.selectedRange.location;
       const NSUInteger length =
-          MIN((NSUInteger)[step[@"select"] integerValue], caret);
+          MIN((NSUInteger)[use(@"select") integerValue], caret);
       g_editor.selectedRange = NSMakeRange(caret - length, length);
       SettleKeys();
     }
-    if (step[@"config"]) ApplyConfig(step[@"config"]);
-    if (step[@"pause"]) Pause([step[@"pause"] doubleValue]);
+    if (use(@"config")) ApplyConfig(use(@"config"));
+    if (use(@"pause")) Pause([use(@"pause") doubleValue]);
     // "wait": until nothing is pending, then the engine's clock moves on
     // that long, without waiting for it.
-    if (step[@"wait"]) {
-      SettleAll([step[@"wait"] doubleValue] + 4);
-      g_clock.Advance([step[@"wait"] doubleValue]);
+    if (use(@"wait")) {
+      SettleAll([use(@"wait") doubleValue] + 4);
+      g_clock.Advance([use(@"wait") doubleValue]);
     }
     // "wait_zenz": as "wait", without moving the clock: the keys sent, then
     // Zenz's answer, within that many seconds.
-    if (step[@"wait_zenz"]) SettleAll([step[@"wait_zenz"] doubleValue]);
-    if (id answer = step[@"client_window_level"]) {
+    if (use(@"wait_zenz")) SettleAll([use(@"wait_zenz") doubleValue]);
+    if (id answer = use(@"client_window_level")) {
       if ([answer isKindOfClass:NSNumber.class]) {
         g_level_answer = LevelAnswer::kLevel;
         g_client_level = [answer intValue];
@@ -1435,19 +1460,23 @@ void RunSteps(NSArray *steps) {
         g_level_answer = [answer isEqual:@"throw"] ? LevelAnswer::kThrow : LevelAnswer::kNone;
       }
     }
-    if (step[@"hold_zenz"]) {
-      Expect(g_hold.Arm(Str(step[@"hold_zenz"])), "no Zenz answer is still held");
+    if (use(@"hold_zenz")) {
+      Expect(g_hold.Arm(Str(use(@"hold_zenz"))), "no Zenz answer is still held");
     }
     // "wait_zenz_held": the keys sent are handled and the held check is
     // still in progress, so the next key is typed during it (#293).
-    if (step[@"wait_zenz_held"]) WaitZenzHeld([step[@"wait_zenz_held"] doubleValue]);
-    if (step[@"times"]) {
-      for (int i = 0; i < [step[@"times"] intValue]; ++i) RunSteps(step[@"steps"]);
+    if (use(@"wait_zenz_held")) WaitZenzHeld([use(@"wait_zenz_held") doubleValue]);
+    if (use(@"times")) {
+      NSArray *inner = use(@"steps");
+      for (int i = 0; i < [use(@"times") intValue]; ++i) RunSteps(inner);
     }
-    if (step[@"check"]) {
-      RunChecks(step[@"check"], step[@"label"] ? Str(step[@"label"]) : "check");
+    if (use(@"check")) {
+      RunChecks(use(@"check"), use(@"label") ? Str(use(@"label")) : "check");
     }
-    if (step[@"capture"]) Capture(Str(step[@"capture"]));
+    if (use(@"capture")) Capture(Str(use(@"capture")));
+    for (NSString *name in step) {
+      if (![used containsObject:name]) DefinitionError("unknown step " + Str(name));
+    }
   }
 }
 
@@ -1905,6 +1934,9 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
     RunManual();
     return StopScorer() ? 0 : 2;
   }
+  // Only a scenario that ran all its steps can be said to check nothing: a
+  // timeout or an exception keeps its own failure, and its retry.
+  bool finished = false;
   @try {
     GuardWindows(/*force=*/true);
     if (g_drawn_windows) {
@@ -1915,6 +1947,7 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
     [g_host makeFirstResponder:g_editor];
     SettleAll();
     RunSteps(scenario[@"steps"]);
+    finished = true;
   } @catch (NSException *e) {
     // A timed-out wait recorded its own failure.
     if (!g_cancelled && !g_unsafe && ![e.name isEqualToString:kSettleTimeout]) {
@@ -1937,6 +1970,9 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
     StopScorer();
     WriteJson(name, "SKIP", "window safety stop in another scenario");
     return 0;
+  }
+  if (finished && !g_unsafe && g_scenario_checks == 0) {
+    DefinitionError("the scenario checks something of its own");
   }
 #ifdef TITIQ_SWIFT_INPUT
   Expect(g_controller.verifiedKeyCount == g_sent, "every key reached the Swift input driver",
@@ -1963,8 +1999,9 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
     return std::any_of(known.begin(), known.end(),
                        [&](const std::string &k) { return c.what.find(k) != std::string::npos; });
   };
-  // No known_issue entry may suppress a window, keyboard or activation failure.
-  bool failed = g_unsafe, known_failed = false, known_seen = false;
+  // No known_issue entry may suppress a window, keyboard or activation
+  // failure, or a mistake in the scenario itself.
+  bool failed = g_unsafe || g_definition_errors > 0, known_failed = false, known_seen = false;
   for (const auto &c : g_checks) {
     if (is_known(c)) {
       known_seen = true;
@@ -1985,7 +2022,7 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
   WriteJson(name, status,
             g_unsafe ? (mozc::RefusedMacLaunches() ? "launch safety stop" : "window safety stop")
                      : Str(scenario[@"known_issue"][@"why"]));
-  return g_unsafe ? kSafetyStop : (failed ? 1 : 0);
+  return g_unsafe ? kSafetyStop : g_definition_errors ? 2 : (failed ? 1 : 0);
 }
 
 std::string Flag(int argc, char **argv, const std::string &name) {

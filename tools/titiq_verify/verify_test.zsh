@@ -24,6 +24,12 @@ if '--list' in sys.argv:
   print('sample')
   print('editor_case' if sys.argv[-1].endswith('editor.json') else 'session_case')
 else:
+  status = 'SKIP' if os.getenv('SKIP_ALL') else os.getenv('SESSION_STATUS', 'PASS')
+  out = next(a[len('--out='):] for a in sys.argv if a.startswith('--out='))
+  os.makedirs(os.path.join(out, 'session_case'), exist_ok=True)
+  with open(os.path.join(out, 'session_case', 'result.json'), 'w') as f:
+    f.write('{"status": "%s"}' % status)
+  print(status + ' session_case')
   sys.exit(int(os.getenv('SESSION_EXIT', '0')))
 PY
 # Exercise the lifecycle check's own LiveEditor invocation without a scorer.
@@ -36,6 +42,7 @@ print('LIFECYCLE')
 with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryFile() as lock:
   check_busy_slot(Path(os.environ['TEST_BUSY']), Path(tmp), lock)
 PY
+print "print('MISTAKES')" > $verify/scenario_errors_test.py
 export TEST_LIB=$here TEST_BUSY=$bin/mac/busy
 cat > $TEST_BUSY <<'SH'
 #!/bin/zsh -f
@@ -62,6 +69,13 @@ for arg; do
 done
 mkdir -p $out/sample.first_try
 print initial > $out/sample.first_try/result.log
+verdict=${EDITOR_STATUS:-PASS}
+[[ -n ${SKIP_ALL:-} || -n ${SKIP_EDITOR:-} ]] && verdict=SKIP
+mkdir -p $out/sample
+print "{\"status\": \"$verdict\"}" > $out/sample/result.json
+# A first try kept for a retry is not the scenario's report.
+print '{"status": "FAIL"}' > $out/sample.first_try/result.json
+print "$verdict sample"
 [[ $MARKER = yes ]] && mkdir $out/.safety-stop
 exit $EDITOR_EXIT
 SH
@@ -105,6 +119,30 @@ LIFECYCLE_MARKER=yes check_run lifecycle-marker 4 1 0 no
 rm $model
 check_run ordinary-failure 1 1 1 no
 check_run normal 0 1 0 no
+grep -q '^MISTAKES' $root/log || fail 'scenario mistakes not checked on a full run'
+check_run editor-only-mistakes 0 0 0 no --editor-only
+grep -q '^MISTAKES' $root/log || fail 'scenario mistakes not checked with every LiveEditor scenario'
+check_run filtered-no-mistakes 0 0 0 no --only=sample
+if grep -q '^MISTAKES' $root/log; then fail 'scenario mistakes checked for a filtered run'; fi
+# A set none of which ran checked nothing: all skipped is not a pass (#313).
+# What ran counts, passed or not; the kept first try does not.
+SKIP_ALL=1 check_run all-skipped 1 1 0 no
+grep -q '^FAIL session scenarios: no scenario ran' $root/log || fail 'session set not refused'
+grep -q '^FAIL LiveEditor scenarios: no scenario ran' $root/log || fail 'editor set not refused'
+SKIP_EDITOR=1 check_run editor-skipped 1 0 0 no --editor-only
+grep -q '^FAIL LiveEditor scenarios: no scenario ran' $root/log || fail 'editor-only set not refused'
+SKIP_EDITOR=1 check_run one-set-skipped 1 1 0 no
+if grep -q '^FAIL session scenarios' $root/log; then fail 'session set refused while it ran'; fi
+grep -q '^FAIL LiveEditor scenarios: no scenario ran' $root/log || fail 'skipped set hidden by the other'
+for st in FIXED KNOWN; do
+  EDITOR_STATUS=$st check_run only-$st 0 0 0 no --editor-only
+  if grep -q 'no scenario ran' $root/log; then fail "$st counted as not run"; fi
+done
+EDITOR_STATUS=FAIL check_run all-failed 1 0 1 no --editor-only
+if grep -q 'no scenario ran' $root/log; then fail 'failed scenarios counted as not run'; fi
+# A safety stop keeps its own status and reason, even when nothing ran.
+SKIP_ALL=1 check_run skipped-stop 4 0 4 no --editor-only
+if grep -q 'no scenario ran' $root/log; then fail 'stop reported as not run'; fi
 
 # Use the actual argument selection, with no real Bazel invocation. Only
 # the executables made by the stand-in are available to the runner.

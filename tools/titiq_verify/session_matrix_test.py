@@ -112,6 +112,18 @@ class SessionMatrixTest(unittest.TestCase):
       self.assertFalse((out / name / 'input.tsv').exists())
     self.assertIn('text', summary)
 
+  def test_a_misspelled_step_fails_before_starting_a_session(self):
+    # A second check spelled wrongly would otherwise be skipped while the
+    # first one passes (#313). LiveEditor-only steps are not Session steps.
+    check = {'check': {'marked': 'あ'}}
+    cases = [{'name': 'misspelled', 'steps': [{'type': 'a'}, check, {'chek': {'marked': 'あ'}}]},
+             {'name': 'editor_step', 'steps': [{'type': 'a'}, check, {'pause': 0.1}]},
+             {'name': 'noted', 'steps': [{'type': 'a', 'comment': 'a note'}, check]}]
+    reports, summary, _ = self.run_cases(
+        cases, {'misspelled': 'FAIL', 'editor_step': 'FAIL', 'noted': 'PASS'})
+    self.assertEqual(reports['misspelled']['reason'], 'unknown step chek')
+    self.assertEqual(reports['editor_step']['reason'], 'unknown step pause')
+
   def test_mixed_checks_report_only_comparisons_and_identify_omissions(self):
     case = scenario('mixed', text='不一致', marked='あ')
     case['steps'].append({'times': 2, 'steps': [{'label': 'panel', 'check': {'list': True}}]})

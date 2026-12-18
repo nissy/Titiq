@@ -124,8 +124,11 @@ def check_restart(scorer, sock, fd, *, pending):
 
 def check_busy_slot(editor, runtime, fd):
   # The runner must propagate a startup failure before any keys are sent.
+  # The scenario is otherwise ordinary, with a check of its own (#313): the
+  # lock conflict stops it before that check runs.
   scenario = runtime / 'busy.json'
-  scenario.write_text(json.dumps([{'name': 'busy', 'requires': ['zenz'], 'steps': []}]))
+  scenario.write_text(json.dumps([{'name': 'busy', 'requires': ['zenz'],
+                                   'steps': [{'check': {'text': ''}}]}]))
   fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
   try:
     run = subprocess.run(
