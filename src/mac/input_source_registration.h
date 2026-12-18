@@ -22,7 +22,8 @@ struct RegistrationResult {
   // The bundle identifier: ok or missing (none, or not UTF-8).
   std::string id = "not-run";
   // How many input sources have the bundle identifier: one, missing,
-  // duplicate or unavailable (the list could not be read).
+  // duplicate or unavailable (no list was returned; TISCreateInputSourceList
+  // also returns none when nothing matches, so this includes not installed).
   std::string listed = "not-run";
   // The enabled flag before any request: enabled, disabled or unknown.
   std::string state = "not-run";
@@ -43,7 +44,6 @@ struct RegistrationResult {
 class InputSourceSystem {
  public:
   struct Source {
-    std::string id;
     std::optional<bool> enabled;     // nullopt: no readable flag
     std::optional<bool> selectable;  // nullopt: no readable flag
   };
@@ -52,8 +52,10 @@ class InputSourceSystem {
   virtual std::optional<std::string> BundleID() const = 0;
   // true when TISRegisterInputSource returned noErr.
   virtual bool Register() = 0;
-  // nullopt when the list could not be created.
-  virtual std::optional<std::vector<Source>> List() = 0;
+  // The installed sources whose identifier is id, enabled or not, as
+  // TISCreateInputSourceList selects them, in its order; nullopt when it
+  // returns no list.
+  virtual std::optional<std::vector<Source>> List(const std::string &source_id) = 0;
   virtual bool Enable(size_t index) = 0;
   virtual bool Select(size_t index) = 0;
 };

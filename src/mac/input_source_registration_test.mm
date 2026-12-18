@@ -20,7 +20,14 @@ class FakeSystem : public InputSourceSystem {
   bool has_url = true;
   std::optional<std::string> bundle_id = kId;
   bool register_ok = true;
-  std::optional<std::vector<Source>> sources = std::vector<Source>{};
+  // Every installed source with its identifier; List keeps those with the
+  // identifier asked for, as TISCreateInputSourceList does. nullopt: no list
+  // returned.
+  struct Entry {
+    std::string id;
+    Source source;
+  };
+  std::optional<std::vector<Entry>> sources = std::vector<Entry>{};
   bool enable_ok = true;
   bool select_ok = true;
   std::vector<std::string> calls;
@@ -31,9 +38,18 @@ class FakeSystem : public InputSourceSystem {
     calls.push_back("register");
     return register_ok;
   }
-  std::optional<std::vector<Source>> List() override {
-    calls.push_back("list");
-    return sources;
+  std::optional<std::vector<Source>> List(const std::string &source_id) override {
+    calls.push_back("list " + source_id);
+    if (!sources.has_value()) {
+      return std::nullopt;
+    }
+    std::vector<Source> matched;
+    for (const Entry &entry : *sources) {
+      if (entry.id == source_id) {
+        matched.push_back(entry.source);
+      }
+    }
+    return matched;
   }
   bool Enable(size_t index) override {
     calls.push_back("enable " + std::to_string(index));
@@ -45,10 +61,10 @@ class FakeSystem : public InputSourceSystem {
   }
 };
 
-InputSourceSystem::Source Titiq(std::optional<bool> enabled, std::optional<bool> selectable) {
-  return {kId, enabled, selectable};
+FakeSystem::Entry Titiq(std::optional<bool> enabled, std::optional<bool> selectable) {
+  return {kId, {enabled, selectable}};
 }
-InputSourceSystem::Source Mode() { return {std::string(kId) + ".base", true, true}; }
+FakeSystem::Entry Mode() { return {std::string(kId) + ".base", {true, true}}; }
 
 using Calls = std::vector<std::string>;
 
@@ -60,7 +76,7 @@ TEST(InputSourceRegistrationTest, DisabledSourceIsEnabledAndSelected) {
             "register=ok id=ok listed=one state=disabled selectable=yes enable=requested "
             "select=ok");
   EXPECT_EQ(result.ExitCode(), 0);
-  EXPECT_EQ(system.calls, (Calls{"register", "list", "enable 1", "select 1"}));
+  EXPECT_EQ(system.calls, (Calls{"register", "list " + std::string(kId), "enable 0", "select 0"}));
 }
 
 TEST(InputSourceRegistrationTest, EnabledSourceIsLeftAlone) {
@@ -71,7 +87,7 @@ TEST(InputSourceRegistrationTest, EnabledSourceIsLeftAlone) {
             "register=ok id=ok listed=one state=enabled selectable=no enable=not-run "
             "select=not-run");
   EXPECT_EQ(result.ExitCode(), 0);
-  EXPECT_EQ(system.calls, (Calls{"register", "list"}));
+  EXPECT_EQ(system.calls, (Calls{"register", "list " + std::string(kId)}));
 }
 
 TEST(InputSourceRegistrationTest, FailedSelectionAloneIsNotAFailure) {
@@ -93,7 +109,7 @@ TEST(InputSourceRegistrationTest, FailedEnableIsAFailure) {
   EXPECT_EQ(result.enable, "failed");
   EXPECT_EQ(result.select, "ok");  // Asked as before, whatever enable said.
   EXPECT_EQ(result.ExitCode(), 1);
-  EXPECT_EQ(system.calls, (Calls{"register", "list", "enable 0", "select 0"}));
+  EXPECT_EQ(system.calls, (Calls{"register", "list " + std::string(kId), "enable 0", "select 0"}));
 }
 
 TEST(InputSourceRegistrationTest, UnknownFlagsAreReportedAndEnableAsBefore) {
@@ -124,7 +140,7 @@ TEST(InputSourceRegistrationTest, MissingURLSkipsOnlyTheRegistration) {
   EXPECT_EQ(result.register_step, "no-url");
   EXPECT_EQ(result.enable, "requested");
   EXPECT_EQ(result.ExitCode(), 1);
-  EXPECT_EQ(system.calls, (Calls{"list", "enable 0", "select 0"}));
+  EXPECT_EQ(system.calls, (Calls{"list " + std::string(kId), "enable 0", "select 0"}));
 }
 
 TEST(InputSourceRegistrationTest, MissingIdentifierStops) {
@@ -155,7 +171,7 @@ TEST(InputSourceRegistrationTest, MissingSourceStops) {
             "register=ok id=ok listed=missing state=not-run selectable=not-run enable=not-run "
             "select=not-run");
   EXPECT_EQ(result.ExitCode(), 1);
-  EXPECT_EQ(system.calls, (Calls{"register", "list"}));
+  EXPECT_EQ(system.calls, (Calls{"register", "list " + std::string(kId)}));
 }
 
 TEST(InputSourceRegistrationTest, DuplicateActsOnTheFirstAsBeforeAndFails) {
@@ -166,7 +182,7 @@ TEST(InputSourceRegistrationTest, DuplicateActsOnTheFirstAsBeforeAndFails) {
             "register=ok id=ok listed=duplicate state=disabled selectable=yes enable=requested "
             "select=ok");
   EXPECT_EQ(result.ExitCode(), 1);
-  EXPECT_EQ(system.calls, (Calls{"register", "list", "enable 1", "select 1"}));
+  EXPECT_EQ(system.calls, (Calls{"register", "list " + std::string(kId), "enable 0", "select 0"}));
 }
 
 }  // namespace
