@@ -42,6 +42,7 @@ has HostCalls.mm 'TRACE_BEGIN("setMark");'
 has HostCalls.mm 'TRACE_BEGIN("insert");'
 has Contracts.swift 'case prepareUndo(UInt64), undo(UInt64)'
 has Contracts.swift 'enum WriteAction: Sendable {'
+has Contracts.swift 'var attempted: Bool { ![.notAttempted, .unproven, .protectionChanged].contains(self) }'
 # Every case of Event.Kind is either an initial or a result kind in the awk.
 # Event.Kind as one line, without the associated values in parentheses.
 kind_text=$(sed -n '/^struct Event: Sendable {$/,/^    let uptimeNanoseconds/p' $src/Contracts.swift |
@@ -169,9 +170,16 @@ check changed-after-save 'QASplit tail=unknown moved=none text=prefix' 'QASplit 
 again='key; line "step write id=$(( ++wid )) action=mark part=remainder proof=x $st"
   line "event wrote id=$wid outcome=REPLACE $st"; fin idle STATE'
 { split_trace unproven '' remainder "${${again/REPLACE/unproven}/STATE/remainder}" } > $tmp/trace
-check rewritten-held 'QASplit tail=unknown moved=none text=prefix' 'QASplit text=prefix saved16=3 expected16=7'
+check rewritten-held 'QASplit tail=waiting moved=none text=prefix' 'QASplit text=prefix saved16=3 expected16=7'
 { split_trace unproven '' remainder "${${again/REPLACE/confirmed}/STATE/idle}" } > $tmp/trace
-check rewritten-written 'QASplit tail=unknown moved=none text=match' 'QASplit text=match'
+check rewritten-written 'QASplit tail=written moved=none text=match' 'QASplit text=match'
+# Two attempted writes, or one that was attempted while the edit still holds.
+{ split_trace confirmed '' idle "${${again/REPLACE/confirmed}/STATE/idle}" } > $tmp/trace
+check two-attempts 'QASplit tail=unknown moved=none text=match' 'QASplit text=match'
+{ split_trace unconfirmed '' remainder } > $tmp/trace
+check attempted-and-held 'QASplit tail=unknown moved=none text=prefix' 'QASplit text=prefix saved16=3 expected16=7'
+{ split_trace unconfirmed } > $tmp/trace
+check attempted-unconfirmed 'QASplit tail=unknown moved=none text=match' 'QASplit text=match'
 # A write after the save that leaves the state as it was is not counted.
 { split_trace confirmed '' idle '' "${${again/REPLACE/notAttempted}/STATE/idle}" } > $tmp/trace
 check after-save-write 'QASplit tail=written moved=none text=match' 'QASplit text=match'

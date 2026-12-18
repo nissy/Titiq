@@ -38,7 +38,7 @@ function reset_doc() {
   burst = 0; burst_seen = 0; burst_keys_seen = 0; burst_done = 0
   prefix_ok = 0; prefix_len = -1; remainder_len = -1; remainder_outcome = ""
   content = ""; field = ""; ended = 0; saved = 0; saved_content = ""; doc_unsure = 0
-  pending_key = 0; key_unsure = 0; remainder_writes = 0
+  pending_key = 0; key_unsure = 0; remainder_plans = 0; remainder_writes = 0
   set_len = -1; set_run = -1; checked_run = -1; mark_loc = -1; compared = 0; moved = 0
 }
 function add_nested(word) {
@@ -56,15 +56,18 @@ function finish_doc(   text, tail, nest, move, held) {
     # #252, from the first half's write, the second half's and the state the
     # edit is left in (InputState.traceState: remainder or unlocated while
     # it holds the second half).
+    # A plan for the second half that was not attempted (Outcome.attempted)
+    # can repeat while the edit holds it; only an attempted write counts.
     # lost and doubled need the lengths to agree with the halves: the saved
     # text is the first half alone, or the whole followed by the second
     # half again.
     held = content == "remainder" || content == "unlocated"
-    if (!prefix_ok || content == "" || !ended || !saved || doc_unsure || remainder_writes != 1)
+    if (!prefix_ok || content == "" || !ended || !saved || doc_unsure || remainder_plans == 0 ||
+        remainder_writes > 1)
       tail = "unknown"
-    else if (held) tail = "waiting"
+    else if (held) tail = remainder_writes == 0 ? "waiting" : "unknown"
     else if (text == "match" && remainder_outcome == "confirmed") tail = "written"
-    else if (text == "match" && remainder_outcome != "") tail = "late"
+    else if (text == "match" && remainder_writes == 0) tail = "late"
     else if (text == "doubled" && remainder_len > 0 && saved16[doc] == expected16[doc] + remainder_len)
       tail = "doubled"
     else if (text == "prefix" && prefix_len > 0 && saved16[doc] == prefix_len) tail = "lost"
@@ -163,8 +166,12 @@ $3 == "event" && ($4 in result) {
   if (burst && doc == "QAUndoBurst" && $4 == "replied" && waiting[depth] == "undo" &&
       $6 == "sent=true") burst_done = 1
   if ($4 == "wrote" && wait_part[depth] == "remainder" && !saved) {
-    remainder_writes++
-    remainder_outcome = $6; sub(/^outcome=/, "", remainder_outcome)
+    remainder_plans++
+    o = $6; sub(/^outcome=/, "", o)
+    if (o != "notAttempted" && o != "unproven" && o != "protectionChanged") {
+      remainder_writes++
+      remainder_outcome = o
+    }
   }
   delete waiting[depth]; delete wait_id[depth]; delete permitted[depth]; delete wait_part[depth]
   delete inserted[depth]

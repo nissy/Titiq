@@ -474,8 +474,10 @@ line per document:
   first half's insert, and `doubled` for `text=doubled` whose length is the
   expected text plus the second half's mark. It is `unknown` when the
   state changes between `0 0 saved` and `0 0 end`, when a line of another
-  field comes before the end, when the second half was written other than
-  once before the save, or when the save was not confirmed.
+  field comes before the end, when the second half's write was attempted
+  more than once before the save (a plan that was not attempted, as
+  `Outcome.attempted` says, can repeat while the edit holds it), or when
+  the save was not confirmed. `waiting` needs no attempted write.
 - `nested=<effects>|none|unknown` (#258): the effects that keys between the
   burst markers arrived inside, joined with `+`. IMK reports modifier keys and clicks as
   `imk.handleEvent` too, so such a report inside an effect without Titiq's
