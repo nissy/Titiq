@@ -11,6 +11,38 @@ What it does not cover:
 - Differences between apps, because the LiveEditor is not a real app.
 - How typing feels: delays and flicker.
 
+### What only the VM or real use answers
+
+The Swift LiveEditor runs the real Swift input path in one offscreen editor
+with no IMK server, so some answers come only from an installed package. They
+are checked together at a milestone in the [VM](titiq_vm.md#run-the-check),
+not for each PR (AGENTS.md section 8). Measure them with the Swift package.
+Open items are kept on the issue of that milestone (#297 for 2-C).
+
+- IMK's calls and their order. The checker skips `IMKInputController`'s own
+  `activateServer:`, `deactivateServer:` and `setValue:forTag:client:`
+  (`TITIQ_VERIFY_INSTANCE` in `swift_input/IMKController.mm`), and only this
+  process sends events. Switching fields and apps, the input menu, the
+  英数 and かな keys and a second client arrive from macOS only in a real
+  session.
+- How each app answers. The editor is an `NSTextView`. What TextEdit, Safari
+  (textarea and contenteditable) and other apps return for the document,
+  `actualRange`, marked and selected ranges, and how they keep a split commit
+  or the text after Return, differ by app. Saved text is checked here only in
+  the editor; saving in a real app is checked there.
+- The candidate window on the screen. The automatic scenarios record the
+  renderer commands and stop if any window appears on a display. Typing by
+  hand (`--manual`, below) shows the windows, but only next to this editor. Where the window lands next to the
+  text, whether it covers the composition, and on which display, are seen only
+  on a real screen.
+- What macOS owns: installing and registering the input source, the
+  permissions, secure input from another app, the layout chosen by
+  `overrideKeyboardWithKeyboardNamed:` (a no-op here), and the windows the
+  suggestion check looks at (`TitiqSuppressSuggestion` is `NO` here).
+- Opening anything outside the IME. Here every launch is refused (#282). The
+  tools, the error dialog and links really opening, and the word passed to the
+  word registration, are checked in the installed IME.
+
 ## Run it
 
 **Before a full run**, check [window safety](titiq_quality.md#安全停止を検出したら).
