@@ -30,8 +30,9 @@ Open items are kept on the issue of that milestone (#297 for 2-C).
   `actualRange`, marked and selected ranges, and how they keep a split commit
   or the text after Return, differ by app. Saved text is checked here only in
   the editor; saving in a real app is checked there.
-- The candidate window on the screen. Here the renderer commands are recorded
-  and no window may appear on a display. Where the window lands next to the
+- The candidate window on the screen. The automatic scenarios record the
+  renderer commands and stop if any window appears on a display. Typing by
+  hand (`--manual`, below) shows the windows, but only next to this editor. Where the window lands next to the
   text, whether it covers the composition, and on which display, are seen only
   on a real screen.
 - What macOS owns: installing and registering the input source, the
