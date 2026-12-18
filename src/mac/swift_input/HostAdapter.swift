@@ -202,7 +202,10 @@ struct HostAdapter {
             if stable(), case .unproven = found { return .unproven }
             return unwritten()
         }
-        if let path = plan.suffix?.destination.path, path == .located || path == .caret,
+        // A split and a mark holding its committed prefix (#211) both replace
+        // exactly the original mark: never one the application moved or cut.
+        let splitPath = plan.suffix.map { $0.destination.path == .located || $0.destination.path == .caret }
+        if splitPath == true || plan.held > 0,
            plan.verification == .continuing, case .mark(let original) = plan.target,
            case .normal(.value(let reported), _) = before,
            TitiqSplitPositionOfMark(original.native, reported.native) == .conflict {

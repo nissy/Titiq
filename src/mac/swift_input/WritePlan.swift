@@ -39,13 +39,13 @@ extension Core {
     }
 
     func beginSplit(_ first: String, _ rest: String, _ selection: MarkedRange,
-                    _ reply: Reply, _ frame: InputContext) -> Step {
+                    _ reply: Reply, _ frame: InputContext, held: Int = 0) -> Step {
         facts.reply = reply
         let fresh = reply.replayKeyAfterCommit == true
         let edit = fresh ? EditID(number()) : (phase.mark?.version.edit ?? EditID(number()))
         let suffix = WritePlan.Suffix(text: rest, selection: selection,
                                       destination: .init(edit: edit, path: facts.splitPath))
-        return write(.commit(first), frame, then: .present, suffix: suffix)
+        return write(.commit(first), frame, then: .present, suffix: suffix, held: held)
     }
 
     private func afterPrefix(_ plan: WritePlan, _ outcome: WriteOutcome, _ frame: InputContext) -> Step {

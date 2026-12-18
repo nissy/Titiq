@@ -189,6 +189,11 @@ extension Core {
                     facts.reply = nil
                     return write(.commit(mark.heldText + first + rest), frame, then: .reset, held: mark.held)
                 }
+                // A new key starts a new edit: this edit ends with its held
+                // prefix, and the new one carries none.
+                if reply.replayKeyAfterCommit == true {
+                    return beginSplit(mark.heldText + first, rest, selection, reply, frame, held: mark.held)
+                }
                 return hold(first, rest, selection, after: mark.heldText, frame)
             case .none:
                 return write(.commit(mark.heldText), frame, then: .present, held: mark.held)
@@ -213,7 +218,7 @@ extension Core {
             }
             // A field that answers the length 0 cannot place the prefix
             // (#211): keep it marked instead of writing it.
-            if case .editing(let mark) = phase, facts.typingTarget == nil, facts.selected == nil,
+            if case .editing(let mark) = phase, reply.replayKeyAfterCommit != true, facts.selected == nil,
                let range = mark.range, facts.documentLength == 0, range.end > 0,
                WritePlan.needsLength(first, at: range, replacing: mark.text) {
                 return hold(first, rest, selection, after: "", frame)
@@ -225,8 +230,7 @@ extension Core {
     // The mark whose held prefix belongs to the edit a reply continues:
     // the same mark, not a new destination, a selection or a recovery (#211).
     var heldMark: Mark? {
-        guard case .editing(let mark) = phase, mark.held > 0,
-              facts.typingTarget == nil, facts.selected == nil else { return nil }
+        guard case .editing(let mark) = phase, mark.held > 0, facts.selected == nil else { return nil }
         return mark
     }
 

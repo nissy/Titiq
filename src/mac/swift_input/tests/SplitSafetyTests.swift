@@ -1117,6 +1117,41 @@ struct CombinedCommitTests {
         #expect(doc.mark == nil)
     }
 
+    // Keeping the prefix marked still replaces only the original mark: one
+    // the application cut or moved during the call is left alone (#211).
+    @Test(arguments: [false, true])
+    func webkitHoldRequiresTheWholeOriginalMark(live: Bool) throws {
+        for changed in [1..<3, 2..<5] {
+            let rig = try converted(.clause, in: .webkit, live: live)
+            let doc = rig.document
+            rig.duringSend = { _ in doc.mark = changed }
+            _ = try rig.key(.other, scriptedReply("いい天気", commit: "今日は", live: live), character: "n")
+            #expect(doc.text == "前今日はいい天気後")
+            #expect(doc.mark == changed)
+            #expect(!rig.log.contains(.commit))
+            #expect(!rig.log.contains(.mark))
+        }
+    }
+
+    // A new key after Ctrl+N starts a new edit: the held prefix ends with
+    // the old one, and Escape in the new edit leaves it committed.
+    @Test(arguments: [false, true])
+    func webkitNewKeyEndsTheHeldEdit(live: Bool) throws {
+        let rig = try converted(.clause, in: .webkit, live: live)
+        let doc = rig.document
+        _ = try rig.key(.other, scriptedReply("いい天気", commit: "今日は", live: live), character: "n")
+        let edit = rig.core.phase.mark?.version.edit
+        let typed = scriptedReply("あ", commit: "いい天気", live: live, replayKeyAfterCommit: true)
+        #expect(try rig.key(.character, typed, character: "a") == .consumed)
+        #expect(doc.text == "前今日はいい天気あ後")
+        #expect(doc.markedText == "あ")
+        #expect(rig.core.phase.mark?.held == 0)
+        #expect(rig.core.phase.mark?.version.edit != edit)
+        #expect(try rig.key(.escape, scriptedReply("", live: live)) == .consumed)
+        #expect(doc.text == "前今日はいい天気後")
+        #expect(doc.mark == nil)
+    }
+
     @Test(arguments: [false, true], [Field.ordinary, Field.evernote])
     func SplitCommitRequiresTheWholeOriginalMarkBeforeInserting(live: Bool, field: Field) throws {
         for changed in [1..<3, 2..<5] {
