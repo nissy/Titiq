@@ -62,7 +62,7 @@ function nested_in(d) {
   else add_nested(waiting[d])
 }
 function finish_doc(   text, tail, nest, move, held, seen) {
-  if (doc == "") return
+  if (doc == "" || settle != "") return
   text = (doc in texts) ? texts[doc] : "unknown"
   if (broken || depth != 0) { tail = nest = move = "unknown" }
   else {

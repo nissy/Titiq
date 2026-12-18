@@ -348,7 +348,7 @@ trace_keys() { grep -c ' event key ' "$trace" || :; }
 keys_handled() {
   local i
   for i in {1..100}; do
-    [[ $(awk -v settle=$(( $1 + 1 )) -f ./trace_words.awk /dev/null "$trace") == settled ]] && return 0
+    [[ $(awk -v settle=$1 -f ./trace_words.awk /dev/null "$trace") == settled ]] && return 0
     sleep 0.1
   done
   stop_check unhandled-key

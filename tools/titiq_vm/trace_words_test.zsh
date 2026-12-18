@@ -355,6 +355,41 @@ settle() { awk -v settle=$1 -f $awk_file /dev/null $tmp/trace; }
 { wid=0; doc QABurst; mark_run 2; key; fin; (( seq += 2 )); key; fin } > $tmp/trace
 [[ $(settle 4) == open ]] || { print -u2 "FAIL settle broken"; exit 1; }
 
+# The guest's own send_key and keys_handled over pages, with Titiq faked:
+# each key is a run in the trace. Every call must settle on its own keys.
+cat > $tmp/send_key.zsh <<'EOF'
+emulate -L zsh
+setopt err_exit no_unset pipe_fail
+guest=$1 trace=$2/trace.log app=Safari label=Q seq=0
+cd ${guest:A:h:h}
+: > $trace
+stop_check() { print -r -- "STOP $*"; exit 4; }
+ensure_source() { :; }
+step() { :; }
+eval "$(sed -n '/^typeset -A keycodes=($/,/^)$/p' $guest)"
+eval "$(sed -n '/^send_key() {$/,/^}$/p' $guest)"
+eval "$(sed -n '/^trace_keys() /p' $guest)"
+eval "$(sed -n '/^keys_handled() {$/,/^}$/p' $guest)"
+# Titiq answers each key with a run, a moment later.
+editor() {
+  local -a list=(${(s:,:)2})
+  ( sleep 0.2; for k in $list; do
+      seq=$(grep -c '^100 ' $trace || :)
+      print -r -- "100 $(( seq + 1 )) event key field=1 state=editing/editing" >> $trace
+      print -r -- "100 $(( seq + 2 )) step finish handled field=1 state=editing/editing" >> $trace
+    done ) &
+}
+for page in A B; do
+  print -r -- "0 0 doc QAWSplit$page" >> $trace
+  send_key nihonn; send_key space; send_key ctrlN; send_key returnA; send_key return
+  wait
+done
+print "keys=$(trace_keys)"
+EOF
+mkdir -p $tmp/guest_keys
+got=$(/bin/zsh -f $tmp/send_key.zsh ${awk_file:h}/guest/split_textedit.zsh $tmp/guest_keys 2>&1) || :
+[[ $got == keys=22 ]] || { print -u2 -r -- "FAIL guest send_key: $got"; exit 1; }
+
 # The guest's text words, from its own text_word, in the C locale as over SSH.
 cat > $tmp/text_word.zsh <<'EOF'
 emulate -L zsh
