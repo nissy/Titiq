@@ -37,8 +37,10 @@
 #else
 #import "mac/mozc_imk_input_controller.h"
 #endif
+#import "mac/input_source_registration.h"
 #import "mac/renderer_receiver.h"
 
+#include <cstdio>
 #include <memory>
 
 #include "absl/flags/flag.h"
@@ -56,53 +58,14 @@
 ABSL_FLAG(bool, register_input_source, false,
           "Register and enable the input source in the system, then exit.");
 
-namespace {
-
-// Registers the input source bundle with Text Input Services (TIS).
-// The enabled-source check avoids changing the currently selected IME on
-// upgrades.  This entry point is intended for the installed app executable.
-void RegisterInputSource() {
-  NSBundle *bundle = [NSBundle mainBundle];
-  CFURLRef bundleURL = (__bridge CFURLRef)[bundle bundleURL];
-  if (bundleURL != nullptr) {
-    TISRegisterInputSource(bundleURL);
-  }
-
-  NSString *bundleID = [bundle bundleIdentifier];
-  if (bundleID == nil) {
-    return;
-  }
-
-  NSArray *sourceList = CFBridgingRelease(TISCreateInputSourceList(nullptr, true));
-  for (id object in sourceList) {
-    TISInputSourceRef inputSource = (__bridge TISInputSourceRef)object;
-    NSString *sourceID =
-        (__bridge NSString *)TISGetInputSourceProperty(inputSource, kTISPropertyInputSourceID);
-    if (![sourceID isEqualToString:bundleID]) {
-      continue;
-    }
-
-    CFBooleanRef isEnabled =
-        (CFBooleanRef)TISGetInputSourceProperty(inputSource, kTISPropertyInputSourceIsEnabled);
-    if (isEnabled != nullptr && CFBooleanGetValue(isEnabled)) {
-      // Avoid a permission prompt and preserve the user's active input source.
-      return;
-    }
-
-    TISEnableInputSource(inputSource);
-    TISSelectInputSource(inputSource);
-    break;
-  }
-}
-
-}  // namespace
-
 int main(int argc, char *argv[]) {
   mozc::InitMozc(argv[0], &argc, &argv);
 
   if (absl::GetFlag(FLAGS_register_input_source)) {
-    RegisterInputSource();
-    return 0;
+    // The postinstall records this line in the installer log (#277).
+    const mozc::mac::RegistrationResult result = mozc::mac::RegisterMainBundleInputSource();
+    printf("%s\n", result.Line().c_str());
+    return result.ExitCode();
   }
 
   if (!mozc::RunLevel::IsValidClientRunLevel()) {

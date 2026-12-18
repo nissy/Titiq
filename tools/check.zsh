@@ -472,6 +472,7 @@ if (( lint_only )); then
   skip "VM setup model" --lint-only
   skip "XCTest result checks" --lint-only
   skip "Session result checks" --lint-only
+  skip "Postinstall session steps" --lint-only
   skip "bazel test" --lint-only
   skip "window tests (VM)" --lint-only
   skip verify --lint-only
@@ -481,6 +482,7 @@ else
   run "VM setup model" "$HERE/titiq_vm/setup_test.zsh"
   run "XCTest result checks" "$HERE/titiq_vm/xctests_test.zsh"
   run "Session result checks" stage_session_results
+  run "Postinstall session steps" "$ROOT/src/mac/postflight_titiq_session_test.zsh"
   run "bazel test" stage_test
   if (( run_vm )); then
     run "window tests (VM)" stage_window_tests
