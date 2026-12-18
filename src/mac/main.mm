@@ -51,6 +51,7 @@
 #error TITIQ_VERIFY_INSTANCE is only for tools/titiq_verify; never ship it.
 #endif  // TITIQ_VERIFY_INSTANCE
 #include "base/init_mozc.h"
+#include "base/mac/mac_process.h"
 #include "base/run_level.h"
 #include "client/client.h"
 #include "config/stats_config_util.h"
@@ -71,6 +72,8 @@ int main(int argc, char *argv[]) {
   if (!mozc::RunLevel::IsValidClientRunLevel()) {
     return -1;
   }
+  // Only the running IME opens its tools and links (#282).
+  mozc::EnableMacLaunching();
 
   // Initialize imkServer
   NSBundle *bundle = [NSBundle mainBundle];

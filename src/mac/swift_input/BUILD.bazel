@@ -201,6 +201,7 @@ mozc_objc_test(
         ":bridge",
         ":controller",
         ":input_driver",
+        "//base/mac:mac_process_testing",
         "//mac:renderer_receiver",
         "//protocol:candidate_window_cc_proto",
         "//protocol:commands_cc_proto",

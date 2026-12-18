@@ -21,6 +21,7 @@ mozc_objc_library(
         "//base:init_mozc",
         "//base:run_level",
         "//base:version",
+        "//base/mac:mac_process",
     ],
 )
 

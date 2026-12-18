@@ -41,6 +41,7 @@
 #include <vector>
 
 #include "base/clock.h"
+#include "base/mac/mac_process.h"
 #include "base/mac/verify_parent.h"
 #include "base/system_util.h"
 #include "client/client.h"
@@ -550,6 +551,12 @@ void GuardWindows(bool force = false) {
     }
   }
   CheckWindowServer();
+  // A refused launch would have opened a real tool or browser (#282). Like a
+  // shown window it is a safety failure: never retried, and it ends the run.
+  if (const int refused = mozc::RefusedMacLaunches()) {
+    g_shown.push_back("asked to open " + mozc::LastRefusedMacLaunch() + " (" +
+                      std::to_string(refused) + " refused)");
+  }
   g_unsafe = !g_shown.empty() || !g_became_key.empty() || g_became_active != 0;
   if (!g_unsafe && !SafetyStopRequested()) return;
 
@@ -1695,6 +1702,10 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
   }
   Expect(g_sent == g_delivered, "every posted key reached the editor",
          std::to_string(g_delivered) + "/" + std::to_string(g_sent));
+  // Launching is never enabled here (#282). The window guard already stopped
+  // the scenario at the first refused request; this names it in the report.
+  Expect(mozc::RefusedMacLaunches() == 0, "nothing outside the editor was asked to open",
+         mozc::LastRefusedMacLaunch());
   Expect(g_became_key.empty(), "no window took the keyboard", Join(g_became_key));
   Expect(g_shown.empty(), "no window showed on the person's screens", Join(g_shown));
   Expect(g_became_active == 0, "the editor never became the active app",
@@ -1729,7 +1740,9 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
     return 2;
   }
   g_log << "RESULT " << status << " keys=" << g_sent << std::endl;
-  WriteJson(name, status, g_unsafe ? "window safety stop" : Str(scenario[@"known_issue"][@"why"]));
+  WriteJson(name, status,
+            g_unsafe ? (mozc::RefusedMacLaunches() ? "launch safety stop" : "window safety stop")
+                     : Str(scenario[@"known_issue"][@"why"]));
   return g_unsafe ? kSafetyStop : (failed ? 1 : 0);
 }
 

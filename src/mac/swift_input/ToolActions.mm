@@ -30,7 +30,7 @@
   // CanOpenLink in the integrated controller excludes the lock screen.
   if (!bundleID || [bundleID isEqualToString:@"com.apple.securityagent"]) return NO;
   NSURL *url = [NSURL URLWithString:address];
-  return url && [[NSWorkspace sharedWorkspace] openURL:url];
+  return mozc::MacProcess::OpenURL(url);
 }
 
 @end

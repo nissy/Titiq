@@ -122,7 +122,8 @@ To run the lint, the tests and this check together before review:
 tools/check.zsh
 ```
 
-It checks [Swift input boundaries](#swift-input-tests), runs SwiftLint
+It checks [Swift input boundaries](#swift-input-tests) and the launch
+boundary (`tools/check_launch.zsh`, below), runs SwiftLint
 `--strict` and buildifier, and tests how Bazel targets are selected and
 how the XCTest and Session runners report results. It then runs the Bazel tests
 the change can affect (`-c opt --config=oss_macos`), the ones of them
@@ -229,7 +230,29 @@ process only, so:
 
 - no input source is switched;
 - no permission prompt appears;
-- the installed IME is not involved.
+- the installed IME is not involved;
+- no tool, browser or other app is opened.
+
+Everything the IME opens through Launch Services, a tool, the error dialog
+or a link, goes through one launcher in `base/mac/mac_process.mm` (#282).
+The converter and renderer started through launchd are not part of it. A
+process opens nothing until its entry point enables launching: only the IME
+(`mac/main.mm`), the settings app (`MKInitialize`) and the tool apps
+(`MKStartTool`, for the error dialog) do. Tests and the LiveEditor never do,
+so a request there is refused and counted, and opens nothing even when a test
+forgot its fake. The log keeps only the application's file name or the URL's
+scheme. In the LiveEditor a refused request is a safety stop, like a shown
+window: it is never retried and ends the run.
+Tests check what would open with `FakeMacLauncher`
+(`base/mac/mac_process_testing.h`); none swizzles NSWorkspace.
+`tools/check_launch.zsh` fails `check.zsh` when code in the IME, the settings
+app, the LiveEditor or their tests calls an NSWorkspace or Launch Services
+opening API anywhere but that launcher, and when any file but those entry
+points names `EnableMacLaunching`, `MKInitialize`, `MKStartTool` or the Swift
+wrappers that call them. It looks for the NSWorkspace and Launch Services
+opening APIs by name; a selector built from a string, `NSTask` running `open`,
+or a SwiftUI text link is not caught. What the tool apps (`gui/mac_tools`) and
+the uninstaller open themselves is outside it.
 
 The run keeps out of your way while you work on the Mac:
 

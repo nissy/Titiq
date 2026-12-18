@@ -13,6 +13,7 @@
 #include "base/config_file_stream.h"
 #include "base/hash.h"
 #include "base/init_mozc.h"
+#include "base/mac/mac_process.h"
 #include "base/mac/mac_util.h"
 #include "base/util.h"
 #include "client/client.h"
@@ -187,6 +188,8 @@ NSData* MKExternalFieldsWithoutMatchMode(NSData* data) {
 
 void MKInitialize() {
   mozc::InitMozc((*_NSGetArgv())[0], _NSGetArgc(), _NSGetArgv());
+  // The settings app opens the dictionary tool (#282).
+  mozc::EnableMacLaunching();
 }
 
 @implementation MKKeyRecorder {

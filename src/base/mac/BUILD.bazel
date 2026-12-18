@@ -58,8 +58,10 @@ mozc_objc_library(
     deps = [
         ":mac_util",
         "//base:const",
+        "@com_google_absl//absl/base:core_headers",
         "@com_google_absl//absl/log",
         "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/synchronization",
     ],
 )
 
@@ -110,12 +112,21 @@ mozc_objc_library(
     ),
 )
 
+mozc_objc_library(
+    name = "mac_process_testing",
+    testonly = True,
+    hdrs = ["mac_process_testing.h"],
+    sdk_frameworks = ["AppKit"],
+    deps = [":mac_process"],
+)
+
 mozc_objc_test(
     name = "mac_process_test",
     size = "small",
     srcs = ["mac_process_test.mm"],
     deps = [
         ":mac_process",
+        ":mac_process_testing",
         ":mac_util",
         "//base:const",
         "//testing:gunit_main_objc",

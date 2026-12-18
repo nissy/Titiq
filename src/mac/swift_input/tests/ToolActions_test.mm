@@ -6,6 +6,8 @@
 
 #include <string>
 
+#include "base/mac/mac_process_testing.h"
+
 #import "mac/renderer_receiver.h"
 #import "mac/swift_input/BridgeTypes.h"
 #import "mac/swift_input/IMKController.h"
@@ -232,58 +234,25 @@ TEST(SwiftToolActions, MenuOutletsAndActions) {
   EXPECT_TRUE([controller instancesRespondToSelector:@selector(aboutDialogClicked:)]);
 }
 
-@interface ToolWorkspace : NSObject
-@property(nonatomic, copy) NSString *application;
-@property(nonatomic, copy) NSDictionary *environment;
-@property(nonatomic) int opens;
-@property(nonatomic) int launches;
-@end
-
-@implementation ToolWorkspace
-- (BOOL)openURL:(NSURL *)url {
-  self.opens++;
-  return YES;
-}
-- (void)openApplicationAtURL:(NSURL *)url
-               configuration:(NSWorkspaceOpenConfiguration *)configuration
-           completionHandler:(void (^)(NSRunningApplication *, NSError *))completion {
-  self.application = url.lastPathComponent;
-  self.environment = configuration.environment;
-  self.launches++;
-  // Include a failed launch followed by an empty selection.
-  if (completion) completion(nil, [NSError errorWithDomain:NSCocoaErrorDomain code:4 userInfo:nil]);
-}
-@end
-
 // mozc_imk_input_controller_test.mm: OpenLink and WordRegisterScopesTheSelectionToOneLaunch.
-// Replace the workspace in this test process before any action can launch a tool.
 TEST(SwiftToolActions, LaunchesUseTheCorrectAppAndOnlyTheCurrentSelection) {
-  ToolWorkspace *workspace = [[ToolWorkspace alloc] init];
-  Method method = class_getClassMethod(NSWorkspace.class, @selector(sharedWorkspace));
-  ASSERT_TRUE(method != nullptr);
-  IMP stub = imp_implementationWithBlock(^id(id) { return workspace; });
-  IMP original = method_setImplementation(method, stub);
-  @try {
-    ASSERT_TRUE((id)NSWorkspace.sharedWorkspace == workspace);
-    NSString *address = @"https://example.invalid/";
-    EXPECT_TRUE([TitiqToolActions open:address from:@"test.client"]);
-    EXPECT_FALSE([TitiqToolActions open:address from:@"com.apple.securityagent"]);
-    EXPECT_FALSE([TitiqToolActions open:address from:nil]);
-    EXPECT_EQ(workspace.opens, 1);
-    EXPECT_TRUE([TitiqToolActions launch:Output::WORD_REGISTER_DIALOG selection:@"　単\r語\n例 "]);
-    EXPECT_TRUE([workspace.application isEqualToString:@"WordRegisterDialog.app"]);
-    EXPECT_TRUE([workspace.environment[@"TITIQ_REGISTER_WORD"] isEqualToString:@"単語例"]);
-    EXPECT_TRUE([TitiqToolActions launch:Output::WORD_REGISTER_DIALOG selection:nil]);
-    EXPECT_TRUE([workspace.environment[@"TITIQ_REGISTER_WORD"] isEqualToString:@""]);
-    EXPECT_TRUE([TitiqToolActions launch:Output::CONFIG_DIALOG selection:@"語"]);
-    EXPECT_TRUE([workspace.application isEqualToString:@"ConfigDialog.app"]);
-    EXPECT_EQ(workspace.environment.count, 0);
-    EXPECT_TRUE([TitiqToolActions launch:Output::DICTIONARY_TOOL selection:nil]);
-    EXPECT_TRUE([workspace.application isEqualToString:@"DictionaryTool.app"]);
-    EXPECT_FALSE([TitiqToolActions launch:Output::NO_TOOL selection:nil]);
-    EXPECT_EQ(workspace.launches, 4);
-  } @finally {
-    method_setImplementation(method, original);
-    imp_removeBlock(stub);
-  }
+  mozc::FakeMacLauncher launcher;
+  NSString *address = @"https://example.invalid/";
+  EXPECT_TRUE([TitiqToolActions open:address from:@"test.client"]);
+  EXPECT_FALSE([TitiqToolActions open:address from:@"com.apple.securityagent"]);
+  EXPECT_FALSE([TitiqToolActions open:address from:nil]);
+  EXPECT_EQ(launcher.urls, 1);
+  EXPECT_TRUE([TitiqToolActions launch:Output::WORD_REGISTER_DIALOG selection:@"　単\r語\n例 "]);
+  EXPECT_TRUE([launcher.url.lastPathComponent isEqualToString:@"WordRegisterDialog.app"]);
+  EXPECT_TRUE([launcher.configuration.environment[@"TITIQ_REGISTER_WORD"] isEqualToString:@"単語例"]);
+  EXPECT_FALSE(launcher.configuration.allowsRunningApplicationSubstitution);
+  EXPECT_TRUE([TitiqToolActions launch:Output::WORD_REGISTER_DIALOG selection:nil]);
+  EXPECT_TRUE([launcher.configuration.environment[@"TITIQ_REGISTER_WORD"] isEqualToString:@""]);
+  EXPECT_TRUE([TitiqToolActions launch:Output::CONFIG_DIALOG selection:@"語"]);
+  EXPECT_TRUE([launcher.url.lastPathComponent isEqualToString:@"ConfigDialog.app"]);
+  EXPECT_EQ(launcher.configuration.environment.count, 0u);
+  EXPECT_TRUE([TitiqToolActions launch:Output::DICTIONARY_TOOL selection:nil]);
+  EXPECT_TRUE([launcher.url.lastPathComponent isEqualToString:@"DictionaryTool.app"]);
+  EXPECT_FALSE([TitiqToolActions launch:Output::NO_TOOL selection:nil]);
+  EXPECT_EQ(launcher.applications, 4);
 }
