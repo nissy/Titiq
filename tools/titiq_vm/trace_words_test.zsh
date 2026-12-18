@@ -180,9 +180,9 @@ check two-attempts 'QASplit tail=unknown moved=none text=match' 'QASplit text=ma
 check attempted-and-held 'QASplit tail=unknown moved=none text=prefix' 'QASplit text=prefix saved16=3 expected16=7'
 { split_trace unconfirmed } > $tmp/trace
 check attempted-unconfirmed 'QASplit tail=unknown moved=none text=match' 'QASplit text=match'
-# A write after the save that leaves the state as it was is not counted.
-{ split_trace confirmed '' idle '' "${${again/REPLACE/notAttempted}/STATE/idle}" } > $tmp/trace
-check after-save-write 'QASplit tail=written moved=none text=match' 'QASplit text=match'
+# A plan after the save that is not attempted leaves the held state as it was.
+{ split_trace unproven '' remainder '' "${${again/REPLACE/notAttempted}/STATE/remainder}" } > $tmp/trace
+check after-save-plan 'QASplit tail=waiting moved=none text=prefix' 'QASplit text=prefix saved16=3 expected16=7'
 { split_trace confirmed confirmed } > $tmp/trace
 check prefix-confirmed 'QASplit tail=written moved=none text=match' 'QASplit text=match'
 for held in remainder unlocated; do

@@ -331,7 +331,10 @@ if [[ $recording == trace ]]; then
 fi
 save_doc() {
   local i stored=0
-  if [[ $recording == trace ]]; then send_key saveMenu; else send_key save; fi
+  # group1 saves without a key: Command-S would reach Titiq and resume a
+  # held second half, the state it looks at (#252). The other scenarios keep
+  # the key, recorded or not.
+  if [[ $scenario == group1-* ]]; then send_key saveMenu; else send_key save; fi
   for i in {1..32}; do
     if cmp -s "$evidence/$label-entered.ax" "$doc"; then stored=1; break; fi
     sleep 0.1

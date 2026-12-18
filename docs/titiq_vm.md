@@ -448,7 +448,7 @@ endings), `prefix` (only a beginning of it), `longer`, `shorter` or
 (`saved16=`, `expected16=`), as the trace counts its halves. Around the keys
 it sends in one call, the guest also adds `0 0 burst begin` and, after
 observing their result, `0 0 burst end`; `0 0 saved` as soon as the file on
-disk holds the document (not at all if it never does; the trace runs save
+disk holds the document (not at all if it never does; group1 saves
 from the menu, since the Command-S key would resume the held second half), and `0 0 end` once its text is judged, before the
 next document deactivates it. On the host, judge the trace:
 
