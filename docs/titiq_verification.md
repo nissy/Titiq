@@ -496,6 +496,11 @@ These fields are optional:
   `wait_zenz` waits the same way, without moving the clock, and fails, ending
   the scenario, when a key or Zenz's answer is still pending after that many
   seconds.
+- LiveEditor's `{"client_window_level": <number> | "none" | "throw"}` sets how
+  the editor answers `windowLevel` from then on (by default it does not
+  answer). The check `"panel_levels": <base>` expects every shown renderer
+  panel at the levels for that candidate base: each shadow two below it, the
+  bodies from one below to two above (#282).
 - To type during a real Zenz check, LiveEditor's `{"hold_zenz": "<reading>"}`
   (with `requires` `["zenz"]`) holds the first successful real answer for
   that reading until the next `SEND_KEY` reaches the session, once.
@@ -581,6 +586,7 @@ LiveEditor rejects checks it does not support.
 | `below` | | ✓ | While composing, any visible panels sit below the last line. |
 | `reading` | ✓ | | The reading being composed (the segments' keys) is exactly this. |
 | `zenz_reason` | | ✓ | The check has finished with exactly this reason, such as `zenz_verify_space_timeout`. |
+| `panel_levels` | | ✓ | Every shown renderer panel and shadow is at the levels for this candidate base (`renderer/mac/mac_window_levels.h`). |
 | `zenz_held_until_key` | | ✓ | The answer held by `hold_zenz` was released by a key that arrived while the session still showed the check pending, not by a cancel, a stop or a key after the session gave the check up. |
 | `zenz_settled` | ✓ | ✓ | No check is pending. `true` requires a known decision after a reply. `false` expects no confirmed answer, including skips, cancellation and timeouts. |
 

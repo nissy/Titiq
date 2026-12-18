@@ -39,6 +39,7 @@
 #include "base/mac/mac_util.h"
 #include "protocol/commands.pb.h"
 #include "renderer/mac/PanelOrder.h"
+#include "renderer/mac/mac_window_levels.h"
 #include "renderer/mac/RendererBaseWindow.h"
 #include "renderer/renderer_style_handler.h"
 
@@ -52,7 +53,7 @@ RendererBaseWindow::RendererBaseWindow()
       window_effects_configured_(false),
       effect_corner_radius_(0.0),
       shadow_style_(),
-      window_level_(NSPopUpMenuWindowLevel) {}
+      window_level_(UsualLevels().candidate) {}
 
 void RendererBaseWindow::InitWindow() { InitPanel(true); }
 
@@ -146,13 +147,14 @@ void RendererBaseWindow::ResizeWindow(int32_t width, int32_t height) {
   UpdateShadowWindow();
 }
 
-void RendererBaseWindow::SetWindowLevel(NSInteger window_level) {
+void RendererBaseWindow::SetWindowLevel(NSInteger window_level, NSInteger shadow_level) {
   if (window_level_ != window_level) {
     window_level_ = window_level;
     if (window_) {
       [window_ setLevel:window_level_];
     }
   }
+  shadow_window_.SetLevel(shadow_level);
 }
 
 void RendererBaseWindow::SetWindowEffects(

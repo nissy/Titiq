@@ -271,6 +271,13 @@ Swift は追加入力に新しい編集番号を発行し、変換に残った�
 表示側に状態変更、選択、確定、学習を許すと再描画で同じ操作を繰り返し得る。クリックは一覧番号付きの出来事として戻す。
 設定とプレビューのずれを防ぐため、[表示条件の共通化](https://github.com/nissy/Titiq/commit/e903ac72c84a8fad15632b38bf85f18eff8bd70e)を維持する。
 
+**窓の高さ（Claude と Codex、#282 追加C）**　入力側は、保護されていないときだけ入力先の `windowLevel` を聞き（`TitiqClientWindowLevel`）、その事実を描画の命令（`client_window_level`）で渡す。高さの決まりは描画側の [mac_window_levels](../src/renderer/mac/mac_window_levels.h) の 1 か所だけに置く。
+- 普段（入力先が答えない、例外を投げる、影の高さ NSPopUpMenuWindowLevel-2 より低い）は、候補を NSPopUpMenuWindowLevel に置き、メニューバーや Dock の下にならないようにする。
+- 入力先が影の高さ以上（99 以上）のときは、影を含む全部の窓を入力先のすぐ上に上げる。
+- 画面保護（min(CGShieldingWindowLevel, kCGScreenSaverWindowLevel)）には届かせない。届くときは普段の高さに戻す。
+- 高さが変わるときは、前の表示を先に隠してから変える。
+- 計算を Swift に置かないのは、命令を送る `:bridge` が Swift の入力の下にあり、依存が輪になるためである（13 と同じ）。入力側と描画側で計算を重複させない。
+
 ### 試験と失敗例の縮小
 
 **表と遷移の検査（両方。引数付きテストは Claude）**　[表から生成した119件](#1-表の全マス)を前提付きの一列にして

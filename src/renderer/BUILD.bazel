@@ -490,6 +490,23 @@ mozc_cc_test(
     ],
 )
 
+mozc_objc_library(
+    name = "mac_window_levels",
+    srcs = ["mac/mac_window_levels.mm"],
+    hdrs = ["mac/mac_window_levels.h"],
+    sdk_frameworks = ["CoreGraphics"],
+)
+
+mozc_objc_test(
+    name = "mac_window_levels_test",
+    size = "small",
+    srcs = ["mac/mac_window_levels_test.mm"],
+    deps = [
+        ":mac_window_levels",
+        "//testing:gunit_main_objc",
+    ],
+)
+
 mozc_cc_library(
     name = "mac_writing_direction",
     srcs = ["mac/mac_writing_direction.cc"],
@@ -588,6 +605,7 @@ mozc_objc_library(
         ":mac_live_reading",
         ":mac_vertical_candidate_layout",
         ":mac_vertical_infolist_layout",
+        ":mac_window_levels",
         ":mac_writing_direction",
         ":renderer_interface",
         ":renderer_server",

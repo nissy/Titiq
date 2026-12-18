@@ -348,6 +348,13 @@ class ObservedRenderer : public mozc::renderer::mac::CandidateController {
 // before the cursor). Many apps are like this.
 static bool g_silent_client = false;
 
+// "client_window_level" in a scenario: how the editor answers windowLevel
+// (IMKTextInput). By default it does not answer, as a client that does not
+// implement it.
+enum class LevelAnswer { kNone, kLevel, kThrow };
+static LevelAnswer g_level_answer = LevelAnswer::kNone;
+static int32_t g_client_level = 0;
+
 // --manual: the editor takes the keys typed into it (see RunManual).
 static bool g_manual = false;
 
@@ -359,6 +366,16 @@ std::vector<std::string> g_marked_seen;
 @end
 
 @implementation QAView
+- (BOOL)respondsToSelector:(SEL)selector {
+  if (selector == @selector(windowLevel)) return g_level_answer != LevelAnswer::kNone;
+  return [super respondsToSelector:selector];
+}
+- (CGWindowLevel)windowLevel {
+  if (g_level_answer == LevelAnswer::kThrow) {
+    [NSException raise:NSInternalInconsistencyException format:@"windowLevel"];
+  }
+  return g_client_level;
+}
 - (void)keyDown:(NSEvent *)event {
   ++g_delivered;
   if (g_manual) g_log << "key " << event.keyCode << std::endl;
@@ -1174,6 +1191,24 @@ void RunChecks(NSDictionary *want, const std::string &label) {
              : end == ZenzHold::End::kLate   ? "a key after the session gave the check up"
              : end == ZenzHold::End::kCancel ? "a cancel or a stop"
                                              : "nothing");
+    } else if (k == "panel_levels") {
+      // Every shown renderer panel at the levels for this candidate base
+      // (renderer/mac/mac_window_levels.h): shadows two below, bodies from
+      // one below to two above.
+      const NSInteger base = [v integerValue];
+      std::string got;
+      bool bodies = false, placed = true;
+      for (NSWindow *w in DrawnWindows()) {
+        if (w == g_host) continue;
+        const bool shadow =
+            [NSStringFromClass(w.contentView.class) isEqualToString:look::kShadowView];
+        bodies = bodies || !shadow;
+        placed = placed && (shadow ? w.level == base - 2
+                                   : w.level >= base - 1 && w.level <= base + 2);
+        got += Str(NSStringFromClass(w.contentView.class)) + "=" + std::to_string(w.level) + " ";
+      }
+      Expect(bodies && placed, at + "panels at the levels for " + std::to_string(base),
+             got.empty() ? "no panel" : got);
     } else if (k == "zenz_settled") {
       const std::string &debug = g_zenz.debug;
       const bool expected = [v boolValue];
@@ -1392,6 +1427,14 @@ void RunSteps(NSArray *steps) {
     // "wait_zenz": as "wait", without moving the clock: the keys sent, then
     // Zenz's answer, within that many seconds.
     if (step[@"wait_zenz"]) SettleAll([step[@"wait_zenz"] doubleValue]);
+    if (id answer = step[@"client_window_level"]) {
+      if ([answer isKindOfClass:NSNumber.class]) {
+        g_level_answer = LevelAnswer::kLevel;
+        g_client_level = [answer intValue];
+      } else {
+        g_level_answer = [answer isEqual:@"throw"] ? LevelAnswer::kThrow : LevelAnswer::kNone;
+      }
+    }
     if (step[@"hold_zenz"]) {
       Expect(g_hold.Arm(Str(step[@"hold_zenz"])), "no Zenz answer is still held");
     }

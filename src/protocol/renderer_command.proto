@@ -177,6 +177,12 @@ message RendererCommand {
 
     // used in Windows:
     optional IndicatorInfo indicator_info = 14;
+
+    // used in macOS:
+    // The client window's level (IMKTextInput windowLevel). Absent when the
+    // client did not answer or input is protected: the renderer then uses
+    // its usual levels.
+    optional int32 client_window_level = 15;
   }
 
   optional ApplicationInfo application_info = 5;

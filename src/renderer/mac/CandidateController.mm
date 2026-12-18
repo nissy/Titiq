@@ -32,6 +32,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -45,6 +46,7 @@
 #include "renderer/mac/live_reading.h"
 #include "renderer/mac/mac_candidate_interaction.h"
 #include "renderer/mac/mac_view_util.h"
+#include "renderer/mac/mac_window_levels.h"
 #include "renderer/renderer_style_config.h"
 #include "renderer/renderer_style_handler.h"
 #include "renderer/window_util.h"
@@ -145,14 +147,17 @@ CandidateController::CandidateController()
       infolist_window_(new mac::InfolistWindow),
       ruby_window_(new mac::RubyWindow),
       correction_window_(new mac::CorrectionWindow) {
-  candidate_window_->SetWindowLevel(NSPopUpMenuWindowLevel);
-  // Cascading window should be over the normal candidate window.
-  cascading_window_->SetWindowLevel(NSPopUpMenuWindowLevel + 1);
-  // Infolist window should be under the normal candidate window.
-  infolist_window_->SetWindowLevel(NSPopUpMenuWindowLevel - 1);
-  correction_window_->SetWindowLevel(NSPopUpMenuWindowLevel + 2);
-  // Under every other window: the candidates must stay readable.
-  ruby_window_->SetWindowLevel(NSPopUpMenuWindowLevel + 2);
+  ApplyWindowLevels(mac::UsualLevels());
+}
+
+// Every panel and its shadow follow one set of levels (mac_window_levels.h).
+void CandidateController::ApplyWindowLevels(const mac::WindowLevels &levels) {
+  levels_ = levels;
+  candidate_window_->SetWindowLevel(levels.candidate, levels.shadow);
+  cascading_window_->SetWindowLevel(levels.cascading, levels.shadow);
+  infolist_window_->SetWindowLevel(levels.infolist, levels.shadow);
+  correction_window_->SetWindowLevel(levels.correction, levels.shadow);
+  ruby_window_->SetWindowLevel(levels.ruby, levels.shadow);
 }
 
 CandidateController::~CandidateController() {
@@ -208,6 +213,26 @@ bool CandidateController::ExecCommand(const RendererCommand &command) {
     ruby_window_->Hide();
     has_candidate_rect_ = false;
     return true;
+  }
+
+  // Each shown command carries its client's level: a client that no longer
+  // reports one returns the panels to the usual levels. What an earlier
+  // command left shown (perhaps for another client: only the latest command
+  // arrives) is hidden before the levels change, so it never moves to the
+  // new client's level, and no shadow passes over a body on the way. The
+  // rest of this command shows what it needs at the new levels.
+  const auto &app = command_.application_info();
+  const mac::WindowLevels levels = mac::LevelsForClient(
+      app.has_client_window_level() ? std::optional<int32_t>(app.client_window_level())
+                                    : std::nullopt);
+  if (levels != levels_) {
+    correction_window_->Hide();
+    candidate_window_->Hide();
+    cascading_window_->Hide();
+    infolist_window_->Hide();
+    ruby_window_->Hide();
+    has_candidate_rect_ = false;
+    ApplyWindowLevels(levels);
   }
 
   if (command_.has_output() && command_.output().live_conversion()) {
