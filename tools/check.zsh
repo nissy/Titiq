@@ -469,6 +469,7 @@ run swiftlint stage_swiftlint
 run buildifier stage_buildifier
 if (( lint_only )); then
   skip "input boundaries and test selection examples" --lint-only
+  skip "VM setup model" --lint-only
   skip "XCTest result checks" --lint-only
   skip "Session result checks" --lint-only
   skip "Postinstall session steps" --lint-only
@@ -478,6 +479,7 @@ if (( lint_only )); then
   skip vm-e2e --lint-only
 else
   run "input boundaries and test selection examples" stage_check_tests
+  run "VM setup model" "$HERE/titiq_vm/setup_test.zsh"
   run "XCTest result checks" "$HERE/titiq_vm/xctests_test.zsh"
   run "Session result checks" stage_session_results
   run "Postinstall session steps" "$ROOT/src/mac/postflight_titiq_session_test.zsh"

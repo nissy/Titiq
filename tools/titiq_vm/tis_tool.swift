@@ -51,7 +51,8 @@ switch (args.first, args.count) {
 case ("list", 1):
   for source in sources() {
     let id = property(source, kTISPropertyInputSourceID) as? String ?? "?"
-    let enabled = flag(source, kTISPropertyInputSourceIsEnabled)
+    let state = property(source, kTISPropertyInputSourceIsEnabled) as? NSNumber
+    let enabled = state.map { String($0.boolValue) } ?? "unknown"
     let selected = flag(source, kTISPropertyInputSourceIsSelected)
     let selectable = flag(source, kTISPropertyInputSourceIsSelectCapable)
     print("\(id) enabled=\(enabled) selected=\(selected) selectable=\(selectable)")

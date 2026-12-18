@@ -2,7 +2,7 @@
 # Copyright 2026 Titiq contributors.
 # SPDX-License-Identifier: BSD-3-Clause
 #
-# run.zsh --put=.../Titiq.pkg --put=.../tis_tool --put=guest/e2e_textedit.zsh \
+# run.zsh --put=.../Titiq.pkg --put=.../tis_tool \
 #   --out=<new directory> guest/split_textedit.zsh <scenario> \
 #   <pkg sha256> <tis_tool sha256> [normal|trace]
 
@@ -29,13 +29,9 @@ case $scenario in
   *) exit 2 ;;
 esac
 
-# The standard guest script has no library entry point. Load its functions
-# up to the checked main boundary, without running its fresh/upgrade cases.
-[[ $(grep -Fxc 'chmod +x ./tis_tool' ./e2e_textedit.zsh) == 1 ]] || exit 2
-source <(sed -e '/^chmod +x \.\/tis_tool$/,$d' -e 's/^  sudo /  sudo -n /' \
-  -e 's/^  repeat 30 times$/  repeat 100 times/' ./e2e_textedit.zsh)
+source ./textedit_setup.zsh || exit 4
 phase=preflight
-trap 'rc=$?; if (( rc != 0 && rc != 3 )); then print -r -- "$phase rc=$rc" >> "$OUT/.safety-stop"; fi' EXIT
+trap 'rc=$?; input_record; if (( rc != 0 && rc != 3 )); then print -r -- "$phase rc=$rc" >> "$OUT/.safety-stop"; fi' EXIT
 stop_check() { step "STOP $phase $*"; exit 4; }
 [[ ! -e $OUT/.safety-stop && ! -e $OUT/result.txt ]] ||
   stop_check initial-state
@@ -62,7 +58,7 @@ chmod +x ./tis_tool
 
 if [[ $TITIQ_VM_PASS == 1 ]]; then
   before=$(./tis_tool list)
-  [[ $before != *"$BUNDLE_ID enabled=true"* ]] || stop_check enabled-before-install
+  setup_initial_sources "$before" "$HIRAGANA" || stop_check unexpected-sources-before-install
   mkdir -p "$profile"
   # config.proto fields 41 (session_keymap) and 69 (use_live_conversion).
   case $scenario in
@@ -72,29 +68,6 @@ if [[ $TITIQ_VM_PASS == 1 ]]; then
   esac > "$profile/config1.db"
   od -An -tx1 "$profile/config1.db" > "$OUT/config.hex"
 
-  phase=system-settings
-  /usr/bin/open -b com.apple.systempreferences
-  /usr/bin/osascript <<'AS'
-  tell application "System Events"
-    repeat 100 times
-      if exists process "SecurityAgent" then
-        if frontmost of process "SecurityAgent" then error "authentication requested"
-      end if
-      if exists process "System Settings" then
-        tell process "System Settings"
-          if frontmost and (count of windows) > 0 then
-            repeat with w in windows
-              if (count of sheets of w) > 0 then error "unexpected sheet"
-            end repeat
-            if (count of UI elements of front window) > 0 then return
-          end if
-        end tell
-      end if
-      delay 0.2
-    end repeat
-    error "settings unavailable"
-  end tell
-AS
   phase=install
   umask 022
   install_and_allow
@@ -191,7 +164,11 @@ AS
 }
 
 ensure_source() {
-  [[ $(./tis_tool current) == "${input_source:-$HIRAGANA}" ]] || stop_check input-source
+  local now
+  now=$(./tis_tool current) || now=''
+  # The proof records the same read that the gate checks (#221).
+  [[ -z ${input_label-} ]] || input_current=$(setup_source_word "$now" "$HIRAGANA")
+  [[ $now == "${input_source:-$HIRAGANA}" ]] || stop_check input-source
   pgrep -xu "$UID" Titiq >/dev/null || stop_check exited
   pgrep -xu "$UID" TitiqConverter >/dev/null || stop_check converter-exited
 }
@@ -233,7 +210,10 @@ else
   open_doc QAProofRetry
 fi
 sleep 1
+input_begin "$label"
+input_select=failed
 ./tis_tool select "$HIRAGANA"
+input_select=ok
 /usr/bin/open -a Finder
 editor finder
 sleep 2
@@ -281,12 +261,20 @@ if [[ $scenario == daily-* ]]; then
   # The converter can start on demand on this first keystroke.
   phase=proof-input
   editor kana
-  [[ $(./tis_tool current) == "$HIRAGANA" ]] || stop_check input-source
+  input_current=unknown
+  proof_source=$(./tis_tool current) || proof_source=''
+  input_current=$(setup_source_word "$proof_source" "$HIRAGANA")
+  [[ $proof_source == "$HIRAGANA" ]] || stop_check input-source
+  input_typed=unknown
   editor nihonn
 else
+  input_current=unknown
+  input_typed=unknown
   send_key nihonn
 fi
 observe composing "$proof"
+input_typed=$(setup_input_kind "$observed" "$proof")
+input_record
 if [[ $TITIQ_VM_PASS == 1 && $scenario == daily-* && $recording == normal &&
       $observed == nihonn ]]; then
   step "Japanese input unconfirmed (#221), retry the proof after one guest reboot"

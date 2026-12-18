@@ -153,6 +153,110 @@ In a throwaway VM, `guest/e2e_textedit.zsh` then:
 The VM is never restarted and nobody logs out: the installer must work
 without a new login session, after a fresh install and after an upgrade.
 
+### Shared fresh-install checks
+
+Both built-in TextEdit checks use the same fresh-install functions.
+`run.zsh` sends their helpers automatically. The split check loads
+`guest/textedit_setup.zsh` directly. Keep the upgrade and coexistence
+checks outside the shared procedure.
+
+The guest waits for the foreground System Settings window and then, after
+installation, for the confirmation sheet (up to about 50 seconds per
+observation loop, subject to system call delays). The sheet must hold
+exactly two static texts: the question and Apple's notice
+「入力ソースのデベロッパは、この入力ソースを使用して入力されたすべての内容にアクセスできるようになります。…」
+(the Japanese string in `Localizable.loctable` of
+`/System/Library/ExtensionKit/Extensions/KeyboardSettings.appex` on
+macOS 27). Both must match exactly. The model checks the copied notice
+by its SHA-256. A sheet with one static text stops as `notice-missing`
+without its content being checked. After updating the golden VM's macOS,
+compare the notice with that resource again. The procedure checks the window, sheet and enabled button
+again before clicking once. An authentication prompt, unexpected UI or
+uncertain click stops the check. A click alone never proves registration.
+The procedure polls the input source list for a single enabled Titiq entry
+(up to 50 observations at 0.2 second intervals). It never repeats installation
+or approval. The stop phase distinguishes the checks before and after the
+click, UI mismatches and failure to observe registration.
+
+For checks that need both states, `setup_snapshot` reads one list and
+reports the Titiq bundle and Hiragana mode separately. `setup_registration`
+classifies this pair without requesting registration or sending keys.
+
+| Titiq | Hiragana | Decision |
+| --- | --- | --- |
+| Enabled | Enabled | Check the selected mode and focused field before input |
+| Disabled | Missing, disabled or enabled | Registration required |
+| Missing | Missing | Registration required |
+| Other combinations, duplicate entries, unknown state or list errors | | Stop |
+
+Both fresh-install checks require a known initial state eligible for
+registration. A missing enabled flag is reported as `unknown` and stops
+the check. An enabled Hiragana mode alone cannot establish that Titiq is enabled.
+The normal fresh-install check still waits for the bundle to become enabled.
+Neither flag proves that a document accepts Japanese input.
+
+#### Observation records (#221)
+
+These records only observe. They never change a decision, the order of
+steps, an exit status or the stop conditions. A failed read or record is
+written as `unknown` or skipped, and is never a reason to stop.
+
+`source-states.txt` has one line per observation:
+`<point> titiq=<state> hiragana=<state>`. Each state is `missing`,
+`disabled`, `enabled` or `unknown`. Read failures, duplicate entries and
+missing attributes are `unknown`.
+
+| Point | When | List |
+| --- | --- | --- |
+| `registered` | After a successful postinstall | Read once |
+| `allow-wait` | While waiting for the sheet, when the states changed | Read by `guest/observe_sources.zsh` |
+| `allow-<word>` | When the allow step returned a word (for example `allow-clicked`) | Read once, after the stop reason is settled |
+| `enabled-wait` | When the states changed while waiting for registration | The list the gate read |
+| `enabled-deadline` / `enabled-stopped` | When that wait ended without an enabled entry | The list the gate read |
+
+An observation reads the list through `setup_observe_read`, which limits
+the `tis_tool list` call to 2 seconds. The gate keeps its own reads.
+`allow-wait` is observed only in the allow step, after the authentication
+check. It runs at most every 2 seconds, and only while at least 4 seconds
+remain. It is never observed between the two button checks and the click.
+
+When the allow step stops, the phase names the reason with a fixed word.
+The words are `auth`, `foreground`, `window`, `sheet`, `question-none`,
+`question-multiple`, `question-not-list`, `question-mismatch`,
+`question-error`, `notice-missing`, `notice-mismatch`, `buttons-count`, `buttons-mismatch`, `buttons-error`,
+`disabled`, `timeout`, `click-unknown` and `ui-error`. Before #221 split
+them, `question-count`, `question` and `buttons` covered several of these.
+No screen text is saved.
+
+`input-stages.txt` has one line per Japanese input proof:
+`<document> select=<word> current=<word> typed=<word>`.
+
+- `select` is `ok` or `failed`: whether the selection request succeeded.
+- `current` is `hiragana`, `other` or `unknown`: the selected source, read back.
+- `typed` is `japanese`, `latin`, `empty`, `other` or `unknown`: the kind
+  of text that reached the blank document. It never contains the text itself.
+  `e2e_textedit.zsh` judges the saved file, so a failed save and no input
+  are both `empty`. `split_textedit.zsh` judges the composing text of its
+  proof document.
+
+A stage that did not run is `not-run`. A stage that ran without an answer
+is `unknown`. Each check writes the line when the proof ends, and its EXIT
+trap writes any line still pending, so every way out leaves one line per
+proof. In the split check, a stop by the input source check just before a
+key is sent leaves `typed=unknown`. The selected source and the text that reached the document
+are judged separately. The pass condition is still the exact comparison
+of the saved file.
+
+Run `/bin/zsh -f tools/titiq_vm/setup_test.zsh` for the model only. This
+checks the order, fail-stop behavior, question and button matching, and
+registration deadline without launching a VM or interacting with the UI.
+It also checks the observation points, the state and stage words, that a
+broken observation changes nothing, and where the wait-time observation
+runs.
+It cannot verify the real window hierarchy or Japanese input. The separate
+#221 diagnostic must retain its own one-run guard, access checks and
+restricted collection. Never use the normal runner to launch that diagnostic.
+
 Results in `tools/titiq_vm/out/<time>/` (git-ignored) include `result.txt`,
 screenshots of the fixed example, the installer log and the input sources.
 The guest compares every byte of the saved document locally, including
@@ -229,7 +333,6 @@ the build record before running.
 ```sh
 tools/titiq_vm/run.zsh --out="$out" \
   --put="$stage/Titiq.pkg" --put="$stage/tis_tool" \
-  --put=tools/titiq_vm/guest/e2e_textedit.zsh \
   tools/titiq_vm/guest/split_textedit.zsh "$scenario" \
   "$(shasum -a 256 "$stage/Titiq.pkg" | awk '{print $1}')" \
   "$(shasum -a 256 "$stage/tis_tool" | awk '{print $1}')" "$recording"
