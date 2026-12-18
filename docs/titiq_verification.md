@@ -496,6 +496,15 @@ These fields are optional:
   `wait_zenz` waits the same way, without moving the clock, and fails, ending
   the scenario, when a key or Zenz's answer is still pending after that many
   seconds.
+- To type during a real Zenz check, LiveEditor's `{"hold_zenz": "<reading>"}`
+  (with `requires` `["zenz"]`) holds the first successful real answer for
+  that reading until the next `SEND_KEY` reaches the session, once.
+  `{"wait_zenz_held": seconds}` then waits until the keys are handled and that
+  check is held in progress, and fails the scenario if it never is. The
+  session still gives a check up at its own limit (300 ms of real time,
+  `kZenzLiveHoldMaxMsec`); a hold past it ends the scenario as a failure, not a
+  pass. Do not use `pause` for this: the real check ends in milliseconds
+  ([#293](https://github.com/nissy/Titiq/issues/293)).
 - LiveEditor also supports `capture` to save an image and `select` to select
   the preceding UTF-16 units.
 - In Session, `{"kana_twice": 1}` sends the script switch command once.
@@ -572,6 +581,7 @@ LiveEditor rejects checks it does not support.
 | `below` | | ✓ | While composing, any visible panels sit below the last line. |
 | `reading` | ✓ | | The reading being composed (the segments' keys) is exactly this. |
 | `zenz_reason` | | ✓ | The check has finished with exactly this reason, such as `zenz_verify_space_timeout`. |
+| `zenz_held_until_key` | | ✓ | The answer held by `hold_zenz` was released by a key that arrived while the session still showed the check pending, not by a cancel, a stop or a key after the session gave the check up. |
 | `zenz_settled` | ✓ | ✓ | No check is pending. `true` requires a known decision after a reply. `false` expects no confirmed answer, including skips, cancellation and timeouts. |
 
 In LiveEditor, `known_issue` lists checks that are known to fail today. The scenario reports
