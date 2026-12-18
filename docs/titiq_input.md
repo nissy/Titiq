@@ -529,16 +529,21 @@ for the reply. Only send and apply it to the original edit. See
 `ScriptSwitchCannotReplaceANewerEdit`.
 
 **Known limitation (decided 2026-12-18).** While protection is on, Titiq
-finishes its own unchanged mark with the text it displayed, as Google
-Japanese Input and azooKey do in `commitComposition`. If the app changed
-the text inside that mark to another text of the same length, Titiq's text
-replaces the app's edit ([#239](https://github.com/nissy/Titiq/issues/239)).
-Writing nothing instead is not an option: the next key would then replace
-the app's mark and drop the text the user typed. Stopping keys until the
-mark can be read is not an option either: no other input method does that,
+can compare only the start and length of the mark, not its text. When both
+still match a mark the app has not been seen to edit, Titiq finishes it with
+the text it displayed, as Google Japanese Input and azooKey do in
+`commitComposition`. When the app may already have edited the mark (an
+anchored mark), Titiq only tries an empty insert at its end after an
+interruption. In the first case, if the app changed the text inside the mark
+to another text of the same length, Titiq's text may replace the app's edit
+([#239](https://github.com/nissy/Titiq/issues/239)). Writing nothing instead
+was rejected: in the Swift model, the next key replaced the app's mark and
+dropped the text the user typed. Stopping keys until the mark can be read
+was rejected too: none of the input methods examined for #239 does that,
 and input would stop while another app leaves secure input on.
-[#285](https://github.com/nissy/Titiq/issues/285) shortens the time this
-applies by treating only the current app's secure input as protection.
+[#285](https://github.com/nissy/Titiq/issues/285) is a proposed improvement
+that would shorten the time this applies by treating only the current app's
+secure input as protection.
 
 While protection is on, the range alone cannot reveal a change of text
 with the same start and length. A client reporting the cursor as the start
