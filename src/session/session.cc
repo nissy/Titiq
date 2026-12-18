@@ -1364,6 +1364,7 @@ void Session::PushUndoContext(std::unique_ptr<ImeContext> before,
 
   undo_contexts_.push_back(std::move(entry));
   undo_entry_pushed_ = true;
+  learning_after_input_ = 0;
 
   // If the stack size exceeds the limitation, purge the oldest entries.
   while (undo_contexts_.size() > kMultipleUndoMaxSize) {
@@ -1415,6 +1416,22 @@ void Session::ResolveLearning(uint64_t& learning_id,
 void Session::ClearUndoContext() {
   undo_contexts_.clear();
   undo_entry_pushed_ = false;
+  learning_after_input_ = 0;
+}
+
+void Session::ClearUndoForCompositionEdit() {
+  // An edit of the composition ends text Undo. The committed text is still
+  // in front of the caret, so the learning of its commit is not ended.
+  const uint64_t learning = std::exchange(LastCommitLearning(), 0);
+  ClearUndoContext();
+  // Typed under protection, it is not taken past protection either.
+  if (CanPersistPersonalization()) learning_after_input_ = learning;
+}
+
+
+uint64_t& Session::LastCommitLearning() {
+  return HasUndoContext() ? undo_contexts_.back().learning_id
+                          : learning_after_input_;
 }
 
 bool Session::HasUndoContext() const { return !undo_contexts_.empty(); }
@@ -3432,11 +3449,10 @@ bool Session::CancelLastLearning(commands::Command* command) {
   // the Undo snapshot so the user may still restore the text independently.
   if (pending_direct_commit_learning_.pending()) {
     DiscardPendingDirectCommitLearning("explicit_cancel_last_learning", true);
-  } else if (CanPersistPersonalization() && HasUndoContext()) {
+  } else if (CanPersistPersonalization()) {
     // The text stays in the document; a surrounding-text match cannot
     // mean that the canceled learning should be kept.
-    ResolveLearning(undo_contexts_.back().learning_id,
-                    LearningDisposition::kRevertAll);
+    ResolveLearning(LastCommitLearning(), LearningDisposition::kRevertAll);
   }
 
   command->mutable_output()->set_consumed(true);
@@ -3452,8 +3468,8 @@ bool Session::Revert(commands::Command* command) {
   ClearPendingRerankedPreeditCommitAfterConvertCancel();
 
   if (context_->state() == ImeContext::PRECOMPOSITION) {
-    if (!direct_learning && CanPersistPersonalization() && HasUndoContext()) {
-      ResolveLearning(undo_contexts_.back().learning_id,
+    if (!direct_learning && CanPersistPersonalization()) {
+      ResolveLearning(LastCommitLearning(),
                       context_->GetConfig().preserve_learning_on_commit_undo()
                           ? LearningDisposition::kKeep
                           : LearningDisposition::kRevert);
@@ -3778,6 +3794,9 @@ bool Session::RequestUndo(commands::Command* command) {
   // If undo context is empty, echoes back the key event so that it can be
   // handled by the application. b/5553298
   if (context_->state() == ImeContext::PRECOMPOSITION && !HasUndoContext()) {
+    // The application's own Undo changes text Session cannot see: the
+    // learning moved out of text Undo no longer meets its text.
+    learning_after_input_ = 0;
     return EchoBack(command);
   }
 
@@ -6461,7 +6480,7 @@ void Session::ResumeConversionForTyping() {
 
 void Session::InsertKeyAndClearUndo(const commands::KeyEvent& key) {
   context_->mutable_composer()->InsertCharacterKeyEvent(key);
-  ClearUndoContext();
+  ClearUndoForCompositionEdit();
 }
 
 bool Session::InsertAndCommitDirectly(commands::Command* command) {
@@ -6538,7 +6557,7 @@ bool Session::InsertReadingCharacter(commands::Command* command) {
        context_->GetRequest().space_on_alphanumeric() ==
            commands::Request::SPACE_OR_CONVERT_COMMITTING_COMPOSITION &&
        context_->composer().GetQueryForConversion().ends_with(' '));
-  uint64_t preceding_learning_id = 0;
+  bool committed_here = false;
   if (commit_before_insert) {
     const uint64_t previous_undo =
         HasUndoContext() ? undo_contexts_.back().id : 0;
@@ -6547,12 +6566,8 @@ bool Session::InsertReadingCharacter(commands::Command* command) {
     if (key.input_style() == commands::KeyEvent::DIRECT_INPUT) {
       return InsertAndCommitDirectly(command);
     }
-    if (HasUndoContext() && undo_contexts_.back().id != previous_undo) {
-      // Insertion below clears text Undo; punctuation on this same key
-      // can take over the learning receipt from this commit only.
-      preceding_learning_id =
-          std::exchange(undo_contexts_.back().learning_id, 0);
-    }
+    committed_here =
+        HasUndoContext() && undo_contexts_.back().id != previous_undo;
   }
 
   // Only punctuation outside live conversion can learn the original reading.
@@ -6569,8 +6584,11 @@ bool Session::InsertReadingCharacter(commands::Command* command) {
 
   if (before_punctuation &&
       CanDirectCommitAfterPunctuation(key, context_->composer())) {
-    CommitReadingWithPunctuation(*before_punctuation, preceding_learning_id,
-                                 command);
+    // Insertion moved this key's commit learning out of text Undo; the
+    // punctuation takes it over, and never an earlier commit's.
+    CommitReadingWithPunctuation(
+        *before_punctuation,
+        committed_here ? std::exchange(learning_after_input_, 0) : 0, command);
     return true;
   }
 
@@ -7932,14 +7950,15 @@ bool Session::UndoOrRewind(commands::Command* command) {
   if (!(context_->state() & ImeContext::COMPOSITION)) {
     // Mozc decoder doesn't do anything for UNDO_OR_REWIND.
     // Echo back the event to the client to give it a chance to delegate
-    // undo operation to the app.
+    // undo operation to the app, which changes text Session cannot see.
+    learning_after_input_ = 0;
     return EchoBack(command);
   }
 
   command->mutable_output()->set_consumed(true);
   context_->mutable_composer()->InsertCommandCharacter(
       composer::Composer::REWIND);
-  ClearUndoContext();
+  ClearUndoForCompositionEdit();
 
   // InsertCommandCharacter method updates the preedit text
   // so we need to update suggest candidates.
@@ -7959,7 +7978,7 @@ bool Session::StopKeyToggling(commands::Command* command) {
   command->mutable_output()->set_consumed(true);
   context_->mutable_composer()->InsertCommandCharacter(
       composer::Composer::STOP_KEY_TOGGLING);
-  ClearUndoContext();
+  ClearUndoForCompositionEdit();
 
   // Since the output should not be changed on STOP_KEY_TOGGLING,
   // The last output is used instead of calling the converter operations.
@@ -8049,7 +8068,7 @@ bool Session::Convert(commands::Command* command) {
   }
   if (convert_after_space) {
     context_->mutable_composer()->Backspace();
-    ClearUndoContext();
+    ClearUndoForCompositionEdit();
   }
 
   // As on live text, the first conversion opens the list on its first
@@ -8182,7 +8201,7 @@ bool Session::MoveCursorRight(commands::Command* command) {
     return true;
   }
   context_->mutable_composer()->MoveCursorRight();
-  ClearUndoContext();
+  ClearUndoForCompositionEdit();
   if (Suggest(command->input())) {
     Output(command);
     return true;
@@ -8212,7 +8231,7 @@ bool Session::MoveCursorLeft(commands::Command* command) {
     return true;
   }
   context_->mutable_composer()->MoveCursorLeft();
-  ClearUndoContext();
+  ClearUndoForCompositionEdit();
   if (Suggest(command->input())) {
     Output(command);
     return true;
@@ -8233,7 +8252,7 @@ bool Session::MoveCursorToEndInternal(commands::Command* command,
   }
   context_->mutable_composer()->MoveCursorToEnd();
   if (clear_undo) {
-    ClearUndoContext();
+    ClearUndoForCompositionEdit();
   }
   if (Suggest(command->input())) {
     Output(command);
@@ -8259,7 +8278,7 @@ bool Session::MoveCursorTo(commands::Command* command) {
   }
   context_->mutable_composer()->MoveCursorTo(
       command->input().command().cursor_position());
-  ClearUndoContext();
+  ClearUndoForCompositionEdit();
   if (Suggest(command->input())) {
     Output(command);
     return true;
@@ -8274,7 +8293,7 @@ bool Session::MoveCursorToBeginning(commands::Command* command) {
     return true;
   }
   context_->mutable_composer()->MoveCursorToBeginning();
-  ClearUndoContext();
+  ClearUndoForCompositionEdit();
   if (Suggest(command->input())) {
     Output(command);
     return true;
@@ -8306,7 +8325,7 @@ bool Session::DeleteReadingCharacter(commands::Command* command,
   } else {
     context_->mutable_composer()->Delete();
   }
-  ClearUndoContext();
+  ClearUndoForCompositionEdit();
   if (context_->composer().Empty()) {
     ClearLiveConversionText();
     SetStateToPredompositionAndCancel(context_.get());

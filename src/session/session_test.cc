@@ -28719,6 +28719,300 @@ TEST_F(FirstConvertKeyTest, UndoUsesLearningFromTheSpecificCommit) {
   }
 }
 
+// A mode change keeps text Undo: a checked Undo of the later commit still
+// resolves its own learning, and not the earlier one's (#168).
+TEST_F(FirstConvertKeyTest, ModeChangeKeepsTheLearningOfTextUndo) {
+  using C = commands::SessionCommand;
+  auto& history = engine_->GetModulesForTesting().GetUserHistoryStorage();
+  const auto frequency = [&](absl::string_view key, absl::string_view value) {
+    const auto entry = history.Lookup(key, value);
+    return entry && !entry->removed() ? entry->suggestion_freq() : 0;
+  };
+  for (const bool preserve : {false, true}) {
+    SCOPED_TRACE(absl::StrCat("preserve=", preserve));
+    engine_->ClearUserHistory();
+    engine_->ClearUserPrediction();
+    engine_->Wait();
+    config_.set_history_learning_level(config::Config::DEFAULT_HISTORY);
+    config_.set_use_live_conversion(false);
+    config_.set_preserve_learning_on_commit_undo(preserve);
+    Session session(*engine_);
+    Start(session, "kyouha");
+    commands::Capability capability;
+    capability.set_text_deletion(commands::Capability::DELETE_PRECEDING_TEXT);
+    session.set_client_capability(capability);
+    ASSERT_TRUE(SendKey("Space", &session, &command_));
+    ASSERT_TRUE(SendKey("Enter", &session, &command_));
+    const auto first = command_.output().result();
+    InsertCharacterChars("hashi", &session, &command_);
+    ASSERT_TRUE(SendKey("Space", &session, &command_));
+    ASSERT_TRUE(SendKey("Enter", &session, &command_));
+    const auto second = command_.output().result();
+    ASSERT_EQ(frequency("きょうは", first.value()), 1);
+    ASSERT_EQ(frequency("はし", second.value()), 1);
+
+    command_.Clear();
+    command_.mutable_input()->set_type(commands::Input::SEND_COMMAND);
+    command_.mutable_input()->mutable_command()->set_type(
+        C::SWITCH_COMPOSITION_MODE);
+    command_.mutable_input()->mutable_command()->set_composition_mode(
+        commands::FULL_KATAKANA);
+    ASSERT_TRUE(session.SendCommand(&command_));
+
+    ASSERT_TRUE(SendUndoWithId(C::UNDO, second.undo_id(), &session, &command_));
+    ASSERT_TRUE(command_.output().has_deletion_range());
+    EXPECT_EQ(frequency("はし", second.value()), preserve ? 1 : 0);
+    EXPECT_EQ(frequency("きょうは", first.value()), 1);
+  }
+}
+
+// Punctuation typed on a conversion commits it and the punctuation as one
+// direct commit; Backspace reverts the conversion's learning, and only it.
+TEST_F(FirstConvertKeyTest, PunctuationTakesOverTheLearningOfItsCommit) {
+  auto& history = engine_->GetModulesForTesting().GetUserHistoryStorage();
+  const auto frequency = [&](absl::string_view key, absl::string_view value) {
+    const auto entry = history.Lookup(key, value);
+    return entry && !entry->removed() ? entry->suggestion_freq() : 0;
+  };
+  for (const bool preserve : {false, true}) {
+    SCOPED_TRACE(absl::StrCat("preserve=", preserve));
+    engine_->ClearUserHistory();
+    engine_->ClearUserPrediction();
+    engine_->Wait();
+    config_.set_history_learning_level(config::Config::DEFAULT_HISTORY);
+    config_.set_use_live_conversion(false);
+    config_.set_use_direct_commit(true);
+    config_.set_direct_commit_key(config::Config::DIRECT_COMMIT_TOUTEN);
+    config_.set_preserve_learning_on_commit_undo(preserve);
+    Session session(*engine_);
+    Start(session, "hashi");
+    ASSERT_TRUE(SendKey("Enter", &session, &command_));
+    ASSERT_TRUE(command_.output().has_result());
+    const std::string earlier = command_.output().result().value();
+    ASSERT_EQ(frequency("はし", earlier), 1);
+    InsertCharacterChars("kyouha", &session, &command_);
+    ASSERT_TRUE(SendKey("Space", &session, &command_));
+    ASSERT_TRUE(SendKey(",", &session, &command_));
+    ASSERT_TRUE(command_.output().has_result());
+    const std::string value = command_.output().result().value();
+    ASSERT_TRUE(absl::EndsWith(value, "、")) << value;
+    EXPECT_FALSE(command_.output().has_preedit());
+    const std::string word = value.substr(0, value.size() - strlen("、"));
+    ASSERT_EQ(frequency("きょうは", word), 1);
+    ASSERT_TRUE(SendKey("Backspace", &session, &command_));
+    EXPECT_EQ(frequency("きょうは", word), preserve ? 1 : 0);
+    EXPECT_EQ(frequency("はし", earlier), 1);
+  }
+}
+
+// Backspace after a commit reverts its learning, also once characters typed
+// after it were deleted (b8690065): they never reached the application, so
+// that Backspace deletes the commit's text. The same rule holds right after
+// the commit and after deleted typing: whatever ends text Undo, and the next
+// commit, end it; a mode, field type or protection change does not. Typed
+// under protection or past an Undo of the application, it is not kept.
+TEST_F(FirstConvertKeyTest, BackspaceAfterDeletedTypingRevertsTheCommit) {
+  enum class After {
+    kBackspace,
+    kPassThrough,
+    kReset,
+    kNextCommit,
+    kDelegatedUndo,
+    kModeChange,
+    kFieldType,
+    kProtected,
+    kAlphanumeric,
+    kTypedProtected,
+    kSameMode,
+    kModeThenTyping
+  };
+  // Enter with nothing typed after it, Enter then typing, a commit by typing.
+  enum class Commit { kEnterOnly, kEnter, kTyping };
+  auto& history = engine_->GetModulesForTesting().GetUserHistoryStorage();
+  const auto frequency = [&](absl::string_view key, absl::string_view value) {
+    const auto entry = history.Lookup(key, value);
+    return entry && !entry->removed() ? entry->suggestion_freq() : 0;
+  };
+  for (const bool live : {false, true}) {
+    for (const bool preserve : {false, true}) {
+      for (const Commit commit :
+           {Commit::kEnterOnly, Commit::kEnter, Commit::kTyping}) {
+        // Live conversion goes on with the typed character.
+        if (live && commit == Commit::kTyping) continue;
+        for (const After after :
+             {After::kBackspace, After::kPassThrough, After::kReset,
+              After::kNextCommit, After::kDelegatedUndo, After::kModeChange,
+              After::kFieldType, After::kProtected, After::kAlphanumeric,
+              After::kTypedProtected, After::kSameMode,
+              After::kModeThenTyping}) {
+          // Right after a commit, Undo is Session's own, and nothing was
+          // typed to protect.
+          if (commit == Commit::kEnterOnly &&
+              (after == After::kTypedProtected ||
+               after == After::kDelegatedUndo)) {
+            continue;
+          }
+          SCOPED_TRACE(absl::StrCat("live=", live, " preserve=", preserve,
+                                    " commit=", static_cast<int>(commit),
+                                    " after=", static_cast<int>(after)));
+          engine_->ClearUserHistory();
+          engine_->ClearUserPrediction();
+          engine_->Wait();
+          config_.set_history_learning_level(config::Config::DEFAULT_HISTORY);
+          config_.set_use_live_conversion(live);
+          config_.set_preserve_learning_on_commit_undo(preserve);
+          Session session(*engine_);
+          Start(session, "kyouha");
+          ASSERT_TRUE(SendKey("Space", &session, &command_));
+          ASSERT_TRUE(SendKey(commit == Commit::kTyping ? "k" : "Enter",
+                              &session, &command_));
+          ASSERT_TRUE(command_.output().has_result());
+          const std::string value = command_.output().result().value();
+          ASSERT_EQ(frequency("きょうは", value), 1);
+          if (after == After::kTypedProtected) {
+            // The character is typed in a password field; the commit
+            // before it was not.
+            command_.Clear();
+            command_.mutable_input()->set_type(commands::Input::SEND_KEY);
+            command_.mutable_input()->mutable_key()->set_key_code('k');
+            command_.mutable_input()->mutable_context()->set_input_field_type(
+                commands::Context::PASSWORD);
+            ASSERT_TRUE(session.SendKey(&command_));
+            EXPECT_TRUE(command_.output().private_input());
+            ASSERT_EQ(session.context().state(), ImeContext::COMPOSITION);
+            if (commit == Commit::kTyping) {
+              // The typed character that committed stays: delete it too.
+              ASSERT_TRUE(SendKey("Backspace", &session, &command_));
+            }
+          } else if (commit == Commit::kEnter) {
+            ASSERT_TRUE(SendKey("k", &session, &command_));
+          }
+          if (commit != Commit::kEnterOnly) {
+            ASSERT_TRUE(SendKey("Left", &session, &command_));
+            ASSERT_TRUE(SendKey("Right", &session, &command_));
+            ASSERT_TRUE(SendKey("Backspace", &session, &command_));
+          }
+          ASSERT_EQ(session.context().state(), ImeContext::PRECOMPOSITION);
+          bool reverted = !preserve;
+          std::string next;
+          switch (after) {
+            case After::kBackspace:
+              break;
+            case After::kPassThrough:
+              ASSERT_TRUE(SendKey("Left", &session, &command_));
+              reverted = false;
+              break;
+            case After::kReset:
+              ASSERT_TRUE(SendCommand(commands::SessionCommand::RESET_CONTEXT,
+                                      &session, &command_));
+              reverted = false;
+              break;
+            case After::kNextCommit: {
+              InsertCharacterChars("hashi", &session, &command_);
+              ASSERT_TRUE(SendKey("Space", &session, &command_));
+              ASSERT_TRUE(SendKey("Enter", &session, &command_));
+              next = command_.output().result().value();
+              ASSERT_EQ(frequency("はし", next), 1);
+              ASSERT_TRUE(SendKey("k", &session, &command_));
+              ASSERT_TRUE(SendKey("Backspace", &session, &command_));
+              reverted = false;
+              break;
+            }
+            case After::kDelegatedUndo:
+              // No text Undo is left: the application's own Undo runs.
+              command_.Clear();
+              ASSERT_TRUE(session.RequestUndo(&command_));
+              ASSERT_FALSE(command_.output().consumed());
+              reverted = false;
+              break;
+            case After::kModeChange:
+              command_.Clear();
+              command_.mutable_input()->set_type(commands::Input::SEND_COMMAND);
+              command_.mutable_input()->mutable_command()->set_type(
+                  commands::SessionCommand::SWITCH_COMPOSITION_MODE);
+              command_.mutable_input()->mutable_command()->set_composition_mode(
+                  commands::FULL_KATAKANA);
+              ASSERT_TRUE(session.SendCommand(&command_));
+              break;
+            case After::kModeThenTyping:
+              // Typed again after it, as right after the commit.
+              command_.Clear();
+              command_.mutable_input()->set_type(commands::Input::SEND_COMMAND);
+              command_.mutable_input()->mutable_command()->set_type(
+                  commands::SessionCommand::SWITCH_COMPOSITION_MODE);
+              command_.mutable_input()->mutable_command()->set_composition_mode(
+                  commands::FULL_KATAKANA);
+              ASSERT_TRUE(session.SendCommand(&command_));
+              ASSERT_TRUE(SendKey("k", &session, &command_));
+              ASSERT_TRUE(SendKey("Backspace", &session, &command_));
+              ASSERT_EQ(session.context().state(), ImeContext::PRECOMPOSITION);
+              break;
+            case After::kSameMode:
+              // A client repeating the mode it is in changes nothing.
+              command_.Clear();
+              command_.mutable_input()->set_type(commands::Input::SEND_COMMAND);
+              command_.mutable_input()->mutable_command()->set_type(
+                  commands::SessionCommand::SWITCH_COMPOSITION_MODE);
+              command_.mutable_input()->mutable_command()->set_composition_mode(
+                  commands::HIRAGANA);
+              ASSERT_TRUE(session.SendCommand(&command_));
+              break;
+            case After::kFieldType:
+              command_.Clear();
+              command_.mutable_input()->set_type(commands::Input::SEND_COMMAND);
+              command_.mutable_input()->mutable_command()->set_type(
+                  commands::SessionCommand::SWITCH_INPUT_FIELD_TYPE);
+              command_.mutable_input()->mutable_context()->set_input_field_type(
+                  commands::Context::NUMBER);
+              ASSERT_TRUE(session.SendCommand(&command_));
+              break;
+            case After::kAlphanumeric:
+              command_.Clear();
+              ASSERT_TRUE(session.ToggleAlphanumericMode(&command_));
+              break;
+            case After::kTypedProtected:
+              // Protection ends with what was typed under it.
+              command_.Clear();
+              command_.mutable_input()->set_type(commands::Input::SEND_COMMAND);
+              command_.mutable_input()->mutable_command()->set_type(
+                  commands::SessionCommand::GET_STATUS);
+              command_.mutable_input()->mutable_context()->set_input_field_type(
+                  commands::Context::NORMAL);
+              ASSERT_TRUE(session.SendCommand(&command_));
+              EXPECT_FALSE(command_.output().private_input());
+              reverted = false;
+              break;
+            case After::kProtected:
+              // A command from a password field, then back to this one.
+              command_.Clear();
+              command_.mutable_input()->set_type(commands::Input::SEND_COMMAND);
+              command_.mutable_input()->mutable_command()->set_type(
+                  commands::SessionCommand::GET_STATUS);
+              command_.mutable_input()->mutable_context()->set_input_field_type(
+                  commands::Context::PASSWORD);
+              ASSERT_TRUE(session.SendCommand(&command_));
+              EXPECT_TRUE(command_.output().private_input());
+              command_.Clear();
+              command_.mutable_input()->set_type(commands::Input::SEND_COMMAND);
+              command_.mutable_input()->mutable_command()->set_type(
+                  commands::SessionCommand::GET_STATUS);
+              command_.mutable_input()->mutable_context()->set_input_field_type(
+                  commands::Context::NORMAL);
+              ASSERT_TRUE(session.SendCommand(&command_));
+              EXPECT_FALSE(command_.output().private_input());
+              break;
+          }
+          ASSERT_TRUE(SendKey("Backspace", &session, &command_));
+          EXPECT_EQ(frequency("きょうは", value), reverted ? 0 : 1);
+          if (!next.empty()) {
+            EXPECT_EQ(frequency("はし", next), preserve ? 1 : 0);
+          }
+        }
+      }
+    }
+  }
+}
+
 TEST_F(FirstConvertKeyTest, KeepChoiceWhenTypingAfterUndo) {
   config_.set_use_live_conversion(true);
   const auto& history = engine_->GetModulesForTesting().GetUserHistoryStorage();
