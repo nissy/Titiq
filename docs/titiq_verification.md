@@ -402,12 +402,28 @@ These fields are optional:
   session checker, `insert` sets the text the application reports before the
   cursor (there is no document), and `wait_zenz` sends Zenz's callbacks after
   their delay, as the input controller does, until Zenz has answered.
-- `"fast": true` on a `type` or `key` step (LiveEditor only) goes on to the
-  next step at once, as when the next key is already on its way; `pause`
+- LiveEditor waits for facts, not for quiet time. After each key it waits
+  until the controller has handled every posted key and then a zero-delay
+  timer it adds last has run, so that what the key put off to the next turn
+  of the run loop, such as the candidate update, has run before it. It does
+  not wait for a timer due later, a Zenz reply or the panels' own delays
+  (the info list): the next key comes before them, as in quick typing. A wait
+  that runs out of time (4 s) fails the scenario and ends it, so that a key
+  still on its way never reaches the later steps.
+- `"fast": true` on a `type` or `key` step (LiveEditor only) posts its keys
+  without that wait, as when the next key is already on its way; `pause`
   then waits exactly that many seconds. Together they time a commit against
   what is still being worked out.
-- LiveEditor also supports `wait` to let the display settle, `capture` to
-  save an image and `select` to select the preceding UTF-16 units.
+- LiveEditor's `wait` waits until nothing is pending (no session command on
+  its timer and no Zenz check; the panels' own delays are not included),
+  then moves the engine's clock on that many seconds without waiting, so
+  that what the engine dates (learning, in whole seconds) sees the time
+  pass. Pending work that outlasts the number plus 4 s fails the scenario.
+  `wait_zenz` waits the same way, without moving the clock, and fails, ending
+  the scenario, when a key or Zenz's answer is still pending after that many
+  seconds.
+- LiveEditor also supports `capture` to save an image and `select` to select
+  the preceding UTF-16 units.
 - In Session, `{"kana_twice": 1}` sends the script switch command once.
   In LiveEditor, send the actual `Kana` key twice to exercise the controller.
 

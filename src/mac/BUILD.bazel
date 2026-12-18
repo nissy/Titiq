@@ -812,6 +812,7 @@ mozc_objc_library(
     deps = [
         ":live_editor_run",
         ":mozc_imk_input_controller",
+        "//base:clock",
         "//base:system_util",
         "//base/mac:verify_parent",
         "//client",
