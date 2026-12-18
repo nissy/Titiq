@@ -382,7 +382,11 @@ check these transitions through the next key and final commit in
 checks the original keystrokes after a commit, a combined commit and new
 preedit, and an interrupted reconnect. `OriginalKeysDoNotFollowFocusBeforeMarkingText`
 checks a change of field during insertion or a caret query. Keep the keys
-and the marked text together. Neither belongs to the new field.
+and the marked text together. Neither belongs to the new field. The Swift
+input does not keep the original keys: on macOS 27.2.1 only an input method's
+own `cancelComposition` asks for `originalString:`, an application's
+`discardMarkedText` arrives as `commitComposition:`, and Titiq never cancels
+that way ([#254](https://github.com/nissy/Titiq/issues/254)).
 `WritingDirectionFollowsTheRemainingMark` checks that direct insertion ends
 the candidate list and clears the previous writing direction. A partial
 commit keeps the direction for the next arrow key on the remaining text.
