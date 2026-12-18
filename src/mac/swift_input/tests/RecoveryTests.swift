@@ -259,6 +259,35 @@ struct RecoveryTests {
         #expect(rig.document.mark == 3..<5)
     }
 
+    // #282: after a failed restore (not interrupted), a mark whose text the
+    // application answers for another range is not committed as shown.
+    @Test(arguments: [false, true])
+    func failedRestoreDoesNotCommitAContradictedMark(live: Bool) throws {
+        let rig = try CoreRig(live: live)
+        try rig.key(.character, scriptedReply("日本"))
+        rig.clearLog()
+        rig.document.answersRange = { span in
+            span == DocumentRange(location: 1, length: 2) ? NSRange(location: 2, length: 2) : span.native
+        }
+        let failed = scriptedReply(consumed: nil, sent: false, error: .restoreFailed)
+        _ = try? rig.key(.character, failed, then: scriptedReply("い"), character: "i")
+        #expect(!rig.log.contains(.commit))
+        #expect(rig.document.text.hasPrefix("前日本"))
+        #expect(!rig.document.text.contains("日本日本"))
+    }
+
+    // #282: a preview whose text the application answers for another range
+    // does not let Undo go ahead on the mark alone.
+    @Test(arguments: [false, true])
+    func undoIgnoresAPreviewAnsweredForAnotherRange(live: Bool) throws {
+        let rig = try committed(live: live)
+        rig.document.answersRange = { span in
+            span.location == 1 && span.length == 3 ? NSRange(location: 2, length: 3) : span.native
+        }
+        try? rig.notify(.reedit(rig.owner), reply: preview())
+        #expect(!rig.log.contains(.undo(42)))
+    }
+
     @Test(arguments: [false, true])
     func halfASCIIWithoutAMarkRequestsDirectOnlyOnce(live: Bool) throws {
         let rig = try CoreRig(live: live)

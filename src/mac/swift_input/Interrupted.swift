@@ -78,7 +78,7 @@ extension HostAdapter {
         }
         guard let result = Self.readText(client, range: range, text: text, knownLength: knownLength, stable: {
             valid() && Self.selected(client) == .value(selection) && valid()
-        }), valid(), Self.mark(in: client) == report, valid() else { return (.unavailable, nil) }
+        }).string, valid(), Self.mark(in: client) == report, valid() else { return (.unavailable, nil) }
         guard result.utf16.elementsEqual(text.utf16) else { return (.changed, nil) }
         return (.current, .normal(mark: report, selection: .value(selection)))
     }
@@ -184,8 +184,8 @@ extension HostAdapter {
             if let original = query.mark.range, marked.length == count,
                original.location < marked.location, marked.location < original.end {
                 let previous = readText(client, range: original, stable: current)
-                guard stable() else { return missing }
-                if let previous, previous.utf16.elementsEqual(shown.utf16) {
+                guard stable(), previous != .contradicted else { return missing }
+                if let previous = previous.string, previous.utf16.elementsEqual(shown.utf16) {
                     return finish(previous, at: original)
                 }
             }
@@ -203,9 +203,11 @@ extension HostAdapter {
             guard let caret, marked.location == caret.location, caret.length == 0, length == count
             else { return .unresolved }
             let original = readText(client, range: range, stable: current)
-            guard stable() else { return .unresolved }
-            if let original, original.utf16.elementsEqual(shown.utf16) { return finish(original, at: range) }
-            guard let moved = readText(client, range: marked, stable: current),
+            guard stable(), original != .contradicted else { return .unresolved }
+            if let original = original.string, original.utf16.elementsEqual(shown.utf16) {
+                return finish(original, at: range)
+            }
+            guard let moved = readText(client, range: marked, stable: current).string,
                   stable(), moved.utf16.elementsEqual(shown.utf16) else { return .unresolved }
             return finish(moved, at: marked)
         }
@@ -216,8 +218,8 @@ extension HostAdapter {
             return missing
         }
         let actual = readText(client, range: range, stable: current)
-        guard stable() else { return missing }
-        if let actual { return finish(actual, at: marked == nil || offset ? range : nil, read: range) }
+        guard stable(), actual != .contradicted else { return missing }
+        if let actual = actual.string { return finish(actual, at: marked == nil || offset ? range : nil, read: range) }
         if query.interrupted { return .unresolved }
         return length == count ? finish(shown) : missing
     }
@@ -236,7 +238,7 @@ extension HostAdapter {
         if overlaps(origin) { return nil }
         if case .value(let span) = report, span.length > 0, overlaps(span),
            !(span.location == origin.end && span.length == origin.length) { return nil }
-        let text = selection.length == 0 ? "" : readText(client, range: selection, stable: current)
+        let text = selection.length == 0 ? "" : readText(client, range: selection, stable: current).string
         guard let text, current() else { return nil }
         return TypingTarget(range: selection, text: text, report: report)
     }
@@ -249,7 +251,7 @@ extension HostAdapter {
         if target.range.length == 0 { return true }
         guard let text = Self.readText(client, range: target.range, stable: {
             valid() && Self.selected(client) == .value(target.range) && valid()
-        }) else { return false }
+        }).string else { return false }
         return text.utf16.elementsEqual(target.text.utf16) && valid()
     }
 
@@ -287,7 +289,7 @@ extension HostAdapter {
                     if case .selection(let target) = plan.target { span = .value(target) }
                     guard span == .value(held.range),
                           let now = Self.readText(client, range: held.range, text: held.text,
-                                             knownLength: held.knownLength, stable: stable),
+                                             knownLength: held.knownLength, stable: stable).string,
                           now.utf16.elementsEqual(held.text.utf16),
                           Self.mark(in: client) == report, current() else { return nil }
                 }

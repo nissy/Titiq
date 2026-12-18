@@ -19,7 +19,7 @@ xcrun clang -x objective-c++ -Xclang -dump-raw-tokens -fsyntax-only \
   **/*.(h|hpp|m|mm|c|cc|cpp)~tests/* 2>&1 | awk -F"'" '
   BEGIN {
     split("TitiqInsertText TitiqSetMarkedText TitiqReadText", bridge, " ")
-    split("insertText setMarkedText attributedSubstringFromRange", sdk, " ")
+    split("insertText setMarkedText stringFromRange", sdk, " ")
     for (i in bridge) {
       check[bridge[i]] = 1
       expected[bridge[i], "HostCalls.h"] = expected[bridge[i], "HostCalls.mm"] = 1
@@ -28,7 +28,7 @@ xcrun clang -x objective-c++ -Xclang -dump-raw-tokens -fsyntax-only \
       check[sdk[i]] = 1
       expected[sdk[i], "HostCalls.mm"] = 1
     }
-    check["unmarkText"] = 1
+    check["unmarkText"] = check["attributedSubstringFromRange"] = 1
   }
   /^raw_identifier / && $2 in check {
     split($NF, loc, /Loc=<|:/)

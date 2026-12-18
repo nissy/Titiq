@@ -60,8 +60,10 @@ extension HostAdapter {
             if marked { return mark(in: client) == report && current() }
             return selected(client) == selection && current()
         }
-        let actual = readText(client, range: range, text: text,
-                              knownLength: committed.utf16.count, stable: stable)
+        let read = readText(client, range: range, text: text,
+                            knownLength: committed.utf16.count, stable: stable)
+        if read == .contradicted { return .init() }
+        let actual = read.string
         if let inferred {
             guard actual != nil, current(), selected(client) == selection, stable() else {
                 return .init(inferredCaret: inferred)

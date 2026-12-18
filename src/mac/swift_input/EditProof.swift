@@ -51,31 +51,55 @@ enum EditProof {
     }
 }
 
+// What a read of an exact range gave. contradicted: the application named
+// another range for its text (TitiqReadAnswerContradicted), so the field is
+// not as the caller assumed: like a change during the read, it may neither
+// vouch for the range nor let the caller fall back to what it showed before.
+enum TextRead: Equatable {
+    case text(String)
+    case unreadable
+    case contradicted
+
+    var string: String? {
+        if case .text(let value) = self { return value }
+        return nil
+    }
+}
+
 extension HostAdapter {
     // Known read limits are useful when an Undo restores a longer reading
     // than the committed spelling. Check stability after *every* host call.
     static func readText(_ client: AnyObject, range: DocumentRange, text: String? = nil,
-                         knownLength: Int? = nil, stable: () -> Bool) -> String? {
-        guard stable() else { return nil }
-        let actual = TitiqReadText(client, range.native, false)
-        guard stable() else { return nil }
-        if let actual { return actual.utf16.count == range.length ? actual : nil }
+                         knownLength: Int? = nil, stable: () -> Bool) -> TextRead {
+        guard stable() else { return .unreadable }
+        var answer = TitiqReadAnswer.unanswered
+        let actual = TitiqReadText(client, range.native, false, &answer)
+        // A contradiction stands even if the field then changes or cannot
+        // be read: it must not turn into an unreadable text.
+        let steady = stable()
+        if answer == .contradicted { return .contradicted }
+        guard steady else { return .unreadable }
+        if let actual { return actual.utf16.count == range.length ? .text(actual) : .unreadable }
         guard let limit = knownLength, limit > 0, limit < range.length,
-              let text, text.utf16.count == range.length else { return nil }
+              let text, text.utf16.count == range.length else { return .unreadable }
         let units = Array(text.utf16)
         var parts = ""
         var start = 0
         while start < range.length {
             var end = start + min(limit, range.length - start)
             if end < range.length, UTF16.isLeadSurrogate(units[end - 1]) { end -= 1 }
-            guard end > start, stable() else { return nil }
+            guard end > start, stable() else { return .unreadable }
             let slice = NSRange(location: range.location + start, length: end - start)
-            guard let part = TitiqReadText(client, slice, false), stable(),
-                  part.utf16.count == slice.length else { return nil }
+            var piece = TitiqReadAnswer.unanswered
+            let part = TitiqReadText(client, slice, false, &piece)
+            let steady = stable()
+            if piece == .contradicted { return .contradicted }
+            guard steady else { return .unreadable }
+            guard let part, part.utf16.count == slice.length else { return .unreadable }
             parts += part
             start = end
         }
-        return parts
+        return .text(parts)
     }
 
     func check(_ proof: Proof, in client: AnyObject, current: () -> Bool) -> MarkStatus {
@@ -135,7 +159,7 @@ extension HostAdapter {
         }
         let before = target()
         guard before == .current else { return before }
-        guard let actual = Self.readText(client, range: range, stable: valid),
+        guard let actual = Self.readText(client, range: range, stable: valid).string,
               actual.utf16.elementsEqual(text.utf16) else { return .changed }
         let after = target()
         return after == .current && !ended ? .unavailable : after

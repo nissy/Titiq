@@ -23,6 +23,15 @@ final class FakeDocument {
     var onSelectedRangeRead: (() -> Void)?
     var secure = false
     var readable = true
+    // The range a read answers for: the request, none (nil) or another one.
+    var answersRange: (DocumentRange) -> NSRange? = { $0.native }
+    // A clipped read answers for the part it returns, as WebKit does.
+    func answeredRange(_ span: DocumentRange) -> NSRange? {
+        if clipsReads, span.end > text.utf16.count {
+            return NSRange(location: span.location, length: max(0, text.utf16.count - span.location))
+        }
+        return answersRange(span)
+    }
     var ignoresReplacement = false
     // WebKit answers a read that runs past the end with the text up to the
     // end, and one wholly past it with an empty string (TextIterator
@@ -226,11 +235,12 @@ final class DocumentClient: NSObject {
     }
     @objc func length() -> UInt { UInt(document.length) }
 
-    @objc(attributedSubstringFromRange:)
-    func read(_ range: NSRange) -> NSAttributedString? {
+    @objc(stringFromRange:actualRange:)
+    func read(_ range: NSRange, actualRange: NSRangePointer?) -> String? {
         guard let span = DocumentRange(location: range.location, length: range.length),
               let text = document.read(span) else { return nil }
-        return NSAttributedString(string: text)
+        if let answered = document.answeredRange(span) { actualRange?.pointee = answered }
+        return text
     }
 
     @objc(setMarkedText:selectionRange:replacementRange:)

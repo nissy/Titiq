@@ -1,6 +1,7 @@
 // Copyright 2026 Titiq contributors.
 // SPDX-License-Identifier: BSD-3-Clause
 
+import Foundation
 import Testing
 @testable import TitiqInput
 
@@ -605,6 +606,52 @@ extension InterruptedTests {
         #expect(doc.protectedReads == 0)
         #expect(rig.writes.isEmpty)
         #expect(!rig.log.contains(.check))
+    }
+
+    // #282: a mark whose text the application answers for another range is
+    // not written back as shown, nor taken from that answer.
+    @Test(arguments: [false, true])
+    func recoveryNeverCommitsAContradictedRead(live: Bool) throws {
+        for contradicted in [false, true] {
+            let rig = try interrupted(live)
+            let doc = rig.document
+            doc.secure = false
+            if contradicted {
+                doc.answersRange = { NSRange(location: $0.location + 1, length: $0.length) }
+            }
+            guard case .perform(.observe(let token)) = rig.step(.key(rig.owner, .character)),
+                  case .perform(.recover(_, let query)) = rig.step(.observed(token, doc.observation))
+            else { throw CoreRig.Failure.unexpectedCommand }
+            let result = rig.resolve(query)
+            if case .commit = result {
+                #expect(!contradicted)
+            } else {
+                #expect(contradicted)
+            }
+        }
+    }
+
+    // #282: when the mark moved inside the original span, a contradicted
+    // read of that span stops the recovery: the moved mark is not read and
+    // committed instead.
+    @Test(arguments: [false, true])
+    func aContradictedOriginalDoesNotFallBackToTheMovedMark(live: Bool) throws {
+        let rig = try CoreRig(live: live)
+        try rig.key(.character, scriptedReply("日本"))
+        rig.duringSend = { $0.document.secure = true }
+        try #require(try rig.key(.return, failed) == .consumed)
+        let doc = rig.document
+        try #require(doc.mark == 1..<3)
+        doc.secure = false
+        doc.mark = 2..<4
+        doc.selection = 3..<3
+        doc.answersRange = { span in
+            span == DocumentRange(location: 1, length: 2) ? NSRange(location: 0, length: 2) : span.native
+        }
+        guard case .perform(.observe(let token)) = rig.step(.key(rig.owner, .character)),
+              case .perform(.recover(_, let query)) = rig.step(.observed(token, doc.observation))
+        else { throw CoreRig.Failure.unexpectedCommand }
+        if case .commit = rig.resolve(query) { Issue.record("committed a contradicted mark") }
     }
 
     @Test(arguments: [false, true])
