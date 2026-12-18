@@ -159,6 +159,7 @@ mozc_objc_library(
         "//client",
         "//client:client_mock",
         "//dictionary:user_dictionary_storage",
+        "//testing:file_size_limit",
         "//testing:gunit",
         "//testing:mozctest",
     ],

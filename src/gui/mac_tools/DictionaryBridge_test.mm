@@ -4,6 +4,7 @@
 #include "client/client.h"
 #include "client/client_mock.h"
 #include "dictionary/user_dictionary_storage.h"
+#include "testing/file_size_limit.h"
 #include "testing/gmock.h"
 #include "testing/gunit.h"
 #include "testing/mozctest.h"
@@ -103,5 +104,38 @@ TEST_F(NativeDictionaryTest, ImportsSupportedEncodingsAndRejectsDamagedStorage) 
   EXPECT_NE([editor create:@"上書き防止"], nil);
   EXPECT_TRUE([[NSData dataWithContentsOfURL:db] isEqual:broken]);
 }
+
+// #308: a failed export keeps the earlier file, reports the failure and
+// leaves no temporary file next to it.
+TEST_F(NativeDictionaryTest, FailedExportKeepsTheEarlierFile) {
+  MKDictionary *editor = [[MKDictionary alloc] init];
+  ASSERT_EQ([editor open], nil);
+  ASSERT_EQ([editor create:@"書き出し"], nil);
+  const uint64_t id = [editor.dictionaries.lastObject[@"id"] unsignedLongLongValue];
+  ASSERT_EQ([editor writeEntry:id index:-1 reading:@"ことば" word:@"言葉" pos:@"名詞" comment:@""], nil);
+  NSFileManager *fm = NSFileManager.defaultManager;
+  NSURL *dir = [NSURL fileURLWithPath:@(SystemUtil::GetUserProfileDirectory().c_str())];
+  dir = [dir URLByAppendingPathComponent:@"export" isDirectory:YES];
+  ASSERT_TRUE([fm createDirectoryAtURL:dir withIntermediateDirectories:YES attributes:nil error:nil]);
+  NSURL *file = [dir URLByAppendingPathComponent:@"words.txt"];
+  NSData *earlier = [@"いぜん\t以前\t名詞\t\n" dataUsingEncoding:NSUTF8StringEncoding];
+  ASSERT_TRUE([earlier writeToURL:file atomically:NO]);
+  NSString *failure = nil;
+  bool limited = false;
+  {
+    testing::ScopedFileSizeLimit limit(1);
+    limited = limit.ok();
+    failure = [editor exportDictionary:id file:file];
+  }
+  ASSERT_TRUE(limited);
+  EXPECT_NE(failure, nil);
+  EXPECT_TRUE([[NSData dataWithContentsOfURL:file] isEqualToData:earlier]);
+  EXPECT_TRUE([[fm contentsOfDirectoryAtPath:dir.path error:nil] isEqualToArray:@[ @"words.txt" ]]);
+  ASSERT_EQ([editor exportDictionary:id file:file], nil);
+  EXPECT_TRUE([[NSString stringWithContentsOfURL:file encoding:NSUTF8StringEncoding error:nil] containsString:@"言葉"]);
+  [editor close];
+}
+
 }  // namespace
+
 }  // namespace mozc
