@@ -137,6 +137,8 @@
 @property(readwrite, assign) bool useLiveConversionForTest;
 @property(readwrite, assign) bool useZenzContextAcquisitionForTest;
 @property(readwrite, assign) int secureEventInputStateForTest;
+/** Whether a session command waits on its timer (LiveEditor waits for it). */
+@property(readonly) bool hasDelayedSessionCommandForTest;
 @property(readonly) int32_t contextRevision;
 
 /** Sets the RendererReceiver used by all instances of the controller.

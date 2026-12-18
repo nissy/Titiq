@@ -2408,6 +2408,10 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   }
 }
 
+- (bool)hasDelayedSessionCommandForTest {
+  return delayedSessionCommandTimer_ != nil;
+}
+
 - (BOOL)hasDelayedCorrection {
   return delayedSessionCommand_ &&
          delayedSessionCommand_->type() == SessionCommand::APPLY_ZENZ_LIVE_CORRECTION;

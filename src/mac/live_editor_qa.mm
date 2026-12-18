@@ -22,6 +22,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <cmath>
 #include <condition_variable>
@@ -39,6 +40,7 @@
 #include <utility>
 #include <vector>
 
+#include "base/clock.h"
 #include "base/mac/verify_parent.h"
 #include "base/system_util.h"
 #include "client/client.h"
@@ -98,7 +100,23 @@ fs::path g_dir;
 NSWindow *g_host;
 // Back to front within a level. Only automatic, detached runs use this set.
 NSMutableOrderedSet<NSWindow *> *g_drawn_windows;
-int g_sent = 0, g_delivered = 0, g_renders = 0;
+int g_sent = 0, g_delivered = 0;
+// Keys the controller finished handling.
+int g_handled = 0;
+
+// The engine's clock: real time, moved on by "wait" without waiting. What
+// the engine dates (learning, in whole seconds) then sees that much time
+// pass, as it did when "wait" slept; the worker still waits on real time.
+class SteppedClock final : public mozc::ClockInterface {
+ public:
+  absl::Time GetAbslTime() override { return absl::Now() + absl::Nanoseconds(ahead_.load()); }
+  absl::TimeZone GetTimeZone() override { return absl::LocalTimeZone(); }
+  void Advance(double seconds) { ahead_ += static_cast<int64_t>(seconds * 1e9); }
+
+ private:
+  std::atomic<int64_t> ahead_{0};
+};
+SteppedClock g_clock;
 MozcImkInputController *g_controller;
 RendererCommand g_last;
 mozc::config::Config g_config;
@@ -243,7 +261,6 @@ class ObservedRenderer : public mozc::renderer::mac::CandidateController {
  public:
   bool ExecCommand(const RendererCommand &command) override {
     g_last = command;
-    ++g_renders;
     // As the renderer server does: the style follows the config and the
     // appearance (light or dark) at each update.
     if (command.type() == RendererCommand::UPDATE) {
@@ -273,6 +290,7 @@ std::vector<std::string> g_marked_seen;
   ++g_delivered;
   if (g_manual) g_log << "key " << event.keyCode << std::endl;
   if (![g_controller handleEvent:event client:self]) [super keyDown:event];
+  ++g_handled;
 }
 // The controller under test is this editor's only input method. Without
 // this, a key the controller passes on (as it does after 英数) would reach
@@ -551,28 +569,68 @@ void GuardWindows(bool force = false) {
                                userInfo:nil];
 }
 
-// Runs the event loop until the renderer has been quiet for `quiet` seconds
-// (at least `min`, at most `max`).
-void Settle(double min = .15, double quiet = .3, double max = 4) {
-  NSDate *start = [NSDate date];
-  NSDate *changed = start;
-  int renders = g_renders;
-  while (true) {
-    NSEvent *e = [NSApp nextEventMatchingMask:NSEventMaskAny
-                                    untilDate:[NSDate dateWithTimeIntervalSinceNow:.005]
-                                       inMode:NSDefaultRunLoopMode
-                                      dequeue:YES];
-    if (e) Dispatch(e);
-    [NSRunLoop.currentRunLoop runMode:NSDefaultRunLoopMode
-                           beforeDate:[NSDate dateWithTimeIntervalSinceNow:.001]];
-    if (renders != g_renders) {
-      renders = g_renders;
-      changed = [NSDate date];
-    }
-    GuardWindows();
-    const double elapsed = -start.timeIntervalSinceNow;
-    if (elapsed >= max || (elapsed >= min && -changed.timeIntervalSinceNow >= quiet)) return;
+// Runs the event loop once: delivers a waiting event and what is due now.
+void Pump() {
+  NSEvent *e = [NSApp nextEventMatchingMask:NSEventMaskAny
+                                  untilDate:[NSDate dateWithTimeIntervalSinceNow:.005]
+                                     inMode:NSDefaultRunLoopMode
+                                    dequeue:YES];
+  if (e) Dispatch(e);
+  [NSRunLoop.currentRunLoop runMode:NSDefaultRunLoopMode
+                         beforeDate:[NSDate dateWithTimeIntervalSinceNow:.001]];
+  GuardWindows();
+}
+
+// A wait that ran out of time ends the scenario: a key still on its way
+// must not reach the steps after it. The failure is already recorded.
+NSString *const kSettleTimeout = @"LiveEditorSettleTimeout";
+[[noreturn]] void StopAfterTimeout() {
+  @throw [NSException exceptionWithName:kSettleTimeout reason:@"a wait ran out of time" userInfo:nil];
+}
+
+// Waits for facts, not for quiet time (#282 LiveEditor). Every posted key
+// has been handled; then a marker put at the back of the run loop's queue
+// (a zero-delay timer, as the controller's own deferred candidate update is)
+// has run, so what the keys put off to the next turn ran before it. This
+// says nothing about a timer due later, a Zenz reply or the panels' own
+// delays (the info list); see SettleAll. Running out of time is a failure,
+// never a settled state.
+void SettleKeys(NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:4]) {
+  while (g_handled != g_sent && deadline.timeIntervalSinceNow > 0) Pump();
+  if (g_handled == g_sent) {
+    __block bool reached = false;
+    [NSTimer scheduledTimerWithTimeInterval:0 repeats:NO block:^(NSTimer *) { reached = true; }];
+    while (!reached && deadline.timeIntervalSinceNow > 0) Pump();
+    if (reached && g_handled == g_sent) return;
   }
+  Expect(false, "the editor settled in time",
+         std::to_string(g_handled) + "/" + std::to_string(g_sent) + " keys handled");
+  StopAfterTimeout();
+}
+
+bool Pending() { return g_zenz.pending || g_controller.hasDelayedSessionCommandForTest; }
+
+// Also waits until nothing is pending: no session command on its timer and
+// no Zenz check in progress. For "wait" and the start of a scenario. One
+// deadline covers it all.
+void SettleAll(double max = 8) {
+  NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:max];
+  while (true) {
+    SettleKeys(deadline);
+    if (!Pending()) return;
+    while (Pending() && deadline.timeIntervalSinceNow > 0) Pump();
+    if (Pending()) break;
+  }
+  Expect(false, "nothing was pending in time",
+         std::string(g_zenz.pending ? "Zenz check " : "") +
+             (g_controller.hasDelayedSessionCommandForTest ? "session command timer" : ""));
+  StopAfterTimeout();
+}
+
+// "pause": exactly that long, whatever happens meanwhile.
+void Pause(double seconds) {
+  NSDate *until = [NSDate dateWithTimeIntervalSinceNow:seconds];
+  while (until.timeIntervalSinceNow > 0) Pump();
 }
 
 const std::map<std::string, int> &KeyCodes() {
@@ -591,7 +649,8 @@ int CharCode(char c) {
   return i == std::string::npos ? -1 : static_cast<int>(i);
 }
 
-void Post(int code, CGEventFlags flags = 0) {
+// `settle` false: the next key is already on its way ("fast").
+void Post(int code, CGEventFlags flags = 0, bool settle = true) {
   GuardWindows(/*force=*/SafetyStopRequested());
   for (bool down : {true, false}) {
     CGEventRef e = CGEventCreateKeyboardEvent(nullptr, code, down);
@@ -601,7 +660,7 @@ void Post(int code, CGEventFlags flags = 0) {
     CFRelease(e);
   }
   ++g_sent;
-  Settle(.02, .02, .2);
+  if (settle) SettleKeys();
 }
 
 NSWindow *VisibleWindow(NSString *view_class) {
@@ -795,7 +854,7 @@ std::string FocusedCandidate() {
 }
 
 void RunChecks(NSDictionary *want, const std::string &label) {
-  Settle();
+  SettleKeys();
   Describe(label);
   const std::string at = label + ": ";
   NSWindow *ruby = VisibleWindow(look::kRubyView);
@@ -1013,7 +1072,7 @@ void RunChecks(NSDictionary *want, const std::string &label) {
 // PNG at their screen positions. Nothing else on the screen is recorded, and
 // no screen recording permission is needed.
 void Capture(const std::string &name) {
-  Settle();
+  SettleKeys();
   std::vector<NSWindow *> windows;
   NSRect box = NSZeroRect;
   for (NSWindow *w in DrawnWindows()) {
@@ -1156,9 +1215,9 @@ void RunSteps(NSArray *steps) {
           Expect(false, std::string("cannot type ") + ch);
           continue;
         }
-        Post(code);
+        Post(code, 0, !fast);
       }
-      if (!fast) Settle();
+      if (!fast) SettleKeys();
     }
     if (step[@"key"]) {
       std::string name = Str(step[@"key"]);
@@ -1186,14 +1245,14 @@ void RunSteps(NSArray *steps) {
           Expect(false, "unknown key " + name);
           break;
         }
-        Post(code, flags);
+        Post(code, flags, !fast);
       }
-      if (!fast) Settle();
+      if (!fast) SettleKeys();
     }
     if (step[@"insert"]) {
       // Text already in the document, entered without the IME.
       [g_editor insertText:step[@"insert"] replacementRange:g_editor.selectedRange];
-      Settle();
+      SettleKeys();
     }
     if (step[@"select"]) {
       // Selects that many characters before the caret, e.g. to reconvert.
@@ -1201,17 +1260,19 @@ void RunSteps(NSArray *steps) {
       const NSUInteger length =
           MIN((NSUInteger)[step[@"select"] integerValue], caret);
       g_editor.selectedRange = NSMakeRange(caret - length, length);
-      Settle();
+      SettleKeys();
     }
     if (step[@"config"]) ApplyConfig(step[@"config"]);
-    if (step[@"pause"]) Settle([step[@"pause"] doubleValue], 0, [step[@"pause"] doubleValue]);
-    if (step[@"wait"]) Settle([step[@"wait"] doubleValue], .3, [step[@"wait"] doubleValue] + 4);
-    if (step[@"wait_zenz"]) {
-      NSDate *until = [NSDate dateWithTimeIntervalSinceNow:[step[@"wait_zenz"] doubleValue]];
-      do Settle(.1, .1, .5);
-      while (g_zenz.pending && until.timeIntervalSinceNow > 0);
-      Settle();
+    if (step[@"pause"]) Pause([step[@"pause"] doubleValue]);
+    // "wait": until nothing is pending, then the engine's clock moves on
+    // that long, without waiting for it.
+    if (step[@"wait"]) {
+      SettleAll([step[@"wait"] doubleValue] + 4);
+      g_clock.Advance([step[@"wait"] doubleValue]);
     }
+    // "wait_zenz": as "wait", without moving the clock: the keys sent, then
+    // Zenz's answer, within that many seconds.
+    if (step[@"wait_zenz"]) SettleAll([step[@"wait_zenz"] doubleValue]);
     if (step[@"times"]) {
       for (int i = 0; i < [step[@"times"] intValue]; ++i) RunSteps(step[@"steps"]);
     }
@@ -1514,6 +1575,8 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
   }
   mozc::config::ConfigHandler::SetConfig(g_config);
 
+  // Installed before the engine, which may date things as it starts.
+  mozc::Clock::SetClockForUnitTest(&g_clock);
   auto engine =
       mozc::Engine::CreateEngine(std::make_unique<const mozc::oss::OssDataManager>()).value();
   // "user_words": [[reading, word], ...] are in the user dictionary (nouns),
@@ -1605,10 +1668,13 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
       [g_host orderBack:nil];
     }
     [g_host makeFirstResponder:g_editor];
-    Settle(.4);
+    SettleAll();
     RunSteps(scenario[@"steps"]);
   } @catch (NSException *e) {
-    if (!g_cancelled && !g_unsafe) Expect(false, "exception " + Str(e.description));
+    // A timed-out wait recorded its own failure.
+    if (!g_cancelled && !g_unsafe && ![e.name isEqualToString:kSettleTimeout]) {
+      Expect(false, "exception " + Str(e.description));
+    }
   }
   // A scenario can throw after a focus notification but before the next
   // guard. Inspect even that exit, before considering any retry.
