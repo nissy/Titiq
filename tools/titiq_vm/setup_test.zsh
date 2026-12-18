@@ -119,7 +119,8 @@ done
 
 for point in ready allow; do
   for reason in auth foreground window sheet question-none question-multiple question-not-list \
-                question-mismatch question-error buttons-count buttons-mismatch buttons-error \
+                question-mismatch question-error notice-missing notice-mismatch \
+                buttons-count buttons-mismatch buttons-error \
                 disabled timeout click-unknown ui-error; do
     check_setup "$point" "$reason" 0 "$point-$reason"
   done
@@ -168,18 +169,26 @@ print 'PASS shared input setup decisions'
   sed -n '/^on exactText(/,/^end approvalIssue$/p' "${0:A:h}/guest/allow_input.applescript"
   cat <<'MODEL'
 set q to "“Titiq”が“Titiq”を有効にすることを許可しますか?"
+set n to "入力ソースのデベロッパは、この入力ソースを使用して入力されたすべての内容にアクセスできるようになります。これには、クレジットカード番号や自宅住所などの機密情報が含まれる可能性があります。"
+-- Apple's other wording of the notice, in the same resource. Not observed on the sheet.
+set other to "デベロッパは、この入力ソースを使用して入力されたすべての内容にアクセスできます。これには、クレジットカード番号や自宅住所などの機密情報が含まれる可能性があります。"
 set labels to {"許可しない", "許可"}
-if approvalIssue({q}, labels, true) is not "" then error "valid"
+if approvalIssue({q, n}, labels, true) is not "" then error "valid"
 if approvalIssue({}, labels, true) is not "question-none" then error "missing"
-if approvalIssue({q, "warning"}, labels, true) is not "question-multiple" then error "extra"
+if approvalIssue({q}, labels, true) is not "notice-missing" then error "no notice"
+if approvalIssue({q, n, "warning"}, labels, true) is not "question-multiple" then error "extra"
 if approvalIssue(q, labels, true) is not "question-not-list" then error "not a list"
-if approvalIssue({q & " "}, labels, true) is not "question-mismatch" then error "space"
-if approvalIssue({"“titiq”が“Titiq”を有効にすることを許可しますか?"}, labels, true) is not "question-mismatch" then error "case"
-if approvalIssue({missing value}, labels, true) is not "question-mismatch" then error "missing value"
-if approvalIssue({q}, {"許可", "許可しない"}, true) is not "buttons-mismatch" then error "order"
-if approvalIssue({q}, labels & {"許可"}, true) is not "buttons-count" then error "extra button"
-if approvalIssue({q}, "許可", true) is not "buttons-count" then error "button list"
-if approvalIssue({q}, labels, false) is not "disabled" then error "disabled"
+if approvalIssue({n, q}, labels, true) is not "question-mismatch" then error "swapped"
+if approvalIssue({q & " ", n}, labels, true) is not "question-mismatch" then error "space"
+if approvalIssue({"“titiq”が“Titiq”を有効にすることを許可しますか?", n}, labels, true) is not "question-mismatch" then error "case"
+if approvalIssue({missing value, n}, labels, true) is not "question-mismatch" then error "missing value"
+if approvalIssue({q, other}, labels, true) is not "notice-mismatch" then error "other notice"
+if approvalIssue({q, n & " "}, labels, true) is not "notice-mismatch" then error "notice space"
+if approvalIssue({q, missing value}, labels, true) is not "notice-mismatch" then error "notice missing value"
+if approvalIssue({q, n}, {"許可", "許可しない"}, true) is not "buttons-mismatch" then error "order"
+if approvalIssue({q, n}, labels & {"許可"}, true) is not "buttons-count" then error "extra button"
+if approvalIssue({q, n}, "許可", true) is not "buttons-count" then error "button list"
+if approvalIssue({q, n}, labels, false) is not "disabled" then error "disabled"
 return "PASS approval content"
 MODEL
 } | /usr/bin/osascript -
@@ -380,6 +389,13 @@ observer=$(sed -n '/^on observeSources(/,/^end observeSources$/p' "$guest_dir/al
    $observer == *'if (deadline - now) < 4 then return'* &&
    $observer == *'(now - lastObserved) < 2 then return'* ]] || {
   print -u2 'FAIL observation bounds'; exit 1; }
+# The notice is Apple's text, copied exactly (93 characters; SHA-256 of its
+# UTF-8 bytes below). Compare it with the macOS resource before changing it.
+notice=${${(M)${(f)script_text}:#*item 2 of questions, \"*}#*item 2 of questions, \"}
+notice=${notice%%\"*}
+[[ -n $notice &&
+   $(printf '%s' "$notice" | shasum -a 256 | cut -d' ' -f1) == 03f194cc6c5f3d67b97a83196e502cded1b69d37dded310f7cab66152839c321 ]] || {
+  print -u2 'FAIL notice text changed'; exit 1; }
 print 'PASS stop words and observation position'
 
 # Input stages (#221): one line per proof on every way out, with not-run for

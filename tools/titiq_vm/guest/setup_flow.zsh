@@ -39,6 +39,7 @@ setup_steps() {
 # its error handler: setup_test.zsh compares both lists.
 readonly -a setup_ui_words=(ready clicked auth foreground window sheet
   question-none question-multiple question-not-list question-mismatch question-error
+  notice-missing notice-mismatch
   buttons-count buttons-mismatch buttons-error disabled timeout click-unknown ui-error)
 
 # An enabled row is evidence only for the requested bundle, never for a

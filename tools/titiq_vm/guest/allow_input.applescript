@@ -8,9 +8,15 @@ end exactText
 
 on approvalIssue(questions, labels, isEnabled)
   if class of questions is not list then return "question-not-list"
+  -- The sheet holds the question and Apple's notice, in this order. The
+  -- notice is the ja string of KeyboardSettings.appex (macOS 27) for "The
+  -- developer of the input source will be able to access anything you type
+  -- with this input source. ..." (#221).
   if (count of questions) is 0 then return "question-none"
-  if (count of questions) is not 1 then return "question-multiple"
+  if (count of questions) is 1 then return "notice-missing"
+  if (count of questions) is not 2 then return "question-multiple"
   if not my exactText(item 1 of questions, "“Titiq”が“Titiq”を有効にすることを許可しますか?") then return "question-mismatch"
+  if not my exactText(item 2 of questions, "入力ソースのデベロッパは、この入力ソースを使用して入力されたすべての内容にアクセスできるようになります。これには、クレジットカード番号や自宅住所などの機密情報が含まれる可能性があります。") then return "notice-mismatch"
   if class of labels is not list or (count of labels) is not 2 then return "buttons-count"
   if not my exactText(item 1 of labels, "許可しない") or not my exactText(item 2 of labels, "許可") then return "buttons-mismatch"
   if class of isEnabled is not boolean or isEnabled is not true then return "disabled"
@@ -134,7 +140,7 @@ on run argv
       return my observeSettings(allowOne, (current date) + 50)
     end timeout
   on error reason
-    repeat with tagName in {"auth", "foreground", "window", "sheet", "question-none", "question-multiple", "question-not-list", "question-mismatch", "question-error", "buttons-count", "buttons-mismatch", "buttons-error", "disabled"}
+    repeat with tagName in {"auth", "foreground", "window", "sheet", "question-none", "question-multiple", "question-not-list", "question-mismatch", "question-error", "notice-missing", "notice-mismatch", "buttons-count", "buttons-mismatch", "buttons-error", "disabled"}
       if my exactText(reason, contents of tagName) then return contents of tagName
     end repeat
     return "ui-error"

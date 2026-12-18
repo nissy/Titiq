@@ -150,8 +150,13 @@ checks outside the shared procedure.
 
 The guest waits for the foreground System Settings window and then, after
 installation, for the confirmation sheet (up to about 50 seconds per
-observation loop, subject to system call delays). The question must be the
-only static text. The procedure checks the window, sheet and enabled button
+observation loop, subject to system call delays). The sheet must hold
+exactly two static texts: the question and Apple's notice "入力ソースの
+デベロッパは、この入力ソースを使用して入力されたすべての内容にアクセスできる
+ようになります。…" (the Japanese string of
+`/System/Library/ExtensionKit/Extensions/KeyboardSettings.appex` on
+macOS 27). Both must match exactly. The model checks the copied notice
+by its length and SHA-256. The procedure checks the window, sheet and enabled button
 again before clicking once. An authentication prompt, unexpected UI or
 uncertain click stops the check. A click alone never proves registration.
 The procedure polls the input source list for a single enabled Titiq entry
@@ -204,7 +209,7 @@ remain. It is never observed between the two button checks and the click.
 When the allow step stops, the phase names the reason with a fixed word.
 The words are `auth`, `foreground`, `window`, `sheet`, `question-none`,
 `question-multiple`, `question-not-list`, `question-mismatch`,
-`question-error`, `buttons-count`, `buttons-mismatch`, `buttons-error`,
+`question-error`, `notice-missing`, `notice-mismatch`, `buttons-count`, `buttons-mismatch`, `buttons-error`,
 `disabled`, `timeout`, `click-unknown` and `ui-error`. Before #221 split
 them, `question-count`, `question` and `buttons` covered several of these.
 No screen text is saved.
