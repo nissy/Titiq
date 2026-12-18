@@ -44,7 +44,20 @@ rescue_trace() {
   [[ ${trace_ours-0} == 1 && -f $trace && ! -L $trace && ! -e $OUT/trace.log ]] &&
     (( $(stat -f %z "$trace") < 4 * 1024 * 1024 )) && mv "$trace" "$OUT/trace.log"
 }
-trap 'rc=$?; rescue_trace || :; input_record; if (( rc != 0 && rc != 3 )); then print -r -- "$phase rc=$rc" >> "$OUT/.safety-stop"; fi' EXIT
+# Once, in the main shell, however the run ends. zsh 5.9 does not run the
+# EXIT trap when err_exit fires inside a function (see vm_guarded in
+# common.zsh); ZERR runs exactly where err_exit would end the shell, so both
+# lead here.
+stopped=0
+on_end() {
+  (( ZSH_SUBSHELL == 0 && ! stopped )) || return 0
+  stopped=1
+  rescue_trace || :
+  input_record
+  if (( $1 != 0 && $1 != 3 )); then print -r -- "$phase rc=$1" >> "$OUT/.safety-stop"; fi
+}
+trap 'on_end $?' EXIT
+trap 'on_end $?' ZERR
 stop_check() { step "STOP $phase $*"; exit 4; }
 [[ ! -e $OUT/.safety-stop && ! -e $OUT/result.txt ]] ||
   stop_check initial-state
@@ -116,7 +129,10 @@ on run argv
           tell process appName
             if frontmost and (count of windows) > 0 then
               if name of front window contains docName then
-                if role of (value of attribute "AXFocusedUIElement") is "AXTextArea" then exit repeat
+                -- A page still loading has no focused element yet.
+                try
+                  if role of (value of attribute "AXFocusedUIElement") is "AXTextArea" then exit repeat
+                end try
               end if
             end if
           end tell
@@ -322,7 +338,7 @@ if [[ $TITIQ_VM_PASS == 1 && $scenario == daily-* && $recording == normal &&
       $observed == nihonn ]]; then
   step "Japanese input unconfirmed (#221), retry the proof after one guest reboot"
   print -r -- "$scenario $pkg_digest $tool_digest" > "$OUT/relogin.txt"
-  trap - EXIT
+  trap - EXIT ZERR
   exit 100
 fi
 [[ $observed == "$proof" ]] || stop_check unconfirmed-mode

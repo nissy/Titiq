@@ -550,7 +550,9 @@ from a title newer than the one before Return, once the composition has
 ended; otherwise they are `-`. A Return that
 Titiq consumes without a change still shows in the trace. So the Safari
 words rest on the text shown, not on a file. A run that stops early still
-collects the trace recorded so far, which holds no text.
+collects the trace recorded so far, which holds no text, and records the
+stop in `.safety-stop`, also when a command fails inside a function: zsh
+5.9 skips the EXIT trap then, so a ZERR trap does the same once.
 `text-words.txt` adds the page's `inserted=`, `insertcomp=` and `ends=`,
 and `marker-lost` when the text is the expected one without X.
 

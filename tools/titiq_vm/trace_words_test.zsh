@@ -405,6 +405,23 @@ mkdir -p $tmp/guest_keys
 got=$(/bin/zsh -f $tmp/send_key.zsh ${awk_file:h}/guest/split_textedit.zsh $tmp/guest_keys 2>&1) || :
 [[ $got == keys=22 ]] || { print -u2 -r -- "FAIL guest send_key: $got"; exit 1; }
 
+# The guest's stop handling: a failure inside a function, which zsh 5.9 ends
+# without the EXIT trap, still collects the trace and records the stop, once;
+# a failure in a guarded command substitution does neither.
+cat > $tmp/end.zsh <<'EOF'
+emulate -L zsh
+setopt err_exit no_unset pipe_fail
+OUT=$1; phase=test; trace=$OUT/t.log; trace_ours=1; : > $trace
+input_record() { print rec >> $OUT/rec; }
+eval "$(sed -n '/^rescue_trace() {$/,/^}$/p;/^stopped=0$/,/^trap .on_end \$?. ZERR$/p' $2)"
+f() { x=$(/usr/bin/false) || :; /usr/bin/false; }
+f
+EOF
+mkdir -p $tmp/end
+/bin/zsh -f $tmp/end.zsh $tmp/end ${awk_file:h}/guest/split_textedit.zsh 2>/dev/null || :
+[[ -f $tmp/end/trace.log && $(<$tmp/end/.safety-stop) == 'test rc=1' && $(<$tmp/end/rec) == rec ]] ||
+  { print -u2 "FAIL guest stop handling"; exit 1; }
+
 # The guest's text words, from its own text_word, in the C locale as over SSH.
 cat > $tmp/text_word.zsh <<'EOF'
 emulate -L zsh
