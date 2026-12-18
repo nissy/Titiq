@@ -30,13 +30,11 @@
 #ifndef MOZC_RENDERER_MAC_MAC_SERVER_H_
 #define MOZC_RENDERER_MAC_MAC_SERVER_H_
 
-#include <pthread.h>
-
 #include <memory>
 #include <string>
 
 #include "absl/strings/string_view.h"
-#include "absl/synchronization/mutex.h"
+#include "renderer/mac/latest_command.h"
 #include "renderer/renderer_interface.h"
 #include "renderer/renderer_server.h"
 
@@ -47,7 +45,7 @@ namespace mac {
 class CandidateController;
 
 // This is an implementation class of UI-renderer server based on
-// Mac Cocoa/Carbon framework.
+// Mac Cocoa framework.
 // Actual window management is delegated to CandidateController class.
 class MacServer : public RendererServer {
  public:
@@ -56,26 +54,22 @@ class MacServer : public RendererServer {
   MacServer(const MacServer &) = delete;
   MacServer &operator=(const MacServer &) = delete;
 
-  ~MacServer() override = default;
+  ~MacServer() override;
 
   bool AsyncExecCommand(absl::string_view proto_message) override;
   int StartMessageLoop() override;
-
-  // This method is called when an asynchronous exec-command message
-  // arrives.  This is public because it will be called from carbon
-  // event handler.  You should not call this directly.
-  void RunExecCommand();
 
   // Initialize the application status.
   static void Init();
 
  private:
-  absl::Mutex mutex_;
-  pthread_cond_t event_;
-  std::string message_;
+  // Runs on the main run loop, for the latest command only.
+  void RunExecCommand(const std::string &message);
+
   std::unique_ptr<CandidateController> controller_;
   int argc_;
   const char **argv_;
+  LatestCommand latest_;
 };
 
 }  // namespace mac
