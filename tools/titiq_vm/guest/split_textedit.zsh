@@ -204,6 +204,9 @@ send_key() {
   step "$phase"
   editor "$1"
 }
+# Where observations and saved copies go: $OUT, which the host collects, or
+# for group1 a folder that stays in the guest, so only fixed words leave it.
+evidence=$OUT
 observe() {
   local raw
   phase="$label-$1"
@@ -211,9 +214,9 @@ observe() {
   raw=$(editor observe "${2:-}") || stop_check unreadable
   [[ $raw == *'###END' ]] || stop_check missing-observation
   observed=${raw%'###END'}
-  printf '%s' "$observed" > "$OUT/$phase.ax"
-  /usr/sbin/screencapture -x -R80,80,680,620 "$OUT/$phase.png"
-  [[ -s "$OUT/$phase.png" ]] || stop_check empty-screenshot
+  printf '%s' "$observed" > "$evidence/$phase.ax"
+  /usr/sbin/screencapture -x -R80,80,680,620 "$evidence/$phase.png"
+  [[ -s "$evidence/$phase.png" ]] || stop_check empty-screenshot
 }
 
 if [[ $TITIQ_VM_PASS == 1 ]]; then
@@ -312,15 +315,15 @@ save_doc() {
   local i
   send_key save
   for i in {1..32}; do
-    if cmp -s "$OUT/$label-entered.ax" "$doc"; then break; fi
+    if cmp -s "$evidence/$label-entered.ax" "$doc"; then break; fi
     sleep 0.1
   done
   observe saved
-  cp "$doc" "$OUT/$label.saved"
+  cp "$doc" "$evidence/$label.saved"
   phase="$label-compare"
-  cmp -s "$OUT/$label-entered.ax" "$OUT/$label.saved" &&
-    cmp -s "$OUT/$label-saved.ax" "$OUT/$label.saved" &&
-    printf '%s' "$1" | cmp -s - "$OUT/$label.saved" || result=3
+  cmp -s "$evidence/$label-entered.ax" "$evidence/$label.saved" &&
+    cmp -s "$evidence/$label-saved.ax" "$evidence/$label.saved" &&
+    printf '%s' "$1" | cmp -s - "$evidence/$label.saved" || result=3
 }
 collect_trace() {
   phase=trace-collection
@@ -334,18 +337,31 @@ collect_trace() {
 # trace_words.awk uses to judge that document alone. The marker carries no
 # text. Titiq appends to the same file.
 trace_mark() { print -r -- "0 0 doc $1" >> "$trace"; }
-# One fixed word for the saved text against the expected text; the text
-# itself stays in the guest.
+# One fixed word for the saved text against the expected text, compared
+# byte for byte (a trailing newline differs); the text stays in the guest.
+# doubled: the expected text followed again by one of its own endings, as a
+# second half written twice would leave it.
 text_word() {
-  local saved
-  saved=$(<"$OUT/$label.saved")
-  if [[ $saved == "$1" ]]; then print -r -- "$label text=match"
-  elif (( ${#saved} > ${#1} )); then print -r -- "$label text=longer"
-  elif (( ${#saved} < ${#1} )); then print -r -- "$label text=shorter"
-  else print -r -- "$label text=differ"; fi >> "$OUT/text-words.txt"
+  local saved=$evidence/$label.saved word k size want
+  if printf '%s' "$1" | cmp -s - "$saved"; then
+    word=match
+  else
+    for (( k = 1; k < ${#1}; k++ )); do
+      if printf '%s%s' "$1" "${1:$k}" | cmp -s - "$saved"; then word=doubled; break; fi
+    done
+    if [[ -z ${word-} ]]; then
+      size=$(stat -f %z "$saved") want=$(printf '%s' "$1" | wc -c | tr -d ' ')
+      if (( size > want )); then word=longer
+      elif (( size < want )); then word=shorter
+      else word=differ; fi
+    fi
+  fi
+  print -r -- "$label text=$word" >> "$OUT/text-words.txt"
 }
 if [[ $scenario == group1-* ]]; then
   result=0
+  evidence=$root/private
+  mkdir -m 700 "$evidence"
   # #252: commit only the first segment, then the rest.
   open_doc QASplit
   trace_mark QASplit

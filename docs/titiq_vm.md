@@ -439,9 +439,11 @@ use three new documents. Before each one the guest adds the line
 | `QABurst` | `nihonn`, Space, then Return and `a` in one call, Return | 日本あ | #258: does `a` arrive inside the commit's write? |
 | `QAUndoBurst` | `nihonn`, Space, Return, then Kana twice, `h` and `a` in one call, Return | 日本は | #258: does a key arrive inside the UNDO request? |
 
-The guest compares each saved document with the expected text and writes
-only a fixed word to `text-words.txt`: `match`, `longer`, `shorter` or
-`differ`. On the host, judge the trace:
+The guest keeps its observations, screenshots and saved copies in a folder
+that stays in the guest, and compares each saved document with the expected
+text byte for byte. Only a fixed word leaves the guest, in `text-words.txt`:
+`match`, `doubled` (the expected text followed again by one of its own
+endings), `longer`, `shorter` or `differ`. On the host, judge the trace:
 
 ```sh
 awk -f tools/titiq_vm/trace_words.awk "$out/text-words.txt" "$out/trace.log"
@@ -450,10 +452,14 @@ awk -f tools/titiq_vm/trace_words.awk "$out/text-words.txt" "$out/trace.log"
 It prints one line per document:
 
 - `tail=written|waiting|lost|doubled|unknown` (#252): `written` when the
-  second half's write was confirmed and the text matched, `waiting` when
-  the text matched without that confirmed write.
-- `nested=none|write|undo|unknown` (#258): a key event between `step write`
-  and its `event wrote` (also when the write was never issued), or between
+  second half's write was confirmed and the text matched; `waiting` when
+  the text matched without that confirmed write, or when the text is short
+  and the edit still holds the second half (`state=…/remainder` or
+  `…/unlocated` on the document's last line); `lost` when the text is short
+  and nothing holds it; `doubled` only for `text=doubled`.
+- `nested=none|write|undo|unknown` (#258): in `QABurst`, a key event between
+  `step write … action=commit` and its permit `write.issued` (or its
+  `event wrote` when it never got one); in `QAUndoBurst`, between
   `step send … kind=undo` and its `event replied`.
 - `moved=none|reported|unknown` (#264): `reported` when TextEdit answered a
   mark of another length than our last `setMark`, or at another location

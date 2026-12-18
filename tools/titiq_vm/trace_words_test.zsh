@@ -55,6 +55,7 @@ split_trace() {  # $1: wrote outcome of the remainder, $2: extra mark length
   line 'step write id=5 action=mark part=remainder proof=continuing field=1'
   line 'host.setMark end length=4 selection={4, 0} replacement={3, 4}'
   line "event wrote id=5 outcome=$1 field=1"
+  line "step idle field=1 activation=1 op=1 state=idle/${3:-idle}"
 }
 burst_trace() {  # $1: nested key inside the write
   doc QABurst
@@ -85,10 +86,17 @@ check normal $'QASplit tail=written moved=none text=match\nQABurst nested=none m
 
 { split_trace unconfirmed } > $tmp/trace
 check waiting 'QASplit tail=waiting moved=none text=match' 'QASplit text=match'
-check doubled 'QASplit tail=doubled moved=none text=longer' 'QASplit text=longer'
+check doubled 'QASplit tail=doubled moved=none text=doubled' 'QASplit text=doubled'
+check longer-is-not-doubled 'QASplit tail=unknown moved=none text=longer' 'QASplit text=longer'
 check lost 'QASplit tail=lost moved=none text=shorter' 'QASplit text=shorter'
 check differ 'QASplit tail=unknown moved=none text=differ' 'QASplit text=differ'
 check no-text 'QASplit tail=unknown moved=none text=unknown' ''
+
+# A remainder still held at the end (holdRemainder) is waiting, not lost.
+for held in remainder unlocated; do
+  { split_trace unproven 7 $held } > $tmp/trace
+  check "held $held" 'QASplit tail=waiting moved=none text=shorter' 'QASplit text=shorter'
+done
 
 { split_trace confirmed 5 } > $tmp/trace
 check moved-length 'QASplit tail=written moved=reported text=match' 'QASplit text=match'
@@ -101,16 +109,29 @@ check no-split 'QASplit tail=unknown moved=unknown text=match' 'QASplit text=mat
 { burst_trace yes } > $tmp/trace
 check nested-write 'QABurst nested=write moved=none text=match' 'QABurst text=match'
 { doc QABurst; line 'event key x'; line 'step write id=7 action=commit part=single proof=continuing'; line 'write.issued id=7' } > $tmp/trace
-check write-never-ended 'QABurst nested=unknown moved=unknown text=match' 'QABurst text=match'
+check permit-without-wrote 'QABurst nested=none moved=unknown text=match' 'QABurst text=match'
 { doc QABurst; line 'event key x'; line 'step write id=7 action=commit part=single proof=continuing'
   line 'event key y'; line 'event wrote id=7 outcome=notAttempted' } > $tmp/trace
 check write-interrupted-before-issue 'QABurst nested=write moved=unknown text=match' 'QABurst text=match'
+# A key after the permit, or inside a mark write, is not the question.
+{ doc QABurst; line 'event key x'; line 'step write id=7 action=commit part=single proof=continuing'
+  line 'write.issued id=7'; line 'event key y'; line 'event wrote id=7 outcome=confirmed'
+  line 'step write id=8 action=mark part=single proof=continuing'; line 'event key z'
+  line 'event wrote id=8 outcome=confirmed' } > $tmp/trace
+check key-after-permit 'QABurst nested=none moved=unknown text=match' 'QABurst text=match'
+{ doc QABurst; line 'step write id=8 action=mark part=single proof=continuing'; line 'event key z'
+  line 'event wrote id=8 outcome=confirmed' } > $tmp/trace
+check no-commit 'QABurst nested=unknown moved=unknown text=match' 'QABurst text=match'
 
 { undo_trace yes } > $tmp/trace
 check nested-undo 'QAUndoBurst nested=undo moved=none text=match' 'QAUndoBurst text=match'
 { doc QAUndoBurst; line 'event key x'; line 'step write id=1 action=commit part=single proof=continuing'
   line 'event wrote id=1 outcome=confirmed' } > $tmp/trace
 check no-undo 'QAUndoBurst nested=unknown moved=unknown text=match' 'QAUndoBurst text=match'
+# Without an UNDO request, a key inside a commit does not answer QAUndoBurst.
+{ doc QAUndoBurst; line 'step write id=1 action=commit part=single proof=continuing'; line 'event key y'
+  line 'event wrote id=1 outcome=confirmed' } > $tmp/trace
+check no-undo-nested-commit 'QAUndoBurst nested=unknown moved=unknown text=match' 'QAUndoBurst text=match'
 
 # The location moves between two answers without a write of ours.
 { doc QABurst; line 'step write id=1 action=commit part=single proof=continuing'; line 'event wrote id=1 outcome=confirmed'
