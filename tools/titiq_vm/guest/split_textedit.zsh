@@ -341,6 +341,8 @@ trace_mark() { print -r -- "0 0 doc $1" >> "$trace"; }
 # Around keys sent in one call. The end follows the observation, after
 # Titiq has handled those keys.
 trace_burst() { print -r -- "0 0 burst $1" >> "$trace"; }
+# Once the document is saved, before the next one deactivates it.
+trace_end() { print -r -- "0 0 end" >> "$trace"; }
 # One fixed word for the saved text against the expected text, compared
 # byte for byte (a trailing newline differs); the text stays in the guest.
 # doubled: the expected text followed again by one of its own endings, as a
@@ -354,9 +356,11 @@ text_word() {
     for (( k = 1; k < ${#1}; k++ )); do
       if printf '%s%s' "$1" "${1:$k}" | cmp -s - "$saved"; then word=doubled; break; fi
     done
-    for (( k = 1; k < ${#1} && -z ${word-}; k++ )); do
-      if printf '%s' "${1:0:$k}" | cmp -s - "$saved"; then word=prefix; fi
-    done
+    if [[ -z ${word-} ]]; then
+      for (( k = 1; k < ${#1}; k++ )); do
+        if printf '%s' "${1:0:$k}" | cmp -s - "$saved"; then word=prefix; break; fi
+      done
+    fi
     if [[ -z ${word-} ]]; then
       size=$(stat -f %z "$saved") want=$(printf '%s' "$1" | wc -c | tr -d ' ')
       if (( size > want )); then word=longer
@@ -364,8 +368,12 @@ text_word() {
       else word=differ; fi
     fi
   fi
-  print -r -- "$label text=$word" >> "$OUT/text-words.txt"
+  # UTF-16 lengths, as the trace counts the halves (Trace.swift, HostCalls.mm).
+  print -r -- "$label text=$word saved16=$(len16 < "$saved") expected16=$(printf '%s' "$1" | len16)" \
+    >> "$OUT/text-words.txt"
+  trace_end
 }
+len16() { print $(( $(iconv -f UTF-8 -t UTF-16LE | wc -c) / 2 )); }
 if [[ $scenario == group1-* ]]; then
   result=0
   evidence=$root/private

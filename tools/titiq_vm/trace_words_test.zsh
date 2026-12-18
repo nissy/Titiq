@@ -94,11 +94,14 @@ mark_run() {  # $1: length set, $2: the application's answer in the next run
   line "host.mark end range={9, 9}"
   line "event wrote id=$id outcome=confirmed $st"
   fin editing editing
-  key
-  line "step observe $st"
-  line 'host.mark begin'; line "host.mark end range={${2:-0, $1}}"
-  line "event observed $st"
-  fin editing editing
+  local run
+  for run in 1 2; do  # Two later runs: the second compares the location.
+    key
+    line "step observe $st"
+    line 'host.mark begin'; line "host.mark end range={${2:-0, $1}}"
+    line "event observed $st"
+    fin editing editing
+  done
 }
 split_trace() {  # $1 remainder outcome, $2 prefix outcome, $3 final content
   doc QASplit
@@ -106,10 +109,16 @@ split_trace() {  # $1 remainder outcome, $2 prefix outcome, $3 final content
   key
   line "step write id=$(( ++wid )) action=commit part=prefix proof=continuing $st"
   line "write.issued id=$wid"
+  line 'host.insert begin'; line 'host.insert end length=3 replacement={0, 7}'
   line "event wrote id=$wid outcome=${2:-prefix(selection)} $st"
   line "step write id=$(( ++wid )) action=mark part=remainder proof=continuing $st"
+  line 'host.setMark begin'; line "host.setMark end length=4 selection={4, 0} replacement={3, 4}"
   line "event wrote id=$wid outcome=$1 $st"
   fin idle ${3:-idle}
+  print -r -- '0 0 end'
+  # Opening the next document deactivates this one, in another state.
+  line "event deactivate field=1 activation=1 op=0 state=idle/idle"; line "step idle field=1 state=idle/idle"
+  line "event activate field=2 activation=2 op=0 state=idle/idle"; line "step idle field=2 state=idle/idle"
 }
 burst_trace() {  # $1 code inside the Return's write, $2 before|after
   doc QABurst
@@ -138,7 +147,7 @@ undo_trace() {  # $1 code inside the undo request; $2 = cancel to cancel it
   burst end
 }
 wid=0
-texts=$'QASplit text=match\nQABurst text=match\nQAUndoBurst text=match'
+texts=$'QASplit text=match saved16=7 expected16=7\nQABurst text=match\nQAUndoBurst text=match'
 
 { split_trace confirmed; burst_trace; undo_trace } > $tmp/trace
 check normal $'QASplit tail=written moved=none text=match\nQABurst nested=none moved=none text=match\nQAUndoBurst nested=none moved=none text=match' "$texts"
@@ -153,16 +162,29 @@ for held in remainder unlocated; do
   check "held $held" 'QASplit tail=waiting moved=none text=prefix' 'QASplit text=prefix'
 done
 { split_trace notAttempted } > $tmp/trace
-check lost 'QASplit tail=lost moved=none text=prefix' 'QASplit text=prefix'
-check shorter-is-not-lost 'QASplit tail=unknown moved=none text=shorter' 'QASplit text=shorter'
-check doubled 'QASplit tail=doubled moved=none text=doubled' 'QASplit text=doubled'
-check longer-is-not-doubled 'QASplit tail=unknown moved=none text=longer' 'QASplit text=longer'
+check lost 'QASplit tail=lost moved=none text=prefix' 'QASplit text=prefix saved16=3 expected16=7'
+check prefix-of-another-length 'QASplit tail=unknown moved=none text=prefix' 'QASplit text=prefix saved16=6 expected16=7'
+check shorter-is-not-lost 'QASplit tail=unknown moved=none text=shorter' 'QASplit text=shorter saved16=3 expected16=7'
+check doubled 'QASplit tail=doubled moved=none text=doubled' 'QASplit text=doubled saved16=11 expected16=7'
+check doubled-of-another-length 'QASplit tail=unknown moved=none text=doubled' 'QASplit text=doubled saved16=8 expected16=7'
+check longer-is-not-doubled 'QASplit tail=unknown moved=none text=longer' 'QASplit text=longer saved16=11 expected16=7'
 check no-text 'QASplit tail=unknown moved=none text=unknown' ''
 { split_trace confirmed unconfirmed } > $tmp/trace
 check prefix-unconfirmed 'QASplit tail=unknown moved=none text=match' 'QASplit text=match'
 { doc QASplit; line 'event key x'; line "step write id=1 action=commit part=prefix proof=continuing"
   line "event wrote id=1 outcome=confirmed"; line 'step finish handled' } > $tmp/trace
 check no-state 'QASplit tail=unknown moved=unknown text=match' 'QASplit text=match'
+
+{ doc QASplit; mark_run 7; key; line "step write id=$(( ++wid )) action=commit part=prefix proof=x $st"
+  line "event wrote id=$wid outcome=confirmed $st"; fin; print -r -- '0 0 end' } > $tmp/trace
+check no-remainder-write 'QASplit tail=unknown moved=none text=match' 'QASplit text=match'
+# Another field's lines before the end do not change this document's state.
+{ split_trace unproven '' remainder | sed 's/^0 0 end$/100 0 event activate field=2 activation=2 op=0 state=idle\/idle\
+100 0 step idle field=2 state=idle\/idle\
+0 0 end/' | awk '$1 == 100 { $2 = ++n } { print }' } > $tmp/trace
+check other-field 'QASplit tail=waiting moved=none text=prefix' 'QASplit text=prefix saved16=3 expected16=7'
+{ split_trace unproven '' remainder | grep -v "^0 0 end" } > $tmp/trace
+check no-end 'QASplit tail=unknown moved=none text=prefix' 'QASplit text=prefix saved16=3 expected16=7'
 
 # #258
 { wid=0; burst_trace 'key; fin' before } > $tmp/trace
@@ -171,8 +193,11 @@ check nested-before-permit 'QABurst nested=write-before-permit moved=none text=m
 check nested-in-insert 'QABurst nested=write-after-permit moved=none text=match' 'QABurst text=match'
 { wid=0; undo_trace 'key; fin' } > $tmp/trace
 check nested-undo 'QAUndoBurst nested=undo moved=none text=match' 'QAUndoBurst text=match'
+# A key that reaches IMK inside the write but is not Titiq's still counts.
+{ wid=0; burst_trace "line imk.handleEvent" after } > $tmp/trace
+check nested-unowned 'QABurst nested=write-after-permit moved=none text=match' 'QABurst text=match'
 { wid=0; undo_trace '' cancel } > $tmp/trace
-check cancelled-undo 'QAUndoBurst nested=none moved=none text=match' 'QAUndoBurst text=match'
+check cancelled-undo 'QAUndoBurst nested=unknown moved=none text=match' 'QAUndoBurst text=match'
 # A key inside prepareUndo or a mark write is named as such.
 { doc QAUndoBurst; burst begin; key; line "step send id=1 kind=prepareUndo $st"; key; fin
   line "event replied id=1 sent=true $st"; fin; key; line "step write id=2 action=mark part=single proof=x $st"
@@ -183,6 +208,13 @@ check nested-elsewhere 'QAUndoBurst nested=prepare-undo+mark-write moved=unknown
 check missing-key 'QABurst nested=unknown moved=none text=match' 'QABurst text=match'
 { wid=0; burst_trace } > $tmp/trace
 check text-differs 'QABurst nested=unknown moved=none text=differ' 'QABurst text=differ'
+# Runs of other kinds between the markers do not stand for the keys.
+{ wid=0; doc QABurst; burst begin; commit_run; line "event cursor $st"; fin; line "event activate $st"; fin
+  burst end } > $tmp/trace
+check other-runs 'QABurst nested=unknown moved=unknown text=match' 'QABurst text=match'
+# Keys without the commit's write between the markers.
+{ wid=0; doc QABurst; commit_run; burst begin; mark_run 1; burst end } > $tmp/trace
+check no-write-in-burst 'QABurst nested=unknown moved=none text=match' 'QABurst text=match'
 { wid=0; doc QABurst; commit_run; mark_run 1; mark_run 1 } > $tmp/trace
 check no-burst-marks 'QABurst nested=unknown moved=none text=match' 'QABurst text=match'
 
@@ -202,7 +234,12 @@ broken() {
 
 # #264
 { wid=0; doc QABurst; mark_run 2 '5, 2' } > $tmp/trace
-check location-only-once 'QABurst nested=unknown moved=none text=match' 'QABurst text=match'
+check same-location 'QABurst nested=unknown moved=none text=match' 'QABurst text=match'
+# One report alone compares no location.
+{ wid=0; doc QABurst; key; line "step write id=1 action=mark part=single proof=x $st"
+  line "host.setMark end length=2 selection={2, 0} replacement={$none, 0}"; line "event wrote id=1 outcome=confirmed $st"; fin
+  key; line "step observe $st"; line 'host.mark end range={5, 2}'; line "event observed $st"; fin } > $tmp/trace
+check location-never-compared 'QABurst nested=unknown moved=unknown text=match' 'QABurst text=match'
 { wid=0; doc QABurst; mark_run 2 '0, 1' } > $tmp/trace
 check moved-length 'QABurst nested=unknown moved=reported text=match' 'QABurst text=match'
 check moved-text-differs 'QABurst nested=unknown moved=unknown text=differ' 'QABurst text=differ'
@@ -216,4 +253,23 @@ check not-found 'QABurst nested=unknown moved=unknown text=match' 'QABurst text=
   line 'host.setMark begin'; line "event wrote id=9 outcome=unconfirmed $st"; fin
   key; line "step observe $st"; line 'host.mark end range={0, 7}'; line "event observed $st"; fin } > $tmp/trace
 check set-mark-failed 'QABurst nested=unknown moved=none text=match' 'QABurst text=match'
+
+# The guest's text words, from its own text_word, in the C locale as over SSH.
+cat > $tmp/text_word.zsh <<'EOF'
+emulate -L zsh
+setopt err_exit no_unset pipe_fail
+OUT=$1 evidence=$1 label=Q
+eval "$(sed -n '/^text_word() {$/,/^}$/p' $2)"
+eval "$(grep '^len16() ' $2)"
+trace_end() { :; }
+for saved in 今日はいい天気 今日は 今日はいい天気いい天気 今日はいい天気x 明日はいい天気 \
+             $'今日はいい天気\n' ''; do
+  printf '%s' "$saved" > $evidence/Q.saved
+  text_word 今日はいい天気
+done
+EOF
+mkdir $tmp/guest
+LANG= LC_ALL=C /bin/zsh -f $tmp/text_word.zsh $tmp/guest ${0:A:h}/guest/split_textedit.zsh
+[[ $(<$tmp/guest/text-words.txt) == $'Q text=match saved16=7 expected16=7\nQ text=prefix saved16=3 expected16=7\nQ text=doubled saved16=11 expected16=7\nQ text=longer saved16=8 expected16=7\nQ text=differ saved16=7 expected16=7\nQ text=longer saved16=8 expected16=7\nQ text=shorter saved16=0 expected16=7' ]] || {
+  print -u2 -r -- "FAIL text words: $(<$tmp/guest/text-words.txt)"; exit 1; }
 print 'PASS trace words'

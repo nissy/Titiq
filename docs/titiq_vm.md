@@ -444,9 +444,11 @@ that stays in the guest, and compares each saved document with the expected
 text byte for byte. Only a fixed word leaves the guest, in `text-words.txt`:
 `match`, `doubled` (the expected text followed again by one of its own
 endings), `prefix` (only a beginning of it), `longer`, `shorter` or
-`differ`. Around the keys it sends in one call, the guest also adds
-`0 0 burst begin` and, after observing their result, `0 0 burst end`. On
-the host, judge the trace:
+`differ`, with the UTF-16 lengths of the saved and the expected text
+(`saved16=`, `expected16=`), as the trace counts its halves. Around the keys
+it sends in one call, the guest also adds `0 0 burst begin` and, after
+observing their result, `0 0 burst end`; once a document is saved, before
+the next one deactivates it, `0 0 end`. On the host, judge the trace:
 
 ```sh
 awk -f tools/titiq_vm/trace_words.awk "$out/text-words.txt" "$out/trace.log"
@@ -461,24 +463,31 @@ the result of its effect is a nested run inside that effect. It prints one
 line per document:
 
 - `tail=written|late|waiting|lost|doubled|unknown` (#252), only when the
-  first half's write ended `confirmed` or `prefix(…)`: `waiting` when the
-  edit still holds the second half at the end (`state=…/remainder` or
-  `…/unlocated`); otherwise `written` when the text matched after the
-  second half's own write was confirmed, `late` when it matched without
-  that, `lost` for `text=prefix` and `doubled` for `text=doubled`.
+  first half's write ended `confirmed` or `prefix(…)` and the document
+  ended: `waiting` when the edit still holds the second half at its end
+  (`state=…/remainder` or `…/unlocated` on the last line of the document's
+  own field before `0 0 end`); otherwise `written` when the text matched
+  after the second half's write was confirmed, `late` when it matched and
+  that write ended otherwise, `lost` for `text=prefix` whose length is the
+  first half's insert, and `doubled` for `text=doubled` whose length is the
+  expected text plus the second half's mark.
 - `nested=<effects>|none|unknown` (#258): the effects that keys arrived
-  inside, joined with `+`: `write-before-permit` and `write-after-permit`
+  inside (an `imk.handleEvent` line or a key run there, so a key that Titiq
+  leaves to the application counts too), joined with `+`: `write-before-permit` and `write-after-permit`
   (a commit's write before and after `write.issued`; together the interval
   from `step write` to its `event wrote`), `undo`, `prepare-undo`,
-  `mark-write` or `other`. `none` needs the burst markers, as many runs
+  `mark-write` or `other`. `none` needs the burst markers, as many key runs
   started between them as keys sent in the one call (2 for `QABurst`, 4 for
-  `QAUndoBurst`) and `text=match`.
+  `QAUndoBurst`), the effect in question between them (the commit's
+  `event wrote`; the UNDO request's `event replied`, not a cancellation)
+  and `text=match`.
 - `moved=none|reported|unknown` (#264): the first mark that TextEdit reports
   in a later run than our last `setMark`, with another length, or at another
-  location than the previous such report, while the text matched. Within
-  the run of our own `setMark`, IMK can still report the mark before it,
-  so those answers are not compared. A `setMark` that did not end leaves no
-  length to compare.
+  location than the previous such report since the last commit, while the
+  text matched. `none` needs at least one location compared. Within the run
+  of our own `setMark`, IMK can still report the mark before it, so those
+  answers are not compared, and neither are later answers in the same run.
+  A `setMark` that did not end leaves no length to compare.
 
 Each word is `unknown` when the trace has another process, a gap in its
 sequence numbers, a run that does not end, a result without its effect, an
