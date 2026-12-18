@@ -243,19 +243,18 @@ struct HostAdapter {
         // A successful SDK return does not prove that the client removed
         // the interrupted mark. Never follow a still visible one with an
         // implicit first character. Ordinary continuous typing skips this.
-        if case .finish = plan.recovery {
-            let report = Self.mark(in: client)
-            guard stable() else { return .targetChanged }
-            if case .value(let span) = report, span.length > 0 {
-                let latest = Self.mark(in: client)
+        if let takesHidden = plan.recovery?.takesHiddenEnd {
+            var first: NSRange?
+            ending: while true {
+                let raw = Self.queryMark(client)
                 guard stable() else { return .targetChanged }
-                guard EditProof.noMark(latest) else { return .unconfirmed }
+                switch EditProof.recoveryEnd(raw, takesHidden: takesHidden, after: first) {
+                case .ended: break ending
+                case .askAgain: first = raw
+                case .open: return .unconfirmed
+                }
             }
-        }
-        if case .endProtected = plan.recovery {
-            let done = EditProof.noMark(Self.mark(in: client))
-            guard stable() else { return .targetChanged }
-            return done ? .confirmed : .unconfirmed
+            if case .endProtected = plan.recovery { return .confirmed }
         }
         if plan.verification == .undoPreview {
             let result = Self.checkUndoMark(plan, client: client, before: before, current: stable)

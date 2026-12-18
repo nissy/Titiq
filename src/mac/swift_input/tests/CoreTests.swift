@@ -3,6 +3,7 @@
 
 import Testing
 @testable import TitiqInput
+import TitiqReplyFixture
 
 // Script only the external Client's replies. Neither these replies nor the
 // IME-side insertions below are observations of Session or learning.
@@ -94,6 +95,9 @@ final class CoreRig {
     var duringWrite: Hook?
     var afterWrite: Hook?
     var nextWriteApplies = true
+    // When it answers true, a mark query of the client that writes raises
+    // (TitiqMarkRaisingClient), as a host whose query fails (#312).
+    var markQueryRaises: (() -> Bool)?
     var nextWriteOutcome: WriteOutcome?
     var nextWriteUnconfirmed: Bool {
         get { nextWriteOutcome == .unconfirmed }
@@ -414,7 +418,8 @@ final class CoreRig {
             client.onWrite = entered
             client.afterWrite = { try after?(self) }
             var permits = 0
-            let outcome = host.apply(plan, to: client, current: current) {
+            let writer: AnyObject = markQueryRaises.map { TitiqMarkRaisingClient(target: client, raises: $0) } ?? client
+            let outcome = host.apply(plan, to: writer, current: current) {
                 guard case .issued(let permit) = self.core.issuePermit(plan) else { return .rejected }
                 permits += 1
                 self.log.append(.permit)

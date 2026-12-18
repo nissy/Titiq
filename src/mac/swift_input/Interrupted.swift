@@ -34,6 +34,18 @@ enum RecoveryWrite: Sendable {
     case typing(TypingTarget)
 }
 
+extension RecoveryWrite {
+    // Whether a write ending an interrupted mark accepts a hidden report as
+    // its end (EditProof.recoveryEnd); nil for a write that does not end one.
+    var takesHiddenEnd: Bool? {
+        switch self {
+        case .finish: return true
+        case .endProtected: return false
+        case .typing: return nil
+        }
+    }
+}
+
 enum RecoveryResult: Sendable {
     case ended(ObservedRange)
     case commit(String, replacing: DocumentRange?, held: HeldText?, observed: Observation)

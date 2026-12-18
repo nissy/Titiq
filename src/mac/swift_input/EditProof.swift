@@ -42,6 +42,37 @@ enum EditProof {
         return selection == range || (selection.length == 0 && selection.location == mark.location)
     }
 
+    // What a mark report right after a recovery write says (#312). Both
+    // recovery writes, .finish (an explicit or implicit replacement that
+    // commits the interrupted mark) and .endProtected (an empty insertion in
+    // a protected field), use this one rule. It shares the report classes of
+    // split_mark.h but not the split permit (TitiqSplitAllowsImmediate),
+    // which recovery may not reuse (docs/titiq_swift_design.md, #312 table):
+    // - ended (length 0): the mark went.
+    // - a positive mark or both NSNotFound (hidden) first: ask once more;
+    //   an ended mark then counts.
+    // - hidden twice: no proof. A field that ignored the write can answer
+    //   exactly as TextEdit does after a correct one (the limit in the same
+    //   document), so only .finish, which always took it, takes it
+    //   (takesHidden). Any other second answer is no end.
+    // - a failed query (an exception) or a range that is not a range: the
+    //   mark may still be there.
+    enum RecoveryEnd: Equatable { case ended, askAgain, open }
+
+    // first: the earlier answer when this one is the second; nil for the first.
+    static func recoveryEnd(_ raw: NSRange?, takesHidden: Bool, after first: NSRange?) -> RecoveryEnd {
+        guard let raw else { return .open }
+        let report = TitiqSplitReport(raw)
+        if report == .ended { return .ended }
+        guard let first else {
+            if report == .hidden || DocumentRange(location: raw.location, length: raw.length) != nil {
+                return .askAgain
+            }
+            return .open
+        }
+        return takesHidden && report == .hidden && TitiqSplitReport(first) == .hidden ? .ended : .open
+    }
+
     static func noMark(_ report: ObservedRange) -> Bool {
         switch report {
         case .absent: return true

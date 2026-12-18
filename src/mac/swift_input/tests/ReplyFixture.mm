@@ -99,3 +99,34 @@ TitiqKeyReply *TitiqImmediateReply(BOOL reconvert) {
 }
 
 @end
+
+@implementation TitiqMarkRaisingClient {
+  id _target;
+  BOOL (^_raises)(void);
+}
+
+- (instancetype)initWithTarget:(id)target raises:(BOOL (^)(void))raises {
+  if ((self = [super init])) {
+    _target = target;
+    _raises = [raises copy];
+  }
+  return self;
+}
+
+- (NSRange)markedRange {
+  if (_raises()) {
+    [NSException raise:NSInternalInconsistencyException format:@"mark query failed"];
+  }
+  id target = _target;
+  return [target markedRange];
+}
+
+- (BOOL)respondsToSelector:(SEL)selector {
+  return [super respondsToSelector:selector] || [_target respondsToSelector:selector];
+}
+
+- (id)forwardingTargetForSelector:(SEL)selector {
+  return [_target respondsToSelector:selector] ? _target : [super forwardingTargetForSelector:selector];
+}
+
+@end
