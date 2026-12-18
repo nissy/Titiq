@@ -186,8 +186,11 @@ typedef NS_ENUM(int32_t, TitiqRowAction) {
 - (BOOL)selectMode:(int32_t)mode client:(id)client NS_SWIFT_NAME(selectMode(_:client:));
 // `edit` names the edit the display belongs to, or nil for none. The
 // writing direction an application states is kept for that edit only.
-- (BOOL)show:(nullable NSData *)data list:(uint64_t)list edit:(nullable NSNumber *)edit client:(id)client
-      suppressWindow:(BOOL)suppressWindow NS_SWIFT_NAME(show(_:list:edit:client:suppressWindow:));
+// `held` counts the UTF-16 units of the mark shown ahead of the preedit
+// (#211): every position in the output is measured after them.
+- (BOOL)show:(nullable NSData *)data list:(uint64_t)list edit:(nullable NSNumber *)edit held:(uint32_t)held
+      client:(id)client suppressWindow:(BOOL)suppressWindow
+    NS_SWIFT_NAME(show(_:list:edit:held:client:suppressWindow:));
 - (BOOL)hide:(uint64_t)list edit:(nullable NSNumber *)edit client:(id)client
     NS_SWIFT_NAME(hide(_:edit:client:));
 - (void)deactivate:(id)client NS_SWIFT_NAME(deactivate(_:));

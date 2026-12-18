@@ -199,7 +199,8 @@ struct CandidateAction: Sendable {
 
 enum Presentation: Sendable {
     // The edit a display belongs to, or nil for none (#259).
-    case showCandidates(ListID, Reply, live: Bool, edit: EditID?)
+    // held: units of the shown mark ahead of the reply's preedit (#211).
+    case showCandidates(ListID, Reply, live: Bool, edit: EditID?, held: Int)
     case hideCandidates(ListID, edit: EditID?)
     case mode(InputMode?)
 }
@@ -274,6 +275,9 @@ struct WritePlan: Sendable {
     var undoID: UInt64?
     var undoRollback: (original: Committed, cursor: MarkedRange)?
     var splitOrigin: TitiqSplitOrigin = .unknown
+    // The first units of the text that the session committed earlier in
+    // this edit (#211): kept on a mark, excluded from a commit's undo.
+    var held = 0
     // Planned again after protection overtook it; never planned once more.
     var plannedAgain = false
     struct Continuation: Sendable {

@@ -49,6 +49,8 @@ Swift 側では [CoreRig](../src/mac/swift_input/tests/CoreTests.swift) と [Fak
 
 **限界**　下線の報告が隠れ続けるアプリでは、後半は戻らず、Return・Space・Delete・Tab などが効かない状態が続く。TextEdit の実測では隠れた報告が続いたため、後半を前半の直後に書けなかった場合に起き得る。抜けられるのは Esc・次の文字・英数・かな・Cmd を使うキー・別の欄への移動で、次の文字は変換されずにアプリへそのまま渡る（[待ち続ける場合](../src/mac/swift_input/tests/SplitSafetyTests.swift#L1393)、[抜けるキー](../src/mac/swift_input/tests/SplitSafetyTests.swift#L1461)）。待っている間にクリックしてもカーソルを読めなければ待ち続ける。実アプリでの頻度は未確認。
 
+**文書長 0 の欄（2026-12-18 の決定）**　Safari のように文書長 0 を返し、前半の置き場所の証明に文書長が要る欄では、前半を書かず、全文を下線のまま持つ（[決定](https://github.com/nissy/Titiq/issues/211#issuecomment-7831141157)、[比較と仮想 Mac の実測](https://github.com/nissy/Titiq/issues/211#issuecomment-7831125611)、[仕様](titiq_input.md#inserting-the-rest-of-a-combined-commit-on-mac)）。この欄では上の表の「捨てる」に進まず、後半を変換し続けられる。読み返しで証明する案は、Safari が読み取りに空を返したため採らなかった。
+
 Swift 版の既知の不合格は6本から4本（上記の割り込み、`SplitCommitCannotDisableTheNextFreshKey`、`ignoredInsertWithIdenticalReports`、`reportStillHiddenAfterSuccessfulMark`）になった。
 
 ## ② 普段の入力（2026-12-17）

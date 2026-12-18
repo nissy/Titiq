@@ -209,7 +209,7 @@ public final class InputDriver: NSObject {
         case .present(let token, let presentation):
             guard valid(token) else { return .presented(token, succeeded: false) }
             switch presentation {
-            case .showCandidates(let list, _, _, _): displayed = (token, list)
+            case .showCandidates(let list, _, _, _, _): displayed = (token, list)
             case .hideCandidates: displayed = nil
             case .mode: break
             }
