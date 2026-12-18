@@ -9,7 +9,13 @@ import TitiqBridge
 @MainActor
 @objc(TitiqInputDriver)
 public final class InputDriver: NSObject {
+    // Two facts, kept here only. `claimed` holds the field from the start of
+    // IMK's activation, before IMK has finished it; the renderer bridge and
+    // the controller ask for it. `active` is the driver whose Core took the
+    // field after IMK's activation.
     private static weak var active: InputDriver?
+    private static weak var claimed: InputDriver?
+    private static weak var claimedClient: AnyObject?
     private static var serial: UInt64 = 0
     private static func next() -> UInt64 {
         serial += 1
@@ -19,8 +25,57 @@ public final class InputDriver: NSObject {
     private let controller = ControllerID(InputDriver.next())
     private let fields = NSMapTable<AnyObject, NSNumber>(
         keyOptions: [.weakMemory, .objectPointerPersonality], valueOptions: .strongMemory)
-    private let link = MozcLink()
+    private let link: MozcLink
     private let core = Core()
+    // The process-wide serial of this driver's latest IMK activation or
+    // deactivation. A nested one changes it while IMK is still running.
+    @objc public private(set) var switching: UInt64 = 0
+
+    @objc(initWithSink:)
+    public init(sink: TitiqRendererSink) {
+        link = MozcLink(sink: sink)
+        super.init()
+        link.renderer.owner = { [weak self] client in
+            MainActor.assumeIsolated { self?.claims(client as AnyObject) ?? false }
+        }
+    }
+
+    // IMK starts activating `sender` for this driver. The field is held from
+    // now on, so a nested activation of another one is seen afterwards.
+    @objc(beginActivation:)
+    public func beginActivation(_ sender: AnyObject) -> UInt64 {
+        let serial = Self.next()
+        switching = serial
+        if !claims(sender) {
+            let old = Self.claimed
+            Self.claimed = self
+            Self.claimedClient = sender
+            old?.link.renderer.releaseClaim()
+        }
+        return serial
+    }
+
+    // IMK starts deactivating `sender`. A field this driver does not hold,
+    // such as the one it is leaving while IMK activates the next, neither
+    // ends what is held nor cancels that activation.
+    @objc(beginDeactivation:)
+    public func beginDeactivation(_ sender: AnyObject) -> UInt64 {
+        guard claims(sender) else { return switching }
+        let serial = Self.next()
+        switching = serial
+        Self.claimed = nil
+        Self.claimedClient = nil
+        link.renderer.releaseClaim()
+        return serial
+    }
+
+    // The renderer bridge of this driver, for tests of the handover.
+    @objc public var renderer: TitiqRendererBridge { link.renderer }
+
+    @objc(claims:)
+    public func claims(_ sender: AnyObject) -> Bool {
+        Self.claimed === self && Self.claimedClient === sender
+    }
     private weak var client: AnyObject?
     private var timer: Timer?
     private var displayed: (Token, ListID)?
@@ -49,7 +104,7 @@ public final class InputDriver: NSObject {
     }
 
     private func owns(_ owner: Owner, _ sender: AnyObject) -> Bool {
-        Self.active === self && client === sender && core.owner == owner
+        Self.active === self && client === sender && claims(sender) && core.owner == owner
     }
 
     @objc(deactivate:)

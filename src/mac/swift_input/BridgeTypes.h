@@ -178,10 +178,14 @@ typedef NS_ENUM(int32_t, TitiqRowAction) {
 @class RendererReceiver;
 @interface TitiqRendererBridge : NSObject
 + (void)setReceiver:(RendererReceiver *)receiver;
-+ (void)activateSink:(nullable id<TitiqRendererSink>)sink client:(nullable id)client;
-+ (void)deactivateSink:(id<TitiqRendererSink>)sink client:(id)client;
-+ (BOOL)ownsClient:(id)client sink:(id<TitiqRendererSink>)sink;
 + (nullable NSNumber *)modeForIdentifier:(id)value;
+- (instancetype)initWithSink:(id<TitiqRendererSink>)sink NS_DESIGNATED_INITIALIZER;
+- (instancetype)init NS_UNAVAILABLE;
+// Whether the input driver currently holds `client` for this bridge. The
+// driver keeps that fact; this layer cannot see the driver, so it asks.
+@property(nonatomic, copy, nullable) BOOL (^owner)(id client);
+// The driver lost the field: forget what this bridge shows and measured.
+- (void)releaseClaim NS_SWIFT_NAME(releaseClaim());
 - (BOOL)bind:(id)client japaneseLayout:(BOOL)japaneseLayout NS_SWIFT_NAME(bind(_:japaneseLayout:));
 - (BOOL)selectMode:(int32_t)mode client:(id)client NS_SWIFT_NAME(selectMode(_:client:));
 // `edit` names the edit the display belongs to, or nil for none. The

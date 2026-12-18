@@ -200,6 +200,7 @@ mozc_objc_test(
     deps = [
         ":bridge",
         ":controller",
+        ":input_driver",
         "//mac:renderer_receiver",
         "//protocol:candidate_window_cc_proto",
         "//protocol:commands_cc_proto",
