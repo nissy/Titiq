@@ -363,16 +363,29 @@ check_word setup_source_word '?' "$BUNDLE_ID.base" unknown
 check_word setup_source_word $'a\nb' "$BUNDLE_ID.base" unknown
 print 'PASS input stage words'
 
-# The guest's answers and the flow's accepted words are one list: every word
-# the script returns or raises, and every word its error handler passes on.
+# The guest's answers and the flow's accepted words are one list. The error
+# handler passes on exactly the words raised or returned by the checks; the
+# observation loop and the run handler add the rest.
 readonly guest_dir="${0:A:h}/guest"
 readonly script_text="$(<"$guest_dir/allow_input.applescript")"
-script_words=(${(f)"$(print -r -- "$script_text" | grep -oE '(return|error) "[a-z-]+"' | sed -E 's/^[a-z]+ "(.*)"$/\1/')"}
-  ${(@Q)${(s:, :)${${(M)${(f)script_text}:#*repeat with tagName in \{*}#*\{}%\}*}})
+words_in() { print -r -- "$1" | grep -oE "$2 \"[a-z-]+\"" | sed -E 's/^[a-z]+ "(.*)"$/\1/' | sort -u; }
+handler_words=(${(@Q)${(s:, :)${${(M)${(f)script_text}:#*repeat with tagName in \{*}#*\{}%\}*}})
+check_text=$(sed -n '/^on approvalIssue(/,/^end checkedAllowButton$/p' "$guest_dir/allow_input.applescript")
+raised=(${(f)"$({ words_in "$check_text" error; words_in "$(sed -n '/^on approvalIssue(/,/^end approvalIssue$/p' "$guest_dir/allow_input.applescript")" return; } | sort -u)"})
+handler_words=(${(o)handler_words}) raised=(${(o)raised})
+[[ "$handler_words" == "$raised" ]] || {
+  print -u2 -r -- "FAIL handler words $handler_words / $raised"; exit 1; }
+script_words=(${(ou)handler_words} ${(f)"$(words_in "$script_text" return)"})
 script_words=(${(ou)script_words})
 sorted_words=(${(o)setup_ui_words})
 [[ "$script_words" == "$sorted_words" ]] || {
   print -u2 -r -- "FAIL stop words differ: $script_words / $sorted_words"; exit 1; }
+# The documented stop words are the same list, without the two answers.
+doc_words=(${(f)"$(sed -n '/^The words are/,/Before #221 split/p' "${0:A:h:h:h}/docs/titiq_vm.md" |
+  sed 's/Before #221 split.*//' | grep -oE '`[a-z-]+`' | tr -d '`' | sort -u)"})
+stop_only=(${(o)setup_ui_words:#(ready|clicked)})
+[[ "$doc_words" == "$stop_only" ]] || {
+  print -u2 -r -- "FAIL documented stop words: $doc_words / $stop_only"; exit 1; }
 # Observation runs after the authentication check, only while waiting to
 # allow, and never between the two button checks and the click.
 loop=$(sed -n '/^on observeSettings(/,/^end observeSettings$/p' "$guest_dir/allow_input.applescript")
@@ -380,6 +393,11 @@ loop=$(sed -n '/^on observeSettings(/,/^end observeSettings$/p' "$guest_dir/allo
    $loop == *'my rejectAuth()'$'\n''      if allowOne then my observeSources(deadline)'$'\n'* ]] || {
   print -u2 -r -- "FAIL observation position"; exit 1; }
 [[ ${${loop#*my checkedAllowButton()}%%click allowButton*} != *observe* ]] || exit 1
+# Both checks run, the second gives the only button that is clicked.
+[[ ${#${(M)${(f)loop}:#*checkedAllowButton()*}} == 2 &&
+   $loop == *$'            my checkedAllowButton()\n'*$'            set allowButton to my checkedAllowButton()\n'* &&
+   ${#${(M)${(f)loop}:#*click *}} == 1 && $loop == *$'              click allowButton\n'* ]] || {
+  print -u2 'FAIL double check before the click'; exit 1; }
 grep -q 'observe_sources.zsh; do' "${0:A:h}/run.zsh" || { print -u2 'FAIL helper not sent'; exit 1; }
 grep -qx "setup_observe_read() { sources=\$(/usr/bin/perl -e 'alarm 2; exec @ARGV' ./tis_tool list) }" \
   "$guest_dir/setup_guest.zsh" || { print -u2 'FAIL unbounded observation read'; exit 1; }

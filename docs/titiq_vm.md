@@ -151,12 +151,14 @@ checks outside the shared procedure.
 The guest waits for the foreground System Settings window and then, after
 installation, for the confirmation sheet (up to about 50 seconds per
 observation loop, subject to system call delays). The sheet must hold
-exactly two static texts: the question and Apple's notice "入力ソースの
-デベロッパは、この入力ソースを使用して入力されたすべての内容にアクセスできる
-ようになります。…" (the Japanese string of
+exactly two static texts: the question and Apple's notice
+「入力ソースのデベロッパは、この入力ソースを使用して入力されたすべての内容にアクセスできるようになります。…」
+(the Japanese string in `Localizable.loctable` of
 `/System/Library/ExtensionKit/Extensions/KeyboardSettings.appex` on
 macOS 27). Both must match exactly. The model checks the copied notice
-by its length and SHA-256. The procedure checks the window, sheet and enabled button
+by its SHA-256. A sheet with one static text stops as `notice-missing`
+without its content being checked. After updating the golden VM's macOS,
+compare the notice with that resource again. The procedure checks the window, sheet and enabled button
 again before clicking once. An authentication prompt, unexpected UI or
 uncertain click stops the check. A click alone never proves registration.
 The procedure polls the input source list for a single enabled Titiq entry
