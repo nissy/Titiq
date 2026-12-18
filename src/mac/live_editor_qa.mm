@@ -50,7 +50,11 @@
 #include "data_manager/oss/oss_data_manager.h"
 #include "engine/engine.h"
 #include "mac/live_editor_run.h"
+#ifdef TITIQ_SWIFT_INPUT
+#include "mac/swift_input/IMKController.h"
+#else
 #include "mac/mozc_imk_input_controller.h"
+#endif
 #include "protocol/renderer_command.pb.h"
 #include "renderer/mac/CandidateController.h"
 #include "renderer/mac/PanelOrder.h"
@@ -257,6 +261,21 @@ class DirectClient : public mozc::client::Client {
 };
 static DirectClient *g_client;
 
+#ifdef TITIQ_SWIFT_INPUT
+constexpr char kInputController[] = "swift";
+// LiveEditor starts one controller per scenario process. Install its local
+// session before the Swift bridge is constructed, never a server client.
+class EditorClientFactory final : public mozc::client::ClientFactoryInterface {
+ public:
+  std::unique_ptr<mozc::client::ClientInterface> NewClient() override {
+    return std::move(next);
+  }
+  std::unique_ptr<DirectClient> next;
+};
+#else
+constexpr char kInputController[] = "legacy";
+#endif
+
 // Records every command the controller sends to the renderer.
 class ObservedRenderer : public mozc::renderer::mac::CandidateController {
  public:
@@ -308,11 +327,20 @@ std::vector<std::string> g_marked_seen;
 - (void)selectInputMode:(NSString *)mode {
   g_log << "  > selectInputMode " << Str(mode) << std::endl;
 }
+- (void)overrideKeyboardWithKeyboardNamed:(NSString *)name {
+  // The synthetic event carries its own characters. Never change the host layout.
+}
 - (NSUInteger)length {
   return g_silent_client ? 0 : self.string.length;
 }
 - (NSAttributedString *)attributedSubstringFromRange:(NSRange)range {
   return g_silent_client ? nil : [self.textStorage attributedSubstringFromRange:range];
+}
+- (NSString *)stringFromRange:(NSRange)range actualRange:(NSRange *)actual {
+  if (g_silent_client) return nil;
+  NSAttributedString *text = [self.textStorage attributedSubstringFromRange:range];
+  if (text && actual) *actual = range;
+  return text.string;
 }
 - (void)setMarkedText:(id)text selectionRange:(NSRange)r replacementRange:(NSRange)replacement {
   if (r.location == NSNotFound) r = NSMakeRange([text length], 0);
@@ -596,9 +624,8 @@ NSString *const kSettleTimeout = @"LiveEditorSettleTimeout";
 }
 
 // Waits for facts, not for quiet time (#282 LiveEditor). Every posted key
-// has been handled; then a marker put at the back of the run loop's queue
-// (a zero-delay timer, as the controller's own deferred candidate update is)
-// has run, so what the keys put off to the next turn ran before it. This
+// has been handled, then a marker runs on the same queue as the controller's
+// deferred candidate update (main queue in Swift, timer in legacy). This
 // says nothing about a timer due later, a Zenz reply or the panels' own
 // delays (the info list); see SettleAll. Running out of time is a failure,
 // never a settled state.
@@ -606,7 +633,11 @@ void SettleKeys(NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:4]) {
   while (g_handled != g_sent && deadline.timeIntervalSinceNow > 0) Pump();
   if (g_handled == g_sent) {
     __block bool reached = false;
+#ifdef TITIQ_SWIFT_INPUT
+    dispatch_async(dispatch_get_main_queue(), ^{ reached = true; });
+#else
     [NSTimer scheduledTimerWithTimeInterval:0 repeats:NO block:^(NSTimer *) { reached = true; }];
+#endif
     while (!reached && deadline.timeIntervalSinceNow > 0) Pump();
     if (reached && g_handled == g_sent) return;
   }
@@ -876,6 +907,15 @@ void RunChecks(NSDictionary *want, const std::string &label) {
     const std::string k = Str(name);
     if (k == "text") {
       Expect(text == Str(v), at + "text is " + Str(v), text);
+    } else if (k == "saved_text") {
+      NSString *path = NS((g_dir / "saved.txt").string());
+      const BOOL saved = [g_editor.string writeToFile:path atomically:YES
+                                            encoding:NSUTF8StringEncoding error:nil];
+      NSString *contents = saved ? [NSString stringWithContentsOfFile:path
+                                                            encoding:NSUTF8StringEncoding error:nil]
+                                 : nil;
+      Expect([contents isEqualToString:v], at + "saved text is " + Str(v),
+             contents ? Str(contents) : "save or read failed");
     } else if (k == "text_suffix") {
       Expect(text.ends_with(Str(v)), at + "text ends with " + Str(v), text);
     } else if (k == "marked") {
@@ -1426,6 +1466,10 @@ void WriteJson(const std::string &name, const std::string &status, const std::st
     @"status" : NS(status),
     @"reason" : NS(reason),
     @"safety_stop" : @(g_unsafe),
+    @"input_controller" : NS(kInputController),
+#ifdef TITIQ_SWIFT_INPUT
+    @"swift_keys" : @(g_controller.verifiedKeyCount),
+#endif
     @"keys_sent" : @(g_sent),
     @"keys_delivered" : @(g_delivered),
     @"checks" : checks,
@@ -1651,17 +1695,32 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
   g_editor.automaticSpellingCorrectionEnabled = NO;
   g_editor.continuousSpellCheckingEnabled = NO;
   [g_host.contentView addSubview:g_editor];
-  g_controller = [[MozcImkInputController alloc] initWithServer:nil delegate:nil client:g_editor];
   auto client = std::make_unique<DirectClient>(std::move(session));
   g_client = client.get();
+#ifdef TITIQ_SWIFT_INPUT
+  static EditorClientFactory factory;
+  factory.next = std::move(client);
+  mozc::client::ClientFactory::SetClientFactory(&factory);
+#endif
+  g_controller = [[MozcImkInputController alloc] initWithServer:nil delegate:nil client:g_editor];
+#ifdef TITIQ_SWIFT_INPUT
+  if (!g_controller || factory.next) {
+    WriteJson(name, "FAIL", "Swift controller did not take the local session");
+    StopScorer();
+    return 2;
+  }
+#else
   [g_controller setMozcClient:std::move(client)];
   // This client was installed after controller initialization. Advertise
   // the same text replacement support that Undo uses in a real editor.
   [g_controller setupCapability];
+#endif
   [g_controller setRenderer:std::make_unique<ObservedRenderer>()];
   [g_controller activateServer:g_editor];
+#ifndef TITIQ_SWIFT_INPUT
   g_controller.mode = mozc::commands::HIRAGANA;
   [g_controller handleConfig];
+#endif
   [NSApp finishLaunching];
   if (g_manual) {
     RunManual();
@@ -1700,6 +1759,10 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
     WriteJson(name, "SKIP", "window safety stop in another scenario");
     return 0;
   }
+#ifdef TITIQ_SWIFT_INPUT
+  Expect(g_controller.verifiedKeyCount == g_sent, "every key reached the Swift input driver",
+         std::to_string(g_controller.verifiedKeyCount) + "/" + std::to_string(g_sent));
+#endif
   Expect(g_sent == g_delivered, "every posted key reached the editor",
          std::to_string(g_delivered) + "/" + std::to_string(g_sent));
   // Launching is never enabled here (#282). The window guard already stopped
@@ -1759,6 +1822,10 @@ std::string Flag(int argc, char **argv, const std::string &name) {
 
 int main(int argc, char **argv) {
   @autoreleasepool {
+    if (Flag(argc, argv, "print_input") == "1") {
+      std::cout << kInputController << std::endl;
+      return 0;
+    }
     const std::string scenarios_path = Flag(argc, argv, "scenarios");
     const std::string out = Flag(argc, argv, "out");
     const std::string only = Flag(argc, argv, "only");

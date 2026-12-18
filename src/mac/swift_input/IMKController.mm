@@ -11,6 +11,9 @@
 #import "mac/swift_input/ToolActions.h"
 #import "mac/swift_input/input_driver-Swift.h"
 #include "protocol/commands.pb.h"
+#ifdef TITIQ_VERIFY_INSTANCE
+#include "renderer/renderer_interface.h"
+#endif
 
 #if TITIQ_SWIFT_TRACE
 #import "mac/swift_input/Trace.h"
@@ -21,6 +24,9 @@
 
 @implementation MozcImkInputController {
   TitiqInputDriver *driver_;
+#ifdef TITIQ_VERIFY_INSTANCE
+  __weak id editor_;
+#endif
 }
 
 + (void)setGlobalRendererReceiver:(RendererReceiver *)receiver {
@@ -28,13 +34,29 @@
 }
 
 - (id)initWithServer:(IMKServer *)server delegate:(id)delegate client:(id)inputClient {
+#ifdef TITIQ_VERIFY_INSTANCE
+  // LiveEditor has no IMK server. Only the client lookup is local.
+  self = [super init];
+  if (self) editor_ = inputClient;
+#else
   self = [super initWithServer:server delegate:delegate client:inputClient];
+#endif
   if (!self) return nil;
   TitiqConfigureMarkStyles(self);
   driver_ = [[TitiqInputDriver alloc] initWithSink:self];
   [[NSBundle mainBundle] loadNibNamed:@"Config" owner:self topLevelObjects:nil];
   return self;
 }
+
+#ifdef TITIQ_VERIFY_INSTANCE
+- (id)client { return editor_; }
+- (void)setRenderer:(std::unique_ptr<mozc::renderer::RendererInterface>)renderer {
+  [driver_.renderer setRenderer:std::move(renderer)];
+}
+- (void)handleConfig { [driver_ refreshEditorSettings]; }
+- (BOOL)hasDelayedSessionCommandForTest { return driver_.hasDelayedSessionCommandForTest; }
+- (NSInteger)verifiedKeyCount { return driver_.verifiedKeyCount; }
+#endif
 
 - (NSMenu *)menu {
   return menu_;
@@ -77,7 +99,10 @@
   // IMK can still report the old client until super has completed. A nested
   // activation of the same client must win as well.
   const uint64_t serial = [driver_ beginActivation:sender];
+#ifndef TITIQ_VERIFY_INSTANCE
+  // IMK dereferences its server here. LiveEditor has only a local field.
   [super activateServer:sender];
+#endif
   if (serial != driver_.switching || ![self ownsInput:sender]) return;
   [driver_ activate:sender];
 }
@@ -90,7 +115,9 @@
   const uint64_t serial = [driver_ beginDeactivation:sender];
   if (serial != driver_.switching) return;
   [driver_ deactivate:sender];
+#ifndef TITIQ_VERIFY_INSTANCE
   if (serial == driver_.switching && sender == [self client]) [super deactivateServer:sender];
+#endif
 }
 
 - (BOOL)ownsInput:(id)sender {
@@ -102,12 +129,14 @@
   TitiqTrace(@"imk.setValue");
 #endif
   if (![self ownsInput:sender]) return;
-  const uint64_t serial = driver_.switching;
+  [[maybe_unused]] const uint64_t serial = driver_.switching;
   NSNumber *mode = [TitiqRendererBridge modeForIdentifier:value];
   if (mode) [driver_ mode:mode.intValue client:sender];
+#ifndef TITIQ_VERIFY_INSTANCE
   if (serial == driver_.switching && [self ownsInput:sender]) {
     [super setValue:value forTag:tag client:sender];
   }
+#endif
 }
 
 - (NSUInteger)recognizedEvents:(id)sender {

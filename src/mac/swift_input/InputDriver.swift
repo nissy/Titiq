@@ -78,6 +78,16 @@ public final class InputDriver: NSObject {
     }
     private weak var client: AnyObject?
     private var timer: Timer?
+
+    #if TITIQ_VERIFY_INSTANCE
+    @objc public var hasDelayedSessionCommandForTest: Bool { timer?.isValid == true }
+    @objc public private(set) var verifiedKeyCount = 0
+
+    @objc public func refreshEditorSettings() {
+        guard let client else { return }
+        setMode(core.mode.wireValue, client: client)
+    }
+    #endif
     private var displayed: (Token, ListID)?
 
     @objc(activate:)
@@ -131,6 +141,9 @@ public final class InputDriver: NSObject {
         }
         let kind = link.classify(event, mode: core.mode)
         defer { link.finish(event) }
+        #if TITIQ_VERIFY_INSTANCE
+        if event.type == .keyDown { verifiedKeyCount += 1 }
+        #endif
         let input: Event.Kind
         if event.type == .flagsChanged {
             guard let kind else { return false }

@@ -56,9 +56,14 @@ NSString *TitiqFieldBundle(id client) {
 NSString *TitiqBundlePrefix(void) { return @TITIQ_MAC_BUNDLE_ID_PREFIX; }
 
 BOOL TitiqSuppressSuggestion(void) {
+#ifdef TITIQ_VERIFY_INSTANCE
+  // The offscreen editor owns the field, never the foreground app.
+  return NO;
+#else
   std::string name, owner;
   return mozc::MacUtil::GetFrontmostWindowNameAndOwner(&name, &owner) &&
          mozc::MacUtil::IsSuppressSuggestionWindow(name, owner);
+#endif
 }
 
 BOOL TitiqSupportsReplacement(id client) {

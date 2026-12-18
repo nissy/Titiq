@@ -58,13 +58,16 @@ It runs `session_matrix.py` with `python3.12` if there is one
 The checkers are built in their own Bazel output base: the default one (`bazel
 info output_base`) with `-verify` appended, or `TITIQ_VERIFY_OUTPUT_BASE` if
 set. Their `--define` (see below) would otherwise discard the analysis cache
-of ordinary builds and tests each time the two alternate. The first run builds
-everything there once. This keeps a second Bazel server running, which uses
+of ordinary builds and tests each time the two alternate. The runner builds only the selected
+checkers. It also builds the scorer when the model is present or when a
+full run checks scorer startup and shutdown. The run summary records the
+targets, build time and check time separately. This keeps a second Bazel server running, which uses
 its own memory. `src/bazel-bin` is not changed.
 
 | Option | Effect |
 | :-- | :-- |
-| `--no-build` | Reuse the last build in the same output base. |
+| `--swift-input` | Link the Swift input controller in LiveEditor. The default is the legacy controller. Session runs independently of this choice. |
+| `--no-build` | Reuse existing binaries in the same output base. Build each selected target after source changes before using this option. |
 | `--only=spelling,typo_learning` | Run only these scenarios. A base name includes all of its variants. Each checker gets the names its file has and is not run if it has none; a name that none of the files being run has is an error. |
 | `--jobs=4` | Run up to this many LiveEditor scenarios side by side (1 to 8, default 1). For long scenario files such as measurements. Each slot gets its own Zenz scorer. An ordinary failed check gets one retry alone. Its first result stays in `<name>.first_try`. Crashes, missing reports and window safety stops never qualify for retries. Results are printed as scenarios finish. |
 | `--session-only`, `--editor-only` | Run one of the two checkers. |
@@ -217,10 +220,28 @@ run. Session records the cause in `result.json` and `result.log`, and both
 tools keep the raw output in `output.txt` on a failure.
 
 **LiveEditor scenarios** (`scenarios/editor.json`) run in `//mac:live_editor_qa`.
-The [LiveEditor target](../src/mac/BUILD.bazel#L782-L815) links the Objective-C++
-controller even when the IME is built with `TITIQ_SWIFT_INPUT=1`. Record its
-results separately. For Swift, follow the [test mapping](titiq_swift_port.md)
-and [verify the selected build in real apps](titiq_swift_design.md#基本の仕上げから配布切替まで).
+The [LiveEditor target](../src/mac/BUILD.bazel#L805-L848) links one input controller
+per build. Use the same scenarios for both implementations. For example,
+
+```sh
+tools/titiq_verify/verify.zsh --editor-only --swift-input --only=save_after_next_key
+tools/titiq_verify/verify.zsh --editor-only --swift-input --no-build --jobs=4
+```
+
+The first command selects Swift with `--define=TITIQ_SWIFT_INPUT=1`. The runner
+checks the input controller of its private copy before starting any scenario,
+including with `--no-build`. Rebuild when switching implementations. The
+summary and each scenario's `input_controller` record the selection. Swift
+runs also compare `swift_keys` counted inside InputDriver with `keys_sent`.
+
+The Swift controller receives a local field in place of the IMK server. It
+uses the normal driver, session commands and rendering code with a local
+session and renderer. The editor's input source, keyboard layout and window
+are independent of the frontmost app. Saving tests write the editor's text to
+a temporary UTF-8 file and read it back. Use the [test mapping](titiq_swift_port.md)
+and [real apps](titiq_swift_design.md#基本の仕上げから配布切替まで) for OS callbacks,
+app-specific document access and saving, and actual window ordering.
+
 For learning across restarts, use [matching test profiles](titiq_quality.md#確定した本文と次回の候補を比べる)
 and compare [the committed range and learning decisions](titiq_architecture.md#同じ表記の学習方針だけを変える).
 
@@ -425,10 +446,9 @@ These fields are optional:
   session checker, `insert` sets the text the application reports before the
   cursor (there is no document), and `wait_zenz` sends Zenz's callbacks after
   their delay, as the input controller does, until Zenz has answered.
-- LiveEditor waits for facts, not for quiet time. After each key it waits
-  until the controller has handled every posted key and then a zero-delay
-  timer it adds last has run, so that what the key put off to the next turn
-  of the run loop, such as the candidate update, has run before it. It does
+- LiveEditor waits for the controller to handle the posted keys, then for
+  a marker scheduled like the deferred candidate update (on the main queue
+  for Swift, a zero-delay timer for the legacy controller). It does
   not wait for a timer due later, a Zenz reply or the panels' own delays
   (the info list): the next key comes before them, as in quick typing. A wait
   that runs out of time (4 s) fails the scenario and ends it, so that a key
@@ -501,6 +521,7 @@ LiveEditor rejects checks it does not support.
 | `marked` | ✓ | ✓ | The composition reads exactly this. |
 | `marked_seen`, `never_marked` | | ✓ | The composition showed or never showed this spelling since the previous check. |
 | `committed` | ✓ | | This text was committed by the step. |
+| `saved_text` | | ✓ | The UTF-8 file read back from the scenario directory equals this text. |
 | `text`, `text_suffix` | | ✓ | The whole document is, or ends with, this. |
 | `correction` | ✓ | ✓ | Each entry is part of a reported correction `<typed reading>><corrected reading>:<type>`. `[]` means no correction. |
 | `focused` | ✓ | ✓ | The focused candidate is this. |
