@@ -4,6 +4,7 @@
 #import "mac/swift_input/Trace.h"
 
 #import <Carbon/Carbon.h>
+#import <InputMethodKit/InputMethodKit.h>
 
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -42,6 +43,15 @@ static void AppendTrace(NSString *line) {
       dprintf(fd, "%d %llu %s\n", getpid(), ++sequence, line.UTF8String);
     }
     close(fd);
+  }
+}
+
+int TitiqTraceSupportsProperty(id client, uint32_t tag) {
+  @try {
+    if (![client respondsToSelector:@selector(supportsProperty:)]) return -1;
+    return [(id<IMKTextInput>)client supportsProperty:tag] ? 1 : 0;
+  } @catch (NSException *) {
+    return -1;
   }
 }
 
