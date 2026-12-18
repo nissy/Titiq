@@ -7,10 +7,12 @@ on exactText(actual, expected)
 end exactText
 
 on approvalIssue(questions, labels, isEnabled)
-  if class of questions is not list or (count of questions) is not 1 then return "question-count"
-  if not my exactText(item 1 of questions, "“Titiq”が“Titiq”を有効にすることを許可しますか?") then return "question"
-  if class of labels is not list or (count of labels) is not 2 then return "buttons"
-  if not my exactText(item 1 of labels, "許可しない") or not my exactText(item 2 of labels, "許可") then return "buttons"
+  if class of questions is not list then return "question-not-list"
+  if (count of questions) is 0 then return "question-none"
+  if (count of questions) is not 1 then return "question-multiple"
+  if not my exactText(item 1 of questions, "“Titiq”が“Titiq”を有効にすることを許可しますか?") then return "question-mismatch"
+  if class of labels is not list or (count of labels) is not 2 then return "buttons-count"
+  if not my exactText(item 1 of labels, "許可しない") or not my exactText(item 2 of labels, "許可") then return "buttons-mismatch"
   if class of isEnabled is not boolean or isEnabled is not true then return "disabled"
   return ""
 end approvalIssue
@@ -46,21 +48,43 @@ on checkedAllowButton()
     if (count of sheets of w) is not 1 then error "sheet"
     set sh to sheet 1 of w
     if (count of sheets of sh) is not 0 or (count of text fields of sh) is not 0 or not my exactText(role of sh, "AXSheet") then error "sheet"
-    if (count of buttons of sh) is not 2 then error "buttons"
+    if (count of buttons of sh) is not 2 then error "buttons-count"
     set allowButton to button 2 of sh
-    set issue to my approvalIssue(value of static texts of sh, description of buttons of sh, enabled of allowButton)
+    try
+      set questions to value of static texts of sh
+    on error
+      error "question-error"
+    end try
+    try
+      set labels to description of buttons of sh
+      set isEnabled to enabled of allowButton
+    on error
+      error "buttons-error"
+    end try
+    set issue to my approvalIssue(questions, labels, isEnabled)
     if issue is not "" then error issue
-    if not my exactText(role of allowButton, "AXButton") or not my exactText(description of allowButton, "許可") then error "buttons"
+    if not my exactText(role of allowButton, "AXButton") or not my exactText(description of allowButton, "許可") then error "buttons-mismatch"
     if enabled of allowButton is not true then error "disabled"
     return allowButton
   end tell
 end checkedAllowButton
+
+-- Observation only (#221): records the input source states while waiting for
+-- the sheet. Never between the two button checks and the click, never a
+-- reason to stop, and bounded so it cannot run past the deadline.
+on observeSources(deadline)
+  if (deadline - (current date)) < 4 then return
+  try
+    tell current application to do shell script "cd \"$HOME/titiq_vm/in\" && /bin/zsh -f ./observe_sources.zsh allow-wait"
+  end try
+end observeSources
 
 on observeSettings(allowOne, deadline)
   tell application "System Events"
     repeat 250 times
       if (current date) ≥ deadline then return "timeout"
       my rejectAuth()
+      if allowOne then my observeSources(deadline)
       if exists process "System Settings" then
         tell process "System Settings"
           if not my exactText(bundle identifier, "com.apple.systempreferences") then error "foreground"
@@ -104,7 +128,7 @@ on run argv
       return my observeSettings(allowOne, (current date) + 50)
     end timeout
   on error reason
-    repeat with tagName in {"auth", "foreground", "window", "sheet", "question-count", "question", "buttons", "disabled"}
+    repeat with tagName in {"auth", "foreground", "window", "sheet", "question-none", "question-multiple", "question-not-list", "question-mismatch", "question-error", "buttons-count", "buttons-mismatch", "buttons-error", "disabled"}
       if my exactText(reason, contents of tagName) then return contents of tagName
     end repeat
     return "ui-error"

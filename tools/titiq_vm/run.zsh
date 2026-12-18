@@ -51,7 +51,8 @@ script=${1:A}; shift
 [[ -f $script ]] || die "no such script: $script"
 # Only these built-in entry points use the shared fresh-install procedure.
 if [[ $script == "$VM_DIR/guest/e2e_textedit.zsh" || $script == "$VM_DIR/guest/split_textedit.zsh" ]]; then
-  for helper in textedit_setup.zsh setup_flow.zsh setup_guest.zsh allow_input.applescript; do
+  for helper in textedit_setup.zsh setup_flow.zsh setup_guest.zsh allow_input.applescript \
+                observe_sources.zsh; do
     for f in $puts; do
       [[ ${f:t} != "$helper" ]] || die "reserved guest filename: $helper"
     done

@@ -6,6 +6,21 @@
 emulate -L zsh
 setopt err_exit no_unset pipe_fail
 source "${0:A:h}/guest/setup_flow.zsh"
+readonly BUNDLE_ID=io.github.nissy.inputmethod.Titiq
+readonly enabled_row="$BUNDLE_ID enabled=true selected=false selectable=false"
+readonly disabled_row="$BUNDLE_ID enabled=false selected=false selectable=false"
+readonly mode_row="$BUNDLE_ID.base enabled=true selected=true selectable=true"
+
+# Observation models (#221). A broken observation must not change anything.
+setup_read_sources() {
+  (( ++observation_reads ))
+  [[ $observation == working ]] || return 1
+  sources="$enabled_row"$'\n'"$mode_row"
+}
+setup_record_source() {
+  [[ $observation == working ]] || return 1
+  records+=("$1 $2")
+}
 
 readonly -a sequence=(open-settings ready-before ready ready-after install expand
                       postinstall allow-before allow allow-after enabled)
@@ -27,8 +42,9 @@ setup_action() {
 
 check_setup() {
   local interrupted=$1 response=$2 command_rc=$3 wanted=$4
-  local phase=initial rc=0 expected_rc=4
-  local -a calls=() expected=()
+  local phase=initial rc=0 expected_rc=4 observed_sources=''
+  local -a calls=() expected=() records=() wanted_records=()
+  local -i observation_reads=0
   local action
   for action in $sequence; do
     expected+=("$action")
@@ -38,10 +54,28 @@ check_setup() {
     expected_rc=0
   fi
 
+  # Registration is observed after a successful postinstall, the approval
+  # after the allow step returned a word. A broken observation still reads
+  # once per point and records nothing.
+  local -a points=()
+  if (( ${expected[(I)postinstall]} )) && [[ $interrupted != postinstall ]]; then
+    points+=(registered)
+  fi
+  if (( ${expected[(I)allow]} )); then
+    if [[ $interrupted != allow ]]; then points+=(allow-clicked)
+    elif [[ $command_rc == 0 ]]; then points+=("$wanted")
+    fi
+  fi
+  if [[ $observation == working ]]; then
+    for action in $points; do wanted_records+=("$action titiq=enabled hiragana=enabled"); done
+  fi
+
   setup_input || rc=$?
-  if [[ $rc != $expected_rc || $phase != "$wanted" || "${(j:,:)calls}" != "${(j:,:)expected}" ]]; then
+  if [[ $rc != $expected_rc || $phase != "$wanted" || "${(j:,:)calls}" != "${(j:,:)expected}" ||
+        "${(j:,:)records}" != "${(j:,:)wanted_records}" || $observation_reads != ${#points} ]]; then
     print -u2 -r -- "FAIL $interrupted ($response, $command_rc): $phase/$rc, expected $wanted/$expected_rc"
     print -u2 -r -- "actions: $calls"
+    print -u2 -r -- "records: $records / $wanted_records"
     exit 1
   fi
 }
@@ -60,6 +94,7 @@ check_split() {
   if setup_steps; then exit 1; fi
 }
 
+for observation in working broken; do
 check_split
 check_setup none missing 0 enabled
 for point in $sequence; do
@@ -71,19 +106,23 @@ for point in $sequence; do
 done
 
 for point in ready allow; do
-  for reason in auth foreground window sheet question-count question buttons disabled timeout click-unknown ui-error; do
+  for reason in auth foreground window sheet question-none question-multiple question-not-list \
+                question-mismatch question-error buttons-count buttons-mismatch buttons-error \
+                disabled timeout click-unknown ui-error; do
     check_setup "$point" "$reason" 0 "$point-$reason"
   done
   for invalid in missing '' unexpected private/auth /sheet extra/timeout $'clicked\nready'; do
     check_setup "$point" "$invalid" 0 "$point-ui-error"
   done
+  # The words before #221 split them are no longer answers.
+  for old_word in question-count question buttons; do
+    check_setup "$point" "$old_word" 0 "$point-ui-error"
+  done
 done
 check_setup ready clicked 0 ready-ui-error
 check_setup allow ready 0 allow-ui-error
-readonly BUNDLE_ID=io.github.nissy.inputmethod.Titiq
-readonly enabled_row="$BUNDLE_ID enabled=true selected=false selectable=false"
-readonly disabled_row="$BUNDLE_ID enabled=false selected=false selectable=false"
-readonly mode_row="$BUNDLE_ID.base enabled=true selected=true selectable=true"
+done
+print 'PASS setup order and observation points with working and broken records'
 check_sources() {
   local source_state=enabled rc=0
   setup_source_state "$1" "${4:-$BUNDLE_ID}" || rc=$?
@@ -119,12 +158,15 @@ print 'PASS shared input setup decisions'
 set q to "“Titiq”が“Titiq”を有効にすることを許可しますか?"
 set labels to {"許可しない", "許可"}
 if approvalIssue({q}, labels, true) is not "" then error "valid"
-if approvalIssue({}, labels, true) is not "question-count" then error "missing"
-if approvalIssue({q, "warning"}, labels, true) is not "question-count" then error "extra"
-if approvalIssue({q & " "}, labels, true) is not "question" then error "space"
-if approvalIssue({"“titiq”が“Titiq”を有効にすることを許可しますか?"}, labels, true) is not "question" then error "case"
-if approvalIssue({q}, {"許可", "許可しない"}, true) is not "buttons" then error "order"
-if approvalIssue({q}, labels & {"許可"}, true) is not "buttons" then error "extra button"
+if approvalIssue({}, labels, true) is not "question-none" then error "missing"
+if approvalIssue({q, "warning"}, labels, true) is not "question-multiple" then error "extra"
+if approvalIssue(q, labels, true) is not "question-not-list" then error "not a list"
+if approvalIssue({q & " "}, labels, true) is not "question-mismatch" then error "space"
+if approvalIssue({"“titiq”が“Titiq”を有効にすることを許可しますか?"}, labels, true) is not "question-mismatch" then error "case"
+if approvalIssue({missing value}, labels, true) is not "question-mismatch" then error "missing value"
+if approvalIssue({q}, {"許可", "許可しない"}, true) is not "buttons-mismatch" then error "order"
+if approvalIssue({q}, labels & {"許可"}, true) is not "buttons-count" then error "extra button"
+if approvalIssue({q}, "許可", true) is not "buttons-count" then error "button list"
 if approvalIssue({q}, labels, false) is not "disabled" then error "disabled"
 return "PASS approval content"
 MODEL
@@ -225,3 +267,95 @@ for rows in "$enabled_row" "$active_mode" "${disabled_row/false/unknown}" \
   if setup_initial_sources "$rows" "$BUNDLE_ID.base"; then exit 1; fi
 done
 print 'PASS initial source checks'
+
+# Observation only (#221). Each state word comes from the same single list.
+check_observe() {
+  local observation=working observed_sources='' observation_reads=0
+  local -a records=()
+  setup_observe point "$1"
+  [[ "${records[*]}" == "point $2" && $observation_reads == 0 ]] || {
+    print -u2 -r -- "FAIL observe ${records[*]} for $1, expected $2"; exit 1; }
+}
+check_observe "$other_row" 'titiq=missing hiragana=missing'
+check_observe "$disabled_row"$'\n'"$inactive_mode" 'titiq=disabled hiragana=disabled'
+check_observe "$enabled_row"$'\n'"$active_mode" 'titiq=enabled hiragana=enabled'
+check_observe "$disabled_row"$'\n'"$active_mode" 'titiq=disabled hiragana=enabled'
+check_observe "$enabled_row"$'\n'"$enabled_row"$'\n'"$active_mode" 'titiq=unknown hiragana=enabled'
+check_observe "${enabled_row/true/unknown}"$'\n'"$inactive_mode" 'titiq=unknown hiragana=disabled'
+check_observe "$enabled_row"$'\n'"$active_mode"$'\ninvalid' 'titiq=unknown hiragana=unknown'
+check_observe '' 'titiq=unknown hiragana=unknown'
+# A failed read or record is reported as unknown and never as a failure.
+setup_read_sources() { (( ++observation_reads )); return 1; }
+() {
+  local observation=broken observed_sources=x observation_reads=0 rc=0
+  local -a records=()
+  setup_observe point || rc=$?
+  [[ $rc == 0 && $observed_sources == 'titiq=unknown hiragana=unknown' &&
+     $observation_reads == 1 && ${#records} == 0 ]] || { print -u2 'FAIL broken observation'; exit 1; }
+}
+
+# The registration wait records changes and its end from the lists the gate
+# read, never reading again. A broken record changes nothing.
+setup_read_sources() {
+  (( ++reads ))
+  sources=${lists[reads]-$disabled_row}
+  (( reads != broken_at ))
+}
+check_wait_records() {
+  local observation=$1 broken_at=$2 wanted_rc=$3 wanted_reads=$4 observed_sources=$5 reads=0 pauses=0 rc=0 sources
+  local -a records=() lists=("${(@s:|:)6}") wanted=("${(@s:|:)7}")
+  [[ $observation == working ]] || wanted=()
+  setup_wait_enabled || rc=$?
+  if [[ $rc != "$wanted_rc" || $reads != "$wanted_reads" || "${(j:|:)records}" != "${(j:|:)wanted}" ]]; then
+    print -u2 -r -- "FAIL wait records $observation $broken_at $rc/$reads: ${(j:|:)records}"
+    exit 1
+  fi
+}
+readonly dd='titiq=disabled hiragana=missing' ee='titiq=enabled hiragana=missing'
+for observation in working broken; do
+  check_wait_records $observation 0 0 1 '' "$enabled_row" "enabled-wait $ee"
+  check_wait_records $observation 0 0 3 "$dd" "$disabled_row|$disabled_row|$enabled_row" "enabled-wait $ee"
+  check_wait_records $observation 0 4 50 "$dd" "$disabled_row" "enabled-deadline $dd"
+  check_wait_records $observation 2 4 2 "$dd" "$disabled_row" "enabled-stopped titiq=unknown hiragana=unknown"
+  check_wait_records $observation 0 4 1 "$dd" "$disabled_row"$'\n'"$disabled_row" \
+    "enabled-wait titiq=unknown hiragana=missing|enabled-stopped titiq=unknown hiragana=missing"
+done
+print 'PASS observation of input source states'
+
+check_word() {
+  local got
+  got=$($1 "$2" "$3")
+  [[ $got == "$4" ]] || { print -u2 -r -- "FAIL $1 '$2' gave $got, expected $4"; exit 1; }
+}
+check_word setup_input_kind 日本 日本 japanese
+check_word setup_input_kind '' 日本 empty
+check_word setup_input_kind nihonn 日本 latin
+check_word setup_input_kind $'nihon\n' 日本 latin
+check_word setup_input_kind $'日本\n' 日本 other
+check_word setup_input_kind にほん 日本 other
+check_word setup_input_kind にほん にほん japanese
+check_word setup_source_word "$BUNDLE_ID.base" "$BUNDLE_ID.base" hiragana
+check_word setup_source_word com.apple.keylayout.ABC "$BUNDLE_ID.base" other
+check_word setup_source_word "$BUNDLE_ID" "$BUNDLE_ID.base" other
+check_word setup_source_word '' "$BUNDLE_ID.base" unknown
+check_word setup_source_word '?' "$BUNDLE_ID.base" unknown
+check_word setup_source_word $'a\nb' "$BUNDLE_ID.base" unknown
+print 'PASS input stage words'
+
+# The guest's answers and the flow's accepted words are one list.
+readonly guest_dir="${0:A:h}/guest"
+script_words=(ready clicked timeout click-unknown ui-error
+  ${(s:, :)${${(M)${(f)"$(<"$guest_dir/allow_input.applescript")"}:#*repeat with tagName in \{*}#*\{}%\}*})
+script_words=(${(o)${(@Q)script_words}})
+sorted_words=(${(o)setup_ui_words})
+[[ "$script_words" == "$sorted_words" && ${#script_words} == ${#setup_ui_words} ]] || {
+  print -u2 -r -- "FAIL stop words differ: $script_words / $sorted_words"; exit 1; }
+# Observation runs after the authentication check, only while waiting to
+# allow, and never between the two button checks and the click.
+loop=$(sed -n '/^on observeSettings(/,/^end observeSettings$/p' "$guest_dir/allow_input.applescript")
+[[ ${#${(M)${(f)loop}:#*observeSources*}} == 1 &&
+   $loop == *'my rejectAuth()'$'\n''      if allowOne then my observeSources(deadline)'$'\n'* ]] || {
+  print -u2 -r -- "FAIL observation position"; exit 1; }
+[[ ${${loop#*my checkedAllowButton()}%%click allowButton*} != *observe* ]] || exit 1
+grep -q 'observe_sources.zsh; do' "${0:A:h}/run.zsh" || { print -u2 'FAIL helper not sent'; exit 1; }
+print 'PASS stop words and observation position'

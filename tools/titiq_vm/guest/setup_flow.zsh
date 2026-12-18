@@ -18,17 +18,25 @@ setup_steps() {
     setup_action "$action" || return 4
     case $action in
       ready|allow)
-        case "$action/$ui_result" in
+        local word=$ui_result
+        case "$action/$word" in
           ready/ready|allow/clicked) ;;
-          (ready|allow)/(auth|foreground|window|sheet|question-count|question|buttons|disabled|timeout|click-unknown|ui-error))
-            phase="$action-$ui_result"
-            return 4 ;;
-          *) phase="$action-ui-error"; return 4 ;;
-        esac ;;
+          */(ready|clicked)) word=ui-error ;;
+          *) [[ $word == (${(j:|:)~setup_ui_words}) ]] || word=ui-error ;;
+        esac
+        [[ $action == ready ]] || setup_observe "allow-$word"
+        [[ $action/$word == (ready/ready|allow/clicked) ]] || { phase="$action-$word"; return 4; } ;;
+      postinstall) setup_observe registered ;;
     esac
   done
   return 0
 }
+
+# Every word allow_input.applescript may return. Keep it equal to the list in
+# its error handler: setup_test.zsh compares both lists.
+readonly -a setup_ui_words=(ready clicked auth foreground window sheet
+  question-none question-multiple question-not-list question-mismatch question-error
+  buttons-count buttons-mismatch buttons-error disabled timeout click-unknown ui-error)
 
 # An enabled row is evidence only for the requested bundle, never for a
 # similarly named mode. Missing/disabled rows may still be registering.
@@ -94,10 +102,80 @@ setup_wait_enabled() {
   local -i attempt
   for (( attempt=1; attempt<=50; ++attempt )); do
     sources=''
-    setup_read_sources || return 4
-    setup_source_state "$sources" || return 4
+    if ! setup_read_sources; then
+      setup_observe enabled-stopped ''
+      return 4
+    fi
+    # Record the list the gate just read; observation never reads again.
+    setup_observe_change enabled-wait "$sources"
+    setup_source_state "$sources" || { setup_observe enabled-stopped "$sources"; return 4; }
     [[ $source_state == enabled ]] && return 0
     (( attempt == 50 )) || setup_pause || return 4
   done
+  setup_observe enabled-deadline "$sources"
   return 4
+}
+
+# Observation only (#221): never changes a decision, an exit status or the
+# order of setup actions. Each state is one of missing, disabled, enabled or
+# unknown; read failures, duplicates and malformed rows are unknown.
+setup_state_word() {
+  case $1 in
+    missing|disabled|enabled) print -r -- "$1" ;;
+    *) print -r -- unknown ;;
+  esac
+}
+
+# setup_observe <point> [list]: without a list it reads one; with one (even
+# empty) it uses that list, so the caller's gate and the record agree.
+setup_observe() {
+  local sources=''
+  if (( $# > 1 )); then
+    sources=$2
+  else
+    setup_read_sources 2>/dev/null || sources=''
+  fi
+  setup_observe_quiet "$sources"
+  setup_record_source "$1" "$observed_sources" 2>/dev/null || true
+  return 0
+}
+
+# Records only when the pair differs from the last one observed.
+setup_observe_change() {
+  local before=${observed_sources-}
+  setup_observe_quiet "$2"
+  [[ $observed_sources == "$before" ]] ||
+    setup_record_source "$1" "$observed_sources" 2>/dev/null || true
+  return 0
+}
+
+# A subshell keeps any error of the observation away from the caller.
+setup_observe_quiet() {
+  observed_sources=$(setup_observe_line "$1" 2>/dev/null) || observed_sources=''
+  [[ $observed_sources == "titiq="(missing|disabled|enabled|unknown)" hiragana="(missing|disabled|enabled|unknown) ]] ||
+    observed_sources='titiq=unknown hiragana=unknown'
+}
+setup_observe_line() {
+  local source_pair=unknown:unknown
+  setup_pair "$1" "$BUNDLE_ID.base" || true
+  print -r -- "titiq=$(setup_state_word "${source_pair%%:*}") hiragana=$(setup_state_word "${source_pair#*:}")"
+}
+
+# setup_input_kind <actual> <expected>: a word for what reached a document,
+# never the text itself. A caller that could not read the text records
+# unknown instead of calling this.
+setup_input_kind() {
+  if [[ $1 == "$2" ]]; then print -r -- japanese
+  elif [[ -z $1 ]]; then print -r -- empty
+  elif [[ $1 != *[^[:ascii:]]* ]]; then print -r -- latin
+  else print -r -- other
+  fi
+}
+
+# setup_source_word <selected id> <Hiragana id>: hiragana, other or unknown.
+setup_source_word() {
+  if [[ $1 == "$2" ]]; then print -r -- hiragana
+  elif [[ -z $1 || $1 == "?" || $1 == *[[:space:]]* ]]; then print -r -- unknown
+  else print -r -- other
+  fi
 }

@@ -56,7 +56,29 @@ diagnose() {
   codesign -dv --verbose=2 "$APP" > $OUT/codesign.txt 2>&1 || true
   spctl --assess -vv --type execute "$APP" >> $OUT/codesign.txt 2>&1 || true
 }
+# Observation only (#221). The last line of a point is its newest state.
+setup_record_source() {
+  print -r -- "$1 $2" >> "$OUT/source-states.txt"
+  print -r -- "$2" > "$OUT/.source-last"
+}
+
+# The stages of the Japanese input proof (#221): selection request, the
+# selected source read back, and the kind of text that reached a blank
+# document. Each is not-run until attempted; a stage that was attempted but
+# gave no answer is unknown. Never records the text itself.
+input_begin() {
+  input_label=$1 input_select=not-run input_current=not-run input_typed=not-run
+}
+input_record() {
+  [[ -n ${input_label-} ]] || return 0
+  print -r -- "$input_label select=$input_select current=$input_current typed=$input_typed" \
+    >> "$OUT/input-stages.txt" 2>/dev/null || true
+  input_label=''
+  return 0
+}
+
 fail() {
+  input_record
   print -- "FAIL: $*" > $OUT/result.txt
   step "FAIL: $*"
   diagnose

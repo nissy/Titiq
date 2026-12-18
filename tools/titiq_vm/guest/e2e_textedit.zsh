@@ -45,10 +45,13 @@ type_and_check() {
   done
   sleep 1
 
+  input_begin $label
+  input_select=failed
   ./tis_tool select $HIRAGANA 2>> $OUT/register.log || {
     shot $label-1-select-failed
     fail "cannot select $HIRAGANA; see register.log and input_sources.txt"
   }
+  input_select=ok
   # An app takes up an input source selected through TIS only when it is
   # activated again: switch to Finder and back.
   /usr/bin/open -a Finder
@@ -57,8 +60,10 @@ type_and_check() {
   # Let the input method and its converter start.
   sleep 3
   record_startup "$label-before-input"
-  local current
-  current=$(./tis_tool current)
+  local current content
+  input_current=unknown
+  current=$(./tis_tool current) || current=''
+  input_current=$(setup_source_word "$current" $HIRAGANA)
   step "$label: selected input source: $current"
   shot $label-1-before
   [[ $current == $HIRAGANA ]] || fail "the selected input source is $current"
@@ -78,8 +83,16 @@ type_and_check() {
 
   # Command substitution strips trailing newlines, including an accidental
   # Return passed through by the IME. Compare the complete file in the guest.
+  # Read with trailing newlines kept, only to name the kind of text.
+  input_typed=unknown
+  if [[ -f $doc && ! -L $doc && -r $doc ]]; then
+    content=''
+    IFS= read -r -d '' content < "$doc" || true
+    input_typed=$(setup_input_kind "$content" "$EXPECTED")
+  fi
   printf '%s' "$EXPECTED" | /usr/bin/cmp -s - "$doc" 2>/dev/null ||
     fail "$label: saved text did not match"
+  input_record
   step "$label: saved text matched"
 }
 

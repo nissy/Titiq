@@ -31,7 +31,7 @@ esac
 
 source ./textedit_setup.zsh || exit 4
 phase=preflight
-trap 'rc=$?; if (( rc != 0 && rc != 3 )); then print -r -- "$phase rc=$rc" >> "$OUT/.safety-stop"; fi' EXIT
+trap 'rc=$?; input_record; if (( rc != 0 && rc != 3 )); then print -r -- "$phase rc=$rc" >> "$OUT/.safety-stop"; fi' EXIT
 stop_check() { step "STOP $phase $*"; exit 4; }
 [[ ! -e $OUT/.safety-stop && ! -e $OUT/result.txt ]] ||
   stop_check initial-state
@@ -206,7 +206,10 @@ else
   open_doc QAProofRetry
 fi
 sleep 1
+input_begin "$label"
+input_select=failed
 ./tis_tool select "$HIRAGANA"
+input_select=ok
 /usr/bin/open -a Finder
 editor finder
 sleep 2
@@ -254,12 +257,21 @@ if [[ $scenario == daily-* ]]; then
   # The converter can start on demand on this first keystroke.
   phase=proof-input
   editor kana
-  [[ $(./tis_tool current) == "$HIRAGANA" ]] || stop_check input-source
+  input_current=unknown
+  proof_source=$(./tis_tool current) || proof_source=''
+  input_current=$(setup_source_word "$proof_source" "$HIRAGANA")
+  [[ $proof_source == "$HIRAGANA" ]] || stop_check input-source
   editor nihonn
 else
+  input_current=unknown
+  proof_source=$(./tis_tool current) || proof_source=''
+  input_current=$(setup_source_word "$proof_source" "$HIRAGANA")
   send_key nihonn
 fi
+input_typed=unknown
 observe composing "$proof"
+input_typed=$(setup_input_kind "$observed" "$proof")
+input_record
 if [[ $TITIQ_VM_PASS == 1 && $scenario == daily-* && $recording == normal &&
       $observed == nihonn ]]; then
   step "Japanese input unconfirmed (#221), retry the proof after one guest reboot"

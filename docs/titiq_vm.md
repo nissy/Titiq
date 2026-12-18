@@ -176,9 +176,56 @@ the check. An enabled Hiragana mode alone cannot establish that Titiq is enabled
 The normal fresh-install check still waits for the bundle to become enabled.
 Neither flag proves that a document accepts Japanese input.
 
+#### Observation records (#221)
+
+These records only observe. They never change a decision, the order of
+steps, an exit status or the stop conditions. A failed read or record is
+written as `unknown` or skipped, and is never a reason to stop.
+
+`source-states.txt` has one line per observation:
+`<point> titiq=<state> hiragana=<state>`. Each state is `missing`,
+`disabled`, `enabled` or `unknown`. Read failures, duplicate entries and
+missing attributes are `unknown`.
+
+| Point | When | List |
+| --- | --- | --- |
+| `registered` | After a successful postinstall | Read once |
+| `allow-wait` | While waiting for the sheet, when the states changed | Read by `guest/observe_sources.zsh`, bounded to 2 seconds |
+| `allow-<word>` | When the allow step returned a word (for example `allow-clicked`) | Read once |
+| `enabled-wait` | When the states changed while waiting for registration | The list the gate read |
+| `enabled-deadline` / `enabled-stopped` | When that wait ended without an enabled entry | The list the gate read |
+
+`allow-wait` is observed only in the allow step, after the authentication
+check, and only when at least 4 seconds remain. It is never observed
+between the two button checks and the click.
+
+When the allow step stops, the phase names the reason with a fixed word.
+The words are `auth`, `foreground`, `window`, `sheet`, `question-none`,
+`question-multiple`, `question-not-list`, `question-mismatch`,
+`question-error`, `buttons-count`, `buttons-mismatch`, `buttons-error`,
+`disabled`, `timeout`, `click-unknown` and `ui-error`. Before #221 split
+them, `question-count`, `question` and `buttons` covered several of these.
+No screen text is saved.
+
+`input-stages.txt` has one line per Japanese input proof:
+`<document> select=<word> current=<word> typed=<word>`.
+
+- `select` is `ok` or `failed`: whether the selection request succeeded.
+- `current` is `hiragana`, `other` or `unknown`: the selected source, read back.
+- `typed` is `japanese`, `latin`, `empty`, `other` or `unknown`: the kind
+  of text that reached the blank document. It never contains the text itself.
+
+A stage that did not run is `not-run`. A stage that ran without an answer
+is `unknown`. The selected source and the text that reached the document
+are judged separately. The pass condition is still the exact comparison
+of the saved file.
+
 Run `/bin/zsh -f tools/titiq_vm/setup_test.zsh` for the model only. This
 checks the order, fail-stop behavior, question and button matching, and
 registration deadline without launching a VM or interacting with the UI.
+It also checks the observation points, the state and stage words, that a
+broken observation changes nothing, and where the wait-time observation
+runs.
 It cannot verify the real window hierarchy or Japanese input. The separate
 #221 diagnostic must retain its own one-run guard, access checks and
 restricted collection. Never use the normal runner to launch that diagnostic.
