@@ -125,10 +125,35 @@ def compile_case(scenario):
   return case
 
 
+class ReadStep(dict):
+  """A step that remembers which of its names were read (#313)."""
+
+  def __init__(self, step):
+    super().__init__(step)
+    self.read = {'comment'}
+
+  def __contains__(self, name):
+    self.read.add(name)
+    return super().__contains__(name)
+
+  def __getitem__(self, name):
+    self.read.add(name)
+    return super().__getitem__(name)
+
+  def get(self, name, default=None):
+    self.read.add(name)
+    return super().get(name, default)
+
+
 def compile_steps(steps, case):
-  """Turns steps into session_handler_main commands; one SHOW_OUTPUT per check."""
+  """Turns steps into session_handler_main commands; one SHOW_OUTPUT per check.
+
+  Every name a step gives must be read here; a misspelled name would
+  otherwise be skipped, and its check never run (#313).
+  """
   lines = case.lines
-  for step in steps:
+  for given in steps:
+    step = ReadStep(given)
     if 'insert' in step:
       # The text before the cursor, as the application reports it.
       lines.append(f"SET_PRECEDING_TEXT{T}{step['insert']}")
@@ -145,8 +170,9 @@ def compile_steps(steps, case):
     if 'wait_zenz' in step:
       lines.append(f"WAIT_ZENZ{T}{step['wait_zenz']}")
     if 'times' in step:
+      inner = step['steps']
       for _ in range(step['times']):
-        compile_steps(step['steps'], case)
+        compile_steps(inner, case)
     if 'check' in step:
       label = step.get('label', 'check')
       if not isinstance(step['check'], dict) or not step['check']:
@@ -160,6 +186,9 @@ def compile_steps(steps, case):
       if wanted:
         lines.append('SHOW_OUTPUT')
         case.checks.append((label, wanted))
+    unknown = sorted(set(step) - step.read)
+    if unknown:
+      raise ValueError('unknown step ' + ', '.join(unknown))
 
 
 def judge(key, want, got):

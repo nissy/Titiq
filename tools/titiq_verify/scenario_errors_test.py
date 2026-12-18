@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+# Copyright 2026 Titiq contributors.
+# SPDX-License-Identifier: BSD-3-Clause
+"""Checks that LiveEditor refuses scenarios that would check nothing (#313).
+
+verify.zsh runs this with the LiveEditor it just built, so the checker of the
+scenarios is itself checked. Each mistaken scenario must fail, without a
+retry and whatever its known_issue says; the ordinary one must pass:
+
+  scenario_errors_test.py --editor=<live_editor_qa>
+"""
+
+import argparse
+import json
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+OWN = 'the scenario checks something of its own'
+# name: (scenario, the failed expectation it must report, or None to pass)
+CASES = {
+    'no_check': ({'steps': [{'type': 'ka'}]}, OWN),
+    'empty_check': ({'steps': [{'type': 'ka'}, {'check': {}}]},
+                    'check: the check lists something'),
+    'times_zero': ({'steps': [{'type': 'ka'},
+                              {'times': 0, 'steps': [{'check': {'marked': 'か'}}]}]}, OWN),
+    'compares_nothing': ({'steps': [{'check': {'below': True}}]}, OWN),
+    'misspelled_step': ({'steps': [{'type': 'ka'}, {'chek': {'marked': 'か'}},
+                                   {'check': {'marked': 'か'}}]}, 'unknown step chek'),
+    'unknown_check': ({'steps': [{'type': 'ka'}, {'check': {'marked': 'か', 'markd': 'か'}}]},
+                      'check: unknown check markd'),
+    'known_cannot_hide': ({'steps': [{'type': 'ka'}],
+                           'known_issue': {'why': 'test', 'checks': ['scenario']}}, OWN),
+    'ordinary': ({'steps': [{'type': 'ka'}, {'check': {'marked': 'か'}}]}, None),
+}
+# A scenario stopped by an exception before its first check keeps that
+# failure, and its retry: it did not run all its steps, so it cannot be
+# said to check nothing.
+STOPPED = {'exception_before_check': {'steps': [{'type': 5}, {'check': {'marked': 'か'}}]}}
+
+
+def main():
+  parser = argparse.ArgumentParser(description=__doc__)
+  parser.add_argument('--editor', type=Path, required=True)
+  args = parser.parse_args()
+  with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    file = root / 'errors.json'
+    file.write_text(json.dumps([{'name': name, **scenario}
+                                for name, (scenario, _) in CASES.items()] +
+                               [{'name': name, **scenario} for name, scenario in STOPPED.items()]))
+    out = root / 'results'
+    try:
+      run = subprocess.run([args.editor, f'--scenarios={file}', f'--out={out}', '--jobs=2'],
+                           capture_output=True, text=True, timeout=300)
+    finally:
+      # The temporary folder goes with this checker: tell verify.zsh about a
+      # safety stop even on a timeout.
+      if (out / '.safety-stop').exists():
+        print('STOP scenario_errors: window safety stop')
+        sys.exit(4)
+    if run.returncode == 4:
+      print('STOP scenario_errors: window safety stop')
+      return 4
+    failed = []
+    for name, (_, want) in CASES.items():
+      path = out / name / 'result.json'
+      report = json.loads(path.read_text()) if path.exists() else {}
+      missed = [c['what'] for c in report.get('checks', []) if not c.get('ok')]
+      if want is None:
+        ok = report.get('status') == 'PASS'
+      else:
+        # A mistake is not retried: running again cannot fix the scenario.
+        ok = (report.get('status') == 'FAIL' and want in missed and
+              not (out / f'{name}.first_try').exists())
+      if not ok:
+        failed.append(f'{name}: {report.get("status", "no report")} {missed}')
+    for name in STOPPED:
+      path = out / name / 'result.json'
+      report = json.loads(path.read_text()) if path.exists() else {}
+      missed = [c['what'] for c in report.get('checks', []) if not c.get('ok')]
+      if not (report.get('status') == 'FAIL' and any(m.startswith('exception') for m in missed)
+              and OWN not in missed):
+        failed.append(f'{name}: {report.get("status", "no report")} {missed}')
+    # Scenarios failed, none stopped the run or broke the runner.
+    if run.returncode != 1:
+      failed.append(f'the run ended with {run.returncode}, not 1')
+    for line in failed:
+      print(f'FAIL scenario_errors {line}')
+    if not failed:
+      print(f'PASS scenario_errors: {len(CASES) + len(STOPPED)} scenarios')
+    return 1 if failed else 0
+
+
+if __name__ == '__main__':
+  sys.exit(main())

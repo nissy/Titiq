@@ -82,6 +82,15 @@ tools/titiq_verify/verify.zsh
 It builds the two checkers, runs every scenario and ends with one line, for
 example `RESULT PASS: 18 passed, 0 failed, 1 known/fixed/skipped`. It exits
 with status 1 for ordinary check failures or 4 for a window safety stop.
+A set of scenarios (Session or LiveEditor) none of which ran, because all were
+skipped or none started, adds `FAIL <set>: no scenario ran` and exits with
+status 1: a run that checked nothing is not a pass (#313). It counts the
+scenarios' `result.json` reports, not the printed lines: PASS, FAIL, KNOWN and
+FIXED ran, SKIP did not, and a first try kept for a retry is not counted. A
+window safety stop keeps status 4 and adds nothing.
+Whenever every LiveEditor scenario runs (no `--only`), `scenario_errors_test.py`
+also runs the LiveEditor just built on scenarios that would check nothing; each
+must fail, and an ordinary one must pass.
 It takes about 80 seconds when little has changed. `BAZEL` selects the
 Bazel binary and `BAZEL_STARTUP_ARGS` adds startup options.
 It runs `session_matrix.py` with `python3.12` if there is one
@@ -553,6 +562,16 @@ Each Session scenario, after expanding variants and repeated steps, must
 contain at least one Session check. An empty `check` object or a scenario
 with only LiveEditor checks fails before the session starts. A missing
 optional Zenz runtime can skip a valid scenario. An unknown check fails.
+
+Each LiveEditor scenario must make at least one comparison of its own; the
+window, key and launch checks every scenario gets do not count, and neither
+does a check that compares nothing, such as `below` with nothing to place. A
+scenario that compares nothing (no check, an empty `check`, or checks only
+inside `"times": 0`) fails. So does a step with a name the step does not read,
+such as a misspelled `chek`, and an unknown check; `comment` is the one name
+kept for notes. Session refuses such steps the same way, before it starts.
+These are mistakes in the scenario: `known_issue` cannot hide them, and they
+end with status 2, so a parallel run does not retry them (#313).
 
 With a mixed check such as `{"check":{"marked":"あ","text":"あ"}}`, Session
 compares `marked` and reports `text` as omitted in the summary and
