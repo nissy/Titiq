@@ -271,15 +271,24 @@ uint64_t PreeditOffset(NSString *text, uint32_t points) {
   }
 }
 
-- (void)invalidateList {
-  ++revision_;
-  list_.reset();
+// Retire the rows a click may name, not the display revision (#238).
+- (void)invalidateCandidateActions {
   rows_.reset();
   if (receiver.currentController == self) receiver.currentController = nil;
   // Keep the tool destination alive while rotating the candidate session UUID.
   if ([self current:client_]) receiver.currentController = self;
 }
 
+- (void)invalidateList {
+  ++revision_;
+  list_.reset();
+  [self invalidateCandidateActions];
+}
+
+// visible_ means a hide may still be needed: the renderer accepting a
+// command does not prove what is on screen (RendererClient may queue or drop
+// it). It is cleared only after a hide was accepted and no display started
+// meanwhile, so a failed hide is sent again by the next withdraw (#238).
 - (BOOL)withdraw {
   [self invalidateList];
   titiq::Withdraw(layout_);
@@ -287,8 +296,10 @@ uint64_t PreeditOffset(NSString *text, uint32_t points) {
   RendererCommand hide;
   hide.set_type(RendererCommand::UPDATE);
   hide.set_visible(false);
-  visible_ = NO;
-  return renderer_ && renderer_->ExecCommand(hide);
+  const uint64_t revision = revision_;
+  if (!renderer_ || !renderer_->ExecCommand(hide)) return NO;
+  if (revision == revision_) visible_ = NO;
+  return YES;
 }
 
 // The field is left or another field takes over. Nothing measured in it
@@ -324,8 +335,22 @@ uint64_t PreeditOffset(NSString *text, uint32_t points) {
       client:(id)client suppressWindow:(BOOL)suppressWindow {
   if (![self current:client]) return NO;
   titiq::FollowEdit(layout_, EditNumber(edit), held);
-  if (!data || IsSecureEventInputEnabled()) return [self withdraw];
-  [self invalidateList];
+  // Hiding instead is no accepted display: the list authorizes no action.
+  if (!data || IsSecureEventInputEnabled()) {
+    [self withdraw];
+    return NO;
+  }
+  // Only a redraw of the issued list for the current owner keeps a pressed
+  // row and its session UUID (#238). Pending position queries still belong
+  // to the old revision.
+  const bool redraw = !suppressWindow && receiver.currentController == self && visible_ && renderer_ &&
+                      list_ && *list_ == list && rows_ && rows_->has_category() &&
+                      rows_->candidate_size() > 0 && !rows_->mac_input_session_id().empty();
+  if (redraw) {
+    ++revision_;
+  } else {
+    [self invalidateList];
+  }
   if (!renderer_) {
 #ifdef TITIQ_VERIFY_INSTANCE
     // A checker with no local renderer must never start a renderer process.
@@ -462,11 +487,15 @@ uint64_t PreeditOffset(NSString *text, uint32_t points) {
     [self withdraw];
     return;
   }
+  // An output can draw the reading or a correction without rows. It retires
+  // the candidate actions, not this display revision.
+  const bool hasRows = output.has_candidate_window() && output.candidate_window().candidate_size() > 0;
+  if (!hasRows && rows_) [self invalidateCandidateActions];
   if (output.has_candidate_window()) {
-    // Each new list rotates the receiver's session UUID, including for a
-    // redraw with identical labels after a field switch.
+    // A new list uses the rotated session UUID; a redraw of the issued list
+    // keeps it.
     [receiver bindCandidateWindow:output.mutable_candidate_window()];
-    rows_ = output.candidate_window();
+    if (hasRows) rows_ = output.candidate_window();
   }
   visible_ = YES;
   if (!renderer_->ExecCommand(command) && current()) [self withdraw];

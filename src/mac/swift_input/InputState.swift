@@ -209,7 +209,11 @@ struct EditEvidence {
     }
     var selection: DocumentRange?
     var documentLength: Int?
-    var reply: Reply?
+    // A new reply drops the proof that belonged to the previous one.
+    var reply: Reply? { didSet { continuedList = nil } }
+    // The shown list a correction poll proved this reply continues
+    // (continuingSuggestion). Set after the reply it belongs to.
+    var continuedList: ListID?
     var selected: SelectedText?
     var doubleTap = false
     var restoring = false
@@ -225,7 +229,7 @@ struct EditEvidence {
 
 enum HostResult {
     case settings, observation, recovery, checking(CheckPurpose), selection
-    case external, presenting, scheduling(ReservationID)
+    case external, presenting, presentingCandidates(ListID), scheduling(ReservationID)
 }
 
 private enum Completion: Equatable {
@@ -352,7 +356,7 @@ private enum EditStage {
             case .checking: return .check
             case .selection: return .selection
             case .external: return .external
-            case .presenting: return .presentation
+            case .presenting, .presentingCandidates: return .presentation
             case .scheduling(let id): return .schedule(id)
             }
         }
@@ -473,12 +477,26 @@ final class Core {
         get { state.returnMode }
         set { state.returnMode = newValue }
     }
+    // The last list offered, to redraw or withdraw it, whether or not it
+    // authorizes candidate actions (shownCandidates).
     var candidate: (ListID, Reply)? {
-        get {
-            guard case .shown(let list, let reply) = state.candidates else { return nil }
-            return (list, reply)
+        switch state.candidates {
+        case .requested(let list, let reply), .shown(let list, let reply): return (list, reply)
+        case .staged, nil: return nil
         }
-        set { state.candidates = newValue.map { .shown($0.0, $0.1) } }
+    }
+
+    // The list that authorizes candidate actions for this activation.
+    func shownCandidates(for token: Token) -> (ListID, Reply)? {
+        guard active, owner == token.owner, case .shown(let list, let reply) = state.candidates else { return nil }
+        return (list, reply)
+    }
+
+    func requestCandidates(_ list: ListID, _ reply: Reply, _ display: Presentation, _ context: InputContext,
+                           then next: FollowUp) -> Step {
+        let step = awaitHost(.presentingCandidates(list), context, then: next, .present(context.token, display))
+        if case .perform = step { state.candidates = .requested(list, reply) }
+        return step
     }
 
     func stageCandidates(_ reply: Reply?) {
@@ -794,6 +812,10 @@ final class Core {
         // Never hand an old key to the application in a different field.
         retire(answer: state.stage.context?.disposition ?? .consumed)
         state.stage = .ready(content.afterLeaving)
+        // A list authorizes actions only within the activation that
+        // presented it (#238). Its reply stays for a later redisplay, which
+        // is then a new list.
+        if case .shown(let list, let reply) = state.candidates { state.candidates = .requested(list, reply) }
         facts = EditEvidence(previousMode: mode)
         return detach
     }
@@ -955,7 +977,7 @@ final class Core {
             state.stage = .ready(.idle(nil))
             releasePresentation()
             // The inactive field's renderer has already been withdrawn.
-            candidate = nil
+            state.candidates = nil
             state.pendingTap = nil
             if let old = interrupted.removeValue(forKey: target.field) {
                 state.stage = .ready(.recovering(old))
@@ -1075,8 +1097,8 @@ final class Core {
             guard active, target == owner, state.stage.context == nil, case .idle = phase else { return .idle }
             return observe(start(target, .reedit, now))
         case .candidate(let token, let action):
-            guard active, state.stage.context == nil, owner == token.owner,
-                  let (list, shown) = candidate, list == action.list,
+            guard active, state.stage.context == nil, let (list, shown) = shownCandidates(for: token),
+                  list == action.list,
                   let page = shown.candidates, page.category == action.category,
                   page.rows.contains(where: { $0.id == action.id && $0.value.utf16.elementsEqual(action.value.utf16) })
             else { return .idle }
@@ -1141,6 +1163,14 @@ final class Core {
                 guard case .readSelection(_, let protection, let selection) = event else { return .idle }
                 return selected(facts.privacy == protection ? selection : .unavailable, context)
             case .presenting, .external:
+                return advance(context, next)
+            case .presentingCandidates(let id):
+                // Only the bridge's acceptance of this very request lets the
+                // list authorize candidate actions.
+                if case .presented(_, true) = event, case .requested(let list, let reply) = state.candidates,
+                   list == id {
+                    state.candidates = .shown(list, reply)
+                }
                 return advance(context, next)
             case .scheduling(let id):
                 guard case .scheduled(_, _, let succeeded) = event else { return .idle }

@@ -161,6 +161,9 @@ extension Core {
             return finish(frame)
         }
         facts.reply = reply
+        if case .correct(let poll) = kind {
+            facts.continuedList = continuingSuggestion(poll, reply, frame)
+        }
         if let selected = facts.selected {
             guard reply.result?.text.isEmpty == false || reply.preedit?.text.isEmpty == false
             else { return finish(frame) }

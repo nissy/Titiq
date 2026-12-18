@@ -165,6 +165,38 @@ mozc_cc_test(
     ],
 )
 
+# The renderer bridge's show and hide bookkeeping with the renderer replaced
+# (#238). It compiles the bridge with the injection point of the verify
+# build, so it links no other copy of the bridge.
+mozc_objc_test(
+    name = "renderer_bridge_test",
+    size = "small",
+    srcs = [
+        "BridgeTypes.h",
+        "HostCalls.h",
+        "HostCalls.mm",
+        "RendererBridge.mm",
+        "tests/RendererBridge_test.mm",
+    ],
+    copts = ["-DTITIQ_VERIFY_INSTANCE"],
+    sdk_frameworks = [
+        "AppKit",
+        "Carbon",
+        "InputMethodKit",
+    ],
+    deps = [
+        ":renderer_layout",
+        "//mac:renderer_receiver",
+        "//protocol:candidate_window_cc_proto",
+        "//protocol:commands_cc_proto",
+        "//protocol:renderer_cc_proto",
+        "//renderer:mac_candidate_interaction",
+        "//renderer:mac_live_reading",
+        "//renderer:renderer_interface",
+        "//testing:gunit_main_objc",
+    ],
+)
+
 # The settings each field reads, with the conversion client replaced.
 mozc_objc_test(
     name = "mozc_bridge_test",
