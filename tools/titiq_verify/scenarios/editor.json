@@ -2341,5 +2341,161 @@
           "repeat": 4
         }
       ]
+    },
+    {
+      "name": "candidate_panels_follow_the_client_window_level",
+      "description": "The candidate panels and their shadows go just above a client window higher than a pop-up menu, return to the usual levels when it is low, does not answer or throws, and never reach the screen saver level (#282).",
+      "variants": {
+        "live_on": {
+          "live_conversion": true
+        },
+        "live_off": {
+          "live_conversion": false
+        }
+      },
+      "steps": [
+        {
+          "type": "kyouha"
+        },
+        {
+          "client_window_level": 500
+        },
+        {
+          "key": "Space"
+        },
+        {
+          "check": {
+            "panel_levels": 503
+          },
+          "label": "above a high client"
+        },
+        {
+          "client_window_level": 0
+        },
+        {
+          "key": "Space"
+        },
+        {
+          "check": {
+            "list": true,
+            "panel_levels": 101
+          },
+          "label": "back to the usual levels over a normal client"
+        },
+        {
+          "client_window_level": 994
+        },
+        {
+          "key": "Space"
+        },
+        {
+          "check": {
+            "list": true,
+            "panel_levels": 997
+          },
+          "label": "just under the screen saver"
+        },
+        {
+          "client_window_level": 995
+        },
+        {
+          "key": "Space"
+        },
+        {
+          "check": {
+            "list": true,
+            "panel_levels": 101
+          },
+          "label": "never at the screen saver level"
+        },
+        {
+          "client_window_level": 700
+        },
+        {
+          "key": "Space"
+        },
+        {
+          "check": {
+            "list": true,
+            "panel_levels": 703
+          },
+          "label": "above another high client"
+        },
+        {
+          "client_window_level": "throw"
+        },
+        {
+          "key": "Space"
+        },
+        {
+          "check": {
+            "list": true,
+            "panel_levels": 101
+          },
+          "label": "usual levels when the client throws"
+        },
+        {
+          "client_window_level": 700
+        },
+        {
+          "key": "Space"
+        },
+        {
+          "check": {
+            "list": true,
+            "panel_levels": 703
+          },
+          "label": "high again"
+        },
+        {
+          "client_window_level": "none"
+        },
+        {
+          "key": "Space"
+        },
+        {
+          "check": {
+            "list": true,
+            "panel_levels": 101
+          },
+          "label": "usual levels when the client does not answer"
+        },
+        {
+          "client_window_level": 700
+        },
+        {
+          "key": "Space"
+        },
+        {
+          "check": {
+            "list": true,
+            "panel_levels": 703
+          },
+          "label": "high before hiding"
+        },
+        {
+          "key": "Escape",
+          "repeat": 4
+        },
+        {
+          "client_window_level": 0
+        },
+        {
+          "type": "ga"
+        },
+        {
+          "key": "Space"
+        },
+        {
+          "check": {
+            "panel_levels": 101
+          },
+          "label": "a new composition over a normal client"
+        },
+        {
+          "key": "Escape",
+          "repeat": 4
+        }
+      ]
     }
 ]

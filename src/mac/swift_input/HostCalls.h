@@ -19,6 +19,10 @@ extern "C" {
 // classification to Swift is left to #302.
 NSString *_Nullable TitiqFieldBundle(id client);
 BOOL TitiqSupportsReplacement(id client);
+// The client window's level (IMKTextInput windowLevel). NO when the client
+// does not answer. It reads no text, but callers ask only while input is not
+// protected.
+BOOL TitiqClientWindowLevel(id client, int32_t *outLevel);
 
 // YES means the call returned normally. The host may still report no mark
 // or apply a change asynchronously. Only read outRange on success.

@@ -38,6 +38,20 @@ NSString *TitiqFieldBundle(id client) {
   }
 }
 
+BOOL TitiqClientWindowLevel(id client, int32_t *outLevel) {
+  @try {
+    if (![client respondsToSelector:@selector(windowLevel)]) return NO;
+    TRACE_BEGIN("windowLevel");
+    const CGWindowLevel level = [(id<IMKTextInput>)client windowLevel];
+    TRACE_END("windowLevel", "level=%d", level);
+    *outLevel = level;
+    return YES;
+  } @catch (NSException *) {
+    TRACE_HOST("windowLevel exception");
+    return NO;
+  }
+}
+
 BOOL TitiqSupportsReplacement(id client) {
   @try {
     TRACE_BEGIN("replacement");

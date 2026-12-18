@@ -57,6 +57,9 @@ class RendererShadowWindow {
   ~RendererShadowWindow();
 
   void Hide();
+  // The level of the shadow, kept under every renderer body by the caller
+  // (mac_window_levels.h). Applied at once, also while shown.
+  void SetLevel(NSInteger level);
   // Updates shadow pixels and geometry from the current owner frame. The
   // corner radius is expressed in Cocoa points. Pixel data is regenerated only
   // when rendering inputs change. If the owner is visible, the shadow is also
@@ -73,6 +76,7 @@ class RendererShadowWindow {
   WindowShadowGeometry cached_geometry_;
   uint32_t cached_opacity_percent_;
   CGFloat cached_backing_scale_;
+  NSInteger level_;
 };
 
 }  // namespace mac

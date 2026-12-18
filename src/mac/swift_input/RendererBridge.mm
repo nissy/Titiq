@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 #import "mac/swift_input/BridgeTypes.h"
+#import "mac/swift_input/HostCalls.h"
 
 #import <InputMethodKit/InputMethodKit.h>
 #include <unistd.h>
@@ -369,6 +370,17 @@ uint64_t PreeditOffset(NSString *text, uint32_t points) {
     return;
   }
   if (suppressWindow) output.clear_candidate_window();
+  // The client's window level places the candidates above a high client
+  // window (renderer/mac/mac_window_levels.h). Asked only after the
+  // protection check above; no answer leaves the usual levels. The client
+  // can change or protection can start while it answers.
+  int32_t level = 0;
+  if (TitiqClientWindowLevel(client, &level)) app->set_client_window_level(level);
+  if (!current()) return;
+  if (IsSecureEventInputEnabled()) {
+    [self withdraw];
+    return;
+  }
   NSString *text = nil;
   if (output.has_preedit()) {
     NSMutableString *joined = [NSMutableString string];
