@@ -132,7 +132,8 @@ extension Core {
             facts.reply = nil
             let fallback = !succeeded || (facts.modeTarget == nil && reply.result == nil)
             if fallback, let mark = phase.mark {
-                return write(.commit(mark.text), frame, then: .reset)
+                // A held prefix still requires the original mark (#211).
+                return write(.commit(mark.text), frame, then: .reset, held: mark.held)
             }
             guard succeeded, let result = reply.result else {
                 if phase.mark != nil, let start = MarkedRange(cursor: 0, in: "") {

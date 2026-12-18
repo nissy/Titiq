@@ -1059,6 +1059,24 @@ struct CombinedCommitTests {
         #expect(rig.presentedHeld.allSatisfy { $0 == 3 })
     }
 
+    // A commit the application asks for, with no reply, writes the whole
+    // held mark only over the original mark (#211).
+    @Test(arguments: [false, true])
+    func webkitUnansweredSubmitRequiresTheWholeOriginalMark(live: Bool) throws {
+        for changed in [1..<3, 2..<5] {
+            let rig = try converted(.clause, in: .webkit, live: live)
+            let doc = rig.document
+            _ = try rig.key(.other, scriptedReply("いい天気", commit: "今日は", live: live), character: "n")
+            #expect(doc.markedText == "今日はいい天気")
+            rig.clearLog()
+            rig.duringSend = { _ in doc.mark = changed }
+            try rig.notify(.submit(rig.owner), reply: scriptedReply(sent: false, error: nil))
+            #expect(doc.text == "前今日はいい天気後")
+            #expect(doc.mark == changed)
+            #expect(!rig.log.contains(.commit))
+        }
+    }
+
     // Backspace that empties the rest commits the held prefix alone.
     @Test(arguments: [false, true])
     func webkitEmptiedRestCommitsTheHeldPrefix(live: Bool) throws {
