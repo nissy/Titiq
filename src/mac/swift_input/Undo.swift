@@ -102,7 +102,7 @@ extension HostAdapter {
 
 extension Core {
     func undo(_ frame: InputContext) -> Step {
-        guard case .idle = phase, facts.protection == .normal, let target = phase.undoTarget,
+        guard case .idle = phase, facts.privacy == .normal, let target = phase.undoTarget,
               facts.selection == target.caret else { return finish(frame) }
         return check(.commit(range: target.span, text: target.text, selection: target.caret),
                      .beforeUndo, frame)
@@ -131,7 +131,7 @@ extension Core {
             if case .reset = next { return discardSession(frame) }
             return finish(frame)
         }
-        guard outcome != .notAttempted, var mark = phase.mark, let original else {
+        guard outcome.attempted, var mark = phase.mark, let original else {
             return finish(frame)
         }
         let result: UndoMarkResult
@@ -142,6 +142,14 @@ extension Core {
         }
         mark.undo = .preview(original, inferred: result.inferredCaret)
         mark.anchored = !result.accepted || result.inferredCaret != nil
+        // A key passed to the application meanwhile may have changed the
+        // field. Send no UNDO and write nothing now. Recovery puts the word
+        // back only while this mark is still ours and unchanged.
+        guard continues(frame) else {
+            mark.anchored = true
+            recover(mark)
+            return finish(frame)
+        }
         if result.accepted {
             recover(mark)
             facts.retryTap = false

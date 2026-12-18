@@ -20,11 +20,14 @@ final class FakeDocument {
     var onMarkRead: (() -> Void)?
     var onTextRead: (() -> Void)?
     private(set) var selectedRangeReads = 0
+    var onSelectedRangeRead: (() -> Void)?
     var secure = false
     var readable = true
     var ignoresReplacement = false
     private(set) var selectionReads = 0
     private(set) var textReads = 0
+    // What the application was told, before an implicit target is resolved.
+    fileprivate(set) var lastInsertedRange: NSRange?
 
     init(_ text: String = "前後", selection: Range<Int> = 1..<1) {
         units = Array(text.utf16)
@@ -46,6 +49,7 @@ final class FakeDocument {
 
     func selectedRange() -> ObservedRange {
         selectedRangeReads += 1
+        onSelectedRangeRead?()
         return reportedSelection ?? range(selection).map(ObservedRange.value) ?? .unavailable
     }
 
@@ -64,15 +68,26 @@ final class FakeDocument {
         return String(decoding: source[span.location..<span.end], as: UTF16.self)
     }
 
+    private(set) var readSpans: [DocumentRange] = []
+    // Text read while the field was protected. Reads before protection
+    // started or after it ended are the application's ordinary reads.
+    private(set) var protectedReadSpans: [DocumentRange] = []
+    var protectedReads: Int { protectedReadSpans.count }
+
     func read(_ span: DocumentRange) -> String? {
         textReads += 1
+        readSpans.append(span)
+        if secure { protectedReadSpans.append(span) }
         onTextRead?()
         return substring(span)
     }
 
+    // One request for the selected text, read by the adapter or by check().
+    func countSelectionRead() { selectionReads += 1 }
+
     // Only explicit selection reconversion may call this under protection.
     func selectedText() -> Observed<SelectedText> {
-        selectionReads += 1
+        countSelectionRead()
         guard capabilities.contains(.selectedRange) else { return .forbidden }
         guard case .value(let span) = selectedRange() else { return .unavailable }
         guard span.length > 0 else { return .absent }
@@ -106,14 +121,18 @@ final class FakeDocument {
     }
 
     func write(_ permit: consuming Permit) throws {
+        try permit.call { try write($0) }
+    }
+
+    private func write(_ plan: WritePlan) throws {
         let explicit: Range<Int>?
-        switch permit.plan.target {
-        case .mark(let span) where permit.plan.verification == .anchored:
+        switch plan.target {
+        case .mark(let span) where plan.verification == .anchored:
             explicit = span.location..<span.end
         case .noMark, .mark, .implicitMark: explicit = nil
         case .selection(let span): explicit = span.location..<span.end
         }
-        switch permit.plan.action {
+        switch plan.action {
         case .commit(let text): try replace(text, at: explicit)
         case .mark(let text, let offset):
             try replace(text, at: explicit, cursor: offset.location..<offset.end)
@@ -184,7 +203,19 @@ final class DocumentClient: NSObject {
     }
 
     @objc func markedRange() -> NSRange { native(document.underline) }
-    @objc func selectedRange() -> NSRange { native(document.selectedRange()) }
+    // An event during the nth query of the selection, after its answer.
+    var afterSelectionQuery: (Int, () throws -> Void)?
+    private var selectionQueries = 0
+
+    @objc func selectedRange() -> NSRange {
+        let answer = native(document.selectedRange())
+        selectionQueries += 1
+        if let (count, hook) = afterSelectionQuery, count == selectionQueries {
+            afterSelectionQuery = nil
+            do { try hook() } catch { failure = error }
+        }
+        return answer
+    }
     @objc func length() -> UInt { UInt(document.length) }
 
     @objc(attributedSubstringFromRange:)
@@ -202,6 +233,7 @@ final class DocumentClient: NSObject {
 
     @objc(insertText:replacementRange:)
     func commit(_ value: String, replacement: NSRange) {
+        document.lastInsertedRange = replacement
         apply(value, replacement, cursor: nil)
     }
 

@@ -24,10 +24,13 @@ for the named Session tests. Tests marked Mac are in
 | A · Empty or just committed | Space / Shift+Space | Current · Insert the configured width / alternate width. | `InsertSpace`, `InsertSpaceToggled` |
 | A | Kana twice | Current · Reconvert a selection or request undo when possible. | Mac `DoubleTapKanaReconvert`, `DoubleTapKanaUndo` |
 | B · Live off / C · Live on, reading shown | Type, ←/→, Backspace, Delete | Current · Edit the reading. Live conversion can start at the end when the reading qualifies. | `CrossingLiveMinimumWhileEditing`, `LiveMinimumIgnoresTrailingSymbols` |
-| B / C | Space, also after switching kana | Current · Select the first conversion. B respects the initial list setting. C opens the list. | `KindSwitchedWhileTypingWithoutLive`, `InitialConversionOptionCanBeDisabled`, `SpaceOnTheReadingWithLive` |
+| B / C | Space, also after switching kana | Current · Select the first conversion. B respects the initial list setting (`show_candidate_window_on_initial_conversion`, decided in `Session::Convert`; the wait for a correction gets the same value, read in the code but not covered by a test). C opens the list. | `KindSwitchedWhileTypingWithoutLive`, `InitialConversionOptionCanBeDisabled`, `SpaceOnTheReadingWithLive` |
 | B / C | ↓, ↑, Shift+Space | Current · ↓ enters available suggestions. ↑ and Shift+Space select nothing. | `ReadingKeysAfterKindSwitch`, [LiveEditor](../tools/titiq_verify/scenarios/editor.json) `kana_twice_then_candidate_keys_live_off` |
 | B / C | Tab | Keep · Select a prediction for the reading, even after changing character kind and with automatic suggestions off. | `ReadingKeysAfterKindSwitch`, LiveEditor `tab_after_kind_switch` |
-| D · Live text shown | Space, ↓, Shift+Space, ↑ | Keep · The first key opens the list on the displayed text. The next key moves. | `FirstConvertKeyTest.Typing`, `LiveConversionSpaceConvertsTheTextNotThePredictions` |
+| D · Live text shown, no correction shown | Space, ↓, Shift+Space, ↑ | Keep · The first key opens the list on the displayed text. The next key moves. | `FirstConvertKeyTest.Typing`, `LiveConversionSpaceConvertsTheTextNotThePredictions` |
+| D · Correction shown that Mozc can write | Space, ↓, Shift+Space, ↑ | Current · The first key opens the list with the correction chosen; Mozc's text is in the list. | `ZenzLiveSpaceOnTheFixOpensItsCandidates`, `ZenzLiveSpaceOrDownKeepsTheFixShown` |
+| D · Correction shown that Mozc cannot write | Space, ↓, Shift+Space, ↑ | Current · The first key keeps the correction shown and live conversion goes on. Pressed again, the list of Mozc's text opens at its first row. This differs from the first key of the Keep row above and has no recorded agreement; it is re-checked in [#159](https://github.com/nissy/Titiq/issues/159). | `ZenzLiveSpaceOrDownKeepsTheFixShown` |
+| D · Display held after Backspace | Space, ←/→, Tab, Esc, Enter, typing | Current · Space, ← and → act on the text checked at that moment. Tab requests predictions. Esc returns to the reading. Enter commits what is shown. A plain letter converts again. A shifted letter and direct punctuation commit what is shown first. ↑ and ↓ are not tested (needs re-check). | `LiveDisplayHeldForDeletionByOperationTable` |
 | D | Tab | Current · Request predictions. Keep the text if none are available. | `TabDuringLiveConversionFocusesPredictionCandidates`, `TabWithoutPredictionKeepsTheLiveConversionText` |
 | B–E | Kana twice, Ctrl+K, F7 | Current · Change the whole reading in B/C, the last segment in D, the focused segment in E. | `SameAsCtrlKThenCtrlJ`, `KindOfCharactersChanged` |
 | B–E | Esc | Current · Clear the reading in B/C. Return to the reading in D/E. | `EscapeUnchanged`, `SpaceAfterEscapeWithLive` |
@@ -113,6 +116,9 @@ ranking ([#59](https://github.com/nissy/Titiq/issues/59)) have separate checks.
 Use the same pairs with live conversion on and off. Consecutive key-down
 events less than 0.5 seconds apart can form a pair. Another key, a click,
 a focus change or an interval of 0.5 seconds or longer starts a new sequence.
+A pair of Eisu presses follows the same rule: a click between them starts a
+new sequence, so the second press is not a double press
+([#223](https://github.com/nissy/Titiq/issues/223)).
 
 | State before the first press | Second press | Third press | Fourth press |
 | --- | --- | --- | --- |
@@ -132,6 +138,8 @@ The menu and two Kana presses request `CONVERT_REVERSE` with
 `defer_reconversion`. Right Command works here only when mapped to Kana.
 Without a selection, the existing undo path still applies. Other clients
 can request immediate reverse conversion as before.
+
+Status of this table: the rows follow [#154](https://github.com/nissy/Titiq/pull/154) and [#166](https://github.com/nissy/Titiq/issues/166), adopted in the [#150 scope decision](https://github.com/nissy/Titiq/issues/150#issuecomment-7703243101) (Keep), and are confirmed by the tests named (Current). The real application is re-checked in [#139](https://github.com/nissy/Titiq/issues/139).
 
 | State | Operation | Both live settings | Regression coverage |
 | --- | --- | --- | --- |
@@ -170,6 +178,12 @@ The input method never writes a selected word into its own environment.
 | None, protected, changed or unavailable | Open with empty fields, including after cancellation or a failed launch. |
 | Standalone launch with explicit word and reading | Use the original two parameters when the input method supplied no selection parameter. |
 
+If the field is left or another field takes over while the selection is read,
+the operation that chose word registration is replaced, but it still opens the
+registration once, with empty fields; no other tool opens from a replaced
+operation (#261, `ReplyTests.wordRegisterOpensEmptyWhenTheFieldChangesWhileReading`,
+`ReplyTests.onlyTheWordRegisterOpensForAReplacedOperation`).
+
 `WordRegisterScopesTheSelectionToOneLaunch` intercepts the application launch
 and checks the parent and child settings. `WordRegisterInitialTest` covers
 standalone launches and the truncation boundary.
@@ -182,7 +196,7 @@ can run another input event before they return.
 
 | State during the operation | Normal key | Reconvert selection |
 | --- | --- | --- |
-| Same unprotected edit | Read the preceding text once. Retry a rejected long range with a shorter one. Keep complete Unicode characters at each boundary. | Use the same rules for the text before the selection. |
+| Same unprotected edit | Read the preceding text once. Retry a rejected long range with a shorter one, also when the application raises an exception for it, unless the field or protection changed meanwhile ([#223](https://github.com/nissy/Titiq/issues/223)). Keep complete Unicode characters at each boundary. | Use the same rules for the text before the selection. |
 | Protected from the start | Send the key as password input without reading the document. | Only the explicitly selected text can be read. Send it as password input without surrounding text. |
 | Protection starts during a query | Stop reading, discard both copies of the preceding text and send the key as password input. | Stop reading and cancel the request. |
 | Focus changes or another edit takes over | Stop the old key, including any retry after reconnection. | Abandon the old selection. |
@@ -239,21 +253,23 @@ composition back to Titiq. [#173](https://github.com/nissy/Titiq/issues/173)
 uses the same ownership check as a return to an earlier field. These checks
 apply with live conversion on or off.
 
+Status of this table: the rows follow [#173](https://github.com/nissy/Titiq/issues/173), adopted in the [#150 scope decision](https://github.com/nissy/Titiq/issues/150#issuecomment-7703243101) (Keep), and are confirmed by the tests named (Current). Rows about input protection are tracked in the open [#257](https://github.com/nissy/Titiq/issues/257) for the Swift input. The real application is re-checked in [#139](https://github.com/nissy/Titiq/issues/139).
+
 | State and operation | Behaviour | [Regression tests](../src/mac/mozc_imk_input_controller_test.mm) |
 | --- | --- | --- |
 | A click leaves the original mark, text and selection within it | Keep the existing conversion. Check the original span before sending a key or command and again before applying it. An end-caret report can still identify the same mark. | `SameFieldCommitChecksTheMarkAgainAfterTheReply` |
 | The mark ends, with or without a click notification | Do not send the old composition or reapply it to the new selection. Drop the old candidates. A normal character starts a new edit at most once. An Enter at the new selection belongs to the app if the reset IME does not use it. | `SameFieldEndedMarkDoesNotReplaceCurrentSelection` |
 | The host ends the mark while handling a request or measuring candidate position | Check again before writing or redrawing. Do not revive the mark or resend the reply. This cannot undo a server action that already completed. | `SameFieldCommitChecksTheMarkAgainAfterTheReply`, `SameFieldEndedMarkDoesNotRedrawCandidates` |
-| Input protection starts | Do not read the selection or surrounding text to verify an interrupted mark. An ordinary protected key can still use its own unbroken composition. | `SameFieldEndedMarkDoesNotReplaceCurrentSelection`, `KeyContextKeepsTheReplyWhenProtectionChangesDuringSend` |
+| Input protection starts | Do not read the selection or surrounding text to verify an interrupted mark. An ordinary protected key can still use its own unbroken composition. A reply to a key, a candidate click, a correction, a resumed command sequence, Kana or Eisu twice, or a submit or a request to turn input off from the application is written under the protection it arrived with, also when protection starts or ends during the send ([#257](https://github.com/nissy/Titiq/issues/257)). | `SameFieldEndedMarkDoesNotReplaceCurrentSelection`, `KeyContextKeepsTheReplyWhenProtectionChangesDuringSend` |
 
 A reported zero-length mark, including one at the caret, means the mark
 has ended. An unavailable range alone cannot establish that.
 
 For an uninterrupted edit, the [Objective-C++ controller](../src/mac/mozc_imk_input_controller.mm#L1236-L1261)
 checks for the end of the mark using its range alone. [Preparing the request](../src/mac/mozc_imk_input_controller.mm#L1281-L1302)
-can separately read the selection. In Swift, [observing an ordinary key](../src/mac/swift_input/HostAdapter.swift#L69-L80)
-also queries the selection when allowed. If the selection is available,
-[InputDriver](../src/mac/swift_input/InputDriver.swift#L180-L186) asks for the document length.
+can separately read the selection. In Swift, [observing an ordinary key](../src/mac/swift_input/HostAdapter.swift#L81-L92)
+also queries the selection when allowed. Unless that query is forbidden,
+[InputDriver](../src/mac/swift_input/InputDriver.swift#L190-L197) asks for the document length.
 Under protection, both paths limit this check to the marked range.
 
 ### Candidate windows when switching input fields on Mac
@@ -270,6 +286,32 @@ on and off. Only the latest update can publish a position from the host.
 | Update the marked text while the app changes focus or sends a new list | Keep the newer update. Restore candidates only for the text sent to the client. | `CandidateFocusNewerUpdateDuringSetMarkedTextWins`, `CandidateFocusCannotRestoreAnUnsentEdit`, `CandidateFocusCannotRestoreReplacedText` |
 | Change fields while the host switches input mode | Only the new field may schedule its correction. | `CandidateFocusKeepsTheNewCallbackDuringModeChange` |
 | Switch fields before a click or a pin menu action arrives, including a return to the original field or reuse of its controller | Ignore the old action even if both fields show identical rows. Only a new action may select, commit, pin or unpin. | `CandidateFocusRejectsDelayedRendererActions` |
+
+### Window position and writing direction on Mac
+
+The same rules apply with live conversion on and off. The renderer bridge
+measures the application and
+[RendererLayout](../src/mac/swift_input/RendererLayout.h) decides the command.
+
+- **A failed position query keeps a shown window where it was** (#260). When
+  the application cannot locate the line this time (an exception, or no
+  baseline and no line rectangle), a shown window stays at its last line. The ruby, the word bounds
+  and the correction are measured only against a line measured now, so none
+  is carried from an earlier spelling. A window that is not shown does not
+  appear at an old position, and leaving the field forgets the position. A failed query never
+  skips the check that the mark still exists: a mark the application ended,
+  or one it cannot report, hides the window.
+- **The direction is written only when the application states it** (#259).
+  Otherwise the renderer infers it from the shape. A stated direction belongs
+  to one edit: it lasts while that edit continues, also while its window is
+  hidden, and the next edit, or no edit, starts without one. Displays, hides
+  and requests name their edit, so an edit that the application ended without
+  a display never lends its direction to the next. A request sends the
+  vertical context only for the edit whose direction is vertical.
+
+`RendererLayoutTest` checks both rules in both live settings, and
+`ReplyTests.displaysAndRequestsNameTheirEdit` checks the edit each display and
+request names.
 
 Each uninterrupted activation owns one random ID. The Mac receiver adds it
 to the copy of the list sent to the renderer, including nested lists, and
@@ -304,7 +346,7 @@ even if the previous key changed the script or moved a segment.
 | Reconvert a selection on Mac | Verify the selected text and its position again when the response arrives. | A successful replacement uses the selected range once. A declined multiline selection must not affect typing after moving the caret. | Mac `ReconvertWithoutTextNeverReplacesAnEarlierSelection`, `ReplacementRangeIsUsedOnceForTheMarkedText`, LiveEditor `reconversion_declined_then_typing` |
 | Commit or undo when the app reports the caret as the mark location | Keep the original UTF-16 span. Verify the text and caret there before using an end-caret report. | After undo, Ctrl+K can change 日本 to ニホン, even if the app had no marked range before undo. Leave a different mark on the next word alone. | Mac `DoubleKanaUsesTheSameSpanBeforeAndAfterRecommit`, `UndoWithCaretReportedOnlyAfterMarkSupportsCtrlKAndEnter`, `UndoDoesNotClaimAnIdenticalAdjacentMark` |
 | First edit after an inferred restoration | Recheck the original span before dispatch and before writing. Reuse the read size that worked at commit, including for a longer reading. | If the text or caret cannot be verified, do not send a commit. A later key can retry the check. Roll back a declined preview only if its original span and text still match. Do not replay the earlier key. | Mac `UndoNeedsTextAndCaretToVerifyAnInferredMark`, `UnverifiedRestorationDoesNotCommitOrLearn`, `UndoWithCaretMarkAndLongerReadingLeavesSuffixAlone` |
-| Restored mark across a field change, input protection, or failed reconnection | Keep the original range with its owner. Verify it again before resolving the mark. Never read protected text. | The next key must leave adjacent words intact, including an identical word. If the app has already ended the mark, accept the first new character. | Mac `ReturningToSelectedRestoredWordKeepsTheFirstKey`, `FirstKeySurvivesWhenTheAppEndsTheRestoredMark`, `CancellationDuringMarkQuerySupersedesTheKey`, `UndoChangesOnlyTheVerifiedWordWhenTheNextMarkLooksIdentical`, `UndoAtPreviousCaretNeverRedirectsTheNextKeyIntoTheSuffix` |
+| Restored mark across a field change, input protection, or failed reconnection | Keep the original range with its owner. Verify it again before resolving the mark. Never read protected text. | The next key must leave adjacent words intact, including an identical word. If the app has already ended the mark, accept the first new character. A candidate choice or a correction arriving while the mark is queried does not drop the key ([#223](https://github.com/nissy/Titiq/issues/223)). | Mac `ReturningToSelectedRestoredWordKeepsTheFirstKey`, `FirstKeySurvivesWhenTheAppEndsTheRestoredMark`, `CancellationDuringMarkQuerySupersedesTheKey` (the old controller dropped the key), Swift `noticeDuringTheRestoredMarkQueryKeepsTheKey`, `UndoChangesOnlyTheVerifiedWordWhenTheNextMarkLooksIdentical`, `UndoAtPreviousCaretNeverRedirectsTheNextKeyIntoTheSuffix` |
 | Undo on Mac by Ctrl+Backspace or Kana twice with no selection | Check the caret, the committed span and its text before requesting undo. The session checks the commit ID before reversing learning. | Replace that same span only if still valid on reply. For 前😀後 the emoji occupies two UTF-16 units starting at index 1, even though the session counts it as one character. | Mac `UndoReplacesOnlyTheCommittedUtf16Range`, `UndoChecksSelectionAgainWhenTheResponseArrives`, `UndoChecksCommitIdBeforeRevertingLearning` in SessionTest, LiveEditor `undo_supplementary_characters` |
 | Undo interrupted on Mac | Preview the editable text without changing learning. Stop if the caret, text, input field or privacy setting changes during verification. | Keep the original learning if the app declines the replacement. Once the app accepts it, apply the undo preference once for that commit ID. | Mac `UndoChecksTheCaretAndPrivacyAfterReadingText`, `UndoRequiresTheApplicationToAcceptTheMark`, Session `UndoLearnsAccordingToTheAppliedReplacement`, `ZenzTurnDownsTakenBackUndoByUndo` |
 | Undo a commit through a deletion-capable Session client | Restore only the text identified by that commit. A first-segment submission can be undone before it has learned anything. | Never use another commit's learning. When a prefix already submitted stays in the document after undoing the final commit, it can still account for the retained learning. | `UndoUsesLearningFromTheSpecificCommit` |
@@ -320,10 +362,10 @@ candidate list or its input mode when the older call returns.
 
 A request from macOS to change input mode can affect the edit.
 For example, the [Swift controller](../src/mac/swift_input/IMKController.mm#L106-L117)
-passes the request to [Core](../src/mac/swift_input/InputState.swift#L909-L913).
+passes the request to [Core](../src/mac/swift_input/InputState.swift#L1031-L1035).
 With an existing mark, a request for half-width Latin input keeps the edit.
 [Without a mark](../src/mac/swift_input/tests/RecoveryTests.swift#L262-L274), it requests direct input.
-After a successful [settings refresh](../src/mac/swift_input/InputState.swift#L978-L982),
+After a successful [settings refresh](../src/mac/swift_input/InputState.swift#L1104-L1108),
 an actual [switch to direct input](../src/mac/swift_input/Mode.swift#L35-L43) sends `OFF`.
 Updating the displayed mode alone does not request a commit.
 See the [mode and correction rules](titiq_swift_input.md#補正の確かめ中).
@@ -357,11 +399,54 @@ and no contrary evidence. With selection but no surrounding text, check the
 expected empty caret. Never downgrade to implicit placement on a failed
 read or a changed selection. The following checks apply to readable fields.
 
+If protection changed between the start of the request and its reply, the
+remainder has no proven place. Do not begin with the first part: commit the
+whole text at once and reset the conversion, so neither part is lost. The
+remainder can no longer be converted, and the commit offers no Undo
+([#257](https://github.com/nissy/Titiq/issues/257)). The reply's caret and Undo describe the first part
+only, so the whole commit uses neither. If the first part was typed with a
+new key, an unfinished romaji letter in it is committed as it is.
+
+### Protection that changes around a write
+
+Decided on 2026-12-18 ([#257](https://github.com/nissy/Titiq/issues/257)). Three rules apply to every
+operation, a key, a candidate click, a correction, a request from the
+application and a tool result alike:
+
+- **Privacy lasts the whole operation.** Once an operation meets protection,
+  it reads no text, sends the field as protected and learns nothing from it,
+  even if protection ends before the operation does.
+- **A write follows the field as it is now.** A reply is written under the
+  protection it arrived with, however often protection changed. If protection
+  changes after a write was planned but before it began, an ordinary write to
+  a mark whose place was never fixed, or with no mark, is planned once more
+  under the new protection; a write planned again is not planned a third time. Nothing is
+  sent to the conversion again. If protection changes while the field is
+  looked at, the field is looked at once more.
+- **Evidence that protection invalidated never returns.** The write still
+  records where it went when that place was known, so a later operation can
+  use the mark. A write with no mark planned again after protection ended
+  records no place, like any mark written under protection; a later split then
+  keeps only its first part (a known limit of #257). Text and
+  carets seen before the change neither verify the write nor move its caret,
+  and it makes no Undo target. When protection changes just before a write, a
+  split part, a mark whose place must be proved, a recovery and an Undo are
+  not planned again: nothing is written and the shown mark stays.
+
+An ordinary write to a mark whose place was never fixed checks only that the
+mark has not ended, because the application owns it and its report can lag
+several keys. This holds after a change of protection as for every key. A
+stricter check would belong to that rule as a whole, not to protection.
+
+If protection changes while the first part of a split is written, the
+remainder is dropped as in the table below. This is a known limit of #257.
+
 | After the first insertion | Next action | [Mac regression tests](../src/mac/mozc_imk_input_controller_test.mm) |
 | --- | --- | --- |
 | The original field has no mark, a verified committed prefix and the expected UTF-16 caret | Mark the remainder at that exact insertion point. | `SplitCommitNeverUsesTheMovedSelectionForItsPreedit` |
 | Immediately after our located insertion, the verified old mark changes to `{NSNotFound, NSNotFound}` | Apply the same prefix, field, protection, caret and length checks below. Only this first attempt can use the transition. | `TextEditTraceReplay` |
 | The caret moves (even with no selection), the app selects a suffix, or protection prevents verification | Do not apply the remainder or its candidate list. If the original destination is known, keep only the unwritten preedit while the active field still owns it; navigation can bring the caret back. Do not read protected text or selection. | `SplitCommitNeverUsesTheMovedSelectionForItsPreedit`, `SplitCommitChecksTheCaretAfterReadingTheLastMark` |
+| Swift only: the original caret is known but the current one cannot be read, or the report of the old mark is hidden, outside protection, when the key arrives or just before its write | Keep the unwritten preedit and consume Return, Space, Delete, Tab and conversion commands until the caret is readable and the old mark is reported as ended. Navigation and a modifier pressed alone keep it and go to the application. A reported nonempty mark contradicts the destination, so nothing waits. A hidden report neither proves nor contradicts it: once the caret returns, the rest keeps waiting only while the prefix and any required length still match. Escape, a new character, the mode keys and unmapped keys such as Command shortcuts leave it. The last report before a write must name the destination itself. Never offer it again once the write began. | [`editingKeyWaitsForTheCaretOfTheRemainder`](../src/mac/swift_input/tests/SplitSafetyTests.swift#L1229), [`remainderNeedsItsOwnCaretInTheLastReport`](../src/mac/swift_input/tests/SplitSafetyTests.swift#L1597) |
 | The app reports the same prefix and caret but can still be showing the original longer text | Verify the expected length change as well. If the first write is unconfirmed, do not insert a second copy of the remainder. | `SplitCommitNeverUsesTheMovedSelectionForItsPreedit` |
 | An editing key arrives at the original verified caret | Restore only the unwritten mark before sending the key. With a connection, continue that conversion. If the old session cannot be reconstructed, the Mac can finish the now-verified remainder locally and try a new character once. Never submit the prefix again. | `SplitCommitRecoversOnlyTheUnwrittenPartBeforeTheNextKey`; [Client test](../src/session/client_reconnect_test.cc) `PrefixCommitIsNeverReplayedToReconstructItsRemainingMark` |
 | There is no verifiable origin, a new character starts an edit elsewhere, or another key arrives inside the first insertion | Retire the old server edit instead of disabling fresh input. Do not send the new key to the unfinished old edit. Let the application handle the key if it could still own a mark or the insertion is in flight. | `SplitCommitCannotDisableTheNextFreshKey`, `SplitCommitBlocksReentrantServerRequestsDuringFirstWrite` |
@@ -445,6 +530,8 @@ can turn on incognito mode. `ConversionRequest::IsIncognitoMode` combines
 them. A conversion also respects its per-call override via `incognito_mode()`.
 The Mac settings panel changes Config. The tests also set Request directly.
 
+Status of this table: Current. The rows are confirmed by the tests named; no agreement is recorded for them yet. The real application is re-checked in [#139](https://github.com/nissy/Titiq/issues/139).
+
 | State and operation | Expected result in both input modes | Regression tests |
 | --- | --- | --- |
 | Start a conversion | Normally the pinned word leads and is protected from automatic correction. In incognito mode ignore the pin, even if that word happens to lead. Hide the marker and pin actions. | [IgnoresStoredPinsWhenEitherPrivacyFlagIsSet](../src/engine/pin_privacy_test.cc) |
@@ -474,9 +561,11 @@ does not infer an external declaration from incognito or a reply. If a
 non-replayable operation restricted the old edit and its protection cannot
 be reproduced, matching marked text alone is not enough to restore it.
 
+Status of this table: the rows follow [#175](https://github.com/nissy/Titiq/issues/175) and [#167](https://github.com/nissy/Titiq/issues/167), adopted in the [#150 scope decision](https://github.com/nissy/Titiq/issues/150#issuecomment-7703243101) (Keep), and are confirmed by the tests named (Current). The real application is re-checked in [#139](https://github.com/nissy/Titiq/issues/139).
+
 | State and operation | Expected result in both live modes | Regression tests |
 | --- | --- | --- |
-| Ordinary Enter / focus loss without a host restriction | Enter follows the learning preference. On focus loss, `SUBMIT` suppresses prediction and segment history updates. It can still record an explicit rejection of a correction or withdraw that rejection ([#167](https://github.com/nissy/Titiq/issues/167)). | [ExternalNoLearningGovernsEachStoreAtCommitTime](../src/session/session_test.cc) |
+| Ordinary Enter / focus loss without a host restriction | Enter follows the learning preference. On focus loss, `SUBMIT` suppresses prediction and segment history updates. It can still record an explicit rejection of a correction or withdraw that rejection ([#167](https://github.com/nissy/Titiq/issues/167)). Leaving without turning the correction back records no rejection (Keep, [#167](https://github.com/nissy/Titiq/issues/167#issuecomment-7699274063)). Leaving in the real application and keeping the record after a restart are not checked yet ([#139](https://github.com/nissy/Titiq/issues/139)). | [ExternalNoLearningGovernsEachStoreAtCommitTime](../src/session/session_test.cc) |
 | Host restricts learning at the start, during selection, or on Enter / `SUBMIT` | Commit what the user saw. Do not change prediction or segment learning, or save or remove a correction rejection. The same applies when the commit callback omits the declaration. | [ExternalNoLearningGovernsEachStoreAtCommitTime](../src/session/session_test.cc), [PrivateCommitKeepsBothStoresUnchangedOnReload](../src/session/external_persistence_test.cc) |
 | The flag is omitted or a delayed callback carries an older value | The restriction stays in effect. An explicit release permits learning from the next new edit, not from either part of the previous one. Do not learn a prediction link from that previous private text. | [ExternalNoLearningFollowsTheUncommittedRemainder](../src/session/session_test.cc), [MissingAndStaleDeclarationsDoNotReopenLearning](../src/session/external_persistence_test.cc), [ANewPublicWordDoesNotLinkToAPrecedingPrivateWord](../src/session/external_persistence_test.cc) |
 | Undo while saving is restricted | Restore the editable text if it is still eligible for Undo. Do not change either learning store, including records from an earlier ordinary commit. | [PrivateUndoChangesTextWithoutRevertingPublicLearning](../src/session/external_persistence_test.cc) |
@@ -539,6 +628,23 @@ Start in [session.cc](../src/session/session.cc).
   `SendKeyCompositionState` handles B/C. In D–F, `ResolveConversionBinding`
   resolves the binding before waiting for a live correction. `SendKeyConversionState` calls
   `ConversionBinding::LiveAction` on the live text after the wait.
+- **First list.** `Session::Convert` decides whether the first conversion
+  opens the list (live conversion, or `show_candidate_window_on_initial_conversion`)
+  and passes the same value to `MaybeStartZenzVerifyOnSpace`. On live text,
+  `OpenListOnShownText` opens the list on the displayed text and makes a
+  shown correction the conversion. See `InitialConversionOptionCanBeDisabled`
+  and `ZenzLiveSpaceOrDownKeepsTheFixShown`.
+- **Correction acceptance.** `CheckZenzFix` decides whether a checked
+  correction may replace the text: the privacy of the reading and of the
+  text, words the user chose (each stays in its place), the typing and
+  spelling corrections shown (each keeps its surface) and English kept as a
+  candidate only. Learning a choice starts from `PrepareLiveChoiceForLearning`
+  (`EngineConverter::HasLiveChoices`).
+- **Kanji words in a check.** The conversions of a check take a
+  `SurfacePrefixConstraint`. For a reading of eight characters or fewer
+  without preceding text, `keep_kanji_words` makes `ImmutableConverter`
+  refuse a path that puts kana inside a word of two or more kanji on Mozc's
+  own best path (a number with its counter is not such a word). Changing `CheckZenzFix` alone does not change this.
 - **Typing.** `InsertCharacter` gives `TryCandidateShortcut` the first
   chance to use a number in a conversion list. `CanContinueConversion`
   decides whether to resume the choice. Shifted letters can start a new

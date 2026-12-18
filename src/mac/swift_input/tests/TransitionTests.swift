@@ -121,7 +121,10 @@ struct TransitionTests {
                 result = .observed(token, rig.document.observation)
             case (.selection, .readSelection(let token, let protection)):
                 try interrupt(rig, token: token)
-                result = .readSelection(token, protection, rig.document.selectedText())
+                let client = DocumentClient(rig.document)
+                result = .readSelection(token, protection, rig.host.selection(client, protection: protection) {
+                    rig.core.isCurrent(token)
+                })
             case (.check, .recover(let token, let query)):
                 try interrupt(rig, token: token)
                 let response = rig.host.recover(query, client: DocumentClient(rig.document)) {

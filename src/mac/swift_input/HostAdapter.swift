@@ -19,10 +19,18 @@ extension DocumentRange {
 @MainActor
 struct HostAdapter {
     let capabilities: FieldCapabilities
+    // Reads protection anew on every call; nothing is cached. The model in
+    // the tests supplies its own field state here.
+    private let secureInput: () -> Bool
 
-    static var protection: Protection {
-        TitiqSecureInput() ? .protected : .normal
+    init(capabilities: FieldCapabilities, secureInput: @escaping () -> Bool = { TitiqSecureInput() }) {
+        self.capabilities = capabilities
+        self.secureInput = secureInput
     }
+
+    // Every path reads protection here, so the model drives the same checks
+    // as the application (#255).
+    var protection: Protection { secureInput() ? .protected : .normal }
 
     static func prepare(_ client: AnyObject, token: Token, current: () -> Bool,
                         suppressSuggestion: () -> Bool,
@@ -67,8 +75,8 @@ struct HostAdapter {
     }
 
     func observe(_ client: AnyObject, current: () -> Bool) -> Observation {
-        let initial = Self.protection
-        func stable() -> Bool { current() && Self.protection == initial }
+        let initial = protection
+        func stable() -> Bool { current() && protection == initial }
         let raw = stable() ? Self.queryMark(client) : nil
         let reported = Self.markReport(raw)
         guard stable() else { return .changed }
@@ -79,7 +87,7 @@ struct HostAdapter {
         return .normal(mark: reported, selection: selection)
     }
 
-    static func documentLength(_ client: AnyObject, current: () -> Bool) -> Int? {
+    func documentLength(_ client: AnyObject, current: () -> Bool) -> Int? {
         guard current(), protection == .normal else { return nil }
         let length = TitiqDocumentLength(client)
         return current() && protection == .normal && length >= 0 && length != NSNotFound ? length : nil
@@ -89,7 +97,7 @@ struct HostAdapter {
     // it allows the caller to consider Undo instead of reconversion.
     func selection(_ client: AnyObject, protection initial: Protection,
                    current: () -> Bool) -> Observed<SelectedText> {
-        func stable() -> Bool { current() && Self.protection == initial }
+        func stable() -> Bool { current() && protection == initial }
         guard capabilities.contains(.selectedRange), stable() else { return .forbidden }
         guard case .value(let range) = Self.selected(client), stable() else { return .unavailable }
         guard range.length > 0 else { return .absent }
@@ -103,9 +111,9 @@ struct HostAdapter {
     // preceding text back, even if protection ends before the next call.
     func context(_ client: AnyObject, settings: InputSettings, correctionLength: UInt32 = 0,
                  readPreceding: Bool = true, current: () -> Bool) -> RequestContext? {
-        var protected = Self.protection == .protected
+        var protected = protection == .protected
         func readable() -> Bool {
-            protected = protected || Self.protection == .protected
+            protected = protected || protection == .protected
             return current() && !protected
         }
         guard current() else { return nil }
@@ -128,6 +136,46 @@ struct HostAdapter {
         return RequestContext(settings: settings, capabilities: capabilities, text: text, privateInput: nil)
     }
 
+    // The context a request is sent with, read once just before the call.
+    // The application and the model both build it here (#255).
+    func requestContext(_ client: AnyObject, request: Request, reconversionLength: UInt32,
+                        current: () -> Bool) -> RequestContext? {
+        var context = request.context
+        if case .reconvert(let original) = request.kind {
+            return reconversionContext(client, original: original, context: context,
+                                       correctionLength: reconversionLength, current: current)
+        }
+        if let length = request.precedingLength {
+            guard let value = self.context(client, settings: context.settings,
+                                           correctionLength: length, current: current) else { return nil }
+            context = value
+        }
+        if protection == .protected {
+            context = RequestContext(settings: context.settings, capabilities: context.capabilities,
+                                     text: .protected, privateInput: context.privateInput)
+        }
+        return context
+    }
+
+    // Reconversion sends the selection with the text before it. Both are
+    // read under the protection the request began with, and the selection
+    // is compared once more after the text before it.
+    func reconversionContext(_ client: AnyObject, original: SelectedText, context: RequestContext,
+                             correctionLength: UInt32, current: () -> Bool) -> RequestContext? {
+        let initial: Protection = context.text == .protected ? .protected : .normal
+        func stable() -> Bool { current() && protection == initial }
+        guard stable() else { return nil }
+        var result = context
+        if initial == .normal {
+            guard let checked = self.context(client, settings: context.settings,
+                                             correctionLength: correctionLength, current: stable) else { return nil }
+            result = checked
+        }
+        guard stable(), selection(client, protection: initial, current: stable) == .value(original),
+              stable() else { return nil }
+        return result
+    }
+
     private static func preceding(_ client: AnyObject, position: Int, limit: UInt32,
                                   current: () -> Bool) -> String? {
         if position == 0 { return "" }
@@ -144,9 +192,15 @@ struct HostAdapter {
     // observations below can confirm whether it accepted the requested edit.
     func apply(_ plan: WritePlan, to client: AnyObject, current: () -> Bool,
                issue: () -> WriteAuthorization) -> WriteOutcome {
-        func stable() -> Bool { current() && Self.protection == plan.protection }
-        guard let before = destination(plan, client: client, current: stable), stable() else {
-            return .notAttempted
+        func stable() -> Bool { current() && protection == plan.protection }
+        // The same field changed only its protection before anything was written.
+        func unwritten() -> WriteOutcome {
+            current() && protection != plan.protection ? .protectionChanged : .notAttempted
+        }
+        let found = destination(plan, client: client, current: stable)
+        guard stable(), case .observed(let before) = found else {
+            if stable(), case .unproven = found { return .unproven }
+            return unwritten()
         }
         if let path = plan.suffix?.destination.path, path == .located || path == .caret,
            plan.verification == .continuing, case .mark(let original) = plan.target,
@@ -158,13 +212,13 @@ struct HostAdapter {
         #if TITIQ_SWIFT_TRACE
         TitiqTrace("write.position id=\(plan.ordinal.rawValue) located=\(positioned) anchor=\(plan.anchor != nil) requiresLength=\(plan.requiresDocumentLength) hasLength=\(plan.anchor?.documentLength != nil)")
         #endif
-        guard stable() else { return .notAttempted }
+        guard stable() else { return unwritten() }
         // No stale implicit destination after a potentially reentrant length query.
         var origin = TitiqSplitOrigin.unknown
         if plan.splitPrefix, case .mark(let original) = plan.target,
            case .normal(let report, _) = before {
             if plan.anchor?.documentLength != nil {
-                guard Self.mark(in: client) == report, stable() else { return .notAttempted }
+                guard Self.mark(in: client) == report, stable() else { return unwritten() }
             }
             if positioned, case .value(let raw) = report {
                 origin = TitiqSplitOriginForWrite(original.native, raw.native, Self.replacement(for: plan),
@@ -241,7 +295,7 @@ struct HostAdapter {
         if plan.suffix?.destination.path == .located {
             if plan.requiresDocumentLength && anchor.documentLength == nil { return false }
             if let length = anchor.documentLength {
-                return Self.documentLength(client, current: current) == length && current()
+                return self.documentLength(client, current: current) == length && current()
             }
         }
         return !text.isEmpty
@@ -267,7 +321,8 @@ struct HostAdapter {
         if verify {
             guard capabilities.contains(.surroundingText),
                   verifyCommit(client, range: expected.written, text: text,
-                               selection: expected.selection, current: current) else { return .unlocatedPrefix }
+                               selection: expected.selection, current: current) == .current
+            else { return .unlocatedPrefix }
         }
         return .confirmed
     }
@@ -286,16 +341,16 @@ struct HostAdapter {
     }
 
     private static func write(_ permit: consuming Permit, to client: AnyObject) -> Bool {
-        let replacement = replacement(for: permit.plan)
-        switch permit.plan.action {
-        case .commit(let text):
-            return TitiqInsertText(client, text, replacement)
-        case .mark(let text, let selection):
-            let style = permit.plan.styling
-            let cursor = style.unspecifiedSelection ? NSRange(location: NSNotFound, length: 0)
-                                                     : NSRange(location: selection.location, length: selection.length)
-            let highlights = style.highlights.map { NSValue(range: NSRange($0)) }
-            return TitiqSetMarkedText(client, text, cursor, replacement, highlights)
+        permit.call { plan in
+            switch plan.action {
+            case .commit(let text):
+                return TitiqInsertText(client, text, replacement(for: plan))
+            case .mark(let text, let selection):
+                let cursor = plan.styling.unspecifiedSelection ? NSRange(location: NSNotFound, length: 0)
+                    : NSRange(location: selection.location, length: selection.length)
+                let highlights = plan.styling.highlights.map { NSValue(range: NSRange($0)) }
+                return TitiqSetMarkedText(client, text, cursor, replacement(for: plan), highlights)
+            }
         }
     }
 }

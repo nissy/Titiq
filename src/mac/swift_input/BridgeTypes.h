@@ -184,12 +184,15 @@ typedef NS_ENUM(int32_t, TitiqRowAction) {
 + (nullable NSNumber *)modeForIdentifier:(id)value;
 - (BOOL)bind:(id)client japaneseLayout:(BOOL)japaneseLayout NS_SWIFT_NAME(bind(_:japaneseLayout:));
 - (BOOL)selectMode:(int32_t)mode client:(id)client NS_SWIFT_NAME(selectMode(_:client:));
-- (BOOL)show:(nullable NSData *)data list:(uint64_t)list client:(id)client
-      suppressWindow:(BOOL)suppressWindow NS_SWIFT_NAME(show(_:list:client:suppressWindow:));
-- (BOOL)hide:(uint64_t)list client:(id)client NS_SWIFT_NAME(hide(_:client:));
+// `edit` names the edit the display belongs to, or nil for none. The
+// writing direction an application states is kept for that edit only.
+- (BOOL)show:(nullable NSData *)data list:(uint64_t)list edit:(nullable NSNumber *)edit client:(id)client
+      suppressWindow:(BOOL)suppressWindow NS_SWIFT_NAME(show(_:list:edit:client:suppressWindow:));
+- (BOOL)hide:(uint64_t)list edit:(nullable NSNumber *)edit client:(id)client
+    NS_SWIFT_NAME(hide(_:edit:client:));
 - (void)deactivate:(id)client NS_SWIFT_NAME(deactivate(_:));
 - (nullable NSString *)pinReading:(uint64_t)list NS_SWIFT_NAME(pinReading(_:));
-@property(nonatomic, readonly) BOOL vertical;
+- (BOOL)verticalForEdit:(nullable NSNumber *)edit NS_SWIFT_NAME(vertical(forEdit:));
 @end
 
 NS_ASSUME_NONNULL_END

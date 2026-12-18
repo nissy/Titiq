@@ -59,3 +59,42 @@ TitiqKeyReply *TitiqImmediateReply(BOOL reconvert) {
   output.set_url("https://example.invalid/");
   return [[TitiqKeyReply alloc] initWithOutput:output sent:YES];
 }
+
+@implementation TitiqRaisingTextClient {
+  NSMutableArray<NSValue *> *_reads;
+}
+
+- (instancetype)init {
+  if ((self = [super init])) {
+    _document = @"";
+    _limit = NSUIntegerMax;
+    _reads = [NSMutableArray array];
+  }
+  return self;
+}
+
+- (NSArray<NSValue *> *)reads {
+  return [_reads copy];
+}
+
+- (NSRange)selectedRange {
+  ++_selectionReads;
+  return _selection;
+}
+
+- (NSUInteger)length {
+  ++_lengthReads;
+  return _document.length;
+}
+
+- (NSAttributedString *)attributedSubstringFromRange:(NSRange)range {
+  [_reads addObject:[NSValue valueWithRange:range]];
+  if (_onRead) _onRead();
+  if (range.length > _limit) {
+    [NSException raise:NSRangeException format:@"read of %lu units", static_cast<unsigned long>(range.length)];
+  }
+  if (NSMaxRange(range) > _document.length) return nil;
+  return [[NSAttributedString alloc] initWithString:[_document substringWithRange:range]];
+}
+
+@end

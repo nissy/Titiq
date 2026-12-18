@@ -365,7 +365,7 @@ extension RecoveryTests {
         try rig.key(.character, scriptedReply(commit: "あ", undoID: 3))
         #expect(rig.document.text == "前あ後")
         #expect(rig.requests.count == 1)
-        #expect(rig.document.textReads == 0)
+        #expect(rig.document.protectedReads == 0)
         #expect(rig.core.phase.undoTarget == nil)
     }
 
@@ -385,13 +385,15 @@ extension RecoveryTests {
         rig.document.selection = 4..<5
         try rig.key(.character, scriptedReply("あ"))
         #expect(rig.document.text == "前あしたあ")
-        #expect(rig.document.textReads == 0)
+        #expect(rig.document.protectedReads == 0)
         #expect(rig.document.selectionReads == 0)
     }
 
-    @Test func redrawDoesNotStartANewEditOrSendACommand() throws {
-        let rig = try CoreRig()
-        try rig.key(.character, scriptedReply("会議"))
+    // Also ClickWhileComposingLeavesTheComposition.
+    @Test(arguments: [false, true])
+    func redrawDoesNotStartANewEditOrSendACommand(live: Bool) throws {
+        let rig = try CoreRig(live: live)
+        try rig.key(.character, scriptedReply("会議", live: live))
         let version = rig.core.phase.mark?.version
         rig.clearLog()
         try rig.notify(.cursor(rig.owner))

@@ -11,7 +11,7 @@ extension Core {
     }
 
     private func canReadContext(_ frame: InputContext) -> Bool {
-        (phase.mark == nil || facts.typingTarget != nil) && facts.protection == .normal
+        (phase.mark == nil || facts.typingTarget != nil) && facts.privacy == .normal
             && capabilities.contains([.selectedRange, .surroundingText])
     }
 
@@ -21,10 +21,11 @@ extension Core {
                                     correctionContext: settings.correctionContext,
                                     yenAsBackslash: settings.yenAsBackslash)
         let context = RequestContext(settings: options, capabilities: capabilities,
-            text: facts.protection == .protected ? .protected : .normal(preceding: nil, correctionPreceding: nil),
+            text: facts.privacy == .protected ? .protected : .normal(preceding: nil, correctionPreceding: nil),
             privateInput: nil)
         var request = Request(token: frame.token, id: RequestID(number()), kind: kind,
                               revision: revision, context: context)
+        request.edit = phase.mark?.version.edit
         if case .resetContext = kind, case .activate(let changed) = frame.trigger {
             request.changingOwner = changed
         }
@@ -57,12 +58,17 @@ extension Core {
         case .key(let key), .modifier(let key):
             switch key {
             case .unmapped: return delegate(frame)
-            case .kana: return switchMode(.hiragana, frame)
+            case .kana:
+                tap(key, frame)
+                return switchMode(.hiragana, frame)
             case .eisu:
+                tap(key, frame)
                 if facts.doubleTap { return send(.commitRaw, frame) }
                 return switchMode(phase.mark == nil ? .direct : .halfASCII, frame)
             case .backslash:
                 if mode == .direct && settings.yenAsBackslash {
+                    // The converter never sees this character.
+                    advanceContext()
                     return write(.commit("\\"), frame, then: .finish)
                 }
             case .space, .return, .character, .escape, .delete, .shiftCharacter,
@@ -154,7 +160,7 @@ extension Core {
         if let selected = facts.selected {
             guard reply.result?.text.isEmpty == false || reply.preedit?.text.isEmpty == false
             else { return finish(frame) }
-            return check(.selection(selected, facts.protection), .afterSelection, frame)
+            return check(.selection(selected, facts.privacy), .afterSelection, frame)
         }
         if let url = reply.url, reply.deletion == nil {
             return external(.open(url), frame, then: .applyReply)
@@ -176,6 +182,14 @@ extension Core {
         case .single(let writeAction):
             return write(writeAction, frame, then: .present)
         case .split(let first, let rest, let selection):
+            // The remainder has no proven place once protection changed, so
+            // nothing is split: commit all of it and reset the rest still held
+            // by the session (#257). The reply's caret and Undo describe the
+            // first part only, so the whole commit carries neither.
+            guard facts.splitPath != .blocked else {
+                facts.reply = nil
+                return write(.commit(first + rest), frame, then: .reset)
+            }
             return beginSplit(first, rest, selection, reply, frame)
         }
     }
@@ -193,7 +207,7 @@ extension Core {
             return apply(reply, frame)
         case .afterMode:
             facts.modeTarget = nil
-            if frame.key == .kana && facts.doubleTap { return reedit(frame) }
+            if frame.key == .kana && facts.doubleTap && continues(frame) { return reedit(frame) }
             return finish(frame)
         case .present: return present(frame)
         case .schedule: return afterPresentation(frame)

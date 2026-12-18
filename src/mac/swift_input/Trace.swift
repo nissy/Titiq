@@ -23,6 +23,8 @@ enum Trace {
             case .insertedAtEnd: result = "insertedAtEnd"
             case .unlocatedPrefix: result = "unlocatedPrefix"
             case .notAttempted: result = "notAttempted"
+            case .protectionChanged: result = "protectionChanged"
+            case .unproven: result = "unproven"
             case .confirmed: result = "confirmed"
             case .prefix(let origin): result = "prefix(\(origin.rawValue))"
             case .targetChanged: result = "targetChanged"
@@ -36,6 +38,7 @@ enum Trace {
     static func step(_ step: Step) -> String {
         switch step {
         case .idle: return "idle"
+        case .openEmptyWordRegister: return "openEmptyWordRegister"
         case .finish(let result): return "finish \(result)"
         case .perform(.send(let request)):
             let name: String

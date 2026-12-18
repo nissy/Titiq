@@ -6,14 +6,8 @@ import Testing
 
 extension CoreRig {
     func resolve(_ query: RecoveryQuery) -> RecoveryResult {
-        if document.secure {
-            guard query.protection == .protected else { return .interrupted }
-            return HostAdapter.resolveProtectedMark(document.underline, query: query)
-        }
         let sender = document
-        return host.recover(query, client: DocumentClient(sender)) {
-            self.document === sender && !sender.secure
-        }
+        return host.recover(query, client: DocumentClient(sender)) { self.document === sender }
     }
 }
 
@@ -40,10 +34,24 @@ struct InterruptedTests {
         try #require(rig.document.mark == (moved == nil ? 1..<5 : nil))
         try #require(rig.requests.count == 1)
         try #require(rig.writes.isEmpty)
-        try #require(rig.document.textReads == 0)
+        try #require(rig.document.protectedReads == 0)
         try #require(rig.core.candidate == nil)
         rig.clearLog()
         return rig
+    }
+
+    // #259: hiding the window of an interrupted mark keeps its edit, so a
+    // stated writing direction lasts for the key that resumes it.
+    @Test(arguments: [false, true])
+    func interruptedMarkHidesUnderItsEdit(live: Bool) throws {
+        let rig = try CoreRig(live: live)
+        try rig.key(.character, scriptedReply("きょうは"))
+        let edit = try #require(rig.core.phase.mark?.version.edit)
+        rig.presentedEdits = []
+        rig.duringSend = { $0.document.secure = true }
+        try #require(try rig.key(.return, failed) == .consumed)
+        try #require(rig.document.mark == 1..<5)
+        #expect(rig.presentedEdits == [edit])
     }
 
     @Test(arguments: [false, true])
@@ -88,7 +96,7 @@ struct InterruptedTests {
         #expect(b.mark == 4..<5)
         #expect(a.selectedRangeReads == reads.0)
         #expect(b.selectedRangeReads == reads.1)
-        #expect(a.textReads + b.textReads == 0)
+        #expect(a.protectedReads + b.protectedReads == 0)
     }
 
     @Test(arguments: [false, true], [false, true])
@@ -256,7 +264,7 @@ extension InterruptedTests {
         #expect(rig.requests.map(\.context.text) == [.protected])
         #expect(rig.writes.isEmpty)
         #expect(doc.selectedRangeReads == reads)
-        #expect(doc.textReads == 0)
+        #expect(doc.protectedReads == 0)
         #expect(doc.text == "前きょうは後段")
         #expect(doc.selection == position)
         #expect(doc.mark == nil)
@@ -271,7 +279,7 @@ extension InterruptedTests {
         let answer = try rig.key(.character, failed, character: "i")
         #expect(answer == .consumed)
         #expect(rig.requests.count == 1)
-        #expect(rig.document.textReads == 0)
+        #expect(rig.document.protectedReads == 0)
         #expect(rig.writes.isEmpty)
         #expect(rig.document.text == "前きょうは後")
         #expect(rig.document.mark == 1..<5)
@@ -296,7 +304,7 @@ extension InterruptedTests {
         #expect(doc.text == "前あした後")
         #expect(doc.mark == 1..<4)
         #expect(doc.selectedRangeReads == reads)
-        #expect(doc.textReads == 0)
+        #expect(doc.protectedReads == 0)
     }
 }
 
@@ -443,7 +451,7 @@ extension InterruptedTests {
                 if secure {
                     #expect(rig.requests.map(\.context.text) == [.protected])
                     #expect(doc.selectedRangeReads == reads)
-                    #expect(target.textReads == 0)
+                    #expect(target.protectedReads == 0)
                     if doc !== target { #expect(target.selectedRangeReads == 0) }
                 }
                 if moved != nil || doc !== target {
@@ -460,7 +468,7 @@ extension InterruptedTests {
                         #expect(target.text == expected)
                         if secure {
                             #expect(doc.selectedRangeReads == reads)
-                            #expect(doc.textReads == 0)
+                            #expect(doc.protectedReads == 0)
                         }
                     }
                 }
@@ -536,7 +544,7 @@ extension InterruptedTests {
             #expect(doc.mark == nil)
             #expect(doc.text == "前きょうは後")
             #expect(doc.selectedRangeReads == reads)
-            #expect(doc.textReads == 0)
+            #expect(doc.protectedReads == 0)
             #expect(rig.core.phase.mark == nil)
             #expect(rig.core.candidate == nil)
         }
@@ -577,9 +585,11 @@ extension InterruptedTests {
         guard case .perform(.observe(let token)) = rig.step(.key(rig.owner, .character)) else {
             throw CoreRig.Failure.unexpectedCommand
         }
-        // A protection transition revokes the selection before dispatch.
+        // A protection transition revokes the selection before dispatch. The
+        // field is looked at once more under the new protection (#257).
         doc.secure = true
-        guard case .perform(.send(let request)) = rig.step(.observed(token, .changed)),
+        guard case .perform(.observe(let again)) = rig.step(.observed(token, .changed)),
+              case .perform(.send(let request)) = rig.step(.observed(again, doc.observation)),
               case .key = request.kind, rig.core.beginRequest(request) else {
             throw CoreRig.Failure.unexpectedCommand
         }
@@ -592,7 +602,7 @@ extension InterruptedTests {
         #expect(doc.text == "前きょうは後段")
         #expect(doc.selection == 5..<7)
         #expect(doc.mark == nil)
-        #expect(doc.textReads == 0)
+        #expect(doc.protectedReads == 0)
         #expect(rig.writes.isEmpty)
         #expect(!rig.log.contains(.check))
     }
@@ -616,7 +626,7 @@ extension InterruptedTests {
         #expect(rig.core.phase.mark?.text == "新")
         #expect(!rig.log.contains(.commit))
         #expect(doc.selectedRangeReads == reads)
-        #expect(doc.textReads == 0)
+        #expect(doc.protectedReads == 0)
     }
 }
 
@@ -645,7 +655,7 @@ extension InterruptedTests {
         #expect(doc.text == "前" + current + "い後")
         #expect(doc.mark == 4..<5)
         #expect(doc.selectedRangeReads == reads)
-        #expect(doc.textReads == 0)
+        #expect(doc.protectedReads == 0)
     }
 }
 
@@ -890,7 +900,8 @@ extension InterruptedTests {
         try #require(plan.target == .selection(span) && plan.protection == .protected)
         // Use the same protected destination proof and controlled document
         // write as CoreRig, without changing the process's actual protection.
-        let destination = HostAdapter.recoveryDestination(plan, client: DocumentClient(doc)) {
+        let host = HostAdapter(capabilities: rig.core.capabilities) { doc.secure }
+        let destination = host.recoveryDestination(plan, client: DocumentClient(doc)) {
             rig.core.isCurrent(plan.token) && doc.secure
         }
         guard case .some(.protected) = destination, case .commit("あい") = plan.action,

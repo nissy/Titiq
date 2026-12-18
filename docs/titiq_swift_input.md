@@ -103,7 +103,7 @@ SPDX-License-Identifier: BSD-3-Clause
 - **A の派生検査**　下線なしで `HALF_ASCII` が返る場合は[直入力への切替と次打](#下線をどう扱うか)を別に検査する。自動で A の期待値を当てはめない。
 
 [選択範囲の再変換](titiq_input.md#editing-a-selection-on-mac)では設定がオンでもこの編集だけライブ無効。
-[Space の違い](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/session/session.cc#L3715-L3748)は現在の入力段階で決まる。R と R_READY はともに追加入力・削除だけで自動変換せず、Esc で原文を戻す。編集終了後の通常入力で元の設定に戻る。
+[Space の違い](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/session/session.cc#L3715-L3748)は現在の入力段階で決まる（比較元）。現行の判断の場所は[入力表の First list](titiq_input.md#where-to-change-behaviour)、D の補正表示中と削除後の保留の違いは[入力表の D 行](titiq_input.md#titiq-input-states-and-keys)を参照する。R と R_READY はともに追加入力・削除だけで自動変換せず、Esc で原文を戻す。編集終了後の通常入力で元の設定に戻る。
 
 - **R（読み準備前）**　原文の表記から始める。Space でその時点の編集内容の読みを調べ、候補一覧を開く。読みの取得や変換に失敗したら編集とカーソルを保つ。
 - **R_READY（読み準備後）**　RC で Esc を押すか、Ctrl+K・F7 などで読みを準備した場合。Space は B と同じ変換と初回一覧設定を使う。
@@ -125,7 +125,7 @@ SPDX-License-Identifier: BSD-3-Clause
 [統合版の検査](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/session/session_test.cc#L27989-L28030)では Space 1回の「今日は」と2回の「きょうは」の両方で、続けて i を2回打ち、前の語の確定範囲と残る読みを比べる。
 Mac 標準で確認できたのは未確定範囲の差。手動で変えた文節境界を保つ根拠は #55。F・RC に差を広げない。
 
-**現行の分岐**　Swift 版が[英数の単打を受ける](../src/mac/swift_input/KeyRouting.swift#L58-L63)と、下線があれば半角英数、なければ直入力への[切り替え](../src/mac/swift_input/Mode.swift#L35-L43)を求める。
+**現行の分岐**　Swift 版が[英数の単打を受ける](../src/mac/swift_input/KeyRouting.swift#L59-L67)と、下線があれば半角英数、なければ直入力への[切り替え](../src/mac/swift_input/Mode.swift#L35-L43)を求める。
 「下線なし」を切り替えの前提にしたのは[旧試作の `requestMode`](https://github.com/nissy/Titiq/blob/368810600223eadb7c37a27c0c71702b3cc9f6cc/src/mac/lifecycle_trial/ModeTransition.swift)。
 
 **実動は要再確認**　F・RC の追加入力と下線中の英数切替後の次打は、[#223](https://github.com/nissy/Titiq/issues/223) で統合版の同じ操作と比較する。
@@ -300,7 +300,7 @@ A の派生として、両設定で OFF の成功・失敗と切替自体の中�
 
 ### 復旧中の次の一打
 
-**利用者に見える変更が未承認の3場面**　再変換で下線が拒否された後の Space、部分確定で挿入先が取れないときの Return、残りの下線に打鍵が割り込む場合は、[変更条件](titiq_swift_design.md#第3回コードレビューの合意と変更理由)に従う。統合版の返却先は維持するが、[両版で失敗した試験](titiq_swift_port.md#同一操作列の比較)を合格扱いにしない。
+**当時未承認だった3場面**　扱いは[2026-12-17 の決定](titiq_swift_port.md#未決だった3場面の決定2026-12-17)による。以下は統合版の比較記録。再変換で下線が拒否された後の Space、部分確定で挿入先が取れないときの Return、残りの下線に打鍵が割り込む場合は、[変更条件](titiq_swift_design.md#第3回コードレビューの合意と変更理由)に従う。統合版の返却先は維持するが、[両版で失敗した試験](titiq_swift_port.md#同一操作列の比較)を合格扱いにしない。
 
 **既存の本文保護試験との境界**　クリック後などに元の下線の照合が失敗し、同じ打鍵の処理中に現在の本文も別の挿入先も確認できない場合は、その打鍵による置換を止める。変更後の「東京」が Return によって消える反例を [rejectedProofOfChangedMarkStopsTheOldRequest](../src/mac/swift_input/tests/CoreTests.swift) で保持する。統合版の同一欄への返却と差があるため、実アプリで次の打鍵まで要確認。すでに中断中の新しい打鍵と区別する。
 

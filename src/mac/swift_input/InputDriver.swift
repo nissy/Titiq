@@ -93,10 +93,18 @@ public final class InputDriver: NSObject {
         run(.reedit(owner), sender)
     }
 
+    // The word register always opens. Without a field that this input
+    // owns, it opens empty, as Core answers for a field it cannot read now.
     @objc(registerWord:)
-    public func registerWord(_ sender: AnyObject) {
-        guard let owner = core.owner, owns(owner, sender) else { return }
+    public func registerWord(_ sender: AnyObject?) {
+        guard let sender, let owner = core.owner, owns(owner, sender) else { return openEmptyWordRegister() }
         run(.registerWord(owner), sender)
+    }
+
+    private func openEmptyWordRegister() {
+        if let tool = ExternalAction.emptyWordRegister {
+            _ = TitiqToolActions.launch(tool.mode, selection: tool.selection)
+        }
     }
 
     @objc(outputResult:client:)
@@ -147,6 +155,9 @@ public final class InputDriver: NSObject {
                 event = Event(uptimeNanoseconds: DispatchTime.now().uptimeNanoseconds, kind: result)
             case .finish(let disposition): return disposition
             case .idle: return nil
+            case .openEmptyWordRegister:
+                openEmptyWordRegister()
+                return nil
             }
         }
     }
@@ -164,23 +175,23 @@ public final class InputDriver: NSObject {
             guard valid(token) else { return .settingsRefreshed(token, nil) }
             let settings = link.configure(client: sender, capabilities: caps, mode: core.mode)
             return .settingsRefreshed(token, valid(token) ? settings : nil)
-        case .external(let token, let action):
+        case .external(let token, .open(let url)):
             guard valid(token) else { return .externalDone(token) }
-            switch action {
-            case .open(let url):
-                let bundle = TitiqFieldBundle(sender)
-                if valid(token) { _ = TitiqToolActions.open(url, from: bundle) }
-            case .launch(let mode, let selection):
-                let text = HostAdapter.protection == .normal ? selection : nil
-                _ = TitiqToolActions.launch(mode, selection: text)
+            let bundle = TitiqFieldBundle(sender)
+            if valid(token) { _ = TitiqToolActions.open(url, from: bundle) }
+            return .externalDone(token)
+        case .external(let token, let action):
+            if let tool = action.launch(current: valid(token), normal: host.protection == .normal) {
+                _ = TitiqToolActions.launch(tool.mode, selection: tool.selection)
             }
             return .externalDone(token)
         case .recover(let token, let query):
             return .recovered(token, host.recover(query, client: sender) { valid(token) })
         case .observe(let token):
             let observation = host.observe(sender) { valid(token) }
-            if case .normal(_, .value) = observation, valid(token) {
-                let length = HostAdapter.documentLength(sender) { valid(token) }
+            // The caret can still become readable in the check before a write.
+            if case .normal(_, let caret) = observation, caret != .forbidden, valid(token) {
+                let length = host.documentLength(sender) { valid(token) }
                 core.observeLength(length, for: token)
             }
             return .observed(token, observation)
@@ -198,7 +209,7 @@ public final class InputDriver: NSObject {
         case .present(let token, let presentation):
             guard valid(token) else { return .presented(token, succeeded: false) }
             switch presentation {
-            case .showCandidates(let list, _, _): displayed = (token, list)
+            case .showCandidates(let list, _, _, _): displayed = (token, list)
             case .hideCandidates: displayed = nil
             case .mode: break
             }
@@ -232,39 +243,18 @@ public final class InputDriver: NSObject {
         if request.changingOwner {
             guard link.prepare(), current() else { return cancelled }
         }
+        let host = HostAdapter(capabilities: request.context.capabilities)
         func sameTypingTarget() -> Bool {
             guard let target = request.typingTarget else { return true }
-            return current() && HostAdapter.matchesTypingTarget(target, client: sender, current: current)
+            return current() && host.matchesTypingTarget(target, client: sender, current: current)
         }
-        var context = request.context
-        let host = HostAdapter(capabilities: context.capabilities)
-        if case .reconvert(let original) = request.kind {
-            let protection: Protection = context.text == .protected ? .protected : .normal
-            func stable() -> Bool { current() && HostAdapter.protection == protection }
-            guard stable() else { return cancelled }
-            if protection == .normal {
-                guard let checked = host.context(sender, settings: context.settings,
-                    correctionLength: link.reconversionLength, current: stable) else { return cancelled }
-                context = checked
-            }
-            guard stable(), host.selection(sender, protection: protection, current: stable)
-                == .value(original), stable() else { return cancelled }
-        } else {
-            if let length = request.precedingLength {
-                guard let value = host.context(sender, settings: context.settings,
-                    correctionLength: length, current: current) else { return cancelled }
-                context = value
-            }
-            if HostAdapter.protection == .protected {
-                context = RequestContext(settings: context.settings, capabilities: context.capabilities,
-                                         text: .protected, privateInput: context.privateInput)
-            }
-        }
+        guard let context = host.requestContext(sender, request: request,
+            reconversionLength: link.reconversionLength, current: current) else { return cancelled }
         var actual = request
         actual.context = context
         guard sameTypingTarget(), current(), core.beginRequest(actual),
               let reply = link.send(actual, event: key) else { return cancelled }
         let verified = sameTypingTarget()
-        return .replied(token, request.id, reply, protection: HostAdapter.protection, targetValid: verified)
+        return .replied(token, request.id, reply, protection: host.protection, targetValid: verified)
     }
 }

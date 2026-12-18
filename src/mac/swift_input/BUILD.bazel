@@ -4,7 +4,7 @@
 load("@rules_python//python:defs.bzl", "py_test")
 load("@rules_swift//swift:swift_library.bzl", "swift_library")
 load("@rules_swift//swift:swift_test.bzl", "swift_test")
-load("//:build_defs.bzl", "mozc_objc_library", "mozc_objc_test", "mozc_py_binary")
+load("//:build_defs.bzl", "mozc_cc_library", "mozc_cc_test", "mozc_objc_library", "mozc_objc_test", "mozc_py_binary")
 
 package(default_visibility = ["//visibility:private"])
 
@@ -26,6 +26,15 @@ TRACE_DEFINES = select({
     ":trace_synthetic_input": ["TITIQ_SWIFT_TRACE"],
     "//conditions:default": [],
 })
+
+# Pure C++ so that it stays out of the Swift module and runs without IMK.
+mozc_cc_library(
+    name = "renderer_layout",
+    srcs = ["RendererLayout.cc"],
+    hdrs = ["RendererLayout.h"],
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = ["//protocol:renderer_cc_proto"],
+)
 
 mozc_objc_library(
     name = "bridge",
@@ -55,6 +64,7 @@ mozc_objc_library(
         "InputMethodKit",
     ],
     deps = [
+        ":renderer_layout",
         "//base:const",
         "//base/mac:mac_process",
         "//base/mac:mac_util",
@@ -150,6 +160,38 @@ mozc_objc_test(
     ],
 )
 
+# The renderer bridge's geometry and writing direction, without IMK (#259, #260).
+mozc_cc_test(
+    name = "renderer_layout_test",
+    size = "small",
+    srcs = ["tests/RendererLayout_test.cc"],
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = [
+        ":renderer_layout",
+        "//protocol:renderer_cc_proto",
+        "//testing:gunit_main",
+    ],
+)
+
+# The settings each field reads, with the conversion client replaced.
+mozc_objc_test(
+    name = "mozc_bridge_test",
+    size = "small",
+    srcs = ["tests/MozcBridge_test.mm"],
+    sdk_frameworks = [
+        "AppKit",
+        "Carbon",
+    ],
+    deps = [
+        ":bridge",
+        "//client",
+        "//client:client_mock",
+        "//protocol:commands_cc_proto",
+        "//protocol:config_cc_proto",
+        "//testing:gunit_main_objc",
+    ],
+)
+
 mozc_objc_test(
     name = "tool_actions_test",
     size = "small",
@@ -222,13 +264,19 @@ swift_test(
         "tests/FakeSession.swift",
         "tests/GeneratedSequenceTests.swift",
         "tests/InterruptedTests.swift",
+        "tests/KeySequenceTests.swift",
         "tests/MatrixCases.swift",
         "tests/MatrixReplayTests.swift",
+        "tests/PrecedingTextTests.swift",
+        "tests/ProtectionChangeTests.swift",
+        "tests/ReceiverTests.swift",
         "tests/RecoveryTests.swift",
         "tests/ReplyTests.swift",
         "tests/SplitSafetyTests.swift",
         "tests/TextEditTraceReplay.swift",
+        "tests/ToolAndDisplayTests.swift",
         "tests/TransitionTests.swift",
+        "tests/UndoSafetyTests.swift",
         "tests/WriteBoundaryTests.swift",
     ],
     target_compatible_with = ["@platforms//os:macos"],
