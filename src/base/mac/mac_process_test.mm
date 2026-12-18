@@ -4,9 +4,9 @@
 #import "base/mac/mac_process.h"
 
 #import <Cocoa/Cocoa.h>
-#import <objc/runtime.h>
 
 #include "base/const.h"
+#include "base/mac/mac_process_testing.h"
 #include "base/mac/mac_util.h"
 #include "testing/gunit.h"
 
@@ -37,68 +37,71 @@ TEST(MacProcessTest, AnotherModeOpensTheToolWithOnlyItsMode) {
   EXPECT_TRUE([other.environment isEqualToDictionary:@{@"FLAGS_mode" : @"some_mode"}]);
 }
 
-// Replaces the launch boundary of NSWorkspace for one test so that nothing
-// opens, whatever is installed. The fake reports a failed launch.
-// It completes synchronously, unlike NSWorkspace; the completion only logs.
-SEL Launch() { return @selector(openApplicationAtURL:configuration:completionHandler:); }
-
-class FakeLaunch {
- public:
-  FakeLaunch() {
-    method_ = class_getInstanceMethod(object_getClass(NSWorkspace.sharedWorkspace), Launch());
-    original_ = method_getImplementation(method_);
-    stub_ = imp_implementationWithBlock(
-        ^(id, NSURL *url, NSWorkspaceOpenConfiguration *configuration,
-          void (^completion)(NSRunningApplication *, NSError *)) {
-          ++calls;
-          url_ = url;
-          configuration_ = [configuration copy];
-          if (completion) completion(nil, [NSError errorWithDomain:NSCocoaErrorDomain code:4 userInfo:nil]);
-        });
-    method_setImplementation(method_, stub_);
-  }
-  FakeLaunch(const FakeLaunch &) = delete;
-  FakeLaunch &operator=(const FakeLaunch &) = delete;
-  ~FakeLaunch() {
-    method_setImplementation(method_, original_);
-    imp_removeBlock(stub_);
-  }
-  bool Installed() const { return [NSWorkspace.sharedWorkspace methodForSelector:Launch()] == stub_; }
-
-  int calls = 0;
-  NSURL *url_ = nil;
-  NSWorkspaceOpenConfiguration *configuration_ = nil;
-
- private:
-  Method method_;
-  IMP original_;
-  IMP stub_;
-};
-
-// The request is made and true is returned even when the launch fails later.
+// FakeMacLauncher records the request and opens nothing, whatever is
+// installed. True means the request was made; whether the launch succeeds is
+// known only later, inside the launcher.
 TEST(MacProcessTest, ATitiqToolIsRequestedWithItsEnvironmentFromItsOwnBundle) {
-  FakeLaunch launch;
-  ASSERT_TRUE(launch.Installed());
+  FakeMacLauncher launch;
   NSDictionary *selection = @{@"TITIQ_TEST_SELECTION" : @"value"};
   EXPECT_TRUE(LaunchWordRegisterDialog(selection));
-  EXPECT_EQ(launch.calls, 1);
-  EXPECT_TRUE([launch.url_.lastPathComponent isEqualToString:@"WordRegisterDialog.app"]);
-  EXPECT_TRUE([launch.configuration_.environment isEqualToDictionary:selection]);
-  EXPECT_FALSE(launch.configuration_.allowsRunningApplicationSubstitution);
-  EXPECT_TRUE(launch.configuration_.activates);
-  EXPECT_FALSE(launch.configuration_.createsNewApplicationInstance);
+  EXPECT_EQ(launch.applications, 1);
+  EXPECT_TRUE([launch.url.lastPathComponent isEqualToString:@"WordRegisterDialog.app"]);
+  EXPECT_TRUE([launch.configuration.environment isEqualToDictionary:selection]);
+  EXPECT_FALSE(launch.configuration.allowsRunningApplicationSubstitution);
+  EXPECT_TRUE(launch.configuration.activates);
+  EXPECT_FALSE(launch.configuration.createsNewApplicationInstance);
 }
 
 TEST(MacProcessTest, AnotherApplicationMayBeSubstitutedAndAnEmptyPathIsRefused) {
-  FakeLaunch launch;
-  ASSERT_TRUE(launch.Installed());
+  FakeMacLauncher launch;
   EXPECT_TRUE(MacProcess::OpenApplication("/nonexistent-titiq-test/Other.app"));
-  EXPECT_EQ(launch.calls, 1);
-  EXPECT_TRUE([launch.url_.path isEqualToString:@"/nonexistent-titiq-test/Other.app"]);
-  EXPECT_EQ(launch.configuration_.environment.count, 0u);
-  EXPECT_TRUE(launch.configuration_.allowsRunningApplicationSubstitution);
+  EXPECT_EQ(launch.applications, 1);
+  EXPECT_TRUE([launch.url.path isEqualToString:@"/nonexistent-titiq-test/Other.app"]);
+  EXPECT_EQ(launch.configuration.environment.count, 0u);
+  EXPECT_TRUE(launch.configuration.allowsRunningApplicationSubstitution);
   EXPECT_FALSE(MacProcess::OpenApplication(""));
-  EXPECT_EQ(launch.calls, 1);
+  EXPECT_EQ(launch.applications, 1);
+}
+
+TEST(MacProcessTest, LinksGoThroughTheLauncher) {
+  FakeMacLauncher launch;
+  EXPECT_TRUE(MacProcess::OpenURL([NSURL URLWithString:@"https://example.invalid/"]));
+  EXPECT_TRUE(MacProcess::OpenBrowserForMac("https://example.invalid/page"));
+  EXPECT_EQ(launch.urls, 2);
+  EXPECT_TRUE([launch.url.absoluteString isEqualToString:@"https://example.invalid/page"]);
+  launch.open_url_result = false;
+  EXPECT_FALSE(MacProcess::OpenURL(launch.url));
+  EXPECT_FALSE(MacProcess::OpenURL(nil));
+  EXPECT_EQ(launch.urls, 3);
+}
+
+// #282: a process that did not enable launching opens nothing, whatever it
+// asks for, and every request is counted.
+TEST(MacProcessTest, NothingOpensUntilTheProcessEnablesIt) {
+  const int before = RefusedMacLaunches();
+  EXPECT_FALSE(LaunchWordRegisterDialog(@{@"TITIQ_TEST_SELECTION" : @"value"}));
+  EXPECT_FALSE(MacProcess::LaunchMozcTool("config_dialog"));
+  EXPECT_FALSE(MacProcess::OpenApplication("/nonexistent-titiq-test/Other.app"));
+  EXPECT_FALSE(MacProcess::OpenURL([NSURL URLWithString:@"https://example.invalid/"]));
+  EXPECT_FALSE(MacProcess::OpenBrowserForMac("https://example.invalid/"));
+  EXPECT_EQ(RefusedMacLaunches(), before + 5);
+  // Only the kind is kept, never the rest of the URL.
+  EXPECT_EQ(LastRefusedMacLaunch(), "url https");
+  EXPECT_FALSE(MacProcess::OpenApplication("/nonexistent-titiq-test/Other.app"));
+  EXPECT_EQ(LastRefusedMacLaunch(), "application");
+  EXPECT_FALSE(MacProcess::LaunchMozcTool("config_dialog"));
+  EXPECT_EQ(LastRefusedMacLaunch(), "application ConfigDialog.app");
+}
+
+TEST(MacProcessTest, AnInnerFakeGivesTheOuterOneBack) {
+  FakeMacLauncher outer;
+  {
+    FakeMacLauncher inner;
+    EXPECT_TRUE(MacProcess::OpenURL([NSURL URLWithString:@"https://example.invalid/"]));
+    EXPECT_EQ(inner.urls, 1);
+  }
+  EXPECT_TRUE(MacProcess::OpenURL([NSURL URLWithString:@"https://example.invalid/"]));
+  EXPECT_EQ(outer.urls, 1);
 }
 
 }  // namespace

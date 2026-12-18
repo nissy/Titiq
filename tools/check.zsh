@@ -459,12 +459,14 @@ run() {
 skip() { results+="SKIP $1 ($2)"; }
 
 stage_input() { zsh -f "$HERE/check_input.zsh"; }
+stage_launch() { zsh -f "$HERE/check_launch.zsh"; }
 stage_check_tests() {
   zsh -f "$HERE/check_input_test.zsh" && zsh -f "$HERE/check_selection_test.zsh"
 }
 
 cd $ROOT
 run "Swift input boundaries" stage_input
+run "Launch boundary" stage_launch
 run swiftlint stage_swiftlint
 run buildifier stage_buildifier
 if (( lint_only )); then

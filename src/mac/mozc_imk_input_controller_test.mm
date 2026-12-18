@@ -50,6 +50,7 @@
 #include "absl/log/log.h"
 #include "base/const.h"
 #include "base/mac/mac_process.h"
+#include "base/mac/mac_process_testing.h"
 #include "base/mac/mac_util.h"
 #include "client/client_mock.h"
 #include "protocol/candidate_window.pb.h"
@@ -414,11 +415,6 @@ MATCHER_P(Type, type, "") { return arg.type() == type; }
 MATCHER_P(CompositionMode, mode, "") { return arg.composition_mode() == mode; }
 MATCHER_P(Text, text, "") { return arg.text() == text; }
 
-int gOpenURLCount = 0;
-BOOL openURL_test(id self, SEL selector, NSURL *url) {
-  gOpenURLCount++;
-  return true;
-}
 
 class MockRenderer : public renderer::RendererInterface {
  public:
@@ -458,10 +454,6 @@ class MozcImkInputControllerTest : public testing::Test {
   void SetUp() override {
     mock_server_ = [[MockIMKServer alloc] init];
     mock_client_ = [[MockClient alloc] init];
-    // setup workspace
-    Method method = class_getInstanceMethod([NSWorkspace class], @selector(openURL:));
-    method_setImplementation(method, reinterpret_cast<IMP>(openURL_test));
-    gOpenURLCount = 0;
 
     SetUpController();
   }
@@ -2913,17 +2905,18 @@ TEST_F(MozcImkInputControllerTest,
 }
 
 TEST_F(MozcImkInputControllerTest, OpenLink) {
-  EXPECT_EQ(gOpenURLCount, 0);
+  FakeMacLauncher launcher;
+  EXPECT_EQ(launcher.urls, 0);
   [controller_ openLink:[NSURL URLWithString:@"http://www.example.com/"]];
   // openURL is invoked
-  EXPECT_EQ(gOpenURLCount, 1);
+  EXPECT_EQ(launcher.urls, 1);
   // Change to the unsecure bundle ID
   ResetClientBundleIdentifier(@"com.apple.securityagent");
   // The counter does not change during the initialization
-  EXPECT_EQ(gOpenURLCount, 1);
+  EXPECT_EQ(launcher.urls, 1);
   [controller_ openLink:[NSURL URLWithString:@"http://www.example.com/"]];
   // openURL is not invoked
-  EXPECT_EQ(gOpenURLCount, 1);
+  EXPECT_EQ(launcher.urls, 1);
 }
 
 // Only touch the three registration keys in this test process. Never print
@@ -2956,48 +2949,28 @@ class WordRegistrationTest : public MozcImkInputControllerTest {
   enum Route { Menu, Key, Generic, Settings };
 
   void WithLauncher(void (^test)()) {
-    NSWorkspace *workspace = NSWorkspace.sharedWorkspace;
-    const SEL launch = @selector(openApplicationAtURL:configuration:completionHandler:);
-    Method method = class_getInstanceMethod(object_getClass(workspace), launch);
-    ASSERT_TRUE(method != nullptr);
-    const IMP original = method_getImplementation(method);
-    ASSERT_TRUE(original != nullptr);
-
-    const RegistrationValues saved = RegistrationEnvironment();
-    const IMP stub = imp_implementationWithBlock(^(
-        id, NSURL *url, NSWorkspaceOpenConfiguration *configuration,
-        void (^completion)(NSRunningApplication *, NSError *)) {
+    FakeMacLauncher launcher;
+    launcher.on_application = [&] {
       ++calls_;
       EXPECT_TRUE(RegistrationEnvironment() == parent_);
-      NSDictionary *environment = configuration.environment;
-      EXPECT_TRUE([url.lastPathComponent isEqualToString:expected_app_]);
-      EXPECT_FALSE(configuration.allowsRunningApplicationSubstitution);
+      NSDictionary *environment = launcher.configuration.environment;
+      EXPECT_TRUE([launcher.url.lastPathComponent isEqualToString:expected_app_]);
+      EXPECT_FALSE(launcher.configuration.allowsRunningApplicationSubstitution);
       EXPECT_EQ(environment.count, expected_word_ ? 1u : 0u);
       if (expected_word_) {
         EXPECT_TRUE([environment[@"TITIQ_REGISTER_WORD"] isEqualToString:expected_word_]);
       }
-      // A launch that fails later reports it here, after the caller returned.
-      if (completion) {
-        completion(succeed_ ? NSRunningApplication.currentApplication : nil,
-                   succeed_ ? nil : [NSError errorWithDomain:NSCocoaErrorDomain code:4 userInfo:nil]);
-      }
-    });
-    ASSERT_TRUE(stub != nullptr);
+    };
+    const RegistrationValues saved = RegistrationEnvironment();
     @try {
-      ASSERT_TRUE(method_setImplementation(method, stub) == original);
-      ASSERT_TRUE([workspace methodForSelector:launch] == stub);
       controller_.secureEventInputStateForTest = 0;
       ASSERT_TRUE(SetRegistrationEnvironment(parent_));
       test();
     } @finally {
-      method_setImplementation(method, original);
-      const bool removed = imp_removeBlock(stub);
-      const bool restored = SetRegistrationEnvironment(saved);
-      EXPECT_TRUE([workspace methodForSelector:launch] == original);
-      EXPECT_TRUE(removed);
-      EXPECT_TRUE(restored);
+      EXPECT_TRUE(SetRegistrationEnvironment(saved));
     }
   }
+
 
   void Check(Route route, NSString *expected) {
     SCOPED_TRACE(route);
@@ -3025,7 +2998,6 @@ class WordRegistrationTest : public MozcImkInputControllerTest {
   }
 
   RegistrationValues parent_{"fake-word", "fake-reading", "fake-initial"};
-  bool succeed_ = true;
 
  private:
   int calls_ = 0;
@@ -3041,9 +3013,10 @@ TEST_F(WordRegistrationTest, WordRegisterScopesTheSelectionToOneLaunch) {
         parent_ = {};
         ASSERT_TRUE(SetRegistrationEnvironment(parent_));
       }
-      for (bool success : {true, false}) {
-        SCOPED_TRACE(success);
-        succeed_ = success;
+      // A second round: nothing of the first launch carries over. Whether a
+      // launch succeeds is known only after it returns (#282).
+      for (int round : {1, 2}) {
+        SCOPED_TRACE(round);
         for (Route route : {Menu, Key}) {
           SetDocument(@"前　単\r語\n例 \t後", NSMakeRange(1, 8));
           Check(route, @"単語例");

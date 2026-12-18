@@ -31,20 +31,112 @@
 
 #import <Cocoa/Cocoa.h>
 
+#include <atomic>
 #include <string>
+#include <utility>
 
+#include "absl/base/thread_annotations.h"
 #include "absl/log/log.h"
 #include "absl/strings/string_view.h"
+#include "absl/synchronization/mutex.h"
 #include "base/const.h"
 #include "base/mac/mac_util.h"
 
 namespace mozc {
 namespace {
 const char kFileSchema[] = "file://";
+
+// The one place that calls NSWorkspace. It never waits: the completion can
+// wait for the user, e.g. for an authorization dialog. A missing application
+// is one of the failures reported there. Only the application's name is
+// logged, never the environment.
+class WorkspaceLauncher final : public MacLauncher {
+ public:
+  void OpenApplication(NSURL *url, NSWorkspaceOpenConfiguration *configuration) override {
+    NSString *name = url.lastPathComponent;
+    [[NSWorkspace sharedWorkspace]
+        openApplicationAtURL:url
+               configuration:configuration
+           completionHandler:^(NSRunningApplication *app, NSError *error) {
+             if (!app) LOG(ERROR) << "Cannot open " << name.UTF8String << ": " << error.code;
+           }];
+  }
+  bool OpenURL(NSURL *url) override { return [[NSWorkspace sharedWorkspace] openURL:url]; }
+};
+
+// Refuses and counts. Records only what kind of thing was asked for: the
+// file name of a Titiq tool, or the URL's scheme. Never another
+// application's path, the rest of a URL nor the environment, which can hold
+// what the user typed.
+std::atomic<int> g_refused{0};
+absl::Mutex g_refused_mutex;
+std::string *g_last_refused ABSL_GUARDED_BY(g_refused_mutex) = nullptr;
+
+class RefusingLauncher final : public MacLauncher {
+ public:
+  void OpenApplication(NSURL *url, NSWorkspaceOpenConfiguration *configuration) override {
+    // Only a tool of this bundle refuses substitution; see
+    // RequestApplicationLaunch.
+    Refuse(configuration.allowsRunningApplicationSubstitution
+               ? std::string("application")
+               : std::string("application ") + (url.lastPathComponent.UTF8String ?: ""));
+  }
+  bool OpenURL(NSURL *url) override {
+    Refuse(std::string("url ") + (url.scheme.UTF8String ?: ""));
+    return false;
+  }
+
+ private:
+  static void Refuse(std::string what) {
+    LOG(ERROR) << "Opening outside this process is not enabled here: " << what;
+    absl::MutexLock lock(&g_refused_mutex);
+    if (!g_last_refused) g_last_refused = new std::string;
+    *g_last_refused = std::move(what);
+    ++g_refused;
+  }
+};
+
+std::atomic<bool> g_enabled{false};
+std::atomic<MacLauncher *> g_testing{nullptr};
+
+// The launcher for one request, and whether it is the refusing one. Read
+// once, so that the answer to the caller matches what was done.
+struct Chosen {
+  MacLauncher &launcher;
+  bool refusing;
+};
+Chosen Launcher() {
+  static WorkspaceLauncher *workspace = new WorkspaceLauncher;
+  static RefusingLauncher *refusing = new RefusingLauncher;
+  if (MacLauncher *testing = g_testing.load()) return {*testing, false};
+  if (g_enabled.load()) return {*workspace, false};
+  return {*refusing, true};
+}
+
+// Asks the launcher to open the application. A Titiq tool opens from the
+// bundle that holds this server, not another copy with the same identifier.
+bool RequestApplicationLaunch(NSURL *url, NSDictionary *environment, bool bundled) {
+  if (!url.fileURL) return false;
+  NSWorkspaceOpenConfiguration *configuration = [NSWorkspaceOpenConfiguration configuration];
+  configuration.environment = environment ?: @{};
+  if (bundled) configuration.allowsRunningApplicationSubstitution = NO;
+  const Chosen chosen = Launcher();
+  chosen.launcher.OpenApplication(url, configuration);
+  return !chosen.refusing;
+}
 }  // namespace
 
+void EnableMacLaunching() { g_enabled = true; }
+MacLauncher *SetMacLauncherForTesting(MacLauncher *launcher) { return g_testing.exchange(launcher); }
+int RefusedMacLaunches() { return g_refused.load(); }
+std::string LastRefusedMacLaunch() {
+  absl::MutexLock lock(&g_refused_mutex);
+  return g_last_refused ? *g_last_refused : std::string();
+}
+
+bool MacProcess::OpenURL(NSURL *url) { return url && Launcher().launcher.OpenURL(url); }
+
 bool MacProcess::OpenBrowserForMac(const absl::string_view url) {
-  bool success = false;
   NSURL *nsURL = nil;
   if (url.starts_with(kFileSchema)) {
     // for making URL from "file://...", use fileURLWithPath
@@ -52,43 +144,19 @@ bool MacProcess::OpenBrowserForMac(const absl::string_view url) {
     NSString *nsStr = [[NSString alloc] initWithBytes:filepath.data()
                                                length:filepath.size()
                                              encoding:NSUTF8StringEncoding];
-    nsURL = [NSURL fileURLWithPath:nsStr];
+    nsURL = nsStr ? [NSURL fileURLWithPath:nsStr] : nil;
   } else {
     NSString *nsStr = [[NSString alloc] initWithBytes:url.data()
                                                length:url.size()
                                              encoding:NSUTF8StringEncoding];
-    nsURL = [NSURL URLWithString:nsStr];
+    nsURL = nsStr ? [NSURL URLWithString:nsStr] : nil;
   }
-  if (nsURL) {
-    success = [[NSWorkspace sharedWorkspace] openURL:nsURL];
-  } else {
+  if (!nsURL) {
     DLOG(ERROR) << "NSURL is not initialized";
+    return false;
   }
-  return success;
+  return OpenURL(nsURL);
 }
-
-namespace {
-// Asks NSWorkspace to open the application and returns without waiting: its
-// completion can wait for the user, e.g. for an authorization dialog. A
-// missing application is one of the failures NSWorkspace reports there. Only
-// the application's name is logged, never the environment.
-bool RequestApplicationLaunch(NSURL *url, NSDictionary *environment, bool bundled) {
-  if (!url.fileURL) return false;
-  NSWorkspaceOpenConfiguration *configuration = [NSWorkspaceOpenConfiguration configuration];
-  configuration.environment = environment ?: @{};
-  // A Titiq tool opens from the bundle that holds this server, not another
-  // copy with the same identifier.
-  if (bundled) configuration.allowsRunningApplicationSubstitution = NO;
-  NSString *name = url.lastPathComponent;
-  [[NSWorkspace sharedWorkspace]
-      openApplicationAtURL:url
-             configuration:configuration
-         completionHandler:^(NSRunningApplication *app, NSError *error) {
-           if (!app) LOG(ERROR) << "Cannot open " << name.UTF8String << ": " << error.code;
-         }];
-  return true;
-}
-}  // namespace
 
 bool MacProcess::OpenApplication(const absl::string_view path) {
   NSString *nsStr = [[NSString alloc] initWithBytes:path.data()

@@ -3029,7 +3029,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   // link behavior should not happen because it can cause some
   // security issues.
   if (CanOpenLink(clientBundle_)) {
-    [[NSWorkspace sharedWorkspace] openURL:url];
+    MacProcess::OpenURL(url);
   }
 }
 
