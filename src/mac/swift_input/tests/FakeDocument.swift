@@ -24,6 +24,10 @@ final class FakeDocument {
     var secure = false
     var readable = true
     var ignoresReplacement = false
+    // WebKit answers a read that runs past the end with the text up to the
+    // end, and one wholly past it with an empty string (TextIterator
+    // resolveCharacterRange); other fakes answer nil.
+    var clipsReads = false
     private(set) var selectionReads = 0
     private(set) var textReads = 0
     // What the application was told, before an implicit target is resolved.
@@ -64,7 +68,11 @@ final class FakeDocument {
 
     private func substring(_ span: DocumentRange) -> String? {
         let source = reportedText.map { Array($0.utf16) } ?? units
-        guard readable, span.length <= readLimit, span.end <= source.count else { return nil }
+        guard readable, span.length <= readLimit else { return nil }
+        if clipsReads, span.location <= source.count {
+            return String(decoding: source[span.location..<min(span.end, source.count)], as: UTF16.self)
+        }
+        guard span.end <= source.count else { return nil }
         return String(decoding: source[span.location..<span.end], as: UTF16.self)
     }
 

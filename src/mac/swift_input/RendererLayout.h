@@ -4,8 +4,10 @@
 #ifndef MOZC_MAC_SWIFT_INPUT_RENDERER_LAYOUT_H_
 #define MOZC_MAC_SWIFT_INPUT_RENDERER_LAYOUT_H_
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <string_view>
 
 #include "protocol/renderer_command.pb.h"
 
@@ -38,11 +40,19 @@ struct LayoutMemory {
   // A stated direction belongs to one edit. No edit is never the same edit.
   std::optional<uint64_t> edit;
   std::optional<bool> vertical;
+  // Units of the mark ahead of the preedit (#211). The reading starts
+  // after them, so a change forgets the reading's left edge.
+  uint32_t held = 0;
 };
 
 // A display or a hide for an edit, or for no edit. A different edit, or
 // none, forgets the direction and the reading's left edge of the previous one.
-void FollowEdit(LayoutMemory &memory, std::optional<uint64_t> edit);
+void FollowEdit(LayoutMemory &memory, std::optional<uint64_t> edit, uint32_t held = 0);
+
+// The converter counts a candidate position in code points (Util::CharsLen
+// in engine_converter.cc); the client counts UTF-16 units. Returns the
+// UTF-16 offset of `points` code points into `text`, at most its length.
+size_t UTF16Offset(std::u16string_view text, uint32_t points);
 
 // The direction to send with a request for this edit.
 bool IsVertical(const LayoutMemory &memory, std::optional<uint64_t> edit);

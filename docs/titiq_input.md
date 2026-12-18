@@ -407,6 +407,21 @@ remainder can no longer be converted, and the commit offers no Undo
 only, so the whole commit uses neither. If the first part was typed with a
 new key, an unfinished romaji letter in it is committed as it is.
 
+A field that reports a document length of 0 while the mark ends later, as
+Safari does, cannot prove where a first part would land when that proof
+needs the length. Decided on 2026-12-18 ([#211](https://github.com/nissy/Titiq/issues/211#issuecomment-7831141157)):
+write no first part there. Keep the whole text marked, the committed first
+part ahead of the remaining clause, in both live modes. The first part is
+*held*: it belongs to this edit only and goes ahead of every later reply of
+the same edit, never ahead of a new destination. Return or a commit writes
+the held part and the result once; Escape or an empty preedit commits the
+held part alone; a commit requested by the application or a tool result
+puts the held part first; a split that protection blocks commits all of it
+and resets. Undo takes back only the session's last commit, the text after
+the held part. The candidate window and the ruby are measured after the
+held part. The converter already committed the first part, so learning is
+the same as in a field with a length.
+
 ### Protection that changes around a write
 
 Decided on 2026-12-18 ([#257](https://github.com/nissy/Titiq/issues/257)). Three rules apply to every

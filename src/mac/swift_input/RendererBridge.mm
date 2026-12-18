@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <string>
 
 #import "mac/renderer_receiver.h"
 #include "mac/swift_input/RendererLayout.h"
@@ -124,8 +125,9 @@ std::optional<titiq::Rectangle> MeasureSpan(id client, NSRange mark, NSUInteger 
 }
 
 template <typename Current>
-std::optional<titiq::Rectangle> MeasureCorrection(id client, NSRange mark, NSString *text,
-                                                  const Output &output, const Current &current) {
+std::optional<titiq::Rectangle> MeasureCorrection(id client, NSRange mark, NSUInteger held,
+                                                  NSString *text, const Output &output,
+                                                  const Current &current) {
   const auto *segment = mozc::renderer::mac::ActiveLiveCorrection(output);
   if (!segment) return std::nullopt;
   NSString *word = [NSString stringWithUTF8String:segment->value().c_str()];
@@ -151,10 +153,21 @@ std::optional<titiq::Rectangle> MeasureCorrection(id client, NSRange mark, NSStr
   } @catch (NSException *) {
     // The character-index API can still locate the word's last fragment.
   }
-  if (!current() || start + tail.location > INT32_MAX) return std::nullopt;
-  const auto line = MeasureLine(client, static_cast<int32_t>(start + tail.location), std::nullopt);
+  // A character index counts from the start of the whole mark.
+  if (!current() || held + start + tail.location > INT32_MAX) return std::nullopt;
+  const auto line =
+      MeasureLine(client, static_cast<int32_t>(held + start + tail.location), std::nullopt);
   if (!line) return std::nullopt;
   return line->box;
+}
+
+// A candidate position in UTF-16 units of the preedit, or the count itself
+// when there is no preedit to convert it with.
+uint64_t PreeditOffset(NSString *text, uint32_t points) {
+  if (!text) return points;
+  std::u16string units(text.length, u'\0');
+  [text getCharacters:reinterpret_cast<unichar *>(units.data()) range:NSMakeRange(0, text.length)];
+  return titiq::UTF16Offset(units, points);
 }
 
 }  // namespace
@@ -286,10 +299,10 @@ std::optional<titiq::Rectangle> MeasureCorrection(id client, NSRange mark, NSStr
   return [self withdraw];
 }
 
-- (BOOL)show:(NSData *)data list:(uint64_t)list edit:(NSNumber *)edit client:(id)client
-      suppressWindow:(BOOL)suppressWindow {
+- (BOOL)show:(NSData *)data list:(uint64_t)list edit:(NSNumber *)edit held:(uint32_t)held
+      client:(id)client suppressWindow:(BOOL)suppressWindow {
   if (![self current:client]) return NO;
-  titiq::FollowEdit(layout_, EditNumber(edit));
+  titiq::FollowEdit(layout_, EditNumber(edit), held);
   if (!data || IsSecureEventInputEnabled()) return [self withdraw];
   [self invalidateList];
   if (!renderer_) {
@@ -305,12 +318,13 @@ std::optional<titiq::Rectangle> MeasureCorrection(id client, NSRange mark, NSStr
   // A successful return here means a display request was scheduled.
   __weak TitiqRendererBridge *weakSelf = self;
   dispatch_async(dispatch_get_main_queue(), ^{
-    [weakSelf display:data revision:revision suppressWindow:suppressWindow];
+    [weakSelf display:data revision:revision held:held suppressWindow:suppressWindow];
   });
   return YES;
 }
 
-- (void)display:(NSData *)data revision:(uint64_t)revision suppressWindow:(BOOL)suppressWindow {
+- (void)display:(NSData *)data revision:(uint64_t)revision held:(uint32_t)held
+    suppressWindow:(BOOL)suppressWindow {
   id client = client_;
   const auto current = [&] {
     return revision == revision_ && [self current:client];
@@ -330,7 +344,23 @@ std::optional<titiq::Rectangle> MeasureCorrection(id client, NSRange mark, NSStr
     return;
   }
   if (suppressWindow) output.clear_candidate_window();
-  const uint32_t position = output.candidate_window().position();
+  NSString *text = nil;
+  if (output.has_preedit()) {
+    NSMutableString *joined = [NSMutableString string];
+    for (const auto &segment : output.preedit().segment()) {
+      NSString *value = [NSString stringWithUTF8String:segment.value().c_str()];
+      if (!value) {
+        [self withdraw];
+        return;
+      }
+      [joined appendString:value];
+    }
+    text = joined;
+  }
+  // The converter counts the position in code points; the client counts
+  // UTF-16 units of the whole mark, held prefix included (#211).
+  const uint64_t position =
+      uint64_t{held} + PreeditOffset(text, output.candidate_window().position());
   const bool reading = output.live_conversion() || output.pre_live_conversion_reading();
   titiq::LayoutMeasures measures;
   // Each query may throw while the application relays out its text. A line
@@ -338,7 +368,8 @@ std::optional<titiq::Rectangle> MeasureCorrection(id client, NSRange mark, NSStr
   // nothing skips the check that the mark still exists.
   @try {
     if (position <= INT32_MAX) {
-      measures.line = MeasureLine(client, position, reading ? layout_.readingLeft : std::nullopt);
+      measures.line = MeasureLine(client, static_cast<int32_t>(position),
+                                  reading ? layout_.readingLeft : std::nullopt);
     }
   } @catch (NSException *) {
     measures.line.reset();
@@ -347,22 +378,14 @@ std::optional<titiq::Rectangle> MeasureCorrection(id client, NSRange mark, NSStr
   // Only a line measured now anchors the ruby, the word and the correction.
   if (measures.line && reading) {
     @try {
-      measures.ruby = position == 0 ? measures.line : MeasureLine(client, 0, std::nullopt);
+      measures.ruby = position == held ? measures.line
+                                       : MeasureLine(client, static_cast<int32_t>(held), std::nullopt);
     } @catch (NSException *) {
       measures.ruby.reset();
     }
     if (!current()) return;
   }
-  if (output.has_preedit()) {
-    NSMutableString *text = [NSMutableString string];
-    for (const auto &segment : output.preedit().segment()) {
-      NSString *value = [NSString stringWithUTF8String:segment.value().c_str()];
-      if (!value) {
-        [self withdraw];
-        return;
-      }
-      [text appendString:value];
-    }
+  if (text) {
     NSRange mark;
     @try {
       mark = [client markedRange];
@@ -376,15 +399,18 @@ std::optional<titiq::Rectangle> MeasureCorrection(id client, NSRange mark, NSStr
       [self withdraw];
       return;
     }
-    if (measures.line && mark.length == text.length && mark.location < NSNotFound - text.length) {
+    // The preedit is the part of the mark after the held prefix.
+    if (measures.line && mark.length >= held && mark.length - held == text.length &&
+        mark.location < NSNotFound - mark.length && position >= held) {
+      const NSRange preedit = NSMakeRange(mark.location + held, text.length);
       @try {
-        measures.span = MeasureSpan(client, mark, position, measures.line->box, current);
+        measures.span = MeasureSpan(client, preedit, position - held, measures.line->box, current);
       } @catch (NSException *) {
         // Bounds are optional. The line rectangle remains valid.
       }
       if (!current()) return;
       @try {
-        measures.correction = MeasureCorrection(client, mark, text, output, current);
+        measures.correction = MeasureCorrection(client, preedit, held, text, output, current);
       } @catch (NSException *) {
         // The correction is optional too.
       }

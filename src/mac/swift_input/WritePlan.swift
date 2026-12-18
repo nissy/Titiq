@@ -18,7 +18,8 @@ extension Core {
             } else {
                 edit = plan.immediate?.edit ?? prior.mark?.version.edit
             }
-            let mark = makeMark(text, selection, plan.styling, plan.expectedChange, edit, preview)
+            var mark = makeMark(text, selection, plan.styling, plan.expectedChange, edit, preview)
+            mark.held = plan.held
             return preview == nil ? .editing(mark) : .recovering(mark)
         case .commit(let text):
             if plan.recovery != nil || plan.undoRollback != nil { return prior }
@@ -109,7 +110,7 @@ extension Core {
     // a mark must never replace the original anchor.
     func write(_ action: WriteAction, _ frame: InputContext, then next: FollowUp,
                suffix: WritePlan.Suffix? = nil, preview: Committed? = nil,
-               splitOrigin: TitiqSplitOrigin = .unknown, again: Bool = false) -> Step {
+               splitOrigin: TitiqSplitOrigin = .unknown, again: Bool = false, held: Int = 0) -> Step {
         let old = phase.mark
         let origin: DocumentRange?
         let target: WriteTarget
@@ -166,6 +167,7 @@ extension Core {
                              anchor: anchor)
         plan.split = suffix.map(WritePlan.Split.prefix)
         plan.plannedAgain = again
+        plan.held = held
         if let fresh = facts.typingTarget { plan.recovery = .typing(fresh) }
         if case .commit = action, facts.reply?.privateInput != true, !stale {
             plan.undoID = facts.reply?.result?.undoID
@@ -176,7 +178,7 @@ extension Core {
             plan.styling = pending.styling
             plan.splitOrigin = splitOrigin
         } else {
-            plan.styling = MarkStyle(facts.reply)
+            plan.styling = held > 0 ? MarkStyle(MarkStyle(facts.reply), shiftedBy: held) : MarkStyle(facts.reply)
             if preview != nil {
                 plan.verification = .undoPreview
             } else if facts.selected == nil {
@@ -206,7 +208,7 @@ extension Core {
         default: return nil
         }
         invalidateAccess(plan.protection == .normal ? .protected : .normal)
-        return write(plan.action, frame, then: next, again: true)
+        return write(plan.action, frame, then: next, again: true, held: plan.held)
     }
 
     func written(_ plan: WritePlan, _ outcome: WriteOutcome, _ frame: InputContext,
@@ -237,11 +239,18 @@ extension Core {
         switch plan.action {
         case .commit(let text):
             var target: Committed?
-            if let change, let id = plan.undoID, outcome != .unlocatedPrefix, !text.isEmpty,
+            // The session undoes only its last commit: with a held prefix,
+            // the text after it at the end of what was written (#211).
+            let units = Array(text.utf16)
+            let last = String(decoding: units.dropFirst(min(plan.held, units.count)), as: UTF16.self)
+            if let change, let id = plan.undoID, outcome != .unlocatedPrefix, !last.isEmpty,
+               let span = DocumentRange(location: change.written.end - last.utf16.count,
+                                        length: last.utf16.count),
+               span.location >= change.written.location,
                let caret = DocumentRange(location: outcome == .insertedAtEnd ? change.written.end
                                                                              : change.selection.location,
                                          length: 0) {
-                target = Committed(id: id, text: text, span: change.written,
+                target = Committed(id: id, text: last, span: span,
                                    caret: caret, cursorOffset: facts.reply?.result?.cursorOffset ?? 0)
             }
             guard let receipt else { return discardSession(frame) }

@@ -30,6 +30,33 @@ bool HasDirection(const RendererCommand &command) {
   return command.application_info().composition_target().has_vertical_writing();
 }
 
+// #211: a candidate position in code points becomes UTF-16 units.
+TEST(RendererLayoutOffsetTest, CodePointsBecomeUTF16Units) {
+  EXPECT_EQ(UTF16Offset(u"いい天気", 2), 2u);
+  EXPECT_EQ(UTF16Offset(u"\U0001F600天気", 1), 2u);
+  EXPECT_EQ(UTF16Offset(u"\U00020BB7野家", 2), 3u);
+  EXPECT_EQ(UTF16Offset(u"天気", 5), 2u);
+  EXPECT_EQ(UTF16Offset(u"", 0), 0u);
+}
+
+// #211: a held prefix that grows in the same edit moves the reading, so its
+// left edge is measured again; the direction stays with the edit.
+TEST(RendererLayoutHeldTest, GrowingHeldPrefixForgetsTheReadingOnly) {
+  LayoutMemory memory;
+  FollowEdit(memory, 1, 0);
+  memory.readingLeft = 40;
+  memory.vertical = true;
+  FollowEdit(memory, 1, 0);
+  EXPECT_EQ(memory.readingLeft, 40);
+  FollowEdit(memory, 1, 3);
+  EXPECT_FALSE(memory.readingLeft.has_value());
+  EXPECT_EQ(memory.vertical, true);
+  memory.readingLeft = 70;
+  FollowEdit(memory, 2, 3);
+  EXPECT_FALSE(memory.readingLeft.has_value());
+  EXPECT_FALSE(memory.vertical.has_value());
+}
+
 // Both live settings: a live reading also measures the ruby.
 class RendererLayoutTest : public ::testing::TestWithParam<bool> {};
 

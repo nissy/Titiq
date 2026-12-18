@@ -5,12 +5,26 @@
 
 namespace titiq {
 
-void FollowEdit(LayoutMemory &memory, std::optional<uint64_t> edit) {
-  if (edit && memory.edit == edit) return;
+void FollowEdit(LayoutMemory &memory, std::optional<uint64_t> edit, uint32_t held) {
+  if (edit && memory.edit == edit) {
+    if (memory.held != held) memory.readingLeft.reset();
+    memory.held = held;
+    return;
+  }
   memory.edit = edit;
+  memory.held = held;
   memory.vertical.reset();
   // A reading's left edge belongs to its edit too.
   memory.readingLeft.reset();
+}
+
+size_t UTF16Offset(std::u16string_view text, uint32_t points) {
+  size_t index = 0;
+  for (uint32_t n = 0; n < points && index < text.size(); ++n) {
+    const char16_t unit = text[index];
+    index += unit >= 0xD800 && unit <= 0xDBFF && index + 1 < text.size() ? 2 : 1;
+  }
+  return index;
 }
 
 bool IsVertical(const LayoutMemory &memory, std::optional<uint64_t> edit) {

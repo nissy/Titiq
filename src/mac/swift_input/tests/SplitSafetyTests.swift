@@ -882,7 +882,9 @@ extension ResilienceTests {
 
 @MainActor
 struct CombinedCommitTests {
-    enum Field: CaseIterable { case ordinary, office, secure, evernote }
+    // webkit: Safari answers the document length 0 while a mark is set, and
+    // clips reads at the end (#211, VM trace of 2026-12-18).
+    enum Field: CaseIterable { case ordinary, office, secure, evernote, webkit }
     enum Operation: CaseIterable {
         case typing, clause
 
@@ -890,13 +892,15 @@ struct CombinedCommitTests {
         var converted: String { self == .typing ? "今日は" : "今日はいい天気" }
     }
 
-    private func converted(_ operation: Operation, in field: Field, live: Bool) throws -> CoreRig {
-        let doc = FakeDocument()
+    private func converted(_ operation: Operation, in field: Field, live: Bool,
+                           text: String = "前後") throws -> CoreRig {
+        let doc = FakeDocument(text)
         switch field {
         case .ordinary: break
         case .office: doc.capabilities.remove(.selectedRange)
         case .secure: doc.secure = true
         case .evernote: doc.capabilities.remove(.surroundingText)
+        case .webkit: doc.reportedLength = 0; doc.clipsReads = true
         }
         doc.capabilities = try #require(HostAdapter.capabilities(DocumentClient(doc)))
         let rig = try CoreRig(doc, live: live)
@@ -914,14 +918,14 @@ struct CombinedCommitTests {
         return rig
     }
 
-    private func split(_ rig: CoreRig, _ operation: Operation) throws {
+    private func split(_ rig: CoreRig, _ operation: Operation, commits: Int = 1) throws {
         let typing = operation == .typing
         let reply = scriptedReply(operation.suffix, commit: "今日は", live: rig.session.live,
                                   replayKeyAfterCommit: typing ? true : nil)
         let answer = try rig.key(typing ? .character : .other, reply, character: typing ? "i" : "n")
         #expect(answer == .consumed)
         #expect(rig.log.filter { $0 == .key }.count == 1)
-        #expect(rig.log.filter { $0 == .commit }.count == 1)
+        #expect(rig.log.filter { $0 == .commit }.count == commits)
     }
 
     @Test(arguments: [false, true], Field.allCases)
@@ -939,12 +943,17 @@ struct CombinedCommitTests {
         let doc = rig.document
         let original = try #require(rig.core.phase.mark?.version.edit)
         #expect(rig.core.phase.mark?.styling.unspecifiedSelection == live)
-        try split(rig, operation)
+        // A field without a usable length keeps the prefix marked (#211,
+        // decided 12/18): one edit, committed once.
+        let held = field == .webkit && operation == .clause ? "今日は" : ""
+        try split(rig, operation, commits: held.isEmpty ? 1 : 0)
         #expect(rig.core.phase.mark?.styling.unspecifiedSelection == live)
         var suffix = operation.suffix
+        let start = 4 - held.utf16.count
         #expect(doc.text == "前今日は" + suffix + "後")
-        #expect(doc.markedText == suffix)
-        #expect(doc.mark == 4..<(4 + suffix.utf16.count))
+        #expect(doc.markedText == held + suffix)
+        #expect(doc.mark == start..<(4 + suffix.utf16.count))
+        #expect(rig.core.phase.mark?.held == held.utf16.count)
         #expect(rig.log.filter { $0 == .mark }.count == 1)
         let current = try #require(rig.core.phase.mark?.version.edit)
         #expect((current != original) == (operation == .typing))
@@ -953,7 +962,7 @@ struct CombinedCommitTests {
             suffix += "う"
             #expect(next == .consumed)
             #expect(doc.text == "前今日はいう後")
-            #expect(doc.markedText == suffix)
+            #expect(doc.markedText == held + suffix)
             #expect(rig.core.phase.mark?.version.edit == current)
         }
         let enter = try rig.press(.enter)
@@ -962,7 +971,7 @@ struct CombinedCommitTests {
         #expect(doc.mark == nil)
         let end = 4 + suffix.utf16.count
         #expect(doc.selection == end..<end)
-        #expect(rig.log.filter { $0 == .commit }.count == 2)
+        #expect(rig.log.filter { $0 == .commit }.count == (held.isEmpty ? 2 : 1))
         #expect(rig.log.filter { $0 == .key }.count == (operation == .typing ? 3 : 2))
         #expect(!rig.log.contains(.delegate))
         #expect(!rig.log.contains(.reset))
@@ -971,8 +980,141 @@ struct CombinedCommitTests {
             #expect(doc.selectedRangeReads == 0)
             #expect(doc.selectionReads == 0)
         }
-        if field != .ordinary { #expect(doc.textReads == 0) }
+        if field != .ordinary && field != .webkit { #expect(doc.textReads == 0) }
         if field == .secure { #expect(rig.requests.allSatisfy { $0.context.text == .protected }) }
+    }
+
+    // A: WebKit answers the length 0 (#211). The committed prefix stays
+    // marked with the rest; Return commits all of it once.
+    @Test(arguments: [false, true])
+    func webkitKeepsTheWholeTextMarked(live: Bool) throws {
+        let rig = try converted(.clause, in: .webkit, live: live)
+        let doc = rig.document
+        let reply = scriptedReply("いい天気", commit: "今日は", live: live)
+        #expect(try rig.key(.other, reply, character: "n") == .consumed)
+        #expect(doc.text == "前今日はいい天気後")
+        #expect(doc.markedText == "今日はいい天気")
+        #expect(!rig.log.contains(.commit))
+        // The rest can still be converted.
+        #expect(try rig.key(.space, scriptedReply("いい転機", live: live)) == .consumed)
+        #expect(doc.markedText == "今日はいい転機")
+        #expect(try rig.key(.return, scriptedReply("", commit: "いい転機", live: live)) == .consumed)
+        #expect(doc.text == "前今日はいい転機後")
+        #expect(doc.mark == nil)
+        #expect(rig.log.filter { $0 == .commit }.count == 1)
+    }
+
+    // The application asks for a commit, e.g. when it loses focus: the
+    // session returns only the rest, and the held prefix goes ahead of it.
+    @Test(arguments: [false, true])
+    func webkitSubmitKeepsTheCommittedPrefix(live: Bool) throws {
+        let rig = try converted(.clause, in: .webkit, live: live)
+        let doc = rig.document
+        _ = try rig.key(.other, scriptedReply("いい天気", commit: "今日は", live: live), character: "n")
+        try rig.notify(.submit(rig.owner), reply: scriptedReply("", commit: "いい天気", live: live))
+        #expect(doc.text == "前今日はいい天気後")
+        #expect(doc.mark == nil)
+    }
+
+    // Protection turns on or off while the second Ctrl+N is sent: the
+    // split is blocked, so the held prefix and the rest commit once (#257).
+    @Test(arguments: [false, true], [false, true])
+    func webkitHeldSplitBlockedByProtectionCommitsOnce(live: Bool, startsSecure: Bool) throws {
+        let rig = try converted(.clause, in: .webkit, live: live)
+        let doc = rig.document
+        _ = try rig.key(.other, scriptedReply("いい天気", commit: "今日は", live: live), character: "n")
+        #expect(doc.markedText == "今日はいい天気")
+        doc.secure = startsSecure
+        rig.clearLog()
+        rig.duringSend = { _ in doc.secure = !startsSecure }
+        _ = try rig.key(.other, scriptedReply("天気", commit: "いい", live: live), character: "n")
+        #expect(doc.text == "前今日はいい天気後")
+        #expect(doc.mark == nil)
+        #expect(rig.log.filter { $0 == .commit }.count == 1)
+        #expect(rig.log.contains(.reset))
+    }
+
+    // The candidate window and the ruby are measured after the held prefix.
+    @Test(arguments: [false, true])
+    func webkitCandidatesAreShownAfterTheHeldPrefix(live: Bool) throws {
+        let rig = try converted(.clause, in: .webkit, live: live)
+        _ = try rig.key(.other, scriptedReply("いい天気", commit: "今日は", live: live), character: "n")
+        _ = try rig.key(.space, scriptedReply("いい転機", live: live))
+        #expect(rig.presentedHeld.last == 3)
+        _ = try rig.key(.return, scriptedReply("", commit: "いい転機", live: live))
+        _ = try rig.key(.character, scriptedReply("あ", live: live), character: "a")
+        #expect(rig.presentedHeld.last == 0)
+    }
+
+    // A tool's result while a prefix is held commits after the prefix.
+    @Test(arguments: [false, true])
+    func webkitToolResultKeepsTheHeldPrefix(live: Bool) throws {
+        let rig = try converted(.clause, in: .webkit, live: live)
+        let doc = rig.document
+        _ = try rig.key(.other, scriptedReply("いい天気", commit: "今日は", live: live), character: "n")
+        try rig.notify(.toolResult(rig.owner, scriptedReply("", commit: "いい天気", live: live)))
+        #expect(doc.text == "前今日はいい天気後")
+        #expect(doc.mark == nil)
+    }
+
+    // Undo after a held commit takes back only the session's last commit,
+    // as after Ctrl+N and Return in a field with a length.
+    @Test(arguments: [false, true])
+    func webkitUndoTargetsOnlyTheLastCommit(live: Bool) throws {
+        let rig = try converted(.clause, in: .webkit, live: live)
+        _ = try rig.key(.other, scriptedReply("いい天気", commit: "今日は", live: live), character: "n")
+        _ = try rig.key(.return, scriptedReply("", commit: "いい天気", undoID: 7, live: live))
+        let target = try #require(rig.core.phase.undoTarget)
+        #expect(target.text == "いい天気")
+        #expect(target.span == DocumentRange(location: 4, length: 4))
+    }
+
+    // A held prefix belongs to its edit: after leaving the field, typing
+    // over a separate selection starts a new edit without it.
+    @Test(arguments: [false, true])
+    func webkitHeldPrefixStaysWithItsEdit(live: Bool) throws {
+        let rig = try converted(.clause, in: .webkit, live: live)
+        let doc = rig.document
+        rig.viaHost = true
+        _ = try rig.key(.other, scriptedReply("いい天気", commit: "今日は", live: live), character: "n")
+        #expect(rig.core.phase.mark?.held == 3)
+        try rig.deactivate()
+        doc.reportedMark = .unavailable
+        doc.selection = 8..<9
+        rig.clearLog()
+        try rig.activate(doc)
+        let answer = try rig.drive(.key(rig.owner, .character), reply: scriptedReply("い", live: live), then: nil)
+        #expect(answer == .consumed)
+        let range = try #require(DocumentRange(location: 8, length: 1))
+        #expect(rig.writes.map(\.target) == [.selection(range)])
+        #expect(doc.text == "前今日はいい天気い")
+        #expect(rig.core.phase.mark?.text == "い")
+        #expect(rig.core.phase.mark?.held == 0)
+    }
+
+    // Two prefixes in a row, then the last clause changes and commits.
+    @Test(arguments: [false, true])
+    func webkitHeldPrefixesAccumulate(live: Bool) throws {
+        let rig = try converted(.clause, in: .webkit, live: live)
+        let doc = rig.document
+        _ = try rig.key(.other, scriptedReply("いい天気", commit: "今日は", live: live), character: "n")
+        _ = try rig.key(.other, scriptedReply("天気", commit: "いい", live: live), character: "n")
+        #expect(doc.markedText == "今日はいい天気")
+        _ = try rig.key(.space, scriptedReply("転機", live: live))
+        #expect(doc.markedText == "今日はいい転機")
+        _ = try rig.key(.return, scriptedReply("", commit: "転機", live: live))
+        #expect(doc.text == "前今日はいい転機後")
+    }
+
+    // Escape cancels only the rest; the session committed the prefix.
+    @Test(arguments: [false, true])
+    func webkitEscapeKeepsTheCommittedPrefix(live: Bool) throws {
+        let rig = try converted(.clause, in: .webkit, live: live)
+        let doc = rig.document
+        _ = try rig.key(.other, scriptedReply("いい天気", commit: "今日は", live: live), character: "n")
+        #expect(try rig.key(.escape, scriptedReply("", live: live)) == .consumed)
+        #expect(doc.text == "前今日は後")
+        #expect(doc.mark == nil)
     }
 
     @Test(arguments: [false, true], [Field.ordinary, Field.evernote])

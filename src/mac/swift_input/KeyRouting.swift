@@ -47,7 +47,8 @@ extension Core {
         case .toolResult(let reply):
             guard let result = reply.result else { return finish(frame) }
             facts.reply = reply
-            return write(.commit(result.text), frame, then: .present)
+            let (action, held) = holding(.commit(result.text))
+            return write(action, frame, then: .present, held: held)
         case .deactivate: return finish(frame)
         case .submit: return phase.mark == nil ? finish(frame) : send(.submit, frame)
         case .mode(let target): return switchMode(target, frame)
@@ -135,11 +136,13 @@ extension Core {
             }
             guard succeeded, let result = reply.result else {
                 if phase.mark != nil, let start = MarkedRange(cursor: 0, in: "") {
-                    return write(.mark("", selection: start), frame, then: .present)
+                    let (next, held) = holding(.mark("", selection: start))
+                    return write(next, frame, then: .present, held: held)
                 }
                 return present(frame)
             }
-            return write(.commit(result.text), frame, then: .present)
+            let (action, held) = holding(.commit(result.text))
+            return write(action, frame, then: .present, held: held)
         case .key, .toggleKana, .commitRaw, .correct, .callback, .candidate, .reconvert: break
         }
 
@@ -174,6 +177,24 @@ extension Core {
             mode = confirmed
             returnMode = reply.status?.activated == false ? nil : reply.status?.comebackMode
         }
+        if let mark = heldMark {
+            switch action {
+            case .single(let single):
+                let (next, held) = holding(single)
+                return write(next, frame, then: .present, held: held)
+            case .split(let first, let rest, let selection):
+                // A blocked split commits everything at once, as without
+                // a held prefix (#257).
+                guard facts.splitPath != .blocked else {
+                    facts.reply = nil
+                    return write(.commit(mark.heldText + first + rest), frame, then: .reset, held: mark.held)
+                }
+                return hold(first, rest, selection, after: mark.heldText, frame)
+            case .none:
+                return write(.commit(mark.heldText), frame, then: .present, held: mark.held)
+            case .unresolved: break
+            }
+        }
         switch action {
         case .unresolved:
             if let mark = phase.mark { recover(mark) }
@@ -190,8 +211,50 @@ extension Core {
                 facts.reply = nil
                 return write(.commit(first + rest), frame, then: .reset)
             }
+            // A field that answers the length 0 cannot place the prefix
+            // (#211): keep it marked instead of writing it.
+            if case .editing(let mark) = phase, facts.typingTarget == nil, facts.selected == nil,
+               let range = mark.range, facts.documentLength == 0, range.end > 0,
+               WritePlan.needsLength(first, at: range, replacing: mark.text) {
+                return hold(first, rest, selection, after: "", frame)
+            }
             return beginSplit(first, rest, selection, reply, frame)
         }
+    }
+
+    // The mark whose held prefix belongs to the edit a reply continues:
+    // the same mark, not a new destination, a selection or a recovery (#211).
+    var heldMark: Mark? {
+        guard case .editing(let mark) = phase, mark.held > 0,
+              facts.typingTarget == nil, facts.selected == nil else { return nil }
+        return mark
+    }
+
+    // What a reply writes, with the held prefix ahead of it, and how many
+    // units of it were committed before. Every route that writes a reply
+    // goes through here (#211).
+    func holding(_ action: WriteAction) -> (action: WriteAction, held: Int) {
+        guard let mark = heldMark else { return (action, 0) }
+        let shown = mark.heldText
+        switch action {
+        case .commit(let text): return (.commit(shown + text), mark.held)
+        case .mark(let text, let selection):
+            if text.isEmpty { return (.commit(shown), mark.held) }
+            return (.mark(shown + text, selection: Self.shift(selection, by: mark.held, in: shown + text)), mark.held)
+        }
+    }
+
+    // Ctrl+N where the prefix cannot be placed: everything stays marked.
+    private func hold(_ first: String, _ rest: String, _ selection: MarkedRange,
+                      after shown: String, _ frame: InputContext) -> Step {
+        let text = shown + first + rest
+        let held = (shown + first).utf16.count
+        return write(.mark(text, selection: Self.shift(selection, by: held, in: text)),
+                     frame, then: .present, held: held)
+    }
+
+    static func shift(_ selection: MarkedRange, by n: Int, in text: String) -> MarkedRange {
+        MarkedRange(location: selection.location + n, length: selection.length, in: text) ?? selection
     }
 
     func advance(_ frame: InputContext, _ next: FollowUp) -> Step {

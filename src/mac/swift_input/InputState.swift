@@ -31,6 +31,12 @@ struct Mark {
     let styling: MarkStyle
     var anchored: Bool
     var undo: UndoEvidence?
+    // held: UTF-16 units at the start of the text that the session already
+    // committed in this same edit, still shown marked because the field has
+    // no usable length to place a prefix (#211). Only Core.held(_:) adds
+    // them to a reply; a new edit or another destination never carries them.
+    var held = 0
+    var heldText: String { String(decoding: Array(text.utf16).prefix(held), as: UTF16.self) }
 
     enum UndoEvidence {
         case preview(Committed, inferred: DocumentRange?)

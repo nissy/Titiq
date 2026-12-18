@@ -115,7 +115,7 @@ extension Core {
         switch purpose {
         case .redraw:
             guard succeeded, let mark = phase.mark else { return finish(frame) }
-            return write(.mark(mark.text, selection: mark.selection), frame, then: .finish)
+            return write(.mark(mark.text, selection: mark.selection), frame, then: .finish, held: mark.held)
         case .continuing:
             guard var mark = phase.mark else { return finish(frame) }
             if status == .unavailable, mark.previousCaret != nil, facts.privacy == .normal {

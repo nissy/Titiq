@@ -16,7 +16,7 @@ extension MozcLink {
             return renderer.selectMode(mode.wireValue, client: client)
         case .hideCandidates(let list, let edit):
             return renderer.hide(list.rawValue, edit: edit?.bridged, client: client)
-        case .showCandidates(let list, let reply, let live, let edit):
+        case .showCandidates(let list, let reply, let live, let edit, let held):
             // Live input suppresses an unfocused suggestion. A reading still
             // has its own panel before live conversion has materialized.
             let hasRows = reply.candidates?.rows.isEmpty == false
@@ -26,7 +26,7 @@ extension MozcLink {
                 reply.live.reading == true
             if visible && reply.renderData == nil { return false }
             return renderer.show(visible ? reply.renderData : nil, list: list.rawValue,
-                                 edit: edit?.bridged,
+                                 edit: edit?.bridged, held: UInt32(clamping: held),
                                  client: client, suppressWindow: suppress)
         }
     }

@@ -75,6 +75,7 @@ final class CoreRig {
     var launches: [Launch] = []
     // The edit each display or hide named (#259).
     var presentedEdits: [EditID?] = []
+    var presentedHeld: [Int] = []
     var requests: [Request] { session.requests }
     var writes: [WritePlan] = []
     var page: (Token, ListID, CandidatePage)?
@@ -344,8 +345,9 @@ final class CoreRig {
             return .wrote(plan.token, plan.ordinal, outcome)
         case .present(let token, let change):
             switch change {
-            case .showCandidates(let id, let output, _, let edit):
+            case .showCandidates(let id, let output, _, let edit, let held):
                 presentedEdits.append(edit)
+                presentedHeld.append(held)
                 page = output.candidates.map { (token, id, $0) }
                 log.append(.show)
             case .hideCandidates(let id, let edit):
