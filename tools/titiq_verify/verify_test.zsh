@@ -212,6 +212,7 @@ for stub in $root/bin/{swiftlint,buildifier,tart} \
   chmod +x $stub
 done
 touch $verify/{session_matrix_test.py,run_lock_test.zsh,verify_test.zsh}
+touch $root/src/mac/{preflight_titiq_release_test,check_package_names_test}.py
 print '#!/bin/sh\nexit ${XCTEST_EXIT:-0}' > $root/tools/titiq_vm/xctests_test.zsh
 print '#!/bin/sh\necho VM_CALLED' > $root/tools/titiq_vm/e2e_textedit.zsh
 chmod +x $root/tools/titiq_vm/{xctests_test,e2e_textedit}.zsh

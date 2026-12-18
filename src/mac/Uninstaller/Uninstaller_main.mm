@@ -36,7 +36,6 @@
 
 int main(int argc, char *argv[]) {
   mozc::InitMozc(argv[0], &argc, &argv);
-  [Uninstaller initializeUninstaller];
 
   DialogsController *dialogs = [[DialogsController alloc] init];
   [NSBundle loadNibNamed:@"Dialogs" owner:dialogs];

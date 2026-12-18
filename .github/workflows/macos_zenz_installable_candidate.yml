@@ -80,7 +80,7 @@ jobs:
         shell: bash
         run: python3 -B -m unittest discover -s tools/release/tests -v
 
-      - name: Run 27 isolated macOS installer preflight fixtures
+      - name: Run the isolated macOS installer preflight fixtures
         shell: bash
         run: |
           set -euo pipefail

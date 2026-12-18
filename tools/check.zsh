@@ -403,6 +403,15 @@ stage_session_results() {
   "$python" -I "$HERE/titiq_verify/session_matrix_test.py"
 }
 
+# What the package installs, what the uninstaller removes and what the
+# preinstall refuses, on temporary folders only (#311).
+stage_installer_files() {
+  local python
+  python=$(find_python) || return 1
+  "$python" -I "$ROOT/src/mac/preflight_titiq_release_test.py" || return 1
+  "$python" -I "$ROOT/src/mac/check_package_names_test.py"
+}
+
 stage_verify() {
   $HERE/titiq_verify/verify.zsh
 }
@@ -476,6 +485,7 @@ if (( lint_only )); then
   skip "Trace word checks" --lint-only
   skip "Session result checks" --lint-only
   skip "Postinstall session steps" --lint-only
+  skip "Installer file checks" --lint-only
   skip "bazel test" --lint-only
   skip "window tests (VM)" --lint-only
   skip verify --lint-only
@@ -487,6 +497,7 @@ else
   run "Trace word checks" "$HERE/titiq_vm/trace_words_test.zsh"
   run "Session result checks" stage_session_results
   run "Postinstall session steps" "$ROOT/src/mac/postflight_titiq_session_test.zsh"
+  run "Installer file checks" stage_installer_files
   run "bazel test" stage_test
   if (( run_vm )); then
     run "window tests (VM)" stage_window_tests

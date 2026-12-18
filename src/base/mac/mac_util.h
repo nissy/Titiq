@@ -100,6 +100,10 @@ class MacUtil {
   // Removes the prelauncher from "Login Item".
   static void RemovePrelauncherLoginItem();
 
+  // Whether the prelauncher is a login item; nullopt when the login items
+  // cannot be read. The uninstaller tells the two apart (#311).
+  static std::optional<bool> IsPrelauncherLoginItemRegistered();
+
   // Adds the prelauncher to "Login Item"
   static void AddPrelauncherLoginItem();
 
