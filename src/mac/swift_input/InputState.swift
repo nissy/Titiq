@@ -493,6 +493,13 @@ final class Core {
         return hide(list)
     }
 
+    // The list expired when the mark entered recovery (enterRecovery); hide
+    // its window once.
+    func hideRecoveredCandidates(_ frame: InputContext, then next: FollowUp) -> Step {
+        guard state.candidates?.list != nil else { return advance(frame, next) }
+        return awaitHost(.presenting, frame, then: next, .present(frame.token, withdrawCandidates()))
+    }
+
     // A hidden window keeps the direction of a mark that continues (#259).
     func hide(_ list: ListID) -> Presentation {
         .hideCandidates(list, edit: phase.mark?.version.edit)
@@ -656,7 +663,18 @@ final class Core {
 
     func recover(_ mark: Mark) {
         guard case .ready(let prior) = state.stage, prior.mark?.version == mark.version else { return }
+        enterRecovery(mark)
+    }
+
+    // Every move of a mark into recovery comes here (#237). A mark that must
+    // be proven again cannot be committed by an older candidate action or a
+    // reserved callback, so both expire with it. The window itself is hidden
+    // before the operation ends: by Recovery.hideRecoveredCandidates, or else
+    // by finish, which hides a staged list that has no new reply.
+    private func enterRecovery(_ mark: Mark) {
         state.stage = .ready(.recovering(mark))
+        stageCandidates(nil)
+        reservation = nil
     }
 
     func awaitHost(_ result: HostResult, _ context: InputContext, then next: FollowUp = .finish,
@@ -791,7 +809,7 @@ final class Core {
               write.plan.verification == .undoPreview, var mark = offered.mark else { return }
         retire(answer: .consumed)
         mark.anchored = true
-        state.stage = .ready(.recovering(mark))
+        enterRecovery(mark)
         facts = EditEvidence(previousMode: mode)
         advanceContext()
     }
@@ -944,8 +962,6 @@ final class Core {
             }
         } else if detach, let mark = phase.mark {
             recover(mark)
-            stageCandidates(nil)
-            reservation = nil
         }
         owner = target
         capabilities = []
@@ -1150,7 +1166,7 @@ final class Core {
                 state.stage = .ready(result == .unconfirmed ? prior : offered)
             } else if (result == .unconfirmed || result == .targetChanged), var mark = offered.mark ?? prior.mark {
                 mark.anchored = true
-                state.stage = .ready(.recovering(mark))
+                enterRecovery(mark)
             } else {
                 state.stage = .ready(offered)
             }
