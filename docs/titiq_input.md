@@ -318,10 +318,34 @@ to the copy of the list sent to the renderer, including nested lists, and
 removes it before forwarding a valid action to the converter. The ID never
 enters the conversion history.
 
+The Swift controller keeps three facts apart (#238):
+
+1. [Core](../src/mac/swift_input/Mode.swift) lets a list authorize candidate
+   actions only after the bridge accepted the request to present it
+   (`CandidateDisplay.shown`), and only in that activation: leaving the
+   field keeps the reply for a redisplay but not the right to act. A
+   display the bridge hid instead (no data, or secure input) is not
+   accepted. A list keeps its local ID only when it is
+   presented again in the same activation on a click, or when a correction
+   poll proves that the same pending suggestion list continues: the same
+   edit, session, pending correction command and serialized display.
+   Identical rows alone never identify a list.
+2. [The bridge](../src/mac/swift_input/RendererBridge.mm) keeps the receiver's
+   UUID and the issued rows only when reissuing that same list for the
+   current owner, outside secure input and without suppressing the
+   candidates. An output without rows retires the actions but still draws
+   the reading or correction.
+3. The renderer accepting a command does not prove what is on screen. The
+   bridge clears the need to hide only after a hide was accepted and no
+   display started meanwhile, so a failed hide is sent again.
+
 | Pointer operation | Expected behavior | Renderer or receiver test |
 | --- | --- | --- |
 | The mark enters recovery during a press, for example when a correction fails to restore the session (both modes, #237) | Leave the mark for recovery. The list and its reserved correction expire with it ([`Core.enterRecovery`](../src/mac/swift_input/InputState.swift)), and hiding its window is requested before the operation ends, or at the next boundary when a revoked Undo preview ends the operation without one. Neither redraw nor release may send a candidate command or finish the mark. | `CandidateDisplayTests.failedCorrectionRetiresPressedRowsWithoutFinishingTheMark` |
-| Redraw or drag within the same field | Keep a valid press. A suggestion follows the last dragged candidate. A selection must also match the release row. | `RefreshPreservesTheLastDraggedRowInOneField` |
+| A live correction poll republishes the same suggestion while the pointer is down (both modes) | Keep the press only for the same edit, session, pending command and identical serialized display. Another row, session, generation or missing proof expires the action. | `CandidateDisplayTests.onlyTheSamePendingSuggestionKeepsThePress` |
+| Redraw or drag within the same field | Keep a valid press and its highlighted row in either layout. A suggestion follows the last dragged candidate. A selection must also match the release row. A new list, even with the same rows, expires it. | `RedrawKeepsPressedRowUntilSingleRelease`, `RefreshPreservesTheLastDraggedRowInOneField`, `CandidateDisplayTests.onlyRedisplayingTheSameCandidateListKeepsItsAction`, `RendererBridgeTest.OnlyARedrawOfTheIssuedListKeepsItsRows` |
+| The request to present a list fails | The list authorizes no action; a later presentation is a new list. | `CandidateDisplayTests.failedCandidateRedisplayRetiresTheOldAction` |
+| A hide is not accepted, or a display starts while a hide is sent | The actions expire at once. The next withdraw sends the hide again, and an older hide never marks a newer display hidden. | `RendererBridgeTest.FailedHideIsSentAgain`, `RendererBridgeTest.HideInFlightDoesNotForgetANewDisplay` |
 | Leave while holding a button or using a context menu | Further dragging cannot revive the press. The menu acts only on its original row, reading and pin state. | `DragCannotReviveAnotherFieldsPress`, `PinMenuCapturesItsOwnActionAndInputSession` |
 | Deliver an untagged or expired action | Drop it before it can change the text, learning or undo history. | `OnlyMatchingClicksReachTheControllerWithoutTheirSessionID`, `ClicksExpireOnLeavingEvenWhenReturningToTheSameController` |
 

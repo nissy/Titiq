@@ -12,21 +12,26 @@ extension Reply.Callback {
     var isCorrection: Bool { commandType == 29 }  // APPLY_ZENZ_LIVE_CORRECTION
 }
 
+// The Core's side of a candidate list (#238). Only a list the bridge
+// accepted (.shown) authorizes candidate actions; a requested one, or one
+// whose request failed, can still be redrawn or withdrawn but authorizes
+// nothing. Whether the window is actually on screen is not known here.
 enum CandidateDisplay {
     case staged(previous: ListID?, next: Reply?)
+    case requested(ListID, Reply)
     case shown(ListID, Reply)
 
     var list: ListID? {
         switch self {
         case .staged(let previous, _): return previous
-        case .shown(let id, _): return id
+        case .requested(let id, _), .shown(let id, _): return id
         }
     }
 
     var reply: Reply? {
         switch self {
         case .staged(_, let next): return next
-        case .shown(_, let reply): return reply
+        case .requested(_, let reply), .shown(_, let reply): return reply
         }
     }
 }
@@ -48,11 +53,34 @@ extension Core {
         return awaitHost(.presenting, frame, then: next, .present(frame.token, display))
     }
 
-    private func showCandidates(_ reply: Reply) -> Presentation {
-        let list = ListID(number())
-        candidate = (list, reply)
-        return .showCandidates(list, reply, live: settings.liveConversion, edit: phase.mark?.version.edit,
-                               held: phase.mark?.held ?? 0)
+    // A new list is the default. A shown list keeps its ID only when the
+    // same list is presented again in the same activation (redisplay on a
+    // click) or a correction poll proves it continues (continuingSuggestion).
+    // Identical rows alone never identify a list.
+    private func showCandidates(_ reply: Reply, _ frame: InputContext, then next: FollowUp,
+                                keeping previous: ListID? = nil) -> Step {
+        let list = previous ?? ListID(number())
+        let display = Presentation.showCandidates(list, reply, live: settings.liveConversion,
+                                                  edit: phase.mark?.version.edit, held: phase.mark?.held ?? 0)
+        return requestCandidates(list, reply, display, frame, then: next)
+    }
+
+    // The same pending suggestion list, republished by a correction poll
+    // while the pointer may be down. Every piece of proof must match.
+    func continuingSuggestion(_ poll: Reply.Callback, _ reply: Reply, _ frame: InputContext) -> ListID? {
+        guard case .callback = frame.trigger, case .editing(let mark) = phase,
+              frame.token.edit == mark.version, facts.protection == .normal,
+              let (list, shown) = shownCandidates(for: frame.token),
+              let session = shown.sessionID, session == reply.sessionID,
+              shown.privateInput == reply.privateInput, reply.result == nil, reply.deletion == nil,
+              shown.candidates?.category == .suggestion, shown.candidates?.rows.isEmpty == false,
+              shown.live.correctionPending == true, reply.live.correctionPending == true,
+              let display = shown.renderData, !display.isEmpty, display == reply.renderData,
+              poll.generation != nil, poll.reading?.isEmpty == false,
+              let command = poll.commandData, !command.isEmpty,
+              command == shown.callback?.commandData, command == reply.callback?.commandData
+        else { return nil }
+        return list
     }
 
     func present(_ frame: InputContext) -> Step {
@@ -61,18 +89,18 @@ extension Core {
             return switchMode(phase.mark == nil ? .direct : .halfASCII, frame)
         }
         if mode == .halfASCII && phase.mark == nil { return switchMode(.direct, frame) }
-        let display: Presentation
         if let reply = facts.reply, phase.mark != nil || reply.candidates != nil {
-            display = showCandidates(reply)
-        } else {
-            display = withdrawCandidates()
+            return showCandidates(reply, frame, then: .schedule, keeping: facts.continuedList)
         }
-        return awaitHost(.presenting, frame, then: .schedule, .present(frame.token, display))
+        return awaitHost(.presenting, frame, then: .schedule, .present(frame.token, withdrawCandidates()))
     }
 
     func redisplay(_ frame: InputContext) -> Step {
         guard let reply = candidateReply else { return schedule(frame) }
-        return awaitHost(.presenting, frame, then: .callback, .present(frame.token, showCandidates(reply)))
+        // Returning to the field is a new activation, not a redraw in place.
+        var keeping: ListID?
+        if case .click = frame.trigger { keeping = shownCandidates(for: frame.token)?.0 }
+        return showCandidates(reply, frame, then: .callback, keeping: keeping)
     }
 
     func afterPresentation(_ frame: InputContext) -> Step {
