@@ -513,6 +513,23 @@ struct EditProofTests {
         #expect(changed == .unavailable)
     }
 
+    // A piece of the restored read never ends between the halves of a
+    // surrogate pair: it stops before the lead and the next one starts there.
+    @Test func restoredReadKeepsASurrogatePairInOnePiece() throws {
+        let client = ProofClient()
+        let host = try client.preparedHost()
+        client.document = "前あ😀後"
+        client.mark = NSRange(location: 4, length: 3)
+        client.selection = NSRange(location: 1, length: 3)
+        client.limit = 2
+        let span = try #require(DocumentRange(location: 1, length: 3))
+        let valid = host.verify(client, range: span, text: "あ😀",
+                                protection: .normal, knownLength: 2) { true }
+        #expect(valid == .current)
+        #expect(client.reads.map(\.length) == [3, 1, 2])
+        #expect(client.reads.map(\.location) == [1, 1, 2])
+    }
+
     @Test func adjacentMatchingWordCannotProveTheOriginalMark() throws {
         let client = ProofClient()
         let host = try client.preparedHost()

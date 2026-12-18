@@ -22,7 +22,7 @@ enum EditProof {
     static func contextText(_ prefix: String?, ordinaryLimit: Int, correctionLength: UInt32) -> RequestContext.Text {
         guard let prefix else { return .normal(preceding: nil, correctionPreceding: nil) }
         var suffix = prefix.utf16.suffix(ordinaryLimit)
-        if let first = suffix.first, (0xDC00...0xDFFF).contains(first) { suffix = suffix.dropFirst() }
+        if let first = suffix.first, UTF16.isTrailSurrogate(first) { suffix = suffix.dropFirst() }
         let ordinary = String(decoding: suffix, as: UTF16.self)
         let correction = correctionLength == 0 ? nil : String(prefix.unicodeScalars.suffix(Int(correctionLength)))
         return .normal(preceding: ordinary, correctionPreceding: correction)
@@ -67,7 +67,7 @@ extension HostAdapter {
         var start = 0
         while start < range.length {
             var end = start + min(limit, range.length - start)
-            if end < range.length, (0xD800...0xDBFF).contains(units[end - 1]) { end -= 1 }
+            if end < range.length, UTF16.isLeadSurrogate(units[end - 1]) { end -= 1 }
             guard end > start, stable() else { return nil }
             let slice = NSRange(location: range.location + start, length: end - start)
             guard let part = TitiqReadText(client, slice, false), stable(),
