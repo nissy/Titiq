@@ -132,8 +132,11 @@ _titiq_setup_session() {
       _titiq_line=$(/usr/bin/sudo -u "$_titiq_console_user" \
         "$_titiq_app/Contents/MacOS/@@@MAC_PRODUCT_NAME@@@" --register_input_source 2>/dev/null)
       _titiq_status=$?
-      # Record only a well-formed line of fixed words (input_source_registration.h).
-      if printf '%s\n' "$_titiq_line" | /usr/bin/grep -Eqx '([a-z]+=[a-z-]+ ){6}[a-z]+=[a-z-]+' &&
+      # Record only one line with the fields of RegistrationResult::Line()
+      # (input_source_registration.mm), in its order; each value is the word
+      # that code chose. postflight_titiq_session_test.zsh compares the two.
+      if printf '%s\n' "$_titiq_line" | /usr/bin/grep -Eqx \
+          'register=[a-z-]+ id=[a-z-]+ listed=[a-z-]+ state=[a-z-]+ selectable=[a-z-]+ enable=[a-z-]+ select=[a-z-]+' &&
          [ "$(printf '%s\n' "$_titiq_line" | /usr/bin/wc -l | /usr/bin/tr -d ' ')" = 1 ]; then
         _titiq_registration="status=$_titiq_status $_titiq_line"
       else

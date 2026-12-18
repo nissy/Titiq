@@ -128,16 +128,14 @@ TEST(InputSourceRegistrationTest, MissingURLSkipsOnlyTheRegistration) {
 }
 
 TEST(InputSourceRegistrationTest, MissingIdentifierStops) {
-  for (const std::optional<std::string> &id : {std::optional<std::string>(), std::optional<std::string>("")}) {
-    FakeSystem system;
-    system.bundle_id = id;
-    const RegistrationResult result = RegisterInputSource(system);
-    EXPECT_EQ(result.Line(),
-              "register=ok id=missing listed=not-run state=not-run selectable=not-run "
-              "enable=not-run select=not-run");
-    EXPECT_EQ(result.ExitCode(), 1);
-    EXPECT_EQ(system.calls, (Calls{"register"}));
-  }
+  FakeSystem system;
+  system.bundle_id = std::nullopt;
+  const RegistrationResult result = RegisterInputSource(system);
+  EXPECT_EQ(result.Line(),
+            "register=ok id=missing listed=not-run state=not-run selectable=not-run "
+            "enable=not-run select=not-run");
+  EXPECT_EQ(result.ExitCode(), 1);
+  EXPECT_EQ(system.calls, (Calls{"register"}));
 }
 
 TEST(InputSourceRegistrationTest, UnreadableListStops) {

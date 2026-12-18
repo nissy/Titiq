@@ -13,6 +13,9 @@
 
 namespace mozc::mac {
 
+// The postinstall (postflight_titiq_oss_cleanup.sh) records this line only
+// when it has these fields in this order; postflight_titiq_session_test.zsh
+// compares the two. Change both together.
 std::string RegistrationResult::Line() const {
   return "register=" + register_step + " id=" + id + " listed=" + listed +
          " state=" + state + " selectable=" + selectable + " enable=" + enable +
@@ -35,7 +38,7 @@ RegistrationResult RegisterInputSource(InputSourceSystem &system) {
   }
 
   const std::optional<std::string> bundle_id = system.BundleID();
-  if (!bundle_id.has_value() || bundle_id->empty()) {
+  if (!bundle_id.has_value()) {
     result.id = "missing";
     return result;
   }
@@ -103,7 +106,8 @@ class SystemInputSources : public InputSourceSystem {
     if (bundle_id == nil) {
       return std::nullopt;
     }
-    return std::string(bundle_id.UTF8String);
+    const char *utf8 = bundle_id.UTF8String;
+    return utf8 == nullptr ? std::nullopt : std::optional<std::string>(utf8);
   }
 
   bool Register() override {
@@ -122,7 +126,9 @@ class SystemInputSources : public InputSourceSystem {
       CFTypeRef raw_id = TISGetInputSourceProperty(source, kTISPropertyInputSourceID);
       std::string source_id;
       if (raw_id != nullptr && CFGetTypeID(raw_id) == CFStringGetTypeID()) {
-        source_id = ((__bridge NSString *)raw_id).UTF8String;
+        // nullptr for an identifier that UTF-8 cannot hold: no match.
+        const char *utf8 = ((__bridge NSString *)raw_id).UTF8String;
+        source_id = utf8 == nullptr ? "" : utf8;
       }
       sources.push_back({source_id,
                          BooleanProperty(source, kTISPropertyInputSourceIsEnabled),

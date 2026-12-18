@@ -13,11 +13,13 @@ namespace mozc::mac {
 
 // What the installed app's --register_input_source did, step by step (#277).
 // The postinstall writes Line() to the installer log. Each field is a fixed
-// word, so that a log can be read without guessing.
+// word, so that a log can be read without guessing. Line() and the
+// postinstall's check of it must name the same fields in the same order: see
+// input_source_registration.mm.
 struct RegistrationResult {
   // TISRegisterInputSource on the app bundle: ok, failed or no-url.
   std::string register_step = "not-run";
-  // The bundle identifier: ok or missing.
+  // The bundle identifier: ok or missing (none, or not UTF-8).
   std::string id = "not-run";
   // How many input sources have the bundle identifier: one, missing,
   // duplicate or unavailable (the list could not be read).
