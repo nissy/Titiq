@@ -52,7 +52,7 @@ extension Core {
         let list = ListID(number())
         candidate = (list, reply)
         return .showCandidates(list, reply, live: settings.liveConversion, edit: phase.mark?.version.edit,
-                               held: heldMark?.held ?? 0)
+                               held: phase.mark?.held ?? 0)
     }
 
     func present(_ frame: InputContext) -> Step {

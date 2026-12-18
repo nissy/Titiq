@@ -5,14 +5,17 @@
 
 namespace titiq {
 
-void FollowEdit(LayoutMemory &memory, std::optional<uint64_t> edit, uint32_t held) {
+void FollowEdit(LayoutMemory &memory, std::optional<uint64_t> edit,
+                std::optional<uint32_t> held) {
   if (edit && memory.edit == edit) {
-    if (memory.held != held) memory.readingLeft.reset();
-    memory.held = held;
+    if (held && memory.held != *held) {
+      memory.readingLeft.reset();
+      memory.held = *held;
+    }
     return;
   }
   memory.edit = edit;
-  memory.held = held;
+  memory.held = held.value_or(0);
   memory.vertical.reset();
   // A reading's left edge belongs to its edit too.
   memory.readingLeft.reset();

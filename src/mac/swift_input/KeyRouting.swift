@@ -218,7 +218,7 @@ extension Core {
             }
             // A field that answers the length 0 cannot place the prefix
             // (#211): keep it marked instead of writing it.
-            if case .editing(let mark) = phase, reply.replayKeyAfterCommit != true, facts.selected == nil,
+            if case .editing(let mark) = phase, reply.replayKeyAfterCommit != true,
                let range = mark.range, facts.documentLength == 0, range.end > 0,
                WritePlan.needsLength(first, at: range, replacing: mark.text) {
                 return hold(first, rest, selection, after: "", frame)
@@ -230,7 +230,7 @@ extension Core {
     // The mark whose held prefix belongs to the edit a reply continues:
     // the same mark, not a new destination, a selection or a recovery (#211).
     var heldMark: Mark? {
-        guard case .editing(let mark) = phase, mark.held > 0, facts.selected == nil else { return nil }
+        guard case .editing(let mark) = phase, mark.held > 0 else { return nil }
         return mark
     }
 
@@ -243,8 +243,11 @@ extension Core {
         switch action {
         case .commit(let text): return (.commit(shown + text), mark.held)
         case .mark(let text, let selection):
-            if text.isEmpty { return (.commit(shown), mark.held) }
-            return (.mark(shown + text, selection: Self.shift(selection, by: mark.held, in: shown + text)), mark.held)
+            // A selection that cannot follow the held prefix commits it all.
+            guard !text.isEmpty, let moved = Self.shift(selection, by: mark.held, in: shown + text) else {
+                return (.commit(shown + text), mark.held)
+            }
+            return (.mark(shown + text, selection: moved), mark.held)
         }
     }
 
@@ -253,12 +256,15 @@ extension Core {
                       after shown: String, _ frame: InputContext) -> Step {
         let text = shown + first + rest
         let held = (shown + first).utf16.count
-        return write(.mark(text, selection: Self.shift(selection, by: held, in: text)),
-                     frame, then: .present, held: held)
+        guard let moved = Self.shift(selection, by: held, in: text) else {
+            facts.reply = nil
+            return write(.commit(text), frame, then: .reset, held: shown.utf16.count)
+        }
+        return write(.mark(text, selection: moved), frame, then: .present, held: held)
     }
 
-    static func shift(_ selection: MarkedRange, by n: Int, in text: String) -> MarkedRange {
-        MarkedRange(location: selection.location + n, length: selection.length, in: text) ?? selection
+    static func shift(_ selection: MarkedRange, by n: Int, in text: String) -> MarkedRange? {
+        MarkedRange(location: selection.location + n, length: selection.length, in: text)
     }
 
     func advance(_ frame: InputContext, _ next: FollowUp) -> Step {

@@ -47,7 +47,9 @@ struct LayoutMemory {
 
 // A display or a hide for an edit, or for no edit. A different edit, or
 // none, forgets the direction and the reading's left edge of the previous one.
-void FollowEdit(LayoutMemory &memory, std::optional<uint64_t> edit, uint32_t held = 0);
+// `held` is given by a display; a hide leaves it as it was.
+void FollowEdit(LayoutMemory &memory, std::optional<uint64_t> edit,
+                std::optional<uint32_t> held = std::nullopt);
 
 // The converter counts a candidate position in code points (Util::CharsLen
 // in engine_converter.cc); the client counts UTF-16 units. Returns the

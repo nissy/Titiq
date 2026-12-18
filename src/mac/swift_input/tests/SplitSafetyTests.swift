@@ -1046,6 +1046,31 @@ struct CombinedCommitTests {
         #expect(rig.presentedHeld.last == 0)
     }
 
+    // Returning to the field redraws the list after the held prefix too.
+    @Test(arguments: [false, true])
+    func webkitRedisplayAfterReturningKeepsTheHeldOffset(live: Bool) throws {
+        let rig = try converted(.clause, in: .webkit, live: live)
+        _ = try rig.key(.other, scriptedReply("いい天気", commit: "今日は", live: live), character: "n")
+        _ = try rig.key(.space, scriptedReply("いい転機", live: live))
+        try rig.deactivate()
+        rig.presentedHeld.removeAll()
+        try rig.activate(rig.document)
+        #expect(!rig.presentedHeld.isEmpty)
+        #expect(rig.presentedHeld.allSatisfy { $0 == 3 })
+    }
+
+    // Backspace that empties the rest commits the held prefix alone.
+    @Test(arguments: [false, true])
+    func webkitEmptiedRestCommitsTheHeldPrefix(live: Bool) throws {
+        let rig = try converted(.clause, in: .webkit, live: live)
+        let doc = rig.document
+        _ = try rig.key(.other, scriptedReply("いい天気", commit: "今日は", live: live), character: "n")
+        #expect(try rig.key(.delete, scriptedReply("", live: live)) == .consumed)
+        #expect(doc.text == "前今日は後")
+        #expect(doc.mark == nil)
+        #expect(rig.log.filter { $0 == .commit }.count == 1)
+    }
+
     // A tool's result while a prefix is held commits after the prefix.
     @Test(arguments: [false, true])
     func webkitToolResultKeepsTheHeldPrefix(live: Bool) throws {

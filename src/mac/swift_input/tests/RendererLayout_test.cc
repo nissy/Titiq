@@ -51,6 +51,11 @@ TEST(RendererLayoutHeldTest, GrowingHeldPrefixForgetsTheReadingOnly) {
   FollowEdit(memory, 1, 3);
   EXPECT_FALSE(memory.readingLeft.has_value());
   EXPECT_EQ(memory.vertical, true);
+  // A hide in the same edit keeps the reading's left edge.
+  memory.readingLeft = 55;
+  FollowEdit(memory, 1);
+  EXPECT_EQ(memory.readingLeft, 55);
+  EXPECT_EQ(memory.held, 3u);
   memory.readingLeft = 70;
   FollowEdit(memory, 2, 3);
   EXPECT_FALSE(memory.readingLeft.has_value());
