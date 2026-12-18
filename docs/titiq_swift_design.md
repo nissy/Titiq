@@ -815,7 +815,7 @@ Swift は保護中も復旧に必要な[中断記録](https://github.com/nissy/T
 普通の一回の書き込みと、先に確定してから次の下線を置く応答を `ReplyWrites` で区別する。
 後者は [#174](https://github.com/nissy/Titiq/issues/174) の照合と復帰を備えた処理に限って実行する。
 [統合版の区別](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L2181-L2185)に従い、確定文字と残りの文節にそれぞれ文字がある場合だけを部分確定とする。項目の有無と文字の有無は区別する。
-本文の SDK 呼び出しは `HostCalls.mm` に閉じ、呼び出しが戻ったことと本文への反映を分ける。
+本文の SDK 呼び出しは `HostCalls.mm` に閉じ、呼び出しが戻ったことと本文への反映を分ける。`HostCalls.mm` は入力先を 1 回呼んで例外を受け、結果を返す。入力の判断・下線の見た目・C++ と共有する決まり（`SharedRules.mm`）は置かない。例外として、`TitiqReadText` は答えた範囲の分類を、Swift への橋渡しで分かれたサロゲートが直される前の本文で行う。Swift への移動は [#302](https://github.com/nissy/Titiq/issues/302) の保留分とする。
 表の件数を実際の変換動作の合格件数に含めない。
 
 ### 基本実装での境界の確認

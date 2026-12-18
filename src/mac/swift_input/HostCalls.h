@@ -12,13 +12,13 @@ NS_ASSUME_NONNULL_BEGIN
 extern "C" {
 #endif
 
-BOOL TitiqSecureInput(void);
+// Each call asks the client once, catches what it throws and returns the
+// result: Swift cannot catch an NSException (#302). Input decisions are made
+// in Swift. TitiqReadText still classifies the answered range with the raw
+// text, before bridging to Swift could repair a split surrogate; moving that
+// classification to Swift is left to #302.
 NSString *_Nullable TitiqFieldBundle(id client);
-BOOL TitiqSuppressSuggestion(void);
-NSString *TitiqBundlePrefix(void);
 BOOL TitiqSupportsReplacement(id client);
-NSArray<NSValue *> *TitiqPrecedingReads(NSUInteger position, uint32_t correctionLength);
-NSUInteger TitiqOrdinaryContextLimit(void);
 
 // YES means the call returned normally. The host may still report no mark
 // or apply a change asynchronously. Only read outRange on success.
@@ -45,9 +45,8 @@ typedef NS_ENUM(NSInteger, TitiqReadAnswer) {
 NSString *_Nullable TitiqReadText(id client, NSRange range, BOOL preceding,
                                   TitiqReadAnswer *_Nullable outAnswer);
 BOOL TitiqInsertText(id client, NSString *text, NSRange replacement);
-void TitiqConfigureMarkStyles(id controller);
-BOOL TitiqSetMarkedText(id client, NSString *text, NSRange selection, NSRange replacement,
-                        NSArray<NSValue *> *highlights);
+BOOL TitiqSetMarkedText(id client, NSAttributedString *mark, NSRange selection,
+                        NSRange replacement);
 
 #ifdef __cplusplus
 }  // extern "C"

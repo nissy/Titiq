@@ -7,12 +7,6 @@
 #import <Carbon/Carbon.h>
 #import <InputMethodKit/InputMethodKit.h>
 
-#include <string>
-
-#include "base/mac/mac_util.h"
-#include "base/mac_branding.h"
-#include "mac/zenz_context_acquisition.h"
-
 #if TITIQ_SWIFT_TRACE
 #import "mac/swift_input/Trace.h"
 
@@ -32,15 +26,6 @@
 #define TRACE_END(name, format, ...) ((void)0)
 #endif
 
-BOOL TitiqSecureInput(void) {
-  TRACE_HOST("secure begin");
-  const BOOL secure = IsSecureEventInputEnabled();
-#if TITIQ_SWIFT_TRACE
-  if (!secure) TRACE_HOST("secure end protected=0");
-#endif
-  return secure;
-}
-
 NSString *TitiqFieldBundle(id client) {
   @try {
     TRACE_BEGIN("bundle");
@@ -51,19 +36,6 @@ NSString *TitiqFieldBundle(id client) {
     TRACE_HOST("bundle exception");
     return nil;
   }
-}
-
-NSString *TitiqBundlePrefix(void) { return @TITIQ_MAC_BUNDLE_ID_PREFIX; }
-
-BOOL TitiqSuppressSuggestion(void) {
-#ifdef TITIQ_VERIFY_INSTANCE
-  // The offscreen editor owns the field, never the foreground app.
-  return NO;
-#else
-  std::string name, owner;
-  return mozc::MacUtil::GetFrontmostWindowNameAndOwner(&name, &owner) &&
-         mozc::MacUtil::IsSuppressSuggestionWindow(name, owner);
-#endif
 }
 
 BOOL TitiqSupportsReplacement(id client) {
@@ -78,17 +50,6 @@ BOOL TitiqSupportsReplacement(id client) {
     return NO;
   }
 }
-
-NSArray<NSValue *> *TitiqPrecedingReads(NSUInteger position, uint32_t correctionLength) {
-  NSMutableArray<NSValue *> *reads = [NSMutableArray array];
-  const size_t limit = mozc::mac::GetPrecedingReadUtf16Units(correctionLength);
-  for (const auto &read : mozc::mac::PlanPrecedingReads(position, limit)) {
-    [reads addObject:[NSValue valueWithRange:NSMakeRange(read.location, read.length)]];
-  }
-  return [reads copy];
-}
-
-NSUInteger TitiqOrdinaryContextLimit(void) { return mozc::mac::kMozcPrecedingUtf16Units; }
 
 BOOL TitiqReadMark(id client, NSRange *outRange) {
   @try {
@@ -184,46 +145,15 @@ BOOL TitiqInsertText(id client, NSString *text, NSRange replacement) {
   }
 }
 
-namespace {
-// The IMK dictionary for an unspecified range is independent of the document.
-// Keep the system attributes, but let the host's appearance select the colors.
-NSDictionary *convertedStyle;
-NSDictionary *focusedStyle;
-
-NSDictionary *MarkAttributes(IMKInputController *controller, bool focused) {
-  const NSInteger style = focused ? kTSMHiliteSelectedConvertedText : kTSMHiliteConvertedText;
-  NSMutableDictionary *attributes =
-      [[controller markForStyle:style atRange:NSMakeRange(NSNotFound, 0)] mutableCopy];
-  if (!attributes) {
-    attributes = [NSMutableDictionary dictionary];
-    attributes[NSUnderlineStyleAttributeName] = @(focused ? NSUnderlineStyleThick
-                                                         : NSUnderlineStyleSingle);
-  }
-  attributes[NSUnderlineColorAttributeName] =
-      focused ? NSColor.textColor : NSColor.tertiaryLabelColor;
-  return [attributes copy];
-}
-}  // namespace
-
-void TitiqConfigureMarkStyles(id controller) {
-  convertedStyle = MarkAttributes(controller, false);
-  focusedStyle = MarkAttributes(controller, true);
-}
-
-BOOL TitiqSetMarkedText(id client, NSString *text, NSRange selection, NSRange replacement,
-                        NSArray<NSValue *> *highlights) {
+BOOL TitiqSetMarkedText(id client, NSAttributedString *mark, NSRange selection,
+                        NSRange replacement) {
   @try {
-    NSMutableAttributedString *mark = [[NSMutableAttributedString alloc]
-        initWithString:text attributes:convertedStyle ?: MarkAttributes(nil, false)];
-    for (NSValue *value in highlights) {
-      [mark setAttributes:focusedStyle ?: MarkAttributes(nil, true) range:value.rangeValue];
-    }
     TRACE_BEGIN("setMark");
     [(id<IMKTextInput>)client setMarkedText:mark
                             selectionRange:selection
                           replacementRange:replacement];
     TRACE_END("setMark", "length=%lu selection=%@ replacement=%@",
-              static_cast<unsigned long>(text.length), NSStringFromRange(selection),
+              static_cast<unsigned long>(mark.length), NSStringFromRange(selection),
               NSStringFromRange(replacement));
     return YES;
   } @catch (NSException *) {

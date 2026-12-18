@@ -42,6 +42,7 @@ mozc_objc_library(
         "HostCalls.mm",
         "MozcBridge.mm",
         "RendererBridge.mm",
+        "SharedRules.mm",
         "ToolActions.mm",
     ] + select({
         ":trace_synthetic_input": ["Trace.mm"],
@@ -50,6 +51,7 @@ mozc_objc_library(
     hdrs = [
         "BridgeTypes.h",
         "HostCalls.h",
+        "SharedRules.h",
         "ToolActions.h",
     ] + select({
         ":trace_synthetic_input": ["Trace.h"],
@@ -98,6 +100,7 @@ swift_library(
         "InputState.swift",
         "Interrupted.swift",
         "KeyRouting.swift",
+        "MarkLook.swift",
         "Mode.swift",
         "MozcLink.swift",
         "Presentation.swift",
@@ -146,21 +149,6 @@ mozc_objc_library(
         "//base/mac:mac_process",
         "//protocol:commands_cc_proto",
         "//renderer:renderer_interface",
-    ],
-)
-
-# Mark styles are cached for the process. Keep the system and fallback tests independent.
-mozc_objc_test(
-    name = "mark_styles_test",
-    size = "small",
-    srcs = ["tests/MarkStyles_test.mm"],
-    sdk_frameworks = [
-        "AppKit",
-        "InputMethodKit",
-    ],
-    deps = [
-        ":bridge",
-        "//testing:gunit_main_objc",
     ],
 )
 
@@ -271,6 +259,7 @@ swift_test(
         "tests/GeneratedSequenceTests.swift",
         "tests/InterruptedTests.swift",
         "tests/KeySequenceTests.swift",
+        "tests/MarkLookTests.swift",
         "tests/MatrixCases.swift",
         "tests/MatrixReplayTests.swift",
         "tests/PrecedingTextTests.swift",
