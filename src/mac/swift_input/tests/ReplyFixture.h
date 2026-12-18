@@ -29,6 +29,15 @@ FOUNDATION_EXPORT TitiqKeyReply *TitiqImmediateReply(BOOL reconvert);
 - (nullable NSString *)stringFromRange:(NSRange)range actualRange:(nullable NSRangePointer)actualRange;
 @end
 
+// Forwards every message to `target`, but its markedRange raises while
+// `raises` answers YES, as a failed mark query of a host does (#312). Written
+// in Objective-C so the exception never unwinds through Swift frames.
+@interface TitiqMarkRaisingClient : NSObject
+- (instancetype)initWithTarget:(id)target raises:(BOOL (^)(void))raises NS_DESIGNATED_INITIALIZER;
+- (instancetype)init NS_UNAVAILABLE;
+- (NSRange)markedRange;
+@end
+
 NS_ASSUME_NONNULL_END
 
 #endif  // MOZC_MAC_SWIFT_INPUT_TESTS_REPLY_FIXTURE_H_
