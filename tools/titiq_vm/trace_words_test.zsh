@@ -310,11 +310,35 @@ check not-found 'QABurst nested=unknown moved=unknown text=match' 'QABurst text=
   key; line "step observe $st"; line 'host.mark end range={0, 7}'; line "event observed $st"; fin } > $tmp/trace
 check set-mark-failed 'QABurst nested=unknown moved=none text=match' 'QABurst text=match'
 
+# Safari pages: the same kinds by name, and a page that put X before the
+# composition. The page's words come after the lengths.
+{ wid=0; split_trace confirmed | sed 's/^0 0 doc QASplit$/0 0 doc QAWSplitE/' } > $tmp/trace
+check web-split 'QAWSplitE tail=written moved=none text=match' 'QAWSplitE text=match saved16=7 expected16=7 inserted=0 insertcomp=- ends=1'
+{ wid=0; burst_trace | sed 's/^0 0 doc QABurst$/0 0 doc QAWBurstT/' } > $tmp/trace
+check web-burst 'QAWBurstT nested=none moved=none text=match' 'QAWBurstT text=match'
+# The mark reported one later after X, as the page would move it.
+move() {
+  wid=0; doc $1; mark_run 2
+  [[ -z ${2-} ]] || { key; line "step observe $st"; line "host.mark end range={$2}"; line "event observed $st"; fin editing editing; }
+}
+{ move QAWMoveE '1, 2' } > $tmp/trace
+check move-kept 'QAWMoveE moved=reported text=match' 'QAWMoveE text=match saved16=3 expected16=3 inserted=1 insertcomp=1 ends=1'
+check move-replaced 'QAWMoveE moved=replaced text=marker-lost' 'QAWMoveE text=marker-lost saved16=2 expected16=3 inserted=1 insertcomp=1 ends=1'
+check move-ended 'QAWMoveE moved=unknown text=marker-lost' 'QAWMoveE text=marker-lost saved16=2 expected16=3 inserted=1 insertcomp=0 ends=1'
+check move-not-inserted 'QAWMoveE moved=unknown text=match' 'QAWMoveE text=match saved16=3 expected16=3 inserted=0 insertcomp=- ends=1'
+{ move QAWMoveE } > $tmp/trace
+check move-still 'QAWMoveE moved=unknown text=marker-lost' 'QAWMoveE text=marker-lost saved16=2 expected16=3 inserted=1 insertcomp=1 ends=1'
+check move-none 'QAWMoveE moved=none text=match' 'QAWMoveE text=match saved16=3 expected16=3 inserted=1 insertcomp=1 ends=1'
+{ move QAWMoveT '1, 2' } > $tmp/trace
+check observe-moved 'QAWMoveT mark-moved=yes text=differ inserted=1 insertcomp=0 ends=2' 'QAWMoveT text=differ saved16=4 expected16=3 inserted=1 insertcomp=0 ends=2'
+{ move QAWMoveT; key } > $tmp/trace
+check observe-broken 'QAWMoveT mark-moved=unknown text=match inserted=1 insertcomp=1 ends=1' 'QAWMoveT text=match saved16=3 expected16=3 inserted=1 insertcomp=1 ends=1'
+
 # The guest's text words, from its own text_word, in the C locale as over SSH.
 cat > $tmp/text_word.zsh <<'EOF'
 emulate -L zsh
 setopt err_exit no_unset pipe_fail
-OUT=$1 evidence=$1 label=Q
+OUT=$1 evidence=$1 label=Q page_words=
 eval "$(sed -n '/^text_word() {$/,/^}$/p' $2)"
 eval "$(grep '^len16() ' $2)"
 trace_end() { :; }
@@ -323,9 +347,13 @@ for saved in 今日はいい天気 今日は 今日はいい天気いい天気 �
   printf '%s' "$saved" > $evidence/Q.saved
   text_word 今日はいい天気
 done
+printf '%s' 日本 > $evidence/Q.saved
+page_words='inserted=1 insertcomp=1 ends=1'
+text_word X日本 日本
+text_word X日本
 EOF
 mkdir $tmp/guest
 LANG= LC_ALL=C /bin/zsh -f $tmp/text_word.zsh $tmp/guest ${0:A:h}/guest/split_textedit.zsh
-[[ $(<$tmp/guest/text-words.txt) == $'Q text=match saved16=7 expected16=7\nQ text=prefix saved16=3 expected16=7\nQ text=doubled saved16=11 expected16=7\nQ text=longer saved16=8 expected16=7\nQ text=differ saved16=7 expected16=7\nQ text=longer saved16=8 expected16=7\nQ text=shorter saved16=0 expected16=7' ]] || {
+[[ $(<$tmp/guest/text-words.txt) == $'Q text=match saved16=7 expected16=7\nQ text=prefix saved16=3 expected16=7\nQ text=doubled saved16=11 expected16=7\nQ text=longer saved16=8 expected16=7\nQ text=differ saved16=7 expected16=7\nQ text=longer saved16=8 expected16=7\nQ text=shorter saved16=0 expected16=7\nQ text=marker-lost saved16=2 expected16=3 inserted=1 insertcomp=1 ends=1\nQ text=shorter saved16=2 expected16=3 inserted=1 insertcomp=1 ends=1' ]] || {
   print -u2 -r -- "FAIL text words: $(<$tmp/guest/text-words.txt)"; exit 1; }
 print 'PASS trace words'
