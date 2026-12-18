@@ -56,6 +56,13 @@ void FollowEdit(LayoutMemory &memory, std::optional<uint64_t> edit,
 // UTF-16 offset of `points` code points into `text`, at most its length.
 size_t UTF16Offset(std::u16string_view text, uint32_t points);
 
+// Whether the range an application answered for a rectangle
+// (firstRectForCharacterRange:actualRange:) holds the character at `target`
+// (#282). An application may widen it, e.g. to a composed character
+// (NSTextInputClient.h). A location of `not_found` (NSNotFound) is no answer,
+// as for reading text (HostCalls.mm), and a rectangle without one is not used.
+bool RangeCovers(uint64_t target, uint64_t location, uint64_t length, uint64_t not_found);
+
 // The direction to send with a request for this edit.
 bool IsVertical(const LayoutMemory &memory, std::optional<uint64_t> edit);
 

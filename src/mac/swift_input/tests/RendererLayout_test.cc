@@ -39,6 +39,22 @@ TEST(RendererLayoutOffsetTest, CodePointsBecomeUTF16Units) {
   EXPECT_EQ(UTF16Offset(u"", 0), 0u);
 }
 
+// #282: a rectangle is used only when the range the application answered
+// holds the character.
+TEST(RendererLayoutActualRangeTest, OnlyAnAnsweredRangeWithTheCharacterIsUsed) {
+  constexpr uint64_t kNotFound = 0x7fffffffffffffff;  // NSNotFound
+  EXPECT_TRUE(RangeCovers(5, 5, 1, kNotFound));
+  // Widened to a whole composed character, or a line, around it.
+  EXPECT_TRUE(RangeCovers(5, 4, 2, kNotFound));
+  EXPECT_TRUE(RangeCovers(5, 0, 64, kNotFound));
+  EXPECT_FALSE(RangeCovers(5, kNotFound, 0, kNotFound));
+  EXPECT_FALSE(RangeCovers(5, kNotFound, 1, kNotFound));
+  EXPECT_FALSE(RangeCovers(5, 6, 1, kNotFound));
+  EXPECT_FALSE(RangeCovers(5, 4, 1, kNotFound));
+  EXPECT_FALSE(RangeCovers(5, 5, 0, kNotFound));
+  EXPECT_TRUE(RangeCovers(kNotFound - 1, kNotFound - 2, 2, kNotFound));
+}
+
 // #211: a held prefix that grows in the same edit moves the reading, so its
 // left edge is measured again; the direction stays with the edit.
 TEST(RendererLayoutHeldTest, GrowingHeldPrefixForgetsTheReadingOnly) {

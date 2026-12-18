@@ -30,6 +30,10 @@ size_t UTF16Offset(std::u16string_view text, uint32_t points) {
   return index;
 }
 
+bool RangeCovers(uint64_t target, uint64_t location, uint64_t length, uint64_t not_found) {
+  return location != not_found && location <= target && target - location < length;
+}
+
 bool IsVertical(const LayoutMemory &memory, std::optional<uint64_t> edit) {
   return edit && memory.edit == edit && memory.vertical == true;
 }
