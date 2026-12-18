@@ -459,7 +459,8 @@ final class Core {
         case .remainder(.some): content = "remainder"
         }
         let operation = state.stage.context?.token.operation.rawValue ?? 0
-        return "field=\(owner?.field.rawValue ?? 0) activation=\(owner?.activation.rawValue ?? 0) op=\(operation) state=\(stage)/\(content)"
+        let field = owner?.field.rawValue ?? 0, activation = owner?.activation.rawValue ?? 0
+        return "field=\(field) activation=\(activation) op=\(operation) state=\(stage)/\(content)"
     }
     #endif
     private var ledger = ExecutionLedger()
@@ -882,8 +883,11 @@ final class Core {
             }
         case .writing(_, let offered, _, _):
             content = offered
-            if state.stage.isSplitting { next = .detach }
-            else { next = state.stage.blocksServer ? .reset : .proceed }
+            if state.stage.isSplitting {
+                next = .detach
+            } else {
+                next = state.stage.blocksServer ? .reset : .proceed
+            }
         }
         retire(answer: retiredAnswer())
         state.stage = .ready(content)
@@ -1194,7 +1198,7 @@ final class Core {
                 state.stage = .ready(.remainder(nil))
             } else if plan.splitPrefix {
                 state.stage = .ready(result == .unconfirmed ? prior : offered)
-            } else if (result == .unconfirmed || result == .targetChanged), var mark = offered.mark ?? prior.mark {
+            } else if result == .unconfirmed || result == .targetChanged, var mark = offered.mark ?? prior.mark {
                 mark.anchored = true
                 enterRecovery(mark)
             } else {

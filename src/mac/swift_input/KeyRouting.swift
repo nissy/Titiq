@@ -267,8 +267,8 @@ extension Core {
         return write(.mark(text, selection: moved), frame, then: .present, held: held)
     }
 
-    static func shift(_ selection: MarkedRange, by n: Int, in text: String) -> MarkedRange? {
-        MarkedRange(location: selection.location + n, length: selection.length, in: text)
+    static func shift(_ selection: MarkedRange, by offset: Int, in text: String) -> MarkedRange? {
+        MarkedRange(location: selection.location + offset, length: selection.length, in: text)
     }
 
     func advance(_ frame: InputContext, _ next: FollowUp) -> Step {

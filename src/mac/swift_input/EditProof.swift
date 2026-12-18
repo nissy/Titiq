@@ -164,7 +164,8 @@ extension HostAdapter {
     // mark until the preview has returned, or surrounding context support.
     func verifyCommit(_ client: AnyObject, range: DocumentRange, text: String,
                       selection: DocumentRange, documentLength: Int? = nil,
-                      forRemainder: Bool = false, splitOrigin: TitiqSplitOrigin = .unknown, current: () -> Bool) -> MarkStatus {
+                      forRemainder: Bool = false, splitOrigin: TitiqSplitOrigin = .unknown,
+                      current: () -> Bool) -> MarkStatus {
         func valid() -> Bool { current() && protection == .normal }
         let split = forRemainder || documentLength != nil
         let required: FieldCapabilities = split ? [.selectedRange, .surroundingText] : .selectedRange

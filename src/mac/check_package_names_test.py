@@ -71,7 +71,7 @@ class InstalledItemsTest(unittest.TestCase):
     self.assertEqual(len(found), listed.count('Item('))
     items = {}
     for path, kind in found:
-      link = re.match(r'link\(to: resources \+ "([^"]+)"\)', kind)
+      link = re.match(r'link\(destination: resources \+ "([^"]+)"\)', kind)
       items[expand(path)] = expand(resources) + link.group(1) if link else None
     self.assertEqual(items, _installed_items('P', 'x.y'))
 

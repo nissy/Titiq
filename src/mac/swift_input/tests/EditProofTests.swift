@@ -128,9 +128,9 @@ struct EditProofTests {
                                            suppressSuggestion: {
                     client.windowReads += 1
                     return true
-                }) { _ in
+                }, configure: { _ in
                     rig.preparedSettings
-                }
+                })
             case .perform(.refreshSettings(let token, let caps)):
                 #expect(caps == rig.core.capabilities)
                 next = .settingsRefreshed(token, rig.preparedSettings)
@@ -158,9 +158,8 @@ struct EditProofTests {
                     try hook?(rig)
                 } else { throw CoreRig.Failure.unexpectedCommand }
             case .perform(.write(let plan)):
-                let result = rig.host.apply(plan, to: client, current: { rig.core.isCurrent(plan.token) }) {
-                    rig.core.issuePermit(plan)
-                }
+                let result = rig.host.apply(plan, to: client, current: { rig.core.isCurrent(plan.token) },
+                                            issue: { rig.core.issuePermit(plan) })
                 next = .wrote(plan.token, plan.ordinal, result)
             case .perform(.present(let token, _)):
                 next = .presented(token, succeeded: true)
@@ -422,10 +421,10 @@ struct EditProofTests {
         }
         // Missing bundleIdentifier raises an ObjC exception inside TitiqFieldBundle.
         let failure = HostAdapter.prepare(NSObject(), token: token, current: { rig.core.isCurrent(token) },
-                                          suppressSuggestion: { false }) { _ in
+                                          suppressSuggestion: { false }, configure: { _ in
             Issue.record("An unidentified field was treated as a restricted one")
             return rig.preparedSettings
-        }
+        })
         guard case .prepared(_, false, _, _) = failure, case .idle = rig.step(failure) else {
             throw CoreRig.Failure.unexpectedCommand
         }
@@ -635,7 +634,7 @@ struct EditProofTests {
             Issue.record("Expected one write after sending the first key")
             return
         }
-        let outcome = rig.host.apply(plan, to: client, current: { active }) { rig.core.issuePermit(plan) }
+        let outcome = rig.host.apply(plan, to: client, current: { active }, issue: { rig.core.issuePermit(plan) })
         #expect(outcome == (reenter ? .targetChanged : .confirmed))
         #expect(client.writes == 1)
         #expect(client.document == "前日本あ後")
@@ -659,7 +658,7 @@ struct EditProofTests {
             return
         }
         if moved { client.selection = NSRange(location: 1, length: 0) }
-        let outcome = rig.host.apply(plan, to: client, current: { true }) { rig.core.issuePermit(plan) }
+        let outcome = rig.host.apply(plan, to: client, current: { true }, issue: { rig.core.issuePermit(plan) })
         #expect(outcome == (moved ? .notAttempted : .confirmed))
         #expect(client.writes == (moved ? 0 : 1))
         #expect(client.document == (moved ? "前日本後" : "前日本　後"))
@@ -694,10 +693,10 @@ struct EditProofTests {
                              target: .selection(caret), action: .mark("い", selection: cursor), anchor: anchor)
         client.onRead = { [weak client] in client?.selection = NSRange(location: 3, length: 1) }
         var asked = false
-        let result = host.apply(plan, to: client, current: { true }) {
+        let result = host.apply(plan, to: client, current: { true }, issue: {
             asked = true
             return .rejected
-        }
+        })
         #expect(result == .notAttempted)
         #expect(!asked)
         #expect(client.writes == 0)
@@ -769,10 +768,10 @@ struct EditProofTests {
                                      priorSelection: caret, prefix: anchored ? nil : prefix)
             let plan = WritePlan(token: token, ordinal: WriteOrdinal(2), protection: .normal,
                                  target: target, action: .mark("い", selection: cursor), anchor: anchor)
-            let outcome = host.apply(plan, to: client, current: { true }) {
+            let outcome = host.apply(plan, to: client, current: { true }, issue: {
                 Issue.record("Missing mark did not prove the old edit ended")
                 return .rejected
-            }
+            })
             // Neither is written. Only the rest of a commit may try again.
             #expect(outcome == (anchored ? .notAttempted : .unproven))
         }
@@ -869,8 +868,11 @@ extension EditProofTests {
             let report = rig.host.observe(client, current: current)
             let interrupt: () -> Void = {
                 do {
-                    if changeField { try rig.activate(FakeDocument("別欄")) }
-                    else { try rig.notify(.click(rig.owner)) }
+                    if changeField {
+                        try rig.activate(FakeDocument("別欄"))
+                    } else {
+                        try rig.notify(.click(rig.owner))
+                    }
                 } catch { Issue.record(error) }
             }
             if point == .length { client.onLength = interrupt }

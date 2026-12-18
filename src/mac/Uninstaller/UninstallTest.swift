@@ -102,25 +102,25 @@ final class UninstallTest: XCTestCase {
     }
 
     func install(_ item: Uninstall.Item) throws {
-        let at = url(item.path)
-        try FileManager.default.createDirectory(at: at.deletingLastPathComponent(),
+        let location = url(item.path)
+        try FileManager.default.createDirectory(at: location.deletingLastPathComponent(),
                                                 withIntermediateDirectories: true)
         switch item.kind {
         case .bundle(let id):
-            try bundle(at, id: id)
+            try bundle(location, id: id)
         case .agent(let label):
-            try plist(["Label": label]).write(to: at)
+            try plist(["Label": label]).write(to: location)
         case .strings:
             // As the package installs it: text, not the uninstaller's copy.
-            try Data("\"Mozc\" = \"Titiq\";\n".utf8).write(to: at)
+            try Data("\"Mozc\" = \"Titiq\";\n".utf8).write(to: location)
         case .link(let destination):
-            try FileManager.default.createSymbolicLink(atPath: at.path,
+            try FileManager.default.createSymbolicLink(atPath: location.path,
                                                        withDestinationPath: destination)
         }
     }
 
-    func bundle(_ at: URL, id: String) throws {
-        let contents = at.appendingPathComponent("Contents")
+    func bundle(_ folder: URL, id: String) throws {
+        let contents = folder.appendingPathComponent("Contents")
         try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
         try plist(["CFBundleIdentifier": id]).write(to: contents.appendingPathComponent("Info.plist"))
     }

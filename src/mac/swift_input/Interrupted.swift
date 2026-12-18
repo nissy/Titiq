@@ -158,7 +158,8 @@ extension HostAdapter {
             return .commit(old.text, replacing: nil, held: nil,
                            observed: .normal(mark: .forbidden, selection: .forbidden))
         }
-        let selection = query.interrupted ? Self.selected(client) : query.selection.map(ObservedRange.value) ?? .unavailable
+        let selection = query.interrupted ? Self.selected(client)
+            : query.selection.map(ObservedRange.value) ?? .unavailable
         guard current() else { return .interrupted }
         return Self.resolveComposition(query, client: client, selection: selection, current: current)
     }
@@ -272,7 +273,7 @@ extension HostAdapter {
     private static func endProtectedMark(_ span: DocumentRange, plan: WritePlan,
                                          client: AnyObject, current: () -> Bool) -> Observation? {
         guard plan.protection == .protected, case .commit("") = plan.action,
-              case .selection(let at) = plan.target, at.location == span.end, at.length == 0,
+              case .selection(let caret) = plan.target, caret.location == span.end, caret.length == 0,
               TitiqSupportsReplacement(client), current(),
               mark(in: client) == .value(span), current() else { return nil }
         return .protected(mark: .value(span))

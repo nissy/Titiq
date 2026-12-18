@@ -214,7 +214,8 @@ struct HostAdapter {
         }
         let positioned = canLocateCommit(plan, client: client, before: before, current: stable)
         #if TITIQ_SWIFT_TRACE
-        TitiqTrace("write.position id=\(plan.ordinal.rawValue) located=\(positioned) anchor=\(plan.anchor != nil) requiresLength=\(plan.requiresDocumentLength) hasLength=\(plan.anchor?.documentLength != nil)")
+        TitiqTrace("write.position id=\(plan.ordinal.rawValue) located=\(positioned) anchor=\(plan.anchor != nil) "
+                   + "requiresLength=\(plan.requiresDocumentLength) hasLength=\(plan.anchor?.documentLength != nil)")
         #endif
         guard stable() else { return unwritten() }
         // No stale implicit destination after a potentially reentrant length query.

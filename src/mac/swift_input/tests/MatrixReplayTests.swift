@@ -17,14 +17,14 @@ private extension MatrixCase {
     // Session should interpret the key. Confirm actual conversion separately.
     var initialMark: String? {
         switch id {
-        case .DIRECT, .A: nil
-        case .B, .C: "あ"
-        case .D: "会議"
-        case .E: "きょうは"
-        case .F: "よろしくお願いします"
-        case .R: "nihon"
-        case .R_READY: "にほん"
-        case .RC: "日本"
+        case .direct, .rowA: nil
+        case .rowB, .rowC: "あ"
+        case .rowD: "会議"
+        case .rowE: "きょうは"
+        case .rowF: "よろしくお願いします"
+        case .rowR: "nihon"
+        case .rowRReady: "にほん"
+        case .rowRC: "日本"
         }
     }
 
@@ -53,9 +53,9 @@ private extension MatrixCase {
                 let page = samplePage(.prediction, ["よろしくお願いします", "宜しく"], focus: 0)
                 try rig.key(.tab, scriptedReply("よろしくお願いします", candidates: page))
             case .space:
-                if id == .E && firstChoice && index > 0 { continue }
-                let values = id == .E ? ["今日は", "きょうは", "京は"] : ["日本", "二本"]
-                let focus = id == .E ? index : 0
+                if id == .rowE && firstChoice && index > 0 { continue }
+                let values = id == .rowE ? ["今日は", "きょうは", "京は"] : ["日本", "二本"]
+                let focus = id == .rowE ? index : 0
                 let page = samplePage(.conversion, values, focus: UInt32(focus))
                 try rig.key(.space, scriptedReply(values[focus], candidates: page))
             case .escape:
@@ -70,7 +70,7 @@ private extension MatrixCase {
             let category: CandidateCategory = required == .prediction ? .prediction : .conversion
             let page = try #require(rig.page?.2)
             try #require(page.category == category)
-            try #require(page.focusedIndex == (id == .E && !firstChoice ? 1 : 0))
+            try #require(page.focusedIndex == (id == .rowE && !firstChoice ? 1 : 0))
         }
         rig.clearLog()
         return rig
@@ -102,10 +102,10 @@ struct MatrixReplayTests {
         var page: CandidatePage?
         switch item.expectedAction {
         case .delegate:
-            let response = item.id == .DIRECT ? nil : scriptedReply(consumed: false)
+            let response = item.id == .direct ? nil : scriptedReply(consumed: false)
             let answer = try rig.key(item.key, response)
             #expect(answer == .passThrough)
-            #expect(rig.requests.count == (item.id == .DIRECT ? 0 : 1))
+            #expect(rig.requests.count == (item.id == .direct ? 0 : 1))
             #expect(rig.writes.isEmpty)
             #expect(rig.log.suffix(2).elementsEqual([.finish(.passThrough), .delegate]))
             let expected: (String, Int)
@@ -146,7 +146,7 @@ struct MatrixReplayTests {
         case .commitThenStart: result = old; mark = kana
         case .insertSpace: result = "　"
         case .convert, .convertAndList, .reconvert:
-            let values = item.id == .R || item.id == .R_READY ? ["日本", "二本"] : ["亜", "阿"]
+            let values = item.id == .rowR || item.id == .rowRReady ? ["日本", "二本"] : ["亜", "阿"]
             mark = values[0]
             if list || item.expectedAction != .convert {
                 page = samplePage(.conversion, values, focus: 0)
@@ -155,7 +155,7 @@ struct MatrixReplayTests {
             mark = "会議"
             page = samplePage(.conversion, ["会議", "懐疑"], focus: 0)
         case .nextCandidate:
-            let values = item.id == .RC ? ["日本", "二本"] : ["今日は", "きょうは", "京は"]
+            let values = item.id == .rowRC ? ["日本", "二本"] : ["今日は", "きょうは", "京は"]
             mark = values.last
             page = samplePage(.conversion, values, focus: UInt32(values.count - 1))
         case .nextPrediction:
@@ -163,10 +163,10 @@ struct MatrixReplayTests {
             page = samplePage(.prediction, ["よろしくお願いします", "宜しく"], focus: 1)
         case .commitAll: result = old
         case .backspace: mark = old.count > 1 ? String(old.dropLast()) : nil
-        case .deleteReading: mark = item.id == .D ? "かい" : (item.id == .RC ? "にほ" : "きょう")
+        case .deleteReading: mark = item.id == .rowD ? "かい" : (item.id == .rowRC ? "にほ" : "きょう")
         case .deleteInput: mark = "よろし"
         case .cancel: break
-        case .reading: mark = item.id == .D ? "かいぎ" : (item.id == .RC ? "にほん" : "きょうは")
+        case .reading: mark = item.id == .rowD ? "かいぎ" : (item.id == .rowRC ? "にほん" : "きょうは")
         case .typedInput: mark = "よろしく"
         case .original: result = "nihon"
         }

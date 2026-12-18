@@ -56,7 +56,7 @@ struct InterruptedTests {
     }
 
     @Test(arguments: [false, true])
-    func FailedReplayRetriesOnlyTheNewCharacter(live: Bool) throws {
+    func failedReplayRetriesOnlyTheNewCharacter(live: Bool) throws {
         let rig = try CoreRig(live: live)
         try rig.key(.character, scriptedReply("きょうは"))
         rig.clearLog()
@@ -68,40 +68,40 @@ struct InterruptedTests {
     }
 
     @Test(arguments: [false, true])
-    func FailedReplayKeepsInterruptedMarksInTwoFields(live: Bool) throws {
+    func failedReplayKeepsInterruptedMarksInTwoFields(live: Bool) throws {
         let rig = try interrupted(live)
-        let a = rig.document
-        let b = FakeDocument("別の欄", selection: 2..<2)
-        try rig.activate(b)
+        let first = rig.document
+        let second = FakeDocument("別の欄", selection: 2..<2)
+        try rig.activate(second)
         try rig.key(.character, scriptedReply("あす"))
         rig.duringSend = { $0.document.secure = true }
         try rig.key(.return, failed)
-        let reads = (a.selectedRangeReads, b.selectedRangeReads)
-        try #require(a.mark == 1..<5)
-        try #require(b.mark == 2..<4)
-        try rig.activate(a)
+        let reads = (first.selectedRangeReads, second.selectedRangeReads)
+        try #require(first.mark == 1..<5)
+        try #require(second.mark == 2..<4)
+        try rig.activate(first)
         rig.clearLog()
         try rig.key(.character, scriptedReply("あ"))
         #expect(rig.requests.map(\.context.text) == [.protected])
-        #expect(a.text == "前きょうはあ後")
-        #expect(a.mark == 5..<6)
-        #expect(b.text == "別のあす欄")
-        #expect(b.mark == 2..<4)
-        try rig.activate(b)
+        #expect(first.text == "前きょうはあ後")
+        #expect(first.mark == 5..<6)
+        #expect(second.text == "別のあす欄")
+        #expect(second.mark == 2..<4)
+        try rig.activate(second)
         rig.clearLog()
         try rig.key(.character, scriptedReply("い"), character: "i")
         #expect(rig.requests.map(\.context.text) == [.protected])
-        #expect(a.text == "前きょうはあ後")
-        #expect(a.mark == 5..<6)
-        #expect(b.text == "別のあすい欄")
-        #expect(b.mark == 4..<5)
-        #expect(a.selectedRangeReads == reads.0)
-        #expect(b.selectedRangeReads == reads.1)
-        #expect(a.protectedReads + b.protectedReads == 0)
+        #expect(first.text == "前きょうはあ後")
+        #expect(first.mark == 5..<6)
+        #expect(second.text == "別のあすい欄")
+        #expect(second.mark == 4..<5)
+        #expect(first.selectedRangeReads == reads.0)
+        #expect(second.selectedRangeReads == reads.1)
+        #expect(first.protectedReads + second.protectedReads == 0)
     }
 
     @Test(arguments: [false, true], [false, true])
-    func FailedReplayDoesNotMoveAnUnreportedCaretBackToTheMark(live: Bool, hidden: Bool) throws {
+    func failedReplayDoesNotMoveAnUnreportedCaretBackToTheMark(live: Bool, hidden: Bool) throws {
         let caret = hidden ? 6..<6 : 2..<2
         let rig = try interrupted(live, moved: caret)
         rig.document.secure = false
@@ -118,7 +118,7 @@ struct InterruptedTests {
 
 extension InterruptedTests {
     @Test(arguments: [false, true], [false, true])
-    func FailedReplayDuringModeSwitchPreservesTheDisplayedText(live: Bool, direct: Bool) throws {
+    func failedReplayDuringModeSwitchPreservesTheDisplayedText(live: Bool, direct: Bool) throws {
         let rig = try CoreRig(live: live)
         try rig.key(.character, scriptedReply("きょうは"))
         rig.clearLog()
@@ -134,7 +134,7 @@ extension InterruptedTests {
     }
 
     @Test(arguments: [false, true])
-    func FailedReplayKeepsTextChangedInsideTheApplicationsMark(live: Bool) throws {
+    func failedReplayKeepsTextChangedInsideTheApplicationsMark(live: Bool) throws {
         enum Report { case normal, atCaret, hidden, extended, missingStart }
         let rows: [(Report, Int, Int)] = [
             (.normal, 2, 2), (.atCaret, 2, 2), (.atCaret, 1, 2), (.atCaret, 1, 1),
@@ -174,7 +174,7 @@ extension InterruptedTests {
     }
 
     @Test(arguments: [false, true])
-    func FailedReplayFollowsAMarkMovedByTheApplication(live: Bool) throws {
+    func failedReplayFollowsAMarkMovedByTheApplication(live: Bool) throws {
         let doc = FakeDocument("前後段")
         let rig = try CoreRig(doc, live: live)
         try rig.key(.character, scriptedReply("日本"))
@@ -192,7 +192,7 @@ extension InterruptedTests {
     }
 
     @Test(arguments: [false, true])
-    func FailedReplayDoesNotReadPastAnUnknownCaret(live: Bool) throws {
+    func failedReplayDoesNotReadPastAnUnknownCaret(live: Bool) throws {
         let doc = FakeDocument("前後段")
         doc.reportedSelection = .unavailable
         let rig = try CoreRig(doc, live: live)
@@ -209,7 +209,7 @@ extension InterruptedTests {
     }
 
     @Test(arguments: [false, true], [false, true])
-    func FailedReplayLeavesAChangedSelectionOrCaretAlone(live: Bool, submit: Bool) throws {
+    func failedReplayLeavesAChangedSelectionOrCaretAlone(live: Bool, submit: Bool) throws {
         for position in [5..<7, 7..<7] {
             for hidden in [false, true] {
                 let doc = FakeDocument("前後段")
@@ -248,7 +248,7 @@ extension InterruptedTests {
     }
 
     @Test(arguments: [false, true], [false, true])
-    func FailedReplayDoesNotReinsertAnAlreadyProtectedMark(live: Bool, selected: Bool) throws {
+    func failedReplayDoesNotReinsertAnAlreadyProtectedMark(live: Bool, selected: Bool) throws {
         let position = selected ? 5..<7 : 7..<7
         let doc = FakeDocument("前後段")
         let rig = try CoreRig(doc, live: live)
@@ -272,7 +272,7 @@ extension InterruptedTests {
     }
 
     @Test(arguments: [false, true])
-    func FailedReplayDoesNotReadOrEditAfterSecureInputStarts(live: Bool) throws {
+    func failedReplayDoesNotReadOrEditAfterSecureInputStarts(live: Bool) throws {
         let rig = try CoreRig(live: live)
         try rig.key(.character, scriptedReply("きょうは"))
         rig.clearLog()
@@ -287,7 +287,7 @@ extension InterruptedTests {
     }
 
     @Test(arguments: [false, true], [false, true])
-    func ProtectedReturnCannotReplaceAnUnverifiableMark(live: Bool, unsupported: Bool) throws {
+    func protectedReturnCannotReplaceAnUnverifiableMark(live: Bool, unsupported: Bool) throws {
         let doc = FakeDocument()
         let rig = try CoreRig(doc, live: live)
         try rig.key(.character, scriptedReply("きょう"))
@@ -317,7 +317,7 @@ extension InterruptedTests {
     }
 
     @Test(arguments: [false, true], Host.allCases.filter { $0 != .reactivate })
-    func ReturningToASeparateSelectionRequiresAnExplicitTarget(live: Bool, host: Host) throws {
+    func returningToASeparateSelectionRequiresAnExplicitTarget(live: Bool, host: Host) throws {
         try checkSeparateSelection(live: live, host: host)
     }
 
@@ -405,7 +405,7 @@ extension InterruptedTests {
     }
 
     @Test(arguments: [false, true], [false, true])
-    func FailedReplayKeepsOrphanedMarkThroughTheNextKey(live: Bool, commit: Bool) throws {
+    func failedReplayKeepsOrphanedMarkThroughTheNextKey(live: Bool, commit: Bool) throws {
         enum State { case marked, moved, selected, otherField, rewritten, shifted, refused }
         let rows: [(State, String, Int)] = [
             (.marked, "前きょうはあ後", 5), (.moved, "前きょうは後あ", 6), (.selected, "前きょうはあ", 5),
@@ -480,7 +480,7 @@ extension InterruptedTests {
 
 extension InterruptedTests {
     @Test(arguments: [false, true])
-    func FailedReplayKeepsTextWhenTheApplicationCannotReportItsMark(live: Bool) throws {
+    func failedReplayKeepsTextWhenTheApplicationCannotReportItsMark(live: Bool) throws {
         enum Report { case normal, missingRange, missingText, missingBoth, atCaret }
         enum Action { case enter, select, toggle, submit }
         let cases: [(Report, Int)] = [(.normal, 4), (.missingRange, 4), (.missingText, 4),
@@ -519,7 +519,7 @@ extension InterruptedTests {
     }
 
     @Test(arguments: [false, true])
-    func FailedReplayFinishesTheMarkOnceBeforeOtherActions(live: Bool) throws {
+    func failedReplayFinishesTheMarkOnceBeforeOtherActions(live: Bool) throws {
         enum Action { case submit, direct, eisu, modifier }
         for action in [Action.submit, .direct, .eisu, .modifier] {
             let rig = try interrupted(live)
@@ -552,7 +552,7 @@ extension InterruptedTests {
     }
 
     @Test(arguments: [false, true])
-    func FailedReplayPreservesTheMarkBeforeTheNextKey(live: Bool) throws {
+    func failedReplayPreservesTheMarkBeforeTheNextKey(live: Bool) throws {
         try checkReplay(live: live, changed: false)
     }
 
@@ -578,7 +578,7 @@ extension InterruptedTests {
     }
 
     @Test(arguments: [false, true])
-    func FailedReplayStopsWhenProtectionStartsDuringCaretRead(live: Bool) throws {
+    func failedReplayStopsWhenProtectionStartsDuringCaretRead(live: Bool) throws {
         let doc = FakeDocument("前後段")
         let rig = try CoreRig(doc, live: live)
         try rig.key(.character, scriptedReply("きょうは"))
@@ -655,7 +655,7 @@ extension InterruptedTests {
     }
 
     @Test(arguments: [false, true])
-    func FailedReplayLeavesANewerEditDuringMarkLookupAlone(live: Bool) throws {
+    func failedReplayLeavesANewerEditDuringMarkLookupAlone(live: Bool) throws {
         let rig = try interrupted(live)
         let doc = rig.document
         let reads = doc.selectedRangeReads
@@ -760,25 +760,25 @@ extension InterruptedTests {
     // the separate-controller case instead (the original edit stays away).
     @Test(arguments: [false, true])
     func returningFieldDoesNotReplaceARefusedCommit(live: Bool) throws {
-        let a = FakeDocument()
-        let b = FakeDocument("別欄")
-        let rig = try CoreRig(a, live: live)
+        let first = FakeDocument()
+        let second = FakeDocument("別欄")
+        let rig = try CoreRig(first, live: live)
         rig.viaHost = true
         try rig.press(.text("日本"))
-        try rig.activate(b)
-        try rig.activate(a)
+        try rig.activate(second)
+        try rig.activate(first)
         guard case .recovering = rig.core.phase else { Issue.record("missing suspended edit"); return }
         rig.clearLog()
         rig.nextWriteApplies = false
         try rig.press(.text("い"), character: "i")
-        try #require(a.text == "前日本後" && a.markedText == "日本")
+        try #require(first.text == "前日本後" && first.markedText == "日本")
         #expect(!rig.log.contains(.mark))
         #expect(!rig.log.contains(.delegate))
         #expect(!rig.log.contains(.key))
         try rig.press(.text("う"), character: "u")
         try rig.press(.enter)
-        #expect(a.text == "前日本う後" && a.mark == nil)
-        #expect(b.text == "別欄" && b.mark == nil)
+        #expect(first.text == "前日本う後" && first.mark == nil)
+        #expect(second.text == "別欄" && second.mark == nil)
     }
 
     enum AfterFinish: CaseIterable { case ended, unavailable, protectionChanged }

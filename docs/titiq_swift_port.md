@@ -75,7 +75,7 @@ Swift 版の既知の不合格は6本から4本（上記の割り込み、`Split
 
 | 条件と試験名 | Swift / 統合版 | 模型での失敗 | 実アプリとの照合 |
 | --- | --- | --- | --- |
-| [再変換の下線拒否](../src/mac/swift_input/tests/SplitSafetyTests.swift) `ReconvertRejectedMarkPreservesSelectionOnSpace`（現 `ReconvertRejectedMarkLeavesSpaceOrdinary`。[決定後の扱い](#未決だった3場面の決定2026-12-17)） | 1 / 1 | 選択が残ったまま Space で「日本」を全角空白に置換 | 公開版では下線が付いて候補が開いた。拒否時は未確認 |
+| [再変換の下線拒否](../src/mac/swift_input/tests/SplitSafetyTests.swift) `ReconvertRejectedMarkPreservesSelectionOnSpace`（現 `reconvertRejectedMarkLeavesSpaceOrdinary`。[決定後の扱い](#未決だった3場面の決定2026-12-17)） | 1 / 1 | 選択が残ったまま Space で「日本」を全角空白に置換 | 公開版では下線が付いて候補が開いた。拒否時は未確認 |
 | 同上の `SplitCommitUnavailableCaretDefersReturn`（[決定後の扱い](#未決だった3場面の決定2026-12-17)） | 1 / 1 | 位置が取得できず後半を失い、Return が改行になる | 公開版では「前この橋後」を保存。選択位置を取得できない前提は未確認 |
 | 同上の `nativeKeyDuringRemainderPreservesTheClause`（統合版は先頭大文字） | 1 / 1 | 下線が残る間に選択変更と打鍵が割り込み、「前この箸a」の代わりに「前このa後」 | 公開版では「はしあ」の読みになった。書き込み中の選択・再入は未確認 |
 | 同上の `SplitCommitCannotDisableTheNextFreshKey` | 1 / 1 | 保護中に通知なしで位置が移動。統合版は次打前の本文が不一致。Swift は次打の本文・保護・本文照会なしの確認は通るが、リセットの要求順が不一致 | 保護欄への移動だけではこの前提を確認できない。位置を知るために保護中の本文や選択を読まない |
@@ -190,7 +190,7 @@ Swift は開発用と最適化の両方で199本中196本、旧受け口は最�
 
 #### 追加の照合と結果
 
-- [前文の再取得](../src/mac/swift_input/tests/EditProofTests.swift)で通常の長さと短い再取得の両方を通し、対象を変えたら未送信となることを確認した。`ReturningToASeparateSelectionRequiresAnExplicitTarget` は別位置の照合中の変更を送信直前と直後に分ける。
+- [前文の再取得](../src/mac/swift_input/tests/EditProofTests.swift)で通常の長さと短い再取得の両方を通し、対象を変えたら未送信となることを確認した。`returningToASeparateSelectionRequiresAnExplicitTarget` は別位置の照合中の変更を送信直前と直後に分ける。
 - `scheduledPageAndCorrectionExpireTogether` は別欄への移動・下線終了・新しい一覧の表示後に前のクリックと補正通知を返す。`visitingAProtectedFieldDoesNotReplayEitherReading` は入力欄と保護欄の往復を確認する。実際の画面位置を照会している最中の割り込みと、SDK 呼び出し中のシステム全体の保護変更は未確認。
 - `ResilienceTests` は同期通信中の割り込みを含む。③の `shortcutInjectedDuringUndoGetsItsOwnAnswer` は変換対象外のショートカットを返し、取り消しを一度だけ承認できるかを検査する。任意の文字入力をこの時点で受けた実測ではない。
 
@@ -349,6 +349,8 @@ Swift は両構成とも165本中163本合格、保留2本で計16箇所の不�
 - 同じ欄で押下中の候補が再描画された場合と、欄が交代した場合を区別する。[一覧の作り直し](../src/mac/swift_input/RendererBridge.mm#L237)と[同じ欄での押下継続の試験](../src/renderer/mac/mac_candidate_interaction_test.cc#L190)を照合する。
 
 ## 同名で移した試験
+
+Swift 側の試験は、Swift の命名規則に合わせて先頭を小文字にしている（#315。例: `ReturningToASeparateSelectionRequiresAnExplicitTarget` → `returningToASeparateSelectionRequiresAnExplicitTarget`）。先頭以外は統合版と同じ名前なので、その名前で検索できる。資料の中で先頭が大文字の名前は、統合版の試験を指す。
 
 | 統合版 | Swift 側 | 範囲と相違点 |
 | --- | --- | --- |

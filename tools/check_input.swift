@@ -36,7 +36,8 @@ struct Scope {
 
 let writes = ["TitiqInsertText", "TitiqSetMarkedText"]
 let reads = ["TitiqReadText", "TitiqReadMark", "TitiqReadSelection", "TitiqDocumentLength"]
-let direct = ["insertText", "setMarkedText", "unmarkText", "attributedSubstring", "attributedSubstringFromRange", "stringFromRange"]
+let direct = ["insertText", "setMarkedText", "unmarkText", "attributedSubstring",
+              "attributedSubstringFromRange", "stringFromRange"]
 var seen = Set<String>()
 var failed = false
 

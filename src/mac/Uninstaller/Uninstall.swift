@@ -57,7 +57,7 @@ public final class Uninstall: NSObject {
         /// A strings file with these entries, as the package installs it.
         case strings(language: String)
         /// A symbolic link to exactly this destination.
-        case link(to: String)
+        case link(destination: String)
     }
 
     struct Item: Equatable {
@@ -92,13 +92,13 @@ public final class Uninstall: NSObject {
             Item(path: "Library/LaunchAgents/\(idPrefix).Renderer.plist",
                  kind: .agent(label: "\(idPrefix).Renderer")),
             Item(path: "\(applications)/ConfigDialog.app",
-                 kind: .link(to: resources + "ConfigDialog.app/")),
+                 kind: .link(destination: resources + "ConfigDialog.app/")),
             Item(path: "\(applications)/DictionaryTool.app",
-                 kind: .link(to: resources + "DictionaryTool.app/")),
+                 kind: .link(destination: resources + "DictionaryTool.app/")),
             Item(path: "\(localized)/en.strings", kind: .strings(language: "en")),
             Item(path: "\(localized)/ja.strings", kind: .strings(language: "ja")),
             Item(path: "\(applications)/Uninstall\(product).app",
-                 kind: .bundle(id: "\(idPrefix).Uninstall\(product)")),
+                 kind: .bundle(id: "\(idPrefix).Uninstall\(product)"))
         ]
     }
 
@@ -122,24 +122,24 @@ public final class Uninstall: NSObject {
 
     /// lstat: a link is looked at, not followed.
     func presence(_ item: Item) -> Presence {
-        let at = url(item.path)
+        let location = url(item.path)
         var info = stat()
-        if lstat(at.path, &info) != 0 { return errno == ENOENT ? .absent : .kept }
+        if lstat(location.path, &info) != 0 { return errno == ENOENT ? .absent : .kept }
         let type = info.st_mode & S_IFMT
         let installed: Bool
         switch item.kind {
         case .bundle(let id):
             installed = type == S_IFDIR &&
-                dictionary(at.appendingPathComponent("Contents/Info.plist"))?["CFBundleIdentifier"]
+                dictionary(location.appendingPathComponent("Contents/Info.plist"))?["CFBundleIdentifier"]
                     as? String == id
         case .agent(let label):
-            installed = type == S_IFREG && dictionary(at)?["Label"] as? String == label
+            installed = type == S_IFREG && dictionary(location)?["Label"] as? String == label
         case .strings(let language):
             installed = type == S_IFREG && strings[language] != nil &&
-                dictionary(at) as? [String: String] == strings[language]
+                dictionary(location) as? [String: String] == strings[language]
         case .link(let destination):
             installed = type == S_IFLNK &&
-                (try? FileManager.default.destinationOfSymbolicLink(atPath: at.path)) == destination
+                (try? FileManager.default.destinationOfSymbolicLink(atPath: location.path)) == destination
         }
         return installed ? .installed : .kept
     }
@@ -184,34 +184,34 @@ public final class Uninstall: NSObject {
         }
 
         // From here on, every step is checked on what it left.
-        var ok = true
+        var succeeded = true
         func remove(_ item: Item) {
             let isBundle: Bool
             if case .bundle = item.kind { isBundle = true } else { isBundle = false }
-            ok = system.runAsRoot("/bin/rm", arguments: [isBundle ? "-rf" : "-f", url(item.path).path])
-                && ok
+            succeeded = system.runAsRoot("/bin/rm", arguments: [isBundle ? "-rf" : "-f", url(item.path).path])
+                && succeeded
         }
         let installed = found.filter { $0.1 == .installed }.map { $0.0 }
         let uninstaller = items.last!
         installed.filter { $0 != uninstaller }.forEach(remove)
         // The uninstaller goes only after the rest did and every step so far
         // worked, so that a removal that did not finish can be run again.
-        if ok, installed.contains(uninstaller),
+        if succeeded, installed.contains(uninstaller),
            items.dropLast().allSatisfy({ presence($0) == .absent }) {
             remove(uninstaller)
         }
         for folder in [localized, applications] where emptiness(folder) == .empty {
-            ok = system.runAsRoot("/bin/rmdir", arguments: [url(folder).path]) && ok
+            succeeded = system.runAsRoot("/bin/rmdir", arguments: [url(folder).path]) && succeeded
         }
         // Judged on the files, not on what the tools reported.
-        if !items.allSatisfy({ presence($0) == .absent }) { ok = false }
+        if !items.allSatisfy({ presence($0) == .absent }) { succeeded = false }
         for folder in [localized, applications] {
             switch emptiness(folder) {
             case .absent, .kept: break
-            case .empty, .unknown: ok = false
+            case .empty, .unknown: succeeded = false
             }
         }
-        return ok ? .succeeded : .failed
+        return succeeded ? .succeeded : .failed
     }
 
     @objc public static func run(product: String, idPrefix: String,

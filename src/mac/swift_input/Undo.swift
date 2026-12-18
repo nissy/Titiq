@@ -166,7 +166,8 @@ extension Core {
         return rollback(frame, original, disconnected: false, replacement: replacement)
     }
 
-    func rollback(_ frame: InputContext, _ original: Committed, disconnected: Bool, replacement: String? = nil) -> Step {
+    func rollback(_ frame: InputContext, _ original: Committed, disconnected: Bool,
+                  replacement: String? = nil) -> Step {
         guard let mark = phase.mark, let span = mark.range else { return finish(frame) }
         let anchor = WriteAnchor(original: span, documentLength: nil, commitCursorOffset: 0,
                                  priorText: mark.text, priorSelection: mark.previousCaret)
