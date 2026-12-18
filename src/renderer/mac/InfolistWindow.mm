@@ -43,39 +43,15 @@ using mozc::commands::CandidateWindow;
 using mozc::commands::Output;
 using mozc::commands::SessionCommand;
 
-@interface InfolistWindowTimerHandler : NSObject {
- @private
-  mozc::renderer::mac::InfolistWindow* infolist_window_;
-}
-- (InfolistWindowTimerHandler*)initWithInfolistWindow:
-    (mozc::renderer::mac::InfolistWindow*)infolist_window;
-- (void)onTimer:(NSTimer*)timer;
-@end
-
-@implementation InfolistWindowTimerHandler
-- (InfolistWindowTimerHandler*)initWithInfolistWindow:
-    (mozc::renderer::mac::InfolistWindow*)infolist_window {
-  self = [super init];
-  infolist_window_ = infolist_window;
-  return self;
-}
-- (void)onTimer:(NSTimer*)timer {
-  if (infolist_window_) {
-    infolist_window_->onTimer(timer);
-  }
-}
-@end
-
 namespace mozc {
 namespace renderer {
 namespace mac {
 
-InfolistWindow::InfolistWindow()
-    : lasttimer_(nullptr), visible_(false), command_sender_(nullptr) {
-  timer_handler_ = [[InfolistWindowTimerHandler alloc] initWithInfolistWindow:this];
-}
+InfolistWindow::InfolistWindow() : command_sender_(nullptr) {}
 
-InfolistWindow::~InfolistWindow() {}
+// The timer's block holds this window without keeping it alive: it is
+// invalidated here, on the main thread that runs it.
+InfolistWindow::~InfolistWindow() { CancelDelay(); }
 
 void InfolistWindow::SetSendCommandInterface(client::SendCommandInterface* send_command_interface) {
   command_sender_ = send_command_interface;
@@ -121,52 +97,35 @@ void InfolistWindow::InitWindow() {
   [window_ setBackgroundColor:NSColor.clearColor];
 }
 
-void InfolistWindow::DelayHide(int delay) {
-  DLOG(INFO) << "InfolistWindow::DelayHide()";
-  if (lasttimer_) {
-    [lasttimer_ invalidate];
-  }
-  visible_ = false;
-  const NSTimeInterval interval = delay / 1000.0;
-  lasttimer_ = [NSTimer scheduledTimerWithTimeInterval:interval
-                                                target:timer_handler_
-                                              selector:@selector(onTimer:)
-                                              userInfo:nil
-                                               repeats:NO];
+// One pending change at a time: a new one, or an immediate Show or Hide,
+// replaces it.
+void InfolistWindow::SetVisibleAfter(bool visible, int delay) {
+  DLOG(INFO) << "InfolistWindow::SetVisibleAfter(" << visible << ")";
+  CancelDelay();
+  lasttimer_ = [NSTimer scheduledTimerWithTimeInterval:delay / 1000.0
+                                               repeats:NO
+                                                 block:^(NSTimer *) {
+                                                   if (visible) {
+                                                     Show();
+                                                   } else {
+                                                     Hide();
+                                                   }
+                                                 }];
 }
 
-void InfolistWindow::DelayShow(int delay) {
-  DLOG(INFO) << "InfolistWindow::DelayShow()";
-  if (lasttimer_) {
-    [lasttimer_ invalidate];
-  }
-  visible_ = true;
-  const NSTimeInterval interval = delay / 1000.0;
-  lasttimer_ = [NSTimer scheduledTimerWithTimeInterval:interval
-                                                target:timer_handler_
-                                              selector:@selector(onTimer:)
-                                              userInfo:nil
-                                               repeats:NO];
+void InfolistWindow::CancelDelay() {
+  [lasttimer_ invalidate];
+  lasttimer_ = nil;
 }
 
 void InfolistWindow::Hide() {
+  CancelDelay();
   RendererBaseWindow::Hide();
-  visible_ = false;
 }
 
 void InfolistWindow::Show() {
+  CancelDelay();
   RendererBaseWindow::Show();
-  visible_ = true;
-}
-
-void InfolistWindow::onTimer(NSTimer* timer) {
-  DLOG(INFO) << "InfolistWindow::onTimer()";
-  if (visible_) {
-    Show();
-  } else {
-    Hide();
-  }
-  lasttimer_ = nil;
 }
 
 void InfolistWindow::ResetView() {

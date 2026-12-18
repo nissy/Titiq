@@ -363,12 +363,12 @@ bool CandidateController::ExecCommand(const RendererCommand &command) {
           candidate_window.focused_index() - candidate_window.candidate(0).index();
       if (candidate_window.candidate_size() >= focused_row &&
           candidate_window.candidate(focused_row).has_information_id()) {
-        infolist_window_->DelayShow(candidate_window.usages().delay());
+        infolist_window_->SetVisibleAfter(true, candidate_window.usages().delay());
       } else {
-        infolist_window_->DelayHide(kHideWindowDelay);
+        infolist_window_->SetVisibleAfter(false, kHideWindowDelay);
       }
     } else {
-      infolist_window_->DelayHide(kHideWindowDelay);
+      infolist_window_->SetVisibleAfter(false, kHideWindowDelay);
     }
   } else {
     // Hide infolist window immediately.
