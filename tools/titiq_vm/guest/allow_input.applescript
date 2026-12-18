@@ -71,10 +71,16 @@ end checkedAllowButton
 
 -- Observation only (#221): records the input source states while waiting for
 -- the sheet. Never between the two button checks and the click, never a
--- reason to stop, and bounded so it cannot run past the deadline.
+-- reason to stop. It runs at most every 2 seconds and only while at least 4
+-- seconds remain, so it delays the next look at the sheet by at most one read.
+property lastObserved : missing value
+
 on observeSources(deadline)
-  if (deadline - (current date)) < 4 then return
   try
+    set now to current date
+    if (deadline - now) < 4 then return
+    if lastObserved is not missing value and (now - lastObserved) < 2 then return
+    set lastObserved to now
     tell current application to do shell script "cd \"$HOME/titiq_vm/in\" && /bin/zsh -f ./observe_sources.zsh allow-wait"
   end try
 end observeSources

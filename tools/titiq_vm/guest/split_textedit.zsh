@@ -164,7 +164,11 @@ AS
 }
 
 ensure_source() {
-  [[ $(./tis_tool current) == "${input_source:-$HIRAGANA}" ]] || stop_check input-source
+  local now
+  now=$(./tis_tool current) || now=''
+  # The proof records the same read that the gate checks (#221).
+  [[ -z ${input_label-} ]] || input_current=$(setup_source_word "$now" "$HIRAGANA")
+  [[ $now == "${input_source:-$HIRAGANA}" ]] || stop_check input-source
   pgrep -xu "$UID" Titiq >/dev/null || stop_check exited
   pgrep -xu "$UID" TitiqConverter >/dev/null || stop_check converter-exited
 }
@@ -261,14 +265,13 @@ if [[ $scenario == daily-* ]]; then
   proof_source=$(./tis_tool current) || proof_source=''
   input_current=$(setup_source_word "$proof_source" "$HIRAGANA")
   [[ $proof_source == "$HIRAGANA" ]] || stop_check input-source
+  input_typed=unknown
   editor nihonn
 else
   input_current=unknown
-  proof_source=$(./tis_tool current) || proof_source=''
-  input_current=$(setup_source_word "$proof_source" "$HIRAGANA")
+  input_typed=unknown
   send_key nihonn
 fi
-input_typed=unknown
 observe composing "$proof"
 input_typed=$(setup_input_kind "$observed" "$proof")
 input_record

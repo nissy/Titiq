@@ -30,6 +30,8 @@ emulate -L zsh
 setopt err_exit no_unset pipe_fail
 
 source ./textedit_setup.zsh || exit 4
+# Every way out records the input stages of an unfinished proof (#221).
+trap 'input_record' EXIT
 
 # Selects Hiragana, types into a new TextEdit document $1.txt and checks the
 # saved file. $1 also names the screenshots.
@@ -62,7 +64,7 @@ type_and_check() {
   record_startup "$label-before-input"
   local current content
   input_current=unknown
-  current=$(./tis_tool current) || current=''
+  current=$(./tis_tool current)
   input_current=$(setup_source_word "$current" $HIRAGANA)
   step "$label: selected input source: $current"
   shot $label-1-before
@@ -70,6 +72,7 @@ type_and_check() {
 
   # Key codes of the US layout rather than text.
   step "$label: typing"
+  input_typed=unknown
   keys 'key code {45, 34, 4, 31, 45}'  # n i h o n
   sleep 2
   # Commit the live conversion with Return. This check does not send Space.
@@ -84,7 +87,6 @@ type_and_check() {
   # Command substitution strips trailing newlines, including an accidental
   # Return passed through by the IME. Compare the complete file in the guest.
   # Read with trailing newlines kept, only to name the kind of text.
-  input_typed=unknown
   if [[ -f $doc && ! -L $doc && -r $doc ]]; then
     content=''
     IFS= read -r -d '' content < "$doc" || true

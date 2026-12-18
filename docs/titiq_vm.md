@@ -190,14 +190,16 @@ missing attributes are `unknown`.
 | Point | When | List |
 | --- | --- | --- |
 | `registered` | After a successful postinstall | Read once |
-| `allow-wait` | While waiting for the sheet, when the states changed | Read by `guest/observe_sources.zsh`, bounded to 2 seconds |
-| `allow-<word>` | When the allow step returned a word (for example `allow-clicked`) | Read once |
+| `allow-wait` | While waiting for the sheet, when the states changed | Read by `guest/observe_sources.zsh` |
+| `allow-<word>` | When the allow step returned a word (for example `allow-clicked`) | Read once, after the stop reason is settled |
 | `enabled-wait` | When the states changed while waiting for registration | The list the gate read |
 | `enabled-deadline` / `enabled-stopped` | When that wait ended without an enabled entry | The list the gate read |
 
+An observation reads the list through `setup_observe_read`, which limits
+the `tis_tool list` call to 2 seconds. The gate keeps its own reads.
 `allow-wait` is observed only in the allow step, after the authentication
-check, and only when at least 4 seconds remain. It is never observed
-between the two button checks and the click.
+check. It runs at most every 2 seconds, and only while at least 4 seconds
+remain. It is never observed between the two button checks and the click.
 
 When the allow step stops, the phase names the reason with a fixed word.
 The words are `auth`, `foreground`, `window`, `sheet`, `question-none`,
@@ -214,9 +216,13 @@ No screen text is saved.
 - `current` is `hiragana`, `other` or `unknown`: the selected source, read back.
 - `typed` is `japanese`, `latin`, `empty`, `other` or `unknown`: the kind
   of text that reached the blank document. It never contains the text itself.
+  `e2e_textedit.zsh` judges the saved file, so a failed save and no input
+  are both `empty`. `split_textedit.zsh` judges the composing text of its
+  proof document.
 
 A stage that did not run is `not-run`. A stage that ran without an answer
-is `unknown`. The selected source and the text that reached the document
+is `unknown`. Both checks write the line from their EXIT trap, so every way
+out leaves one line per proof. The selected source and the text that reached the document
 are judged separately. The pass condition is still the exact comparison
 of the saved file.
 

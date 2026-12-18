@@ -183,3 +183,20 @@ setup_source_word() {
   else print -r -- other
   fi
 }
+
+# The stages of a Japanese input proof (#221): the selection request, the
+# selected source read back, and the kind of text that reached a blank
+# document. Each is not-run until attempted. A stage that was attempted but
+# gave no answer is unknown. The caller sets a stage to unknown just before
+# attempting it, and calls input_record from its EXIT trap, so every way out
+# leaves one line. Never records the text itself.
+input_begin() {
+  input_label=$1 input_select=not-run input_current=not-run input_typed=not-run
+}
+input_record() {
+  [[ -n ${input_label-} ]] || return 0
+  setup_record_stage "$input_label select=$input_select current=$input_current typed=$input_typed" \
+    2>/dev/null || true
+  input_label=''
+  return 0
+}

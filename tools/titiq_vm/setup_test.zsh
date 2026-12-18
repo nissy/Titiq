@@ -354,13 +354,15 @@ check_word setup_source_word '?' "$BUNDLE_ID.base" unknown
 check_word setup_source_word $'a\nb' "$BUNDLE_ID.base" unknown
 print 'PASS input stage words'
 
-# The guest's answers and the flow's accepted words are one list.
+# The guest's answers and the flow's accepted words are one list: every word
+# the script returns or raises, and every word its error handler passes on.
 readonly guest_dir="${0:A:h}/guest"
-script_words=(ready clicked timeout click-unknown ui-error
-  ${(s:, :)${${(M)${(f)"$(<"$guest_dir/allow_input.applescript")"}:#*repeat with tagName in \{*}#*\{}%\}*})
-script_words=(${(o)${(@Q)script_words}})
+readonly script_text="$(<"$guest_dir/allow_input.applescript")"
+script_words=(${(f)"$(print -r -- "$script_text" | grep -oE '(return|error) "[a-z-]+"' | sed -E 's/^[a-z]+ "(.*)"$/\1/')"}
+  ${(@Q)${(s:, :)${${(M)${(f)script_text}:#*repeat with tagName in \{*}#*\{}%\}*}})
+script_words=(${(ou)script_words})
 sorted_words=(${(o)setup_ui_words})
-[[ "$script_words" == "$sorted_words" && ${#script_words} == ${#setup_ui_words} ]] || {
+[[ "$script_words" == "$sorted_words" ]] || {
   print -u2 -r -- "FAIL stop words differ: $script_words / $sorted_words"; exit 1; }
 # Observation runs after the authentication check, only while waiting to
 # allow, and never between the two button checks and the click.
@@ -373,4 +375,51 @@ grep -q 'observe_sources.zsh; do' "${0:A:h}/run.zsh" || { print -u2 'FAIL helper
 grep -qx "setup_observe_read() { sources=\$(/usr/bin/perl -e 'alarm 2; exec @ARGV' ./tis_tool list) }" \
   "$guest_dir/setup_guest.zsh" || { print -u2 'FAIL unbounded observation read'; exit 1; }
 ! grep -q 'setup_read_sources' "$guest_dir/observe_sources.zsh" || { print -u2 'FAIL helper uses gate reader'; exit 1; }
+observer=$(sed -n '/^on observeSources(/,/^end observeSources$/p' "$guest_dir/allow_input.applescript")
+[[ ${${(f)observer}[2]} == '  try' && ${${(f)observer}[-2]} == '  end try' &&
+   $observer == *'if (deadline - now) < 4 then return'* &&
+   $observer == *'(now - lastObserved) < 2 then return'* ]] || {
+  print -u2 'FAIL observation bounds'; exit 1; }
 print 'PASS stop words and observation position'
+
+# Input stages (#221): one line per proof on every way out, with not-run for
+# stages never attempted and unknown for an attempt without an answer.
+setup_record_stage() { stage_lines+=("$1"); }
+check_stages() {
+  local -a stage_lines=()
+  local input_label='' input_select input_current input_typed
+  input_begin doc
+  eval "$1"
+  input_record
+  input_record
+  [[ "${(j:|:)stage_lines}" == "doc $2" ]] || {
+    print -u2 -r -- "FAIL stages ${(j:|:)stage_lines}, expected doc $2"; exit 1; }
+}
+check_stages ':' 'select=not-run current=not-run typed=not-run'
+check_stages 'input_select=failed' 'select=failed current=not-run typed=not-run'
+check_stages 'input_select=ok input_current=unknown' 'select=ok current=unknown typed=not-run'
+check_stages 'input_select=ok input_current=hiragana input_typed=unknown' 'select=ok current=hiragana typed=unknown'
+check_stages 'input_select=ok input_current=other input_typed=latin' 'select=ok current=other typed=latin'
+() {
+  local -a stage_lines=()
+  local input_label=''
+  input_record
+  setup_record_stage() { return 1; }
+  input_begin doc; input_record || exit 1
+  (( ${#stage_lines} == 0 )) || exit 1
+}
+# Each guest records from its EXIT trap, marks a stage unknown before trying
+# it, and the e2e check keeps its original exit path for the read-back.
+e2e=$(<"$guest_dir/e2e_textedit.zsh")
+split=$(<"$guest_dir/split_textedit.zsh")
+[[ $e2e == *$'\ntrap \'input_record\' EXIT\n'* &&
+   $split == *$'\ntrap \'rc=$?; input_record; '* &&
+   $e2e == *$'  input_select=failed\n  ./tis_tool select'* &&
+   $e2e == *$'  input_current=unknown\n  current=$(./tis_tool current)\n'* &&
+   $e2e == *$'  input_typed=unknown\n  keys \'key code {45'* &&
+   $split == *$'input_select=failed\n./tis_tool select'* &&
+   $split == *$'  input_typed=unknown\n  editor nihonn'* &&
+   $split == *$'  input_typed=unknown\n  send_key nihonn'* ]] || {
+  print -u2 'FAIL input stage wiring'; exit 1; }
+[[ $(<"$guest_dir/textedit_setup.zsh") != *input_record* ]] || exit 1
+print 'PASS input stage records'
