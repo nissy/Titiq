@@ -324,6 +324,10 @@ Run each case once per fresh clone.
   respectively. Run [everyday typing](#everyday-typing-in-textedit) with
   `recording=normal` for each setting.
 
+- `group1-on` and `group1-off` use MS-IME with live conversion on and off,
+  in `trace` mode only. They check whether TextEdit shows the timings of
+  #252, #258 and #264. See [write timing in TextEdit](#write-timing-in-textedit).
+
 From the repository root, set `stage` to the directory holding `Titiq.pkg`
 and `tis_tool` prepared as in [the standard check](../tools/titiq_vm/e2e_textedit.zsh).
 Set `out` to a new output directory, `scenario` to one of the cases above
@@ -422,6 +426,91 @@ also finish successfully. Its zero-test summary alone cannot prove that
 XCTest passed. Check each bundle's `test.log` for the failing step.
 `tools/check.zsh` also runs `tools/titiq_vm/xctests_test.zsh` locally
 with sample results, even with `--no-vm`.
+
+### Write timing in TextEdit
+
+`group1-on` and `group1-off` confirm Japanese input as `daily-*` do, then
+use three new documents. Before each one the guest adds the line
+`0 0 doc <document>` to the trace.
+
+| Document | Keys | Expected | Question |
+| --- | --- | --- | --- |
+| `QASplit` | `kyouhaiitenki`, Space, Ctrl+N, Return | 今日はいい天気 | #252: is the second half written after the first? |
+| `QABurst` | `nihonn`, Space, then Return and `a` in one call, Return | 日本あ | #258: does `a` arrive inside the commit's write? |
+| `QAUndoBurst` | `nihonn`, Space, Return, then Kana twice, `h` and `a` in one call, Return | 日本は | #258: does a key arrive inside the UNDO request? |
+
+The guest keeps its observations, screenshots and saved copies in a folder
+that stays in the guest, and compares each saved document with the expected
+text byte for byte. Only a fixed word leaves the guest, in `text-words.txt`:
+`match`, `doubled` (the expected text followed again by one of its own
+endings), `prefix` (only a beginning of it), `longer`, `shorter` or
+`differ`, with the UTF-16 lengths of the saved and the expected text
+(`saved16=`, `expected16=`), as the trace counts its halves. Around the keys
+it sends in one call, the guest also adds `0 0 burst begin` and, after
+observing their result, `0 0 burst end`; `0 0 saved` as soon as the file on
+disk holds the document (not at all if it never does; group1 saves
+from the menu, since the Command-S key would resume the held second half),
+and `0 0 end` once its text is judged, before the
+next document deactivates it. On the host, judge the trace:
+
+```sh
+awk -f tools/titiq_vm/trace_words.awk "$out/text-words.txt" "$out/trace.log"
+```
+
+The checker reads the trace as the runs of `InputDriver.run`, which can
+nest. A run starts with an event of an initial kind (`key`, `activate`,
+`cursor` and the like), alternates `step <effect>` with the event that is
+its result, and always ends with `step finish`, `idle` or
+`openEmptyWordRegister`. An initial event that arrives while a run waits for
+the result of its effect is a nested run inside that effect. It prints one
+line per document:
+
+- `tail=written|late|waiting|lost|doubled|unknown` (#252), only when the
+  first half's write ended `confirmed` or `prefix(…)` and the document
+  ended: `waiting` when the edit still holds the second half when saved
+  (`state=…/remainder` or `…/unlocated` on the last line of the document's
+  own field before `0 0 saved`); otherwise `written` when the text matched
+  after the second half's write was confirmed, `late` when it matched and
+  that write ended otherwise, `lost` for `text=prefix` whose length is the
+  first half's insert, and `doubled` for `text=doubled` whose length is the
+  expected text plus the second half's mark. It is `unknown` when the
+  state changes between `0 0 saved` and `0 0 end`, when a line of another
+  field comes before the end, when the second half's write was attempted
+  more than once before the save (a plan that was not attempted, as
+  `Outcome.attempted` says, can repeat while the edit holds it), or when
+  the save was not confirmed. `waiting` needs no attempted write.
+- `nested=<effects>|none|unknown` (#258): the effects that keys between the
+  burst markers arrived inside, joined with `+`. IMK reports modifier keys and clicks as
+  `imk.handleEvent` too, so such a report inside an effect without Titiq's
+  key run right after it makes the word `unknown`: `write-before-permit` and `write-after-permit`
+  (a commit's write before and after `write.issued`; together the interval
+  from `step write` to its `event wrote`), `undo`, `prepare-undo`,
+  `mark-write` or `other`. `none` needs the burst markers, as many key runs
+  started between them as keys sent in the one call (2 for `QABurst`, 4 for
+  `QAUndoBurst`), the effect in question between them (the commit's write
+  that reached `host.insert`; the UNDO request replied with `sent=true`)
+  and `text=match`.
+- `moved=none|reported|unknown` (#264): the first mark that TextEdit reports
+  in a later run than our last `setMark`, with another length, or at another
+  location than the previous such report since the last commit, while the
+  text matched. `none` needs at least one location compared. Within the run
+  of our own `setMark`, IMK can still report the mark before it, so those
+  answers are not compared, and neither are later answers in the same run.
+  A `setMark` that did not end leaves no length to compare.
+
+Each word is `unknown` when the trace has another process, a gap in its
+sequence numbers, a run that does not end, a result without its effect, an
+event of a kind the checker does not know, or not the steps the question
+needs. Titiq writes nothing while Secure Event Input is on or past 4 MiB,
+without a gap in its numbers; the guest refuses a trace of 4 MiB, but a
+protected interval cannot be seen. `trace_words_test.zsh` holds model traces
+for every word, and checks that the product still writes the trace words
+the checker reads and that every kind of `Event.Kind` is classified.
+
+These runs send keys with `osascript` and record a trace, which changes the
+timing. A `nested=none` result does not show that a physical key can never
+arrive inside a write. A deliberate move of the mark (#264) needs the Safari
+test page, which is not part of these scenarios.
 
 To run another script in a throwaway VM:
 

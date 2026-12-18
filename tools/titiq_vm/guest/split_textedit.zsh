@@ -26,6 +26,12 @@ case $scenario in
   continue) target=QAContinue1; proof=にほん; conversion=今日は; expected=今日はい ;;
   undo) target=QAUndo; proof=にほん; conversion=日本; expected=日本は ;;
   returnfield) target=QAReturnA; proof=にほん; conversion=日本; expected=日本い ;;
+  # #252, #258 and #264 in three documents (MS-IME keymap): see
+  # docs/titiq_vm.md, "Write timing in TextEdit".
+  group1-on|group1-off)
+    target=QASplit; proof=にほん; conversion=今日はいい天気; expected=$conversion
+    if [[ $scenario == group1-on ]]; then proof=日本; fi
+    [[ $recording == trace ]] || exit 2 ;;
   *) exit 2 ;;
 esac
 
@@ -62,7 +68,8 @@ if [[ $TITIQ_VM_PASS == 1 ]]; then
   mkdir -p "$profile"
   # config.proto fields 41 (session_keymap) and 69 (use_live_conversion).
   case $scenario in
-    segment)  printf '\310\002\002\250\004\001' ;;
+    segment|group1-on) printf '\310\002\002\250\004\001' ;;
+    group1-off) printf '\310\002\002\250\004\000' ;;
     daily-on) printf '\310\002\003\250\004\001' ;;
     continue|undo|returnfield|daily-off) printf '\310\002\003\250\004\000' ;;
   esac > "$profile/config1.db"
@@ -140,6 +147,11 @@ on run argv
         key code 36
       else if opName is "kanaPair" then
         key code {104,104}
+      else if opName is "returnA" then
+        -- One call, no pause: the next key can arrive inside the commit (#258).
+        key code {36,0}
+      else if opName is "kanaPairHA" then
+        key code {104,104,4,0}
       else if opName is "kana" then
         key code 104
       else if opName is "eisu" then
@@ -154,6 +166,24 @@ on run argv
         key code 34
       else if opName is "save" then
         keystroke "s" using command down
+      else if opName is "saveMenu" then
+        -- Save without a key, which Titiq would see (#252): the item with
+        -- Command-S alone in the menu bar.
+        set done to false
+        repeat with bar in menu bar items of menu bar 1
+          repeat with entry in menu items of menu 1 of bar
+            try
+              if value of attribute "AXMenuItemCmdChar" of entry is "S" and ¬
+                value of attribute "AXMenuItemCmdModifiers" of entry is 0 then
+                click entry
+                set done to true
+                exit repeat
+              end if
+            end try
+          end repeat
+          if done then exit repeat
+        end repeat
+        if not done then error "no save item"
       else
         error "unknown action"
       end if
@@ -192,6 +222,9 @@ send_key() {
   step "$phase"
   editor "$1"
 }
+# Where observations and saved copies go: $OUT, which the host collects, or
+# for group1 a folder that stays in the guest, so only fixed words leave it.
+evidence=$OUT
 observe() {
   local raw
   phase="$label-$1"
@@ -199,9 +232,9 @@ observe() {
   raw=$(editor observe "${2:-}") || stop_check unreadable
   [[ $raw == *'###END' ]] || stop_check missing-observation
   observed=${raw%'###END'}
-  printf '%s' "$observed" > "$OUT/$phase.ax"
-  /usr/sbin/screencapture -x -R80,80,680,620 "$OUT/$phase.png"
-  [[ -s "$OUT/$phase.png" ]] || stop_check empty-screenshot
+  printf '%s' "$observed" > "$evidence/$phase.ax"
+  /usr/sbin/screencapture -x -R80,80,680,620 "$evidence/$phase.png"
+  [[ -s "$evidence/$phase.png" ]] || stop_check empty-screenshot
 }
 
 if [[ $TITIQ_VM_PASS == 1 ]]; then
@@ -223,7 +256,7 @@ sleep 3
 # TIS may already report Hiragana while the focused editor still types
 # Latin text. Explicitly select the menu item in the focused application.
 ./tis_tool current > "$OUT/source-after-focus.txt"
-if [[ $scenario != segment && $scenario != daily-* ]]; then
+if [[ $scenario != segment && $scenario != daily-* && $scenario != group1-* ]]; then
   /usr/bin/osascript <<'AS'
 tell application "System Events"
   tell process "TextEdit"
@@ -256,7 +289,7 @@ AS
   editor ready
 fi
 record_startup before-input
-if [[ $scenario == daily-* ]]; then
+if [[ $scenario == daily-* || $scenario == group1-* ]]; then
   # Confirm actual Japanese text in the blank editor, not a menu label.
   # The converter can start on demand on this first keystroke.
   phase=proof-input
@@ -295,6 +328,136 @@ if [[ $recording == trace ]]; then
   ( setopt no_clobber; umask 077; : > "$trace" )
   [[ -f $trace && ! -L $trace && $(stat -f '%Su:%Lp' "$trace") == admin:600 ]] ||
     stop_check bad-trace
+fi
+save_doc() {
+  local i stored=0
+  # group1 saves without a key: Command-S would reach Titiq and resume a
+  # held second half, the state it looks at (#252). The other scenarios keep
+  # the key, recorded or not.
+  if [[ $scenario == group1-* ]]; then send_key saveMenu; else send_key save; fi
+  for i in {1..32}; do
+    if cmp -s "$evidence/$label-entered.ax" "$doc"; then stored=1; break; fi
+    sleep 0.1
+  done
+  # The trace's state once the file holds the document; without it the
+  # trace's words for the document are unknown. The end follows once the
+  # text is judged.
+  if [[ $recording == trace ]] && (( stored )); then print -r -- "0 0 saved" >> "$trace"; fi
+  observe saved
+  cp "$doc" "$evidence/$label.saved"
+  phase="$label-compare"
+  cmp -s "$evidence/$label-entered.ax" "$evidence/$label.saved" &&
+    cmp -s "$evidence/$label-saved.ax" "$evidence/$label.saved" &&
+    printf '%s' "$1" | cmp -s - "$evidence/$label.saved" || result=3
+}
+collect_trace() {
+  phase=trace-collection
+  # Titiq stops writing at 4 MiB (Trace.mm), without a gap in its numbers.
+  if [[ ! -f $trace || -L $trace ]] || (( $(stat -f %z "$trace") >= 4 * 1024 * 1024 )) ||
+     ! mv "$trace" "$OUT/trace.log" || [[ ! -s $OUT/trace.log ]]; then
+    print -r -- "FAIL: trace missing or empty" >> "$OUT/result.txt"
+    stop_check missing-trace
+  fi
+}
+# Each document starts with a marker line in the trace, which the host's
+# trace_words.awk uses to judge that document alone. The marker carries no
+# text. Titiq appends to the same file.
+trace_mark() { print -r -- "0 0 doc $1" >> "$trace"; }
+# Around keys sent in one call. The end follows the observation, after
+# Titiq has handled those keys.
+trace_burst() { print -r -- "0 0 burst $1" >> "$trace"; }
+# Once the document is saved, before the next one deactivates it.
+trace_end() { print -r -- "0 0 end" >> "$trace"; }
+# One fixed word for the saved text against the expected text, compared
+# byte for byte (a trailing newline differs); the text stays in the guest.
+# doubled: the expected text followed again by one of its own endings, as a
+# second half written twice would leave it. prefix: only a beginning of the
+# expected text, as a lost second half would leave it.
+text_word() {
+  local saved=$evidence/$label.saved word k size want
+  if printf '%s' "$1" | cmp -s - "$saved"; then
+    word=match
+  else
+    for (( k = 1; k < ${#1}; k++ )); do
+      if printf '%s%s' "$1" "${1:$k}" | cmp -s - "$saved"; then word=doubled; break; fi
+    done
+    if [[ -z ${word-} ]]; then
+      for (( k = 1; k < ${#1}; k++ )); do
+        if printf '%s' "${1:0:$k}" | cmp -s - "$saved"; then word=prefix; break; fi
+      done
+    fi
+    if [[ -z ${word-} ]]; then
+      size=$(stat -f %z "$saved") want=$(printf '%s' "$1" | wc -c | tr -d ' ')
+      if (( size > want )); then word=longer
+      elif (( size < want )); then word=shorter
+      else word=differ; fi
+    fi
+  fi
+  # UTF-16 lengths, as the trace counts the halves (Trace.swift, HostCalls.mm).
+  print -r -- "$label text=$word saved16=$(len16 < "$saved") expected16=$(printf '%s' "$1" | len16)" \
+    >> "$OUT/text-words.txt"
+  trace_end
+}
+len16() { print $(( $(iconv -f UTF-8 -t UTF-16LE | wc -c) / 2 )); }
+if [[ $scenario == group1-* ]]; then
+  result=0
+  evidence=$root/private
+  mkdir -m 700 "$evidence"
+  # #252: commit only the first segment, then the rest.
+  open_doc QASplit
+  trace_mark QASplit
+  send_key kyouhaiitenki
+  observe typed
+  send_key space
+  observe converted 今日はいい天気
+  [[ $observed == 今日はいい天気 ]] || stop_check unconfirmed-conversion
+  send_key ctrlN
+  observe partial 今日はいい天気
+  send_key return
+  observe entered 今日はいい天気
+  save_doc 今日はいい天気
+  text_word 今日はいい天気
+  # #258: the next key right after Return, in one call.
+  open_doc QABurst
+  trace_mark QABurst
+  send_key nihonn
+  send_key space
+  observe converted 日本
+  [[ $observed == 日本 ]] || stop_check unconfirmed-conversion
+  trace_burst begin
+  send_key returnA
+  observe burst 日本あ
+  trace_burst end
+  send_key return
+  observe entered 日本あ
+  save_doc 日本あ
+  text_word 日本あ
+  # #258 during UNDO: a committed word in a new document, then Kana twice
+  # and the next keys in one call.
+  open_doc QAUndoBurst
+  trace_mark QAUndoBurst
+  send_key nihonn
+  send_key space
+  observe converted 日本
+  [[ $observed == 日本 ]] || stop_check unconfirmed-conversion
+  send_key return
+  observe committed 日本
+  [[ $observed == 日本 ]] || stop_check unconfirmed-commit
+  trace_burst begin
+  send_key kanaPairHA
+  observe after-a 日本は
+  trace_burst end
+  send_key return
+  observe entered 日本は
+  save_doc 日本は
+  text_word 日本は
+  collect_trace
+  if (( result == 0 )); then
+    print -r -- "Saved text matched. Judge the trace with trace_words.awk." > "$OUT/result.txt"
+  else
+    print -r -- "FAIL: saved or displayed text differed" > "$OUT/result.txt"
+  fi
+  exit "$result"
 fi
 open_doc "$target"
 case $scenario in
@@ -369,20 +532,6 @@ case $scenario in
 esac
 send_key return
 observe entered "$expected"
-save_doc() {
-  local i
-  send_key save
-  for i in {1..32}; do
-    if cmp -s "$OUT/$label-entered.ax" "$doc"; then break; fi
-    sleep 0.1
-  done
-  observe saved
-  cp "$doc" "$OUT/$label.saved"
-  phase="$label-compare"
-  cmp -s "$OUT/$label-entered.ax" "$OUT/$label.saved" &&
-    cmp -s "$OUT/$label-saved.ax" "$OUT/$label.saved" &&
-    printf '%s' "$1" | cmp -s - "$OUT/$label.saved" || result=3
-}
 save_doc "$expected"
 if [[ $scenario == returnfield ]]; then
   focus_doc QAReturnB
@@ -397,12 +546,7 @@ else
   result=3
 fi
 if [[ $recording == trace ]]; then
-  phase=trace-collection
-  if [[ ! -f $trace || -L $trace ]] || ! mv "$trace" "$OUT/trace.log" ||
-     [[ ! -s $OUT/trace.log ]]; then
-    print -r -- "FAIL: trace missing or empty" >> "$OUT/result.txt"
-    stop_check missing-trace
-  fi
+  collect_trace
   if [[ $scenario == undo ]] && ! grep -Eq 'step send id=[0-9]+ kind=undo( |$)' "$OUT/trace.log"; then
     print -r -- "FAIL: no undo approval request in trace" >> "$OUT/result.txt"
     result=3
