@@ -19,7 +19,10 @@
 #include "protocol/renderer_command.pb.h"
 #import "renderer/mac/live_reading.h"
 #include "renderer/mac/mac_candidate_interaction.h"
+#include "renderer/renderer_interface.h"
+#ifndef TITIQ_VERIFY_INSTANCE
 #include "renderer/renderer_client.h"
+#endif
 
 namespace {
 
@@ -174,7 +177,7 @@ uint64_t PreeditOffset(NSString *text, uint32_t points) {
 @end
 
 @implementation TitiqRendererBridge {
-  std::unique_ptr<mozc::renderer::RendererClient> renderer_;
+  std::unique_ptr<mozc::renderer::RendererInterface> renderer_;
   __weak id client_;
   __weak id<TitiqRendererSink> sink_;
   // Bound to client_ and not released since.
@@ -185,6 +188,12 @@ uint64_t PreeditOffset(NSString *text, uint32_t points) {
   std::optional<CandidateWindow> rows_;
   BOOL visible_;
 }
+
+#ifdef TITIQ_VERIFY_INSTANCE
+- (void)setRenderer:(std::unique_ptr<mozc::renderer::RendererInterface>)renderer {
+  renderer_ = std::move(renderer);
+}
+#endif
 
 + (void)setReceiver:(RendererReceiver *)value {
   receiver = value;
@@ -298,11 +307,16 @@ uint64_t PreeditOffset(NSString *text, uint32_t points) {
   if (!data || IsSecureEventInputEnabled()) return [self withdraw];
   [self invalidateList];
   if (!renderer_) {
+#ifdef TITIQ_VERIFY_INSTANCE
+    // A checker with no local renderer must never start a renderer process.
+    return NO;
+#else
     renderer_ = mozc::renderer::RendererClient::Create();
     if (!renderer_ || !renderer_->Activate()) {
       renderer_.reset();
       return NO;
     }
+#endif
   }
   list_ = list;
   const uint64_t revision = revision_;

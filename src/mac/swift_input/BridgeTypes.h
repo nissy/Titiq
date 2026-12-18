@@ -7,6 +7,12 @@
 #import <AppKit/AppKit.h>
 
 #ifdef __cplusplus
+#ifdef TITIQ_VERIFY_INSTANCE
+#include <memory>
+namespace mozc::renderer {
+class RendererInterface;
+}
+#endif
 namespace mozc::commands {
 class Output;
 }
@@ -177,6 +183,9 @@ typedef NS_ENUM(int32_t, TitiqRowAction) {
 
 @class RendererReceiver;
 @interface TitiqRendererBridge : NSObject
+#if defined(TITIQ_VERIFY_INSTANCE) && defined(__cplusplus)
+- (void)setRenderer:(std::unique_ptr<mozc::renderer::RendererInterface>)renderer;
+#endif
 + (void)setReceiver:(RendererReceiver *)receiver;
 + (nullable NSNumber *)modeForIdentifier:(id)value;
 - (instancetype)initWithSink:(id<TitiqRendererSink>)sink NS_DESIGNATED_INITIALIZER;

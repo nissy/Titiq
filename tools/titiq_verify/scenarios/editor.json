@@ -1,5 +1,23 @@
 [
   {
+    "name": "save_after_next_key",
+    "description": "Select a candidate, commit, start another reading and save the committed text.",
+    "config": {"suggest": false},
+    "variants": {"live_on": {"live_conversion": true}, "live_off": {"live_conversion": false}},
+    "steps": [
+      {"type": "kaijounofuinki"},
+      {"key": "Space", "repeat": 2},
+      {"check": {"focused": "海上の", "marked": "海上の雰囲気", "list": true}, "label": "second candidate"},
+      {"capture": "choice"},
+      {"key": "Enter"},
+      {"check": {"text": "海上の雰囲気", "marked": ""}, "label": "first commit"},
+      {"type": "i"},
+      {"check": {"marked": "い"}, "label": "next reading"},
+      {"key": "Enter"},
+      {"check": {"marked": "", "saved_text": "海上の雰囲気い"}, "label": "saved document"}
+    ]
+  },
+  {
     "name": "space_converts_the_text",
     "description": "Live conversion: the first Space (or \u2193) opens the conversion candidates of the text, in the same panel, with the text on screen chosen; the next one moves to the next candidate, never into the predictions listed while typing; \u2192 goes on to the next segment. Tab walks the predictions, and \u2192 from there turns to the segments of the reading. Light and dark.",
     "config": {"live_conversion": true, "suggest": true},

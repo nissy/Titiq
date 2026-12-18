@@ -22,6 +22,7 @@ cat > $verify/session_matrix.py <<'PY'
 import os, sys
 if '--list' in sys.argv:
   print('sample')
+  print('editor_case' if sys.argv[-1].endswith('editor.json') else 'session_case')
 else:
   sys.exit(int(os.getenv('SESSION_EXIT', '0')))
 PY
@@ -49,6 +50,10 @@ SH
 chmod +x $TEST_BUSY
 cat > $bin/mac/live_editor_qa <<'SH'
 #!/bin/zsh -f
+if [[ $1 == --print_input=1 ]]; then
+  print "${TEST_INPUT:-legacy}"
+  exit 0
+fi
 for arg; do
   case $arg in
     --out=*) out=${arg#--out=} ;;
@@ -101,12 +106,70 @@ rm $model
 check_run ordinary-failure 1 1 1 no
 check_run normal 0 1 0 no
 
+# Use the actual argument selection, with no real Bazel invocation. Only
+# the executables made by the stand-in are available to the runner.
+cat > $root/build-selected <<'SH'
+#!/bin/zsh -f
+if [[ -n $ADD_MODEL ]]; then touch "$ADD_MODEL"; fi
+for arg; do
+  case $arg in
+    //session:session_handler_main) touch "$HOME/build/verify-bin/session/session_handler_main"
+      chmod +x "$HOME/build/verify-bin/session/session_handler_main" ;;
+    //mac:live_editor_qa) cp "$HOME/editor" "$HOME/build/verify-bin/mac/live_editor_qa" ;;
+    //zenz_scorer:titiq_zenz_scorer) cp /usr/bin/false "$HOME/build/verify-bin/zenz_scorer/titiq_zenz_scorer" ;;
+    *) continue ;;
+  esac
+  print -r -- "$arg" >> "$HOME/targets"
+done
+SH
+chmod +x $root/build-selected
+cp $bin/mac/live_editor_qa $root/editor
+check_targets() {
+  local name=$1 expected=$2
+  shift 2
+  rm -f $bin/{mac/live_editor_qa,session/session_handler_main,zenz_scorer/titiq_zenz_scorer}
+  : >$root/targets
+  BAZEL=$root/build-selected EDITOR_EXIT=0 MARKER=no zsh -f $verify/verify.zsh "$@" >$root/log 2>&1 ||
+    fail 'selected checkers failed'
+  local -a built
+  built=(${(f)"$(<$root/targets)"})
+  [[ "$built" = "$expected" ]] || fail "built $built, expected $expected"
+  grep -q '^Build: ' $verify/out/latest/summary.txt || fail 'missing build time'
+  grep -q '^Checks: ' $verify/out/latest/summary.txt || fail 'missing check time'
+  print "PASS $name"
+}
+session=//session:session_handler_main
+editor=//mac:live_editor_qa
+scorer=//zenz_scorer:titiq_zenz_scorer
+check_targets session-only "$session" --session-only
+check_targets editor-only "$editor" --editor-only
+check_targets filtered "$editor" --only=editor_case
+check_targets both-filtered "$session $editor" --only=sample
+# A model appearing after target selection must not pick up an old scorer.
+rc=0
+ADD_MODEL=$model BAZEL=$root/build-selected EDITOR_EXIT=0 MARKER=no \
+  zsh -f $verify/verify.zsh --editor-only >$root/log 2>&1 || rc=$?
+[[ $rc == 2 ]] && grep -q 'model added' $root/log || fail 'late model'
+print "PASS late-model"
+check_targets staged "$editor $scorer" --editor-only
+rm $model
+check_targets full-without-model "$session $editor $scorer"
+rc=0
+zsh -f $verify/verify.zsh --no-build --editor-only --swift-input >$root/log 2>&1 || rc=$?
+[[ $rc == 2 ]] && grep -q 'requested swift LiveEditor, found legacy' $root/log ||
+  fail 'wrong input implementation accepted'
+print "PASS stale-editor"
+TEST_INPUT=swift check_run swift-editor 0 0 0 no --editor-only --swift-input
+grep -q '^LiveEditor input: swift' $verify/out/latest/summary.txt || fail 'missing input implementation'
+
 # Check the outer runner too. Supply only stub tools and an empty Bazel
 # universe. A non-verify stage returning 4 must not count as a window stop.
 cp $here/../check.zsh $root/tools/
-touch $root/tools/{check_input,check_input_test,check_selection_test}.zsh
+touch $root/tools/{check_input,check_launch,check_input_test,check_selection_test}.zsh
 mkdir -p $root/tools/titiq_vm $root/bin
-for stub in $root/bin/{swiftlint,buildifier,tart}; do
+mkdir -p $root/src/mac
+for stub in $root/bin/{swiftlint,buildifier,tart} \
+    $root/tools/titiq_vm/{setup,trace_words}_test.zsh $root/src/mac/postflight_titiq_session_test.zsh; do
   print '#!/bin/sh\nexit 0' > $stub
   chmod +x $stub
 done

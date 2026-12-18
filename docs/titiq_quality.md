@@ -99,7 +99,7 @@ SPDX-License-Identifier: BSD-3-Clause
 **最終検証**では候補のコミット、ビルドで選んだ[入力処理](titiq_architecture.md)、検査対象のパッケージを記録する。
 [#222](https://github.com/nissy/Titiq/pull/222) はコード統合を先行した。既定版の配布可否と Swift 版の同等性は別に判定する。
 一時プロファイルを使い、単体テストと仮想 Mac でライブ変換オン・オフの対象経路を検査する。
-従来版では LiveEditor も使う。どの操作をどの手段で確かめたか記録する。
+LiveEditor は従来版と Swift 版（`--swift-input`）を区別する。どの操作をどの手段で確かめたか記録する。
 検証後の変更は影響範囲を再検証し、マージ後に検証済みの内容と照合する。
 
 ## 本文とプライバシーを守る
@@ -138,9 +138,9 @@ SPDX-License-Identifier: BSD-3-Clause
 | 証拠 | 確認できることと限界 |
 | --- | --- |
 | [ローカル検査](titiq_verification.md#run-every-local-check) | `tools/check.zsh` は既定で差分から対象を選ぶ。全体確認では `--all` を使い、実行した対象と除外・スキップを確認する。実行対象ゼロを合格の根拠にしない。 |
-| [Session と LiveEditor](titiq_verification.md#the-two-checkers) | Session は共通の変換出力を検査する。`omitted` は省略した検査。LiveEditor の編集結果と画像は従来の Objective-C++ 版が対象。 |
+| [Session と LiveEditor](titiq_verification.md#the-two-checkers) | Session は共通の変換出力を検査する。`omitted` は省略した検査。LiveEditor の編集結果と画像は `input_controller` で対象を確認し、Swift 版は `swift_keys` と送信数の一致も確かめる。 |
 | [Swift 版の模擬試験](titiq_verification.md#swift-input-tests) | 模擬した入力欄や変換応答を明記する。例えば[部分確定の試験](../src/mac/swift_input/tests/SplitSafetyTests.swift)では確定文と残りを指定して本文への反映を調べる。実際の変換や学習、実アプリで同じ割り込みが起きることは別に確かめる。 |
-| [Swift 版の既存機能](https://github.com/nissy/Titiq/issues/223) | 旧試験に対応する試験と、Swift 指定で作ったパッケージを使う仮想 Mac の実操作を照合する。各操作を両モードで次の打鍵、確定、保存まで調べる。試験名の一致や LiveEditor の合格だけでは Swift 経路は未確認。 |
+| [Swift 版の既存機能](https://github.com/nissy/Titiq/issues/223) | 旧試験に対応する試験と、Swift 指定で作ったパッケージを使う仮想 Mac の実操作を照合する。各操作を両モードで次の打鍵、確定、保存まで調べる。LiveEditor で Swift の打鍵を確認しても、実アプリ固有の動作は別に確認する。 |
 | [仮想 Mac](titiq_vm.md#run-the-check) | 標準の TextEdit 検査は新規導入と同じパッケージの再導入でライブ変換オンの `nihon` → Return の保存結果を確認する。オフでの入力と両モードでの再編集・保存は別に検査する。別の版からの更新や他アプリは試した範囲を別記する。 |
 | 実機 | ソフトウェアで送ったかなキーと物理キーの割り当てを区別する。右 Cmd の確認は [#58](https://github.com/nissy/Titiq/issues/58) で独立して追う。 |
 

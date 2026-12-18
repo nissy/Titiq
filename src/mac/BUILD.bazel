@@ -805,15 +805,21 @@ mozc_cc_test(
 mozc_objc_library(
     name = "live_editor_qa_lib",
     srcs = ["live_editor_qa.mm"],
+    copts = select({
+        ":swift_input_enabled": ["-DTITIQ_SWIFT_INPUT=1"],
+        "//conditions:default": [],
+    }),
     sdk_frameworks = [
         "Carbon",
         "Cocoa",
         "InputMethodKit",
     ],
     tags = ["manual"],
-    deps = [
+    deps = select({
+        ":swift_input_enabled": ["//mac/swift_input:controller"],
+        "//conditions:default": [":mozc_imk_input_controller"],
+    }) + [
         ":live_editor_run",
-        ":mozc_imk_input_controller",
         "//base:clock",
         "//base:system_util",
         "//base/mac:mac_process",

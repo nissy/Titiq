@@ -110,7 +110,10 @@ swift_library(
         ":trace_synthetic_input": ["Trace.swift"],
         "//conditions:default": [],
     }),
-    defines = TRACE_DEFINES,
+    defines = TRACE_DEFINES + select({
+        "//:titiq_verify_instance": ["TITIQ_VERIFY_INSTANCE"],
+        "//conditions:default": [],
+    }),
     generates_header = True,
     module_name = "TitiqInput",
     target_compatible_with = ["@platforms//os:macos"] + select({
@@ -142,6 +145,7 @@ mozc_objc_library(
         ":input_driver",
         "//base/mac:mac_process",
         "//protocol:commands_cc_proto",
+        "//renderer:renderer_interface",
     ],
 )
 
