@@ -540,7 +540,8 @@ field, before the next key) and whether the composition went on after that
 in TextEdit. In Safari, each call that sends keys waits until
 `trace_words.awk -v settle=<n>`, put in the guest with the package, finds
 as many more keys in the trace as it sent and no run open, so their runs
-have ended and the count before the next call is settled. Nothing is saved:
+have ended and the count before the next call is settled. A trace that
+cannot be read as runs stops the check as `unreadable-trace`. Nothing is saved:
 `0 0 saved` follows the last Return once it has been handled so, the text
 is read and the title shows the field still focused. The page's words come
 from a title newer than the one before Return, once the composition has

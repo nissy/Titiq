@@ -6,8 +6,8 @@
 #   awk -f trace_words.awk text-words.txt trace.log
 # With -v settle=<n>, it prints instead whether the trace has its n-th key
 # and no run open at the end, so that key's run has ended, by the same
-# reading ("settled"), or not ("open"): the guest waits for a key to be
-# handled.
+# reading ("settled"), or not yet ("open"), or the document's trace cannot be
+# read so ("broken"): the guest waits for a key to be handled.
 # text-words.txt holds "<document> text=match|doubled|prefix|marker-lost|
 # longer|shorter|differ saved16=<n> expected16=<n>" from the guest: a word for
 # the text it observed and the UTF-16 lengths of it and of the expected
@@ -109,7 +109,7 @@ function finish_doc(   text, tail, nest, move, held, seen) {
       move = page[doc, "inserted"] == "1" && page[doc, "insertcomp"] == "1" && page[doc, "ends"] == "1" &&
         relocated ? "replaced" : "unknown"
     else if (kind[doc] == "move" && page[doc, "inserted"] != "1") move = "unknown"
-    seen = !compared && !moved ? "unknown" : moved ? "yes" : "no"
+    seen = moved ? "yes" : !compared || emptied ? "unknown" : "no"
   }
   if (broken || depth != 0) seen = "unknown"
   if (kind[doc] == "split") print doc " tail=" tail " moved=" move " text=" text
@@ -262,7 +262,7 @@ $3 == "host.mark" && $4 == "end" {
 }
 END {
   if (settle != "") {
-    print ((settle_seen && !broken && depth == 0) ? "settled" : "open")
+    print (broken ? "broken" : (settle_seen && depth == 0) ? "settled" : "open")
     exit
   }
   finish_doc()

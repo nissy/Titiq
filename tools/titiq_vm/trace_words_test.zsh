@@ -337,6 +337,8 @@ check move-still 'QAWMoveE moved=unknown text=marker-lost' 'QAWMoveE text=marker
 check move-none 'QAWMoveE moved=none text=match' 'QAWMoveE text=match saved16=3 expected16=3 inserted=1 insertcomp=1 ends=1'
 { move QAWMoveT '1, 2' } > $tmp/trace
 check observe-moved 'QAWMoveT mark-moved=yes text=differ inserted=1 insertcomp=0 ends=2' 'QAWMoveT text=differ saved16=4 expected16=3 inserted=1 insertcomp=0 ends=2'
+{ move QAWMoveT '0, 0' } > $tmp/trace
+check observe-emptied 'QAWMoveT mark-moved=unknown text=match inserted=1 insertcomp=1 ends=1' 'QAWMoveT text=match saved16=3 expected16=3 inserted=1 insertcomp=1 ends=1'
 { move QAWMoveT; key } > $tmp/trace
 check observe-broken 'QAWMoveT mark-moved=unknown text=match inserted=1 insertcomp=1 ends=1' 'QAWMoveT text=match saved16=3 expected16=3 inserted=1 insertcomp=1 ends=1'
 
@@ -353,7 +355,7 @@ settle() { awk -v settle=$1 -f $awk_file /dev/null $tmp/trace; }
 { wid=0; doc QABurst; mark_run 2; key; line "step observe $st"; key; fin; line "event observed $st" } > $tmp/trace
 [[ $(settle 4) == open && $(settle 5) == open ]] || { print -u2 "FAIL settle nested"; exit 1; }
 { wid=0; doc QABurst; mark_run 2; key; fin; (( seq += 2 )); key; fin } > $tmp/trace
-[[ $(settle 4) == open ]] || { print -u2 "FAIL settle broken"; exit 1; }
+[[ $(settle 4) == broken ]] || { print -u2 "FAIL settle broken"; exit 1; }
 
 # The guest's own send_key and keys_handled over pages, with Titiq faked:
 # each key is a run in the trace. Every call must settle on its own keys.

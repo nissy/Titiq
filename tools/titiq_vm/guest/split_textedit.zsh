@@ -348,7 +348,10 @@ trace_keys() { grep -c ' event key ' "$trace" || :; }
 keys_handled() {
   local i
   for i in {1..100}; do
-    [[ $(awk -v settle=$1 -f ./trace_words.awk /dev/null "$trace") == settled ]] && return 0
+    case $(awk -v settle=$1 -f ./trace_words.awk /dev/null "$trace") in
+      settled) return 0 ;;
+      broken) stop_check unreadable-trace ;;
+    esac
     sleep 0.1
   done
   stop_check unhandled-key
@@ -504,21 +507,23 @@ HTML
   # ended; a held second half may keep it going, and then the page's words
   # are left unknown.
   web_done() {
-    local i fresh=0
+    local i n fresh=''
     phase="$label-done"
     observe entered "$2"
     for i in {1..50}; do
       title=$(editor title) || stop_check unreadable-title
-      if (( $(page_word "$title" n) > $1 )) && [[ $(page_word "$title" composing) == 0 ]]; then
-        fresh=1; break
+      n=$(page_word "$title" n)
+      if [[ $n == <-> && $1 == <-> ]] && (( n > $1 )) &&
+         [[ $(page_word "$title" composing) == 0 ]]; then
+        fresh=$title; break
       fi
       sleep 0.1
     done
     page_wait focus=1
     print -r -- "0 0 saved" >> "$trace"
     printf '%s' "$observed" > "$evidence/$label.saved"
-    if (( fresh )); then
-      page_words="inserted=$(page_word "$title" inserted) insertcomp=$(page_word "$title" insertcomp) ends=$(page_word "$title" ends)"
+    if [[ -n $fresh ]]; then
+      page_words="inserted=$(page_word "$fresh" inserted) insertcomp=$(page_word "$fresh" insertcomp) ends=$(page_word "$fresh" ends)"
     else
       page_words="inserted=- insertcomp=- ends=-"
     fi
