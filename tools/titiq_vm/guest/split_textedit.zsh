@@ -92,12 +92,13 @@ fi
 # group1web pages, whose window name is the page's title.
 app=TextEdit
 editor() {
-  /usr/bin/osascript - "$label" "$1" "${2:-}" "$app" <<'AS'
+  /usr/bin/osascript - "$label" "$1" "${2:-}" "$app" "${3:-}" <<'AS'
 on run argv
   set docName to item 1 of argv
   set opName to item 2 of argv
   set wanted to item 3 of argv
   set appName to item 4 of argv
+  set modName to item 5 of argv
   tell application "System Events"
     if exists process "SecurityAgent" then
       if frontmost of process "SecurityAgent" then error "authentication requested"
@@ -143,43 +144,19 @@ on run argv
         end repeat
         if not frontmost or name of front window does not contain docName then error "document changed"
         return (value of area as text) & "###END"
-      else if opName is "nihonn" then
-        key code {45,34,4,31,45,45}
-      else if opName is "escape" then
-        key code 53
-      else if opName is "n" then
-        key code 45
-      else if opName is "ihonn" then
-        key code {34,4,31,45,45}
-      else if opName is "kyouha" then
-        key code {40,16,31,32,4,0}
-      else if opName is "kyouhaiitenki" then
-        key code {40,16,31,32,4,0,34,34,17,14,45,40,34}
-      else if opName is "ctrlN" then
-        key code 45 using control down
-      else if opName is "space" then
-        key code 49
-      else if opName is "return" then
-        key code 36
-      else if opName is "kanaPair" then
-        key code {104,104}
-      else if opName is "returnA" then
-        -- One call, no pause: the next key can arrive inside the commit (#258).
-        key code {36,0}
-      else if opName is "kanaPairHA" then
-        key code {104,104,4,0}
-      else if opName is "kana" then
-        key code 104
-      else if opName is "eisu" then
-        key code 102
-      else if opName is "delete" then
-        key code 51
-      else if opName is "h" then
-        key code 4
-      else if opName is "a" then
-        key code 0
-      else if opName is "i" then
-        key code 34
+      else if opName is "keys" then
+        -- Key codes from the table in the script, in one call: Return and
+        -- the next key arrive without a pause (#258).
+        set AppleScript's text item delimiters to ","
+        set codes to {}
+        repeat with c in text items of wanted
+          set end of codes to (c as integer)
+        end repeat
+        if modName is "control" then
+          key code codes using control down
+        else
+          key code codes
+        end if
       else if opName is "save" then
         keystroke "s" using command down
       else if opName is "saveMenu" then
@@ -232,11 +209,28 @@ open_doc() {
   ( setopt no_clobber; : > "$root/$1.txt" ) || stop_check duplicate
   focus_doc "$1"
 }
+# The keys of each action, sent in one call: "<key codes>[|control]".
+typeset -A keycodes=(
+  nihonn 45,34,4,31,45,45  escape 53  n 45  ihonn 34,4,31,45,45
+  kyouha 40,16,31,32,4,0  kyouhaiitenki 40,16,31,32,4,0,34,34,17,14,45,40,34
+  ctrlN '45|control'  space 49  return 36  kanaPair 104,104  returnA 36,0
+  kanaPairHA 104,104,4,0  kana 104  eisu 102  delete 51  h 4  a 0  i 34
+)
 send_key() {
+  local spec codes before
+  local -a list
   phase="$label-$1"
   ensure_source
   step "$phase"
-  editor "$1"
+  spec=${keycodes[$1]-}
+  [[ -n $spec ]] || { editor "$1"; return; }
+  codes=${spec%%|*}
+  list=(${(s:,:)codes})
+  # In Safari, each call waits until Titiq has handled its keys, so the
+  # count before the next call is settled (keys_handled).
+  if [[ $app == Safari ]]; then before=$(trace_keys); fi
+  editor keys "$codes" "${${spec#$codes}#|}"
+  if [[ $app == Safari ]]; then keys_handled $(( before + ${#list} )); fi
 }
 # Where observations and saved copies go: $OUT, which the host collects, or
 # for group1 a folder that stays in the guest, so only fixed words leave it.
@@ -309,13 +303,13 @@ if [[ $scenario == daily-* || $scenario == group1* ]]; then
   # Confirm actual Japanese text in the blank editor, not a menu label.
   # The converter can start on demand on this first keystroke.
   phase=proof-input
-  editor kana
+  editor keys "${keycodes[kana]}"
   input_current=unknown
   proof_source=$(./tis_tool current) || proof_source=''
   input_current=$(setup_source_word "$proof_source" "$HIRAGANA")
   [[ $proof_source == "$HIRAGANA" ]] || stop_check input-source
   input_typed=unknown
-  editor nihonn
+  editor keys "${keycodes[nihonn]}"
 else
   input_current=unknown
   input_typed=unknown
@@ -347,6 +341,18 @@ if [[ $recording == trace ]]; then
   # Only this file, made here, is collected after a stop.
   trace_ours=1
 fi
+# Titiq's key runs in the trace. Keys have been handled once
+# trace_words.awk, reading the runs as the host does, finds the n-th key and
+# no run open, so its run has ended.
+trace_keys() { grep -c ' event key ' "$trace" || :; }
+keys_handled() {
+  local i
+  for i in {1..100}; do
+    [[ $(awk -v settle=$(( $1 + 1 )) -f ./trace_words.awk /dev/null "$trace") == settled ]] && return 0
+    sleep 0.1
+  done
+  stop_check unhandled-key
+}
 save_doc() {
   local i stored=0
   # group1 saves without a key: Command-S would reach Titiq and resume a
@@ -481,18 +487,6 @@ HTML
     done
     stop_check "page-${1%%=*}"
   }
-  # Titiq's key runs in the trace. The next key has been handled once
-  # trace_words.awk, reading the runs as the host does, finds its run ended
-  # and no run open.
-  trace_keys() { grep -c ' event key ' "$trace" || :; }
-  keys_handled() {
-    local i
-    for i in {1..100}; do
-      [[ $(awk -v settle=$(( $1 + 1 )) -f ./trace_words.awk /dev/null "$trace") == settled ]] && return 0
-      sleep 0.1
-    done
-    stop_check unhandled-key
-  }
   web_open() {
     label=$1
     phase="$1-create"
@@ -503,19 +497,31 @@ HTML
     editor ready
     page_wait focus=1
   }
-  # The observed text stands for the saved one: after the last Return
-  # ($1: Titiq's key runs before it) is handled in the trace, the text is
-  # read and the field still has focus, "0 0 saved". A Return that Titiq
-  # consumes without a change, as when it holds the second half, still
-  # shows there.
+  # The observed text stands for the saved one: after the last Return has
+  # been handled in the trace (send_key), the text is read and the field
+  # still has focus, "0 0 saved". The page's words come from a title newer
+  # than $1, its update number before Return, once the composition has
+  # ended; a held second half may keep it going, and then the page's words
+  # are left unknown.
   web_done() {
+    local i fresh=0
     phase="$label-done"
-    keys_handled "$1"
     observe entered "$2"
+    for i in {1..50}; do
+      title=$(editor title) || stop_check unreadable-title
+      if (( $(page_word "$title" n) > $1 )) && [[ $(page_word "$title" composing) == 0 ]]; then
+        fresh=1; break
+      fi
+      sleep 0.1
+    done
     page_wait focus=1
     print -r -- "0 0 saved" >> "$trace"
     printf '%s' "$observed" > "$evidence/$label.saved"
-    page_words="inserted=$(page_word "$title" inserted) insertcomp=$(page_word "$title" insertcomp) ends=$(page_word "$title" ends)"
+    if (( fresh )); then
+      page_words="inserted=$(page_word "$title" inserted) insertcomp=$(page_word "$title" insertcomp) ends=$(page_word "$title" ends)"
+    else
+      page_words="inserted=- insertcomp=- ends=-"
+    fi
     text_word "$2" "${3-}"
     page_words=''
     [[ -n ${3-} ]] || [[ $(tail -1 "$OUT/text-words.txt") == "$label text=match "* ]] || result=3
@@ -530,9 +536,10 @@ HTML
     [[ $observed == 今日はいい天気 ]] || stop_check unconfirmed-conversion
     send_key ctrlN
     observe partial 今日はいい天気
-    keys=$(trace_keys)
+    page_wait focus=1
+    before=$(page_word "$title" n)
     send_key return
-    web_done "$keys" 今日はいい天気
+    web_done "$before" 今日はいい天気
     # #258
     web_open QAWBurst$field
     send_key nihonn
@@ -543,9 +550,10 @@ HTML
     send_key returnA
     observe burst 日本あ
     trace_burst end
-    keys=$(trace_keys)
+    page_wait focus=1
+    before=$(page_word "$title" n)
     send_key return
-    web_done "$keys" 日本あ
+    web_done "$before" 日本あ
   done
   # #264: X before the composition after its first character. Only observed
   # in the textarea, where WebKit may end the composition instead.
@@ -563,9 +571,10 @@ HTML
     observe typed
     send_key space
     observe converted X日本
-    keys=$(trace_keys)
+    page_wait focus=1
+    before=$(page_word "$title" n)
     send_key return
-    web_done "$keys" X日本 日本
+    web_done "$before" X日本 日本
   done
   collect_trace
   if (( result == 0 )); then

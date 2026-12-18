@@ -328,7 +328,7 @@ check move-replaced 'QAWMoveE moved=replaced text=marker-lost' 'QAWMoveE text=ma
 check move-ended-late 'QAWMoveE moved=unknown text=marker-lost' 'QAWMoveE text=marker-lost saved16=2 expected16=3 inserted=1 insertcomp=1 ends=2'
 # An empty mark is the composition ending, not a mark moved.
 { move QAWMoveE '0, 0' } > $tmp/trace
-check empty-mark 'QAWMoveE moved=none text=match' 'QAWMoveE text=match saved16=3 expected16=3 inserted=1 insertcomp=1 ends=1'
+check empty-mark 'QAWMoveE moved=unknown text=match' 'QAWMoveE text=match saved16=3 expected16=3 inserted=1 insertcomp=1 ends=1'
 { move QAWMoveE '1, 2' } > $tmp/trace
 check move-ended 'QAWMoveE moved=unknown text=marker-lost' 'QAWMoveE text=marker-lost saved16=2 expected16=3 inserted=1 insertcomp=0 ends=1'
 check move-not-inserted 'QAWMoveE moved=unknown text=match' 'QAWMoveE text=match saved16=3 expected16=3 inserted=0 insertcomp=- ends=1'

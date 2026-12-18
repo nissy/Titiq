@@ -52,7 +52,7 @@ function reset_doc() {
   prefix_ok = 0; prefix_len = -1; remainder_len = -1; remainder_outcome = ""
   content = ""; field = ""; ended = 0; saved = 0; saved_content = ""; doc_unsure = 0
   pending_key = 0; key_unsure = 0; remainder_plans = 0; remainder_writes = 0
-  set_len = -1; set_run = -1; checked_run = -1; mark_loc = -1; compared = 0; moved = 0; relocated = 0
+  set_len = -1; set_run = -1; checked_run = -1; mark_loc = -1; compared = 0; moved = 0; relocated = 0; emptied = 0
 }
 function add_nested(word) {
   if (index("+" nested "+", "+" word "+") == 0) nested = nested == "" ? word : nested "+" word
@@ -98,7 +98,7 @@ function finish_doc(   text, tail, nest, move, held, seen) {
     # #264: a mark the application reports in a later run than our setMark.
     # none needs at least one location compared with an earlier report.
     if (moved) move = text == "match" ? "reported" : "unknown"
-    else if (compared == 0) move = "unknown"
+    else if (compared == 0 || emptied) move = "unknown"
     else move = "none"
     # A page that put X before the composition: replaced when X is gone,
     # the composition went on after X until the last Return (one end only;
@@ -250,8 +250,10 @@ $3 == "host.mark" && $4 == "end" {
   if (set_len < 0 || top_runs == set_run || top_runs == checked_run) next
   checked_run = top_runs
   r = $0; sub(/.*range=\{/, "", r); sub(/\}.*/, "", r); split(r, a, ", ")
-  # No mark, or an empty one, is the composition ending, not a mark moved.
-  if (a[1] == "9223372036854775807" || a[2] + 0 == 0) next
+  # An empty mark while ours is set: the application ended the composition
+  # itself. Not a move, and no ground for none either.
+  if (a[1] == "9223372036854775807") next
+  if (a[2] + 0 == 0) { emptied = 1; next }
   if (mark_loc >= 0) compared++
   if (a[2] + 0 != set_len || (mark_loc >= 0 && a[1] + 0 != mark_loc)) moved = 1
   if (mark_loc >= 0 && a[1] + 0 != mark_loc) relocated = 1

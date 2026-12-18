@@ -537,10 +537,14 @@ number of composition ends, and on the `QAWMove*` pages whether it put X
 before the composition (`inserted`, after the first composed text is in the
 field, before the next key) and whether the composition went on after that
 (`insertcomp`). The guest reads the field's text through accessibility as
-in TextEdit. Nothing is saved: `0 0 saved` follows the last Return once
+in TextEdit. In Safari, each call that sends keys waits until
 `trace_words.awk -v settle=<n>`, put in the guest with the package, finds
-that key in the trace and no run open (so its run has ended), the text is
-read and the title shows the field still focused. A Return that
+as many more keys in the trace as it sent and no run open, so their runs
+have ended and the count before the next call is settled. Nothing is saved:
+`0 0 saved` follows the last Return once it has been handled so, the text
+is read and the title shows the field still focused. The page's words come
+from a title newer than the one before Return, once the composition has
+ended; otherwise they are `-`. A Return that
 Titiq consumes without a change still shows in the trace. So the Safari
 words rest on the text shown, not on a file. A run that stops early still
 collects the trace recorded so far, which holds no text.
@@ -555,8 +559,9 @@ the Safari `Split` and `Burst` pages as their TextEdit counterparts. It adds:
   composition went on after X with a single end (WebKit may end it later
   than the page's next tick) and the application reported the mark at
   another location, not only with another length;
-  otherwise `unknown`. In every document, an empty mark reported is the
-  composition ending, not a mark moved.
+  otherwise `unknown`. In every document, an empty mark reported while ours
+  is set means the application ended the composition: it is not a move,
+  and `moved` is then `unknown` rather than `none`.
 - `QAWMoveT mark-moved=yes|no|unknown`, with the page's words, for the
   record only.
 
