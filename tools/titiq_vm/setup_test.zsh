@@ -370,7 +370,7 @@ readonly guest_dir="${0:A:h}/guest"
 readonly script_text="$(<"$guest_dir/allow_input.applescript")"
 words_in() { print -r -- "$1" | grep -oE "$2 \"[a-z-]+\"" | sed -E 's/^[a-z]+ "(.*)"$/\1/' | sort -u; }
 handler_words=(${(@Q)${(s:, :)${${(M)${(f)script_text}:#*repeat with tagName in \{*}#*\{}%\}*}})
-check_text=$(sed -n '/^on approvalIssue(/,/^end checkedAllowButton$/p' "$guest_dir/allow_input.applescript")
+check_text=$(sed '/^on run argv$/,$d' "$guest_dir/allow_input.applescript")
 raised=(${(f)"$({ words_in "$check_text" error; words_in "$(sed -n '/^on approvalIssue(/,/^end approvalIssue$/p' "$guest_dir/allow_input.applescript")" return; } | sort -u)"})
 handler_words=(${(o)handler_words}) raised=(${(o)raised})
 [[ "$handler_words" == "$raised" ]] || {
@@ -396,7 +396,8 @@ loop=$(sed -n '/^on observeSettings(/,/^end observeSettings$/p' "$guest_dir/allo
 # Both checks run, the second gives the only button that is clicked.
 [[ ${#${(M)${(f)loop}:#*checkedAllowButton()*}} == 2 &&
    $loop == *$'            my checkedAllowButton()\n'*$'            set allowButton to my checkedAllowButton()\n'* &&
-   ${#${(M)${(f)loop}:#*click *}} == 1 && $loop == *$'              click allowButton\n'* ]] || {
+   $(print -r -- "$loop" | grep -cE '^[[:space:]]*click ') == 1 && $loop == *$'              click allowButton\n'* &&
+   ${${loop#*set allowButton to my checkedAllowButton()}%%click allowButton*} != *allowButton* ]] || {
   print -u2 'FAIL double check before the click'; exit 1; }
 grep -q 'observe_sources.zsh; do' "${0:A:h}/run.zsh" || { print -u2 'FAIL helper not sent'; exit 1; }
 grep -qx "setup_observe_read() { sources=\$(/usr/bin/perl -e 'alarm 2; exec @ARGV' ./tis_tool list) }" \
