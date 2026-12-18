@@ -75,11 +75,22 @@ fi
 
 # Make the new build usable without a logout, only after the app signature
 # passes. An unavailable desktop session must not fail the installation.
-_titiq_console_user=$(/usr/bin/stat -f%Su /dev/console 2>/dev/null) || _titiq_console_user=''
-if [ -n "$_titiq_console_user" ] && [ "$_titiq_console_user" != 'root' ] && \
-   [ "$_titiq_console_user" != 'loginwindow' ]; then
-  _titiq_console_uid=$(/usr/bin/id -u "$_titiq_console_user" 2>/dev/null) || _titiq_console_uid=''
+# Each step is recorded with a fixed word in one line of the installer log
+# (#277); the installation still succeeds, as the files are in place.
+_titiq_setup_session() {
+  _titiq_session=none
+  _titiq_Converter=not-run
+  _titiq_Renderer=not-run
+  _titiq_registration=not-run
+  _titiq_start=not-run
+  _titiq_console_user=$(/usr/bin/stat -f%Su /dev/console 2>/dev/null) || _titiq_console_user=''
+  _titiq_console_uid=''
+  if [ -n "$_titiq_console_user" ] && [ "$_titiq_console_user" != 'root' ] && \
+     [ "$_titiq_console_user" != 'loginwindow' ]; then
+    _titiq_console_uid=$(/usr/bin/id -u "$_titiq_console_user" 2>/dev/null) || _titiq_console_uid=''
+  fi
   if [ -n "$_titiq_console_uid" ]; then
+    _titiq_session=user
     # macOS loads LaunchAgents at login. Load the converter and the renderer
     # into the running session. On an upgrade they are loaded already, and
     # launchd keeps the definition it loaded (bootstrap fails): unload them
@@ -99,6 +110,7 @@ if [ -n "$_titiq_console_user" ] && [ "$_titiq_console_user" != 'root' ] && \
         /bin/sleep 0.5
       done
       _titiq_try=0
+      _titiq_loaded=loaded
       until /bin/launchctl bootstrap "gui/$_titiq_console_uid" \
           "/Library/LaunchAgents/$_titiq_label.plist" >/dev/null 2>&1; do
         _titiq_try=$((_titiq_try + 1))
@@ -107,24 +119,46 @@ if [ -n "$_titiq_console_user" ] && [ "$_titiq_console_user" != 'root' ] && \
           # the job at the next login. Until then Japanese input does not
           # start, so say so in the installer log.
           echo "Titiq postinstall: could not load $_titiq_label; log out and in again to use Titiq" >&2
+          _titiq_loaded=load-failed
           break
         fi
         /bin/sleep 0.5
       done
+      eval "_titiq_$_titiq_agent=\$_titiq_loaded"
     done
     # Do not prompt or switch input sources during CLI installs or upgrades
     # where Titiq is already enabled (the executable checks this via TIS).
     if [ "${COMMAND_LINE_INSTALL:-}" != '1' ]; then
-      /usr/bin/sudo -u "$_titiq_console_user" \
-        "$_titiq_app/Contents/MacOS/@@@MAC_PRODUCT_NAME@@@" --register_input_source >/dev/null 2>&1 || true
+      _titiq_line=$(/usr/bin/sudo -u "$_titiq_console_user" \
+        "$_titiq_app/Contents/MacOS/@@@MAC_PRODUCT_NAME@@@" --register_input_source 2>/dev/null)
+      _titiq_status=$?
+      # Record only one line with the fields of RegistrationResult::Line()
+      # (input_source_registration.mm), in its order; each value is the word
+      # that code chose. postflight_titiq_session_test.zsh compares the two.
+      if printf '%s\n' "$_titiq_line" | /usr/bin/grep -Eqx \
+          'register=[a-z-]+ id=[a-z-]+ listed=[a-z-]+ state=[a-z-]+ selectable=[a-z-]+ enable=[a-z-]+ select=[a-z-]+' &&
+         [ "$(printf '%s\n' "$_titiq_line" | /usr/bin/wc -l | /usr/bin/tr -d ' ')" = 1 ]; then
+        _titiq_registration="status=$_titiq_status $_titiq_line"
+      else
+        _titiq_registration="status=$_titiq_status output=invalid"
+      fi
+    else
+      _titiq_registration=command-line
     fi
     # Until the next login, macOS does not start an input method that was
     # not installed at login, also not again after the upgrade above stopped
     # it: start it here, for GUI and CLI installs alike. This prompts for
     # nothing and starts the new build at once.
-    /bin/launchctl asuser "$_titiq_console_uid" \
-      /usr/bin/sudo -u "$_titiq_console_user" \
-      /usr/bin/open -g "$_titiq_app" >/dev/null 2>&1 || true
+    if /bin/launchctl asuser "$_titiq_console_uid" \
+        /usr/bin/sudo -u "$_titiq_console_user" \
+        /usr/bin/open -g "$_titiq_app" >/dev/null 2>&1; then
+      _titiq_start=ok
+    else
+      _titiq_start=failed
+    fi
   fi
-fi
+  echo "Titiq postinstall: session=$_titiq_session converter=$_titiq_Converter" \
+    "renderer=$_titiq_Renderer registration=($_titiq_registration) start=$_titiq_start"
+}
+_titiq_setup_session
 exit 0

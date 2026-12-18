@@ -170,6 +170,7 @@ mozc_objc_library(
         ":swift_input_enabled": ["//mac/swift_input:controller"],
         "//conditions:default": [":mozc_imk_input_controller"],
     }) + [
+        ":input_source_registration",
         ":renderer_receiver",
         "//base:const",
         "//base:init_mozc",
@@ -178,6 +179,27 @@ mozc_objc_library(
         "//config:stats_config_util",
         "@com_google_absl//absl/flags:flag",
         "@com_google_absl//absl/log",
+    ],
+)
+
+mozc_objc_library(
+    name = "input_source_registration",
+    srcs = ["input_source_registration.mm"],
+    hdrs = ["input_source_registration.h"],
+    sdk_frameworks = [
+        "Carbon",
+        "Foundation",
+    ],
+    tags = ["manual"],
+)
+
+mozc_objc_test(
+    name = "input_source_registration_test",
+    size = "small",
+    srcs = ["input_source_registration_test.mm"],
+    deps = [
+        ":input_source_registration",
+        "//testing:gunit_main_objc",
     ],
 )
 

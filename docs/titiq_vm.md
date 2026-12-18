@@ -120,7 +120,19 @@ In a throwaway VM, `guest/e2e_textedit.zsh` then:
    more as root, as the Installer app runs it (for a command-line install it
    does not register the input source). The postinstall
    loads the converter and renderer LaunchAgents into the running session,
-   registers the input source and starts `Titiq.app`;
+   registers the input source and starts `Titiq.app`. It ends with one line
+   on standard output that records each step with a fixed word (#277); the
+   VM keeps it in `postinstall.log`, and an installation by Installer writes
+   it to `/var/log/install.log`. A converter or renderer that does not load
+   is also reported on standard error ("could not load …"):
+   `Titiq postinstall: session=… converter=… renderer=… registration=(…)
+   start=…`. `registration` holds the exit status and the line of
+   `Titiq --register_input_source` (`register`, `id`, `listed`, `state`,
+   `selectable`, `enable`, `select`; see `src/mac/input_source_registration.h`),
+   `command-line` when it did not run, or `output=invalid` when its output is
+   not one line with these fields in this order. A failed step does not fail
+   the installation. Which words a new install and an upgrade write on a real
+   macOS is still to be read from a VM run;
 2. answers macOS's confirmation "“Titiq”が“Titiq”を有効にすることを
    許可しますか?" (a sheet of System Settings) with 許可. The script clicks
    only when the sheet's question is exactly this one and its buttons are
