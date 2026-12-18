@@ -280,6 +280,17 @@ mozc_objc_test(
 )
 
 mozc_objc_test(
+    name = "mac_view_util_test",
+    size = "small",
+    srcs = ["mac/mac_view_util_test.mm"],
+    deps = [
+        ":mozc_renderer_lib_macos",
+        "//protocol:renderer_cc_proto",
+        "//testing:gunit_main_objc",
+    ],
+)
+
+mozc_objc_test(
     name = "mac_live_reading_test",
     size = "small",
     srcs = ["mac/live_reading_test.mm"],
