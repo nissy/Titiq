@@ -44,20 +44,14 @@ rescue_trace() {
   [[ ${trace_ours-0} == 1 && -f $trace && ! -L $trace && ! -e $OUT/trace.log ]] &&
     (( $(stat -f %z "$trace") < 4 * 1024 * 1024 )) && mv "$trace" "$OUT/trace.log"
 }
-# Once, in the main shell, however the run ends. zsh 5.9 does not run the
-# EXIT trap when err_exit fires inside a function (see vm_guarded in
-# common.zsh); ZERR runs exactly where err_exit would end the shell, so both
-# lead here.
-stopped=0
-on_end() {
-  (( ZSH_SUBSHELL == 0 && ! stopped )) || return 0
-  stopped=1
+# However the run ends (at_end in setup_flow.zsh).
+guest_end() {
   rescue_trace || :
   input_record
   if (( $1 != 0 && $1 != 3 )); then print -r -- "$phase rc=$1" >> "$OUT/.safety-stop"; fi
 }
-trap 'on_end $?' EXIT
-trap 'on_end $?' ZERR
+trap 'at_end $?' EXIT
+trap 'at_end $?' ZERR
 stop_check() { step "STOP $phase $*"; exit 4; }
 [[ ! -e $OUT/.safety-stop && ! -e $OUT/result.txt ]] ||
   stop_check initial-state

@@ -413,7 +413,8 @@ emulate -L zsh
 setopt err_exit no_unset pipe_fail
 OUT=$1; phase=test; trace=$OUT/t.log; trace_ours=1; : > $trace
 input_record() { print rec >> $OUT/rec; }
-eval "$(sed -n '/^rescue_trace() {$/,/^}$/p;/^stopped=0$/,/^trap .on_end \$?. ZERR$/p' $2)"
+eval "$(sed -n '/^at_end() {$/,/^}$/p' ${2:h}/setup_flow.zsh)"
+eval "$(sed -n '/^rescue_trace() {$/,/^}$/p;/^guest_end() {$/,/^trap .at_end \$?. ZERR$/p' $2)"
 f() { x=$(/usr/bin/false) || :; /usr/bin/false; }
 f
 EOF

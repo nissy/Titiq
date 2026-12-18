@@ -30,8 +30,11 @@ emulate -L zsh
 setopt err_exit no_unset pipe_fail
 
 source ./textedit_setup.zsh || exit 4
-# Every way out records the input stages of an unfinished proof (#221).
-trap 'input_record' EXIT
+# Every way out records the input stages of an unfinished proof (#221),
+# also a failure inside a function (at_end in setup_flow.zsh).
+guest_end() { input_record; }
+trap 'at_end $?' EXIT
+trap 'at_end $?' ZERR
 
 # Selects Hiragana, types into a new TextEdit document $1.txt and checks the
 # saved file. $1 also names the screenshots.

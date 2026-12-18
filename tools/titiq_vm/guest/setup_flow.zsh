@@ -194,6 +194,18 @@ setup_source_word() {
 input_begin() {
   input_label=$1 input_select=not-run input_current=not-run input_typed=not-run
 }
+# Runs the guest's guest_end with the exit status once, in the main shell,
+# however the guest ends. zsh 5.9 skips the EXIT trap when err_exit fires
+# inside a function (see vm_guarded in ../common.zsh); ZERR runs exactly
+# where err_exit ends the shell. Each guest sets both at its top level,
+#   trap 'at_end $?' EXIT; trap 'at_end $?' ZERR
+# because traps set from a function here see $? as 0 (zsh 5.9, measured).
+at_end() {
+  (( ZSH_SUBSHELL == 0 && ! ${guest_ended:-0} )) || return 0
+  guest_ended=1
+  guest_end $1
+}
+
 input_record() {
   [[ -n ${input_label-} ]] || return 0
   setup_record_stage "$input_label select=$input_select current=$input_current typed=$input_typed" \
