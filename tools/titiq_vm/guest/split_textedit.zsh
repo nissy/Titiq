@@ -39,7 +39,12 @@ esac
 
 source ./textedit_setup.zsh || exit 4
 phase=preflight
-trap 'rc=$?; input_record; if (( rc != 0 && rc != 3 )); then print -r -- "$phase rc=$rc" >> "$OUT/.safety-stop"; fi' EXIT
+# A trace holds no text; what it recorded before a stop is still collected.
+rescue_trace() {
+  [[ -n ${trace-} && -f $trace && ! -L $trace && ! -e $OUT/trace.log ]] &&
+    (( $(stat -f %z "$trace") < 4 * 1024 * 1024 )) && mv "$trace" "$OUT/trace.log"
+}
+trap 'rc=$?; rescue_trace || :; input_record; if (( rc != 0 && rc != 3 )); then print -r -- "$phase rc=$rc" >> "$OUT/.safety-stop"; fi' EXIT
 stop_check() { step "STOP $phase $*"; exit 4; }
 [[ ! -e $OUT/.safety-stop && ! -e $OUT/result.txt ]] ||
   stop_check initial-state
@@ -458,17 +463,33 @@ f.focus(); show();
 </script>
 HTML
 )
-  page_title() { editor title || stop_check unreadable-title; }
   page_word() { local w=${${(M)${=1}:#$2=*}#$2=}; print -r -- "$w"; }
-  # Waits for a title word; the page sets them as events arrive.
+  # Waits for a title word; the page sets them as events arrive and Safari
+  # shows the title as the window's name a little later. The last title
+  # read is left in $title.
   page_wait() {
-    local i t
+    local i
     for i in {1..50}; do
-      t=$(page_title)
-      [[ " $t " == *" $1 "* ]] && return 0
+      title=$(editor title) || stop_check unreadable-title
+      [[ " $title " == *" $1 "* ]] && return 0
       sleep 0.1
     done
     stop_check "page-${1%%=*}"
+  }
+  # Titiq's key runs in the trace: the last key has been handled once there
+  # is one more and the trace has stopped growing.
+  trace_keys() { grep -c ' event key ' "$trace" || :; }
+  keys_handled() {
+    local i size last=-1
+    for i in {1..50}; do
+      if (( $(trace_keys) > $1 )); then
+        size=$(stat -f %z "$trace")
+        (( size == last )) && return 0
+        last=$size
+      fi
+      sleep 0.2
+    done
+    stop_check unhandled-key
   }
   web_open() {
     label=$1
@@ -480,17 +501,19 @@ HTML
     editor ready
     page_wait focus=1
   }
-  # The observed text stands for the saved one: "0 0 saved" once it is read
-  # after the last key ($1 is the title's update number before that key),
-  # with the field still focused.
+  # The observed text stands for the saved one: after the last Return
+  # ($1: Titiq's key runs before it) is handled in the trace, the text is
+  # read and the field still has focus, "0 0 saved". A Return that Titiq
+  # consumes without a change, as when it holds the second half, still
+  # shows there.
   web_done() {
-    local t
     phase="$label-done"
-    t=$(page_title)
-    [[ $(page_word "$t" focus) == 1 && $(page_word "$t" n) -gt $1 ]] || stop_check stale-page
+    keys_handled "$1"
+    observe entered "$2"
+    page_wait focus=1
     print -r -- "0 0 saved" >> "$trace"
     printf '%s' "$observed" > "$evidence/$label.saved"
-    page_words="inserted=$(page_word "$t" inserted) insertcomp=$(page_word "$t" insertcomp) ends=$(page_word "$t" ends)"
+    page_words="inserted=$(page_word "$title" inserted) insertcomp=$(page_word "$title" insertcomp) ends=$(page_word "$title" ends)"
     text_word "$2" "${3-}"
     page_words=''
     [[ -n ${3-} ]] || [[ $(tail -1 "$OUT/text-words.txt") == "$label text=match "* ]] || result=3
@@ -505,10 +528,9 @@ HTML
     [[ $observed == 今日はいい天気 ]] || stop_check unconfirmed-conversion
     send_key ctrlN
     observe partial 今日はいい天気
-    n=$(page_word "$(page_title)" n)
+    keys=$(trace_keys)
     send_key return
-    observe entered 今日はいい天気
-    web_done "$n" 今日はいい天気
+    web_done "$keys" 今日はいい天気
     # #258
     web_open QAWBurst$field
     send_key nihonn
@@ -519,10 +541,9 @@ HTML
     send_key returnA
     observe burst 日本あ
     trace_burst end
-    n=$(page_word "$(page_title)" n)
+    keys=$(trace_keys)
     send_key return
-    observe entered 日本あ
-    web_done "$n" 日本あ
+    web_done "$keys" 日本あ
   done
   # #264: X before the composition after its first character. Only observed
   # in the textarea, where WebKit may end the composition instead.
@@ -530,18 +551,19 @@ HTML
     web_open QAWMove$field
     send_key n
     page_wait inserted=1
+    # The composition after X; the words stay "-" if it never shows.
     for i in {1..50}; do
-      [[ $(page_word "$(page_title)" insertcomp) != - ]] && break
+      title=$(editor title) || stop_check unreadable-title
+      [[ $(page_word "$title" insertcomp) != - ]] && break
       sleep 0.1
     done
     send_key ihonn
     observe typed
     send_key space
     observe converted X日本
-    n=$(page_word "$(page_title)" n)
+    keys=$(trace_keys)
     send_key return
-    observe entered X日本
-    web_done "$n" X日本 日本
+    web_done "$keys" X日本 日本
   done
   collect_trace
   if (( result == 0 )); then

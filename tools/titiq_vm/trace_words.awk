@@ -97,10 +97,13 @@ function finish_doc(   text, tail, nest, move, held, seen) {
     else if (compared == 0) move = "unknown"
     else move = "none"
     # A page that put X before the composition: replaced when X is gone,
-    # the composition went on after X and the application reported the
-    # mark moved; otherwise X stayed and the mark is judged as above.
+    # the composition went on after X until the last Return (one end only;
+    # WebKit may end it later, after the page's next tick) and the
+    # application reported the mark moved; otherwise X stayed and the mark
+    # is judged as above.
     if (kind[doc] == "move" && text == "marker-lost")
-      move = page[doc, "inserted"] == "1" && page[doc, "insertcomp"] == "1" && moved ? "replaced" : "unknown"
+      move = page[doc, "inserted"] == "1" && page[doc, "insertcomp"] == "1" && page[doc, "ends"] == "1" &&
+        moved ? "replaced" : "unknown"
     else if (kind[doc] == "move" && page[doc, "inserted"] != "1") move = "unknown"
     seen = !compared && !moved ? "unknown" : moved ? "yes" : "no"
   }
@@ -242,7 +245,8 @@ $3 == "host.mark" && $4 == "end" {
   if (set_len < 0 || top_runs == set_run || top_runs == checked_run) next
   checked_run = top_runs
   r = $0; sub(/.*range=\{/, "", r); sub(/\}.*/, "", r); split(r, a, ", ")
-  if (a[1] == "9223372036854775807") next
+  # No mark, or an empty one, is the composition ending, not a mark moved.
+  if (a[1] == "9223372036854775807" || a[2] + 0 == 0) next
   if (mark_loc >= 0) compared++
   if (a[2] + 0 != set_len || (mark_loc >= 0 && a[1] + 0 != mark_loc)) moved = 1
   mark_loc = a[1] + 0
