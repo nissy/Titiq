@@ -216,6 +216,14 @@ public final class InputDriver: NSObject {
     private func run(_ initial: Event.Kind, _ sender: AnyObject,
                      key: NSEvent? = nil, time: UInt64? = nil) -> Disposition? {
         var event = Event(uptimeNanoseconds: time ?? DispatchTime.now().uptimeNanoseconds, kind: initial)
+        #if TITIQ_SWIFT_TRACE
+        defer {
+            // The field that ran still holds the driver, and no activation
+            // comes in while the probe asks it.
+            let serial = switching
+            SecureProbe.observe(initial, sender) { [unowned self] in switching == serial && claims(sender) }
+        }
+        #endif
         while true {
             #if TITIQ_SWIFT_TRACE
             TitiqTrace("event \(Trace.event(event.kind)) \(core.traceState)")
