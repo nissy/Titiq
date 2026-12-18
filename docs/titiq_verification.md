@@ -312,8 +312,8 @@ opening API anywhere but that launcher, and when any file but those entry
 points names `EnableMacLaunching`, `MKInitialize`, `MKStartTool` or the Swift
 wrappers that call them. It looks for the NSWorkspace and Launch Services
 opening APIs by name; a selector built from a string, `NSTask` running `open`,
-or a SwiftUI text link is not caught. What the tool apps (`gui/mac_tools`) and
-the uninstaller open themselves is outside it.
+or a SwiftUI text link is not caught. What the tool apps (`gui/mac_tools`) open
+themselves is outside it; the uninstaller opens nothing and is checked.
 
 The run keeps out of your way while you work on the Mac:
 

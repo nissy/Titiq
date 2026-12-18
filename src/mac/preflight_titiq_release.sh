@@ -50,7 +50,7 @@ _titiq_valid_pkg_version "$_titiq_target" || _titiq_fail 'invalid embedded targe
 
 # Reject unexpected filesystem objects and symlink redirection, before even a
 # read of the installed app's plist as the root-running installer.
-for _titiq_parent in '/Library' '/Library/Input Methods' '/Library/LaunchAgents' '/Applications' '/Applications/@@@MAC_PRODUCT_NAME@@@'; do
+for _titiq_parent in '/Library' '/Library/Input Methods' '/Library/LaunchAgents' '/Applications' '/Applications/@@@MAC_PRODUCT_NAME@@@' '/Applications/@@@MAC_PRODUCT_NAME@@@/.localized'; do
   if [ -L "$_titiq_parent" ]; then
     _titiq_fail "unexpected symlink: $_titiq_parent"
   fi
@@ -94,7 +94,15 @@ if [ ! -d "$_titiq_app" ]; then
   # leaves the package receipt.  A valid receipt alone must not make a fresh
   # installation impossible.  Fail closed if any installed payload remains.
   [ ! -e "$_titiq_uninstaller" ] || _titiq_fail 'uninstaller exists without the main app'
-  [ ! -e '/Applications/@@@MAC_PRODUCT_NAME@@@' ] || _titiq_fail 'applications directory remains without the main app'
+  # The uninstaller keeps the applications folder when the user left
+  # something in it (#311), so refuse only what the package installs there.
+  # The list is the one in Uninstaller/Uninstall.swift; change both together.
+  for _titiq_item in ConfigDialog.app DictionaryTool.app .localized/en.strings .localized/ja.strings; do
+    _titiq_item="${_titiq_uninstaller%/*}/$_titiq_item"
+    if [ -e "$_titiq_item" ] || [ -L "$_titiq_item" ]; then
+      _titiq_fail "installed file remains without the main app: $_titiq_item"
+    fi
+  done
   for _titiq_agent in \
     '/Library/LaunchAgents/@@@MAC_BUNDLE_ID_PREFIX@@@.Converter.plist' \
     '/Library/LaunchAgents/@@@MAC_BUNDLE_ID_PREFIX@@@.Renderer.plist'; do

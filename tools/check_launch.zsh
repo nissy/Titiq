@@ -20,8 +20,8 @@ cd "$here/../src"
 readonly scope=(mac base/mac renderer/mac client)
 files=() swift=()
 for dir in $scope; do
-  files+=($dir/**/*.(h|hpp|inc|m|mm|c|cc|cpp)~mac/Uninstaller/*(N))
-  swift+=($dir/**/*.swift~mac/Uninstaller/*(N))
+  files+=($dir/**/*.(h|hpp|inc|m|mm|c|cc|cpp)(N))
+  swift+=($dir/**/*.swift(N))
 done
 (( $#files > 100 && $#swift > 10 )) || { print -u2 "check_launch: too few files in scope"; exit 1; }
 

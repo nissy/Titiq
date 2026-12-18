@@ -13,7 +13,7 @@ From the repository root, run:
 python3 src/mac/preflight_titiq_release_test.py
 ```
 
-Expected: `TITIQ_PREFLIGHT_FIXTURES=27/27` and exit status 0.
+Expected: `TITIQ_PREFLIGHT_FIXTURES=<n>/<n>`, every case passed, and exit status 0.
 
 The test reads `src/version.bzl` and
 `src/mac/preflight_titiq_release.sh`. Each case makes its **own temporary**
@@ -22,10 +22,11 @@ fake `pkgutil` and `PlistBuddy` executables. It does not require root or Bazel.
 It never runs the unmodified preinstall on the host. The test aborts if
 expected hard-coded paths or tool replacements cannot be recognized.
 
-The 27 cases cover clean install, valid orphan receipts, version/downgrade
+The cases cover clean install, valid orphan receipts, version/downgrade
 refusal (including version `0`), wrong receipt identity/volume/location,
-residual app directories and LaunchAgents, symlinks, unreadable receipts,
-installed-app consistency and non-root installation targets.
+residual apps, LaunchAgents and other installed files, an applications folder
+the uninstaller kept with the user's files (#311), symlinks, unreadable
+receipts, installed-app consistency and non-root installation targets.
 
 To save machine-readable results without modifying the repository:
 
@@ -54,6 +55,26 @@ Titiq's own names (from `src/config.bzl`, see `docs/about_branding.md`):
 - App bundle ID: `io.github.nissy.inputmethod.Titiq`
 - Package receipt: `io.github.nissy.pkg.Titiq`
 - Uninstaller: `/Applications/Titiq/UninstallTitiq.app`
+
+The uninstaller (`Uninstaller/Uninstall.swift`, #311) asks for administrator
+rights before it changes anything, then removes the login item and only what
+the package installed: the app, the two LaunchAgents, and in
+`/Applications/Titiq` the `ConfigDialog.app` and `DictionaryTool.app` links,
+`.localized/en.strings` and `ja.strings`, and last the uninstaller itself.
+When anything is not as installed (another kind of file, another link, bundle
+ID, label or text) or cannot be read, it changes nothing and reports the
+error; so does a login item it could not remove. Login items that cannot be
+read (the API is deprecated) do not stop it: the item would start nothing
+once the app is gone (#297 checks this on the target macOS).
+`/Applications/Titiq` and its `.localized` folder go only when nothing else
+is left in them, so files the user put there stay, and the preinstall then
+allows a fresh installation. It reports success only when the files are seen
+gone afterwards, and the login item, where it can be read, too; the
+uninstaller goes only after the rest did, so a removal that did not finish
+can be run again. `uninstall_test` checks this on a temporary folder;
+`check_package_names_test.py` holds the uninstaller, the preinstall and the
+package check to the same items. The real removal as root is left for the
+package check (#297).
 
 The installer does not ask for a logout. Its postinstall loads the converter
 and renderer LaunchAgents into the running session, registers the input

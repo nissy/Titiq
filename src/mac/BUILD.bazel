@@ -463,6 +463,22 @@ mozc_macos_bundle(
     deps = ["dev_confirm_pane_lib"],
 )
 
+# What the uninstaller removes and whether it worked (#311).
+swift_library(
+    name = "uninstall",
+    srcs = ["Uninstaller/Uninstall.swift"],
+    generates_header = True,
+    module_name = "TitiqUninstall",
+    target_compatible_with = ["@platforms//os:macos"],
+)
+
+swift_test(
+    name = "uninstall_test",
+    srcs = ["Uninstaller/UninstallTest.swift"],
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = [":uninstall"],
+)
+
 mozc_objc_library(
     name = "uninstaller_main_lib",
     srcs = [
@@ -484,12 +500,27 @@ mozc_objc_library(
     ],
     tags = ["manual"],
     deps = [
+        ":uninstall",
         "//base:const",
         "//base:init_mozc",
-        "//base:url",
-        "//base:version",
         "//base/mac:mac_util",
     ],
+)
+
+# The .localized strings the package installs, carried by the uninstaller
+# under names of their own, outside its localizations (#311).
+genrule(
+    name = "installed_strings",
+    srcs = [
+        "//mac/installer:Resources/en.lproj/Localizable.strings",
+        "//mac/installer:Resources/ja.lproj/Localizable.strings",
+    ],
+    outs = [
+        "InstalledStrings_en.strings",
+        "InstalledStrings_ja.strings",
+    ],
+    cmd = "cp $(location //mac/installer:Resources/en.lproj/Localizable.strings) $(location InstalledStrings_en.strings) && " +
+          "cp $(location //mac/installer:Resources/ja.lproj/Localizable.strings) $(location InstalledStrings_ja.strings)",
 )
 
 mozc_macos_application(
@@ -502,6 +533,7 @@ mozc_macos_application(
                       prod = "GoogleJapaneseInput",
                   ),
     infoplists = ["Uninstaller/Info.plist"],
+    resources = [":installed_strings"],
     strings = [
         "Uninstaller/English.lproj/InfoPlist.strings",
         "Uninstaller/Japanese.lproj/InfoPlist.strings",

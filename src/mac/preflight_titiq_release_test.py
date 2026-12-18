@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""27 isolated, non-root macOS Titiq PKG preinstall regression cases.
+"""Isolated, non-root macOS Titiq PKG preinstall regression cases.
 
 Run from the repository root:
     python3 src/mac/preflight_titiq_release_test.py
@@ -124,7 +124,15 @@ def test_cases(target: str, old: str, new: str) -> list[tuple[str, str, dict, bo
         ("orphan_wrong_receipt_volume", "present", {"receipt_volume": "/Volumes/Other"}, False, "unexpected orphan receipt"),
         ("orphan_wrong_receipt_location", "present", {"receipt_location": "/tmp"}, False, "unexpected orphan receipt"),
         ("orphan_duplicate_receipt_id", "present", {"duplicate": True}, False, "unexpected orphan receipt"),
-        ("orphan_applications_directory_residue", "present", {"app_dir": True}, False, "applications directory remains"),
+        # The uninstaller keeps the applications folder with what the user put
+        # in it (#311); only what the package installs there is refused.
+        ("orphan_applications_directory_residue", "present", {"app_dir": True}, True, "verified orphan receipt"),
+        ("orphan_applications_user_file", "present", {"app_dir": True, "user_file": True}, True, "verified orphan receipt"),
+        ("orphan_config_link_residue", "present", {"app_dir": True, "config_link": True}, False, "installed file remains"),
+        ("orphan_dangling_dictionary_link_residue", "present", {"app_dir": True, "dictionary_link": True}, False, "installed file remains"),
+        ("orphan_localized_strings_residue", "present", {"app_dir": True, "strings": True}, False, "installed file remains"),
+        ("orphan_localized_symlink", "present", {"app_dir": True, "localized_link": True}, False, "unexpected symlink"),
+        ("orphan_localized_file", "present", {"app_dir": True, "localized_file": True}, False, "unexpected non-directory"),
         ("orphan_uninstaller_residue", "present", {"uninstaller": True}, False, "uninstaller exists without"),
         ("orphan_converter_agent_residue", "present", {"converter": True}, False, "launch agent remains"),
         ("orphan_renderer_agent_residue", "present", {"renderer": True}, False, "launch agent remains"),
@@ -152,7 +160,7 @@ def transform(source: str, fixture: Path, pkgutil: Path, plistbuddy: Path, targe
         raise AssertionError("A placeholder was not replaced")
     paths = [
         APP, UNINSTALLER, AGENT.format("Converter"), AGENT.format("Renderer"),
-        "/Library/Input Methods", "/Library/LaunchAgents", APPLICATIONS,
+        "/Library/Input Methods", "/Library/LaunchAgents", APPLICATIONS, f"{APPLICATIONS}/.localized",
         "/Library", "/Applications",
     ]
     for path in paths:
@@ -201,6 +209,23 @@ def run_case(source: str, root: Path, name: str, mode: str, config: dict,
         uninstaller = case / UNINSTALLER.lstrip("/") / "Contents"
         uninstaller.mkdir(parents=True)
         (uninstaller / "Info.plist").write_text("fixture only", encoding="utf-8")
+    applications = case / APPLICATIONS.lstrip("/")
+    if config.get("user_file"):
+        (applications / "notes.txt").write_text("the user's", encoding="utf-8")
+        (applications / ".localized").mkdir()
+        (applications / ".localized/fr.strings").write_text("the user's", encoding="utf-8")
+    if config.get("config_link"):
+        (applications / "ConfigDialog.app").symlink_to(case / APP.lstrip("/"))
+    if config.get("dictionary_link"):
+        (applications / "DictionaryTool.app").symlink_to(case / "does-not-exist")
+    if config.get("localized_link"):
+        (case / "other_localized").mkdir()
+        (applications / ".localized").symlink_to(case / "other_localized")
+    if config.get("localized_file"):
+        (applications / ".localized").write_text("the user's", encoding="utf-8")
+    if config.get("strings"):
+        (applications / ".localized").mkdir()
+        (applications / ".localized/ja.strings").write_text("fixture", encoding="utf-8")
     for key, suffix in (("converter", "Converter"), ("renderer", "Renderer")):
         path = case / AGENT.format(suffix).lstrip("/")
         if config.get(key):
@@ -253,7 +278,7 @@ def main() -> int:
     if args.report:
         args.report.parent.mkdir(parents=True, exist_ok=True)
         args.report.write_text(json.dumps({"summary": summary, "results": results}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    return 0 if passed == len(results) == 27 else 1
+    return 0 if results and passed == len(results) else 1
 
 
 if __name__ == "__main__":

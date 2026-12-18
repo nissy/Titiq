@@ -15,6 +15,8 @@ missed in a rename is found before the package is handed out.
 Titiq's names are read from src/config.bzl.
 """
 
+from __future__ import annotations
+
 import os
 import pathlib
 import plistlib
@@ -110,6 +112,54 @@ def _old_names_in(data: bytes, *, is_path: bool = False) -> list[str]:
   return names
 
 
+def installed_items(product: str, prefix: str) -> dict[str, str | None]:
+  """What the package installs: path, and for a link where it points.
+
+  Uninstaller/Uninstall.swift removes exactly these, and
+  preflight_titiq_release.sh refuses a fresh installation while one in the
+  applications folder remains; check_package_names_test.py holds the three to
+  the same items (#311).
+  """
+  resources = f'/Library/Input Methods/{product}.app/Contents/Resources/'
+  return {
+      f'Library/Input Methods/{product}.app': None,
+      f'Library/LaunchAgents/{prefix}.Converter.plist': None,
+      f'Library/LaunchAgents/{prefix}.Renderer.plist': None,
+      f'Applications/{product}/Uninstall{product}.app': None,
+      f'Applications/{product}/ConfigDialog.app': resources + 'ConfigDialog.app/',
+      f'Applications/{product}/DictionaryTool.app': resources + 'DictionaryTool.app/',
+      f'Applications/{product}/.localized/en.strings': None,
+      f'Applications/{product}/.localized/ja.strings': None,
+  }
+
+
+def applications_problems(payload: pathlib.Path, product: str, prefix: str) -> list[str]:
+  """What in the applications folder the uninstaller would not remove as is."""
+  items = installed_items(product, prefix)
+  folder = f'Applications/{product}'
+  found = set()
+  for path in (payload / folder).rglob('*'):
+    relative = str(path.relative_to(payload))
+    if relative.startswith(f'{folder}/Uninstall{product}.app/') or (
+        relative == f'{folder}/.localized' and path.is_dir() and not path.is_symlink()):
+      continue
+    found.add(relative)
+  expected = {p for p in items if p.startswith(folder + '/')}
+  problems = ([f'unexpected {p}' for p in sorted(found - expected)] +
+              [f'{p} is missing' for p in sorted(expected - found)])
+  for relative in sorted(found & expected):
+    path, target = payload / relative, items[relative]
+    if target is not None:
+      if not path.is_symlink() or os.readlink(path) != target:
+        problems.append(f'{relative} is not a link to {target}')
+    elif relative.endswith('.app'):
+      if path.is_symlink() or not path.is_dir():
+        problems.append(f'{relative} is not a bundle')
+    elif path.is_symlink() or not path.is_file():
+      problems.append(f'{relative} is not a file')
+  return problems
+
+
 def main() -> int:
   if len(sys.argv) != 2:
     print(__doc__, file=sys.stderr)
@@ -151,12 +201,9 @@ def main() -> int:
         problems.append(f'{component.name}: the receipt is not'
                         f' {names["MACOS_PKG_ID"]}')
       payload = component / 'Payload'
-      expected = {
-          f'Library/Input Methods/{product}.app',
-          f'Library/LaunchAgents/{prefix}.Converter.plist',
-          f'Library/LaunchAgents/{prefix}.Renderer.plist',
-          f'Applications/{product}',
-      }
+      # The top of each item: Applications/<product> holds several.
+      expected = {'/'.join(p.split('/')[:2 if p.startswith('Applications/') else 3])
+                  for p in installed_items(product, prefix)}
       for item in sorted(expected):
         if not (payload / item).exists():
           problems.append(f'{component.name}: {item} is missing')
@@ -165,6 +212,8 @@ def main() -> int:
         for item in (payload / top).iterdir() if (payload / top).is_dir() else []:
           if f'{top}/{item.name}' not in expected:
             problems.append(f'{component.name}: unexpected {top}/{item.name}')
+      for problem in applications_problems(payload, product, prefix):
+        problems.append(f'{component.name}: {problem}')
       # Every bundle in the app has an ID under Titiq's prefix.
       for plist in (payload / f'Library/Input Methods/{product}.app').rglob(
           'Info.plist'):
