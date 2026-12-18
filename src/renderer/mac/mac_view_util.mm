@@ -73,20 +73,6 @@ namespace mozc {
 namespace renderer {
 namespace mac {
 
-namespace {
-// Whether |name| is a font family on this Mac. Text is laid out for every
-// row on every key, so a family that was found is remembered.
-bool IsInstalledFamily(NSString *name) {
-  static NSCache<NSString *, NSNumber *> *known = [[NSCache alloc] init];
-  if (NSNumber *answer = [known objectForKey:name]) return answer.boolValue;
-  const bool installed =
-      [NSFontManager.sharedFontManager availableMembersOfFontFamily:name].count != 0;
-  // Only a family that was found: one installed later is found then.
-  if (installed) [known setObject:@YES forKey:name];
-  return installed;
-}
-}  // namespace
-
 NSFont *MacViewUtil::ToNSFont(const RendererStyle::TextStyle &style) {
   const CGFloat font_size =
       std::max<CGFloat>(1.0, static_cast<CGFloat>(style.font_size()));
@@ -99,7 +85,11 @@ NSFont *MacViewUtil::ToNSFont(const RendererStyle::TextStyle &style) {
   // was chosen) would give an arbitrary substitute, so the family is looked
   // up first. Without it the name may still be that of a single font; failing
   // that the system font is used, as for no choice.
-  if (name != nil && IsInstalledFamily(name)) {
+  // The answer is AppKit's, so it is asked every time (#282): a copy kept
+  // here would stay old after AppKit updates. Whether AppKit follows a
+  // family removed while the renderer runs is checked on a Mac (#297).
+  if (name != nil &&
+      [NSFontManager.sharedFontManager availableMembersOfFontFamily:name].count != 0) {
     NSFontDescriptor *descriptor = [NSFontDescriptor fontDescriptorWithFontAttributes:@{
       NSFontFamilyAttribute : name,
       NSFontTraitsAttribute : @{NSFontWeightTrait : @(font_weight)}
