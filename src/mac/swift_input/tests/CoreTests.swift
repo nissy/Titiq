@@ -66,7 +66,7 @@ final class CoreRig {
     // A step-by-step test may delay delivery of the returned event.
     func accept(_ response: Reply, for request: Request, protection: Protection? = nil) -> Event.Kind {
         session.apply(response, to: request)
-        return .replied(request.token, request.id, response, protection: protection)
+        return .completed(request.token, .server(request.id, .replied(response, protection: protection)))
     }
 
     var fields: [FakeDocument]
@@ -321,12 +321,12 @@ final class CoreRig {
         try settle(run)
         checkTimer(after: run)
         switch kind {
-        case .wrote(_, _, let outcome):
+        case .completed(_, .wrote(_, let outcome)):
             outcomes.append(outcome)
             // The executor writes once exactly when the outcome says so.
             #expect(run.entries == (outcome.attempted ? 1 : 0))
-        case .readSelection(_, _, let value): selectionAnswers.append(value)
-        case .cancelledBeforeCall:
+        case .completed(_, .host(.readSelection(_, let value))): selectionAnswers.append(value)
+        case .completed(_, .server(_, .cancelledBeforeCall)):
             // Core rejected its own request: only an event can explain it.
             if !run.interrupted { Issue.record("a request was cancelled unasked") }
         default: break
@@ -1013,9 +1013,9 @@ struct ResilienceTests {
             let request = try #require(driver.requests.last)
             #expect(!driver.core.beginRequest(request))
             let token = request.token
-            guard case .idle = driver.step(.replied(token, RequestID(0), scriptedReply("別"))),
-                  case .idle = driver.step(.presented(token, succeeded: true)),
-                  case .idle = driver.step(.observed(token, driver.document.observation))
+            guard case .idle = driver.step(.completed(token, .server(RequestID(0), .replied(scriptedReply("別"))))),
+                  case .idle = driver.step(.host(token, .presented(succeeded: true))),
+                  case .idle = driver.step(.host(token, .observed(driver.document.observation)))
             else { Issue.record("Foreign completion advanced the call"); return }
         }
         rig.afterWrite = { driver in
@@ -1027,8 +1027,8 @@ struct ResilienceTests {
         try rig.key(.character, scriptedReply("あ"))
         let request = try #require(rig.requests.first)
         let plan = try #require(rig.writes.first)
-        guard case .idle = rig.step(.replied(request.token, request.id, scriptedReply("別"))),
-              case .idle = rig.step(.wrote(plan.token, plan.ordinal, .confirmed))
+        guard case .idle = rig.step(.completed(request.token, .server(request.id, .replied(scriptedReply("別"))))),
+              case .idle = rig.step(.wrote(plan, .confirmed))
         else { Issue.record("Repeated completion advanced the call"); return }
         #expect(rig.document.text == "前あ後")
         #expect(rig.writes.count == 1)

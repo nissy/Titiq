@@ -270,8 +270,11 @@ The following changes fail even when the old version has the same problem.
 - Directly assigning a recovering mark to `state.stage` outside
   `Core.enterRecovery` or `Core.activate`. Activation may restore a different
   field after it retires the previous presentation (#237).
-- Directly assigning a shown list to `state.candidates` outside
-  `Core.complete`, which checks the renderer's answer and the list ID (#238).
+- Directly assigning a shown list to `state.candidates` anywhere but the
+  answer to its own presentation in `Core.answered`. That answer must be the
+  case `(.presentingCandidates(let id), .presented(let succeeded))` of the
+  switch on `(expected, answer)`, and its whole work the write guarded by
+  success and the list ID, then `advance` (#238, #362).
 - Changing the three direct effects of `Core.enterRecovery` (#340). Entering
   recovery must retire candidate actions and cancel the reservation. Each
   statement must occur once, unconditionally. Keep the method small. This
@@ -310,7 +313,11 @@ entire required boundary fails too.
 | #327, #330 | Transfer the learning ID before clearing Undo. Release it for private input or disabled persistence. |
 
 These rules intentionally cover the direct forms used by the previous fixes.
-A rename or equivalent rewrite can fail. Review the state transition and
+Writes the visitor does not see as writes to `Core.state` pass: through a
+tuple, an alias of `self`, a key path, `swap`, an optional chain, a mutating
+helper of another type, or a local declaration that shadows `expected` or
+`answer`. Holding these by type, not syntax, is [#370](https://github.com/nissy/Titiq/issues/370). A rename or
+equivalent rewrite can fail. Review the state transition and
 update the checker and its negative examples together. Matching the guards
 does not prove that a helper returns the right value or that all paths reach it.
 Run the candidate, delayed callback, revision and learning tests as well.

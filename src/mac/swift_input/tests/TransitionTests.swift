@@ -56,18 +56,18 @@ struct TransitionTests {
             let foreign = Token(owner: source, operation: source == owner ? OperationID(0) : operation,
                                 edit: token?.edit)
             let results: [Event.Kind] = [
-                .externalDone(foreign),
-                .prepared(foreign, succeeded: false),
-                .settingsRefreshed(foreign, nil),
-                .observed(foreign, .protected(mark: .unavailable)),
-                .readSelection(foreign, .normal, .absent),
-                .checked(foreign, .unavailable),
-                .recovered(foreign, .ended(.absent)),
-                .cancelledBeforeCall(foreign, request),
-                .replied(foreign, request, scriptedReply(commit: "別")),
-                .wrote(foreign, write, .notAttempted),
-                .presented(foreign, succeeded: false),
-                .scheduled(foreign, reservation, succeeded: false)
+                .host(foreign, .externalDone),
+                .completed(foreign, .prepared(succeeded: false)),
+                .host(foreign, .settingsRefreshed(nil)),
+                .host(foreign, .observed(.protected(mark: .unavailable))),
+                .host(foreign, .readSelection(.normal, .absent)),
+                .host(foreign, .checked(.unavailable)),
+                .host(foreign, .recovered(.ended(.absent))),
+                .completed(foreign, .server(request, .cancelledBeforeCall)),
+                .completed(foreign, .server(request, .replied(scriptedReply(commit: "別")))),
+                .completed(foreign, .wrote(write, .notAttempted)),
+                .host(foreign, .presented(succeeded: false)),
+                .host(foreign, .scheduled(reservation, succeeded: false))
             ]
             for event in results { try rejected(rig, event) }
 
@@ -115,25 +115,25 @@ struct TransitionTests {
             switch (wait, effect) {
             case (.prepare, .prepare(let token)):
                 try interrupt(rig, token: token)
-                result = .prepared(token, succeeded: true)
+                result = .completed(token, .prepared(succeeded: true))
             case (.observe, .observe(let token)):
                 try interrupt(rig, token: token)
-                result = .observed(token, rig.document.observation)
+                result = .host(token, .observed(rig.document.observation))
             case (.selection, .readSelection(let token, let protection)):
                 try interrupt(rig, token: token)
                 let client = DocumentClient(rig.document)
-                result = .readSelection(token, protection, rig.host.selection(client, protection: protection) {
+                result = .host(token, .readSelection(protection, rig.host.selection(client, protection: protection) {
                     rig.core.isCurrent(token)
-                })
+                }))
             case (.check, .recover(let token, let query)):
                 try interrupt(rig, token: token)
                 let response = rig.host.recover(query, client: DocumentClient(rig.document)) {
                     rig.core.isCurrent(token)
                 }
-                result = .recovered(token, response)
+                result = .host(token, .recovered(response))
             case (.check, .check(let token, let proof)):
                 try interrupt(rig, token: token)
-                result = .checked(token, rig.document.check(proof))
+                result = .host(token, .checked(rig.document.check(proof)))
             case (.send, .send(let request)):
                 try #require(rig.core.beginRequest(request))
                 try interrupt(rig, token: request.token, request: request.id)
@@ -147,20 +147,20 @@ struct TransitionTests {
             case (.write, .write(let plan)):
                 if skipSuffix && phase == .remainder {
                     try interrupt(rig, token: plan.token, write: plan.ordinal)
-                    result = .wrote(plan.token, plan.ordinal, .notAttempted)
+                    result = .wrote(plan, .notAttempted)
                 } else {
                     guard case .issued(let permit) = rig.core.issuePermit(plan)
                     else { throw Failure.invalidPermit }
                     try interrupt(rig, token: plan.token, write: plan.ordinal)
                     try rig.document.write(permit)
-                    result = .wrote(plan.token, plan.ordinal, plan.splitPrefix ? .prefix(.unknown) : .confirmed)
+                    result = .wrote(plan, plan.splitPrefix ? .prefix(.unknown) : .confirmed)
                 }
             case (.present, .present(let token, _)):
                 try interrupt(rig, token: token)
-                result = .presented(token, succeeded: true)
+                result = .host(token, .presented(succeeded: true))
             case (.schedule, .schedule(let token, .reserve(let id, _, _))):
                 try interrupt(rig, token: token, reservation: id)
-                result = .scheduled(token, id, succeeded: true)
+                result = .host(token, .scheduled(id, succeeded: true))
             default:
                 Issue.record("Expected \(wait) in \(phase); received \(effect)")
                 throw Failure.wrongStep
@@ -225,7 +225,7 @@ struct TransitionTests {
         let rig = try CoreRig(live: live)
         let first = rig.document
         guard case .perform(.observe(let token)) = rig.step(.key(rig.owner, .character)),
-              case .perform(.send(let request)) = rig.step(.observed(token, first.observation)),
+              case .perform(.send(let request)) = rig.step(.host(token, .observed(first.observation))),
               rig.core.beginRequest(request),
               case .perform(.write(let plan)) = rig.step(rig.accept(scriptedReply("旧"), for: request))
         else { throw Failure.wrongStep }
@@ -243,10 +243,10 @@ struct TransitionTests {
         let incompatible: [WriteOutcome] = outcome == .notAttempted
             ? [.confirmed, .unconfirmed, .targetChanged] : [.notAttempted]
         for wrong in incompatible {
-            try rejected(rig, .wrote(plan.token, plan.ordinal, wrong))
+            try rejected(rig, .wrote(plan, wrong))
         }
 
-        let actual = Event.Kind.wrote(plan.token, plan.ordinal, outcome)
+        let actual = Event.Kind.wrote(plan, outcome)
         guard case .finish(.consumed) = rig.step(actual) else { throw Failure.wrongAnswer }
         try rejected(rig, actual)
         #expect(rig.core.owner == owner)
@@ -265,7 +265,7 @@ extension ResilienceTests {
     @Test func newFieldRetiresAnInFlightRequest() throws {
         let rig = try CoreRig()
         guard case .perform(.observe(let token)) = rig.step(.key(rig.owner, .character)),
-              case .perform(.send(let request)) = rig.step(.observed(token, rig.document.observation)),
+              case .perform(.send(let request)) = rig.step(.host(token, .observed(rig.document.observation))),
               rig.core.beginRequest(request) else { throw CoreRig.Failure.unexpectedCommand }
         let old = rig.accept(scriptedReply(commit: "古"), for: request)
         let next = Owner(controller: rig.owner.controller, field: FieldID(2), activation: ActivationID(2))

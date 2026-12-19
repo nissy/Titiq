@@ -216,7 +216,7 @@ extension CandidateDisplayTests {
         #expect(redisplay == list)
         try rig.notify(.candidate(token, old))
         #expect(rig.requests.isEmpty && rig.writes.isEmpty)
-        try rig.notify(.presented(token, succeeded: false))
+        try rig.notify(.host(token, .presented(succeeded: false)))
         try rig.notify(.candidate(token, old))
         #expect(rig.log.isEmpty && rig.requests.isEmpty && rig.writes.isEmpty)
         #expect(rig.document.text == "前きょう後" && rig.document.mark == 1..<4)

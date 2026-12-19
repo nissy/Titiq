@@ -17,19 +17,18 @@ readonly none=9223372036854775807
 # trace word would otherwise turn a judgment unknown or wrong.
 readonly src=${0:A:h:h:h}/src/mac/swift_input
 has() { grep -qF -- "$2" "$src/$1" || { print -u2 -r -- "FAIL $1 lacks $2"; exit 1; } }
-has Trace.swift '"wrote id=\(ordinal.rawValue) outcome=\(result)"'
-has Trace.swift '"replied id=\(id.rawValue) sent='
-has Trace.swift '"send id=\(request.id.rawValue) kind=\(name)"'
-has Trace.swift '"write id=\(plan.ordinal.rawValue) action=\(label(plan.action)) part=\(part) proof='
-has Trace.swift 'case .prefix(let origin): result = "prefix(\(origin.rawValue))"'
-has Trace.swift 'case .confirmed: result = "confirmed"'
-has Trace.swift 'default: return label(event)'
-has Trace.swift 'case .finish(let result): return "finish \(result)"'
-has Trace.swift 'case .idle: return "idle"'
-has Trace.swift 'case .openEmptyWordRegister: return "openEmptyWordRegister"'
+has TraceWords.swift '"wrote id=\(ordinal.rawValue) outcome=\(name(outcome))"'
+has TraceWords.swift '"replied id=\(id.rawValue) sent='
+has TraceWords.swift '"send id=\(request.id.rawValue) kind=\(name(request.kind))"'
+has TraceWords.swift '"write id=\(plan.ordinal.rawValue) action=\(label(plan.action)) part=\(part) proof='
+has TraceWords.swift 'guard case .completed(_, let outcome) = event else { return label(event) }'
+# The word of each completion is checked as compiled by trace_words_unit_test (#362).
+has TraceWords.swift 'case .finish(let result): return "finish \(result)"'
+has TraceWords.swift 'case .idle: return "idle"'
+has TraceWords.swift 'case .openEmptyWordRegister: return "openEmptyWordRegister"'
 has Executor.swift 'TitiqTrace("event \(Trace.event(event.kind)) \(core.traceState)")'
 has Executor.swift 'TitiqTrace("step \(Trace.step(step)) \(core.traceState)")'
-has Trace.swift '"replied id=\(id.rawValue) sent=\(reply.sent)'
+has TraceWords.swift '"replied id=\(id.rawValue) sent=\(reply.sent)'
 has HostCalls.mm 'TRACE_END("insert", "length=%lu'
 has IMKController.mm 'TitiqTrace(@"imk.handleEvent");'
 has HostAdapter.swift 'TitiqTrace("write.issued id=\(plan.ordinal.rawValue)")'
@@ -43,20 +42,27 @@ has HostCalls.mm 'TRACE_BEGIN("insert");'
 has Contracts.swift 'case prepareUndo(UInt64), undo(UInt64)'
 has Contracts.swift 'enum WriteAction: Sendable {'
 has Contracts.swift 'var attempted: Bool { ![.notAttempted, .unproven, .protectionChanged].contains(self) }'
-# Every case of Event.Kind is either an initial or a result kind in the awk.
-# Event.Kind as one line, without the associated values in parentheses.
-kind_text=$(sed -n '/^struct Event: Sendable {$/,/^    let uptimeNanoseconds/p' $src/Contracts.swift |
-  sed 's|//.*||' | tr '\n' ' ')
-while [[ $kind_text == *'('* ]]; do
-  kind_text=$(print -r -- "$kind_text" | sed -E 's/\([^()]*\)//g')
-done
-kinds=(${(f)"$(print -r -- "$kind_text" | grep -oE '(case|,) +[a-zA-Z]+' | grep -oE '[a-zA-Z]+$' |
-  grep -v '^case$')"})
+# Every word an event is traced as is either an initial or a result kind in
+# the awk: each case of Event.Kind, and for a completion each case of its
+# answer, the families host and server by their own cases (#362).
+cases() {  # file, first line of the type, the line after it
+  local text
+  text=$(sed -n "/^$2\$/,/^$3/p" $src/$1 | sed 's|//.*||' | tr '\n' ' ')
+  while [[ $text == *'('* ]]; do
+    text=$(print -r -- "$text" | sed -E 's/\([^()]*\)//g')
+  done
+  print -r -- "$text" | grep -oE '(case|,) +[a-zA-Z]+' | grep -oE '[a-zA-Z]+$' | grep -v '^case$'
+}
+kinds=(${(f)"$(cases Contracts.swift 'struct Event: Sendable {' '    let uptimeNanoseconds')"}
+  ${(f)"$(cases Outcome.swift 'enum Outcome: Sendable {' '}')"}
+  ${(f)"$(cases Outcome.swift 'enum HostAnswer: Sendable {' '}')"}
+  ${(f)"$(cases Outcome.swift 'enum ServerAnswer: Sendable {' '}')"})
+kinds=(${kinds:#(completed|host|server)})
 listed=(${=${(f)"$(sed -n '/^BEGIN {$/,/^}$/p' $awk_file | grep -oE '"[a-zA-Z ]+"' | tr -d '"')"}})
 for kind in $kinds; do
   (( ${listed[(Ie)$kind]} )) || { print -u2 -r -- "FAIL event kind $kind is not classified"; exit 1; }
 done
-(( ${#kinds} >= 20 )) || { print -u2 "FAIL could not read Event.Kind"; exit 1; }
+(( ${#kinds} >= 25 )) || { print -u2 "FAIL could not read Event.Kind and its answers"; exit 1; }
 
 seq=0
 line() { print -r -- "100 $(( ++seq )) $*"; }

@@ -7,7 +7,8 @@ import SwiftSyntax
 // in the same branch as the effect, even if a whole branch disappears.
 enum Proof: String, CaseIterable {
     case departure = "retire the shown list on departure (#238)"
-    case presentation = "require success and the requested list ID before showing candidates (#238)"
+    case presentation = "require success and the requested list ID before showing candidates (#238, #362)"
+    case presentationAnswer = "show candidates only for the answer to their own presentation (#238, #362)"
     case correction = "match the current correction reservation and owner (#237)"
     case timer = "check timer ownership before delivering a correction (#316)"
     case revision = "expire text Undo before advancing the revision (#328)"
@@ -56,18 +57,29 @@ extension StateVisitor {
             require(.correction, at: node, Context(node).function == "reduce" && guarded(statements, by: [
                 "active", "owner == token . owner", "let pending = currentReservation", "pending . id == id"
             ], returning: "return . idle"))
-        } else if matches(node.label, "case . presentingCandidates ( let id ) :") {
-            let branch = statements.first?.item.as(ExpressionStmtSyntax.self)?.expression.as(IfExprSyntax.self)
-            let evidence = "case . presented ( _ , true ) = event , "
-                + "case . requested ( let list , let reply ) = state . candidates , list == id"
-            // Only this assignment can use Core.complete's permission to promote a list.
-            promotion = branch?.body.statements.first?.item.as(SequenceExprSyntax.self)?.elements.last?.id
-            require(.presentation, at: node, Context(node).function == "complete" && branch.map {
-                matches($0.conditions, evidence)
-                    && matches($0.body.statements, "state . candidates = . shown ( list , reply )")
-            } == true)
+        } else if matches(node.label, "case ( . presentingCandidates ( let id ) , . presented ( let succeeded ) ) :") {
+            checkPresentation(node)
         }
         return .visitChildren
+    }
+
+    // A list is shown only in the answer to its own presentation, as that
+    // answer's whole work: the presentation succeeded and the requested list
+    // is the one presented. Only this assignment may show a list (#238, #362).
+    private func checkPresentation(_ node: SwitchCaseSyntax) {
+        let subject = node.parent?.parent?.as(SwitchExprSyntax.self)?.subject
+        require(.presentationAnswer, at: node, Context(node).function == "answered"
+            && subject.map { matches($0, "( expected , answer )") } == true)
+        let work = node.statements.first?.item.as(SequenceExprSyntax.self)?.elements.last?.as(ClosureExprSyntax.self)
+        let branch = work?.statements.first?.item.as(ExpressionStmtSyntax.self)?.expression.as(IfExprSyntax.self)
+        let evidence = "succeeded , case . requested ( let list , let reply ) = self . state . candidates , list == id"
+        let valid = node.statements.count == 1 && matches(node.statements, """
+            resume = { if succeeded , case . requested ( let list , let reply ) = self . state . candidates , \
+            list == id { self . state . candidates = . shown ( list , reply ) } \
+            return self . advance ( context , next ) }
+            """) && branch.map { matches($0.conditions, evidence) } == true
+        require(.presentation, at: node, valid)
+        if valid { promotion = branch?.body.statements.first?.item.as(SequenceExprSyntax.self)?.elements.last?.id }
     }
 
     func checkProof(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
