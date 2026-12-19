@@ -357,12 +357,14 @@ does not pass.
 | Showing a list without a receipt, however the call is spelled | `answer` takes the receipt (compiler) |
 | A subclass that replaces `answer` | The class is final (compiler) |
 | Making a request by hand, for a list or operation of one's choosing, by its initializer or one of an extension | Only `CandidateDisplay.request` makes one; a class's extension can only hand its initializer to the file-private one (compiler) |
+| Making a server result (`Core.ServerResponse`) no started request matched, by its initializer or one of an extension | The initializer is private to InputState.swift and takes the call (`Exchange`), a type private to that file; a class's extension can only hand its initializer to the file-private one (compiler) |
+| Making a write receipt (`Core.AppliedCommit`) no write callback gave, or a permit (`Permit`) Core never issued, by an initializer of an extension | `AppliedCommit`'s fields are private to its file, and so is the `returned` field a permit needs (compiler) |
 | Making a request's identity by hand, to stand for another request | Only a request makes its `CandidateRequestID` (compiler) |
 | Answering a request with the receipt of another, of an earlier request or of another record | Not a compile error: `answer` matches the awaited request by identity (`CandidateDisplayTests.anotherRequestsReceiptShowsNothing`) |
 | Presenting a request the record does not await (one of another record, or one made inside `send`), so the bridge shows one list while the record awaits another | Not a compile error: the bridge may draw it, but its answer does not answer the awaited call, so Core authorizes neither list for candidate actions (completion match and `answer`) |
 | Presenting a request for another operation | Not a compile error: `Executor.present` refuses a list whose request belongs to another operation |
 | Code in Candidates.swift itself, a receipt made in Executor.swift other than by `Executor.present` after the host accepted the list, or a call of `answer` that drops a receipt it has | Not closed: the candidate tests |
-| An unsafe cast (`unsafeBitCast` and the like) to make a request or a receipt | Not closed: the input sources use none today |
+| Raw memory or an unsafe cast (`unsafeBitCast`, `Unsafe…` pointers, `withMemoryRebound` and the like) to make any of these | The usual names are refused in the Swift input sources ([the input boundary check](../tools/check_input.swift) lists them); a forgery made on purpose some other way is not closed and is left to review |
 
 Each warning the merge base does not have needs a review record before the
 change can pass (#363, [the record check](../tools/check_state_reviews.swift)).

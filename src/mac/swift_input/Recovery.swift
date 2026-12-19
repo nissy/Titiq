@@ -81,8 +81,7 @@ extension Core {
             guard active, facts.splitPath != .blocked else { return finish(frame) }
             return finishInterruptedMark(mark, frame, then: next)
         }
-        if let proof = MarkEnd(reported, for: mark) {
-            markEnded(proof)
+        if endMark(reported, for: mark) {
             return discardSession(frame, then: frame.key == nil ? .finish : .route)
         }
         if facts.privacy == .protected {
@@ -223,8 +222,7 @@ extension Core {
             if case .resume = next { return finish(frame) }
             return frame.key == nil ? finish(frame) : delegate(frame)
         case .ended(let report):
-            guard let proof = MarkEnd(report, for: old) else { return finish(frame) }
-            markEnded(proof)
+            guard endMark(report, for: old) else { return finish(frame) }
             return finishedLocalMark(frame, inserted: false)
         case .typing(let target):
             facts.selection = target.range

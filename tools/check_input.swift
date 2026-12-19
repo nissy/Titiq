@@ -38,6 +38,22 @@ let writes = ["TitiqInsertText", "TitiqSetMarkedText"]
 let reads = ["TitiqReadText", "TitiqReadMark", "TitiqReadSelection", "TitiqDocumentLength"]
 let direct = ["insertText", "setMarkedText", "unmarkText", "attributedSubstring",
               "attributedSubstringFromRange", "stringFromRange"]
+// Raw memory and unsafe casts, which make a value of any type without its
+// initializer (docs/titiq_verification.md, #370). This stops the usual
+// names, however qualified or quoted: names starting with Unsafe or
+// withUnsafe, unsafe followed by a capital, and the names below, each also
+// with leading underscores (_unsafeReferenceCast). It stops unsafe names
+// broadly, not only raw memory (withUnsafeContinuation, a name of one's own
+// such as unsafeRange): name such things otherwise. A forgery made on
+// purpose some other way is left to review. `unsafe` alone (the expression
+// and nonisolated(unsafe)) is allowed.
+let rawMemory = ["Unmanaged", "withMemoryRebound", "assumingMemoryBound", "bindMemory", "memcpy", "memmove"]
+func touchesRawMemory(_ spelled: String) -> Bool {
+    let name = String(spelled.drop { $0 == "_" })
+    if rawMemory.contains(name) || name.hasPrefix("Unsafe") || name.hasPrefix("withUnsafe") { return true }
+    guard name.hasPrefix("unsafe"), let next = name.dropFirst(6).first else { return false }
+    return next.isUppercase
+}
 var seen = Set<String>()
 var failed = false
 
@@ -51,6 +67,7 @@ func callsMozc(_ reference: DeclReferenceExprSyntax) -> Bool {
 
 func violation(_ name: String, at token: TokenSyntax) -> String? {
     if direct.contains(name) { return "use HostAdapter and HostCalls for document access" }
+    if touchesRawMemory(name) { return "no raw memory or unsafe cast in the input sources" }
     if reads.contains(name) && Scope(token).owner != "HostAdapter" {
         return "read the document only in HostAdapter"
     }
