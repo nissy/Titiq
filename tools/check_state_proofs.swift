@@ -7,7 +7,7 @@ import SwiftSyntax
 // in the same branch as the effect, even if a whole branch disappears.
 enum Proof: String, CaseIterable {
     case departure = "retire the shown list on departure (#238)"
-    case presentation = "require success and the requested list ID before showing candidates (#238)"
+    case presentation = "require success and the requested list ID before showing candidates (#238, #362)"
     case presentationAnswer = "show candidates only for the answer to their own presentation (#238, #362)"
     case correction = "match the current correction reservation and owner (#237)"
     case timer = "check timer ownership before delivering a correction (#316)"
@@ -57,29 +57,29 @@ extension StateVisitor {
             require(.correction, at: node, Context(node).function == "reduce" && guarded(statements, by: [
                 "active", "owner == token . owner", "let pending = currentReservation", "pending . id == id"
             ], returning: "return . idle"))
+        } else if matches(node.label, "case ( . presentingCandidates ( let id ) , . presented ( let succeeded ) ) :") {
+            checkPresentation(node)
         }
         return .visitChildren
     }
 
-    // Core.presented promotes the list it is given. Every reference to it,
-    // however spelled, is its one call: the whole answer to that list's own
-    // presentation, with the list ID the presentation was requested for (#362).
-    func checkProof(_ node: DeclReferenceExprSyntax) -> SyntaxVisitorContinueKind {
-        guard production, node.baseName.text == "presented", Context(node).owner == "Core" else {
-            return .visitChildren
-        }
-        // An implicit member such as .presented(succeeded:) is HostAnswer's case.
-        if let member = node.parent?.as(MemberAccessExprSyntax.self), member.base == nil { return .visitChildren }
-        var parent = node.parent
-        while let current = parent, !current.is(SwitchCaseSyntax.self), !current.is(FunctionDeclSyntax.self) {
-            parent = current.parent
-        }
-        let answer = parent?.as(SwitchCaseSyntax.self)
-        require(.presentationAnswer, at: node, Context(node).function == "answered" && answer.map {
-            matches($0.label, "case ( . presentingCandidates ( let id ) , . presented ( let succeeded ) ) :")
-                && matches($0.statements, "{ self . presented ( id , succeeded : succeeded , context , then : next ) }")
-        } == true)
-        return .visitChildren
+    // A list is shown only in the answer to its own presentation, as that
+    // answer's whole work: the presentation succeeded and the requested list
+    // is the one presented. Only this assignment may show a list (#238, #362).
+    private func checkPresentation(_ node: SwitchCaseSyntax) {
+        let subject = node.parent?.parent?.as(SwitchExprSyntax.self)?.subject
+        require(.presentationAnswer, at: node, Context(node).function == "answered"
+            && subject.map { matches($0, "( expected , answer )") } == true)
+        let work = node.statements.first?.item.as(SequenceExprSyntax.self)?.elements.last?.as(ClosureExprSyntax.self)
+        let branch = work?.statements.first?.item.as(ExpressionStmtSyntax.self)?.expression.as(IfExprSyntax.self)
+        let evidence = "succeeded , case . requested ( let list , let reply ) = self . state . candidates , list == id"
+        let valid = node.statements.count == 1 && matches(node.statements, """
+            resume = { if succeeded , case . requested ( let list , let reply ) = self . state . candidates , \
+            list == id { self . state . candidates = . shown ( list , reply ) } \
+            return self . advance ( context , next ) }
+            """) && branch.map { matches($0.conditions, evidence) } == true
+        require(.presentation, at: node, valid)
+        if valid { promotion = branch?.body.statements.first?.item.as(SequenceExprSyntax.self)?.elements.last?.id }
     }
 
     func checkProof(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
@@ -98,16 +98,6 @@ extension StateVisitor {
         if production, Context(node).owner == "Core", let body = node.body?.statements {
             if node.name.text == "leaveOwner" {
                 require(.departure, at: node, checkDeparture(body))
-            }
-            if node.name.text == "presented" {
-                let branch = body.first?.item.as(ExpressionStmtSyntax.self)?.expression.as(IfExprSyntax.self)
-                let evidence = "succeeded , case . requested ( let list , let reply ) = state . candidates , list == id"
-                // Only this assignment can use Core.presented's permission to promote a list.
-                promotion = branch?.body.statements.first?.item.as(SequenceExprSyntax.self)?.elements.last?.id
-                require(.presentation, at: node, body.count == 2 && branch.map {
-                    matches($0.conditions, evidence)
-                        && matches($0.body.statements, "state . candidates = . shown ( list , reply )")
-                } == true)
             }
             if node.name.text == "advanceContext", node.signature.parameterClause.parameters.isEmpty {
                 require(.revision, at: node, body.first.map { matches($0.item, "expireUndo ( )") } == true

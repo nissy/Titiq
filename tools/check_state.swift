@@ -191,10 +191,6 @@ final class StateVisitor: SyntaxVisitor {
         checkProof(node)
     }
 
-    override func visit(_ node: DeclReferenceExprSyntax) -> SyntaxVisitorContinueKind {
-        checkProof(node)
-    }
-
     override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
         checkProof(node)
     }
@@ -314,15 +310,14 @@ final class StateVisitor: SyntaxVisitor {
            call(phase.expression, named: "recovering") != nil,
            !["Core.enterRecovery", "Core.activate"].contains(source.scope) {
             message = "enter recovery through Core.enterRecovery"
-        } else if target == "state.candidates", call(value, named: "shown") != nil,
-                  source.scope != "Core.presented" {
-            message = "only Core.presented may accept a candidate presentation"
+        } else if target == "state.candidates", call(value, named: "shown") != nil, value.id != promotion {
+            message = "show candidates only in the answer to their own presentation"
         } else if target == "state.candidates" {
             if call(value, named: "requested") != nil {
                 if ["Core.requestCandidates", "Core.leaveOwner"].contains(source.scope) { return }
             } else if call(value, named: "staged") != nil {
                 if source.scope == "Core.stageCandidates" { return }
-            } else if call(value, named: "shown") != nil && value.id == promotion {
+            } else if call(value, named: "shown") != nil {
                 return
             } else if words(value) == ["nil"], ["Core.withdrawCandidates", "Core.activate"].contains(source.scope) {
                 return

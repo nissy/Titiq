@@ -1199,20 +1199,28 @@ private extension Core {
     // only then does the stage end and the edit go on.
     func answered(_ answer: HostAnswer, _ expected: HostResult, _ content: EditPhase,
                   _ context: InputContext, then next: FollowUp) -> Step {
-        let resume: (() -> Step)? = switch (expected, answer) {
-        case (.settings, .settingsRefreshed(let configuration)): { self.refreshed(configuration, context) }
-        case (.recovery, .recovered(let result)): { self.recovered(result, context, then: next) }
-        case (.observation, .observed(let observation)): { self.observed(observation, context, then: next) }
-        case (.checking(let purpose), .checked(let status)): { self.checked(status, purpose, context) }
+        let resume: () -> Step
+        switch (expected, answer) {
+        case (.settings, .settingsRefreshed(let configuration)): resume = { self.refreshed(configuration, context) }
+        case (.recovery, .recovered(let result)): resume = { self.recovered(result, context, then: next) }
+        case (.observation, .observed(let observation)): resume = { self.observed(observation, context, then: next) }
+        case (.checking(let purpose), .checked(let status)): resume = { self.checked(status, purpose, context) }
         case (.selection, .readSelection(let protection, let selection)):
-            { self.selected(self.facts.privacy == protection ? selection : .unavailable, context) }
-        case (.presenting, .presented), (.external, .externalDone): { self.advance(context, next) }
+            resume = { self.selected(self.facts.privacy == protection ? selection : .unavailable, context) }
+        case (.presenting, .presented), (.external, .externalDone): resume = { self.advance(context, next) }
         case (.presentingCandidates(let id), .presented(let succeeded)):
-            { self.presented(id, succeeded: succeeded, context, then: next) }
-        case (.scheduling, .scheduled(let id, let succeeded)): { self.scheduled(id, succeeded: succeeded, context) }
-        default: nil
+            // Only the bridge's acceptance of this very request lets the list
+            // authorize candidate actions.
+            resume = {
+                if succeeded, case .requested(let list, let reply) = self.state.candidates, list == id {
+                    self.state.candidates = .shown(list, reply)
+                }
+                return self.advance(context, next)
+            }
+        case (.scheduling, .scheduled(let id, let succeeded)):
+            resume = { self.scheduled(id, succeeded: succeeded, context) }
+        default: return .idle
         }
-        guard let resume else { return .idle }
         state.stage = .ready(content)
         return resume()
     }
@@ -1222,16 +1230,6 @@ private extension Core {
         guard let configuration, case .mode(let requested) = context.trigger else { return finish(context) }
         settings = configuration
         return mode == requested ? finish(context) : observe(context)
-    }
-
-    // Only the bridge's acceptance of this very request lets the list
-    // authorize candidate actions.
-    func presented(_ id: ListID, succeeded: Bool, _ context: InputContext,
-                   then next: FollowUp) -> Step {
-        if succeeded, case .requested(let list, let reply) = state.candidates, list == id {
-            state.candidates = .shown(list, reply)
-        }
-        return advance(context, next)
     }
 
     // A timer that could not be set leaves no reservation behind.

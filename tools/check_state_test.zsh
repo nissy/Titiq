@@ -41,17 +41,17 @@ final class Core {
         if case .shown(let list, let reply) = state.candidates { state.candidates = .requested(list, reply) }
     }
     func answered() {
-        let resume: (() -> Step)? = switch (expected, answer) {
+        let resume: () -> Step
+        switch (expected, answer) {
         case (.presentingCandidates(let id), .presented(let succeeded)):
-            { self.presented(id, succeeded: succeeded, context, then: next) }
-        default: nil
+            resume = {
+                if succeeded, case .requested(let list, let reply) = self.state.candidates, list == id {
+                    self.state.candidates = .shown(list, reply)
+                }
+                return self.advance(context, next)
+            }
+        default: return .idle
         }
-    }
-    func presented(_ id: ListID, succeeded: Bool, _ context: InputContext, then next: FollowUp) -> Step {
-        if succeeded, case .requested(let list, let reply) = state.candidates, list == id {
-            state.candidates = .shown(list, reply)
-        }
-        return advance(context, next)
     }
     func reduce() {
         switch event {
@@ -102,30 +102,34 @@ cp src/State.swift clean
 # for each, so a parse failure or a different rule cannot satisfy the test.
 sed -e '/if case .shown(let list/d' \
     -e 's/if succeeded, case .requested/if case .requested/' \
-    -e 's/self.presented(id, succeeded/self.presented(otherList, succeeded/' \
+    -e 's/switch (expected, answer)/switch (forged, answer)/' \
     -e 's/, pending.id == id//' \
     -e 's/core.owner == token.owner, //' \
     -e 's/expireUndo()/if ready { expireUndo() }/' clean >src/State.swift
-check 1 '6 error(s)' 'retire the shown list' 'require success and the requested list ID' \
+check 1 '7 error(s)' 'retire the shown list' 'require success and the requested list ID' \
   'show candidates only for the answer to their own presentation' \
   'match the current correction reservation' 'check timer ownership' 'expire text Undo'
-perl -0pe 's/(            state.candidates = .shown\(list, reply\)\n        \})/$1 else { state.candidates = .shown(old, stale) }/' clean >src/State.swift
-check 1 '1 error(s)' 'change candidate state only through its transition'
-# #362: Core.presented is referred to only once, however spelled: as the whole
-# answer to its own presentation, with that presentation's list ID.
-for stray in '_ = presented(stale, succeeded: true, context, then: next)' \
-    'let f = presented; _ = f(stale, succeeded: true, context, then: next)' \
-    '_ = (presented)(stale, succeeded: true, context, then: next)' \
-    '_ = Core.presented(self)(stale, succeeded: true, context, then: next)' \
-    '_ = { [weak self] in self?.presented(stale, succeeded: true, context, then: next) ?? .idle }()'; do
-  STRAY=$stray perl -0pe 's/(    func reduce\(\) \{\n)/$1        $ENV{STRAY}\n/' clean >src/State.swift
-  check 1 '2 error(s)' 'show candidates only for the answer to their own presentation' 'duplicate boundary'
-done
-perl -0pe 's/(        default: nil\n)/        case (.checking, .checked): { [weak self] in self?.presented(stale, succeeded: true, context, then: next) ?? .idle }\n$1/' \
+perl -0pe 's/(                    self.state.candidates = .shown\(list, reply\)\n                \})/$1 else { self.state.candidates = .shown(old, stale) }/' \
   clean >src/State.swift
-check 1 '2 error(s)' 'show candidates only for the answer to their own presentation' 'duplicate boundary'
-perl -0pe 's/\{ self.presented\(id, /{ let id = stale; return self.presented(id, /' clean >src/State.swift
+check 1 '3 error(s)' 'require success and the requested list ID' 'show candidates only in the answer'
+# #362: a list is shown only in the answer to its own presentation, with the
+# evidence in that answer: not in a function of its own, not in another
+# answer, not for a forged expectation, not without success or the list ID.
+cat clean - >src/State.swift <<'SWIFT'
+extension Core {
+    func presented(_ id: ListID) { if case .requested(let list, let reply) = state.candidates { state.candidates = .shown(list, reply) } }
+}
+SWIFT
+check 1 '1 error(s)' 'show candidates only in the answer to their own presentation'
+perl -0pe 's/(        default: return .idle\n)/        case (.checking, .checked): resume = { self.state.candidates = .shown(stale, reply); return .idle }\n$1/' \
+  clean >src/State.swift
+check 1 '1 error(s)' 'show candidates only in the answer to their own presentation'
+sed 's/switch (expected, answer)/switch (forged, answer)/' clean >src/State.swift
 check 1 '1 error(s)' 'show candidates only for the answer to their own presentation'
+sed 's/if succeeded, case .requested/if case .requested/' clean >src/State.swift
+check 1 '2 error(s)' 'require success and the requested list ID' 'show candidates only in the answer'
+sed 's/ = self.state.candidates, list == id {/ = self.state.candidates {/' clean >src/State.swift
+check 1 '2 error(s)' 'require success and the requested list ID' 'show candidates only in the answer'
 sed '/reservation = nil/d' clean >src/State.swift
 check 1 'exactly one unconditional reservation=nil'
 sed 's/self.stageCandidates(nil)/if visible { stageCandidates(nil) }/' clean >src/State.swift
@@ -373,7 +377,7 @@ extension Core {
     }
 }
 SWIFT
-check 1 'enter recovery through Core.enterRecovery' 'only Core.presented' 'state-write' '2 error(s)'
+check 1 'enter recovery through Core.enterRecovery' 'show candidates only in the answer' 'state-write' '2 error(s)'
 cat >>src/State.swift <<'SWIFT'
 extension Executor { func run(later: Bool) {} }
 extension Core {
