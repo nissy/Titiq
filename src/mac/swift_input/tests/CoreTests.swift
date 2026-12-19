@@ -180,6 +180,12 @@ final class CoreRig {
         clearLog()
     }
 
+    // The application lets go of the current field's client, as when its
+    // window closes without a deactivation. The executor holds it weakly.
+    func releaseClient() {
+        clients[ObjectIdentifier(document)] = nil
+    }
+
     // The one client of a field, kept across A → B → A.
     func client(_ target: FakeDocument) -> AnyObject {
         let id = ObjectIdentifier(target)
@@ -847,6 +853,26 @@ struct CoreTests {
         #expect(rig.log.filter { $0 == .correct }.count == 1)
         #expect(!rig.log.contains(.commit))
         #expect(rig.document.markedText == "日本")
+    }
+}
+
+// #317 e: a driver whose field went away without a deactivation keeps its
+// Core, but its due correction finds no client and runs nothing (#346 covers
+// the handover between drivers).
+extension CoreTests {
+    @Test(arguments: [false, true])
+    func dueCorrectionRunsNothingOnceTheFieldIsGone(released: Bool) throws {
+        let rig = try CoreRig(live: true)
+        try rig.key(.character, scriptedReply("にほん", callback: .init(
+            action: .correction, generation: 10, reading: "にほん", delayMilliseconds: 10)))
+        let due = try #require(rig.reservation)
+        rig.clock = due.2
+        rig.clearLog()
+        if released { rig.releaseClient() }
+        try rig.fireTimer(released ? nil : scriptedReply("日本"))
+        #expect(rig.log.contains(.correct) == !released, "\(rig.log)")
+        #expect(rig.writes.isEmpty == released)
+        #expect(rig.document.markedText == (released ? "にほん" : "日本"))
     }
 }
 

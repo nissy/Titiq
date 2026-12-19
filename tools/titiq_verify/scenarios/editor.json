@@ -1333,6 +1333,35 @@
     ]
   },
   {
+    "name": "history_prediction_deleted",
+    "description": "Ctrl+Delete on a learned prediction removes it from the history: typing the same reading again no longer offers it, with live conversion off and on. The word is learned as kana with live conversion off.",
+    "config": {"suggest": true},
+    "steps": [
+      {"config": {"live_conversion": false}},
+      {"type": "zunbarabaroba"}, {"wait": 1}, {"key": "Enter"},
+      {"key": "Enter"},
+      {"config": {"live_conversion": false}},
+      {"type": "zunba"}, {"wait": 1}, {"key": "Tab"}, {"wait": 1},
+      {"check": {"marked": "ずんばらばろば"}, "label": "live off: Tab offers the learned prediction"},
+      {"key": "Ctrl+Delete"}, {"wait": 1},
+      {"key": "Escape", "repeat": 3},
+      {"type": "zunba"}, {"wait": 1}, {"key": "Tab"}, {"wait": 1},
+      {"check": {"never_marked": "ずんばらばろば"}, "label": "live off: Ctrl+Delete removed it from the history"},
+      {"key": "Escape", "repeat": 3},
+      {"config": {"live_conversion": false}},
+      {"type": "zunbarabaroba"}, {"wait": 1}, {"key": "Enter"},
+      {"key": "Enter"},
+      {"config": {"live_conversion": true}},
+      {"type": "zunba"}, {"wait": 1}, {"key": "Tab"}, {"wait": 1},
+      {"check": {"marked": "ずんばらばろば"}, "label": "live on: Tab offers the learned prediction"},
+      {"key": "Ctrl+Delete"}, {"wait": 1},
+      {"key": "Escape", "repeat": 3},
+      {"type": "zunba"}, {"wait": 1}, {"key": "Tab"}, {"wait": 1},
+      {"check": {"never_marked": "ずんばらばろば"}, "label": "live on: Ctrl+Delete removed it from the history"},
+      {"key": "Escape", "repeat": 3}
+    ]
+  },
+  {
     "name": "short_reading_prediction",
     "description": "A frequent completion competes with a short conversion. Space alone still converts the typed reading.",
     "variants": {
