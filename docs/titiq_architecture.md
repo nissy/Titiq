@@ -230,7 +230,7 @@ Swift 版では [Recovery.swift](../src/mac/swift_input/Recovery.swift#L79-L110)
 
 ### 今回の確定に対応する学習だけを取り消す
 
-[#168](https://github.com/nissy/Titiq/issues/168) では、本文の確定 ID と学習を戻すための ID を分ける。`FinishConversion` で予測または文節履歴に実際に取消記録ができたときだけ、`TakeLearningUndoId` でその ID を Session の本文 Undo 記録へ移す。句読点の直接確定で短時間だけ取消可能な学習も同じ ID を引き継ぐ。変換器の現在の文節や、直前に成功した別の確定からは借りない。文節の既存キーの更新を、今回新しく足した候補の記録として削除しない。
+[#168](https://github.com/nissy/Titiq/issues/168) では、本文の確定 ID と学習を戻すための ID を分ける。`FinishConversion` で予測または文節履歴に実際に取消記録ができたときだけ、`TakeLearningUndoId` でその ID を Session の本文 Undo 記録へ移す。本文 Undo のない句読点の直接確定は、同じ ID を本文 Undo の外の記録に持つ（下の表）。変換器の現在の文節や、直前に成功した別の確定からは借りない。文節の既存キーの更新を、今回新しく足した候補の記録として削除しない。
 
 | 状態・操作 | 本文 | 予測・文節の学習 |
 | --- | --- | --- |
@@ -238,8 +238,9 @@ Swift 版では [Recovery.swift](../src/mac/swift_input/Recovery.swift#L79-L110)
 | 通常確定、実質の全確定 | 同じ本文 ID の範囲だけを戻す | その確定の学習記録だけを、Undo 時の保持設定に従って一度扱う。保存禁止や記録なしも本文と区別 |
 | 先頭を提出したあとに残りを確定 | 末尾の Undo では、すでに反映した先頭を残す | 今回学んだ範囲に提出済みの先頭も含まれ得る。残した先頭は次入力の文脈で照合する |
 | 明示的な学習取消 | 本文は変えず、後の本文 Undo は可能 | 今回の学習記録だけを消費。次の打鍵で同じ本文が前にあっても、取消分を登録し直さない |
-| 確定のあと打って消した文字のあとの Backspace | 打った文字は本文に届いていないので、Backspace は確定した本文を消す | 打鍵や下線の中の編集は本文 Undo を終えるが、学習の取消記録は Session の別の場所へ移して残す（複製しない）。確定直後と同じ規則で、Backspace（Revert）と明示的な学習取消が扱い、本文 Undo を終える操作（パススルーのキー、リセット、入力欄の交代、IME のオン・オフ）と次の確定で終わる。モード変更、入力欄の種類の変更、保護の始まりでは、確定直後と同じく終わらない（変えるかは別の Issue で決める）。打って消したあとにだけある場面として、保護中の打鍵では移さず、アプリへ渡す Undo のあとは捨てる。句読点の直接確定は、同じキーで確定した語の記録だけを引き継ぐ（b8690065、[#315](https://github.com/nissy/Titiq/issues/315)） |
-| クライアントの文脈の版（Context.revision）が変わったあと | アプリへ渡したキー、クリック、ツールの文字など、Session を通らない操作で、カーソルが確定した本文から離れたかもしれない | クライアントは、自分の本文 Undo の対象を終えるのと同じ所で版を進める（Swift 版は `advanceContext`、ツールの結果も含む）。Session は最後に見た版を持ち、実行する命令（SendKey・SendCommand）で版が変わっていたら、処理の前に本文 Undo・Backspace による学習取消・句読点の直接確定の保留を終える。照会（TEST_SEND_KEY・PREPARE_UNDO・GET_STATUS）は、変わっていれば使えないものとして答えるだけで、記録は変えない。版のない命令と最初の 1 回は、何もしない。本文は読まないので、同じ語がほかの場所にあっても取り違えない。版を進めないままアプリ自身が本文を変える場合は、見分けられない（[#328](https://github.com/nissy/Titiq/issues/328)） |
+| 確定のあと打って消した文字のあとの Backspace、本文 Undo のない句読点の確定 | 打った文字は本文に届いていないので、Backspace は確定した本文を消す。句読点の確定は本文 Undo を作らない | 最後の確定の学習で本文 Undo が持たないものは、Session の 1 か所（本文 Undo の外の記録）に置く。打鍵や下線の中の編集で本文 Undo から移したもの（複製しない）と、句読点やライブ変換の選択の直接確定のものが入る。扱いは本文 Undo の記録と同じで、Backspace（Revert）は Undo 時の保持設定に従い、明示的な学習取消は取り消す。本文 Undo を終える操作（パススルーのキー、リセット、入力欄の交代、IME のオン・オフ）と次の確定では、学習を残して終える。下線の中の削除・編集・変換の取消では終えない。モード変更、入力欄の種類の変更、保護の始まりでも終えない（[#329](https://github.com/nissy/Titiq/issues/329)）。保護中の打鍵・確定では置かず、アプリへ渡す Undo のあとは終える。句読点の直接確定は、同じキーで確定した語の記録を引き継ぐ（b8690065、[#315](https://github.com/nissy/Titiq/issues/315)、[#330](https://github.com/nissy/Titiq/issues/330)） |
+| 確定のあと、確定前の状態で割り当てのない取消キー（Esc、MS-IME 配列の Ctrl+Z など） | アプリへ渡す | ほかのパススルーのキーと同じく、学習を残して本文 Undo と上の記録を終える。直前に確定したかでキーの役割を変えない。確定前の状態で Revert を割り当てた配列では、そのまま取り消す（[#330](https://github.com/nissy/Titiq/issues/330)） |
+| クライアントの文脈の版（Context.revision）が変わったあと | アプリへ渡したキー、クリック、ツールの文字など、Session を通らない操作で、カーソルが確定した本文から離れたかもしれない | クライアントは、自分の本文 Undo の対象を終えるのと同じ所で版を進める（Swift 版は `advanceContext`、ツールの結果も含む）。Session は最後に見た版を持ち、実行する命令（SendKey・SendCommand）で版が変わっていたら、処理の前に本文 Undo と、Backspace による学習取消の記録を終える。照会（TEST_SEND_KEY・PREPARE_UNDO・GET_STATUS）は、変わっていれば使えないものとして答えるだけで、記録は変えない。版のない命令と最初の 1 回は、何もしない。本文は読まないので、同じ語がほかの場所にあっても取り違えない。版を進めないままアプリ自身が本文を変える場合は、見分けられない（[#328](https://github.com/nissy/Titiq/issues/328)） |
 | 別の入力欄で同語を後から保存 | 先の確定に対する本文 Undo は独立 | 後発の操作が変更した予測項目は、古い状態で上書きしない。安全に差を分けられない項目は取り消さない。後発の明示選択と共通する文節履歴キーも削除しない |
 
 先に単独で学んだ語、本文 ID が失効した通知、無変更の下位拒否や照会は別扱い。Mac が下線の残る部分確定を通常操作で取り消せることを前提とせず、削除対応を指定した Session に直接要求して調べる。`UndoUsesLearningFromTheSpecificCommit`、`ExplicitLearningCancellationDoesNotRelearnUnchangedText`、`EarlierUndoDoesNotOverwriteALaterSameWord`、`CancelOnlyNewPreferencesWithoutUsingText` を参照。共有の補正拒否を発生順に戻す規則は [#176](https://github.com/nissy/Titiq/issues/176) で別に扱う。
