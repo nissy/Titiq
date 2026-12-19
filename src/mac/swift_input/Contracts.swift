@@ -365,7 +365,8 @@ enum Effect: Sendable {
 
 struct Event: Sendable {
     enum Kind: Sendable {
-        case activate(Owner)
+        // `live`: the fields of this input that are still there (#353).
+        case activate(Owner, live: Set<FieldID>)
         case deactivate(Owner)
         case key(Owner, KeyKind), modifier(Owner, KeyKind)
         case mode(Owner, InputMode)

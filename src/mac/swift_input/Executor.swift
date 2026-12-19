@@ -61,8 +61,24 @@ final class Executor<Host: ExecutorHost> {
         self.core = core
     }
 
-    // Ends the timer and the list of a field that is left.
-    func leave() {
+    // The two ways a hold ends, called by Ownership only (#353). Each first
+    // ends the timer and the list of the field, so neither can outlive it.
+    // A field still there is left as IMK's deactivation does: Core ends its
+    // owner and keeps what a later commit of that owner needs.
+    func deactivate(_ field: AnyObject) {
+        leave()
+        guard let owner = core.owner else { return }
+        run(.deactivate(owner), field)
+    }
+
+    // The field went away without a deactivation (#346): nothing to read,
+    // write or run.
+    func release() {
+        leave()
+        core.releaseField()
+    }
+
+    private func leave() {
         host.stopTimer()
         candidateTarget = nil
     }

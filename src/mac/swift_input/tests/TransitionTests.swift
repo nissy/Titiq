@@ -106,7 +106,7 @@ struct TransitionTests {
                        reply: Reply? = nil, answer: Disposition? = nil,
                        skipSuffix: Bool = false) throws {
         try interrupt(rig)
-        if case .activate(let next) = input { rig.owner = next }
+        if case .activate(let next, _) = input { rig.owner = next }
         var result = input
         var step = rig.step(input)
         for (phase, wait) in path {
@@ -188,7 +188,7 @@ struct TransitionTests {
                    (.editing, .present), (.editing, .schedule)], reply: output, answer: .consumed)
         try rig.notify(.deactivate(rig.owner))
         let next = Owner(controller: rig.owner.controller, field: rig.owner.field, activation: ActivationID(2))
-        try trace(rig, .activate(next),
+        try trace(rig, .activate(next, live: rig.liveFields),
                   [(.away, .prepare), (.away, .observe), (.away, .check),
                    (.editing, .present), (.editing, .schedule)])
         #expect(rig.document.markedText == "あ")
@@ -270,7 +270,7 @@ extension ResilienceTests {
         let old = rig.accept(scriptedReply(commit: "古"), for: request)
         let next = Owner(controller: rig.owner.controller, field: FieldID(2), activation: ActivationID(2))
         rig.owner = next
-        try rig.notify(.activate(next))
+        try rig.notify(.activate(next, live: rig.liveFields))
         #expect(rig.session.commits == 1)
         #expect(rig.session.lastCommit == nil)
         guard case .finish(.consumed) = rig.step(old) else { throw CoreRig.Failure.noKeyAnswer }

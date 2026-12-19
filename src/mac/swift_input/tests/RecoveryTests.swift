@@ -9,7 +9,7 @@ private extension CoreRig {
     func reactivate() throws {
         owner = Owner(controller: owner.controller, field: owner.field,
                       activation: ActivationID(owner.activation.rawValue + 1))
-        try notify(.activate(owner))
+        try notify(.activate(owner, live: liveFields))
     }
 }
 
@@ -367,12 +367,12 @@ extension RecoveryTests {
         try rig.key(.character, scriptedReply("前の欄"))
         let next = Owner(controller: rig.owner.controller, field: FieldID(2), activation: ActivationID(2))
         let repeated = Owner(controller: next.controller, field: next.field, activation: ActivationID(3))
-        guard case .perform(.send(let request)) = rig.step(.activate(next)),
+        guard case .perform(.send(let request)) = rig.step(.activate(next, live: rig.liveFields)),
               case .resetContext = request.kind, request.changingOwner, rig.core.beginRequest(request),
               case .perform(.prepare(let token)) = rig.step(
                 rig.accept(scriptedReply(consumed: false), for: request)),
               case .finish(.passThrough) = rig.step(.key(next, .character)),
-              case .idle = rig.step(.activate(repeated)),
+              case .idle = rig.step(.activate(repeated, live: rig.liveFields)),
               case .idle = rig.step(.prepared(token, succeeded: true, capabilities: []))
         else { throw CoreRig.Failure.unexpectedCommand }
         rig.document = FakeDocument("別の欄", selection: 1..<2)
@@ -439,7 +439,7 @@ extension RecoveryTests {
         try rig.key(.shiftCharacter, scriptedReply("A", mode: .halfASCII, comeback: .hiragana))
         rig.clearLog()
         rig.owner = Owner(controller: rig.owner.controller, field: FieldID(2), activation: ActivationID(2))
-        try rig.notify(.activate(rig.owner))
+        try rig.notify(.activate(rig.owner, live: rig.liveFields))
         #expect(rig.core.mode == .hiragana)
         #expect(rig.log.filter { $0 == .displayMode }.count == 1)
         #expect(rig.writes.isEmpty)

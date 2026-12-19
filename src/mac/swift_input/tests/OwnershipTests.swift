@@ -5,149 +5,232 @@ import Foundation
 import Testing
 @testable import TitiqInput
 
-// #346: which input holds the field when the previous one's field went away
-// without a deactivation. The holders stand for InputDriver: `Seat` is the
-// field IMK's activation claims (claims/beginActivation), `switching` the
-// serial of each holder's latest activation or deactivation.
+// Which input holds the field (#346, #353). Each input is a CoreRig with its
+// own Core, taken by the product's Ownership and ended through the same
+// executor entries as InputDriver. The world only lays out IMK's calls in
+// their order; every decision is Ownership's and Core's.
 @MainActor
 struct OwnershipTests {
     @MainActor
-    final class Seat {
-        weak var holder: Holder?
-        weak var field: AnyObject?
-        var log: [String] = []
-    }
+    final class World {
+        let ownership = Ownership<CoreRig>()
+        let first: CoreRig, second: CoreRig, third: CoreRig
 
-    @MainActor
-    final class Holder: OwnershipHolder {
-        let name: String
-        let ownership: Ownership<Holder>
-        let seat: Seat
-        weak var field: AnyObject?
-        var switching = 0
-        // Runs inside leave or release, once: a nested IMK call.
-        var nested: (() -> Void)?
-
-        init(_ name: String, _ ownership: Ownership<Holder>, _ seat: Seat) {
-            self.name = name
-            self.ownership = ownership
-            self.seat = seat
+        init(live: Bool = false) throws {
+            first = try CoreRig(live: live)
+            second = try CoreRig(live: live)
+            third = try CoreRig(live: live)
         }
 
+        // One IMK call: whichever input it ends runs within it.
+        func call<T>(_ body: () throws -> T) throws -> T {
+            try first.scripted([]) { try second.scripted([]) { try third.scripted([], body) } }
+        }
+
+        // IMK's activation: beginActivation, then activate if still current.
         @discardableResult
-        func activate(_ sender: AnyObject) -> Bool {
-            switching += 1
-            seat.holder = self
-            seat.field = sender
-            let serial = switching
-            let current = { [unowned self] in
-                switching == serial && seat.holder === self && seat.field === sender
-            }
-            guard ownership.take(self, sender, current: current) else { return false }
-            field = sender
+        func activate(_ rig: CoreRig, _ document: FakeDocument) throws -> Bool {
+            let field = rig.client(document)
+            _ = ownership.beginActivation(rig, field)
+            guard try call({ ownership.take(rig, field) }) else { return false }
+            try rig.activate(document, deactivateFirst: false)
             return true
         }
 
-        func deactivate() {
-            guard seat.holder === self else { return }
-            switching += 1
-            seat.holder = nil
-            seat.field = nil
-            if let field { leave(field) }
+        // IMK's deactivation: beginDeactivation, then deactivate.
+        func deactivate(_ rig: CoreRig, _ document: FakeDocument) throws {
+            let field = rig.client(document)
+            _ = ownership.beginDeactivation(rig, field)
+            try call { ownership.leave(rig, field) }
         }
 
-        func leave(_ field: AnyObject) {
-            guard ownership.active === self else { return }
-            seat.log.append("leave \(name)")
-            ownership.end(self)
-            runNested()
-        }
-
-        func abandon() {
-            guard ownership.active === self else { return }
-            seat.log.append("release \(name)")
-            ownership.end(self)
-            runNested()
-        }
-
-        private func runNested() {
-            let run = nested
-            nested = nil
-            run?()
-        }
-    }
-
-    @MainActor
-    struct World {
-        let ownership = Ownership<Holder>()
-        let seat = Seat()
-        let first: Holder, second: Holder, third: Holder
-        init() {
-            first = Holder("A", ownership, seat)
-            second = Holder("B", ownership, seat)
-            third = Holder("C", ownership, seat)
+        // The field of `rig` goes away without a deactivation.
+        func lose(_ rig: CoreRig) {
+            rig.holding.goneFields.insert(rig.owner.field)
+            rig.executor.client = nil
         }
     }
 
     // A holds a field. It stays, or goes away without a deactivation. B
     // either had no field yet, or held another one before A took over.
     @Test(arguments: [false, true], [false, true])
-    func theNextInputHoldsWhateverHappenedToThePreviousField(released: Bool, bHadField: Bool) {
-        let world = World()
-        let earlier = NSObject(), next = NSObject()
-        if bHadField { #expect(world.second.activate(earlier)) }
-        var kept: NSObject?
-        autoreleasepool {
-            let field = NSObject()
-            #expect(world.first.activate(field))
-            if !released { kept = field }
+    func theNextInputHoldsWhateverHappenedToThePreviousField(released: Bool, bHadField: Bool) throws {
+        let world = try World()
+        let earlier = FakeDocument("前欄"), field = FakeDocument(), next = FakeDocument("次欄")
+        try withExtendedLifetime(earlier) {
+            if bHadField { #expect(try world.activate(world.second, earlier)) }
+            #expect(try world.activate(world.first, field))
+            try world.first.key(.character, scriptedReply("にほん"))
+            if released { world.lose(world.first) }
+            world.first.clearLog()
+            #expect(try world.activate(world.second, next))
         }
-        world.seat.log.removeAll()
-        #expect(world.second.activate(next))
         #expect(world.ownership.active === world.second)
-        #expect(world.seat.log == [released ? "release A" : "leave A"])
-        withExtendedLifetime(kept) {}
+        #expect(world.second.executor.client === world.second.client(next))
+        // A left: Core ended its owner and keeps it for a later commit. A
+        // released: nothing ran, and Core has no owner and no mark.
+        #expect(!world.first.core.active)
+        #expect((world.first.core.owner == nil) == released)
+        #expect(world.first.holding.leaves == (released ? 0 : 1), "only a field still there is taken down")
+        if released {
+            #expect(world.first.log.isEmpty && world.first.session.requests.isEmpty, "\(world.first.log)")
+            #expect(world.first.core.phase.mark == nil)
+        }
     }
 
     // A comes back in another field after its own field went away.
-    @Test func theSameInputHoldsAnotherFieldAfterItsOwnWentAway() {
-        let world = World()
-        autoreleasepool { #expect(world.first.activate(NSObject())) }
-        let next = NSObject()
-        #expect(world.first.activate(next))
-        #expect(world.ownership.active === world.first && world.first.field === next)
-        #expect(world.seat.log == ["release A"])
+    @Test func theSameInputHoldsAnotherFieldAfterItsOwnWentAway() throws {
+        let world = try World()
+        #expect(try world.activate(world.first, FakeDocument()))
+        world.lose(world.first)
+        world.first.clearLog()
+        let next = FakeDocument("次欄")
+        #expect(try world.activate(world.first, next))
+        #expect(world.ownership.active === world.first)
+        #expect(world.first.executor.client === world.first.client(next))
+        #expect(world.first.log.filter { $0 == .reset }.count == 1, "\(world.first.log)")
     }
 
     // The same field activated again ends nothing.
-    @Test func theSameFieldAgainEndsNothing() {
-        let world = World()
-        let field = NSObject()
-        #expect(world.first.activate(field))
-        #expect(world.first.activate(field))
-        #expect(world.ownership.active === world.first && world.seat.log.isEmpty)
+    @Test func theSameFieldAgainEndsNothing() throws {
+        let world = try World()
+        let field = FakeDocument()
+        #expect(try world.activate(world.first, field))
+        let owner = try #require(world.first.core.owner)
+        world.first.clearLog()
+        #expect(try world.activate(world.first, field))
+        #expect(world.ownership.active === world.first && world.first.core.active)
+        #expect(world.first.core.owner == owner, "Core saw a repeated activation only")
     }
 
     // While A is ended, C is activated, and may leave again at once. B's
     // older activation never revives, whether A's field was there or not.
     @Test(arguments: [false, true], [false, true])
-    func aNestedActivationWinsOverTheOneItInterrupted(released: Bool, cLeaves: Bool) {
-        let world = World()
-        let other = NSObject(), next = NSObject()
-        var kept: NSObject?
-        autoreleasepool {
-            let field = NSObject()
-            #expect(world.first.activate(field))
-            if !released { kept = field }
+    func aNestedActivationWinsOverTheOneItInterrupted(released: Bool, cLeaves: Bool) throws {
+        let world = try World()
+        let field = FakeDocument(), other = FakeDocument("他欄"), next = FakeDocument("次欄")
+        #expect(try world.activate(world.first, field))
+        if released { world.lose(world.first) }
+        let before = world.second.core.owner
+        world.first.holding.duringStop = { _ in
+            do {
+                #expect(try world.activate(world.third, other))
+                if cLeaves { try world.deactivate(world.third, other) }
+            } catch { Issue.record(error) }
         }
-        world.first.nested = {
-            #expect(world.third.activate(other))
-            if cLeaves { world.third.deactivate() }
-        }
-        #expect(!world.second.activate(next))
-        #expect(world.second.field == nil)
+        #expect(try !world.activate(world.second, next))
+        #expect(world.second.executor.client !== world.second.client(next))
+        #expect(world.second.core.owner == before, "B's Core never took the field")
         #expect(world.ownership.active === (cLeaves ? nil : world.third))
-        withExtendedLifetime(kept) {}
+    }
+
+    // IMK deactivates A's field, and activates it again for A while A
+    // leaves: A holds it, and its display stays up.
+    @Test func aNestedReactivationKeepsTheLeavingInput() throws {
+        let world = try World()
+        let field = FakeDocument()
+        #expect(try world.activate(world.first, field))
+        world.first.holding.duringDeactivate = { _ in
+            do { #expect(try world.activate(world.first, field)) } catch { Issue.record(error) }
+        }
+        try world.deactivate(world.first, field)
+        #expect(world.first.core.active, "Core took the field again")
+        #expect(world.ownership.active === world.first)
+        #expect(world.ownership.holds(world.first, world.first.client(field)))
+        #expect(world.first.holding.leaves == 0)
+    }
+
+    // A newer activation of the same field begins while an older one is
+    // still ending the previous holder: the newer one goes on, the older
+    // one gives way, by the serial alone.
+    @Test func aNewerActivationOfTheSameFieldWins() throws {
+        let world = try World()
+        let next = FakeDocument("次欄")
+        #expect(try world.activate(world.first, FakeDocument()))
+        let field = world.second.client(next)
+        world.first.holding.duringStop = { _ in _ = world.ownership.beginActivation(world.second, field) }
+        _ = world.ownership.beginActivation(world.second, field)
+        #expect(try !world.call { world.ownership.take(world.second, field) })
+        #expect(world.ownership.active == nil && world.ownership.claims(world.second, field))
+        #expect(try world.call { world.ownership.take(world.second, field) })
+    }
+
+    // A claims a second field: only the old field's display claim ends.
+    // The old field's deactivation, arriving while the new activation is
+    // under way, leaves the new claim and serial as they are.
+    @Test func theOldFieldsDeactivationLeavesTheNewClaim() throws {
+        let world = try World()
+        let old = FakeDocument(), new = FakeDocument("新欄")
+        #expect(try world.activate(world.first, old))
+        let lost = world.first.holding.lostClaims
+        let serial = world.ownership.beginActivation(world.first, world.first.client(new))
+        #expect(world.first.holding.lostClaims == lost + 1)
+        #expect(world.ownership.beginDeactivation(world.first, world.first.client(old)) == serial)
+        #expect(world.ownership.claims(world.first, world.first.client(new)))
+        #expect(try world.call { world.ownership.leave(world.first, world.first.client(old)) })
+        #expect(world.first.switching == serial)
+        #expect(try world.call { world.ownership.take(world.first, world.first.client(new)) })
+    }
+}
+
+// What OwnershipTests set and observe on a rig as a holder.
+@MainActor
+final class Holding {
+    // Fields a test let go, as if their objects went away.
+    var goneFields: Set<FieldID> = []
+    // For Ownership, as InputDriver's.
+    var switching: UInt64 = 0
+    // Runs once inside the next stop of the timer: as a hold ends, before
+    // Core hears of it, an IMK call nested in the leaving.
+    var duringStop: ((CoreRig) -> Void)?
+    // Runs once inside the next deactivation's run, after Core decided it:
+    // an IMK call nested in the leaving, as a write can cause.
+    var duringDeactivate: ((CoreRig) -> Void)?
+    fileprivate(set) var lostClaims = 0
+    // Fields left with their display taken down (OwnershipHolder.didLeave).
+    fileprivate(set) var leaves = 0
+
+    func nest(_ hook: ReferenceWritableKeyPath<Holding, ((CoreRig) -> Void)?>, _ rig: CoreRig) {
+        let nested = self[keyPath: hook]
+        self[keyPath: hook] = nil
+        nested?(rig)
+    }
+}
+
+// The tests' holder: Ownership ends it through the same executor entries
+// as InputDriver.
+extension CoreRig: OwnershipHolder {
+    var switching: UInt64 {
+        get { holding.switching }
+        set { holding.switching = newValue }
+    }
+    func didLoseClaim() { holding.lostClaims += 1 }
+    func didLeave(_ field: AnyObject) { holding.leaves += 1 }
+
+    // The executor entry Ownership takes for a field still there (#353).
+    func deactivate() throws {
+        page = nil
+        try scripted([]) { executor.deactivate(client(document)) }
+    }
+
+    // Preserve the identity of each field across A → B → A. A repeated
+    // activation can be ignored by Core while the field is being prepared.
+    func activate(_ target: FakeDocument, deactivateFirst: Bool = true) throws {
+        if deactivateFirst && document !== target && core.active { try deactivate() }
+        if !fields.contains(where: { $0 === target }) { fields.append(target) }
+        let index = try #require(fields.firstIndex { $0 === target })
+        activation += 1
+        document = target
+        owner = Owner(controller: owner.controller, field: FieldID(UInt64(index + 1)),
+                      activation: ActivationID(activation))
+        try notify(.activate(owner, live: liveFields))
+        if let current = core.owner { owner = current }
+    }
+
+    // The fields this rig has activated, less those a test let go (field
+    // IDs are positions in `fields`, from 1).
+    var liveFields: Set<FieldID> {
+        Set(fields.indices.map { FieldID(UInt64($0 + 1)) }).subtracting(holding.goneFields)
     }
 }
 
@@ -162,16 +245,18 @@ extension OwnershipTests {
         try rig.key(.character, scriptedReply("にほん", live: live))
         let gone = FakeDocument()
         try rig.activate(gone, deactivateFirst: false)
-        try rig.key(.character, scriptedReply("とうきょう", live: live))
+        try rig.key(.character, scriptedReply("とうきょう", candidates: samplePage(.conversion, ["東京"], focus: 0),
+                                                live: live))
         try #require(gone.markedText == "とうきょう")
+        try #require(rig.core.candidates != nil)
         rig.clearLog()
         let reads = (gone.textReads, gone.selectedRangeReads)
-        rig.executor.leave()
-        rig.core.releaseField()
+        rig.executor.release()
         #expect(rig.log.isEmpty && rig.writes.isEmpty && rig.session.requests.isEmpty)
         #expect(gone.textReads == reads.0 && gone.selectedRangeReads == reads.1)
         #expect(rig.core.owner == nil && !rig.core.active && rig.core.phase.mark == nil)
         #expect(rig.core.reservation == nil)
+        #expect(rig.core.candidates == nil, "the list's reply goes with the field")
 
         let next = FakeDocument()
         try rig.activate(next)
@@ -187,6 +272,34 @@ extension OwnershipTests {
         }
         #expect(mark.text == "にほん")
     }
+
+    // A field left by a deactivation and gone afterwards: the next field's
+    // activation keeps no mark for it. A field still there keeps its mark.
+    @Test(arguments: [false, true])
+    func aFieldGoneAfterItsDeactivationKeepsNoMark(gone: Bool) throws {
+        let rig = try CoreRig()
+        let first = rig.owner.field
+        try rig.key(.character, scriptedReply("にほん"))
+        try rig.deactivate()
+        try #require(rig.core.phase.mark != nil)
+        if gone { rig.holding.goneFields.insert(first) }
+        try rig.activate(FakeDocument("次欄"), deactivateFirst: false)
+        #expect((rig.core.interrupted[first] == nil) == gone, "\(rig.core.interrupted)")
+    }
+
+    // A repeated activation of the same field, which Core ends early, still
+    // drops the mark of another field that went away.
+    @Test func aRepeatedActivationDropsTheMarkOfAFieldThatWentAway() throws {
+        let rig = try CoreRig()
+        let first = rig.owner.field
+        try rig.key(.character, scriptedReply("にほん"))
+        let second = FakeDocument("次欄")
+        try rig.activate(second, deactivateFirst: false)
+        try #require(rig.core.interrupted[first] != nil)
+        rig.holding.goneFields.insert(first)
+        try rig.notify(.activate(rig.owner, live: rig.liveFields))
+        #expect(rig.core.interrupted[first] == nil)
+    }
 }
 
 // A temporary mode is restored, and shown, by the next activation whether
@@ -199,8 +312,7 @@ extension OwnershipTests {
         try rig.key(.shiftCharacter, scriptedReply("A", mode: .halfASCII, comeback: .hiragana))
         try #require(rig.core.mode == .halfASCII)
         if released {
-            rig.executor.leave()
-            rig.core.releaseField()
+            rig.executor.release()
             #expect(rig.core.mode == .halfASCII, "kept for the next activation to restore")
         }
         rig.clearLog()

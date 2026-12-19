@@ -10,29 +10,21 @@ import TitiqBridge
 @MainActor
 @objc(TitiqInputDriver)
 public final class InputDriver: NSObject {
-    // Two facts, kept here only. `claimed` holds the field from the start of
-    // IMK's activation, before IMK has finished it; the renderer bridge and
-    // the controller ask for it. `ownership.active` is the driver whose Core
-    // took the field after IMK's activation.
+    // Which driver holds the field and which one IMK's activation claims,
+    // kept in Ownership only.
     private static let ownership = Ownership<InputDriver>()
-    private static weak var claimed: InputDriver?
-    private static weak var claimedClient: AnyObject?
-    private static var serial: UInt64 = 0
-    private static func next() -> UInt64 {
-        serial += 1
-        return serial
-    }
+    private static func next() -> UInt64 { ownership.next() }
 
     private let controller = ControllerID(InputDriver.next())
     private let fields = NSMapTable<AnyObject, NSNumber>(
         keyOptions: [.weakMemory, .objectPointerPersonality], valueOptions: .strongMemory)
     private let link: MozcLink
-    private lazy var executor = Executor(host: self, core: Core())
+    private(set) lazy var executor = Executor(host: self, core: Core())
     private var core: Core { executor.core }
     private var client: AnyObject? { executor.client }
     // The process-wide serial of this driver's latest IMK activation or
     // deactivation. A nested one changes it while IMK is still running.
-    @objc public private(set) var switching: UInt64 = 0
+    @objc public internal(set) var switching: UInt64 = 0
 
     // Each controller sets the look of marks from IMK when it is created.
     @objc(configureMarkStyles:)
@@ -53,15 +45,7 @@ public final class InputDriver: NSObject {
     // now on, so a nested activation of another one is seen afterwards.
     @objc(beginActivation:)
     public func beginActivation(_ sender: AnyObject) -> UInt64 {
-        let serial = Self.next()
-        switching = serial
-        if !claims(sender) {
-            let old = Self.claimed
-            Self.claimed = self
-            Self.claimedClient = sender
-            old?.link.renderer.releaseClaim()
-        }
-        return serial
+        Self.ownership.beginActivation(self, sender)
     }
 
     // IMK starts deactivating `sender`. A field this driver does not hold,
@@ -69,13 +53,7 @@ public final class InputDriver: NSObject {
     // ends what is held nor cancels that activation.
     @objc(beginDeactivation:)
     public func beginDeactivation(_ sender: AnyObject) -> UInt64 {
-        guard claims(sender) else { return switching }
-        let serial = Self.next()
-        switching = serial
-        Self.claimed = nil
-        Self.claimedClient = nil
-        link.renderer.releaseClaim()
-        return serial
+        Self.ownership.beginDeactivation(self, sender)
     }
 
     // The renderer bridge of this driver, for tests of the handover.
@@ -83,7 +61,7 @@ public final class InputDriver: NSObject {
 
     @objc(claims:)
     public func claims(_ sender: AnyObject) -> Bool {
-        Self.claimed === self && Self.claimedClient === sender
+        Self.ownership.claims(self, sender)
     }
     private var timer: Timer?
 
@@ -99,9 +77,7 @@ public final class InputDriver: NSObject {
 
     @objc(activate:)
     public func activate(_ sender: AnyObject) {
-        let serial = switching
-        let current = { [unowned self] in switching == serial && claims(sender) }
-        guard Self.ownership.take(self, sender, current: current) else { return }
+        guard Self.ownership.take(self, sender) else { return }
         let field = fields.object(forKey: sender)?.uint64Value ?? Self.next()
         fields.setObject(NSNumber(value: field), forKey: sender)
         let owner = Owner(controller: controller, field: FieldID(field),
@@ -110,21 +86,16 @@ public final class InputDriver: NSObject {
         let live = Set(fields.objectEnumerator()?.allObjects.compactMap {
             ($0 as? NSNumber).map { FieldID($0.uint64Value) }
         } ?? [])
-        core.forgetReleasedFields(live)
-        run(.activate(owner), sender)
+        run(.activate(owner, live: live), sender)
     }
 
     private func owns(_ owner: Owner, _ sender: AnyObject) -> Bool {
-        Self.ownership.active === self && client === sender && claims(sender) && core.owner == owner
+        Self.ownership.holds(self, sender) && client === sender && core.owner == owner
     }
 
     @objc(deactivate:)
     public func deactivate(_ sender: AnyObject) {
-        guard Self.ownership.active === self, sender === client, let owner = core.owner else { return }
-        Self.ownership.end(self)
-        executor.leave()
-        run(.deactivate(owner), sender)
-        if Self.ownership.active !== self { link.deactivate(client: sender) }
+        Self.ownership.leave(self, sender)
     }
 
     @objc(handle:client:)
@@ -245,7 +216,7 @@ extension InputDriver: ExecutorHost {
         timer?.invalidate()
         timer = nil
     }
-    func holds(_ client: AnyObject) -> Bool { Self.ownership.active === self && claims(client) }
+    func holds(_ client: AnyObject) -> Bool { Self.ownership.holds(self, client) }
     // Every run goes on to its end: only the tests' host stops one (#316).
     func observe(_ kind: Event.Kind, _ step: Step) -> Bool { true }
     #if TITIQ_SWIFT_TRACE
@@ -259,15 +230,7 @@ extension InputDriver: ExecutorHost {
 }
 
 extension InputDriver: OwnershipHolder {
-    var field: AnyObject? { client }
-    func leave(_ field: AnyObject) { deactivate(field) }
+    func didLoseClaim() { link.renderer.releaseClaim() }
 
-    // The field went away without a deactivation (#346): nothing to read,
-    // write or run, only the hold, the timer and the old list to end.
-    func abandon() {
-        guard Self.ownership.active === self else { return }
-        Self.ownership.end(self)
-        executor.leave()
-        core.releaseField()
-    }
+    func didLeave(_ field: AnyObject) { link.deactivate(client: field) }
 }

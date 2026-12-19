@@ -70,9 +70,9 @@ final class CoreRig {
         return .replied(request.token, request.id, response, protection: protection)
     }
 
-    private var fields: [FakeDocument]
+    var fields: [FakeDocument]
     private var clients: [ObjectIdentifier: TitiqFaultClient] = [:]
-    private var activation: UInt64 = 1
+    var activation: UInt64 = 1
     // The field the executor writes to. A test that switches fields without
     // telling Core sets it directly.
     var document: FakeDocument {
@@ -92,6 +92,8 @@ final class CoreRig {
     // The plans whose write entered the field.
     var writes: [WritePlan] = []
     var page: (Token, ListID, CandidatePage)?
+    // The rig as a holder of Ownership (OwnershipTests.swift, #353).
+    let holding = Holding()
     private(set) var modeSelections: [InputMode] = []
     // The correction the held timer will deliver, if one is held. Set only
     // with the timer (startTimer, stopTimer, fireTimer).
@@ -176,7 +178,7 @@ final class CoreRig {
         preparedSettings = settings
         core = Core(settings: settings)
         executor.client = client(document)
-        try notify(.activate(owner))
+        try notify(.activate(owner, live: liveFields))
         clearLog()
     }
 
@@ -211,26 +213,6 @@ final class CoreRig {
         writes.removeAll()
         modeSelections.removeAll()
         outcomes.removeAll()
-    }
-
-    func deactivate() throws {
-        executor.leave()
-        page = nil
-        try notify(.deactivate(owner))
-    }
-
-    // Preserve the identity of each field across A → B → A. A repeated
-    // activation can be ignored by Core while the field is being prepared.
-    func activate(_ target: FakeDocument, deactivateFirst: Bool = true) throws {
-        if deactivateFirst && document !== target && core.active { try deactivate() }
-        if !fields.contains(where: { $0 === target }) { fields.append(target) }
-        let index = try #require(fields.firstIndex { $0 === target })
-        activation += 1
-        document = target
-        owner = Owner(controller: owner.controller, field: FieldID(UInt64(index + 1)),
-                      activation: ActivationID(activation))
-        try notify(.activate(owner))
-        if let current = core.owner { owner = current }
     }
 
     func notify(_ event: Event.Kind, reply: Reply? = nil, then second: Reply? = nil) throws {
@@ -288,11 +270,15 @@ final class CoreRig {
     // Runs the event in the product's executor on the current field.
     func drive(_ event: Event.Kind, reply: Reply?, then second: Reply?, third: Reply? = nil,
                input: FakeSession.Input? = nil) throws -> Disposition? {
-        // Each explicit call has its own script, even during synchronous reentry.
-        let run = Run([reply, second, third].compactMap { $0 })
+        try scripted([reply, second, third]) { executor.run(event, client(document), key: input) }
+    }
+
+    // Each explicit call has its own script, even during synchronous reentry.
+    func scripted<T>(_ replies: [Reply?], _ body: () throws -> T) throws -> T {
+        let run = Run(replies.compactMap { $0 })
         runs.append(run)
         defer { runs.removeLast() }
-        let answer = executor.run(event, client(document), key: input)
+        let answer = try body()
         try settle(run)
         guard run.pending.isEmpty else { throw Failure.unusedReply }
         return answer
@@ -581,11 +567,13 @@ extension CoreRig: ExecutorHost {
     func stopTimer() {
         timer = nil
         reservation = nil
+        holding.nest(\.duringStop, self)
     }
 
     // Each step of a call, the timer's included. The first error stops the
     // run; drive and fireTimer throw it when the run returns.
     func observe(_ kind: Event.Kind, _ step: Step) -> Bool {
+        if case .deactivate = kind { holding.nest(\.duringDeactivate, self) }
         guard let run = runs.last else {
             Issue.record("a run outside a call")
             return false
@@ -1008,7 +996,7 @@ struct ResilienceTests {
         rig.duringSend = { driver in
             driver.document = second
             driver.owner = Owner(controller: old.controller, field: FieldID(2), activation: ActivationID(2))
-            try driver.notify(.activate(driver.owner))
+            try driver.notify(.activate(driver.owner, live: driver.liveFields))
         }
         let answer = try rig.key(.character, scriptedReply("あ"))
         #expect(answer == .consumed)

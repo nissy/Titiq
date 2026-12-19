@@ -269,7 +269,10 @@ extension CandidateDisplayTests {
         let back = Owner(controller: rig.owner.controller, field: rig.owner.field,
                          activation: ActivationID(99))
         // The activation starts but has not presented anything yet.
-        guard case .perform = rig.step(.activate(back)) else { Issue.record("activation did not start"); return }
+        guard case .perform = rig.step(.activate(back, live: rig.liveFields)) else {
+            Issue.record("activation did not start")
+            return
+        }
         let token = Token(owner: back, operation: OperationID(0), edit: nil)
         #expect(rig.core.shownCandidates(for: token) == nil)
         #expect(rig.core.candidate?.0 == list)

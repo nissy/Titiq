@@ -255,7 +255,7 @@ struct CallbackTests {
             driver.document = second
             driver.owner = Owner(controller: driver.owner.controller, field: FieldID(2),
                                  activation: ActivationID(2))
-            try driver.notify(.activate(driver.owner))
+            try driver.notify(.activate(driver.owner, live: driver.liveFields))
         }
         if delay == 0 { rig.duringSend = changeField }
         try rig.key(.other, Reply(TitiqResumeReply(delay)))
