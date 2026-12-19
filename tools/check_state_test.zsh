@@ -7,7 +7,7 @@ setopt err_exit no_unset pipe_fail
 root=$(mktemp -d -t titiq_state_test)
 trap 'rm -rf -- "$root"' EXIT
 mkdir -p "$root"/{tools,src/tests}
-cp "${0:A:h}"/check_state.{zsh,swift} "$root/tools/"
+cp "${0:A:h}"/check_state.{zsh,swift} "${0:A:h}/check_state_reviews.swift" "$root/tools/"
 cp "${0:A:h}/check_state_proofs.swift" "${0:A:h}/check_learning.py" "$root/tools/"
 mkdir "$root/src/session"
 cp "${0:A:h:h}/src/session/session.cc" "$root/src/session/"
@@ -71,7 +71,7 @@ base=$(print 'state fixture' | git -c user.name=test -c user.email=test@example.
 git update-ref HEAD "$base"
 check() {
   local rc=0
-  zsh -f tools/check_state.zsh HEAD >output 2>&1 || rc=$?
+  zsh -f tools/check_state.zsh "$base" >output 2>&1 || rc=$?
   if (( rc != $1 )); then cat output >&2; exit 1; fi
   shift
   for expected in "$@"; do
@@ -172,10 +172,71 @@ sed -n '/func ordinary/,/^    }/p' src/State.swift | sed 's/ordinary/copied/' > 
 # and in a type nested in a function) and vars at the top of the file (also
 # under #if) are state; locals of a getter, implicit or spelled, of an init, a
 # subscript, a closure or a function (also under #if) are not.
-check 0 'possible-cycle' 'stored-state src/State.swift SettingsStore appliedStartup' 'shared-state' \
+check 1 'possible-cycle' 'stored-state src/State.swift SettingsStore appliedStartup' 'shared-state' \
   'stored-state src/State.swift SettingsStore debugOnly' 'stored-state src/State.swift Nested held' \
-  'debugSwitch' 'duplicate-body' '7 item(s)'
+  'debugSwitch' 'duplicate-body' '0 error(s), 7 item(s) to review, 0 reviewed' \
+  'has no State-Review record'
 if grep -Eq 'scratch|total|setup|seed|slot|probe' output; then cat output >&2; print -u2 'a local reported as state'; exit 1; fi
+
+# #363: each finding needs a record in the State-Review trailers of the newest
+# commit since the base that has any.
+cp -R src saved
+ids() { grep -o '\[review [0-9a-f]*\]' output | sed 's/^.review //; s/.$//'; }
+review() {   # commit the work tree with one trailer per argument
+  local -a body=()
+  local record
+  for record in "$@"; do body+=("State-Review: $record"); done
+  local -a message=(-m 'state change')
+  (( ${#body} )) && message+=(-m "${(pj:\n:)body}")
+  git add -A src
+  git -c user.name=test -c user.email=test@example.invalid commit -q --allow-empty $message
+}
+review
+check 1 'has no State-Review record' '7 item(s) to review, 0 reviewed'
+all=(${(f)"$(ids)"})
+(( ${#all} == 7 ))
+review ${^all}' keep: owned here, expires with the input'
+check 0 '0 error(s), 7 item(s) to review, 7 reviewed'
+review ${^all[2,-1]}' keep: owned here'
+check 1 "finding $all[1] has no State-Review record" '6 reviewed'
+review ${^all}' keep: owned here' '0123456789ab keep: another finding'
+check 1 'a State-Review record for no finding to review: 0123456789ab'
+review "$all[1] owned here" ${^all[2,-1]}' keep: owned here'
+check 1 'not as <id> keep: <reason>'
+review ${^all}' keep: owned here'
+check 0 '7 reviewed'
+# A finding fixed after its record: the old set names nothing, a new one
+# replaces it.
+sed -i '' 's/    private var appliedStartup = false//' src/State.swift
+review
+check 1 'a State-Review record for no finding to review' '6 item(s) to review'
+fixed=(${(f)"$(ids)"})
+review ${^fixed}' keep: owned here'
+check 0 '6 item(s) to review, 6 reviewed'
+# The same finding on other syntax is another finding.
+sed -i '' 's/    var debugOnly = 0/    var debugOnly = 1/' src/State.swift
+review
+check 1 'has no State-Review record' '5 reviewed'
+# A new finding after the records.
+review ${^${(f)"$(ids)"}}' keep: owned here'
+check 0 '6 reviewed'
+print '    var later = 0' > src/Later.swift
+print 'final class Later {' > src/Later.swift && print '    var later = 0' >> src/Later.swift && print '}' >> src/Later.swift
+check 1 'stored-state src/Later.swift Later later' 'has no State-Review record'
+review ${^fixed}' keep: owned here'
+check 1 'has no State-Review record'
+# none only when nothing is found.
+rm src/Later.swift
+review none
+check 1 'has no State-Review record'
+rm -rf src && cp -R saved src
+git update-ref HEAD "$base" && git read-tree "$tree"
+rm -rf src
+git checkout -q -- src
+review none
+check 0 '0 item(s) to review, 0 reviewed'
+git update-ref HEAD "$base" && git read-tree "$tree"
+rm -rf src && cp -R saved src && rm -rf saved
 cat >>src/State.swift <<'SWIFT'
 extension Core {
     func anotherWriter() {
@@ -204,7 +265,7 @@ extension Core {
 }
 SWIFT
 check 1 '5 error(s)' 'Core.fresh state' 'Core.explicitInit state' 'Core.mutateFields state.candidates' 'Core.mutateFields state.stage'
-grep -q 'Core.mutateFields state$' output
+grep -q 'Core.mutateFields state \[review' output
 cat >>src/State.swift <<'SWIFT'
 extension Core {
     func badRestore() { state = saved }

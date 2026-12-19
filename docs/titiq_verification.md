@@ -255,9 +255,9 @@ cannot stop a merge made directly on GitHub.
 Run `tools/check_state.zsh origin/codex/feature-swift-phase2c` to check state
 changes alone. Use the intended integration branch as the argument. Local
 `check.zsh` passes its `--base` (default `main`). For the manual lint workflow,
-set `state_base` to the remote integration branch to cover the whole PR.
-Its default `HEAD^` compares just the last commit. Both compare from the merge
-base and use the Swift parser in Xcode. Run the fixtures with
+set `state_base` to the remote integration branch to cover the whole PR; it
+has no default. Both compare from the merge base and use the Swift parser in
+Xcode. Run the fixtures with
 `tools/check_state_test.zsh`.
 
 [The checker](../tools/check_state.swift) parses Swift under `src/`, including
@@ -315,8 +315,26 @@ update the checker and its negative examples together. Matching the guards
 does not prove that a helper returns the right value or that all paths reach it.
 Run the candidate, delayed callback, revision and learning tests as well.
 
-Warnings call for review and do not change the exit status. Check why the
-following appeared and record the decision in the PR.
+Each warning the merge base does not have needs a review record before the
+change can pass (#363, [the record check](../tools/check_state_reviews.swift)).
+A warning ends with `[review <id>]`. The id covers
+the rule, the file and function, and the syntax the finding rests on: the
+declaration, the assignment or `inout` call, the captured assignment, or the
+function. Changing that syntax gives a new id, so an old record does not
+cover it. Record each in the commit message as a Git trailer:
+
+```text
+State-Review: 1dfe538b0d6d keep: the hold ends with the key; endHold is its one exit
+```
+
+Only the newest commit since the merge base with any `State-Review` trailer
+counts, and it must name every warning, each once, with the reason it stays.
+A finding fixed in a later commit leaves its old record behind: commit a new
+set, with `State-Review: none` when nothing is left. A warning without a
+record, a record without a warning, a malformed record or uncommitted work
+with a warning fails. Copy the same reasons into the PR. Local `check.zsh`
+and the manual CI enforce this; without branch protection a merge made
+directly on GitHub is not stopped.
 
 | Warning | What to review |
 |---|---|

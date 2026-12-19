@@ -482,8 +482,8 @@ stage_state() {
   local report rc=0
   report=$(zsh -f "$HERE/check_state.zsh" "$base") || rc=$?
   print -r -- "$report"
-  if [[ $report =~ ' ([1-9][0-9]*) item[(]s[)] to review$' ]]; then
-    review_note=" ($match[1] to review)"
+  if [[ $report =~ ' ([1-9][0-9]*) item[(]s[)] to review, ([0-9]+) reviewed$' ]]; then
+    review_note=" ($match[2] of $match[1] reviewed)"
   fi
   return $rc
 }

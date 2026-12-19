@@ -13,10 +13,19 @@ if LC_ALL=C tr '\0' '\n' < "$scratch/tree" | grep -E '\.swift$' >/dev/null; then
   git archive "$base" -- 'src/*.swift' | tar -xf - -C "$scratch"
 fi
 git ls-files --cached --others --exclude-standard -z -- 'src/*.swift' > "$scratch/files"
+# The review records (#363): the State-Review trailers of the newest commit
+# since the base that has any, as Git parses trailers. A newer set replaces
+# an older one, so a finding fixed after its record leaves nothing behind.
+: > "$scratch/reviews"
+for commit in $(git rev-list "$base..HEAD"); do
+  git log -1 --format=%B "$commit" | git interpret-trailers --parse |
+    sed -n 's/^State-Review: //p' > "$scratch/reviews"
+  [[ -s $scratch/reviews ]] && break
+done
 compiler=$(xcrun --find swiftc)
 host=${compiler:h:h}/lib/swift/host
 # One interpreter invocation keeps both checks on the same parsed trees.
-cat tools/check_state_proofs.swift tools/check_state.swift > "$scratch/state.swift"
+cat tools/check_state_proofs.swift tools/check_state_reviews.swift tools/check_state.swift > "$scratch/state.swift"
 xcrun swift -I "$host" -L "$host" -lSwiftSyntax -lSwiftParser \
   "$scratch/state.swift" "$scratch"
 python3 tools/check_learning.py
