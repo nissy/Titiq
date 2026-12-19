@@ -6,7 +6,7 @@
   swiftlint_baseline.py write <swiftlint> <baseline> < files
   swiftlint_baseline.py move <swiftlint> <baseline> <moves.json> < files
 
-The baseline holds the structural violations that #316 and #317 fix. It is
+The baseline holds the structural violations that #360 fixes. It is
 temporary: remove it, this script and its test when it is empty, and add no
 more to this script than it has.
 
@@ -23,6 +23,17 @@ same. A listed violation that is gone fails too, so that the baseline only
 shrinks. Anything not understood fails: SwiftLint's exit, its JSON, a reason
 in a form not known for 0.61.0.
 
+write and move never add a violation. write drops what was fixed and records
+the numbers that fell. move gives listed violations the key they have after a
+rename or a move to another file, for every rule at once:
+
+  [{"from": ["Old.swift", "func f() {"], "to": ["New.swift", "func f(x: Int) {"]}]
+
+then does what write does: a rule fixed on the way is dropped. Both leave the
+baseline as it is when anything else is wrong. write makes a whole new
+baseline only when there is none. move cannot tell a rename from a new
+function taking the place of a removed one: use it only for renames and
+moves, and review the keys its diff changes.
 """
 
 import json
