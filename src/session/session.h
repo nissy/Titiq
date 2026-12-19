@@ -554,6 +554,11 @@ class Session {
   // text again (b8690065). Moved here from the Undo entry, never copied;
   // ended with text Undo (ClearUndoContext) and by the next commit.
   uint64_t learning_after_input_ = 0;
+  // The client's context revision last seen (Context.revision). The client
+  // changes it when the caret may have left what Titiq committed: a key or a
+  // click that goes to the application, a tool's text (#328). Session's text
+  // Undo and learning revert end there, as the client's own Undo does.
+  std::optional<int32_t> client_revision_;
 
   std::unique_ptr<ImeContext> CreateContext(
       const EngineInterface& engine) const;
@@ -578,6 +583,12 @@ class Session {
   // behavior, which clears the undo context on the user's edit operation.
   void ClearUndoContext();
   bool HasUndoContext() const;
+  // Whether the command comes from another client revision than the last.
+  bool ClientRevisionChanged(const commands::Command& command) const;
+  // Ends text Undo and learning revert on a changed revision, and records it.
+  // Only for a command that acts: a probe (TEST_SEND_KEY, PREPARE_UNDO,
+  // GET_STATUS) asks ClientRevisionChanged and changes nothing.
+  void FollowClientRevision(const commands::Command& command);
 
   // Returns true if |key| is assigned to Cancel in the current composition or
   // conversion keymap.

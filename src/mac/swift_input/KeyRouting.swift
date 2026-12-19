@@ -46,6 +46,9 @@ extension Core {
         case .registerWord: return registerWord(frame)
         case .toolResult(let reply):
             guard let result = reply.result else { return finish(frame) }
+            // A tool's text did not come from the converter: the caret
+            // leaves what Titiq committed, as with a key to the application.
+            advanceContext(within: frame)
             facts.reply = reply
             let (action, held) = holding(.commit(result.text))
             return write(action, frame, then: .present, held: held)
