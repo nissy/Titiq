@@ -103,8 +103,8 @@ stage_swiftlint() {
     note "no Swift files"
     return 0
   fi
-  # The violations that wait for #316 and #317 are in the baseline; any
-  # other fails. Its rules are in swiftlint_baseline.py, which CI runs too.
+  # The violations that wait for #360 are in the baseline; any other fails.
+  # Its rules are in swiftlint_baseline.py, which CI runs too.
   local python
   python=$(find_python) || return 1
   zsh -f "$HERE/swiftlint_baseline_test.zsh" "$python" >/dev/null || return 1

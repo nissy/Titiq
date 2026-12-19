@@ -227,6 +227,14 @@ macOS VMs run already (the most macOS allows).
 SwiftLint and buildifier come from Homebrew. The script warns when their
 versions differ from SwiftLint 0.61.0 and buildifier 10.2.0.
 
+SwiftLint runs strict with the default rules. Until #360 fixes them, the
+violations that were there are listed in `tools/swiftlint_baseline.json` and
+judged by `tools/swiftlint_baseline.py`: a new violation fails, a listed number
+(complexity, parameters, length) may not rise, and a number that fell must be
+recorded in the same change with `swiftlint_baseline.py write` (#361). A
+safety check that makes a listed function longer splits it by responsibility
+in that change; nothing is added to the baseline.
+
 ### Swift and Session state ownership
 
 Run `tools/check_state.zsh origin/codex/feature-swift-phase2c` to check state

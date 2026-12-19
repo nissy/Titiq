@@ -6,19 +6,16 @@
   swiftlint_baseline.py write <swiftlint> <baseline> < files
   swiftlint_baseline.py move <swiftlint> <baseline> <moves.json> < files
 
-The baseline holds the structural violations that #316 and #317 fix. It is
+The baseline holds the structural violations that #360 fixes. It is
 temporary: remove it, this script and its test when it is empty, and add no
 more to this script than it has.
 
 SwiftLint's own --baseline compares the whole reason, whose numbers change
 with every line added to a long function. Here a violation is matched by its
-file, rule and the text of its line, and the number in the reason is judged
-by rule:
-
-  complexity and parameter count  may not rise
-  function, type and file length  may grow by a fifth, rounded up: safety
-                                  checks add lines, a growing type must split
-  any other rule                  only the same reason
+file, rule and the text of its line. The number in the reason may not rise
+and a number that fell must be recorded with write (#361): the baseline only
+tightens. A safety check that makes a listed function longer splits it by
+responsibility in the same change. Any other rule needs the same reason.
 
 file_length is matched by file and rule only: its line is the last one. A key
 holds one violation at most, or a fixed one and a new one would look the
@@ -40,7 +37,6 @@ moves, and review the keys its diff changes.
 """
 
 import json
-import math
 import os
 import re
 import subprocess
@@ -54,14 +50,6 @@ NUMBERS = {
     'type_body_length': re.compile(r'currently spans (\d+) lines$'),
     'file_length': re.compile(r'currently contains (\d+)$'),
 }
-GROWTH = {
-    'cyclomatic_complexity': 1.0,
-    'function_parameter_count': 1.0,
-    'function_body_length': 1.2,
-    'type_body_length': 1.2,
-    'file_length': 1.2,
-}
-assert set(GROWTH) == set(NUMBERS)
 
 
 def fail(message):
@@ -128,7 +116,7 @@ def by_key(items):
 
 
 def compare(listed, current):
-  """Returns the problems, what was fixed, and the baseline without it."""
+  """Returns the problems, what to record, and the baseline that records it."""
   problems, fixed, kept = [], [], []
   for k in sorted(set(listed) | set(current)):
     old, new = listed.get(k), current.get(k)
@@ -139,10 +127,12 @@ def compare(listed, current):
     elif new is None:
       fixed.append('fixed; remove it from the baseline: %s' % where)
     elif rule in NUMBERS:
-      limit = math.ceil(old['value'] * GROWTH[rule])
-      if new['value'] > limit:
-        problems.append('%d, above %d (listed %d): %s' % (new['value'], limit, old['value'], where))
-      # What fell is recorded, so that it cannot rise back.
+      if new['value'] > old['value']:
+        problems.append('%d, above the listed %d: %s' % (new['value'], old['value'], where))
+      elif new['value'] < old['value']:
+        # What fell is recorded, so that it cannot rise back.
+        fixed.append('%d, below the listed %d; record it with write: %s'
+                     % (new['value'], old['value'], where))
       kept.append(dict(old, value=min(old['value'], new['value'])))
     elif old['reason'] != new['reason']:
       problems.append('changed: %s' % where)
