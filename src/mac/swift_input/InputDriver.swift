@@ -27,7 +27,9 @@ public final class InputDriver: NSObject {
     private let fields = NSMapTable<AnyObject, NSNumber>(
         keyOptions: [.weakMemory, .objectPointerPersonality], valueOptions: .strongMemory)
     private let link: MozcLink
-    private let core = Core()
+    private lazy var executor = Executor(host: self, core: Core())
+    private var core: Core { executor.core }
+    private var client: AnyObject? { executor.client }
     // The process-wide serial of this driver's latest IMK activation or
     // deactivation. A nested one changes it while IMK is still running.
     @objc public private(set) var switching: UInt64 = 0
@@ -83,7 +85,6 @@ public final class InputDriver: NSObject {
     public func claims(_ sender: AnyObject) -> Bool {
         Self.claimed === self && Self.claimedClient === sender
     }
-    private weak var client: AnyObject?
     private var timer: Timer?
 
     #if TITIQ_VERIFY_INSTANCE
@@ -95,7 +96,6 @@ public final class InputDriver: NSObject {
         setMode(core.mode.wireValue, client: client)
     }
     #endif
-    private var displayed: (Token, ListID)?
 
     @objc(activate:)
     public func activate(_ sender: AnyObject) {
@@ -111,7 +111,7 @@ public final class InputDriver: NSObject {
         fields.setObject(NSNumber(value: field), forKey: sender)
         let owner = Owner(controller: controller, field: FieldID(field),
                           activation: ActivationID(Self.next()))
-        client = sender
+        executor.client = sender
         Self.active = self
         let live = Set(fields.objectEnumerator()?.allObjects.compactMap {
             ($0 as? NSNumber).map { FieldID($0.uint64Value) }
@@ -128,9 +128,7 @@ public final class InputDriver: NSObject {
     public func deactivate(_ sender: AnyObject) {
         guard Self.active === self, sender === client, let owner = core.owner else { return }
         Self.active = nil
-        timer?.invalidate()
-        timer = nil
-        displayed = nil
+        executor.leave()
         run(.deactivate(owner), sender)
         if Self.active !== self { link.deactivate(client: sender) }
     }
@@ -176,7 +174,7 @@ public final class InputDriver: NSObject {
         run(.registerWord(owner), sender)
     }
 
-    private func openEmptyWordRegister() {
+    func openEmptyWordRegister() {
         if let tool = ExternalAction.emptyWordRegister {
             _ = TitiqToolActions.launch(tool.mode, selection: tool.selection)
         }
@@ -204,7 +202,7 @@ public final class InputDriver: NSObject {
     @objc(candidate:kind:category:identifier:value:client:)
     public func select(_ id: UInt64, kind: Int32, category: Int32, identifier: Int32,
                        value: String, client sender: AnyObject) {
-        guard let (token, list) = displayed, list.rawValue == id, owns(token.owner, sender),
+        guard let (token, list) = executor.displayed, list.rawValue == id, owns(token.owner, sender),
               let category = CandidateCategory(rawValue: category),
               let kind = CandidateAction.Kind(rawValue: kind) else { return }
         let action = CandidateAction(list: list, kind: kind, category: category,
@@ -215,129 +213,51 @@ public final class InputDriver: NSObject {
     @discardableResult
     private func run(_ initial: Event.Kind, _ sender: AnyObject,
                      key: NSEvent? = nil, time: UInt64? = nil) -> Disposition? {
-        var event = Event(uptimeNanoseconds: time ?? DispatchTime.now().uptimeNanoseconds, kind: initial)
-        #if TITIQ_SWIFT_TRACE
-        defer {
-            // The field that ran still holds the driver, and no activation
-            // comes in while the probe asks it.
-            let serial = switching
-            SecureProbe.observe(initial, sender) { [unowned self] in switching == serial && claims(sender) }
-        }
-        #endif
-        while true {
-            #if TITIQ_SWIFT_TRACE
-            TitiqTrace("event \(Trace.event(event.kind)) \(core.traceState)")
-            #endif
-            let step = core.reduce(event)
-            #if TITIQ_SWIFT_TRACE
-            TitiqTrace("step \(Trace.step(step)) \(core.traceState)")
-            #endif
-            switch step {
-            case .perform(let effect):
-                let result = execute(effect, sender, key)
-                event = Event(uptimeNanoseconds: DispatchTime.now().uptimeNanoseconds, kind: result)
-            case .finish(let disposition): return disposition
-            case .idle: return nil
-            case .openEmptyWordRegister:
-                openEmptyWordRegister()
-                return nil
-            }
-        }
+        executor.run(initial, sender, key: key, time: time)
     }
+}
 
-    private func execute(_ effect: Effect, _ sender: AnyObject, _ key: NSEvent?) -> Event.Kind {
-        func valid(_ token: Token) -> Bool { client === sender && core.isCurrent(token) }
-        let host = HostAdapter(capabilities: core.capabilities)
-        switch effect {
-        case .prepare(let token):
-            return HostAdapter.prepare(sender, token: token, current: { valid(token) },
-                                       suppressSuggestion: TitiqSuppressSuggestion, configure: { caps in
-                link.configure(client: sender, capabilities: caps, mode: core.mode)
-            })
-        case .refreshSettings(let token, let caps):
-            guard valid(token) else { return .settingsRefreshed(token, nil) }
-            let settings = link.configure(client: sender, capabilities: caps, mode: core.mode)
-            return .settingsRefreshed(token, valid(token) ? settings : nil)
-        case .external(let token, .open(let url)):
-            guard valid(token) else { return .externalDone(token) }
-            let bundle = TitiqFieldBundle(sender)
-            if valid(token) { _ = TitiqToolActions.open(url, from: bundle) }
-            return .externalDone(token)
-        case .external(let token, let action):
-            if let tool = action.launch(current: valid(token), normal: host.protection == .normal) {
-                _ = TitiqToolActions.launch(tool.mode, selection: tool.selection)
-            }
-            return .externalDone(token)
-        case .recover(let token, let query):
-            return .recovered(token, host.recover(query, client: sender) { valid(token) })
-        case .observe(let token):
-            let observation = host.observe(sender) { valid(token) }
-            // The caret can still become readable in the check before a write.
-            if case .normal(_, let caret) = observation, caret != .forbidden, valid(token) {
-                let length = host.documentLength(sender) { valid(token) }
-                core.observeLength(length, for: token)
-            }
-            return .observed(token, observation)
-        case .readSelection(let token, let protection):
-            let value = host.selection(sender, protection: protection) { valid(token) }
-            return .readSelection(token, protection, value)
-        case .check(let token, let proof):
-            return .checked(token, host.check(proof, in: sender) { valid(token) })
-        case .send(let request):
-            return call(request, sender, key)
-        case .write(let plan):
-            let outcome = host.apply(plan, to: sender, current: { valid(plan.token) },
-                                     issue: { self.core.issuePermit(plan) })
-            return .wrote(plan.token, plan.ordinal, outcome)
-        case .present(let token, let presentation):
-            guard valid(token) else { return .presented(token, succeeded: false) }
-            switch presentation {
-            case .showCandidates(let list, _, _, _, _): displayed = (token, list)
-            case .hideCandidates: displayed = nil
-            case .mode: break
-            }
-            return .presented(token, succeeded: link.present(presentation, client: sender))
-        case .schedule(let token, let schedule):
-            timer?.invalidate()
-            timer = nil
-            switch schedule {
-            case .cancel(let id): return .scheduled(token, id, succeeded: true)
-            case .reserve(let id, _, let due):
-                let now = DispatchTime.now().uptimeNanoseconds
-                let delay = Double(due > now ? due - now : 0) / 1_000_000_000
-                let task = Timer(timeInterval: delay, repeats: false) { [weak self] _ in
-                    MainActor.assumeIsolated {
-                        guard let self, let current = self.client, self.owns(token.owner, current) else { return }
-                        self.run(.correctionDue(token, id), current)
-                    }
-                }
-                timer = task
-                RunLoop.main.add(task, forMode: .common)
-                return .scheduled(token, id, succeeded: true)
-            }
-        }
+// The product's world for the executor: IMK's field, MozcLink, the renderer,
+// AppKit's timer and the tools.
+extension InputDriver: ExecutorHost {
+    var secureInput: () -> Bool { HostAdapter.secureInput }
+    var reconversionLength: UInt32 { link.reconversionLength }
+    func suppressSuggestion() -> Bool { TitiqSuppressSuggestion() }
+    func configure(client: AnyObject, capabilities: FieldCapabilities, mode: InputMode) -> InputSettings? {
+        link.configure(client: client, capabilities: capabilities, mode: mode)
     }
-
-    private func call(_ request: Request, _ sender: AnyObject, _ key: NSEvent?) -> Event.Kind {
-        let token = request.token
-        let cancelled = Event.Kind.cancelledBeforeCall(token, request.id)
-        func current() -> Bool { core.isCurrent(token) && client === sender }
-        guard current() else { return cancelled }
-        if request.changingOwner {
-            guard link.prepare(), current() else { return cancelled }
-        }
-        let host = HostAdapter(capabilities: request.context.capabilities)
-        func sameTypingTarget() -> Bool {
-            guard let target = request.typingTarget else { return true }
-            return current() && host.matchesTypingTarget(target, client: sender, current: current)
-        }
-        guard let context = host.requestContext(sender, request: request,
-            reconversionLength: link.reconversionLength, current: current) else { return cancelled }
-        var actual = request
-        actual.context = context
-        guard sameTypingTarget(), current(), core.beginRequest(actual),
-              let reply = link.send(actual, event: key) else { return cancelled }
-        let verified = sameTypingTarget()
-        return .replied(token, request.id, reply, protection: host.protection, targetValid: verified)
+    func prepareConverter() -> Bool { link.prepare() }
+    func convert(_ request: Request, key: NSEvent?) -> Reply? { link.send(request, event: key) }
+    func present(_ presentation: Presentation, client: AnyObject) -> Bool {
+        link.present(presentation, client: client)
     }
+    func open(_ url: String, from client: AnyObject, current: () -> Bool) {
+        let bundle = TitiqFieldBundle(client)
+        if current() { _ = TitiqToolActions.open(url, from: bundle) }
+    }
+    func launch(mode: Int32, selection: String?) {
+        _ = TitiqToolActions.launch(mode, selection: selection)
+    }
+    func now() -> UInt64 { DispatchTime.now().uptimeNanoseconds }
+    func startTimer(after seconds: Double, _ fire: @escaping () -> Void) {
+        timer?.invalidate()
+        let task = Timer(timeInterval: seconds, repeats: false) { _ in
+            MainActor.assumeIsolated { fire() }
+        }
+        timer = task
+        RunLoop.main.add(task, forMode: .common)
+    }
+    func stopTimer() {
+        timer?.invalidate()
+        timer = nil
+    }
+    func holds(_ client: AnyObject) -> Bool { Self.active === self && claims(client) }
+    #if TITIQ_SWIFT_TRACE
+    // The field that ran still holds the driver, and no activation comes in
+    // while the probe asks it.
+    func didRun(_ initial: Event.Kind, _ client: AnyObject) {
+        let serial = switching
+        SecureProbe.observe(initial, client) { [unowned self] in switching == serial && claims(client) }
+    }
+    #endif
 }

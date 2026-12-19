@@ -64,12 +64,24 @@ func violation(_ name: String, at token: TokenSyntax) -> String? {
     if name == "TitiqMozcBridge", Scope(token).owner != "MozcLink" {
         return "access the conversion client only through MozcLink"
     }
-    if name == "send", let reference = token.parent?.as(DeclReferenceExprSyntax.self), callsMozc(reference) {
-        let scope = Scope(token)
-        guard scope.owner == "InputDriver", scope.function?.name.text == "call",
-              seen.insert(name).inserted else { return "send to Mozc only from InputDriver.call" }
-    }
+    if let reason = converterViolation(name, at: token) { return reason }
     if name == "Permit" || name == "issuePermit" { return permitViolation(name, at: token) }
+    return nil
+}
+
+// One call to Mozc, in the product's host, and one caller of the host's
+// converter call: the executor's call (#316).
+func converterViolation(_ name: String, at token: TokenSyntax) -> String? {
+    guard let reference = token.parent?.as(DeclReferenceExprSyntax.self) else { return nil }
+    let scope = Scope(token)
+    if name == "send", callsMozc(reference) {
+        guard scope.owner == "InputDriver", scope.function?.name.text == "convert",
+              seen.insert(name).inserted else { return "send to Mozc only from InputDriver.convert" }
+    }
+    if name == "convert" {
+        guard scope.owner == "Executor", scope.function?.name.text == "call",
+              seen.insert(name).inserted else { return "convert only from Executor.call" }
+    }
     return nil
 }
 
@@ -84,7 +96,7 @@ func permitViolation(_ name: String, at token: TokenSyntax) -> String? {
     if name == "Permit" {
         guard scope.owner == "Core", scope.function?.name.text == "issuePermit",
               seen.insert(name).inserted else { return "issue a permit only in Core.issuePermit" }
-    } else if scope.owner != "InputDriver" || !seen.insert(name).inserted {
+    } else if scope.owner != "Executor" || !seen.insert(name).inserted {
         return "request a permit only at execution"
     }
     return nil
@@ -109,7 +121,7 @@ for file in CommandLine.arguments.dropFirst() {
     }
 }
 
-for name in writes + ["Permit", "issuePermit", "send"] where !seen.contains(name) {
+for name in writes + ["Permit", "issuePermit", "send", "convert"] where !seen.contains(name) {
     print("error: missing checked entry point for \(name)")
     failed = true
 }

@@ -65,9 +65,9 @@ flowchart TD
 
 ## Swift で一打を追う
 
-[InputDriver.run](../src/mac/swift_input/InputDriver.swift) は主スレッドで出来事を
+[Executor.run](../src/mac/swift_input/Executor.swift) は主スレッドで出来事を
 [Core.reduce](../src/mac/swift_input/InputState.swift) に渡す。`Step.perform` が指す外部操作を一つ実行し、
-結果を次の出来事として戻す。キーへの返答は一度だけ行う。アプリへの照会中や書き込み中に別の通知が入ることもある。
+結果を次の出来事として戻す。製品では InputDriver が、試験では模型が、変換・表示・時計・道具の起動だけを `ExecutorHost` として差し替える（[#316](https://github.com/nissy/Titiq/issues/316)）。キーへの返答は一度だけ行う。アプリへの照会中や書き込み中に別の通知が入ることもある。
 
 編集の進行は `Core.state` が所有する。`EditStage` は要求や書き込みの進み具合も含み、
 `Core.phase` はそこから取り出す本文の状態。打鍵ごとに独立した編集を作らない。

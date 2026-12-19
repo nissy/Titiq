@@ -68,7 +68,7 @@ SPDX-License-Identifier: BSD-3-Clause
 
 ## 構成と一打の流れ
 
-Swift 版の入口は [IMKController.mm](../src/mac/swift_input/IMKController.mm)。[InputDriver.swift](../src/mac/swift_input/InputDriver.swift) の `run` が [Core.reduce](../src/mac/swift_input/InputState.swift) と外部操作の実行を交互に進める。
+Swift 版の入口は [IMKController.mm](../src/mac/swift_input/IMKController.mm)。[InputDriver.swift](../src/mac/swift_input/InputDriver.swift) が IMK の有効化と入力先の所有を受け持ち、[Executor.swift](../src/mac/swift_input/Executor.swift) の `run` が [Core.reduce](../src/mac/swift_input/InputState.swift) と外部操作の実行を交互に進める。変換・表示・時計・タイマー・道具の起動は `ExecutorHost` で、製品は InputDriver が受け持つ（[#316](https://github.com/nissy/Titiq/issues/316)）。
 
 ```mermaid
 flowchart LR
@@ -95,7 +95,7 @@ flowchart LR
    `await` を挟まず同期で一打を最後まで進める（run-to-completion）。別のイベントループは回さない。
 2. `Core.reduce` は時刻を含む [Event](../src/mac/swift_input/Contracts.swift) を受け、`Core` 内の編集状態を更新し、次に行う操作か終了を `Step` で返す。
    初期案の「純粋な遷移」から変わった点は、`reduce` 自身が状態を更新すること。外部操作の実行は引き続き分離している。
-3. `InputDriver.execute` は一つの `Effect` を実行する。本文の照合と書き込みは [HostAdapter](../src/mac/swift_input/HostAdapter.swift)、変換の要求と表示は [MozcLink](../src/mac/swift_input/MozcLink.swift) に渡す。結果を同じ操作番号の出来事にして次の遷移に渡す。
+3. `Executor.execute` は一つの `Effect` を実行する。本文の照合と書き込みは [HostAdapter](../src/mac/swift_input/HostAdapter.swift)、変換の要求と表示は [MozcLink](../src/mac/swift_input/MozcLink.swift) に渡す。結果を同じ操作番号の出来事にして次の遷移に渡す。
    SDK が呼び出し中に新しい編集を始める場合もあるため、同期実行中も再入後は必ず所有者を照合する。
 4. 終了時の `Disposition` で `handleEvent` に一度だけ返す。返却後に元の打鍵を処理しない。
    アプリからの確定要求、モード通知、候補操作、補正照会は独立した出来事で、元キーの返却権を持たない。
@@ -405,7 +405,7 @@ Swift は追加入力に新しい編集番号を発行し、変換に残った�
 
 | 持ち主 | 持つもの | 作成・更新・失効 |
 | --- | --- | --- |
-| [InputDriver](../src/mac/swift_input/InputDriver.swift) の `client` と `fields` | 現在の相手への弱い参照と、入力先ごとの `FieldID` | 有効化時に入力先を識別し、解放された欄の記録を整理。同じ相手だけでは同じ編集と認めない |
+| [Executor](../src/mac/swift_input/Executor.swift) の `client` と、[InputDriver](../src/mac/swift_input/InputDriver.swift) の `fields` | 現在の相手への弱い参照（InputDriver が有効化で設定）と、入力先ごとの `FieldID` | 有効化時に入力先を識別し、解放された欄の記録を整理。同じ相手だけでは同じ編集と認めない |
 | `InputDriver.active` と `serial` | 受け口間で共有する現在の進行役への弱い参照と採番用の値 | MainActor 上で管理。交代時は旧表示を止め、途中で別の有効化が成立したらそちらを優先。遅れた無効化で別の受け口を解除しない |
 | `Core.owner` と `active` | 受け口に結び付く欄と、現在有効かどうか | 操作の種類に応じて元の入力先と有効化番号を再照合する |
 | `ExecutionLedger` | [旧操作の完了待ち](#実行記録と古い結果)。結果の種類と照合に必要な番号、元の打鍵への返答、開始と再入制限の情報、単語登録の選択の有無（#261）。本文は持たない | 失効後も開始済みの操作の後始末まで残す。終了後に届く重複結果から操作を再生成しない |

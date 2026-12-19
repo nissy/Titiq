@@ -15,7 +15,7 @@
 # "inserted=0|1 insertcomp=0|1|- ends=<n>". Every word is unknown when the
 # trace does not show enough.
 #
-# The trace is read as the runs of InputDriver.run, which can nest: a run
+# The trace is read as the runs of Executor.run, which can nest: a run
 # starts with an event of an initial kind, alternates "step <effect>" and the
 # event that is its result, and always ends with step finish, idle or
 # openEmptyWordRegister. An event of an initial kind that arrives while a

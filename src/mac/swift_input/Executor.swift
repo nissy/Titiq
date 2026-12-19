@@ -1,0 +1,185 @@
+// Copyright 2026 Titiq contributors.
+// SPDX-License-Identifier: BSD-3-Clause
+
+import Foundation
+import TitiqBridge
+
+// What the executor asks of the world outside Core and the document: the
+// converter, the renderer, the clock, a timer and the tools. The document
+// itself is reached through HostAdapter only. The product's host is
+// InputDriver; the tests' is CoreRig, so both run this executor (#316).
+@MainActor
+protocol ExecutorHost: AnyObject {
+    // What a call carries from the event that started it, such as the key.
+    associatedtype Key
+    // Whether secure input is on, as HostAdapter reads it.
+    var secureInput: () -> Bool { get }
+    var reconversionLength: UInt32 { get }
+    func suppressSuggestion() -> Bool
+    func configure(client: AnyObject, capabilities: FieldCapabilities, mode: InputMode) -> InputSettings?
+    // Readies the converter for a new owner.
+    func prepareConverter() -> Bool
+    // The only call to the converter, from Executor.call.
+    func convert(_ request: Request, key: Key?) -> Reply?
+    func present(_ presentation: Presentation, client: AnyObject) -> Bool
+    func open(_ url: String, from client: AnyObject, current: () -> Bool)
+    func launch(mode: Int32, selection: String?)
+    func openEmptyWordRegister()
+    // Uptime in nanoseconds.
+    func now() -> UInt64
+    // One timer at most: starting one replaces the one before.
+    func startTimer(after seconds: Double, _ fire: @escaping () -> Void)
+    func stopTimer()
+    // Whether this input still holds `client`, beyond Core and the executor.
+    func holds(_ client: AnyObject) -> Bool
+    #if TITIQ_SWIFT_TRACE
+    func didRun(_ initial: Event.Kind, _ client: AnyObject)
+    #endif
+}
+
+// Runs what Core decides, one effect at a time, and gives Core each result.
+// Only Core decides what follows an external call, a nested one included.
+// Whatever a call needs is passed along it, never kept here, so a nested
+// run cannot take the key or the field of the one it interrupts.
+@MainActor
+final class Executor<Host: ExecutorHost> {
+    let core: Core
+    private unowned let host: Host
+    // The field the executor writes to, as the host's owner set it.
+    weak var client: AnyObject?
+    // The candidate list on screen, for the renderer's choices to name.
+    private(set) var displayed: (Token, ListID)?
+
+    init(host: Host, core: Core) {
+        self.host = host
+        self.core = core
+    }
+
+    // Ends the timer and the list of a field that is left.
+    func leave() {
+        host.stopTimer()
+        displayed = nil
+    }
+
+    @discardableResult
+    func run(_ initial: Event.Kind, _ sender: AnyObject,
+             key: Host.Key? = nil, time: UInt64? = nil) -> Disposition? {
+        var event = Event(uptimeNanoseconds: time ?? host.now(), kind: initial)
+        #if TITIQ_SWIFT_TRACE
+        defer { host.didRun(initial, sender) }
+        #endif
+        while true {
+            #if TITIQ_SWIFT_TRACE
+            TitiqTrace("event \(Trace.event(event.kind)) \(core.traceState)")
+            #endif
+            let step = core.reduce(event)
+            #if TITIQ_SWIFT_TRACE
+            TitiqTrace("step \(Trace.step(step)) \(core.traceState)")
+            #endif
+            switch step {
+            case .perform(let effect):
+                let result = execute(effect, sender, key)
+                event = Event(uptimeNanoseconds: host.now(), kind: result)
+            case .finish(let disposition): return disposition
+            case .idle: return nil
+            case .openEmptyWordRegister:
+                host.openEmptyWordRegister()
+                return nil
+            }
+        }
+    }
+
+    private func execute(_ effect: Effect, _ sender: AnyObject, _ key: Host.Key?) -> Event.Kind {
+        func valid(_ token: Token) -> Bool { client === sender && core.isCurrent(token) }
+        let adapter = HostAdapter(capabilities: core.capabilities, secureInput: host.secureInput)
+        switch effect {
+        case .prepare(let token):
+            return HostAdapter.prepare(sender, token: token, current: { valid(token) },
+                                       suppressSuggestion: host.suppressSuggestion, configure: { caps in
+                host.configure(client: sender, capabilities: caps, mode: core.mode)
+            })
+        case .refreshSettings(let token, let caps):
+            guard valid(token) else { return .settingsRefreshed(token, nil) }
+            let settings = host.configure(client: sender, capabilities: caps, mode: core.mode)
+            return .settingsRefreshed(token, valid(token) ? settings : nil)
+        case .external(let token, .open(let url)):
+            guard valid(token) else { return .externalDone(token) }
+            host.open(url, from: sender) { valid(token) }
+            return .externalDone(token)
+        case .external(let token, let action):
+            if let tool = action.launch(current: valid(token), normal: adapter.protection == .normal) {
+                host.launch(mode: tool.mode, selection: tool.selection)
+            }
+            return .externalDone(token)
+        case .recover(let token, let query):
+            return .recovered(token, adapter.recover(query, client: sender) { valid(token) })
+        case .observe(let token):
+            let observation = adapter.observe(sender) { valid(token) }
+            // The caret can still become readable in the check before a write.
+            if case .normal(_, let caret) = observation, caret != .forbidden, valid(token) {
+                let length = adapter.documentLength(sender) { valid(token) }
+                core.observeLength(length, for: token)
+            }
+            return .observed(token, observation)
+        case .readSelection(let token, let protection):
+            let value = adapter.selection(sender, protection: protection) { valid(token) }
+            return .readSelection(token, protection, value)
+        case .check(let token, let proof):
+            return .checked(token, adapter.check(proof, in: sender) { valid(token) })
+        case .send(let request):
+            return call(request, sender, key)
+        case .write(let plan):
+            let outcome = adapter.apply(plan, to: sender, current: { valid(plan.token) },
+                                        issue: { self.core.issuePermit(plan) })
+            return .wrote(plan.token, plan.ordinal, outcome)
+        case .present(let token, let presentation):
+            guard valid(token) else { return .presented(token, succeeded: false) }
+            switch presentation {
+            case .showCandidates(let list, _, _, _, _): displayed = (token, list)
+            case .hideCandidates: displayed = nil
+            case .mode: break
+            }
+            return .presented(token, succeeded: host.present(presentation, client: sender))
+        case .schedule(let token, let schedule):
+            // A schedule replaces the reservation before, whatever its number.
+            host.stopTimer()
+            switch schedule {
+            case .cancel(let id): return .scheduled(token, id, succeeded: true)
+            case .reserve(let id, _, let due):
+                let now = host.now()
+                let delay = Double(due > now ? due - now : 0) / 1_000_000_000
+                // Both stay held while the due correction runs, whatever it
+                // releases; neither is held while it waits.
+                host.startTimer(after: delay) { [weak self, weak host] in
+                    guard let self, let host, let current = client, core.owner == token.owner,
+                          host.holds(current) else { return }
+                    withExtendedLifetime(host) { self.run(.correctionDue(token, id), current) }
+                }
+                return .scheduled(token, id, succeeded: true)
+            }
+        }
+    }
+
+    private func call(_ request: Request, _ sender: AnyObject, _ key: Host.Key?) -> Event.Kind {
+        let token = request.token
+        let cancelled = Event.Kind.cancelledBeforeCall(token, request.id)
+        func current() -> Bool { core.isCurrent(token) && client === sender }
+        guard current() else { return cancelled }
+        if request.changingOwner {
+            guard host.prepareConverter(), current() else { return cancelled }
+        }
+        let adapter = HostAdapter(capabilities: request.context.capabilities, secureInput: host.secureInput)
+        func sameTypingTarget() -> Bool {
+            guard let target = request.typingTarget else { return true }
+            return current() && adapter.matchesTypingTarget(target, client: sender, current: current)
+        }
+        guard let context = adapter.requestContext(sender, request: request,
+            reconversionLength: host.reconversionLength, current: current) else { return cancelled }
+        var actual = request
+        actual.context = context
+        guard sameTypingTarget(), current(), core.beginRequest(actual),
+              let reply = host.convert(actual, key: key) else { return cancelled }
+        let verified = sameTypingTarget()
+        return .replied(token, request.id, reply, protection: adapter.protection, targetValid: verified)
+    }
+}

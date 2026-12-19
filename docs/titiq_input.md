@@ -269,7 +269,7 @@ For an uninterrupted edit, the [Objective-C++ controller](../src/mac/mozc_imk_in
 checks for the end of the mark using its range alone. [Preparing the request](../src/mac/mozc_imk_input_controller.mm#L1281-L1302)
 can separately read the selection. In Swift, [observing an ordinary key](../src/mac/swift_input/HostAdapter.swift#L81-L92)
 also queries the selection when allowed. Unless that query is forbidden,
-[InputDriver](../src/mac/swift_input/InputDriver.swift#L190-L197) asks for the document length.
+[Executor](../src/mac/swift_input/Executor.swift) asks for the document length.
 Under protection, both paths limit this check to the marked range.
 
 ### Candidate windows when switching input fields on Mac
