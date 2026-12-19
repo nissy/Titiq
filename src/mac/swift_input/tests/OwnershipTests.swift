@@ -22,7 +22,7 @@ struct OwnershipTests {
             second = try CoreRig(live: live)
             third = try CoreRig(live: live)
             for rig in [first, second, third] {
-                rig.executor.release()
+                rig.executor.release(retaken: { false })
                 rig.executor.client = nil
             }
         }
@@ -134,14 +134,17 @@ struct OwnershipTests {
     }
 
     // IMK deactivates A's field, and activates it again for A while A
-    // leaves: A holds it, and its display stays up.
-    @Test func aNestedReactivationKeepsTheLeavingInput() throws {
+    // leaves, as the timer stops or as Core leaves: A holds it, Core stays
+    // with it, and its display stays up.
+    @Test(arguments: [false, true])
+    func aNestedReactivationKeepsTheLeavingInput(duringStop: Bool) throws {
         let world = try World()
         let field = FakeDocument()
         #expect(try world.activate(world.first, field))
-        world.first.holding.duringDeactivate = { _ in
+        let nested: (CoreRig) -> Void = { _ in
             do { #expect(try world.activate(world.first, field)) } catch { Issue.record(error) }
         }
+        if duringStop { world.first.holding.duringStop = nested } else { world.first.holding.duringDeactivate = nested }
         try world.deactivate(world.first, field)
         #expect(world.first.core.active, "Core took the field again")
         #expect(world.ownership.active === world.first)
@@ -268,7 +271,7 @@ extension CoreRig: OwnershipHolder {
     // The executor entry Ownership takes for a field still there (#353).
     func deactivate() throws {
         page = nil
-        try scripted([]) { executor.deactivate(client(document)) }
+        try scripted([]) { executor.deactivate(client(document), retaken: { false }) }
     }
 
     // Preserve the identity of each field across A → B → A. A repeated
@@ -309,7 +312,7 @@ extension OwnershipTests {
         try #require(rig.core.candidates != nil)
         rig.clearLog()
         let reads = (gone.textReads, gone.selectedRangeReads)
-        rig.executor.release()
+        rig.executor.release(retaken: { false })
         #expect(rig.log.isEmpty && rig.writes.isEmpty && rig.session.requests.isEmpty)
         #expect(gone.textReads == reads.0 && gone.selectedRangeReads == reads.1)
         #expect(rig.core.owner == nil && !rig.core.active && rig.core.phase.mark == nil)
@@ -370,7 +373,7 @@ extension OwnershipTests {
         try rig.key(.shiftCharacter, scriptedReply("A", mode: .halfASCII, comeback: .hiragana))
         try #require(rig.core.mode == .halfASCII)
         if released {
-            rig.executor.release()
+            rig.executor.release(retaken: { false })
             #expect(rig.core.mode == .halfASCII, "kept for the next activation to restore")
         }
         rig.clearLog()

@@ -108,11 +108,12 @@ final class Ownership<Holder: OwnershipHolder> {
     // touching it (#346).
     private func end(_ holder: Holder) {
         active = nil
+        let retaken = { [unowned self] in active === holder }
         if let field = holder.field {
-            holder.executor.deactivate(field)
-            if active !== holder { holder.didLeave(field) }
+            holder.executor.deactivate(field, retaken: retaken)
+            if !retaken() { holder.didLeave(field) }
         } else {
-            holder.executor.release()
+            holder.executor.release(retaken: retaken)
         }
     }
 }
