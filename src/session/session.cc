@@ -1436,6 +1436,23 @@ uint64_t& Session::LastCommitLearning() {
 
 bool Session::HasUndoContext() const { return !undo_contexts_.empty(); }
 
+bool Session::ClientRevisionChanged(const commands::Command& command) const {
+  const commands::Input& input = command.input();
+  return input.has_context() && input.context().has_revision() &&
+         client_revision_.has_value() &&
+         *client_revision_ != input.context().revision();
+}
+
+void Session::FollowClientRevision(const commands::Command& command) {
+  const commands::Input& input = command.input();
+  if (!input.has_context() || !input.context().has_revision()) return;
+  if (ClientRevisionChanged(command)) {
+    ClearUndoContext();
+    ConfirmPendingDirectCommitLearning("client_revision_changed");
+  }
+  client_revision_ = input.context().revision();
+}
+
 bool Session::IsCancelKeyForCompositionOrConversion(
     const commands::KeyEvent& key) const {
   const keymap::KeyMapManager* keymap = &context_->GetKeyMapManager();
@@ -1457,7 +1474,7 @@ bool Session::IsCancelKeyForCompositionOrConversion(
 
 void Session::MaybeSetUndoStatus(commands::Command* command,
                                  const UndoEntry* committed) const {
-  if (HasUndoContext()) {
+  if (HasUndoContext() && !ClientRevisionChanged(*command)) {
     command->mutable_output()->mutable_status()->set_undo_available(true);
   }
   // A direct or combined result may not represent the reversible commit.
@@ -1708,6 +1725,13 @@ bool Session::SendCommand(commands::Command* command) {
     return SendKeyInternal(command, /*toggle_hiragana_katakana=*/true);
   }
   const InputPersistenceScope persistence(*this, command);
+  // A status query asks, as TEST_SEND_KEY and PREPARE_UNDO do: the next
+  // command that acts follows the revision (client.cc keeps it out of the
+  // replay history for the same reason).
+  if (command->input().command().type() !=
+      commands::SessionCommand::GET_STATUS) {
+    FollowClientRevision(*command);
+  }
   // An ordinary focus-loss SUBMIT suppresses prediction/segment learning,
   // but still records an explicit Zenz turn-down or its withdrawal (#167).
   // Its synthetic bit is not a declaration from the host.
@@ -1982,7 +2006,8 @@ bool Session::TestSendKey(commands::Command* command) {
 
     // If undo context is empty, echoes back the key event so that it can be
     // handled by the application. b/5553298
-    if (key_command == keymap::PrecompositionState::UNDO && !HasUndoContext()) {
+    if (key_command == keymap::PrecompositionState::UNDO &&
+        (!HasUndoContext() || ClientRevisionChanged(*command))) {
       return pass_through();
     }
 
@@ -2001,6 +2026,7 @@ bool Session::SendKeyInternal(commands::Command* command,
                               const bool toggle_hiragana_katakana) {
   ZenzDebugOutput("[key]");
   const InputPersistenceScope persistence(*this, command);
+  FollowClientRevision(*command);
   zenz_key_fix_unseen_ = IsZenzFixUnseen();
   // A physical key always invalidates a suspended macro.
   CancelCommandSequence();
@@ -3835,7 +3861,8 @@ std::optional<commands::DeletionRange> Session::UndoRange(
 
 bool Session::PrepareUndo(commands::Command* command) const {
   const commands::Input& input = command->input();
-  if (!input.command().has_undo_id() || !SupportsUndo(context_->state())) {
+  if (!input.command().has_undo_id() || !SupportsUndo(context_->state()) ||
+      ClientRevisionChanged(*command)) {
     return true;
   }
   const auto range = UndoRange(input);

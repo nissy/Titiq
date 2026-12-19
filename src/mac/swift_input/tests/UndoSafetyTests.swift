@@ -622,22 +622,14 @@ extension UndoSafetyTests {
     enum Between: CaseIterable {
         case nothing, partialCommit
         case unmapped, unused, unanswered, directCharacter, directYen, click, submit, repeatedActivation, departure
+        case toolResult
     }
 
     private func perform(_ between: Between, _ rig: CoreRig) throws {
         let doc = rig.document
         switch between {
         case .nothing, .partialCommit: break
-        case .directYen:
-            rig.core.mode = .direct
-            try rig.key(.backslash)
-            try #require(rig.document.text == "服を\\")
-            rig.core.mode = .hiragana
-        case .directCharacter:
-            rig.core.mode = .direct
-            let answer = try rig.key(.character)
-            #expect(answer == .passThrough)
-            rig.core.mode = .hiragana
+        case .directYen, .directCharacter: try performDirect(between, rig)
         case .unmapped: try rig.key(.unmapped)
         case .unused: try rig.key(.delete, scriptedReply(consumed: false))
         case .unanswered: try rig.key(.delete, scriptedReply(consumed: nil, sent: false, error: nil))
@@ -647,7 +639,24 @@ extension UndoSafetyTests {
             try rig.activate(doc)
         case .click: try rig.notify(.click(rig.owner))
         case .submit: try rig.notify(.submit(rig.owner))
+        case .toolResult:
+            // A tool's text reaches the application without the converter (#328).
+            try rig.notify(.toolResult(rig.owner, scriptedReply(commit: "着", consumed: nil)))
+            #expect(doc.text == "服を着")
         }
+    }
+
+    // A key in direct input: Titiq writes the yen sign, the application the rest.
+    private func performDirect(_ between: Between, _ rig: CoreRig) throws {
+        rig.core.mode = .direct
+        if between == .directYen {
+            try rig.key(.backslash)
+            try #require(rig.document.text == "服を\\")
+        } else {
+            let answer = try rig.key(.character)
+            #expect(answer == .passThrough)
+        }
+        rig.core.mode = .hiragana
     }
 
     @Test(arguments: [false, true], Between.allCases)

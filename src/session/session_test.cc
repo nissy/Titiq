@@ -28805,6 +28805,179 @@ TEST_F(FirstConvertKeyTest, PunctuationTakesOverTheLearningOfItsCommit) {
   }
 }
 
+// A changed client revision says the caret may have left the commit: a key,
+// a click or a tool's text the application took without Session (#328).
+// Session's text Undo and learning revert end with it, as the client's own
+// Undo does; no text is read, so the same word elsewhere is no answer
+// either. A probe does not change what it asks about.
+TEST_F(FirstConvertKeyTest, ClientRevisionChangeEndsUndoAndLearning) {
+  enum class Before {
+    kSame,
+    kChanged,
+    kNoRevision,
+    kProbe,
+    kPreview,
+    kStatusThenSame,
+    kStatusThenChanged
+  };
+  enum class Commit { kEnterOnly, kEnter, kPunctuation };
+  auto& history = engine_->GetModulesForTesting().GetUserHistoryStorage();
+  const auto frequency = [&](absl::string_view key, absl::string_view value) {
+    const auto entry = history.Lookup(key, value);
+    return entry && !entry->removed() ? entry->suggestion_freq() : 0;
+  };
+  const auto with_revision = [&](std::optional<int32_t> revision) {
+    if (revision) {
+      command_.mutable_input()->mutable_context()->set_revision(*revision);
+    }
+  };
+  const auto key = [&](Session& session, absl::string_view name,
+                       std::optional<int32_t> revision = 1) {
+    if (!SetSendKeyCommand(name, &command_)) return false;
+    with_revision(revision);
+    return session.SendKey(&command_);
+  };
+  for (const bool live : {false, true}) {
+    for (const Commit commit :
+         {Commit::kEnterOnly, Commit::kEnter, Commit::kPunctuation}) {
+      for (const Before before :
+           {Before::kSame, Before::kChanged, Before::kNoRevision,
+            Before::kProbe, Before::kPreview, Before::kStatusThenSame,
+            Before::kStatusThenChanged}) {
+        // Live conversion learns a punctuation commit later (as in
+        // PunctuationTakesOverTheLearningOfItsCommit, live is off for it).
+        if (live && commit == Commit::kPunctuation) continue;
+        SCOPED_TRACE(absl::StrCat("live=", live,
+                                  " commit=", static_cast<int>(commit),
+                                  " before=", static_cast<int>(before)));
+        engine_->ClearUserHistory();
+        engine_->ClearUserPrediction();
+        engine_->Wait();
+        config_.set_history_learning_level(config::Config::DEFAULT_HISTORY);
+        config_.set_use_live_conversion(live);
+        config_.set_preserve_learning_on_commit_undo(false);
+        config_.set_use_direct_commit(commit == Commit::kPunctuation);
+        config_.set_direct_commit_key(config::Config::DIRECT_COMMIT_TOUTEN);
+        Session session(*engine_);
+        Start(session, "");
+        for (const char c : std::string("kyouha")) {
+          ASSERT_TRUE(key(session, std::string(1, c)));
+        }
+        ASSERT_TRUE(key(session, "Space"));
+        ASSERT_TRUE(
+            key(session, commit == Commit::kPunctuation ? "," : "Enter"));
+        ASSERT_TRUE(command_.output().has_result());
+        std::string value = command_.output().result().value();
+        if (commit == Commit::kPunctuation) {
+          ASSERT_TRUE(absl::EndsWith(value, "、")) << value;
+          value.resize(value.size() - strlen("、"));
+        }
+        ASSERT_EQ(frequency("きょうは", value), 1);
+        if (commit == Commit::kEnter) {
+          ASSERT_TRUE(key(session, "k"));
+          ASSERT_TRUE(key(session, "Backspace"));
+          ASSERT_EQ(session.context().state(), ImeContext::PRECOMPOSITION);
+        }
+        bool reverted = true;
+        std::optional<int32_t> revision = 1;
+        switch (before) {
+          case Before::kSame:
+            break;
+          case Before::kChanged:
+            revision = 2;
+            reverted = false;
+            break;
+          case Before::kNoRevision:
+            revision = std::nullopt;
+            break;
+          case Before::kProbe:
+            // Asked under another revision, it changes nothing.
+            ASSERT_TRUE(SetSendKeyCommand("Backspace", &command_));
+            with_revision(2);
+            ASSERT_TRUE(session.TestSendKey(&command_));
+            break;
+          case Before::kPreview:
+            SetSendCommandCommand(commands::SessionCommand::PREPARE_UNDO,
+                                  &command_);
+            command_.mutable_input()->mutable_command()->set_undo_id(1);
+            with_revision(2);
+            ASSERT_TRUE(session.SendCommand(&command_));
+            EXPECT_FALSE(command_.output().has_deletion_range());
+            break;
+          case Before::kStatusThenSame:
+          case Before::kStatusThenChanged:
+            // A status query asks; the old Undo is not offered under it.
+            SetSendCommandCommand(commands::SessionCommand::GET_STATUS,
+                                  &command_);
+            with_revision(2);
+            ASSERT_TRUE(session.SendCommand(&command_));
+            EXPECT_FALSE(command_.output().status().undo_available());
+            if (before == Before::kStatusThenChanged) {
+              revision = 2;
+              reverted = false;
+            }
+            break;
+        }
+        ASSERT_TRUE(key(session, "Backspace", revision));
+        EXPECT_EQ(frequency("きょうは", value), reverted ? 0 : 1);
+      }
+    }
+  }
+}
+
+// Text Undo ends with a changed revision: its preview, the probe of its key
+// and the Undo itself find nothing, and the commit's learning stays.
+TEST_F(FirstConvertKeyTest, ClientRevisionChangeEndsTextUndo) {
+  auto& history = engine_->GetModulesForTesting().GetUserHistoryStorage();
+  const auto frequency = [&](absl::string_view key, absl::string_view value) {
+    const auto entry = history.Lookup(key, value);
+    return entry && !entry->removed() ? entry->suggestion_freq() : 0;
+  };
+  for (const bool changed : {false, true}) {
+    SCOPED_TRACE(absl::StrCat("changed=", changed));
+    engine_->ClearUserHistory();
+    engine_->ClearUserPrediction();
+    engine_->Wait();
+    config_.set_history_learning_level(config::Config::DEFAULT_HISTORY);
+    config_.set_use_live_conversion(false);
+    config_.set_preserve_learning_on_commit_undo(false);
+    Session session(*engine_);
+    Start(session, "");
+    commands::Capability capability;
+    capability.set_text_deletion(commands::Capability::DELETE_PRECEDING_TEXT);
+    session.set_client_capability(capability);
+    for (const absl::string_view name : {"h", "a", "s", "h", "i", "Space",
+                                         "Enter"}) {
+      ASSERT_TRUE(SetSendKeyCommand(name, &command_));
+      command_.mutable_input()->mutable_context()->set_revision(1);
+      ASSERT_TRUE(session.SendKey(&command_));
+    }
+    const auto result = command_.output().result();
+    ASSERT_EQ(frequency("はし", result.value()), 1);
+    const int32_t revision = changed ? 2 : 1;
+
+    ASSERT_TRUE(SetSendKeyCommand("Ctrl Backspace", &command_));
+    command_.mutable_input()->mutable_context()->set_revision(revision);
+    ASSERT_TRUE(session.TestSendKey(&command_));
+    EXPECT_EQ(command_.output().consumed(), !changed);
+
+    SetSendCommandCommand(commands::SessionCommand::PREPARE_UNDO, &command_);
+    command_.mutable_input()->mutable_command()->set_undo_id(
+        result.undo_id());
+    command_.mutable_input()->mutable_context()->set_revision(revision);
+    ASSERT_TRUE(session.SendCommand(&command_));
+    EXPECT_EQ(command_.output().has_deletion_range(), !changed);
+
+    SetSendCommandCommand(commands::SessionCommand::UNDO, &command_);
+    command_.mutable_input()->mutable_command()->set_undo_id(
+        result.undo_id());
+    command_.mutable_input()->mutable_context()->set_revision(revision);
+    ASSERT_TRUE(session.SendCommand(&command_));
+    EXPECT_EQ(command_.output().has_deletion_range(), !changed);
+    EXPECT_EQ(frequency("はし", result.value()), changed ? 1 : 0);
+  }
+}
+
 // Backspace after a commit reverts its learning, also once characters typed
 // after it were deleted (b8690065): they never reached the application, so
 // that Backspace deletes the commit's text. The same rule holds right after
