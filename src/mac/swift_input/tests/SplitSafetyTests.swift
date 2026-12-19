@@ -1291,6 +1291,9 @@ struct CombinedCommitTests {
                 #expect(doc.text == "前" + operation.converted + "後")
                 #expect(doc.markedText == operation.converted)
             } else {
+                // Known limit: the rest いい天気 is lost. Protection that
+                // starts or ends here is #257. The other changes have no
+                // Issue of their own yet (#317).
                 #expect(doc.text == "前今日は後")
                 #expect(doc.mark == nil)
                 #expect(doc.selection == (change == .evernoteMoved ? 5..<5 :
@@ -1512,6 +1515,8 @@ extension SplitSafetyTests {
                     rig.beforeWrite = { (_: CoreRig) in hide() }
                 } else { hide() }
                 // The application gets the key back once the rest is gone.
+                // Known limit where the report contradicts (!waits): the
+                // rest 箸 is lost, as with a stale mark in Word (#217).
                 let answer = try rig.drive(.key(rig.owner, key), reply: nil, then: nil)
                 #expect(answer == (waits ? .consumed : .passThrough), "\(report) \(key)")
                 #expect(pending(rig) == (waits ? "箸" : nil), "\(report) \(key)")

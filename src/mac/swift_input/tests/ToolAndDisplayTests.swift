@@ -194,3 +194,54 @@ struct ToolAndDisplayTests {
         }
     }
 }
+
+// #317: a tool result that arrives while a key is under way, or while a mark
+// waits for recovery, is dropped (Core.receive, .toolResult). It writes
+// nothing, and the next key ends exactly as it does without the result.
+extension ToolAndDisplayTests {
+    enum RejectedToolResult: CaseIterable { case duringSend, duringWrite, recovering }
+
+    struct Outcome: Equatable {
+        let text: String
+        let marked: String?
+        let log: [CoreRig.Action]
+    }
+
+    @MainActor
+    @Test(arguments: [false, true], RejectedToolResult.allCases)
+    func rejectedToolResultLeavesTheNextKeyAsWithout(live: Bool, arrival: RejectedToolResult) throws {
+        let with = try nextKey(live: live, arrival: arrival, deliver: true)
+        let without = try nextKey(live: live, arrival: arrival, deliver: false)
+        #expect(with == without)
+        #expect(!(with?.text.contains("新") ?? true))
+    }
+
+    @MainActor
+    private func nextKey(live: Bool, arrival: RejectedToolResult, deliver: Bool) throws -> Outcome? {
+        let rig = try CoreRig(live: live)
+        var delivered = 0
+        let result: CoreRig.Hook = { driver in
+            guard deliver, delivered == 0 else { return }
+            delivered += 1
+            let before = (driver.writes.count, driver.document.text)
+            try driver.notify(.toolResult(driver.owner, scriptedReply(commit: "新", consumed: nil)))
+            #expect(driver.writes.count == before.0 && driver.document.text == before.1, "\(arrival)")
+        }
+        switch arrival {
+        case .duringSend: rig.duringSend = result
+        case .duringWrite: rig.duringWrite = result
+        case .recovering: rig.nextWriteUnconfirmed = true
+        }
+        try rig.key(.character, scriptedReply("にほん", live: live))
+        rig.duringSend = nil
+        rig.duringWrite = nil
+        if arrival == .recovering {
+            guard case .recovering = rig.core.phase else { Issue.record("no recovery \(rig.log)"); return nil }
+            try result(rig)
+        }
+        #expect(delivered == (deliver ? 1 : 0), "\(arrival)")
+        rig.clearLog()
+        try rig.key(.return, scriptedReply(commit: "日本", live: live))
+        return Outcome(text: rig.document.text, marked: rig.document.markedText, log: rig.log)
+    }
+}
