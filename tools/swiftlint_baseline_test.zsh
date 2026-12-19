@@ -2,9 +2,9 @@
 # Copyright 2026 Titiq contributors.
 # SPDX-License-Identifier: BSD-3-Clause
 #
-# Counterexamples for tools/swiftlint_baseline.py (#315): the baseline hides
-# only the violations it lists, the way its rules say, and write and move
-# never add one.
+# Counterexamples for tools/swiftlint_baseline.py (#315, #361): the baseline
+# hides only the violations it lists, no number may rise, a fall must be
+# recorded, and write and move never add one.
 #
 #   swiftlint_baseline_test.zsh [python]
 emulate -L zsh
@@ -46,20 +46,20 @@ fn() {
   print -- "}"
 }
 sample() { print -l -- "$@" > src/sample.swift; }
-value() { "$python" -c "import json,sys; print([i['value'] for i in json.load(open('baseline.json')) if i['rule'] == sys.argv[1]][0])" $1; }
 
 sample "$(fn both 12 60)" 'let ab = 1'
 run write
 cp baseline.json listed.json
 expect "listed violations" pass
-readonly length=$(value function_body_length)
-readonly limit=$(( (length * 6 + 4) / 5 ))
 sample "$(fn both 13 60)" 'let ab = 1'
 expect "a listed complexity that rises" fail
-sample "$(fn both 12 $(( 60 + limit - length )))" 'let ab = 1'
-expect "a listed long function up to a fifth longer" pass
-sample "$(fn both 12 $(( 61 + limit - length )))" 'let ab = 1'
-expect "a listed long function more than a fifth longer" fail
+sample "$(fn both 12 61)" 'let ab = 1'
+expect "a listed long function one line longer" fail
+sample "$(fn both 12 59)" 'let ab = 1'
+expect "a listed long function shorter, not recorded" fail
+run write >/dev/null
+expect "a shorter function recorded with write" pass
+cp listed.json baseline.json
 sample "$(fn both 12 60)" "$(fn other 0 60)" 'let ab = 1'
 expect "a new long function" fail
 sample "$(fn both 12 60)" 'let ab = 1' 'let ab = 1'
