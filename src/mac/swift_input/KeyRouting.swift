@@ -15,8 +15,7 @@ extension Core {
             && capabilities.contains([.selectedRange, .surroundingText])
     }
 
-    func send(_ kind: Request.Kind, _ frame: InputContext, then next: FollowUp = .finish,
-              approving original: Committed? = nil) -> Step {
+    func send(_ kind: Request.Kind, _ frame: InputContext, then next: FollowUp = .finish) -> Step {
         let options = InputSettings(mode: mode, liveConversion: settings.liveConversion,
                                     correctionContext: settings.correctionContext,
                                     yenAsBackslash: settings.yenAsBackslash)
@@ -36,7 +35,7 @@ extension Core {
             }
         }
         if case .reconvert = kind { request.reconversionCallback = facts.reconversionCallback }
-        return self.request(request, frame, then: next, approving: original)
+        return self.request(request, frame, then: next)
     }
 
     func route(_ frame: InputContext) -> Step {

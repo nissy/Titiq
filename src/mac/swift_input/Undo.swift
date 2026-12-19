@@ -155,7 +155,7 @@ extension Core {
         if result.accepted {
             recover(mark)
             facts.retryTap = false
-            return send(.undo(original.id), frame, approving: original)
+            return send(.undo(original.id), frame)
         }
         if result.inferredCaret == nil { mark.releaseOriginal() }
         guard let replacement = result.onFailure else {
