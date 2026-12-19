@@ -25,13 +25,13 @@ CASES = {
                     'check: the check lists something'),
     'times_zero': ({'steps': [{'type': 'ka'}, {'check': {'marked': 'か'}},
                               {'times': 0, 'steps': [{'chek': {'marked': 'か'}}]}]},
-                   'times runs its steps at least once'),
+                   'times runs 1 to 100 times'),
     'times_text': ({'steps': [{'type': 'ka'}, {'check': {'marked': 'か'}},
                               {'times': '2', 'steps': [{'check': {'marked': 'か'}}]}]},
-                   'times runs its steps at least once'),
+                   'times runs 1 to 100 times'),
     'times_true': ({'steps': [{'type': 'ka'}, {'check': {'marked': 'か'}},
                               {'times': True, 'steps': [{'check': {'marked': 'か'}}]}]},
-                   'times runs its steps at least once'),
+                   'times runs 1 to 100 times'),
     'empty_variants': ({'variants': {}, 'steps': [{'type': 'ka'}, {'check': {'marked': 'か'}}]},
                        'variants lists at least one configuration'),
     'misspelled_field': ({'require': ['zenz'], 'steps': [{'type': 'ka'}, {'check': {'marked': 'か'}}]},
@@ -48,10 +48,73 @@ CASES = {
                            'known_issue': {'why': 'test', 'checks': ['scenario']}}, OWN),
     'ordinary': ({'steps': [{'type': 'ka'}, {'check': {'marked': 'か'}}]}, None),
 }
+# Values read otherwise than written (#355): a count that sends nothing, a
+# need that is not the one named, a known issue that hides other failures.
+COUNT = 'repeat runs 1 to 100 times'
+for label, count in {'zero': 0, 'negative': -1, 'fraction': 1.5, 'point': 2.0, 'text': '2',
+                     'true': True, 'null': None, 'over': 101, 'huge': 10**10}.items():
+  CASES[f'repeat_{label}'] = ({'steps': [{'type': 'ka'}, {'key': 'Left', 'repeat': count},
+                                         {'check': {'marked': 'か'}}]}, COUNT)
+NEEDS = 'requires lists known needs once each: zenz'
+for label, need in {'capital': ['Zenz'], 'text': 'zenz', 'substring': 'notzenz', 'empty': [],
+                    'twice': ['zenz', 'zenz'], 'null': None, 'unknown': ['zenz', 'gpu']}.items():
+  CASES[f'requires_{label}'] = ({'requires': need,
+                                 'steps': [{'type': 'ka'}, {'check': {'marked': 'か'}}]}, NEEDS)
+CASES['times_without_steps'] = ({'steps': [{'type': 'ka'}, {'check': {'marked': 'か'}},
+                                           {'times': 2}]},
+                                'times repeats a nonempty list of steps')
+CASES['times_null_steps'] = ({'steps': [{'type': 'ka'}, {'check': {'marked': 'か'}},
+                                        {'times': 2, 'steps': None}]},
+                             'times repeats a nonempty list of steps')
+# A step that is not a step object, also inside times and next to hold_zenz.
+for label, steps in {'null_step': [{'type': 'ka'}, {'check': {'marked': 'か'}},
+                                   {'times': 2, 'steps': [None]}],
+                     'held_null_step': [{'type': 'ka'}, {'check': {'marked': 'か'}},
+                                        {'times': 1, 'steps': [None, {'hold_zenz': 'か'}]}],
+                     'text_step': [{'type': 'ka'}, 'Space', {'check': {'marked': 'か'}}],
+                     'null': None}.items():
+  CASES[f'steps_{label}'] = ({'steps': steps}, 'steps lists step objects')
+FAILING = [{'type': 'ka'}, {'check': {'marked': 'き'}}]
+MISSED = 'check: composition shows き'
+SHAPE = 'known_issue gives why and the exact checks it expects to fail'
+for label, known in {'empty_entry': {'why': 'test', 'checks': ['']},
+                     'no_checks': {'why': 'test', 'checks': []},
+                     'no_why': {'checks': [MISSED]},
+                     'text_checks': {'why': 'test', 'checks': MISSED},
+                     'twice_listed': {'why': 'test', 'checks': [MISSED, MISSED]},
+                     'unknown_field': {'why': 'test', 'checks': [MISSED], 'check': [MISSED]}}.items():
+  CASES[f'known_{label}'] = ({'steps': FAILING, 'known_issue': known}, SHAPE)
+CASES['known_partial'] = ({'steps': FAILING,
+                           'known_issue': {'why': 'test', 'checks': ['composition shows']}},
+                          'known_issue matches no check of the scenario: composition shows')
+# The editor's own checks are never the scenario's known issue.
+CASES['known_window'] = ({'steps': FAILING, 'known_issue': {
+    'why': 'test', 'checks': [MISSED, 'every posted key reached the editor']}},
+                         'known_issue matches no check of the scenario: '
+                         'every posted key reached the editor')
+# A value a check does not take is a mistake, not a failure to know.
+CASES['known_status_tag'] = ({'steps': [{'type': 'ka'}, {'check': {'status_tag': True}}],
+                              'known_issue': {'why': 'test',
+                                              'checks': ['check: status_tag takes false only']}},
+                             'check: status_tag takes false only')
+CASES['known_twice_made'] = ({'steps': FAILING + [FAILING[1]],
+                              'known_issue': {'why': 'test', 'checks': [MISSED]}},
+                             'known_issue matches more than one check: ' + MISSED)
+# name: (scenario, status): the known failure alone is KNOWN; with another
+# failure the scenario fails on that one.
+KNOWN = {
+    'known_exact': ({'steps': FAILING, 'known_issue': {'why': 'test', 'checks': [MISSED]}},
+                    'KNOWN'),
+    'known_and_new': ({'steps': FAILING + [{'check': {'text': 'き'}}],
+                       'known_issue': {'why': 'test', 'checks': [MISSED]}}, 'FAIL'),
+}
 # A scenario stopped by an exception before its first check keeps that
 # failure, and its retry: it did not run all its steps, so it cannot be
 # said to check nothing.
-STOPPED = {'exception_before_check': {'steps': [{'type': 5}, {'check': {'marked': 'か'}}]}}
+STOPPED = {'exception_before_check': {'steps': [{'type': 5}, {'check': {'marked': 'か'}}]},
+           # A known issue whose check was never reached changes nothing.
+           'exception_before_known': {'steps': [{'type': 5}, {'check': {'marked': 'き'}}],
+                                      'known_issue': {'why': 'test', 'checks': [MISSED]}}}
 # A failed comparison, with a line break in what it wanted.
 LINE_BREAK = {'line_break': {'steps': [{'type': 'ka'}, {'check': {'text': 'か\nき'}}]}}
 
@@ -66,6 +129,8 @@ def main():
     file.write_text(json.dumps([{'name': name, **scenario}
                                 for name, (scenario, _) in CASES.items()] +
                                [{'name': name, **scenario} for name, scenario in STOPPED.items()] +
+                               [{'name': name, **scenario}
+                                for name, (scenario, _) in KNOWN.items()] +
                                [{'name': name, **scenario}
                                 for name, scenario in LINE_BREAK.items()]))
     out = root / 'results'
@@ -99,7 +164,17 @@ def main():
       report = json.loads(path.read_text()) if path.exists() else {}
       missed = [c['what'] for c in report.get('checks', []) if not c.get('ok')]
       if not (report.get('status') == 'FAIL' and any(m.startswith('exception') for m in missed)
-              and OWN not in missed):
+              and OWN not in missed and not any(m.startswith('known_issue') for m in missed)
+              # An exception is retried, a known issue or not.
+              and (out / f'{name}.first_try').exists()):
+        failed.append(f'{name}: {report.get("status", "no report")} {missed}')
+    for name, (_, status) in KNOWN.items():
+      path = out / name / 'result.json'
+      report = json.loads(path.read_text()) if path.exists() else {}
+      missed = [c['what'] for c in report.get('checks', []) if not c.get('ok')]
+      # Each failure is the scenario's own comparison, not a mistake in it.
+      if (report.get('status') != status or
+          any(m.startswith('known_issue') for m in missed)):
         failed.append(f'{name}: {report.get("status", "no report")} {missed}')
     # verify.zsh counts the lines that start with a verdict: a value with a
     # line break stays on its own report line.
@@ -111,7 +186,8 @@ def main():
     for line in failed:
       print(f'FAIL scenario_errors {line}')
     if not failed:
-      print(f'PASS scenario_errors: {len(CASES) + len(STOPPED) + len(LINE_BREAK)} scenarios')
+      print(f'PASS scenario_errors: '
+            f'{len(CASES) + len(STOPPED) + len(KNOWN) + len(LINE_BREAK)} scenarios')
     return 1 if failed else 0
 
 

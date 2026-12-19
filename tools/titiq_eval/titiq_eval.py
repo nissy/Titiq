@@ -357,7 +357,8 @@ def typed_scenario(item, romaji, zenz, zenz_config=None):
     # fast the machine is.
     steps += [{'wait_zenz': 15}, {'check': {'zenz_settled': True}, 'label': 'zenz'}]
   steps += [{'key': 'Enter'}, {'check': {'committed': item['expected'][0]}, 'label': 'commit'}]
-  return {'requires': ['zenz'] if zenz else [], 'config': config, 'steps': steps}
+  # Without Zenz the scenario needs nothing: requires lists only what it needs.
+  return {**({'requires': ['zenz']} if zenz else {}), 'config': config, 'steps': steps}
 
 
 def typed_cases(items):
