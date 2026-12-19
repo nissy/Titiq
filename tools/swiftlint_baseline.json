@@ -204,12 +204,6 @@
   "value": 23
  },
  {
-  "file": "src/mac/swift_input/MozcLink.swift",
-  "rule": "function_body_length",
-  "text": "func send(_ request: Request, event: NSEvent?) -> Reply? {",
-  "value": 51
- },
- {
   "file": "src/mac/swift_input/Recovery.swift",
   "rule": "cyclomatic_complexity",
   "text": "func checked(_ status: MarkStatus, _ purpose: CheckPurpose, _ frame: InputContext) -> Step {",

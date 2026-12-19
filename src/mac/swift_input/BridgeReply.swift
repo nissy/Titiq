@@ -51,7 +51,7 @@ extension CandidatePage {
 
 extension Reply.Callback {
     init(_ raw: TitiqCallback) {
-        commandType = raw.commandType?.int32Value
+        action = raw.action.flatMap { TitiqCallbackAction(rawValue: $0.int32Value) }.map(Reply.CallbackAction.init)
         generation = raw.generation?.uint32Value
         reading = raw.reading
         delayMilliseconds = raw.delayMillisec?.uint32Value
@@ -91,7 +91,7 @@ extension Reply {
                                                length: raw.deletionLength?.int32Value) : nil
         candidates = raw.candidates.map(CandidatePage.init)
         callback = raw.callback.map(Callback.init)
-        launchToolMode = raw.launchToolMode?.int32Value
+        launchTool = raw.launchTool.flatMap { TitiqTool(rawValue: $0.int32Value) }.flatMap(Tool.init)
         url = raw.url
         live = Live(conversion: raw.liveConversion?.boolValue,
                     pending: raw.liveConversionPending?.boolValue,
@@ -100,5 +100,37 @@ extension Reply {
                     precedingTextRequestLength: raw.zenzPrecedingTextRequestLength?.uint32Value)
         replayKeyAfterCommit = raw.replayKeyAfterCommit?.boolValue
         renderData = raw.renderData
+    }
+}
+
+// The bridge's names and Core's, case by case: no numbers cross.
+extension Reply.CallbackAction {
+    init(_ raw: TitiqCallbackAction) {
+        switch raw {
+        case .correction: self = .correction
+        case .reconvert: self = .reconvert
+        case .undo: self = .undo
+        case .other: self = .other
+        @unknown default: self = .other
+        }
+    }
+}
+
+extension Reply.Tool {
+    init?(_ raw: TitiqTool) {
+        switch raw {
+        case .config: self = .config
+        case .dictionary: self = .dictionary
+        case .wordRegister: self = .wordRegister
+        @unknown default: return nil
+        }
+    }
+
+    var bridged: TitiqTool {
+        switch self {
+        case .config: .config
+        case .dictionary: .dictionary
+        case .wordRegister: .wordRegister
+        }
     }
 }

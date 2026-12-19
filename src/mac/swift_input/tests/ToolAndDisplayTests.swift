@@ -24,12 +24,12 @@ struct ToolAndDisplayTests {
             let rig = try CoreRig(doc, live: live)
             if viaKey {
                 var reply = scriptedReply(nil)
-                reply.launchToolMode = ExternalAction.wordRegister
+                reply.launchTool = .wordRegister
                 #expect(try rig.key(.other, reply) == .consumed, "\(selection)")
             } else {
                 try rig.notify(.registerWord(rig.owner))
             }
-            #expect(rig.launches == [CoreRig.Launch(mode: 3, selection: nil)], "\(selection)")
+            #expect(rig.launches == [CoreRig.Launch(tool: .wordRegister, selection: nil)], "\(selection)")
         }
     }
 
@@ -53,7 +53,7 @@ struct ToolAndDisplayTests {
             case .duringSelectionRead: rig.duringSelectionRead = { _ in doc.secure = true }
             }
             try rig.notify(.registerWord(rig.owner))
-            #expect(rig.launches == [CoreRig.Launch(mode: 3, selection: nil)], "\(start)")
+            #expect(rig.launches == [CoreRig.Launch(tool: .wordRegister, selection: nil)], "\(start)")
         }
     }
 
@@ -162,7 +162,7 @@ struct ToolAndDisplayTests {
     func wordRegisterOpensEmptyWhenNoOperationCanTakeIt(live: Bool, when: Unavailable) throws {
         let doc = FakeDocument("前日本後", selection: 1..<3)
         let rig = try CoreRig(doc, live: live)
-        let open = CoreRig.Launch(mode: 3, selection: nil)
+        let open = CoreRig.Launch(tool: .wordRegister, selection: nil)
         switch when {
         case .duringSelectionRead:
             // Another word register request while one is opening is the same
@@ -170,7 +170,7 @@ struct ToolAndDisplayTests {
             // forward without its selection.
             rig.duringSelectionRead = { try $0.notify(.registerWord($0.owner)) }
             try rig.notify(.registerWord(rig.owner))
-            #expect(rig.launches == [CoreRig.Launch(mode: 3, selection: "日本")])
+            #expect(rig.launches == [CoreRig.Launch(tool: .wordRegister, selection: "日本")])
         case .duringSend:
             rig.duringSend = { try $0.notify(.registerWord($0.owner)) }
             try rig.key(.character, scriptedReply("あ", live: live))

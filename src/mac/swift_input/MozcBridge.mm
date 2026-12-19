@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <string>
 
 #include "client/client.h"
@@ -86,6 +87,25 @@ TitiqKeyFamily Family(const KeyEvent &key, NSEventModifierFlags modifiers) {
       }
       return (modifiers & NSEventModifierFlagShift) ? TitiqKeyFamilyShiftCharacter
                                                     : TitiqKeyFamilyCharacter;
+  }
+}
+
+// The only place that reads callback command types: by name, not number.
+TitiqCallbackAction CallbackAction(SessionCommand::CommandType type) {
+  switch (type) {
+    case SessionCommand::APPLY_ZENZ_LIVE_CORRECTION: return TitiqCallbackActionCorrection;
+    case SessionCommand::CONVERT_REVERSE: return TitiqCallbackActionReconvert;
+    case SessionCommand::UNDO: return TitiqCallbackActionUndo;
+    default: return TitiqCallbackActionOther;
+  }
+}
+
+std::optional<TitiqTool> Tool(Output::ToolMode mode) {
+  switch (mode) {
+    case Output::CONFIG_DIALOG: return TitiqToolConfig;
+    case Output::DICTIONARY_TOOL: return TitiqToolDictionary;
+    case Output::WORD_REGISTER_DIALOG: return TitiqToolWordRegister;
+    default: return std::nullopt;
   }
 }
 
@@ -171,7 +191,7 @@ TitiqKeyFamily Family(const KeyEvent &key, NSEventModifierFlags modifiers) {
     std::string bytes;
     if (!command.SerializeToString(&bytes)) return nil;
     _commandData = [NSData dataWithBytes:bytes.data() length:bytes.size()];
-    _commandType = @(static_cast<int32_t>(command.type()));
+    _action = @(CallbackAction(command.type()));
     if (command.has_live_conversion_generation()) {
       _generation = @(command.live_conversion_generation());
     }
@@ -190,7 +210,7 @@ TitiqKeyFamily Family(const KeyEvent &key, NSEventModifierFlags modifiers) {
   _sent = sent;
   _renderData = DisplayData(output);
   if (output.has_launch_tool_mode()) {
-    _launchToolMode = @(static_cast<int32_t>(output.launch_tool_mode()));
+    if (const auto tool = Tool(output.launch_tool_mode())) _launchTool = @(*tool);
   }
   if (output.has_url()) _url = DecodeText(output.url());
   if (output.has_id()) _sessionID = @(output.id());
@@ -418,7 +438,6 @@ TitiqKeyFamily Family(const KeyEvent &key, NSEventModifierFlags modifiers) {
       command.set_type(SessionCommand::SWITCH_COMPOSITION_MODE);
       command.set_composition_mode(static_cast<mozc::commands::CompositionMode>(mode));
       break;
-    case TitiqActionGetStatus: command.set_type(SessionCommand::GET_STATUS); break;
     case TitiqActionCommitRaw: command.set_type(SessionCommand::COMMIT_RAW_TEXT); break;
     case TitiqActionToggleKana: command.set_type(SessionCommand::TOGGLE_HIRAGANA_KATAKANA); break;
     case TitiqActionSubmit: command.set_type(SessionCommand::SUBMIT); break;

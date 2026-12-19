@@ -6,11 +6,13 @@
 
 #import <Foundation/Foundation.h>
 
+#import "mac/swift_input/BridgeTypes.h"
+
 NS_ASSUME_NONNULL_BEGIN
 
 // Both the input menu and a server response use the same launch policy.
 @interface TitiqToolActions : NSObject
-+ (BOOL)launch:(int32_t)mode selection:(nullable NSString *)selection
++ (BOOL)launch:(TitiqTool)tool selection:(nullable NSString *)selection
     NS_SWIFT_NAME(launch(_:selection:));
 + (BOOL)open:(NSString *)address from:(nullable NSString *)bundleID NS_SWIFT_NAME(open(_:from:));
 @end

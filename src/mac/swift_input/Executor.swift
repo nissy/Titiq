@@ -23,7 +23,7 @@ protocol ExecutorHost: AnyObject {
     func convert(_ request: Request, key: Key?) -> Reply?
     func present(_ presentation: Presentation, client: AnyObject) -> Bool
     func open(_ url: String, from client: AnyObject, current: () -> Bool)
-    func launch(mode: Int32, selection: String?)
+    func launch(_ tool: Reply.Tool, selection: String?)
     func openEmptyWordRegister()
     // Uptime in nanoseconds.
     func now() -> UInt64
@@ -51,8 +51,10 @@ final class Executor<Host: ExecutorHost> {
     private unowned let host: Host
     // The field the executor writes to, as the host's owner set it.
     weak var client: AnyObject?
-    // The candidate list on screen, for the renderer's choices to name.
-    private(set) var displayed: (Token, ListID)?
+    // The list last sent to the renderer, and the edit it belongs to: where
+    // a renderer choice is delivered. Not proof that Core accepted the list
+    // (only CandidateDisplay.shown is, #238).
+    private(set) var candidateTarget: (Token, ListID)?
 
     init(host: Host, core: Core) {
         self.host = host
@@ -62,7 +64,7 @@ final class Executor<Host: ExecutorHost> {
     // Ends the timer and the list of a field that is left.
     func leave() {
         host.stopTimer()
-        displayed = nil
+        candidateTarget = nil
     }
 
     @discardableResult
@@ -113,7 +115,7 @@ final class Executor<Host: ExecutorHost> {
             return .externalDone(token)
         case .external(let token, let action):
             if let tool = action.launch(current: valid(token), normal: adapter.protection == .normal) {
-                host.launch(mode: tool.mode, selection: tool.selection)
+                host.launch(tool.tool, selection: tool.selection)
             }
             return .externalDone(token)
         case .recover(let token, let query):
@@ -140,8 +142,8 @@ final class Executor<Host: ExecutorHost> {
         case .present(let token, let presentation):
             guard valid(token) else { return .presented(token, succeeded: false) }
             switch presentation {
-            case .showCandidates(let list, _, _, _, _): displayed = (token, list)
-            case .hideCandidates: displayed = nil
+            case .showCandidates(let list, _, _, _, _): candidateTarget = (token, list)
+            case .hideCandidates: candidateTarget = nil
             case .mode: break
             }
             return .presented(token, succeeded: host.present(presentation, client: sender))

@@ -79,8 +79,6 @@ final class MozcLink {
             raw = bridge.action(.submit, mode: mode, context: context)
         case .resetContext:
             raw = bridge.action(.reset, mode: mode, context: context)
-        case .getStatus:
-            raw = bridge.action(.getStatus, mode: mode, context: context)
         case .toggleKana:
             raw = bridge.action(.toggleKana, mode: mode, context: context)
         case .commitRaw:

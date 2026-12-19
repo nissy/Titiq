@@ -409,7 +409,7 @@ private enum EditStage {
         switch self {
         case .sending(_, let call) where call.dispatch == .started:
             switch call.request.kind {
-            case .testKey, .getStatus, .resetContext, .prepareUndo: return false
+            case .testKey, .resetContext, .prepareUndo: return false
             case .key, .submit, .toggleKana, .commitRaw, .turnOn, .turnOff, .mode, .correct, .callback,
                  .candidate, .reconvert, .undo: return true
             }

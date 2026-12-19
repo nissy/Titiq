@@ -13,6 +13,8 @@ FOUNDATION_EXPORT BOOL TitiqMatchesCorrectionCommand(NSData *data, NSString *rea
 FOUNDATION_EXPORT TitiqKeyReply *TitiqResumeReply(uint32_t delay);
 FOUNDATION_EXPORT BOOL TitiqMatchesResumeCommand(NSData *data);
 FOUNDATION_EXPORT TitiqKeyReply *TitiqImmediateReply(BOOL reconvert);
+// A reply whose launch_tool_mode is the protobuf value `mode`, as given.
+FOUNDATION_EXPORT TitiqKeyReply *TitiqLaunchReply(int32_t mode);
 
 // A field whose reads longer than `limit` raise, as some hosts do. Written in
 // Objective-C so the exception never unwinds through Swift frames.

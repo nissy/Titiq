@@ -857,7 +857,7 @@ extension RecoveryTests {
         guard let first = rig.requests.first, case .correct(let sent) = first.kind else {
             throw CoreRig.Failure.unexpectedCommand
         }
-        #expect(sent.commandType == 29 && sent.generation == 7 && sent.reading == "はし")
+        #expect(sent.action == .correction && sent.generation == 7 && sent.reading == "はし")
         #expect(sent.delayMilliseconds == 10)
         let data = try #require(sent.commandData)
         #expect(TitiqMatchesCorrectionCommand(data, "はし"))

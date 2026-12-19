@@ -1717,7 +1717,7 @@ extension SplitSafetyTests {
     @Test(arguments: [false, true])
     func lateCorrectionKeepsTheUnplacedRemainder(live: Bool) throws {
         func correction(_ reading: String) -> Reply.Callback {
-            .init(commandType: 29, generation: 1, reading: reading, delayMilliseconds: 10)
+            .init(action: .correction, generation: 1, reading: reading, delayMilliseconds: 10)
         }
         let rig = try CoreRig(live: live)
         try rig.key(.character, scriptedReply("この箸", callback: correction("このはし"), live: live))

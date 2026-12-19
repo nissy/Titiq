@@ -50,7 +50,7 @@ final class CoreRig {
 
     enum Action: Equatable {
         case observe, readSelection, check, prepare, refreshSettings, testKey, key, submit, reset
-        case callback(Int32?), external, toggle, mode(InputMode), reconvert, candidate, correct
+        case callback(Reply.CallbackAction?), external, toggle, mode(InputMode), reconvert, candidate, correct
         case prepareUndo(UInt64), undo(UInt64), commitRaw
         case permit, mark, commit, show, hide, displayMode, reserve, cancel
         case finish(Disposition), delegate
@@ -82,7 +82,7 @@ final class CoreRig {
     // Uptime: each step and each reading of the clock takes one tick.
     var clock: UInt64 = 0
     var log: [Action] = []
-    struct Launch: Equatable { let mode: Int32; let selection: String? }
+    struct Launch: Equatable { let tool: Reply.Tool; let selection: String? }
     // Tools the executor launched, with their initial text.
     var launches: [Launch] = []
     // The edit each display or hide named (#259).
@@ -550,13 +550,13 @@ extension CoreRig: ExecutorHost {
 
     func open(_ url: String, from client: AnyObject, current: () -> Bool) {}
 
-    func launch(mode: Int32, selection: String?) {
-        launches.append(Launch(mode: mode, selection: selection))
+    func launch(_ tool: Reply.Tool, selection: String?) {
+        launches.append(Launch(tool: tool, selection: selection))
     }
 
     func openEmptyWordRegister() {
         if let tool = ExternalAction.emptyWordRegister {
-            launches.append(Launch(mode: tool.mode, selection: tool.selection))
+            launches.append(Launch(tool: tool.tool, selection: tool.selection))
         }
     }
 
@@ -632,13 +632,12 @@ extension CoreRig {
             #expect(selected.elementsEqual(original.text.utf16))
             log.append(.reconvert)
         case .correct: log.append(.correct)
-        case .callback(let command): log.append(.callback(command.commandType))
+        case .callback(let command): log.append(.callback(command.action))
         case .candidate: log.append(.candidate)
         case .prepareUndo(let id): log.append(.prepareUndo(id))
         case .undo(let id): log.append(.undo(id))
         case .toggleKana: log.append(.toggle)
         case .commitRaw: log.append(.commitRaw)
-        case .getStatus: throw Failure.unexpectedCommand
         }
         if let input, let output = session.response(to: kind, input: input) { return output }
         guard !pending.isEmpty else { throw Failure.missingReply }
@@ -831,7 +830,7 @@ struct CoreTests {
     @Test func replacedCorrectionCannotFireTwiceOnTheSameReading() throws {
         let rig = try CoreRig(live: true)
         func waiting(_ generation: UInt32) -> Reply {
-            scriptedReply("にほん", callback: .init(commandType: 29, generation: generation,
+            scriptedReply("にほん", callback: .init(action: .correction, generation: generation,
                                                reading: "にほん", delayMilliseconds: 10))
         }
         try rig.key(.character, waiting(10))
@@ -867,7 +866,7 @@ extension CoreTests {
 
     @Test func anErrorStopsTheTimersRun() throws {
         let rig = try CoreRig(live: true)
-        try rig.key(.character, scriptedReply("にほん", callback: .init(commandType: 29, generation: 10,
+        try rig.key(.character, scriptedReply("にほん", callback: .init(action: .correction, generation: 10,
                                                                    reading: "にほん", delayMilliseconds: 10)))
         let reservation = try #require(rig.reservation)
         rig.clock = reservation.2

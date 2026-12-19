@@ -176,7 +176,7 @@ public final class InputDriver: NSObject {
 
     func openEmptyWordRegister() {
         if let tool = ExternalAction.emptyWordRegister {
-            _ = TitiqToolActions.launch(tool.mode, selection: tool.selection)
+            _ = TitiqToolActions.launch(tool.tool.bridged, selection: tool.selection)
         }
     }
 
@@ -202,7 +202,7 @@ public final class InputDriver: NSObject {
     @objc(candidate:kind:category:identifier:value:client:)
     public func select(_ id: UInt64, kind: Int32, category: Int32, identifier: Int32,
                        value: String, client sender: AnyObject) {
-        guard let (token, list) = executor.displayed, list.rawValue == id, owns(token.owner, sender),
+        guard let (token, list) = executor.candidateTarget, list.rawValue == id, owns(token.owner, sender),
               let category = CandidateCategory(rawValue: category),
               let kind = CandidateAction.Kind(rawValue: kind) else { return }
         let action = CandidateAction(list: list, kind: kind, category: category,
@@ -235,8 +235,8 @@ extension InputDriver: ExecutorHost {
         let bundle = TitiqFieldBundle(client)
         if current() { _ = TitiqToolActions.open(url, from: bundle) }
     }
-    func launch(mode: Int32, selection: String?) {
-        _ = TitiqToolActions.launch(mode, selection: selection)
+    func launch(_ tool: Reply.Tool, selection: String?) {
+        _ = TitiqToolActions.launch(tool.bridged, selection: selection)
     }
     func now() -> UInt64 { DispatchTime.now().uptimeNanoseconds }
     func startTimer(after seconds: Double, _ fire: @escaping () -> Void) {

@@ -71,7 +71,7 @@ TEST(SwiftToolActions, OnlyTheActiveFieldCanReceiveResultsWithOrWithoutCandidate
   EXPECT_TRUE([sink.last.result isEqualToString:@"補"]);
   EXPECT_TRUE(sink.last.privateInput.boolValue);
   EXPECT_EQ(sink.last.undoID.intValue, 47);
-  EXPECT_TRUE(sink.last.launchToolMode == nil);
+  EXPECT_TRUE(sink.last.launchTool == nil);
 
   mozc::commands::CandidateWindow before;
   [receiver bindCandidateWindow:&before];
@@ -242,17 +242,16 @@ TEST(SwiftToolActions, LaunchesUseTheCorrectAppAndOnlyTheCurrentSelection) {
   EXPECT_FALSE([TitiqToolActions open:address from:@"com.apple.securityagent"]);
   EXPECT_FALSE([TitiqToolActions open:address from:nil]);
   EXPECT_EQ(launcher.urls, 1);
-  EXPECT_TRUE([TitiqToolActions launch:Output::WORD_REGISTER_DIALOG selection:@"　単\r語\n例 "]);
+  EXPECT_TRUE([TitiqToolActions launch:TitiqToolWordRegister selection:@"　単\r語\n例 "]);
   EXPECT_TRUE([launcher.url.lastPathComponent isEqualToString:@"WordRegisterDialog.app"]);
   EXPECT_TRUE([launcher.configuration.environment[@"TITIQ_REGISTER_WORD"] isEqualToString:@"単語例"]);
   EXPECT_FALSE(launcher.configuration.allowsRunningApplicationSubstitution);
-  EXPECT_TRUE([TitiqToolActions launch:Output::WORD_REGISTER_DIALOG selection:nil]);
+  EXPECT_TRUE([TitiqToolActions launch:TitiqToolWordRegister selection:nil]);
   EXPECT_TRUE([launcher.configuration.environment[@"TITIQ_REGISTER_WORD"] isEqualToString:@""]);
-  EXPECT_TRUE([TitiqToolActions launch:Output::CONFIG_DIALOG selection:@"語"]);
+  EXPECT_TRUE([TitiqToolActions launch:TitiqToolConfig selection:@"語"]);
   EXPECT_TRUE([launcher.url.lastPathComponent isEqualToString:@"ConfigDialog.app"]);
   EXPECT_EQ(launcher.configuration.environment.count, 0u);
-  EXPECT_TRUE([TitiqToolActions launch:Output::DICTIONARY_TOOL selection:nil]);
+  EXPECT_TRUE([TitiqToolActions launch:TitiqToolDictionary selection:nil]);
   EXPECT_TRUE([launcher.url.lastPathComponent isEqualToString:@"DictionaryTool.app"]);
-  EXPECT_FALSE([TitiqToolActions launch:Output::NO_TOOL selection:nil]);
   EXPECT_EQ(launcher.applications, 4);
 }

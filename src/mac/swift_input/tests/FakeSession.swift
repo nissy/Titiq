@@ -75,7 +75,7 @@ struct FakeSession {
             if succeeded { resets += 1 } else { failedResets += 1 }
             clear()
             return
-        case .prepareUndo, .testKey, .getStatus:
+        case .prepareUndo, .testKey:
             return
         case .undo(let id):
             guard succeeded, reply.consumed == true, lastCommit?.undoID == id,

@@ -43,7 +43,7 @@ struct ReceiverTests {
             return (rig, .correctionDue(pending.0, pending.1))
         case .resume:
             // A delayed command sequence from the key settings resumes the edit.
-            let resume = Reply.Callback(commandType: 31, generation: 0, reading: "かり", delayMilliseconds: 45)
+            let resume = Reply.Callback(action: .other, generation: 0, reading: "かり", delayMilliseconds: 45)
             try rig.key(.character, scriptedReply("かり", live: live))
             try rig.key(.other, scriptedReply("かり", callback: resume, live: live))
             try #require(rig.document.mark == 1..<3)
