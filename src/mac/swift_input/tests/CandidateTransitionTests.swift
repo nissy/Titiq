@@ -26,6 +26,16 @@ func strayCandidateRequest() -> CandidateRequest {
     return made
 }
 
+// A notice no Core awaits, for timers that must deliver nothing.
+func strayDueNotice() -> DueNotice {
+    let token = Token(owner: Owner(controller: ControllerID(9), field: FieldID(9), activation: ActivationID(9)),
+                      operation: OperationID(9), edit: nil)
+    let callback = Reply.Callback(action: .other, generation: 0, reading: nil, delayMilliseconds: 0)
+    guard let notice = CallbackReservation().reserve(token, ReservationID(9), callback, due: 0, edit: nil).notice
+    else { preconditionFailure("reserve gives the timer its notice") }
+    return notice
+}
+
 // The transitions of CandidateDisplay that need no receipt (#238, #370).
 // Only the executor makes a receipt, so a list shown by one is tested
 // through it (CandidateDisplayTests, OwnershipTests).

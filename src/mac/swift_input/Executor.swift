@@ -181,7 +181,7 @@ final class Executor<Host: ExecutorHost> {
             host.stopTimer()
             switch schedule {
             case .cancel(let id): return .completed(token, .host(.scheduled(id, succeeded: true)))
-            case .reserve(let id, _, let due):
+            case .reserve(let notice, let due):
                 let now = host.now()
                 let delay = Double(due > now ? due - now : 0) / 1_000_000_000
                 // Both stay held while the due correction runs, whatever it
@@ -189,9 +189,9 @@ final class Executor<Host: ExecutorHost> {
                 host.startTimer(after: delay) { [weak self, weak host] in
                     guard let self, let host, let current = client, core.owner == token.owner,
                           host.holds(current) else { return }
-                    withExtendedLifetime(host) { self.run(.addressed(token, .correctionDue(id)), current) }
+                    withExtendedLifetime(host) { self.run(.addressed(token, .correctionDue(notice)), current) }
                 }
-                return .completed(token, .host(.scheduled(id, succeeded: true)))
+                return .completed(token, .host(.scheduled(notice.id, succeeded: true)))
             }
         }
     }

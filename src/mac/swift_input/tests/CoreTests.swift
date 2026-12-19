@@ -96,7 +96,7 @@ final class CoreRig {
     private(set) var modeSelections: [InputMode] = []
     // The correction the held timer will deliver, if one is held. Set only
     // with the timer (startTimer, stopTimer, fireTimer).
-    var reservation: (Token, ReservationID, UInt64)?
+    var reservation: (notice: DueNotice, due: UInt64)?
     typealias Hook = (CoreRig) throws -> Void
     var preparedSettings: InputSettings?
     // Inside the converter's configuration, while the field is prepared.
@@ -375,7 +375,7 @@ final class CoreRig {
         run.schedule = nil
         switch schedule {
         case .cancel: #expect(timer == nil, "a cancelled timer is still held")
-        case .reserve(let id, _, _): #expect(timer != nil && reservation?.1 == id, "the timer is not the reserved one")
+        case .reserve(let notice, _): #expect(timer != nil && reservation?.notice == notice, "not the reserved timer")
         }
     }
 
@@ -557,7 +557,7 @@ extension CoreRig: ExecutorHost {
     // Held until the test fires it (fireTimer).
     func startTimer(after seconds: Double, _ fire: @escaping () -> Void) {
         timer = fire
-        if case let (token, .reserve(id, _, due))? = scheduled { reservation = (token, id, due) }
+        if case let (_, .reserve(notice, due))? = scheduled { reservation = (notice, due) }
         scheduled = nil
     }
 
@@ -828,13 +828,13 @@ struct CoreTests {
         let first = try #require(rig.reservation)
         try rig.key(.character, waiting(11))
         let current = try #require(rig.reservation)
-        #expect(first.1 != current.1)
-        rig.clock = current.2
+        #expect(first.notice != current.notice)
+        rig.clock = current.due
         rig.clearLog()
-        try rig.notify(.correctionDue(first.0, first.1))
+        try rig.notify(.correctionDue(first.notice))
         #expect(rig.log.isEmpty)
         try rig.fireTimer(scriptedReply("日本"))
-        try rig.notify(.correctionDue(current.0, current.1))
+        try rig.notify(.correctionDue(current.notice))
         #expect(rig.log.filter { $0 == .correct }.count == 1)
         #expect(!rig.log.contains(.commit))
         #expect(rig.document.markedText == "日本")
@@ -851,7 +851,7 @@ extension CoreTests {
         try rig.key(.character, scriptedReply("にほん", callback: .init(
             action: .correction, generation: 10, reading: "にほん", delayMilliseconds: 10)))
         let due = try #require(rig.reservation)
-        rig.clock = due.2
+        rig.clock = due.due
         rig.clearLog()
         if released { rig.releaseClient() }
         try rig.fireTimer(released ? nil : scriptedReply("日本"))
@@ -880,7 +880,7 @@ extension CoreTests {
         try rig.key(.character, scriptedReply("にほん", callback: .init(action: .correction, generation: 10,
                                                                    reading: "にほん", delayMilliseconds: 10)))
         let reservation = try #require(rig.reservation)
-        rig.clock = reservation.2
+        rig.clock = reservation.due
         let writes = rig.writes.count
         let marked = rig.document.markedText
         rig.beforeSend = { _ in throw Stop() }

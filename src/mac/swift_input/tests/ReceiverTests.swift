@@ -39,8 +39,8 @@ struct ReceiverTests {
             if !live { try rig.key(.character, scriptedReply("かり")) }
             try rig.key(live ? .character : .space, scriptedReply("かり", callback: callback))
             let pending = try #require(rig.reservation)
-            rig.clock = pending.2
-            return (rig, .correctionDue(pending.0, pending.1))
+            rig.clock = pending.due
+            return (rig, .correctionDue(pending.notice))
         case .resume:
             // A delayed command sequence from the key settings resumes the edit.
             let resume = Reply.Callback(action: .other, generation: 0, reading: "かり", delayMilliseconds: 45)
@@ -48,8 +48,8 @@ struct ReceiverTests {
             try rig.key(.other, scriptedReply("かり", callback: resume, live: live))
             try #require(rig.document.mark == 1..<3)
             let pending = try #require(rig.reservation)
-            rig.clock = pending.2
-            return (rig, .correctionDue(pending.0, pending.1))
+            rig.clock = pending.due
+            return (rig, .correctionDue(pending.notice))
         case .kanaPair, .eisuPair:
             try rig.key(.character, scriptedReply("かり", live: live))
             let key: KeyKind = route == .kanaPair ? .kana : .eisu
@@ -134,7 +134,7 @@ struct ReceiverTests {
         #expect(answer == .passThrough)
         #expect(rig.writes.isEmpty && rig.document.text == "前かり後" && rig.document.mark == 1..<3)
         #expect(!rig.log.contains(.cancel) && !rig.log.contains(.reserve))
-        #expect(rig.reservation?.1 == pending.1)
+        #expect(rig.reservation?.notice == pending.notice)
         try rig.notify(due, reply: scriptedReply("仮"))
         #expect(rig.document.text == "前仮後" && rig.document.mark == 1..<2)
         #expect(!rig.log.contains(.commit))

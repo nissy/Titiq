@@ -172,8 +172,6 @@ struct EditState {
     var evidence: EditEvidence
     var mode: InputMode
     var returnMode: InputMode?
-    var reservation: Core.Reservation?
-    var elapsedReservation: ReservationID?
     var pendingTap: (KeyKind, UInt64)?
 
     init(mode: InputMode) {
@@ -191,6 +189,17 @@ final class Core {
     private var state: EditState
     // The one candidate record, never replaced (CandidateDisplay, #370).
     private let candidates = CandidateDisplay()
+    // Other files read and clear it; only reserve makes one, with its timer (#360).
+    private let reservations = CallbackReservation()
+    var reservation: CallbackReservation.Pending? { reservations.pending }
+    func clearReservation() { reservations.clear() }
+    func reserve(_ callback: Reply.Callback, due: UInt64, _ frame: InputContext) -> Step {
+        awaitHost(frame) {
+            let timer = reservations.reserve(frame.token, ReservationID(number()), callback, due: due,
+                                             edit: phase.mark?.version)
+            return (.scheduling(timer.id), .schedule(frame.token, timer))
+        }
+    }
     var phase: EditPhase { state.stage.content }
     var holdsCandidates: Bool { !candidates.isEmpty }
     #if TITIQ_SWIFT_TRACE
@@ -247,7 +256,9 @@ final class Core {
         candidates.request(context.token, list, reply) { request in
             let display = Presentation.showCandidates(request, live: settings.liveConversion,
                                                       edit: phase.mark?.version.edit, held: phase.mark?.held ?? 0)
-            return awaitHost(.presentingCandidates(request.id), context, then: next, .present(context.token, display))
+            return awaitHost(context, then: next) {
+                (.presentingCandidates(request.id), .present(context.token, display))
+            }
         }
     }
 
@@ -263,7 +274,7 @@ final class Core {
     // its window once.
     func hideRecoveredCandidates(_ frame: InputContext, then next: FollowUp) -> Step {
         guard candidates.list != nil else { return advance(frame, next) }
-        return awaitHost(.presenting, frame, then: next, .present(frame.token, withdrawCandidates()))
+        return awaitHost(frame, then: next) { (.presenting, .present(frame.token, withdrawCandidates())) }
     }
 
     // A hidden window keeps the direction of a mark that continues (#259).
@@ -271,15 +282,6 @@ final class Core {
         .hideCandidates(list, edit: phase.mark?.version.edit)
     }
 
-    typealias Reservation = (id: ReservationID, callback: Reply.Callback, due: UInt64, edit: EditVersion?)
-    var reservation: Reservation? {
-        get { state.reservation }
-        set { state.reservation = newValue }
-    }
-    var currentReservation: Reservation? {
-        guard let reservation, reservation.edit == phase.mark?.version else { return nil }
-        return reservation
-    }
     private(set) var revision: UInt32 = 0
     private var sequence: UInt64 = 0
 
@@ -434,12 +436,13 @@ final class Core {
     private func enterRecovery(_ mark: Mark) {
         state.stage = .ready(.recovering(mark))
         stageCandidates(nil)
-        reservation = nil
+        reservations.clear()
     }
 
-    func awaitHost(_ result: HostResult, _ context: InputContext, then next: FollowUp = .finish,
-                   _ effect: Effect) -> Step {
+    // `make` runs only after the ready check: a refused call records nothing.
+    func awaitHost(_ context: InputContext, then next: FollowUp = .finish, _ make: () -> (HostResult, Effect)) -> Step {
         guard case .ready(let content) = state.stage else { return denied(context) }
+        let (result, effect) = make()
         state.stage = .host(content, context, result, next)
         return .perform(effect)
     }
@@ -465,7 +468,7 @@ final class Core {
             if case .reconvert = call.request.kind, !continues(call.context) { return false }
             call.dispatch = .started
             state.stage = .sending(prior, call)
-            if case .correct = call.request.kind { reservation = nil }
+            if case .correct = call.request.kind { reservations.clear() }
             // The context met protection while it was read: the field was
             // seen protected, so this is the operation's change (#257).
             if request.context.text == .protected, facts.privacy == .normal {
@@ -519,14 +522,11 @@ final class Core {
     func finish(_ context: InputContext) -> Step {
         if active && mode != facts.previousMode { return showMode(context, then: .finish) }
         if active && candidates.awaitsWithdrawal {
-            return awaitHost(.presenting, context, .present(context.token, withdrawCandidates()))
+            return awaitHost(context) { (.presenting, .present(context.token, withdrawCandidates())) }
         }
         if facts.retryTap && state.pendingTap == nil && continues(context) { state.pendingTap = (.kana, context.time) }
-        if let expired = state.elapsedReservation {
-            state.elapsedReservation = nil
-            if active, let pending = currentReservation, pending.id == expired {
-                return reserve(pending.callback, due: pending.due, context)
-            }
+        if let elapsed = reservations.takeElapsed(edit: phase.mark?.version), active {
+            return reserve(elapsed.callback, due: elapsed.due, context)
         }
         facts = EditEvidence(previousMode: mode)
         return context.key == nil ? .idle : .finish(context.disposition ?? .consumed)
@@ -738,7 +738,7 @@ final class Core {
     private func deactivate(_ target: Owner, _ now: UInt64) -> Step {
         guard active, target == owner else { return .idle }
         let unissued = state.stage.destination != nil && !state.stage.started && !state.stage.isSplitting
-        if reservation?.callback.isCorrection != true { reservation = nil }
+        reservations.leave()
         let detach = endHold()
         advanceContext()
         let context = start(target, .deactivate, now)
@@ -764,7 +764,7 @@ final class Core {
         _ = endHold()
         state.stage = .ready(.idle(nil))
         _ = withdrawCandidates()  // nothing to hide in a field that is gone
-        reservation = nil
+        reservations.clear()
         advanceContext()
         owner = nil
     }
@@ -853,7 +853,7 @@ private extension Core {
     func retire(answer: Disposition) {
         guard let context = state.stage.context, let completion = state.stage.completion else { return }
         // Nothing reserved runs inside the older call this leaves (#371).
-        if state.stage.blocksServer { reservation = nil; state.elapsedReservation = nil }
+        if state.stage.blocksServer { reservations.clear() }
         // An operation that has a key answers it; a notification answers none.
         ledger.retire(context.token, .init(completion: completion, answer: context.key == nil ? nil : answer,
                                            started: state.stage.started, blocksServer: state.stage.blocksServer,
@@ -943,7 +943,7 @@ private extension Core {
 
     // A timer that could not be set leaves no reservation behind.
     func scheduled(_ id: ReservationID, succeeded: Bool, _ context: InputContext) -> Step {
-        if !succeeded, reservation?.id == id { reservation = nil }
+        if !succeeded { reservations.failed(id) }
         return finish(context)
     }
 
@@ -1076,7 +1076,7 @@ private extension Core {
         case .mode(let value):
             let requested: InputMode = value == .halfASCII && phase.mark == nil ? .direct : value
             let context = start(target, .mode(requested), now)
-            return awaitHost(.settings, context, .refreshSettings(context.token, capabilities))
+            return awaitHost(context) { (.settings, .refreshSettings(context.token, capabilities)) }
         case .submit: return submit(target, now)
         case .click: return click(target, now)
         case .cursor: return observe(start(target, .cursor, now))
@@ -1116,14 +1116,13 @@ private extension Core {
             else { return .idle }
             state.pendingTap = nil
             return observe(start(token.owner, .candidate(action), now))
-        case .correctionDue(let id):
-            guard active, owner == token.owner,
-                  let pending = currentReservation, pending.id == id else { return .idle }
+        case .correctionDue(let notice):
+            guard active, owner == token.owner, notice.token == token else { return .idle }
             // A blocking retire expired it (retire); checked again here (#371).
             guard !ledger.blocks(token.owner) else { return .idle }
-            guard state.stage.context == nil else { state.elapsedReservation = id; return .idle }
-            if !pending.callback.isCorrection { reservation = nil }
-            return observe(start(token.owner, .callback(pending.callback), now))
+            guard let callback = reservations.receive(notice, edit: phase.mark?.version,
+                                                     busy: state.stage.context != nil) else { return .idle }
+            return observe(start(token.owner, .callback(callback), now))
         }
     }
 }

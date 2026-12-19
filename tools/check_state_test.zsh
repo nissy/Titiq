@@ -21,7 +21,7 @@ final class Executor {
         host.startTimer(after: delay) { [weak self, weak host] in
             guard let self, let host, let current = client,
                   core.owner == token.owner, host.holds(current) else { return }
-            self.run(.addressed(token, .correctionDue(id)), current)
+            self.run(.addressed(token, .correctionDue(notice)), current)
         }
     }
 }
@@ -30,9 +30,8 @@ final class Core {
     func enterRecovery() {
         state.stage = .ready(.recovering(mark))
         self.stageCandidates(nil)
-        reservation = nil
+        reservations.clear()
     }
-    func reserve() { reservation = (id, callback, due, edit) }
     func stageCandidates(_ reply: Reply?) { candidates.stage(reply) }
     func withdrawCandidates() { _ = candidates.withdraw() }
     func activate() { self.state.stage = .ready(.recovering(old)) }
@@ -46,9 +45,8 @@ final class Core {
     }
     func receive() {
         switch addressed {
-        case .correctionDue(let id):
-            guard active, owner == token.owner,
-                  let pending = currentReservation, pending.id == id else { return .idle }
+        case .correctionDue(let notice):
+            guard active, owner == token.owner, notice.token == token else { return .idle }
         }
     }
     func advanceContext() {
@@ -93,27 +91,23 @@ cp src/State.swift clean
 # for each, so a parse failure or a different rule cannot satisfy the test.
 # Showing a list is closed by its type and receipt (CandidateDisplay, #370).
 sed -e '/candidates.leave()/d' \
-    -e 's/, pending.id == id//' \
+    -e 's/, notice.token == token//' \
     -e 's/return receive(addressed, token, now)/return receive(addressed, stale, now)/' \
     -e 's/core.owner == token.owner, //' \
     -e 's/expireUndo()/if ready { expireUndo() }/' clean >src/State.swift
 check 1 '5 error(s)' 'retire the shown list' \
-  'match the current correction reservation' 'hand an addressed event its own token' \
+  'match the correction notice' 'hand an addressed event its own token' \
   'check timer ownership' 'expire text Undo'
-sed '/reservation = nil/d' clean >src/State.swift
-check 1 'exactly one unconditional reservation=nil'
+sed '/reservations.clear()/d' clean >src/State.swift
+check 1 'exactly one unconditional reservations.clear()'
 sed 's/self.stageCandidates(nil)/if visible { stageCandidates(nil) }/' clean >src/State.swift
 check 1 'exactly one unconditional stageCandidates(nil)'
-sed 's/reservation = nil/reservation = nil; reservation = nil/' clean >src/State.swift
-check 1 'exactly one unconditional reservation=nil'
+sed 's/reservations.clear()/reservations.clear(); reservations.clear()/' clean >src/State.swift
+check 1 'exactly one unconditional reservations.clear()'
 cp clean src/State.swift
 cat >>src/State.swift <<'SWIFT'
 extension Core {
     func bypassHost() {
-        self.reservation = next
-        state.reservation = nil
-        reservation?.id = old
-        self.state.reservation?.due = due
         Timer.scheduledTimer()
         _ = HostAdapter()
         let client: MozcLink
@@ -121,9 +115,8 @@ extension Core {
     }
 }
 SWIFT
-check 1 'create a timer only' 'use Core.reservation' \
-  'instead of using Timer' 'instead of using HostAdapter' 'instead of using MozcLink' \
-  'instead of using IsSecureEventInputEnabled' 'replace a reservation as a whole' '8 error(s)'
+check 1 'instead of using Timer' 'instead of using HostAdapter' 'instead of using MozcLink' \
+  'instead of using IsSecureEventInputEnabled' '4 error(s)'
 mv clean src/State.swift
 cat >src/tests/Script.swift <<'SWIFT'
 final class Rig {

@@ -398,22 +398,22 @@ extension WriteBoundaryTests {
         case .registerWord:
             try rig.notify(.registerWord(rig.owner))
             #expect(rig.log.contains(.external))
-            #expect(rig.reservation?.1 == original.1)
+            #expect(rig.reservation?.notice == original.notice)
         case .suspendWhileReading:
             rig.document.onMarkRead = {
                 rig.document.onMarkRead = nil
                 do { try rig.deactivate() } catch { Issue.record(error) }
             }
-            rig.clock = original.2
+            rig.clock = original.due
             try rig.fireTimer()
             try #require(!rig.core.active)
             #expect(!rig.log.contains(.correct))
             try rig.activate(rig.document)
-            #expect(rig.reservation?.2 == original.2)
-            #expect(rig.reservation?.1 != original.1)
+            #expect(rig.reservation?.due == original.due)
+            #expect(rig.reservation?.notice != original.notice)
         }
         if let pending = rig.reservation {
-            rig.clock = pending.2
+            rig.clock = pending.due
             try rig.fireTimer(scriptedReply("日本"))
         }
         #expect(rig.log.filter { $0 == .correct }.count == 1)
@@ -800,10 +800,10 @@ extension WriteBoundaryTests {
         let current = rig.page
         let pending = rig.reservation
         rig.clearLog()
-        rig.clock = poll.2
+        rig.clock = poll.due
         let row = CandidateAction(list: old.1, kind: .select, category: .conversion, id: 1, value: "二本")
         try rig.notify(.candidate(old.0, row))
-        try rig.notify(.correctionDue(poll.0, poll.1))
+        try rig.notify(.correctionDue(poll.notice))
         #expect(!rig.log.contains(.candidate))
         #expect(!rig.log.contains(.correct))
         #expect(!rig.log.contains(.submit))
@@ -817,9 +817,9 @@ extension WriteBoundaryTests {
         } else {
             try #require(current != nil && pending != nil)
             #expect(current?.1 != old.1)
-            #expect(pending?.1 != poll.1)
+            #expect(pending?.notice != poll.notice)
             #expect(rig.page?.1 == current?.1)
-            #expect(rig.core.currentReservation?.id == pending?.1)
+            #expect(rig.core.currentReservation?.notice == pending?.notice)
             #expect(rig.document.markedText == "日本")
             #expect(rig.requests.isEmpty)
         }

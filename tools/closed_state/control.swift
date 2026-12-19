@@ -14,3 +14,18 @@ private final class Holder {
         _ = candidates.withdraw()
     }
 }
+
+private final class ReservationHolder {
+    let reservations = CallbackReservation()
+
+    func transitions(_ token: Token, _ callback: Reply.Callback, _ edit: EditVersion?) {
+        guard let notice = reservations.reserve(token, ReservationID(1), callback, due: 0, edit: edit).notice
+        else { return }
+        _ = reservations.receive(notice, edit: edit, busy: true)
+        _ = reservations.takeElapsed(edit: edit)
+        _ = (reservations.pending, reservations.current(edit: edit), notice.token, notice.id)
+        reservations.failed(notice.id)
+        reservations.leave()
+        reservations.clear()
+    }
+}

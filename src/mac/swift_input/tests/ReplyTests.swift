@@ -213,8 +213,8 @@ struct CallbackTests {
             let reservation = try #require(rig.reservation)
             #expect(rig.writes.isEmpty)
             #expect(rig.requests.count == 1)
-            rig.clock = reservation.2
-            let due = Event.Kind.correctionDue(reservation.0, reservation.1)
+            rig.clock = reservation.due
+            let due = Event.Kind.correctionDue(reservation.notice)
             try rig.fireTimer(scriptedReply("あ"))
             try rig.notify(due)
         } else {
@@ -253,7 +253,7 @@ struct CallbackTests {
         if delay > 0 {
             let pending = try #require(rig.reservation)
             try changeField(rig)
-            rig.clock = pending.2
+            rig.clock = pending.due
             try rig.fireTimer()
         }
         #expect(!rig.log.contains(.callback(.other)))

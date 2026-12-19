@@ -206,9 +206,9 @@ enum Presentation: Sendable {
     case mode(InputMode?)
 }
 
-// Keep the entire Session command, including its generation, until dispatch.
+// The timer carries the notice; the record keeps the Session command (#360).
 enum CorrectionSchedule: Sendable {
-    case reserve(ReservationID, Reply.Callback, atUptimeNanoseconds: UInt64)
+    case reserve(DueNotice, atUptimeNanoseconds: UInt64)
     case cancel(ReservationID)
 }
 

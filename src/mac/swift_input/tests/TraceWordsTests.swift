@@ -42,13 +42,16 @@ struct TraceWordsTests {
         #expect(Trace.event(.completed(token, .prepared(succeeded: true))) == "prepared")
         #expect(Trace.event(.completed(token, .server(RequestID(3), .cancelledBeforeCall))) == "cancelledBeforeCall")
         let owner = token.owner
+        let callback = Reply.Callback(action: .other, generation: 0, reading: nil, delayMilliseconds: 0)
+        let timer = CallbackReservation().reserve(token, ReservationID(1), callback, due: 0, edit: nil)
+        let notice = try #require(timer.notice)
         let events: [(Event.Kind, String)] = [
             (.focus(owner, .activate(live: [])), "activate"), (.focus(owner, .deactivate), "deactivate"),
             (.input(owner, .key(.character)), "key"), (.input(owner, .modifier(.kana)), "modifier"),
             (.input(owner, .mode(.hiragana)), "mode"), (.input(owner, .submit), "submit"),
             (.input(owner, .reedit), "reedit"), (.input(owner, .click), "click"), (.input(owner, .cursor), "cursor"),
             (.input(owner, .registerWord), "registerWord"), (.input(owner, .toolResult(reply())), "toolResult"),
-            (.addressed(token, .correctionDue(ReservationID(1))), "correctionDue"),
+            (.addressed(token, .correctionDue(notice)), "correctionDue"),
             (.addressed(token, .candidate(CandidateAction(list: ListID(1), kind: .select, category: .conversion,
                                                           id: 1, value: "候補"))), "candidate")
         ]

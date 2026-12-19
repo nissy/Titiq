@@ -24,7 +24,7 @@ struct CandidateDisplayTests {
 
     fileprivate func deliverPoll(_ rig: CoreRig, _ reply: Reply) throws {
         let pending = try #require(rig.reservation)
-        rig.clock = pending.2
+        rig.clock = pending.due
         try rig.fireTimer(reply)
         let request = try #require(rig.requests.first)
         guard case .correct(let callback) = request.kind else { throw CoreRig.Failure.unexpectedCommand }
@@ -89,8 +89,8 @@ struct CandidateDisplayTests {
         #expect(rig.page == nil)
         #expect(rig.core.currentReservation == nil)
         rig.clearLog()
-        rig.clock = pending.2
-        try rig.notify(.correctionDue(pending.0, pending.1))
+        rig.clock = pending.due
+        try rig.notify(.correctionDue(pending.notice))
         try rig.notify(.candidate(token, pressed))
         #expect(rig.requests.isEmpty && rig.writes.isEmpty)
         #expect(!rig.log.contains(.candidate) && !rig.log.contains(.commit))

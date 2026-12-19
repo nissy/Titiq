@@ -98,9 +98,9 @@ struct KeySequenceTests {
             notices += 1
             do {
                 if let reservation {
-                    rig.clock = reservation.2
+                    rig.clock = reservation.due
                     // The undo stopped the timer: an old notice reaches Core.
-                    try rig.notify(.correctionDue(reservation.0, reservation.1))
+                    try rig.notify(.correctionDue(reservation.notice))
                 } else if let page {
                     let choice = CandidateAction(list: page.1, kind: .select, category: .conversion,
                                                  id: 1, value: "京は")

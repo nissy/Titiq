@@ -1727,14 +1727,14 @@ extension SplitSafetyTests {
         let rig = try CoreRig(live: live)
         try rig.key(.character, scriptedReply("この箸", callback: correction("このはし"), live: live))
         let due = try #require(rig.reservation)
-        try #require(rig.core.currentReservation?.id == due.1)
+        try #require(rig.core.currentReservation?.notice == due.notice)
         rig.afterWrite = { $0.document.reportedSelection = .unavailable }
         try rig.key(.other, scriptedReply("箸", commit: "この", callback: correction("はし"), live: live))
         try #require(pending(rig) == "箸")
         #expect(rig.core.currentReservation == nil)
         rig.clearLog()
-        rig.clock = due.2
-        try rig.notify(.correctionDue(due.0, due.1))
+        rig.clock = due.due
+        try rig.notify(.correctionDue(due.notice))
         #expect(pending(rig) == "箸" && rig.log.isEmpty)
     }
 

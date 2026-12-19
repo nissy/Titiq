@@ -206,8 +206,8 @@ struct RecoveryTests {
         try rig.notify(.deactivate(rig.owner))
         rig.document.mark = nil  // The app has already finished it.
         try rig.reactivate()
-        rig.clock = pending.2
-        try rig.notify(.correctionDue(pending.0, pending.1))
+        rig.clock = pending.due
+        try rig.notify(.correctionDue(pending.notice))
         try rig.notify(.submit(rig.owner))
         #expect(rig.log.filter { $0 == .reset }.count == 1)
         #expect(!rig.log.contains(.reserve))
@@ -226,12 +226,12 @@ struct RecoveryTests {
         try rig.notify(.deactivate(rig.owner))
         try rig.reactivate()
         let resumed = try #require(rig.reservation)
-        #expect(resumed.0.owner == rig.owner)
+        #expect(resumed.notice.token.owner == rig.owner && resumed.due == old.due && resumed.notice != old.notice)
         #expect(rig.log.filter { $0 == .reserve }.count == 1)
-        rig.clock = resumed.2
-        try rig.notify(.correctionDue(old.0, old.1))
+        rig.clock = resumed.due
+        try rig.notify(.correctionDue(old.notice))
         try rig.fireTimer(scriptedReply("日本"))
-        try rig.notify(.correctionDue(resumed.0, resumed.1))
+        try rig.notify(.correctionDue(resumed.notice))
         #expect(rig.log.filter { $0 == .correct }.count == 1)
         #expect(!rig.log.contains(.commit))
         #expect(!rig.log.contains(.submit))
@@ -645,7 +645,7 @@ extension ResilienceTests {
         let rig = try RecoveryTests().waiting(live: live)
         let old = try #require(rig.reservation)
         rig.duringSend = { driver in try driver.notify(.deactivate(driver.owner)) }
-        rig.clock = old.2
+        rig.clock = old.due
         try rig.fireTimer(scriptedReply("日本"))
         if ended {
             rig.document.mark = nil
@@ -816,7 +816,7 @@ extension RecoveryTests {
         let owner = rig.owner
         let original = try #require(rig.core.phase.mark?.version.edit)
         let poll = try #require(rig.reservation)
-        try #require(rig.core.currentReservation?.id == poll.1)
+        try #require(rig.core.currentReservation?.notice == poll.notice)
         try #require(doc.text == "前はし後" && doc.mark == 1..<3)
         var next: EditVersion?
         var afterTyping: [CoreRig.Action]?
@@ -830,7 +830,7 @@ extension RecoveryTests {
                 afterTyping = driver.log
             }
         }
-        rig.clock = poll.2
+        rig.clock = poll.due
         try rig.fireTimer(scriptedReply("箸", live: live))
         if delayed {
             let beforeDelivery = try #require(afterTyping)
@@ -843,7 +843,7 @@ extension RecoveryTests {
         // notification delivered again must do nothing.
         #expect(rig.core.currentReservation == nil)
         let beforeRepeatedDue = rig.log
-        try rig.notify(.correctionDue(poll.0, poll.1))
+        try rig.notify(.correctionDue(poll.notice))
         #expect(rig.log == beforeRepeatedDue)
 
         let edit = try #require(next)

@@ -26,7 +26,18 @@ extension Event.Kind {
     static func candidate(_ token: Token, _ action: CandidateAction) -> Event.Kind {
         .addressed(token, .candidate(action))
     }
-    static func correctionDue(_ token: Token, _ id: ReservationID) -> Event.Kind {
-        .addressed(token, .correctionDue(id))
+    static func correctionDue(_ token: Token, _ notice: DueNotice) -> Event.Kind {
+        .addressed(token, .correctionDue(notice))
+    }
+    // The notice as the executor's timer delivers it, to its own operation.
+    static func correctionDue(_ notice: DueNotice) -> Event.Kind {
+        .addressed(notice.token, .correctionDue(notice))
+    }
+}
+
+extension Core {
+    // The reservation made with the current mark, as Core matches a notice.
+    var currentReservation: CallbackReservation.Pending? {
+        reservation.flatMap { $0.edit == phase.mark?.version ? $0 : nil }
     }
 }
