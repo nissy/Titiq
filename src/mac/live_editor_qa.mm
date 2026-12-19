@@ -50,6 +50,7 @@
 #include "data_manager/oss/oss_data_manager.h"
 #include "engine/engine.h"
 #include "mac/live_editor_run.h"
+#include "mac/renderer_receiver.h"
 #ifdef TITIQ_SWIFT_INPUT
 #include "mac/swift_input/IMKController.h"
 #else
@@ -59,6 +60,7 @@
 #include "renderer/mac/CandidateController.h"
 #include "renderer/mac/PanelOrder.h"
 #include "renderer/mac/live_reading.h"
+#include "renderer/mac/mac_candidate_interaction.h"
 #include "renderer/renderer_style_config.h"
 #include "protocol/user_dictionary_storage.pb.h"
 #include "session/session.h"
@@ -124,6 +126,9 @@ class SteppedClock final : public mozc::ClockInterface {
 };
 SteppedClock g_clock;
 MozcImkInputController *g_controller;
+// As in main.mm: what the renderer sends back (a click, a menu choice) comes
+// to the input method through this receiver.
+RendererReceiver *g_receiver;
 RendererCommand g_last;
 mozc::config::Config g_config;
 
@@ -1040,6 +1045,10 @@ void RunChecks(NSDictionary *want, const std::string &label) {
              std::to_string(index));
     } else if (k == "candidates_start") {
       const auto rows = Strings(v);
+      if (rows.empty()) {
+        DefinitionError(at + "candidates_start needs at least one row");
+        continue;
+      }
       const auto &w = g_last.output().candidate_window();
       std::vector<std::string> got;
       for (int i = 0; i < w.candidate_size() && got.size() < rows.size(); ++i)
@@ -1375,6 +1384,32 @@ void ApplyConfig(NSDictionary *c) {
   }
 }
 
+// "toggle_pin": the candidate list's menu item for this row, as chosen: it
+// pins the candidate first for its reading, or unpins it. The command is the
+// one the menu captures when it opens (CandidateView rightMouseDown), and it
+// reaches the input method as the renderer sends it.
+void TogglePin(const std::string &value) {
+  SettleKeys();
+  const auto &window = g_last.output().candidate_window();
+  int row = -1;
+  std::vector<std::string> rows;
+  for (int i = 0; i < window.candidate_size(); ++i) {
+    rows.push_back(window.candidate(i).value());
+    if (row < 0 && rows.back() == value) row = i;
+  }
+  const auto action = mozc::renderer::mac::CandidatePinCommand(window, row);
+  const bool shown = ViewShown(look::kCandidateView);
+  // Choosing the item checks it against the list again, as the menu does
+  // (CandidateView togglePinFromContextMenu).
+  const bool offered =
+      shown && action && mozc::renderer::mac::MatchesCandidateClick(window, *action);
+  Expect(offered, "the candidate list offers to pin or unpin " + value,
+         (shown ? "" : "window hidden; ") + Join(rows));
+  if (!offered) return;
+  const std::string bytes = action->SerializeAsString();
+  [g_receiver sendData:[NSData dataWithBytes:bytes.data() length:bytes.size()]];
+}
+
 void RunSteps(NSArray *steps) {
   for (NSDictionary *step in steps) {
     // Every name a step gives must be read by this step; a misspelled name
@@ -1442,6 +1477,7 @@ void RunSteps(NSArray *steps) {
       SettleKeys();
     }
     if (use(@"config")) ApplyConfig(use(@"config"));
+    if (use(@"toggle_pin")) TogglePin(Str(use(@"toggle_pin")));
     if (use(@"pause")) Pause([use(@"pause") doubleValue]);
     // "wait": until nothing is pending, then the engine's clock moves on
     // that long, without waiting for it.
@@ -1467,8 +1503,16 @@ void RunSteps(NSArray *steps) {
     // still in progress, so the next key is typed during it (#293).
     if (use(@"wait_zenz_held")) WaitZenzHeld([use(@"wait_zenz_held") doubleValue]);
     if (use(@"times")) {
+      // Steps that never run would never have their names read either. Only a
+      // whole number counts: not "2", 1.5 or true.
+      id given = use(@"times");
+      const bool whole = [given isKindOfClass:NSNumber.class] &&
+                         CFGetTypeID((__bridge CFTypeRef)given) != CFBooleanGetTypeID() &&
+                         [given doubleValue] == [given intValue];
+      const int times = whole ? [given intValue] : 0;
+      if (times < 1) DefinitionError("times runs its steps at least once");
       NSArray *inner = use(@"steps");
-      for (int i = 0; i < [use(@"times") intValue]; ++i) RunSteps(inner);
+      for (int i = 0; i < times; ++i) RunSteps(inner);
     }
     if (use(@"check")) {
       RunChecks(use(@"check"), use(@"label") ? Str(use(@"label")) : "check");
@@ -1760,10 +1804,33 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
   // starts it with no stderr). --manual's goes where verify.zsh sends it.
   if (!g_manual) std::freopen((dir / "stderr.log").c_str(), "w", stderr);
 
-  NSDictionary *script = scenario[@"zenz_response"];
-  const auto needs = Strings(scenario[@"requires"]);
+  // Every name the scenario gives is read here, once, as a step's names are
+  // in RunSteps: a misspelled one, such as "require", would otherwise be
+  // skipped, and the scenario run without what it asks for (#317).
+  NSMutableSet<NSString *> *used = [NSMutableSet setWithObjects:@"comment", @"name",
+                                                                @"description", nil];
+  const auto use = [&](NSString *field) -> id {
+    [used addObject:field];
+    return scenario[field];
+  };
+  NSDictionary *script = use(@"zenz_response");
+  const auto needs = Strings(use(@"requires"));
+  NSArray *steps = use(@"steps");
+  NSDictionary *config = use(@"config");
+  NSArray *user_words = use(@"user_words");
+  NSNumber *width_given = use(@"width");
+  NSDictionary *known_issue = use(@"known_issue");
+  // A usable "variants" was expanded before the run: what is left lists none.
+  if (use(@"variants")) DefinitionError("variants lists at least one configuration");
+  for (NSString *field in scenario) {
+    if (![used containsObject:field]) DefinitionError("unknown scenario field " + Str(field));
+  }
+  if (g_definition_errors) {
+    WriteJson(name, "FAIL", "");
+    return 2;
+  }
   const bool real = std::find(needs.begin(), needs.end(), "zenz") != needs.end();
-  if (!real && HoldsZenz(scenario[@"steps"])) {
+  if (!real && HoldsZenz(steps)) {
     WriteJson(name, "FAIL", "hold_zenz holds the real scorer: it needs requires zenz");
     return 1;
   }
@@ -1815,7 +1882,7 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
   g_config.set_use_zenz_live_correction(false);
   g_config.set_use_spelling_correction(true);
   g_config.set_learn_typing_corrections(true);
-  if (scenario[@"config"]) ApplyConfig(scenario[@"config"]);
+  if (config) ApplyConfig(config);
   if (g_manual) {
     for (const auto &c : g_checks) {
       if (c.ok) continue;
@@ -1835,7 +1902,7 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
       mozc::Engine::CreateEngine(std::make_unique<const mozc::oss::OssDataManager>()).value();
   // "user_words": [[reading, word], ...] are in the user dictionary (nouns),
   // in this temporary profile only.
-  if (NSArray *words = scenario[@"user_words"]) {
+  if (NSArray *words = user_words) {
     auto &dictionary = engine->GetModulesForTesting().GetUserDictionary();
     dictionary.WaitForReloader();
     mozc::user_dictionary::UserDictionaryStorage storage;
@@ -1852,7 +1919,7 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
   }
   auto handler = std::make_unique<mozc::SessionHandler>(std::move(engine));
   auto session = handler->NewSession();
-  if (real && HoldsZenz(scenario[@"steps"])) {
+  if (real && HoldsZenz(steps)) {
     g_log << "Zenz answers held for a key" << std::endl;
     mozc::session::SessionTestPeer::SetScorer(
         *session, std::make_unique<HeldScorer>(mozc::session::CreateZenzClient()));
@@ -1867,7 +1934,7 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
   session->SetTable(table);
   session->SetConfig(g_config);
 
-  const double width = scenario[@"width"] ? [scenario[@"width"] doubleValue] : 660;
+  const double width = width_given ? width_given.doubleValue : 660;
   g_host = [[QAHostWindow alloc] initWithContentRect:NSMakeRect(0, 0, width + 40, 300)
                                            styleMask:g_manual ? NSWindowStyleMaskTitled |
                                                                     NSWindowStyleMaskClosable |
@@ -1910,6 +1977,8 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
   factory.next = std::move(client);
   mozc::client::ClientFactory::SetClientFactory(&factory);
 #endif
+  g_receiver = [[RendererReceiver alloc] init];
+  [MozcImkInputController setGlobalRendererReceiver:g_receiver];
   g_controller = [[MozcImkInputController alloc] initWithServer:nil delegate:nil client:g_editor];
 #ifdef TITIQ_SWIFT_INPUT
   if (!g_controller || factory.next) {
@@ -1946,7 +2015,7 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
     }
     [g_host makeFirstResponder:g_editor];
     SettleAll();
-    RunSteps(scenario[@"steps"]);
+    RunSteps(steps);
     finished = true;
   } @catch (NSException *e) {
     // A timed-out wait recorded its own failure.
@@ -1994,7 +2063,7 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
 
   // "known_issue": the listed expectations are known to fail today. They are
   // reported as KNOWN, and as FIXED once they pass, so the entry can go.
-  const auto known = Strings(scenario[@"known_issue"][@"checks"]);
+  const auto known = Strings(known_issue[@"checks"]);
   auto is_known = [&](const Check &c) {
     return std::any_of(known.begin(), known.end(),
                        [&](const std::string &k) { return c.what.find(k) != std::string::npos; });
@@ -2021,8 +2090,21 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
   g_log << "RESULT " << status << " keys=" << g_sent << std::endl;
   WriteJson(name, status,
             g_unsafe ? (mozc::RefusedMacLaunches() ? "launch safety stop" : "window safety stop")
-                     : Str(scenario[@"known_issue"][@"why"]));
+                     : Str(known_issue[@"why"]));
   return g_unsafe ? kSafetyStop : g_definition_errors ? 2 : (failed ? 1 : 0);
+}
+
+// verify.zsh counts the lines that start with a verdict, from this report
+// and Session's (session_matrix.py report_lines) alike: a value printed in
+// it, such as a document's text, keeps its line breaks escaped.
+std::string OneLine(NSString *value) {
+  std::string line;
+  for (char c : Str(value)) {
+    if (c == '\r') line += "\\r";
+    else if (c == '\n') line += "\\n";
+    else line += c;
+  }
+  return line;
 }
 
 std::string Flag(int argc, char **argv, const std::string &name) {
@@ -2099,7 +2181,9 @@ int main(int argc, char **argv) {
     NSMutableArray *expanded = [NSMutableArray array];
     for (NSDictionary *s in scenarios) {
       NSDictionary *variants = s[@"variants"];
-      if (![variants isKindOfClass:NSDictionary.class]) {
+      // Anything else stays, and RunScenario refuses it: an empty list would
+      // otherwise drop the scenario without a word.
+      if (![variants isKindOfClass:NSDictionary.class] || variants.count == 0) {
         [expanded addObject:s];
         continue;
       }
@@ -2173,16 +2257,16 @@ int main(int argc, char **argv) {
         status = "FAIL";
         ++failed;
       }
-      std::cout << status << " " << attempt.name;
+      std::cout << status << " " << OneLine(NS(attempt.name));
       if (attempt.retry) std::cout << "  (run again alone)";
       if (!result) std::cout << "  (no result, exit " << code << ")";
       if (code == kSafetyStop) std::cout << "  (window safety stop)";
       for (NSDictionary *c in result[@"checks"]) {
         if (![c[@"ok"] boolValue] && status != "KNOWN")
-          std::cout << "\n    want: " << Str(c[@"what"]) << "\n    got:  " << Str(c[@"detail"]);
+          std::cout << "\n    want: " << OneLine(c[@"what"]) << "\n    got:  " << OneLine(c[@"detail"]);
       }
       if (status == "SKIP" || status == "KNOWN" || (code == 2 && result[@"reason"]))
-        std::cout << "  (" << Str(result[@"reason"]) << ")";
+        std::cout << "  (" << OneLine(result[@"reason"]) << ")";
       if (status == "FIXED") std::cout << "  (the known issue no longer shows; remove known_issue)";
       std::cout << std::endl;
     };
