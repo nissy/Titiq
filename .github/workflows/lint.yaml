@@ -3,6 +3,12 @@ name: CI for Lint checks
 # Automatic triggers are off: CI runs locally with tools/check.zsh. See git history to restore them.
 on:
   workflow_dispatch:
+    inputs:
+      state_base:
+        description: Git ref for reviewing state changes
+        default: 'HEAD^'
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -20,6 +26,14 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          fetch-depth: 0
+
+      - name: Check Swift state ownership and run regression cases
+        env:
+          STATE_BASE: ${{ inputs.state_base }}
+        run: |
+          zsh -f tools/check_state.zsh "$STATE_BASE"
+          zsh -f tools/check_state_test.zsh
 
       - name: Install SwiftLint 0.61.0
         working-directory: ${{ runner.temp }}

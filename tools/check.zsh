@@ -22,7 +22,7 @@
 #                Uncommitted and untracked files always count as changed.
 #   --no-verify  Skip verify.zsh.
 #   --no-vm      Skip the VM check and the tests that run in a VM.
-#   --lint-only  Run the input boundary checks, SwiftLint and buildifier.
+#   --lint-only  Run boundary and state checks, SwiftLint and buildifier.
 #   --tests-only Run only the Bazel tests the change affects
 #                (tools/check_selection_test.zsh).
 #
@@ -476,10 +476,11 @@ run() {
 }
 skip() { results+="SKIP $1 ($2)"; }
 
+stage_state() { zsh -f "$HERE/check_state.zsh" "$base"; }
 stage_input() { zsh -f "$HERE/check_input.zsh"; }
 stage_launch() { zsh -f "$HERE/check_launch.zsh"; }
 stage_check_tests() {
-  zsh -f "$HERE/check_input_test.zsh" && zsh -f "$HERE/check_selection_test.zsh"
+  zsh -f "$HERE/check_state_test.zsh" && zsh -f "$HERE/check_input_test.zsh" && zsh -f "$HERE/check_selection_test.zsh"
 }
 
 # Each stage names its group once: --lint-only runs the lint group and
@@ -497,6 +498,7 @@ stage() {
 
 cd $ROOT
 stage "Swift input boundaries" lint stage_input
+stage "State ownership and duplication" lint stage_state
 stage "Launch boundary" lint stage_launch
 stage swiftlint lint stage_swiftlint
 stage buildifier lint stage_buildifier
