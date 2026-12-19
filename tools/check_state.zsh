@@ -17,3 +17,4 @@ compiler=$(xcrun --find swiftc)
 host=${compiler:h:h}/lib/swift/host
 xcrun swift -I "$host" -L "$host" -lSwiftSyntax -lSwiftParser \
   tools/check_state.swift "$scratch"
+python3 tools/check_learning.py

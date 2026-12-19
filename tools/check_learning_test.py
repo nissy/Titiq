@@ -1,0 +1,66 @@
+# Copyright 2026 Titiq contributors.
+# SPDX-License-Identifier: BSD-3-Clause
+"""Mutate a copy of Session's tokens, never the checkout or user data."""
+
+from pathlib import Path
+import tempfile
+import unittest
+
+from check_learning import SOURCE, tokens, violations
+
+
+class LearningTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.stream = list(tokens(Path(__file__).resolve().parents[1] / SOURCE))
+
+    def test_product(self):
+        self.assertEqual(list(violations(self.stream)), [])
+
+    def test_mutations(self):
+        # Simulate edits to the parsed source without running Clang per case.
+        words = [word for word, _ in self.stream]
+
+        def replace(pattern, new, reason):
+            old = pattern.split()
+            matches = [i for i, word in enumerate(words)
+                       if word == old[0] and words[i:i+len(old)] == old]
+            self.assertTrue(matches, pattern)
+            for i in matches:
+                stream = self.stream.copy()
+                stream[i:i+len(old)] = [(token, 1) for token in new.split()]
+                self.assertIn(reason, str(list(violations(stream))), pattern)
+
+        replace("learning_outside_undo_ = learning_id ;",
+                "learning_outside_undo_ = learning_id ; learning_outside_undo_ = other ;",
+                "finish previous learning")
+        replace("ResolveLearning ( undo_contexts_ . front ( ) . learning_id , LearningDisposition :: kKeep ) ;",
+                "", "before pop_front")
+        replace("undo_contexts_ . clear ( ) ;", "undo_contexts_ . erase ( first , last ) ;",
+                "unexpected change")
+        replace("undo_contexts_ . clear ( ) ;", "skip ( ) ; undo_contexts_ . clear ( ) ;",
+                "before clearing Undo")
+        replace("undo_contexts_ . pop_back ( ) ;", "undo_contexts_ . pop_back ( ) ; return ;",
+                "moved out by PopUndoContext")
+        replace("learning_outside_undo_ = learning_id ;", "learning_outside_undo_ += learning_id ;",
+                "access learning only")
+
+        replace("std :: exchange ( learning_outside_undo_ , 0 )", "0",
+                "expected one learning boundary: punctuation")
+        for assignment in ("back ( ) . learning_id = 0", "front ( ) = UndoEntry { }"):
+            replace("undo_contexts_ . clear ( ) ;",
+                    f"undo_contexts_ . clear ( ) ; undo_contexts_ . {assignment} ;",
+                    "do not overwrite")
+
+    def test_lexer(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "case.cc"
+            path.write_text('/* a\nlearning_outside_undo_ = id; */\n"undo_contexts_.clear()";\n'
+                            '#if 0\nlearning_outside_undo_ = wrong;\n#endif\n')
+            errors = list(violations(list(tokens(path))))
+            self.assertEqual([line for line, reason in errors if "finish previous" in reason], [5])
+            self.assertTrue(any("expected one learning boundary" in reason for _, reason in errors))
+
+
+if __name__ == "__main__":
+    unittest.main()

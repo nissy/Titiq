@@ -28,7 +28,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
-      - name: Check Swift state ownership and run regression cases
+      - name: Check Swift and Session state ownership and run regression cases
         env:
           STATE_BASE: ${{ inputs.state_base }}
         run: |

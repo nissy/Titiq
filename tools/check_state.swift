@@ -25,6 +25,7 @@ final class Inventory {
     var copies: [[String]: [Site]] = [:]
     var errors: [String] = []
     var executorRuns = 0
+    var recoveries = 0
 
     func report(_ rule: String, _ subject: String, at site: Site) {
         let key = Finding(rule: rule, subject: "\(site.file) \(site.scope) \(subject)")
@@ -146,7 +147,51 @@ final class StateVisitor: SyntaxVisitor {
         return accessors.allSatisfy { ["willSet", "didSet"].contains($0.accessorSpecifier.text) }
     }
 
+    // Core returns effects. Only the executor and its host may perform them.
+    // Check named references inside Core, since Undo.swift also extends HostAdapter.
+    private let external: Set<String> = [
+        "InputDriver", "Executor", "ExecutorHost", "MozcLink", "HostAdapter",
+        "TitiqToolActions", "TitiqRendererBridge", "IsSecureEventInputEnabled",
+        "NSWorkspace", "NSApplication", "NSEvent", "Timer", "DispatchQueue", "Task",
+    ]
+
+    override func visit(_ token: TokenSyntax) -> SyntaxVisitorContinueKind {
+        guard production, case .identifier = token.tokenKind, external.contains(token.text),
+              let parent = token.parent, parent.is(DeclReferenceExprSyntax.self)
+                || parent.is(IdentifierTypeSyntax.self),
+              Context(token).owner == "Core" else { return .visitChildren }
+        let line = token.startLocation(converter: positions).line
+        inventory.errors.append("\(file):\(line): error: Core must request an effect instead of using \(token.text)")
+        return .visitChildren
+    }
+
+    // #237. These three effects must be unconditional. A nested call under an
+    // if, a deferred callback or a string containing the same words cannot count.
+    private func checkRecovery(_ node: FunctionDeclSyntax) {
+        inventory.recoveries += 1
+        let statements = node.body?.statements.map { item -> [String] in
+            var path = words(item.item)
+            if path.starts(with: ["self", "."]) { path.removeFirst(2) }
+            return path
+        } ?? []
+        let tasks = [
+            ["state", ".", "stage", "=", ".", "ready", "(", ".", "recovering", "(", "mark", ")", ")"],
+            ["stageCandidates", "(", "nil", ")"],
+            ["reservation", "=", "nil"],
+        ]
+        let line = node.startLocation(converter: positions).line
+        for task in tasks where statements.filter({ $0 == task }).count != 1 {
+            inventory.errors.append("\(file):\(line): error: Core.enterRecovery requires exactly one unconditional \(task.joined())")
+        }
+        if statements.count != tasks.count {
+            inventory.errors.append("\(file):\(line): error: keep Core.enterRecovery limited to its three effects")
+        }
+    }
+
     override func visit(_ node: FunctionDeclSyntax) -> SyntaxVisitorContinueKind {
+        if production, node.name.text == "enterRecovery", Context(node).owner == "Core" {
+            checkRecovery(node)
+        }
         if node.name.text == "run", Context(node).owner == "Executor", production {
             inventory.executorRuns += 1
             if inventory.executorRuns > 1 {
@@ -171,21 +216,51 @@ final class StateVisitor: SyntaxVisitor {
         return .visitChildren
     }
 
+    private func reservationSetter(_ target: ExprSyntax) -> Bool {
+        var parent = target.parent
+        while let node = parent {
+            if let setter = node.as(AccessorDeclSyntax.self) {
+                return setter.accessorSpecifier.text == "set"
+                    && setter.parent?.parent?.parent?.as(PatternBindingSyntax.self)?.pattern.trimmedDescription == "reservation"
+            }
+            if node.is(FunctionDeclSyntax.self) || node.is(ClosureExprSyntax.self) { break }
+            parent = node.parent
+        }
+        return false
+    }
+
     private func recordWrite(_ target: ExprSyntax, at source: Site, value: ExprSyntax? = nil,
                              single: Bool = true) {
         var path = words(target)
         if path.starts(with: ["self", "."]) { path.removeFirst(2) }
         guard Context(target).owner == "Core",
-              path == ["state"] || path.starts(with: ["state", "."]) else { return }
+              path.first == "reservation" || path == ["state"] || path.starts(with: ["state", "."]) else { return }
         inventory.report("state-write", path.joined(), at: source)
         guard let value else { return }
+        let property = path.starts(with: ["state", "."]) ? Array(path.dropFirst(2)) : path
+        if property.first == "reservation", property.count > 1 {
+            inventory.errors.append("\(source.location): error: replace a reservation as a whole in Core.reserve")
+            return
+        }
+        if path == ["state", ".", "reservation"] {
+            if !reservationSetter(target) || words(value) != ["newValue"] || !single {
+                inventory.errors.append("\(source.location): error: use Core.reservation to update the timer")
+            }
+        }
+        if path == ["reservation"], source.scope != "Core.reserve",
+           !single || words(value) != ["nil"] {
+            inventory.errors.append("\(source.location): error: create a timer only in Core.reserve")
+        }
         if path == ["state"] {
             guard single, let creation = value.as(FunctionCallExprSyntax.self),
-                  words(creation.calledExpression) == ["EditState"] else {
+                  [["EditState"], ["EditState", ".", "init"]].contains(words(creation.calledExpression)) else {
                 inventory.errors.append("\(source.location): error: never restore a saved Core.state")
                 return
             }
         } else {
+            if path == ["state", ".", "candidates"], !single {
+                inventory.errors.append("\(source.location): error: assign a single candidate state")
+            }
             checkTransition(path.joined(), value, source)
         }
     }
@@ -222,6 +297,17 @@ final class StateVisitor: SyntaxVisitor {
         } else if target == "state.candidates", call(value, named: "shown") != nil,
                   source.scope != "Core.complete" {
             message = "only Core.complete may accept a candidate presentation"
+        } else if target == "state.candidates" {
+            if call(value, named: "requested") != nil {
+                if ["Core.requestCandidates", "Core.leaveOwner"].contains(source.scope) { return }
+            } else if call(value, named: "staged") != nil {
+                if source.scope == "Core.stageCandidates" { return }
+            } else if call(value, named: "shown") != nil && source.scope == "Core.complete" {
+                return
+            } else if words(value) == ["nil"], ["Core.withdrawCandidates", "Core.activate"].contains(source.scope) {
+                return
+            }
+            message = "change candidate state only through its transition"
         } else {
             return
         }
@@ -256,6 +342,9 @@ guard !existing.isEmpty else {
 for path in existing.sorted() { try scan(path, relativeTo: ".", into: current) }
 if current.executorRuns == 0 {
     current.errors.append("error: missing Executor.run entry point")
+}
+if current.recoveries != 1 {
+    current.errors.append("error: expected one Core.enterRecovery entry point")
 }
 current.compare(with: base)
 if !current.errors.isEmpty { exit(1) }
