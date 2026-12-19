@@ -11,7 +11,7 @@ extension Core {
 
     func releasePresentation() {
         stageCandidates(nil)
-        reservation = nil
+        clearReservation()
         if let original = returnMode { mode = original }
         returnMode = nil
     }
@@ -154,7 +154,7 @@ extension Core {
         facts.retryTap = facts.doubleTap && frame.key == .kana && phase.mark == nil
         facts.doubleTap = false
         if phase.mark != nil { return send(.toggleKana, frame) }
-        return awaitHost(.selection, frame, .readSelection(frame.token, facts.privacy))
+        return awaitHost(frame) { (.selection, .readSelection(frame.token, facts.privacy)) }
     }
 
     func selected(_ value: Observed<SelectedText>, _ frame: InputContext) -> Step {
@@ -205,7 +205,7 @@ extension Core {
         let query = RecoveryQuery(mark: mark, protection: facts.protection, selection: facts.selection,
                                   interrupted: !facts.restoring,
                                   typing: !facts.restoring && mode != .direct && frame.isTyping)
-        return awaitHost(.recovery, frame, then: next, .recover(frame.token, query))
+        return awaitHost(frame, then: next) { (.recovery, .recover(frame.token, query)) }
     }
 
     func recovered(_ result: RecoveryResult, _ frame: InputContext, then next: FollowUp) -> Step {
@@ -266,7 +266,7 @@ extension Core {
 
     private func finishedLocalMark(_ frame: InputContext, inserted: Bool) -> Step {
         guard case .idle = phase else { return finish(frame) }
-        reservation = nil
+        clearReservation()
         advanceContext(within: frame)
         facts.selection = nil
         facts.documentLength = nil

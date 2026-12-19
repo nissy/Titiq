@@ -48,7 +48,7 @@ struct TransitionTests {
         let revision = core.revision
         let active = core.active
         let list = core.candidate?.0
-        let timer = core.reservation?.0
+        let timer = core.reservation?.notice
         let operation = token?.operation ?? OperationID(0)
         let other = Owner(controller: owner.controller, field: FieldID(99), activation: owner.activation)
         let earlier = Owner(controller: owner.controller, field: owner.field, activation: ActivationID(0))
@@ -76,8 +76,8 @@ struct TransitionTests {
             let action = CandidateAction(list: source == owner ? ListID(0) : (list ?? ListID(0)),
                                          kind: .select, category: .conversion, id: 0, value: "あ")
             try rejected(rig, .candidate(foreign, action))
-            let id = source == owner ? ReservationID(0) : (timer ?? ReservationID(0))
-            try rejected(rig, .correctionDue(foreign, id))
+            let notice = source == owner ? strayDueNotice() : (timer ?? strayDueNotice())
+            try rejected(rig, .correctionDue(foreign, notice))
             if source != owner {
                 try rejected(rig, .deactivate(source))
                 try rejected(rig, .submit(source))
@@ -95,7 +95,7 @@ struct TransitionTests {
         #expect(Phase(core.phase) == phase)
         #expect(core.phase.mark?.version == edit)
         #expect(core.candidate?.0 == list)
-        #expect(core.reservation?.0 == timer)
+        #expect(core.reservation?.notice == timer)
         if let token { try #require(core.isCurrent(token)) }
     }
 
@@ -158,9 +158,9 @@ struct TransitionTests {
             case (.present, .present(let token, let presentation)):
                 try interrupt(rig, token: token)
                 result = rig.presentationAnswer(token, presentation)
-            case (.schedule, .schedule(let token, .reserve(let id, _, _))):
-                try interrupt(rig, token: token, reservation: id)
-                result = .host(token, .scheduled(id, succeeded: true))
+            case (.schedule, .schedule(let token, .reserve(let notice, _))):
+                try interrupt(rig, token: token, reservation: notice.id)
+                result = .host(token, .scheduled(notice.id, succeeded: true))
             default:
                 Issue.record("Expected \(wait) in \(phase); received \(effect)")
                 throw Failure.wrongStep

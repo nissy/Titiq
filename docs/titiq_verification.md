@@ -274,9 +274,13 @@ The following changes fail even when the old version has the same problem.
   recovery must retire candidate actions and cancel the reservation. Each
   statement must occur once, unconditionally. Keep the method small. This
   syntax check deliberately requires the current parameter name and spelling.
-- Bypassing the reservation setter
-  or creating a reservation outside `Core.reserve` fails as well. Clearing the
-  reservation is allowed.
+- The reservation itself is closed by its type
+  ([CallbackReservation](../src/mac/swift_input/Reservation.swift), #360):
+  Core holds it privately; other files of Core read the reservation and clear
+  it, and only `Core.reserve` makes one, with its timer in the same step. Its
+  state is private to its file, a notice is made only by `reserve`, and a
+  notice is matched to its reservation and mark, and taken, in one transition
+  (`receive`). No syntax rule covers it.
 - Direct references inside Core to the named host types, timer, task, dispatch
   queue or secure-input API listed in the checker. Return an effect instead.
   This checks both the class and extensions, including mixed files.
@@ -303,7 +307,7 @@ entire required boundary fails too.
 | Earlier fix | What a change must preserve |
 |---|---|
 | #238 | Leaving demotes the shown list. Only a successful presentation of the requested ID may promote it. |
-| #237, #316 | A correction needs the current reservation ID. A firing timer needs the same owner and client. |
+| #237, #316 | A correction's notice is refused in another field or under another operation's token; the record matches it to the current reservation and mark (CallbackReservation, `ReservationTests`). A firing timer needs the same owner and client. |
 | #328 | Swift expires text Undo before advancing the revision. Session clears Undo when the client revision changes. |
 | #327, #330 | Transfer the learning ID before clearing Undo. Release it for private input or disabled persistence. |
 
@@ -359,6 +363,8 @@ does not pass.
 | Making a request by hand, for a list or operation of one's choosing, by its initializer or one of an extension | Only `CandidateDisplay.request` makes one; a class's extension can only hand its initializer to the file-private one (compiler) |
 | Making a server result (`Core.ServerResponse`) no started request matched, by its initializer or one of an extension | The initializer is private to InputState.swift and takes the call (`Exchange`), a type private to that file; a class's extension can only hand its initializer to the file-private one (compiler) |
 | Making a write receipt (`Core.AppliedCommit`) no write callback gave, or a permit (`Permit`) Core never issued, by an initializer of an extension | `AppliedCommit`'s fields are private to its file, and so is the `returned` field a permit needs (compiler) |
+| Putting a reservation in place, or making a due notice, without `CallbackReservation.reserve`; reaching Core's record from another file; replacing its matching by a subclass | Its state is private to Reservation.swift, Core's record is private to InputState.swift, the notice's initializer is private to Reservation.swift, and both are final classes (compiler) |
+| Delivering a notice under another operation, or a notice of an earlier or another record (a record of one's own can make a notice of any token and number, as the tests' `strayDueNotice` does) | Not a compile error: Core matches the notice's operation and the record matches the notice by identity and its mark (`ReservationTests`) |
 | Making a request's identity by hand, to stand for another request | Only a request makes its `CandidateRequestID` (compiler) |
 | Answering a request with the receipt of another, of an earlier request or of another record | Not a compile error: `answer` matches the awaited request by identity (`CandidateDisplayTests.anotherRequestsReceiptShowsNothing`) |
 | Presenting a request the record does not await (one of another record, or one made inside `send`), so the bridge shows one list while the record awaits another | Not a compile error: the bridge may draw it, but its answer does not answer the awaited call, so Core authorizes neither list for candidate actions (completion match and `answer`) |

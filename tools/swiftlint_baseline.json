@@ -63,13 +63,7 @@
   "file": "src/mac/swift_input/InputState.swift",
   "rule": "file_length",
   "text": "",
-  "value": 1129
- },
- {
-  "file": "src/mac/swift_input/InputState.swift",
-  "rule": "large_tuple",
-  "text": "typealias Reservation = (id: ReservationID, callback: Reply.Callback, due: UInt64, edit: EditVersion?)",
-  "reason": "Tuples should have at most 2 members"
+  "value": 1128
  },
  {
   "file": "src/mac/swift_input/InputState.swift",
@@ -249,12 +243,6 @@
   "file": "src/mac/swift_input/tests/CoreTests.swift",
   "rule": "large_tuple",
   "text": "var page: (Token, ListID, CandidatePage)?",
-  "reason": "Tuples should have at most 2 members"
- },
- {
-  "file": "src/mac/swift_input/tests/CoreTests.swift",
-  "rule": "large_tuple",
-  "text": "var reservation: (Token, ReservationID, UInt64)?",
   "reason": "Tuples should have at most 2 members"
  },
  {

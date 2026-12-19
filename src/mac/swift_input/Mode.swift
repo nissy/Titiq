@@ -26,7 +26,7 @@ extension Core {
     func showMode(_ frame: InputContext, then next: FollowUp = .afterMode) -> Step {
         facts.previousMode = mode
         let display = Presentation.mode(capabilities.contains(.displayModeSwitch) ? mode : nil)
-        return awaitHost(.presenting, frame, then: next, .present(frame.token, display))
+        return awaitHost(frame, then: next) { (.presenting, .present(frame.token, display)) }
     }
 
     // A new list is the default. A shown list keeps its ID only when the
@@ -65,7 +65,7 @@ extension Core {
         if let reply = facts.reply, phase.mark != nil || reply.candidates != nil {
             return showCandidates(reply, frame, then: .schedule, keeping: facts.continuedList)
         }
-        return awaitHost(.presenting, frame, then: .schedule, .present(frame.token, withdrawCandidates()))
+        return awaitHost(frame, then: .schedule) { (.presenting, .present(frame.token, withdrawCandidates())) }
     }
 
     func redisplay(_ frame: InputContext) -> Step {
@@ -83,7 +83,7 @@ extension Core {
     }
 
     func external(_ action: ExternalAction, _ frame: InputContext, then next: FollowUp) -> Step {
-        awaitHost(.external, frame, then: next, .external(frame.token, action))
+        awaitHost(frame, then: next) { (.external, .external(frame.token, action)) }
     }
 
     func registerWord(_ frame: InputContext) -> Step {
@@ -91,7 +91,7 @@ extension Core {
             return external(.registerWord(selection: nil), frame, then: .callback)
         }
         facts.registering = true
-        return awaitHost(.selection, frame, .readSelection(frame.token, .normal))
+        return awaitHost(frame) { (.selection, .readSelection(frame.token, .normal)) }
     }
 
     func launchTool(_ frame: InputContext) -> Step {
@@ -104,31 +104,26 @@ extension Core {
     }
 
     func schedule(_ frame: InputContext) -> Step {
-        if facts.reply == nil, let pending = currentReservation {
+        if facts.reply == nil, let pending = reservation, pending.edit == phase.mark?.version {
             guard case .activate = frame.trigger else { return finish(frame) }
             return reserve(pending.callback, due: pending.due, frame)
         }
         guard let callback = facts.reply?.callback, callback.action != nil, active else {
             if let id = reservation?.id {
-                reservation = nil
-                return awaitHost(.scheduling(id), frame, .schedule(frame.token, .cancel(id)))
+                return awaitHost(frame) {
+                    clearReservation()
+                    return (.scheduling(id), .schedule(frame.token, .cancel(id)))
+                }
             }
             return finish(frame)
         }
         let delay = callback.delayMilliseconds ?? 0
         if delay == 0 {
-            reservation = nil
+            clearReservation()
             return dispatch(callback, frame)
         }
         let due = frame.time + UInt64(delay) * 1_000_000
         return reserve(callback, due: due, frame)
-    }
-
-    func reserve(_ callback: Reply.Callback, due: UInt64, _ frame: InputContext) -> Step {
-        let id = ReservationID(number())
-        reservation = (id, callback, due, phase.mark?.version)
-        let reservation = CorrectionSchedule.reserve(id, callback, atUptimeNanoseconds: due)
-        return awaitHost(.scheduling(id), frame, .schedule(frame.token, reservation))
     }
 
     func dispatch(_ callback: Reply.Callback, _ frame: InputContext) -> Step {

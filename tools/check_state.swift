@@ -174,7 +174,7 @@ final class StateVisitor: SyntaxVisitor {
         let tasks = [
             ["state", ".", "stage", "=", ".", "ready", "(", ".", "recovering", "(", "mark", ")", ")"],
             ["stageCandidates", "(", "nil", ")"],
-            ["reservation", "=", "nil"]
+            ["reservations", ".", "clear", "(", ")"]
         ]
         let line = node.startLocation(converter: positions).line
         for task in tasks where statements.filter({ $0 == task }).count != 1 {
@@ -231,41 +231,14 @@ final class StateVisitor: SyntaxVisitor {
         return .visitChildren
     }
 
-    private func reservationSetter(_ target: ExprSyntax) -> Bool {
-        var parent = target.parent
-        while let node = parent {
-            if let setter = node.as(AccessorDeclSyntax.self) {
-                let binding = setter.parent?.parent?.parent?.as(PatternBindingSyntax.self)
-                return setter.accessorSpecifier.text == "set" && binding?.pattern.trimmedDescription == "reservation"
-            }
-            if node.is(FunctionDeclSyntax.self) || node.is(ClosureExprSyntax.self) { break }
-            parent = node.parent
-        }
-        return false
-    }
-
     private func recordWrite(_ target: ExprSyntax, at source: Site, value: ExprSyntax? = nil,
                              single: Bool = true) {
         var path = words(target)
         if path.starts(with: ["self", "."]) { path.removeFirst(2) }
-        guard Context(target).owner == "Core",
-              path.first == "reservation" || path == ["state"] || path.starts(with: ["state", "."]) else { return }
+        // The reservation is closed by its type (CallbackReservation, #360).
+        guard Context(target).owner == "Core", path == ["state"] || path.starts(with: ["state", "."]) else { return }
         inventory.report("state-write", path.joined(), at: source)
         guard let value else { return }
-        let property = path.starts(with: ["state", "."]) ? Array(path.dropFirst(2)) : path
-        if property.first == "reservation", property.count > 1 {
-            inventory.errors.append("\(source.location): error: replace a reservation as a whole in Core.reserve")
-            return
-        }
-        if path == ["state", ".", "reservation"] {
-            if !reservationSetter(target) || words(value) != ["newValue"] || !single {
-                inventory.errors.append("\(source.location): error: use Core.reservation to update the timer")
-            }
-        }
-        if path == ["reservation"], source.scope != "Core.reserve",
-           !single || words(value) != ["nil"] {
-            inventory.errors.append("\(source.location): error: create a timer only in Core.reserve")
-        }
         if path == ["state"] {
             guard single, let creation = value.as(FunctionCallExprSyntax.self),
                   [["EditState"], ["EditState", ".", "init"]].contains(words(creation.calledExpression)) else {

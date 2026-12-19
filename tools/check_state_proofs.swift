@@ -7,7 +7,7 @@ import SwiftSyntax
 // in the same branch as the effect, even if a whole branch disappears.
 enum Proof: String, CaseIterable {
     case departure = "retire the shown list on departure (#238)"
-    case correction = "match the current correction reservation and owner (#237)"
+    case correction = "match the correction notice to its owner and operation (#237)"
     case addressed = "hand an addressed event its own token (#362)"
     case timer = "check timer ownership before delivering a correction (#316)"
     case revision = "expire text Undo before advancing the revision (#328)"
@@ -48,9 +48,10 @@ extension StateVisitor {
     func checkProof(_ node: SwitchCaseSyntax) -> SyntaxVisitorContinueKind {
         guard production, Context(node).owner == "Core" else { return .visitChildren }
         let statements = node.statements
-        if matches(node.label, "case . correctionDue ( let id ) :") {
+        // The reservation and the mark are matched in CallbackReservation.receive (#360).
+        if matches(node.label, "case . correctionDue ( let notice ) :") {
             require(.correction, at: node, Context(node).function == "receive" && guarded(statements, by: [
-                "active", "owner == token . owner", "let pending = currentReservation", "pending . id == id"
+                "active", "owner == token . owner", "notice . token == token"
             ], returning: "return . idle"))
         } else if matches(node.label, "case . addressed ( let token , let addressed ) :") {
             // The correction's owner check above reads this token.

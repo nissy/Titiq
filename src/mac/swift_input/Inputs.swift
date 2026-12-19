@@ -20,7 +20,7 @@ enum Input: Sendable {
 // Addressed to one operation: a candidate of its list, or its correction.
 enum Addressed: Sendable {
     case candidate(CandidateAction)
-    case correctionDue(ReservationID)
+    case correctionDue(DueNotice)
 }
 
 // What an input needs of the core before it starts (#362). Only these

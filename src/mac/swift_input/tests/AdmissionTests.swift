@@ -18,7 +18,8 @@ struct AdmissionTests {
 
     private func snapshot(_ rig: CoreRig) -> Snapshot {
         let state = "\(rig.core.phase) \(String(describing: rig.core.owner)) \(rig.core.active) \(rig.core.mode) "
-            + "\(String(describing: rig.core.candidate?.0)) \(String(describing: rig.core.currentReservation?.id)) "
+            + "\(String(describing: rig.core.candidate?.0)) "
+            + "\(String(describing: rig.core.currentReservation?.notice.id)) "
             + "\(rig.core.facts) \(rig.core.revision)"
         return Snapshot(state: state, text: rig.document.text, marked: rig.document.markedText,
                  requests: rig.requests.count, writes: rig.writes.count, log: rig.log.count)

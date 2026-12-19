@@ -3,11 +3,11 @@
 
 extension Core {
     func observe(_ frame: InputContext, then next: FollowUp = .finish) -> Step {
-        awaitHost(.observation, frame, then: next, .observe(frame.token))
+        awaitHost(frame, then: next) { (.observation, .observe(frame.token)) }
     }
 
     func check(_ proof: Proof, _ purpose: CheckPurpose, _ frame: InputContext) -> Step {
-        awaitHost(.checking(purpose), frame, .check(frame.token, proof))
+        awaitHost(frame) { (.checking(purpose), .check(frame.token, proof)) }
     }
 
     private func canReadContext(_ frame: InputContext) -> Bool {

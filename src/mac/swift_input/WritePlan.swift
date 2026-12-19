@@ -9,7 +9,7 @@ extension Core {
         switch plan.action {
         case .mark(let text, let selection):
             stageCandidates(text.isEmpty ? nil : facts.reply)
-            reservation = nil
+            clearReservation()
             if text.isEmpty { return .idle(nil) }
             let preview = plan.verification == .undoPreview ? prior.undoTarget : nil
             let edit: EditID?
