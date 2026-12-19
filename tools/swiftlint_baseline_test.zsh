@@ -202,6 +202,89 @@ expect "a baseline the base does not have" fail
 git reset -q --hard base~1
 git tag -f base >/dev/null
 
+# A listed key taken into a rename may not rise: a function renamed in its
+# file and grown, the baseline edited to match.
+sample "$(fn both 11 60)"
+rm baseline.json
+run write >/dev/null
+settle
+sample "$(fn renamed 12 60)"
+edit "[i.update(text='func renamed(x: Int) {', value=i['value'] + (1 if 'value' in i else 0)) if 'value' in i else i.update(text='func renamed(x: Int) {') for i in d]"
+expect "a rename that rises" fail
+git reset -q --hard base
+# A file Git finds renamed keeps a key only on the same text.
+git mv src/sample.swift src/other.swift
+print -l -- "$(fn renamed 11 60)" > src/other.swift
+print '[{"from": ["src/sample.swift", "func both(x: Int) {"], "to": ["src/other.swift", "func renamed(x: Int) {"]}]' > moves.json
+expect "a move with a new text" pass move moves.json
+expect "a renamed file on a new text, against the base" fail
+git reset -q --hard base
+# A fixed violation cannot hand its place to a new one beside it while its
+# line is still there. These functions take value, not x, so that the
+# function that shrinks has no violation left.
+gn() {
+  print -- "func $1(value: Int) {"
+  local k
+  (( $2 )) && for k in {1..$2}; do print -- "  if value == $k { print($k) }"; done
+  (( $3 )) && for k in {1..$3}; do print -- "  print($k)"; done
+  print -- "}"
+}
+sample "$(gn both 11 60)"
+rm baseline.json
+run write >/dev/null
+settle
+sample "$(gn both 0 0)" "$(gn grown 11 60)"
+print '[{"from": ["src/sample.swift", "func both(value: Int) {"], "to": ["src/sample.swift", "func grown(value: Int) {"]}]' > moves.json
+expect "move from a line still there" fail move moves.json
+edit "[i.update(text='func grown(value: Int) {') for i in d]"
+expect "a place taken while the old line is there" fail
+sample "$(gn grown 11 60)"
+expect "the same once the old line is gone" pass
+git reset -q --hard base~1
+git tag -f base >/dev/null
+# A file moved with mv alone, not yet added, is a rename too.
+mv src/sample.swift src/other.swift
+print '[{"from": ["src/sample.swift", "func both(x: Int) {"], "to": ["src/other.swift", "func both(x: Int) {"]}]' > moves.json
+expect "move to a file not yet added" pass move moves.json
+expect "a file not yet added, against the base" pass
+git reset -q --hard base
+git clean -qfd src
+
+# swiftlint: commands: each must be one the base has, reaching the same line.
+sample "$(fn both 11 60)" 'let value = 1 as Any' 'let number = value as! Int  // swiftlint:disable:this force_cast'
+settle
+expect "a command the base has" pass
+sample "$(fn both 11 60)" 'let value = 1 as Any' 'let number = value as! Int; let ab = 1  // swiftlint:disable:this force_cast identifier_name'
+expect "a rule added to a command" fail
+sample "$(fn both 11 60)" 'let value = 1 as Any' 'let number = (value as? Int) ?? 0' '// swiftlint:disable:next identifier_name' 'let ab = 1'
+expect "a command reused for another rule" fail
+sample "$(fn both 11 60)" 'let value = 1 as Any' 'let number = (value as? Int) ?? 0' 'let other = value as! String  // swiftlint:disable:this force_cast'
+expect "a command moved to another line" fail
+sample "$(fn both 11 60)" 'let value = 1 as Any' 'let number = (value as? Int) ?? 0'
+expect "a command removed" pass
+sample "$(fn both 11 60)" 'let value = 1 as Any' 'let number = value as! Int  // swiftlint:disable:this force_cast'
+mv src/sample.swift src/other.swift
+print '[{"from": ["src/sample.swift", "func both(x: Int) {"], "to": ["src/other.swift", "func both(x: Int) {"]}]' > moves.json
+run move moves.json >/dev/null
+expect "a command in a file renamed with mv" pass
+git reset -q --hard base
+git clean -qfd src
+
+# Configurations, in any case, and one the base has may not go.
+print 'line_length: 500' > .SwiftLint.yml
+expect "a configuration in another case" fail
+rm .SwiftLint.yml
+mkdir -p src/deep && print 'line_length: 500' > src/deep/.Swiftlint.YML
+expect "a nested configuration in another case" fail
+rm -r src/deep
+print 'line_length: 500' > .swiftlint.yml
+settle
+expect "a configuration the base has" pass
+git rm -q .swiftlint.yml
+expect "a configuration the base has, removed" fail
+git reset -q --hard base~1
+git tag -f base >/dev/null
+
 # One key, one violation: a fixed one and a new one of the same text would
 # look the same.
 sample "$(fn twin 12 0)" "$(fn twin 12 0)"

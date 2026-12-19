@@ -42,22 +42,31 @@ decides the answer cannot be loosened beside the code:
                 other key must take the place of one the base lists and this
                 one does not, as move gives it: of the same rule, with no
                 higher number, in the same file, or in the file Git finds it
-                renamed to on the same text (file_length, whose text is
-                empty, by the file alone). Each key of the base is taken
-                once and the pairs are found as a whole, so the order of the
-                keys decides nothing. A base with no baseline admits none.
-  commands      A file has no more swiftlint: commands in its comments than
-                it had at the base (under its old name if renamed).
-  configuration A .swiftlint.yml, anywhere, is what it was at the base.
+                renamed to (a file not yet added too) on the same text
+                (file_length, whose text is empty, by the file alone), and
+                only once the line of the base's key is gone from that file.
+                Each key of the base is taken once and the pairs are found
+                as a whole, so the order of the keys decides nothing. A base
+                with no baseline admits none.
+  commands      Every swiftlint: command is one the base has in that file
+                (under its old name if renamed): the same command and rules,
+                on the same line for this, next and previous. A rule added
+                to one, or one reused for another line, is new.
+  configuration A .swiftlint.yml in any case, anywhere, is what it was at the
+                base, and one the base has is still there.
 
-A violation moved within a file cannot be told from a new one taking the
-place of a fixed one there; #360 removes the baseline.
+A violation that takes the place of a fixed one whose line was rewritten in
+the same file cannot be told from a move; #360 removes the baseline. check
+runs this script, check.zsh and the CI workflow as the change has them:
+loosening those is for review to catch.
 """
 
 import json
 import os
 import re
+import shutil
 import subprocess
+import tempfile
 import sys
 
 # The number each rule reports, as SwiftLint 0.61.0 words it.
@@ -159,8 +168,9 @@ def compare(listed, current):
   return problems, fixed, kept
 
 
-def git(*args):
-  result = subprocess.run(['git'] + list(args), capture_output=True, check=False)
+def git(*args, env=None, stdin=None):
+  result = subprocess.run(['git'] + list(args), input=stdin, capture_output=True, env=env,
+                          check=False)
   if result.returncode:
     fail('git %s failed\n%s' % (' '.join(args), result.stderr.decode(errors='replace')))
   return result.stdout
@@ -175,21 +185,52 @@ def at_base(base, path):
 
 
 def renames(base):
-  """The files Git finds renamed from the base to the work tree, old to new."""
-  fields = git('diff', '-M', '--name-status', '-z', '--diff-filter=R', base, '--').decode('utf-8')
+  """The files Git finds renamed from the base to the work tree, old to new.
+
+  A file not yet added is seen too: a copy of the index marks it as one to
+  add, so a plain mv is a rename here as git add would make it.
+  """
+  index = git('rev-parse', '--git-path', 'index').decode('utf-8').strip()
+  scratch = tempfile.mkdtemp()
+  try:
+    env = dict(os.environ, GIT_INDEX_FILE=os.path.join(scratch, 'index'))
+    if os.path.exists(index):
+      shutil.copyfile(index, env['GIT_INDEX_FILE'])
+    new = git('ls-files', '-z', '--others', '--exclude-standard')
+    if new:
+      git('add', '-N', '--pathspec-from-file=-', '--pathspec-file-nul', env=env, stdin=new)
+    fields = git('diff', '-M', '--name-status', '-z', '--diff-filter=R', base, '--',
+                 env=env).decode('utf-8')
+  finally:
+    shutil.rmtree(scratch)
   fields = fields.split('\0')[:-1]
   if len(fields) % 3:
     fail('git diff gave renames in an unknown form')
   return {fields[i + 1]: fields[i + 2] for i in range(0, len(fields), 3)}
 
 
+def lines(path):
+  """The lines of a file in the work tree, stripped; none if it is gone."""
+  try:
+    with open(path, encoding='utf-8') as source:
+      return {line.strip() for line in source.read().split('\n')}
+  except FileNotFoundError:
+    return set()
+
+
 def same_place(old, new, moved):
-  """Whether the key new may be where the base's key old was."""
+  """Whether the key new may be where the base's key old was: of one rule,
+  in the same file or the one Git finds it renamed to, on the same text
+  there (file_length has none), and, on a new text, with the old line gone,
+  so that a fixed violation cannot hand its place to a new one beside it."""
   if old[1] != new[1]:
     return False
   if old[0] == new[0]:
-    return True
-  return moved.get(old[0]) == new[0] and (old[1] == 'file_length' or old[2] == new[2])
+    pass
+  elif moved.get(old[0]) != new[0] or old[1] != 'file_length' and old[2] != new[2]:
+    return False
+  # A new text: the old line must be gone, or it is still where it was.
+  return old[1] == 'file_length' or old[2] == new[2] or old[2] not in lines(new[0])
 
 
 def no_worse(item, before):
@@ -201,7 +242,8 @@ def no_worse(item, before):
 def against(listed, base, moved):
   """Returns how the baseline goes beyond the one at the base."""
   if base is None:
-    return ['a baseline the base does not have'] if listed else []
+    return ['a baseline the base does not have; during phase 2-C compare with the '
+            'integration branch (check.zsh --base=origin/codex/feature-swift-phase2c)'] if listed else []
   problems = []
   for k in sorted(k for k in listed if k in base):
     if not no_worse(listed[k], base[k]):
@@ -227,30 +269,59 @@ def against(listed, base, moved):
   return problems
 
 
-COMMAND = re.compile(r'swiftlint:')
+COMMAND = re.compile(r'swiftlint:(\S*)(.*)')
+
+
+def commands_in(text):
+  """Each swiftlint: command with what it reaches: the command, its rules,
+  and the line it names (this, next or previous), each stripped."""
+  rows = text.split('\n')
+  found = []
+  for i, row in enumerate(rows):
+    match = COMMAND.search(row)
+    if not match:
+      continue
+    reach = {'this': 0, 'next': 1, 'previous': -1}.get(match.group(1).rpartition(':')[2])
+    line = ''
+    if reach is not None and 0 <= i + reach < len(rows):
+      line = rows[i + reach].strip()
+    found.append((match.group(1), ' '.join(match.group(2).split()), line))
+  return found
 
 
 def commands(root, files, base, moved):
-  """Returns the files with more swiftlint: commands than at the base."""
+  """Returns the swiftlint: commands not at the base, each as it reaches.
+
+  A new command, a rule added to one, or one moved to another line is not
+  at the base; one removed is fine.
+  """
   problems = []
   before = {new: old for old, new in moved.items()}
   for path in files:
     with open(os.path.join(root, path), encoding='utf-8') as source:
-      count = len(COMMAND.findall(source.read()))
-    if not count:
+      now = commands_in(source.read())
+    if not now:
       continue
-    old = at_base(base, before.get(path, path))
-    if count > len(COMMAND.findall(old or '')):
-      problems.append('a swiftlint: command not at the base: %s' % path)
+    left = commands_in(at_base(base, before.get(path, path)) or '')
+    for command in now:
+      if command in left:
+        left.remove(command)
+      else:
+        problems.append('a swiftlint: command not at the base: %s: swiftlint:%s %s'
+                        % (path, command[0], command[1]))
   return problems
 
 
 def configurations(base):
   """Returns the SwiftLint configurations that differ from the base's."""
   problems = []
-  now = git('ls-files', '-z', '--cached', '--others', '--', '.swiftlint.yml', '*/.swiftlint.yml')
+  # SwiftLint finds .swiftlint.yml in any case on a file system that ignores
+  # case, as macOS does.
+  now = git('ls-files', '-z', '--cached', '--others', '--',
+            ':(icase).swiftlint.yml', ':(icase)**/.swiftlint.yml')
   then = git('ls-tree', '-r', '--name-only', '-z', base).decode('utf-8').split('\0')
-  paths = set(now.decode('utf-8').split('\0')) | {p for p in then if p.split('/')[-1] == '.swiftlint.yml'}
+  paths = set(now.decode('utf-8').split('\0')) | {
+      p for p in then if p.split('/')[-1].lower() == '.swiftlint.yml'}
   for path in sorted(p for p in paths if p):
     current = None
     if os.path.exists(path):
@@ -300,6 +371,8 @@ def move(listed, current, moves):
         fail('already listed: %s' % (new,))
       if k in current:
         fail('still a violation where it was: %s' % (k,))
+      if k[1] != 'file_length' and k[2] in lines(k[0]):
+        fail('still where it was: %s' % (k,))
       item = moved.pop(k)
       if new in current:
         moved[new] = dict(item, file=new[0], text=new[2])

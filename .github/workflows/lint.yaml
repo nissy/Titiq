@@ -5,8 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       state_base:
-        description: Git ref for reviewing state changes
-        default: 'HEAD^'
+        description: Git ref the change merges into, such as origin/codex/feature-swift-phase2c
         required: true
         type: string
 
