@@ -50,8 +50,11 @@ struct CompletionMatchTests {
         guard case .perform(.observe(let token)) = rig.step(.key(rig.owner, .character))
         else { throw Failure.wrongStep }
         try rejected(rig, others(token, except: .host, answer: "observed"))
-        guard case .perform(.send(let request)) = rig.step(.host(token, .observed(document.observation))),
-              rig.core.beginRequest(request) else { throw Failure.wrongStep }
+        guard case .perform(.send(let request)) = rig.step(.host(token, .observed(document.observation)))
+        else { throw Failure.wrongStep }
+        // Proposed, not yet started: a reply cannot answer a call never made.
+        try rejected(rig, [.completed(request.token, .server(request.id, .replied(scriptedReply(commit: "別"))))])
+        guard rig.core.beginRequest(request) else { throw Failure.wrongStep }
 
         let otherRequest = RequestID(request.id.rawValue &+ 1)
         try rejected(rig, others(request.token, except: .request, request: request.id))
