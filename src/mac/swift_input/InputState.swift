@@ -945,7 +945,7 @@ final class Core {
         case .focus(let target, .activate(let live)): return activate(target, live: live, now)
         case .focus(let target, .deactivate): return deactivate(target, now)
         case .input(let target, let input):
-            guard admits(input, target) else { return refusal(input) }
+            guard admits(input, target) else { return refusal(input, target) }
             return accept(input, target, now)
         case .addressed(let token, let addressed): return receive(addressed, token, now)
         case .completed(let token, let outcome): return complete(token, outcome)
@@ -1132,25 +1132,25 @@ private extension Core {
 // input may start, by its Admission; refusal says how one turned away is
 // answered. What else an input needs is its own (accept).
 private extension Core {
+    // No operation is under way, nor an older call that held the server (#371).
+    func isFree(_ target: Owner) -> Bool { state.stage.context == nil && !ledger.blocksReentry(target) }
     func admits(_ input: Input, _ target: Owner) -> Bool {
-        let owned = active && owner == target, free = owned && state.stage.context == nil
+        let owned = active && owner == target, free = owned && isFree(target), prepared = free && !preparingOwner
         switch input.admission {
         case .activeOwner: return owned
-        case .preparedOwner: return owned && !preparingOwner
-        case .readyOwner:
-            guard case .ready = state.stage else { return false }
-            return owned
+        case .preparedOwner: return owned && !preparingOwner && (state.stage.context != nil || free)
         case .freeOwner: return free
-        case .editingOwner: return free && phase.isEditing
-        case .idleOwner: return free && phase.isIdle
-        case .toolResult(let applies):
-            return applies && free && !hasRemainder && !ledger.blocksReentry(target) && !phase.isRecovering
+        case .preparedFree: return prepared
+        case .editingOwner: return prepared && phase.isEditing
+        case .idleOwner: return prepared && phase.isIdle
+        case .toolResult(let applies): return applies && prepared && !hasRemainder && !phase.isRecovering
         case .submission: return owner == target && !preparingOwner && !hasRemainder
         }
     }
 
-    func refusal(_ input: Input) -> Step {
+    func refusal(_ input: Input, _ target: Owner) -> Step {
         switch input {
+        case .key where active && owner == target && !preparingOwner: advanceContext(); return .finish(.passThrough)
         case .key, .modifier: return .finish(.passThrough)
         // The operation under way already opens it: one request, one launch.
         case .registerWord: return state.stage.context != nil && facts.registering ? .idle : .openEmptyWordRegister
@@ -1197,7 +1197,7 @@ private extension Core {
     func receive(_ addressed: Addressed, _ token: Token, _ now: UInt64) -> Step {
         switch addressed {
         case .candidate(let action):
-            guard active, state.stage.context == nil, let (list, shown) = shownCandidates(for: token),
+            guard active, isFree(token.owner), let (list, shown) = shownCandidates(for: token),
                   list == action.list,
                   let page = shown.candidates, page.category == action.category,
                   page.rows.contains(where: { $0.id == action.id && $0.value.utf16.elementsEqual(action.value.utf16) })
@@ -1207,7 +1207,7 @@ private extension Core {
         case .correctionDue(let id):
             guard active, owner == token.owner,
                   let pending = currentReservation, pending.id == id else { return .idle }
-            guard state.stage.context == nil else { state.elapsedReservation = id; return .idle }
+            guard isFree(token.owner) else { state.elapsedReservation = id; return .idle }
             if !pending.callback.isCorrection { reservation = nil }
             return observe(start(token.owner, .callback(pending.callback), now))
         }

@@ -337,6 +337,7 @@ swift_test(
         "tests/ProtectionChangeTests.swift",
         "tests/ReceiverTests.swift",
         "tests/RecoveryTests.swift",
+        "tests/ReentryTests.swift",
         "tests/ReplyTests.swift",
         "tests/SplitSafetyTests.swift",
         "tests/TextEditTraceReplay.swift",
