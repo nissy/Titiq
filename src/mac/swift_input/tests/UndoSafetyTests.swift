@@ -14,7 +14,6 @@ struct UndoSafetyTests {
                            suffix: String = "") throws -> CoreRig {
         let start = prefix.utf16.count
         let rig = try CoreRig(FakeDocument(prefix + suffix, selection: start..<start), live: live)
-        rig.viaHost = true
         try rig.key(.character, scriptedReply(commit: text, undoID: 42, live: live))
         try #require(rig.document.text == prefix + text + suffix)
         try #require(rig.document.mark == nil)
@@ -281,7 +280,6 @@ extension UndoSafetyTests {
     func reconvertResponseCannotReplaceOrResetANewerEdit(live: Bool, composing: Bool) throws {
         let doc = FakeDocument("前日本後", selection: 1..<3)
         let rig = try CoreRig(doc, live: live)
-        rig.viaHost = true
         rig.duringSend = { driver in
             try #require(driver.log.last == .reconvert)
             let newer = composing ? scriptedReply("あ", live: live) : scriptedReply(commit: "東京", live: live)
@@ -337,7 +335,6 @@ extension UndoSafetyTests {
         let doc = FakeDocument("日本", selection: 0..<0)
         if route == .noSurrounding { doc.capabilities.remove(.surroundingText) }
         let rig = try CoreRig(doc, live: live)
-        rig.viaHost = true
         if route == .noStart { doc.reportedSelection = .unavailable }
         try rig.key(.character, scriptedReply("日本", live: live))
         doc.reportedSelection = nil
@@ -662,7 +659,6 @@ extension UndoSafetyTests {
     @Test(arguments: [false, true], Between.allCases)
     func onlyInputOutsideTitiqSeparatesTheNextWord(live: Bool, between: Between) throws {
         let rig = try CoreRig(live: live)
-        rig.viaHost = true
         rig.preparedSettings = InputSettings(mode: .hiragana, liveConversion: live,
                                              correctionContext: false, yenAsBackslash: true)
         try rig.activate(FakeDocument("", selection: 0..<0))
@@ -715,7 +711,6 @@ extension UndoSafetyTests {
     func reconversionStopsWhenItsContextChanges(path: Path, step: ReconversionStep) throws {
         let live = path.live
         let rig = try CoreRig(FakeDocument("前読み後", selection: 1..<3), live: live)
-        rig.viaHost = true
         let doc = rig.document
         if path.kana { try rig.key(.kana) }
         rig.clearLog()
@@ -800,7 +795,6 @@ extension UndoSafetyTests {
     @Test(arguments: [false, true])
     func declinedReconversionStillStartsTheNextPair(live: Bool) throws {
         let rig = try CoreRig(FakeDocument("前読み後", selection: 1..<3), live: live)
-        rig.viaHost = true
         try rig.key(.kana)
         rig.duringSend = { driver in driver.document.selection = 3..<4 }
         try rig.key(.kana, scriptedReply("よみ", live: live))
@@ -831,7 +825,6 @@ extension UndoSafetyTests {
     func reconversionStartsAfterTheInterruptedMarkEnded(live: Bool) throws {
         let doc = FakeDocument("前後日本", selection: 1..<1)
         let rig = try CoreRig(doc, live: live)
-        rig.viaHost = true
         try rig.key(.character, scriptedReply("あ", live: live))
         try rig.activate(FakeDocument("別", selection: 1..<1))
         try rig.activate(doc)
@@ -850,7 +843,6 @@ extension UndoSafetyTests {
     @Test(arguments: [false, true])
     func activationWhileCheckingTheMarkKeepsTheUndo(live: Bool) throws {
         let rig = try CoreRig(live: live)
-        rig.viaHost = true
         try rig.key(.character, scriptedReply("にほん", live: live))
         let revision = rig.core.revision
         rig.beforeWrite = { driver in try self.notify(.activation, driver) }
@@ -887,7 +879,6 @@ extension UndoSafetyTests {
     @Test(arguments: [false, true], [Notice.activation, .shortcut])
     func contextChangeDuringACommitLeavesNothingToUndo(live: Bool, notice: Notice) throws {
         let rig = try CoreRig(FakeDocument("", selection: 0..<0), live: live)
-        rig.viaHost = true
         try rig.key(.character, scriptedReply("にほん", live: live))
         let revision = rig.core.revision
         rig.duringWrite = { driver in try self.notify(notice, driver) }
@@ -912,7 +903,6 @@ extension UndoSafetyTests {
     func submitOutsideTheCommitCallEndsItsUndo(live: Bool, point: SubmitPoint) throws {
         let doc = FakeDocument()
         let rig = try CoreRig(doc, live: live)
-        rig.viaHost = true
         try rig.key(.character, scriptedReply("かっこ", live: live))
         var submits = 0
         let submit = { submits += 1; do { try rig.notify(.submit(rig.owner)) } catch { Issue.record(error) } }

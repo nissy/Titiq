@@ -265,7 +265,7 @@ Swift は追加入力に新しい編集番号を発行し、変換に残った�
 確定、取り消し、復旧など途中の結果を確かめる操作は独立させる。[macSKK が記録した Chromium の連続更新の制約](https://github.com/mtgto/macSKK/blob/d3f70254c822cce27bec6f06becb5dd3cbc25e52/macSKK/InputController.swift#L118-L126)
 
 **入力先と保護（両方）**　`HostAdapter` が入力先の対応機能と[観測結果の4区分](#境界で渡す値)を扱う。位置指定への対応宣言だけでは置換先を保証できない。
-保護中は通常の本文・周辺文の取得を実行時に拒否する。Swift 側の保護の判定は `HostAdapter` のインスタンスの読み取り一つに限り、送信直前の要求の文脈も `HostAdapter.requestContext` 一つで作る。模型も文脈づくりは同じ関数を通し、保護の変化を差し込む試験だけが文脈を置き換える（[#255](https://github.com/nissy/Titiq/pull/255)）。送る直前の [MozcBridge](../src/mac/swift_input/MozcBridge.mm) の保護の照合（前の文を消してパスワード扱いにする）と、候補表示・記録の抑止は、独立した最後の守りとして残す（安全のための再照合）。模型も、選択の読み取り・照合・書き込み・復旧・外部ツール・返答で、偽の欄の保護を同じ `HostAdapter` の判定に通し、模型は保護を自分で比べない。差し込みは SDK の問い合わせの中で起こす。EditProofTests のシステムの保護の読み取りは [#275](https://github.com/nissy/Titiq/issues/275)。書く前の書き込み先の確かめの途中で保護だけが変われば、製品と同じく `.protectionChanged` になる（[#268](https://github.com/nissy/Titiq/issues/268)）。開始時から保護中の明示的な選択再変換にだけ独立した許可を使い、[保護切替時の再照合](#書き込みと復旧)で [#114](https://github.com/nissy/Titiq/issues/114) の追加読み取りを防ぐ。
+保護中は通常の本文・周辺文の取得を実行時に拒否する。Swift 側の保護の判定は `HostAdapter` のインスタンスの読み取り一つに限り、送信直前の要求の文脈も `HostAdapter.requestContext` 一つで作る。模型も文脈づくりは同じ関数を通し、文脈を置き換える道は持たない。送る時点で保護が始まる場面は、送信の直前（文脈を読む前）に偽の欄の保護を変えて作る（[#255](https://github.com/nissy/Titiq/pull/255)、[#316](https://github.com/nissy/Titiq/issues/316)）。送る直前の [MozcBridge](../src/mac/swift_input/MozcBridge.mm) の保護の照合（前の文を消してパスワード扱いにする）と、候補表示・記録の抑止は、独立した最後の守りとして残す（安全のための再照合）。模型も、選択の読み取り・照合・書き込み・復旧・外部ツール・返答で、偽の欄の保護を同じ `HostAdapter` の判定に通し、模型は保護を自分で比べない。模型は製品の Executor を通し、差し込みは、Core が送信・書き込みを決めた直後（外部操作の前）、変換の呼び出しの中、欄の編集の呼び出しの中、観測と選択の読み取りの最後の問い合わせの後に起こす。予定の問い合わせが来なかった差し込みは試験の誤りとして記録し、次の段階で走らせる。EditProofTests のシステムの保護の読み取りは [#275](https://github.com/nissy/Titiq/issues/275)。書く前の書き込み先の確かめの途中で保護だけが変われば、製品と同じく `.protectionChanged` になる（[#268](https://github.com/nissy/Titiq/issues/268)）。開始時から保護中の明示的な選択再変換にだけ独立した許可を使い、[保護切替時の再照合](#書き込みと復旧)で [#114](https://github.com/nissy/Titiq/issues/114) の追加読み取りを防ぐ。
 アプリ名でキーの意味を変えると判断が分散する。[Office・Evernote の既存制限](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L198-L249)はこの境界で機能を制限する方向だけに使う。
 新規の個別制限はクラッシュ・停止・本文消失・プライバシー侵害を防ぐ場合に限り、根拠・範囲・担当・解除条件・反例を記録し独立レビューを受ける。
 
@@ -645,7 +645,7 @@ Swift は保護中も復旧に必要な[中断記録](https://github.com/nissy/T
 ## テストの組み立て
 
 以下は検査の設計。実施範囲と結果は[移植一覧](titiq_swift_port.md)で確認する。[統合版の試験](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm)の操作順と期待値を比較元にし、本文の保護は別に判定する。共有できる模型を共用し、旧受け口固有の注入やサブクラスに依存する試験は名前と条件を対応させて移す。製品の入口には試験機能を足さない。キーの意味は状態表で網羅する。模擬応答を使う MatrixReplay だけで製品経路の合格としない。
-模型は実際の本文、報告値、書き込み結果、割り込みの時点と種類、入力先 A/B を独立に指定できるようにし、次打・Return 後の結果を含めて集計する。
+模型は実際の本文、報告値、書き込み結果、割り込みの時点と種類、入力先 A/B を独立に指定できるようにし、次打・Return 後の結果を含めて集計する。模型は製品の Executor と HostAdapter を通し、書き込み結果は偽の欄の答え方（反映しない、編集の呼び出しが例外を出す、呼び出し中に欄が替わる）で作る。結果の値を直接差し替える道は持たない（[#316](https://github.com/nissy/Titiq/issues/316)）。
 [実アプリで再検証する4操作](titiq_swift_input.md#再検証が必要な実アプリの操作)と[第7回に TextEdit で保存まで確認した4操作](titiq_swift_port.md#第7回レビュー後の検査211)は一部が異なる。実測した操作順・設定・アプリの範囲で判定する。
 
 キーの期待値、内部の遷移、過去の反例、生成した操作列を別々に集計する。

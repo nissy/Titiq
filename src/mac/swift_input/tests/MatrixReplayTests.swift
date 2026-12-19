@@ -312,7 +312,6 @@ extension MatrixReplayTests {
         let first = FakeDocument()
         let second = FakeDocument()
         let rig = try CoreRig(first, live: live)
-        rig.viaHost = true
         let pin = kind == .pin || kind == .unpin
         let category: CandidateCategory = kind == .submit ? .suggestion : .conversion
         let row = CandidateRow(index: 0, id: 7, value: "今日",

@@ -34,7 +34,6 @@ struct RecoveryTests {
 
     private func commitForUndo(_ text: String = "日本", live: Bool) throws -> CoreRig {
         let rig = try CoreRig(FakeDocument("", selection: 0..<0), live: live)
-        rig.viaHost = true
         try rig.key(.character, scriptedReply(commit: text, undoID: 42))
         try #require(rig.document.text == text)
         try #require(rig.document.mark == nil)
@@ -207,7 +206,7 @@ struct RecoveryTests {
         try rig.notify(.deactivate(rig.owner))
         rig.document.mark = nil  // The app has already finished it.
         try rig.reactivate()
-        rig.now = pending.2
+        rig.clock = pending.2
         try rig.notify(.correctionDue(pending.0, pending.1))
         try rig.notify(.submit(rig.owner))
         #expect(rig.log.filter { $0 == .reset }.count == 1)
@@ -229,9 +228,9 @@ struct RecoveryTests {
         let resumed = try #require(rig.reservation)
         #expect(resumed.0.owner == rig.owner)
         #expect(rig.log.filter { $0 == .reserve }.count == 1)
-        rig.now = resumed.2
+        rig.clock = resumed.2
         try rig.notify(.correctionDue(old.0, old.1))
-        try rig.notify(.correctionDue(resumed.0, resumed.1), reply: scriptedReply("日本"))
+        try rig.fireTimer(scriptedReply("日本"))
         try rig.notify(.correctionDue(resumed.0, resumed.1))
         #expect(rig.log.filter { $0 == .correct }.count == 1)
         #expect(!rig.log.contains(.commit))
@@ -459,12 +458,12 @@ extension RecoveryTests {
     @Test(arguments: [false, true], [UInt64(499_000_000), 500_000_000])
     func noUndoTargetCanStartTheNextPair(live: Bool, interval: UInt64) throws {
         let rig = try CoreRig(live: live)
-        let start = rig.now
+        let start = rig.clock
         try rig.key(.kana)
-        rig.now = start + interval
+        rig.clock = start + interval
         try rig.key(.kana)
         #expect(rig.log.filter { $0 == .readSelection }.count == (interval < 500_000_000 ? 1 : 0))
-        rig.now += 125_000_000
+        rig.clock += 125_000_000
         try rig.key(.kana)
         #expect(rig.log.filter { $0 == .readSelection }.count == (interval < 500_000_000 ? 2 : 1))
         #expect(rig.requests.isEmpty && rig.writes.isEmpty)
@@ -567,7 +566,6 @@ extension RecoveryTests {
     @Test(arguments: [false, true], [false, true])
     func failedUndoPreservesTheApplicationsEditWhenProtectionStarts(live: Bool, protected: Bool) throws {
         let rig = try committed(live: live)
-        rig.viaHost = true
         let doc = rig.document
         rig.duringSend = { preparing in
             try #require(preparing.log.last == .prepareUndo(42))
@@ -604,7 +602,6 @@ extension RecoveryTests {
     fileprivate func checkRestoredWord(live: Bool, reactivate: Bool) throws {
         let doc = FakeDocument("", selection: 0..<0)
         let rig = try CoreRig(doc, live: live)
-        rig.viaHost = true
         try rig.key(.character, scriptedReply(commit: "きょうは", undoID: 42))
         try #require(doc.text == "きょうは" && doc.mark == nil)
         rig.clearLog()
@@ -648,8 +645,8 @@ extension ResilienceTests {
         let rig = try RecoveryTests().waiting(live: live)
         let old = try #require(rig.reservation)
         rig.duringSend = { driver in try driver.notify(.deactivate(driver.owner)) }
-        rig.now = old.2
-        try rig.notify(.correctionDue(old.0, old.1), reply: scriptedReply("日本"))
+        rig.clock = old.2
+        try rig.fireTimer(scriptedReply("日本"))
         if ended {
             rig.document.mark = nil
             rig.document.selection = 5..<5
@@ -678,7 +675,6 @@ extension ResilienceTests {
     @Test(arguments: [false, true])
     func shortcutInjectedDuringUndoGetsItsOwnAnswer(live: Bool) throws {
         let rig = try CoreRig(live: live)
-        rig.viaHost = true
         try rig.press(.text("日本"))
         try rig.press(.enter)
         let id = try #require(rig.session.lastCommit?.undoID)
@@ -722,7 +718,6 @@ extension RecoveryTests {
         let span = try #require(DocumentRange(location: prefix.utf16.count, length: word.utf16.count))
         let doc = recommitDocument(route, prefix: prefix, suffix: suffix, reading: reading)
         let rig = try CoreRig(doc, live: live)
-        rig.viaHost = true
         try prepareUndoableWord(in: rig, word: word, reading: reading, selected: route == .explicitSelection)
         for id in [UInt64(41), 42] {
             rig.clearLog()
@@ -817,7 +812,6 @@ extension RecoveryTests {
     @Test(arguments: [false, true], [false, true])
     func successfulCorrectionCannotRewriteTheNextEditAfterReturn(live: Bool, delayed: Bool) throws {
         let rig = try waiting(live: live, reading: "はし")
-        rig.viaHost = true
         let doc = rig.document
         let owner = rig.owner
         let original = try #require(rig.core.phase.mark?.version.edit)
@@ -836,8 +830,8 @@ extension RecoveryTests {
                 afterTyping = driver.log
             }
         }
-        rig.now = poll.2
-        try rig.notify(.correctionDue(poll.0, poll.1), reply: scriptedReply("箸", live: live))
+        rig.clock = poll.2
+        try rig.fireTimer(scriptedReply("箸", live: live))
         if delayed {
             let beforeDelivery = try #require(afterTyping)
             #expect(rig.log == beforeDelivery)
@@ -845,8 +839,8 @@ extension RecoveryTests {
             try #require(doc.text == "前箸後" && doc.mark == 1..<2)
             next = try finishCorrectionAndType(in: rig)
         }
-        // Manual delivery leaves CoreRig's record of the one-shot schedule.
-        // Core has consumed it; repeating the old notification must do nothing.
+        // The timer fired once. Core has consumed the reservation; the same
+        // notification delivered again must do nothing.
         #expect(rig.core.currentReservation == nil)
         let beforeRepeatedDue = rig.log
         try rig.notify(.correctionDue(poll.0, poll.1))
@@ -899,7 +893,7 @@ extension RecoveryTests {
         let rig = try commitForUndo("日", live: live)
         for (index, time) in sequence.milliseconds.enumerated() {
             rig.clearLog()
-            rig.now = time * 1_000_000
+            rig.clock = time * 1_000_000
             let attempt = sequence.attempts.contains(index + 1)
             let answer = try rig.key(.kana, attempt ? scriptedReply(mode: nil, consumed: nil) : nil)
             #expect(answer == .consumed)
@@ -916,13 +910,13 @@ extension RecoveryTests {
     @Test(arguments: [false, true])
     func doubleEisuRequestsRawTextOnlyOnTheSecondPress(live: Bool) throws {
         let rig = try CoreRig(live: live)
-        rig.now = 1_000_000_000
+        rig.clock = 1_000_000_000
         let first = try rig.key(.eisu)
         #expect(first == .consumed && rig.core.mode == .direct)
         try #require(rig.requests.count == 1)
         guard case .turnOff = rig.requests[0].kind else { throw CoreRig.Failure.unexpectedCommand }
         rig.clearLog()
-        rig.now = 1_250_000_000
+        rig.clock = 1_250_000_000
         let second = try rig.key(.eisu, scriptedReply(mode: nil, consumed: nil))
         #expect(second == .consumed)
         #expect(rig.requests.count == 1 && rig.log.filter { $0 == .commitRaw }.count == 1)

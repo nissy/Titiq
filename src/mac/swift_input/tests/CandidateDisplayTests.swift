@@ -24,8 +24,8 @@ struct CandidateDisplayTests {
 
     fileprivate func deliverPoll(_ rig: CoreRig, _ reply: Reply) throws {
         let pending = try #require(rig.reservation)
-        rig.now = pending.2
-        try rig.notify(.correctionDue(pending.0, pending.1), reply: reply)
+        rig.clock = pending.2
+        try rig.fireTimer(reply)
         let request = try #require(rig.requests.first)
         guard case .correct(let callback) = request.kind else { throw CoreRig.Failure.unexpectedCommand }
         #expect(callback.commandData?.isEmpty == false)
@@ -38,7 +38,6 @@ struct CandidateDisplayTests {
     @Test(arguments: [false, true], [false, true])
     func failedCorrectionRetiresPressedRowsWithoutFinishingTheMark(live: Bool, redisplay: Bool) throws {
         let rig = try CoreRig(live: live)
-        rig.viaHost = true
         let (token, pressed) = try pendingPress(rig, live: live)
         try deliverPoll(rig, scriptedReply(consumed: nil, sent: false, error: .restoreFailed))
         // Hidden once by the poll itself, with no further key.
@@ -65,7 +64,6 @@ struct CandidateDisplayTests {
     @Test(arguments: [false, true])
     func pressedRowIsSelectedOnceWithoutAFailure(live: Bool) throws {
         let rig = try CoreRig(live: live)
-        rig.viaHost = true
         let (token, pressed) = try pendingPress(rig, live: live)
         try rig.notify(.candidate(token, pressed), reply: scriptedReply(commit: pressed.value))
         #expect(rig.requests.count == 1 && rig.log.filter { $0 == .candidate }.count == 1)
@@ -82,17 +80,16 @@ struct CandidateDisplayTests {
     @Test(arguments: [false, true])
     func unconfirmedRedrawRetiresTheListAndItsCorrection(live: Bool) throws {
         let rig = try CoreRig(live: live)
-        rig.viaHost = true
         let (token, pressed) = try pendingPress(rig, live: live)
         let pending = try #require(rig.reservation)
-        rig.nextWriteOutcome = .unconfirmed
+        rig.nextWriteUnconfirmed = true
         try rig.notify(.cursor(rig.owner))
         guard case .recovering = rig.core.phase else { Issue.record("no recovery \(rig.log)"); return }
         #expect(rig.log.filter { $0 == .hide }.count == 1, "\(rig.log)")
         #expect(rig.page == nil)
         #expect(rig.core.currentReservation == nil)
         rig.clearLog()
-        rig.now = pending.2
+        rig.clock = pending.2
         try rig.notify(.correctionDue(pending.0, pending.1))
         try rig.notify(.candidate(token, pressed))
         #expect(rig.requests.isEmpty && rig.writes.isEmpty)
@@ -105,9 +102,8 @@ struct CandidateDisplayTests {
     @Test(arguments: [false, true])
     func unconfirmedWriteRetiresTheShownList(live: Bool) throws {
         let rig = try CoreRig(live: live)
-        rig.viaHost = true
         let (token, pressed) = try pendingPress(rig, live: live)
-        rig.nextWriteOutcome = .unconfirmed
+        rig.nextWriteUnconfirmed = true
         try rig.key(.character, scriptedReply("はしい", live: live), character: "i")
         guard case .recovering = rig.core.phase else { Issue.record("no recovery \(rig.log)"); return }
         #expect(rig.page == nil)
@@ -134,7 +130,6 @@ extension CandidateDisplayTests {
     @Test(arguments: [false, true], CandidateDisplayChange.allCases)
     func onlyRedisplayingTheSameCandidateListKeepsItsAction(live: Bool, change: CandidateDisplayChange) throws {
         let rig = try CoreRig(live: live)
-        rig.viaHost = true
         let first = rig.document
         let page = samplePage(.conversion, ["今日"], focus: 0)
         try showCandidatePage(page, in: rig, live: live)
@@ -207,7 +202,6 @@ extension CandidateDisplayTests {
     @Test(arguments: [false, true])
     func failedCandidateRedisplayRetiresTheOldAction(live: Bool) throws {
         let rig = try CoreRig(live: live)
-        rig.viaHost = true
         try showCandidatePage(samplePage(.conversion, ["今日"], focus: 0), in: rig, live: live)
         let (_, list, page) = try #require(rig.page)
         let row = try #require(page.rows.first)
@@ -268,7 +262,6 @@ extension CandidateDisplayTests {
     @Test(arguments: [false, true])
     func leavingRetiresTheShownListBeforeTheFieldReturns(live: Bool) throws {
         let rig = try CoreRig(live: live)
-        rig.viaHost = true
         try showCandidatePage(samplePage(.conversion, ["今日"], focus: 0), in: rig, live: live)
         let (old, list, _) = try #require(rig.page)
         #expect(rig.core.shownCandidates(for: old)?.0 == list)
@@ -287,7 +280,6 @@ extension CandidateDisplayTests {
     @Test(arguments: [false, true], PollChange.allCases)
     func onlyTheSamePendingSuggestionKeepsThePress(live: Bool, change: PollChange) throws {
         let rig = try CoreRig(live: live)
-        rig.viaHost = true
         let (_, pressed) = try pendingPress(rig, live: live)
         var reply = Reply(TitiqPendingSuggestion(change == .session ? 2 : 1,
                                                  change == .generation ? 8 : 7, change == .otherRow, live))

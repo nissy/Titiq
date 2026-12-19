@@ -67,7 +67,7 @@ flowchart TD
 
 [Executor.run](../src/mac/swift_input/Executor.swift) は主スレッドで出来事を
 [Core.reduce](../src/mac/swift_input/InputState.swift) に渡す。`Step.perform` が指す外部操作を一つ実行し、
-結果を次の出来事として戻す。製品では InputDriver が、試験では模型が、変換・表示・時計・道具の起動だけを `ExecutorHost` として差し替える（[#316](https://github.com/nissy/Titiq/issues/316)）。キーへの返答は一度だけ行う。アプリへの照会中や書き込み中に別の通知が入ることもある。
+結果を次の出来事として戻す。製品では InputDriver が、試験では模型（CoreRig）が、変換・表示・時計・道具の起動だけを `ExecutorHost` として差し替える。本文の観測・照合・書き込みは、試験でも製品の `HostAdapter` を偽の欄の Client に通す。`run` は各段階を Core が決めた後、実行の前に `ExecutorHost.observe` に渡し、続けてよいかを受け取る（タイマーの発火による実行も同じ）。続けないと答えた実行は次の外部操作をせずに終える。製品は常に続け、模型は最初の誤りか 64 段階を超えたところで止め、送信・書き込みの直前の出来事を差し込む。模型のタイマーは製品の発火の処理を保持し、試験が発火させる（[#316](https://github.com/nissy/Titiq/issues/316)）。キーへの返答は一度だけ行う。アプリへの照会中や書き込み中に別の通知が入ることもある。
 
 編集の進行は `Core.state` が所有する。`EditStage` は要求や書き込みの進み具合も含み、
 `Core.phase` はそこから取り出す本文の状態。打鍵ごとに独立した編集を作らない。
