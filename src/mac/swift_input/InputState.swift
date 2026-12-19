@@ -446,6 +446,7 @@ final class Core {
     private(set) var active = false
     private var state: EditState
     var phase: EditPhase { state.stage.content }
+    var candidates: CandidateDisplay? { state.candidates }
     #if TITIQ_SWIFT_TRACE
     var traceState: String {
         let stage = Mirror(reflecting: state.stage).children.first?.label ?? "unknown"
@@ -464,7 +465,7 @@ final class Core {
     }
     #endif
     private var ledger = ExecutionLedger()
-    private var interrupted: [FieldID: Mark] = [:]
+    private(set) var interrupted: [FieldID: Mark] = [:]
 
     var facts: EditEvidence {
         get { state.evidence }
@@ -549,10 +550,6 @@ final class Core {
 
     func isCurrent(_ token: Token) -> Bool {
         state.stage.context?.token == token && owner == token.owner
-    }
-
-    func forgetReleasedFields(_ live: Set<FieldID>) {
-        interrupted = interrupted.filter { live.contains($0.key) }
     }
 
     func cancelTap() { state.pendingTap = nil }
@@ -970,14 +967,19 @@ final class Core {
         return true
     }
 
-    private func activate(_ target: Owner, _ now: UInt64) -> Step {
+    // `live` is every field of this input that is still there, as the host
+    // knows it: a mark is kept only for one of them (#353).
+    private func activate(_ target: Owner, live: Set<FieldID>, _ now: UInt64) -> Step {
+        interrupted = interrupted.filter { live.contains($0.key) }
         let changed = owner?.field != target.field || owner?.controller != target.controller
         let same = active && !changed
         if same && repeatActivation() { return .idle }
         let previousMode = mode
         let detach = leaveOwner()
         if changed {
-            if let old = owner, let mark = phase.mark { interrupted[old.field] = mark }
+            if let old = owner, live.contains(old.field), let mark = phase.mark {
+                interrupted[old.field] = mark
+            }
             state.stage = .ready(.idle(nil))
             releasePresentation()
             // The inactive field's renderer has already been withdrawn.
@@ -1003,9 +1005,7 @@ final class Core {
         guard active, target == owner else { return .idle }
         let unissued = state.stage.destination != nil && !state.stage.started && !state.stage.isSplitting
         if reservation?.callback.isCorrection != true { reservation = nil }
-        active = false
-        state.pendingTap = nil
-        let detach = leaveOwner()
+        let detach = endHold()
         advanceContext()
         let context = start(target, .deactivate, now)
         if detach && unissued {
@@ -1020,21 +1020,26 @@ final class Core {
 
     // The field went away without a deactivation (#346). End the owner the
     // way deactivate does, but with no effect: there is no field to read or
-    // write, and no client to run anything with. Its mark and reservation go
-    // with it; other fields keep theirs. With no owner left, the next
-    // activation is a change of field (Core.activate): it resets the
-    // converter's session, ends the list and restores and shows the mode,
-    // as when the same input moves on from a live field.
-    func releaseField() {
-        guard active, let gone = owner else { return }
-        active = false
-        _ = leaveOwner()
-        interrupted[gone.field] = nil
+    // write, and no client to run anything with. Its mark, reservation and
+    // list go with it; other fields keep their marks. With no owner left,
+    // the next activation is a change of field (Core.activate): it resets
+    // the converter's session and restores and shows the mode, as when the
+    // same input moves on from a live field.
+    func releaseField(_ target: Owner) {
+        guard active, owner == target else { return }
+        _ = endHold()
         state.stage = .ready(.idle(nil))
-        state.pendingTap = nil
+        _ = withdrawCandidates()  // nothing to hide in a field that is gone
         reservation = nil
         advanceContext()
         owner = nil
+    }
+
+    // What deactivate and releaseField both do to end the owner's hold.
+    private func endHold() -> Bool {
+        active = false
+        state.pendingTap = nil
+        return leaveOwner()
     }
 
     private func key(_ target: Owner, _ key: KeyKind, _ now: UInt64, modifier: Bool) -> Step {
@@ -1066,7 +1071,7 @@ final class Core {
     func reduce(_ event: Event) -> Step {
         let now = event.uptimeNanoseconds
         switch event.kind {
-        case .activate(let target): return activate(target, now)
+        case .activate(let target, let live): return activate(target, live: live, now)
         case .deactivate(let target): return deactivate(target, now)
         case .key(let target, let kind): return key(target, kind, now, modifier: false)
         case .modifier(let target, let kind): return key(target, kind, now, modifier: true)

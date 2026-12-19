@@ -749,7 +749,7 @@ extension UndoSafetyTests {
     private func notify(_ notice: Notice, _ rig: CoreRig) throws {
         switch notice {
         case .submit: try rig.notify(.submit(rig.owner))
-        case .activation: try rig.notify(.activate(rig.owner))
+        case .activation: try rig.notify(.activate(rig.owner, live: rig.liveFields))
         case .shortcut:
             let answer = try rig.key(.unmapped)
             #expect(answer == .passThrough)

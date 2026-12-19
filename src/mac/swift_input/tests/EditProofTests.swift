@@ -332,7 +332,7 @@ struct EditProofTests {
         _ = try dispatch(.key(rig.owner, .character), to: rig, client: client, answer: "きょう")
         _ = try dispatch(.deactivate(rig.owner), to: rig, client: client)
         rig.owner = Owner(controller: rig.owner.controller, field: rig.owner.field, activation: ActivationID(2))
-        _ = try dispatch(.activate(rig.owner), to: rig, client: client)
+        _ = try dispatch(.activate(rig.owner, live: rig.liveFields), to: rig, client: client)
         let disposition = try dispatch(.key(rig.owner, .character), to: rig, client: client, answer: "い")
         #expect(disposition == .passThrough)
         #expect(client.document == "前日本きょう後")
@@ -359,7 +359,7 @@ struct EditProofTests {
         client.selection = NSRange(location: 4, length: 1)
         if returning {
             rig.owner = Owner(controller: rig.owner.controller, field: rig.owner.field, activation: ActivationID(2))
-            _ = try dispatch(.activate(rig.owner), to: rig, client: client)
+            _ = try dispatch(.activate(rig.owner, live: rig.liveFields), to: rig, client: client)
         }
         let result = try dispatch(.key(rig.owner, .character), to: rig, client: client,
                                   answer: returning ? "い" : "あ")
@@ -383,7 +383,7 @@ struct EditProofTests {
         client.selection = NSRange(location: 1, length: 0)
         try rig.deactivate()
         rig.owner = Owner(controller: rig.owner.controller, field: rig.owner.field, activation: ActivationID(2))
-        _ = try dispatch(.activate(rig.owner), to: rig, client: client)
+        _ = try dispatch(.activate(rig.owner, live: rig.liveFields), to: rig, client: client)
         let initial = rig.core.capabilities
         try #require(!initial.contains(.selectedRange))
         try #require(initial.contains(.suppressSuggestion))
@@ -416,7 +416,7 @@ struct EditProofTests {
         let rig = try CoreRig(live: live)
         try rig.deactivate()
         rig.owner = Owner(controller: rig.owner.controller, field: rig.owner.field, activation: ActivationID(2))
-        guard case .perform(.prepare(let token)) = rig.step(.activate(rig.owner)) else {
+        guard case .perform(.prepare(let token)) = rig.step(.activate(rig.owner, live: rig.liveFields)) else {
             throw CoreRig.Failure.unexpectedCommand
         }
         // Missing bundleIdentifier raises an ObjC exception inside TitiqFieldBundle.
@@ -790,13 +790,13 @@ extension EditProofTests {
         _ = try dispatch(.key(rig.owner, .character), to: rig, client: client, answer: "きょう")
         _ = try dispatch(.deactivate(rig.owner), to: rig, client: client)
         rig.owner = Owner(controller: rig.owner.controller, field: rig.owner.field, activation: ActivationID(2))
-        _ = try dispatch(.activate(rig.owner), to: rig, client: client)
+        _ = try dispatch(.activate(rig.owner, live: rig.liveFields), to: rig, client: client)
         rig.duringSend = { driver in
             client.onRead = {
                 client.onRead = nil
                 let repeatOwner = Owner(controller: driver.owner.controller, field: driver.owner.field,
                                         activation: ActivationID(3))
-                guard case .idle = driver.step(.activate(repeatOwner)) else {
+                guard case .idle = driver.step(.activate(repeatOwner, live: driver.liveFields)) else {
                     Issue.record("A duplicate activation retired the pending Return")
                     return
                 }
