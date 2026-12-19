@@ -388,6 +388,25 @@ extension UndoSafetyTests {
         #expect(doc.text == "きょうはいい" && doc.mark == nil)
     }
 
+    enum UndoAnswer: CaseIterable { case sameReading, otherReading }
+
+    // #339: the UNDO reply is approved by its deletion alone. If its reading
+    // differs from the preview, the mark must show what the converter holds,
+    // so Enter commits what the user saw.
+    @Test(arguments: [false, true], UndoAnswer.allCases)
+    func undoReplyReadingMatchesTheShownMark(live: Bool, answer: UndoAnswer) throws {
+        let rig = try committed(live)
+        let doc = rig.document
+        let shown = preview("にほん")
+        let held = answer == .sameReading ? "にほん" : "とうきょう"
+        try rig.notify(.reedit(rig.owner), reply: shown, then: preview(held))
+        print("#339 live=\(live) \(answer): text=\(doc.text) marked=\(doc.markedText ?? "-") log=\(rig.log)")
+        #expect(doc.markedText == held)
+        try rig.key(.return, scriptedReply(commit: held == "にほん" ? "日本" : "東京", live: live))
+        print("#339 live=\(live) \(answer): after Enter text=\(doc.text)")
+        #expect(doc.mark == nil)
+    }
+
     enum Detour: CaseIterable { case none, suspended, protected }
 
     // The old test fed a reply after the suspension without a reset. A
