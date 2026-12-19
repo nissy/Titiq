@@ -703,12 +703,12 @@ final class Core {
         return .perform(effect)
     }
 
-    func request(_ request: Request, _ context: InputContext, then next: FollowUp,
-                 approving original: Committed?) -> Step {
+    func request(_ request: Request, _ context: InputContext, then next: FollowUp) -> Step {
         guard case .ready(let content) = state.stage else { return denied(context) }
         let call = Exchange(request: request, context: context, next: next)
         if case .undo(let id) = request.kind {
-            guard let original, original.id == id, case .recovering(let mark) = content, mark.original?.id == id
+            // The previewed mark alone carries what UNDO may take back (#339).
+            guard case .recovering(let mark) = content, mark.original?.id == id
             else { return finish(context) }
             state.stage = .confirmingUndo(mark, call)
         } else {
@@ -1221,6 +1221,25 @@ final class Core {
         }
     }
 
+    // The reply to UNDO, for the previewed mark that carries its original.
+    private func approveUndo(_ reply: Reply, of original: Committed, _ prior: EditPhase,
+                             _ context: InputContext) -> Step {
+        guard original.matches(reply), var mark = prior.mark else {
+            return rollback(context, original, disconnected: !reply.sent)
+        }
+        // UNDO took the commit back but restored a reading other than the
+        // previewed one. Enter would commit a word never shown: write
+        // nothing more, keep the preview to recover, and reset (#339).
+        guard reply.preedit?.text == mark.text else {
+            recover(mark)
+            return discardSession(context)
+        }
+        mark.releaseOriginal()
+        reconciled(mark)
+        facts.reply = reply
+        return present(context)
+    }
+
     private func receive(_ event: Event.Kind, _ call: Exchange, _ prior: EditPhase,
                          approving original: Committed?) -> Step {
         let context = call.context
@@ -1240,15 +1259,7 @@ final class Core {
         guard case .replied(_, _, let reply, let protection, let targetValid) = event else { return .idle }
         state.stage = .ready(prior)
         if !targetValid { return discardSession(context) }
-        if let original {
-            guard original.matches(reply), var mark = prior.mark else {
-                return rollback(context, original, disconnected: !reply.sent)
-            }
-            mark.releaseOriginal()
-            reconciled(mark)
-            facts.reply = reply
-            return present(context)
-        }
+        if let original { return approveUndo(reply, of: original, prior, context) }
         if case .testKey = kind, protection == .protected {
             invalidateAccess(.protected)
         }

@@ -389,38 +389,38 @@ extension UndoSafetyTests {
     }
 
     enum UndoAnswer: CaseIterable { case sameReading, otherReading }
-    enum UndoWrite: CaseIterable { case applies, notApplied, unconfirmed }
 
-    // #339: UNDO is approved by its deletion, not by its reading. What it
-    // restored is written like any reply, so Enter commits what is shown.
-    // If that write fails, the session must not keep a word never shown.
-    @Test(arguments: [false, true], UndoWrite.allCases)
-    func undoReplyReadingMatchesTheShownMark(live: Bool, write: UndoWrite) throws {
+    // #339: UNDO is approved by its deletion and by the previewed reading.
+    // A reply restoring another reading writes nothing more: the preview
+    // stays to be recovered and the session is reset. Even if that reset
+    // fails, Enter must not commit the word that was never shown.
+    @Test(arguments: [false, true], [true, false])
+    func undoReplyMustReadAsTheShownMark(live: Bool, resetSucceeds: Bool) throws {
         for answer in UndoAnswer.allCases {
-            try undoReply(live: live, answer: answer, write: write)
+            try undoReply(live: live, answer: answer, resetSucceeds: resetSucceeds)
         }
     }
 
-    private func undoReply(live: Bool, answer: UndoAnswer, write: UndoWrite) throws {
+    private func undoReply(live: Bool, answer: UndoAnswer, resetSucceeds: Bool) throws {
         let rig = try committed(live)
         let doc = rig.document
-        let held = answer == .sameReading ? "にほん" : "とうきょう"
-        rig.duringSend = { preparing in
-            preparing.duringSend = { confirming in
-                try #require(confirming.log.last == .undo(42))
-                confirming.nextWriteApplies = write != .notApplied
-                confirming.nextWriteUnconfirmed = write == .unconfirmed
-            }
-        }
-        try rig.notify(.reedit(rig.owner), reply: preview("にほん"), then: preview(held))
+        rig.resetSucceeds = resetSucceeds
+        let restored = answer == .sameReading ? "にほん" : "とうきょう"
+        try rig.notify(.reedit(rig.owner), reply: preview("にほん"), then: preview(restored))
         #expect(rig.log.contains(.undo(42)))
-        #expect(doc.markedText == held || rig.log.contains(.reset))
-        guard write == .applies else { return }
-        #expect(doc.markedText == held)
-        #expect(!rig.log.contains(.reset))
-        let word = answer == .sameReading ? "日本" : "東京"
-        try rig.key(.return, scriptedReply(commit: word, live: live))
-        #expect(doc.text == word && doc.mark == nil)
+        #expect(rig.log.filter { $0 == .mark || $0 == .commit } == [.mark])
+        #expect(doc.markedText == "にほん")
+        #expect(rig.log.contains(.reset) == (answer == .otherReading))
+        // The session keeps only a reading the user saw: a reset forgets
+        // the other one even when it fails, as EnsureCallCommand does.
+        #expect(rig.session.reading == (answer == .sameReading ? "にほん" : ""))
+        #expect(rig.session.failedResets == (answer == .otherReading && !resetSucceeds ? 1 : 0))
+        rig.resetSucceeds = true
+        try rig.press(.enter)
+        #expect(!doc.text.contains("とうきょう"))
+        // The recovered preview is committed as shown. The session has no
+        // reading left, so Enter then goes to the application.
+        #expect(doc.text == (answer == .sameReading ? "にほん" : "にほん\n") && doc.mark == nil)
     }
 
     enum Detour: CaseIterable { case none, suspended, protected }
