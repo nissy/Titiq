@@ -113,10 +113,7 @@ class SessionTestPeer : testing::TestPeer<Session> {
   PEER_METHOD(PushUndoContext);
   PEER_METHOD(MaybeScheduleZenzLiveCorrection);
   PEER_METHOD(ShowZenzLiveFix);
-  PEER_METHOD(SetPendingDirectCommitLearningFromCommittedResult);
-  PEER_METHOD(ConfirmPendingDirectCommitLearning);
-  PEER_METHOD(DiscardPendingDirectCommitLearning);
-  PEER_METHOD(HandlePendingDirectCommitLearningForKeyEvent);
+  PEER_METHOD(HoldLearningOutsideUndo);
   PEER_METHOD(Suggest);
   PEER_METHOD(MaybeStartLiveConversion);
   PEER_METHOD(OutputPendingLiveConversion);
@@ -128,6 +125,7 @@ class SessionTestPeer : testing::TestPeer<Session> {
 
   PEER_VARIABLE(context_);
   PEER_VARIABLE(undo_contexts_);
+  PEER_VARIABLE(learning_outside_undo_);
   PEER_VARIABLE(live_conversion_active_);
   PEER_VARIABLE(live_conversion_key_);
   PEER_VARIABLE(live_conversion_preedit_);
@@ -162,7 +160,6 @@ class SessionTestPeer : testing::TestPeer<Session> {
   PEER_METHOD(SettleZenzCheck);
   PEER_METHOD(AdvancePendingZenzLiveCorrection);
   PEER_METHOD(OutputSettledZenzCheckIfNone);
-  PEER_VARIABLE(pending_direct_commit_learning_);
   PEER_VARIABLE(pending_reranked_preedit_commit_after_convert_cancel_);
   PEER_VARIABLE(pending_command_sequence_);
   PEER_VARIABLE(command_sequence_generation_);
@@ -5747,7 +5744,7 @@ TEST_F(SessionTest,
   EXPECT_EQ(session.context().state(), ImeContext::COMPOSITION);
 }
 
-TEST_F(SessionTest, PendingDirectCommitLearningIsNotCreatedForPrivateInput) {
+TEST_F(SessionTest, LearningOutsideUndoIsNotHeldForPrivateInput) {
   MockEngine engine;
   std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
 
@@ -5759,13 +5756,8 @@ TEST_F(SessionTest, PendingDirectCommitLearningIsNotCreatedForPrivateInput) {
       ->mutable_client_context()
       ->set_is_private_input(true);
 
-  commands::Command committed_command;
-  committed_command.mutable_output()->mutable_result()->set_key("あめ");
-  committed_command.mutable_output()->mutable_result()->set_value("雨");
-
-  EXPECT_FALSE(session_peer.SetPendingDirectCommitLearningFromCommittedResult(
-      kMockLearningId, committed_command, "private_input"));
-  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending());
+  session_peer.HoldLearningOutsideUndo(kMockLearningId);
+  EXPECT_EQ(session_peer.learning_outside_undo_(), 0);
 }
 
 TEST_F(SessionTest, CustomBackspaceCommandDoesNotUndoDirectCommit) {
@@ -5785,51 +5777,16 @@ TEST_F(SessionTest, CustomBackspaceCommandDoesNotUndoDirectCommit) {
   session.SetKeyMapManager(
       std::make_shared<keymap::KeyMapManager>(config));
 
-  commands::Command committed;
-  committed.mutable_output()->mutable_result()->set_key("あめ");
-  committed.mutable_output()->mutable_result()->set_value("雨");
-  ASSERT_TRUE(peer.SetPendingDirectCommitLearningFromCommittedResult(
-      kMockLearningId, committed, "test_custom_backspace"));
-  ASSERT_TRUE(peer.pending_direct_commit_learning_().pending());
+  peer.HoldLearningOutsideUndo(kMockLearningId);
+  ASSERT_NE(peer.learning_outside_undo_(), 0);
 
   EXPECT_CALL(*converter, RevertConversion(_, _)).Times(0);
   commands::Command command;
   ASSERT_TRUE(SendKey("Backspace", &session, &command));
-  EXPECT_FALSE(peer.pending_direct_commit_learning_().pending());
+  EXPECT_EQ(peer.learning_outside_undo_(), 0);
 }
 
-TEST_F(SessionTest, PendingDirectCommitLearningIsConfirmedByNextTextInput) {
-  MockEngine engine;
-  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
-
-  Session session(engine);
-  SessionTestPeer session_peer(session);
-  InitSessionToPrecomposition(&session);
-
-  commands::Command committed_command;
-  committed_command.mutable_output()->mutable_result()->set_key("あめ");
-  committed_command.mutable_output()->mutable_result()->set_value("雨");
-
-  EXPECT_TRUE(session_peer.SetPendingDirectCommitLearningFromCommittedResult(
-      kMockLearningId, committed_command, "test_direct_commit"));
-
-  ASSERT_TRUE(session_peer.pending_direct_commit_learning_().pending());
-  EXPECT_EQ(session_peer.pending_direct_commit_learning_().key, "あめ");
-  EXPECT_EQ(session_peer.pending_direct_commit_learning_().value, "雨");
-  EXPECT_EQ(session_peer.pending_direct_commit_learning_().reason,
-            "test_direct_commit");
-  EXPECT_EQ(session_peer.pending_direct_commit_learning_().learning_id,
-            kMockLearningId);
-
-  commands::KeyEvent key;
-  key.set_key_code('a');
-
-  session_peer.HandlePendingDirectCommitLearningForKeyEvent(key);
-
-  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending());
-}
-
-TEST_F(SessionTest, StandardBackspaceRevertsPendingDirectCommitWhenOff) {
+TEST_F(SessionTest, StandardBackspaceRevertsLearningOutsideUndoWhenOff) {
   MockEngine engine;
   std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
   Session session(engine);
@@ -5844,21 +5801,17 @@ TEST_F(SessionTest, StandardBackspaceRevertsPendingDirectCommitWhenOff) {
   session.SetKeyMapManager(
       std::make_shared<keymap::KeyMapManager>(config));
 
-  commands::Command committed;
-  committed.mutable_output()->mutable_result()->set_key("あめ");
-  committed.mutable_output()->mutable_result()->set_value("雨");
-  ASSERT_TRUE(peer.SetPendingDirectCommitLearningFromCommittedResult(
-      kMockLearningId, committed, "test_standard_backspace_off"));
-  ASSERT_TRUE(peer.pending_direct_commit_learning_().pending());
+  peer.HoldLearningOutsideUndo(kMockLearningId);
+  ASSERT_NE(peer.learning_outside_undo_(), 0);
 
   EXPECT_CALL(*converter, RevertConversion(_, _)).Times(AtLeast(1));
   commands::Command command;
   ASSERT_TRUE(SendKey("Backspace", &session, &command));
   EXPECT_FALSE(command.output().consumed());
-  EXPECT_FALSE(peer.pending_direct_commit_learning_().pending());
+  EXPECT_EQ(peer.learning_outside_undo_(), 0);
 }
 
-TEST_F(SessionTest, StandardBackspacePreservesPendingDirectCommitWhenOn) {
+TEST_F(SessionTest, StandardBackspacePreservesLearningOutsideUndoWhenOn) {
   MockEngine engine;
   std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
   Session session(engine);
@@ -5873,21 +5826,17 @@ TEST_F(SessionTest, StandardBackspacePreservesPendingDirectCommitWhenOn) {
   session.SetKeyMapManager(
       std::make_shared<keymap::KeyMapManager>(config));
 
-  commands::Command committed;
-  committed.mutable_output()->mutable_result()->set_key("あめ");
-  committed.mutable_output()->mutable_result()->set_value("雨");
-  ASSERT_TRUE(peer.SetPendingDirectCommitLearningFromCommittedResult(
-      kMockLearningId, committed, "test_standard_backspace_on"));
-  ASSERT_TRUE(peer.pending_direct_commit_learning_().pending());
+  peer.HoldLearningOutsideUndo(kMockLearningId);
+  ASSERT_NE(peer.learning_outside_undo_(), 0);
 
   EXPECT_CALL(*converter, RevertConversion(_, _)).Times(0);
   commands::Command command;
   ASSERT_TRUE(SendKey("Backspace", &session, &command));
   EXPECT_FALSE(command.output().consumed());
-  EXPECT_FALSE(peer.pending_direct_commit_learning_().pending());
+  EXPECT_EQ(peer.learning_outside_undo_(), 0);
 }
 
-TEST_F(SessionTest, ExplicitLearningCancelRollsBackPendingDirectCommit) {
+TEST_F(SessionTest, ExplicitLearningCancelRollsBackLearningOutsideUndo) {
   MockEngine engine;
   std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
   Session session(engine);
@@ -5905,22 +5854,18 @@ TEST_F(SessionTest, ExplicitLearningCancelRollsBackPendingDirectCommit) {
   session.SetKeyMapManager(
       std::make_shared<keymap::KeyMapManager>(config));
 
-  commands::Command committed;
-  committed.mutable_output()->mutable_result()->set_key("あめ");
-  committed.mutable_output()->mutable_result()->set_value("雨");
-  ASSERT_TRUE(peer.SetPendingDirectCommitLearningFromCommittedResult(
-      kMockLearningId, committed, "test_explicit_learning_cancel"));
-  ASSERT_TRUE(peer.pending_direct_commit_learning_().pending());
+  peer.HoldLearningOutsideUndo(kMockLearningId);
+  ASSERT_NE(peer.learning_outside_undo_(), 0);
 
   EXPECT_CALL(*converter, RevertConversion(_, _)).Times(1);
   commands::Command command;
   ASSERT_TRUE(SendKey("Ctrl Shift Backspace", &session, &command));
   EXPECT_TRUE(command.output().consumed());
   EXPECT_FALSE(command.output().has_deletion_range());
-  EXPECT_FALSE(peer.pending_direct_commit_learning_().pending());
+  EXPECT_EQ(peer.learning_outside_undo_(), 0);
 }
 
-TEST_F(SessionTest, PendingDirectCommitLearningKeyEventBackspaceConfirmsInsertion) {
+TEST_F(SessionTest, LearningOutsideUndoIsRevertedBySessionCommand) {
   MockEngine engine;
   std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
 
@@ -5928,77 +5873,18 @@ TEST_F(SessionTest, PendingDirectCommitLearningKeyEventBackspaceConfirmsInsertio
   SessionTestPeer session_peer(session);
   InitSessionToPrecomposition(&session);
 
-  commands::Command committed_command;
-  committed_command.mutable_output()->mutable_result()->set_key("あめ");
-  committed_command.mutable_output()->mutable_result()->set_value("雨");
+  session_peer.HoldLearningOutsideUndo(kMockLearningId);
 
-  EXPECT_TRUE(session_peer.SetPendingDirectCommitLearningFromCommittedResult(
-      kMockLearningId, committed_command, "test_direct_commit"));
-
-  ASSERT_TRUE(session_peer.pending_direct_commit_learning_().pending());
-
-  commands::KeyEvent key;
-  key.set_special_key(commands::KeyEvent::BACKSPACE);
-
-  // The raw event is no longer a rollback request after it was dispatched
-  // as an insertion action.  Only the keymap-selected Revert cancels it.
-  EXPECT_CALL(*converter, RevertConversion(_, _)).Times(0);
-  session_peer.HandlePendingDirectCommitLearningForKeyEvent(key);
-  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending());
-}
-
-TEST_F(SessionTest, PendingDirectCommitLearningKeyEventEscapeConfirmsInsertion) {
-  MockEngine engine;
-  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
-
-  Session session(engine);
-  SessionTestPeer session_peer(session);
-  InitSessionToPrecomposition(&session);
-
-  commands::Command committed_command;
-  committed_command.mutable_output()->mutable_result()->set_key("あめ");
-  committed_command.mutable_output()->mutable_result()->set_value("雨");
-
-  EXPECT_TRUE(session_peer.SetPendingDirectCommitLearningFromCommittedResult(
-      kMockLearningId, committed_command, "test_direct_commit"));
-
-  ASSERT_TRUE(session_peer.pending_direct_commit_learning_().pending());
-
-  commands::KeyEvent key;
-  key.set_special_key(commands::KeyEvent::ESCAPE);
-
-  EXPECT_CALL(*converter, RevertConversion(_, _)).Times(0);
-  session_peer.HandlePendingDirectCommitLearningForKeyEvent(key);
-
-  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending());
-}
-
-TEST_F(SessionTest, PendingDirectCommitLearningIsDiscardedBySessionCommand) {
-  MockEngine engine;
-  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
-
-  Session session(engine);
-  SessionTestPeer session_peer(session);
-  InitSessionToPrecomposition(&session);
-
-  commands::Command committed_command;
-  committed_command.mutable_output()->mutable_result()->set_key("あめ");
-  committed_command.mutable_output()->mutable_result()->set_value("雨");
-
-  EXPECT_TRUE(session_peer.SetPendingDirectCommitLearningFromCommittedResult(
-      kMockLearningId, committed_command, "test_direct_commit"));
-
-  ASSERT_TRUE(session_peer.pending_direct_commit_learning_().pending());
+  ASSERT_NE(session_peer.learning_outside_undo_(), 0);
 
   commands::Command command;
   ASSERT_TRUE(SendCommand(commands::SessionCommand::REVERT, &session,
                           &command));
 
-  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending());
+  EXPECT_EQ(session_peer.learning_outside_undo_(), 0);
 }
 
-TEST_F(SessionTest,
-       PendingDirectCommitLearningResetContextClosesRollbackWindow) {
+TEST_F(SessionTest, LearningOutsideUndoResetContextClosesRollbackWindow) {
   MockEngine engine;
   std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
 
@@ -6006,24 +5892,18 @@ TEST_F(SessionTest,
   SessionTestPeer session_peer(session);
   InitSessionToPrecomposition(&session);
 
-  commands::Command committed_command;
-  committed_command.mutable_output()->mutable_result()->set_key("あめ");
-  committed_command.mutable_output()->mutable_result()->set_value("雨");
-
-  EXPECT_TRUE(session_peer.SetPendingDirectCommitLearningFromCommittedResult(
-      kMockLearningId, committed_command, "test_direct_commit"));
-  ASSERT_TRUE(session_peer.pending_direct_commit_learning_().pending());
+  session_peer.HoldLearningOutsideUndo(kMockLearningId);
+  ASSERT_NE(session_peer.learning_outside_undo_(), 0);
 
   EXPECT_CALL(*converter, RevertConversion(_, _)).Times(0);
   commands::Command command;
   ASSERT_TRUE(SendCommand(commands::SessionCommand::RESET_CONTEXT, &session,
                           &command));
 
-  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending());
+  EXPECT_EQ(session_peer.learning_outside_undo_(), 0);
 }
 
-TEST_F(SessionTest,
-       PendingDirectCommitLearningIsConfirmedByTurnOffImeCommand) {
+TEST_F(SessionTest, LearningOutsideUndoIsKeptByTurnOffImeCommand) {
   MockEngine engine;
   std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
 
@@ -6031,25 +5911,20 @@ TEST_F(SessionTest,
   SessionTestPeer session_peer(session);
   InitSessionToPrecomposition(&session);
 
-  commands::Command committed_command;
-  committed_command.mutable_output()->mutable_result()->set_key("あめ");
-  committed_command.mutable_output()->mutable_result()->set_value("雨");
+  session_peer.HoldLearningOutsideUndo(kMockLearningId);
 
-  EXPECT_TRUE(session_peer.SetPendingDirectCommitLearningFromCommittedResult(
-      kMockLearningId, committed_command, "test_direct_commit"));
-
-  ASSERT_TRUE(session_peer.pending_direct_commit_learning_().pending());
+  ASSERT_NE(session_peer.learning_outside_undo_(), 0);
 
   EXPECT_CALL(*converter, RevertConversion(_, _)).Times(0);
   commands::Command command;
   ASSERT_TRUE(SendCommand(commands::SessionCommand::TURN_OFF_IME, &session,
                           &command));
 
-  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending());
+  EXPECT_EQ(session_peer.learning_outside_undo_(), 0);
   EXPECT_EQ(session.context().state(), ImeContext::DIRECT);
 }
 
-TEST_F(SessionTest, PendingDirectCommitLearningIsConfirmedByIMEOff) {
+TEST_F(SessionTest, LearningOutsideUndoIsKeptByIMEOff) {
   MockEngine engine;
   std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
 
@@ -6057,24 +5932,19 @@ TEST_F(SessionTest, PendingDirectCommitLearningIsConfirmedByIMEOff) {
   SessionTestPeer session_peer(session);
   InitSessionToPrecomposition(&session);
 
-  commands::Command committed_command;
-  committed_command.mutable_output()->mutable_result()->set_key("あめ");
-  committed_command.mutable_output()->mutable_result()->set_value("雨");
+  session_peer.HoldLearningOutsideUndo(kMockLearningId);
 
-  EXPECT_TRUE(session_peer.SetPendingDirectCommitLearningFromCommittedResult(
-      kMockLearningId, committed_command, "test_direct_commit"));
-
-  ASSERT_TRUE(session_peer.pending_direct_commit_learning_().pending());
+  ASSERT_NE(session_peer.learning_outside_undo_(), 0);
 
   commands::Command command;
   EXPECT_CALL(*converter, RevertConversion(_, _)).Times(0);
   EXPECT_TRUE(session.IMEOff(&command));
 
-  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending());
+  EXPECT_EQ(session_peer.learning_outside_undo_(), 0);
   EXPECT_EQ(session.context().state(), ImeContext::DIRECT);
 }
 
-TEST_F(SessionTest, PendingDirectCommitLearningIsConfirmedByMakeSureIMEOff) {
+TEST_F(SessionTest, LearningOutsideUndoIsKeptByMakeSureIMEOff) {
   MockEngine engine;
   std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
 
@@ -6082,37 +5952,16 @@ TEST_F(SessionTest, PendingDirectCommitLearningIsConfirmedByMakeSureIMEOff) {
   SessionTestPeer session_peer(session);
   InitSessionToPrecomposition(&session);
 
-  commands::Command committed_command;
-  committed_command.mutable_output()->mutable_result()->set_key("あめ");
-  committed_command.mutable_output()->mutable_result()->set_value("雨");
+  session_peer.HoldLearningOutsideUndo(kMockLearningId);
 
-  EXPECT_TRUE(session_peer.SetPendingDirectCommitLearningFromCommittedResult(
-      kMockLearningId, committed_command, "test_direct_commit"));
-
-  ASSERT_TRUE(session_peer.pending_direct_commit_learning_().pending());
+  ASSERT_NE(session_peer.learning_outside_undo_(), 0);
 
   commands::Command command;
   EXPECT_CALL(*converter, RevertConversion(_, _)).Times(0);
   EXPECT_TRUE(session.MakeSureIMEOff(&command));
 
-  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending());
+  EXPECT_EQ(session_peer.learning_outside_undo_(), 0);
   EXPECT_EQ(session.context().state(), ImeContext::DIRECT);
-}
-
-TEST_F(SessionTest, PendingDirectCommitLearningIgnoresEmptyResult) {
-  MockEngine engine;
-  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
-
-  Session session(engine);
-  SessionTestPeer session_peer(session);
-  InitSessionToPrecomposition(&session);
-
-  commands::Command committed_command;
-
-  EXPECT_FALSE(session_peer.SetPendingDirectCommitLearningFromCommittedResult(
-      kMockLearningId, committed_command, "test_direct_commit"));
-
-  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending());
 }
 
 TEST_F(SessionTest, TestSendKey) {
@@ -8161,11 +8010,7 @@ TEST_F(SessionTest,
                 converter::Attribute::RERANKED,
             0);
 
-  ASSERT_TRUE(session_peer.pending_direct_commit_learning_().pending());
-  EXPECT_EQ(session_peer.pending_direct_commit_learning_().key, "きょう");
-  EXPECT_EQ(session_peer.pending_direct_commit_learning_().value, "きょう");
-  EXPECT_EQ(session_peer.pending_direct_commit_learning_().learning_id,
-            kMockLearningId);
+  EXPECT_EQ(session_peer.learning_outside_undo_(), kMockLearningId);
 }
 
 TEST_F(SessionTest,
@@ -8276,7 +8121,7 @@ TEST_F(SessionTest, SuccessfulReconversionInvalidatesCanceledHiraganaChoice) {
 }
 
 TEST_F(SessionTest,
-       DirectCommitPunctuationAfterConvertCancelLearningIsDiscardedByBackspace) {
+       DirectCommitPunctuationAfterConvertCancelLearningIsRevertedByBackspace) {
   MockEngine engine;
   std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
 
@@ -8317,12 +8162,16 @@ TEST_F(SessionTest,
   command.Clear();
   InsertCharacterString("。", ".", &session, &command);
 
-  ASSERT_TRUE(session_peer.pending_direct_commit_learning_().pending());
+  ASSERT_EQ(session_peer.learning_outside_undo_(), kMockLearningId);
 
-  command.Clear();
-  ASSERT_TRUE(session.Backspace(&command));
-
-  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending());
+  // The Backspace key after the commit reverts its learning, as after Enter.
+  EXPECT_CALL(*converter,
+              RevertConversion(::testing::Pointee(::testing::Property(
+                                   &Segments::revert_id, kMockLearningId)),
+                               false));
+  ASSERT_TRUE(SendKey("Backspace", &session, &command));
+  EXPECT_FALSE(command.output().consumed());
+  EXPECT_EQ(session_peer.learning_outside_undo_(), 0);
 }
 
 TEST_F(SessionTest,
@@ -8365,7 +8214,7 @@ TEST_F(SessionTest,
   InsertCharacterString("。", ".", &session, &command);
 
   EXPECT_RESULT("あ。", command);
-  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending());
+  EXPECT_EQ(session_peer.learning_outside_undo_(), 0);
 }
 
 TEST_F(SessionTest,
@@ -8419,7 +8268,7 @@ TEST_F(SessionTest,
   EXPECT_PREEDIT("きょう…", command);
   EXPECT_FALSE(command.output().has_result());
   EXPECT_EQ(session.context().state(), ImeContext::COMPOSITION);
-  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending());
+  EXPECT_EQ(session_peer.learning_outside_undo_(), 0);
 }
 
 TEST_F(SessionTest, DirectCommitKeepsNumericPunctuationInComposition) {
@@ -8760,13 +8609,6 @@ TEST_F(SessionTest, FailedUndoDoesNotRevertLearningOrConsumeUndoContext) {
   ASSERT_EQ(session.context().client_capability().text_deletion() &
                 commands::Capability::DELETE_PRECEDING_TEXT, 0);
 
-  commands::Command committed;
-  committed.mutable_output()->mutable_result()->set_key("あめ");
-  committed.mutable_output()->mutable_result()->set_value("雨");
-  ASSERT_TRUE(peer.SetPendingDirectCommitLearningFromCommittedResult(
-      kMockLearningId, committed, "test_failed_undo"));
-  ASSERT_TRUE(peer.pending_direct_commit_learning_().pending());
-
   EXPECT_CALL(*converter, RevertConversion(_, _)).Times(0);
   commands::Command command;
   ASSERT_TRUE(SendUndoWithId(commands::SessionCommand::PREPARE_UNDO,
@@ -8777,7 +8619,6 @@ TEST_F(SessionTest, FailedUndoDoesNotRevertLearningOrConsumeUndoContext) {
   EXPECT_TRUE(session.SendCommand(&command));
   EXPECT_FALSE(command.output().has_deletion_range());
   EXPECT_EQ(peer.undo_contexts_().size(), undo_count);
-  EXPECT_TRUE(peer.pending_direct_commit_learning_().pending());
 }
 
 TEST_F(SessionTest, UndoChecksCommitIdBeforeRevertingLearning) {
@@ -8793,12 +8634,6 @@ TEST_F(SessionTest, UndoChecksCommitIdBeforeRevertingLearning) {
   const size_t count = peer.undo_contexts_().size();
   ASSERT_GT(count, 0);
   ASSERT_EQ(session.context().output().result().value(), "あいうえお");
-  commands::Command committed;
-  committed.mutable_output()->mutable_result()->set_key("あいうえお");
-  committed.mutable_output()->mutable_result()->set_value("あいうえお");
-  constexpr uint64_t kUnrelatedLearningId = kMockLearningId + 1;
-  ASSERT_TRUE(peer.SetPendingDirectCommitLearningFromCommittedResult(
-      kUnrelatedLearningId, committed, "test_checked_undo"));
 
   // A delayed undo must leave even an identically spelled commit intact.
   const uint64_t id = peer.undo_contexts_().back().id;
@@ -8822,7 +8657,6 @@ TEST_F(SessionTest, UndoChecksCommitIdBeforeRevertingLearning) {
   EXPECT_FALSE(command.output().has_candidate_window());
   EXPECT_FALSE(command.output().has_config());
   EXPECT_EQ(peer.undo_contexts_().size(), count);
-  EXPECT_TRUE(peer.pending_direct_commit_learning_().pending());
   Mock::VerifyAndClearExpectations(converter.get());
 
   EXPECT_CALL(*converter,
@@ -8833,8 +8667,6 @@ TEST_F(SessionTest, UndoChecksCommitIdBeforeRevertingLearning) {
   ASSERT_TRUE(command.output().has_deletion_range());
   EXPECT_EQ(command.output().deletion_range().length(), 5);
   EXPECT_EQ(peer.undo_contexts_().size(), count - 1);
-  EXPECT_EQ(peer.pending_direct_commit_learning_().learning_id,
-            kUnrelatedLearningId);
 }
 
 TEST_F(SessionTest, RequestUndoDoesNotRollbackBeforeClientAcknowledgement) {
@@ -8845,13 +8677,6 @@ TEST_F(SessionTest, RequestUndoDoesNotRollbackBeforeClientAcknowledgement) {
   SetUndoContext(&session, converter.get());
   SessionTestPeer peer(session);
 
-  commands::Command committed;
-  committed.mutable_output()->mutable_result()->set_key("あめ");
-  committed.mutable_output()->mutable_result()->set_value("雨");
-  ASSERT_TRUE(peer.SetPendingDirectCommitLearningFromCommittedResult(
-      kMockLearningId, committed, "test_request_undo"));
-  ASSERT_TRUE(peer.pending_direct_commit_learning_().pending());
-
   EXPECT_CALL(*converter, RevertConversion(_, _)).Times(0);
   commands::Command command;
   EXPECT_TRUE(session.RequestUndo(&command));
@@ -8859,7 +8684,6 @@ TEST_F(SessionTest, RequestUndoDoesNotRollbackBeforeClientAcknowledgement) {
   ASSERT_TRUE(command.output().has_callback());
   EXPECT_EQ(command.output().callback().session_command().type(),
             commands::SessionCommand::UNDO);
-  EXPECT_TRUE(peer.pending_direct_commit_learning_().pending());
 }
 
 TEST_F(SessionTest, UndoForSingleSegment) {
@@ -16004,7 +15828,7 @@ TEST_F(SessionTest, TestSendKeyRevertDoesNotModifyConverterOrUndoContext) {
   EXPECT_FALSE(command.output().consumed());
 }
 
-TEST_F(SessionTest, CancelKeyForCompositionOrConversionRevertsHistoryAfterCommit) {
+TEST_F(SessionTest, CancelKeyAfterCommitGoesToTheApplicationAndKeepsLearning) {
   config::Config config;
   config.set_session_keymap(config::Config::MSIME);
 
@@ -16020,13 +15844,11 @@ TEST_F(SessionTest, CancelKeyForCompositionOrConversionRevertsHistoryAfterCommit
   SetUndoContext(&session, converter.get());
   EXPECT_EQ(session.context().state(), ImeContext::PRECOMPOSITION);
 
-  // Use MS-IME keymap as a representative keymap where Ctrl+Z is assigned to
-  // Cancel in composition/conversion states, but not to Revert in
-  // precomposition state.  After a commit, a key assigned to Cancel should
-  // still rollback the just-learned history and be echoed back so that the
-  // application can handle the key event.
-  EXPECT_CALL(*converter, RevertConversion(_, _));
-  EXPECT_CALL(*converter, ResetConversion(_));
+  // MS-IME binds Ctrl+Z to Cancel in composition and conversion, and to
+  // nothing in precomposition. After a commit it goes to the application
+  // like any other key the keymap does not bind, and the learning is kept
+  // (#330, the user's decision: one role for a key, whatever came before).
+  EXPECT_CALL(*converter, RevertConversion(_, _)).Times(0);
 
   commands::Command command;
   ASSERT_TRUE(SetSendKeyCommand("Ctrl z", &command));
@@ -16062,8 +15884,8 @@ TEST_F(SessionTest, TestSendKeyCancelKeyIsReadOnlyUntilSendKey) {
   EXPECT_EQ(session.context().state(), ImeContext::PRECOMPOSITION);
   Mock::VerifyAndClearExpectations(converter.get());
 
-  EXPECT_CALL(*converter, RevertConversion(_, _)).Times(1);
-  EXPECT_CALL(*converter, ResetConversion(_)).Times(1);
+  // The key itself goes to the application and keeps the learning (#330).
+  EXPECT_CALL(*converter, RevertConversion(_, _)).Times(0);
   command.Clear();
   ASSERT_TRUE(SetSendKeyCommand("Ctrl z", &command));
   EXPECT_TRUE(session.SendKey(&command));
@@ -16192,15 +16014,36 @@ TEST_F(SessionTest, LiveChoiceLearningAtDirectCommit) {
     }
     EXPECT_RESULT(c.value, command);
     EXPECT_FALSE(command.output().has_preedit());
-    EXPECT_EQ(peer.pending_direct_commit_learning_().pending(), c.punctuation);
-    if (c.punctuation) {
-      EXPECT_EQ(peer.pending_direct_commit_learning_().value,
-                c.corrected ? "阿伊" : "阿");
-    }
+    // Only the punctuation commit has no text Undo to hold its learning.
+    EXPECT_EQ(peer.learning_outside_undo_() != 0, c.punctuation);
   }
 }
 
-TEST_F(SessionTest, PendingDirectCommitLearningIsDiscardedByCancelKeyEchoBack) {
+// Canceling or reverting the composition typed after a commit keeps that
+// commit's learning for Backspace, as deleting or editing it does (#330).
+TEST_F(SessionTest, CompositionCancelKeepsTheLearningOutsideUndo) {
+  for (const auto cancel : {commands::SessionCommand::REVERT,
+                            commands::SessionCommand::RESET_CONTEXT}) {
+    SCOPED_TRACE(cancel);
+    MockEngine engine;
+    std::shared_ptr<MockConverter> converter =
+        CreateEngineConverterMock(&engine);
+    Session session(engine);
+    SessionTestPeer peer(session);
+    InitSessionToPrecomposition(&session);
+    peer.HoldLearningOutsideUndo(kMockLearningId);
+    commands::Command command;
+    InsertCharacterChars("k", &session, &command);
+    ASSERT_EQ(session.context().state(), ImeContext::COMPOSITION);
+    ASSERT_TRUE(SendCommand(cancel, &session, &command));
+    // A reset ends it; a cancel of the composition does not.
+    EXPECT_EQ(peer.learning_outside_undo_(),
+              cancel == commands::SessionCommand::REVERT ? kMockLearningId
+                                                         : 0);
+  }
+}
+
+TEST_F(SessionTest, CancelKeyEchoBackKeepsTheLearningOutsideUndo) {
   config::Config config;
   config.set_session_keymap(config::Config::MSIME);
 
@@ -16214,24 +16057,19 @@ TEST_F(SessionTest, PendingDirectCommitLearningIsDiscardedByCancelKeyEchoBack) {
   session.SetKeyMapManager(key_map_manager);
   InitSessionToPrecomposition(&session);
 
-  commands::Command committed_command;
-  committed_command.mutable_output()->mutable_result()->set_key("あめ");
-  committed_command.mutable_output()->mutable_result()->set_value("雨");
+  session_peer.HoldLearningOutsideUndo(kMockLearningId);
+  ASSERT_NE(session_peer.learning_outside_undo_(), 0);
 
-  ASSERT_TRUE(session_peer.SetPendingDirectCommitLearningFromCommittedResult(
-      kMockLearningId, committed_command, "test_direct_commit"));
-  ASSERT_TRUE(session_peer.pending_direct_commit_learning_().pending());
-
+  EXPECT_CALL(*converter, RevertConversion(_, _)).Times(0);
   commands::Command command;
   ASSERT_TRUE(SetSendKeyCommand("Ctrl z", &command));
   EXPECT_TRUE(session.SendKey(&command));
 
   EXPECT_FALSE(command.output().consumed());
-  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending());
+  EXPECT_EQ(session_peer.learning_outside_undo_(), 0);
 }
 
-TEST_F(SessionTest,
-       TestSendKeyPendingDirectCommitLearningIsPreservedUntilSendKey) {
+TEST_F(SessionTest, TestSendKeyLearningOutsideUndoIsPreservedUntilSendKey) {
   config::Config config;
   config.set_session_keymap(config::Config::MSIME);
 
@@ -16245,25 +16083,20 @@ TEST_F(SessionTest,
   session.SetKeyMapManager(key_map_manager);
   InitSessionToPrecomposition(&session);
 
-  commands::Command committed_command;
-  committed_command.mutable_output()->mutable_result()->set_key("あめ");
-  committed_command.mutable_output()->mutable_result()->set_value("雨");
-
-  ASSERT_TRUE(session_peer.SetPendingDirectCommitLearningFromCommittedResult(
-      kMockLearningId, committed_command, "test_direct_commit"));
-  ASSERT_TRUE(session_peer.pending_direct_commit_learning_().pending());
+  session_peer.HoldLearningOutsideUndo(kMockLearningId);
+  ASSERT_NE(session_peer.learning_outside_undo_(), 0);
 
   commands::Command command;
   ASSERT_TRUE(SetSendKeyCommand("Ctrl z", &command));
   EXPECT_TRUE(session.TestSendKey(&command));
 
   EXPECT_FALSE(command.output().consumed());
-  EXPECT_TRUE(session_peer.pending_direct_commit_learning_().pending());
+  EXPECT_NE(session_peer.learning_outside_undo_(), 0);
 
   command.Clear();
   ASSERT_TRUE(SetSendKeyCommand("Ctrl z", &command));
   EXPECT_TRUE(session.SendKey(&command));
-  EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending());
+  EXPECT_EQ(session_peer.learning_outside_undo_(), 0);
 }
 
 TEST_F(SessionTest, TestSendKeyDoesNotResetActiveZeroQuerySuggestion) {
@@ -20582,11 +20415,7 @@ TEST_F(SessionTest,
 
   EXPECT_TRUE(command.output().consumed());
   EXPECT_RESULT_AND_KEY("おつかれぺん。", "おつかれぺん。", command);
-  EXPECT_TRUE(session_peer.pending_direct_commit_learning_().pending());
-  EXPECT_EQ(session_peer.pending_direct_commit_learning_().key,
-            "おつかれぺん");
-  EXPECT_EQ(session_peer.pending_direct_commit_learning_().value,
-            "おつかれぺん");
+  EXPECT_EQ(session_peer.learning_outside_undo_(), kMockLearningId);
 
   ASSERT_EQ(committed_segments.conversion_segments_size(), 2);
   const Segment& first = committed_segments.conversion_segment(0);
@@ -21917,7 +21746,10 @@ TEST_F(SessionTest, UndoPolicyRestoresPendingChoicesFromTheMatchingCommit) {
             // The submitted prefix stays in the document.
             EXPECT_FALSE(revert_all);
           });
-      EXPECT_CALL(*converter, DiscardConversionRevertState(_)).Times(0);
+      // An Undo under protection keeps the learning and releases the receipt
+      // of the commit it took away.
+      EXPECT_CALL(*converter, DiscardConversionRevertState(_))
+          .Times(private_undo ? 1 : 0);
       const auto undo = [&](uint64_t id, bool private_input) {
         SetSendCommandCommand(C::UNDO, &command);
         command.mutable_input()->mutable_command()->set_undo_id(id);
@@ -23992,7 +23824,7 @@ TEST_F(SessionTest, ZenzCheckDroppedWhenTheSettingIsTurnedOff) {
       InsertCharacterString("。", ".", &session, &command);
       EXPECT_RESULT_AND_KEY("愛うえお。", "あいうえお。", command);
       EXPECT_FALSE(command.output().has_preedit());
-      EXPECT_FALSE(session_peer.pending_direct_commit_learning_().pending());
+      EXPECT_EQ(session_peer.learning_outside_undo_(), 0);
       EXPECT_EQ(session.context().state(), ImeContext::PRECOMPOSITION);
       continue;
     }
@@ -25630,7 +25462,7 @@ TEST_F(SessionTest, LiveDisplayHeldForDeletionByOperationTable) {
           session.SetConfig(config);
         }
         InsertCharacterString("。", ".", &session, &command);
-        EXPECT_FALSE(peer.pending_direct_commit_learning_().pending());
+        EXPECT_EQ(peer.learning_outside_undo_(), 0);
         break;
       case Op::kLetter:
         InsertCharacterChars("a", &session, &command);
@@ -28802,6 +28634,63 @@ TEST_F(FirstConvertKeyTest, PunctuationTakesOverTheLearningOfItsCommit) {
     ASSERT_TRUE(SendKey("Backspace", &session, &command_));
     EXPECT_EQ(frequency("きょうは", word), preserve ? 1 : 0);
     EXPECT_EQ(frequency("はし", earlier), 1);
+  }
+}
+
+// A commit by punctuation has no text Undo, and its learning follows the rule
+// of a commit by Enter (#330): Backspace reverts it, also once characters
+// typed after it were deleted; a key the application takes (Ctrl+Z here, a
+// cancel key elsewhere) ends it and keeps the learning.
+TEST_F(FirstConvertKeyTest, PunctuationCommitFollowsTheRuleOfEnter) {
+  enum class After { kBackspace, kTypedThenDeleted, kCancelKey };
+  auto& history = engine_->GetModulesForTesting().GetUserHistoryStorage();
+  const auto frequency = [&](absl::string_view key, absl::string_view value) {
+    const auto entry = history.Lookup(key, value);
+    return entry && !entry->removed() ? entry->suggestion_freq() : 0;
+  };
+  for (const bool punctuation : {false, true}) {
+    for (const After after :
+         {After::kBackspace, After::kTypedThenDeleted, After::kCancelKey}) {
+      SCOPED_TRACE(absl::StrCat("punctuation=", punctuation,
+                                " after=", static_cast<int>(after)));
+      engine_->ClearUserHistory();
+      engine_->ClearUserPrediction();
+      engine_->Wait();
+      config_.set_session_keymap(config::Config::MSIME);
+      config_.set_history_learning_level(config::Config::DEFAULT_HISTORY);
+      config_.set_use_live_conversion(false);
+      config_.set_preserve_learning_on_commit_undo(false);
+      config_.set_use_direct_commit(punctuation);
+      config_.set_direct_commit_key(config::Config::DIRECT_COMMIT_TOUTEN);
+      Session session(*engine_);
+      Start(session, "kyouha");
+      ASSERT_TRUE(SendKey("Space", &session, &command_));
+      ASSERT_TRUE(SendKey(punctuation ? "," : "Enter", &session, &command_));
+      ASSERT_TRUE(command_.output().has_result());
+      std::string value = command_.output().result().value();
+      if (punctuation) {
+        ASSERT_TRUE(absl::EndsWith(value, "、")) << value;
+        value.resize(value.size() - strlen("、"));
+      }
+      ASSERT_EQ(frequency("きょうは", value), 1);
+      bool reverted = true;
+      switch (after) {
+        case After::kBackspace:
+          break;
+        case After::kTypedThenDeleted:
+          ASSERT_TRUE(SendKey("k", &session, &command_));
+          ASSERT_TRUE(SendKey("Backspace", &session, &command_));
+          ASSERT_EQ(session.context().state(), ImeContext::PRECOMPOSITION);
+          break;
+        case After::kCancelKey:
+          ASSERT_TRUE(SendKey("Ctrl z", &session, &command_));
+          EXPECT_FALSE(command_.output().consumed());
+          reverted = false;
+          break;
+      }
+      ASSERT_TRUE(SendKey("Backspace", &session, &command_));
+      EXPECT_EQ(frequency("きょうは", value), reverted ? 0 : 1);
+    }
   }
 }
 

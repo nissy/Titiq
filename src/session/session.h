@@ -499,16 +499,6 @@ class Session {
                                    const engine::ConversionForCheck& converted,
                                    PendingZenzLiveCorrection* pending) const;
 
-  struct PendingDirectCommitLearning {
-    uint64_t learning_id = 0;
-    std::string key;
-    std::string value;
-    std::string reason;
-    bool pending() const { return learning_id != 0; }
-  };
-
-  PendingDirectCommitLearning pending_direct_commit_learning_;
-
   uint32_t zenz_live_visible_generation_ = 0;
   // The generation of a fix that Space or ↓ kept shown because Mozc could
   // not write it: the next Space or ↓ on it opens Mozc's list instead.
@@ -549,11 +539,12 @@ class Session {
   // Only a commit made by this operation can identify itself to the client
   // and record the corrections it turned down.
   bool undo_entry_pushed_ = false;
-  // The learning of the last commit once typing has taken its text Undo:
-  // when the typed characters are deleted, Backspace deletes that commit's
-  // text again (b8690065). Moved here from the Undo entry, never copied;
-  // ended with text Undo (ClearUndoContext) and by the next commit.
-  uint64_t learning_after_input_ = 0;
+  // The learning of the last commit that no text Undo entry holds: moved
+  // from the entry once typing took its text Undo (b8690065), or a direct
+  // commit (punctuation, a live choice) that has no entry. Its rules are the
+  // entry's: Revert and the explicit cancel resolve it; it ends (is kept)
+  // with text Undo and is replaced by the next commit (#330). Never copied.
+  uint64_t learning_outside_undo_ = 0;
   // The client's context revision last seen (Context.revision). The client
   // changes it when the caret may have left what Titiq committed: a key or a
   // click that goes to the application, a tool's text (#328). Session's text
@@ -573,10 +564,13 @@ class Session {
   enum class LearningDisposition { kKeep, kRevert, kRevertAll };
   void ResolveLearning(uint64_t& learning_id, LearningDisposition disposition);
   // The learning of the last commit: the newest Undo entry's, or the one
-  // moved out of text Undo by typing.
+  // outside text Undo (moved out by typing, or of a direct commit).
   uint64_t& LastCommitLearning();
   // ClearUndoContext for an edit of the composition: keeps the learning.
   void ClearUndoForCompositionEdit();
+  // Makes `learning_id` the last commit's learning outside text Undo,
+  // ending the one before. A learning typed under protection is ended.
+  void HoldLearningOutsideUndo(uint64_t learning_id);
   // Clear the undo context.
   // This should be called when the composer's preedit or cursor position
   // is updated by non-undo related operations. This achieves intuitive
@@ -589,11 +583,6 @@ class Session {
   // Only for a command that acts: a probe (TEST_SEND_KEY, PREPARE_UNDO,
   // GET_STATUS) asks ClientRevisionChanged and changes nothing.
   void FollowClientRevision(const commands::Command& command);
-
-  // Returns true if |key| is assigned to Cancel in the current composition or
-  // conversion keymap.
-  bool IsCancelKeyForCompositionOrConversion(
-      const mozc::commands::KeyEvent& key) const;
 
   // Set command.output.status.undo_available to true if HasUndoContext()==true.
   // Otherwise no-op.
@@ -614,10 +603,10 @@ class Session {
   bool ShouldMarkPreeditCommitAsRerankedAfterConvertCancel() const;
   bool ShouldMarkPreeditCommitAsRerankedAfterConvertCancel(
       const composer::Composer& composer) const;
-  bool CommitPendingRerankedPreeditAfterConvertCancelForDirectCommit(
-      const composer::Composer& composer,
-      const commands::Context& context,
-      absl::string_view reason);
+  // The learning of the reranked preedit when it was committed, if it was.
+  std::optional<uint64_t>
+  CommitPendingRerankedPreeditAfterConvertCancelForDirectCommit(
+      const composer::Composer& composer, const commands::Context& context);
 
   bool ConvertToTransliteration(
       mozc::commands::Command* command,
@@ -643,6 +632,13 @@ class Session {
   void CommitRawTextDirectly(commands::Command* command);
   void CommitStringDirectly(absl::string_view key, absl::string_view preedit,
                             commands::Command* command, bool with_undo = false);
+  // CommitStringDirectly for a commit with no text Undo that learned: holds
+  // `learning_id` outside text Undo once the commit has ended the record
+  // before. Nothing committed keeps it.
+  void CommitDirectlyHoldingLearning(absl::string_view key,
+                                     absl::string_view preedit,
+                                     uint64_t learning_id,
+                                     commands::Command* command);
   bool CommitInternal(commands::Command* command,
                       bool trigger_zero_query_suggest);
 
@@ -898,18 +894,6 @@ class Session {
   bool PrepareLiveChoiceForLearning(absl::string_view shown);
   bool CommitDisplayedCorrection(commands::Command* command);
 
-  bool SetPendingDirectCommitLearning(uint64_t learning_id,
-                                      absl::string_view key,
-                                      absl::string_view value,
-                                      absl::string_view reason);
-  bool SetPendingDirectCommitLearningFromCommittedResult(
-      uint64_t learning_id, const mozc::commands::Command& command,
-      absl::string_view reason);
-  void ConfirmPendingDirectCommitLearning(absl::string_view reason);
-  void DiscardPendingDirectCommitLearning(
-      absl::string_view reason, bool force_rollback = false);
-  void HandlePendingDirectCommitLearningForKeyEvent(
-      const mozc::commands::KeyEvent& key);
 
   bool HasVisibleZenzLiveCorrection() const;
   void CancelPendingZenzLiveCorrection();
