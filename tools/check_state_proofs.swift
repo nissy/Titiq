@@ -10,6 +10,7 @@ enum Proof: String, CaseIterable {
     case presentation = "require success and the requested list ID before showing candidates (#238, #362)"
     case presentationAnswer = "show candidates only for the answer to their own presentation (#238, #362)"
     case correction = "match the current correction reservation and owner (#237)"
+    case addressed = "hand an addressed event its own token (#362)"
     case timer = "check timer ownership before delivering a correction (#316)"
     case revision = "expire text Undo before advancing the revision (#328)"
 }
@@ -53,10 +54,14 @@ extension StateVisitor {
     func checkProof(_ node: SwitchCaseSyntax) -> SyntaxVisitorContinueKind {
         guard production, Context(node).owner == "Core" else { return .visitChildren }
         let statements = node.statements
-        if matches(node.label, "case . correctionDue ( let token , let id ) :") {
-            require(.correction, at: node, Context(node).function == "reduce" && guarded(statements, by: [
+        if matches(node.label, "case . correctionDue ( let id ) :") {
+            require(.correction, at: node, Context(node).function == "receive" && guarded(statements, by: [
                 "active", "owner == token . owner", "let pending = currentReservation", "pending . id == id"
             ], returning: "return . idle"))
+        } else if matches(node.label, "case . addressed ( let token , let addressed ) :") {
+            // The correction's owner check above reads this token.
+            require(.addressed, at: node, Context(node).function == "reduce"
+                && matches(statements, "return receive ( addressed , token , now )"))
         } else if matches(node.label, "case ( . presentingCandidates ( let id ) , . presented ( let succeeded ) ) :") {
             checkPresentation(node)
         }

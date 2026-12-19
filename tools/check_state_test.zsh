@@ -21,7 +21,7 @@ final class Executor {
         host.startTimer(after: delay) { [weak self, weak host] in
             guard let self, let host, let current = client,
                   core.owner == token.owner, host.holds(current) else { return }
-            self.run(.correctionDue(token, id), current)
+            self.run(.addressed(token, .correctionDue(id)), current)
         }
     }
 }
@@ -55,7 +55,12 @@ final class Core {
     }
     func reduce() {
         switch event {
-        case .correctionDue(let token, let id):
+        case .addressed(let token, let addressed): return receive(addressed, token, now)
+        }
+    }
+    func receive() {
+        switch addressed {
+        case .correctionDue(let id):
             guard active, owner == token.owner,
                   let pending = currentReservation, pending.id == id else { return .idle }
         }
@@ -104,11 +109,13 @@ sed -e '/if case .shown(let list/d' \
     -e 's/if succeeded, case .requested/if case .requested/' \
     -e 's/switch (expected, answer)/switch (forged, answer)/' \
     -e 's/, pending.id == id//' \
+    -e 's/return receive(addressed, token, now)/return receive(addressed, stale, now)/' \
     -e 's/core.owner == token.owner, //' \
     -e 's/expireUndo()/if ready { expireUndo() }/' clean >src/State.swift
-check 1 '7 error(s)' 'retire the shown list' 'require success and the requested list ID' \
+check 1 '8 error(s)' 'retire the shown list' 'require success and the requested list ID' \
   'show candidates only for the answer to their own presentation' \
-  'match the current correction reservation' 'check timer ownership' 'expire text Undo'
+  'match the current correction reservation' 'hand an addressed event its own token' \
+  'check timer ownership' 'expire text Undo'
 perl -0pe 's/(                    self.state.candidates = .shown\(list, reply\)\n                \})/$1 else { self.state.candidates = .shown(old, stale) }/' \
   clean >src/State.swift
 check 1 '3 error(s)' 'require success and the requested list ID' 'show candidates only in the answer'

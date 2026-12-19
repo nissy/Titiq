@@ -22,130 +22,6 @@ struct Permit: ~Copyable {
 // Whether the SDK call of a started write is still on the stack.
 enum SDKCall { case running, returned }
 
-struct Mark {
-    let version: EditVersion
-    let text: String
-    var range: DocumentRange?
-    let protection: Protection
-    let selection: MarkedRange
-    let styling: MarkStyle
-    var anchored: Bool
-    var undo: UndoEvidence?
-    // held: UTF-16 units at the start of the text that the session already
-    // committed in this same edit, still shown marked because the field has
-    // no usable length to place a prefix (#211). Only Core.held(_:) adds
-    // them to a reply; a new edit or another destination never carries them.
-    var held = 0
-    var heldText: String { String(decoding: text.utf16.prefix(held), as: UTF16.self) }
-
-    enum UndoEvidence {
-        case preview(Committed, inferred: DocumentRange?)
-        case restored(length: Int, inferred: DocumentRange?)
-    }
-
-    var original: Committed? {
-        guard case .preview(let value, _) = undo else { return nil }
-        return value
-    }
-    var knownLength: Int? {
-        if case .restored(let length, _) = undo { return length }
-        return original?.span.length
-    }
-    var previousCaret: DocumentRange? {
-        switch undo {
-        case .preview(_, let caret), .restored(_, let caret): return caret
-        case nil: return nil
-        }
-    }
-
-    mutating func releaseOriginal() {
-        if case .preview(let value, let caret) = undo {
-            undo = .restored(length: value.span.length, inferred: caret)
-        }
-    }
-
-    func proof(_ range: DocumentRange, _ protection: Protection) -> Proof {
-        .mark(range: range, text: text, protection: protection,
-              knownLength: knownLength, previousCaret: previousCaret)
-    }
-}
-
-struct Committed: Sendable {
-    let id: UInt64
-    let text: String
-    let span: DocumentRange
-    let caret: DocumentRange
-    let cursorOffset: Int32
-
-    func matches(_ reply: Reply) -> Bool {
-        guard reply.sent, reply.consumed == true, reply.result == nil,
-              let preedit = reply.preedit, !preedit.text.isEmpty,
-              let deletion = reply.deletion else { return false }
-        let count = text.unicodeScalars.count
-        return deletion.length == Int32(exactly: count)
-            && deletion.offset == Int32(exactly: -count - Int(cursorOffset))
-    }
-}
-
-struct Remainder {
-    let edit: EditID
-    let prefix: SelectedText
-    let caret: DocumentRange
-    let text: String
-    let selection: MarkedRange
-    let styling: MarkStyle
-    var documentLength: Int?
-}
-
-// This is the read-only document view. A suspended field is still an
-// editing field; it requires an anchor when the client becomes active.
-enum EditPhase {
-    case idle(Committed?)
-    case editing(Mark)
-    case away(Mark)
-    case recovering(Mark)
-    case remainder(Remainder?)
-
-    var undoTarget: Committed? {
-        if case .idle(let target) = self { return target }
-        return nil
-    }
-
-    var mark: Mark? {
-        switch self {
-        case .editing(let value), .recovering(let value): return value
-        case .away(var value):
-            value.anchored = true
-            return value
-        case .idle, .remainder: return nil
-        }
-    }
-
-    var requiringProof: EditPhase {
-        switch self {
-        case .editing(var mark):
-            mark.anchored = true
-            return .editing(mark)
-        case .recovering(var mark):
-            mark.anchored = true
-            return .recovering(mark)
-        case .away, .idle, .remainder: return self
-        }
-    }
-
-    var afterLeaving: EditPhase {
-        switch self {
-        case .editing(let mark), .away(let mark):
-            return .away(mark)
-        case .recovering(var mark):
-            mark.anchored = true
-            return .recovering(mark)
-        case .idle: return .idle(nil)
-        case .remainder: return self
-        }
-    }
-}
-
 enum Trigger {
     case activate(changed: Bool), deactivate, key(KeyKind), modifier(KeyKind), submit, mode(InputMode), reedit
     case candidate(CandidateAction), callback(Reply.Callback), cursor, click, toolResult(Reply), registerWord
@@ -290,6 +166,8 @@ private struct Destination {
     let revision: UInt32
 }
 
+// What a commit IMK asks for does in the current stage (EditStage.submission).
+private enum Submission { case expireUndo, ignore, proceed }
 // The only mutable edit is Core.state. No client code can construct its
 // alternatives. Host queries carry the unchanged content until they return.
 private enum EditStage {
@@ -384,6 +262,21 @@ private enum EditStage {
         if case .confirmingUndo = self { return true }
         guard let plan = destination else { return false }
         return !plan.isMark || isSplitting
+    }
+    // What a commit IMK asks for does in this stage (Core.submit).
+    var submission: Submission {
+        // The commit goes on. Its undo does not, as with the old controller.
+        if commitOutsideItsCall { return .expireUndo }
+        if blocksServer { return .ignore }
+        if case .writing(_, let offered, _, _) = self {
+            if offered.mark == nil { return .ignore }
+        } else if content.mark == nil {
+            return .expireUndo
+        }
+        switch self {
+        case .awaitingReset, .sending: return .ignore
+        default: return .proceed
+        }
     }
     func needsResetOnDeparture(_ evidence: EditEvidence) -> Bool {
         switch self {
@@ -872,7 +765,6 @@ final class Core {
     }
 
     private func click(_ target: Owner, _ now: UInt64) -> Step {
-        guard active, owner == target else { return .idle }
         state.pendingTap = nil
         // A click in setMarkedText changes the next proof, not the result
         // of this write. Preserve the outstanding permit and its completion.
@@ -1023,7 +915,6 @@ final class Core {
     }
 
     private func key(_ target: Owner, _ key: KeyKind, _ now: UInt64, modifier: Bool) -> Step {
-        guard active, owner == target, !preparingOwner else { return .finish(.passThrough) }
         let trigger: Trigger = modifier ? .modifier(key) : .key(key)
         if state.stage.context != nil {
             if modifier || (key == .unmapped && !hasRemainder && !state.stage.isSplitting) {
@@ -1051,73 +942,12 @@ final class Core {
     func reduce(_ event: Event) -> Step {
         let now = event.uptimeNanoseconds
         switch event.kind {
-        case .activate(let target, let live): return activate(target, live: live, now)
-        case .deactivate(let target): return deactivate(target, now)
-        case .key(let target, let kind): return key(target, kind, now, modifier: false)
-        case .modifier(let target, let kind): return key(target, kind, now, modifier: true)
-        case .submit(let target):
-            guard owner == target, !preparingOwner, !hasRemainder else { return .idle }
-            // The commit goes on. Its undo does not, as with the old controller.
-            if state.stage.commitOutsideItsCall {
-                advanceContext()
-                return .idle
-            }
-            guard !state.stage.blocksServer else { return .idle }
-            if case .writing(_, let offered, _, _) = state.stage {
-                guard offered.mark != nil else { return .idle }
-            } else if phase.mark == nil {
-                advanceContext()
-                return .idle
-            }
-            guard !ledger.blocksReentry(target) else { return .idle }
-            if case .awaitingReset = state.stage { return .idle }
-            if case .sending = state.stage { return .idle }
-            switch beginReplacement() {
-            case .decline: return .idle
-            case .reset, .detach: return detachUnfinishedEdit(start(target, .submit, now))
-            case .proceed: break
-            }
-            advanceContext()
-            guard phase.mark != nil else { return .idle }
-            return observe(start(target, .submit, now))
-        case .mode(let target, let value):
-            guard active, target == owner, case .ready = state.stage else { return .idle }
-            let requested: InputMode = value == .halfASCII && phase.mark == nil ? .direct : value
-            let context = start(target, .mode(requested), now)
-            return awaitHost(.settings, context, .refreshSettings(context.token, capabilities))
-        case .click(let target): return click(target, now)
-        case .cursor(let target):
-            guard active, target == owner, state.stage.context == nil, case .editing = phase else { return .idle }
-            return observe(start(target, .cursor, now))
-        case .toolResult(let target, let reply):
-            guard active, target == owner, state.stage.context == nil, reply.result != nil,
-                  !hasRemainder, !ledger.blocksReentry(target) else { return .idle }
-            if case .recovering = phase { return .idle }
-            return observe(start(target, .toolResult(reply), now))
-        case .registerWord(let target):
-            guard active, target == owner, state.stage.context == nil else {
-                // The operation under way already opens it: one request, one launch.
-                if state.stage.context != nil && facts.registering { return .idle }
-                return .openEmptyWordRegister
-            }
-            return registerWord(start(target, .registerWord, now))
-        case .reedit(let target):
-            guard active, target == owner, state.stage.context == nil, case .idle = phase else { return .idle }
-            return observe(start(target, .reedit, now))
-        case .candidate(let token, let action):
-            guard active, state.stage.context == nil, let (list, shown) = shownCandidates(for: token),
-                  list == action.list,
-                  let page = shown.candidates, page.category == action.category,
-                  page.rows.contains(where: { $0.id == action.id && $0.value.utf16.elementsEqual(action.value.utf16) })
-            else { return .idle }
-            state.pendingTap = nil
-            return observe(start(token.owner, .candidate(action), now))
-        case .correctionDue(let token, let id):
-            guard active, owner == token.owner,
-                  let pending = currentReservation, pending.id == id else { return .idle }
-            guard state.stage.context == nil else { state.elapsedReservation = id; return .idle }
-            if !pending.callback.isCorrection { reservation = nil }
-            return observe(start(token.owner, .callback(pending.callback), now))
+        case .focus(let target, .activate(let live)): return activate(target, live: live, now)
+        case .focus(let target, .deactivate): return deactivate(target, now)
+        case .input(let target, let input):
+            guard admits(input, target) else { return refusal(input) }
+            return accept(input, target, now)
+        case .addressed(let token, let addressed): return receive(addressed, token, now)
         case .completed(let token, let outcome): return complete(token, outcome)
         }
     }
@@ -1295,5 +1125,91 @@ private extension Core {
         }
         if context.key != nil && facts.typingTarget == nil { return delegate(context) }
         return finish(context)
+    }
+}
+
+// How an input is admitted and begins (#362). Only admits judges whether an
+// input may start, by its Admission; refusal says how one turned away is
+// answered. What else an input needs is its own (accept).
+private extension Core {
+    func admits(_ input: Input, _ target: Owner) -> Bool {
+        let owned = active && owner == target, free = owned && state.stage.context == nil
+        switch input.admission {
+        case .activeOwner: return owned
+        case .preparedOwner: return owned && !preparingOwner
+        case .readyOwner:
+            guard case .ready = state.stage else { return false }
+            return owned
+        case .freeOwner: return free
+        case .editingOwner: return free && phase.isEditing
+        case .idleOwner: return free && phase.isIdle
+        case .toolResult(let applies):
+            return applies && free && !hasRemainder && !ledger.blocksReentry(target) && !phase.isRecovering
+        case .submission: return owner == target && !preparingOwner && !hasRemainder
+        }
+    }
+
+    func refusal(_ input: Input) -> Step {
+        switch input {
+        case .key, .modifier: return .finish(.passThrough)
+        // The operation under way already opens it: one request, one launch.
+        case .registerWord: return state.stage.context != nil && facts.registering ? .idle : .openEmptyWordRegister
+        case .mode, .submit, .reedit, .click, .cursor, .toolResult: return .idle
+        }
+    }
+
+    func accept(_ input: Input, _ target: Owner, _ now: UInt64) -> Step {
+        switch input {
+        case .key(let kind): return key(target, kind, now, modifier: false)
+        case .modifier(let kind): return key(target, kind, now, modifier: true)
+        case .mode(let value):
+            let requested: InputMode = value == .halfASCII && phase.mark == nil ? .direct : value
+            let context = start(target, .mode(requested), now)
+            return awaitHost(.settings, context, .refreshSettings(context.token, capabilities))
+        case .submit: return submit(target, now)
+        case .click: return click(target, now)
+        case .cursor: return observe(start(target, .cursor, now))
+        case .toolResult(let reply): return observe(start(target, .toolResult(reply), now))
+        case .registerWord: return registerWord(start(target, .registerWord, now))
+        case .reedit: return observe(start(target, .reedit, now))
+        }
+    }
+
+    func submit(_ target: Owner, _ now: UInt64) -> Step {
+        switch state.stage.submission {
+        case .expireUndo:
+            advanceContext()
+            return .idle
+        case .ignore: return .idle
+        case .proceed: break
+        }
+        guard !ledger.blocksReentry(target) else { return .idle }
+        switch beginReplacement() {
+        case .decline: return .idle
+        case .reset, .detach: return detachUnfinishedEdit(start(target, .submit, now))
+        case .proceed: break
+        }
+        advanceContext()
+        guard phase.mark != nil else { return .idle }
+        return observe(start(target, .submit, now))
+    }
+
+    func receive(_ addressed: Addressed, _ token: Token, _ now: UInt64) -> Step {
+        switch addressed {
+        case .candidate(let action):
+            guard active, state.stage.context == nil, let (list, shown) = shownCandidates(for: token),
+                  list == action.list,
+                  let page = shown.candidates, page.category == action.category,
+                  page.rows.contains(where: { $0.id == action.id && $0.value.utf16.elementsEqual(action.value.utf16) })
+            else { return .idle }
+            state.pendingTap = nil
+            return observe(start(token.owner, .candidate(action), now))
+        case .correctionDue(let id):
+            guard active, owner == token.owner,
+                  let pending = currentReservation, pending.id == id else { return .idle }
+            guard state.stage.context == nil else { state.elapsedReservation = id; return .idle }
+            if !pending.callback.isCorrection { reservation = nil }
+            return observe(start(token.owner, .callback(pending.callback), now))
+        }
     }
 }

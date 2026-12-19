@@ -509,7 +509,8 @@ needs. Titiq writes nothing while Secure Event Input is on or past 4 MiB,
 without a gap in its numbers; the guest refuses a trace of 4 MiB, but a
 protected interval cannot be seen. `trace_words_test.zsh` holds model traces
 for every word, and checks that the product still writes the trace words
-the checker reads and that every kind of `Event.Kind` is classified.
+the checker reads and that every event and answer it is traced as is
+classified (the cases of `Focus`, `Input`, `Addressed` and the answers, #362).
 
 These runs send keys with `osascript` and record a trace, which changes the
 timing. A `nested=none` result does not show that a physical key can never

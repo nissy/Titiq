@@ -94,6 +94,7 @@ flowchart LR
 1. IMK の受け口が通知元と元イベントを束ねる。`@MainActor` の進行役は、打鍵を受け付けてから返答するまで、
    `await` を挟まず同期で一打を最後まで進める（run-to-completion）。別のイベントループは回さない。
 2. `Core.reduce` は時刻を含む [Event](../src/mac/swift_input/Contracts.swift) を受け、`Core` 内の編集状態を更新し、次に行う操作か終了を `Step` で返す。
+   出来事は送り手で 4 系統に分かれる（欄の有効化と離脱、欄への入力、操作宛ての候補と補正、呼び出しへの答え）。入力を始めてよいかは、入力ごとの [Admission](../src/mac/swift_input/Inputs.swift) を `Core.admits` の 1 か所で判断し、断るときの返し方は `Core.refusal` が決める（[#362](https://github.com/nissy/Titiq/issues/362)）。
    初期案の「純粋な遷移」から変わった点は、`reduce` 自身が状態を更新すること。外部操作の実行は引き続き分離している。
 3. `Executor.execute` は一つの `Effect` を実行する。本文の照合と書き込みは [HostAdapter](../src/mac/swift_input/HostAdapter.swift)、変換の要求と表示は [MozcLink](../src/mac/swift_input/MozcLink.swift) に渡す。結果を同じ操作番号の出来事にして次の遷移に渡す。
    SDK が呼び出し中に新しい編集を始める場合もあるため、同期実行中も再入後は必ず所有者を照合する。
@@ -854,7 +855,7 @@ Swift は保護中も復旧に必要な[中断記録](https://github.com/nissy/T
   - 有効化が最新かどうかは、Ownership が入力の `switching` と claim から判定する。driver と試験で判定を写して持たない。
   - 持ち主を終えるときは、Ownership が先に `active` を外してから後始末をする。後始末の入口は `Executor.deactivate`（欄が残っている。タイマーと候補の宛先を止め、Core に離脱を伝える）と `Executor.release`（欄が離脱の通知なしに消えた。止めてから `Core.releaseField`）の 2 つだけ。製品の `InputDriver` と試験の `CoreRig` はどちらも Ownership からこの入口を通る。どちらの入口も、候補の宛先を消してからタイマーを止め、止める前の持ち主だけを終える。止める途中に入れ子で持ち主を取り直していれば（同じ欄でも別の欄でも）終えず、新しい持ち主とその候補には触れない。
   - `Core.releaseField` は欄の読み書きをしない。消えた欄の下線・予約・候補の応答を捨て、別の欄の復旧情報は残す。持ち主を残さないので、次の有効化は欄の変更として変換側を初期化し、一時的なモードを戻して表示する。
-  - 有効化は、その入力でまだ残っている欄の集まり（`.activate(owner, live:)`、`FieldBook` が弱い参照のキーから数える）を運ぶ。Core は、同じ欄の重複した有効化で早く終える前に、消えた欄の中断記録を捨てる。離脱のあとに消えた前の欄の記録も登録しない。
+  - 有効化は、その入力でまだ残っている欄の集まり（`.focus(owner, .activate(live:))`、`FieldBook` が弱い参照のキーから数える）を運ぶ。Core は、同じ欄の重複した有効化で早く終える前に、消えた欄の中断記録を捨てる。離脱のあとに消えた前の欄の記録も登録しない。
 
   | 今の状態 | 出来事 | Ownership | 後始末 |
   |---|---|---|---|
