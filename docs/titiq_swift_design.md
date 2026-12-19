@@ -854,6 +854,7 @@ Swift は保護中も復旧に必要な[中断記録](https://github.com/nissy/T
 - かな連打の組はモード処理から再編集に進む時点で一度だけ使う。成立後の3打目は新しい組の先頭、不成立なら2打目から再試行する（統合版の `DoubleTapKanaStartsANewPairAfterRestoringText`、`TripleTapKanaUndo`）。
 - 設定と入力先の能力は有効化の準備で Core が受け取る。設定変更通知の内容は次の要求から使い、送信から応答の受理までに設定のためのアプリ呼び出しを挟まない。前文取得の要否と照合材料は要求・照合の値に含める。
 - [応答の後処理](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller.mm#L2266-L2326)ではモード表示・ツール・コールバックの順序を守る。遅延なしは即時実行、予約は入力先と操作を照合する。取り消しと再変換は専用経路を共有する。下線は文節の強調とライブ変換時の選択指定を引き継ぎ、カーソル通知で本文を確定しない。
+- コールバックの命令とツールの種類は、[境界](../src/mac/swift_input/MozcBridge.mm)が proto の名前から Swift の種類（`Reply.CallbackAction`、`Reply.Tool`）に変換する。Swift は proto の番号を比べない。専用の分岐がない命令（`RESUME_COMMAND_SEQUENCE` など）は `other` として命令の中身ごと転送し、命令のないコールバックと区別する（#317）。
 - 設定の取得失敗を表示先の所有権と混同しない。表示先は有効化時に結び付ける。取得失敗時に再度設定を取得できるのは次の有効化や設定変更通知のときだけとする。
 - [下線更新中の再入](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L2508-L2522)では、書き込み開始済みの通常の下線を内側が照合できるようにする。開始した事実だけで反映成功を記録しない。
 - 保護中に離席先から戻った場合は、位置だけで旧編集を復活させない。`ProtectedReturnCannotReplaceAnUnverifiableMark` と同様に旧要求・補正を止め、元の文字を書き戻さず、選択や本文を読まない。

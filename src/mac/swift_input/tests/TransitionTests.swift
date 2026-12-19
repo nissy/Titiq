@@ -181,7 +181,7 @@ struct TransitionTests {
         let rig = try CoreRig(live: live)
         try trace(rig, .reedit(rig.owner), [(.idle, .observe), (.idle, .selection)])
         let page = samplePage(.conversion, ["あ", "亜"], focus: 0)
-        let callback = Reply.Callback(commandType: 29, generation: 1, reading: "あ", delayMilliseconds: 5)
+        let callback = Reply.Callback(action: .correction, generation: 1, reading: "あ", delayMilliseconds: 5)
         let output = scriptedReply("あ", candidates: page, callback: callback)
         try trace(rig, .key(rig.owner, .character),
                   [(.idle, .observe), (.idle, .send), (.idle, .write),

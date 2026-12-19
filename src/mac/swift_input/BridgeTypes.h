@@ -60,9 +60,24 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, readonly, copy) NSArray<TitiqCandidateRow *> *rows;
 @end
 
+// What Swift does with a callback command. The bridge maps the protobuf
+// command types by name, so Swift never compares their numbers. Every other
+// command, e.g. RESUME_COMMAND_SEQUENCE, is forwarded unchanged as Other.
+typedef NS_ENUM(int32_t, TitiqCallbackAction) {
+  TitiqCallbackActionOther, TitiqCallbackActionCorrection, TitiqCallbackActionReconvert,
+  TitiqCallbackActionUndo,
+};
+
+// The tools a reply or the input menu opens, mapped from Output::ToolMode by
+// name. The values are this enum's own, never the protobuf numbers.
+typedef NS_ENUM(int32_t, TitiqTool) {
+  TitiqToolConfig, TitiqToolDictionary, TitiqToolWordRegister,
+};
+
 @interface TitiqCallback : NSObject
 - (instancetype)init NS_UNAVAILABLE;
-@property(nonatomic, readonly, strong, nullable) NSNumber *commandType;
+// nil when the callback carries no command.
+@property(nonatomic, readonly, strong, nullable) NSNumber *action;
 // Commands are opaque across the Swift boundary. Preserve the generation
 // and all other fields even for commands the controller does not interpret.
 @property(nonatomic, readonly, copy, nullable) NSData *commandData;
@@ -102,7 +117,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, readonly, strong, nullable) NSNumber *deletionLength;
 @property(nonatomic, readonly, strong, nullable) TitiqCandidatePage *candidates;
 @property(nonatomic, readonly, strong, nullable) TitiqCallback *callback;
-@property(nonatomic, readonly, strong, nullable) NSNumber *launchToolMode;
+// A TitiqTool. nil for NO_TOOL and for a tool this controller cannot open.
+@property(nonatomic, readonly, strong, nullable) NSNumber *launchTool;
 @property(nonatomic, readonly, copy, nullable) NSString *url;
 @property(nonatomic, readonly, strong, nullable) NSNumber *liveConversion;
 @property(nonatomic, readonly, strong, nullable) NSNumber *liveConversionPending;
@@ -138,7 +154,7 @@ typedef NS_ENUM(int32_t, TitiqKeyFamily) {
 
 typedef NS_ENUM(int32_t, TitiqAction) {
   TitiqActionTurnOn, TitiqActionTurnOff, TitiqActionMode, TitiqActionSubmit, TitiqActionReset,
-  TitiqActionGetStatus, TitiqActionCommitRaw, TitiqActionToggleKana,
+  TitiqActionCommitRaw, TitiqActionToggleKana,
 };
 
 typedef NS_ENUM(int32_t, TitiqRowAction) {

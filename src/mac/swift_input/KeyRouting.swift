@@ -123,9 +123,6 @@ extension Core {
             if reply.error == .restoreFailed && phase.mark != nil { return restoreFailed(frame) }
             mode = target
             return showMode(frame)
-        case .getStatus:
-            if succeeded, let confirmed = reply.currentMode { mode = confirmed }
-            return finish(frame)
         case .turnOff, .submit:
             if reply.error == .restoreFailed && phase.mark != nil { return restoreFailed(frame) }
             if case .turnOff = kind { mode = .direct }

@@ -78,7 +78,7 @@ struct KeySequenceTests {
     func noticeDuringTheRestoredMarkQueryKeepsTheKey(live: Bool, correction: Bool) throws {
         let doc = FakeDocument("", selection: 0..<0)
         let rig = try CoreRig(doc, live: live)
-        let callback = Reply.Callback(commandType: 29, generation: 10, reading: "きょうは", delayMilliseconds: 10)
+        let callback = Reply.Callback(action: .correction, generation: 10, reading: "きょうは", delayMilliseconds: 10)
         try rig.key(.character, correction
             ? scriptedReply("きょうは", callback: callback, live: live)
             : scriptedReply("きょうは", candidates: samplePage(.conversion, ["今日は", "京は"], focus: 0), live: live))

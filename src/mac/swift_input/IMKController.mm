@@ -10,7 +10,6 @@
 #import "mac/swift_input/HostCalls.h"
 #import "mac/swift_input/ToolActions.h"
 #import "mac/swift_input/input_driver-Swift.h"
-#include "protocol/commands.pb.h"
 #ifdef TITIQ_VERIFY_INSTANCE
 #include "renderer/renderer_interface.h"
 #endif
@@ -75,11 +74,11 @@
 }
 
 - (IBAction)configClicked:(id)sender {
-  [TitiqToolActions launch:mozc::commands::Output::CONFIG_DIALOG selection:nil];
+  [TitiqToolActions launch:TitiqToolConfig selection:nil];
 }
 
 - (IBAction)dictionaryToolClicked:(id)sender {
-  [TitiqToolActions launch:mozc::commands::Output::DICTIONARY_TOOL selection:nil];
+  [TitiqToolActions launch:TitiqToolDictionary selection:nil];
 }
 
 - (IBAction)registerWordClicked:(id)sender {

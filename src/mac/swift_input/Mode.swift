@@ -9,7 +9,7 @@ extension Reply {
 }
 
 extension Reply.Callback {
-    var isCorrection: Bool { commandType == 29 }  // APPLY_ZENZ_LIVE_CORRECTION
+    var isCorrection: Bool { action == .correction }
 }
 
 // The Core's side of a candidate list (#238). Only a list the bridge
@@ -122,8 +122,8 @@ extension Core {
     }
 
     func launchTool(_ frame: InputContext) -> Step {
-        guard let tool = facts.reply?.launchToolMode else { return schedule(frame) }
-        if tool == ExternalAction.wordRegister { return registerWord(frame) }
+        guard let tool = facts.reply?.launchTool else { return schedule(frame) }
+        if tool == .wordRegister { return registerWord(frame) }
         return external(.launch(tool), frame, then: .callback)
     }
 
@@ -132,7 +132,7 @@ extension Core {
             guard case .activate = frame.trigger else { return finish(frame) }
             return reserve(pending.callback, due: pending.due, frame)
         }
-        guard let callback = facts.reply?.callback, callback.commandType != nil, active else {
+        guard let callback = facts.reply?.callback, callback.action != nil, active else {
             if let id = reservation?.id {
                 reservation = nil
                 return awaitHost(.scheduling(id), frame, .schedule(frame.token, .cancel(id)))
@@ -161,15 +161,15 @@ extension Core {
             guard phase.mark != nil else { return finish(frame) }
             return send(.correct(callback), frame)
         }
-        switch callback.commandType {
-        case 8:  // CONVERT_REVERSE
+        switch callback.action {
+        case .reconvert:
             guard case .idle = phase else { return finish(frame) }
             facts.reconversionCallback = callback
             return reedit(frame)
-        case 9:  // UNDO
+        case .undo:
             return undo(frame)
         case nil: return finish(frame)
-        default: return send(.callback(callback), frame)
+        case .correction, .other: return send(.callback(callback), frame)
         }
     }
 }

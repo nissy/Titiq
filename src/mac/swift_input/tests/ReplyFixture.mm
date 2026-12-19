@@ -66,6 +66,13 @@ TitiqKeyReply *TitiqImmediateReply(BOOL reconvert) {
   return [[TitiqKeyReply alloc] initWithOutput:output sent:YES];
 }
 
+TitiqKeyReply *TitiqLaunchReply(int32_t mode) {
+  Output output;
+  output.set_consumed(true);
+  output.set_launch_tool_mode(static_cast<Output::ToolMode>(mode));
+  return [[TitiqKeyReply alloc] initWithOutput:output sent:YES];
+}
+
 @implementation TitiqRaisingTextClient {
   NSMutableArray<NSValue *> *_reads;
 }

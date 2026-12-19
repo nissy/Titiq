@@ -388,7 +388,7 @@ extension WriteBoundaryTests {
     @Test(arguments: [false, true], BeforePoll.allCases)
     func anUnsentCorrectionSurvivesUnrelatedWork(live: Bool, point: BeforePoll) throws {
         let rig = try CoreRig(live: live)
-        let poll = Reply.Callback(commandType: 29, generation: 5, reading: "にほん", delayMilliseconds: 10)
+        let poll = Reply.Callback(action: .correction, generation: 5, reading: "にほん", delayMilliseconds: 10)
         if !live { try rig.key(.character, scriptedReply("にほん")) }
         try rig.key(live ? .character : .space, scriptedReply("にほん", callback: poll))
         let original = try #require(rig.reservation)
@@ -780,7 +780,7 @@ extension WriteBoundaryTests {
         func show(_ generation: UInt32) throws {
             if !live { try rig.press(.text("にほん")) }
             let page = samplePage(.conversion, ["日本", "二本"], focus: 0)
-            let poll = Reply.Callback(commandType: 29, generation: generation,
+            let poll = Reply.Callback(action: .correction, generation: generation,
                                       reading: "にほん", delayMilliseconds: 10)
             try rig.key(live ? .character : .space,
                         scriptedReply("日本", candidates: page, callback: poll, live: live))

@@ -7,23 +7,20 @@
 
 #include "base/mac/mac_process.h"
 #import "mac/word_register_initial-Swift.h"
-#include "protocol/commands.pb.h"
 
 @implementation TitiqToolActions
 
-+ (BOOL)launch:(int32_t)mode selection:(NSString *)selection {
-  using mozc::commands::Output;
-  switch (mode) {
-    case Output::CONFIG_DIALOG:
++ (BOOL)launch:(TitiqTool)tool selection:(NSString *)selection {
+  switch (tool) {
+    case TitiqToolConfig:
       return mozc::MacProcess::LaunchMozcTool("config_dialog");
-    case Output::DICTIONARY_TOOL:
+    case TitiqToolDictionary:
       return mozc::MacProcess::LaunchMozcTool("dictionary_tool");
-    case Output::WORD_REGISTER_DIALOG:
+    case TitiqToolWordRegister:
       // Give the child its own initial value even when the selection is empty.
       return mozc::LaunchWordRegisterDialog([TQWordRegisterInitial environmentForSelection:selection]);
-    default:
-      return NO;
   }
+  return NO;
 }
 
 + (BOOL)open:(NSString *)address from:(NSString *)bundleID {

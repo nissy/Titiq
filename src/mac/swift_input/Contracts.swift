@@ -214,7 +214,7 @@ enum CorrectionSchedule: Sendable {
 struct Request: Sendable {
     enum Kind: Sendable {
         case testKey, key, submit, resetContext
-        case toggleKana, commitRaw, getStatus
+        case toggleKana, commitRaw
         case turnOn(InputMode), turnOff, mode(InputMode)
         case correct(Reply.Callback), callback(Reply.Callback)
         case candidate(CandidateAction)
@@ -329,23 +329,22 @@ enum Proof: Sendable {
 }
 
 enum ExternalAction: Sendable {
-    case open(String), launch(Int32)
+    case open(String), launch(Reply.Tool)
     case registerWord(selection: String?)
 
-    static let wordRegister: Int32 = 3  // Output.WORD_REGISTER_DIALOG
     // The launch for Step.openEmptyWordRegister, decided by the same rule.
-    static var emptyWordRegister: (mode: Int32, selection: String?)? {
+    static var emptyWordRegister: (tool: Reply.Tool, selection: String?)? {
         registerWord(selection: nil).launch(current: false, normal: false) }
 
     // The tool to launch and its initial text. Choosing the word register
     // always opens it, even after another field replaced the operation, but
     // only the current, unprotected field supplies its text (#261). Every
     // other tool needs the current field.
-    func launch(current: Bool, normal: Bool) -> (mode: Int32, selection: String?)? {
+    func launch(current: Bool, normal: Bool) -> (tool: Reply.Tool, selection: String?)? {
         switch self {
         case .open: nil
-        case .launch(let mode): current ? (mode, nil) : nil
-        case .registerWord(let selection): (Self.wordRegister, current && normal ? selection : nil)
+        case .launch(let tool): current ? (tool, nil) : nil
+        case .registerWord(let selection): (.wordRegister, current && normal ? selection : nil)
         }
     }
 }

@@ -51,7 +51,6 @@ enum Trace {
             case .resetContext: name = "resetContext"
             case .toggleKana: name = "toggleKana"
             case .commitRaw: name = "commitRaw"
-            case .getStatus: name = "getStatus"
             case .turnOff: name = "turnOff"
             default: name = label(request.kind)
             }

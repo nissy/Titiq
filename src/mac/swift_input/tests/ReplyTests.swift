@@ -10,13 +10,14 @@ struct ReplyTests {
     @Test func delayedCommandRetainsItsSequenceGeneration() throws {
         let reply = Reply(TitiqResumeReply(45))
         let callback = try #require(reply.callback)
-        #expect(callback.commandType == 31)
+        // RESUME_COMMAND_SEQUENCE has no branch: it is forwarded unchanged.
+        #expect(callback.action == .other)
         #expect(callback.delayMilliseconds == 45)
         #expect(callback.generation == nil)
         let command = try #require(callback.commandData)
         #expect(TitiqMatchesResumeCommand(command))
         #expect(reply.renderData == nil)
-        #expect(reply.launchToolMode == nil)
+        #expect(reply.launchTool == nil)
         #expect(reply.url == nil)
     }
 
@@ -24,14 +25,27 @@ struct ReplyTests {
     func immediateCommandKeepsAbsentAndZeroDelaysDistinct(_ reconvert: Bool) throws {
         let reply = Reply(TitiqImmediateReply(reconvert))
         let callback = try #require(reply.callback)
-        let command: Int32 = reconvert ? 8 : 9
+        let command: Reply.CallbackAction = reconvert ? .reconvert : .undo
         let delay: UInt32? = reconvert ? 0 : nil
-        #expect(callback.commandType == command)
+        #expect(callback.action == command)
         #expect(callback.delayMilliseconds == delay)
         #expect(callback.commandData?.isEmpty == false)
-        #expect(reply.launchToolMode == 3)
+        #expect(reply.launchTool == .wordRegister)
         #expect(reply.url == "https://example.invalid/")
         #expect(reply.renderData == nil)
+    }
+
+    @Test func correctionCommandIsNamedByTheBridge() throws {
+        let callback = try #require(Reply(TitiqCorrectionReply("かり")).callback)
+        #expect(callback.action == .correction && callback.isCorrection)
+    }
+
+    // The bridge names each tool and NO_TOOL launches nothing. The enum's
+    // values are never the protobuf numbers.
+    @Test(arguments: [(Int32(0), nil), (1, .config), (2, .dictionary), (3, .wordRegister)]
+          as [(Int32, Reply.Tool?)])
+    func toolModeIsNamedByTheBridge(mode: Int32, tool: Reply.Tool?) {
+        #expect(Reply(TitiqLaunchReply(mode)).launchTool == tool)
     }
 
     private func writes(sent: Bool = true, consumed: Bool? = true,
@@ -216,7 +230,7 @@ struct CallbackTests {
             try rig.key(.other, command, then: scriptedReply("あ"))
             #expect(!rig.log.contains(.reserve))
         }
-        #expect(rig.log.filter { $0 == .callback(31) }.count == 1)
+        #expect(rig.log.filter { $0 == .callback(.other) }.count == 1)
         #expect(rig.log.filter { $0 == .finish(.consumed) }.count == 1)
         #expect(rig.document.text == "前あ後")
         #expect(rig.document.mark == 1..<2)
@@ -251,7 +265,7 @@ struct CallbackTests {
             rig.clock = pending.2
             try rig.fireTimer()
         }
-        #expect(!rig.log.contains(.callback(31)))
+        #expect(!rig.log.contains(.callback(.other)))
         #expect(rig.writes.isEmpty)
         #expect(first.text == "前後")
         #expect(second.text == "別欄")
@@ -283,12 +297,12 @@ extension ResilienceTests {
             }
             if viaKey {
                 var reply = scriptedReply(nil)
-                reply.launchToolMode = ExternalAction.wordRegister
+                reply.launchTool = .wordRegister
                 #expect(try rig.key(.other, reply) == .consumed, "\(change)")
             } else {
                 try rig.notify(.registerWord(rig.owner))
             }
-            let expected = CoreRig.Launch(mode: 3, selection: change == .stays ? "日本" : nil)
+            let expected = CoreRig.Launch(tool: .wordRegister, selection: change == .stays ? "日本" : nil)
             #expect(rig.launches == [expected], "\(change)")
         }
     }
@@ -296,11 +310,11 @@ extension ResilienceTests {
     // Only the word register opens for a replaced operation, and then empty.
     @Test func onlyTheWordRegisterOpensForAReplacedOperation() {
         let word = ExternalAction.registerWord(selection: "日本")
-        #expect(word.launch(current: true, normal: true)! == (3, "日本"))
-        #expect(word.launch(current: true, normal: false)! == (3, nil))
-        #expect(word.launch(current: false, normal: true)! == (3, nil))
-        #expect(ExternalAction.launch(4).launch(current: true, normal: true)! == (4, nil))
-        #expect(ExternalAction.launch(4).launch(current: false, normal: true) == nil)
+        #expect(word.launch(current: true, normal: true)! == (.wordRegister, "日本"))
+        #expect(word.launch(current: true, normal: false)! == (.wordRegister, nil))
+        #expect(word.launch(current: false, normal: true)! == (.wordRegister, nil))
+        #expect(ExternalAction.launch(.dictionary).launch(current: true, normal: true)! == (.dictionary, nil))
+        #expect(ExternalAction.launch(.dictionary).launch(current: false, normal: true) == nil)
         #expect(ExternalAction.open("https://example.invalid/").launch(current: true, normal: true) == nil)
     }
 
