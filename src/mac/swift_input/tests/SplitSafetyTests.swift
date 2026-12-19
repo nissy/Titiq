@@ -1291,9 +1291,9 @@ struct CombinedCommitTests {
                 #expect(doc.text == "前" + operation.converted + "後")
                 #expect(doc.markedText == operation.converted)
             } else {
-                // Known limit: the rest いい天気 is lost. Protection that
-                // starts or ends here is #257. The other changes have no
-                // Issue of their own yet (#317).
+                // Known limit: the rest (operation.suffix: い while typing,
+                // いい天気 for a clause) is lost. Protection that starts or
+                // ends here is #257; the other changes are #348.
                 #expect(doc.text == "前今日は後")
                 #expect(doc.mark == nil)
                 #expect(doc.selection == (change == .evernoteMoved ? 5..<5 :
