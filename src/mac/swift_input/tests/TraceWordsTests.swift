@@ -64,12 +64,26 @@ struct TraceWordsTests {
         }
     }
 
-    @Test func aRequestIsNamedByItsKind() {
+    @Test func aRequestIsNamedByItsKind() throws {
         let settings = InputSettings(mode: .hiragana, liveConversion: false,
                                      correctionContext: true, yenAsBackslash: false)
         let context = RequestContext(settings: settings, capabilities: [], text: .protected, privateInput: nil)
-        let request = Request(token: token, id: RequestID(4), kind: .submit, revision: 0, context: context)
-        #expect(Trace.step(.perform(.send(request))) == "send id=4 kind=submit")
+        let callback = Reply.Callback(action: .other, generation: nil, reading: nil, delayMilliseconds: nil)
+        let action = CandidateAction(list: ListID(1), kind: .select, category: .conversion, id: 1, value: "候補")
+        let range = try #require(DocumentRange(location: 0, length: 2))
+        let selection = try #require(SelectedText(range: range, text: "選択"))
+        let kinds: [(Request.Kind, String)] = [
+            (.testKey, "testKey"), (.key, "key"), (.submit, "submit"), (.resetContext, "resetContext"),
+            (.toggleKana, "toggleKana"), (.commitRaw, "commitRaw"), (.turnOn(.hiragana), "turnOn"),
+            (.turnOff, "turnOff"), (.mode(.fullKatakana), "mode"), (.correct(callback), "correct"),
+            (.callback(callback), "callback"), (.candidate(action), "candidate"),
+            (.reconvert(selection), "reconvert"), (.prepareUndo(7), "prepareUndo"), (.undo(7), "undo")
+        ]
+        #expect(kinds.count == 15)
+        for (kind, word) in kinds {
+            let request = Request(token: token, id: RequestID(4), kind: kind, revision: 0, context: context)
+            #expect(Trace.step(.perform(.send(request))) == "send id=4 kind=\(word)")
+        }
         #expect(Trace.step(.idle) == "idle")
     }
 }

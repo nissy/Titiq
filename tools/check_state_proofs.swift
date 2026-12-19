@@ -61,25 +61,28 @@ extension StateVisitor {
         return .visitChildren
     }
 
-    // Core.presented promotes the list it is given. Its one call is the answer
-    // to that list's own presentation, with the list ID the presentation was
-    // requested for (#362).
-    private static let presentationCase = "case ( . presentingCandidates ( let id ) , . presented ( let succeeded ) ) :"
-
-    private func inPresentationCase(_ node: some SyntaxProtocol) -> Bool {
+    // Core.presented promotes the list it is given. Every reference to it,
+    // however spelled, is its one call: the whole answer to that list's own
+    // presentation, with the list ID the presentation was requested for (#362).
+    func checkProof(_ node: DeclReferenceExprSyntax) -> SyntaxVisitorContinueKind {
+        guard production, node.baseName.text == "presented", Context(node).owner == "Core" else {
+            return .visitChildren
+        }
+        // An implicit member such as .presented(succeeded:) is HostAnswer's case.
+        if let member = node.parent?.as(MemberAccessExprSyntax.self), member.base == nil { return .visitChildren }
         var parent = node.parent
-        while let current = parent, !current.is(FunctionDeclSyntax.self) {
-            if let item = current.as(SwitchCaseSyntax.self) { return matches(item.label, Self.presentationCase) }
+        while let current = parent, !current.is(SwitchCaseSyntax.self), !current.is(FunctionDeclSyntax.self) {
             parent = current.parent
         }
-        return false
+        let answer = parent?.as(SwitchCaseSyntax.self)
+        require(.presentationAnswer, at: node, Context(node).function == "answered" && answer.map {
+            matches($0.label, "case ( . presentingCandidates ( let id ) , . presented ( let succeeded ) ) :")
+                && matches($0.statements, "{ self . presented ( id , succeeded : succeeded , context , then : next ) }")
+        } == true)
+        return .visitChildren
     }
 
     func checkProof(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
-        if production, Context(node).owner == "Core", matches(node.calledExpression, "presented") {
-            require(.presentationAnswer, at: node, Context(node).function == "answered" && inPresentationCase(node)
-                && matches(node.arguments, "id , succeeded : succeeded , context , then : next"))
-        }
         guard production, matches(node.calledExpression, "host . startTimer"),
               Context(node).owner == "Executor" else { return .visitChildren }
         require(.timer, at: node, node.trailingClosure.map {

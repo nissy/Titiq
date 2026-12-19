@@ -191,6 +191,10 @@ final class StateVisitor: SyntaxVisitor {
         checkProof(node)
     }
 
+    override func visit(_ node: DeclReferenceExprSyntax) -> SyntaxVisitorContinueKind {
+        checkProof(node)
+    }
+
     override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
         checkProof(node)
     }

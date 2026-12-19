@@ -111,13 +111,21 @@ check 1 '6 error(s)' 'retire the shown list' 'require success and the requested 
   'match the current correction reservation' 'check timer ownership' 'expire text Undo'
 perl -0pe 's/(            state.candidates = .shown\(list, reply\)\n        \})/$1 else { state.candidates = .shown(old, stale) }/' clean >src/State.swift
 check 1 '1 error(s)' 'change candidate state only through its transition'
-# #362: Core.presented is called only for the answer to its own presentation,
-# not from another function or another answer.
-perl -0pe 's/(    func reduce\(\) \{\n)/$1        _ = presented(stale, succeeded: true, context, then: next)\n/' clean >src/State.swift
-check 1 '2 error(s)' 'show candidates only for the answer to their own presentation' 'duplicate boundary'
-perl -0pe 's/(        default: nil\n)/        case (.checking, .checked): { self.presented(stale, succeeded: true, context, then: next) }\n$1/' \
+# #362: Core.presented is referred to only once, however spelled: as the whole
+# answer to its own presentation, with that presentation's list ID.
+for stray in '_ = presented(stale, succeeded: true, context, then: next)' \
+    'let f = presented; _ = f(stale, succeeded: true, context, then: next)' \
+    '_ = (presented)(stale, succeeded: true, context, then: next)' \
+    '_ = Core.presented(self)(stale, succeeded: true, context, then: next)' \
+    '_ = { [weak self] in self?.presented(stale, succeeded: true, context, then: next) ?? .idle }()'; do
+  STRAY=$stray perl -0pe 's/(    func reduce\(\) \{\n)/$1        $ENV{STRAY}\n/' clean >src/State.swift
+  check 1 '2 error(s)' 'show candidates only for the answer to their own presentation' 'duplicate boundary'
+done
+perl -0pe 's/(        default: nil\n)/        case (.checking, .checked): { [weak self] in self?.presented(stale, succeeded: true, context, then: next) ?? .idle }\n$1/' \
   clean >src/State.swift
 check 1 '2 error(s)' 'show candidates only for the answer to their own presentation' 'duplicate boundary'
+perl -0pe 's/\{ self.presented\(id, /{ let id = stale; return self.presented(id, /' clean >src/State.swift
+check 1 '1 error(s)' 'show candidates only for the answer to their own presentation'
 sed '/reservation = nil/d' clean >src/State.swift
 check 1 'exactly one unconditional reservation=nil'
 sed 's/self.stageCandidates(nil)/if visible { stageCandidates(nil) }/' clean >src/State.swift

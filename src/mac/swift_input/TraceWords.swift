@@ -80,7 +80,8 @@ enum Trace {
         case .toggleKana: return "toggleKana"
         case .commitRaw: return "commitRaw"
         case .turnOff: return "turnOff"
-        default: return label(kind)
+        // A kind with a value is named by its case label, never by the value.
+        case .turnOn, .mode, .correct, .callback, .candidate, .reconvert, .prepareUndo, .undo: return label(kind)
         }
     }
 }
