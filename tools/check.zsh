@@ -104,12 +104,14 @@ stage_swiftlint() {
     return 0
   fi
   # The violations that wait for #360 are in the baseline; any other fails.
-  # Its rules are in swiftlint_baseline.py, which CI runs too.
-  local python
+  # Its rules are in swiftlint_baseline.py, which CI runs too. It holds the
+  # baseline, swiftlint: commands and configuration to the merge base.
+  local python merge_base
   python=$(find_python) || return 1
   zsh -f "$HERE/swiftlint_baseline_test.zsh" "$python" >/dev/null || return 1
+  merge_base=$(git -C $ROOT merge-base HEAD $base) || return 1
   (cd $ROOT && print -rn -- ${(pj:\0:)files} |
-    "$python" -I tools/swiftlint_baseline.py check swiftlint tools/swiftlint_baseline.json)
+    "$python" -I tools/swiftlint_baseline.py check swiftlint tools/swiftlint_baseline.json $merge_base)
 }
 
 buildifier_version() {

@@ -235,6 +235,17 @@ recorded in the same change with `swiftlint_baseline.py write` (#361). A
 safety check that makes a listed function longer splits it by responsibility
 in that change; nothing is added to the baseline.
 
+The SwiftLint stage also holds the change to the merge base with `--base`
+(#361): the baseline may not list more or higher than the base's (a rename
+keeps its place, as `swiftlint_baseline.py move` gives it, when it stays in
+its file or Git finds the file renamed), a file may not hold more `swiftlint:`
+commands than at the base, and every `.swiftlint.yml` must be as at the base.
+A merge base with no baseline admits none, so during phase 2-C compare with
+the integration branch (`--base=origin/codex/feature-swift-phase2c`): `main`
+has no baseline yet. The manual CI does the same with its `state_base` input.
+These checks run locally and in the manual CI; without branch protection they
+cannot stop a merge made directly on GitHub.
+
 ### Swift and Session state ownership
 
 Run `tools/check_state.zsh origin/codex/feature-swift-phase2c` to check state

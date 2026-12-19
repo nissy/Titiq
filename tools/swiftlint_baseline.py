@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 """Runs SwiftLint and fails on any violation the baseline does not list (#315).
 
-  swiftlint_baseline.py check <swiftlint> <baseline> < files   (NUL-separated)
+  swiftlint_baseline.py check <swiftlint> <baseline> <base> < files   (NUL-separated)
   swiftlint_baseline.py write <swiftlint> <baseline> < files
   swiftlint_baseline.py move <swiftlint> <baseline> <moves.json> < files
 
@@ -34,6 +34,24 @@ baseline as it is when anything else is wrong. write makes a whole new
 baseline only when there is none. move cannot tell a rename from a new
 function taking the place of a removed one: use it only for renames and
 moves, and review the keys its diff changes.
+
+check also holds the change to its base, a Git commit (#361), so that what
+decides the answer cannot be loosened beside the code:
+
+  the baseline  A key the base lists keeps its number or a lower one. Every
+                other key must take the place of one the base lists and this
+                one does not, as move gives it: of the same rule, with no
+                higher number, in the same file, or in the file Git finds it
+                renamed to on the same text (file_length, whose text is
+                empty, by the file alone). Each key of the base is taken
+                once and the pairs are found as a whole, so the order of the
+                keys decides nothing. A base with no baseline admits none.
+  commands      A file has no more swiftlint: commands in its comments than
+                it had at the base (under its old name if renamed).
+  configuration A .swiftlint.yml, anywhere, is what it was at the base.
+
+A violation moved within a file cannot be told from a new one taking the
+place of a fixed one there; #360 removes the baseline.
 """
 
 import json
@@ -141,10 +159,114 @@ def compare(listed, current):
   return problems, fixed, kept
 
 
-def read(baseline):
+def git(*args):
+  result = subprocess.run(['git'] + list(args), capture_output=True, check=False)
+  if result.returncode:
+    fail('git %s failed\n%s' % (' '.join(args), result.stderr.decode(errors='replace')))
+  return result.stdout
+
+
+def at_base(base, path):
+  """The text of path at the base, or None where the base has no such file."""
+  if subprocess.run(['git', 'cat-file', '-e', '%s:%s' % (base, path)],
+                    capture_output=True, check=False).returncode:
+    return None
+  return git('show', '%s:%s' % (base, path)).decode('utf-8')
+
+
+def renames(base):
+  """The files Git finds renamed from the base to the work tree, old to new."""
+  fields = git('diff', '-M', '--name-status', '-z', '--diff-filter=R', base, '--').decode('utf-8')
+  fields = fields.split('\0')[:-1]
+  if len(fields) % 3:
+    fail('git diff gave renames in an unknown form')
+  return {fields[i + 1]: fields[i + 2] for i in range(0, len(fields), 3)}
+
+
+def same_place(old, new, moved):
+  """Whether the key new may be where the base's key old was."""
+  if old[1] != new[1]:
+    return False
+  if old[0] == new[0]:
+    return True
+  return moved.get(old[0]) == new[0] and (old[1] == 'file_length' or old[2] == new[2])
+
+
+def no_worse(item, before):
+  if 'value' in item:
+    return item['value'] <= before['value']
+  return item['reason'] == before['reason']
+
+
+def against(listed, base, moved):
+  """Returns how the baseline goes beyond the one at the base."""
+  if base is None:
+    return ['a baseline the base does not have'] if listed else []
+  problems = []
+  for k in sorted(k for k in listed if k in base):
+    if not no_worse(listed[k], base[k]):
+      problems.append('worse than at the base: %s: %s at `%s`' % k)
+  gone = sorted(k for k in base if k not in listed)
+  taken = {}
+
+  # Pairs each new key with a gone one whenever some assignment can (Kuhn's
+  # augmenting paths), so the order of the keys decides nothing.
+  def place(k, seen):
+    for old in gone:
+      if old in seen or not (same_place(old, k, moved) and no_worse(listed[k], base[old])):
+        continue
+      seen.add(old)
+      if old not in taken or place(taken[old], seen):
+        taken[old] = k
+        return True
+    return False
+
+  for k in sorted(k for k in listed if k not in base):
+    if not place(k, set()):
+      problems.append('listed, not at the base: %s: %s at `%s`' % k)
+  return problems
+
+
+COMMAND = re.compile(r'swiftlint:')
+
+
+def commands(root, files, base, moved):
+  """Returns the files with more swiftlint: commands than at the base."""
+  problems = []
+  before = {new: old for old, new in moved.items()}
+  for path in files:
+    with open(os.path.join(root, path), encoding='utf-8') as source:
+      count = len(COMMAND.findall(source.read()))
+    if not count:
+      continue
+    old = at_base(base, before.get(path, path))
+    if count > len(COMMAND.findall(old or '')):
+      problems.append('a swiftlint: command not at the base: %s' % path)
+  return problems
+
+
+def configurations(base):
+  """Returns the SwiftLint configurations that differ from the base's."""
+  problems = []
+  now = git('ls-files', '-z', '--cached', '--others', '--', '.swiftlint.yml', '*/.swiftlint.yml')
+  then = git('ls-tree', '-r', '--name-only', '-z', base).decode('utf-8').split('\0')
+  paths = set(now.decode('utf-8').split('\0')) | {p for p in then if p.split('/')[-1] == '.swiftlint.yml'}
+  for path in sorted(p for p in paths if p):
+    current = None
+    if os.path.exists(path):
+      with open(path, encoding='utf-8') as source:
+        current = source.read()
+    if current != at_base(base, path):
+      problems.append('a SwiftLint configuration not as at the base: %s' % path)
+  return problems
+
+
+def read(baseline, text=None):
   try:
-    with open(baseline, encoding='utf-8') as source:
-      listed = json.load(source)
+    if text is None:
+      with open(baseline, encoding='utf-8') as source:
+        text = source.read()
+    listed = json.loads(text)
     if not isinstance(listed, list):
       raise ValueError('not a list')
     for item in listed:
@@ -197,8 +319,9 @@ def save(baseline, items):
 
 def main():
   args = sys.argv[1:]
-  if not (len(args) == 3 and args[0] in ('check', 'write') or len(args) == 4 and args[0] == 'move'):
-    fail('usage: swiftlint_baseline.py check|write <swiftlint> <baseline> < files\n'
+  if not (len(args) == 3 and args[0] == 'write' or len(args) == 4 and args[0] in ('check', 'move')):
+    fail('usage: swiftlint_baseline.py check <swiftlint> <baseline> <base> < files\n'
+         '       swiftlint_baseline.py write <swiftlint> <baseline> < files\n'
          '       swiftlint_baseline.py move <swiftlint> <baseline> <moves.json> < files')
   command, swiftlint, baseline = args[:3]
   root = os.getcwd()
@@ -219,6 +342,11 @@ def main():
       fail('cannot read %s: %s' % (args[3], error))
     listed = move(listed, current, moves)
   problems, fixed, kept = compare(listed, current)
+  if command == 'check':
+    base, moved = args[3], renames(args[3])
+    text = at_base(base, baseline)
+    problems += against(listed, None if text is None else read(baseline, text), moved)
+    problems += commands(root, files, base, moved) + configurations(base)
   for problem in problems + (fixed if command == 'check' else []):
     print(problem, file=sys.stderr)
   if problems:
