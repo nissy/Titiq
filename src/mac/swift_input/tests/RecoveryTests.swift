@@ -373,7 +373,7 @@ extension RecoveryTests {
                 rig.accept(scriptedReply(consumed: false), for: request)),
               case .finish(.passThrough) = rig.step(.key(next, .character)),
               case .idle = rig.step(.activate(repeated, live: rig.liveFields)),
-              case .idle = rig.step(.prepared(token, succeeded: true, capabilities: []))
+              case .idle = rig.step(.completed(token, .prepared(succeeded: true, capabilities: [])))
         else { throw CoreRig.Failure.unexpectedCommand }
         rig.document = FakeDocument("別の欄", selection: 1..<2)
         rig.owner = next

@@ -311,8 +311,8 @@ final class StateVisitor: SyntaxVisitor {
            !["Core.enterRecovery", "Core.activate"].contains(source.scope) {
             message = "enter recovery through Core.enterRecovery"
         } else if target == "state.candidates", call(value, named: "shown") != nil,
-                  source.scope != "Core.complete" {
-            message = "only Core.complete may accept a candidate presentation"
+                  source.scope != "Core.presented" {
+            message = "only Core.presented may accept a candidate presentation"
         } else if target == "state.candidates" {
             if call(value, named: "requested") != nil {
                 if ["Core.requestCandidates", "Core.leaveOwner"].contains(source.scope) { return }

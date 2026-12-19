@@ -389,20 +389,8 @@ struct Event: Sendable {
         case candidate(Token, CandidateAction)
         case correctionDue(Token, ReservationID)
 
-        case observed(Token, Observation)
-        case recovered(Token, RecoveryResult)
-        case checked(Token, MarkStatus)
-        case readSelection(Token, Protection, Observed<SelectedText>)
-        case prepared(Token, succeeded: Bool, capabilities: FieldCapabilities = [.selectedRange, .surroundingText],
-                      settings: InputSettings? = nil)
-        case settingsRefreshed(Token, InputSettings?)
-        case externalDone(Token)
-        case cancelledBeforeCall(Token, RequestID)
-        case replied(Token, RequestID, Reply, protection: Protection? = nil,
-                     targetValid: Bool = true)
-        case wrote(Token, WriteOrdinal, WriteOutcome)
-        case presented(Token, succeeded: Bool)
-        case scheduled(Token, ReservationID, succeeded: Bool)
+        // The answer to a call the operation of this token made (#362).
+        case completed(Token, Outcome)
     }
 
     let uptimeNanoseconds: UInt64

@@ -40,12 +40,18 @@ final class Core {
     func leaveOwner() {
         if case .shown(let list, let reply) = state.candidates { state.candidates = .requested(list, reply) }
     }
-    func complete() {
-        switch result {
-        case .presentingCandidates(let id):
-            if case .presented(_, true) = event, case .requested(let list, let reply) = state.candidates,
-               list == id { state.candidates = .shown(list, reply) }
+    func answered() {
+        let resume: (() -> Step)? = switch (expected, answer) {
+        case (.presentingCandidates(let id), .presented(let succeeded)):
+            { self.presented(id, succeeded: succeeded, context, then: next) }
+        default: nil
         }
+    }
+    func presented(_ id: ListID, succeeded: Bool, _ context: InputContext, then next: FollowUp) -> Step {
+        if succeeded, case .requested(let list, let reply) = state.candidates, list == id {
+            state.candidates = .shown(list, reply)
+        }
+        return advance(context, next)
     }
     func reduce() {
         switch event {
@@ -95,13 +101,15 @@ cp src/State.swift clean
 # #342: all five regressions previously passed. Demand a distinct diagnostic
 # for each, so a parse failure or a different rule cannot satisfy the test.
 sed -e '/if case .shown(let list/d' \
-    -e 's/presented(_, true)/presented(_, false)/' \
+    -e 's/if succeeded, case .requested/if case .requested/' \
+    -e 's/self.presented(id, succeeded/self.presented(otherList, succeeded/' \
     -e 's/, pending.id == id//' \
     -e 's/core.owner == token.owner, //' \
     -e 's/expireUndo()/if ready { expireUndo() }/' clean >src/State.swift
-check 1 '5 error(s)' 'retire the shown list' 'require success and the requested list ID' \
+check 1 '6 error(s)' 'retire the shown list' 'require success and the requested list ID' \
+  'show candidates only for the answer to their own presentation' \
   'match the current correction reservation' 'check timer ownership' 'expire text Undo'
-sed 's/state.candidates = .shown(list, reply) }/state.candidates = .shown(list, reply) } else { state.candidates = .shown(old, stale) }/' clean >src/State.swift
+perl -0pe 's/(            state.candidates = .shown\(list, reply\)\n        \})/$1 else { state.candidates = .shown(old, stale) }/' clean >src/State.swift
 check 1 '1 error(s)' 'change candidate state only through its transition'
 sed '/reservation = nil/d' clean >src/State.swift
 check 1 'exactly one unconditional reservation=nil'
@@ -350,7 +358,7 @@ extension Core {
     }
 }
 SWIFT
-check 1 'enter recovery through Core.enterRecovery' 'only Core.complete' 'state-write' '2 error(s)'
+check 1 'enter recovery through Core.enterRecovery' 'only Core.presented' 'state-write' '2 error(s)'
 cat >>src/State.swift <<'SWIFT'
 extension Executor { func run(later: Bool) {} }
 extension Core {

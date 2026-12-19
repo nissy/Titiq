@@ -11,29 +11,29 @@ enum Trace {
         Mirror(reflecting: value).children.first?.label ?? "unknown"
     }
 
+    // A case's name. Only a case without a payload, which carries no data, is
+    // described in full.
+    private static func name<T>(_ value: T) -> String {
+        Mirror(reflecting: value).children.first?.label ?? String(describing: value)
+    }
+
+    // A completion is named as its answer, as before the answers were
+    // grouped by the call they answer (#362): trace_words.awk reads these.
     static func event(_ event: Event.Kind) -> String {
-        switch event {
-        case .replied(_, let id, let reply, let protection, _):
+        guard case .completed(_, let outcome) = event else { return label(event) }
+        switch outcome {
+        case .prepared: return "prepared"
+        case .host(let answer): return name(answer)
+        case .server(_, .cancelledBeforeCall): return "cancelledBeforeCall"
+        case .server(let id, .replied(let reply, let protection, _)):
             let summary = "replied id=\(id.rawValue) sent=\(reply.sent) consumed=\(reply.consumed == true)"
             guard protection == .normal, reply.privateInput != true else { return summary }
             let commit = reply.result?.text.utf16.count ?? 0, preedit = reply.preedit?.text.utf16.count ?? 0
             return summary + " commit=\(commit) preedit=\(preedit)"
-        case .wrote(_, let ordinal, let outcome):
-            let result: String
-            switch outcome {
-            case .undo: result = "undo"
-            case .insertedAtEnd: result = "insertedAtEnd"
-            case .unlocatedPrefix: result = "unlocatedPrefix"
-            case .notAttempted: result = "notAttempted"
-            case .protectionChanged: result = "protectionChanged"
-            case .unproven: result = "unproven"
-            case .confirmed: result = "confirmed"
-            case .prefix(let origin): result = "prefix(\(origin.rawValue))"
-            case .targetChanged: result = "targetChanged"
-            case .unconfirmed: result = "unconfirmed"
-            }
+        case .wrote(let ordinal, let outcome):
+            var result = name(outcome)
+            if case .prefix(let origin) = outcome { result = "prefix(\(origin.rawValue))" }
             return "wrote id=\(ordinal.rawValue) outcome=\(result)"
-        default: return label(event)
         }
     }
 

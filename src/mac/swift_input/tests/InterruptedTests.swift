@@ -588,8 +588,8 @@ extension InterruptedTests {
         // A protection transition revokes the selection before dispatch. The
         // field is looked at once more under the new protection (#257).
         doc.secure = true
-        guard case .perform(.observe(let again)) = rig.step(.observed(token, .changed)),
-              case .perform(.send(let request)) = rig.step(.observed(again, doc.observation)),
+        guard case .perform(.observe(let again)) = rig.step(.host(token, .observed(.changed))),
+              case .perform(.send(let request)) = rig.step(.host(again, .observed(doc.observation))),
               case .key = request.kind, rig.core.beginRequest(request) else {
             throw CoreRig.Failure.unexpectedCommand
         }
@@ -619,7 +619,7 @@ extension InterruptedTests {
                 doc.answersRange = { NSRange(location: $0.location + 1, length: $0.length) }
             }
             guard case .perform(.observe(let token)) = rig.step(.key(rig.owner, .character)),
-                  case .perform(.recover(_, let query)) = rig.step(.observed(token, doc.observation))
+                  case .perform(.recover(_, let query)) = rig.step(.host(token, .observed(doc.observation)))
             else { throw CoreRig.Failure.unexpectedCommand }
             let result = rig.resolve(query)
             if case .commit = result {
@@ -648,7 +648,7 @@ extension InterruptedTests {
             span == DocumentRange(location: 1, length: 2) ? NSRange(location: 0, length: 2) : span.native
         }
         guard case .perform(.observe(let token)) = rig.step(.key(rig.owner, .character)),
-              case .perform(.recover(_, let query)) = rig.step(.observed(token, doc.observation))
+              case .perform(.recover(_, let query)) = rig.step(.host(token, .observed(doc.observation)))
         else { throw CoreRig.Failure.unexpectedCommand }
         if case .commit = rig.resolve(query) { Issue.record("committed a contradicted mark") }
     }
@@ -659,12 +659,12 @@ extension InterruptedTests {
         let doc = rig.document
         let reads = doc.selectedRangeReads
         guard case .perform(.observe(let token)) = rig.step(.key(rig.owner, .character)),
-              case .perform(.recover(let verified, let query)) = rig.step(.observed(token, doc.observation))
+              case .perform(.recover(let verified, let query)) = rig.step(.host(token, .observed(doc.observation)))
         else { throw CoreRig.Failure.unexpectedCommand }
         let previous = rig.resolve(query)
         doc.mark = nil
         try rig.key(.character, scriptedReply("新"))
-        guard case .finish(.consumed) = rig.step(.recovered(verified, previous))
+        guard case .finish(.consumed) = rig.step(.host(verified, .recovered(previous)))
         else { throw CoreRig.Failure.noKeyAnswer }
         #expect(rig.requests.count == 1)
         #expect(doc.text == "前きょうは新後")
@@ -910,7 +910,7 @@ extension InterruptedTests {
         case (true, .normal(.absent, .value)), (false, .protected(.absent)): break
         default: throw CoreRig.Failure.unexpectedCommand
         }
-        guard case .perform(.send(let retry)) = rig.step(.observed(observe, observation)),
+        guard case .perform(.send(let retry)) = rig.step(.host(observe, .observed(observation))),
               case .key = retry.kind, rig.core.beginRequest(retry) else { throw CoreRig.Failure.invalidRequest }
         #expect(rig.requests.first?.token == retry.token && rig.requests.first?.id != retry.id)
         #expect(retry.context.text == .protected && retry.precedingLength == nil)
@@ -929,12 +929,12 @@ extension InterruptedTests {
     private func finishProtectedReplayMark(in rig: CoreRig) throws -> Token {
         let doc = rig.document
         guard case .perform(.observe(let token)) = rig.step(.key(rig.owner, .character)),
-              case .perform(.send(let request)) = rig.step(.observed(token, doc.observation)),
+              case .perform(.send(let request)) = rig.step(.host(token, .observed(doc.observation))),
               case .key = request.kind, rig.core.beginRequest(request) else { throw CoreRig.Failure.invalidRequest }
         try #require(request.context.text == .protected)
         let result = rig.accept(failed, for: request, protection: .protected)
         guard case .perform(.recover(let owner, let query)) = rig.step(result),
-              case .perform(.write(let plan)) = rig.step(.recovered(owner, rig.resolve(query))) else {
+              case .perform(.write(let plan)) = rig.step(.host(owner, .recovered(rig.resolve(query)))) else {
             throw CoreRig.Failure.unexpectedCommand
         }
         let span = try #require(DocumentRange(location: 1, length: 2))
@@ -949,9 +949,9 @@ extension InterruptedTests {
               case .issued(let permit) = rig.core.issuePermit(plan) else { throw CoreRig.Failure.unauthorizedWrite }
         try doc.write(permit)
         try #require(doc.secure && EditProof.noMark(doc.underline))
-        var next = rig.step(.wrote(plan.token, plan.ordinal, .confirmed))
+        var next = rig.step(.wrote(plan, .confirmed))
         if case .perform(.present(let token, .hideCandidates)) = next {
-            next = rig.step(.presented(token, succeeded: true))
+            next = rig.step(.host(token, .presented(succeeded: true)))
         }
         guard case .perform(.observe(let retry)) = next else { throw CoreRig.Failure.unexpectedCommand }
         return retry

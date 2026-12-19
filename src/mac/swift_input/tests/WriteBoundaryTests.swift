@@ -672,7 +672,7 @@ extension WriteBoundaryTests {
         #expect(answer == .consumed)
         let stale = InputSettings(mode: .hiragana, liveConversion: !live,
                                   correctionContext: false, yenAsBackslash: true)
-        try rig.notify(.settingsRefreshed(token, stale))
+        try rig.notify(.host(token, .settingsRefreshed(stale)))
         #expect(rig.core.mode == .hiragana)
         #expect(rig.core.settings.liveConversion == live)
         #expect(rig.core.capabilities == rig.document.capabilities)

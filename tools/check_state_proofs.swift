@@ -8,6 +8,7 @@ import SwiftSyntax
 enum Proof: String, CaseIterable {
     case departure = "retire the shown list on departure (#238)"
     case presentation = "require success and the requested list ID before showing candidates (#238)"
+    case presentationAnswer = "show candidates only for the answer to their own presentation (#238, #362)"
     case correction = "match the current correction reservation and owner (#237)"
     case timer = "check timer ownership before delivering a correction (#316)"
     case revision = "expire text Undo before advancing the revision (#328)"
@@ -56,16 +57,10 @@ extension StateVisitor {
             require(.correction, at: node, Context(node).function == "reduce" && guarded(statements, by: [
                 "active", "owner == token . owner", "let pending = currentReservation", "pending . id == id"
             ], returning: "return . idle"))
-        } else if matches(node.label, "case . presentingCandidates ( let id ) :") {
-            let branch = statements.first?.item.as(ExpressionStmtSyntax.self)?.expression.as(IfExprSyntax.self)
-            let evidence = "case . presented ( _ , true ) = event , "
-                + "case . requested ( let list , let reply ) = state . candidates , list == id"
-            // Only this assignment can use Core.complete's permission to promote a list.
-            promotion = branch?.body.statements.first?.item.as(SequenceExprSyntax.self)?.elements.last?.id
-            require(.presentation, at: node, Context(node).function == "complete" && branch.map {
-                matches($0.conditions, evidence)
-                    && matches($0.body.statements, "state . candidates = . shown ( list , reply )")
-            } == true)
+        } else if matches(node.label, "case ( . presentingCandidates ( let id ) , . presented ( let succeeded ) ) :") {
+            // The list ID is the one the presentation was requested for.
+            require(.presentationAnswer, at: node, Context(node).function == "answered"
+                && matches(statements, "{ self . presented ( id , succeeded : succeeded , context , then : next ) }"))
         }
         return .visitChildren
     }
@@ -86,6 +81,16 @@ extension StateVisitor {
         if production, Context(node).owner == "Core", let body = node.body?.statements {
             if node.name.text == "leaveOwner" {
                 require(.departure, at: node, checkDeparture(body))
+            }
+            if node.name.text == "presented" {
+                let branch = body.first?.item.as(ExpressionStmtSyntax.self)?.expression.as(IfExprSyntax.self)
+                let evidence = "succeeded , case . requested ( let list , let reply ) = state . candidates , list == id"
+                // Only this assignment can use Core.presented's permission to promote a list.
+                promotion = branch?.body.statements.first?.item.as(SequenceExprSyntax.self)?.elements.last?.id
+                require(.presentation, at: node, body.count == 2 && branch.map {
+                    matches($0.conditions, evidence)
+                        && matches($0.body.statements, "state . candidates = . shown ( list , reply )")
+                } == true)
             }
             if node.name.text == "advanceContext", node.signature.parameterClause.parameters.isEmpty {
                 require(.revision, at: node, body.first.map { matches($0.item, "expireUndo ( )") } == true

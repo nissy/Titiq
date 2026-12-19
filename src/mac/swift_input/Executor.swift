@@ -130,20 +130,20 @@ final class Executor<Host: ExecutorHost> {
                 host.configure(client: sender, capabilities: caps, mode: core.mode)
             })
         case .refreshSettings(let token, let caps):
-            guard valid(token) else { return .settingsRefreshed(token, nil) }
+            guard valid(token) else { return .completed(token, .host(.settingsRefreshed(nil))) }
             let settings = host.configure(client: sender, capabilities: caps, mode: core.mode)
-            return .settingsRefreshed(token, valid(token) ? settings : nil)
+            return .completed(token, .host(.settingsRefreshed(valid(token) ? settings : nil)))
         case .external(let token, .open(let url)):
-            guard valid(token) else { return .externalDone(token) }
+            guard valid(token) else { return .completed(token, .host(.externalDone)) }
             host.open(url, from: sender) { valid(token) }
-            return .externalDone(token)
+            return .completed(token, .host(.externalDone))
         case .external(let token, let action):
             if let tool = action.launch(current: valid(token), normal: adapter.protection == .normal) {
                 host.launch(tool.tool, selection: tool.selection)
             }
-            return .externalDone(token)
+            return .completed(token, .host(.externalDone))
         case .recover(let token, let query):
-            return .recovered(token, adapter.recover(query, client: sender) { valid(token) })
+            return .completed(token, .host(.recovered(adapter.recover(query, client: sender) { valid(token) })))
         case .observe(let token):
             let observation = adapter.observe(sender) { valid(token) }
             // The caret can still become readable in the check before a write.
@@ -151,31 +151,31 @@ final class Executor<Host: ExecutorHost> {
                 let length = adapter.documentLength(sender) { valid(token) }
                 core.observeLength(length, for: token)
             }
-            return .observed(token, observation)
+            return .completed(token, .host(.observed(observation)))
         case .readSelection(let token, let protection):
             let value = adapter.selection(sender, protection: protection) { valid(token) }
-            return .readSelection(token, protection, value)
+            return .completed(token, .host(.readSelection(protection, value)))
         case .check(let token, let proof):
-            return .checked(token, adapter.check(proof, in: sender) { valid(token) })
+            return .completed(token, .host(.checked(adapter.check(proof, in: sender) { valid(token) })))
         case .send(let request):
             return call(request, sender, key)
         case .write(let plan):
             let outcome = adapter.apply(plan, to: sender, current: { valid(plan.token) },
                                         issue: { self.core.issuePermit(plan) })
-            return .wrote(plan.token, plan.ordinal, outcome)
+            return .completed(plan.token, .wrote(plan.ordinal, outcome))
         case .present(let token, let presentation):
-            guard valid(token) else { return .presented(token, succeeded: false) }
+            guard valid(token) else { return .completed(token, .host(.presented(succeeded: false))) }
             switch presentation {
             case .showCandidates(let list, _, _, _, _): candidateTarget = (token, list)
             case .hideCandidates: candidateTarget = nil
             case .mode: break
             }
-            return .presented(token, succeeded: host.present(presentation, client: sender))
+            return .completed(token, .host(.presented(succeeded: host.present(presentation, client: sender))))
         case .schedule(let token, let schedule):
             // A schedule replaces the reservation before, whatever its number.
             host.stopTimer()
             switch schedule {
-            case .cancel(let id): return .scheduled(token, id, succeeded: true)
+            case .cancel(let id): return .completed(token, .host(.scheduled(id, succeeded: true)))
             case .reserve(let id, _, let due):
                 let now = host.now()
                 let delay = Double(due > now ? due - now : 0) / 1_000_000_000
@@ -186,14 +186,14 @@ final class Executor<Host: ExecutorHost> {
                           host.holds(current) else { return }
                     withExtendedLifetime(host) { self.run(.correctionDue(token, id), current) }
                 }
-                return .scheduled(token, id, succeeded: true)
+                return .completed(token, .host(.scheduled(id, succeeded: true)))
             }
         }
     }
 
     private func call(_ request: Request, _ sender: AnyObject, _ key: Host.Key?) -> Event.Kind {
         let token = request.token
-        let cancelled = Event.Kind.cancelledBeforeCall(token, request.id)
+        let cancelled = Event.Kind.completed(token, .server(request.id, .cancelledBeforeCall))
         func current() -> Bool { core.isCurrent(token) && client === sender }
         guard current() else { return cancelled }
         if request.changingOwner {
@@ -211,6 +211,7 @@ final class Executor<Host: ExecutorHost> {
         guard sameTypingTarget(), current(), core.beginRequest(actual),
               let reply = host.convert(actual, key: key) else { return cancelled }
         let verified = sameTypingTarget()
-        return .replied(token, request.id, reply, protection: adapter.protection, targetValid: verified)
+        let answer = ServerAnswer.replied(reply, protection: adapter.protection, targetValid: verified)
+        return .completed(token, .server(request.id, answer))
     }
 }

@@ -9,7 +9,7 @@
   "file": "src/mac/swift_input/Contracts.swift",
   "rule": "file_length",
   "text": "",
-  "value": 417
+  "value": 405
  },
  {
   "file": "src/mac/swift_input/EditProof.swift",
@@ -69,25 +69,13 @@
   "file": "src/mac/swift_input/InputState.swift",
   "rule": "cyclomatic_complexity",
   "text": "func reduce(_ event: Event) -> Step {",
-  "value": 48
- },
- {
-  "file": "src/mac/swift_input/InputState.swift",
-  "rule": "cyclomatic_complexity",
-  "text": "private func complete(_ token: Token, _ completion: Completion, _ event: Event.Kind) -> Step {",
-  "value": 34
+  "value": 38
  },
  {
   "file": "src/mac/swift_input/InputState.swift",
   "rule": "cyclomatic_complexity",
   "text": "private func key(_ target: Owner, _ key: KeyKind, _ now: UInt64, modifier: Bool) -> Step {",
   "value": 11
- },
- {
-  "file": "src/mac/swift_input/InputState.swift",
-  "rule": "cyclomatic_complexity",
-  "text": "private func receive(_ event: Event.Kind, _ call: Exchange, _ prior: EditPhase,",
-  "value": 13
  },
  {
   "file": "src/mac/swift_input/InputState.swift",
@@ -99,13 +87,7 @@
   "file": "src/mac/swift_input/InputState.swift",
   "rule": "function_body_length",
   "text": "func reduce(_ event: Event) -> Step {",
-  "value": 80
- },
- {
-  "file": "src/mac/swift_input/InputState.swift",
-  "rule": "function_body_length",
-  "text": "private func complete(_ token: Token, _ completion: Completion, _ event: Event.Kind) -> Step {",
-  "value": 75
+  "value": 69
  },
  {
   "file": "src/mac/swift_input/InputState.swift",
@@ -117,7 +99,7 @@
   "file": "src/mac/swift_input/InputState.swift",
   "rule": "type_body_length",
   "text": "final class Core {",
-  "value": 723
+  "value": 604
  },
  {
   "file": "src/mac/swift_input/Interrupted.swift",
@@ -220,12 +202,6 @@
   "rule": "cyclomatic_complexity",
   "text": "func recovered(_ result: RecoveryResult, _ frame: InputContext, then next: FollowUp) -> Step {",
   "value": 12
- },
- {
-  "file": "src/mac/swift_input/Trace.swift",
-  "rule": "cyclomatic_complexity",
-  "text": "static func event(_ event: Event.Kind) -> String {",
-  "value": 14
  },
  {
   "file": "src/mac/swift_input/Trace.swift",

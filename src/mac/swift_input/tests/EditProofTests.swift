@@ -133,18 +133,18 @@ struct EditProofTests {
                 })
             case .perform(.refreshSettings(let token, let caps)):
                 #expect(caps == rig.core.capabilities)
-                next = .settingsRefreshed(token, rig.preparedSettings)
+                next = .host(token, .settingsRefreshed(rig.preparedSettings))
             case .perform(.recover(let token, let query)):
                 let result = rig.host.recover(query, client: client) { rig.core.isCurrent(token) }
-                next = .recovered(token, result)
+                next = .host(token, .recovered(result))
             case .perform(.observe(let token)):
-                next = .observed(token, rig.host.observe(client) { rig.core.isCurrent(token) })
+                next = .host(token, .observed(rig.host.observe(client) { rig.core.isCurrent(token) }))
             case .perform(.check(let token, .mark(let range, let text, let protection, let length, let caret))):
                 let status = rig.host.verify(client, range: range, text: text, protection: protection,
                                              knownLength: length, previousCaret: caret) {
                     rig.core.isCurrent(token)
                 }
-                next = .checked(token, status)
+                next = .host(token, .checked(status))
             case .perform(.send(let request)):
                 guard rig.core.beginRequest(request) else { throw CoreRig.Failure.invalidRequest }
                 if case .resetContext = request.kind {
@@ -160,9 +160,9 @@ struct EditProofTests {
             case .perform(.write(let plan)):
                 let result = rig.host.apply(plan, to: client, current: { rig.core.isCurrent(plan.token) },
                                             issue: { rig.core.issuePermit(plan) })
-                next = .wrote(plan.token, plan.ordinal, result)
+                next = .wrote(plan, result)
             case .perform(.present(let token, _)):
-                next = .presented(token, succeeded: true)
+                next = .host(token, .presented(succeeded: true))
             case .perform(.check), .perform(.readSelection), .perform(.schedule), .perform(.external),
                  .openEmptyWordRegister:
                 throw CoreRig.Failure.unexpectedCommand
@@ -425,7 +425,7 @@ struct EditProofTests {
             Issue.record("An unidentified field was treated as a restricted one")
             return rig.preparedSettings
         })
-        guard case .prepared(_, false, _, _) = failure, case .idle = rig.step(failure) else {
+        guard case .completed(_, .prepared(false, _, _)) = failure, case .idle = rig.step(failure) else {
             throw CoreRig.Failure.unexpectedCommand
         }
         try rig.notify(.mode(rig.owner, .hiragana))
@@ -628,7 +628,7 @@ struct EditProofTests {
             return
         }
         let observation = rig.host.observe(client) { active }
-        guard case .perform(.send(let request)) = rig.step(.observed(token, observation)),
+        guard case .perform(.send(let request)) = rig.step(.host(token, .observed(observation))),
               rig.core.beginRequest(request),
               case .perform(.write(let plan)) = rig.step(rig.accept(scriptedReply("あ"), for: request)) else {
             Issue.record("Expected one write after sending the first key")
@@ -651,7 +651,7 @@ struct EditProofTests {
         client.mark = NSRange(location: NSNotFound, length: NSNotFound)
         let reply = scriptedReply(commit: "　")
         guard case .perform(.observe(let token)) = rig.step(.key(rig.owner, .space)),
-              case .perform(.send(let request)) = rig.step(.observed(token, rig.host.observe(client) { true })),
+              case .perform(.send(let request)) = rig.step(.host(token, .observed(rig.host.observe(client) { true }))),
               rig.core.beginRequest(request),
               case .perform(.write(let plan)) = rig.step(rig.accept(reply, for: request)) else {
             Issue.record("Expected one insertion from the first Space")
@@ -709,11 +709,11 @@ struct EditProofTests {
         guard case .perform(.observe(let token)) = rig.step(.key(rig.owner, .character)) else { return nil }
         func current() -> Bool { rig.core.isCurrent(token) }
         let observation = rig.host.observe(client, current: current)
-        var step = rig.step(.observed(token, observation))
+        var step = rig.step(.host(token, .observed(observation)))
         if case .perform(.check(_, .mark(let range, let old, let protection, let length, let caret))) = step {
             let matches = rig.host.verify(client, range: range, text: old, protection: protection,
                                           knownLength: length, previousCaret: caret, current: current)
-            step = rig.step(.checked(token, matches))
+            step = rig.step(.host(token, .checked(matches)))
         }
         guard case .perform(.send(let request)) = step, case .key = request.kind,
               rig.core.beginRequest(request),
@@ -721,8 +721,8 @@ struct EditProofTests {
         else { return nil }
         #expect(plan.target == target)
         let outcome = rig.host.apply(plan, to: client, current: current) { rig.core.issuePermit(plan) }
-        step = rig.step(.wrote(token, plan.ordinal, outcome))
-        if case .perform(.present) = step { step = rig.step(.presented(token, succeeded: true)) }
+        step = rig.step(.completed(token, .wrote(plan.ordinal, outcome)))
+        if case .perform(.present) = step { step = rig.step(.host(token, .presented(succeeded: true))) }
         guard case .finish(.consumed) = step else { return nil }
         return outcome
     }
@@ -830,7 +830,7 @@ extension EditProofTests {
         }
         func current() -> Bool { rig.core.isCurrent(token) }
         rig.core.observeLength(rig.host.documentLength(client, current: current), for: token)
-        var next = rig.step(.observed(token, rig.host.observe(client, current: current)))
+        var next = rig.step(.host(token, .observed(rig.host.observe(client, current: current))))
         if probe != .notUsed {
             guard case .perform(.send(let test)) = next, case .testKey = test.kind,
                   test.precedingLength == nil, rig.core.beginRequest(test) else {
@@ -878,7 +878,7 @@ extension EditProofTests {
             if point == .length { client.onLength = interrupt }
             let length = rig.host.documentLength(client, current: current)
             rig.core.observeLength(length, for: token)
-            let next = rig.step(.observed(token, report))
+            let next = rig.step(.host(token, .observed(report)))
             let final: Step
             if point == .length {
                 #expect(length == nil)
@@ -899,7 +899,7 @@ extension EditProofTests {
                                                correctionLength: limit, current: current)
                 #expect(context == nil)
                 #expect(!rig.core.beginRequest(request))
-                final = rig.step(.cancelledBeforeCall(request.token, request.id))
+                final = rig.step(.completed(request.token, .server(request.id, .cancelledBeforeCall)))
             }
             guard case .finish(let answer) = final else { throw CoreRig.Failure.noKeyAnswer }
             #expect(answer == (changeField ? .consumed : .passThrough))
@@ -935,7 +935,7 @@ extension EditProofTests {
         #expect(caps == current.capabilities)
         #expect(caps.contains(.suppressLiveConversion) == dictionaryActive)
 
-        try rig.notify(.settingsRefreshed(token, correctionSettings(live: false)))
+        try rig.notify(.host(token, .settingsRefreshed(correctionSettings(live: false))))
         try checkFirstKey(in: rig, live: false)
         #expect(previous.text == "前後" && current.text == "前あ後")
     }

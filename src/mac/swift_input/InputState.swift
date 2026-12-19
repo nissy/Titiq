@@ -232,11 +232,6 @@ enum HostResult {
     case external, presenting, presentingCandidates(ListID), scheduling(ReservationID)
 }
 
-private enum Completion: Equatable {
-    case prepare, settings, observation, recovery, check, selection, external, presentation
-    case schedule(ReservationID), request(RequestID), write(WriteOrdinal)
-}
-
 // Once a different edit takes ownership, keep only the outstanding
 // completion, key answer and word registration. Never retain the client's
 // text for cleanup.
@@ -266,10 +261,10 @@ private struct ExecutionLedger {
 
     // An old reply cannot authorize another operation. Consume its receipt
     // only for the matching stage, even if the caller reuses the same ID.
-    mutating func settle(_ token: Token, _ completion: Completion, _ event: Event.Kind) -> Step? {
+    // The rule is the current operation's (Outcome.answers).
+    mutating func settle(_ token: Token, _ outcome: Outcome) -> Step? {
         guard let entry = pending[token] else { return nil }
-        guard entry.completion == completion, completion.accepts(event, started: entry.started)
-        else { return Step.idle }
+        guard outcome.answers(entry.completion, started: entry.started) else { return Step.idle }
         if entry.registering {
             pending[token] = Entry(completion: .external, answer: entry.answer, started: true,
                                    blocksServer: entry.blocksServer, registering: false)
@@ -277,21 +272,6 @@ private struct ExecutionLedger {
         }
         pending.removeValue(forKey: token)
         return entry.answer.map(Step.finish) ?? Step.idle
-    }
-}
-
-private extension Completion {
-    func accepts(_ event: Event.Kind, started: Bool) -> Bool {
-        switch self {
-        case .write:
-            guard case .wrote(_, _, let outcome) = event else { return false }
-            return started == outcome.attempted
-        case .request:
-            if case .cancelledBeforeCall = event { return true }
-            return started
-        case .prepare, .settings, .observation, .recovery, .check, .selection, .external, .presentation, .schedule:
-            return true
-        }
     }
 }
 
@@ -1138,99 +1118,7 @@ final class Core {
             guard state.stage.context == nil else { state.elapsedReservation = id; return .idle }
             if !pending.callback.isCorrection { reservation = nil }
             return observe(start(token.owner, .callback(pending.callback), now))
-        case .externalDone(let token): return complete(token, .external, event.kind)
-        case .prepared(let token, _, _, _): return complete(token, .prepare, event.kind)
-        case .settingsRefreshed(let token, _): return complete(token, .settings, event.kind)
-        case .recovered(let token, _): return complete(token, .recovery, event.kind)
-        case .observed(let token, _): return complete(token, .observation, event.kind)
-        case .checked(let token, _): return complete(token, .check, event.kind)
-        case .readSelection(let token, _, _): return complete(token, .selection, event.kind)
-        case .cancelledBeforeCall(let token, let id), .replied(let token, let id, _, _, _):
-            return complete(token, .request(id), event.kind)
-        case .wrote(let token, let ordinal, _): return complete(token, .write(ordinal), event.kind)
-        case .presented(let token, _): return complete(token, .presentation, event.kind)
-        case .scheduled(let token, let id, _): return complete(token, .schedule(id), event.kind)
-        }
-    }
-
-    private func complete(_ token: Token, _ completion: Completion, _ event: Event.Kind) -> Step {
-        if let answer = ledger.settle(token, completion, event) { return answer }
-        guard isCurrent(token), state.stage.completion == completion,
-              completion.accepts(event, started: state.stage.started) else { return .idle }
-        switch state.stage {
-        case .ready, .unprepared, .awaitingReset: return .idle
-        case .preparing(let content, let context):
-            guard case .prepared(_, let succeeded, let caps, let configuration) = event else { return .idle }
-            guard succeeded else {
-                state.stage = .unprepared(content)
-                facts = EditEvidence(previousMode: mode)
-                return .idle
-            }
-            state.stage = .ready(content)
-            capabilities = caps
-            if let configuration { settings = configuration }
-            return resume(context)
-        case .host(let content, let context, let expected, let next):
-            state.stage = .ready(content)
-            switch expected {
-            case .settings:
-                guard case .settingsRefreshed(_, let configuration?) = event,
-                      case .mode(let requested) = context.trigger else { return finish(context) }
-                settings = configuration
-                return mode == requested ? finish(context) : observe(context)
-            case .recovery:
-                guard case .recovered(_, let result) = event else { return .idle }
-                return recovered(result, context, then: next)
-            case .observation:
-                guard case .observed(_, let observation) = event else { return .idle }
-                return observed(observation, context, then: next)
-            case .checking(let purpose):
-                guard case .checked(_, let status) = event else { return .idle }
-                return checked(status, purpose, context)
-            case .selection:
-                guard case .readSelection(_, let protection, let selection) = event else { return .idle }
-                return selected(facts.privacy == protection ? selection : .unavailable, context)
-            case .presenting, .external:
-                return advance(context, next)
-            case .presentingCandidates(let id):
-                // Only the bridge's acceptance of this very request lets the
-                // list authorize candidate actions.
-                if case .presented(_, true) = event, case .requested(let list, let reply) = state.candidates,
-                   list == id {
-                    state.candidates = .shown(list, reply)
-                }
-                return advance(context, next)
-            case .scheduling(let id):
-                guard case .scheduled(_, _, let succeeded) = event else { return .idle }
-                if !succeeded, reservation?.id == id { reservation = nil }
-                return finish(context)
-            }
-        case .sending(let prior, let call):
-            return receive(event, call, prior, approving: nil)
-        case .confirmingUndo(let mark, let call):
-            return receive(event, call, .recovering(mark), approving: mark.original)
-        case .planned(let prior, let write):
-            guard case .wrote(_, _, let outcome) = event, !outcome.attempted else { return .idle }
-            state.stage = .ready(prior)
-            return written(write.plan, outcome, write.context, then: write.next, original: prior.undoTarget)
-        case .writing(let prior, let offered, let write, _):
-            guard case .wrote(_, _, let result) = event else { return .idle }
-            var plan = write.plan
-            // A commit stands whatever arrived meanwhile, but not its undo.
-            if write.revision != revision { plan.undoID = nil }
-            if plan.splitPrefix && result == .unlocatedPrefix {
-                state.stage = .ready(.remainder(nil))
-            } else if plan.splitPrefix {
-                state.stage = .ready(result == .unconfirmed ? prior : offered)
-            } else if result == .unconfirmed || result == .targetChanged, var mark = offered.mark ?? prior.mark {
-                mark.anchored = true
-                enterRecovery(mark)
-            } else {
-                state.stage = .ready(offered)
-            }
-            let receipt = AppliedCommit(plan, result, prior: prior)
-            return written(plan, result, write.context, then: write.next, original: prior.undoTarget,
-                           receipt: receipt)
+        case .completed(let token, let outcome): return complete(token, outcome)
         }
     }
 
@@ -1265,25 +1153,122 @@ final class Core {
         facts.reply = reply
         return present(context)
     }
+}
 
-    private func receive(_ event: Event.Kind, _ call: Exchange, _ prior: EditPhase,
-                         approving original: Committed?) -> Step {
+// How each answer completes the stage that awaits it (#362).
+private extension Core {
+    // An answer goes to the stage that awaits it. The answer and the stage are
+    // matched in full before any state changes (#362).
+    func complete(_ token: Token, _ outcome: Outcome) -> Step {
+        if let answer = ledger.settle(token, outcome) { return answer }
+        guard isCurrent(token), let awaited = state.stage.completion,
+              outcome.answers(awaited, started: state.stage.started) else { return .idle }
+        switch (state.stage, outcome) {
+        case (.preparing(let content, let context), .prepared(let succeeded, let caps, let configuration)):
+            return prepared(succeeded, caps, configuration, content, context)
+        case (.host(let content, let context, let expected, let next), .host(let answer)):
+            return answered(answer, expected, content, context, then: next)
+        case (.sending(let prior, let call), .server(_, let answer)):
+            return receive(answer, call, prior, approving: nil)
+        case (.confirmingUndo(let mark, let call), .server(_, let answer)):
+            return receive(answer, call, .recovering(mark), approving: mark.original)
+        case (.planned(let prior, let write), .wrote(_, let result)):
+            state.stage = .ready(prior)
+            return written(write.plan, result, write.context, then: write.next, original: prior.undoTarget)
+        case (.writing(let prior, let offered, let write, _), .wrote(_, let result)):
+            return wrote(result, prior, offered, write)
+        default: return .idle
+        }
+    }
+
+    // The field was prepared for this input, or could not be.
+    func prepared(_ succeeded: Bool, _ caps: FieldCapabilities, _ configuration: InputSettings?,
+                  _ content: EditPhase, _ context: InputContext) -> Step {
+        guard succeeded else {
+            state.stage = .unprepared(content)
+            facts = EditEvidence(previousMode: mode)
+            return .idle
+        }
+        state.stage = .ready(content)
+        capabilities = caps
+        if let configuration { settings = configuration }
+        return resume(context)
+    }
+
+    // A host call returned. Its answer must be the one this call asked for;
+    // only then does the stage end and the edit go on.
+    func answered(_ answer: HostAnswer, _ expected: HostResult, _ content: EditPhase,
+                  _ context: InputContext, then next: FollowUp) -> Step {
+        let resume: (() -> Step)? = switch (expected, answer) {
+        case (.settings, .settingsRefreshed(let configuration)): { self.refreshed(configuration, context) }
+        case (.recovery, .recovered(let result)): { self.recovered(result, context, then: next) }
+        case (.observation, .observed(let observation)): { self.observed(observation, context, then: next) }
+        case (.checking(let purpose), .checked(let status)): { self.checked(status, purpose, context) }
+        case (.selection, .readSelection(let protection, let selection)):
+            { self.selected(self.facts.privacy == protection ? selection : .unavailable, context) }
+        case (.presenting, .presented), (.external, .externalDone): { self.advance(context, next) }
+        case (.presentingCandidates(let id), .presented(let succeeded)):
+            { self.presented(id, succeeded: succeeded, context, then: next) }
+        case (.scheduling, .scheduled(let id, let succeeded)): { self.scheduled(id, succeeded: succeeded, context) }
+        default: nil
+        }
+        guard let resume else { return .idle }
+        state.stage = .ready(content)
+        return resume()
+    }
+
+    // The settings a mode switch asked for.
+    func refreshed(_ configuration: InputSettings?, _ context: InputContext) -> Step {
+        guard let configuration, case .mode(let requested) = context.trigger else { return finish(context) }
+        settings = configuration
+        return mode == requested ? finish(context) : observe(context)
+    }
+
+    // Only the bridge's acceptance of this very request lets the list
+    // authorize candidate actions.
+    func presented(_ id: ListID, succeeded: Bool, _ context: InputContext,
+                   then next: FollowUp) -> Step {
+        if succeeded, case .requested(let list, let reply) = state.candidates, list == id {
+            state.candidates = .shown(list, reply)
+        }
+        return advance(context, next)
+    }
+
+    // A timer that could not be set leaves no reservation behind.
+    func scheduled(_ id: ReservationID, succeeded: Bool, _ context: InputContext) -> Step {
+        if !succeeded, reservation?.id == id { reservation = nil }
+        return finish(context)
+    }
+
+    // A write that started returned. A commit stands whatever arrived
+    // meanwhile, but not its undo.
+    func wrote(_ result: WriteOutcome, _ prior: EditPhase, _ offered: EditPhase,
+               _ write: Destination) -> Step {
+        var plan = write.plan
+        if write.revision != revision { plan.undoID = nil }
+        if plan.splitPrefix && result == .unlocatedPrefix {
+            state.stage = .ready(.remainder(nil))
+        } else if plan.splitPrefix {
+            state.stage = .ready(result == .unconfirmed ? prior : offered)
+        } else if result == .unconfirmed || result == .targetChanged, var mark = offered.mark ?? prior.mark {
+            mark.anchored = true
+            enterRecovery(mark)
+        } else {
+            state.stage = .ready(offered)
+        }
+        let receipt = AppliedCommit(plan, result, prior: prior)
+        return written(plan, result, write.context, then: write.next, original: prior.undoTarget,
+                       receipt: receipt)
+    }
+
+    func receive(_ answer: ServerAnswer, _ call: Exchange, _ prior: EditPhase,
+                 approving original: Committed?) -> Step {
+        state.stage = .ready(prior)
+        guard case .replied(let reply, let protection, let targetValid) = answer else {
+            return cancelled(call, approving: original)
+        }
         let context = call.context
         let kind = call.request.kind
-        if case .cancelledBeforeCall = event {
-            state.stage = .ready(prior)
-            if let original { return rollback(context, original, disconnected: true) }
-            if case .testKey = kind { return send(.key, context) }
-            // The key that asked for any of these is already used.
-            switch kind {
-            case .reconvert, .prepareUndo, .toggleKana: return finish(context)
-            default: break
-            }
-            if context.key != nil && facts.typingTarget == nil { return delegate(context) }
-            return finish(context)
-        }
-        guard case .replied(_, _, let reply, let protection, let targetValid) = event else { return .idle }
-        state.stage = .ready(prior)
         if !targetValid { return discardSession(context) }
         if let original { return approveUndo(reply, of: original, prior, context) }
         if case .testKey = kind, protection == .protected {
@@ -1297,5 +1282,20 @@ final class Core {
             }
         }
         return received(ServerResponse(call, reply), context, then: call.next)
+    }
+
+    // The request never reached the server.
+    func cancelled(_ call: Exchange, approving original: Committed?) -> Step {
+        let context = call.context
+        let kind = call.request.kind
+        if let original { return rollback(context, original, disconnected: true) }
+        if case .testKey = kind { return send(.key, context) }
+        // The key that asked for any of these is already used.
+        switch kind {
+        case .reconvert, .prepareUndo, .toggleKana: return finish(context)
+        default: break
+        }
+        if context.key != nil && facts.typingTarget == nil { return delegate(context) }
+        return finish(context)
     }
 }
