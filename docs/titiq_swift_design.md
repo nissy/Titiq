@@ -195,7 +195,7 @@ Core は対象が一致し未開始なら、実行中への更新と非公開の
 | 選択は読めるが周辺文を読まない欄（Evernote） | 両操作とも読める選択を確認。元の位置から算出した空の挿入位置と違えば書かない |
 | 途中で取得不能、位置・選択・入力先・保護の変化、旧下線の残存 | 制限された欄向けの許可に切り替えない。後続キーに暗黙の許可は持ち越さない |
 
-変換中の Ctrl+N が先頭の文節だけを確定するのは、MS-IME と ATOK のキー表（[ms-ime.tsv](../src/data/keymap/ms-ime.tsv)・[atok.tsv](../src/data/keymap/atok.tsv) の `CommitOnlyFirstSegment`）を選んだ場合に限る。既定の KOTOERI と macOS のキー表では Ctrl+N は `ConvertNext`（次の候補）で、部分確定にならない。この節と検証記録の Ctrl+N の例は、MS-IME のキー表を前提にする（#317）。
+MS-IME と ATOK の標準キー表（[ms-ime.tsv](../src/data/keymap/ms-ime.tsv)・[atok.tsv](../src/data/keymap/atok.tsv) の `CommitOnlyFirstSegment`）では、変換中の Ctrl+N は先頭文節の確定になる。既定のことえりと macOS の標準キー表では、次の候補への移動（`ConvertNext`）になる。この節の Ctrl+N の例は MS-IME のキー表を前提にする（#317）。
 
 **第7回レビューの合意（2026-12-17、[#211](https://github.com/nissy/Titiq/issues/211)）**
 
