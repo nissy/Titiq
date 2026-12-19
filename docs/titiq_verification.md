@@ -340,11 +340,14 @@ findings in the work tree that differ from those at HEAD fails. So commit
 first, run the check to see the ids, then add the trailers with
 `git commit --amend` or a new commit.
 
-The place of a finding is the file and the name of the nearest function, so
-moving a line between overloads, an initializer and an accessor of the same
-name, or into a closure or a condition in the same function keeps its id.
-Neither does the id see a change in meaning that leaves the syntax the same,
-such as negating the condition around it. Copy the same reasons into the PR. Local `check.zsh`
+The place of a finding is the file, the type and the name of the nearest
+`func`. Bodies that are not a `func` (initializers, deinitializers, subscripts,
+every accessor, closures in a type) count as the type alone. So moving a line
+between overloads, between such bodies, or into a closure or a condition in
+the same function keeps its id. An `inout` write rests on what receives the
+field, so changing what is around that call keeps its id too. Neither does the
+id see a change in meaning that leaves the syntax the same, such as negating
+the condition around it. Copy the same reasons into the PR. Local `check.zsh`
 and the manual CI enforce this; without branch protection a merge made
 directly on GitHub is not stopped.
 
