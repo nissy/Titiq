@@ -260,8 +260,8 @@ private struct ExecutionLedger {
     }
 
     // An old reply cannot authorize another operation. Consume its receipt
-    // only for the matching stage, even if the caller reuses the same ID.
-    // The rule is the current operation's (Outcome.answers).
+    // only for the answer to the call it awaits, even if the caller reuses the
+    // same ID: the rule is the current operation's (Outcome.answers).
     mutating func settle(_ token: Token, _ outcome: Outcome) -> Step? {
         guard let entry = pending[token] else { return nil }
         guard outcome.answers(entry.completion, started: entry.started) else { return Step.idle }

@@ -94,32 +94,39 @@ mozc_objc_library(
     ],
 )
 
+# The input sources. Built once into the product and once with the trace
+# words into trace_words_unit_test.
+INPUT_DRIVER_SRCS = [
+    "BridgeReply.swift",
+    "ContractValues.swift",
+    "Contracts.swift",
+    "EditProof.swift",
+    "Executor.swift",
+    "HostAdapter.swift",
+    "InputDriver.swift",
+    "InputState.swift",
+    "Interrupted.swift",
+    "KeyRouting.swift",
+    "MarkLook.swift",
+    "Mode.swift",
+    "MozcLink.swift",
+    "Outcome.swift",
+    "Ownership.swift",
+    "Presentation.swift",
+    "Recovery.swift",
+    "Reply.swift",
+    "ReplyWrites.swift",
+    "Undo.swift",
+    "WritePlan.swift",
+]
+
 swift_library(
     name = "input_driver",
-    srcs = [
-        "BridgeReply.swift",
-        "ContractValues.swift",
-        "Contracts.swift",
-        "EditProof.swift",
-        "Executor.swift",
-        "HostAdapter.swift",
-        "InputDriver.swift",
-        "InputState.swift",
-        "Interrupted.swift",
-        "KeyRouting.swift",
-        "MarkLook.swift",
-        "Mode.swift",
-        "MozcLink.swift",
-        "Outcome.swift",
-        "Ownership.swift",
-        "Presentation.swift",
-        "Recovery.swift",
-        "Reply.swift",
-        "ReplyWrites.swift",
-        "Undo.swift",
-        "WritePlan.swift",
-    ] + select({
-        ":trace_synthetic_input": ["Trace.swift"],
+    srcs = INPUT_DRIVER_SRCS + select({
+        ":trace_synthetic_input": [
+            "Trace.swift",
+            "TraceWords.swift",
+        ],
         "//conditions:default": [],
     }),
     defines = TRACE_DEFINES + select({
@@ -286,6 +293,20 @@ mozc_objc_library(
     deps = [
         ":bridge",
         "//protocol:commands_cc_proto",
+    ],
+)
+
+# The words a trace writes for each event, checked as compiled (#362).
+swift_test(
+    name = "trace_words_unit_test",
+    srcs = INPUT_DRIVER_SRCS + [
+        "TraceWords.swift",
+        "tests/TraceWordsTests.swift",
+    ],
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = [
+        ":bridge",
+        "//mac:split_mark",
     ],
 )
 

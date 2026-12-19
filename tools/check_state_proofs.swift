@@ -57,15 +57,29 @@ extension StateVisitor {
             require(.correction, at: node, Context(node).function == "reduce" && guarded(statements, by: [
                 "active", "owner == token . owner", "let pending = currentReservation", "pending . id == id"
             ], returning: "return . idle"))
-        } else if matches(node.label, "case ( . presentingCandidates ( let id ) , . presented ( let succeeded ) ) :") {
-            // The list ID is the one the presentation was requested for.
-            require(.presentationAnswer, at: node, Context(node).function == "answered"
-                && matches(statements, "{ self . presented ( id , succeeded : succeeded , context , then : next ) }"))
         }
         return .visitChildren
     }
 
+    // Core.presented promotes the list it is given. Its one call is the answer
+    // to that list's own presentation, with the list ID the presentation was
+    // requested for (#362).
+    private static let presentationCase = "case ( . presentingCandidates ( let id ) , . presented ( let succeeded ) ) :"
+
+    private func inPresentationCase(_ node: some SyntaxProtocol) -> Bool {
+        var parent = node.parent
+        while let current = parent, !current.is(FunctionDeclSyntax.self) {
+            if let item = current.as(SwitchCaseSyntax.self) { return matches(item.label, Self.presentationCase) }
+            parent = current.parent
+        }
+        return false
+    }
+
     func checkProof(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
+        if production, Context(node).owner == "Core", matches(node.calledExpression, "presented") {
+            require(.presentationAnswer, at: node, Context(node).function == "answered" && inPresentationCase(node)
+                && matches(node.arguments, "id , succeeded : succeeded , context , then : next"))
+        }
         guard production, matches(node.calledExpression, "host . startTimer"),
               Context(node).owner == "Executor" else { return .visitChildren }
         require(.timer, at: node, node.trailingClosure.map {

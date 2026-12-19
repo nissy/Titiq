@@ -17,21 +17,18 @@ readonly none=9223372036854775807
 # trace word would otherwise turn a judgment unknown or wrong.
 readonly src=${0:A:h:h:h}/src/mac/swift_input
 has() { grep -qF -- "$2" "$src/$1" || { print -u2 -r -- "FAIL $1 lacks $2"; exit 1; } }
-has Trace.swift '"wrote id=\(ordinal.rawValue) outcome=\(result)"'
-has Trace.swift '"replied id=\(id.rawValue) sent='
-has Trace.swift '"send id=\(request.id.rawValue) kind=\(name)"'
-has Trace.swift '"write id=\(plan.ordinal.rawValue) action=\(label(plan.action)) part=\(part) proof='
-has Trace.swift 'if case .prefix(let origin) = outcome { result = "prefix(\(origin.rawValue))" }'
-has Trace.swift 'var result = name(outcome)'
-has Trace.swift 'guard case .completed(_, let outcome) = event else { return label(event) }'
-# A host answer is traced by its case name (#362).
-has Trace.swift 'case .host(let answer): return name(answer)'
-has Trace.swift 'case .finish(let result): return "finish \(result)"'
-has Trace.swift 'case .idle: return "idle"'
-has Trace.swift 'case .openEmptyWordRegister: return "openEmptyWordRegister"'
+has TraceWords.swift '"wrote id=\(ordinal.rawValue) outcome=\(name(outcome))"'
+has TraceWords.swift '"replied id=\(id.rawValue) sent='
+has TraceWords.swift '"send id=\(request.id.rawValue) kind=\(name(request.kind))"'
+has TraceWords.swift '"write id=\(plan.ordinal.rawValue) action=\(label(plan.action)) part=\(part) proof='
+has TraceWords.swift 'guard case .completed(_, let outcome) = event else { return label(event) }'
+# The word of each completion is checked as compiled by trace_words_unit_test (#362).
+has TraceWords.swift 'case .finish(let result): return "finish \(result)"'
+has TraceWords.swift 'case .idle: return "idle"'
+has TraceWords.swift 'case .openEmptyWordRegister: return "openEmptyWordRegister"'
 has Executor.swift 'TitiqTrace("event \(Trace.event(event.kind)) \(core.traceState)")'
 has Executor.swift 'TitiqTrace("step \(Trace.step(step)) \(core.traceState)")'
-has Trace.swift '"replied id=\(id.rawValue) sent=\(reply.sent)'
+has TraceWords.swift '"replied id=\(id.rawValue) sent=\(reply.sent)'
 has HostCalls.mm 'TRACE_END("insert", "length=%lu'
 has IMKController.mm 'TitiqTrace(@"imk.handleEvent");'
 has HostAdapter.swift 'TitiqTrace("write.issued id=\(plan.ordinal.rawValue)")'
