@@ -15,6 +15,8 @@ fi
 git ls-files --cached --others --exclude-standard -z -- 'src/*.swift' > "$scratch/files"
 compiler=$(xcrun --find swiftc)
 host=${compiler:h:h}/lib/swift/host
+# One interpreter invocation keeps both checks on the same parsed trees.
+cat tools/check_state_proofs.swift tools/check_state.swift > "$scratch/state.swift"
 xcrun swift -I "$host" -L "$host" -lSwiftSyntax -lSwiftParser \
-  tools/check_state.swift "$scratch"
+  "$scratch/state.swift" "$scratch"
 python3 tools/check_learning.py

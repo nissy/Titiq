@@ -34,20 +34,53 @@ oldest = f"ResolveLearning ( undo_contexts_ . front ( ) . learning_id , {KEEP} )
 entry = f"ResolveLearning ( entry . learning_id , {KEEP} ) ;"
 
 
+# #342. Each is a short ownership handoff. Check the whole token sequence
+# inside the named method so that a conditional or unreachable copy of the
+# required operation cannot stand in for it. No line numbers or SDK headers.
+HANDOFFS = {
+    "FollowClientRevision": (
+        "expire Undo on a client revision change (#328)",
+        "const commands :: Input & input = command . input ( ) ; "
+        "if ( ! input . has_context ( ) || ! input . context ( ) . has_revision ( ) ) return ; "
+        "if ( ClientRevisionChanged ( command ) ) { ClearUndoContext ( ) ; } "
+        "client_revision_ = input . context ( ) . revision ( ) ;",
+    ),
+    "ClearUndoForCompositionEdit": (
+        "move the last learning ID out before clearing text Undo (#327)",
+        "const uint64_t learning = std :: exchange ( LastCommitLearning ( ) , 0 ) ; "
+        "ClearUndoContext ( ) ; HoldLearningOutsideUndo ( learning ) ;",
+    ),
+    "HoldLearningOutsideUndo": (
+        "release learning under private input or disabled persistence (#330)",
+        f"{finish} {OUTSIDE} = learning_id ; "
+        "if ( ! CanPersistPersonalization ( ) || context_ -> client_context ( ) . is_private_input ( ) ) "
+        f"{{ {finish} }}",
+    ),
+}
+
+
 def violations(stream):
     words = [token for token, _ in stream]
     found = Counter()
     owner = None
     nesting = 0
+    body_start = 0
     for i, (token, line) in enumerate(stream):
         if i >= 2 and words[i-2:i] == ["Session", "::"] and words[i+1:i+2] == ["("] and not nesting:
             owner = token
         if owner:
+            if not nesting and token == "{":
+                body_start = i + 1
             nesting += int(token == "{") - int(token == "}")
             if token == "}" and not nesting:
+                if owner in HANDOFFS:
+                    found[owner] += 1
+                    reason, expected = HANDOFFS[owner]
+                    if words[body_start:i] != expected.split():
+                        yield stream[body_start - 1][1], reason
                 owner = None
 
-        if token not in (OUTSIDE, "undo_contexts_"):
+        if token not in (OUTSIDE, "undo_contexts_", "FollowClientRevision"):
             continue
 
         def at(offset, pattern):
@@ -57,6 +90,18 @@ def violations(stream):
 
         def follows(pattern):
             return at(-len(pattern.split()), pattern)
+
+        if token == "FollowClientRevision":
+            if owner == token:
+                continue  # The definition is checked above.
+            if owner not in ("SendCommand", "SendKeyInternal") or not at(0, "FollowClientRevision ( * command ) ;"):
+                yield line, "follow the revision only on commands that act"
+            elif owner == "SendCommand" and not follows(
+                    "if ( command -> input ( ) . command ( ) . type ( ) != commands :: SessionCommand :: GET_STATUS ) {"):
+                yield line, "GET_STATUS must leave Undo intact (#328)"
+            else:
+                found[f"follow revision in {owner}"] += 1
+            continue
 
         if token == OUTSIDE:
             if at(0, f"{OUTSIDE} ="):
@@ -102,7 +147,8 @@ def violations(stream):
         elif not at(-1, ": undo_contexts_ )"):
             yield line, "unexpected change to the Undo stack"
 
-    for boundary in ("hold", "pop", "clear", "punctuation", "ClearUndoContext", "PushUndoContext",
+    for boundary in (*HANDOFFS, "follow revision in SendKeyInternal", "follow revision in SendCommand",
+                     "hold", "pop", "clear", "punctuation", "ClearUndoContext", "PushUndoContext",
                      "oldest in PushUndoContext", "oldest in CommitBeforeTurningOff"):
         if found[boundary] != 1:
             yield 1, f"expected one learning boundary: {boundary}, found {found[boundary]}"

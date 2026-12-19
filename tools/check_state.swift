@@ -26,6 +26,7 @@ final class Inventory {
     var errors: [String] = []
     var executorRuns = 0
     var recoveries = 0
+    var proofs: [Proof: Int] = [:]
 
     func report(_ rule: String, _ subject: String, at site: Site) {
         let key = Finding(rule: rule, subject: "\(site.file) \(site.scope) \(subject)")
@@ -115,6 +116,7 @@ final class StateVisitor: SyntaxVisitor {
     let inventory: Inventory
     let positions: SourceLocationConverter
     let production: Bool
+    var promotion: SyntaxIdentifier?
 
     init(_ file: String, _ tree: SourceFileSyntax, _ inventory: Inventory) {
         self.file = file
@@ -189,7 +191,16 @@ final class StateVisitor: SyntaxVisitor {
         }
     }
 
+    override func visit(_ node: SwitchCaseSyntax) -> SyntaxVisitorContinueKind {
+        checkProof(node)
+    }
+
+    override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
+        checkProof(node)
+    }
+
     override func visit(_ node: FunctionDeclSyntax) -> SyntaxVisitorContinueKind {
+        checkFunctionProofs(node)
         if production, node.name.text == "enterRecovery", Context(node).owner == "Core" {
             checkRecovery(node)
         }
@@ -303,7 +314,7 @@ final class StateVisitor: SyntaxVisitor {
                 if ["Core.requestCandidates", "Core.leaveOwner"].contains(source.scope) { return }
             } else if call(value, named: "staged") != nil {
                 if source.scope == "Core.stageCandidates" { return }
-            } else if call(value, named: "shown") != nil && source.scope == "Core.complete" {
+            } else if call(value, named: "shown") != nil && value.id == promotion {
                 return
             } else if words(value) == ["nil"], ["Core.withdrawCandidates", "Core.activate"].contains(source.scope) {
                 return
@@ -346,6 +357,9 @@ if current.executorRuns == 0 {
 }
 if current.recoveries != 1 {
     current.errors.append("error: expected one Core.enterRecovery entry point")
+}
+for proof in Proof.allCases where current.proofs[proof] != 1 {
+    current.errors.append("error: missing or duplicate boundary: \(proof.rawValue)")
 }
 current.compare(with: base)
 if !current.errors.isEmpty { exit(1) }
