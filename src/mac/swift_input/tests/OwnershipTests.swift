@@ -16,10 +16,15 @@ struct OwnershipTests {
         let ownership = Ownership<CoreRig>()
         let first: CoreRig, second: CoreRig, third: CoreRig
 
+        // Each input starts with no field, as a new driver does.
         init(live: Bool = false) throws {
             first = try CoreRig(live: live)
             second = try CoreRig(live: live)
             third = try CoreRig(live: live)
+            for rig in [first, second, third] {
+                rig.executor.release()
+                rig.executor.client = nil
+            }
         }
 
         // One IMK call: whichever input it ends runs within it.
@@ -63,6 +68,7 @@ struct OwnershipTests {
             try world.first.key(.character, scriptedReply("にほん"))
             if released { world.lose(world.first) }
             world.first.clearLog()
+            #expect((world.second.executor.client != nil) == bHadField)
             #expect(try world.activate(world.second, next))
         }
         #expect(world.ownership.active === world.second)
@@ -112,12 +118,15 @@ struct OwnershipTests {
         #expect(try world.activate(world.first, field))
         if released { world.lose(world.first) }
         let before = world.second.core.owner
-        world.first.holding.duringStop = { _ in
+        // Where IMK can nest: in leaving a field still there, while Core
+        // leaves it; a field that went away runs nothing but the timer's stop.
+        let nested: (CoreRig) -> Void = { _ in
             do {
                 #expect(try world.activate(world.third, other))
                 if cLeaves { try world.deactivate(world.third, other) }
             } catch { Issue.record(error) }
         }
+        if released { world.first.holding.duringStop = nested } else { world.first.holding.duringDeactivate = nested }
         #expect(try !world.activate(world.second, next))
         #expect(world.second.executor.client !== world.second.client(next))
         #expect(world.second.core.owner == before, "B's Core never took the field")
@@ -138,6 +147,36 @@ struct OwnershipTests {
         #expect(world.ownership.active === world.first)
         #expect(world.ownership.holds(world.first, world.first.client(field)))
         #expect(world.first.holding.leaves == 0)
+    }
+
+    // While A's hold ends, A is activated in another field: the ending
+    // touches neither A's new owner nor its Core, whether the old field
+    // was there (Executor.deactivate) or went away (Executor.release).
+    @Test(arguments: [false, true])
+    func aReentryWhileEndingKeepsTheNewOwner(released: Bool) throws {
+        let world = try World()
+        let old = FakeDocument(), newer = FakeDocument("新欄")
+        #expect(try world.activate(world.first, old))
+        try world.first.key(.character, scriptedReply("にほん"))
+        if released { world.lose(world.first) }
+        world.first.holding.duringStop = { rig in
+            do {
+                #expect(try world.activate(world.first, newer))
+                try rig.key(.character, scriptedReply("い", candidates: samplePage(.conversion, ["胃"], focus: 0)),
+                            character: "i")
+            } catch { Issue.record(error) }
+        }
+        if released {
+            #expect(try !world.activate(world.first, FakeDocument("次欄")), "the newer activation won")
+        } else {
+            try world.deactivate(world.first, old)
+        }
+        let id = try #require(world.first.fields.firstIndex { $0 === newer }).advanced(by: 1)
+        #expect(world.ownership.active === world.first)
+        #expect(world.first.executor.client === world.first.client(newer))
+        #expect(world.first.core.active && world.first.core.owner?.field == FieldID(UInt64(id)))
+        #expect(world.first.holding.leaves == 0)
+        #expect(world.first.executor.candidateTarget != nil, "the new owner's list stays")
     }
 
     // A newer activation of the same field begins while an older one is
@@ -170,6 +209,25 @@ struct OwnershipTests {
         #expect(try world.call { world.ownership.leave(world.first, world.first.client(old)) })
         #expect(world.first.switching == serial)
         #expect(try world.call { world.ownership.take(world.first, world.first.client(new)) })
+    }
+}
+
+// The product's record of an input's fields (InputDriver): a field that
+// went away is not live, and a field keeps its ID.
+extension OwnershipTests {
+    @Test func aFieldThatWentAwayIsNotLive() {
+        let book = FieldBook()
+        var serial: UInt64 = 0
+        let next = { () -> UInt64 in
+            serial += 1
+            return serial
+        }
+        let kept = NSObject()
+        let keptID = book.id(kept, next: next)
+        autoreleasepool { _ = book.id(NSObject(), next: next) }
+        #expect(book.live == [keptID])
+        #expect(book.id(kept, next: next) == keptID)
+        withExtendedLifetime(kept) {}
     }
 }
 

@@ -61,26 +61,32 @@ final class Executor<Host: ExecutorHost> {
         self.core = core
     }
 
-    // The two ways a hold ends, called by Ownership only (#353). Each first
-    // ends the timer and the list of the field, so neither can outlive it.
+    // The two ways a hold ends, called by Ownership only (#353). Each ends
+    // the list and the timer of the field, so neither can outlive it, and
+    // then ends the owner it found before them: an activation nested in
+    // stopping the timer has a new owner, which neither touches.
     // A field still there is left as IMK's deactivation does: Core ends its
     // owner and keeps what a later commit of that owner needs.
     func deactivate(_ field: AnyObject) {
+        let owner = core.owner
         leave()
-        guard let owner = core.owner else { return }
+        guard let owner else { return }
         run(.deactivate(owner), field)
     }
 
     // The field went away without a deactivation (#346): nothing to read,
     // write or run.
     func release() {
+        guard let owner = core.owner else { return leave() }
         leave()
-        core.releaseField()
+        core.releaseField(owner)
     }
 
+    // The list first: a list a nested activation shows while the timer
+    // stops is the new owner's.
     private func leave() {
-        host.stopTimer()
         candidateTarget = nil
+        host.stopTimer()
     }
 
     @discardableResult

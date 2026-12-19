@@ -1025,8 +1025,8 @@ final class Core {
     // the next activation is a change of field (Core.activate): it resets
     // the converter's session and restores and shows the mode, as when the
     // same input moves on from a live field.
-    func releaseField() {
-        guard active, owner != nil else { return }
+    func releaseField(_ target: Owner) {
+        guard active, owner == target else { return }
         _ = endHold()
         state.stage = .ready(.idle(nil))
         _ = withdrawCandidates()  // nothing to hide in a field that is gone

@@ -1,6 +1,8 @@
 // Copyright 2026 Titiq contributors.
 // SPDX-License-Identifier: BSD-3-Clause
 
+import Foundation
+
 // An input that can hold a field: the product's InputDriver, and the
 // tests' CoreRig, which take the same Ownership with the same executor.
 @MainActor
@@ -112,5 +114,31 @@ final class Ownership<Holder: OwnershipHolder> {
         } else {
             holder.executor.release()
         }
+    }
+}
+
+// The fields one input has activated, each with a FieldID that stays the
+// same across its activations. Held weakly: a field that went away is not
+// live (#353).
+@MainActor
+final class FieldBook {
+    private let ids = NSMapTable<AnyObject, NSNumber>(
+        keyOptions: [.weakMemory, .objectPointerPersonality], valueOptions: .strongMemory)
+
+    func id(_ field: AnyObject, next: () -> UInt64) -> FieldID {
+        if let known = ids.object(forKey: field) { return FieldID(known.uint64Value) }
+        let id = next()
+        ids.setObject(NSNumber(value: id), forKey: field)
+        return FieldID(id)
+    }
+
+    // The fields still there. Read through the keys that remain: the table
+    // may keep the value of a key that went away until it tidies itself.
+    var live: Set<FieldID> {
+        var ids = Set<FieldID>()
+        for case let field as AnyObject in self.ids.keyEnumerator() {
+            if let id = self.ids.object(forKey: field) { ids.insert(FieldID(id.uint64Value)) }
+        }
+        return ids
     }
 }

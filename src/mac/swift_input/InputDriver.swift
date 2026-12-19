@@ -16,8 +16,7 @@ public final class InputDriver: NSObject {
     private static func next() -> UInt64 { ownership.next() }
 
     private let controller = ControllerID(InputDriver.next())
-    private let fields = NSMapTable<AnyObject, NSNumber>(
-        keyOptions: [.weakMemory, .objectPointerPersonality], valueOptions: .strongMemory)
+    private let fields = FieldBook()
     private let link: MozcLink
     private(set) lazy var executor = Executor(host: self, core: Core())
     private var core: Core { executor.core }
@@ -78,15 +77,10 @@ public final class InputDriver: NSObject {
     @objc(activate:)
     public func activate(_ sender: AnyObject) {
         guard Self.ownership.take(self, sender) else { return }
-        let field = fields.object(forKey: sender)?.uint64Value ?? Self.next()
-        fields.setObject(NSNumber(value: field), forKey: sender)
-        let owner = Owner(controller: controller, field: FieldID(field),
+        let owner = Owner(controller: controller, field: fields.id(sender, next: Self.next),
                           activation: ActivationID(Self.next()))
         executor.client = sender
-        let live = Set(fields.objectEnumerator()?.allObjects.compactMap {
-            ($0 as? NSNumber).map { FieldID($0.uint64Value) }
-        } ?? [])
-        run(.activate(owner, live: live), sender)
+        run(.activate(owner, live: fields.live), sender)
     }
 
     private func owns(_ owner: Owner, _ sender: AnyObject) -> Bool {
