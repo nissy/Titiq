@@ -339,7 +339,6 @@ void MKInitialize() {
   NSMutableDictionary* document = [NSMutableDictionary dictionary];
   google::protobuf::FieldMask mask;
   for (NSString* path in changes) {
-    if ([path isEqual:@"startup"]) continue;
     std::vector<const FieldDescriptor*> fields;
     if (!Mask::GetFieldDescriptors(Config::descriptor(), Utf8(path), &fields)) return @"設定項目が見つかりません。";
     NSArray<NSString*>* parts = [path componentsSeparatedByString:@"."];
@@ -479,11 +478,6 @@ void MKInitialize() {
     case Output::CONFIG_UPDATE_CONFLICT: return @"ほかで設定が変更されました。再読み込みしてから変更してください。";
     case Output::CONFIG_UPDATE_UNKNOWN: _snapshot.reset(); return @"保存結果が不明です。再読み込みしてください。";
     default: return @"設定サーバーに保存できませんでした。";
-  }
-  NSNumber* startup = changes[@"startup"];
-  if (startup && startup.boolValue != [self isLoginItemEnabled]) {
-    if (![self setLoginItemEnabled:startup.boolValue])
-      return @"設定を保存しましたが、ログイン項目を変更できませんでした。";
   }
   return nil;
 }

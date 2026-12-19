@@ -296,17 +296,17 @@ extension SettingsLifecycleTest {
             defer { page.close() }
             let login = "ログイン時に準備しておく（最初の入力を速くする）"
             client.actual = true
-            XCTAssertTrue(store.updateLoginItem(initial: false))
+            XCTAssertTrue(store.updateLoginItem())
             settle()
             XCTAssertTrue(try checked(login, in: page))
             XCTAssertEqual(client.calls, [])
             try press(login, in: page)
-            XCTAssertFalse(store.updateLoginItem(initial: true))
+            XCTAssertFalse(store.updateLoginItem())
             client.accept = true
-            XCTAssertTrue(store.updateLoginItem(initial: true))
+            XCTAssertTrue(store.updateLoginItem())
             XCTAssertEqual(client.calls, [false, false])
             client.actual = false
-            XCTAssertTrue(store.updateLoginItem(initial: true))
+            XCTAssertTrue(store.updateLoginItem())
             XCTAssertEqual(client.calls, [false, false])
         }
     }
@@ -318,14 +318,13 @@ extension SettingsLifecycleTest {
             let page = pageWindow(InactivePage(store: store, category: .general))
             defer { page.close() }
             let login = "ログイン時に準備しておく（最初の入力を速くする）"
-            if try checked(login, in: page) { try press(login, in: page) }
-            store.markLoginItemApplied()
+            XCTAssertFalse(try checked(login, in: page))
             client.actual = true
             XCTAssertTrue(store.updateLoginItem())
             settle()
             XCTAssertTrue(try checked(login, in: page))
             XCTAssertEqual(client.calls, [])
-            store.markLoginItemApplied()
+            // Taken in from the system, the shown value is the baseline.
             try press(login, in: page)
             XCTAssertFalse(store.updateLoginItem())
             XCTAssertFalse(try checked(login, in: page))
