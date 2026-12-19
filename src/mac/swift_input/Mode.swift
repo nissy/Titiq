@@ -123,8 +123,11 @@ extension Core {
 
     func launchTool(_ frame: InputContext) -> Step {
         guard let tool = facts.reply?.launchTool else { return schedule(frame) }
-        if tool == .wordRegister { return registerWord(frame) }
-        return external(.launch(tool), frame, then: .callback)
+        switch tool {
+        case .config: return external(.launch(.config), frame, then: .callback)
+        case .dictionary: return external(.launch(.dictionary), frame, then: .callback)
+        case .wordRegister: return registerWord(frame)
+        }
     }
 
     func schedule(_ frame: InputContext) -> Step {
@@ -157,10 +160,6 @@ extension Core {
 
     func dispatch(_ callback: Reply.Callback, _ frame: InputContext) -> Step {
         facts.reply = nil
-        if callback.isCorrection {
-            guard phase.mark != nil else { return finish(frame) }
-            return send(.correct(callback), frame)
-        }
         switch callback.action {
         case .reconvert:
             guard case .idle = phase else { return finish(frame) }
@@ -168,8 +167,11 @@ extension Core {
             return reedit(frame)
         case .undo:
             return undo(frame)
+        case .correction:
+            guard phase.mark != nil else { return finish(frame) }
+            return send(.correct(callback), frame)
+        case .other: return send(.callback(callback), frame)
         case nil: return finish(frame)
-        case .correction, .other: return send(.callback(callback), frame)
         }
     }
 }

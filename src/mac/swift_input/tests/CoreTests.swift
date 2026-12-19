@@ -15,13 +15,12 @@ func scriptedReply(_ mark: String? = nil, commit: String? = nil,
                    cursorOffset: Int32? = nil, preeditCursor: UInt32? = nil, live: Bool? = nil,
                    precedingLength: UInt32? = nil, replayKeyAfterCommit: Bool? = nil) -> Reply {
     let result = commit.map {
-        Reply.Commit(type: 1, text: $0, key: nil, cursorOffset: cursorOffset, undoID: undoID)
+        Reply.Commit(text: $0, key: nil, cursorOffset: cursorOffset, undoID: undoID)
     }
     let preedit = mark.map { text in
         let count = UInt32(text.unicodeScalars.count)
-        let segment = Reply.Segment(annotation: 1, value: text, scalarCount: count,
-                                    key: nil, pendingRoman: nil, correctedReading: nil,
-                                    readingCorrectionType: nil)
+        let segment = Reply.Segment(highlighted: false, value: text, scalarCount: count,
+                                    key: nil, pendingRoman: nil, correctedReading: nil)
         return Reply.Preedit(cursor: preeditCursor ?? count, highlightedPosition: nil, toggleable: nil,
                              segments: [segment])
     }

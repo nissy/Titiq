@@ -162,7 +162,7 @@ struct SelectedText: Equatable, Sendable {
     }
 }
 
-enum CandidateCategory: Int32, Sendable {
+enum CandidateCategory: Sendable {
     case conversion, prediction, suggestion, transliteration, usage
 }
 
@@ -186,7 +186,7 @@ struct CandidatePage: Sendable {
 // The renderer must echo the identity of the presented list, even when a
 // later activation shows the same category, candidate ID and spelling.
 struct CandidateAction: Sendable {
-    enum Kind: Int32, Sendable {
+    enum Kind: Sendable {
         case select, highlight, submit, pin, unpin
     }
 
@@ -328,8 +328,21 @@ enum Proof: Sendable {
     case selection(SelectedText, Protection)
 }
 
+// The tools a reply launches as they are. The word register is never one of
+// them: it opens through registerWord, which decides its text (#261).
+enum LaunchTool: Sendable {
+    case config, dictionary
+
+    var tool: Reply.Tool {
+        switch self {
+        case .config: .config
+        case .dictionary: .dictionary
+        }
+    }
+}
+
 enum ExternalAction: Sendable {
-    case open(String), launch(Reply.Tool)
+    case open(String), launch(LaunchTool)
     case registerWord(selection: String?)
 
     // The launch for Step.openEmptyWordRegister, decided by the same rule.
@@ -343,7 +356,7 @@ enum ExternalAction: Sendable {
     func launch(current: Bool, normal: Bool) -> (tool: Reply.Tool, selection: String?)? {
         switch self {
         case .open: nil
-        case .launch(let tool): current ? (tool, nil) : nil
+        case .launch(let tool): current ? (tool.tool, nil) : nil
         case .registerWord(let selection): (.wordRegister, current && normal ? selection : nil)
         }
     }

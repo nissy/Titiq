@@ -14,6 +14,7 @@
 #include <string>
 
 #import "mac/renderer_receiver.h"
+#include "mac/swift_input/BridgeNames.h"
 #include "mac/swift_input/RendererLayout.h"
 #include "protocol/candidate_window.pb.h"
 #include "protocol/commands.pb.h"
@@ -36,15 +37,14 @@ using mozc::commands::SessionCommand;
 // field owns its windows; the driver tells each bridge through `owner`.
 RendererReceiver *receiver;
 
-NSString *ModeIdentifier(int32_t mode) {
+NSString *ModeIdentifier(TitiqInputMode mode) {
   switch (mode) {
-    case mozc::commands::DIRECT:
-    case mozc::commands::HALF_ASCII: return @"com.apple.inputmethod.Roman";
-    case mozc::commands::HIRAGANA: return @"com.apple.inputmethod.Japanese";
-    case mozc::commands::FULL_KATAKANA: return @"com.apple.inputmethod.Japanese.Katakana";
-    case mozc::commands::HALF_KATAKANA: return @"com.apple.inputmethod.Japanese.HalfWidthKana";
-    case mozc::commands::FULL_ASCII: return @"com.apple.inputmethod.Japanese.FullWidthRoman";
-    default: return nil;
+    case TitiqInputModeDirect:
+    case TitiqInputModeHalfASCII: return @"com.apple.inputmethod.Roman";
+    case TitiqInputModeHiragana: return @"com.apple.inputmethod.Japanese";
+    case TitiqInputModeFullKatakana: return @"com.apple.inputmethod.Japanese.Katakana";
+    case TitiqInputModeHalfKatakana: return @"com.apple.inputmethod.Japanese.HalfWidthKana";
+    case TitiqInputModeFullASCII: return @"com.apple.inputmethod.Japanese.FullWidthRoman";
   }
 }
 
@@ -230,14 +230,20 @@ uint64_t PreeditOffset(NSString *text, uint32_t points) {
   return client && owner && owner(client);
 }
 
-+ (NSNumber *)modeForIdentifier:(id)value {
-  if (![value isKindOfClass:NSString.class]) return nil;
-  // A Roman request arrives as HALF_ASCII. The Core checks the mark to
-  // decide whether this is a request for direct input.
-  for (int32_t mode = mozc::commands::HIRAGANA; mode < mozc::commands::NUM_OF_COMPOSITIONS; ++mode) {
-    if ([value isEqualToString:ModeIdentifier(mode)]) return @(mode);
++ (BOOL)mode:(TitiqInputMode *)mode forIdentifier:(id)value {
+  if (![value isKindOfClass:NSString.class]) return NO;
+  // A Roman request arrives as half ASCII, never as direct input (which
+  // shares its identifier). The Core checks the mark to decide whether this
+  // is a request for direct input.
+  for (const TitiqInputMode candidate :
+       {TitiqInputModeHiragana, TitiqInputModeFullKatakana, TitiqInputModeHalfASCII,
+        TitiqInputModeFullASCII, TitiqInputModeHalfKatakana}) {
+    if ([value isEqualToString:ModeIdentifier(candidate)]) {
+      *mode = candidate;
+      return YES;
+    }
   }
-  return nil;
+  return NO;
 }
 
 - (BOOL)current:(id)client {
@@ -260,7 +266,7 @@ uint64_t PreeditOffset(NSString *text, uint32_t points) {
   return [self current:client];
 }
 
-- (BOOL)selectMode:(int32_t)mode client:(id)client {
+- (BOOL)selectMode:(TitiqInputMode)mode client:(id)client {
   NSString *identifier = ModeIdentifier(mode);
   if (!identifier || ![self current:client]) return NO;
   @try {
@@ -532,7 +538,9 @@ uint64_t PreeditOffset(NSString *text, uint32_t points) {
                                             length:command.text().size()
                                           encoding:NSUTF8StringEncoding];
   if (!value) return;
-  [sink_ receiveList:*list_ action:action category:static_cast<int32_t>(rows_->category())
+  const auto category = titiq::names::CandidateCategory(rows_->category());
+  if (!category) return;
+  [sink_ receiveList:*list_ action:action category:*category
            identifier:command.id() value:value client:client];
 }
 

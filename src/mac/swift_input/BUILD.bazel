@@ -36,9 +36,14 @@ mozc_cc_library(
     deps = ["//protocol:renderer_cc_proto"],
 )
 
+# A bridge enum is closed (BridgeTypes.h): a case added to one must fail
+# every C++ switch that misses it, as it fails Swift's (#356).
+BRIDGE_COPTS = ["-Werror=switch"]
+
 mozc_objc_library(
     name = "bridge",
     srcs = [
+        "BridgeNames.h",
         "HostCalls.mm",
         "MozcBridge.mm",
         "RendererBridge.mm",
@@ -57,6 +62,7 @@ mozc_objc_library(
         ":trace_synthetic_input": ["Trace.h"],
         "//conditions:default": [],
     }),
+    copts = BRIDGE_COPTS,
     defines = TRACE_DEFINES,
     enable_modules = True,
     module_name = "TitiqBridge",
@@ -174,13 +180,14 @@ mozc_objc_test(
     name = "renderer_bridge_test",
     size = "small",
     srcs = [
+        "BridgeNames.h",
         "BridgeTypes.h",
         "HostCalls.h",
         "HostCalls.mm",
         "RendererBridge.mm",
         "tests/RendererBridge_test.mm",
     ],
-    copts = ["-DTITIQ_VERIFY_INSTANCE"],
+    copts = BRIDGE_COPTS + ["-DTITIQ_VERIFY_INSTANCE"],
     sdk_frameworks = [
         "AppKit",
         "Carbon",
@@ -285,6 +292,7 @@ swift_test(
     name = "input_contract_test",
     srcs = [
         "GeneratedMatrix.swift",
+        "tests/BridgeNameTests.swift",
         "tests/CandidateDisplayTests.swift",
         "tests/ContractTests.swift",
         "tests/CoreTests.swift",

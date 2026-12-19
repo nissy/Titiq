@@ -4,40 +4,101 @@
 import Foundation
 import TitiqBridge
 
-// Wire numbers from protocol/commands.proto. An omitted mode never implies
-// direct input, and an unrecognized error never implies successful delivery.
+// The bridge's names and Core's, case by case: no protobuf number crosses
+// the boundary (#345, #356). The bridge maps the protobuf enums to its own by
+// name (BridgeNames.h); these map its own to Core's. An enum field the bridge
+// left out stays nil: an omitted mode never implies direct input. Each enum
+// the bridge names is closed, so every switch here lists all its cases.
 extension InputMode {
-    var wireValue: Int32 {
-        switch self {
-        case .direct: return 0
-        case .hiragana: return 1
-        case .fullKatakana: return 2
-        case .halfASCII: return 3
-        case .fullASCII: return 4
-        case .halfKatakana: return 5
+    init(_ raw: TitiqInputMode) {
+        switch raw {
+        case .direct: self = .direct
+        case .hiragana: self = .hiragana
+        case .fullKatakana: self = .fullKatakana
+        case .halfASCII: self = .halfASCII
+        case .fullASCII: self = .fullASCII
+        case .halfKatakana: self = .halfKatakana
         }
     }
 
-    init?(wireValue: Int32) {
-        guard let mode = Self.allCases.first(where: { $0.wireValue == wireValue }) else { return nil }
-        self = mode
+    // The bridge enum's own values: one held in an NSNumber, or nil.
+    init?(bridged value: NSNumber?) {
+        guard let value, let raw = TitiqInputMode(rawValue: value.int32Value) else { return nil }
+        self.init(raw)
+    }
+
+    var bridged: TitiqInputMode {
+        switch self {
+        case .direct: .direct
+        case .hiragana: .hiragana
+        case .fullKatakana: .fullKatakana
+        case .halfASCII: .halfASCII
+        case .fullASCII: .fullASCII
+        case .halfKatakana: .halfKatakana
+        }
     }
 }
 
+// An error the bridge could not name is a failure: it never reads as success.
 extension Reply.Error {
-    init(wireValue: Int32) {
-        switch wireValue {
-        case 0: self = .success
-        case 1: self = .failure
-        case 2: self = .restoreFailed
-        default: self = .unknown(wireValue)
+    init(_ raw: TitiqReplyError) {
+        switch raw {
+        case .success: self = .success
+        case .failure: self = .failure
+        case .restoreFailed: self = .restoreFailed
+        case .other: self = .other
+        }
+    }
+}
+
+extension CandidateCategory {
+    init(_ raw: TitiqCandidateCategory) {
+        switch raw {
+        case .conversion: self = .conversion
+        case .prediction: self = .prediction
+        case .suggestion: self = .suggestion
+        case .transliteration: self = .transliteration
+        case .usage: self = .usage
+        }
+    }
+
+    var bridged: TitiqCandidateCategory {
+        switch self {
+        case .conversion: .conversion
+        case .prediction: .prediction
+        case .suggestion: .suggestion
+        case .transliteration: .transliteration
+        case .usage: .usage
+        }
+    }
+}
+
+extension CandidateAction.Kind {
+    init(_ raw: TitiqRowAction) {
+        switch raw {
+        case .select: self = .select
+        case .highlight: self = .highlight
+        case .submit: self = .submit
+        case .pin: self = .pin
+        case .unpin: self = .unpin
+        }
+    }
+
+    var bridged: TitiqRowAction {
+        switch self {
+        case .select: .select
+        case .highlight: .highlight
+        case .submit: .submit
+        case .pin: .pin
+        case .unpin: .unpin
         }
     }
 }
 
 extension CandidatePage {
     init(_ page: TitiqCandidatePage) {
-        category = page.category.flatMap { CandidateCategory(rawValue: $0.int32Value) }
+        category = page.category.flatMap { TitiqCandidateCategory(rawValue: $0.int32Value) }
+            .map(CandidateCategory.init)
         rows = page.rows.map {
             CandidateRow(index: $0.index, id: $0.candidateID?.int32Value, value: $0.value,
                          pinned: $0.pinned?.boolValue, pinEligible: $0.pinEligible?.boolValue)
@@ -63,35 +124,34 @@ extension Reply {
     init(_ raw: TitiqKeyReply) {
         sent = raw.sent
         sessionID = raw.sessionID?.uint64Value
-        error = raw.errorCode.map { Error(wireValue: $0.int32Value) }
+        error = raw.errorCode.map { TitiqReplyError(rawValue: $0.int32Value).map(Error.init) ?? .other }
         consumed = raw.consumed?.boolValue
         privateInput = raw.privateInput?.boolValue
-        mode = raw.mode.flatMap { InputMode(wireValue: $0.int32Value) }
+        mode = InputMode(bridged: raw.mode)
         status = raw.status.map { value in
             Status(activated: value.activated?.boolValue,
-                   mode: value.mode.flatMap { InputMode(wireValue: $0.int32Value) },
-                   comebackMode: value.comebackMode.flatMap { InputMode(wireValue: $0.int32Value) },
+                   mode: InputMode(bridged: value.mode),
+                   comebackMode: InputMode(bridged: value.comebackMode),
                    undoAvailable: value.undoAvailable?.boolValue)
         }
         result = raw.result.map {
-            Commit(type: raw.resultType?.int32Value, text: $0, key: raw.resultKey,
+            Commit(text: $0, key: raw.resultKey,
                    cursorOffset: raw.resultCursorOffset?.int32Value, undoID: raw.undoID?.uint64Value)
         }
         preedit = raw.segments.map { segments in
             Preedit(cursor: raw.cursor?.uint32Value,
                     highlightedPosition: raw.highlightedPosition?.uint32Value,
                     toggleable: raw.toggleable?.boolValue, segments: segments.map {
-                        Segment(annotation: $0.annotation, value: $0.value, scalarCount: $0.valueLength,
+                        Segment(highlighted: $0.highlighted, value: $0.value, scalarCount: $0.valueLength,
                                 key: $0.key, pendingRoman: $0.pendingRoman?.boolValue,
-                                correctedReading: $0.correctedReading,
-                                readingCorrectionType: $0.readingCorrectionType?.int32Value)
+                                correctedReading: $0.correctedReading)
                     })
         }
         deletion = raw.hasDeletion ? Deletion(offset: raw.deletionOffset?.int32Value,
                                                length: raw.deletionLength?.int32Value) : nil
         candidates = raw.candidates.map(CandidatePage.init)
         callback = raw.callback.map(Callback.init)
-        launchTool = raw.launchTool.flatMap { TitiqTool(rawValue: $0.int32Value) }.flatMap(Tool.init)
+        launchTool = raw.launchTool.flatMap { TitiqTool(rawValue: $0.int32Value) }.map(Tool.init)
         url = raw.url
         live = Live(conversion: raw.liveConversion?.boolValue,
                     pending: raw.liveConversionPending?.boolValue,
@@ -103,7 +163,6 @@ extension Reply {
     }
 }
 
-// The bridge's names and Core's, case by case: no numbers cross.
 extension Reply.CallbackAction {
     init(_ raw: TitiqCallbackAction) {
         switch raw {
@@ -111,18 +170,16 @@ extension Reply.CallbackAction {
         case .reconvert: self = .reconvert
         case .undo: self = .undo
         case .other: self = .other
-        @unknown default: self = .other
         }
     }
 }
 
 extension Reply.Tool {
-    init?(_ raw: TitiqTool) {
+    init(_ raw: TitiqTool) {
         switch raw {
         case .config: self = .config
         case .dictionary: self = .dictionary
         case .wordRegister: self = .wordRegister
-        @unknown default: return nil
         }
     }
 

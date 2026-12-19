@@ -216,6 +216,24 @@ extension ToolAndDisplayTests {
         #expect(!(with?.text.contains("新") ?? true))
     }
 
+    // The control of .recovering (#356): set up the same way, a result that
+    // arrives once the next key ended the recovery is written. Only the
+    // recovery refused it.
+    @MainActor
+    @Test(arguments: [false, true])
+    func toolResultAfterTheRecoveryIsWritten(live: Bool) throws {
+        let rig = try CoreRig(live: live)
+        rig.nextWriteUnconfirmed = true
+        try rig.key(.character, scriptedReply("にほん", live: live))
+        guard case .recovering = rig.core.phase else { Issue.record("no recovery \(rig.log)"); return }
+        try rig.key(.character, scriptedReply("にほんご", live: live))
+        if case .recovering = rig.core.phase { Issue.record("still recovering \(rig.log)"); return }
+        let before = rig.writes.count
+        try rig.notify(.toolResult(rig.owner, scriptedReply(commit: "新", consumed: nil)))
+        #expect(rig.writes.count > before)
+        #expect(rig.document.text.contains("新") && rig.document.mark == nil, "\(rig.document.text)")
+    }
+
     @MainActor
     private func nextKey(live: Bool, arrival: RejectedToolResult, deliver: Bool) throws -> Outcome? {
         let rig = try CoreRig(live: live)

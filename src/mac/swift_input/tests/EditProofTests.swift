@@ -171,11 +171,11 @@ struct EditProofTests {
         throw CoreRig.Failure.unterminated
     }
 
-    private func segment(_ value: String, _ annotation: Int32, key: String? = nil,
+    private func segment(_ value: String, highlighted: Bool = false, key: String? = nil,
                          scalarCount: UInt32? = nil) -> Reply.Segment {
-        Reply.Segment(annotation: annotation, value: value,
+        Reply.Segment(highlighted: highlighted, value: value,
                       scalarCount: scalarCount ?? UInt32(value.unicodeScalars.count),
-                      key: key, pendingRoman: nil, correctedReading: nil, readingCorrectionType: nil)
+                      key: key, pendingRoman: nil, correctedReading: nil)
     }
 
     private func conversion(_ segments: [Reply.Segment], cursor: UInt32, live: Bool) -> Reply {
@@ -219,7 +219,7 @@ struct EditProofTests {
     func focusedClauseUsesTheCurrentReplyRatherThanThePreference(live: Bool, afterPreview: Bool) throws {
         let rig = try CoreRig(live: live)
         let client = ProofClient()
-        let clauses = [segment("どういう", 2), segment("こと", 1)]
+        let clauses = [segment("どういう", highlighted: true), segment("こと")]
         if afterPreview {
             let preview = conversion(clauses, cursor: 4, live: true)
             let mark = try applyMark(preview, to: rig, client: client, text: "どういうこと", cursor: NSNotFound)
@@ -243,7 +243,7 @@ struct EditProofTests {
         #expect(empty == .consumed)
         #expect(client.writes == 0)
         #expect(client.mark.location == NSNotFound)
-        let reply = conversion([segment("a", 1), segment("bc", 2), segment("def", 0, scalarCount: 2)],
+        let reply = conversion([segment("a"), segment("bc", highlighted: true), segment("def", scalarCount: 2)],
                                cursor: 0, live: false)
         let mark = try applyMark(reply, to: rig, client: client, text: "abcdef", cursor: 0)
         verifyUnderline(mark, in: 0..<1, focused: false)
@@ -258,7 +258,7 @@ struct EditProofTests {
         let client = ProofClient()
         let emoji = scriptedReply("😀あ", preeditCursor: 1)
         _ = try applyMark(emoji, to: rig, client: client, text: "😀あ", cursor: 2)
-        let reply = conversion([segment("😀", 1), segment("bc", 2), segment("def", 0)], cursor: 1, live: false)
+        let reply = conversion([segment("😀"), segment("bc", highlighted: true), segment("def")], cursor: 1, live: false)
         let mark = try applyMark(reply, to: rig, client: client, text: "😀bcdef", cursor: 2)
         verifyUnderline(mark, in: 0..<2, focused: false)
         verifyUnderline(mark, in: 2..<4, focused: true)
@@ -269,7 +269,7 @@ struct EditProofTests {
     @Test func liveSelectionDoesNotRequireReadingAndDisplayLengthsToAgree() throws {
         let rig = try CoreRig(live: true)
         let client = ProofClient()
-        let reply = conversion([segment("愛", 2, key: "あい")], cursor: 2, live: true)
+        let reply = conversion([segment("愛", highlighted: true, key: "あい")], cursor: 2, live: true)
         let mark = try applyMark(reply, to: rig, client: client, text: "愛", cursor: NSNotFound)
         verifyUnderline(mark, in: 0..<1, focused: false)
     }
@@ -279,7 +279,7 @@ struct EditProofTests {
     @Test func liveOutputThenCompositionRestoresTheSpecifiedSelection() throws {
         let rig = try CoreRig(live: true)
         let client = ProofClient()
-        let reply = conversion([segment("愛", 2)], cursor: 1, live: true)
+        let reply = conversion([segment("愛", highlighted: true)], cursor: 1, live: true)
         let mark = try applyMark(reply, to: rig, client: client, text: "愛", cursor: NSNotFound)
         verifyUnderline(mark, in: 0..<1, focused: false)
         _ = try applyMark(scriptedReply("あ"), to: rig, client: client, text: "あ", cursor: 1)

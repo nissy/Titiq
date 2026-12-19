@@ -49,34 +49,25 @@ struct ReplyTests {
     }
 
     private func writes(sent: Bool = true, consumed: Bool? = true,
-                        error: Int32? = nil, result: String? = nil, mark: String? = nil,
+                        error: Reply.Error? = nil, result: String? = nil, mark: String? = nil,
                         cursor: UInt32? = nil, replacing: Bool = true) -> ReplyWrites {
         let commit = result.map {
-            Reply.Commit(type: 1, text: $0, key: nil, cursorOffset: nil, undoID: nil)
+            Reply.Commit(text: $0, key: nil, cursorOffset: nil, undoID: nil)
         }
         let preedit = mark.map { text in
-            let segment = Reply.Segment(annotation: 1, value: text,
+            let segment = Reply.Segment(highlighted: false, value: text,
                                         scalarCount: UInt32(text.unicodeScalars.count),
-                                        key: nil, pendingRoman: nil, correctedReading: nil,
-                                        readingCorrectionType: nil)
+                                        key: nil, pendingRoman: nil, correctedReading: nil)
             return Reply.Preedit(cursor: cursor, highlightedPosition: nil, toggleable: nil,
                                  segments: [segment])
         }
         let live = Reply.Live(conversion: nil, pending: nil, reading: nil,
                               correctionPending: nil, precedingTextRequestLength: nil)
-        let reply = Reply(sent: sent, sessionID: nil, error: error.map(Reply.Error.init(wireValue:)),
+        let reply = Reply(sent: sent, sessionID: nil, error: error,
                           consumed: consumed, privateInput: nil, mode: nil, status: nil,
                           result: commit, preedit: preedit, deletion: nil, candidates: nil,
                           callback: nil, live: live, replayKeyAfterCommit: nil)
         return ReplyWrites(reply, replacing: replacing)
-    }
-
-    @Test func unknownValuesDoNotEnableDirectInputOrReportSuccess() {
-        #expect(InputMode(wireValue: 0) == .direct)
-        #expect(InputMode(wireValue: 3) == .halfASCII)
-        #expect(InputMode(wireValue: 6) == nil)
-        #expect(Reply.Error(wireValue: 2) == .restoreFailed)
-        #expect(Reply.Error(wireValue: 20) == .unknown(20))
     }
 
     @Test func firstMarkAndReturnAreSeparateOperations() {
@@ -106,7 +97,7 @@ struct ReplyTests {
     }
 
     @Test func failedAndUnconsumedRepliesDoNotClearTheMark() {
-        for outcome in [writes(sent: false), writes(error: 2), writes(consumed: nil),
+        for outcome in [writes(sent: false), writes(error: .restoreFailed), writes(consumed: nil),
                         writes(consumed: false), writes(mark: "い", cursor: 2)] {
             switch outcome {
             case .none, .unresolved: break

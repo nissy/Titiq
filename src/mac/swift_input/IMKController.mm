@@ -129,8 +129,8 @@
 #endif
   if (![self ownsInput:sender]) return;
   [[maybe_unused]] const uint64_t serial = driver_.switching;
-  NSNumber *mode = [TitiqRendererBridge modeForIdentifier:value];
-  if (mode) [driver_ mode:mode.intValue client:sender];
+  TitiqInputMode mode;
+  if ([TitiqRendererBridge mode:&mode forIdentifier:value]) [driver_ mode:mode client:sender];
 #ifndef TITIQ_VERIFY_INSTANCE
   if (serial == driver_.switching && [self ownsInput:sender]) {
     [super setValue:value forTag:tag client:sender];
@@ -158,13 +158,14 @@
   if (sender && sender == [self client]) [driver_ commit:sender];
 }
 
-- (void)receiveList:(uint64_t)list action:(TitiqRowAction)action category:(int32_t)category
+- (void)receiveList:(uint64_t)list action:(TitiqRowAction)action
+           category:(TitiqCandidateCategory)category
          identifier:(int32_t)identifier value:(NSString *)value client:(id)client {
 #if TITIQ_SWIFT_TRACE
   TitiqTrace(@"imk.receiveList");
 #endif
   if (![self ownsInput:client]) return;
-  [driver_ candidate:list kind:static_cast<int32_t>(action) category:category
+  [driver_ candidate:list kind:action category:category
           identifier:identifier value:value client:client];
 }
 

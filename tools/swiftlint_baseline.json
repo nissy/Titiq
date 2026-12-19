@@ -62,7 +62,7 @@
  {
   "file": "src/mac/swift_input/InputDriver.swift",
   "rule": "function_parameter_count",
-  "text": "public func select(_ id: UInt64, kind: Int32, category: Int32, identifier: Int32,",
+  "text": "public func select(_ id: UInt64, kind: TitiqRowAction, category: TitiqCandidateCategory,",
   "value": 6
  },
  {

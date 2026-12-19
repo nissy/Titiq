@@ -89,7 +89,7 @@ class SwiftMozcBridgeTest : public ::testing::Test {
                                                             privateInput:nil
                                                                 vertical:NO
                                                       suppressSuggestion:NO];
-    [bridge_ key:key test:NO mode:mozc::commands::HIRAGANA context:context];
+    [bridge_ key:key test:NO mode:TitiqInputModeHiragana context:context];
     testing::Mock::VerifyAndClearExpectations(mock_);
     EXPECT_EQ(sent.key_code(), 'a');
     return sent.key_string();
@@ -156,6 +156,88 @@ TEST_F(SwiftMozcBridgeTest, SuppressionOutlastsRepeatedConfigReads) {
       EXPECT_EQ(bridge_.liveConversion, live && !suppress);
       EXPECT_TRUE(bridge_.correctionContext);
     }
+  }
+}
+
+// What the bridge sends for each of its own values, by the protobuf name
+// (#356): each direction on its own, so a mix-up made the same way both
+// ways cannot pass.
+TitiqKeyContext *EmptyContext() {
+  return [[TitiqKeyContext alloc] initWithRevision:0
+                                            secure:NO
+                                         preceding:nil
+                                        correction:nil
+                                      privateInput:nil
+                                          vertical:NO
+                                suppressSuggestion:NO];
+}
+
+TEST_F(SwiftMozcBridgeTest, ModesAreSentByName) {
+  const std::pair<TitiqInputMode, mozc::commands::CompositionMode> modes[] = {
+      {TitiqInputModeDirect, mozc::commands::DIRECT},
+      {TitiqInputModeHiragana, mozc::commands::HIRAGANA},
+      {TitiqInputModeFullKatakana, mozc::commands::FULL_KATAKANA},
+      {TitiqInputModeHalfASCII, mozc::commands::HALF_ASCII},
+      {TitiqInputModeFullASCII, mozc::commands::FULL_ASCII},
+      {TitiqInputModeHalfKatakana, mozc::commands::HALF_KATAKANA},
+  };
+  TitiqMappedKey *key = [bridge_ mapEvent:[NSEvent keyEventWithType:NSEventTypeKeyDown
+                                                           location:NSZeroPoint
+                                                      modifierFlags:0
+                                                          timestamp:0
+                                                       windowNumber:0
+                                                            context:nil
+                                                         characters:@"a"
+                                        charactersIgnoringModifiers:@"a"
+                                                          isARepeat:NO
+                                                            keyCode:kVK_ANSI_A]
+                                   direct:NO];
+  ASSERT_TRUE(key != nil);
+  for (const auto &[mode, expected] : modes) {
+    mozc::commands::KeyEvent sent;
+    EXPECT_CALL(*mock_, SendKeyWithContext(_, _, NotNull()))
+        .WillOnce(DoAll(SaveArg<0>(&sent), Return(true)));
+    [bridge_ key:key test:NO mode:mode context:EmptyContext()];
+    testing::Mock::VerifyAndClearExpectations(mock_);
+    EXPECT_EQ(sent.mode(), expected) << mode;
+    mozc::commands::SessionCommand command;
+    // Direct input is turning off, never a composition mode to switch to.
+    if (mode == TitiqInputModeDirect) {
+      EXPECT_CALL(*mock_, SendCommandWithContext(_, _, _)).Times(0);
+    } else {
+      EXPECT_CALL(*mock_, SendCommandWithContext(_, _, NotNull()))
+          .WillOnce(DoAll(SaveArg<0>(&command), Return(true)));
+    }
+    [bridge_ action:TitiqActionMode mode:mode context:EmptyContext()];
+    testing::Mock::VerifyAndClearExpectations(mock_);
+    if (mode != TitiqInputModeDirect) {
+      EXPECT_EQ(command.type(), mozc::commands::SessionCommand::SWITCH_COMPOSITION_MODE);
+      EXPECT_EQ(command.composition_mode(), expected) << mode;
+    }
+  }
+}
+
+TEST_F(SwiftMozcBridgeTest, CandidateCategoriesAreSentByName) {
+  const std::pair<TitiqCandidateCategory, mozc::commands::Category> categories[] = {
+      {TitiqCandidateCategoryConversion, mozc::commands::CONVERSION},
+      {TitiqCandidateCategoryPrediction, mozc::commands::PREDICTION},
+      {TitiqCandidateCategorySuggestion, mozc::commands::SUGGESTION},
+      {TitiqCandidateCategoryTransliteration, mozc::commands::TRANSLITERATION},
+      {TitiqCandidateCategoryUsage, mozc::commands::USAGE},
+  };
+  for (const auto &[category, expected] : categories) {
+    mozc::commands::SessionCommand command;
+    EXPECT_CALL(*mock_, SendCommandWithContext(_, _, NotNull()))
+        .WillOnce(DoAll(SaveArg<0>(&command), Return(true)));
+    [bridge_ candidate:TitiqRowActionSelect
+              category:category
+            identifier:3
+                 value:@"候補"
+               reading:nil
+               context:EmptyContext()];
+    testing::Mock::VerifyAndClearExpectations(mock_);
+    EXPECT_EQ(command.type(), mozc::commands::SessionCommand::SELECT_CANDIDATE);
+    EXPECT_EQ(command.candidate_category(), expected) << category;
   }
 }
 

@@ -7,7 +7,8 @@ import Foundation
 // receiver. No call at all is a different event, not an empty Reply.
 struct Reply: Sendable {
     enum Error: Equatable, Sendable {
-        case success, failure, restoreFailed, unknown(Int32)
+        // other: a code the bridge does not name, a failure.
+        case success, failure, restoreFailed, other
     }
 
     struct Status: Sendable {
@@ -18,7 +19,6 @@ struct Reply: Sendable {
     }
 
     struct Commit: Sendable {
-        let type: Int32?
         let text: String
         let key: String?
         let cursorOffset: Int32?
@@ -26,13 +26,12 @@ struct Reply: Sendable {
     }
 
     struct Segment: Sendable {
-        let annotation: Int32
+        let highlighted: Bool
         let value: String
         let scalarCount: UInt32
         let key: String?
         let pendingRoman: Bool?
         let correctedReading: String?
-        let readingCorrectionType: Int32?
     }
 
     struct Preedit: Sendable {

@@ -15,6 +15,12 @@ FOUNDATION_EXPORT BOOL TitiqMatchesResumeCommand(NSData *data);
 FOUNDATION_EXPORT TitiqKeyReply *TitiqImmediateReply(BOOL reconvert);
 // A reply whose launch_tool_mode is the protobuf value `mode`, as given.
 FOUNDATION_EXPORT TitiqKeyReply *TitiqLaunchReply(int32_t mode);
+// A reply whose output mode, status mode and comeback mode are the protobuf
+// value `mode`, whose error_code is `error` and whose candidate window's
+// category is `category`, each as the client receives it: written as given,
+// then parsed, so a value the protobuf does not name lands in the unknown
+// fields (proto2). A negative value leaves it out.
+FOUNDATION_EXPORT TitiqKeyReply *TitiqEnumReply(int32_t mode, int32_t error, int32_t category);
 
 // A field whose reads longer than `limit` raise, as some hosts do. Written in
 // Objective-C so the exception never unwinds through Swift frames.

@@ -49,7 +49,6 @@ final class MozcLink {
         case .backslash: return .backslash
         case .directCommand: return .directCommand
         case .other: return .other
-        @unknown default: return nil
         }
     }
 
@@ -60,7 +59,7 @@ final class MozcLink {
 
     func send(_ request: Request, event: NSEvent?) -> Reply? {
         let context = TitiqKeyContext(request, vertical: renderer.vertical(forEdit: request.edit?.bridged))
-        let mode = request.context.settings.mode.wireValue
+        let mode = request.context.settings.mode.bridged
         let raw: TitiqKeyReply?
         switch request.kind {
         case .key, .testKey:
@@ -70,11 +69,11 @@ final class MozcLink {
             if case .testKey = request.kind { probe = true } else { probe = false }
             raw = bridge.key(mapped, test: probe, mode: mode, context: context)
         case .turnOn(let target):
-            raw = bridge.action(.turnOn, mode: target.wireValue, context: context)
+            raw = bridge.action(.turnOn, mode: target.bridged, context: context)
         case .turnOff:
             raw = bridge.action(.turnOff, mode: mode, context: context)
         case .mode(let target):
-            raw = bridge.action(.mode, mode: target.wireValue, context: context)
+            raw = bridge.action(.mode, mode: target.bridged, context: context)
         case .submit:
             raw = bridge.action(.submit, mode: mode, context: context)
         case .resetContext:
@@ -84,15 +83,8 @@ final class MozcLink {
         case .commitRaw:
             raw = bridge.action(.commitRaw, mode: mode, context: context)
         case .candidate(let action):
-            let kind: TitiqRowAction
-            switch action.kind {
-            case .select: kind = .select
-            case .highlight: kind = .highlight
-            case .submit: kind = .submit
-            case .pin: kind = .pin
-            case .unpin: kind = .unpin
-            }
-            raw = bridge.candidate(kind, category: action.category.rawValue, identifier: action.id,
+            raw = bridge.candidate(action.kind.bridged, category: action.category.bridged,
+                                   identifier: action.id,
                                    value: action.value, reading: renderer.pinReading(action.list.rawValue),
                                    context: context)
         case .correct(let callback), .callback(let callback):
