@@ -362,17 +362,15 @@ final class Core {
         state.stage = .ready(.idle(undo))
     }
 
-    struct MarkEnd {
-        let version: EditVersion
-        init?(_ report: ObservedRange, for mark: Mark) {
-            guard EditProof.noMark(report) else { return nil }
-            version = mark.version
+    // A report with no mark ends the mark it was read for: the stage
+    // forgets that mark if it still stands. Whether the report showed no
+    // mark is returned; the check and the change are one step (#370).
+    func endMark(_ report: ObservedRange, for mark: Mark) -> Bool {
+        guard EditProof.noMark(report) else { return false }
+        if case .ready(let prior) = state.stage, prior.mark?.version == mark.version {
+            state.stage = .ready(.idle(nil))
         }
-    }
-
-    func markEnded(_ proof: MarkEnd) {
-        guard case .ready(let prior) = state.stage, prior.mark?.version == proof.version else { return }
-        state.stage = .ready(.idle(nil))
+        return true
     }
 
     // Only the current field's unsent suffix can be abandoned. There is
@@ -815,8 +813,9 @@ final class Core {
     }
 
     // Created only after matching the owner's started request and its ID.
-    // This is a server result, never an AppliedCommit or MarkEnd.
-    struct ServerResponse {
+    // This is a server result, never an AppliedCommit. A class, so no
+    // initializer elsewhere in the module can fill its fields (#370).
+    final class ServerResponse: Sendable {
         let kind: Request.Kind
         let reply: Reply
         fileprivate init(_ call: Exchange, _ value: Reply) {
