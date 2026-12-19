@@ -146,6 +146,7 @@ struct ReentryTests {
         }
         try rig.key(.return, scriptedReply(commit: "はし"))
         #expect(first.filter { $0 == .hide }.count == 1, "\(first)")
+        #expect(first.allSatisfy((Self.quiet + [.hide]).contains), "\(first)")
         #expect(expired)
         #expect(second.allSatisfy(Self.quiet.contains), "\(second)")
         #expect(!rig.log.contains(.correct))
