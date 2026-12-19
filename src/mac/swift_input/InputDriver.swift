@@ -70,7 +70,7 @@ public final class InputDriver: NSObject {
 
     @objc public func refreshEditorSettings() {
         guard let client else { return }
-        setMode(core.mode.wireValue, client: client)
+        setMode(core.mode.bridged, client: client)
     }
     #endif
 
@@ -152,20 +152,18 @@ public final class InputDriver: NSObject {
     }
 
     @objc(mode:client:)
-    public func setMode(_ raw: Int32, client sender: AnyObject) {
-        guard let owner = core.owner, owns(owner, sender),
-              let mode = InputMode(wireValue: raw) else { return }
-        run(.mode(owner, mode), sender)
+    public func setMode(_ raw: TitiqInputMode, client sender: AnyObject) {
+        guard let owner = core.owner, owns(owner, sender) else { return }
+        run(.mode(owner, InputMode(raw)), sender)
     }
 
     @objc(candidate:kind:category:identifier:value:client:)
-    public func select(_ id: UInt64, kind: Int32, category: Int32, identifier: Int32,
-                       value: String, client sender: AnyObject) {
-        guard let (token, list) = executor.candidateTarget, list.rawValue == id, owns(token.owner, sender),
-              let category = CandidateCategory(rawValue: category),
-              let kind = CandidateAction.Kind(rawValue: kind) else { return }
-        let action = CandidateAction(list: list, kind: kind, category: category,
-                                     id: identifier, value: value)
+    public func select(_ id: UInt64, kind: TitiqRowAction, category: TitiqCandidateCategory,
+                       identifier: Int32, value: String, client sender: AnyObject) {
+        guard let (token, list) = executor.candidateTarget, list.rawValue == id,
+              owns(token.owner, sender) else { return }
+        let action = CandidateAction(list: list, kind: CandidateAction.Kind(kind),
+                                     category: CandidateCategory(category), id: identifier, value: value)
         run(.candidate(token, action), sender)
     }
 

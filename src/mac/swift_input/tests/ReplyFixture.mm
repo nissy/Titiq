@@ -73,6 +73,22 @@ TitiqKeyReply *TitiqLaunchReply(int32_t mode) {
   return [[TitiqKeyReply alloc] initWithOutput:output sent:YES];
 }
 
+TitiqKeyReply *TitiqEnumReply(int32_t mode, int32_t error, int32_t category) {
+  Output output;
+  output.set_consumed(true);
+  if (mode >= 0) {
+    const auto value = static_cast<mozc::commands::CompositionMode>(mode);
+    output.set_mode(value);
+    output.mutable_status()->set_mode(value);
+    output.mutable_status()->set_comeback_mode(value);
+  }
+  if (error >= 0) output.set_error_code(static_cast<Output::ErrorCode>(error));
+  if (category >= 0) {
+    output.mutable_candidate_window()->set_category(static_cast<mozc::commands::Category>(category));
+  }
+  return [[TitiqKeyReply alloc] initWithOutput:output sent:YES];
+}
+
 @implementation TitiqRaisingTextClient {
   NSMutableArray<NSValue *> *_reads;
 }

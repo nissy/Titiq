@@ -6,6 +6,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #import "mac/renderer_receiver.h"
@@ -44,7 +45,8 @@ using mozc::commands::RendererCommand;
 @end
 
 @implementation BridgeTestSink
-- (void)receiveList:(uint64_t)list action:(TitiqRowAction)action category:(int32_t)category
+- (void)receiveList:(uint64_t)list action:(TitiqRowAction)action
+           category:(TitiqCandidateCategory)category
          identifier:(int32_t)identifier value:(NSString *)value client:(id)client {
 }
 - (void)receiveToolResult:(TitiqKeyReply *)reply client:(id)client {
@@ -162,6 +164,25 @@ class RendererBridgeTest : public ::testing::Test {
 
 // B1: only a redraw of the issued list keeps the session UUID that names its
 // rows; a new list, even with the same rows, gets a new one.
+// The menu's identifiers name the bridge's own modes (#356). A Roman request
+// is half ASCII, never direct input, which shares its identifier.
+TEST(RendererBridgeModeTest, IdentifiersNameTheModes) {
+  const std::pair<NSString *, TitiqInputMode> modes[] = {
+      {@"com.apple.inputmethod.Roman", TitiqInputModeHalfASCII},
+      {@"com.apple.inputmethod.Japanese", TitiqInputModeHiragana},
+      {@"com.apple.inputmethod.Japanese.Katakana", TitiqInputModeFullKatakana},
+      {@"com.apple.inputmethod.Japanese.HalfWidthKana", TitiqInputModeHalfKatakana},
+      {@"com.apple.inputmethod.Japanese.FullWidthRoman", TitiqInputModeFullASCII},
+  };
+  for (const auto &[identifier, mode] : modes) {
+    NSNumber *got = [TitiqRendererBridge modeForIdentifier:identifier];
+    ASSERT_TRUE(got != nil) << identifier.UTF8String;
+    EXPECT_EQ(static_cast<TitiqInputMode>(got.intValue), mode) << identifier.UTF8String;
+  }
+  EXPECT_EQ([TitiqRendererBridge modeForIdentifier:@"com.apple.inputmethod.Other"], nil);
+  EXPECT_EQ([TitiqRendererBridge modeForIdentifier:@3], nil);
+}
+
 TEST_F(RendererBridgeTest, OnlyARedrawOfTheIssuedListKeepsItsRows) {
   ASSERT_TRUE(Show(1, CandidateData("今日", "京")));
   const std::string first = LastSessionID();

@@ -13,7 +13,7 @@ extension MozcLink {
         switch presentation {
         case .mode(let mode):
             guard let mode else { return true }
-            return renderer.selectMode(mode.wireValue, client: client)
+            return renderer.selectMode(mode.bridged, client: client)
         case .hideCandidates(let list, let edit):
             return renderer.hide(list.rawValue, edit: edit?.bridged, client: client)
         case .showCandidates(let list, let reply, let live, let edit, let held):

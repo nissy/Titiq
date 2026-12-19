@@ -7,7 +7,8 @@ import Foundation
 // receiver. No call at all is a different event, not an empty Reply.
 struct Reply: Sendable {
     enum Error: Equatable, Sendable {
-        case success, failure, restoreFailed, unknown(Int32)
+        // other: a code the bridge does not name, a failure.
+        case success, failure, restoreFailed, other
     }
 
     struct Status: Sendable {

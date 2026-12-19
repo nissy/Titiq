@@ -20,8 +20,34 @@ class Output;
 
 NS_ASSUME_NONNULL_BEGIN
 
+// The values that cross to Swift, named by the bridge (#345, #356). Each is
+// this file's own enum, never a protobuf number: the bridge maps the protobuf
+// enums by name (BridgeNames.h), and Swift maps these by name. They are
+// closed, so a case added here fails every switch that misses it.
+
+// commands::CompositionMode, without NUM_OF_COMPOSITIONS.
+typedef NS_CLOSED_ENUM(int32_t, TitiqInputMode) {
+  TitiqInputModeDirect, TitiqInputModeHiragana, TitiqInputModeFullKatakana,
+  TitiqInputModeHalfASCII, TitiqInputModeFullASCII, TitiqInputModeHalfKatakana,
+};
+
+// commands::Category.
+typedef NS_CLOSED_ENUM(int32_t, TitiqCandidateCategory) {
+  TitiqCandidateCategoryConversion, TitiqCandidateCategoryPrediction,
+  TitiqCandidateCategorySuggestion, TitiqCandidateCategoryTransliteration,
+  TitiqCandidateCategoryUsage,
+};
+
+// Output::ErrorCode. A code this bridge does not know is Other, a failure:
+// it never reads as success.
+typedef NS_CLOSED_ENUM(int32_t, TitiqReplyError) {
+  TitiqReplyErrorSuccess, TitiqReplyErrorFailure, TitiqReplyErrorRestoreFailed,
+  TitiqReplyErrorOther,
+};
+
 // Scalar fields that are optional on the wire use NSNumber to keep presence.
-// Enum values stay numeric until Swift translates the reply.
+// An enum field holds one of the enums above, or nil when it is absent or its
+// protobuf value has no name here.
 @interface TitiqStatus : NSObject
 - (instancetype)init NS_UNAVAILABLE;
 @property(nonatomic, readonly, strong, nullable) NSNumber *activated;
@@ -63,14 +89,14 @@ NS_ASSUME_NONNULL_BEGIN
 // What Swift does with a callback command. The bridge maps the protobuf
 // command types by name, so Swift never compares their numbers. Every other
 // command, e.g. RESUME_COMMAND_SEQUENCE, is forwarded unchanged as Other.
-typedef NS_ENUM(int32_t, TitiqCallbackAction) {
+typedef NS_CLOSED_ENUM(int32_t, TitiqCallbackAction) {
   TitiqCallbackActionOther, TitiqCallbackActionCorrection, TitiqCallbackActionReconvert,
   TitiqCallbackActionUndo,
 };
 
 // The tools a reply or the input menu opens, mapped from Output::ToolMode by
 // name. The values are this enum's own, never the protobuf numbers.
-typedef NS_ENUM(int32_t, TitiqTool) {
+typedef NS_CLOSED_ENUM(int32_t, TitiqTool) {
   TitiqToolConfig, TitiqToolDictionary, TitiqToolWordRegister,
 };
 
@@ -129,7 +155,7 @@ typedef NS_ENUM(int32_t, TitiqTool) {
 @property(nonatomic, readonly, copy, nullable) NSData *renderData;
 @end
 
-typedef NS_ENUM(int32_t, TitiqKeyFamily) {
+typedef NS_CLOSED_ENUM(int32_t, TitiqKeyFamily) {
   TitiqKeyFamilyCharacter, TitiqKeyFamilyShiftCharacter, TitiqKeyFamilySpace,
   TitiqKeyFamilyEnter, TitiqKeyFamilyDelete, TitiqKeyFamilyEscape,
   TitiqKeyFamilyKana, TitiqKeyFamilyEisu, TitiqKeyFamilyTab, TitiqKeyFamilyArrow,
@@ -152,12 +178,12 @@ typedef NS_ENUM(int32_t, TitiqKeyFamily) {
               suppressSuggestion:(BOOL)suppressSuggestion;
 @end
 
-typedef NS_ENUM(int32_t, TitiqAction) {
+typedef NS_CLOSED_ENUM(int32_t, TitiqAction) {
   TitiqActionTurnOn, TitiqActionTurnOff, TitiqActionMode, TitiqActionSubmit, TitiqActionReset,
   TitiqActionCommitRaw, TitiqActionToggleKana,
 };
 
-typedef NS_ENUM(int32_t, TitiqRowAction) {
+typedef NS_CLOSED_ENUM(int32_t, TitiqRowAction) {
   TitiqRowActionSelect, TitiqRowActionHighlight, TitiqRowActionSubmit,
   TitiqRowActionPin, TitiqRowActionUnpin,
 };
@@ -174,11 +200,11 @@ typedef NS_ENUM(int32_t, TitiqRowAction) {
     NS_SWIFT_NAME(configure(deletion:suppressLive:));
 - (nullable TitiqMappedKey *)mapEvent:(NSEvent *)event direct:(BOOL)direct
     NS_SWIFT_NAME(map(_:direct:));
-- (nullable TitiqKeyReply *)key:(TitiqMappedKey *)key test:(BOOL)test mode:(int32_t)mode
+- (nullable TitiqKeyReply *)key:(TitiqMappedKey *)key test:(BOOL)test mode:(TitiqInputMode)mode
                         context:(TitiqKeyContext *)context NS_SWIFT_NAME(key(_:test:mode:context:));
-- (nullable TitiqKeyReply *)action:(TitiqAction)action mode:(int32_t)mode
+- (nullable TitiqKeyReply *)action:(TitiqAction)action mode:(TitiqInputMode)mode
                            context:(TitiqKeyContext *)context NS_SWIFT_NAME(action(_:mode:context:));
-- (nullable TitiqKeyReply *)candidate:(TitiqRowAction)action category:(int32_t)category
+- (nullable TitiqKeyReply *)candidate:(TitiqRowAction)action category:(TitiqCandidateCategory)category
                            identifier:(int32_t)identifier value:(NSString *)value
                               reading:(nullable NSString *)reading context:(TitiqKeyContext *)context
     NS_SWIFT_NAME(candidate(_:category:identifier:value:reading:context:));
@@ -193,7 +219,7 @@ typedef NS_ENUM(int32_t, TitiqRowAction) {
 
 @protocol TitiqRendererSink <NSObject>
 - (void)receiveToolResult:(TitiqKeyReply *)reply client:(id)client;
-- (void)receiveList:(uint64_t)list action:(TitiqRowAction)action category:(int32_t)category
+- (void)receiveList:(uint64_t)list action:(TitiqRowAction)action category:(TitiqCandidateCategory)category
          identifier:(int32_t)identifier value:(NSString *)value client:(id)client;
 @end
 
@@ -203,6 +229,7 @@ typedef NS_ENUM(int32_t, TitiqRowAction) {
 - (void)setRenderer:(std::unique_ptr<mozc::renderer::RendererInterface>)renderer;
 #endif
 + (void)setReceiver:(RendererReceiver *)receiver;
+// A TitiqInputMode, or nil for an identifier that is not one of the modes.
 + (nullable NSNumber *)modeForIdentifier:(id)value;
 - (instancetype)initWithSink:(id<TitiqRendererSink>)sink NS_DESIGNATED_INITIALIZER;
 - (instancetype)init NS_UNAVAILABLE;
@@ -212,7 +239,7 @@ typedef NS_ENUM(int32_t, TitiqRowAction) {
 // The driver lost the field: forget what this bridge shows and measured.
 - (void)releaseClaim NS_SWIFT_NAME(releaseClaim());
 - (BOOL)bind:(id)client japaneseLayout:(BOOL)japaneseLayout NS_SWIFT_NAME(bind(_:japaneseLayout:));
-- (BOOL)selectMode:(int32_t)mode client:(id)client NS_SWIFT_NAME(selectMode(_:client:));
+- (BOOL)selectMode:(TitiqInputMode)mode client:(id)client NS_SWIFT_NAME(selectMode(_:client:));
 // `edit` names the edit the display belongs to, or nil for none. The
 // writing direction an application states is kept for that edit only.
 // `held` counts the UTF-16 units of the mark shown ahead of the preedit
