@@ -255,9 +255,9 @@ cannot stop a merge made directly on GitHub.
 Run `tools/check_state.zsh origin/codex/feature-swift-phase2c` to check state
 changes alone. Use the intended integration branch as the argument. Local
 `check.zsh` passes its `--base` (default `main`). For the manual lint workflow,
-set `state_base` to the remote integration branch to cover the whole PR.
-Its default `HEAD^` compares just the last commit. Both compare from the merge
-base and use the Swift parser in Xcode. Run the fixtures with
+set `state_base` to the remote integration branch to cover the whole PR; it
+has no default. Both compare from the merge base and use the Swift parser in
+Xcode. Run the fixtures with
 `tools/check_state_test.zsh`.
 
 [The checker](../tools/check_state.swift) parses Swift under `src/`, including
@@ -315,15 +315,48 @@ update the checker and its negative examples together. Matching the guards
 does not prove that a helper returns the right value or that all paths reach it.
 Run the candidate, delayed callback, revision and learning tests as well.
 
-Warnings call for review and do not change the exit status. Check why the
-following appeared and record the decision in the PR.
+Each warning the merge base does not have needs a review record before the
+change can pass (#363, [the record check](../tools/check_state_reviews.swift)).
+A finding matches one at the merge base with the same
+rule, file, function and syntax, whatever the order of lines; a changed or
+added line is a finding of its own. A warning ends with `[review <id>]`. The
+id covers the rule, the file and function, and the syntax the finding rests
+on: the declaration, the assignment, what receives an `inout` field (the
+nearest call, macro or subscript, else the statement), the captured
+assignment, or the function. Changing that syntax gives a new id, so an old
+record does not cover it. Record each in the commit message as a Git
+trailer, spelled exactly so:
+
+```text
+State-Review: 1dfe538b0d6d keep: the hold ends with the key; endHold is its one exit
+```
+
+Only the newest commit since the merge base, along the first parent, with any
+`State-Review` trailer counts, and it must name every warning, each once, with
+the reason it stays. A finding fixed in a later commit leaves its old record
+behind: commit a new set, with `State-Review: none` when nothing is left. A
+warning without a record, a record without a warning, a malformed record, or
+findings in the work tree that differ from those at HEAD fails. So commit
+first, run the check to see the ids, then add the trailers with
+`git commit --amend` or a new commit.
+
+The place of a finding is the file, the type and the name of the nearest
+`func`. Bodies that are not a `func` (initializers, deinitializers, subscripts,
+every accessor, closures in a type) count as the type alone. So moving a line
+between overloads, between such bodies, or into a closure or a condition in
+the same function keeps its id. An `inout` write rests on what receives the
+field, so changing what is around that call keeps its id too. Neither does the
+id see a change in meaning that leaves the syntax the same, such as negating
+the condition around it. Copy the same reasons into the PR. Local `check.zsh`
+and the manual CI enforce this; without branch protection a merge made
+directly on GitHub is not stopped.
 
 | Warning | What to review |
 |---|---|
 | `stored-state`, `shared-state` | A new stored `var` in production, including one with observers. A var counts by where it is declared: a type member (also under `#if`, also in a type nested in a function) or a var at the top of a file. A local of a function, init, getter (implicit or spelled), setter or closure is not state (#363). Who owns it, when does it expire, and can an existing value supply it (#314)? |
 | `state-write` | More assignments or `inout` arguments involving `Core.state` or its members in a given file and function. Can an existing transition handle the operation? |
 | `possible-cycle` | A closure on the right of `object.member = …` refers to that object, possibly inside another closure. Check whether the object retains it and whether it is released on rejection as well as success. |
-| `duplicate-body` | An additional copy of a whole function body with at least three statements and 50 tokens. Compare both locations before sharing logic. |
+| `duplicate-body` | Each copy of a whole function body with at least three statements and 50 tokens, found more than once. A copy in a place or of a function that the base does not have is new. Compare both locations before sharing logic. |
 
 The last two checks include test code. The parser compares syntax, without
 type or lifetime information. Renames can produce warnings. Aliases, indirect

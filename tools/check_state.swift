@@ -3,6 +3,7 @@
 
 // State ownership checks (#335). Hard boundaries apply to the entire tree.
 // Review findings are compared as a multiset so moving a line creates no noise.
+// Findings the base lacks need review records (check_state_reviews.swift).
 import Foundation
 import SwiftParser
 import SwiftSyntax
@@ -16,6 +17,9 @@ struct Site {
     let file: String
     let line: Int
     let scope: String
+    // The syntax the finding rests on, as tokens: a declaration, a write, a
+    // captured assignment or a function.
+    let basis: String
 
     var location: String { "\(file):\(line)" }
 }
@@ -24,6 +28,8 @@ final class Inventory {
     var findings: [Finding: [Site]] = [:]
     var copies: [[String]: [Site]] = [:]
     var errors: [String] = []
+    // Findings without a review record, and records without a finding.
+    var unreviewed: [String] = []
     var executorRuns = 0
     var recoveries = 0
     var proofs: [Proof: Int] = [:]
@@ -31,32 +37,6 @@ final class Inventory {
     func report(_ rule: String, _ subject: String, at site: Site) {
         let key = Finding(rule: rule, subject: "\(site.file) \(site.scope) \(subject)")
         findings[key, default: []].append(site)
-    }
-
-    func compare(with base: Inventory) {
-        var warnings = [String]()
-        for (key, sites) in findings {
-            for site in sites.dropFirst(base.findings[key]?.count ?? 0) {
-                warnings.append("\(site.location): warning: \(key.rule) \(key.subject)")
-            }
-        }
-        for (tokens, sites) in copies where sites.count > 1 {
-            let prior = base.copies[tokens] ?? []
-            var known = prior.map { $0.file + ":" + $0.scope }
-            let added = sites.filter { site in
-                guard let index = known.firstIndex(of: site.file + ":" + site.scope) else { return true }
-                known.remove(at: index)
-                return false
-            }
-            // A rename alone does not increase the number of copies.
-            guard sites.count > prior.count, let first = sites.first else { continue }
-            for site in added.suffix(sites.count - max(1, prior.count)) {
-                let other = sites.first { $0.location != site.location } ?? first
-                warnings.append("\(site.location): warning: duplicate-body \(site.scope) also at \(other.location)")
-            }
-        }
-        for message in warnings.sorted() + errors.sorted() { print(message) }
-        print("State lint: \(errors.count) error(s), \(warnings.count) item(s) to review")
     }
 }
 
@@ -124,9 +104,11 @@ final class StateVisitor: SyntaxVisitor {
         super.init(viewMode: .sourceAccurate)
     }
 
-    func site(_ node: some SyntaxProtocol, _ context: Context) -> Site {
+    // basis is the syntax a finding rests on, the node itself unless given.
+    func site(_ node: some SyntaxProtocol, _ context: Context, basis: Syntax? = nil) -> Site {
         Site(file: file, line: node.startLocation(converter: positions).line,
-             scope: [context.owner, context.function].filter { !$0.isEmpty }.joined(separator: "."))
+             scope: [context.owner, context.function].filter { !$0.isEmpty }.joined(separator: "."),
+             basis: words(basis ?? Syntax(node)).joined(separator: " "))
     }
 
     override func visit(_ node: VariableDeclSyntax) -> SyntaxVisitorContinueKind {
@@ -136,7 +118,8 @@ final class StateVisitor: SyntaxVisitor {
         for binding in node.bindings where stored(binding) {
             let shared = node.modifiers.contains { $0.name.text == "static" }
             let name = binding.pattern.trimmedDescription
-            inventory.report(shared ? "shared-state" : "stored-state", name, at: site(binding, context))
+            inventory.report(shared ? "shared-state" : "stored-state", name,
+                             at: site(binding, context, basis: Syntax(node)))
         }
         return .visitChildren
     }
@@ -237,7 +220,15 @@ final class StateVisitor: SyntaxVisitor {
 
     // An inout argument gives the callee permission to change the field.
     override func visit(_ node: InOutExprSyntax) -> SyntaxVisitorContinueKind {
-        recordWrite(node.expression, at: site(node, Context(node)))
+        // The write rests on what receives the field: the nearest call,
+        // macro or subscript, else the statement.
+        var basis = node.parent
+        while let current = basis, !current.is(FunctionCallExprSyntax.self),
+              !current.is(MacroExpansionExprSyntax.self), !current.is(SubscriptCallExprSyntax.self),
+              !current.is(CodeBlockItemSyntax.self), !current.is(MemberBlockItemSyntax.self) {
+            basis = current.parent
+        }
+        recordWrite(node.expression, at: site(node, Context(node), basis: basis))
         return .visitChildren
     }
 
@@ -359,6 +350,11 @@ let original = try String(contentsOfFile: directory + "/tree", encoding: .utf8).
 for path in original where path.hasSuffix(".swift") {
     try scan(String(path), relativeTo: directory, into: base)
 }
+let head = Inventory()
+let committed = try String(contentsOfFile: directory + "/head_tree", encoding: .utf8).split(separator: "\0")
+for path in committed where path.hasSuffix(".swift") {
+    try scan(String(path), relativeTo: directory + "/head", into: head)
+}
 let existing = paths.filter { files.fileExists(atPath: $0) }
 guard !existing.isEmpty else {
     print("error: no Swift sources to check under src")
@@ -374,5 +370,7 @@ if current.recoveries != 1 {
 for proof in Proof.allCases where current.proofs[proof] != 1 {
     current.errors.append("error: missing or duplicate boundary: \(proof.rawValue)")
 }
-current.compare(with: base)
-if !current.errors.isEmpty { exit(1) }
+let reviews = try String(contentsOfFile: directory + "/reviews", encoding: .utf8)
+    .split(separator: "\n").map(String.init)
+current.compare(with: base, head: head, reviews: reviews)
+if !current.errors.isEmpty || !current.unreviewed.isEmpty { exit(1) }
