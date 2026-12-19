@@ -22,92 +22,6 @@ struct Permit: ~Copyable {
 // Whether the SDK call of a started write is still on the stack.
 enum SDKCall { case running, returned }
 
-enum Trigger {
-    case activate(changed: Bool), deactivate, key(KeyKind), modifier(KeyKind), submit, mode(InputMode), reedit
-    case candidate(CandidateAction), callback(Reply.Callback), cursor, click, toolResult(Reply), registerWord
-}
-
-enum FollowUp {
-    case finish, route, retryCharacter, afterMode
-    case present, schedule, resume, reset
-    case applyReply, launchTool, callback, prepare, observeFreshKey
-}
-
-enum CheckPurpose {
-    case redraw, continuing, beforeUndo, afterPreview, afterSelection
-}
-
-// An IMK call may outlive its edit. The receipt cannot restore any field data.
-final class InputContext {
-    let token: Token
-    let trigger: Trigger
-    let time: UInt64
-    // The context revision this operation belongs to. See Core.continues.
-    var revision: UInt32
-    var disposition: Disposition?
-    var key: KeyKind? {
-        if case .key(let key) = trigger { return key }
-        if case .modifier(let key) = trigger { return key }
-        return nil
-    }
-
-    init(token: Token, trigger: Trigger, time: UInt64, revision: UInt32) {
-        self.token = token
-        self.trigger = trigger
-        self.time = time
-        self.revision = revision
-    }
-}
-
-struct EditEvidence {
-    // Two facts with different lifetimes (#257). `privacy` decides what may
-    // be read, sent or learnt: once the operation met protection it stays
-    // private. `protection` is the field as last seen, which a write must
-    // match. Both change only through `adopt`.
-    private(set) var privacy = Protection.normal
-    private(set) var protection = Protection.normal
-    mutating func adopt(_ seen: Protection) {
-        protection = seen
-        if seen == .protected { privacy = .protected }
-    }
-
-    // The evidence a split write rests on. Once invalidated by a change of
-    // protection it never returns within the operation.
-    enum Access { case unobserved, valid(TitiqSplitAccess), invalidated }
-    var access = Access.unobserved
-    var invalidated: Bool {
-        if case .invalidated = access { return true }
-        return false
-    }
-    var splitPath: TitiqSplitPath {
-        guard case .valid(let initial) = access else { return .blocked }
-        return TitiqSplitPathForWrite(initial, protection == .protected)
-    }
-    var selection: DocumentRange?
-    var documentLength: Int?
-    // A new reply drops the proof that belonged to the previous one.
-    var reply: Reply? { didSet { continuedList = nil } }
-    // The shown list a correction poll proved this reply continues
-    // (continuingSuggestion). Set after the reply it belongs to.
-    var continuedList: ListID?
-    var selected: SelectedText?
-    var doubleTap = false
-    var restoring = false
-    var typingTarget: TypingTarget?
-    var protectedMark: DocumentRange?
-    var modeTarget: InputMode?
-    var correctionLength: UInt32 = 0
-    var reconversionCallback: Reply.Callback?
-    var retryTap = false
-    var previousMode: InputMode
-    var registering = false
-}
-
-enum HostResult {
-    case settings, observation, recovery, checking(CheckPurpose), selection
-    case external, presenting, presentingCandidates(ListID), scheduling(ReservationID)
-}
-
 private struct Exchange {
     let request: Request
     let context: InputContext
@@ -726,9 +640,8 @@ final class Core {
             state.stage = .writing(previous: prior, offered: .editing(mark), write, call)
             advanceContext()
             return .idle
-        case .preparing(let prior, let context):
-            state.stage = .preparing(prior.requiringProof, context)
-            advanceContext()
+        case .preparing:
+            anchorClick()
             return .idle
         case .unprepared, .awaitingReset: return .idle
         case .sending where preparingOwner: return .idle
@@ -737,14 +650,13 @@ final class Core {
         let busy = state.stage.context != nil
         let needsReset = state.stage.needsResetOnDeparture(facts)
         let interrupted = beginReplacement()
-        guard case .ready(let prior) = state.stage else { return .idle }
-        state.stage = .ready(prior.requiringProof)
-        advanceContext()
+        guard case .ready = state.stage else { return .idle }
+        anchorClick()
         if needsReset && !hasRemainder {
             if case .detach = interrupted, let mark = phase.mark { recover(mark) }
             return discardSession(start(target, .click, now))
         }
-        guard !busy, candidate != nil else { return .idle }
+        guard !busy, candidate != nil else { return busy ? hideExpired(target, now) : .idle }
         return redisplay(start(target, .click, now))
     }
 
@@ -941,6 +853,8 @@ private extension Core {
     // and word registration.
     func retire(answer: Disposition) {
         guard let context = state.stage.context, let completion = state.stage.completion else { return }
+        // Nothing reserved runs inside the older call this leaves (#371).
+        if state.stage.blocksServer { reservation = nil; state.elapsedReservation = nil }
         // An operation that has a key answers it; a notification answers none.
         ledger.retire(context.token, .init(completion: completion, answer: context.key == nil ? nil : answer,
                                            started: state.stage.started, blocksServer: state.stage.blocksServer,
@@ -1111,14 +1025,29 @@ private extension Core {
         switch input {
         case .key where active: advanceContext(); return .finish(.passThrough)
         case .click where active:
-            if case .ready(let prior) = state.stage { state.stage = .ready(prior.requiringProof) }
-            advanceContext()
+            state.pendingTap = nil
+            anchorClick()
             return .idle
-        case .submit:
-            if case .expireUndo = state.stage.submission { advanceContext() }
-            return .idle
+        case .submit: return submit(target, now, held: true)
         default: return refusal(input)
         }
+    }
+
+    // A click moves the caret: what is shown or being prepared must be
+    // proven again. Inside an older call it is all a click does (#371).
+    // A list a click's interruption expired is hidden now, not at the next key.
+    func hideExpired(_ target: Owner, _ now: UInt64) -> Step {
+        guard case .staged(.some, nil)? = state.candidates else { return .idle }
+        return hideRecoveredCandidates(start(target, .click, now), then: .finish)
+    }
+
+    func anchorClick() {
+        switch state.stage {
+        case .ready(let prior): state.stage = .ready(prior.requiringProof)
+        case .preparing(let prior, let context): state.stage = .preparing(prior.requiringProof, context)
+        default: break
+        }
+        advanceContext()
     }
 
     func admits(_ input: Input, _ target: Owner) -> Bool {
@@ -1162,13 +1091,14 @@ private extension Core {
         }
     }
 
-    func submit(_ target: Owner, _ now: UInt64) -> Step {
+    // Held inside an older call, a commit still expires the undo (#371).
+    func submit(_ target: Owner, _ now: UInt64, held: Bool = false) -> Step {
         switch state.stage.submission {
         case .expireUndo:
             advanceContext()
             return .idle
         case .ignore: return .idle
-        case .proceed: break
+        case .proceed: if held { return .idle }
         }
         switch beginReplacement() {
         case .decline: return .idle
@@ -1194,7 +1124,7 @@ private extension Core {
         case .correctionDue(let id):
             guard active, owner == token.owner,
                   let pending = currentReservation, pending.id == id else { return .idle }
-            // Every interruption that blocks the field expires the reservation (#371).
+            // A blocking retire expired it (retire); checked again here (#371).
             guard !ledger.blocks(token.owner) else { return .idle }
             guard state.stage.context == nil else { state.elapsedReservation = id; return .idle }
             if !pending.callback.isCorrection { reservation = nil }

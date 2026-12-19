@@ -115,36 +115,62 @@ struct ReentryTests {
         if sameField {
             #expect(answer == .passThrough)
             #expect(first.text == "前このi")
+            // The older call has returned: the record is gone with it.
+            try rig.key(.character, scriptedReply("あ"))
+            #expect(first.mark != nil)
         } else {
             #expect(answer == .consumed)
             #expect(other.mark != nil)
         }
     }
 
-    // A click during the commit of にほん leaves the mark to be proven
-    // again: its correction ends there, and a second click inside the call
-    // shows nothing (#237, #371).
+    // A click during the commit of はし, with its suggestions shown and its
+    // correction pending, leaves the mark to be proven again. The list and
+    // the correction end there, and the window is hidden at once, not at the
+    // next key. A second click inside the call shows nothing (#237, #371).
     @Test(arguments: [false, true])
-    func aClickInsideACommitExpiresTheCorrection(live: Bool) throws {
+    func aClickInsideACommitEndsTheListAndTheCorrection(live: Bool) throws {
         let rig = try CoreRig(live: live)
-        let callback = try #require(Reply(TitiqCorrectionReply("にほん")).callback)
-        if !live { try rig.key(.character, scriptedReply("にほん")) }
-        try rig.key(live ? .character : .space, scriptedReply("にほん", callback: callback))
-        try #require(rig.core.currentReservation != nil)
-        var second: [CoreRig.Action] = [], expired = false
+        try rig.key(.character, Reply(TitiqPendingSuggestion(1, 7, false, live)))
+        try #require(rig.page != nil && rig.core.currentReservation != nil)
+        var first: [CoreRig.Action] = [], second: [CoreRig.Action] = [], expired = false
         rig.afterWrite = { driver in
             driver.afterWrite = nil
+            var log = driver.log.count
             try driver.notify(.click(driver.owner))
-            expired = driver.core.currentReservation == nil
-            let log = driver.log.count
+            first = Array(driver.log.dropFirst(log))
+            expired = driver.core.currentReservation == nil && driver.page == nil
+            log = driver.log.count
             try driver.notify(.click(driver.owner))
             second = Array(driver.log.dropFirst(log))
         }
-        try rig.key(.return, scriptedReply(commit: "にほん"))
+        try rig.key(.return, scriptedReply(commit: "はし"))
+        #expect(first.filter { $0 == .hide }.count == 1, "\(first)")
         #expect(expired)
-        #expect(!second.contains(.show) && !second.contains(.observe), "\(second)")
-        #expect(rig.core.currentReservation == nil)
+        #expect(second.allSatisfy(Self.quiet.contains), "\(second)")
         #expect(!rig.log.contains(.correct))
+    }
+
+    // A key interrupts the commit of にほん: the mark stays, to be proven
+    // again. Inside the call a commit IMK asks for would otherwise read the
+    // field and send it; it only expires the undo.
+    @Test(arguments: [false, true])
+    func aCommitOfTheRecoveredMarkWaitsForTheOlderCall(live: Bool) throws {
+        let rig = try CoreRig(live: live)
+        if !live { try rig.key(.character, scriptedReply("にほん")) }
+        try rig.key(live ? .character : .space, scriptedReply("にほん"))
+        var actions: [CoreRig.Action] = [], recovering = false
+        rig.afterWrite = { driver in
+            driver.afterWrite = nil
+            #expect(try driver.drive(.key(driver.owner, .character), reply: nil, then: nil) == .passThrough)
+            recovering = driver.core.phase.isRecovering
+            let log = driver.log.count
+            try driver.notify(.submit(driver.owner))
+            actions = Array(driver.log.dropFirst(log))
+        }
+        try rig.key(.return, scriptedReply(commit: "日本"))
+        try #require(recovering)
+        #expect(actions.allSatisfy(Self.quiet.contains), "\(actions)")
     }
 
     // The older call has returned: the first key converts again.

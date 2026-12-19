@@ -106,6 +106,7 @@ INPUT_DRIVER_SRCS = [
     "HostAdapter.swift",
     "InputDriver.swift",
     "Ledger.swift",
+    "Operation.swift",
     "InputState.swift",
     "Inputs.swift",
     "Interrupted.swift",
