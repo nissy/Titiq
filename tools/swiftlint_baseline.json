@@ -9,7 +9,7 @@
   "file": "src/mac/swift_input/Contracts.swift",
   "rule": "file_length",
   "text": "",
-  "value": 404
+  "value": 417
  },
  {
   "file": "src/mac/swift_input/EditProof.swift",
@@ -87,13 +87,13 @@
   "file": "src/mac/swift_input/InputState.swift",
   "rule": "cyclomatic_complexity",
   "text": "private func receive(_ event: Event.Kind, _ call: Exchange, _ prior: EditPhase,",
-  "value": 14
+  "value": 13
  },
  {
   "file": "src/mac/swift_input/InputState.swift",
   "rule": "file_length",
   "text": "",
-  "value": 1264
+  "value": 1301
  },
  {
   "file": "src/mac/swift_input/InputState.swift",
@@ -117,7 +117,7 @@
   "file": "src/mac/swift_input/InputState.swift",
   "rule": "type_body_length",
   "text": "final class Core {",
-  "value": 705
+  "value": 723
  },
  {
   "file": "src/mac/swift_input/Interrupted.swift",
@@ -177,7 +177,7 @@
   "file": "src/mac/swift_input/KeyRouting.swift",
   "rule": "cyclomatic_complexity",
   "text": "func received(_ response: ServerResponse, _ frame: InputContext, then next: FollowUp) -> Step {",
-  "value": 32
+  "value": 30
  },
  {
   "file": "src/mac/swift_input/KeyRouting.swift",
@@ -189,19 +189,19 @@
   "file": "src/mac/swift_input/KeyRouting.swift",
   "rule": "function_body_length",
   "text": "func received(_ response: ServerResponse, _ frame: InputContext, then next: FollowUp) -> Step {",
-  "value": 72
+  "value": 69
  },
  {
   "file": "src/mac/swift_input/MozcLink.swift",
   "rule": "cyclomatic_complexity",
   "text": "func classify(_ event: NSEvent, mode: InputMode) -> KeyKind? {",
-  "value": 15
+  "value": 14
  },
  {
   "file": "src/mac/swift_input/MozcLink.swift",
   "rule": "cyclomatic_complexity",
   "text": "func send(_ request: Request, event: NSEvent?) -> Reply? {",
-  "value": 23
+  "value": 17
  },
  {
   "file": "src/mac/swift_input/Recovery.swift",
@@ -231,7 +231,7 @@
   "file": "src/mac/swift_input/Trace.swift",
   "rule": "cyclomatic_complexity",
   "text": "static func step(_ step: Step) -> String {",
-  "value": 15
+  "value": 14
  },
  {
   "file": "src/mac/swift_input/Undo.swift",
@@ -291,13 +291,13 @@
   "file": "src/mac/swift_input/tests/CoreTests.swift",
   "rule": "cyclomatic_complexity",
   "text": "private func send(_ kind: Request.Kind, pending: inout [Reply], input: FakeSession.Input?) throws -> Reply {",
-  "value": 18
+  "value": 17
  },
  {
   "file": "src/mac/swift_input/tests/CoreTests.swift",
   "rule": "file_length",
   "text": "",
-  "value": 1026
+  "value": 1217
  },
  {
   "file": "src/mac/swift_input/tests/CoreTests.swift",
@@ -315,7 +315,7 @@
   "file": "src/mac/swift_input/tests/CoreTests.swift",
   "rule": "type_body_length",
   "text": "final class CoreRig {",
-  "value": 255
+  "value": 267
  },
  {
   "file": "src/mac/swift_input/tests/EditProofTests.swift",
@@ -453,7 +453,7 @@
   "file": "src/mac/swift_input/tests/SplitSafetyTests.swift",
   "rule": "file_length",
   "text": "",
-  "value": 1888
+  "value": 1893
  },
  {
   "file": "src/mac/swift_input/tests/SplitSafetyTests.swift",
@@ -495,7 +495,7 @@
   "file": "src/mac/swift_input/tests/UndoSafetyTests.swift",
   "rule": "file_length",
   "text": "",
-  "value": 1002
+  "value": 1059
  },
  {
   "file": "src/mac/swift_input/tests/WriteBoundaryTests.swift",
