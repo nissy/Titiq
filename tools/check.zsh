@@ -489,6 +489,7 @@ stage_state() {
 }
 stage_input() { zsh -f "$HERE/check_input.zsh"; }
 stage_launch() { zsh -f "$HERE/check_launch.zsh"; }
+stage_closed() { zsh -f "$HERE/check_closed_state.zsh"; }
 stage_check_tests() {
   zsh -f "$HERE/check_state_test.zsh" && zsh -f "$HERE/check_input_test.zsh" && zsh -f "$HERE/check_selection_test.zsh"
 }
@@ -510,6 +511,7 @@ cd $ROOT
 stage "Swift input boundaries" lint stage_input
 stage "State ownership and duplication" lint stage_state
 stage "Launch boundary" lint stage_launch
+stage "Closed state types" lint stage_closed
 stage swiftlint lint stage_swiftlint
 stage buildifier lint stage_buildifier
 stage "input boundaries and test selection examples" checks stage_check_tests

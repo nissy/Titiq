@@ -94,7 +94,6 @@ final class StateVisitor: SyntaxVisitor {
     let inventory: Inventory
     let positions: SourceLocationConverter
     let production: Bool
-    var promotion: SyntaxIdentifier?
 
     init(_ file: String, _ tree: SourceFileSyntax, _ inventory: Inventory) {
         self.file = file
@@ -274,9 +273,6 @@ final class StateVisitor: SyntaxVisitor {
                 return
             }
         } else {
-            if path == ["state", ".", "candidates"], !single {
-                inventory.errors.append("\(source.location): error: assign a single candidate state")
-            }
             checkTransition(path.joined(), value, source)
         }
     }
@@ -294,7 +290,7 @@ final class StateVisitor: SyntaxVisitor {
         return .visitChildren
     }
 
-    // Both .shown(...) and CandidateDisplay.shown(...) are direct writes.
+    // Both .ready(...) and EditStage.ready(...) name the same case.
     func call(_ expression: ExprSyntax, named name: String) -> FunctionCallExprSyntax? {
         if let tuple = expression.as(TupleExprSyntax.self), tuple.elements.count == 1,
            let item = tuple.elements.first { return call(item.expression, named: name) }
@@ -310,19 +306,6 @@ final class StateVisitor: SyntaxVisitor {
            call(phase.expression, named: "recovering") != nil,
            !["Core.enterRecovery", "Core.activate"].contains(source.scope) {
             message = "enter recovery through Core.enterRecovery"
-        } else if target == "state.candidates", call(value, named: "shown") != nil, value.id != promotion {
-            message = "show candidates only in the answer to their own presentation"
-        } else if target == "state.candidates" {
-            if call(value, named: "requested") != nil {
-                if ["Core.requestCandidates", "Core.leaveOwner"].contains(source.scope) { return }
-            } else if call(value, named: "staged") != nil {
-                if source.scope == "Core.stageCandidates" { return }
-            } else if call(value, named: "shown") != nil {
-                return
-            } else if words(value) == ["nil"], ["Core.withdrawCandidates", "Core.activate"].contains(source.scope) {
-                return
-            }
-            message = "change candidate state only through its transition"
         } else {
             return
         }

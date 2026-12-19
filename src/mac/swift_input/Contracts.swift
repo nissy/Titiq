@@ -200,7 +200,8 @@ struct CandidateAction: Sendable {
 enum Presentation: Sendable {
     // The edit a display belongs to, or nil for none (#259).
     // held: units of the shown mark ahead of the reply's preedit (#211).
-    case showCandidates(ListID, Reply, live: Bool, edit: EditID?, held: Int)
+    // The list and its reply are the request's own (CandidateRequest, #370).
+    case showCandidates(CandidateRequest, live: Bool, edit: EditID?, held: Int)
     case hideCandidates(ListID, edit: EditID?)
     case mode(InputMode?)
 }

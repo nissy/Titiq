@@ -23,7 +23,9 @@ struct CompletionMatchTests {
             ("external", .externalDone), ("settings", .settingsRefreshed(nil)),
             ("observed", .observed(.protected(mark: .unavailable))), ("selection", .readSelection(.normal, .absent)),
             ("checked", .checked(.unavailable)), ("recovered", .recovered(.ended(.absent))),
-            ("presented", .presented(succeeded: true)), ("scheduled", .scheduled(reservation, succeeded: true))
+            ("presented", .presented(succeeded: true)),
+            ("candidates", .candidatesPresented(strayCandidateRequest().id, nil)),
+            ("scheduled", .scheduled(reservation, succeeded: true))
         ]
         let families: [(Kind, Outcome)] = [
             (.prepared, .prepared(succeeded: true)),
@@ -78,8 +80,8 @@ struct CompletionMatchTests {
         let written = Event.Kind.wrote(plan, .confirmed)
         var step = rig.step(written)
         try rejected(rig, [written])
-        if case .perform(.present(let present, _)) = step {
-            step = rig.step(.host(present, .presented(succeeded: true)))
+        if case .perform(.present(let present, let presentation)) = step {
+            step = rig.step(rig.presentationAnswer(present, presentation))
         }
         guard case .finish(.consumed) = step else { throw Failure.wrongStep }
         #expect(document.text == "前あ後")

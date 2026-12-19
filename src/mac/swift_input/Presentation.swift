@@ -16,7 +16,8 @@ extension MozcLink {
             return renderer.selectMode(mode.bridged, client: client)
         case .hideCandidates(let list, let edit):
             return renderer.hide(list.rawValue, edit: edit?.bridged, client: client)
-        case .showCandidates(let list, let reply, let live, let edit, let held):
+        case .showCandidates(let request, let live, let edit, let held):
+            let (list, reply) = (request.list, request.reply)
             // Live input suppresses an unfocused suggestion. A reading still
             // has its own panel before live conversion has materialized.
             let hasRows = reply.candidates?.rows.isEmpty == false

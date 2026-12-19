@@ -320,10 +320,13 @@ enters the conversion history.
 
 The Swift controller keeps three facts apart (#238):
 
-1. [Core](../src/mac/swift_input/Mode.swift) lets a list authorize candidate
+1. [Core](../src/mac/swift_input/InputState.swift) lets a list authorize candidate
    actions only after the bridge accepted the request to present it
-   (`CandidateDisplay.shown`), and only in that activation: leaving the
-   field keeps the reply for a redisplay but not the right to act. A
+   (`CandidateDisplay.shown`, through the executor's `CandidateReceipt` for
+   that very request), and only in that activation: leaving the field keeps
+   the reply for a redisplay but not the right to act. The executor delivers
+   a renderer choice to the list Core shows (`Core.candidateTarget`); it
+   keeps no list of its own (#370). A
    display the bridge hid instead (no data, or secure input) is not
    accepted. A list keeps its local ID only when it is
    presented again in the same activation on a click, or when a correction

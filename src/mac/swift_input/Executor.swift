@@ -51,10 +51,6 @@ final class Executor<Host: ExecutorHost> {
     private unowned let host: Host
     // The field the executor writes to, as the host's owner set it.
     weak var client: AnyObject?
-    // The list last sent to the renderer, and the edit it belongs to: where
-    // a renderer choice is delivered. Not proof that Core accepted the list
-    // (only CandidateDisplay.shown is, #238).
-    private(set) var candidateTarget: (Token, ListID)?
 
     init(host: Host, core: Core) {
         self.host = host
@@ -87,7 +83,7 @@ final class Executor<Host: ExecutorHost> {
     // The list first: a list a nested activation shows while the timer
     // stops is the new owner's.
     private func leave() {
-        candidateTarget = nil
+        core.leaveCandidates()
         host.stopTimer()
     }
 
@@ -120,8 +116,23 @@ final class Executor<Host: ExecutorHost> {
         }
     }
 
+    // Present to the host. A list it accepts gets the receipt of its request,
+    // the only one there is (CandidateReceipt).
+    func present(_ presentation: Presentation, _ token: Token, _ sender: AnyObject) -> Event.Kind {
+        guard case .showCandidates(let request, _, _, _) = presentation else {
+            return .completed(token, .host(.presented(succeeded: current(token, sender)
+                && host.present(presentation, client: sender))))
+        }
+        // The operation is the request's own: a list shown for another is refused.
+        let succeeded = request.token == token && current(token, sender) && host.present(presentation, client: sender)
+        let receipt = succeeded ? CandidateReceipt(request.id) : nil
+        return .completed(token, .host(.candidatesPresented(request.id, receipt)))
+    }
+
+    private func current(_ token: Token, _ sender: AnyObject) -> Bool { client === sender && core.isCurrent(token) }
+
     private func execute(_ effect: Effect, _ sender: AnyObject, _ key: Host.Key?) -> Event.Kind {
-        func valid(_ token: Token) -> Bool { client === sender && core.isCurrent(token) }
+        func valid(_ token: Token) -> Bool { current(token, sender) }
         let adapter = HostAdapter(capabilities: core.capabilities, secureInput: host.secureInput)
         switch effect {
         case .prepare(let token):
@@ -164,13 +175,7 @@ final class Executor<Host: ExecutorHost> {
                                         issue: { self.core.issuePermit(plan) })
             return .completed(plan.token, .wrote(plan.ordinal, outcome))
         case .present(let token, let presentation):
-            guard valid(token) else { return .completed(token, .host(.presented(succeeded: false))) }
-            switch presentation {
-            case .showCandidates(let list, _, _, _, _): candidateTarget = (token, list)
-            case .hideCandidates: candidateTarget = nil
-            case .mode: break
-            }
-            return .completed(token, .host(.presented(succeeded: host.present(presentation, client: sender))))
+            return present(presentation, token, sender)
         case .schedule(let token, let schedule):
             // A schedule replaces the reservation before, whatever its number.
             host.stopTimer()
@@ -214,4 +219,14 @@ final class Executor<Host: ExecutorHost> {
         let answer = ServerAnswer.replied(reply, protection: adapter.protection, targetValid: verified)
         return .completed(token, .server(request.id, answer))
     }
+}
+
+// The bridge's acceptance of one request to show a candidate list (#238,
+// #370). Only the executor makes one, from the answer of the call it made:
+// CandidateDisplay shows a list on nothing else.
+// A class, so no initializer elsewhere in the module can fill its field (a
+// struct's extension could).
+final class CandidateReceipt: Sendable {
+    let request: CandidateRequestID
+    fileprivate init(_ request: CandidateRequestID) { self.request = request }
 }

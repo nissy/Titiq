@@ -88,5 +88,5 @@ struct EditEvidence {
 
 enum HostResult {
     case settings, observation, recovery, checking(CheckPurpose), selection
-    case external, presenting, presentingCandidates(ListID), scheduling(ReservationID)
+    case external, presenting, presentingCandidates(CandidateRequestID), scheduling(ReservationID)
 }

@@ -49,6 +49,7 @@ enum Trace {
         case .readSelection: return "readSelection"
         case .externalDone: return "externalDone"
         case .presented: return "presented"
+        case .candidatesPresented: return "candidatesPresented"
         case .scheduled: return "scheduled"
         }
     }

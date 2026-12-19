@@ -160,8 +160,9 @@ public final class InputDriver: NSObject {
     @objc(candidate:kind:category:identifier:value:client:)
     public func select(_ id: UInt64, kind: TitiqRowAction, category: TitiqCandidateCategory,
                        identifier: Int32, value: String, client sender: AnyObject) {
-        guard let (token, list) = executor.candidateTarget, list.rawValue == id,
-              owns(token.owner, sender) else { return }
+        guard let target = core.candidateTarget, target.list.rawValue == id,
+              owns(target.token.owner, sender) else { return }
+        let (token, list) = (target.token, target.list)
         let action = CandidateAction(list: list, kind: CandidateAction.Kind(kind),
                                      category: CandidateCategory(category), id: identifier, value: value)
         run(.addressed(token, .candidate(action)), sender)

@@ -32,7 +32,7 @@ BEGIN {
         "toolResult candidate correctionDue", v, " ")
   for (i in v) initial[v[i]] = 1
   split("observed recovered checked readSelection prepared settingsRefreshed externalDone " \
-        "cancelledBeforeCall replied wrote presented scheduled", v, " ")
+        "cancelledBeforeCall replied wrote presented candidatesPresented scheduled", v, " ")
   for (i in v) result[v[i]] = 1
   # What each document checks, in one place. split: a first half committed
   # alone (#252); burst: Return and a in one call; undo: Kana, Kana, h and a
