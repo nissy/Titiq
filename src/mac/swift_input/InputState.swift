@@ -22,135 +22,6 @@ struct Permit: ~Copyable {
 // Whether the SDK call of a started write is still on the stack.
 enum SDKCall { case running, returned }
 
-enum Trigger {
-    case activate(changed: Bool), deactivate, key(KeyKind), modifier(KeyKind), submit, mode(InputMode), reedit
-    case candidate(CandidateAction), callback(Reply.Callback), cursor, click, toolResult(Reply), registerWord
-}
-
-enum FollowUp {
-    case finish, route, retryCharacter, afterMode
-    case present, schedule, resume, reset
-    case applyReply, launchTool, callback, prepare, observeFreshKey
-}
-
-enum CheckPurpose {
-    case redraw, continuing, beforeUndo, afterPreview, afterSelection
-}
-
-// An IMK call may outlive its edit. The receipt cannot restore any field data.
-final class InputContext {
-    let token: Token
-    let trigger: Trigger
-    let time: UInt64
-    // The context revision this operation belongs to. See Core.continues.
-    var revision: UInt32
-    var disposition: Disposition?
-    var key: KeyKind? {
-        if case .key(let key) = trigger { return key }
-        if case .modifier(let key) = trigger { return key }
-        return nil
-    }
-
-    init(token: Token, trigger: Trigger, time: UInt64, revision: UInt32) {
-        self.token = token
-        self.trigger = trigger
-        self.time = time
-        self.revision = revision
-    }
-}
-
-struct EditEvidence {
-    // Two facts with different lifetimes (#257). `privacy` decides what may
-    // be read, sent or learnt: once the operation met protection it stays
-    // private. `protection` is the field as last seen, which a write must
-    // match. Both change only through `adopt`.
-    private(set) var privacy = Protection.normal
-    private(set) var protection = Protection.normal
-    mutating func adopt(_ seen: Protection) {
-        protection = seen
-        if seen == .protected { privacy = .protected }
-    }
-
-    // The evidence a split write rests on. Once invalidated by a change of
-    // protection it never returns within the operation.
-    enum Access { case unobserved, valid(TitiqSplitAccess), invalidated }
-    var access = Access.unobserved
-    var invalidated: Bool {
-        if case .invalidated = access { return true }
-        return false
-    }
-    var splitPath: TitiqSplitPath {
-        guard case .valid(let initial) = access else { return .blocked }
-        return TitiqSplitPathForWrite(initial, protection == .protected)
-    }
-    var selection: DocumentRange?
-    var documentLength: Int?
-    // A new reply drops the proof that belonged to the previous one.
-    var reply: Reply? { didSet { continuedList = nil } }
-    // The shown list a correction poll proved this reply continues
-    // (continuingSuggestion). Set after the reply it belongs to.
-    var continuedList: ListID?
-    var selected: SelectedText?
-    var doubleTap = false
-    var restoring = false
-    var typingTarget: TypingTarget?
-    var protectedMark: DocumentRange?
-    var modeTarget: InputMode?
-    var correctionLength: UInt32 = 0
-    var reconversionCallback: Reply.Callback?
-    var retryTap = false
-    var previousMode: InputMode
-    var registering = false
-}
-
-enum HostResult {
-    case settings, observation, recovery, checking(CheckPurpose), selection
-    case external, presenting, presentingCandidates(ListID), scheduling(ReservationID)
-}
-
-// Once a different edit takes ownership, keep only the outstanding
-// completion, key answer and word registration. Never retain the client's
-// text for cleanup.
-private struct ExecutionLedger {
-    private struct Entry {
-        let completion: Completion
-        let answer: Disposition?
-        let started: Bool
-        let blocksServer: Bool
-        // Opening the word register does not depend on the field; the field
-        // only supplies its initial text (#261).
-        let registering: Bool
-    }
-    private var pending: [Token: Entry] = [:]
-
-    mutating func retire(_ state: EditStage, answer: Disposition, registering: Bool) {
-        guard let context = state.context, let completion = state.completion else { return }
-        pending[context.token] = Entry(completion: completion,
-            answer: context.key == nil ? nil : answer,
-            started: state.started, blocksServer: state.blocksServer,
-            registering: registering)
-    }
-
-    func blocksReentry(_ owner: Owner) -> Bool {
-        pending.contains { $0.key.owner == owner && $0.value.blocksServer }
-    }
-
-    // An old reply cannot authorize another operation. Consume its receipt
-    // only for the answer to the call it awaits, even if the caller reuses the
-    // same ID: the rule is the current operation's (Outcome.answers).
-    mutating func settle(_ token: Token, _ outcome: Outcome) -> Step? {
-        guard let entry = pending[token] else { return nil }
-        guard outcome.answers(entry.completion, started: entry.started) else { return Step.idle }
-        if entry.registering {
-            pending[token] = Entry(completion: .external, answer: entry.answer, started: true,
-                                   blocksServer: entry.blocksServer, registering: false)
-            return .perform(.external(token, .registerWord(selection: nil)))
-        }
-        pending.removeValue(forKey: token)
-        return entry.answer.map(Step.finish) ?? Step.idle
-    }
-}
-
 private struct Exchange {
     let request: Request
     let context: InputContext
@@ -617,7 +488,8 @@ final class Core {
     }
 
     func issuePermit(_ plan: WritePlan) -> WriteAuthorization {
-        guard isCurrent(plan.token), case .planned(let prior, let write) = state.stage,
+        guard isCurrent(plan.token), !ledger.blocks(plan.token.owner),
+              case .planned(let prior, let write) = state.stage,
               write.plan.ordinal == plan.ordinal,
               write.plan.verification != .undoPreview || prior.undoTarget != nil,
               facts.selected == nil || continues(write.context) else { return .rejected }
@@ -682,19 +554,13 @@ final class Core {
         }
         // Never hand an old key to the application in a different field.
         retire(answer: state.stage.context?.disposition ?? .consumed)
-        state.stage = .ready(content.afterLeaving)
+        adopt(content.afterLeaving)
         // A list authorizes actions only within the activation that
         // presented it (#238). Its reply stays for a later redisplay, which
         // is then a new list.
         if case .shown(let list, let reply) = state.candidates { state.candidates = .requested(list, reply) }
         facts = EditEvidence(previousMode: mode)
         return detach
-    }
-
-    // The retired operation keeps its outstanding completion, key answer
-    // and word registration.
-    private func retire(answer: Disposition) {
-        ledger.retire(state.stage, answer: answer, registering: facts.registering)
     }
 
     private func revokePreview(_ offered: EditPhase) {
@@ -760,7 +626,7 @@ final class Core {
             }
         }
         retire(answer: retiredAnswer())
-        state.stage = .ready(content)
+        adopt(content)
         return next
     }
 
@@ -774,9 +640,8 @@ final class Core {
             state.stage = .writing(previous: prior, offered: .editing(mark), write, call)
             advanceContext()
             return .idle
-        case .preparing(let prior, let context):
-            state.stage = .preparing(prior.requiringProof, context)
-            advanceContext()
+        case .preparing:
+            anchorClick()
             return .idle
         case .unprepared, .awaitingReset: return .idle
         case .sending where preparingOwner: return .idle
@@ -785,14 +650,13 @@ final class Core {
         let busy = state.stage.context != nil
         let needsReset = state.stage.needsResetOnDeparture(facts)
         let interrupted = beginReplacement()
-        guard case .ready(let prior) = state.stage else { return .idle }
-        state.stage = .ready(prior.requiringProof)
-        advanceContext()
+        guard case .ready = state.stage else { return .idle }
+        anchorClick()
         if needsReset && !hasRemainder {
             if case .detach = interrupted, let mark = phase.mark { recover(mark) }
             return discardSession(start(target, .click, now))
         }
-        guard !busy, candidate != nil else { return .idle }
+        guard !busy, candidate != nil else { return busy ? hideExpired(target, now) : .idle }
         return redisplay(start(target, .click, now))
     }
 
@@ -944,9 +808,7 @@ final class Core {
         switch event.kind {
         case .focus(let target, .activate(let live)): return activate(target, live: live, now)
         case .focus(let target, .deactivate): return deactivate(target, now)
-        case .input(let target, let input):
-            guard admits(input, target) else { return refusal(input) }
-            return accept(input, target, now)
+        case .input(let target, let input): return begin(input, target, now)
         case .addressed(let token, let addressed): return receive(addressed, token, now)
         case .completed(let token, let outcome): return complete(token, outcome)
         }
@@ -982,6 +844,28 @@ final class Core {
         reconciled(mark)
         facts.reply = reply
         return present(context)
+    }
+}
+
+// What a retired operation keeps and leaves (#371).
+private extension Core {
+    // The retired operation keeps its outstanding completion, key answer
+    // and word registration.
+    func retire(answer: Disposition) {
+        guard let context = state.stage.context, let completion = state.stage.completion else { return }
+        // Nothing reserved runs inside the older call this leaves (#371).
+        if state.stage.blocksServer { reservation = nil; state.elapsedReservation = nil }
+        // An operation that has a key answers it; a notification answers none.
+        ledger.retire(context.token, .init(completion: completion, answer: context.key == nil ? nil : answer,
+                                           started: state.stage.started, blocksServer: state.stage.blocksServer,
+                                           registering: facts.registering))
+    }
+
+    // What a retired operation leaves. A mark it leaves to be proven again
+    // enters recovery like any other (#237, #371).
+    func adopt(_ content: EditPhase) {
+        guard case .recovering(let mark) = content else { state.stage = .ready(content); return }
+        enterRecovery(mark)
     }
 }
 
@@ -1132,19 +1016,51 @@ private extension Core {
 // input may start, by its Admission; refusal says how one turned away is
 // answered. What else an input needs is its own (accept).
 private extension Core {
+    // Inside an older call nothing new starts: decided here, before any
+    // state changes (#371). The application takes a key.
+    func begin(_ input: Input, _ target: Owner, _ now: UInt64) -> Step {
+        guard owner == target, ledger.blocks(target) else {
+            return admits(input, target) ? accept(input, target, now) : refusal(input)
+        }
+        switch input {
+        case .key where active: advanceContext(); return .finish(.passThrough)
+        case .click where active:
+            state.pendingTap = nil
+            anchorClick()
+            return .idle
+        case .submit: return submit(target, now, held: true)
+        default: return refusal(input)
+        }
+    }
+
+    // A click moves the caret: what is shown or being prepared must be
+    // proven again. Inside an older call it is all a click does (#371).
+    // A list a click's interruption expired is hidden now, not at the next key.
+    func hideExpired(_ target: Owner, _ now: UInt64) -> Step {
+        guard case .staged(.some, nil)? = state.candidates else { return .idle }
+        return hideRecoveredCandidates(start(target, .click, now), then: .finish)
+    }
+
+    func anchorClick() {
+        switch state.stage {
+        case .ready(let prior): state.stage = .ready(prior.requiringProof)
+        case .preparing(let prior, let context): state.stage = .preparing(prior.requiringProof, context)
+        default: break
+        }
+        advanceContext()
+    }
+
     func admits(_ input: Input, _ target: Owner) -> Bool {
         let owned = active && owner == target, free = owned && state.stage.context == nil
+        let prepared = free && !preparingOwner
         switch input.admission {
         case .activeOwner: return owned
         case .preparedOwner: return owned && !preparingOwner
-        case .readyOwner:
-            guard case .ready = state.stage else { return false }
-            return owned
         case .freeOwner: return free
-        case .editingOwner: return free && phase.isEditing
-        case .idleOwner: return free && phase.isIdle
-        case .toolResult(let applies):
-            return applies && free && !hasRemainder && !ledger.blocksReentry(target) && !phase.isRecovering
+        case .preparedFree: return prepared
+        case .editingOwner: return prepared && phase.isEditing
+        case .idleOwner: return prepared && phase.isIdle
+        case .toolResult(let applies): return applies && prepared && !hasRemainder && !phase.isRecovering
         case .submission: return owner == target && !preparingOwner && !hasRemainder
         }
     }
@@ -1175,15 +1091,15 @@ private extension Core {
         }
     }
 
-    func submit(_ target: Owner, _ now: UInt64) -> Step {
+    // Held inside an older call, a commit still expires the undo (#371).
+    func submit(_ target: Owner, _ now: UInt64, held: Bool = false) -> Step {
         switch state.stage.submission {
         case .expireUndo:
             advanceContext()
             return .idle
         case .ignore: return .idle
-        case .proceed: break
+        case .proceed: if held { return .idle }
         }
-        guard !ledger.blocksReentry(target) else { return .idle }
         switch beginReplacement() {
         case .decline: return .idle
         case .reset, .detach: return detachUnfinishedEdit(start(target, .submit, now))
@@ -1197,7 +1113,8 @@ private extension Core {
     func receive(_ addressed: Addressed, _ token: Token, _ now: UInt64) -> Step {
         switch addressed {
         case .candidate(let action):
-            guard active, state.stage.context == nil, let (list, shown) = shownCandidates(for: token),
+            guard active, !ledger.blocks(token.owner), state.stage.context == nil,
+                  let (list, shown) = shownCandidates(for: token),
                   list == action.list,
                   let page = shown.candidates, page.category == action.category,
                   page.rows.contains(where: { $0.id == action.id && $0.value.utf16.elementsEqual(action.value.utf16) })
@@ -1207,6 +1124,8 @@ private extension Core {
         case .correctionDue(let id):
             guard active, owner == token.owner,
                   let pending = currentReservation, pending.id == id else { return .idle }
+            // A blocking retire expired it (retire); checked again here (#371).
+            guard !ledger.blocks(token.owner) else { return .idle }
             guard state.stage.context == nil else { state.elapsedReservation = id; return .idle }
             if !pending.callback.isCorrection { reservation = nil }
             return observe(start(token.owner, .callback(pending.callback), now))

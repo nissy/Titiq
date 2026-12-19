@@ -25,20 +25,21 @@ enum Addressed: Sendable {
 
 // What an input needs of the core before it starts (#362). Only these
 // combinations exist; Core.admits judges each, and Core.refusal says how an
-// input it turns away is answered. Why the combinations differ is #371.
+// input it turns away is answered. A commit alone is taken after the field
+// was left, as IMK sends it then (#371).
 enum Admission {
     // The active field's owner.
     case activeOwner
     // The active owner, not still being prepared.
     case preparedOwner
-    // The active owner, with the stage ready.
-    case readyOwner
     // The active owner, with no operation under way.
     case freeOwner
-    // As freeOwner, in a composition (a cursor move) or with none (a reedit).
+    // As freeOwner, in a field that was prepared.
+    case preparedFree
+    // As preparedFree, in a composition (a cursor move) or with none (a reedit).
     case editingOwner, idleOwner
-    // As freeOwner, a result to apply, no remainder, nothing that blocks
-    // reentry, and no mark being recovered.
+    // As preparedFree, a result to apply, no remainder, and no mark being
+    // recovered.
     case toolResult(applies: Bool)
     // The owner, active or not, not still being prepared and with no
     // remainder: a commit IMK asks for. What else it needs depends on the
@@ -51,7 +52,7 @@ extension Input {
         switch self {
         case .click: .activeOwner
         case .key, .modifier: .preparedOwner
-        case .mode: .readyOwner
+        case .mode: .preparedFree
         case .registerWord: .freeOwner
         case .cursor: .editingOwner
         case .reedit: .idleOwner
