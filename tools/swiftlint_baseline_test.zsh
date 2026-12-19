@@ -19,6 +19,8 @@ trap 'rm -rf -- "$root"' EXIT
 cd "$root"
 mkdir src
 git init -q
+# The test's own files stay out of the commits, so a reset keeps them.
+print -l listed.json moves.json silent > .git/info/exclude
 # What the base of a change holds: here, everything as it is now.
 settle() {
   git add -A
@@ -32,12 +34,20 @@ run() {
   [[ $1 == check ]] && extra=(base)
   print -rn -- ${(pj:\0:)files} | "$python" -I $here/swiftlint_baseline.py $1 $lint baseline.json $extra
 }
+# expect <name> pass|fail|fail:<reason> [command...]: a failure that names a
+# reason must give it, so that a case cannot pass for another reason.
 expect() {
-  local name=$1 want=$2 rc=0
+  local name=$1 want=$2 rc=0 out
   shift 2
-  run ${@:-check} >/dev/null 2>&1 || rc=$?
-  if [[ $want == pass && $rc != 0 || $want == fail && $rc == 0 ]]; then
+  out=$(run ${@:-check} 2>&1) || rc=$?
+  if [[ $want == pass && $rc != 0 || $want == fail* && $rc == 0 ]]; then
     print -u2 -- "FAIL $name: exit $rc, expected $want"
+    print -u2 -- "$out"
+    exit 1
+  fi
+  if [[ $want == fail:* && $out != *${want#fail:}* ]]; then
+    print -u2 -- "FAIL $name: not for ${want#fail:}"
+    print -u2 -- "$out"
     exit 1
   fi
   print -- "PASS $name"
@@ -62,37 +72,37 @@ cp baseline.json listed.json
 settle
 expect "listed violations" pass
 sample "$(fn both 13 60)" 'let ab = 1'
-expect "a listed complexity that rises" fail
+expect "a listed complexity that rises" "fail:13, above the listed 12"
 sample "$(fn both 12 61)" 'let ab = 1'
-expect "a listed long function one line longer" fail
+expect "a listed long function one line longer" "fail:73, above the listed 72"
 sample "$(fn both 12 59)" 'let ab = 1'
-expect "a listed long function shorter, not recorded" fail
+expect "a listed long function shorter, not recorded" "fail:below the listed 72; record it with write"
 run write >/dev/null
 expect "a shorter function recorded with write" pass
 cp listed.json baseline.json
 sample "$(fn both 12 60)" "$(fn other 0 60)" 'let ab = 1'
-expect "a new long function" fail
+expect "a new long function" "fail:new violation: src/sample.swift: function_body_length"
 sample "$(fn both 12 60)" 'let ab = 1' 'let ab = 1'
-expect "one more of a listed violation" fail
+expect "one more of a listed violation" "fail:two violations of one key"
 sample "$(fn both 12 60)" 'let ab = 1' 'let cd = 2'
-expect "a new violation" fail
+expect "a new violation" "fail:new violation: src/sample.swift: identifier_name at \`let cd = 2\`"
 sample "$(fn both 12 60)"
-expect "a fixed violation still listed" fail
+expect "a fixed violation still listed" "fail:fixed; remove it from the baseline"
 
 # write drops only what was fixed and records what fell; it refuses the rest.
 sample "$(fn both 12 60)" 'let cd = 2'
-expect "write with a new violation" fail write
+expect "write with a new violation" "fail:new violation" write
 unchanged write
 sample "$(fn both 13 60)"
-expect "write with a worse complexity" fail write
+expect "write with a worse complexity" "fail:above the listed" write
 unchanged write
 sample "$(fn both 11 60)"
 expect "write after a fix" pass write
 expect "the fix left the baseline" pass
 sample "$(fn both 12 60)"
-expect "a complexity back above what write recorded" fail
+expect "a complexity back above what write recorded" "fail:12, above the listed 11"
 sample "$(fn both 11 60)" 'let ab = 1'
-expect "the fixed violation again" fail
+expect "the fixed violation again" "fail:new violation"
 sample "$(fn both 11 60)"
 cp baseline.json listed.json
 
@@ -100,29 +110,29 @@ cp baseline.json listed.json
 print '[{"from": ["src/sample.swift", "func both(x: Int) {"], "to": ["src/moved.swift", "func renamed(x: Int) {"]}]' > moves.json
 sample
 print -l -- "$(fn renamed 11 60)" > src/moved.swift
-expect "a rename to another file without move" fail
+expect "a rename to another file without move" "fail:new violation: src/moved.swift"
 expect "move after a rename" pass move moves.json
-expect "a rename and a move to a new file, against the base" fail
+expect "a rename and a move to a new file, against the base" "fail:listed, not at the base"
 git add -A
-expect "the same when Git sees no rename" fail
+expect "the same when Git sees no rename" "fail:listed, not at the base"
 settle
 expect "the move left the baseline, once merged" pass
-git reset -q --hard HEAD~1   # back to before the move
+git reset -q --hard HEAD~1   # back to before the move, then moved again
 git tag -f base >/dev/null
-print '[{"from": ["src/sample.swift", "func both(x: Int) {"], "to": ["src/moved.swift", "func renamed(x: Int) {"]}]' > moves.json
+sample
 cp listed.json baseline.json
 print -l -- "$(fn renamed 12 60)" > src/moved.swift
-expect "move with a worse complexity" fail move moves.json
+expect "move with a worse complexity" "fail:12, above the listed 11" move moves.json
 unchanged move
 print -l -- "$(fn renamed 11 60)" 'let ab = 1' > src/moved.swift
-expect "move with a new violation" fail move moves.json
+expect "move with a new violation" "fail:new violation: src/moved.swift: identifier_name" move moves.json
 unchanged move
 print -l -- "$(fn elsewhere 11 60)" > src/moved.swift
-expect "move to where there is none" fail move moves.json
+expect "move to where there is none" "fail:no such violation where it goes" move moves.json
 unchanged move
 print -l -- "$(fn renamed 11 60)" > src/moved.swift
 sample "$(fn both 11 60)"
-expect "move from where it still is" fail move moves.json
+expect "move from where it still is" "fail:still a violation where it was" move moves.json
 unchanged move
 print -l -- "$(fn renamed 5 60)" > src/moved.swift
 sample
@@ -146,12 +156,12 @@ expect "the base" pass
 # tells.
 edit "[i.update(value=i['value'] + 1) for i in d if i['rule'] in ('cyclomatic_complexity', 'function_body_length')]"
 sample "$(fn both 12 60)"
-expect "a number raised in the baseline" fail
+expect "a number raised in the baseline" "fail:worse than at the base"
 sample "$(fn both 11 60)"
 git checkout -q baseline.json
 edit "d.append(dict(file='src/sample.swift', rule='identifier_name', text='let ab = 1', reason='Variable name \\'ab\\' should be between 3 and 40 characters long'))"
 sample "$(fn both 11 60)" 'let ab = 1'
-expect "a violation added to the baseline" fail
+expect "a violation added to the baseline" "fail:listed, not at the base: src/sample.swift: identifier_name"
 git checkout -q baseline.json
 sample "$(fn both 11 60)"
 print '[{"from": ["src/sample.swift", "func both(x: Int) {"], "to": ["src/sample.swift", "func renamed(x: Int) {"]}]' > moves.json
@@ -172,7 +182,7 @@ print -l -- "$(fn both 11 60)" > src/other.swift
 git add -A
 print '[{"from": ["src/sample.swift", "func both(x: Int) {"], "to": ["src/other.swift", "func both(x: Int) {"]}]' > moves.json
 expect "a move to a file Git does not find renamed" pass move moves.json
-expect "the same text in another file, against the base" fail
+expect "the same text in another file, against the base" "fail:listed, not at the base: src/other.swift"
 git reset -q --hard base
 git clean -qfd src
 # Two listed functions are renamed at once. Taken in name order, a (12)
@@ -189,19 +199,19 @@ expect "two renames, paired as a whole" pass
 git reset -q --hard base
 expect "the base again" pass
 sample "$(fn first 14 0)" "$(fn second 11 0)" '// swiftlint:disable:next identifier_name' 'let ab = 1'
-expect "a swiftlint: command not at the base" fail
+expect "a swiftlint: command not at the base" "fail:a swiftlint: command not at the base"
 sample "$(fn first 14 0)" "$(fn second 11 0)"
 # A configuration that changes no answer here still differs from the base.
 print 'line_length: 500' > .swiftlint.yml
-expect "a configuration not at the base" fail
+expect "a configuration not at the base" "fail:configuration not as at the base: .swiftlint.yml"
 mkdir -p src/deep && print 'line_length: 500' > src/deep/.swiftlint.yml
 rm .swiftlint.yml
-expect "a nested configuration not at the base" fail
+expect "a nested configuration not at the base" "fail:configuration not as at the base: src/deep/.swiftlint.yml"
 rm -r src/deep
 git rm -q baseline.json
 settle
 git checkout -q HEAD~1 -- baseline.json
-expect "a baseline the base does not have" fail
+expect "a baseline the base does not have" "fail:a baseline the base does not have"
 git reset -q --hard base~1
 git tag -f base >/dev/null
 
@@ -213,14 +223,14 @@ run write >/dev/null
 settle
 sample "$(fn renamed 12 60)"
 edit "[i.update(text='func renamed(x: Int) {', value=i['value'] + (1 if 'value' in i else 0)) if 'value' in i else i.update(text='func renamed(x: Int) {') for i in d]"
-expect "a rename that rises" fail
+expect "a rename that rises" "fail:listed, not at the base: src/sample.swift: cyclomatic_complexity at \`func renamed"
 git reset -q --hard base
 # A file Git finds renamed keeps a key only on the same text.
 git mv src/sample.swift src/other.swift
 print -l -- "$(fn renamed 11 60)" > src/other.swift
 print '[{"from": ["src/sample.swift", "func both(x: Int) {"], "to": ["src/other.swift", "func renamed(x: Int) {"]}]' > moves.json
 expect "a move with a new text" pass move moves.json
-expect "a renamed file on a new text, against the base" fail
+expect "a renamed file on a new text, against the base" "fail:listed, not at the base: src/other.swift"
 git reset -q --hard base
 # A fixed violation cannot hand its place to a new one beside it while its
 # line is still there. These functions take value, not x, so that the
@@ -238,9 +248,9 @@ run write >/dev/null
 settle
 sample "$(gn both 0 0)" "$(gn grown 11 60)"
 print '[{"from": ["src/sample.swift", "func both(value: Int) {"], "to": ["src/sample.swift", "func grown(value: Int) {"]}]' > moves.json
-expect "move from a line still there" fail move moves.json
+expect "move from a line still there" "fail:still where it was (no line of its text gone" move moves.json
 edit "[i.update(text='func grown(value: Int) {') for i in d]"
-expect "a place taken while the old line is there" fail
+expect "a place taken while the old line is there" "fail:listed, not at the base: src/sample.swift: cyclomatic_complexity at \`func grown"
 sample "$(gn grown 11 60)"
 expect "the same once the old line is gone" pass
 # Another line of the same text that stays, a method of another type, does
@@ -270,11 +280,11 @@ sample "$(fn both 11 60)" 'let value = 1 as Any' 'let number = value as! Int  //
 settle
 expect "a command the base has" pass
 sample "$(fn both 11 60)" 'let value = 1 as Any' 'let number = value as! Int; let ab = 1  // swiftlint:disable:this force_cast identifier_name'
-expect "a rule added to a command" fail
+expect "a rule added to a command" "fail:command not at the base: src/sample.swift: swiftlint:disable:this force_cast identifier_name"
 sample "$(fn both 11 60)" 'let value = 1 as Any' 'let number = (value as? Int) ?? 0' '// swiftlint:disable:next identifier_name' 'let ab = 1'
-expect "a command reused for another rule" fail
+expect "a command reused for another rule" "fail:command not at the base: src/sample.swift: swiftlint:disable:next identifier_name"
 sample "$(fn both 11 60)" 'let value = 1 as Any' 'let number = (value as? Int) ?? 0' 'let other = value as! String  // swiftlint:disable:this force_cast'
-expect "a command moved to another line" fail
+expect "a command moved to another line" "fail:command not at the base: src/sample.swift: swiftlint:disable:this force_cast"
 # A rule added to a command on the same line hides a listed violation; write
 # then drops it as fixed, and only the command tells.
 sample "$(fn both 11 60)" 'let value = 1 as Any' '// swiftlint:disable:next force_cast' 'let ab = value as! Int'
@@ -283,7 +293,7 @@ run write >/dev/null
 settle
 sample "$(fn both 11 60)" 'let value = 1 as Any' '// swiftlint:disable:next force_cast identifier_name' 'let ab = value as! Int'
 run write >/dev/null
-expect "a rule added to a command, on the same line" fail
+expect "a rule added to a command, on the same line" "fail:swiftlint:disable:next force_cast identifier_name"
 git reset -q --hard base~1
 git tag -f base >/dev/null
 sample "$(fn both 11 60)" 'let value = 1 as Any' 'let number = (value as? Int) ?? 0'
@@ -298,16 +308,16 @@ git clean -qfd src
 
 # Configurations, in any case, and one the base has may not go.
 print 'line_length: 500' > .SwiftLint.yml
-expect "a configuration in another case" fail
+expect "a configuration in another case" "fail:not as at the base: .SwiftLint.yml"
 rm .SwiftLint.yml
 mkdir -p src/deep && print 'line_length: 500' > src/deep/.Swiftlint.YML
-expect "a nested configuration in another case" fail
+expect "a nested configuration in another case" "fail:not as at the base: src/deep/.Swiftlint.YML"
 rm -r src/deep
 print 'line_length: 500' > .swiftlint.yml
 settle
 expect "a configuration the base has" pass
 git rm -q .swiftlint.yml
-expect "a configuration the base has, removed" fail
+expect "a configuration the base has, removed" "fail:not as at the base: .swiftlint.yml"
 git reset -q --hard base~1
 git tag -f base >/dev/null
 
@@ -315,16 +325,16 @@ git tag -f base >/dev/null
 # look the same.
 sample "$(fn twin 12 0)" "$(fn twin 12 0)"
 rm baseline.json
-expect "write with two of one key" fail write
+expect "write with two of one key" "fail:two violations of one key" write
 
 # Only an answer SwiftLint is known to give is read.
 print '{}' > baseline.json
 sample 'let value = 1'
-expect "a baseline that is not a list" fail
+expect "a baseline that is not a list" "fail:not a list"
 print '[]' > baseline.json
 print '#!/bin/sh\nexit 0' > silent && chmod +x silent
 lint=$PWD/silent
-expect "no output from SwiftLint" fail
+expect "no output from SwiftLint" "fail:printed no JSON"
 lint=swiftlint
 expect "no violations" pass
 
