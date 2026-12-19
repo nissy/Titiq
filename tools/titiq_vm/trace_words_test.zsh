@@ -21,9 +21,11 @@ has Trace.swift '"wrote id=\(ordinal.rawValue) outcome=\(result)"'
 has Trace.swift '"replied id=\(id.rawValue) sent='
 has Trace.swift '"send id=\(request.id.rawValue) kind=\(name)"'
 has Trace.swift '"write id=\(plan.ordinal.rawValue) action=\(label(plan.action)) part=\(part) proof='
-has Trace.swift 'case .prefix(let origin): result = "prefix(\(origin.rawValue))"'
-has Trace.swift 'case .confirmed: result = "confirmed"'
-has Trace.swift 'default: return label(event)'
+has Trace.swift 'if case .prefix(let origin) = outcome { result = "prefix(\(origin.rawValue))" }'
+has Trace.swift 'var result = name(outcome)'
+has Trace.swift 'guard case .completed(_, let outcome) = event else { return label(event) }'
+# A host answer is traced by its case name (#362).
+has Trace.swift 'case .host(let answer): return name(answer)'
 has Trace.swift 'case .finish(let result): return "finish \(result)"'
 has Trace.swift 'case .idle: return "idle"'
 has Trace.swift 'case .openEmptyWordRegister: return "openEmptyWordRegister"'
@@ -43,20 +45,27 @@ has HostCalls.mm 'TRACE_BEGIN("insert");'
 has Contracts.swift 'case prepareUndo(UInt64), undo(UInt64)'
 has Contracts.swift 'enum WriteAction: Sendable {'
 has Contracts.swift 'var attempted: Bool { ![.notAttempted, .unproven, .protectionChanged].contains(self) }'
-# Every case of Event.Kind is either an initial or a result kind in the awk.
-# Event.Kind as one line, without the associated values in parentheses.
-kind_text=$(sed -n '/^struct Event: Sendable {$/,/^    let uptimeNanoseconds/p' $src/Contracts.swift |
-  sed 's|//.*||' | tr '\n' ' ')
-while [[ $kind_text == *'('* ]]; do
-  kind_text=$(print -r -- "$kind_text" | sed -E 's/\([^()]*\)//g')
-done
-kinds=(${(f)"$(print -r -- "$kind_text" | grep -oE '(case|,) +[a-zA-Z]+' | grep -oE '[a-zA-Z]+$' |
-  grep -v '^case$')"})
+# Every word an event is traced as is either an initial or a result kind in
+# the awk: each case of Event.Kind, and for a completion each case of its
+# answer, the families host and server by their own cases (#362).
+cases() {  # file, first line of the type, the line after it
+  local text
+  text=$(sed -n "/^$2\$/,/^$3/p" $src/$1 | sed 's|//.*||' | tr '\n' ' ')
+  while [[ $text == *'('* ]]; do
+    text=$(print -r -- "$text" | sed -E 's/\([^()]*\)//g')
+  done
+  print -r -- "$text" | grep -oE '(case|,) +[a-zA-Z]+' | grep -oE '[a-zA-Z]+$' | grep -v '^case$'
+}
+kinds=(${(f)"$(cases Contracts.swift 'struct Event: Sendable {' '    let uptimeNanoseconds')"}
+  ${(f)"$(cases Outcome.swift 'enum Outcome: Sendable {' '}')"}
+  ${(f)"$(cases Outcome.swift 'enum HostAnswer: Sendable {' '}')"}
+  ${(f)"$(cases Outcome.swift 'enum ServerAnswer: Sendable {' '}')"})
+kinds=(${kinds:#(completed|host|server)})
 listed=(${=${(f)"$(sed -n '/^BEGIN {$/,/^}$/p' $awk_file | grep -oE '"[a-zA-Z ]+"' | tr -d '"')"}})
 for kind in $kinds; do
   (( ${listed[(Ie)$kind]} )) || { print -u2 -r -- "FAIL event kind $kind is not classified"; exit 1; }
 done
-(( ${#kinds} >= 20 )) || { print -u2 "FAIL could not read Event.Kind"; exit 1; }
+(( ${#kinds} >= 25 )) || { print -u2 "FAIL could not read Event.Kind and its answers"; exit 1; }
 
 seq=0
 line() { print -r -- "100 $(( ++seq )) $*"; }
