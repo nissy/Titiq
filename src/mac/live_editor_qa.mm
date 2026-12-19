@@ -997,17 +997,25 @@ void DefinitionError(const std::string &what) {
   g_checks.back().mistake = true;
 }
 
-// How many times a step's action runs: a whole number of at least one, as
-// written. 0 would skip the action, and "2", 1.5 or true would be read
-// otherwise than written (#317, #355). Session's runner keeps the same rule
-// (session_matrix.py count_of).
+// The most times a step's action may run. session_matrix.py MOST_RUNS is the
+// same: one scenario file's count must mean the same to both runners.
+constexpr int kMostRuns = 100;
+
+// How many times a step's action runs: a whole number from 1 to kMostRuns,
+// written as one. 0 would skip the action, "2", 1.5, 2.0 or true would be
+// read otherwise than written, and a huge count would never end (#317,
+// #355). Session's runner keeps the same rule (session_matrix.py count_of).
 int WholeCount(id given, const std::string &name) {
+  // A JSON number written with a point or an exponent is read as a float.
   const bool whole = [given isKindOfClass:NSNumber.class] &&
                      CFGetTypeID((__bridge CFTypeRef)given) != CFBooleanGetTypeID() &&
-                     [given doubleValue] == [given intValue];
-  const int count = whole ? [given intValue] : 0;
-  if (count < 1) DefinitionError(name + " runs at least once");
-  return std::max(count, 0);
+                     !CFNumberIsFloatType((__bridge CFNumberRef)given);
+  const long long count = whole ? [given longLongValue] : 0;
+  if (count < 1 || count > kMostRuns) {
+    DefinitionError(name + " runs 1 to " + std::to_string(kMostRuns) + " times");
+    return 0;
+  }
+  return static_cast<int>(count);
 }
 
 // What a scenario may need, as "requires" names it. Session's runner keeps
@@ -1176,7 +1184,9 @@ void RunChecks(NSDictionary *want, const std::string &label) {
     } else if (k == "status_tag") {
       // The tag that told how the text was converted is gone: none may be on
       // screen (its view's class name, in case it ever comes back).
-      Expect(![v boolValue], at + "status_tag takes false only", "true");
+      // A value it does not take is a mistake, never a comparison that a
+      // known_issue could name.
+      if (v != (id)kCFBooleanFalse) DefinitionError(at + "status_tag takes false only");
       NSWindow *tag = VisibleWindow(look::kStatusView);
       Expect(tag == nil, at + "no state tag", tag ? "shown" : "none");
     } else if (k == "correction_window") {
@@ -1584,7 +1594,11 @@ void RunSteps(NSArray *steps) {
       // Steps that never run would never have their names read either.
       const int times = WholeCount(use(@"times"), "times");
       NSArray *inner = use(@"steps");
-      for (int i = 0; i < times; ++i) RunSteps(inner);
+      if (![inner isKindOfClass:NSArray.class] || inner.count == 0) {
+        DefinitionError("times repeats a nonempty list of steps");
+      } else {
+        for (int i = 0; i < times; ++i) RunSteps(inner);
+      }
     }
     if (use(@"check")) {
       RunChecks(use(@"check"), use(@"label") ? Str(use(@"label")) : "check");
@@ -2172,7 +2186,9 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
   g_log << "RESULT " << status << " keys=" << g_sent << std::endl;
   WriteJson(name, status,
             g_unsafe ? (mozc::RefusedMacLaunches() ? "launch safety stop" : "window safety stop")
-                     : Str(known_issue[@"why"]));
+            // A mistake found after the run is the reason, not the issue's why.
+            : g_definition_errors ? ""
+                                  : Str(known_issue[@"why"]));
   return g_unsafe ? kSafetyStop : g_definition_errors ? 2 : (failed ? 1 : 0);
 }
 

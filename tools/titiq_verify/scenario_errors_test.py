@@ -25,13 +25,13 @@ CASES = {
                     'check: the check lists something'),
     'times_zero': ({'steps': [{'type': 'ka'}, {'check': {'marked': 'か'}},
                               {'times': 0, 'steps': [{'chek': {'marked': 'か'}}]}]},
-                   'times runs at least once'),
+                   'times runs 1 to 100 times'),
     'times_text': ({'steps': [{'type': 'ka'}, {'check': {'marked': 'か'}},
                               {'times': '2', 'steps': [{'check': {'marked': 'か'}}]}]},
-                   'times runs at least once'),
+                   'times runs 1 to 100 times'),
     'times_true': ({'steps': [{'type': 'ka'}, {'check': {'marked': 'か'}},
                               {'times': True, 'steps': [{'check': {'marked': 'か'}}]}]},
-                   'times runs at least once'),
+                   'times runs 1 to 100 times'),
     'empty_variants': ({'variants': {}, 'steps': [{'type': 'ka'}, {'check': {'marked': 'か'}}]},
                        'variants lists at least one configuration'),
     'misspelled_field': ({'require': ['zenz'], 'steps': [{'type': 'ka'}, {'check': {'marked': 'か'}}]},
@@ -50,9 +50,9 @@ CASES = {
 }
 # Values read otherwise than written (#355): a count that sends nothing, a
 # need that is not the one named, a known issue that hides other failures.
-COUNT = 'repeat runs at least once'
-for label, count in {'zero': 0, 'negative': -1, 'fraction': 1.5, 'text': '2', 'true': True,
-                     'null': None}.items():
+COUNT = 'repeat runs 1 to 100 times'
+for label, count in {'zero': 0, 'negative': -1, 'fraction': 1.5, 'point': 2.0, 'text': '2',
+                     'true': True, 'null': None, 'over': 101, 'huge': 10**10}.items():
   CASES[f'repeat_{label}'] = ({'steps': [{'type': 'ka'}, {'key': 'Left', 'repeat': count},
                                          {'check': {'marked': 'か'}}]}, COUNT)
 NEEDS = 'requires lists known needs once each: zenz'
@@ -60,6 +60,9 @@ for label, need in {'capital': ['Zenz'], 'text': 'zenz', 'substring': 'notzenz',
                     'twice': ['zenz', 'zenz'], 'null': None, 'unknown': ['zenz', 'gpu']}.items():
   CASES[f'requires_{label}'] = ({'requires': need,
                                  'steps': [{'type': 'ka'}, {'check': {'marked': 'か'}}]}, NEEDS)
+CASES['times_without_steps'] = ({'steps': [{'type': 'ka'}, {'check': {'marked': 'か'}},
+                                           {'times': 2}]},
+                                'times repeats a nonempty list of steps')
 FAILING = [{'type': 'ka'}, {'check': {'marked': 'き'}}]
 MISSED = 'check: composition shows き'
 SHAPE = 'known_issue gives why and the exact checks it expects to fail'
@@ -78,6 +81,11 @@ CASES['known_window'] = ({'steps': FAILING, 'known_issue': {
     'why': 'test', 'checks': [MISSED, 'every posted key reached the editor']}},
                          'known_issue matches no check of the scenario: '
                          'every posted key reached the editor')
+# A value a check does not take is a mistake, not a failure to know.
+CASES['known_status_tag'] = ({'steps': [{'type': 'ka'}, {'check': {'status_tag': True}}],
+                              'known_issue': {'why': 'test',
+                                              'checks': ['check: status_tag takes false only']}},
+                             'check: status_tag takes false only')
 CASES['known_twice_made'] = ({'steps': FAILING + [FAILING[1]],
                               'known_issue': {'why': 'test', 'checks': [MISSED]}},
                              'known_issue matches more than one check: ' + MISSED)
@@ -145,7 +153,9 @@ def main():
       report = json.loads(path.read_text()) if path.exists() else {}
       missed = [c['what'] for c in report.get('checks', []) if not c.get('ok')]
       if not (report.get('status') == 'FAIL' and any(m.startswith('exception') for m in missed)
-              and OWN not in missed and not any(m.startswith('known_issue') for m in missed)):
+              and OWN not in missed and not any(m.startswith('known_issue') for m in missed)
+              # An exception is retried, a known issue or not.
+              and (out / f'{name}.first_try').exists()):
         failed.append(f'{name}: {report.get("status", "no report")} {missed}')
     for name, (_, status) in KNOWN.items():
       path = out / name / 'result.json'

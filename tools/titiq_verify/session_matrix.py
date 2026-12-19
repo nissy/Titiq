@@ -119,15 +119,21 @@ def needs_of(scenario):
   return needs
 
 
+# The most times a step's action may run. live_editor_qa.mm kMostRuns is the
+# same: one scenario file's count must mean the same to both runners.
+MOST_RUNS = 100
+
+
 def count_of(step, name):
-  """How many times a step's action runs: a whole number of at least one.
+  """How many times a step's action runs: a whole number from 1 to MOST_RUNS.
 
   0 would skip the action and its checks would see something else; "2",
-  1.5 or true would be read otherwise than written (#317, #355).
+  1.5, 2.0 or true would be read otherwise than written, and a huge count
+  would never end (#317, #355).
   """
   given = step[name]
-  if type(given) is not int or given < 1:
-    raise ValueError(f'{name} runs at least once')
+  if type(given) is not int or not 1 <= given <= MOST_RUNS:
+    raise ValueError(f'{name} runs 1 to {MOST_RUNS} times')
   return given
 
 
@@ -212,8 +218,11 @@ def compile_steps(steps, case):
       lines.append(f"WAIT_ZENZ{T}{step['wait_zenz']}")
     if 'times' in step:
       # Steps that never run would never have their names read either.
-      inner = step['steps']
-      for _ in range(count_of(step, 'times')):
+      times = count_of(step, 'times')
+      inner = step.get('steps')
+      if not isinstance(inner, list) or not inner:
+        raise ValueError('times repeats a nonempty list of steps')
+      for _ in range(times):
         compile_steps(inner, case)
     if 'check' in step:
       label = step.get('label', 'check')
