@@ -377,19 +377,13 @@ enum Effect: Sendable {
 }
 
 struct Event: Sendable {
+    // Who an event comes from (#362): a field gaining or losing focus, the
+    // user's input in a field, something addressed to one operation, or the
+    // answer to a call an operation made.
     enum Kind: Sendable {
-        // `live`: the fields of this input that are still there (#353).
-        case activate(Owner, live: Set<FieldID>)
-        case deactivate(Owner)
-        case key(Owner, KeyKind), modifier(Owner, KeyKind)
-        case mode(Owner, InputMode)
-        case submit(Owner)
-        case reedit(Owner)
-        case click(Owner), cursor(Owner), registerWord(Owner), toolResult(Owner, Reply)
-        case candidate(Token, CandidateAction)
-        case correctionDue(Token, ReservationID)
-
-        // The answer to a call the operation of this token made (#362).
+        case focus(Owner, Focus)
+        case input(Owner, Input)
+        case addressed(Token, Addressed)
         case completed(Token, Outcome)
     }
 

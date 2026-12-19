@@ -6,12 +6,6 @@
   "value": 11
  },
  {
-  "file": "src/mac/swift_input/Contracts.swift",
-  "rule": "file_length",
-  "text": "",
-  "value": 405
- },
- {
   "file": "src/mac/swift_input/EditProof.swift",
   "rule": "cyclomatic_complexity",
   "text": "private func ordinaryDestination(_ plan: WritePlan, client: AnyObject,",
@@ -67,27 +61,9 @@
  },
  {
   "file": "src/mac/swift_input/InputState.swift",
-  "rule": "cyclomatic_complexity",
-  "text": "func reduce(_ event: Event) -> Step {",
-  "value": 38
- },
- {
-  "file": "src/mac/swift_input/InputState.swift",
-  "rule": "cyclomatic_complexity",
-  "text": "private func key(_ target: Owner, _ key: KeyKind, _ now: UInt64, modifier: Bool) -> Step {",
-  "value": 11
- },
- {
-  "file": "src/mac/swift_input/InputState.swift",
   "rule": "file_length",
   "text": "",
-  "value": 1299
- },
- {
-  "file": "src/mac/swift_input/InputState.swift",
-  "rule": "function_body_length",
-  "text": "func reduce(_ event: Event) -> Step {",
-  "value": 69
+  "value": 1215
  },
  {
   "file": "src/mac/swift_input/InputState.swift",
@@ -99,7 +75,7 @@
   "file": "src/mac/swift_input/InputState.swift",
   "rule": "type_body_length",
   "text": "final class Core {",
-  "value": 604
+  "value": 543
  },
  {
   "file": "src/mac/swift_input/Interrupted.swift",

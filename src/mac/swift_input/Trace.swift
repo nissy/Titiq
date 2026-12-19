@@ -31,10 +31,10 @@ enum SecureProbe {
         let secure = IsSecureEventInputEnabled()
         let entry: String
         switch kind {
-        case .activate: entry = "activate"
+        case .focus(_, .activate): entry = "activate"
         // The mode macOS or the user requested, not proof of the selected source.
-        case .mode(_, let mode): entry = "mode(\(mode.rawValue))"
-        case .key where secure != lastSecure: entry = "key"
+        case .input(_, .mode(let mode)): entry = "mode(\(mode.rawValue))"
+        case .input(_, .key) where secure != lastSecure: entry = "key"
         default: return
         }
         // 'enis': enabled input sources; 'inis': input source override (TextServices.h).

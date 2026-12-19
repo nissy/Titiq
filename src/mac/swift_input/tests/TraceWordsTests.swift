@@ -37,7 +37,18 @@ struct TraceWordsTests {
         }
         #expect(Trace.event(.completed(token, .prepared(succeeded: true))) == "prepared")
         #expect(Trace.event(.completed(token, .server(RequestID(3), .cancelledBeforeCall))) == "cancelledBeforeCall")
-        #expect(Trace.event(.key(token.owner, .character)) == "key")
+        let owner = token.owner
+        let events: [(Event.Kind, String)] = [
+            (.focus(owner, .activate(live: [])), "activate"), (.focus(owner, .deactivate), "deactivate"),
+            (.input(owner, .key(.character)), "key"), (.input(owner, .modifier(.kana)), "modifier"),
+            (.input(owner, .mode(.hiragana)), "mode"), (.input(owner, .submit), "submit"),
+            (.input(owner, .reedit), "reedit"), (.input(owner, .click), "click"), (.input(owner, .cursor), "cursor"),
+            (.input(owner, .registerWord), "registerWord"), (.input(owner, .toolResult(reply())), "toolResult"),
+            (.addressed(token, .correctionDue(ReservationID(1))), "correctionDue"),
+            (.addressed(token, .candidate(CandidateAction(list: ListID(1), kind: .select, category: .conversion,
+                                                          id: 1, value: "候補"))), "candidate")
+        ]
+        for (event, word) in events { #expect(Trace.event(event) == word) }
     }
 
     @Test func eachWriteOutcomeIsNamedByItsCase() {

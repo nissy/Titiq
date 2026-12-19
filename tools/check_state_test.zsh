@@ -21,7 +21,7 @@ final class Executor {
         host.startTimer(after: delay) { [weak self, weak host] in
             guard let self, let host, let current = client,
                   core.owner == token.owner, host.holds(current) else { return }
-            self.run(.correctionDue(token, id), current)
+            self.run(.addressed(token, .correctionDue(id)), current)
         }
     }
 }
@@ -53,9 +53,9 @@ final class Core {
         default: return .idle
         }
     }
-    func reduce() {
-        switch event {
-        case .correctionDue(let token, let id):
+    func receive() {
+        switch addressed {
+        case .correctionDue(let id):
             guard active, owner == token.owner,
                   let pending = currentReservation, pending.id == id else { return .idle }
         }

@@ -53,8 +53,8 @@ extension StateVisitor {
     func checkProof(_ node: SwitchCaseSyntax) -> SyntaxVisitorContinueKind {
         guard production, Context(node).owner == "Core" else { return .visitChildren }
         let statements = node.statements
-        if matches(node.label, "case . correctionDue ( let token , let id ) :") {
-            require(.correction, at: node, Context(node).function == "reduce" && guarded(statements, by: [
+        if matches(node.label, "case . correctionDue ( let id ) :") {
+            require(.correction, at: node, Context(node).function == "receive" && guarded(statements, by: [
                 "active", "owner == token . owner", "let pending = currentReservation", "pending . id == id"
             ], returning: "return . idle"))
         } else if matches(node.label, "case ( . presentingCandidates ( let id ) , . presented ( let succeeded ) ) :") {

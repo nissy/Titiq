@@ -80,7 +80,7 @@ public final class InputDriver: NSObject {
         let owner = Owner(controller: controller, field: fields.id(sender, next: Self.next),
                           activation: ActivationID(Self.next()))
         executor.client = sender
-        run(.activate(owner, live: fields.live), sender)
+        run(.focus(owner, .activate(live: fields.live)), sender)
     }
 
     private func owns(_ owner: Owner, _ sender: AnyObject) -> Bool {
@@ -96,7 +96,7 @@ public final class InputDriver: NSObject {
     public func handle(_ event: NSEvent, client sender: AnyObject) -> Bool {
         guard let owner = core.owner, owns(owner, sender) else { return false }
         if event.type == .leftMouseDown || event.type == .cursorUpdate {
-            run(event.type == .leftMouseDown ? .click(owner) : .cursor(owner), sender)
+            run(.input(owner, event.type == .leftMouseDown ? .click : .cursor), sender)
             return false
         }
         guard event.type == .keyDown || event.type == .flagsChanged else {
@@ -111,9 +111,9 @@ public final class InputDriver: NSObject {
         let input: Event.Kind
         if event.type == .flagsChanged {
             guard let kind else { return false }
-            input = .modifier(owner, kind)
+            input = .input(owner, .modifier(kind))
         } else {
-            input = .key(owner, kind ?? .unmapped)
+            input = .input(owner, .key(kind ?? .unmapped))
         }
         let time = event.timestamp > 0 ? UInt64(event.timestamp * 1_000_000_000) : nil
         return run(input, sender, key: event, time: time) == .consumed
@@ -122,7 +122,7 @@ public final class InputDriver: NSObject {
     @objc(reedit:)
     public func reedit(_ sender: AnyObject) {
         guard let owner = core.owner, owns(owner, sender) else { return }
-        run(.reedit(owner), sender)
+        run(.input(owner, .reedit), sender)
     }
 
     // The word register always opens. Without a field that this input
@@ -130,7 +130,7 @@ public final class InputDriver: NSObject {
     @objc(registerWord:)
     public func registerWord(_ sender: AnyObject?) {
         guard let sender, let owner = core.owner, owns(owner, sender) else { return openEmptyWordRegister() }
-        run(.registerWord(owner), sender)
+        run(.input(owner, .registerWord), sender)
     }
 
     func openEmptyWordRegister() {
@@ -142,19 +142,19 @@ public final class InputDriver: NSObject {
     @objc(outputResult:client:)
     public func outputResult(_ raw: TitiqKeyReply, client sender: AnyObject) {
         guard let owner = core.owner, owns(owner, sender) else { return }
-        run(.toolResult(owner, Reply(raw)), sender)
+        run(.input(owner, .toolResult(Reply(raw))), sender)
     }
 
     @objc(commit:)
     public func commit(_ sender: AnyObject) {
         guard client === sender, let owner = core.owner else { return }
-        run(.submit(owner), sender)
+        run(.input(owner, .submit), sender)
     }
 
     @objc(mode:client:)
     public func setMode(_ raw: TitiqInputMode, client sender: AnyObject) {
         guard let owner = core.owner, owns(owner, sender) else { return }
-        run(.mode(owner, InputMode(raw)), sender)
+        run(.input(owner, .mode(InputMode(raw))), sender)
     }
 
     @objc(candidate:kind:category:identifier:value:client:)
@@ -164,7 +164,7 @@ public final class InputDriver: NSObject {
               owns(token.owner, sender) else { return }
         let action = CandidateAction(list: list, kind: CandidateAction.Kind(kind),
                                      category: CandidateCategory(category), id: identifier, value: value)
-        run(.candidate(token, action), sender)
+        run(.addressed(token, .candidate(action)), sender)
     }
 
     @discardableResult

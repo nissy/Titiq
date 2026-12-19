@@ -11,10 +11,21 @@ enum Trace {
         Mirror(reflecting: value).children.first?.label ?? "unknown"
     }
 
+    // Each event by the word trace_words.awk reads (#362).
+    static func event(_ event: Event.Kind) -> String {
+        switch event {
+        case .focus(_, .activate): return "activate"
+        case .focus(_, .deactivate): return "deactivate"
+        case .input(_, let input): return name(input)
+        case .addressed(_, .candidate): return "candidate"
+        case .addressed(_, .correctionDue): return "correctionDue"
+        case .completed(_, let outcome): return name(outcome)
+        }
+    }
+
     // A completion is named as its answer, as before the answers were
     // grouped by the call they answer (#362): trace_words.awk reads these.
-    static func event(_ event: Event.Kind) -> String {
-        guard case .completed(_, let outcome) = event else { return label(event) }
+    private static func name(_ outcome: Outcome) -> String {
         switch outcome {
         case .prepared: return "prepared"
         case .host(let answer): return name(answer)
@@ -82,6 +93,20 @@ enum Trace {
         case .turnOff: return "turnOff"
         // A kind with a value is named by its case label, never by the value.
         case .turnOn, .mode, .correct, .callback, .candidate, .reconvert, .prepareUndo, .undo: return label(kind)
+        }
+    }
+
+    private static func name(_ input: Input) -> String {
+        switch input {
+        case .key: return "key"
+        case .modifier: return "modifier"
+        case .mode: return "mode"
+        case .submit: return "submit"
+        case .reedit: return "reedit"
+        case .click: return "click"
+        case .cursor: return "cursor"
+        case .registerWord: return "registerWord"
+        case .toolResult: return "toolResult"
         }
     }
 }

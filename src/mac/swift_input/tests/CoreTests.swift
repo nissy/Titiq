@@ -572,7 +572,7 @@ extension CoreRig: ExecutorHost {
     // Each step of a call, the timer's included. The first error stops the
     // run; drive and fireTimer throw it when the run returns.
     func observe(_ kind: Event.Kind, _ step: Step) -> Bool {
-        if case .deactivate = kind { holding.nest(\.duringDeactivate, self) }
+        if case .focus(_, .deactivate) = kind { holding.nest(\.duringDeactivate, self) }
         guard let run = runs.last else {
             Issue.record("a run outside a call")
             return false

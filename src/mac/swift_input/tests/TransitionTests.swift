@@ -106,7 +106,7 @@ struct TransitionTests {
                        reply: Reply? = nil, answer: Disposition? = nil,
                        skipSuffix: Bool = false) throws {
         try interrupt(rig)
-        if case .activate(let next, _) = input { rig.owner = next }
+        if case .focus(let next, .activate) = input { rig.owner = next }
         var result = input
         var step = rig.step(input)
         for (phase, wait) in path {

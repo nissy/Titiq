@@ -72,7 +72,7 @@ final class Executor<Host: ExecutorHost> {
         let owner = core.owner
         leave()
         guard let owner, !retaken() else { return }
-        run(.deactivate(owner), field)
+        run(.focus(owner, .deactivate), field)
     }
 
     // The field went away without a deactivation (#346): nothing to read,
@@ -184,7 +184,7 @@ final class Executor<Host: ExecutorHost> {
                 host.startTimer(after: delay) { [weak self, weak host] in
                     guard let self, let host, let current = client, core.owner == token.owner,
                           host.holds(current) else { return }
-                    withExtendedLifetime(host) { self.run(.correctionDue(token, id), current) }
+                    withExtendedLifetime(host) { self.run(.addressed(token, .correctionDue(id)), current) }
                 }
                 return .completed(token, .host(.scheduled(id, succeeded: true)))
             }
