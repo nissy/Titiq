@@ -3121,8 +3121,8 @@ bool Session::SendKeyConversionState(const commands::KeyEvent& binding_key,
       " ", ZenzRedactedTextStats("pending_key", pending_zenz_live_.key),
       " ", ZenzRedactedTextStats("pending_value",
                                   pending_zenz_live_.mozc_value),
-      " ", ZenzRedactedTextStats("zenz_key", zenz_live_key_),
-      " ", ZenzRedactedTextStats("zenz_value", zenz_live_value_),
+      " ", ZenzRedactedTextStats("zenz_key", zenz_live_shown_.key),
+      " ", ZenzRedactedTextStats("zenz_value", zenz_live_shown_.value),
       " state=", static_cast<int>(context_->state()),
       " has_special_key=", ZenzBool(input_key.has_special_key()),
       " special_key=",
@@ -3204,9 +3204,9 @@ bool Session::OpenListOnShownText(commands::Command* command) {
     // was dropped with its text on screen: the field turned a password's, or
     // Zenz was turned off), Mozc's text is shown as the conversion.
     if (HasVisibleZenzLiveCorrection() &&
-        zenz_fix_kept_by_convert_next_ != zenz_live_visible_generation_ &&
+        !zenz_live_shown_.kept_by_convert_next &&
         !PromoteVisibleZenzFixToConversion()) {
-      zenz_fix_kept_by_convert_next_ = zenz_live_visible_generation_;
+      zenz_live_shown_.kept_by_convert_next = true;
       return OutputShownLiveConversion(command);
     }
     ClearZenzLiveCorrectionState();
@@ -4609,13 +4609,13 @@ Session::CapturePendingLiveConversionPresentationForContinuedInput() const {
 
   if (HasVisibleZenzLiveCorrection()) {
     commands::Preedit preedit = BuildZenzLivePreedit();
-    const live_conversion::ConversionView shown{key, raw_preedit,
-                                                zenz_live_value_, preedit};
+    const live_conversion::ConversionView shown{
+        key, raw_preedit, zenz_live_shown_.value, preedit};
     if (shown.IsComplete()) {
       return PendingLiveConversionPresentation{
-          key, raw_preedit, zenz_live_value_, std::move(preedit),
-          MergeStablePresentationSpans(zenz_live_value_,
-                                       zenz_live_stable_spans_)};
+          key, raw_preedit, zenz_live_shown_.value, std::move(preedit),
+          MergeStablePresentationSpans(zenz_live_shown_.value,
+                                       zenz_live_shown_.stable_spans)};
     }
   }
   return pending;
@@ -4674,10 +4674,10 @@ void Session::FillCurrentEdit(commands::Command* command) const {
 }
 
 bool Session::HasVisibleZenzLiveCorrection() const {
-  if (zenz_live_visible_generation_ == 0 ||
-      zenz_live_key_.empty() ||
-      zenz_live_value_.empty() ||
-      zenz_live_mozc_value_.empty()) {
+  if (zenz_live_shown_.generation == 0 ||
+      zenz_live_shown_.key.empty() ||
+      zenz_live_shown_.value.empty() ||
+      zenz_live_shown_.mozc_value.empty()) {
     return false;
   }
 
@@ -4689,11 +4689,11 @@ bool Session::HasVisibleZenzLiveCorrection() const {
     return false;
   }
 
-  if (live_conversion_key_ != zenz_live_key_) {
+  if (live_conversion_key_ != zenz_live_shown_.key) {
     return false;
   }
 
-  if (live_conversion_value_ != zenz_live_mozc_value_) {
+  if (live_conversion_value_ != zenz_live_shown_.mozc_value) {
     return false;
   }
 
@@ -4720,16 +4720,7 @@ void Session::ClearZenzLiveCorrectionState() {
   }
   CancelPendingZenzLiveCorrection();
 
-  zenz_live_visible_generation_ = 0;
-  zenz_fix_kept_by_convert_next_ = 0;
-  zenz_live_key_.clear();
-  zenz_live_display_key_.clear();
-  zenz_live_value_.clear();
-  zenz_live_mozc_value_.clear();
-  zenz_live_changes_.clear();
-  zenz_live_reading_corrections_.clear();
-  zenz_live_reading_correction_offsets_.clear();
-  zenz_live_stable_spans_.clear();
+  zenz_live_shown_ = ZenzLiveShown();
   // Nothing is held for a check that is gone.
   held_live_conversion_display_.reset();
 }
@@ -5212,7 +5203,7 @@ Session::LiveText Session::ShownLiveConversionText() const {
     }
     shown.held = true;
   } else {
-    shown.value = HasVisibleZenzLiveCorrection() ? zenz_live_value_
+    shown.value = HasVisibleZenzLiveCorrection() ? zenz_live_shown_.value
                                                  : live_conversion_value_;
   }
   return shown;
@@ -5838,43 +5829,39 @@ bool Session::ShowZenzLiveFix(std::string zenz_value,
                                   pending_zenz_live_.mozc_value),
       " context_class=", pending_zenz_live_.context_class));
 
+  const PendingZenzLiveCorrection& check = pending_zenz_live_;
   const absl::string_view symbol_style_source =
-      pending_zenz_live_.symbol_style_source.empty()
-          ? pending_zenz_live_.key
-          : pending_zenz_live_.symbol_style_source;
-  zenz_live_visible_generation_ = pending_zenz_live_.generation;
-  zenz_live_key_ = pending_zenz_live_.key;
-  zenz_live_display_key_ = ZenzOutputValidator::RestoreUserVisibleSymbolStyle(
-      symbol_style_source, pending_zenz_live_.mozc_value,
-      pending_zenz_live_.key);
-  zenz_live_value_ = zenz_value;
-  zenz_live_mozc_value_ = pending_zenz_live_.mozc_value;
-  zenz_live_changes_.clear();
+      check.symbol_style_source.empty() ? check.key : check.symbol_style_source;
+  ZenzLiveShown shown;
+  shown.generation = check.generation;
+  shown.key = check.key;
+  shown.display_key = ZenzOutputValidator::RestoreUserVisibleSymbolStyle(
+      symbol_style_source, check.mozc_value, check.key);
+  shown.value = zenz_value;
+  shown.mozc_value = check.mozc_value;
   // The words of Zenz's text, from the conversion that made it.
   const std::vector<engine::ZenzSegment>* zenz_segments = nullptr;
-  if (!pending_zenz_live_.sentence_segments.empty()) {
-    for (const auto& [sentence, segments] :
-         pending_zenz_live_.sentence_segments) {
+  if (!check.sentence_segments.empty()) {
+    for (const auto& [sentence, segments] : check.sentence_segments) {
       if (sentence == zenz_value) {
-        zenz_live_changes_ = engine::ZenzPlacedChangesBetween(
-            pending_zenz_live_.sentence_segments.front().second, segments);
+        shown.changes = engine::ZenzPlacedChangesBetween(
+            check.sentence_segments.front().second, segments);
         zenz_segments = &segments;
         break;
       }
     }
   }
-  zenz_live_reading_corrections_ = pending_zenz_live_.reading_corrections;
-  zenz_live_reading_correction_offsets_ = std::move(reading_correction_offsets);
-  pending_zenz_live_.pending = false;
+  shown.reading_corrections = check.reading_corrections;
+  shown.reading_correction_offsets = std::move(reading_correction_offsets);
 
   // Preserve previously proven reading/value boundaries across Zenz rounds.
   // A newly computed Mozc result is allowed to extend this prefix, but its
   // current segmentation must not coarsen an unchanged old boundary.
   if (pending_live_conversion_presentation_.has_value()) {
-    zenz_live_stable_spans_ = MergeStablePresentationSpans(
+    shown.stable_spans = MergeStablePresentationSpans(
         zenz_value, pending_live_conversion_presentation_->stable_spans);
   } else {
-    zenz_live_stable_spans_ = BuildStablePresentationSpans(zenz_value);
+    shown.stable_spans = BuildStablePresentationSpans(zenz_value);
   }
   // Zenz's words where they differ from Mozc's are proven by the conversion
   // that made Zenz's text: they stay shown while a longer reading is checked
@@ -5883,10 +5870,15 @@ bool Session::ShowZenzLiveFix(std::string zenz_value,
     std::vector<StablePresentationSpan> spans =
         StablePresentationSpansOf(*zenz_segments, zenz_value);
     if (spans.size() > 0 &&
-        SpansValueLength(spans) > SpansValueLength(zenz_live_stable_spans_)) {
-      zenz_live_stable_spans_ = std::move(spans);
+        SpansValueLength(spans) > SpansValueLength(shown.stable_spans)) {
+      shown.stable_spans = std::move(spans);
     }
   }
+  zenz_live_shown_ = std::move(shown);
+  // The check is answered: drop it with its prompt and segments, which
+  // zenz_segments pointed into. Its generation is not advanced, as no
+  // request of it is still out (#338).
+  pending_zenz_live_ = PendingZenzLiveCorrection();
   pending_live_conversion_presentation_.reset();
 
   held_live_conversion_display_.reset();
@@ -5930,23 +5922,24 @@ std::vector<Session::StablePresentationSpan> Session::StablePresentationSpansOf(
 
 commands::Preedit Session::BuildZenzLivePreedit() const {
   commands::Preedit preedit;
+  const ZenzLiveShown& fix = zenz_live_shown_;
   const absl::string_view display_key =
-      zenz_live_display_key_.empty() ? zenz_live_key_ : zenz_live_display_key_;
+      fix.display_key.empty() ? fix.key : fix.display_key;
 
   // Corrections describe the accepted result, not a reconstructed choice
   // in the underlying converter.
   const bool split_at_corrections =
-      !zenz_live_reading_corrections_.empty() &&
+      !fix.reading_corrections.empty() &&
       BuildPreeditWithReadingCorrections(
-          zenz_live_key_, zenz_live_value_, zenz_live_reading_corrections_,
-          zenz_live_reading_correction_offsets_,
+          fix.key, fix.value, fix.reading_corrections,
+          fix.reading_correction_offsets,
           commands::Preedit::Segment::HIGHLIGHT, &preedit);
   if (!split_at_corrections) {
-    AddPreeditSegment(display_key, zenz_live_value_,
+    AddPreeditSegment(display_key, fix.value,
                       commands::Preedit::Segment::HIGHLIGHT, &preedit);
   }
   MarkPendingRomanTailOnPreedit(context_->composer(), &preedit, /*live=*/true);
-  preedit.set_cursor(Util::CharsLen(zenz_live_value_));
+  preedit.set_cursor(Util::CharsLen(fix.value));
   return preedit;
 }
 
@@ -6022,19 +6015,20 @@ bool Session::RevertZenzLiveCorrectionToNormalConversion(
 
   ZenzDebugOutput(absl::StrCat(
       "[zenz] revert zenz correction to mozc normal conversion ",
-      ZenzRedactedTextStats("key", zenz_live_key_),
-      " ", ZenzRedactedTextStats("zenz_value", zenz_live_value_),
-      " ", ZenzRedactedTextStats("mozc_value", zenz_live_mozc_value_),
-      " visible_generation=", zenz_live_visible_generation_));
+      ZenzRedactedTextStats("key", zenz_live_shown_.key),
+      " ", ZenzRedactedTextStats("zenz_value", zenz_live_shown_.value),
+      " ", ZenzRedactedTextStats("mozc_value", zenz_live_shown_.mozc_value),
+      " visible_generation=", zenz_live_shown_.generation));
 
   const commands::Preedit live_preedit = live_conversion_preedit_output_;
   const std::string live_value = live_conversion_value_;
 
-  NoteZenzRevertedChanges(zenz_live_changes_);
+  NoteZenzRevertedChanges(zenz_live_shown_.changes);
   // Committed as it is, Mozc's text turns Zenz's changes down.
   if (CanReadZenzMemory()) {
     zenz_rejection_reverted_ =
-        ZenzRejectionCandidate{zenz_live_mozc_value_, zenz_live_changes_};
+        ZenzRejectionCandidate{zenz_live_shown_.mozc_value,
+                               zenz_live_shown_.changes};
   }
 
   // Reverting the Zenz presentation does not inherently terminate live
@@ -6097,12 +6091,12 @@ bool Session::CommitDisplayedCorrection(commands::Command* command) {
     return false;
   }
 
-  if (PrepareLiveChoiceForLearning(zenz_live_value_)) {
+  if (PrepareLiveChoiceForLearning(zenz_live_shown_.value)) {
     return CommitNotTriggeringZeroQuerySuggest(command);
   }
 
-  const std::string key = zenz_live_key_;
-  const std::string value = zenz_live_value_;
+  const std::string key = zenz_live_shown_.key;
+  const std::string value = zenz_live_shown_.value;
   ClearLiveConversionState();
   CommitStringDirectly(key, value, command);
   return true;
@@ -6865,11 +6859,11 @@ void Session::OutputShownWhileZenzChecks(commands::Command* command) {
 }
 
 bool Session::PromoteVisibleZenzFixToConversion() {
-  if (!HasVisibleZenzLiveCorrection() || zenz_live_value_.empty()) {
+  if (!HasVisibleZenzLiveCorrection() || zenz_live_shown_.value.empty()) {
     return false;
   }
   SurfacePrefixConstraint constraint;
-  constraint.prefix = zenz_live_value_;
+  constraint.prefix = zenz_live_shown_.value;
   SurfacePrefixOutcome outcome = SurfacePrefixOutcome::kNotAsked;
   // With the live conversion's preferences: when Mozc cannot write the fix,
   // the converter falls back to the live text Zenz checked, not to another

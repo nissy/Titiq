@@ -499,27 +499,34 @@ class Session {
                                    const engine::ConversionForCheck& converted,
                                    PendingZenzLiveCorrection* pending) const;
 
-  uint32_t zenz_live_visible_generation_ = 0;
-  // The generation of a fix that Space or ↓ kept shown because Mozc could
-  // not write it: the next Space or ↓ on it opens Mozc's list instead.
-  uint32_t zenz_fix_kept_by_convert_next_ = 0;
-  std::string zenz_live_key_;
-  std::string zenz_live_display_key_;
-  std::string zenz_live_value_;
-  std::string zenz_live_mozc_value_;
-  // Zenz's changes to Mozc's text shown.
-  std::vector<engine::ZenzPlacedChange> zenz_live_changes_;
-  // Corrections kept by the visible Zenz result, and their byte offsets in
-  // zenz_live_value_.
-  std::vector<ReadingCorrectionSpan> zenz_live_reading_corrections_;
-  std::vector<size_t> zenz_live_reading_correction_offsets_;
-
-  // Reading/value spans that were proven by an earlier Mozc presentation and
-  // are still valid for the currently visible Zenz result.  Unlike the latest
-  // Mozc segmentation, these spans are intentionally persistent: a later
-  // conversion may merge or split segments without invalidating an unchanged
-  // leading reading/value correspondence.
-  std::vector<StablePresentationSpan> zenz_live_stable_spans_;
+  // The fix shown by live conversion, as it was taken: all it needs to be
+  // drawn, written, turned down or kept. Taking a fix moves what it needs
+  // here and drops the check (its prompt may hold the text before the
+  // cursor), so that nothing of the check outlives it (#338). A check can
+  // run while a fix is shown, for the next key.
+  struct ZenzLiveShown {
+    // The check's generation; 0 when none is shown.
+    uint32_t generation = 0;
+    // Space or ↓ kept the fix shown because Mozc could not write it: the
+    // next Space or ↓ on it opens Mozc's list instead.
+    bool kept_by_convert_next = false;
+    std::string key;
+    std::string display_key;
+    std::string value;
+    std::string mozc_value;
+    // Zenz's changes to Mozc's text shown.
+    std::vector<engine::ZenzPlacedChange> changes;
+    // Corrections kept by the fix, and their byte offsets in value.
+    std::vector<ReadingCorrectionSpan> reading_corrections;
+    std::vector<size_t> reading_correction_offsets;
+    // Reading/value spans that were proven by an earlier Mozc presentation
+    // and are still valid for the fix shown.  Unlike the latest Mozc
+    // segmentation, these spans are intentionally persistent: a later
+    // conversion may merge or split segments without invalidating an
+    // unchanged leading reading/value correspondence.
+    std::vector<StablePresentationSpan> stable_spans;
+  };
+  ZenzLiveShown zenz_live_shown_;
 
   ZenzContextAssembler zenz_context_assembler_;
   std::unique_ptr<ZenzLiveCorrector> zenz_live_corrector_;

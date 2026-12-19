@@ -113,6 +113,7 @@ class SessionTestPeer : testing::TestPeer<Session> {
   PEER_METHOD(PushUndoContext);
   PEER_METHOD(MaybeScheduleZenzLiveCorrection);
   PEER_METHOD(ShowZenzLiveFix);
+  PEER_METHOD(BuildZenzLivePreedit);
   PEER_METHOD(HoldLearningOutsideUndo);
   PEER_METHOD(Suggest);
   PEER_METHOD(MaybeStartLiveConversion);
@@ -138,21 +139,15 @@ class SessionTestPeer : testing::TestPeer<Session> {
   auto& live_conversion_suggestion_context_() {
     return value_.live_suggestion_.context;
   }
-  PEER_VARIABLE(zenz_live_visible_generation_);
-  PEER_VARIABLE(zenz_live_key_);
-  PEER_VARIABLE(zenz_live_value_);
+  PEER_VARIABLE(zenz_live_shown_);
   PEER_VARIABLE(zenz_rejection_reverted_);
   PEER_VARIABLE(zenz_space_fix_);
   PEER_VARIABLE(zenz_reverted_changes_);
   PEER_VARIABLE(zenz_rejection_withheld_);
-  PEER_VARIABLE(zenz_live_changes_);
   PEER_VARIABLE(held_live_conversion_display_);
   PEER_METHOD(ClearZenzLiveCorrectionState);
   PEER_METHOD(TakeZenzFixUnlessTurnedDown);
   PEER_METHOD(HasVisibleZenzLiveCorrection);
-  PEER_VARIABLE(zenz_live_mozc_value_);
-  PEER_VARIABLE(zenz_live_stable_spans_);
-  PEER_VARIABLE(zenz_live_reading_corrections_);
   PEER_VARIABLE(zenz_live_corrector_);
   PEER_VARIABLE(pending_zenz_live_);
   PEER_VARIABLE(zenz_verify_unsupported_);
@@ -2028,10 +2023,10 @@ TEST_F(SessionTest, VisibleZenzDoesNotEraseSuggestionBinding) {
   ASSERT_EQ(session.context().state(), ImeContext::CONVERSION);
   Mock::VerifyAndClearExpectations(converter.get());
 
-  peer.zenz_live_visible_generation_() = 1;
-  peer.zenz_live_key_() = "あ";
-  peer.zenz_live_value_() = "唖";
-  peer.zenz_live_mozc_value_() = "亜";
+  peer.zenz_live_shown_().generation = 1;
+  peer.zenz_live_shown_().key = "あ";
+  peer.zenz_live_shown_().value = "唖";
+  peer.zenz_live_shown_().mozc_value = "亜";
   peer.live_conversion_key_() = "あ";
   peer.live_conversion_value_() = "亜";
 
@@ -2486,10 +2481,10 @@ TEST_F(SessionTest, FailedLiveSuggestionCommitKeepsVisibleZenz) {
   ASSERT_EQ(session.context().state(), ImeContext::CONVERSION);
   Mock::VerifyAndClearExpectations(converter.get());
 
-  peer.zenz_live_visible_generation_() = 1;
-  peer.zenz_live_key_() = "あ";
-  peer.zenz_live_value_() = "唖";
-  peer.zenz_live_mozc_value_() = "亜";
+  peer.zenz_live_shown_().generation = 1;
+  peer.zenz_live_shown_().key = "あ";
+  peer.zenz_live_shown_().value = "唖";
+  peer.zenz_live_shown_().mozc_value = "亜";
   peer.live_conversion_key_() = "あ";
   peer.live_conversion_value_() = "亜";
 
@@ -2502,7 +2497,7 @@ TEST_F(SessionTest, FailedLiveSuggestionCommitKeepsVisibleZenz) {
   EXPECT_FALSE(command.output().has_result());
   EXPECT_TRUE(peer.live_conversion_active_());
   EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
-  EXPECT_EQ(peer.zenz_live_value_(), "唖");
+  EXPECT_EQ(peer.zenz_live_shown_().value, "唖");
   EXPECT_PREEDIT("唖", command);
   ASSERT_TRUE(command.output().has_candidate_window());
   EXPECT_EQ(command.output().candidate_window().candidate(0).value(),
@@ -13025,10 +13020,10 @@ TEST_F(SessionTest, StaleKeymapResumeKeepsVisibleZenzSurface) {
   peer.live_conversion_key_() = "あいうえお";
   peer.live_conversion_preedit_() = "あいうえお";
   peer.live_conversion_value_() = "あいうえお";
-  peer.zenz_live_visible_generation_() = 1;
-  peer.zenz_live_key_() = "あいうえお";
-  peer.zenz_live_value_() = "愛上尾";
-  peer.zenz_live_mozc_value_() = "あいうえお";
+  peer.zenz_live_shown_().generation = 1;
+  peer.zenz_live_shown_().key = "あいうえお";
+  peer.zenz_live_shown_().value = "愛上尾";
+  peer.zenz_live_shown_().mozc_value = "あいうえお";
 
   commands::Command command;
   command.mutable_input()->set_type(commands::Input::SEND_COMMAND);
@@ -13059,17 +13054,17 @@ TEST_F(SessionTest, ZenzConversionCustomRevertPreservesMozcPreedit) {
   peer.live_conversion_key_() = "あいうえお";
   peer.live_conversion_preedit_() = "あいうえお";
   peer.live_conversion_value_() = "あいうえお";
-  peer.zenz_live_visible_generation_() = 1;
-  peer.zenz_live_key_() = "あいうえお";
-  peer.zenz_live_value_() = "愛上尾";
-  peer.zenz_live_mozc_value_() = "あいうえお";
+  peer.zenz_live_shown_().generation = 1;
+  peer.zenz_live_shown_().key = "あいうえお";
+  peer.zenz_live_shown_().value = "愛上尾";
+  peer.zenz_live_shown_().mozc_value = "あいうえお";
 
   commands::Command command;
   ASSERT_TRUE(SendKey("Ctrl Space", &session, &command));
   EXPECT_TRUE(command.output().consumed());
   EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
   EXPECT_FALSE(peer.live_conversion_active_());
-  EXPECT_TRUE(peer.zenz_live_key_().empty());
+  EXPECT_TRUE(peer.zenz_live_shown_().key.empty());
   EXPECT_PREEDIT("あいうえお", command);
 }
 
@@ -13099,10 +13094,10 @@ TEST_F(SessionTest, ZenzRevertPreservesLiveStateWhenEnabled) {
   peer.live_conversion_key_() = "あいうえお";
   peer.live_conversion_preedit_() = "あいうえお";
   peer.live_conversion_value_() = "あいうえお";
-  peer.zenz_live_visible_generation_() = 1;
-  peer.zenz_live_key_() = "あいうえお";
-  peer.zenz_live_value_() = "愛上尾";
-  peer.zenz_live_mozc_value_() = "あいうえお";
+  peer.zenz_live_shown_().generation = 1;
+  peer.zenz_live_shown_().key = "あいうえお";
+  peer.zenz_live_shown_().value = "愛上尾";
+  peer.zenz_live_shown_().mozc_value = "あいうえお";
 
   commands::Command command;
   ASSERT_TRUE(SendKey("Space", &session, &command));
@@ -13110,7 +13105,7 @@ TEST_F(SessionTest, ZenzRevertPreservesLiveStateWhenEnabled) {
   EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
   EXPECT_TRUE(peer.live_conversion_active_());
   EXPECT_TRUE(command.output().live_conversion());
-  EXPECT_TRUE(peer.zenz_live_key_().empty());
+  EXPECT_TRUE(peer.zenz_live_shown_().key.empty());
   EXPECT_EQ(peer.live_conversion_key_(), "あいうえお");
   EXPECT_PREEDIT("あいうえお", command);
 }
@@ -13143,10 +13138,10 @@ TEST_F(SessionTest, ZenzRevertPhysicalBackspaceWithLiveOnHoldsDisplay) {
   peer.live_conversion_key_() = "あいうえお";
   peer.live_conversion_preedit_() = "あいうえお";
   peer.live_conversion_value_() = "あいうえお";
-  peer.zenz_live_visible_generation_() = 1;
-  peer.zenz_live_key_() = "あいうえお";
-  peer.zenz_live_value_() = "愛上尾";
-  peer.zenz_live_mozc_value_() = "あいうえお";
+  peer.zenz_live_shown_().generation = 1;
+  peer.zenz_live_shown_().key = "あいうえお";
+  peer.zenz_live_shown_().value = "愛上尾";
+  peer.zenz_live_shown_().mozc_value = "あいうえお";
 
   commands::Command command;
   ASSERT_TRUE(SendKey("Space", &session, &command));
@@ -13213,10 +13208,10 @@ TEST_F(SessionTest, ZenzRevertPhysicalBackspaceWithLiveOffCancels) {
   peer.live_conversion_key_() = "あいうえお";
   peer.live_conversion_preedit_() = "あいうえお";
   peer.live_conversion_value_() = "あいうえお";
-  peer.zenz_live_visible_generation_() = 1;
-  peer.zenz_live_key_() = "あいうえお";
-  peer.zenz_live_value_() = "愛上尾";
-  peer.zenz_live_mozc_value_() = "あいうえお";
+  peer.zenz_live_shown_().generation = 1;
+  peer.zenz_live_shown_().key = "あいうえお";
+  peer.zenz_live_shown_().value = "愛上尾";
+  peer.zenz_live_shown_().mozc_value = "あいうえお";
   commands::Command command;
   ASSERT_TRUE(SendKey("Space", &session, &command));
   EXPECT_FALSE(peer.live_conversion_active_());
@@ -13241,10 +13236,10 @@ TEST_F(SessionTest, ZenzConversionFallsBackToOrdinaryConversionBinding) {
   peer.live_conversion_key_() = "あいうえお";
   peer.live_conversion_preedit_() = "あいうえお";
   peer.live_conversion_value_() = "あいうえお";
-  peer.zenz_live_visible_generation_() = 1;
-  peer.zenz_live_key_() = "あいうえお";
-  peer.zenz_live_value_() = "愛上尾";
-  peer.zenz_live_mozc_value_() = "あいうえお";
+  peer.zenz_live_shown_().generation = 1;
+  peer.zenz_live_shown_().key = "あいうえお";
+  peer.zenz_live_shown_().value = "愛上尾";
+  peer.zenz_live_shown_().mozc_value = "あいうえお";
 
   commands::Command command;
   ASSERT_TRUE(SendKey("Ctrl Enter", &session, &command));
@@ -13270,16 +13265,16 @@ TEST_F(SessionTest, ZenzConversionSpaceBackspaceEditsUnderlyingReading) {
   peer.live_conversion_key_() = "あいうえお";
   peer.live_conversion_preedit_() = "あいうえお";
   peer.live_conversion_value_() = "あいうえお";
-  peer.zenz_live_visible_generation_() = 1;
-  peer.zenz_live_key_() = "あいうえお";
-  peer.zenz_live_value_() = "愛上尾";
-  peer.zenz_live_mozc_value_() = "あいうえお";
+  peer.zenz_live_shown_().generation = 1;
+  peer.zenz_live_shown_().key = "あいうえお";
+  peer.zenz_live_shown_().value = "愛上尾";
+  peer.zenz_live_shown_().mozc_value = "あいうえお";
 
   commands::Command command;
   ASSERT_TRUE(SendKey("Space", &session, &command));
   EXPECT_TRUE(command.output().consumed());
   EXPECT_EQ(session.context().composer().GetQueryForConversion(), "あいうえ");
-  EXPECT_TRUE(peer.zenz_live_key_().empty());
+  EXPECT_TRUE(peer.zenz_live_shown_().key.empty());
   EXPECT_PREEDIT("あいうえ", command);
 }
 
@@ -13299,10 +13294,10 @@ TEST_F(SessionTest, ZenzConversionPhysicalBackspaceExplicitCommitWins) {
   peer.live_conversion_key_() = "あいうえお";
   peer.live_conversion_preedit_() = "あいうえお";
   peer.live_conversion_value_() = "あいうえお";
-  peer.zenz_live_visible_generation_() = 1;
-  peer.zenz_live_key_() = "あいうえお";
-  peer.zenz_live_value_() = "愛上尾";
-  peer.zenz_live_mozc_value_() = "あいうえお";
+  peer.zenz_live_shown_().generation = 1;
+  peer.zenz_live_shown_().key = "あいうえお";
+  peer.zenz_live_shown_().value = "愛上尾";
+  peer.zenz_live_shown_().mozc_value = "あいうえお";
 
   commands::Command command;
   ASSERT_TRUE(SendKey("Backspace", &session, &command));
@@ -13329,10 +13324,10 @@ TEST_F(SessionTest, ZenzConversionDefaultPhysicalBackspaceCancelsNonLiveOrigin) 
   peer.live_conversion_key_() = "あいうえお";
   peer.live_conversion_preedit_() = "あいうえお";
   peer.live_conversion_value_() = "あいうえお";
-  peer.zenz_live_visible_generation_() = 1;
-  peer.zenz_live_key_() = "あいうえお";
-  peer.zenz_live_value_() = "愛上尾";
-  peer.zenz_live_mozc_value_() = "あいうえお";
+  peer.zenz_live_shown_().generation = 1;
+  peer.zenz_live_shown_().key = "あいうえお";
+  peer.zenz_live_shown_().value = "愛上尾";
+  peer.zenz_live_shown_().mozc_value = "あいうえお";
 
   commands::Command command;
   ASSERT_TRUE(SendKey("Backspace", &session, &command));
@@ -13366,10 +13361,10 @@ TEST_F(SessionTest, ZenzConversionVisibleLiveOriginBackspaceEditsReading) {
   peer.live_conversion_key_() = "あいうえお";
   peer.live_conversion_preedit_() = "あいうえお";
   peer.live_conversion_value_() = "あいうえお";
-  peer.zenz_live_visible_generation_() = 1;
-  peer.zenz_live_key_() = "あいうえお";
-  peer.zenz_live_value_() = "愛上尾";
-  peer.zenz_live_mozc_value_() = "あいうえお";
+  peer.zenz_live_shown_().generation = 1;
+  peer.zenz_live_shown_().key = "あいうえお";
+  peer.zenz_live_shown_().value = "愛上尾";
+  peer.zenz_live_shown_().mozc_value = "あいうえお";
 
   Segments edited_segments;
   Segment* segment = edited_segments.add_segment();
@@ -13446,7 +13441,7 @@ TEST_F(SessionTest, ActualLiveInputZenzReplyRevertThenPhysicalBackspace) {
   EXPECT_TRUE(command.output().live_conversion());
   EXPECT_PREEDIT("愛", command);
   ASSERT_TRUE(peer.live_conversion_active_());
-  EXPECT_TRUE(peer.zenz_live_key_().empty());
+  EXPECT_TRUE(peer.zenz_live_shown_().key.empty());
 
   Segments edited_segments;
   Segment* edited = edited_segments.add_segment();
@@ -15976,10 +15971,10 @@ TEST_F(SessionTest, LiveChoiceLearningAtDirectCommit) {
           .WillOnce(DoAll(SetArgPointee<1>(text), Return(true)));
       InsertCharacterString("い", "i", &session, &command);
       ASSERT_EQ(GetComposition(command), "阿居");
-      peer.zenz_live_visible_generation_() = 1;
-      peer.zenz_live_key_() = "あい";
-      peer.zenz_live_mozc_value_() = "阿居";
-      peer.zenz_live_value_() = "阿伊";
+      peer.zenz_live_shown_().generation = 1;
+      peer.zenz_live_shown_().key = "あい";
+      peer.zenz_live_shown_().mozc_value = "阿居";
+      peer.zenz_live_shown_().value = "阿伊";
       ASSERT_TRUE(peer.HasVisibleZenzLiveCorrection());
       second->mutable_candidate(0)->value = "伊";
       EXPECT_CALL(*converter, StartConversionWithSurfacePrefix(_, _, _, _))
@@ -20945,8 +20940,99 @@ TEST_F(SessionTest, ZenzVerifyFixesLiveConversionAlongMozcPaths) {
     ASSERT_TRUE(SendZenzSessionCallback(&session, next, &command));
   }
   EXPECT_EQ(calls->load(), 2);
-  EXPECT_EQ(session_peer.zenz_live_value_(), "愛うえお")
+  EXPECT_EQ(session_peer.zenz_live_shown_().value, "愛うえお")
       << command.output().zenz_live_correction_debug();
+}
+
+// Taking a live fix keeps only what the fix shown needs: the check, whose
+// prompt holds the text before the cursor, is dropped at once, and the
+// display does not change (#338). Its old callback stays stale, and the next
+// key's check runs while the taken fix is kept.
+TEST_F(SessionTest, TakingALiveFixDropsItsCheck) {
+  MockEngine engine;
+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SessionTestPeer peer(session);
+  InitSessionToPrecomposition(&session);
+  config::Config config;
+  config::ConfigHandler::GetDefaultConfig(&config);
+  config.set_use_live_conversion(true);
+  config.set_use_zenz_live_correction(true);
+  session.SetConfig(config);
+  Segments mozc;
+  SetAiueo(&mozc);
+  mozc.mutable_conversion_segment(0)->mutable_candidate(0)->content_value =
+      "あいうえお";
+  EXPECT_CALL(*converter, StartConversion(_, _))
+      .WillRepeatedly(DoAll(SetArgPointee<1>(mozc), Return(true)));
+  EXPECT_CALL(*converter, StartConversionWithSurfacePrefix(_, _, _, _))
+      .WillRepeatedly([](const ConversionRequest&,
+                         const SurfacePrefixConstraint&, Segments* segments,
+                         SurfacePrefixOutcome* outcome) {
+        segments->clear_conversion_segments();
+        Segment* segment = segments->add_segment();
+        segment->set_key("あいうえお");
+        converter::Candidate* candidate = segment->add_candidate();
+        candidate->key = candidate->content_key = "あいうえお";
+        candidate->value = candidate->content_value = "愛うえお";
+        *outcome = SurfacePrefixOutcome::kApplied;
+        return true;
+      });
+  auto calls = std::make_shared<std::atomic<int>>(0);
+  peer.zenz_live_corrector_() = std::make_unique<ZenzLiveCorrector>(
+      std::make_unique<ZenzVerifyAnswerClient>(calls));
+
+  commands::Command command;
+  InsertCharacterChars("aiueo", &session, &command);
+  ASSERT_TRUE(peer.pending_zenz_live_().pending);
+  ASSERT_FALSE(peer.pending_zenz_live_().prompt.empty());
+  ASSERT_TRUE(command.output().has_callback());
+  const commands::SessionCommand first =
+      command.output().callback().session_command();
+  for (int i = 0; i < 100 && command.output().has_callback(); ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    const commands::SessionCommand next =
+        command.output().callback().session_command();
+    ASSERT_TRUE(SendZenzSessionCallback(&session, next, &command));
+  }
+  ASSERT_EQ(GetComposition(command), "愛うえお");
+
+  // Taken: nothing of the check is left, and the fix is shown.
+  const auto& check = peer.pending_zenz_live_();
+  EXPECT_FALSE(check.pending);
+  EXPECT_TRUE(check.prompt.empty());
+  EXPECT_TRUE(check.key.empty());
+  EXPECT_TRUE(check.mozc_value.empty());
+  EXPECT_TRUE(check.sentence_segments.empty());
+  EXPECT_FALSE(check.verify_fixer.has_value());
+  const auto shown = peer.zenz_live_shown_();
+  EXPECT_NE(shown.generation, 0);
+  EXPECT_EQ(shown.value, "愛うえお");
+  EXPECT_EQ(shown.mozc_value, "あいうえお");
+  EXPECT_FALSE(shown.changes.empty());
+  EXPECT_FALSE(shown.stable_spans.empty());
+  EXPECT_TRUE(peer.HasVisibleZenzLiveCorrection());
+  const std::string drawn = peer.BuildZenzLivePreedit().DebugString();
+
+  // The check's first callback, arriving late, changes nothing: the fix and
+  // its display stay as taken.
+  ASSERT_TRUE(SendZenzSessionCallback(&session, first, &command));
+  EXPECT_FALSE(command.output().consumed());
+  EXPECT_FALSE(command.output().has_callback());
+  EXPECT_EQ(peer.zenz_live_shown_().generation, shown.generation);
+  EXPECT_EQ(peer.zenz_live_shown_().value, shown.value);
+  EXPECT_EQ(peer.zenz_live_shown_().stable_spans.size(),
+            shown.stable_spans.size());
+  EXPECT_TRUE(peer.HasVisibleZenzLiveCorrection());
+  EXPECT_EQ(peer.BuildZenzLivePreedit().DebugString(), drawn);
+
+  // The next key starts its own check, while the words the fix proved stay
+  // shown.
+  InsertCharacterChars("ka", &session, &command);
+  EXPECT_TRUE(peer.pending_zenz_live_().pending);
+  EXPECT_EQ(peer.pending_zenz_live_().key, "あいうえおか");
+  EXPECT_TRUE(absl::StartsWith(GetComposition(command), "愛うえお"))
+      << GetComposition(command);
 }
 
 TEST_F(SessionTest, ReadyButUnconfirmedCorrectionDoesNotStartAnotherCheckLate) {
@@ -21139,8 +21225,8 @@ TEST_F(SessionTest, ZenzVerifyKeepsTheUsersWordInItsPlace) {
       next = command.output().callback().session_command();
       EXPECT_TRUE(SendZenzSessionCallback(&session, next, &command));
     }
-    if (!session_peer.zenz_live_value_().empty()) {
-      return session_peer.zenz_live_value_();
+    if (!session_peer.zenz_live_shown_().value.empty()) {
+      return session_peer.zenz_live_shown_().value;
     }
     return command.output().zenz_live_correction_debug();
   };
@@ -22496,7 +22582,7 @@ TEST_F(SessionTest, ZenzLiveSpaceOnTheFixOpensItsCandidates) {
             commands::SessionCommand::APPLY_ZENZ_LIVE_CORRECTION);
   command.Clear();
   ASSERT_TRUE(peer.ShowZenzLiveFix("肩が箸", std::vector<size_t>(), &command));
-  peer.zenz_live_changes_() = KatagaHasiChanges();
+  peer.zenz_live_shown_().changes = KatagaHasiChanges();
   EXPECT_PREEDIT("肩が箸", command);
 
   // Space opens the list of the fix, with the fix chosen: the text does not
@@ -22608,11 +22694,11 @@ TEST_F(SessionTest, ZenzLiveSpaceOrDownKeepsTheFixShown) {
       peer.live_conversion_key_() = "かたがはし";
       peer.live_conversion_preedit_() = "かたがはし";
       peer.live_conversion_value_() = "方が橋";
-      peer.zenz_live_visible_generation_() = 1;
-      peer.zenz_live_key_() = "かたがはし";
-      peer.zenz_live_value_() = "肩が箸";
-      peer.zenz_live_mozc_value_() = "方が橋";
-      peer.zenz_live_changes_() = KatagaHasiChanges();
+      peer.zenz_live_shown_().generation = 1;
+      peer.zenz_live_shown_().key = "かたがはし";
+      peer.zenz_live_shown_().value = "肩が箸";
+      peer.zenz_live_shown_().mozc_value = "方が橋";
+      peer.zenz_live_shown_().changes = KatagaHasiChanges();
 
       command.Clear();
       ASSERT_TRUE(SendKey(key, &session, &command));
@@ -22699,11 +22785,11 @@ TEST_F(SessionTest, ZenzLiveCtrlDeleteRevertsInEveryPreset) {
     peer.live_conversion_key_() = "あいうえお";
     peer.live_conversion_preedit_() = "あいうえお";
     peer.live_conversion_value_() = "あいうえお";
-    peer.zenz_live_visible_generation_() = 1;
-    peer.zenz_live_key_() = "あいうえお";
-    peer.zenz_live_value_() = "愛上尾";
-    peer.zenz_live_mozc_value_() = "あいうえお";
-    peer.zenz_live_changes_() = engine::ZenzPlacedChangesBetween(
+    peer.zenz_live_shown_().generation = 1;
+    peer.zenz_live_shown_().key = "あいうえお";
+    peer.zenz_live_shown_().value = "愛上尾";
+    peer.zenz_live_shown_().mozc_value = "あいうえお";
+    peer.zenz_live_shown_().changes = engine::ZenzPlacedChangesBetween(
         {{"あいうえお", "あいうえお", "あいうえお", "あいうえお"}},
         {{"あいうえお", "愛上尾", "あいうえお", "愛上尾"}});
     const engine::ZenzChange change{"あいうえお", "あいうえお", "愛上尾"};
@@ -22753,11 +22839,11 @@ TEST_F(SessionTest, ZenzLiveRevertTurnsDownTheWholeFix) {
   peer.live_conversion_key_() = "あいうえお";
   peer.live_conversion_preedit_() = "あいうえお";
   peer.live_conversion_value_() = "あいうえお";
-  peer.zenz_live_visible_generation_() = 1;
-  peer.zenz_live_key_() = "あいうえお";
-  peer.zenz_live_value_() = "愛上尾";
-  peer.zenz_live_mozc_value_() = "あいうえお";
-  peer.zenz_live_changes_() = engine::ZenzPlacedChangesBetween(
+  peer.zenz_live_shown_().generation = 1;
+  peer.zenz_live_shown_().key = "あいうえお";
+  peer.zenz_live_shown_().value = "愛上尾";
+  peer.zenz_live_shown_().mozc_value = "あいうえお";
+  peer.zenz_live_shown_().changes = engine::ZenzPlacedChangesBetween(
       {{"あいうえお", "あいうえお", "あいうえお", "あいうえお"}},
       {{"あいうえお", "愛上尾", "あいうえお", "愛上尾"}});
   const engine::ZenzChange change{"あいうえお", "あいうえお", "愛上尾"};
@@ -23764,7 +23850,7 @@ TEST_F(SessionTest, ZenzCheckDroppedWhenTheSettingIsTurnedOff) {
             command.output().callback().session_command();
         ASSERT_TRUE(SendZenzSessionCallback(&session, next, &command));
       }
-      ASSERT_EQ(session_peer.zenz_live_value_(), "愛うえお");
+      ASSERT_EQ(session_peer.zenz_live_shown_().value, "愛うえお");
       ASSERT_EQ(GetComposition(command), "愛うえお");
       ASSERT_EQ(session_peer.live_conversion_value_(), "あいうえお");
       session_peer.zenz_rejection_reverted_().emplace();
@@ -23781,7 +23867,7 @@ TEST_F(SessionTest, ZenzCheckDroppedWhenTheSettingIsTurnedOff) {
     }
     session.SetConfig(config);
     EXPECT_FALSE(session_peer.pending_zenz_live_().pending);
-    EXPECT_TRUE(session_peer.zenz_live_value_().empty());
+    EXPECT_TRUE(session_peer.zenz_live_shown_().value.empty());
     if (fix_shown && disable == Setting::kZenz) {
       EXPECT_FALSE(session_peer.zenz_rejection_reverted_().has_value());
       EXPECT_TRUE(session_peer.zenz_rejection_withheld_().empty());
@@ -23805,7 +23891,7 @@ TEST_F(SessionTest, ZenzCheckDroppedWhenTheSettingIsTurnedOff) {
         EXPECT_FALSE(command.output().has_result());
       }
     }
-    EXPECT_TRUE(session_peer.zenz_live_value_().empty());
+    EXPECT_TRUE(session_peer.zenz_live_shown_().value.empty());
     if (action == Action::kRetype) {
       // Returning to the very same reading after a redraw must not bring
       // back the old correction.
@@ -24503,7 +24589,7 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
               command.output().callback().session_command();
           ASSERT_TRUE(SendZenzSessionCallback(&session, next, &command));
         }
-        ASSERT_EQ(session_peer.zenz_live_value_(), "愛うえお");
+        ASSERT_EQ(session_peer.zenz_live_shown_().value, "愛うえお");
         *writes_fix = check != Check::kLiveFixedNoPath;
         if (check == Check::kLiveFixed || check == Check::kPasswordFixed ||
             config_off) {
@@ -24536,7 +24622,7 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
         session_peer.live_conversion_suggestion_candidate_window_().Clear();
       }
       const std::vector<engine::ZenzPlacedChange> changes_before =
-          session_peer.zenz_live_changes_();
+          session_peer.zenz_live_shown_().changes;
       command.Clear();
       if (check == Check::kPassword || check == Check::kPasswordFixed) {
         command.mutable_input()->mutable_context()->set_input_field_type(
