@@ -148,7 +148,7 @@ struct AdmissionTests {
                 return
             }
         }
-        for input: Input in [.key(.character), .modifier(.kana), .submit] {
+        for input: Input in [.key(.character), .key(.unmapped), .modifier(.kana), .submit] {
             refused(rig, input, from: rig.owner, as: refusal(input))
         }
     }
