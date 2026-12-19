@@ -455,7 +455,7 @@ typeset -a results window_targets window_dev_targets
 window_selected=0
 failed=0
 run() {
-  local name=$1 fn=$2 start=$SECONDS
+  local name=$1 fn=$2 start=$SECONDS review_note=""
   # A stage that decides not to run sets skip_reason and returns 0.
   skip_reason=
   print -- "\n== $name"
@@ -463,7 +463,7 @@ run() {
     if [[ -n $skip_reason ]]; then
       results+="SKIP $name ($skip_reason)"
     else
-      results+="PASS $name ($((SECONDS - start))s)"
+      results+="PASS $name$review_note ($((SECONDS - start))s)"
     fi
   elif [[ $? == 4 && $fn == stage_verify ]]; then
     results+="FAIL $name (window safety stop)"
@@ -476,7 +476,15 @@ run() {
 }
 skip() { results+="SKIP $1 ($2)"; }
 
-stage_state() { zsh -f "$HERE/check_state.zsh" "$base"; }
+stage_state() {
+  local report rc=0
+  report=$(zsh -f "$HERE/check_state.zsh" "$base") || rc=$?
+  print -r -- "$report"
+  if [[ $report =~ ' ([1-9][0-9]*) item[(]s[)] to review$' ]]; then
+    review_note=" ($match[1] to review)"
+  fi
+  return $rc
+}
 stage_input() { zsh -f "$HERE/check_input.zsh"; }
 stage_launch() { zsh -f "$HERE/check_launch.zsh"; }
 stage_check_tests() {

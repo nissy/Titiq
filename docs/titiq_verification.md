@@ -239,8 +239,11 @@ base and use the Swift parser in Xcode. Run the fixtures with
 
 [The checker](../tools/check_state.swift) parses Swift under `src/`, including
 new files and conditional branches. An empty input or invalid syntax fails.
+The checker loads SwiftSyntax from Xcode's toolchain (`lib/swift/host`).
+An Xcode update that breaks module loading fails this stage.
 The following changes fail even when the old version has the same problem.
 
+- Replacing all of `Core.state` except with a direct `EditState(...)` construction.
 - Directly assigning a recovering mark to `state.stage` outside
   `Core.enterRecovery` or `Core.activate`. Activation may restore a different
   field after it retires the previous presentation (#237).
@@ -255,7 +258,7 @@ following appeared and record the decision in the PR.
 | Warning | What to review |
 |---|---|
 | `stored-state`, `shared-state` | A new stored `var` in production, including one with observers. Who owns it, when does it expire, and can an existing value supply it (#314)? |
-| `state-write` | More assignments to a `Core.state` member in a given file and function. Can an existing transition handle the operation? |
+| `state-write` | More assignments or `inout` arguments involving `Core.state` or its members in a given file and function. Can an existing transition handle the operation? |
 | `possible-cycle` | A closure on the right of `object.member = …` refers to that object, possibly inside another closure. Check whether the object retains it and whether it is released on rejection as well as success. |
 | `duplicate-body` | An additional copy of a whole function body with at least three statements and 50 tokens. Compare both locations before sharing logic. |
 

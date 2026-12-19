@@ -165,18 +165,36 @@ final class StateVisitor: SyntaxVisitor {
         return .visitChildren
     }
 
+    // An inout argument gives the callee permission to change the field.
+    override func visit(_ node: InOutExprSyntax) -> SyntaxVisitorContinueKind {
+        recordWrite(node.expression, at: site(node, Context(node)))
+        return .visitChildren
+    }
+
+    private func recordWrite(_ target: ExprSyntax, at source: Site, value: ExprSyntax? = nil,
+                             single: Bool = true) {
+        var path = words(target)
+        if path.starts(with: ["self", "."]) { path.removeFirst(2) }
+        guard Context(target).owner == "Core",
+              path == ["state"] || path.starts(with: ["state", "."]) else { return }
+        inventory.report("state-write", path.joined(), at: source)
+        guard let value else { return }
+        if path == ["state"] {
+            guard single, let creation = value.as(FunctionCallExprSyntax.self),
+                  words(creation.calledExpression) == ["EditState"] else {
+                inventory.errors.append("\(source.location): error: never restore a saved Core.state")
+                return
+            }
+        } else {
+            checkTransition(path.joined(), value, source)
+        }
+    }
+
     override func visit(_ node: SequenceExprSyntax) -> SyntaxVisitorContinueKind {
         let elements = Array(node.elements)
         guard elements.count >= 3, elements[1].is(AssignmentExprSyntax.self) else { return .visitChildren }
-        var path = words(elements[0])
-        if path.starts(with: ["self", "."]) { path.removeFirst(2) }
-        guard !path.isEmpty else { return .visitChildren }
-        let context = Context(node)
-        let source = site(node, context)
-        if path.starts(with: ["state", "."]), context.owner == "Core" {
-            checkTransition(path.joined(), elements[2], source)
-            inventory.report("state-write", path.joined(), at: source)
-        }
+        let source = site(node, Context(node))
+        recordWrite(elements[0], at: source, value: elements[2], single: elements.count == 3)
         if let member = elements[0].as(MemberAccessExprSyntax.self),
            let owner = member.base?.as(DeclReferenceExprSyntax.self)?.baseName.text,
            capturesOwner(owner, in: elements[2]) {

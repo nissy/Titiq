@@ -86,6 +86,21 @@ extension Core {
 }
 SWIFT
 check 1 'keep a single Executor.run' '5 error(s)'
+cat >>src/State.swift <<'SWIFT'
+extension Core {
+    func fresh() { self.state = EditState(mode: mode) }
+    func mutateFields() { mutate(&state.candidates, &self.state.stage, &state) }
+}
+SWIFT
+check 1 '5 error(s)' 'Core.fresh state' 'Core.mutateFields state.candidates' 'Core.mutateFields state.stage'
+grep -q 'Core.mutateFields state$' output
+cat >>src/State.swift <<'SWIFT'
+extension Core {
+    func badRestore() { state = saved }
+    func fallback() { self.state = EditState(mode: mode) ?? saved }
+}
+SWIFT
+check 1 '7 error(s)' 'never restore a saved Core.state' 'Core.badRestore state'
 print 'func broken(' > src/Broken.swift
 check 1 'cannot parse Swift source'
 mv src/State.swift outside
