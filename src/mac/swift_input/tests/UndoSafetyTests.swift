@@ -389,38 +389,64 @@ extension UndoSafetyTests {
     }
 
     enum UndoAnswer: CaseIterable { case sameReading, otherReading }
+    // How the preview is later recovered: in place, at a position the
+    // application reported at the caret, or after leaving the field.
+    enum UndoRoute: CaseIterable { case inPlace, markAtCaret, leaveAndReturn }
 
     // #339: UNDO is approved by its deletion and by the previewed reading.
     // A reply restoring another reading writes nothing more: the preview
     // stays to be recovered and the session is reset. Even if that reset
-    // fails, Enter must not commit the word that was never shown.
-    @Test(arguments: [false, true], [true, false])
-    func undoReplyMustReadAsTheShownMark(live: Bool, resetSucceeds: Bool) throws {
+    // fails, or the preview is recovered by position, Enter commits only
+    // what was shown: neither the reading never shown nor the old word.
+    @Test(arguments: [false, true], UndoRoute.allCases)
+    func undoReplyMustReadAsTheShownMark(live: Bool, route: UndoRoute) throws {
         for answer in UndoAnswer.allCases {
-            try undoReply(live: live, answer: answer, resetSucceeds: resetSucceeds)
+            for resetSucceeds in [true, false] {
+                try undoReply(live: live, answer: answer, route: route, resetSucceeds: resetSucceeds)
+            }
         }
     }
 
-    private func undoReply(live: Bool, answer: UndoAnswer, resetSucceeds: Bool) throws {
+    private func undoReply(live: Bool, answer: UndoAnswer, route: UndoRoute, resetSucceeds: Bool) throws {
         let rig = try committed(live)
         let doc = rig.document
+        if route == .markAtCaret { reportMarkAtCaret(doc) }
         rig.resetSucceeds = resetSucceeds
         let restored = answer == .sameReading ? "にほん" : "とうきょう"
         try rig.notify(.reedit(rig.owner), reply: preview("にほん"), then: preview(restored))
-        #expect(rig.log.contains(.undo(42)))
-        #expect(rig.log.filter { $0 == .mark || $0 == .commit } == [.mark])
-        #expect(doc.markedText == "にほん")
-        #expect(rig.log.contains(.reset) == (answer == .otherReading))
+        let note = Comment(rawValue: "\(answer) \(route) reset \(resetSucceeds)")
+        #expect(rig.log.contains(.undo(42)), note)
+        #expect(rig.log.filter { $0 == .mark || $0 == .commit } == [.mark], note)
+        #expect(doc.markedText == "にほん", note)
+        #expect(rig.log.contains(.reset) == (answer == .otherReading), note)
         // The session keeps only a reading the user saw: a reset forgets
         // the other one even when it fails, as EnsureCallCommand does.
-        #expect(rig.session.reading == (answer == .sameReading ? "にほん" : ""))
-        #expect(rig.session.failedResets == (answer == .otherReading && !resetSucceeds ? 1 : 0))
+        #expect(rig.session.reading == (answer == .sameReading ? "にほん" : ""), note)
+        #expect(rig.session.failedResets == (answer == .otherReading && !resetSucceeds ? 1 : 0), note)
         rig.resetSucceeds = true
+        if route == .leaveAndReturn {
+            try rig.deactivate()
+            try rig.activate(doc)
+        }
         try rig.press(.enter)
-        #expect(!doc.text.contains("とうきょう"))
-        // The recovered preview is committed as shown. The session has no
-        // reading left, so Enter then goes to the application.
-        #expect(doc.text == (answer == .sameReading ? "にほん" : "にほん\n") && doc.mark == nil)
+        #expect(!doc.text.contains("とうきょう") && !doc.text.contains("日本"), note)
+        #expect(doc.text.hasPrefix("にほん") && doc.mark == nil, note)
+        if route == .inPlace {
+            // The recovered preview is committed as shown. The session has no
+            // reading left, so Enter then goes to the application.
+            #expect(doc.text == (answer == .sameReading ? "にほん" : "にほん\n"), note)
+        }
+    }
+
+    // Canonically equivalent is not the same text: が and か with a voiced
+    // mark are different units, as every proof of text compares them.
+    @Test(arguments: [false, true])
+    func undoReplyReadingIsComparedUnitByUnit(live: Bool) throws {
+        let rig = try committed(live)
+        try rig.notify(.reedit(rig.owner), reply: preview("が"), then: preview("か\u{3099}"))
+        #expect(rig.document.markedText == "が")
+        #expect(rig.log.contains(.reset))
+        #expect(rig.session.reading.isEmpty)
     }
 
     enum Detour: CaseIterable { case none, suspended, protected }

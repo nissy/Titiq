@@ -1227,14 +1227,16 @@ final class Core {
         guard original.matches(reply), var mark = prior.mark else {
             return rollback(context, original, disconnected: !reply.sent)
         }
-        // UNDO took the commit back but restored a reading other than the
-        // previewed one. Enter would commit a word never shown: write
-        // nothing more, keep the preview to recover, and reset (#339).
-        guard reply.preedit?.text == mark.text else {
+        // The session took the commit back either way: the mark no longer
+        // stands for the committed word.
+        mark.releaseOriginal()
+        // UNDO restored a reading other than the previewed one (compared
+        // unit by unit, as every text proof is). Enter would commit a word
+        // never shown: write nothing more, recover the preview and reset (#339).
+        guard reply.preedit.map({ $0.text.utf16.elementsEqual(mark.text.utf16) }) == true else {
             recover(mark)
             return discardSession(context)
         }
-        mark.releaseOriginal()
         reconciled(mark)
         facts.reply = reply
         return present(context)
