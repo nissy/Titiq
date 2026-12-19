@@ -52,6 +52,17 @@ class LearningTest(unittest.TestCase):
                     f"undo_contexts_ . clear ( ) ; undo_contexts_ . {assignment} ;",
                     "do not overwrite")
 
+        replace("if ( ClientRevisionChanged ( command ) ) { ClearUndoContext ( ) ; }",
+                "if ( ClientRevisionChanged ( command ) ) { }", "expire Undo on a client revision")
+        replace("!= commands :: SessionCommand :: GET_STATUS ) { FollowClientRevision",
+                "== commands :: SessionCommand :: GET_STATUS ) { FollowClientRevision",
+                "GET_STATUS must leave Undo intact")
+        replace("FollowClientRevision ( * command ) ;", "", "follow revision in")
+        replace("std :: exchange ( LastCommitLearning ( ) , 0 )", "LastCommitLearning ( )",
+                "move the last learning ID")
+        replace("|| context_ -> client_context ( ) . is_private_input ( )", "|| false",
+                "release learning under private input")
+
     def test_lexer(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "case.cc"

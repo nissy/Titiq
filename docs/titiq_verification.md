@@ -272,6 +272,26 @@ ordering through aliases, macros, other files or all conditional paths.
 Keep the Backspace, text Undo and protected-input tests. For Swift, keep
 the interrupted correction and reactivation tests even when the lint passes.
 
+#### Regression checks for previously missed transitions (#342)
+
+The [Swift checks](../tools/check_state_proofs.swift) run in the same syntax
+visitor. The learning checker checks three short Session method bodies and
+requires both execution paths to call `FollowClientRevision`. Removing an
+entire required boundary fails too.
+
+| Earlier fix | What a change must preserve |
+|---|---|
+| #238 | Leaving demotes the shown list. Only a successful presentation of the requested ID may promote it. |
+| #237, #316 | A correction needs the current reservation ID. A firing timer needs the same owner and client. |
+| #328 | Swift expires text Undo before advancing the revision. Session clears Undo when the client revision changes. |
+| #327, #330 | Transfer the learning ID before clearing Undo. Release it for private input or disabled persistence. |
+
+These rules intentionally cover the direct forms used by the previous fixes.
+A rename or equivalent rewrite can fail. Review the state transition and
+update the checker and its negative examples together. Matching the guards
+does not prove that a helper returns the right value or that all paths reach it.
+Run the candidate, delayed callback, revision and learning tests as well.
+
 Warnings call for review and do not change the exit status. Check why the
 following appeared and record the decision in the PR.
 

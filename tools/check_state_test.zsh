@@ -8,14 +8,23 @@ root=$(mktemp -d -t titiq_state_test)
 trap 'rm -rf -- "$root"' EXIT
 mkdir -p "$root"/{tools,src/tests}
 cp "${0:A:h}"/check_state.{zsh,swift} "$root/tools/"
-cp "${0:A:h}/check_learning.py" "$root/tools/"
+cp "${0:A:h}/check_state_proofs.swift" "${0:A:h}/check_learning.py" "$root/tools/"
 mkdir "$root/src/session"
 cp "${0:A:h:h}/src/session/session.cc" "$root/src/session/"
 python3 -B "${0:A:h}/check_learning_test.py"
 cd "$root"
 git init -q
 cat > src/State.swift <<'SWIFT'
-final class Executor { func run() {} }
+final class Executor {
+    func run() {}
+    func execute() {
+        host.startTimer(after: delay) { [weak self, weak host] in
+            guard let self, let host, let current = client,
+                  core.owner == token.owner, host.holds(current) else { return }
+            self.run(.correctionDue(token, id), current)
+        }
+    }
+}
 final class Core {
     private var state = EditState()
     func enterRecovery() {
@@ -28,7 +37,27 @@ final class Core {
     func requestCandidates() { state.candidates = .requested(list, reply) }
     func withdrawCandidates() { state.candidates = nil }
     func activate() { self.state.stage = .ready(.recovering(old)) }
-    func complete() { state.candidates = .shown(list, reply) }
+    func leaveOwner() {
+        if case .shown(let list, let reply) = state.candidates { state.candidates = .requested(list, reply) }
+    }
+    func complete() {
+        switch result {
+        case .presentingCandidates(let id):
+            if case .presented(_, true) = event, case .requested(let list, let reply) = state.candidates,
+               list == id { state.candidates = .shown(list, reply) }
+        }
+    }
+    func reduce() {
+        switch event {
+        case .correctionDue(let token, let id):
+            guard active, owner == token.owner,
+                  let pending = currentReservation, pending.id == id else { return .idle }
+        }
+    }
+    func advanceContext() {
+        expireUndo()
+        revision &+= 1
+    }
     func ordinary() {
         let report = field.observe(input, config: config, selection: selection)
         guard let text = report.text, report.isCurrent else { return }
@@ -63,6 +92,17 @@ SWIFT
 check 0 '0 error(s), 0 item(s)'
 # #340: Removing, conditionally executing or repeating cleanup is unsafe.
 cp src/State.swift clean
+# #342: all five regressions previously passed. Demand a distinct diagnostic
+# for each, so a parse failure or a different rule cannot satisfy the test.
+sed -e '/if case .shown(let list/d' \
+    -e 's/presented(_, true)/presented(_, false)/' \
+    -e 's/, pending.id == id//' \
+    -e 's/core.owner == token.owner, //' \
+    -e 's/expireUndo()/if ready { expireUndo() }/' clean >src/State.swift
+check 1 '5 error(s)' 'retire the shown list' 'require success and the requested list ID' \
+  'match the current correction reservation' 'check timer ownership' 'expire text Undo'
+sed 's/state.candidates = .shown(list, reply) }/state.candidates = .shown(list, reply) } else { state.candidates = .shown(old, stale) }/' clean >src/State.swift
+check 1 '1 error(s)' 'change candidate state only through its transition'
 sed '/reservation = nil/d' clean >src/State.swift
 check 1 'exactly one unconditional reservation=nil'
 sed 's/self.stageCandidates(nil)/if visible { stageCandidates(nil) }/' clean >src/State.swift
