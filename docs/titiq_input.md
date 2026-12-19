@@ -674,6 +674,13 @@ Secure Event Input is covered by its separate password-field mechanism.
   Space and, for a live check, the earlier 300 ms limit of the held display
   and running request. A delete-only hold has no active deadline.
   `CancelPendingZenzLiveCorrection` invalidates the generation.
+  Taking a live fix (`ShowZenzLiveFix`) moves what the fix shown needs into
+  `ZenzLiveShown` and drops the check at once, with its prompt, which may hold
+  the text before the cursor. No request of the check is still out, so the
+  generation is not advanced. A late callback of that check finds no check
+  and changes nothing (`TakingALiveFixDropsItsCheck`, #338). What stays, the
+  fix's reading and text and Zenz's changes, is only what the display, the
+  commit and a turn-down need, until the fix is no longer shown.
 - **Publish once.** `FillLiveDisplay` displays the adopted view and its
   validated suggestion list without moving the selection, taking a one-shot
   commit/config result, or scheduling work. `FinishInput` preserves a held display when needed and
