@@ -461,7 +461,7 @@ next document deactivates it. On the host, judge the trace:
 awk -f tools/titiq_vm/trace_words.awk "$out/text-words.txt" "$out/trace.log"
 ```
 
-The checker reads the trace as the runs of `InputDriver.run`, which can
+The checker reads the trace as the runs of `Executor.run`, which can
 nest. A run starts with an event of an initial kind (`key`, `activate`,
 `cursor` and the like), alternates `step <effect>` with the event that is
 its result, and always ends with `step finish`, `idle` or

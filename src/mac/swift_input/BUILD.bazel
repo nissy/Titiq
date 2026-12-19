@@ -95,6 +95,7 @@ swift_library(
         "ContractValues.swift",
         "Contracts.swift",
         "EditProof.swift",
+        "Executor.swift",
         "HostAdapter.swift",
         "InputDriver.swift",
         "InputState.swift",
