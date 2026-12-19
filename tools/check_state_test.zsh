@@ -174,7 +174,7 @@ sed -n '/func ordinary/,/^    }/p' src/State.swift | sed 's/ordinary/copied/' > 
 # subscript, a closure or a function (also under #if) are not.
 check 1 'possible-cycle' 'stored-state src/State.swift SettingsStore appliedStartup' 'shared-state' \
   'stored-state src/State.swift SettingsStore debugOnly' 'stored-state src/State.swift Nested held' \
-  'debugSwitch' 'duplicate-body' '0 error(s), 7 item(s) to review, 0 reviewed' \
+  'debugSwitch' 'duplicate-body' '0 error(s), 8 item(s) to review, 0 reviewed' \
   'has no State-Review record'
 if grep -Eq 'scratch|total|setup|seed|slot|probe' output; then cat output >&2; print -u2 'a local reported as state'; exit 1; fi
 
@@ -192,40 +192,40 @@ review() {   # commit the work tree with one trailer per argument
   git -c user.name=test -c user.email=test@example.invalid commit -q --allow-empty $message
 }
 review
-check 1 'has no State-Review record' '7 item(s) to review, 0 reviewed'
+check 1 'has no State-Review record' '8 item(s) to review, 0 reviewed'
 all=(${(f)"$(ids)"})
-(( ${#all} == 7 ))
+(( ${#all} == 8 ))
 review ${^all}' keep: owned here, expires with the input'
-check 0 '0 error(s), 7 item(s) to review, 7 reviewed'
+check 0 '0 error(s), 8 item(s) to review, 8 reviewed'
 review ${^all[2,-1]}' keep: owned here'
-check 1 "finding $all[1] has no State-Review record" '6 reviewed'
+check 1 "finding $all[1] has no State-Review record" '7 reviewed'
 review ${^all}' keep: owned here' '0123456789ab keep: another finding'
 check 1 'a State-Review record for no finding to review: 0123456789ab'
 review "$all[1] owned here" ${^all[2,-1]}' keep: owned here'
 check 1 'not as <id> keep: <reason>'
 review ${^all}' keep: owned here'
-check 0 '7 reviewed'
+check 0 '8 reviewed'
 # A finding fixed after its record: the old set names nothing, a new one
 # replaces it.
 sed -i '' 's/    private var appliedStartup = false//' src/State.swift
 review
-check 1 'a State-Review record for no finding to review' '6 item(s) to review'
+check 1 'a State-Review record for no finding to review' '7 item(s) to review'
 fixed=(${(f)"$(ids)"})
 review ${^fixed}' keep: owned here'
-check 0 '6 item(s) to review, 6 reviewed'
+check 0 '7 item(s) to review, 7 reviewed'
 # The same finding on other syntax is another finding.
 sed -i '' 's/    var debugOnly = 0/    var debugOnly = 1/' src/State.swift
 review
-check 1 'has no State-Review record' '5 reviewed'
+check 1 'has no State-Review record' '6 reviewed'
 # A new finding after the records, uncommitted and then committed.
 review ${^${(f)"$(ids)"}}' keep: owned here'
-check 0 '6 reviewed'
+check 0 '7 reviewed'
 current=(${(f)"$(ids)"})
 print 'final class Later {' > src/Later.swift && print '    var later = 0' >> src/Later.swift && print '}' >> src/Later.swift
 check 1 'stored-state src/Later.swift Later later' 'is not committed' 'has no State-Review record'
 later=${${(M)${(f)"$(<output)"}:#*Later later*}##*review }; later=${later%]}
 review ${^current}' keep: owned here'
-check 1 "finding $later has no State-Review record" '7 item(s) to review, 6 reviewed'
+check 1 "finding $later has no State-Review record" '8 item(s) to review, 7 reviewed'
 if grep -q 'for no finding' output; then cat output >&2; print -u2 'a stale record beside the new finding'; exit 1; fi
 # A record in a commit does not cover a finding still uncommitted.
 review ${^current}' keep: owned here' "$later keep: owned here"
@@ -236,7 +236,7 @@ other=${${(M)${(f)"$(<output)"}:#* other \[review*}##*review }; other=${other%]}
 records=(${^current}' keep: owned here' "$later keep: owned here" "$other keep: owned here")
 git -c user.name=test -c user.email=test@example.invalid commit -q --allow-empty -m 'records only' \
   -m "${(pj:\n:)${(@)records/#/State-Review: }}"
-check 1 "finding $other is not committed" '8 reviewed'
+check 1 "finding $other is not committed" '9 reviewed'
 sed -i '' '$d' src/State.swift
 # none only when nothing is found.
 rm src/Later.swift
@@ -287,6 +287,57 @@ check 0 '2 reviewed'
 sed -i '' 's/#reset/#scramble/' src/Macro.swift
 review
 check 1 'Core.macro state.flag' 'has no State-Review record'
+# The macro receives the field: what is around it is not the finding, so the
+# record for #reset(&state.flag) still covers it.
+print 'extension Core { func macro() { let _ = #reset(&state.flag) + left } }' > src/Macro.swift
+review
+check 0 '2 reviewed'
+sed -i '' 's/+ left/+ right/' src/Macro.swift
+review
+check 0 '2 reviewed'
+# A committed finding hidden only in the work tree.
+print 'extension Core { func later() { state.flag = 9 } }' > src/Hidden.swift
+review
+check 1 'Core.later state.flag' 'has no State-Review record'
+rm src/Hidden.swift
+check 1 'is committed but changed or gone here'
+review
+check 0 '2 reviewed'
+# A record on a merged branch, newer by date, does not replace the branch's own.
+git -c user.name=test -c user.email=test@example.invalid tag own
+GIT_COMMITTER_DATE='2030-01-01T00:00:00' git -c user.name=test -c user.email=test@example.invalid \
+  commit -q --allow-empty -m 'side' -m 'State-Review: none'
+git tag side && git update-ref HEAD own
+git -c user.name=test -c user.email=test@example.invalid merge -q --no-ff --no-edit side
+check 0 '2 reviewed'
+git tag -d own side >/dev/null
+# A copied body moved to another file is a finding of its own.
+cat > src/Dup.swift <<'SWIFT'
+final class Dup {
+    func alpha(_ value: Int) -> Int {
+        let first = value + 1 + 2 + 3 + 4 + 5
+        let second = first * 2 * 3 * 4 * 5 * 6
+        let third = second - first - value - 11 - 12 - 13 - 14
+        return first + second + third + value + 7 + 8 + 9 + 10
+    }
+    func beta(_ value: Int) -> Int {
+        let first = value + 1 + 2 + 3 + 4 + 5
+        let second = first * 2 * 3 * 4 * 5 * 6
+        let third = second - first - value - 11 - 12 - 13 - 14
+        return first + second + third + value + 7 + 8 + 9 + 10
+    }
+}
+SWIFT
+review
+check 1 'duplicate-body src/Dup.swift Dup.beta also at'
+review ${^${(f)"$(ids)"}}' keep: checked'
+check 0 '4 reviewed'
+base=$(git rev-parse HEAD)
+check 0 '0 item(s) to review'
+perl -0pi -e 's/    func beta.*?\n    \}\n//s' src/Dup.swift
+sed 's/Dup/Other/; s/alpha/gamma/' src/Dup.swift > src/Other.swift
+review
+check 1 'duplicate-body src/Other.swift Other.gamma also at' 'has no State-Review record'
 base=$first
 git update-ref HEAD "$base" && git read-tree "$tree"
 rm -rf src && cp -R saved src && rm -rf saved

@@ -34,37 +34,38 @@ extension Inventory {
             let id = ledger.id(rule, subject, site.basis)
             found.append((id, "\(site.location): warning: \(text) [review \(id)]"))
         }
-        for (key, sites) in findings.sorted(by: { ($0.key.rule, $0.key.subject) < ($1.key.rule, $1.key.subject) }) {
-            var prior = base.findings[key]?.map(\.basis) ?? []
+        let (all, partners) = withCopies()
+        let before = base.withCopies().findings
+        for (key, sites) in all.sorted(by: { ($0.key.rule, $0.key.subject) < ($1.key.rule, $1.key.subject) }) {
+            var prior = before[key]?.map(\.basis) ?? []
             for site in sites {
                 if let index = prior.firstIndex(of: site.basis) {
                     prior.remove(at: index)
                 } else {
-                    warn(site, key.rule, key.subject, "\(key.rule) \(key.subject)")
+                    let other = partners[site.location].map { " also at \($0)" } ?? ""
+                    warn(site, key.rule, key.subject, "\(key.rule) \(key.subject)\(other)")
                 }
-            }
-        }
-        for (tokens, sites) in copies where sites.count > 1 {
-            let prior = base.copies[tokens] ?? []
-            var known = prior.map { $0.file + ":" + $0.scope }
-            let added = sites.filter { site in
-                guard let index = known.firstIndex(of: site.file + ":" + site.scope) else { return true }
-                known.remove(at: index)
-                return false
-            }
-            // A rename alone does not increase the number of copies.
-            guard sites.count > prior.count, let first = sites.first else { continue }
-            for site in added.suffix(sites.count - max(1, prior.count)) {
-                let other = sites.first { $0.location != site.location } ?? first
-                warn(site, "duplicate-body", "\(site.file) \(site.scope)",
-                     "duplicate-body \(site.scope) also at \(other.location)")
             }
         }
         return found
     }
 
-    // Records are read from commits, so a finding must be committed too:
-    // each one here must also be found at HEAD.
+    // The findings with each copy of a body found more than once, matched
+    // like any other finding, and where another copy is.
+    func withCopies() -> (findings: [Finding: [Site]], partners: [String: String]) {
+        var all = findings
+        var partners = [String: String]()
+        for sites in copies.values where sites.count > 1 {
+            for site in sites {
+                all[Finding(rule: "duplicate-body", subject: "\(site.file) \(site.scope)"), default: []].append(site)
+                partners[site.location] = sites.first { $0.location != site.location }?.location
+            }
+        }
+        return (all, partners)
+    }
+
+    // Records are read from commits, so the findings must be committed too:
+    // the same ones here as at HEAD.
     func compare(with base: Inventory, head: Inventory, reviews: [String]) {
         let found = pending(against: base)
         var committed = head.pending(against: base).map(\.id)
@@ -75,6 +76,9 @@ extension Inventory {
             } else {
                 uncommitted.append("error: finding \(id) is not committed; commit it, then record it")
             }
+        }
+        for id in committed {
+            uncommitted.append("error: finding \(id) is committed but changed or gone here; commit the change")
         }
         let (problems, reviewed) = check(reviews, against: found.map(\.id))
         unreviewed = uncommitted + problems
