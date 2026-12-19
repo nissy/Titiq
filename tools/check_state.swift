@@ -152,7 +152,7 @@ final class StateVisitor: SyntaxVisitor {
     private let external: Set<String> = [
         "InputDriver", "Executor", "ExecutorHost", "MozcLink", "HostAdapter",
         "TitiqToolActions", "TitiqRendererBridge", "IsSecureEventInputEnabled",
-        "NSWorkspace", "NSApplication", "NSEvent", "Timer", "DispatchQueue", "Task",
+        "NSWorkspace", "NSApplication", "NSEvent", "Timer", "DispatchQueue", "Task"
     ]
 
     override func visit(_ token: TokenSyntax) -> SyntaxVisitorContinueKind {
@@ -177,11 +177,12 @@ final class StateVisitor: SyntaxVisitor {
         let tasks = [
             ["state", ".", "stage", "=", ".", "ready", "(", ".", "recovering", "(", "mark", ")", ")"],
             ["stageCandidates", "(", "nil", ")"],
-            ["reservation", "=", "nil"],
+            ["reservation", "=", "nil"]
         ]
         let line = node.startLocation(converter: positions).line
         for task in tasks where statements.filter({ $0 == task }).count != 1 {
-            inventory.errors.append("\(file):\(line): error: Core.enterRecovery requires exactly one unconditional \(task.joined())")
+            let reason = "Core.enterRecovery requires exactly one unconditional \(task.joined())"
+            inventory.errors.append("\(file):\(line): error: \(reason)")
         }
         if statements.count != tasks.count {
             inventory.errors.append("\(file):\(line): error: keep Core.enterRecovery limited to its three effects")
@@ -220,8 +221,8 @@ final class StateVisitor: SyntaxVisitor {
         var parent = target.parent
         while let node = parent {
             if let setter = node.as(AccessorDeclSyntax.self) {
-                return setter.accessorSpecifier.text == "set"
-                    && setter.parent?.parent?.parent?.as(PatternBindingSyntax.self)?.pattern.trimmedDescription == "reservation"
+                let binding = setter.parent?.parent?.parent?.as(PatternBindingSyntax.self)
+                return setter.accessorSpecifier.text == "set" && binding?.pattern.trimmedDescription == "reservation"
             }
             if node.is(FunctionDeclSyntax.self) || node.is(ClosureExprSyntax.self) { break }
             parent = node.parent
