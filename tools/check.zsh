@@ -22,7 +22,7 @@
 #                Uncommitted and untracked files always count as changed.
 #   --no-verify  Skip verify.zsh.
 #   --no-vm      Skip the VM check and the tests that run in a VM.
-#   --lint-only  Run the input boundary checks, SwiftLint and buildifier.
+#   --lint-only  Run boundary and state checks, SwiftLint and buildifier.
 #   --tests-only Run only the Bazel tests the change affects
 #                (tools/check_selection_test.zsh).
 #
@@ -455,7 +455,7 @@ typeset -a results window_targets window_dev_targets
 window_selected=0
 failed=0
 run() {
-  local name=$1 fn=$2 start=$SECONDS
+  local name=$1 fn=$2 start=$SECONDS review_note=""
   # A stage that decides not to run sets skip_reason and returns 0.
   skip_reason=
   print -- "\n== $name"
@@ -463,7 +463,7 @@ run() {
     if [[ -n $skip_reason ]]; then
       results+="SKIP $name ($skip_reason)"
     else
-      results+="PASS $name ($((SECONDS - start))s)"
+      results+="PASS $name$review_note ($((SECONDS - start))s)"
     fi
   elif [[ $? == 4 && $fn == stage_verify ]]; then
     results+="FAIL $name (window safety stop)"
@@ -476,10 +476,19 @@ run() {
 }
 skip() { results+="SKIP $1 ($2)"; }
 
+stage_state() {
+  local report rc=0
+  report=$(zsh -f "$HERE/check_state.zsh" "$base") || rc=$?
+  print -r -- "$report"
+  if [[ $report =~ ' ([1-9][0-9]*) item[(]s[)] to review$' ]]; then
+    review_note=" ($match[1] to review)"
+  fi
+  return $rc
+}
 stage_input() { zsh -f "$HERE/check_input.zsh"; }
 stage_launch() { zsh -f "$HERE/check_launch.zsh"; }
 stage_check_tests() {
-  zsh -f "$HERE/check_input_test.zsh" && zsh -f "$HERE/check_selection_test.zsh"
+  zsh -f "$HERE/check_state_test.zsh" && zsh -f "$HERE/check_input_test.zsh" && zsh -f "$HERE/check_selection_test.zsh"
 }
 
 # Each stage names its group once: --lint-only runs the lint group and
@@ -497,6 +506,7 @@ stage() {
 
 cd $ROOT
 stage "Swift input boundaries" lint stage_input
+stage "State ownership and duplication" lint stage_state
 stage "Launch boundary" lint stage_launch
 stage swiftlint lint stage_swiftlint
 stage buildifier lint stage_buildifier

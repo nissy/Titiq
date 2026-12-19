@@ -203,7 +203,7 @@ grep -q '^LiveEditor input: swift' $verify/out/latest/summary.txt || fail 'missi
 # Check the outer runner too. Supply only stub tools and an empty Bazel
 # universe. A non-verify stage returning 4 must not count as a window stop.
 cp $here/../check.zsh $root/tools/
-touch $root/tools/{check_input,check_launch,check_input_test,check_selection_test}.zsh
+touch $root/tools/{check_state,check_state_test,check_input,check_launch,check_input_test,check_selection_test}.zsh
 mkdir -p $root/tools/titiq_vm $root/bin
 mkdir -p $root/src/mac
 for stub in $root/bin/{swiftlint,buildifier,tart} \

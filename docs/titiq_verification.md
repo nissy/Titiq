@@ -182,7 +182,7 @@ tools/check.zsh
 ```
 
 It checks [Swift input boundaries](#swift-input-tests) and the launch
-boundary (`tools/check_launch.zsh`, below), runs SwiftLint
+boundary (`tools/check_launch.zsh`, below), checks [Swift state ownership](#swift-state-ownership), runs SwiftLint
 `--strict` and buildifier, and tests how Bazel targets are selected and
 how the XCTest and Session runners report results. It then runs the Bazel tests
 the change can affect (`-c opt --config=oss_macos`), the ones of them
@@ -222,10 +222,52 @@ macOS VMs run already (the most macOS allows).
 | `--base=<ref>` | Compare with `<ref>` instead of `main`. |
 | `--no-verify` | Skip `verify.zsh`. |
 | `--no-vm` | Skip `vm-e2e` and the tests that open windows. |
-| `--lint-only` | Run the input boundary checks, SwiftLint and buildifier. |
+| `--lint-only` | Run boundary and state checks, SwiftLint and buildifier. |
 
 SwiftLint and buildifier come from Homebrew. The script warns when their
 versions differ from SwiftLint 0.61.0 and buildifier 10.2.0.
+
+### Swift state ownership
+
+Run `tools/check_state.zsh origin/codex/feature-swift-phase2c` to check state
+changes alone. Use the intended integration branch as the argument. Local
+`check.zsh` passes its `--base` (default `main`). For the manual lint workflow,
+set `state_base` to the remote integration branch to cover the whole PR.
+Its default `HEAD^` compares just the last commit. Both compare from the merge
+base and use the Swift parser in Xcode. Run the fixtures with
+`tools/check_state_test.zsh`.
+
+[The checker](../tools/check_state.swift) parses Swift under `src/`, including
+new files and conditional branches. An empty input or invalid syntax fails.
+The checker loads SwiftSyntax from Xcode's toolchain (`lib/swift/host`).
+An Xcode update that breaks module loading fails this stage.
+The following changes fail even when the old version has the same problem.
+
+- Replacing all of `Core.state` except with a direct `EditState(...)` construction.
+- Directly assigning a recovering mark to `state.stage` outside
+  `Core.enterRecovery` or `Core.activate`. Activation may restore a different
+  field after it retires the previous presentation (#237).
+- Directly assigning a shown list to `state.candidates` outside
+  `Core.complete`, which checks the renderer's answer and the list ID (#238).
+- Adding a second production `Executor.run` (#316). Removing the only entry
+  also fails.
+
+Warnings call for review and do not change the exit status. Check why the
+following appeared and record the decision in the PR.
+
+| Warning | What to review |
+|---|---|
+| `stored-state`, `shared-state` | A new stored `var` in production, including one with observers. Who owns it, when does it expire, and can an existing value supply it (#314)? |
+| `state-write` | More assignments or `inout` arguments involving `Core.state` or its members in a given file and function. Can an existing transition handle the operation? |
+| `possible-cycle` | A closure on the right of `object.member = …` refers to that object, possibly inside another closure. Check whether the object retains it and whether it is released on rejection as well as success. |
+| `duplicate-body` | An additional copy of a whole function body with at least three statements and 50 tokens. Compare both locations before sharing logic. |
+
+The last two checks include test code. The parser compares syntax, without
+type or lifetime information. Renames can produce warnings. Aliases, indirect
+writes, implicit captures, reference cycles through other objects, and equivalent
+logic with different tokens can escape detection. These checks cannot prove
+that cleanup runs on every path. Keep the interrupted operation and normal
+control in the tests. See [the design principles](titiq_design_principles.md).
 
 ### Swift input tests
 
