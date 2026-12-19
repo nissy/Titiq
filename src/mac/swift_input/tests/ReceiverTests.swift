@@ -22,7 +22,6 @@ struct ReceiverTests {
     // Shows かり through the route, then returns the event that sends it.
     func prepared(_ route: Route, live: Bool) throws -> (CoreRig, Event.Kind) {
         let rig = try CoreRig(live: live)
-        rig.viaHost = true
         switch route {
         case .key:
             try rig.key(.character, scriptedReply("かり", live: live))
@@ -40,7 +39,7 @@ struct ReceiverTests {
             if !live { try rig.key(.character, scriptedReply("かり")) }
             try rig.key(live ? .character : .space, scriptedReply("かり", callback: callback))
             let pending = try #require(rig.reservation)
-            rig.now = pending.2
+            rig.clock = pending.2
             return (rig, .correctionDue(pending.0, pending.1))
         case .resume:
             // A delayed command sequence from the key settings resumes the edit.
@@ -49,7 +48,7 @@ struct ReceiverTests {
             try rig.key(.other, scriptedReply("かり", callback: resume, live: live))
             try #require(rig.document.mark == 1..<3)
             let pending = try #require(rig.reservation)
-            rig.now = pending.2
+            rig.clock = pending.2
             return (rig, .correctionDue(pending.0, pending.1))
         case .kanaPair, .eisuPair:
             try rig.key(.character, scriptedReply("かり", live: live))
@@ -150,7 +149,6 @@ struct ReceiverTests {
     @Test(arguments: [false, true], Press.allCases)
     func returningToAnEndedMarkCannotCommitTheOldEdit(live: Bool, press: Press) throws {
         let rig = try CoreRig(live: live)
-        rig.viaHost = true
         let first = rig.document
         try rig.key(.character, scriptedReply("きょう", candidates: samplePage(.conversion, ["今日"], focus: 0), live: live))
         let away = rig.owner
@@ -183,7 +181,6 @@ struct ReceiverTests {
     @Test(arguments: [false, true], End.allCases)
     func enterCommitsOnlyWhileTheMarkLasts(live: Bool, end: End) throws {
         let rig = try CoreRig(live: live)
-        rig.viaHost = true
         try rig.key(.character, scriptedReply("この箸", live: live))
         let doc = rig.document
         rig.clearLog()
@@ -208,7 +205,6 @@ struct ReceiverTests {
     @Test(arguments: [false, true], [false, true])
     func keyNestedInACommitGoesToTheApplication(live: Bool, afterWrite: Bool) throws {
         let rig = try CoreRig(live: live)
-        rig.viaHost = true
         try rig.key(.character, scriptedReply("この箸", live: live))
         let doc = rig.document
         rig.clearLog()
@@ -259,7 +255,6 @@ struct ReceiverTests {
     @Test(arguments: [false, true])
     func newKeyWhileTheUndoPreviewIsVerifiedKeepsTheWord(live: Bool) throws {
         let rig = try CoreRig(FakeDocument("", selection: 0..<0), live: live)
-        rig.viaHost = true
         try rig.key(.character, scriptedReply(commit: "日本", undoID: 42, live: live))
         rig.clearLog()
         let doc = rig.document
@@ -287,7 +282,6 @@ extension ReceiverTests {
     @Test(arguments: [false, true])
     func newKeyWhileUndoIsSentGoesToTheApplication(live: Bool) throws {
         let rig = try CoreRig(FakeDocument("", selection: 0..<0), live: live)
-        rig.viaHost = true
         try rig.key(.character, scriptedReply(commit: "日本", undoID: 42, live: live))
         rig.clearLog()
         let doc = rig.document
@@ -313,7 +307,6 @@ extension ReceiverTests {
     func protectionAtTheMarkReportLeavesIdenticalWordsAlone(live: Bool) throws {
         let doc = FakeDocument("日本", selection: 0..<0)
         let rig = try CoreRig(doc, live: live)
-        rig.viaHost = true
         try rig.key(.character, scriptedReply("日本", live: live))
         try #require(doc.text == "日本日本" && doc.mark == 0..<2)
         doc.onMarkRead = { [unowned doc] in

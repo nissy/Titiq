@@ -36,11 +36,16 @@ func scriptedReply(_ mark: String? = nil, commit: String? = nil,
                  replayKeyAfterCommit: replayKeyAfterCommit)
 }
 
+// The tests' host of the product's Executor (#316). Core and the executor are
+// the product's; only the world outside them is modelled: each FakeDocument
+// is reached through its own client and the product's HostAdapter, and the
+// converter, the renderer, the clock and the tools are scripted here.
 @MainActor
 final class CoreRig {
+    typealias Key = FakeSession.Input
     enum Failure: Error {
         case unterminated, noKeyAnswer, extraKeyAnswer, missingReply, unusedReply
-        case invalidRequest, unauthorizedWrite, unexpectedCommand
+        case invalidRequest, unauthorizedWrite, unexpectedCommand, noTimer
     }
 
     enum Action: Equatable {
@@ -52,11 +57,11 @@ final class CoreRig {
     }
 
     let core: Core
+    private(set) lazy var executor = Executor(host: self, core: core)
     // Protection is the fake field's, read anew on each call as the system's
     // is in the product: the rig drives the same checks (#268).
-    var host: HostAdapter {
-        HostAdapter(capabilities: core.capabilities) { [unowned self] in document.secure }
-    }
+    var secureInput: () -> Bool { { [unowned self] in document.secure } }
+    var host: HostAdapter { HostAdapter(capabilities: core.capabilities, secureInput: secureInput) }
     private(set) var session: FakeSession
 
     // A step-by-step test may delay delivery of the returned event.
@@ -66,44 +71,55 @@ final class CoreRig {
     }
 
     private var fields: [FakeDocument]
+    private var clients: [ObjectIdentifier: TitiqFaultClient] = [:]
     private var activation: UInt64 = 1
-    var document: FakeDocument
+    // The field the executor writes to. A test that switches fields without
+    // telling Core sets it directly.
+    var document: FakeDocument {
+        didSet { executor.client = client(document) }
+    }
     var owner = Owner(controller: ControllerID(1), field: FieldID(1), activation: ActivationID(1))
-    var now: UInt64 = 0
+    // Uptime: each step and each reading of the clock takes one tick.
+    var clock: UInt64 = 0
     var log: [Action] = []
     struct Launch: Equatable { let mode: Int32; let selection: String? }
-    // Tools the fake executor would have launched, with their initial text.
+    // Tools the executor launched, with their initial text.
     var launches: [Launch] = []
     // The edit each display or hide named (#259).
     var presentedEdits: [EditID?] = []
     var presentedHeld: [Int] = []
     var requests: [Request] { session.requests }
+    // The plans whose write entered the field.
     var writes: [WritePlan] = []
     var page: (Token, ListID, CandidatePage)?
     private(set) var modeSelections: [InputMode] = []
+    // The correction the held timer will deliver, if one is held. Set only
+    // with the timer (startTimer, stopTimer, fireTimer).
     var reservation: (Token, ReservationID, UInt64)?
     typealias Hook = (CoreRig) throws -> Void
     var preparedSettings: InputSettings?
+    // Inside the converter's configuration, while the field is prepared.
     var duringPrepare: Hook?
+    // After the last query of the observation.
     var duringObservation: Hook?
+    // After the second query of the selection, or when the read ends early.
     var duringSelectionRead: Hook?
-    var beforeTypingCheck: Hook?
-    var contextAtSend: RequestContext?
+    // As Core sends a request: before its context is read.
     var beforeSend: Hook?
+    // In the converter, after the reply reached the session.
     var duringSend: Hook?
+    // As Core writes: before HostAdapter.apply looks at the field.
     var beforeWrite: Hook?
+    // In the field's edit call, before and after the text changes.
     var duringWrite: Hook?
     var afterWrite: Hook?
+    // The next write leaves the text as it was.
     var nextWriteApplies = true
-    // When it answers true, a mark query of the client that writes raises
-    // (TitiqMarkRaisingClient), as a host whose query fails (#312).
+    // The next write raises in the edit call after the field took it.
+    var nextWriteUnconfirmed = false
+    // When it answers true, a mark query raises, as a host whose query
+    // fails (#312).
     var markQueryRaises: (() -> Bool)?
-    var nextWriteOutcome: WriteOutcome?
-    var nextWriteUnconfirmed: Bool {
-        get { nextWriteOutcome == .unconfirmed }
-        set { nextWriteOutcome = newValue ? .unconfirmed : nil }
-    }
-    var viaHost = false
     // The correction length the converter asks for with a reconversion.
     var reconversionLength: UInt32 = 0
     private(set) var outcomes: [WriteOutcome] = []
@@ -116,6 +132,40 @@ final class CoreRig {
     var resetSucceeds = true
     var probeSucceeds = true
 
+    // One explicit call: its script of replies, its count of steps and the
+    // first error of an event inside it. A nested call has its own.
+    // An event for the nth answer of one kind of query in this call.
+    private struct Armed {
+        let query: DocumentClient.Query
+        var count: Int
+        let hook: Hook
+    }
+
+    private final class Run {
+        var pending: [Reply]
+        var steps = 0
+        var error: Error?
+        var write: WritePlan?
+        var script = DocumentClient.Script()
+        var raises = false
+        // How often the current write entered the field's edit call.
+        var entries = 0
+        var armed: Armed?
+        // Whether a test's event ran inside this call.
+        var interrupted = false
+        // The schedule the executor just ran, to compare with the timer.
+        var schedule: CorrectionSchedule?
+        init(_ pending: [Reply]) { self.pending = pending }
+    }
+
+    // What the timer the executor started does when it fires.
+    private var timer: (() -> Void)?
+    // The schedule the executor is about to start a timer for.
+    private var scheduled: (Token, CorrectionSchedule)?
+    private var runs: [Run] = []
+    // The token of the presentation the executor is about to make.
+    private var presenting: Token?
+
     init(_ document: FakeDocument = FakeDocument(), mode: InputMode = .hiragana,
          live: Bool = false, probe: Bool = false) throws {
         self.document = document
@@ -125,8 +175,28 @@ final class CoreRig {
                                      correctionContext: probe, yenAsBackslash: false)
         preparedSettings = settings
         core = Core(settings: settings)
+        executor.client = client(document)
         try notify(.activate(owner))
         clearLog()
+    }
+
+    // The one client of a field, kept across A → B → A.
+    func client(_ target: FakeDocument) -> AnyObject {
+        let id = ObjectIdentifier(target)
+        if let known = clients[id] { return known }
+        let inner = DocumentClient(target)
+        inner.script = { [unowned self] in entered() }
+        inner.report = { [unowned self] in report($0) }
+        inner.queried = { [unowned self] in queried($0) }
+        let outer = TitiqFaultClient(target: inner)
+        outer.marksRaise = { [unowned self] in markQueryRaises?() ?? false }
+        outer.writesRaise = { [unowned self] in
+            guard let run = runs.last, run.raises else { return false }
+            run.raises = false
+            return true
+        }
+        clients[id] = outer
+        return outer
     }
 
     func clearLog() {
@@ -138,8 +208,8 @@ final class CoreRig {
     }
 
     func deactivate() throws {
+        executor.leave()
         page = nil
-        reservation = nil
         try notify(.deactivate(owner))
     }
 
@@ -203,249 +273,335 @@ final class CoreRig {
         }
     }
 
+    // Core alone, for a test that delivers each result itself.
     func step(_ kind: Event.Kind) -> Step {
-        now += 1
-        return core.reduce(Event(uptimeNanoseconds: now, kind: kind))
+        clock += 1
+        return core.reduce(Event(uptimeNanoseconds: clock, kind: kind))
     }
 
+    // Runs the event in the product's executor on the current field.
     func drive(_ event: Event.Kind, reply: Reply?, then second: Reply?, third: Reply? = nil,
                input: FakeSession.Input? = nil) throws -> Disposition? {
         // Each explicit call has its own script, even during synchronous reentry.
-        var pending = [reply, second, third].compactMap { $0 }
-        var next = event
-        for _ in 0..<64 {
-            switch step(next) {
-            case .perform(let effect):
-                next = try complete(effect, reply: &pending, input: input)
-            case .finish(let disposition):
-                guard pending.isEmpty else { throw Failure.unusedReply }
-                log.append(.finish(disposition))
-                return disposition
-            case .idle:
-                guard pending.isEmpty else { throw Failure.unusedReply }
-                return nil
-            case .openEmptyWordRegister:
-                guard pending.isEmpty else { throw Failure.unusedReply }
-                log.append(.external)
-                if let tool = ExternalAction.emptyWordRegister {
-                    launches.append(Launch(mode: tool.mode, selection: tool.selection))
-                }
-                return nil
-            }
-        }
-        throw Failure.unterminated
+        let run = Run([reply, second, third].compactMap { $0 })
+        runs.append(run)
+        defer { runs.removeLast() }
+        let answer = executor.run(event, client(document), key: input)
+        try settle(run)
+        guard run.pending.isEmpty else { throw Failure.unusedReply }
+        return answer
     }
 
-    private func complete(_ effect: Effect, reply: inout [Reply], input: FakeSession.Input?) throws -> Event.Kind {
+    // Fires the timer the executor holds, as AppKit would: the product's
+    // closure decides whether the correction still runs. A test that hands
+    // an old notice to Core uses notify instead.
+    func fireTimer(_ reply: Reply? = nil, then second: Reply? = nil) throws {
+        guard let fire = timer else { throw Failure.noTimer }
+        stopTimer()
+        let run = Run([reply, second].compactMap { $0 })
+        runs.append(run)
+        defer { runs.removeLast() }
+        fire()
+        try settle(run)
+        guard run.pending.isEmpty else { throw Failure.unusedReply }
+    }
+
+    // Before each step and when the call ends: the first error of the call
+    // stops it; an event armed for a query that never came is a test error,
+    // and runs here, after Core took the result.
+    private func settle(_ run: Run) throws {
+        if let error = run.error { throw error }
+        if let armed = run.armed {
+            run.armed = nil
+            Issue.record("the \(armed.query) query for an event never came")
+            try event(armed.hook, in: run)
+        }
+        if let error = run.error { throw error }
+    }
+
+    private func event(_ hook: Hook, in run: Run? = nil) throws {
+        (run ?? runs.last)?.interrupted = true
+        try hook(self)
+    }
+
+    private func observe(_ kind: Event.Kind, _ step: Step, in run: Run) throws {
+        run.steps += 1
+        guard run.steps <= 64 else { throw Failure.unterminated }
+        try settle(run)
+        checkTimer(after: run)
+        switch kind {
+        case .wrote(_, _, let outcome):
+            outcomes.append(outcome)
+            // The executor writes once exactly when the outcome says so.
+            #expect(run.entries == (outcome.attempted ? 1 : 0))
+        case .readSelection(_, _, let value): selectionAnswers.append(value)
+        case .cancelledBeforeCall:
+            // Core rejected its own request: only an event can explain it.
+            if !run.interrupted { Issue.record("a request was cancelled unasked") }
+        default: break
+        }
+        switch step {
+        case .perform(let effect): try perform(effect, in: run)
+        case .finish(let disposition): log.append(.finish(disposition))
+        case .idle: break
+        case .openEmptyWordRegister: log.append(.external)
+        }
+    }
+
+    private func perform(_ effect: Effect, in run: Run) throws {
         switch effect {
-        case .external(let token, let action):
-            log.append(.external)
-            // The fake field is the current one only while the token is.
-            if let tool = action.launch(current: core.isCurrent(token), normal: host.protection == .normal) {
-                launches.append(Launch(mode: tool.mode, selection: tool.selection))
-            }
-            return .externalDone(token)
-        case .observe(let token):
+        case .observe:
             log.append(.observe)
-            let report = document.observation
-            if case .normal(_, let caret) = report, caret != .forbidden {
-                core.observeLength(document.length, for: token)
-            }
-            let hook = duringObservation
-            duringObservation = nil
-            try hook?(self)
-            return .observed(token, report)
-        case .readSelection(let token, let protection):
+            armObservation(in: run)
+        case .readSelection:
             log.append(.readSelection)
-            let sender = document
-            sender.countSelectionRead()
-            let client = DocumentClient(sender)
-            // The event happens inside the adapter's last query of the
-            // selection, after its answer: the adapter's own checks decide.
-            if let hook = duringSelectionRead {
-                duringSelectionRead = nil
-                client.afterSelectionQuery = (2, { try hook(self) })
-            }
-            let selection = host.selection(client, protection: protection) {
-                self.core.isCurrent(token) && self.document === sender
-            }
-            if let error = client.failure { throw error }
-            // The adapter stopped before that query: the event comes after it.
-            if let (_, hook) = client.afterSelectionQuery { try hook() }
-            selectionAnswers.append(selection)
-            return .readSelection(token, protection, selection)
-        case .check(let token, let proof):
-            log.append(.check)
-            let sender = document
-            // Protected checks always use the adapter, as protected writes do (#268).
-            guard viaHost || sender.secure else { return .checked(token, sender.check(proof)) }
-            let client = DocumentClient(sender)
-            func current() -> Bool { core.isCurrent(token) && document === sender }
-            return .checked(token, host.check(proof, in: client, current: current))
-        case .recover(let token, let query):
-            log.append(.check)
-            return .recovered(token, resolve(query))
-        case .prepare(let token):
-            log.append(.prepare)
-            let caps = document.capabilities
-            let hook = duringPrepare
-            duringPrepare = nil
-            try hook?(self)
-            guard core.isCurrent(token), let preparedSettings else { return .prepared(token, succeeded: false) }
-            session.live = preparedSettings.liveConversion
-            return .prepared(token, succeeded: true, capabilities: caps, settings: preparedSettings)
-        case .refreshSettings(let token, let caps):
+            document.countSelectionRead()
+            try armSelectionRead(in: run)
+        case .refreshSettings(_, let caps):
             log.append(.refreshSettings)
             #expect(caps == core.capabilities)
-            if let preparedSettings { session.live = preparedSettings.liveConversion }
-            return .settingsRefreshed(token, preparedSettings)
-        case .send(var request):
-            let sender = document
-            // One adapter for the whole call, as in InputDriver.call.
-            let host = HostAdapter(capabilities: request.context.capabilities) { sender.secure }
-            func sameTarget() -> Bool {
-                guard let target = request.typingTarget else { return true }
-                return host.matchesTypingTarget(target, client: DocumentClient(sender)) {
-                    self.document === sender && self.core.isCurrent(request.token)
-                }
-            }
-            if request.typingTarget != nil {
-                let hook = beforeTypingCheck
-                beforeTypingCheck = nil
-                try hook?(self)
-            }
-            guard sameTarget() else { return .cancelledBeforeCall(request.token, request.id) }
-            if let contextAtSend {
-                // Only a test that injects a change of protection replaces
-                // what the application would have built.
-                request.context = contextAtSend
-                self.contextAtSend = nil
-            } else {
-                // The same context the application builds just before the call.
-                let token = request.token
-                guard let checked = host.requestContext(
-                    DocumentClient(sender), request: request, reconversionLength: reconversionLength,
-                    current: { self.document === sender && self.core.isCurrent(token) })
-                else { return .cancelledBeforeCall(request.token, request.id) }
-                request.context = checked
-            }
+        case .send:
             if let hook = beforeSend {
                 beforeSend = nil
-                try hook(self)
-                guard core.beginRequest(request) else { return .cancelledBeforeCall(request.token, request.id) }
-            } else {
-                guard core.beginRequest(request) else { throw Failure.invalidRequest }
+                try event(hook, in: run)
             }
-            let response = try send(request.kind, pending: &reply, input: input)
-            session.apply(response, to: request)
-            let hook = duringSend
-            duringSend = nil
-            try hook?(self)
-            return .replied(request.token, request.id, response,
-                            protection: host.protection, targetValid: sameTarget())
-        case .write(let plan):
-            let outcome = try write(plan)
-            outcomes.append(outcome)
-            return .wrote(plan.token, plan.ordinal, outcome)
-        case .present(let token, let change):
-            switch change {
-            case .showCandidates(let id, let output, _, let edit, let held):
-                presentedEdits.append(edit)
-                presentedHeld.append(held)
-                page = output.candidates.map { (token, id, $0) }
-                log.append(.show)
-            case .hideCandidates(let id, let edit):
-                presentedEdits.append(edit)
-                log.append(.hide)
-                // RendererBridge.hide rejects a different live list.
-                if let visible = page, visible.1 != id { return .presented(token, succeeded: false) }
-                page = nil
-            case .mode(let mode):
-                log.append(.displayMode)
-                if let mode { modeSelections.append(mode) }
-            }
-            return .presented(token, succeeded: true)
-        case .schedule(let token, let change):
-            let id: ReservationID
-            switch change {
-            case .reserve(let next, _, let time):
-                id = next
-                reservation = (token, id, time)
-                log.append(.reserve)
-            case .cancel(let old):
-                id = old
-                if reservation?.1 == old { reservation = nil }
-                log.append(.cancel)
-            }
-            return .scheduled(token, id, succeeded: true)
+        case .write(let plan): try script(plan, in: run)
+        case .present(let token, _): presenting = token
+        case .schedule(let token, let schedule): record(schedule, token, in: run)
+        case .external, .check, .recover, .prepare: log.append(Self.action(effect))
         }
     }
 
-    // Capture the caller's field and fault script before any reentrant
-    // event. A nested write gets its own script and must never consume ours.
-    private func write(_ plan: WritePlan) throws -> WriteOutcome {
-        let target = document
-        let (before, during, after) = (beforeWrite, duringWrite, afterWrite)
-        let (applies, scripted) = (nextWriteApplies, nextWriteOutcome)
-        beforeWrite = nil
+    private static func action(_ effect: Effect) -> Action {
+        switch effect {
+        case .check, .recover: .check
+        case .prepare: .prepare
+        default: .external
+        }
+    }
+
+    // A cancelled reservation leaves no timer; a new one holds the timer.
+    private func checkTimer(after run: Run) {
+        guard let schedule = run.schedule else { return }
+        run.schedule = nil
+        switch schedule {
+        case .cancel: #expect(timer == nil, "a cancelled timer is still held")
+        case .reserve(let id, _, _): #expect(timer != nil && reservation?.1 == id, "the timer is not the reserved one")
+        }
+    }
+
+    // The timer itself is the executor's (startTimer, stopTimer).
+    private func record(_ schedule: CorrectionSchedule, _ token: Token, in run: Run) {
+        if case .reserve = schedule { log.append(.reserve) } else { log.append(.cancel) }
+        scheduled = (token, schedule)
+        run.schedule = schedule
+    }
+}
+
+// The events a test places inside the calls of one run.
+extension CoreRig {
+    private func armObservation(in run: Run) {
+        guard let hook = duringObservation else { return }
+        duringObservation = nil
+        // The adapter's last query: the mark under protection or without a
+        // selection, else the length after the caret.
+        let last: DocumentClient.Query =
+            document.secure || !core.capabilities.contains(.selectedRange) ? .mark : .length
+        run.armed = Armed(query: last, count: 1, hook: hook)
+    }
+
+    private func armSelectionRead(in run: Run) throws {
+        guard let hook = duringSelectionRead else { return }
+        duringSelectionRead = nil
+        guard let last = lastSelectionQuery() else { return try event(hook, in: run) }
+        run.armed = Armed(query: last.0, count: last.1, hook: hook)
+    }
+
+    // Takes this write's script before any event: a nested write gets its
+    // own and must never consume this one.
+    private func script(_ plan: WritePlan, in run: Run) throws {
+        guard core.isCurrent(plan.token), plan.token.owner == owner else { throw Failure.unauthorizedWrite }
+        let (during, after) = (duringWrite, afterWrite)
+        run.write = plan
+        run.entries = 0
+        // The script never holds the run: the write that enters takes the
+        // current one (event), and a write refused before that leaves none.
+        run.script = DocumentClient.Script(during: during.map { hook in { [unowned self] in try event(hook) } },
+                                           applies: nextWriteApplies,
+                                           after: after.map { hook in { [unowned self] in try event(hook) } })
+        run.raises = nextWriteUnconfirmed
         duringWrite = nil
         afterWrite = nil
         nextWriteApplies = true
-        nextWriteOutcome = nil
+        nextWriteUnconfirmed = false
+        if let hook = beforeWrite {
+            beforeWrite = nil
+            try event(hook, in: run)
+        }
+    }
 
-        // As InputDriver: the field and the token. The adapter compares the
-        // protection itself, so any write that meets protection goes to it.
-        func current() -> Bool { target === document && core.isCurrent(plan.token) }
-        guard core.isCurrent(plan.token), plan.token.owner == owner else { throw Failure.unauthorizedWrite }
-        try before?(self)
-        guard scripted != .notAttempted else { return .notAttempted }
+    // The adapter's last query of a selection read in this field: none when
+    // it may not ask, the selection when there is nothing to read, the text
+    // when it cannot be read, and else the selection once more.
+    private func lastSelectionQuery() -> (DocumentClient.Query, Int)? {
+        guard core.capabilities.contains(.selectedRange) else { return nil }
+        let reported = document.reportedSelection
+            ?? DocumentRange(location: document.selection.lowerBound, length: document.selection.count)
+                .map(ObservedRange.value) ?? .unavailable
+        guard case .value(let span) = reported, span.length > 0 else { return (.selection, 1) }
+        return document.answers(span) ? (.selection, 2) : (.read, 1)
+    }
 
-        func entered() throws {
+    // A write entered the field's edit call: the executor issued its permit.
+    private func entered() -> DocumentClient.Script {
+        guard let run = runs.last, let plan = run.write else { return DocumentClient.Script() }
+        let script = run.script
+        run.script = DocumentClient.Script()
+        run.entries += 1
+        log.append(.permit)
+        writes.append(plan)
+        let entry: () throws -> Void = { [unowned self] in
             switch plan.action {
             case .mark: log.append(.mark)
             case .commit: log.append(.commit)
             }
-            try during?(self)
+            try script.during?()
         }
-
-        // Pass protected writes, split destinations and explicit boundary
-        // cases through the actual SDK adapter with the field's protection.
-        let checked = plan.splitPrefix || plan.anchor?.prefix != nil || plan.recovery != nil || plan.undoID != nil
-            || plan.verification == .undoPreview || plan.undoRollback != nil
-        if viaHost || checked || target.secure || plan.protection == .protected {
-            let client = DocumentClient(target)
-            client.applies = applies
-            client.onWrite = entered
-            client.afterWrite = { try after?(self) }
-            var permits = 0
-            let writer: AnyObject = markQueryRaises.map { TitiqMarkRaisingClient(target: client, raises: $0) } ?? client
-            let outcome = host.apply(plan, to: writer, current: current) {
-                guard case .issued(let permit) = self.core.issuePermit(plan) else { return .rejected }
-                permits += 1
-                self.log.append(.permit)
-                self.writes.append(plan)
-                return .issued(permit)
-            }
-            if let error = client.failure { throw error }
-            #expect(permits == client.calls)
-            #expect(client.calls == (outcome.attempted ? 1 : 0))
-            if !outcome.attempted || outcome == .targetChanged { return outcome }
-            return scripted ?? outcome
-        } else {
-            // Normal on both sides here: only the field and the token remain.
-            guard current() else { return .notAttempted }
-            guard case .issued(let permit) = core.issuePermit(plan) else { throw Failure.unauthorizedWrite }
-            log.append(.permit)
-            writes.append(plan)
-            try entered()
-            if applies { try target.write(permit) }
-            try after?(self)
-        }
-        // As HostAdapter.apply after its write.
-        guard current() && host.protection == plan.protection else { return .targetChanged }
-        return scripted ?? .confirmed
+        return DocumentClient.Script(during: entry, applies: script.applies, after: script.after)
     }
 
+    private func report(_ error: Error) {
+        guard let run = runs.last else {
+            Issue.record(error)
+            return
+        }
+        if run.error == nil { run.error = error }
+    }
+
+    private func queried(_ query: DocumentClient.Query) {
+        guard let run = runs.last, let armed = run.armed, armed.query == query else { return }
+        guard armed.count == 1 else {
+            run.armed?.count -= 1
+            return
+        }
+        run.armed = nil
+        do { try event(armed.hook, in: run) } catch { report(error) }
+    }
+
+}
+
+extension CoreRig: ExecutorHost {
+
+    func suppressSuggestion() -> Bool { false }
+
+    func configure(client: AnyObject, capabilities: FieldCapabilities, mode: InputMode) -> InputSettings? {
+        if let hook = duringPrepare {
+            duringPrepare = nil
+            do {
+                if let run = runs.last { try event(hook, in: run) } else { try hook(self) }
+            } catch { report(error) }
+        }
+        guard let preparedSettings else { return nil }
+        session.live = preparedSettings.liveConversion
+        return preparedSettings
+    }
+
+    func prepareConverter() -> Bool { true }
+
+    func convert(_ request: Request, key: FakeSession.Input?) -> Reply? {
+        guard let run = runs.last else {
+            Issue.record("a request outside a call")
+            return nil
+        }
+        let response: Reply
+        do {
+            response = try send(request.kind, pending: &run.pending, input: key)
+        } catch {
+            report(error)
+            return nil
+        }
+        session.apply(response, to: request)
+        if let hook = duringSend {
+            duringSend = nil
+            do { try event(hook, in: run) } catch { report(error) }
+        }
+        return response
+    }
+
+    func present(_ presentation: Presentation, client: AnyObject) -> Bool {
+        switch presentation {
+        case .showCandidates(let id, let output, _, let edit, let held):
+            presentedEdits.append(edit)
+            presentedHeld.append(held)
+            page = presenting.flatMap { token in output.candidates.map { (token, id, $0) } }
+            log.append(.show)
+        case .hideCandidates(let id, let edit):
+            presentedEdits.append(edit)
+            log.append(.hide)
+            // RendererBridge.hide rejects a different live list.
+            if let visible = page, visible.1 != id { return false }
+            page = nil
+        case .mode(let mode):
+            log.append(.displayMode)
+            if let mode { modeSelections.append(mode) }
+        }
+        return true
+    }
+
+    func open(_ url: String, from client: AnyObject, current: () -> Bool) {}
+
+    func launch(mode: Int32, selection: String?) {
+        launches.append(Launch(mode: mode, selection: selection))
+    }
+
+    func openEmptyWordRegister() {
+        if let tool = ExternalAction.emptyWordRegister {
+            launches.append(Launch(mode: tool.mode, selection: tool.selection))
+        }
+    }
+
+    func now() -> UInt64 {
+        clock += 1
+        return clock
+    }
+
+    // Held until the test fires it (fireTimer).
+    func startTimer(after seconds: Double, _ fire: @escaping () -> Void) {
+        timer = fire
+        if case let (token, .reserve(id, _, due))? = scheduled { reservation = (token, id, due) }
+        scheduled = nil
+    }
+
+    func stopTimer() {
+        timer = nil
+        reservation = nil
+    }
+
+    // Each step of a call, the timer's included. The first error stops the
+    // run; drive and fireTimer throw it when the run returns.
+    func observe(_ kind: Event.Kind, _ step: Step) -> Bool {
+        guard let run = runs.last else {
+            Issue.record("a run outside a call")
+            return false
+        }
+        do {
+            try observe(kind, step, in: run)
+            return true
+        } catch {
+            report(error)
+            return false
+        }
+    }
+
+    #if TITIQ_SWIFT_TRACE
+    func didRun(_ initial: Event.Kind, _ client: AnyObject) {}
+    #endif
+
+    func holds(_ client: AnyObject) -> Bool { client === self.client(document) }
+
+}
+
+extension CoreRig {
     private func send(_ kind: Request.Kind, pending: inout [Reply], input: FakeSession.Input?) throws -> Reply {
         switch kind {
         case .testKey:
@@ -683,11 +839,11 @@ struct CoreTests {
         try rig.key(.character, waiting(11))
         let current = try #require(rig.reservation)
         #expect(first.1 != current.1)
-        rig.now = current.2
+        rig.clock = current.2
         rig.clearLog()
         try rig.notify(.correctionDue(first.0, first.1))
         #expect(rig.log.isEmpty)
-        try rig.notify(.correctionDue(current.0, current.1), reply: scriptedReply("日本"))
+        try rig.fireTimer(scriptedReply("日本"))
         try rig.notify(.correctionDue(current.0, current.1))
         #expect(rig.log.filter { $0 == .correct }.count == 1)
         #expect(!rig.log.contains(.commit))
@@ -695,11 +851,39 @@ struct CoreTests {
     }
 }
 
+// The rig stops a run at its first error: the executor runs nothing after
+// it, the timer's run included (#316).
+extension CoreTests {
+    private struct Stop: Error {}
+
+    @Test func anErrorStopsTheRun() throws {
+        let rig = try CoreRig(live: true)
+        let text = rig.document.text
+        rig.beforeSend = { _ in throw Stop() }
+        #expect(throws: Stop.self) { try rig.key(.character, scriptedReply("あ")) }
+        #expect(rig.writes.isEmpty)
+        #expect(rig.document.text == text)
+    }
+
+    @Test func anErrorStopsTheTimersRun() throws {
+        let rig = try CoreRig(live: true)
+        try rig.key(.character, scriptedReply("にほん", callback: .init(commandType: 29, generation: 10,
+                                                                   reading: "にほん", delayMilliseconds: 10)))
+        let reservation = try #require(rig.reservation)
+        rig.clock = reservation.2
+        let writes = rig.writes.count
+        let marked = rig.document.markedText
+        rig.beforeSend = { _ in throw Stop() }
+        #expect(throws: Stop.self) { try rig.fireTimer(scriptedReply("日本")) }
+        #expect(rig.writes.count == writes)
+        #expect(rig.document.markedText == marked)
+    }
+}
+
 extension CoreTests {
     @Test(arguments: [false, true], [false, true])
     func sameFieldActivationDuringFirstMark(live: Bool, beforeMutation: Bool) throws {
         let rig = try CoreRig(live: live)
-        rig.viaHost = true
         let activate: CoreRig.Hook = { driver in
             #expect(driver.document.markedText == (beforeMutation ? nil : "あ"))
             try driver.activate(driver.document)
@@ -720,7 +904,6 @@ extension CoreTests {
     @Test(arguments: [false, true])
     func modifierBetweenKanaTapsKeepsThePairAndUndoTarget(live: Bool) throws {
         let rig = try CoreRig(live: live)
-        rig.viaHost = true
         try rig.press(.text("日本"))
         try rig.press(.enter)
         try rig.key(.kana)
@@ -738,7 +921,6 @@ extension CoreTests {
     @Test(arguments: [false, true])
     func clickRevokesAnOtherwiseAvailableUndo(live: Bool) throws {
         let rig = try CoreRig(live: live)
-        rig.viaHost = true
         try rig.press(.text("日本"))
         try rig.press(.enter)
         try #require(rig.session.lastCommit?.undoID != nil)
@@ -757,7 +939,6 @@ extension CoreTests {
     @Test(arguments: [false, true])
     func hostEndingAMarkInvalidatesBothPageAndClick(live: Bool) throws {
         let rig = try CoreRig(live: live)
-        rig.viaHost = true
         let page = samplePage(.conversion, ["日本", "二本"], focus: 0)
         try rig.key(.character, scriptedReply("日本", candidates: page, live: live))
         let old = try #require(rig.page)
@@ -846,7 +1027,6 @@ struct ResilienceTests {
     @Test(arguments: [false, true])
     func reactivatingBeforeDeliveryPreservesTheAcceptedCommit(live: Bool) throws {
         let rig = try CoreRig(live: live)
-        rig.viaHost = true
         try rig.press(.text("日本"))
         rig.clearLog()
         var observed = false
@@ -880,7 +1060,6 @@ extension CoreTests {
     @Test(arguments: [false, true], OffReply.allCases)
     func switchingToDirectResolvesTheMarkOnce(live: Bool, reply: OffReply) throws {
         let rig = try CoreRig(live: live)
-        rig.viaHost = true
         let mark = reply == .result ? "abcdef" : "日本"
         let page = samplePage(.conversion, [mark], focus: 0)
         try rig.key(.character, scriptedReply(mark, candidates: page, live: live))

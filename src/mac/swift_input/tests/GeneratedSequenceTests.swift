@@ -71,7 +71,6 @@ struct GeneratedSequenceTests {
 
     private func replay(_ strokes: [Stroke], live: Bool) throws -> Mismatch? {
         let rig = try CoreRig(live: live)
-        rig.viaHost = true
         let original = rig.document
         let other = FakeDocument("別欄")
         var otherPrefix = "別"

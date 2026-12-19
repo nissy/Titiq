@@ -326,7 +326,6 @@ extension InterruptedTests {
         for stillMarked in marks {
             let doc = FakeDocument()
             let rig = try CoreRig(doc, live: live)
-            rig.viaHost = true
             try rig.key(.character, scriptedReply("きょう"))
             try rig.deactivate()
             let old = host == .oldMark || host == .oldMarkAtEnd || host == .oldMarkMoves
@@ -360,7 +359,7 @@ extension InterruptedTests {
                     } catch { Issue.record(error) }
                 }
             }
-            if host == .changeBeforeSend { rig.beforeTypingCheck = changeDuringMarkQuery }
+            if host == .changeBeforeSend { rig.beforeSend = changeDuringMarkQuery }
             rig.duringSend = { driver in
                 switch host {
                 case .moved: doc.selection = 5..<5
@@ -710,7 +709,6 @@ extension InterruptedTests {
     @Test(arguments: [false, true], [false, true])
     func protectionDuringFailedReplayPreservesTheApplicationsSpelling(live: Bool, changed: Bool) throws {
         let rig = try CoreRig(live: live)
-        rig.viaHost = true
         let doc = rig.document
         try rig.press(.text("日本"))
         try #require(doc.mark == 1..<3)
@@ -763,7 +761,6 @@ extension InterruptedTests {
         let first = FakeDocument()
         let second = FakeDocument("別欄")
         let rig = try CoreRig(first, live: live)
-        rig.viaHost = true
         try rig.press(.text("日本"))
         try rig.activate(second)
         try rig.activate(first)
@@ -788,7 +785,6 @@ extension InterruptedTests {
         for reconnect in [false, true] {
             let rig = try CoreRig(live: live)
             let doc = rig.document
-            rig.viaHost = true
             try rig.press(.text("日本"))
             if reconnect {
                 rig.replyIfKeySent = failed
@@ -838,7 +834,6 @@ extension InterruptedTests {
     @Test(arguments: [false, true])
     func protectedRemainderDoesNotRestoreAnUnconfirmedSpelling(live: Bool) throws {
         let rig = try CoreRig(live: live)
-        rig.viaHost = true
         let doc = rig.document
         try rig.press(.text("この箸"))
         rig.afterWrite = { rig in
@@ -861,7 +856,6 @@ extension InterruptedTests {
     @Test(arguments: [false, true], [false, true])
     func failedDeleteFinishesTheMarkWithoutRepeatingTheKey(live: Bool, reconnects: Bool) throws {
         let rig = try CoreRig(live: live)
-        rig.viaHost = true
         let doc = rig.document
         try rig.key(.character, scriptedReply("あい", live: live))
         try #require(doc.text == "前あい後" && doc.mark == 1..<3 && doc.selection == 3..<3)
@@ -972,7 +966,7 @@ extension InterruptedTests {
     enum EndAnswer: CaseIterable { case raises, positiveThenEnded, positiveThenRaises, hidden, hiddenThenOwn }
 
     // The answers after the write. A raising query stands for a host whose
-    // markedRange throws (TitiqMarkRaisingClient); FakeDocument can only
+    // markedRange throws (TitiqFaultClient); FakeDocument can only
     // answer, and its unavailable answer is both NSNotFound (hidden).
     // Returns how many queries raised, to show the raising rows reached it.
     private func answerAfterWrite(_ rig: CoreRig, _ answer: EndAnswer, length: Int) -> () -> Int {
@@ -1030,7 +1024,6 @@ extension InterruptedTests {
             if answer == .hidden && !applies { continue }
             let rig = try CoreRig(live: live)
             let doc = rig.document
-            rig.viaHost = true
             try rig.press(.text("日本"))
             try rig.activate(FakeDocument("別欄"))
             try rig.activate(doc)

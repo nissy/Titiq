@@ -21,7 +21,6 @@ struct WriteBoundaryTests {
         let first = FakeDocument()
         let second = FakeDocument("別の欄")
         let rig = try CoreRig(first, live: live)
-        rig.viaHost = true
         let old = rig.owner
         let change: CoreRig.Hook = { driver in
             try driver.activate(second)
@@ -78,7 +77,6 @@ struct WriteBoundaryTests {
     @Test(arguments: [false, true], [false, true])
     func activationRestoresOnlyThePageForTheVisibleMark(live: Bool, sent: Bool) throws {
         let rig = try CoreRig(live: live)
-        rig.viaHost = true
         if sent { try rig.key(.character, shown("先", "最初")) }
         rig.clearLog()
         if sent { rig.afterWrite = { try $0.deactivate() } } else { rig.beforeWrite = { try $0.deactivate() } }
@@ -101,10 +99,10 @@ struct WriteBoundaryTests {
     @Test(arguments: [false, true], [false, true])
     func nestedActivationCannotInstallTheEarlierClientsCapabilities(live: Bool, replace: Bool) throws {
         let rig = try CoreRig(live: live, probe: true)
-        rig.viaHost = true
         let second = FakeDocument("別の欄")
         let last = replace ? FakeDocument() : second
-        last.capabilities = []
+        // The fewest capabilities a field has: Word's (#316).
+        last.capabilities = [.surroundingText]
         rig.duringPrepare = { driver in
             let interrupted = driver.owner
             #expect(driver.log == [.reset, .prepare])
@@ -128,7 +126,7 @@ struct WriteBoundaryTests {
         try rig.key(.character, scriptedReply("い"), character: "i")
         #expect(rig.requests.count == 1)
         #expect(rig.requests.first?.precedingLength == nil)
-        #expect(rig.requests.first?.context.capabilities == [])
+        #expect(rig.requests.first?.context.capabilities == [.surroundingText])
         #expect(last.selectedRangeReads == 0)
         #expect(last.textReads == 0)
         #expect(last.text == (replace ? "前い後" : "別いの欄"))
@@ -141,7 +139,6 @@ struct WriteBoundaryTests {
     func switchingDuringTemporaryASCIIUsesTheSelectedMode(mode: InputMode, during: Bool) throws {
         for live in [false, true] {
             let rig = try CoreRig(mode: mode, live: live)
-            rig.viaHost = true
             try rig.key(.shiftCharacter, scriptedReply("A", mode: .halfASCII, comeback: mode))
             try rig.activate(rig.document)
             #expect(rig.core.mode == .halfASCII)
@@ -194,7 +191,6 @@ extension WriteBoundaryTests {
             let doc = FakeDocument()
             doc.secure = secure
             let rig = try CoreRig(doc, live: live)
-            rig.viaHost = true
             if consumed { try rig.key(.character, scriptedReply("あ")) }
             rig.clearLog()
             let prior = doc.selectedRangeReads
@@ -226,7 +222,6 @@ extension WriteBoundaryTests {
     @Test(arguments: [false, true], [false, true])
     func submitAfterInstallingTheMarkFinishesItOnce(live: Bool, leave: Bool) throws {
         let rig = try CoreRig(live: live)
-        rig.viaHost = true
         rig.afterWrite = { driver in
             if leave { try driver.deactivate() }
             try driver.notify(.submit(driver.owner), reply: scriptedReply(commit: "あ"))
@@ -253,13 +248,12 @@ extension WriteBoundaryTests {
     @Test(arguments: [false, true], [false, true])
     func anUnconfirmedWriteIsNeverAutomaticallyReissued(live: Bool, applied: Bool) throws {
         let rig = try CoreRig(live: live)
-        rig.viaHost = true
         let doc = rig.document
         doc.reportedText = doc.text
         doc.reportedSelection = .value(try #require(DocumentRange(location: 1, length: 0)))
         doc.reportedMark = .absent
         rig.nextWriteApplies = applied
-        rig.nextWriteOutcome = .unconfirmed
+        rig.nextWriteUnconfirmed = true
         try rig.key(.character, scriptedReply("あ"))
         #expect(rig.outcomes == [.unconfirmed])
         #expect(doc.text == (applied ? "前あ後" : "前後"))
@@ -288,7 +282,6 @@ extension WriteBoundaryTests {
         let first = FakeDocument()
         let second = FakeDocument("別の欄")
         let rig = try CoreRig(first, live: live)
-        rig.viaHost = true
         try rig.key(.character, shown("あ", "亜"))
         try rig.activate(first)
         try rig.activate(second)
@@ -332,7 +325,6 @@ extension WriteBoundaryTests {
     @Test(arguments: [false, true])
     func nestedKeyOwnsTheVisibleCandidatePage(live: Bool) throws {
         let rig = try CoreRig(live: live)
-        rig.viaHost = true
         rig.afterWrite = { driver in
             let answer = try driver.key(.character, self.shown("あい", "新規"), character: "i")
             #expect(answer == .consumed)
@@ -357,7 +349,6 @@ extension WriteBoundaryTests {
     @Test(arguments: [false, true], [false, true])
     func uncertainCommitPreservesTheWordThroughTheNextKey(live: Bool, applied: Bool) throws {
         let rig = try CoreRig(live: live)
-        rig.viaHost = true
         let doc = rig.document
         try rig.key(.character, scriptedReply("日本"))
         rig.clearLog()
@@ -382,7 +373,6 @@ extension WriteBoundaryTests {
     @Test(arguments: [false, true], [KeyKind.escape, .delete])
     func clearingTheLastMarkWithdrawsTheVisibleList(live: Bool, key: KeyKind) throws {
         let rig = try CoreRig(live: live)
-        rig.viaHost = true
         try rig.key(.character, shown("あ", "亜"))
         try #require(rig.page != nil)
         rig.clearLog()
@@ -398,7 +388,6 @@ extension WriteBoundaryTests {
     @Test(arguments: [false, true], BeforePoll.allCases)
     func anUnsentCorrectionSurvivesUnrelatedWork(live: Bool, point: BeforePoll) throws {
         let rig = try CoreRig(live: live)
-        rig.viaHost = true
         let poll = Reply.Callback(commandType: 29, generation: 5, reading: "にほん", delayMilliseconds: 10)
         if !live { try rig.key(.character, scriptedReply("にほん")) }
         try rig.key(live ? .character : .space, scriptedReply("にほん", callback: poll))
@@ -415,8 +404,8 @@ extension WriteBoundaryTests {
                 rig.document.onMarkRead = nil
                 do { try rig.deactivate() } catch { Issue.record(error) }
             }
-            rig.now = original.2
-            try rig.notify(.correctionDue(original.0, original.1))
+            rig.clock = original.2
+            try rig.fireTimer()
             try #require(!rig.core.active)
             #expect(!rig.log.contains(.correct))
             try rig.activate(rig.document)
@@ -424,8 +413,8 @@ extension WriteBoundaryTests {
             #expect(rig.reservation?.1 != original.1)
         }
         if let pending = rig.reservation {
-            rig.now = pending.2
-            try rig.notify(.correctionDue(pending.0, pending.1), reply: scriptedReply("日本"))
+            rig.clock = pending.2
+            try rig.fireTimer(scriptedReply("日本"))
         }
         #expect(rig.log.filter { $0 == .correct }.count == 1)
         #expect(!rig.log.contains(.commit))
@@ -438,7 +427,6 @@ extension WriteBoundaryTests {
     @Test(arguments: [false, true], [false, true])
     func uncertainCommitKeepsTheActualSpelling(live: Bool, applied: Bool) throws {
         let rig = try CoreRig(live: live)
-        rig.viaHost = true
         try rig.key(.character, scriptedReply("にほん", live: live))
         rig.nextWriteApplies = applied
         rig.nextWriteUnconfirmed = true
@@ -459,7 +447,6 @@ extension WriteBoundaryTests {
     func leavingAnUnconfirmedCommitRevokesItsSpelling(live: Bool, anotherField: Bool) throws {
         let rig = try CoreRig(live: live)
         let doc = rig.document
-        rig.viaHost = true
         try rig.key(.character, scriptedReply("日本", live: live))
         rig.nextWriteUnconfirmed = true
         rig.nextWriteApplies = false
@@ -498,7 +485,6 @@ extension WriteBoundaryTests {
     @Test(arguments: [false, true], [false, true])
     func returnCannotOverwriteAChangeDuringTheFinalMarkRead(live: Bool, changed: Bool) throws {
         let rig = try CoreRig(live: live)
-        rig.viaHost = true
         let doc = rig.document
         try rig.key(.character, scriptedReply("日本", live: live))
         try #require(doc.mark == 1..<3)
@@ -564,7 +550,6 @@ extension WriteBoundaryTests {
     @Test(arguments: [false, true], [false, true])
     func firstCharacterAfterHostCommitSurvivesResetFailure(live: Bool, resetSucceeds: Bool) throws {
         let rig = try CoreRig(live: live)
-        rig.viaHost = true
         let doc = rig.document
         try rig.key(.character, scriptedReply("日本", live: live))
         try #require(doc.mark == 1..<3)
@@ -591,7 +576,6 @@ extension WriteBoundaryTests {
     @Test(arguments: [false, true], MarkClick.allCases)
     func clickDuringOrdinaryMarkDoesNotRepeatTheReading(live: Bool, click: MarkClick) throws {
         let rig = try CoreRig(live: live)
-        rig.viaHost = true
         let doc = rig.document
         let interrupt: CoreRig.Hook = { driver in
             try #require(driver.log.last == .mark)
@@ -625,7 +609,6 @@ extension WriteBoundaryTests {
         let doc = FakeDocument()
         doc.capabilities.remove(.selectedRange)
         let rig = try CoreRig(doc, live: live)
-        rig.viaHost = true
         try rig.key(.character, shown("あ", "亜"))
         try #require(doc.mark == 1..<2)
         try #require(rig.page?.2.rows.first?.value == "亜")
@@ -649,7 +632,6 @@ extension WriteBoundaryTests {
     @Test(arguments: [false, true], [false, true])
     func submitDuringInitialObservationKeepsTheFirstKey(live: Bool, submit: Bool) throws {
         let rig = try CoreRig(live: live)
-        rig.viaHost = true
         let doc = rig.document
         if submit {
             doc.onMarkRead = {
@@ -683,7 +665,7 @@ extension WriteBoundaryTests {
         #expect(caps == first.capabilities)
         if switchField {
             let second = FakeDocument("別欄")
-            second.capabilities = []
+            second.capabilities = [.surroundingText]
             try rig.activate(second)
         }
         let answer = try rig.press(.text("い"), character: "i")
@@ -707,7 +689,6 @@ extension WriteBoundaryTests {
     @Test(arguments: [false, true], PreparationNotice.allCases)
     func preparingANewFieldKeepsItsSettings(live: Bool, notice: PreparationNotice) throws {
         let rig = try CoreRig(live: !live, probe: true)
-        rig.viaHost = true
         let first = rig.document
         try rig.press(.text("あ"))
         rig.clearLog()
@@ -759,7 +740,6 @@ extension WriteBoundaryTests {
     @Test(arguments: [false, true], [false, true])
     func firstProtectedKeyAfterClickStartsAFreshReading(live: Bool, resetSucceeds: Bool) throws {
         let rig = try CoreRig(live: live)
-        rig.viaHost = true
         let doc = rig.document
         try rig.press(.text("きょう"))
         try rig.notify(.click(rig.owner))
@@ -796,7 +776,6 @@ extension WriteBoundaryTests {
     @Test(arguments: [false, true], AfterScheduling.allCases)
     func scheduledPageAndCorrectionExpireTogether(live: Bool, change: AfterScheduling) throws {
         let rig = try CoreRig(live: live)
-        rig.viaHost = true
         let original = rig.document
         func show(_ generation: UInt32) throws {
             if !live { try rig.press(.text("にほん")) }
@@ -821,7 +800,7 @@ extension WriteBoundaryTests {
         let current = rig.page
         let pending = rig.reservation
         rig.clearLog()
-        rig.now = poll.2
+        rig.clock = poll.2
         let row = CandidateAction(list: old.1, kind: .select, category: .conversion, id: 1, value: "二本")
         try rig.notify(.candidate(old.0, row))
         try rig.notify(.correctionDue(poll.0, poll.1))
@@ -854,7 +833,6 @@ extension WriteBoundaryTests {
     @Test(arguments: [false, true], [false, true])
     func visitingAProtectedFieldDoesNotReplayEitherReading(live: Bool, ended: Bool) throws {
         let rig = try CoreRig(live: live)
-        rig.viaHost = true
         let first = rig.document
         try rig.press(.text("日本"))
         let second = FakeDocument("別欄")
@@ -892,7 +870,6 @@ extension WriteBoundaryTests {
     @Test(arguments: [false, true], [false, true])
     func staleToolResultCannotReplaceTheNewFieldsUndo(live: Bool, switchesFields: Bool) throws {
         let rig = try CoreRig(live: live)
-        rig.viaHost = true
         let first = rig.document
         let firstOwner = rig.owner
         let other = FakeDocument()

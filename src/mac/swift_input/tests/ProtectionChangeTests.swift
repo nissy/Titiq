@@ -130,7 +130,6 @@ extension ReceiverTests {
     func toolResultIsWrittenAcrossAProtectionChange(live: Bool, duringObservation: Bool) throws {
         for starts in [true, false] {
             let rig = try CoreRig(live: live)
-            rig.viaHost = true
             let doc = rig.document
             doc.secure = !starts
             try rig.key(.character, scriptedReply("かり", live: live))
@@ -220,7 +219,6 @@ extension ReceiverTests {
     @Test(arguments: [false, true])
     func writePlannedAgainNeverOffersUndo(live: Bool) throws {
         let rig = try CoreRig(live: live)
-        rig.viaHost = true
         let doc = rig.document
         try rig.key(.character, scriptedReply("かり", live: live))
         try #require(doc.mark == 1..<3)
@@ -239,10 +237,9 @@ extension ReceiverTests {
     func protectionThatStartsAtTheSendAndLastsIsWritten(live: Bool) throws {
         let (rig, event) = try prepared(.key, live: live)
         let doc = rig.document
-        let settings = try #require(rig.preparedSettings)
-        rig.contextAtSend = RequestContext(settings: settings, capabilities: doc.capabilities,
-                                           text: .protected, privateInput: nil)
         rig.clearLog()
+        // Protection starts as the request is sent, before its context is read.
+        rig.beforeSend = { _ in doc.secure = true }
         rig.duringSend = { _ in doc.secure = true }
         _ = try rig.drive(event, reply: scriptedReply("新"), then: nil)
         #expect(doc.text == "前新後" && doc.mark == 1..<2)
@@ -272,7 +269,6 @@ extension ReceiverTests {
             let doc = FakeDocument()
             doc.secure = !starts
             let rig = try CoreRig(doc, live: live)
-            rig.viaHost = true
             rig.beforeWrite = { _ in doc.secure = starts }
             if tool {
                 try rig.notify(.toolResult(rig.owner, scriptedReply(commit: "新", consumed: nil, undoID: 7)))
@@ -315,7 +311,6 @@ extension ReceiverTests {
         let doc = FakeDocument("前後", selection: 1..<1)
         doc.secure = change == .protectionEnds
         let rig = try CoreRig(doc, live: live)
-        rig.viaHost = true
         try rig.key(.character, scriptedReply("あ", live: live))
         try #require(doc.text == "前あ後" && doc.mark == 1..<2)
         rig.clearLog()

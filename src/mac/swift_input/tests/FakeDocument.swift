@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 import Foundation
+import Testing
+import TitiqBridge
 @testable import TitiqInput
 
 // App-side UTF-16 model. Keep the real replacement range separate from
@@ -15,7 +17,10 @@ final class FakeDocument {
     var reportedSelection: ObservedRange?
     var reportedText: String?
     var reportedLength: Int?
-    var capabilities: FieldCapabilities = [.selectedRange, .surroundingText, .explicitReplacement]
+    // What the product derives for this field: its client answers a bundle
+    // that yields exactly these (DocumentClient.bundleIdentifier).
+    var capabilities: FieldCapabilities = [.selectedRange, .surroundingText, .displayModeSwitch,
+                                           .explicitReplacement]
     var readLimit = Int.max
     var onMarkRead: (() -> Void)?
     var onTextRead: (() -> Void)?
@@ -83,6 +88,13 @@ final class FakeDocument {
         }
         guard span.end <= source.count else { return nil }
         return String(decoding: source[span.location..<span.end], as: UTF16.self)
+    }
+
+    // Whether a read of `span` would answer text, without reading it.
+    func answers(_ span: DocumentRange) -> Bool {
+        let count = (reportedText.map { Array($0.utf16) } ?? units).count
+        guard readable, span.length <= readLimit else { return false }
+        return clipsReads ? span.location <= count : span.end <= count
     }
 
     private(set) var readSpans: [DocumentRange] = []
@@ -189,22 +201,52 @@ final class FakeDocument {
     }
 }
 
-// A fresh receiver for one synchronous SDK call. The fake host applies what
-// actually crosses the ObjC boundary, not what the Core planned to send.
+// The SDK receiver of a fake field. The fake host applies what actually
+// crosses the ObjC boundary, not what the Core planned to send. A test may
+// make one for a single call; CoreRig keeps one per field, as an
+// application keeps its client, and scripts each write when it enters.
 @MainActor
 final class DocumentClient: NSObject {
+    enum Query { case mark, selection, length, read }
+    // What a write does when it enters: the event during it, whether the
+    // field applies it, and the event after the text changed.
+    struct Script {
+        var during: (() throws -> Void)?
+        var applies = true
+        var after: (() throws -> Void)?
+    }
+
     let document: FakeDocument
     var onWrite: (() throws -> Void)?
     var afterWrite: (() throws -> Void)?
     var applies = true
+    // When set, each write takes its script here, not from the three above.
+    var script: (() -> Script)?
+    // When set, an event's error goes here, not to `failure`.
+    var report: ((Error) -> Void)?
+    // Called after each answer, before the query returns.
+    var queried: ((Query) -> Void)?
     private(set) var failure: Error?
-    private(set) var calls = 0
 
     init(_ document: FakeDocument) { self.document = document }
 
+    private func record(_ error: Error) {
+        if let report { report(error) } else { failure = error }
+    }
+
+    // Applications whose bundle gives each set of capabilities the product
+    // knows (EditProof.capabilities). A set no application has is a test error.
+    static let bundles = ["test.field", "com.microsoft.Word", "com.microsoft.Excel", "com.evernote.Evernote",
+                          TitiqBundlePrefix() + ".Tool.DictionaryTool"]
+
     @objc var bundleIdentifier: String {
-        if !document.capabilities.contains(.selectedRange) { return "com.microsoft.Word" }
-        return document.capabilities.contains(.surroundingText) ? "test.field" : "com.evernote.Evernote"
+        let wanted = document.capabilities.subtracting(.explicitReplacement)
+        let match = Self.bundles.first { EditProof.capabilities(bundle: $0, prefix: TitiqBundlePrefix()) == wanted }
+        guard let match else {
+            Issue.record("no application has the capabilities \(wanted)")
+            return Self.bundles[0]
+        }
+        return match
     }
 
     @objc func supportsProperty(_ tag: UInt32) -> Bool {
@@ -219,24 +261,27 @@ final class DocumentClient: NSObject {
         }
     }
 
-    @objc func markedRange() -> NSRange { native(document.underline) }
-    // An event during the nth query of the selection, after its answer.
-    var afterSelectionQuery: (Int, () throws -> Void)?
-    private var selectionQueries = 0
+    @objc func markedRange() -> NSRange {
+        let answer = native(document.underline)
+        queried?(.mark)
+        return answer
+    }
 
     @objc func selectedRange() -> NSRange {
         let answer = native(document.selectedRange())
-        selectionQueries += 1
-        if let (count, hook) = afterSelectionQuery, count == selectionQueries {
-            afterSelectionQuery = nil
-            do { try hook() } catch { failure = error }
-        }
+        queried?(.selection)
         return answer
     }
-    @objc func length() -> UInt { UInt(document.length) }
+
+    @objc func length() -> UInt {
+        let answer = UInt(document.length)
+        queried?(.length)
+        return answer
+    }
 
     @objc(stringFromRange:actualRange:)
     func read(_ range: NSRange, actualRange: NSRangePointer?) -> String? {
+        defer { queried?(.read) }
         guard let span = DocumentRange(location: range.location, length: range.length),
               let text = document.read(span) else { return nil }
         if let answered = document.answeredRange(span) { actualRange?.pointee = answered }
@@ -256,17 +301,17 @@ final class DocumentClient: NSObject {
     }
 
     private func apply(_ value: String, _ replacement: NSRange, cursor: Range<Int>?) {
-        calls += 1
+        let current = script?() ?? Script(during: onWrite, applies: applies, after: afterWrite)
         do {
-            try onWrite?()
-            if applies {
+            try current.during?()
+            if current.applies {
                 let target = replacement.location == NSNotFound ? nil : Range(replacement)
                 try document.replace(value, at: target, cursor: cursor)
             }
-            try afterWrite?()
+            try current.after?()
         } catch {
             // A throwing hook must fail its enclosing test after ObjC returns.
-            failure = error
+            record(error)
         }
     }
 }
