@@ -39,6 +39,7 @@
 #include <optional>
 #include <string>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "absl/strings/string_view.h"
@@ -427,7 +428,6 @@ class Session {
     // uses their corrected reading, and the result must keep their surfaces.
     std::vector<ReadingCorrectionSpan> reading_corrections;
     absl::Time issued_at;
-    bool pending = false;
     uint32_t poll_count = 0;
     bool keep_kanji_words = false;
     // A scheduled live check has no fixer until its first callback.
@@ -457,6 +457,11 @@ class Session {
     std::vector<ZenzRejectionCandidate> withheld;
 
     void BeginVerification(const engine::ConversionForCheck& conversion);
+    // Space's or a reconversion's check when the privacy mode changes: only
+    // its conversion request stays. Its prompt (which may hold the text
+    // before the cursor), the sentences it went through and anything added
+    // later go: what stays is named here.
+    PendingZenzLiveCorrection ConversionRequestOnly() const;
     uint32_t WaitMsec() const;
     absl::Time Deadline() const;
     void AttachCallback(commands::Command* command, uint32_t delay_msec) const;
@@ -490,7 +495,6 @@ class Session {
   // conversion without redrawing the client. Keep its text for a commit
   // until the reading changes or the client receives a preedit or result.
   std::optional<LiveText> live_text_until_redraw_;
-  PendingZenzLiveCorrection pending_zenz_live_;
 
   // Whether a fix's conversion may be taken: not if it makes a change the
   // user turned down (that is kept for the commit to decide on). Keeps its
@@ -502,20 +506,17 @@ class Session {
   // The fix shown by live conversion, as it was taken: all it needs to be
   // drawn, written, turned down or kept. Taking a fix moves what it needs
   // here and drops the check (its prompt may hold the text before the
-  // cursor), so that nothing of the check outlives it (#338). A check can
-  // run while a fix is shown, for the next key.
+  // cursor), so that nothing of the check outlives it (#338).
   struct ZenzLiveShown {
-    // The check's generation; 0 when none is shown.
-    uint32_t generation = 0;
     // Space or ↓ kept the fix shown because Mozc could not write it: the
     // next Space or ↓ on it opens Mozc's list instead.
     bool kept_by_convert_next = false;
     std::string key;
     std::string display_key;
     std::string value;
-    std::string mozc_value;
-    // Zenz's changes to Mozc's text shown.
-    std::vector<engine::ZenzPlacedChange> changes;
+    // Mozc's text (the check's) and Zenz's changes to it: what Ctrl+Delete
+    // brings back and turns down.
+    ZenzRejectionCandidate mozc;
     // Corrections kept by the fix, and their byte offsets in value.
     std::vector<ReadingCorrectionSpan> reading_corrections;
     std::vector<size_t> reading_correction_offsets;
@@ -526,7 +527,23 @@ class Session {
     // unchanged leading reading/value correspondence.
     std::vector<StablePresentationSpan> stable_spans;
   };
-  ZenzLiveShown zenz_live_shown_;
+  // Live correction: a check runs, or the fix it took is shown, or neither;
+  // never both (#354). Taking a fix ends its check, and an edit ends the fix
+  // before the next check starts (PrepareReadingEdit()).
+  std::variant<std::monostate, PendingZenzLiveCorrection, ZenzLiveShown>
+      zenz_live_;
+  // The check running, if any (live, Space's or a reconversion's).
+  PendingZenzLiveCorrection* ZenzCheck() {
+    return std::get_if<PendingZenzLiveCorrection>(&zenz_live_);
+  }
+  const PendingZenzLiveCorrection* ZenzCheck() const {
+    return std::get_if<PendingZenzLiveCorrection>(&zenz_live_);
+  }
+  // Space's check: live conversion off, or a reconversion.
+  bool ZenzSpaceChecking() const {
+    const PendingZenzLiveCorrection* const check = ZenzCheck();
+    return check != nullptr && check->space;
+  }
 
   ZenzContextAssembler zenz_context_assembler_;
   std::unique_ptr<ZenzLiveCorrector> zenz_live_corrector_;
@@ -877,7 +894,7 @@ class Session {
   bool FinishZenzVerifyOnSpace(mozc::commands::Command* command,
                                std::string prefix,
                                absl::string_view reason);
-  // Runs the check and fix of pending_zenz_live_ until it needs Zenz (then
+  // Runs the check and fix of ZenzCheck() until it needs Zenz (then
   // asks and waits) or ends (then shows the result).
   bool AdvanceZenzVerifyCorrection(mozc::commands::Command* command);
   // The preferences live conversion converts with.
@@ -902,7 +919,10 @@ class Session {
   bool CommitDisplayedCorrection(commands::Command* command);
 
 
-  bool HasVisibleZenzLiveCorrection() const;
+  // The fix taken, while the live text is still the one it fixed: what is
+  // on screen. Null otherwise.
+  const ZenzLiveShown* VisibleZenzFix() const;
+  ZenzLiveShown* VisibleZenzFix();
   void CancelPendingZenzLiveCorrection();
   void ClearZenzLiveCorrectionState();
 

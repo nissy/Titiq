@@ -681,6 +681,36 @@ Secure Event Input is covered by its separate password-field mechanism.
   and changes nothing (`TakingALiveFixDropsItsCheck`, #338). What stays, the
   fix's reading and text and Zenz's changes, is only what the display, the
   commit and a turn-down need, until the fix is no longer shown.
+- **One live correction state.** `zenz_live_` holds a check, the fix it took,
+  or neither, never both (#354). `ZenzCheck()` gives the check and
+  `VisibleZenzFix()` the fix while the live text is still the one it fixed
+  (the same reading and Mozc's text: a safety re-check). Held displays,
+  presentations kept for the next edit and `live_text_until_redraw_` live
+  apart, as their lifetimes differ.
+
+  | State | Event | Next |
+  |---|---|---|
+  | none | an edit makes live text | live check (`StartLiveConversion`) |
+  | none | Space with live conversion off, reconversion | Space's check (a reconversion waits for it within its command) |
+  | check | Zenz's fix taken (`ShowZenzLiveFix`) | fix; the generation is not advanced |
+  | check | no fix, timeout, an edit | none (an edit may start a new check) |
+  | check | a callback of another generation | unchanged |
+  | live check | secret mode or a password field | none |
+  | Space's check | secret mode | Space's check with only its conversion request (`ConversionRequestOnly`): the prompt, which may hold the text before the cursor, and the sentences go at once |
+  | Space's check | a password field | none |
+  | fix | typing | none, then a new check while the display is held |
+  | fix | deleting | none; the display is held without a check |
+  | fix | Space or ↓, Mozc writes it | none (the conversion) |
+  | fix | Space or ↓, Mozc cannot write it | fix, kept: the next Space or ↓ opens Mozc's list |
+  | fix | Ctrl+Delete | none (`zenz_rejection_reverted_`) |
+  | fix | commit | none |
+  | fix | a password field | none; the text on screen is kept for the operation's commit |
+  | fix | secret mode | fix |
+  | any | Zenz or live conversion turned off, end of input | none (`ClearZenzLiveCorrectionState`) |
+
+  `PrepareReadingEdit` ends a fix before an edit, and `StartLiveConversion`
+  again before a check starts. `CancelPendingZenzLiveCorrection` ends only a
+  check, and `ClearZenzLiveCorrectionState` both.
 - **Publish once.** `FillLiveDisplay` displays the adopted view and its
   validated suggestion list without moving the selection, taking a one-shot
   commit/config result, or scheduling work. `FinishInput` preserves a held display when needed and
