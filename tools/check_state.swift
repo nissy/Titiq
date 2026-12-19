@@ -67,7 +67,6 @@ func words(_ node: some SyntaxProtocol) -> [String] {
 struct Context {
     var owner = ""
     var function = ""
-    var local = false
 
     init(_ node: some SyntaxProtocol) {
         var parent = node.parent
@@ -81,7 +80,6 @@ struct Context {
                 break
             }
             if let decl = current.as(FunctionDeclSyntax.self), function.isEmpty { function = decl.name.text }
-            if current.is(CodeBlockSyntax.self) || current.is(ClosureExprSyntax.self) { local = true }
             parent = current.parent
         }
     }
@@ -133,14 +131,29 @@ final class StateVisitor: SyntaxVisitor {
 
     override func visit(_ node: VariableDeclSyntax) -> SyntaxVisitorContinueKind {
         guard production, node.bindingSpecifier.text == "var" else { return .visitChildren }
+        guard holdsState(node) else { return .visitChildren }
         let context = Context(node)
-        guard !context.local else { return .visitChildren }
         for binding in node.bindings where stored(binding) {
             let shared = node.modifiers.contains { $0.name.text == "static" }
             let name = binding.pattern.trimmedDescription
             inventory.report(shared ? "shared-state" : "stored-state", name, at: site(binding, context))
         }
         return .visitChildren
+    }
+
+    // A var is state by where it is declared: a member of a type, or at the
+    // top of the file, each also inside #if. One in a body (function, init,
+    // getter, setter, closure) lives only while that body runs (#363).
+    func holdsState(_ node: VariableDeclSyntax) -> Bool {
+        var parent = node.parent
+        while let current = parent {
+            if current.is(MemberBlockItemSyntax.self) || current.is(SourceFileSyntax.self) { return true }
+            guard current.is(CodeBlockItemSyntax.self) || current.is(CodeBlockItemListSyntax.self)
+                    || current.is(IfConfigClauseSyntax.self) || current.is(IfConfigClauseListSyntax.self)
+                    || current.is(IfConfigDeclSyntax.self) else { return false }
+            parent = current.parent
+        }
+        return false
     }
 
     func stored(_ binding: PatternBindingSyntax) -> Bool {

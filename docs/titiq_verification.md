@@ -297,7 +297,7 @@ following appeared and record the decision in the PR.
 
 | Warning | What to review |
 |---|---|
-| `stored-state`, `shared-state` | A new stored `var` in production, including one with observers. Who owns it, when does it expire, and can an existing value supply it (#314)? |
+| `stored-state`, `shared-state` | A new stored `var` in production, including one with observers. A var counts by where it is declared: a type member (also under `#if`, also in a type nested in a function) or a var at the top of a file. A local of a function, init, getter (implicit or spelled), setter or closure is not state (#363). Who owns it, when does it expire, and can an existing value supply it (#314)? |
 | `state-write` | More assignments or `inout` arguments involving `Core.state` or its members in a given file and function. Can an existing transition handle the operation? |
 | `possible-cycle` | A closure on the right of `object.member = …` refers to that object, possibly inside another closure. Check whether the object retains it and whether it is released on rejection as well as success. |
 | `duplicate-body` | An additional copy of a whole function body with at least three statements and 50 tokens. Compare both locations before sharing logic. |
