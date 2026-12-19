@@ -12,9 +12,9 @@ import TitiqBridge
 public final class InputDriver: NSObject {
     // Two facts, kept here only. `claimed` holds the field from the start of
     // IMK's activation, before IMK has finished it; the renderer bridge and
-    // the controller ask for it. `active` is the driver whose Core took the
-    // field after IMK's activation.
-    private static weak var active: InputDriver?
+    // the controller ask for it. `ownership.active` is the driver whose Core
+    // took the field after IMK's activation.
+    private static let ownership = Ownership<InputDriver>()
     private static weak var claimed: InputDriver?
     private static weak var claimedClient: AnyObject?
     private static var serial: UInt64 = 0
@@ -99,20 +99,14 @@ public final class InputDriver: NSObject {
 
     @objc(activate:)
     public func activate(_ sender: AnyObject) {
-        if let previous = Self.active, previous !== self, let old = previous.client {
-            previous.deactivate(old)
-            guard Self.active == nil else { return }
-        }
-        if let old = client, old !== sender {
-            deactivate(old)
-            guard Self.active == nil else { return }
-        }
+        let serial = switching
+        let current = { [unowned self] in switching == serial && claims(sender) }
+        guard Self.ownership.take(self, sender, current: current) else { return }
         let field = fields.object(forKey: sender)?.uint64Value ?? Self.next()
         fields.setObject(NSNumber(value: field), forKey: sender)
         let owner = Owner(controller: controller, field: FieldID(field),
                           activation: ActivationID(Self.next()))
         executor.client = sender
-        Self.active = self
         let live = Set(fields.objectEnumerator()?.allObjects.compactMap {
             ($0 as? NSNumber).map { FieldID($0.uint64Value) }
         } ?? [])
@@ -121,16 +115,16 @@ public final class InputDriver: NSObject {
     }
 
     private func owns(_ owner: Owner, _ sender: AnyObject) -> Bool {
-        Self.active === self && client === sender && claims(sender) && core.owner == owner
+        Self.ownership.active === self && client === sender && claims(sender) && core.owner == owner
     }
 
     @objc(deactivate:)
     public func deactivate(_ sender: AnyObject) {
-        guard Self.active === self, sender === client, let owner = core.owner else { return }
-        Self.active = nil
+        guard Self.ownership.active === self, sender === client, let owner = core.owner else { return }
+        Self.ownership.end(self)
         executor.leave()
         run(.deactivate(owner), sender)
-        if Self.active !== self { link.deactivate(client: sender) }
+        if Self.ownership.active !== self { link.deactivate(client: sender) }
     }
 
     @objc(handle:client:)
@@ -251,7 +245,7 @@ extension InputDriver: ExecutorHost {
         timer?.invalidate()
         timer = nil
     }
-    func holds(_ client: AnyObject) -> Bool { Self.active === self && claims(client) }
+    func holds(_ client: AnyObject) -> Bool { Self.ownership.active === self && claims(client) }
     // Every run goes on to its end: only the tests' host stops one (#316).
     func observe(_ kind: Event.Kind, _ step: Step) -> Bool { true }
     #if TITIQ_SWIFT_TRACE
@@ -262,4 +256,18 @@ extension InputDriver: ExecutorHost {
         SecureProbe.observe(initial, client) { [unowned self] in switching == serial && claims(client) }
     }
     #endif
+}
+
+extension InputDriver: OwnershipHolder {
+    var field: AnyObject? { client }
+    func leave(_ field: AnyObject) { deactivate(field) }
+
+    // The field went away without a deactivation (#346): nothing to read,
+    // write or run, only the hold, the timer and the old list to end.
+    func abandon() {
+        guard Self.ownership.active === self else { return }
+        Self.ownership.end(self)
+        executor.leave()
+        core.releaseField()
+    }
 }
