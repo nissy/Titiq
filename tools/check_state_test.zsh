@@ -8,13 +8,25 @@ root=$(mktemp -d -t titiq_state_test)
 trap 'rm -rf -- "$root"' EXIT
 mkdir -p "$root"/{tools,src/tests}
 cp "${0:A:h}"/check_state.{zsh,swift} "$root/tools/"
+cp "${0:A:h}/check_learning.py" "$root/tools/"
+mkdir "$root/src/session"
+cp "${0:A:h:h}/src/session/session.cc" "$root/src/session/"
+python3 -B "${0:A:h}/check_learning_test.py"
 cd "$root"
 git init -q
 cat > src/State.swift <<'SWIFT'
 final class Executor { func run() {} }
 final class Core {
     private var state = EditState()
-    func enterRecovery() { state.stage = .ready(.recovering(mark)) }
+    func enterRecovery() {
+        state.stage = .ready(.recovering(mark))
+        self.stageCandidates(nil)
+        reservation = nil
+    }
+    func reserve() { reservation = (id, callback, due, edit) }
+    func stageCandidates(_ reply: Reply?) { state.candidates = .staged(previous: nil, next: reply) }
+    func requestCandidates() { state.candidates = .requested(list, reply) }
+    func withdrawCandidates() { state.candidates = nil }
     func activate() { self.state.stage = .ready(.recovering(old)) }
     func complete() { state.candidates = .shown(list, reply) }
     func ordinary() {
@@ -49,6 +61,34 @@ extension Core {
 }
 SWIFT
 check 0 '0 error(s), 0 item(s)'
+# #340: Removing, conditionally executing or repeating cleanup is unsafe.
+cp src/State.swift clean
+sed '/reservation = nil/d' clean >src/State.swift
+check 1 'exactly one unconditional reservation=nil'
+sed 's/self.stageCandidates(nil)/if visible { stageCandidates(nil) }/' clean >src/State.swift
+check 1 'exactly one unconditional stageCandidates(nil)'
+sed 's/reservation = nil/reservation = nil; reservation = nil/' clean >src/State.swift
+check 1 'exactly one unconditional reservation=nil'
+cp clean src/State.swift
+cat >>src/State.swift <<'SWIFT'
+extension Core {
+    func bypassHost() {
+        state.candidates = saved
+        self.reservation = next
+        state.reservation = nil
+        reservation?.id = old
+        self.state.reservation?.due = due
+        Timer.scheduledTimer()
+        _ = HostAdapter()
+        let client: MozcLink
+        _ = IsSecureEventInputEnabled()
+    }
+}
+SWIFT
+check 1 'change candidate state' 'create a timer only' 'use Core.reservation' \
+  'instead of using Timer' 'instead of using HostAdapter' 'instead of using MozcLink' \
+  'instead of using IsSecureEventInputEnabled' 'replace a reservation as a whole' '9 error(s)'
+mv clean src/State.swift
 cat >src/tests/Script.swift <<'SWIFT'
 final class Rig {
     var timer: Timer?
@@ -89,10 +129,11 @@ check 1 'keep a single Executor.run' '5 error(s)'
 cat >>src/State.swift <<'SWIFT'
 extension Core {
     func fresh() { self.state = EditState(mode: mode) }
+    func explicitInit() { state = EditState.init(mode: mode) }
     func mutateFields() { mutate(&state.candidates, &self.state.stage, &state) }
 }
 SWIFT
-check 1 '5 error(s)' 'Core.fresh state' 'Core.mutateFields state.candidates' 'Core.mutateFields state.stage'
+check 1 '5 error(s)' 'Core.fresh state' 'Core.explicitInit state' 'Core.mutateFields state.candidates' 'Core.mutateFields state.stage'
 grep -q 'Core.mutateFields state$' output
 cat >>src/State.swift <<'SWIFT'
 extension Core {

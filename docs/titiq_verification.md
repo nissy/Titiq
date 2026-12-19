@@ -182,7 +182,7 @@ tools/check.zsh
 ```
 
 It checks [Swift input boundaries](#swift-input-tests) and the launch
-boundary (`tools/check_launch.zsh`, below), checks [Swift state ownership](#swift-state-ownership), runs SwiftLint
+boundary (`tools/check_launch.zsh`, below), checks [state ownership](#swift-and-session-state-ownership), runs SwiftLint
 `--strict` and buildifier, and tests how Bazel targets are selected and
 how the XCTest and Session runners report results. It then runs the Bazel tests
 the change can affect (`-c opt --config=oss_macos`), the ones of them
@@ -227,7 +227,7 @@ macOS VMs run already (the most macOS allows).
 SwiftLint and buildifier come from Homebrew. The script warns when their
 versions differ from SwiftLint 0.61.0 and buildifier 10.2.0.
 
-### Swift state ownership
+### Swift and Session state ownership
 
 Run `tools/check_state.zsh origin/codex/feature-swift-phase2c` to check state
 changes alone. Use the intended integration branch as the argument. Local
@@ -249,8 +249,28 @@ The following changes fail even when the old version has the same problem.
   field after it retires the previous presentation (#237).
 - Directly assigning a shown list to `state.candidates` outside
   `Core.complete`, which checks the renderer's answer and the list ID (#238).
+- Changing the three direct effects of `Core.enterRecovery` (#340). Entering
+  recovery must retire candidate actions and cancel the reservation. Each
+  statement must occur once, unconditionally. Keep the method small. This
+  syntax check deliberately requires the current parameter name and spelling.
+- Writing a candidate state outside its transitions (stage, request, acknowledge,
+  leave, withdraw and activate), bypassing the reservation setter or creating a
+  reservation outside `Core.reserve`. Clearing the reservation is allowed.
+- Direct references inside Core to the named host types, timer, task, dispatch
+  queue or secure-input API listed in the checker. Return an effect instead.
+  This checks both the class and extensions, including mixed files.
 - Adding a second production `Executor.run` (#316). Removing the only entry
   also fails.
+
+[The learning check](../tools/check_learning.py) uses Clang raw tokens from
+`src/session/session.cc` without building Mozc. It checks ownership of
+`learning_outside_undo_`, transfer to punctuation and the explicit cleanup
+around stack removal (#330). Direct stack operations of unknown shape fail.
+These narrow checks depend on the spelling and adjacency of operations. Review
+a refactor with the fixtures and Session tests. They cannot establish runtime
+ordering through aliases, macros, other files or all conditional paths.
+Keep the Backspace, text Undo and protected-input tests. For Swift, keep
+the interrupted correction and reactivation tests even when the lint passes.
 
 Warnings call for review and do not change the exit status. Check why the
 following appeared and record the decision in the PR.
