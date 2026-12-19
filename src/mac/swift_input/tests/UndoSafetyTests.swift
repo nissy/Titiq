@@ -389,22 +389,38 @@ extension UndoSafetyTests {
     }
 
     enum UndoAnswer: CaseIterable { case sameReading, otherReading }
+    enum UndoWrite: CaseIterable { case applies, notApplied, unconfirmed }
 
-    // #339: the UNDO reply is approved by its deletion alone. If its reading
-    // differs from the preview, the mark must show what the converter holds,
-    // so Enter commits what the user saw.
-    @Test(arguments: [false, true], UndoAnswer.allCases)
-    func undoReplyReadingMatchesTheShownMark(live: Bool, answer: UndoAnswer) throws {
+    // #339: UNDO is approved by its deletion, not by its reading. What it
+    // restored is written like any reply, so Enter commits what is shown.
+    // If that write fails, the session must not keep a word never shown.
+    @Test(arguments: [false, true], UndoWrite.allCases)
+    func undoReplyReadingMatchesTheShownMark(live: Bool, write: UndoWrite) throws {
+        for answer in UndoAnswer.allCases {
+            try undoReply(live: live, answer: answer, write: write)
+        }
+    }
+
+    private func undoReply(live: Bool, answer: UndoAnswer, write: UndoWrite) throws {
         let rig = try committed(live)
         let doc = rig.document
-        let shown = preview("にほん")
         let held = answer == .sameReading ? "にほん" : "とうきょう"
-        try rig.notify(.reedit(rig.owner), reply: shown, then: preview(held))
-        print("#339 live=\(live) \(answer): text=\(doc.text) marked=\(doc.markedText ?? "-") log=\(rig.log)")
+        rig.duringSend = { preparing in
+            preparing.duringSend = { confirming in
+                try #require(confirming.log.last == .undo(42))
+                confirming.nextWriteApplies = write != .notApplied
+                confirming.nextWriteUnconfirmed = write == .unconfirmed
+            }
+        }
+        try rig.notify(.reedit(rig.owner), reply: preview("にほん"), then: preview(held))
+        #expect(rig.log.contains(.undo(42)))
+        #expect(doc.markedText == held || rig.log.contains(.reset))
+        guard write == .applies else { return }
         #expect(doc.markedText == held)
-        try rig.key(.return, scriptedReply(commit: held == "にほん" ? "日本" : "東京", live: live))
-        print("#339 live=\(live) \(answer): after Enter text=\(doc.text)")
-        #expect(doc.mark == nil)
+        #expect(!rig.log.contains(.reset))
+        let word = answer == .sameReading ? "日本" : "東京"
+        try rig.key(.return, scriptedReply(commit: word, live: live))
+        #expect(doc.text == word && doc.mark == nil)
     }
 
     enum Detour: CaseIterable { case none, suspended, protected }
