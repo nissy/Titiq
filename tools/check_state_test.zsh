@@ -217,14 +217,27 @@ check 0 '6 item(s) to review, 6 reviewed'
 sed -i '' 's/    var debugOnly = 0/    var debugOnly = 1/' src/State.swift
 review
 check 1 'has no State-Review record' '5 reviewed'
-# A new finding after the records.
+# A new finding after the records, uncommitted and then committed.
 review ${^${(f)"$(ids)"}}' keep: owned here'
 check 0 '6 reviewed'
-print '    var later = 0' > src/Later.swift
+current=(${(f)"$(ids)"})
 print 'final class Later {' > src/Later.swift && print '    var later = 0' >> src/Later.swift && print '}' >> src/Later.swift
-check 1 'stored-state src/Later.swift Later later' 'has no State-Review record'
-review ${^fixed}' keep: owned here'
-check 1 'has no State-Review record'
+check 1 'stored-state src/Later.swift Later later' 'is not committed' 'has no State-Review record'
+later=${${(M)${(f)"$(<output)"}:#*Later later*}##*review }; later=${later%]}
+review ${^current}' keep: owned here'
+check 1 "finding $later has no State-Review record" '7 item(s) to review, 6 reviewed'
+if grep -q 'for no finding' output; then cat output >&2; print -u2 'a stale record beside the new finding'; exit 1; fi
+# A record in a commit does not cover a finding still uncommitted.
+review ${^current}' keep: owned here' "$later keep: owned here"
+print '    var other = 0' >> src/State.swift
+check 1 'is not committed'
+other=${${(M)${(f)"$(<output)"}:#* other \[review*}##*review }; other=${other%]}
+[[ -n $other ]]
+records=(${^current}' keep: owned here' "$later keep: owned here" "$other keep: owned here")
+git -c user.name=test -c user.email=test@example.invalid commit -q --allow-empty -m 'records only' \
+  -m "${(pj:\n:)${(@)records/#/State-Review: }}"
+check 1 "finding $other is not committed" '8 reviewed'
+sed -i '' '$d' src/State.swift
 # none only when nothing is found.
 rm src/Later.swift
 review none
@@ -235,6 +248,46 @@ rm -rf src
 git checkout -q -- src
 review none
 check 0 '0 item(s) to review, 0 reviewed'
+git update-ref HEAD "$base" && git read-tree "$tree"
+rm -rf src && cp -R saved src && rm -rf saved
+# Findings match the base by their syntax, not by their order (#363).
+cp -R src saved
+first=$base
+cat > src/Probe.swift <<'SWIFT'
+extension Core {
+    func probe() {
+        state.flag = 1
+    }
+}
+SWIFT
+review
+base=$(git rev-parse HEAD)
+check 0 '0 item(s) to review'
+perl -0pi -e 's/        state.flag = 1\n/        state.flag = 2\n        state.flag = 1\n/' src/Probe.swift
+review
+check 1 'Probe.swift:3: warning: state-write' '1 item(s) to review'
+added=(${(f)"$(ids)"})
+review "$added keep: checked"
+check 0 '1 reviewed'
+perl -0pi -e 's/state.flag = 2/state.flag = make(dangerous: true)/' src/Probe.swift
+review
+check 1 'Probe.swift:3: warning: state-write' 'has no State-Review record'
+perl -0pi -e 's/state.flag = make\(dangerous: true\)/state.flag = 2/' src/Probe.swift
+review "$added keep: checked"
+check 0 '1 reviewed'
+perl -0pi -e 's/        state.flag = 2\n        state.flag = 1\n/        state.flag = 1\n        state.flag = 2\n/' src/Probe.swift
+review
+check 0 'Probe.swift:4: warning: state-write' '1 reviewed'
+# An inout write rests on what receives it, a macro too.
+print 'extension Core { func macro() { #reset(&state.flag) } }' > src/Macro.swift
+review
+check 1 'Core.macro state.flag' 'has no State-Review record'
+review ${^${(f)"$(ids)"}}' keep: checked'
+check 0 '2 reviewed'
+sed -i '' 's/#reset/#scramble/' src/Macro.swift
+review
+check 1 'Core.macro state.flag' 'has no State-Review record'
+base=$first
 git update-ref HEAD "$base" && git read-tree "$tree"
 rm -rf src && cp -R saved src && rm -rf saved
 cat >>src/State.swift <<'SWIFT'

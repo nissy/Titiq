@@ -13,11 +13,18 @@ if LC_ALL=C tr '\0' '\n' < "$scratch/tree" | grep -E '\.swift$' >/dev/null; then
   git archive "$base" -- 'src/*.swift' | tar -xf - -C "$scratch"
 fi
 git ls-files --cached --others --exclude-standard -z -- 'src/*.swift' > "$scratch/files"
+# HEAD as committed: records are read from commits, so findings must be too.
+git ls-tree -r --name-only -z HEAD -- src > "$scratch/head_tree"
+mkdir "$scratch/head"
+if LC_ALL=C tr '\0' '\n' < "$scratch/head_tree" | grep -E '\.swift$' >/dev/null; then
+  git archive HEAD -- 'src/*.swift' | tar -xf - -C "$scratch/head"
+fi
 # The review records (#363): the State-Review trailers of the newest commit
 # since the base that has any, as Git parses trailers. A newer set replaces
 # an older one, so a finding fixed after its record leaves nothing behind.
 : > "$scratch/reviews"
-for commit in $(git rev-list "$base..HEAD"); do
+# Along the first parent, the branch's own line comes first.
+for commit in $(git rev-list --first-parent "$base..HEAD"); do
   git log -1 --format=%B "$commit" | git interpret-trailers --parse |
     sed -n 's/^State-Review: //p' > "$scratch/reviews"
   [[ -s $scratch/reviews ]] && break

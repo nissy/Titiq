@@ -317,22 +317,27 @@ Run the candidate, delayed callback, revision and learning tests as well.
 
 Each warning the merge base does not have needs a review record before the
 change can pass (#363, [the record check](../tools/check_state_reviews.swift)).
-A warning ends with `[review <id>]`. The id covers
-the rule, the file and function, and the syntax the finding rests on: the
-declaration, the assignment or `inout` call, the captured assignment, or the
-function. Changing that syntax gives a new id, so an old record does not
-cover it. Record each in the commit message as a Git trailer:
+A finding matches one at the merge base with the same
+rule, file, function and syntax, whatever the order of lines; a changed or
+added line is a finding of its own. A warning ends with `[review <id>]`. The
+id covers the rule, the file and function, and the syntax the finding rests
+on: the declaration, the assignment, what receives an `inout` field (the
+nearest call, macro or subscript, else the statement), the captured
+assignment, or the function. Changing that syntax gives a new id, so an old
+record does not cover it. Record each in the commit message as a Git
+trailer, spelled exactly so:
 
 ```text
 State-Review: 1dfe538b0d6d keep: the hold ends with the key; endHold is its one exit
 ```
 
-Only the newest commit since the merge base with any `State-Review` trailer
-counts, and it must name every warning, each once, with the reason it stays.
-A finding fixed in a later commit leaves its old record behind: commit a new
-set, with `State-Review: none` when nothing is left. A warning without a
-record, a record without a warning, a malformed record or uncommitted work
-with a warning fails. Copy the same reasons into the PR. Local `check.zsh`
+Only the newest commit since the merge base, along the first parent, with any
+`State-Review` trailer counts, and it must name every warning, each once, with
+the reason it stays. A finding fixed in a later commit leaves its old record
+behind: commit a new set, with `State-Review: none` when nothing is left. A
+warning without a record, a record without a warning, a malformed record or a
+warning not yet committed fails. So commit first, run the check to see the
+ids, then add the trailers with `git commit --amend` or a new commit. Copy the same reasons into the PR. Local `check.zsh`
 and the manual CI enforce this; without branch protection a merge made
 directly on GitHub is not stopped.
 

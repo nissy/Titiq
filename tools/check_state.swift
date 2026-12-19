@@ -38,40 +38,6 @@ final class Inventory {
         let key = Finding(rule: rule, subject: "\(site.file) \(site.scope) \(subject)")
         findings[key, default: []].append(site)
     }
-
-    func compare(with base: Inventory, reviews: [String]) {
-        var warnings = [String]()
-        var ledger = ReviewLedger()
-        func warn(_ site: Site, _ rule: String, _ subject: String, _ text: String) {
-            let id = ledger.id(rule, subject, site.basis)
-            warnings.append("\(site.location): warning: \(text) [review \(id)]")
-        }
-        for (key, sites) in findings.sorted(by: { ($0.key.rule, $0.key.subject) < ($1.key.rule, $1.key.subject) }) {
-            for site in sites.dropFirst(base.findings[key]?.count ?? 0) {
-                warn(site, key.rule, key.subject, "\(key.rule) \(key.subject)")
-            }
-        }
-        for (tokens, sites) in copies where sites.count > 1 {
-            let prior = base.copies[tokens] ?? []
-            var known = prior.map { $0.file + ":" + $0.scope }
-            let added = sites.filter { site in
-                guard let index = known.firstIndex(of: site.file + ":" + site.scope) else { return true }
-                known.remove(at: index)
-                return false
-            }
-            // A rename alone does not increase the number of copies.
-            guard sites.count > prior.count, let first = sites.first else { continue }
-            for site in added.suffix(sites.count - max(1, prior.count)) {
-                let other = sites.first { $0.location != site.location } ?? first
-                warn(site, "duplicate-body", "\(site.file) \(site.scope)",
-                     "duplicate-body \(site.scope) also at \(other.location)")
-            }
-        }
-        let (problems, reviewed) = ledger.check(reviews)
-        unreviewed = problems
-        for message in warnings.sorted() + unreviewed + errors.sorted() { print(message) }
-        print("State lint: \(errors.count) error(s), \(warnings.count) item(s) to review, \(reviewed) reviewed")
-    }
 }
 
 func words(_ node: some SyntaxProtocol) -> [String] {
@@ -254,10 +220,15 @@ final class StateVisitor: SyntaxVisitor {
 
     // An inout argument gives the callee permission to change the field.
     override func visit(_ node: InOutExprSyntax) -> SyntaxVisitorContinueKind {
-        // The write rests on the call that receives the field.
-        var call = node.parent
-        while let current = call, !current.is(FunctionCallExprSyntax.self) { call = current.parent }
-        recordWrite(node.expression, at: site(node, Context(node), basis: call))
+        // The write rests on what receives the field: the nearest call,
+        // macro or subscript, else the statement.
+        var basis = node.parent
+        while let current = basis, !current.is(FunctionCallExprSyntax.self),
+              !current.is(MacroExpansionExprSyntax.self), !current.is(SubscriptCallExprSyntax.self),
+              !current.is(CodeBlockItemSyntax.self), !current.is(MemberBlockItemSyntax.self) {
+            basis = current.parent
+        }
+        recordWrite(node.expression, at: site(node, Context(node), basis: basis))
         return .visitChildren
     }
 
@@ -379,6 +350,11 @@ let original = try String(contentsOfFile: directory + "/tree", encoding: .utf8).
 for path in original where path.hasSuffix(".swift") {
     try scan(String(path), relativeTo: directory, into: base)
 }
+let head = Inventory()
+let committed = try String(contentsOfFile: directory + "/head_tree", encoding: .utf8).split(separator: "\0")
+for path in committed where path.hasSuffix(".swift") {
+    try scan(String(path), relativeTo: directory + "/head", into: head)
+}
 let existing = paths.filter { files.fileExists(atPath: $0) }
 guard !existing.isEmpty else {
     print("error: no Swift sources to check under src")
@@ -396,5 +372,5 @@ for proof in Proof.allCases where current.proofs[proof] != 1 {
 }
 let reviews = try String(contentsOfFile: directory + "/reviews", encoding: .utf8)
     .split(separator: "\n").map(String.init)
-current.compare(with: base, reviews: reviews)
+current.compare(with: base, head: head, reviews: reviews)
 if !current.errors.isEmpty || !current.unreviewed.isEmpty { exit(1) }
