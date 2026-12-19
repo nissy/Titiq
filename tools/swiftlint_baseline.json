@@ -296,12 +296,6 @@
  {
   "file": "src/mac/swift_input/tests/CoreTests.swift",
   "rule": "cyclomatic_complexity",
-  "text": "private func complete(_ effect: Effect, reply: inout [Reply], input: FakeSession.Input?) throws -> Event.Kind {",
-  "value": 34
- },
- {
-  "file": "src/mac/swift_input/tests/CoreTests.swift",
-  "rule": "cyclomatic_complexity",
   "text": "private func send(_ kind: Request.Kind, pending: inout [Reply], input: FakeSession.Input?) throws -> Reply {",
   "value": 18
  },
@@ -310,18 +304,6 @@
   "rule": "file_length",
   "text": "",
   "value": 1026
- },
- {
-  "file": "src/mac/swift_input/tests/CoreTests.swift",
-  "rule": "function_body_length",
-  "text": "private func complete(_ effect: Effect, reply: inout [Reply], input: FakeSession.Input?) throws -> Event.Kind {",
-  "value": 132
- },
- {
-  "file": "src/mac/swift_input/tests/CoreTests.swift",
-  "rule": "function_body_length",
-  "text": "private func write(_ plan: WritePlan) throws -> WriteOutcome {",
-  "value": 51
  },
  {
   "file": "src/mac/swift_input/tests/CoreTests.swift",
@@ -339,7 +321,7 @@
   "file": "src/mac/swift_input/tests/CoreTests.swift",
   "rule": "type_body_length",
   "text": "final class CoreRig {",
-  "value": 397
+  "value": 255
  },
  {
   "file": "src/mac/swift_input/tests/EditProofTests.swift",
@@ -381,7 +363,7 @@
   "file": "src/mac/swift_input/tests/GeneratedSequenceTests.swift",
   "rule": "function_body_length",
   "text": "private func replay(_ strokes: [Stroke], live: Bool) throws -> Mismatch? {",
-  "value": 102
+  "value": 101
  },
  {
   "file": "src/mac/swift_input/tests/InterruptedTests.swift",
@@ -399,13 +381,13 @@
   "file": "src/mac/swift_input/tests/InterruptedTests.swift",
   "rule": "file_length",
   "text": "",
-  "value": 1133
+  "value": 1126
  },
  {
   "file": "src/mac/swift_input/tests/InterruptedTests.swift",
   "rule": "function_body_length",
   "text": "fileprivate func checkSeparateSelection(live: Bool, host: Host) throws {",
-  "value": 80
+  "value": 79
  },
  {
   "file": "src/mac/swift_input/tests/InterruptedTests.swift",
@@ -459,13 +441,13 @@
   "file": "src/mac/swift_input/tests/RecoveryTests.swift",
   "rule": "file_length",
   "text": "",
-  "value": 933
+  "value": 927
  },
  {
   "file": "src/mac/swift_input/tests/RecoveryTests.swift",
   "rule": "type_body_length",
   "text": "struct RecoveryTests {",
-  "value": 261
+  "value": 260
  },
  {
   "file": "src/mac/swift_input/tests/SplitSafetyTests.swift",
@@ -477,7 +459,7 @@
   "file": "src/mac/swift_input/tests/SplitSafetyTests.swift",
   "rule": "file_length",
   "text": "",
-  "value": 1901
+  "value": 1888
  },
  {
   "file": "src/mac/swift_input/tests/SplitSafetyTests.swift",
@@ -495,7 +477,7 @@
   "file": "src/mac/swift_input/tests/SplitSafetyTests.swift",
   "rule": "type_body_length",
   "text": "struct CombinedCommitTests {",
-  "value": 372
+  "value": 368
  },
  {
   "file": "src/mac/swift_input/tests/TransitionTests.swift",
@@ -519,24 +501,24 @@
   "file": "src/mac/swift_input/tests/UndoSafetyTests.swift",
   "rule": "file_length",
   "text": "",
-  "value": 1003
+  "value": 1002
  },
  {
   "file": "src/mac/swift_input/tests/WriteBoundaryTests.swift",
   "rule": "file_length",
   "text": "",
-  "value": 969
+  "value": 946
  },
  {
   "file": "src/mac/swift_input/tests/WriteBoundaryTests.swift",
   "rule": "function_body_length",
   "text": "func scheduledPageAndCorrectionExpireTogether(live: Bool, change: AfterScheduling) throws {",
-  "value": 52
+  "value": 51
  },
  {
   "file": "src/mac/swift_input/tests/WriteBoundaryTests.swift",
   "rule": "function_body_length",
   "text": "func switchingFieldsKeepsTheOfferedMarkWithItsOriginalClient(live: Bool, point: SwitchPoint) throws {",
-  "value": 52
+  "value": 51
  }
 ]

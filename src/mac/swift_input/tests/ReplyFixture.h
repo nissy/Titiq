@@ -29,13 +29,19 @@ FOUNDATION_EXPORT TitiqKeyReply *TitiqImmediateReply(BOOL reconvert);
 - (nullable NSString *)stringFromRange:(NSRange)range actualRange:(nullable NSRangePointer)actualRange;
 @end
 
-// Forwards every message to `target`, but its markedRange raises while
-// `raises` answers YES, as a failed mark query of a host does (#312). Written
+// Forwards every message to `target`, as the client of one test field. Its
+// markedRange raises while `marksRaise` answers YES, as a failed mark query
+// of a host does (#312), and a write raises after `target` took it while
+// `writesRaise` answers YES, as a host whose edit call fails does. Written
 // in Objective-C so the exception never unwinds through Swift frames.
-@interface TitiqMarkRaisingClient : NSObject
-- (instancetype)initWithTarget:(id)target raises:(BOOL (^)(void))raises NS_DESIGNATED_INITIALIZER;
+@interface TitiqFaultClient : NSObject
+- (instancetype)initWithTarget:(id)target NS_DESIGNATED_INITIALIZER;
 - (instancetype)init NS_UNAVAILABLE;
+@property(nonatomic, copy, nullable) BOOL (^marksRaise)(void);
+@property(nonatomic, copy, nullable) BOOL (^writesRaise)(void);
 - (NSRange)markedRange;
+- (void)insertText:(id)text replacementRange:(NSRange)replacement;
+- (void)setMarkedText:(id)text selectionRange:(NSRange)selection replacementRange:(NSRange)replacement;
 @end
 
 FOUNDATION_EXPORT TitiqKeyReply *TitiqPendingSuggestion(uint64_t session, uint32_t generation,

@@ -13,7 +13,6 @@ struct SplitSafetyTests {
         let doc = FakeDocument()
         doc.secure = secure
         let rig = try CoreRig(doc, live: live)
-        rig.viaHost = true
         try rig.key(.character, scriptedReply(text, live: replyLive))
         try #require(doc.mark == 1..<(1 + text.utf16.count))
         rig.clearLog()
@@ -274,7 +273,6 @@ extension SplitSafetyTests {
         let start = prefix.utf16.count
         let doc = FakeDocument(prefix + suffix, selection: start..<start)
         let rig = try CoreRig(doc, live: live)
-        rig.viaHost = true
         try rig.key(.character, scriptedReply("よみ"))
         if moveBack != 0 {
             rig.afterWrite = { driver in
@@ -411,7 +409,6 @@ extension SplitSafetyTests {
         let doc = FakeDocument("前あ後", selection: 1..<2)
         doc.reportedMark = reportsMark ? .absent : .unavailable
         let rig = try CoreRig(doc, live: live)
-        rig.viaHost = true
         try rig.notify(.reedit(rig.owner), reply: scriptedReply(commit: "foo"))
         #expect(doc.text == "前foo後")
         #expect(rig.writes.count == 1)
@@ -426,7 +423,6 @@ extension SplitSafetyTests {
     func reconvertChecksTheSelectionAndItsTextAfterTheResponse(live: Bool, moved: Bool) throws {
         let doc = FakeDocument("前日本後", selection: 1..<3)
         let rig = try CoreRig(doc, live: live)
-        rig.viaHost = true
         rig.duringSend = { _ in
             if moved { doc.selection = 4..<4 } else {
                 try doc.replace("東京", at: 1..<3)
@@ -449,7 +445,6 @@ extension SplitSafetyTests {
                          scriptedReply(commit: "")] {
             let doc = FakeDocument("前あ\nい後", selection: 1..<4)
             let rig = try CoreRig(doc, live: live)
-            rig.viaHost = true
             try rig.notify(.reedit(rig.owner), reply: response)
             #expect(rig.log.contains(.reconvert))
             #expect(rig.writes.isEmpty)
@@ -605,7 +600,6 @@ extension SplitSafetyTests {
     func replacementRangeIsUsedOnceForTheMarkedText(_ live: Bool) throws {
         let doc = FakeDocument("前肩がこる後", selection: 1..<5)
         let rig = try CoreRig(doc, live: live)
-        rig.viaHost = true
         try rig.notify(.reedit(rig.owner), reply: scriptedReply("肩がこる"))
         #expect(doc.mark == 1..<5)
         try rig.notify(.cursor(rig.owner))
@@ -624,7 +618,6 @@ extension SplitSafetyTests {
         let doc = FakeDocument("前" + word + "後", selection: 1..<end)
         doc.reportedMark = .unavailable
         let rig = try CoreRig(doc, live: live)
-        rig.viaHost = true
         try rig.notify(.reedit(rig.owner), reply: scriptedReply(word))
         #expect(doc.markedText == word)
         doc.reportedMark = nil
@@ -733,7 +726,6 @@ extension SplitSafetyTests {
     func reconvertRejectedMarkLeavesSpaceOrdinary(live: Bool, refuses: Bool) throws {
         let doc = FakeDocument("前日本後", selection: 1..<3)
         let rig = try CoreRig(doc, live: live)
-        rig.viaHost = true
         rig.nextWriteApplies = !refuses
         try rig.notify(.reedit(rig.owner), reply: scriptedReply("日本", live: live))
         #expect(rig.log.filter { $0 == .reconvert || $0 == .mark } == [.reconvert, .mark])
@@ -904,7 +896,6 @@ struct CombinedCommitTests {
         }
         doc.capabilities = try #require(HostAdapter.capabilities(DocumentClient(doc)))
         let rig = try CoreRig(doc, live: live)
-        rig.viaHost = true
         let keys = operation == .typing ? "kyouha" : "kyouhaiitenki"
         let readings = ["k", "ky", "きょ", "きょう", "きょうh", "きょうは",
                         "きょうはい", "きょうはいい", "きょうはいいt", "きょうはいいて",
@@ -1118,7 +1109,6 @@ struct CombinedCommitTests {
     func webkitHeldPrefixStaysWithItsEdit(live: Bool) throws {
         let rig = try converted(.clause, in: .webkit, live: live)
         let doc = rig.document
-        rig.viaHost = true
         _ = try rig.key(.other, scriptedReply("いい天気", commit: "今日は", live: live), character: "n")
         #expect(rig.core.phase.mark?.held == 3)
         try rig.deactivate()
@@ -1221,9 +1211,8 @@ struct CombinedCommitTests {
             try #require(rig.core.phase.mark?.range?.location == 1)
             doc.secure = change == .ends
             if change == .onlyDuringSend {
-                let settings = try #require(rig.preparedSettings)
-                rig.contextAtSend = RequestContext(settings: settings, capabilities: doc.capabilities,
-                                                   text: .protected, privateInput: nil)
+                // Protected only from the send to the reply.
+                rig.beforeSend = { _ in doc.secure = true }
             }
             var selections = 0
             var reads = 0
@@ -1731,7 +1720,6 @@ extension SplitSafetyTests {
             .init(commandType: 29, generation: 1, reading: reading, delayMilliseconds: 10)
         }
         let rig = try CoreRig(live: live)
-        rig.viaHost = true
         try rig.key(.character, scriptedReply("この箸", callback: correction("このはし"), live: live))
         let due = try #require(rig.reservation)
         try #require(rig.core.currentReservation?.id == due.1)
@@ -1740,7 +1728,7 @@ extension SplitSafetyTests {
         try #require(pending(rig) == "箸")
         #expect(rig.core.currentReservation == nil)
         rig.clearLog()
-        rig.now = due.2
+        rig.clock = due.2
         try rig.notify(.correctionDue(due.0, due.1))
         #expect(pending(rig) == "箸" && rig.log.isEmpty)
     }
@@ -1842,7 +1830,6 @@ extension SplitSafetyTests {
     func reconversionNeedsItsOwnSelectionInTheLastReport(live: Bool, returns: Bool) throws {
         let doc = FakeDocument("前日本後", selection: 1..<3)
         let rig = try CoreRig(doc, live: live)
-        rig.viaHost = true
         rig.beforeWrite = { _ in
             self.script(returns ? [4..<4, 1..<3, 1..<3] : [1..<3, 1..<3, 4..<4], on: doc)
         }

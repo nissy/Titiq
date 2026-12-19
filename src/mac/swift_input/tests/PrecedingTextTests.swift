@@ -15,7 +15,6 @@ struct PrecedingTextTests {
     private func rig(_ text: String, _ selection: Range<Int>, live: Bool,
                      correction: UInt32 = 0) throws -> CoreRig {
         let rig = try CoreRig(FakeDocument(text, selection: selection), live: live, probe: correction > 0)
-        rig.viaHost = true
         rig.reconversionLength = correction
         rig.clearLog()
         return rig

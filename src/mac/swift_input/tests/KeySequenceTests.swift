@@ -35,12 +35,12 @@ struct KeySequenceTests {
     @Test(arguments: [false, true])
     func clickStartsANewPairOfEisuPresses(live: Bool) throws {
         let rig = try CoreRig(live: live)
-        rig.now = 1_000_000_000
+        rig.clock = 1_000_000_000
         try rig.key(.eisu)
         try #require(rig.core.mode == .direct)
         try rig.notify(.click(rig.owner))
         rig.clearLog()
-        rig.now = 1_250_000_000
+        rig.clock = 1_250_000_000
         let second = try rig.key(.eisu)
         #expect(second == .consumed && !rig.log.contains(.commitRaw))
         #expect(rig.document.text == "前後" && rig.writes.isEmpty)
@@ -78,7 +78,6 @@ struct KeySequenceTests {
     func noticeDuringTheRestoredMarkQueryKeepsTheKey(live: Bool, correction: Bool) throws {
         let doc = FakeDocument("", selection: 0..<0)
         let rig = try CoreRig(doc, live: live)
-        rig.viaHost = true
         let callback = Reply.Callback(commandType: 29, generation: 10, reading: "きょうは", delayMilliseconds: 10)
         try rig.key(.character, correction
             ? scriptedReply("きょうは", callback: callback, live: live)
@@ -99,7 +98,8 @@ struct KeySequenceTests {
             notices += 1
             do {
                 if let reservation {
-                    rig.now = reservation.2
+                    rig.clock = reservation.2
+                    // The undo stopped the timer: an old notice reaches Core.
                     try rig.notify(.correctionDue(reservation.0, reservation.1))
                 } else if let page {
                     let choice = CandidateAction(list: page.1, kind: .select, category: .conversion,

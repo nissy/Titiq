@@ -32,6 +32,10 @@ protocol ExecutorHost: AnyObject {
     func stopTimer()
     // Whether this input still holds `client`, beyond Core and the executor.
     func holds(_ client: AnyObject) -> Bool
+    // Sees each step with the event it came from, after Core decides it
+    // and before it runs, and answers whether the run goes on. A run that
+    // stops runs nothing more and answers nil (#316).
+    func observe(_ kind: Event.Kind, _ step: Step) -> Bool
     #if TITIQ_SWIFT_TRACE
     func didRun(_ initial: Event.Kind, _ client: AnyObject)
     #endif
@@ -76,6 +80,7 @@ final class Executor<Host: ExecutorHost> {
             #if TITIQ_SWIFT_TRACE
             TitiqTrace("step \(Trace.step(step)) \(core.traceState)")
             #endif
+            guard host.observe(event.kind, step) else { return nil }
             switch step {
             case .perform(let effect):
                 let result = execute(effect, sender, key)

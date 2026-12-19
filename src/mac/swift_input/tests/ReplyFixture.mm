@@ -106,25 +106,42 @@ TitiqKeyReply *TitiqImmediateReply(BOOL reconvert) {
 
 @end
 
-@implementation TitiqMarkRaisingClient {
-  id _target;
-  BOOL (^_raises)(void);
+@protocol TitiqFaultTarget <NSObject>
+- (NSRange)markedRange;
+- (void)insertText:(id)text replacementRange:(NSRange)replacement;
+- (void)setMarkedText:(id)text selectionRange:(NSRange)selection replacementRange:(NSRange)replacement;
+@end
+
+@implementation TitiqFaultClient {
+  id<TitiqFaultTarget> _target;
 }
 
-- (instancetype)initWithTarget:(id)target raises:(BOOL (^)(void))raises {
-  if ((self = [super init])) {
-    _target = target;
-    _raises = [raises copy];
-  }
+- (instancetype)initWithTarget:(id)target {
+  if ((self = [super init])) _target = target;
   return self;
 }
 
 - (NSRange)markedRange {
-  if (_raises()) {
+  if (_marksRaise && _marksRaise()) {
     [NSException raise:NSInternalInconsistencyException format:@"mark query failed"];
   }
-  id target = _target;
-  return [target markedRange];
+  return [_target markedRange];
+}
+
+- (void)raiseIfWriteFails {
+  if (_writesRaise && _writesRaise()) {
+    [NSException raise:NSInternalInconsistencyException format:@"edit call failed"];
+  }
+}
+
+- (void)insertText:(id)text replacementRange:(NSRange)replacement {
+  [_target insertText:text replacementRange:replacement];
+  [self raiseIfWriteFails];
+}
+
+- (void)setMarkedText:(id)text selectionRange:(NSRange)selection replacementRange:(NSRange)replacement {
+  [_target setMarkedText:text selectionRange:selection replacementRange:replacement];
+  [self raiseIfWriteFails];
 }
 
 - (BOOL)respondsToSelector:(SEL)selector {
