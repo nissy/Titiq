@@ -265,9 +265,9 @@ Status of this table: the rows follow [#173](https://github.com/nissy/Titiq/issu
 A reported zero-length mark, including one at the caret, means the mark
 has ended. An unavailable range alone cannot establish that.
 
-For an uninterrupted edit, the [Objective-C++ controller](../src/mac/mozc_imk_input_controller.mm#L1236-L1261)
-checks for the end of the mark using its range alone. [Preparing the request](../src/mac/mozc_imk_input_controller.mm#L1281-L1302)
-can separately read the selection. In Swift, [observing an ordinary key](../src/mac/swift_input/HostAdapter.swift#L81-L92)
+For an uninterrupted edit, the [Objective-C++ controller](../src/mac/mozc_imk_input_controller.mm) (`verifyContinuingComposition:afterDispatch:toolTarget:`)
+checks for the end of the mark using its range alone. [Preparing the request](../src/mac/mozc_imk_input_controller.mm) (`prepareEditingRequest:checkForEndedMark:`)
+can separately read the selection. In Swift, [observing an ordinary key](../src/mac/swift_input/HostAdapter.swift) (`HostAdapter.observe`)
 also queries the selection when allowed. Unless that query is forbidden,
 [Executor](../src/mac/swift_input/Executor.swift) asks for the document length.
 Under protection, both paths limit this check to the marked range.
@@ -389,12 +389,12 @@ a second commit cannot consume the same mark. Do not clear a new mark, its
 candidate list or its input mode when the older call returns.
 
 A request from macOS to change input mode can affect the edit.
-For example, the [Swift controller](../src/mac/swift_input/IMKController.mm#L106-L117)
-passes the request to [Core](../src/mac/swift_input/InputState.swift#L1031-L1035).
+For example, the [Swift controller](../src/mac/swift_input/IMKController.mm) (`setValue:forTag:client:`)
+passes the request to [Core](../src/mac/swift_input/InputState.swift) (`Core.reduce`, `.mode`).
 With an existing mark, a request for half-width Latin input keeps the edit.
-[Without a mark](../src/mac/swift_input/tests/RecoveryTests.swift#L262-L274), it requests direct input.
-After a successful [settings refresh](../src/mac/swift_input/InputState.swift#L1104-L1108),
-an actual [switch to direct input](../src/mac/swift_input/Mode.swift#L35-L43) sends `OFF`.
+[Without a mark](../src/mac/swift_input/tests/RecoveryTests.swift) (`halfASCIIWithoutAMarkRequestsDirectOnlyOnce`), it requests direct input.
+After a successful [settings refresh](../src/mac/swift_input/InputState.swift) (`Core.complete`, `.settings`),
+an actual [switch to direct input](../src/mac/swift_input/Mode.swift) (`Core.switchMode`) sends `OFF`.
 Updating the displayed mode alone does not request a commit.
 See the [mode and correction rules](titiq_swift_input.md#補正の確かめ中).
 
@@ -493,7 +493,7 @@ remainder is dropped as in the table below. This is a known limit of #257.
 | The original field has no mark, a verified committed prefix and the expected UTF-16 caret | Mark the remainder at that exact insertion point. | `SplitCommitNeverUsesTheMovedSelectionForItsPreedit` |
 | Immediately after our located insertion, the verified old mark changes to `{NSNotFound, NSNotFound}` | Apply the same prefix, field, protection, caret and length checks below. Only this first attempt can use the transition. | `TextEditTraceReplay` |
 | The caret moves (even with no selection), the app selects a suffix, or protection prevents verification | Do not apply the remainder or its candidate list. If the original destination is known, keep only the unwritten preedit while the active field still owns it; navigation can bring the caret back. Do not read protected text or selection. | `SplitCommitNeverUsesTheMovedSelectionForItsPreedit`, `SplitCommitChecksTheCaretAfterReadingTheLastMark` |
-| Swift only: the original caret is known but the current one cannot be read, or the report of the old mark is hidden, outside protection, when the key arrives or just before its write | Keep the unwritten preedit and consume Return, Space, Delete, Tab and conversion commands until the caret is readable and the old mark is reported as ended. Navigation and a modifier pressed alone keep it and go to the application. A reported nonempty mark contradicts the destination, so nothing waits. A hidden report neither proves nor contradicts it: once the caret returns, the rest keeps waiting only while the prefix and any required length still match. Escape, a new character, the mode keys and unmapped keys such as Command shortcuts leave it. The last report before a write must name the destination itself. Never offer it again once the write began. | [`editingKeyWaitsForTheCaretOfTheRemainder`](../src/mac/swift_input/tests/SplitSafetyTests.swift#L1229), [`remainderNeedsItsOwnCaretInTheLastReport`](../src/mac/swift_input/tests/SplitSafetyTests.swift#L1597) |
+| Swift only: the original caret is known but the current one cannot be read, or the report of the old mark is hidden, outside protection, when the key arrives or just before its write | Keep the unwritten preedit and consume Return, Space, Delete, Tab and conversion commands until the caret is readable and the old mark is reported as ended. Navigation and a modifier pressed alone keep it and go to the application. A reported nonempty mark contradicts the destination, so nothing waits. A hidden report neither proves nor contradicts it: once the caret returns, the rest keeps waiting only while the prefix and any required length still match. Escape, a new character, the mode keys and unmapped keys such as Command shortcuts leave it. The last report before a write must name the destination itself. Never offer it again once the write began. | [`editingKeyWaitsForTheCaretOfTheRemainder`](../src/mac/swift_input/tests/SplitSafetyTests.swift), [`remainderNeedsItsOwnCaretInTheLastReport`](../src/mac/swift_input/tests/SplitSafetyTests.swift) |
 | The app reports the same prefix and caret but can still be showing the original longer text | Verify the expected length change as well. If the first write is unconfirmed, do not insert a second copy of the remainder. | `SplitCommitNeverUsesTheMovedSelectionForItsPreedit` |
 | An editing key arrives at the original verified caret | Restore only the unwritten mark before sending the key. With a connection, continue that conversion. If the old session cannot be reconstructed, the Mac can finish the now-verified remainder locally and try a new character once. Never submit the prefix again. | `SplitCommitRecoversOnlyTheUnwrittenPartBeforeTheNextKey`; [Client test](../src/session/client_reconnect_test.cc) `PrefixCommitIsNeverReplayedToReconstructItsRemainingMark` |
 | There is no verifiable origin, a new character starts an edit elsewhere, or another key arrives inside the first insertion | Retire the old server edit instead of disabling fresh input. Do not send the new key to the unfinished old edit. Let the application handle the key if it could still own a mark or the insertion is in flight. | `SplitCommitCannotDisableTheNextFreshKey`, `SplitCommitBlocksReentrantServerRequestsDuringFirstWrite` |
