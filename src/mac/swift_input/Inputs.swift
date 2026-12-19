@@ -32,7 +32,7 @@ enum Admission {
     case activeOwner
     // The active owner, not still being prepared.
     case preparedOwner
-    // The active owner, with no operation under way (Core.isFree).
+    // The active owner, with no operation under way.
     case freeOwner
     // As freeOwner, in a field that was prepared.
     case preparedFree
