@@ -19,7 +19,7 @@ struct AdmissionTests {
     private func snapshot(_ rig: CoreRig) -> Snapshot {
         let state = "\(rig.core.phase) \(String(describing: rig.core.owner)) \(rig.core.active) \(rig.core.mode) "
             + "\(String(describing: rig.core.candidate?.0)) \(String(describing: rig.core.currentReservation?.id)) "
-            + "\(rig.core.facts)"
+            + "\(rig.core.facts) \(rig.core.revision)"
         return Snapshot(state: state, text: rig.document.text, marked: rig.document.markedText,
                  requests: rig.requests.count, writes: rig.writes.count, log: rig.log.count)
     }
@@ -129,5 +129,27 @@ struct AdmissionTests {
         }
         refused(rig, .mode(.fullKatakana), from: rig.owner, as: .idle)
         refused(rig, .registerWord, from: rig.owner, as: .idle)
+    }
+
+    // A field still being prepared, or one that could not be prepared, takes
+    // neither a key nor a commit: the key goes to the app as without Titiq.
+    @Test(arguments: [false, true], [false, true])
+    func anUnpreparedFieldRefusesKeysAndCommits(live: Bool, failed: Bool) throws {
+        let rig = try CoreRig(live: live)
+        try rig.deactivate()
+        rig.owner = Owner(controller: rig.owner.controller, field: rig.owner.field, activation: ActivationID(2))
+        guard case .perform(.prepare(let token)) = rig.step(.activate(rig.owner, live: rig.liveFields)) else {
+            Issue.record("the activation did not prepare the field")
+            return
+        }
+        if failed {
+            guard case .idle = rig.step(.completed(token, .prepared(succeeded: false))) else {
+                Issue.record("a failed preparation did something")
+                return
+            }
+        }
+        for input: Input in [.key(.character), .modifier(.kana), .submit] {
+            refused(rig, input, from: rig.owner, as: refusal(input))
+        }
     }
 }

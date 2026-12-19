@@ -1399,16 +1399,16 @@ extension SplitSafetyTests {
         return rest.text
     }
 
-    // ToolResultKeepsItsOriginalEditAcrossClientQueries: a tool result that
-    // arrives while the rest waits to be written is not applied. The rest is
-    // written once by the next key, as without the result.
-    @Test(arguments: [false, true])
-    func toolResultWaitsForTheRemainder(live: Bool) throws {
+    // ToolResultKeepsItsOriginalEditAcrossClientQueries: a tool result, or a
+    // commit IMK asks for (#362), that arrives while the rest waits to be
+    // written is not applied. The rest is written once by the next key.
+    @Test(arguments: [false, true], [false, true])
+    func toolResultAndSubmitWaitForTheRemainder(live: Bool, submit: Bool) throws {
         let rig = try unplaced(live)
         let doc = rig.document
         try #require(pending(rig) == "箸")
-        try rig.notify(.toolResult(rig.owner, scriptedReply(commit: "新", consumed: nil)))
-        #expect(rig.writes.isEmpty && rig.log.isEmpty)
+        try rig.notify(submit ? .submit(rig.owner) : .toolResult(rig.owner, scriptedReply(commit: "新", consumed: nil)))
+        #expect(rig.writes.isEmpty && rig.log.isEmpty && rig.requests.isEmpty)
         #expect(doc.text == "前この後" && pending(rig) == "箸")
         doc.reportedSelection = nil
         rig.clearLog()

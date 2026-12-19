@@ -166,10 +166,10 @@ private struct Destination {
     let revision: UInt32
 }
 
+// What a commit IMK asks for does in the current stage (EditStage.submission).
+private enum Submission { case expireUndo, ignore, proceed }
 // The only mutable edit is Core.state. No client code can construct its
 // alternatives. Host queries carry the unchanged content until they return.
-private enum Submission { case expireUndo, ignore, proceed }
-
 private enum EditStage {
     case unprepared(EditPhase)
     case preparing(EditPhase, InputContext)
