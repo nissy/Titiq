@@ -152,9 +152,15 @@ final class SettingsStore {
     var spelled: Int {
         get { var total = 0; total += 1; return total }
     }
+    let built = { () -> Int in var seed = 0; seed += 1; return seed }()
+    subscript(index: Int) -> Int { var slot = index; slot += 1; return slot }
     init() { var setup = 0; setup += 1 }
     func make() {
         final class Nested { var held = 0 }
+        #if DEBUG
+        var probe = 0
+        probe += 1
+        #endif
     }
 }
 #if DEBUG
@@ -164,12 +170,12 @@ SWIFT
 sed -n '/func ordinary/,/^    }/p' src/State.swift | sed 's/ordinary/copied/' > src/Copy.swift
 # #363: state is decided by where a var is declared. Members (also under #if
 # and in a type nested in a function) and vars at the top of the file (also
-# under #if) are state; locals of a getter, implicit or spelled, of an init or
-# of a function are not.
+# under #if) are state; locals of a getter, implicit or spelled, of an init, a
+# subscript, a closure or a function (also under #if) are not.
 check 0 'possible-cycle' 'stored-state src/State.swift SettingsStore appliedStartup' 'shared-state' \
   'stored-state src/State.swift SettingsStore debugOnly' 'stored-state src/State.swift Nested held' \
   'debugSwitch' 'duplicate-body' '7 item(s)'
-if grep -Eq 'scratch|total|setup' output; then cat output >&2; print -u2 'a local reported as state'; exit 1; fi
+if grep -Eq 'scratch|total|setup|seed|slot|probe' output; then cat output >&2; print -u2 'a local reported as state'; exit 1; fi
 cat >>src/State.swift <<'SWIFT'
 extension Core {
     func anotherWriter() {
