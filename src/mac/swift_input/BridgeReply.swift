@@ -135,17 +135,16 @@ extension Reply {
                    undoAvailable: value.undoAvailable?.boolValue)
         }
         result = raw.result.map {
-            Commit(type: raw.resultType?.int32Value, text: $0, key: raw.resultKey,
+            Commit(text: $0, key: raw.resultKey,
                    cursorOffset: raw.resultCursorOffset?.int32Value, undoID: raw.undoID?.uint64Value)
         }
         preedit = raw.segments.map { segments in
             Preedit(cursor: raw.cursor?.uint32Value,
                     highlightedPosition: raw.highlightedPosition?.uint32Value,
                     toggleable: raw.toggleable?.boolValue, segments: segments.map {
-                        Segment(annotation: $0.annotation, value: $0.value, scalarCount: $0.valueLength,
+                        Segment(highlighted: $0.highlighted, value: $0.value, scalarCount: $0.valueLength,
                                 key: $0.key, pendingRoman: $0.pendingRoman?.boolValue,
-                                correctedReading: $0.correctedReading,
-                                readingCorrectionType: $0.readingCorrectionType?.int32Value)
+                                correctedReading: $0.correctedReading)
                     })
         }
         deletion = raw.hasDeletion ? Deletion(offset: raw.deletionOffset?.int32Value,

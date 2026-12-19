@@ -32,9 +32,20 @@ using mozc::commands::RendererCommand;
 @end
 
 @interface BridgeTestClient : NSObject
+// The input modes the bridge selected, in order.
+@property(nonatomic, readonly) NSArray<NSString *> *selected;
 @end
 
-@implementation BridgeTestClient
+@implementation BridgeTestClient {
+  NSMutableArray<NSString *> *_selected;
+}
+- (NSArray<NSString *> *)selected {
+  return _selected ?: @[];
+}
+- (void)selectInputMode:(NSString *)identifier {
+  if (!_selected) _selected = [NSMutableArray array];
+  [_selected addObject:identifier];
+}
 - (NSDictionary *)attributesForCharacterIndex:(NSUInteger)index lineHeightRectangle:(NSRect *)rect {
   if (rect) *rect = NSMakeRect(100, 100, 10, 20);
   return @{@"IMKBaseline" : [NSValue valueWithPoint:NSMakePoint(100, 500)]};
@@ -42,12 +53,20 @@ using mozc::commands::RendererCommand;
 @end
 
 @interface BridgeTestSink : NSObject <TitiqRendererSink>
+// The categories of the candidate actions the bridge passed on.
+@property(nonatomic, readonly) std::vector<TitiqCandidateCategory> &categories;
 @end
 
-@implementation BridgeTestSink
+@implementation BridgeTestSink {
+  std::vector<TitiqCandidateCategory> _categories;
+}
+- (std::vector<TitiqCandidateCategory> &)categories {
+  return _categories;
+}
 - (void)receiveList:(uint64_t)list action:(TitiqRowAction)action
            category:(TitiqCandidateCategory)category
          identifier:(int32_t)identifier value:(NSString *)value client:(id)client {
+  _categories.push_back(category);
 }
 - (void)receiveToolResult:(TitiqKeyReply *)reply client:(id)client {
 }
@@ -80,10 +99,11 @@ class FakeRenderer : public mozc::renderer::RendererInterface {
   std::shared_ptr<State> state_;
 };
 
-NSData *CandidateData(const std::string &first, const std::string &second) {
+NSData *CandidateData(const std::string &first, const std::string &second,
+                      mozc::commands::Category category = mozc::commands::CONVERSION) {
   Output output;
   auto *window = output.mutable_candidate_window();
-  window->set_category(mozc::commands::CONVERSION);
+  window->set_category(category);
   window->set_position(0);
   window->set_size(2);
   int id = 0;
@@ -164,25 +184,6 @@ class RendererBridgeTest : public ::testing::Test {
 
 // B1: only a redraw of the issued list keeps the session UUID that names its
 // rows; a new list, even with the same rows, gets a new one.
-// The menu's identifiers name the bridge's own modes (#356). A Roman request
-// is half ASCII, never direct input, which shares its identifier.
-TEST(RendererBridgeModeTest, IdentifiersNameTheModes) {
-  const std::pair<NSString *, TitiqInputMode> modes[] = {
-      {@"com.apple.inputmethod.Roman", TitiqInputModeHalfASCII},
-      {@"com.apple.inputmethod.Japanese", TitiqInputModeHiragana},
-      {@"com.apple.inputmethod.Japanese.Katakana", TitiqInputModeFullKatakana},
-      {@"com.apple.inputmethod.Japanese.HalfWidthKana", TitiqInputModeHalfKatakana},
-      {@"com.apple.inputmethod.Japanese.FullWidthRoman", TitiqInputModeFullASCII},
-  };
-  for (const auto &[identifier, mode] : modes) {
-    NSNumber *got = [TitiqRendererBridge modeForIdentifier:identifier];
-    ASSERT_TRUE(got != nil) << identifier.UTF8String;
-    EXPECT_EQ(static_cast<TitiqInputMode>(got.intValue), mode) << identifier.UTF8String;
-  }
-  EXPECT_EQ([TitiqRendererBridge modeForIdentifier:@"com.apple.inputmethod.Other"], nil);
-  EXPECT_EQ([TitiqRendererBridge modeForIdentifier:@3], nil);
-}
-
 TEST_F(RendererBridgeTest, OnlyARedrawOfTheIssuedListKeepsItsRows) {
   ASSERT_TRUE(Show(1, CandidateData("今日", "京")));
   const std::string first = LastSessionID();
@@ -197,6 +198,60 @@ TEST_F(RendererBridgeTest, OnlyARedrawOfTheIssuedListKeepsItsRows) {
   ASSERT_TRUE(Show(2, ReadingOnlyData()));
   ASSERT_TRUE(Show(2, CandidateData("今日", "京")));
   EXPECT_NE(LastSessionID(), second);
+}
+
+// The bridge's own modes and the menu's identifiers, each direction on its
+// own (#356). A Roman request is half ASCII, never direct input, which
+// shares its identifier.
+TEST_F(RendererBridgeTest, ModesAndIdentifiersAreNamedEachWay) {
+  const std::pair<TitiqInputMode, NSString *> shown[] = {
+      {TitiqInputModeDirect, @"com.apple.inputmethod.Roman"},
+      {TitiqInputModeHalfASCII, @"com.apple.inputmethod.Roman"},
+      {TitiqInputModeHiragana, @"com.apple.inputmethod.Japanese"},
+      {TitiqInputModeFullKatakana, @"com.apple.inputmethod.Japanese.Katakana"},
+      {TitiqInputModeHalfKatakana, @"com.apple.inputmethod.Japanese.HalfWidthKana"},
+      {TitiqInputModeFullASCII, @"com.apple.inputmethod.Japanese.FullWidthRoman"},
+  };
+  for (const auto &[mode, identifier] : shown) {
+    ASSERT_TRUE([bridge_ selectMode:mode client:client_]) << mode;
+    EXPECT_TRUE([client_.selected.lastObject isEqualToString:identifier])
+        << mode << " " << client_.selected.lastObject.UTF8String;
+  }
+  for (const auto &[mode, identifier] : shown) {
+    if (mode == TitiqInputModeDirect) continue;
+    TitiqInputMode got = TitiqInputModeDirect;
+    ASSERT_TRUE([TitiqRendererBridge mode:&got forIdentifier:identifier]) << identifier.UTF8String;
+    EXPECT_EQ(got, mode) << identifier.UTF8String;
+  }
+  TitiqInputMode got = TitiqInputModeHiragana;
+  EXPECT_FALSE([TitiqRendererBridge mode:&got forIdentifier:@"com.apple.inputmethod.Other"]);
+  EXPECT_FALSE([TitiqRendererBridge mode:&got forIdentifier:@3]);
+}
+
+// A row the person acts on carries its list's category, by name (#356).
+TEST_F(RendererBridgeTest, ClickedRowsCarryTheirCategoryByName) {
+  const std::pair<mozc::commands::Category, TitiqCandidateCategory> categories[] = {
+      {mozc::commands::CONVERSION, TitiqCandidateCategoryConversion},
+      {mozc::commands::PREDICTION, TitiqCandidateCategoryPrediction},
+      {mozc::commands::SUGGESTION, TitiqCandidateCategorySuggestion},
+      {mozc::commands::TRANSLITERATION, TitiqCandidateCategoryTransliteration},
+      {mozc::commands::USAGE, TitiqCandidateCategoryUsage},
+  };
+  uint64_t list = 1;
+  for (const auto &[category, expected] : categories) {
+    ASSERT_TRUE(Show(list, CandidateData("今日", "京", category)));
+    mozc::commands::SessionCommand click;
+    click.set_type(mozc::commands::SessionCommand::HIGHLIGHT_CANDIDATE);
+    click.set_candidate_category(category);
+    click.set_id(1);
+    click.set_text("京");
+    sink_.categories.clear();
+    // As the renderer's receiver delivers a click.
+    [static_cast<id<ControllerCallback>>(bridge_) sendCommand:click];
+    ASSERT_EQ(sink_.categories.size(), 1u) << category;
+    EXPECT_EQ(sink_.categories.front(), expected) << category;
+    ++list;
+  }
 }
 
 // B3: a hide the renderer did not accept is sent again by the next withdraw.

@@ -129,8 +129,8 @@
 #endif
   if (![self ownsInput:sender]) return;
   [[maybe_unused]] const uint64_t serial = driver_.switching;
-  NSNumber *mode = [TitiqRendererBridge modeForIdentifier:value];
-  if (mode) [driver_ mode:static_cast<TitiqInputMode>(mode.intValue) client:sender];
+  TitiqInputMode mode;
+  if ([TitiqRendererBridge mode:&mode forIdentifier:value]) [driver_ mode:mode client:sender];
 #ifndef TITIQ_VERIFY_INSTANCE
   if (serial == driver_.switching && [self ownsInput:sender]) {
     [super setValue:value forTag:tag client:sender];

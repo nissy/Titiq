@@ -230,17 +230,20 @@ uint64_t PreeditOffset(NSString *text, uint32_t points) {
   return client && owner && owner(client);
 }
 
-+ (NSNumber *)modeForIdentifier:(id)value {
-  if (![value isKindOfClass:NSString.class]) return nil;
++ (BOOL)mode:(TitiqInputMode *)mode forIdentifier:(id)value {
+  if (![value isKindOfClass:NSString.class]) return NO;
   // A Roman request arrives as half ASCII, never as direct input (which
   // shares its identifier). The Core checks the mark to decide whether this
   // is a request for direct input.
-  for (const TitiqInputMode mode :
+  for (const TitiqInputMode candidate :
        {TitiqInputModeHiragana, TitiqInputModeFullKatakana, TitiqInputModeHalfASCII,
         TitiqInputModeFullASCII, TitiqInputModeHalfKatakana}) {
-    if ([value isEqualToString:ModeIdentifier(mode)]) return @(mode);
+    if ([value isEqualToString:ModeIdentifier(candidate)]) {
+      *mode = candidate;
+      return YES;
+    }
   }
-  return nil;
+  return NO;
 }
 
 - (BOOL)current:(id)client {

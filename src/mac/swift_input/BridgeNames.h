@@ -12,8 +12,9 @@
 
 // The only place where the protobuf enums that cross to Swift meet the
 // bridge's own (#345, #356): case by case, by name, never by number. Every
-// switch on a bridge enum lists all its cases (they are closed); a protobuf
-// value without a name here becomes nothing, or a failure.
+// switch lists all the cases of its enum, the protobuf's too, with no
+// fallback case: a case added on either side fails the build
+// (-Werror=switch).
 namespace titiq::names {
 
 inline std::optional<TitiqInputMode> InputMode(mozc::commands::CompositionMode mode) {
@@ -24,8 +25,9 @@ inline std::optional<TitiqInputMode> InputMode(mozc::commands::CompositionMode m
     case mozc::commands::HALF_ASCII: return TitiqInputModeHalfASCII;
     case mozc::commands::FULL_ASCII: return TitiqInputModeFullASCII;
     case mozc::commands::HALF_KATAKANA: return TitiqInputModeHalfKatakana;
-    default: return std::nullopt;  // NUM_OF_COMPOSITIONS is not a mode.
+    case mozc::commands::NUM_OF_COMPOSITIONS: return std::nullopt;  // Not a mode.
   }
+  return std::nullopt;
 }
 
 inline mozc::commands::CompositionMode CompositionMode(TitiqInputMode mode) {
@@ -46,8 +48,8 @@ inline std::optional<TitiqCandidateCategory> CandidateCategory(mozc::commands::C
     case mozc::commands::SUGGESTION: return TitiqCandidateCategorySuggestion;
     case mozc::commands::TRANSLITERATION: return TitiqCandidateCategoryTransliteration;
     case mozc::commands::USAGE: return TitiqCandidateCategoryUsage;
-    default: return std::nullopt;
   }
+  return std::nullopt;
 }
 
 inline mozc::commands::Category Category(TitiqCandidateCategory category) {
@@ -60,13 +62,26 @@ inline mozc::commands::Category Category(TitiqCandidateCategory category) {
   }
 }
 
-inline TitiqReplyError ReplyError(mozc::commands::Output::ErrorCode error) {
-  switch (error) {
+// The reply's error, or nothing when it gives none. A code this protobuf does
+// not name is parsed into the unknown fields (proto2), and has_error_code()
+// then answers false: it is a failure, never the absence that reads as
+// success.
+inline std::optional<TitiqReplyError> ReplyError(const mozc::commands::Output &output) {
+  if (!output.has_error_code()) {
+    const auto &unknown = output.unknown_fields();
+    for (int i = 0; i < unknown.field_count(); ++i) {
+      if (unknown.field(i).number() == mozc::commands::Output::kErrorCodeFieldNumber) {
+        return TitiqReplyErrorOther;
+      }
+    }
+    return std::nullopt;
+  }
+  switch (output.error_code()) {
     case mozc::commands::Output::SESSION_SUCCESS: return TitiqReplyErrorSuccess;
     case mozc::commands::Output::SESSION_FAILURE: return TitiqReplyErrorFailure;
     case mozc::commands::Output::RESTORE_FAILED: return TitiqReplyErrorRestoreFailed;
-    default: return TitiqReplyErrorOther;
   }
+  return TitiqReplyErrorOther;
 }
 
 }  // namespace titiq::names

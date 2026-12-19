@@ -135,8 +135,7 @@ struct MarkStyle: Sendable {
         var ranges: [Range<Int>] = []
         for segment in segments {
             let end = offset + segment.value.utf16.count
-            // Preedit.Segment.HIGHLIGHT (protocol/commands.proto).
-            if segment.annotation == 2 && offset != end { ranges.append(offset..<end) }
+            if segment.highlighted && offset != end { ranges.append(offset..<end) }
             offset = end
         }
         highlights = ranges

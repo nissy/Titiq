@@ -58,13 +58,14 @@ typedef NS_CLOSED_ENUM(int32_t, TitiqReplyError) {
 
 @interface TitiqPreeditSegment : NSObject
 - (instancetype)init NS_UNAVAILABLE;
-@property(nonatomic, readonly) int32_t annotation;
+// Whether the segment is highlighted (Preedit::Segment::HIGHLIGHT), named
+// by the bridge.
+@property(nonatomic, readonly) BOOL highlighted;
 @property(nonatomic, readonly, copy) NSString *value;
 @property(nonatomic, readonly) uint32_t valueLength;
 @property(nonatomic, readonly, copy, nullable) NSString *key;
 @property(nonatomic, readonly, strong, nullable) NSNumber *pendingRoman;
 @property(nonatomic, readonly, copy, nullable) NSString *correctedReading;
-@property(nonatomic, readonly, strong, nullable) NSNumber *readingCorrectionType;
 @end
 
 @interface TitiqCandidateRow : NSObject
@@ -126,7 +127,6 @@ typedef NS_CLOSED_ENUM(int32_t, TitiqTool) {
 @property(nonatomic, readonly, strong, nullable) NSNumber *privateInput;
 @property(nonatomic, readonly, strong, nullable) NSNumber *mode;
 @property(nonatomic, readonly, strong, nullable) TitiqStatus *status;
-@property(nonatomic, readonly, strong, nullable) NSNumber *resultType;
 @property(nonatomic, readonly, copy, nullable) NSString *result;
 @property(nonatomic, readonly, copy, nullable) NSString *resultKey;
 @property(nonatomic, readonly, strong, nullable) NSNumber *resultCursorOffset;
@@ -230,7 +230,7 @@ typedef NS_CLOSED_ENUM(int32_t, TitiqRowAction) {
 #endif
 + (void)setReceiver:(RendererReceiver *)receiver;
 // A TitiqInputMode, or nil for an identifier that is not one of the modes.
-+ (nullable NSNumber *)modeForIdentifier:(id)value;
++ (BOOL)mode:(TitiqInputMode *)mode forIdentifier:(id)value;
 - (instancetype)initWithSink:(id<TitiqRendererSink>)sink NS_DESIGNATED_INITIALIZER;
 - (instancetype)init NS_UNAVAILABLE;
 // Whether the input driver currently holds `client` for this bridge. The

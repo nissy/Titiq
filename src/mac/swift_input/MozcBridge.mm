@@ -101,13 +101,15 @@ TitiqCallbackAction CallbackAction(SessionCommand::CommandType type) {
   }
 }
 
+// Every ToolMode by name: one added to the protobuf fails this switch.
 std::optional<TitiqTool> Tool(Output::ToolMode mode) {
   switch (mode) {
+    case Output::NO_TOOL: return std::nullopt;
     case Output::CONFIG_DIALOG: return TitiqToolConfig;
     case Output::DICTIONARY_TOOL: return TitiqToolDictionary;
     case Output::WORD_REGISTER_DIALOG: return TitiqToolWordRegister;
-    default: return std::nullopt;
   }
+  return std::nullopt;
 }
 
 }  // namespace
@@ -136,15 +138,12 @@ std::optional<TitiqTool> Tool(Output::ToolMode mode) {
 - (instancetype)initWithSegment:(const Preedit::Segment &)segment {
   self = [super init];
   if (!self) return nil;
-  _annotation = static_cast<int32_t>(segment.annotation());
+  _highlighted = segment.annotation() == Preedit::Segment::HIGHLIGHT;
   _value = DecodeText(segment.value());
   _valueLength = segment.value_length();
   if (segment.has_key()) _key = DecodeText(segment.key());
   if (segment.has_is_pending_roman()) _pendingRoman = @(segment.is_pending_roman());
   if (segment.has_corrected_reading()) _correctedReading = DecodeText(segment.corrected_reading());
-  if (segment.has_reading_correction_type()) {
-    _readingCorrectionType = @(static_cast<int32_t>(segment.reading_correction_type()));
-  }
   return self;
 }
 
@@ -223,7 +222,7 @@ std::optional<TitiqTool> Tool(Output::ToolMode mode) {
   }
   if (output.has_url()) _url = DecodeText(output.url());
   if (output.has_id()) _sessionID = @(output.id());
-  if (output.has_error_code()) _errorCode = @(titiq::names::ReplyError(output.error_code()));
+  if (const auto error = titiq::names::ReplyError(output)) _errorCode = @(*error);
   if (output.has_consumed()) _consumed = @(output.consumed());
   if (output.has_private_input()) _privateInput = @(output.private_input());
   if (const auto mode = output.has_mode() ? titiq::names::InputMode(output.mode()) : std::nullopt) {
@@ -232,7 +231,6 @@ std::optional<TitiqTool> Tool(Output::ToolMode mode) {
   if (output.has_status()) _status = [[TitiqStatus alloc] initWithStatus:output.status()];
   if (output.has_result()) {
     const auto &result = output.result();
-    _resultType = @(static_cast<int32_t>(result.type()));
     _result = DecodeText(result.value());
     if (result.has_key()) _resultKey = DecodeText(result.key());
     if (result.has_cursor_offset()) _resultCursorOffset = @(result.cursor_offset());

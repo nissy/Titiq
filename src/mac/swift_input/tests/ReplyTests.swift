@@ -52,13 +52,12 @@ struct ReplyTests {
                         error: Reply.Error? = nil, result: String? = nil, mark: String? = nil,
                         cursor: UInt32? = nil, replacing: Bool = true) -> ReplyWrites {
         let commit = result.map {
-            Reply.Commit(type: 1, text: $0, key: nil, cursorOffset: nil, undoID: nil)
+            Reply.Commit(text: $0, key: nil, cursorOffset: nil, undoID: nil)
         }
         let preedit = mark.map { text in
-            let segment = Reply.Segment(annotation: 1, value: text,
+            let segment = Reply.Segment(highlighted: false, value: text,
                                         scalarCount: UInt32(text.unicodeScalars.count),
-                                        key: nil, pendingRoman: nil, correctedReading: nil,
-                                        readingCorrectionType: nil)
+                                        key: nil, pendingRoman: nil, correctedReading: nil)
             return Reply.Preedit(cursor: cursor, highlightedPosition: nil, toggleable: nil,
                                  segments: [segment])
         }

@@ -3,6 +3,8 @@
 
 #import "mac/swift_input/tests/ReplyFixture.h"
 
+#include <cstdlib>
+
 #include "protocol/commands.pb.h"
 
 using mozc::commands::Output;
@@ -74,18 +76,26 @@ TitiqKeyReply *TitiqLaunchReply(int32_t mode) {
 }
 
 TitiqKeyReply *TitiqEnumReply(int32_t mode, int32_t error, int32_t category) {
-  Output output;
-  output.set_consumed(true);
+  // Each value as a varint field on the wire: a setter refuses a value the
+  // protobuf does not name, the parser keeps it apart.
+  Output written;
+  written.set_consumed(true);
   if (mode >= 0) {
-    const auto value = static_cast<mozc::commands::CompositionMode>(mode);
-    output.set_mode(value);
-    output.mutable_status()->set_mode(value);
-    output.mutable_status()->set_comeback_mode(value);
+    written.mutable_unknown_fields()->AddVarint(Output::kModeFieldNumber, mode);
+    auto *status = written.mutable_status()->mutable_unknown_fields();
+    status->AddVarint(mozc::commands::Status::kModeFieldNumber, mode);
+    status->AddVarint(mozc::commands::Status::kComebackModeFieldNumber, mode);
   }
-  if (error >= 0) output.set_error_code(static_cast<Output::ErrorCode>(error));
+  if (error >= 0) written.mutable_unknown_fields()->AddVarint(Output::kErrorCodeFieldNumber, error);
   if (category >= 0) {
-    output.mutable_candidate_window()->set_category(static_cast<mozc::commands::Category>(category));
+    auto *window = written.mutable_candidate_window();
+    window->set_size(0);
+    window->set_position(0);
+    window->mutable_unknown_fields()->AddVarint(
+        mozc::commands::CandidateWindow::kCategoryFieldNumber, category);
   }
+  Output output;
+  if (!output.ParseFromString(written.SerializeAsString())) abort();
   return [[TitiqKeyReply alloc] initWithOutput:output sent:YES];
 }
 

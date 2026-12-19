@@ -19,7 +19,6 @@ struct Reply: Sendable {
     }
 
     struct Commit: Sendable {
-        let type: Int32?
         let text: String
         let key: String?
         let cursorOffset: Int32?
@@ -27,13 +26,12 @@ struct Reply: Sendable {
     }
 
     struct Segment: Sendable {
-        let annotation: Int32
+        let highlighted: Bool
         let value: String
         let scalarCount: UInt32
         let key: String?
         let pendingRoman: Bool?
         let correctedReading: String?
-        let readingCorrectionType: Int32?
     }
 
     struct Preedit: Sendable {
