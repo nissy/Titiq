@@ -24127,7 +24127,11 @@ TEST_F(SessionTest, SecretModeDropsWhatSpacesCheckWouldAskAtOnce) {
                 ::testing::HasSubstr("前の文"));
     ASSERT_FALSE(session_peer.zenz_check().sentence_segments.empty());
     ASSERT_TRUE(session_peer.zenz_check().verify_fixer.has_value());
-    const uint32_t generation = session_peer.zenz_check().generation;
+    ASSERT_TRUE(command.output().has_callback());
+    const commands::SessionCommand callback =
+        command.output().callback().session_command();
+    // What the conversion request is.
+    const auto before = session_peer.zenz_check();
 
     if (secret) {
       config.set_incognito_mode(true);
@@ -24141,11 +24145,31 @@ TEST_F(SessionTest, SecretModeDropsWhatSpacesCheckWouldAskAtOnce) {
     ASSERT_TRUE(session_peer.zenz_checking());
     const auto& check = session_peer.zenz_check();
     EXPECT_TRUE(check.space);
-    EXPECT_EQ(check.generation, generation);
+    EXPECT_EQ(check.generation, before.generation);
     EXPECT_EQ(check.key, "あいうえお");
+    EXPECT_EQ(check.mozc_value, before.mozc_value);
+    EXPECT_EQ(check.issued_at, before.issued_at);
+    EXPECT_EQ(check.keep_kanji_words, before.keep_kanji_words);
+    EXPECT_EQ(check.space_show_candidate_window,
+              before.space_show_candidate_window);
+    EXPECT_EQ(check.initial_reconversion, before.initial_reconversion);
+    EXPECT_EQ(check.preferences.use_history, before.preferences.use_history);
+    EXPECT_EQ(check.preferences.request_suggestion,
+              before.preferences.request_suggestion);
     EXPECT_EQ(check.prompt.empty(), secret);
     EXPECT_EQ(check.sentence_segments.empty(), secret);
     EXPECT_EQ(check.verify_fixer.has_value(), !secret);
+    if (!secret) continue;
+
+    // The request kept converts at the check's next callback, without
+    // waiting for Zenz.
+    ASSERT_TRUE(SendZenzSessionCallback(&session, callback, &command));
+    EXPECT_FALSE(session_peer.zenz_checking());
+    EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
+    EXPECT_FALSE(command.output().has_result());
+    EXPECT_EQ(GetComposition(command), "あいうえお");
+    EXPECT_EQ(command.output().zenz_live_correction_debug(),
+              "zenz_privacy_changed");
   }
 }
 
