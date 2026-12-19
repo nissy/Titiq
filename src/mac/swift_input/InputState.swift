@@ -1018,6 +1018,25 @@ final class Core {
         return finish(context)
     }
 
+    // The field went away without a deactivation (#346). End the owner the
+    // way deactivate does, but with no effect: there is no field to read or
+    // write, and no client to run anything with. Its mark and reservation go
+    // with it; other fields keep theirs. With no owner left, the next
+    // activation is a change of field (Core.activate): it resets the
+    // converter's session, ends the list and restores and shows the mode,
+    // as when the same input moves on from a live field.
+    func releaseField() {
+        guard active, let gone = owner else { return }
+        active = false
+        _ = leaveOwner()
+        interrupted[gone.field] = nil
+        state.stage = .ready(.idle(nil))
+        state.pendingTap = nil
+        reservation = nil
+        advanceContext()
+        owner = nil
+    }
+
     private func key(_ target: Owner, _ key: KeyKind, _ now: UInt64, modifier: Bool) -> Step {
         guard active, owner == target, !preparingOwner else { return .finish(.passThrough) }
         let trigger: Trigger = modifier ? .modifier(key) : .key(key)
