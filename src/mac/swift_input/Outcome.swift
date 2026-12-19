@@ -19,6 +19,9 @@ enum HostAnswer: Sendable {
     case readSelection(Protection, Observed<SelectedText>)
     case externalDone
     case presented(succeeded: Bool)
+    // The answer to one request to show a list: its receipt, or nil if the
+    // list was refused.
+    case candidatesPresented(CandidateRequestID, CandidateReceipt?)
     case scheduled(ReservationID, succeeded: Bool)
 }
 
@@ -30,6 +33,7 @@ enum ServerAnswer: Sendable {
 // What a stage awaits: the answer of one call (EditStage.completion).
 enum Completion: Equatable {
     case prepare, settings, observation, recovery, check, selection, external, presentation
+    case candidates(CandidateRequestID)
     case schedule(ReservationID), request(RequestID), write(WriteOrdinal)
 }
 
@@ -58,6 +62,7 @@ extension HostAnswer {
         case .readSelection: return .selection
         case .externalDone: return .external
         case .presented: return .presentation
+        case .candidatesPresented(let request, _): return .candidates(request)
         case .scheduled(let id, _): return .schedule(id)
         }
     }

@@ -152,6 +152,20 @@ struct OwnershipTests {
         #expect(world.first.holding.leaves == 0)
     }
 
+    // The same field takes A again while its hold ends with a list shown, so
+    // Core never departs: the list was revoked before the timer stopped (#370).
+    @Test(arguments: [false, true])
+    func aRetakenFieldKeepsNoListOfTheEndedHold(live: Bool) throws {
+        let world = try World(live: live), field = FakeDocument()
+        #expect(try world.activate(world.first, field))
+        let page = samplePage(.conversion, ["胃"], focus: 0)
+        try world.first.key(.character, scriptedReply("い", candidates: page), character: "i")
+        try #require(world.first.core.candidateTarget != nil)
+        world.first.holding.duringStop = { _ in _ = try? world.activate(world.first, field) }
+        try world.deactivate(world.first, field)
+        #expect(world.first.core.active && world.first.core.candidateTarget == nil)
+    }
+
     // While A's hold ends, A is activated in another field: the ending
     // touches neither A's new owner nor its Core, whether the old field
     // was there (Executor.deactivate) or went away (Executor.release).
@@ -179,7 +193,7 @@ struct OwnershipTests {
         #expect(world.first.executor.client === world.first.client(newer))
         #expect(world.first.core.active && world.first.core.owner?.field == FieldID(UInt64(id)))
         #expect(world.first.holding.leaves == 0)
-        #expect(world.first.executor.candidateTarget != nil, "the new owner's list stays")
+        #expect(world.first.core.candidateTarget != nil, "the new owner's list stays")
     }
 
     // A newer activation of the same field begins while an older one is
@@ -309,7 +323,7 @@ extension OwnershipTests {
         try rig.key(.character, scriptedReply("とうきょう", candidates: samplePage(.conversion, ["東京"], focus: 0),
                                                 live: live))
         try #require(gone.markedText == "とうきょう")
-        try #require(rig.core.candidates != nil)
+        try #require(rig.core.holdsCandidates)
         rig.clearLog()
         let reads = (gone.textReads, gone.selectedRangeReads)
         rig.executor.release(retaken: { false })
@@ -317,7 +331,7 @@ extension OwnershipTests {
         #expect(gone.textReads == reads.0 && gone.selectedRangeReads == reads.1)
         #expect(rig.core.owner == nil && !rig.core.active && rig.core.phase.mark == nil)
         #expect(rig.core.reservation == nil)
-        #expect(rig.core.candidates == nil, "the list's reply goes with the field")
+        #expect(!rig.core.holdsCandidates, "the list's reply goes with the field")
 
         let next = FakeDocument()
         try rig.activate(next)

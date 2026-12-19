@@ -56,7 +56,7 @@ struct TransitionTests {
             let foreign = Token(owner: source, operation: source == owner ? OperationID(0) : operation,
                                 edit: token?.edit)
             let results: [Event.Kind] = [
-                .host(foreign, .externalDone),
+                .host(foreign, .externalDone), .host(foreign, .candidatesPresented(strayCandidateRequest().id, nil)),
                 .completed(foreign, .prepared(succeeded: false)),
                 .host(foreign, .settingsRefreshed(nil)),
                 .host(foreign, .observed(.protected(mark: .unavailable))),
@@ -155,9 +155,9 @@ struct TransitionTests {
                     try rig.document.write(permit)
                     result = .wrote(plan, plan.splitPrefix ? .prefix(.unknown) : .confirmed)
                 }
-            case (.present, .present(let token, _)):
+            case (.present, .present(let token, let presentation)):
                 try interrupt(rig, token: token)
-                result = .host(token, .presented(succeeded: true))
+                result = rig.presentationAnswer(token, presentation)
             case (.schedule, .schedule(let token, .reserve(let id, _, _))):
                 try interrupt(rig, token: token, reservation: id)
                 result = .host(token, .scheduled(id, succeeded: true))

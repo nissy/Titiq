@@ -12,30 +12,6 @@ extension Reply.Callback {
     var isCorrection: Bool { action == .correction }
 }
 
-// The Core's side of a candidate list (#238). Only a list the bridge
-// accepted (.shown) authorizes candidate actions; a requested one, or one
-// whose request failed, can still be redrawn or withdrawn but authorizes
-// nothing. Whether the window is actually on screen is not known here.
-enum CandidateDisplay {
-    case staged(previous: ListID?, next: Reply?)
-    case requested(ListID, Reply)
-    case shown(ListID, Reply)
-
-    var list: ListID? {
-        switch self {
-        case .staged(let previous, _): return previous
-        case .requested(let id, _), .shown(let id, _): return id
-        }
-    }
-
-    var reply: Reply? {
-        switch self {
-        case .staged(_, let next): return next
-        case .requested(_, let reply), .shown(_, let reply): return reply
-        }
-    }
-}
-
 extension Core {
     func switchMode(_ target: InputMode, _ frame: InputContext) -> Step {
         facts.modeTarget = target
@@ -59,10 +35,7 @@ extension Core {
     // Identical rows alone never identify a list.
     private func showCandidates(_ reply: Reply, _ frame: InputContext, then next: FollowUp,
                                 keeping previous: ListID? = nil) -> Step {
-        let list = previous ?? ListID(number())
-        let display = Presentation.showCandidates(list, reply, live: settings.liveConversion,
-                                                  edit: phase.mark?.version.edit, held: phase.mark?.held ?? 0)
-        return requestCandidates(list, reply, display, frame, then: next)
+        requestCandidates(previous ?? ListID(number()), reply, frame, then: next)
     }
 
     // The same pending suggestion list, republished by a correction poll

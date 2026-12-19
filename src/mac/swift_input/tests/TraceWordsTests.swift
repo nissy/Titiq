@@ -25,12 +25,16 @@ struct TraceWordsTests {
                      replayKeyAfterCommit: nil)
     }
 
-    @Test func eachCompletionIsNamedByItsAnswer() {
+    @Test func eachCompletionIsNamedByItsAnswer() throws {
+        var request: CandidateRequest?
+        _ = CandidateDisplay().request(token, ListID(1), reply()) { request = $0; return .idle }
         let host: [(HostAnswer, String)] = [
             (.settingsRefreshed(nil), "settingsRefreshed"), (.observed(.changed), "observed"),
             (.recovered(.ended(.absent)), "recovered"), (.checked(.unavailable), "checked"),
             (.readSelection(.normal, .absent), "readSelection"), (.externalDone, "externalDone"),
-            (.presented(succeeded: true), "presented"), (.scheduled(ReservationID(1), succeeded: true), "scheduled")
+            (.presented(succeeded: true), "presented"),
+            (.candidatesPresented(try #require(request).id, nil), "candidatesPresented"),
+            (.scheduled(ReservationID(1), succeeded: true), "scheduled")
         ]
         for (answer, word) in host {
             #expect(Trace.event(.completed(token, .host(answer))) == word)

@@ -270,18 +270,13 @@ The following changes fail even when the old version has the same problem.
 - Directly assigning a recovering mark to `state.stage` outside
   `Core.enterRecovery` or `Core.activate`. Activation may restore a different
   field after it retires the previous presentation (#237).
-- Directly assigning a shown list to `state.candidates` anywhere but the
-  answer to its own presentation in `Core.answered`. That answer must be the
-  case `(.presentingCandidates(let id), .presented(let succeeded))` of the
-  switch on `(expected, answer)`, and its whole work the write guarded by
-  success and the list ID, then `advance` (#238, #362).
 - Changing the three direct effects of `Core.enterRecovery` (#340). Entering
   recovery must retire candidate actions and cancel the reservation. Each
   statement must occur once, unconditionally. Keep the method small. This
   syntax check deliberately requires the current parameter name and spelling.
-- Writing a candidate state outside its transitions (stage, request, acknowledge,
-  leave, withdraw and activate), bypassing the reservation setter or creating a
-  reservation outside `Core.reserve`. Clearing the reservation is allowed.
+- Bypassing the reservation setter
+  or creating a reservation outside `Core.reserve` fails as well. Clearing the
+  reservation is allowed.
 - Direct references inside Core to the named host types, timer, task, dispatch
   queue or secure-input API listed in the checker. Return an effect instead.
   This checks both the class and extensions, including mixed files.
@@ -316,11 +311,58 @@ These rules intentionally cover the direct forms used by the previous fixes.
 Writes the visitor does not see as writes to `Core.state` pass: through a
 tuple, an alias of `self`, a key path, `swap`, an optional chain, a mutating
 helper of another type, or a local declaration that shadows `expected` or
-`answer`. Holding these by type, not syntax, is [#370](https://github.com/nissy/Titiq/issues/370). A rename or
+`answer`. [#370](https://github.com/nissy/Titiq/issues/370) closes them by type
+instead, one state at a time; the candidate list is closed (below), the
+reservation, recovery and Undo are next. A rename or
 equivalent rewrite can fail. Review the state transition and
 update the checker and its negative examples together. Matching the guards
 does not prove that a helper returns the right value or that all paths reach it.
 Run the candidate, delayed callback, revision and learning tests as well.
+
+#### State closed by its type (#370)
+
+[CandidateDisplay](../src/mac/swift_input/Candidates.swift) is the one
+record of the candidate list. Core holds one instance as a private constant,
+and its state is private to its file: outside the file only its transitions
+change it (stage, request, answer, leave and withdraw). A list is shown only
+by `answer` with the receipt of the request awaited. Only the executor
+makes a receipt (`CandidateReceipt`, whose initializer is private to
+[Executor.swift](../src/mac/swift_input/Executor.swift)), in
+`Executor.present`, from the bridge's acceptance of that very call. A
+request (`CandidateRequest`) carries its operation, list and reply, and only
+`request` makes one; the bridge is shown that request's own list, and
+requests are told apart by identity (`CandidateRequestID`, which is all
+that the call's record and its receipt keep, so a retired call holds no
+text). So a receipt fits no other request, list or record, and leaving the
+field or any other answer ends the wait.
+The executor keeps no list of its own: a
+renderer choice goes to `Core.candidateTarget`, and ending a hold revokes
+the list before the timer stops (`Executor.leave`).
+[The closed-state check](../tools/check_closed_state.zsh) compiles each file
+in `tools/closed_state/` with the product's input sources as another file of
+the module (stage "Closed state types"). The control, which uses the
+transitions, must compile. Each other file is one way around the type and
+must fail, every error matching one of its `// expect:` lines and every such
+line matched, so a failure for another reason (a missing dependency, a typo)
+does not pass.
+
+| Way around the type | What stops it |
+|---|---|
+| Direct write, tuple assignment, alias, key path, `swap` of the state, optional chain | The state is private to its file (compiler) |
+| Helper of the type in another file | Private state (compiler) |
+| Building a shown list outside the answer | The cases are private (compiler) |
+| Swapping, moving or replacing the record, or keeping an earlier one and putting it back | Core holds it as a constant (compiler) |
+| Reaching Core's record from another file | It is private to Core (compiler) |
+| Making a receipt anywhere but the executor's answer, by its initializer or one of an extension | The initializer is private to Executor.swift, and a class's extension can only hand its initializer to the file-private one (compiler) |
+| Showing a list without a receipt, however the call is spelled | `answer` takes the receipt (compiler) |
+| A subclass that replaces `answer` | The class is final (compiler) |
+| Making a request by hand, for a list or operation of one's choosing, by its initializer or one of an extension | Only `CandidateDisplay.request` makes one; a class's extension can only hand its initializer to the file-private one (compiler) |
+| Making a request's identity by hand, to stand for another request | Only a request makes its `CandidateRequestID` (compiler) |
+| Answering a request with the receipt of another, of an earlier request or of another record | Not a compile error: `answer` matches the awaited request by identity (`CandidateDisplayTests.anotherRequestsReceiptShowsNothing`) |
+| Presenting a request the record does not await (one of another record, or one made inside `send`), so the bridge shows one list while the record awaits another | Not a compile error: the bridge may draw it, but its answer does not answer the awaited call, so Core authorizes neither list for candidate actions (completion match and `answer`) |
+| Presenting a request for another operation | Not a compile error: `Executor.present` refuses a list whose request belongs to another operation |
+| Code in Candidates.swift itself, a receipt made in Executor.swift other than by `Executor.present` after the host accepted the list, or a call of `answer` that drops a receipt it has | Not closed: the candidate tests |
+| An unsafe cast (`unsafeBitCast` and the like) to make a request or a receipt | Not closed: the input sources use none today |
 
 Each warning the merge base does not have needs a review record before the
 change can pass (#363, [the record check](../tools/check_state_reviews.swift)).

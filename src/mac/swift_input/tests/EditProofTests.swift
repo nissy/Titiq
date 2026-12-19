@@ -161,8 +161,8 @@ struct EditProofTests {
                 let result = rig.host.apply(plan, to: client, current: { rig.core.isCurrent(plan.token) },
                                             issue: { rig.core.issuePermit(plan) })
                 next = .wrote(plan, result)
-            case .perform(.present(let token, _)):
-                next = .host(token, .presented(succeeded: true))
+            case .perform(.present(let token, let presentation)):
+                next = rig.presentationAnswer(token, presentation)
             case .perform(.check), .perform(.readSelection), .perform(.schedule), .perform(.external),
                  .openEmptyWordRegister:
                 throw CoreRig.Failure.unexpectedCommand
@@ -722,7 +722,7 @@ struct EditProofTests {
         #expect(plan.target == target)
         let outcome = rig.host.apply(plan, to: client, current: current) { rig.core.issuePermit(plan) }
         step = rig.step(.completed(token, .wrote(plan.ordinal, outcome)))
-        if case .perform(.present) = step { step = rig.step(.host(token, .presented(succeeded: true))) }
+        if case .perform(.present(_, let shown)) = step { step = rig.step(rig.presentationAnswer(token, shown)) }
         guard case .finish(.consumed) = step else { return nil }
         return outcome
     }

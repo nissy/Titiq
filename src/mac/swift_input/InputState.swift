@@ -85,7 +85,8 @@ private enum EditStage {
             case .checking: return .check
             case .selection: return .selection
             case .external: return .external
-            case .presenting, .presentingCandidates: return .presentation
+            case .presenting: return .presentation
+            case .presentingCandidates(let request): return .candidates(request)
             case .scheduling(let id): return .schedule(id)
             }
         }
@@ -172,7 +173,6 @@ struct EditState {
     var mode: InputMode
     var returnMode: InputMode?
     var reservation: Core.Reservation?
-    var candidates: CandidateDisplay?
     var elapsedReservation: ReservationID?
     var pendingTap: (KeyKind, UInt64)?
 
@@ -189,8 +189,10 @@ final class Core {
     private(set) var owner: Owner?
     private(set) var active = false
     private var state: EditState
+    // The one candidate record, never replaced (CandidateDisplay, #370).
+    private let candidates = CandidateDisplay()
     var phase: EditPhase { state.stage.content }
-    var candidates: CandidateDisplay? { state.candidates }
+    var holdsCandidates: Bool { !candidates.isEmpty }
     #if TITIQ_SWIFT_TRACE
     var traceState: String {
         let stage = Mirror(reflecting: state.stage).children.first?.label ?? "unknown"
@@ -225,42 +227,42 @@ final class Core {
     }
     // The last list offered, to redraw or withdraw it, whether or not it
     // authorizes candidate actions (shownCandidates).
-    var candidate: (ListID, Reply)? {
-        switch state.candidates {
-        case .requested(let list, let reply), .shown(let list, let reply): return (list, reply)
-        case .staged, nil: return nil
+    var candidate: (ListID, Reply)? { candidates.offered }
+
+    // The list that authorizes candidate actions in this activation, and
+    // the operation that showed it, where a renderer choice is delivered.
+    var candidateTarget: CandidateDisplay.Shown? {
+        guard active, let shown = candidates.shown, owner == shown.token.owner else { return nil }
+        return shown
+    }
+    func shownCandidates(for token: Token) -> (ListID, Reply)? {
+        candidateTarget.flatMap { $0.token.owner == token.owner ? ($0.list, $0.reply) : nil }
+    }
+
+    // The hold of the field ends: no list of it authorizes actions, before
+    // anything else runs (Executor.leave).
+    func leaveCandidates() { candidates.leave() }
+
+    func requestCandidates(_ list: ListID, _ reply: Reply, _ context: InputContext, then next: FollowUp) -> Step {
+        candidates.request(context.token, list, reply) { request in
+            let display = Presentation.showCandidates(request, live: settings.liveConversion,
+                                                      edit: phase.mark?.version.edit, held: phase.mark?.held ?? 0)
+            return awaitHost(.presentingCandidates(request.id), context, then: next, .present(context.token, display))
         }
     }
 
-    // The list that authorizes candidate actions for this activation.
-    func shownCandidates(for token: Token) -> (ListID, Reply)? {
-        guard active, owner == token.owner, case .shown(let list, let reply) = state.candidates else { return nil }
-        return (list, reply)
-    }
+    func stageCandidates(_ reply: Reply?) { candidates.stage(reply) }
 
-    func requestCandidates(_ list: ListID, _ reply: Reply, _ display: Presentation, _ context: InputContext,
-                           then next: FollowUp) -> Step {
-        let step = awaitHost(.presentingCandidates(list), context, then: next, .present(context.token, display))
-        if case .perform = step { state.candidates = .requested(list, reply) }
-        return step
-    }
-
-    func stageCandidates(_ reply: Reply?) {
-        state.candidates = .staged(previous: state.candidates?.list, next: reply)
-    }
-
-    var candidateReply: Reply? { state.candidates?.reply }
+    var candidateReply: Reply? { candidates.reply }
 
     func withdrawCandidates() -> Presentation {
-        let list = state.candidates?.list ?? ListID(number())
-        state.candidates = nil
-        return hide(list)
+        return hide(candidates.withdraw() ?? ListID(number()))
     }
 
     // The list expired when the mark entered recovery (enterRecovery); hide
     // its window once.
     func hideRecoveredCandidates(_ frame: InputContext, then next: FollowUp) -> Step {
-        guard state.candidates?.list != nil else { return advance(frame, next) }
+        guard candidates.list != nil else { return advance(frame, next) }
         return awaitHost(.presenting, frame, then: next, .present(frame.token, withdrawCandidates()))
     }
 
@@ -518,7 +520,7 @@ final class Core {
 
     func finish(_ context: InputContext) -> Step {
         if active && mode != facts.previousMode { return showMode(context, then: .finish) }
-        if active, case .staged(.some, nil) = state.candidates {
+        if active && candidates.awaitsWithdrawal {
             return awaitHost(.presenting, context, .present(context.token, withdrawCandidates()))
         }
         if facts.retryTap && state.pendingTap == nil && continues(context) { state.pendingTap = (.kana, context.time) }
@@ -555,10 +557,8 @@ final class Core {
         // Never hand an old key to the application in a different field.
         retire(answer: state.stage.context?.disposition ?? .consumed)
         adopt(content.afterLeaving)
-        // A list authorizes actions only within the activation that
-        // presented it (#238). Its reply stays for a later redisplay, which
-        // is then a new list.
-        if case .shown(let list, let reply) = state.candidates { state.candidates = .requested(list, reply) }
+        // A list authorizes actions only within its activation (#238).
+        candidates.leave()
         facts = EditEvidence(previousMode: mode)
         return detach
     }
@@ -719,7 +719,7 @@ final class Core {
             state.stage = .ready(.idle(nil))
             releasePresentation()
             // The inactive field's renderer has already been withdrawn.
-            state.candidates = nil
+            _ = candidates.withdraw()
             state.pendingTap = nil
             if let old = interrupted.removeValue(forKey: target.field) {
                 state.stage = .ready(.recovering(old))
@@ -922,13 +922,9 @@ private extension Core {
         case (.selection, .readSelection(let protection, let selection)):
             resume = { self.selected(self.facts.privacy == protection ? selection : .unavailable, context) }
         case (.presenting, .presented), (.external, .externalDone): resume = { self.advance(context, next) }
-        case (.presentingCandidates(let id), .presented(let succeeded)):
-            // Only the bridge's acceptance of this very request lets the list
-            // authorize candidate actions.
+        case (.presentingCandidates(let request), .candidatesPresented(_, let receipt)):
             resume = {
-                if succeeded, case .requested(let list, let reply) = self.state.candidates, list == id {
-                    self.state.candidates = .shown(list, reply)
-                }
+                self.candidates.answer(request, receipt)
                 return self.advance(context, next)
             }
         case (.scheduling, .scheduled(let id, let succeeded)):
@@ -1037,7 +1033,7 @@ private extension Core {
     // proven again. Inside an older call it is all a click does (#371).
     // A list a click's interruption expired is hidden now, not at the next key.
     func hideExpired(_ target: Owner, _ now: UInt64) -> Step {
-        guard case .staged(.some, nil)? = state.candidates else { return .idle }
+        guard candidates.awaitsWithdrawal else { return .idle }
         return hideRecoveredCandidates(start(target, .click, now), then: .finish)
     }
 

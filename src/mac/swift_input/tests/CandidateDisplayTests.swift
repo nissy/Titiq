@@ -199,6 +199,71 @@ extension CandidateDisplayTests {
         }
     }
 
+    // A redisplay answered with a real receipt of another request, the
+    // list's earlier one or one of another record for this very operation
+    // and list, shows nothing: a receipt fits only its own request. Its own
+    // receipt, the control, shows the next one (#370).
+    @Test(arguments: [false, true])
+    func anotherRequestsReceiptShowsNothing(live: Bool) throws {
+        let rig = try CoreRig(live: live)
+        try showCandidatePage(samplePage(.conversion, ["今日"], focus: 0), in: rig, live: live)
+        func redisplay() throws -> (Token, Presentation) {
+            guard case .perform(.present(let token, let shown)) = rig.step(.click(rig.owner))
+            else { throw CoreRig.Failure.unexpectedCommand }
+            return (token, shown)
+        }
+        func request(_ shown: Presentation) throws -> CandidateRequest {
+            guard case .showCandidates(let request, _, _, _) = shown else { throw CoreRig.Failure.unexpectedCommand }
+            return request
+        }
+        func receipt(_ token: Token, _ shown: Presentation) throws -> CandidateReceipt {
+            let answer = rig.presentationAnswer(token, shown)
+            guard case .completed(_, .host(.candidatesPresented(_, let receipt?))) = answer
+            else { throw CoreRig.Failure.unexpectedCommand }
+            return receipt
+        }
+        let (first, shown) = try redisplay()
+        let earlier = try receipt(first, shown)
+        _ = rig.step(.host(first, .candidatesPresented(try request(shown).id, nil)))
+        for another in [false, true] {
+            let (token, later) = try redisplay()
+            let awaited = try request(later)
+            var stale = earlier
+            if another {
+                var other: CandidateRequest?
+                _ = CandidateDisplay().request(token, awaited.list, awaited.reply) { other = $0; return .idle }
+                stale = try receipt(token, .showCandidates(try #require(other), live: live, edit: nil, held: 0))
+            }
+            #expect(stale.request != awaited.id)
+            _ = rig.step(.host(token, .candidatesPresented(awaited.id, stale)))
+            #expect(rig.core.candidateTarget == nil && rig.core.candidate != nil)
+        }
+        let (last, again) = try redisplay()
+        _ = rig.step(rig.presentationAnswer(last, again))
+        #expect(rig.core.candidateTarget != nil, "its own receipt shows it")
+    }
+
+    // The executor shows a list only for the operation that presents it: a
+    // request of another operation gets no receipt. The same list for the
+    // presenting operation, the control, gets one (#370).
+    @Test func aRequestOfAnotherOperationGetsNoReceipt() throws {
+        let rig = try CoreRig()
+        try showCandidatePage(samplePage(.conversion, ["今日"], focus: 0), in: rig, live: false)
+        guard case .perform(.present(let token, .showCandidates(let awaited, _, _, _))) = rig.step(.click(rig.owner))
+        else { throw CoreRig.Failure.unexpectedCommand }
+        let other = Token(owner: token.owner, operation: OperationID(token.operation.rawValue + 100), edit: token.edit)
+        func receipt(for owner: Token) throws -> CandidateReceipt? {
+            var made: CandidateRequest?
+            _ = CandidateDisplay().request(owner, awaited.list, awaited.reply) { made = $0; return .idle }
+            let shown = Presentation.showCandidates(try #require(made), live: false, edit: nil, held: 0)
+            guard case .completed(_, .host(.candidatesPresented(_, let receipt))) = rig.presentationAnswer(token, shown)
+            else { throw CoreRig.Failure.unexpectedCommand }
+            return receipt
+        }
+        #expect(try receipt(for: other) == nil)
+        #expect(try receipt(for: token) != nil, "the presenting operation's own request is shown")
+    }
+
     @Test(arguments: [false, true])
     func failedCandidateRedisplayRetiresTheOldAction(live: Bool) throws {
         let rig = try CoreRig(live: live)
@@ -211,12 +276,12 @@ extension CandidateDisplayTests {
         rig.clearLog()
 
         let clicked = rig.step(.click(rig.owner))
-        guard case .perform(.present(let token, .showCandidates(let redisplay, _, _, _, _))) = clicked
+        guard case .perform(.present(let token, .showCandidates(let request, _, _, _))) = clicked
         else { throw CoreRig.Failure.unexpectedCommand }
-        #expect(redisplay == list)
+        #expect(request.list == list)
         try rig.notify(.candidate(token, old))
         #expect(rig.requests.isEmpty && rig.writes.isEmpty)
-        try rig.notify(.host(token, .presented(succeeded: false)))
+        try rig.notify(.host(token, .candidatesPresented(request.id, nil)))
         try rig.notify(.candidate(token, old))
         #expect(rig.log.isEmpty && rig.requests.isEmpty && rig.writes.isEmpty)
         #expect(rig.document.text == "前きょう後" && rig.document.mark == 1..<4)

@@ -33,25 +33,11 @@ final class Core {
         reservation = nil
     }
     func reserve() { reservation = (id, callback, due, edit) }
-    func stageCandidates(_ reply: Reply?) { state.candidates = .staged(previous: nil, next: reply) }
-    func requestCandidates() { state.candidates = .requested(list, reply) }
-    func withdrawCandidates() { state.candidates = nil }
+    func stageCandidates(_ reply: Reply?) { candidates.stage(reply) }
+    func withdrawCandidates() { _ = candidates.withdraw() }
     func activate() { self.state.stage = .ready(.recovering(old)) }
     func leaveOwner() {
-        if case .shown(let list, let reply) = state.candidates { state.candidates = .requested(list, reply) }
-    }
-    func answered() {
-        let resume: () -> Step
-        switch (expected, answer) {
-        case (.presentingCandidates(let id), .presented(let succeeded)):
-            resume = {
-                if succeeded, case .requested(let list, let reply) = self.state.candidates, list == id {
-                    self.state.candidates = .shown(list, reply)
-                }
-                return self.advance(context, next)
-            }
-        default: return .idle
-        }
+        candidates.leave()
     }
     func reduce() {
         switch event {
@@ -95,7 +81,7 @@ extension Core {
     func harmless() {
         var local = false
         run.callback = { [weak run] in run?.finish() }
-        // state.candidates = .shown(list, reply)
+        // candidates.leave()
         let example = "state.stage = .ready(.recovering(mark))"
     }
 }
@@ -105,38 +91,15 @@ check 0 '0 error(s), 0 item(s)'
 cp src/State.swift clean
 # #342: all five regressions previously passed. Demand a distinct diagnostic
 # for each, so a parse failure or a different rule cannot satisfy the test.
-sed -e '/if case .shown(let list/d' \
-    -e 's/if succeeded, case .requested/if case .requested/' \
-    -e 's/switch (expected, answer)/switch (forged, answer)/' \
+# Showing a list is closed by its type and receipt (CandidateDisplay, #370).
+sed -e '/candidates.leave()/d' \
     -e 's/, pending.id == id//' \
     -e 's/return receive(addressed, token, now)/return receive(addressed, stale, now)/' \
     -e 's/core.owner == token.owner, //' \
     -e 's/expireUndo()/if ready { expireUndo() }/' clean >src/State.swift
-check 1 '8 error(s)' 'retire the shown list' 'require success and the requested list ID' \
-  'show candidates only for the answer to their own presentation' \
+check 1 '5 error(s)' 'retire the shown list' \
   'match the current correction reservation' 'hand an addressed event its own token' \
   'check timer ownership' 'expire text Undo'
-perl -0pe 's/(                    self.state.candidates = .shown\(list, reply\)\n                \})/$1 else { self.state.candidates = .shown(old, stale) }/' \
-  clean >src/State.swift
-check 1 '3 error(s)' 'require success and the requested list ID' 'show candidates only in the answer'
-# #362: a list is shown only in the answer to its own presentation, with the
-# evidence in that answer: not in a function of its own, not in another
-# answer, not for a forged expectation, not without success or the list ID.
-cat clean - >src/State.swift <<'SWIFT'
-extension Core {
-    func presented(_ id: ListID) { if case .requested(let list, let reply) = state.candidates { state.candidates = .shown(list, reply) } }
-}
-SWIFT
-check 1 '1 error(s)' 'show candidates only in the answer to their own presentation'
-perl -0pe 's/(        default: return .idle\n)/        case (.checking, .checked): resume = { self.state.candidates = .shown(stale, reply); return .idle }\n$1/' \
-  clean >src/State.swift
-check 1 '1 error(s)' 'show candidates only in the answer to their own presentation'
-sed 's/switch (expected, answer)/switch (forged, answer)/' clean >src/State.swift
-check 1 '1 error(s)' 'show candidates only for the answer to their own presentation'
-sed 's/if succeeded, case .requested/if case .requested/' clean >src/State.swift
-check 1 '2 error(s)' 'require success and the requested list ID' 'show candidates only in the answer'
-sed 's/ = self.state.candidates, list == id {/ = self.state.candidates {/' clean >src/State.swift
-check 1 '2 error(s)' 'require success and the requested list ID' 'show candidates only in the answer'
 sed '/reservation = nil/d' clean >src/State.swift
 check 1 'exactly one unconditional reservation=nil'
 sed 's/self.stageCandidates(nil)/if visible { stageCandidates(nil) }/' clean >src/State.swift
@@ -147,7 +110,6 @@ cp clean src/State.swift
 cat >>src/State.swift <<'SWIFT'
 extension Core {
     func bypassHost() {
-        state.candidates = saved
         self.reservation = next
         state.reservation = nil
         reservation?.id = old
@@ -159,9 +121,9 @@ extension Core {
     }
 }
 SWIFT
-check 1 'change candidate state' 'create a timer only' 'use Core.reservation' \
+check 1 'create a timer only' 'use Core.reservation' \
   'instead of using Timer' 'instead of using HostAdapter' 'instead of using MozcLink' \
-  'instead of using IsSecureEventInputEnabled' 'replace a reservation as a whole' '9 error(s)'
+  'instead of using IsSecureEventInputEnabled' 'replace a reservation as a whole' '8 error(s)'
 mv clean src/State.swift
 cat >src/tests/Script.swift <<'SWIFT'
 final class Rig {
@@ -380,29 +342,27 @@ extension Core {
     func anotherWriter() {
         self.state.stage = .ready(
             .recovering(mark))
-        state.candidates = .shown(list, reply)
     }
 }
 SWIFT
-check 1 'enter recovery through Core.enterRecovery' 'show candidates only in the answer' 'state-write' '2 error(s)'
+check 1 'enter recovery through Core.enterRecovery' 'state-write' '1 error(s)'
 cat >>src/State.swift <<'SWIFT'
 extension Executor { func run(later: Bool) {} }
 extension Core {
     func bypass() {
         state.stage = (EditStage.ready(EditPhase.recovering(mark)))
-        state.candidates = (CandidateDisplay.shown(list, reply))
     }
 }
 SWIFT
-check 1 'keep a single Executor.run' '5 error(s)'
+check 1 'keep a single Executor.run' '3 error(s)'
 cat >>src/State.swift <<'SWIFT'
 extension Core {
     func fresh() { self.state = EditState(mode: mode) }
     func explicitInit() { state = EditState.init(mode: mode) }
-    func mutateFields() { mutate(&state.candidates, &self.state.stage, &state) }
+    func mutateFields() { mutate(&state.returnMode, &self.state.stage, &state) }
 }
 SWIFT
-check 1 '5 error(s)' 'Core.fresh state' 'Core.explicitInit state' 'Core.mutateFields state.candidates' 'Core.mutateFields state.stage'
+check 1 '3 error(s)' 'Core.fresh state' 'Core.explicitInit state' 'Core.mutateFields state.returnMode' 'Core.mutateFields state.stage'
 grep -q 'Core.mutateFields state \[review' output
 cat >>src/State.swift <<'SWIFT'
 extension Core {
@@ -410,7 +370,7 @@ extension Core {
     func fallback() { self.state = EditState(mode: mode) ?? saved }
 }
 SWIFT
-check 1 '7 error(s)' 'never restore a saved Core.state' 'Core.badRestore state'
+check 1 '5 error(s)' 'never restore a saved Core.state' 'Core.badRestore state'
 print 'func broken(' > src/Broken.swift
 check 1 'cannot parse Swift source'
 mv src/State.swift outside

@@ -27,13 +27,13 @@
   "file": "src/mac/swift_input/Executor.swift",
   "rule": "cyclomatic_complexity",
   "text": "private func execute(_ effect: Effect, _ sender: AnyObject, _ key: Host.Key?) -> Event.Kind {",
-  "value": 23
+  "value": 19
  },
  {
   "file": "src/mac/swift_input/Executor.swift",
   "rule": "function_body_length",
   "text": "private func execute(_ effect: Effect, _ sender: AnyObject, _ key: Host.Key?) -> Event.Kind {",
-  "value": 64
+  "value": 58
  },
  {
   "file": "src/mac/swift_input/HostAdapter.swift",
@@ -63,7 +63,7 @@
   "file": "src/mac/swift_input/InputState.swift",
   "rule": "file_length",
   "text": "",
-  "value": 1134
+  "value": 1130
  },
  {
   "file": "src/mac/swift_input/InputState.swift",
@@ -75,7 +75,7 @@
   "file": "src/mac/swift_input/InputState.swift",
   "rule": "type_body_length",
   "text": "final class Core {",
-  "value": 537
+  "value": 534
  },
  {
   "file": "src/mac/swift_input/Interrupted.swift",
@@ -243,7 +243,7 @@
   "file": "src/mac/swift_input/tests/CoreTests.swift",
   "rule": "file_length",
   "text": "",
-  "value": 1217
+  "value": 1215
  },
  {
   "file": "src/mac/swift_input/tests/CoreTests.swift",
@@ -261,7 +261,7 @@
   "file": "src/mac/swift_input/tests/CoreTests.swift",
   "rule": "type_body_length",
   "text": "final class CoreRig {",
-  "value": 267
+  "value": 266
  },
  {
   "file": "src/mac/swift_input/tests/EditProofTests.swift",

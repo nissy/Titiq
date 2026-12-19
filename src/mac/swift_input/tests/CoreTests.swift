@@ -164,8 +164,6 @@ final class CoreRig {
     // The schedule the executor is about to start a timer for.
     private var scheduled: (Token, CorrectionSchedule)?
     private var runs: [Run] = []
-    // The token of the presentation the executor is about to make.
-    private var presenting: Token?
 
     init(_ document: FakeDocument = FakeDocument(), mode: InputMode = .hiragana,
          live: Bool = false, probe: Bool = false) throws {
@@ -357,7 +355,7 @@ final class CoreRig {
                 try event(hook, in: run)
             }
         case .write(let plan): try script(plan, in: run)
-        case .present(let token, _): presenting = token
+        case .present: break
         case .schedule(let token, let schedule): record(schedule, token, in: run)
         case .external, .check, .recover, .prepare: log.append(Self.action(effect))
         }
@@ -521,10 +519,10 @@ extension CoreRig: ExecutorHost {
 
     func present(_ presentation: Presentation, client: AnyObject) -> Bool {
         switch presentation {
-        case .showCandidates(let id, let output, _, let edit, let held):
+        case .showCandidates(let request, _, let edit, let held):
             presentedEdits.append(edit)
             presentedHeld.append(held)
-            page = presenting.flatMap { token in output.candidates.map { (token, id, $0) } }
+            page = request.reply.candidates.map { (request.token, request.list, $0) }
             log.append(.show)
         case .hideCandidates(let id, let edit):
             presentedEdits.append(edit)
