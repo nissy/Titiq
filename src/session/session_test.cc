@@ -20948,6 +20948,71 @@ TEST_F(SessionTest, ZenzVerifyFixesLiveConversionAlongMozcPaths) {
 // prompt holds the text before the cursor, is dropped at once, and the
 // display does not change (#338). Its old callback stays stale, and the next
 // key's check runs while the taken fix is kept.
+// A fix shown has no check with it (#338): the next edit ends the fix
+// before anything else. Typing then checks the new text; deleting holds the
+// display without a check (#354).
+TEST_F(SessionTest, AFixShownEndsAtTheNextEdit) {
+  for (const bool deleting : {false, true}) {
+    SCOPED_TRACE(deleting ? "delete" : "type");
+    MockEngine engine;
+    std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+    Session session(engine);
+    SessionTestPeer peer(session);
+    InitSessionToPrecomposition(&session);
+    config::Config config;
+    config::ConfigHandler::GetDefaultConfig(&config);
+    config.set_use_live_conversion(true);
+    config.set_use_zenz_live_correction(true);
+    session.SetConfig(config);
+    Segments mozc;
+    SetAiueo(&mozc);
+    mozc.mutable_conversion_segment(0)->mutable_candidate(0)->content_value =
+        "あいうえお";
+    EXPECT_CALL(*converter, StartConversion(_, _))
+        .WillRepeatedly(DoAll(SetArgPointee<1>(mozc), Return(true)));
+    EXPECT_CALL(*converter, StartConversionWithSurfacePrefix(_, _, _, _))
+        .WillRepeatedly([](const ConversionRequest&,
+                           const SurfacePrefixConstraint&, Segments* segments,
+                           SurfacePrefixOutcome* outcome) {
+          segments->clear_conversion_segments();
+          Segment* segment = segments->add_segment();
+          segment->set_key("あいうえお");
+          converter::Candidate* candidate = segment->add_candidate();
+          candidate->key = candidate->content_key = "あいうえお";
+          candidate->value = candidate->content_value = "愛うえお";
+          *outcome = SurfacePrefixOutcome::kApplied;
+          return true;
+        });
+    auto calls = std::make_shared<std::atomic<int>>(0);
+    peer.zenz_live_corrector_() = std::make_unique<ZenzLiveCorrector>(
+        std::make_unique<ZenzVerifyAnswerClient>(calls));
+
+    commands::Command command;
+    InsertCharacterChars("aiueo", &session, &command);
+    for (int i = 0; i < 100 && command.output().has_callback(); ++i) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+      const commands::SessionCommand next =
+          command.output().callback().session_command();
+      ASSERT_TRUE(SendZenzSessionCallback(&session, next, &command));
+    }
+    ASSERT_EQ(GetComposition(command), "愛うえお");
+    ASSERT_TRUE(peer.HasVisibleZenzLiveCorrection());
+    ASSERT_FALSE(peer.pending_zenz_live_().pending);
+
+    if (deleting) {
+      SendSpecialKey(commands::KeyEvent::BACKSPACE, &session, &command);
+    } else {
+      InsertCharacterChars("ka", &session, &command);
+    }
+    EXPECT_FALSE(peer.HasVisibleZenzLiveCorrection());
+    EXPECT_EQ(peer.zenz_live_shown_().generation, 0);
+    EXPECT_EQ(peer.pending_zenz_live_().pending, !deleting);
+    // Typing holds the display while its check runs; deleting holds it
+    // without one.
+    EXPECT_TRUE(peer.held_live_conversion_display_().has_value());
+  }
+}
+
 TEST_F(SessionTest, TakingALiveFixDropsItsCheck) {
   MockEngine engine;
   std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
@@ -24202,8 +24267,9 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
   // The field turned a password's: Zenz is dropped.  A commit by the same
   // operation commits what was shown (`on_screen`); the others act on
   // Mozc's text, and nothing is checked.
+  // `checked`: a check ran before the operation (no fix was shown, #354).
   const auto password_want = [](const std::string& on_screen,
-                                 const Op op) -> Want {
+                                const bool checked, const Op op) -> Want {
     const std::string mozc = "あいうえお";
     switch (op) {
       case Op::kEnter:
@@ -24243,9 +24309,10 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
       // The client's own commands give no text.
       case Op::kTurnOnCommand:
         return {"", ""};
-      // The field is a normal one again: Zenz goes on as before.
+      // The field is a normal one again: Zenz goes on as before, with the
+      // check that ran; a fix shown had none.
       case Op::kSwitchFieldType:
-        return {"", on_screen, true};
+        return {"", on_screen, checked};
       default:
         return {"", mozc};
     }
@@ -24353,8 +24420,10 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
       return {"", "あいうえお"};
     }
     if (check == Check::kSpaceShown) return space_shown_want(op);
-    if (check == Check::kPassword) return password_want("あいうえお", op);
-    if (check == Check::kPasswordFixed) return password_want("愛うえお", op);
+    if (check == Check::kPassword) return password_want("あいうえお", true, op);
+    if (check == Check::kPasswordFixed) {
+      return password_want("愛うえお", false, op);
+    }
     if (check == Check::kConfigZenzOff) return config_want(true, op);
     if (check == Check::kConfigLiveOff) return config_want(false, op);
     if (check == Check::kLiveNoFix) {
@@ -24389,9 +24458,12 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
                 check == Check::kLiveNoPath
             ? "あいうえお"
             : fixed;
-    // The check goes on where the live text stays (not after a fix Mozc
-    // cannot write: nothing is checked then).
-    const bool goes_on = live && !no_path;
+    // A check runs before the operation unless a fix is shown, which ended
+    // its check (#338, #354).
+    const bool checked = check == Check::kLive || check == Check::kSpace ||
+                         check == Check::kLiveNoPath;
+    // The check goes on where the live text stays.
+    const bool goes_on = live && checked;
     switch (op) {
       // Commits: after the check, the text Zenz checked, also when Mozc
       // cannot write it (the first segment then commits all of it, as Enter).
@@ -24459,20 +24531,20 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
       case Op::kSubmitCandidate:
       case Op::kSelectCandidate:
       case Op::kHighlightCandidate:
-        return {"", on_screen, !no_path};
+        return {"", on_screen, checked};
       // Prediction and reconversion leave the live text shown.
       case Op::kTab:
       case Op::kConvertReverse:
         return {"", on_screen, goes_on};
       // The client's own commands give no text while Space waits.
       case Op::kTurnOnCommand:
-        return {"", live ? on_screen : "", !no_path};
+        return {"", live ? on_screen : "", checked};
       // The rest leave the text as it is shown, and the check goes on.
       case Op::kModeCommand:
       case Op::kPinCandidate:
       case Op::kSwitchFieldType:
       case Op::kUndo:
-        return {"", on_screen, !no_path};
+        return {"", on_screen, checked};
       case Op::kCount:
         break;
     }
@@ -24591,15 +24663,13 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
         }
         ASSERT_EQ(session_peer.zenz_live_shown_().value, "愛うえお");
         *writes_fix = check != Check::kLiveFixedNoPath;
-        if (check == Check::kLiveFixed || check == Check::kPasswordFixed ||
-            config_off) {
-          command.Clear();
-          ASSERT_TRUE(session_peer.MaybeScheduleZenzLiveCorrection(&command));
-        }
       }
-      if (check != Check::kLiveFixedNoPath && check != Check::kSpaceShown) {
-        ASSERT_TRUE(session_peer.pending_zenz_live_().pending);
-      }
+      // A fix shown ends its check (#338): no check runs with it (#354).
+      const bool fix_shown = check == Check::kLiveFixed ||
+                             check == Check::kLiveFixedNoPath ||
+                             check == Check::kPasswordFixed || config_off;
+      ASSERT_EQ(session_peer.pending_zenz_live_().pending,
+                !fix_shown && check != Check::kSpaceShown);
       if (config_off) {
         // Its output is not shown: the screen keeps the fix.
         config::Config changed = config;
