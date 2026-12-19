@@ -552,7 +552,7 @@ also check the document and the windows the input method draws.
   "config": {"live_conversion": true},
   "requires": ["zenz"],
   "width": 300,
-  "known_issue": {"why": "...", "checks": ["CandidateView does not cover the composition"]},
+  "known_issue": {"why": "...", "checks": ["first by itself: CandidateView does not cover the composition"]},
   "steps": [
     {"type": "arigatpu"},
     {"key": "Space"},
@@ -573,7 +573,11 @@ These fields are optional:
   named `<name>.<variant>`.
 - In LiveEditor, `width` sets the editor width for wrapping and `user_words`
   supplies temporary dictionary entries as `[reading, word]` pairs.
-- `known_issue` applies to the LiveEditor only.
+- `known_issue` applies to the LiveEditor only. `why` says why, and
+  `checks` lists the failed expectations exactly as `result.json` reports
+  them (`what`, with the step label first). Each must be exactly one of the
+  scenario's own comparisons (#355): not a part of one, not one made twice
+  (give the steps different labels), and not a window, key or launch check.
 - `toggle_pin` (LiveEditor only) chooses the candidate list's menu item for
   the row showing that text, as the person would: it pins the candidate first
   for its reading, or unpins it. The command is the one the menu captures,
@@ -586,7 +590,11 @@ These fields are optional:
   conversion. Other targets get agreement. Replace `"prefer": "肩"` with
   `"wait_for_cancel": true` to exercise the real deadline. Set `zenz` in
   `config` and omit `"requires": ["zenz"]` for a scripted response.
-- `requires` (`["zenz"]`), `insert` and `wait_zenz` apply to both. In the
+- `requires` (`["zenz"]`), `insert` and `wait_zenz` apply to both.
+  `requires` lists known needs (only `zenz` so far), each once, in an array:
+  a string such as `"zenz"`, `["Zenz"]` or an empty list is a mistake (#355).
+  `repeat` and, in Session, `kana_twice` are whole numbers of at least 1, as
+  `times` is. In the
   session checker, `insert` sets the text the application reports before the
   cursor (there is no document), and `wait_zenz` sends Zenz's callbacks after
   their delay, as the input controller does, until Zenz has answered.
@@ -673,16 +681,23 @@ does a check that compares nothing, such as `below` with nothing to place. A
 scenario that compares nothing (no check, or an empty `check`) fails. So does
 a step with a name the step does not read, such as a misspelled `chek`, a
 scenario field that the checker does not read, such as a misspelled `require`
-or a LiveEditor-only field in a Session scenario, `"times"` that is not a
-whole number of at least 1 (its steps would never run, nor have their names
-read), an empty `variants` (the scenario would not run at all), an empty
+or a LiveEditor-only field in a Session scenario, `"times"`, `"repeat"` or
+`"kana_twice"` that is not a whole number of at least 1 (its steps or keys
+would never run, nor have their names read), a `requires` that is not an
+array of known needs, each once, a `known_issue` whose checks are not each
+exactly one comparison the scenario made, an empty `variants` (the scenario would not run at all), an empty
 `candidates_start`, and an unknown check. `comment` is the one name kept for
 notes, and `description` for the scenario. Session refuses such scenarios the
 same way, before it starts, except an empty `candidates_start`, which fails
 when it is compared. Both checkers print line breaks in a value or a scenario name as `\n`,
 so that each verdict stays on its own line for verify.zsh to count (#317).
 These are mistakes in the scenario: `known_issue` cannot hide them, and they
-end with status 2, so a parallel run does not retry them (#313).
+end with status 2, so a parallel run does not retry them (#313). Session has
+no process per scenario: it reports them as `FAIL`, with the mistake as the
+reason, before the session starts. Either run then ends with 1, or 4 after a
+safety stop. A `known_issue` check that was not reached, because the
+scenario stopped early on a timeout or an exception, is not a mistake: the
+scenario keeps that failure and its retry.
 
 With a mixed check such as `{"check":{"marked":"あ","text":"あ"}}`, Session
 compares `marked` and reports `text` as omitted in the summary and

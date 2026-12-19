@@ -37,6 +37,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -136,6 +137,11 @@ struct Check {
   std::string what;
   bool ok;
   std::string detail;
+  // One of the scenario's own comparisons, made in full (RunChecks): only
+  // these may be a known issue.
+  bool own = false;
+  // A mistake in the scenario itself (DefinitionError).
+  bool mistake = false;
 };
 std::vector<Check> g_checks;
 std::vector<std::string> g_pngs;
@@ -988,6 +994,71 @@ size_t g_definition_errors = 0;
 void DefinitionError(const std::string &what) {
   ++g_definition_errors;
   Expect(false, what);
+  g_checks.back().mistake = true;
+}
+
+// How many times a step's action runs: a whole number of at least one, as
+// written. 0 would skip the action, and "2", 1.5 or true would be read
+// otherwise than written (#317, #355). Session's runner keeps the same rule
+// (session_matrix.py count_of).
+int WholeCount(id given, const std::string &name) {
+  const bool whole = [given isKindOfClass:NSNumber.class] &&
+                     CFGetTypeID((__bridge CFTypeRef)given) != CFBooleanGetTypeID() &&
+                     [given doubleValue] == [given intValue];
+  const int count = whole ? [given intValue] : 0;
+  if (count < 1) DefinitionError(name + " runs at least once");
+  return std::max(count, 0);
+}
+
+// What a scenario may need, as "requires" names it. Session's runner keeps
+// its own list (session_matrix.py NEEDS): the two run different files.
+constexpr std::string_view kNeeds[] = {"zenz"};
+
+// The scenario's needs, each a known one, once: a string, a misspelled or
+// repeated need would be read otherwise than written (#355).
+std::vector<std::string> NeedsOf(id given) {
+  std::vector<std::string> needs;
+  if (!given) return needs;
+  bool ok = [given isKindOfClass:NSArray.class] && [(NSArray *)given count] > 0;
+  for (id need in ok ? (NSArray *)given : @[]) {
+    const std::string value = [need isKindOfClass:NSString.class] ? Str(need) : "";
+    ok = ok && std::find(std::begin(kNeeds), std::end(kNeeds), value) != std::end(kNeeds) &&
+         std::find(needs.begin(), needs.end(), value) == needs.end();
+    needs.push_back(value);
+  }
+  if (!ok) {
+    std::string known;
+    for (const auto need : kNeeds) known += (known.empty() ? "" : ", ") + std::string(need);
+    DefinitionError("requires lists known needs once each: " + known);
+    needs.clear();
+  }
+  return needs;
+}
+
+// The checks a known issue expects to fail, each the exact expectation of
+// one of the scenario's own comparisons (#355): a part of one, or an empty
+// one, would hide other failures.
+std::vector<std::string> KnownChecks(id given) {
+  std::vector<std::string> checks;
+  if (!given) return checks;
+  NSDictionary *issue = [given isKindOfClass:NSDictionary.class] ? given : nil;
+  id why = issue[@"why"], listed = issue[@"checks"];
+  bool ok = issue &&
+            [[NSSet setWithArray:issue.allKeys]
+                isSubsetOfSet:[NSSet setWithObjects:@"why", @"checks", nil]] &&
+            [why isKindOfClass:NSString.class] && [(NSString *)why length] > 0 &&
+            [listed isKindOfClass:NSArray.class] && [(NSArray *)listed count] > 0;
+  for (id check in ok ? (NSArray *)listed : @[]) {
+    const std::string value = [check isKindOfClass:NSString.class] ? Str(check) : "";
+    ok = ok && !value.empty() &&
+         std::find(checks.begin(), checks.end(), value) == checks.end();
+    checks.push_back(value);
+  }
+  if (!ok) {
+    DefinitionError("known_issue gives why and the exact checks it expects to fail");
+    checks.clear();
+  }
+  return checks;
 }
 
 void RunChecks(NSDictionary *want, const std::string &label) {
@@ -1005,6 +1076,8 @@ void RunChecks(NSDictionary *want, const std::string &label) {
   const std::string marked = marked_range.location == NSNotFound
                                  ? ""
                                  : Str([g_editor.string substringWithRange:marked_range]);
+  // The comparisons start here, after the keys settled.
+  const size_t compared_from = g_checks.size();
   for (NSString *name in want) {
     id v = want[name];
     const std::string k = Str(name);
@@ -1245,6 +1318,11 @@ void RunChecks(NSDictionary *want, const std::string &label) {
       DefinitionError(at + "unknown check " + k);
     }
   }
+  // Only comparisons made in full: one cut short by a timeout or an
+  // exception never gets here.
+  for (size_t i = compared_from; i < g_checks.size(); ++i) {
+    g_checks[i].own = !g_checks[i].mistake;
+  }
   g_marked_seen.clear();
   g_scenario_checks += (g_checks.size() - checks_before) - (g_definition_errors - errors_before);
 }
@@ -1453,7 +1531,7 @@ void RunSteps(NSArray *steps) {
       const int code = it != KeyCodes().end() ? it->second
                        : name.size() == 1     ? CharCode(name[0])
                                               : -1;
-      const int repeat = use(@"repeat") ? [use(@"repeat") intValue] : 1;
+      const int repeat = use(@"repeat") ? WholeCount(use(@"repeat"), "repeat") : 1;
       for (int i = 0; i < repeat; ++i) {
         if (code < 0) {
           Expect(false, "unknown key " + name);
@@ -1503,14 +1581,8 @@ void RunSteps(NSArray *steps) {
     // still in progress, so the next key is typed during it (#293).
     if (use(@"wait_zenz_held")) WaitZenzHeld([use(@"wait_zenz_held") doubleValue]);
     if (use(@"times")) {
-      // Steps that never run would never have their names read either. Only a
-      // whole number counts: not "2", 1.5 or true.
-      id given = use(@"times");
-      const bool whole = [given isKindOfClass:NSNumber.class] &&
-                         CFGetTypeID((__bridge CFTypeRef)given) != CFBooleanGetTypeID() &&
-                         [given doubleValue] == [given intValue];
-      const int times = whole ? [given intValue] : 0;
-      if (times < 1) DefinitionError("times runs its steps at least once");
+      // Steps that never run would never have their names read either.
+      const int times = WholeCount(use(@"times"), "times");
       NSArray *inner = use(@"steps");
       for (int i = 0; i < times; ++i) RunSteps(inner);
     }
@@ -1814,12 +1886,13 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
     return scenario[field];
   };
   NSDictionary *script = use(@"zenz_response");
-  const auto needs = Strings(use(@"requires"));
+  const auto needs = NeedsOf(use(@"requires"));
   NSArray *steps = use(@"steps");
   NSDictionary *config = use(@"config");
   NSArray *user_words = use(@"user_words");
   NSNumber *width_given = use(@"width");
   NSDictionary *known_issue = use(@"known_issue");
+  const auto known = KnownChecks(known_issue);
   // A usable "variants" was expanded before the run: what is left lists none.
   if (use(@"variants")) DefinitionError("variants lists at least one configuration");
   for (NSString *field in scenario) {
@@ -2063,11 +2136,20 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
 
   // "known_issue": the listed expectations are known to fail today. They are
   // reported as KNOWN, and as FIXED once they pass, so the entry can go.
-  const auto known = Strings(known_issue[@"checks"]);
   auto is_known = [&](const Check &c) {
-    return std::any_of(known.begin(), known.end(),
-                       [&](const std::string &k) { return c.what.find(k) != std::string::npos; });
+    return c.own && std::find(known.begin(), known.end(), c.what) != known.end();
   };
+  // Each listed check is exactly one comparison the scenario made. One that
+  // was not reached, as the scenario stopped early, keeps that failure.
+  if (finished && !g_unsafe) {
+    for (const auto &k : known) {
+      const auto made = std::count_if(g_checks.begin(), g_checks.end(), [&](const Check &c) {
+        return c.own && c.what == k;
+      });
+      if (made == 0) DefinitionError("known_issue matches no check of the scenario: " + k);
+      if (made > 1) DefinitionError("known_issue matches more than one check: " + k);
+    }
+  }
   // No known_issue entry may suppress a window, keyboard or activation
   // failure, or a mistake in the scenario itself.
   bool failed = g_unsafe || g_definition_errors > 0, known_failed = false, known_seen = false;
