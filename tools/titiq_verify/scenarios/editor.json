@@ -1362,6 +1362,25 @@
     ]
   },
   {
+    "name": "candidate_pin_kept",
+    "description": "Choosing \"先頭に固定\" from the candidate list's menu puts that candidate first for its reading, and it stays first when the list is shown again; choosing \"固定を解除\" restores the usual order (#317).",
+    "variants": {"live_on": {"live_conversion": true}, "live_off": {"live_conversion": false}},
+    "steps": [
+      {"type": "kaigi"},
+      {"key": "Space", "repeat": 2},
+      {"check": {"candidates_start": ["会議", "懐疑", "回議"]}, "label": "before pinning"},
+      {"toggle_pin": "回議"},
+      {"key": "Escape"},
+      {"key": "Space", "repeat": 2},
+      {"check": {"candidates_start": ["回議", "会議"]}, "label": "the pinned candidate is first when the list is shown again"},
+      {"toggle_pin": "回議"},
+      {"key": "Escape"},
+      {"key": "Space", "repeat": 2},
+      {"check": {"candidates_start": ["会議", "懐疑", "回議"]}, "label": "unpinning restores the order when the list is shown again"},
+      {"key": "Escape", "repeat": 3}
+    ]
+  },
+  {
     "name": "short_reading_prediction",
     "description": "A frequent completion competes with a short conversion. Space alone still converts the typed reading.",
     "variants": {

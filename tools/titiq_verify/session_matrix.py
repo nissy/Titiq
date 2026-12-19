@@ -113,11 +113,18 @@ class SessionCase:
 
 def compile_case(scenario):
   """Resolve checks before allocating a scorer or starting a session."""
+  # Every name the scenario gives is read here, as a step's names are: a
+  # misspelled one, such as "require", would otherwise be skipped (#317).
+  scenario = ReadStep(scenario)
+  scenario.read.add('description')
   case = SessionCase(scenario['name'], 'zenz' in scenario.get('requires', []))
   try:
     case.lines = config_lines({**DEFAULTS, **scenario.get('config', {})})
     case.lines.append(f'SEND_KEY{T}ON')
     compile_steps(scenario.get('steps', []), case)
+    unknown = sorted(set(scenario) - scenario.read)
+    if unknown:
+      raise ValueError('unknown scenario field ' + ', '.join(unknown))
     if not case.checks:
       case.error = 'no Session checks to run'
   except ValueError as error:
@@ -126,7 +133,7 @@ def compile_case(scenario):
 
 
 class ReadStep(dict):
-  """A step that remembers which of its names were read (#313)."""
+  """A step or scenario that remembers which of its names were read (#313)."""
 
   def __init__(self, step):
     super().__init__(step)
@@ -170,6 +177,9 @@ def compile_steps(steps, case):
     if 'wait_zenz' in step:
       lines.append(f"WAIT_ZENZ{T}{step['wait_zenz']}")
     if 'times' in step:
+      # Steps that never run would never have their names read either.
+      if not isinstance(step['times'], int) or step['times'] < 1:
+        raise ValueError('times runs its steps at least once')
       inner = step['steps']
       for _ in range(step['times']):
         compile_steps(inner, case)

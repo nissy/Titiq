@@ -23,8 +23,14 @@ CASES = {
     'no_check': ({'steps': [{'type': 'ka'}]}, OWN),
     'empty_check': ({'steps': [{'type': 'ka'}, {'check': {}}]},
                     'check: the check lists something'),
-    'times_zero': ({'steps': [{'type': 'ka'},
-                              {'times': 0, 'steps': [{'check': {'marked': 'か'}}]}]}, OWN),
+    'times_zero': ({'steps': [{'type': 'ka'}, {'check': {'marked': 'か'}},
+                              {'times': 0, 'steps': [{'chek': {'marked': 'か'}}]}]},
+                   'times runs its steps at least once'),
+    'misspelled_field': ({'require': ['zenz'], 'steps': [{'type': 'ka'}, {'check': {'marked': 'か'}}]},
+                         'unknown scenario field require'),
+    'empty_candidates_start': ({'steps': [{'type': 'ka'},
+                                          {'check': {'marked': 'か', 'candidates_start': []}}]},
+                               'check: candidates_start needs at least one row'),
     'compares_nothing': ({'steps': [{'check': {'below': True}}]}, OWN),
     'misspelled_step': ({'steps': [{'type': 'ka'}, {'chek': {'marked': 'か'}},
                                    {'check': {'marked': 'か'}}]}, 'unknown step chek'),
@@ -38,6 +44,8 @@ CASES = {
 # failure, and its retry: it did not run all its steps, so it cannot be
 # said to check nothing.
 STOPPED = {'exception_before_check': {'steps': [{'type': 5}, {'check': {'marked': 'か'}}]}}
+# A failed comparison, with a line break in what it wanted.
+LINE_BREAK = {'line_break': {'steps': [{'type': 'ka'}, {'check': {'text': 'か\nき'}}]}}
 
 
 def main():
@@ -49,7 +57,9 @@ def main():
     file = root / 'errors.json'
     file.write_text(json.dumps([{'name': name, **scenario}
                                 for name, (scenario, _) in CASES.items()] +
-                               [{'name': name, **scenario} for name, scenario in STOPPED.items()]))
+                               [{'name': name, **scenario} for name, scenario in STOPPED.items()] +
+                               [{'name': name, **scenario}
+                                for name, scenario in LINE_BREAK.items()]))
     out = root / 'results'
     try:
       run = subprocess.run([args.editor, f'--scenarios={file}', f'--out={out}', '--jobs=2'],
@@ -83,13 +93,17 @@ def main():
       if not (report.get('status') == 'FAIL' and any(m.startswith('exception') for m in missed)
               and OWN not in missed):
         failed.append(f'{name}: {report.get("status", "no report")} {missed}')
+    # verify.zsh counts the lines that start with a verdict: a value with a
+    # line break stays on its own report line.
+    if '    want: check: text is か\\nき' not in run.stdout.splitlines():
+      failed.append('a line break in the report is not escaped')
     # Scenarios failed, none stopped the run or broke the runner.
     if run.returncode != 1:
       failed.append(f'the run ended with {run.returncode}, not 1')
     for line in failed:
       print(f'FAIL scenario_errors {line}')
     if not failed:
-      print(f'PASS scenario_errors: {len(CASES) + len(STOPPED)} scenarios')
+      print(f'PASS scenario_errors: {len(CASES) + len(STOPPED) + len(LINE_BREAK)} scenarios')
     return 1 if failed else 0
 
 

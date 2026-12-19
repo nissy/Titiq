@@ -574,6 +574,13 @@ These fields are optional:
 - In LiveEditor, `width` sets the editor width for wrapping and `user_words`
   supplies temporary dictionary entries as `[reading, word]` pairs.
 - `known_issue` applies to the LiveEditor only.
+- `toggle_pin` (LiveEditor only) chooses the candidate list's menu item for
+  the row showing that text, as the person would: it pins the candidate first
+  for its reading, or unpins it. The command is the one the menu captures,
+  and it reaches the input method through the renderer's receiver, as from
+  the renderer process. The list must be shown and offer the item. Since
+  this receiver is installed (#317), the Swift LiveEditor redraws a list it
+  still shows as the product does, instead of issuing it again each time.
 - In LiveEditor, `"zenz_response": {"target": "方がこる", "prefer": "肩"}`
   scores the given leading alternative higher when checking that exact
   conversion. Other targets get agreement. Replace `"prefer": "肩"` with
@@ -663,10 +670,15 @@ optional Zenz runtime can skip a valid scenario. An unknown check fails.
 Each LiveEditor scenario must make at least one comparison of its own; the
 window, key and launch checks every scenario gets do not count, and neither
 does a check that compares nothing, such as `below` with nothing to place. A
-scenario that compares nothing (no check, an empty `check`, or checks only
-inside `"times": 0`) fails. So does a step with a name the step does not read,
-such as a misspelled `chek`, and an unknown check; `comment` is the one name
-kept for notes. Session refuses such steps the same way, before it starts.
+scenario that compares nothing (no check, or an empty `check`) fails. So does
+a step with a name the step does not read, such as a misspelled `chek`, a
+scenario field that the checker does not read, such as a misspelled `require`
+or a LiveEditor-only field in a Session scenario, `"times"` below 1 (its steps
+would never run, nor have their names read), an empty `candidates_start`, and
+an unknown check. `comment` is the one name kept for notes, and `description`
+for the scenario. Session refuses such scenarios the same way, before it
+starts. Both checkers print line breaks in a value or a scenario name as `\n`,
+so that each verdict stays on its own line for verify.zsh to count (#317).
 These are mistakes in the scenario: `known_issue` cannot hide them, and they
 end with status 2, so a parallel run does not retry them (#313).
 

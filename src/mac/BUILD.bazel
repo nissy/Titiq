@@ -852,6 +852,7 @@ mozc_objc_library(
         "//conditions:default": [":mozc_imk_input_controller"],
     }) + [
         ":live_editor_run",
+        ":renderer_receiver",
         "//base:clock",
         "//base:system_util",
         "//base/mac:mac_process",
@@ -863,6 +864,7 @@ mozc_objc_library(
         "//engine",
         "//protocol:renderer_cc_proto",
         "//protocol:user_dictionary_storage_cc_proto",
+        "//renderer:mac_candidate_interaction",
         "//renderer:mac_live_reading",
         "//renderer:mozc_renderer_lib_macos",
         "//renderer:renderer_style_config",

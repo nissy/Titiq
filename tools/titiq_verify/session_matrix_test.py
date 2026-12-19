@@ -124,6 +124,27 @@ class SessionMatrixTest(unittest.TestCase):
     self.assertEqual(reports['misspelled']['reason'], 'unknown step chek')
     self.assertEqual(reports['editor_step']['reason'], 'unknown step pause')
 
+  def test_a_misspelled_scenario_field_or_an_empty_repeat_fails_before_starting(self):
+    # "require" would run a Zenz scenario without its scorer, and steps under
+    # "times": 0 would never have their names read (#317). LiveEditor-only
+    # fields are not Session fields.
+    check = {'check': {'marked': 'あ'}}
+    cases = [{'name': 'require', 'require': ['zenz'], 'steps': [{'type': 'a'}, check]},
+             {'name': 'width', 'width': 300, 'steps': [{'type': 'a'}, check]},
+             {'name': 'zero', 'steps': [{'type': 'a'}, check,
+                                        {'times': 0, 'steps': [{'chek': {'marked': 'あ'}}]}]},
+             {'name': 'text', 'steps': [{'type': 'a'}, check, {'times': '2', 'steps': [check]}]},
+             {'name': 'described', 'description': 'a note', 'steps': [{'type': 'a'}, check]}]
+    reports, _, out = self.run_cases(
+        cases, {'require': 'FAIL', 'width': 'FAIL', 'zero': 'FAIL', 'text': 'FAIL',
+                'described': 'PASS'})
+    self.assertEqual(reports['text']['reason'], 'times runs its steps at least once')
+    self.assertEqual(reports['require']['reason'], 'unknown scenario field require')
+    self.assertEqual(reports['width']['reason'], 'unknown scenario field width')
+    self.assertEqual(reports['zero']['reason'], 'times runs its steps at least once')
+    for name in ('require', 'width', 'zero', 'text'):
+      self.assertFalse((out / name / 'input.tsv').exists())
+
   def test_mixed_checks_report_only_comparisons_and_identify_omissions(self):
     case = scenario('mixed', text='不一致', marked='あ')
     case['steps'].append({'times': 2, 'steps': [{'label': 'panel', 'check': {'list': True}}]})
