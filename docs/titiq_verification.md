@@ -320,7 +320,7 @@ prove that a write actually took effect or that a callback still belongs
 to the same field. Cover those cases in regression tests.
 
 The [Swift state table](titiq_swift_input.md) is also
-[test input](../src/mac/swift_input/BUILD.bazel#L175-L199).
+[test input](../src/mac/swift_input/BUILD.bazel)（`generate_matrix_test`）.
 Changing only the linked document selects `generate_matrix_test` and `input_contract_test`
 ([#227](https://github.com/nissy/Titiq/issues/227)). The optimized test run
 enables `swift.enable_testing` for `@testable import` when it includes
@@ -357,7 +357,7 @@ run. Session records the cause in `result.json` and `result.log`, and both
 tools keep the raw output in `output.txt` on a failure.
 
 **LiveEditor scenarios** (`scenarios/editor.json`) run in `//mac:live_editor_qa`.
-The [LiveEditor target](../src/mac/BUILD.bazel#L805-L848) links one input controller
+The [LiveEditor target](../src/mac/BUILD.bazel)（`live_editor_qa_lib`） links one input controller
 per build. Use the same scenarios for both implementations. For example,
 
 ```sh

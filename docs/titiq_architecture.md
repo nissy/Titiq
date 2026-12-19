@@ -11,7 +11,7 @@ SPDX-License-Identifier: BSD-3-Clause
 第2-C の統合ブランチ `codex/feature-swift-phase2c` では、その後 Swift 入力の製品変更（#257、#259〜#261、#269 など）が入った。この資料の共通の変換処理の記述は `f4b3ea25c` で照合した。Swift 側は [Swift 設計](titiq_swift_design.md)を正とする。
 旧試作 `368810600` は比較用。新しい作業は `main` から始める。
 
-Mac の入力処理は[ビルド時に一方を選ぶ](../src/mac/BUILD.bazel#L150-L172)。
+Mac の入力処理は[ビルド時に一方を選ぶ](../src/mac/BUILD.bazel)（`swift_input_enabled`）。
 通常は [Objective-C++ 版](../src/mac/mozc_imk_input_controller.mm)、
 `--define=TITIQ_SWIFT_INPUT=1` で [Swift 版](../src/mac/swift_input/IMKController.mm)になる。
 両者が同じ打鍵を処理する構成ではない。変換・学習にはどちらも既存の C++ を使う。
@@ -108,7 +108,7 @@ Swift での同等性を示すには、上の対応箇所と実アプリの結�
 「あ｜md」の後半を縮めると「あ｜m｜d」になる。「AMD」は先頭の候補一覧から明示的に選べる。
 「AMD」を選ぶと、三文節分の読み「あmd」を覆う一つの未確定文節として表示する。
 続く Enter で全体を一度だけ確定し、学習が有効なら「あmd」に対する「AMD」を学習する。
-両モードの [`ResizeEnglishSuffixAllowsExplicitWholeCandidate`](../src/session/session_test.cc#L28288-L28318) で選択直後と確定後を分けて検査する。
+両モードの [`ResizeEnglishSuffixAllowsExplicitWholeCandidate`](../src/session/session_test.cc) で選択直後と確定後を分けて検査する。
 
 - [Segments::Resize](../src/converter/segments.cc) は、変更した範囲にまたがる旧候補を前の文節から外す。固定した候補が外れたときは区切りだけを保ち、別の候補を固定しない。
 - 手前で終わる固定済みの複数文節候補は、[Converter](../src/converter/converter.cc) が再変換前に読みを一つに結合する。先頭の読みだけに表記を固定すると、後ろの読みが再び変換されてしまう。
@@ -200,7 +200,7 @@ Swift での同等性を示すには、上の対応箇所と実アプリの結�
 アプリが下線の長さをゼロと報告した場合と、範囲を取得できない場合を区別する。
 従来版の継続判定と、Swift 版が通常の打鍵時に行う照会の違いは
 [両設定の動作表と検査](titiq_input.md#continuing-an-edit-in-the-same-mac-field)を参照。
-Swift 版では [Recovery.swift](../src/mac/swift_input/Recovery.swift#L79-L110) が観測した下線と編集状態から、入力を続けるか、元の範囲を再確認するか、古い編集を終了するかを決める。
+Swift 版では [Recovery.swift](../src/mac/swift_input/Recovery.swift)（`observed`） が観測した下線と編集状態から、入力を続けるか、元の範囲を再確認するか、古い編集を終了するかを決める。
 次の新しい入力の置換先と未反映分の復旧は [#174](https://github.com/nissy/Titiq/issues/174)。
 
 ### 同じ表記の学習方針だけを変える
@@ -221,9 +221,9 @@ Swift 版では [Recovery.swift](../src/mac/swift_input/Recovery.swift#L79-L110)
 
 [#165](https://github.com/nissy/Titiq/issues/165) では、文節フォーカスの連動で、右側の同じ数字・同じ読み範囲の全角・半角が実際に変わった場合にだけ、既存の `LiveEdit` に連動結果を残す。以前の表記を再適用せず、明示選択としても扱わない。`IsExplicitLiveChoice` は読み範囲と候補を照合してから補正保護・学習に渡す。右の候補を利用者が改めて選んだら、その操作が優先する。表記を更新しても、読み範囲が一致する手動の区切りは残り、同じ表記・異なる範囲を別に選べる。[両モードの実辞書検査](../src/session/session_test.cc) と [由来・範囲の単体検査](../src/engine/engine_converter_test.cc) がこの違いを検査する。先頭確定後の未編集部分の復元規則は [#169](https://github.com/nissy/Titiq/issues/169) で別に扱う。
 
-[#175](https://github.com/nissy/Titiq/issues/175) では、Session が [`BeginInput`](../src/session/session.cc#L1551-L1594) で入力元の指定と未確定の編集に残る制限を確認してから、[欄離脱時の `SUBMIT`](../src/session/session.cc#L1693-L1700) に `is_private_input` を付ける。
-この順序で、[予測と文節の履歴を読み取り専用にする処理](../src/request/conversion_request.h#L305-L321)と、入力元の保存禁止による補正拒否の更新・学習取消の制限を区別する。
-[文節履歴の保存条件](../src/rewriter/user_segment_history_rewriter.cc#L717-L730)も確認する。
+[#175](https://github.com/nissy/Titiq/issues/175) では、Session が [`BeginInput`](https://github.com/nissy/Titiq/blob/71d02e565/src/session/session.cc#L1551-L1594) で入力元の指定と未確定の編集に残る制限を確認してから、[欄離脱時の `SUBMIT`](https://github.com/nissy/Titiq/blob/71d02e565/src/session/session.cc#L1693-L1700) に `is_private_input` を付ける。
+この順序で、[予測と文節の履歴を読み取り専用にする処理](https://github.com/nissy/Titiq/blob/71d02e565/src/request/conversion_request.h#L305-L321)と、入力元の保存禁止による補正拒否の更新・学習取消の制限を区別する。
+[文節履歴の保存条件](https://github.com/nissy/Titiq/blob/71d02e565/src/rewriter/user_segment_history_rewriter.cc#L717-L730)も確認する。
 保護された変換・予測は、通常の Undo が残した保留中の保存変更も行わない。本文の確定・取消は別に扱う。
 
 応答の `private_input` は Client に制限された操作だと知らせ、非公開の確定を再接続用の Undo 履歴に残さない。再生で未確定の制限を再現できない場合は、表記が一致しても復元を成立させない。明示解除後の新規編集の開始時は、直前の非公開語への学習リンクを切る。

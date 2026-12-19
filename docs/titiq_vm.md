@@ -108,7 +108,7 @@ tools/titiq_vm/e2e_textedit.zsh          # or --pkg=<Titiq.pkg>
 
 Without `--pkg`, the script builds its own arm64 package in the default
 Bazel output base with `-vm` appended. This also applies to `tools/check.zsh`.
-The [default controller](../src/mac/BUILD.bazel#L150-L172) is Objective-C++.
+The [default controller](../src/mac/BUILD.bazel) (`swift_input_enabled`) is Objective-C++.
 For a Swift run, pass the exact [Swift build](../README.md#build) with
 `--pkg=/path/to/Titiq.pkg`. Record the commit, build flags and package
 SHA-256 with the result. A previous build in `src/bazel-bin` has no effect
