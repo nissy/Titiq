@@ -23,7 +23,6 @@ final class SettingsStore: ObservableObject {
 
     private var englishRuleMetadataChanged = false
     private var partialSaveError: String?
-    private var appliedStartup = false
     private var resetPending = false
     @Published private(set) var loaded = false
 
@@ -50,7 +49,6 @@ final class SettingsStore: ObservableObject {
         clearStagedEditorState()
         baseline = current
         values = current
-        markLoginItemApplied()
         resetPending = false
         loaded = true
         error = nil
@@ -71,9 +69,13 @@ final class SettingsStore: ObservableObject {
             return !previous.isEqual(value)
         }
     }
+    /// The login item is the system's, not a config field: updateLoginItem
+    /// alone writes it.
+    private static func isConfigKey(_ key: String) -> Bool { key != "startup" }
+    private var configChanges: [String: Any] { changes.filter { Self.isConfigKey($0.key) } }
     var dirty: Bool { resetPending || !changes.isEmpty }
     func projectedConfig() -> Data? {
-        client.projectedConfig(changes, reset: resetPending, englishRuleSources: englishRuleSourceInputs,
+        client.projectedConfig(configChanges, reset: resetPending, englishRuleSources: englishRuleSourceInputs,
                                externalSourceUnknownFields: pendingExternalUnknownFields)
     }
     @discardableResult func save() -> Bool {
@@ -82,9 +84,7 @@ final class SettingsStore: ObservableObject {
             pendingExternalUnknownFields = nil
             return true
         }
-        var edits = changes
-        edits.removeValue(forKey: "startup")
-        if let failure = client.save(edits, reset: resetPending, englishRuleSources: englishRuleSourceInputs,
+        if let failure = client.save(configChanges, reset: resetPending, englishRuleSources: englishRuleSourceInputs,
                                      externalSourceUnknownFields: pendingExternalUnknownFields) {
             error = failure
             return false
@@ -107,7 +107,7 @@ final class SettingsStore: ObservableObject {
         guard loaded else { return false }
         let saved = client.values()
         let edits = values.filter { key, value in
-            keys.contains(key) && key != "startup" && !(saved[key] as? NSObject ?? NSNull()).isEqual(value)
+            keys.contains(key) && Self.isConfigKey(key) && !(saved[key] as? NSObject ?? NSNull()).isEqual(value)
         }
         guard !edits.isEmpty else { return true }
         if let failure = client.save(edits, reset: false, englishRuleSources: nil,
@@ -133,14 +133,18 @@ final class SettingsStore: ObservableObject {
         values = current
         return true
     }
-    func markLoginItemApplied() { appliedStartup = bool("startup") }
-    func updateLoginItem() -> Bool { updateLoginItem(initial: appliedStartup) }
-
-    func updateLoginItem(initial: Bool) -> Bool {
+    /// Applies the shown login item. The baseline is what the window last took
+    /// from the system, by loading or by a save of other keys (#314): a value
+    /// left as it is follows the system, taken in as both; an edited one is
+    /// written.
+    func updateLoginItem() -> Bool {
         let requested = bool("startup")
         let actual = client.isLoginItemEnabled()
-        if requested == initial {
-            if requested != actual { set("startup", actual) }
+        if requested == ((baseline["startup"] as? NSNumber)?.boolValue ?? false) {
+            if requested != actual {
+                baseline["startup"] = actual
+                values["startup"] = actual
+            }
             return true
         }
         return requested == actual || client.setLoginItemEnabled(requested)

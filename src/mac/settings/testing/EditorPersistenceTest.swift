@@ -9,6 +9,17 @@ private final class UnavailableLoginItemClient: MKSettingsClient {
     override func setLoginItemEnabled(_ enabled: Bool) -> Bool { false }
 }
 
+private final class SystemLoginItemClient: MKSettingsClient {
+    var actual = false
+    var calls = [Bool]()
+    override func isLoginItemEnabled() -> Bool { actual }
+    override func setLoginItemEnabled(_ enabled: Bool) -> Bool {
+        calls.append(enabled)
+        actual = enabled
+        return true
+    }
+}
+
 final class EditorPersistenceTest: XCTestCase {
     @MainActor func testSettingsTransactions() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -18,6 +29,8 @@ final class EditorPersistenceTest: XCTestCase {
         defer { session.shutdown() }
         let file = directory.appendingPathComponent("config1.db")
         checkApplyAfterLoginItemFailure()
+        checkLoginItemAcrossAnAppearanceSave()
+        checkProjectionWithALoginItemEdit()
         try checkRomanAndKeyEditors()
         checkLegacyKeymapEdits()
         try checkRecordedKeys(session)
@@ -166,6 +179,54 @@ final class EditorPersistenceTest: XCTestCase {
         let saved = SettingsStore().table("custom_keymap_table")
         XCTAssertTrue(saved.contains("Ctrl F10"))
         XCTAssertFalse(saved.contains("Ctrl F11"))
+    }
+
+    /// The window is opened with the login item off, the system turns it on,
+    /// and an appearance is saved at once (#314). What the user leaves follows
+    /// the system; what the user sets is written, before or after the save.
+    private func checkLoginItemAcrossAnAppearanceSave() {
+        enum Edit { case none, offAfter, onBefore, onBeforeSystemStaysOff }
+        for edit in [Edit.none, .offAfter, .onBefore, .onBeforeSystemStaysOff] {
+            let client = SystemLoginItemClient()
+            let store = SettingsStore(client: client)
+            XCTAssertFalse(store.bool("startup"), "\(edit)")
+            let original = store.number("appearance_editor_window")
+            if edit == .onBefore || edit == .onBeforeSystemStaysOff { store.set("startup", true) }
+            if edit != .onBeforeSystemStaysOff { client.actual = true }
+            store.set("appearance_editor_window", original == 2 ? 0 : 2)
+            XCTAssertTrue(store.save(only: ["appearance_editor_window"]), "\(edit)")
+            // Taken in from the system, or the user's own edit.
+            XCTAssertTrue(store.bool("startup"), "\(edit)")
+            if edit == .offAfter { store.set("startup", false) }
+            XCTAssertTrue(store.save(), "\(edit)")
+            let expected: (Bool, [Bool]) = switch edit {
+            case .none, .onBefore: (true, [])
+            case .offAfter: (false, [false])
+            case .onBeforeSystemStaysOff: (true, [true])
+            }
+            XCTAssertEqual(client.actual, expected.0, "\(edit)")
+            XCTAssertEqual(client.calls, expected.1, "\(edit)")
+            XCTAssertEqual(store.bool("startup"), expected.0, "\(edit)")
+            XCTAssertFalse(store.dirty, "\(edit)")
+            store.set("appearance_editor_window", original)
+            XCTAssertTrue(store.save(only: ["appearance_editor_window"]))
+        }
+    }
+
+    /// The login item is not part of the config a save would write.
+    private func checkProjectionWithALoginItemEdit() {
+        let store = SettingsStore(client: UnavailableLoginItemClient())
+        let unedited = store.projectedConfig()
+        XCTAssertNotNil(unedited)
+        store.set("startup", !store.bool("startup"))
+        XCTAssertEqual(store.projectedConfig(), unedited)
+        let original = store.number("appearance_editor_window")
+        store.set("appearance_editor_window", original == 2 ? 0 : 2)
+        let both = store.projectedConfig()
+        XCTAssertNotNil(both)
+        XCTAssertNotEqual(both, unedited)
+        store.set("startup", !store.bool("startup"))
+        XCTAssertEqual(store.projectedConfig(), both)
     }
 
     private func checkApplyAfterLoginItemFailure() {
