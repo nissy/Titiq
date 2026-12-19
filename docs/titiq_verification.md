@@ -578,8 +578,9 @@ These fields are optional:
   them (`what`, with the step label first). Each must be exactly one of the
   scenario's own comparisons (#355): not a part of one, not one made twice
   (give the steps different labels), and not a window, key or launch check.
-  A comparison inside `times` is made once per run, so it cannot be a known
-  issue: the scenario fails instead, never hides it.
+  A comparison made more than once, such as one inside `times` that runs
+  twice or more, cannot be a known issue: the scenario fails instead, never
+  hides it.
 - `toggle_pin` (LiveEditor only) chooses the candidate list's menu item for
   the row showing that text, as the person would: it pins the candidate first
   for its reading, or unpins it. The command is the one the menu captures,
@@ -686,7 +687,7 @@ scenario field that the checker does not read, such as a misspelled `require`
 or a LiveEditor-only field in a Session scenario, `"times"`, `"repeat"` or
 `"kana_twice"` that is not a whole number from 1 to 100 (its steps or keys
 would never run, nor have their names read, or would not end), `"times"`
-without a nonempty `steps`, a value a check does not take (such as
+without a nonempty `steps`, a step (nested ones too) that is not an object, a value a check does not take (such as
 `status_tag: true`), a `requires` that is not an
 array of known needs, each once, a `known_issue` whose checks are not each
 exactly one comparison the scenario made, an empty `variants` (the scenario would not run at all), an empty

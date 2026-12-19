@@ -1667,9 +1667,28 @@ class ScriptedScorer final : public mozc::session::ZenzClient {
   const std::string prefer_;
 };
 
+// Each list of steps, nested ones too, holds step objects: anything else
+// would be walked as one, and stop the runner (#355). A nested "steps" that
+// is not a list is left to "times", which names it. Session's runner keeps
+// the same rule (session_matrix.py compile_steps).
+bool StepObjects(id steps) {
+  if (![steps isKindOfClass:NSArray.class]) return false;
+  for (id step in steps) {
+    if (![step isKindOfClass:NSDictionary.class]) return false;
+    id inner = step[@"steps"];
+    if ([inner isKindOfClass:NSArray.class] && !StepObjects(inner)) return false;
+  }
+  return true;
+}
+
+// Only after StepObjects.
 bool HoldsZenz(NSArray *steps) {
   for (NSDictionary *step in steps) {
-    if (step[@"hold_zenz"] || HoldsZenz(step[@"steps"])) return true;
+    id inner = step[@"steps"];
+    if (step[@"hold_zenz"] ||
+        ([inner isKindOfClass:NSArray.class] && HoldsZenz(inner))) {
+      return true;
+    }
   }
   return false;
 }
@@ -1909,6 +1928,7 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
   const auto known = KnownChecks(known_issue);
   // A usable "variants" was expanded before the run: what is left lists none.
   if (use(@"variants")) DefinitionError("variants lists at least one configuration");
+  if (steps && !StepObjects(steps)) DefinitionError("steps lists step objects");
   for (NSString *field in scenario) {
     if (![used containsObject:field]) DefinitionError("unknown scenario field " + Str(field));
   }

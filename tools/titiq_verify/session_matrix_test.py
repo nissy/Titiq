@@ -171,6 +171,13 @@ class SessionMatrixTest(unittest.TestCase):
       want[name] = 'requires lists known needs once each: zenz'
     cases.append({'name': 'times_without_steps', 'steps': [{'type': 'a'}, {'times': 2}, check]})
     want['times_without_steps'] = 'times repeats a nonempty list of steps'
+    cases.append({'name': 'times_null_steps',
+                  'steps': [{'type': 'a'}, {'times': 2, 'steps': None}, check]})
+    want['times_null_steps'] = 'times repeats a nonempty list of steps'
+    for label, steps in {'null_step': [{'type': 'a'}, {'times': 2, 'steps': [None]}, check],
+                         'text_step': [{'type': 'a'}, 'Space', check], 'null': None}.items():
+      cases.append({'name': f'steps_{label}', 'steps': steps})
+      want[f'steps_{label}'] = 'steps lists step objects'
     # The ordinary ones.
     cases += [{'name': 'repeat_two', 'steps': [{'type': 'a'}, {'key': 'Left', 'repeat': 2}, check]},
               {'name': 'kana_once', 'steps': [{'type': 'a'}, {'kana_twice': 1}, check]},

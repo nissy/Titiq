@@ -198,6 +198,10 @@ def compile_steps(steps, case):
   Every name a step gives must be read here; a misspelled name would
   otherwise be skipped, and its check never run (#313).
   """
+  # Each one a step object: anything else would stop the runner (#355).
+  # live_editor_qa.mm StepObjects keeps the same rule.
+  if not isinstance(steps, list) or not all(isinstance(step, dict) for step in steps):
+    raise ValueError('steps lists step objects')
   lines = case.lines
   for given in steps:
     step = ReadStep(given)

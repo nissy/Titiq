@@ -63,6 +63,17 @@ for label, need in {'capital': ['Zenz'], 'text': 'zenz', 'substring': 'notzenz',
 CASES['times_without_steps'] = ({'steps': [{'type': 'ka'}, {'check': {'marked': 'か'}},
                                            {'times': 2}]},
                                 'times repeats a nonempty list of steps')
+CASES['times_null_steps'] = ({'steps': [{'type': 'ka'}, {'check': {'marked': 'か'}},
+                                        {'times': 2, 'steps': None}]},
+                             'times repeats a nonempty list of steps')
+# A step that is not a step object, also inside times and next to hold_zenz.
+for label, steps in {'null_step': [{'type': 'ka'}, {'check': {'marked': 'か'}},
+                                   {'times': 2, 'steps': [None]}],
+                     'held_null_step': [{'type': 'ka'}, {'check': {'marked': 'か'}},
+                                        {'times': 1, 'steps': [None, {'hold_zenz': 'か'}]}],
+                     'text_step': [{'type': 'ka'}, 'Space', {'check': {'marked': 'か'}}],
+                     'null': None}.items():
+  CASES[f'steps_{label}'] = ({'steps': steps}, 'steps lists step objects')
 FAILING = [{'type': 'ka'}, {'check': {'marked': 'き'}}]
 MISSED = 'check: composition shows き'
 SHAPE = 'known_issue gives why and the exact checks it expects to fail'
