@@ -1503,8 +1503,13 @@ void RunSteps(NSArray *steps) {
     // still in progress, so the next key is typed during it (#293).
     if (use(@"wait_zenz_held")) WaitZenzHeld([use(@"wait_zenz_held") doubleValue]);
     if (use(@"times")) {
-      // Steps that never run would never have their names read either.
-      const int times = [use(@"times") intValue];
+      // Steps that never run would never have their names read either. Only a
+      // whole number counts: not "2", 1.5 or true.
+      id given = use(@"times");
+      const bool whole = [given isKindOfClass:NSNumber.class] &&
+                         CFGetTypeID((__bridge CFTypeRef)given) != CFBooleanGetTypeID() &&
+                         [given doubleValue] == [given intValue];
+      const int times = whole ? [given intValue] : 0;
       if (times < 1) DefinitionError("times runs its steps at least once");
       NSArray *inner = use(@"steps");
       for (int i = 0; i < times; ++i) RunSteps(inner);
@@ -1815,6 +1820,8 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
   NSArray *user_words = use(@"user_words");
   NSNumber *width_given = use(@"width");
   NSDictionary *known_issue = use(@"known_issue");
+  // A usable "variants" was expanded before the run: what is left lists none.
+  if (use(@"variants")) DefinitionError("variants lists at least one configuration");
   for (NSString *field in scenario) {
     if (![used containsObject:field]) DefinitionError("unknown scenario field " + Str(field));
   }
@@ -2174,7 +2181,9 @@ int main(int argc, char **argv) {
     NSMutableArray *expanded = [NSMutableArray array];
     for (NSDictionary *s in scenarios) {
       NSDictionary *variants = s[@"variants"];
-      if (![variants isKindOfClass:NSDictionary.class]) {
+      // Anything else stays, and RunScenario refuses it: an empty list would
+      // otherwise drop the scenario without a word.
+      if (![variants isKindOfClass:NSDictionary.class] || variants.count == 0) {
         [expanded addObject:s];
         continue;
       }

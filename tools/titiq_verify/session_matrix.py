@@ -70,7 +70,9 @@ DEFAULTS = {'live_conversion': True, 'zenz': False, 'spelling_correction': True,
 def expand_variants(scenarios):
   for s in scenarios:
     variants = s.get('variants')
-    if not variants:
+    # Anything else stays, and compile_case refuses it: an empty list would
+    # otherwise drop the scenario without a word.
+    if not isinstance(variants, dict) or not variants:
       yield s
       continue
     for name in sorted(variants):
@@ -121,6 +123,8 @@ def compile_case(scenario):
   try:
     case.lines = config_lines({**DEFAULTS, **scenario.get('config', {})})
     case.lines.append(f'SEND_KEY{T}ON')
+    if 'variants' in scenario:
+      raise ValueError('variants lists at least one configuration')
     compile_steps(scenario.get('steps', []), case)
     unknown = sorted(set(scenario) - scenario.read)
     if unknown:
@@ -178,7 +182,8 @@ def compile_steps(steps, case):
       lines.append(f"WAIT_ZENZ{T}{step['wait_zenz']}")
     if 'times' in step:
       # Steps that never run would never have their names read either.
-      if not isinstance(step['times'], int) or step['times'] < 1:
+      # Only a whole number counts: not "2", 1.5 or true.
+      if type(step['times']) is not int or step['times'] < 1:
         raise ValueError('times runs its steps at least once')
       inner = step['steps']
       for _ in range(step['times']):

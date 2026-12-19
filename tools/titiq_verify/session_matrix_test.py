@@ -134,15 +134,19 @@ class SessionMatrixTest(unittest.TestCase):
              {'name': 'zero', 'steps': [{'type': 'a'}, check,
                                         {'times': 0, 'steps': [{'chek': {'marked': 'あ'}}]}]},
              {'name': 'text', 'steps': [{'type': 'a'}, check, {'times': '2', 'steps': [check]}]},
+             {'name': 'true', 'steps': [{'type': 'a'}, check, {'times': True, 'steps': [check]}]},
+             {'name': 'no_variant', 'variants': {}, 'steps': [{'type': 'a'}, check]},
              {'name': 'described', 'description': 'a note', 'steps': [{'type': 'a'}, check]}]
     reports, _, out = self.run_cases(
         cases, {'require': 'FAIL', 'width': 'FAIL', 'zero': 'FAIL', 'text': 'FAIL',
-                'described': 'PASS'})
+                'true': 'FAIL', 'no_variant': 'FAIL', 'described': 'PASS'})
+    self.assertEqual(reports['true']['reason'], 'times runs its steps at least once')
+    self.assertEqual(reports['no_variant']['reason'], 'variants lists at least one configuration')
     self.assertEqual(reports['text']['reason'], 'times runs its steps at least once')
     self.assertEqual(reports['require']['reason'], 'unknown scenario field require')
     self.assertEqual(reports['width']['reason'], 'unknown scenario field width')
     self.assertEqual(reports['zero']['reason'], 'times runs its steps at least once')
-    for name in ('require', 'width', 'zero', 'text'):
+    for name in ('require', 'width', 'zero', 'text', 'true', 'no_variant'):
       self.assertFalse((out / name / 'input.tsv').exists())
 
   def test_mixed_checks_report_only_comparisons_and_identify_omissions(self):

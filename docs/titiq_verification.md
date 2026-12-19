@@ -673,11 +673,13 @@ does a check that compares nothing, such as `below` with nothing to place. A
 scenario that compares nothing (no check, or an empty `check`) fails. So does
 a step with a name the step does not read, such as a misspelled `chek`, a
 scenario field that the checker does not read, such as a misspelled `require`
-or a LiveEditor-only field in a Session scenario, `"times"` below 1 (its steps
-would never run, nor have their names read), an empty `candidates_start`, and
-an unknown check. `comment` is the one name kept for notes, and `description`
-for the scenario. Session refuses such scenarios the same way, before it
-starts. Both checkers print line breaks in a value or a scenario name as `\n`,
+or a LiveEditor-only field in a Session scenario, `"times"` that is not a
+whole number of at least 1 (its steps would never run, nor have their names
+read), an empty `variants` (the scenario would not run at all), an empty
+`candidates_start`, and an unknown check. `comment` is the one name kept for
+notes, and `description` for the scenario. Session refuses such scenarios the
+same way, before it starts, except an empty `candidates_start`, which fails
+when it is compared. Both checkers print line breaks in a value or a scenario name as `\n`,
 so that each verdict stays on its own line for verify.zsh to count (#317).
 These are mistakes in the scenario: `known_issue` cannot hide them, and they
 end with status 2, so a parallel run does not retry them (#313).
