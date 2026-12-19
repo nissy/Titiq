@@ -44,14 +44,17 @@ decides the answer cannot be loosened beside the code:
                 higher number, in the same file, or in the file Git finds it
                 renamed to (a file not yet added too) on the same text
                 (file_length, whose text is empty, by the file alone), and
-                only once the line of the base's key is gone from that file.
+                and, on a new text, only once a line of the old text has gone
+                from its file (another of the same text may stay).
                 Each key of the base is taken once and the pairs are found
                 as a whole, so the order of the keys decides nothing. A base
                 with no baseline admits none.
   commands      Every swiftlint: command is one the base has in that file
                 (under its old name if renamed): the same command and rules,
                 on the same line for this, next and previous. A rule added
-                to one, or one reused for another line, is new.
+                to one, or one reused for another line, is new. A disable or
+                enable without this, next or previous is matched without its
+                place: none is in the tree, and #360 removes them all.
   configuration A .swiftlint.yml in any case, anywhere, is what it was at the
                 base, and one the base has is still there.
 
@@ -196,10 +199,13 @@ def renames(base):
     env = dict(os.environ, GIT_INDEX_FILE=os.path.join(scratch, 'index'))
     if os.path.exists(index):
       shutil.copyfile(index, env['GIT_INDEX_FILE'])
-    new = git('ls-files', '-z', '--others', '--exclude-standard')
+    # Only Swift files hold violations; file names are taken as they are.
+    new = [n for n in git('ls-files', '-z', '--others', '--exclude-standard').split(b'\0')
+           if n.endswith(b'.swift')]
     if new:
-      git('add', '-N', '--pathspec-from-file=-', '--pathspec-file-nul', env=env, stdin=new)
-    fields = git('diff', '-M', '--name-status', '-z', '--diff-filter=R', base, '--',
+      git('add', '-N', '--pathspec-from-file=-', '--pathspec-file-nul',
+          env=dict(env, GIT_LITERAL_PATHSPECS='1'), stdin=b'\0'.join(new) + b'\0')
+    fields = git('diff', '-M', '--name-status', '-z', '--diff-filter=R', base, '--', '*.swift',
                  env=env).decode('utf-8')
   finally:
     shutil.rmtree(scratch)
@@ -209,20 +215,28 @@ def renames(base):
   return {fields[i + 1]: fields[i + 2] for i in range(0, len(fields), 3)}
 
 
-def lines(path):
-  """The lines of a file in the work tree, stripped; none if it is gone."""
+def count(text, lines):
+  return sum(1 for line in lines.split('\n') if line.strip() == text)
+
+
+def left_by(old, ref):
+  """Whether fewer lines of old's text are in its file now than at ref: one
+  of them went, so old's violation may have moved. Another line of the same
+  text that stays (a method of the same name in another type) keeps none."""
   try:
-    with open(path, encoding='utf-8') as source:
-      return {line.strip() for line in source.read().split('\n')}
+    with open(old[0], encoding='utf-8') as source:
+      now = source.read()
   except FileNotFoundError:
-    return set()
+    now = ''
+  return count(old[2], now) < count(old[2], at_base(ref, old[0]) or '')
 
 
-def same_place(old, new, moved):
+def same_place(old, new, moved, ref):
   """Whether the key new may be where the base's key old was: of one rule,
   in the same file or the one Git finds it renamed to, on the same text
-  there (file_length has none), and, on a new text, with the old line gone,
-  so that a fixed violation cannot hand its place to a new one beside it."""
+  there (file_length has none), and, on a new text, with a line of the old
+  text gone from its file since ref, so that a fixed violation cannot hand
+  its place to a new one beside it."""
   if old[1] != new[1]:
     return False
   if old[0] == new[0]:
@@ -230,7 +244,7 @@ def same_place(old, new, moved):
   elif moved.get(old[0]) != new[0] or old[1] != 'file_length' and old[2] != new[2]:
     return False
   # A new text: the old line must be gone, or it is still where it was.
-  return old[1] == 'file_length' or old[2] == new[2] or old[2] not in lines(new[0])
+  return old[1] == 'file_length' or old[2] == new[2] or left_by(old, ref)
 
 
 def no_worse(item, before):
@@ -239,7 +253,7 @@ def no_worse(item, before):
   return item['reason'] == before['reason']
 
 
-def against(listed, base, moved):
+def against(listed, base, moved, ref):
   """Returns how the baseline goes beyond the one at the base."""
   if base is None:
     return ['a baseline the base does not have; during phase 2-C compare with the '
@@ -255,7 +269,7 @@ def against(listed, base, moved):
   # augmenting paths), so the order of the keys decides nothing.
   def place(k, seen):
     for old in gone:
-      if old in seen or not (same_place(old, k, moved) and no_worse(listed[k], base[old])):
+      if old in seen or not (same_place(old, k, moved, ref) and no_worse(listed[k], base[old])):
         continue
       seen.add(old)
       if old not in taken or place(taken[old], seen):
@@ -371,8 +385,8 @@ def move(listed, current, moves):
         fail('already listed: %s' % (new,))
       if k in current:
         fail('still a violation where it was: %s' % (k,))
-      if k[1] != 'file_length' and k[2] in lines(k[0]):
-        fail('still where it was: %s' % (k,))
+      if k[1] != 'file_length' and not left_by(k, 'HEAD'):
+        fail('still where it was (no line of its text gone since HEAD): %s' % (k,))
       item = moved.pop(k)
       if new in current:
         moved[new] = dict(item, file=new[0], text=new[2])
@@ -418,7 +432,7 @@ def main():
   if command == 'check':
     base, moved = args[3], renames(args[3])
     text = at_base(base, baseline)
-    problems += against(listed, None if text is None else read(baseline, text), moved)
+    problems += against(listed, None if text is None else read(baseline, text), moved, base)
     problems += commands(root, files, base, moved) + configurations(base)
   for problem in problems + (fixed if command == 'check' else []):
     print(problem, file=sys.stderr)

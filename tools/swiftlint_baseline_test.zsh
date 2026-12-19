@@ -107,6 +107,9 @@ git add -A
 expect "the same when Git sees no rename" fail
 settle
 expect "the move left the baseline, once merged" pass
+git reset -q --hard HEAD~1   # back to before the move
+git tag -f base >/dev/null
+print '[{"from": ["src/sample.swift", "func both(x: Int) {"], "to": ["src/moved.swift", "func renamed(x: Int) {"]}]' > moves.json
 cp listed.json baseline.json
 print -l -- "$(fn renamed 12 60)" > src/moved.swift
 expect "move with a worse complexity" fail move moves.json
@@ -240,7 +243,19 @@ edit "[i.update(text='func grown(value: Int) {') for i in d]"
 expect "a place taken while the old line is there" fail
 sample "$(gn grown 11 60)"
 expect "the same once the old line is gone" pass
-git reset -q --hard base~1
+# Another line of the same text that stays, a method of another type, does
+# not hold the place.
+sample "$(gn both 11 60)" 'struct Other {' "$(gn both 0 0)" '}'
+git checkout -q baseline.json
+settle
+sample "$(gn grown 11 60)" 'struct Other {' "$(gn both 0 0)" '}'
+print '[{"from": ["src/sample.swift", "func both(value: Int) {"], "to": ["src/sample.swift", "func grown(value: Int) {"]}]' > moves.json
+expect "a rename beside a method of the old name" pass move moves.json
+expect "a rename beside a method of the old name, against the base" pass
+print 'untracked' > ':odd name.swift'
+expect "an untracked file named like a pathspec" pass
+rm ':odd name.swift'
+git reset -q --hard base~2   # before the two bases above
 git tag -f base >/dev/null
 # A file moved with mv alone, not yet added, is a rename too.
 mv src/sample.swift src/other.swift
@@ -260,6 +275,17 @@ sample "$(fn both 11 60)" 'let value = 1 as Any' 'let number = (value as? Int) ?
 expect "a command reused for another rule" fail
 sample "$(fn both 11 60)" 'let value = 1 as Any' 'let number = (value as? Int) ?? 0' 'let other = value as! String  // swiftlint:disable:this force_cast'
 expect "a command moved to another line" fail
+# A rule added to a command on the same line hides a listed violation; write
+# then drops it as fixed, and only the command tells.
+sample "$(fn both 11 60)" 'let value = 1 as Any' '// swiftlint:disable:next force_cast' 'let ab = value as! Int'
+rm baseline.json
+run write >/dev/null
+settle
+sample "$(fn both 11 60)" 'let value = 1 as Any' '// swiftlint:disable:next force_cast identifier_name' 'let ab = value as! Int'
+run write >/dev/null
+expect "a rule added to a command, on the same line" fail
+git reset -q --hard base~1
+git tag -f base >/dev/null
 sample "$(fn both 11 60)" 'let value = 1 as Any' 'let number = (value as? Int) ?? 0'
 expect "a command removed" pass
 sample "$(fn both 11 60)" 'let value = 1 as Any' 'let number = value as! Int  // swiftlint:disable:this force_cast'
