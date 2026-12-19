@@ -429,13 +429,9 @@ extension UndoSafetyTests {
             try rig.activate(doc)
         }
         try rig.press(.enter)
-        #expect(!doc.text.contains("とうきょう") && !doc.text.contains("日本"), note)
-        #expect(doc.text.hasPrefix("にほん") && doc.mark == nil, note)
-        if route == .inPlace {
-            // The recovered preview is committed as shown. The session has no
-            // reading left, so Enter then goes to the application.
-            #expect(doc.text == (answer == .sameReading ? "にほん" : "にほん\n"), note)
-        }
+        // Every route commits the recovered preview as shown, once. The
+        // session has no reading left, so Enter then goes to the application.
+        #expect(doc.text == (answer == .sameReading ? "にほん" : "にほん\n") && doc.mark == nil, note)
     }
 
     // Canonically equivalent is not the same text: が and か with a voiced
