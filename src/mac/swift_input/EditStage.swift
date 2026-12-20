@@ -138,7 +138,7 @@ enum EditStage {
     // What a key finds that comes before an answer is written (#258).
     @MainActor
     func unwritten(_ evidence: EditEvidence) -> Unwritten {
-        guard evidence.selected == nil else { return .none }
+        if let selected = evidence.selected { return holdsReading(evidence) ? .converts(selected) : .none }
         switch self {
         case .planned(.remainder, _): return .none
         case .planned(let prior, let write):
@@ -150,6 +150,17 @@ enum EditStage {
         case .host(_, _, .external, .applyReply): return evidence.outOfStep ? .endsFirst : .none
         case .unprepared, .preparing, .ready, .host, .sending, .confirmingUndo, .writing, .awaitingReset:
             return .none
+        }
+    }
+    // The session may hold the reading of the selection to be converted,
+    // and the field does not show it yet (#400).
+    @MainActor
+    private func holdsReading(_ evidence: EditEvidence) -> Bool {
+        switch self {
+        case .sending(_, let call): return evidence.outOfStep || call.dispatch == .started
+        case .host(_, _, .observation, _), .host(_, _, .checking, _), .host(_, _, .external, .applyReply), .planned:
+            return evidence.outOfStep
+        case .unprepared, .preparing, .ready, .host, .confirmingUndo, .writing, .awaitingReset: return false
         }
     }
     // What a commit IMK asks for does in this stage (Core.submit).
@@ -182,6 +193,7 @@ enum EditStage {
         // call comes before a request or after the write (#399).
         case .host(_, _, .checking(.afterSelection), _), .host(_, _, .external, .applyReply):
             return evidence.outOfStep
+        case .host where evidence.selected != nil: return holdsReading(evidence)
         // A write that ends with a reset owes it even if the operation retires
         // inside the call: its answer no longer comes back here (#399).
         case .writing(_, _, let write, _):
@@ -244,7 +256,8 @@ enum EditStage {
     func retiredAnswer(_ evidence: EditEvidence) -> Disposition {
         if let answer = context?.disposition { return answer }
         if case .remainder = content { return .consumed }
-        guard content.mark == nil, evidence.reply == nil, evidence.typingTarget == nil else { return .consumed }
+        guard content.mark == nil, evidence.reply == nil, evidence.typingTarget == nil,
+              evidence.selected == nil else { return .consumed }
         switch self {
         case .host(_, _, .observation, _): return .passThrough
         case .sending(_, let call) where call.dispatch == .proposed:
@@ -283,7 +296,8 @@ enum ReplacementPlan {
 // goesOn: the reading the session holds is the one of the mark shown, and the
 // key continues it. endsFirst: the text shown ends, the session is reset and
 // the key starts anew.
-enum Unwritten { case none, goesOn, endsFirst }
+// converts: it holds the reading of a selection, to be compared first.
+enum Unwritten { case none, goesOn, endsFirst, converts(SelectedText) }
 
 // What a second activation of the same field does (EditStage.repeatActivation).
 enum RepeatActivation {

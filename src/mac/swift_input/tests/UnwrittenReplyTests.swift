@@ -144,7 +144,7 @@ struct UnwrittenReplyTests {
         }
         #expect(rig.document.text == text)
         #expect(rig.writes.count == 1)
-        #expect(rig.log.filter { $0 == .reset }.count == (answer == .blockedSplit ? 1 : 0))
+        #expect(rig.log.filter { $0 == .reset }.count == ([.blockedSplit, .tool].contains(answer) ? 1 : 0))
     }
 
     // The field showed another word for an undo's preview: that word is

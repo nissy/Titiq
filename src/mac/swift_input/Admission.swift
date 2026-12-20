@@ -155,6 +155,7 @@ extension Core.Reduction {
         switch (unwritten, next) {
         case (_, .decline): return .finish(.passThrough)
         case (.endsFirst, _): return core.endUnwritten(start(target, trigger, now))
+        case (.converts(let selected), _): return core.continueSelection(selected, start(target, trigger, now))
         case (_, .proceed), (.goesOn, _): return nil
         case (.none, .reset), (.none, .detach):
             let context = start(target, trigger, now)
@@ -187,7 +188,8 @@ struct AdmissionState {
         switch key {
         case .unmapped: .none
         case .character, .shiftCharacter, .backslash, .space, .return, .delete, .escape: unwritten
-        case .eisu, .kana, .other, .directCommand, .tab, .arrow: unwritten == .goesOn ? .endsFirst : unwritten
+        case .eisu, .kana, .other, .directCommand, .tab, .arrow:
+            if case .none = unwritten { .none } else { .endsFirst }
         }
     }
 

@@ -62,7 +62,8 @@ extension Core {
         facts.reply = reply
         facts.fallOutOfStep()
         let (action, held) = holding(.commit(result.text))
-        return write(action, frame, then: .present, held: held)
+        // The session still holds the reading of the mark replaced (#402).
+        return write(action, frame, then: phase.mark == nil ? .present : .reset, held: held)
     }
 
     // What each key does, the same for a key and a modifier (#360).
@@ -85,6 +86,8 @@ extension Core {
         case .space, .return, .character, .escape, .delete, .shiftCharacter,
              .arrow, .tab, .directCommand, .other: break
         }
+        // Only a key that overtook the conversion of a selection has one here.
+        if let selected = facts.selected { return compare(selected, frame) }
         if mode == .direct && key != .directCommand { return delegate(frame) }
         if settings.correctionContext && canReadContext(frame) {
             return send(.testKey, frame)
@@ -193,7 +196,7 @@ extension Core {
         if let selected = facts.selected {
             guard reply.result?.text.isEmpty == false || reply.preedit?.text.isEmpty == false
             else { return finish(frame) }
-            return check(.selection(selected, facts.privacy), .afterSelection, frame)
+            return compare(selected, frame)
         }
         if let url = reply.url, reply.deletion == nil {
             return external(.open(url), frame, then: .applyReply)

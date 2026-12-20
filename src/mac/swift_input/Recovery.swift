@@ -137,9 +137,32 @@ extension Core {
                   let position = MarkedRange(cursor: cursor, in: preview.text) else { return finish(frame) }
             return write(.mark(preview.text, selection: position), frame, then: .finish, preview: original)
         case .afterSelection:
-            guard succeeded, continues(frame), let reply = facts.reply else { return discardSession(frame) }
-            return apply(reply, frame)
+            guard succeeded, continues(frame) else { return leaveSelection(frame) }
+            if let reply = facts.reply { return apply(reply, frame) }
+            // A key that overtook the answer, not sent yet.
+            return mode == .direct ? leaveSelection(frame) : send(.key, frame)
         }
+    }
+
+    // A key overtook the conversion of a selection before its answer was
+    // written: the session goes on only where that selection still is (#400).
+    func continueSelection(_ selected: SelectedText, _ frame: InputContext) -> Step {
+        facts.selected = selected
+        facts.fallOutOfStep()
+        return observe(frame)
+    }
+
+    // Under protection too: the user chose this text, and no other is read.
+    func compare(_ selected: SelectedText, _ frame: InputContext) -> Step {
+        check(.selection(selected, facts.privacy), .afterSelection, frame)
+    }
+
+    // The selection converted is no longer there: its reading is dropped, and
+    // a key that went on from it is typed anew where the caret is now.
+    private func leaveSelection(_ frame: InputContext) -> Step {
+        facts.selected = nil
+        facts.reply = nil
+        return discardSession(frame, then: frame.key == nil || frame.key == .kana ? .finish : .resume)
     }
 
     // A mark that is still where it was proven goes on with this key; any
