@@ -112,6 +112,7 @@ INPUT_DRIVER_SRCS = [
     "EditStage.swift",
     "EditEvidence.swift",
     "Admission.swift",
+    "Completion.swift",
     "FieldSession.swift",
     "Inputs.swift",
     "Interrupted.swift",

@@ -524,27 +524,6 @@ final class Core {
             reply = value
         }
     }
-
-    // The reply to UNDO, for the previewed mark that carries its original.
-    private func approveUndo(_ reply: Reply, of original: Committed, _ prior: EditPhase,
-                             _ context: InputContext) -> Step {
-        guard original.matches(reply), var mark = prior.mark else {
-            return rollback(context, original, disconnected: !reply.sent)
-        }
-        // The session took the commit back either way: the mark no longer
-        // stands for the committed word.
-        mark.releaseOriginal()
-        // UNDO restored a reading other than the previewed one (compared
-        // unit by unit, as every text proof is). Enter would commit a word
-        // never shown: write nothing more, recover the preview and reset (#339).
-        guard reply.preedit.map({ $0.text.utf16.elementsEqual(mark.text.utf16) }) == true else {
-            recover(mark)
-            return discardSession(context)
-        }
-        reconciled(mark)
-        facts.reply = reply
-        return present(context)
-    }
 }
 
 // What a retired operation keeps and leaves (#371).
@@ -582,9 +561,9 @@ private extension Core {
         case (.host(_, let context, let expected, let next), .host(let answer)):
             return answered(answer, expected, context, then: next)
         case (.sending(let prior, let call), .server(_, let answer)):
-            return receive(answer, call, prior, approving: nil)
+            return replied(answer, call, prior, approving: nil)
         case (.confirmingUndo(let mark, let call), .server(_, let answer)):
-            return receive(answer, call, .recovering(mark), approving: mark.original)
+            return replied(answer, call, .recovering(mark), approving: mark.original)
         case (.planned(let prior, let write), .wrote(_, let result)):
             guard state.answered(write.context) else { return .idle }
             return written(write.plan, result, write.context, then: write.next, original: prior.undoTarget)
@@ -592,6 +571,22 @@ private extension Core {
             return wrote(result, prior, write)
         default: return .idle
         }
+    }
+
+    // A host call returned. Only the answer this call asked for ends the
+    // stage, and only then does the edit go on (Completion.swift, #362).
+    func answered(_ answer: HostAnswer, _ expected: HostResult, _ context: InputContext,
+                  then next: FollowUp) -> Step {
+        guard let matched = HostReturn(answer, expected), state.answered(context) else { return .idle }
+        return Reduction(self).answered(matched, context, then: next)
+    }
+
+    // The server answered the request this stage started: the stage ends
+    // before the answer goes on (Completion.swift, #362).
+    func replied(_ answer: ServerAnswer, _ call: Exchange, _ prior: EditPhase,
+                 approving original: Committed?) -> Step {
+        guard state.answered(call.context) else { return .idle }
+        return Reduction(self).replied(answer, call, prior, approving: original)
     }
 
     // The field was prepared for this input, or could not be.
@@ -604,45 +599,6 @@ private extension Core {
         return resume(context)
     }
 
-    // A host call returned. Its answer must be the one this call asked for;
-    // only then does the stage end and the edit go on.
-    func answered(_ answer: HostAnswer, _ expected: HostResult, _ context: InputContext,
-                  then next: FollowUp) -> Step {
-        let resume: () -> Step
-        switch (expected, answer) {
-        case (.settings, .settingsRefreshed(let configuration)): resume = { self.refreshed(configuration, context) }
-        case (.recovery, .recovered(let result)): resume = { self.recovered(result, context, then: next) }
-        case (.observation, .observed(let observation)): resume = { self.observed(observation, context, then: next) }
-        case (.checking(let purpose), .checked(let status)): resume = { self.checked(status, purpose, context) }
-        case (.selection, .readSelection(let protection, let selection)):
-            resume = { self.selected(self.facts.privacy == protection ? selection : .unavailable, context) }
-        case (.presenting, .presented), (.external, .externalDone): resume = { self.advance(context, next) }
-        case (.presentingCandidates(let request), .candidatesPresented(_, let receipt)):
-            resume = {
-                self.candidates.answer(request, receipt)
-                return self.advance(context, next)
-            }
-        case (.scheduling, .scheduled(let id, let succeeded)):
-            resume = { self.scheduled(id, succeeded: succeeded, context) }
-        default: return .idle
-        }
-        guard state.answered(context) else { return .idle }
-        return resume()
-    }
-
-    // The settings a mode switch asked for.
-    func refreshed(_ configuration: InputSettings?, _ context: InputContext) -> Step {
-        guard let configuration, case .mode(let requested) = context.trigger else { return finish(context) }
-        settings = configuration
-        return mode == requested ? finish(context) : observe(context)
-    }
-
-    // A timer that could not be set leaves no reservation behind.
-    func scheduled(_ id: ReservationID, succeeded: Bool, _ context: InputContext) -> Step {
-        if !succeeded { reservations.failed(id) }
-        return finish(context)
-    }
-
     // A write that started returned. A commit stands whatever arrived
     // meanwhile, but not its undo.
     func wrote(_ result: WriteOutcome, _ prior: EditPhase, _ write: PlannedWrite) -> Step {
@@ -653,48 +609,11 @@ private extension Core {
         return written(plan, result, write.context, then: write.next, original: prior.undoTarget,
                        receipt: receipt)
     }
-
-    func receive(_ answer: ServerAnswer, _ call: Exchange, _ prior: EditPhase,
-                 approving original: Committed?) -> Step {
-        guard state.answered(call.context) else { return .idle }
-        guard case .replied(let reply, let protection, let targetValid) = answer else {
-            return cancelled(call, approving: original)
-        }
-        let context = call.context
-        let kind = call.request.kind
-        if !targetValid { return discardSession(context) }
-        if let original { return approveUndo(reply, of: original, prior, context) }
-        if case .testKey = kind, protection == .protected {
-            invalidateAccess(.protected)
-        }
-        if kind.continuesTheEdit, let protection {
-            facts.adopt(protection)
-            if facts.splitPath == .blocked {
-                invalidateAccess(protection)
-                if reply.error == .restoreFailed, phase.mark != nil { return interruptRecovery(context) }
-            }
-        }
-        return received(ServerResponse(call, reply), context, then: call.next)
-    }
-
-    // The request never reached the server.
-    func cancelled(_ call: Exchange, approving original: Committed?) -> Step {
-        let context = call.context
-        let kind = call.request.kind
-        if let original { return rollback(context, original, disconnected: true) }
-        if case .testKey = kind { return send(.key, context) }
-        // The key that asked for any of these is already used.
-        switch kind {
-        case .reconvert, .prepareUndo, .toggleKana: return finish(context)
-        default: break
-        }
-        if context.key != nil && facts.typingTarget == nil { return delegate(context) }
-        return finish(context)
-    }
 }
 
-// The way into the admission flows (Admission.swift), made only by
-// Core.reduce. What the flows change in Core goes through the transitions
+// The way into the admission flows (Admission.swift) and the answers'
+// completions (Completion.swift), made only by Core.reduce, Core.answered
+// and Core.replied. What the flows change in Core goes through the transitions
 // here, which nothing else in the module can reach: it cannot make one
 // (#360).
 extension Core {
@@ -719,6 +638,16 @@ extension Core {
         func hideExpired(_ target: Owner, _ now: UInt64) -> Step { core.hideExpired(target, now) }
         // A click while our write's mark is set: the next proof changes.
         func anchorWrittenMark() -> Bool { core.state.anchorWrittenMark() }
+        func answerCandidates(_ request: CandidateRequestID, _ receipt: CandidateReceipt?) {
+            core.candidates.answer(request, receipt)
+        }
+        func apply(_ configuration: InputSettings) { core.settings = configuration }
+        func reservationFailed(_ id: ReservationID) { core.reservations.failed(id) }
+        // A server result, made only here from the matched call (#370).
+        func respond(_ call: Exchange, _ reply: Reply) -> Step {
+            core.received(ServerResponse(call, reply), call.context, then: call.next)
+        }
+
         // The reserved callback a due notice may run now: one addressed to the
         // active owner's operation, outside any older call (#237, #360, #371).
         func takeCallback(_ notice: DueNotice, addressedTo token: Token) -> Reply.Callback? {
