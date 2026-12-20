@@ -88,6 +88,7 @@ extension Core {
     func harmless() {
         var local = false
         run.callback = { [weak run] in run?.finish() }
+        run.callback = { [weak run, weak self] in run?.finish(self) }
         // candidates.leave()
         let example = "state.enterRecovery(mark)"
     }

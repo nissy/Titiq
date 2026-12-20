@@ -75,7 +75,7 @@ func capturesOwner(_ owner: String, in expression: ExprSyntax) -> Bool {
         while let node = parent {
             if let closure = node.as(ClosureExprSyntax.self) {
                 if let capture = closure.signature?.capture,
-                   capture.items.contains(where: { weakCapture(words($0), owner) }) { break }
+                   capture.items.contains(where: { weakCapture(words($0.with(\.trailingComma, nil)), owner) }) { break }
                 return true
             }
             if node.id == expression.id { break }

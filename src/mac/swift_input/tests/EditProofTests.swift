@@ -7,62 +7,6 @@ import Testing
 
 @MainActor
 struct EditProofTests {
-    // Use real host observations and SDK outcomes throughout. Never substitute
-    // a successful write when the adapter rejected it or could not confirm it.
-    private func dispatch(_ event: Event.Kind, to rig: CoreRig, client: ProofClient,
-                          answer: String? = nil, output: Reply? = nil) throws -> Disposition? {
-        var next = event
-        for _ in 0..<32 {
-            switch rig.step(next) {
-            case .idle: return nil
-            case .finish(let disposition): return disposition
-            case .perform(.prepare(let token)):
-                next = HostAdapter.prepare(client, token: token, current: { rig.core.isCurrent(token) },
-                                           suppressSuggestion: {
-                    client.windowReads += 1
-                    return true
-                }, configure: { _ in
-                    rig.preparedSettings
-                })
-            case .perform(.refreshSettings(let token, let caps)):
-                #expect(caps == rig.core.capabilities)
-                next = .host(token, .settingsRefreshed(rig.preparedSettings))
-            case .perform(.recover(let token, let query)):
-                let result = rig.host.recover(query, client: client) { rig.core.isCurrent(token) }
-                next = .host(token, .recovered(result))
-            case .perform(.observe(let token)):
-                next = .host(token, .observed(rig.host.observe(client) { rig.core.isCurrent(token) }))
-            case .perform(.check(let token, .mark(let span, let protection))):
-                let status = rig.host.verify(client, span, protection: protection) {
-                    rig.core.isCurrent(token)
-                }
-                next = .host(token, .checked(status))
-            case .perform(.send(let request)):
-                guard rig.core.beginRequest(request) else { throw CoreRig.Failure.invalidRequest }
-                if case .resetContext = request.kind {
-                    rig.log.append(.reset)
-                    next = rig.accept(scriptedReply(), for: request)
-                } else if case .key = request.kind, let response = output ?? answer.map({ scriptedReply($0) }) {
-                    rig.log.append(.key)
-                    next = rig.accept(response, for: request)
-                    let hook = rig.duringSend
-                    rig.duringSend = nil
-                    try hook?(rig)
-                } else { throw CoreRig.Failure.unexpectedCommand }
-            case .perform(.write(let plan)):
-                let result = rig.host.apply(plan, to: client, current: { rig.core.isCurrent(plan.token) },
-                                            issue: { rig.core.issuePermit(plan) })
-                next = .wrote(plan, result)
-            case .perform(.present(let token, let presentation)):
-                next = rig.presentationAnswer(token, presentation)
-            case .perform(.check), .perform(.readSelection), .perform(.schedule), .perform(.external),
-                 .openEmptyWordRegister:
-                throw CoreRig.Failure.unexpectedCommand
-            }
-        }
-        throw CoreRig.Failure.unterminated
-    }
-
     private func segment(_ value: String, highlighted: Bool = false, key: String? = nil,
                          scalarCount: UInt32? = nil) -> Reply.Segment {
         Reply.Segment(highlighted: highlighted, value: value,
@@ -80,10 +24,11 @@ struct EditProofTests {
                      replayKeyAfterCommit: nil)
     }
 
-    private func applyMark(_ reply: Reply, to rig: CoreRig, client: ProofClient,
+    private func applyMark(_ reply: Reply, to field: ProofHost,
                            text: String, cursor: Int) throws -> NSAttributedString {
+        let (rig, client) = (field.rig, field.client)
         let writes = client.writes
-        let result = try dispatch(.key(rig.owner, .character), to: rig, client: client, output: reply)
+        let result = try field.run(.key(rig.owner, .character), reply)
         #expect(result == .consumed)
         #expect(client.writes == writes + 1)
         #expect(client.commits == 0)
@@ -111,15 +56,16 @@ struct EditProofTests {
     func focusedClauseUsesTheCurrentReplyRatherThanThePreference(live: Bool, afterPreview: Bool) throws {
         let rig = try CoreRig(live: live)
         let client = ProofClient()
+        let field = ProofHost(rig, client)
         let clauses = [segment("どういう", highlighted: true), segment("こと")]
         if afterPreview {
             let preview = conversion(clauses, cursor: 4, live: true)
-            let mark = try applyMark(preview, to: rig, client: client, text: "どういうこと", cursor: NSNotFound)
+            let mark = try applyMark(preview, to: field, text: "どういうこと", cursor: NSNotFound)
             verifyUnderline(mark, in: 0..<6, focused: false)
             #expect(client.characterAttributeReads == 0)
         }
         let reply = conversion(clauses, cursor: 4, live: false)
-        let mark = try applyMark(reply, to: rig, client: client, text: "どういうこと", cursor: 4)
+        let mark = try applyMark(reply, to: field, text: "どういうこと", cursor: 4)
         verifyUnderline(mark, in: 0..<4, focused: true)
         verifyUnderline(mark, in: 4..<6, focused: false)
         #expect(client.document == "前日本どういうこと後")
@@ -131,13 +77,14 @@ struct EditProofTests {
     func emptyThenMixedAnnotationsUseTheDisplayedRanges(_ live: Bool) throws {
         let rig = try CoreRig(live: live)
         let client = ProofClient()
-        let empty = try dispatch(.key(rig.owner, .character), to: rig, client: client, output: scriptedReply())
+        let field = ProofHost(rig, client)
+        let empty = try field.run(.key(rig.owner, .character), scriptedReply())
         #expect(empty == .consumed)
         #expect(client.writes == 0)
         #expect(client.mark.location == NSNotFound)
         let reply = conversion([segment("a"), segment("bc", highlighted: true), segment("def", scalarCount: 2)],
                                cursor: 0, live: false)
-        let mark = try applyMark(reply, to: rig, client: client, text: "abcdef", cursor: 0)
+        let mark = try applyMark(reply, to: field, text: "abcdef", cursor: 0)
         verifyUnderline(mark, in: 0..<1, focused: false)
         verifyUnderline(mark, in: 1..<3, focused: true)
         verifyUnderline(mark, in: 3..<6, focused: false)
@@ -148,10 +95,11 @@ struct EditProofTests {
     func focusRangeCountsUTF16UnitsAndNoneUsesAThinLine(_ live: Bool) throws {
         let rig = try CoreRig(live: live)
         let client = ProofClient()
+        let field = ProofHost(rig, client)
         let emoji = scriptedReply("😀あ", preeditCursor: 1)
-        _ = try applyMark(emoji, to: rig, client: client, text: "😀あ", cursor: 2)
+        _ = try applyMark(emoji, to: field, text: "😀あ", cursor: 2)
         let reply = conversion([segment("😀"), segment("bc", highlighted: true), segment("def")], cursor: 1, live: false)
-        let mark = try applyMark(reply, to: rig, client: client, text: "😀bcdef", cursor: 2)
+        let mark = try applyMark(reply, to: field, text: "😀bcdef", cursor: 2)
         verifyUnderline(mark, in: 0..<2, focused: false)
         verifyUnderline(mark, in: 2..<4, focused: true)
         verifyUnderline(mark, in: 4..<7, focused: false)
@@ -161,8 +109,9 @@ struct EditProofTests {
     @Test func liveSelectionDoesNotRequireReadingAndDisplayLengthsToAgree() throws {
         let rig = try CoreRig(live: true)
         let client = ProofClient()
+        let field = ProofHost(rig, client)
         let reply = conversion([segment("愛", highlighted: true, key: "あい")], cursor: 2, live: true)
-        let mark = try applyMark(reply, to: rig, client: client, text: "愛", cursor: NSNotFound)
+        let mark = try applyMark(reply, to: field, text: "愛", cursor: NSNotFound)
         verifyUnderline(mark, in: 0..<1, focused: false)
     }
 
@@ -171,10 +120,11 @@ struct EditProofTests {
     @Test func liveOutputThenCompositionRestoresTheSpecifiedSelection() throws {
         let rig = try CoreRig(live: true)
         let client = ProofClient()
+        let field = ProofHost(rig, client)
         let reply = conversion([segment("愛", highlighted: true)], cursor: 1, live: true)
-        let mark = try applyMark(reply, to: rig, client: client, text: "愛", cursor: NSNotFound)
+        let mark = try applyMark(reply, to: field, text: "愛", cursor: NSNotFound)
         verifyUnderline(mark, in: 0..<1, focused: false)
-        _ = try applyMark(scriptedReply("あ"), to: rig, client: client, text: "あ", cursor: 1)
+        _ = try applyMark(scriptedReply("あ"), to: field, text: "あ", cursor: 1)
     }
 
     // mozc_imk_input_controller.mm verifyContinuingComposition/applyEdit:
@@ -183,15 +133,17 @@ struct EditProofTests {
     func delayedHostReportsDuringOrdinaryTyping(live: Bool, laggingRange: Bool) throws {
         let rig = try CoreRig(live: live)
         let client = ProofClient()
+        let field = ProofHost(rig, client)
         client.reportedDocument = "前日本過去の文後"
         if laggingRange { client.reportedMark = NSRange(location: 3, length: 1) }
         for text in ["き", "きょ", "きょう"] {
-            let result = try dispatch(.key(rig.owner, .character), to: rig, client: client, answer: text)
+            let result = try field.key(text)
             #expect(result == .consumed)
             #expect(client.document == "前日本\(text)後")
             #expect(client.mark == NSRange(location: 3, length: text.utf16.count))
         }
-        #expect(client.reads.isEmpty)
+        // The text before the first key, for the converter; never the mark.
+        #expect(client.reads == [NSRange(location: 0, length: 3)])
         #expect(client.writes == 3)
         #expect(client.commits == 0)
         #expect(rig.log == [.key, .key, .key])
@@ -201,9 +153,10 @@ struct EditProofTests {
     func idleWithAnExistingHostMarkDoesNotEatKeystrokes(live: Bool) throws {
         let rig = try CoreRig(live: live)
         let client = ProofClient()
+        let field = ProofHost(rig, client)
         client.mark = NSRange(location: 1, length: 2)
         for text in ["あ", "あい"] {
-            let result = try dispatch(.key(rig.owner, .character), to: rig, client: client, answer: text)
+            let result = try field.key(text)
             #expect(result == .consumed)
             #expect(client.document == "前\(text)後")
         }
@@ -221,11 +174,12 @@ struct EditProofTests {
         let doc = FakeDocument()
         doc.capabilities = try #require(HostAdapter.capabilities(client))
         let rig = try CoreRig(doc, live: live)
-        _ = try dispatch(.key(rig.owner, .character), to: rig, client: client, answer: "きょう")
-        _ = try dispatch(.deactivate(rig.owner), to: rig, client: client)
+        let field = ProofHost(rig, client)
+        _ = try field.key("きょう")
+        _ = try field.run(.deactivate(rig.owner))
         rig.owner = Owner(controller: rig.owner.controller, field: rig.owner.field, activation: ActivationID(2))
-        _ = try dispatch(.activate(rig.owner, live: rig.liveFields), to: rig, client: client)
-        let disposition = try dispatch(.key(rig.owner, .character), to: rig, client: client, answer: "い")
+        _ = try field.run(.activate(rig.owner, live: rig.liveFields))
+        let disposition = try field.key("い")
         #expect(disposition == .passThrough)
         #expect(client.document == "前日本きょう後")
         #expect(client.writes == 1)
@@ -242,19 +196,19 @@ struct EditProofTests {
     func endedMarkUsesOnlyTheNewSelection(live: Bool, returning: Bool) throws {
         let rig = try CoreRig(live: live)
         let client = ProofClient()
+        let field = ProofHost(rig, client)
         client.document = "前後"
         client.selection = NSRange(location: 1, length: 0)
         let original = returning ? "きょう" : "この箸"
-        _ = try dispatch(.key(rig.owner, .character), to: rig, client: client, answer: original)
-        if returning { _ = try dispatch(.deactivate(rig.owner), to: rig, client: client) }
+        _ = try field.key(original)
+        if returning { _ = try field.run(.deactivate(rig.owner)) }
         client.mark = NSRange(location: returning ? NSNotFound : 4, length: 0)
         client.selection = NSRange(location: 4, length: 1)
         if returning {
             rig.owner = Owner(controller: rig.owner.controller, field: rig.owner.field, activation: ActivationID(2))
-            _ = try dispatch(.activate(rig.owner, live: rig.liveFields), to: rig, client: client)
+            _ = try field.run(.activate(rig.owner, live: rig.liveFields))
         }
-        let result = try dispatch(.key(rig.owner, .character), to: rig, client: client,
-                                  answer: returning ? "い" : "あ")
+        let result = try field.key(returning ? "い" : "あ")
         #expect(result == .consumed)
         #expect(client.document == (returning ? "前きょうい" : "前この箸あ"))
         #expect(client.mark == NSRange(location: 4, length: 1))
@@ -270,22 +224,23 @@ struct EditProofTests {
     func modeNoticeKeepsThePreparedFieldAndItsEdit(live: Bool, failure: Bool) throws {
         let rig = try CoreRig(live: live)
         let client = ProofClient()
+        let field = ProofHost(rig, client)
         client.bundle = "com.microsoft.Word"
         client.document = "前後"
         client.selection = NSRange(location: 1, length: 0)
         try rig.deactivate()
         rig.owner = Owner(controller: rig.owner.controller, field: rig.owner.field, activation: ActivationID(2))
-        _ = try dispatch(.activate(rig.owner, live: rig.liveFields), to: rig, client: client)
+        _ = try field.run(.activate(rig.owner, live: rig.liveFields))
         let initial = rig.core.capabilities
         try #require(!initial.contains(.selectedRange))
         try #require(initial.contains(.suppressSuggestion))
-        _ = try dispatch(.key(rig.owner, .character), to: rig, client: client, answer: "あ")
+        _ = try field.key("あ")
         let edit = try #require(rig.core.phase.mark?.version)
         let supportReads = client.supportReads
         client.bundle = "test.field"
         rig.preparedSettings = failure ? nil : InputSettings(
             mode: .hiragana, liveConversion: !live, correctionContext: false, yenAsBackslash: true)
-        _ = try dispatch(.mode(rig.owner, failure ? .direct : .hiragana), to: rig, client: client)
+        _ = try field.run(.mode(rig.owner, failure ? .direct : .hiragana))
         #expect(client.bundleReads == 1)
         #expect(client.windowReads == 1)
         #expect(client.supportReads == supportReads)
@@ -294,7 +249,7 @@ struct EditProofTests {
         #expect(rig.core.settings.yenAsBackslash == !failure)
         #expect(rig.core.mode == .hiragana)
         #expect(rig.core.phase.mark?.version == edit)
-        let answer = try dispatch(.key(rig.owner, .character), to: rig, client: client, answer: "あい")
+        let answer = try field.key("あい")
         #expect(answer == .consumed)
         #expect(client.document == "前あい後")
         #expect(client.mark == NSRange(location: 1, length: 2))
@@ -542,47 +497,24 @@ struct EditProofTests {
         #expect(client.writes == 0)
     }
 
-    // The nested call must use the actual SDK path, including a second
+    // The nested call uses the actual SDK path, including a second
     // observation of the outer mark while setMarkedText is still on stack.
-    private func enter(_ text: String, into client: ProofClient, rig: CoreRig,
-                       expecting target: WriteTarget) -> WriteOutcome? {
-        guard case .perform(.observe(let token)) = rig.step(.key(rig.owner, .character)) else { return nil }
-        func current() -> Bool { rig.core.isCurrent(token) }
-        let observation = rig.host.observe(client, current: current)
-        var step = rig.step(.host(token, .observed(observation)))
-        if case .perform(.check(_, .mark(let span, let protection))) = step {
-            let matches = rig.host.verify(client, span, protection: protection, current: current)
-            step = rig.step(.host(token, .checked(matches)))
-        }
-        guard case .perform(.send(let request)) = step, case .key = request.kind,
-              rig.core.beginRequest(request),
-              case .perform(.write(let plan)) = rig.step(rig.accept(scriptedReply(text), for: request))
-        else { return nil }
-        #expect(plan.target == target)
-        let outcome = rig.host.apply(plan, to: client, current: current) { rig.core.issuePermit(plan) }
-        step = rig.step(.completed(token, .wrote(plan.ordinal, outcome)))
-        if case .perform(.present(_, let shown)) = step { step = rig.step(rig.presentationAnswer(token, shown)) }
-        guard case .finish(.consumed) = step else { return nil }
-        return outcome
-    }
-
     @Test(arguments: [false, true])
     func firstKeyWithoutAReportedMarkAndNestedSecondKey(_ live: Bool) throws {
         let rig = try CoreRig(live: live)
         let client = ProofClient()
+        let field = ProofHost(rig, client)
         client.mark = NSRange(location: NSNotFound, length: NSNotFound)
         let report = HostAdapter.mark(in: client)
         #expect(report == .unavailable)
         let first = try #require(DocumentRange(location: 3, length: 1))
-        var nested: WriteOutcome?
-        client.onWrite = { [weak client] in
-            guard let client else { return }
+        client.onWrite = { [unowned client, unowned field] in
             client.onWrite = nil
-            nested = enter("あい", into: client, rig: rig, expecting: .mark(first))
+            do { #expect(try field.key("あい") == .consumed) } catch { Issue.record(error) }
         }
-        let outer = enter("あ", into: client, rig: rig, expecting: .noMark)
-        #expect(outer == .targetChanged)
-        #expect(nested == .confirmed)
+        #expect(try field.key("あ") == .consumed)
+        #expect(field.writes == [.init(target: .mark(first), outcome: .confirmed),
+                                 .init(target: .noMark, outcome: .targetChanged)])
         #expect(client.writes == 2)
         #expect(client.document == "前日本あい後")
         #expect(client.mark == NSRange(location: 3, length: 2))
@@ -624,12 +556,13 @@ extension EditProofTests {
     func repeatedActivationDuringReturnKeepsTheCommit(live: Bool) throws {
         let rig = try CoreRig(live: live)
         let client = ProofClient()
+        let field = ProofHost(rig, client)
         client.document = "前後"
         client.selection = NSRange(location: 1, length: 0)
-        _ = try dispatch(.key(rig.owner, .character), to: rig, client: client, answer: "きょう")
-        _ = try dispatch(.deactivate(rig.owner), to: rig, client: client)
+        _ = try field.key("きょう")
+        _ = try field.run(.deactivate(rig.owner))
         rig.owner = Owner(controller: rig.owner.controller, field: rig.owner.field, activation: ActivationID(2))
-        _ = try dispatch(.activate(rig.owner, live: rig.liveFields), to: rig, client: client)
+        _ = try field.run(.activate(rig.owner, live: rig.liveFields))
         rig.duringSend = { driver in
             client.onRead = {
                 client.onRead = nil
@@ -641,8 +574,7 @@ extension EditProofTests {
                 }
             }
         }
-        let answer = try dispatch(.key(rig.owner, .return), to: rig, client: client,
-                                  output: scriptedReply(commit: "今日", undoID: 47))
+        let answer = try field.run(.key(rig.owner, .return), scriptedReply(commit: "今日", undoID: 47))
         #expect(answer == .consumed)
         #expect(client.onRead == nil)
         #expect(client.document == "前今日後")
