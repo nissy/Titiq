@@ -36,18 +36,6 @@
   "value": 14
  },
  {
-  "file": "src/mac/swift_input/tests/GeneratedSequenceTests.swift",
-  "rule": "cyclomatic_complexity",
-  "text": "private func replay(_ strokes: [Stroke], live: Bool) throws -> Mismatch? {",
-  "value": 25
- },
- {
-  "file": "src/mac/swift_input/tests/GeneratedSequenceTests.swift",
-  "rule": "function_body_length",
-  "text": "private func replay(_ strokes: [Stroke], live: Bool) throws -> Mismatch? {",
-  "value": 101
- },
- {
   "file": "src/mac/swift_input/tests/InterruptedTests.swift",
   "rule": "cyclomatic_complexity",
   "text": "fileprivate func checkSeparateSelection(live: Bool, host: Host) throws {",
@@ -90,36 +78,6 @@
   "reason": "Tuples should have at most 2 members"
  },
  {
-  "file": "src/mac/swift_input/tests/MatrixCases.swift",
-  "rule": "nesting",
-  "text": "enum Candidate: String, Decodable, Sendable {",
-  "reason": "Types should be nested at most 1 level deep"
- },
- {
-  "file": "src/mac/swift_input/tests/MatrixCases.swift",
-  "rule": "nesting",
-  "text": "enum Operation: String, Decodable, Sendable {",
-  "reason": "Types should be nested at most 1 level deep"
- },
- {
-  "file": "src/mac/swift_input/tests/MatrixReplayTests.swift",
-  "rule": "cyclomatic_complexity",
-  "text": "@MainActor func makeRig(firstChoice: Bool) throws -> CoreRig {",
-  "value": 13
- },
- {
-  "file": "src/mac/swift_input/tests/MatrixReplayTests.swift",
-  "rule": "cyclomatic_complexity",
-  "text": "private func exercise(_ item: MatrixCase, list: Bool = false,",
-  "value": 28
- },
- {
-  "file": "src/mac/swift_input/tests/MatrixReplayTests.swift",
-  "rule": "function_body_length",
-  "text": "private func exercise(_ item: MatrixCase, list: Bool = false,",
-  "value": 87
- },
- {
   "file": "src/mac/swift_input/tests/RecoveryTests.swift",
   "rule": "file_length",
   "text": "",
@@ -160,24 +118,6 @@
   "rule": "type_body_length",
   "text": "struct CombinedCommitTests {",
   "value": 368
- },
- {
-  "file": "src/mac/swift_input/tests/TransitionTests.swift",
-  "rule": "cyclomatic_complexity",
-  "text": "private func trace(_ rig: CoreRig, _ input: Event.Kind, _ path: [(Phase, Wait)],",
-  "value": 21
- },
- {
-  "file": "src/mac/swift_input/tests/TransitionTests.swift",
-  "rule": "function_body_length",
-  "text": "private func interrupt(_ rig: CoreRig, token: Token? = nil,",
-  "value": 54
- },
- {
-  "file": "src/mac/swift_input/tests/TransitionTests.swift",
-  "rule": "function_body_length",
-  "text": "private func trace(_ rig: CoreRig, _ input: Event.Kind, _ path: [(Phase, Wait)],",
-  "value": 69
  },
  {
   "file": "src/mac/swift_input/tests/UndoSafetyTests.swift",
