@@ -132,6 +132,8 @@ final class Executor<Host: ExecutorHost> {
 
     private func current(_ token: Token, _ sender: AnyObject) -> Bool { client === sender && core.isCurrent(token) }
 
+    // Each effect goes to what carries it out; splitting the list would remove no decision.
+    // swiftlint:disable:next cyclomatic_complexity - a closed list, each kind handed on (#360)
     private func execute(_ effect: Effect, _ sender: AnyObject, _ key: Host.Key?) -> Event.Kind {
         func valid(_ token: Token) -> Bool { current(token, sender) }
         let adapter = HostAdapter(capabilities: core.capabilities, secureInput: host.secureInput)

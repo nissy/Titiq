@@ -92,26 +92,8 @@ check_version() {
 stage_swiftlint() {
   need swiftlint || return 1
   check_version swiftlint $SWIFTLINT_VERSION "$(swiftlint version 2>/dev/null || true)"
-  # The same file list as CI: tracked and untracked, not ignored.
-  local out f
-  local -a files
-  out=$(git -C $ROOT ls-files -z --cached --others --exclude-standard -- '*.swift') || return 1
-  for f in ${(0)out}; do
-    [[ -e $ROOT/$f ]] && files+=$f   # skip files deleted in the work tree
-  done
-  if (( ! ${#files} )); then
-    note "no Swift files"
-    return 0
-  fi
-  # The violations that wait for #360 are in the baseline; any other fails.
-  # Its rules are in swiftlint_baseline.py, which CI runs too. It holds the
-  # baseline, swiftlint: commands and configuration to the merge base.
-  local python merge_base
-  python=$(find_python) || return 1
-  zsh -f "$HERE/swiftlint_baseline_test.zsh" "$python" >/dev/null || return 1
-  merge_base=$(git -C $ROOT merge-base HEAD $base) || return 1
-  (cd $ROOT && print -rn -- ${(pj:\0:)files} |
-    "$python" -I tools/swiftlint_baseline.py check swiftlint tools/swiftlint_baseline.json $merge_base)
+  zsh -f "$HERE/check_swiftlint_test.zsh" >/dev/null || return 1
+  (cd $ROOT && zsh -f tools/check_swiftlint.zsh)
 }
 
 buildifier_version() {

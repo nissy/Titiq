@@ -227,28 +227,19 @@ macOS VMs run already (the most macOS allows).
 SwiftLint and buildifier come from Homebrew. The script warns when their
 versions differ from SwiftLint 0.61.0 and buildifier 10.2.0.
 
-SwiftLint runs strict with the default rules. Until #360 fixes them, the
-violations that were there are listed in `tools/swiftlint_baseline.json` and
-judged by `tools/swiftlint_baseline.py`: a new violation fails, a listed number
-(complexity, parameters, length) may not rise, and a number that fell must be
-recorded in the same change with `swiftlint_baseline.py write` (#361). A
-safety check that makes a listed function longer splits it by responsibility
-in that change; nothing is added to the baseline.
-
-The SwiftLint stage also holds the change to the merge base with `--base`
-(#361): the baseline may not list more or higher than the base's (a rename
-keeps its place, as `swiftlint_baseline.py move` gives it, when it stays in
-its file with a line of the old text gone, or Git finds the file renamed and
-the text is the same), every `swiftlint:` command must be one the base has in
-that file, reaching the same line with the same rules (a range `disable` or
-`enable` is matched without its place; none is in the tree), and every `.swiftlint.yml`,
-in any case, must be as at the base. The script, `check.zsh` and the workflow
-run as the change has them, so review watches changes to them.
-A merge base with no baseline admits none, so during phase 2-C compare with
-the integration branch (`--base=origin/codex/feature-swift-phase2c`): `main`
-has no baseline yet. The manual CI does the same with its `state_base` input.
-These checks run locally and in the manual CI; without branch protection they
-cannot stop a merge made directly on GitHub.
+SwiftLint runs strict with the default rules on every Swift file
+(`tools/check_swiftlint.zsh`): any violation fails, and a `.swiftlint.yml` has
+no effect. The only exceptions are the `swiftlint:` commands listed in
+`tools/swiftlint_exceptions.txt`, each with its reason in the source: four
+switches over a closed list that hand each kind on, where splitting the list
+would remove no decision (#360), and the length of `InputState.swift` and `Core`, which
+keep several private records in step (#386). A command that is not listed or
+has moved, and a listed one that is gone, fail. An entry added to the list
+passes, so review watches changes to the list and to the script. Solve a new violation by
+responsibility; an exception needs the user's decision.
+The length of `InputState.swift` has no automatic limit, so review watches what
+is added to it. The manual CI runs the same script; without branch protection
+neither can stop a merge made directly on GitHub.
 
 ### Swift and Session state ownership
 

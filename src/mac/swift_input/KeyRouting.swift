@@ -306,6 +306,7 @@ extension Core {
         MarkedRange(location: selection.location + offset, length: selection.length, in: text)
     }
 
+    // swiftlint:disable:next cyclomatic_complexity - a closed list, each kind handed on (#360)
     func advance(_ frame: InputContext, _ next: FollowUp) -> Step {
         switch next {
         case .finish: return finish(frame)

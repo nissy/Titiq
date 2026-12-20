@@ -1,0 +1,9 @@
+# The only swiftlint: commands in the tree (tools/check_swiftlint.zsh). The user
+# decided on them on 2026-12-20 (#360, #386); ask before adding one.
+# file | command | the declaration it is for
+src/mac/swift_input/Executor.swift | disable:next cyclomatic_complexity | private func execute(_ effect: Effect, _ sender: AnyObject, _ key: Host.Key?) -> Event.Kind {
+src/mac/swift_input/InputState.swift | disable file_length
+src/mac/swift_input/InputState.swift | disable:next type_body_length | final class Core {
+src/mac/swift_input/KeyRouting.swift | disable:next cyclomatic_complexity | func advance(_ frame: InputContext, _ next: FollowUp) -> Step {
+src/mac/swift_input/MozcLink.swift | disable:next cyclomatic_complexity | func classify(_ event: NSEvent, mode: InputMode) -> KeyKind? {
+src/mac/swift_input/MozcLink.swift | disable:next cyclomatic_complexity | func send(_ request: Request, event: NSEvent?) -> Reply? {

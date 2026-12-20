@@ -30,7 +30,8 @@ func flag(_ source: TISInputSource, _ key: CFString) -> Bool {
 func sources() -> [TISInputSource] {
   // includeAllInstalled: also the sources that are not enabled yet.
   let list = TISCreateInputSourceList(nil, true).takeRetainedValue()
-  return (list as NSArray).map { $0 as! TISInputSource }  // swiftlint:disable:this force_cast
+  guard let sources = list as? [TISInputSource] else { fail("the list of input sources has another type") }
+  return sources
 }
 
 func find(_ id: String) -> TISInputSource? {
