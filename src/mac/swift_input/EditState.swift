@@ -44,20 +44,15 @@ final class EditState {
     // (renewEvidence, #360).
     private let slot: EvidenceSlot
     var evidence: EditEvidence { slot.current }
-    var mode: InputMode
-    var returnMode: InputMode?
     var pendingTap: (KeyKind, UInt64)?
     // Only advance changes it, after expiring Undo: private even to Core (#328, #360).
     private(set) var revision: UInt32 = 0
 
-    init(mode: InputMode) {
-        self.mode = mode
-        slot = EvidenceSlot(previousMode: mode)
-    }
+    init() { slot = EvidenceSlot() }
 
     // A new operation starts, or one ended: what was learnt goes with it.
     // The state lint names the callers (#360).
-    func renewEvidence() { slot.renewEvidence(previousMode: mode) }
+    func renewEvidence() { slot.renewEvidence() }
 
     // The caret may no longer follow our last commit. Anything that began
     // before this must not restore text, or count as half of a Kana pair.

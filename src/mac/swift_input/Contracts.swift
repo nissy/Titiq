@@ -203,7 +203,7 @@ enum Presentation: Sendable {
     // The list and its reply are the request's own (CandidateRequest, #370).
     case showCandidates(CandidateRequest, live: Bool, edit: EditID?, held: Int)
     case hideCandidates(ListID, edit: EditID?)
-    case mode(InputMode?)
+    case mode(InputMode)
 }
 
 // The timer carries the notice; the record keeps the Session command (#360).

@@ -399,6 +399,15 @@ With an existing mark, a request for half-width Latin input keeps the edit.
 After a successful [settings refresh](../src/mac/swift_input/Completion.swift) (`Core.Reduction.refreshed`, the answer `.settingsRefreshed`),
 an actual [switch to direct input](../src/mac/swift_input/Mode.swift) (`Core.switchMode`) sends `OFF`.
 Updating the displayed mode alone does not request a commit.
+Once the converter has answered, the change of mode stands even when a click or a change
+of field cuts the rest of the switch short. Cut short before the answer, nothing changes.
+The input menu is asked to show the mode as the switch ends or, if it was cut short,
+as the next operation in an active field ends, once. An application that cannot show the mode is
+not asked, and leaves it to the next field that can.
+macOS gives direct input and half-width Latin the same name. If it sends that name back
+while Titiq is in direct input, nothing changes, even with a mark still to be ended
+([`ModeDisplayTests`](../src/mac/swift_input/tests/ModeDisplayTests.swift),
+[#403](https://github.com/nissy/Titiq/issues/403)).
 See the [mode and correction rules](titiq_swift_input.md#補正の確かめ中).
 
 | Request | Normal completion | During insertion of 日本 the client starts あ |

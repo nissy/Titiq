@@ -261,6 +261,8 @@ final class Holding {
     // Runs once inside the next deactivation's run, after Core decided it:
     // an IMK call nested in the leaving, as a write can cause.
     var duringDeactivate: ((CoreRig) -> Void)?
+    // Runs once inside the next call that shows a mode, after the host took it.
+    var duringModeDisplay: ((CoreRig) -> Void)?
     fileprivate(set) var lostClaims = 0
     // Fields left with their display taken down (OwnershipHolder.didLeave).
     fileprivate(set) var leaves = 0

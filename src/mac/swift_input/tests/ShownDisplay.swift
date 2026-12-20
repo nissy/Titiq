@@ -16,6 +16,7 @@ struct ShownDisplay {
     var edits: [EditID?] = []
     var held: [Int] = []
     private(set) var modes: [InputMode] = []
+    var refusesModes = false
 
     mutating func clearModes() { modes.removeAll() }
 
@@ -34,8 +35,18 @@ struct ShownDisplay {
             if let page, page.list != id { return false }
             page = nil
         case .mode(let mode):
-            if let mode { modes.append(mode) }
+            modes.append(mode)
+            return !refusesModes
         }
         return true
+    }
+}
+
+extension CoreRig {
+    func present(_ presentation: Presentation, client: AnyObject) -> Bool {
+        log.append(Action(presentation))
+        let shown = display.present(presentation)
+        if case .mode = presentation { holding.nest(\.duringModeDisplay, self) }
+        return shown
     }
 }

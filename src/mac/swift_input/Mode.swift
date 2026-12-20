@@ -12,7 +12,50 @@ extension Reply.Callback {
     var isCorrection: Bool { action == .correction }
 }
 
+// The mode in force and the one a temporary mode returns to. Both outlive an
+// operation, and so does the mode the host was last asked to show (at first
+// the one the settings name, which the host is taken to show): a change
+// cut short before its display leaves that to the next operation (#403).
+@MainActor
+final class ModeRecord {
+    var current: InputMode
+    var comeback: InputMode?
+    private var asked: InputMode
+
+    init(_ mode: InputMode) {
+        current = mode
+        asked = mode
+    }
+
+    var unshown: Bool { current != asked }
+
+    // Recorded as the host is asked, whatever it answers: a host that cannot
+    // show the mode is not asked again, nor is it for a notice it sends back.
+    func present() -> Presentation {
+        asked = current
+        return .mode(current)
+    }
+}
+
 extension Core {
+    var mode: InputMode {
+        get { modes.current }
+        set { modes.current = newValue }
+    }
+    var returnMode: InputMode? {
+        get { modes.comeback }
+        set { modes.comeback = newValue }
+    }
+
+    // A field that cannot show the mode leaves it for one that can.
+    private var showsMode: Bool { capabilities.contains(.displayModeSwitch) }
+    var modeUnshown: Bool { showsMode && modes.unshown }
+
+    func showMode(_ frame: InputContext, then next: FollowUp = .afterMode) -> Step {
+        guard showsMode else { return advance(frame, next) }
+        return awaitHost(frame, then: next) { (.presenting, .present(frame.token, modes.present())) }
+    }
+
     func switchMode(_ target: InputMode, _ frame: InputContext) -> Step {
         facts.modeTarget = target
         guard mode != target else {
@@ -21,12 +64,6 @@ extension Core {
         returnMode = nil
         if target == .direct { return send(.turnOff, frame) }
         return send(mode == .direct ? .turnOn(target) : .mode(target), frame)
-    }
-
-    func showMode(_ frame: InputContext, then next: FollowUp = .afterMode) -> Step {
-        facts.previousMode = mode
-        let display = Presentation.mode(capabilities.contains(.displayModeSwitch) ? mode : nil)
-        return awaitHost(frame, then: next) { (.presenting, .present(frame.token, display)) }
     }
 
     // A new list is the default. A shown list keeps its ID only when the
@@ -78,7 +115,7 @@ extension Core {
 
     func afterPresentation(_ frame: InputContext) -> Step {
         if facts.modeTarget != nil { return showMode(frame) }
-        if mode != facts.previousMode { return showMode(frame, then: .launchTool) }
+        if modeUnshown { return showMode(frame, then: .launchTool) }
         return launchTool(frame)
     }
 
