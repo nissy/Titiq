@@ -57,10 +57,6 @@ enum RecoveryResult: Sendable {
     case interrupted
 }
 
-private extension ObservedRange {
-    var namesMark: Bool { if case .value(let span) = self { span.length > 0 } else { false } }
-}
-
 enum MarkStatus { case current, changed, unavailable }
 
 extension HostAdapter {
@@ -109,11 +105,17 @@ extension HostAdapter {
     // the text at a reported place could copy what stands next to the mark.
     private static func finishUnplaced(_ report: ObservedRange, query: RecoveryQuery) -> RecoveryResult {
         if EditProof.noMark(report) { return .ended(report) }
-        guard case .value(let span) = report, span.length == query.mark.text.utf16.count,
-              query.mark.unplaced == .once, !query.interrupted || query.replacing else { return .unresolved }
+        let protected = query.protection == .protected
+        if case .value(let span) = report {
+            guard span.length == query.mark.text.utf16.count, query.mark.unplaced == .once,
+                  !query.interrupted || query.replacing else { return .unresolved }
+        } else if protected || query.interrupted || (query.selection?.length ?? 0) > 0 {
+            // Only an uninterrupted edit in an ordinary field goes on with a
+            // hidden report: nothing has ended its mark.
+            return .unresolved
+        }
         return .commit(query.mark.text, replacing: nil, held: nil,
-                       observed: query.protection == .protected ? .protected(mark: report)
-                           : .normal(mark: report, selection: .forbidden))
+                       observed: protected ? .protected(mark: report) : .normal(mark: report, selection: .forbidden))
     }
 
     func recover(_ query: RecoveryQuery, client: AnyObject, current: () -> Bool) -> RecoveryResult {
@@ -123,12 +125,8 @@ extension HostAdapter {
         if unplaced || query.protection == .protected {
             let report = Self.mark(in: client)
             guard valid() else { return .interrupted }
-            guard unplaced else { return Self.resolveProtectedMark(report, query: query) }
-            // Only an uninterrupted edit in an ordinary field goes on below,
-            // when the application names no mark to compare.
-            if query.interrupted || query.protection == .protected || report.namesMark {
-                return Self.finishUnplaced(report, query: query)
-            }
+            return unplaced ? Self.finishUnplaced(report, query: query)
+                : Self.resolveProtectedMark(report, query: query)
         }
         let result = finishInterruptedMark(query, client: client, current: valid)
         guard valid() else { return .interrupted }

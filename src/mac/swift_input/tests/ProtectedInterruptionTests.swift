@@ -113,10 +113,11 @@ struct ProtectedInterruptionTests {
             if between { try rig.notify(.click(rig.owner)) } else { try end(rig, .hostCommit, .click) }
             document.secure = stays
             document.reportedMark = report
-            let reads = document.textReads
+            let (reads, selections) = (document.textReads, document.selectedRangeReads)
             rig.clearLog()
             #expect(try rig.press(.text("う"), character: "u") == .passThrough, "\(between) \(stays)")
             #expect(rig.writes.isEmpty && document.textReads == reads, "\(between) \(stays)")
+            if stays { #expect(document.selectedRangeReads == selections) }
         }
     }
 
@@ -198,6 +199,10 @@ struct ProtectedInterruptionTests {
             #expect(try rig.drive(.key(rig.owner, .character), reply: nil, then: nil) == .passThrough)
             #expect(rig.writes.count == 1)
         }
+        try rig.activate(FakeDocument("左右", selection: 1..<1))
+        try rig.activate(document)
+        #expect(try rig.drive(.key(rig.owner, .character), reply: nil, then: nil) == .passThrough)
+        #expect(rig.writes.count == 1)
     }
 
     // A click as the mark is being ended: that write already used the try.
@@ -245,6 +250,39 @@ struct ProtectedInterruptionTests {
         #expect(try rig.key(.return, lost) == .consumed)
         #expect(document.text == "前かりう後続文" && document.mark == nil)
         #expect(document.textReads == reads)
+    }
+
+    // The first report of the recovery is hidden, or none, and the next one
+    // names the caret: nothing is read there.
+    @Test(arguments: [false, true], [ObservedRange.unavailable, .absent])
+    func aReportThatAppearsLateIsNotRead(live: Bool, first: ObservedRange) throws {
+        let rig = try typed(live, .oldCaret)
+        let document = rig.document
+        document.secure = false
+        try rig.press(.text("う"), character: "u")
+        let reads = document.textReads
+        rig.duringSend = { _ in
+            var asked = 0
+            document.onMarkRead = { [unowned document] in
+                asked += 1
+                document.reportedMark = document.mark == nil ? nil
+                    : asked == 1 ? first : .reportedMark(location: 3, length: 3)
+            }
+        }
+        let lost = scriptedReply(consumed: nil, sent: false, error: .restoreFailed)
+        _ = try rig.key(.return, lost)
+        #expect(document.text == "前かりう後続文" && document.textReads == reads)
+    }
+
+    // The application ended the mark itself as the session was lost.
+    @Test(arguments: [false, true], [false, true])
+    func aMarkEndedAsTheSessionIsLostIsNotWrittenAgain(live: Bool, stays: Bool) throws {
+        let rig = try typed(live, .mark)
+        let document = rig.document
+        document.secure = stays
+        rig.duringSend = { _ in document.mark = nil }
+        _ = try rig.key(.return, scriptedReply(consumed: nil, sent: false, error: .restoreFailed))
+        #expect(document.text == "前かり後続文" && document.mark == nil)
     }
 
     // Protection was met only as the first text was being written, or only
