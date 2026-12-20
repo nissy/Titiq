@@ -209,7 +209,7 @@ constexpr CGFloat kCaptionGap = 6;
   DetachFromRubyPanel(_ruby, _list);
   std::vector<NSRange> highlights;
   if (corrected) highlights.push_back(NSMakeRange(7, 2));
-  const auto layout = LayoutRubyContent(_ruby, "かいじょうのふいんき", styles.ruby, false, 0, 0, highlights);
+  const auto layout = LayoutRubyContent(_ruby, "かいじょうのふいんき", styles.ruby, false, 0, highlights);
   const CGFloat inset = PanelLeadingInset(styles.ruby);
   const auto arrange = [&](CGFloat minimum) {
     [_list setCandidateWindow:&list

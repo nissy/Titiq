@@ -269,46 +269,6 @@ VerticalRubyMetrics MeasureVerticalAttributedString(
   return result;
 }
 
-NSAttributedString *SuffixByComposedCharacterRange(NSAttributedString *original, NSUInteger start,
-                                                   NSAttributedString *ellipsis) {
-  if (original == nil || [original length] == 0 || start == 0) {
-    return original;
-  }
-  NSMutableAttributedString *result = [ellipsis mutableCopy];
-  if (start < [original length]) {
-    [result appendAttributedString:[original attributedSubstringFromRange:
-        NSMakeRange(start, [original length] - start)]];
-  }
-  return result;
-}
-
-std::vector<NSUInteger> ComposedCharacterStarts(NSString *text) {
-  std::vector<NSUInteger> starts = {0};
-  if (text == nil) {
-    return starts;
-  }
-  const NSUInteger length = [text length];
-  for (NSUInteger pos = 0; pos < length;) {
-    const NSRange cluster =
-        [text rangeOfComposedCharacterSequenceAtIndex:pos];
-    pos = NSMaxRange(cluster);
-    starts.push_back(pos);
-  }
-  return starts;
-}
-
-CGFloat VerticalRubyContentScale(const VerticalRubyMetrics &metrics,
-                                 CGFloat maximum_width,
-                                 CGFloat horizontal_padding) {
-  if (maximum_width <= 0.0) {
-    return 1.0;
-  }
-  const CGFloat available_width =
-      std::max<CGFloat>(1.0, maximum_width - 2.0 * horizontal_padding);
-  return std::min<CGFloat>(
-      1.0, available_width /
-               std::max<CGFloat>(1.0, metrics.visual_width));
-}
 
 void DrawVerticalAttributedString(
     NSAttributedString *text, const NSRect &visual_rect,
@@ -379,8 +339,12 @@ void DrawVerticalAttributedString(
 
 @interface RubyView : NSView
 - (void)setVerticalWriting:(BOOL)verticalWriting;
-- (void)setRubyText:(NSAttributedString *)text normalColor:(NSColor *)normalColor;
-- (void)setFixedLayoutBoundsWithWidth:(CGFloat)width height:(CGFloat)height;
+// The reading, at most |maximumWidth| with its padding (0: no limit). A longer
+// one is cut to what |focus| needs (see FitReading). Vertical writing has no
+// limit.
+- (void)setRubyText:(NSAttributedString *)text
+              focus:(NSRange)focus
+       maximumWidth:(CGFloat)maximumWidth;
 - (void)setBackgroundColor:(NSColor *)backgroundColor
                borderColor:(NSColor *)borderColor
               cornerRadius:(CGFloat)cornerRadius
@@ -543,7 +507,7 @@ NSBezierPath *PanelPath(NSRect r, CGFloat radius, int join, bool close) {
   BOOL verticalWriting_;
   VerticalRubyMetrics verticalMetrics_;
   CGFloat maximumWidth_;
-  CGFloat maximumHeight_;
+  BOOL shortened_;
   NSSize horizontalTextSize_;
   BOOL panel_;
   NSAttributedString *detail_;
@@ -570,7 +534,7 @@ NSBezierPath *PanelPath(NSRect r, CGFloat radius, int join, bool close) {
     verticalWriting_ = NO;
     verticalMetrics_ = VerticalRubyMetrics();
     maximumWidth_ = 0.0;
-    maximumHeight_ = 0.0;
+    shortened_ = NO;
     horizontalTextSize_ = NSZeroSize;
     panel_ = NO;
     detail_ = nil;
@@ -590,115 +554,24 @@ NSBezierPath *PanelPath(NSRect r, CGFloat radius, int join, bool close) {
   verticalWriting_ = verticalWriting;
 }
 
-- (void)setFixedLayoutBoundsWithWidth:(CGFloat)width height:(CGFloat)height {
-  maximumWidth_ = std::max<CGFloat>(0.0, width);
-  maximumHeight_ = std::max<CGFloat>(0.0, height);
-}
-
-- (void)setRubyText:(NSAttributedString *)text normalColor:(NSColor *)normalColor {
-  NSAttributedString *source = text;
-  if (source == nil) {
-    source = [[NSAttributedString alloc] initWithString:@""];
-  }
+- (void)setRubyText:(NSAttributedString *)text
+              focus:(NSRange)focus
+       maximumWidth:(CGFloat)maximumWidth {
+  maximumWidth_ = verticalWriting_ ? 0.0 : std::max<CGFloat>(0.0, maximumWidth);
+  shortened_ = NO;
   if (verticalWriting_) {
-    text_ = [MakeVerticalAttributedString(source) copy];
+    text_ = [MakeVerticalAttributedString(text) copy];
     verticalMetrics_ = MeasureVerticalAttributedString(text_);
     horizontalTextSize_ = NSZeroSize;
   } else {
-    if (maximumWidth_ > 0.0 && [source length] > 0) {
-      NSMutableAttributedString *styled =
-          [[NSMutableAttributedString alloc] initWithAttributedString:source];
-      NSMutableParagraphStyle *paragraph =
-          [[NSMutableParagraphStyle alloc] init];
-      [paragraph setAlignment:NSTextAlignmentCenter];
-      [paragraph setLineBreakMode:NSLineBreakByCharWrapping];
-      [styled addAttribute:NSParagraphStyleAttributeName value:paragraph
-                    range:NSMakeRange(0, [styled length])];
-      source = styled;
+    NSAttributedString *fitted = text;
+    if (maximumWidth_ > 0.0) {
+      fitted = mozc::renderer::mac::FitReading(text, focus, maximumWidth_ - 2.0 * horizontalPadding_);
     }
-    text_ = [source copy];
+    shortened_ = fitted != text;
+    text_ = [fitted copy];
     verticalMetrics_ = VerticalRubyMetrics();
-  }
-
-  const NSStringDrawingOptions drawing_options =
-      NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingUsesFontLeading;
-  const CGFloat content_width =
-      std::max<CGFloat>(1.0, maximumWidth_ - 2.0 * horizontalPadding_);
-  auto measure_horizontal = [&](NSAttributedString *candidate) -> NSSize {
-    const NSSize natural = [candidate size];
-    if (maximumWidth_ <= 0.0) {
-      return natural;
-    }
-    const CGFloat width = std::max<CGFloat>(
-        1.0, std::min<CGFloat>(natural.width, content_width));
-    const NSRect box = [candidate boundingRectWithSize:
-        NSMakeSize(width, CGFLOAT_MAX)
-        options:drawing_options context:nil];
-    return NSMakeSize(std::ceil(width),
-                      std::ceil(std::max<CGFloat>(natural.height,
-                                               NSHeight(box))));
-  };
-
-  if (!verticalWriting_) {
-    horizontalTextSize_ = measure_horizontal(text_);
-  }
-  // On long compositions, preserve the most recent complete grapheme
-  // clusters. Foundation's composed-character API handles ZWJ sequences,
-  // combining marks, surrogate pairs, and other UAX #29 clusters.
-  const CGFloat available_height =
-      maximumHeight_ - 2.0 * verticalPadding_;
-  if (maximumHeight_ > 0.0 && available_height > 0.0 &&
-      [text_ length] > 0) {
-    const CGFloat original_height = verticalWriting_
-        ? verticalMetrics_.frame_height * VerticalRubyContentScale(
-              verticalMetrics_, maximumWidth_, horizontalPadding_)
-        : horizontalTextSize_.height;
-    if (original_height > available_height) {
-      NSAttributedString *complete = text_;
-      NSMutableDictionary *attributes = [[complete attributesAtIndex:0
-                                                      effectiveRange:nullptr] mutableCopy];
-      attributes[NSForegroundColorAttributeName] = normalColor;
-      [attributes removeObjectsForKeys:@[
-        mozc::renderer::mac::kReadingCorrectionAttributeName,
-        mozc::renderer::mac::kReadingFocusAttributeName,
-        mozc::renderer::mac::kReadingDividerAttributeName, NSKernAttributeName
-      ]];
-      if (verticalWriting_) {
-        NSColor *rgb = [normalColor colorUsingColorSpace:NSColorSpace.deviceRGBColorSpace];
-        attributes[(__bridge id)kCTForegroundColorAttributeName] = (__bridge id)rgb.CGColor;
-      }
-      NSAttributedString *ellipsis = [[NSAttributedString alloc] initWithString:@"…"
-                                                                     attributes:attributes];
-      const std::vector<NSUInteger> starts =
-          ComposedCharacterStarts([complete string]);
-      size_t low = 1;
-      size_t high = starts.size() - 1;
-      while (low < high) {
-        const size_t mid = low + (high - low) / 2;
-        NSAttributedString *candidate =
-            SuffixByComposedCharacterRange(complete, starts[mid], ellipsis);
-        CGFloat height = 0.0;
-        if (verticalWriting_) {
-          const VerticalRubyMetrics candidate_metrics =
-              MeasureVerticalAttributedString(candidate);
-          height = candidate_metrics.frame_height * VerticalRubyContentScale(
-              candidate_metrics, maximumWidth_, horizontalPadding_);
-        } else {
-          height = measure_horizontal(candidate).height;
-        }
-        if (height <= available_height) {
-          high = mid;
-        } else {
-          low = mid + 1;
-        }
-      }
-      text_ = [SuffixByComposedCharacterRange(complete, starts[low], ellipsis) copy];
-      if (verticalWriting_) {
-        verticalMetrics_ = MeasureVerticalAttributedString(text_);
-      } else {
-        horizontalTextSize_ = measure_horizontal(text_);
-      }
-    }
+    horizontalTextSize_ = [text_ size];
   }
   [self setNeedsDisplay:YES];
 }
@@ -759,19 +632,9 @@ NSBezierPath *PanelPath(NSRect r, CGFloat radius, int join, bool close) {
   return bounds;
 }
 
-- (CGFloat)verticalContentScale {
-  if (!verticalWriting_) {
-    return 1.0;
-  }
-  return VerticalRubyContentScale(
-      verticalMetrics_, maximumWidth_, horizontalPadding_);
-}
-
 - (NSSize)preferredSize {
-  const CGFloat vertical_scale = [self verticalContentScale];
   const NSSize content = verticalWriting_
-      ? NSMakeSize(verticalMetrics_.visual_width * vertical_scale,
-                   verticalMetrics_.frame_height * vertical_scale)
+      ? NSMakeSize(verticalMetrics_.visual_width, verticalMetrics_.frame_height)
       : horizontalTextSize_;
   CGFloat width = std::ceil(content.width + horizontalPadding_ * 2.0);
   CGFloat height = std::ceil(content.height + verticalPadding_ * 2.0);
@@ -781,12 +644,9 @@ NSBezierPath *PanelPath(NSRect r, CGFloat radius, int join, bool close) {
     width = std::max(width, std::ceil(minimumWidth_));
     if (detail_) height = std::ceil(height + kPanelDetailGap + detailSize_.height);
   }
-  if (maximumWidth_ > 0.0) {
-    width = std::min(width, maximumWidth_);
-  }
-  if (maximumHeight_ > 0.0) {
-    height = std::min(height, maximumHeight_);
-  }
+  // A cut reading keeps one width, whatever characters are left in it: the
+  // edge of the window does not move with each key.
+  if (shortened_) width = std::max(width, std::floor(maximumWidth_));
   return NSMakeSize(std::max<CGFloat>(1.0, width),
                     std::max<CGFloat>(1.0, height));
 }
@@ -824,32 +684,10 @@ NSBezierPath *PanelPath(NSRect r, CGFloat radius, int join, bool close) {
   }
 
   if (verticalWriting_) {
-    const CGFloat scale = [self verticalContentScale];
-    if (scale < 1.0) {
-      // Scale glyphs only; retain the unscaled pill and its padding.
-      CGContextRef context = [[NSGraphicsContext currentContext] CGContext];
-      if (context != nullptr) {
-        CGContextSaveGState(context);
-        CGContextTranslateCTM(
-            context, NSMidX(self.bounds), verticalPadding_);
-        CGContextScaleCTM(context, scale, scale);
-        const NSRect original_rect = NSMakeRect(
-            -verticalMetrics_.visual_width / 2.0, 0.0,
-            verticalMetrics_.visual_width, verticalMetrics_.frame_height);
-        DrawVerticalAttributedString(
-            text_, original_rect, verticalMetrics_.frame_width);
-        CGContextRestoreGState(context);
-      }
-    } else {
-      const NSRect textRect =
-          NSMakeRect(
-              (NSWidth(self.bounds) - verticalMetrics_.visual_width) / 2.0,
-              verticalPadding_,
-              verticalMetrics_.visual_width,
-              verticalMetrics_.frame_height);
-      DrawVerticalAttributedString(
-          text_, textRect, verticalMetrics_.frame_width);
-    }
+    const NSRect textRect =
+        NSMakeRect((NSWidth(self.bounds) - verticalMetrics_.visual_width) / 2.0, verticalPadding_,
+                   verticalMetrics_.visual_width, verticalMetrics_.frame_height);
+    DrawVerticalAttributedString(text_, textRect, verticalMetrics_.frame_width);
     return;
   }
 
@@ -874,14 +712,7 @@ NSBezierPath *PanelPath(NSRect r, CGFloat radius, int join, bool close) {
                  textSize.width,
                  textSize.height);
   DrawBands(text_, textRect);
-  if (maximumWidth_ > 0.0) {
-    [text_ drawWithRect:textRect
-               options:NSStringDrawingUsesLineFragmentOrigin |
-                       NSStringDrawingUsesFontLeading
-               context:nil];
-  } else {
-    [text_ drawInRect:textRect];
-  }
+  [text_ drawInRect:textRect];
 }
 @end
 
@@ -899,7 +730,8 @@ void RubyWindow::SetWritingDirection(
 }
 
 bool RubyWindow::Update(const LiveReading &reading,
-                        const RendererStyleHandler::RubyWindowStyle &appearance) {
+                        const RendererStyleHandler::RubyWindowStyle &appearance,
+                        int maximum_width) {
   if (reading.text.empty()) {
     return false;
   }
@@ -912,8 +744,7 @@ bool RubyWindow::Update(const LiveReading &reading,
   DetachView();
   const auto layout =
       LayoutRubyContent(view_, reading.text, appearance, IsVerticalWriting(writing_direction_),
-                        0, 0, reading.highlights,
-                        reading.focus, reading.boundaries);
+                        maximum_width, reading.highlights, reading.focus, reading.boundaries);
   text_top_offset_ = layout.text_top_offset;
   composition_gap_ = layout.composition_gap;
   if (panel_) {
@@ -979,6 +810,61 @@ NSFont *RubyFont(const RendererStyleHandler::RubyWindowStyle &appearance) {
     text_style.set_font_name(appearance.font_name);
   }
   return MacViewUtil::ToNSFont(text_style);
+}
+
+NSAttributedString *FitReading(NSAttributedString *text, NSRange focus, CGFloat width) {
+  const NSUInteger length = text.length;
+  if (length == 0 || [text size].width <= width) return text;
+  std::vector<NSUInteger> edges = {0};
+  while (edges.back() < length) {
+    edges.push_back(NSMaxRange([text.string rangeOfComposedCharacterSequenceAtIndex:edges.back()]));
+  }
+  const size_t count = edges.size() - 1;
+  // What must be seen, in characters: the focus, or else the end.
+  size_t first = count;
+  size_t last = count;
+  if (focus.location < length && focus.length != 0 && focus.length <= length - focus.location) {
+    first = std::upper_bound(edges.begin(), edges.end(), focus.location) - edges.begin() - 1;
+    last = std::lower_bound(edges.begin(), edges.end(), NSMaxRange(focus)) - edges.begin();
+  }
+  const auto part = [&](size_t from, size_t to) {
+    NSMutableAttributedString *result = [[NSMutableAttributedString alloc] init];
+    // "…" stands for the hidden character next to it, with its ink, its gap
+    // and the line before its segment, but it is not itself a mistyped kana.
+    const auto ellipsis = [&](size_t hidden) {
+      NSMutableDictionary *attributes = [[text attributesAtIndex:edges[hidden]
+                                                  effectiveRange:nullptr] mutableCopy];
+      [attributes removeObjectForKey:kReadingCorrectionAttributeName];
+      [result appendAttributedString:[[NSAttributedString alloc] initWithString:@"…"
+                                                                     attributes:attributes]];
+    };
+    if (from > 0) ellipsis(from - 1);
+    [result appendAttributedString:[text attributedSubstringFromRange:
+                                             NSMakeRange(edges[from], edges[to] - edges[from])]];
+    if (to < count) ellipsis(to);
+    return result;
+  };
+  // The most steps, from |low| that is taken as it is, whose part fits.
+  const auto most = [width](size_t low, size_t high, auto piece) {
+    while (low < high) {
+      const size_t middle = low + (high - low + 1) / 2;
+      if ([piece(middle) size].width <= width) {
+        low = middle;
+      } else {
+        high = middle - 1;
+      }
+    }
+    return piece(low);
+  };
+  if (first < last && [part(first, last) size].width > width) {
+    // Not even the focus fits: its end, as while typing.
+    return most(1, last - first, [&](size_t shown) { return part(last - shown, last); });
+  }
+  // As much before as after; what one side does not need goes to the other.
+  return most(first == last ? 1 : 0, first + count - last, [&](size_t shown) {
+    const size_t before = std::min(first, std::max(shown / 2, shown - std::min(shown, count - last)));
+    return part(first - before, last + shown - before);
+  });
 }
 
 void DrawReadingBands(NSAttributedString *text, NSRect rect) { DrawBands(text, rect); }
@@ -1048,7 +934,7 @@ NSColor *CorrectionTextColor(NSColor *background) {
 
 RubyContentLayout LayoutRubyContent(NSView *view, const std::string &reading,
                                     const RendererStyleHandler::RubyWindowStyle &appearance,
-                                    bool vertical_writing, int maximum_width, int maximum_height,
+                                    bool vertical_writing, int maximum_width,
                                     const std::vector<NSRange> &highlights, NSRange focus,
                                     const std::vector<NSUInteger> &boundaries) {
   RubyView *ruby_view = (RubyView *)view;
@@ -1079,8 +965,6 @@ RubyContentLayout LayoutRubyContent(NSView *view, const std::string &reading,
                    cornerRadius:corner_radius
               horizontalPadding:horizontal_padding
                 verticalPadding:vertical_padding];
-  [ruby_view setFixedLayoutBoundsWithWidth:maximum_width
-                                   height:maximum_height];
 
   NSColor *normalColor = ToNSColor(appearance.text_color);
   NSAttributedString *text =
@@ -1145,7 +1029,7 @@ RubyContentLayout LayoutRubyContent(NSView *view, const std::string &reading,
     }
     text = divided;
   }
-  [ruby_view setRubyText:text normalColor:normalColor];
+  [ruby_view setRubyText:text focus:focus maximumWidth:maximum_width];
 
   const int text_top_offset =
       vertical_writing

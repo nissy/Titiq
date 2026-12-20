@@ -301,6 +301,12 @@ measures the application and
   appear at an old position, and leaving the field forgets the position. A failed query never
   skips the check that the mark still exists: a mark the application ended,
   or one it cannot report, hides the window.
+- **A long reading does not widen the window past half of the display**
+  (#416, horizontal writing). Over the candidates the reading shows the
+  chosen segment and what is around it, while typing its end, and "…" stands
+  for the rest. A cut reading keeps the window at that one width. Candidates
+  are never cut: a longer one still widens the window, and the reading then
+  uses that width.
 - **The direction is written only when the application states it** (#259).
   Otherwise the renderer infers it from the shape. A stated direction belongs
   to one edit: it lasts while that edit continues, also while its window is
