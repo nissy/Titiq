@@ -9,7 +9,7 @@ struct Conversion {
     let text: SelectedText
     let protection: Protection
     // Taken over by a key that came before the answer was written (#400).
-    var carried = false
+    let carried: Bool
 }
 
 // What the current operation has learnt about the field. Only an

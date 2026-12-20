@@ -214,7 +214,7 @@ extension Core {
         switch value {
         case .value(let selected):
             guard continues(frame) else { return finish(frame) }
-            facts.selected = Conversion(text: selected, protection: facts.protection)
+            facts.selected = Conversion(text: selected, protection: facts.protection, carried: false)
             return send(.reconvert(selected), frame)
         case .absent: return undo(frame)
         case .forbidden, .unavailable: return finish(frame)

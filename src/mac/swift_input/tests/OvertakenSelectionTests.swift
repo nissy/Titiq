@@ -171,9 +171,11 @@ struct OvertakenSelectionTests {
         let rig = try CoreRig(FakeDocument("前今日後", selection: 1..<3), live: live)
         rig.clearLog()
         rig.beforeHostCall = { $0.document.selection = 4..<4 }
-        try rig.notify(.reedit(rig.owner), reply: scriptedReply("きょう"))
+        let command = try #require(Reply(TitiqImmediateReply(true)).callback)
+        try rig.key(.other, scriptedReply(callback: command, live: live), then: scriptedReply("きょう", live: live))
         #expect(rig.document.text == "前今日後" && rig.document.mark == nil)
-        #expect(!rig.log.contains(.key) && rig.log.filter { $0 == .reset }.count == 1, "\(rig.log)")
+        let counts = [CoreRig.Action.key, .reset].map { action in rig.log.filter { $0 == action }.count }
+        #expect(counts == [1, 1], "\(rig.log)")
     }
 
     // A reset that fails has still dropped the reading: the key is typed.
@@ -182,7 +184,7 @@ struct OvertakenSelectionTests {
         let rig = try CoreRig(FakeDocument("前今日後", selection: 1..<3), live: live)
         try reconvert(rig, at: .comparing) { driver in
             driver.document.selection = 4..<4
-            driver.resetSucceeds = false
+            driver.converter.resetSucceeds = false
             try driver.press(.text("う"), character: "u")
         }
         #expect(rig.document.text == "前今日後う" && rig.document.markedText == "う", "\(rig.log)")
