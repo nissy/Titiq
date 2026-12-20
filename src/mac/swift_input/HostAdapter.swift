@@ -136,7 +136,7 @@ struct HostAdapter {
         }
         guard returned else { return .unconfirmed }
         guard stable() else { return plan.splitPrefix && !ready.positioned ? .unlocatedPrefix : .targetChanged }
-        return confirmed(plan, ready, client: client, current: stable)
+        return verifyWrite(plan, ready, client: client, current: stable)
     }
 
     // What the checks before a write found. It allows nothing by itself:
@@ -189,9 +189,10 @@ struct HostAdapter {
         return TitiqSplitPositionOfMark(original.native, reported.native) == .conflict
     }
 
-    // What a write the application accepted is known to have done.
-    private func confirmed(_ plan: WritePlan, _ ready: ReadyWrite, client: AnyObject,
-                           current: () -> Bool) -> WriteOutcome {
+    // What is known once the call returned without an exception, in the same
+    // field and under the same protection. That alone proves no acceptance.
+    private func verifyWrite(_ plan: WritePlan, _ ready: ReadyWrite, client: AnyObject,
+                             current: () -> Bool) -> WriteOutcome {
         if let takesHidden = plan.recovery?.takesHiddenEnd {
             if let open = Self.unendedRecovery(client, takesHidden: takesHidden, current: current) { return open }
             if case .endProtected = plan.recovery { return .confirmed }
@@ -227,8 +228,10 @@ struct HostAdapter {
         }
     }
 
-    // Where a split or an undoable commit went; IMK can report the preceding
-    // mark until this event returns, so any other write is taken as it is.
+    // Where a split or an undoable commit went. A split whose rest follows
+    // at once, implicitly or at a caret already checked, asks for no place;
+    // nor does any other write, as IMK can report the preceding mark until
+    // this event returns.
     private func located(_ plan: WritePlan, _ ready: ReadyWrite, client: AnyObject,
                          current: () -> Bool) -> WriteOutcome {
         if let path = plan.suffix?.destination.path {
