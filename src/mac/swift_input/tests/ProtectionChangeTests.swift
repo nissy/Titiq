@@ -124,6 +124,22 @@ extension ReceiverTests {
         }
     }
 
+    // The write planned again keeps its place but none of what the field
+    // showed before protection changed: not the text, a caret, or the cursor
+    // of the reply (#257). Without a change the plan carries them.
+    @Test(arguments: [false, true], [false, true])
+    func theWritePlannedAgainCarriesNothingSeenBefore(live: Bool, changes: Bool) throws {
+        let (rig, event) = try prepared(.key, live: live)
+        let doc = rig.document
+        rig.clearLog()
+        if changes { rig.beforeWrite = { _ in doc.secure = true } }
+        _ = try rig.drive(event, reply: scriptedReply(commit: "新しい", undoID: 7, cursorOffset: -1), then: nil)
+        let anchor = try #require(rig.writes.first?.anchor)
+        #expect(rig.writes.count == 1 && anchor.original.location == 1 && anchor.original.length == 2)
+        #expect(anchor.priorText == (changes ? nil : "かり") && anchor.priorSelection == nil)
+        #expect(anchor.commitCursorOffset == (changes ? 0 : -1))
+    }
+
     // A tool result follows the same rule, when protection changes while
     // the field is looked at or just before the write (#257).
     @Test(arguments: [false, true], [false, true])
