@@ -2,15 +2,13 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 // How each answer goes on once it matched the stage that awaited it (#362).
-// Core.complete matches the answer and the stage; these classify it and
-// pick what follows. What they change in Core goes through Core.Reduction:
-// the stage ends by endAwait, a server result is made by respond (#360).
+// Core.complete matches the answer and the stage and ends the stage; only
+// then does it hand the answer here, which picks what follows. What these
+// change in Core goes through Core.Reduction; a server result is made by
+// respond (#360).
 extension Core.Reduction {
-    // A host call returned. Its answer must be the one this call asked for;
-    // only then does the stage end and the edit go on.
-    func answered(_ answer: HostAnswer, _ expected: HostResult, _ context: InputContext,
-                  then next: FollowUp) -> Step {
-        guard let matched = HostReturn(answer, expected), endAwait(context) else { return .idle }
+    // A host call returned the answer it asked for, and its stage ended.
+    func answered(_ matched: HostReturn, _ context: InputContext, then next: FollowUp) -> Step {
         switch matched {
         case .refreshed(let configuration): return refreshed(configuration, context)
         case .recovered(let result): return core.recovered(result, context, then: next)
@@ -26,19 +24,18 @@ extension Core.Reduction {
         }
     }
     // The settings a mode switch asked for.
-    func refreshed(_ configuration: InputSettings?, _ context: InputContext) -> Step {
+    private func refreshed(_ configuration: InputSettings?, _ context: InputContext) -> Step {
         guard let configuration, case .mode(let requested) = context.trigger else { return core.finish(context) }
         apply(configuration)
         return core.mode == requested ? core.finish(context) : core.observe(context)
     }
     // A timer that could not be set leaves no reservation behind.
-    func scheduled(_ id: ReservationID, succeeded: Bool, _ context: InputContext) -> Step {
+    private func scheduled(_ id: ReservationID, succeeded: Bool, _ context: InputContext) -> Step {
         if !succeeded { reservationFailed(id) }
         return core.finish(context)
     }
-    func receive(_ answer: ServerAnswer, _ call: Exchange, _ prior: EditPhase,
+    func replied(_ answer: ServerAnswer, _ call: Exchange, _ prior: EditPhase,
                  approving original: Committed?) -> Step {
-        guard endAwait(call.context) else { return .idle }
         guard case .replied(let reply, let protection, let targetValid) = answer else {
             return cancelled(call, approving: original)
         }
@@ -59,7 +56,7 @@ extension Core.Reduction {
         return respond(call, reply)
     }
     // The request never reached the server.
-    func cancelled(_ call: Exchange, approving original: Committed?) -> Step {
+    private func cancelled(_ call: Exchange, approving original: Committed?) -> Step {
         let context = call.context
         let kind = call.request.kind
         if let original { return core.rollback(context, original, disconnected: true) }
@@ -94,9 +91,9 @@ extension Core.Reduction {
     }
 }
 
-// A host answer that is the one its call asked for, before anything acts on
-// it (Core.Reduction.answered).
-private enum HostReturn {
+// A host answer that is the one its call asked for, matched before its stage
+// ends (Core.complete) and anything acts on it (Core.Reduction.answered).
+enum HostReturn {
     case refreshed(InputSettings?)
     case recovered(RecoveryResult)
     case observed(Observation)

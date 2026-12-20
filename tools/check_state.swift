@@ -234,7 +234,8 @@ final class StateVisitor: SyntaxVisitor {
         guard production, case .identifier = token.tokenKind, external.contains(token.text),
               let parent = token.parent, parent.is(DeclReferenceExprSyntax.self)
                 || parent.is(IdentifierTypeSyntax.self),
-              Context(token).owner == "Core" else { return .visitChildren }
+              ["Core", "Core.Reduction", "Reduction"].contains(Context(token).owner)
+        else { return .visitChildren }
         let line = token.startLocation(converter: positions).line
         inventory.errors.append("\(file):\(line): error: Core must request an effect instead of using \(token.text)")
         return .visitChildren

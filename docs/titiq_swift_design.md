@@ -153,7 +153,7 @@ flowchart LR
 **結果の照合（両方。3分類は Claude、既知の旧操作の扱いは Codex）**　Mac 内の各番号は用途別の型で持つ単調増加の `UInt64`。
 有効化など番号を発行する出来事は通知元を確認する。結果については対応する操作を特定してから、欄・有効化・編集・変更・受け口の識別子や一覧番号のうち、その操作に必要なものを一か所で照合する。
 
-下表は設計上の分類。実装では [Core.complete](../src/mac/swift_input/InputState.swift) が `ExecutionLedger.settle` で旧操作の完了を先に照合し、次に現在の操作と結果の種類を確認する。どの答えがどの呼び出しへの答えかは [Outcome.answers](../src/mac/swift_input/Outcome.swift) の 1 か所で決め、旧操作と現在の操作が同じ規則を使う。段階と答えの組が合わないときは、状態を変えずに捨てる（[#362](https://github.com/nissy/Titiq/issues/362)）。照合のあと、ホストと変換サーバーの答えの続きは [Completion.swift](../src/mac/swift_input/Completion.swift) の `Core.Reduction` の拡張が決める。ホストの答えは、待っていた呼び出しへの答えであることを値（`HostReturn`）で確かめてから段を終え（`endAwait`）、そのあとで処理する。サーバーの結果（`ServerResponse`）を作るのは `respond` だけ（[#360](https://github.com/nissy/Titiq/issues/360)）。
+下表は設計上の分類。実装では [Core.complete](../src/mac/swift_input/InputState.swift) が `ExecutionLedger.settle` で旧操作の完了を先に照合し、次に現在の操作と結果の種類を確認する。どの答えがどの呼び出しへの答えかは [Outcome.answers](../src/mac/swift_input/Outcome.swift) の 1 か所で決め、旧操作と現在の操作が同じ規則を使う。段階と答えの組が合わないときは、状態を変えずに捨てる（[#362](https://github.com/nissy/Titiq/issues/362)）。照合のあと、ホストと変換サーバーの答えの続きは [Completion.swift](../src/mac/swift_input/Completion.swift) の `Core.Reduction` の拡張が決める。`Core.complete` は、ホストの答えが待っていた呼び出しへの答えであることを値（`HostReturn`）で確かめ、段を終えてから `answered` に渡す。サーバーの答えも段を終えてから `replied` に渡す。続きの処理は段を終えないので、受け付けの流れから呼んでも段は終わらない。サーバーの結果（`ServerResponse`）を作るのは `respond` だけ（[#360](https://github.com/nissy/Titiq/issues/360)）。
 
 | 分類 | 取り扱い |
 | --- | --- |

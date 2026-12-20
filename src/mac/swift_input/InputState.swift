@@ -559,11 +559,11 @@ private extension Core {
         case (.preparing(_, let context), .prepared(let succeeded, let caps, let configuration)):
             return prepared(succeeded, caps, configuration, context)
         case (.host(_, let context, let expected, let next), .host(let answer)):
-            return Reduction(self).answered(answer, expected, context, then: next)
+            return answered(answer, expected, context, then: next)
         case (.sending(let prior, let call), .server(_, let answer)):
-            return Reduction(self).receive(answer, call, prior, approving: nil)
+            return replied(answer, call, prior, approving: nil)
         case (.confirmingUndo(let mark, let call), .server(_, let answer)):
-            return Reduction(self).receive(answer, call, .recovering(mark), approving: mark.original)
+            return replied(answer, call, .recovering(mark), approving: mark.original)
         case (.planned(let prior, let write), .wrote(_, let result)):
             guard state.answered(write.context) else { return .idle }
             return written(write.plan, result, write.context, then: write.next, original: prior.undoTarget)
@@ -571,6 +571,22 @@ private extension Core {
             return wrote(result, prior, write)
         default: return .idle
         }
+    }
+
+    // A host call returned. Only the answer this call asked for ends the
+    // stage, and only then does the edit go on (Completion.swift, #362).
+    func answered(_ answer: HostAnswer, _ expected: HostResult, _ context: InputContext,
+                  then next: FollowUp) -> Step {
+        guard let matched = HostReturn(answer, expected), state.answered(context) else { return .idle }
+        return Reduction(self).answered(matched, context, then: next)
+    }
+
+    // The server answered the request this stage started: the stage ends
+    // before the answer goes on (Completion.swift, #362).
+    func replied(_ answer: ServerAnswer, _ call: Exchange, _ prior: EditPhase,
+                 approving original: Committed?) -> Step {
+        guard state.answered(call.context) else { return .idle }
+        return Reduction(self).replied(answer, call, prior, approving: original)
     }
 
     // The field was prepared for this input, or could not be.
@@ -595,8 +611,9 @@ private extension Core {
     }
 }
 
-// The way into the admission flows (Admission.swift), made only by
-// Core.reduce. What the flows change in Core goes through the transitions
+// The way into the admission flows (Admission.swift) and the answers'
+// completions (Completion.swift), made only by Core.reduce and
+// Core.complete. What the flows change in Core goes through the transitions
 // here, which nothing else in the module can reach: it cannot make one
 // (#360).
 extension Core {
@@ -621,10 +638,6 @@ extension Core {
         func hideExpired(_ target: Owner, _ now: UInt64) -> Step { core.hideExpired(target, now) }
         // A click while our write's mark is set: the next proof changes.
         func anchorWrittenMark() -> Bool { core.state.anchorWrittenMark() }
-        // The reserved callback a due notice may run now: one addressed to the
-        // active owner's operation, outside any older call (#237, #360, #371).
-        // A host or server answer ends the stage that awaited it (#362).
-        func endAwait(_ context: InputContext) -> Bool { core.state.answered(context) }
         func answerCandidates(_ request: CandidateRequestID, _ receipt: CandidateReceipt?) {
             core.candidates.answer(request, receipt)
         }
@@ -635,6 +648,8 @@ extension Core {
             core.received(ServerResponse(call, reply), call.context, then: call.next)
         }
 
+        // The reserved callback a due notice may run now: one addressed to the
+        // active owner's operation, outside any older call (#237, #360, #371).
         func takeCallback(_ notice: DueNotice, addressedTo token: Token) -> Reply.Callback? {
             guard core.active, core.owner == token.owner, notice.token == token else { return nil }
             // A blocking retire expired it (retire); checked again here (#371).

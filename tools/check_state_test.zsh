@@ -253,9 +253,12 @@ extension Core {
         _ = IsSecureEventInputEnabled()
     }
 }
+extension Core.Reduction {
+    func bypassHostInFlow() { Task {} }
+}
 SWIFT
 check 1 'instead of using Timer' 'instead of using HostAdapter' 'instead of using MozcLink' \
-  'instead of using IsSecureEventInputEnabled' '4 error(s)'
+  'instead of using IsSecureEventInputEnabled' 'instead of using Task' '5 error(s)'
 mv clean src/State.swift
 cat >src/tests/Script.swift <<'SWIFT'
 final class Rig {
