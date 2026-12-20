@@ -99,7 +99,7 @@ struct ReservationTests {
     @Test(arguments: [false, true])
     func aNoticeArrivesOnlyWithItsOwnOperation(live: Bool) throws {
         let (rig, _) = try ReceiverTests().prepared(.correction, live: live)
-        let pending = try #require(rig.reservation)
+        let pending = try #require(rig.timer.reservation)
         let own = pending.notice.token
         let other = Token(owner: own.owner, operation: OperationID(own.operation.rawValue + 100), edit: own.edit)
         let requests = rig.requests.count

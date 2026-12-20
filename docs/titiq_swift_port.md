@@ -13,7 +13,7 @@ SPDX-License-Identifier: BSD-3-Clause
 
 旧試験は [コントローラー生成時](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L479-L491) に Client と描画先を注入し、専用サブクラスから内部の処理を呼ぶ。
 このため旧試験全体をリンク先の変更だけで共用することはできない。製品に試験専用の呼び出し口は設けない。
-Swift 側では [CoreRig](../src/mac/swift_input/tests/CoreTests.swift) と [FakeDocument・DocumentClient](../src/mac/swift_input/tests/FakeDocument.swift) を共有し、本文・報告内容・呼び出し結果・割り込み時点・各欄を別々に設定する。CoreRig は製品の Executor と HostAdapter をそのまま動かす。欄の答え方（反映しない・例外・問い合わせ中の出来事）は偽の Client で、変換の応答・表示・時計・タイマーは CoreRig が ExecutorHost として与える。欄の切り替えなどの割り込みは、Executor が各段階を実行する前の観測と、変換・編集の呼び出しの中に差し込む（[#316](https://github.com/nissy/Titiq/issues/316)）。
+Swift 側では [CoreRig](../src/mac/swift_input/tests/CoreRig.swift) と [FakeDocument・DocumentClient](../src/mac/swift_input/tests/FakeDocument.swift) を共有し、本文・報告内容・呼び出し結果・割り込み時点・各欄を別々に設定する。CoreRig は製品の Executor と HostAdapter をそのまま動かす。欄の答え方（反映しない・例外・問い合わせ中の出来事）は偽の Client で、変換の応答・表示・時計・タイマーは CoreRig が ExecutorHost として与える。欄の切り替えなどの割り込みは、Executor が各段階を実行する前の観測と、変換・編集の呼び出しの中に差し込む（[#316](https://github.com/nissy/Titiq/issues/316)）。
 実際の保護設定は変更せず、保護の変更は模型で再現する。入力の分類・通信・学習と実際のアプリ動作は、この試験だけでは保証できない。
 
 **②の開始時点**　`71d02e565` では同名47本、別名15本、Swift 側の対応未確認104本。過去の分類を示し、同名でも全分岐の同等性を意味しない。
@@ -448,7 +448,7 @@ Swift 側の試験は、Swift の命名規則に合わせて先頭を小文字�
 
 [MarkLookTests](../src/mac/swift_input/tests/MarkLookTests.swift) は macOS の IMKInputController による通常・強調の属性を製品の初期化関数に渡す。「abcdef」の中の「bc」を強調し、入力欄が受け取った各範囲の属性名・太さを IMK、色を Titiq の指定と照合する。強調が本文の外に出るときは、下線を書かないことも確かめる（[#302](https://github.com/nissy/Titiq/issues/302)）。実際の IME 起動や変換応答の生成はこの試験の対象外。
 
-モードは [CoreTests](../src/mac/swift_input/tests/CoreTests.swift) で要求の種類と順序、応答後の状態を確認する。通信形式や画面の描画は対象外。
+モードは [ModeSwitchTests](../src/mac/swift_input/tests/ModeSwitchTests.swift) で要求の種類と順序、応答後の状態を確認する。通信形式や画面の描画は対象外。
 
 | 統合版 | Swift 側 | 操作と期待値 |
 | --- | --- | --- |
@@ -459,15 +459,15 @@ Swift 側の試験は、Swift の命名規則に合わせて先頭を小文字�
 | [CompositionConvertsCodePointCursorToUtf16](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L855) | [focusRangeCountsUTF16UnitsAndNoneUsesAThinLine](../src/mac/swift_input/tests/MarkPresentationTests.swift) | 「😀あ」の1文字目の直後は UTF-16 で位置2。続く「😀bcdef」でも太線は位置2から2単位 |
 | [LiveConversionUsesDisplayedValueWithoutClauseFocus](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L869) | [liveSelectionDoesNotRequireReadingAndDisplayLengthsToAgree](../src/mac/swift_input/tests/MarkPresentationTests.swift)（`focusRangeCountsUTF16UnitsAndNoneUsesAThinLine`） | 読み「あい」、位置2、表示「愛」のライブ応答では「愛」だけを細線で表示し、位置は未指定 |
 | [ExplicitCompositionRestoresSpecifiedSelectionAfterLiveConversion](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L891) | [liveOutputThenCompositionRestoresTheSpecifiedSelection](../src/mac/swift_input/tests/MarkPresentationTests.swift)（`focusRangeCountsUTF16UnitsAndNoneUsesAThinLine`） | ライブ表示「愛」の位置未指定に続き、通常入力「あ」では位置1、長さ0を指定し直す |
-| [SwitchMode](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L3161) | [onlyLeavingDirectTurnsOnBeforeChangingMode](../src/mac/swift_input/tests/CoreTests.swift) | 直入力からひらがなへは有効化、モード指定の順。次の半角カタカナへはモード指定だけ。同じ指定の繰り返しでは送信なし。空の成功応答とモード指定を含む応答の両方で確認 |
-| [SwitchToDirectDistinguishesCancelFromMissingResponse](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L4622) | [switchingToDirectResolvesTheMarkOnce](../src/mac/swift_input/tests/CoreTests.swift) | 「前日本後」の「日本」が未確定のまま直入力へ。取消応答なら「前後」、応答なしなら「前日本後」。どちらも下線を終了し直入力になる |
+| [SwitchMode](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L3161) | [onlyLeavingDirectTurnsOnBeforeChangingMode](../src/mac/swift_input/tests/ModeSwitchTests.swift) | 直入力からひらがなへは有効化、モード指定の順。次の半角カタカナへはモード指定だけ。同じ指定の繰り返しでは送信なし。空の成功応答とモード指定を含む応答の両方で確認 |
+| [SwitchToDirectDistinguishesCancelFromMissingResponse](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L4622) | [switchingToDirectResolvesTheMarkOnce](../src/mac/swift_input/tests/ModeSwitchTests.swift) | 「前日本後」の「日本」が未確定のまま直入力へ。取消応答なら「前後」、応答なしなら「前日本後」。どちらも下線を終了し直入力になる |
 
 **旧166本と別に追う操作**　以下は[状態表](titiq_swift_input.md#状態とキー)から続けた両モードの検査。変換の応答は模型で与える。実際の変換結果や OS による入力ソースの変更は別に確かめる。
 
 - [確定・次打と補正の応答順](../src/mac/swift_input/tests/RecoveryTests.swift)（`successfulCorrectionCannotRewriteTheNextEditAfterReturn`）では、同じ欄で補正の成功応答を先に渡す場合と、Return と次の「い」より後に渡す場合を両モードで比べる。どちらも Session の模型が先に補正を受理し、「箸」の確定は1回。「い」の下線だけが残り、遅着による追加の送信・書き込み・再予約はない。[補正命令の模型](https://github.com/nissy/Titiq/blob/5402953b5/src/mac/swift_input/tests/ReplyFixture.mm#L11) は [Session と同じ形式](../src/session/session.cc)（`ToZenzWorkerDeadline`）の応答から補正命令を取り出す。予約後、模型が送信要求として受け取ったデータを読み戻し、命令の種類・世代・読みを検査する。[実際の送信](../src/mac/swift_input/MozcLink.swift)（`send`）・期限切れ・実際の補正の待ち時間や [#205](https://github.com/nissy/Titiq/issues/205) の実モデル応答は別に追う。
 - [Delete の復元失敗](../src/mac/swift_input/tests/InterruptedTests.swift)（`failedDeleteFinishesTheMarkWithoutRepeatingTheKey`）では、両モードの「前あい後」を通常は「あ」に短縮し、復元失敗時は元の「あい」を1回だけ確定する。Delete の再送・アプリへの委譲がなく、次の「う」だけが新しく入力されて Return で確定することを、本文・下線・送信順で比較する。
-- [直入力とかな](../src/mac/swift_input/tests/CoreTests.swift)では、英数の後の a・Space・Delete を1打ずつアプリに渡し、かな→「あ」→Return で「前aあ後」にする。
-- [下線中の英数](../src/mac/swift_input/tests/CoreTests.swift)では「あ」に半角の a を追加。復帰先の指定がない場合、Return で「あa」を確定し、直入力で次の a をアプリに渡す。両方の試験で OFF の応答あり・なしを分け、モード指定と ON・OFF の種類・回数・順番を照合する。
+- [直入力とかな](../src/mac/swift_input/tests/ModeSwitchTests.swift)では、英数の後の a・Space・Delete を1打ずつアプリに渡し、かな→「あ」→Return で「前aあ後」にする。
+- [下線中の英数](../src/mac/swift_input/tests/ModeSwitchTests.swift)では「あ」に半角の a を追加。復帰先の指定がない場合、Return で「あa」を確定し、直入力で次の a をアプリに渡す。両方の試験で OFF の応答あり・なしを分け、モード指定と ON・OFF の種類・回数・順番を照合する。
 - [変換候補を選んでからの追加入力](../src/mac/swift_input/tests/MatrixReplayTests.swift)（`coreWithScriptedClient`）では「確定後開始」は文字によらず別の編集になり、「追加」「継続」では同じ編集が続くことを番号で確認する。「今日は」「きょうは」のそれぞれに「い」を2回続けて Return。ライブオンは全体を1回、オフは選んだ語と「いい」を分けて計2回確定し、下線と候補を残さない。「いい」は模型の表示例。実変換では選んだ語と続く読みの保持を調べる。
 
 ## 旧試験でのみ照合した項目
@@ -476,12 +476,12 @@ Swift 側の試験は、Swift の命名規則に合わせて先頭を小文字�
 
 ### 普段の入力で一部を移した条件
 
-[CoreRig](../src/mac/swift_input/tests/CoreTests.swift) は表示要求を記録し、候補を描画する処理や OS のモード変更は実行しない。下記の操作を両モードの試験にし、実際の通知・送信・描画で再確認する条件を分けた。
+[CoreRig](../src/mac/swift_input/tests/CoreRig.swift) は表示要求を記録し、候補を描画する処理や OS のモード変更は実行しない。下記の操作を両モードの試験にし、実際の通知・送信・描画で再確認する条件を分けた。
 
 | 統合版 | Swift 側 | 移した条件と残る確認 |
 | --- | --- | --- |
-| [SwitchModeToDirect](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L3137) | [switchingToDirectResolvesTheMarkOnce](../src/mac/swift_input/tests/CoreTests.swift) | 下線付きの abcdef から直入力へ。OFF の結果 foo を1回だけ確定し、下線と候補の記録を消す。実際の描画先での非表示は未確認 |
-| [SwitchDisplayMode](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L3190) | [modeSelectionRespectsTheApplication](../src/mac/swift_input/tests/CoreTests.swift) | 英数→かなで通常欄には直入力→ひらがなの表示指定、Word の欄には指定なし。旧例の同一クライアントでのアプリ変更、実際の `selectInputMode:` の回数と Roman の識別子は未確認 |
+| [SwitchModeToDirect](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L3137) | [switchingToDirectResolvesTheMarkOnce](../src/mac/swift_input/tests/ModeSwitchTests.swift) | 下線付きの abcdef から直入力へ。OFF の結果 foo を1回だけ確定し、下線と候補の記録を消す。実際の描画先での非表示は未確認 |
+| [SwitchDisplayMode](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L3190) | [modeSelectionRespectsTheApplication](../src/mac/swift_input/tests/ModeSwitchTests.swift) | 英数→かなで通常欄には直入力→ひらがなの表示指定、Word の欄には指定なし。旧例の同一クライアントでのアプリ変更、実際の `selectInputMode:` の回数と Roman の識別子は未確認 |
 | [CandidateFocusRejectsDelayedRendererActions](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L1126) | [candidateActionBelongsToTheCurrentField](../src/mac/swift_input/tests/MatrixReplayTests.swift) | A の無効化が B の有効化より後になる順と、先に無効化してから遅れて再通知される順を検査。同じ「今日」で所有者・一覧番号の両方または片方だけ古い操作を拒否し、B の一覧を保つ。B の選択・強調・確定・固定・解除は各1回送り、所有者・一覧番号・両欄の本文と下線を照合。別コントローラー、A に戻る各経路、再描画と下線終了の前後、描画側から受け渡す識別子と固定用の読みは未照合 |
 | [ClearCandidates](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L2345) | [focusedPageWithoutPreedit](../src/mac/swift_input/tests/MatrixReplayTests.swift) | 候補を出した後の Esc で非表示要求は1回。旧例の初期状態からの直接消去と描画先の状態は未確認 |
 | [UpdateCandidates](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L2352) | [focusedPageWithoutPreedit](../src/mac/swift_input/tests/MatrixReplayTests.swift) | 下線なしで abc の候補を要求し、空の応答で消す。初回の空更新、座標、再表示時の位置の再利用、位置照会・描画の回数は未確認 |

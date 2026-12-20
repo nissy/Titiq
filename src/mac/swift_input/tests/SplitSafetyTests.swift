@@ -48,12 +48,12 @@ struct SplitSafetyTests {
         if host == .sameCaret {
             #expect(doc.text == "前この箸後")
             #expect(doc.mark == 3..<4)
-            #expect(rig.page != nil)
+            #expect(rig.display.page != nil)
         } else {
             #expect(doc.text == (host == .keepsOldText ? "前この箸後" : "前この後"))
             #expect(doc.mark == nil)
             #expect(doc.selection == destination)
-            #expect(rig.page == nil)
+            #expect(rig.display.page == nil)
             #expect(!rig.log.contains(.reset))
         }
         if host == .protectionStarts {
@@ -733,7 +733,7 @@ extension SplitSafetyTests {
         try #require(doc.mark == (refuses ? nil : 1..<3))
         if refuses { try #require(doc.selection == 1..<3) }
         let reply = refuses ? scriptedReply(commit: "　", live: live) : scriptedReply("二本", live: live)
-        rig.replyIfKeySent = reply
+        rig.converter.replyIfKeySent = reply
         let answer = try rig.key(.space)
         let sends = rig.log.filter { $0 == .key }.count
         #expect(sends == 1)
@@ -1031,10 +1031,10 @@ struct CombinedCommitTests {
         let rig = try converted(.clause, in: .webkit, live: live)
         _ = try rig.key(.other, scriptedReply("いい天気", commit: "今日は", live: live), character: "n")
         _ = try rig.key(.space, scriptedReply("いい転機", live: live))
-        #expect(rig.presentedHeld.last == 3)
+        #expect(rig.display.held.last == 3)
         _ = try rig.key(.return, scriptedReply("", commit: "いい転機", live: live))
         _ = try rig.key(.character, scriptedReply("あ", live: live), character: "a")
-        #expect(rig.presentedHeld.last == 0)
+        #expect(rig.display.held.last == 0)
     }
 
     // Returning to the field redraws the list after the held prefix too.
@@ -1044,10 +1044,10 @@ struct CombinedCommitTests {
         _ = try rig.key(.other, scriptedReply("いい天気", commit: "今日は", live: live), character: "n")
         _ = try rig.key(.space, scriptedReply("いい転機", live: live))
         try rig.deactivate()
-        rig.presentedHeld.removeAll()
+        rig.display.held.removeAll()
         try rig.activate(rig.document)
-        #expect(!rig.presentedHeld.isEmpty)
-        #expect(rig.presentedHeld.allSatisfy { $0 == 3 })
+        #expect(!rig.display.held.isEmpty)
+        #expect(rig.display.held.allSatisfy { $0 == 3 })
     }
 
     // A commit the application asks for, with no reply, writes the whole
@@ -1340,7 +1340,7 @@ extension SplitSafetyTests {
             #expect(!rig.log.contains(.delegate))
             #expect(rig.writes.isEmpty)
             #expect(rig.core.candidate == nil)
-            if deactivateFirst { #expect(rig.page == nil) }
+            if deactivateFirst { #expect(rig.display.page == nil) }
             #expect(first.text == "前この箸後")
             #expect(first.mark == 3..<4)
             #expect(first.selection == 4..<4)
@@ -1562,7 +1562,7 @@ extension SplitSafetyTests {
             let doc = rig.document
             if readable { doc.reportedSelection = nil }
             rig.beforeWrite = { (_: CoreRig) in doc.reportedSelection = nil }
-            rig.replyIfKeySent = scriptedReply("箸", live: live)
+            rig.converter.replyIfKeySent = scriptedReply("箸", live: live)
             let answer = try rig.drive(.key(rig.owner, key), reply: nil, then: nil)
             #expect(rig.log.filter { $0 == .mark }.count >= 1)
             return ["\(answer)", doc.text, "\(String(describing: doc.mark))", "\(rig.core.mode)", "\(rig.log)"]
@@ -1726,7 +1726,7 @@ extension SplitSafetyTests {
         }
         let rig = try CoreRig(live: live)
         try rig.key(.character, scriptedReply("この箸", callback: correction("このはし"), live: live))
-        let due = try #require(rig.reservation)
+        let due = try #require(rig.timer.reservation)
         try #require(rig.core.currentReservation?.notice == due.notice)
         rig.afterWrite = { $0.document.reportedSelection = .unavailable }
         try rig.key(.other, scriptedReply("箸", commit: "この", callback: correction("はし"), live: live))

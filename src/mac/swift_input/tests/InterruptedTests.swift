@@ -48,11 +48,11 @@ struct InterruptedTests {
         let rig = try CoreRig(live: live)
         try rig.key(.character, scriptedReply("きょうは"))
         let edit = try #require(rig.core.phase.mark?.version.edit)
-        rig.presentedEdits = []
+        rig.display.edits = []
         rig.duringSend = { $0.document.secure = true }
         try #require(try rig.key(.return, failed) == .consumed)
         try #require(rig.document.mark == 1..<5)
-        #expect(rig.presentedEdits == [edit])
+        #expect(rig.display.edits == [edit])
     }
 
     @Test(arguments: [false, true])
@@ -123,7 +123,7 @@ extension InterruptedTests {
         try rig.key(.character, scriptedReply("きょうは"))
         rig.clearLog()
         let mode: InputMode = direct ? .direct : .fullKatakana
-        rig.nextModeReply = failed
+        rig.converter.nextModeReply = failed
         try rig.notify(.mode(rig.owner, mode))
         #expect(rig.requests.count == 1)
         #expect(rig.core.mode == mode)
@@ -497,9 +497,9 @@ extension InterruptedTests {
                 switch action {
                 case .enter: try rig.key(.return, failed)
                 case .select:
-                    let (token, list, _) = try #require(rig.page)
-                    let row = CandidateAction(list: list, kind: .select, category: .conversion, id: 1, value: "今日は")
-                    try rig.notify(.candidate(token, row), reply: failed)
+                    let page = try #require(rig.display.page)
+                    try rig.notify(.candidate(page.token, .init(list: page.list, kind: .select, category: .conversion,
+                                                                id: 1, value: "今日は")), reply: failed)
                 case .toggle:
                     try rig.key(.kana)
                     try rig.key(.kana, failed)
@@ -764,7 +764,7 @@ extension InterruptedTests {
             let doc = rig.document
             try rig.press(.text("日本"))
             if reconnect {
-                rig.replyIfKeySent = failed
+                rig.converter.replyIfKeySent = failed
             } else {
                 try rig.activate(FakeDocument("別欄"))
                 try rig.activate(doc)
@@ -1051,7 +1051,7 @@ extension InterruptedTests {
             doc.secure = true
             rig.nextWriteApplies = applies
             let raised = answerAfterWrite(rig, answer, length: 3)
-            rig.replyIfKeySent = scriptedReply("い", live: live)
+            rig.converter.replyIfKeySent = scriptedReply("い", live: live)
             // Inspect the answer before the host handles a native key.
             let first = try rig.drive(.key(rig.owner, .character), reply: nil, then: nil)
             stopAnswering(rig)

@@ -31,14 +31,14 @@ struct ReceiverTests {
                 CandidateRow(index: 0, id: 1, value: "新", pinned: nil, pinEligible: nil)
             ], focusedIndex: nil, total: 1, pageSize: 9, position: 0)
             try rig.key(.character, scriptedReply("かり", candidates: page, live: live))
-            let (token, list, _) = try #require(rig.page)
-            let click = CandidateAction(list: list, kind: .submit, category: .suggestion, id: 1, value: "新")
-            return (rig, .candidate(token, click))
+            let displayed = try #require(rig.display.page)
+            let click = CandidateAction(list: displayed.list, kind: .submit, category: .suggestion, id: 1, value: "新")
+            return (rig, .candidate(displayed.token, click))
         case .correction:
             let callback = try #require(Reply(TitiqCorrectionReply("かり")).callback)
             if !live { try rig.key(.character, scriptedReply("かり")) }
             try rig.key(live ? .character : .space, scriptedReply("かり", callback: callback))
-            let pending = try #require(rig.reservation)
+            let pending = try #require(rig.timer.reservation)
             rig.clock = pending.due
             return (rig, .correctionDue(pending.notice))
         case .resume:
@@ -47,7 +47,7 @@ struct ReceiverTests {
             try rig.key(.character, scriptedReply("かり", live: live))
             try rig.key(.other, scriptedReply("かり", callback: resume, live: live))
             try #require(rig.document.mark == 1..<3)
-            let pending = try #require(rig.reservation)
+            let pending = try #require(rig.timer.reservation)
             rig.clock = pending.due
             return (rig, .correctionDue(pending.notice))
         case .kanaPair, .eisuPair:
@@ -87,7 +87,7 @@ struct ReceiverTests {
             let reply = route.commits ? scriptedReply(commit: "新") : scriptedReply("新")
             let answer: Disposition?
             if route == .turnOff {
-                rig.nextModeReply = scriptedReply(commit: "新", mode: nil, consumed: nil)
+                rig.converter.nextModeReply = scriptedReply(commit: "新", mode: nil, consumed: nil)
                 answer = try rig.drive(event, reply: nil, then: nil)
             } else {
                 answer = try rig.drive(event, reply: reply, then: nil)
@@ -128,13 +128,13 @@ struct ReceiverTests {
     @Test(arguments: [false, true])
     func unusedReplyKeepsThePendingCorrection(live: Bool) throws {
         let (rig, due) = try prepared(.correction, live: live)
-        let pending = try #require(rig.reservation)
+        let pending = try #require(rig.timer.reservation)
         rig.clearLog()
         let answer = try rig.drive(.key(rig.owner, .arrow), reply: scriptedReply(consumed: false), then: nil)
         #expect(answer == .passThrough)
         #expect(rig.writes.isEmpty && rig.document.text == "前かり後" && rig.document.mark == 1..<3)
         #expect(!rig.log.contains(.cancel) && !rig.log.contains(.reserve))
-        #expect(rig.reservation?.notice == pending.notice)
+        #expect(rig.timer.reservation?.notice == pending.notice)
         try rig.notify(due, reply: scriptedReply("仮"))
         #expect(rig.document.text == "前仮後" && rig.document.mark == 1..<2)
         #expect(!rig.log.contains(.commit))

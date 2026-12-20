@@ -85,10 +85,10 @@ struct ToolAndDisplayTests {
         let rig = try CoreRig(live: live)
         try rig.key(.character, scriptedReply("かり", live: live))
         let edit = try #require(rig.core.phase.mark?.version.edit)
-        #expect(rig.presentedEdits.last == edit)
+        #expect(rig.display.edits.last == edit)
         try rig.notify(.toolResult(rig.owner, scriptedReply(commit: "新", consumed: nil)))
         try #require(rig.document.text == "前新後" && rig.document.mark == nil)
-        #expect(rig.presentedEdits.last == .some(nil))
+        #expect(rig.display.edits.last == .some(nil))
         try rig.key(.character, scriptedReply("あ", live: live))
         #expect(rig.requests.last?.edit == nil)
         #expect(rig.core.phase.mark?.version.edit != edit)
@@ -131,11 +131,11 @@ struct ToolAndDisplayTests {
         let rig = try CoreRig(live: live)
         let doc = rig.document
         try rig.key(.character, scriptedReply("きょう", candidates: page, live: live))
-        try #require(doc.mark == 1..<4 && rig.page != nil)
+        try #require(doc.mark == 1..<4 && rig.display.page != nil)
         let ended = try #require(rig.core.phase.mark?.version.edit)
         doc.secure = secure
         doc.mark = nil
-        let shown = rig.presentedEdits.count
+        let shown = rig.display.edits.count
         rig.clearLog()
         try rig.key(.character, scriptedReply("あ", live: live))
         #expect(rig.log.filter { $0 == .reset }.count == 1)
@@ -145,8 +145,8 @@ struct ToolAndDisplayTests {
         // Every display after it belongs to the new edit, never the ended one.
         let next = try #require(rig.core.phase.mark?.version.edit)
         #expect(next != ended)
-        #expect(!rig.presentedEdits[shown...].isEmpty)
-        #expect(rig.presentedEdits[shown...].allSatisfy { $0 == next })
+        #expect(!rig.display.edits[shown...].isEmpty)
+        #expect(rig.display.edits[shown...].allSatisfy { $0 == next })
         // The ended text stays as written; the next key starts at the caret.
         #expect(doc.text == "前きょうあ後" && doc.mark == 4..<5)
     }

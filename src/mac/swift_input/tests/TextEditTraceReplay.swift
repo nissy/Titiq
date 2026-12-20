@@ -167,10 +167,10 @@ struct TextEditTraceReplay {
         let last = String(cString: row.finalSuffix)
         let expected = prefix + last
         if row.restored {
-            rig.replyIfKeySent = scriptedReply(last, live: false)
+            rig.converter.replyIfKeySent = scriptedReply(last, live: false)
             let next = try rig.key(.character, character: "a")
-            #expect(rig.replyIfKeySent == nil)
-            rig.replyIfKeySent = nil
+            #expect(rig.converter.replyIfKeySent == nil)
+            rig.converter.replyIfKeySent = nil
             #expect(next == .consumed)
             #expect(doc.text == expected && doc.markedText == last)
         }

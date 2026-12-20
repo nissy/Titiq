@@ -37,7 +37,7 @@ struct WriteBoundaryTests {
         #expect(answer == .consumed)
         if point == .completed {
             try rig.activate(first)
-            #expect(rig.page?.2.rows.first?.value == "亜")
+            #expect(rig.display.page?.candidates.rows.first?.value == "亜")
             try change(rig)
         }
         let sent = point != .before
@@ -48,7 +48,7 @@ struct WriteBoundaryTests {
         #expect(second.text == "別の欄")
         #expect(second.selection == 1..<1)
         #expect(second.mark == nil)
-        #expect(rig.page == nil)
+        #expect(rig.display.page == nil)
         #expect(rig.core.phase.mark == nil)
         #expect(!rig.log.contains(.submit))
         #expect(!rig.log.contains(.commit))
@@ -81,10 +81,10 @@ struct WriteBoundaryTests {
         rig.clearLog()
         if sent { rig.afterWrite = { try $0.deactivate() } } else { rig.beforeWrite = { try $0.deactivate() } }
         try rig.key(.character, shown("次", "次"))
-        #expect(rig.page == nil)
+        #expect(rig.display.page == nil)
         #expect(rig.document.text == (sent ? "前次後" : "前後"))
         try rig.activate(rig.document)
-        #expect(rig.page?.2.rows.first?.value == (sent ? "次" : nil))
+        #expect(rig.display.page?.candidates.rows.first?.value == (sent ? "次" : nil))
         #expect(rig.log.filter { $0 == .show }.count == (sent ? 1 : 0))
         let text = sent ? "次い" : "い"
         try rig.key(.character, scriptedReply(text), character: "i")
@@ -143,7 +143,7 @@ struct WriteBoundaryTests {
             try rig.activate(rig.document)
             #expect(rig.core.mode == .halfASCII)
             let next = FakeDocument("", selection: 0..<0)
-            rig.resetSucceeds = false
+            rig.converter.resetSucceeds = false
             if during {
                 rig.afterWrite = { try $0.activate(next) }
                 try rig.key(.character, scriptedReply("Ai", mode: .halfASCII, comeback: mode))
@@ -232,7 +232,7 @@ extension WriteBoundaryTests {
         #expect(rig.log.filter { [.mark, .submit, .commit, .show].contains($0) } == [.mark, .submit, .commit])
         #expect(rig.document.text == "前あ後")
         #expect(rig.document.mark == nil)
-        #expect(rig.page == nil)
+        #expect(rig.display.page == nil)
         if leave { try rig.activate(rig.document) }
         try rig.key(.character, scriptedReply("い"), character: "i")
         #expect(rig.document.text == "前あい後")
@@ -293,7 +293,7 @@ extension WriteBoundaryTests {
             try rig.key(.character, scriptedReply("う"), character: "u")
             first.secure = true
         } else {
-            rig.nextModeReply = scriptedReply(consumed: nil, sent: false, error: nil)
+            rig.converter.nextModeReply = scriptedReply(consumed: nil, sent: false, error: nil)
             try rig.notify(.mode(rig.owner, .direct))
             #expect(rig.core.mode == .direct)
             #expect(second.text == "別の欄")
@@ -333,13 +333,13 @@ extension WriteBoundaryTests {
         #expect(outer == .consumed)
         #expect(rig.log.filter { $0 == .finish(.consumed) }.count == 2)
         #expect(rig.log.filter { $0 == .show }.count == 1)
-        #expect(rig.page?.2.rows.first?.value == "新規")
+        #expect(rig.display.page?.candidates.rows.first?.value == "新規")
         #expect(rig.document.text == "前あい後")
         #expect(rig.document.mark == 1..<3)
         try rig.key(.return, scriptedReply(commit: "あい"))
         #expect(rig.document.text == "前あい後")
         #expect(rig.document.mark == nil)
-        #expect(rig.page == nil)
+        #expect(rig.display.page == nil)
     }
 }
 
@@ -374,12 +374,12 @@ extension WriteBoundaryTests {
     func clearingTheLastMarkWithdrawsTheVisibleList(live: Bool, key: KeyKind) throws {
         let rig = try CoreRig(live: live)
         try rig.key(.character, shown("あ", "亜"))
-        try #require(rig.page != nil)
+        try #require(rig.display.page != nil)
         rig.clearLog()
         try rig.key(key, scriptedReply())
         #expect(rig.document.text == "前後")
         #expect(rig.document.mark == nil)
-        #expect(rig.page == nil)
+        #expect(rig.display.page == nil)
         #expect(!rig.log.contains(.commit))
     }
 
@@ -391,14 +391,14 @@ extension WriteBoundaryTests {
         let poll = Reply.Callback(action: .correction, generation: 5, reading: "にほん", delayMilliseconds: 10)
         if !live { try rig.key(.character, scriptedReply("にほん")) }
         try rig.key(live ? .character : .space, scriptedReply("にほん", callback: poll))
-        let original = try #require(rig.reservation)
+        let original = try #require(rig.timer.reservation)
         rig.clearLog()
         switch point {
         case .uninterrupted: break
         case .registerWord:
             try rig.notify(.registerWord(rig.owner))
             #expect(rig.log.contains(.external))
-            #expect(rig.reservation?.notice == original.notice)
+            #expect(rig.timer.reservation?.notice == original.notice)
         case .suspendWhileReading:
             rig.document.onMarkRead = {
                 rig.document.onMarkRead = nil
@@ -409,10 +409,10 @@ extension WriteBoundaryTests {
             try #require(!rig.core.active)
             #expect(!rig.log.contains(.correct))
             try rig.activate(rig.document)
-            #expect(rig.reservation?.due == original.due)
-            #expect(rig.reservation?.notice != original.notice)
+            #expect(rig.timer.reservation?.due == original.due)
+            #expect(rig.timer.reservation?.notice != original.notice)
         }
-        if let pending = rig.reservation {
+        if let pending = rig.timer.reservation {
             rig.clock = pending.due
             try rig.fireTimer(scriptedReply("日本"))
         }
@@ -514,7 +514,7 @@ extension WriteBoundaryTests {
         } else {
             #expect(doc.mark == nil)
         }
-        rig.replyIfKeySent = scriptedReply("い", live: live)
+        rig.converter.replyIfKeySent = scriptedReply("い", live: live)
         try rig.key(.character, character: "i")
         #expect(doc.text == "前" + surviving + "い後", "次打 \(rig.log)")
         #expect(doc.mark == 3..<4)
@@ -535,7 +535,7 @@ extension WriteBoundaryTests {
             try rig.deactivate()
             try rig.activate(doc)
         }
-        rig.replyIfKeySent = scriptedReply("い", live: live)
+        rig.converter.replyIfKeySent = scriptedReply("い", live: live)
         let answer = try rig.key(.character, character: "i")
         #expect(answer == .consumed)
         #expect(doc.text == "前きょうい後", "保護中の初打 \(rig.log)")
@@ -556,8 +556,8 @@ extension WriteBoundaryTests {
         doc.mark = nil
         doc.selection = 3..<3
         rig.clearLog()
-        rig.resetSucceeds = resetSucceeds
-        rig.replyIfKeySent = scriptedReply("い", live: live)
+        rig.converter.resetSucceeds = resetSucceeds
+        rig.converter.replyIfKeySent = scriptedReply("い", live: live)
         let answer = try rig.key(.character, character: "i")
         let delegated = answer == .passThrough
         if resetSucceeds { #expect(!delegated) }
@@ -611,9 +611,9 @@ extension WriteBoundaryTests {
         let rig = try CoreRig(doc, live: live)
         try rig.key(.character, shown("あ", "亜"))
         try #require(doc.mark == 1..<2)
-        try #require(rig.page?.2.rows.first?.value == "亜")
+        try #require(rig.display.page?.candidates.rows.first?.value == "亜")
         if reactivate { try rig.activate(doc) }
-        #expect(rig.page?.2.rows.first?.value == "亜")
+        #expect(rig.display.page?.candidates.rows.first?.value == "亜")
         #expect(rig.session.reading == "あ")
         let answer = try rig.press(.text("い"), character: "i")
         #expect(answer == .consumed)
@@ -747,7 +747,7 @@ extension WriteBoundaryTests {
         let reads = (doc.selectedRangeReads, doc.textReads)
         rig.clearLog()
         doc.secure = true
-        rig.resetSucceeds = resetSucceeds
+        rig.converter.resetSucceeds = resetSucceeds
         let first = try rig.press(.text("い"), character: "i")
         #expect(first == .consumed)
         #expect(rig.session.failedResets == (resetSucceeds ? 0 : 1))
@@ -755,7 +755,7 @@ extension WriteBoundaryTests {
         #expect(rig.requests.last?.context.text == .protected)
         #expect(doc.text == "前きょうい後", "保護中の初打 \(rig.log)")
         #expect(doc.mark == 4..<5)
-        rig.resetSucceeds = true
+        rig.converter.resetSucceeds = true
         try rig.press(.text("う"), character: "u")
         #expect(doc.text == "前きょういう後")
         #expect(doc.mark == 4..<6)
@@ -786,8 +786,8 @@ extension WriteBoundaryTests {
                         scriptedReply("日本", candidates: page, callback: poll, live: live))
         }
         try show(1)
-        let old = try #require(rig.page)
-        let poll = try #require(rig.reservation)
+        let old = try #require(rig.display.page)
+        let poll = try #require(rig.timer.reservation)
         switch change {
         case .switchField:
             try rig.activate(FakeDocument("別欄"))
@@ -797,12 +797,12 @@ extension WriteBoundaryTests {
         case .endMark:
             original.mark = nil
         }
-        let current = rig.page
-        let pending = rig.reservation
+        let current = rig.display.page
+        let pending = rig.timer.reservation
         rig.clearLog()
         rig.clock = poll.due
-        let row = CandidateAction(list: old.1, kind: .select, category: .conversion, id: 1, value: "二本")
-        try rig.notify(.candidate(old.0, row))
+        let row = CandidateAction(list: old.list, kind: .select, category: .conversion, id: 1, value: "二本")
+        try rig.notify(.candidate(old.token, row))
         try rig.notify(.correctionDue(poll.notice))
         #expect(!rig.log.contains(.candidate))
         #expect(!rig.log.contains(.correct))
@@ -811,14 +811,14 @@ extension WriteBoundaryTests {
         #expect(rig.session.commits == 0)
         #expect(original.text == "前日本後")
         if change == .endMark {
-            #expect(rig.page == nil)
+            #expect(rig.display.page == nil)
             #expect(rig.core.currentReservation == nil)
             #expect(original.mark == nil)
         } else {
             try #require(current != nil && pending != nil)
-            #expect(current?.1 != old.1)
+            #expect(current?.list != old.list)
             #expect(pending?.notice != poll.notice)
-            #expect(rig.page?.1 == current?.1)
+            #expect(rig.display.page?.list == current?.list)
             #expect(rig.core.currentReservation?.notice == pending?.notice)
             #expect(rig.document.markedText == "日本")
             #expect(rig.requests.isEmpty)
