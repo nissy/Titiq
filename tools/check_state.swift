@@ -111,14 +111,17 @@ final class StateVisitor: SyntaxVisitor {
     }
 
     override func visit(_ node: VariableDeclSyntax) -> SyntaxVisitorContinueKind {
-        // A new EditState starts the revision again and a shared one carries
-        // another Core's: Core.init makes the one it holds (#328, #360).
-        if production, Context(node).owner == "Core", holdsState(node),
-           node.bindings.contains(where: { binding in
-               binding.pattern.tokens(viewMode: .sourceAccurate).contains { unquoted($0.text) == "state" }
-           }), !declaresCoreState(node) {
-            let line = node.startLocation(converter: positions).line
-            inventory.errors.append("\(file):\(line): error: hold Core.state as `private let state: EditState`")
+        // Each record Core holds is the one of its kind. A new EditState starts
+        // the revision again, a new session forgets the field and its marks, and
+        // a shared one carries another Core's (#328, #360, #370).
+        if production, Context(node).owner == "Core", holdsState(node) {
+            for (name, record) in coreRecords where node.bindings.contains(where: { binding in
+                binding.pattern.tokens(viewMode: .sourceAccurate).contains { unquoted($0.text) == name }
+                    || holdsRecord(binding, of: record.type)
+            }) && !declaresCoreRecord(node, name, record) {
+                let line = node.startLocation(converter: positions).line
+                inventory.errors.append("\(file):\(line): error: hold Core.\(name) as \(record.declaration(name))")
+            }
         }
         guard production, node.bindingSpecifier.text == "var" else { return .visitChildren }
         guard holdsState(node) else { return .visitChildren }
@@ -135,11 +138,40 @@ final class StateVisitor: SyntaxVisitor {
     // `state` and state name the same variable.
     func unquoted(_ name: String) -> String { name.trimmingCharacters(in: CharacterSet(charactersIn: "`")) }
 
-    func declaresCoreState(_ node: VariableDeclSyntax) -> Bool {
+    // Core.init makes the EditState from the settings; each other record is
+    // made in its declaration.
+    struct CoreRecord {
+        let type: String
+        let madeInInit: Bool
+        func declaration(_ name: String) -> String {
+            madeInInit ? "`private let \(name): \(type)`" : "`private let \(name) = \(type)()`"
+        }
+    }
+    var coreRecords: [(String, CoreRecord)] {
+        [("state", CoreRecord(type: "EditState", madeInInit: true)),
+         ("session", CoreRecord(type: "FieldSession", madeInInit: false)),
+         ("candidates", CoreRecord(type: "CandidateDisplay", madeInInit: false)),
+         ("reservations", CoreRecord(type: "CallbackReservation", madeInInit: false))]
+    }
+
+    // A second record of the same type under another name (#360).
+    func holdsRecord(_ binding: PatternBindingSyntax, of type: String) -> Bool {
+        if binding.typeAnnotation?.type.trimmedDescription == type { return true }
+        guard let value = binding.initializer?.value else { return false }
+        return value.tokens(viewMode: .sourceAccurate).contains { $0.text == type }
+    }
+
+    func declaresCoreRecord(_ node: VariableDeclSyntax, _ name: String, _ record: CoreRecord) -> Bool {
         guard node.bindingSpecifier.text == "let", node.modifiers.map(\.name.text) == ["private"],
-              node.bindings.count == 1, let binding = node.bindings.first else { return false }
-        return binding.pattern.as(IdentifierPatternSyntax.self)?.identifier.text == "state"
-            && binding.typeAnnotation?.type.trimmedDescription == "EditState" && binding.initializer == nil
+              node.bindings.count == 1, let binding = node.bindings.first,
+              binding.pattern.as(IdentifierPatternSyntax.self)?.identifier.text == name else { return false }
+        if record.madeInInit {
+            return binding.typeAnnotation?.type.trimmedDescription == record.type && binding.initializer == nil
+        }
+        guard binding.typeAnnotation == nil, let creation = binding.initializer?.value.as(FunctionCallExprSyntax.self)
+        else { return false }
+        return creation.calledExpression.trimmedDescription == record.type && creation.arguments.isEmpty
+            && creation.trailingClosure == nil
     }
 
     // A var is state by where it is declared: a member of a type, or at the

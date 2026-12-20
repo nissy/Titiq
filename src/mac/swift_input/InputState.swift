@@ -22,9 +22,12 @@ struct Permit: ~Copyable {
 @MainActor
 final class Core {
     private(set) var settings: InputSettings
-    private(set) var capabilities: FieldCapabilities = []
-    private(set) var owner: Owner?
-    private(set) var active = false
+    // The field held, its capabilities and the marks of fields left (#360).
+    private let session = FieldSession()
+    var owner: Owner? { session.owner }
+    var active: Bool { session.active }
+    var capabilities: FieldCapabilities { session.capabilities }
+    func interruptedMark(_ field: FieldID) -> Mark? { session.interruptedMark(field) }
     private let state: EditState
     // The one candidate record, never replaced (CandidateDisplay, #370).
     private let candidates = CandidateDisplay()
@@ -59,7 +62,6 @@ final class Core {
     }
     #endif
     private var ledger = ExecutionLedger()
-    private(set) var interrupted: [FieldID: Mark] = [:]
 
     var facts: EditEvidence {
         get { state.evidence }
@@ -462,30 +464,23 @@ final class Core {
     // `live` is every field of this input that is still there, as the host
     // knows it: a mark is kept only for one of them (#353).
     private func activate(_ target: Owner, live: Set<FieldID>, _ now: UInt64) -> Step {
-        interrupted = interrupted.filter { live.contains($0.key) }
-        let changed = owner?.field != target.field || owner?.controller != target.controller
-        let same = active && !changed
-        if same && repeatActivation() { return .idle }
+        let arrival = session.arrive(target, live: live)
+        if arrival == .repeated && repeatActivation() { return .idle }
+        let changed = arrival == .differentField
         let previousMode = mode
         let detach = leaveOwner()
         if changed {
-            if let old = owner, live.contains(old.field), let mark = phase.mark {
-                interrupted[old.field] = mark
-            }
+            let restored = session.change(leaving: phase.mark, to: target, live: live)
             state.leaveField()
             releasePresentation()
             // The inactive field's renderer has already been withdrawn.
             _ = candidates.withdraw()
             state.pendingTap = nil
-            if let old = interrupted.removeValue(forKey: target.field) {
-                state.restoreInterrupted(old)
-            }
+            if let restored { state.restoreInterrupted(restored) }
         } else if detach, let mark = phase.mark {
             recover(mark)
         }
-        owner = target
-        capabilities = []
-        active = true
+        session.enter(target)
         advanceContext()
         let context = start(target, .activate(changed: changed), now)
         facts.previousMode = previousMode
@@ -524,12 +519,12 @@ final class Core {
         _ = withdrawCandidates()  // nothing to hide in a field that is gone
         reservations.clear()
         advanceContext()
-        owner = nil
+        session.release()
     }
 
     // What deactivate and releaseField both do to end the owner's hold.
     private func endHold() -> Bool {
-        active = false
+        session.leave()
         state.pendingTap = nil
         return leaveOwner()
     }
@@ -659,7 +654,7 @@ private extension Core {
             facts = EditEvidence(previousMode: mode)
             return .idle
         }
-        capabilities = caps
+        session.prepared(caps)
         if let configuration { settings = configuration }
         return resume(context)
     }

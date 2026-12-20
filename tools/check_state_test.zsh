@@ -117,6 +117,26 @@ sed 's/private let state: EditState$/private let `state`: EditState/' clean >src
 check 1 '1 error(s)' 'hold Core.state as'
 sed 's/^    func stageCandidates/    func local() { let state = 1; _ = state }\n    func stageCandidates/' clean >src/State.swift
 check 0 '0 error(s)'
+# #360: the field session and the other records are each the one of their
+# kind, made in their declaration.
+sed 's/^    private let state: EditState$/&\n    private let session = FieldSession()\n    private let candidates = CandidateDisplay()\n    private let reservations = CallbackReservation()/' clean >src/State.swift
+check 0 '0 error(s)'
+for declared in 'private var session = FieldSession()' 'let session = FieldSession()' \
+    'private let session = FieldSession(Core.shared)' 'private let session: FieldSession = FieldSession()' \
+    'private let session = Core.sharedSession' 'private static let session = FieldSession()' \
+    'private let `session` = FieldSession.init()'; do
+  sed "s/^    private let state: EditState\$/&\n    $declared/" clean >src/State.swift
+  check 1 '1 error(s)' 'hold Core.session as `private let session = FieldSession()`'
+done
+sed 's/^    private let state: EditState$/&\n    private var candidates = CandidateDisplay()/' clean >src/State.swift
+check 1 '1 error(s)' 'hold Core.candidates as'
+sed 's/^    private let state: EditState$/&\n    private var reservations = CallbackReservation()/' clean >src/State.swift
+check 1 '1 error(s)' 'hold Core.reservations as'
+for spare in 'private let spare = FieldSession()' 'private let spare: FieldSession' \
+    'private let draft = EditState(mode: .hiragana)' 'private let other = Optional(CandidateDisplay())'; do
+  sed "s/^    private let state: EditState\$/&\n    $spare/" clean >src/State.swift
+  check 1 '1 error(s)' 'hold Core.'
+done
 sed '/reservations.clear()/d' clean >src/State.swift
 check 1 'exactly one unconditional reservations.clear()'
 sed 's/self.stageCandidates(nil)/if visible { stageCandidates(nil) }/' clean >src/State.swift
