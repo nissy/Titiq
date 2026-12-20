@@ -20912,6 +20912,74 @@ class ZenzVerifyAnswerClient final : public ZenzClient {
 
 }  // namespace
 
+TEST_F(SessionTest, ZenzKeepsJapaneseWordsOverUppercaseRomaji) {
+  MockEngine engine;
+  CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SessionTestPeer peer(session);
+  auto& check = peer.start_zenz_check();
+  for (const auto& [key, original, proposal, keep] :
+       std::vector<std::tuple<std::string, std::string, std::string, bool>>{
+           {"せいか", "成果", "SEIKA", true},
+           {"せいか", "せいか", "ＳＥＩＫＡ", true},
+           {"いけあ", "イケア", "IKEA", true},
+           {"まいこ", "舞妓", "MAICO", true},
+           {"えぬえいちけい", "エヌエイチケイ", "NHK", false},
+           {"せいか", "成果", "Seika", false},
+           {"せいか", "成果", "聖火", false},
+           {"せいか", "SEIKA", "SEIKA", false},
+           {"せいか", "Seika", "SEIKA", false}}) {
+    SCOPED_TRACE(proposal);
+    check.sentence_segments = {{original, {{key, original, key, original}}}};
+    engine::ConversionForCheck fix;
+    fix.value = proposal;
+    fix.segments = {{key, proposal, key, proposal, key}};
+    EXPECT_EQ(check.WouldRomanizeJapanese(fix), keep);
+    fix.user_ranges = {{0, Util::CharsLen(proposal)}};
+    EXPECT_FALSE(check.WouldRomanizeJapanese(fix));
+  }
+}
+
+TEST_F(SessionTest, ZenzChecksTheChangedWordAtItsReadingOffset) {
+  MockEngine engine;
+  CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SessionTestPeer peer(session);
+  auto& check = peer.start_zenz_check();
+  check.sentence_segments = {
+      {"SEIKAと成果の", {{"せいかと", "SEIKAと", "せいか", "SEIKA"},
+                          {"せいかの", "成果の", "せいか", "成果"}}}};
+  engine::ConversionForCheck fix;
+  fix.value = "SEIKAとSEIKAの";
+  fix.segments = {{"せいかと", "SEIKAと", "せいか", "SEIKA", "せいかと"},
+                  {"せいかの", "SEIKAの", "せいか", "SEIKA", "せいかの"}};
+  fix.user_ranges = {{0, 5}};
+  EXPECT_TRUE(check.WouldRomanizeJapanese(fix));
+  fix.user_ranges = {{6, 11}};
+  EXPECT_FALSE(check.WouldRomanizeJapanese(fix));
+  // Prefixes shift the user's word in both the reading and the text.
+  check.sentence_segments = {{"お成果の", {{"おせいかの", "お成果の", "せいか", "成果"}}}};
+  fix.value = "おSEIKAの";
+  fix.segments = {{"おせいかの", "おSEIKAの", "せいか", "SEIKA", "おせいかの"}};
+  fix.user_ranges = {{1, 6}};
+  EXPECT_FALSE(check.WouldRomanizeJapanese(fix));
+  fix.user_ranges.clear();
+  EXPECT_TRUE(check.WouldRomanizeJapanese(fix));
+  // A Japanese particle does not turn a case change into romanization.
+  check.sentence_segments = {
+      {"Kojimaの", {{"こじまの", "Kojimaの", "こじま", "Kojima"}}}};
+  fix.value = "KOJIMAの";
+  fix.segments = {{"こじまの", "KOJIMAの", "こじま", "KOJIMA", "こじまの"}};
+  EXPECT_FALSE(check.WouldRomanizeJapanese(fix));
+  // The same reading can be split differently by the two conversions.
+  check.sentence_segments = {{"会おあ", {{"あお", "会お", "あお", "会お"},
+                                         {"あ", "あ", "あ", "あ"}}}};
+  fix.value = "AOA";
+  fix.segments = {{"あおあ", "AOA", "あおあ", "AOA", "あおあ"}};
+  fix.user_ranges.clear();
+  EXPECT_TRUE(check.WouldRomanizeJapanese(fix));
+}
+
 TEST_F(SessionTest, ZenzVerifyFixesLiveConversionAlongMozcPaths) {
   MockEngine engine;
   std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);

@@ -917,6 +917,35 @@
     ]
   },
   {
+    "name": "zenz_keep_japanese_live",
+    "description": "An uppercase romaji proposal keeps the ordinary word in live text, the list and the commit.",
+    "config": {"zenz": true, "live_conversion": true},
+    "zenz_response": {"target": "成果", "prefer": "S"},
+    "steps": [
+      {"type": "seika"},
+      {"wait_zenz": 2},
+      {"check": {"zenz_settled": true, "zenz_reason": "zenz_verify_mozc_stands", "marked": "成果"}, "label": "live"},
+      {"key": "Space"},
+      {"check": {"marked": "成果", "focused": "成果", "candidates_start": ["成果"]}, "label": "first choice"},
+      {"key": "Enter"},
+      {"check": {"text": "成果", "marked": ""}, "label": "committed"}
+    ]
+  },
+  {
+    "name": "zenz_keep_japanese_space",
+    "description": "With live conversion off, Space keeps the Japanese word even when typed with a different spelling.",
+    "config": {"zenz": true, "live_conversion": false},
+    "zenz_response": {"target": "成果", "prefer": "S"},
+    "steps": [
+      {"type": "seica"},
+      {"key": "Space"},
+      {"wait_zenz": 2},
+      {"check": {"zenz_settled": true, "zenz_reason": "zenz_verify_mozc_stands", "marked": "成果"}, "label": "converted"},
+      {"key": "Enter"},
+      {"check": {"text": "成果", "marked": ""}, "label": "committed"}
+    ]
+  },
+  {
     "name": "zenz_timing_live_reply",
     "description": "An immediate score changes the text during live typing. Enter commits the displayed text.",
     "config": {"zenz": true, "live_conversion": true},

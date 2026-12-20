@@ -242,6 +242,7 @@ mozc_cc_library(
         ":zenz_verify_fixer",
         "//base:clock",
         "//base:util",
+        "//base/strings:japanese",
         "//base/strings:unicode",
         "//composer",
         "//composer:english_input_exceptions",

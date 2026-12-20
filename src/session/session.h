@@ -457,6 +457,7 @@ class Session {
     std::vector<ZenzRejectionCandidate> withheld;
 
     void BeginVerification(const engine::ConversionForCheck& conversion);
+    bool WouldRomanizeJapanese(const engine::ConversionForCheck& fix) const;
     // Space's or a reconversion's check when the privacy mode changes: only
     // its conversion request stays. Its prompt (which may hold the text
     // before the cursor), the sentences it went through and anything added
