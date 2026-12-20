@@ -1,6 +1,11 @@
 // Copyright 2026 Titiq contributors.
 // SPDX-License-Identifier: BSD-3-Clause
 
+// Each record keeps its own transitions in its own file. What changes several
+// in one order stays here, where alone they can be reached (#386). Before adding
+// to Core, see whether one of its records can own it.
+// swiftlint:disable file_length - the records of Core are private to this file (#386)
+
 import TitiqSplitMark
 
 struct Permit: ~Copyable {
@@ -20,6 +25,7 @@ struct Permit: ~Copyable {
 }
 
 @MainActor
+// swiftlint:disable:next type_body_length - keeps its records in step (#386)
 final class Core {
     private(set) var settings: InputSettings
     // The field held, its capabilities and the marks of fields left (#360).

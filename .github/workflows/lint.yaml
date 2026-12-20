@@ -43,12 +43,9 @@ jobs:
 
       - name: Lint Swift sources and tests
         shell: bash
-        env:
-          STATE_BASE: ${{ inputs.state_base }}
         run: |
-          # The baseline, swiftlint: commands and configuration are held to the merge base (#361).
-          base=$(git merge-base HEAD "$STATE_BASE")
-          git ls-files -z --cached --others --exclude-standard -- '*.swift' | python3 -I tools/swiftlint_baseline.py check "$RUNNER_TEMP/swiftlint-tool/swiftlint" tools/swiftlint_baseline.json "$base"
+          zsh -f tools/check_swiftlint_test.zsh "$RUNNER_TEMP/swiftlint-tool/swiftlint"
+          zsh -f tools/check_swiftlint.zsh "$RUNNER_TEMP/swiftlint-tool/swiftlint"
 
   buildifier:
     runs-on: macos-15
