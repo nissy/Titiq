@@ -25,6 +25,25 @@ struct RunTests {
         #expect(rig.document.markedText == (released ? "にほん" : "日本"))
     }
 
+    // TextEdit hands over the next key while the due correction reads the
+    // field (seen on the virtual Mac, #297). The key wins: the correction
+    // sends and writes nothing.
+    @Test(arguments: [false, true], [false, true])
+    func aKeyOvertakesTheDueCorrection(live: Bool, ending: Bool) throws {
+        let rig = try CoreRig(live: live)
+        try rig.key(.character, scriptedReply("にほん", callback: .init(
+            action: .correction, generation: 10, reading: "にほん", delayMilliseconds: 10), live: live))
+        rig.clock = try #require(rig.timer.reservation).due
+        rig.clearLog()
+        var inner: Disposition?
+        rig.duringObservation = { inner = try $0.press(ending ? .enter : .text("い"), character: "i") }
+        try rig.fireTimer()
+        let typed = ending ? "にほん" : "にほんい"
+        #expect(inner == .consumed && !rig.log.contains(.correct), "\(rig.log)")
+        #expect(rig.writes.count == 1 && rig.document.text == "前" + typed + "後")
+        #expect(rig.document.markedText == (ending ? nil : typed))
+    }
+
     // The rig stops a run at its first error: the executor runs nothing after
     // it, the timer's run included (#316).
     private struct Stop: Error {}

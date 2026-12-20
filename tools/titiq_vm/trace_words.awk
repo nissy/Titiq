@@ -36,10 +36,14 @@ BEGIN {
   for (i in v) result[v[i]] = 1
   # What each document checks, in one place. split: a first half committed
   # alone (#252); burst: Return and a in one call; undo: Kana, Kana, h and a
-  # in one call (#258); move: a Safari page that puts X before the
+  # in one call (#258); leave: the mark and selection the application
+  # reports right after the caret was moved past a composition (#284);
+  # move: a Safari page that puts X before the
   # composition (#264); observe: the same in a textarea, only observed.
   split("QASplit=split QABurst=burst QAUndoBurst=undo QAWSplitT=split QAWSplitE=split " \
-        "QAWBurstT=burst QAWBurstE=burst QAWMoveE=move QAWMoveT=observe", v, " ")
+        "QAWBurstT=burst QAWBurstE=burst QAWMoveE=move QAWMoveT=observe " \
+        "QALeaveA=leave QALeaveC=leave QALeaveD=leave QAWLeaveAT=leave QAWLeaveAE=leave " \
+        "QAWLeaveCT=leave QAWLeaveCE=leave QAWLeaveDT=leave QAWLeaveDE=leave", v, " ")
   for (i in v) { split(v[i], kv, "="); kind[kv[1]] = kv[2] }
   burst_keys["burst"] = 2; burst_keys["undo"] = 4
   pid = ""; last_seq = -1
@@ -54,6 +58,7 @@ function reset_doc() {
   prefix_ok = 0; prefix_len = -1; remainder_len = -1; remainder_outcome = ""
   content = ""; field = ""; ended = 0; saved = 0; saved_content = ""; doc_unsure = 0
   pending_key = 0; key_unsure = 0; remainder_plans = 0; remainder_writes = 0
+  leave_armed = 0; leave_mark = ""; leave_sel = ""; leave_failed = 0
   set_len = -1; set_run = -1; checked_run = -1; mark_loc = -1; compared = 0; moved = 0; relocated = 0; emptied = 0
 }
 function add_nested(word) {
@@ -62,6 +67,28 @@ function add_nested(word) {
 function nested_in(d) {
   if (waiting[d] == "write") add_nested(permitted[d] ? "write-after-permit" : "write-before-permit")
   else add_nested(waiting[d])
+}
+# stayed: a mark and a caret strictly outside it; edge: the caret at its end
+# or start; ended: no mark; inside: the caret
+# did not leave the mark; unknown: not reported (protected, an exception or
+# no read before the next key).
+# The mark is read as TitiqSplitReport does (split_mark.h): empty is ended,
+# NSNotFound for both is hidden, and hidden or an unreadable selection is
+# unknown. Only the reports before the next key's first write count.
+function leave_state(   m, c, nf) {
+  nf = "9223372036854775807"
+  if (broken || leave_failed || leave_mark == "") return "unknown"
+  split(leave_mark, m, ",")
+  if (m[2] == nf) return "unknown"
+  if (m[2] + 0 == 0) return "ended"
+  if (m[1] == nf || leave_sel == "") return "unknown"
+  split(leave_sel, c, ",")
+  if (c[1] == nf || c[2] == nf) return "unknown"
+  # At the mark's end (or start) the edit may go on (EditProof.continuing):
+  # only a caret strictly outside it tests #284.
+  if (c[1] + 0 > m[1] + m[2] || c[1] + c[2] < m[1] + 0) return "stayed"
+  if (c[2] + 0 == 0 && (c[1] + 0 == m[1] + m[2] || c[1] + 0 == m[1] + 0)) return "edge"
+  return "inside"
 }
 function finish_doc(   text, tail, nest, move, held, seen) {
   if (doc == "" || settle != "") return
@@ -116,6 +143,8 @@ function finish_doc(   text, tail, nest, move, held, seen) {
   if (broken || depth != 0 || carried) seen = "unknown"
   if (kind[doc] == "split") print doc " tail=" tail " moved=" move " text=" text
   else if (kind[doc] == "move") print doc " moved=" move " text=" text
+  else if (kind[doc] == "leave") print doc " leave=" leave_state() " mark=" \
+    (leave_mark == "" ? "-" : leave_mark) " sel=" (leave_sel == "" ? "-" : leave_sel) " text=" text
   else if (kind[doc] == "observe")
     print doc " mark-moved=" seen " text=" text " inserted=" page[doc, "inserted"] \
       " insertcomp=" page[doc, "insertcomp"] " ends=" page[doc, "ends"]
@@ -141,6 +170,9 @@ $1 == 0 && $2 == 0 && $3 == "end" {
   if (content != saved_content) doc_unsure = 1
   ended = 1; next
 }
+# #284: the guest moved the caret; the next reports of the mark and the
+# selection tell whether the composition stayed and the caret left it.
+$1 == 0 && $2 == 0 && $3 == "leave" { leave_armed = 1; next }
 $1 == 0 && $2 == 0 && $3 == "burst" {
   if ($4 == "begin" && !burst_seen) { burst = 1; burst_seen = 1 }
   else if ($4 == "end" && burst) burst = 0
@@ -245,6 +277,14 @@ $3 == "host.insert" && $4 == "end" {
   if (depth > 0 && wait_part[depth] == "prefix") prefix_len = l + 0
   if (depth > 0 && waiting[depth] == "write" && permitted[depth]) inserted[depth] = 1
   next
+}
+leave_armed && ($3 == "write.issued" || $3 == "host.insert" || $3 == "host.setMark") { leave_armed = 0 }
+leave_armed && ($3 == "host.mark" || $3 == "host.selection") && $4 == "exception" { leave_failed = 1 }
+leave_armed && $3 == "host.mark" && $4 == "end" && leave_mark == "" {
+  r = $0; sub(/.*range=\{/, "", r); sub(/\}.*/, "", r); gsub(/ /, "", r); leave_mark = r
+}
+leave_armed && $3 == "host.selection" && $4 == "end" && leave_sel == "" {
+  r = $0; sub(/.*range=\{/, "", r); sub(/\}.*/, "", r); gsub(/ /, "", r); leave_sel = r
 }
 $3 == "host.mark" && $4 == "end" {
   # Within the run of our own setMark, IMK can still report the mark before

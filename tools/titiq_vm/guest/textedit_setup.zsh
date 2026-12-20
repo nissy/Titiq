@@ -91,6 +91,8 @@ install_and_allow() {
   setup_initial_sources "$sources" "$HIRAGANA" || fail "unexpected input sources before install"
   if ! setup_input; then
     if [[ $phase == enabled ]]; then shot 0-not-enabled; fi
+    # #221: what is on the screen when the confirmation did not come.
+    if [[ $phase == allow-timeout ]]; then shot 0-no-confirmation; fi
     fail "input setup stopped at $phase"
   fi
 }
