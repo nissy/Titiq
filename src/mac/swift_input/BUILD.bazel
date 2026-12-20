@@ -331,6 +331,7 @@ swift_test(
         "tests/AdmissionTests.swift",
         "tests/Answers.swift",
         "tests/BridgeNameTests.swift",
+        "tests/CandidateActionTests.swift",
         "tests/CandidateDisplayTests.swift",
         "tests/CandidateTransitionTests.swift",
         "tests/CompletionMatchTests.swift",

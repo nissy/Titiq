@@ -35,68 +35,87 @@ struct TransitionTests {
         }
     }
 
+    // What an unrelated event must leave as it is.
+    private struct Snapshot: Equatable {
+        let owner: Owner?
+        let active: Bool
+        let revision: UInt32
+        let mode: InputMode
+        let phase: Phase
+        let edit: EditVersion?
+        let list: ListID?
+        let timer: DueNotice?
+
+        @MainActor init(_ core: Core) {
+            (owner, active, revision, mode) = (core.owner, core.active, core.revision, core.mode)
+            (phase, edit) = (Phase(core.phase), core.phase.mark?.version)
+            (list, timer) = (core.candidate?.0, core.reservation?.notice)
+        }
+    }
+
+    // The external operation under way, and the ID its answer carries.
+    private struct Underway {
+        var token: Token?
+        var request = RequestID(0)
+        var write = WriteOrdinal(0)
+        var reservation = ReservationID(0)
+    }
+
     // Retain every valid subordinate ID while changing only the operation or
     // field identity. Also try a prior activation of the same field.
-    private func interrupt(_ rig: CoreRig, token: Token? = nil,
-                           request: RequestID = RequestID(0), write: WriteOrdinal = WriteOrdinal(0),
-                           reservation: ReservationID = ReservationID(0)) throws {
+    private func interrupt(_ rig: CoreRig, _ operation: Underway = Underway()) throws {
         let core = rig.core
         let owner = rig.owner
-        let phase = Phase(core.phase)
-        let edit = core.phase.mark?.version
-        let mode = core.mode
-        let revision = core.revision
-        let active = core.active
-        let list = core.candidate?.0
-        let timer = core.reservation?.notice
-        let operation = token?.operation ?? OperationID(0)
+        let before = Snapshot(core)
+        let current = operation.token?.operation ?? OperationID(0)
         let other = Owner(controller: owner.controller, field: FieldID(99), activation: owner.activation)
         let earlier = Owner(controller: owner.controller, field: owner.field, activation: ActivationID(0))
         for source in [owner, other, earlier] {
-            let foreign = Token(owner: source, operation: source == owner ? OperationID(0) : operation,
-                                edit: token?.edit)
-            let results: [Event.Kind] = [
-                .host(foreign, .externalDone), .host(foreign, .candidatesPresented(strayCandidateRequest().id, nil)),
-                .completed(foreign, .prepared(succeeded: false)),
-                .host(foreign, .settingsRefreshed(nil)),
-                .host(foreign, .observed(.protected(mark: .unavailable))),
-                .host(foreign, .readSelection(.normal, .absent)),
-                .host(foreign, .checked(.unavailable)),
-                .host(foreign, .recovered(.ended(.absent))),
-                .completed(foreign, .server(request, .cancelledBeforeCall)),
-                .completed(foreign, .server(request, .replied(scriptedReply(commit: "別")))),
-                .completed(foreign, .wrote(write, .notAttempted)),
-                .host(foreign, .presented(succeeded: false)),
-                .host(foreign, .scheduled(reservation, succeeded: false))
-            ]
-            for event in results { try rejected(rig, event) }
-
-            // Clicks and timers identify an issued list/reservation, not
-            // the sender's call number. Reuse real IDs only for other owners.
-            let action = CandidateAction(list: source == owner ? ListID(0) : (list ?? ListID(0)),
-                                         kind: .select, category: .conversion, id: 0, value: "あ")
-            try rejected(rig, .candidate(foreign, action))
-            let notice = source == owner ? strayDueNotice() : (timer ?? strayDueNotice())
-            try rejected(rig, .correctionDue(foreign, notice))
-            if source != owner {
-                try rejected(rig, .deactivate(source))
-                try rejected(rig, .submit(source))
-                try rejected(rig, .reedit(source))
-                try rejected(rig, .mode(source, .direct))
-                guard case .finish(.passThrough) = rig.step(.key(source, .return)),
-                      case .finish(.passThrough) = rig.step(.modifier(source, .other))
-                else { throw Failure.wrongAnswer }
-            }
+            let foreign = Token(owner: source, operation: source == owner ? OperationID(0) : current,
+                                edit: operation.token?.edit)
+            try rejectResults(rig, from: foreign, operation)
+            try rejectInput(rig, from: foreign, list: before.list, timer: before.timer)
         }
         #expect(core.owner == owner)
-        #expect(core.active == active)
-        #expect(core.revision == revision)
-        #expect(core.mode == mode)
-        #expect(Phase(core.phase) == phase)
-        #expect(core.phase.mark?.version == edit)
-        #expect(core.candidate?.0 == list)
-        #expect(core.reservation?.notice == timer)
-        if let token { try #require(core.isCurrent(token)) }
+        #expect(Snapshot(core) == before)
+        if let token = operation.token { try #require(core.isCurrent(token)) }
+    }
+
+    private func rejectResults(_ rig: CoreRig, from foreign: Token, _ operation: Underway) throws {
+        let results: [Event.Kind] = [
+            .host(foreign, .externalDone), .host(foreign, .candidatesPresented(strayCandidateRequest().id, nil)),
+            .completed(foreign, .prepared(succeeded: false)),
+            .host(foreign, .settingsRefreshed(nil)),
+            .host(foreign, .observed(.protected(mark: .unavailable))),
+            .host(foreign, .readSelection(.normal, .absent)),
+            .host(foreign, .checked(.unavailable)),
+            .host(foreign, .recovered(.ended(.absent))),
+            .completed(foreign, .server(operation.request, .cancelledBeforeCall)),
+            .completed(foreign, .server(operation.request, .replied(scriptedReply(commit: "別")))),
+            .completed(foreign, .wrote(operation.write, .notAttempted)),
+            .host(foreign, .presented(succeeded: false)),
+            .host(foreign, .scheduled(operation.reservation, succeeded: false))
+        ]
+        for event in results { try rejected(rig, event) }
+    }
+
+    // Clicks and timers identify an issued list/reservation, not the sender's
+    // call number. Reuse real IDs only for other owners.
+    private func rejectInput(_ rig: CoreRig, from foreign: Token, list: ListID?, timer: DueNotice?) throws {
+        let source = foreign.owner
+        let own = source == rig.owner
+        let action = CandidateAction(list: own ? ListID(0) : (list ?? ListID(0)),
+                                     kind: .select, category: .conversion, id: 0, value: "あ")
+        try rejected(rig, .candidate(foreign, action))
+        try rejected(rig, .correctionDue(foreign, own ? strayDueNotice() : (timer ?? strayDueNotice())))
+        guard !own else { return }
+        try rejected(rig, .deactivate(source))
+        try rejected(rig, .submit(source))
+        try rejected(rig, .reedit(source))
+        try rejected(rig, .mode(source, .direct))
+        guard case .finish(.passThrough) = rig.step(.key(source, .return)),
+              case .finish(.passThrough) = rig.step(.modifier(source, .other))
+        else { throw Failure.wrongAnswer }
     }
 
     // Only the result of the current external operation is allowed to move
@@ -112,58 +131,14 @@ struct TransitionTests {
         for (phase, wait) in path {
             try #require(Phase(rig.core.phase) == phase)
             guard case .perform(let effect) = step else { throw Failure.wrongStep }
-            switch (wait, effect) {
-            case (.prepare, .prepare(let token)):
-                try interrupt(rig, token: token)
-                result = .completed(token, .prepared(succeeded: true))
-            case (.observe, .observe(let token)):
-                try interrupt(rig, token: token)
-                result = .host(token, .observed(rig.document.observation))
-            case (.selection, .readSelection(let token, let protection)):
-                try interrupt(rig, token: token)
-                let client = DocumentClient(rig.document)
-                result = .host(token, .readSelection(protection, rig.host.selection(client, protection: protection) {
-                    rig.core.isCurrent(token)
-                }))
-            case (.check, .recover(let token, let query)):
-                try interrupt(rig, token: token)
-                let response = rig.host.recover(query, client: DocumentClient(rig.document)) {
-                    rig.core.isCurrent(token)
-                }
-                result = .host(token, .recovered(response))
-            case (.check, .check(let token, let proof)):
-                try interrupt(rig, token: token)
-                result = .host(token, .checked(rig.document.check(proof)))
-            case (.send, .send(let request)):
-                try #require(rig.core.beginRequest(request))
-                try interrupt(rig, token: request.token, request: request.id)
-                let output: Reply
-                switch request.kind {
-                case .resetContext: output = scriptedReply(consumed: false)
-                case .key: output = try #require(reply)
-                default: throw Failure.wrongStep
-                }
-                result = rig.accept(output, for: request)
-            case (.write, .write(let plan)):
-                if skipSuffix && phase == .remainder {
-                    try interrupt(rig, token: plan.token, write: plan.ordinal)
-                    result = .wrote(plan, .notAttempted)
-                } else {
-                    guard case .issued(let permit) = rig.core.issuePermit(plan)
-                    else { throw Failure.invalidPermit }
-                    try interrupt(rig, token: plan.token, write: plan.ordinal)
-                    try rig.document.write(permit)
-                    result = .wrote(plan, plan.splitPrefix ? .prefix(.unknown) : .confirmed)
-                }
-            case (.present, .present(let token, let presentation)):
-                try interrupt(rig, token: token)
-                result = rig.presentationAnswer(token, presentation)
-            case (.schedule, .schedule(let token, .reserve(let notice, _))):
-                try interrupt(rig, token: token, reservation: notice.id)
-                result = .host(token, .scheduled(notice.id, succeeded: true))
-            default:
+            guard let (awaited, token) = awaited(effect), awaited == wait else {
                 Issue.record("Expected \(wait) in \(phase); received \(effect)")
                 throw Failure.wrongStep
+            }
+            result = switch effect {
+            case .send(let request): try send(request, in: rig, reply: reply)
+            case .write(let plan): try write(plan, in: rig, skip: skipSuffix && phase == .remainder)
+            default: try hostAnswer(to: effect, token, in: rig)
             }
             step = rig.step(result)
         }
@@ -174,6 +149,63 @@ struct TransitionTests {
         }
         try rejected(rig, result)
         try interrupt(rig)
+    }
+
+    private func awaited(_ effect: Effect) -> (Wait, Token)? {
+        switch effect {
+        case .prepare(let token): (.prepare, token)
+        case .observe(let token): (.observe, token)
+        case .readSelection(let token, _): (.selection, token)
+        case .check(let token, _), .recover(let token, _): (.check, token)
+        case .send(let request): (.send, request.token)
+        case .write(let plan): (.write, plan.token)
+        case .present(let token, _): (.present, token)
+        case .schedule(let token, _): (.schedule, token)
+        case .external, .refreshSettings: nil
+        }
+    }
+
+    private func send(_ request: Request, in rig: CoreRig, reply: Reply?) throws -> Event.Kind {
+        try #require(rig.core.beginRequest(request))
+        try interrupt(rig, Underway(token: request.token, request: request.id))
+        switch request.kind {
+        case .resetContext: return rig.accept(scriptedReply(consumed: false), for: request)
+        case .key: return rig.accept(try #require(reply), for: request)
+        default: throw Failure.wrongStep
+        }
+    }
+
+    private func write(_ plan: WritePlan, in rig: CoreRig, skip: Bool) throws -> Event.Kind {
+        let operation = Underway(token: plan.token, write: plan.ordinal)
+        if skip {
+            try interrupt(rig, operation)
+            return .wrote(plan, .notAttempted)
+        }
+        guard case .issued(let permit) = rig.core.issuePermit(plan) else { throw Failure.invalidPermit }
+        try interrupt(rig, operation)
+        try rig.document.write(permit)
+        return .wrote(plan, plan.splitPrefix ? .prefix(.unknown) : .confirmed)
+    }
+
+    private func hostAnswer(to effect: Effect, _ token: Token, in rig: CoreRig) throws -> Event.Kind {
+        var operation = Underway(token: token)
+        if case .schedule(_, .reserve(let notice, _)) = effect { operation.reservation = notice.id }
+        try interrupt(rig, operation)
+        let client = DocumentClient(rig.document)
+        func current() -> Bool { rig.core.isCurrent(token) }
+        switch effect {
+        case .prepare: return .completed(token, .prepared(succeeded: true))
+        case .observe: return .host(token, .observed(rig.document.observation))
+        case .readSelection(_, let protection):
+            let selected = rig.host.selection(client, protection: protection, current: current)
+            return .host(token, .readSelection(protection, selected))
+        case .recover(_, let query):
+            return .host(token, .recovered(rig.host.recover(query, client: client, current: current)))
+        case .check(_, let proof): return .host(token, .checked(rig.document.check(proof)))
+        case .present(_, let presentation): return rig.presentationAnswer(token, presentation)
+        case .schedule(_, .reserve(let notice, _)): return .host(token, .scheduled(notice.id, succeeded: true))
+        default: throw Failure.wrongStep
+        }
     }
 
     @Test(arguments: [false, true])

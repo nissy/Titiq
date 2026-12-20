@@ -21,13 +21,148 @@ private struct SplitMix64 {
 private enum Stroke: String {
     case kana, emoji, enter, escape, delete
     case reactivateDuringCommit, undoAfterModifier, visitOtherField, reactivateDuringSend
+
+    // Needs something being edited to interrupt.
+    var interrupts: Bool {
+        switch self {
+        case .reactivateDuringCommit, .undoAfterModifier, .visitOtherField, .reactivateDuringSend: true
+        case .kana, .emoji, .enter, .escape, .delete: false
+        }
+    }
+
+    var ends: Bool { [.enter, .reactivateDuringCommit, .reactivateDuringSend].contains(self) }
 }
 
 private struct Mismatch: Equatable {
-    enum Reason { case answer, writes, document, mark, caret, session, otherField }
+    enum Reason: Error { case answer, writes, document, mark, caret, session, otherField }
     let reason: Reason
     let editing: Bool
     let stroke: Stroke
+}
+
+// One run of strokes: the rig, and what its two fields must hold, kept from
+// the strokes alone. A check that fails throws its reason.
+@MainActor
+private struct Replay {
+    let rig: CoreRig
+    let original: FakeDocument
+    let other = FakeDocument("別欄")
+    var prefix = "前"
+    var pending = ""
+    var otherPrefix = "別"
+
+    init(live: Bool) throws {
+        rig = try CoreRig(live: live)
+        original = rig.document
+    }
+
+    mutating func play(_ stroke: Stroke) throws -> Mismatch? {
+        rig.clearLog()
+        if stroke.interrupts && pending.isEmpty {
+            try rig.press(type("あ"))
+            rig.clearLog()
+        }
+        let editing = !pending.isEmpty
+        do {
+            let answer = try rig.press(try input(for: stroke))
+            try checkCalls(stroke, editing: editing, answer: answer)
+            try checkFields()
+        } catch let reason as Mismatch.Reason {
+            return Mismatch(reason: reason, editing: editing, stroke: stroke)
+        }
+        return nil
+    }
+
+    // Does what comes before the stroke's own key, and expects that key.
+    private mutating func input(for stroke: Stroke) throws -> FakeSession.Input {
+        switch stroke {
+        case .kana: return type("あ")
+        case .emoji: return type("😀")
+        case .enter: break
+        case .reactivateDuringCommit: rig.duringWrite = Self.reactivate
+        case .reactivateDuringSend: rig.duringSend = Self.reactivate
+        case .escape:
+            pending = ""
+            return .escape
+        case .delete:
+            _ = pending.popLast() ?? prefix.popLast()
+            return .delete
+        case .undoAfterModifier:
+            try undoAfterModifier()
+            return type("い")
+        case .visitOtherField:
+            try visitOtherField()
+            return type("い")
+        }
+        prefix += pending.isEmpty ? "\n" : pending
+        pending = ""
+        return .enter
+    }
+
+    private mutating func type(_ text: String) -> FakeSession.Input {
+        pending += text
+        return .text(text)
+    }
+
+    private static let reactivate: CoreRig.Hook = { driver in
+        try #require(driver.session.reading.isEmpty)
+        try #require(driver.document.markedText != nil)
+        try driver.activate(driver.document)
+    }
+
+    private func undoAfterModifier() throws {
+        let undoCount = rig.session.undos
+        try rig.press(.enter)
+        guard rig.session.reading.isEmpty, original.mark == nil else { throw Mismatch.Reason.session }
+        try rig.press(.modifier)
+        try rig.undoLastCommit()
+        guard rig.session.undos == undoCount + 1, original.markedText == pending else {
+            throw Mismatch.Reason.session
+        }
+        rig.clearLog()
+    }
+
+    private mutating func visitOtherField() throws {
+        let old = rig.owner
+        try rig.activate(other)
+        try rig.notify(.deactivate(old))
+        guard rig.session.reading.isEmpty else { throw Mismatch.Reason.session }
+        try rig.press(.text("う"))
+        try rig.press(.enter)
+        otherPrefix += "う"
+        guard original.markedText == pending else { throw Mismatch.Reason.otherField }
+        try rig.activate(original)
+        prefix += pending
+        pending = ""
+        rig.clearLog()
+    }
+
+    private func checkCalls(_ stroke: Stroke, editing: Bool, answer: Disposition) throws {
+        let handled = editing || stroke == .kana || stroke == .emoji
+        guard answer == (handled ? .consumed : .passThrough) else { throw Mismatch.Reason.answer }
+        let finishes = rig.log.filter { if case .finish = $0 { true } else { false } }
+        guard finishes.count == 1 else { throw Mismatch.Reason.answer }
+        // The first key in the original field commits its old mark there.
+        let returns = stroke == .visitOtherField
+        let commits = returns || (editing && stroke.ends) ? 1 : 0
+        let writes = returns ? 2 : (handled ? 1 : 0)
+        guard rig.writes.count == writes, rig.log.filter({ $0 == .commit }).count == commits else {
+            throw Mismatch.Reason.writes
+        }
+    }
+
+    private func checkFields() throws {
+        let start = prefix.utf16.count
+        let end = start + pending.utf16.count
+        guard rig.document === original, other.text == otherPrefix + "欄", other.mark == nil else {
+            throw Mismatch.Reason.otherField
+        }
+        guard original.text.utf16.elementsEqual((prefix + pending + "後").utf16) else { throw Mismatch.Reason.document }
+        guard original.mark == (pending.isEmpty ? nil : start..<end), rig.session.reading == pending else {
+            throw Mismatch.Reason.mark
+        }
+        guard original.selection == end..<end else { throw Mismatch.Reason.caret }
+    }
 }
 
 @MainActor
@@ -70,105 +205,9 @@ struct GeneratedSequenceTests {
     }
 
     private func replay(_ strokes: [Stroke], live: Bool) throws -> Mismatch? {
-        let rig = try CoreRig(live: live)
-        let original = rig.document
-        let other = FakeDocument("別欄")
-        var otherPrefix = "別"
-        var prefix = "前"
-        var pending = ""
+        var run = try Replay(live: live)
         for stroke in strokes {
-            rig.clearLog()
-            let interrupted = stroke == .reactivateDuringCommit || stroke == .reactivateDuringSend ||
-                stroke == .undoAfterModifier || stroke == .visitOtherField
-            if interrupted && pending.isEmpty {
-                try rig.press(.text("あ"))
-                pending = "あ"
-                rig.clearLog()
-            }
-            let editing = !pending.isEmpty
-            func mismatch(_ reason: Mismatch.Reason) -> Mismatch {
-                Mismatch(reason: reason, editing: editing, stroke: stroke)
-            }
-            let input: FakeSession.Input
-            var commit: String?
-            switch stroke {
-            case .kana, .emoji:
-                let value = stroke == .kana ? "あ" : "😀"
-                input = .text(value)
-                pending += value
-            case .reactivateDuringCommit, .reactivateDuringSend, .enter:
-                if stroke != .enter {
-                    let interrupt: CoreRig.Hook = { driver in
-                        try #require(driver.session.reading.isEmpty)
-                        try #require(driver.document.markedText != nil)
-                        try driver.activate(driver.document)
-                    }
-                    if stroke == .reactivateDuringSend {
-                        rig.duringSend = interrupt
-                    } else {
-                        rig.duringWrite = interrupt
-                    }
-                }
-                input = .enter
-                if editing { commit = pending }
-                prefix += editing ? pending : "\n"
-                pending = ""
-            case .escape:
-                input = .escape
-                pending = ""
-            case .delete:
-                input = .delete
-                if editing { pending.removeLast() } else if !prefix.isEmpty { prefix.removeLast() }
-            case .undoAfterModifier:
-                let undoCount = rig.session.undos
-                try rig.press(.enter)
-                guard rig.session.reading.isEmpty, original.mark == nil else { return mismatch(.session) }
-                try rig.press(.modifier)
-                try rig.undoLastCommit()
-                guard rig.session.undos == undoCount + 1, original.markedText == pending else {
-                    return mismatch(.session)
-                }
-                rig.clearLog()
-                input = .text("い")
-                pending += "い"
-            case .visitOtherField:
-                let old = rig.owner
-                try rig.activate(other)
-                try rig.notify(.deactivate(old))
-                guard rig.session.reading.isEmpty else { return mismatch(.session) }
-                try rig.press(.text("う"))
-                try rig.press(.enter)
-                otherPrefix += "う"
-                guard original.markedText == pending else { return mismatch(.otherField) }
-                try rig.activate(original)
-                prefix += pending
-                pending = "い"
-                input = .text("い")
-                rig.clearLog()
-            }
-            let handled = editing || stroke == .kana || stroke == .emoji
-            let answer = try rig.press(input)
-            let doc = rig.document
-            let start = prefix.utf16.count
-            let end = start + pending.utf16.count
-            let mark: Range<Int>? = pending.isEmpty ? nil : start..<end
-            if answer != (handled ? .consumed : .passThrough) { return mismatch(.answer) }
-            let finishes = rig.log.filter {
-                if case .finish = $0 { return true }
-                return false
-            }
-            if finishes.count != 1 { return mismatch(.answer) }
-            let expectedCommits = commit != nil || stroke == .visitOtherField ? 1 : 0
-            let expectedWrites = stroke == .visitOtherField ? 2 : (handled ? 1 : 0)
-            if rig.writes.count != expectedWrites || rig.log.filter({ $0 == .commit }).count != expectedCommits {
-                return mismatch(.writes)
-            }
-            if doc !== original || other.text != otherPrefix + "欄" || other.mark != nil {
-                return mismatch(.otherField)
-            }
-            if !doc.text.utf16.elementsEqual((prefix + pending + "後").utf16) { return mismatch(.document) }
-            if doc.mark != mark || rig.session.reading != pending { return mismatch(.mark) }
-            if doc.selection != end..<end { return mismatch(.caret) }
+            if let mismatch = try run.play(stroke) { return mismatch }
         }
         return nil
     }

@@ -13,7 +13,7 @@ struct MatrixCase: Decodable, Sendable, CustomStringConvertible {
         case rowR = "R", rowRReady = "R_READY", rowRC = "RC"
     }
 
-    enum Action: String, Decodable, Sendable {
+    enum Action: String, Decodable, Sendable, CaseIterable {
         case delegate = "アプリ", start = "開始", append = "追加", resume = "継続"
         case commitThenStart = "確定後開始", insertSpace = "空白"
         case convert = "変換", convertAndList = "変換一覧", list = "一覧"
@@ -24,14 +24,11 @@ struct MatrixCase: Decodable, Sendable, CustomStringConvertible {
         case direct = "直入力", halfASCII = "半角英数", hiragana = "ひらがな"
     }
 
-    struct Setup: Decodable, Sendable {
-        enum Operation: String, Decodable, Sendable {
-            case space, tab, reconvert, escape
-        }
-        enum Candidate: String, Decodable, Sendable {
-            case conversion, prediction
-        }
+    // A key of the setup, and the list it must leave open.
+    enum Operation: String, Decodable, Sendable { case space, tab, reconvert, escape }
+    enum Candidate: String, Decodable, Sendable { case conversion, prediction }
 
+    struct Setup: Decodable, Sendable {
         let document: String
         let selectionStart: Int
         let selectionLength: Int
