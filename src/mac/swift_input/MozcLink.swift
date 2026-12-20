@@ -31,7 +31,7 @@ final class MozcLink {
                              yenAsBackslash: bridge.yenAsBackslash)
     }
 
-    // swiftlint:disable:next cyclomatic_complexity - a closed list, one case each (#360)
+    // swiftlint:disable:next cyclomatic_complexity - a closed list, each kind handed on (#360)
     func classify(_ event: NSEvent, mode: InputMode) -> KeyKind? {
         let key = bridge.map(event, direct: mode == .direct)
         keys.append((ObjectIdentifier(event), key))
@@ -58,7 +58,7 @@ final class MozcLink {
         keys.removeLast()
     }
 
-    // swiftlint:disable:next cyclomatic_complexity - a closed list, one case each (#360)
+    // swiftlint:disable:next cyclomatic_complexity - a closed list, each kind handed on (#360)
     func send(_ request: Request, event: NSEvent?) -> Reply? {
         let context = TitiqKeyContext(request, vertical: renderer.vertical(forEdit: request.edit?.bridged))
         let mode = request.context.settings.mode.bridged

@@ -4,7 +4,7 @@
 // Each record keeps its own transitions in its own file. What changes several
 // in one order stays here, where alone they can be reached (#386). Before adding
 // to Core, see whether one of its records can own it.
-// swiftlint:disable file_length - the records of Core are private to this file (#386)
+// swiftlint:disable file_length - Core keeps its private records in step here (#386)
 
 import TitiqSplitMark
 

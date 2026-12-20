@@ -73,9 +73,19 @@ print '// swiftlint:disable all - a reason' | cat - <(fn another 12) > src/B.swi
 expect 'a range command' 'differ from'
 rm src/B.swift
 
-for config in .swiftlint.yml src/.SwiftLint.yml; do
+reset
+{ print -- "$next function_body_length - ${next#// } - a reason"; fn long 60; } > src/A.swift
+expect 'two commands on one line' 'two commands on one line'
+{ print -- "$next - a reason"; fn long 12; } | sed $'s/$/\r/' > src/A.swift
+expect 'a listed exception with CRLF' pass
+
+fn long 12 > src/A.swift
+list
+for config in .swiftlint.yml src/.swiftlint.yml; do
   print 'disabled_rules: [cyclomatic_complexity]' > $config
-  expect "a configuration at $config" 'without a configuration'
+  expect "a configuration at $config" cyclomatic_complexity
+  print -r -- $config > .git/info/exclude
+  expect "an ignored configuration at $config" cyclomatic_complexity
   rm $config
 done
 print -- 'check_swiftlint_test: all passed'

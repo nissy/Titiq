@@ -228,13 +228,14 @@ SwiftLint and buildifier come from Homebrew. The script warns when their
 versions differ from SwiftLint 0.61.0 and buildifier 10.2.0.
 
 SwiftLint runs strict with the default rules on every Swift file
-(`tools/check_swiftlint.zsh`): any violation fails, and no `.swiftlint.yml` is
-allowed. The only exceptions are the `swiftlint:` commands listed in
+(`tools/check_swiftlint.zsh`): any violation fails, and a `.swiftlint.yml` has
+no effect. The only exceptions are the `swiftlint:` commands listed in
 `tools/swiftlint_exceptions.txt`, each with its reason in the source: four
-switches over a closed list that only hand each case on, where parts would
-decide nothing (#360), and the length of `InputState.swift` and `Core`, which
+switches over a closed list that hand each kind on, where splitting the list
+would remove no decision (#360), and the length of `InputState.swift` and `Core`, which
 keep several private records in step (#386). A command that is not listed or
-has moved, and a listed one that is gone, fail. Solve a new violation by
+has moved, and a listed one that is gone, fail. An entry added to the list
+passes, so review watches changes to the list and to the script. Solve a new violation by
 responsibility; an exception needs the user's decision.
 The length of `InputState.swift` has no automatic limit, so review watches what
 is added to it. The manual CI runs the same script; without branch protection

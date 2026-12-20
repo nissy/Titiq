@@ -9,9 +9,10 @@
 #
 # The only exceptions are the `swiftlint:` commands listed in
 # tools/swiftlint_exceptions.txt, each with its reason in the source. A command
-# that is not listed, gives no reason or stands at another declaration fails,
-# and so do a listed one that is gone and any .swiftlint.yml. SwiftLint itself
-# fails a command that no longer hides anything.
+# that is not listed, gives no reason, shares its line with another or stands at
+# another declaration fails, and so does a listed one that is gone. SwiftLint
+# itself fails a command that no longer hides anything. What is added to the
+# list passes: review watches the list. No .swiftlint.yml has any effect.
 emulate -L zsh
 setopt err_exit no_unset pipe_fail
 
@@ -19,18 +20,11 @@ readonly swiftlint=${1:-swiftlint}
 cd "$(git rev-parse --show-toplevel)"
 
 listing=$(git ls-files -z --cached --others --exclude-standard) || exit 1
-files=() configs=()
+typeset -U files   # a file in conflict is listed once per version
+files=()
 for f in ${(0)listing}; do
-  [[ -e $f ]] || continue   # deleted in the work tree
-  case ${(L)f} in
-    *.swift) files+=$f ;;
-    .swiftlint*.yml|*/.swiftlint*.yml) configs+=$f ;;
-  esac
+  [[ -e $f && ${(L)f} == *.swift ]] && files+=$f   # not one deleted in the work tree
 done
-if (( ${#configs} )); then
-  print -u2 -- "check_swiftlint: the default rules apply, without a configuration: $configs"
-  exit 1
-fi
 if (( ! ${#files} )); then
   print -u2 -- 'check_swiftlint: no Swift files'
   exit 1
@@ -39,10 +33,15 @@ fi
 # One line per command: the file, the command and, for `next`, its declaration.
 found=$(awk '
   function trim(s) { gsub(/^[ \t]+|[ \t]+$/, "", s); return s }
+  { sub(/\r$/, "") }
   FNR == 1 { if (held != "") print held; held = "" }
   held != "" { print held " | " trim($0); held = "" }
   tolower($0) ~ /swiftlint:/ {
     command = $0
+    if (gsub(/[sS][wW][iI][fF][tT][lL][iI][nN][tT]:/, "&", command) > 1) {
+      print FILENAME " | two commands on one line"
+      next
+    }
     sub(/^.*[sS][wW][iI][fF][tT][lL][iI][nN][tT]:/, "", command)
     reason = index(command, " - ")
     if (reason == 0 || trim(substr(command, reason + 3)) == "") command = command " (no reason)"
@@ -59,4 +58,7 @@ if [[ $found != $listed ]]; then
   exit 1
 fi
 
-$swiftlint lint --strict --quiet --no-cache -- $files
+# An explicit empty configuration keeps out every other, even one Git ignores.
+config=$(mktemp)
+trap 'rm -f -- "$config"' EXIT
+$swiftlint lint --strict --quiet --no-cache --config $config -- $files
