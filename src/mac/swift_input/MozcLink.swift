@@ -63,11 +63,7 @@ final class MozcLink {
         let raw: TitiqKeyReply?
         switch request.kind {
         case .key, .testKey:
-            guard let event, let (identity, mapped) = keys.last,
-                  identity == ObjectIdentifier(event), let mapped else { return nil }
-            let probe: Bool
-            if case .testKey = request.kind { probe = true } else { probe = false }
-            raw = bridge.key(mapped, test: probe, mode: mode, context: context)
+            raw = sendKey(event, request, context)
         case .turnOn(let target):
             raw = bridge.action(.turnOn, mode: target.bridged, context: context)
         case .turnOff:
@@ -91,15 +87,31 @@ final class MozcLink {
             guard let data = callback.commandData else { return nil }
             raw = bridge.callback(data, context: context)
         case .reconvert(let selection):
-            let callback = request.reconversionCallback
-            guard callback == nil || callback?.commandData != nil else { return nil }
-            raw = bridge.reconvert(selection.text, callback: callback?.commandData, context: context)
+            raw = reconvert(selection, request, context)
         case .prepareUndo(let id):
             raw = bridge.undo(id, prepare: true, context: context)
         case .undo(let id):
             raw = bridge.undo(id, prepare: false, context: context)
         }
         return raw.map(Reply.init)
+    }
+
+    // Only the key of the event being handled, as it was mapped then.
+    private func sendKey(_ event: NSEvent?, _ request: Request, _ context: TitiqKeyContext) -> TitiqKeyReply? {
+        guard let event, let (identity, mapped) = keys.last,
+              identity == ObjectIdentifier(event), let mapped else { return nil }
+        let probe: Bool
+        if case .testKey = request.kind { probe = true } else { probe = false }
+        return bridge.key(mapped, test: probe, mode: request.context.settings.mode.bridged, context: context)
+    }
+
+    // A callback that asked for the reconversion goes along with it, or
+    // nothing is sent.
+    private func reconvert(_ selection: SelectedText, _ request: Request,
+                           _ context: TitiqKeyContext) -> TitiqKeyReply? {
+        let callback = request.reconversionCallback
+        guard callback == nil || callback?.commandData != nil else { return nil }
+        return bridge.reconvert(selection.text, callback: callback?.commandData, context: context)
     }
 }
 
