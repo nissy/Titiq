@@ -226,8 +226,9 @@ TEST_F(RendererBridgeTest, ModesAndIdentifiersAreNamedEachWay) {
   EXPECT_FALSE([TitiqRendererBridge mode:&got forIdentifier:@3]);
 }
 
-// A row the person acts on carries its list's category, by name (#356).
-TEST_F(RendererBridgeTest, ClickedRowsCarryTheirCategoryByName) {
+// A row the person acts on carries its list, what was done, its category by
+// name (#356), and the row itself.
+TEST_F(RendererBridgeTest, ClickedRowsCarryTheirListAndCategoryByName) {
   const std::pair<mozc::commands::Category, TitiqCandidateCategory> categories[] = {
       {mozc::commands::CONVERSION, TitiqCandidateCategoryConversion},
       {mozc::commands::PREDICTION, TitiqCandidateCategoryPrediction},
@@ -247,7 +248,12 @@ TEST_F(RendererBridgeTest, ClickedRowsCarryTheirCategoryByName) {
     // As the renderer's receiver delivers a click.
     [static_cast<id<ControllerCallback>>(bridge_) sendCommand:click];
     ASSERT_EQ(sink_.actions.size(), 1u) << category;
-    EXPECT_EQ(sink_.actions.front().category, expected) << category;
+    TitiqCandidateAction *action = sink_.actions.front();
+    EXPECT_EQ(action.category, expected) << category;
+    EXPECT_EQ(action.list, list) << category;
+    EXPECT_EQ(action.kind, TitiqRowActionHighlight) << category;
+    EXPECT_EQ(action.identifier, 1) << category;
+    EXPECT_TRUE([action.value isEqualToString:@"京"]) << category;
     ++list;
   }
 }
