@@ -142,4 +142,11 @@ extension Core {
         case nil: return finish(frame)
         }
     }
+
+    // A mode change finished. A second kana tap re-edits what it continues.
+    func afterMode(_ frame: InputContext) -> Step {
+        facts.modeTarget = nil
+        if frame.key == .kana && facts.doubleTap && continues(frame) { return reedit(frame) }
+        return finish(frame)
+    }
 }

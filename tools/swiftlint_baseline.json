@@ -117,31 +117,13 @@
   "file": "src/mac/swift_input/KeyRouting.swift",
   "rule": "cyclomatic_complexity",
   "text": "func advance(_ frame: InputContext, _ next: FollowUp) -> Step {",
-  "value": 15
- },
- {
-  "file": "src/mac/swift_input/KeyRouting.swift",
-  "rule": "cyclomatic_complexity",
-  "text": "func apply(_ reply: Reply, _ frame: InputContext) -> Step {",
-  "value": 15
- },
- {
-  "file": "src/mac/swift_input/KeyRouting.swift",
-  "rule": "cyclomatic_complexity",
-  "text": "func received(_ response: ServerResponse, _ frame: InputContext, then next: FollowUp) -> Step {",
-  "value": 30
+  "value": 13
  },
  {
   "file": "src/mac/swift_input/KeyRouting.swift",
   "rule": "cyclomatic_complexity",
   "text": "func route(_ frame: InputContext) -> Step {",
-  "value": 21
- },
- {
-  "file": "src/mac/swift_input/KeyRouting.swift",
-  "rule": "function_body_length",
-  "text": "func received(_ response: ServerResponse, _ frame: InputContext, then next: FollowUp) -> Step {",
-  "value": 69
+  "value": 12
  },
  {
   "file": "src/mac/swift_input/MozcLink.swift",
