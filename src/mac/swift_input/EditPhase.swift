@@ -31,7 +31,8 @@ struct Mark {
     // text at each key, and no key may be held for it (#239, #401).
     enum Unplaced { case never, once, spent }
 
-    mutating func meetProtection() {
+    // It met protection, or its reading was taken from the session (#258).
+    mutating func allowUnplaced() {
         if range == nil, unplaced == .never { unplaced = .once }
     }
 
@@ -135,7 +136,7 @@ enum EditPhase {
 
     var meetingProtection: EditPhase {
         guard var mark else { return self }
-        mark.meetProtection()
+        mark.allowUnplaced()
         switch self {
         case .editing: return .editing(mark)
         case .recovering: return .recovering(mark)

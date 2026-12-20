@@ -145,7 +145,7 @@ enum EditStage {
             let plan = write.plan
             if plan.verification == .undoPreview { return .none }
             guard plan.isMark else { return .endsFirst }
-            guard evidence.outOfStep || isSplitting else { return .none }
+            guard evidence.outOfStep else { return .none }
             return plan.goesOn(from: prior) && !evidence.invalidated ? .goesOn : .endsFirst
         case .host(_, _, .external, .applyReply): return evidence.outOfStep ? .endsFirst : .none
         case .unprepared, .preparing, .ready, .host, .sending, .confirmingUndo, .writing, .awaitingReset:

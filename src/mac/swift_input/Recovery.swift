@@ -215,6 +215,7 @@ extension Core {
     func endUnwritten(_ frame: InputContext) -> Step {
         if var mark = phase.mark {
             mark.anchored = true
+            mark.allowUnplaced()
             recover(mark)
         }
         return discardSession(frame, then: .resume)
@@ -291,8 +292,10 @@ extension Core {
         guard let receipt else {
             if outcome == .targetChanged || facts.restoring { return interruptRecovery(frame) }
             // Nor may the key replace the mark when the field or only its
-            // protection changed after the mark was checked (#258).
+            // protection changed after the mark was checked (#258). A field
+            // that takes no named place refuses each time: no key is held.
             if outcome == .protectionChanged { return interruptRecovery(frame) }
+            if outcome == .notAttempted, capabilities.contains(.explicitReplacement) { return interruptRecovery(frame) }
             if [.unconfirmed, .notAttempted].contains(outcome), case .finish = proof { return interruptRecovery(frame) }
             return frame.key == nil ? finish(frame) : delegate(frame)
         }
