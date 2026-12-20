@@ -105,9 +105,10 @@ extension HostAdapter {
     // the text at a reported place could copy what stands next to the mark.
     private static func finishUnplaced(_ report: ObservedRange, query: RecoveryQuery) -> RecoveryResult {
         if EditProof.noMark(report) { return .ended(report) }
+        guard query.mark.unplaced == .once else { return .unresolved }
         let protected = query.protection == .protected
         if case .value(let span) = report {
-            guard span.length == query.mark.text.utf16.count, query.mark.unplaced == .once,
+            guard span.length == query.mark.text.utf16.count,
                   !query.interrupted || query.replacing else { return .unresolved }
         } else if protected || query.interrupted || (query.selection?.length ?? 0) > 0 {
             // Only an uninterrupted edit in an ordinary field goes on with a
