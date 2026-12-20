@@ -258,6 +258,38 @@ TEST_F(RendererBridgeTest, ClickedRowsCarryTheirListAndCategoryByName) {
   }
 }
 
+// A click passes on the row of the list on screen, and nothing else: here
+// another row's text, a kind this list's clicks never have, and the rows of
+// the list before.
+TEST_F(RendererBridgeTest, AClickNamesARowOfTheListOnScreen) {
+  ASSERT_TRUE(Show(7, CandidateData("今日", "京")));
+  mozc::commands::SessionCommand click;
+  click.set_type(mozc::commands::SessionCommand::SELECT_CANDIDATE);
+  click.set_candidate_category(mozc::commands::CONVERSION);
+  click.set_id(1);
+  click.set_text("京");
+  const id<ControllerCallback> renderer = static_cast<id<ControllerCallback>>(bridge_);
+  [renderer sendCommand:click];
+  ASSERT_EQ(sink_.actions.size(), 1u);
+  TitiqCandidateAction *action = sink_.actions.front();
+  EXPECT_EQ(action.list, 7u);
+  EXPECT_EQ(action.kind, TitiqRowActionSelect);
+  EXPECT_EQ(action.category, TitiqCandidateCategoryConversion);
+  EXPECT_EQ(action.identifier, 1);
+  EXPECT_TRUE([action.value isEqualToString:@"京"]);
+
+  sink_.actions.clear();
+  auto other = click;
+  other.set_text("今日");
+  [renderer sendCommand:other];
+  other = click;
+  other.set_type(mozc::commands::SessionCommand::SUBMIT_CANDIDATE);
+  [renderer sendCommand:other];
+  ASSERT_TRUE(Show(8, CandidateData("明日", "朝")));
+  [renderer sendCommand:click];
+  EXPECT_TRUE(sink_.actions.empty());
+}
+
 // B3: a hide the renderer did not accept is sent again by the next withdraw.
 TEST_F(RendererBridgeTest, FailedHideIsSentAgain) {
   ASSERT_TRUE(Show(1, CandidateData("今日", "京")));

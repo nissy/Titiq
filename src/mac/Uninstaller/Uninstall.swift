@@ -196,7 +196,8 @@ public final class Uninstall: NSObject {
         return system.loginItemRegistered()?.boolValue != true
     }
 
-    /// Whether every tool ran. What they left is for isGone to tell.
+    /// Whether every tool it started ran and was waited for. What they left,
+    /// and what was not started, is for isGone to tell.
     private func removeFiles(_ installed: [Item], _ system: UninstallSystem) -> Bool {
         var succeeded = true
         func remove(_ item: Item) {

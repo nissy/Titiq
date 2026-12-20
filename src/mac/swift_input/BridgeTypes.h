@@ -189,7 +189,8 @@ typedef NS_CLOSED_ENUM(int32_t, TitiqRowAction) {
 };
 
 // What the person did to a row of the list on screen. The renderer bridge
-// makes one only after it matched the click to that list.
+// makes one only after it matched the row to that list; for a highlight it
+// matches the list's category, not the row.
 @interface TitiqCandidateAction : NSObject
 - (instancetype)init NS_UNAVAILABLE;
 @property(nonatomic, readonly) uint64_t list;
