@@ -143,6 +143,26 @@ enum EditStage {
         }
     }
 
+    // A write planned or permitted but not yet started, outside a split: a
+    // departure can leave it for the next owner's reset (Core.deactivate).
+    var holdsUnissuedWrite: Bool { destination != nil && !started && !isSplitting }
+
+    // What a second activation of the same field means here
+    // (Core.repeatActivation). A field not prepared, or a typed request bound
+    // to its own insertion point, is prepared again. An undo preview being
+    // written is revoked. Otherwise the activation only moves the context on,
+    // except while a mark is being checked (#360).
+    var repeatActivation: RepeatActivation {
+        switch self {
+        case .unprepared, .awaitingReset: return .prepareAgain
+        case .sending(_, let call) where call.request.typingTarget != nil: return .prepareAgain
+        case .writing(_, let offered, let write, _) where write.plan.verification == .undoPreview:
+            return .revoke(offered)
+        case .ready, .preparing, .host, .sending, .confirmingUndo, .planned, .writing:
+            return isCheckingMark ? .hold : .advance
+        }
+    }
+
     // What a second user edit owes this stage before it may go on
     // (Core.beginReplacement). A stage not prepared, still preparing or
     // awaiting its reset declines without any change; a ready one goes on
@@ -207,4 +227,12 @@ enum ReplacementPlan {
             }
         }
     }
+}
+
+// What a second activation of the same field does (EditStage.repeatActivation).
+enum RepeatActivation {
+    case prepareAgain
+    case revoke(EditPhase)
+    case advance
+    case hold
 }

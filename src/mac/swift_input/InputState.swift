@@ -386,14 +386,13 @@ final class Core {
     // A duplicate activation does not prove anything about the mark. In
     // particular never inspect it halfway through setMarkedText. The caret
     // may have left our last commit, though. Return false to prepare again.
+    // The stage decides what the repeat means (EditStage.repeatActivation).
     private func repeatActivation() -> Bool {
-        switch state.stage {
-        case .unprepared, .awaitingReset: return false
-        case .sending(_, let call) where call.request.typingTarget != nil: return false
-        case .writing(_, let offered, let write, _) where write.plan.verification == .undoPreview:
-            revokePreview(offered)
-        case .ready, .preparing, .host, .sending, .confirmingUndo, .planned, .writing:
-            if !state.stage.isCheckingMark { advanceContext() }
+        switch state.stage.repeatActivation {
+        case .prepareAgain: return false
+        case .revoke(let offered): revokePreview(offered)
+        case .advance: advanceContext()
+        case .hold: break
         }
         return true
     }
@@ -427,7 +426,7 @@ final class Core {
 
     private func deactivate(_ target: Owner, _ now: UInt64) -> Step {
         guard active, target == owner else { return .idle }
-        let unissued = state.stage.destination != nil && !state.stage.started && !state.stage.isSplitting
+        let unissued = state.stage.holdsUnissuedWrite
         reservations.leave()
         let detach = endHold()
         advanceContext()
