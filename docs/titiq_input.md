@@ -393,7 +393,7 @@ candidate list or its input mode when the older call returns.
 
 A request from macOS to change input mode can affect the edit.
 For example, the [Swift controller](../src/mac/swift_input/IMKController.mm) (`setValue:forTag:client:`)
-passes the request to [Core](../src/mac/swift_input/Admission.swift) (`Core.admits` and `Core.accept`, `.mode`).
+passes the request to [Core](../src/mac/swift_input/Admission.swift) (`Core.Reduction.admits` and `Core.Reduction.accept`, `.mode`).
 With an existing mark, a request for half-width Latin input keeps the edit.
 [Without a mark](../src/mac/swift_input/tests/RecoveryTests.swift) (`halfASCIIWithoutAMarkRequestsDirectOnlyOnce`), it requests direct input.
 After a successful [settings refresh](../src/mac/swift_input/InputState.swift) (`Core.refreshed`, the answer `.settingsRefreshed`),
