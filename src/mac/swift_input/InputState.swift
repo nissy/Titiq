@@ -338,54 +338,18 @@ final class Core {
         advanceContext()
     }
 
-    // An outstanding SDK query has not handled a new character. A dispatched
-    // key, a write, or an unresolved replacement cannot be replayed natively.
-    private func retiredAnswer() -> Disposition {
-        if let answer = state.stage.context?.disposition { return answer }
-        guard phase.mark == nil, !hasRemainder, facts.reply == nil,
-              facts.typingTarget == nil else { return .consumed }
-        switch state.stage {
-        case .host(_, _, .observation, _): return .passThrough
-        case .sending(_, let call) where call.dispatch == .proposed:
-            if case .key = call.request.kind { return .passThrough }
-            if case .testKey = call.request.kind { return .passThrough }
-        case .ready, .host, .sending, .writing, .planned, .preparing,
-             .unprepared, .confirmingUndo, .awaitingReset: break
-        }
-        return .consumed
-    }
-
-    // Only a second user edit can replace a live query. The return value
-    // specifies the server obligation before that edit may proceed.
-    enum Replacement { case proceed, reset, detach, decline }
-
+    // Only a second user edit can replace a live query. The stage decides
+    // what the replacement owes the server and whether the operation retires
+    // (EditStage.replacement); the ledger and the evidence change here (#360).
     private func beginReplacement() -> Replacement {
-        let next: Replacement
-        switch state.stage {
-        case .unprepared, .preparing, .awaitingReset: return .decline
-        case .ready: return .proceed
-        case .host: next = .proceed
-        case .sending(_, let call):
-            // Only a request bound to a different insertion point must stop
-            // typing here. An ordinary new key belongs to this same session.
-            next = call.request.typingTarget != nil && call.dispatch == .started ? .detach : .proceed
-        case .confirmingUndo: next = .detach
-        case .planned:
-            if state.stage.isSplitting || state.stage.needsResetOnDeparture(facts) {
-                next = .detach
-            } else {
-                next = state.stage.blocksServer ? .reset : .proceed
-            }
-        case .writing:
-            if state.stage.isSplitting {
-                next = .detach
-            } else {
-                next = state.stage.blocksServer ? .reset : .proceed
-            }
+        switch state.stage.replacement(facts) {
+        case .decline: return .decline
+        case .keep: return .proceed
+        case .retire(let obligation):
+            retire(answer: state.stage.retiredAnswer(facts))
+            adopt(leaving: false)
+            return obligation.replacement
         }
-        retire(answer: retiredAnswer())
-        adopt(leaving: false)
-        return next
     }
 
     private func start(_ target: Owner, _ trigger: Trigger, _ time: UInt64) -> InputContext {

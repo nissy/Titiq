@@ -142,4 +142,69 @@ enum EditStage {
         case .ready, .host, .preparing, .unprepared, .sending: return false
         }
     }
+
+    // What a second user edit owes this stage before it may go on
+    // (Core.beginReplacement). A stage not prepared, still preparing or
+    // awaiting its reset declines without any change; a ready one goes on
+    // without retiring anything; any other retires its operation first
+    // (#360).
+    @MainActor
+    func replacement(_ evidence: EditEvidence) -> ReplacementPlan {
+        switch self {
+        case .unprepared, .preparing, .awaitingReset: return .decline
+        case .ready: return .keep
+        case .host: return .retire(then: .proceed)
+        case .sending(_, let call):
+            // Only a request bound to a different insertion point must stop
+            // typing here. An ordinary new key belongs to this same session.
+            return .retire(then: call.request.typingTarget != nil && call.dispatch == .started ? .detach : .proceed)
+        case .confirmingUndo: return .retire(then: .detach)
+        case .planned:
+            if isSplitting || needsResetOnDeparture(evidence) { return .retire(then: .detach) }
+            return .retire(then: blocksServer ? .reset : .proceed)
+        case .writing:
+            if isSplitting { return .retire(then: .detach) }
+            return .retire(then: blocksServer ? .reset : .proceed)
+        }
+    }
+    // What the key of an operation retired in this stage gets. An outstanding
+    // SDK query has not handled a new character. A dispatched key, a write,
+    // or an unresolved replacement cannot be replayed natively.
+    @MainActor
+    func retiredAnswer(_ evidence: EditEvidence) -> Disposition {
+        if let answer = context?.disposition { return answer }
+        if case .remainder = content { return .consumed }
+        guard content.mark == nil, evidence.reply == nil, evidence.typingTarget == nil else { return .consumed }
+        switch self {
+        case .host(_, _, .observation, _): return .passThrough
+        case .sending(_, let call) where call.dispatch == .proposed:
+            if case .key = call.request.kind { return .passThrough }
+            if case .testKey = call.request.kind { return .passThrough }
+        case .ready, .host, .sending, .writing, .planned, .preparing,
+             .unprepared, .confirmingUndo, .awaitingReset: break
+        }
+        return .consumed
+    }
+}
+
+// What a new user edit owes the server before it may go on (Admission.swift).
+enum Replacement { case proceed, reset, detach, decline }
+
+// How a stage meets a new user edit (EditStage.replacement).
+enum ReplacementPlan {
+    case decline
+    case keep
+    case retire(then: Obligation)
+
+    // What a replacement that retired the operation owes the server.
+    enum Obligation {
+        case proceed, reset, detach
+        var replacement: Replacement {
+            switch self {
+            case .proceed: return .proceed
+            case .reset: return .reset
+            case .detach: return .detach
+            }
+        }
+    }
 }
