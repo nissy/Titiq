@@ -17,6 +17,8 @@ struct RecoveryQuery: Sendable {
     let selection: DocumentRange?
     let interrupted: Bool
     let typing: Bool
+    // The key replaces the mark or the selection by itself.
+    let replacing: Bool
 }
 
 // The text a recovery write replaces, as it was last read. The application
@@ -90,15 +92,8 @@ extension HostAdapter {
     // A previously anchored mark may have been edited by the application.
     static func resolveProtectedMark(_ report: ObservedRange, query: RecoveryQuery) -> RecoveryResult {
         if EditProof.noMark(report) { return .ended(report) }
-        guard case .value(let span) = report, span.length == query.mark.text.utf16.count else { return .unresolved }
-        // A mark made in a protected field never had a proven place, and an
-        // application can report its caret as the place: name none. Its own
-        // text takes the place of the mark, as an ordinary commit does (#239,
-        // #401).
-        guard let proven = query.mark.range else {
-            return .commit(query.mark.text, replacing: nil, held: nil, observed: .protected(mark: report))
-        }
-        guard span == proven else { return .unresolved }
+        guard case .value(let span) = report, span == query.mark.range,
+              span.length == query.mark.text.utf16.count else { return .unresolved }
         if query.mark.anchored {
             return query.interrupted ? .endProtected(span) : .unresolved
         }
@@ -106,13 +101,26 @@ extension HostAdapter {
         return .commit(query.mark.text, replacing: span, held: held, observed: .protected(mark: report))
     }
 
+    // The same rule while protection lasts and once it has ended: reading
+    // the text at a reported place could copy what stands next to the mark.
+    private static func finishUnplaced(_ report: ObservedRange, query: RecoveryQuery) -> RecoveryResult {
+        if EditProof.noMark(report) { return .ended(report) }
+        guard case .value(let span) = report, span.length == query.mark.text.utf16.count,
+              !query.interrupted || (query.mark.unplaced == .once && query.replacing) else { return .unresolved }
+        return .commit(query.mark.text, replacing: nil, held: nil,
+                       observed: query.protection == .protected ? .protected(mark: report)
+                           : .normal(mark: report, selection: .forbidden))
+    }
+
     func recover(_ query: RecoveryQuery, client: AnyObject, current: () -> Bool) -> RecoveryResult {
         func valid() -> Bool { current() && protection == query.protection }
         guard valid() else { return .interrupted }
-        if query.protection == .protected {
+        let unplaced = query.mark.unplaced != .never && (query.interrupted || query.protection == .protected)
+        if unplaced || query.protection == .protected {
             let report = Self.mark(in: client)
             guard valid() else { return .interrupted }
-            return Self.resolveProtectedMark(report, query: query)
+            return unplaced ? Self.finishUnplaced(report, query: query)
+                : Self.resolveProtectedMark(report, query: query)
         }
         let result = finishInterruptedMark(query, client: client, current: valid)
         guard valid() else { return .interrupted }
@@ -154,8 +162,7 @@ extension HostAdapter {
     private func finishAnchoredMark(_ query: RecoveryQuery, client: AnyObject,
                                     current: () -> Bool) -> RecoveryResult? {
         let old = query.mark
-        guard capabilities.contains(.selectedRange) else { return .unresolved }
-        guard let range = old.range else { return query.mark.neverPlaced ? nil : .unresolved }
+        guard capabilities.contains(.selectedRange), let range = old.range else { return .unresolved }
         let result = anchoredStatus(client, old.span(at: range), current: current)
         guard current() else { return .interrupted }
         switch result.status {
@@ -243,6 +250,8 @@ extension HostAdapter {
                                           client: AnyObject, current: () -> Bool) -> Observation? {
         switch expected {
         case .normal(.forbidden, .forbidden): break
+        case .normal(let report, .forbidden), .protected(let report):
+            guard mark(in: client) == report, current() else { return nil }
         case .normal(let report, let selection):
             guard selected(client) == selection, current(),
                   mark(in: client) == report, current() else { return nil }
@@ -257,8 +266,6 @@ extension HostAdapter {
                       now.utf16.elementsEqual(held.text.utf16),
                       mark(in: client) == report, current() else { return nil }
             }
-        case .protected(let report):
-            guard mark(in: client) == report, current() else { return nil }
         case .changed: return nil
         }
         return expected
@@ -311,7 +318,7 @@ private struct CompositionProbe {
         }
         let length = marked?.length ?? count
         guard let start else {
-            return (!query.interrupted || query.mark.neverPlaced) && length == count ? finish(shown) : missing
+            return !query.interrupted && length == count ? finish(shown) : missing
         }
         guard let range = DocumentRange(location: start, length: length) else {
             return missing

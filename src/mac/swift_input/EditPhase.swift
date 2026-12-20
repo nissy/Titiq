@@ -20,16 +20,28 @@ struct Mark {
     // no usable length to place a prefix (#211). Only Core.held(_:) adds
     // them to a reply; a new edit or another destination never carries them.
     var held = 0
+    var unplaced = Unplaced.never
     var heldText: String { String(decoding: text.utf16.prefix(held), as: UTF16.self) }
+
+    // A mark that met protection without a proven place: what the
+    // application reports may be its caret, so only the length can be
+    // compared and no place is named. A write then touches what the user's
+    // own key would replace, the mark or else the selection. It is tried
+    // once: an application that keeps reporting the mark would repeat the
+    // text at each key, and no key may be held for it (#239, #401).
+    enum Unplaced { case never, once, spent }
+
+    func meeting(_ protection: Protection) -> Mark {
+        guard range == nil, protection == .protected, unplaced == .never else { return self }
+        var mark = self
+        mark.unplaced = .once
+        return mark
+    }
 
     enum UndoEvidence {
         case preview(Committed, inferred: DocumentRange?)
         case restored(length: Int, inferred: DocumentRange?)
     }
-
-    // Made in a protected field: where it stands was never proven, and what
-    // the application reports may be its caret (#401).
-    var neverPlaced: Bool { range == nil && protection == .protected }
 
     var original: Committed? {
         guard case .preview(let value, _) = undo else { return nil }

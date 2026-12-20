@@ -91,8 +91,7 @@ extension Core {
         if endMark(reported, for: mark) {
             return discardSession(frame, then: frame.key == nil ? .finish : .route)
         }
-        // Neither the text nor, for one made there, the place can be checked.
-        if mark.anchored, facts.privacy == .protected || mark.neverPlaced {
+        if facts.privacy == .protected, mark.anchored, mark.range != nil {
             recover(mark)
             return discardSession(frame, then: frame.isTyping ? .resume : .finish)
         }
@@ -106,7 +105,9 @@ extension Core {
             return route(frame)
         }
         guard let range = mark.range else {
+            let mark = mark.meeting(facts.protection)
             recover(mark)
+            if mark.unplaced == .once, frame.isReplacing { return discardSession(frame, then: .resume) }
             if frame.key != nil { frame.disposition = .passThrough }
             return discardSession(frame)
         }
@@ -197,14 +198,15 @@ extension Core {
         // A sample taken before a protection change cannot attest to the
         // spelling still inside that mark.
         mark.anchored = true
-        recover(mark)
+        recover(mark.meeting(facts.protection))
         return hideRecoveredCandidates(frame, then: .finish)
     }
 
     func restoreFailed(_ frame: InputContext) -> Step {
-        guard !facts.restoring, facts.typingTarget == nil, let mark = phase.mark else { return finish(frame) }
+        guard !facts.restoring, facts.typingTarget == nil, let shown = phase.mark else { return finish(frame) }
         if facts.splitPath == .blocked { return interruptRecovery(frame) }
         facts.restoring = true
+        let mark = shown.meeting(facts.protection)
         recover(mark)
         return finishInterruptedMark(mark, frame)
     }
@@ -212,7 +214,8 @@ extension Core {
     private func finishInterruptedMark(_ mark: Mark, _ frame: InputContext, then next: FollowUp = .finish) -> Step {
         let query = RecoveryQuery(mark: mark, protection: facts.protection, selection: facts.selection,
                                   interrupted: !facts.restoring,
-                                  typing: !facts.restoring && mode != .direct && frame.isTyping)
+                                  typing: !facts.restoring && mode != .direct && frame.isTyping,
+                                  replacing: frame.isReplacing)
         return awaitHost(frame, then: next) { (.recovery, .recover(frame.token, query)) }
     }
 
@@ -306,4 +309,5 @@ extension Core {
 
 private extension InputContext {
     var isTyping: Bool { key == .character || key == .shiftCharacter }
+    var isReplacing: Bool { isTyping || [.backslash, .space, .return, .delete].contains(key) }
 }

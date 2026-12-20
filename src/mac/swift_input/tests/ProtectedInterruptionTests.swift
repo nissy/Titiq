@@ -14,16 +14,16 @@ struct ProtectedInterruptionTests {
     // With no operation under way, right after the text was typed.
     enum Idle: CaseIterable { case click, sameField, otherField }
     // Where the application says the mark is: an application can give its
-    // caret as the start of the mark, every time.
-    enum Report: CaseIterable { case mark, caret }
+    // caret as the start of the mark, every time or as it was when typed.
+    enum Report: CaseIterable { case mark, caret, oldCaret }
 
     private func typed(_ live: Bool, _ report: Report) throws -> CoreRig {
         let document = FakeDocument("前後続文", selection: 1..<1)
         document.secure = true
-        if report == .caret {
+        if report != .mark {
             document.onMarkRead = { [unowned document] in
                 document.reportedMark = document.mark.map {
-                    .reportedMark(location: document.selection.lowerBound, length: $0.count)
+                    .reportedMark(location: report == .caret ? document.selection.lowerBound : 3, length: $0.count)
                 }
             }
         }
@@ -114,5 +114,116 @@ struct ProtectedInterruptionTests {
         rig.clearLog()
         #expect(try rig.press(.text("う"), character: "u") == .passThrough)
         #expect(rig.writes.isEmpty && document.textReads == 0 && document.selectedRangeReads == 0)
+    }
+
+    // Every key that replaces the mark or the selection by itself ends the
+    // mark first; the others leave it, and reach the application.
+    @Test(arguments: [false, true], [KeyKind.space, .return, .delete, .arrow])
+    func theNextKeyFollowsTheTextShown(live: Bool, key: KeyKind) throws {
+        for (report, between, stays) in Report.allCases.flatMap({ report in
+            [(report, false, true), (report, false, false), (report, true, true), (report, true, false)]
+        }) {
+            let rig = try typed(live, report)
+            let document = rig.document
+            let row = "\(report) \(between) \(stays)"
+            if between { try rig.notify(.click(rig.owner)) } else { try end(rig, .hostCommit, .click) }
+            document.secure = stays
+            rig.clearLog()
+            let answer = key == .arrow ? nil : scriptedReply(consumed: false)
+            #expect(try rig.drive(.key(rig.owner, key), reply: answer, then: nil) == .passThrough, "\(row)")
+            #expect(document.text == "前かり後続文", "\(row)")
+            #expect(document.mark == (key == .arrow ? 1..<3 : nil), "\(row)")
+            #expect(rig.writes.count == (key == .arrow ? 0 : 1), "\(row)")
+        }
+    }
+
+    // Protection has ended. Where the application gave the old caret, the
+    // text next to the mark was read there and written over it.
+    @Test(arguments: [false, true], Report.allCases)
+    func movingTheCaretCopiesNoOtherText(live: Bool, report: Report) throws {
+        let rig = try typed(live, report)
+        let document = rig.document
+        try end(rig, .hostCommit, .click)
+        document.secure = false
+        document.selection = 4..<4
+        try rig.press(.text("う"), character: "u")
+        #expect(document.text.contains("かり") && document.text.filter { $0 == "続" }.count == 1)
+        #expect(document.text.filter { $0 != "う" } == "前かり後続文")
+    }
+
+    // Protection has ended, but the field gives no text, or no selection.
+    @Test(arguments: [false, true], [false, true])
+    func aFieldThatCannotBeReadKeepsTheTextShown(live: Bool, selects: Bool) throws {
+        let rig = try typed(live, .mark)
+        let document = rig.document
+        try end(rig, .hostCommit, .click)
+        document.secure = false
+        document.readable = false
+        if !selects { document.capabilities.remove(.selectedRange) }
+        try rig.press(.text("う"), character: "u")
+        #expect(document.text == "前かりう後続文" && document.markedText == "う")
+    }
+
+    // Typing that goes on once protection has ended proves no place.
+    @Test(arguments: [false, true], Report.allCases)
+    func typingOnAfterProtectionKeepsTheTextShown(live: Bool, report: Report) throws {
+        let rig = try typed(live, report)
+        let document = rig.document
+        document.secure = false
+        try rig.press(.text("う"), character: "u")
+        try #require(document.text == "前かりう後続文" && document.mark == 1..<4)
+        try rig.notify(.click(rig.owner))
+        try rig.press(.text("え"), character: "e")
+        #expect(document.text == "前かりうえ後続文" && document.markedText == "え")
+    }
+
+    // The application takes the write but keeps the mark: no later key is
+    // held, and the text is not written again.
+    @Test(arguments: [false, true], [false, true])
+    func anEndThatFailsIsNotTriedAgain(live: Bool, stays: Bool) throws {
+        let rig = try typed(live, .mark)
+        let document = rig.document
+        try end(rig, .hostCommit, .click)
+        document.secure = stays
+        rig.clearLog()
+        rig.nextWriteApplies = false
+        #expect(try rig.drive(.key(rig.owner, .character), reply: nil, then: nil) == .consumed)
+        #expect(rig.writes.count == 1 && document.mark == 1..<3)
+        for _ in 0..<2 {
+            #expect(try rig.drive(.key(rig.owner, .character), reply: nil, then: nil) == .passThrough)
+            #expect(rig.writes.count == 1)
+        }
+    }
+
+    // A click as the mark is being ended: that write already used the try.
+    @Test(arguments: [false, true])
+    func anEndInterruptedInItsCallIsNotTriedAgain(live: Bool) throws {
+        let rig = try typed(live, .mark)
+        let document = rig.document
+        try end(rig, .hostCommit, .click)
+        rig.clearLog()
+        rig.duringWrite = { try $0.notify(.click($0.owner)) }
+        rig.nextWriteApplies = false
+        _ = try rig.drive(.key(rig.owner, .character), reply: nil, then: nil)
+        try #require(rig.writes.count == 1 && document.mark == 1..<3)
+        #expect(try rig.drive(.key(rig.owner, .character), reply: nil, then: nil) == .passThrough)
+        #expect(rig.writes.count == 1)
+    }
+
+    // Known limitation (decided 2026-12-20): an application that ended the
+    // mark but still reports it gets the text twice. Only the selection goes,
+    // as the key itself would replace it. One that reports no mark does not.
+    @Test(arguments: [false, true], [false, true])
+    func aMarkTheApplicationEndedIsWrittenOnlyIfReported(live: Bool, reported: Bool) throws {
+        let rig = try typed(live, .mark)
+        let document = rig.document
+        try rig.deactivate()
+        document.mark = nil
+        document.selection = 4..<5
+        document.reportedMark = reported ? .reportedMark(location: 1, length: 2) : nil
+        rig.afterWrite = { _ in document.reportedMark = nil }
+        try rig.activate(document)
+        try rig.press(.text("う"), character: "u")
+        #expect(document.text == (reported ? "前かり後かりう文" : "前かり後う文"))
     }
 }
