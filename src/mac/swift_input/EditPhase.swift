@@ -88,6 +88,29 @@ struct Committed: Sendable {
     }
 }
 
+// Where Titiq's last write left the caret. Once the application reports it
+// elsewhere, the text may have changed without a key or a click that Titiq
+// saw, as by Cmd+V (#415). Undo can end before the place does: a commit may
+// have none, and the learning of a commit outlives it (#327, #329).
+enum Resting {
+    case unknown
+    case caret(DocumentRange)
+    case committed(Committed)
+
+    var caret: DocumentRange? {
+        switch self {
+        case .unknown: return nil
+        case .caret(let caret): return caret
+        case .committed(let commit): return commit.caret
+        }
+    }
+
+    var withoutUndo: Resting {
+        if case .committed(let commit) = self { return .caret(commit.caret) }
+        return self
+    }
+}
+
 struct Remainder {
     let edit: EditID
     let prefix: SelectedText
@@ -101,14 +124,19 @@ struct Remainder {
 // This is the read-only document view. A suspended field is still an
 // editing field; it requires an anchor when the client becomes active.
 enum EditPhase {
-    case idle(Committed?)
+    case idle(Resting)
     case editing(Mark)
     case away(Mark)
     case recovering(Mark)
     case remainder(Remainder?)
 
     var undoTarget: Committed? {
-        if case .idle(let target) = self { return target }
+        if case .idle(.committed(let target)) = self { return target }
+        return nil
+    }
+
+    var restingCaret: DocumentRange? {
+        if case .idle(let resting) = self { return resting.caret }
         return nil
     }
 
@@ -154,7 +182,7 @@ enum EditPhase {
         case .recovering(var mark):
             mark.anchored = true
             return .recovering(mark)
-        case .idle: return .idle(nil)
+        case .idle: return .idle(.unknown)
         case .remainder: return self
         }
     }

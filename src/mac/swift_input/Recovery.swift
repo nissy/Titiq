@@ -77,6 +77,12 @@ extension Core {
         case .mark(let mark): reported = mark
         case .step(let step): return step
         }
+        // The application moved the caret from where Titiq left it: what
+        // comes next no longer follows our last commit (#415). Seen at any
+        // key, as the next mark would give the caret a new place.
+        if let caret = phase.restingCaret, let selection = facts.selection, selection != caret {
+            advanceContext(within: frame)
+        }
 
         if case .retryCharacter = next { return send(.key, frame) }
         if case .observeFreshKey = next {

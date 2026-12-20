@@ -20,6 +20,10 @@ learn() {
     delete) press delete ;;
     ctrlDelete) press ctrlDelete ;;
     paste) press paste; look pasted; pasted=$observed; press delete ;;
+    # Text typed since the paste and deleted: the mark's place is not the
+    # commit's (#415). Without the paste, Delete still takes back (#327).
+    pasteTyped) press paste; look pasted; pasted=$observed; press a; press delete; press delete ;;
+    typed) press a; press delete; press delete ;;
     click) phase=learn-click; /usr/bin/open -a Finder; editor finder; sleep 1
            /usr/bin/open -a TextEdit; editor ready; editor clickEnd; press delete ;;
   esac
@@ -27,11 +31,11 @@ learn() {
   # The step did what it stands for: else nothing can be told from the list.
   case $how in
     # One character less; the guest's C locale cuts bytes, not characters.
-    delete) step_done=$(print -rn -- "$picked" | iconv -f UTF-8 -t UTF-32LE | head -c $(( 4 * $(print -rn -- "$picked" | len16) - 4 )) | iconv -f UTF-32LE -t UTF-8) ;;
+    delete|typed) step_done=$(print -rn -- "$picked" | iconv -f UTF-8 -t UTF-32LE | head -c $(( 4 * $(print -rn -- "$picked" | len16) - 4 )) | iconv -f UTF-32LE -t UTF-8) ;;
     click) step_done='' ;;
     *) step_done=$picked ;;
   esac
-  [[ $observed == "$step_done" && $committed == "$picked" && ( $how != paste || $pasted == "${picked}貼" ) ]] || { note "$how result=unusable"; press return; return 0; }
+  [[ $observed == "$step_done" && $committed == "$picked" && ( $how != paste* || $pasted == "${picked}貼" ) ]] || { note "$how result=unusable"; press return; return 0; }
   open_doc "QALearn-$how-2"; trace_mark "QALearn-$how-2"
   press $reading; press space; look again; again=$observed
   if [[ $base == $picked ]]; then again=unusable
@@ -51,7 +55,9 @@ learn() {
 }
 # 効果 and the like: the pick is another kanji in each, so the steps compare.
 learn kouka paste
+learn kouen pasteTyped
 learn kikan keep
+learn kansei typed
 learn shikou delete
 learn hashi click
 learn seika ctrlDelete

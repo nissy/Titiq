@@ -334,6 +334,7 @@ entire required boundary fails too.
 | #238 | Leaving demotes the shown list. Only a successful presentation of the requested ID may promote it. |
 | #237, #316 | A correction's notice is refused in another field or under another operation's token; the record matches it to the current reservation and mark (CallbackReservation, `ReservationTests`). A firing timer needs the same owner and client. |
 | #328 | Swift expires text Undo when it advances the revision, in one transition (`EditState.advance`, `UndoSafetyTests`). Session clears Undo when the client revision changes. |
+| #415 | Where the last write left the caret goes with the same transition; expiring Undo alone keeps it (`Resting`, `CaretMovedTests`). |
 | #327, #330 | Transfer the learning ID before clearing Undo. Release it for private input or disabled persistence. |
 
 These rules intentionally cover the direct forms used by the previous fixes.

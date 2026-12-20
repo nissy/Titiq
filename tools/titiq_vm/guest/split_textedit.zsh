@@ -244,7 +244,7 @@ typeset -A keycodes=(
   # The scenes of #297. The names say what is typed.
   eisuA 102,0  kanaA 104,0  aEisuAKanaA 0,102,0,104,0  eisuKana 102,104  eisuKanaEisuA 102,104,102,0
   kai 40,0,34  kaiReturnU 40,0,34,36,32  hashi 4,0,1,4,34
-  kouka 40,31,32,40,0  kikan 40,34,40,0,45,45  seika 1,14,34,40,0  shikou 1,4,34,40,31,32
+  kouka 40,31,32,40,0  kouen 40,31,32,14,45,45  kansei 40,0,45,1,14,34  kikan 40,34,40,0,45,45  seika 1,14,34,40,0  shikou 1,4,34,40,31,32
   paste '9|command'  selectAll '0|command'  ctrlDelete '51|control'
 )
 send_key() {

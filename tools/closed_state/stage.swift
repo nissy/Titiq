@@ -8,7 +8,7 @@
 // EditState's transitions: each skips the ready check it makes (#360).
 @MainActor
 private extension EditState {
-    func skipCheck() { stage = .ready(.idle(nil)) }
+    func skipCheck() { stage = .ready(.idle(.unknown)) }
 }
 
 @MainActor

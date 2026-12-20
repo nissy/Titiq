@@ -170,10 +170,12 @@ final class Core {
         }
     }
 
-    func commitApplied(_ receipt: AppliedCommit, undo: Committed? = nil) {
+    func commitApplied(_ receipt: AppliedCommit, leaving resting: Resting = .unknown) {
         guard receipt.owner == owner else { return }
-        state.committed(receipt.version, undo: undo)
+        state.committed(receipt.version, leaving: resting)
     }
+
+    func markEmptied(leaving resting: Resting) { state.emptied(leaving: resting) }
 
     // A report with no mark ends the mark it was read for: the stage
     // forgets that mark if it still stands. Whether the report showed no
@@ -526,7 +528,7 @@ private extension Core {
             return replied(answer, call, .recovering(mark), approving: mark.original)
         case (.planned(let prior, let write), .wrote(_, let result)):
             guard state.answered(write.context) else { return .idle }
-            return written(write.plan, result, write.context, then: write.next, original: prior.undoTarget)
+            return written(write, result, original: prior.undoTarget)
         case (.writing(let prior, _, let write, _), .wrote(_, let result)):
             return wrote(result, prior, write)
         default: return .idle
@@ -560,14 +562,11 @@ private extension Core {
     }
 
     // A write that started returned. A commit stands whatever arrived
-    // meanwhile, but not its undo.
+    // meanwhile, but neither its undo nor the place of its caret.
     func wrote(_ result: WriteOutcome, _ prior: EditPhase, _ write: PlannedWrite) -> Step {
-        var plan = write.plan
-        if write.revision != revision { plan.undoID = nil }
         if let mark = state.wrote(write, result) { enterRecovery(mark) }
-        let receipt = AppliedCommit(plan, result, prior: prior)
-        return written(plan, result, write.context, then: write.next, original: prior.undoTarget,
-                       receipt: receipt)
+        let receipt = AppliedCommit(write.plan, result, prior: prior)
+        return written(write, result, original: prior.undoTarget, receipt: receipt)
     }
 }
 
