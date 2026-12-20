@@ -160,8 +160,8 @@ struct TransitionTests {
         case .send(let request): (.send, request.token)
         case .write(let plan): (.write, plan.token)
         case .present(let token, _): (.present, token)
-        case .schedule(let token, _): (.schedule, token)
-        case .external, .refreshSettings: nil
+        case .schedule(let token, .reserve): (.schedule, token)
+        case .schedule(_, .cancel), .external, .refreshSettings: nil
         }
     }
 
