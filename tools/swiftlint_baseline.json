@@ -90,24 +90,6 @@
   "value": 17
  },
  {
-  "file": "src/mac/swift_input/Recovery.swift",
-  "rule": "cyclomatic_complexity",
-  "text": "func checked(_ status: MarkStatus, _ purpose: CheckPurpose, _ frame: InputContext) -> Step {",
-  "value": 12
- },
- {
-  "file": "src/mac/swift_input/Recovery.swift",
-  "rule": "cyclomatic_complexity",
-  "text": "func observed(_ observation: Observation, _ frame: InputContext, then next: FollowUp) -> Step {",
-  "value": 17
- },
- {
-  "file": "src/mac/swift_input/Recovery.swift",
-  "rule": "cyclomatic_complexity",
-  "text": "func recovered(_ result: RecoveryResult, _ frame: InputContext, then next: FollowUp) -> Step {",
-  "value": 12
- },
- {
   "file": "src/mac/swift_input/Undo.swift",
   "rule": "cyclomatic_complexity",
   "text": "func undoWritten(_ plan: WritePlan, _ outcome: WriteOutcome, _ frame: InputContext,",

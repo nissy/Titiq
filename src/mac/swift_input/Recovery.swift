@@ -81,6 +81,12 @@ extension Core {
             guard active, facts.splitPath != .blocked else { return finish(frame) }
             return finishInterruptedMark(mark, frame, then: next)
         }
+        return continueMark(mark, reported, frame)
+    }
+
+    // The report for a mark whose edit was not interrupted: the edit ends,
+    // goes on as it is, or is first checked where it was proven.
+    private func continueMark(_ mark: Mark, _ reported: ObservedRange, _ frame: InputContext) -> Step {
         if endMark(reported, for: mark) {
             return discardSession(frame, then: frame.key == nil ? .finish : .route)
         }
@@ -115,19 +121,7 @@ extension Core {
         case .redraw:
             guard succeeded, let mark = phase.mark else { return finish(frame) }
             return write(.mark(mark.text, selection: mark.selection), frame, then: .finish, held: mark.held)
-        case .continuing:
-            guard var mark = phase.mark else { return finish(frame) }
-            if status == .unavailable, mark.previousCaret != nil, facts.privacy == .normal {
-                return finish(frame)
-            }
-            guard succeeded else {
-                mark.anchored = true
-                recover(mark)
-                return discardSession(frame, then: frame.key == nil ? .finish : .resume)
-            }
-            mark.anchored = true
-            reconciled(mark)
-            return route(frame)
+        case .continuing: return continuingChecked(status, frame)
         case .beforeUndo:
             guard succeeded, let target = phase.undoTarget else { return finish(frame) }
             return send(.prepareUndo(target.id), frame)
@@ -140,6 +134,23 @@ extension Core {
             guard succeeded, continues(frame), let reply = facts.reply else { return discardSession(frame) }
             return apply(reply, frame)
         }
+    }
+
+    // A mark that is still where it was proven goes on with this key; any
+    // other is kept for recovery. One restored by an undo may only be
+    // unreadable for now, so it is left as it is.
+    private func continuingChecked(_ status: MarkStatus, _ frame: InputContext) -> Step {
+        guard var mark = phase.mark else { return finish(frame) }
+        if status == .unavailable, mark.previousCaret != nil, facts.privacy == .normal {
+            return finish(frame)
+        }
+        mark.anchored = true
+        guard status == .current else {
+            recover(mark)
+            return discardSession(frame, then: frame.key == nil ? .finish : .resume)
+        }
+        reconciled(mark)
+        return route(frame)
     }
 
     // Invalidate server history without losing our obligation to reconcile
@@ -212,15 +223,7 @@ extension Core {
         guard case .recovering(let old) = phase else { return finish(frame) }
         switch result {
         case .interrupted: return interruptRecovery(frame)
-        case .unresolved:
-            if facts.restoring {
-                if old.anchored { return discardSession(frame) }
-                return interruptRecovery(frame)
-            }
-            // Do not let the native Return replace an unreadable mark
-            // when the same key has already failed its original proof.
-            if case .resume = next { return finish(frame) }
-            return frame.key == nil ? finish(frame) : delegate(frame)
+        case .unresolved: return unresolvedRecovery(of: old, frame, then: next)
         case .ended(let report):
             guard endMark(report, for: old) else { return finish(frame) }
             return finishedLocalMark(frame, inserted: false)
@@ -235,6 +238,19 @@ extension Core {
             let target = replacement.map(WriteTarget.selection) ?? .implicitMark(length: old.text.utf16.count)
             return finishClientMark(text, at: target, proof: .finish(observed, held: held), frame)
         }
+    }
+
+    // Nothing proved where the mark is: it stays recorded, and no text is
+    // written for it.
+    private func unresolvedRecovery(of old: Mark, _ frame: InputContext, then next: FollowUp) -> Step {
+        if facts.restoring {
+            if old.anchored { return discardSession(frame) }
+            return interruptRecovery(frame)
+        }
+        // Do not let the native Return replace an unreadable mark
+        // when the same key has already failed its original proof.
+        if case .resume = next { return finish(frame) }
+        return frame.key == nil ? finish(frame) : delegate(frame)
     }
 
     private func finishClientMark(_ text: String, at target: WriteTarget, proof: RecoveryWrite,
