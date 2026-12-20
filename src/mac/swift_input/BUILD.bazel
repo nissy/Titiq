@@ -108,6 +108,7 @@ INPUT_DRIVER_SRCS = [
     "Ledger.swift",
     "Operation.swift",
     "InputState.swift",
+    "EditState.swift",
     "Inputs.swift",
     "Interrupted.swift",
     "KeyRouting.swift",

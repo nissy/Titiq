@@ -271,9 +271,13 @@ The following changes fail even when the old version has the same problem.
   construction. A new EditState starts the revision again, and a shared one
   carries another Core's revision and Undo. As a constant of a final class,
   the compiler rejects any later replacement.
-- Directly assigning a recovering mark to `state.stage` outside
-  `Core.enterRecovery` or `Core.activate`. Activation may restore a different
-  field after it retires the previous presentation (#237).
+- Entering recovery other than by its two transitions. Inside
+  [EditState](../src/mac/swift_input/EditState.swift) only `enterRecovery` and
+  `restoreInterrupted` assign a recovering mark to the stage; only
+  `Core.enterRecovery` calls the first and only `Core.activate` the second.
+  Activation may restore a different field after it retires the previous
+  presentation (#237, #360). The stage itself has a private setter, so no
+  other file writes it (compiler).
 - Changing the three direct effects of `Core.enterRecovery` (#340). Entering
   recovery must retire candidate actions and cancel the reservation. Each
   statement must occur once, unconditionally. Keep the method small. This
@@ -365,7 +369,8 @@ does not pass.
 | Showing a list without a receipt, however the call is spelled | `answer` takes the receipt (compiler) |
 | A subclass that replaces `answer` | The class is final (compiler) |
 | Making a request by hand, for a list or operation of one's choosing, by its initializer or one of an extension | Only `CandidateDisplay.request` makes one; a class's extension can only hand its initializer to the file-private one (compiler) |
-| Making a server result (`Core.ServerResponse`) no started request matched, by its initializer or one of an extension | The initializer is private to InputState.swift and takes the call (`Exchange`), a type private to that file; a class's extension can only hand its initializer to the file-private one (compiler) |
+| Making a server result (`Core.ServerResponse`) no started request matched, by its initializer or one of an extension | The initializer is private to InputState.swift and takes the call (`Exchange`), which only `EditState.send` makes; a class's extension can only hand its initializer to the file-private one (compiler) |
+| Changing the edit's stage, making or starting a request (`Exchange`), or planning a write (`PlannedWrite`) other than by EditState's transitions, each of which makes its own check (ready, the request, the write's ordinal) first | The stage's setter, both initializers and `Exchange.start` are private to EditState.swift, and both are final classes (compiler) |
 | Making a write receipt (`Core.AppliedCommit`) no write callback gave, or a permit (`Permit`) Core never issued, by an initializer of an extension | `AppliedCommit`'s fields are private to its file, and so is the `returned` field a permit needs (compiler) |
 | Putting a reservation in place, or making a due notice, without `CallbackReservation.reserve`; reaching Core's record from another file; replacing its matching by a subclass | Its state is private to Reservation.swift, Core's record is private to InputState.swift, the notice's initializer is private to Reservation.swift, and both are final classes (compiler) |
 | Delivering a notice under another operation, or a notice of an earlier or another record (a record of one's own can make a notice of any token and number, as the tests' `strayDueNotice` does) | Not a compile error: Core matches the notice's operation and the record matches the notice by identity and its mark (`ReservationTests`) |

@@ -191,7 +191,7 @@ final class StateVisitor: SyntaxVisitor {
             return path
         } ?? []
         let tasks = [
-            ["state", ".", "stage", "=", ".", "ready", "(", ".", "recovering", "(", "mark", ")", ")"],
+            ["state", ".", "enterRecovery", "(", "mark", ")"],
             ["stageCandidates", "(", "nil", ")"],
             ["reservations", ".", "clear", "(", ")"]
         ]
@@ -210,7 +210,23 @@ final class StateVisitor: SyntaxVisitor {
     }
 
     override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
-        checkProof(node)
+        checkRecoveryCall(node)
+        return checkProof(node)
+    }
+
+    // Each way into recovery has one caller: Core.enterRecovery, which
+    // expires the list and the reservation with it, and Core.activate, which
+    // restores a field's mark after releasing what it showed (#237, #353, #360).
+    private let recoveryCallers = ["enterRecovery": "Core.enterRecovery", "restoreInterrupted": "Core.activate"]
+
+    private func checkRecoveryCall(_ node: FunctionCallExprSyntax) {
+        var path = words(node.calledExpression)
+        if path.starts(with: ["self", "."]) { path.removeFirst(2) }
+        guard production, path.count == 3, path[0] == "state", path[1] == ".",
+              let caller = recoveryCallers[path[2]] else { return }
+        let source = site(node, Context(node))
+        guard source.scope != caller else { return }
+        inventory.errors.append("\(source.location): error: only \(caller) calls state.\(path[2]) (\(source.scope))")
     }
 
     override func visit(_ node: FunctionDeclSyntax) -> SyntaxVisitorContinueKind {
@@ -254,6 +270,11 @@ final class StateVisitor: SyntaxVisitor {
                              single: Bool = true) {
         var path = words(target)
         if path.starts(with: ["self", "."]) { path.removeFirst(2) }
+        // The stage changes only inside EditState (private(set), #360).
+        if Context(target).owner == "EditState", path == ["stage"], let value {
+            checkTransition("EditState.stage", value, source)
+            return
+        }
         // The reservation is closed by its type (CallbackReservation, #360).
         guard Context(target).owner == "Core", path == ["state"] || path.starts(with: ["state", "."]) else { return }
         inventory.report("state-write", path.joined(), at: source)
@@ -294,9 +315,9 @@ final class StateVisitor: SyntaxVisitor {
 
     func checkTransition(_ target: String, _ value: ExprSyntax, _ source: Site) {
         let message: String
-        if target == "state.stage", let phase = call(value, named: "ready")?.arguments.first,
+        if target == "EditState.stage", let phase = call(value, named: "ready")?.arguments.first,
            call(phase.expression, named: "recovering") != nil,
-           !["Core.enterRecovery", "Core.activate"].contains(source.scope) {
+           !["EditState.enterRecovery", "EditState.restoreInterrupted"].contains(source.scope) {
             message = "enter recovery through Core.enterRecovery"
         } else {
             return
