@@ -122,7 +122,7 @@ struct UndoSafetyTests: UndoFixture {
             let rig = try committed(live, suffix: "日本")
             let doc = rig.document
             let before = doc.textReads
-            doc.onTextRead = {
+            doc.onTextRead = { [unowned doc] in
                 guard doc.textReads - before == read else { return }
                 if secure { doc.secure = true } else { doc.selection = 4..<4 }
             }

@@ -154,7 +154,7 @@ extension PrecedingTextTests {
         client.limit = 100
         var active = true
         var secure = false
-        client.onRead = {
+        client.onRead = { [unowned client] in
             client.onRead = nil
             switch during {
             case .nothing: break

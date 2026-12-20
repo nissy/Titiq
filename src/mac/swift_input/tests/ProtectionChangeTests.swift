@@ -186,7 +186,7 @@ extension ReceiverTests {
             try rig.key(.character, scriptedReply("かり", live: live))
             rig.clearLog()
             if duringObservation {
-                doc.onMarkRead = { doc.secure = starts; doc.onMarkRead = nil }
+                doc.onMarkRead = { [unowned doc] in doc.secure = starts; doc.onMarkRead = nil }
             } else {
                 rig.beforeWrite = { _ in doc.secure = starts }
             }
@@ -239,7 +239,7 @@ extension ReceiverTests {
         try rig.key(.character, scriptedReply("かり", live: live))
         rig.clearLog()
         let reads = (doc.textReads, doc.selectedRangeReads)
-        doc.onMarkRead = { doc.secure = false; doc.onMarkRead = nil }
+        doc.onMarkRead = { [unowned doc] in doc.secure = false; doc.onMarkRead = nil }
         try rig.key(.character, scriptedReply(commit: "新", undoID: 7))
         #expect(doc.text == "前新後" && doc.mark == nil)
         // Only the caret of the now ordinary field is seen, as for a retried
@@ -258,7 +258,7 @@ extension ReceiverTests {
         let (rig, event) = try prepared(.key, live: live)
         let doc = rig.document
         rig.clearLog()
-        doc.onMarkRead = { doc.secure = true; doc.onMarkRead = nil }
+        doc.onMarkRead = { [unowned doc] in doc.secure = true; doc.onMarkRead = nil }
         rig.duringSend = { _ in doc.secure = false }
         _ = try rig.drive(event, reply: scriptedReply("新"), then: nil)
         #expect(doc.text == "前新後" && doc.mark == 1..<2)
@@ -366,8 +366,8 @@ extension ReceiverTests {
         try rig.key(.character, scriptedReply("あ", live: live))
         try #require(doc.text == "前あ後" && doc.mark == 1..<2)
         rig.clearLog()
-        rig.beforeWrite = { _ in
-            doc.onMarkRead = {
+        rig.beforeWrite = { [unowned doc] _ in
+            doc.onMarkRead = { [unowned doc] in
                 doc.onMarkRead = nil
                 doc.secure.toggle()
             }
