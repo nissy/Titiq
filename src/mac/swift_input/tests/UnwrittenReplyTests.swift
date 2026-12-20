@@ -159,6 +159,7 @@ struct UnwrittenReplyTests {
         for interruption in [Interruption.click, .sameField] {
             let rig = try CoreRig(live: live)
             try rig.press(.text("かり"))
+            rig.clearLog()
             rig.duringSend = { $0.document.secure = true }
             let event: CoreRig.Hook = { try interrupt($0, interruption) }
             if returned { rig.afterWrite = event } else { rig.duringWrite = event }
@@ -166,6 +167,7 @@ struct UnwrittenReplyTests {
             rig.document.secure = false
             try resume(rig.document, rig)
             #expect(rig.document.text == "前かり後" && rig.session.reading.isEmpty, "\(interruption)")
+            #expect(rig.log.filter { $0 == .reset }.count == 1, "\(interruption)")
             try rig.press(.text("う"), character: "u")
             #expect(rig.document.text == "前かりう後" && rig.document.markedText == "う", "\(interruption)")
         }
@@ -195,6 +197,8 @@ struct UnwrittenReplyTests {
             } else {
                 try rig.notify(.reedit(rig.owner), reply: preview)
             }
+            // A reset left for later would run as the field comes back.
+            if !rig.core.active { try rig.activate(rig.document) }
             #expect(!rig.log.contains(.reset), "\(index)")
             #expect(rig.document.text == (index == 2 ? "前日本う後" : "前日本後"), "\(index)")
         }
