@@ -49,6 +49,13 @@ struct SplitReentryTests: SplitFixture {
         let native: CoreRig.Hook = { driver in
             let chosen = duringLookup ? 4..<5 : 3..<4
             driver.document.selection = chosen
+            if duringLookup {
+                try driver.notify(.submit(driver.owner))
+                try driver.notify(.toolResult(driver.owner, scriptedReply(commit: "箸", undoID: 2)))
+                // No write has begun: the word ends and the key is typed (#258).
+                #expect(try driver.key(.character, scriptedReply("い", live: live)) == .consumed)
+                return
+            }
             let answer = try driver.drive(.key(driver.owner, .character), reply: nil, then: nil)
             #expect(answer == .passThrough)
             try driver.notify(.submit(driver.owner))
@@ -58,11 +65,12 @@ struct SplitReentryTests: SplitFixture {
         }
         if duringLookup { rig.beforeWrite = native } else { rig.afterWrite = native }
         try rig.key(.character, scriptedReply("箸", commit: "この"))
-        #expect(rig.document.text == (duringLookup ? "前この箸i" : "前このi"))
-        #expect(rig.document.mark == nil)
+        #expect(rig.document.text == (duringLookup ? "前この箸い" : "前このi"))
+        #expect(rig.document.markedText == (duringLookup ? "い" : nil))
+        // The caret left the mark: the word stays there as it is.
         #expect(rig.log.filter { $0 == .commit }.count == (duringLookup ? 0 : 1))
         #expect(rig.log.filter { $0 == .reset }.count == 1)
-        #expect(rig.log.filter { $0 == .key }.count == 1)
+        #expect(rig.log.filter { $0 == .key }.count == (duringLookup ? 2 : 1))
     }
 
     @Test(arguments: [false, true], [false, true])

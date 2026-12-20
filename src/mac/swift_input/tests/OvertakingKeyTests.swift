@@ -1,0 +1,98 @@
+// Copyright 2026 Titiq contributors.
+// SPDX-License-Identifier: BSD-3-Clause
+
+import Testing
+import TitiqReplyFixture
+@testable import TitiqInput
+
+// A key the application handles inside a question of ours, before the write
+// it was asked for (#258). UnwrittenReplyTests has each kind of answer.
+@MainActor
+struct OvertakingKeyTests {
+    private func typed(_ live: Bool) throws -> CoreRig {
+        let rig = try CoreRig(live: live)
+        try rig.press(.text("かり"))
+        rig.clearLog()
+        return rig
+    }
+
+    // Typing on: the session holds the reading of the mark shown, so nothing
+    // is ended and no character is lost.
+    @Test(arguments: [false, true])
+    func typingOnContinuesTheConversion(live: Bool) throws {
+        let rig = try typed(live)
+        rig.beforeWrite = { try $0.press(.text("う"), character: "u") }
+        try rig.press(.text("い"), character: "i")
+        #expect(rig.document.text == "前かりいう後" && rig.document.markedText == "かりいう")
+        #expect(rig.writes.count == 1 && !rig.log.contains(.reset))
+    }
+
+    // Protection changed, or the mark was clicked: the text shown ends.
+    enum Change: CaseIterable { case protected, clicked }
+
+    @Test(arguments: [false, true], Change.allCases)
+    func typingOnAfterAChangeEndsTheText(live: Bool, change: Change) throws {
+        let rig = try typed(live)
+        if change == .clicked { try rig.notify(.click(rig.owner)) }
+        rig.beforeWrite = { rig in
+            if change == .protected {
+                // Planned again under protection, and overtaken then.
+                rig.document.secure = true
+                rig.beforeWrite = { try $0.press(.text("う"), character: "u") }
+            } else {
+                try rig.press(.text("う"), character: "u")
+            }
+        }
+        try rig.press(.text("い"), character: "i")
+        #expect(rig.document.text == "前かりう後" && rig.document.markedText == "う", "\(rig.log)")
+        #expect(rig.log.filter { $0 == .reset }.count == 1)
+    }
+
+    // The first character has no mark to prove its place. The caret may have
+    // moved since: its reading is not carried to another place.
+    @Test(arguments: [false, true], [false, true])
+    func theFirstCharacterIsNotTypedElsewhere(live: Bool, moved: Bool) throws {
+        let rig = try CoreRig(FakeDocument("前後", selection: 1..<1), live: live)
+        rig.beforeWrite = { rig in
+            if moved { rig.document.selection = 2..<2 }
+            try rig.press(.text("い"), character: "i")
+        }
+        try rig.press(.text("か"), character: "k")
+        #expect(rig.document.text == (moved ? "前後い" : "前い後") && rig.document.markedText == "い")
+        #expect(rig.log.filter { $0 == .reset }.count == 1)
+    }
+
+    // Another key overtakes the write that ends the text: still once.
+    @Test(arguments: [false, true])
+    func aThirdKeyStillEndsTheTextOnce(live: Bool) throws {
+        let rig = try typed(live)
+        rig.beforeWrite = { rig in
+            rig.beforeWrite = { try $0.press(.text("え"), character: "e") }
+            try rig.press(.text("う"), character: "u")
+        }
+        try rig.press(.enter)
+        #expect(rig.document.text == "前かりえ後" && rig.document.markedText == "え")
+        #expect(rig.writes.count == 2)
+    }
+
+    // The place or the protection changes just before the write that ends the
+    // text. The key is kept from the application, which would put it over the
+    // mark, and the next one ends the text.
+    @Test(arguments: [false, true], [false, true])
+    func aChangeBeforeTheEndKeepsTheText(live: Bool, protects: Bool) throws {
+        let rig = try typed(live)
+        var inner: Disposition?
+        rig.beforeWrite = { rig in
+            rig.beforeWrite = {
+                if protects { $0.document.secure = true } else { $0.document.selection = 1..<1 }
+            }
+            inner = try rig.key(.character, character: "u")
+        }
+        try rig.press(.enter)
+        #expect(inner == .consumed && rig.document.text == "前かり後" && rig.document.mark == 1..<3)
+        rig.document.secure = false
+        rig.document.selection = 3..<3
+        try rig.press(.text("え"), character: "e")
+        #expect(rig.document.text == "前かりえ後" && rig.document.markedText == "え")
+    }
+}

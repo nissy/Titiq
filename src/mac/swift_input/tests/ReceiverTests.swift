@@ -199,25 +199,27 @@ struct ReceiverTests {
     }
 
     // NewPreeditDuringCommitSurvivesTheOldResponse. A key nested in the
-    // commit goes to the application and the session is reset. Before the
-    // write the word is lost, as in the old test, and the key is not
-    // converted. A known limit until the virtual Mac shows it can happen (#258).
+    // commit's own call goes to the application. One nested before the write
+    // follows the word, which the old controller lost (#258). The session is
+    // reset once in both.
     @Test(arguments: [false, true], [false, true])
-    func keyNestedInACommitGoesToTheApplication(live: Bool, afterWrite: Bool) throws {
+    func aKeyNestedInACommitKeepsTheWord(live: Bool, afterWrite: Bool) throws {
         let rig = try CoreRig(live: live)
         try rig.key(.character, scriptedReply("この箸", live: live))
         let doc = rig.document
         rig.clearLog()
         var inner: Disposition?
-        let nested: CoreRig.Hook = { inner = try $0.key(.character, character: "a") }
+        let nested: CoreRig.Hook = {
+            inner = try $0.key(.character, afterWrite ? nil : scriptedReply("あ", live: live), character: "a")
+        }
         if afterWrite { rig.afterWrite = nested } else { rig.beforeWrite = nested }
         #expect(try rig.key(.return, scriptedReply(commit: "この箸")) == .consumed)
-        #expect(inner == .passThrough)
-        #expect(rig.log.filter { $0 == .commit }.count == (afterWrite ? 1 : 0))
+        #expect(inner == (afterWrite ? .passThrough : .consumed))
+        #expect(rig.log.filter { $0 == .commit }.count == 1)
         #expect(rig.log.filter { $0 == .reset }.count == 1)
-        #expect(doc.text == (afterWrite ? "前この箸a後" : "前a後") && doc.mark == nil)
+        #expect(doc.text == (afterWrite ? "前この箸a後" : "前この箸あ後") && doc.markedText == (afterWrite ? nil : "あ"))
         try rig.key(.character, scriptedReply("い", live: live))
-        #expect(doc.text == (afterWrite ? "前この箸aい後" : "前aい後") && doc.markedText == "い")
+        #expect(doc.text == (afterWrite ? "前この箸aい後" : "前この箸い後") && doc.markedText == "い")
     }
 
     // ScriptSwitchCannotReplaceANewerEdit: a new key during the query or the

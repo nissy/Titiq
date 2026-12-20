@@ -209,6 +209,17 @@ extension Core {
         return hideRecoveredCandidates(frame, then: .finish)
     }
 
+    // A key overtook an answer before its write, as when the application
+    // handles it inside a question of ours. The text shown ends first, and
+    // the key is then typed anew (#258).
+    func endUnwritten(_ frame: InputContext) -> Step {
+        if var mark = phase.mark {
+            mark.anchored = true
+            recover(mark)
+        }
+        return discardSession(frame, then: .resume)
+    }
+
     func restoreFailed(_ frame: InputContext) -> Step {
         guard !facts.restoring, facts.typingTarget == nil, let mark = phase.mark else { return finish(frame) }
         if facts.splitPath == .blocked { return interruptRecovery(frame) }
@@ -279,7 +290,10 @@ extension Core {
         }
         guard let receipt else {
             if outcome == .targetChanged || facts.restoring { return interruptRecovery(frame) }
-            if outcome == .unconfirmed, case .finish = proof { return interruptRecovery(frame) }
+            // Nor may the key replace the mark when the field or only its
+            // protection changed after the mark was checked (#258).
+            if outcome == .protectionChanged { return interruptRecovery(frame) }
+            if [.unconfirmed, .notAttempted].contains(outcome), case .finish = proof { return interruptRecovery(frame) }
             return frame.key == nil ? finish(frame) : delegate(frame)
         }
         commitApplied(receipt)

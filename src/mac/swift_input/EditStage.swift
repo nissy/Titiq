@@ -128,6 +128,30 @@ enum EditStage {
         guard let plan = destination else { return false }
         return !plan.isMark || isSplitting
     }
+    // Once retired, only a call that may be inside the application, or an undo
+    // being confirmed, holds the field (#371). A write without its permit only
+    // reads, and can get no permit any more (#258).
+    var blocksOnceRetired: Bool {
+        if case .planned = self { return false }
+        return blocksServer
+    }
+    // What a key finds that comes before an answer is written (#258).
+    @MainActor
+    func unwritten(_ evidence: EditEvidence) -> Unwritten {
+        guard evidence.selected == nil else { return .none }
+        switch self {
+        case .planned(.remainder, _): return .none
+        case .planned(let prior, let write):
+            let plan = write.plan
+            if plan.verification == .undoPreview { return .none }
+            guard plan.isMark else { return .endsFirst }
+            guard evidence.outOfStep || isSplitting else { return .none }
+            return plan.goesOn(from: prior) && !evidence.invalidated ? .goesOn : .endsFirst
+        case .host(_, _, .external, .applyReply): return evidence.outOfStep ? .endsFirst : .none
+        case .unprepared, .preparing, .ready, .host, .sending, .confirmingUndo, .writing, .awaitingReset:
+            return .none
+        }
+    }
     // What a commit IMK asks for does in this stage (Core.submit).
     var submission: Submission {
         // The commit goes on. Its undo does not, as with the old controller.
@@ -254,6 +278,12 @@ enum ReplacementPlan {
         }
     }
 }
+
+// An answer not yet written, for a key that overtakes it (EditStage.unwritten).
+// goesOn: the reading the session holds is the one of the mark shown, and the
+// key continues it. endsFirst: the text shown ends, the session is reset and
+// the key starts anew.
+enum Unwritten { case none, goesOn, endsFirst }
 
 // What a second activation of the same field does (EditStage.repeatActivation).
 enum RepeatActivation {

@@ -266,10 +266,10 @@ final class Core {
         }) else { return false }
         guard case .sending = state.stage else { return true }
         if case .correct = call.request.kind { reservations.clear() }
-        // The context met protection while it was read: the field was
-        // seen protected, so this is the operation's change (#257).
+        // The context met protection while it was read: a change, if the
+        // operation had seen the field before (#257).
         if request.context.text == .protected, facts.privacy == .normal {
-            invalidateAccess(.protected)
+            if facts.observed { invalidateAccess(.protected) } else { adopt(.protected) }
         }
         return true
     }
@@ -498,7 +498,7 @@ private extension Core {
         if state.stage.blocksServer { reservations.clear() }
         // An operation that has a key answers it; a notification answers none.
         ledger.retire(context.token, .init(completion: completion, answer: context.key == nil ? nil : answer,
-                                           started: state.stage.started, blocksServer: state.stage.blocksServer,
+                                           started: state.stage.started, blocksServer: state.stage.blocksOnceRetired,
                                            registering: facts.registering))
     }
 

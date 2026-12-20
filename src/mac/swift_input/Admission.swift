@@ -140,11 +140,14 @@ extension Core.Reduction {
                 return .finish(.passThrough)
             }
             if !admission.blocksServer && core.hasRemainder { return .finish(.consumed) }
+            let unwritten = key == .unmapped ? .none : admission.unwritten
             let next = beginReplacement()
+            if case .endsFirst = unwritten { return core.endUnwritten(start(target, trigger, now)) }
             switch next {
             case .decline: return .finish(.passThrough)
             case .proceed: break
             case .reset, .detach:
+                if case .goesOn = unwritten { break }
                 let context = start(target, trigger, now)
                 context.disposition = .passThrough
                 if case .detach = next { return detachUnfinishedEdit(context) }
@@ -170,6 +173,7 @@ struct AdmissionState {
     let splitting: Bool
     let blocksServer: Bool
     let needsReset: Bool
+    let unwritten: Unwritten
     let submission: Submission
     let click: Click
 
@@ -181,6 +185,7 @@ struct AdmissionState {
         splitting = stage.isSplitting
         blocksServer = stage.blocksServer
         needsReset = stage.needsResetOnDeparture(evidence)
+        unwritten = stage.unwritten(evidence)
         submission = stage.submission
         switch stage {
         case .preparing: click = .anchor
