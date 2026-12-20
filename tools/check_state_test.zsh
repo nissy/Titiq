@@ -205,8 +205,26 @@ extension Core {
 }
 SWIFT
 check 1 '10 error(s)' 'renew the evidence only by a direct call' 'make the EvidenceSlot in EditState.init' \
-  'EditState.forget' 'EditState.renewEvidence' 'EditState.retire' 'EditState.prepared' \
-  'Core.midway' 'Core.start' 'Core.finish' 'Core.revokePreview' 'Core.activate'
+  '(EditState.forget)' '(EditState.renewEvidence)' '(EditState.retire)' '(EditState)' \
+  '(Core.midway)' '(Core.start)' '(Core.finish)' '(Core.revokePreview)' '(Core.activate)'
+cp clean src/State.swift
+# What runs later or elsewhere, a quoted name, and the declarations.
+cat >>src/State.swift <<'SWIFT'
+final class EditState {
+    private let slot: EvidenceSlot = Shared.slot
+    var evidence: EditEvidence { Self.cache ?? slot.current }
+    var shown: InputMode { get { .hiragana } set { func prepared() { renewEvidence() }; prepared() } }
+    deinit { func prepared() { renewEvidence() }; prepared() }
+    func retire(_ leaving: Bool) { var later: Void { renewEvidence() }; _ = later }
+    init(mode: InputMode) { `slot` = Shared.slot }
+}
+extension Core {
+    func midway() { state.`renewEvidence`() }
+}
+SWIFT
+check 1 '7 error(s)' 'hold EditState.slot as `private let slot: EvidenceSlot`' \
+  'declare EditState.evidence as' 'make the EvidenceSlot in EditState.init' \
+  '58: error: renew' '59: error: renew' '60: error: renew' '(Core.midway)'
 cp clean src/State.swift
 cat >>src/State.swift <<'SWIFT'
 extension Core {

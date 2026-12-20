@@ -70,37 +70,49 @@ extension StateVisitor {
     ]
 
     // Every reference to renewEvidence, whatever its receiver: a direct call
-    // in one of those functions' own bodies. A function value, a closure or
-    // a nested function could run it later, within another operation.
+    // in the own body of one of those functions, itself a member of its type.
+    // A function value, a closure, an accessor or a nested function could run
+    // it later, within another operation. The receiver is matched by name: a
+    // local of the same name is left to review (docs/titiq_verification.md).
     func checkEvidenceReference(_ node: DeclReferenceExprSyntax) {
-        guard production, node.baseName.text == "renewEvidence" else { return }
+        guard production, unquoted(node.baseName.text) == "renewEvidence" else { return }
         var callee = ExprSyntax(node)
         var receiver: [String] = []
         if let member = node.parent?.as(MemberAccessExprSyntax.self), member.declName.id == node.id {
             callee = ExprSyntax(member)
-            receiver = member.base.map { words($0) } ?? []
+            receiver = member.base.map { words($0).map(unquoted) } ?? []
             if receiver.starts(with: ["self"]) { receiver.removeFirst(min(2, receiver.count)) }
         }
         let call = callee.parent?.as(FunctionCallExprSyntax.self)
         let source = site(node, Context(node))
         let receivers = Self.evidenceRenewals[source.scope] ?? []
-        if call?.calledExpression.id != callee.id || !receivers.contains(receiver)
-            || inClosure(node) || inNestedFunction(node) {
+        if call?.calledExpression.id != callee.id || !receivers.contains(receiver) || !inMemberBody(node) {
             let places = Self.evidenceRenewals.keys.sorted().joined(separator: ", ")
             let reason = "renew the evidence only by a direct call at an operation's ends (\(places))"
             inventory.errors.append("\(source.location): error: \(reason) (\(source.scope))")
         }
     }
 
-    // Within a function that is itself inside another function.
-    func inNestedFunction(_ node: some SyntaxProtocol) -> Bool {
-        var functions = 0
+    // In the own body of a function that is a member of its type: nothing
+    // that runs later or elsewhere lies between.
+    func inMemberBody(_ node: some SyntaxProtocol) -> Bool {
         var parent = node.parent
         while let current = parent {
-            if current.is(FunctionDeclSyntax.self) || current.is(InitializerDeclSyntax.self) { functions += 1 }
+            if let function = current.as(FunctionDeclSyntax.self) {
+                return function.parent?.is(MemberBlockItemSyntax.self) == true
+            }
+            if current.is(ClosureExprSyntax.self) || current.is(AccessorBlockSyntax.self)
+                || current.is(AccessorDeclSyntax.self) || current.is(InitializerDeclSyntax.self)
+                || current.is(DeinitializerDeclSyntax.self) || current.is(SubscriptDeclSyntax.self) {
+                return false
+            }
+            if let variable = current.as(VariableDeclSyntax.self),
+               variable.modifiers.contains(where: { $0.name.text == "lazy" }) {
+                return false
+            }
             parent = current.parent
         }
-        return functions > 1
+        return false
     }
 
     // A mark that state.retire or state.wrote returns enters recovery at

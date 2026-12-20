@@ -281,11 +281,15 @@ The following changes fail even when the old version has the same problem.
   `state.renewEvidence()` only in `Core.start`, `Core.finish` and
   `Core.revokePreview`; inside EditState only `retire` and `prepared` call
   `renewEvidence()`, and `renewEvidence` alone calls its slot's. Every
-  reference counts, whatever its receiver: only a direct call on the one
-  receiver each place names, never a function value, a closure or a nested
-  function. Each EditState makes its own `EvidenceSlot` in its initializer.
+  reference counts, whatever its receiver or quoting: only a direct call on
+  the one receiver each place names, in the own body of that function as a
+  member of its type, never a function value, a closure, an accessor or a
+  nested function. EditState declares `private let slot: EvidenceSlot`, made
+  in its initializer, and `var evidence: EditEvidence { slot.current }`.
   Renewing it within an operation would forget that the field was seen
-  protected (#257).
+  protected (#257). The receiver is matched by name, so a local of the same
+  name (`let slot = other.slot`) is left to review, as is any code added to
+  EditEvidence.swift, which is the one place that can make an evidence.
 - Entering recovery other than by its two transitions
   ([the recovery checks](../tools/check_state_transitions.swift)). Inside
   [EditState](../src/mac/swift_input/EditState.swift) only `enterRecovery` and
@@ -396,7 +400,7 @@ does not pass.
 | Making a write receipt (`Core.AppliedCommit`) no write callback gave, or a permit (`Permit`) Core never issued, by an initializer of an extension | `AppliedCommit`'s fields are private to its file, and so is the `returned` field a permit needs (compiler) |
 | Putting a reservation in place, or making a due notice, without `CallbackReservation.reserve`; reaching Core's record from another file; replacing its matching by a subclass | Its state is private to Reservation.swift, Core's record is private to InputState.swift, the notice's initializer is private to Reservation.swift, and both are final classes (compiler) |
 | Delivering a notice under another operation, or a notice of an earlier or another record (a record of one's own can make a notice of any token and number, as the tests' `strayDueNotice` does) | Not a compile error: Core matches the notice's operation and the record matches the notice by identity and its mark (`ReservationTests`) |
-| Putting a saved evidence back, or making one outside its slot | `EditEvidence`'s initializer is private to [EditEvidence.swift](../src/mac/swift_input/EditEvidence.swift), whose `EvidenceSlot` only ever replaces it with a new one; `EvidenceSlot.current`'s setter, `EditState.slot` and `EditState.evidence` are closed, `Core.facts` only reads, and both classes are final (compiler). Another state's slot can still be named from EditState.swift, so where and on what it is renewed is the state lint's (above) |
+| Putting a saved evidence back, or making one outside its slot | `EditEvidence`'s initializer is private to [EditEvidence.swift](../src/mac/swift_input/EditEvidence.swift), whose `EvidenceSlot` only ever replaces it with a new one; `EvidenceSlot.current`'s setter and `EditState.slot` are private, `EditState.evidence` and `Core.facts` only read, and both classes are final (compiler). The declarations of `slot` and `evidence`, and where and on what it is renewed, are the state lint's (above); code added inside EditEvidence.swift is left to review |
 | Changing the field's hold, its capabilities or a left field's mark outside [FieldSession](../src/mac/swift_input/FieldSession.swift)'s transitions, or replacing its type by a subclass | The hold and capabilities have private setters, the marks are private, and the class is final (compiler). Core holds the one session as a private constant (compiler from other files; the state lint checks the declaration, as it does for `state`, `candidates` and `reservations`) |
 | Advancing the context revision outside EditState, or replacing Core's EditState (a new, saved or other one) | The revision's setter is private to EditState, EditState is a final class, and Core holds it as a private constant (compiler; the state lint checks the declaration) |
 | Advancing the revision without expiring Undo or a Kana press inside EditState | Not a compile error: `advance` does both in one transition (`UndoSafetyTests`) |
