@@ -77,8 +77,8 @@ flowchart TD
 | 操作 | 判断箇所 | 回帰検査の入口 |
 | --- | --- | --- |
 | 打鍵を渡し、候補を選ぶ | [KeyRouting](../src/mac/swift_input/KeyRouting.swift) から [MozcLink](../src/mac/swift_input/MozcLink.swift)・[MozcBridge](../src/mac/swift_input/MozcBridge.mm) を経て Client に渡す。変換の意味は Session が決め、[表示](../src/mac/swift_input/Presentation.swift)は結果を使う | [キー表の再生](../src/mac/swift_input/tests/MatrixReplayTests.swift)、[候補と入力先](../src/mac/swift_input/tests/CoreTests.swift) |
-| 確定文と次の下線を反映する | [ReplyWrites](../src/mac/swift_input/ReplyWrites.swift) と [WritePlan](../src/mac/swift_input/WritePlan.swift) が手順を分ける。[HostAdapter.apply](../src/mac/swift_input/HostAdapter.swift) で対象を照合し、各書き込みに `Core.issuePermit` が発行した一回限りの許可を使う | [選択移動と後半の復帰](../src/mac/swift_input/tests/SplitSafetyTests.swift)、[TextEdit の応答再生](../src/mac/swift_input/tests/TextEditTraceReplay.swift) |
-| 入力欄を往復する、確定を取り消す | [中断](../src/mac/swift_input/Interrupted.swift)・[復旧](../src/mac/swift_input/Recovery.swift)・[取り消し](../src/mac/swift_input/Undo.swift)で元の欄と編集を照合。Client の復元結果だけで本文の反映を決めない | [二つの入力欄](../src/mac/swift_input/tests/InterruptedTests.swift)、[復旧と取り消し](../src/mac/swift_input/tests/RecoveryTests.swift) |
+| 確定文と次の下線を反映する | [ReplyWrites](../src/mac/swift_input/ReplyWrites.swift) と [WritePlan](../src/mac/swift_input/WritePlan.swift) が手順を分ける。[HostAdapter.apply](../src/mac/swift_input/HostAdapter.swift) で対象を照合し、各書き込みに `Core.issuePermit` が発行した一回限りの許可を使う | [選択移動](../src/mac/swift_input/tests/SplitCommitTests.swift)と[後半の復帰](../src/mac/swift_input/tests/RemainderTests.swift)、[TextEdit の応答再生](../src/mac/swift_input/tests/TextEditTraceReplay.swift) |
+| 入力欄を往復する、確定を取り消す | [中断](../src/mac/swift_input/Interrupted.swift)・[復旧](../src/mac/swift_input/Recovery.swift)・[取り消し](../src/mac/swift_input/Undo.swift)で元の欄と編集を照合。Client の復元結果だけで本文の反映を決めない | [二つの入力欄](../src/mac/swift_input/tests/InterruptedTests.swift)、[復旧](../src/mac/swift_input/tests/RecoveryTests.swift)と[取り消し](../src/mac/swift_input/tests/UndoSafetyTests.swift) |
 
 たとえば「今日は」を確定して「い」を続ける場合、後半は新しい打鍵から生まれる。
 先頭文節だけを確定した場合は元の変換の残りが後半になる。両者の由来は `replay_key_after_commit` で区別する。
