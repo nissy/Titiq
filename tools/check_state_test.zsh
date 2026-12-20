@@ -52,6 +52,14 @@ final class Core {
         guard active, owner == token.owner, notice.token == token else { return nil }
         return nil
     }
+}
+extension Core.Reduction {
+    func receive() {
+        switch addressed {
+        case .correctionDue(let notice):
+            guard let callback = takeCallback(notice, addressedTo: token) else { return .idle }
+        }
+    }
     func ordinary() {
         let report = field.observe(input, config: config, selection: selection)
         guard let text = report.text, report.isCurrent else { return }
@@ -93,9 +101,11 @@ cp src/State.swift clean
 sed -e '/candidates.leave()/d' \
     -e 's/, notice.token == token//' \
     -e 's/return Reduction(self).receive(addressed, token, now)/return Reduction(self).receive(addressed, stale, now)/' \
-    -e 's/core.owner == token.owner, //' clean >src/State.swift
-check 1 '4 error(s)' 'retire the shown list' \
+    -e 's/core.owner == token.owner, //' \
+    -e 's/addressedTo: token)/addressedTo: notice.token)/' clean >src/State.swift
+check 1 '5 error(s)' 'retire the shown list' \
   'match the correction notice' 'hand an addressed event its own token' \
+  'take a correction with the token it was addressed to' \
   'check timer ownership'
 sed 's/private let state: EditState$/private var state: EditState/' clean >src/State.swift
 check 1 '1 error(s)' 'hold Core.state as'
@@ -206,7 +216,9 @@ check 1 '10 error(s)' 'renew the evidence only by a direct call' 'make the Evide
   '(EditState.forget)' '(EditState.renewEvidence)' '(EditState.retire)' '(EditState)' \
   '(Core.midway)' '(Core.start)' '(Core.finish)' '(Core.revokePreview)' '(Core.activate)'
 cp clean src/State.swift
-# What runs later or elsewhere, a quoted name, and the declarations.
+# What runs later or elsewhere, a quoted name, and the declarations. The
+# four renewals sit on the 4th to 7th lines of the block.
+b=$(wc -l <src/State.swift)
 cat >>src/State.swift <<'SWIFT'
 final class EditState {
     private let slot: EvidenceSlot = Shared.slot
@@ -224,7 +236,8 @@ extension Core {
 SWIFT
 check 1 '8 error(s)' 'hold EditState.slot as `private let slot: EvidenceSlot`' \
   'declare EditState.evidence as' 'make the EvidenceSlot in EditState.init' \
-  '56: error: renew' '57: error: renew' '58: error: renew' '59: error: renew' '(Core.midway)'
+  "$((b + 4)): error: renew" "$((b + 5)): error: renew" "$((b + 6)): error: renew" \
+  "$((b + 7)): error: renew" '(Core.midway)'
 cp clean src/State.swift
 cat >>src/State.swift <<'SWIFT'
 extension Core {

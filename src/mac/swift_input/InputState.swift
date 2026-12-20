@@ -709,8 +709,10 @@ private extension Core {
 extension Core {
     @MainActor
     struct Reduction: ~Copyable {
-        let core: Core
-        fileprivate init(_ core: Core) { self.core = core }
+        // Stored privately: no initializer elsewhere can fill it (#360).
+        private let owner: Core
+        var core: Core { owner }
+        fileprivate init(_ core: Core) { owner = core }
 
         // The stage as the flows read it: values, read anew each time.
         var admission: AdmissionState { AdmissionState(core.state.stage, core.facts) }
