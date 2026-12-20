@@ -110,12 +110,12 @@ extension HostAdapter {
     }
 
     private enum ReadAttempt {
-        case finished(TextRead), noAnswer
+        case finished(TextRead), noText
     }
 
     // One read of exactly this range. Only a steady field that returned no
-    // usable text for it (noAnswer) may be read in pieces: one that returned
-    // a shorter text without naming its range is unreadable.
+    // usable text for it (noText) may be read in pieces. A usable text of
+    // another length is unreadable, and is not read in pieces.
     private static func readOnce(_ client: AnyObject, _ range: NSRange, stable: () -> Bool) -> ReadAttempt {
         var answer = TitiqReadAnswer.unanswered
         let actual = TitiqReadText(client, range, false, &answer)
@@ -124,11 +124,11 @@ extension HostAdapter {
         let steady = stable()
         if answer == .contradicted { return .finished(.contradicted) }
         guard steady else { return .finished(.unreadable) }
-        guard let actual else { return .noAnswer }
+        guard let actual else { return .noText }
         return .finished(actual.utf16.count == range.length ? .text(actual) : .unreadable)
     }
 
-    // A field that gave no answer for the whole range is read in pieces of
+    // A field that gave no usable text for the whole range is read in pieces of
     // the length it is known to answer, never splitting a surrogate pair.
     private static func readPieces(_ client: AnyObject, range: DocumentRange, text: String, limit: Int,
                                    stable: () -> Bool) -> TextRead {
@@ -289,7 +289,8 @@ extension HostAdapter {
             .normal(mark: report, selection: selection)
     }
 
-    // Ordinary typing over a mark the application still shows.
+    // Ordinary typing over a mark that is not reported as ended. A hidden or
+    // failed report does not stop it: some fields answer so while they type.
     private static func continuingDestination(_ plan: WritePlan, client: AnyObject,
                                               current: () -> Bool) -> Observation? {
         let reported = mark(in: client)
@@ -300,7 +301,8 @@ extension HostAdapter {
 
     // Any other write goes only where the field, observed before and after
     // the check of its target, says the same. A selection is not observed
-    // again: canReplace ends by comparing it with the target itself.
+    // again: canReplace ends by comparing it once more, with the target or
+    // with the caret the replaced commit left.
     private func observedDestination(_ plan: WritePlan, client: AnyObject,
                                      current: () -> Bool) -> Observation? {
         let before = observe(client, current: current)
@@ -317,7 +319,8 @@ extension HostAdapter {
         return current() && observe(client, current: current) == before ? before : nil
     }
 
-    // What the field reported is the target this write was planned for.
+    // What the field reported allows the target this write was planned for.
+    // A first write does not wait for an old mark to be reported as ended.
     private func holdsTarget(_ plan: WritePlan, reported: ObservedRange, selected: ObservedRange,
                              client: AnyObject, current: () -> Bool) -> Bool {
         switch plan.target {
