@@ -59,8 +59,11 @@ struct ContextQueryTests {
         client.reads.removeAll()
         active = true
         client.onSelection = { active = false }
-        _ = host.context(client, settings: settings) { active }
+        #expect(host.context(client, settings: settings) { active } == nil)
         #expect(client.reads.isEmpty)
+        active = true
+        client.onLength = { active = false }
+        #expect(host.documentLength(client) { active } == nil)
     }
 
     // KeyReadsTheTextOnceForMozcAndZenz, KeyWithoutZenzReadsForMozcOnly and
@@ -103,9 +106,13 @@ struct ContextQueryTests {
                 if changeField { try rig.activate(FakeDocument("別欄")) } else { try rig.notify(.click(rig.owner)) }
             }
             let answer = try field.run(.key(rig.owner, .character),
-                                       [scriptedReply(consumed: false, precedingLength: 128), scriptedReply("あ")])
+                                       [scriptedReply(consumed: false, precedingLength: 128), scriptedReply("あ")],
+                                       expecting: point == .length ? .init(unused: 2)
+                                           : .init(cancelled: true, unused: 1))
             #expect(answer == (changeField ? .consumed : .passThrough))
-            #expect(rig.log.filter { $0 == .testKey || $0 == .key } == (point == .length ? [] : [.testKey]))
+            // The new field starts with a converter of its own, reset.
+            let sent: [CoreRig.Action] = (point == .length ? [] : [.testKey]) + (changeField ? [.reset] : [])
+            #expect(rig.log.filter { [.testKey, .key, .reset].contains($0) } == sent)
             let expectedReads = point == .shorterRead ? [257, 100] : (point == .firstRead ? [257] : [])
             #expect(client.reads.map(\.length) == expectedReads)
             #expect(client.writes == 0)
@@ -118,7 +125,6 @@ struct ContextQueryTests {
     // Runs `change` once inside the query: the length when the field is
     // observed, the others when the key's context is read, after its probe.
     private func interrupt(_ field: ProofHost, at point: ReadPoint, _ change: @escaping () throws -> Void) {
-        field.mayCancel = true
         let client = field.client
         let run: () -> Void = { do { try change() } catch { Issue.record(error) } }
         switch point {

@@ -22,6 +22,7 @@ final class ProofHost: ExecutorHost {
         var steps = 0
         var error: Error?
         var target: WriteTarget?
+        var cancelled = false
         init(_ replies: [Reply]) { self.replies = replies }
     }
 
@@ -29,8 +30,6 @@ final class ProofHost: ExecutorHost {
     let client: ProofClient
     // In the order their calls returned: a nested write before its outer one.
     private(set) var writes: [Write] = []
-    // Set by a test that interrupts a request before it is sent.
-    var mayCancel = false
     private lazy var executor = Executor(host: self, core: rig.core)
     private var runs: [Run] = []
 
@@ -39,8 +38,15 @@ final class ProofHost: ExecutorHost {
         self.client = client
     }
 
-    // Every reply must be used, unless the field keeps the key for itself.
-    func run(_ event: Event.Kind, _ replies: [Reply] = []) throws -> Disposition? {
+    // How a run went: whether a request was cancelled before it was sent, and
+    // how many replies were left. A test that interrupts a run states both.
+    struct Course: Equatable {
+        var cancelled = false
+        var unused = 0
+    }
+
+    func run(_ event: Event.Kind, _ replies: [Reply] = [], expecting course: Course = Course())
+    throws -> Disposition? {
         let run = Run(replies)
         runs.append(run)
         defer { runs.removeLast() }
@@ -48,7 +54,7 @@ final class ProofHost: ExecutorHost {
         // The executor does not own its host.
         let answer = withExtendedLifetime(self) { executor.run(event, client) }
         if let error = run.error { throw error }
-        guard run.replies.isEmpty || answer == .passThrough || mayCancel else { throw CoreRig.Failure.unusedReply }
+        #expect(Course(cancelled: run.cancelled, unused: run.replies.count) == course)
         return answer
     }
 
@@ -111,9 +117,7 @@ final class ProofHost: ExecutorHost {
             run.target = nil
             writes.append(Write(target: target, outcome: outcome))
         }
-        if !mayCancel, case .completed(_, .server(_, .cancelledBeforeCall)) = kind {
-            run.error = CoreRig.Failure.invalidRequest
-        }
+        if case .completed(_, .server(_, .cancelledBeforeCall)) = kind { run.cancelled = true }
         run.steps += 1
         if run.steps > 32 { run.error = CoreRig.Failure.unterminated }
         if case .perform(let effect) = step {

@@ -62,7 +62,8 @@ struct ProofHostTests {
         _ = try field.run(.deactivate(rig.owner))
         rig.owner = Owner(controller: rig.owner.controller, field: rig.owner.field, activation: ActivationID(2))
         _ = try field.run(.activate(rig.owner, live: rig.liveFields))
-        let disposition = try field.key("い")
+        // The application gets the key; the converter never sees it.
+        let disposition = try field.run(.key(rig.owner, .character))
         #expect(disposition == .passThrough)
         #expect(client.document == "前日本きょう後")
         #expect(client.writes == 1)
