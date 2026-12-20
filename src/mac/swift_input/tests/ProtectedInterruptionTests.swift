@@ -47,6 +47,9 @@ struct ProtectedInterruptionTests {
             try rig.press(.text("う"), character: "u")
             #expect(document.text == "前かりう後" && document.markedText == "う", "\(interruption)")
             #expect(document.textReads == 0, "\(interruption)")
+            // The word ends once, where it stands, and is not typed again.
+            try rig.press(.enter)
+            #expect(document.text == "前かりう後" && document.mark == nil, "\(interruption)")
         }
     }
 
