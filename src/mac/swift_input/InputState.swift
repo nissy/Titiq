@@ -175,7 +175,7 @@ final class Core {
         state.committed(receipt.version, leaving: resting)
     }
 
-    func markEmptied(leaving resting: Resting) { state.emptied(leaving: resting) }
+    func markEmptied(at caret: DocumentRange?) { state.emptied(at: caret) }
 
     // A report with no mark ends the mark it was read for: the stage
     // forgets that mark if it still stands. Whether the report showed no

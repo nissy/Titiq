@@ -160,7 +160,8 @@ extension Core {
         plan.plannedAgain = again
         plan.held = held
         if let fresh = facts.typingTarget { plan.recovery = .typing(fresh) }
-        if case .commit = action, facts.reply?.privateInput != true, !stale {
+        plan.settles = action.endsEdit && !stale && facts.privacy == .normal
+        if case .commit = action, facts.reply?.privateInput != true, plan.settles {
             plan.undoID = facts.reply?.result?.undoID
         }
         describe(&plan, frame, isPreview: preview != nil, splitOrigin: splitOrigin)
@@ -275,7 +276,7 @@ extension Core {
             guard let receipt else { return false }
             commitApplied(receipt, leaving: resting)
         case .mark(let text, _):
-            if text.isEmpty { markEmptied(leaving: resting) }
+            if text.isEmpty { markEmptied(at: resting.caret) }
         }
         return true
     }
@@ -295,7 +296,7 @@ extension Core {
     // Where this write left the caret, if its place is known, with what an
     // Undo of its commit would take back, if the session can undo it.
     private func resting(_ plan: WritePlan, _ outcome: WriteOutcome, _ change: ExpectedChange?) -> Resting {
-        guard let change, outcome != .unlocatedPrefix else { return .unknown }
+        guard let change, plan.settles, outcome != .unlocatedPrefix else { return .unknown }
         let end = outcome == .insertedAtEnd ? change.written.end : change.selection.location
         guard let caret = DocumentRange(location: end, length: 0) else { return .unknown }
         guard case .commit(let text) = plan.action, let id = plan.undoID else { return .caret(caret) }

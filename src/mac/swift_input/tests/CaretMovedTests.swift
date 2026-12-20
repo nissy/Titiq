@@ -18,12 +18,23 @@ struct CaretMovedTests {
     enum Change: CaseIterable {
         case nothing, protectionCameAndWent, mode
         case unreadable, withheld
-        case paste, caretOnly, selectionMade, pasteThenTypedAndDeleted
+        case paste, caretOnly, selectionMade, selectionFromTheCaret, pasteThenTypedAndDeleted
+        case protectionThenPaste
+
+        var selection: Range<Int>? {
+            switch self {
+            case .caretOnly: 1..<1
+            case .selectionMade: 1..<3
+            case .selectionFromTheCaret: 3..<4
+            default: nil
+            }
+        }
 
         var moves: Bool {
             switch self {
             case .nothing, .protectionCameAndWent, .mode, .unreadable, .withheld: false
-            case .paste, .caretOnly, .selectionMade, .pasteThenTypedAndDeleted: true
+            case .paste, .caretOnly, .selectionMade, .selectionFromTheCaret, .pasteThenTypedAndDeleted,
+                 .protectionThenPaste: true
             }
         }
     }
@@ -56,15 +67,15 @@ struct CaretMovedTests {
         let doc = rig.document
         switch change {
         case .nothing: break
-        case .protectionCameAndWent:
+        case .protectionCameAndWent, .protectionThenPaste:
             doc.secure = true
             try rig.key(.kana)
             doc.secure = false
+            if change == .protectionThenPaste { try perform(.paste, rig, live) }
         case .mode: try rig.notify(.mode(rig.owner, .fullKatakana))
         case .unreadable: doc.reportedSelection = .unavailable
         case .withheld: doc.reportedSelection = .absent
-        case .caretOnly: doc.selection = 1..<1
-        case .selectionMade: doc.selection = 1..<3
+        case .caretOnly, .selectionMade, .selectionFromTheCaret: doc.selection = try #require(change.selection)
         case .paste, .pasteThenTypedAndDeleted:
             try doc.replace("貼", at: 3..<3)
             try #require(doc.text == "前仮名貼後" && doc.selection == 4..<4)
@@ -78,9 +89,11 @@ struct CaretMovedTests {
             let rig = try end(ending, live)
             let before = rig.core.revision
             try perform(change, rig, live)
+            rig.clearLog()
             let answer = try rig.key(.delete, scriptedReply(consumed: false))
             #expect(answer == .passThrough)
             let sent = try #require(rig.requests.last)
+            guard case .key = sent.kind else { Issue.record("\(change): Delete sent no key"); return }
             #expect((sent.revision != before) == change.moves, "\(change)")
         }
     }
@@ -123,4 +136,80 @@ struct CaretMovedTests {
         try rig.key(.character, scriptedReply(commit: "秘", live: live))
         #expect(rig.document.text == "前仮名秘後" && rig.core.phase.restingCaret == nil)
     }
+
+    // A selection made between two Kana presses ends the pair: the second is
+    // a first one, and converts nothing the user has just selected.
+    @Test(arguments: [false, true])
+    func aSelectionBetweenKanaPressesEndsThePair(live: Bool) throws {
+        let rig = try end(.commit, live)
+        try rig.key(.kana)
+        rig.document.selection = 1..<3
+        rig.clearLog()
+        try rig.key(.kana)
+        #expect(!rig.log.contains(.prepareUndo(42)) && rig.document.selectionReads == 0)
+        #expect(rig.document.text == "前仮名後" && rig.document.mark == nil)
+    }
+
+    // The converter asks for the caret inside a pair of brackets, and the
+    // application leaves it after them. With no Undo too, the caret is kept
+    // where it is (#415).
+    @Test(arguments: [false, true], [nil, UInt64(42)])
+    func aCaretLeftAfterBracketsDidNotMove(live: Bool, undoID: UInt64?) throws {
+        let rig = try CoreRig(live: live)
+        try rig.key(.character, scriptedReply("かっこ", live: live))
+        try rig.key(.return, scriptedReply(commit: "「」", undoID: undoID, cursorOffset: -1, live: live))
+        try #require(rig.document.text == "前「」後" && rig.document.selection == 3..<3)
+        let before = rig.core.revision
+        try rig.key(.character, scriptedReply("か", live: live))
+        #expect(rig.core.revision == before)
+    }
+
+    // The application put text before the mark: the place Titiq counted from
+    // is no longer the mark's, and no caret is kept from it.
+    @Test(arguments: [false, true], [false, true])
+    func aMarkThatMovedLeavesNoUnprovenPlace(live: Bool, empty: Bool) throws {
+        let rig = try CoreRig(live: live)
+        let doc = rig.document
+        try rig.key(.character, scriptedReply("かな", live: live))
+        doc.readable = false
+        doc.reportedMark = try #require(DocumentRange(location: 3, length: 2)).reported
+        doc.reportedSelection = try #require(DocumentRange(location: 5, length: 0)).reported
+        if empty {
+            try rig.key(.delete, scriptedReply("", live: live))
+        } else {
+            try rig.key(.character, scriptedReply(commit: "仮名。", live: live))
+        }
+        #expect(rig.core.phase.isIdle && rig.core.phase.restingCaret == nil)
+    }
+
+    // The place of a commit with no Undo is asked for after the write. What
+    // comes in the middle keeps the one commit and leaves no place.
+    enum Meanwhile: CaseIterable { case departure, protection }
+
+    @Test(arguments: [false, true], Meanwhile.allCases)
+    func askingForThePlaceCanBeInterrupted(live: Bool, meanwhile: Meanwhile) throws {
+        let rig = try CoreRig(live: live)
+        let doc = rig.document
+        try rig.key(.character, scriptedReply("かっこ", live: live))
+        rig.clearLog()
+        var asked = false
+        rig.afterWrite = { [unowned doc] driver in
+            doc.onSelectedRangeRead = { [unowned doc, unowned driver] in
+                doc.onSelectedRangeRead = nil
+                asked = true
+                switch meanwhile {
+                case .protection: doc.secure = true
+                case .departure: #expect(throws: Never.self) { try driver.deactivate() }
+                }
+            }
+        }
+        try rig.key(.return, scriptedReply(commit: "「」", cursorOffset: -1, live: live))
+        #expect(asked && doc.text == "前「」後" && doc.mark == nil)
+        #expect(rig.log.filter { $0 == .commit }.count == 1 && doc.protectedReads == 0)
+        #expect(rig.core.phase.restingCaret == nil)
+    }
+}
+
+private extension DocumentRange {
+    var reported: ObservedRange { .value(self) }
 }

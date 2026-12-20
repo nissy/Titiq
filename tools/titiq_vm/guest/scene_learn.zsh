@@ -9,8 +9,15 @@
 # made the difference.
 (( ${+functions[observe]} )) || exit 2  # Only from split_textedit.zsh, in the VM.
 print -rn -- 貼 | LC_ALL=en_US.UTF-8 /usr/bin/pbcopy
+typed_and_deleted() {
+  local before
+  look untyped; before=$observed
+  press a; look marked; marked=$observed
+  press delete; look unmarked
+  [[ $marked == "${before}あ" && $observed == "$before" ]] || typing=failed
+}
 learn() {
-  local reading=$1 how=$2 base picked committed step_done again pasted=''
+  local reading=$1 how=$2 base picked committed step_done again pasted='' marked='' typing=ok
   open_doc "QALearn-$how"; trace_mark "QALearn-$how"
   press $reading; press space; look base; base=$observed
   press space; press space; look picked; picked=$observed
@@ -22,8 +29,9 @@ learn() {
     paste) press paste; look pasted; pasted=$observed; press delete ;;
     # Text typed since the paste and deleted: the mark's place is not the
     # commit's (#415). Without the paste, Delete still takes back (#327).
-    pasteTyped) press paste; look pasted; pasted=$observed; press a; press delete; press delete ;;
-    typed) press a; press delete; press delete ;;
+    # The mark must have been there and gone, or nothing was typed.
+    pasteTyped) press paste; look pasted; pasted=$observed; typed_and_deleted; press delete ;;
+    typed) typed_and_deleted; press delete ;;
     click) phase=learn-click; /usr/bin/open -a Finder; editor finder; sleep 1
            /usr/bin/open -a TextEdit; editor ready; editor clickEnd; press delete ;;
   esac
@@ -35,7 +43,7 @@ learn() {
     click) step_done='' ;;
     *) step_done=$picked ;;
   esac
-  [[ $observed == "$step_done" && $committed == "$picked" && ( $how != paste* || $pasted == "${picked}貼" ) ]] || { note "$how result=unusable"; press return; return 0; }
+  [[ $typing == ok && $observed == "$step_done" && $committed == "$picked" && ( $how != paste* || $pasted == "${picked}貼" ) ]] || { note "$how result=unusable"; press return; return 0; }
   open_doc "QALearn-$how-2"; trace_mark "QALearn-$how-2"
   press $reading; press space; look again; again=$observed
   if [[ $base == $picked ]]; then again=unusable

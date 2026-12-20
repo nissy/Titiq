@@ -442,7 +442,7 @@ swiftc -O -target arm64-apple-macosx14.0 -o "$stage/vm_tool" tools/titiq_vm/vm_t
 | `roman` | Eisu and Kana in one call with other keys, with Titiq Roman as the Roman source |
 | `burst` | か, Return and う in one call, and typing on over the candidate list (#258, #408) |
 | `secure` | password fields of an application and a page, and secure input held by another process (#285) |
-| `learn` | what is learned after a commit and then Delete, with a paste or a visit to Finder between (#331) |
+| `learn` | what is learned after a commit and then Delete, with a paste, a letter typed and deleted, both, or a visit to Finder between (#331, #415). Expected: `paste`, `pasteTyped`, `keep` and `click` learned; `delete`, `typed` and `ctrlDelete` forgotten, with `control=learned` |
 | `window` | place of the candidate window at the edge and over a wrapped line; a mouse button held while the list changes (#238, #280) |
 | `tools` | every item of the input menu that opens a window, and the word register's first value (#292, #295) |
 | `webfocus` | a page that moves the focus, ends it, removes the field or sets its value during a composition; `ends` misses the end in a removed field |

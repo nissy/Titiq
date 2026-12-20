@@ -204,10 +204,11 @@ extension EditState {
         stage = .ready(.idle(resting))
     }
 
-    // An empty mark was written: the edit ended with no commit.
-    func emptied(leaving resting: Resting) {
+    // An empty mark was written: the edit ended with no commit, so nothing
+    // to undo can come with its place.
+    func emptied(at caret: DocumentRange?) {
         guard case .ready(.idle) = stage else { return }
-        stage = .ready(.idle(resting))
+        stage = .ready(.idle(caret.map(Resting.caret) ?? .unknown))
     }
 
     // The mark of this version is no longer there (Core.endMark).
