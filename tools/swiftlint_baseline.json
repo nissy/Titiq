@@ -18,24 +18,6 @@
   "value": 58
  },
  {
-  "file": "src/mac/swift_input/HostAdapter.swift",
-  "rule": "cyclomatic_complexity",
-  "text": "func apply(_ plan: WritePlan, to client: AnyObject, current: () -> Bool,",
-  "value": 29
- },
- {
-  "file": "src/mac/swift_input/HostAdapter.swift",
-  "rule": "function_body_length",
-  "text": "func apply(_ plan: WritePlan, to client: AnyObject, current: () -> Bool,",
-  "value": 79
- },
- {
-  "file": "src/mac/swift_input/HostAdapter.swift",
-  "rule": "type_body_length",
-  "text": "struct HostAdapter {",
-  "value": 289
- },
- {
   "file": "src/mac/swift_input/InputDriver.swift",
   "rule": "function_parameter_count",
   "text": "public func select(_ id: UInt64, kind: TitiqRowAction, category: TitiqCandidateCategory,",

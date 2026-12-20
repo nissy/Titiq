@@ -108,87 +108,6 @@ struct HostAdapter {
         return .value(result)
     }
 
-    // A key that encountered protection during acquisition never gets its
-    // preceding text back, even if protection ends before the next call.
-    func context(_ client: AnyObject, settings: InputSettings, correctionLength: UInt32 = 0,
-                 readPreceding: Bool = true, current: () -> Bool) -> RequestContext? {
-        var protected = protection == .protected
-        func readable() -> Bool {
-            protected = protected || protection == .protected
-            return current() && !protected
-        }
-        guard current() else { return nil }
-        let limit = settings.correctionContext ? correctionLength : 0
-        var prefix: String?
-        if readPreceding, capabilities.contains([.selectedRange, .surroundingText]), readable(),
-           case .value(let caret) = Self.selected(client), readable() {
-            prefix = Self.preceding(client, position: caret.location, limit: limit, current: readable)
-            guard current() else { return nil }
-            if readable(), Self.selected(client) != .value(caret) { prefix = nil }
-        }
-        guard current() else { return nil }
-        let text: RequestContext.Text
-        if readable() {
-            text = EditProof.contextText(prefix, ordinaryLimit: Int(TitiqOrdinaryContextLimit()),
-                                         correctionLength: limit)
-        } else {
-            text = .protected
-        }
-        return RequestContext(settings: settings, capabilities: capabilities, text: text, privateInput: nil)
-    }
-
-    // The context a request is sent with, read once just before the call.
-    // The application and the model both build it here (#255).
-    func requestContext(_ client: AnyObject, request: Request, reconversionLength: UInt32,
-                        current: () -> Bool) -> RequestContext? {
-        var context = request.context
-        if case .reconvert(let original) = request.kind {
-            return reconversionContext(client, original: original, context: context,
-                                       correctionLength: reconversionLength, current: current)
-        }
-        if let length = request.precedingLength {
-            guard let value = self.context(client, settings: context.settings,
-                                           correctionLength: length, current: current) else { return nil }
-            context = value
-        }
-        if protection == .protected {
-            context = RequestContext(settings: context.settings, capabilities: context.capabilities,
-                                     text: .protected, privateInput: context.privateInput)
-        }
-        return context
-    }
-
-    // Reconversion sends the selection with the text before it. Both are
-    // read under the protection the request began with, and the selection
-    // is compared once more after the text before it.
-    func reconversionContext(_ client: AnyObject, original: SelectedText, context: RequestContext,
-                             correctionLength: UInt32, current: () -> Bool) -> RequestContext? {
-        let initial: Protection = context.text == .protected ? .protected : .normal
-        func stable() -> Bool { current() && protection == initial }
-        guard stable() else { return nil }
-        var result = context
-        if initial == .normal {
-            guard let checked = self.context(client, settings: context.settings,
-                                             correctionLength: correctionLength, current: stable) else { return nil }
-            result = checked
-        }
-        guard stable(), selection(client, protection: initial, current: stable) == .value(original),
-              stable() else { return nil }
-        return result
-    }
-
-    private static func preceding(_ client: AnyObject, position: Int, limit: UInt32,
-                                  current: () -> Bool) -> String? {
-        if position == 0 { return "" }
-        for read in TitiqPrecedingReads(UInt(position), limit) {
-            guard current() else { return nil }
-            let answer = TitiqReadText(client, read.rangeValue, true, nil)
-            guard current() else { return nil }
-            if let answer, !answer.isEmpty { return answer }
-        }
-        return nil
-    }
-
     // A failed SDK call can still have changed the application. Only the
     // observations below can confirm whether it accepted the requested edit.
     func apply(_ plan: WritePlan, to client: AnyObject, current: () -> Bool,
@@ -198,38 +117,14 @@ struct HostAdapter {
         func unwritten() -> WriteOutcome {
             current() && protection != plan.protection ? .protectionChanged : .notAttempted
         }
-        let found = destination(plan, client: client, current: stable)
-        guard stable(), case .observed(let before) = found else {
-            if stable(), case .unproven = found { return .unproven }
-            return unwritten()
+        let ready: ReadyWrite
+        switch prepareWrite(plan, client: client, current: stable) {
+        case .ready(let value): ready = value
+        case .unproven: return .unproven
+        case .conflict: return .notAttempted
+        case .stopped: return unwritten()
         }
-        // A split and a mark holding its committed prefix (#211) both replace
-        // exactly the original mark: never one the application moved or cut.
-        let splitPath = plan.suffix.map { $0.destination.path == .located || $0.destination.path == .caret }
-        if splitPath == true || plan.held > 0,
-           plan.verification == .continuing, case .mark(let original) = plan.target,
-           case .normal(.value(let reported), _) = before,
-           TitiqSplitPositionOfMark(original.native, reported.native) == .conflict {
-            return .notAttempted
-        }
-        let positioned = canLocateCommit(plan, client: client, before: before, current: stable)
-        #if TITIQ_SWIFT_TRACE
-        TitiqTrace("write.position id=\(plan.ordinal.rawValue) located=\(positioned) anchor=\(plan.anchor != nil) "
-                   + "requiresLength=\(plan.requiresDocumentLength) hasLength=\(plan.anchor?.documentLength != nil)")
-        #endif
-        guard stable() else { return unwritten() }
-        // No stale implicit destination after a potentially reentrant length query.
-        var origin = TitiqSplitOrigin.unknown
-        if plan.splitPrefix, case .mark(let original) = plan.target,
-           case .normal(let report, _) = before {
-            if plan.anchor?.documentLength != nil {
-                guard Self.mark(in: client) == report, stable() else { return unwritten() }
-            }
-            if positioned, case .value(let raw) = report {
-                origin = TitiqSplitOriginForWrite(original.native, raw.native, Self.replacement(for: plan),
-                                                  plan.verification == .anchored)
-            }
-        }
+        // Nothing is asked of the field between the permit and the write.
         let returned: Bool
         switch issue() {
         case .rejected: return .notAttempted
@@ -240,46 +135,112 @@ struct HostAdapter {
             returned = Self.write(permit, to: client)
         }
         guard returned else { return .unconfirmed }
-        guard stable() else { return plan.splitPrefix && !positioned ? .unlocatedPrefix : .targetChanged }
-        // A successful SDK return does not prove that the client removed
-        // the interrupted mark. Never follow a still visible one with an
-        // implicit first character. Ordinary continuous typing skips this.
-        if let takesHidden = plan.recovery?.takesHiddenEnd {
-            var first: NSRange?
-            ending: while true {
-                let raw = Self.queryMark(client)
-                guard stable() else { return .targetChanged }
-                switch EditProof.recoveryEnd(raw, takesHidden: takesHidden, after: first) {
-                case .ended: break ending
-                case .askAgain: first = raw
-                case .open: return .unconfirmed
-                }
+        guard stable() else { return plan.splitPrefix && !ready.positioned ? .unlocatedPrefix : .targetChanged }
+        return verifyWrite(plan, ready, client: client, current: stable)
+    }
+
+    // What the checks before a write found. It allows nothing by itself:
+    // only the permit does.
+    private struct ReadyWrite {
+        let before: Observation
+        let positioned: Bool
+        let origin: TitiqSplitOrigin
+    }
+
+    private enum Preparation {
+        case ready(ReadyWrite), unproven, conflict, stopped
+    }
+
+    private func prepareWrite(_ plan: WritePlan, client: AnyObject, current: () -> Bool) -> Preparation {
+        let found = destination(plan, client: client, current: current)
+        guard current(), case .observed(let before) = found else {
+            if current(), case .unproven = found { return .unproven }
+            return .stopped
+        }
+        if Self.conflicts(plan, before: before) { return .conflict }
+        let positioned = canLocateCommit(plan, client: client, before: before, current: current)
+        #if TITIQ_SWIFT_TRACE
+        TitiqTrace("write.position id=\(plan.ordinal.rawValue) located=\(positioned) anchor=\(plan.anchor != nil) "
+                   + "requiresLength=\(plan.requiresDocumentLength) hasLength=\(plan.anchor?.documentLength != nil)")
+        #endif
+        guard current() else { return .stopped }
+        // No stale implicit destination after a potentially reentrant length query.
+        var origin = TitiqSplitOrigin.unknown
+        if plan.splitPrefix, case .mark(let original) = plan.target,
+           case .normal(let report, _) = before {
+            if plan.anchor?.documentLength != nil {
+                guard Self.mark(in: client) == report, current() else { return .stopped }
             }
+            if positioned, case .value(let raw) = report {
+                origin = TitiqSplitOriginForWrite(original.native, raw.native, Self.replacement(for: plan),
+                                                  plan.verification == .anchored)
+            }
+        }
+        return .ready(ReadyWrite(before: before, positioned: positioned, origin: origin))
+    }
+
+    // A split and a mark holding its committed prefix (#211) both replace
+    // exactly the original mark: never one the application moved or cut.
+    private static func conflicts(_ plan: WritePlan, before: Observation) -> Bool {
+        let splitPath = plan.suffix.map { $0.destination.path == .located || $0.destination.path == .caret }
+        guard splitPath == true || plan.held > 0,
+              plan.verification == .continuing, case .mark(let original) = plan.target,
+              case .normal(.value(let reported), _) = before else { return false }
+        return TitiqSplitPositionOfMark(original.native, reported.native) == .conflict
+    }
+
+    // What is known once the call returned without an exception, in the same
+    // field and under the same protection. That alone proves no acceptance.
+    private func verifyWrite(_ plan: WritePlan, _ ready: ReadyWrite, client: AnyObject,
+                             current: () -> Bool) -> WriteOutcome {
+        if let takesHidden = plan.recovery?.takesHiddenEnd {
+            if let open = Self.unendedRecovery(client, takesHidden: takesHidden, current: current) { return open }
             if case .endProtected = plan.recovery { return .confirmed }
         }
         if plan.verification == .undoPreview {
-            let result = Self.checkUndoMark(plan, client: client, before: before, current: stable)
-            guard stable() else { return .targetChanged }
+            let result = Self.checkUndoMark(plan, client: client, before: ready.before, current: current)
+            guard current() else { return .targetChanged }
             return .undo(result)
         }
         if plan.anchor?.prefix != nil, case .mark(let text, _) = plan.action {
             guard let span = plan.expectedChange?.written else { return .unconfirmed }
-            let accepted = checkAnchoredMark(client, AnchoredSpan(range: span, text: text), current: stable)
-            guard stable() else { return .targetChanged }
+            let accepted = checkAnchoredMark(client, AnchoredSpan(range: span, text: text), current: current)
+            guard current() else { return .targetChanged }
             return accepted == .current ? .confirmed : .unconfirmed
         }
-        if let path = plan.suffix?.destination.path {
-            if path == .implicit || (path == .caret && positioned) { return .confirmed }
-        }
-        if plan.splitPrefix || plan.undoID != nil {
-            guard positioned else { return .unlocatedPrefix }
-            if !plan.splitPrefix {
-                return committedAt(plan, client: client, before: before, current: stable)
+        return located(plan, ready, client: client, current: current)
+    }
+
+    // A successful SDK return does not prove that the client removed
+    // the interrupted mark. Never follow a still visible one with an
+    // implicit first character. Ordinary continuous typing skips this.
+    private static func unendedRecovery(_ client: AnyObject, takesHidden: Bool,
+                                        current: () -> Bool) -> WriteOutcome? {
+        var first: NSRange?
+        while true {
+            let raw = queryMark(client)
+            guard current() else { return .targetChanged }
+            switch EditProof.recoveryEnd(raw, takesHidden: takesHidden, after: first) {
+            case .ended: return nil
+            case .askAgain: first = raw
+            case .open: return .unconfirmed
             }
-            return .prefix(origin)
         }
-        // IMK can report the preceding mark until this event returns.
-        return .confirmed
+    }
+
+    // Where a split or an undoable commit went. A split whose rest follows
+    // at once, implicitly or at a caret already checked, asks for no place;
+    // nor does any other write, as IMK can report the preceding mark until
+    // this event returns.
+    private func located(_ plan: WritePlan, _ ready: ReadyWrite, client: AnyObject,
+                         current: () -> Bool) -> WriteOutcome {
+        if let path = plan.suffix?.destination.path {
+            if path == .implicit || (path == .caret && ready.positioned) { return .confirmed }
+        }
+        guard plan.splitPrefix || plan.undoID != nil else { return .confirmed }
+        guard ready.positioned else { return .unlocatedPrefix }
+        if plan.splitPrefix { return .prefix(ready.origin) }
+        return committedAt(plan, client: client, before: ready.before, current: current)
     }
 
     // A reported mark at the end is useful only in conjunction with the
