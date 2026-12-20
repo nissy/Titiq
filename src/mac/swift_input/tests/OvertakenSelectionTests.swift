@@ -108,6 +108,28 @@ struct OvertakenSelectionTests {
         }
     }
 
+    // Return went on from the reading and a key overtakes its answer: the
+    // word is committed, once, and only that key is lost (#408).
+    @Test(arguments: [false, true], Moment.allCases)
+    func aKeyDoesNotOvertakeACommitOfTheSelection(live: Bool, moment: Moment) throws {
+        let rig = try CoreRig(FakeDocument("前今日後", selection: 1..<3), live: live)
+        var inner: Disposition?
+        try reconvert(rig, at: .comparing) { driver in
+            let event: CoreRig.Hook = { inner = try $0.press(.text("う"), character: "u") }
+            switch moment {
+            case .sending: driver.duringSend = event
+            // The first comparison is before Return is sent.
+            case .comparing: driver.duringSend = { $0.beforeHostCall = event }
+            case .writing: driver.beforeWrite = event
+            }
+            try driver.press(.enter)
+        }
+        #expect(inner == .consumed && rig.document.text == "前きょう後" && rig.document.mark == nil, "\(rig.log)")
+        #expect(rig.writes.count == 1)
+        try rig.press(.text("え"), character: "e")
+        #expect(rig.document.text == "前きょうえ後", "\(rig.log)")
+    }
+
     // Leaving, or a click, before the key is sent: the reading is dropped.
     enum Waiting: CaseIterable { case observing, comparing, proposing }
 
@@ -132,6 +154,18 @@ struct OvertakenSelectionTests {
         document.selection = 4..<4
         try rig.press(.text("う"), character: "u")
         #expect(document.text == "前今日後う" && document.markedText == "う", "\(rig.log)")
+    }
+
+    // Text that only normalizes to the one converted is another text.
+    @Test(arguments: [false, true])
+    func aLookAlikeIsAnotherText(live: Bool) throws {
+        let rig = try CoreRig(FakeDocument("前\u{212B}後", selection: 1..<2), live: live)
+        try reconvert(rig, at: .comparing) { driver in
+            try driver.document.replace("\u{C5}", at: 1..<2)
+            driver.document.selection = 1..<2
+            try driver.press(.text("う"), character: "u")
+        }
+        #expect(rig.document.text == "前う後" && rig.document.markedText == "う", "\(rig.log)")
     }
 
     // Protection starts and another text is selected: that one is not read.

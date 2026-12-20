@@ -151,13 +151,14 @@ extension Core.Reduction {
         }
         if !admission.blocksServer && core.hasRemainder { return .finish(.consumed) }
         let unwritten = admission.unwritten(key)
+        if case .commits = unwritten { return .finish(.consumed) }
         let next = beginReplacement()
         switch (unwritten, next) {
         case (_, .decline): return .finish(.passThrough)
         case (.endsFirst, _): return core.endUnwritten(start(target, trigger, now))
         case (.converts(let selected), _): return core.continueSelection(selected, start(target, trigger, now))
         case (_, .proceed), (.goesOn, _): return nil
-        case (.none, .reset), (.none, .detach):
+        case (.none, .reset), (.none, .detach), (.commits, _):
             let context = start(target, trigger, now)
             context.disposition = .passThrough
             if case .detach = next { return detachUnfinishedEdit(context) }
@@ -189,7 +190,10 @@ struct AdmissionState {
         case .unmapped: .none
         case .character, .shiftCharacter, .backslash, .space, .return, .delete, .escape, .tab, .arrow: unwritten
         case .eisu, .kana, .other, .directCommand:
-            if case .none = unwritten { .none } else { .endsFirst }
+            switch unwritten {
+            case .none, .commits: unwritten
+            case .goesOn, .endsFirst, .converts: .endsFirst
+            }
         }
     }
 

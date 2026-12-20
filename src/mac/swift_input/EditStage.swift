@@ -138,7 +138,10 @@ enum EditStage {
     // What a key finds that comes before an answer is written (#258).
     @MainActor
     func unwritten(_ evidence: EditEvidence) -> Unwritten {
-        if let selected = evidence.selected { return holdsReading(evidence) ? .converts(selected) : .none }
+        if let selected = evidence.selected {
+            guard holdsReading(evidence) else { return .none }
+            return mayCommitSelection(evidence) ? .commits : .converts(selected)
+        }
         switch self {
         case .planned(.remainder, _): return .none
         case .planned(let prior, let write):
@@ -163,6 +166,16 @@ enum EditStage {
             return evidence.outOfStep
         case .unprepared, .preparing, .ready, .host, .confirmingUndo, .writing, .awaitingReset: return false
         }
+    }
+    // A key sent on from the reading may commit it, as Return does. The
+    // session then holds nothing more, and only this answer has the text.
+    @MainActor
+    private func mayCommitSelection(_ evidence: EditEvidence) -> Bool {
+        if case .sending(_, let call) = self, call.dispatch == .started {
+            if case .reconvert = call.request.kind { return false }
+            return true
+        }
+        return evidence.reply?.result?.text.isEmpty == false
     }
     // What a commit IMK asks for does in this stage (Core.submit).
     var submission: Submission {
@@ -298,7 +311,9 @@ enum ReplacementPlan {
 // key continues it. endsFirst: the text shown ends, the session is reset and
 // the key starts anew.
 // converts: it holds the reading of a selection, to be compared first.
-enum Unwritten { case none, goesOn, endsFirst, converts(Conversion) }
+// commits: the answer may commit that selection. Nothing overtakes it: typed
+// over the selection, the key would replace the text (#400).
+enum Unwritten { case none, goesOn, endsFirst, commits, converts(Conversion) }
 
 // What a second activation of the same field does (EditStage.repeatActivation).
 enum RepeatActivation {

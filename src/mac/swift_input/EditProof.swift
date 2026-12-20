@@ -249,7 +249,7 @@ extension HostAdapter {
         guard range == original.range else { return .changed }
         guard let text = TitiqReadText(client, range.native, false, nil), stable(),
               Self.selected(client) == .value(range), stable() else { return .unavailable }
-        return text == original.text ? .current : .changed
+        return text.utf16.elementsEqual(original.text.utf16) ? .current : .changed
     }
 
     // A write targeting a selection can be a new reconversion or a restored
