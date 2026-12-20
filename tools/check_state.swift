@@ -113,15 +113,22 @@ final class StateVisitor: SyntaxVisitor {
     override func visit(_ node: VariableDeclSyntax) -> SyntaxVisitorContinueKind {
         // Each record Core holds is the one of its kind. A new EditState starts
         // the revision again, a new session forgets the field and its marks, and
-        // a shared one carries another Core's (#328, #360, #370).
-        if production, Context(node).owner == "Core", holdsState(node) {
-            for (name, record) in coreRecords where node.bindings.contains(where: { binding in
+        // a shared one carries another Core's (#328, #360, #370). EditState
+        // holds its own evidence slot the same way, made in its initializer.
+        let owner = Context(node).owner
+        if production, let records = heldRecords[owner], holdsState(node) {
+            for (name, record) in records where node.bindings.contains(where: { binding in
                 binding.pattern.tokens(viewMode: .sourceAccurate).contains { unquoted($0.text) == name }
                     || holdsRecord(binding, of: record.type)
             }) && !declaresCoreRecord(node, name, record) {
                 let line = node.startLocation(converter: positions).line
-                inventory.errors.append("\(file):\(line): error: hold Core.\(name) as \(record.declaration(name))")
+                inventory.errors.append("\(file):\(line): error: hold \(owner).\(name) as \(record.declaration(name))")
             }
+        }
+        if production, owner == "EditState", holdsState(node), node.bindings.contains(where: { binding in
+            binding.pattern.tokens(viewMode: .sourceAccurate).contains { unquoted($0.text) == "evidence" }
+        }) {
+            checkEvidenceRead(node)
         }
         guard production, node.bindingSpecifier.text == "var" else { return .visitChildren }
         guard holdsState(node) else { return .visitChildren }
@@ -133,6 +140,17 @@ final class StateVisitor: SyntaxVisitor {
                              at: site(binding, context, basis: Syntax(node)))
         }
         return .visitChildren
+    }
+
+    // Directly in an initializer's body, not in a closure inside it.
+    func inInitializer(_ node: some SyntaxProtocol) -> Bool {
+        var parent = node.parent
+        while let current = parent {
+            if current.is(InitializerDeclSyntax.self) { return true }
+            if current.is(ClosureExprSyntax.self) || current.is(FunctionDeclSyntax.self) { return false }
+            parent = current.parent
+        }
+        return false
     }
 
     // `state` and state name the same variable.
@@ -147,11 +165,20 @@ final class StateVisitor: SyntaxVisitor {
             madeInInit ? "`private let \(name): \(type)`" : "`private let \(name) = \(type)()`"
         }
     }
-    var coreRecords: [(String, CoreRecord)] {
-        [("state", CoreRecord(type: "EditState", madeInInit: true)),
-         ("session", CoreRecord(type: "FieldSession", madeInInit: false)),
-         ("candidates", CoreRecord(type: "CandidateDisplay", madeInInit: false)),
-         ("reservations", CoreRecord(type: "CallbackReservation", madeInInit: false))]
+    var heldRecords: [String: [(String, CoreRecord)]] {
+        ["Core": [("state", CoreRecord(type: "EditState", madeInInit: true)),
+                  ("session", CoreRecord(type: "FieldSession", madeInInit: false)),
+                  ("candidates", CoreRecord(type: "CandidateDisplay", madeInInit: false)),
+                  ("reservations", CoreRecord(type: "CallbackReservation", madeInInit: false))],
+         "EditState": [("slot", CoreRecord(type: "EvidenceSlot", madeInInit: true))]]
+    }
+
+    // EditState.evidence only reads its own slot (#360).
+    func checkEvidenceRead(_ node: VariableDeclSyntax) {
+        let form = "var evidence : EditEvidence { slot . current }"
+        guard words(node).joined(separator: " ") != form else { return }
+        let line = node.startLocation(converter: positions).line
+        inventory.errors.append("\(file):\(line): error: declare EditState.evidence as `\(form)`")
     }
 
     // A second record of the same type under another name (#360).
@@ -217,6 +244,11 @@ final class StateVisitor: SyntaxVisitor {
         checkProof(node)
     }
 
+    override func visit(_ node: DeclReferenceExprSyntax) -> SyntaxVisitorContinueKind {
+        checkEvidenceReference(node)
+        return .visitChildren
+    }
+
     override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
         checkRecoveryCall(node)
         return checkProof(node)
@@ -268,6 +300,16 @@ final class StateVisitor: SyntaxVisitor {
         if Context(target).owner == "EditState", path == ["stage"] {
             inventory.report("state-write", "stage", at: source)
             if let value { checkTransition("EditState.stage", value, source) }
+            return
+        }
+        // Each EditState makes its own evidence slot: sharing one would let
+        // another state's operation renew this one's evidence (#360).
+        if production, Context(target).owner == "EditState", path.map(unquoted) == ["slot"] {
+            let made = value?.as(FunctionCallExprSyntax.self).map { words($0.calledExpression) } == ["EvidenceSlot"]
+            if !made || !inInitializer(target) {
+                let reason = "make the EvidenceSlot in EditState.init"
+                inventory.errors.append("\(source.location): error: \(reason) (\(source.scope))")
+            }
             return
         }
         // The reservation is closed by its type (CallbackReservation, #360).

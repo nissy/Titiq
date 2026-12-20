@@ -40,7 +40,10 @@ final class PlannedWrite {
 @MainActor
 final class EditState {
     private(set) var stage = EditStage.ready(.idle(nil))
-    var evidence: EditEvidence
+    // Each EditState makes its own; renewed only at an operation's ends
+    // (renewEvidence, #360).
+    private let slot: EvidenceSlot
+    var evidence: EditEvidence { slot.current }
     var mode: InputMode
     var returnMode: InputMode?
     var pendingTap: (KeyKind, UInt64)?
@@ -49,8 +52,12 @@ final class EditState {
 
     init(mode: InputMode) {
         self.mode = mode
-        evidence = EditEvidence(previousMode: mode)
+        slot = EvidenceSlot(previousMode: mode)
     }
+
+    // A new operation starts, or one ended: what was learnt goes with it.
+    // The state lint names the callers (#360).
+    func renewEvidence() { slot.renewEvidence(previousMode: mode) }
 
     // The caret may no longer follow our last commit. Anything that began
     // before this must not restore text, or count as half of a Kana pair.
@@ -152,6 +159,7 @@ extension EditState {
     func prepared(_ succeeded: Bool, _ context: InputContext) -> Bool {
         guard case .preparing(let content, let awaiting) = stage, awaiting === context else { return false }
         stage = succeeded ? .ready(content) : .unprepared(content)
+        if !succeeded { renewEvidence() }
         return true
     }
 
@@ -258,8 +266,10 @@ extension EditState {
     // The retired operation's stage ends with what it leaves. A mark left to
     // be proven again is returned, for Core to put into recovery; the state
     // lint checks that Core does (#237, #360, #371).
+    // The operation's evidence goes with it, whether or not another starts.
     func retire(leaving: Bool) -> Mark? {
         let content = leaving ? remaining.afterLeaving : remaining
+        renewEvidence()
         if case .recovering(let mark) = content { return mark }
         stage = .ready(content)
         return nil

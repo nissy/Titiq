@@ -3,9 +3,11 @@
 
 import SwiftSyntax
 
-// How the edit enters recovery (#237, #340, #360): the three effects of
-// Core.enterRecovery, who calls each way in, and what Core does with a mark
-// EditState hands back. check_state.zsh compiles this with check_state.swift.
+// Transitions whose callers the types cannot name (#237, #340, #360): how
+// the edit enters recovery (the three effects of Core.enterRecovery, who
+// calls each way in, and what Core does with a mark EditState hands back),
+// and where an operation's evidence is renewed. check_state.zsh compiles
+// this with check_state.swift.
 extension StateVisitor {
     // #237. These three effects must be unconditional. A nested call under an
     // if, a deferred callback or a string containing the same words cannot count.
@@ -55,6 +57,62 @@ extension StateVisitor {
         }
         guard let caller = Self.recoveryCallers[path[2]], source.scope != caller else { return }
         inventory.errors.append("\(source.location): error: only \(caller) calls state.\(path[2]) (\(source.scope))")
+    }
+
+    // An operation's evidence is renewed only at its ends: as one starts or
+    // finishes, as it retires (EditState.retire, Core.revokePreview), or as
+    // its field cannot be prepared (#257, #360). That a renewal makes a new
+    // evidence, never a saved one, is EvidenceSlot's (types). Each place
+    // names the one receiver it calls on.
+    static let evidenceRenewals: [String: Set<[String]>] = [
+        "Core.start": [["state"]], "Core.finish": [["state"]], "Core.revokePreview": [["state"]],
+        "EditState.retire": [[]], "EditState.prepared": [[]], "EditState.renewEvidence": [["slot"]]
+    ]
+
+    // Every reference to renewEvidence, whatever its receiver: a direct call
+    // in the own body of one of those functions, itself a member of its type.
+    // A function value, a closure, an accessor or a nested function could run
+    // it later, within another operation. The receiver is matched by name: a
+    // local of the same name is left to review (docs/titiq_verification.md).
+    func checkEvidenceReference(_ node: DeclReferenceExprSyntax) {
+        guard production, unquoted(node.baseName.text) == "renewEvidence" else { return }
+        var callee = ExprSyntax(node)
+        var receiver: [String] = []
+        if let member = node.parent?.as(MemberAccessExprSyntax.self), member.declName.id == node.id {
+            callee = ExprSyntax(member)
+            receiver = member.base.map { words($0).map(unquoted) } ?? []
+            if receiver.starts(with: ["self"]) { receiver.removeFirst(min(2, receiver.count)) }
+        }
+        let call = callee.parent?.as(FunctionCallExprSyntax.self)
+        let source = site(node, Context(node))
+        let receivers = Self.evidenceRenewals[source.scope] ?? []
+        if call?.calledExpression.id != callee.id || !receivers.contains(receiver) || !inMemberBody(node) {
+            let places = Self.evidenceRenewals.keys.sorted().joined(separator: ", ")
+            let reason = "renew the evidence only by a direct call at an operation's ends (\(places))"
+            inventory.errors.append("\(source.location): error: \(reason) (\(source.scope))")
+        }
+    }
+
+    // In the own body of a function that is a member of its type: nothing
+    // that runs later or elsewhere lies between.
+    func inMemberBody(_ node: some SyntaxProtocol) -> Bool {
+        var parent = node.parent
+        while let current = parent {
+            if let function = current.as(FunctionDeclSyntax.self) {
+                return function.parent?.is(MemberBlockItemSyntax.self) == true
+            }
+            if current.is(ClosureExprSyntax.self) || current.is(AccessorBlockSyntax.self)
+                || current.is(AccessorDeclSyntax.self) || current.is(InitializerDeclSyntax.self)
+                || current.is(DeinitializerDeclSyntax.self) || current.is(SubscriptDeclSyntax.self) {
+                return false
+            }
+            if let variable = current.as(VariableDeclSyntax.self),
+               variable.modifiers.contains(where: { $0.name.text == "lazy" }) {
+                return false
+            }
+            parent = current.parent
+        }
+        return false
     }
 
     // A mark that state.retire or state.wrote returns enters recovery at

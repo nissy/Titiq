@@ -8,7 +8,7 @@ root=$(mktemp -d -t titiq_state_test)
 trap 'rm -rf -- "$root"' EXIT
 mkdir -p "$root"/{tools,src/tests}
 cp "${0:A:h}"/check_state.{zsh,swift} "${0:A:h}/check_state_reviews.swift" "$root/tools/"
-cp "${0:A:h}/check_state_proofs.swift" "${0:A:h}/check_state_recovery.swift" "${0:A:h}/check_learning.py" "$root/tools/"
+cp "${0:A:h}/check_state_proofs.swift" "${0:A:h}/check_state_transitions.swift" "${0:A:h}/check_learning.py" "$root/tools/"
 mkdir "$root/src/session"
 cp "${0:A:h:h}/src/session/session.cc" "$root/src/session/"
 python3 -B "${0:A:h}/check_learning_test.py"
@@ -171,6 +171,62 @@ extension EditState {
 }
 SWIFT
 check 1 'only Core enters recovery' '3 error(s)' 'state-write src/State.swift EditState.reset stage'
+cp clean src/State.swift
+# #360: an operation's evidence is renewed only at its ends, by a direct
+# call on the one receiver each place names; each EditState makes its slot.
+cat >>src/State.swift <<'SWIFT'
+extension EditState {
+    convenience init(fresh: InputMode) { slot = EvidenceSlot(previousMode: fresh) }
+    func renewEvidence() { slot.renewEvidence(previousMode: mode) }
+    func retire(leaving: Bool) -> Mark? { renewEvidence(); return nil }
+    func prepared(_ succeeded: Bool) { if !succeeded { self.renewEvidence() } }
+}
+extension Core {
+    func start() { state.renewEvidence() }
+    func finish() { self.state.renewEvidence() }
+    func revokePreview() { state.renewEvidence() }
+}
+SWIFT
+check 0 '0 error(s)'
+cat >>src/State.swift <<'SWIFT'
+extension EditState {
+    func forget() { renewEvidence() }
+    func renewEvidence(_ other: EditState) { other.slot.renewEvidence(previousMode: mode) }
+    func retire() { let later = { self.renewEvidence() }; later() }
+    func prepared() { func renewEvidence() { slot.renewEvidence(previousMode: mode) }; renewEvidence() }
+    convenience init(shared: EvidenceSlot) { slot = shared }
+}
+extension Core {
+    func midway() { state.renewEvidence() }
+    func start(_ other: EditState) { other.renewEvidence() }
+    func finish() { let s = state; s.renewEvidence() }
+    func revokePreview() { awaitHost(state.renewEvidence) }
+    func activate() { (state).renewEvidence() }
+}
+SWIFT
+check 1 '10 error(s)' 'renew the evidence only by a direct call' 'make the EvidenceSlot in EditState.init' \
+  '(EditState.forget)' '(EditState.renewEvidence)' '(EditState.retire)' '(EditState)' \
+  '(Core.midway)' '(Core.start)' '(Core.finish)' '(Core.revokePreview)' '(Core.activate)'
+cp clean src/State.swift
+# What runs later or elsewhere, a quoted name, and the declarations.
+cat >>src/State.swift <<'SWIFT'
+final class EditState {
+    private let slot: EvidenceSlot = Shared.slot
+    var evidence: EditEvidence { Self.cache ?? slot.current }
+    var shown: InputMode { get { .hiragana } set { func prepared() { renewEvidence() }; prepared() } }
+    deinit { func prepared() { renewEvidence() }; prepared() }
+    func retire(_ leaving: Bool) { var later: Void { renewEvidence() }; _ = later }
+    func retire(_ leaving: Int) { lazy var later: Void = renewEvidence(); _ = later }
+    func read() { let evidence = slot.current; _ = evidence }
+    init(mode: InputMode) { `slot` = Shared.slot }
+}
+extension Core {
+    func midway() { state.`renewEvidence`() }
+}
+SWIFT
+check 1 '8 error(s)' 'hold EditState.slot as `private let slot: EvidenceSlot`' \
+  'declare EditState.evidence as' 'make the EvidenceSlot in EditState.init' \
+  '58: error: renew' '59: error: renew' '60: error: renew' '61: error: renew' '(Core.midway)'
 cp clean src/State.swift
 cat >>src/State.swift <<'SWIFT'
 extension Core {

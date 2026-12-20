@@ -54,50 +54,6 @@ extension Core {
     }
 }
 
-struct EditEvidence {
-    // Two facts with different lifetimes (#257). `privacy` decides what may
-    // be read, sent or learnt: once the operation met protection it stays
-    // private. `protection` is the field as last seen, which a write must
-    // match. Both change only through `adopt`.
-    private(set) var privacy = Protection.normal
-    private(set) var protection = Protection.normal
-    mutating func adopt(_ seen: Protection) {
-        protection = seen
-        if seen == .protected { privacy = .protected }
-    }
-
-    // The evidence a split write rests on. Once invalidated by a change of
-    // protection it never returns within the operation.
-    enum Access { case unobserved, valid(TitiqSplitAccess), invalidated }
-    var access = Access.unobserved
-    var invalidated: Bool {
-        if case .invalidated = access { return true }
-        return false
-    }
-    var splitPath: TitiqSplitPath {
-        guard case .valid(let initial) = access else { return .blocked }
-        return TitiqSplitPathForWrite(initial, protection == .protected)
-    }
-    var selection: DocumentRange?
-    var documentLength: Int?
-    // A new reply drops the proof that belonged to the previous one.
-    var reply: Reply? { didSet { continuedList = nil } }
-    // The shown list a correction poll proved this reply continues
-    // (continuingSuggestion). Set after the reply it belongs to.
-    var continuedList: ListID?
-    var selected: SelectedText?
-    var doubleTap = false
-    var restoring = false
-    var typingTarget: TypingTarget?
-    var protectedMark: DocumentRange?
-    var modeTarget: InputMode?
-    var correctionLength: UInt32 = 0
-    var reconversionCallback: Reply.Callback?
-    var retryTap = false
-    var previousMode: InputMode
-    var registering = false
-}
-
 enum HostResult {
     case settings, observation, recovery, checking(CheckPurpose), selection
     case external, presenting, presentingCandidates(CandidateRequestID), scheduling(ReservationID)
