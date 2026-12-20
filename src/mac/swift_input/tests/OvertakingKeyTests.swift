@@ -34,13 +34,13 @@ struct OvertakingKeyTests {
     func typingOnAfterAChangeEndsTheText(live: Bool, change: Change) throws {
         let rig = try typed(live)
         if change == .clicked { try rig.notify(.click(rig.owner)) }
-        rig.beforeWrite = { rig in
+        rig.beforeWrite = { driver in
             if change == .protected {
                 // Planned again under protection, and overtaken then.
-                rig.document.secure = true
-                rig.beforeWrite = { try $0.press(.text("う"), character: "u") }
+                driver.document.secure = true
+                driver.beforeWrite = { try $0.press(.text("う"), character: "u") }
             } else {
-                try rig.press(.text("う"), character: "u")
+                try driver.press(.text("う"), character: "u")
             }
         }
         try rig.press(.text("い"), character: "i")
@@ -53,9 +53,9 @@ struct OvertakingKeyTests {
     @Test(arguments: [false, true], [false, true])
     func theFirstCharacterIsNotTypedElsewhere(live: Bool, moved: Bool) throws {
         let rig = try CoreRig(FakeDocument("前後", selection: 1..<1), live: live)
-        rig.beforeWrite = { rig in
-            if moved { rig.document.selection = 2..<2 }
-            try rig.press(.text("い"), character: "i")
+        rig.beforeWrite = { driver in
+            if moved { driver.document.selection = 2..<2 }
+            try driver.press(.text("い"), character: "i")
         }
         try rig.press(.text("か"), character: "k")
         #expect(rig.document.text == (moved ? "前後い" : "前い後") && rig.document.markedText == "い")
@@ -66,9 +66,9 @@ struct OvertakingKeyTests {
     @Test(arguments: [false, true])
     func aThirdKeyStillEndsTheTextOnce(live: Bool) throws {
         let rig = try typed(live)
-        rig.beforeWrite = { rig in
-            rig.beforeWrite = { try $0.press(.text("え"), character: "e") }
-            try rig.press(.text("う"), character: "u")
+        rig.beforeWrite = { driver in
+            driver.beforeWrite = { try $0.press(.text("え"), character: "e") }
+            try driver.press(.text("う"), character: "u")
         }
         try rig.press(.enter)
         #expect(rig.document.text == "前かりえ後" && rig.document.markedText == "え")
@@ -82,11 +82,11 @@ struct OvertakingKeyTests {
     func aChangeBeforeTheEndKeepsTheText(live: Bool, protects: Bool) throws {
         let rig = try typed(live)
         var inner: Disposition?
-        rig.beforeWrite = { rig in
-            rig.beforeWrite = {
+        rig.beforeWrite = { driver in
+            driver.beforeWrite = {
                 if protects { $0.document.secure = true } else { $0.document.selection = 1..<1 }
             }
-            inner = try rig.key(.character, character: "u")
+            inner = try driver.key(.character, character: "u")
         }
         try rig.press(.enter)
         #expect(inner == .consumed && rig.document.text == "前かり後" && rig.document.mark == 1..<3)
