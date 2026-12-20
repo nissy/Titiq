@@ -38,7 +38,7 @@ has HostCalls.mm 'TRACE_END("mark", "range=%@", NSStringFromRange(*outRange));'
 has HostCalls.mm 'TRACE_END("setMark", "length=%lu'
 has HostCalls.mm 'TRACE_BEGIN("setMark");'
 has HostCalls.mm 'TRACE_BEGIN("insert");'
-has Contracts.swift 'case prepareUndo(UInt64), undo(UInt64)'
+has Request.swift 'case prepareUndo(UInt64), undo(UInt64)'
 has Contracts.swift 'enum WriteAction: Sendable {'
 has Contracts.swift 'var attempted: Bool { ![.notAttempted, .unproven, .protectionChanged].contains(self) }'
 # Every word an event is traced as is either an initial or a result kind in

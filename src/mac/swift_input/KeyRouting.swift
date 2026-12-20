@@ -60,6 +60,7 @@ extension Core {
         guard let result = reply.result else { return finish(frame) }
         advanceContext(within: frame)
         facts.reply = reply
+        facts.fallOutOfStep()
         let (action, held) = holding(.commit(result.text))
         return write(action, frame, then: .present, held: held)
     }

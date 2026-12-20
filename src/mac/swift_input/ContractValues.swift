@@ -19,34 +19,6 @@ struct FieldCapabilities: OptionSet, Sendable {
     static let suppressSuggestion = Self(rawValue: 1 << 5)
 }
 
-struct RequestContext: Sendable {
-    enum Text: Equatable, Sendable {
-        case normal(preceding: String?, correctionPreceding: String?)
-        case protected
-    }
-
-    let settings: InputSettings
-    let capabilities: FieldCapabilities
-    let text: Text
-    // A host declaration about learning is independent of document access.
-    let privateInput: Bool?
-
-    init(settings: InputSettings, capabilities: FieldCapabilities, text: Text, privateInput: Bool?) {
-        self.settings = settings
-        self.capabilities = capabilities
-        self.privateInput = privateInput
-        switch text {
-        case .protected:
-            self.text = .protected
-        case .normal(let preceding, let correction):
-            // Keep an explicit empty prefix at the start of a document.
-            let readable = capabilities.contains([.selectedRange, .surroundingText])
-            self.text = .normal(preceding: readable ? preceding : nil,
-                                correctionPreceding: readable && settings.correctionContext ? correction : nil)
-        }
-    }
-}
-
 // The mark reported by the client can start at the end of the actual text.
 // Only an independently checked original range can anchor a subsequent write.
 struct WriteAnchor: Sendable {
