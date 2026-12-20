@@ -770,6 +770,14 @@ Start in [session.cc](../src/session/session.cc).
   spelling corrections shown (each keeps its surface) and English kept as a
   candidate only. Learning a choice starts from `PrepareLiveChoiceForLearning`
   (`EngineConverter::HasLiveChoices`).
+- **Uppercase romaji ([#419](https://github.com/nissy/Titiq/issues/419)).**
+  In both live and Space conversion, keep the Japanese word if the proposed
+  replacement is its reading written in uppercase romaji. For example,
+  成果の stays 成果の and イケア stays イケア. Compare the content word's
+  reading, so both seika and seica work. The check ends on the last accepted
+  sentence. This leaves the ordinary candidates, user choices and learned
+  spellings available, and records no rejection on the user's behalf.
+  See `WouldRomanizeJapanese` and the two `zenz_keep_japanese` editor tests.
 - **Kanji words in a check.** The conversions of a check take a
   `SurfacePrefixConstraint`. For a reading of eight characters or fewer
   without preceding text, `keep_kanji_words` makes `ImmutableConverter`

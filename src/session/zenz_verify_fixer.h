@@ -54,7 +54,7 @@ float ZenzVerifyTotal(const std::vector<zenz::ZenzTokenInfo>& tokens);
 // Ends (see Stop) when Zenz agrees with the sentence, after kMaxFixes fixes,
 // when a fix asks for the same surface prefix again, when Mozc has no path
 // with Zenz's characters (the sentence stays as it is), when the fixed
-// sentence would change a Kanji word of Mozc's into kana, or when Zenz likes
+// sentence would replace a word we keep, or when Zenz likes
 // the fixed sentence less than the one before (that one is kept).
 class ZenzVerifyFixer {
  public:
@@ -90,8 +90,8 @@ class ZenzVerifyFixer {
     std::string value;
     // Mozc had a path with the surface prefix and converted along it.
     bool applied = false;
-    // The path would have put kana in place of a Kanji word of Mozc's own
-    // path, so the conversion kept Mozc's path.
+    // The path would replace a protected word with kana or uppercase
+    // romaji. Keep the sentence being checked.
     bool kept_word = false;
     // See ZenzProtectedRanges, in `value`.
     ZenzProtectedRanges protected_ranges;

@@ -57,6 +57,7 @@
 #include "absl/time/clock.h"
 #include "absl/time/time.h"
 #include "base/clock.h"
+#include "base/strings/japanese.h"
 #include "base/strings/unicode.h"
 #include "base/util.h"
 #include "composer/composer.h"
@@ -4892,6 +4893,84 @@ void Session::PendingZenzLiveCorrection::BeginVerification(
   verify_fixer.emplace(mozc_value, confidence_margin, std::move(ranges));
 }
 
+namespace {
+
+// Both ZenzSegment and ConversionForCheck::Segment carry the content word.
+// Locate it on each side: a segment may include a prefix and a particle.
+// Reading offsets are bytes, user_ranges count characters in the result.
+struct CheckedWord {
+  absl::string_view key;
+  absl::string_view value;
+  size_t key_start;
+  size_t value_start;
+};
+
+CheckedWord WordInSegment(const auto& segment, size_t key_offset,
+                          size_t value_offset) {
+  const size_t k = segment.key.find(segment.content_key);
+  const size_t v = segment.value.find(segment.content_value);
+  if (segment.content_key.empty() || segment.content_value.empty() ||
+      k == std::string::npos || v == std::string::npos) {
+    return {segment.key, segment.value, key_offset, value_offset};
+  }
+  return {segment.content_key, segment.content_value, key_offset + k,
+          value_offset +
+              Util::CharsLen(absl::string_view(segment.value).substr(0, v))};
+}
+
+// Word boundaries can move during conversion. Look at the original content
+// words overlapping this reading, so the の in Kojimaの alone never counts.
+bool ReplacesJapanese(const CheckedWord& word,
+                      const std::vector<engine::ZenzSegment>& original) {
+  size_t offset = 0;
+  for (const auto& segment : original) {
+    if (offset >= word.key_start + word.key.size()) {
+      break;
+    }
+    const CheckedWord prior = WordInSegment(segment, offset, 0);
+    offset += segment.key.size();
+    if (prior.key_start < word.key_start + word.key.size() &&
+        word.key_start < prior.key_start + prior.key.size() &&
+        ContainsJapaneseScriptSignal(prior.value)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+}  // namespace
+
+// Compare with the original conversion even after an intermediate fix.
+// Use the reading so せいか typed as seika, seica or kana works alike.
+bool Session::PendingZenzLiveCorrection::WouldRomanizeJapanese(
+    const engine::ConversionForCheck& fix) const {
+  if (sentence_segments.empty()) {
+    return false;
+  }
+  size_t key_offset = 0;
+  size_t value_offset = 0;
+  for (const auto& segment : fix.segments) {
+    const CheckedWord word = WordInSegment(segment, key_offset, value_offset);
+    key_offset += segment.key.size();
+    value_offset += Util::CharsLen(segment.value);
+    const std::string ascii = japanese::FullWidthAsciiToHalfWidthAscii(word.value);
+    if (ascii.empty() || !Util::IsUpperAscii(ascii) ||
+        japanese::RomanjiToHiragana(absl::AsciiStrToLower(ascii)) != word.key) {
+      continue;
+    }
+    // Don't override a choice, including a learned or pinned spelling.
+    const bool chosen = std::any_of(
+        fix.user_ranges.begin(), fix.user_ranges.end(), [&](const auto& range) {
+          return range.first <= word.value_start &&
+                 range.second >= word.value_start + ascii.size();
+        });
+    if (!chosen && ReplacesJapanese(word, sentence_segments.front().second)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 Session::PendingZenzLiveCorrection
 Session::PendingZenzLiveCorrection::ConversionRequestOnly() const {
   PendingZenzLiveCorrection kept;
@@ -5700,7 +5779,12 @@ bool Session::AdvanceZenzVerifyCorrection(commands::Command* command) {
             ZenzVerifyProtectedRanges(*converted);
         result.applied = outcome == SurfacePrefixOutcome::kApplied;
         result.kept_word = outcome == SurfacePrefixOutcome::kKeptWord;
-        if (result.applied) {
+        if (result.applied && check.WouldRomanizeJapanese(*converted)) {
+          // End the check on the preceding sentence. This is not a user
+          // rejection and must not enter the rejection history.
+          result.kept_word = true;
+          result.applied = false;
+        } else if (result.applied) {
           result.applied = TakeZenzFixUnlessTurnedDown(
               fixer.sentence(), *converted, &check);
         }

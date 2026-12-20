@@ -309,8 +309,7 @@ void ZenzVerifyFixer::OnConverted(const ConversionResult& result) {
   const std::string prefix = std::move(pending_text_);
   pending_text_.clear();
   if (result.kept_word) {
-    // Zenz's way needs kana in place of a Kanji word of Mozc's: the word
-    // stays, and so does the rest.
+    // Keep the preceding sentence, including any earlier accepted fixes.
     Finish(Stop::kKeptWord);
     return;
   }
