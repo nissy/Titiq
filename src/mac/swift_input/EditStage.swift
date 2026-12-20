@@ -144,9 +144,10 @@ enum EditStage {
     }
 
     // What a second user edit owes this stage before it may go on
-    // (Core.beginReplacement). A stage not yet prepared declines without any
-    // change; a ready one goes on without retiring anything; any other
-    // retires its operation first (#360).
+    // (Core.beginReplacement). A stage not prepared, still preparing or
+    // awaiting its reset declines without any change; a ready one goes on
+    // without retiring anything; any other retires its operation first
+    // (#360).
     @MainActor
     func replacement(_ evidence: EditEvidence) -> ReplacementPlan {
         switch self {
