@@ -6,7 +6,8 @@ import Testing
 import TitiqReplyFixture
 @testable import TitiqInput
 
-// A mark left behind by a replay that failed.
+// A mark left behind by a replay that failed. The application's edits use
+// UTF-16 positions, independently of the range it reports to IMK.
 @MainActor
 protocol InterruptedFixture {}
 

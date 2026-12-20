@@ -4,7 +4,9 @@
 import Testing
 @testable import TitiqInput
 
-// A split reply over a shown mark.
+// A split reply over a shown mark. mozc_imk_input_controller_test.mm injects
+// the same interruptions through MockClient: keep both suites' callback timing
+// and next-key checks in sync.
 @MainActor
 protocol SplitFixture {}
 

@@ -7,9 +7,11 @@ import TitiqReplyFixture
 
 // The old controller gives up a reconversion, an undo and a pair of Kana
 // presses once the context it began with has changed. A submit, a repeated
-// activation and a key for the application all change it. The converter drops
-// the words before the caret when the revision changes and the application
-// gives no text; a commit by Titiq keeps it.
+// activation and a key for the application all change it, and so does any input
+// that can move the caret away from Titiq's commit, such as a click
+// (KeysThatGoToTheApplicationChangeTheRevision). The converter drops the words
+// before the caret when the revision changes and the application gives no text;
+// the commit itself keeps it.
 @MainActor
 struct ContextChangeTests: UndoFixture {
     enum Between: CaseIterable {

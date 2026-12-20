@@ -6,8 +6,8 @@ import Testing
 
 // commitComposition in the old controller advances the context, which ends the
 // permission to undo at every step that still has only the committed word. It
-// is ignored only while insertText runs; before or after that call the commit
-// itself goes on.
+// is ignored only while insertText runs. Before or after that call it ends the
+// right to undo the commit, which itself goes on.
 // The old controller also lost the key being handled. This receiver keeps it,
 // as submitDuringInitialObservationKeepsTheFirstKey requires.
 @MainActor

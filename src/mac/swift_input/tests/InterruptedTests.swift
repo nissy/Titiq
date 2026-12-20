@@ -4,8 +4,7 @@
 import Testing
 @testable import TitiqInput
 
-// Cases from mozc_imk_input_controller_test.mm at 1c4a350f6. All host
-// edits below use UTF-16 positions independently of the IMK range report.
+// Cases from mozc_imk_input_controller_test.mm at 1c4a350f6.
 @MainActor
 struct InterruptedTests: InterruptedFixture {
     // #259: hiding the window of an interrupted mark keeps its edit, so a

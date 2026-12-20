@@ -4,6 +4,15 @@
 import Testing
 @testable import TitiqInput
 
+private extension FakeDocument {
+    // The application's own edit of the selection; its mark stays.
+    func rewrite(at selected: Range<Int>, keeping mark: Range<Int>?, selecting selection: Range<Int>) throws {
+        try replace("新", at: selected)
+        self.mark = mark
+        self.selection = selection
+    }
+}
+
 // The user comes back to an interrupted mark with a selection elsewhere.
 @MainActor
 struct SeparateSelectionTests {
@@ -64,18 +73,12 @@ struct SeparateSelectionTests {
             }
         }
 
-        private func rewrite(selecting selection: Range<Int>) throws {
-            try doc.replace("新", at: selected)
-            doc.mark = priorMark
-            doc.selection = selection
-        }
-
         // The application rewrites the selection as its mark is next asked for.
         func rewriteAtTheNextMarkQuery(_ rig: CoreRig) {
-            doc.onMarkRead = { [unowned rig, unowned doc] in
+            doc.onMarkRead = { [unowned rig, unowned doc, host, selected, priorMark] in
                 doc.onMarkRead = nil
                 #expect(rig.log.contains(.key) == (host == .changeDuringCheck))
-                do { try rewrite(selecting: 5..<5) } catch { Issue.record(error) }
+                do { try doc.rewrite(at: selected, keeping: priorMark, selecting: 5..<5) } catch { Issue.record(error) }
             }
         }
 
@@ -83,7 +86,7 @@ struct SeparateSelectionTests {
         func changeDuringSend(_ rig: CoreRig) throws {
             switch host {
             case .moved: doc.selection = 5..<5
-            case .rewritten: try rewrite(selecting: selected)
+            case .rewritten: try doc.rewrite(at: selected, keeping: priorMark, selecting: selected)
             case .changeDuringCheck: rewriteAtTheNextMarkQuery(rig)
             case .lostSupport: doc.capabilities.remove(.explicitReplacement)
             case .reactivate: try rig.activate(doc)

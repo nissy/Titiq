@@ -5,9 +5,7 @@ import Testing
 @testable import TitiqInput
 
 // What arrives while a split is written: another field or controller, a
-// second activation, a request. mozc_imk_input_controller_test.mm injects the
-// same interruptions through MockClient. Keep both suites' callback timing
-// and next-key checks in sync.
+// second activation, a request.
 @MainActor
 struct SplitReentryTests: SplitFixture {
     @Test(arguments: [false, true])
