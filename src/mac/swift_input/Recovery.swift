@@ -91,18 +91,10 @@ extension Core {
         if endMark(reported, for: mark) {
             return discardSession(frame, then: frame.key == nil ? .finish : .route)
         }
-        if facts.privacy == .protected {
-            guard !mark.anchored else {
-                recover(mark)
-                return discardSession(frame, then: frame.isTyping ? .resume : .finish)
-            }
-            // Only a report as long as the mark can be its place.
-            if mark.range == nil {
-                var seen = mark
-                seen.reported = nil
-                if case .value(let range) = reported, range.length == mark.text.utf16.count { seen.reported = range }
-                reconciled(seen)
-            }
+        // Neither the text nor, for one made there, the place can be checked.
+        if mark.anchored, facts.privacy == .protected || mark.neverPlaced {
+            recover(mark)
+            return discardSession(frame, then: frame.isTyping ? .resume : .finish)
         }
         // An uninterrupted edit is owned by the application until it reports
         // a zero length. The reported text and length can lag several keys.
@@ -210,12 +202,10 @@ extension Core {
     }
 
     func restoreFailed(_ frame: InputContext) -> Step {
-        guard !facts.restoring, facts.typingTarget == nil, let shown = phase.mark else { return finish(frame) }
+        guard !facts.restoring, facts.typingTarget == nil, let mark = phase.mark else { return finish(frame) }
         if facts.splitPath == .blocked { return interruptRecovery(frame) }
         facts.restoring = true
-        recover(shown)
-        // Read again: entering recovery places it.
-        guard let mark = phase.mark else { return finish(frame) }
+        recover(mark)
         return finishInterruptedMark(mark, frame)
     }
 

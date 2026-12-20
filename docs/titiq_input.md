@@ -556,6 +556,7 @@ the failed request, check the mark before attempting to finish it.
 | The app has already finished the mark | Keep its current selection and process the new key there. Never insert the old word again. |
 | Protection has ended and the mark is readable | Check the selection and range around the read. Finish what the app now contains once, including edits made in the app. |
 | Protection remains on | Ask only for the marked range. Finish the displayed text only if the start and length still match. Never query the selection or document text. |
+| The mark was made under protection | Its start was never proven, and the app may report its caret there. Compare only the length, name no place, and let the displayed text take the place of the mark as an ordinary commit does, also once protection has ended ([#401](https://github.com/nissy/Titiq/issues/401)). |
 | There is too little information to identify the mark | Let the app handle the key. Do not guess a replacement range or apply a new conversion to the old mark. |
 | The input field changes or a new edit takes over | Keep the newer edit. Do not send a second commit to the converter. |
 

@@ -10,12 +10,6 @@ struct Mark {
     let version: EditVersion
     let text: String
     var range: DocumentRange?
-    // Where the application last reported this mark while the field was
-    // protected. Ordinary writes do not use it: recovery alone does, for a
-    // mark of no known range, and only if the report is still the same. It
-    // belongs to the mark, not to the operation that read it: that operation
-    // can be interrupted, and the next write makes a new mark (#401).
-    var reported: DocumentRange?
     let protection: Protection
     let selection: MarkedRange
     let styling: MarkStyle
@@ -33,6 +27,10 @@ struct Mark {
         case restored(length: Int, inferred: DocumentRange?)
     }
 
+    // Made in a protected field: where it stands was never proven, and what
+    // the application reports may be its caret (#401).
+    var neverPlaced: Bool { range == nil && protection == .protected }
+
     var original: Committed? {
         guard case .preview(let value, _) = undo else { return nil }
         return value
@@ -46,13 +44,6 @@ struct Mark {
         case .preview(_, let caret), .restored(_, let caret): return caret
         case nil: return nil
         }
-    }
-
-    // As recovery looks for it.
-    var placed: Mark {
-        var mark = self
-        if range == nil { mark.range = reported }
-        return mark
     }
 
     mutating func releaseOriginal() {

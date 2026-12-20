@@ -223,7 +223,7 @@ extension EditState {
 
     // Only Core.enterRecovery calls this, as candidates and the reservation
     // expire with it (#237); the state lint checks the caller.
-    func enterRecovery(_ mark: Mark) { stage = .ready(.recovering(mark.placed)) }
+    func enterRecovery(_ mark: Mark) { stage = .ready(.recovering(mark)) }
 
     // A click moves the caret: what is shown or being prepared must be proven again.
     func requireProof() {
@@ -282,5 +282,5 @@ extension EditState {
     func leaveField() { stage = .ready(.idle(nil)) }
 
     // A field comes back to the mark it left (Core.activate, #353).
-    func restoreInterrupted(_ mark: Mark) { stage = .ready(.recovering(mark.placed)) }
+    func restoreInterrupted(_ mark: Mark) { stage = .ready(.recovering(mark)) }
 }

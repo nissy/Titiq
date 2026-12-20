@@ -90,8 +90,15 @@ extension HostAdapter {
     // A previously anchored mark may have been edited by the application.
     static func resolveProtectedMark(_ report: ObservedRange, query: RecoveryQuery) -> RecoveryResult {
         if EditProof.noMark(report) { return .ended(report) }
-        guard case .value(let span) = report, span == query.mark.range,
-              span.length == query.mark.text.utf16.count else { return .unresolved }
+        guard case .value(let span) = report, span.length == query.mark.text.utf16.count else { return .unresolved }
+        // A mark made in a protected field never had a proven place, and an
+        // application can report its caret as the place: name none. Its own
+        // text takes the place of the mark, as an ordinary commit does (#239,
+        // #401).
+        guard let proven = query.mark.range else {
+            return .commit(query.mark.text, replacing: nil, held: nil, observed: .protected(mark: report))
+        }
+        guard span == proven else { return .unresolved }
         if query.mark.anchored {
             return query.interrupted ? .endProtected(span) : .unresolved
         }
@@ -147,7 +154,8 @@ extension HostAdapter {
     private func finishAnchoredMark(_ query: RecoveryQuery, client: AnyObject,
                                     current: () -> Bool) -> RecoveryResult? {
         let old = query.mark
-        guard capabilities.contains(.selectedRange), let range = old.range else { return .unresolved }
+        guard capabilities.contains(.selectedRange) else { return .unresolved }
+        guard let range = old.range else { return query.mark.neverPlaced ? nil : .unresolved }
         let result = anchoredStatus(client, old.span(at: range), current: current)
         guard current() else { return .interrupted }
         switch result.status {
@@ -303,7 +311,7 @@ private struct CompositionProbe {
         }
         let length = marked?.length ?? count
         guard let start else {
-            return !query.interrupted && length == count ? finish(shown) : missing
+            return (!query.interrupted || query.mark.neverPlaced) && length == count ? finish(shown) : missing
         }
         guard let range = DocumentRange(location: start, length: length) else {
             return missing
