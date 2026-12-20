@@ -5,8 +5,9 @@ import Foundation
 import Testing
 @testable import TitiqInput
 
-// HostAdapter.readText: what a field's answer for a range proves about its
-// text, and when the range may be read again in pieces (#282, #360).
+// HostAdapter.readText and the checks on it: what a field's answer for a range
+// proves about its text, and when the range may be read again in pieces
+// (#282, #360).
 @MainActor
 struct ReadTextTests {
     // #282: the range the application names for its text. A missing answer
@@ -83,5 +84,74 @@ struct ReadTextTests {
         }
         #expect(read == .unreadable)
         #expect(client.reads.count == changed)
+    }
+
+    @Test func longerRestoredReadUsesEarlierReadLimitAndTheOriginalRange() throws {
+        let client = ProofClient()
+        let host = try client.preparedHost()
+        client.document = "前にほん後"
+        client.mark = NSRange(location: 4, length: 3)
+        client.selection = NSRange(location: 1, length: 3)
+        client.limit = 2
+        let span = try #require(DocumentRange(location: 1, length: 3))
+        let valid = host.verify(client, .init(range: span, text: "にほん", knownLength: 2), protection: .normal) { true }
+        #expect(valid == .current)
+        #expect(client.reads.map(\.length) == [3, 2, 1])
+        #expect(client.reads.map(\.location) == [1, 1, 3])
+        client.onRead = { [weak client] in client?.selection = NSRange(location: 5, length: 0) }
+        let changed = host.verify(client, .init(range: span, text: "にほん", knownLength: 2), protection: .normal) { true }
+        #expect(changed == .unavailable)
+    }
+
+    // A piece of the restored read never ends between the halves of a
+    // surrogate pair: it stops before the lead and the next one starts there.
+    @Test func restoredReadKeepsASurrogatePairInOnePiece() throws {
+        let client = ProofClient()
+        let host = try client.preparedHost()
+        client.document = "前あ😀後"
+        client.mark = NSRange(location: 4, length: 3)
+        client.selection = NSRange(location: 1, length: 3)
+        client.limit = 2
+        let span = try #require(DocumentRange(location: 1, length: 3))
+        let valid = host.verify(client, .init(range: span, text: "あ😀", knownLength: 2), protection: .normal) { true }
+        #expect(valid == .current)
+        #expect(client.reads.map(\.length) == [3, 1, 2])
+        #expect(client.reads.map(\.location) == [1, 1, 2])
+    }
+
+    @Test func adjacentMatchingWordCannotProveTheOriginalMark() throws {
+        let client = ProofClient()
+        let host = try client.preparedHost()
+        let original = try #require(DocumentRange(location: 1, length: 2))
+        client.document = "前東京日本"
+        client.mark = NSRange(location: 3, length: 2)
+        let valid = host.verify(client, .init(range: original, text: "日本"), protection: .normal) { true }
+        #expect(valid == .changed)
+        #expect(client.reads == [NSRange(location: 1, length: 2)])
+    }
+
+    @Test func anAnchoredEditRejectsUnreadableOrChangedText() throws {
+        let client = ProofClient()
+        let host = try client.preparedHost()
+        client.limit = 0
+        client.mark = NSRange(location: 1, length: 2)
+        let span = try #require(DocumentRange(location: 1, length: 2))
+        let resuming = host.verify(client, .init(range: span, text: "日本"), protection: .normal) { true }
+        #expect(resuming == .unavailable)
+        #expect(client.reads.count == 1)
+        client.limit = 2
+        client.document = "前東京後"
+        let changed = host.verify(client, .init(range: span, text: "日本"), protection: .normal) { true }
+        #expect(changed == .changed)
+    }
+
+    @Test func selectionMovementDuringReadInvalidatesReconversion() throws {
+        let client = ProofClient()
+        let host = try client.preparedHost()
+        client.selection = NSRange(location: 1, length: 2)
+        client.onRead = { [weak client] in client?.selection = NSRange(location: 3, length: 0) }
+        let read = host.selection(client, protection: .normal) { true }
+        #expect(read == .unavailable)
+        #expect(client.reads.count == 1)
     }
 }

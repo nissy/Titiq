@@ -6,8 +6,8 @@ import Testing
 
 // The product's Executor on a ProofClient, for tests of what crosses the SDK
 // boundary. Core, the clock, the settings and the log are the rig's, and of
-// its hooks only duringSend runs here, in a key. The converter answers only a
-// key, with the replies of the run, and a reset. Any other effect stops the
+// its hooks only duringSend runs here. The converter answers a key and its
+// probe, with the replies of the run, and a reset. Any other effect stops the
 // run before it happens, and the run throws.
 @MainActor
 final class ProofHost: ExecutorHost {
@@ -29,6 +29,8 @@ final class ProofHost: ExecutorHost {
     let client: ProofClient
     // In the order their calls returned: a nested write before its outer one.
     private(set) var writes: [Write] = []
+    // Set by a test that interrupts a request before it is sent.
+    var mayCancel = false
     private lazy var executor = Executor(host: self, core: rig.core)
     private var runs: [Run] = []
 
@@ -38,7 +40,7 @@ final class ProofHost: ExecutorHost {
     }
 
     // Every reply must be used, unless the field keeps the key for itself.
-    func run(_ event: Event.Kind, _ replies: Reply...) throws -> Disposition? {
+    func run(_ event: Event.Kind, _ replies: [Reply] = []) throws -> Disposition? {
         let run = Run(replies)
         runs.append(run)
         defer { runs.removeLast() }
@@ -46,12 +48,12 @@ final class ProofHost: ExecutorHost {
         // The executor does not own its host.
         let answer = withExtendedLifetime(self) { executor.run(event, client) }
         if let error = run.error { throw error }
-        guard run.replies.isEmpty || answer == .passThrough else { throw CoreRig.Failure.unusedReply }
+        guard run.replies.isEmpty || answer == .passThrough || mayCancel else { throw CoreRig.Failure.unusedReply }
         return answer
     }
 
     func key(_ text: String) throws -> Disposition? {
-        try run(.key(rig.owner, .character), scriptedReply(text))
+        try run(.key(rig.owner, .character), [scriptedReply(text)])
     }
 
     var secureInput: () -> Bool { rig.secureInput }
@@ -78,11 +80,11 @@ final class ProofHost: ExecutorHost {
             rig.log.append(.reset)
             reply = scriptedReply()
         } else {
-            rig.log.append(.key)
+            if case .testKey = request.kind { rig.log.append(.testKey) } else { rig.log.append(.key) }
             reply = run.replies.removeFirst()
         }
         _ = rig.accept(reply, for: request)
-        if case .key = request.kind, let hook = rig.duringSend {
+        if let hook = rig.duringSend {
             rig.duringSend = nil
             do { try hook(rig) } catch { run.error = error }
         }
@@ -109,8 +111,9 @@ final class ProofHost: ExecutorHost {
             run.target = nil
             writes.append(Write(target: target, outcome: outcome))
         }
-        // No test here interrupts a request before it is sent.
-        if case .completed(_, .server(_, .cancelledBeforeCall)) = kind { run.error = CoreRig.Failure.invalidRequest }
+        if !mayCancel, case .completed(_, .server(_, .cancelledBeforeCall)) = kind {
+            run.error = CoreRig.Failure.invalidRequest
+        }
         run.steps += 1
         if run.steps > 32 { run.error = CoreRig.Failure.unterminated }
         if case .perform(let effect) = step {
@@ -133,7 +136,7 @@ final class ProofHost: ExecutorHost {
         case .send(let request):
             switch request.kind {
             case .resetContext: return true
-            case .key: return !run.replies.isEmpty
+            case .key, .testKey: return !run.replies.isEmpty
             default: return false
             }
         case .check, .readSelection, .schedule, .external: return false

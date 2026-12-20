@@ -60,24 +60,6 @@
   "value": 266
  },
  {
-  "file": "src/mac/swift_input/tests/EditProofTests.swift",
-  "rule": "file_length",
-  "text": "",
-  "value": 770
- },
- {
-  "file": "src/mac/swift_input/tests/EditProofTests.swift",
-  "rule": "function_body_length",
-  "text": "func changingTheTargetDuringContextQueriesCancelsTheUnsentKey(live: Bool, point: ReadPoint) throws {",
-  "value": 55
- },
- {
-  "file": "src/mac/swift_input/tests/EditProofTests.swift",
-  "rule": "type_body_length",
-  "text": "struct EditProofTests {",
-  "value": 491
- },
- {
   "file": "src/mac/swift_input/tests/GeneratedSequenceTests.swift",
   "rule": "cyclomatic_complexity",
   "text": "private func replay(_ strokes: [Stroke], live: Bool) throws -> Mismatch? {",
