@@ -53,7 +53,6 @@ final class EditEvidence {
     var doubleTap = false
     var restoring = false
     var typingTarget: TypingTarget?
-    var protectedMark: DocumentRange?
     var modeTarget: InputMode?
     var correctionLength: UInt32 = 0
     var reconversionCallback: Reply.Callback?

@@ -96,8 +96,13 @@ extension Core {
                 recover(mark)
                 return discardSession(frame, then: frame.isTyping ? .resume : .finish)
             }
-            if mark.range == nil, case .value(let range) = reported,
-               range.length == mark.text.utf16.count { facts.protectedMark = range }
+            // Only a report as long as the mark can be its place.
+            if mark.range == nil {
+                var seen = mark
+                seen.reported = nil
+                if case .value(let range) = reported, range.length == mark.text.utf16.count { seen.reported = range }
+                reconciled(seen)
+            }
         }
         // An uninterrupted edit is owned by the application until it reports
         // a zero length. The reported text and length can lag several keys.
@@ -197,7 +202,6 @@ extension Core {
     // session has already dropped the old history, so do not send Submit.
     func interruptRecovery(_ frame: InputContext) -> Step {
         guard var mark = phase.mark else { return finish(frame) }
-        if mark.range == nil { mark.range = facts.protectedMark }
         // A sample taken before a protection change cannot attest to the
         // spelling still inside that mark.
         mark.anchored = true
@@ -206,11 +210,12 @@ extension Core {
     }
 
     func restoreFailed(_ frame: InputContext) -> Step {
-        guard !facts.restoring, facts.typingTarget == nil, var mark = phase.mark else { return finish(frame) }
+        guard !facts.restoring, facts.typingTarget == nil, let shown = phase.mark else { return finish(frame) }
         if facts.splitPath == .blocked { return interruptRecovery(frame) }
         facts.restoring = true
-        if mark.range == nil { mark.range = facts.protectedMark }
-        recover(mark)
+        recover(shown)
+        // Read again: entering recovery places it.
+        guard let mark = phase.mark else { return finish(frame) }
         return finishInterruptedMark(mark, frame)
     }
 
