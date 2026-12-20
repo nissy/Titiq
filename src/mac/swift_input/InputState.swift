@@ -328,9 +328,10 @@ final class Core {
         return detach
     }
 
-    private func revokePreview(_ offered: EditPhase) {
-        guard case .writing(_, _, let write, _) = state.stage,
-              write.plan.verification == .undoPreview, var mark = offered.mark else { return }
+    // The undo preview being written is withdrawn: its mark, the one the
+    // stage offered (EditStage.repeatActivation), goes back to recovery.
+    private func revokePreview(_ offered: Mark) {
+        var mark = offered
         retire(answer: .consumed)
         mark.anchored = true
         enterRecovery(mark)

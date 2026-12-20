@@ -157,7 +157,9 @@ enum EditStage {
         case .unprepared, .awaitingReset: return .prepareAgain
         case .sending(_, let call) where call.request.typingTarget != nil: return .prepareAgain
         case .writing(_, let offered, let write, _) where write.plan.verification == .undoPreview:
-            return .revoke(offered)
+            // A preview with no mark has nothing to withdraw.
+            guard let mark = offered.mark else { return .hold }
+            return .revoke(mark)
         case .ready, .preparing, .host, .sending, .confirmingUndo, .planned, .writing:
             return isCheckingMark ? .hold : .advance
         }
@@ -232,7 +234,7 @@ enum ReplacementPlan {
 // What a second activation of the same field does (EditStage.repeatActivation).
 enum RepeatActivation {
     case prepareAgain
-    case revoke(EditPhase)
+    case revoke(Mark)
     case advance
     case hold
 }
