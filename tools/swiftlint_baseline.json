@@ -120,12 +120,6 @@
   "value": 13
  },
  {
-  "file": "src/mac/swift_input/KeyRouting.swift",
-  "rule": "cyclomatic_complexity",
-  "text": "func route(_ frame: InputContext) -> Step {",
-  "value": 12
- },
- {
   "file": "src/mac/swift_input/MozcLink.swift",
   "rule": "cyclomatic_complexity",
   "text": "func classify(_ event: NSEvent, mode: InputMode) -> KeyKind? {",

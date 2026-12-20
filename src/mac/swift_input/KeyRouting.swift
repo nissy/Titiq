@@ -41,17 +41,9 @@ extension Core {
     func route(_ frame: InputContext) -> Step {
         switch frame.trigger {
         case .activate, .click: return redisplay(frame)
-        case .cursor: return finish(frame)
+        case .cursor, .deactivate: return finish(frame)
         case .registerWord: return registerWord(frame)
-        case .toolResult(let reply):
-            guard let result = reply.result else { return finish(frame) }
-            // A tool's text did not come from the converter: the caret
-            // leaves what Titiq committed, as with a key to the application.
-            advanceContext(within: frame)
-            facts.reply = reply
-            let (action, held) = holding(.commit(result.text))
-            return write(action, frame, then: .present, held: held)
-        case .deactivate: return finish(frame)
+        case .toolResult(let reply): return applyToolResult(reply, frame)
         case .submit: return phase.mark == nil ? finish(frame) : send(.submit, frame)
         case .mode(let target): return switchMode(target, frame)
         case .reedit: return reedit(frame)
@@ -60,6 +52,16 @@ extension Core {
             return dispatch(correction, frame)
         case .key(let key), .modifier(let key): return routeKey(key, frame)
         }
+    }
+
+    // A tool's text did not come from the converter: the caret leaves what
+    // Titiq committed, as with a key to the application.
+    private func applyToolResult(_ reply: Reply, _ frame: InputContext) -> Step {
+        guard let result = reply.result else { return finish(frame) }
+        advanceContext(within: frame)
+        facts.reply = reply
+        let (action, held) = holding(.commit(result.text))
+        return write(action, frame, then: .present, held: held)
     }
 
     // What each key does, the same for a key and a modifier (#360).
@@ -110,7 +112,10 @@ extension Core {
             return send(.key, frame)
         case .prepareUndo: return preview(reply, frame)
         case .undo: return finish(frame) // Handled by the approval transition.
-        case .turnOn, .mode, .turnOff, .submit: return modeAnswered(reply, kind, succeeded, frame)
+        case .turnOn(let target): return modeAnswered(.turnOn(target), reply, succeeded, frame)
+        case .mode(let target): return modeAnswered(.mode(target), reply, succeeded, frame)
+        case .turnOff: return modeAnswered(.turnOff, reply, succeeded, frame)
+        case .submit: return modeAnswered(.submit, reply, succeeded, frame)
         case .key, .toggleKana, .commitRaw, .correct, .callback, .candidate, .reconvert:
             return converted(reply, kind, succeeded, frame)
         }
@@ -134,16 +139,16 @@ extension Core {
     }
 
     // A change of mode, or a commit the host asked for.
-    private func modeAnswered(_ reply: Reply, _ kind: Request.Kind, _ succeeded: Bool,
+    private func modeAnswered(_ answer: ModeAnswer, _ reply: Reply, _ succeeded: Bool,
                               _ frame: InputContext) -> Step {
-        if case .turnOn(let target) = kind { return send(.mode(target), frame) }
+        if case .turnOn(let target) = answer { return send(.mode(target), frame) }
         if reply.error == .restoreFailed && phase.mark != nil { return restoreFailed(frame) }
-        switch kind {
+        switch answer {
         case .mode(let target):
             mode = target
             return showMode(frame)
         case .turnOff: mode = .direct
-        default: break
+        case .turnOn, .submit: break
         }
         // A host commit cannot carry candidates or an undo target into
         // the field the application may be about to select.
@@ -314,4 +319,13 @@ extension Core {
         case .reset: return discardSession(frame)
         }
     }
+}
+
+// The requests whose answer changes the mode or commits for the host
+// (Core.modeAnswered): only these reach its commit (#360).
+private enum ModeAnswer {
+    case turnOn(InputMode)
+    case mode(InputMode)
+    case turnOff
+    case submit
 }
