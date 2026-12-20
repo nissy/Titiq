@@ -104,22 +104,27 @@ struct ProtectedInterruptionTests {
     }
 
     // A mark that is hidden, or of another length, is not the one Titiq
-    // made: it writes nothing, and the key is the application's (#285).
+    // made: it writes nothing, and the first key is the application's (#285).
     @Test(arguments: [false, true], [ObservedRange.reportedMark(location: 1, length: 1), .unavailable])
     func aMarkNotRecognizedIsNotWritten(live: Bool, report: ObservedRange) throws {
-        let rig = try typed(live, .mark)
-        let document = rig.document
-        try end(rig, .hostCommit, .click)
-        document.reportedMark = report
-        rig.clearLog()
-        #expect(try rig.press(.text("う"), character: "u") == .passThrough)
-        #expect(rig.writes.isEmpty && document.textReads == 0 && document.selectedRangeReads == 0)
+        for (between, stays) in [(false, true), (false, false), (true, true), (true, false)] {
+            let rig = try typed(live, .mark)
+            let document = rig.document
+            if between { try rig.notify(.click(rig.owner)) } else { try end(rig, .hostCommit, .click) }
+            document.secure = stays
+            document.reportedMark = report
+            let reads = document.textReads
+            rig.clearLog()
+            #expect(try rig.press(.text("う"), character: "u") == .passThrough, "\(between) \(stays)")
+            #expect(rig.writes.isEmpty && document.textReads == reads, "\(between) \(stays)")
+        }
     }
 
     // Every key that replaces the mark or the selection by itself ends the
     // mark first; the others leave it, and reach the application.
-    @Test(arguments: [false, true], [KeyKind.space, .return, .delete, .arrow])
+    @Test(arguments: [false, true], [KeyKind.space, .return, .delete, .arrow, .tab, .escape])
     func theNextKeyFollowsTheTextShown(live: Bool, key: KeyKind) throws {
+        let leaves = ![.space, .return, .delete].contains(key)
         for (report, between, stays) in Report.allCases.flatMap({ report in
             [(report, false, true), (report, false, false), (report, true, true), (report, true, false)]
         }) {
@@ -129,11 +134,11 @@ struct ProtectedInterruptionTests {
             if between { try rig.notify(.click(rig.owner)) } else { try end(rig, .hostCommit, .click) }
             document.secure = stays
             rig.clearLog()
-            let answer = key == .arrow ? nil : scriptedReply(consumed: false)
+            let answer = leaves ? nil : scriptedReply(consumed: false)
             #expect(try rig.drive(.key(rig.owner, key), reply: answer, then: nil) == .passThrough, "\(row)")
             #expect(document.text == "前かり後続文", "\(row)")
-            #expect(document.mark == (key == .arrow ? 1..<3 : nil), "\(row)")
-            #expect(rig.writes.count == (key == .arrow ? 0 : 1), "\(row)")
+            #expect(document.mark == (leaves ? 1..<3 : nil), "\(row)")
+            #expect(rig.writes.count == (leaves ? 0 : 1), "\(row)")
         }
     }
 
@@ -225,5 +230,38 @@ struct ProtectedInterruptionTests {
         try rig.activate(document)
         try rig.press(.text("う"), character: "u")
         #expect(document.text == (reported ? "前かり後かりう文" : "前かり後う文"))
+    }
+
+    // Protection ended, typing went on and then the session was lost: the
+    // text at the reported place is not read either.
+    @Test(arguments: [false, true], Report.allCases)
+    func aSessionLostAfterProtectionCopiesNoOtherText(live: Bool, report: Report) throws {
+        let rig = try typed(live, report)
+        let document = rig.document
+        document.secure = false
+        try rig.press(.text("う"), character: "u")
+        let reads = document.textReads
+        let lost = scriptedReply(consumed: nil, sent: false, error: .restoreFailed)
+        #expect(try rig.key(.return, lost) == .consumed)
+        #expect(document.text == "前かりう後続文" && document.mark == nil)
+        #expect(document.textReads == reads)
+    }
+
+    // Protection was met only as the first text was being written, or only
+    // after a field that gives no selection got its mark.
+    @Test(arguments: [false, true], [false, true])
+    func protectionMetOnceIsEnough(live: Bool, ends: Bool) throws {
+        let document = FakeDocument("前後続文", selection: 1..<1)
+        document.secure = ends
+        if !ends { document.capabilities.remove(.selectedRange) }
+        let rig = try CoreRig(document, live: live)
+        if ends { rig.beforeWrite = { $0.document.secure = false } }
+        try rig.press(.text("かり"))
+        rig.beforeWrite = nil
+        try #require(document.text == "前かり後続文" && document.mark == 1..<3)
+        if !ends { document.secure = true }
+        try end(rig, .enter, .click)
+        try rig.press(.text("う"), character: "u")
+        #expect(document.text == "前かりう後続文" && document.markedText == "う")
     }
 }

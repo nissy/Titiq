@@ -234,6 +234,9 @@ extension EditState {
         }
     }
 
+    // Only Core.adopt calls this, with the evidence that met protection.
+    func meetProtection() { stage = stage.meetingProtection }
+
     // A click in setMarkedText changes the next proof, not the result of
     // this write. Whether it was such a click is returned.
     func anchorWrittenMark() -> Bool {

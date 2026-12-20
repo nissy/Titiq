@@ -31,11 +31,8 @@ struct Mark {
     // text at each key, and no key may be held for it (#239, #401).
     enum Unplaced { case never, once, spent }
 
-    func meeting(_ protection: Protection) -> Mark {
-        guard range == nil, protection == .protected, unplaced == .never else { return self }
-        var mark = self
-        mark.unplaced = .once
-        return mark
+    mutating func meetProtection() {
+        if range == nil, unplaced == .never { unplaced = .once }
     }
 
     enum UndoEvidence {
@@ -133,6 +130,19 @@ enum EditPhase {
             mark.anchored = true
             return .recovering(mark)
         case .away, .idle, .remainder: return self
+        }
+    }
+
+    var meetingProtection: EditPhase {
+        guard var mark else { return self }
+        mark.meetProtection()
+        switch self {
+        case .editing: return .editing(mark)
+        case .recovering: return .recovering(mark)
+        case .away(let left):
+            mark.anchored = left.anchored
+            return .away(mark)
+        case .idle, .remainder: return self
         }
     }
 

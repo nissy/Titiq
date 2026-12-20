@@ -38,6 +38,23 @@ enum EditStage {
         }
     }
 
+    // An undo being confirmed has a proven place.
+    var meetingProtection: EditStage {
+        switch self {
+        case .unprepared(let phase): return .unprepared(phase.meetingProtection)
+        case .preparing(let phase, let context): return .preparing(phase.meetingProtection, context)
+        case .ready(let phase): return .ready(phase.meetingProtection)
+        case .host(let phase, let context, let result, let next):
+            return .host(phase.meetingProtection, context, result, next)
+        case .sending(let phase, let call): return .sending(phase.meetingProtection, call)
+        case .planned(let phase, let write): return .planned(phase.meetingProtection, write)
+        case .writing(let prior, let offered, let write, let call):
+            return .writing(previous: prior.meetingProtection, offered: offered.meetingProtection, write, call)
+        case .awaitingReset(let phase): return .awaitingReset(phase.meetingProtection)
+        case .confirmingUndo: return self
+        }
+    }
+
     var completion: Completion? {
         switch self {
         case .ready, .unprepared, .awaitingReset: return nil

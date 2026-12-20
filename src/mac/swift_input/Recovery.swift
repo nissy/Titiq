@@ -32,10 +32,18 @@ extension Core {
             facts.access = .valid(TitiqSplitAccessForField(
                 protection == .protected, capabilities.contains(.selectedRange),
                 capabilities.contains(.surroundingText)))
-            facts.adopt(protection)
+            adopt(protection)
         } else if facts.protection != protection {
             invalidateAccess(protection)
         }
+    }
+
+    func invalidateAccess(_ protection: Protection) {
+        facts.access = .invalidated
+        adopt(protection)
+        facts.selection = nil
+        facts.documentLength = nil
+        expireUndo()
     }
 
     private enum Report { case mark(ObservedRange), step(Step) }
@@ -105,7 +113,6 @@ extension Core {
             return route(frame)
         }
         guard let range = mark.range else {
-            let mark = mark.meeting(facts.protection)
             recover(mark)
             if mark.unplaced == .once, frame.isReplacing { return discardSession(frame, then: .resume) }
             if frame.key != nil { frame.disposition = .passThrough }
@@ -198,15 +205,14 @@ extension Core {
         // A sample taken before a protection change cannot attest to the
         // spelling still inside that mark.
         mark.anchored = true
-        recover(mark.meeting(facts.protection))
+        recover(mark)
         return hideRecoveredCandidates(frame, then: .finish)
     }
 
     func restoreFailed(_ frame: InputContext) -> Step {
-        guard !facts.restoring, facts.typingTarget == nil, let shown = phase.mark else { return finish(frame) }
+        guard !facts.restoring, facts.typingTarget == nil, let mark = phase.mark else { return finish(frame) }
         if facts.splitPath == .blocked { return interruptRecovery(frame) }
         facts.restoring = true
-        let mark = shown.meeting(facts.protection)
         recover(mark)
         return finishInterruptedMark(mark, frame)
     }
@@ -249,7 +255,7 @@ extension Core {
         }
         // Do not let the native Return replace an unreadable mark
         // when the same key has already failed its original proof.
-        if case .resume = next { return finish(frame) }
+        if case .resume = next, old.unplaced == .never { return finish(frame) }
         return frame.key == nil ? finish(frame) : delegate(frame)
     }
 

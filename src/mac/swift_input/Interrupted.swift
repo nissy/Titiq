@@ -57,6 +57,10 @@ enum RecoveryResult: Sendable {
     case interrupted
 }
 
+private extension ObservedRange {
+    var namesMark: Bool { if case .value(let span) = self { span.length > 0 } else { false } }
+}
+
 enum MarkStatus { case current, changed, unavailable }
 
 extension HostAdapter {
@@ -106,7 +110,7 @@ extension HostAdapter {
     private static func finishUnplaced(_ report: ObservedRange, query: RecoveryQuery) -> RecoveryResult {
         if EditProof.noMark(report) { return .ended(report) }
         guard case .value(let span) = report, span.length == query.mark.text.utf16.count,
-              !query.interrupted || (query.mark.unplaced == .once && query.replacing) else { return .unresolved }
+              query.mark.unplaced == .once, !query.interrupted || query.replacing else { return .unresolved }
         return .commit(query.mark.text, replacing: nil, held: nil,
                        observed: query.protection == .protected ? .protected(mark: report)
                            : .normal(mark: report, selection: .forbidden))
@@ -115,12 +119,16 @@ extension HostAdapter {
     func recover(_ query: RecoveryQuery, client: AnyObject, current: () -> Bool) -> RecoveryResult {
         func valid() -> Bool { current() && protection == query.protection }
         guard valid() else { return .interrupted }
-        let unplaced = query.mark.unplaced != .never && (query.interrupted || query.protection == .protected)
+        let unplaced = query.mark.unplaced != .never
         if unplaced || query.protection == .protected {
             let report = Self.mark(in: client)
             guard valid() else { return .interrupted }
-            return unplaced ? Self.finishUnplaced(report, query: query)
-                : Self.resolveProtectedMark(report, query: query)
+            guard unplaced else { return Self.resolveProtectedMark(report, query: query) }
+            // Only an uninterrupted edit in an ordinary field goes on below,
+            // when the application names no mark to compare.
+            if query.interrupted || query.protection == .protected || report.namesMark {
+                return Self.finishUnplaced(report, query: query)
+            }
         }
         let result = finishInterruptedMark(query, client: client, current: valid)
         guard valid() else { return .interrupted }

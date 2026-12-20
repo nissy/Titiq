@@ -53,7 +53,8 @@ extension Core {
         mark.held = plan.held
         // Protection that ended since proves nothing about the same edit.
         if mark.range == nil, let old = prior.mark, old.version.edit == id { mark.unplaced = old.unplaced }
-        return mark.meeting(facts.protection)
+        if facts.privacy == .protected { mark.meetProtection() }
+        return mark
     }
 
     func beginSplit(_ first: String, _ rest: String, _ selection: MarkedRange,

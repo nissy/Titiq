@@ -48,7 +48,7 @@ extension Core.Reduction {
             core.invalidateAccess(.protected)
         }
         if kind.continuesTheEdit, let protection {
-            core.facts.adopt(protection)
+            core.adopt(protection)
             if core.facts.splitPath == .blocked {
                 core.invalidateAccess(protection)
                 if reply.error == .restoreFailed, core.phase.mark != nil { return core.interruptRecovery(context) }
