@@ -45,14 +45,12 @@ final class Core {
     }
     func reduce() {
         switch event {
-        case .addressed(let token, let addressed): return receive(addressed, token, now)
+        case .addressed(let token, let addressed): return Reduction(self).receive(addressed, token, now)
         }
     }
-    func receive() {
-        switch addressed {
-        case .correctionDue(let notice):
-            guard active, owner == token.owner, notice.token == token else { return .idle }
-        }
+    func takeCallback(_ notice: DueNotice, addressedTo token: Token) -> Reply.Callback? {
+        guard active, owner == token.owner, notice.token == token else { return nil }
+        return nil
     }
     func ordinary() {
         let report = field.observe(input, config: config, selection: selection)
@@ -94,7 +92,7 @@ cp src/State.swift clean
 # expiring Undo with the revision by EditState.advance (#328, #360).
 sed -e '/candidates.leave()/d' \
     -e 's/, notice.token == token//' \
-    -e 's/return receive(addressed, token, now)/return receive(addressed, stale, now)/' \
+    -e 's/return Reduction(self).receive(addressed, token, now)/return Reduction(self).receive(addressed, stale, now)/' \
     -e 's/core.owner == token.owner, //' clean >src/State.swift
 check 1 '4 error(s)' 'retire the shown list' \
   'match the correction notice' 'hand an addressed event its own token' \
@@ -226,7 +224,7 @@ extension Core {
 SWIFT
 check 1 '8 error(s)' 'hold EditState.slot as `private let slot: EvidenceSlot`' \
   'declare EditState.evidence as' 'make the EvidenceSlot in EditState.init' \
-  '58: error: renew' '59: error: renew' '60: error: renew' '61: error: renew' '(Core.midway)'
+  '56: error: renew' '57: error: renew' '58: error: renew' '59: error: renew' '(Core.midway)'
 cp clean src/State.swift
 cat >>src/State.swift <<'SWIFT'
 extension Core {

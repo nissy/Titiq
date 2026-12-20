@@ -43,8 +43,6 @@ final class Core {
         }
     }
     var phase: EditPhase { state.stage.content }
-    // Read only: the stage changes through EditState's transitions (#360).
-    var stage: EditStage { state.stage }
     var holdsCandidates: Bool { !candidates.isEmpty }
     #if TITIQ_SWIFT_TRACE
     var traceState: String {
@@ -203,7 +201,7 @@ final class Core {
         return discardSession(proof.context, then: next)
     }
 
-    func detachAfterInterruption(_ frame: InputContext) -> Step {
+    private func detachAfterInterruption(_ frame: InputContext) -> Step {
         guard let proof = UnsentRemainder(frame, in: self) else { return discardSession(frame) }
         return abandon(proof, then: .finish)
     }
@@ -361,7 +359,7 @@ final class Core {
     // specifies the server obligation before that edit may proceed.
     enum Replacement { case proceed, reset, detach, decline }
 
-    func beginReplacement() -> Replacement {
+    private func beginReplacement() -> Replacement {
         let next: Replacement
         switch state.stage {
         case .unprepared, .preparing, .awaitingReset: return .decline
@@ -390,37 +388,33 @@ final class Core {
         return next
     }
 
-    func start(_ target: Owner, _ trigger: Trigger, _ time: UInt64) -> InputContext {
+    private func start(_ target: Owner, _ trigger: Trigger, _ time: UInt64) -> InputContext {
         let token = Token(owner: target, operation: OperationID(number()), edit: phase.mark?.version)
         state.renewEvidence()
         return InputContext(token: token, trigger: trigger, time: time, revision: revision)
     }
 
-    // A click moves the caret: what is shown or being prepared must be
-    // proven again. Inside an older call it is all a click does (#371).
     // A list a click's interruption expired is hidden now, not at the next key.
-    func hideExpired(_ target: Owner, _ now: UInt64) -> Step {
+    private func hideExpired(_ target: Owner, _ now: UInt64) -> Step {
         guard candidates.awaitsWithdrawal else { return .idle }
         return hideRecoveredCandidates(start(target, .click, now), then: .finish)
     }
 
-    func anchorClick() {
+    private func anchorClick() {
         state.requireProof()
         advanceContext()
     }
 
-    // An older call is still running for the owner (#371).
-    func blocked(_ target: Owner) -> Bool { ledger.blocks(target) }
-
-    // A click while our write's mark is set: the next proof changes.
-    func anchorWrittenMark() -> Bool { state.anchorWrittenMark() }
-
-    // The reserved callback a due notice may run now (#360).
-    func takeCallback(_ notice: DueNotice) -> Reply.Callback? {
-        reservations.receive(notice, edit: phase.mark?.version, busy: state.stage.context != nil)
+    // The reserved callback a due notice may run now: one addressed to the
+    // active owner's operation, outside any older call (#237, #360, #371).
+    private func takeCallback(_ notice: DueNotice, addressedTo token: Token) -> Reply.Callback? {
+        guard active, owner == token.owner, notice.token == token else { return nil }
+        // A blocking retire expired it (retire); checked again here (#371).
+        guard !ledger.blocks(token.owner) else { return nil }
+        return reservations.receive(notice, edit: phase.mark?.version, busy: state.stage.context != nil)
     }
 
-    func detachUnfinishedEdit(_ context: InputContext) -> Step {
+    private func detachUnfinishedEdit(_ context: InputContext) -> Step {
         if var mark = phase.mark {
             mark.anchored = true
             recover(mark)
@@ -522,8 +516,8 @@ final class Core {
         switch event.kind {
         case .focus(let target, .activate(let live)): return activate(target, live: live, now)
         case .focus(let target, .deactivate): return deactivate(target, now)
-        case .input(let target, let input): return begin(input, target, now)
-        case .addressed(let token, let addressed): return receive(addressed, token, now)
+        case .input(let target, let input): return Reduction(self).begin(input, target, now)
+        case .addressed(let token, let addressed): return Reduction(self).receive(addressed, token, now)
         case .completed(let token, let outcome): return complete(token, outcome)
         }
     }
@@ -705,5 +699,35 @@ private extension Core {
         }
         if context.key != nil && facts.typingTarget == nil { return delegate(context) }
         return finish(context)
+    }
+}
+
+// The way into the admission flows (Admission.swift), made only by
+// Core.reduce. What the flows change in Core goes through the transitions
+// here, which nothing else in the module can reach: it cannot make one
+// (#360).
+extension Core {
+    @MainActor
+    struct Reduction: ~Copyable {
+        let core: Core
+        fileprivate init(_ core: Core) { self.core = core }
+
+        // The stage as the flows read it: values, read anew each time.
+        var admission: AdmissionState { AdmissionState(core.state.stage, core.facts) }
+        // An older call is still running for the owner (#371).
+        func blocked(_ target: Owner) -> Bool { core.ledger.blocks(target) }
+        func start(_ target: Owner, _ trigger: Trigger, _ time: UInt64) -> InputContext {
+            core.start(target, trigger, time)
+        }
+        func beginReplacement() -> Replacement { core.beginReplacement() }
+        func detachUnfinishedEdit(_ context: InputContext) -> Step { core.detachUnfinishedEdit(context) }
+        func detachAfterInterruption(_ context: InputContext) -> Step { core.detachAfterInterruption(context) }
+        func anchorClick() { core.anchorClick() }
+        func hideExpired(_ target: Owner, _ now: UInt64) -> Step { core.hideExpired(target, now) }
+        // A click while our write's mark is set: the next proof changes.
+        func anchorWrittenMark() -> Bool { core.state.anchorWrittenMark() }
+        func takeCallback(_ notice: DueNotice, addressedTo token: Token) -> Reply.Callback? {
+            core.takeCallback(notice, addressedTo: token)
+        }
     }
 }

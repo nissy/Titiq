@@ -47,15 +47,10 @@ extension StateVisitor {
     func checkProof(_ node: SwitchCaseSyntax) -> SyntaxVisitorContinueKind {
         guard production, Context(node).owner == "Core" else { return .visitChildren }
         let statements = node.statements
-        // The reservation and the mark are matched in CallbackReservation.receive (#360).
-        if matches(node.label, "case . correctionDue ( let notice ) :") {
-            require(.correction, at: node, Context(node).function == "receive" && guarded(statements, by: [
-                "active", "owner == token . owner", "notice . token == token"
-            ], returning: "return . idle"))
-        } else if matches(node.label, "case . addressed ( let token , let addressed ) :") {
-            // The correction's owner check above reads this token.
+        if matches(node.label, "case . addressed ( let token , let addressed ) :") {
+            // The correction's owner check (Core.takeCallback) reads this token.
             require(.addressed, at: node, Context(node).function == "reduce"
-                && matches(statements, "return receive ( addressed , token , now )"))
+                && matches(statements, "return Reduction ( self ) . receive ( addressed , token , now )"))
         }
         return .visitChildren
     }
@@ -76,6 +71,13 @@ extension StateVisitor {
         if production, Context(node).owner == "Core", let body = node.body?.statements {
             if node.name.text == "leaveOwner" {
                 require(.departure, at: node, checkDeparture(body))
+            }
+            // The one way a correction notice takes its reserved callback. The
+            // reservation and the mark are matched in CallbackReservation.receive (#360).
+            if node.name.text == "takeCallback" {
+                require(.correction, at: node, guarded(body, by: [
+                    "active", "owner == token . owner", "notice . token == token"
+                ], returning: "return nil"))
             }
         }
     }
