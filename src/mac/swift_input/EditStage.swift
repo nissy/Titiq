@@ -87,6 +87,15 @@ enum EditStage {
         }
     }
 
+    // The field is being prepared, or could not be: nothing that needs a
+    // prepared field may start.
+    var preparingField: Bool {
+        if case .preparing = self { return true }
+        if case .unprepared = self { return true }
+        if case .sending(_, let call) = self, case .activate = call.context.trigger { return true }
+        return false
+    }
+
     var isSplitting: Bool { destination?.splitPrefix == true || destination?.splitMark == true }
     // A commit write that is not inside its SDK call. A request then can come
     // from the user leaving the commit; one inside the call can be its echo.

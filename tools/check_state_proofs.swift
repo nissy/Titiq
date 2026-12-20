@@ -9,6 +9,7 @@ enum Proof: String, CaseIterable {
     case departure = "retire the shown list on departure (#238)"
     case correction = "match the correction notice to its owner and operation (#237)"
     case addressed = "hand an addressed event its own token (#362)"
+    case correctionToken = "take a correction with the token it was addressed to (#237, #362)"
     case timer = "check timer ownership before delivering a correction (#316)"
 }
 
@@ -45,17 +46,19 @@ extension StateVisitor {
     }
 
     func checkProof(_ node: SwitchCaseSyntax) -> SyntaxVisitorContinueKind {
-        guard production, Context(node).owner == "Core" else { return .visitChildren }
+        guard production else { return .visitChildren }
         let statements = node.statements
-        // The reservation and the mark are matched in CallbackReservation.receive (#360).
-        if matches(node.label, "case . correctionDue ( let notice ) :") {
-            require(.correction, at: node, Context(node).function == "receive" && guarded(statements, by: [
-                "active", "owner == token . owner", "notice . token == token"
-            ], returning: "return . idle"))
-        } else if matches(node.label, "case . addressed ( let token , let addressed ) :") {
-            // The correction's owner check above reads this token.
+        // The admission flows receive what reduce hands them (Core.Reduction).
+        if Context(node).owner == "Core.Reduction", matches(node.label, "case . correctionDue ( let notice ) :") {
+            let take = "guard let callback = takeCallback ( notice , addressedTo : token ) else { return . idle }"
+            require(.correctionToken, at: node, Context(node).function == "receive"
+                && statements.first.map { matches($0, take) } == true)
+        }
+        guard Context(node).owner == "Core" else { return .visitChildren }
+        if matches(node.label, "case . addressed ( let token , let addressed ) :") {
+            // The correction's owner check (Core.Reduction.takeCallback) reads this token.
             require(.addressed, at: node, Context(node).function == "reduce"
-                && matches(statements, "return receive ( addressed , token , now )"))
+                && matches(statements, "return Reduction ( self ) . receive ( addressed , token , now )"))
         }
         return .visitChildren
     }
@@ -73,10 +76,17 @@ extension StateVisitor {
     }
 
     func checkFunctionProofs(_ node: FunctionDeclSyntax) {
-        if production, Context(node).owner == "Core", let body = node.body?.statements {
-            if node.name.text == "leaveOwner" {
-                require(.departure, at: node, checkDeparture(body))
-            }
+        guard production, let body = node.body?.statements else { return }
+        if Context(node).owner == "Core", node.name.text == "leaveOwner" {
+            require(.departure, at: node, checkDeparture(body))
+        }
+        // The one way a correction notice takes its reserved callback, on
+        // the one way into the admission flows. The reservation and the mark
+        // are matched in CallbackReservation.receive (#360).
+        if Context(node).owner == "Reduction", node.name.text == "takeCallback" {
+            require(.correction, at: node, guarded(body, by: [
+                "core . active", "core . owner == token . owner", "notice . token == token"
+            ], returning: "return nil"))
         }
     }
 }
