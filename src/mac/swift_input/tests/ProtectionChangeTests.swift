@@ -194,7 +194,8 @@ extension ReceiverTests {
             doc.onMarkRead = nil
             #expect(doc.text == "前新後" && doc.mark == nil, "\(starts)")
             #expect(rig.core.phase.undoTarget == nil, "\(starts)")
-            #expect(!rig.log.contains(.reset), "\(starts)")
+            // For the reading of the mark it replaced (#402).
+            #expect(rig.log.filter { $0 == .reset }.count == 1, "\(starts)")
         }
     }
 

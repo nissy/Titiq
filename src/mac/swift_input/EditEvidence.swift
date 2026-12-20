@@ -3,6 +3,15 @@
 
 import TitiqSplitMark
 
+// The text the user chose to convert, and the protection it was read under:
+// a change of protection, in either direction, ends the conversion.
+struct Conversion {
+    let text: SelectedText
+    let protection: Protection
+    // Taken over by a key that came before the answer was written (#400).
+    let carried: Bool
+}
+
 // What the current operation has learnt about the field. Only an
 // EvidenceSlot, below, makes one, and always anew: no saved copy can be put
 // back, so a field once seen protected stays so for the operation (#257,
@@ -53,7 +62,7 @@ final class EditEvidence {
     // The shown list a correction poll proved this reply continues
     // (continuingSuggestion). Set after the reply it belongs to.
     var continuedList: ListID?
-    var selected: SelectedText?
+    var selected: Conversion?
     var doubleTap = false
     var restoring = false
     var typingTarget: TypingTarget?

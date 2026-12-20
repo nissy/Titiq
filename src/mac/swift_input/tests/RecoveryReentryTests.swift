@@ -153,7 +153,8 @@ struct RecoveryReentryTests: RecoveryFixture {
         let result = scriptedReply(commit: "読み", consumed: nil, undoID: 7)
         try rig.notify(.toolResult(rig.owner, result))
         #expect(rig.document.text == "前読み後")
-        #expect(rig.core.phase.undoTarget?.id == 7)
+        // The reading replaced is dropped with a reset, which ends undo (#402).
+        #expect(rig.core.phase.undoTarget == nil && rig.log.filter { $0 == .reset }.count == 1)
         try rig.key(.character, scriptedReply("よみ"))
         try rig.notify(.click(rig.owner))
         try rig.document.replace("東京", cursor: 2..<2)

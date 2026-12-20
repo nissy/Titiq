@@ -62,11 +62,14 @@ extension Core {
         facts.reply = reply
         facts.fallOutOfStep()
         let (action, held) = holding(.commit(result.text))
-        return write(action, frame, then: .present, held: held)
+        // The session still holds the reading of the mark replaced (#402).
+        return write(action, frame, then: phase.mark == nil ? .present : .reset, held: held)
     }
 
     // What each key does, the same for a key and a modifier (#360).
     private func routeKey(_ key: KeyKind, _ frame: InputContext) -> Step {
+        // Only a key that overtook the conversion of a selection has one here.
+        if let selected = facts.selected { return compare(selected, frame) }
         switch key {
         case .unmapped: return delegate(frame)
         case .kana:
@@ -127,12 +130,13 @@ extension Core {
         // Even a failed reset must not skip the new field's policy.
         if !succeeded {
             switch next {
-            case .prepare, .route, .observeFreshKey: break
+            case .prepare, .route, .observeFreshKey, .present: break
             case .resume:
                 // EnsureCallCommand invalidates history even on failure.
-                // The unsent key still needs the host-side recovery proof.
-                guard case .recovering = phase else { return finish(frame) }
-            case .finish, .retryCharacter, .afterMode, .present, .schedule, .reset,
+                // The unsent key still needs the host-side recovery proof of
+                // a mark, if there is one.
+                guard phase.mark == nil || phase.isRecovering else { return finish(frame) }
+            case .finish, .retryCharacter, .afterMode, .schedule, .reset,
                  .applyReply, .launchTool, .callback: return finish(frame)
             }
         }
@@ -193,7 +197,7 @@ extension Core {
         if let selected = facts.selected {
             guard reply.result?.text.isEmpty == false || reply.preedit?.text.isEmpty == false
             else { return finish(frame) }
-            return check(.selection(selected, facts.privacy), .afterSelection, frame)
+            return compare(selected, frame)
         }
         if let url = reply.url, reply.deletion == nil {
             return external(.open(url), frame, then: .applyReply)
@@ -317,7 +321,7 @@ extension Core {
         case .schedule: return afterPresentation(frame)
         case .resume: return resume(frame)
         case .prepare: return prepare(frame)
-        case .reset: return discardSession(frame)
+        case .reset: return discardSession(frame, then: .present)
         }
     }
 }

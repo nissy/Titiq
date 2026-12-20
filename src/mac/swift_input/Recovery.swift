@@ -137,9 +137,34 @@ extension Core {
                   let position = MarkedRange(cursor: cursor, in: preview.text) else { return finish(frame) }
             return write(.mark(preview.text, selection: position), frame, then: .finish, preview: original)
         case .afterSelection:
-            guard succeeded, continues(frame), let reply = facts.reply else { return discardSession(frame) }
-            return apply(reply, frame)
+            guard succeeded, continues(frame) else { return leaveSelection(frame, moved: status == .changed) }
+            if let reply = facts.reply { return apply(reply, frame) }
+            // A key that overtook the answer, not sent yet.
+            return mode == .direct ? leaveSelection(frame, moved: false) : send(.key, frame)
         }
+    }
+
+    // A key overtook the conversion of a selection before its answer was
+    // written: the session goes on only where that selection still is (#400).
+    func continueSelection(_ selected: Conversion, _ frame: InputContext) -> Step {
+        facts.selected = Conversion(text: selected.text, protection: selected.protection, carried: true)
+        facts.fallOutOfStep()
+        return observe(frame)
+    }
+
+    // Under protection too: the user chose this text, and no other is read.
+    func compare(_ selected: Conversion, _ frame: InputContext) -> Step {
+        check(.selection(selected.text, selected.protection), .afterSelection, frame)
+    }
+
+    // The reading is dropped. A key that went on from it is typed anew only
+    // where the selection is known to have moved: over one that may still be
+    // there it would replace the text the user chose to convert.
+    private func leaveSelection(_ frame: InputContext, moved: Bool) -> Step {
+        let again = moved && facts.selected?.carried == true
+        facts.selected = nil
+        facts.reply = nil
+        return discardSession(frame, then: again ? .resume : .finish)
     }
 
     // A mark that is still where it was proven goes on with this key; any
@@ -189,7 +214,7 @@ extension Core {
         switch value {
         case .value(let selected):
             guard continues(frame) else { return finish(frame) }
-            facts.selected = selected
+            facts.selected = Conversion(text: selected, protection: facts.protection, carried: false)
             return send(.reconvert(selected), frame)
         case .absent: return undo(frame)
         case .forbidden, .unavailable: return finish(frame)
