@@ -42,6 +42,18 @@ final class InputContext {
     }
 }
 
+// An operation follows the context revision only while nothing changed it.
+extension Core {
+    func continues(_ context: InputContext) -> Bool { context.revision == revision }
+
+    // An operation that resets or finishes an old mark on its way goes on.
+    func advanceContext(within context: InputContext) {
+        let continuing = continues(context)
+        advanceContext()
+        if continuing { context.revision = revision }
+    }
+}
+
 struct EditEvidence {
     // Two facts with different lifetimes (#257). `privacy` decides what may
     // be read, sent or learnt: once the operation met protection it stays

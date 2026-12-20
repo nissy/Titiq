@@ -29,3 +29,11 @@ private final class ReservationHolder {
         reservations.clear()
     }
 }
+
+@MainActor
+private func revisionTransitions() -> UInt32 {
+    let state = EditState(mode: .hiragana)
+    state.advance()
+    state.expireUndo()
+    return state.revision
+}

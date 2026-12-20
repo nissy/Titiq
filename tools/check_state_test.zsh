@@ -26,7 +26,7 @@ final class Executor {
     }
 }
 final class Core {
-    private var state = EditState()
+    private let state: EditState
     func enterRecovery() {
         state.stage = .ready(.recovering(mark))
         self.stageCandidates(nil)
@@ -48,10 +48,6 @@ final class Core {
         case .correctionDue(let notice):
             guard active, owner == token.owner, notice.token == token else { return .idle }
         }
-    }
-    func advanceContext() {
-        expireUndo()
-        revision &+= 1
     }
     func ordinary() {
         let report = field.observe(input, config: config, selection: selection)
@@ -87,17 +83,35 @@ SWIFT
 check 0 '0 error(s), 0 item(s)'
 # #340: Removing, conditionally executing or repeating cleanup is unsafe.
 cp src/State.swift clean
-# #342: all five regressions previously passed. Demand a distinct diagnostic
+# #342: these regressions previously passed. Demand a distinct diagnostic
 # for each, so a parse failure or a different rule cannot satisfy the test.
-# Showing a list is closed by its type and receipt (CandidateDisplay, #370).
+# Showing a list is closed by its type and receipt (CandidateDisplay, #370);
+# expiring Undo with the revision by EditState.advance (#328, #360).
 sed -e '/candidates.leave()/d' \
     -e 's/, notice.token == token//' \
     -e 's/return receive(addressed, token, now)/return receive(addressed, stale, now)/' \
-    -e 's/core.owner == token.owner, //' \
-    -e 's/expireUndo()/if ready { expireUndo() }/' clean >src/State.swift
-check 1 '5 error(s)' 'retire the shown list' \
+    -e 's/core.owner == token.owner, //' clean >src/State.swift
+check 1 '4 error(s)' 'retire the shown list' \
   'match the correction notice' 'hand an addressed event its own token' \
-  'check timer ownership' 'expire text Undo'
+  'check timer ownership'
+sed 's/private let state: EditState$/private var state: EditState/' clean >src/State.swift
+check 1 '1 error(s)' 'hold Core.state as'
+sed 's/private let state: EditState$/let state: EditState/' clean >src/State.swift
+check 1 '1 error(s)' 'hold Core.state as'
+sed 's/private let state: EditState$/private let state = EditState()/' clean >src/State.swift
+check 1 '1 error(s)' 'hold Core.state as'
+sed 's/private let state: EditState$/private let state: EditState = Core.shared/' clean >src/State.swift
+check 1 '1 error(s)' 'hold Core.state as'
+sed 's/private let state: EditState$/private static let state: EditState/' clean >src/State.swift
+check 1 '1 error(s)' 'hold Core.state as'
+sed 's/private let state: EditState$/private var (state, other): (EditState, Int)/' clean >src/State.swift
+check 1 '1 error(s)' 'hold Core.state as'
+sed 's/private let state: EditState$/private let `state`: EditState = Core.shared/' clean >src/State.swift
+check 1 '1 error(s)' 'hold Core.state as'
+sed 's/private let state: EditState$/private let `state`: EditState/' clean >src/State.swift
+check 1 '1 error(s)' 'hold Core.state as'
+sed 's/^    func stageCandidates/    func local() { let state = 1; _ = state }\n    func stageCandidates/' clean >src/State.swift
+check 0 '0 error(s)'
 sed '/reservations.clear()/d' clean >src/State.swift
 check 1 'exactly one unconditional reservations.clear()'
 sed 's/self.stageCandidates(nil)/if visible { stageCandidates(nil) }/' clean >src/State.swift

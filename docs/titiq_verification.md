@@ -266,7 +266,11 @@ The checker loads SwiftSyntax from Xcode's toolchain (`lib/swift/host`).
 An Xcode update that breaks module loading fails this stage.
 The following changes fail even when the old version has the same problem.
 
-- Replacing all of `Core.state` except with a direct `EditState(...)` construction.
+- Declaring `Core.state` other than as `private let state: EditState`, or
+  making it in `Core.init` with anything but a direct `EditState(...)`
+  construction. A new EditState starts the revision again, and a shared one
+  carries another Core's revision and Undo. As a constant of a final class,
+  the compiler rejects any later replacement.
 - Directly assigning a recovering mark to `state.stage` outside
   `Core.enterRecovery` or `Core.activate`. Activation may restore a different
   field after it retires the previous presentation (#237).
@@ -308,7 +312,7 @@ entire required boundary fails too.
 |---|---|
 | #238 | Leaving demotes the shown list. Only a successful presentation of the requested ID may promote it. |
 | #237, #316 | A correction's notice is refused in another field or under another operation's token; the record matches it to the current reservation and mark (CallbackReservation, `ReservationTests`). A firing timer needs the same owner and client. |
-| #328 | Swift expires text Undo before advancing the revision. Session clears Undo when the client revision changes. |
+| #328 | Swift expires text Undo when it advances the revision, in one transition (`EditState.advance`, `UndoSafetyTests`). Session clears Undo when the client revision changes. |
 | #327, #330 | Transfer the learning ID before clearing Undo. Release it for private input or disabled persistence. |
 
 These rules intentionally cover the direct forms used by the previous fixes.
@@ -316,8 +320,8 @@ Writes the visitor does not see as writes to `Core.state` pass: through a
 tuple, an alias of `self`, a key path, `swap`, an optional chain, a mutating
 helper of another type, or a local declaration that shadows `expected` or
 `answer`. [#370](https://github.com/nissy/Titiq/issues/370) closes them by type
-instead, one state at a time; the candidate list is closed (below), the
-reservation, recovery and Undo are next. A rename or
+instead, one state at a time; the candidate list, the reservation and the
+context revision are closed (below); recovery is next. A rename or
 equivalent rewrite can fail. Review the state transition and
 update the checker and its negative examples together. Matching the guards
 does not prove that a helper returns the right value or that all paths reach it.
@@ -365,6 +369,8 @@ does not pass.
 | Making a write receipt (`Core.AppliedCommit`) no write callback gave, or a permit (`Permit`) Core never issued, by an initializer of an extension | `AppliedCommit`'s fields are private to its file, and so is the `returned` field a permit needs (compiler) |
 | Putting a reservation in place, or making a due notice, without `CallbackReservation.reserve`; reaching Core's record from another file; replacing its matching by a subclass | Its state is private to Reservation.swift, Core's record is private to InputState.swift, the notice's initializer is private to Reservation.swift, and both are final classes (compiler) |
 | Delivering a notice under another operation, or a notice of an earlier or another record (a record of one's own can make a notice of any token and number, as the tests' `strayDueNotice` does) | Not a compile error: Core matches the notice's operation and the record matches the notice by identity and its mark (`ReservationTests`) |
+| Advancing the context revision outside EditState, or replacing Core's EditState (a new, saved or other one) | The revision's setter is private to EditState, EditState is a final class, and Core holds it as a private constant (compiler; the state lint checks the declaration) |
+| Advancing the revision without expiring Undo or a Kana press inside EditState | Not a compile error: `advance` does both in one transition (`UndoSafetyTests`) |
 | Making a request's identity by hand, to stand for another request | Only a request makes its `CandidateRequestID` (compiler) |
 | Answering a request with the receipt of another, of an earlier request or of another record | Not a compile error: `answer` matches the awaited request by identity (`CandidateDisplayTests.anotherRequestsReceiptShowsNothing`) |
 | Presenting a request the record does not await (one of another record, or one made inside `send`), so the bridge shows one list while the record awaits another | Not a compile error: the bridge may draw it, but its answer does not answer the awaited call, so Core authorizes neither list for candidate actions (completion match and `answer`) |

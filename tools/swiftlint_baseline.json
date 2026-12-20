@@ -69,7 +69,7 @@
   "file": "src/mac/swift_input/InputState.swift",
   "rule": "type_body_length",
   "text": "final class Core {",
-  "value": 530
+  "value": 511
  },
  {
   "file": "src/mac/swift_input/Interrupted.swift",

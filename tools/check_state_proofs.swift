@@ -10,7 +10,6 @@ enum Proof: String, CaseIterable {
     case correction = "match the correction notice to its owner and operation (#237)"
     case addressed = "hand an addressed event its own token (#362)"
     case timer = "check timer ownership before delivering a correction (#316)"
-    case revision = "expire text Undo before advancing the revision (#328)"
 }
 
 // Compare syntax tokens, preserving boundaries between identifiers. Ignore
@@ -77,10 +76,6 @@ extension StateVisitor {
         if production, Context(node).owner == "Core", let body = node.body?.statements {
             if node.name.text == "leaveOwner" {
                 require(.departure, at: node, checkDeparture(body))
-            }
-            if node.name.text == "advanceContext", node.signature.parameterClause.parameters.isEmpty {
-                require(.revision, at: node, body.first.map { matches($0.item, "expireUndo ( )") } == true
-                    && body.last.map { matches($0.item, "revision &+= 1") } == true)
             }
         }
     }

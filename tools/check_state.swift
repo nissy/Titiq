@@ -111,6 +111,15 @@ final class StateVisitor: SyntaxVisitor {
     }
 
     override func visit(_ node: VariableDeclSyntax) -> SyntaxVisitorContinueKind {
+        // A new EditState starts the revision again and a shared one carries
+        // another Core's: Core.init makes the one it holds (#328, #360).
+        if production, Context(node).owner == "Core", holdsState(node),
+           node.bindings.contains(where: { binding in
+               binding.pattern.tokens(viewMode: .sourceAccurate).contains { unquoted($0.text) == "state" }
+           }), !declaresCoreState(node) {
+            let line = node.startLocation(converter: positions).line
+            inventory.errors.append("\(file):\(line): error: hold Core.state as `private let state: EditState`")
+        }
         guard production, node.bindingSpecifier.text == "var" else { return .visitChildren }
         guard holdsState(node) else { return .visitChildren }
         let context = Context(node)
@@ -121,6 +130,16 @@ final class StateVisitor: SyntaxVisitor {
                              at: site(binding, context, basis: Syntax(node)))
         }
         return .visitChildren
+    }
+
+    // `state` and state name the same variable.
+    func unquoted(_ name: String) -> String { name.trimmingCharacters(in: CharacterSet(charactersIn: "`")) }
+
+    func declaresCoreState(_ node: VariableDeclSyntax) -> Bool {
+        guard node.bindingSpecifier.text == "let", node.modifiers.map(\.name.text) == ["private"],
+              node.bindings.count == 1, let binding = node.bindings.first else { return false }
+        return binding.pattern.as(IdentifierPatternSyntax.self)?.identifier.text == "state"
+            && binding.typeAnnotation?.type.trimmedDescription == "EditState" && binding.initializer == nil
     }
 
     // A var is state by where it is declared: a member of a type, or at the
