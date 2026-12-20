@@ -179,8 +179,7 @@ extension EditState {
     func retire(leaving: Bool) -> Mark? { renewEvidence(); return nil }
     func prepared(_ succeeded: Bool) { if !succeeded { self.renewEvidence() } }
 }
-final class Made { init(mode: InputMode) { evidence = EditEvidence(previousMode: mode) } }
-extension EditState { convenience init(other: InputMode) { evidence = EditEvidence(previousMode: other) } }
+extension EditState { convenience init(other: InputMode) { evidence = EditEvidence(previousMode: mode) } }
 extension Core {
     func start() { state.renewEvidence() }
     func finish() { self.state.renewEvidence() }
@@ -192,14 +191,20 @@ cat >>src/State.swift <<'SWIFT'
 extension EditState {
     func forget() { renewEvidence() }
     func restore(_ saved: EditEvidence) { evidence = saved }
-    convenience init(later: InputMode) { run { self.evidence = EditEvidence(previousMode: later) } }
+    convenience init(later: InputMode) { run { self.evidence = EditEvidence(previousMode: mode) } }
+    func renewEvidence(_ saved: EditEvidence) { evidence = saved }
+    func swapIn(_ other: EditState) { other.evidence = EditEvidence(previousMode: mode) }
+    func retire() { let later = { self.renewEvidence() }; later() }
 }
+final class Nested { func put(_ state: EditState, _ saved: EditEvidence) { state.evidence = saved } }
 extension Core {
     func midway() { state.renewEvidence() }
+    func finish() { awaitHost { state.renewEvidence() } }
 }
 SWIFT
-check 1 '4 error(s)' 'renew the evidence only at an operation' 'renew the evidence by renewEvidence' \
-  'EditState.forget' 'Core.midway' 'EditState.restore'
+check 1 '9 error(s)' 'renew the evidence only at an operation' 'renew the evidence by renewEvidence' \
+  'EditState.forget' 'Core.midway' 'EditState.restore' 'EditState.renewEvidence' 'EditState.swapIn' \
+  'EditState.retire' 'Nested.put' 'Core.finish'
 cp clean src/State.swift
 cat >>src/State.swift <<'SWIFT'
 extension Core {

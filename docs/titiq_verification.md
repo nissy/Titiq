@@ -280,8 +280,11 @@ The following changes fail even when the old version has the same problem.
   ([the transition checks](../tools/check_state_transitions.swift), #360):
   `state.renewEvidence()` only in `Core.start`, `Core.finish` and
   `Core.revokePreview`; inside EditState only `retire` and `prepared` renew
-  it, and only `renewEvidence` (or an initializer) assigns it. Renewing it
-  within an operation would forget that the field was seen protected (#257).
+  it, never from a closure. Only `renewEvidence` or EditState's initializer
+  assigns it, through any receiver, and only as
+  `EditEvidence(previousMode: mode)`. Renewing it within an operation, or
+  putting a saved one back, would forget that the field was seen protected
+  (#257).
 - Entering recovery other than by its two transitions
   ([the recovery checks](../tools/check_state_transitions.swift)). Inside
   [EditState](../src/mac/swift_input/EditState.swift) only `enterRecovery` and

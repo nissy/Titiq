@@ -135,6 +135,17 @@ final class StateVisitor: SyntaxVisitor {
         return .visitChildren
     }
 
+    // Inside a closure within the function that holds it.
+    func inClosure(_ node: some SyntaxProtocol) -> Bool {
+        var parent = node.parent
+        while let current = parent {
+            if current.is(ClosureExprSyntax.self) { return true }
+            if current.is(FunctionDeclSyntax.self) || current.is(InitializerDeclSyntax.self) { return false }
+            parent = current.parent
+        }
+        return false
+    }
+
     // Directly in an initializer's body, not in a closure inside it.
     func inInitializer(_ node: some SyntaxProtocol) -> Bool {
         var parent = node.parent
@@ -281,10 +292,18 @@ final class StateVisitor: SyntaxVisitor {
             if let value { checkTransition("EditState.stage", value, source) }
             return
         }
-        // Only renewEvidence makes the evidence anew (#360).
-        if Context(target).owner == "EditState", path == ["evidence"],
-           source.scope != "EditState.renewEvidence", !inInitializer(target) {
-            inventory.errors.append("\(source.location): error: renew the evidence by renewEvidence (\(source.scope))")
+        // Only renewEvidence, or EditState's initializer, makes the evidence,
+        // and always anew: a saved one put back would forget that the field
+        // was seen protected (#257, #360). Any receiver counts.
+        if production, path.last == "evidence" {
+            let owner = Context(target).owner == "EditState"
+            let place = owner && !inClosure(target)
+                && (source.scope == "EditState.renewEvidence" || inInitializer(target))
+            let fresh = value.map { words($0) } == ["EditEvidence", "(", "previousMode", ":", "mode", ")"]
+            if !place || !fresh {
+                let reason = "renew the evidence by renewEvidence, as EditEvidence(previousMode: mode)"
+                inventory.errors.append("\(source.location): error: \(reason) (\(source.scope))")
+            }
             return
         }
         // The reservation is closed by its type (CallbackReservation, #360).

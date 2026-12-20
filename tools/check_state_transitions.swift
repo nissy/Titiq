@@ -50,7 +50,7 @@ extension StateVisitor {
             inventory.errors.append("\(source.location): error: only Core enters recovery (\(source.scope))")
             return
         }
-        if checkEvidenceRenewal(path, source) { return }
+        if checkEvidenceRenewal(path, node, source) { return }
         guard path.count == 3, path[0] == "state", path[1] == "." else { return }
         if ["retire", "wrote"].contains(path[2]) {
             checkMarkHandedOn(node, path[2], source)
@@ -69,10 +69,11 @@ extension StateVisitor {
         "state.renewEvidence": ["Core.start", "Core.finish", "Core.revokePreview"]
     ]
 
-    func checkEvidenceRenewal(_ path: [String], _ source: Site) -> Bool {
+    // A closure could run the renewal later, within another operation.
+    func checkEvidenceRenewal(_ path: [String], _ node: some SyntaxProtocol, _ source: Site) -> Bool {
         let name = path.joined()
         guard let callers = Self.evidenceRenewals[name] else { return false }
-        if !callers.contains(source.scope) {
+        if !callers.contains(source.scope) || inClosure(node) {
             let reason = "renew the evidence only at an operation's ends (\(callers.sorted().joined(separator: ", ")))"
             inventory.errors.append("\(source.location): error: \(reason) (\(source.scope))")
         }
