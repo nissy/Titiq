@@ -169,21 +169,35 @@ public final class Uninstall: NSObject {
     func run(_ system: UninstallSystem) -> UninstallResult {
         // Settings and files change only after the user gave the rights.
         guard system.authorize() else { return .notAuthorized }
-        guard foldersAreFolders() else { return .refused }
+        guard let installed = installedItems() else { return .refused }
+        guard removeLoginItem(system) else { return .failed }
+        // Every step is checked on what it left.
+        let removed = removeFiles(installed, system)
+        return isGone() && removed ? .succeeded : .failed
+    }
+
+    /// What there is to remove, or nil when anything is not as the package
+    /// installed it or cannot be read: then nothing may change.
+    private func installedItems() -> [Item]? {
+        guard foldersAreFolders() else { return nil }
         let found = items.map { ($0, presence($0)) }
-        guard !found.contains(where: { $0.1 == .kept }) else { return .refused }
+        guard !found.contains(where: { $0.1 == .kept }) else { return nil }
+        return found.filter { $0.1 == .installed }.map { $0.0 }
+    }
 
-        // The login item goes first. Only a removal seen to fail stops here,
-        // before any file. When the login items cannot be read (the API is
-        // deprecated and "no longer supported"), the files still go: the item
-        // would start the prelauncher in the app being removed, so nothing
-        // (#311, #297).
-        if system.loginItemRegistered()?.boolValue == true {
-            system.removeLoginItem()
-            if system.loginItemRegistered()?.boolValue == true { return .failed }
-        }
+    /// The login item goes first. Only a removal seen to fail stops here,
+    /// before any file. When the login items cannot be read (the API is
+    /// deprecated and "no longer supported"), the files still go: the item
+    /// would start the prelauncher in the app being removed, so nothing
+    /// (#311, #297).
+    private func removeLoginItem(_ system: UninstallSystem) -> Bool {
+        guard system.loginItemRegistered()?.boolValue == true else { return true }
+        system.removeLoginItem()
+        return system.loginItemRegistered()?.boolValue != true
+    }
 
-        // From here on, every step is checked on what it left.
+    /// Whether every tool ran. What they left is for isGone to tell.
+    private func removeFiles(_ installed: [Item], _ system: UninstallSystem) -> Bool {
         var succeeded = true
         func remove(_ item: Item) {
             let isBundle: Bool
@@ -191,7 +205,6 @@ public final class Uninstall: NSObject {
             succeeded = system.runAsRoot("/bin/rm", arguments: [isBundle ? "-rf" : "-f", url(item.path).path])
                 && succeeded
         }
-        let installed = found.filter { $0.1 == .installed }.map { $0.0 }
         let uninstaller = items.last!
         installed.filter { $0 != uninstaller }.forEach(remove)
         // The uninstaller goes only after the rest did and every step so far
@@ -203,15 +216,18 @@ public final class Uninstall: NSObject {
         for folder in [localized, applications] where emptiness(folder) == .empty {
             succeeded = system.runAsRoot("/bin/rmdir", arguments: [url(folder).path]) && succeeded
         }
-        // Judged on the files, not on what the tools reported.
-        if !items.allSatisfy({ presence($0) == .absent }) { succeeded = false }
-        for folder in [localized, applications] {
+        return succeeded
+    }
+
+    /// Judged on the files, not on what the tools reported: no item is left,
+    /// and no folder that is empty or cannot be read.
+    private func isGone() -> Bool {
+        items.allSatisfy { presence($0) == .absent } && [localized, applications].allSatisfy { folder in
             switch emptiness(folder) {
-            case .absent, .kept: break
-            case .empty, .unknown: succeeded = false
+            case .absent, .kept: true
+            case .empty, .unknown: false
             }
         }
-        return succeeded ? .succeeded : .failed
     }
 
     @objc public static func run(product: String, idPrefix: String,
