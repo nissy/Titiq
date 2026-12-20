@@ -82,8 +82,19 @@ struct KeySequenceTests {
         try rig.key(.character, correction
             ? scriptedReply("きょうは", callback: callback, live: live)
             : scriptedReply("きょうは", candidates: samplePage(.conversion, ["今日は", "京は"], focus: 0), live: live))
-        let page = correction ? nil : try #require(rig.display.page)
-        let reservation = correction ? try #require(rig.timer.reservation) : nil
+        let late: () throws -> Void
+        if correction {
+            let reservation = try #require(rig.timer.reservation)
+            late = {
+                rig.clock = reservation.due
+                // The undo stopped the timer: an old notice reaches Core.
+                try rig.notify(.correctionDue(reservation.notice))
+            }
+        } else {
+            let page = try #require(rig.display.page)
+            let choice = CandidateAction(list: page.list, kind: .select, category: .conversion, id: 1, value: "京は")
+            late = { try rig.notify(.candidate(page.token, choice)) }
+        }
         try rig.key(.return, scriptedReply(commit: "きょうは", undoID: 42, live: live))
         try #require(doc.text == "きょうは" && doc.mark == nil)
         rig.duringSend = { preparing in
@@ -96,17 +107,7 @@ struct KeySequenceTests {
         doc.onMarkRead = { [unowned doc] in
             doc.onMarkRead = nil
             notices += 1
-            do {
-                if let reservation {
-                    rig.clock = reservation.due
-                    // The undo stopped the timer: an old notice reaches Core.
-                    try rig.notify(.correctionDue(reservation.notice))
-                } else if let page {
-                    let choice = CandidateAction(list: page.list, kind: .select, category: .conversion,
-                                                 id: 1, value: "京は")
-                    try rig.notify(.candidate(page.token, choice))
-                }
-            } catch { Issue.record(error) }
+            do { try late() } catch { Issue.record(error) }
         }
         let next = try rig.press(.text("い"))
         #expect(notices == 1 && next == .consumed)

@@ -57,6 +57,13 @@ output=$(compile '-emit-sil -wmo -module-name TitiqInput -o /dev/null' $cases/co
   print -u2 "FAIL control.swift does not compile: the check cannot tell anything"
   exit 1
 }
+# The compiler says nothing of the product when it has no warning. The build
+# does not fail on one, as a new SDK may add some; the tests' own does.
+if [[ $output == *warning:* ]]; then
+  print -r -- "$output"
+  print -u2 "FAIL the sources compile with a warning"
+  exit 1
+fi
 typed=($cases/*.swift~$cases/control.swift)
 (( $#typed )) || { print -u2 "FAIL no case: the check cannot tell anything"; exit 1; }
 report=$(compile "-typecheck -continue-building-after-errors" $typed || true)

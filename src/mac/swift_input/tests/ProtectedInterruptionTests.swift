@@ -261,7 +261,7 @@ struct ProtectedInterruptionTests {
         document.secure = false
         try rig.press(.text("う"), character: "u")
         let reads = document.textReads
-        rig.duringSend = { _ in
+        rig.duringSend = { [unowned document] _ in
             var asked = 0
             document.onMarkRead = { [unowned document] in
                 asked += 1

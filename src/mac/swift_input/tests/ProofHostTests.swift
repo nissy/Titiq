@@ -137,7 +137,7 @@ struct ProofHostTests {
         _ = try field.run(.deactivate(rig.owner))
         rig.owner = Owner(controller: rig.owner.controller, field: rig.owner.field, activation: ActivationID(2))
         _ = try field.run(.activate(rig.owner, live: rig.liveFields))
-        rig.duringSend = { driver in
+        rig.duringSend = { [unowned client] driver in
             client.onRead = { [unowned client] in
                 client.onRead = nil
                 let repeatOwner = Owner(controller: driver.owner.controller, field: driver.owner.field,

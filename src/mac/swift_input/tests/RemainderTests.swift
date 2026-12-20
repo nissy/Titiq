@@ -137,7 +137,7 @@ struct RemainderTests: RemainderFixture {
     @Test(arguments: [false, true], [KeyKind.space, .delete, .tab, .other])
     func firstKeyAfterTheCaretReturnsActsOnTheRemainder(live: Bool, key: KeyKind) throws {
         let rig = try unplaced(live)
-        try rig.drive(.key(rig.owner, key), reply: nil, then: nil)
+        _ = try rig.drive(.key(rig.owner, key), reply: nil, then: nil)
         rig.document.reportedSelection = nil
         rig.duringSend = { #expect($0.document.text == "前この箸後" && $0.document.mark == 3..<4) }
         let answer = try rig.key(key, scriptedReply("端", live: live))

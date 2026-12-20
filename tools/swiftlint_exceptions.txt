@@ -7,3 +7,4 @@ src/mac/swift_input/InputState.swift | disable:next type_body_length | final cla
 src/mac/swift_input/KeyRouting.swift | disable:next cyclomatic_complexity | func advance(_ frame: InputContext, _ next: FollowUp) -> Step {
 src/mac/swift_input/MozcLink.swift | disable:next cyclomatic_complexity | func classify(_ event: NSEvent, mode: InputMode) -> KeyKind? {
 src/mac/swift_input/MozcLink.swift | disable:next cyclomatic_complexity | func send(_ request: Request, event: NSEvent?) -> Reply? {
+src/mac/swift_input/tests/RigAction.swift | disable:next cyclomatic_complexity | init(_ kind: Request.Kind) {
