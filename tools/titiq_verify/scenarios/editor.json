@@ -1466,6 +1466,29 @@
     ]
   },
   {
+    "name": "long_reading",
+    "description": "A reading longer than half of the display (#416): over the candidates the chosen segment stays whole with what is around it, and the window keeps that width while the choice moves. A short one is shown whole.",
+    "config": {"suggest": false},
+    "variants": {"live_on": {"live_conversion": true}, "live_off": {"live_conversion": false}},
+    "steps": [
+      {"type": "kyouhaiitenki"}, {"wait": 1}, {"key": "Space", "repeat": 2},
+      {"check": {"reading_cut": false, "reading_focus": "きょうは", "layout": true}, "label": "a short reading is whole"},
+      {"key": "Escape", "repeat": 4},
+      {"type": "kyouhaiitenkikyouhaiitenkikyouhaiitenkikyouhaiitenkikyouhaiitenkikyouhaiitenkikyouhaiitenkikyouhaiitenki"},
+      {"type": "kyouhaiitenkikyouhaiitenkikyouhaiitenkikyouhaiitenkikyouhaiitenkikyouhaiitenkikyouhaiitenkikyouhaiitenki"},
+      {"type": "kyouhaiitenkikyouhaiitenkikyouhaiitenkikyouhaiitenkikyouhaiitenkikyouhaiitenkikyouhaiitenkikyouhaiitenki"},
+      {"wait": 1}, {"key": "Space", "repeat": 2},
+      {"check": {"reading_cut": true, "reading_focus": "きょうは", "layout": true}, "label": "the first segment"},
+      {"capture": "first"},
+      {"key": "Right", "repeat": 8},
+      {"check": {"reading_cut": true, "reading_focus": "きょうは", "layout": true}, "label": "a segment in the middle"},
+      {"capture": "middle"},
+      {"key": "Left", "repeat": 9},
+      {"check": {"reading_cut": true, "reading_focus": "いいてんき", "layout": true}, "label": "the last segment"},
+      {"capture": "last"}
+    ]
+  },
+  {
     "name": "ruby_typing_dividers",
     "description": "Typing with live conversion: thin lines divide the segments of the reading as the text grows, with no band, in the panel with the suggestions and in the reading alone, light and dark. No line before the last segment, which is still being typed; unresolved roman at the end belongs to it. After Space every segment is divided.",
     "config": {"live_conversion": true},

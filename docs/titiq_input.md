@@ -313,6 +313,15 @@ measures the application and
 `ReplyTests.displaysAndRequestsNameTheirEdit` checks the edit each display and
 request names.
 
+A long reading does not widen the window past half of the display (#416,
+horizontal writing). Over the candidates the reading shows the chosen segment
+and what is around it, while typing its end, and "…" stands for the rest. A
+segment that does not fit alone shows its end, and at least one character
+always stays. A cut reading keeps the window at that one width. Candidates are
+never cut: a longer one still widens the window, and the reading then uses
+that width. `live_reading_test.mm` checks what is shown, and `long_reading` in
+the LiveEditor the width on the display.
+
 Each uninterrupted activation owns one random ID. The Mac receiver adds it
 to the copy of the list sent to the renderer, including nested lists, and
 removes it before forwarding a valid action to the converter. The ID never

@@ -880,6 +880,7 @@ LiveEditor rejects checks it does not support.
 | `status_tag` | | ✓ | `false` only: no state tag is on screen (the input panel no longer has one). |
 | `ruby` | | ✓ | `null` means no ruby window is shown; a string means the ruby window shows exactly that text. |
 | `reading_focus` | | ✓ | The highlighted part of the visible reading is exactly this text. |
+| `reading_cut` | | ✓ | `true`: the reading has "…" and the window is half as wide as the display. `false`: the whole reading is in a narrower window (#416). |
 | `reading_dividers` | | ✓ | The reading has a vertical bar at each segment boundary. An empty string means there are no dividers. |
 | `wrapped` | | ✓ | The composition spans more than one line (`true`) or one line (`false`). |
 | `layout` | | ✓ | Every window is on screen, nothing covers the composition, and the ruby sits beside the first or last line. |

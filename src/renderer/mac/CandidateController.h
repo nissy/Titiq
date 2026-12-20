@@ -90,6 +90,8 @@ class CandidateController : public RendererInterface {
   // candidate window must stay under in horizontal writing; null for none.
   void AlignWindows(const mozc::Rect *keep_clear = nullptr);
   bool AlignRubyWindow(const mozc::Rect *avoid_rect);
+  // What the reading in a window of its own is placed by.
+  mozc::Rect RubyAnchor() const;
   // Live conversion in horizontal writing: the reading, the correction that
   // was applied and the passive suggestions as one
   // panel under the composition. Before live conversion starts there are no

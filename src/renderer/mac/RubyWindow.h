@@ -56,8 +56,10 @@ class RubyWindow : public RendererBaseWindow {
   ~RubyWindow() override;
 
   void SetWritingDirection(WritingDirection writing_direction);
+  // A horizontal reading makes the window at most |maximum_width| wide (0: no
+  // limit); a longer one is cut (see FitReading).
   bool Update(const LiveReading& reading,
-              const RendererStyleHandler::RubyWindowStyle& appearance);
+              const RendererStyleHandler::RubyWindowStyle& appearance, int maximum_width);
 
   // Panel mode, for horizontal writing: the next Update draws the reading
   // from the leading edge with the correction |detail| (may be nil, see
