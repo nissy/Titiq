@@ -113,8 +113,8 @@ the one in `src/bazel-bin`, open it with:
 open src/bazel-bin/mac/Titiq.pkg
 ```
 
-After a fresh install, log out and back in if `Hiragana (Titiq)` does not
-appear in the input source menu.
+A first installation ends with a logout; an upgrade does not. Answer macOS's
+question about enabling Titiq with 許可 (Allow) before you log out.
 
 ## More
 

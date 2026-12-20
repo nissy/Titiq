@@ -37,7 +37,15 @@
     </allowed-os-versions>
     <pkg-ref id="@@@MAC_PKG_ID@@@"/>
     <domains enable_localSystem="true"/>
-    <options rootVolumeOnly="true" customize="never" require-scripts="false" hostArchitectures="arm64,x86_64"/>
+    <options rootVolumeOnly="true" customize="never" require-scripts="true" hostArchitectures="arm64,x86_64"/>
+    <!-- A first installation ends with a logout: without a new login session,
+         Hiragana can be selected while the keys still give Latin letters
+         (#221). An upgrade needs none. Decided as the package is opened,
+         before the app is there. -->
+    <script>
+        var conclusion = system.files.fileExistsAtPath('/Library/Input Methods/@@@MAC_PRODUCT_NAME@@@.app')
+            ? 'None' : 'RequireLogout';
+    </script>
     <choices-outline>
         <line choice="default">
             <line choice="@@@MAC_PKG_ID@@@"/>
@@ -47,5 +55,5 @@
     <choice id="@@@MAC_PKG_ID@@@" visible="false">
         <pkg-ref id="@@@MAC_PKG_ID@@@"/>
     </choice>
-    <pkg-ref id="@@@MAC_PKG_ID@@@" onConclusion="none">@@@MAC_PRODUCT_NAME@@@.pkg</pkg-ref>
+    <pkg-ref id="@@@MAC_PKG_ID@@@" onConclusionScript="conclusion">@@@MAC_PRODUCT_NAME@@@.pkg</pkg-ref>
 </installer-gui-script>
