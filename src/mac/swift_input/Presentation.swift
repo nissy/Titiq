@@ -12,7 +12,6 @@ extension MozcLink {
     func present(_ presentation: Presentation, client: AnyObject) -> Bool {
         switch presentation {
         case .mode(let mode):
-            guard let mode else { return true }
             return renderer.selectMode(mode.bridged, client: client)
         case .hideCandidates(let list, let edit):
             return renderer.hide(list.rawValue, edit: edit?.bridged, client: client)

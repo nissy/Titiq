@@ -10,7 +10,7 @@
 @MainActor
 private extension EditState {
     func restore(_ saved: EditEvidence, into other: EvidenceSlot) {
-        _ = EditEvidence(previousMode: mode)
+        _ = EditEvidence()
         other.current = saved
         evidence = saved
     }

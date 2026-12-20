@@ -70,10 +70,9 @@ final class EditEvidence {
     var correctionLength: UInt32 = 0
     var reconversionCallback: Reply.Callback?
     var retryTap = false
-    var previousMode: InputMode
     var registering = false
 
-    fileprivate init(previousMode: InputMode) { self.previousMode = previousMode }
+    fileprivate init() {}
 }
 
 // The one current evidence of an EditState. Its evidence can be replaced
@@ -81,9 +80,7 @@ final class EditEvidence {
 // file reaches EditEvidence's initializer.
 @MainActor
 final class EvidenceSlot {
-    private(set) var current: EditEvidence
+    private(set) var current = EditEvidence()
 
-    init(previousMode: InputMode) { current = EditEvidence(previousMode: previousMode) }
-
-    func renewEvidence(previousMode: InputMode) { current = EditEvidence(previousMode: previousMode) }
+    func renewEvidence() { current = EditEvidence() }
 }

@@ -201,8 +201,8 @@ cp clean src/State.swift
 # call on the one receiver each place names; each EditState makes its slot.
 cat >>src/State.swift <<'SWIFT'
 extension EditState {
-    convenience init(fresh: InputMode) { slot = EvidenceSlot(previousMode: fresh) }
-    func renewEvidence() { slot.renewEvidence(previousMode: mode) }
+    convenience init(fresh: InputMode) { slot = EvidenceSlot() }
+    func renewEvidence() { slot.renewEvidence() }
     func retire(leaving: Bool) -> Mark? { renewEvidence(); return nil }
     func prepared(_ succeeded: Bool) { if !succeeded { self.renewEvidence() } }
 }
@@ -216,9 +216,9 @@ check 0 '0 error(s)'
 cat >>src/State.swift <<'SWIFT'
 extension EditState {
     func forget() { renewEvidence() }
-    func renewEvidence(_ other: EditState) { other.slot.renewEvidence(previousMode: mode) }
+    func renewEvidence(_ other: EditState) { other.slot.renewEvidence() }
     func retire() { let later = { self.renewEvidence() }; later() }
-    func prepared() { func renewEvidence() { slot.renewEvidence(previousMode: mode) }; renewEvidence() }
+    func prepared() { func renewEvidence() { slot.renewEvidence() }; renewEvidence() }
     convenience init(shared: EvidenceSlot) { slot = shared }
 }
 extension Core {

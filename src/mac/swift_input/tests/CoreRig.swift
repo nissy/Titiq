@@ -343,11 +343,6 @@ extension CoreRig: ExecutorHost {
         #expect(selected.elementsEqual(original.text.utf16))
     }
 
-    func present(_ presentation: Presentation, client: AnyObject) -> Bool {
-        log.append(Action(presentation))
-        return display.present(presentation)
-    }
-
     func open(_ url: String, from client: AnyObject, current: () -> Bool) {}
 
     func launch(_ tool: Reply.Tool, selection: String?) {

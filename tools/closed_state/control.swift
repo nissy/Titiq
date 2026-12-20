@@ -32,7 +32,7 @@ private final class ReservationHolder {
 
 @MainActor
 private func revisionTransitions() -> UInt32 {
-    let state = EditState(mode: .hiragana)
+    let state = EditState()
     state.advance()
     state.expireUndo()
     return state.revision

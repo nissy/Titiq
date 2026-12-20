@@ -11,7 +11,7 @@ import TitiqSplitMark
 @MainActor
 struct StageScript {
     static let owner = Owner(controller: ControllerID(1), field: FieldID(1), activation: ActivationID(1))
-    let state = EditState(mode: .hiragana)
+    let state = EditState()
 
     static func token(_ operation: UInt64 = 1) -> Token {
         Token(owner: owner, operation: OperationID(operation), edit: nil)

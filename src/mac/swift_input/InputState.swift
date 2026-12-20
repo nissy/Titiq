@@ -29,6 +29,7 @@ final class Core {
     var capabilities: FieldCapabilities { session.capabilities }
     func interruptedMark(_ field: FieldID) -> Mark? { session.interruptedMark(field) }
     private let state: EditState
+    let modes: ModeRecord
     // The one candidate record, never replaced (CandidateDisplay, #370).
     private let candidates = CandidateDisplay()
     // Other files read and clear it; only reserve makes one, with its timer (#360).
@@ -66,14 +67,6 @@ final class Core {
     // The current operation's evidence: its fields change, the whole is
     // renewed only by EditState (#360).
     var facts: EditEvidence { state.evidence }
-    var mode: InputMode {
-        get { state.mode }
-        set { state.mode = newValue }
-    }
-    var returnMode: InputMode? {
-        get { state.returnMode }
-        set { state.returnMode = newValue }
-    }
     // The last list offered, to redraw or withdraw it, whether or not it
     // authorizes candidate actions (shownCandidates).
     var candidate: (ListID, Reply)? { candidates.offered }
@@ -128,7 +121,8 @@ final class Core {
     init(settings: InputSettings = InputSettings(mode: .hiragana, liveConversion: false,
                                                 correctionContext: false, yenAsBackslash: false)) {
         self.settings = settings
-        state = EditState(mode: settings.mode)
+        state = EditState()
+        modes = ModeRecord(settings.mode)
     }
 
     func number() -> UInt64 {
@@ -298,7 +292,7 @@ final class Core {
     }
 
     func finish(_ context: InputContext) -> Step {
-        if active && mode != facts.previousMode { return showMode(context, then: .finish) }
+        if active && modeUnshown { return showMode(context, then: .finish) }
         if active && candidates.awaitsWithdrawal {
             return awaitHost(context) { (.presenting, .present(context.token, withdrawCandidates())) }
         }
@@ -402,7 +396,6 @@ final class Core {
         let arrival = session.arrive(target, live: live)
         if arrival == .repeated && repeatActivation() { return .idle }
         let changed = arrival == .differentField
-        let previousMode = mode
         let detach = leaveOwner()
         if changed {
             let restored = session.change(leaving: phase.mark, to: target, live: live)
@@ -418,7 +411,6 @@ final class Core {
         session.enter(target)
         advanceContext()
         let context = start(target, .activate(changed: changed), now)
-        facts.previousMode = previousMode
         if changed || detach { return send(.resetContext, context, then: .prepare) }
         return prepare(context)
     }

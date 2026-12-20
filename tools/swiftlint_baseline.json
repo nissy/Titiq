@@ -9,13 +9,13 @@
   "file": "src/mac/swift_input/InputState.swift",
   "rule": "file_length",
   "text": "",
-  "value": 623
+  "value": 615
  },
  {
   "file": "src/mac/swift_input/InputState.swift",
   "rule": "type_body_length",
   "text": "final class Core {",
-  "value": 350
+  "value": 342
  },
  {
   "file": "src/mac/swift_input/KeyRouting.swift",
