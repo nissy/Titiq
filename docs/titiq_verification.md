@@ -377,8 +377,9 @@ does not pass.
 
 The same stage fails when the input's own sources compile with a warning, and
 the tests of the input are built with warnings as errors (#360). The product's
-build does not fail on one, since a new SDK may add some. The trace sources are
-compiled only with the trace, outside both.
+build does not fail on one, since a new SDK may add some. Neither covers
+`Trace.swift` or what is under `#if TITIQ_SWIFT_TRACE` or
+`#if TITIQ_VERIFY_INSTANCE`; `TraceWords.swift` is covered by its test.
 
 | Way around the type | What stops it |
 |---|---|
