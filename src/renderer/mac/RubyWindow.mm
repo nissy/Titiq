@@ -859,12 +859,9 @@ NSAttributedString *FitReading(NSAttributedString *text, NSRange focus, CGFloat 
   };
   const auto fits = [&](size_t from, size_t to) { return [part(from, to) size].width <= width; };
   if (first < last && !fits(first, last)) {
-    // A single hidden character can be narrower than the "…" for it ("i").
-    const size_t from = first == 1 ? 0 : first;
-    const size_t to = last + 1 == count ? count : last;
-    if (fits(from, last)) return part(from, last);
-    if (fits(first, to)) return part(first, to);
-    if (fits(from, to)) return part(from, to);
+    // All that is hidden on one side can be narrower than its "…" ("ii").
+    if (fits(0, last)) return part(0, last);
+    if (fits(first, count)) return part(first, count);
     // Not even the focus fits: its end, as while typing.
     return most(1, last - first, [&](size_t shown) { return part(last - shown, last); });
   }

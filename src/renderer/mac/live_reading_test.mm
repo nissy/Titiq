@@ -423,14 +423,18 @@ TEST(LiveReadingTest, LongReadingShowsTheFocusAndWhatIsAroundIt) {
 }
 
 TEST(LiveReadingTest, FocusIsNotCutForAnEllipsisWiderThanWhatItHides) {
-  // "…い" is wider than "iい", so the focus fits only with the letter shown.
-  for (NSString* text : {@"iかきくけこiiii", @"iiiiかきくけこi"}) {
-    const NSRange focus = [text rangeOfString:@"かきくけこ"];
-    const bool first = focus.location == 1;
-    NSString* shown = first ? @"iかきくけこ…" : @"…かきくけこi";
-    NSString* cut = @"…かきくけこ…";
-    ASSERT_LT([Plain(shown) size].width, [Plain(cut) size].width);
-    EXPECT_EQ(Fitted(text, focus, shown), shown.UTF8String);
+  // The focus fits only with the letters shown in place of "…".
+  for (NSString* letters : {@"i", @"ii"}) {
+    for (bool before : {false, true}) {
+      NSString* focused = @"かきくけこ";
+      NSString* longer = @"ながいつづき";
+      NSString* text = before ? [NSString stringWithFormat:@"%@%@%@", letters, focused, longer]
+                              : [NSString stringWithFormat:@"%@%@%@", longer, focused, letters];
+      NSString* shown = before ? [NSString stringWithFormat:@"%@%@…", letters, focused]
+                               : [NSString stringWithFormat:@"…%@%@", focused, letters];
+      ASSERT_LT([Plain(shown) size].width, [Plain(@"…かきくけこ…") size].width);
+      EXPECT_EQ(Fitted(text, [text rangeOfString:focused], shown), shown.UTF8String);
+    }
   }
 }
 
