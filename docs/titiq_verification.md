@@ -230,7 +230,7 @@ versions differ from SwiftLint 0.61.0 and buildifier 10.2.0.
 SwiftLint runs strict with the default rules on every Swift file
 (`tools/check_swiftlint.zsh`): any violation fails, and a `.swiftlint.yml` has
 no effect. The only exceptions are the `swiftlint:` commands listed in
-`tools/swiftlint_exceptions.txt`, each with its reason in the source: four
+`tools/swiftlint_exceptions.txt`, each with its reason in the source: five
 switches over a closed list that hand each kind on, where splitting the list
 would remove no decision (#360), and the length of `InputState.swift` and `Core`, which
 keep several private records in step (#386). A command that is not listed or
@@ -374,6 +374,11 @@ transitions, must compile. Each other file is one way around the type and
 must fail, every error matching one of its `// expect:` lines and every such
 line matched, so a failure for another reason (a missing dependency, a typo)
 does not pass.
+
+The same stage fails when the input's own sources compile with a warning, and
+the tests of the input are built with warnings as errors (#360). The product's
+build does not fail on one, since a new SDK may add some. The trace sources are
+compiled only with the trace, outside both.
 
 | Way around the type | What stops it |
 |---|---|

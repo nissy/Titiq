@@ -79,7 +79,8 @@ struct RemainderReportTests: RemainderFixture {
             rig.converter.replyIfKeySent = scriptedReply("箸", live: live)
             let answer = try rig.drive(.key(rig.owner, key), reply: nil, then: nil)
             #expect(rig.log.filter { $0 == .mark }.count >= 1)
-            return ["\(answer)", doc.text, "\(String(describing: doc.mark))", "\(rig.core.mode)", "\(rig.log)"]
+            return [String(describing: answer), doc.text, String(describing: doc.mark),
+                    "\(rig.core.mode)", "\(rig.log)"]
         }
         #expect(try press(readable: false) == press(readable: true))
     }
@@ -112,11 +113,11 @@ struct RemainderReportTests: RemainderFixture {
         let doc = rig.document
         doc.reportedSelection = nil
         var reads = 0
-        rig.beforeWrite = { (_: CoreRig) in
+        rig.beforeWrite = { [unowned doc] (_: CoreRig) in
             doc.reportedMark = ends ? .unavailable : nil
-            doc.onTextRead = { [weak doc] in
+            doc.onTextRead = { [unowned doc] in
                 reads += 1
-                doc?.reportedMark = ends ? nil : .unavailable
+                doc.reportedMark = ends ? nil : .unavailable
             }
         }
         rig.duringWrite = { _ in doc.onTextRead = nil }
@@ -277,7 +278,7 @@ extension RemainderReportTests {
         let doc = rig.document
         doc.reportedSelection = nil
         rig.nextWriteApplies = false
-        try rig.drive(.key(rig.owner, .return), reply: nil, then: nil)
+        _ = try rig.drive(.key(rig.owner, .return), reply: nil, then: nil)
         #expect(rig.outcomes.last == .unconfirmed && !rig.core.hasRemainder)
         try rig.key(.character, scriptedReply("い", live: live))
         #expect(doc.text == "前このい後")

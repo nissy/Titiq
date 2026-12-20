@@ -318,6 +318,7 @@ swift_test(
         "TraceWords.swift",
         "tests/TraceWordsTests.swift",
     ],
+    copts = ["-warnings-as-errors"],
     target_compatible_with = ["@platforms//os:macos"],
     deps = [
         ":bridge",
@@ -414,6 +415,7 @@ swift_test(
         "tests/WriteBoundaryTests.swift",
         "tests/WriteDestinationTests.swift",
     ],
+    copts = ["-warnings-as-errors"],
     target_compatible_with = ["@platforms//os:macos"],
     deps = [
         ":bridge",

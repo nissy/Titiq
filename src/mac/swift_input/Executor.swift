@@ -204,7 +204,7 @@ final class Executor<Host: ExecutorHost> {
             host.startTimer(after: delay) { [weak self, weak host] in
                 guard let self, let host, let current = client, core.owner == token.owner,
                       host.holds(current) else { return }
-                withExtendedLifetime(host) { self.run(.addressed(token, .correctionDue(notice)), current) }
+                withExtendedLifetime(host) { _ = self.run(.addressed(token, .correctionDue(notice)), current) }
             }
             return .completed(token, .host(.scheduled(notice.id, succeeded: true)))
         }

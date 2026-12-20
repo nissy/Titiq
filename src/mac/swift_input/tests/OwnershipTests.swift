@@ -46,7 +46,7 @@ struct OwnershipTests {
         func deactivate(_ rig: CoreRig, _ document: FakeDocument) throws {
             let field = rig.client(document)
             _ = ownership.beginDeactivation(rig, field)
-            try call { ownership.leave(rig, field) }
+            _ = try call { ownership.leave(rig, field) }
         }
 
         // The field of `rig` goes away without a deactivation.

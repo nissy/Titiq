@@ -17,6 +17,7 @@ extension CoreRig {
 extension CoreRig.Action {
     // What a test compares: turning on is a change of mode, and the details
     // of a candidate or a correction are in `requests`.
+    // swiftlint:disable:next cyclomatic_complexity - a closed list, each kind named once (#360)
     init(_ kind: Request.Kind) {
         switch kind {
         case .testKey: self = .testKey
@@ -28,19 +29,11 @@ extension CoreRig.Action {
         case .callback(let command): self = .callback(command.action)
         case .prepareUndo(let id): self = .prepareUndo(id)
         case .undo(let id): self = .undo(id)
-        case .reconvert, .correct, .candidate, .toggleKana, .commitRaw: self = Self.conversion(kind)
-        }
-    }
-
-    // The requests that change how the reading is shown or converted.
-    private static func conversion(_ kind: Request.Kind) -> Self {
-        switch kind {
-        case .reconvert: .reconvert
-        case .correct: .correct
-        case .toggleKana: .toggle
-        case .commitRaw: .commitRaw
-        case .candidate: .candidate
-        default: preconditionFailure("not a request init(_:) hands here")
+        case .reconvert: self = .reconvert
+        case .correct: self = .correct
+        case .toggleKana: self = .toggle
+        case .commitRaw: self = .commitRaw
+        case .candidate: self = .candidate
         }
     }
 }
