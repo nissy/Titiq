@@ -135,6 +135,17 @@ final class StateVisitor: SyntaxVisitor {
         return .visitChildren
     }
 
+    // Directly in an initializer's body, not in a closure inside it.
+    func inInitializer(_ node: some SyntaxProtocol) -> Bool {
+        var parent = node.parent
+        while let current = parent {
+            if current.is(InitializerDeclSyntax.self) { return true }
+            if current.is(ClosureExprSyntax.self) || current.is(FunctionDeclSyntax.self) { return false }
+            parent = current.parent
+        }
+        return false
+    }
+
     // `state` and state name the same variable.
     func unquoted(_ name: String) -> String { name.trimmingCharacters(in: CharacterSet(charactersIn: "`")) }
 
@@ -268,6 +279,12 @@ final class StateVisitor: SyntaxVisitor {
         if Context(target).owner == "EditState", path == ["stage"] {
             inventory.report("state-write", "stage", at: source)
             if let value { checkTransition("EditState.stage", value, source) }
+            return
+        }
+        // Only renewEvidence makes the evidence anew (#360).
+        if Context(target).owner == "EditState", path == ["evidence"],
+           source.scope != "EditState.renewEvidence", !inInitializer(target) {
+            inventory.errors.append("\(source.location): error: renew the evidence by renewEvidence (\(source.scope))")
             return
         }
         // The reservation is closed by its type (CallbackReservation, #360).

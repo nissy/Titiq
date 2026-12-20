@@ -8,7 +8,7 @@ root=$(mktemp -d -t titiq_state_test)
 trap 'rm -rf -- "$root"' EXIT
 mkdir -p "$root"/{tools,src/tests}
 cp "${0:A:h}"/check_state.{zsh,swift} "${0:A:h}/check_state_reviews.swift" "$root/tools/"
-cp "${0:A:h}/check_state_proofs.swift" "${0:A:h}/check_state_recovery.swift" "${0:A:h}/check_learning.py" "$root/tools/"
+cp "${0:A:h}/check_state_proofs.swift" "${0:A:h}/check_state_transitions.swift" "${0:A:h}/check_learning.py" "$root/tools/"
 mkdir "$root/src/session"
 cp "${0:A:h:h}/src/session/session.cc" "$root/src/session/"
 python3 -B "${0:A:h}/check_learning_test.py"
@@ -171,6 +171,35 @@ extension EditState {
 }
 SWIFT
 check 1 'only Core enters recovery' '3 error(s)' 'state-write src/State.swift EditState.reset stage'
+cp clean src/State.swift
+# #360: an operation's evidence is renewed only at its ends.
+cat >>src/State.swift <<'SWIFT'
+extension EditState {
+    func renewEvidence() { evidence = EditEvidence(previousMode: mode) }
+    func retire(leaving: Bool) -> Mark? { renewEvidence(); return nil }
+    func prepared(_ succeeded: Bool) { if !succeeded { self.renewEvidence() } }
+}
+final class Made { init(mode: InputMode) { evidence = EditEvidence(previousMode: mode) } }
+extension EditState { convenience init(other: InputMode) { evidence = EditEvidence(previousMode: other) } }
+extension Core {
+    func start() { state.renewEvidence() }
+    func finish() { self.state.renewEvidence() }
+    func revokePreview() { state.renewEvidence() }
+}
+SWIFT
+check 0 '0 error(s)'
+cat >>src/State.swift <<'SWIFT'
+extension EditState {
+    func forget() { renewEvidence() }
+    func restore(_ saved: EditEvidence) { evidence = saved }
+    convenience init(later: InputMode) { run { self.evidence = EditEvidence(previousMode: later) } }
+}
+extension Core {
+    func midway() { state.renewEvidence() }
+}
+SWIFT
+check 1 '4 error(s)' 'renew the evidence only at an operation' 'renew the evidence by renewEvidence' \
+  'EditState.forget' 'Core.midway' 'EditState.restore'
 cp clean src/State.swift
 cat >>src/State.swift <<'SWIFT'
 extension Core {

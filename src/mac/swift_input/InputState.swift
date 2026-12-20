@@ -63,10 +63,9 @@ final class Core {
     #endif
     private var ledger = ExecutionLedger()
 
-    var facts: EditEvidence {
-        get { state.evidence }
-        set { state.evidence = newValue }
-    }
+    // The current operation's evidence: its fields change, the whole is
+    // renewed only by EditState (#360).
+    var facts: EditEvidence { state.evidence }
     var mode: InputMode {
         get { state.mode }
         set { state.mode = newValue }
@@ -309,7 +308,7 @@ final class Core {
         if let elapsed = reservations.takeElapsed(edit: phase.mark?.version), active {
             return reserve(elapsed.callback, due: elapsed.due, context)
         }
-        facts = EditEvidence(previousMode: mode)
+        state.renewEvidence()
         return context.key == nil ? .idle : .finish(context.disposition ?? .consumed)
     }
 
@@ -326,7 +325,6 @@ final class Core {
         adopt(leaving: true)
         // A list authorizes actions only within its activation (#238).
         candidates.leave()
-        facts = EditEvidence(previousMode: mode)
         return detach
     }
 
@@ -336,7 +334,7 @@ final class Core {
         retire(answer: .consumed)
         mark.anchored = true
         enterRecovery(mark)
-        facts = EditEvidence(previousMode: mode)
+        state.renewEvidence()
         advanceContext()
     }
 
@@ -421,7 +419,7 @@ final class Core {
 
     private func start(_ target: Owner, _ trigger: Trigger, _ time: UInt64) -> InputContext {
         let token = Token(owner: target, operation: OperationID(number()), edit: phase.mark?.version)
-        facts = EditEvidence(previousMode: mode)
+        state.renewEvidence()
         return InputContext(token: token, trigger: trigger, time: time, revision: revision)
     }
 
@@ -650,10 +648,7 @@ private extension Core {
     func prepared(_ succeeded: Bool, _ caps: FieldCapabilities, _ configuration: InputSettings?,
                   _ context: InputContext) -> Step {
         guard state.prepared(succeeded, context) else { return .idle }
-        guard succeeded else {
-            facts = EditEvidence(previousMode: mode)
-            return .idle
-        }
+        guard succeeded else { return .idle }
         session.prepared(caps)
         if let configuration { settings = configuration }
         return resume(context)

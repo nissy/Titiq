@@ -332,6 +332,7 @@ swift_test(
         "tests/ContractTests.swift",
         "tests/CoreTests.swift",
         "tests/EditProofTests.swift",
+        "tests/EvidenceTests.swift",
         "tests/FakeDocument.swift",
         "tests/FakeSession.swift",
         "tests/FieldSessionTests.swift",

@@ -3,9 +3,11 @@
 
 import SwiftSyntax
 
-// How the edit enters recovery (#237, #340, #360): the three effects of
-// Core.enterRecovery, who calls each way in, and what Core does with a mark
-// EditState hands back. check_state.zsh compiles this with check_state.swift.
+// Transitions whose callers the types cannot name (#237, #340, #360): how
+// the edit enters recovery (the three effects of Core.enterRecovery, who
+// calls each way in, and what Core does with a mark EditState hands back),
+// and where an operation's evidence is renewed. check_state.zsh compiles
+// this with check_state.swift.
 extension StateVisitor {
     // #237. These three effects must be unconditional. A nested call under an
     // if, a deferred callback or a string containing the same words cannot count.
@@ -48,6 +50,7 @@ extension StateVisitor {
             inventory.errors.append("\(source.location): error: only Core enters recovery (\(source.scope))")
             return
         }
+        if checkEvidenceRenewal(path, source) { return }
         guard path.count == 3, path[0] == "state", path[1] == "." else { return }
         if ["retire", "wrote"].contains(path[2]) {
             checkMarkHandedOn(node, path[2], source)
@@ -55,6 +58,25 @@ extension StateVisitor {
         }
         guard let caller = Self.recoveryCallers[path[2]], source.scope != caller else { return }
         inventory.errors.append("\(source.location): error: only \(caller) calls state.\(path[2]) (\(source.scope))")
+    }
+
+    // An operation's evidence is renewed only at its ends: as one starts or
+    // finishes, as it retires (EditState.retire, Core.revokePreview), or as
+    // its field cannot be prepared. Renewing it within an operation would
+    // forget that the field was seen protected (#257, #360).
+    static let evidenceRenewals: [String: Set<String>] = [
+        "renewEvidence": ["EditState.retire", "EditState.prepared"],
+        "state.renewEvidence": ["Core.start", "Core.finish", "Core.revokePreview"]
+    ]
+
+    func checkEvidenceRenewal(_ path: [String], _ source: Site) -> Bool {
+        let name = path.joined()
+        guard let callers = Self.evidenceRenewals[name] else { return false }
+        if !callers.contains(source.scope) {
+            let reason = "renew the evidence only at an operation's ends (\(callers.sorted().joined(separator: ", ")))"
+            inventory.errors.append("\(source.location): error: \(reason) (\(source.scope))")
+        }
+        return true
     }
 
     // A mark that state.retire or state.wrote returns enters recovery at

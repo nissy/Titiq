@@ -117,6 +117,7 @@ enum EditStage {
         default: return .proceed
         }
     }
+    @MainActor
     func needsResetOnDeparture(_ evidence: EditEvidence) -> Bool {
         switch self {
         case .sending(_, let call) where call.dispatch == .started:
