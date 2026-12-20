@@ -84,8 +84,9 @@ extension Core {
         return continueMark(mark, reported, frame)
     }
 
-    // The report for a mark whose edit was not interrupted: the edit ends,
-    // goes on as it is, or is first checked where it was proven.
+    // The report for a mark that is not in recovery: its edit ends, goes on
+    // as it is, or is first checked where it was proven. One that cannot be
+    // checked there (protected, or of an unknown range) goes to recovery.
     private func continueMark(_ mark: Mark, _ reported: ObservedRange, _ frame: InputContext) -> Step {
         if endMark(reported, for: mark) {
             return discardSession(frame, then: frame.key == nil ? .finish : .route)
@@ -137,8 +138,9 @@ extension Core {
     }
 
     // A mark that is still where it was proven goes on with this key; any
-    // other is kept for recovery. One restored by an undo may only be
-    // unreadable for now, so it is left as it is.
+    // other is kept for recovery. One an undo restored at an inferred caret
+    // may, in an ordinary field, only be unreadable for now: it is left as
+    // it is.
     private func continuingChecked(_ status: MarkStatus, _ frame: InputContext) -> Step {
         guard var mark = phase.mark else { return finish(frame) }
         if status == .unavailable, mark.previousCaret != nil, facts.privacy == .normal {
@@ -240,8 +242,8 @@ extension Core {
         }
     }
 
-    // Nothing proved where the mark is: it stays recorded, and no text is
-    // written for it.
+    // Nothing proved that the mark can be finished: it stays recorded, and
+    // Titiq writes no text for it.
     private func unresolvedRecovery(of old: Mark, _ frame: InputContext, then next: FollowUp) -> Step {
         if facts.restoring {
             if old.anchored { return discardSession(frame) }
