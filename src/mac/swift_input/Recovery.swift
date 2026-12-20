@@ -32,10 +32,18 @@ extension Core {
             facts.access = .valid(TitiqSplitAccessForField(
                 protection == .protected, capabilities.contains(.selectedRange),
                 capabilities.contains(.surroundingText)))
-            facts.adopt(protection)
+            adopt(protection)
         } else if facts.protection != protection {
             invalidateAccess(protection)
         }
+    }
+
+    func invalidateAccess(_ protection: Protection) {
+        facts.access = .invalidated
+        adopt(protection)
+        facts.selection = nil
+        facts.documentLength = nil
+        expireUndo()
     }
 
     private enum Report { case mark(ObservedRange), step(Step) }
@@ -91,13 +99,9 @@ extension Core {
         if endMark(reported, for: mark) {
             return discardSession(frame, then: frame.key == nil ? .finish : .route)
         }
-        if facts.privacy == .protected {
-            guard !mark.anchored else {
-                recover(mark)
-                return discardSession(frame, then: frame.isTyping ? .resume : .finish)
-            }
-            if mark.range == nil, case .value(let range) = reported,
-               range.length == mark.text.utf16.count { facts.protectedMark = range }
+        if facts.privacy == .protected, mark.anchored, mark.range != nil {
+            recover(mark)
+            return discardSession(frame, then: frame.isTyping ? .resume : .finish)
         }
         // An uninterrupted edit is owned by the application until it reports
         // a zero length. The reported text and length can lag several keys.
@@ -110,6 +114,7 @@ extension Core {
         }
         guard let range = mark.range else {
             recover(mark)
+            if mark.unplaced == .once, frame.isReplacing { return discardSession(frame, then: .resume) }
             if frame.key != nil { frame.disposition = .passThrough }
             return discardSession(frame)
         }
@@ -197,7 +202,6 @@ extension Core {
     // session has already dropped the old history, so do not send Submit.
     func interruptRecovery(_ frame: InputContext) -> Step {
         guard var mark = phase.mark else { return finish(frame) }
-        if mark.range == nil { mark.range = facts.protectedMark }
         // A sample taken before a protection change cannot attest to the
         // spelling still inside that mark.
         mark.anchored = true
@@ -206,10 +210,9 @@ extension Core {
     }
 
     func restoreFailed(_ frame: InputContext) -> Step {
-        guard !facts.restoring, facts.typingTarget == nil, var mark = phase.mark else { return finish(frame) }
+        guard !facts.restoring, facts.typingTarget == nil, let mark = phase.mark else { return finish(frame) }
         if facts.splitPath == .blocked { return interruptRecovery(frame) }
         facts.restoring = true
-        if mark.range == nil { mark.range = facts.protectedMark }
         recover(mark)
         return finishInterruptedMark(mark, frame)
     }
@@ -217,7 +220,8 @@ extension Core {
     private func finishInterruptedMark(_ mark: Mark, _ frame: InputContext, then next: FollowUp = .finish) -> Step {
         let query = RecoveryQuery(mark: mark, protection: facts.protection, selection: facts.selection,
                                   interrupted: !facts.restoring,
-                                  typing: !facts.restoring && mode != .direct && frame.isTyping)
+                                  typing: !facts.restoring && mode != .direct && frame.isTyping,
+                                  replacing: frame.isReplacing)
         return awaitHost(frame, then: next) { (.recovery, .recover(frame.token, query)) }
     }
 
@@ -251,7 +255,7 @@ extension Core {
         }
         // Do not let the native Return replace an unreadable mark
         // when the same key has already failed its original proof.
-        if case .resume = next { return finish(frame) }
+        if case .resume = next, old.unplaced == .never { return finish(frame) }
         return frame.key == nil ? finish(frame) : delegate(frame)
     }
 
@@ -311,4 +315,5 @@ extension Core {
 
 private extension InputContext {
     var isTyping: Bool { key == .character || key == .shiftCharacter }
+    var isReplacing: Bool { isTyping || [.backslash, .space, .return, .delete].contains(key) }
 }

@@ -373,6 +373,7 @@ swift_test(
         "tests/ProofClient.swift",
         "tests/ProofHost.swift",
         "tests/ProofHostTests.swift",
+        "tests/ProtectedInterruptionTests.swift",
         "tests/ProtectionChangeTests.swift",
         "tests/ReadTextTests.swift",
         "tests/ReceiverTests.swift",

@@ -14,6 +14,10 @@ extension Core {
             let mark = makeMark(plan, text, selection, after: prior)
             return mark.undo == nil ? .editing(mark) : .recovering(mark)
         case .commit(let text):
+            if plan.recovery != nil, case .recovering(var mark) = prior, mark.unplaced == .once {
+                mark.unplaced = .spent
+                return .recovering(mark)
+            }
             if plan.recovery != nil || plan.undoRollback != nil { return prior }
             guard let suffix = plan.suffix else {
                 return prior.mark.map(EditPhase.recovering) ?? .idle(nil)
@@ -47,6 +51,9 @@ extension Core {
                         selection: selection, styling: plan.styling, anchored: preview != nil,
                         undo: preview.map { .preview($0, inferred: $0.caret) })
         mark.held = plan.held
+        // Protection that ended since proves nothing about the same edit.
+        if mark.range == nil, let old = prior.mark, old.version.edit == id { mark.unplaced = old.unplaced }
+        if facts.privacy == .protected { mark.meetProtection() }
         return mark
     }
 

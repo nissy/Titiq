@@ -556,6 +556,7 @@ the failed request, check the mark before attempting to finish it.
 | The app has already finished the mark | Keep its current selection and process the new key there. Never insert the old word again. |
 | Protection has ended and the mark is readable | Check the selection and range around the read. Finish what the app now contains once, including edits made in the app. |
 | Protection remains on | Ask only for the marked range. Finish the displayed text only if the start and length still match. Never query the selection or document text. |
+| The mark met protection and its start was never proven | The app may report its caret there, so compare only the length and name no place. A key that replaces the mark or the selection by itself (a character, Space, Return, Delete) first lets the displayed text take the place of the mark, as an ordinary commit does. This is tried once; a mark that stays, any other key and any other length leave the key to the app. The same holds once protection has ended, without reading the text at the reported place ([#401](https://github.com/nissy/Titiq/issues/401)). |
 | There is too little information to identify the mark | Let the app handle the key. Do not guess a replacement range or apply a new conversion to the old mark. |
 | The input field changes or a new edit takes over | Keep the newer edit. Do not send a second commit to the converter. |
 
@@ -579,6 +580,12 @@ and input would stop while another app leaves secure input on.
 [#285](https://github.com/nissy/Titiq/issues/285) is a proposed improvement
 that would shorten the time this applies by treating only the current app's
 secure input as protection.
+
+**Known limitation (decided 2026-12-20, #401).** For a mark whose start
+was never proven, an app that ended the mark but still reports it gets the
+displayed text a second time, and Delete then removes only its last
+character. An app's own edit of the same length is overwritten as above.
+Nothing beyond what the key itself would replace is lost.
 
 While protection is on, the range alone cannot reveal a change of text
 with the same start and length. A client reporting the cursor as the start

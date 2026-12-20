@@ -291,12 +291,10 @@ final class Core {
         if isCurrent(token) { facts.documentLength = length }
     }
 
-    func invalidateAccess(_ protection: Protection) {
-        facts.access = .invalidated
+    // A mark that met protection without a proven place keeps that (#401).
+    func adopt(_ protection: Protection) {
         facts.adopt(protection)
-        facts.selection = nil
-        facts.documentLength = nil
-        expireUndo()
+        if protection == .protected { state.meetProtection() }
     }
 
     func finish(_ context: InputContext) -> Step {

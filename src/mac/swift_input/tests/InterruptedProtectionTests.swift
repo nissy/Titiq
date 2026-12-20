@@ -230,8 +230,8 @@ struct InterruptedProtectionTests: InterruptedFixture {
               case .perform(.write(let plan)) = rig.step(.host(owner, .recovered(rig.resolve(query)))) else {
             throw CoreRig.Failure.unexpectedCommand
         }
-        let span = try #require(DocumentRange(location: 1, length: 2))
-        try #require(plan.target == .selection(span) && plan.protection == .protected)
+        // The place of a mark made under protection was never proven (#401).
+        try #require(plan.target == .implicitMark(length: 2) && plan.protection == .protected)
         // Use the same protected destination proof and controlled document
         // write as CoreRig, without changing the process's actual protection.
         let host = HostAdapter(capabilities: rig.core.capabilities) { doc.secure }

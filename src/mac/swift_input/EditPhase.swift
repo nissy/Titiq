@@ -20,7 +20,20 @@ struct Mark {
     // no usable length to place a prefix (#211). Only Core.held(_:) adds
     // them to a reply; a new edit or another destination never carries them.
     var held = 0
+    var unplaced = Unplaced.never
     var heldText: String { String(decoding: text.utf16.prefix(held), as: UTF16.self) }
+
+    // A mark that met protection without a proven place: what the
+    // application reports may be its caret, so only the length can be
+    // compared and no place is named. A write then touches what the user's
+    // own key would replace, the mark or else the selection. It is tried
+    // once: an application that keeps reporting the mark would repeat the
+    // text at each key, and no key may be held for it (#239, #401).
+    enum Unplaced { case never, once, spent }
+
+    mutating func meetProtection() {
+        if range == nil, unplaced == .never { unplaced = .once }
+    }
 
     enum UndoEvidence {
         case preview(Committed, inferred: DocumentRange?)
@@ -117,6 +130,19 @@ enum EditPhase {
             mark.anchored = true
             return .recovering(mark)
         case .away, .idle, .remainder: return self
+        }
+    }
+
+    var meetingProtection: EditPhase {
+        guard var mark else { return self }
+        mark.meetProtection()
+        switch self {
+        case .editing: return .editing(mark)
+        case .recovering: return .recovering(mark)
+        case .away(let left):
+            mark.anchored = left.anchored
+            return .away(mark)
+        case .idle, .remainder: return self
         }
     }
 
