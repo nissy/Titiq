@@ -255,10 +255,12 @@ extension Core {
 }
 extension Core.Reduction {
     func bypassHostInFlow() { Task {} }
+    func bypassQuoted() { `DispatchQueue`.main.async {} }
 }
 SWIFT
 check 1 'instead of using Timer' 'instead of using HostAdapter' 'instead of using MozcLink' \
-  'instead of using IsSecureEventInputEnabled' 'instead of using Task' '5 error(s)'
+  'instead of using IsSecureEventInputEnabled' 'instead of using Task' \
+  'instead of using DispatchQueue' '6 error(s)'
 mv clean src/State.swift
 cat >src/tests/Script.swift <<'SWIFT'
 final class Rig {

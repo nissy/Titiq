@@ -612,8 +612,8 @@ private extension Core {
 }
 
 // The way into the admission flows (Admission.swift) and the answers'
-// completions (Completion.swift), made only by Core.reduce and
-// Core.complete. What the flows change in Core goes through the transitions
+// completions (Completion.swift), made only by Core.reduce, Core.answered
+// and Core.replied. What the flows change in Core goes through the transitions
 // here, which nothing else in the module can reach: it cannot make one
 // (#360).
 extension Core {
