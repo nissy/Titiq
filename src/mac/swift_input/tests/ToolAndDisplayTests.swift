@@ -68,8 +68,10 @@ struct ToolAndDisplayTests {
         let host = HostAdapter(capabilities: doc.capabilities) { doc.secure }
         switch start {
         case .already: doc.secure = true
-        case .duringSelectionRead: doc.onSelectedRangeRead = { doc.onSelectedRangeRead = nil; doc.secure = true }
-        case .duringTextRead: doc.onTextRead = { doc.onTextRead = nil; doc.secure = true }
+        case .duringSelectionRead:
+            doc.onSelectedRangeRead = { [unowned doc] in doc.onSelectedRangeRead = nil; doc.secure = true }
+        case .duringTextRead:
+            doc.onTextRead = { [unowned doc] in doc.onTextRead = nil; doc.secure = true }
         }
         let answer = host.selection(DocumentClient(doc), protection: .normal) { true }
         #expect(answer == (start == .already ? .forbidden : .unavailable))

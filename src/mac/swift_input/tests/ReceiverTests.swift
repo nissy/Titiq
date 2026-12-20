@@ -187,7 +187,10 @@ struct ReceiverTests {
         switch end {
         case .never: break
         case .duringTheReply: rig.duringSend = { _ in doc.mark = nil }
-        case .atTheWriteCheck: rig.beforeWrite = { _ in doc.onMarkRead = { doc.onMarkRead = nil; doc.mark = nil } }
+        case .atTheWriteCheck:
+            rig.beforeWrite = { [unowned doc] _ in
+                doc.onMarkRead = { [unowned doc] in doc.onMarkRead = nil; doc.mark = nil }
+            }
         }
         #expect(try rig.key(.return, scriptedReply(commit: "この箸")) == .consumed)
         doc.onMarkRead = nil
@@ -234,13 +237,15 @@ struct ReceiverTests {
             try rig.key(.kana)
             rig.clearLog()
             var failure: Error?
-            let nested = { do { try rig.key(.character, scriptedReply("い", live: live)) } catch { failure = error } }
+            let nested = { [unowned rig] in
+                do { try rig.key(.character, scriptedReply("い", live: live)) } catch { failure = error }
+            }
             if !atQuery {
                 rig.duringSend = { _ in nested() }
             } else if protected {
-                doc.onMarkRead = { doc.onMarkRead = nil; nested() }
+                doc.onMarkRead = { [unowned doc] in doc.onMarkRead = nil; nested() }
             } else {
-                doc.onSelectedRangeRead = { doc.onSelectedRangeRead = nil; nested() }
+                doc.onSelectedRangeRead = { [unowned doc] in doc.onSelectedRangeRead = nil; nested() }
             }
             try rig.key(.kana, atQuery ? nil : scriptedReply("ア", live: live))
             doc.onMarkRead = nil
@@ -262,8 +267,8 @@ struct ReceiverTests {
         let doc = rig.document
         var inner: Disposition?
         var failure: Error?
-        rig.afterWrite = { driver in
-            doc.onMarkRead = {
+        rig.afterWrite = { [unowned doc] driver in
+            doc.onMarkRead = { [unowned doc, unowned driver] in
                 doc.onMarkRead = nil
                 do { inner = try driver.key(.character, scriptedReply("東京", live: live)) } catch { failure = error }
             }
