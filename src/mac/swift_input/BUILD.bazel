@@ -344,6 +344,7 @@ swift_test(
         "tests/InterruptedTests.swift",
         "tests/KeySequenceTests.swift",
         "tests/MarkLookTests.swift",
+        "tests/MovedMarkTests.swift",
         "tests/MatrixCases.swift",
         "tests/MatrixReplayTests.swift",
         "tests/OwnershipTests.swift",
