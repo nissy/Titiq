@@ -3,6 +3,7 @@
 #
 # #306, #346: a Safari page that moves the focus, blurs, removes or replaces
 # the field during a composition. The title reports the synthetic text.
+(( ${+functions[observe]} )) || exit 2  # Only from split_textedit.zsh, in the VM.
 app=Safari
 for how in move blur remove value; do
   cat > "$root/QAFocus-$how.html" <<HTML

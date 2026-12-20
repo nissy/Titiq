@@ -30,7 +30,7 @@ case $scenario in
   # docs/titiq_vm.md, "Write timing in TextEdit".
   # The same in Safari pages, and a page that moves the mark (#264): see
   # docs/titiq_vm.md, "Write timing in Safari".
-  group1-on|group1-off|group1web(|_leave|_hold)-(on|off))
+  group1(|_leave)-(on|off)|group1web(|_leave|_hold)-(on|off))
     target=QASplit; proof=にほん; conversion=今日はいい天気; expected=$conversion
     if [[ $scenario == group1*-on ]]; then proof=日本; fi
     [[ $recording == trace ]] || exit 2 ;;
@@ -459,6 +459,14 @@ text_word() {
     >> "$OUT/text-words.txt"
   trace_end
 }
+# The text that must be shown at a step; the run goes on to show the rest.
+expect_text() {
+  observe "$1" "$2"
+  if [[ $observed != "$2" ]]; then
+    step "FAIL $phase text mismatch"
+    result=3
+  fi
+}
 len16() { print $(( $(iconv -f UTF-8 -t UTF-16LE | wc -c) / 2 )); }
 page_words=''
 # Copies a screenshot of a display step out of the guest's private folder:
@@ -472,11 +480,14 @@ display_shot() {
 # back and click below the text, or (D) click below the text at once. The
 # caret is then past 後, outside the composition if it stays. Then i. The
 # trace records the mark and selection reported right after the move
-# (trace_words.awk "leave"). Nothing typed may be lost: the text shown just
-# before the move followed by い. Sets $leave_expected.
+# (trace_words.awk "leave"). Nothing typed may be lost or doubled: the text is
+# fixed at each step. Sets $leave_expected.
 leave_and_type() {
+  local shown=前きょう後
+  leave_expected=前きょうい後
+  if [[ $scenario == *-on ]]; then shown=前今日後; fi
   send_key kyou
-  observe typed
+  expect_text typed "$shown"
   if [[ $1 != D ]]; then
     phase="$label-leave"
     /usr/bin/open -a Finder
@@ -485,17 +496,18 @@ leave_and_type() {
     /usr/bin/open -a "$app"
     editor ready
   fi
-  observe returned
-  # The caret stays at the end of the mark (observed in #284), so い goes on
-  # before 後. Live conversion can then convert the whole again.
-  leave_expected="${observed%後}い後"
+  expect_text returned "$shown"
   if [[ $1 == A ]]; then send_key right; else send_key clickEnd; fi
-  observe moved
+  expect_text moved "$shown"
   print -r -- "0 0 leave moved" >> "$trace"
+  # The caret stays at the end of the mark (observed in #284), so い goes on
+  # before 後. Live conversion converts the whole again, to any word read きょうい.
   send_key i
-  observe typed-i
-  # Live conversion can make it shorter than the kana: keep what is shown.
-  print -r -- "$label before=${leave_expected} after=$observed" >> "$OUT/leave-words.txt"
+  if [[ $scenario == *-on ]]; then
+    observe typed-i
+    if [[ $observed == 前(驚異|脅威|胸囲|教委)後 ]]; then leave_expected=$observed; fi
+  fi
+  expect_text typed-i "$leave_expected"
 }
 if [[ $scenario == scene-* ]]; then
   result=0
@@ -505,9 +517,46 @@ if [[ $scenario == scene-* ]]; then
   press() { phase="$label-$1"; print -r -- "0 0 press $1" >> "$trace"; editor keys "${${keycodes[$1]}%%|*}" "${${keycodes[$1]#${keycodes[$1]%%|*}}#|}"; }
   # What is shown, by a step name; the source read is the one observe checks.
   look() { sleep 0.5; input_source=$(./tis_tool current); observe "$1" "${2:-}"; }
+  menu_text() {
+    /usr/bin/osascript -e 'tell application "System Events" to tell process "TextInputMenuAgent" to return description of UI element 1 of (value of attribute "AXExtrasMenuBar")' 2>/dev/null || print unknown
+  }
+  state() { look "$1"; note "$1 tis=${input_source##*.} menu=$(menu_text) text=$observed"; }
+  # Picks the item of the input menu whose name holds $1; a missing one stops
+  # the scene. $picked lists the items seen.
+  menu_pick() {
+    phase="menu-$1"
+    print -r -- "0 0 press menu" >> "$trace"
+    picked=$(/usr/bin/osascript - "$1" <<'AS'
+on run argv
+  set AppleScript's text item delimiters to "|"
+  tell application "System Events" to tell process "TextInputMenuAgent"
+    set el to UI element 1 of (value of attribute "AXExtrasMenuBar")
+    click el
+    delay 0.6
+    set found to {}
+    set target to missing value
+    repeat with m in menu items of menu 1 of el
+      try
+        set n to name of m
+        set end of found to n
+        if target is missing value and n contains (item 1 of argv) then set target to contents of m
+      end try
+    end repeat
+    if target is missing value then
+      key code 53
+      return "missing:" & (found as text)
+    end if
+    click target
+    return found as text
+  end tell
+end run
+AS
+)
+    [[ $picked != missing:* ]] || stop_check missing-menu-item
+  }
   source "$scene_file"
   if [[ -s $trace ]]; then collect_trace; fi
-  print -r -- "Scene ended with result $result. Read scene.txt and the trace." > "$OUT/result.txt"
+  print -r -- "Scene ended unjudged ($result). Read scene.txt and the trace." > "$OUT/result.txt"
   exit "$result"
 fi
 if [[ $scenario == group1web* ]]; then
@@ -732,13 +781,12 @@ HTML
     [[ $observed == 今日はいい天気 ]] || stop_check unconfirmed-conversion
     send_key ctrlN
     send_key return
-    observe committed 今日はいい天気
+    expect_text committed 今日はいい天気
     send_key kanaPair
-    observe undone
-    display_shot
     # Undo brings the last commit back as a mark with the same text, so the
     # trace tells whether it was asked for, and the screenshot what is marked.
-    shown=$observed
+    expect_text undone 今日はいい天気
+    display_shot
     if awk -v d=$label '$3 == "doc" {f = $4 == d} f && /step send .*kind=undo / {n = 1} END {exit !n}' "$trace"; then
       print -r -- "$label undo=asked" >> "$OUT/hold-words.txt"
     else
@@ -747,7 +795,7 @@ HTML
     page_wait focus=1
     before=$(page_word "$title" n)
     send_key return
-    web_done "$before" "$shown"
+    web_done "$before" 今日はいい天気
     hold_word
   done
   # Last, as the candidate committed here is learned and changes the next
@@ -760,14 +808,14 @@ HTML
     base=$observed
     [[ $base == 今日は?* ]] || stop_check unconfirmed-conversion
     send_key ctrlN
-    observe partial "$base"
+    expect_text partial "$base"
     display_shot
     send_key space
     observe candidate
     display_shot
     # The rest shows another candidate; the commit keeps what is shown.
     shown=$observed
-    [[ $shown == 今日は?* && $shown != $base ]] || result=3
+    [[ $shown == 今日は(いい|良い|好い|イイ)天気 && $shown != $base ]] || result=3
     page_wait focus=1
     before=$(page_word "$title" n)
     send_key return
@@ -783,10 +831,11 @@ HTML
   fi
   exit "$result"
 fi
-if [[ $scenario == group1-* ]]; then
+if [[ $scenario == group1(|_leave)-* ]]; then
   result=0
   evidence=$root/private
   mkdir -m 700 "$evidence"
+  if [[ $scenario == group1-* ]]; then
   # #252: commit only the first segment, then the rest.
   open_doc QASplit
   trace_mark QASplit
@@ -835,6 +884,8 @@ if [[ $scenario == group1-* ]]; then
   observe entered 日本は
   save_doc 日本は
   text_word 日本は
+  fi
+  if [[ $scenario == group1_leave-* ]]; then
   # #284: 前後 with the caret between them.
   for how in A C D; do
     phase="QALeave$how-create"
@@ -849,6 +900,7 @@ if [[ $scenario == group1-* ]]; then
     save_doc "$leave_expected"
     text_word "$leave_expected"
   done
+  fi
   collect_trace
   if (( result == 0 )); then
     print -r -- "Saved text matched. Judge the trace with trace_words.awk." > "$OUT/result.txt"
@@ -873,13 +925,6 @@ send_key space
 observe converted "$conversion"
 [[ $observed == "$conversion" ]] || stop_check unconfirmed-conversion
 result=0
-expect_text() {
-  observe "$1" "$2"
-  if [[ $observed != "$2" ]]; then
-    step "FAIL $phase text mismatch"
-    result=3
-  fi
-}
 case $scenario in
   daily-on|daily-off)
     send_key space

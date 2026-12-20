@@ -327,16 +327,18 @@ Run each case once per fresh clone.
 - `group1-on` and `group1-off` use MS-IME with live conversion on and off,
   in `trace` mode only. They check whether TextEdit shows the timings of
   #252, #258 and #264. See [write timing in TextEdit](#write-timing-in-textedit).
-- Both `group1-*` scenarios also type in `QALeaveA`, `QALeaveC` and
-  `QALeaveD` in TextEdit as the `QAWLeave*` pages do in Safari (#284). Their
-  expected text is the text observed before the caret moves, followed by い,
-  so a lost composition fails. `trace_words.awk` adds `leave=stayed|ended|
-  inside|unknown` with the mark and selection reported right after the move:
-  only `stayed` makes the case a test of #284. Screenshots of the display
-  steps of the `QAWHold*` pages, which hold only the synthetic text, are
-  copied to `display/`.
-- `group1web-on` and `group1web-off` do the same in Safari pages, with a
-  page that moves the mark. Also put `tools/titiq_vm/trace_words.awk`
+- `group1_leave-on` and `group1_leave-off` type in `QALeaveA`, `QALeaveC`
+  and `QALeaveD` in TextEdit as the `QAWLeave*` pages do in Safari (#284).
+  The text at each step is fixed, so a lost or doubled composition fails.
+  `trace_words.awk` adds `leave=stayed|edge|ended|inside|unknown` with the
+  mark and selection reported right after the move. Only `stayed` makes the
+  case a test of #284: with any other word it is still untested, also when
+  the text matches.
+- `group1web-*` does the same as `group1-*` in Safari pages, with a page
+  that moves the mark (`QAWSplit`, `QAWBurst`, `QAWMove`), `group1web_leave-*`
+  opens the `QAWLeave*` pages (#284) and `group1web_hold-*` the `QAWHold*`
+  pages (#283), each with `-on` and `-off`. Screenshots of the display steps
+  of the `QAWHold*` pages are copied to `display/`. Also put `tools/titiq_vm/trace_words.awk`
   (`--put=tools/titiq_vm/trace_words.awk`). See
   [write timing in Safari](#write-timing-in-safari).
 
@@ -418,7 +420,7 @@ when `result.txt` reports a match.
 ### Other scenes
 
 A scene drives one kind of use and writes what it saw to `scene.txt`; most
-of it has no expected text, so result 0 means only that the scene ended.
+of it has no expected text, so `result.txt` says unjudged.
 Read `scene.txt`, the screenshots and the trace. Scenes run in `trace` mode
 only. Besides the files above, put the scene and a compiled
 [vm_tool.swift](../tools/titiq_vm/vm_tool.swift), whose header lists its
@@ -434,12 +436,12 @@ swiftc -O -target arm64-apple-macosx14.0 -o "$stage/vm_tool" tools/titiq_vm/vm_t
 | --- | --- |
 | `modes` | Eisu, Kana and the input menu, with and without a mark: source, menu bar and the next letter (#403, #411) |
 | `roman` | Eisu and Kana in one call with other keys, with Titiq Roman as the Roman source |
-| `burst` | keys sent in one call with Return, in an empty document and over the candidate list (#258, #408) |
+| `burst` | か, Return and う in one call, and typing on over the candidate list (#258, #408) |
 | `secure` | password fields of an application and a page, and secure input held by another process (#285) |
 | `learn` | what is learned after a commit and then Delete, with a paste or a visit to Finder between (#331) |
 | `window` | place of the candidate window at the edge and over a wrapped line; a mouse button held while the list changes (#238, #280) |
 | `tools` | every item of the input menu that opens a window, and the word register's first value (#292, #295) |
-| `webfocus` | a page that moves the focus, ends it, removes the field or sets its value during a composition |
+| `webfocus` | a page that moves the focus, ends it, removes the field or sets its value during a composition; `ends` misses the end in a removed field |
 
 `guest/uninstall.zsh` cancels the uninstaller's password sheet, then runs
 its script with `sudo` and installs again (#311). Give it the package and
@@ -447,7 +449,7 @@ the setup files that `e2e_textedit.zsh` puts. The authenticated path and
 the restart remain for a real Mac.
 
 [trace_nested.py](../tools/titiq_vm/trace_nested.py) counts the IMK calls
-that arrived inside an older run, in any trace.
+that arrived and the events that ran inside an older run, in any trace.
 
 ## Run tests that open windows
 
@@ -576,8 +578,8 @@ a `textarea`; those ending in `E` a `div` with `contenteditable` and
 | `QAWBurstT`, `QAWBurstE` | `nihonn`, Space, then Return and `a` in one call, Return | 日本あ | #258 |
 | `QAWMoveE` | `n`, then the page puts X before the composition; `ihonn`, Space, Return | X日本 | #264: does Titiq write over a mark that the page moved? |
 | `QAWMoveT` | the same in a `textarea` | X日本 | #264, observed only: WebKit may end the composition instead |
-| `QAWLeave{A,C,D}{T,E}` | the page holds 前後 with the caret between; `kyou`; (A) Finder and back, Right; (C) Finder and back, a click below the text; (D) the click at once; `i`, Return | the text shown before the move, then い | #284: does a key typed after the caret leaves a composition that stays replace it? |
-| `QAWHoldCand{T,E}`, `QAWHoldReturn{T,E}`, `QAWHoldUndo{T,E}` | as `QASplit` up to Ctrl+N; then Space and Return, Finder and back then Return, or Return, Kana twice and Return | 今日は once at the start (`hold-words.txt`) | #283 with the first half held: candidate change, return to the field, Undo |
+| `QAWLeave{A,C,D}{T,E}` | the page holds 前後 with the caret between; `kyou`; (A) Finder and back, Right; (C) Finder and back, a click below the text; (D) the click at once; `i`, Return | い before 後; with live conversion the whole converted again | #284: does a key typed after the caret leaves a composition that stays replace it? |
+| `QAWHoldCand{T,E}`, `QAWHoldReturn{T,E}`, `QAWHoldUndo{T,E}` | as `QASplit` up to Ctrl+N; then Space and Return, Finder and back then Return, or Return, Kana twice and Return | 今日はいい天気, or the candidate shown; `hold-words.txt` says 今日は stays once and Undo was asked for | #283 with the first half held: candidate change, return to the field, Undo |
 
 A page writes no text anywhere. Its title, which is the window's name,
 reports only events: an update number, focus, whether it is composing, the

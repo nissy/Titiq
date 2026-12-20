@@ -4,6 +4,7 @@
 # #285: typing while a background process holds secure input, and in password
 # fields (native and Safari). The trace stops meanwhile: no line there is no
 # evidence.
+(( ${+functions[observe]} )) || exit 2  # Only from split_textedit.zsh, in the VM.
 full_shot() { /usr/sbin/screencapture -x "$OUT/$1.png" || :; }
 type_list() {
   local k
@@ -20,6 +21,7 @@ type_list before
 sleep 1
 note "holder running=$(kill -0 $holder 2>/dev/null && print 1 || print 0)"
 type_list held
+note "holder still=$(kill -0 $holder 2>/dev/null && print 1 || print 0)"
 wait $holder || :
 sleep 1
 type_list after
@@ -27,7 +29,7 @@ type_list after
 press nihonn; look mid; note "mid text=$observed"
 ./vm_tool hold 8 & holder=$!
 sleep 1
-press a; look mid-held; note "mid-held text=$observed"
+press a; look mid-held; note "mid holder=$(kill -0 $holder 2>/dev/null && print 1 || print 0)"; note "mid-held text=$observed"
 wait $holder || :
 sleep 1
 press i; look mid-after; note "mid-after text=$observed"

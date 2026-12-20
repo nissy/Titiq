@@ -53,6 +53,24 @@ class NestedTest(unittest.TestCase):
         'QA', 'arrived', 'imk.handleEvent', 'key', 'write action=mark', '-',
         'issued')])
 
+  def test_a_second_key_inside_the_same_call(self):
+    lines = NESTED.splitlines()
+    lines[7:7] = ['9 6 imk.handleEvent', '9 6 event key field=1',
+                  '9 6 step finish consumed field=1']
+    _, found, _ = trace_nested.nested(lines)
+    self.assertEqual([key[-2] for key in found], ['host.selection'] * 2)
+    self.assertEqual([count for count, _ in found.values()], [2, 2])
+
+  def test_a_run_without_an_end_is_reported(self):
+    lines = [x for x in IN_ORDER.splitlines() if not x.startswith('9 6')]
+    self.assertEqual(trace_nested.nested(lines)[2], 1)
+
+  def test_another_process_starts_afresh(self):
+    lines = IN_ORDER.splitlines()[:5] + [
+        '8 1 imk.handleEvent', '8 2 event key field=1',
+        '8 3 step finish consumed field=1']
+    self.assertEqual(trace_nested.nested(lines), (2, {}, 1))
+
 
 if __name__ == '__main__':
   unittest.main()

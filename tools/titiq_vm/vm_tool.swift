@@ -13,11 +13,17 @@
 import AppKit
 import Carbon
 
+var size = 0
+sysctlbyname("hw.model", nil, &size, nil, 0)
+var model = [UInt8](repeating: 0, count: size)
+sysctlbyname("hw.model", &model, &size, nil, 0)
+guard String(bytes: model, encoding: .utf8)?.hasPrefix("VirtualMac") == true else { exit(3) }  // Never on a Mac in use.
+
 let args = Array(CommandLine.arguments.dropFirst())
 func mouse(_ type: CGEventType) -> Never {
-    guard args.count == 3, let x = Double(args[1]), let y = Double(args[2]),
+    guard args.count == 3, let left = Double(args[1]), let top = Double(args[2]),
           let event = CGEvent(mouseEventSource: CGEventSource(stateID: .hidSystemState), mouseType: type,
-                              mouseCursorPosition: CGPoint(x: x, y: y), mouseButton: .left) else { exit(2) }
+                              mouseCursorPosition: CGPoint(x: left, y: top), mouseButton: .left) else { exit(2) }
     event.setIntegerValueField(.mouseEventClickState, value: 1)
     event.post(tap: .cghidEventTap)
     Thread.sleep(forTimeInterval: 0.1)

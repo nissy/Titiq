@@ -4,6 +4,7 @@
 # #259, #260, #280, #238: where the candidate window is, and a press on it
 # while the list is drawn again, replaced, or its field left. Look at the
 # full screenshots.
+(( ${+functions[observe]} )) || exit 2  # Only from split_textedit.zsh, in the VM.
 full() { /usr/sbin/screencapture -x "$OUT/$1.png"; note "$1 windows=$(./vm_tool windows TitiqRenderer | tr '\n' ';')"; }
 move_window() {
   /usr/bin/osascript -e "tell application \"System Events\" to tell process \"TextEdit\" to set position of front window to {$1, $2}"

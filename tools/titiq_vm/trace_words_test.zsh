@@ -432,6 +432,39 @@ mkdir -p $tmp/end
 [[ -f $tmp/end/trace.log && $(<$tmp/end/.safety-stop) == 'test rc=1' && $(<$tmp/end/rec) == rec ]] ||
   { print -u2 "FAIL guest stop handling"; exit 1; }
 
+# #284: the mark and selection reported first after the move.
+leave_trace() {  # mark range, selection range, or exception
+  local name value
+  doc QALeaveA
+  key; fin editing editing
+  print -r -- '0 0 leave moved'
+  key
+  line "step observe $st"
+  for name value in mark "$1" selection "$2"; do
+    line "host.$name begin"
+    if [[ $value == exception ]]; then line "host.$name exception"
+    elif [[ -n $value ]]; then line "host.$name end range={$value}"; fi
+  done
+  line "event observed $st"
+  fin
+  print -r -- '0 0 saved'
+}
+leave_case() {  # name, word, mark, selection
+  leave_trace "$3" "$4" > $tmp/trace
+  local got=$(print -r -- 'QALeaveA text=match saved16=5 expected16=5' > $tmp/text; awk -f $awk_file $tmp/text $tmp/trace)
+  [[ $got == "QALeaveA leave=$2 "* ]] || { print -u2 -r -- "FAIL leave $1: $got"; exit 1; }
+}
+leave_case 'after the mark' stayed '1, 3' '5, 0'
+leave_case 'before the mark' stayed '1, 3' '0, 0'
+leave_case 'at its end' edge '1, 3' '4, 0'
+leave_case 'at its start' edge '1, 3' '1, 0'
+leave_case 'within it' inside '1, 3' '2, 0'
+leave_case 'over its end' inside '1, 3' '3, 2'
+leave_case 'no mark left' ended '4, 0' '5, 0'
+leave_case 'no such range' unknown "$none, $none" '5, 0'
+leave_case 'an exception' unknown exception '5, 0'
+leave_case 'no selection' unknown '1, 3' ''
+
 # The guest's text words, from its own text_word, in the C locale as over SSH.
 cat > $tmp/text_word.zsh <<'EOF'
 emulate -L zsh
@@ -454,4 +487,5 @@ mkdir $tmp/guest
 LANG= LC_ALL=C /bin/zsh -f $tmp/text_word.zsh $tmp/guest ${0:A:h}/guest/split_textedit.zsh
 [[ $(<$tmp/guest/text-words.txt) == $'Q text=match saved16=7 expected16=7\nQ text=prefix saved16=3 expected16=7\nQ text=doubled saved16=11 expected16=7\nQ text=longer saved16=8 expected16=7\nQ text=differ saved16=7 expected16=7\nQ text=longer saved16=8 expected16=7\nQ text=shorter saved16=0 expected16=7\nQ text=marker-lost saved16=2 expected16=3 inserted=1 insertcomp=1 ends=1\nQ text=shorter saved16=2 expected16=3 inserted=1 insertcomp=1 ends=1' ]] || {
   print -u2 -r -- "FAIL text words: $(<$tmp/guest/text-words.txt)"; exit 1; }
+python3 -B "${0:A:h}/trace_nested_test.py"
 print 'PASS trace words'

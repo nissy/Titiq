@@ -46,6 +46,7 @@ name=Uninstall$PRODUCT
 note "confirm buttons: $(click_button $name '' 2>&1 || :)"
 /usr/bin/osascript -e "tell application \"System Events\" to tell process \"$name\" to click button 1 of front window" > /dev/null 2>&1 || :
 sleep 3; full authentication
+note "password sheet: $(pgrep -x SecurityAgent > /dev/null && print process || print none)"
 /usr/bin/osascript -e 'tell application "System Events" to key code 53' || :
 sleep 2; full after-cancel
 note "after cancel: $(left) dialog: $(click_button $name '' 2>&1 || :)"

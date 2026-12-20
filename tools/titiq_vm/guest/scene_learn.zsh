@@ -4,14 +4,16 @@
 # #331: what is learned after a commit and then Delete. For each reading, in
 # documents of its own: the first candidate, another one committed, the
 # step, then the first candidate again. learned = the committed one came
-# first, forgotten = the first one again.
+# first, forgotten = the first one again, which says "taken back" only
+# for a reading that the keep step learns.
+(( ${+functions[observe]} )) || exit 2  # Only from split_textedit.zsh, in the VM.
 print -rn -- 貼 | LC_ALL=en_US.UTF-8 /usr/bin/pbcopy
 learn() {
-  local reading=$1 how=$2 base picked again
+  local reading=$1 how=$2 base picked committed step_done again
   open_doc "QALearn-$how"; trace_mark "QALearn-$how"
   press $reading; press space; look base; base=$observed
   press space; press space; look picked; picked=$observed
-  press return; look committed; note "$how committed=$observed base=$base picked=$picked"
+  press return; look committed; committed=$observed; note "$how committed=$observed base=$base picked=$picked"
   case $how in
     keep) ;;
     delete) press delete ;;
@@ -21,6 +23,13 @@ learn() {
            /usr/bin/open -a TextEdit; editor ready; editor clickEnd; press delete ;;
   esac
   look after; note "$how after=$observed"
+  # The step did what it stands for: else nothing can be told from the list.
+  case $how in
+    delete) step_done=${picked%?} ;;
+    click) step_done='' ;;
+    *) step_done=$picked ;;
+  esac
+  [[ $observed == "$step_done" && $committed == "$picked" ]] || { note "$how result=unusable"; press return; return 0; }
   open_doc "QALearn-$how-2"; trace_mark "QALearn-$how-2"
   press $reading; press space; look again; again=$observed
   if [[ $base == $picked ]]; then again=unusable
