@@ -1164,6 +1164,18 @@ void RunChecks(NSDictionary *want, const std::string &label) {
       const std::string got = Str(focused);
       Expect(ruby && got == Str(v), at + "reading marks " + Str(v),
              ruby ? got : "no ruby window");
+    } else if (k == "reading_cut") {
+      // A long reading: "…" stands for what is hidden, and the window is
+      // half as wide as its display. Otherwise the whole reading is shown.
+      const bool cut = [ruby_text.string containsString:@"…"];
+      const CGFloat half = std::floor(NSWidth(g_off_displays.frame) / 2);
+      const bool want_cut = [v boolValue];
+      Expect(ruby && cut == want_cut && (want_cut ? NSWidth(ruby.frame) == half
+                                                  : NSWidth(ruby.frame) < half),
+             at + (want_cut ? "a cut reading in half of the display" : "the whole reading"),
+             ruby ? Str(ruby_text.string) + " in " + std::to_string(NSWidth(ruby.frame)) + " of " +
+                        std::to_string(half)
+                  : "no ruby window");
     } else if (k == "reading_dividers") {
       // The reading with "|" where a line divides two segments: "" when the
       // reading is not divided.

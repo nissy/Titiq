@@ -54,8 +54,9 @@ CONFIG_FIELDS = {
 }
 # Only these known LiveEditor checks may be omitted. Typos still fail in judge().
 EDITOR_ONLY = {'below', 'correction_window', 'layout', 'list', 'marked_seen',
-               'mistyped', 'never_marked', 'reading_dividers', 'reading_focus',
-               'ruby', 'status_tag', 'text', 'text_suffix', 'wrapped', 'zenz_reason'}
+               'mistyped', 'never_marked', 'reading_cut', 'reading_dividers',
+               'reading_focus', 'ruby', 'status_tag', 'text', 'text_suffix',
+               'wrapped', 'zenz_reason'}
 # Only decisions reached after verification prove that there was an answer.
 # See ZenzState::Answered in the LiveEditor.
 ZENZ_ANSWERS = {

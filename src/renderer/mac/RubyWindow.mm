@@ -831,17 +831,18 @@ NSAttributedString *FitReading(NSAttributedString *text, NSRange focus, CGFloat 
     NSMutableAttributedString *result = [[NSMutableAttributedString alloc] init];
     // "…" stands for the hidden character next to it, with its ink, its gap
     // and the line before its segment, but it is not itself a mistyped kana.
-    const auto ellipsis = [&](size_t hidden) {
+    const auto ellipsis = [&](size_t hidden, bool at_end) {
       NSMutableDictionary *attributes = [[text attributesAtIndex:edges[hidden]
                                                   effectiveRange:nullptr] mutableCopy];
       [attributes removeObjectForKey:kReadingCorrectionAttributeName];
+      if (at_end) [attributes removeObjectForKey:NSKernAttributeName];
       [result appendAttributedString:[[NSAttributedString alloc] initWithString:@"…"
                                                                      attributes:attributes]];
     };
-    if (from > 0) ellipsis(from - 1);
+    if (from > 0) ellipsis(from - 1, false);
     [result appendAttributedString:[text attributedSubstringFromRange:
                                              NSMakeRange(edges[from], edges[to] - edges[from])]];
-    if (to < count) ellipsis(to);
+    if (to < count) ellipsis(to, true);
     return result;
   };
   // The most steps, from |low| that is taken as it is, whose part fits.
@@ -856,7 +857,14 @@ NSAttributedString *FitReading(NSAttributedString *text, NSRange focus, CGFloat 
     }
     return piece(low);
   };
-  if (first < last && [part(first, last) size].width > width) {
+  const auto fits = [&](size_t from, size_t to) { return [part(from, to) size].width <= width; };
+  if (first < last && !fits(first, last)) {
+    // A single hidden character can be narrower than the "…" for it ("i").
+    const size_t from = first == 1 ? 0 : first;
+    const size_t to = last + 1 == count ? count : last;
+    if (fits(from, last)) return part(from, last);
+    if (fits(first, to)) return part(first, to);
+    if (fits(from, to)) return part(from, to);
     // Not even the focus fits: its end, as while typing.
     return most(1, last - first, [&](size_t shown) { return part(last - shown, last); });
   }

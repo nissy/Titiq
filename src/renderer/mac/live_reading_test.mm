@@ -422,6 +422,40 @@ TEST(LiveReadingTest, LongReadingShowsTheFocusAndWhatIsAroundIt) {
   EXPECT_EQ(std::string(FitReading(whole, none, 1).string.UTF8String), "…こ");
 }
 
+TEST(LiveReadingTest, FocusIsNotCutForAnEllipsisWiderThanWhatItHides) {
+  // "…い" is wider than "iい", so the focus fits only with the letter shown.
+  for (NSString* text : {@"iかきくけこiiii", @"iiiiかきくけこi"}) {
+    const NSRange focus = [text rangeOfString:@"かきくけこ"];
+    const bool first = focus.location == 1;
+    NSString* shown = first ? @"iかきくけこ…" : @"…かきくけこi";
+    NSString* cut = @"…かきくけこ…";
+    ASSERT_LT([Plain(shown) size].width, [Plain(cut) size].width);
+    EXPECT_EQ(Fitted(text, focus, shown), shown.UTF8String);
+  }
+}
+
+TEST(LiveReadingTest, EllipsisStandsForTheHiddenCharacterNextToIt) {
+  NSMutableAttributedString* text = [Plain(@"あいうえおか") mutableCopy];
+  const auto mark = [&](NSString* name, NSUInteger at) {
+    [text addAttribute:name value:@3 range:NSMakeRange(at, 1)];
+  };
+  // Segments あい|う|え|おか, with "う" being chosen.
+  for (NSUInteger at : {1, 2, 3}) mark(NSKernAttributeName, at);
+  for (NSUInteger at : {2, 3, 4}) mark(kReadingDividerAttributeName, at);
+  mark(kReadingCorrectionAttributeName, 1);
+  NSAttributedString* shown = FitReading(text, NSMakeRange(2, 1), 40);
+  ASSERT_TRUE([shown.string isEqualToString:@"…う…"]);
+  const auto has = [&](NSString* name, NSUInteger at) {
+    return [shown attribute:name atIndex:at effectiveRange:nullptr] != nil;
+  };
+  // The gap before the line of "う", and the line before the next segment;
+  // no gap after the end and no mistake on an ellipsis.
+  EXPECT_TRUE(has(NSKernAttributeName, 0) && has(NSKernAttributeName, 1));
+  EXPECT_TRUE(has(kReadingDividerAttributeName, 1) && has(kReadingDividerAttributeName, 2));
+  EXPECT_FALSE(has(NSKernAttributeName, 2));
+  EXPECT_FALSE(has(kReadingCorrectionAttributeName, 0));
+}
+
 TEST(LiveReadingTest, LongReadingIsNotCutInsideACharacter) {
   NSString* text = @"か\u3099👨‍👩‍👧𠮷か\u3099👨‍👩‍👧𠮷";
   const NSRange none = NSMakeRange(NSNotFound, 0);
