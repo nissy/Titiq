@@ -187,8 +187,8 @@ struct AdmissionState {
     func unwritten(_ key: KeyKind) -> Unwritten {
         switch key {
         case .unmapped: .none
-        case .character, .shiftCharacter, .backslash, .space, .return, .delete, .escape: unwritten
-        case .eisu, .kana, .other, .directCommand, .tab, .arrow:
+        case .character, .shiftCharacter, .backslash, .space, .return, .delete, .escape, .tab, .arrow: unwritten
+        case .eisu, .kana, .other, .directCommand:
             if case .none = unwritten { .none } else { .endsFirst }
         }
     }

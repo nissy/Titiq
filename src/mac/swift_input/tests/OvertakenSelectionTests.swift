@@ -35,8 +35,10 @@ struct OvertakenSelectionTests {
 
     private func expected(_ change: Change) -> String {
         switch change {
-        // Protection lets the text the user chose be compared, and no other.
-        case .none, .protected: "前きょうう後"
+        case .none: "前きょうう後"
+        // A change of protection ends the conversion. The key is not typed
+        // over the text chosen.
+        case .protected: "前今日後"
         case .moved: "前今日後う"
         // As any key typed over a selection.
         case .retyped: "前う後"
@@ -54,12 +56,13 @@ struct OvertakenSelectionTests {
             }
             let document = rig.document
             #expect(document.text == expected(change), "\(change) \(rig.log)")
-            let goesOn = change == .none || change == .protected
-            let chosen = try #require(DocumentRange(location: 1, length: 2))
-            #expect(document.markedText == (goesOn ? "きょうう" : "う"), "\(change)")
-            #expect(rig.writes.count == 1 && document.protectedReadSpans.allSatisfy { $0 == chosen }, "\(change)")
-            #expect(rig.log.filter { $0 == .reset }.count == (goesOn ? 0 : 1), "\(change)")
+            let marks = [Change.none: "きょうう", .moved: "う", .retyped: "う"]
+            #expect(document.markedText == marks[change], "\(change)")
+            #expect(rig.writes.count == (change == .protected ? 0 : 1) && document.protectedReads == 0, "\(change)")
+            #expect(rig.log.filter { $0 == .reset }.count == (change == .none ? 0 : 1), "\(change)")
             document.secure = false
+            // The text chosen is still selected: Return would be the field's.
+            if change == .protected { continue }
             try rig.press(.enter)
             #expect(document.text == expected(change) && document.mark == nil, "\(change)")
         }
@@ -105,20 +108,84 @@ struct OvertakenSelectionTests {
         }
     }
 
-    // Leaving before the key is sent: nothing of the reading is left.
-    @Test(arguments: [false, true], [false, true])
-    func leavingBeforeTheKeyIsSentDropsTheReading(live: Bool, observing: Bool) throws {
+    // Leaving, or a click, before the key is sent: the reading is dropped.
+    enum Waiting: CaseIterable { case observing, comparing, proposing }
+
+    @Test(arguments: [false, true], Waiting.allCases)
+    func leavingBeforeTheKeyIsSentDropsTheReading(live: Bool, waiting: Waiting) throws {
+        for clicks in [false, true] { try leave(live, waiting, clicks: clicks) }
+    }
+
+    private func leave(_ live: Bool, _ waiting: Waiting, clicks: Bool) throws {
         let rig = try CoreRig(FakeDocument("前今日後", selection: 1..<3), live: live)
         try reconvert(rig, at: .comparing) { driver in
-            let event: CoreRig.Hook = { try $0.notify(.deactivate($0.owner)) }
-            if observing { driver.duringObservation = event } else { driver.beforeHostCall = event }
+            let event: CoreRig.Hook = { try $0.notify(clicks ? .click($0.owner) : .deactivate($0.owner)) }
+            switch waiting {
+            case .observing: driver.duringObservation = event
+            case .comparing: driver.beforeHostCall = event
+            case .proposing: driver.beforeSend = event
+            }
             try driver.press(.text("い"), character: "i")
         }
         let document = rig.document
-        try rig.activate(document)
+        if !clicks { try rig.activate(document) }
         document.selection = 4..<4
         try rig.press(.text("う"), character: "u")
         #expect(document.text == "前今日後う" && document.markedText == "う", "\(rig.log)")
+    }
+
+    // Protection starts and another text is selected: that one is not read.
+    // The field may have been protected from the start.
+    @Test(arguments: [false, true], [false, true])
+    func anotherSelectionIsNotReadUnderProtection(live: Bool, fromTheStart: Bool) throws {
+        let rig = try CoreRig(FakeDocument("前今日後秘密", selection: 1..<3), live: live)
+        rig.document.secure = fromTheStart
+        try reconvert(rig, at: .comparing) { driver in
+            driver.document.secure = true
+            driver.document.selection = 4..<6
+            try driver.press(.text("う"), character: "u")
+        }
+        let chosen = try #require(DocumentRange(location: 1, length: 2))
+        #expect(rig.document.protectedReadSpans.allSatisfy { $0 == chosen }, "\(rig.document.protectedReadSpans)")
+        #expect(rig.document.text == (fromTheStart ? "前今日後う" : "前今日後秘密"), "\(rig.log)")
+    }
+
+    // The write of the key is refused though the selection did not move: the
+    // key is lost (#408) rather than typed over the text chosen.
+    @Test(arguments: [false, true], [false, true])
+    func aRefusedWriteLeavesTheChosenText(live: Bool, protects: Bool) throws {
+        let rig = try CoreRig(FakeDocument("前今日後", selection: 1..<3), live: live)
+        try reconvert(rig, at: .comparing) { driver in
+            driver.beforeWrite = { inner in
+                if protects { inner.document.secure = true } else { try inner.notify(.submit(inner.owner)) }
+            }
+            try driver.press(.text("う"), character: "u")
+        }
+        #expect(rig.document.text == "前今日後" && rig.document.mark == nil && rig.session.reading.isEmpty, "\(rig.log)")
+    }
+
+    // Only a key that overtook the conversion is typed again, not the one
+    // that asked for it, and it is typed even if the reset fails.
+    @Test(arguments: [false, true])
+    func theKeyThatAskedIsNotSentAgain(live: Bool) throws {
+        let rig = try CoreRig(FakeDocument("前今日後", selection: 1..<3), live: live)
+        rig.clearLog()
+        rig.beforeHostCall = { $0.document.selection = 4..<4 }
+        try rig.notify(.reedit(rig.owner), reply: scriptedReply("きょう"))
+        #expect(rig.document.text == "前今日後" && rig.document.mark == nil)
+        #expect(!rig.log.contains(.key) && rig.log.filter { $0 == .reset }.count == 1, "\(rig.log)")
+    }
+
+    // A reset that fails has still dropped the reading: the key is typed.
+    @Test(arguments: [false, true])
+    func theKeyIsTypedEvenIfTheResetFails(live: Bool) throws {
+        let rig = try CoreRig(FakeDocument("前今日後", selection: 1..<3), live: live)
+        try reconvert(rig, at: .comparing) { driver in
+            driver.document.selection = 4..<4
+            driver.resetSucceeds = false
+            try driver.press(.text("う"), character: "u")
+        }
+        #expect(rig.document.text == "前今日後う" && rig.document.markedText == "う", "\(rig.log)")
     }
 
     // Kana starts nothing from the reading: it is dropped with no text lost.
@@ -140,5 +207,16 @@ struct OvertakenSelectionTests {
         #expect(rig.log.filter { $0 == .reset }.count == (marked ? 1 : 0))
         try rig.press(.text("う"), character: "u")
         #expect(rig.document.text == "前日本う後" && rig.document.markedText == "う")
+    }
+
+    // A mode that lasts only as long as the mark ends with it.
+    @Test(arguments: [false, true])
+    func aToolsTextEndsTheModeOfTheMark(live: Bool) throws {
+        let rig = try CoreRig(live: live)
+        try rig.press(.text("かり"))
+        try rig.notify(.mode(rig.owner, .halfASCII))
+        try #require(rig.core.mode == .halfASCII && rig.document.mark != nil)
+        try rig.notify(.toolResult(rig.owner, scriptedReply(commit: "日本", consumed: nil)))
+        #expect(rig.document.text == "前日本後" && rig.core.mode == .direct, "\(rig.log)")
     }
 }

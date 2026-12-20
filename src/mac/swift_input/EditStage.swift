@@ -158,6 +158,7 @@ enum EditStage {
     private func holdsReading(_ evidence: EditEvidence) -> Bool {
         switch self {
         case .sending(_, let call): return evidence.outOfStep || call.dispatch == .started
+        case .planned(.remainder, _): return false
         case .host(_, _, .observation, _), .host(_, _, .checking, _), .host(_, _, .external, .applyReply), .planned:
             return evidence.outOfStep
         case .unprepared, .preparing, .ready, .host, .confirmingUndo, .writing, .awaitingReset: return false
@@ -180,6 +181,7 @@ enum EditStage {
     }
     @MainActor
     func needsResetOnDeparture(_ evidence: EditEvidence) -> Bool {
+        if evidence.selected != nil, holdsReading(evidence) { return true }
         switch self {
         case .sending(_, let call) where call.dispatch == .started:
             return call.request.kind.changesSession
@@ -193,7 +195,6 @@ enum EditStage {
         // call comes before a request or after the write (#399).
         case .host(_, _, .checking(.afterSelection), _), .host(_, _, .external, .applyReply):
             return evidence.outOfStep
-        case .host where evidence.selected != nil: return holdsReading(evidence)
         // A write that ends with a reset owes it even if the operation retires
         // inside the call: its answer no longer comes back here (#399).
         case .writing(_, _, let write, _):
@@ -297,7 +298,7 @@ enum ReplacementPlan {
 // key continues it. endsFirst: the text shown ends, the session is reset and
 // the key starts anew.
 // converts: it holds the reading of a selection, to be compared first.
-enum Unwritten { case none, goesOn, endsFirst, converts(SelectedText) }
+enum Unwritten { case none, goesOn, endsFirst, converts(Conversion) }
 
 // What a second activation of the same field does (EditStage.repeatActivation).
 enum RepeatActivation {

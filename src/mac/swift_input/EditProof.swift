@@ -156,8 +156,7 @@ extension HostAdapter {
             return verifyCommit(client, range: range, text: text, selection: selection,
                                 current: current) == .current ? .current : .unavailable
         case .selection(let original, let protection):
-            let selected = selection(client, protection: protection, current: current)
-            return selected == .value(original) ? .current : .unavailable
+            return holds(original, client, protection: protection, current: current)
         }
     }
 
@@ -240,6 +239,19 @@ extension HostAdapter {
         }
     }
 
+    // Whether the selection converted is still there. Its range is compared
+    // first: under protection no text but the one the user chose is read.
+    func holds(_ original: SelectedText, _ client: AnyObject, protection initial: Protection,
+               current: () -> Bool) -> MarkStatus {
+        func stable() -> Bool { current() && protection == initial }
+        guard capabilities.contains(.selectedRange), stable(),
+              case .value(let range) = Self.selected(client), stable() else { return .unavailable }
+        guard range == original.range else { return .changed }
+        guard let text = TitiqReadText(client, range.native, false, nil), stable(),
+              Self.selected(client) == .value(range), stable() else { return .unavailable }
+        return text == original.text ? .current : .changed
+    }
+
     // A write targeting a selection can be a new reconversion or a restored
     // commit. They have different evidence even though IMK receives an
     // explicit replacement in each case.
@@ -251,7 +263,7 @@ extension HostAdapter {
             guard plan.protection == .normal, caret.length == 0 else { return false }
             return verifyCommit(client, range: span, text: text, selection: caret, current: current) == .current
         }
-        return selection(client, protection: plan.protection, current: current) == .value(expected)
+        return holds(expected, client, protection: plan.protection, current: current) == .current
     }
 
     private func ordinaryDestination(_ plan: WritePlan, client: AnyObject,

@@ -184,8 +184,9 @@ extension Core {
                                priorText: preview.text, priorSelection: preview.caret)
         }
         if let selected = facts.selected {
-            return WriteSource(target: .selection(selected.range), origin: selected.range,
-                               priorText: selected.text, priorSelection: selected.range)
+            let chosen = selected.text
+            return WriteSource(target: .selection(chosen.range), origin: chosen.range,
+                               priorText: chosen.text, priorSelection: chosen.range)
         }
         if let mark = phase.mark {
             return WriteSource(target: mark.range.map(WriteTarget.mark) ?? .implicitMark(length: mark.text.utf16.count),
@@ -255,6 +256,7 @@ extension Core {
             return discardSession(frame)
         }
         facts.retryTap = false
+        facts.selected = nil
         let change = plan.expectedChange
         if case .commit = plan.action {
             guard let receipt else { return discardSession(frame) }

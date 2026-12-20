@@ -68,6 +68,8 @@ extension Core {
 
     // What each key does, the same for a key and a modifier (#360).
     private func routeKey(_ key: KeyKind, _ frame: InputContext) -> Step {
+        // Only a key that overtook the conversion of a selection has one here.
+        if let selected = facts.selected { return compare(selected, frame) }
         switch key {
         case .unmapped: return delegate(frame)
         case .kana:
@@ -86,8 +88,6 @@ extension Core {
         case .space, .return, .character, .escape, .delete, .shiftCharacter,
              .arrow, .tab, .directCommand, .other: break
         }
-        // Only a key that overtook the conversion of a selection has one here.
-        if let selected = facts.selected { return compare(selected, frame) }
         if mode == .direct && key != .directCommand { return delegate(frame) }
         if settings.correctionContext && canReadContext(frame) {
             return send(.testKey, frame)
@@ -130,12 +130,13 @@ extension Core {
         // Even a failed reset must not skip the new field's policy.
         if !succeeded {
             switch next {
-            case .prepare, .route, .observeFreshKey: break
+            case .prepare, .route, .observeFreshKey, .present: break
             case .resume:
                 // EnsureCallCommand invalidates history even on failure.
-                // The unsent key still needs the host-side recovery proof.
-                guard case .recovering = phase else { return finish(frame) }
-            case .finish, .retryCharacter, .afterMode, .present, .schedule, .reset,
+                // The unsent key still needs the host-side recovery proof of
+                // a mark, if there is one.
+                guard phase.mark == nil || phase.isRecovering else { return finish(frame) }
+            case .finish, .retryCharacter, .afterMode, .schedule, .reset,
                  .applyReply, .launchTool, .callback: return finish(frame)
             }
         }
@@ -320,7 +321,7 @@ extension Core {
         case .schedule: return afterPresentation(frame)
         case .resume: return resume(frame)
         case .prepare: return prepare(frame)
-        case .reset: return discardSession(frame)
+        case .reset: return discardSession(frame, then: .present)
         }
     }
 }

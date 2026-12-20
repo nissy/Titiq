@@ -127,7 +127,7 @@ struct UnwrittenReplyTests {
     }
 
     // The control: with no event the answer is written, once, and no session
-    // is reset but the one a blocked split ends.
+    // is reset but for a blocked split and for the mark a tool's text replaced.
     @Test(arguments: [false, true], Answer.allCases)
     func anAnswerLeftAloneIsWrittenOnce(live: Bool, answer: Answer) throws {
         let rig = try CoreRig(field(answer), live: live)

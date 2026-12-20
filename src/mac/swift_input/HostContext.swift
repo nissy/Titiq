@@ -71,7 +71,7 @@ extension HostAdapter {
                                              correctionLength: correctionLength, current: stable) else { return nil }
             result = checked
         }
-        guard stable(), selection(client, protection: initial, current: stable) == .value(original),
+        guard stable(), holds(original, client, protection: initial, current: stable) == .current,
               stable() else { return nil }
         return result
     }
