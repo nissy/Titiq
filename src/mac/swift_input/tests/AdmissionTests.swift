@@ -20,7 +20,7 @@ struct AdmissionTests {
         let state = "\(rig.core.phase) \(String(describing: rig.core.owner)) \(rig.core.active) \(rig.core.mode) "
             + "\(String(describing: rig.core.candidate?.0)) "
             + "\(String(describing: rig.core.currentReservation?.notice.id)) "
-            + "\(ObjectIdentifier(rig.core.facts)) \(evidenceValues(rig.core.facts)) \(rig.core.revision)"
+            + "\(evidenceValues(rig.core.facts)) \(rig.core.revision)"
         return Snapshot(state: state, text: rig.document.text, marked: rig.document.markedText,
                  requests: rig.requests.count, writes: rig.writes.count, log: rig.log.count)
     }
@@ -33,6 +33,8 @@ struct AdmissionTests {
     private func refused(_ rig: CoreRig, _ input: Input, from target: Owner, as expected: Refusal,
                          sourceLocation: SourceLocation = #_sourceLocation) {
         let before = snapshot(rig)
+        // Held for the comparison: a renewed evidence could not take its place.
+        let evidence = rig.core.facts
         let step = rig.step(.input(target, input))
         let answer: Refusal? = switch step {
         case .idle: .idle
@@ -42,6 +44,7 @@ struct AdmissionTests {
         }
         #expect(answer == expected, "\(input) was not refused as \(expected): \(step)", sourceLocation: sourceLocation)
         #expect(snapshot(rig) == before, "\(input) changed the state", sourceLocation: sourceLocation)
+        #expect(rig.core.facts === evidence, "\(input) renewed the evidence", sourceLocation: sourceLocation)
     }
 
     private func refusal(_ input: Input) -> Refusal {

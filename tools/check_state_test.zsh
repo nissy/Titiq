@@ -172,14 +172,15 @@ extension EditState {
 SWIFT
 check 1 'only Core enters recovery' '3 error(s)' 'state-write src/State.swift EditState.reset stage'
 cp clean src/State.swift
-# #360: an operation's evidence is renewed only at its ends.
+# #360: an operation's evidence is renewed only at its ends, by a direct
+# call on the one receiver each place names; each EditState makes its slot.
 cat >>src/State.swift <<'SWIFT'
 extension EditState {
-    func renewEvidence() { evidence = EditEvidence(previousMode: mode) }
+    convenience init(fresh: InputMode) { slot = EvidenceSlot(previousMode: fresh) }
+    func renewEvidence() { slot.renewEvidence(previousMode: mode) }
     func retire(leaving: Bool) -> Mark? { renewEvidence(); return nil }
     func prepared(_ succeeded: Bool) { if !succeeded { self.renewEvidence() } }
 }
-extension EditState { convenience init(other: InputMode) { evidence = EditEvidence(previousMode: mode) } }
 extension Core {
     func start() { state.renewEvidence() }
     func finish() { self.state.renewEvidence() }
@@ -190,21 +191,22 @@ check 0 '0 error(s)'
 cat >>src/State.swift <<'SWIFT'
 extension EditState {
     func forget() { renewEvidence() }
-    func restore(_ saved: EditEvidence) { evidence = saved }
-    convenience init(later: InputMode) { run { self.evidence = EditEvidence(previousMode: mode) } }
-    func renewEvidence(_ saved: EditEvidence) { evidence = saved }
-    func swapIn(_ other: EditState) { other.evidence = EditEvidence(previousMode: mode) }
+    func renewEvidence(_ other: EditState) { other.slot.renewEvidence(previousMode: mode) }
     func retire() { let later = { self.renewEvidence() }; later() }
+    func prepared() { func renewEvidence() { slot.renewEvidence(previousMode: mode) }; renewEvidence() }
+    convenience init(shared: EvidenceSlot) { slot = shared }
 }
-final class Nested { func put(_ state: EditState, _ saved: EditEvidence) { state.evidence = saved } }
 extension Core {
     func midway() { state.renewEvidence() }
-    func finish() { awaitHost { state.renewEvidence() } }
+    func start(_ other: EditState) { other.renewEvidence() }
+    func finish() { let s = state; s.renewEvidence() }
+    func revokePreview() { awaitHost(state.renewEvidence) }
+    func activate() { (state).renewEvidence() }
 }
 SWIFT
-check 1 '9 error(s)' 'renew the evidence only at an operation' 'renew the evidence by renewEvidence' \
-  'EditState.forget' 'Core.midway' 'EditState.restore' 'EditState.renewEvidence' 'EditState.swapIn' \
-  'EditState.retire' 'Nested.put' 'Core.finish'
+check 1 '10 error(s)' 'renew the evidence only by a direct call' 'make the EvidenceSlot in EditState.init' \
+  'EditState.forget' 'EditState.renewEvidence' 'EditState.retire' 'EditState.prepared' \
+  'Core.midway' 'Core.start' 'Core.finish' 'Core.revokePreview' 'Core.activate'
 cp clean src/State.swift
 cat >>src/State.swift <<'SWIFT'
 extension Core {

@@ -1,8 +1,6 @@
 // Copyright 2026 Titiq contributors.
 // SPDX-License-Identifier: BSD-3-Clause
 
-import TitiqSplitMark
-
 // A request on its way to the server. Only EditState.send makes one, and only
 // startRequest starts it; a final class, so no initializer elsewhere fills it (#360).
 final class Exchange {
@@ -36,65 +34,16 @@ final class PlannedWrite {
     }
 }
 
-// What the current operation has learnt about the field. A class only
-// EditState makes, and only at the operation's ends (renewEvidence): no
-// saved copy can stand in for it, so a field once seen protected stays so
-// for the operation (#257, #360).
-@MainActor
-final class EditEvidence {
-    // Two facts with different lifetimes (#257). `privacy` decides what may
-    // be read, sent or learnt: once the operation met protection it stays
-    // private. `protection` is the field as last seen, which a write must
-    // match. Both change only through `adopt`.
-    private(set) var privacy = Protection.normal
-    private(set) var protection = Protection.normal
-    func adopt(_ seen: Protection) {
-        protection = seen
-        if seen == .protected { privacy = .protected }
-    }
-
-    // The evidence a split write rests on. Once invalidated by a change of
-    // protection it never returns within the operation.
-    enum Access { case unobserved, valid(TitiqSplitAccess), invalidated }
-    var access = Access.unobserved
-    var invalidated: Bool {
-        if case .invalidated = access { return true }
-        return false
-    }
-    var splitPath: TitiqSplitPath {
-        guard case .valid(let initial) = access else { return .blocked }
-        return TitiqSplitPathForWrite(initial, protection == .protected)
-    }
-    var selection: DocumentRange?
-    var documentLength: Int?
-    // A new reply drops the proof that belonged to the previous one.
-    var reply: Reply? { didSet { continuedList = nil } }
-    // The shown list a correction poll proved this reply continues
-    // (continuingSuggestion). Set after the reply it belongs to.
-    var continuedList: ListID?
-    var selected: SelectedText?
-    var doubleTap = false
-    var restoring = false
-    var typingTarget: TypingTarget?
-    var protectedMark: DocumentRange?
-    var modeTarget: InputMode?
-    var correctionLength: UInt32 = 0
-    var reconversionCallback: Reply.Callback?
-    var retryTap = false
-    var previousMode: InputMode
-    var registering = false
-
-    fileprivate init(previousMode: InputMode) { self.previousMode = previousMode }
-}
-
 // Core holds the one EditState as a private `let`: no copy or new value can
 // stand in for it, so the revision only goes forward (#328, #360). The stage
 // changes only by the transitions below, each named for what allows it.
 @MainActor
 final class EditState {
     private(set) var stage = EditStage.ready(.idle(nil))
-    // Renewed only at an operation's ends (renewEvidence, #360).
-    private(set) var evidence: EditEvidence
+    // Each EditState makes its own; renewed only at an operation's ends
+    // (renewEvidence, #360).
+    private let slot: EvidenceSlot
+    var evidence: EditEvidence { slot.current }
     var mode: InputMode
     var returnMode: InputMode?
     var pendingTap: (KeyKind, UInt64)?
@@ -103,12 +52,12 @@ final class EditState {
 
     init(mode: InputMode) {
         self.mode = mode
-        evidence = EditEvidence(previousMode: mode)
+        slot = EvidenceSlot(previousMode: mode)
     }
 
     // A new operation starts, or one ended: what was learnt goes with it.
     // The state lint names the callers (#360).
-    func renewEvidence() { evidence = EditEvidence(previousMode: mode) }
+    func renewEvidence() { slot.renewEvidence(previousMode: mode) }
 
     // The caret may no longer follow our last commit. Anything that began
     // before this must not restore text, or count as half of a Kana pair.

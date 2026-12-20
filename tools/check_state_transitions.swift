@@ -50,7 +50,6 @@ extension StateVisitor {
             inventory.errors.append("\(source.location): error: only Core enters recovery (\(source.scope))")
             return
         }
-        if checkEvidenceRenewal(path, node, source) { return }
         guard path.count == 3, path[0] == "state", path[1] == "." else { return }
         if ["retire", "wrote"].contains(path[2]) {
             checkMarkHandedOn(node, path[2], source)
@@ -62,22 +61,46 @@ extension StateVisitor {
 
     // An operation's evidence is renewed only at its ends: as one starts or
     // finishes, as it retires (EditState.retire, Core.revokePreview), or as
-    // its field cannot be prepared. Renewing it within an operation would
-    // forget that the field was seen protected (#257, #360).
-    static let evidenceRenewals: [String: Set<String>] = [
-        "renewEvidence": ["EditState.retire", "EditState.prepared"],
-        "state.renewEvidence": ["Core.start", "Core.finish", "Core.revokePreview"]
+    // its field cannot be prepared (#257, #360). That a renewal makes a new
+    // evidence, never a saved one, is EvidenceSlot's (types). Each place
+    // names the one receiver it calls on.
+    static let evidenceRenewals: [String: Set<[String]>] = [
+        "Core.start": [["state"]], "Core.finish": [["state"]], "Core.revokePreview": [["state"]],
+        "EditState.retire": [[]], "EditState.prepared": [[]], "EditState.renewEvidence": [["slot"]]
     ]
 
-    // A closure could run the renewal later, within another operation.
-    func checkEvidenceRenewal(_ path: [String], _ node: some SyntaxProtocol, _ source: Site) -> Bool {
-        let name = path.joined()
-        guard let callers = Self.evidenceRenewals[name] else { return false }
-        if !callers.contains(source.scope) || inClosure(node) {
-            let reason = "renew the evidence only at an operation's ends (\(callers.sorted().joined(separator: ", ")))"
+    // Every reference to renewEvidence, whatever its receiver: a direct call
+    // in one of those functions' own bodies. A function value, a closure or
+    // a nested function could run it later, within another operation.
+    func checkEvidenceReference(_ node: DeclReferenceExprSyntax) {
+        guard production, node.baseName.text == "renewEvidence" else { return }
+        var callee = ExprSyntax(node)
+        var receiver: [String] = []
+        if let member = node.parent?.as(MemberAccessExprSyntax.self), member.declName.id == node.id {
+            callee = ExprSyntax(member)
+            receiver = member.base.map { words($0) } ?? []
+            if receiver.starts(with: ["self"]) { receiver.removeFirst(min(2, receiver.count)) }
+        }
+        let call = callee.parent?.as(FunctionCallExprSyntax.self)
+        let source = site(node, Context(node))
+        let receivers = Self.evidenceRenewals[source.scope] ?? []
+        if call?.calledExpression.id != callee.id || !receivers.contains(receiver)
+            || inClosure(node) || inNestedFunction(node) {
+            let places = Self.evidenceRenewals.keys.sorted().joined(separator: ", ")
+            let reason = "renew the evidence only by a direct call at an operation's ends (\(places))"
             inventory.errors.append("\(source.location): error: \(reason) (\(source.scope))")
         }
-        return true
+    }
+
+    // Within a function that is itself inside another function.
+    func inNestedFunction(_ node: some SyntaxProtocol) -> Bool {
+        var functions = 0
+        var parent = node.parent
+        while let current = parent {
+            if current.is(FunctionDeclSyntax.self) || current.is(InitializerDeclSyntax.self) { functions += 1 }
+            parent = current.parent
+        }
+        return functions > 1
     }
 
     // A mark that state.retire or state.wrote returns enters recovery at

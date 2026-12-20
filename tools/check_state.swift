@@ -239,6 +239,11 @@ final class StateVisitor: SyntaxVisitor {
         checkProof(node)
     }
 
+    override func visit(_ node: DeclReferenceExprSyntax) -> SyntaxVisitorContinueKind {
+        checkEvidenceReference(node)
+        return .visitChildren
+    }
+
     override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
         checkRecoveryCall(node)
         return checkProof(node)
@@ -292,16 +297,12 @@ final class StateVisitor: SyntaxVisitor {
             if let value { checkTransition("EditState.stage", value, source) }
             return
         }
-        // Only renewEvidence, or EditState's initializer, makes the evidence,
-        // and always anew: a saved one put back would forget that the field
-        // was seen protected (#257, #360). Any receiver counts.
-        if production, path.last == "evidence" {
-            let owner = Context(target).owner == "EditState"
-            let place = owner && !inClosure(target)
-                && (source.scope == "EditState.renewEvidence" || inInitializer(target))
-            let fresh = value.map { words($0) } == ["EditEvidence", "(", "previousMode", ":", "mode", ")"]
-            if !place || !fresh {
-                let reason = "renew the evidence by renewEvidence, as EditEvidence(previousMode: mode)"
+        // Each EditState makes its own evidence slot: sharing one would let
+        // another state's operation renew this one's evidence (#360).
+        if production, Context(target).owner == "EditState", path == ["slot"] {
+            let made = value?.as(FunctionCallExprSyntax.self).map { words($0.calledExpression) } == ["EvidenceSlot"]
+            if !made || !inInitializer(target) {
+                let reason = "make the EvidenceSlot in EditState.init"
                 inventory.errors.append("\(source.location): error: \(reason) (\(source.scope))")
             }
             return
