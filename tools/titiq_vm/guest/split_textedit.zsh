@@ -38,7 +38,7 @@ case $scenario in
   # keymap, with observations of synthetic text in $OUT.
   scene-*-on|scene-*-off)
     target=QAScene; proof=にほん; conversion=日本; expected=$conversion
-    scene_file=${${scenario#scene-}%-*}; scene_file=./scene_$scene_file.zsh
+    scene_file=${${scenario#scene-}%-*}; scene_file=./scene_${scene_file%_load}.zsh
     if [[ $scenario == *-on ]]; then proof=日本; fi
     [[ $recording == trace && -f $scene_file && ! -L $scene_file ]] || exit 2 ;;
   *) exit 2 ;;
@@ -83,6 +83,21 @@ spctl --status > "$OUT/policy.txt"
 grep -q 'assessments enabled' "$OUT/policy.txt" || stop_check policy
 chmod +x ./tis_tool
 
+readonly trace="$HOME/Library/Caches/TitiqSwiftInputTrace.log"
+start_trace() {
+  phase=trace-setup
+  [[ ! -e $trace && ! -L $trace && ! -e $OUT/trace.log ]] || stop_check existing-trace
+  [[ $recording == trace ]] || return 0
+  ( setopt no_clobber; umask 077; : > "$trace" )
+  [[ -f $trace && ! -L $trace && $(stat -f '%Su:%Lp' "$trace") == admin:600 ]] ||
+    stop_check bad-trace
+  # Only this file, made here, is collected after a stop.
+  trace_ours=1
+}
+# Before the installation, so that the first activation and the proof are in
+# it: whether a key reached Titiq at all (#221).
+start_trace
+
 if [[ $TITIQ_VM_PASS == 1 ]]; then
   before=$(./tis_tool list)
   setup_initial_sources "$before" "$HIRAGANA" || stop_check unexpected-sources-before-install
@@ -100,6 +115,10 @@ if [[ $TITIQ_VM_PASS == 1 ]]; then
   umask 022
   install_and_allow
   umask 077
+fi
+# #221: the same with half the processors busy, as slow steps may matter.
+if [[ $scenario == scene-activation_load-* ]]; then
+  for _ in 1 2; do yes < /dev/null > /dev/null 2>&1 & done
 fi
 
 # The application that holds the document: TextEdit, or Safari for the
@@ -356,21 +375,16 @@ if [[ $TITIQ_VM_PASS == 1 && $scenario == daily-* && $recording == normal &&
   trap - EXIT ZERR
   exit 100
 fi
-[[ $observed == "$proof" ]] || stop_check unconfirmed-mode
-send_key escape
-observe reset
-if [[ -n $observed ]]; then send_key escape; observe reset2; fi
-[[ -z $observed ]] || stop_check proof-pending
+# #221: what the first keys did, Latin or not, is that scene itself.
+if [[ $scenario != scene-activation(|_load)-* ]]; then
+  [[ $observed == "$proof" ]] || stop_check unconfirmed-mode
+  send_key escape
+  observe reset
+  if [[ -n $observed ]]; then send_key escape; observe reset2; fi
+  [[ -z $observed ]] || stop_check proof-pending
 
-phase=trace-setup
-readonly trace="$HOME/Library/Caches/TitiqSwiftInputTrace.log"
-[[ ! -e $trace && ! -L $trace && ! -e $OUT/trace.log ]] || stop_check existing-trace
-if [[ $recording == trace ]]; then
-  ( setopt no_clobber; umask 077; : > "$trace" )
-  [[ -f $trace && ! -L $trace && $(stat -f '%Su:%Lp' "$trace") == admin:600 ]] ||
-    stop_check bad-trace
-  # Only this file, made here, is collected after a stop.
-  trace_ours=1
+  # The proof has its own file; the scenes start with an empty trace.
+  if [[ $recording == trace ]]; then mv "$trace" "$OUT/trace-proof.log"; start_trace; fi
 fi
 # Titiq's key runs in the trace. Keys have been handled once
 # trace_words.awk, reading the runs as the host does, finds the n-th key and
