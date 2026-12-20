@@ -159,6 +159,7 @@ struct CaretMovedTests {
         try rig.key(.character, scriptedReply("かっこ", live: live))
         try rig.key(.return, scriptedReply(commit: "「」", undoID: undoID, cursorOffset: -1, live: live))
         try #require(rig.document.text == "前「」後" && rig.document.selection == 3..<3)
+        #expect(rig.core.phase.restingCaret == DocumentRange(location: 3, length: 0))
         let before = rig.core.revision
         try rig.key(.character, scriptedReply("か", live: live))
         #expect(rig.core.revision == before)
@@ -171,15 +172,34 @@ struct CaretMovedTests {
         let rig = try CoreRig(live: live)
         let doc = rig.document
         try rig.key(.character, scriptedReply("かな", live: live))
-        doc.readable = false
-        doc.reportedMark = try #require(DocumentRange(location: 3, length: 2)).reported
-        doc.reportedSelection = try #require(DocumentRange(location: 5, length: 0)).reported
+        try doc.replace("追", at: 0..<0)
+        (doc.mark, doc.selection) = (2..<4, 4..<4)
         if empty {
             try rig.key(.delete, scriptedReply("", live: live))
         } else {
             try rig.key(.character, scriptedReply(commit: "仮名。", live: live))
         }
+        #expect(doc.text == (empty ? "追前後" : "追前仮名。後"))
         #expect(rig.core.phase.isIdle && rig.core.phase.restingCaret == nil)
+    }
+
+    // TextEdit may report the end of a mark as its start. The caret after an
+    // empty mark then proves the place, and a paste still ends the learning.
+    @Test(arguments: [false, true])
+    func aMarkReportedAtItsEndKeepsTheProvenPlace(live: Bool) throws {
+        let rig = try end(.commit, live)
+        let doc = rig.document
+        try rig.key(.character, scriptedReply("か", live: live))
+        let reads = doc.textReads
+        doc.reportedMark = DocumentRange(location: 4, length: 1).map(ObservedRange.value)
+        try rig.key(.delete, scriptedReply("", live: live))
+        doc.reportedMark = nil
+        #expect(rig.core.phase.restingCaret == DocumentRange(location: 3, length: 0))
+        #expect(doc.textReads == reads)
+        let before = rig.core.revision
+        try doc.replace("貼", at: 3..<3)
+        try rig.key(.delete, scriptedReply(live: live))
+        #expect(rig.core.revision != before)
     }
 
     // The place of a commit with no Undo is asked for after the write. What
@@ -208,8 +228,4 @@ struct CaretMovedTests {
         #expect(rig.log.filter { $0 == .commit }.count == 1 && doc.protectedReads == 0)
         #expect(rig.core.phase.restingCaret == nil)
     }
-}
-
-private extension DocumentRange {
-    var reported: ObservedRange { .value(self) }
 }

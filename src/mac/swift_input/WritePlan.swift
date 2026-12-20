@@ -160,7 +160,7 @@ extension Core {
         plan.plannedAgain = again
         plan.held = held
         if let fresh = facts.typingTarget { plan.recovery = .typing(fresh) }
-        plan.settles = action.endsEdit && !stale && facts.privacy == .normal
+        plan.settles = action.endsEdit && facts.privacy == .normal
         if case .commit = action, facts.reply?.privateInput != true, plan.settles {
             plan.undoID = facts.reply?.result?.undoID
         }

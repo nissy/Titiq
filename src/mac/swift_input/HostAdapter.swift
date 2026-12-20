@@ -273,9 +273,10 @@ struct HostAdapter {
            case .normal(.value(let reported), _) = before {
             verify = reported.location != original.location
         }
-        // An empty mark leaves no text to find it by.
-        guard case .commit(let text) = plan.action else { return verify ? .unlocatedPrefix : .confirmed }
-        if plan.anchor?.commitCursorOffset != 0 {
+        // An empty mark leaves no text to find it by, only the caret.
+        var text: String?
+        if case .commit(let committed) = plan.action { text = committed }
+        if plan.anchor?.commitCursorOffset != 0 || (verify && text == nil) {
             guard capabilities.contains(.selectedRange), current(),
                   case .value(let caret) = Self.selected(client), current(),
                   caret.length == 0 else { return .unlocatedPrefix }
@@ -283,7 +284,7 @@ struct HostAdapter {
                 return !verify && caret.location == expected.written.end ? .insertedAtEnd : .unlocatedPrefix
             }
         }
-        if verify {
+        if verify, let text {
             guard capabilities.contains(.surroundingText),
                   verifyCommit(client, range: expected.written, text: text,
                                selection: expected.selection, current: current) == .current
