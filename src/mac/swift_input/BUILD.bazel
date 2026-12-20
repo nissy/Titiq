@@ -4,7 +4,7 @@
 load("@rules_python//python:defs.bzl", "py_test")
 load("@rules_swift//swift:swift_library.bzl", "swift_library")
 load("@rules_swift//swift:swift_test.bzl", "swift_test")
-load("//:build_defs.bzl", "mozc_objc_library", "mozc_objc_test", "mozc_py_binary")
+load("//:build_defs.bzl", "mozc_cc_library", "mozc_cc_test", "mozc_objc_library", "mozc_objc_test", "mozc_py_binary")
 
 package(default_visibility = ["//visibility:private"])
 
@@ -27,12 +27,27 @@ TRACE_DEFINES = select({
     "//conditions:default": [],
 })
 
+# Pure C++ so that it stays out of the Swift module and runs without IMK.
+mozc_cc_library(
+    name = "renderer_layout",
+    srcs = ["RendererLayout.cc"],
+    hdrs = ["RendererLayout.h"],
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = ["//protocol:renderer_cc_proto"],
+)
+
+# A bridge enum is closed (BridgeTypes.h): a case added to one must fail
+# every C++ switch that misses it, as it fails Swift's (#356).
+BRIDGE_COPTS = ["-Werror=switch"]
+
 mozc_objc_library(
     name = "bridge",
     srcs = [
+        "BridgeNames.h",
         "HostCalls.mm",
         "MozcBridge.mm",
         "RendererBridge.mm",
+        "SharedRules.mm",
         "ToolActions.mm",
     ] + select({
         ":trace_synthetic_input": ["Trace.mm"],
@@ -41,11 +56,13 @@ mozc_objc_library(
     hdrs = [
         "BridgeTypes.h",
         "HostCalls.h",
+        "SharedRules.h",
         "ToolActions.h",
     ] + select({
         ":trace_synthetic_input": ["Trace.h"],
         "//conditions:default": [],
     }),
+    copts = BRIDGE_COPTS,
     defines = TRACE_DEFINES,
     enable_modules = True,
     module_name = "TitiqBridge",
@@ -55,6 +72,7 @@ mozc_objc_library(
         "InputMethodKit",
     ],
     deps = [
+        ":renderer_layout",
         "//base:const",
         "//base/mac:mac_process",
         "//base/mac:mac_util",
@@ -76,31 +94,60 @@ mozc_objc_library(
     ],
 )
 
+# The input sources. Built once into the product and once with the trace
+# words into trace_words_unit_test.
+INPUT_DRIVER_SRCS = [
+    "BridgeReply.swift",
+    "ContractValues.swift",
+    "Contracts.swift",
+    "EditPhase.swift",
+    "EditProof.swift",
+    "Executor.swift",
+    "HostAdapter.swift",
+    "HostContext.swift",
+    "InputDriver.swift",
+    "Ledger.swift",
+    "Operation.swift",
+    "InputState.swift",
+    "EditState.swift",
+    "EditStage.swift",
+    "EditEvidence.swift",
+    "Admission.swift",
+    "AnchoredSpan.swift",
+    "Completion.swift",
+    "FieldSession.swift",
+    "Inputs.swift",
+    "Interrupted.swift",
+    "KeyRouting.swift",
+    "MarkLook.swift",
+    "Candidates.swift",
+    "Request.swift",
+    "Reservation.swift",
+    "Mode.swift",
+    "MozcLink.swift",
+    "Outcome.swift",
+    "Ownership.swift",
+    "Presentation.swift",
+    "Recovery.swift",
+    "Reply.swift",
+    "ReplyWrites.swift",
+    "Undo.swift",
+    "WritePlan.swift",
+]
+
 swift_library(
     name = "input_driver",
-    srcs = [
-        "BridgeReply.swift",
-        "ContractValues.swift",
-        "Contracts.swift",
-        "EditProof.swift",
-        "HostAdapter.swift",
-        "InputDriver.swift",
-        "InputState.swift",
-        "Interrupted.swift",
-        "KeyRouting.swift",
-        "Mode.swift",
-        "MozcLink.swift",
-        "Presentation.swift",
-        "Recovery.swift",
-        "Reply.swift",
-        "ReplyWrites.swift",
-        "Undo.swift",
-        "WritePlan.swift",
-    ] + select({
-        ":trace_synthetic_input": ["Trace.swift"],
+    srcs = INPUT_DRIVER_SRCS + select({
+        ":trace_synthetic_input": [
+            "Trace.swift",
+            "TraceWords.swift",
+        ],
         "//conditions:default": [],
     }),
-    defines = TRACE_DEFINES,
+    defines = TRACE_DEFINES + select({
+        "//:titiq_verify_instance": ["TITIQ_VERIFY_INSTANCE"],
+        "//conditions:default": [],
+    }),
     generates_header = True,
     module_name = "TitiqInput",
     target_compatible_with = ["@platforms//os:macos"] + select({
@@ -132,20 +179,71 @@ mozc_objc_library(
         ":input_driver",
         "//base/mac:mac_process",
         "//protocol:commands_cc_proto",
+        "//renderer:renderer_interface",
     ],
 )
 
-# Mark styles are cached for the process. Keep the system and fallback tests independent.
-mozc_objc_test(
-    name = "mark_styles_test",
+# The renderer bridge's geometry and writing direction, without IMK (#259, #260).
+mozc_cc_test(
+    name = "renderer_layout_test",
     size = "small",
-    srcs = ["tests/MarkStyles_test.mm"],
+    srcs = ["tests/RendererLayout_test.cc"],
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = [
+        ":renderer_layout",
+        "//protocol:renderer_cc_proto",
+        "//testing:gunit_main",
+    ],
+)
+
+# The renderer bridge's show and hide bookkeeping with the renderer replaced
+# (#238). It compiles the bridge with the injection point of the verify
+# build, so it links no other copy of the bridge.
+mozc_objc_test(
+    name = "renderer_bridge_test",
+    size = "small",
+    srcs = [
+        "BridgeNames.h",
+        "BridgeTypes.h",
+        "HostCalls.h",
+        "HostCalls.mm",
+        "RendererBridge.mm",
+        "tests/RendererBridge_test.mm",
+    ],
+    copts = BRIDGE_COPTS + ["-DTITIQ_VERIFY_INSTANCE"],
     sdk_frameworks = [
         "AppKit",
+        "Carbon",
         "InputMethodKit",
     ],
     deps = [
+        ":renderer_layout",
+        "//mac:renderer_receiver",
+        "//protocol:candidate_window_cc_proto",
+        "//protocol:commands_cc_proto",
+        "//protocol:renderer_cc_proto",
+        "//renderer:mac_candidate_interaction",
+        "//renderer:mac_live_reading",
+        "//renderer:renderer_interface",
+        "//testing:gunit_main_objc",
+    ],
+)
+
+# The settings each field reads, with the conversion client replaced.
+mozc_objc_test(
+    name = "mozc_bridge_test",
+    size = "small",
+    srcs = ["tests/MozcBridge_test.mm"],
+    sdk_frameworks = [
+        "AppKit",
+        "Carbon",
+    ],
+    deps = [
         ":bridge",
+        "//client",
+        "//client:client_mock",
+        "//protocol:commands_cc_proto",
+        "//protocol:config_cc_proto",
         "//testing:gunit_main_objc",
     ],
 )
@@ -158,6 +256,8 @@ mozc_objc_test(
     deps = [
         ":bridge",
         ":controller",
+        ":input_driver",
+        "//base/mac:mac_process_testing",
         "//mac:renderer_receiver",
         "//protocol:candidate_window_cc_proto",
         "//protocol:commands_cc_proto",
@@ -211,26 +311,112 @@ mozc_objc_library(
     ],
 )
 
+# The words a trace writes for each event, checked as compiled (#362).
+swift_test(
+    name = "trace_words_unit_test",
+    srcs = INPUT_DRIVER_SRCS + [
+        "TraceWords.swift",
+        "tests/TraceWordsTests.swift",
+    ],
+    copts = ["-warnings-as-errors"],
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = [
+        ":bridge",
+        "//mac:split_mark",
+    ],
+)
+
 swift_test(
     name = "input_contract_test",
     srcs = [
         "GeneratedMatrix.swift",
+        "tests/AdmissionTests.swift",
+        "tests/Answers.swift",
+        "tests/BridgeNameTests.swift",
+        "tests/CandidateActionTests.swift",
+        "tests/CandidateDisplayTests.swift",
+        "tests/CandidateTransitionTests.swift",
+        "tests/CaretMovedTests.swift",
+        "tests/ClickDuringWriteTests.swift",
+        "tests/CombinedCommitTests.swift",
+        "tests/CompletionMatchTests.swift",
+        "tests/ContextChangeTests.swift",
+        "tests/ContextQueryTests.swift",
         "tests/ContractTests.swift",
+        "tests/ConverterScript.swift",
+        "tests/CoreRig.swift",
+        "tests/CoreRigInput.swift",
         "tests/CoreTests.swift",
+        "tests/EditFixtures.swift",
         "tests/EditProofTests.swift",
+        "tests/EditStageTests.swift",
+        "tests/EditStateTests.swift",
+        "tests/EvidenceTests.swift",
         "tests/FakeDocument.swift",
         "tests/FakeSession.swift",
+        "tests/FieldPreparationTests.swift",
+        "tests/FieldSessionTests.swift",
+        "tests/FieldSettingsTests.swift",
         "tests/GeneratedSequenceTests.swift",
+        "tests/HeldPrefixTests.swift",
+        "tests/InterruptedMarkTests.swift",
+        "tests/InterruptedProtectionTests.swift",
         "tests/InterruptedTests.swift",
+        "tests/KeySequenceTests.swift",
+        "tests/MarkLookTests.swift",
+        "tests/MarkPresentationTests.swift",
         "tests/MatrixCases.swift",
         "tests/MatrixReplayTests.swift",
+        "tests/ModeDisplayTests.swift",
+        "tests/ModeSwitchTests.swift",
+        "tests/MovedMarkTests.swift",
+        "tests/OvertakenSelectionTests.swift",
+        "tests/OvertakingKeyTests.swift",
+        "tests/OwnershipTests.swift",
+        "tests/PageExpiryTests.swift",
+        "tests/PrecedingTextTests.swift",
+        "tests/ProofClient.swift",
+        "tests/ProofHost.swift",
+        "tests/ProofHostTests.swift",
+        "tests/ProtectedInterruptionTests.swift",
+        "tests/ProtectionChangeTests.swift",
+        "tests/ReadTextTests.swift",
+        "tests/ReceiverTests.swift",
+        "tests/RecommitTests.swift",
+        "tests/ReconversionTests.swift",
+        "tests/RecoveryEndTests.swift",
+        "tests/RecoveryReentryTests.swift",
         "tests/RecoveryTests.swift",
+        "tests/ReentryTests.swift",
+        "tests/RemainderReportTests.swift",
+        "tests/RemainderTests.swift",
         "tests/ReplyTests.swift",
-        "tests/SplitSafetyTests.swift",
+        "tests/ReservationTests.swift",
+        "tests/ResilienceTests.swift",
+        "tests/RigAction.swift",
+        "tests/RigRun.swift",
+        "tests/RigTimer.swift",
+        "tests/RunTests.swift",
+        "tests/ScriptedReply.swift",
+        "tests/SeparateSelectionTests.swift",
+        "tests/ShownDisplay.swift",
+        "tests/SplitCommitTests.swift",
+        "tests/SplitFixtures.swift",
+        "tests/SplitReentryTests.swift",
         "tests/TextEditTraceReplay.swift",
+        "tests/ToolAndDisplayTests.swift",
         "tests/TransitionTests.swift",
+        "tests/UnconfirmedWriteTests.swift",
+        "tests/UndoMarkTests.swift",
+        "tests/UndoPreviewTests.swift",
+        "tests/UndoReentryTests.swift",
+        "tests/UndoSafetyTests.swift",
+        "tests/UndoSpanTests.swift",
+        "tests/UnwrittenReplyTests.swift",
         "tests/WriteBoundaryTests.swift",
+        "tests/WriteDestinationTests.swift",
     ],
+    copts = ["-warnings-as-errors"],
     target_compatible_with = ["@platforms//os:macos"],
     deps = [
         ":bridge",

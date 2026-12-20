@@ -36,7 +36,7 @@ nothing of this.
 
 ## Select the input controller
 
-The [signing script](../tools/release/macos_sign_notarize.zsh#L136-L164)
+The [signing script](https://github.com/nissy/Titiq/blob/71d02e565/tools/release/macos_sign_notarize.zsh#L136-L164)
 uses the default Objective-C++ controller unless Bazel settings override
 it. One way to select Swift without tracing for verification is to use a
 dedicated checkout with `build:release_build --define=TITIQ_SWIFT_INPUT=1` in its

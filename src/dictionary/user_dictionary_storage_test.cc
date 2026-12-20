@@ -33,11 +33,14 @@
 #include <cstdint>
 #include <ios>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "absl/log/check.h"
 #include "absl/random/random.h"
+#include "absl/status/status.h"
 #include "absl/status/statusor.h"
+#include "absl/strings/match.h"
 #include "absl/strings/str_cat.h"
 #include "base/file/temp_dir.h"
 #include "base/file_stream.h"
@@ -48,6 +51,7 @@
 #include "dictionary/user_dictionary_importer.h"
 #include "dictionary/user_dictionary_util.h"
 #include "protocol/user_dictionary_storage.pb.h"
+#include "testing/file_size_limit.h"
 #include "testing/gmock.h"
 #include "testing/gunit.h"
 #include "testing/mozctest.h"
@@ -405,6 +409,39 @@ TEST_F(UserDictionaryStorageTest, Export) {
   // Japanese.
   EXPECT_EQ(std::string(mapped_data->begin(), mapped_data->size()),
             "key\tvalue\t名詞\tcomment\n");
+}
+
+// #308: an export that cannot be written completely must not report success,
+// because the caller replaces an earlier export with it.
+TEST_F(UserDictionaryStorageTest, ExportReportsAFailedWriteOrClose) {
+  // One entry stays in the stream buffer until close; many entries overflow
+  // it while writing.
+  for (const auto& [entries, step] :
+       {std::pair<int, const char*>{1, "close"}, {5000, "write"}}) {
+    UserDictionaryStorage storage(GetUserDictionaryFile());
+    const uint64_t id = storage.CreateDictionary("test").value();
+    UserDictionary* dictionary = storage.GetUserDictionary(id);
+    for (int i = 0; i < entries; ++i) {
+      UserDictionary::Entry* entry = dictionary->add_entries();
+      entry->set_key(absl::StrCat("key", i));
+      entry->set_value(absl::StrCat("value", i));
+      entry->set_pos(UserDictionary::NOUN);
+    }
+    TempDirectory temp_dir = testing::MakeTempDirectoryOrDie();
+    const std::string path = FileUtil::JoinPath(temp_dir.path(), "export.txt");
+    absl::Status status;
+    bool limited = false;
+    {
+      testing::ScopedFileSizeLimit limit(1);
+      limited = limit.ok();
+      status = storage.ExportDictionary(id, path);
+    }
+    ASSERT_TRUE(limited);
+    EXPECT_TRUE(absl::IsDataLoss(status)) << entries << ": " << status;
+    EXPECT_TRUE(absl::StrContains(status.message(), step))
+        << entries << ": " << status;
+    EXPECT_OK(storage.ExportDictionary(id, path)) << entries;
+  }
 }
 
 }  // namespace

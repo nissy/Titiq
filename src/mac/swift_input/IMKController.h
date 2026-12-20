@@ -6,6 +6,13 @@
 
 #import <InputMethodKit/InputMethodKit.h>
 
+#if defined(TITIQ_VERIFY_INSTANCE) && defined(__cplusplus)
+#include <memory>
+namespace mozc::renderer {
+class RendererInterface;
+}
+#endif
+
 @class RendererReceiver;
 
 // The bundle names this class. Each build links exactly one implementation.
@@ -13,6 +20,12 @@
  @private
   IBOutlet NSMenu *menu_;
 }
+#if defined(TITIQ_VERIFY_INSTANCE) && defined(__cplusplus)
+- (void)setRenderer:(std::unique_ptr<mozc::renderer::RendererInterface>)renderer;
+- (void)handleConfig;
+@property(readonly) BOOL hasDelayedSessionCommandForTest;
+@property(readonly) NSInteger verifiedKeyCount;
+#endif
 + (void)setGlobalRendererReceiver:(RendererReceiver *)receiver;
 - (IBAction)reconversionClicked:(id)sender;
 - (IBAction)configClicked:(id)sender;

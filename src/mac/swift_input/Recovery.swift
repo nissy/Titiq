@@ -11,7 +11,7 @@ extension Core {
 
     func releasePresentation() {
         stageCandidates(nil)
-        reservation = nil
+        clearReservation()
         if let original = returnMode { mode = original }
         returnMode = nil
     }
@@ -28,32 +28,60 @@ extension Core {
     }
 
     private func observeAccess(_ protection: Protection) {
-        if facts.initialAccess == nil, facts.protection == .normal {
-            facts.initialAccess = TitiqSplitAccessForField(
+        if case .unobserved = facts.access {
+            facts.access = .valid(TitiqSplitAccessForField(
                 protection == .protected, capabilities.contains(.selectedRange),
-                capabilities.contains(.surroundingText))
-            facts.protection = protection
+                capabilities.contains(.surroundingText)))
+            adopt(protection)
         } else if facts.protection != protection {
+            invalidateAccess(protection)
+        }
+    }
+
+    func invalidateAccess(_ protection: Protection) {
+        facts.access = .invalidated
+        adopt(protection)
+        facts.selection = nil
+        facts.documentLength = nil
+        expireUndo()
+    }
+
+    private enum Report { case mark(ObservedRange), step(Step) }
+
+    // The reported mark, or the step taken instead when protection changed.
+    private func report(_ observation: Observation, _ frame: InputContext, then next: FollowUp) -> Report {
+        switch observation {
+        case .normal(let mark, let selection):
+            observeAccess(.normal)
+            if case .value(let range) = selection { facts.selection = range }
+            return .mark(mark)
+        case .protected(let mark):
+            observeAccess(.protected)
+            expireUndo()
+            return .mark(mark)
+        case .changed:
+            // Only protection may have changed: look once more under it,
+            // unless the operation already adapted to a change (#257).
+            let first = !facts.invalidated
             invalidateAccess(.protected)
+            if first { return .step(observe(frame, then: next)) }
+            guard frame.key != nil, !hasRemainder, !facts.restoring else { return .step(finish(frame)) }
+            return .mark(.unavailable)
         }
     }
 
     func observed(_ observation: Observation, _ frame: InputContext, then next: FollowUp) -> Step {
         facts.selection = nil
         let reported: ObservedRange
-        switch observation {
-        case .normal(let mark, let selection):
-            observeAccess(.normal)
-            reported = mark
-            if case .value(let range) = selection { facts.selection = range }
-        case .protected(let mark):
-            observeAccess(.protected)
-            reported = mark
-            expireUndo()
-        case .changed:
-            invalidateAccess(.protected)
-            guard frame.key != nil, !hasRemainder, !facts.restoring else { return finish(frame) }
-            reported = .unavailable
+        switch report(observation, frame, then: next) {
+        case .mark(let mark): reported = mark
+        case .step(let step): return step
+        }
+        // The application moved the caret from where Titiq left it: what
+        // comes next no longer follows our last commit (#415). Seen at any
+        // key, as the next mark would give the caret a new place.
+        if let caret = phase.restingCaret, let selection = facts.selection, selection != caret {
+            advanceContext(within: frame)
         }
 
         if case .retryCharacter = next { return send(.key, frame) }
@@ -67,29 +95,32 @@ extension Core {
             guard active, facts.splitPath != .blocked else { return finish(frame) }
             return finishInterruptedMark(mark, frame, then: next)
         }
-        if let proof = MarkEnd(reported, for: mark) {
-            markEnded(proof)
+        return continueMark(mark, reported, frame)
+    }
+
+    // The report for a mark that is not in recovery: its edit ends, goes on
+    // as it is, or is first checked where it was proven. One that cannot be
+    // checked there (protected, or of an unknown range) goes to recovery.
+    private func continueMark(_ mark: Mark, _ reported: ObservedRange, _ frame: InputContext) -> Step {
+        if endMark(reported, for: mark) {
             return discardSession(frame, then: frame.key == nil ? .finish : .route)
         }
-        if facts.protection == .protected {
-            guard !mark.anchored else {
-                recover(mark)
-                return discardSession(frame, then: frame.isTyping ? .resume : .finish)
-            }
-            if mark.range == nil, case .value(let range) = reported,
-               range.length == mark.text.utf16.count { facts.protectedMark = range }
+        if facts.privacy == .protected, mark.anchored, mark.range != nil {
+            recover(mark)
+            return discardSession(frame, then: frame.isTyping ? .resume : .finish)
         }
         // An uninterrupted edit is owned by the application until it reports
         // a zero length. The reported text and length can lag several keys.
         if case .editing = phase, !mark.anchored {
             if case .cursor = frame.trigger {
-                guard facts.protection == .normal, let range = mark.range else { return finish(frame) }
+                guard facts.privacy == .normal, let range = mark.range else { return finish(frame) }
                 return check(mark.proof(range, facts.protection), .redraw, frame)
             }
             return route(frame)
         }
         guard let range = mark.range else {
             recover(mark)
+            if mark.unplaced == .once, frame.isReplacing { return discardSession(frame, then: .resume) }
             if frame.key != nil { frame.disposition = .passThrough }
             return discardSession(frame)
         }
@@ -101,37 +132,69 @@ extension Core {
         switch purpose {
         case .redraw:
             guard succeeded, let mark = phase.mark else { return finish(frame) }
-            return write(.mark(mark.text, selection: mark.selection), frame, then: .finish)
-        case .continuing:
-            guard var mark = phase.mark else { return finish(frame) }
-            if status == .unavailable, mark.previousCaret != nil, facts.protection == .normal {
-                return finish(frame)
-            }
-            guard succeeded else {
-                mark.anchored = true
-                recover(mark)
-                return discardSession(frame, then: frame.key == nil ? .finish : .resume)
-            }
-            mark.anchored = true
-            reconciled(mark)
-            return route(frame)
+            return write(.mark(mark.text, selection: mark.selection), frame, then: .finish, held: mark.held)
+        case .continuing: return continuingChecked(status, frame)
         case .beforeUndo:
             guard succeeded, let target = phase.undoTarget else { return finish(frame) }
             return send(.prepareUndo(target.id), frame)
         case .afterPreview:
-            guard succeeded, let original = phase.undoTarget, let preview = facts.reply?.preedit, let cursor = preview.cursor,
+            guard succeeded, let original = phase.undoTarget, let preview = facts.reply?.preedit,
+                  let cursor = preview.cursor,
                   let position = MarkedRange(cursor: cursor, in: preview.text) else { return finish(frame) }
             return write(.mark(preview.text, selection: position), frame, then: .finish, preview: original)
         case .afterSelection:
-            guard succeeded, let reply = facts.reply else { return discardSession(frame) }
-            return apply(reply, frame)
+            guard succeeded, continues(frame) else { return leaveSelection(frame, moved: status == .changed) }
+            if let reply = facts.reply { return apply(reply, frame) }
+            // A key that overtook the answer, not sent yet.
+            return mode == .direct ? leaveSelection(frame, moved: false) : send(.key, frame)
         }
+    }
+
+    // A key overtook the conversion of a selection before its answer was
+    // written: the session goes on only where that selection still is (#400).
+    func continueSelection(_ selected: Conversion, _ frame: InputContext) -> Step {
+        facts.selected = Conversion(text: selected.text, protection: selected.protection, carried: true)
+        facts.fallOutOfStep()
+        return observe(frame)
+    }
+
+    // Under protection too: the user chose this text, and no other is read.
+    func compare(_ selected: Conversion, _ frame: InputContext) -> Step {
+        check(.selection(selected.text, selected.protection), .afterSelection, frame)
+    }
+
+    // The reading is dropped. A key that went on from it is typed anew only
+    // where the selection is known to have moved: over one that may still be
+    // there it would replace the text the user chose to convert.
+    private func leaveSelection(_ frame: InputContext, moved: Bool) -> Step {
+        let again = moved && facts.selected?.carried == true
+        facts.selected = nil
+        facts.reply = nil
+        return discardSession(frame, then: again ? .resume : .finish)
+    }
+
+    // A mark that is still where it was proven goes on with this key; any
+    // other is kept for recovery. One an undo restored at an inferred caret
+    // may, in an ordinary field, only be unreadable for now: it is left as
+    // it is.
+    private func continuingChecked(_ status: MarkStatus, _ frame: InputContext) -> Step {
+        guard var mark = phase.mark else { return finish(frame) }
+        if status == .unavailable, mark.previousCaret != nil, facts.privacy == .normal {
+            return finish(frame)
+        }
+        mark.anchored = true
+        guard status == .current else {
+            recover(mark)
+            return discardSession(frame, then: frame.key == nil ? .finish : .resume)
+        }
+        reconciled(mark)
+        return route(frame)
     }
 
     // Invalidate server history without losing our obligation to reconcile
     // the application's still visible mark on a future call.
     func discardSession(_ frame: InputContext, then next: FollowUp = .finish) -> Step {
-        advanceContext()
+        advanceContext(within: frame)
         releasePresentation()
         return send(.resetContext, frame, then: next)
     }
@@ -140,23 +203,24 @@ extension Core {
         facts.retryTap = facts.doubleTap && frame.key == .kana && phase.mark == nil
         facts.doubleTap = false
         if phase.mark != nil { return send(.toggleKana, frame) }
-        return awaitHost(.selection, frame, .readSelection(frame.token, facts.protection))
+        return awaitHost(frame) { (.selection, .readSelection(frame.token, facts.privacy)) }
     }
 
     func selected(_ value: Observed<SelectedText>, _ frame: InputContext) -> Step {
-        if let tool = facts.registration {
-            facts.registration = nil
+        if facts.registering {
+            facts.registering = false
             let text: String?
-            if case .value(let selected) = value, facts.protection == .normal {
+            if case .value(let selected) = value, facts.privacy == .normal {
                 text = selected.text
             } else {
                 text = nil
             }
-            return external(.launch(tool, selection: text), frame, then: .callback)
+            return external(.registerWord(selection: text), frame, then: .callback)
         }
         switch value {
         case .value(let selected):
-            facts.selected = selected
+            guard continues(frame) else { return finish(frame) }
+            facts.selected = Conversion(text: selected, protection: facts.protection, carried: false)
             return send(.reconvert(selected), frame)
         case .absent: return undo(frame)
         case .forbidden, .unavailable: return finish(frame)
@@ -169,20 +233,29 @@ extension Core {
     // session has already dropped the old history, so do not send Submit.
     func interruptRecovery(_ frame: InputContext) -> Step {
         guard var mark = phase.mark else { return finish(frame) }
-        if mark.range == nil { mark.range = facts.protectedMark }
         // A sample taken before a protection change cannot attest to the
         // spelling still inside that mark.
         mark.anchored = true
         recover(mark)
-        reservation = nil
         return hideRecoveredCandidates(frame, then: .finish)
     }
 
+    // A key overtook an answer before its write, as when the application
+    // handles it inside a question of ours. The text shown ends first, and
+    // the key is then typed anew (#258).
+    func endUnwritten(_ frame: InputContext) -> Step {
+        if var mark = phase.mark {
+            mark.anchored = true
+            mark.allowUnplaced()
+            recover(mark)
+        }
+        return discardSession(frame, then: .resume)
+    }
+
     func restoreFailed(_ frame: InputContext) -> Step {
-        guard !facts.restoring, facts.typingTarget == nil, var mark = phase.mark else { return finish(frame) }
+        guard !facts.restoring, facts.typingTarget == nil, let mark = phase.mark else { return finish(frame) }
         if facts.splitPath == .blocked { return interruptRecovery(frame) }
         facts.restoring = true
-        if mark.range == nil { mark.range = facts.protectedMark }
         recover(mark)
         return finishInterruptedMark(mark, frame)
     }
@@ -190,26 +263,18 @@ extension Core {
     private func finishInterruptedMark(_ mark: Mark, _ frame: InputContext, then next: FollowUp = .finish) -> Step {
         let query = RecoveryQuery(mark: mark, protection: facts.protection, selection: facts.selection,
                                   interrupted: !facts.restoring,
-                                  typing: !facts.restoring && mode != .direct && frame.isTyping)
-        return awaitHost(.recovery, frame, then: next, .recover(frame.token, query))
+                                  typing: !facts.restoring && mode != .direct && frame.isTyping,
+                                  replacing: frame.isReplacing)
+        return awaitHost(frame, then: next) { (.recovery, .recover(frame.token, query)) }
     }
 
     func recovered(_ result: RecoveryResult, _ frame: InputContext, then next: FollowUp) -> Step {
         guard case .recovering(let old) = phase else { return finish(frame) }
         switch result {
         case .interrupted: return interruptRecovery(frame)
-        case .unresolved:
-            if facts.restoring {
-                if old.anchored { return discardSession(frame) }
-                return interruptRecovery(frame)
-            }
-            // Do not let the native Return replace an unreadable mark
-            // when the same key has already failed its original proof.
-            if case .resume = next { return finish(frame) }
-            return frame.key == nil ? finish(frame) : delegate(frame)
+        case .unresolved: return unresolvedRecovery(of: old, frame, then: next)
         case .ended(let report):
-            guard let proof = MarkEnd(report, for: old) else { return finish(frame) }
-            markEnded(proof)
+            guard endMark(report, for: old) else { return finish(frame) }
             return finishedLocalMark(frame, inserted: false)
         case .typing(let target):
             facts.selection = target.range
@@ -218,10 +283,23 @@ extension Core {
         case .endProtected(let span):
             guard let end = DocumentRange(location: span.end, length: 0) else { return finish(frame) }
             return finishClientMark("", at: .selection(end), proof: .endProtected(span), frame)
-        case .commit(let text, let replacement, let observed):
+        case .commit(let text, let replacement, let held, let observed):
             let target = replacement.map(WriteTarget.selection) ?? .implicitMark(length: old.text.utf16.count)
-            return finishClientMark(text, at: target, proof: .finish(observed), frame)
+            return finishClientMark(text, at: target, proof: .finish(observed, held: held), frame)
         }
+    }
+
+    // Nothing proved that the mark can be finished: it stays recorded, and
+    // Titiq writes no text for it.
+    private func unresolvedRecovery(of old: Mark, _ frame: InputContext, then next: FollowUp) -> Step {
+        if facts.restoring {
+            if old.anchored { return discardSession(frame) }
+            return interruptRecovery(frame)
+        }
+        // Do not let the native Return replace an unreadable mark
+        // when the same key has already failed its original proof.
+        if case .resume = next, old.unplaced == .never { return finish(frame) }
+        return frame.key == nil ? finish(frame) : delegate(frame)
     }
 
     private func finishClientMark(_ text: String, at target: WriteTarget, proof: RecoveryWrite,
@@ -239,12 +317,17 @@ extension Core {
             facts.typingTarget = nil
             // The ordinary response owns this new edit. On a stale target
             // keep the old recovery record and forget the server's reply.
-            if outcome == .notAttempted { return discardSession(frame) }
+            if !outcome.attempted { return discardSession(frame) }
             return nil
         }
         guard let receipt else {
             if outcome == .targetChanged || facts.restoring { return interruptRecovery(frame) }
-            if outcome == .unconfirmed, case .finish = proof { return interruptRecovery(frame) }
+            // Nor may the key replace the mark when the field or only its
+            // protection changed after the mark was checked (#258). A field
+            // that takes no named place refuses each time: no key is held.
+            if outcome == .protectionChanged { return interruptRecovery(frame) }
+            if outcome == .notAttempted, capabilities.contains(.explicitReplacement) { return interruptRecovery(frame) }
+            if [.unconfirmed, .notAttempted].contains(outcome), case .finish = proof { return interruptRecovery(frame) }
             return frame.key == nil ? finish(frame) : delegate(frame)
         }
         commitApplied(receipt)
@@ -253,8 +336,8 @@ extension Core {
 
     private func finishedLocalMark(_ frame: InputContext, inserted: Bool) -> Step {
         guard case .idle = phase else { return finish(frame) }
-        reservation = nil
-        advanceContext()
+        clearReservation()
+        advanceContext(within: frame)
         facts.selection = nil
         facts.documentLength = nil
         let next: FollowUp
@@ -276,14 +359,9 @@ extension Core {
         }
         return hideRecoveredCandidates(frame, then: next)
     }
-
-    private func hideRecoveredCandidates(_ frame: InputContext, then next: FollowUp) -> Step {
-        guard let (id, _) = candidate else { return advance(frame, next) }
-        candidate = nil
-        return awaitHost(.presenting, frame, then: next, .present(frame.token, .hideCandidates(id)))
-    }
 }
 
 private extension InputContext {
     var isTyping: Bool { key == .character || key == .shiftCharacter }
+    var isReplacing: Bool { isTyping || [.backslash, .space, .return, .delete].contains(key) }
 }

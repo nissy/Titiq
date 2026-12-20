@@ -79,30 +79,31 @@ const char kProjectPrefix[] = TITIQ_MAC_BUNDLE_ID_PREFIX ".";
 #endif  // GOOGLE_JAPANESE_INPUT_BUILD, MOZC_BUILD
 
 #if TARGET_OS_OSX
-// Returns the reference of prelauncher login item.
-// If the prelauncher login item does not exist this function returns nullptr.
-// Otherwise you must release the reference.
-LSSharedFileListItemRef GetPrelauncherLoginItem() {
-  LSSharedFileListItemRef prelauncher_item = nullptr;
+// False when the login items cannot be read. Otherwise *found is the
+// prelauncher's login item, retained, or null when there is none. An item
+// that cannot be resolved is passed over and not taken for the prelauncher's;
+// the uninstaller does not stop on it (#311).
+bool FindPrelauncherLoginItem(LSSharedFileListItemRef *found) {
+  *found = nullptr;
   scoped_cftyperef<CFURLRef> url(CFURLCreateFromFileSystemRepresentation(
       kCFAllocatorDefault, kPrelauncherPath, strlen((const char *)kPrelauncherPath), true));
   if (!url.get()) {
     LOG(ERROR) << "CFURLCreateFromFileSystemRepresentation error: Cannot create CFURL object.";
-    return nullptr;
+    return false;
   }
 
   scoped_cftyperef<LSSharedFileListRef> login_items(
       LSSharedFileListCreate(kCFAllocatorDefault, kLSSharedFileListSessionLoginItems, nullptr));
   if (!login_items.get()) {
     LOG(ERROR) << "LSSharedFileListCreate error: Cannot get the login items.";
-    return nullptr;
+    return false;
   }
 
   scoped_cftyperef<CFArrayRef> login_items_array(
       LSSharedFileListCopySnapshot(login_items.get(), nullptr));
   if (!login_items_array.get()) {
     LOG(ERROR) << "LSSharedFileListCopySnapshot error: Cannot get the login items.";
-    return nullptr;
+    return false;
   }
 
   for (CFIndex i = 0; i < CFArrayGetCount(login_items_array.get()); ++i) {
@@ -110,23 +111,31 @@ LSSharedFileListItemRef GetPrelauncherLoginItem() {
         const_cast<void *>(CFArrayGetValueAtIndex(login_items_array.get(), i)));
     if (!item) {
       LOG(ERROR) << "CFArrayGetValueAtIndex error: Cannot get the login item.";
-      return nullptr;
+      return false;
     }
 
     CFURLRef item_url_ref = nullptr;
     if (LSSharedFileListItemResolve(item, 0, &item_url_ref, nullptr) == noErr) {
       if (!item_url_ref) {
         LOG(ERROR) << "LSSharedFileListItemResolve error: Cannot get the login item url.";
-        return nullptr;
+        return false;
       }
-      if (CFEqual(item_url_ref, url.get())) {
-        prelauncher_item = item;
-        CFRetain(prelauncher_item);
+      scoped_cftyperef<CFURLRef> item_url(item_url_ref);
+      if (CFEqual(item_url.get(), url.get())) {
+        CFRetain(item);
+        *found = item;
+        return true;
       }
     }
   }
+  return true;
+}
 
-  return prelauncher_item;
+// The prelauncher's login item, which the caller releases, or nullptr when
+// there is none or the login items cannot be read.
+LSSharedFileListItemRef GetPrelauncherLoginItem() {
+  LSSharedFileListItemRef item;
+  return FindPrelauncherLoginItem(&item) ? item : nullptr;
 }
 #endif  // TARGET_OS_OSX
 
@@ -297,6 +306,13 @@ MacUtil::LaunchdStart MacUtil::RequestLaunchdService(absl::string_view service_n
 bool MacUtil::CheckPrelauncherLoginItemStatus() {
   scoped_cftyperef<LSSharedFileListItemRef> prelauncher_item(GetPrelauncherLoginItem());
   return (prelauncher_item.get() != nullptr);
+}
+
+std::optional<bool> MacUtil::IsPrelauncherLoginItemRegistered() {
+  LSSharedFileListItemRef item;
+  if (!FindPrelauncherLoginItem(&item)) return std::nullopt;
+  if (item) CFRelease(item);
+  return item != nullptr;
 }
 
 void MacUtil::RemovePrelauncherLoginItem() {

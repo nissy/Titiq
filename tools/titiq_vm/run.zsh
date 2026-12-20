@@ -49,6 +49,16 @@ done
 (( $# )) || die "no guest script; see --help"
 script=${1:A}; shift
 [[ -f $script ]] || die "no such script: $script"
+# Only these built-in entry points use the shared fresh-install procedure.
+if [[ $script == "$VM_DIR/guest/e2e_textedit.zsh" || $script == "$VM_DIR/guest/split_textedit.zsh" ]]; then
+  for helper in textedit_setup.zsh setup_flow.zsh setup_guest.zsh allow_input.applescript \
+                observe_sources.zsh; do
+    for f in $puts; do
+      [[ ${f:t} != "$helper" ]] || die "reserved guest filename: $helper"
+    done
+    puts+=("$VM_DIR/guest/$helper")
+  done
+fi
 for f in $puts; do [[ -f $f ]] || die "no such file: $f"; done
 [[ -n $out ]] || out=$VM_DIR/out/$(date +%Y%m%d-%H%M%S)
 [[ -f $VM_KEY ]] || die "no key $VM_KEY; run make_golden.zsh first"

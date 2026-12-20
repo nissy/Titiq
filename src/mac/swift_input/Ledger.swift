@@ -1,0 +1,46 @@
+// Copyright 2026 Titiq contributors.
+// SPDX-License-Identifier: BSD-3-Clause
+
+// Once a different edit takes ownership, keep only the outstanding
+// completion, key answer and word registration. Never retain the client's
+// text for cleanup.
+struct ExecutionLedger {
+    struct Entry {
+        let completion: Completion
+        let answer: Disposition?
+        let started: Bool
+        let blocksServer: Bool
+        // Opening the word register does not depend on the field; the field
+        // only supplies its initial text (#261).
+        let registering: Bool
+    }
+    private var pending: [Token: Entry] = [:]
+
+    mutating func retire(_ token: Token, _ entry: Entry) { pending[token] = entry }
+
+    // A call that held the server is still running underneath, as when the
+    // application handles a key inside insertText. Nothing new starts in the
+    // same field until it returns: not after a new activation either, as the
+    // old controller kept insertingEdit_ (#371). Replies are still matched by
+    // their own token, activation included.
+    func blocks(_ owner: Owner) -> Bool {
+        pending.contains {
+            $0.value.blocksServer && $0.key.owner.controller == owner.controller && $0.key.owner.field == owner.field
+        }
+    }
+
+    // An old reply cannot authorize another operation. Consume its receipt
+    // only for the answer to the call it awaits, even if the caller reuses the
+    // same ID: the rule is the current operation's (Outcome.answers).
+    mutating func settle(_ token: Token, _ outcome: Outcome) -> Step? {
+        guard let entry = pending[token] else { return nil }
+        guard outcome.answers(entry.completion, started: entry.started) else { return Step.idle }
+        if entry.registering {
+            pending[token] = Entry(completion: .external, answer: entry.answer, started: true,
+                                   blocksServer: entry.blocksServer, registering: false)
+            return .perform(.external(token, .registerWord(selection: nil)))
+        }
+        pending.removeValue(forKey: token)
+        return entry.answer.map(Step.finish) ?? Step.idle
+    }
+}

@@ -8,10 +8,12 @@ import Testing
 // IDs are fixture preconditions, never a second state machine in the IME.
 struct MatrixCase: Decodable, Sendable, CustomStringConvertible {
     enum Row: String, Decodable, Sendable, CaseIterable {
-        case DIRECT, A, B, C, D, E, F, R, R_READY, RC
+        // The raw values are the row IDs of the table (titiq_swift_input.md).
+        case direct = "DIRECT", rowA = "A", rowB = "B", rowC = "C", rowD = "D", rowE = "E", rowF = "F"
+        case rowR = "R", rowRReady = "R_READY", rowRC = "RC"
     }
 
-    enum Action: String, Decodable, Sendable {
+    enum Action: String, Decodable, Sendable, CaseIterable {
         case delegate = "アプリ", start = "開始", append = "追加", resume = "継続"
         case commitThenStart = "確定後開始", insertSpace = "空白"
         case convert = "変換", convertAndList = "変換一覧", list = "一覧"
@@ -22,14 +24,11 @@ struct MatrixCase: Decodable, Sendable, CustomStringConvertible {
         case direct = "直入力", halfASCII = "半角英数", hiragana = "ひらがな"
     }
 
-    struct Setup: Decodable, Sendable {
-        enum Operation: String, Decodable, Sendable {
-            case space, tab, reconvert, escape
-        }
-        enum Candidate: String, Decodable, Sendable {
-            case conversion, prediction
-        }
+    // A key of the setup, and the list it must leave open.
+    enum Operation: String, Decodable, Sendable { case space, tab, reconvert, escape }
+    enum Candidate: String, Decodable, Sendable { case conversion, prediction }
 
+    struct Setup: Decodable, Sendable {
         let document: String
         let selectionStart: Int
         let selectionLength: Int
@@ -75,7 +74,7 @@ struct MatrixFixtureTests {
         for row in MatrixCase.Row.allCases {
             for live in [false, true] {
                 let inputs = cases.filter { $0.id == row && $0.live == live }
-                let excluded = live ? row == .B : (row == .C || row == .D)
+                let excluded = live ? row == .rowB : (row == .rowC || row == .rowD)
                 #expect(Set(inputs.map(\.key)) == (excluded ? [] : keys), "\(row) live=\(live)")
             }
         }
@@ -88,11 +87,11 @@ struct MatrixFixtureTests {
                                                    length: setup.selectionLength))
         let range = NSRange(location: selection.location, length: selection.length)
         let selected = try #require(Range(range, in: setup.document))
-        let reediting = [.R, .R_READY, .RC].contains(item.id)
+        let reediting = [.rowR, .rowRReady, .rowRC].contains(item.id)
         #expect(String(setup.document[selected]) == (reediting ? "nihon" : ""))
         #expect(setup.document[..<selected.lowerBound] == "前")
         #expect(setup.document[selected.upperBound...] == "後")
-        #expect(setup.mode == (item.id == .DIRECT ? InputMode.direct : .hiragana))
+        #expect(setup.mode == (item.id == .direct ? InputMode.direct : .hiragana))
         #expect(!setup.correction)
         #expect(setup.liveMinimum == 2)
         #expect(setup.startMilliseconds == 0)
@@ -100,31 +99,31 @@ struct MatrixFixtureTests {
         // A suggestion window alone does not satisfy F. R_READY requires
         // leaving the selected reconversion, unlike R and RC.
         switch item.id {
-        case .DIRECT, .A, .B, .C, .D:
+        case .direct, .rowA, .rowB, .rowC, .rowD:
             #expect(setup.steps.isEmpty)
-        case .E:
+        case .rowE:
             #expect(setup.steps == [.space, .space])
-        case .F:
+        case .rowF:
             #expect(setup.steps == [.tab])
-        case .R:
+        case .rowR:
             #expect(setup.steps == [.reconvert])
-        case .R_READY:
+        case .rowRReady:
             #expect(setup.steps == [.reconvert, .space, .escape])
-        case .RC:
+        case .rowRC:
             #expect(setup.steps == [.reconvert, .space])
         }
-        #expect(setup.roman.isEmpty == (reediting || item.id == .DIRECT || item.id == .A))
-        #expect((setup.requiredCandidate == .prediction) == (item.id == .F))
-        #expect((setup.requiredCandidate == .conversion) == (item.id == .E || item.id == .RC))
+        #expect(setup.roman.isEmpty == (reediting || item.id == .direct || item.id == .rowA))
+        #expect((setup.requiredCandidate == .prediction) == (item.id == .rowF))
+        #expect((setup.requiredCandidate == .conversion) == (item.id == .rowE || item.id == .rowRC))
 
-        let firstList = item.key == .space && (item.id == .B || item.id == .R_READY)
-        let typingAfterConversion = item.key == .character && item.id == .E
+        let firstList = item.key == .space && (item.id == .rowB || item.id == .rowRReady)
+        let typingAfterConversion = item.key == .character && item.id == .rowE
         #expect(item.variants.contains(.initialListSetting) == firstList)
         #expect(item.variants.contains(.firstChoiceAndSecondChoiceWithI) == typingAfterConversion)
 
         // Pending comparisons must remain visible, even if a fixture is valid.
-        let nextCharacter = item.key == .eisu && item.id != .DIRECT && item.id != .A
-        let afterChoice = item.key == .character && (item.id == .F || item.id == .RC)
+        let nextCharacter = item.key == .eisu && item.id != .direct && item.id != .rowA
+        let afterChoice = item.key == .character && (item.id == .rowF || item.id == .rowRC)
         #expect(item.variants.contains(.nextCharacter) == nextCharacter)
         #expect((item.expectedAction == .halfASCII) == nextCharacter)
         #expect((item.evidenceStatus == .compareWithBaseline) == (nextCharacter || afterChoice))

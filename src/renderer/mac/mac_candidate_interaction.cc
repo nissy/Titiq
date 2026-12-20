@@ -156,15 +156,19 @@ bool CandidatePress::Begin(const commands::CandidateWindow& window, int row) {
   return pressed_.has_value();
 }
 
-bool CandidatePress::CancelIfStale(const commands::CandidateWindow& window) {
-  if (!pressed_ || MatchesCandidateClick(window, *pressed_)) return false;
+std::optional<int> CandidatePress::Refresh(
+    const commands::CandidateWindow& window) {
+  if (!pressed_) return std::nullopt;
+  for (int row = 0; row < window.candidate_size(); ++row) {
+    if (MatchesCandidateClick(window, *pressed_, row)) return row;
+  }
   pressed_.reset();
-  return true;
+  return std::nullopt;
 }
 
 bool CandidatePress::Drag(const commands::CandidateWindow& window, int row) {
   // Outside the list, keep the last valid row.
-  if (!pressed_ || CancelIfStale(window) || row < 0) return false;
+  if (!Refresh(window) || row < 0) return false;
   return Begin(window, row);
 }
 

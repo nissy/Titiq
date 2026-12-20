@@ -10,14 +10,8 @@ readonly root
 trap 'rm -rf -- "$root"' EXIT
 export HOME=$root BAZEL=$root/bin/bazel BAZEL_STARTUP_ARGS=
 cd "$root"
-mkdir -p src/mac/swift_input/tests docs bin tools/{titiq_vm,titiq_verify}
+mkdir -p src/mac/swift_input/tests docs bin tools
 cp $here/check.zsh tools/
-touch tools/{check_input,check_input_test,check_selection_test}.zsh
-touch tools/titiq_verify/{run_lock_test.zsh,verify_test.zsh,session_matrix_test.py}
-for stub in bin/{swiftlint,buildifier} tools/titiq_vm/xctests_test.zsh; do
-  print '#!/bin/sh\nexit 0' > $stub
-  chmod +x $stub
-done
 
 # Use a tree as the comparison point without creating any commits.
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY
@@ -66,7 +60,8 @@ check() {
   local name=$1 expected=$2 want_rc=$3 rc=0
   shift 3
   : > selected
-  zsh -f tools/check.zsh --no-verify --no-vm "$@" >log 2>&1 || rc=$?
+  # Only the test stage: the other stages need the whole repository.
+  zsh -f tools/check.zsh --tests-only "$@" >log 2>&1 || rc=$?
   local actual=$(sed 's@^//mac/swift_input:@@' selected | sort | paste -sd ' ' -)
   if [[ $rc != $want_rc || $actual != $expected ]]; then
     cat log >&2

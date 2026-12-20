@@ -73,7 +73,7 @@ TEST(LiveReadingTest, PanelFollowsRubyFontEvenWhenTheCorrectionIsUnchanged) {
   const NSRect work = NSMakeRect(0, 0, 800, 600);
   const auto update = [&]() -> NSFont* {
     panel.Update(detail, style, word, work, {});
-    LayoutRubyContent(ruby, "ふいんき", style, false, 0, 0);
+    LayoutRubyContent(ruby, "ふいんき", style, false, 0);
     NSAttributedString* ruby_text = [ruby valueForKey:@"text_"];
     NSFont* expected = [ruby_text attribute:NSFontAttributeName atIndex:0 effectiveRange:nullptr];
     NSRange range;
@@ -159,7 +159,7 @@ TEST(LiveReadingTest, PanelAccentsReplacementAndRubyMarksOnlyTheEdit) {
                                                     alpha:1];
     // Horizontal ruby puts a red band behind the edit; the kana keep the
     // normal ink.
-    LayoutRubyContent(ruby, "ふいんき", style, false, 0, 0, {NSMakeRange(1, 2)});
+    LayoutRubyContent(ruby, "ふいんき", style, false, 0, {NSMakeRange(1, 2)});
     NSAttributedString* text = [ruby valueForKey:@"text_"];
     EXPECT_TRUE([[text attribute:kReadingCorrectionAttributeName atIndex:1 effectiveRange:&range]
         isEqual:CorrectionBandColor(background)]);
@@ -173,44 +173,11 @@ TEST(LiveReadingTest, PanelAccentsReplacementAndRubyMarksOnlyTheEdit) {
                                                       effectiveRange:nullptr]]);
     // Core Text draws vertical ruby without the band, so it keeps the
     // orange ink.
-    LayoutRubyContent(ruby, "ふいんき", style, true, 0, 0, {NSMakeRange(1, 2)});
+    LayoutRubyContent(ruby, "ふいんき", style, true, 0, {NSMakeRange(1, 2)});
     text = [ruby valueForKey:@"text_"];
     NSColor* edit = [text attribute:NSForegroundColorAttributeName atIndex:1 effectiveRange:&range];
     EXPECT_TRUE(NSEqualRanges(range, NSMakeRange(1, 2)));
     ExpectReadableOrange(edit, background);
-  }
-}
-
-TEST(LiveReadingTest, TruncatedRubyLeavesEllipsisNeutralAndKeepsVisibleCorrection) {
-  [NSApplication sharedApplication];
-  NSView* ruby = CreateRubyView();
-  NSString* reading = [@"つ" stringByPaddingToLength:100 withString:@"づき" startingAtIndex:0];
-  const std::vector<NSRange> edits = {NSMakeRange(0, 1), NSMakeRange(reading.length - 1, 1)};
-  for (bool vertical : {false, true}) {
-    SCOPED_TRACE(vertical);
-    LayoutRubyContent(ruby, reading.UTF8String, {}, vertical, 120, 90, edits);
-    NSAttributedString* text = [ruby valueForKey:@"text_"];
-    ASSERT_TRUE([text.string hasPrefix:@"…"]);
-    ASSERT_GT(text.length, 2);
-    EXPECT_LT(text.length, reading.length);
-    const auto check = [&](NSString* attribute) {
-      const auto ink = [&](NSUInteger i) {
-        return [text attribute:attribute atIndex:i effectiveRange:nullptr];
-      };
-      EXPECT_TRUE([ink(0) isEqual:ink(1)]);
-      EXPECT_FALSE([ink(1) isEqual:ink(text.length - 1)]);
-    };
-    if (vertical) {
-      check(NSForegroundColorAttributeName);
-      check((__bridge NSString*)kCTForegroundColorAttributeName);
-    } else {
-      EXPECT_EQ([text attribute:kReadingCorrectionAttributeName atIndex:0 effectiveRange:nullptr],
-                nil);
-      EXPECT_NE([text attribute:kReadingCorrectionAttributeName
-                           atIndex:text.length - 1
-                    effectiveRange:nullptr],
-                nil);
-    }
   }
 }
 
@@ -424,11 +391,143 @@ TEST(LiveReadingTest, LiveReadingDividesAlongWithACorrection) {
   EXPECT_EQ(reading.highlights.size(), 1);
 }
 
+NSAttributedString* Plain(NSString* text) {
+  return [[NSAttributedString alloc] initWithString:text
+                                         attributes:@{NSFontAttributeName : [NSFont systemFontOfSize:12]}];
+}
+
+std::string Fitted(NSString* text, NSRange focus, NSString* as_wide_as) {
+  NSAttributedString* fitted = FitReading(Plain(text), focus, [Plain(as_wide_as) size].width);
+  EXPECT_LE([fitted size].width, [Plain(as_wide_as) size].width);
+  return fitted.string.UTF8String;
+}
+
+TEST(LiveReadingTest, LongReadingShowsTheFocusAndWhatIsAroundIt) {
+  NSString* text = @"あいうえおかきくけこ";
+  const NSRange none = NSMakeRange(NSNotFound, 0);
+  // One that fits is the same object, not only the same text.
+  NSAttributedString* whole = Plain(text);
+  EXPECT_EQ(FitReading(whole, none, [whole size].width), whole);
+  // With nothing being chosen: the end, where typing goes on.
+  EXPECT_EQ(Fitted(text, none, @"…かきくけこ"), "…かきくけこ");
+  // The focus at the start, in the middle and at the end.
+  EXPECT_EQ(Fitted(text, NSMakeRange(0, 2), @"あいうえ…"), "あいうえ…");
+  EXPECT_EQ(Fitted(text, NSMakeRange(4, 2), @"…えおかき…"), "…えおかき…");
+  EXPECT_EQ(Fitted(text, NSMakeRange(8, 2), @"…きくけこ"), "…きくけこ");
+  // What the short side does not need goes to the other.
+  EXPECT_EQ(Fitted(text, NSMakeRange(1, 1), @"あいうえお…"), "あいうえお…");
+  // A focus too long for the window: its end.
+  EXPECT_EQ(Fitted(text, NSMakeRange(1, 8), @"…きくけ…"), "…きくけ…");
+  // However narrow, one character stays.
+  EXPECT_EQ(std::string(FitReading(whole, none, 1).string.UTF8String), "…こ");
+}
+
+TEST(LiveReadingTest, FocusIsNotCutForAnEllipsisWiderThanWhatItHides) {
+  // The focus fits only with the letters shown in place of "…".
+  for (NSString* letters : {@"i", @"ii"}) {
+    for (bool before : {false, true}) {
+      NSString* focused = @"かきくけこ";
+      NSString* longer = @"ながいつづき";
+      NSString* text = before ? [NSString stringWithFormat:@"%@%@%@", letters, focused, longer]
+                              : [NSString stringWithFormat:@"%@%@%@", longer, focused, letters];
+      NSString* shown = before ? [NSString stringWithFormat:@"%@%@…", letters, focused]
+                               : [NSString stringWithFormat:@"…%@%@", focused, letters];
+      ASSERT_LT([Plain(shown) size].width, [Plain(@"…かきくけこ…") size].width);
+      EXPECT_EQ(Fitted(text, [text rangeOfString:focused], shown), shown.UTF8String);
+    }
+  }
+}
+
+TEST(LiveReadingTest, EllipsisStandsForTheHiddenCharacterNextToIt) {
+  NSMutableAttributedString* text = [Plain(@"あいうえおか") mutableCopy];
+  const auto mark = [&](NSString* name, NSUInteger at) {
+    [text addAttribute:name value:@3 range:NSMakeRange(at, 1)];
+  };
+  // Segments あい|う|え|おか, with "う" being chosen.
+  for (NSUInteger at : {1, 2, 3}) mark(NSKernAttributeName, at);
+  for (NSUInteger at : {2, 3, 4}) mark(kReadingDividerAttributeName, at);
+  mark(kReadingCorrectionAttributeName, 1);
+  NSAttributedString* shown = FitReading(text, NSMakeRange(2, 1), 40);
+  ASSERT_TRUE([shown.string isEqualToString:@"…う…"]);
+  const auto has = [&](NSString* name, NSUInteger at) {
+    return [shown attribute:name atIndex:at effectiveRange:nullptr] != nil;
+  };
+  // The gap before the line of "う", and the line before the next segment;
+  // no gap after the end and no mistake on an ellipsis.
+  EXPECT_TRUE(has(NSKernAttributeName, 0) && has(NSKernAttributeName, 1));
+  EXPECT_TRUE(has(kReadingDividerAttributeName, 1) && has(kReadingDividerAttributeName, 2));
+  EXPECT_FALSE(has(NSKernAttributeName, 2));
+  EXPECT_FALSE(has(kReadingCorrectionAttributeName, 0));
+}
+
+TEST(LiveReadingTest, LongReadingIsNotCutInsideACharacter) {
+  NSString* text = @"か\u3099👨‍👩‍👧𠮷か\u3099👨‍👩‍👧𠮷";
+  const NSRange none = NSMakeRange(NSNotFound, 0);
+  for (CGFloat width = 1; width < [Plain(text) size].width; width += 3) {
+    NSString* shown = FitReading(Plain(text), none, width).string;
+    ASSERT_TRUE([shown hasPrefix:@"…"]);
+    NSString* kept = [shown substringFromIndex:1];
+    ASSERT_TRUE([text hasSuffix:kept]);
+    const NSUInteger start = text.length - kept.length;
+    EXPECT_EQ([text rangeOfComposedCharacterSequenceAtIndex:start].location, start);
+  }
+}
+
+TEST(LiveReadingTest, LongRubyIsAsWideAsItsLimitAndKeepsItsMarks) {
+  [NSApplication sharedApplication];
+  NSView* ruby = CreateRubyView();
+  std::vector<std::string> keys;
+  for (int i = 0; i < 20; ++i) keys.push_back("ふいんき");
+  const NSRange none = NSMakeRange(NSNotFound, 0);
+  // While typing: the last kana are a mistake, and so are the hidden ones.
+  const std::vector<NSRange> edits = {NSMakeRange(0, 76), NSMakeRange(78, 2)};
+  std::string reading;
+  for (const auto& key : keys) reading += key;
+  auto layout = LayoutRubyContent(ruby, reading, {}, false, 200, edits, none);
+  EXPECT_EQ(layout.body.size.width, 200);
+  NSAttributedString* text = [ruby valueForKey:@"text_"];
+  EXPECT_TRUE([text.string hasPrefix:@"…"] && [text.string hasSuffix:@"ふいんき"]);
+  EXPECT_EQ([text attribute:kReadingCorrectionAttributeName atIndex:0 effectiveRange:nullptr], nil);
+  EXPECT_NE([text attribute:kReadingCorrectionAttributeName atIndex:text.length - 1
+             effectiveRange:nullptr], nil);
+
+  // In conversion the whole focus is seen wherever it is, in one width.
+  for (int focus = 0; focus < 20; ++focus) {
+    SCOPED_TRACE(focus);
+    const LiveReading converted = BuildConversionReading(Segments(keys, focus));
+    layout = LayoutRubyContent(ruby, converted.text, {}, false, 200, {}, converted.focus,
+                               converted.boundaries);
+    EXPECT_EQ(layout.body.size.width, 200);
+    text = [ruby valueForKey:@"text_"];
+    EXPECT_LE([text size].width, 200);
+    __block int marked = 0;
+    [text enumerateAttribute:kReadingFocusAttributeName
+                     inRange:NSMakeRange(0, text.length)
+                     options:0
+                  usingBlock:^(id value, NSRange range, BOOL*) {
+                    if (!value) return;
+                    ++marked;
+                    EXPECT_TRUE([[text.string substringWithRange:range] isEqualToString:@"ふいんき"]);
+                  }];
+    EXPECT_EQ(marked, 1);
+  }
+
+  // A short one and vertical writing are as without a limit.
+  for (bool vertical : {false, true}) {
+    const std::string& key = vertical ? reading : keys[0];
+    const auto free = LayoutRubyContent(ruby, key, {}, vertical, 0);
+    const auto limited = LayoutRubyContent(ruby, key, {}, vertical, 200);
+    EXPECT_EQ(free.body.size.width, limited.body.size.width);
+    EXPECT_EQ(free.body.size.height, limited.body.size.height);
+    EXPECT_TRUE([[[ruby valueForKey:@"text_"] string] isEqualToString:@(key.c_str())]);
+  }
+}
+
 TEST(LiveReadingTest, RubyDrawsLinesWithoutABand) {
   [NSApplication sharedApplication];
   NSView* ruby = CreateRubyView();
   RendererStyleHandler::RubyWindowStyle style;
-  LayoutRubyContent(ruby, "ことしはじめてのこうかいは", style, false, 0, 0, {},
+  LayoutRubyContent(ruby, "ことしはじめてのこうかいは", style, false, 0, {},
                     NSMakeRange(NSNotFound, 0), {3, 8});
   NSAttributedString* text = [ruby valueForKey:@"text_"];
   __block std::vector<NSUInteger> lines;
@@ -450,7 +549,7 @@ TEST(LiveReadingTest, RubyDividesBothSidesOfASingleCharacterSegment) {
   NSView* ruby = CreateRubyView();
   const auto dividers = [&](const std::vector<std::string>& keys) {
     const LiveReading reading = BuildConversionReading(Segments(keys, 0));
-    LayoutRubyContent(ruby, reading.text, {}, false, 0, 0, {}, reading.focus,
+    LayoutRubyContent(ruby, reading.text, {}, false, 0, {}, reading.focus,
                       reading.boundaries);
     NSAttributedString* text = [ruby valueForKey:@"text_"];
     __block std::vector<NSUInteger> lines;
@@ -470,9 +569,9 @@ TEST(LiveReadingTest, RubyLeavesAGapWithALineBeforeEachSegment) {
   NSView* ruby = CreateRubyView();
   RendererStyleHandler::RubyWindowStyle style;
   const std::string reading = "ことしはじめてのこうかいは";
-  LayoutRubyContent(ruby, reading, style, false, 0, 0);
+  LayoutRubyContent(ruby, reading, style, false, 0);
   const CGFloat plain = [[ruby valueForKey:@"text_"] size].width;
-  LayoutRubyContent(ruby, reading, style, false, 0, 0, {}, NSMakeRange(3, 5), {3, 8});
+  LayoutRubyContent(ruby, reading, style, false, 0, {}, NSMakeRange(3, 5), {3, 8});
   NSAttributedString* text = [ruby valueForKey:@"text_"];
   __block std::vector<NSUInteger> lines;
   [text enumerateAttribute:kReadingDividerAttributeName
@@ -498,7 +597,7 @@ TEST(LiveReadingTest, RubyLeavesAGapWithALineBeforeEachSegment) {
   EXPECT_TRUE(NSEqualRanges(range, NSMakeRange(3, 5)));
 
   // Vertical ruby is another window: no gap and no line.
-  LayoutRubyContent(ruby, reading, style, true, 0, 0, {}, NSMakeRange(3, 5), {3, 8});
+  LayoutRubyContent(ruby, reading, style, true, 0, {}, NSMakeRange(3, 5), {3, 8});
   text = [ruby valueForKey:@"text_"];
   for (NSString* name in @[ kReadingDividerAttributeName, NSKernAttributeName ]) {
     [text enumerateAttribute:name

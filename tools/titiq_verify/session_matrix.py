@@ -54,8 +54,9 @@ CONFIG_FIELDS = {
 }
 # Only these known LiveEditor checks may be omitted. Typos still fail in judge().
 EDITOR_ONLY = {'below', 'correction_window', 'layout', 'list', 'marked_seen',
-               'mistyped', 'never_marked', 'reading_dividers', 'reading_focus',
-               'ruby', 'status_tag', 'text', 'text_suffix', 'wrapped', 'zenz_reason'}
+               'mistyped', 'never_marked', 'reading_cut', 'reading_dividers',
+               'reading_focus', 'ruby', 'status_tag', 'text', 'text_suffix',
+               'wrapped', 'zenz_reason'}
 # Only decisions reached after verification prove that there was an answer.
 # See ZenzState::Answered in the LiveEditor.
 ZENZ_ANSWERS = {
@@ -70,7 +71,9 @@ DEFAULTS = {'live_conversion': True, 'zenz': False, 'spelling_correction': True,
 def expand_variants(scenarios):
   for s in scenarios:
     variants = s.get('variants')
-    if not variants:
+    # Anything else stays, and compile_case refuses it: an empty list would
+    # otherwise drop the scenario without a word.
+    if not isinstance(variants, dict) or not variants:
       yield s
       continue
     for name in sorted(variants):
@@ -101,6 +104,40 @@ def config_lines(config):
   return lines
 
 
+# What a scenario may need, as "requires" names it. Each runner keeps its
+# own list (live_editor_qa.mm kNeeds): they run different scenario files.
+NEEDS = ('zenz',)
+
+
+def needs_of(scenario):
+  """The scenario's needs; a misspelled or loosely written one is an error (#355)."""
+  if 'requires' not in scenario:
+    return []
+  needs = scenario['requires']
+  if (not isinstance(needs, list) or not needs or len(set(map(repr, needs))) != len(needs) or
+      any(need not in NEEDS for need in needs)):
+    raise ValueError('requires lists known needs once each: ' + ', '.join(NEEDS))
+  return needs
+
+
+# The most times a step's action may run. live_editor_qa.mm kMostRuns is the
+# same: one scenario file's count must mean the same to both runners.
+MOST_RUNS = 100
+
+
+def count_of(step, name):
+  """How many times a step's action runs: a whole number from 1 to MOST_RUNS.
+
+  0 would skip the action and its checks would see something else; "2",
+  1.5, 2.0 or true would be read otherwise than written, and a huge count
+  would never end (#317, #355).
+  """
+  given = step[name]
+  if type(given) is not int or not 1 <= given <= MOST_RUNS:
+    raise ValueError(f'{name} runs 1 to {MOST_RUNS} times')
+  return given
+
+
 @dataclass
 class SessionCase:
   name: str
@@ -113,11 +150,22 @@ class SessionCase:
 
 def compile_case(scenario):
   """Resolve checks before allocating a scorer or starting a session."""
-  case = SessionCase(scenario['name'], 'zenz' in scenario.get('requires', []))
+  # Every name the scenario gives is read here, as a step's names are: a
+  # misspelled one, such as "require", would otherwise be skipped (#317).
+  scenario = ReadStep(scenario)
+  scenario.read.add('description')
+  case = SessionCase(scenario['name'], False)
   try:
+    # Before a scorer is chosen for the scenario.
+    case.needs_zenz = 'zenz' in needs_of(scenario)
     case.lines = config_lines({**DEFAULTS, **scenario.get('config', {})})
     case.lines.append(f'SEND_KEY{T}ON')
+    if 'variants' in scenario:
+      raise ValueError('variants lists at least one configuration')
     compile_steps(scenario.get('steps', []), case)
+    unknown = sorted(set(scenario) - scenario.read)
+    if unknown:
+      raise ValueError('unknown scenario field ' + ', '.join(unknown))
     if not case.checks:
       case.error = 'no Session checks to run'
   except ValueError as error:
@@ -125,10 +173,39 @@ def compile_case(scenario):
   return case
 
 
+class ReadStep(dict):
+  """A step or scenario that remembers which of its names were read (#313)."""
+
+  def __init__(self, step):
+    super().__init__(step)
+    self.read = {'comment'}
+
+  def __contains__(self, name):
+    self.read.add(name)
+    return super().__contains__(name)
+
+  def __getitem__(self, name):
+    self.read.add(name)
+    return super().__getitem__(name)
+
+  def get(self, name, default=None):
+    self.read.add(name)
+    return super().get(name, default)
+
+
 def compile_steps(steps, case):
-  """Turns steps into session_handler_main commands; one SHOW_OUTPUT per check."""
+  """Turns steps into session_handler_main commands; one SHOW_OUTPUT per check.
+
+  Every name a step gives must be read here; a misspelled name would
+  otherwise be skipped, and its check never run (#313).
+  """
+  # Each one a step object: anything else would stop the runner (#355).
+  # live_editor_qa.mm StepObjects keeps the same rule.
+  if not isinstance(steps, list) or not all(isinstance(step, dict) for step in steps):
+    raise ValueError('steps lists step objects')
   lines = case.lines
-  for step in steps:
+  for given in steps:
+    step = ReadStep(given)
     if 'insert' in step:
       # The text before the cursor, as the application reports it.
       lines.append(f"SET_PRECEDING_TEXT{T}{step['insert']}")
@@ -136,17 +213,22 @@ def compile_steps(steps, case):
       lines.append(f"SEND_KEYS{T}{step['type']}")
     if 'key' in step:
       key = step['key'].replace('Shift+', 'Shift ').replace('Ctrl+', 'Ctrl ')
-      lines += [f'SEND_KEY{T}{key}'] * step.get('repeat', 1)
+      lines += [f'SEND_KEY{T}{key}'] * (count_of(step, 'repeat') if 'repeat' in step else 1)
     if 'kana_twice' in step:
       # The Kana key pressed twice while composing, as the Mac sends it.
-      lines += ['TOGGLE_HIRAGANA_KATAKANA'] * step['kana_twice']
+      lines += ['TOGGLE_HIRAGANA_KATAKANA'] * count_of(step, 'kana_twice')
     if 'config' in step:
       lines += config_lines(step['config'])
     if 'wait_zenz' in step:
       lines.append(f"WAIT_ZENZ{T}{step['wait_zenz']}")
     if 'times' in step:
-      for _ in range(step['times']):
-        compile_steps(step['steps'], case)
+      # Steps that never run would never have their names read either.
+      times = count_of(step, 'times')
+      inner = step.get('steps')
+      if not isinstance(inner, list) or not inner:
+        raise ValueError('times repeats a nonempty list of steps')
+      for _ in range(times):
+        compile_steps(inner, case)
     if 'check' in step:
       label = step.get('label', 'check')
       if not isinstance(step['check'], dict) or not step['check']:
@@ -160,6 +242,9 @@ def compile_steps(steps, case):
       if wanted:
         lines.append('SHOW_OUTPUT')
         case.checks.append((label, wanted))
+    unknown = sorted(set(step) - step.read)
+    if unknown:
+      raise ValueError('unknown step ' + ', '.join(unknown))
 
 
 def judge(key, want, got):

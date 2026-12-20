@@ -98,7 +98,7 @@ struct MarkedRange: Equatable, Sendable {
               length <= units.count - location else { return nil }
         func isBoundary(_ offset: Int) -> Bool {
             let index = units.index(units.startIndex, offsetBy: offset)
-            return index == units.endIndex || !(0xDC00...0xDFFF).contains(units[index])
+            return index == units.endIndex || !UTF16.isTrailSurrogate(units[index])
         }
         guard isBoundary(location), isBoundary(location + length) else { return nil }
         self.location = location
@@ -162,7 +162,7 @@ struct SelectedText: Equatable, Sendable {
     }
 }
 
-enum CandidateCategory: Int32, Sendable {
+enum CandidateCategory: Sendable {
     case conversion, prediction, suggestion, transliteration, usage
 }
 
@@ -186,7 +186,7 @@ struct CandidatePage: Sendable {
 // The renderer must echo the identity of the presented list, even when a
 // later activation shows the same category, candidate ID and spelling.
 struct CandidateAction: Sendable {
-    enum Kind: Int32, Sendable {
+    enum Kind: Sendable {
         case select, highlight, submit, pin, unpin
     }
 
@@ -198,38 +198,18 @@ struct CandidateAction: Sendable {
 }
 
 enum Presentation: Sendable {
-    case showCandidates(ListID, Reply, live: Bool)
-    case hideCandidates(ListID)
-    case mode(InputMode?)
+    // The edit a display belongs to, or nil for none (#259).
+    // held: units of the shown mark ahead of the reply's preedit (#211).
+    // The list and its reply are the request's own (CandidateRequest, #370).
+    case showCandidates(CandidateRequest, live: Bool, edit: EditID?, held: Int)
+    case hideCandidates(ListID, edit: EditID?)
+    case mode(InputMode)
 }
 
-// Keep the entire Session command, including its generation, until dispatch.
+// The timer carries the notice; the record keeps the Session command (#360).
 enum CorrectionSchedule: Sendable {
-    case reserve(ReservationID, Reply.Callback, atUptimeNanoseconds: UInt64)
+    case reserve(DueNotice, atUptimeNanoseconds: UInt64)
     case cancel(ReservationID)
-}
-
-struct Request: Sendable {
-    enum Kind: Sendable {
-        case testKey, key, submit, resetContext
-        case toggleKana, commitRaw, getStatus
-        case turnOn(InputMode), turnOff, mode(InputMode)
-        case correct(Reply.Callback), callback(Reply.Callback)
-        case candidate(CandidateAction)
-        case reconvert(SelectedText)
-        case prepareUndo(UInt64), undo(UInt64)
-    }
-
-    let token: Token
-    let id: RequestID
-    let kind: Kind
-    // The Client's context revision is independent of the Mac edit identity.
-    let revision: UInt32
-    var context: RequestContext
-    var reconversionCallback: Reply.Callback?
-    var precedingLength: UInt32?
-    var typingTarget: TypingTarget?
-    var changingOwner = false
 }
 
 enum WriteTarget: Equatable, Sendable {
@@ -242,6 +222,13 @@ enum WriteTarget: Equatable, Sendable {
 enum WriteAction: Sendable {
     case commit(String)
     case mark(String, selection: MarkedRange)
+
+    var endsEdit: Bool {
+        switch self {
+        case .commit: true
+        case .mark(let text, _): text.isEmpty
+        }
+    }
 }
 
 // One proposed SDK call. The second half of a split commit requires a new
@@ -258,8 +245,16 @@ struct WritePlan: Sendable {
     var styling: MarkStyle = .plain
     var recovery: RecoveryWrite?
     var undoID: UInt64?
+    // The place this write leaves the caret at is confirmed and kept: it
+    // ends the edit, and nothing it rests on was read past protection (#415).
+    var settles = false
     var undoRollback: (original: Committed, cursor: MarkedRange)?
     var splitOrigin: TitiqSplitOrigin = .unknown
+    // The first units of the text that the session committed earlier in
+    // this edit (#211): kept on a mark, excluded from a commit's undo.
+    var held = 0
+    // Planned again after protection overtook it; never planned once more.
+    var plannedAgain = false
     struct Continuation: Sendable {
         let edit: EditID
         let path: TitiqSplitPath
@@ -288,21 +283,57 @@ struct WritePlan: Sendable {
 
 enum WriteOutcome: Equatable, Sendable {
     case undo(UndoMarkResult), insertedAtEnd, unlocatedPrefix
-    case notAttempted
+    // unproven: nothing contradicts the destination of a remainder, but its
+    // caret or the end of the old mark is unknown. A later key can try again.
+    case notAttempted, unproven
+    // protectionChanged: nothing was written because protection changed
+    // after the plan was made. The Core may plan the write once more (#257).
+    case protectionChanged
     // All remaining outcomes imply the SDK call started, including when it
     // reentered IMK and changed the target before control returned.
     case confirmed, prefix(TitiqSplitOrigin), targetChanged, unconfirmed
+
+    var attempted: Bool { ![.notAttempted, .unproven, .protectionChanged].contains(self) }
 }
 
 enum Proof: Sendable {
-    case mark(range: DocumentRange, text: String, protection: Protection, knownLength: Int?,
-              previousCaret: DocumentRange?)
+    case mark(AnchoredSpan, protection: Protection)
     case commit(range: DocumentRange, text: String, selection: DocumentRange)
     case selection(SelectedText, Protection)
 }
 
+// The tools a reply launches as they are. The word register is never one of
+// them: it opens through registerWord, which decides its text (#261).
+enum LaunchTool: Sendable {
+    case config, dictionary
+
+    var tool: Reply.Tool {
+        switch self {
+        case .config: .config
+        case .dictionary: .dictionary
+        }
+    }
+}
+
 enum ExternalAction: Sendable {
-    case open(String), launch(Int32, selection: String?)
+    case open(String), launch(LaunchTool)
+    case registerWord(selection: String?)
+
+    // The launch for Step.openEmptyWordRegister, decided by the same rule.
+    static var emptyWordRegister: (tool: Reply.Tool, selection: String?)? {
+        registerWord(selection: nil).launch(current: false, normal: false) }
+
+    // The tool to launch and its initial text. Choosing the word register
+    // always opens it, even after another field replaced the operation, but
+    // only the current, unprotected field supplies its text (#261). Every
+    // other tool needs the current field.
+    func launch(current: Bool, normal: Bool) -> (tool: Reply.Tool, selection: String?)? {
+        switch self {
+        case .open: nil
+        case .launch(let tool): current ? (tool.tool, nil) : nil
+        case .registerWord(let selection): (.wordRegister, current && normal ? selection : nil)
+        }
+    }
 }
 
 enum Effect: Sendable {
@@ -320,31 +351,14 @@ enum Effect: Sendable {
 }
 
 struct Event: Sendable {
+    // Who an event comes from (#362): a field gaining or losing focus, the
+    // user's input in a field, something addressed to one operation, or the
+    // answer to a call an operation made.
     enum Kind: Sendable {
-        case activate(Owner)
-        case deactivate(Owner)
-        case key(Owner, KeyKind), modifier(Owner, KeyKind)
-        case mode(Owner, InputMode)
-        case submit(Owner)
-        case reedit(Owner)
-        case click(Owner), cursor(Owner), registerWord(Owner), toolResult(Owner, Reply)
-        case candidate(Token, CandidateAction)
-        case correctionDue(Token, ReservationID)
-
-        case observed(Token, Observation)
-        case recovered(Token, RecoveryResult)
-        case checked(Token, MarkStatus)
-        case readSelection(Token, Protection, Observed<SelectedText>)
-        case prepared(Token, succeeded: Bool, capabilities: FieldCapabilities = [.selectedRange, .surroundingText],
-                      settings: InputSettings? = nil)
-        case settingsRefreshed(Token, InputSettings?)
-        case externalDone(Token)
-        case cancelledBeforeCall(Token, RequestID)
-        case replied(Token, RequestID, Reply, protection: Protection? = nil,
-                     targetValid: Bool = true)
-        case wrote(Token, WriteOrdinal, WriteOutcome)
-        case presented(Token, succeeded: Bool)
-        case scheduled(Token, ReservationID, succeeded: Bool)
+        case focus(Owner, Focus)
+        case input(Owner, Input)
+        case addressed(Token, Addressed)
+        case completed(Token, Outcome)
     }
 
     let uptimeNanoseconds: UInt64
@@ -355,4 +369,5 @@ enum Step: Sendable {
     case perform(Effect)
     case finish(Disposition)
     case idle  // Only notifications have no key to return.
+    case openEmptyWordRegister  // No operation can take it: open, read nothing (#269).
 }

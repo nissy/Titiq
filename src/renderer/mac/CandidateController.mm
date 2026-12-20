@@ -32,6 +32,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -45,6 +46,7 @@
 #include "renderer/mac/live_reading.h"
 #include "renderer/mac/mac_candidate_interaction.h"
 #include "renderer/mac/mac_view_util.h"
+#include "renderer/mac/mac_window_levels.h"
 #include "renderer/renderer_style_config.h"
 #include "renderer/renderer_style_handler.h"
 #include "renderer/window_util.h"
@@ -135,6 +137,10 @@ int GetBaseScreenHeight() {
   return baseFrame.size.height;
 }
 
+// The reading makes the window at most half as wide as the display it is
+// shown on (#416).
+int ReadingWidthLimit(const mozc::Rect &anchor) { return GetNearestDisplayRect(anchor).Width() / 2; }
+
 }  // namespace
 
 void SetScreensForTesting(std::vector<ScreenArea> screens) { TestScreens() = std::move(screens); }
@@ -145,14 +151,17 @@ CandidateController::CandidateController()
       infolist_window_(new mac::InfolistWindow),
       ruby_window_(new mac::RubyWindow),
       correction_window_(new mac::CorrectionWindow) {
-  candidate_window_->SetWindowLevel(NSPopUpMenuWindowLevel);
-  // Cascading window should be over the normal candidate window.
-  cascading_window_->SetWindowLevel(NSPopUpMenuWindowLevel + 1);
-  // Infolist window should be under the normal candidate window.
-  infolist_window_->SetWindowLevel(NSPopUpMenuWindowLevel - 1);
-  correction_window_->SetWindowLevel(NSPopUpMenuWindowLevel + 2);
-  // Under every other window: the candidates must stay readable.
-  ruby_window_->SetWindowLevel(NSPopUpMenuWindowLevel + 2);
+  ApplyWindowLevels(mac::UsualLevels());
+}
+
+// Every panel and its shadow follow one set of levels (mac_window_levels.h).
+void CandidateController::ApplyWindowLevels(const mac::WindowLevels &levels) {
+  levels_ = levels;
+  candidate_window_->SetWindowLevel(levels.candidate, levels.shadow);
+  cascading_window_->SetWindowLevel(levels.cascading, levels.shadow);
+  infolist_window_->SetWindowLevel(levels.infolist, levels.shadow);
+  correction_window_->SetWindowLevel(levels.correction, levels.shadow);
+  ruby_window_->SetWindowLevel(levels.ruby, levels.shadow);
 }
 
 CandidateController::~CandidateController() {
@@ -210,6 +219,26 @@ bool CandidateController::ExecCommand(const RendererCommand &command) {
     return true;
   }
 
+  // Each shown command carries its client's level: a client that no longer
+  // reports one returns the panels to the usual levels. What an earlier
+  // command left shown (perhaps for another client: only the latest command
+  // arrives) is hidden before the levels change, so it never moves to the
+  // new client's level, and no shadow passes over a body on the way. The
+  // rest of this command shows what it needs at the new levels.
+  const auto &app = command_.application_info();
+  const mac::WindowLevels levels = mac::LevelsForClient(
+      app.has_client_window_level() ? std::optional<int32_t>(app.client_window_level())
+                                    : std::nullopt);
+  if (levels != levels_) {
+    correction_window_->Hide();
+    candidate_window_->Hide();
+    cascading_window_->Hide();
+    infolist_window_->Hide();
+    ruby_window_->Hide();
+    has_candidate_rect_ = false;
+    ApplyWindowLevels(levels);
+  }
+
   if (command_.has_output() && command_.output().live_conversion()) {
     if (ShowLivePanel(/*with_suggestions=*/true)) return true;
     ruby_window_->ClearPanel();
@@ -243,7 +272,7 @@ bool CandidateController::ExecCommand(const RendererCommand &command) {
     // correction (see ShowPanel).
     if (ShowsPanelWhileTyping(/*live=*/true, ruby_style.reading_alone, has_passive_suggestion,
                               reading.detail && command_.has_correction_rectangle()) &&
-        ruby_window_->Update(reading, ruby_style) &&
+        ruby_window_->Update(reading, ruby_style, ReadingWidthLimit(RubyAnchor())) &&
         AlignRubyWindow(ruby_avoid_rect)) {
       ruby_window_->Show();
     } else {
@@ -293,7 +322,8 @@ bool CandidateController::ExecCommand(const RendererCommand &command) {
     ruby_window_->ClearPanel();
     // Nothing comes with the reading before live conversion starts.
     if (ShowsPanelWhileTyping(/*live=*/true, ruby_style.reading_alone, false, false) &&
-        ruby_window_->Update(BuildLiveReading(command_.output()), ruby_style) &&
+        ruby_window_->Update(BuildLiveReading(command_.output()), ruby_style,
+                             ReadingWidthLimit(RubyAnchor())) &&
         AlignRubyWindow(nullptr)) {
       ruby_window_->Show();
     } else {
@@ -363,12 +393,12 @@ bool CandidateController::ExecCommand(const RendererCommand &command) {
           candidate_window.focused_index() - candidate_window.candidate(0).index();
       if (candidate_window.candidate_size() >= focused_row &&
           candidate_window.candidate(focused_row).has_information_id()) {
-        infolist_window_->DelayShow(candidate_window.usages().delay());
+        infolist_window_->SetVisibleAfter(true, candidate_window.usages().delay());
       } else {
-        infolist_window_->DelayHide(kHideWindowDelay);
+        infolist_window_->SetVisibleAfter(false, kHideWindowDelay);
       }
     } else {
-      infolist_window_->DelayHide(kHideWindowDelay);
+      infolist_window_->SetVisibleAfter(false, kHideWindowDelay);
     }
   } else {
     // Hide infolist window immediately.
@@ -533,25 +563,6 @@ bool CandidateController::ShowPanel(bool with_suggestions, bool conversion) {
     return true;
   }
 
-
-  const CGFloat inset = PanelLeadingInset(ruby_style);
-  int candidate_width = 0;
-  if (has_passive_suggestion) {
-    candidate_window_->SetCandidateWindow(output.candidate_window(), 0, inset);
-    candidate_width = candidate_window_->GetWindowSize().width;
-  }
-  ruby_window_->SetPanel(detail, 0, candidate_width);
-  if (!ruby_window_->Update(reading, ruby_style)) {
-    ruby_window_->ClearPanel();
-    return false;
-  }
-  const mozc::Size ruby_size = ruby_window_->GetWindowSize();
-  if (has_passive_suggestion && ruby_size.width > candidate_width) {
-    candidate_window_->SetCandidateWindow(output.candidate_window(), ruby_size.width, inset);
-  }
-  const mozc::Size candidate_size =
-      has_passive_suggestion ? candidate_window_->GetWindowSize() : mozc::Size(0, 0);
-
   // Under the whole composition, also when it wraps onto more lines. In
   // conversion too: the panel stays put while the focus moves between
   // segments, and the marked reading shows which segment the list is for.
@@ -566,6 +577,27 @@ bool CandidateController::ShowPanel(bool with_suggestions, bool conversion) {
                           box.bottom() - box.top());
     }
   }
+
+  const CGFloat inset = PanelLeadingInset(ruby_style);
+  int candidate_width = 0;
+  if (has_passive_suggestion) {
+    candidate_window_->SetCandidateWindow(output.candidate_window(), 0, inset);
+    candidate_width = candidate_window_->GetWindowSize().width;
+  }
+  ruby_window_->SetPanel(detail, 0, candidate_width);
+  // Candidates are never cut, and the reading can use the width they need.
+  if (!ruby_window_->Update(reading, ruby_style,
+                            std::max(ReadingWidthLimit(anchor), candidate_width))) {
+    ruby_window_->ClearPanel();
+    return false;
+  }
+  const mozc::Size ruby_size = ruby_window_->GetWindowSize();
+  if (has_passive_suggestion && ruby_size.width > candidate_width) {
+    candidate_window_->SetCandidateWindow(output.candidate_window(), ruby_size.width, inset);
+  }
+  const mozc::Size candidate_size =
+      has_passive_suggestion ? candidate_window_->GetWindowSize() : mozc::Size(0, 0);
+
   const mozc::Size total(std::max(ruby_size.width, candidate_size.width),
                          ruby_size.height + candidate_size.height);
   mozc::Rect panel;
@@ -678,6 +710,14 @@ bool CandidateController::ShowCandidatePanel() {
   return true;
 }
 
+mozc::Rect CandidateController::RubyAnchor() const {
+  const RendererCommand::Rectangle &anchor = command_.has_ruby_preedit_rectangle()
+                                                 ? command_.ruby_preedit_rectangle()
+                                                 : command_.preedit_rectangle();
+  return mozc::Rect(anchor.left(), anchor.top() - GetBaseScreenHeight(),
+                    anchor.right() - anchor.left(), anchor.bottom() - anchor.top());
+}
+
 bool CandidateController::AlignRubyWindow(const mozc::Rect *avoid_rect) {
   if (!command_.has_preedit_rectangle()) {
     return false;
@@ -688,20 +728,7 @@ bool CandidateController::AlignRubyWindow(const mozc::Rect *avoid_rect) {
     return false;
   }
 
-  const RendererCommand::Rectangle &anchor =
-      command_.has_ruby_preedit_rectangle()
-          ? command_.ruby_preedit_rectangle()
-          : command_.preedit_rectangle();
-
-  const mozc::Size preedit_size(
-      anchor.right() - anchor.left(),
-      anchor.bottom() - anchor.top());
-
-  const mozc::Rect preedit_rect(
-      mozc::Point(anchor.left(),
-                  anchor.top() - GetBaseScreenHeight()),
-      preedit_size);
-
+  const mozc::Rect preedit_rect = RubyAnchor();
   const mozc::Rect display_rect =
       GetNearestDisplayRect(preedit_rect);
 

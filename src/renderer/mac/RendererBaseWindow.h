@@ -51,7 +51,8 @@ class RendererBaseWindow {
   virtual void MoveWindow(const NSPoint &point);
   virtual void ResizeWindow(int32_t width, int32_t height);
   virtual bool IsVisible();
-  virtual void SetWindowLevel(NSInteger window_level);
+  // The panel's level and its shadow's, applied at once also while shown.
+  void SetWindowLevel(NSInteger window_level, NSInteger shadow_level);
 
  protected:
   RendererBaseWindow();

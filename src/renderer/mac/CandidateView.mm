@@ -577,12 +577,8 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
 - (void)setCandidateWindow:(const CandidateWindow *)candidate_window
                      style:(const mozc::renderer::RendererStyle &)style
               cornerRadius:(CGFloat)cornerRadius {
-  // Once the pressed candidate disappears, a drag cannot start a new click.
-  if (press_.CancelIfStale(*candidate_window)) {
-    focusedRow_ = FocusedRow(*candidate_window);
-  }
-
   candidate_window_ = *candidate_window;
+  focusedRow_ = press_.Refresh(candidate_window_).value_or(FocusedRow(candidate_window_));
   style_ = style;
   cornerRadius_ = cornerRadius;
   panelLook_ = NO;
@@ -658,8 +654,6 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
   verticalDescriptionFrameWidths_.clear();
   tableLayout_.Initialize(candidate_window_.candidate_size(), kNumberOfColumns);
   tableLayout_.SetWindowBorder(style_.window_border());
-
-  focusedRow_ = FocusedRow(candidate_window_);
 
   // Reserve footer space. The panel has no footer: its lists look alike
   // whether they are suggestions or conversion candidates.
@@ -980,8 +974,6 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
   verticalDescriptionFrameWidths_.clear();
   verticalValueFrameWidths_.reserve(candidate_window_.candidate_size());
   verticalDescriptionFrameWidths_.reserve(candidate_window_.candidate_size());
-
-  focusedRow_ = FocusedRow(candidate_window_);
 
   std::vector<MacVerticalCandidateLayout::CandidateMetrics> metrics;
   metrics.reserve(candidate_window_.candidate_size());

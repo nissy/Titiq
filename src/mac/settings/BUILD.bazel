@@ -19,6 +19,7 @@ mozc_objc_library(
         "//base:hash",
         "//base:init_mozc",
         "//base:util",
+        "//base/mac:mac_process",
         "//base/mac:mac_util",
         "//client",
         "//composer:english_input_exceptions",

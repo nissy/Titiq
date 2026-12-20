@@ -3,15 +3,18 @@
 # SPDX-License-Identifier: BSD-3-Clause
 #
 # Runs in the throwaway VM over SSH (see ../e2e_textedit.zsh), by run.zsh.
-# There is no new login session anywhere: the installer must not need one.
+# A first installation ends with a logout (#221), so run.zsh restarts the VM
+# after it; an upgrade needs no new login session.
 #   1. Fresh install: installs Titiq.pkg, runs its postinstall as a GUI
 #      install does (it loads the LaunchAgents, registers the input source
 #      and starts Titiq.app) and allows the input source in macOS's
-#      confirmation. Selects Titiq's Hiragana input source, types "nihon"
+#      confirmation. The installer must ask for a logout. After a new login,
+#      selects Titiq's Hiragana input source, types "nihon"
 #      and Return into a plain-text TextEdit document, saves it and checks
 #      that the file then holds "日本".
 #   2. Upgrade: installs Titiq.pkg again while TextEdit stays open, types
-#      again and checks that a new Titiq process answered.
+#      again at once and checks that a new Titiq process answered. The
+#      installer must not ask for a logout.
 #   With other.pkg (Mozc or Mozkey, which install Mozc.app): installs it
 #   first and starts its converter, checks after each Titiq install that
 #   its files are there and its converter still runs, and at the end
@@ -29,128 +32,12 @@
 emulate -L zsh
 setopt err_exit no_unset pipe_fail
 
-readonly OUT=$TITIQ_VM_OUT
-# Titiq's names (src/config.bzl): MACOS_PRODUCT_NAME, MACOS_BUNDLE_ID_PREFIX
-# and MACOS_PKG_ID.
-readonly PRODUCT=Titiq
-readonly BUNDLE_ID=io.github.nissy.inputmethod.Titiq
-readonly PKG_ID=io.github.nissy.pkg.Titiq
-readonly APP="/Library/Input Methods/$PRODUCT.app"
-readonly HIRAGANA=$BUNDLE_ID.base
-readonly EXPECTED=日本
-# The names of Mozc and Mozkey, for the check with other.pkg.
-readonly OTHER_APP='/Library/Input Methods/Mozc.app'
-readonly OTHER_ID=org.mozc.inputmethod.Japanese
-readonly OTHER_AGENT=/Library/LaunchAgents/$OTHER_ID.Converter.plist
-
-step() { print -- "e2e: $*"; }
-shot() { /usr/sbin/screencapture -x $OUT/$1.png || step "screenshot $1 failed"; }
-keys() { /usr/bin/osascript -e "tell application \"System Events\" to $1"; }
-
-# The service can be registered before launchd assigns a PID. Observe the
-# GUI domain used by postinstall without starting or restarting anything.
-record_startup() {
-  local name pid pids target=gui/$UID/$BUNDLE_ID.Converter
-  print -r -- "[$1]"
-  for name in $PRODUCT ${PRODUCT}Converter; do
-    if pids=$(pgrep -xu "$UID" "$name" 2>/dev/null); then
-      for pid in ${(f)pids}; do
-        [[ $pid == <-> ]] && print -r -- "$name pid = $pid"
-      done
-    else
-      print -r -- "$name pgrep status = $?"
-    fi
-  done
-  print -r -- "service = $target"
-  # Never save a launchctl dump. Arguments and environment variables are
-  # nested under the top-level fields and may contain private information.
-  /bin/launchctl print "$target" 2>/dev/null | /usr/bin/awk '
-    sub(/^\t/, "") {
-      if (/^state = (running|not running|waiting|spawn scheduled|spawning|exited|suspended)$/ ||
-          /^(pid|runs|active count|last exit code) = -?[0-9]+$/ ||
-          /^last exit code = \(never exited\)$/) print
-      if (/^last terminating signal = .*: [0-9]+$/)
-        print "last terminating signal = " $NF
-    }
-  ' || print -r -- "launchctl print status = $?"
-} >> $OUT/processes.txt
-
-# Saves what helps to find out why a run failed.
-diagnose() {
-  record_startup failure || true
-  ./tis_tool list | grep -F "$BUNDLE_ID" > "$OUT/titiq-sources-at-failure.txt" || true
-  codesign -dv --verbose=2 "$APP" > $OUT/codesign.txt 2>&1 || true
-  spctl --assess -vv --type execute "$APP" >> $OUT/codesign.txt 2>&1 || true
-}
-fail() {
-  print -- "FAIL: $*" > $OUT/result.txt
-  step "FAIL: $*"
-  diagnose
-  exit 1
-}
-
-# Fresh install: install, do what a GUI install does, allow.
-install_and_allow() {
-  { sw_vers; uname -m; spctl --status || true; csrutil status || true; } > $OUT/system.txt 2>&1
-  ./tis_tool list > $OUT/input_sources-before.txt
-
-  step "installing Titiq.pkg"
-  sudo installer -pkg ./Titiq.pkg -target / > $OUT/installer.log 2>&1 || fail "installer"
-  pkgutil --pkg-info $PKG_ID >> $OUT/installer.log 2>&1 || true
-
-  # For a command-line install (COMMAND_LINE_INSTALL is 1 above) the
-  # package's postinstall does not register the input source. Run the packaged postinstall again as the Installer app runs
-  # it: as root, without that variable (sudo does not pass it on).
-  step "running the package's postinstall as a GUI install does"
-  pkgutil --expand ./Titiq.pkg $HOME/titiq_vm/expanded > $OUT/postinstall.log 2>&1 ||
-    fail "cannot expand the package"
-  local postinstall=$HOME/titiq_vm/expanded/$PRODUCT.pkg/Scripts/postinstall
-  [[ -f $postinstall ]] || fail "no postinstall in the package"
-  sudo /bin/sh $postinstall ./Titiq.pkg / / >> $OUT/postinstall.log 2>&1 || fail "postinstall"
-  record_startup postinstall
-
-  # macOS asks before it enables a third-party input source, in a sheet of
-  # System Settings. Click its Allow button only when the sheet is exactly
-  # that question about Titiq; anything else fails the run. This happens
-  # only here, in the throwaway VM, never in the golden VM or on the host.
-  step "allowing Titiq in the confirmation"
-  sleep 2
-  local allow
-  allow=$(/usr/bin/osascript <<'AS'
-tell application "System Events"
-  repeat 30 times
-    if exists process "System Settings" then
-      tell process "System Settings"
-        repeat with w in windows
-          if (count of sheets of w) > 0 then
-            set sh to sheet 1 of w
-            set texts to value of static texts of sh
-            set labels to description of buttons of sh
-            if (count of texts) is 0 then return "no text in the sheet"
-            set question to item 1 of texts as text
-            if question is not "“Titiq”が“Titiq”を有効にすることを許可しますか?" then return "unexpected sheet"
-            if labels is not {"許可しない", "許可"} then return "unexpected buttons"
-            click (first button of sh whose description is "許可")
-            return "allowed"
-          end if
-        end repeat
-      end tell
-    end if
-    delay 0.5
-  end repeat
-  return "no confirmation sheet"
-end tell
-AS
-  )
-  step "confirmation: $allow"
-  [[ $allow == allowed ]] || fail "confirmation: $allow"
-  sleep 2
-  ./tis_tool list > $OUT/input_sources.txt
-  grep -q "^$BUNDLE_ID enabled=true" $OUT/input_sources.txt || {
-    shot 0-not-enabled
-    fail "Titiq is not enabled after the confirmation; see input_sources.txt"
-  }
-}
+source ./textedit_setup.zsh || exit 4
+# Every way out records the input stages of an unfinished proof (#221),
+# also a failure inside a function (at_end in setup_flow.zsh).
+guest_end() { input_record; }
+trap 'at_end $?' EXIT
+trap 'at_end $?' ZERR
 
 # Selects Hiragana, types into a new TextEdit document $1.txt and checks the
 # saved file. $1 also names the screenshots.
@@ -166,10 +53,13 @@ type_and_check() {
   done
   sleep 1
 
+  input_begin $label
+  input_select=failed
   ./tis_tool select $HIRAGANA 2>> $OUT/register.log || {
     shot $label-1-select-failed
     fail "cannot select $HIRAGANA; see register.log and input_sources.txt"
   }
+  input_select=ok
   # An app takes up an input source selected through TIS only when it is
   # activated again: switch to Finder and back.
   /usr/bin/open -a Finder
@@ -178,14 +68,17 @@ type_and_check() {
   # Let the input method and its converter start.
   sleep 3
   record_startup "$label-before-input"
-  local current
+  local current content
+  input_current=unknown
   current=$(./tis_tool current)
+  input_current=$(setup_source_word "$current" $HIRAGANA)
   step "$label: selected input source: $current"
   shot $label-1-before
   [[ $current == $HIRAGANA ]] || fail "the selected input source is $current"
 
   # Key codes of the US layout rather than text.
   step "$label: typing"
+  input_typed=unknown
   keys 'key code {45, 34, 4, 31, 45}'  # n i h o n
   sleep 2
   # Commit the live conversion with Return. This check does not send Space.
@@ -199,10 +92,20 @@ type_and_check() {
 
   # Command substitution strips trailing newlines, including an accidental
   # Return passed through by the IME. Compare the complete file in the guest.
+  # Read with trailing newlines kept, only to name the kind of text.
+  if [[ -f $doc && ! -L $doc && -r $doc ]]; then
+    content=''
+    IFS= read -r -d '' content < "$doc" || true
+    input_typed=$(setup_input_kind "$content" "$EXPECTED")
+  fi
   printf '%s' "$EXPECTED" | /usr/bin/cmp -s - "$doc" 2>/dev/null ||
     fail "$label: saved text did not match"
+  input_record
   step "$label: saved text matched"
 }
+
+# Whether the installer's log $1 asks for a logout (distribution.xml).
+asks_logout() { grep -q 'requires logging out' $OUT/$1; }
 
 # Upgrade: install again while TextEdit stays open. The postinstall stops the
 # running Titiq and starts the new one.
@@ -212,6 +115,7 @@ upgrade() {
   step "installing Titiq.pkg again"
   sudo installer -pkg ./Titiq.pkg -target / > $OUT/installer-upgrade.log 2>&1 ||
     fail "installer (upgrade)"
+  asks_logout installer-upgrade.log && fail "the upgrade asks for a logout"
   type_and_check upgrade
   after=$(pgrep -x $PRODUCT) || fail "no $PRODUCT process after the upgrade"
   step "$PRODUCT process: $before before, $after after"
@@ -224,6 +128,10 @@ other_install() {
   step "installing other.pkg ($1)"
   sudo installer -pkg ./other.pkg -target / > $OUT/other-installer-$1.log 2>&1 ||
     fail "installer of other.pkg ($1)"
+  other_start
+}
+
+other_start() {
   /bin/launchctl bootstrap gui/$UID $OTHER_AGENT 2>/dev/null || true
   /bin/launchctl kickstart gui/$UID/$OTHER_ID.Converter ||
     fail "cannot start the converter of other.pkg"
@@ -262,16 +170,22 @@ titiq_check_after_other() {
 
 chmod +x ./tis_tool
 other_pid=
-[[ -f ./other.pkg ]] && other_install first
-install_and_allow
-[[ -n $other_pid ]] && other_check "fresh install"
+if [[ $TITIQ_VM_PASS == 1 ]]; then
+  [[ -f ./other.pkg ]] && other_install first
+  install_and_allow
+  asks_logout installer.log || fail "the first installation does not ask for a logout"
+  [[ -n $other_pid ]] && other_check "fresh install"
+  step "first installation done; a new login session follows"
+  exit 100
+fi
+[[ -f ./other.pkg ]] && other_start
 type_and_check fresh
 upgrade
 if [[ -n $other_pid ]]; then
   other_check "upgrade"
   titiq_check_after_other
-  print -- "PASS: \"$EXPECTED\" after a fresh install, an upgrade and other.pkg's install, next to other.pkg, with no new login" > $OUT/result.txt
+  print -- "PASS: \"$EXPECTED\" after a first installation and a new login, and with no new login after an upgrade and other.pkg's install, next to other.pkg" > $OUT/result.txt
 else
-  print -- "PASS: \"$EXPECTED\" after a fresh install and after an upgrade, with no new login" > $OUT/result.txt
+  print -- "PASS: \"$EXPECTED\" after a first installation and a new login, and after an upgrade with no new login" > $OUT/result.txt
 fi
 step "PASS"

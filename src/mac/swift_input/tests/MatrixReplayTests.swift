@@ -17,14 +17,14 @@ private extension MatrixCase {
     // Session should interpret the key. Confirm actual conversion separately.
     var initialMark: String? {
         switch id {
-        case .DIRECT, .A: nil
-        case .B, .C: "あ"
-        case .D: "会議"
-        case .E: "きょうは"
-        case .F: "よろしくお願いします"
-        case .R: "nihon"
-        case .R_READY: "にほん"
-        case .RC: "日本"
+        case .direct, .rowA: nil
+        case .rowB, .rowC: "あ"
+        case .rowD: "会議"
+        case .rowE: "きょうは"
+        case .rowF: "よろしくお願いします"
+        case .rowR: "nihon"
+        case .rowRReady: "にほん"
+        case .rowRC: "日本"
         }
     }
 
@@ -32,35 +32,12 @@ private extension MatrixCase {
         let start = setup.selectionStart
         let doc = FakeDocument(setup.document, selection: start..<(start + setup.selectionLength))
         let rig = try CoreRig(doc, mode: setup.mode, live: live)
-        var roman = ""
-        for letter in setup.roman {
-            roman.append(letter)
-            let mark: String
-            switch roman {
-            case "a": mark = "あ"
-            case "kyouha": mark = live ? "今日は" : "きょうは"
-            case "kaigi": mark = "会議"
-            case "yoroshiku": mark = "よろしく"
-            default: mark = roman
-            }
-            try rig.key(.character, scriptedReply(mark), character: String(letter))
+        for end in setup.roman.indices {
+            let letter = String(setup.roman[end])
+            try rig.key(.character, scriptedReply(typed(String(setup.roman[...end]))), character: letter)
         }
-        for (index, step) in setup.steps.enumerated() {
-            switch step {
-            case .reconvert:
-                try rig.notify(.reedit(rig.owner), reply: scriptedReply("nihon"))
-            case .tab:
-                let page = samplePage(.prediction, ["よろしくお願いします", "宜しく"], focus: 0)
-                try rig.key(.tab, scriptedReply("よろしくお願いします", candidates: page))
-            case .space:
-                if id == .E && firstChoice && index > 0 { continue }
-                let values = id == .E ? ["今日は", "きょうは", "京は"] : ["日本", "二本"]
-                let focus = id == .E ? index : 0
-                let page = samplePage(.conversion, values, focus: UInt32(focus))
-                try rig.key(.space, scriptedReply(values[focus], candidates: page))
-            case .escape:
-                try rig.key(.escape, scriptedReply("にほん"))
-            }
+        for (index, step) in setup.steps.enumerated() where !(firstChoice && id == .rowE && index > 0) {
+            try prepare(step, index: index, in: rig)
         }
         let expected = firstChoice ? "今日は" : initialMark
         try #require(doc.markedText == expected)
@@ -68,12 +45,79 @@ private extension MatrixCase {
         try #require(rig.core.mode == setup.mode)
         if let required = setup.requiredCandidate {
             let category: CandidateCategory = required == .prediction ? .prediction : .conversion
-            let page = try #require(rig.page?.2)
+            let page = try #require(rig.display.page?.candidates)
             try #require(page.category == category)
-            try #require(page.focusedIndex == (id == .E && !firstChoice ? 1 : 0))
+            try #require(page.focusedIndex == (id == .rowE && !firstChoice ? 1 : 0))
         }
         rig.clearLog()
         return rig
+    }
+
+    private func typed(_ roman: String) -> String {
+        switch roman {
+        case "a": "あ"
+        case "kyouha": live ? "今日は" : "きょうは"
+        case "kaigi": "会議"
+        case "yoroshiku": "よろしく"
+        default: roman
+        }
+    }
+
+    @MainActor private func prepare(_ step: Operation, index: Int, in rig: CoreRig) throws {
+        switch step {
+        case .reconvert:
+            try rig.notify(.reedit(rig.owner), reply: scriptedReply("nihon"))
+        case .tab:
+            let page = samplePage(.prediction, ["よろしくお願いします", "宜しく"], focus: 0)
+            try rig.key(.tab, scriptedReply("よろしくお願いします", candidates: page))
+        case .space:
+            let values = id == .rowE ? ["今日は", "きょうは", "京は"] : ["日本", "二本"]
+            let focus = id == .rowE ? index : 0
+            let page = samplePage(.conversion, values, focus: UInt32(focus))
+            try rig.key(.space, scriptedReply(values[focus], candidates: page))
+        case .escape:
+            try rig.key(.escape, scriptedReply("にほん"))
+        }
+    }
+
+    // What a key the IME takes leaves: text committed, the mark and the list.
+    struct Outcome {
+        var result: String?
+        var mark: String?
+        var page: CandidatePage?
+    }
+
+    // Actions with checks of their own: they leave no outcome to compare.
+    static let checkedApart: Set<Action> = [.delegate, .direct, .halfASCII, .hiragana]
+
+    // One row for each other action.
+    func outcomes(old: String, kana: String, list: Bool) -> [Action: Outcome] {
+        let converted = id == .rowR || id == .rowRReady ? ["日本", "二本"] : ["亜", "阿"]
+        let first = samplePage(.conversion, converted, focus: 0)
+        let next = id == .rowRC ? ["日本", "二本"] : ["今日は", "きょうは", "京は"]
+        return [
+            .start: Outcome(mark: kana),
+            .append: Outcome(mark: old + kana),
+            .resume: Outcome(mark: old + kana),
+            .commitThenStart: Outcome(result: old, mark: kana),
+            .insertSpace: Outcome(result: "　"),
+            .convert: Outcome(mark: converted[0], page: list ? first : nil),
+            .convertAndList: Outcome(mark: converted[0], page: first),
+            .reconvert: Outcome(mark: converted[0], page: first),
+            .list: Outcome(mark: "会議", page: samplePage(.conversion, ["会議", "懐疑"], focus: 0)),
+            .nextCandidate: Outcome(mark: next.last,
+                                    page: samplePage(.conversion, next, focus: UInt32(next.count - 1))),
+            .nextPrediction: Outcome(mark: "宜しく",
+                                     page: samplePage(.prediction, ["よろしくお願いします", "宜しく"], focus: 1)),
+            .commitAll: Outcome(result: old),
+            .backspace: Outcome(mark: old.count > 1 ? String(old.dropLast()) : nil),
+            .deleteReading: Outcome(mark: [.rowD: "かい", .rowRC: "にほ"][id] ?? "きょう"),
+            .deleteInput: Outcome(mark: "よろし"),
+            .cancel: Outcome(),
+            .reading: Outcome(mark: [.rowD: "かいぎ", .rowRC: "にほん"][id] ?? "きょうは"),
+            .typedInput: Outcome(mark: "よろしく"),
+            .original: Outcome(result: "nihon")
+        ]
     }
 }
 
@@ -91,99 +135,73 @@ struct MatrixReplayTests {
         }
     }
 
+    @Test func everyActionIsChecked() throws {
+        let rows = try #require(MatrixCase.load().first).outcomes(old: "", kana: "あ", list: false).keys
+        #expect(MatrixCase.checkedApart.isDisjoint(with: rows))
+        #expect(MatrixCase.checkedApart.union(rows) == Set(MatrixCase.Action.allCases))
+    }
+
     private func exercise(_ item: MatrixCase, list: Bool = false,
                           firstChoice: Bool = false, character: String = "a") throws {
         let rig = try item.makeRig(firstChoice: firstChoice)
-        let doc = rig.document
-        let old = firstChoice ? "今日は" : (item.initialMark ?? "")
-        let kana = character == "i" ? "い" : "あ"
-        var result: String?
-        var mark: String?
-        var page: CandidatePage?
         switch item.expectedAction {
-        case .delegate:
-            let response = item.id == .DIRECT ? nil : scriptedReply(consumed: false)
-            let answer = try rig.key(item.key, response)
-            #expect(answer == .passThrough)
-            #expect(rig.requests.count == (item.id == .DIRECT ? 0 : 1))
-            #expect(rig.writes.isEmpty)
-            #expect(rig.log.suffix(2).elementsEqual([.finish(.passThrough), .delegate]))
-            let expected: (String, Int)
-            switch item.key {
-            case .character: expected = ("前a後", 2)
-            case .space: expected = ("前 後", 2)
-            case .return: expected = ("前\n後", 2)
-            case .delete: expected = ("後", 0)
-            case .escape: expected = ("前後", 1)
-            case .kana, .eisu, .other, .directCommand, .backslash, .shiftCharacter, .tab, .arrow, .unmapped:
-                throw CoreRig.Failure.unexpectedCommand
-            }
-            #expect(doc.text == expected.0)
-            #expect(doc.selection == expected.1..<expected.1)
-            #expect(doc.mark == nil)
-            return
-        case .direct, .halfASCII, .hiragana:
-            let target: InputMode = item.expectedAction == .direct ? .direct :
-                (item.expectedAction == .halfASCII ? .halfASCII : .hiragana)
-            let answer = try rig.key(item.key)
-            #expect(answer == .consumed)
-            #expect(rig.core.mode == target)
-            #expect(doc.markedText == item.initialMark)
-            #expect(doc.text == "前" + old + "後")
-            #expect(!rig.log.contains(.commit))
-            #expect(!rig.log.contains(.key))
-            if item.setup.mode == target { #expect(rig.requests.isEmpty) }
-            if item.variants.contains(.nextCharacter) {
-                rig.clearLog()
-                try rig.key(.character, scriptedReply(old + "a", mode: .halfASCII))
-                #expect(rig.requests.first?.context.settings.mode == .halfASCII)
-                #expect(doc.markedText == old + "a")
-                #expect(doc.text == "前" + old + "a後")
-            }
-            return
-        case .start: mark = kana
-        case .append, .resume: mark = old + kana
-        case .commitThenStart: result = old; mark = kana
-        case .insertSpace: result = "　"
-        case .convert, .convertAndList, .reconvert:
-            let values = item.id == .R || item.id == .R_READY ? ["日本", "二本"] : ["亜", "阿"]
-            mark = values[0]
-            if list || item.expectedAction != .convert {
-                page = samplePage(.conversion, values, focus: 0)
-            }
-        case .list:
-            mark = "会議"
-            page = samplePage(.conversion, ["会議", "懐疑"], focus: 0)
-        case .nextCandidate:
-            let values = item.id == .RC ? ["日本", "二本"] : ["今日は", "きょうは", "京は"]
-            mark = values.last
-            page = samplePage(.conversion, values, focus: UInt32(values.count - 1))
-        case .nextPrediction:
-            mark = "宜しく"
-            page = samplePage(.prediction, ["よろしくお願いします", "宜しく"], focus: 1)
-        case .commitAll: result = old
-        case .backspace: mark = old.count > 1 ? String(old.dropLast()) : nil
-        case .deleteReading: mark = item.id == .D ? "かい" : (item.id == .RC ? "にほ" : "きょう")
-        case .deleteInput: mark = "よろし"
-        case .cancel: break
-        case .reading: mark = item.id == .D ? "かいぎ" : (item.id == .RC ? "にほん" : "きょうは")
-        case .typedInput: mark = "よろしく"
-        case .original: result = "nihon"
+        case .delegate: return try checkDelegated(item, in: rig)
+        case .direct: return try checkMode(.direct, item, in: rig)
+        case .halfASCII: return try checkMode(.halfASCII, item, in: rig)
+        case .hiragana: return try checkMode(.hiragana, item, in: rig)
+        default: break
         }
+        let old = firstChoice ? "今日は" : (item.initialMark ?? "")
+        let outcomes = item.outcomes(old: old, kana: character == "i" ? "い" : "あ", list: list)
+        let outcome = try #require(outcomes[item.expectedAction])
         let previousEdit = rig.core.phase.mark?.version.edit
-        let reply = scriptedReply(mark, commit: result, candidates: page,
+        let reply = scriptedReply(outcome.mark, commit: outcome.result, candidates: outcome.page,
                                   replayKeyAfterCommit: item.expectedAction == .commitThenStart ? true : nil)
         let answer = try rig.key(item.key, reply, character: character)
         #expect(answer == .consumed)
         try checkEdit(item.expectedAction, before: previousEdit, after: rig.core.phase.mark?.version.edit)
-        checkResult(rig, in: doc, result: result, mark: mark, page: page)
+        check(outcome, in: rig)
         if item.variants.contains(.firstChoiceAndSecondChoiceWithI) && character == "i" {
             try finishSecondI(rig, original: old, live: item.live)
         }
     }
 
-    private func checkResult(_ rig: CoreRig, in doc: FakeDocument, result: String?,
-                             mark: String?, page: CandidatePage?) {
+    private func checkDelegated(_ item: MatrixCase, in rig: CoreRig) throws {
+        let answer = try rig.key(item.key, item.id == .direct ? nil : scriptedReply(consumed: false))
+        #expect(answer == .passThrough)
+        #expect(rig.requests.count == (item.id == .direct ? 0 : 1))
+        #expect(rig.writes.isEmpty)
+        #expect(rig.log.suffix(2).elementsEqual([.finish(.passThrough), .delegate]))
+        let left: [KeyKind: (text: String, caret: Int)] = [
+            .character: ("前a後", 2), .space: ("前 後", 2), .return: ("前\n後", 2),
+            .delete: ("後", 0), .escape: ("前後", 1)
+        ]
+        let expected = try #require(left[item.key])
+        #expect(rig.document.text == expected.text)
+        #expect(rig.document.selection == expected.caret..<expected.caret)
+        #expect(rig.document.mark == nil)
+    }
+
+    private func checkMode(_ target: InputMode, _ item: MatrixCase, in rig: CoreRig) throws {
+        let (doc, old) = (rig.document, item.initialMark ?? "")
+        let answer = try rig.key(item.key)
+        #expect(answer == .consumed)
+        #expect(rig.core.mode == target)
+        #expect(doc.markedText == item.initialMark)
+        #expect(doc.text == "前" + old + "後")
+        #expect(!rig.log.contains(.commit))
+        #expect(!rig.log.contains(.key))
+        if item.setup.mode == target { #expect(rig.requests.isEmpty) }
+        guard item.variants.contains(.nextCharacter) else { return }
+        rig.clearLog()
+        try rig.key(.character, scriptedReply(old + "a", mode: .halfASCII))
+        #expect(rig.requests.first?.context.settings.mode == .halfASCII)
+        #expect(doc.markedText == old + "a")
+        #expect(doc.text == "前" + old + "a後")
+    }
+
+    private func check(_ outcome: MatrixCase.Outcome, in rig: CoreRig) {
+        let (doc, result, mark, page) = (rig.document, outcome.result, outcome.mark, outcome.page)
         let prefix = "前" + (result ?? "")
         let end = prefix.utf16.count + (mark ?? "").utf16.count
         #expect(doc.text == prefix + (mark ?? "") + "後")
@@ -196,9 +214,9 @@ struct MatrixReplayTests {
         expected.append(.finish(.consumed))
         let actions = rig.log.filter { ![.observe, .check, .show, .hide, .displayMode].contains($0) }
         #expect(actions == expected)
-        #expect(rig.page?.2.category == page?.category)
-        #expect(rig.page?.2.focusedIndex == page?.focusedIndex)
-        #expect(rig.page?.2.rows.map(\.value) == page?.rows.map(\.value))
+        #expect(rig.display.page?.candidates.category == page?.category)
+        #expect(rig.display.page?.candidates.focusedIndex == page?.focusedIndex)
+        #expect(rig.display.page?.candidates.rows.map(\.value) == page?.rows.map(\.value))
     }
 
     private func checkEdit(_ action: MatrixCase.Action, before: EditID?, after: EditID?) throws {
@@ -231,7 +249,7 @@ struct MatrixReplayTests {
         #expect(doc.text == "前" + old + "いい後")
         #expect(doc.mark == nil)
         #expect(rig.log.filter { $0 == .commit }.count == (live ? 1 : 2))
-        #expect(rig.page == nil)
+        #expect(rig.display.page == nil)
     }
 }
 
@@ -243,147 +261,23 @@ extension MatrixReplayTests {
         let initial = samplePage(category, choices, focus: 0)
         let answer = try rig.key(category == .prediction ? .tab : .space, scriptedReply(candidates: initial))
         #expect(answer == .consumed)
-        #expect(rig.page?.2.category == category)
-        #expect(rig.page?.2.focusedIndex == 0)
-        #expect(rig.page?.2.rows.map(\.value) == choices)
+        #expect(rig.display.page?.candidates.category == category)
+        #expect(rig.display.page?.candidates.focusedIndex == 0)
+        #expect(rig.display.page?.candidates.rows.map(\.value) == choices)
         if category == .prediction {
             let next = samplePage(.prediction, ["abc", "def"], focus: 1)
             let moved = try rig.key(.arrow, scriptedReply(candidates: next))
             #expect(moved == .consumed)
-            #expect(rig.page?.2.category == .prediction)
-            #expect(rig.page?.2.focusedIndex == 1)
-            #expect(rig.page?.2.rows.map(\.value) == ["abc", "def"])
+            #expect(rig.display.page?.candidates.category == .prediction)
+            #expect(rig.display.page?.candidates.focusedIndex == 1)
+            #expect(rig.display.page?.candidates.rows.map(\.value) == ["abc", "def"])
         }
         let cleared = try rig.key(.escape, scriptedReply())
         #expect(cleared == .consumed)
-        #expect(rig.page == nil)
+        #expect(rig.display.page == nil)
         #expect(rig.log.filter { $0 == .hide }.count == 1)
         #expect(rig.writes.isEmpty)
         #expect(rig.document.text == "前後")
         #expect(rig.document.selection == 1..<1)
-    }
-
-    private typealias PresentedAction = (token: Token, action: CandidateAction)
-
-    private func show(_ page: CandidatePage, in rig: CoreRig, live: Bool,
-                      action kind: CandidateAction.Kind) throws -> PresentedAction {
-        try rig.key(.character, scriptedReply("きょう", candidates: page, live: live))
-        let (token, list, shown) = try #require(rig.page)
-        try #require(token.owner == rig.owner)
-        let choice = try #require(shown.rows.first)
-        let action = CandidateAction(list: list, kind: kind, category: try #require(shown.category),
-                                     id: try #require(choice.id), value: choice.value)
-        return (token, action)
-    }
-
-    private func checkDelayedActions(in rig: CoreRig, old: PresentedAction, current: PresentedAction) throws {
-        try #require(current.token.owner.controller == old.token.owner.controller)
-        try #require(current.token.owner.activation != old.token.owner.activation)
-        try #require(current.action.list != old.action.list)
-        try #require(current.action.category == old.action.category)
-        try #require(current.action.id == old.action.id)
-        try #require(current.action.value == old.action.value)
-        let oldOwnerOnly = Token(owner: old.token.owner, operation: current.token.operation, edit: current.token.edit)
-        let delayed: [Event.Kind] = [
-            .candidate(old.token, old.action),
-            .candidate(oldOwnerOnly, current.action),
-            .candidate(current.token, old.action)
-        ]
-        for event in delayed {
-            try rig.notify(event)
-            #expect(rig.log.isEmpty)
-            #expect(rig.requests.isEmpty)
-            #expect(rig.writes.isEmpty)
-            #expect(rig.page?.0 == current.token)
-            #expect(rig.page?.1 == current.action.list)
-            #expect(rig.core.candidate?.0 == current.action.list)
-            #expect(rig.document.text == "前きょう後")
-            #expect(rig.document.mark == 1..<4)
-        }
-    }
-
-    @Test(arguments: [false, true], [CandidateAction.Kind.select, .highlight, .submit, .pin, .unpin])
-    func candidateActionBelongsToTheCurrentField(live: Bool, kind: CandidateAction.Kind) throws {
-        try switchFields(live: live, kind: kind, deactivateFirst: true)
-        try switchFields(live: live, kind: kind, deactivateFirst: false)
-    }
-
-    private func switchFields(live: Bool, kind: CandidateAction.Kind, deactivateFirst: Bool) throws {
-        let first = FakeDocument()
-        let second = FakeDocument()
-        let rig = try CoreRig(first, live: live)
-        rig.viaHost = true
-        let pin = kind == .pin || kind == .unpin
-        let category: CandidateCategory = kind == .submit ? .suggestion : .conversion
-        let row = CandidateRow(index: 0, id: 7, value: "今日",
-                               pinned: pin ? kind == .unpin : nil, pinEligible: pin ? true : nil)
-        let page = CandidatePage(category: category, rows: [row], focusedIndex: kind == .submit ? nil : 0,
-                                 total: 1, pageSize: 9, position: 0)
-        let old = try show(page, in: rig, live: live, action: kind)
-        try rig.activate(second, deactivateFirst: deactivateFirst)
-        let owner = rig.owner
-        try #require(owner.field != old.token.owner.field)
-        rig.clearLog()
-        try rig.notify(.deactivate(old.token.owner))
-        #expect(rig.core.active)
-        #expect(rig.core.owner == owner)
-        #expect(rig.log.isEmpty)
-        let current = try show(page, in: rig, live: live, action: kind)
-        rig.clearLog()
-        try checkDelayedActions(in: rig, old: old, current: current)
-
-        let text = pin ? "きょう" : "今日"
-        let response = kind == .submit ? scriptedReply(commit: text) : scriptedReply(text)
-        try rig.notify(.candidate(current.token, current.action), reply: response)
-        try #require(rig.requests.count == 1)
-        guard case .candidate(let sent) = rig.requests[0].kind else { throw CoreRig.Failure.unexpectedCommand }
-        #expect(rig.requests[0].token.owner == owner)
-        #expect(rig.requests[0].context.settings.liveConversion == live)
-        #expect(sent.list == current.action.list)
-        #expect(sent.kind == kind)
-        #expect(sent.category == category)
-        #expect(sent.id == 7)
-        #expect(sent.value == "今日")
-        #expect(first.text == "前きょう後")
-        #expect(first.mark == 1..<4)
-        #expect(second.text == "前" + text + "後")
-        #expect(second.markedText == (kind == .submit ? nil : text))
-        #expect(rig.log.filter { $0 == .commit }.count == (kind == .submit ? 1 : 0))
-        #expect(rig.page == nil)
-        if kind == .select || kind == .highlight {
-            let enter = try rig.press(.enter)
-            #expect(enter == .consumed)
-            #expect(second.text == "前今日後")
-            #expect(second.mark == nil)
-            #expect(rig.log.filter { $0 == .commit }.count == 1)
-        }
-    }
-
-    @Test(arguments: [false, true])
-    func candidateClickUsesCurrentInputProtection(live: Bool) throws {
-        let rig = try CoreRig(live: live)
-        let page = CandidatePage(category: .suggestion, rows: [
-            CandidateRow(index: 0, id: 1, value: "二本", pinned: nil, pinEligible: nil)
-        ], focusedIndex: nil, total: 1, pageSize: 9, position: 0)
-        try rig.key(.character, scriptedReply("日本", candidates: page, live: live))
-        let (token, list, _) = try #require(rig.page)
-        let click = CandidateAction(list: list, kind: .submit, category: .suggestion, id: 1, value: "二本")
-        let doc = rig.document
-        let reads = doc.textReads
-        let selections = doc.selectedRangeReads
-        doc.secure = true
-        rig.clearLog()
-        try rig.notify(.candidate(token, click), reply: scriptedReply(consumed: false))
-        try #require(rig.requests.count == 1)
-        guard case .candidate(let sent) = rig.requests[0].kind else { throw CoreRig.Failure.unexpectedCommand }
-        #expect(sent.kind == .submit)
-        #expect(sent.category == .suggestion)
-        #expect(sent.id == 1)
-        #expect(rig.requests[0].context.text == .protected)
-        #expect(doc.textReads == reads)
-        #expect(doc.selectedRangeReads == selections)
-        #expect(rig.writes.isEmpty)
-        #expect(doc.text == "前日本後")
-        #expect(doc.mark == 1..<3)
     }
 }

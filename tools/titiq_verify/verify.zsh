@@ -8,10 +8,13 @@
 # every scenario gets an empty temporary profile. See
 # docs/titiq_verification.md.
 #
-#   verify.zsh [--no-build] [--only=a,b] [--session-only | --editor-only]
+#   verify.zsh [--swift-input] [--no-build] [--only=a,b] [--session-only | --editor-only]
 #              [--session=<file.json>] [--editor=<file.json>] [--jobs=N]
 #              [bazel args...]
-#   verify.zsh --manual[=name=0,name=1] [--no-build]
+#   verify.zsh [--swift-input] --manual[=name=0,name=1] [--no-build]
+#
+# --swift-input selects Swift for LiveEditor. On --no-build the selected
+# controller must match the one linked in the existing executable.
 #
 # --manual opens the LiveEditor for typing by hand instead of running the
 # scenarios: the tree's input controller, engine, renderer and Zenz, with an
@@ -54,12 +57,14 @@ readonly FAILURES=$OUT_ROOT/failures KEEP_FAILED_RUNS=20 FAILURES_MAX_MB=1024
 
 die() { print -u2 -- "verify: $*"; exit 2; }
 
+input=legacy
 build=1 only= run_session=1 run_editor=1 jobs=1 manual=0 manual_config=
 session_file=$HERE/scenarios/session.json
 editor_file=$HERE/scenarios/editor.json
 bazel_args=()
 for arg in "$@"; do
   case $arg in
+    --swift-input|--define=TITIQ_SWIFT_INPUT=1) input=swift ;;
     --no-build) build=0 ;;
     --only=*) only=${arg#--only=} ;;
     --session-only) run_editor=0 ;;
@@ -69,7 +74,7 @@ for arg in "$@"; do
     --jobs=*) jobs=${arg#--jobs=} ;;
     --manual) manual=1 ;;
     --manual=*) manual=1 manual_config=${arg#--manual=} ;;
-    -h|--help) sed -n '2,44p' $0; exit 0 ;;
+    -h|--help) sed -n '2,47p' $0; exit 0 ;;
     *) bazel_args+=$arg ;;
   esac
 done
@@ -114,6 +119,24 @@ if [[ -n $only ]]; then
   [[ -n $editor_only ]] || run_editor=0
 fi
 
+(( run_session || run_editor )) || die "no checker selected"
+readonly ASSETS=$SRC_DIR/mac/installer/zenz_runtime
+readonly MODEL=models/zenz-v3.2-small-Q5_K_M.gguf
+# Even without a model, the full run exercises the scorer lifecycle.
+with_model=0
+[[ -f $ASSETS/$MODEL ]] && with_model=1
+full_run=0
+[[ -z $only ]] && (( run_session && run_editor )) && full_run=1
+targets=()
+(( run_session )) && targets+=(//session:session_handler_main)
+if (( run_editor )); then
+  targets+=(//mac:live_editor_qa)
+  [[ $input != swift ]] || bazel_args+=(--define=TITIQ_SWIFT_INPUT=1)
+fi
+if (( full_run || with_model )); then
+  targets+=(//zenz_scorer:titiq_zenz_scorer)
+fi
+
 cd $SRC_DIR
 bazel=${BAZEL:-$(command -v bazelisk || command -v bazel || true)}
 [[ -n $bazel ]] || die "set BAZEL to the bazel binary"
@@ -129,20 +152,22 @@ fi
 # The convenience symlinks go into the output base itself, so src/bazel-bin
 # keeps pointing at the ordinary build.
 readonly BIN=$output_base/verify-bin
+integer build_start=$SECONDS
 if (( build )); then
   # TITIQ_VERIFY_INSTANCE keeps every name the checkers could share with the
   # installed IME (profile, logs, Zenz and dictionary cost sockets) apart.
   "$bazel" ${=BAZEL_STARTUP_ARGS:-} --output_base=$output_base build \
     -c opt --config=oss_macos --define=TITIQ_VERIFY_INSTANCE=1 \
     --symlink_prefix=$output_base/verify- \
-    --output_filter=DONT_MATCH_ANYTHING $bazel_args \
-    //session:session_handler_main //mac:live_editor_qa \
-    //zenz_scorer:titiq_zenz_scorer
+    --output_filter=DONT_MATCH_ANYTHING $bazel_args "${targets[@]}"
 fi
+integer build_seconds=$(( SECONDS - build_start ))
 readonly SESSION_BIN=$BIN/session/session_handler_main
-readonly EDITOR_BIN=$BIN/mac/live_editor_qa
-[[ -x $SESSION_BIN && -x $EDITOR_BIN ]] ||
-  die "checkers not built in $output_base; run without --no-build"
+for target in $targets; do
+  relative=${target#//}
+  [[ -x $BIN/${relative/:/\/} ]] ||
+    die "$target not built in $output_base; run without --no-build"
+done
 
 # One run of the checkers at a time, this script's and compare.zsh's: they
 # share the Zenz and dictionary cost sockets. Building above does not need it.
@@ -151,28 +176,42 @@ source $HERE/run_lock.zsh
 lock_name=verify
 (( manual )) && lock_name='verify --manual'
 take_checker_lock $lock_name ${HERE:h:h} || exit 2
+if [[ -f $ASSETS/$MODEL ]] && (( !with_model )); then
+  die "model added during verification setup; rerun to build its scorer"
+fi
 
 RUN=$(create_checker_run "$OUT_ROOT") || exit 2
 readonly RUN
+# A parallel build can relink the Bazel output while this run holds the
+# checker lock. Verify and run the same copy, including all child scenarios.
+readonly EDITOR_BIN=$RUN/live_editor_qa
+if (( run_editor )); then
+  cp -c $BIN/mac/live_editor_qa $EDITOR_BIN 2>/dev/null || cp $BIN/mac/live_editor_qa $EDITOR_BIN
+  actual=$("$EDITOR_BIN" --print_input=1) || die "cannot identify LiveEditor; rebuild it"
+  [[ $actual == $input ]] || die "requested $input LiveEditor, found $actual; rebuild it"
+fi
 
 rc=0
 summary=$RUN/summary.txt
 {
   print "Titiq pre-install check  $(date '+%Y-%m-%d %H:%M')"
   print "tree: $(git -C $SRC_DIR rev-parse --short HEAD 2>/dev/null)$(git -C $SRC_DIR diff --quiet HEAD 2>/dev/null || print ' + uncommitted changes')"
+  if (( run_editor )); then print "LiveEditor input: $actual"; fi
+  if (( build )); then
+    print "Build: ${build_seconds}s ($targets)"
+  else
+    print "Build skipped ($targets)"
+  fi
   print
 } > $summary
+integer check_start=$SECONDS
 
 # Zenz scenarios use a runtime staged here from the build output and the
 # model in src/mac/installer/zenz_runtime (see its README); nothing installed
 # is used. Without the model they are skipped. cp -c clones the large file
 # instead of copying it.
 zenz_runtime=
-readonly ASSETS=$SRC_DIR/mac/installer/zenz_runtime
-readonly MODEL=models/zenz-v3.2-small-Q5_K_M.gguf
-if [[ -f $ASSETS/$MODEL ]]; then
-  [[ -x $BIN/zenz_scorer/titiq_zenz_scorer ]] ||
-    die "model staged but checker scorer missing in $BIN; run without --no-build"
+if (( with_model )); then
   zenz_runtime=$RUN/zenz_runtime
   mkdir -p $zenz_runtime/models
   cp $BIN/zenz_scorer/titiq_zenz_scorer $zenz_runtime/
@@ -194,11 +233,31 @@ run_editor_check() {
   fi
 }
 
+# A set of scenarios none of which ran (all skipped, or none started) checked
+# nothing, so it cannot count as a pass (#313). Count the reports each
+# scenario wrote, not the printed lines: PASS, FAIL, KNOWN and FIXED ran;
+# SKIP did not. A first try kept for a retry is not counted. $1 names the
+# set, $2 is its output directory.
+require_a_run() {
+  local ran
+  ran=$($python -I -c '
+import json, sys
+from pathlib import Path
+print(sum(json.loads(p.read_text()).get("status") in ("PASS", "FAIL", "KNOWN", "FIXED")
+          for p in Path(sys.argv[1]).glob("*/result.json")
+          if not p.parent.name.endswith(".first_try")))' $2 2>/dev/null) || ran=0
+  if (( ran == 0 && rc != 4 )); then
+    print "FAIL $1: no scenario ran (all were skipped or none started)" | tee -a $summary
+    rc=1
+  fi
+}
+
 if (( run_session )); then
   print "== session scenarios (${session_file:t})" | tee -a $summary
   $python -I $HERE/session_matrix.py --binary=$SESSION_BIN --scenarios=$session_file \
     --out=$RUN/session ${session_only:+--only=$session_only} \
     ${zenz_runtime:+--zenz_runtime=$zenz_runtime} --trace 2>&1 | tee -a $summary || rc=1
+  require_a_run "session scenarios" $RUN/session
   print | tee -a $summary
 fi
 if (( run_editor )); then
@@ -212,12 +271,21 @@ if (( run_editor )); then
   print "== LiveEditor scenarios (${editor_file:t})" | tee -a $summary
   run_editor_check $EDITOR_BIN --scenarios=$editor_file --out=$RUN/editor ${editor_only:+--only=$editor_only} \
     --zenz_runtime=$zenz_runtime --jobs=$jobs --trace=1
+  require_a_run "LiveEditor scenarios" $RUN/editor
+  print | tee -a $summary
+fi
+
+# The scenario checker itself: scenarios that would check nothing must fail
+# (#313). Whenever every LiveEditor scenario runs, with or without Session.
+if (( run_editor && rc != 4 )) && [[ -z $only ]]; then
+  print "== LiveEditor scenario mistakes" | tee -a $summary
+  run_editor_check $python -I $HERE/scenario_errors_test.py --editor=$EDITOR_BIN
   print | tee -a $summary
 fi
 
 # Recheck after each stage: the lifecycle test itself starts LiveEditor.
 full_run_active() {
-  [[ -z $only ]] && (( run_session && run_editor && !manual && rc != 4 ))
+  (( full_run && rc != 4 ))
 }
 if full_run_active; then
   print "== Zenz scorer after interruption" | tee -a $summary
@@ -286,6 +354,7 @@ if [[ -n $zenz_runtime ]] && full_run_active; then
   print | tee -a $summary
 fi
 
+print "Checks: $(( SECONDS - check_start ))s" | tee -a $summary
 pass=$(grep -c '^PASS ' $summary || true)
 fail=$(grep -c '^FAIL ' $summary || true)
 other=$(grep -cE '^(KNOWN|FIXED|SKIP) ' $summary || true)

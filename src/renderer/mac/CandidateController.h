@@ -32,10 +32,12 @@
 
 #include <CoreGraphics/CGGeometry.h>
 
+#include <cstdint>
 #include <vector>
 
 #include "base/coordinates.h"
 #include "protocol/renderer_command.pb.h"
+#include "renderer/mac/mac_window_levels.h"
 #include "renderer/mac/mac_writing_direction.h"
 #include "renderer/renderer_interface.h"
 
@@ -82,11 +84,14 @@ class CandidateController : public RendererInterface {
       client::SendCommandInterface *send_command_interface);
 
  private:
+  void ApplyWindowLevels(const mac::WindowLevels &levels);
   // Relocate windows to prevent overlaps.
   // keep_clear (Mozc coordinates) is a window below the composition that the
   // candidate window must stay under in horizontal writing; null for none.
   void AlignWindows(const mozc::Rect *keep_clear = nullptr);
   bool AlignRubyWindow(const mozc::Rect *avoid_rect);
+  // What the reading in a window of its own is placed by.
+  mozc::Rect RubyAnchor() const;
   // Live conversion in horizontal writing: the reading, the correction that
   // was applied and the passive suggestions as one
   // panel under the composition. Before live conversion starts there are no
@@ -123,6 +128,8 @@ class CandidateController : public RendererInterface {
   // The panel's window shows candidates without a reading (ShowCandidatePanel).
   bool list_only_panel_ = false;
   WritingDirection writing_direction_ = WritingDirection::kHorizontal;
+  // The levels every panel has now (ApplyWindowLevels).
+  WindowLevels levels_ = UsualLevels();
   mozc::commands::RendererCommand command_;
 };
 

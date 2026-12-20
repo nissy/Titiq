@@ -79,3 +79,13 @@ pkg_zip(
     out = "resources.zip",
     strip_prefix = ".",
 )
+
+# The uninstaller carries the same strings, to tell the installed .localized
+# files from the user's (#311).
+exports_files(
+    [
+        "Resources/en.lproj/Localizable.strings",
+        "Resources/ja.lproj/Localizable.strings",
+    ],
+    visibility = ["//mac:__pkg__"],
+)

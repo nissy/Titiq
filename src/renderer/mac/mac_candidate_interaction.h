@@ -76,7 +76,7 @@ bool MatchesCandidateClick(const commands::CandidateWindow& window,
 class CandidatePress {
  public:
   bool Begin(const commands::CandidateWindow& window, int row);
-  bool CancelIfStale(const commands::CandidateWindow& window);
+  std::optional<int> Refresh(const commands::CandidateWindow& window);
   bool Drag(const commands::CandidateWindow& window, int row);
   std::optional<commands::SessionCommand> Release(
       const commands::CandidateWindow& window, int row);

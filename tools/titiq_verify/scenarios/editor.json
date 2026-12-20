@@ -1,5 +1,23 @@
 [
   {
+    "name": "save_after_next_key",
+    "description": "Select a candidate, commit, start another reading and save the committed text.",
+    "config": {"suggest": false},
+    "variants": {"live_on": {"live_conversion": true}, "live_off": {"live_conversion": false}},
+    "steps": [
+      {"type": "kaijounofuinki"},
+      {"key": "Space", "repeat": 2},
+      {"check": {"focused": "海上の", "marked": "海上の雰囲気", "list": true}, "label": "second candidate"},
+      {"capture": "choice"},
+      {"key": "Enter"},
+      {"check": {"text": "海上の雰囲気", "marked": ""}, "label": "first commit"},
+      {"type": "i"},
+      {"check": {"marked": "い"}, "label": "next reading"},
+      {"key": "Enter"},
+      {"check": {"marked": "", "saved_text": "海上の雰囲気い"}, "label": "saved document"}
+    ]
+  },
+  {
     "name": "space_converts_the_text",
     "description": "Live conversion: the first Space (or \u2193) opens the conversion candidates of the text, in the same panel, with the text on screen chosen; the next one moves to the next candidate, never into the predictions listed while typing; \u2192 goes on to the next segment. Tab walks the predictions, and \u2192 from there turns to the segments of the reading. Light and dark.",
     "config": {"live_conversion": true, "suggest": true},
@@ -757,11 +775,12 @@
     "requires": ["zenz"],
     "config": {"zenz": true, "live_conversion": true},
     "steps": [
+      {"hold_zenz": "かたが"},
       {"type": "kataga", "fast": true},
-      {"pause": 0.19},
+      {"wait_zenz_held": 15},
       {"type": "koru", "fast": true},
       {"wait_zenz": 15},
-      {"check": {"zenz_settled": true, "marked": "肩がこる", "marked_seen": "方がこ"}, "label": "after the keys"},
+      {"check": {"zenz_held_until_key": true, "zenz_settled": true, "marked": "肩がこる", "marked_seen": "方がこ"}, "label": "after the keys"},
       {"key": "Enter"},
       {"check": {"text_suffix": "肩がこる"}, "label": "committed"}
     ]
@@ -799,12 +818,13 @@
     "requires": ["zenz"],
     "config": {"zenz": true, "live_conversion": true},
     "steps": [
+      {"hold_zenz": "かたがこる"},
       {"type": "katagakoru", "fast": true},
-      {"pause": 0.24},
+      {"wait_zenz_held": 15},
       {"key": "Enter", "fast": true},
       {"type": "kyou", "fast": true},
       {"wait_zenz": 15},
-      {"check": {"text": "肩がこる今日", "marked": "今日"}, "label": "committed the checked text, keys after it arrive"},
+      {"check": {"zenz_held_until_key": true, "text": "肩がこる今日", "marked": "今日"}, "label": "committed the checked text, keys after it arrive"},
       {"key": "Enter"}
     ]
   },
@@ -814,11 +834,12 @@
     "requires": ["zenz"],
     "config": {"zenz": true, "live_conversion": true},
     "steps": [
+      {"hold_zenz": "かたがこる"},
       {"type": "katagakoru", "fast": true},
-      {"pause": 0.24},
+      {"wait_zenz_held": 15},
       {"key": "Shift+t", "fast": true},
       {"wait_zenz": 15},
-      {"check": {"text_suffix": "肩がこるT"}, "label": "committed the checked text, then the letter"},
+      {"check": {"zenz_held_until_key": true, "text_suffix": "肩がこるT"}, "label": "committed the checked text, then the letter"},
       {"key": "Enter"}
     ]
   },
@@ -1312,6 +1333,54 @@
     ]
   },
   {
+    "name": "history_prediction_deleted",
+    "description": "Ctrl+Delete on a learned prediction removes it from the history: typing the same reading again no longer offers it, with live conversion off and on. The word is learned as kana with live conversion off.",
+    "config": {"suggest": true},
+    "steps": [
+      {"config": {"live_conversion": false}},
+      {"type": "zunbarabaroba"}, {"wait": 1}, {"key": "Enter"},
+      {"key": "Enter"},
+      {"config": {"live_conversion": false}},
+      {"type": "zunba"}, {"wait": 1}, {"key": "Tab"}, {"wait": 1},
+      {"check": {"marked": "ずんばらばろば"}, "label": "live off: Tab offers the learned prediction"},
+      {"key": "Ctrl+Delete"}, {"wait": 1},
+      {"key": "Escape", "repeat": 3},
+      {"type": "zunba"}, {"wait": 1}, {"key": "Tab"}, {"wait": 1},
+      {"check": {"never_marked": "ずんばらばろば"}, "label": "live off: Ctrl+Delete removed it from the history"},
+      {"key": "Escape", "repeat": 3},
+      {"config": {"live_conversion": false}},
+      {"type": "zunbarabaroba"}, {"wait": 1}, {"key": "Enter"},
+      {"key": "Enter"},
+      {"config": {"live_conversion": true}},
+      {"type": "zunba"}, {"wait": 1}, {"key": "Tab"}, {"wait": 1},
+      {"check": {"marked": "ずんばらばろば"}, "label": "live on: Tab offers the learned prediction"},
+      {"key": "Ctrl+Delete"}, {"wait": 1},
+      {"key": "Escape", "repeat": 3},
+      {"type": "zunba"}, {"wait": 1}, {"key": "Tab"}, {"wait": 1},
+      {"check": {"never_marked": "ずんばらばろば"}, "label": "live on: Ctrl+Delete removed it from the history"},
+      {"key": "Escape", "repeat": 3}
+    ]
+  },
+  {
+    "name": "candidate_pin_kept",
+    "description": "Choosing \"先頭に固定\" from the candidate list's menu puts that candidate first for its reading, and it stays first when the list is shown again; choosing \"固定を解除\" restores the usual order (#317).",
+    "variants": {"live_on": {"live_conversion": true}, "live_off": {"live_conversion": false}},
+    "steps": [
+      {"type": "kaigi"},
+      {"key": "Space", "repeat": 2},
+      {"check": {"candidates_start": ["会議", "懐疑", "回議"]}, "label": "before pinning"},
+      {"toggle_pin": "回議"},
+      {"key": "Escape"},
+      {"key": "Space", "repeat": 2},
+      {"check": {"candidates_start": ["回議", "会議"]}, "label": "the pinned candidate is first when the list is shown again"},
+      {"toggle_pin": "回議"},
+      {"key": "Escape"},
+      {"key": "Space", "repeat": 2},
+      {"check": {"candidates_start": ["会議", "懐疑", "回議"]}, "label": "unpinning restores the order when the list is shown again"},
+      {"key": "Escape", "repeat": 3}
+    ]
+  },
+  {
     "name": "short_reading_prediction",
     "description": "A frequent completion competes with a short conversion. Space alone still converts the typed reading.",
     "variants": {
@@ -1394,6 +1463,29 @@
       {"key": "Escape", "repeat": 3},
       {"type": "kaijounofuinki"}, {"wait": 1}, {"key": "Tab"},
       {"check": {"reading_dividers": "", "reading_focus": ""}, "label": "predictions are one piece"}
+    ]
+  },
+  {
+    "name": "long_reading",
+    "description": "A reading longer than half of the display (#416): over the candidates the chosen segment stays whole with what is around it, and the window keeps that width while the choice moves. A short one is shown whole.",
+    "config": {"suggest": false},
+    "variants": {"live_on": {"live_conversion": true}, "live_off": {"live_conversion": false}},
+    "steps": [
+      {"type": "kyouhaiitenki"}, {"wait": 1}, {"key": "Space", "repeat": 2},
+      {"check": {"reading_cut": false, "reading_focus": "きょうは", "layout": true}, "label": "a short reading is whole"},
+      {"key": "Escape", "repeat": 4},
+      {"type": "kyouhaiitenkikyouhaiitenkikyouhaiitenkikyouhaiitenkikyouhaiitenkikyouhaiitenkikyouhaiitenkikyouhaiitenki"},
+      {"type": "kyouhaiitenkikyouhaiitenkikyouhaiitenkikyouhaiitenkikyouhaiitenkikyouhaiitenkikyouhaiitenkikyouhaiitenki"},
+      {"type": "kyouhaiitenkikyouhaiitenkikyouhaiitenkikyouhaiitenkikyouhaiitenkikyouhaiitenkikyouhaiitenkikyouhaiitenki"},
+      {"wait": 1}, {"key": "Space", "repeat": 2},
+      {"check": {"reading_cut": true, "reading_focus": "きょうは", "layout": true}, "label": "the first segment"},
+      {"capture": "first"},
+      {"key": "Right", "repeat": 8},
+      {"check": {"reading_cut": true, "reading_focus": "きょうは", "layout": true}, "label": "a segment in the middle"},
+      {"capture": "middle"},
+      {"key": "Left", "repeat": 9},
+      {"check": {"reading_cut": true, "reading_focus": "いいてんき", "layout": true}, "label": "the last segment"},
+      {"capture": "last"}
     ]
   },
   {
@@ -2314,6 +2406,162 @@
         },
         {
           "capture": "bs_after_space_live_off"
+        },
+        {
+          "key": "Escape",
+          "repeat": 4
+        }
+      ]
+    },
+    {
+      "name": "candidate_panels_follow_the_client_window_level",
+      "description": "The candidate panels and their shadows go just above a client window higher than a pop-up menu, return to the usual levels when it is low, does not answer or throws, and never reach the screen saver level (#282).",
+      "variants": {
+        "live_on": {
+          "live_conversion": true
+        },
+        "live_off": {
+          "live_conversion": false
+        }
+      },
+      "steps": [
+        {
+          "type": "kyouha"
+        },
+        {
+          "client_window_level": 500
+        },
+        {
+          "key": "Space"
+        },
+        {
+          "check": {
+            "panel_levels": 503
+          },
+          "label": "above a high client"
+        },
+        {
+          "client_window_level": 0
+        },
+        {
+          "key": "Space"
+        },
+        {
+          "check": {
+            "list": true,
+            "panel_levels": 101
+          },
+          "label": "back to the usual levels over a normal client"
+        },
+        {
+          "client_window_level": 994
+        },
+        {
+          "key": "Space"
+        },
+        {
+          "check": {
+            "list": true,
+            "panel_levels": 997
+          },
+          "label": "just under the screen saver"
+        },
+        {
+          "client_window_level": 995
+        },
+        {
+          "key": "Space"
+        },
+        {
+          "check": {
+            "list": true,
+            "panel_levels": 101
+          },
+          "label": "never at the screen saver level"
+        },
+        {
+          "client_window_level": 700
+        },
+        {
+          "key": "Space"
+        },
+        {
+          "check": {
+            "list": true,
+            "panel_levels": 703
+          },
+          "label": "above another high client"
+        },
+        {
+          "client_window_level": "throw"
+        },
+        {
+          "key": "Space"
+        },
+        {
+          "check": {
+            "list": true,
+            "panel_levels": 101
+          },
+          "label": "usual levels when the client throws"
+        },
+        {
+          "client_window_level": 700
+        },
+        {
+          "key": "Space"
+        },
+        {
+          "check": {
+            "list": true,
+            "panel_levels": 703
+          },
+          "label": "high again"
+        },
+        {
+          "client_window_level": "none"
+        },
+        {
+          "key": "Space"
+        },
+        {
+          "check": {
+            "list": true,
+            "panel_levels": 101
+          },
+          "label": "usual levels when the client does not answer"
+        },
+        {
+          "client_window_level": 700
+        },
+        {
+          "key": "Space"
+        },
+        {
+          "check": {
+            "list": true,
+            "panel_levels": 703
+          },
+          "label": "high before hiding"
+        },
+        {
+          "key": "Escape",
+          "repeat": 4
+        },
+        {
+          "client_window_level": 0
+        },
+        {
+          "type": "ga"
+        },
+        {
+          "key": "Space"
+        },
+        {
+          "check": {
+            "panel_levels": 101
+          },
+          "label": "a new composition over a normal client"
         },
         {
           "key": "Escape",

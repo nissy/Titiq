@@ -11,6 +11,53 @@ What it does not cover:
 - Differences between apps, because the LiveEditor is not a real app.
 - How typing feels: delays and flicker.
 
+### What only the VM or real use answers
+
+The Swift LiveEditor runs the real Swift input path in one offscreen editor
+with no IMK server, so some answers come only from an installed package. They
+are checked together at a milestone in the [VM](titiq_vm.md#run-the-check),
+not for each PR (AGENTS.md section 8). Measure them with the Swift package.
+Open items are kept on the issue of that milestone (#297 for 2-C).
+
+- IMK's calls and their order. The checker skips `IMKInputController`'s own
+  `activateServer:`, `deactivateServer:` and `setValue:forTag:client:`
+  (`TITIQ_VERIFY_INSTANCE` in `swift_input/IMKController.mm`), and only this
+  process sends events. Switching fields and apps, the input menu, the
+  英数 and かな keys and a second client arrive from macOS only in a real
+  session.
+- How each app answers. The editor is an `NSTextView`. What TextEdit, Safari
+  (textarea and contenteditable) and other apps return for the document,
+  `actualRange`, marked and selected ranges, and how they keep a split commit
+  or the text after Return, differ by app. Saved text is checked here only in
+  the editor; saving in a real app is checked there.
+- The candidate window on the screen. The automatic scenarios record the
+  renderer commands and stop if any window appears on a display. Typing by
+  hand (`--manual`, below) shows the windows, but only next to this editor. Where the window lands next to the
+  text, whether it covers the composition, and on which display, are seen only
+  on a real screen.
+- What macOS owns: installing and registering the input source, the
+  permissions, secure input from another app, the layout chosen by
+  `overrideKeyboardWithKeyboardNamed:` (a no-op here), and the windows the
+  suggestion check looks at (`TitiqSuppressSuggestion` is `NO` here).
+- What a field states while secure input is on (#285). The disposable VM
+  build observes, at the end of an activation, a mode request, and a key that
+  finds secure input changed, whether any process holds secure input and the
+  client's `supportsProperty:` answer for the `'enis'` and `'inis'` TSM
+  document properties (`SecureProbe` in `swift_input/Trace.swift`). Only which
+  combinations were seen is kept, never how often, and an observation during
+  which secure input changed is dropped. They are written as `secure.probe
+  entry=... secure=0|1 enis=0|1|unknown inis=0|1|unknown` once secure input
+  has ended, so lines seen while it was on can appear after a later
+  document's marker: read them per run step, not per document. Compare
+  password fields in Safari, Chrome and an `NSSecureTextField`, an ordinary
+  field, an ordinary field while a background app keeps secure input, `sudo`
+  in Terminal, secure input starting and ending in one field, and switching
+  fields while it is on. `entry=mode(...)` shows the mode requested, not
+  which input source macOS selected; read that from the input menu.
+- Opening anything outside the IME. Here every launch is refused (#282). The
+  tools, the error dialog and links really opening, and the word passed to the
+  word registration, are checked in the installed IME.
+
 ## Run it
 
 **Before a full run**, check [window safety](titiq_quality.md#安全停止を検出したら).
@@ -50,6 +97,15 @@ tools/titiq_verify/verify.zsh
 It builds the two checkers, runs every scenario and ends with one line, for
 example `RESULT PASS: 18 passed, 0 failed, 1 known/fixed/skipped`. It exits
 with status 1 for ordinary check failures or 4 for a window safety stop.
+A set of scenarios (Session or LiveEditor) none of which ran, because all were
+skipped or none started, adds `FAIL <set>: no scenario ran` and exits with
+status 1: a run that checked nothing is not a pass (#313). It counts the
+scenarios' `result.json` reports, not the printed lines: PASS, FAIL, KNOWN and
+FIXED ran, SKIP did not, and a first try kept for a retry is not counted. A
+window safety stop keeps status 4 and adds nothing.
+Whenever every LiveEditor scenario runs (no `--only`), `scenario_errors_test.py`
+also runs the LiveEditor just built on scenarios that would check nothing; each
+must fail, and an ordinary one must pass.
 It takes about 80 seconds when little has changed. `BAZEL` selects the
 Bazel binary and `BAZEL_STARTUP_ARGS` adds startup options.
 It runs `session_matrix.py` with `python3.12` if there is one
@@ -58,13 +114,16 @@ It runs `session_matrix.py` with `python3.12` if there is one
 The checkers are built in their own Bazel output base: the default one (`bazel
 info output_base`) with `-verify` appended, or `TITIQ_VERIFY_OUTPUT_BASE` if
 set. Their `--define` (see below) would otherwise discard the analysis cache
-of ordinary builds and tests each time the two alternate. The first run builds
-everything there once. This keeps a second Bazel server running, which uses
+of ordinary builds and tests each time the two alternate. The runner builds only the selected
+checkers. It also builds the scorer when the model is present or when a
+full run checks scorer startup and shutdown. The run summary records the
+targets, build time and check time separately. This keeps a second Bazel server running, which uses
 its own memory. `src/bazel-bin` is not changed.
 
 | Option | Effect |
 | :-- | :-- |
-| `--no-build` | Reuse the last build in the same output base. |
+| `--swift-input` | Link the Swift input controller in LiveEditor. The default is the legacy controller. Session runs independently of this choice. |
+| `--no-build` | Reuse existing binaries in the same output base. Build each selected target after source changes before using this option. |
 | `--only=spelling,typo_learning` | Run only these scenarios. A base name includes all of its variants. Each checker gets the names its file has and is not run if it has none; a name that none of the files being run has is an error. |
 | `--jobs=4` | Run up to this many LiveEditor scenarios side by side (1 to 8, default 1). For long scenario files such as measurements. Each slot gets its own Zenz scorer. An ordinary failed check gets one retry alone. Its first result stays in `<name>.first_try`. Crashes, missing reports and window safety stops never qualify for retries. Results are printed as scenarios finish. |
 | `--session-only`, `--editor-only` | Run one of the two checkers. |
@@ -122,7 +181,8 @@ To run the lint, the tests and this check together before review:
 tools/check.zsh
 ```
 
-It checks [Swift input boundaries](#swift-input-tests), runs SwiftLint
+It checks [Swift input boundaries](#swift-input-tests) and the launch
+boundary (`tools/check_launch.zsh`, below), checks [state ownership](#swift-and-session-state-ownership), runs SwiftLint
 `--strict` and buildifier, and tests how Bazel targets are selected and
 how the XCTest and Session runners report results. It then runs the Bazel tests
 the change can affect (`-c opt --config=oss_macos`), the ones of them
@@ -162,10 +222,242 @@ macOS VMs run already (the most macOS allows).
 | `--base=<ref>` | Compare with `<ref>` instead of `main`. |
 | `--no-verify` | Skip `verify.zsh`. |
 | `--no-vm` | Skip `vm-e2e` and the tests that open windows. |
-| `--lint-only` | Run the input boundary checks, SwiftLint and buildifier. |
+| `--lint-only` | Run boundary and state checks, SwiftLint and buildifier. |
 
 SwiftLint and buildifier come from Homebrew. The script warns when their
 versions differ from SwiftLint 0.61.0 and buildifier 10.2.0.
+
+SwiftLint runs strict with the default rules on every Swift file
+(`tools/check_swiftlint.zsh`): any violation fails, and a `.swiftlint.yml` has
+no effect. The only exceptions are the `swiftlint:` commands listed in
+`tools/swiftlint_exceptions.txt`, each with its reason in the source: five
+switches over a closed list that hand each kind on, where splitting the list
+would remove no decision (#360), and the length of `InputState.swift` and `Core`, which
+keep several private records in step (#386). A command that is not listed or
+has moved, and a listed one that is gone, fail. An entry added to the list
+passes, so review watches changes to the list and to the script. Solve a new violation by
+responsibility; an exception needs the user's decision.
+The length of `InputState.swift` has no automatic limit, so review watches what
+is added to it. The manual CI runs the same script; without branch protection
+neither can stop a merge made directly on GitHub.
+
+### Swift and Session state ownership
+
+Run `tools/check_state.zsh origin/codex/feature-swift-phase2c` to check state
+changes alone. Use the intended integration branch as the argument. Local
+`check.zsh` passes its `--base` (default `main`). For the manual lint workflow,
+set `state_base` to the remote integration branch to cover the whole PR; it
+has no default. Both compare from the merge base and use the Swift parser in
+Xcode. Run the fixtures with
+`tools/check_state_test.zsh`.
+
+[The checker](../tools/check_state.swift) parses Swift under `src/`, including
+new files and conditional branches. An empty input or invalid syntax fails.
+The checker loads SwiftSyntax from Xcode's toolchain (`lib/swift/host`).
+An Xcode update that breaks module loading fails this stage.
+The following changes fail even when the old version has the same problem.
+
+- Declaring `Core.state` other than as `private let state: EditState`, or
+  making it in `Core.init` with anything but a direct `EditState(...)`
+  construction. A new EditState starts the revision again, and a shared one
+  carries another Core's revision and Undo. As a constant of a final class,
+  the compiler rejects any later replacement.
+- Declaring Core's other records other than as `private let session =
+  FieldSession()`, `private let candidates = CandidateDisplay()` and
+  `private let reservations = CallbackReservation()` (#360), or holding
+  another of these types under another name. A new session forgets the
+  field held and the marks of fields left; each is the one of its kind.
+- Renewing an operation's evidence other than at its ends
+  ([the transition checks](../tools/check_state_transitions.swift), #360):
+  `state.renewEvidence()` only in `Core.start`, `Core.finish` and
+  `Core.revokePreview`; inside EditState only `retire` and `prepared` call
+  `renewEvidence()`, and `renewEvidence` alone calls its slot's. Every
+  reference counts, whatever its receiver or quoting: only a direct call on
+  the one receiver each place names, in the own body of that function as a
+  member of its type, never a function value, a closure, an accessor or a
+  nested function. EditState declares `private let slot: EvidenceSlot`, made
+  in its initializer, and `var evidence: EditEvidence { slot.current }`.
+  Renewing it within an operation would forget that the field was seen
+  protected (#257). The receiver is matched by name, so a local of the same
+  name (`let slot = other.slot`) is left to review, as is any code added to
+  EditEvidence.swift, which is the one place that can make an evidence.
+- Entering recovery other than by its two transitions
+  ([the recovery checks](../tools/check_state_transitions.swift)). Inside
+  [EditState](../src/mac/swift_input/EditState.swift) only `enterRecovery` and
+  `restoreInterrupted` write a newly built recovering mark into the stage
+  (other transitions may put back a stage that is already recovering, as
+  they found it); only `Core.enterRecovery` calls the first and only
+  `Core.activate` the second, and EditState calls neither itself. Activation
+  may restore a different field after it retires the previous presentation
+  (#237, #360). A mark that `state.retire` or `state.wrote` returns enters
+  recovery at once: the call is the only condition of
+  `if let mark = ... { enterRecovery(mark) }`, with no other statement or
+  else branch. Every write of the stage in EditState is an item to review.
+  The stage itself has a private setter, so no other file writes it
+  (compiler).
+- Changing the three direct effects of `Core.enterRecovery` (#340). Entering
+  recovery must retire candidate actions and cancel the reservation. Each
+  statement must occur once, unconditionally. Keep the method small. This
+  syntax check deliberately requires the current parameter name and spelling.
+- The reservation itself is closed by its type
+  ([CallbackReservation](../src/mac/swift_input/Reservation.swift), #360):
+  Core holds it privately; other files of Core read the reservation and clear
+  it, and only `Core.reserve` makes one, with its timer in the same step. Its
+  state is private to its file, a notice is made only by `reserve`, and a
+  notice is matched to its reservation and mark, and taken, in one transition
+  (`receive`). No syntax rule covers it.
+- Direct references inside Core to the named host types, timer, task, dispatch
+  queue or secure-input API listed in the checker. Return an effect instead.
+  This checks both the class and extensions, including mixed files.
+- Adding a second production `Executor.run` (#316). Removing the only entry
+  also fails.
+
+[The learning check](../tools/check_learning.py) uses Clang raw tokens from
+`src/session/session.cc` without building Mozc. It checks ownership of
+`learning_outside_undo_`, transfer to punctuation and the explicit cleanup
+around stack removal (#330). Direct stack operations of unknown shape fail.
+These narrow checks depend on the spelling and adjacency of operations. Review
+a refactor with the fixtures and Session tests. They cannot establish runtime
+ordering through aliases, macros, other files or all conditional paths.
+Keep the Backspace, text Undo and protected-input tests. For Swift, keep
+the interrupted correction and reactivation tests even when the lint passes.
+
+#### Regression checks for previously missed transitions (#342)
+
+The [Swift checks](../tools/check_state_proofs.swift) run in the same syntax
+visitor. The learning checker checks three short Session method bodies and
+requires both execution paths to call `FollowClientRevision`. Removing an
+entire required boundary fails too.
+
+| Earlier fix | What a change must preserve |
+|---|---|
+| #238 | Leaving demotes the shown list. Only a successful presentation of the requested ID may promote it. |
+| #237, #316 | A correction's notice is refused in another field or under another operation's token; the record matches it to the current reservation and mark (CallbackReservation, `ReservationTests`). A firing timer needs the same owner and client. |
+| #328 | Swift expires text Undo when it advances the revision, in one transition (`EditState.advance`, `UndoSafetyTests`). Session clears Undo when the client revision changes. |
+| #415 | Where the last write left the caret goes with the same transition; expiring Undo alone keeps it (`Resting`, `CaretMovedTests`). |
+| #327, #330 | Transfer the learning ID before clearing Undo. Release it for private input or disabled persistence. |
+
+These rules intentionally cover the direct forms used by the previous fixes.
+Writes the visitor does not see as writes to `Core.state` pass: through a
+tuple, an alias of `self`, a key path, `swap`, an optional chain, a mutating
+helper of another type, or a local declaration that shadows `expected` or
+`answer`. [#370](https://github.com/nissy/Titiq/issues/370) closes them by type
+instead, one state at a time; the candidate list, the reservation and the
+context revision are closed (below); recovery is next. A rename or
+equivalent rewrite can fail. Review the state transition and
+update the checker and its negative examples together. Matching the guards
+does not prove that a helper returns the right value or that all paths reach it.
+Run the candidate, delayed callback, revision and learning tests as well.
+
+#### State closed by its type (#370)
+
+[CandidateDisplay](../src/mac/swift_input/Candidates.swift) is the one
+record of the candidate list. Core holds one instance as a private constant,
+and its state is private to its file: outside the file only its transitions
+change it (stage, request, answer, leave and withdraw). A list is shown only
+by `answer` with the receipt of the request awaited. Only the executor
+makes a receipt (`CandidateReceipt`, whose initializer is private to
+[Executor.swift](../src/mac/swift_input/Executor.swift)), in
+`Executor.present`, from the bridge's acceptance of that very call. A
+request (`CandidateRequest`) carries its operation, list and reply, and only
+`request` makes one; the bridge is shown that request's own list, and
+requests are told apart by identity (`CandidateRequestID`, which is all
+that the call's record and its receipt keep, so a retired call holds no
+text). So a receipt fits no other request, list or record, and leaving the
+field or any other answer ends the wait.
+The executor keeps no list of its own: a
+renderer choice goes to `Core.candidateTarget`, and ending a hold revokes
+the list before the timer stops (`Executor.leave`).
+[The closed-state check](../tools/check_closed_state.zsh) compiles each file
+in `tools/closed_state/` with the product's input sources as another file of
+the module (stage "Closed state types"). The control, which uses the
+transitions, must compile. Each other file is one way around the type and
+must fail, every error matching one of its `// expect:` lines and every such
+line matched, so a failure for another reason (a missing dependency, a typo)
+does not pass.
+
+The same stage fails when the input's own sources compile with a warning, and
+the tests of the input are built with warnings as errors (#360). The product's
+build does not fail on one, since a new SDK may add some. Neither covers
+`Trace.swift` or what is under `#if TITIQ_SWIFT_TRACE` or
+`#if TITIQ_VERIFY_INSTANCE`; `TraceWords.swift` is covered by its test.
+
+| Way around the type | What stops it |
+|---|---|
+| Direct write, tuple assignment, alias, key path, `swap` of the state, optional chain | The state is private to its file (compiler) |
+| Helper of the type in another file | Private state (compiler) |
+| Building a shown list outside the answer | The cases are private (compiler) |
+| Swapping, moving or replacing the record, or keeping an earlier one and putting it back | Core holds it as a constant (compiler) |
+| Reaching Core's record from another file | It is private to Core (compiler) |
+| Making a receipt anywhere but the executor's answer, by its initializer or one of an extension | The initializer is private to Executor.swift, and a class's extension can only hand its initializer to the file-private one (compiler) |
+| Showing a list without a receipt, however the call is spelled | `answer` takes the receipt (compiler) |
+| A subclass that replaces `answer` | The class is final (compiler) |
+| Making a request by hand, for a list or operation of one's choosing, by its initializer or one of an extension | Only `CandidateDisplay.request` makes one; a class's extension can only hand its initializer to the file-private one (compiler) |
+| Making a server result (`Core.ServerResponse`) outside InputState.swift, by its initializer or one of an extension | The initializer is private to InputState.swift, and a class's extension can only hand its initializer to the file-private one (compiler). It is made only by `Core.Reduction.respond`, which `Core.Reduction.replied` ([Completion.swift](../src/mac/swift_input/Completion.swift)) calls once `Core.complete` has matched the started request and ended its stage. That nothing else calls `respond` is review |
+| Changing the edit's stage, making or starting a request (`Exchange`), or planning a write (`PlannedWrite`) other than by EditState's transitions | The stage's setter, both initializers and `Exchange.start` are private to EditState.swift (the stage's cases are in [EditStage.swift](../src/mac/swift_input/EditStage.swift)), and both are final classes (compiler). The transitions that begin an operation check the ready stage, a request or a write first; those that end an awaited answer (`prepared`, `answered`, `wrote`) change nothing unless the stage is still the named operation's or write's. `prepared` and `answered` tell Core when it is not; `wrote` returns nil both then and when it ends normally, and relies on `Core.complete` matching the write first. `retire`, `requireProof`, the field's own changes (`awaitReset`, `leaveField`, `restoreInterrupted`) and `enterRecovery` run unconditionally; the state lint checks the callers of `enterRecovery` and `restoreInterrupted` and what Core does with a mark `retire` or `wrote` returns, and review the rest |
+| Making a write receipt (`Core.AppliedCommit`) no write callback gave, or a permit (`Permit`) Core never issued, by an initializer of an extension | `AppliedCommit`'s fields are private to its file, and so is the `returned` field a permit needs (compiler) |
+| Putting a reservation in place, or making a due notice, without `CallbackReservation.reserve`; reaching Core's record from another file; replacing its matching by a subclass | Its state is private to Reservation.swift, Core's record is private to InputState.swift, the notice's initializer is private to Reservation.swift, and both are final classes (compiler) |
+| Delivering a notice under another operation, or a notice of an earlier or another record (a record of one's own can make a notice of any token and number, as the tests' `strayDueNotice` does) | Not a compile error: Core matches the notice's operation and the record matches the notice by identity and its mark (`ReservationTests`) |
+| Putting a saved evidence back, or making one outside its slot | `EditEvidence`'s initializer is private to [EditEvidence.swift](../src/mac/swift_input/EditEvidence.swift), whose `EvidenceSlot` only ever replaces it with a new one; `EvidenceSlot.current`'s setter and `EditState.slot` are private, `EditState.evidence` and `Core.facts` only read, and both classes are final (compiler). The declarations of `slot` and `evidence`, and where and on what it is renewed, are the state lint's (above); code added inside EditEvidence.swift is left to review |
+| Changing the field's hold, its capabilities or a left field's mark outside [FieldSession](../src/mac/swift_input/FieldSession.swift)'s transitions, or replacing its type by a subclass | The hold and capabilities have private setters, the marks are private, and the class is final (compiler). Core holds the one session as a private constant (compiler from other files; the state lint checks the declaration, as it does for `state`, `candidates` and `reservations`) |
+| Advancing the context revision outside EditState, or replacing Core's EditState (a new, saved or other one) | The revision's setter is private to EditState, EditState is a final class, and Core holds it as a private constant (compiler; the state lint checks the declaration) |
+| Advancing the revision without expiring Undo or a Kana press inside EditState | Not a compile error: `advance` does both in one transition (`UndoSafetyTests`) |
+| Making a request's identity by hand, to stand for another request | Only a request makes its `CandidateRequestID` (compiler) |
+| Answering a request with the receipt of another, of an earlier request or of another record | Not a compile error: `answer` matches the awaited request by identity (`CandidateDisplayTests.anotherRequestsReceiptShowsNothing`) |
+| Presenting a request the record does not await (one of another record, or one made inside `send`), so the bridge shows one list while the record awaits another | Not a compile error: the bridge may draw it, but its answer does not answer the awaited call, so Core authorizes neither list for candidate actions (completion match and `answer`) |
+| Presenting a request for another operation | Not a compile error: `Executor.present` refuses a list whose request belongs to another operation |
+| Code in Candidates.swift itself, a receipt made in Executor.swift other than by `Executor.present` after the host accepted the list, or a call of `answer` that drops a receipt it has | Not closed: the candidate tests |
+| Raw memory or an unsafe cast (`unsafeBitCast`, `Unsafe…` pointers, `withMemoryRebound` and the like) to make any of these | The usual names are refused in the Swift input sources ([the input boundary check](../tools/check_input.swift) lists them); a forgery made on purpose some other way is not closed and is left to review |
+
+Each warning the merge base does not have needs a review record before the
+change can pass (#363, [the record check](../tools/check_state_reviews.swift)).
+A finding matches one at the merge base with the same
+rule, file, function and syntax, whatever the order of lines; a changed or
+added line is a finding of its own. A warning ends with `[review <id>]`. The
+id covers the rule, the file and function, and the syntax the finding rests
+on: the declaration, the assignment, what receives an `inout` field (the
+nearest call, macro or subscript, else the statement), the captured
+assignment, or the function. Changing that syntax gives a new id, so an old
+record does not cover it. Record each in the commit message as a Git
+trailer, spelled exactly so:
+
+```text
+State-Review: 1dfe538b0d6d keep: the hold ends with the key; endHold is its one exit
+```
+
+Only the newest commit since the merge base, along the first parent, with any
+`State-Review` trailer counts, and it must name every warning, each once, with
+the reason it stays. A finding fixed in a later commit leaves its old record
+behind: commit a new set, with `State-Review: none` when nothing is left. A
+warning without a record, a record without a warning, a malformed record, or
+findings in the work tree that differ from those at HEAD fails. So commit
+first, run the check to see the ids, then add the trailers with
+`git commit --amend` or a new commit.
+
+The place of a finding is the file, the type and the name of the nearest
+`func`. Bodies that are not a `func` (initializers, deinitializers, subscripts,
+every accessor, closures in a type) count as the type alone. So moving a line
+between overloads, between such bodies, or into a closure or a condition in
+the same function keeps its id. An `inout` write rests on what receives the
+field, so changing what is around that call keeps its id too. Neither does the
+id see a change in meaning that leaves the syntax the same, such as negating
+the condition around it. Copy the same reasons into the PR. Local `check.zsh`
+and the manual CI enforce this; without branch protection a merge made
+directly on GitHub is not stopped.
+
+| Warning | What to review |
+|---|---|
+| `stored-state`, `shared-state` | A new stored `var` in production, including one with observers. A var counts by where it is declared: a type member (also under `#if`, also in a type nested in a function) or a var at the top of a file. A local of a function, init, getter (implicit or spelled), setter or closure is not state (#363). Who owns it, when does it expire, and can an existing value supply it (#314)? |
+| `state-write` | More assignments or `inout` arguments involving `Core.state` or its members in a given file and function. Can an existing transition handle the operation? |
+| `possible-cycle` | A closure on the right of `object.member = …` refers to that object, possibly inside another closure. Check whether the object retains it and whether it is released on rejection as well as success. |
+| `duplicate-body` | Each copy of a whole function body with at least three statements and 50 tokens, found more than once. A copy in a place or of a function that the base does not have is new. Compare both locations before sharing logic. |
+
+The last two checks include test code. The parser compares syntax, without
+type or lifetime information. Renames can produce warnings. Aliases, indirect
+writes, implicit captures, reference cycles through other objects, and equivalent
+logic with different tokens can escape detection. These checks cannot prove
+that cleanup runs on every path. Keep the interrupted operation and normal
+control in the tests. See [the design principles](titiq_design_principles.md).
 
 ### Swift input tests
 
@@ -178,7 +470,7 @@ prove that a write actually took effect or that a callback still belongs
 to the same field. Cover those cases in regression tests.
 
 The [Swift state table](titiq_swift_input.md) is also
-[test input](../src/mac/swift_input/BUILD.bazel#L175-L199).
+[test input](../src/mac/swift_input/BUILD.bazel)（`generate_matrix_test`）.
 Changing only the linked document selects `generate_matrix_test` and `input_contract_test`
 ([#227](https://github.com/nissy/Titiq/issues/227)). The optimized test run
 enables `swift.enable_testing` for `@testable import` when it includes
@@ -192,10 +484,9 @@ bazelisk test --config=oss_macos --define=TITIQ_SWIFT_INPUT=1 -c opt \
   --features=swift.enable_testing //mac/swift_input:input_contract_test
 ```
 
-For changes to marked text, include `//mac/swift_input:mark_styles_test` in
-both commands. This separate test process compares the bridge's output with
-the system's IMK attributes. The Swift tests use fallback styles and simulated
-input fields. To check the Swift controller in
+For changes to marked text, `MarkLookTests` in `input_contract_test` compares
+the mark Swift builds and the bridge writes with the system's IMK attributes.
+Other Swift tests use simulated input fields. To check the Swift controller in
 TextEdit, [pass the selected package to the VM](titiq_vm.md#run-the-check).
 
 ## The two checkers
@@ -216,10 +507,28 @@ run. Session records the cause in `result.json` and `result.log`, and both
 tools keep the raw output in `output.txt` on a failure.
 
 **LiveEditor scenarios** (`scenarios/editor.json`) run in `//mac:live_editor_qa`.
-The [LiveEditor target](../src/mac/BUILD.bazel#L782-L815) links the Objective-C++
-controller even when the IME is built with `TITIQ_SWIFT_INPUT=1`. Record its
-results separately. For Swift, follow the [test mapping](titiq_swift_port.md)
-and [verify the selected build in real apps](titiq_swift_design.md#基本の仕上げから配布切替まで).
+The [LiveEditor target](../src/mac/BUILD.bazel)（`live_editor_qa_lib`） links one input controller
+per build. Use the same scenarios for both implementations. For example,
+
+```sh
+tools/titiq_verify/verify.zsh --editor-only --swift-input --only=save_after_next_key
+tools/titiq_verify/verify.zsh --editor-only --swift-input --no-build --jobs=4
+```
+
+The first command selects Swift with `--define=TITIQ_SWIFT_INPUT=1`. The runner
+checks the input controller of its private copy before starting any scenario,
+including with `--no-build`. Rebuild when switching implementations. The
+summary and each scenario's `input_controller` record the selection. Swift
+runs also compare `swift_keys` counted inside InputDriver with `keys_sent`.
+
+The Swift controller receives a local field in place of the IMK server. It
+uses the normal driver, session commands and rendering code with a local
+session and renderer. The editor's input source, keyboard layout and window
+are independent of the frontmost app. Saving tests write the editor's text to
+a temporary UTF-8 file and read it back. Use the [test mapping](titiq_swift_port.md)
+and [real apps](titiq_swift_design.md#基本の仕上げから配布切替まで) for OS callbacks,
+app-specific document access and saving, and actual window ordering.
+
 For learning across restarts, use [matching test profiles](titiq_quality.md#確定した本文と次回の候補を比べる)
 and compare [the committed range and learning decisions](titiq_architecture.md#同じ表記の学習方針だけを変える).
 
@@ -229,7 +538,29 @@ process only, so:
 
 - no input source is switched;
 - no permission prompt appears;
-- the installed IME is not involved.
+- the installed IME is not involved;
+- no tool, browser or other app is opened.
+
+Everything the IME opens through Launch Services, a tool, the error dialog
+or a link, goes through one launcher in `base/mac/mac_process.mm` (#282).
+The converter and renderer started through launchd are not part of it. A
+process opens nothing until its entry point enables launching: only the IME
+(`mac/main.mm`), the settings app (`MKInitialize`) and the tool apps
+(`MKStartTool`, for the error dialog) do. Tests and the LiveEditor never do,
+so a request there is refused and counted, and opens nothing even when a test
+forgot its fake. The log keeps only the application's file name or the URL's
+scheme. In the LiveEditor a refused request is a safety stop, like a shown
+window: it is never retried and ends the run.
+Tests check what would open with `FakeMacLauncher`
+(`base/mac/mac_process_testing.h`); none swizzles NSWorkspace.
+`tools/check_launch.zsh` fails `check.zsh` when code in the IME, the settings
+app, the LiveEditor or their tests calls an NSWorkspace or Launch Services
+opening API anywhere but that launcher, and when any file but those entry
+points names `EnableMacLaunching`, `MKInitialize`, `MKStartTool` or the Swift
+wrappers that call them. It looks for the NSWorkspace and Launch Services
+opening APIs by name; a selector built from a string, `NSTask` running `open`,
+or a SwiftUI text link is not caught. What the tool apps (`gui/mac_tools`) open
+themselves is outside it; the uninstaller opens nothing and is checked.
 
 The run keeps out of your way while you work on the Mac:
 
@@ -328,7 +659,11 @@ exact decision, the marked text, the window layout and what Enter commits.
 | --- | --- | --- |
 | Live on, finish typing | 肩がこる | 方がこる |
 | Live off, press Space | 肩がこる | 方がこる |
-| Select 方がこる and press Kana twice | 肩がこる | 方がこる |
+| Live on or off, select 方がこる, press Kana twice, then Space | 肩がこる | 方がこる |
+
+In the reconversion cases, Kana twice leaves the original 方がこる marked
+without opening candidates or starting a correction check. Space starts
+conversion and the check ([#154](https://github.com/nissy/Titiq/pull/154)).
 
 The existing `requires` cases still test the real model. To compare it on
 the host and a fresh VM, run these commands from the checkout root. Each
@@ -367,7 +702,7 @@ also check the document and the windows the input method draws.
   "config": {"live_conversion": true},
   "requires": ["zenz"],
   "width": 300,
-  "known_issue": {"why": "...", "checks": ["CandidateView does not cover the composition"]},
+  "known_issue": {"why": "...", "checks": ["first by itself: composition shows ありがとう"]},
   "steps": [
     {"type": "arigatpu"},
     {"key": "Space"},
@@ -388,22 +723,69 @@ These fields are optional:
   named `<name>.<variant>`.
 - In LiveEditor, `width` sets the editor width for wrapping and `user_words`
   supplies temporary dictionary entries as `[reading, word]` pairs.
-- `known_issue` applies to the LiveEditor only.
+- `known_issue` applies to the LiveEditor only. `why` says why, and
+  `checks` lists the failed expectations exactly as `result.json` reports
+  them (`what`, with the step label first). Each must be exactly one of the
+  scenario's own comparisons (#355): not a part of one, not one made twice
+  (give the steps different labels), and not a window, key or launch check.
+  A comparison made more than once, such as one inside `times` that runs
+  twice or more, cannot be a known issue: the scenario fails instead, never
+  hides it.
+- `toggle_pin` (LiveEditor only) chooses the candidate list's menu item for
+  the row showing that text, as the person would: it pins the candidate first
+  for its reading, or unpins it. The command is the one the menu captures,
+  and it reaches the input method through the renderer's receiver, as from
+  the renderer process. The list must be shown and offer the item. Since
+  this receiver is installed (#317), the Swift LiveEditor redraws a list it
+  still shows as the product does, instead of issuing it again each time.
 - In LiveEditor, `"zenz_response": {"target": "方がこる", "prefer": "肩"}`
   scores the given leading alternative higher when checking that exact
   conversion. Other targets get agreement. Replace `"prefer": "肩"` with
   `"wait_for_cancel": true` to exercise the real deadline. Set `zenz` in
   `config` and omit `"requires": ["zenz"]` for a scripted response.
-- `requires` (`["zenz"]`), `insert` and `wait_zenz` apply to both. In the
+- `requires` (`["zenz"]`), `insert` and `wait_zenz` apply to both.
+  `requires` lists known needs (only `zenz` so far), each once, in an array:
+  a string such as `"zenz"`, `["Zenz"]` or an empty list is a mistake (#355).
+  `repeat` and, in Session, `kana_twice` are whole numbers from 1 to 100,
+  as `times` is, written without a point (`2`, not `2.0`). In the
   session checker, `insert` sets the text the application reports before the
   cursor (there is no document), and `wait_zenz` sends Zenz's callbacks after
   their delay, as the input controller does, until Zenz has answered.
-- `"fast": true` on a `type` or `key` step (LiveEditor only) goes on to the
-  next step at once, as when the next key is already on its way; `pause`
+- LiveEditor waits for the controller to handle the posted keys, then for
+  a marker scheduled like the deferred candidate update (on the main queue
+  for Swift, a zero-delay timer for the legacy controller). It does
+  not wait for a timer due later, a Zenz reply or the panels' own delays
+  (the info list): the next key comes before them, as in quick typing. A wait
+  that runs out of time (4 s) fails the scenario and ends it, so that a key
+  still on its way never reaches the later steps.
+- `"fast": true` on a `type` or `key` step (LiveEditor only) posts its keys
+  without that wait, as when the next key is already on its way; `pause`
   then waits exactly that many seconds. Together they time a commit against
   what is still being worked out.
-- LiveEditor also supports `wait` to let the display settle, `capture` to
-  save an image and `select` to select the preceding UTF-16 units.
+- LiveEditor's `wait` waits until nothing is pending (no session command on
+  its timer and no Zenz check; the panels' own delays are not included),
+  then moves the engine's clock on that many seconds without waiting, so
+  that what the engine dates (learning, in whole seconds) sees the time
+  pass. Pending work that outlasts the number plus 4 s fails the scenario.
+  `wait_zenz` waits the same way, without moving the clock, and fails, ending
+  the scenario, when a key or Zenz's answer is still pending after that many
+  seconds.
+- LiveEditor's `{"client_window_level": <number> | "none" | "throw"}` sets how
+  the editor answers `windowLevel` from then on (by default it does not
+  answer). The check `"panel_levels": <base>` expects every shown renderer
+  panel at the levels for that candidate base: each shadow two below it, the
+  bodies from one below to two above (#282).
+- To type during a real Zenz check, LiveEditor's `{"hold_zenz": "<reading>"}`
+  (with `requires` `["zenz"]`) holds the first successful real answer for
+  that reading until the next `SEND_KEY` reaches the session, once.
+  `{"wait_zenz_held": seconds}` then waits until the keys are handled and that
+  check is held in progress, and fails the scenario if it never is. The
+  session still gives a check up at its own limit (300 ms of real time,
+  `kZenzLiveHoldMaxMsec`); a hold past it ends the scenario as a failure, not a
+  pass. Do not use `pause` for this: the real check ends in milliseconds
+  ([#293](https://github.com/nissy/Titiq/issues/293)).
+- LiveEditor also supports `capture` to save an image and `select` to select
+  the preceding UTF-16 units.
 - In Session, `{"kana_twice": 1}` sends the script switch command once.
   In LiveEditor, send the actual `Kana` key twice to exercise the controller.
 
@@ -446,6 +828,32 @@ contain at least one Session check. An empty `check` object or a scenario
 with only LiveEditor checks fails before the session starts. A missing
 optional Zenz runtime can skip a valid scenario. An unknown check fails.
 
+Each LiveEditor scenario must make at least one comparison of its own; the
+window, key and launch checks every scenario gets do not count, and neither
+does a check that compares nothing, such as `below` with nothing to place. A
+scenario that compares nothing (no check, or an empty `check`) fails. So does
+a step with a name the step does not read, such as a misspelled `chek`, a
+scenario field that the checker does not read, such as a misspelled `require`
+or a LiveEditor-only field in a Session scenario, `"times"`, `"repeat"` or
+`"kana_twice"` that is not a whole number from 1 to 100 (its steps or keys
+would never run, nor have their names read, or would not end), `"times"`
+without a nonempty `steps`, a step (nested ones too) that is not an object, a value a check does not take (such as
+`status_tag: true`), a `requires` that is not an
+array of known needs, each once, a `known_issue` whose checks are not each
+exactly one comparison the scenario made, an empty `variants` (the scenario would not run at all), an empty
+`candidates_start`, and an unknown check. `comment` is the one name kept for
+notes, and `description` for the scenario. Session refuses such scenarios the
+same way, before it starts, except an empty `candidates_start`, which fails
+when it is compared. Both checkers print line breaks in a value or a scenario name as `\n`,
+so that each verdict stays on its own line for verify.zsh to count (#317).
+These are mistakes in the scenario: `known_issue` cannot hide them, and they
+end with status 2, so a parallel run does not retry them (#313). Session has
+no process per scenario: it reports them as `FAIL`, with the mistake as the
+reason, before the session starts. Either run then ends with 1, or 4 after a
+safety stop. A `known_issue` check that was not reached, because the
+scenario stopped early on a timeout or an exception, is not a mistake: the
+scenario keeps that failure and its retry.
+
 With a mixed check such as `{"check":{"marked":"あ","text":"あ"}}`, Session
 compares `marked` and reports `text` as omitted in the summary and
 `result.log`. In `result.json`, `checks` contains only the comparisons
@@ -458,6 +866,7 @@ LiveEditor rejects checks it does not support.
 | `marked` | ✓ | ✓ | The composition reads exactly this. |
 | `marked_seen`, `never_marked` | | ✓ | The composition showed or never showed this spelling since the previous check. |
 | `committed` | ✓ | | This text was committed by the step. |
+| `saved_text` | | ✓ | The UTF-8 file read back from the scenario directory equals this text. |
 | `text`, `text_suffix` | | ✓ | The whole document is, or ends with, this. |
 | `correction` | ✓ | ✓ | Each entry is part of a reported correction `<typed reading>><corrected reading>:<type>`. `[]` means no correction. |
 | `focused` | ✓ | ✓ | The focused candidate is this. |
@@ -471,12 +880,15 @@ LiveEditor rejects checks it does not support.
 | `status_tag` | | ✓ | `false` only: no state tag is on screen (the input panel no longer has one). |
 | `ruby` | | ✓ | `null` means no ruby window is shown; a string means the ruby window shows exactly that text. |
 | `reading_focus` | | ✓ | The highlighted part of the visible reading is exactly this text. |
+| `reading_cut` | | ✓ | `true`: the reading has "…" and the window is half as wide as the display. `false`: the whole reading is in a narrower window (#416). |
 | `reading_dividers` | | ✓ | The reading has a vertical bar at each segment boundary. An empty string means there are no dividers. |
 | `wrapped` | | ✓ | The composition spans more than one line (`true`) or one line (`false`). |
 | `layout` | | ✓ | Every window is on screen, nothing covers the composition, and the ruby sits beside the first or last line. |
 | `below` | | ✓ | While composing, any visible panels sit below the last line. |
 | `reading` | ✓ | | The reading being composed (the segments' keys) is exactly this. |
 | `zenz_reason` | | ✓ | The check has finished with exactly this reason, such as `zenz_verify_space_timeout`. |
+| `panel_levels` | | ✓ | Every shown renderer panel and shadow is at the levels for this candidate base (`renderer/mac/mac_window_levels.h`). |
+| `zenz_held_until_key` | | ✓ | The answer held by `hold_zenz` was released by a key that arrived while the session still showed the check pending, not by a cancel, a stop or a key after the session gave the check up. |
 | `zenz_settled` | ✓ | ✓ | No check is pending. `true` requires a known decision after a reply. `false` expects no confirmed answer, including skips, cancellation and timeouts. |
 
 In LiveEditor, `known_issue` lists checks that are known to fail today. The scenario reports

@@ -4,50 +4,25 @@
 import Testing
 @testable import TitiqInput
 
-extension CoreRig {
-    func resolve(_ query: RecoveryQuery) -> RecoveryResult {
-        if document.secure {
-            guard query.protection == .protected else { return .interrupted }
-            return HostAdapter.resolveProtectedMark(document.underline, query: query)
-        }
-        let sender = document
-        return host.recover(query, client: DocumentClient(sender)) {
-            self.document === sender && !sender.secure
-        }
-    }
-}
-
-// Cases from mozc_imk_input_controller_test.mm at 1c4a350f6. All host
-// edits below use UTF-16 positions independently of the IMK range report.
+// Cases from mozc_imk_input_controller_test.mm at 1c4a350f6.
 @MainActor
-struct InterruptedTests {
-    private var failed: Reply { scriptedReply(consumed: nil, sent: false, error: .restoreFailed) }
-
-    private func interrupted(_ live: Bool, moved: Range<Int>? = nil) throws -> CoreRig {
+struct InterruptedTests: InterruptedFixture {
+    // #259: hiding the window of an interrupted mark keeps its edit, so a
+    // stated writing direction lasts for the key that resumes it.
+    @Test(arguments: [false, true])
+    func interruptedMarkHidesUnderItsEdit(live: Bool) throws {
         let rig = try CoreRig(live: live)
         try rig.key(.character, scriptedReply("きょうは"))
-        rig.clearLog()
-        rig.duringSend = { driver in
-            driver.document.secure = true
-            if let moved {
-                driver.document.mark = nil
-                driver.document.selection = moved
-            }
-        }
-        let answer = try rig.key(.return, failed)
-        try #require(answer == .consumed)
-        try #require(rig.document.text == "前きょうは後")
-        try #require(rig.document.mark == (moved == nil ? 1..<5 : nil))
-        try #require(rig.requests.count == 1)
-        try #require(rig.writes.isEmpty)
-        try #require(rig.document.textReads == 0)
-        try #require(rig.core.candidate == nil)
-        rig.clearLog()
-        return rig
+        let edit = try #require(rig.core.phase.mark?.version.edit)
+        rig.display.edits = []
+        rig.duringSend = { $0.document.secure = true }
+        try #require(try rig.key(.return, failed) == .consumed)
+        try #require(rig.document.mark == 1..<5)
+        #expect(rig.display.edits == [edit])
     }
 
     @Test(arguments: [false, true])
-    func FailedReplayRetriesOnlyTheNewCharacter(live: Bool) throws {
+    func failedReplayRetriesOnlyTheNewCharacter(live: Bool) throws {
         let rig = try CoreRig(live: live)
         try rig.key(.character, scriptedReply("きょうは"))
         rig.clearLog()
@@ -59,40 +34,40 @@ struct InterruptedTests {
     }
 
     @Test(arguments: [false, true])
-    func FailedReplayKeepsInterruptedMarksInTwoFields(live: Bool) throws {
+    func failedReplayKeepsInterruptedMarksInTwoFields(live: Bool) throws {
         let rig = try interrupted(live)
-        let a = rig.document
-        let b = FakeDocument("別の欄", selection: 2..<2)
-        try rig.activate(b)
+        let first = rig.document
+        let second = FakeDocument("別の欄", selection: 2..<2)
+        try rig.activate(second)
         try rig.key(.character, scriptedReply("あす"))
         rig.duringSend = { $0.document.secure = true }
         try rig.key(.return, failed)
-        let reads = (a.selectedRangeReads, b.selectedRangeReads)
-        try #require(a.mark == 1..<5)
-        try #require(b.mark == 2..<4)
-        try rig.activate(a)
+        let reads = (first.selectedRangeReads, second.selectedRangeReads)
+        try #require(first.mark == 1..<5)
+        try #require(second.mark == 2..<4)
+        try rig.activate(first)
         rig.clearLog()
         try rig.key(.character, scriptedReply("あ"))
         #expect(rig.requests.map(\.context.text) == [.protected])
-        #expect(a.text == "前きょうはあ後")
-        #expect(a.mark == 5..<6)
-        #expect(b.text == "別のあす欄")
-        #expect(b.mark == 2..<4)
-        try rig.activate(b)
+        #expect(first.text == "前きょうはあ後")
+        #expect(first.mark == 5..<6)
+        #expect(second.text == "別のあす欄")
+        #expect(second.mark == 2..<4)
+        try rig.activate(second)
         rig.clearLog()
         try rig.key(.character, scriptedReply("い"), character: "i")
         #expect(rig.requests.map(\.context.text) == [.protected])
-        #expect(a.text == "前きょうはあ後")
-        #expect(a.mark == 5..<6)
-        #expect(b.text == "別のあすい欄")
-        #expect(b.mark == 4..<5)
-        #expect(a.selectedRangeReads == reads.0)
-        #expect(b.selectedRangeReads == reads.1)
-        #expect(a.textReads + b.textReads == 0)
+        #expect(first.text == "前きょうはあ後")
+        #expect(first.mark == 5..<6)
+        #expect(second.text == "別のあすい欄")
+        #expect(second.mark == 4..<5)
+        #expect(first.selectedRangeReads == reads.0)
+        #expect(second.selectedRangeReads == reads.1)
+        #expect(first.protectedReads + second.protectedReads == 0)
     }
 
     @Test(arguments: [false, true], [false, true])
-    func FailedReplayDoesNotMoveAnUnreportedCaretBackToTheMark(live: Bool, hidden: Bool) throws {
+    func failedReplayDoesNotMoveAnUnreportedCaretBackToTheMark(live: Bool, hidden: Bool) throws {
         let caret = hidden ? 6..<6 : 2..<2
         let rig = try interrupted(live, moved: caret)
         rig.document.secure = false
@@ -105,16 +80,14 @@ struct InterruptedTests {
         #expect(rig.document.text == "前きょうは後")
         #expect(rig.document.selection == caret)
     }
-}
 
-extension InterruptedTests {
     @Test(arguments: [false, true], [false, true])
-    func FailedReplayDuringModeSwitchPreservesTheDisplayedText(live: Bool, direct: Bool) throws {
+    func failedReplayDuringModeSwitchPreservesTheDisplayedText(live: Bool, direct: Bool) throws {
         let rig = try CoreRig(live: live)
         try rig.key(.character, scriptedReply("きょうは"))
         rig.clearLog()
         let mode: InputMode = direct ? .direct : .fullKatakana
-        rig.nextModeReply = failed
+        rig.converter.nextModeReply = failed
         try rig.notify(.mode(rig.owner, mode))
         #expect(rig.requests.count == 1)
         #expect(rig.core.mode == mode)
@@ -124,393 +97,106 @@ extension InterruptedTests {
         #expect(rig.core.candidate == nil)
     }
 
-    @Test(arguments: [false, true])
-    func FailedReplayKeepsTextChangedInsideTheApplicationsMark(live: Bool) throws {
-        enum Report { case normal, atCaret, hidden, extended, missingStart }
-        let rows: [(Report, Int, Int)] = [
-            (.normal, 2, 2), (.atCaret, 2, 2), (.atCaret, 1, 2), (.atCaret, 1, 1),
-            (.normal, 0, 0), (.hidden, 2, 2), (.extended, 2, 2), (.missingStart, 2, 2)
+    private enum OrphanState { case marked, moved, selected, otherField, rewritten, shifted, refused }
+
+    // What happens to the field, protected or not, between the failed replay
+    // and the next key; the text once "あ" is typed, and where it starts.
+    private struct Orphan {
+        let state: OrphanState, expected: String, start: Int
+        var secure = [false, true]
+
+        static let rows = [
+            Orphan(state: .marked, expected: "前きょうはあ後", start: 5),
+            Orphan(state: .moved, expected: "前きょうは後あ", start: 6),
+            Orphan(state: .selected, expected: "前きょうはあ", start: 5),
+            Orphan(state: .otherField, expected: "別あの欄", start: 1),
+            Orphan(state: .rewritten, expected: "前あしたはあ後", start: 5, secure: [false]),
+            Orphan(state: .shifted, expected: "前追きょうはあ後", start: 6, secure: [false]),
+            Orphan(state: .refused, expected: "前きょうはあ後", start: 5, secure: [true])
         ]
-        for (report, requested, actual) in rows {
-            let doc = FakeDocument("前後段")
-            let rig = try CoreRig(doc, live: live)
-            if report == .missingStart { doc.reportedSelection = .unavailable }
-            try rig.key(.character, scriptedReply("日本", preeditCursor: UInt32(requested)))
-            doc.reportedSelection = nil
-            let position = (1 + actual)..<(1 + actual)
-            doc.selection = position
-            if report == .atCaret { doc.reportedMark = .reportedMark(location: 1 + actual, length: 2) }
-            if report == .hidden { doc.reportedMark = .unavailable }
-            let updated = report == .extended ? "東京駅" : "東京"
-            rig.duringSend = { _ in
-                try doc.replace(updated, at: 1..<3, cursor: requested..<requested)
-                doc.selection = position
+        var moved: Range<Int>? {
+            switch state {
+            case .moved: 6..<6
+            case .selected: 5..<6
+            default: nil
             }
-            try rig.key(.return, failed)
+        }
+    }
+
+    private func change(_ state: OrphanState, _ rig: CoreRig) throws {
+        let doc = rig.document
+        switch state {
+        case .otherField:
+            let field = FakeDocument("別の欄")
+            field.secure = doc.secure
+            try rig.activate(field)
+        case .rewritten: try doc.replace("あしたは", at: 1..<5, cursor: 4..<4)
+        case .shifted:
+            try doc.replace("追", at: 1..<1)
+            doc.mark = 2..<6
+            doc.selection = 2..<2
+        case .refused:
+            doc.reportedMark = .unavailable
+            let answer = try rig.drive(.key(rig.owner, .character), reply: nil, then: nil)
+            #expect(answer == .passThrough)
+            #expect(rig.requests.isEmpty)
+            #expect(rig.writes.isEmpty)
+            #expect(doc.text == "前きょうは後")
+            #expect(doc.mark == 1..<5)
             doc.reportedMark = nil
-            #expect(doc.text == "前" + updated + "後段")
-            #expect(doc.mark == nil)
-            // The client still reported a nonempty span after insertion.
-            // Keep the proof obligation until the next observation.
-            if report == .atCaret {
-                guard case .recovering = rig.core.phase else { Issue.record("Lost unverified mark"); continue }
-            } else {
-                #expect(rig.core.phase.mark == nil)
-            }
-            try rig.key(.character, scriptedReply("う"), character: "u")
-            #expect(doc.text == "前" + updated + "う後段")
-            let end = 1 + updated.utf16.count
-            #expect(doc.mark == end..<(end + 1))
-        }
-    }
-
-    @Test(arguments: [false, true])
-    func FailedReplayFollowsAMarkMovedByTheApplication(live: Bool) throws {
-        let doc = FakeDocument("前後段")
-        let rig = try CoreRig(doc, live: live)
-        try rig.key(.character, scriptedReply("日本"))
-        rig.duringSend = { _ in
-            try doc.replace("追東京", at: 1..<3)
-            doc.mark = 2..<4
-            doc.selection = 3..<3
-        }
-        try rig.key(.return, failed)
-        #expect(doc.mark == nil)
-        #expect(doc.text == "前追東京後段")
-        doc.selection = 6..<6
-        try rig.key(.character, scriptedReply(commit: "う"))
-        #expect(doc.text == "前追東京後段う")
-    }
-
-    @Test(arguments: [false, true])
-    func FailedReplayDoesNotReadPastAnUnknownCaret(live: Bool) throws {
-        let doc = FakeDocument("前後段")
-        doc.reportedSelection = .unavailable
-        let rig = try CoreRig(doc, live: live)
-        try rig.key(.character, scriptedReply("日本"))
-        doc.reportedMark = .reportedMark(location: 3, length: 2)
-        try rig.key(.return, failed)
-        #expect(doc.textReads == 0)
-        #expect(doc.mark == nil)
-        doc.reportedMark = nil
-        doc.reportedSelection = nil
-        doc.selection = 5..<5
-        try rig.key(.character, scriptedReply(commit: "う"))
-        #expect(doc.text == "前日本後段う")
-    }
-
-    @Test(arguments: [false, true], [false, true])
-    func FailedReplayLeavesAChangedSelectionOrCaretAlone(live: Bool, submit: Bool) throws {
-        for position in [5..<7, 7..<7] {
-            for hidden in [false, true] {
-                let doc = FakeDocument("前後段")
-                let rig = try CoreRig(doc, live: live)
-                try rig.key(.character, scriptedReply("きょうは"))
-                rig.clearLog()
-                rig.duringSend = { _ in
-                    doc.mark = nil
-                    doc.selection = position
-                    if hidden {
-                        doc.reportedMark = .unavailable
-                        doc.readable = false
-                    }
-                }
-                if submit {
-                    try rig.notify(.submit(rig.owner), reply: failed)
-                } else {
-                    try rig.key(.character, failed, character: "i")
-                }
-                #expect(rig.requests.count == 1)
-                #expect(rig.writes.isEmpty)
-                #expect(doc.text == "前きょうは後段")
-                #expect(doc.selection == position)
-                #expect(doc.mark == nil)
-                if hidden {
-                    guard case .recovering = rig.core.phase else { Issue.record("Lost hidden mark"); continue }
-                    doc.reportedMark = nil
-                    doc.readable = true
-                    try rig.key(.character, scriptedReply("う"), character: "u")
-                    #expect(doc.text == (position.isEmpty ? "前きょうは後段う" : "前きょうはう"))
-                } else {
-                    #expect(rig.core.phase.mark == nil)
-                }
-            }
+        case .marked, .moved, .selected: break
         }
     }
 
     @Test(arguments: [false, true], [false, true])
-    func FailedReplayDoesNotReinsertAnAlreadyProtectedMark(live: Bool, selected: Bool) throws {
-        let position = selected ? 5..<7 : 7..<7
-        let doc = FakeDocument("前後段")
-        let rig = try CoreRig(doc, live: live)
-        try rig.key(.character, scriptedReply("きょうは"))
-        rig.clearLog()
-        let reads = doc.selectedRangeReads
-        doc.secure = true
-        rig.duringSend = { _ in
-            doc.mark = nil
-            doc.selection = position
-        }
-        let answer = try rig.key(.return, failed)
-        #expect(answer == .consumed)
-        #expect(rig.requests.map(\.context.text) == [.protected])
-        #expect(rig.writes.isEmpty)
-        #expect(doc.selectedRangeReads == reads)
-        #expect(doc.textReads == 0)
-        #expect(doc.text == "前きょうは後段")
-        #expect(doc.selection == position)
-        #expect(doc.mark == nil)
-    }
-
-    @Test(arguments: [false, true])
-    func FailedReplayDoesNotReadOrEditAfterSecureInputStarts(live: Bool) throws {
-        let rig = try CoreRig(live: live)
-        try rig.key(.character, scriptedReply("きょうは"))
-        rig.clearLog()
-        rig.duringSend = { $0.document.secure = true }
-        let answer = try rig.key(.character, failed, character: "i")
-        #expect(answer == .consumed)
-        #expect(rig.requests.count == 1)
-        #expect(rig.document.textReads == 0)
-        #expect(rig.writes.isEmpty)
-        #expect(rig.document.text == "前きょうは後")
-        #expect(rig.document.mark == 1..<5)
-    }
-
-    @Test(arguments: [false, true], [false, true])
-    func ProtectedReturnCannotReplaceAnUnverifiableMark(live: Bool, unsupported: Bool) throws {
-        let doc = FakeDocument()
-        let rig = try CoreRig(doc, live: live)
-        try rig.key(.character, scriptedReply("きょう"))
-        try rig.deactivate()
-        try doc.replace("あした", cursor: 3..<3)
-        let reads = doc.selectedRangeReads
-        doc.secure = true
-        if unsupported { doc.capabilities.remove(.explicitReplacement) } else { rig.nextWriteApplies = false }
-        rig.clearLog()
-        try rig.activate(doc)
-        let answer = try rig.drive(.key(rig.owner, .character), reply: nil, then: nil)
-        #expect(answer == .passThrough)
-        #expect(rig.log.filter { $0 == .reset || $0 == .key } == [.reset])
-        #expect(rig.writes.count == (unsupported ? 0 : 1))
-        #expect(doc.text == "前あした後")
-        #expect(doc.mark == 1..<4)
-        #expect(doc.selectedRangeReads == reads)
-        #expect(doc.textReads == 0)
-    }
-}
-
-extension InterruptedTests {
-    enum Host: CaseIterable {
-        case select, end, inside, secure, noSelection, noText, unsupported
-        case moved, rewritten, newMark, changeBeforeSend, changeDuringCheck, lostSupport, reactivate
-        case oldMark, oldMarkAtEnd, oldMarkMoves, markEnded, otherMark, endReport
-    }
-
-    @Test(arguments: [false, true], Host.allCases.filter { $0 != .reactivate })
-    func ReturningToASeparateSelectionRequiresAnExplicitTarget(live: Bool, host: Host) throws {
-        try checkSeparateSelection(live: live, host: host)
-    }
-
-    fileprivate func checkSeparateSelection(live: Bool, host: Host) throws {
-        let marks = host == .select || host == .end ? [false, true] : [host != .markEnded]
-        for stillMarked in marks {
-            let doc = FakeDocument()
-            let rig = try CoreRig(doc, live: live)
-            rig.viaHost = true
-            try rig.key(.character, scriptedReply("きょう"))
-            try rig.deactivate()
-            let old = host == .oldMark || host == .oldMarkAtEnd || host == .oldMarkMoves
-            if !old && host != .otherMark && host != .endReport { doc.reportedMark = .unavailable }
-            if host == .otherMark { doc.mark = 4..<5 }
-            if host == .endReport { doc.reportedMark = .reportedMark(location: 4, length: 3) }
-            if !stillMarked { doc.mark = nil }
-            let priorMark = doc.mark
-            let atEnd = host == .end || host == .oldMarkAtEnd
-            let selected = host == .inside ? 2..<2 : atEnd ? 5..<5 : 4..<5
-            doc.selection = selected
-            if host == .noSelection { doc.reportedSelection = .unavailable }
-            if host == .noText { doc.readable = false }
-            if host == .unsupported { doc.capabilities.remove(.explicitReplacement) }
-            doc.secure = host == .secure
-            let reads = doc.selectedRangeReads
-            let body = doc.textReads
-            let apply = [Host.select, .end, .oldMark, .oldMarkAtEnd, .endReport].contains(host)
-            let stale = [Host.moved, .rewritten, .newMark, .changeDuringCheck, .lostSupport, .reactivate,
-                         .oldMarkMoves, .markEnded].contains(host)
-            rig.clearLog()
-            try rig.activate(doc)
-            let changeDuringMarkQuery: CoreRig.Hook = { driver in
-                doc.onMarkRead = {
-                    doc.onMarkRead = nil
-                    #expect(driver.log.contains(.key) == (host == .changeDuringCheck))
-                    do {
-                        try doc.replace("新", at: selected)
-                        doc.mark = priorMark
-                        doc.selection = 5..<5
-                    } catch { Issue.record(error) }
-                }
-            }
-            if host == .changeBeforeSend { rig.beforeTypingCheck = changeDuringMarkQuery }
-            rig.duringSend = { driver in
-                switch host {
-                case .moved: doc.selection = 5..<5
-                case .rewritten:
-                    try doc.replace("新", at: selected)
-                    doc.mark = priorMark
-                    doc.selection = selected
-                case .changeDuringCheck: try changeDuringMarkQuery(driver)
-                case .lostSupport: doc.capabilities.remove(.explicitReplacement)
-                case .reactivate: try driver.activate(doc)
-                case .markEnded: doc.reportedMark = nil
-                case .newMark, .oldMarkMoves:
-                    doc.reportedMark = nil
-                    doc.mark = selected
-                default: break
-                }
-            }
-            let answer = try rig.drive(.key(rig.owner, .character),
-                                       reply: apply || stale ? scriptedReply("い") : nil, then: nil)
-            #expect(answer == (apply || stale || host == .changeBeforeSend ? .consumed : .passThrough))
-            #expect(rig.log.filter { $0 == .reset }.count == (stale ? 2 : 1))
-            #expect(rig.log.filter { $0 == .key }.count == (apply || stale ? 1 : 0))
-            #expect(!rig.log.contains(.commit))
-            if apply {
-                let range = try #require(DocumentRange(location: selected.lowerBound, length: selected.count))
-                #expect(rig.writes.map(\.target) == [.selection(range)])
-                #expect(doc.text == (atEnd ? "前きょう後い" : "前きょうい"))
-                #expect(doc.mark == selected.lowerBound..<(selected.lowerBound + 1))
-                #expect(rig.core.phase.mark?.text == "い")
-            } else {
-                #expect(rig.writes.isEmpty)
-                let changed = host == .changeBeforeSend || host == .changeDuringCheck
-                #expect(doc.text == (host == .rewritten || changed ? "前きょう新" : "前きょう後"))
-                #expect(doc.mark == (host == .newMark || host == .oldMarkMoves ? selected : priorMark))
-                #expect(doc.selection == (host == .moved || changed ? 5..<5 : selected))
-            }
-            if doc.secure {
-                #expect(doc.selectedRangeReads == reads)
-                #expect(doc.textReads == body)
-            }
-        }
-    }
-
-    @Test(arguments: [false, true], [false, true])
-    func FailedReplayKeepsOrphanedMarkThroughTheNextKey(live: Bool, commit: Bool) throws {
-        enum State { case marked, moved, selected, otherField, rewritten, shifted, refused }
-        let rows: [(State, String, Int)] = [
-            (.marked, "前きょうはあ後", 5), (.moved, "前きょうは後あ", 6), (.selected, "前きょうはあ", 5),
-            (.otherField, "別あの欄", 1), (.rewritten, "前あしたはあ後", 5),
-            (.shifted, "前追きょうはあ後", 6), (.refused, "前きょうはあ後", 5)
-        ]
-        for (state, expected, start) in rows {
-            for secure in [false, true] {
-                if secure && (state == .rewritten || state == .shifted) { continue }
-                if !secure && state == .refused { continue }
-                let moved = state == .moved ? 6..<6 : state == .selected ? 5..<6 : nil
-                let rig = try interrupted(live, moved: moved)
+    func failedReplayKeepsOrphanedMarkThroughTheNextKey(live: Bool, commit: Bool) throws {
+        for row in Orphan.rows {
+            for secure in row.secure {
+                let rig = try interrupted(live, moved: row.moved)
                 let doc = rig.document
                 let reads = doc.selectedRangeReads
                 doc.secure = secure
-                switch state {
-                case .otherField:
-                    let field = FakeDocument("別の欄")
-                    field.secure = secure
-                    try rig.activate(field)
-                case .rewritten: try doc.replace("あしたは", at: 1..<5, cursor: 4..<4)
-                case .shifted:
-                    try doc.replace("追", at: 1..<1)
-                    doc.mark = 2..<6
-                    doc.selection = 2..<2
-                case .refused:
-                    doc.reportedMark = .unavailable
-                    let answer = try rig.drive(.key(rig.owner, .character), reply: nil, then: nil)
-                    #expect(answer == .passThrough)
-                    #expect(rig.requests.isEmpty)
-                    #expect(rig.writes.isEmpty)
-                    #expect(doc.text == "前きょうは後")
-                    #expect(doc.mark == 1..<5)
-                    doc.reportedMark = nil
-                default: break
-                }
+                try change(row.state, rig)
                 rig.clearLog()
                 let target = rig.document
-                let response = commit ? scriptedReply(commit: "あ") : scriptedReply("あ")
-                try rig.key(.character, response)
+                try rig.key(.character, commit ? scriptedReply(commit: "あ") : scriptedReply("あ"))
                 #expect(rig.requests.count == 1)
-                #expect(target.text == expected)
-                #expect(target.mark == (commit ? nil : start..<(start + 1)))
+                #expect(target.text == row.expected)
+                #expect(target.mark == (commit ? nil : row.start..<(row.start + 1)))
                 if secure {
                     #expect(rig.requests.map(\.context.text) == [.protected])
                     #expect(doc.selectedRangeReads == reads)
-                    #expect(target.textReads == 0)
+                    #expect(target.protectedReads == 0)
                     if doc !== target { #expect(target.selectedRangeReads == 0) }
                 }
-                if moved != nil || doc !== target {
+                if row.moved != nil || doc !== target {
                     #expect(rig.log.filter { $0 == .commit }.count == (commit ? 1 : 0))
                 }
                 if doc !== target {
                     #expect(doc.text == "前きょうは後")
-                    if commit {
-                        try rig.activate(doc)
-                        try rig.key(.character, response)
-                        #expect(rig.log.filter { $0 == .key }.count == 2)
-                        #expect(doc.text == "前きょうはあ後")
-                        #expect(doc.mark == nil)
-                        #expect(target.text == expected)
-                        if secure {
-                            #expect(doc.selectedRangeReads == reads)
-                            #expect(doc.textReads == 0)
-                        }
-                    }
+                    if commit { try checkReturn(to: doc, rig, reads: reads, leaving: row.expected) }
                 }
             }
         }
     }
-}
 
-extension InterruptedTests {
-    @Test(arguments: [false, true])
-    func FailedReplayKeepsTextWhenTheApplicationCannotReportItsMark(live: Bool) throws {
-        enum Report { case normal, missingRange, missingText, missingBoth, atCaret }
-        enum Action { case enter, select, toggle, submit }
-        let cases: [(Report, Int)] = [(.normal, 4), (.missingRange, 4), (.missingText, 4),
-                                      (.atCaret, 4), (.missingBoth, 4), (.missingRange, 2), (.missingBoth, 2)]
-        for (report, cursor) in cases {
-            for action in [Action.enter, .select, .toggle, .submit] {
-                let doc = FakeDocument()
-                let rig = try CoreRig(doc, live: live)
-                let page = samplePage(.conversion, ["きょうは", "今日は"], focus: 0)
-                try rig.key(.character, scriptedReply("きょうは", candidates: page, preeditCursor: UInt32(cursor)))
-                if report == .missingRange || report == .missingBoth { doc.reportedMark = .unavailable }
-                if report == .missingText || report == .missingBoth { doc.readable = false }
-                if report == .atCaret { doc.reportedMark = .reportedMark(location: 1 + cursor, length: 4) }
-                rig.clearLog()
-                switch action {
-                case .enter: try rig.key(.return, failed)
-                case .select:
-                    let (token, list, _) = try #require(rig.page)
-                    let row = CandidateAction(list: list, kind: .select, category: .conversion, id: 1, value: "今日は")
-                    try rig.notify(.candidate(token, row), reply: failed)
-                case .toggle:
-                    try rig.key(.kana)
-                    try rig.key(.kana, failed)
-                    #expect(rig.log.contains(.toggle))
-                case .submit: try rig.notify(.submit(rig.owner), reply: failed)
-                }
-                #expect(rig.requests.count == 1)
-                #expect(doc.text == "前きょうは後")
-                doc.reportedMark = nil
-                doc.readable = true
-                try rig.key(.character, scriptedReply("う"), character: "u")
-                #expect(doc.text == "前きょうはう後")
-                #expect(doc.mark == 5..<6)
-            }
+    // Back in the first field, the next commit goes after its kept mark.
+    private func checkReturn(to doc: FakeDocument, _ rig: CoreRig, reads: Int, leaving text: String) throws {
+        let other = rig.document
+        try rig.activate(doc)
+        try rig.key(.character, scriptedReply(commit: "あ"))
+        #expect(rig.log.filter { $0 == .key }.count == 2)
+        #expect(doc.text == "前きょうはあ後")
+        #expect(doc.mark == nil)
+        #expect(other.text == text)
+        if doc.secure {
+            #expect(doc.selectedRangeReads == reads)
+            #expect(doc.protectedReads == 0)
         }
     }
 
     @Test(arguments: [false, true])
-    func FailedReplayFinishesTheMarkOnceBeforeOtherActions(live: Bool) throws {
+    func failedReplayFinishesTheMarkOnceBeforeOtherActions(live: Bool) throws {
         enum Action { case submit, direct, eisu, modifier }
         for action in [Action.submit, .direct, .eisu, .modifier] {
             let rig = try interrupted(live)
@@ -536,14 +222,14 @@ extension InterruptedTests {
             #expect(doc.mark == nil)
             #expect(doc.text == "前きょうは後")
             #expect(doc.selectedRangeReads == reads)
-            #expect(doc.textReads == 0)
+            #expect(doc.protectedReads == 0)
             #expect(rig.core.phase.mark == nil)
             #expect(rig.core.candidate == nil)
         }
     }
 
     @Test(arguments: [false, true])
-    func FailedReplayPreservesTheMarkBeforeTheNextKey(live: Bool) throws {
+    func failedReplayPreservesTheMarkBeforeTheNextKey(live: Bool) throws {
         try checkReplay(live: live, changed: false)
     }
 
@@ -567,135 +253,6 @@ extension InterruptedTests {
             #expect(rig.document.text == "前きょうは後う")
         }
     }
-
-    @Test(arguments: [false, true])
-    func FailedReplayStopsWhenProtectionStartsDuringCaretRead(live: Bool) throws {
-        let doc = FakeDocument("前後段")
-        let rig = try CoreRig(doc, live: live)
-        try rig.key(.character, scriptedReply("きょうは"))
-        rig.clearLog()
-        guard case .perform(.observe(let token)) = rig.step(.key(rig.owner, .character)) else {
-            throw CoreRig.Failure.unexpectedCommand
-        }
-        // A protection transition revokes the selection before dispatch.
-        doc.secure = true
-        guard case .perform(.send(let request)) = rig.step(.observed(token, .changed)),
-              case .key = request.kind, rig.core.beginRequest(request) else {
-            throw CoreRig.Failure.unexpectedCommand
-        }
-        #expect(request.context.text == .protected)
-        doc.mark = nil
-        doc.selection = 5..<7
-        let result = rig.accept(failed, for: request, protection: .protected)
-        let answer = try rig.drive(result, reply: nil, then: nil)
-        #expect(answer == .consumed)
-        #expect(doc.text == "前きょうは後段")
-        #expect(doc.selection == 5..<7)
-        #expect(doc.mark == nil)
-        #expect(doc.textReads == 0)
-        #expect(rig.writes.isEmpty)
-        #expect(!rig.log.contains(.check))
-    }
-
-    @Test(arguments: [false, true])
-    func FailedReplayLeavesANewerEditDuringMarkLookupAlone(live: Bool) throws {
-        let rig = try interrupted(live)
-        let doc = rig.document
-        let reads = doc.selectedRangeReads
-        guard case .perform(.observe(let token)) = rig.step(.key(rig.owner, .character)),
-              case .perform(.recover(let verified, let query)) = rig.step(.observed(token, doc.observation))
-        else { throw CoreRig.Failure.unexpectedCommand }
-        let previous = rig.resolve(query)
-        doc.mark = nil
-        try rig.key(.character, scriptedReply("新"))
-        guard case .finish(.consumed) = rig.step(.recovered(verified, previous))
-        else { throw CoreRig.Failure.noKeyAnswer }
-        #expect(rig.requests.count == 1)
-        #expect(doc.text == "前きょうは新後")
-        #expect(doc.mark == 5..<6)
-        #expect(rig.core.phase.mark?.text == "新")
-        #expect(!rig.log.contains(.commit))
-        #expect(doc.selectedRangeReads == reads)
-        #expect(doc.textReads == 0)
-    }
-}
-
-extension InterruptedTests {
-    // The successful protected rows of ReturningWithAMarkResumesOnlyTheSameReading.
-    // A replacement-capable client must finish even an edited mark without
-    // disclosing it to the IME or replacing it with its former spelling.
-    @Test(arguments: [false, true], [false, true])
-    func protectedReturnEndsOnlyTheOriginalMark(live: Bool, changed: Bool) throws {
-        let rig = try CoreRig(live: live)
-        let doc = rig.document
-        try rig.key(.character, scriptedReply("きょう"))
-        try rig.deactivate()
-        let current = changed ? "あした" : "きょう"
-        if changed { try doc.replace(current, cursor: 3..<3) }
-        let reads = doc.selectedRangeReads
-        doc.secure = true
-        rig.clearLog()
-        try rig.activate(doc)
-        #expect(rig.writes.isEmpty)
-        try rig.key(.character, scriptedReply("い"), character: "i")
-        let end = try #require(DocumentRange(location: 4, length: 0))
-        #expect(rig.writes.first?.target == .selection(end))
-        #expect(rig.log.filter { $0 == .reset || $0 == .commit || $0 == .key || $0 == .mark }
-                == [.reset, .commit, .key, .mark])
-        #expect(doc.text == "前" + current + "い後")
-        #expect(doc.mark == 4..<5)
-        #expect(doc.selectedRangeReads == reads)
-        #expect(doc.textReads == 0)
-    }
-}
-
-extension InterruptedTests {
-    @Test(arguments: [false, true], [false, true])
-    func protectionDuringFailedReplayPreservesTheApplicationsSpelling(live: Bool, changed: Bool) throws {
-        let rig = try CoreRig(live: live)
-        rig.viaHost = true
-        let doc = rig.document
-        try rig.press(.text("日本"))
-        try #require(doc.mark == 1..<3)
-        rig.clearLog()
-        rig.duringSend = { driver in
-            try #require(driver.log.last == .key)
-            if changed { try doc.replace("東京", cursor: 2..<2) }
-            doc.secure = true
-        }
-        let answer = try rig.key(.return, failed)
-        #expect(answer == .consumed)
-        let surviving = changed ? "前東京" : "前日本"
-        try #require(doc.text == surviving + "後" && doc.mark == 1..<3)
-        #expect(rig.writes.isEmpty)
-        let reads = (doc.selectedRangeReads, doc.textReads)
-        let next = try rig.press(.text("い"), character: "i")
-        #expect(next == .consumed)
-        #expect(rig.requests.last?.context.text == .protected)
-        #expect(doc.text == surviving + "い後")
-        #expect(doc.mark == 3..<4)
-        #expect(doc.selection == 4..<4)
-        try rig.press(.enter)
-        #expect(doc.text == surviving + "い後")
-        #expect(doc.mark == nil)
-        #expect(doc.selectedRangeReads == reads.0)
-        #expect(doc.textReads == reads.1)
-        #expect(rig.session.commits == 1)
-        #expect(rig.session.lastCommit == nil)
-        #expect(rig.log.filter { $0 == .key }.count == 3)
-    }
-}
-
-extension ResilienceTests {
-    @Test(arguments: [false, true])
-    func reactivationDuringSendInvalidatesTheSeparateSelection(live: Bool) throws {
-        try InterruptedTests().checkSeparateSelection(live: live, host: .reactivate)
-    }
-
-    @Test(arguments: [false, true])
-    func keyDuringFailedReplayStartsAnotherMark(live: Bool) throws {
-        try InterruptedTests().checkReplay(live: live, changed: true)
-    }
 }
 
 extension InterruptedTests {
@@ -703,99 +260,65 @@ extension InterruptedTests {
     // the separate-controller case instead (the original edit stays away).
     @Test(arguments: [false, true])
     func returningFieldDoesNotReplaceARefusedCommit(live: Bool) throws {
-        let a = FakeDocument()
-        let b = FakeDocument("別欄")
-        let rig = try CoreRig(a, live: live)
-        rig.viaHost = true
+        let first = FakeDocument()
+        let second = FakeDocument("別欄")
+        let rig = try CoreRig(first, live: live)
         try rig.press(.text("日本"))
-        try rig.activate(b)
-        try rig.activate(a)
+        try rig.activate(second)
+        try rig.activate(first)
         guard case .recovering = rig.core.phase else { Issue.record("missing suspended edit"); return }
         rig.clearLog()
         rig.nextWriteApplies = false
         try rig.press(.text("い"), character: "i")
-        try #require(a.text == "前日本後" && a.markedText == "日本")
+        try #require(first.text == "前日本後" && first.markedText == "日本")
         #expect(!rig.log.contains(.mark))
         #expect(!rig.log.contains(.delegate))
         #expect(!rig.log.contains(.key))
         try rig.press(.text("う"), character: "u")
         try rig.press(.enter)
-        #expect(a.text == "前日本う後" && a.mark == nil)
-        #expect(b.text == "別欄" && b.mark == nil)
+        #expect(first.text == "前日本う後" && first.mark == nil)
+        #expect(second.text == "別欄" && second.mark == nil)
     }
 
-    enum AfterFinish: CaseIterable { case ended, unavailable, protectionChanged }
-
-    @Test(arguments: [false, true], AfterFinish.allCases)
-    func firstCharacterRequiresAnEndAfterAStaleMark(live: Bool, report: AfterFinish) throws {
-        for reconnect in [false, true] {
-            let rig = try CoreRig(live: live)
-            let doc = rig.document
-            rig.viaHost = true
-            try rig.press(.text("日本"))
-            if reconnect {
-                rig.replyIfKeySent = failed
-            } else {
-                try rig.activate(FakeDocument("別欄"))
-                try rig.activate(doc)
-            }
-            try #require(doc.mark == 1..<3)
-            let old = doc.underline
-            rig.clearLog()
-            rig.nextWriteApplies = report != .unavailable
-            rig.afterWrite = { _ in
-                doc.reportedMark = old
-                doc.onMarkRead = {
-                    doc.onMarkRead = {
-                        doc.onMarkRead = nil
-                        doc.reportedMark = report == .unavailable ? .unavailable : nil
-                        if report == .protectionChanged { doc.secure = true }
-                    }
-                }
-            }
-            let answer = try rig.press(.text("い"), character: "i")
-            doc.onMarkRead = nil
-            doc.reportedMark = nil
-            #expect(answer == .consumed)
-            #expect(!rig.log.contains(.delegate))
-            let actions = rig.log.filter { $0 == .commit || $0 == .key || $0 == .mark }
-            let start: [CoreRig.Action] = reconnect ? [.key, .commit] : [.commit]
-            if report == .ended {
-                #expect(actions == start + [.key, .mark])
-                try #require(doc.text == "前日本い後" && doc.mark == 3..<4 && doc.selection == 4..<4)
-                try rig.press(.text("う"), character: "u")
-                #expect(doc.text == "前日本いう後" && doc.mark == 3..<5 && doc.selection == 5..<5)
-                try rig.press(.enter)
-                #expect(doc.text == "前日本いう後" && doc.mark == nil)
-                #expect(rig.session.commits == 1)
-            } else {
-                #expect(actions == start)
-                #expect(rig.outcomes == [report == .unavailable ? .unconfirmed : .targetChanged])
-                #expect(doc.text == "前日本後")
-                #expect(doc.mark == (report == .unavailable ? 1..<3 : nil))
-                #expect(rig.session.commits == 0)
-            }
-        }
-    }
-
-    @Test(arguments: [false, true])
-    func protectedRemainderDoesNotRestoreAnUnconfirmedSpelling(live: Bool) throws {
+    @Test(arguments: [false, true], [false, true])
+    func failedDeleteFinishesTheMarkWithoutRepeatingTheKey(live: Bool, reconnects: Bool) throws {
         let rig = try CoreRig(live: live)
-        rig.viaHost = true
         let doc = rig.document
-        try rig.press(.text("この箸"))
-        rig.afterWrite = { rig in
-            rig.afterWrite = { _ in
-                try #require(doc.markedText == "箸")
-                try doc.replace("橋", at: 3..<4, cursor: 1..<1)
-                doc.secure = true
-            }
-        }
-        try rig.key(.other, scriptedReply("箸", commit: "この"))
-        try #require(doc.text == "前この橋後" && doc.markedText == "橋")
-        let reads = (doc.selectedRangeReads, doc.textReads)
-        try rig.press(.text("い"), character: "i")
-        #expect(doc.text == "前この橋い後")
-        #expect(doc.selectedRangeReads == reads.0 && doc.textReads == reads.1)
+        try rig.key(.character, scriptedReply("あい", live: live))
+        try #require(doc.text == "前あい後" && doc.mark == 1..<3 && doc.selection == 3..<3)
+        rig.clearLog()
+        let delete = if reconnects { try rig.key(.delete, failed) } else { try rig.press(.delete) }
+        #expect(delete == .consumed)
+        let writes: [CoreRig.Action] = [.key, .mark, .commit, .reset, .delegate]
+        let first: [CoreRig.Action] = [.key, reconnects ? .commit : .mark]
+        #expect(rig.log.filter { writes.contains($0) } == first)
+        #expect(rig.requests.count == 1)
+        #expect(doc.text == (reconnects ? "前あい後" : "前あ後"))
+        #expect(doc.mark == (reconnects ? nil : 1..<2))
+        #expect(doc.selection == (reconnects ? 3..<3 : 2..<2))
+        if reconnects { #expect(rig.writes.map(\.target) == [.implicitMark(length: 2)]) }
+        #expect(rig.session.commits == 0)
+
+        let next = try rig.press(.text("う"), character: "u")
+        let text = reconnects ? "前あいう後" : "前あう後"
+        #expect(next == .consumed)
+        #expect(doc.text == text)
+        #expect(doc.mark == (reconnects ? 3..<4 : 1..<3))
+        #expect(doc.selection == (reconnects ? 4..<4 : 3..<3))
+        let enter = try rig.press(.enter)
+        #expect(enter == .consumed)
+        #expect(doc.text == text && doc.mark == nil)
+        #expect(doc.selection == (reconnects ? 4..<4 : 3..<3))
+        #expect(rig.log.filter { writes.contains($0) } == first + [.key, .mark, .key, .commit])
+        #expect(rig.requests.count == 3)
+        #expect(rig.requests.allSatisfy { $0.context.settings.liveConversion == live })
+        #expect(rig.session.commits == 1)
+    }
+}
+
+extension ResilienceTests {
+    @Test(arguments: [false, true])
+    func keyDuringFailedReplayStartsAnotherMark(live: Bool) throws {
+        try InterruptedTests().checkReplay(live: live, changed: true)
     }
 }

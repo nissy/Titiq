@@ -34,8 +34,6 @@
 #include "renderer/mac/RendererBaseWindow.h"
 #include "renderer/mac/mac_writing_direction.h"
 
-@class InfolistWindowTimerHandler;
-
 namespace mozc {
 namespace client {
 class SendCommandInterface;
@@ -54,17 +52,16 @@ class InfolistWindow : public RendererBaseWindow {
   void SetSendCommandInterface(client::SendCommandInterface *send_command_interface);
   void SetWritingDirection(WritingDirection writing_direction);
   void SetCandidateWindow(const commands::CandidateWindow &candidate_window);
-  void DelayHide(int delay);  // set duration in msecs.
-  void DelayShow(int delay);
+  // Shows or hides the window after delay msecs. A later call, or an
+  // immediate Show or Hide, cancels the pending change.
+  void SetVisibleAfter(bool visible, int delay);
   virtual void Hide();
   virtual void Show();
-  void onTimer(NSTimer *timer);
 
  private:
   void InitWindow() override;
-  InfolistWindowTimerHandler *timer_handler_;
-  NSTimer *lasttimer_;
-  bool visible_;
+  void CancelDelay();
+  NSTimer *lasttimer_ = nil;
   WritingDirection writing_direction_ = WritingDirection::kHorizontal;
   void ResetView();
   mozc::client::SendCommandInterface *command_sender_;

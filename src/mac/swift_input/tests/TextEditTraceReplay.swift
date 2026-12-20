@@ -45,7 +45,6 @@ struct TextEditTraceReplay {
     func transitionAloneDoesNotAuthorizeInsertion(live: Bool, change: Change) throws {
         let doc = FakeDocument("前後", selection: 1..<1)
         let rig = try CoreRig(doc, live: live)
-        rig.viaHost = true
         try rig.key(.character, scriptedReply("今日はいい天気", live: live))
         try #require(doc.mark == 1..<8)
         rig.clearLog()
@@ -83,7 +82,6 @@ struct TextEditTraceReplay {
         let converted = String(cString: row.converted)
         let doc = FakeDocument("", selection: 0..<0)
         let rig = try CoreRig(doc, live: row.live)
-        rig.viaHost = true
         let selection = try #require(Range<Int>(row.selectionBefore))
         if row.restored {
             try rig.key(.character, scriptedReply(commit: converted, undoID: 42))
@@ -169,10 +167,10 @@ struct TextEditTraceReplay {
         let last = String(cString: row.finalSuffix)
         let expected = prefix + last
         if row.restored {
-            rig.replyIfKeySent = scriptedReply(last, live: false)
+            rig.converter.replyIfKeySent = scriptedReply(last, live: false)
             let next = try rig.key(.character, character: "a")
-            #expect(rig.replyIfKeySent == nil)
-            rig.replyIfKeySent = nil
+            #expect(rig.converter.replyIfKeySent == nil)
+            rig.converter.replyIfKeySent = nil
             #expect(next == .consumed)
             #expect(doc.text == expected && doc.markedText == last)
         }

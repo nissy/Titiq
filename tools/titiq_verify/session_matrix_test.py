@@ -112,6 +112,84 @@ class SessionMatrixTest(unittest.TestCase):
       self.assertFalse((out / name / 'input.tsv').exists())
     self.assertIn('text', summary)
 
+  def test_a_misspelled_step_fails_before_starting_a_session(self):
+    # A second check spelled wrongly would otherwise be skipped while the
+    # first one passes (#313). LiveEditor-only steps are not Session steps.
+    check = {'check': {'marked': 'あ'}}
+    cases = [{'name': 'misspelled', 'steps': [{'type': 'a'}, check, {'chek': {'marked': 'あ'}}]},
+             {'name': 'editor_step', 'steps': [{'type': 'a'}, check, {'pause': 0.1}]},
+             {'name': 'noted', 'steps': [{'type': 'a', 'comment': 'a note'}, check]}]
+    reports, summary, _ = self.run_cases(
+        cases, {'misspelled': 'FAIL', 'editor_step': 'FAIL', 'noted': 'PASS'})
+    self.assertEqual(reports['misspelled']['reason'], 'unknown step chek')
+    self.assertEqual(reports['editor_step']['reason'], 'unknown step pause')
+
+  def test_a_misspelled_scenario_field_or_an_empty_repeat_fails_before_starting(self):
+    # "require" would run a Zenz scenario without its scorer, and steps under
+    # "times": 0 would never have their names read (#317). LiveEditor-only
+    # fields are not Session fields.
+    check = {'check': {'marked': 'あ'}}
+    cases = [{'name': 'require', 'require': ['zenz'], 'steps': [{'type': 'a'}, check]},
+             {'name': 'width', 'width': 300, 'steps': [{'type': 'a'}, check]},
+             {'name': 'zero', 'steps': [{'type': 'a'}, check,
+                                        {'times': 0, 'steps': [{'chek': {'marked': 'あ'}}]}]},
+             {'name': 'text', 'steps': [{'type': 'a'}, check, {'times': '2', 'steps': [check]}]},
+             {'name': 'true', 'steps': [{'type': 'a'}, check, {'times': True, 'steps': [check]}]},
+             {'name': 'no_variant', 'variants': {}, 'steps': [{'type': 'a'}, check]},
+             {'name': 'described', 'description': 'a note', 'steps': [{'type': 'a'}, check]}]
+    reports, _, out = self.run_cases(
+        cases, {'require': 'FAIL', 'width': 'FAIL', 'zero': 'FAIL', 'text': 'FAIL',
+                'true': 'FAIL', 'no_variant': 'FAIL', 'described': 'PASS'})
+    self.assertEqual(reports['true']['reason'], 'times runs 1 to 100 times')
+    self.assertEqual(reports['no_variant']['reason'], 'variants lists at least one configuration')
+    self.assertEqual(reports['text']['reason'], 'times runs 1 to 100 times')
+    self.assertEqual(reports['require']['reason'], 'unknown scenario field require')
+    self.assertEqual(reports['width']['reason'], 'unknown scenario field width')
+    self.assertEqual(reports['zero']['reason'], 'times runs 1 to 100 times')
+    for name in ('require', 'width', 'zero', 'text', 'true', 'no_variant'):
+      self.assertFalse((out / name / 'input.tsv').exists())
+
+  def test_a_mistaken_count_or_need_fails_before_starting(self):
+    # A count that sends nothing, or a need the runner reads otherwise than
+    # it is written, would let the scenario pass on something else (#355).
+    check = {'check': {'marked': 'あ'}}
+    counts = {'zero': 0, 'negative': -1, 'fraction': 1.5, 'point': 2.0, 'text': '2',
+              'true': True, 'null': None, 'over': 101, 'huge': 10**10}
+    cases = []
+    want = {}
+    for step in ('repeat', 'kana_twice'):
+      for label, count in counts.items():
+        name = f'{step}_{label}'
+        given = {'key': 'Space', 'repeat': count} if step == 'repeat' else {'kana_twice': count}
+        cases.append({'name': name, 'steps': [{'type': 'a'}, given, check]})
+        want[name] = f'{step} runs 1 to 100 times'
+    needs = {'capital': ['Zenz'], 'text': 'zenz', 'substring': 'notzenz', 'empty': [],
+             'twice': ['zenz', 'zenz'], 'null': None, 'unknown': ['zenz', 'gpu']}
+    for label, need in needs.items():
+      name = f'requires_{label}'
+      cases.append({'name': name, 'requires': need, 'steps': [{'type': 'a'}, check]})
+      want[name] = 'requires lists known needs once each: zenz'
+    cases.append({'name': 'times_without_steps', 'steps': [{'type': 'a'}, {'times': 2}, check]})
+    want['times_without_steps'] = 'times repeats a nonempty list of steps'
+    cases.append({'name': 'times_null_steps',
+                  'steps': [{'type': 'a'}, {'times': 2, 'steps': None}, check]})
+    want['times_null_steps'] = 'times repeats a nonempty list of steps'
+    for label, steps in {'null_step': [{'type': 'a'}, {'times': 2, 'steps': [None]}, check],
+                         'text_step': [{'type': 'a'}, 'Space', check], 'null': None}.items():
+      cases.append({'name': f'steps_{label}', 'steps': steps})
+      want[f'steps_{label}'] = 'steps lists step objects'
+    # The ordinary ones.
+    cases += [{'name': 'repeat_two', 'steps': [{'type': 'a'}, {'key': 'Left', 'repeat': 2}, check]},
+              {'name': 'kana_once', 'steps': [{'type': 'a'}, {'kana_twice': 1}, check]},
+              {'name': 'needs_zenz', 'requires': ['zenz'], 'steps': [{'type': 'a'}, check]},
+              {'name': 'most', 'steps': [{'type': 'a'}, {'key': 'Left', 'repeat': 100}, check]}]
+    reports, _, out = self.run_cases(
+        cases, {**{name: 'FAIL' for name in want},
+                'repeat_two': 'PASS', 'kana_once': 'PASS', 'needs_zenz': 'SKIP', 'most': 'PASS'})
+    for name, reason in want.items():
+      self.assertEqual(reports[name]['reason'], reason, name)
+      self.assertFalse((out / name / 'input.tsv').exists(), name)
+
   def test_mixed_checks_report_only_comparisons_and_identify_omissions(self):
     case = scenario('mixed', text='不一致', marked='あ')
     case['steps'].append({'times': 2, 'steps': [{'label': 'panel', 'check': {'list': True}}]})

@@ -40,6 +40,7 @@
 
 #include "absl/log/log.h"
 #include "renderer/mac/PanelOrder.h"
+#include "renderer/mac/mac_window_levels.h"
 #include "renderer/window_effect_util.h"
 
 @interface MozcRendererShadowView : NSView
@@ -83,12 +84,6 @@ namespace mozc {
 namespace renderer {
 namespace mac {
 namespace {
-
-// CandidateController assigns all renderer body panels levels from
-// NSPopUpMenuWindowLevel - 1 through NSPopUpMenuWindowLevel + 2. Reserve the
-// immediately lower level for visual-only shadows so no shadow can cover a
-// renderer body.
-constexpr NSInteger kRendererShadowWindowLevel = NSPopUpMenuWindowLevel - 2;
 
 int ScaleToBackingPixels(CGFloat value, CGFloat backing_scale) {
   return std::max(
@@ -164,7 +159,8 @@ RendererShadowWindow::RendererShadowWindow()
       cached_image_valid_(false),
       cached_geometry_(),
       cached_opacity_percent_(0),
-      cached_backing_scale_(0.0) {}
+      cached_backing_scale_(0.0),
+      level_(UsualLevels().shadow) {}
 
 RendererShadowWindow::~RendererShadowWindow() {
   if (window_ != nil) {
@@ -195,8 +191,14 @@ void RendererShadowWindow::EnsureWindow() {
   [window_ setWorksWhenModal:YES];
   [window_ setReleasedWhenClosed:NO];
   [window_ setDisplaysWhenScreenProfileChanges:YES];
-  [window_ setLevel:kRendererShadowWindowLevel];
+  [window_ setLevel:level_];
   PanelOrder::Hide(window_, nil);
+}
+
+void RendererShadowWindow::SetLevel(NSInteger level) {
+  if (level_ == level) return;
+  level_ = level;
+  if (window_ != nil) [window_ setLevel:level_];
 }
 
 void RendererShadowWindow::Hide() {

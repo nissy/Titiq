@@ -37,26 +37,67 @@
 #ifdef __APPLE__
 #ifdef __OBJC__
 @class NSDictionary;
+@class NSURL;
+@class NSWorkspaceOpenConfiguration;
 #endif
 
 namespace mozc {
 #ifdef __OBJC__
+// Everything this process opens outside itself, an application or a URL,
+// goes through one launcher (#282). Only it calls NSWorkspace. A process
+// opens nothing until its entry point calls EnableMacLaunching (the IME, the
+// settings app and the tool apps). Elsewhere, tests and the LiveEditor included, a request
+// is refused and counted, so that a forgotten fake never opens the real thing.
+class MacLauncher {
+ public:
+  virtual ~MacLauncher() = default;
+  virtual void OpenApplication(NSURL *url, NSWorkspaceOpenConfiguration *configuration) = 0;
+  virtual bool OpenURL(NSURL *url) = 0;
+};
+void EnableMacLaunching();
+// Tests: the launcher to use instead, or nullptr. Returns the one it
+// replaces, to put back. Not owned.
+MacLauncher *SetMacLauncherForTesting(MacLauncher *launcher);
+// Requests refused because launching was not enabled, and the kind of the
+// last one: "application <file name>" for a Titiq tool, "application" for any
+// other, or "url <scheme>".
+int RefusedMacLaunches();
+std::string LastRefusedMacLaunch();
+
 // Launch Services receives the initial selection only for this invocation.
 bool LaunchWordRegisterDialog(NSDictionary *environment);
+
+// The application that opens `tool_name` and the environment of that launch
+// only. Exposed for tests; launching goes through MacProcess.
+struct MacToolLaunch {
+  NSURL *url;
+  NSDictionary *environment;
+};
+MacToolLaunch MacToolLaunchFor(absl::string_view tool_name, NSDictionary *environment);
 #endif
 
+// The launches below ask NSWorkspace to open an application and return
+// without waiting for it (#282). True means the launcher took the request.
+// Any failure to open, a missing application included, is logged when
+// NSWorkspace reports it; it never reaches the caller.
 class MacProcess {
  public:
   // Open a browser in mac way using NSFoundation framework.
   static bool OpenBrowserForMac(absl::string_view url);
 
-  // Open an application in mac way using NSWorkspace.
+  // Ask NSWorkspace to open the application at `path`.
   static bool OpenApplication(absl::string_view path);
 
-  // Open GoogleJapaneseInputTool.app as the specified tool name.
+#ifdef __OBJC__
+  // Ask NSWorkspace to open `url` in the application that claims it. The
+  // caller decides whether this client may open links at all.
+  static bool OpenURL(NSURL *url);
+#endif
+
+  // Ask NSWorkspace to open the Titiq tool for `tool_name`.
   static bool LaunchMozcTool(absl::string_view tool_name);
 
-  // Open GoogleJapaneseInputTool.app as the error message dialog.
+  // Ask NSWorkspace to open the error message dialog.
   static bool LaunchErrorMessageDialog(absl::string_view error_type);
 };
 }  // namespace mozc

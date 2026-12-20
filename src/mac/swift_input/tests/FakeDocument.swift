@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 import Foundation
+import Testing
+import TitiqBridge
 @testable import TitiqInput
 
 // App-side UTF-16 model. Keep the real replacement range separate from
@@ -15,16 +17,35 @@ final class FakeDocument {
     var reportedSelection: ObservedRange?
     var reportedText: String?
     var reportedLength: Int?
-    var capabilities: FieldCapabilities = [.selectedRange, .surroundingText, .explicitReplacement]
+    // What the product derives for this field: its client answers a bundle
+    // that yields exactly these (DocumentClient.bundleIdentifier).
+    var capabilities: FieldCapabilities = [.selectedRange, .surroundingText, .displayModeSwitch,
+                                           .explicitReplacement]
     var readLimit = Int.max
     var onMarkRead: (() -> Void)?
     var onTextRead: (() -> Void)?
     private(set) var selectedRangeReads = 0
+    var onSelectedRangeRead: (() -> Void)?
     var secure = false
     var readable = true
+    // The range a read answers for: the request, none (nil) or another one.
+    var answersRange: (DocumentRange) -> NSRange? = { $0.native }
+    // A clipped read answers for the part it returns, as WebKit does.
+    func answeredRange(_ span: DocumentRange) -> NSRange? {
+        if clipsReads, span.end > text.utf16.count {
+            return NSRange(location: span.location, length: max(0, text.utf16.count - span.location))
+        }
+        return answersRange(span)
+    }
     var ignoresReplacement = false
+    // WebKit answers a read that runs past the end with the text up to the
+    // end, and one wholly past it with an empty string (TextIterator
+    // resolveCharacterRange); other fakes answer nil.
+    var clipsReads = false
     private(set) var selectionReads = 0
     private(set) var textReads = 0
+    // What the application was told, before an implicit target is resolved.
+    fileprivate(set) var lastInsertedRange: NSRange?
 
     init(_ text: String = "前後", selection: Range<Int> = 1..<1) {
         units = Array(text.utf16)
@@ -46,6 +67,7 @@ final class FakeDocument {
 
     func selectedRange() -> ObservedRange {
         selectedRangeReads += 1
+        onSelectedRangeRead?()
         return reportedSelection ?? range(selection).map(ObservedRange.value) ?? .unavailable
     }
 
@@ -60,19 +82,41 @@ final class FakeDocument {
 
     private func substring(_ span: DocumentRange) -> String? {
         let source = reportedText.map { Array($0.utf16) } ?? units
-        guard readable, span.length <= readLimit, span.end <= source.count else { return nil }
+        guard readable, span.length <= readLimit else { return nil }
+        if clipsReads, span.location <= source.count {
+            return String(decoding: source[span.location..<min(span.end, source.count)], as: UTF16.self)
+        }
+        guard span.end <= source.count else { return nil }
         return String(decoding: source[span.location..<span.end], as: UTF16.self)
     }
 
+    // Whether a read of `span` would answer text, without reading it.
+    func answers(_ span: DocumentRange) -> Bool {
+        let count = (reportedText.map { Array($0.utf16) } ?? units).count
+        guard readable, span.length <= readLimit else { return false }
+        return clipsReads ? span.location <= count : span.end <= count
+    }
+
+    private(set) var readSpans: [DocumentRange] = []
+    // Text read while the field was protected. Reads before protection
+    // started or after it ended are the application's ordinary reads.
+    private(set) var protectedReadSpans: [DocumentRange] = []
+    var protectedReads: Int { protectedReadSpans.count }
+
     func read(_ span: DocumentRange) -> String? {
         textReads += 1
+        readSpans.append(span)
+        if secure { protectedReadSpans.append(span) }
         onTextRead?()
         return substring(span)
     }
 
+    // One request for the selected text, read by the adapter or by check().
+    func countSelectionRead() { selectionReads += 1 }
+
     // Only explicit selection reconversion may call this under protection.
     func selectedText() -> Observed<SelectedText> {
-        selectionReads += 1
+        countSelectionRead()
         guard capabilities.contains(.selectedRange) else { return .forbidden }
         guard case .value(let span) = selectedRange() else { return .unavailable }
         guard span.length > 0 else { return .absent }
@@ -86,7 +130,8 @@ final class FakeDocument {
         switch proof {
         case .selection(let original, let expected):
             return expected == protection && selectedText() == .value(original) ? .current : .unavailable
-        case .mark(let span, let text, let expected, _, _):
+        case .mark(let anchored, let expected):
+            let (span, text) = (anchored.range, anchored.text)
             guard expected == protection else { return .unavailable }
             switch underline {
             case .unavailable, .forbidden: return .unavailable
@@ -106,14 +151,18 @@ final class FakeDocument {
     }
 
     func write(_ permit: consuming Permit) throws {
+        try permit.call { try write($0) }
+    }
+
+    private func write(_ plan: WritePlan) throws {
         let explicit: Range<Int>?
-        switch permit.plan.target {
-        case .mark(let span) where permit.plan.verification == .anchored:
+        switch plan.target {
+        case .mark(let span) where plan.verification == .anchored:
             explicit = span.location..<span.end
         case .noMark, .mark, .implicitMark: explicit = nil
         case .selection(let span): explicit = span.location..<span.end
         }
-        switch permit.plan.action {
+        switch plan.action {
         case .commit(let text): try replace(text, at: explicit)
         case .mark(let text, let offset):
             try replace(text, at: explicit, cursor: offset.location..<offset.end)
@@ -153,22 +202,52 @@ final class FakeDocument {
     }
 }
 
-// A fresh receiver for one synchronous SDK call. The fake host applies what
-// actually crosses the ObjC boundary, not what the Core planned to send.
+// The SDK receiver of a fake field. The fake host applies what actually
+// crosses the ObjC boundary, not what the Core planned to send. A test may
+// make one for a single call; CoreRig keeps one per field, as an
+// application keeps its client, and scripts each write when it enters.
 @MainActor
 final class DocumentClient: NSObject {
+    enum Query { case mark, selection, length, read }
+    // What a write does when it enters: the event during it, whether the
+    // field applies it, and the event after the text changed.
+    struct Script {
+        var during: (() throws -> Void)?
+        var applies = true
+        var after: (() throws -> Void)?
+    }
+
     let document: FakeDocument
     var onWrite: (() throws -> Void)?
     var afterWrite: (() throws -> Void)?
     var applies = true
+    // When set, each write takes its script here, not from the three above.
+    var script: (() -> Script)?
+    // When set, an event's error goes here, not to `failure`.
+    var report: ((Error) -> Void)?
+    // Called after each answer, before the query returns.
+    var queried: ((Query) -> Void)?
     private(set) var failure: Error?
-    private(set) var calls = 0
 
     init(_ document: FakeDocument) { self.document = document }
 
+    private func record(_ error: Error) {
+        if let report { report(error) } else { failure = error }
+    }
+
+    // Applications whose bundle gives each set of capabilities the product
+    // knows (EditProof.capabilities). A set no application has is a test error.
+    static let bundles = ["test.field", "com.microsoft.Word", "com.microsoft.Excel", "com.evernote.Evernote",
+                          TitiqBundlePrefix() + ".Tool.DictionaryTool"]
+
     @objc var bundleIdentifier: String {
-        if !document.capabilities.contains(.selectedRange) { return "com.microsoft.Word" }
-        return document.capabilities.contains(.surroundingText) ? "test.field" : "com.evernote.Evernote"
+        let wanted = document.capabilities.subtracting(.explicitReplacement)
+        let match = Self.bundles.first { EditProof.capabilities(bundle: $0, prefix: TitiqBundlePrefix()) == wanted }
+        guard let match else {
+            Issue.record("no application has the capabilities \(wanted)")
+            return Self.bundles[0]
+        }
+        return match
     }
 
     @objc func supportsProperty(_ tag: UInt32) -> Bool {
@@ -183,15 +262,31 @@ final class DocumentClient: NSObject {
         }
     }
 
-    @objc func markedRange() -> NSRange { native(document.underline) }
-    @objc func selectedRange() -> NSRange { native(document.selectedRange()) }
-    @objc func length() -> UInt { UInt(document.length) }
+    @objc func markedRange() -> NSRange {
+        let answer = native(document.underline)
+        queried?(.mark)
+        return answer
+    }
 
-    @objc(attributedSubstringFromRange:)
-    func read(_ range: NSRange) -> NSAttributedString? {
+    @objc func selectedRange() -> NSRange {
+        let answer = native(document.selectedRange())
+        queried?(.selection)
+        return answer
+    }
+
+    @objc func length() -> UInt {
+        let answer = UInt(document.length)
+        queried?(.length)
+        return answer
+    }
+
+    @objc(stringFromRange:actualRange:)
+    func read(_ range: NSRange, actualRange: NSRangePointer?) -> String? {
+        defer { queried?(.read) }
         guard let span = DocumentRange(location: range.location, length: range.length),
               let text = document.read(span) else { return nil }
-        return NSAttributedString(string: text)
+        if let answered = document.answeredRange(span) { actualRange?.pointee = answered }
+        return text
     }
 
     @objc(setMarkedText:selectionRange:replacementRange:)
@@ -202,21 +297,42 @@ final class DocumentClient: NSObject {
 
     @objc(insertText:replacementRange:)
     func commit(_ value: String, replacement: NSRange) {
+        document.lastInsertedRange = replacement
         apply(value, replacement, cursor: nil)
     }
 
     private func apply(_ value: String, _ replacement: NSRange, cursor: Range<Int>?) {
-        calls += 1
+        let current = script?() ?? Script(during: onWrite, applies: applies, after: afterWrite)
         do {
-            try onWrite?()
-            if applies {
+            try current.during?()
+            if current.applies {
                 let target = replacement.location == NSNotFound ? nil : Range(replacement)
                 try document.replace(value, at: target, cursor: cursor)
             }
-            try afterWrite?()
+            try current.after?()
         } catch {
             // A throwing hook must fail its enclosing test after ObjC returns.
-            failure = error
+            record(error)
         }
+    }
+}
+
+extension FakeDocument {
+    // The adapter's last query of a selection read in this field: none when
+    // it may not ask, the selection when there is nothing to read, the text
+    // when it cannot be read, and else the selection once more.
+    func lastSelectionQuery(_ capabilities: FieldCapabilities) -> (DocumentClient.Query, Int)? {
+        guard capabilities.contains(.selectedRange) else { return nil }
+        let reported = reportedSelection
+            ?? DocumentRange(location: selection.lowerBound, length: selection.count)
+                .map(ObservedRange.value) ?? .unavailable
+        guard case .value(let span) = reported, span.length > 0 else { return (.selection, 1) }
+        return answers(span) ? (.selection, 2) : (.read, 1)
+    }
+
+    // The adapter's last query of an observation: the mark under protection
+    // or without a selection, else the length after the caret.
+    func lastObservationQuery(_ capabilities: FieldCapabilities) -> DocumentClient.Query {
+        secure || !capabilities.contains(.selectedRange) ? .mark : .length
     }
 }

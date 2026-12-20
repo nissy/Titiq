@@ -2408,6 +2408,10 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   }
 }
 
+- (bool)hasDelayedSessionCommandForTest {
+  return delayedSessionCommandTimer_ != nil;
+}
+
 - (BOOL)hasDelayedCorrection {
   return delayedSessionCommand_ &&
          delayedSessionCommand_->type() == SessionCommand::APPLY_ZENZ_LIVE_CORRECTION;
@@ -3025,7 +3029,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   // link behavior should not happen because it can cause some
   // security issues.
   if (CanOpenLink(clientBundle_)) {
-    [[NSWorkspace sharedWorkspace] openURL:url];
+    MacProcess::OpenURL(url);
   }
 }
 

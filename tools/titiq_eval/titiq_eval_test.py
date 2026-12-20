@@ -64,6 +64,18 @@ class ScenarioCoverageTest(unittest.TestCase):
     with self.assertRaisesRegex(SystemExit, 'session[|]b'):
       m.report(self.args)
 
+  def test_typed_scenarios_are_ones_the_session_checker_accepts(self):
+    # The typed scenarios go to session_matrix.py, which refuses a mistaken
+    # one before it starts (#355).
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'titiq_verify'))
+    import session_matrix  # pylint: disable=import-outside-toplevel
+    item = {'key': 'あ', 'context': 'まえ', 'expected': ['亜']}
+    for zenz in (False, True):
+      case = session_matrix.compile_case(
+          {'name': 't0000', **m.typed_scenario(item, 'a', zenz)})
+      self.assertFalse(case.error, zenz)
+      self.assertEqual(case.needs_zenz, zenz)
+
   def test_variants_and_exclusions(self):
     (self.root / 'session.json').write_text(
         '[{"name":"a","variants":{"on":{},"off":{}}},{"name":"b","requires":["zenz"]}]')

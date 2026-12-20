@@ -1,374 +1,56 @@
 // Copyright 2026 Titiq contributors.
 // SPDX-License-Identifier: BSD-3-Clause
 
+// Each record keeps its own transitions in its own file. What changes several
+// in one order stays here, where alone they can be reached (#386). Before adding
+// to Core, see whether one of its records can own it.
+// swiftlint:disable file_length - Core keeps its private records in step here (#386)
+
 import TitiqSplitMark
 
 struct Permit: ~Copyable {
     let plan: WritePlan
-    fileprivate init(_ plan: WritePlan) { self.plan = plan }
-}
-
-struct Mark {
-    let version: EditVersion
-    let text: String
-    var range: DocumentRange?
-    let protection: Protection
-    let selection: MarkedRange
-    let styling: MarkStyle
-    var anchored: Bool
-    var undo: UndoEvidence?
-
-    enum UndoEvidence {
-        case preview(Committed, inferred: DocumentRange?)
-        case restored(length: Int, inferred: DocumentRange?)
+    private let returned: () -> Void
+    fileprivate init(_ plan: WritePlan, returned: @escaping () -> Void) {
+        self.plan = plan
+        self.returned = returned
     }
 
-    var original: Committed? {
-        guard case .preview(let value, _) = undo else { return nil }
-        return value
-    }
-    var knownLength: Int? {
-        if case .restored(let length, _) = undo { return length }
-        return original?.span.length
-    }
-    var previousCaret: DocumentRange? {
-        switch undo {
-        case .preview(_, let caret), .restored(_, let caret): return caret
-        case nil: return nil
-        }
-    }
-
-    mutating func releaseOriginal() {
-        if case .preview(let value, let caret) = undo {
-            undo = .restored(length: value.span.length, inferred: caret)
-        }
-    }
-
-    func proof(_ range: DocumentRange, _ protection: Protection) -> Proof {
-        .mark(range: range, text: text, protection: protection,
-              knownLength: knownLength, previousCaret: previousCaret)
-    }
-}
-
-struct Committed: Sendable {
-    let id: UInt64
-    let text: String
-    let span: DocumentRange
-    let caret: DocumentRange
-    let cursorOffset: Int32
-
-    func matches(_ reply: Reply) -> Bool {
-        guard reply.sent, reply.consumed == true, reply.result == nil,
-              let preedit = reply.preedit, !preedit.text.isEmpty,
-              let deletion = reply.deletion else { return false }
-        let count = text.unicodeScalars.count
-        return deletion.length == Int32(exactly: count)
-            && deletion.offset == Int32(exactly: -count - Int(cursorOffset))
-    }
-}
-
-struct Remainder {
-    let edit: EditID
-    let prefix: SelectedText
-    let caret: DocumentRange
-    let text: String
-    let selection: MarkedRange
-    let styling: MarkStyle
-    var documentLength: Int?
-}
-
-// This is the read-only document view. A suspended field is still an
-// editing field; it requires an anchor when the client becomes active.
-enum EditPhase {
-    case idle(Committed?)
-    case editing(Mark)
-    case away(Mark)
-    case recovering(Mark)
-    case remainder(Remainder?)
-
-    var undoTarget: Committed? {
-        if case .idle(let target) = self { return target }
-        return nil
-    }
-
-    var mark: Mark? {
-        switch self {
-        case .editing(let value), .recovering(let value): return value
-        case .away(var value):
-            value.anchored = true
-            return value
-        case .idle, .remainder: return nil
-        }
-    }
-
-    var requiringProof: EditPhase {
-        switch self {
-        case .editing(var mark):
-            mark.anchored = true
-            return .editing(mark)
-        case .recovering(var mark):
-            mark.anchored = true
-            return .recovering(mark)
-        case .away, .idle, .remainder: return self
-        }
-    }
-
-    var afterLeaving: EditPhase {
-        switch self {
-        case .editing(let mark), .away(let mark):
-            return .away(mark)
-        case .recovering(var mark):
-            mark.anchored = true
-            return .recovering(mark)
-        case .idle: return .idle(nil)
-        case .remainder: return self
-        }
-    }
-}
-
-enum Trigger {
-    case activate(changed: Bool), deactivate, key(KeyKind), modifier(KeyKind), submit, mode(InputMode), reedit
-    case candidate(CandidateAction), callback(Reply.Callback), cursor, click, toolResult(Reply), registerWord
-}
-
-enum FollowUp {
-    case finish, route, retryCharacter, afterMode
-    case present, schedule, resume, reset
-    case applyReply, launchTool, callback, prepare, observeFreshKey
-}
-
-enum CheckPurpose {
-    case redraw, continuing, beforeUndo, afterPreview, afterSelection
-}
-
-// An IMK call may outlive its edit. The receipt cannot restore any field data.
-final class InputContext {
-    let token: Token
-    let trigger: Trigger
-    let time: UInt64
-    var disposition: Disposition?
-    var key: KeyKind? {
-        if case .key(let key) = trigger { return key }
-        if case .modifier(let key) = trigger { return key }
-        return nil
-    }
-
-    init(token: Token, trigger: Trigger, time: UInt64) {
-        self.token = token
-        self.trigger = trigger
-        self.time = time
-    }
-}
-
-struct EditEvidence {
-    var protection = Protection.normal
-    var initialAccess: TitiqSplitAccess?
-    var splitPath: TitiqSplitPath {
-        guard let initialAccess else { return .blocked }
-        return TitiqSplitPathForWrite(initialAccess, protection == .protected)
-    }
-    var selection: DocumentRange?
-    var documentLength: Int?
-    var reply: Reply?
-    var selected: SelectedText?
-    var doubleTap = false
-    var restoring = false
-    var typingTarget: TypingTarget?
-    var protectedMark: DocumentRange?
-    var modeTarget: InputMode?
-    var correctionLength: UInt32 = 0
-    var reconversionCallback: Reply.Callback?
-    var retryTap = false
-    var previousMode: InputMode
-    var registration: Int32?
-}
-
-enum HostResult {
-    case settings, observation, recovery, checking(CheckPurpose), selection
-    case external, presenting, scheduling(ReservationID)
-}
-
-private enum Completion: Equatable {
-    case prepare, settings, observation, recovery, check, selection, external, presentation
-    case schedule(ReservationID), request(RequestID), write(WriteOrdinal)
-}
-
-// Once a different edit takes ownership, keep only the outstanding
-// completion and key answer. Never retain the client's text for cleanup.
-private struct ExecutionLedger {
-    private struct Entry {
-        let completion: Completion
-        let answer: Disposition?
-        let started: Bool
-        let blocksServer: Bool
-    }
-    private var pending: [Token: Entry] = [:]
-
-    mutating func retire(_ state: EditStage, answer: Disposition) {
-        guard let context = state.context, let completion = state.completion else { return }
-        pending[context.token] = Entry(completion: completion,
-            answer: context.key == nil ? nil : answer,
-            started: state.started, blocksServer: state.blocksServer)
-    }
-
-    func blocksReentry(_ owner: Owner) -> Bool {
-        pending.contains { $0.key.owner == owner && $0.value.blocksServer }
-    }
-
-    // An old reply cannot authorize another operation. Consume its receipt
-    // only for the matching stage, even if the caller reuses the same ID.
-    mutating func settle(_ token: Token, _ completion: Completion, _ event: Event.Kind) -> Step? {
-        guard let entry = pending[token] else { return nil }
-        guard entry.completion == completion, completion.accepts(event, started: entry.started)
-        else { return Step.idle }
-        pending.removeValue(forKey: token)
-        return entry.answer.map(Step.finish) ?? Step.idle
-    }
-}
-
-private extension Completion {
-    func accepts(_ event: Event.Kind, started: Bool) -> Bool {
-        switch self {
-        case .write:
-            guard case .wrote(_, _, let outcome) = event else { return false }
-            return started == (outcome != .notAttempted)
-        case .request:
-            if case .cancelledBeforeCall = event { return true }
-            return started
-        case .prepare, .settings, .observation, .recovery, .check, .selection, .external, .presentation, .schedule:
-            return true
-        }
-    }
-}
-
-private struct Exchange {
-    let request: Request
-    let context: InputContext
-    let next: FollowUp
-    enum Dispatch { case proposed, started }
-    var dispatch = Dispatch.proposed
-}
-
-private struct Destination {
-    let plan: WritePlan
-    let context: InputContext
-    let next: FollowUp
-}
-
-// The only mutable edit is Core.state. No client code can construct its
-// alternatives. Host queries carry the unchanged content until they return.
-private enum EditStage {
-    case unprepared(EditPhase)
-    case preparing(EditPhase, InputContext)
-    case ready(EditPhase)
-    case host(EditPhase, InputContext, HostResult, FollowUp)
-    case sending(EditPhase, Exchange)
-    case confirmingUndo(Mark, Exchange)
-    case planned(EditPhase, Destination)
-    case writing(previous: EditPhase, offered: EditPhase, Destination)
-    case awaitingReset(EditPhase)
-
-    var context: InputContext? {
-        switch self {
-        case .ready, .unprepared, .awaitingReset: return nil
-        case .preparing(_, let context), .host(_, let context, _, _): return context
-        case .sending(_, let exchange), .confirmingUndo(_, let exchange): return exchange.context
-        case .planned(_, let write), .writing(_, _, let write): return write.context
-        }
-    }
-
-    var content: EditPhase {
-        switch self {
-        case .ready(let phase), .awaitingReset(let phase), .host(let phase, _, _, _), .sending(let phase, _),
-             .planned(let phase, _), .writing(let phase, _, _):
-            return phase
-        case .confirmingUndo(let mark, _): return .recovering(mark)
-        case .preparing(let phase, _), .unprepared(let phase): return phase
-        }
-    }
-
-    var completion: Completion? {
-        switch self {
-        case .ready, .unprepared, .awaitingReset: return nil
-        case .sending(_, let call), .confirmingUndo(_, let call): return .request(call.request.id)
-        case .planned(_, let write), .writing(_, _, let write): return .write(write.plan.ordinal)
-        case .preparing: return .prepare
-        case .host(_, _, let result, _):
-            switch result {
-            case .settings: return .settings
-            case .observation: return .observation
-            case .recovery: return .recovery
-            case .checking: return .check
-            case .selection: return .selection
-            case .external: return .external
-            case .presenting: return .presentation
-            case .scheduling(let id): return .schedule(id)
-            }
-        }
-    }
-
-    var started: Bool {
-        switch self {
-        case .sending(_, let call), .confirmingUndo(_, let call): return call.dispatch == .started
-        case .writing, .host, .preparing: return true
-        case .planned, .ready, .unprepared, .awaitingReset: return false
-        }
-    }
-
-    var destination: WritePlan? {
-        switch self {
-        case .planned(_, let target), .writing(_, _, let target): return target.plan
-        case .ready, .unprepared, .preparing, .awaitingReset, .host, .sending, .confirmingUndo: return nil
-        }
-    }
-
-    var isSplitting: Bool { destination?.splitPrefix == true || destination?.splitMark == true }
-    var blocksServer: Bool {
-        if case .confirmingUndo = self { return true }
-        guard let plan = destination else { return false }
-        return !plan.isMark || isSplitting
-    }
-    func needsResetOnDeparture(_ evidence: EditEvidence) -> Bool {
-        switch self {
-        case .sending(_, let call) where call.dispatch == .started:
-            switch call.request.kind {
-            case .testKey, .getStatus, .resetContext, .prepareUndo: return false
-            case .key, .submit, .toggleKana, .commitRaw, .turnOn, .turnOff, .mode, .correct, .callback,
-                 .candidate, .reconvert, .undo: return true
-            }
-        case .confirmingUndo, .awaitingReset: return true
-        case .planned(_, let target):
-            return evidence.reply != nil && target.plan.verification != .undoPreview
-        case .writing: return isSplitting
-        case .ready, .host, .preparing, .unprepared, .sending: return false
-        }
-    }
-}
-
-struct EditState {
-    fileprivate var stage = EditStage.ready(.idle(nil))
-    var evidence: EditEvidence
-    var mode: InputMode
-    var returnMode: InputMode?
-    var reservation: Core.Reservation?
-    var candidates: CandidateDisplay?
-    var elapsedReservation: ReservationID?
-    var pendingTap: (KeyKind, UInt64)?
-
-    init(mode: InputMode) {
-        self.mode = mode
-        evidence = EditEvidence(previousMode: mode)
+    // Run the one SDK call for this write. Core learns when it has returned:
+    // only that separates a request the call itself caused from a later one.
+    consuming func call<Result>(_ body: (WritePlan) throws -> Result) rethrows -> Result {
+        defer { returned() }
+        return try body(plan)
     }
 }
 
 @MainActor
+// swiftlint:disable:next type_body_length - keeps its records in step (#386)
 final class Core {
     private(set) var settings: InputSettings
-    private(set) var capabilities: FieldCapabilities = []
-    private(set) var owner: Owner?
-    private(set) var active = false
-    private var state: EditState
+    // The field held, its capabilities and the marks of fields left (#360).
+    private let session = FieldSession()
+    var owner: Owner? { session.owner }
+    var active: Bool { session.active }
+    var capabilities: FieldCapabilities { session.capabilities }
+    func interruptedMark(_ field: FieldID) -> Mark? { session.interruptedMark(field) }
+    private let state: EditState
+    let modes: ModeRecord
+    // The one candidate record, never replaced (CandidateDisplay, #370).
+    private let candidates = CandidateDisplay()
+    // Other files read and clear it; only reserve makes one, with its timer (#360).
+    private let reservations = CallbackReservation()
+    var reservation: CallbackReservation.Pending? { reservations.pending }
+    func clearReservation() { reservations.clear() }
+    func reserve(_ callback: Reply.Callback, due: UInt64, _ frame: InputContext) -> Step {
+        awaitHost(frame) {
+            let timer = reservations.reserve(frame.token, ReservationID(number()), callback, due: due,
+                                             edit: phase.mark?.version)
+            return (.scheduling(timer.id), .schedule(frame.token, timer))
+        }
+    }
     var phase: EditPhase { state.stage.content }
+    var holdsCandidates: Bool { !candidates.isEmpty }
     #if TITIQ_SWIFT_TRACE
     var traceState: String {
         let stage = Mirror(reflecting: state.stage).children.first?.label ?? "unknown"
@@ -382,60 +64,71 @@ final class Core {
         case .remainder(.some): content = "remainder"
         }
         let operation = state.stage.context?.token.operation.rawValue ?? 0
-        return "field=\(owner?.field.rawValue ?? 0) activation=\(owner?.activation.rawValue ?? 0) op=\(operation) state=\(stage)/\(content)"
+        let field = owner?.field.rawValue ?? 0, activation = owner?.activation.rawValue ?? 0
+        return "field=\(field) activation=\(activation) op=\(operation) state=\(stage)/\(content)"
     }
     #endif
     private var ledger = ExecutionLedger()
-    private var interrupted: [FieldID: Mark] = [:]
 
-    var facts: EditEvidence {
-        get { state.evidence }
-        set { state.evidence = newValue }
+    // The current operation's evidence: its fields change, the whole is
+    // renewed only by EditState (#360).
+    var facts: EditEvidence { state.evidence }
+    // The last list offered, to redraw or withdraw it, whether or not it
+    // authorizes candidate actions (shownCandidates).
+    var candidate: (ListID, Reply)? { candidates.offered }
+
+    // The list that authorizes candidate actions in this activation, and
+    // the operation that showed it, where a renderer choice is delivered.
+    var candidateTarget: CandidateDisplay.Shown? {
+        guard active, let shown = candidates.shown, owner == shown.token.owner else { return nil }
+        return shown
     }
-    var mode: InputMode {
-        get { state.mode }
-        set { state.mode = newValue }
+    func shownCandidates(for token: Token) -> (ListID, Reply)? {
+        candidateTarget.flatMap { $0.token.owner == token.owner ? ($0.list, $0.reply) : nil }
     }
-    var returnMode: InputMode? {
-        get { state.returnMode }
-        set { state.returnMode = newValue }
-    }
-    var candidate: (ListID, Reply)? {
-        get {
-            guard case .shown(let list, let reply) = state.candidates else { return nil }
-            return (list, reply)
+
+    // The hold of the field ends: no list of it authorizes actions, before
+    // anything else runs (Executor.leave).
+    func leaveCandidates() { candidates.leave() }
+
+    func requestCandidates(_ list: ListID, _ reply: Reply, _ context: InputContext, then next: FollowUp) -> Step {
+        candidates.request(context.token, list, reply) { request in
+            let display = Presentation.showCandidates(request, live: settings.liveConversion,
+                                                      edit: phase.mark?.version.edit, held: phase.mark?.held ?? 0)
+            return awaitHost(context, then: next) {
+                (.presentingCandidates(request.id), .present(context.token, display))
+            }
         }
-        set { state.candidates = newValue.map { .shown($0.0, $0.1) } }
     }
 
-    func stageCandidates(_ reply: Reply?) {
-        state.candidates = .staged(previous: state.candidates?.list, next: reply)
-    }
+    func stageCandidates(_ reply: Reply?) { candidates.stage(reply) }
 
-    var candidateReply: Reply? { state.candidates?.reply }
+    var candidateReply: Reply? { candidates.reply }
 
     func withdrawCandidates() -> Presentation {
-        let list = state.candidates?.list ?? ListID(number())
-        state.candidates = nil
-        return .hideCandidates(list)
+        return hide(candidates.withdraw() ?? ListID(number()))
     }
 
-    typealias Reservation = (id: ReservationID, callback: Reply.Callback, due: UInt64, edit: EditVersion?)
-    var reservation: Reservation? {
-        get { state.reservation }
-        set { state.reservation = newValue }
+    // The list expired when the mark entered recovery (enterRecovery); hide
+    // its window once.
+    func hideRecoveredCandidates(_ frame: InputContext, then next: FollowUp) -> Step {
+        guard candidates.list != nil else { return advance(frame, next) }
+        return awaitHost(frame, then: next) { (.presenting, .present(frame.token, withdrawCandidates())) }
     }
-    var currentReservation: Reservation? {
-        guard let reservation, reservation.edit == phase.mark?.version else { return nil }
-        return reservation
+
+    // A hidden window keeps the direction of a mark that continues (#259).
+    func hide(_ list: ListID) -> Presentation {
+        .hideCandidates(list, edit: phase.mark?.version.edit)
     }
-    private(set) var revision: UInt32 = 0
+
+    var revision: UInt32 { state.revision }
     private var sequence: UInt64 = 0
 
     init(settings: InputSettings = InputSettings(mode: .hiragana, liveConversion: false,
                                                 correctionContext: false, yenAsBackslash: false)) {
         self.settings = settings
-        state = EditState(mode: settings.mode)
+        state = EditState()
+        modes = ModeRecord(settings.mode)
     }
 
     func number() -> UInt64 {
@@ -447,20 +140,21 @@ final class Core {
         state.stage.context?.token == token && owner == token.owner
     }
 
-    func forgetReleasedFields(_ live: Set<FieldID>) {
-        interrupted = interrupted.filter { live.contains($0.key) }
-    }
-
     func cancelTap() { state.pendingTap = nil }
 
-    func advanceContext() {
-        expireUndo()
-        revision &+= 1
+    // Count a press once the previous mark is settled, as that can change
+    // the context too.
+    func tap(_ key: KeyKind, _ context: InputContext) {
+        if let (last, time) = state.pendingTap {
+            facts.doubleTap = key == last && context.time >= time && context.time - time < 500_000_000
+        }
+        state.pendingTap = facts.doubleTap ? nil : (key, context.time)
+        context.revision = revision
     }
 
-    func expireUndo() {
-        if case .ready(.idle(.some)) = state.stage { state.stage = .ready(.idle(nil)) }
-    }
+    func advanceContext() { state.advance() }
+
+    func expireUndo() { state.expireUndo() }
 
     // Only the matching write callback can produce this receipt. A server
     // reset has no authority to settle a host write.
@@ -476,24 +170,20 @@ final class Core {
         }
     }
 
-    func commitApplied(_ receipt: AppliedCommit, undo: Committed? = nil) {
-        guard receipt.owner == owner, case .ready(let prior) = state.stage else { return }
-        if let mark = prior.mark, mark.version != receipt.version { return }
-        guard !hasRemainder else { return }
-        state.stage = .ready(.idle(undo))
+    func commitApplied(_ receipt: AppliedCommit, leaving resting: Resting = .unknown) {
+        guard receipt.owner == owner else { return }
+        state.committed(receipt.version, leaving: resting)
     }
 
-    struct MarkEnd {
-        let version: EditVersion
-        init?(_ report: ObservedRange, for mark: Mark) {
-            guard EditProof.noMark(report) else { return nil }
-            version = mark.version
-        }
-    }
+    func markEmptied(at caret: DocumentRange?) { state.emptied(at: caret) }
 
-    func markEnded(_ proof: MarkEnd) {
-        guard case .ready(let prior) = state.stage, prior.mark?.version == proof.version else { return }
-        state.stage = .ready(.idle(nil))
+    // A report with no mark ends the mark it was read for: the stage
+    // forgets that mark if it still stands. Whether the report showed no
+    // mark is returned; the check and the change are one step (#370).
+    func endMark(_ report: ObservedRange, for mark: Mark) -> Bool {
+        guard EditProof.noMark(report) else { return false }
+        state.markEnded(mark.version)
+        return true
     }
 
     // Only the current field's unsent suffix can be abandoned. There is
@@ -509,7 +199,7 @@ final class Core {
     }
 
     private func abandon(_ proof: UnsentRemainder, then next: FollowUp) -> Step {
-        state.stage = .ready(.idle(nil))
+        state.abandonRemainder()
         return discardSession(proof.context, then: next)
     }
 
@@ -539,98 +229,86 @@ final class Core {
         }
     }
 
-    func reconciled(_ mark: Mark) {
-        guard case .ready(let prior) = state.stage, prior.mark?.version == mark.version else { return }
-        state.stage = .ready(.editing(mark))
-    }
+    func reconciled(_ mark: Mark) { state.reconcile(mark) }
 
     func recover(_ mark: Mark) {
         guard case .ready(let prior) = state.stage, prior.mark?.version == mark.version else { return }
-        state.stage = .ready(.recovering(mark))
+        enterRecovery(mark)
     }
 
-    func awaitHost(_ result: HostResult, _ context: InputContext, then next: FollowUp = .finish,
-                   _ effect: Effect) -> Step {
-        guard case .ready(let content) = state.stage else { return denied(context) }
-        state.stage = .host(content, context, result, next)
+    // Every move of a mark into recovery comes here (#237). A mark that must
+    // be proven again cannot be committed by an older candidate action or a
+    // reserved callback, so both expire with it. The window itself is hidden
+    // before the operation ends: by Recovery.hideRecoveredCandidates, or else
+    // by finish, which hides a staged list that has no new reply.
+    private func enterRecovery(_ mark: Mark) {
+        state.enterRecovery(mark)
+        stageCandidates(nil)
+        reservations.clear()
+    }
+
+    // `make` runs only after the ready check: a refused call records nothing.
+    func awaitHost(_ context: InputContext, then next: FollowUp = .finish, _ make: () -> (HostResult, Effect)) -> Step {
+        guard let effect = state.beginHost(context, then: next, make) else { return denied(context) }
         return .perform(effect)
     }
 
-    func request(_ request: Request, _ context: InputContext, then next: FollowUp,
-                 approving original: Committed?) -> Step {
-        guard case .ready(let content) = state.stage else { return denied(context) }
-        let call = Exchange(request: request, context: context, next: next)
-        if case .undo(let id) = request.kind {
-            guard let original, original.id == id, case .recovering(let mark) = content, mark.original?.id == id
-            else { return finish(context) }
-            state.stage = .confirmingUndo(mark, call)
-        } else {
-            state.stage = .sending(content, call)
+    func request(_ request: Request, _ context: InputContext, then next: FollowUp) -> Step {
+        switch state.send(request, context, then: next) {
+        case .sent: return .perform(.send(request))
+        case .notReady: return denied(context)
+        case .notThePreview: return finish(context)
         }
-        return .perform(.send(request))
     }
 
     func beginRequest(_ request: Request) -> Bool {
-        guard isCurrent(request.token) else { return false }
-        switch state.stage {
-        case .sending(let prior, var call) where call.request.id == request.id && call.dispatch == .proposed:
-            call.dispatch = .started
-            state.stage = .sending(prior, call)
-            if case .correct = call.request.kind { reservation = nil }
-            if request.context.text == .protected, facts.protection == .normal {
-                facts.initialAccess = nil
-                facts.protection = .protected
-            }
-        case .confirmingUndo(let mark, var call)
-            where call.request.id == request.id && call.dispatch == .proposed:
-            call.dispatch = .started
-            state.stage = .confirmingUndo(mark, call)
-        case .sending, .confirmingUndo, .planned, .writing, .ready, .preparing, .unprepared, .awaitingReset, .host:
-            return false
+        guard isCurrent(request.token), let call = state.startRequest(request.id, admit: { call in
+            if case .reconvert = call.request.kind { return continues(call.context) }
+            return true
+        }) else { return false }
+        guard case .sending = state.stage else { return true }
+        if case .correct = call.request.kind { reservations.clear() }
+        // The context met protection while it was read: a change, if the
+        // operation had seen the field before (#257).
+        if request.context.text == .protected, facts.privacy == .normal {
+            if facts.observed { invalidateAccess(.protected) } else { adopt(.protected) }
         }
         return true
     }
 
     func propose(_ plan: WritePlan, _ context: InputContext, then next: FollowUp) -> Step {
-        guard case .ready(let prior) = state.stage else { return denied(context) }
-        state.stage = .planned(prior, Destination(plan: plan, context: context, next: next))
+        guard state.plan(plan, context, then: next) else { return denied(context) }
         return .perform(.write(plan))
     }
 
     func issuePermit(_ plan: WritePlan) -> WriteAuthorization {
-        guard isCurrent(plan.token), case .planned(let prior, let write) = state.stage,
-              write.plan.ordinal == plan.ordinal,
-              write.plan.verification != .undoPreview || prior.undoTarget != nil else { return .rejected }
-        let offered = interruptionTarget(write.plan, prior, write.context)
-        state.stage = .writing(previous: prior, offered: offered, write)
-        return .issued(Permit(write.plan))
+        guard isCurrent(plan.token), !ledger.blocks(plan.token.owner),
+              let write = state.issue(plan, admit: { facts.selected == nil || continues($0.context) },
+                                      offering: { interruptionTarget($1.plan, $0, $1.context) })
+        else { return .rejected }
+        return .issued(Permit(write.plan) { [weak self] in self?.state.callReturned(plan) })
     }
 
     func observeLength(_ length: Int?, for token: Token) {
         if isCurrent(token) { facts.documentLength = length }
     }
 
-    func invalidateAccess(_ protection: Protection) {
-        facts.initialAccess = nil
-        facts.protection = protection
-        facts.selection = nil
-        facts.documentLength = nil
-        expireUndo()
+    // A mark that met protection without a proven place keeps that (#401).
+    func adopt(_ protection: Protection) {
+        facts.adopt(protection)
+        if protection == .protected { state.meetProtection() }
     }
 
     func finish(_ context: InputContext) -> Step {
-        if active && mode != facts.previousMode { return showMode(context, then: .finish) }
-        if active, case .staged(.some, nil) = state.candidates {
-            return awaitHost(.presenting, context, .present(context.token, withdrawCandidates()))
+        if active && modeUnshown { return showMode(context, then: .finish) }
+        if active && candidates.awaitsWithdrawal {
+            return awaitHost(context) { (.presenting, .present(context.token, withdrawCandidates())) }
         }
-        if facts.retryTap && state.pendingTap == nil { state.pendingTap = (.kana, context.time) }
-        if let expired = state.elapsedReservation {
-            state.elapsedReservation = nil
-            if active, let pending = currentReservation, pending.id == expired {
-                return reserve(pending.callback, due: pending.due, context)
-            }
+        if facts.retryTap && state.pendingTap == nil && continues(context) { state.pendingTap = (.kana, context.time) }
+        if let elapsed = reservations.takeElapsed(edit: phase.mark?.version), active {
+            return reserve(elapsed.callback, due: elapsed.due, context)
         }
-        facts = EditEvidence(previousMode: mode)
+        state.renewEvidence()
         return context.key == nil ? .idle : .finish(context.disposition ?? .consumed)
     }
 
@@ -642,126 +320,54 @@ final class Core {
     // different evidence. Only departure can detach an in-progress write.
     private func leaveOwner() -> Bool {
         let detach = state.stage.needsResetOnDeparture(facts) || hasRemainder
-        let content: EditPhase
-        switch state.stage {
-        case .ready(let prior), .awaitingReset(let prior), .unprepared(let prior),
-             .preparing(let prior, _), .host(let prior, _, _, _), .sending(let prior, _),
-             .planned(let prior, _):
-            content = prior
-        case .writing(_, let offered, _):
-            content = offered
-        case .confirmingUndo(var mark, _):
-            mark.releaseOriginal()
-            content = .recovering(mark)
-        }
         // Never hand an old key to the application in a different field.
-        ledger.retire(state.stage, answer: state.stage.context?.disposition ?? .consumed)
-        state.stage = .ready(content.afterLeaving)
-        facts = EditEvidence(previousMode: mode)
+        retire(answer: state.stage.context?.disposition ?? .consumed)
+        adopt(leaving: true)
+        // A list authorizes actions only within its activation (#238).
+        candidates.leave()
         return detach
     }
 
-    private func revokePreview(_ offered: EditPhase) {
-        guard case .writing(_, _, let write) = state.stage,
-              write.plan.verification == .undoPreview, var mark = offered.mark else { return }
-        ledger.retire(state.stage, answer: .consumed)
+    // The undo preview being written is withdrawn: its mark, the one the
+    // stage offered (EditStage.repeatActivation), goes back to recovery.
+    private func revokePreview(_ offered: Mark) {
+        var mark = offered
+        retire(answer: .consumed)
         mark.anchored = true
-        state.stage = .ready(.recovering(mark))
-        facts = EditEvidence(previousMode: mode)
+        enterRecovery(mark)
+        state.renewEvidence()
         advanceContext()
     }
 
-    // An outstanding SDK query has not handled a new character. A dispatched
-    // key, a write, or an unresolved replacement cannot be replayed natively.
-    private func retiredAnswer() -> Disposition {
-        if let answer = state.stage.context?.disposition { return answer }
-        guard phase.mark == nil, !hasRemainder, facts.reply == nil,
-              facts.typingTarget == nil else { return .consumed }
-        switch state.stage {
-        case .host(_, _, .observation, _): return .passThrough
-        case .sending(_, let call) where call.dispatch == .proposed:
-            if case .key = call.request.kind { return .passThrough }
-            if case .testKey = call.request.kind { return .passThrough }
-        case .ready, .host, .sending, .writing, .planned, .preparing,
-             .unprepared, .confirmingUndo, .awaitingReset: break
-        }
-        return .consumed
-    }
-
-    // Only a second user edit can replace a live query. The return value
-    // specifies the server obligation before that edit may proceed.
-    private enum Replacement { case proceed, reset, detach, decline }
-
+    // Only a second user edit can replace a live query. The stage decides
+    // what the replacement owes the server and whether the operation retires
+    // (EditStage.replacement); the ledger and the evidence change here (#360).
     private func beginReplacement() -> Replacement {
-        let content: EditPhase
-        let next: Replacement
-        switch state.stage {
-        case .unprepared, .preparing, .awaitingReset: return .decline
-        case .ready: return .proceed
-        case .host(let prior, _, _, _): content = prior; next = .proceed
-        case .sending(let prior, let call):
-            content = prior
-            // Only a request bound to a different insertion point must stop
-            // typing here. An ordinary new key belongs to this same session.
-            next = call.request.typingTarget != nil && call.dispatch == .started ? .detach : .proceed
-        case .confirmingUndo(var mark, _):
-            mark.releaseOriginal()
-            content = .recovering(mark)
-            next = .detach
-        case .planned(let prior, _):
-            content = prior
-            if state.stage.isSplitting || state.stage.needsResetOnDeparture(facts) {
-                next = .detach
-            } else {
-                next = state.stage.blocksServer ? .reset : .proceed
-            }
-        case .writing(_, let offered, _):
-            content = offered
-            if state.stage.isSplitting { next = .detach }
-            else { next = state.stage.blocksServer ? .reset : .proceed }
+        switch state.stage.replacement(facts) {
+        case .decline: return .decline
+        case .keep: return .proceed
+        case .retire(let obligation):
+            retire(answer: state.stage.retiredAnswer(facts))
+            adopt(leaving: false)
+            return obligation.replacement
         }
-        ledger.retire(state.stage, answer: retiredAnswer())
-        state.stage = .ready(content)
-        return next
-    }
-
-    private func click(_ target: Owner, _ now: UInt64) -> Step {
-        guard active, owner == target else { return .idle }
-        state.pendingTap = nil
-        // A click in setMarkedText changes the next proof, not the result
-        // of this write. Preserve the outstanding permit and its completion.
-        switch state.stage {
-        case .writing(let prior, .editing(var mark), let write) where !state.stage.isSplitting:
-            mark.anchored = true
-            state.stage = .writing(previous: prior, offered: .editing(mark), write)
-            advanceContext()
-            return .idle
-        case .preparing(let prior, let context):
-            state.stage = .preparing(prior.requiringProof, context)
-            advanceContext()
-            return .idle
-        case .unprepared, .awaitingReset: return .idle
-        case .sending where preparingOwner: return .idle
-        case .ready, .host, .sending, .confirmingUndo, .planned, .writing: break
-        }
-        let busy = state.stage.context != nil
-        let needsReset = state.stage.needsResetOnDeparture(facts)
-        let interrupted = beginReplacement()
-        guard case .ready(let prior) = state.stage else { return .idle }
-        state.stage = .ready(prior.requiringProof)
-        advanceContext()
-        if needsReset && !hasRemainder {
-            if case .detach = interrupted, let mark = phase.mark { recover(mark) }
-            return discardSession(start(target, .click, now))
-        }
-        guard !busy, candidate != nil else { return .idle }
-        return redisplay(start(target, .click, now))
     }
 
     private func start(_ target: Owner, _ trigger: Trigger, _ time: UInt64) -> InputContext {
         let token = Token(owner: target, operation: OperationID(number()), edit: phase.mark?.version)
-        facts = EditEvidence(previousMode: mode)
-        return InputContext(token: token, trigger: trigger, time: time)
+        state.renewEvidence()
+        return InputContext(token: token, trigger: trigger, time: time, revision: revision)
+    }
+
+    // A list a click's interruption expired is hidden now, not at the next key.
+    private func hideExpired(_ target: Owner, _ now: UInt64) -> Step {
+        guard candidates.awaitsWithdrawal else { return .idle }
+        return hideRecoveredCandidates(start(target, .click, now), then: .finish)
+    }
+
+    private func anchorClick() {
+        state.requireProof()
+        advanceContext()
     }
 
     private func detachUnfinishedEdit(_ context: InputContext) -> Step {
@@ -774,262 +380,105 @@ final class Core {
     }
 
     func prepare(_ context: InputContext) -> Step {
-        guard case .ready(let prior) = state.stage else { return denied(context) }
-        state.stage = .preparing(prior, context)
+        guard state.prepare(context) else { return denied(context) }
         return .perform(.prepare(context.token))
     }
 
-    private var preparingOwner: Bool {
-        if case .preparing = state.stage { return true }
-        if case .unprepared = state.stage { return true }
-        if case .sending(_, let call) = state.stage, case .activate = call.context.trigger { return true }
-        return false
+    // A duplicate activation does not prove anything about the mark. In
+    // particular never inspect it halfway through setMarkedText. The caret
+    // may have left our last commit, though. Return false to prepare again.
+    // The stage decides what the repeat means (EditStage.repeatActivation).
+    private func repeatActivation() -> Bool {
+        switch state.stage.repeatActivation {
+        case .prepareAgain: return false
+        case .revoke(let offered): revokePreview(offered)
+        case .advance: advanceContext()
+        case .hold: break
+        }
+        return true
     }
 
-    private func activate(_ target: Owner, _ now: UInt64) -> Step {
-        let changed = owner?.field != target.field || owner?.controller != target.controller
-        let same = active && !changed
-        // A duplicate activation does not prove anything about the mark.
-        // In particular never inspect it halfway through setMarkedText.
-        if same && state.stage.context != nil {
-            switch state.stage {
-            case .writing(_, let offered, let write) where write.plan.verification == .undoPreview:
-                revokePreview(offered)
-                return .idle
-            case .sending(_, let call) where call.request.typingTarget != nil: break
-            case .writing, .sending, .host, .confirmingUndo, .planned, .ready, .preparing, .unprepared, .awaitingReset:
-                return .idle
-            }
-        }
-        let previousMode = mode
-        if same, case .ready = state.stage { return .idle }
+    // `live` is every field of this input that is still there, as the host
+    // knows it: a mark is kept only for one of them (#353).
+    private func activate(_ target: Owner, live: Set<FieldID>, _ now: UInt64) -> Step {
+        let arrival = session.arrive(target, live: live)
+        if arrival == .repeated && repeatActivation() { return .idle }
+        let changed = arrival == .differentField
         let detach = leaveOwner()
         if changed {
-            if let old = owner, let mark = phase.mark { interrupted[old.field] = mark }
-            state.stage = .ready(.idle(nil))
+            let restored = session.change(leaving: phase.mark, to: target, live: live)
+            state.leaveField()
             releasePresentation()
             // The inactive field's renderer has already been withdrawn.
-            candidate = nil
+            _ = candidates.withdraw()
             state.pendingTap = nil
-            if let old = interrupted.removeValue(forKey: target.field) {
-                state.stage = .ready(.recovering(old))
-            }
+            if let restored { state.restoreInterrupted(restored) }
         } else if detach, let mark = phase.mark {
             recover(mark)
-            stageCandidates(nil)
-            reservation = nil
         }
-        owner = target
-        capabilities = []
-        active = true
+        session.enter(target)
         advanceContext()
         let context = start(target, .activate(changed: changed), now)
-        facts.previousMode = previousMode
         if changed || detach { return send(.resetContext, context, then: .prepare) }
         return prepare(context)
     }
 
     private func deactivate(_ target: Owner, _ now: UInt64) -> Step {
         guard active, target == owner else { return .idle }
-        let unissued = state.stage.destination != nil && !state.stage.started && !state.stage.isSplitting
-        if reservation?.callback.isCorrection != true { reservation = nil }
-        active = false
-        state.pendingTap = nil
-        let detach = leaveOwner()
+        let unissued = state.stage.holdsUnissuedWrite
+        reservations.leave()
+        let detach = endHold()
         advanceContext()
         let context = start(target, .deactivate, now)
         if detach && unissued {
             // No SDK mutation to finish. Reconcile before reusing this session,
             // or let the next owner's reset retire it in the same call.
-            state.stage = .awaitingReset(phase)
+            state.awaitReset()
             return .idle
         }
         if detach { return detachUnfinishedEdit(context) }
         return finish(context)
     }
 
-    private func key(_ target: Owner, _ key: KeyKind, _ now: UInt64, modifier: Bool) -> Step {
-        guard active, owner == target, !preparingOwner else { return .finish(.passThrough) }
-        let trigger: Trigger = modifier ? .modifier(key) : .key(key)
-        if state.stage.context != nil {
-            if modifier || (key == .unmapped && !hasRemainder && !state.stage.isSplitting) {
-                return .finish(.passThrough)
-            }
-            if !state.stage.blocksServer && hasRemainder { return .finish(.consumed) }
-            let next = beginReplacement()
-            switch next {
-            case .decline: return .finish(.passThrough)
-            case .proceed: break
-            case .reset, .detach:
-                let context = start(target, trigger, now)
-                context.disposition = .passThrough
-                if case .detach = next { return detachUnfinishedEdit(context) }
-                return detachAfterInterruption(context)
-            }
-        }
-        let context = start(target, trigger, now)
-        if key == .kana || key == .eisu {
-            if let (last, timestamp) = state.pendingTap {
-                facts.doubleTap = key == last && now >= timestamp && now - timestamp < 500_000_000
-            }
-            state.pendingTap = facts.doubleTap ? nil : (key, now)
-        } else if !modifier {
-            state.pendingTap = nil
-        }
-        if key == .unmapped && !hasRemainder { return delegate(context) }
-        return observe(context)
+    // The field went away without a deactivation (#346). End the owner the
+    // way deactivate does, but with no effect: there is no field to read or
+    // write, and no client to run anything with. Its mark, reservation and
+    // list go with it; other fields keep their marks. With no owner left,
+    // the next activation is a change of field (Core.activate): it resets
+    // the converter's session and restores and shows the mode, as when the
+    // same input moves on from a live field.
+    func releaseField(_ target: Owner) {
+        guard active, owner == target else { return }
+        _ = endHold()
+        state.leaveField()
+        _ = withdrawCandidates()  // nothing to hide in a field that is gone
+        reservations.clear()
+        advanceContext()
+        session.release()
+    }
+
+    // What deactivate and releaseField both do to end the owner's hold.
+    private func endHold() -> Bool {
+        session.leave()
+        state.pendingTap = nil
+        return leaveOwner()
     }
 
     func reduce(_ event: Event) -> Step {
         let now = event.uptimeNanoseconds
         switch event.kind {
-        case .activate(let target): return activate(target, now)
-        case .deactivate(let target): return deactivate(target, now)
-        case .key(let target, let kind): return key(target, kind, now, modifier: false)
-        case .modifier(let target, let kind): return key(target, kind, now, modifier: true)
-        case .submit(let target):
-            guard owner == target, !preparingOwner, !hasRemainder, !state.stage.blocksServer else { return .idle }
-            if case .writing(_, let offered, _) = state.stage {
-                guard offered.mark != nil else { return .idle }
-            } else if phase.mark == nil {
-                if case .ready = state.stage { advanceContext() }
-                return .idle
-            }
-            guard !ledger.blocksReentry(target) else { return .idle }
-            if case .awaitingReset = state.stage { return .idle }
-            if case .sending = state.stage { return .idle }
-            switch beginReplacement() {
-            case .decline: return .idle
-            case .reset, .detach: return detachUnfinishedEdit(start(target, .submit, now))
-            case .proceed: break
-            }
-            advanceContext()
-            guard phase.mark != nil else { return .idle }
-            return observe(start(target, .submit, now))
-        case .mode(let target, let value):
-            guard active, target == owner, case .ready = state.stage else { return .idle }
-            let requested: InputMode = value == .halfASCII && phase.mark == nil ? .direct : value
-            let context = start(target, .mode(requested), now)
-            return awaitHost(.settings, context, .refreshSettings(context.token, capabilities))
-        case .click(let target): return click(target, now)
-        case .cursor(let target):
-            guard active, target == owner, state.stage.context == nil, case .editing = phase else { return .idle }
-            return observe(start(target, .cursor, now))
-        case .toolResult(let target, let reply):
-            guard active, target == owner, state.stage.context == nil, reply.result != nil,
-                  !hasRemainder, !ledger.blocksReentry(target) else { return .idle }
-            if case .recovering = phase { return .idle }
-            return observe(start(target, .toolResult(reply), now))
-        case .registerWord(let target):
-            guard active, target == owner, state.stage.context == nil else { return .idle }
-            return registerWord(start(target, .registerWord, now))
-        case .reedit(let target):
-            guard active, target == owner, state.stage.context == nil, case .idle = phase else { return .idle }
-            return observe(start(target, .reedit, now))
-        case .candidate(let token, let action):
-            guard active, state.stage.context == nil, owner == token.owner,
-                  let (list, shown) = candidate, list == action.list,
-                  let page = shown.candidates, page.category == action.category,
-                  page.rows.contains(where: { $0.id == action.id && $0.value.utf16.elementsEqual(action.value.utf16) })
-            else { return .idle }
-            state.pendingTap = nil
-            return observe(start(token.owner, .candidate(action), now))
-        case .correctionDue(let token, let id):
-            guard active, owner == token.owner,
-                  let pending = currentReservation, pending.id == id else { return .idle }
-            guard state.stage.context == nil else { state.elapsedReservation = id; return .idle }
-            if !pending.callback.isCorrection { reservation = nil }
-            return observe(start(token.owner, .callback(pending.callback), now))
-        case .externalDone(let token): return complete(token, .external, event.kind)
-        case .prepared(let token, _, _, _): return complete(token, .prepare, event.kind)
-        case .settingsRefreshed(let token, _): return complete(token, .settings, event.kind)
-        case .recovered(let token, _): return complete(token, .recovery, event.kind)
-        case .observed(let token, _): return complete(token, .observation, event.kind)
-        case .checked(let token, _): return complete(token, .check, event.kind)
-        case .readSelection(let token, _, _): return complete(token, .selection, event.kind)
-        case .cancelledBeforeCall(let token, let id), .replied(let token, let id, _, _, _):
-            return complete(token, .request(id), event.kind)
-        case .wrote(let token, let ordinal, _): return complete(token, .write(ordinal), event.kind)
-        case .presented(let token, _): return complete(token, .presentation, event.kind)
-        case .scheduled(let token, let id, _): return complete(token, .schedule(id), event.kind)
-        }
-    }
-
-    private func complete(_ token: Token, _ completion: Completion, _ event: Event.Kind) -> Step {
-        if let answer = ledger.settle(token, completion, event) { return answer }
-        guard isCurrent(token), state.stage.completion == completion,
-              completion.accepts(event, started: state.stage.started) else { return .idle }
-        switch state.stage {
-        case .ready, .unprepared, .awaitingReset: return .idle
-        case .preparing(let content, let context):
-            guard case .prepared(_, let succeeded, let caps, let configuration) = event else { return .idle }
-            guard succeeded else {
-                state.stage = .unprepared(content)
-                facts = EditEvidence(previousMode: mode)
-                return .idle
-            }
-            state.stage = .ready(content)
-            capabilities = caps
-            if let configuration { settings = configuration }
-            return resume(context)
-        case .host(let content, let context, let expected, let next):
-            state.stage = .ready(content)
-            switch expected {
-            case .settings:
-                guard case .settingsRefreshed(_, let configuration?) = event,
-                      case .mode(let requested) = context.trigger else { return finish(context) }
-                settings = configuration
-                return mode == requested ? finish(context) : observe(context)
-            case .recovery:
-                guard case .recovered(_, let result) = event else { return .idle }
-                return recovered(result, context, then: next)
-            case .observation:
-                guard case .observed(_, let observation) = event else { return .idle }
-                return observed(observation, context, then: next)
-            case .checking(let purpose):
-                guard case .checked(_, let status) = event else { return .idle }
-                return checked(status, purpose, context)
-            case .selection:
-                guard case .readSelection(_, let protection, let selection) = event else { return .idle }
-                guard facts.protection == protection else { return finish(context) }
-                return selected(selection, context)
-            case .presenting, .external:
-                return advance(context, next)
-            case .scheduling(let id):
-                guard case .scheduled(_, _, let succeeded) = event else { return .idle }
-                if !succeeded, reservation?.id == id { reservation = nil }
-                return finish(context)
-            }
-        case .sending(let prior, let call):
-            return receive(event, call, prior, approving: nil)
-        case .confirmingUndo(let mark, let call):
-            return receive(event, call, .recovering(mark), approving: mark.original)
-        case .planned(let prior, let write):
-            guard case .wrote(_, _, .notAttempted) = event else { return .idle }
-            state.stage = .ready(prior)
-            return written(write.plan, .notAttempted, write.context, then: write.next, original: prior.undoTarget)
-        case .writing(let prior, let offered, let write):
-            guard case .wrote(_, _, let result) = event else { return .idle }
-            let plan = write.plan
-            if plan.splitPrefix && result == .unlocatedPrefix {
-                state.stage = .ready(.remainder(nil))
-            } else if plan.splitPrefix {
-                state.stage = .ready(result == .unconfirmed ? prior : offered)
-            } else if (result == .unconfirmed || result == .targetChanged), var mark = offered.mark ?? prior.mark {
-                mark.anchored = true
-                state.stage = .ready(.recovering(mark))
-            } else {
-                state.stage = .ready(offered)
-            }
-            let receipt = AppliedCommit(plan, result, prior: prior)
-            return written(plan, result, write.context, then: write.next, original: prior.undoTarget,
-                           receipt: receipt)
+        case .focus(let target, .activate(let live)): return activate(target, live: live, now)
+        case .focus(let target, .deactivate): return deactivate(target, now)
+        case .input(let target, let input): return Reduction(self).begin(input, target, now)
+        case .addressed(let token, let addressed): return Reduction(self).receive(addressed, token, now)
+        case .completed(let token, let outcome): return complete(token, outcome)
         }
     }
 
     // Created only after matching the owner's started request and its ID.
-    // This is a server result, never an AppliedCommit or MarkEnd.
-    struct ServerResponse {
+    // This is a server result, never an AppliedCommit. A class, so no
+    // initializer elsewhere in the module can fill its fields (#370).
+    final class ServerResponse: Sendable {
         let kind: Request.Kind
         let reply: Reply
         fileprivate init(_ call: Exchange, _ value: Reply) {
@@ -1037,40 +486,135 @@ final class Core {
             reply = value
         }
     }
+}
 
-    private func receive(_ event: Event.Kind, _ call: Exchange, _ prior: EditPhase,
-                         approving original: Committed?) -> Step {
-        let context = call.context
-        let kind = call.request.kind
-        if case .cancelledBeforeCall = event {
-            state.stage = .ready(prior)
-            if let original { return rollback(context, original, disconnected: true) }
-            if case .testKey = kind { return send(.key, context) }
-            if context.key != nil && facts.typingTarget == nil { return delegate(context) }
-            return finish(context)
+// What a retired operation keeps and leaves (#371).
+private extension Core {
+    // The retired operation keeps its outstanding completion, key answer
+    // and word registration.
+    func retire(answer: Disposition) {
+        guard let context = state.stage.context, let completion = state.stage.completion else { return }
+        // Nothing reserved runs inside the older call this leaves (#371).
+        if state.stage.blocksServer { reservations.clear() }
+        // An operation that has a key answers it; a notification answers none.
+        ledger.retire(context.token, .init(completion: completion, answer: context.key == nil ? nil : answer,
+                                           started: state.stage.started, blocksServer: state.stage.blocksOnceRetired,
+                                           registering: facts.registering))
+    }
+
+    // What a retired operation leaves. A mark it leaves to be proven again
+    // enters recovery like any other (#237, #371).
+    func adopt(leaving: Bool) {
+        if let mark = state.retire(leaving: leaving) { enterRecovery(mark) }
+    }
+}
+
+// How each answer completes the stage that awaits it (#362).
+private extension Core {
+    // An answer goes to the stage that awaits it. The answer and the stage are
+    // matched in full before any state changes (#362).
+    func complete(_ token: Token, _ outcome: Outcome) -> Step {
+        if let answer = ledger.settle(token, outcome) { return answer }
+        guard isCurrent(token), let awaited = state.stage.completion,
+              outcome.answers(awaited, started: state.stage.started) else { return .idle }
+        switch (state.stage, outcome) {
+        case (.preparing(_, let context), .prepared(let succeeded, let caps, let configuration)):
+            return prepared(succeeded, caps, configuration, context)
+        case (.host(_, let context, let expected, let next), .host(let answer)):
+            return answered(answer, expected, context, then: next)
+        case (.sending(let prior, let call), .server(_, let answer)):
+            return replied(answer, call, prior, approving: nil)
+        case (.confirmingUndo(let mark, let call), .server(_, let answer)):
+            return replied(answer, call, .recovering(mark), approving: mark.original)
+        case (.planned(let prior, let write), .wrote(_, let result)):
+            guard state.answered(write.context) else { return .idle }
+            return written(write, result, original: prior.undoTarget)
+        case (.writing(let prior, _, let write, _), .wrote(_, let result)):
+            return wrote(result, prior, write)
+        default: return .idle
         }
-        guard case .replied(_, _, let reply, let protection, let targetValid) = event else { return .idle }
-        state.stage = .ready(prior)
-        if !targetValid { return discardSession(context) }
-        if let original {
-            guard original.matches(reply), var mark = prior.mark else {
-                return rollback(context, original, disconnected: !reply.sent)
-            }
-            mark.releaseOriginal()
-            reconciled(mark)
-            facts.reply = reply
-            return present(context)
+    }
+
+    // A host call returned. Only the answer this call asked for ends the
+    // stage, and only then does the edit go on (Completion.swift, #362).
+    func answered(_ answer: HostAnswer, _ expected: HostResult, _ context: InputContext,
+                  then next: FollowUp) -> Step {
+        guard let matched = HostReturn(answer, expected), state.answered(context) else { return .idle }
+        return Reduction(self).answered(matched, context, then: next)
+    }
+
+    // The server answered the request this stage started: the stage ends
+    // before the answer goes on (Completion.swift, #362).
+    func replied(_ answer: ServerAnswer, _ call: Exchange, _ prior: EditPhase,
+                 approving original: Committed?) -> Step {
+        guard state.answered(call.context) else { return .idle }
+        return Reduction(self).replied(answer, call, prior, approving: original)
+    }
+
+    // The field was prepared for this input, or could not be.
+    func prepared(_ succeeded: Bool, _ caps: FieldCapabilities, _ configuration: InputSettings?,
+                  _ context: InputContext) -> Step {
+        guard state.prepared(succeeded, context) else { return .idle }
+        guard succeeded else { return .idle }
+        session.prepared(caps)
+        if let configuration { settings = configuration }
+        return resume(context)
+    }
+
+    // A write that started returned. A commit stands whatever arrived
+    // meanwhile, but neither its undo nor the place of its caret.
+    func wrote(_ result: WriteOutcome, _ prior: EditPhase, _ write: PlannedWrite) -> Step {
+        if let mark = state.wrote(write, result) { enterRecovery(mark) }
+        let receipt = AppliedCommit(write.plan, result, prior: prior)
+        return written(write, result, original: prior.undoTarget, receipt: receipt)
+    }
+}
+
+// The way into the admission flows (Admission.swift) and the answers'
+// completions (Completion.swift), made only by Core.reduce, Core.answered
+// and Core.replied. What the flows change in Core goes through the transitions
+// here, which nothing else in the module can reach: it cannot make one
+// (#360).
+extension Core {
+    @MainActor
+    struct Reduction: ~Copyable {
+        // Stored privately: no initializer elsewhere can fill it (#360).
+        private let owner: Core
+        var core: Core { owner }
+        fileprivate init(_ core: Core) { owner = core }
+
+        // The stage as the flows read it: values, read anew each time.
+        var admission: AdmissionState { AdmissionState(core.state.stage, core.facts) }
+        // An older call is still running for the owner (#371).
+        func blocked(_ target: Owner) -> Bool { core.ledger.blocks(target) }
+        func start(_ target: Owner, _ trigger: Trigger, _ time: UInt64) -> InputContext {
+            core.start(target, trigger, time)
         }
-        if case .testKey = kind, protection == .protected {
-            invalidateAccess(.protected)
+        func beginReplacement() -> Replacement { core.beginReplacement() }
+        func detachUnfinishedEdit(_ context: InputContext) -> Step { core.detachUnfinishedEdit(context) }
+        func detachAfterInterruption(_ context: InputContext) -> Step { core.detachAfterInterruption(context) }
+        func anchorClick() { core.anchorClick() }
+        func hideExpired(_ target: Owner, _ now: UInt64) -> Step { core.hideExpired(target, now) }
+        // A click while our write's mark is set: the next proof changes.
+        func anchorWrittenMark() -> Bool { core.state.anchorWrittenMark() }
+        func answerCandidates(_ request: CandidateRequestID, _ receipt: CandidateReceipt?) {
+            core.candidates.answer(request, receipt)
         }
-        if case .key = kind, let protection {
-            facts.protection = protection
-            if facts.splitPath == .blocked {
-                invalidateAccess(protection)
-                if reply.error == .restoreFailed, phase.mark != nil { return interruptRecovery(context) }
-            }
+        func apply(_ configuration: InputSettings) { core.settings = configuration }
+        func reservationFailed(_ id: ReservationID) { core.reservations.failed(id) }
+        // A server result, made only here from the matched call (#370).
+        func respond(_ call: Exchange, _ reply: Reply) -> Step {
+            core.received(ServerResponse(call, reply), call.context, then: call.next)
         }
-        return received(ServerResponse(call, reply), context, then: call.next)
+
+        // The reserved callback a due notice may run now: one addressed to the
+        // active owner's operation, outside any older call (#237, #360, #371).
+        func takeCallback(_ notice: DueNotice, addressedTo token: Token) -> Reply.Callback? {
+            guard core.active, core.owner == token.owner, notice.token == token else { return nil }
+            // A blocking retire expired it (retire); checked again here (#371).
+            guard !core.ledger.blocks(token.owner) else { return nil }
+            return core.reservations.receive(notice, edit: core.phase.mark?.version,
+                                             busy: core.state.stage.context != nil)
+        }
     }
 }

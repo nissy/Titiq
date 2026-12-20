@@ -10,13 +10,14 @@ struct ReplyTests {
     @Test func delayedCommandRetainsItsSequenceGeneration() throws {
         let reply = Reply(TitiqResumeReply(45))
         let callback = try #require(reply.callback)
-        #expect(callback.commandType == 31)
+        // RESUME_COMMAND_SEQUENCE has no branch: it is forwarded unchanged.
+        #expect(callback.action == .other)
         #expect(callback.delayMilliseconds == 45)
         #expect(callback.generation == nil)
         let command = try #require(callback.commandData)
         #expect(TitiqMatchesResumeCommand(command))
         #expect(reply.renderData == nil)
-        #expect(reply.launchToolMode == nil)
+        #expect(reply.launchTool == nil)
         #expect(reply.url == nil)
     }
 
@@ -24,45 +25,49 @@ struct ReplyTests {
     func immediateCommandKeepsAbsentAndZeroDelaysDistinct(_ reconvert: Bool) throws {
         let reply = Reply(TitiqImmediateReply(reconvert))
         let callback = try #require(reply.callback)
-        let command: Int32 = reconvert ? 8 : 9
+        let command: Reply.CallbackAction = reconvert ? .reconvert : .undo
         let delay: UInt32? = reconvert ? 0 : nil
-        #expect(callback.commandType == command)
+        #expect(callback.action == command)
         #expect(callback.delayMilliseconds == delay)
         #expect(callback.commandData?.isEmpty == false)
-        #expect(reply.launchToolMode == 3)
+        #expect(reply.launchTool == .wordRegister)
         #expect(reply.url == "https://example.invalid/")
         #expect(reply.renderData == nil)
     }
 
+    @Test func correctionCommandIsNamedByTheBridge() throws {
+        let callback = try #require(Reply(TitiqCorrectionReply("かり")).callback)
+        #expect(callback.action == .correction && callback.isCorrection)
+    }
+
+    // The bridge names each tool and NO_TOOL launches nothing. The enum's
+    // values are never the protobuf numbers.
+    @Test(arguments: [(Int32(0), nil), (1, .config), (2, .dictionary), (3, .wordRegister)]
+          as [(Int32, Reply.Tool?)])
+    func toolModeIsNamedByTheBridge(mode: Int32, tool: Reply.Tool?) {
+        #expect(Reply(TitiqLaunchReply(mode)).launchTool == tool)
+    }
+
     private func writes(sent: Bool = true, consumed: Bool? = true,
-                        error: Int32? = nil, result: String? = nil, mark: String? = nil,
+                        error: Reply.Error? = nil, result: String? = nil, mark: String? = nil,
                         cursor: UInt32? = nil, replacing: Bool = true) -> ReplyWrites {
         let commit = result.map {
-            Reply.Commit(type: 1, text: $0, key: nil, cursorOffset: nil, undoID: nil)
+            Reply.Commit(text: $0, key: nil, cursorOffset: nil, undoID: nil)
         }
         let preedit = mark.map { text in
-            let segment = Reply.Segment(annotation: 1, value: text,
+            let segment = Reply.Segment(highlighted: false, value: text,
                                         scalarCount: UInt32(text.unicodeScalars.count),
-                                        key: nil, pendingRoman: nil, correctedReading: nil,
-                                        readingCorrectionType: nil)
+                                        key: nil, pendingRoman: nil, correctedReading: nil)
             return Reply.Preedit(cursor: cursor, highlightedPosition: nil, toggleable: nil,
                                  segments: [segment])
         }
         let live = Reply.Live(conversion: nil, pending: nil, reading: nil,
                               correctionPending: nil, precedingTextRequestLength: nil)
-        let reply = Reply(sent: sent, sessionID: nil, error: error.map(Reply.Error.init(wireValue:)),
+        let reply = Reply(sent: sent, sessionID: nil, error: error,
                           consumed: consumed, privateInput: nil, mode: nil, status: nil,
                           result: commit, preedit: preedit, deletion: nil, candidates: nil,
                           callback: nil, live: live, replayKeyAfterCommit: nil)
         return ReplyWrites(reply, replacing: replacing)
-    }
-
-    @Test func unknownValuesDoNotEnableDirectInputOrReportSuccess() {
-        #expect(InputMode(wireValue: 0) == .direct)
-        #expect(InputMode(wireValue: 3) == .halfASCII)
-        #expect(InputMode(wireValue: 6) == nil)
-        #expect(Reply.Error(wireValue: 2) == .restoreFailed)
-        #expect(Reply.Error(wireValue: 20) == .unknown(20))
     }
 
     @Test func firstMarkAndReturnAreSeparateOperations() {
@@ -92,7 +97,7 @@ struct ReplyTests {
     }
 
     @Test func failedAndUnconsumedRepliesDoNotClearTheMark() {
-        for outcome in [writes(sent: false), writes(error: 2), writes(consumed: nil),
+        for outcome in [writes(sent: false), writes(error: .restoreFailed), writes(consumed: nil),
                         writes(consumed: false), writes(mark: "い", cursor: 2)] {
             switch outcome {
             case .none, .unresolved: break
@@ -118,7 +123,7 @@ struct CallbackTests {
         #expect(rig.document.text == text + "う")
     }
 
-    // mozc_imk_input_controller_test.mm, ReconvertResultReplacesTheSelectionOnlyOnce.
+    // mozc_imk_input_controller_test.mm, reconvertResultReplacesTheSelectionOnlyOnce.
     @Test(arguments: [false, true])
     func reconversionUsesTheSelectionExactlyOnce(live: Bool) throws {
         let rig = try CoreRig(FakeDocument("前あ後", selection: 1..<2), live: live)
@@ -129,7 +134,7 @@ struct CallbackTests {
         try expectNextCommitAtEnd(rig, "前foo後")
     }
 
-    // mozc_imk_input_controller_test.mm, ReconvertWithoutTextNeverReplacesAnEarlierSelection.
+    // mozc_imk_input_controller_test.mm, reconvertWithoutTextNeverReplacesAnEarlierSelection.
     @Test(arguments: [false, true])
     func failedReconversionDoesNotLeaveAReplacementRange(live: Bool) throws {
         let command = try #require(Reply(TitiqImmediateReply(true)).callback)
@@ -141,7 +146,7 @@ struct CallbackTests {
         }
     }
 
-    // mozc_imk_input_controller_test.mm, ReconvertChecksTheSelectionAndItsTextAfterTheResponse.
+    // mozc_imk_input_controller_test.mm, reconvertChecksTheSelectionAndItsTextAfterTheResponse.
     @Test(arguments: [false, true], [false, true])
     func reconversionRechecksSelectionAndText(live: Bool, moved: Bool) throws {
         let rig = try CoreRig(FakeDocument("前日本後", selection: 1..<3), live: live)
@@ -205,18 +210,18 @@ struct CallbackTests {
         let command = Reply(TitiqResumeReply(delay))
         if delay > 0 {
             try rig.key(.other, command)
-            let reservation = try #require(rig.reservation)
+            let reservation = try #require(rig.timer.reservation)
             #expect(rig.writes.isEmpty)
             #expect(rig.requests.count == 1)
-            rig.now = reservation.2
-            let due = Event.Kind.correctionDue(reservation.0, reservation.1)
-            try rig.notify(due, reply: scriptedReply("あ"))
+            rig.clock = reservation.due
+            let due = Event.Kind.correctionDue(reservation.notice)
+            try rig.fireTimer(scriptedReply("あ"))
             try rig.notify(due)
         } else {
             try rig.key(.other, command, then: scriptedReply("あ"))
             #expect(!rig.log.contains(.reserve))
         }
-        #expect(rig.log.filter { $0 == .callback(31) }.count == 1)
+        #expect(rig.log.filter { $0 == .callback(.other) }.count == 1)
         #expect(rig.log.filter { $0 == .finish(.consumed) }.count == 1)
         #expect(rig.document.text == "前あ後")
         #expect(rig.document.mark == 1..<2)
@@ -241,17 +246,17 @@ struct CallbackTests {
             driver.document = second
             driver.owner = Owner(controller: driver.owner.controller, field: FieldID(2),
                                  activation: ActivationID(2))
-            try driver.notify(.activate(driver.owner))
+            try driver.notify(.activate(driver.owner, live: driver.liveFields))
         }
         if delay == 0 { rig.duringSend = changeField }
         try rig.key(.other, Reply(TitiqResumeReply(delay)))
         if delay > 0 {
-            let pending = try #require(rig.reservation)
+            let pending = try #require(rig.timer.reservation)
             try changeField(rig)
-            rig.now = pending.2
-            try rig.notify(.correctionDue(pending.0, pending.1))
+            rig.clock = pending.due
+            try rig.fireTimer()
         }
-        #expect(!rig.log.contains(.callback(31)))
+        #expect(!rig.log.contains(.callback(.other)))
         #expect(rig.writes.isEmpty)
         #expect(first.text == "前後")
         #expect(second.text == "別欄")
@@ -262,5 +267,86 @@ extension ResilienceTests {
     @Test(arguments: [false, true])
     func switchingFieldsDuringSendInvalidatesTheImmediateResume(live: Bool) throws {
         try CallbackTests().checkResume(live: live, delay: 0)
+    }
+
+    enum WhileReading: CaseIterable { case stays, switches, leavesThenSwitches, leaves }
+
+    // The word register opens once with the selected text, or empty when
+    // the field is left or replaced while the selection is read (#261).
+    @MainActor
+    @Test(arguments: [false, true], [false, true])
+    func wordRegisterOpensEmptyWhenTheFieldChangesWhileReading(live: Bool, viaKey: Bool) throws {
+        for change in WhileReading.allCases {
+            let first = FakeDocument("前日本後", selection: 1..<3)
+            let rig = try CoreRig(first, live: live)
+            let other = FakeDocument("別")
+            switch change {
+            case .stays: break
+            case .switches: rig.duringSelectionRead = { try $0.activate(other, deactivateFirst: false) }
+            case .leavesThenSwitches: rig.duringSelectionRead = { try $0.activate(other) }
+            case .leaves: rig.duringSelectionRead = { try $0.deactivate() }
+            }
+            if viaKey {
+                var reply = scriptedReply(nil)
+                reply.launchTool = .wordRegister
+                #expect(try rig.key(.other, reply) == .consumed, "\(change)")
+            } else {
+                try rig.notify(.registerWord(rig.owner))
+            }
+            let expected = CoreRig.Launch(tool: .wordRegister, selection: change == .stays ? "日本" : nil)
+            #expect(rig.launches == [expected], "\(change)")
+        }
+    }
+
+    // Only the word register opens for a replaced operation, and then empty.
+    @Test func onlyTheWordRegisterOpensForAReplacedOperation() {
+        let word = ExternalAction.registerWord(selection: "日本")
+        #expect(word.launch(current: true, normal: true)! == (.wordRegister, "日本"))
+        #expect(word.launch(current: true, normal: false)! == (.wordRegister, nil))
+        #expect(word.launch(current: false, normal: true)! == (.wordRegister, nil))
+        #expect(ExternalAction.launch(.dictionary).launch(current: true, normal: true)! == (.dictionary, nil))
+        #expect(ExternalAction.launch(.dictionary).launch(current: false, normal: true) == nil)
+        #expect(ExternalAction.open("https://example.invalid/").launch(current: true, normal: true) == nil)
+    }
+
+    // #259: a display and a request name the edit they belong to, so a new
+    // edit, or none, never inherits a writing direction stated for another.
+    @MainActor
+    @Test(arguments: [false, true])
+    func displaysAndRequestsNameTheirEdit(live: Bool) throws {
+        let rig = try CoreRig(live: live)
+        try rig.key(.character, scriptedReply("に"))
+        let first = try #require(rig.core.phase.mark?.version.edit)
+        #expect(rig.requests.last?.edit == nil)
+        #expect(rig.display.edits.last == first)
+        try rig.key(.character, scriptedReply("にほ"))
+        #expect(rig.requests.last?.edit == first)
+        #expect(rig.display.edits.last == first)
+        // The application ends the mark itself. No display says so.
+        rig.document.mark = nil
+        try rig.key(.character, scriptedReply("ん"))
+        #expect(rig.requests.last?.edit == nil)
+        let second = try #require(rig.core.phase.mark?.version.edit)
+        #expect(second != first)
+        #expect(rig.display.edits.last == second)
+        try rig.key(.return, scriptedReply(commit: "ん"))
+        #expect(rig.requests.last?.edit == second)
+        #expect(rig.display.edits.last == .some(nil))
+    }
+
+    // #259: the rest of a partial commit is the same edit, so a stated
+    // direction lasts for the next key on it (WritingDirectionFollowsTheRemainingMark).
+    @MainActor
+    @Test(arguments: [false, true])
+    func restOfAPartialCommitKeepsItsEdit(live: Bool) throws {
+        let rig = try CoreRig(live: live)
+        try rig.key(.character, scriptedReply("にほんご", live: live))
+        let edit = try #require(rig.core.phase.mark?.version.edit)
+        try rig.key(.space, scriptedReply("ご", commit: "日本", live: live))
+        try #require(rig.document.text == "前日本ご後" && rig.document.mark == 3..<4)
+        #expect(rig.core.phase.mark?.version.edit == edit)
+        #expect(rig.display.edits.last == edit)
+        try rig.key(.arrow, scriptedReply("ご", live: live))
+        #expect(rig.requests.last?.edit == edit)
     }
 }

@@ -30,134 +30,115 @@
 #import "Uninstaller.h"
 
 #include <Security/Security.h>
+#include <stdio.h>
+
+#include <optional>
+#include <vector>
 
 #import "DialogsController.h"
-
-#include <string>
+#import "mac/uninstall-Swift.h"
 
 #include "base/const.h"
 #include "base/mac/mac_util.h"
-#include "base/url.h"
-#include "base/version.h"
 
-namespace {
+// Only what Swift cannot do stays here (#311): AuthorizationExecuteWithPrivileges
+// is not available from Swift. What to remove, in which order, and whether it
+// worked are decided in Uninstall.swift. This goes when the rights are taken
+// another way (SMJobSubmit or a helper; see the follow-up issue of #311).
+@interface TQRootSystem : NSObject <TQUninstallSystem>
+@end
 
-NSURL *kUninstallSurveyUrl = nil;
-NSString *kUninstallerScriptPath = nil;
+@implementation TQRootSystem {
+  AuthorizationRef _auth;
+}
 
-bool GetPrevilegeRights(AuthorizationRef *auth) {
-  OSStatus status;
-  AuthorizationFlags authFlags = kAuthorizationFlagDefaults;
+- (void)dealloc {
+  if (_auth) AuthorizationFree(_auth, kAuthorizationFlagDefaults);
+}
 
-  status = AuthorizationCreate(nullptr, kAuthorizationEmptyEnvironment, authFlags, auth);
-  if (status != errAuthorizationSuccess) {
-    return status;
+- (BOOL)authorize {
+  if (AuthorizationCreate(nullptr, kAuthorizationEmptyEnvironment, kAuthorizationFlagDefaults,
+                          &_auth) != errAuthorizationSuccess) {
+    _auth = nullptr;
+    return NO;
   }
-
-  AuthorizationItem *newItem = new AuthorizationItem();
-  if (!newItem) {
-    return false;
-  }
-
   AuthorizationItem item = {kAuthorizationRightExecute, 0, nullptr, 0};
   AuthorizationRights rights = {1, &item};
-
-  authFlags = kAuthorizationFlagDefaults | kAuthorizationFlagInteractionAllowed |
-              kAuthorizationFlagPreAuthorize | kAuthorizationFlagExtendRights;
-  status = AuthorizationCopyRights(*auth, &rights, nullptr, authFlags, nullptr);
-
-  return status == errAuthorizationSuccess;
+  const AuthorizationFlags flags = kAuthorizationFlagDefaults |
+                                   kAuthorizationFlagInteractionAllowed |
+                                   kAuthorizationFlagPreAuthorize | kAuthorizationFlagExtendRights;
+  return AuthorizationCopyRights(_auth, &rights, nullptr, flags, nullptr) ==
+         errAuthorizationSuccess;
 }
 
-bool OpenUninstallSurvey() { return [[NSWorkspace sharedWorkspace] openURL:kUninstallSurveyUrl]; }
+- (NSNumber *)loginItemRegistered {
+  const std::optional<bool> registered = mozc::MacUtil::IsPrelauncherLoginItemRegistered();
+  return registered ? @(*registered) : nil;
+}
 
-bool DeleteFiles(const AuthorizationRef &auth) {
-  const char *kRmPath = "/bin/rm";
-  const char *rmArgs[] = {"-rf", nullptr, nullptr};
-#ifdef GOOGLE_JAPANESE_INPUT_BUILD
-  const char *kRemovePaths[] = {
-      "/Library/Input Methods/GoogleJapaneseInput.app",
-      "/Library/LaunchAgents/com.google.inputmethod.Japanese.Converter.plist",
-      "/Library/LaunchAgents/com.google.inputmethod.Japanese.Renderer.plist",
-      "/Applications/GoogleJapaneseInput.localized", nullptr};
-#else   // GOOGLE_JAPANESE_INPUT_BUILD
-  // Titiq's own files only (names from config.bzl). Mozc's and Mozkey's
-  // Mozc.app and their launch agents are not Titiq's to remove.
-  const char *kRemovePaths[] = {
-      "/Library/Input Methods/" TITIQ_MAC_PRODUCT_NAME ".app",
-      "/Library/LaunchAgents/" TITIQ_MAC_BUNDLE_ID_PREFIX ".Converter.plist",
-      "/Library/LaunchAgents/" TITIQ_MAC_BUNDLE_ID_PREFIX ".Renderer.plist",
-      "/Applications/" TITIQ_MAC_PRODUCT_NAME, nullptr};
-#endif  // GOOGLE_JAPANESE_INPUT_BUILD
-  for (int i = 0; kRemovePaths[i] != nullptr; ++i) {
-    rmArgs[1] = kRemovePaths[i];
-    OSStatus status = AuthorizationExecuteWithPrivileges(
-        auth, kRmPath, kAuthorizationFlagDefaults, const_cast<char *const *>(rmArgs), nullptr);
-    if (status != errAuthorizationSuccess) {
-      NSLog(@"Failed to remove path: %s", kRemovePaths[i]);
-      return false;
-    }
+- (void)removeLoginItem {
+  mozc::MacUtil::RemovePrelauncherLoginItem();
+}
+
+- (BOOL)runAsRoot:(NSString *)tool arguments:(NSArray<NSString *> *)arguments {
+  std::vector<char *> argv;
+  for (NSString *argument in arguments) argv.push_back(const_cast<char *>(argument.UTF8String));
+  argv.push_back(nullptr);
+  FILE *pipe = nullptr;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+  const OSStatus status = AuthorizationExecuteWithPrivileges(
+      _auth, tool.UTF8String, kAuthorizationFlagDefaults, argv.data(), &pipe);
+#pragma clang diagnostic pop
+  if (status != errAuthorizationSuccess || pipe == nullptr) return NO;
+  // The tool's output ends when it does: read to the end before the files
+  // are looked at.
+  char buffer[256];
+  while (fread(buffer, 1, sizeof(buffer), pipe) > 0) {
   }
-  return true;
+  const bool read = !ferror(pipe);
+  return fclose(pipe) == 0 && read;
 }
 
-bool UnregisterKeystoneTicket(const AuthorizationRef &auth) {
-  const char *kKsadminPath = "/Library/Google/GoogleSoftwareUpdate/"
-                             "GoogleSoftwareUpdate.bundle/Contents/MacOS/ksadmin";
-  const char *kKsadminArgs[] = {"--delete", "--productid", "com.google.JapaneseIME", nullptr};
-  OSStatus status =
-      AuthorizationExecuteWithPrivileges(auth, kKsadminPath, kAuthorizationFlagDefaults,
-                                         const_cast<char *const *>(kKsadminArgs), nullptr);
-  return status == errAuthorizationSuccess;
-}
-
-bool RunReboot(const AuthorizationRef &auth) {
-  // TODO(mukai): Use OS-specific API instead of calling reboot command.
-  const char *rebootPath = "/sbin/reboot";
-  char *args[] = {nullptr};
-  OSStatus status = AuthorizationExecuteWithPrivileges(auth, rebootPath, kAuthorizationFlagDefaults,
-                                                       args, nullptr);
-  return status == errAuthorizationSuccess;
-}
-}  // namespace
+@end
 
 @implementation Uninstaller
 
-+ (void)doUninstall:(DialogsController *)dialogs {
-  mozc::MacUtil::RemovePrelauncherLoginItem();
-
-  AuthorizationRef auth;
-
-  if (!GetPrevilegeRights(&auth)) {
-    [dialogs reportAuthError];
-    AuthorizationFree(auth, kAuthorizationFlagDefaults);
-    return;
+// The .localized strings the package installs, from the same files
+// (mac/installer/Resources), which this app carries as InstalledStrings_*.
+// A language whose file cannot be read is left out, so the item stays
+// unknown and nothing is removed.
+NSDictionary<NSString *, NSDictionary<NSString *, NSString *> *> *InstalledStrings() {
+  NSMutableDictionary *strings = [NSMutableDictionary dictionary];
+  for (NSString *language in @[ @"en", @"ja" ]) {
+    NSString *path =
+        [NSBundle.mainBundle pathForResource:[@"InstalledStrings_" stringByAppendingString:language]
+                                      ofType:@"strings"];
+    NSDictionary *entries = path ? [NSDictionary dictionaryWithContentsOfFile:path] : nil;
+    if (entries) strings[language] = entries;
   }
-#ifdef GOOGLE_JAPANESE_INPUT_BUILD
-  if (OpenUninstallSurvey() && DeleteFiles(auth) && UnregisterKeystoneTicket(auth)) {
-#else   // GOOGLE_JAPANESE_INPUT_BUILD
-  if (DeleteFiles(auth)) {
-#endif  // GOOGLE_JAPANESE_INPUT_BUILD
-    if ([dialogs reportUninstallSuccess]) {
-      RunReboot(auth);
-    }
-  } else {
-    [dialogs reportUninstallError];
-  }
-
-  AuthorizationFree(auth, kAuthorizationFlagDefaults);
+  return strings;
 }
 
-+ (void)initializeUninstaller {
-  const std::string url = mozc::url::GetUninstallationSurveyUrl(mozc::Version::GetMozcVersion());
-  NSString *uninstallUrl = [[NSString alloc] initWithBytes:url.data()
-                                                    length:url.size()
-                                                  encoding:NSUTF8StringEncoding];
-  kUninstallSurveyUrl = [NSURL URLWithString:uninstallUrl];
-
-  kUninstallerScriptPath = [[NSBundle mainBundle] pathForResource:@"uninstaller"
-                                                           ofType:@"py"
-                                                      inDirectory:nil];
++ (void)doUninstall:(DialogsController *)dialogs {
+  TQRootSystem *system = [[TQRootSystem alloc] init];
+  switch ([TQUninstall runWithProduct:@TITIQ_MAC_PRODUCT_NAME
+                             idPrefix:@TITIQ_MAC_BUNDLE_ID_PREFIX
+                              strings:InstalledStrings()
+                               system:system]) {
+    case TQUninstallResultSucceeded:
+      if ([dialogs reportUninstallSuccess]) {
+        [system runAsRoot:@"/sbin/reboot" arguments:@[]];
+      }
+      break;
+    case TQUninstallResultNotAuthorized:
+      [dialogs reportAuthError];
+      break;
+    case TQUninstallResultRefused:
+    case TQUninstallResultFailed:
+      [dialogs reportUninstallError];
+      break;
+  }
 }
 
 @end

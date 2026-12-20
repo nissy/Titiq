@@ -10,7 +10,9 @@
 #import "mac/swift_input/HostCalls.h"
 #import "mac/swift_input/ToolActions.h"
 #import "mac/swift_input/input_driver-Swift.h"
-#include "protocol/commands.pb.h"
+#ifdef TITIQ_VERIFY_INSTANCE
+#include "renderer/renderer_interface.h"
+#endif
 
 #if TITIQ_SWIFT_TRACE
 #import "mac/swift_input/Trace.h"
@@ -21,7 +23,9 @@
 
 @implementation MozcImkInputController {
   TitiqInputDriver *driver_;
-  uint64_t activation_;
+#ifdef TITIQ_VERIFY_INSTANCE
+  __weak id editor_;
+#endif
 }
 
 + (void)setGlobalRendererReceiver:(RendererReceiver *)receiver {
@@ -29,22 +33,38 @@
 }
 
 - (id)initWithServer:(IMKServer *)server delegate:(id)delegate client:(id)inputClient {
+#ifdef TITIQ_VERIFY_INSTANCE
+  // LiveEditor has no IMK server. Only the client lookup is local.
+  self = [super init];
+  if (self) editor_ = inputClient;
+#else
   self = [super initWithServer:server delegate:delegate client:inputClient];
+#endif
   if (!self) return nil;
-  TitiqConfigureMarkStyles(self);
-  driver_ = [[TitiqInputDriver alloc] init];
+  [TitiqInputDriver configureMarkStyles:self];
+  driver_ = [[TitiqInputDriver alloc] initWithSink:self];
   [[NSBundle mainBundle] loadNibNamed:@"Config" owner:self topLevelObjects:nil];
   return self;
 }
+
+#ifdef TITIQ_VERIFY_INSTANCE
+- (id)client { return editor_; }
+- (void)setRenderer:(std::unique_ptr<mozc::renderer::RendererInterface>)renderer {
+  [driver_.renderer setRenderer:std::move(renderer)];
+}
+- (void)handleConfig { [driver_ refreshEditorSettings]; }
+- (BOOL)hasDelayedSessionCommandForTest { return driver_.hasDelayedSessionCommandForTest; }
+- (NSInteger)verifiedKeyCount { return driver_.verifiedKeyCount; }
+#endif
 
 - (NSMenu *)menu {
   return menu_;
 }
 
 - (id)menuClient {
-  const uint64_t activation = activation_;
+  const uint64_t serial = driver_.switching;
   id client = [self client];
-  if (activation != activation_ || ![TitiqRendererBridge ownsClient:client sink:self]) return nil;
+  if (serial != driver_.switching || !client || ![driver_ claims:client]) return nil;
   return client;
 }
 
@@ -54,20 +74,16 @@
 }
 
 - (IBAction)configClicked:(id)sender {
-  [TitiqToolActions launch:mozc::commands::Output::CONFIG_DIALOG selection:nil];
+  [TitiqToolActions launch:TitiqToolConfig selection:nil];
 }
 
 - (IBAction)dictionaryToolClicked:(id)sender {
-  [TitiqToolActions launch:mozc::commands::Output::DICTIONARY_TOOL selection:nil];
+  [TitiqToolActions launch:TitiqToolDictionary selection:nil];
 }
 
 - (IBAction)registerWordClicked:(id)sender {
-  id client = [self menuClient];
-  if (client) {
-    [driver_ registerWord:client];
-  } else {
-    [TitiqToolActions launch:mozc::commands::Output::WORD_REGISTER_DIALOG selection:nil];
-  }
+  // The driver opens the word register even without a field to read (#269).
+  [driver_ registerWord:[self menuClient]];
 }
 
 - (IBAction)aboutDialogClicked:(id)sender {
@@ -81,10 +97,12 @@
   if (!sender) return;
   // IMK can still report the old client until super has completed. A nested
   // activation of the same client must win as well.
-  const uint64_t activation = ++activation_;
-  [TitiqRendererBridge activateSink:self client:sender];
+  const uint64_t serial = [driver_ beginActivation:sender];
+#ifndef TITIQ_VERIFY_INSTANCE
+  // IMK dereferences its server here. LiveEditor has only a local field.
   [super activateServer:sender];
-  if (activation != activation_ || ![self ownsInput:sender]) return;
+#endif
+  if (serial != driver_.switching || ![self ownsInput:sender]) return;
   [driver_ activate:sender];
 }
 
@@ -93,14 +111,16 @@
   TitiqTrace(@"imk.deactivateServer");
 #endif
   if (!sender || sender != [self client]) return;
-  const uint64_t activation = ++activation_;
-  [TitiqRendererBridge deactivateSink:self client:sender];
+  const uint64_t serial = [driver_ beginDeactivation:sender];
+  if (serial != driver_.switching) return;
   [driver_ deactivate:sender];
-  if (activation == activation_ && sender == [self client]) [super deactivateServer:sender];
+#ifndef TITIQ_VERIFY_INSTANCE
+  if (serial == driver_.switching && sender == [self client]) [super deactivateServer:sender];
+#endif
 }
 
 - (BOOL)ownsInput:(id)sender {
-  return sender && sender == [self client] && [TitiqRendererBridge ownsClient:sender sink:self];
+  return sender && sender == [self client] && [driver_ claims:sender];
 }
 
 - (void)setValue:(id)value forTag:(long)tag client:(id)sender {
@@ -108,12 +128,14 @@
   TitiqTrace(@"imk.setValue");
 #endif
   if (![self ownsInput:sender]) return;
-  const uint64_t activation = activation_;
-  NSNumber *mode = [TitiqRendererBridge modeForIdentifier:value];
-  if (mode) [driver_ mode:mode.intValue client:sender];
-  if (activation == activation_ && [self ownsInput:sender]) {
+  [[maybe_unused]] const uint64_t serial = driver_.switching;
+  TitiqInputMode mode;
+  if ([TitiqRendererBridge mode:&mode forIdentifier:value]) [driver_ mode:mode client:sender];
+#ifndef TITIQ_VERIFY_INSTANCE
+  if (serial == driver_.switching && [self ownsInput:sender]) {
     [super setValue:value forTag:tag client:sender];
   }
+#endif
 }
 
 - (NSUInteger)recognizedEvents:(id)sender {
@@ -136,21 +158,19 @@
   if (sender && sender == [self client]) [driver_ commit:sender];
 }
 
-- (void)receiveList:(uint64_t)list action:(TitiqRowAction)action category:(int32_t)category
-         identifier:(int32_t)identifier value:(NSString *)value client:(id)client {
+- (void)receiveCandidate:(TitiqCandidateAction *)action client:(id)client {
 #if TITIQ_SWIFT_TRACE
-  TitiqTrace(@"imk.receiveList");
+  TitiqTrace(@"imk.receiveCandidate");
 #endif
   if (![self ownsInput:client]) return;
-  [driver_ candidate:list kind:static_cast<int32_t>(action) category:category
-          identifier:identifier value:value client:client];
+  [driver_ candidate:action client:client];
 }
 
 - (void)receiveToolResult:(TitiqKeyReply *)reply client:(id)client {
 #if TITIQ_SWIFT_TRACE
   TitiqTrace(@"imk.receiveToolResult");
 #endif
-  if (![TitiqRendererBridge ownsClient:client sink:self]) return;
+  if (!client || ![driver_ claims:client]) return;
   [driver_ outputResult:reply client:client];
 }
 

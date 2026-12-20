@@ -8,9 +8,10 @@ SPDX-License-Identifier: BSD-3-Clause
 **対象は [#222](https://github.com/nissy/Titiq/pull/222) を取り込んだ [main `c759ed183`](https://github.com/nissy/Titiq/tree/c759ed183297c976ca06240ffdcfc05e6e98f5c1) の実装。**
 第4回の再構築で採用した Swift 版（刷新2回目）の先行確認版 `7a405ebd3` と同じ内容。
 `c759ed183` から [#159](https://github.com/nissy/Titiq/issues/159) の資料を反映した `fb8b89667` までの差分は文書のみ。
+第2-C の統合ブランチ `codex/feature-swift-phase2c` では、その後 Swift 入力の製品変更（#257、#259〜#261、#269 など）が入った。この資料の共通の変換処理の記述は `f4b3ea25c` で照合した。Swift 側は [Swift 設計](titiq_swift_design.md)を正とする。
 旧試作 `368810600` は比較用。新しい作業は `main` から始める。
 
-Mac の入力処理は[ビルド時に一方を選ぶ](../src/mac/BUILD.bazel#L150-L172)。
+Mac の入力処理は[ビルド時に一方を選ぶ](../src/mac/BUILD.bazel)（`swift_input_enabled`）。
 通常は [Objective-C++ 版](../src/mac/mozc_imk_input_controller.mm)、
 `--define=TITIQ_SWIFT_INPUT=1` で [Swift 版](../src/mac/swift_input/IMKController.mm)になる。
 両者が同じ打鍵を処理する構成ではない。変換・学習にはどちらも既存の C++ を使う。
@@ -64,9 +65,9 @@ flowchart TD
 
 ## Swift で一打を追う
 
-[InputDriver.run](../src/mac/swift_input/InputDriver.swift) は主スレッドで出来事を
+[Executor.run](../src/mac/swift_input/Executor.swift) は主スレッドで出来事を
 [Core.reduce](../src/mac/swift_input/InputState.swift) に渡す。`Step.perform` が指す外部操作を一つ実行し、
-結果を次の出来事として戻す。キーへの返答は一度だけ行う。アプリへの照会中や書き込み中に別の通知が入ることもある。
+結果を次の出来事として戻す。製品では InputDriver が、試験では模型（CoreRig。SDK の呼び出しを確かめる試験では ProofHost）が、変換・表示・時計・道具の起動だけを `ExecutorHost` として差し替える。本文の観測・照合・書き込みは、試験でも製品の `HostAdapter` を偽の欄の Client に通す。`run` は各段階を Core が決めた後、実行の前に `ExecutorHost.observe` に渡し、続けてよいかを受け取る（タイマーの発火による実行も同じ）。続けないと答えた実行は次の外部操作をせずに終える。製品は常に続け、模型は最初の誤りか、CoreRig は 64 段階、ProofHost は 32 段階を超えたところで止め、送信・書き込みの直前の出来事を差し込む。模型のタイマーは製品の発火の処理を保持し、試験が発火させる（[#316](https://github.com/nissy/Titiq/issues/316)）。キーへの返答は一度だけ行う。アプリへの照会中や書き込み中に別の通知が入ることもある。
 
 編集の進行は `Core.state` が所有する。`EditStage` は要求や書き込みの進み具合も含み、
 `Core.phase` はそこから取り出す本文の状態。打鍵ごとに独立した編集を作らない。
@@ -76,8 +77,8 @@ flowchart TD
 | 操作 | 判断箇所 | 回帰検査の入口 |
 | --- | --- | --- |
 | 打鍵を渡し、候補を選ぶ | [KeyRouting](../src/mac/swift_input/KeyRouting.swift) から [MozcLink](../src/mac/swift_input/MozcLink.swift)・[MozcBridge](../src/mac/swift_input/MozcBridge.mm) を経て Client に渡す。変換の意味は Session が決め、[表示](../src/mac/swift_input/Presentation.swift)は結果を使う | [キー表の再生](../src/mac/swift_input/tests/MatrixReplayTests.swift)、[候補と入力先](../src/mac/swift_input/tests/CoreTests.swift) |
-| 確定文と次の下線を反映する | [ReplyWrites](../src/mac/swift_input/ReplyWrites.swift) と [WritePlan](../src/mac/swift_input/WritePlan.swift) が手順を分ける。[HostAdapter.apply](../src/mac/swift_input/HostAdapter.swift) で対象を照合し、各書き込みに `Core.issuePermit` が発行した一回限りの許可を使う | [選択移動と後半の復帰](../src/mac/swift_input/tests/SplitSafetyTests.swift)、[TextEdit の応答再生](../src/mac/swift_input/tests/TextEditTraceReplay.swift) |
-| 入力欄を往復する、確定を取り消す | [中断](../src/mac/swift_input/Interrupted.swift)・[復旧](../src/mac/swift_input/Recovery.swift)・[取り消し](../src/mac/swift_input/Undo.swift)で元の欄と編集を照合。Client の復元結果だけで本文の反映を決めない | [二つの入力欄](../src/mac/swift_input/tests/InterruptedTests.swift)、[復旧と取り消し](../src/mac/swift_input/tests/RecoveryTests.swift) |
+| 確定文と次の下線を反映する | [ReplyWrites](../src/mac/swift_input/ReplyWrites.swift) と [WritePlan](../src/mac/swift_input/WritePlan.swift) が手順を分ける。[HostAdapter.apply](../src/mac/swift_input/HostAdapter.swift) で対象を照合し、各書き込みに `Core.issuePermit` が発行した一回限りの許可を使う | [選択移動](../src/mac/swift_input/tests/SplitCommitTests.swift)と[後半の復帰](../src/mac/swift_input/tests/RemainderTests.swift)、[TextEdit の応答再生](../src/mac/swift_input/tests/TextEditTraceReplay.swift) |
+| 入力欄を往復する、確定を取り消す | [中断](../src/mac/swift_input/Interrupted.swift)・[復旧](../src/mac/swift_input/Recovery.swift)・[取り消し](../src/mac/swift_input/Undo.swift)で元の欄と編集を照合。Client の復元結果だけで本文の反映を決めない | [二つの入力欄](../src/mac/swift_input/tests/InterruptedTests.swift)、[復旧](../src/mac/swift_input/tests/RecoveryTests.swift)と[取り消し](../src/mac/swift_input/tests/UndoSafetyTests.swift) |
 
 たとえば「今日は」を確定して「い」を続ける場合、後半は新しい打鍵から生まれる。
 先頭文節だけを確定した場合は元の変換の残りが後半になる。両者の由来は `replay_key_after_commit` で区別する。
@@ -86,7 +87,7 @@ flowchart TD
 
 ## 現行の入口と変更目標
 
-以下は共通の変換処理と、従来の Mac 入力処理に対する第2-Bの受入条件。
+以下は共通の変換処理と、従来の Mac 入力処理に対する第2-Bの受入条件。表は第2-Bの目標として [#150 の範囲決定](https://github.com/nissy/Titiq/issues/150#issuecomment-7703243101) で合意し、#138 で実装した。部分確定の残り（[#174](https://github.com/nissy/Titiq/issues/174)）と反映と照会の不一致（[#211](https://github.com/nissy/Titiq/issues/211)）は両方の版で追跡中で、関わる行は完了とみなさない。Swift 版だけの保護の変化は [#257](https://github.com/nissy/Titiq/issues/257) で追う。
 Swift での同等性を示すには、上の対応箇所と実アプリの結果も照合する。
 
 | 現行の入口 | 更新する情報と失効の境界（目標） | 変更前から比較する操作 |
@@ -107,7 +108,7 @@ Swift での同等性を示すには、上の対応箇所と実アプリの結�
 「あ｜md」の後半を縮めると「あ｜m｜d」になる。「AMD」は先頭の候補一覧から明示的に選べる。
 「AMD」を選ぶと、三文節分の読み「あmd」を覆う一つの未確定文節として表示する。
 続く Enter で全体を一度だけ確定し、学習が有効なら「あmd」に対する「AMD」を学習する。
-両モードの [`ResizeEnglishSuffixAllowsExplicitWholeCandidate`](../src/session/session_test.cc#L28288-L28318) で選択直後と確定後を分けて検査する。
+両モードの [`ResizeEnglishSuffixAllowsExplicitWholeCandidate`](../src/session/session_test.cc) で選択直後と確定後を分けて検査する。
 
 - [Segments::Resize](../src/converter/segments.cc) は、変更した範囲にまたがる旧候補を前の文節から外す。固定した候補が外れたときは区切りだけを保ち、別の候補を固定しない。
 - 手前で終わる固定済みの複数文節候補は、[Converter](../src/converter/converter.cc) が再変換前に読みを一つに結合する。先頭の読みだけに表記を固定すると、後ろの読みが再び変換されてしまう。
@@ -199,7 +200,7 @@ Swift での同等性を示すには、上の対応箇所と実アプリの結�
 アプリが下線の長さをゼロと報告した場合と、範囲を取得できない場合を区別する。
 従来版の継続判定と、Swift 版が通常の打鍵時に行う照会の違いは
 [両設定の動作表と検査](titiq_input.md#continuing-an-edit-in-the-same-mac-field)を参照。
-Swift 版では [Recovery.swift](../src/mac/swift_input/Recovery.swift#L65-L96) が観測した下線と編集状態から、入力を続けるか、元の範囲を再確認するか、古い編集を終了するかを決める。
+Swift 版では [Recovery.swift](../src/mac/swift_input/Recovery.swift)（`observed`） が観測した下線と編集状態から、入力を続けるか、元の範囲を再確認するか、古い編集を終了するかを決める。
 次の新しい入力の置換先と未反映分の復旧は [#174](https://github.com/nissy/Titiq/issues/174)。
 
 ### 同じ表記の学習方針だけを変える
@@ -220,16 +221,16 @@ Swift 版では [Recovery.swift](../src/mac/swift_input/Recovery.swift#L65-L96) 
 
 [#165](https://github.com/nissy/Titiq/issues/165) では、文節フォーカスの連動で、右側の同じ数字・同じ読み範囲の全角・半角が実際に変わった場合にだけ、既存の `LiveEdit` に連動結果を残す。以前の表記を再適用せず、明示選択としても扱わない。`IsExplicitLiveChoice` は読み範囲と候補を照合してから補正保護・学習に渡す。右の候補を利用者が改めて選んだら、その操作が優先する。表記を更新しても、読み範囲が一致する手動の区切りは残り、同じ表記・異なる範囲を別に選べる。[両モードの実辞書検査](../src/session/session_test.cc) と [由来・範囲の単体検査](../src/engine/engine_converter_test.cc) がこの違いを検査する。先頭確定後の未編集部分の復元規則は [#169](https://github.com/nissy/Titiq/issues/169) で別に扱う。
 
-[#175](https://github.com/nissy/Titiq/issues/175) では、Session が [`BeginInput`](../src/session/session.cc#L1551-L1594) で入力元の指定と未確定の編集に残る制限を確認してから、[欄離脱時の `SUBMIT`](../src/session/session.cc#L1693-L1700) に `is_private_input` を付ける。
-この順序で、[予測と文節の履歴を読み取り専用にする処理](../src/request/conversion_request.h#L305-L321)と、入力元の保存禁止による補正拒否の更新・学習取消の制限を区別する。
-[文節履歴の保存条件](../src/rewriter/user_segment_history_rewriter.cc#L717-L730)も確認する。
+[#175](https://github.com/nissy/Titiq/issues/175) では、Session が [`BeginInput`](https://github.com/nissy/Titiq/blob/71d02e565/src/session/session.cc#L1551-L1594) で入力元の指定と未確定の編集に残る制限を確認してから、[欄離脱時の `SUBMIT`](https://github.com/nissy/Titiq/blob/71d02e565/src/session/session.cc#L1693-L1700) に `is_private_input` を付ける。
+この順序で、[予測と文節の履歴を読み取り専用にする処理](https://github.com/nissy/Titiq/blob/71d02e565/src/request/conversion_request.h#L305-L321)と、入力元の保存禁止による補正拒否の更新・学習取消の制限を区別する。
+[文節履歴の保存条件](https://github.com/nissy/Titiq/blob/71d02e565/src/rewriter/user_segment_history_rewriter.cc#L717-L730)も確認する。
 保護された変換・予測は、通常の Undo が残した保留中の保存変更も行わない。本文の確定・取消は別に扱う。
 
 応答の `private_input` は Client に制限された操作だと知らせ、非公開の確定を再接続用の Undo 履歴に残さない。再生で未確定の制限を再現できない場合は、表記が一致しても復元を成立させない。明示解除後の新規編集の開始時は、直前の非公開語への学習リンクを切る。
 
 ### 今回の確定に対応する学習だけを取り消す
 
-[#168](https://github.com/nissy/Titiq/issues/168) では、本文の確定 ID と学習を戻すための ID を分ける。`FinishConversion` で予測または文節履歴に実際に取消記録ができたときだけ、`TakeLearningUndoId` でその ID を Session の本文 Undo 記録へ移す。句読点の直接確定で短時間だけ取消可能な学習も同じ ID を引き継ぐ。変換器の現在の文節や、直前に成功した別の確定からは借りない。文節の既存キーの更新を、今回新しく足した候補の記録として削除しない。
+[#168](https://github.com/nissy/Titiq/issues/168) では、本文の確定 ID と学習を戻すための ID を分ける。`FinishConversion` で予測または文節履歴に実際に取消記録ができたときだけ、`TakeLearningUndoId` でその ID を Session の本文 Undo 記録へ移す。本文 Undo のない句読点の直接確定は、同じ ID を本文 Undo の外の記録に持つ（下の表）。変換器の現在の文節や、直前に成功した別の確定からは借りない。文節の既存キーの更新を、今回新しく足した候補の記録として削除しない。
 
 | 状態・操作 | 本文 | 予測・文節の学習 |
 | --- | --- | --- |
@@ -237,6 +238,9 @@ Swift 版では [Recovery.swift](../src/mac/swift_input/Recovery.swift#L65-L96) 
 | 通常確定、実質の全確定 | 同じ本文 ID の範囲だけを戻す | その確定の学習記録だけを、Undo 時の保持設定に従って一度扱う。保存禁止や記録なしも本文と区別 |
 | 先頭を提出したあとに残りを確定 | 末尾の Undo では、すでに反映した先頭を残す | 今回学んだ範囲に提出済みの先頭も含まれ得る。残した先頭は次入力の文脈で照合する |
 | 明示的な学習取消 | 本文は変えず、後の本文 Undo は可能 | 今回の学習記録だけを消費。次の打鍵で同じ本文が前にあっても、取消分を登録し直さない |
+| 確定のあと打って消した文字のあとの Backspace、本文 Undo のない句読点の確定 | 打った文字は本文に届いていないので、Backspace は確定した本文を消す。句読点の確定は本文 Undo を作らない | 最後の確定の学習で本文 Undo が持たないものは、Session の 1 か所（本文 Undo の外の記録）に置く。打鍵や下線の中の編集で本文 Undo から移したもの（複製しない）と、句読点やライブ変換の選択の直接確定のものが入る。扱いは本文 Undo の記録と同じで、Backspace（Revert）は Undo 時の保持設定に従い、明示的な学習取消は取り消す。本文 Undo を終える操作（パススルーのキー、リセット、入力欄の交代、IME のオン・オフ）と次の確定では、学習を残して終える。下線の中の削除・編集・変換の取消では終えない。モード変更、入力欄の種類の変更、保護の始まりでも終えない（[#329](https://github.com/nissy/Titiq/issues/329)）。保護中の打鍵・確定では置かず、アプリへ渡す Undo のあとは終える。句読点の直接確定は、同じキーで確定した語の記録を引き継ぐ（b8690065、[#315](https://github.com/nissy/Titiq/issues/315)、[#330](https://github.com/nissy/Titiq/issues/330)） |
+| 確定のあと、確定前の状態で割り当てのない取消キー（Esc、MS-IME 配列の Ctrl+Z など） | アプリへ渡す | ほかのパススルーのキーと同じく、学習を残して本文 Undo と上の記録を終える。直前に確定したかでキーの役割を変えない。確定前の状態で Revert を割り当てた配列では、そのまま取り消す（[#330](https://github.com/nissy/Titiq/issues/330)） |
+| クライアントの文脈の版（Context.revision）が変わったあと | アプリへ渡したキー、クリック、ツールの文字など、Session を通らない操作で、カーソルが確定した本文から離れたかもしれない | クライアントは、自分の本文 Undo の対象を終えるのと同じ所で版を進める（Swift 版は `advanceContext`、ツールの結果も含む）。Session は最後に見た版を持ち、実行する命令（SendKey・SendCommand）で版が変わっていたら、処理の前に本文 Undo と、Backspace による学習取消の記録を終える。照会（TEST_SEND_KEY・PREPARE_UNDO・GET_STATUS）は、変わっていれば使えないものとして答えるだけで、記録は変えない。版のない命令と最初の 1 回は、何もしない。本文は読まないので、同じ語がほかの場所にあっても取り違えない（[#328](https://github.com/nissy/Titiq/issues/328)）。Cmd+V のように、キーもクリックも Titiq に届かないままアプリが本文を変える場合がある。Swift 版は、最後の書き込みがカーソルを置いた位置（`Resting`）を下線のない間だけ持ち、次の観測で読めた選択がそこから動いていたら（選択範囲ができた場合も）、最初の要求の前に版を進める。本文 Undo のない確定と、打って消したあとにも位置を持つ。版が進むと位置も失う。位置を答えない欄、保護中、確定の位置を確かめられなかったとき、カーソルが同じ位置に戻る変更は、見分けられない。カーソルの位置を遅れて答えるアプリでは、動いていなくても版が進み、学習が残ることがある（[#415](https://github.com/nissy/Titiq/issues/415)） |
 | 別の入力欄で同語を後から保存 | 先の確定に対する本文 Undo は独立 | 後発の操作が変更した予測項目は、古い状態で上書きしない。安全に差を分けられない項目は取り消さない。後発の明示選択と共通する文節履歴キーも削除しない |
 
 先に単独で学んだ語、本文 ID が失効した通知、無変更の下位拒否や照会は別扱い。Mac が下線の残る部分確定を通常操作で取り消せることを前提とせず、削除対応を指定した Session に直接要求して調べる。`UndoUsesLearningFromTheSpecificCommit`、`ExplicitLearningCancellationDoesNotRelearnUnchangedText`、`EarlierUndoDoesNotOverwriteALaterSameWord`、`CancelOnlyNewPreferencesWithoutUsingText` を参照。共有の補正拒否を発生順に戻す規則は [#176](https://github.com/nissy/Titiq/issues/176) で別に扱う。

@@ -35,9 +35,16 @@ NSColor *CorrectedBandColor(NSColor *background);
 // kReadingCorrectionAttributeName ask for behind |text| drawn in |rect|, and
 // the lines kReadingDividerAttributeName asks for.
 void DrawReadingBands(NSAttributedString *text, NSRect rect);
+// |text| itself if it fits in |width|. Otherwise the part around |focus| (with
+// none, the end, where typing goes on), with "…" for what is hidden. A focus
+// that does not fit alone is cut to its end. Never splits a composed
+// character, and always keeps at least one.
+NSAttributedString *FitReading(NSAttributedString *text, NSRange focus, CGFloat width);
+// A horizontal reading wider than |maximum_width| with its padding is cut by
+// FitReading and the view is then just that wide; 0 is no limit.
 RubyContentLayout LayoutRubyContent(NSView *view, const std::string &reading,
                                     const RendererStyleHandler::RubyWindowStyle &appearance,
-                                    bool vertical, int maximum_width, int maximum_height,
+                                    bool vertical, int maximum_width,
                                     const std::vector<NSRange> &highlights = {},
                                     NSRange focus = NSMakeRange(NSNotFound, 0),
                                     const std::vector<NSUInteger> &boundaries = {});

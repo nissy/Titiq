@@ -36,7 +36,24 @@ struct Scope {
 
 let writes = ["TitiqInsertText", "TitiqSetMarkedText"]
 let reads = ["TitiqReadText", "TitiqReadMark", "TitiqReadSelection", "TitiqDocumentLength"]
-let direct = ["insertText", "setMarkedText", "unmarkText", "attributedSubstring", "attributedSubstringFromRange"]
+let direct = ["insertText", "setMarkedText", "unmarkText", "attributedSubstring",
+              "attributedSubstringFromRange", "stringFromRange"]
+// Raw memory and unsafe casts, which make a value of any type without its
+// initializer (docs/titiq_verification.md, #370). This stops the usual
+// names, however qualified or quoted: names starting with Unsafe or
+// withUnsafe, unsafe followed by a capital, and the names below, each also
+// with leading underscores (_unsafeReferenceCast). It stops unsafe names
+// broadly, not only raw memory (withUnsafeContinuation, a name of one's own
+// such as unsafeRange): name such things otherwise. A forgery made on
+// purpose some other way is left to review. `unsafe` alone (the expression
+// and nonisolated(unsafe)) is allowed.
+let rawMemory = ["Unmanaged", "withMemoryRebound", "assumingMemoryBound", "bindMemory", "memcpy", "memmove"]
+func touchesRawMemory(_ spelled: String) -> Bool {
+    let name = String(spelled.drop { $0 == "_" })
+    if rawMemory.contains(name) || name.hasPrefix("Unsafe") || name.hasPrefix("withUnsafe") { return true }
+    guard name.hasPrefix("unsafe"), let next = name.dropFirst(6).first else { return false }
+    return next.isUppercase
+}
 var seen = Set<String>()
 var failed = false
 
@@ -50,6 +67,7 @@ func callsMozc(_ reference: DeclReferenceExprSyntax) -> Bool {
 
 func violation(_ name: String, at token: TokenSyntax) -> String? {
     if direct.contains(name) { return "use HostAdapter and HostCalls for document access" }
+    if touchesRawMemory(name) { return "no raw memory or unsafe cast in the input sources" }
     if reads.contains(name) && Scope(token).owner != "HostAdapter" {
         return "read the document only in HostAdapter"
     }
@@ -63,12 +81,24 @@ func violation(_ name: String, at token: TokenSyntax) -> String? {
     if name == "TitiqMozcBridge", Scope(token).owner != "MozcLink" {
         return "access the conversion client only through MozcLink"
     }
-    if name == "send", let reference = token.parent?.as(DeclReferenceExprSyntax.self), callsMozc(reference) {
-        let scope = Scope(token)
-        guard scope.owner == "InputDriver", scope.function?.name.text == "call",
-              seen.insert(name).inserted else { return "send to Mozc only from InputDriver.call" }
-    }
+    if let reason = converterViolation(name, at: token) { return reason }
     if name == "Permit" || name == "issuePermit" { return permitViolation(name, at: token) }
+    return nil
+}
+
+// One call to Mozc, in the product's host, and one caller of the host's
+// converter call: the executor's call (#316).
+func converterViolation(_ name: String, at token: TokenSyntax) -> String? {
+    guard let reference = token.parent?.as(DeclReferenceExprSyntax.self) else { return nil }
+    let scope = Scope(token)
+    if name == "send", callsMozc(reference) {
+        guard scope.owner == "InputDriver", scope.function?.name.text == "convert",
+              seen.insert(name).inserted else { return "send to Mozc only from InputDriver.convert" }
+    }
+    if name == "convert" {
+        guard scope.owner == "Executor", scope.function?.name.text == "call",
+              seen.insert(name).inserted else { return "convert only from Executor.call" }
+    }
     return nil
 }
 
@@ -83,7 +113,7 @@ func permitViolation(_ name: String, at token: TokenSyntax) -> String? {
     if name == "Permit" {
         guard scope.owner == "Core", scope.function?.name.text == "issuePermit",
               seen.insert(name).inserted else { return "issue a permit only in Core.issuePermit" }
-    } else if scope.owner != "InputDriver" || !seen.insert(name).inserted {
+    } else if scope.owner != "Executor" || !seen.insert(name).inserted {
         return "request a permit only at execution"
     }
     return nil
@@ -108,7 +138,7 @@ for file in CommandLine.arguments.dropFirst() {
     }
 }
 
-for name in writes + ["Permit", "issuePermit", "send"] where !seen.contains(name) {
+for name in writes + ["Permit", "issuePermit", "send", "convert"] where !seen.contains(name) {
     print("error: missing checked entry point for \(name)")
     failed = true
 }

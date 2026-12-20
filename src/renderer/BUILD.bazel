@@ -270,6 +270,27 @@ mozc_objc_library(
 )
 
 mozc_objc_test(
+    name = "mac_latest_command_test",
+    size = "small",
+    srcs = ["mac/latest_command_test.mm"],
+    deps = [
+        ":mozc_renderer_lib_macos",
+        "//testing:gunit_main_objc",
+    ],
+)
+
+mozc_objc_test(
+    name = "mac_view_util_test",
+    size = "small",
+    srcs = ["mac/mac_view_util_test.mm"],
+    deps = [
+        ":mozc_renderer_lib_macos",
+        "//protocol:renderer_cc_proto",
+        "//testing:gunit_main_objc",
+    ],
+)
+
+mozc_objc_test(
     name = "mac_live_reading_test",
     size = "small",
     srcs = ["mac/live_reading_test.mm"],
@@ -405,7 +426,11 @@ mozc_cc_library(
     srcs = ["mac/mac_candidate_interaction.cc"],
     hdrs = ["mac/mac_candidate_interaction.h"],
     target_compatible_with = ["@platforms//os:macos"],
-    visibility = ["//mac/settings:__pkg__", "//mac/swift_input:__pkg__"],
+    visibility = [
+        "//mac:__pkg__",
+        "//mac/settings:__pkg__",
+        "//mac/swift_input:__pkg__",
+    ],
     deps = [
         "//protocol:candidate_window_cc_proto",
         "//protocol:commands_cc_proto",
@@ -466,6 +491,23 @@ mozc_cc_test(
         ":mac_vertical_infolist_layout",
         "//base:coordinates",
         "//testing:gunit_main",
+    ],
+)
+
+mozc_objc_library(
+    name = "mac_window_levels",
+    srcs = ["mac/mac_window_levels.mm"],
+    hdrs = ["mac/mac_window_levels.h"],
+    sdk_frameworks = ["CoreGraphics"],
+)
+
+mozc_objc_test(
+    name = "mac_window_levels_test",
+    size = "small",
+    srcs = ["mac/mac_window_levels_test.mm"],
+    deps = [
+        ":mac_window_levels",
+        "//testing:gunit_main_objc",
     ],
 )
 
@@ -530,6 +572,7 @@ mozc_objc_library(
         "mac/RendererBaseWindow.mm",
         "mac/RendererShadowWindow.mm",
         "mac/RubyWindow.mm",
+        "mac/latest_command.cc",
         "mac/mac_server.mm",
         "mac/mac_server_send_command.mm",
         "mac/mac_view_util.mm",
@@ -546,6 +589,7 @@ mozc_objc_library(
         "mac/RendererShadowWindow.h",
         "mac/RubyWindow.h",
         "mac/WindowContent.h",
+        "mac/latest_command.h",
         "mac/mac_server.h",
         "mac/mac_server_send_command.h",
         "mac/mac_view_util.h",
@@ -565,6 +609,7 @@ mozc_objc_library(
         ":mac_live_reading",
         ":mac_vertical_candidate_layout",
         ":mac_vertical_infolist_layout",
+        ":mac_window_levels",
         ":mac_writing_direction",
         ":renderer_interface",
         ":renderer_server",
@@ -583,6 +628,7 @@ mozc_objc_library(
         "//protocol:candidate_window_cc_proto",
         "//protocol:commands_cc_proto",
         "//protocol:renderer_cc_proto",
+        "@com_google_absl//absl/base:core_headers",
         "@com_google_absl//absl/log",
         "@com_google_absl//absl/strings",
         "@com_google_absl//absl/strings:str_format",

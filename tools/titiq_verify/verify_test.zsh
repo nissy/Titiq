@@ -22,7 +22,14 @@ cat > $verify/session_matrix.py <<'PY'
 import os, sys
 if '--list' in sys.argv:
   print('sample')
+  print('editor_case' if sys.argv[-1].endswith('editor.json') else 'session_case')
 else:
+  status = 'SKIP' if os.getenv('SKIP_ALL') else os.getenv('SESSION_STATUS', 'PASS')
+  out = next(a[len('--out='):] for a in sys.argv if a.startswith('--out='))
+  os.makedirs(os.path.join(out, 'session_case'), exist_ok=True)
+  with open(os.path.join(out, 'session_case', 'result.json'), 'w') as f:
+    f.write('{"status": "%s"}' % status)
+  print(status + ' session_case')
   sys.exit(int(os.getenv('SESSION_EXIT', '0')))
 PY
 # Exercise the lifecycle check's own LiveEditor invocation without a scorer.
@@ -35,6 +42,7 @@ print('LIFECYCLE')
 with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryFile() as lock:
   check_busy_slot(Path(os.environ['TEST_BUSY']), Path(tmp), lock)
 PY
+print "print('MISTAKES')" > $verify/scenario_errors_test.py
 export TEST_LIB=$here TEST_BUSY=$bin/mac/busy
 cat > $TEST_BUSY <<'SH'
 #!/bin/zsh -f
@@ -49,6 +57,10 @@ SH
 chmod +x $TEST_BUSY
 cat > $bin/mac/live_editor_qa <<'SH'
 #!/bin/zsh -f
+if [[ $1 == --print_input=1 ]]; then
+  print "${TEST_INPUT:-legacy}"
+  exit 0
+fi
 for arg; do
   case $arg in
     --out=*) out=${arg#--out=} ;;
@@ -57,6 +69,13 @@ for arg; do
 done
 mkdir -p $out/sample.first_try
 print initial > $out/sample.first_try/result.log
+verdict=${EDITOR_STATUS:-PASS}
+[[ -n ${SKIP_ALL:-} || -n ${SKIP_EDITOR:-} ]] && verdict=SKIP
+mkdir -p $out/sample
+print "{\"status\": \"$verdict\"}" > $out/sample/result.json
+# A first try kept for a retry is not the scenario's report.
+print '{"status": "FAIL"}' > $out/sample.first_try/result.json
+print "$verdict sample"
 [[ $MARKER = yes ]] && mkdir $out/.safety-stop
 exit $EDITOR_EXIT
 SH
@@ -100,17 +119,100 @@ LIFECYCLE_MARKER=yes check_run lifecycle-marker 4 1 0 no
 rm $model
 check_run ordinary-failure 1 1 1 no
 check_run normal 0 1 0 no
+grep -q '^MISTAKES' $root/log || fail 'scenario mistakes not checked on a full run'
+check_run editor-only-mistakes 0 0 0 no --editor-only
+grep -q '^MISTAKES' $root/log || fail 'scenario mistakes not checked with every LiveEditor scenario'
+check_run filtered-no-mistakes 0 0 0 no --only=sample
+if grep -q '^MISTAKES' $root/log; then fail 'scenario mistakes checked for a filtered run'; fi
+# A set none of which ran checked nothing: all skipped is not a pass (#313).
+# What ran counts, passed or not; the kept first try does not.
+SKIP_ALL=1 check_run all-skipped 1 1 0 no
+grep -q '^FAIL session scenarios: no scenario ran' $root/log || fail 'session set not refused'
+grep -q '^FAIL LiveEditor scenarios: no scenario ran' $root/log || fail 'editor set not refused'
+SKIP_EDITOR=1 check_run editor-skipped 1 0 0 no --editor-only
+grep -q '^FAIL LiveEditor scenarios: no scenario ran' $root/log || fail 'editor-only set not refused'
+SKIP_EDITOR=1 check_run one-set-skipped 1 1 0 no
+if grep -q '^FAIL session scenarios' $root/log; then fail 'session set refused while it ran'; fi
+grep -q '^FAIL LiveEditor scenarios: no scenario ran' $root/log || fail 'skipped set hidden by the other'
+for st in FIXED KNOWN; do
+  EDITOR_STATUS=$st check_run only-$st 0 0 0 no --editor-only
+  if grep -q 'no scenario ran' $root/log; then fail "$st counted as not run"; fi
+done
+EDITOR_STATUS=FAIL check_run all-failed 1 0 1 no --editor-only
+if grep -q 'no scenario ran' $root/log; then fail 'failed scenarios counted as not run'; fi
+# A safety stop keeps its own status and reason, even when nothing ran.
+SKIP_ALL=1 check_run skipped-stop 4 0 4 no --editor-only
+if grep -q 'no scenario ran' $root/log; then fail 'stop reported as not run'; fi
+
+# Use the actual argument selection, with no real Bazel invocation. Only
+# the executables made by the stand-in are available to the runner.
+cat > $root/build-selected <<'SH'
+#!/bin/zsh -f
+if [[ -n $ADD_MODEL ]]; then touch "$ADD_MODEL"; fi
+for arg; do
+  case $arg in
+    //session:session_handler_main) touch "$HOME/build/verify-bin/session/session_handler_main"
+      chmod +x "$HOME/build/verify-bin/session/session_handler_main" ;;
+    //mac:live_editor_qa) cp "$HOME/editor" "$HOME/build/verify-bin/mac/live_editor_qa" ;;
+    //zenz_scorer:titiq_zenz_scorer) cp /usr/bin/false "$HOME/build/verify-bin/zenz_scorer/titiq_zenz_scorer" ;;
+    *) continue ;;
+  esac
+  print -r -- "$arg" >> "$HOME/targets"
+done
+SH
+chmod +x $root/build-selected
+cp $bin/mac/live_editor_qa $root/editor
+check_targets() {
+  local name=$1 expected=$2
+  shift 2
+  rm -f $bin/{mac/live_editor_qa,session/session_handler_main,zenz_scorer/titiq_zenz_scorer}
+  : >$root/targets
+  BAZEL=$root/build-selected EDITOR_EXIT=0 MARKER=no zsh -f $verify/verify.zsh "$@" >$root/log 2>&1 ||
+    fail 'selected checkers failed'
+  local -a built
+  built=(${(f)"$(<$root/targets)"})
+  [[ "$built" = "$expected" ]] || fail "built $built, expected $expected"
+  grep -q '^Build: ' $verify/out/latest/summary.txt || fail 'missing build time'
+  grep -q '^Checks: ' $verify/out/latest/summary.txt || fail 'missing check time'
+  print "PASS $name"
+}
+session=//session:session_handler_main
+editor=//mac:live_editor_qa
+scorer=//zenz_scorer:titiq_zenz_scorer
+check_targets session-only "$session" --session-only
+check_targets editor-only "$editor" --editor-only
+check_targets filtered "$editor" --only=editor_case
+check_targets both-filtered "$session $editor" --only=sample
+# A model appearing after target selection must not pick up an old scorer.
+rc=0
+ADD_MODEL=$model BAZEL=$root/build-selected EDITOR_EXIT=0 MARKER=no \
+  zsh -f $verify/verify.zsh --editor-only >$root/log 2>&1 || rc=$?
+[[ $rc == 2 ]] && grep -q 'model added' $root/log || fail 'late model'
+print "PASS late-model"
+check_targets staged "$editor $scorer" --editor-only
+rm $model
+check_targets full-without-model "$session $editor $scorer"
+rc=0
+zsh -f $verify/verify.zsh --no-build --editor-only --swift-input >$root/log 2>&1 || rc=$?
+[[ $rc == 2 ]] && grep -q 'requested swift LiveEditor, found legacy' $root/log ||
+  fail 'wrong input implementation accepted'
+print "PASS stale-editor"
+TEST_INPUT=swift check_run swift-editor 0 0 0 no --editor-only --swift-input
+grep -q '^LiveEditor input: swift' $verify/out/latest/summary.txt || fail 'missing input implementation'
 
 # Check the outer runner too. Supply only stub tools and an empty Bazel
 # universe. A non-verify stage returning 4 must not count as a window stop.
 cp $here/../check.zsh $root/tools/
-touch $root/tools/{check_input,check_input_test,check_selection_test}.zsh
+touch $root/tools/{check_state,check_state_test,check_input,check_launch,check_closed_state,check_input_test,check_selection_test,check_swiftlint,check_swiftlint_test}.zsh
 mkdir -p $root/tools/titiq_vm $root/bin
-for stub in $root/bin/{swiftlint,buildifier,tart}; do
+mkdir -p $root/src/mac
+for stub in $root/bin/{swiftlint,buildifier,tart} \
+    $root/tools/titiq_vm/{setup,trace_words}_test.zsh $root/src/mac/postflight_titiq_session_test.zsh; do
   print '#!/bin/sh\nexit 0' > $stub
   chmod +x $stub
 done
 touch $verify/{session_matrix_test.py,run_lock_test.zsh,verify_test.zsh}
+touch $root/src/mac/{preflight_titiq_release_test,check_package_names_test}.py
 print '#!/bin/sh\nexit ${XCTEST_EXIT:-0}' > $root/tools/titiq_vm/xctests_test.zsh
 print '#!/bin/sh\necho VM_CALLED' > $root/tools/titiq_vm/e2e_textedit.zsh
 chmod +x $root/tools/titiq_vm/{xctests_test,e2e_textedit}.zsh

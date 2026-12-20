@@ -19,34 +19,6 @@ struct FieldCapabilities: OptionSet, Sendable {
     static let suppressSuggestion = Self(rawValue: 1 << 5)
 }
 
-struct RequestContext: Sendable {
-    enum Text: Equatable, Sendable {
-        case normal(preceding: String?, correctionPreceding: String?)
-        case protected
-    }
-
-    let settings: InputSettings
-    let capabilities: FieldCapabilities
-    let text: Text
-    // A host declaration about learning is independent of document access.
-    let privateInput: Bool?
-
-    init(settings: InputSettings, capabilities: FieldCapabilities, text: Text, privateInput: Bool?) {
-        self.settings = settings
-        self.capabilities = capabilities
-        self.privateInput = privateInput
-        switch text {
-        case .protected:
-            self.text = .protected
-        case .normal(let preceding, let correction):
-            // Keep an explicit empty prefix at the start of a document.
-            let readable = capabilities.contains([.selectedRange, .surroundingText])
-            self.text = .normal(preceding: readable ? preceding : nil,
-                                correctionPreceding: readable && settings.correctionContext ? correction : nil)
-        }
-    }
-}
-
 // The mark reported by the client can start at the end of the actual text.
 // Only an independently checked original range can anchor a subsequent write.
 struct WriteAnchor: Sendable {
@@ -68,6 +40,12 @@ struct WriteAnchor: Sendable {
         self.priorSelection = priorSelection
         self.knownLength = knownLength
         self.prefix = prefix
+    }
+
+    // Where the mark this write replaces was last proven (EditProof.verify).
+    var priorSpan: AnchoredSpan? {
+        priorText.map { AnchoredSpan(range: original, text: $0, knownLength: knownLength,
+                                     previousCaret: priorSelection) }
     }
 }
 
@@ -135,10 +113,15 @@ struct MarkStyle: Sendable {
         var ranges: [Range<Int>] = []
         for segment in segments {
             let end = offset + segment.value.utf16.count
-            // Preedit.Segment.HIGHLIGHT (protocol/commands.proto).
-            if segment.annotation == 2 && offset != end { ranges.append(offset..<end) }
+            if segment.highlighted && offset != end { ranges.append(offset..<end) }
             offset = end
         }
         highlights = ranges
+    }
+
+    // The same style after `count` held units shown ahead of the reply (#211).
+    init(_ other: MarkStyle, shiftedBy count: Int) {
+        unspecifiedSelection = other.unspecifiedSelection
+        highlights = other.highlights.map { ($0.lowerBound + count)..<($0.upperBound + count) }
     }
 }

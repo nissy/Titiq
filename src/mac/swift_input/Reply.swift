@@ -7,7 +7,8 @@ import Foundation
 // receiver. No call at all is a different event, not an empty Reply.
 struct Reply: Sendable {
     enum Error: Equatable, Sendable {
-        case success, failure, restoreFailed, unknown(Int32)
+        // other: a code the bridge does not name, a failure.
+        case success, failure, restoreFailed, other
     }
 
     struct Status: Sendable {
@@ -18,7 +19,6 @@ struct Reply: Sendable {
     }
 
     struct Commit: Sendable {
-        let type: Int32?
         let text: String
         let key: String?
         let cursorOffset: Int32?
@@ -26,13 +26,12 @@ struct Reply: Sendable {
     }
 
     struct Segment: Sendable {
-        let annotation: Int32
+        let highlighted: Bool
         let value: String
         let scalarCount: UInt32
         let key: String?
         let pendingRoman: Bool?
         let correctedReading: String?
-        let readingCorrectionType: Int32?
     }
 
     struct Preedit: Sendable {
@@ -50,7 +49,8 @@ struct Reply: Sendable {
     }
 
     struct Callback: Sendable {
-        let commandType: Int32?
+        // nil: the callback carries no command.
+        let action: CallbackAction?
         let generation: UInt32?
         let reading: String?
         let delayMilliseconds: UInt32?
@@ -67,6 +67,12 @@ struct Reply: Sendable {
         let precedingTextRequestLength: UInt32?
     }
 
+    // A tool a reply or the input menu opens, named by the bridge.
+    enum Tool: Sendable { case config, dictionary, wordRegister }
+    // What the controller does with a callback's command, named by the
+    // bridge. Every command without a branch here is forwarded as it came.
+    enum CallbackAction: Sendable { case correction, reconvert, undo, other }
+
     let sent: Bool
     let sessionID: UInt64?
     let error: Error?
@@ -82,6 +88,6 @@ struct Reply: Sendable {
     let live: Live
     let replayKeyAfterCommit: Bool?
     var renderData: Data?
-    var launchToolMode: Int32?
+    var launchTool: Tool?
     var url: String?
 }

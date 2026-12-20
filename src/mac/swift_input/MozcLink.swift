@@ -7,13 +7,17 @@ import TitiqBridge
 @MainActor
 final class MozcLink {
     private let bridge = TitiqMozcBridge()
-    let renderer = TitiqRendererBridge()
+    let renderer: TitiqRendererBridge
     var reconversionLength: UInt32 { bridge.reconversionLength }
 
     // The modifier tracker must see each event once, including when Session
     // asks for a probe before the actual key. The driver pops this frame on
     // return from IMK, even if an intervening activation cancelled the key.
     private var keys: [(ObjectIdentifier, TitiqMappedKey?)] = []
+
+    init(sink: TitiqRendererSink) {
+        renderer = TitiqRendererBridge(sink: sink)
+    }
 
     func prepare() -> Bool { bridge.prepare() }
 
@@ -27,6 +31,7 @@ final class MozcLink {
                              yenAsBackslash: bridge.yenAsBackslash)
     }
 
+    // swiftlint:disable:next cyclomatic_complexity - a closed list, each kind handed on (#360)
     func classify(_ event: NSEvent, mode: InputMode) -> KeyKind? {
         let key = bridge.map(event, direct: mode == .direct)
         keys.append((ObjectIdentifier(event), key))
@@ -45,7 +50,6 @@ final class MozcLink {
         case .backslash: return .backslash
         case .directCommand: return .directCommand
         case .other: return .other
-        @unknown default: return nil
         }
     }
 
@@ -54,58 +58,62 @@ final class MozcLink {
         keys.removeLast()
     }
 
+    // swiftlint:disable:next cyclomatic_complexity - a closed list, each kind handed on (#360)
     func send(_ request: Request, event: NSEvent?) -> Reply? {
-        let context = TitiqKeyContext(request, vertical: renderer.vertical)
-        let mode = request.context.settings.mode.wireValue
+        let context = TitiqKeyContext(request, vertical: renderer.vertical(forEdit: request.edit?.bridged))
+        let mode = request.context.settings.mode.bridged
         let raw: TitiqKeyReply?
         switch request.kind {
         case .key, .testKey:
-            guard let event, let (identity, mapped) = keys.last,
-                  identity == ObjectIdentifier(event), let mapped else { return nil }
-            let probe: Bool
-            if case .testKey = request.kind { probe = true } else { probe = false }
-            raw = bridge.key(mapped, test: probe, mode: mode, context: context)
+            raw = sendKey(event, request, context)
         case .turnOn(let target):
-            raw = bridge.action(.turnOn, mode: target.wireValue, context: context)
+            raw = bridge.action(.turnOn, mode: target.bridged, context: context)
         case .turnOff:
             raw = bridge.action(.turnOff, mode: mode, context: context)
         case .mode(let target):
-            raw = bridge.action(.mode, mode: target.wireValue, context: context)
+            raw = bridge.action(.mode, mode: target.bridged, context: context)
         case .submit:
             raw = bridge.action(.submit, mode: mode, context: context)
         case .resetContext:
             raw = bridge.action(.reset, mode: mode, context: context)
-        case .getStatus:
-            raw = bridge.action(.getStatus, mode: mode, context: context)
         case .toggleKana:
             raw = bridge.action(.toggleKana, mode: mode, context: context)
         case .commitRaw:
             raw = bridge.action(.commitRaw, mode: mode, context: context)
         case .candidate(let action):
-            let kind: TitiqRowAction
-            switch action.kind {
-            case .select: kind = .select
-            case .highlight: kind = .highlight
-            case .submit: kind = .submit
-            case .pin: kind = .pin
-            case .unpin: kind = .unpin
-            }
-            raw = bridge.candidate(kind, category: action.category.rawValue, identifier: action.id,
+            raw = bridge.candidate(action.kind.bridged, category: action.category.bridged,
+                                   identifier: action.id,
                                    value: action.value, reading: renderer.pinReading(action.list.rawValue),
                                    context: context)
         case .correct(let callback), .callback(let callback):
             guard let data = callback.commandData else { return nil }
             raw = bridge.callback(data, context: context)
         case .reconvert(let selection):
-            let callback = request.reconversionCallback
-            guard callback == nil || callback?.commandData != nil else { return nil }
-            raw = bridge.reconvert(selection.text, callback: callback?.commandData, context: context)
+            raw = reconvert(selection, request, context)
         case .prepareUndo(let id):
             raw = bridge.undo(id, prepare: true, context: context)
         case .undo(let id):
             raw = bridge.undo(id, prepare: false, context: context)
         }
         return raw.map(Reply.init)
+    }
+
+    // Only the key of the event being handled, as it was mapped then.
+    private func sendKey(_ event: NSEvent?, _ request: Request, _ context: TitiqKeyContext) -> TitiqKeyReply? {
+        guard let event, let (identity, mapped) = keys.last,
+              identity == ObjectIdentifier(event), let mapped else { return nil }
+        let probe: Bool
+        if case .testKey = request.kind { probe = true } else { probe = false }
+        return bridge.key(mapped, test: probe, mode: request.context.settings.mode.bridged, context: context)
+    }
+
+    // A callback that asked for the reconversion goes along with it, or
+    // nothing is sent.
+    private func reconvert(_ selection: SelectedText, _ request: Request,
+                           _ context: TitiqKeyContext) -> TitiqKeyReply? {
+        let callback = request.reconversionCallback
+        guard callback == nil || callback?.commandData != nil else { return nil }
+        return bridge.reconvert(selection.text, callback: callback?.commandData, context: context)
     }
 }
 

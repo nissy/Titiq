@@ -8,10 +8,12 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <string>
 
 #include "client/client.h"
 #include "client/client_interface.h"
+#include "mac/swift_input/BridgeNames.h"
 #import "mac/KeyCodeMap.h"
 #include "protocol/candidate_window.pb.h"
 #include "protocol/commands.pb.h"
@@ -89,6 +91,27 @@ TitiqKeyFamily Family(const KeyEvent &key, NSEventModifierFlags modifiers) {
   }
 }
 
+// The only place that reads callback command types: by name, not number.
+TitiqCallbackAction CallbackAction(SessionCommand::CommandType type) {
+  switch (type) {
+    case SessionCommand::APPLY_ZENZ_LIVE_CORRECTION: return TitiqCallbackActionCorrection;
+    case SessionCommand::CONVERT_REVERSE: return TitiqCallbackActionReconvert;
+    case SessionCommand::UNDO: return TitiqCallbackActionUndo;
+    default: return TitiqCallbackActionOther;
+  }
+}
+
+// Every ToolMode by name: one added to the protobuf fails this switch.
+std::optional<TitiqTool> Tool(Output::ToolMode mode) {
+  switch (mode) {
+    case Output::NO_TOOL: return std::nullopt;
+    case Output::CONFIG_DIALOG: return TitiqToolConfig;
+    case Output::DICTIONARY_TOOL: return TitiqToolDictionary;
+    case Output::WORD_REGISTER_DIALOG: return TitiqToolWordRegister;
+  }
+  return std::nullopt;
+}
+
 }  // namespace
 
 @implementation TitiqStatus
@@ -97,8 +120,13 @@ TitiqKeyFamily Family(const KeyEvent &key, NSEventModifierFlags modifiers) {
   self = [super init];
   if (!self) return nil;
   if (status.has_activated()) _activated = @(status.activated());
-  if (status.has_mode()) _mode = @(static_cast<int32_t>(status.mode()));
-  if (status.has_comeback_mode()) _comebackMode = @(static_cast<int32_t>(status.comeback_mode()));
+  if (const auto mode = status.has_mode() ? titiq::names::InputMode(status.mode()) : std::nullopt) {
+    _mode = @(*mode);
+  }
+  if (const auto mode = status.has_comeback_mode() ? titiq::names::InputMode(status.comeback_mode())
+                                                   : std::nullopt) {
+    _comebackMode = @(*mode);
+  }
   if (status.has_undo_available()) _undoAvailable = @(status.undo_available());
   return self;
 }
@@ -110,15 +138,12 @@ TitiqKeyFamily Family(const KeyEvent &key, NSEventModifierFlags modifiers) {
 - (instancetype)initWithSegment:(const Preedit::Segment &)segment {
   self = [super init];
   if (!self) return nil;
-  _annotation = static_cast<int32_t>(segment.annotation());
+  _highlighted = segment.annotation() == Preedit::Segment::HIGHLIGHT;
   _value = DecodeText(segment.value());
   _valueLength = segment.value_length();
   if (segment.has_key()) _key = DecodeText(segment.key());
   if (segment.has_is_pending_roman()) _pendingRoman = @(segment.is_pending_roman());
   if (segment.has_corrected_reading()) _correctedReading = DecodeText(segment.corrected_reading());
-  if (segment.has_reading_correction_type()) {
-    _readingCorrectionType = @(static_cast<int32_t>(segment.reading_correction_type()));
-  }
   return self;
 }
 
@@ -144,7 +169,10 @@ TitiqKeyFamily Family(const KeyEvent &key, NSEventModifierFlags modifiers) {
 - (instancetype)initWithWindow:(const mozc::commands::CandidateWindow &)window {
   self = [super init];
   if (!self) return nil;
-  if (window.has_category()) _category = @(static_cast<int32_t>(window.category()));
+  if (const auto category =
+          window.has_category() ? titiq::names::CandidateCategory(window.category()) : std::nullopt) {
+    _category = @(*category);
+  }
   if (window.has_focused_index()) _focusedIndex = @(window.focused_index());
   _size = window.size();
   _position = window.position();
@@ -171,7 +199,7 @@ TitiqKeyFamily Family(const KeyEvent &key, NSEventModifierFlags modifiers) {
     std::string bytes;
     if (!command.SerializeToString(&bytes)) return nil;
     _commandData = [NSData dataWithBytes:bytes.data() length:bytes.size()];
-    _commandType = @(static_cast<int32_t>(command.type()));
+    _action = @(CallbackAction(command.type()));
     if (command.has_live_conversion_generation()) {
       _generation = @(command.live_conversion_generation());
     }
@@ -190,18 +218,19 @@ TitiqKeyFamily Family(const KeyEvent &key, NSEventModifierFlags modifiers) {
   _sent = sent;
   _renderData = DisplayData(output);
   if (output.has_launch_tool_mode()) {
-    _launchToolMode = @(static_cast<int32_t>(output.launch_tool_mode()));
+    if (const auto tool = Tool(output.launch_tool_mode())) _launchTool = @(*tool);
   }
   if (output.has_url()) _url = DecodeText(output.url());
   if (output.has_id()) _sessionID = @(output.id());
-  if (output.has_error_code()) _errorCode = @(static_cast<int32_t>(output.error_code()));
+  if (const auto error = titiq::names::ReplyError(output)) _errorCode = @(*error);
   if (output.has_consumed()) _consumed = @(output.consumed());
   if (output.has_private_input()) _privateInput = @(output.private_input());
-  if (output.has_mode()) _mode = @(static_cast<int32_t>(output.mode()));
+  if (const auto mode = output.has_mode() ? titiq::names::InputMode(output.mode()) : std::nullopt) {
+    _mode = @(*mode);
+  }
   if (output.has_status()) _status = [[TitiqStatus alloc] initWithStatus:output.status()];
   if (output.has_result()) {
     const auto &result = output.result();
-    _resultType = @(static_cast<int32_t>(result.type()));
     _result = DecodeText(result.value());
     if (result.has_key()) _resultKey = DecodeText(result.key());
     if (result.has_cursor_offset()) _resultCursorOffset = @(result.cursor_offset());
@@ -397,15 +426,15 @@ TitiqKeyFamily Family(const KeyEvent &key, NSEventModifierFlags modifiers) {
   return [self dispatchKey:key test:test command:command nativeContext:context];
 }
 
-- (TitiqKeyReply *)key:(TitiqMappedKey *)mapped test:(BOOL)test mode:(int32_t)mode
+- (TitiqKeyReply *)key:(TitiqMappedKey *)mapped test:(BOOL)test mode:(TitiqInputMode)mode
                 context:(TitiqKeyContext *)context {
-  if (mode < mozc::commands::DIRECT || mode >= mozc::commands::NUM_OF_COMPOSITIONS) return nil;
   KeyEvent key = [mapped nativeKey];
-  key.set_mode(static_cast<mozc::commands::CompositionMode>(mode));
+  key.set_mode(titiq::names::CompositionMode(mode));
   return [self dispatchKey:&key test:test command:nullptr context:context];
 }
 
-- (TitiqKeyReply *)action:(TitiqAction)action mode:(int32_t)mode context:(TitiqKeyContext *)context {
+- (TitiqKeyReply *)action:(TitiqAction)action mode:(TitiqInputMode)mode
+                  context:(TitiqKeyContext *)context {
   if (action == TitiqActionTurnOn || action == TitiqActionTurnOff) {
     KeyEvent key;
     key.set_special_key(action == TitiqActionTurnOn ? KeyEvent::ON : KeyEvent::OFF);
@@ -414,24 +443,25 @@ TitiqKeyFamily Family(const KeyEvent &key, NSEventModifierFlags modifiers) {
   SessionCommand command;
   switch (action) {
     case TitiqActionMode:
-      if (mode <= mozc::commands::DIRECT || mode >= mozc::commands::NUM_OF_COMPOSITIONS) return nil;
+      // Direct input is turning off, never a composition mode.
+      if (mode == TitiqInputModeDirect) return nil;
       command.set_type(SessionCommand::SWITCH_COMPOSITION_MODE);
-      command.set_composition_mode(static_cast<mozc::commands::CompositionMode>(mode));
+      command.set_composition_mode(titiq::names::CompositionMode(mode));
       break;
-    case TitiqActionGetStatus: command.set_type(SessionCommand::GET_STATUS); break;
     case TitiqActionCommitRaw: command.set_type(SessionCommand::COMMIT_RAW_TEXT); break;
     case TitiqActionToggleKana: command.set_type(SessionCommand::TOGGLE_HIRAGANA_KATAKANA); break;
     case TitiqActionSubmit: command.set_type(SessionCommand::SUBMIT); break;
     case TitiqActionReset: command.set_type(SessionCommand::RESET_CONTEXT); break;
-    default: return nil;
+    case TitiqActionTurnOn:
+    case TitiqActionTurnOff: return nil;  // Sent as keys above.
   }
   return [self dispatchKey:nullptr test:NO command:&command context:context];
 }
 
-- (TitiqKeyReply *)candidate:(TitiqRowAction)action category:(int32_t)category
+- (TitiqKeyReply *)candidate:(TitiqRowAction)action category:(TitiqCandidateCategory)category
                   identifier:(int32_t)identifier value:(NSString *)value
                      reading:(NSString *)reading context:(TitiqKeyContext *)context {
-  if (!mozc::commands::Category_IsValid(category) || !value.length) return nil;
+  if (!value.length) return nil;
   SessionCommand command;
   switch (action) {
     case TitiqRowActionSelect: command.set_type(SessionCommand::SELECT_CANDIDATE); break;
@@ -439,15 +469,14 @@ TitiqKeyFamily Family(const KeyEvent &key, NSEventModifierFlags modifiers) {
     case TitiqRowActionSubmit: command.set_type(SessionCommand::SUBMIT_CANDIDATE); break;
     case TitiqRowActionPin:
     case TitiqRowActionUnpin:
-      if (!reading.length || category != mozc::commands::CONVERSION) return nil;
+      if (!reading.length || category != TitiqCandidateCategoryConversion) return nil;
       command.set_type(action == TitiqRowActionPin ? SessionCommand::PIN_CANDIDATE
                                                  : SessionCommand::UNPIN_CANDIDATE);
       command.set_pin_reading(EncodeText(reading));
       break;
-    default: return nil;
   }
   if (!command.has_pin_reading()) {
-    command.set_candidate_category(static_cast<mozc::commands::Category>(category));
+    command.set_candidate_category(titiq::names::Category(category));
   }
   command.set_text(EncodeText(value));
   command.set_id(identifier);

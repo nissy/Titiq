@@ -170,10 +170,12 @@ mozc_objc_library(
         ":swift_input_enabled": ["//mac/swift_input:controller"],
         "//conditions:default": [":mozc_imk_input_controller"],
     }) + [
+        ":input_source_registration",
         ":renderer_receiver",
         "//base:const",
         "//base:init_mozc",
         "//base:run_level",
+        "//base/mac:mac_process",
         "//client",
         "//config:stats_config_util",
         "@com_google_absl//absl/flags:flag",
@@ -181,11 +183,32 @@ mozc_objc_library(
     ],
 )
 
+mozc_objc_library(
+    name = "input_source_registration",
+    srcs = ["input_source_registration.mm"],
+    hdrs = ["input_source_registration.h"],
+    sdk_frameworks = [
+        "Carbon",
+        "Foundation",
+    ],
+    tags = ["manual"],
+)
+
+mozc_objc_test(
+    name = "input_source_registration_test",
+    size = "small",
+    srcs = ["input_source_registration_test.mm"],
+    deps = [
+        ":input_source_registration",
+        "//testing:gunit_main_objc",
+    ],
+)
+
 mozc_cc_library(
     name = "zenz_context_acquisition",
-    visibility = ["//mac/swift_input:__pkg__"],
     srcs = ["zenz_context_acquisition.cc"],
     hdrs = ["zenz_context_acquisition.h"],
+    visibility = ["//mac/swift_input:__pkg__"],
     deps = ["//base:util"],
 )
 
@@ -298,6 +321,7 @@ mozc_objc_test(
         ":textedit_trace_fixture",
         "//base:const",
         "//base/mac:mac_process",
+        "//base/mac:mac_process_testing",
         "//base/mac:mac_util",
         "//client:client_mock",
         "//protocol:candidate_window_cc_proto",
@@ -311,10 +335,10 @@ mozc_objc_test(
 
 mozc_objc_library(
     name = "renderer_receiver",
-    visibility = ["//mac/swift_input:__pkg__"],
     srcs = ["renderer_receiver.mm"],
     hdrs = ["renderer_receiver.h"],
     sdk_frameworks = ["Foundation"],
+    visibility = ["//mac/swift_input:__pkg__"],
     deps = [
         ":common",
         "//protocol:candidate_window_cc_proto",
@@ -439,6 +463,22 @@ mozc_macos_bundle(
     deps = ["dev_confirm_pane_lib"],
 )
 
+# What the uninstaller removes and whether it worked (#311).
+swift_library(
+    name = "uninstall",
+    srcs = ["Uninstaller/Uninstall.swift"],
+    generates_header = True,
+    module_name = "TitiqUninstall",
+    target_compatible_with = ["@platforms//os:macos"],
+)
+
+swift_test(
+    name = "uninstall_test",
+    srcs = ["Uninstaller/UninstallTest.swift"],
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = [":uninstall"],
+)
+
 mozc_objc_library(
     name = "uninstaller_main_lib",
     srcs = [
@@ -460,12 +500,27 @@ mozc_objc_library(
     ],
     tags = ["manual"],
     deps = [
+        ":uninstall",
         "//base:const",
         "//base:init_mozc",
-        "//base:url",
-        "//base:version",
         "//base/mac:mac_util",
     ],
+)
+
+# The .localized strings the package installs, carried by the uninstaller
+# under names of their own, outside its localizations (#311).
+genrule(
+    name = "installed_strings",
+    srcs = [
+        "//mac/installer:Resources/en.lproj/Localizable.strings",
+        "//mac/installer:Resources/ja.lproj/Localizable.strings",
+    ],
+    outs = [
+        "InstalledStrings_en.strings",
+        "InstalledStrings_ja.strings",
+    ],
+    cmd = "cp $(location //mac/installer:Resources/en.lproj/Localizable.strings) $(location InstalledStrings_en.strings) && " +
+          "cp $(location //mac/installer:Resources/ja.lproj/Localizable.strings) $(location InstalledStrings_ja.strings)",
 )
 
 mozc_macos_application(
@@ -478,6 +533,7 @@ mozc_macos_application(
                       prod = "GoogleJapaneseInput",
                   ),
     infoplists = ["Uninstaller/Info.plist"],
+    resources = [":installed_strings"],
     strings = [
         "Uninstaller/English.lproj/InfoPlist.strings",
         "Uninstaller/Japanese.lproj/InfoPlist.strings",
@@ -781,16 +837,25 @@ mozc_cc_test(
 mozc_objc_library(
     name = "live_editor_qa_lib",
     srcs = ["live_editor_qa.mm"],
+    copts = select({
+        ":swift_input_enabled": ["-DTITIQ_SWIFT_INPUT=1"],
+        "//conditions:default": [],
+    }),
     sdk_frameworks = [
         "Carbon",
         "Cocoa",
         "InputMethodKit",
     ],
     tags = ["manual"],
-    deps = [
+    deps = select({
+        ":swift_input_enabled": ["//mac/swift_input:controller"],
+        "//conditions:default": [":mozc_imk_input_controller"],
+    }) + [
         ":live_editor_run",
-        ":mozc_imk_input_controller",
+        ":renderer_receiver",
+        "//base:clock",
         "//base:system_util",
+        "//base/mac:mac_process",
         "//base/mac:verify_parent",
         "//client",
         "//composer:table",
@@ -799,6 +864,7 @@ mozc_objc_library(
         "//engine",
         "//protocol:renderer_cc_proto",
         "//protocol:user_dictionary_storage_cc_proto",
+        "//renderer:mac_candidate_interaction",
         "//renderer:mac_live_reading",
         "//renderer:mozc_renderer_lib_macos",
         "//renderer:renderer_style_config",

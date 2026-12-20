@@ -30,7 +30,8 @@ func flag(_ source: TISInputSource, _ key: CFString) -> Bool {
 func sources() -> [TISInputSource] {
   // includeAllInstalled: also the sources that are not enabled yet.
   let list = TISCreateInputSourceList(nil, true).takeRetainedValue()
-  return (list as NSArray).map { $0 as! TISInputSource }  // swiftlint:disable:this force_cast
+  guard let sources = list as? [TISInputSource] else { fail("the list of input sources has another type") }
+  return sources
 }
 
 func find(_ id: String) -> TISInputSource? {
@@ -51,7 +52,8 @@ switch (args.first, args.count) {
 case ("list", 1):
   for source in sources() {
     let id = property(source, kTISPropertyInputSourceID) as? String ?? "?"
-    let enabled = flag(source, kTISPropertyInputSourceIsEnabled)
+    let state = property(source, kTISPropertyInputSourceIsEnabled) as? NSNumber
+    let enabled = state.map { String($0.boolValue) } ?? "unknown"
     let selected = flag(source, kTISPropertyInputSourceIsSelected)
     let selectable = flag(source, kTISPropertyInputSourceIsSelectCapable)
     print("\(id) enabled=\(enabled) selected=\(selected) selectable=\(selectable)")

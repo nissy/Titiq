@@ -168,6 +168,16 @@ mozc_objc_library(
 )
 
 mozc_cc_library(
+    name = "file_size_limit",
+    testonly = True,
+    hdrs = ["file_size_limit.h"],
+    visibility = [
+        "//dictionary:__pkg__",
+        "//gui/mac_tools:__pkg__",
+    ],
+)
+
+mozc_cc_library(
     name = "mozctest",
     testonly = True,
     srcs = ["mozctest.cc"],
