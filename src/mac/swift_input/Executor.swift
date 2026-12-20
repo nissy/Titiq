@@ -140,29 +140,11 @@ final class Executor<Host: ExecutorHost> {
                                        suppressSuggestion: host.suppressSuggestion, configure: { caps in
                 host.configure(client: sender, capabilities: caps, mode: core.mode)
             })
-        case .refreshSettings(let token, let caps):
-            guard valid(token) else { return .completed(token, .host(.settingsRefreshed(nil))) }
-            let settings = host.configure(client: sender, capabilities: caps, mode: core.mode)
-            return .completed(token, .host(.settingsRefreshed(valid(token) ? settings : nil)))
-        case .external(let token, .open(let url)):
-            guard valid(token) else { return .completed(token, .host(.externalDone)) }
-            host.open(url, from: sender) { valid(token) }
-            return .completed(token, .host(.externalDone))
-        case .external(let token, let action):
-            if let tool = action.launch(current: valid(token), normal: adapter.protection == .normal) {
-                host.launch(tool.tool, selection: tool.selection)
-            }
-            return .completed(token, .host(.externalDone))
+        case .refreshSettings(let token, let caps): return refreshSettings(token, caps, sender)
+        case .external(let token, let action): return runExternal(token, action, adapter, sender)
         case .recover(let token, let query):
             return .completed(token, .host(.recovered(adapter.recover(query, client: sender) { valid(token) })))
-        case .observe(let token):
-            let observation = adapter.observe(sender) { valid(token) }
-            // The caret can still become readable in the check before a write.
-            if case .normal(_, let caret) = observation, caret != .forbidden, valid(token) {
-                let length = adapter.documentLength(sender) { valid(token) }
-                core.observeLength(length, for: token)
-            }
-            return .completed(token, .host(.observed(observation)))
+        case .observe(let token): return observeField(token, adapter, sender)
         case .readSelection(let token, let protection):
             let value = adapter.selection(sender, protection: protection) { valid(token) }
             return .completed(token, .host(.readSelection(protection, value)))
@@ -176,23 +158,52 @@ final class Executor<Host: ExecutorHost> {
             return .completed(plan.token, .wrote(plan.ordinal, outcome))
         case .present(let token, let presentation):
             return present(presentation, token, sender)
-        case .schedule(let token, let schedule):
-            // A schedule replaces the reservation before, whatever its number.
-            host.stopTimer()
-            switch schedule {
-            case .cancel(let id): return .completed(token, .host(.scheduled(id, succeeded: true)))
-            case .reserve(let notice, let due):
-                let now = host.now()
-                let delay = Double(due > now ? due - now : 0) / 1_000_000_000
-                // Both stay held while the due correction runs, whatever it
-                // releases; neither is held while it waits.
-                host.startTimer(after: delay) { [weak self, weak host] in
-                    guard let self, let host, let current = client, core.owner == token.owner,
-                          host.holds(current) else { return }
-                    withExtendedLifetime(host) { self.run(.addressed(token, .correctionDue(notice)), current) }
-                }
-                return .completed(token, .host(.scheduled(notice.id, succeeded: true)))
+        case .schedule(let token, let schedule): return setSchedule(schedule, token)
+        }
+    }
+
+    private func refreshSettings(_ token: Token, _ caps: FieldCapabilities, _ sender: AnyObject) -> Event.Kind {
+        guard current(token, sender) else { return .completed(token, .host(.settingsRefreshed(nil))) }
+        let settings = host.configure(client: sender, capabilities: caps, mode: core.mode)
+        return .completed(token, .host(.settingsRefreshed(current(token, sender) ? settings : nil)))
+    }
+
+    private func runExternal(_ token: Token, _ action: ExternalAction, _ adapter: HostAdapter,
+                             _ sender: AnyObject) -> Event.Kind {
+        if case .open(let url) = action {
+            if current(token, sender) { host.open(url, from: sender) { self.current(token, sender) } }
+        } else if let tool = action.launch(current: current(token, sender), normal: adapter.protection == .normal) {
+            host.launch(tool.tool, selection: tool.selection)
+        }
+        return .completed(token, .host(.externalDone))
+    }
+
+    private func observeField(_ token: Token, _ adapter: HostAdapter, _ sender: AnyObject) -> Event.Kind {
+        func valid() -> Bool { current(token, sender) }
+        let observation = adapter.observe(sender, current: valid)
+        // The caret can still become readable in the check before a write.
+        if case .normal(_, let caret) = observation, caret != .forbidden, valid() {
+            core.observeLength(adapter.documentLength(sender, current: valid), for: token)
+        }
+        return .completed(token, .host(.observed(observation)))
+    }
+
+    private func setSchedule(_ schedule: CorrectionSchedule, _ token: Token) -> Event.Kind {
+        // A schedule replaces the reservation before, whatever its number.
+        host.stopTimer()
+        switch schedule {
+        case .cancel(let id): return .completed(token, .host(.scheduled(id, succeeded: true)))
+        case .reserve(let notice, let due):
+            let now = host.now()
+            let delay = Double(due > now ? due - now : 0) / 1_000_000_000
+            // Both stay held while the due correction runs, whatever it
+            // releases; neither is held while it waits.
+            host.startTimer(after: delay) { [weak self, weak host] in
+                guard let self, let host, let current = client, core.owner == token.owner,
+                      host.holds(current) else { return }
+                withExtendedLifetime(host) { self.run(.addressed(token, .correctionDue(notice)), current) }
             }
+            return .completed(token, .host(.scheduled(notice.id, succeeded: true)))
         }
     }
 

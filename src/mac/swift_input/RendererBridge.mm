@@ -196,6 +196,22 @@ uint64_t PreeditOffset(NSString *text, uint32_t points) {
 - (BOOL)withdraw;
 @end
 
+@implementation TitiqCandidateAction
+
+- (instancetype)initWithList:(uint64_t)list kind:(TitiqRowAction)kind category:(TitiqCandidateCategory)category
+                  identifier:(int32_t)identifier value:(NSString *)value {
+  self = [super init];
+  if (!self) return nil;
+  _list = list;
+  _kind = kind;
+  _category = category;
+  _identifier = identifier;
+  _value = [value copy];
+  return self;
+}
+
+@end
+
 @implementation TitiqRendererBridge {
   std::unique_ptr<mozc::renderer::RendererInterface> renderer_;
   __weak id client_;
@@ -540,8 +556,9 @@ uint64_t PreeditOffset(NSString *text, uint32_t points) {
   if (!value) return;
   const auto category = titiq::names::CandidateCategory(rows_->category());
   if (!category) return;
-  [sink_ receiveList:*list_ action:action category:*category
-           identifier:command.id() value:value client:client];
+  [sink_ receiveCandidate:[[TitiqCandidateAction alloc] initWithList:*list_ kind:action category:*category
+                                                          identifier:command.id() value:value]
+                   client:client];
 }
 
 - (void)outputResult:(const Output &)result {

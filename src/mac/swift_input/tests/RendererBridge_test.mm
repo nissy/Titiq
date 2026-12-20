@@ -53,20 +53,18 @@ using mozc::commands::RendererCommand;
 @end
 
 @interface BridgeTestSink : NSObject <TitiqRendererSink>
-// The categories of the candidate actions the bridge passed on.
-@property(nonatomic, readonly) std::vector<TitiqCandidateCategory> &categories;
+// The candidate actions the bridge passed on.
+@property(nonatomic, readonly) std::vector<TitiqCandidateAction *> &actions;
 @end
 
 @implementation BridgeTestSink {
-  std::vector<TitiqCandidateCategory> _categories;
+  std::vector<TitiqCandidateAction *> _actions;
 }
-- (std::vector<TitiqCandidateCategory> &)categories {
-  return _categories;
+- (std::vector<TitiqCandidateAction *> &)actions {
+  return _actions;
 }
-- (void)receiveList:(uint64_t)list action:(TitiqRowAction)action
-           category:(TitiqCandidateCategory)category
-         identifier:(int32_t)identifier value:(NSString *)value client:(id)client {
-  _categories.push_back(category);
+- (void)receiveCandidate:(TitiqCandidateAction *)action client:(id)client {
+  _actions.push_back(action);
 }
 - (void)receiveToolResult:(TitiqKeyReply *)reply client:(id)client {
 }
@@ -228,8 +226,9 @@ TEST_F(RendererBridgeTest, ModesAndIdentifiersAreNamedEachWay) {
   EXPECT_FALSE([TitiqRendererBridge mode:&got forIdentifier:@3]);
 }
 
-// A row the person acts on carries its list's category, by name (#356).
-TEST_F(RendererBridgeTest, ClickedRowsCarryTheirCategoryByName) {
+// A row the person acts on carries its list, what was done, its category by
+// name (#356), and the row itself.
+TEST_F(RendererBridgeTest, ClickedRowsCarryTheirListAndCategoryByName) {
   const std::pair<mozc::commands::Category, TitiqCandidateCategory> categories[] = {
       {mozc::commands::CONVERSION, TitiqCandidateCategoryConversion},
       {mozc::commands::PREDICTION, TitiqCandidateCategoryPrediction},
@@ -245,13 +244,50 @@ TEST_F(RendererBridgeTest, ClickedRowsCarryTheirCategoryByName) {
     click.set_candidate_category(category);
     click.set_id(1);
     click.set_text("京");
-    sink_.categories.clear();
+    sink_.actions.clear();
     // As the renderer's receiver delivers a click.
     [static_cast<id<ControllerCallback>>(bridge_) sendCommand:click];
-    ASSERT_EQ(sink_.categories.size(), 1u) << category;
-    EXPECT_EQ(sink_.categories.front(), expected) << category;
+    ASSERT_EQ(sink_.actions.size(), 1u) << category;
+    TitiqCandidateAction *action = sink_.actions.front();
+    EXPECT_EQ(action.category, expected) << category;
+    EXPECT_EQ(action.list, list) << category;
+    EXPECT_EQ(action.kind, TitiqRowActionHighlight) << category;
+    EXPECT_EQ(action.identifier, 1) << category;
+    EXPECT_TRUE([action.value isEqualToString:@"京"]) << category;
     ++list;
   }
+}
+
+// A click passes on the row of the list on screen, and nothing else: here
+// another row's text, a kind this list's clicks never have, and the rows of
+// the list before.
+TEST_F(RendererBridgeTest, AClickNamesARowOfTheListOnScreen) {
+  ASSERT_TRUE(Show(7, CandidateData("今日", "京")));
+  mozc::commands::SessionCommand click;
+  click.set_type(mozc::commands::SessionCommand::SELECT_CANDIDATE);
+  click.set_candidate_category(mozc::commands::CONVERSION);
+  click.set_id(1);
+  click.set_text("京");
+  const id<ControllerCallback> renderer = static_cast<id<ControllerCallback>>(bridge_);
+  [renderer sendCommand:click];
+  ASSERT_EQ(sink_.actions.size(), 1u);
+  TitiqCandidateAction *action = sink_.actions.front();
+  EXPECT_EQ(action.list, 7u);
+  EXPECT_EQ(action.kind, TitiqRowActionSelect);
+  EXPECT_EQ(action.category, TitiqCandidateCategoryConversion);
+  EXPECT_EQ(action.identifier, 1);
+  EXPECT_TRUE([action.value isEqualToString:@"京"]);
+
+  sink_.actions.clear();
+  auto other = click;
+  other.set_text("今日");
+  [renderer sendCommand:other];
+  other = click;
+  other.set_type(mozc::commands::SessionCommand::SUBMIT_CANDIDATE);
+  [renderer sendCommand:other];
+  ASSERT_TRUE(Show(8, CandidateData("明日", "朝")));
+  [renderer sendCommand:click];
+  EXPECT_TRUE(sink_.actions.empty());
 }
 
 // B3: a hide the renderer did not accept is sent again by the next withdraw.

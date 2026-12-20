@@ -157,14 +157,13 @@ public final class InputDriver: NSObject {
         run(.input(owner, .mode(InputMode(raw))), sender)
     }
 
-    @objc(candidate:kind:category:identifier:value:client:)
-    public func select(_ id: UInt64, kind: TitiqRowAction, category: TitiqCandidateCategory,
-                       identifier: Int32, value: String, client sender: AnyObject) {
-        guard let target = core.candidateTarget, target.list.rawValue == id,
+    @objc(candidate:client:)
+    public func select(_ row: TitiqCandidateAction, client sender: AnyObject) {
+        guard let target = core.candidateTarget, target.list.rawValue == row.list,
               owns(target.token.owner, sender) else { return }
         let (token, list) = (target.token, target.list)
-        let action = CandidateAction(list: list, kind: CandidateAction.Kind(kind),
-                                     category: CandidateCategory(category), id: identifier, value: value)
+        let action = CandidateAction(list: list, kind: CandidateAction.Kind(row.kind),
+                                     category: CandidateCategory(row.category), id: row.identifier, value: row.value)
         run(.addressed(token, .candidate(action)), sender)
     }
 
