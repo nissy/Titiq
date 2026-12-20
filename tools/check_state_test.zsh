@@ -158,7 +158,7 @@ check 1 '1 error(s)' 'hold Core.candidates as'
 sed 's/^    private let state: EditState$/&\n    private var reservations = CallbackReservation()/' clean >src/State.swift
 check 1 '1 error(s)' 'hold Core.reservations as'
 for spare in 'private let spare = FieldSession()' 'private let spare: FieldSession' \
-    'private let draft = EditState(mode: .hiragana)' 'private let other = Optional(CandidateDisplay())'; do
+    'private let draft = EditState()' 'private let other = Optional(CandidateDisplay())'; do
   sed "s/^    private let state: EditState\$/&\n    $spare/" clean >src/State.swift
   check 1 '1 error(s)' 'hold Core.'
 done
@@ -511,17 +511,17 @@ SWIFT
 check 1 'keep a single Executor.run' '5 error(s)'
 cat >>src/State.swift <<'SWIFT'
 extension Core {
-    func fresh() { self.state = EditState(mode: mode) }
-    func explicitInit() { state = EditState.init(mode: mode) }
-    func mutateFields() { mutate(&state.returnMode, &self.state.stage, &state) }
+    func fresh() { self.state = EditState() }
+    func explicitInit() { state = EditState.init() }
+    func mutateFields() { mutate(&state.pendingTap, &self.state.stage, &state) }
 }
 SWIFT
-check 1 '5 error(s)' 'Core.fresh state' 'Core.explicitInit state' 'Core.mutateFields state.returnMode' 'Core.mutateFields state.stage'
+check 1 '5 error(s)' 'Core.fresh state' 'Core.explicitInit state' 'Core.mutateFields state.pendingTap' 'Core.mutateFields state.stage'
 grep -q 'Core.mutateFields state \[review' output
 cat >>src/State.swift <<'SWIFT'
 extension Core {
     func badRestore() { state = saved }
-    func fallback() { self.state = EditState(mode: mode) ?? saved }
+    func fallback() { self.state = EditState() ?? saved }
 }
 SWIFT
 check 1 '7 error(s)' 'never restore a saved Core.state' 'Core.badRestore state'

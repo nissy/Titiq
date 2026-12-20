@@ -53,7 +53,11 @@ extension Core.Reduction {
         case .key(let kind): return key(target, kind, now, modifier: false)
         case .modifier(let kind): return key(target, kind, now, modifier: true)
         case .mode(let value):
-            let requested: InputMode = value == .halfASCII && core.phase.mark == nil ? .direct : value
+            // Both Latin modes have one name in macOS. In direct input it is
+            // the mode already in force, whatever mark is still to be ended:
+            // macOS may send back the mode it was asked to show (#403).
+            let direct = value == .halfASCII && (core.mode == .direct || core.phase.mark == nil)
+            let requested: InputMode = direct ? .direct : value
             let context = start(target, .mode(requested), now)
             return core.awaitHost(context) { (.settings, .refreshSettings(context.token, core.capabilities)) }
         case .submit: return submit(target, now)

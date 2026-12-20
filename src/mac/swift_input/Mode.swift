@@ -13,25 +13,26 @@ extension Reply.Callback {
 }
 
 // The mode in force and the one a temporary mode returns to. Both outlive an
-// operation, and so does the mode the host was last asked to show: a change
+// operation, and so does the mode the host was last asked to show (at first
+// the one the settings name, which the host is taken to show): a change
 // cut short before its display leaves that to the next operation (#403).
 @MainActor
 final class ModeRecord {
     var current: InputMode
     var comeback: InputMode?
-    private var shown: InputMode
+    private var asked: InputMode
 
     init(_ mode: InputMode) {
         current = mode
-        shown = mode
+        asked = mode
     }
 
-    var unshown: Bool { current != shown }
+    var unshown: Bool { current != asked }
 
     // Recorded as the host is asked, whatever it answers: a host that cannot
     // show the mode is not asked again, nor is it for a notice it sends back.
     func present() -> Presentation {
-        shown = current
+        asked = current
         return .mode(current)
     }
 }
