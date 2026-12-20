@@ -129,7 +129,7 @@ final class CoreRig {
         log.removeAll()
         session.clearLog()
         writes.removeAll()
-        display.modes.removeAll()
+        display.clearModes()
         outcomes.removeAll()
     }
 

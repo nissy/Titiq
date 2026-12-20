@@ -15,7 +15,9 @@ struct ShownDisplay {
     // The edit each display or hide named (#259).
     var edits: [EditID?] = []
     var held: [Int] = []
-    var modes: [InputMode] = []
+    private(set) var modes: [InputMode] = []
+
+    mutating func clearModes() { modes.removeAll() }
 
     // The field went away with its list.
     mutating func closePage() { page = nil }

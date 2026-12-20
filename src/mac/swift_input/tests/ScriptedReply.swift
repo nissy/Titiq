@@ -3,8 +3,8 @@
 
 @testable import TitiqInput
 
-// Script only the external Client's replies. Neither these replies nor the
-// IME-side insertions below are observations of Session or learning.
+// Script only the external Client's replies: they are not observations of
+// Session or learning.
 func scriptedReply(_ mark: String? = nil, commit: String? = nil,
                    mode: InputMode? = .hiragana, comeback: InputMode? = nil, consumed: Bool? = true,
                    sent: Bool = true, error: Reply.Error? = .success,

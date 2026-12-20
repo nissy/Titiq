@@ -39,7 +39,8 @@ extension CoreRig.Action {
         case .correct: .correct
         case .toggleKana: .toggle
         case .commitRaw: .commitRaw
-        default: .candidate
+        case .candidate: .candidate
+        default: preconditionFailure("not a request init(_:) hands here")
         }
     }
 }
