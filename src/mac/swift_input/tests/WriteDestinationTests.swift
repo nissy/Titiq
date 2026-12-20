@@ -20,9 +20,9 @@ struct WriteDestinationTests {
         try #require(DocumentRange(location: location, length: length))
     }
 
-    private func plan(_ target: WriteTarget, _ anchor: WriteAnchor? = nil) -> WritePlan {
+    private func plan(_ target: WriteTarget, _ anchor: WriteAnchor? = nil, commit: String = "仮") -> WritePlan {
         WritePlan(token: StageScript.token(), ordinal: WriteOrdinal(1), protection: .normal,
-                  target: target, action: .commit("仮"), anchor: anchor)
+                  target: target, action: .commit(commit), anchor: anchor)
     }
 
     private func observed(_ plan: WritePlan) -> Bool {
@@ -53,6 +53,8 @@ struct WriteDestinationTests {
         document.reportedMark = .value(try range(1, 2))
         #expect(observed(plan(.implicitMark(length: 2))))
         #expect(!observed(plan(.implicitMark(length: 3))))
+        // A mark of no length is none, even where none is expected.
+        document.reportedMark = .value(try range(1, 0))
         #expect(!observed(plan(.implicitMark(length: 0))))
     }
 
@@ -66,7 +68,7 @@ struct WriteDestinationTests {
         document.reportedMark = .value(try range(1, 2))
         var plan = plan(.mark(try range(1, 2)),
                         WriteAnchor(original: try range(1, 2), documentLength: document.length,
-                                    commitCursorOffset: 0, priorText: "かり"))
+                                    commitCursorOffset: 0, priorText: "かり"), commit: "か")
         plan.verification = .continuing
         plan.split = try StageScript.suffix()
         let client = client
@@ -89,7 +91,8 @@ struct WriteDestinationTests {
     }
 
     // A document of another length than the split was planned for: the commit
-    // went in, but nothing tells where it ended, so the rest is not written.
+    // goes in, but nothing tells where it ended, so the rest is not written.
+    // Known limit: the rest りん leaves the text (#348).
     @Test(arguments: [false, true], [false, true])
     func aSplitInADocumentOfAnotherLengthWritesNoRest(live: Bool, changes: Bool) throws {
         let rig = try CoreRig(live: live)
@@ -100,5 +103,7 @@ struct WriteDestinationTests {
         let first = try #require(rig.outcomes.first)
         if case .prefix = first { #expect(!changes) } else { #expect(changes && first == .unlocatedPrefix) }
         #expect(rig.log.filter { $0 == .mark }.count == (changes ? 0 : 1))
+        #expect(rig.log.filter { $0 == .commit }.count == 1)
+        #expect(rig.document.text == (changes ? "前か後" : "前かりん後"))
     }
 }

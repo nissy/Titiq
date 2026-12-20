@@ -125,8 +125,8 @@ extension ReceiverTests {
     }
 
     // The write planned again keeps its place but none of what the field
-    // showed before protection changed: not the text, a caret, or the cursor
-    // of the reply (#257). Without a change the plan carries them.
+    // showed before protection changed: not the text, or the cursor of the
+    // reply (#257). Without a change the plan carries them.
     @Test(arguments: [false, true], [false, true])
     func theWritePlannedAgainCarriesNothingSeenBefore(live: Bool, changes: Bool) throws {
         let (rig, event) = try prepared(.key, live: live)
@@ -136,8 +136,43 @@ extension ReceiverTests {
         _ = try rig.drive(event, reply: scriptedReply(commit: "新しい", undoID: 7, cursorOffset: -1), then: nil)
         let anchor = try #require(rig.writes.first?.anchor)
         #expect(rig.writes.count == 1 && anchor.original.location == 1 && anchor.original.length == 2)
-        #expect(anchor.priorText == (changes ? nil : "かり") && anchor.priorSelection == nil)
-        #expect(anchor.commitCursorOffset == (changes ? 0 : -1))
+        #expect(anchor.priorText == (changes ? nil : "かり") && anchor.commitCursorOffset == (changes ? 0 : -1))
+    }
+
+    // With no mark yet the place of a write is the selection read for it: one
+    // read before the change places nothing.
+    @Test(arguments: [false, true], [false, true])
+    func theFirstWritePlannedAgainDropsTheSelection(live: Bool, changes: Bool) throws {
+        let rig = try CoreRig(live: live)
+        let doc = rig.document
+        if changes { rig.beforeWrite = { _ in doc.secure = true } }
+        try rig.key(.character, scriptedReply("か", live: live))
+        let plan = try #require(rig.writes.first)
+        #expect(rig.writes.count == 1 && doc.text == "前か後")
+        #expect(plan.anchor?.priorSelection == (changes ? nil : DocumentRange(location: 1, length: 0)))
+        #expect((plan.anchor == nil) == changes)
+    }
+
+    // Protection that begins while UNDO is sent: a failed UNDO puts nothing
+    // back, as that would read the protected text. The preview stays, to be
+    // proven again. Without protection the word is put back.
+    @Test(arguments: [false, true], [false, true])
+    func aFailedUndoInAProtectedFieldReadsAndWritesNothing(live: Bool, sent: Bool) throws {
+        for starts in [false, true] {
+            let rig = try CoreRig(live: live)
+            let doc = rig.document
+            try rig.key(.character, scriptedReply("日本", live: live))
+            try rig.key(.return, scriptedReply(commit: "日本", undoID: 7))
+            rig.clearLog()
+            rig.duringSend = { $0.duringSend = { _ in doc.secure = starts } }
+            let preview = scriptedReply("にほん", deletion: .init(offset: -2, length: 2))
+            try rig.notify(.reedit(rig.owner), reply: preview,
+                           then: scriptedReply(consumed: false, sent: sent, error: sent ? .success : .failure))
+            #expect(rig.log.contains(.undo(7)) && doc.protectedReads == 0)
+            #expect(doc.text == (starts ? "前にほん後" : "前日本後"), "\(starts)")
+            #expect(rig.log.filter { $0 == .commit }.count == (starts ? 0 : 1), "\(starts)")
+            #expect(rig.core.phase.isRecovering == starts, "\(starts)")
+        }
     }
 
     // A tool result follows the same rule, when protection changes while

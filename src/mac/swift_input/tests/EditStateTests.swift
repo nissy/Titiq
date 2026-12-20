@@ -103,7 +103,8 @@ struct EditStateTests {
         let issued = try script.write(plan, offering: .editing(mark))
         let stranger = try StageScript().write(plan)
         #expect(state.wrote(stranger, .unconfirmed) == nil && script.call == .running)
-        #expect(state.wrote(issued, .unconfirmed)?.version == mark.version)
+        let left = state.wrote(issued, .unconfirmed)
+        #expect(left?.version == mark.version && left?.anchored == true)
     }
 
     // A commit ends the mark it was made from, and no newer one.

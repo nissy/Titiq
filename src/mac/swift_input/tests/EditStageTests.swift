@@ -63,7 +63,7 @@ struct EditStageTests {
         #expect(owed(script) == .retire(.detach))
     }
 
-    private enum Write: CaseIterable { case mark, repliedMark, preview, commit, split, rest }
+    private enum Write: CaseIterable { case mark, repliedMark, preview, commit, repliedCommit, split, rest }
 
     private func plan(_ write: Write) throws -> WritePlan {
         switch write {
@@ -72,7 +72,7 @@ struct EditStageTests {
             var plan = StageScript.plan(1, try StageScript.marking())
             plan.verification = .undoPreview
             return plan
-        case .commit: return StageScript.plan()
+        case .commit, .repliedCommit: return StageScript.plan()
         case .split:
             var plan = StageScript.plan()
             plan.split = try StageScript.suffix()
@@ -84,16 +84,16 @@ struct EditStageTests {
         }
     }
 
-    // A planned mark of a reply detaches: the server already shows what the
-    // field will not. Once written, the field shows it too. A preview changed
-    // nothing on the server.
+    // A planned write of a reply detaches: the session already went on to
+    // what the field will not show (#399). Once written, the field shows it
+    // too. A preview, a redrawn mark and a character Titiq writes itself
+    // changed nothing there.
     @Test func aWriteOwesWhatItLeftOnTheServer() throws {
         for write in Write.allCases {
             let script = StageScript()
             script.state.committed(nil, undo: try StageScript.committed())
-            if write == .repliedMark || write == .preview {
-                script.state.evidence.reply = scriptedReply("仮")
-            }
+            if write != .mark && write != .commit { script.state.evidence.reply = scriptedReply("仮") }
+            if write == .repliedMark || write == .repliedCommit { script.state.evidence.fallOutOfStep() }
             let plan = try plan(write)
             try #require(script.state.plan(plan, StageScript.context(), then: .finish))
             let planned: Replacement, written: Replacement
@@ -101,6 +101,7 @@ struct EditStageTests {
             case .mark, .preview: (planned, written) = (.proceed, .proceed)
             case .repliedMark: (planned, written) = (.detach, .proceed)
             case .commit: (planned, written) = (.reset, .reset)
+            case .repliedCommit: (planned, written) = (.detach, .reset)
             case .split, .rest: (planned, written) = (.detach, .detach)
             }
             #expect(owed(script) == .retire(planned), "planned \(write)")

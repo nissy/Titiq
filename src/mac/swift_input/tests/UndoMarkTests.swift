@@ -37,11 +37,12 @@ struct UndoMarkTests {
         return HostAdapter.checkUndoMark(plan, client: client, before: before) { true }
     }
 
-    private func rollback(_ text: String = "日本") throws -> Observation? {
+    private func rollback(_ text: String = "日本", inferred: DocumentRange? = nil) throws -> Observation? {
         var plan = WritePlan(token: StageScript.token(), ordinal: WriteOrdinal(2), protection: .normal,
-                             target: .mark(try range(1, 3)), action: .commit(text),
+                             target: .selection(try range(1, 3)), action: .commit(text),
                              anchor: WriteAnchor(original: try range(1, 3), documentLength: nil,
-                                                 commitCursorOffset: 0, priorText: "にほん"))
+                                                 commitCursorOffset: 0, priorText: "にほん",
+                                                 priorSelection: inferred))
         plan.undoRollback = (original: Committed(id: 7, text: "日本", span: try range(1, 2),
                                                  caret: try range(3, 0), cursorOffset: 0), cursor: try cursor())
         return HostAdapter.rollbackDestination(plan, client: client) { true }
@@ -71,8 +72,11 @@ struct UndoMarkTests {
         offset(to: 4)
         let caret = try range(4, 0)
         #expect(try check() == UndoMarkResult(accepted: true, onFailure: "日本", inferredCaret: caret))
+        #expect(try rollback(inferred: caret) != nil)
         client.onRead = { [unowned client] in client.selection = NSRange(location: 1, length: 0) }
         #expect(try check() == UndoMarkResult(inferredCaret: caret))
+        client.selection = NSRange(location: 4, length: 0)
+        #expect(try rollback(inferred: caret) == nil)
     }
 
     // A mark reported at any other place is another edit; one at the end of
@@ -99,5 +103,6 @@ struct UndoMarkTests {
         client.document = "前にほの後の文字列"
         #expect(try check() == UndoMarkResult(onFailure: "にほの"))
         #expect(try rollback() == nil)
+        #expect(try rollback("にほの") != nil, "the control: what it became may be committed")
     }
 }
