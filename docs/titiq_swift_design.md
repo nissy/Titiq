@@ -430,7 +430,7 @@ Swift は追加入力に新しい編集番号を発行し、変換に残った�
 
 | 行 | 入るきっかけ | 実際に判断する場所と次の変化 |
 | --- | --- | --- |
-| DIRECT | 編集なしでオフを確認 | [Core.route](../src/mac/swift_input/KeyRouting.swift) が直入力時の委譲を判断。かなで有効化して A |
+| DIRECT | 編集なしでオフを確認 | [Core.routeKey](../src/mac/swift_input/KeyRouting.swift) が直入力時の委譲を判断。かなで有効化して A |
 | A | 日本語で編集なし、最後の下線を終了 | Session の入力前。文字で B または C。確定と新しい下線が同居したら A を挟まない |
 | A の派生 | `HALF_ASCII` で下線なし | OFF を要求。受け口の切替処理と変換側の成否を別に照合し、[モードの照合](#モードの照合)に従って次打を確認。日本語 A と同じ出力を仮定しない |
 | B / C | オフ／オンで読みを入力 | Composer と Session。C から自動変換が表示されれば D。明示変換で E |
@@ -448,7 +448,7 @@ Swift は追加入力に新しい編集番号を発行し、変換に残った�
 | Return | `ENTER` | Session が返す未処理または確定。欄外の `SUBMIT` と起点を区別 |
 | Delete | `BACKSPACE` | Session が読み・入力の削除、アプリへの返却を決める |
 | Esc | `ESCAPE` | Session が取消、読み、予測前の入力、原文のどこへ戻るかを決める |
-| 英数 | 直入力または編集中の半角英数要求 | `Core.route` が通常の英数押下で下線の有無を確認し、`switchMode` へ。連打成立時の原文確定とは区別する |
+| 英数 | 直入力または編集中の半角英数要求 | `Core.routeKey` が通常の英数押下で下線の有無を確認し、`switchMode` へ。連打成立時の原文確定とは区別する |
 | かな | ひらがな要求 | [Core.switchMode](../src/mac/swift_input/Mode.swift) が必要なら ON、続いて入力種別を確認・変更 |
 
 [委譲の境界](titiq_swift_input.md#キーを渡す境界)で OS 操作・Command・通知・表現不能を分ける。
@@ -461,7 +461,7 @@ Command 自体で事前確定しない。変換器の欠落をアプリ委譲の
 
 - [統合版の切替](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller.mm#L1378-L1432)と[キー表のモード規則](titiq_swift_input.md#下線をどう扱うか)を使う。入力種別の変更と変換を伴う打鍵は[補正中の操作表](titiq_swift_input.md#補正の確かめ中)で区別する。
   英数で OS が ABC に移るときは届いた確定要求・無効化を処理し、届かなかった打鍵を合成しない。[登録別の観測](titiq_swift_input_evidence.md#打鍵への一次応答)と下線中の製品試験を区別する。
-- Mac の入力種別は `Core.mode`、進行中の要求先は `facts.modeTarget`、変換側の応答に含まれるモードは [Reply.currentMode](../src/mac/swift_input/Mode.swift) で区別する。更新条件は [Core.received と apply](../src/mac/swift_input/KeyRouting.swift) にある。OS 通知と打鍵が同じ切替を要求しても二重実行しない。打鍵の途中で確認のための `GET_STATUS` を追加しない。
+- Mac の入力種別は `Core.mode`、進行中の要求先は `facts.modeTarget`、変換側の応答に含まれるモードは [Reply.currentMode](../src/mac/swift_input/Mode.swift) で区別する。`Core.mode` の更新条件は [Core.modeAnswered と apply](../src/mac/swift_input/KeyRouting.swift) にある。`facts.modeTarget` は [Mode.swift](../src/mac/swift_input/Mode.swift) の `switchMode` が設定し、`afterMode` が解除する。OS 通知と打鍵が同じ切替を要求しても二重実行しない。打鍵の途中で確認のための `GET_STATUS` を追加しない。
   同じ編集で切替処理を完了した場合、通信失敗でも Mac の入力種別を更新し得る。次の打鍵の振り分けは統合版に合わせて Mac 側の値を使う。結果不明を変換側の成功と記録しない。
 - [Session の OutputMode と GetStatus](../src/session/session.cc) では `status.activated=false` が直入力。有効なら `status.mode` を使い、`comeback_mode` は一時入力の戻り先とする。
   [下線なしで HALF_ASCII を受けた場合](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller.mm#L2269-L2284)は DIRECT への切替を求める。統合版の `switchMode` が失敗を返した場合はその出力処理を打ち切る。Swift 版の `switchMode` は `Step` を返す。切替の中止と、通信が失敗しても手元の切替が完了した場合を区別する。
