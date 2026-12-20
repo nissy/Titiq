@@ -30,7 +30,8 @@ extension Core {
         }
     }
 
-    // The mark this plan offers. It goes on with the edit it replaces.
+    // The mark this plan offers. It goes on with the edit it replaces, if
+    // there is one, or the one its split was planned for.
     private func makeMark(_ plan: WritePlan, _ text: String, _ selection: MarkedRange,
                           after prior: EditPhase) -> Mark {
         let preview = plan.verification == .undoPreview ? prior.undoTarget : nil
@@ -152,7 +153,7 @@ extension Core {
 
     // The place of the next write, the first that applies: the rest of a
     // split, a new place to type, the commit an Undo previews, a reconverted
-    // selection, the mark, or the caret.
+    // selection, the mark, or the selection last read, if it is known.
     private func writeSource(preview: Committed?) -> WriteSource {
         if case .remainder(let rest?) = phase {
             return WriteSource(target: .selection(rest.caret), origin: rest.caret, priorSelection: rest.caret,
@@ -239,12 +240,13 @@ extension Core {
             return discardSession(frame)
         }
         facts.retryTap = false
+        let change = plan.expectedChange
         if case .commit = plan.action {
             guard let receipt else { return discardSession(frame) }
-            commitApplied(receipt, undo: undoTarget(plan, outcome))
+            commitApplied(receipt, undo: undoTarget(plan, outcome, change))
         }
-        facts.selection = plan.expectedChange?.selection
-        facts.documentLength = documentLength(after: plan, then: next)
+        facts.selection = change?.selection
+        facts.documentLength = documentLength(after: plan, change, then: next)
         return advance(frame, next)
     }
 
@@ -261,8 +263,8 @@ extension Core {
     }
 
     // What an Undo of this commit would take back, if its place is known.
-    private func undoTarget(_ plan: WritePlan, _ outcome: WriteOutcome) -> Committed? {
-        guard case .commit(let text) = plan.action, let change = plan.expectedChange, let id = plan.undoID,
+    private func undoTarget(_ plan: WritePlan, _ outcome: WriteOutcome, _ change: ExpectedChange?) -> Committed? {
+        guard case .commit(let text) = plan.action, let change, let id = plan.undoID,
               outcome != .unlocatedPrefix else { return nil }
         // The session undoes only its last commit: with a held prefix,
         // the text after it at the end of what was written (#211).
@@ -277,9 +279,9 @@ extension Core {
     }
 
     // The length the next write may compare with: the one this write
-    // expected, or, for a rest followed by a key, the known one it added to.
-    private func documentLength(after plan: WritePlan, then next: FollowUp) -> Int? {
-        let change = plan.expectedChange
+    // expected, or, if it expected none and is a rest followed by a key, the
+    // known one it added to.
+    private func documentLength(after plan: WritePlan, _ change: ExpectedChange?, then next: FollowUp) -> Int? {
         guard case .route = next, plan.anchor?.prefix != nil, let length = facts.documentLength,
               let change, change.documentLength == nil else { return change?.documentLength }
         let (updated, overflow) = length.addingReportingOverflow(change.written.length)
@@ -315,7 +317,8 @@ private struct WriteSource {
         }
     }
 
-    // Only the place, with none of what was seen there.
+    // The place, without the text and carets seen there or the cursor of the
+    // reply. A rest keeps its prefix and length: they prove its place.
     func staleAnchor(documentLength: Int?) -> WriteAnchor? {
         origin.map {
             WriteAnchor(original: $0, documentLength: documentLength, commitCursorOffset: 0, prefix: prefix)
