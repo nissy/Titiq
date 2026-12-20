@@ -39,7 +39,7 @@ final class PlannedWrite {
 // changes only by the transitions below, each named for what allows it.
 @MainActor
 final class EditState {
-    private(set) var stage = EditStage.ready(.idle(nil))
+    private(set) var stage = EditStage.ready(.idle(.unknown))
     // Each EditState makes its own; renewed only at an operation's ends
     // (renewEvidence, #360).
     private let slot: EvidenceSlot
@@ -57,20 +57,24 @@ final class EditState {
     // The caret may no longer follow our last commit. Anything that began
     // before this must not restore text, or count as half of a Kana pair.
     func advance() {
-        expireUndo()
+        rest { _ in .unknown }
         if case (.kana, _)? = pendingTap { pendingTap = nil }
         revision &+= 1
     }
 
-    // A pending query or request carries the same committed word. Expire it
+    // Undo alone ends: the caret is still where Titiq left it.
+    func expireUndo() { rest { $0.withoutUndo } }
+
+    // A pending query or request carries the same committed word. Change it
     // there too: each remaining step stops on its own without a target.
-    func expireUndo() {
-        guard stage.content.undoTarget != nil else { return }
+    private func rest(_ change: (Resting) -> Resting) {
+        guard case .idle(let old) = stage.content else { return }
+        let content = EditPhase.idle(change(old))
         switch stage {
-        case .ready: stage = .ready(.idle(nil))
-        case .host(_, let context, let result, let next): stage = .host(.idle(nil), context, result, next)
-        case .sending(_, let call): stage = .sending(.idle(nil), call)
-        case .planned(_, let write): stage = .planned(.idle(nil), write)
+        case .ready: stage = .ready(content)
+        case .host(_, let context, let result, let next): stage = .host(content, context, result, next)
+        case .sending(_, let call): stage = .sending(content, call)
+        case .planned(_, let write): stage = .planned(content, write)
         // A started write settles with the result the application returns.
         case .unprepared, .preparing, .writing, .confirmingUndo, .awaitingReset: break
         }
@@ -193,22 +197,29 @@ extension EditState {
 extension EditState {
     // The commit of the mark of this version was applied (AppliedCommit).
     // An unsent remainder still stands: the commit ends nothing of it.
-    func committed(_ version: EditVersion?, undo: Committed?) {
+    func committed(_ version: EditVersion?, leaving resting: Resting) {
         guard case .ready(let prior) = stage else { return }
         if case .remainder = prior { return }
         if let mark = prior.mark, mark.version != version { return }
-        stage = .ready(.idle(undo))
+        stage = .ready(.idle(resting))
+    }
+
+    // An empty mark was written: the edit ended with no commit, so nothing
+    // to undo can come with its place.
+    func emptied(at caret: DocumentRange?) {
+        guard case .ready(.idle) = stage else { return }
+        stage = .ready(.idle(caret.map(Resting.caret) ?? .unknown))
     }
 
     // The mark of this version is no longer there (Core.endMark).
     func markEnded(_ version: EditVersion) {
         guard case .ready(let prior) = stage, prior.mark?.version == version else { return }
-        stage = .ready(.idle(nil))
+        stage = .ready(.idle(.unknown))
     }
 
     func abandonRemainder() {
         guard case .ready(.remainder) = stage else { return }
-        stage = .ready(.idle(nil))
+        stage = .ready(.idle(.unknown))
     }
 
     func reconcile(_ mark: Mark) {
@@ -277,7 +288,7 @@ extension EditState {
     func awaitReset() { stage = .awaitingReset(stage.content) }
 
     // The field changed or went away: nothing of the old edit stays.
-    func leaveField() { stage = .ready(.idle(nil)) }
+    func leaveField() { stage = .ready(.idle(.unknown)) }
 
     // A field comes back to the mark it left (Core.activate, #353).
     func restoreInterrupted(_ mark: Mark) { stage = .ready(.recovering(mark)) }

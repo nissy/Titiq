@@ -91,7 +91,7 @@ struct EditStageTests {
     @Test func aWriteOwesWhatItLeftOnTheServer() throws {
         for write in Write.allCases {
             let script = StageScript()
-            script.state.committed(nil, undo: try StageScript.committed())
+            script.state.committed(nil, leaving: .committed(try StageScript.committed()))
             // A commit the application asks for keeps no reply to display.
             if write == .repliedMark || write == .preview { script.state.evidence.reply = scriptedReply("仮") }
             if [.repliedMark, .repliedCommit, .preview].contains(write) { script.state.evidence.fallOutOfStep() }

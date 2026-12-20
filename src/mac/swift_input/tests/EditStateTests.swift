@@ -54,7 +54,7 @@ struct StageScript {
     }
 
     @discardableResult
-    func write(_ plan: WritePlan, offering offered: EditPhase = .idle(nil)) throws -> PlannedWrite {
+    func write(_ plan: WritePlan, offering offered: EditPhase = .idle(.unknown)) throws -> PlannedWrite {
         try #require(state.plan(plan, Self.context(), then: .finish))
         return try #require(state.issue(plan, admit: { _ in true }, offering: { _, _ in offered }))
     }
@@ -77,7 +77,7 @@ struct EditStateTests {
         var asked = 0
         let stray = state.issue(StageScript.plan(2), admit: { _ in true }, offering: { _, _ in
             asked += 1
-            return .idle(nil)
+            return .idle(.unknown)
         })
         #expect(stray == nil && asked == 0, "the stray plan offered nothing")
         #expect(!state.stage.started && state.stage.destination?.ordinal == plan.ordinal)
@@ -111,11 +111,11 @@ struct EditStateTests {
     @Test func aCommitEndsOnlyTheMarkItWasMadeFrom() throws {
         let mark = try StageScript.mark(revision: 2)
         script.edit(mark)
-        state.committed(try StageScript.mark(revision: 1).version, undo: try StageScript.committed())
+        state.committed(try StageScript.mark(revision: 1).version, leaving: .committed(try StageScript.committed()))
         #expect(state.stage.content.mark?.version == mark.version)
-        state.committed(nil, undo: try StageScript.committed())
+        state.committed(nil, leaving: .committed(try StageScript.committed()))
         #expect(state.stage.content.mark?.version == mark.version)
-        state.committed(mark.version, undo: try StageScript.committed(7))
+        state.committed(mark.version, leaving: .committed(try StageScript.committed(7)))
         #expect(state.stage.content.undoTarget?.id == 7)
     }
 
@@ -125,7 +125,7 @@ struct EditStateTests {
         plan.split = try StageScript.suffix()
         let issued = try script.write(plan)
         #expect(state.wrote(issued, .unlocatedPrefix) == nil)
-        state.committed(nil, undo: try StageScript.committed())
+        state.committed(nil, leaving: .committed(try StageScript.committed()))
         guard case .ready(.remainder(nil)) = state.stage else {
             Issue.record("the rest was dropped: \(state.stage)")
             return

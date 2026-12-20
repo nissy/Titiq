@@ -19,7 +19,7 @@ extension Core {
         case .mark(let text, let selection):
             stageCandidates(text.isEmpty ? nil : facts.reply)
             clearReservation()
-            if text.isEmpty { return .idle(nil) }
+            if text.isEmpty { return .idle(.unknown) }
             let mark = makeMark(plan, text, selection, after: prior)
             return mark.undo == nil ? .editing(mark) : .recovering(mark)
         case .commit(let text):
@@ -29,7 +29,7 @@ extension Core {
             }
             if plan.recovery != nil || plan.undoRollback != nil { return prior }
             guard let suffix = plan.suffix else {
-                return prior.mark.map(EditPhase.recovering) ?? .idle(nil)
+                return prior.mark.map(EditPhase.recovering) ?? .idle(.unknown)
             }
             guard suffix.destination.path == .located,
                   let change = plan.expectedChange,
@@ -160,7 +160,8 @@ extension Core {
         plan.plannedAgain = again
         plan.held = held
         if let fresh = facts.typingTarget { plan.recovery = .typing(fresh) }
-        if case .commit = action, facts.reply?.privateInput != true, !stale {
+        plan.settles = action.endsEdit && facts.privacy == .normal
+        if case .commit = action, facts.reply?.privateInput != true, plan.settles {
             plan.undoID = facts.reply?.result?.undoID
         }
         describe(&plan, frame, isPreview: preview != nil, splitOrigin: splitOrigin)
@@ -239,8 +240,9 @@ extension Core {
         return write(plan.action, frame, then: next, again: true, held: plan.held)
     }
 
-    func written(_ plan: WritePlan, _ outcome: WriteOutcome, _ frame: InputContext,
-                 then next: FollowUp, original: Committed?, receipt: AppliedCommit? = nil) -> Step {
+    func written(_ write: PlannedWrite, _ outcome: WriteOutcome, original: Committed?,
+                 receipt: AppliedCommit? = nil) -> Step {
+        let (plan, frame, next) = (write.plan, write.context, write.next)
         if outcome == .protectionChanged, let step = planAgain(plan, frame, then: next) { return step }
         if let step = recoveryWritten(plan, outcome, frame, receipt: receipt) { return step }
         if case .cursor = frame.trigger { return finish(frame) }
@@ -258,13 +260,25 @@ extension Core {
         facts.retryTap = false
         facts.selected = nil
         let change = plan.expectedChange
-        if case .commit = plan.action {
-            guard let receipt else { return discardSession(frame) }
-            commitApplied(receipt, undo: undoTarget(plan, outcome, change))
-        }
+        guard settle(write, outcome, change, receipt) else { return discardSession(frame) }
         facts.selection = change?.selection
         facts.documentLength = documentLength(after: plan, change, then: next)
         return advance(frame, next)
+    }
+
+    // A written commit, or an empty mark, ends its edit and leaves the caret
+    // somewhere: nowhere known if anything advanced the context meanwhile.
+    private func settle(_ write: PlannedWrite, _ outcome: WriteOutcome, _ change: ExpectedChange?,
+                        _ receipt: AppliedCommit?) -> Bool {
+        let resting = write.revision == revision ? resting(write.plan, outcome, change) : .unknown
+        switch write.plan.action {
+        case .commit:
+            guard let receipt else { return false }
+            commitApplied(receipt, leaving: resting)
+        case .mark(let text, _):
+            if text.isEmpty { markEmptied(at: resting.caret) }
+        }
+        return true
     }
 
     // A written prefix goes on to its rest; a rest that was not written
@@ -279,20 +293,21 @@ extension Core {
         return outcome == .unproven ? holdRemainder(frame) : discardRemainder(frame)
     }
 
-    // What an Undo of this commit would take back, if its place is known.
-    private func undoTarget(_ plan: WritePlan, _ outcome: WriteOutcome, _ change: ExpectedChange?) -> Committed? {
-        guard case .commit(let text) = plan.action, let change, let id = plan.undoID,
-              outcome != .unlocatedPrefix else { return nil }
+    // Where this write left the caret, if its place is known, with what an
+    // Undo of its commit would take back, if the session can undo it.
+    private func resting(_ plan: WritePlan, _ outcome: WriteOutcome, _ change: ExpectedChange?) -> Resting {
+        guard let change, plan.settles, outcome != .unlocatedPrefix else { return .unknown }
+        let end = outcome == .insertedAtEnd ? change.written.end : change.selection.location
+        guard let caret = DocumentRange(location: end, length: 0) else { return .unknown }
+        guard case .commit(let text) = plan.action, let id = plan.undoID else { return .caret(caret) }
         // The session undoes only its last commit: with a held prefix,
         // the text after it at the end of what was written (#211).
         let last = String(decoding: text.utf16.dropFirst(plan.held), as: UTF16.self)
-        let end = outcome == .insertedAtEnd ? change.written.end : change.selection.location
         guard !last.isEmpty,
               let span = DocumentRange(location: change.written.end - last.utf16.count, length: last.utf16.count),
-              span.location >= change.written.location,
-              let caret = DocumentRange(location: end, length: 0) else { return nil }
-        return Committed(id: id, text: last, span: span, caret: caret,
-                         cursorOffset: facts.reply?.result?.cursorOffset ?? 0)
+              span.location >= change.written.location else { return .caret(caret) }
+        return .committed(Committed(id: id, text: last, span: span, caret: caret,
+                                    cursorOffset: facts.reply?.result?.cursorOffset ?? 0))
     }
 
     // The length the next write may compare with: the one this write

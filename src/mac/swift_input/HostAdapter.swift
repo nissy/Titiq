@@ -228,7 +228,7 @@ struct HostAdapter {
         }
     }
 
-    // Where a split or an undoable commit went. A split whose rest follows
+    // Where a split or a write that ends the edit went. A split whose rest follows
     // at once, implicitly or at a caret already checked, asks for no place;
     // nor does any other write, as IMK can report the preceding mark until
     // this event returns.
@@ -237,10 +237,10 @@ struct HostAdapter {
         if let path = plan.suffix?.destination.path {
             if path == .implicit || (path == .caret && ready.positioned) { return .confirmed }
         }
-        guard plan.splitPrefix || plan.undoID != nil else { return .confirmed }
+        guard plan.splitPrefix || plan.settles else { return .confirmed }
         guard ready.positioned else { return .unlocatedPrefix }
         if plan.splitPrefix { return .prefix(ready.origin) }
-        return committedAt(plan, client: client, before: ready.before, current: current)
+        return settledAt(plan, client: client, before: ready.before, current: current)
     }
 
     // A reported mark at the end is useful only in conjunction with the
@@ -248,9 +248,8 @@ struct HostAdapter {
     // destination for Undo or the rest of this response.
     private func canLocateCommit(_ plan: WritePlan, client: AnyObject, before: Observation,
                                  current: () -> Bool) -> Bool {
-        guard plan.splitPrefix || plan.undoID != nil else { return true }
-        guard plan.protection == .normal, let anchor = plan.anchor,
-              case .commit(let text) = plan.action, plan.expectedChange != nil else { return false }
+        guard plan.splitPrefix || plan.settles else { return true }
+        guard plan.protection == .normal, let anchor = plan.anchor, plan.expectedChange != nil else { return false }
         if case .mark(let original) = plan.target, plan.verification != .anchored {
             guard case .normal(.value(let reported), _) = before,
                   TitiqSplitCanLocateMark(original.native, reported.native,
@@ -262,27 +261,30 @@ struct HostAdapter {
                 return self.documentLength(client, current: current) == length && current()
             }
         }
-        return !text.isEmpty
+        if case .commit("") = plan.action { return false }
+        return true
     }
 
-    private func committedAt(_ plan: WritePlan, client: AnyObject, before: Observation,
-                             current: () -> Bool) -> WriteOutcome {
-        guard let expected = plan.expectedChange, case .commit(let text) = plan.action else {
-            return .unlocatedPrefix
-        }
+    private func settledAt(_ plan: WritePlan, client: AnyObject, before: Observation,
+                           current: () -> Bool) -> WriteOutcome {
+        guard let expected = plan.expectedChange else { return .unlocatedPrefix }
         var verify = false
         if case .mark(let original) = plan.target, plan.verification == .continuing,
            case .normal(.value(let reported), _) = before {
             verify = reported.location != original.location
         }
-        if plan.anchor?.commitCursorOffset != 0 {
-            guard current(), case .value(let caret) = Self.selected(client), current(),
+        // An empty mark leaves no text to find it by, only the caret.
+        var text: String?
+        if case .commit(let committed) = plan.action { text = committed }
+        if plan.anchor?.commitCursorOffset != 0 || (verify && text == nil) {
+            guard capabilities.contains(.selectedRange), current(),
+                  case .value(let caret) = Self.selected(client), current(),
                   caret.length == 0 else { return .unlocatedPrefix }
             if caret != expected.selection {
                 return !verify && caret.location == expected.written.end ? .insertedAtEnd : .unlocatedPrefix
             }
         }
-        if verify {
+        if verify, let text {
             guard capabilities.contains(.surroundingText),
                   verifyCommit(client, range: expected.written, text: text,
                                selection: expected.selection, current: current) == .current

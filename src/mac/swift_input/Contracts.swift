@@ -222,6 +222,13 @@ enum WriteTarget: Equatable, Sendable {
 enum WriteAction: Sendable {
     case commit(String)
     case mark(String, selection: MarkedRange)
+
+    var endsEdit: Bool {
+        switch self {
+        case .commit: true
+        case .mark(let text, _): text.isEmpty
+        }
+    }
 }
 
 // One proposed SDK call. The second half of a split commit requires a new
@@ -238,6 +245,9 @@ struct WritePlan: Sendable {
     var styling: MarkStyle = .plain
     var recovery: RecoveryWrite?
     var undoID: UInt64?
+    // The place this write leaves the caret at is confirmed and kept: it
+    // ends the edit, and nothing it rests on was read past protection (#415).
+    var settles = false
     var undoRollback: (original: Committed, cursor: MarkedRange)?
     var splitOrigin: TitiqSplitOrigin = .unknown
     // The first units of the text that the session committed earlier in
