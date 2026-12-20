@@ -17,13 +17,18 @@ struct SurfacePrefixConstraint {
   // Refuse a path that puts kana, in nodes of its own, inside the reading of
   // a word of two or more Kanji on Mozc's own best path (特区|つ for 突厥).
   bool keep_kanji_words = false;
+
+  // Only a newly proposed prefix is evidence for changing a compound.
+  // Space may later replay the entire displayed sentence verbatim.
+  enum class Purpose { kConvert, kCheckSuggestion };
+  Purpose purpose = Purpose::kConvert;
 };
 
 enum class SurfacePrefixOutcome {
   kNotAsked,     // No constraint, or an empty prefix.
   kApplied,      // Converted along the best path with the prefix.
   kNoPath,       // No path has the prefix: converted as without it.
-  kKeptWord,     // The best path with it was refused (keep_kanji_words).
+  kKeptWord,     // Keep a compound or a word protected by keep_kanji_words.
   kUnsupported,  // Not a plain one-segment conversion: as without it.
 };
 

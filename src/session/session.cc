@@ -5766,6 +5766,7 @@ bool Session::AdvanceZenzVerifyCorrection(commands::Command* command) {
       // learning.
       SurfacePrefixConstraint constraint;
       constraint.prefix = step.text;
+      constraint.purpose = SurfacePrefixConstraint::Purpose::kCheckSuggestion;
       constraint.keep_kanji_words = check.keep_kanji_words;
       SurfacePrefixOutcome outcome = SurfacePrefixOutcome::kNotAsked;
       const std::optional<engine::ConversionForCheck> converted =

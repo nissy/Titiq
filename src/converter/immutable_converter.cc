@@ -2604,6 +2604,71 @@ struct SurfacePrefixState {
   std::string prev_number;
 };
 
+// Zenz may spell a dictionary compound as several unrelated words with
+// the same reading (下位互換性 -> 介護|完成). Compare just that span, with
+// the proposed neighbours on both sides, not the costs of two sentences.
+using PrefixPath = absl::Span<const std::pair<const Node*, int>>;
+
+bool SplitsPreferredCompound(const Node& word, PrefixPath path, const Node* eos,
+                             const dictionary::PosMatcher& pos,
+                             const Connector& connector) {
+  if (word.node_type != Node::NOR_NODE ||
+      (word.attributes & Node::USER_DICTIONARY) ||
+      !pos.IsContentNoun(word.lid) || word.constrained_prev != nullptr) {
+    return false;
+  }
+  size_t first = 0;
+  while (first < path.size() && path[first].first->begin_pos < word.begin_pos) {
+    ++first;
+  }
+  size_t end = first;
+  while (end < path.size() && path[end].first->end_pos <= word.end_pos) {
+    ++end;
+  }
+  if (end - first < 2 || path[first].first->begin_pos != word.begin_pos ||
+      path[end - 1].first->end_pos != word.end_pos) {
+    return false;
+  }
+  const PrefixPath parts = path.subspan(first, end - first);
+  const Node* left = first == 0 ? word.prev : path[first - 1].first;
+  const Node* right = end == path.size() ? eos : path[end].first;
+  if (right->constrained_prev != nullptr) return false;
+
+  // A place can be a misread phrase (秋田市 -> 飽きたし). Protect only
+  // another spelling of the same place construction, not ordinary prose.
+  if (pos.IsGeographicProperNoun(word.lid)) {
+    const Node& ending = *parts.back().first;
+    if ((!pos.IsGeographicSuffix(word.rid) &&
+         !pos.IsGeographicSuffix(ending.rid)) ||
+        !word.value.ends_with(ending.value)) {
+      return false;
+    }
+  } else if (!pos.IsContentNoun(word.rid) ||
+             Util::GetScriptType(word.value) != Util::KANJI) {
+    // A noun with a productive suffix can be reanalysed in context.
+    return false;
+  }
+
+  std::string spelling;
+  int cost = 0;
+  const Node* prev = left;
+  for (const auto& [part, unused] : parts) {
+    if (part->node_type != Node::NOR_NODE ||
+        (part->attributes & Node::USER_DICTIONARY) ||
+        Util::GetScriptType(part->value) != Util::KANJI) {
+      return false;
+    }
+    spelling += part->value;
+    cost += connector.GetTransitionCost(prev->rid, part->lid) + part->wcost;
+    prev = part;
+  }
+  cost += connector.GetTransitionCost(prev->rid, right->lid);
+  const int original = connector.GetTransitionCost(left->rid, word.lid) +
+                       word.wcost +
+                       connector.GetTransitionCost(word.rid, right->lid);
+  return spelling != word.value && original < cost;
+}
+
 bool HasAsciiDigit(absl::string_view value) {
   const std::string half = japanese_util::FullWidthAsciiToHalfWidthAscii(value);
   return absl::c_any_of(half, [](char c) { return '0' <= c && c <= '9'; });
@@ -2829,6 +2894,22 @@ SurfacePrefixOutcome ImmutableConverter::FixPathForSurfacePrefix(
     fixed.insert(path[i].first);
     fixed_end = path[i].first->end_pos;
     if (path[i].second == prefix_size) break;
+  }
+  if (constraint.purpose == SurfacePrefixConstraint::Purpose::kCheckSuggestion) {
+    // Only the last character of the prefix is new. It may end inside
+    // 管理 in 管理|銘柄. Compare the original word with the entire split,
+    // without reopening earlier fixes or judging an unrelated later word.
+    const Node* word = lattice->eos_node()->prev;
+    while (word != bos_node && word->begin_pos >= fixed_end) {
+      word = word->prev;
+    }
+    absl::string_view numerals, suffix;
+    if (word != bos_node && word->begin_pos >= history_key_size &&
+        !number_parts(word, &numerals, &suffix) &&
+        SplitsPreferredCompound(*word, path, lattice->eos_node(), pos_matcher_,
+                                connector_)) {
+      return SurfacePrefixOutcome::kKeptWord;
+    }
   }
   Node* disabled = lattice->NewNode();
   disabled->prev = nullptr;

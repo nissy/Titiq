@@ -917,6 +917,49 @@
     ]
   },
   {
+    "name": "zenz_compound_live",
+    "description": "A one-character proposal would split the term before its particle. Keep the whole reading and the following words.",
+    "config": {"zenz": true, "live_conversion": true},
+    "zenz_response": {"target": "下位互換性を保つ", "prefer": "介"},
+    "steps": [
+      {"type": "kaigokanseiwotamotsu"},
+      {"wait_zenz": 2},
+      {"check": {"zenz_settled": true, "zenz_reason": "zenz_verify_mozc_stands", "marked": "下位互換性を保つ"}, "label": "live"},
+      {"key": "Enter"},
+      {"check": {"text": "下位互換性を保つ", "marked": ""}, "label": "committed"}
+    ]
+  },
+  {
+    "name": "zenz_place_space",
+    "description": "A station name stays intact when the proposed spelling splits into a surname and a noun.",
+    "config": {"zenz": true, "live_conversion": false},
+    "zenz_response": {"target": "いりなか駅", "prefer": "入"},
+    "steps": [
+      {"type": "irinakaeki"},
+      {"key": "Space"},
+      {"wait_zenz": 2},
+      {"check": {"zenz_settled": true, "zenz_reason": "zenz_verify_mozc_stands", "marked": "いりなか駅"}, "label": "converted"},
+      {"key": "Enter"},
+      {"check": {"text": "いりなか駅", "marked": ""}, "label": "committed"}
+    ]
+  },
+  {
+    "name": "zenz_split_correction",
+    "description": "A dictionary entry alone must not prevent a correction into a phrase with kana.",
+    "config": {"zenz": true, "live_conversion": true},
+    "zenz_response": {"target": "クルジャン", "prefer": "来"},
+    "steps": [
+      {"insert": "ほら、バスが"},
+      {"type": "kurujann"},
+      {"wait_zenz": 2},
+      {"check": {"zenz_settled": true, "zenz_reason": "zenz_live_fixed", "marked": "来るじゃん"}, "label": "corrected"},
+      {"key": "Space"},
+      {"check": {"marked": "来るじゃん"}, "label": "replayed"},
+      {"key": "Enter"},
+      {"check": {"text": "ほら、バスが来るじゃん", "marked": ""}, "label": "committed"}
+    ]
+  },
+  {
     "name": "zenz_keep_japanese_live",
     "description": "An uppercase romaji proposal keeps the ordinary word in live text, the list and the commit.",
     "config": {"zenz": true, "live_conversion": true},

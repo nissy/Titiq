@@ -778,6 +778,17 @@ Start in [session.cc](../src/session/session.cc).
   sentence. This leaves the ordinary candidates, user choices and learned
   spellings available, and records no rejection on the user's behalf.
   See `WouldRomanizeJapanese` and the two `zenz_keep_japanese` editor tests.
+- **Compound nouns in live and Space conversion.** For an automatic
+  correction that splits a single noun into multiple kanji words over
+  exactly the same reading, compare both paths with the proposed neighbours
+  on either side. Keep the last accepted conversion if the intact kanji
+  noun has lower dictionary and connection cost (監理銘柄 vs 管理 + 銘柄).
+  For non-geographic nouns both ends must have content noun tags. For a place name
+  the ending must be preserved and tagged as a geographic suffix on at
+  least one path (いりなか駅 vs 入中 + 駅). This check does not veto a
+  correction into a phrase with kana, such as 秋田市 to 飽きたし. See
+  `SplitsPreferredCompound`, `zenz_compound_live`, `zenz_place_space` and
+  `zenz_split_correction`.
 - **Kanji words in a check.** The conversions of a check take a
   `SurfacePrefixConstraint`. For a reading of eight characters or fewer
   without preceding text, `keep_kanji_words` makes `ImmutableConverter`

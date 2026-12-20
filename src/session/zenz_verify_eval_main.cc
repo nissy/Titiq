@@ -167,6 +167,8 @@ int Run() {
       } else if (step.kind == ZenzVerifyFixer::Step::Kind::kConvert) {
         SurfacePrefixConstraint constraint;
         constraint.prefix = step.text;
+        constraint.purpose =
+            SurfacePrefixConstraint::Purpose::kCheckSuggestion;
         constraint.keep_kanji_words = keep_kanji_words;
         SurfacePrefixOutcome outcome = SurfacePrefixOutcome::kNotAsked;
         ZenzVerifyFixer::ConversionResult result;
