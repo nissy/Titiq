@@ -37,3 +37,18 @@ private func revisionTransitions() -> UInt32 {
     state.expireUndo()
     return state.revision
 }
+
+// FieldSession's transitions, as Core uses them (#360).
+@MainActor
+private func sessionTransitions(_ owner: Owner) -> Bool {
+    let session = FieldSession()
+    if session.arrive(owner, live: [owner.field]) == .differentField {
+        _ = session.change(leaving: nil, to: owner, live: [owner.field])
+    }
+    session.enter(owner)
+    session.prepared([])
+    session.leave()
+    session.release()
+    return session.owner == nil && !session.active && session.capabilities.isEmpty
+        && session.interruptedMark(owner.field) == nil
+}

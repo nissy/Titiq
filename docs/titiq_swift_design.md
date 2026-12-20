@@ -409,10 +409,10 @@ Swift は追加入力に新しい編集番号を発行し、変換に残った�
 | 持ち主 | 持つもの | 作成・更新・失効 |
 | --- | --- | --- |
 | [Executor](../src/mac/swift_input/Executor.swift) の `client` と、[InputDriver](../src/mac/swift_input/InputDriver.swift) の `fields` | 現在の相手への弱い参照（InputDriver が有効化で設定）と、入力先ごとの `FieldID` | 有効化時に入力先を識別し、解放された欄の記録を整理。同じ相手だけでは同じ編集と認めない |
-| `InputDriver.active` と `serial` | 受け口間で共有する現在の進行役への弱い参照と採番用の値 | MainActor 上で管理。交代時は旧表示を止め、途中で別の有効化が成立したらそちらを優先。遅れた無効化で別の受け口を解除しない |
-| `Core.owner` と `active` | 受け口に結び付く欄と、現在有効かどうか | 操作の種類に応じて元の入力先と有効化番号を再照合する |
+| [Ownership](../src/mac/swift_input/Ownership.swift) の `active` と `serial` | 受け口間で共有する現在の進行役への弱い参照と採番用の値 | MainActor 上で管理。交代時は旧表示を止め、途中で別の有効化が成立したらそちらを優先。遅れた無効化で別の受け口を解除しない |
+| [FieldSession](../src/mac/swift_input/FieldSession.swift) の `hold`（`Core.owner` と `active` はここから導く） | 受け口に結び付く欄と、現在有効かどうか。未所有・離脱済み・有効の 3 状態で、所有者のない有効は表せない（#360） | 操作の種類に応じて元の入力先と有効化番号を再照合する |
 | `ExecutionLedger` | [旧操作の完了待ち](#実行記録と古い結果)。結果の種類と照合に必要な番号、元の打鍵への返答、開始と再入制限の情報、単語登録の選択の有無（#261）。本文は持たない | 失効後も開始済みの操作の後始末まで残す。終了後に届く重複結果から操作を再生成しない |
-| [Core](../src/mac/swift_input/InputState.swift) の `state` と `interrupted` | 現在の欄の編集段階と、欄別に退避した下線 | [引き渡しの条件](#swift-内で置き換えた処理)に従う。離席で旧許可と実行中のタイマーは失効する |
+| [Core](../src/mac/swift_input/InputState.swift) の `state` と FieldSession の `interrupted` | 現在の欄の編集段階と、欄別に退避した下線 | [引き渡しの条件](#swift-内で置き換えた処理)に従う。離席で旧許可と実行中のタイマーは失効する |
 | `Mark` | 編集・変更番号、表示した文字と照合情報。保護中は周辺文を取得しない | 中断時に必要な IME 自身の表示文字と照合情報は[復旧用の記録](#復旧時の下線と新規入力)に限り、解消・置換・対象消滅で破棄。履歴や診断には転用しない |
 | [Token](../src/mac/swift_input/Contracts.swift) | 受け口・欄・有効化・操作番号、対象があれば編集と版。通信の要求番号は `Request.id` | 操作ごとに返答と後始末を分け、返答後の打鍵は破棄。開始済みの処理は完了まで識別を維持 |
 | `Permit` | 操作の Token、照合した対象範囲・保護区分・書き込み順 | 本文を書く唯一の部品 `HostAdapter` が呼び出しの直前に一度で消費。呼び出しが戻ったことを Core に知らせる。新編集や保護変更で旧許可は無効 |
@@ -851,7 +851,7 @@ Swift は保護中も復旧に必要な[中断記録](https://github.com/nissy/T
 
 - [委譲するキー](titiq_swift_input.md#command-と下線)は通常の打鍵の入口でアプリへ返す。アプリにしか扱えない操作を理由に、本文を照合して復旧・確定を始めない。部分確定中と残りの保留中は統合版の中断条件を先に扱う。
 - 有効化では相手の交代と同一の相手への復帰を区別する。設定と表示先を結び付けてから再表示する。再表示は送信済みの補正照会を予約し直さない。
-- どの入力が有効か（`active`）と、IMK が有効化を始めた入力と欄（claim）は、[Ownership](../src/mac/swift_input/Ownership.swift) だけが更新する（#346、#353）。2 つは寿命が違うので別の値として持つ。claim は IMK の有効化の開始から要り、表示が参照する。`active` は Core が欄を受け入れた入力を表す。`Core.owner`（離脱後の確定通知に要る）と `executor.client`（入力先への弱い参照）も別に残す。
+- どの入力が有効か（`active`）と、IMK が有効化を始めた入力と欄（claim）は、[Ownership](../src/mac/swift_input/Ownership.swift) だけが更新する（#346、#353）。2 つは寿命が違うので別の値として持つ。claim は IMK の有効化の開始から要り、表示が参照する。`active` は Core が欄を受け入れた入力を表す。`Core.owner`（[FieldSession](../src/mac/swift_input/FieldSession.swift) の `hold` から導く。離脱後の確定通知に要る）と `executor.client`（入力先への弱い参照）も別に残す。
   - 有効化が最新かどうかは、Ownership が入力の `switching` と claim から判定する。driver と試験で判定を写して持たない。
   - 持ち主を終えるときは、Ownership が先に `active` を外してから後始末をする。後始末の入口は `Executor.deactivate`（欄が残っている。タイマーと候補の宛先を止め、Core に離脱を伝える）と `Executor.release`（欄が離脱の通知なしに消えた。止めてから `Core.releaseField`）の 2 つだけ。製品の `InputDriver` と試験の `CoreRig` はどちらも Ownership からこの入口を通る。どちらの入口も、候補の宛先を消してからタイマーを止め、止める前の持ち主だけを終える。止める途中に入れ子で持ち主を取り直していれば（同じ欄でも別の欄でも）終えず、新しい持ち主とその候補には触れない。
   - `Core.releaseField` は欄の読み書きをしない。消えた欄の下線・予約・候補の応答を捨て、別の欄の復旧情報は残す。持ち主を残さないので、次の有効化は欄の変更として変換側を初期化し、一時的なモードを戻して表示する。
