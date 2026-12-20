@@ -12,12 +12,6 @@
   "value": 11
  },
  {
-  "file": "src/mac/swift_input/InputDriver.swift",
-  "rule": "function_parameter_count",
-  "text": "public func select(_ id: UInt64, kind: TitiqRowAction, category: TitiqCandidateCategory,",
-  "value": 6
- },
- {
   "file": "src/mac/swift_input/InputState.swift",
   "rule": "file_length",
   "text": "",

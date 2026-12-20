@@ -53,20 +53,18 @@ using mozc::commands::RendererCommand;
 @end
 
 @interface BridgeTestSink : NSObject <TitiqRendererSink>
-// The categories of the candidate actions the bridge passed on.
-@property(nonatomic, readonly) std::vector<TitiqCandidateCategory> &categories;
+// The candidate actions the bridge passed on.
+@property(nonatomic, readonly) std::vector<TitiqCandidateAction *> &actions;
 @end
 
 @implementation BridgeTestSink {
-  std::vector<TitiqCandidateCategory> _categories;
+  std::vector<TitiqCandidateAction *> _actions;
 }
-- (std::vector<TitiqCandidateCategory> &)categories {
-  return _categories;
+- (std::vector<TitiqCandidateAction *> &)actions {
+  return _actions;
 }
-- (void)receiveList:(uint64_t)list action:(TitiqRowAction)action
-           category:(TitiqCandidateCategory)category
-         identifier:(int32_t)identifier value:(NSString *)value client:(id)client {
-  _categories.push_back(category);
+- (void)receiveCandidate:(TitiqCandidateAction *)action client:(id)client {
+  _actions.push_back(action);
 }
 - (void)receiveToolResult:(TitiqKeyReply *)reply client:(id)client {
 }
@@ -245,11 +243,11 @@ TEST_F(RendererBridgeTest, ClickedRowsCarryTheirCategoryByName) {
     click.set_candidate_category(category);
     click.set_id(1);
     click.set_text("京");
-    sink_.categories.clear();
+    sink_.actions.clear();
     // As the renderer's receiver delivers a click.
     [static_cast<id<ControllerCallback>>(bridge_) sendCommand:click];
-    ASSERT_EQ(sink_.categories.size(), 1u) << category;
-    EXPECT_EQ(sink_.categories.front(), expected) << category;
+    ASSERT_EQ(sink_.actions.size(), 1u) << category;
+    EXPECT_EQ(sink_.actions.front().category, expected) << category;
     ++list;
   }
 }

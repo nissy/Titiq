@@ -26,9 +26,7 @@ using mozc::commands::Output;
 @end
 
 @implementation ToolSink
-- (void)receiveList:(uint64_t)list action:(TitiqRowAction)action
-           category:(TitiqCandidateCategory)category
-         identifier:(int32_t)identifier value:(NSString *)value client:(id)client {
+- (void)receiveCandidate:(TitiqCandidateAction *)action client:(id)client {
   ADD_FAILURE() << "A tool result was treated as a candidate click";
 }
 - (void)receiveToolResult:(TitiqKeyReply *)reply client:(id)client {

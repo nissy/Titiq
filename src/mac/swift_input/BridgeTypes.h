@@ -188,6 +188,17 @@ typedef NS_CLOSED_ENUM(int32_t, TitiqRowAction) {
   TitiqRowActionPin, TitiqRowActionUnpin,
 };
 
+// What the person did to a row of the list on screen. The renderer bridge
+// makes one only after it matched the click to that list.
+@interface TitiqCandidateAction : NSObject
+- (instancetype)init NS_UNAVAILABLE;
+@property(nonatomic, readonly) uint64_t list;
+@property(nonatomic, readonly) TitiqRowAction kind;
+@property(nonatomic, readonly) TitiqCandidateCategory category;
+@property(nonatomic, readonly) int32_t identifier;
+@property(nonatomic, readonly, copy) NSString *value;
+@end
+
 // One instance per IMK controller. nil means no Client call was made.
 @interface TitiqMozcBridge : NSObject
 @property(nonatomic, readonly) BOOL liveConversion;
@@ -219,8 +230,7 @@ typedef NS_CLOSED_ENUM(int32_t, TitiqRowAction) {
 
 @protocol TitiqRendererSink <NSObject>
 - (void)receiveToolResult:(TitiqKeyReply *)reply client:(id)client;
-- (void)receiveList:(uint64_t)list action:(TitiqRowAction)action category:(TitiqCandidateCategory)category
-         identifier:(int32_t)identifier value:(NSString *)value client:(id)client;
+- (void)receiveCandidate:(TitiqCandidateAction *)action client:(id)client;
 @end
 
 @class RendererReceiver;

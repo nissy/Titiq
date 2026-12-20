@@ -158,15 +158,12 @@
   if (sender && sender == [self client]) [driver_ commit:sender];
 }
 
-- (void)receiveList:(uint64_t)list action:(TitiqRowAction)action
-           category:(TitiqCandidateCategory)category
-         identifier:(int32_t)identifier value:(NSString *)value client:(id)client {
+- (void)receiveCandidate:(TitiqCandidateAction *)action client:(id)client {
 #if TITIQ_SWIFT_TRACE
-  TitiqTrace(@"imk.receiveList");
+  TitiqTrace(@"imk.receiveCandidate");
 #endif
   if (![self ownsInput:client]) return;
-  [driver_ candidate:list kind:action category:category
-          identifier:identifier value:value client:client];
+  [driver_ candidate:action client:client];
 }
 
 - (void)receiveToolResult:(TitiqKeyReply *)reply client:(id)client {
