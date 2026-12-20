@@ -118,12 +118,14 @@ extension Core.Reduction {
         case .interrupt: break
         }
         let busy = before.busy
-        let interrupted = beginReplacement()
+        _ = beginReplacement()
         // The stage the replacement left, read again.
         guard admission.ready else { return .idle }
         anchorClick()
         if before.needsReset && !core.hasRemainder {
-            if case .detach = interrupted, let mark = core.phase.mark { core.recover(mark) }
+            // The reset takes the mark's reading from the session: only
+            // recovery keeps the mark from the next key's answer (#399).
+            if let mark = core.phase.mark { core.recover(mark) }
             return core.discardSession(start(target, .click, now))
         }
         guard !busy, core.candidate != nil else { return busy ? hideExpired(target, now) : .idle }

@@ -130,14 +130,14 @@ enum EditStage {
     func needsResetOnDeparture(_ evidence: EditEvidence) -> Bool {
         switch self {
         case .sending(_, let call) where call.dispatch == .started:
-            switch call.request.kind {
-            case .testKey, .resetContext, .prepareUndo: return false
-            case .key, .submit, .toggleKana, .commitRaw, .turnOn, .turnOff, .mode, .correct, .callback,
-                 .candidate, .reconvert, .undo: return true
-            }
+            return call.request.kind.changesSession
         case .confirmingUndo, .awaitingReset: return true
-        case .planned(_, let target):
-            return evidence.reply != nil && target.plan.verification != .undoPreview
+        case .planned: return evidence.outOfStep
+        // A conversion's answer waits for its selection to be compared, or
+        // for its page to be opened, before it is written. Any other host
+        // call comes before a request or after the write (#399).
+        case .host(_, _, .checking(.afterSelection), _), .host(_, _, .external, .applyReply):
+            return evidence.outOfStep
         case .writing: return isSplitting
         case .ready, .host, .preparing, .unprepared, .sending: return false
         }

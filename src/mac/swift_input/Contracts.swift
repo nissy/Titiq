@@ -212,42 +212,6 @@ enum CorrectionSchedule: Sendable {
     case cancel(ReservationID)
 }
 
-struct Request: Sendable {
-    enum Kind: Sendable {
-        case testKey, key, submit, resetContext
-        case toggleKana, commitRaw
-        case turnOn(InputMode), turnOff, mode(InputMode)
-        case correct(Reply.Callback), callback(Reply.Callback)
-        case candidate(CandidateAction)
-        case reconvert(SelectedText)
-        case prepareUndo(UInt64), undo(UInt64)
-
-        // An ordinary reply to the current edit is written under the
-        // protection it arrived with, whichever key or request asked (#257).
-        // Reconversion and Undo verify their own text. A probe, a mode or
-        // status query and a reset do not continue the edit.
-        var continuesTheEdit: Bool {
-            switch self {
-            case .key, .candidate, .correct, .callback, .toggleKana, .commitRaw, .submit, .turnOff: true
-            default: false
-            }
-        }
-    }
-
-    let token: Token
-    let id: RequestID
-    let kind: Kind
-    // The Client's context revision is independent of the Mac edit identity.
-    let revision: UInt32
-    var context: RequestContext
-    var reconversionCallback: Reply.Callback?
-    var precedingLength: UInt32?
-    var typingTarget: TypingTarget?
-    var changingOwner = false
-    // The edit this request continues, or nil for none (#259).
-    var edit: EditID?
-}
-
 enum WriteTarget: Equatable, Sendable {
     case implicitMark(length: Int)
     case selection(DocumentRange)

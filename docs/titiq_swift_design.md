@@ -478,7 +478,7 @@ Client と [Mac IPC](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8b
 
 ### 境界で渡す値
 
-表は設計上必要な区別を示す。実際の値と型は [Contracts.swift](../src/mac/swift_input/Contracts.swift) と [Reply.swift](../src/mac/swift_input/Reply.swift) を参照する。Swift と Objective-C++ の間は不変の値と不透明な参照を使う。
+表は設計上必要な区別を示す。実際の値と型は [Contracts.swift](../src/mac/swift_input/Contracts.swift)、[Request.swift](../src/mac/swift_input/Request.swift)、[Reply.swift](../src/mac/swift_input/Reply.swift) を参照する。Swift と Objective-C++ の間は不変の値と不透明な参照を使う。
 SDK オブジェクト、C++ ポインタ、可変の protobuf は所有側から外へ貸し出さない。
 
 | 値 | 必須の区別と契約 |
@@ -578,7 +578,7 @@ SDK オブジェクト、C++ ポインタ、可変の protobuf は所有側か�
 ### 欄の交代と再開
 
 - **通常の離席**　[候補を隠してタイマーを止める](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L1051-L1089)。旧欄への追加の書き込みを止める。離席だけで `RESET_CONTEXT` は送らず、元の下線に属する未送信の補正照会は残せる。
-- **未完了の処理がある離席**　[開始済みの要求と未反映分](../src/mac/swift_input/InputState.swift)（`EditStage.needsResetOnDeparture`）から、変換側を切り離す必要を判断する。切り離しが必要で、分割を伴わない書き込みの許可がまだ出ていない場合は `awaitingReset` に移り、[次回の有効化時に準備より先に初期化する](../src/mac/swift_input/InputState.swift)（`Core.activate`）。[許可前の中断と反映後の離席](../src/mac/swift_input/tests/WriteBoundaryTests.swift)（`activationRestoresOnlyThePageForTheVisibleMark`）で、復帰後の候補、次打、確定した本文を比較する。
+- **未完了の処理がある離席**　[開始済みの要求と未反映分](../src/mac/swift_input/InputState.swift)（`EditStage.needsResetOnDeparture`）から、変換側を切り離す必要を判断する。返答が届いてから書き込みが始まるまでは、変換側だけが進んでいる。これを表示する返答（`EditEvidence.reply`）の有無で推定せず、`EditEvidence.outOfStep` で持つ。確定要求や直入力への切り替えのように、表示する返答を残さない操作があるため。書き込みの計画中のほか、再変換の選択の照合中と、返答が示すページを開く間も対象にする。クリックも同じ判断を使い、初期化するなら下線を必ず回復に回す（[両モードの試験](../src/mac/swift_input/tests/UnwrittenReplyTests.swift)、[#399](https://github.com/nissy/Titiq/issues/399)）。この間に割り込むキーの扱いは別で、確定する語が消えることがある（既知の制約、[#258](https://github.com/nissy/Titiq/issues/258)）。切り離しが必要で、分割を伴わない書き込みの許可がまだ出ていない場合は `awaitingReset` に移り、[次回の有効化時に準備より先に初期化する](../src/mac/swift_input/InputState.swift)（`Core.activate`）。[許可前の中断と反映後の離席](../src/mac/swift_input/tests/WriteBoundaryTests.swift)（`activationRestoresOnlyThePageForTheVisibleMark`）で、復帰後の候補、次打、確定した本文を比較する。
 - **同じ欄に戻る**　[元の下線・選択・本文を照合してから予約を引き取る](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L2333-L2352)。照合中の再有効化で失わず、送信後の中断では繰り返さない。復帰時に保護中なら[本文を読まず旧変換と照会を打ち切り](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L1186-L1220)、下線は[復旧](#復旧時の下線と新規入力)に回す。
 - **同じコントローラーで欄を交代**　[統合版の交代処理](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller.mm#L967-L1025)に従い、旧下線を切り離す。`NotifyInputOwnerChanged` の後に所有者を再確認して `RESET_CONTEXT` を要求する。新しい入力先の設定を初打前に反映する。A→B→A でも A の旧補正は再開しない。[両モードの照会回数と次打](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller_test.mm#L2095-L2187)で同じ欄への復帰と区別する。
   [リセット](https://github.com/nissy/Titiq/blob/1c4a350f6/src/client/client.cc#L495-L518)では Client が接続準備より先に復元用の履歴を初期化する。[リセット失敗後の次打](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm#L4574-L4619)も照合する。

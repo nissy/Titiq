@@ -34,6 +34,13 @@ final class EditEvidence {
     }
     var selection: DocumentRange?
     var documentLength: Int?
+    // In this operation the session went on, or the field is to get text the
+    // session does not know. Until the write starts, a departure must reset
+    // the one and recover the mark of the other (needsResetOnDeparture).
+    // `reply` cannot tell: it is what to display, and an answer that displays
+    // nothing drops it and still owes its write (#399).
+    private(set) var outOfStep = false
+    func fallOutOfStep() { outOfStep = true }
     // A new reply drops the proof that belonged to the previous one.
     var reply: Reply? { didSet { continuedList = nil } }
     // The shown list a correction poll proved this reply continues
