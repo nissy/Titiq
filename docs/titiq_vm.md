@@ -150,8 +150,12 @@ In a throwaway VM, `guest/e2e_textedit.zsh` then:
    into a new document the same way and checks that a new `Titiq` process
    answered.
 
-The VM is never restarted and nobody logs out: the installer must work
-without a new login session, after a fresh install and after an upgrade.
+A first installation ends with a required logout (#221), so `run.zsh`
+restarts the VM between steps 2 and 3; step 4 runs without a new login
+session. The check also reads from the installer's own message that the
+first installation asks for a logout and the upgrade does not. The split
+check and the scenes still type right after the installation, without the
+logout.
 
 ### Shared fresh-install checks
 

@@ -76,11 +76,15 @@ can be run again. `uninstall_test` checks this on a temporary folder;
 package check to the same items. The real removal as root is left for the
 package check (#297).
 
-The installer does not ask for a logout. Its postinstall loads the converter
+A first installation, one that finds no `Titiq.app`, ends with a required
+logout (`src/mac/installer/distribution.xml`): in the throwaway VM, Hiragana
+was sometimes selected while the first keys still gave Latin letters, for a
+reason not yet known (#221). An upgrade asks for none, and neither
+does installing again before that logout. The command-line
+installer only reports the logout. In both cases the postinstall loads the converter
 and renderer LaunchAgents into the running session, registers the input
 source after a GUI install and starts `Titiq.app`: until the next login, macOS
 does not start an input method that was not installed at login, also not
-again after an upgrade stopped it. The VM check
-(`docs/titiq_vm.md`) types after a fresh install and after an upgrade
-without a new login session. If `Hiragana (Titiq)` still does not appear in
-the input source menu after a fresh install, log out and back in.
+again after an upgrade stopped it. The VM check (`docs/titiq_vm.md`) types in
+a new login session after a first installation, and without one after an
+upgrade.

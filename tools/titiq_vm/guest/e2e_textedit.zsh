@@ -3,15 +3,18 @@
 # SPDX-License-Identifier: BSD-3-Clause
 #
 # Runs in the throwaway VM over SSH (see ../e2e_textedit.zsh), by run.zsh.
-# There is no new login session anywhere: the installer must not need one.
+# A first installation ends with a logout (#221), so run.zsh restarts the VM
+# after it; an upgrade needs no new login session.
 #   1. Fresh install: installs Titiq.pkg, runs its postinstall as a GUI
 #      install does (it loads the LaunchAgents, registers the input source
 #      and starts Titiq.app) and allows the input source in macOS's
-#      confirmation. Selects Titiq's Hiragana input source, types "nihon"
+#      confirmation. The installer must ask for a logout. After a new login,
+#      selects Titiq's Hiragana input source, types "nihon"
 #      and Return into a plain-text TextEdit document, saves it and checks
 #      that the file then holds "日本".
 #   2. Upgrade: installs Titiq.pkg again while TextEdit stays open, types
-#      again and checks that a new Titiq process answered.
+#      again at once and checks that a new Titiq process answered. The
+#      installer must not ask for a logout.
 #   With other.pkg (Mozc or Mozkey, which install Mozc.app): installs it
 #   first and starts its converter, checks after each Titiq install that
 #   its files are there and its converter still runs, and at the end
@@ -101,6 +104,9 @@ type_and_check() {
   step "$label: saved text matched"
 }
 
+# Whether the installer's log $1 asks for a logout (distribution.xml).
+asks_logout() { grep -q 'requires logging out' $OUT/$1; }
+
 # Upgrade: install again while TextEdit stays open. The postinstall stops the
 # running Titiq and starts the new one.
 upgrade() {
@@ -109,6 +115,7 @@ upgrade() {
   step "installing Titiq.pkg again"
   sudo installer -pkg ./Titiq.pkg -target / > $OUT/installer-upgrade.log 2>&1 ||
     fail "installer (upgrade)"
+  asks_logout installer-upgrade.log && fail "the upgrade asks for a logout"
   type_and_check upgrade
   after=$(pgrep -x $PRODUCT) || fail "no $PRODUCT process after the upgrade"
   step "$PRODUCT process: $before before, $after after"
@@ -121,6 +128,10 @@ other_install() {
   step "installing other.pkg ($1)"
   sudo installer -pkg ./other.pkg -target / > $OUT/other-installer-$1.log 2>&1 ||
     fail "installer of other.pkg ($1)"
+  other_start
+}
+
+other_start() {
   /bin/launchctl bootstrap gui/$UID $OTHER_AGENT 2>/dev/null || true
   /bin/launchctl kickstart gui/$UID/$OTHER_ID.Converter ||
     fail "cannot start the converter of other.pkg"
@@ -159,16 +170,22 @@ titiq_check_after_other() {
 
 chmod +x ./tis_tool
 other_pid=
-[[ -f ./other.pkg ]] && other_install first
-install_and_allow
-[[ -n $other_pid ]] && other_check "fresh install"
+if [[ $TITIQ_VM_PASS == 1 ]]; then
+  [[ -f ./other.pkg ]] && other_install first
+  install_and_allow
+  asks_logout installer.log || fail "the first installation does not ask for a logout"
+  [[ -n $other_pid ]] && other_check "fresh install"
+  step "first installation done; a new login session follows"
+  exit 100
+fi
+[[ -f ./other.pkg ]] && other_start
 type_and_check fresh
 upgrade
 if [[ -n $other_pid ]]; then
   other_check "upgrade"
   titiq_check_after_other
-  print -- "PASS: \"$EXPECTED\" after a fresh install, an upgrade and other.pkg's install, next to other.pkg, with no new login" > $OUT/result.txt
+  print -- "PASS: \"$EXPECTED\" after a first installation and a new login, and with no new login after an upgrade and other.pkg's install, next to other.pkg" > $OUT/result.txt
 else
-  print -- "PASS: \"$EXPECTED\" after a fresh install and after an upgrade, with no new login" > $OUT/result.txt
+  print -- "PASS: \"$EXPECTED\" after a first installation and a new login, and after an upgrade with no new login" > $OUT/result.txt
 fi
 step "PASS"
