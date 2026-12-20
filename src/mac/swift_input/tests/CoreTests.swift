@@ -35,10 +35,10 @@ func scriptedReply(_ mark: String? = nil, commit: String? = nil,
                  replayKeyAfterCommit: replayKeyAfterCommit)
 }
 
-// The tests' host of the product's Executor (#316). Core and the executor are
-// the product's; only the world outside them is modelled: each FakeDocument
-// is reached through its own client and the product's HostAdapter, and the
-// converter, the renderer, the clock and the tools are scripted here.
+// The tests' host of the product's Executor (#316), on a FakeDocument;
+// ProofHost runs it on the SDK's selectors. Only the world outside Core and
+// the executor is modelled: each FakeDocument is reached through its own
+// client and the product's HostAdapter, the rest is scripted here.
 @MainActor
 final class CoreRig {
     typealias Key = FakeSession.Input

@@ -65,30 +65,6 @@ struct Context {
     }
 }
 
-// Recognize an assignment such as run.script = Script(callback: { run.work() }).
-// This is a possible strong edge, not a proof of a leak.
-func capturesOwner(_ owner: String, in expression: ExprSyntax) -> Bool {
-    for token in expression.tokens(viewMode: .sourceAccurate) where token.text == owner {
-        guard let ref = token.parent?.as(DeclReferenceExprSyntax.self),
-              ref.parent?.as(MemberAccessExprSyntax.self)?.declName != ref else { continue }
-        var parent = ref.parent
-        while let node = parent {
-            if let closure = node.as(ClosureExprSyntax.self) {
-                if let capture = closure.signature?.capture,
-                   capture.items.contains(where: { weakCapture(words($0.with(\.trailingComma, nil)), owner) }) { break }
-                return true
-            }
-            if node.id == expression.id { break }
-            parent = node.parent
-        }
-    }
-    return false
-}
-
-func weakCapture(_ tokens: [String], _ owner: String) -> Bool {
-    tokens == ["weak", owner] || tokens == ["unowned", owner]
-}
-
 final class StateVisitor: SyntaxVisitor {
     let file: String
     let inventory: Inventory

@@ -5,9 +5,10 @@ import Testing
 @testable import TitiqInput
 
 // The product's Executor on a ProofClient, for tests of what crosses the SDK
-// boundary. Core, the clock and the settings are the rig's; the converter
-// answers only a key, with the replies of the run, and a reset. An effect no
-// such test expects stops the run before it happens.
+// boundary. Core, the clock, the settings and the log are the rig's, and of
+// its hooks only duringSend runs here, in a key. The converter answers only a
+// key, with the replies of the run, and a reset. Any other effect stops the
+// run before it happens, and the run throws.
 @MainActor
 final class ProofHost: ExecutorHost {
     struct Write: Equatable {
@@ -36,7 +37,7 @@ final class ProofHost: ExecutorHost {
         self.client = client
     }
 
-    // A key the field keeps for itself leaves its replies unused.
+    // Every reply must be used, unless the field keeps the key for itself.
     func run(_ event: Event.Kind, _ replies: Reply...) throws -> Disposition? {
         let run = Run(replies)
         runs.append(run)
@@ -45,6 +46,7 @@ final class ProofHost: ExecutorHost {
         // The executor does not own its host.
         let answer = withExtendedLifetime(self) { executor.run(event, client) }
         if let error = run.error { throw error }
+        guard run.replies.isEmpty || answer == .passThrough else { throw CoreRig.Failure.unusedReply }
         return answer
     }
 
@@ -67,18 +69,17 @@ final class ProofHost: ExecutorHost {
     func prepareConverter() -> Bool { true }
 
     func convert(_ request: Request, key: FakeSession.Input?) -> Reply? {
-        guard let run = runs.last else { return nil }
+        guard let run = runs.last else {
+            Issue.record("a request outside a call")
+            return nil
+        }
         let reply: Reply
-        switch request.kind {
-        case .resetContext:
+        if case .resetContext = request.kind {
             rig.log.append(.reset)
             reply = scriptedReply()
-        case .key where !run.replies.isEmpty:
+        } else {
             rig.log.append(.key)
             reply = run.replies.removeFirst()
-        default:
-            run.error = CoreRig.Failure.unexpectedCommand
-            return nil
         }
         _ = rig.accept(reply, for: request)
         if case .key = request.kind, let hook = rig.duringSend {
@@ -99,22 +100,44 @@ final class ProofHost: ExecutorHost {
     func holds(_ client: AnyObject) -> Bool { client === self.client }
 
     func observe(_ kind: Event.Kind, _ step: Step) -> Bool {
-        guard let run = runs.last, run.error == nil else { return false }
+        guard let run = runs.last else {
+            Issue.record("a run outside a call")
+            return false
+        }
+        guard run.error == nil else { return false }
         if case .completed(_, .wrote(_, let outcome)) = kind, let target = run.target {
             run.target = nil
             writes.append(Write(target: target, outcome: outcome))
         }
+        // No test here interrupts a request before it is sent.
+        if case .completed(_, .server(_, .cancelledBeforeCall)) = kind { run.error = CoreRig.Failure.invalidRequest }
         run.steps += 1
         if run.steps > 32 { run.error = CoreRig.Failure.unterminated }
-        switch step {
-        case .perform(.refreshSettings(_, let caps)): #expect(caps == rig.core.capabilities)
-        case .perform(.write(let plan)): run.target = plan.target
-        case .perform(.check(_, .commit)), .perform(.readSelection), .perform(.schedule), .perform(.external),
-             .openEmptyWordRegister:
+        if case .perform(let effect) = step {
+            if !expects(effect, in: run) { run.error = CoreRig.Failure.unexpectedCommand }
+        } else if case .openEmptyWordRegister = step {
             run.error = CoreRig.Failure.unexpectedCommand
-        case .perform, .finish, .idle: break
         }
         return run.error == nil
+    }
+
+    private func expects(_ effect: Effect, in run: Run) -> Bool {
+        switch effect {
+        case .prepare, .recover, .observe, .present, .check(_, .mark): return true
+        case .refreshSettings(_, let caps):
+            #expect(caps == rig.core.capabilities)
+            return true
+        case .write(let plan):
+            run.target = plan.target
+            return true
+        case .send(let request):
+            switch request.kind {
+            case .resetContext: return true
+            case .key: return !run.replies.isEmpty
+            default: return false
+            }
+        case .check, .readSelection, .schedule, .external: return false
+        }
     }
 
     // Never asked: observe stops the steps that lead here.
