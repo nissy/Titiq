@@ -104,6 +104,7 @@ INPUT_DRIVER_SRCS = [
     "EditProof.swift",
     "Executor.swift",
     "HostAdapter.swift",
+    "HostContext.swift",
     "InputDriver.swift",
     "Ledger.swift",
     "Operation.swift",
