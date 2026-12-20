@@ -26,7 +26,8 @@ learn() {
   look after; note "$how after=$observed"
   # The step did what it stands for: else nothing can be told from the list.
   case $how in
-    delete) step_done=${picked%?} ;;
+    # One character less; the guest's C locale cuts bytes, not characters.
+    delete) step_done=$(print -rn -- "$picked" | iconv -f UTF-8 -t UTF-32LE | head -c $(( 4 * $(print -rn -- "$picked" | len16) - 4 )) | iconv -f UTF-32LE -t UTF-8) ;;
     click) step_done='' ;;
     *) step_done=$picked ;;
   esac
