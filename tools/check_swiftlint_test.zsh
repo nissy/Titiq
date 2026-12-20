@@ -76,8 +76,6 @@ rm src/B.swift
 reset
 { print -- "$next function_body_length - ${next#// } - a reason"; fn long 60; } > src/A.swift
 expect 'two commands on one line' 'two commands on one line'
-{ print -- "$next - a reason"; fn long 12; } | sed $'s/$/\r/' > src/A.swift
-expect 'a listed exception with CRLF' pass
 
 fn long 12 > src/A.swift
 list

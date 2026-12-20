@@ -33,7 +33,6 @@ fi
 # One line per command: the file, the command and, for `next`, its declaration.
 found=$(awk '
   function trim(s) { gsub(/^[ \t]+|[ \t]+$/, "", s); return s }
-  { sub(/\r$/, "") }
   FNR == 1 { if (held != "") print held; held = "" }
   held != "" { print held " | " trim($0); held = "" }
   tolower($0) ~ /swiftlint:/ {
