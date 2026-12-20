@@ -1,6 +1,6 @@
 // expect: 'start' is inaccessible due to 'private' protection level
 // expect: 'beginReplacement' is inaccessible due to 'private' protection level
-// expect: 'takeCallback' is inaccessible due to 'private' protection level
+// expect: value of type 'Core' has no member 'takeCallback'
 // expect: 'Core.Reduction' initializer is inaccessible due to 'fileprivate' protection level
 // expect: value of type 'AdmissionState' has no member 'context'
 // Starting, retiring or taking a correction from outside Core.reduce, as

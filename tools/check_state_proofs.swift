@@ -56,7 +56,7 @@ extension StateVisitor {
         }
         guard Context(node).owner == "Core" else { return .visitChildren }
         if matches(node.label, "case . addressed ( let token , let addressed ) :") {
-            // The correction's owner check (Core.takeCallback) reads this token.
+            // The correction's owner check (Core.Reduction.takeCallback) reads this token.
             require(.addressed, at: node, Context(node).function == "reduce"
                 && matches(statements, "return Reduction ( self ) . receive ( addressed , token , now )"))
         }
@@ -76,17 +76,17 @@ extension StateVisitor {
     }
 
     func checkFunctionProofs(_ node: FunctionDeclSyntax) {
-        if production, Context(node).owner == "Core", let body = node.body?.statements {
-            if node.name.text == "leaveOwner" {
-                require(.departure, at: node, checkDeparture(body))
-            }
-            // The one way a correction notice takes its reserved callback. The
-            // reservation and the mark are matched in CallbackReservation.receive (#360).
-            if node.name.text == "takeCallback" {
-                require(.correction, at: node, guarded(body, by: [
-                    "active", "owner == token . owner", "notice . token == token"
-                ], returning: "return nil"))
-            }
+        guard production, let body = node.body?.statements else { return }
+        if Context(node).owner == "Core", node.name.text == "leaveOwner" {
+            require(.departure, at: node, checkDeparture(body))
+        }
+        // The one way a correction notice takes its reserved callback, on
+        // the one way into the admission flows. The reservation and the mark
+        // are matched in CallbackReservation.receive (#360).
+        if Context(node).owner == "Reduction", node.name.text == "takeCallback" {
+            require(.correction, at: node, guarded(body, by: [
+                "core . active", "core . owner == token . owner", "notice . token == token"
+            ], returning: "return nil"))
         }
     }
 }

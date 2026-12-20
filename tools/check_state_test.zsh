@@ -48,9 +48,11 @@ final class Core {
         case .addressed(let token, let addressed): return Reduction(self).receive(addressed, token, now)
         }
     }
-    func takeCallback(_ notice: DueNotice, addressedTo token: Token) -> Reply.Callback? {
-        guard active, owner == token.owner, notice.token == token else { return nil }
-        return nil
+    struct Reduction: ~Copyable {
+        func takeCallback(_ notice: DueNotice, addressedTo token: Token) -> Reply.Callback? {
+            guard core.active, core.owner == token.owner, notice.token == token else { return nil }
+            return nil
+        }
     }
 }
 extension Core.Reduction {
@@ -107,6 +109,9 @@ check 1 '5 error(s)' 'retire the shown list' \
   'match the correction notice' 'hand an addressed event its own token' \
   'take a correction with the token it was addressed to' \
   'check timer ownership'
+# A correction taken under another spelling of its case is no proof at all.
+sed 's/case .correctionDue(let notice):/case let .correctionDue(notice):/' clean >src/State.swift
+check 1 'missing or duplicate boundary: take a correction with the token'
 sed 's/private let state: EditState$/private var state: EditState/' clean >src/State.swift
 check 1 '1 error(s)' 'hold Core.state as'
 sed 's/private let state: EditState$/let state: EditState/' clean >src/State.swift
@@ -236,8 +241,8 @@ extension Core {
 SWIFT
 check 1 '8 error(s)' 'hold EditState.slot as `private let slot: EvidenceSlot`' \
   'declare EditState.evidence as' 'make the EvidenceSlot in EditState.init' \
-  "$((b + 4)): error: renew" "$((b + 5)): error: renew" "$((b + 6)): error: renew" \
-  "$((b + 7)): error: renew" '(Core.midway)'
+  ":$((b + 4)): error: renew" ":$((b + 5)): error: renew" ":$((b + 6)): error: renew" \
+  ":$((b + 7)): error: renew" '(Core.midway)'
 cp clean src/State.swift
 cat >>src/State.swift <<'SWIFT'
 extension Core {

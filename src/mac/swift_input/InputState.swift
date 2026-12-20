@@ -405,15 +405,6 @@ final class Core {
         advanceContext()
     }
 
-    // The reserved callback a due notice may run now: one addressed to the
-    // active owner's operation, outside any older call (#237, #360, #371).
-    private func takeCallback(_ notice: DueNotice, addressedTo token: Token) -> Reply.Callback? {
-        guard active, owner == token.owner, notice.token == token else { return nil }
-        // A blocking retire expired it (retire); checked again here (#371).
-        guard !ledger.blocks(token.owner) else { return nil }
-        return reservations.receive(notice, edit: phase.mark?.version, busy: state.stage.context != nil)
-    }
-
     private func detachUnfinishedEdit(_ context: InputContext) -> Step {
         if var mark = phase.mark {
             mark.anchored = true
@@ -728,8 +719,14 @@ extension Core {
         func hideExpired(_ target: Owner, _ now: UInt64) -> Step { core.hideExpired(target, now) }
         // A click while our write's mark is set: the next proof changes.
         func anchorWrittenMark() -> Bool { core.state.anchorWrittenMark() }
+        // The reserved callback a due notice may run now: one addressed to the
+        // active owner's operation, outside any older call (#237, #360, #371).
         func takeCallback(_ notice: DueNotice, addressedTo token: Token) -> Reply.Callback? {
-            core.takeCallback(notice, addressedTo: token)
+            guard core.active, core.owner == token.owner, notice.token == token else { return nil }
+            // A blocking retire expired it (retire); checked again here (#371).
+            guard !core.ledger.blocks(token.owner) else { return nil }
+            return core.reservations.receive(notice, edit: core.phase.mark?.version,
+                                             busy: core.state.stage.context != nil)
         }
     }
 }
