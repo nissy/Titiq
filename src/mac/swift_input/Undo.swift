@@ -9,13 +9,14 @@ struct UndoMarkResult: Equatable, Sendable {
     var inferredCaret: DocumentRange?
 }
 
-// The preview as it was written, and the mark the field reported for it
-// before: a report, not a proof of where the preview is.
+// The preview as it was written, and the caret an offset mark may start at:
+// the commit's, if the field reported its old mark there before the write, or
+// the one inferred when the preview was checked. It proves no place.
 private struct UndoPreview {
     let range: DocumentRange
     let text: String
     let cursor: MarkedRange
-    let reported: DocumentRange?
+    let previousCaret: DocumentRange?
 }
 
 // The commit the preview takes back.
@@ -24,13 +25,18 @@ private struct UndoneCommit {
     let caret: DocumentRange
 }
 
-// What the field reported when the preview was found, read again until its
-// text is known.
+// What the field reported when the preview was found. The mark, or with no
+// mark the selection, must stay the same while the text is read; an offset
+// mark's selection is compared once more after it. `inferred` is made from
+// the report of an offset mark.
 private struct UndoSight {
     let report: ObservedRange
-    let marked: Bool
     let selection: ObservedRange?
     let inferred: DocumentRange?
+    var marked: Bool {
+        guard case .value(let mark) = report else { return false }
+        return mark.length > 0
+    }
 }
 
 extension HostAdapter {
@@ -44,7 +50,7 @@ extension HostAdapter {
               case .mark(let text, let cursor) = plan.action else { return .init() }
         let previous: DocumentRange?
         if case .normal(.value(let old), _) = before, old == prior { previous = prior } else { previous = nil }
-        return checkUndoMark(client, UndoPreview(range: range, text: text, cursor: cursor, reported: previous),
+        return checkUndoMark(client, UndoPreview(range: range, text: text, cursor: cursor, previousCaret: previous),
                              of: UndoneCommit(text: original, caret: prior), current: current)
     }
 
@@ -80,8 +86,8 @@ extension HostAdapter {
         case found(UndoSight), lost(UndoMarkResult)
     }
 
-    // Where the field shows the preview: as its mark, at its place or at a
-    // reported offset, or with no mark, by a caret the preview could leave.
+    // Where the preview may be, before its text is read: at a mark, at its
+    // place or at a reported offset, or with no mark, by a caret it could leave.
     private static func findPreview(_ client: AnyObject, _ preview: UndoPreview, current: () -> Bool) -> Finding {
         let range = preview.range
         guard current() else { return .lost(.init()) }
@@ -91,22 +97,22 @@ extension HostAdapter {
             guard case .value(let caret) = selected(client), current(), caret.length == 0,
                   caret.location == range.end || caret.location == range.location + preview.cursor.location
             else { return .lost(.init()) }
-            return .found(UndoSight(report: report, marked: false, selection: .value(caret), inferred: nil))
+            return .found(UndoSight(report: report, selection: .value(caret), inferred: nil))
         }
         guard actual.length == range.length else { return .lost(.init()) }
         if actual.location == range.location {
-            return .found(UndoSight(report: report, marked: true, selection: nil, inferred: nil))
+            return .found(UndoSight(report: report, selection: nil, inferred: nil))
         }
-        guard actual.location == preview.reported?.location || actual.location == range.end else {
+        guard actual.location == preview.previousCaret?.location || actual.location == range.end else {
             return .lost(.init())
         }
         let inferred = DocumentRange(location: actual.location, length: 0)
         guard case .value(let selection) = selected(client), current() else {
             return .lost(.init(inferredCaret: inferred))
         }
-        guard EditProof.identifies(range, mark: actual, selection: selection, previousCaret: preview.reported)
+        guard EditProof.identifies(range, mark: actual, selection: selection, previousCaret: preview.previousCaret)
         else { return .lost(.init()) }
-        return .found(UndoSight(report: report, marked: true, selection: .value(selection), inferred: inferred))
+        return .found(UndoSight(report: report, selection: .value(selection), inferred: inferred))
     }
 
     // What the text read there decides: whether the preview was accepted,
@@ -133,7 +139,8 @@ extension HostAdapter {
         guard let (original, cursor) = plan.undoRollback, let anchor = plan.anchor,
               let preview = anchor.priorText, case .commit(let replacement) = plan.action
         else { return nil }
-        let shown = UndoPreview(range: anchor.original, text: preview, cursor: cursor, reported: anchor.priorSelection)
+        let shown = UndoPreview(range: anchor.original, text: preview, cursor: cursor,
+                                previousCaret: anchor.priorSelection)
         let state = checkUndoMark(client, shown, of: UndoneCommit(text: original.text, caret: original.caret),
                                   current: current)
         guard let fallback = state.onFailure, fallback.utf16.elementsEqual(replacement.utf16),
@@ -159,8 +166,8 @@ extension Core {
                      .afterPreview, frame)
     }
 
-    // The commit an Undo took back was written again, or its preview stays
-    // for recovery.
+    // The text a failed Undo puts back was written (the commit, or what the
+    // field showed instead), or the mark stays for recovery.
     func rollbackWritten(_ frame: InputContext, then next: FollowUp, receipt: AppliedCommit?) -> Step {
         if let receipt {
             commitApplied(receipt)
