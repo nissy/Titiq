@@ -69,6 +69,12 @@ struct WriteAnchor: Sendable {
         self.knownLength = knownLength
         self.prefix = prefix
     }
+
+    // Where the mark this write replaces was last proven (EditProof.verify).
+    var priorSpan: AnchoredSpan? {
+        priorText.map { AnchoredSpan(range: original, text: $0, knownLength: knownLength,
+                                     previousCaret: priorSelection) }
+    }
 }
 
 struct ExpectedChange: Equatable, Sendable {

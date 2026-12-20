@@ -48,9 +48,12 @@ struct Mark {
         }
     }
 
+    func span(at range: DocumentRange) -> AnchoredSpan {
+        AnchoredSpan(range: range, text: text, knownLength: knownLength, previousCaret: previousCaret)
+    }
+
     func proof(_ range: DocumentRange, _ protection: Protection) -> Proof {
-        .mark(range: range, text: text, protection: protection,
-              knownLength: knownLength, previousCaret: previousCaret)
+        .mark(span(at: range), protection: protection)
     }
 }
 

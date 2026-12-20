@@ -139,9 +139,8 @@ struct EditProofTests {
                 next = .host(token, .recovered(result))
             case .perform(.observe(let token)):
                 next = .host(token, .observed(rig.host.observe(client) { rig.core.isCurrent(token) }))
-            case .perform(.check(let token, .mark(let range, let text, let protection, let length, let caret))):
-                let status = rig.host.verify(client, range: range, text: text, protection: protection,
-                                             knownLength: length, previousCaret: caret) {
+            case .perform(.check(let token, .mark(let span, let protection))):
+                let status = rig.host.verify(client, span, protection: protection) {
                     rig.core.isCurrent(token)
                 }
                 next = .host(token, .checked(status))
@@ -514,14 +513,12 @@ struct EditProofTests {
         client.selection = NSRange(location: 1, length: 3)
         client.limit = 2
         let span = try #require(DocumentRange(location: 1, length: 3))
-        let valid = host.verify(client, range: span, text: "にほん",
-                                protection: .normal, knownLength: 2) { true }
+        let valid = host.verify(client, .init(range: span, text: "にほん", knownLength: 2), protection: .normal) { true }
         #expect(valid == .current)
         #expect(client.reads.map(\.length) == [3, 2, 1])
         #expect(client.reads.map(\.location) == [1, 1, 3])
         client.onRead = { [weak client] in client?.selection = NSRange(location: 5, length: 0) }
-        let changed = host.verify(client, range: span, text: "にほん",
-                                  protection: .normal, knownLength: 2) { true }
+        let changed = host.verify(client, .init(range: span, text: "にほん", knownLength: 2), protection: .normal) { true }
         #expect(changed == .unavailable)
     }
 
@@ -535,8 +532,7 @@ struct EditProofTests {
         client.selection = NSRange(location: 1, length: 3)
         client.limit = 2
         let span = try #require(DocumentRange(location: 1, length: 3))
-        let valid = host.verify(client, range: span, text: "あ😀",
-                                protection: .normal, knownLength: 2) { true }
+        let valid = host.verify(client, .init(range: span, text: "あ😀", knownLength: 2), protection: .normal) { true }
         #expect(valid == .current)
         #expect(client.reads.map(\.length) == [3, 1, 2])
         #expect(client.reads.map(\.location) == [1, 1, 2])
@@ -597,7 +593,7 @@ struct EditProofTests {
         let original = try #require(DocumentRange(location: 1, length: 2))
         client.document = "前東京日本"
         client.mark = NSRange(location: 3, length: 2)
-        let valid = host.verify(client, range: original, text: "日本", protection: .normal) { true }
+        let valid = host.verify(client, .init(range: original, text: "日本"), protection: .normal) { true }
         #expect(valid == .changed)
         #expect(client.reads == [NSRange(location: 1, length: 2)])
     }
@@ -608,12 +604,12 @@ struct EditProofTests {
         client.limit = 0
         client.mark = NSRange(location: 1, length: 2)
         let span = try #require(DocumentRange(location: 1, length: 2))
-        let resuming = host.verify(client, range: span, text: "日本", protection: .normal) { true }
+        let resuming = host.verify(client, .init(range: span, text: "日本"), protection: .normal) { true }
         #expect(resuming == .unavailable)
         #expect(client.reads.count == 1)
         client.limit = 2
         client.document = "前東京後"
-        let changed = host.verify(client, range: span, text: "日本", protection: .normal) { true }
+        let changed = host.verify(client, .init(range: span, text: "日本"), protection: .normal) { true }
         #expect(changed == .changed)
     }
 
@@ -710,9 +706,8 @@ struct EditProofTests {
         func current() -> Bool { rig.core.isCurrent(token) }
         let observation = rig.host.observe(client, current: current)
         var step = rig.step(.host(token, .observed(observation)))
-        if case .perform(.check(_, .mark(let range, let old, let protection, let length, let caret))) = step {
-            let matches = rig.host.verify(client, range: range, text: old, protection: protection,
-                                          knownLength: length, previousCaret: caret, current: current)
+        if case .perform(.check(_, .mark(let span, let protection))) = step {
+            let matches = rig.host.verify(client, span, protection: protection, current: current)
             step = rig.step(.host(token, .checked(matches)))
         }
         guard case .perform(.send(let request)) = step, case .key = request.kind,
