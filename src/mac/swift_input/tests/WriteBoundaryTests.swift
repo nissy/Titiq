@@ -52,6 +52,13 @@ struct WriteBoundaryTests {
         #expect(rig.core.phase.mark == nil)
         #expect(!rig.log.contains(.submit))
         #expect(!rig.log.contains(.commit))
+        try checkEachFieldGoesOn(rig, first, second, sent: sent)
+    }
+
+    // Each field takes its own new character, and the mark offered to the
+    // first one, if it was written, is committed there and nowhere else.
+    private func checkEachFieldGoesOn(_ rig: CoreRig, _ first: FakeDocument, _ second: FakeDocument,
+                                      sent: Bool) throws {
         try rig.key(.character, scriptedReply("う"), character: "u")
         #expect(second.text == "別うの欄")
         #expect(second.mark == 1..<2)
@@ -773,27 +780,29 @@ extension WriteBoundaryTests {
 extension WriteBoundaryTests {
     enum AfterScheduling: CaseIterable { case switchField, endMark, refreshList }
 
+    // One reply shows a page and asks for a correction later.
+    private func showPageAndPoll(_ generation: UInt32, in rig: CoreRig, live: Bool) throws {
+        if !live { try rig.press(.text("にほん")) }
+        let page = samplePage(.conversion, ["日本", "二本"], focus: 0)
+        let poll = Reply.Callback(action: .correction, generation: generation,
+                                  reading: "にほん", delayMilliseconds: 10)
+        try rig.key(live ? .character : .space,
+                    scriptedReply("日本", candidates: page, callback: poll, live: live))
+    }
+
     @Test(arguments: [false, true], AfterScheduling.allCases)
     func scheduledPageAndCorrectionExpireTogether(live: Bool, change: AfterScheduling) throws {
         let rig = try CoreRig(live: live)
         let original = rig.document
-        func show(_ generation: UInt32) throws {
-            if !live { try rig.press(.text("にほん")) }
-            let page = samplePage(.conversion, ["日本", "二本"], focus: 0)
-            let poll = Reply.Callback(action: .correction, generation: generation,
-                                      reading: "にほん", delayMilliseconds: 10)
-            try rig.key(live ? .character : .space,
-                        scriptedReply("日本", candidates: page, callback: poll, live: live))
-        }
-        try show(1)
+        try showPageAndPoll(1, in: rig, live: live)
         let old = try #require(rig.display.page)
         let poll = try #require(rig.timer.reservation)
         switch change {
         case .switchField:
             try rig.activate(FakeDocument("別欄"))
-            try show(2)
+            try showPageAndPoll(2, in: rig, live: live)
         case .refreshList:
-            try show(2)
+            try showPageAndPoll(2, in: rig, live: live)
         case .endMark:
             original.mark = nil
         }

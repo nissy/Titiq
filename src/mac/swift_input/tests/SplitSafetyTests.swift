@@ -293,15 +293,20 @@ extension SplitSafetyTests {
 
     @Test(arguments: [false, true])
     func undoReplacesOnlyTheCommittedUtf16Range(_ live: Bool) throws {
-        let rows: [(String, String, Int32, Int32, Int)] = [
-            ("", "日本", 2, 0, 0), ("", "😀", 1, 0, 0), ("", "𠮷野", 2, 0, 0),
-            ("前😀", "日本", 2, 0, 0), ("前😀", "𠮷", 1, 0, 0), ("前😀", "👩‍💻", 3, 0, 0),
-            ("前😀", "あ😀𠮷野", 4, -2, 3), ("", "😀", 1, -1, 2), ("", "（）", 2, -1, 0)
+        struct Row { let prefix: String, word: String, count: Int32; var offset: Int32 = 0, moveBack = 0 }
+        let rows = [
+            Row(prefix: "", word: "日本", count: 2), Row(prefix: "", word: "😀", count: 1),
+            Row(prefix: "", word: "𠮷野", count: 2), Row(prefix: "前😀", word: "日本", count: 2),
+            Row(prefix: "前😀", word: "𠮷", count: 1), Row(prefix: "前😀", word: "👩‍💻", count: 3),
+            Row(prefix: "前😀", word: "あ😀𠮷野", count: 4, offset: -2, moveBack: 3),
+            Row(prefix: "", word: "😀", count: 1, offset: -1, moveBack: 2),
+            Row(prefix: "", word: "（）", count: 2, offset: -1)
         ]
-        for (prefix, word, count, offset, moveBack) in rows {
+        for row in rows {
+            let (prefix, word) = (row.prefix, row.word)
             let rig = try committed(live, text: word, prefix: prefix, suffix: "🍎後",
-                                    offset: offset, moveBack: moveBack)
-            let response = undo(count: count, offset: offset)
+                                    offset: row.offset, moveBack: row.moveBack)
+            let response = undo(count: row.count, offset: row.offset)
             try rig.notify(.reedit(rig.owner), reply: response, then: response)
             let original = try #require(DocumentRange(location: prefix.utf16.count, length: word.utf16.count))
             #expect(rig.writes.count == 1)
@@ -554,13 +559,11 @@ extension SplitSafetyTests {
 
     @Test(arguments: [false, true])
     func undoRejectsDeletionOutsideTheLastCommit(_ live: Bool) throws {
-        let rows: [(Int32, Int32, String)] = [
-            (-3, 2, "よみ"), (-2, -1, "よみ"), (-2, 0, "よみ"), (-2, 3, "よみ"),
-            (-1, 1, "よみ"), (1, 2, "よみ"), (-2, 2, "")
-        ]
-        for (offset, length, preview) in rows {
+        let outside = [(-3, 2), (-2, -1), (-2, 0), (-2, 3), (-1, 1), (1, 2)].map { offset, length in
+            scriptedReply("よみ", deletion: .init(offset: offset, length: length))
+        }
+        for bad in outside + [scriptedReply("", deletion: .init(offset: -2, length: 2))] {
             let rig = try committed(live, prefix: "")
-            let bad = scriptedReply(preview, deletion: .init(offset: offset, length: length))
             try rig.notify(.reedit(rig.owner), reply: bad)
             #expect(rig.log.contains(.prepareUndo(42)))
             #expect(!rig.log.contains(.undo(42)))
@@ -1249,18 +1252,43 @@ struct CombinedCommitTests {
     enum Change: CaseIterable {
         case protectionStarts, protectionEnds, evernoteMoved, evernoteSelected, evernoteUnavailable
         case evernoteMarkAtEnd, officeStillMarked
+
+        var field: Field {
+            switch self {
+            case .protectionStarts: .ordinary
+            case .protectionEnds: .secure
+            case .evernoteMoved, .evernoteSelected, .evernoteUnavailable, .evernoteMarkAtEnd: .evernote
+            case .officeStillMarked: .office
+            }
+        }
+
+        // What the application does once the first insertion is in its text.
+        @MainActor func happen(in doc: FakeDocument) {
+            switch self {
+            case .protectionStarts: doc.secure = true
+            case .protectionEnds: doc.secure = false
+            case .evernoteMoved: doc.selection = 5..<5
+            case .evernoteSelected: doc.selection = 4..<5
+            case .evernoteUnavailable: doc.reportedSelection = .unavailable
+            case .evernoteMarkAtEnd: doc.reportedMark = nil
+            case .officeStillMarked: break
+            }
+        }
+
+        // The application's own selection, or the end of the first part.
+        var selection: Range<Int> {
+            switch self {
+            case .evernoteMoved: 5..<5
+            case .evernoteSelected: 4..<5
+            default: 4..<4
+            }
+        }
     }
 
     @Test(arguments: [false, true], Change.allCases)
     func firstInsertionCannotGrantPermissionAfterAChange(live: Bool, change: Change) throws {
-        let field: Field = switch change {
-        case .protectionStarts: .ordinary
-        case .protectionEnds: .secure
-        case .evernoteMoved, .evernoteSelected, .evernoteUnavailable, .evernoteMarkAtEnd: .evernote
-        case .officeStillMarked: .office
-        }
         for operation in Operation.allCases {
-            let rig = try converted(operation, in: field, live: live)
+            let rig = try converted(operation, in: change.field, live: live)
             let doc = rig.document
             if change == .officeStillMarked { rig.nextWriteApplies = false }
             if change == .evernoteMarkAtEnd {
@@ -1273,20 +1301,12 @@ struct CombinedCommitTests {
             rig.afterWrite = { _ in
                 selections = doc.selectedRangeReads
                 reads = doc.textReads
-                switch change {
-                case .protectionStarts: doc.secure = true
-                case .protectionEnds: doc.secure = false
-                case .evernoteMoved: doc.selection = 5..<5
-                case .evernoteSelected: doc.selection = 4..<5
-                case .evernoteUnavailable: doc.reportedSelection = .unavailable
-                case .evernoteMarkAtEnd: doc.reportedMark = nil
-                case .officeStillMarked: break
-                }
+                change.happen(in: doc)
             }
             try split(rig, operation)
             #expect(!rig.log.contains(.mark))
             #expect(doc.textReads == reads)
-            if field != .evernote { #expect(doc.selectedRangeReads == selections) }
+            if change.field != .evernote { #expect(doc.selectedRangeReads == selections) }
             if change == .officeStillMarked {
                 #expect(doc.text == "前" + operation.converted + "後")
                 #expect(doc.markedText == operation.converted)
@@ -1296,8 +1316,7 @@ struct CombinedCommitTests {
                 // ends here is #257; the other changes are #348.
                 #expect(doc.text == "前今日は後")
                 #expect(doc.mark == nil)
-                #expect(doc.selection == (change == .evernoteMoved ? 5..<5 :
-                                         (change == .evernoteSelected ? 4..<5 : 4..<4)))
+                #expect(doc.selection == change.selection)
             }
         }
     }
