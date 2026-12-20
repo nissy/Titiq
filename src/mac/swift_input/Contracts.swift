@@ -323,8 +323,7 @@ enum WriteOutcome: Equatable, Sendable {
 }
 
 enum Proof: Sendable {
-    case mark(range: DocumentRange, text: String, protection: Protection, knownLength: Int?,
-              previousCaret: DocumentRange?)
+    case mark(AnchoredSpan, protection: Protection)
     case commit(range: DocumentRange, text: String, selection: DocumentRange)
     case selection(SelectedText, Protection)
 }

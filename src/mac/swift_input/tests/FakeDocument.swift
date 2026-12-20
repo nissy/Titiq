@@ -130,7 +130,8 @@ final class FakeDocument {
         switch proof {
         case .selection(let original, let expected):
             return expected == protection && selectedText() == .value(original) ? .current : .unavailable
-        case .mark(let span, let text, let expected, _, _):
+        case .mark(let anchored, let expected):
+            let (span, text) = (anchored.range, anchored.text)
             guard expected == protection else { return .unavailable }
             switch underline {
             case .unavailable, .forbidden: return .unavailable

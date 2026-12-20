@@ -135,9 +135,8 @@ extension HostAdapter {
 
     func check(_ proof: Proof, in client: AnyObject, current: () -> Bool) -> MarkStatus {
         switch proof {
-        case .mark(let range, let text, let protection, let length, let caret):
-            return verify(client, range: range, text: text, protection: protection,
-                          knownLength: length, previousCaret: caret, current: current)
+        case .mark(let span, let protection):
+            return verify(client, span, protection: protection, current: current)
         case .commit(let range, let text, let selection):
             return verifyCommit(client, range: range, text: text, selection: selection,
                                 current: current) == .current ? .current : .unavailable
@@ -147,16 +146,14 @@ extension HostAdapter {
         }
     }
 
-    func verify(_ client: AnyObject, range: DocumentRange, text: String, protection initial: Protection,
-                knownLength: Int? = nil, previousCaret: DocumentRange? = nil,
+    func verify(_ client: AnyObject, _ span: AnchoredSpan, protection initial: Protection,
                 current: () -> Bool) -> MarkStatus {
         func valid() -> Bool { current() && protection == initial }
-        guard valid(), !text.isEmpty, text.utf16.count == range.length else { return .unavailable }
+        guard valid(), !span.text.isEmpty, span.text.utf16.count == span.range.length else { return .unavailable }
         if initial == .protected {
-            return Self.mark(in: client) == .value(range) && valid() ? .current : .unavailable
+            return Self.mark(in: client) == .value(span.range) && valid() ? .current : .unavailable
         }
-        return checkAnchoredMark(client, range: range, text: text, knownLength: knownLength,
-                                 previousCaret: previousCaret, current: valid)
+        return checkAnchoredMark(client, span, current: valid)
     }
 
     // ClientText::ReadAtAnchor for the original commit, before and after a
@@ -296,10 +293,9 @@ extension HostAdapter {
             guard case .value(let mark) = reported, length > 0, mark.length == length else { return nil }
         case .mark(let span):
             guard span.length > 0, case .value(let observed) = reported else { return nil }
-            if let anchor = plan.anchor, let text = anchor.priorText {
-                guard verify(client, range: anchor.original, text: text, protection: plan.protection,
-                             knownLength: anchor.knownLength, previousCaret: anchor.priorSelection,
-                             current: current) == .current else { return nil }
+            if let prior = plan.anchor?.priorSpan {
+                guard verify(client, prior, protection: plan.protection, current: current) == .current
+                else { return nil }
             } else if span != observed { return nil }
         }
         return current() && observe(client, current: current) == before ? before : nil

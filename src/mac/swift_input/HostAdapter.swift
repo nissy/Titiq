@@ -264,8 +264,7 @@ struct HostAdapter {
         }
         if plan.anchor?.prefix != nil, case .mark(let text, _) = plan.action {
             guard let span = plan.expectedChange?.written else { return .unconfirmed }
-            let accepted = checkAnchoredMark(client, range: span, text: text,
-                                             knownLength: nil, previousCaret: nil, current: stable)
+            let accepted = checkAnchoredMark(client, AnchoredSpan(range: span, text: text), current: stable)
             guard stable() else { return .targetChanged }
             return accepted == .current ? .confirmed : .unconfirmed
         }
