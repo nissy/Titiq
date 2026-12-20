@@ -8,7 +8,7 @@ root=$(mktemp -d -t titiq_state_test)
 trap 'rm -rf -- "$root"' EXIT
 mkdir -p "$root"/{tools,src/tests}
 cp "${0:A:h}"/check_state.{zsh,swift} "${0:A:h}/check_state_reviews.swift" "$root/tools/"
-cp "${0:A:h}/check_state_proofs.swift" "${0:A:h}/check_learning.py" "$root/tools/"
+cp "${0:A:h}/check_state_proofs.swift" "${0:A:h}/check_state_recovery.swift" "${0:A:h}/check_learning.py" "$root/tools/"
 mkdir "$root/src/session"
 cp "${0:A:h:h}/src/session/session.cc" "$root/src/session/"
 python3 -B "${0:A:h}/check_learning_test.py"
@@ -25,16 +25,21 @@ final class Executor {
         }
     }
 }
+final class EditState {
+    private(set) var stage = EditStage.ready(.idle(nil))
+    func enterRecovery(_ mark: Mark) { stage = .ready(.recovering(mark)) }
+    func restoreInterrupted(_ mark: Mark) { self.stage = .ready(.recovering(mark)) }
+}
 final class Core {
     private let state: EditState
     func enterRecovery() {
-        state.stage = .ready(.recovering(mark))
+        state.enterRecovery(mark)
         self.stageCandidates(nil)
         reservations.clear()
     }
     func stageCandidates(_ reply: Reply?) { candidates.stage(reply) }
     func withdrawCandidates() { _ = candidates.withdraw() }
-    func activate() { self.state.stage = .ready(.recovering(old)) }
+    func activate() { self.state.restoreInterrupted(old) }
     func leaveOwner() {
         candidates.leave()
     }
@@ -76,7 +81,7 @@ extension Core {
         var local = false
         run.callback = { [weak run] in run?.finish() }
         // candidates.leave()
-        let example = "state.stage = .ready(.recovering(mark))"
+        let example = "state.enterRecovery(mark)"
     }
 }
 SWIFT
@@ -118,6 +123,34 @@ sed 's/self.stageCandidates(nil)/if visible { stageCandidates(nil) }/' clean >sr
 check 1 'exactly one unconditional stageCandidates(nil)'
 sed 's/reservations.clear()/reservations.clear(); reservations.clear()/' clean >src/State.swift
 check 1 'exactly one unconditional reservations.clear()'
+# #360: a mark state.retire or state.wrote returns enters recovery at once,
+# EditState never enters it by itself, and its stage writes are reviewed.
+cp clean src/State.swift
+cat >>src/State.swift <<'SWIFT'
+extension Core {
+    func adopt() { if let mark = state.retire(leaving: true) { enterRecovery(mark) } }
+    func wrote() { if let mark = self.state.wrote(write, result) { enterRecovery(mark) } }
+}
+SWIFT
+check 0 '0 error(s)'
+for dropped in \
+    '_ = state.retire(leaving: true)' \
+    'if let mark = state.wrote(write, result) { enterRecovery(mark) } else { reset() }' \
+    'if let mark = state.wrote(write, result) { log(mark) }' \
+    'if let mark = state.wrote(write, result), ready { enterRecovery(mark) }' \
+    'if let other = state.retire(leaving: true) { enterRecovery(other) }'; do
+  cp clean src/State.swift
+  print -r -- "extension Core { func drop() { $dropped } }" >>src/State.swift
+  check 1 'hand the mark of state.' '1 error(s)'
+done
+cp clean src/State.swift
+cat >>src/State.swift <<'SWIFT'
+extension EditState {
+    func itself() { enterRecovery(mark); self.restoreInterrupted(mark); _ = retire(leaving: true) }
+    func reset() { stage = .ready(.idle(nil)) }
+}
+SWIFT
+check 1 'only Core enters recovery' '3 error(s)' 'state-write src/State.swift EditState.reset stage'
 cp clean src/State.swift
 cat >>src/State.swift <<'SWIFT'
 extension Core {
@@ -345,23 +378,28 @@ base=$first
 git update-ref HEAD "$base" && git read-tree "$tree"
 rm -rf src && cp -R saved src && rm -rf saved
 cat >>src/State.swift <<'SWIFT'
-extension Core {
+extension EditState {
     func anotherWriter() {
-        self.state.stage = .ready(
+        self.stage = .ready(
             .recovering(mark))
     }
 }
+extension Core {
+    func skipExpiry() { state.enterRecovery(mark) }
+    func restoreElsewhere() { self.state.restoreInterrupted(old) }
+}
 SWIFT
-check 1 'enter recovery through Core.enterRecovery' 'state-write' '1 error(s)'
+check 1 'enter recovery through Core.enterRecovery' 'only Core.enterRecovery calls state.enterRecovery' \
+  'only Core.activate calls state.restoreInterrupted' '3 error(s)'
 cat >>src/State.swift <<'SWIFT'
 extension Executor { func run(later: Bool) {} }
-extension Core {
+extension EditState {
     func bypass() {
-        state.stage = (EditStage.ready(EditPhase.recovering(mark)))
+        stage = (EditStage.ready(EditPhase.recovering(mark)))
     }
 }
 SWIFT
-check 1 'keep a single Executor.run' '3 error(s)'
+check 1 'keep a single Executor.run' '5 error(s)'
 cat >>src/State.swift <<'SWIFT'
 extension Core {
     func fresh() { self.state = EditState(mode: mode) }
@@ -369,7 +407,7 @@ extension Core {
     func mutateFields() { mutate(&state.returnMode, &self.state.stage, &state) }
 }
 SWIFT
-check 1 '3 error(s)' 'Core.fresh state' 'Core.explicitInit state' 'Core.mutateFields state.returnMode' 'Core.mutateFields state.stage'
+check 1 '5 error(s)' 'Core.fresh state' 'Core.explicitInit state' 'Core.mutateFields state.returnMode' 'Core.mutateFields state.stage'
 grep -q 'Core.mutateFields state \[review' output
 cat >>src/State.swift <<'SWIFT'
 extension Core {
@@ -377,7 +415,7 @@ extension Core {
     func fallback() { self.state = EditState(mode: mode) ?? saved }
 }
 SWIFT
-check 1 '5 error(s)' 'never restore a saved Core.state' 'Core.badRestore state'
+check 1 '7 error(s)' 'never restore a saved Core.state' 'Core.badRestore state'
 print 'func broken(' > src/Broken.swift
 check 1 'cannot parse Swift source'
 mv src/State.swift outside

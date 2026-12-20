@@ -1,0 +1,135 @@
+// Copyright 2026 Titiq contributors.
+// SPDX-License-Identifier: BSD-3-Clause
+
+// Whether the SDK call of a started write is still on the stack.
+enum SDKCall { case running, returned }
+
+// What a commit IMK asks for does in the current stage (EditStage.submission).
+enum Submission { case expireUndo, ignore, proceed }
+// The stage of the one edit. Only EditState changes it, by its named
+// transitions. Host queries carry the unchanged content until they return.
+enum EditStage {
+    case unprepared(EditPhase)
+    case preparing(EditPhase, InputContext)
+    case ready(EditPhase)
+    case host(EditPhase, InputContext, HostResult, FollowUp)
+    case sending(EditPhase, Exchange)
+    case confirmingUndo(Mark, Exchange)
+    case planned(EditPhase, PlannedWrite)
+    case writing(previous: EditPhase, offered: EditPhase, PlannedWrite, SDKCall)
+    case awaitingReset(EditPhase)
+
+    var context: InputContext? {
+        switch self {
+        case .ready, .unprepared, .awaitingReset: return nil
+        case .preparing(_, let context), .host(_, let context, _, _): return context
+        case .sending(_, let exchange), .confirmingUndo(_, let exchange): return exchange.context
+        case .planned(_, let write), .writing(_, _, let write, _): return write.context
+        }
+    }
+
+    var content: EditPhase {
+        switch self {
+        case .ready(let phase), .awaitingReset(let phase), .host(let phase, _, _, _), .sending(let phase, _),
+             .planned(let phase, _), .writing(let phase, _, _, _):
+            return phase
+        case .confirmingUndo(let mark, _): return .recovering(mark)
+        case .preparing(let phase, _), .unprepared(let phase): return phase
+        }
+    }
+
+    var completion: Completion? {
+        switch self {
+        case .ready, .unprepared, .awaitingReset: return nil
+        case .sending(_, let call), .confirmingUndo(_, let call): return .request(call.request.id)
+        case .planned(_, let write), .writing(_, _, let write, _): return .write(write.plan.ordinal)
+        case .preparing: return .prepare
+        case .host(_, _, let result, _):
+            switch result {
+            case .settings: return .settings
+            case .observation: return .observation
+            case .recovery: return .recovery
+            case .checking: return .check
+            case .selection: return .selection
+            case .external: return .external
+            case .presenting: return .presentation
+            case .presentingCandidates(let request): return .candidates(request)
+            case .scheduling(let id): return .schedule(id)
+            }
+        }
+    }
+
+    var started: Bool {
+        switch self {
+        case .sending(_, let call), .confirmingUndo(_, let call): return call.dispatch == .started
+        case .writing, .host, .preparing: return true
+        case .planned, .ready, .unprepared, .awaitingReset: return false
+        }
+    }
+
+    var destination: WritePlan? {
+        switch self {
+        case .planned(_, let target), .writing(_, _, let target, _): return target.plan
+        case .ready, .unprepared, .preparing, .awaitingReset, .host, .sending, .confirmingUndo: return nil
+        }
+    }
+
+    // Reading back our own mark can activate the same field again.
+    var isCheckingMark: Bool {
+        switch self {
+        case .host(let phase, _, .observation, _), .host(let phase, _, .checking, _), .planned(let phase, _):
+            switch phase {
+            case .editing, .away, .remainder(.some): return true
+            case .idle, .recovering, .remainder(nil): return false
+            }
+        case .host, .ready, .unprepared, .preparing, .sending, .confirmingUndo, .writing, .awaitingReset:
+            return false
+        }
+    }
+
+    var isSplitting: Bool { destination?.splitPrefix == true || destination?.splitMark == true }
+    // A commit write that is not inside its SDK call. A request then can come
+    // from the user leaving the commit; one inside the call can be its echo.
+    var commitOutsideItsCall: Bool {
+        switch self {
+        case .planned(_, let write), .writing(_, _, let write, .returned):
+            return !write.plan.isMark && !isSplitting
+        default: return false
+        }
+    }
+    var blocksServer: Bool {
+        if case .confirmingUndo = self { return true }
+        guard let plan = destination else { return false }
+        return !plan.isMark || isSplitting
+    }
+    // What a commit IMK asks for does in this stage (Core.submit).
+    var submission: Submission {
+        // The commit goes on. Its undo does not, as with the old controller.
+        if commitOutsideItsCall { return .expireUndo }
+        if blocksServer { return .ignore }
+        if case .writing(_, let offered, _, _) = self {
+            if offered.mark == nil { return .ignore }
+        } else if content.mark == nil {
+            return .expireUndo
+        }
+        switch self {
+        case .awaitingReset, .sending: return .ignore
+        default: return .proceed
+        }
+    }
+    func needsResetOnDeparture(_ evidence: EditEvidence) -> Bool {
+        switch self {
+        case .sending(_, let call) where call.dispatch == .started:
+            switch call.request.kind {
+            case .testKey, .resetContext, .prepareUndo: return false
+            case .key, .submit, .toggleKana, .commitRaw, .turnOn, .turnOff, .mode, .correct, .callback,
+                 .candidate, .reconvert, .undo: return true
+            }
+        case .confirmingUndo, .awaitingReset: return true
+        case .planned(_, let target):
+            return evidence.reply != nil && target.plan.verification != .undoPreview
+        case .writing: return isSplitting
+        case .ready, .host, .preparing, .unprepared, .sending: return false
+        }
+    }
+}

@@ -368,7 +368,7 @@ Swift は追加入力に新しい編集番号を発行し、変換に残った�
 
 未解決の段階から通常状態を生成する入口を閉じ、状態別に終了の根拠を引数に取る遷移に限定する。例えば書き込み中には、対応する書き込み結果の照合が要る。値の再利用は型で制限できるが、破棄やアプリの実際の反映は型だけで保証できない。所有者・番号・結果の種類の照合と、未解決の義務が消えないことを調べる試験を併用する。
 
-**置き換えの条件**　[InputState.swift](../src/mac/swift_input/InputState.swift) の `Core.state` が唯一の進行状態。表の行は判断単位を示す。別の状態から導ける段階を重ねて管理しない。
+**置き換えの条件**　[InputState.swift](../src/mac/swift_input/InputState.swift) の `Core.state` が唯一の進行状態。段階は [EditState.swift](../src/mac/swift_input/EditState.swift) の名前付きの遷移だけが変える（[#360](https://github.com/nissy/Titiq/issues/360)）。表の行は判断単位を示す。別の状態から導ける段階を重ねて管理しない。
 
 - **打鍵と編集**　返答の初期値に `consumed` を置かない。本送信前に準備・照会・初期化が終わっても、元の打鍵は未処理。安全に続けられるなら通常の行へ進み、委譲・処理済み・本文保護のための中止はそれぞれ[返答の根拠](titiq_swift_input.md#復旧中の次の一打)を明示する。送信後の結果不明を未送信扱いしない。
 - **欄の事実**　保護とその変化、選択・文書長、別の挿入先、モード変更の途中経過、要求の応答と再開先は、必要な段階の編集状態に置く。返答用の `InputContext` から編集を復元しない。
@@ -562,7 +562,7 @@ SDK オブジェクト、C++ ポインタ、可変の protobuf は所有側か�
 
 | 統合版の役割 | Swift で消した処理、または追加しなかった状態 | 残す処理と更新場所 |
 | --- | --- | --- |
-| `composedString_` | 割り込み時の `adoptInFlightMark` と、書き込みから戻った後に `written` が同じ下線を作り直す処理を削除 | [Core.issuePermit](../src/mac/swift_input/InputState.swift) が許可発行と同時に元の下線と依頼した変更を `EditState.stage` の `EditStage.writing` に保持。アプリへの反映結果と割り込みの有無から引き継ぐ内容を決める |
+| `composedString_` | 割り込み時の `adoptInFlightMark` と、書き込みから戻った後に `written` が同じ下線を作り直す処理を削除 | [Core.issuePermit](../src/mac/swift_input/InputState.swift) が許可発行と同時に元の下線と依頼した変更を [`EditState.stage`](../src/mac/swift_input/EditState.swift) の `EditStage.writing` に保持（`EditState.issue`）。アプリへの反映結果と割り込みの有無から引き継ぐ内容を決める |
 | `anchoredMark_`、`requireCompositionAnchor` | 開始位置や照合要否を持つ第2の記録を追加しない。[旧 EditProof](https://github.com/nissy/Titiq/blob/d37e791f9d57ec3da73ac72b77101af226d8ff68/src/mac/swift_input/EditProof.swift) の独自の `matches` と一律の `confirm` を削除 | `Mark.range`、`anchored` と必要な読み取り長を残す。[verify](../src/mac/swift_input/EditProof.swift) は通常欄の照合を [checkAnchoredMark](../src/mac/swift_input/Interrupted.swift) に委ねる。保護時は本文を読まない |
 | `interrupted`、`detachCompositionFrom` | 現在の欄専用の中断フラグや表示文字列を別に追加しない | 元の欄に照合が必要な下線を結び付ける。復帰時に元の編集を識別し、保護と現在位置を再確認する |
 | `finishInterruptedMark`、`ResolveComposition`、保護時の終了、別の挿入先の確認 | [旧 Recovery](https://github.com/nissy/Titiq/blob/d37e791f9d57ec3da73ac72b77101af226d8ff68/src/mac/swift_input/Recovery.swift) の `finishInterrupted`、`CheckPurpose.interrupted` と完全一致だけで確定・委譲を選ぶ分岐を削除 | [Core.finishInterruptedMark](../src/mac/swift_input/Recovery.swift) は照会を組み立てる。[HostAdapter.recover](../src/mac/swift_input/Interrupted.swift) 内の同名関数は通常欄の観測を解釈する。次の処理を選ぶのは `Core.recovered` だけ |
