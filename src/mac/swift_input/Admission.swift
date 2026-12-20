@@ -134,27 +134,34 @@ extension Core.Reduction {
 
     private func key(_ target: Owner, _ key: KeyKind, _ now: UInt64, modifier: Bool) -> Step {
         let trigger: Trigger = modifier ? .modifier(key) : .key(key)
-        if admission.busy {
-            if modifier || (key == .unmapped && !core.hasRemainder && !admission.splitting) {
-                if !modifier { core.advanceContext() }
-                return .finish(.passThrough)
-            }
-            if !admission.blocksServer && core.hasRemainder { return .finish(.consumed) }
-            let next = beginReplacement()
-            switch next {
-            case .decline: return .finish(.passThrough)
-            case .proceed: break
-            case .reset, .detach:
-                let context = start(target, trigger, now)
-                context.disposition = .passThrough
-                if case .detach = next { return detachUnfinishedEdit(context) }
-                return detachAfterInterruption(context)
-            }
-        }
-        let context = start(target, trigger, now)
         if key != .kana && key != .eisu && !modifier { core.cancelTap() }
+        if admission.busy, let answer = overtake(target, key, now, trigger, modifier: modifier) { return answer }
+        let context = start(target, trigger, now)
         if key == .unmapped && !core.hasRemainder { return core.delegate(context) }
         return core.observe(context)
+    }
+
+    // A key while an operation is under way. Nil once that operation retired
+    // and the key begins as usual.
+    private func overtake(_ target: Owner, _ key: KeyKind, _ now: UInt64, _ trigger: Trigger,
+                          modifier: Bool) -> Step? {
+        if modifier || (key == .unmapped && !core.hasRemainder && !admission.splitting) {
+            if !modifier { core.advanceContext() }
+            return .finish(.passThrough)
+        }
+        if !admission.blocksServer && core.hasRemainder { return .finish(.consumed) }
+        let unwritten = admission.unwritten(key)
+        let next = beginReplacement()
+        switch (unwritten, next) {
+        case (_, .decline): return .finish(.passThrough)
+        case (.endsFirst, _): return core.endUnwritten(start(target, trigger, now))
+        case (_, .proceed), (.goesOn, _): return nil
+        case (.none, .reset), (.none, .detach):
+            let context = start(target, trigger, now)
+            context.disposition = .passThrough
+            if case .detach = next { return detachUnfinishedEdit(context) }
+            return detachAfterInterruption(context)
+        }
     }
 }
 
@@ -170,8 +177,19 @@ struct AdmissionState {
     let splitting: Bool
     let blocksServer: Bool
     let needsReset: Bool
+    private let unwritten: Unwritten
     let submission: Submission
     let click: Click
+
+    // Only a key whose answer always writes goes on: with any other the
+    // reading not shown would stay behind the text the field shows.
+    func unwritten(_ key: KeyKind) -> Unwritten {
+        switch key {
+        case .unmapped: .none
+        case .character, .shiftCharacter, .backslash, .space, .return, .delete, .escape: unwritten
+        case .eisu, .kana, .other, .directCommand, .tab, .arrow: unwritten == .goesOn ? .endsFirst : unwritten
+        }
+    }
 
     @MainActor
     init(_ stage: EditStage, _ evidence: EditEvidence) {
@@ -181,6 +199,7 @@ struct AdmissionState {
         splitting = stage.isSplitting
         blocksServer = stage.blocksServer
         needsReset = stage.needsResetOnDeparture(evidence)
+        unwritten = stage.unwritten(evidence)
         submission = stage.submission
         switch stage {
         case .preparing: click = .anchor

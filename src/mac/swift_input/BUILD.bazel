@@ -367,6 +367,7 @@ swift_test(
         "tests/MatrixReplayTests.swift",
         "tests/ModeSwitchTests.swift",
         "tests/MovedMarkTests.swift",
+        "tests/OvertakingKeyTests.swift",
         "tests/OwnershipTests.swift",
         "tests/PageExpiryTests.swift",
         "tests/PrecedingTextTests.swift",

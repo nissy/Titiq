@@ -148,7 +148,7 @@ struct CoreTests {
         #expect(doc.text == "前nihon後")
     }
 
-    // splitCommitBlocksReentrantServerRequestsDuringFirstWrite
+    // splitCommitBlocksOthersOnceItsWriteBegins
     @Test func nestedKeyDuringSplitHasItsOwnSingleAnswer() throws {
         let rig = try CoreRig()
         try rig.key(.character, scriptedReply("日本"))

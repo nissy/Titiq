@@ -37,6 +37,8 @@ struct RecoveryReentryTests: RecoveryFixture {
         let old = try #require(rig.document.mark)
         try rig.document.replace("あした", at: old, cursor: 3..<3)
         rig.document.secure = true
+        // Read when the field is prepared.
+        rig.document.capabilities.remove(.explicitReplacement)
         rig.clearLog()
         let reads = rig.document.textReads
         let selections = rig.document.selectionReads
@@ -44,7 +46,6 @@ struct RecoveryReentryTests: RecoveryFixture {
         #expect(rig.log.filter { $0 == .reset }.count == 1)
         #expect(!rig.log.contains(.reserve))
         // Inspect the return value before the host handles its native key.
-        rig.document.capabilities.remove(.explicitReplacement)
         let next = try rig.drive(.key(rig.owner, .character), reply: nil, then: nil)
         #expect(next == .passThrough)
         #expect(rig.document.text == "前あした後")

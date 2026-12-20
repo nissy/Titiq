@@ -28,6 +28,10 @@ final class EditEvidence {
         if case .invalidated = access { return true }
         return false
     }
+    var observed: Bool {
+        if case .unobserved = access { return false }
+        return true
+    }
     var splitPath: TitiqSplitPath {
         guard case .valid(let initial) = access else { return .blocked }
         return TitiqSplitPathForWrite(initial, protection == .protected)

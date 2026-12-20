@@ -172,12 +172,13 @@ struct UndoReentryTests: UndoFixture {
             rig.clearLog()
             doc.selection = 2..<2
             guard app != .changesBeforeTheWrite && app != .changesTwice else {
-                // Refused like any recovery target that moved; the key goes on.
-                try rig.key(.character)
-                #expect(rig.outcomes == [.notAttempted])
-                #expect(rig.log.suffix(2).elementsEqual([.finish(.passThrough), .delegate]), "\(rig.log)")
-                let lost = ["日本", "よむ"].contains(where: doc.text.contains)
-                #expect(!rig.log.contains(.undo(42)) && !lost, "\(doc.text)")
+                // Refused like any recovery target that moved. This key must
+                // not take the text either (#258); the next one ends it.
+                let changed = app == .changesTwice ? "よめ" : "よむ"
+                #expect(try rig.key(.character) == .consumed)
+                #expect(rig.outcomes == [.notAttempted] && doc.text == changed, "\(doc.text)")
+                try rig.key(.character, scriptedReply("う", live: live))
+                #expect(!rig.log.contains(.undo(42)) && doc.text == changed + "う", "\(doc.text)")
                 continue
             }
             try rig.key(.character, scriptedReply("う", live: live))

@@ -3,6 +3,15 @@
 
 import TitiqSplitMark
 
+extension WritePlan {
+    // Typing on in the mark the field shows, with nothing that came between.
+    func goesOn(from prior: EditPhase) -> Bool {
+        guard case .editing(let mark) = prior, !mark.anchored, case .mark(let text, _) = action else { return false }
+        return !text.isEmpty && held == 0 && split == nil && !splitMark && recovery == nil && undoRollback == nil
+            && verification == .continuing
+    }
+}
+
 extension Core {
     func interruptionTarget(_ plan: WritePlan, _ prior: EditPhase, _ frame: InputContext) -> EditPhase {
         if case .cursor = frame.trigger { return prior }
@@ -53,7 +62,7 @@ extension Core {
         mark.held = plan.held
         // Protection that ended since proves nothing about the same edit.
         if mark.range == nil, let old = prior.mark, old.version.edit == id { mark.unplaced = old.unplaced }
-        if facts.privacy == .protected { mark.meetProtection() }
+        if facts.privacy == .protected { mark.allowUnplaced() }
         return mark
     }
 

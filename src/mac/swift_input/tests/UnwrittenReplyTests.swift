@@ -109,6 +109,23 @@ struct UnwrittenReplyTests {
         }
     }
 
+    // A key overtakes the answer: the text shown ends, once, and the key is
+    // typed after it (#258). The reconverted selection is #400.
+    @Test(arguments: [false, true], Answer.allCases.filter { ![.sentKey, .sentEnter, .reconversion].contains($0) })
+    func aKeyThatOvertakesAnAnswerFollowsTheText(live: Bool, answer: Answer) throws {
+        let rig = try CoreRig(field(answer), live: live)
+        try rig.press(.text("かり"))
+        rig.clearLog()
+        var inner: Disposition?
+        try give(answer, rig) { inner = try $0.press(.text("う"), character: "u") }
+        // Direct input has begun: the application types the key itself.
+        let direct = answer == .directMode || answer == .emptied
+        #expect(inner == (direct ? .passThrough : .consumed))
+        #expect(rig.document.text == (direct ? "前かりu後" : "前かりう後"))
+        #expect(rig.document.markedText == (direct ? nil : "う"))
+        #expect(rig.writes.count == (direct ? 1 : 2) && rig.log.filter { $0 == .reset }.count == 1)
+    }
+
     // The control: with no event the answer is written, once, and no session
     // is reset but the one a blocked split ends.
     @Test(arguments: [false, true], Answer.allCases)
