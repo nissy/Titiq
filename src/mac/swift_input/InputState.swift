@@ -167,16 +167,43 @@ private enum EditStage {
     }
 }
 
-struct EditState {
+// Core holds the one EditState as a `let`: no copy or new value can stand
+// in for it, so the revision only goes forward (#328, #360).
+@MainActor
+final class EditState {
     fileprivate var stage = EditStage.ready(.idle(nil))
     var evidence: EditEvidence
     var mode: InputMode
     var returnMode: InputMode?
     var pendingTap: (KeyKind, UInt64)?
+    // Only advance changes it, after expiring Undo: private even to Core (#328, #360).
+    private(set) var revision: UInt32 = 0
 
     init(mode: InputMode) {
         self.mode = mode
         evidence = EditEvidence(previousMode: mode)
+    }
+
+    // The caret may no longer follow our last commit. Anything that began
+    // before this must not restore text, or count as half of a Kana pair.
+    func advance() {
+        expireUndo()
+        if case (.kana, _)? = pendingTap { pendingTap = nil }
+        revision &+= 1
+    }
+
+    // A pending query or request carries the same committed word. Expire it
+    // there too: each remaining step stops on its own without a target.
+    func expireUndo() {
+        guard stage.content.undoTarget != nil else { return }
+        switch stage {
+        case .ready: stage = .ready(.idle(nil))
+        case .host(_, let context, let result, let next): stage = .host(.idle(nil), context, result, next)
+        case .sending(_, let call): stage = .sending(.idle(nil), call)
+        case .planned(_, let write): stage = .planned(.idle(nil), write)
+        // A started write settles with the result the application returns.
+        case .unprepared, .preparing, .writing, .confirmingUndo, .awaitingReset: break
+        }
     }
 }
 
@@ -186,7 +213,7 @@ final class Core {
     private(set) var capabilities: FieldCapabilities = []
     private(set) var owner: Owner?
     private(set) var active = false
-    private var state: EditState
+    private let state: EditState
     // The one candidate record, never replaced (CandidateDisplay, #370).
     private let candidates = CandidateDisplay()
     // Other files read and clear it; only reserve makes one, with its timer (#360).
@@ -282,7 +309,7 @@ final class Core {
         .hideCandidates(list, edit: phase.mark?.version.edit)
     }
 
-    private(set) var revision: UInt32 = 0
+    var revision: UInt32 { state.revision }
     private var sequence: UInt64 = 0
 
     init(settings: InputSettings = InputSettings(mode: .hiragana, liveConversion: false,
@@ -312,36 +339,9 @@ final class Core {
         context.revision = revision
     }
 
-    // The caret may no longer follow our last commit. Anything that began
-    // before this must not restore text, or count as half of a Kana pair.
-    func advanceContext() {
-        expireUndo()
-        if case (.kana, _)? = state.pendingTap { state.pendingTap = nil }
-        revision &+= 1
-    }
+    func advanceContext() { state.advance() }
 
-    // An operation that resets or finishes an old mark on its way goes on.
-    func advanceContext(within context: InputContext) {
-        let continuing = continues(context)
-        advanceContext()
-        if continuing { context.revision = revision }
-    }
-
-    func continues(_ context: InputContext) -> Bool { context.revision == revision }
-
-    // A pending query or request carries the same committed word. Expire it
-    // there too: each remaining step stops on its own without a target.
-    func expireUndo() {
-        guard phase.undoTarget != nil else { return }
-        switch state.stage {
-        case .ready: state.stage = .ready(.idle(nil))
-        case .host(_, let context, let result, let next): state.stage = .host(.idle(nil), context, result, next)
-        case .sending(_, let call): state.stage = .sending(.idle(nil), call)
-        case .planned(_, let write): state.stage = .planned(.idle(nil), write)
-        // A started write settles with the result the application returns.
-        case .unprepared, .preparing, .writing, .confirmingUndo, .awaitingReset: break
-        }
-    }
+    func expireUndo() { state.expireUndo() }
 
     // Only the matching write callback can produce this receipt. A server
     // reset has no authority to settle a host write.
