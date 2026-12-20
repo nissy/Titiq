@@ -32,7 +32,7 @@ done
 compiler=$(xcrun --find swiftc)
 host=${compiler:h:h}/lib/swift/host
 # One interpreter invocation keeps both checks on the same parsed trees.
-cat tools/check_state_proofs.swift tools/check_state_reviews.swift tools/check_state_transitions.swift tools/check_state.swift > "$scratch/state.swift"
+cat tools/check_state_captures.swift tools/check_state_proofs.swift tools/check_state_reviews.swift tools/check_state_transitions.swift tools/check_state.swift > "$scratch/state.swift"
 xcrun swift -I "$host" -L "$host" -lSwiftSyntax -lSwiftParser \
   "$scratch/state.swift" "$scratch"
 python3 tools/check_learning.py

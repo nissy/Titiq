@@ -7,7 +7,8 @@ import TitiqBridge
 // What the executor asks of the world outside Core and the document: the
 // converter, the renderer, the clock, a timer and the tools. The document
 // itself is reached through HostAdapter only. The product's host is
-// InputDriver; the tests' is CoreRig, so both run this executor (#316).
+// InputDriver; the tests' are CoreRig and ProofHost. All run this executor
+// (#316).
 @MainActor
 protocol ExecutorHost: AnyObject {
     // What a call carries from the event that started it, such as the key.

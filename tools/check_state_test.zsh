@@ -7,7 +7,7 @@ setopt err_exit no_unset pipe_fail
 root=$(mktemp -d -t titiq_state_test)
 trap 'rm -rf -- "$root"' EXIT
 mkdir -p "$root"/{tools,src/tests}
-cp "${0:A:h}"/check_state.{zsh,swift} "${0:A:h}/check_state_reviews.swift" "$root/tools/"
+cp "${0:A:h}"/check_state.{zsh,swift} "${0:A:h}"/check_state_{captures,reviews}.swift "$root/tools/"
 cp "${0:A:h}/check_state_proofs.swift" "${0:A:h}/check_state_transitions.swift" "${0:A:h}/check_learning.py" "$root/tools/"
 mkdir "$root/src/session"
 cp "${0:A:h:h}/src/session/session.cc" "$root/src/session/"
@@ -88,12 +88,24 @@ extension Core {
     func harmless() {
         var local = false
         run.callback = { [weak run] in run?.finish() }
+        run.callback = { [weak run, weak self] in run?.finish(self) }
         // candidates.leave()
         let example = "state.enterRecovery(mark)"
     }
 }
 SWIFT
 check 0 '0 error(s), 0 item(s)'
+# Each of these holds the owner, though a weak capture stands beside it: of
+# another name, of the same one, or only in a closure inside.
+for closure in '{ [weak self, run] in run.finish(self) }' \
+    '{ [weak run, held = run] in held.finish(run) }' \
+    '{ later { [weak run, weak self] in run?.finish(self) } }'; do
+  print -r -- "func strong() { run.callback = $closure }" >src/Cycle.swift
+  check 1 'possible-cycle src/Cycle.swift' '1 item(s) to review'
+done
+print -r -- 'func weakly() { run.callback = { [weak run] in later { run?.finish() } } }' >src/Cycle.swift
+check 0 '0 error(s), 0 item(s)'
+rm src/Cycle.swift
 # #340: Removing, conditionally executing or repeating cleanup is unsafe.
 cp src/State.swift clean
 # #342: these regressions previously passed. Demand a distinct diagnostic

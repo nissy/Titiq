@@ -351,6 +351,7 @@ swift_test(
         "tests/OwnershipTests.swift",
         "tests/PrecedingTextTests.swift",
         "tests/ProofClient.swift",
+        "tests/ProofHost.swift",
         "tests/ProtectionChangeTests.swift",
         "tests/ReadTextTests.swift",
         "tests/ReceiverTests.swift",
