@@ -210,7 +210,7 @@ struct CallbackTests {
         let command = Reply(TitiqResumeReply(delay))
         if delay > 0 {
             try rig.key(.other, command)
-            let reservation = try #require(rig.reservation)
+            let reservation = try #require(rig.timer.reservation)
             #expect(rig.writes.isEmpty)
             #expect(rig.requests.count == 1)
             rig.clock = reservation.due
@@ -251,7 +251,7 @@ struct CallbackTests {
         if delay == 0 { rig.duringSend = changeField }
         try rig.key(.other, Reply(TitiqResumeReply(delay)))
         if delay > 0 {
-            let pending = try #require(rig.reservation)
+            let pending = try #require(rig.timer.reservation)
             try changeField(rig)
             rig.clock = pending.due
             try rig.fireTimer()
@@ -318,20 +318,20 @@ extension ResilienceTests {
         try rig.key(.character, scriptedReply("に"))
         let first = try #require(rig.core.phase.mark?.version.edit)
         #expect(rig.requests.last?.edit == nil)
-        #expect(rig.presentedEdits.last == first)
+        #expect(rig.display.edits.last == first)
         try rig.key(.character, scriptedReply("にほ"))
         #expect(rig.requests.last?.edit == first)
-        #expect(rig.presentedEdits.last == first)
+        #expect(rig.display.edits.last == first)
         // The application ends the mark itself. No display says so.
         rig.document.mark = nil
         try rig.key(.character, scriptedReply("ん"))
         #expect(rig.requests.last?.edit == nil)
         let second = try #require(rig.core.phase.mark?.version.edit)
         #expect(second != first)
-        #expect(rig.presentedEdits.last == second)
+        #expect(rig.display.edits.last == second)
         try rig.key(.return, scriptedReply(commit: "ん"))
         #expect(rig.requests.last?.edit == second)
-        #expect(rig.presentedEdits.last == .some(nil))
+        #expect(rig.display.edits.last == .some(nil))
     }
 
     // #259: the rest of a partial commit is the same edit, so a stated
@@ -345,7 +345,7 @@ extension ResilienceTests {
         try rig.key(.space, scriptedReply("ご", commit: "日本", live: live))
         try #require(rig.document.text == "前日本ご後" && rig.document.mark == 3..<4)
         #expect(rig.core.phase.mark?.version.edit == edit)
-        #expect(rig.presentedEdits.last == edit)
+        #expect(rig.display.edits.last == edit)
         try rig.key(.arrow, scriptedReply("ご", live: live))
         #expect(rig.requests.last?.edit == edit)
     }

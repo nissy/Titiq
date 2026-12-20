@@ -284,7 +284,7 @@ extension CoreRig: OwnershipHolder {
 
     // The executor entry Ownership takes for a field still there (#353).
     func deactivate() throws {
-        page = nil
+        display.closePage()
         try scripted([]) { executor.deactivate(client(document), retaken: { false }) }
     }
 
@@ -325,6 +325,6 @@ extension OwnershipTests {
         rig.clearLog()
         try rig.activate(FakeDocument(), deactivateFirst: false)
         #expect(rig.core.mode == .hiragana)
-        #expect(rig.modeSelections == [.hiragana], "\(rig.log)")
+        #expect(rig.display.modes == [.hiragana], "\(rig.log)")
     }
 }

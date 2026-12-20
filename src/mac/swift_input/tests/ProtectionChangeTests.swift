@@ -43,14 +43,14 @@ extension ReceiverTests {
             case .cancel: expected = ""
             case .missing: expected = "かり"
             }
-            rig.nextModeReply = scriptedReply(commit: off == .result ? expected : nil, mode: nil,
+            rig.converter.nextModeReply = scriptedReply(commit: off == .result ? expected : nil, mode: nil,
                                               consumed: nil, sent: off != .missing, error: nil)
             _ = try rig.drive(event, reply: nil, then: nil)
             doc.secure = false
             #expect(rig.core.mode == .direct, "\(change)")
             #expect(doc.text == "前" + expected + "後" && doc.mark == nil, "\(change)")
             #expect(rig.writes.count == 1, "\(change)")
-            #expect(rig.page == nil, "\(change)")
+            #expect(rig.display.page == nil, "\(change)")
         }
     }
 
@@ -292,7 +292,7 @@ extension ReceiverTests {
         let sent = rig.requests.count
         rig.duringObservation = { _ in doc.secure = true }
         if route == .turnOff {
-            rig.nextModeReply = scriptedReply(commit: "新", mode: nil, consumed: nil)
+            rig.converter.nextModeReply = scriptedReply(commit: "新", mode: nil, consumed: nil)
             _ = try rig.drive(event, reply: nil, then: nil)
         } else {
             _ = try rig.drive(event, reply: route.commits ? scriptedReply(commit: "新") : scriptedReply("新"), then: nil)

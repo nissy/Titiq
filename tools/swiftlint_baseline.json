@@ -36,30 +36,6 @@
   "value": 14
  },
  {
-  "file": "src/mac/swift_input/tests/CoreTests.swift",
-  "rule": "cyclomatic_complexity",
-  "text": "private func send(_ kind: Request.Kind, pending: inout [Reply], input: FakeSession.Input?) throws -> Reply {",
-  "value": 17
- },
- {
-  "file": "src/mac/swift_input/tests/CoreTests.swift",
-  "rule": "file_length",
-  "text": "",
-  "value": 1215
- },
- {
-  "file": "src/mac/swift_input/tests/CoreTests.swift",
-  "rule": "large_tuple",
-  "text": "var page: (Token, ListID, CandidatePage)?",
-  "reason": "Tuples should have at most 2 members"
- },
- {
-  "file": "src/mac/swift_input/tests/CoreTests.swift",
-  "rule": "type_body_length",
-  "text": "final class CoreRig {",
-  "value": 266
- },
- {
   "file": "src/mac/swift_input/tests/GeneratedSequenceTests.swift",
   "rule": "cyclomatic_complexity",
   "text": "private func replay(_ strokes: [Stroke], live: Bool) throws -> Mismatch? {",

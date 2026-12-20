@@ -132,14 +132,14 @@ struct ReentryTests {
     func aClickInsideACommitEndsTheListAndTheCorrection(live: Bool) throws {
         let rig = try CoreRig(live: live)
         try rig.key(.character, Reply(TitiqPendingSuggestion(1, 7, false, live)))
-        try #require(rig.page != nil && rig.core.currentReservation != nil)
+        try #require(rig.display.page != nil && rig.core.currentReservation != nil)
         var first: [CoreRig.Action] = [], second: [CoreRig.Action] = [], expired = false
         rig.afterWrite = { driver in
             driver.afterWrite = nil
             var log = driver.log.count
             try driver.notify(.click(driver.owner))
             first = Array(driver.log.dropFirst(log))
-            expired = driver.core.currentReservation == nil && driver.page == nil
+            expired = driver.core.currentReservation == nil && driver.display.page == nil
             log = driver.log.count
             try driver.notify(.click(driver.owner))
             second = Array(driver.log.dropFirst(log))

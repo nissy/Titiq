@@ -411,7 +411,7 @@ extension UndoSafetyTests {
         let rig = try committed(live)
         let doc = rig.document
         if route == .markAtCaret { reportMarkAtCaret(doc) }
-        rig.resetSucceeds = resetSucceeds
+        rig.converter.resetSucceeds = resetSucceeds
         let restored = answer == .sameReading ? "にほん" : "とうきょう"
         try rig.notify(.reedit(rig.owner), reply: preview("にほん"), then: preview(restored))
         let note = Comment(rawValue: "\(answer) \(route) reset \(resetSucceeds)")
@@ -423,7 +423,7 @@ extension UndoSafetyTests {
         // the other one even when it fails, as EnsureCallCommand does.
         #expect(rig.session.reading == (answer == .sameReading ? "にほん" : ""), note)
         #expect(rig.session.failedResets == (answer == .otherReading && !resetSucceeds ? 1 : 0), note)
-        rig.resetSucceeds = true
+        rig.converter.resetSucceeds = true
         if route == .leaveAndReturn {
             try rig.deactivate()
             try rig.activate(doc)

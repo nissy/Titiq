@@ -316,3 +316,23 @@ final class DocumentClient: NSObject {
         }
     }
 }
+
+extension FakeDocument {
+    // The adapter's last query of a selection read in this field: none when
+    // it may not ask, the selection when there is nothing to read, the text
+    // when it cannot be read, and else the selection once more.
+    func lastSelectionQuery(_ capabilities: FieldCapabilities) -> (DocumentClient.Query, Int)? {
+        guard capabilities.contains(.selectedRange) else { return nil }
+        let reported = reportedSelection
+            ?? DocumentRange(location: selection.lowerBound, length: selection.count)
+                .map(ObservedRange.value) ?? .unavailable
+        guard case .value(let span) = reported, span.length > 0 else { return (.selection, 1) }
+        return answers(span) ? (.selection, 2) : (.read, 1)
+    }
+
+    // The adapter's last query of an observation: the mark under protection
+    // or without a selection, else the length after the caret.
+    func lastObservationQuery(_ capabilities: FieldCapabilities) -> DocumentClient.Query {
+        secure || !capabilities.contains(.selectedRange) ? .mark : .length
+    }
+}

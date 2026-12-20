@@ -68,7 +68,7 @@ private extension MatrixCase {
         try #require(rig.core.mode == setup.mode)
         if let required = setup.requiredCandidate {
             let category: CandidateCategory = required == .prediction ? .prediction : .conversion
-            let page = try #require(rig.page?.2)
+            let page = try #require(rig.display.page?.candidates)
             try #require(page.category == category)
             try #require(page.focusedIndex == (id == .rowE && !firstChoice ? 1 : 0))
         }
@@ -196,9 +196,9 @@ struct MatrixReplayTests {
         expected.append(.finish(.consumed))
         let actions = rig.log.filter { ![.observe, .check, .show, .hide, .displayMode].contains($0) }
         #expect(actions == expected)
-        #expect(rig.page?.2.category == page?.category)
-        #expect(rig.page?.2.focusedIndex == page?.focusedIndex)
-        #expect(rig.page?.2.rows.map(\.value) == page?.rows.map(\.value))
+        #expect(rig.display.page?.candidates.category == page?.category)
+        #expect(rig.display.page?.candidates.focusedIndex == page?.focusedIndex)
+        #expect(rig.display.page?.candidates.rows.map(\.value) == page?.rows.map(\.value))
     }
 
     private func checkEdit(_ action: MatrixCase.Action, before: EditID?, after: EditID?) throws {
@@ -231,7 +231,7 @@ struct MatrixReplayTests {
         #expect(doc.text == "前" + old + "いい後")
         #expect(doc.mark == nil)
         #expect(rig.log.filter { $0 == .commit }.count == (live ? 1 : 2))
-        #expect(rig.page == nil)
+        #expect(rig.display.page == nil)
     }
 }
 
@@ -243,20 +243,20 @@ extension MatrixReplayTests {
         let initial = samplePage(category, choices, focus: 0)
         let answer = try rig.key(category == .prediction ? .tab : .space, scriptedReply(candidates: initial))
         #expect(answer == .consumed)
-        #expect(rig.page?.2.category == category)
-        #expect(rig.page?.2.focusedIndex == 0)
-        #expect(rig.page?.2.rows.map(\.value) == choices)
+        #expect(rig.display.page?.candidates.category == category)
+        #expect(rig.display.page?.candidates.focusedIndex == 0)
+        #expect(rig.display.page?.candidates.rows.map(\.value) == choices)
         if category == .prediction {
             let next = samplePage(.prediction, ["abc", "def"], focus: 1)
             let moved = try rig.key(.arrow, scriptedReply(candidates: next))
             #expect(moved == .consumed)
-            #expect(rig.page?.2.category == .prediction)
-            #expect(rig.page?.2.focusedIndex == 1)
-            #expect(rig.page?.2.rows.map(\.value) == ["abc", "def"])
+            #expect(rig.display.page?.candidates.category == .prediction)
+            #expect(rig.display.page?.candidates.focusedIndex == 1)
+            #expect(rig.display.page?.candidates.rows.map(\.value) == ["abc", "def"])
         }
         let cleared = try rig.key(.escape, scriptedReply())
         #expect(cleared == .consumed)
-        #expect(rig.page == nil)
+        #expect(rig.display.page == nil)
         #expect(rig.log.filter { $0 == .hide }.count == 1)
         #expect(rig.writes.isEmpty)
         #expect(rig.document.text == "前後")
@@ -268,12 +268,12 @@ extension MatrixReplayTests {
     private func show(_ page: CandidatePage, in rig: CoreRig, live: Bool,
                       action kind: CandidateAction.Kind) throws -> PresentedAction {
         try rig.key(.character, scriptedReply("きょう", candidates: page, live: live))
-        let (token, list, shown) = try #require(rig.page)
-        try #require(token.owner == rig.owner)
-        let choice = try #require(shown.rows.first)
-        let action = CandidateAction(list: list, kind: kind, category: try #require(shown.category),
+        let page = try #require(rig.display.page)
+        try #require(page.token.owner == rig.owner)
+        let choice = try #require(page.candidates.rows.first)
+        let action = CandidateAction(list: page.list, kind: kind, category: try #require(page.candidates.category),
                                      id: try #require(choice.id), value: choice.value)
-        return (token, action)
+        return (page.token, action)
     }
 
     private func checkDelayedActions(in rig: CoreRig, old: PresentedAction, current: PresentedAction) throws {
@@ -294,8 +294,8 @@ extension MatrixReplayTests {
             #expect(rig.log.isEmpty)
             #expect(rig.requests.isEmpty)
             #expect(rig.writes.isEmpty)
-            #expect(rig.page?.0 == current.token)
-            #expect(rig.page?.1 == current.action.list)
+            #expect(rig.display.page?.token == current.token)
+            #expect(rig.display.page?.list == current.action.list)
             #expect(rig.core.candidate?.0 == current.action.list)
             #expect(rig.document.text == "前きょう後")
             #expect(rig.document.mark == 1..<4)
@@ -348,7 +348,7 @@ extension MatrixReplayTests {
         #expect(second.text == "前" + text + "後")
         #expect(second.markedText == (kind == .submit ? nil : text))
         #expect(rig.log.filter { $0 == .commit }.count == (kind == .submit ? 1 : 0))
-        #expect(rig.page == nil)
+        #expect(rig.display.page == nil)
         if kind == .select || kind == .highlight {
             let enter = try rig.press(.enter)
             #expect(enter == .consumed)
@@ -365,14 +365,14 @@ extension MatrixReplayTests {
             CandidateRow(index: 0, id: 1, value: "二本", pinned: nil, pinEligible: nil)
         ], focusedIndex: nil, total: 1, pageSize: 9, position: 0)
         try rig.key(.character, scriptedReply("日本", candidates: page, live: live))
-        let (token, list, _) = try #require(rig.page)
-        let click = CandidateAction(list: list, kind: .submit, category: .suggestion, id: 1, value: "二本")
+        let displayed = try #require(rig.display.page)
+        let click = CandidateAction(list: displayed.list, kind: .submit, category: .suggestion, id: 1, value: "二本")
         let doc = rig.document
         let reads = doc.textReads
         let selections = doc.selectedRangeReads
         doc.secure = true
         rig.clearLog()
-        try rig.notify(.candidate(token, click), reply: scriptedReply(consumed: false))
+        try rig.notify(.candidate(displayed.token, click), reply: scriptedReply(consumed: false))
         try #require(rig.requests.count == 1)
         guard case .candidate(let sent) = rig.requests[0].kind else { throw CoreRig.Failure.unexpectedCommand }
         #expect(sent.kind == .submit)

@@ -82,8 +82,8 @@ struct KeySequenceTests {
         try rig.key(.character, correction
             ? scriptedReply("きょうは", callback: callback, live: live)
             : scriptedReply("きょうは", candidates: samplePage(.conversion, ["今日は", "京は"], focus: 0), live: live))
-        let page = correction ? nil : try #require(rig.page)
-        let reservation = correction ? try #require(rig.reservation) : nil
+        let page = correction ? nil : try #require(rig.display.page)
+        let reservation = correction ? try #require(rig.timer.reservation) : nil
         try rig.key(.return, scriptedReply(commit: "きょうは", undoID: 42, live: live))
         try #require(doc.text == "きょうは" && doc.mark == nil)
         rig.duringSend = { preparing in
@@ -93,7 +93,7 @@ struct KeySequenceTests {
         try #require(doc.markedText == "きょうは")
         rig.clearLog()
         var notices = 0
-        doc.onMarkRead = {
+        doc.onMarkRead = { [unowned doc] in
             doc.onMarkRead = nil
             notices += 1
             do {
@@ -102,9 +102,9 @@ struct KeySequenceTests {
                     // The undo stopped the timer: an old notice reaches Core.
                     try rig.notify(.correctionDue(reservation.notice))
                 } else if let page {
-                    let choice = CandidateAction(list: page.1, kind: .select, category: .conversion,
+                    let choice = CandidateAction(list: page.list, kind: .select, category: .conversion,
                                                  id: 1, value: "京は")
-                    try rig.notify(.candidate(page.0, choice))
+                    try rig.notify(.candidate(page.token, choice))
                 }
             } catch { Issue.record(error) }
         }

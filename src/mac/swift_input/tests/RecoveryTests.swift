@@ -194,7 +194,7 @@ struct RecoveryTests {
         let callback = try #require(Reply(TitiqCorrectionReply(reading)).callback)
         if !live { try rig.key(.character, scriptedReply(reading)) }
         try rig.key(live ? .character : .space, scriptedReply(reading, callback: callback))
-        try #require(rig.reservation != nil)
+        try #require(rig.timer.reservation != nil)
         rig.clearLog()
         return rig
     }
@@ -202,7 +202,7 @@ struct RecoveryTests {
     @Test(arguments: [false, true])
     func missingMarkOnReactivationCannotResumeTheOldEdit(live: Bool) throws {
         let rig = try waiting(live: live)
-        let pending = try #require(rig.reservation)
+        let pending = try #require(rig.timer.reservation)
         try rig.notify(.deactivate(rig.owner))
         rig.document.mark = nil  // The app has already finished it.
         try rig.reactivate()
@@ -222,10 +222,10 @@ struct RecoveryTests {
     @Test(arguments: [false, true])
     func resumeOnlyTheUnsentCorrectionOnce(live: Bool) throws {
         let rig = try waiting(live: live)
-        let old = try #require(rig.reservation)
+        let old = try #require(rig.timer.reservation)
         try rig.notify(.deactivate(rig.owner))
         try rig.reactivate()
-        let resumed = try #require(rig.reservation)
+        let resumed = try #require(rig.timer.reservation)
         #expect(resumed.notice.token.owner == rig.owner && resumed.due == old.due && resumed.notice != old.notice)
         #expect(rig.log.filter { $0 == .reserve }.count == 1)
         rig.clock = resumed.due
@@ -643,7 +643,7 @@ extension ResilienceTests {
     @Test(arguments: [false, true], [false, true])
     func interruptionDuringCorrectionDoesNotReplayASentRequest(live: Bool, ended: Bool) throws {
         let rig = try RecoveryTests().waiting(live: live)
-        let old = try #require(rig.reservation)
+        let old = try #require(rig.timer.reservation)
         rig.duringSend = { driver in try driver.notify(.deactivate(driver.owner)) }
         rig.clock = old.due
         try rig.fireTimer(scriptedReply("日本"))
@@ -815,7 +815,7 @@ extension RecoveryTests {
         let doc = rig.document
         let owner = rig.owner
         let original = try #require(rig.core.phase.mark?.version.edit)
-        let poll = try #require(rig.reservation)
+        let poll = try #require(rig.timer.reservation)
         try #require(rig.core.currentReservation?.notice == poll.notice)
         try #require(doc.text == "前はし後" && doc.mark == 1..<3)
         var next: EditVersion?

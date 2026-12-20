@@ -13,17 +13,17 @@ struct CandidateDisplayTests {
     // second row "橋" is the one pressed.
     fileprivate func pendingPress(_ rig: CoreRig, live: Bool) throws -> (Token, CandidateAction) {
         try rig.key(.character, Reply(TitiqPendingSuggestion(1, 7, false, live)))
-        let (token, list, page) = try #require(rig.page)
-        try #require(page.rows.count == 2)
-        let row = page.rows[1]
+        let displayed = try #require(rig.display.page)
+        try #require(displayed.candidates.rows.count == 2)
+        let row = displayed.candidates.rows[1]
         try #require(row.value == "橋" && rig.document.markedText == "はし")
         rig.clearLog()
-        return (token, CandidateAction(list: list, kind: .submit, category: .suggestion,
+        return (displayed.token, CandidateAction(list: displayed.list, kind: .submit, category: .suggestion,
                                        id: try #require(row.id), value: row.value))
     }
 
     fileprivate func deliverPoll(_ rig: CoreRig, _ reply: Reply) throws {
-        let pending = try #require(rig.reservation)
+        let pending = try #require(rig.timer.reservation)
         rig.clock = pending.due
         try rig.fireTimer(reply)
         let request = try #require(rig.requests.first)
@@ -42,7 +42,7 @@ struct CandidateDisplayTests {
         try deliverPoll(rig, scriptedReply(consumed: nil, sent: false, error: .restoreFailed))
         // Hidden once by the poll itself, with no further key.
         #expect(rig.log.filter { $0 == .hide }.count == 1)
-        #expect(rig.page == nil && rig.writes.isEmpty)
+        #expect(rig.display.page == nil && rig.writes.isEmpty)
         #expect(rig.core.currentReservation == nil)
         rig.clearLog()
         if redisplay {
@@ -50,7 +50,7 @@ struct CandidateDisplayTests {
             #expect(!rig.log.contains(.show))
         }
         try rig.notify(.candidate(token, pressed))
-        #expect(rig.page == nil && rig.requests.isEmpty && rig.writes.isEmpty)
+        #expect(rig.display.page == nil && rig.requests.isEmpty && rig.writes.isEmpty)
         #expect(!rig.log.contains(.candidate) && !rig.log.contains(.commit))
         #expect(rig.document.text == "前はし後" && rig.document.markedText == "はし")
         try rig.press(.text("い"), character: "i")
@@ -81,12 +81,12 @@ struct CandidateDisplayTests {
     func unconfirmedRedrawRetiresTheListAndItsCorrection(live: Bool) throws {
         let rig = try CoreRig(live: live)
         let (token, pressed) = try pendingPress(rig, live: live)
-        let pending = try #require(rig.reservation)
+        let pending = try #require(rig.timer.reservation)
         rig.nextWriteUnconfirmed = true
         try rig.notify(.cursor(rig.owner))
         guard case .recovering = rig.core.phase else { Issue.record("no recovery \(rig.log)"); return }
         #expect(rig.log.filter { $0 == .hide }.count == 1, "\(rig.log)")
-        #expect(rig.page == nil)
+        #expect(rig.display.page == nil)
         #expect(rig.core.currentReservation == nil)
         rig.clearLog()
         rig.clock = pending.due
@@ -106,7 +106,7 @@ struct CandidateDisplayTests {
         rig.nextWriteUnconfirmed = true
         try rig.key(.character, scriptedReply("はしい", live: live), character: "i")
         guard case .recovering = rig.core.phase else { Issue.record("no recovery \(rig.log)"); return }
-        #expect(rig.page == nil)
+        #expect(rig.display.page == nil)
         #expect(rig.core.currentReservation == nil)
         #expect(rig.log.filter { $0 == .hide }.count == 1, "\(rig.log)")
         rig.clearLog()
@@ -133,24 +133,25 @@ extension CandidateDisplayTests {
         let first = rig.document
         let page = samplePage(.conversion, ["今日"], focus: 0)
         try showCandidatePage(page, in: rig, live: live)
-        let (pressedToken, pressedList, originalPage) = try #require(rig.page)
-        let selected = try #require(originalPage.rows.first)
-        let pressed = CandidateAction(list: pressedList, kind: .select, category: try #require(originalPage.category),
+        let displayed = try #require(rig.display.page)
+        let selected = try #require(displayed.candidates.rows.first)
+        let category = try #require(displayed.candidates.category)
+        let pressed = CandidateAction(list: displayed.list, kind: .select, category: category,
                                       id: try #require(selected.id), value: selected.value)
         let edit = try #require(rig.core.phase.mark?.version.edit)
         rig.clearLog()
 
         try changeCandidateDisplay(change, in: rig, page: page, live: live)
-        let (current, list, shown) = try #require(rig.page)
-        let row = try #require(shown.rows.first)
-        try #require(shown.category == pressed.category && row.id == pressed.id &&
+        let latest = try #require(rig.display.page)
+        let row = try #require(latest.candidates.rows.first)
+        try #require(latest.candidates.category == pressed.category && row.id == pressed.id &&
                      row.value == pressed.value)
         #expect(rig.log.filter { $0 == .show }.count == (change == .none ? 0 : 1))
-        #expect((current.operation == pressedToken.operation) == (change == .none))
-        #expect((current.owner == pressedToken.owner) == (change != .otherField && change != .reactivation))
+        #expect((latest.token.operation == displayed.token.operation) == (change == .none))
+        #expect((latest.token.owner == displayed.token.owner) == (change != .otherField && change != .reactivation))
         if change == .reactivation {
-            #expect(current.owner.field == pressedToken.owner.field)
-            #expect(current.owner.activation != pressedToken.owner.activation)
+            #expect(latest.token.owner.field == displayed.token.owner.field)
+            #expect(latest.token.owner.activation != displayed.token.owner.activation)
         }
         #expect((rig.core.phase.mark?.version.edit == edit) == (change != .newEdit && change != .otherField))
         if change.preservesAction {
@@ -160,20 +161,20 @@ extension CandidateDisplayTests {
         try #require(rig.document.text == prefix + "きょう後")
         rig.clearLog()
 
-        #expect((list == pressed.list) == change.preservesAction)
+        #expect((latest.list == pressed.list) == change.preservesAction)
         let action: CandidateAction
         if change.preservesAction {
             action = pressed
         } else {
-            if current.owner != pressedToken.owner { try rig.notify(.candidate(pressedToken, pressed)) }
-            try rig.notify(.candidate(current, pressed))
+            if latest.token.owner != displayed.token.owner { try rig.notify(.candidate(displayed.token, pressed)) }
+            try rig.notify(.candidate(latest.token, pressed))
             #expect(rig.log.isEmpty && rig.requests.isEmpty && rig.writes.isEmpty)
             #expect(rig.document.text == prefix + "きょう後")
-            #expect(rig.core.candidate?.0 == list)
-            action = CandidateAction(list: list, kind: pressed.kind, category: pressed.category,
+            #expect(rig.core.candidate?.0 == latest.list)
+            action = CandidateAction(list: latest.list, kind: pressed.kind, category: pressed.category,
                                      id: pressed.id, value: pressed.value)
         }
-        try selectDisplayedCandidate(action, token: current, in: rig, text: prefix + "今日後")
+        try selectDisplayedCandidate(action, token: latest.token, in: rig, text: prefix + "今日後")
         if change == .otherField { #expect(first.text == "前きょう後" && first.mark == 1..<4) }
     }
 
@@ -268,17 +269,17 @@ extension CandidateDisplayTests {
     func failedCandidateRedisplayRetiresTheOldAction(live: Bool) throws {
         let rig = try CoreRig(live: live)
         try showCandidatePage(samplePage(.conversion, ["今日"], focus: 0), in: rig, live: live)
-        let (_, list, page) = try #require(rig.page)
-        let row = try #require(page.rows.first)
-        let category = try #require(page.category)
+        let displayed = try #require(rig.display.page)
+        let row = try #require(displayed.candidates.rows.first)
+        let category = try #require(displayed.candidates.category)
         let id = try #require(row.id)
-        let old = CandidateAction(list: list, kind: .select, category: category, id: id, value: row.value)
+        let old = CandidateAction(list: displayed.list, kind: .select, category: category, id: id, value: row.value)
         rig.clearLog()
 
         let clicked = rig.step(.click(rig.owner))
         guard case .perform(.present(let token, .showCandidates(let request, _, _, _))) = clicked
         else { throw CoreRig.Failure.unexpectedCommand }
-        #expect(request.list == list)
+        #expect(request.list == displayed.list)
         try rig.notify(.candidate(token, old))
         #expect(rig.requests.isEmpty && rig.writes.isEmpty)
         try rig.notify(.host(token, .candidatesPresented(request.id, nil)))
@@ -287,14 +288,14 @@ extension CandidateDisplayTests {
         #expect(rig.document.text == "前きょう後" && rig.document.mark == 1..<4)
 
         try rig.notify(.click(rig.owner))
-        let (current, newList, _) = try #require(rig.page)
+        let page = try #require(rig.display.page)
         #expect(rig.log.filter { $0 == .show }.count == 1)
-        #expect(newList != list)
+        #expect(page.list != displayed.list)
         rig.clearLog()
-        try rig.notify(.candidate(current, old))
+        try rig.notify(.candidate(page.token, old))
         #expect(rig.log.isEmpty && rig.requests.isEmpty && rig.writes.isEmpty)
-        let fresh = CandidateAction(list: newList, kind: .select, category: category, id: id, value: row.value)
-        try selectDisplayedCandidate(fresh, token: current, in: rig, text: "前今日後")
+        let fresh = CandidateAction(list: page.list, kind: .select, category: category, id: id, value: row.value)
+        try selectDisplayedCandidate(fresh, token: page.token, in: rig, text: "前今日後")
     }
 
     private func showCandidatePage(_ page: CandidatePage, in rig: CoreRig, live: Bool) throws {
@@ -328,8 +329,8 @@ extension CandidateDisplayTests {
     func leavingRetiresTheShownListBeforeTheFieldReturns(live: Bool) throws {
         let rig = try CoreRig(live: live)
         try showCandidatePage(samplePage(.conversion, ["今日"], focus: 0), in: rig, live: live)
-        let (old, list, _) = try #require(rig.page)
-        #expect(rig.core.shownCandidates(for: old)?.0 == list)
+        let page = try #require(rig.display.page)
+        #expect(rig.core.shownCandidates(for: page.token)?.0 == page.list)
         try rig.deactivate()
         let back = Owner(controller: rig.owner.controller, field: rig.owner.field,
                          activation: ActivationID(99))
@@ -340,7 +341,7 @@ extension CandidateDisplayTests {
         }
         let token = Token(owner: back, operation: OperationID(0), edit: nil)
         #expect(rig.core.shownCandidates(for: token) == nil)
-        #expect(rig.core.candidate?.0 == list)
+        #expect(rig.core.candidate?.0 == page.list)
     }
 
     enum PollChange: CaseIterable { case none, otherRow, session, generation, missingDisplay }
@@ -353,17 +354,17 @@ extension CandidateDisplayTests {
                                                  change == .generation ? 8 : 7, change == .otherRow, live))
         if change == .missingDisplay { reply.renderData = nil }
         try deliverPoll(rig, reply)
-        let (token, list, _) = try #require(rig.page)
-        #expect((list == pressed.list) == (change == .none))
+        let displayed = try #require(rig.display.page)
+        #expect((displayed.list == pressed.list) == (change == .none))
         #expect(!rig.log.contains(.commit) && rig.document.markedText == "はし")
         rig.clearLog()
         if change != .none {
-            try rig.notify(.candidate(token, pressed))
+            try rig.notify(.candidate(displayed.token, pressed))
             #expect(rig.log.isEmpty && rig.requests.isEmpty && rig.writes.isEmpty)
             #expect(rig.document.text == "前はし後" && rig.document.markedText == "はし")
             return
         }
-        try rig.notify(.candidate(token, pressed), reply: scriptedReply(commit: pressed.value))
+        try rig.notify(.candidate(displayed.token, pressed), reply: scriptedReply(commit: pressed.value))
         #expect(rig.requests.count == 1 && rig.log.filter { $0 == .candidate }.count == 1)
         #expect(rig.log.filter { $0 == .commit }.count == 1)
         #expect(rig.document.text == "前橋後" && rig.document.mark == nil)
