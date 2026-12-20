@@ -84,30 +84,6 @@
   "value": 8
  },
  {
-  "file": "src/mac/swift_input/WritePlan.swift",
-  "rule": "cyclomatic_complexity",
-  "text": "func write(_ action: WriteAction, _ frame: InputContext, then next: FollowUp,",
-  "value": 15
- },
- {
-  "file": "src/mac/swift_input/WritePlan.swift",
-  "rule": "cyclomatic_complexity",
-  "text": "func written(_ plan: WritePlan, _ outcome: WriteOutcome, _ frame: InputContext,",
-  "value": 14
- },
- {
-  "file": "src/mac/swift_input/WritePlan.swift",
-  "rule": "function_body_length",
-  "text": "func write(_ action: WriteAction, _ frame: InputContext, then next: FollowUp,",
-  "value": 76
- },
- {
-  "file": "src/mac/swift_input/WritePlan.swift",
-  "rule": "function_parameter_count",
-  "text": "func makeMark(_ text: String, _ selection: MarkedRange, _ styling: MarkStyle,",
-  "value": 6
- },
- {
   "file": "src/mac/swift_input/tests/CoreTests.swift",
   "rule": "cyclomatic_complexity",
   "text": "private func send(_ kind: Request.Kind, pending: inout [Reply], input: FakeSession.Input?) throws -> Reply {",

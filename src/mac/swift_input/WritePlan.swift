@@ -11,16 +11,8 @@ extension Core {
             stageCandidates(text.isEmpty ? nil : facts.reply)
             clearReservation()
             if text.isEmpty { return .idle(nil) }
-            let preview = plan.verification == .undoPreview ? prior.undoTarget : nil
-            let edit: EditID?
-            if case .remainder(let pending?) = prior {
-                edit = pending.edit
-            } else {
-                edit = plan.immediate?.edit ?? prior.mark?.version.edit
-            }
-            var mark = makeMark(text, selection, plan.styling, plan.expectedChange, edit, preview)
-            mark.held = plan.held
-            return preview == nil ? .editing(mark) : .recovering(mark)
+            let mark = makeMark(plan, text, selection, after: prior)
+            return mark.undo == nil ? .editing(mark) : .recovering(mark)
         case .commit(let text):
             if plan.recovery != nil || plan.undoRollback != nil { return prior }
             guard let suffix = plan.suffix else {
@@ -36,6 +28,26 @@ extension Core {
                                         text: suffix.text, selection: suffix.selection,
                                         styling: plan.styling, documentLength: change.documentLength))
         }
+    }
+
+    // The mark this plan offers. It goes on with the edit it replaces, if
+    // there is one, or the one its split was planned for.
+    private func makeMark(_ plan: WritePlan, _ text: String, _ selection: MarkedRange,
+                          after prior: EditPhase) -> Mark {
+        let preview = plan.verification == .undoPreview ? prior.undoTarget : nil
+        let edit: EditID?
+        if case .remainder(let pending?) = prior {
+            edit = pending.edit
+        } else {
+            edit = plan.immediate?.edit ?? prior.mark?.version.edit
+        }
+        let id = edit ?? EditID(number())
+        var mark = Mark(version: EditVersion(edit: id, revision: RevisionID(number())),
+                        text: text, range: plan.expectedChange?.written, protection: facts.protection,
+                        selection: selection, styling: plan.styling, anchored: preview != nil,
+                        undo: preview.map { .preview($0, inferred: $0.caret) })
+        mark.held = plan.held
+        return mark
     }
 
     func beginSplit(_ first: String, _ rest: String, _ selection: MarkedRange,
@@ -112,58 +124,21 @@ extension Core {
                suffix: WritePlan.Suffix? = nil, preview: Committed? = nil,
                splitOrigin: TitiqSplitOrigin = .unknown, again: Bool = false, held: Int = 0) -> Step {
         let old = phase.mark
-        let origin: DocumentRange?
-        let target: WriteTarget
-        var priorText: String?
-        var priorSelection = facts.selection
-        var prefix: SelectedText?
-        var documentLength: Int?
-        if case .remainder(let rest?) = phase {
-            target = .selection(rest.caret)
-            origin = rest.caret
-            priorSelection = rest.caret
-            prefix = rest.prefix
-            documentLength = rest.documentLength
-        } else if let fresh = facts.typingTarget {
-            target = .selection(fresh.range)
-            origin = fresh.range
-            priorText = fresh.text
-            priorSelection = fresh.range
-        } else if let preview {
-            target = .selection(preview.span)
-            origin = preview.span
-            priorText = preview.text
-            priorSelection = preview.caret
-        } else if let selected = facts.selected {
-            target = .selection(selected.range)
-            origin = selected.range
-            priorText = selected.text
-            priorSelection = selected.range
-        } else if let mark = old {
-            origin = mark.range
-            target = origin.map(WriteTarget.mark) ?? .implicitMark(length: mark.text.utf16.count)
-            priorText = mark.text
-            priorSelection = mark.previousCaret
-        } else {
-            origin = facts.selection
-            target = .noMark
-        }
-        if suffix != nil, case .commit(let text) = action, let origin,
+        let source = writeSource(preview: preview)
+        var length = source.documentLength
+        if suffix != nil, case .commit(let text) = action, let origin = source.origin,
            WritePlan.needsLength(text, at: origin, replacing: old?.text) {
-            documentLength = facts.documentLength
+            length = facts.documentLength
         }
         // After protection changed, the write still records where it went,
         // but text and carets seen before the change neither verify it nor
         // move its caret, and it makes no Undo target (#257).
         let stale = facts.invalidated
-        let anchor = origin.map {
-            WriteAnchor(original: $0, documentLength: documentLength,
-                        commitCursorOffset: stale ? 0 : facts.reply?.result?.cursorOffset ?? 0,
-                        priorText: stale ? nil : priorText, priorSelection: stale ? nil : priorSelection,
-                        knownLength: stale ? nil : old?.knownLength, prefix: prefix)
-        }
+        let anchor = stale ? source.staleAnchor(documentLength: length)
+            : source.anchor(documentLength: length, commitCursorOffset: facts.reply?.result?.cursorOffset ?? 0,
+                            knownLength: old?.knownLength)
         var plan = WritePlan(token: frame.token, ordinal: WriteOrdinal(number()),
-                             protection: facts.protection, target: target, action: action,
+                             protection: facts.protection, target: source.target, action: action,
                              anchor: anchor)
         plan.split = suffix.map(WritePlan.Split.prefix)
         plan.plannedAgain = again
@@ -172,24 +147,60 @@ extension Core {
         if case .commit = action, facts.reply?.privateInput != true, !stale {
             plan.undoID = facts.reply?.result?.undoID
         }
+        describe(&plan, frame, isPreview: preview != nil, splitOrigin: splitOrigin)
+        return propose(plan, frame, then: next)
+    }
+
+    // The place of the next write, the first that applies: the rest of a
+    // split, a new place to type, the commit an Undo previews, a reconverted
+    // selection, the mark, or the selection last read, if it is known.
+    private func writeSource(preview: Committed?) -> WriteSource {
+        if case .remainder(let rest?) = phase {
+            return WriteSource(target: .selection(rest.caret), origin: rest.caret, priorSelection: rest.caret,
+                               prefix: rest.prefix, documentLength: rest.documentLength)
+        }
+        if let fresh = facts.typingTarget {
+            return WriteSource(target: .selection(fresh.range), origin: fresh.range,
+                               priorText: fresh.text, priorSelection: fresh.range)
+        }
+        if let preview {
+            return WriteSource(target: .selection(preview.span), origin: preview.span,
+                               priorText: preview.text, priorSelection: preview.caret)
+        }
+        if let selected = facts.selected {
+            return WriteSource(target: .selection(selected.range), origin: selected.range,
+                               priorText: selected.text, priorSelection: selected.range)
+        }
+        if let mark = phase.mark {
+            return WriteSource(target: mark.range.map(WriteTarget.mark) ?? .implicitMark(length: mark.text.utf16.count),
+                               origin: mark.range, priorText: mark.text, priorSelection: mark.previousCaret)
+        }
+        return WriteSource(target: .noMark, origin: facts.selection, priorSelection: facts.selection)
+    }
+
+    // How the write looks, and which evidence its destination needs.
+    private func describe(_ plan: inout WritePlan, _ frame: InputContext, isPreview: Bool,
+                          splitOrigin: TitiqSplitOrigin) {
         if case .cursor = frame.trigger {
-            plan.styling = old?.styling ?? .plain
-        } else if case .remainder(let pending?) = phase {
+            plan.styling = phase.mark?.styling ?? .plain
+            return
+        }
+        if case .remainder(let pending?) = phase {
             plan.styling = pending.styling
             plan.splitOrigin = splitOrigin
-        } else {
-            plan.styling = held > 0 ? MarkStyle(MarkStyle(facts.reply), shiftedBy: held) : MarkStyle(facts.reply)
-            if preview != nil {
-                plan.verification = .undoPreview
-            } else if facts.selected == nil {
-                switch phase {
-                case .idle: plan.verification = .initial
-                case .editing(let prior) where !prior.anchored: plan.verification = .continuing
-                case .editing, .away, .recovering, .remainder: break
-                }
+            return
+        }
+        let styling = MarkStyle(facts.reply)
+        plan.styling = plan.held > 0 ? MarkStyle(styling, shiftedBy: plan.held) : styling
+        if isPreview {
+            plan.verification = .undoPreview
+        } else if facts.selected == nil {
+            switch phase {
+            case .idle: plan.verification = .initial
+            case .editing(let prior) where !prior.anchored: plan.verification = .continuing
+            case .editing, .away, .recovering, .remainder: break
             }
         }
-        return propose(plan, frame, then: next)
     }
 
     // Protection overtook the write before it began. An ordinary write to a
@@ -219,14 +230,7 @@ extension Core {
         if plan.verification == .undoPreview || plan.undoRollback != nil {
             return undoWritten(plan, outcome, frame, then: next, original: original, receipt: receipt)
         }
-        if plan.splitPrefix, outcome.attempted, outcome != .unconfirmed {
-            return afterPrefix(plan, outcome, frame)
-        }
-        if plan.splitMark, !outcome.attempted {
-            guard case .route = next else { return deferRemainder(frame) }
-            return outcome == .unproven ? holdRemainder(frame) : discardRemainder(frame)
-        }
-        let change = plan.expectedChange
+        if let step = splitWritten(plan, outcome, frame, then: next) { return step }
         guard outcome == .confirmed || outcome == .insertedAtEnd || outcome == .unlocatedPrefix else {
             // The permit publishes the offered mark before setMarkedText. An
             // uncertain result must never make the same write retryable.
@@ -236,44 +240,89 @@ extension Core {
             return discardSession(frame)
         }
         facts.retryTap = false
-        switch plan.action {
-        case .commit(let text):
-            var target: Committed?
-            // The session undoes only its last commit: with a held prefix,
-            // the text after it at the end of what was written (#211).
-            let last = String(decoding: text.utf16.dropFirst(plan.held), as: UTF16.self)
-            if let change, let id = plan.undoID, outcome != .unlocatedPrefix, !last.isEmpty,
-               let span = DocumentRange(location: change.written.end - last.utf16.count,
-                                        length: last.utf16.count),
-               span.location >= change.written.location,
-               let caret = DocumentRange(location: outcome == .insertedAtEnd ? change.written.end
-                                                                             : change.selection.location,
-                                         length: 0) {
-                target = Committed(id: id, text: last, span: span,
-                                   caret: caret, cursorOffset: facts.reply?.result?.cursorOffset ?? 0)
-            }
+        let change = plan.expectedChange
+        if case .commit = plan.action {
             guard let receipt else { return discardSession(frame) }
-            commitApplied(receipt, undo: target)
-        case .mark: break
+            commitApplied(receipt, undo: undoTarget(plan, outcome, change))
         }
         facts.selection = change?.selection
-        if case .route = next, plan.anchor?.prefix != nil, let length = facts.documentLength,
-           let change, change.documentLength == nil {
-            let (updated, overflow) = length.addingReportingOverflow(change.written.length)
-            facts.documentLength = overflow ? nil : updated
-        } else {
-            facts.documentLength = change?.documentLength
-        }
+        facts.documentLength = documentLength(after: plan, change, then: next)
         return advance(frame, next)
     }
 
-    func makeMark(_ text: String, _ selection: MarkedRange, _ styling: MarkStyle,
-                  _ change: ExpectedChange?, _ edit: EditID?, _ preview: Committed?) -> Mark {
-        let id = edit ?? EditID(number())
-        return Mark(version: EditVersion(edit: id, revision: RevisionID(number())),
-                    text: text, range: change?.written, protection: facts.protection,
-                    selection: selection, styling: styling, anchored: preview != nil,
-                    undo: preview.map { .preview($0, inferred: $0.caret) })
+    // A written prefix goes on to its rest; a rest that was not written
+    // waits or is dropped. Nil for any other write or result.
+    private func splitWritten(_ plan: WritePlan, _ outcome: WriteOutcome, _ frame: InputContext,
+                              then next: FollowUp) -> Step? {
+        if plan.splitPrefix, outcome.attempted, outcome != .unconfirmed {
+            return afterPrefix(plan, outcome, frame)
+        }
+        guard plan.splitMark, !outcome.attempted else { return nil }
+        guard case .route = next else { return deferRemainder(frame) }
+        return outcome == .unproven ? holdRemainder(frame) : discardRemainder(frame)
+    }
+
+    // What an Undo of this commit would take back, if its place is known.
+    private func undoTarget(_ plan: WritePlan, _ outcome: WriteOutcome, _ change: ExpectedChange?) -> Committed? {
+        guard case .commit(let text) = plan.action, let change, let id = plan.undoID,
+              outcome != .unlocatedPrefix else { return nil }
+        // The session undoes only its last commit: with a held prefix,
+        // the text after it at the end of what was written (#211).
+        let last = String(decoding: text.utf16.dropFirst(plan.held), as: UTF16.self)
+        let end = outcome == .insertedAtEnd ? change.written.end : change.selection.location
+        guard !last.isEmpty,
+              let span = DocumentRange(location: change.written.end - last.utf16.count, length: last.utf16.count),
+              span.location >= change.written.location,
+              let caret = DocumentRange(location: end, length: 0) else { return nil }
+        return Committed(id: id, text: last, span: span, caret: caret,
+                         cursorOffset: facts.reply?.result?.cursorOffset ?? 0)
+    }
+
+    // The length the next write may compare with: the one this write
+    // expected, or, if it expected none and is a rest followed by a key, the
+    // known one it added to.
+    private func documentLength(after plan: WritePlan, _ change: ExpectedChange?, then next: FollowUp) -> Int? {
+        guard case .route = next, plan.anchor?.prefix != nil, let length = facts.documentLength,
+              let change, change.documentLength == nil else { return change?.documentLength }
+        let (updated, overflow) = length.addingReportingOverflow(change.written.length)
+        return overflow ? nil : updated
+    }
+}
+
+// Where one write goes and what was last known there. It lasts only while
+// its plan is made: the Core never keeps it (#360).
+private struct WriteSource {
+    let target: WriteTarget
+    let origin: DocumentRange?
+    let priorText: String?
+    let priorSelection: DocumentRange?
+    let prefix: SelectedText?
+    let documentLength: Int?
+
+    init(target: WriteTarget, origin: DocumentRange?, priorText: String? = nil,
+         priorSelection: DocumentRange?, prefix: SelectedText? = nil, documentLength: Int? = nil) {
+        self.target = target
+        self.origin = origin
+        self.priorText = priorText
+        self.priorSelection = priorSelection
+        self.prefix = prefix
+        self.documentLength = documentLength
+    }
+
+    func anchor(documentLength: Int?, commitCursorOffset: Int32, knownLength: Int?) -> WriteAnchor? {
+        origin.map {
+            WriteAnchor(original: $0, documentLength: documentLength, commitCursorOffset: commitCursorOffset,
+                        priorText: priorText, priorSelection: priorSelection, knownLength: knownLength,
+                        prefix: prefix)
+        }
+    }
+
+    // The place, without the text and carets seen there or the cursor of the
+    // reply. A rest keeps its prefix and length: they prove its place.
+    func staleAnchor(documentLength: Int?) -> WriteAnchor? {
+        origin.map {
+            WriteAnchor(original: $0, documentLength: documentLength, commitCursorOffset: 0, prefix: prefix)
+        }
     }
 }
 
