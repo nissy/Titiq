@@ -18,7 +18,8 @@ struct AnchoredSpan: Sendable {
     }
 
     // A mark not at this range is the same mark only where its length is the
-    // same and it starts at the caret it last left, or at this range's end.
+    // same and it starts at the caret it last left, or at this range's end
+    // when no caret was recorded.
     func placed(_ actual: DocumentRange) -> Bool {
         actual == range || (actual.length == range.length
                             && actual.location == (previousCaret?.location ?? range.end))

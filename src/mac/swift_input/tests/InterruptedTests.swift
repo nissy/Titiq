@@ -653,6 +653,50 @@ extension InterruptedTests {
         if case .commit = rig.resolve(query) { Issue.record("committed a contradicted mark") }
     }
 
+    // #360: an anchored mark whose original range cannot be read is not
+    // looked for elsewhere, even where the moved mark shows the same text.
+    @Test(arguments: [false, true])
+    func anUnreadableAnchoredMarkIsNotReadWhereItMoved(live: Bool) throws {
+        let rig = try CoreRig(live: live)
+        try rig.key(.character, scriptedReply("日本"))
+        rig.duringSend = { $0.document.secure = true }
+        try #require(try rig.key(.return, failed) == .consumed)
+        let doc = rig.document
+        try #require(doc.mark == 1..<3)
+        doc.secure = false
+        try doc.replace("日本", at: 3..<3)
+        doc.mark = 3..<5
+        doc.selection = 3..<3
+        let original = try #require(DocumentRange(location: 1, length: 2))
+        doc.onTextRead = { doc.readable = doc.readSpans.last != original }
+        guard case .perform(.observe(let token)) = rig.step(.key(rig.owner, .character)),
+              case .perform(.recover(_, let query)) = rig.step(.host(token, .observed(doc.observation)))
+        else { throw CoreRig.Failure.unexpectedCommand }
+        if case .commit = rig.resolve(query) { Issue.record("committed the moved mark of an unread original") }
+        #expect(!doc.readSpans.contains { $0.location == 3 && $0.length == 2 })
+    }
+
+    // #360: when an interruption shifted the mark and neither the original
+    // range nor the moved mark shows the text, nothing is committed.
+    @Test(arguments: [false, true])
+    func aShiftedMarkShowingOtherTextIsNotCommitted(live: Bool) throws {
+        let rig = try CoreRig(live: live)
+        try rig.key(.character, scriptedReply("日本"))
+        rig.duringSend = { $0.document.secure = true }
+        try #require(try rig.key(.return, failed) == .consumed)
+        let doc = rig.document
+        try #require(doc.mark == 1..<3)
+        doc.secure = false
+        try doc.replace("東京西京", at: 1..<3)
+        doc.mark = 3..<5
+        doc.selection = 3..<3
+        guard case .perform(.observe(let token)) = rig.step(.key(rig.owner, .character)),
+              case .perform(.recover(_, let query)) = rig.step(.host(token, .observed(doc.observation)))
+        else { throw CoreRig.Failure.unexpectedCommand }
+        if case .commit = rig.resolve(query) { Issue.record("committed a shifted mark showing other text") }
+        #expect(doc.readSpans.contains { $0.location == 3 && $0.length == 2 })
+    }
+
     @Test(arguments: [false, true])
     func failedReplayLeavesANewerEditDuringMarkLookupAlone(live: Bool) throws {
         let rig = try interrupted(live)

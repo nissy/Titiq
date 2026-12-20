@@ -21,7 +21,7 @@
   "file": "src/mac/swift_input/EditProof.swift",
   "rule": "function_body_length",
   "text": "private func ordinaryDestination(_ plan: WritePlan, client: AnyObject,",
-  "value": 56
+  "value": 57
  },
  {
   "file": "src/mac/swift_input/Executor.swift",
@@ -45,13 +45,13 @@
   "file": "src/mac/swift_input/HostAdapter.swift",
   "rule": "function_body_length",
   "text": "func apply(_ plan: WritePlan, to client: AnyObject, current: () -> Bool,",
-  "value": 79
+  "value": 80
  },
  {
   "file": "src/mac/swift_input/HostAdapter.swift",
   "rule": "type_body_length",
   "text": "struct HostAdapter {",
-  "value": 289
+  "value": 290
  },
  {
   "file": "src/mac/swift_input/InputDriver.swift",
@@ -70,6 +70,48 @@
   "rule": "type_body_length",
   "text": "final class Core {",
   "value": 353
+ },
+ {
+  "file": "src/mac/swift_input/Interrupted.swift",
+  "rule": "cyclomatic_complexity",
+  "text": "func recoveryDestination(_ plan: WritePlan, client: AnyObject, current: () -> Bool) -> Observation? {",
+  "value": 14
+ },
+ {
+  "file": "src/mac/swift_input/Interrupted.swift",
+  "rule": "cyclomatic_complexity",
+  "text": "private func anchoredStatus(_ client: AnyObject, range: DocumentRange, text: String,",
+  "value": 11
+ },
+ {
+  "file": "src/mac/swift_input/Interrupted.swift",
+  "rule": "cyclomatic_complexity",
+  "text": "private func finishInterruptedMark(_ query: RecoveryQuery, client: AnyObject,",
+  "value": 14
+ },
+ {
+  "file": "src/mac/swift_input/Interrupted.swift",
+  "rule": "cyclomatic_complexity",
+  "text": "private static func resolveComposition(_ query: RecoveryQuery, client: AnyObject,",
+  "value": 20
+ },
+ {
+  "file": "src/mac/swift_input/Interrupted.swift",
+  "rule": "function_body_length",
+  "text": "private static func resolveComposition(_ query: RecoveryQuery, client: AnyObject,",
+  "value": 65
+ },
+ {
+  "file": "src/mac/swift_input/Interrupted.swift",
+  "rule": "function_parameter_count",
+  "text": "func checkAnchoredMark(_ client: AnyObject, range: DocumentRange, text: String,",
+  "value": 6
+ },
+ {
+  "file": "src/mac/swift_input/Interrupted.swift",
+  "rule": "function_parameter_count",
+  "text": "private func anchoredStatus(_ client: AnyObject, range: DocumentRange, text: String,",
+  "value": 6
  },
  {
   "file": "src/mac/swift_input/KeyRouting.swift",
@@ -195,7 +237,7 @@
   "file": "src/mac/swift_input/tests/EditProofTests.swift",
   "rule": "file_length",
   "text": "",
-  "value": 994
+  "value": 999
  },
  {
   "file": "src/mac/swift_input/tests/EditProofTests.swift",
@@ -205,9 +247,15 @@
  },
  {
   "file": "src/mac/swift_input/tests/EditProofTests.swift",
+  "rule": "function_body_length",
+  "text": "private func dispatch(_ event: Event.Kind, to rig: CoreRig, client: ProofClient,",
+  "value": 51
+ },
+ {
+  "file": "src/mac/swift_input/tests/EditProofTests.swift",
   "rule": "type_body_length",
   "text": "struct EditProofTests {",
-  "value": 595
+  "value": 600
  },
  {
   "file": "src/mac/swift_input/tests/GeneratedSequenceTests.swift",
