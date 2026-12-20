@@ -216,15 +216,17 @@ final class EditState {
     var shown: InputMode { get { .hiragana } set { func prepared() { renewEvidence() }; prepared() } }
     deinit { func prepared() { renewEvidence() }; prepared() }
     func retire(_ leaving: Bool) { var later: Void { renewEvidence() }; _ = later }
+    func retire(_ leaving: Int) { lazy var later: Void = renewEvidence(); _ = later }
+    func read() { let evidence = slot.current; _ = evidence }
     init(mode: InputMode) { `slot` = Shared.slot }
 }
 extension Core {
     func midway() { state.`renewEvidence`() }
 }
 SWIFT
-check 1 '7 error(s)' 'hold EditState.slot as `private let slot: EvidenceSlot`' \
+check 1 '8 error(s)' 'hold EditState.slot as `private let slot: EvidenceSlot`' \
   'declare EditState.evidence as' 'make the EvidenceSlot in EditState.init' \
-  '58: error: renew' '59: error: renew' '60: error: renew' '(Core.midway)'
+  '58: error: renew' '59: error: renew' '60: error: renew' '61: error: renew' '(Core.midway)'
 cp clean src/State.swift
 cat >>src/State.swift <<'SWIFT'
 extension Core {

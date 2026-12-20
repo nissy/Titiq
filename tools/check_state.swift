@@ -125,7 +125,7 @@ final class StateVisitor: SyntaxVisitor {
                 inventory.errors.append("\(file):\(line): error: hold \(owner).\(name) as \(record.declaration(name))")
             }
         }
-        if production, owner == "EditState", node.bindings.contains(where: { binding in
+        if production, owner == "EditState", holdsState(node), node.bindings.contains(where: { binding in
             binding.pattern.tokens(viewMode: .sourceAccurate).contains { unquoted($0.text) == "evidence" }
         }) {
             checkEvidenceRead(node)
