@@ -614,7 +614,7 @@ Swift は保護中も復旧に必要な[中断記録](https://github.com/nissy/T
 [最初から保護中](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller_test.mm#L4225-L4271)で挿入先を記録できなければ残りの文字を持ち越さない。[前半の直後に保護開始](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller_test.mm#L3670-L3765)なら本文と選択の照会、後半の書き込みを止める。対象が既知なら同じ編集で未実行分だけを保ち、保護解除後も元の位置で照合できたときだけ再開する。
 
 **確定取り消し**　[同じ確定 ID で準備と実行を分ける](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L2002-L2084)。`PREPARE_UNDO` の範囲と確定語を再照合し、下線を付けて[受理を判定](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L662-L724)した場合だけ `UNDO` を呼ぶ。失敗時にその場で処理できない下線は入力先別の中断記録に移す。
-`UNDO` の応答は、削除範囲が確定語と一致し、復元した読みが仮表示の下線と同じ場合だけ受け入れる。承認の材料は仮表示の下線が持つ原文だけにする。読みが違えば書き込みを増やさず、下線を復旧に残して `RESET_CONTEXT` を呼ぶ。見えていない語を Enter で確定させない（[#339](https://github.com/nissy/Titiq/issues/339)、[undoReplyMustReadAsTheShownMark](../src/mac/swift_input/tests/UndoSafetyTests.swift)）。
+`UNDO` の応答は、削除範囲が確定語と一致し、復元した読みが仮表示の下線と同じ場合だけ受け入れる。承認の材料は仮表示の下線が持つ原文だけにする。読みが違えば書き込みを増やさず、下線を復旧に残して `RESET_CONTEXT` を呼ぶ。見えていない語を Enter で確定させない（[#339](https://github.com/nissy/Titiq/issues/339)、[undoReplyMustReadAsTheShownMark](../src/mac/swift_input/tests/UndoSpanTests.swift)）。
 
 ### 復旧時の下線と新規入力
 
