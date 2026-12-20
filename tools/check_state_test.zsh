@@ -8,7 +8,7 @@ root=$(mktemp -d -t titiq_state_test)
 trap 'rm -rf -- "$root"' EXIT
 mkdir -p "$root"/{tools,src/tests}
 cp "${0:A:h}"/check_state.{zsh,swift} "${0:A:h}/check_state_reviews.swift" "$root/tools/"
-cp "${0:A:h}/check_state_proofs.swift" "${0:A:h}/check_learning.py" "$root/tools/"
+cp "${0:A:h}/check_state_proofs.swift" "${0:A:h}/check_state_recovery.swift" "${0:A:h}/check_learning.py" "$root/tools/"
 mkdir "$root/src/session"
 cp "${0:A:h:h}/src/session/session.cc" "$root/src/session/"
 python3 -B "${0:A:h}/check_learning_test.py"
@@ -81,7 +81,7 @@ extension Core {
         var local = false
         run.callback = { [weak run] in run?.finish() }
         // candidates.leave()
-        let example = "state.stage = .ready(.recovering(mark))"
+        let example = "state.enterRecovery(mark)"
     }
 }
 SWIFT
@@ -123,6 +123,34 @@ sed 's/self.stageCandidates(nil)/if visible { stageCandidates(nil) }/' clean >sr
 check 1 'exactly one unconditional stageCandidates(nil)'
 sed 's/reservations.clear()/reservations.clear(); reservations.clear()/' clean >src/State.swift
 check 1 'exactly one unconditional reservations.clear()'
+# #360: a mark state.retire or state.wrote returns enters recovery at once,
+# EditState never enters it by itself, and its stage writes are reviewed.
+cp clean src/State.swift
+cat >>src/State.swift <<'SWIFT'
+extension Core {
+    func adopt() { if let mark = state.retire(leaving: true) { enterRecovery(mark) } }
+    func wrote() { if let mark = self.state.wrote(write, result) { enterRecovery(mark) } }
+}
+SWIFT
+check 0 '0 error(s)'
+for dropped in \
+    '_ = state.retire(leaving: true)' \
+    'if let mark = state.wrote(write, result) { enterRecovery(mark) } else { reset() }' \
+    'if let mark = state.wrote(write, result) { log(mark) }' \
+    'if let mark = state.wrote(write, result), ready { enterRecovery(mark) }' \
+    'if let other = state.retire(leaving: true) { enterRecovery(other) }'; do
+  cp clean src/State.swift
+  print -r -- "extension Core { func drop() { $dropped } }" >>src/State.swift
+  check 1 'hand the mark of state.' '1 error(s)'
+done
+cp clean src/State.swift
+cat >>src/State.swift <<'SWIFT'
+extension EditState {
+    func itself() { enterRecovery(mark); self.restoreInterrupted(mark); _ = retire(leaving: true) }
+    func reset() { stage = .ready(.idle(nil)) }
+}
+SWIFT
+check 1 'only Core enters recovery' '3 error(s)' 'state-write src/State.swift EditState.reset stage'
 cp clean src/State.swift
 cat >>src/State.swift <<'SWIFT'
 extension Core {

@@ -1,11 +1,6 @@
 // Copyright 2026 Titiq contributors.
 // SPDX-License-Identifier: BSD-3-Clause
 
-import TitiqSplitMark
-
-// Whether the SDK call of a started write is still on the stack.
-enum SDKCall { case running, returned }
-
 // A request on its way to the server. Only EditState.send makes one, and only
 // startRequest starts it; a final class, so no initializer elsewhere fills it (#360).
 final class Exchange {
@@ -36,136 +31,6 @@ final class PlannedWrite {
         self.context = context
         self.next = next
         self.revision = revision
-    }
-}
-
-// What a commit IMK asks for does in the current stage (EditStage.submission).
-enum Submission { case expireUndo, ignore, proceed }
-// The stage of the one edit. Only EditState changes it, by its named
-// transitions. Host queries carry the unchanged content until they return.
-enum EditStage {
-    case unprepared(EditPhase)
-    case preparing(EditPhase, InputContext)
-    case ready(EditPhase)
-    case host(EditPhase, InputContext, HostResult, FollowUp)
-    case sending(EditPhase, Exchange)
-    case confirmingUndo(Mark, Exchange)
-    case planned(EditPhase, PlannedWrite)
-    case writing(previous: EditPhase, offered: EditPhase, PlannedWrite, SDKCall)
-    case awaitingReset(EditPhase)
-
-    var context: InputContext? {
-        switch self {
-        case .ready, .unprepared, .awaitingReset: return nil
-        case .preparing(_, let context), .host(_, let context, _, _): return context
-        case .sending(_, let exchange), .confirmingUndo(_, let exchange): return exchange.context
-        case .planned(_, let write), .writing(_, _, let write, _): return write.context
-        }
-    }
-
-    var content: EditPhase {
-        switch self {
-        case .ready(let phase), .awaitingReset(let phase), .host(let phase, _, _, _), .sending(let phase, _),
-             .planned(let phase, _), .writing(let phase, _, _, _):
-            return phase
-        case .confirmingUndo(let mark, _): return .recovering(mark)
-        case .preparing(let phase, _), .unprepared(let phase): return phase
-        }
-    }
-
-    var completion: Completion? {
-        switch self {
-        case .ready, .unprepared, .awaitingReset: return nil
-        case .sending(_, let call), .confirmingUndo(_, let call): return .request(call.request.id)
-        case .planned(_, let write), .writing(_, _, let write, _): return .write(write.plan.ordinal)
-        case .preparing: return .prepare
-        case .host(_, _, let result, _):
-            switch result {
-            case .settings: return .settings
-            case .observation: return .observation
-            case .recovery: return .recovery
-            case .checking: return .check
-            case .selection: return .selection
-            case .external: return .external
-            case .presenting: return .presentation
-            case .presentingCandidates(let request): return .candidates(request)
-            case .scheduling(let id): return .schedule(id)
-            }
-        }
-    }
-
-    var started: Bool {
-        switch self {
-        case .sending(_, let call), .confirmingUndo(_, let call): return call.dispatch == .started
-        case .writing, .host, .preparing: return true
-        case .planned, .ready, .unprepared, .awaitingReset: return false
-        }
-    }
-
-    var destination: WritePlan? {
-        switch self {
-        case .planned(_, let target), .writing(_, _, let target, _): return target.plan
-        case .ready, .unprepared, .preparing, .awaitingReset, .host, .sending, .confirmingUndo: return nil
-        }
-    }
-
-    // Reading back our own mark can activate the same field again.
-    var isCheckingMark: Bool {
-        switch self {
-        case .host(let phase, _, .observation, _), .host(let phase, _, .checking, _), .planned(let phase, _):
-            switch phase {
-            case .editing, .away, .remainder(.some): return true
-            case .idle, .recovering, .remainder(nil): return false
-            }
-        case .host, .ready, .unprepared, .preparing, .sending, .confirmingUndo, .writing, .awaitingReset:
-            return false
-        }
-    }
-
-    var isSplitting: Bool { destination?.splitPrefix == true || destination?.splitMark == true }
-    // A commit write that is not inside its SDK call. A request then can come
-    // from the user leaving the commit; one inside the call can be its echo.
-    var commitOutsideItsCall: Bool {
-        switch self {
-        case .planned(_, let write), .writing(_, _, let write, .returned):
-            return !write.plan.isMark && !isSplitting
-        default: return false
-        }
-    }
-    var blocksServer: Bool {
-        if case .confirmingUndo = self { return true }
-        guard let plan = destination else { return false }
-        return !plan.isMark || isSplitting
-    }
-    // What a commit IMK asks for does in this stage (Core.submit).
-    var submission: Submission {
-        // The commit goes on. Its undo does not, as with the old controller.
-        if commitOutsideItsCall { return .expireUndo }
-        if blocksServer { return .ignore }
-        if case .writing(_, let offered, _, _) = self {
-            if offered.mark == nil { return .ignore }
-        } else if content.mark == nil {
-            return .expireUndo
-        }
-        switch self {
-        case .awaitingReset, .sending: return .ignore
-        default: return .proceed
-        }
-    }
-    func needsResetOnDeparture(_ evidence: EditEvidence) -> Bool {
-        switch self {
-        case .sending(_, let call) where call.dispatch == .started:
-            switch call.request.kind {
-            case .testKey, .resetContext, .prepareUndo: return false
-            case .key, .submit, .toggleKana, .commitRaw, .turnOn, .turnOff, .mode, .correct, .callback,
-                 .candidate, .reconvert, .undo: return true
-            }
-        case .confirmingUndo, .awaitingReset: return true
-        case .planned(_, let target):
-            return evidence.reply != nil && target.plan.verification != .undoPreview
-        case .writing: return isSplitting
-        case .ready, .host, .preparing, .unprepared, .sending: return false
-        }
     }
 }
 
@@ -260,6 +125,9 @@ extension EditState {
                offering: (EditPhase, PlannedWrite) -> EditPhase) -> PlannedWrite? {
         guard case .planned(let prior, let write) = stage, write.plan.ordinal == plan.ordinal,
               write.plan.verification != .undoPreview || prior.undoTarget != nil, admit(write) else { return nil }
+        // `offering` retires candidates and the reservation; it never changes
+        // the stage. Checking again after it could only refuse a write whose
+        // presentation already went, as beginHost's `make` (#360).
         stage = .writing(previous: prior, offered: offering(prior, write), write, .running)
         return write
     }
@@ -277,26 +145,33 @@ extension EditState {
     }
 }
 
-// How an awaited answer ends its stage. Core calls these only after matching
-// the answer to the stage (Core.complete, #362).
+// How an awaited answer ends its stage. Core matches the answer to the stage
+// first (Core.complete, #362); each transition ends only the stage of the
+// operation or write it names, and changes nothing otherwise.
 extension EditState {
-    func prepared(_ succeeded: Bool) {
-        guard case .preparing(let content, _) = stage else { return }
+    func prepared(_ succeeded: Bool, _ context: InputContext) -> Bool {
+        guard case .preparing(let content, let awaiting) = stage, awaiting === context else { return false }
         stage = succeeded ? .ready(content) : .unprepared(content)
+        return true
     }
 
-    // A host call, a request or an unissued write returned: the edit is as before.
-    func answered() {
+    // A host call, a request or an unissued write of this operation returned:
+    // the edit is as before.
+    func answered(_ context: InputContext) -> Bool {
+        guard stage.context === context else { return false }
         switch stage {
-        case .host, .sending, .confirmingUndo, .planned: stage = .ready(stage.content)
-        case .ready, .unprepared, .preparing, .writing, .awaitingReset: break
+        case .host, .sending, .confirmingUndo, .planned:
+            stage = .ready(stage.content)
+            return true
+        case .ready, .unprepared, .preparing, .writing, .awaitingReset: return false
         }
     }
 
-    // A write that started returned. A mark it left unproven is returned, for
-    // Core to put into recovery with what expires with it.
-    func wrote(_ result: WriteOutcome) -> Mark? {
-        guard case .writing(let prior, let offered, let write, _) = stage else { return nil }
+    // This write, once started, returned. A mark it left unproven is
+    // returned, for Core to put into recovery with what expires with it;
+    // the state lint checks that Core does (#360).
+    func wrote(_ issued: PlannedWrite, _ result: WriteOutcome) -> Mark? {
+        guard case .writing(let prior, let offered, let write, _) = stage, write === issued else { return nil }
         if write.plan.splitPrefix && result == .unlocatedPrefix {
             stage = .ready(.remainder(nil))
         } else if write.plan.splitPrefix {
@@ -314,8 +189,10 @@ extension EditState {
 // What a ready mark becomes, each for its own evidence.
 extension EditState {
     // The commit of the mark of this version was applied (AppliedCommit).
+    // An unsent remainder still stands: the commit ends nothing of it.
     func committed(_ version: EditVersion?, undo: Committed?) {
         guard case .ready(let prior) = stage else { return }
+        if case .remainder = prior { return }
         if let mark = prior.mark, mark.version != version { return }
         stage = .ready(.idle(undo))
     }
@@ -379,7 +256,8 @@ extension EditState {
     }
 
     // The retired operation's stage ends with what it leaves. A mark left to
-    // be proven again is returned, for Core to put into recovery (#237, #371).
+    // be proven again is returned, for Core to put into recovery; the state
+    // lint checks that Core does (#237, #360, #371).
     func retire(leaving: Bool) -> Mark? {
         let content = leaving ? remaining.afterLeaving : remaining
         if case .recovering(let mark) = content { return mark }

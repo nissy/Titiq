@@ -170,7 +170,7 @@ final class Core {
     }
 
     func commitApplied(_ receipt: AppliedCommit, undo: Committed? = nil) {
-        guard receipt.owner == owner, !hasRemainder else { return }
+        guard receipt.owner == owner else { return }
         state.committed(receipt.version, undo: undo)
     }
 
@@ -634,27 +634,27 @@ private extension Core {
         guard isCurrent(token), let awaited = state.stage.completion,
               outcome.answers(awaited, started: state.stage.started) else { return .idle }
         switch (state.stage, outcome) {
-        case (.preparing(let content, let context), .prepared(let succeeded, let caps, let configuration)):
-            return prepared(succeeded, caps, configuration, content, context)
-        case (.host(let content, let context, let expected, let next), .host(let answer)):
-            return answered(answer, expected, content, context, then: next)
+        case (.preparing(_, let context), .prepared(let succeeded, let caps, let configuration)):
+            return prepared(succeeded, caps, configuration, context)
+        case (.host(_, let context, let expected, let next), .host(let answer)):
+            return answered(answer, expected, context, then: next)
         case (.sending(let prior, let call), .server(_, let answer)):
             return receive(answer, call, prior, approving: nil)
         case (.confirmingUndo(let mark, let call), .server(_, let answer)):
             return receive(answer, call, .recovering(mark), approving: mark.original)
         case (.planned(let prior, let write), .wrote(_, let result)):
-            state.answered()
+            guard state.answered(write.context) else { return .idle }
             return written(write.plan, result, write.context, then: write.next, original: prior.undoTarget)
-        case (.writing(let prior, let offered, let write, _), .wrote(_, let result)):
-            return wrote(result, prior, offered, write)
+        case (.writing(let prior, _, let write, _), .wrote(_, let result)):
+            return wrote(result, prior, write)
         default: return .idle
         }
     }
 
     // The field was prepared for this input, or could not be.
     func prepared(_ succeeded: Bool, _ caps: FieldCapabilities, _ configuration: InputSettings?,
-                  _ content: EditPhase, _ context: InputContext) -> Step {
-        state.prepared(succeeded)
+                  _ context: InputContext) -> Step {
+        guard state.prepared(succeeded, context) else { return .idle }
         guard succeeded else {
             facts = EditEvidence(previousMode: mode)
             return .idle
@@ -666,8 +666,8 @@ private extension Core {
 
     // A host call returned. Its answer must be the one this call asked for;
     // only then does the stage end and the edit go on.
-    func answered(_ answer: HostAnswer, _ expected: HostResult, _ content: EditPhase,
-                  _ context: InputContext, then next: FollowUp) -> Step {
+    func answered(_ answer: HostAnswer, _ expected: HostResult, _ context: InputContext,
+                  then next: FollowUp) -> Step {
         let resume: () -> Step
         switch (expected, answer) {
         case (.settings, .settingsRefreshed(let configuration)): resume = { self.refreshed(configuration, context) }
@@ -686,7 +686,7 @@ private extension Core {
             resume = { self.scheduled(id, succeeded: succeeded, context) }
         default: return .idle
         }
-        state.answered()
+        guard state.answered(context) else { return .idle }
         return resume()
     }
 
@@ -705,11 +705,10 @@ private extension Core {
 
     // A write that started returned. A commit stands whatever arrived
     // meanwhile, but not its undo.
-    func wrote(_ result: WriteOutcome, _ prior: EditPhase, _ offered: EditPhase,
-               _ write: PlannedWrite) -> Step {
+    func wrote(_ result: WriteOutcome, _ prior: EditPhase, _ write: PlannedWrite) -> Step {
         var plan = write.plan
         if write.revision != revision { plan.undoID = nil }
-        if let mark = state.wrote(result) { enterRecovery(mark) }
+        if let mark = state.wrote(write, result) { enterRecovery(mark) }
         let receipt = AppliedCommit(plan, result, prior: prior)
         return written(plan, result, write.context, then: write.next, original: prior.undoTarget,
                        receipt: receipt)
@@ -717,7 +716,7 @@ private extension Core {
 
     func receive(_ answer: ServerAnswer, _ call: Exchange, _ prior: EditPhase,
                  approving original: Committed?) -> Step {
-        state.answered()
+        guard state.answered(call.context) else { return .idle }
         guard case .replied(let reply, let protection, let targetValid) = answer else {
             return cancelled(call, approving: original)
         }

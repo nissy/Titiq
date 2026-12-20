@@ -181,30 +181,6 @@ final class StateVisitor: SyntaxVisitor {
         return .visitChildren
     }
 
-    // #237. These three effects must be unconditional. A nested call under an
-    // if, a deferred callback or a string containing the same words cannot count.
-    private func checkRecovery(_ node: FunctionDeclSyntax) {
-        inventory.recoveries += 1
-        let statements = node.body?.statements.map { item -> [String] in
-            var path = words(item.item)
-            if path.starts(with: ["self", "."]) { path.removeFirst(2) }
-            return path
-        } ?? []
-        let tasks = [
-            ["state", ".", "enterRecovery", "(", "mark", ")"],
-            ["stageCandidates", "(", "nil", ")"],
-            ["reservations", ".", "clear", "(", ")"]
-        ]
-        let line = node.startLocation(converter: positions).line
-        for task in tasks where statements.filter({ $0 == task }).count != 1 {
-            let reason = "Core.enterRecovery requires exactly one unconditional \(task.joined())"
-            inventory.errors.append("\(file):\(line): error: \(reason)")
-        }
-        if statements.count != tasks.count {
-            inventory.errors.append("\(file):\(line): error: keep Core.enterRecovery limited to its three effects")
-        }
-    }
-
     override func visit(_ node: SwitchCaseSyntax) -> SyntaxVisitorContinueKind {
         checkProof(node)
     }
@@ -212,21 +188,6 @@ final class StateVisitor: SyntaxVisitor {
     override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
         checkRecoveryCall(node)
         return checkProof(node)
-    }
-
-    // Each way into recovery has one caller: Core.enterRecovery, which
-    // expires the list and the reservation with it, and Core.activate, which
-    // restores a field's mark after releasing what it showed (#237, #353, #360).
-    private let recoveryCallers = ["enterRecovery": "Core.enterRecovery", "restoreInterrupted": "Core.activate"]
-
-    private func checkRecoveryCall(_ node: FunctionCallExprSyntax) {
-        var path = words(node.calledExpression)
-        if path.starts(with: ["self", "."]) { path.removeFirst(2) }
-        guard production, path.count == 3, path[0] == "state", path[1] == ".",
-              let caller = recoveryCallers[path[2]] else { return }
-        let source = site(node, Context(node))
-        guard source.scope != caller else { return }
-        inventory.errors.append("\(source.location): error: only \(caller) calls state.\(path[2]) (\(source.scope))")
     }
 
     override func visit(_ node: FunctionDeclSyntax) -> SyntaxVisitorContinueKind {
@@ -270,9 +231,11 @@ final class StateVisitor: SyntaxVisitor {
                              single: Bool = true) {
         var path = words(target)
         if path.starts(with: ["self", "."]) { path.removeFirst(2) }
-        // The stage changes only inside EditState (private(set), #360).
-        if Context(target).owner == "EditState", path == ["stage"], let value {
-            checkTransition("EditState.stage", value, source)
+        // The stage changes only inside EditState (private(set), #360). Each
+        // transition that writes it is reviewed like a write of Core's state.
+        if Context(target).owner == "EditState", path == ["stage"] {
+            inventory.report("state-write", "stage", at: source)
+            if let value { checkTransition("EditState.stage", value, source) }
             return
         }
         // The reservation is closed by its type (CallbackReservation, #360).
@@ -303,27 +266,6 @@ final class StateVisitor: SyntaxVisitor {
         return .visitChildren
     }
 
-    // Both .ready(...) and EditStage.ready(...) name the same case.
-    func call(_ expression: ExprSyntax, named name: String) -> FunctionCallExprSyntax? {
-        if let tuple = expression.as(TupleExprSyntax.self), tuple.elements.count == 1,
-           let item = tuple.elements.first { return call(item.expression, named: name) }
-        guard let invocation = expression.as(FunctionCallExprSyntax.self),
-              invocation.calledExpression.as(MemberAccessExprSyntax.self)?.declName.baseName.text == name
-        else { return nil }
-        return invocation
-    }
-
-    func checkTransition(_ target: String, _ value: ExprSyntax, _ source: Site) {
-        let message: String
-        if target == "EditState.stage", let phase = call(value, named: "ready")?.arguments.first,
-           call(phase.expression, named: "recovering") != nil,
-           !["EditState.enterRecovery", "EditState.restoreInterrupted"].contains(source.scope) {
-            message = "enter recovery through Core.enterRecovery"
-        } else {
-            return
-        }
-        inventory.errors.append("\(source.location): error: \(message) (\(source.scope))")
-    }
 }
 
 func scan(_ path: String, relativeTo root: String, into inventory: Inventory) throws {
