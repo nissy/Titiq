@@ -132,13 +132,20 @@ enum EditStage {
         case .sending(_, let call) where call.dispatch == .started:
             return call.request.kind.changesSession
         case .confirmingUndo, .awaitingReset: return true
-        case .planned: return evidence.outOfStep
+        // A preview starts from a field in step, whatever this operation sent
+        // before it: an undo the converter asks for follows its own answer.
+        case .planned(_, let write):
+            return evidence.outOfStep && write.plan.verification != .undoPreview
         // A conversion's answer waits for its selection to be compared, or
         // for its page to be opened, before it is written. Any other host
         // call comes before a request or after the write (#399).
         case .host(_, _, .checking(.afterSelection), _), .host(_, _, .external, .applyReply):
             return evidence.outOfStep
-        case .writing: return isSplitting
+        // A write that ends with a reset owes it even if the operation retires
+        // inside the call: its answer no longer comes back here (#399).
+        case .writing(_, _, let write, _):
+            if case .reset = write.next { return true }
+            return isSplitting
         case .ready, .host, .preparing, .unprepared, .sending: return false
         }
     }

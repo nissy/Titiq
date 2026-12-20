@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 import Testing
+import TitiqReplyFixture
 @testable import TitiqInput
 
 // Between a converter's answer and its write the session has gone on and the
@@ -12,7 +13,7 @@ struct UnwrittenReplyTests {
     // Each way an answer reaches the field, and where the event falls.
     enum Answer: CaseIterable {
         // Just before the write.
-        case hostCommit, directMode, enter, blockedSplit, tool
+        case hostCommit, directMode, emptied, enter, blockedSplit, tool
         // While the request is with the converter.
         case sentKey, sentEnter
         // As the page the answer names is to open.
@@ -34,6 +35,10 @@ struct UnwrittenReplyTests {
         case .directMode:
             rig.beforeWrite = event
             rig.converter.nextModeReply = scriptedReply(commit: "かり", mode: .direct)
+            try rig.notify(.mode(rig.owner, .direct))
+        case .emptied:
+            // The answer has no text: the mark is to be taken away.
+            rig.beforeWrite = event
             try rig.notify(.mode(rig.owner, .direct))
         case .enter:
             rig.beforeWrite = event
@@ -114,6 +119,7 @@ struct UnwrittenReplyTests {
         try give(answer, rig) { _ in }
         let text = switch answer {
         case .hostCommit, .directMode, .enter, .blockedSplit, .sentEnter, .pageThenCommit: "前かり後"
+        case .emptied: "前後"
         case .tool: "前日本後"
         case .sentKey: "前かりい後"
         case .pageThenMark: "前仮後"
@@ -145,12 +151,66 @@ struct UnwrittenReplyTests {
         #expect(rig.document.text == "前日本語う後" && rig.document.markedText == "う")
     }
 
+    // A whole commit in place of a split ends with a reset. An event inside
+    // the write retires the operation that owed it: the rest must not stay in
+    // the session to be written once more.
+    @Test(arguments: [false, true], [false, true])
+    func anEventInsideTheWriteStillResets(live: Bool, returned: Bool) throws {
+        for interruption in [Interruption.click, .sameField] {
+            let rig = try CoreRig(live: live)
+            try rig.press(.text("かり"))
+            rig.duringSend = { $0.document.secure = true }
+            let event: CoreRig.Hook = { try interrupt($0, interruption) }
+            if returned { rig.afterWrite = event } else { rig.duringWrite = event }
+            try rig.key(.directCommand, scriptedReply("り", commit: "か"))
+            rig.document.secure = false
+            try resume(rig.document, rig)
+            #expect(rig.document.text == "前かり後" && rig.session.reading.isEmpty, "\(interruption)")
+            try rig.press(.text("う"), character: "u")
+            #expect(rig.document.text == "前かりう後" && rig.document.markedText == "う", "\(interruption)")
+        }
+    }
+
+    // An undo the converter asks for and one the user starts preview alike: a
+    // click or a departure resets nothing, and a key goes on as a new one.
+    @Test(arguments: [false, true], [false, true])
+    func anInterruptedPreviewOwesNothing(live: Bool, asked: Bool) throws {
+        let command = try #require(Reply(TitiqImmediateReply(false)).callback)
+        let preview = scriptedReply("にほん", deletion: .init(offset: -2, length: 2))
+        let events: [CoreRig.Hook] = [
+            { try $0.notify(.click($0.owner)) }, { try $0.notify(.deactivate($0.owner)) },
+            { driver in
+                let answer = try driver.press(.text("う"), character: "u")
+                #expect(answer == .consumed)
+            }
+        ]
+        for (index, event) in events.enumerated() {
+            let rig = try CoreRig(live: live)
+            try rig.press(.text("日本"))
+            try rig.press(.enter)
+            rig.clearLog()
+            rig.beforeWrite = event
+            if asked {
+                try rig.key(.other, scriptedReply(callback: command), then: preview)
+            } else {
+                try rig.notify(.reedit(rig.owner), reply: preview)
+            }
+            #expect(!rig.log.contains(.reset), "\(index)")
+            #expect(rig.document.text == (index == 2 ? "前日本う後" : "前日本後"), "\(index)")
+        }
+    }
+
     // Only these change the session: a reply to any other leaves nothing
     // for a departure to undo.
-    @Test func aProbeAPreviewAndAResetLeaveTheSession() {
+    @Test func aProbeAPreviewAndAResetLeaveTheSession() throws {
+        let command = try #require(Reply(TitiqImmediateReply(false)).callback)
+        let first = try #require(DocumentRange(location: 0, length: 1))
+        let selected = try #require(SelectedText(range: first, text: "今"))
+        let row = CandidateAction(list: ListID(1), kind: .submit, category: .conversion, id: 1, value: "今")
         let reading: [Request.Kind] = [.testKey, .resetContext, .prepareUndo(1)]
         let changing: [Request.Kind] = [.key, .submit, .toggleKana, .commitRaw, .turnOn(.hiragana), .turnOff,
-                                        .mode(.hiragana), .undo(1)]
+                                        .mode(.hiragana), .undo(1), .correct(command), .callback(command),
+                                        .candidate(row), .reconvert(selected)]
         #expect(reading.filter { $0.changesSession }.isEmpty)
         #expect(changing.filter { !$0.changesSession }.isEmpty)
     }
