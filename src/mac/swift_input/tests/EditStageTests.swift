@@ -86,14 +86,15 @@ struct EditStageTests {
 
     // A planned write of a reply detaches: the session already went on to
     // what the field will not show (#399). Once written, the field shows it
-    // too. A preview, a redrawn mark and a character Titiq writes itself
-    // changed nothing there.
+    // too. A preview and a redrawn mark changed nothing there. A commit
+    // resets in any case: requests wait while it is written.
     @Test func aWriteOwesWhatItLeftOnTheServer() throws {
         for write in Write.allCases {
             let script = StageScript()
             script.state.committed(nil, undo: try StageScript.committed())
-            if write != .mark && write != .commit { script.state.evidence.reply = scriptedReply("仮") }
-            if write == .repliedMark || write == .repliedCommit { script.state.evidence.fallOutOfStep() }
+            // A commit the application asks for keeps no reply to display.
+            if write == .repliedMark || write == .preview { script.state.evidence.reply = scriptedReply("仮") }
+            if [.repliedMark, .repliedCommit, .preview].contains(write) { script.state.evidence.fallOutOfStep() }
             let plan = try plan(write)
             try #require(script.state.plan(plan, StageScript.context(), then: .finish))
             let planned: Replacement, written: Replacement
