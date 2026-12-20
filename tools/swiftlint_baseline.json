@@ -6,24 +6,6 @@
   "value": 11
  },
  {
-  "file": "src/mac/swift_input/EditProof.swift",
-  "rule": "cyclomatic_complexity",
-  "text": "private func ordinaryDestination(_ plan: WritePlan, client: AnyObject,",
-  "value": 27
- },
- {
-  "file": "src/mac/swift_input/EditProof.swift",
-  "rule": "cyclomatic_complexity",
-  "text": "static func readText(_ client: AnyObject, range: DocumentRange, text: String? = nil,",
-  "value": 11
- },
- {
-  "file": "src/mac/swift_input/EditProof.swift",
-  "rule": "function_body_length",
-  "text": "private func ordinaryDestination(_ plan: WritePlan, client: AnyObject,",
-  "value": 56
- },
- {
   "file": "src/mac/swift_input/Executor.swift",
   "rule": "cyclomatic_complexity",
   "text": "private func execute(_ effect: Effect, _ sender: AnyObject, _ key: Host.Key?) -> Event.Kind {",
@@ -177,7 +159,7 @@
   "file": "src/mac/swift_input/tests/EditProofTests.swift",
   "rule": "file_length",
   "text": "",
-  "value": 994
+  "value": 838
  },
  {
   "file": "src/mac/swift_input/tests/EditProofTests.swift",
@@ -189,7 +171,7 @@
   "file": "src/mac/swift_input/tests/EditProofTests.swift",
   "rule": "type_body_length",
   "text": "struct EditProofTests {",
-  "value": 595
+  "value": 556
  },
  {
   "file": "src/mac/swift_input/tests/GeneratedSequenceTests.swift",

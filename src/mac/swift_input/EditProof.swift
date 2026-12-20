@@ -103,16 +103,35 @@ extension HostAdapter {
     static func readText(_ client: AnyObject, range: DocumentRange, text: String? = nil,
                          knownLength: Int? = nil, stable: () -> Bool) -> TextRead {
         guard stable() else { return .unreadable }
+        if case .finished(let read) = readOnce(client, range.native, stable: stable) { return read }
+        guard let limit = knownLength, limit > 0, limit < range.length,
+              let text, text.utf16.count == range.length else { return .unreadable }
+        return readPieces(client, range: range, text: text, limit: limit, stable: stable)
+    }
+
+    private enum ReadAttempt {
+        case finished(TextRead), noText
+    }
+
+    // One read of exactly this range. Only a steady field that returned no
+    // usable text for it (noText) may be read in pieces. A usable text of
+    // another length is unreadable, and is not read in pieces.
+    private static func readOnce(_ client: AnyObject, _ range: NSRange, stable: () -> Bool) -> ReadAttempt {
         var answer = TitiqReadAnswer.unanswered
-        let actual = TitiqReadText(client, range.native, false, &answer)
+        let actual = TitiqReadText(client, range, false, &answer)
         // A contradiction stands even if the field then changes or cannot
         // be read: it must not turn into an unreadable text.
         let steady = stable()
-        if answer == .contradicted { return .contradicted }
-        guard steady else { return .unreadable }
-        if let actual { return actual.utf16.count == range.length ? .text(actual) : .unreadable }
-        guard let limit = knownLength, limit > 0, limit < range.length,
-              let text, text.utf16.count == range.length else { return .unreadable }
+        if answer == .contradicted { return .finished(.contradicted) }
+        guard steady else { return .finished(.unreadable) }
+        guard let actual else { return .noText }
+        return .finished(actual.utf16.count == range.length ? .text(actual) : .unreadable)
+    }
+
+    // A field that gave no usable text for the whole range is read in pieces of
+    // the length it is known to answer, never splitting a surrogate pair.
+    private static func readPieces(_ client: AnyObject, range: DocumentRange, text: String, limit: Int,
+                                   stable: () -> Bool) -> TextRead {
         let units = Array(text.utf16)
         var parts = ""
         var start = 0
@@ -121,12 +140,8 @@ extension HostAdapter {
             if end < range.length, UTF16.isLeadSurrogate(units[end - 1]) { end -= 1 }
             guard end > start, stable() else { return .unreadable }
             let slice = NSRange(location: range.location + start, length: end - start)
-            var piece = TitiqReadAnswer.unanswered
-            let part = TitiqReadText(client, slice, false, &piece)
-            let steady = stable()
-            if piece == .contradicted { return .contradicted }
-            guard steady else { return .unreadable }
-            guard let part, part.utf16.count == slice.length else { return .unreadable }
+            guard case .finished(let read) = readOnce(client, slice, stable: stable) else { return .unreadable }
+            guard let part = read.string else { return read }
             parts += part
             start = end
         }
@@ -247,27 +262,49 @@ extension HostAdapter {
             return nil
         }
         if let suffix = plan.immediate {
-            guard current(), let raw = Self.queryMark(client), current() else { return nil }
-            let none = NSRange(location: NSNotFound, length: 0)
-            let report = ObservedRange.reportedMark(location: raw.location, length: raw.length)
-            let selection: ObservedRange = suffix.path == .caret ? Self.selected(client) : .forbidden
-            let actual: NSRange
-            if case .value(let value) = selection { actual = value.native } else { actual = none }
-            guard current(), TitiqSplitAllowsImmediate(suffix.path, raw, plan.anchor?.original.native ?? none,
-                                                       actual) else { return nil }
-            return plan.protection == .protected ? .protected(mark: report) :
-                .normal(mark: report, selection: selection)
+            return immediateDestination(plan, suffix, client: client, current: current)
         }
         if plan.recovery != nil { return recoveryDestination(plan, client: client, current: current) }
         if plan.undoRollback != nil {
             return Self.rollbackDestination(plan, client: client, current: current)
         }
         if plan.verification == .continuing {
-            let reported = Self.mark(in: client)
-            guard current(), !EditProof.noMark(reported) else { return nil }
-            return plan.protection == .protected ? .protected(mark: reported)
-                : .normal(mark: reported, selection: .unavailable)
+            return Self.continuingDestination(plan, client: client, current: current)
         }
+        return observedDestination(plan, client: client, current: current)
+    }
+
+    // The rest of a split that does not wait for the host's next report.
+    private func immediateDestination(_ plan: WritePlan, _ suffix: WritePlan.Continuation, client: AnyObject,
+                                      current: () -> Bool) -> Observation? {
+        guard current(), let raw = Self.queryMark(client), current() else { return nil }
+        let none = NSRange(location: NSNotFound, length: 0)
+        let report = ObservedRange.reportedMark(location: raw.location, length: raw.length)
+        let selection: ObservedRange = suffix.path == .caret ? Self.selected(client) : .forbidden
+        let actual: NSRange
+        if case .value(let value) = selection { actual = value.native } else { actual = none }
+        guard current(), TitiqSplitAllowsImmediate(suffix.path, raw, plan.anchor?.original.native ?? none,
+                                                   actual) else { return nil }
+        return plan.protection == .protected ? .protected(mark: report) :
+            .normal(mark: report, selection: selection)
+    }
+
+    // Ordinary typing over a mark that is not reported as ended. A hidden or
+    // failed report does not stop it: some fields answer so while they type.
+    private static func continuingDestination(_ plan: WritePlan, client: AnyObject,
+                                              current: () -> Bool) -> Observation? {
+        let reported = mark(in: client)
+        guard current(), !EditProof.noMark(reported) else { return nil }
+        return plan.protection == .protected ? .protected(mark: reported)
+            : .normal(mark: reported, selection: .unavailable)
+    }
+
+    // Any other write goes only where the field, observed before and after
+    // the check of its target, says the same. A selection is not observed
+    // again: canReplace ends by comparing it once more, with the target or
+    // with the caret the replaced commit left.
+    private func observedDestination(_ plan: WritePlan, client: AnyObject,
+                                     current: () -> Bool) -> Observation? {
         let before = observe(client, current: current)
         let reported: ObservedRange
         let selected: ObservedRange
@@ -276,29 +313,35 @@ extension HostAdapter {
         case .protected(let mark): reported = mark; selected = .forbidden
         case .changed: return nil
         }
-        guard current() else { return nil }
+        guard current(), holdsTarget(plan, reported: reported, selected: selected, client: client, current: current)
+        else { return nil }
+        if case .selection = plan.target { return before }
+        return current() && observe(client, current: current) == before ? before : nil
+    }
+
+    // What the field reported allows the target this write was planned for.
+    // A first write does not wait for an old mark to be reported as ended.
+    private func holdsTarget(_ plan: WritePlan, reported: ObservedRange, selected: ObservedRange,
+                             client: AnyObject, current: () -> Bool) -> Bool {
         switch plan.target {
         case .selection(let span):
             // A re-edited selection is an explicit destination in its own
             // right. An unrelated or unavailable markedRange cannot veto it.
             if plan.verification == .undoPreview, case .value(let mark) = reported, mark.length > 0 {
-                return nil
+                return false
             }
-            guard canReplace(client, plan: plan, span: span, current: current), current() else { return nil }
-            return before
+            return canReplace(client, plan: plan, span: span, current: current) && current()
         case .noMark:
-            guard plan.verification == .initial || EditProof.noMark(reported) else { return nil }
-            if let anchor = plan.anchor, selected != .value(anchor.original) { return nil }
+            guard plan.verification == .initial || EditProof.noMark(reported) else { return false }
+            return plan.anchor.map { selected == .value($0.original) } ?? true
         case .implicitMark(let length):
-            guard case .value(let mark) = reported, length > 0, mark.length == length else { return nil }
+            guard case .value(let mark) = reported else { return false }
+            return length > 0 && mark.length == length
         case .mark(let span):
-            guard span.length > 0, case .value(let observed) = reported else { return nil }
-            if let prior = plan.anchor?.priorSpan {
-                guard verify(client, prior, protection: plan.protection, current: current) == .current
-                else { return nil }
-            } else if span != observed { return nil }
+            guard span.length > 0, case .value(let observed) = reported else { return false }
+            guard let prior = plan.anchor?.priorSpan else { return span == observed }
+            return verify(client, prior, protection: plan.protection, current: current) == .current
         }
-        return current() && observe(client, current: current) == before ? before : nil
     }
 
 }
