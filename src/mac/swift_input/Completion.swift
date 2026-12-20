@@ -41,6 +41,7 @@ extension Core.Reduction {
         }
         let context = call.context
         let kind = call.request.kind
+        if kind.changesSession { core.facts.fallOutOfStep() }
         if !targetValid { return core.discardSession(context) }
         if let original { return approveUndo(reply, of: original, prior, context) }
         if case .testKey = kind, protection == .protected {

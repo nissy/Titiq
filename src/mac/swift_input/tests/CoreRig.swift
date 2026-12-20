@@ -11,7 +11,6 @@ import TitiqReplyFixture
 // client and the product's HostAdapter, the rest is scripted here.
 @MainActor
 final class CoreRig {
-    typealias Key = FakeSession.Input
     enum Failure: Error {
         case unterminated, noKeyAnswer, extraKeyAnswer, missingReply, unusedReply
         case invalidRequest, unauthorizedWrite, unexpectedCommand, noTimer
@@ -61,6 +60,7 @@ final class CoreRig {
     var duringObservation: Hook?
     // After the second query of the selection, or when the read ends early.
     var duringSelectionRead: Hook?
+    var beforeHostCall: Hook?  // As Core compares, recovers or opens something.
     // As Core sends a request: before its context is read.
     var beforeSend: Hook?
     // In the converter, after the reply reached the session.
@@ -228,7 +228,9 @@ final class CoreRig {
             log.append(Action(schedule))
             timer.schedule(schedule)
             run.schedule = schedule
-        case .external, .check, .recover, .prepare: log.append(Action(unscripted: effect))
+        case .external, .check, .recover, .prepare:
+            log.append(Action(unscripted: effect))
+            try once(\.beforeHostCall, in: run)
         }
     }
 }

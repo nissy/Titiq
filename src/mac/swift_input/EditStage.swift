@@ -130,15 +130,22 @@ enum EditStage {
     func needsResetOnDeparture(_ evidence: EditEvidence) -> Bool {
         switch self {
         case .sending(_, let call) where call.dispatch == .started:
-            switch call.request.kind {
-            case .testKey, .resetContext, .prepareUndo: return false
-            case .key, .submit, .toggleKana, .commitRaw, .turnOn, .turnOff, .mode, .correct, .callback,
-                 .candidate, .reconvert, .undo: return true
-            }
+            return call.request.kind.changesSession
         case .confirmingUndo, .awaitingReset: return true
-        case .planned(_, let target):
-            return evidence.reply != nil && target.plan.verification != .undoPreview
-        case .writing: return isSplitting
+        // A preview starts from a field in step, whatever this operation sent
+        // before it: an undo the converter asks for follows its own answer.
+        case .planned(_, let write):
+            return evidence.outOfStep && write.plan.verification != .undoPreview
+        // A conversion's answer waits for its selection to be compared, or
+        // for its page to be opened, before it is written. Any other host
+        // call comes before a request or after the write (#399).
+        case .host(_, _, .checking(.afterSelection), _), .host(_, _, .external, .applyReply):
+            return evidence.outOfStep
+        // A write that ends with a reset owes it even if the operation retires
+        // inside the call: its answer no longer comes back here (#399).
+        case .writing(_, _, let write, _):
+            if case .reset = write.next { return true }
+            return isSplitting
         case .ready, .host, .preparing, .unprepared, .sending: return false
         }
     }

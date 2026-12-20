@@ -218,6 +218,7 @@ extension Core {
     func rollback(_ frame: InputContext, _ original: Committed, disconnected: Bool,
                   replacement: String? = nil) -> Step {
         guard let mark = phase.mark, let span = mark.range else { return finish(frame) }
+        facts.fallOutOfStep()
         let anchor = WriteAnchor(original: span, documentLength: nil, commitCursorOffset: 0,
                                  priorText: mark.text, priorSelection: mark.previousCaret)
         var plan = WritePlan(token: frame.token, ordinal: WriteOrdinal(number()), protection: facts.protection,
