@@ -58,6 +58,7 @@ struct MovedMarkTests {
         let original = try #require(DocumentRange(location: 1, length: 2))
         doc.onTextRead = { [unowned doc] in doc.readable = doc.readSpans.last != original }
         if case .commit = try recovery(rig) { Issue.record("committed the moved mark of an unread original") }
+        #expect(doc.readSpans.contains(original))
         #expect(!doc.readSpans.contains { $0.location == 3 && $0.length == 2 })
     }
 
