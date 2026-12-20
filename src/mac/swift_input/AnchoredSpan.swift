@@ -25,7 +25,13 @@ struct AnchoredSpan: Sendable {
                             && actual.location == (previousCaret?.location ?? range.end))
     }
 
-    // The selection read next to that mark still identifies it.
+    // The selection read next to that mark still identifies it. With a caret
+    // recorded, the rule is not EditProof.identifies: for a mark at this very
+    // range it takes only the caret at its end, the whole range or that
+    // recorded caret, even one outside the range, where identifies takes any
+    // selection inside the range and none outside. An Undo preview asks
+    // identifies only about an offset mark; at its place it reads no
+    // selection. Neither rule contains the other, so they stay apart (#360).
     func identified(_ actual: DocumentRange, selection: DocumentRange) -> Bool {
         guard let previousCaret else {
             return EditProof.identifies(range, mark: actual, selection: selection, previousCaret: nil)

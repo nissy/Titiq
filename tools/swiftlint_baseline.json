@@ -54,36 +54,6 @@
   "value": 17
  },
  {
-  "file": "src/mac/swift_input/Undo.swift",
-  "rule": "cyclomatic_complexity",
-  "text": "func undoWritten(_ plan: WritePlan, _ outcome: WriteOutcome, _ frame: InputContext,",
-  "value": 12
- },
- {
-  "file": "src/mac/swift_input/Undo.swift",
-  "rule": "cyclomatic_complexity",
-  "text": "private static func checkUndoMark(_ client: AnyObject, text: String, range: DocumentRange,",
-  "value": 17
- },
- {
-  "file": "src/mac/swift_input/Undo.swift",
-  "rule": "function_body_length",
-  "text": "private static func checkUndoMark(_ client: AnyObject, text: String, range: DocumentRange,",
-  "value": 53
- },
- {
-  "file": "src/mac/swift_input/Undo.swift",
-  "rule": "function_parameter_count",
-  "text": "func undoWritten(_ plan: WritePlan, _ outcome: WriteOutcome, _ frame: InputContext,",
-  "value": 6
- },
- {
-  "file": "src/mac/swift_input/Undo.swift",
-  "rule": "function_parameter_count",
-  "text": "private static func checkUndoMark(_ client: AnyObject, text: String, range: DocumentRange,",
-  "value": 8
- },
- {
   "file": "src/mac/swift_input/tests/CoreTests.swift",
   "rule": "cyclomatic_complexity",
   "text": "private func send(_ kind: Request.Kind, pending: inout [Reply], input: FakeSession.Input?) throws -> Reply {",

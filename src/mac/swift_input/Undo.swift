@@ -9,6 +9,36 @@ struct UndoMarkResult: Equatable, Sendable {
     var inferredCaret: DocumentRange?
 }
 
+// The preview as it was written, and the caret an offset mark may start at:
+// the commit's, if the field reported its old mark there before the write, or
+// the one inferred when the preview was checked. It proves no place.
+private struct UndoPreview {
+    let range: DocumentRange
+    let text: String
+    let cursor: MarkedRange
+    let previousCaret: DocumentRange?
+}
+
+// The commit the preview takes back.
+private struct UndoneCommit {
+    let text: String
+    let caret: DocumentRange
+}
+
+// What the field reported when the preview was found. The mark, or with no
+// mark the selection, must stay the same while the text is read; an offset
+// mark's selection is compared once more after it. `inferred` is made from
+// the report of an offset mark.
+private struct UndoSight {
+    let report: ObservedRange
+    let selection: ObservedRange?
+    let inferred: DocumentRange?
+    var marked: Bool {
+        guard case .value(let mark) = report else { return false }
+        return mark.length > 0
+    }
+}
+
 extension HostAdapter {
     // CheckUndoMark. Only a changed report matching the old caret or the
     // verified new end can identify an offset mark. Read at the original
@@ -20,70 +50,86 @@ extension HostAdapter {
               case .mark(let text, let cursor) = plan.action else { return .init() }
         let previous: DocumentRange?
         if case .normal(.value(let old), _) = before, old == prior { previous = prior } else { previous = nil }
-        return checkUndoMark(client, text: text, range: range, cursor: cursor,
-                             previous: previous, committed: original, caret: prior,
-                             current: current)
+        return checkUndoMark(client, UndoPreview(range: range, text: text, cursor: cursor, previousCaret: previous),
+                             of: UndoneCommit(text: original, caret: prior), current: current)
     }
 
-    private static func checkUndoMark(_ client: AnyObject, text: String, range: DocumentRange,
-                                      cursor: MarkedRange, previous: DocumentRange?,
-                                      committed: String, caret: DocumentRange,
+    private static func checkUndoMark(_ client: AnyObject, _ preview: UndoPreview, of commit: UndoneCommit,
                                       current: () -> Bool) -> UndoMarkResult {
-        guard current() else { return .init() }
-        let report = mark(in: client)
-        guard current() else { return .init() }
-        let marked: Bool
-        var inferred: DocumentRange?
-        var selection: ObservedRange?
-        if case .value(let actual) = report, actual.length > 0 {
-            marked = true
-            guard actual.length == range.length else { return .init() }
-            if actual.location != range.location {
-                guard actual.location == previous?.location || actual.location == range.end else { return .init() }
-                inferred = DocumentRange(location: actual.location, length: 0)
-                guard case .value(let selected) = Self.selected(client), current() else {
-                    return .init(inferredCaret: inferred)
-                }
-                guard EditProof.identifies(range, mark: actual, selection: selected,
-                                           previousCaret: previous) else { return .init() }
-                selection = .value(selected)
-            }
-        } else {
-            marked = false
-            guard case .value(let anchor) = selected(client), current(), anchor.length == 0,
-                  anchor.location == range.end || anchor.location == range.location + cursor.location
-            else { return .init() }
-            selection = .value(anchor)
+        let sight: UndoSight
+        switch findPreview(client, preview, current: current) {
+        case .found(let value): sight = value
+        case .lost(let result): return result
         }
         func stable() -> Bool {
             guard current() else { return false }
-            if marked { return mark(in: client) == report && current() }
-            return selected(client) == selection && current()
+            if sight.marked { return mark(in: client) == sight.report && current() }
+            return selected(client) == sight.selection && current()
         }
-        let read = readText(client, range: range, text: text,
-                            knownLength: committed.utf16.count, stable: stable)
+        let read = readText(client, range: preview.range, text: preview.text,
+                            knownLength: commit.text.utf16.count, stable: stable)
         if read == .contradicted { return .init() }
-        let actual = read.string
-        if let inferred {
-            guard actual != nil, current(), selected(client) == selection, stable() else {
+        if let inferred = sight.inferred {
+            guard read.string != nil, current(), selected(client) == sight.selection, stable() else {
                 return .init(inferredCaret: inferred)
             }
         }
-        guard let actual else {
+        guard let actual = read.string else {
             // Some clients withhold the marked substring. An exact, stable
             // mark still acknowledges the edit but cannot authorize rollback.
-            return .init(accepted: marked && stable())
+            return .init(accepted: sight.marked && stable())
         }
-        guard actual.utf16.elementsEqual(text.utf16) else {
-            return .init(onFailure: marked ? actual : nil)
+        return judge(actual, sight, preview, of: commit)
+    }
+
+    private enum Finding {
+        case found(UndoSight), lost(UndoMarkResult)
+    }
+
+    // Where the preview may be, before its text is read: at a mark, at its
+    // place or at a reported offset, or with no mark, by a caret it could leave.
+    private static func findPreview(_ client: AnyObject, _ preview: UndoPreview, current: () -> Bool) -> Finding {
+        let range = preview.range
+        guard current() else { return .lost(.init()) }
+        let report = mark(in: client)
+        guard current() else { return .lost(.init()) }
+        guard case .value(let actual) = report, actual.length > 0 else {
+            guard case .value(let caret) = selected(client), current(), caret.length == 0,
+                  caret.location == range.end || caret.location == range.location + preview.cursor.location
+            else { return .lost(.init()) }
+            return .found(UndoSight(report: report, selection: .value(caret), inferred: nil))
         }
-        if !marked && selection == .value(caret) {
-            if text.utf16.elementsEqual(committed.utf16) { return .init(onFailure: actual) }
-            if text.utf16.starts(with: committed.utf16) || committed.utf16.starts(with: text.utf16) {
+        guard actual.length == range.length else { return .lost(.init()) }
+        if actual.location == range.location {
+            return .found(UndoSight(report: report, selection: nil, inferred: nil))
+        }
+        guard actual.location == preview.previousCaret?.location || actual.location == range.end else {
+            return .lost(.init())
+        }
+        let inferred = DocumentRange(location: actual.location, length: 0)
+        guard case .value(let selection) = selected(client), current() else {
+            return .lost(.init(inferredCaret: inferred))
+        }
+        guard EditProof.identifies(range, mark: actual, selection: selection, previousCaret: preview.previousCaret)
+        else { return .lost(.init()) }
+        return .found(UndoSight(report: report, selection: .value(selection), inferred: inferred))
+    }
+
+    // What the text read there decides: whether the preview was accepted,
+    // and, apart from that, which text a rollback may put back over it.
+    private static func judge(_ actual: String, _ sight: UndoSight, _ preview: UndoPreview,
+                              of commit: UndoneCommit) -> UndoMarkResult {
+        guard actual.utf16.elementsEqual(preview.text.utf16) else {
+            return .init(onFailure: sight.marked ? actual : nil)
+        }
+        if !sight.marked && sight.selection == .value(commit.caret) {
+            if preview.text.utf16.elementsEqual(commit.text.utf16) { return .init(onFailure: actual) }
+            if preview.text.utf16.starts(with: commit.text.utf16)
+                || commit.text.utf16.starts(with: preview.text.utf16) {
                 return .init()
             }
         }
-        return .init(accepted: true, onFailure: committed, inferredCaret: inferred)
+        return .init(accepted: true, onFailure: commit.text, inferredCaret: sight.inferred)
     }
 
     // An expired ID or a failed UNDO requires the *same* acceptance check
@@ -93,9 +139,10 @@ extension HostAdapter {
         guard let (original, cursor) = plan.undoRollback, let anchor = plan.anchor,
               let preview = anchor.priorText, case .commit(let replacement) = plan.action
         else { return nil }
-        let state = checkUndoMark(client, text: preview, range: anchor.original, cursor: cursor,
-                                  previous: anchor.priorSelection, committed: original.text,
-                                  caret: original.caret, current: current)
+        let shown = UndoPreview(range: anchor.original, text: preview, cursor: cursor,
+                                previousCaret: anchor.priorSelection)
+        let state = checkUndoMark(client, shown, of: UndoneCommit(text: original.text, caret: original.caret),
+                                  current: current)
         guard let fallback = state.onFailure, fallback.utf16.elementsEqual(replacement.utf16),
               current() else { return nil }
         return .normal(mark: .unavailable, selection: .unavailable)
@@ -119,20 +166,22 @@ extension Core {
                      .afterPreview, frame)
     }
 
-    func undoWritten(_ plan: WritePlan, _ outcome: WriteOutcome, _ frame: InputContext,
-                     then next: FollowUp, original: Committed?, receipt: AppliedCommit?) -> Step {
-        if plan.undoRollback != nil {
-            if let receipt {
-                commitApplied(receipt)
-                releasePresentation()
-            } else if var mark = phase.mark {
-                mark.anchored = true
-                mark.releaseOriginal()
-                recover(mark)
-            }
-            if case .reset = next { return discardSession(frame) }
-            return finish(frame)
+    // The text a failed Undo puts back was written (the commit, or what the
+    // field showed instead), or the mark stays for recovery.
+    func rollbackWritten(_ frame: InputContext, then next: FollowUp, receipt: AppliedCommit?) -> Step {
+        if let receipt {
+            commitApplied(receipt)
+            releasePresentation()
+        } else if var mark = phase.mark {
+            mark.anchored = true
+            mark.releaseOriginal()
+            recover(mark)
         }
+        if case .reset = next { return discardSession(frame) }
+        return finish(frame)
+    }
+
+    func undoWritten(_ outcome: WriteOutcome, _ frame: InputContext, original: Committed?) -> Step {
         guard outcome.attempted, var mark = phase.mark, let original else {
             return finish(frame)
         }

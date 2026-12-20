@@ -227,9 +227,8 @@ extension Core {
         if outcome == .protectionChanged, let step = planAgain(plan, frame, then: next) { return step }
         if let step = recoveryWritten(plan, outcome, frame, receipt: receipt) { return step }
         if case .cursor = frame.trigger { return finish(frame) }
-        if plan.verification == .undoPreview || plan.undoRollback != nil {
-            return undoWritten(plan, outcome, frame, then: next, original: original, receipt: receipt)
-        }
+        if plan.undoRollback != nil { return rollbackWritten(frame, then: next, receipt: receipt) }
+        if plan.verification == .undoPreview { return undoWritten(outcome, frame, original: original) }
         if let step = splitWritten(plan, outcome, frame, then: next) { return step }
         guard outcome == .confirmed || outcome == .insertedAtEnd || outcome == .unlocatedPrefix else {
             // The permit publishes the offered mark before setMarkedText. An
