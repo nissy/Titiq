@@ -134,30 +134,34 @@ extension Core.Reduction {
 
     private func key(_ target: Owner, _ key: KeyKind, _ now: UInt64, modifier: Bool) -> Step {
         let trigger: Trigger = modifier ? .modifier(key) : .key(key)
-        if admission.busy {
-            if modifier || (key == .unmapped && !core.hasRemainder && !admission.splitting) {
-                if !modifier { core.advanceContext() }
-                return .finish(.passThrough)
-            }
-            if !admission.blocksServer && core.hasRemainder { return .finish(.consumed) }
-            let unwritten = key == .unmapped ? .none : admission.unwritten
-            let next = beginReplacement()
-            if case .endsFirst = unwritten { return core.endUnwritten(start(target, trigger, now)) }
-            switch next {
-            case .decline: return .finish(.passThrough)
-            case .proceed: break
-            case .reset, .detach:
-                if case .goesOn = unwritten { break }
-                let context = start(target, trigger, now)
-                context.disposition = .passThrough
-                if case .detach = next { return detachUnfinishedEdit(context) }
-                return detachAfterInterruption(context)
-            }
-        }
+        if admission.busy, let answer = overtake(target, key, now, trigger, modifier: modifier) { return answer }
         let context = start(target, trigger, now)
         if key != .kana && key != .eisu && !modifier { core.cancelTap() }
         if key == .unmapped && !core.hasRemainder { return core.delegate(context) }
         return core.observe(context)
+    }
+
+    // A key while an operation is under way. Nil once that operation retired
+    // and the key begins as usual.
+    private func overtake(_ target: Owner, _ key: KeyKind, _ now: UInt64, _ trigger: Trigger,
+                          modifier: Bool) -> Step? {
+        if modifier || (key == .unmapped && !core.hasRemainder && !admission.splitting) {
+            if !modifier { core.advanceContext() }
+            return .finish(.passThrough)
+        }
+        if !admission.blocksServer && core.hasRemainder { return .finish(.consumed) }
+        let unwritten = key == .unmapped ? .none : admission.unwritten
+        let next = beginReplacement()
+        switch (unwritten, next) {
+        case (_, .decline): return .finish(.passThrough)
+        case (.endsFirst, _): return core.endUnwritten(start(target, trigger, now))
+        case (_, .proceed), (.goesOn, _): return nil
+        case (.none, .reset), (.none, .detach):
+            let context = start(target, trigger, now)
+            context.disposition = .passThrough
+            if case .detach = next { return detachUnfinishedEdit(context) }
+            return detachAfterInterruption(context)
+        }
     }
 }
 
