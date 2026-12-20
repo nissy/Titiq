@@ -579,7 +579,7 @@ a `textarea`; those ending in `E` a `div` with `contenteditable` and
 | `QAWMoveE` | `n`, then the page puts X before the composition; `ihonn`, Space, Return | X日本 | #264: does Titiq write over a mark that the page moved? |
 | `QAWMoveT` | the same in a `textarea` | X日本 | #264, observed only: WebKit may end the composition instead |
 | `QAWLeave{A,C,D}{T,E}` | the page holds 前後 with the caret between; `kyou`; (A) Finder and back, Right; (C) Finder and back, a click below the text; (D) the click at once; `i`, Return | い before 後; with live conversion the whole converted again | #284: does a key typed after the caret leaves a composition that stays replace it? |
-| `QAWHoldCand{T,E}`, `QAWHoldReturn{T,E}`, `QAWHoldUndo{T,E}` | as `QASplit` up to Ctrl+N; then Space and Return, Finder and back then Return, or Return, Kana twice and Return | 今日はいい天気, or the candidate shown; `hold-words.txt` says 今日は stays once and Undo was asked for | #283 with the first half held: candidate change, return to the field, Undo |
+| `QAWHoldCand{T,E}`, `QAWHoldReturn{T,E}`, `QAWHoldUndo{T,E}` | as `QASplit` up to Ctrl+N; then Space and Return, Finder and back then Return, or Return, Kana twice and Return | 今日はいい天気, or the candidate shown; `hold-words.txt` says that 今日は stays once, that the first half was held (`held=3`) and that Undo was asked for | #283 with the first half held: candidate change, return to the field, Undo |
 
 A page writes no text anywhere. Its title, which is the window's name,
 reports only events: an update number, focus, whether it is composing, the

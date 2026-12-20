@@ -745,6 +745,8 @@ HTML
   # #283 with the first half held (held=3): a candidate change of the rest,
   # a return from Finder and Undo of the last commit. The first half stays
   # once: prefix=once, else lost or doubled.
+  # Whether a line of this document's trace holds $1.
+  traced() { awk -v d=$label -v p="$1" '$3 == "doc" {f = $4 == d} f && $0 ~ p {n = 1} END {exit !n}' "$trace"; }
   hold_word() {
     local n
     if [[ $observed == *今日は*今日は* ]]; then n=doubled
@@ -752,6 +754,9 @@ HTML
     else n=lost; fi
     print -r -- "$label prefix=$n" >> "$OUT/hold-words.txt"
     [[ $n == once ]] || result=3
+    # Without held=3 nothing of #283 was tested, whatever the text.
+    traced 'held=3 ' && n=3 || { n=none; result=3; }
+    print -r -- "$label held=$n" >> "$OUT/hold-words.txt"
   }
   for field in T E; do
     web_open QAWHoldReturn$field
@@ -787,7 +792,7 @@ HTML
     # trace tells whether it was asked for, and the screenshot what is marked.
     expect_text undone 今日はいい天気
     display_shot
-    if awk -v d=$label '$3 == "doc" {f = $4 == d} f && /step send .*kind=undo / {n = 1} END {exit !n}' "$trace"; then
+    if traced 'step send .*kind=undo '; then
       print -r -- "$label undo=asked" >> "$OUT/hold-words.txt"
     else
       print -r -- "$label undo=none" >> "$OUT/hold-words.txt"; result=3

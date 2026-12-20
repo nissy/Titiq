@@ -4,12 +4,13 @@
 # #331: what is learned after a commit and then Delete. For each reading, in
 # documents of its own: the first candidate, another one committed, the
 # step, then the first candidate again. learned = the committed one came
-# first, forgotten = the first one again, which says "taken back" only
-# for a reading that the keep step learns.
+# first, forgotten = the first one again, and then the same
+# pick is committed with nothing after it: control=learned shows that the step
+# made the difference.
 (( ${+functions[observe]} )) || exit 2  # Only from split_textedit.zsh, in the VM.
 print -rn -- 貼 | LC_ALL=en_US.UTF-8 /usr/bin/pbcopy
 learn() {
-  local reading=$1 how=$2 base picked committed step_done again
+  local reading=$1 how=$2 base picked committed step_done again pasted=''
   open_doc "QALearn-$how"; trace_mark "QALearn-$how"
   press $reading; press space; look base; base=$observed
   press space; press space; look picked; picked=$observed
@@ -18,7 +19,7 @@ learn() {
     keep) ;;
     delete) press delete ;;
     ctrlDelete) press ctrlDelete ;;
-    paste) press paste; look pasted; press delete ;;
+    paste) press paste; look pasted; pasted=$observed; press delete ;;
     click) phase=learn-click; /usr/bin/open -a Finder; editor finder; sleep 1
            /usr/bin/open -a TextEdit; editor ready; editor clickEnd; press delete ;;
   esac
@@ -29,13 +30,22 @@ learn() {
     click) step_done='' ;;
     *) step_done=$picked ;;
   esac
-  [[ $observed == "$step_done" && $committed == "$picked" ]] || { note "$how result=unusable"; press return; return 0; }
+  [[ $observed == "$step_done" && $committed == "$picked" && ( $how != paste || $pasted == "${picked}貼" ) ]] || { note "$how result=unusable"; press return; return 0; }
   open_doc "QALearn-$how-2"; trace_mark "QALearn-$how-2"
   press $reading; press space; look again; again=$observed
   if [[ $base == $picked ]]; then again=unusable
   elif [[ $again == $picked ]]; then again=learned
   elif [[ $again == $base ]]; then again=forgotten; fi
   note "$how result=$again"
+  [[ $again == forgotten ]] || { press return; return 0; }
+  # The control: the same pick with nothing after it must be learned.
+  press space; press space; look control; note "$how control=$observed"
+  [[ $observed == "$picked" ]] || { note "$how control=unusable"; press return; return 0; }
+  press return
+  open_doc "QALearn-$how-3"; trace_mark "QALearn-$how-3"
+  press $reading; press space; look controlled
+  if [[ $observed == "$picked" ]]; then note "$how control=learned"
+  else note "$how control=not-learned"; fi
   press return
 }
 # 効果 and the like: the pick is another kanji in each, so the steps compare.

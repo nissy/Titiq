@@ -29,11 +29,14 @@ struct RunTests {
     // field (seen on the virtual Mac, #297). The key wins: the correction
     // sends and writes nothing. It came in the read of the selection, mostly,
     // and of the mark; the last read is the one nothing else follows.
-    enum Read: CaseIterable { case selection, last }
+    enum Read: CaseIterable { case mark, selection, last }
 
-    @Test(arguments: [false, true], [(Read.selection, false), (.selection, true), (.last, false), (.last, true)])
-    func aKeyOvertakesTheDueCorrection(live: Bool, place: (read: Read, ending: Bool)) throws {
-        let ending = place.ending
+    @Test(arguments: [false, true], Read.allCases)
+    func aKeyOvertakesTheDueCorrection(live: Bool, read: Read) throws {
+        for ending in [false, true] { try overtake(live, read, ending: ending) }
+    }
+
+    private func overtake(_ live: Bool, _ read: Read, ending: Bool) throws {
         let rig = try CoreRig(live: live)
         try rig.key(.character, scriptedReply("にほん", callback: .init(
             action: .correction, generation: 10, reading: "にほん", delayMilliseconds: 10), live: live))
@@ -41,12 +44,15 @@ struct RunTests {
         rig.clearLog()
         var inner: Disposition?
         let press: CoreRig.Hook = { inner = try $0.press(ending ? .enter : .text("い"), character: "i") }
-        if place.read == .last { rig.duringObservation = press } else {
-            let document = rig.document
-            document.onSelectedRangeRead = { [unowned document, unowned rig] in
-                document.onSelectedRangeRead = nil
-                do { try press(rig) } catch { Issue.record(error) }
-            }
+        let document = rig.document
+        let once: () -> Void = { [unowned document, unowned rig] in
+            (document.onMarkRead, document.onSelectedRangeRead) = (nil, nil)
+            do { try press(rig) } catch { Issue.record(error) }
+        }
+        switch read {
+        case .mark: document.onMarkRead = once
+        case .selection: document.onSelectedRangeRead = once
+        case .last: rig.duringObservation = press
         }
         try rig.fireTimer()
         let typed = ending ? "にほん" : "にほんい"

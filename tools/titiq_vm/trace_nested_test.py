@@ -57,12 +57,18 @@ class NestedTest(unittest.TestCase):
     lines = NESTED.splitlines()
     lines[7:7] = ['9 6 imk.handleEvent', '9 6 event key field=1',
                   '9 6 step finish consumed field=1']
-    _, found, _ = trace_nested.nested(lines)
+    lines = lines[:1] + [
+        f'9 {n} ' + line.split(' ', 2)[2] for n, line in enumerate(lines[1:], 1)]
+    _, found, lost = trace_nested.nested(lines)
+    self.assertEqual(lost, 0)
     self.assertEqual([key[-2] for key in found], ['host.selection'] * 2)
     self.assertEqual([count for count, _ in found.values()], [2, 2])
 
   def test_a_run_without_an_end_is_reported(self):
-    lines = [x for x in IN_ORDER.splitlines() if not x.startswith('9 6')]
+    self.assertEqual(trace_nested.nested(IN_ORDER.splitlines()[:6])[2], 1)
+
+  def test_a_missing_line_is_reported(self):
+    lines = [x for x in IN_ORDER.splitlines() if not x.startswith('9 4')]
     self.assertEqual(trace_nested.nested(lines)[2], 1)
 
   def test_another_process_starts_afresh(self):

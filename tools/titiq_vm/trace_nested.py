@@ -9,7 +9,8 @@ A line reads: count, first serial, document, "arrived" (an IMK call) or "ran"
 run waited for, the call into the application open then, and "issued" once the
 write had been issued. One key is both: an arrival and a run. A trace stops
 under protection, so no line is no proof that nothing nested; and a run whose
-end was lost makes the later ones look nested, so the totals are unknown then.
+end was lost makes the later ones look nested, so the totals are unknown when
+a run has no end or a serial is missing.
 """
 
 import sys
@@ -22,10 +23,14 @@ ENDS = frozenset(['finish', 'idle', 'openEmptyWordRegister'])
 
 
 def nested(lines):
-  """Returns the runs, {what nested: (count, first serial)} and runs left."""
+  """Returns the runs, {what nested: (count, first serial)} and what was lost.
+
+  Lost are runs without an end and gaps in the serials, whose lines are gone.
+  """
   # A run: its event, the step it waits for, whether its write was issued and
   # the open call into the application.
   runs, found, stack, document, process, lost = 0, {}, [], '-', None, 0
+  last = None
 
   def note(how, name, serial):
     event, waits, issued, host = stack[-1]
@@ -44,7 +49,10 @@ def nested(lines):
       continue
     if words[0] != process:
       lost += len(stack)
-      process, stack = words[0], []
+      process, stack, last = words[0], [], None
+    if last is not None and int(serial) != last + 1:
+      lost += 1
+    last = int(serial)
     if word.startswith('imk.'):
       if stack and stack[-1][1]:
         note('arrived', word, serial)
@@ -79,7 +87,7 @@ def main():
       totals[key[1]] += count
     words = ' '.join(
         f'{how}={"unknown" if left else n}' for how, n in totals.items())
-    print(f'{path}: runs={runs} {words} unfinished={left}')
+    print(f'{path}: runs={runs} {words} lost={left}')
     for key, (count, first) in found.items():
       print(f'  {count} {first}', ' | '.join(key))
 
