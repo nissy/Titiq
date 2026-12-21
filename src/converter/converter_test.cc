@@ -77,6 +77,7 @@
 #include "prediction/predictor.h"
 #include "prediction/predictor_interface.h"
 #include "prediction/result.h"
+#include "prediction/user_history_storage.h"
 #include "protocol/commands.pb.h"
 #include "protocol/config.pb.h"
 #include "protocol/user_dictionary_storage.pb.h"
@@ -4961,6 +4962,45 @@ TEST_F(ConverterTest, VerifiedSuggestionRejectsAmbiguousNativeSplit) {
   EXPECT_EQ(seen->suggestion_view_calls, 0);
   EXPECT_EQ(seen->committed_key, "あ");
   EXPECT_EQ(seen->committed_value, "甲乙");
+}
+
+TEST_F(ConverterTest, UnprovenSuggestionKeepsPredictorUndo) {
+  ASSERT_OK_AND_ASSIGN(
+      auto modules,
+      engine::Modules::Create(std::make_unique<testing::MockDataManager>()));
+  auto recorder = std::make_unique<SuggestionLearningRecordingRewriter>();
+  auto* seen = recorder.get();
+  auto converter = CreateConverter(std::move(modules), std::move(recorder),
+                                   DEFAULT_PREDICTOR);
+  ASSERT_TRUE(converter->Wait());
+
+  const auto frequency = [&] {
+    const auto entry =
+        converter->modules().GetUserHistoryStorage().Lookup("あおぞら", "碧宙");
+    return entry && !entry->removed() ? entry->suggestion_freq() : 0;
+  };
+  const auto before = frequency();
+  // The selected spelling is absent from the normal conversion dictionary.
+  Segments segments;
+  AddSuggestionCandidate(&segments, "あお", "あおぞら", "碧宙");
+  converter->FinishConversion(MakeSuggestionLearningProbeRequest("あお"),
+                              &segments);
+  EXPECT_EQ(seen->prepare_calls, 1);
+  EXPECT_EQ(seen->suggestion_view_calls, 0);
+  EXPECT_EQ(seen->finish_calls, 1);
+  ASSERT_EQ(segments.history_segments_size(), 1);
+  const Segment& committed = segments.history_segment(0);
+  EXPECT_EQ(committed.key(), "あお");
+  EXPECT_EQ(committed.candidate(0).key, "あおぞら");
+  EXPECT_EQ(committed.candidate(0).value, "碧宙");
+  const uint64_t id = segments.revert_id();
+  ASSERT_NE(id, 0);
+  ASSERT_TRUE(converter->predictor().HasLearningRevert(id));
+  EXPECT_GT(frequency(), before);
+  converter->RevertConversion(&segments, /*revert_all=*/true);
+  EXPECT_EQ(frequency(), before);
+  EXPECT_EQ(segments.revert_id(), 0);
+  EXPECT_FALSE(converter->predictor().HasLearningRevert(id));
 }
 
 TEST_F(ConverterTest, VerifiedSuggestionDoesNotGuessUnknownBoundaries) {

@@ -45,6 +45,7 @@
 #include <set>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #include "absl/log/check.h"
@@ -3267,6 +3268,84 @@ TEST_F(EngineConverterTest, PredictIsNotCalledInPredictionState) {
   EXPECT_CALL(*mock_converter, PrependCandidates(_, _, _))
       .WillOnce(SetArgPointee<2>(segments));
   EXPECT_TRUE(converter.Predict(*composer_));
+}
+
+TEST_F(EngineConverterTest, SuggestionLearningEligibilitySurvivesFocus) {
+  composer_->InsertCharacterPreedit("あい");
+  const Context& context = Context::default_instance();
+  for (const auto& [mixed, zero_query] :
+       {std::pair{false, false}, std::pair{true, false},
+        std::pair{false, true}}) {
+    request_->set_mixed_conversion(mixed);
+    request_->set_zero_query_suggestion(zero_query);
+    for (bool focus : {false, true}) {
+      SCOPED_TRACE(::testing::Message()
+                   << mixed << '/' << zero_query << '/' << focus);
+      auto mock = std::make_shared<MockConverter>();
+      EngineConverter converter(mock, request_, config_);
+      Segments suggestions;
+      AddSegmentWithSingleCandidate(&suggestions, "あい", "愛");
+      EXPECT_CALL(*mock, StartPrediction(_, _))
+          .WillOnce(DoAll(SetArgPointee<1>(suggestions), Return(true)));
+      ASSERT_TRUE(converter.Suggest(*composer_, context));
+      EXPECT_CALL(*mock, FinishConversion(_, _))
+          .WillOnce([&](const ConversionRequest& request, Segments* segments) {
+            const auto& options = request.options();
+            EXPECT_EQ(options.enable_verified_suggestion_segment_learning,
+                      !mixed && !zero_query);
+            segments->clear_conversion_segments();
+          });
+      if (focus) {
+        EXPECT_CALL(*mock, FocusSegmentValue(_, 0, 0)).WillOnce(Return(true));
+        ASSERT_TRUE(converter.FocusSuggestionCandidateWithoutPrediction(0));
+        EXPECT_CALL(*mock, CommitConversionSegments(_, _))
+            .WillOnce(Return(true));
+        EXPECT_EQ(converter.Commit(*composer_, context),
+                  EngineConverter::ConversionCommit::kCommitted);
+      } else {
+        EXPECT_CALL(*mock, CommitSegmentValue(_, 0, 0)).WillOnce(Return(true));
+        size_t consumed = 0;
+        EXPECT_EQ(
+            converter.CommitSuggestionById(0, *composer_, context, &consumed),
+            EngineConverter::SuggestionCommit::kCommitted);
+      }
+      commands::Output output;
+      converter.FillOutput(*composer_, &output);
+      EXPECT_EQ(output.result().value(), "愛");
+    }
+  }
+}
+
+TEST_F(EngineConverterTest, ReplacedPredictionDropsSuggestionLearning) {
+  auto mock = std::make_shared<MockConverter>();
+  EngineConverter converter(mock, request_, config_);
+  composer_->InsertCharacterPreedit("あい");
+  const auto& context = Context::default_instance();
+  Segments suggestions;
+  AddSegmentWithSingleCandidate(&suggestions, "あい", "愛");
+  EXPECT_CALL(*mock, StartPrediction(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(suggestions), Return(true)));
+  ASSERT_TRUE(converter.Suggest(*composer_, context));
+  EXPECT_CALL(*mock, FocusSegmentValue(_, 0, 0)).WillRepeatedly(Return(true));
+  ASSERT_TRUE(converter.FocusSuggestionCandidateWithoutPrediction(0));
+
+  Segments expanded;
+  AddSegmentWithSingleCandidate(&expanded, "あい", "藍");
+  EXPECT_CALL(*mock, StartPredictionWithPreviousSuggestion(_, _, _))
+      .WillOnce(DoAll(SetArgPointee<2>(expanded), Return(true)));
+  converter.CandidateNext(*composer_);
+  EXPECT_CALL(*mock, CommitConversionSegments(_, _)).WillOnce(Return(true));
+  EXPECT_CALL(*mock, FinishConversion(_, _))
+      .WillOnce([](const ConversionRequest& request, Segments* segments) {
+        EXPECT_FALSE(
+            request.options().enable_verified_suggestion_segment_learning);
+        segments->clear_conversion_segments();
+      });
+  EXPECT_EQ(converter.Commit(*composer_, context),
+            EngineConverter::ConversionCommit::kCommitted);
+  commands::Output output;
+  converter.FillOutput(*composer_, &output);
+  EXPECT_EQ(output.result().value(), "藍");
 }
 
 TEST_F(EngineConverterTest, CommitSuggestionByIndex) {

@@ -614,6 +614,7 @@ mozc_cc_library(
     srcs = [
         "converter.cc",
         "romaji_typing_correction.cc",
+        "suggestion_learning.cc",
     ],
     hdrs = [
         "converter.h",
@@ -699,6 +700,7 @@ mozc_cc_test(
         "//prediction:predictor",
         "//prediction:predictor_interface",
         "//prediction:result",
+        "//prediction:user_history_storage",
         "//protocol:commands_cc_proto",
         "//protocol:config_cc_proto",
         "//protocol:user_dictionary_storage_cc_proto",

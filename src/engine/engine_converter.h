@@ -471,6 +471,7 @@ class EngineConverter : public EngineConverterInterface {
   // conversion segments.
   bool IsFullSentenceCandidateSelected() const;
 
+  bool CanLearnSuggestionSegments() const;
   SuggestionCommit CommitSuggestionInternal(const composer::Composer& composer,
                                             const commands::Context& context,
                                             size_t* consumed_key_size);
