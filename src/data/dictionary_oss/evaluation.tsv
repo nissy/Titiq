@@ -258,7 +258,7 @@ FAILED:	きこう	機構	Conversion Expected 9	貴行	2.28.4990
 OK:	へんしんまち	返信待ち	Conversion Expected	返信待ち	2.32.5981
 OK:	ゆうせんでもむせんでも	優先でも無線でも	Conversion Expected	優先でも無線でも	2.32.5981
 OK:	さぶすく	サブスク	Conversion Expected	サブスク	2.28.5000
-FAILED:	かたがこる	方がこる	Conversion Match	肩が	2.32.5981
+OK:	かたがこる	肩がこる	Conversion Match	肩が	3.33.6153
 OK:	ばうんしゃ	馬運車	Conversion Expected	馬運車	2.28.5000
 OK:	しんしょかいふうざい	信書開封罪	Conversion Expected	信書開封罪	2.28.5000
 OK:	あいしんかくら	愛新覚羅	Conversion Expected	愛新覚羅	2.28.5000
@@ -283,7 +283,7 @@ OK:	ごひゃくえんさつ	五百円紙幣	Conversion Expected 2	五百円札	
 FAILED:	にせんえんさつ	二千円札	Conversion Expected 9	2千円札	3.33.6141
 FAILED:	ごせんえんさつ	五千円札	Conversion Expected 9	5千円札	3.33.6141
 FAILED:	ごひゃくえんさつ	五百円紙幣	Conversion Expected 9	5百円札	3.33.6141
-FAILED:	たいをなす	タイをなす	Conversion Match	体を	2.32.5981
+OK:	たいをなす	体をなす	Conversion Match	体を	3.33.6153
 OK:	じゅうまん	充満	Conversion Expected 9	十万	2.32.5981
 OK:	じゅうまん	充満	Conversion Expected 9	10万	3.33.6153
 OK:	じゅうまんえん	十万円	Conversion Expected 9	十万円	3.33.6153
@@ -311,7 +311,7 @@ OK:	きかいがとまる	機械が止まる	Conversion Expected	機械が止ま
 OK:	せいどがひくい	精度が低い	Conversion Expected	精度が低い	2.28.5085
 FAILED:	きほんかのように	基本化のように	Conversion Expected	基本かのように	2.31.5851
 OK:	おもしろいねえ	面白いねえ	Conversion Expected	面白いねえ	2.28.5085
-FAILED:	てきかみかたか	的か味方か	Conversion Expected	敵か味方か	2.28.5085
+OK:	てきかみかたか	敵か味方か	Conversion Expected	敵か味方か	3.33.6153
 OK:	かれはみかたなのか	彼は味方なのか	Conversion Expected	彼は味方なのか	2.30.5520
 OK:	しっちゃく	失着	Conversion Expected 2	失着	2.28.5085
 OK:	さいひんち	最頻値	Conversion Expected 2	最頻値	2.29.5111
@@ -536,7 +536,7 @@ OK:	たいじんすきる	対人スキル	Conversion Expected	対人スキル	2.
 FAILED:	ねおちつうわ	寝落ち電話	Conversion Expected	寝落ち通話	3.33.6141
 OK:	おきてねがおみてた	起きて寝顔見てた	Conversion Expected	起きて寝顔見てた	3.33.6153
 OK:	ほかのようじもできた	他の用事もできた	Conversion Expected	他の用事もできた	3.33.6089
-FAILED:	きょうきゅうりょうび！	供給量日！	Conversion Expected	今日給料日！	3.33.6089
+OK:	きょうきゅうりょうび！	今日給料日！	Conversion Expected	今日給料日！	3.33.6153
 OK:	みたことないとりいる	見たことない鳥いる	Conversion Expected	見たことない鳥いる	2.30.5544
 FAILED:	れいしょう	冷笑	Conversion Expected 99	0勝	2.31.5810
 OK:	れいしょう	冷笑	Conversion Expected 99	冷笑	2.31.5810

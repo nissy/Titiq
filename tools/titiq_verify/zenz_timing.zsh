@@ -120,10 +120,10 @@ for mode in space live; do
   {
     print "SET_CONFIG\tuse_live_conversion\t$([[ $mode == live ]] && print true || print false)"
     print 'SET_CONFIG\tuse_zenz_live_correction\ttrue\nDEFER_ZENZ_CALLBACKS\nSEND_KEY\tON'
-    print 'SEND_KEYS\tkatagakoru'
+    print 'SEND_KEYS\tkatagaitai'
     [[ $mode == space ]] && print 'SEND_KEY\tSpace'
-    print 'WAIT_ZENZ\t2\nSHOW_OUTPUT\nEXPECT_PREEDIT\t肩がこる'
-    print 'SEND_KEY\tEnter\nEXPECT_RESULT\t肩がこる'
+    print 'WAIT_ZENZ\t2\nSHOW_OUTPUT\nEXPECT_PREEDIT\t肩が痛い'
+    print 'SEND_KEY\tEnter\nEXPECT_RESULT\t肩が痛い'
   } >$out/$mode.tsv
   start_scorer 8
   measure 8 first || rc=1

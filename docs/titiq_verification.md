@@ -733,13 +733,13 @@ target or holds its reply until cancellation. The session and input
 controller retain their normal deadlines and callbacks. Each case checks the
 exact decision, the marked text, the window layout and what Enter commits.
 
-| Operation on かたがこる | Immediate reply | No reply before the deadline |
+| Operation on かたがいたい | Immediate reply | No reply before the deadline |
 | --- | --- | --- |
-| Live on, finish typing | 肩がこる | 方がこる |
-| Live off, press Space | 肩がこる | 方がこる |
-| Live on or off, select 方がこる, press Kana twice, then Space | 肩がこる | 方がこる |
+| Live on, finish typing | 肩が痛い | 方が痛い |
+| Live off, press Space | 肩が痛い | 方が痛い |
+| Live on or off, select 方が痛い, press Kana twice, then Space | 肩が痛い | 方が痛い |
 
-In the reconversion cases, Kana twice leaves the original 方がこる marked
+In the reconversion cases, Kana twice leaves the original 方が痛い marked
 without opening candidates or starting a correction check. Space starts
 conversion and the check ([#154](https://github.com/nissy/Titiq/pull/154)).
 
@@ -816,7 +816,7 @@ These fields are optional:
   the renderer process. The list must be shown and offer the item. Since
   this receiver is installed (#317), the Swift LiveEditor redraws a list it
   still shows as the product does, instead of issuing it again each time.
-- In LiveEditor, `"zenz_response": {"target": "方がこる", "prefer": "肩"}`
+- In LiveEditor, `"zenz_response": {"target": "方が痛い", "prefer": "肩"}`
   scores the given leading alternative higher when checking that exact
   conversion. Other targets get agreement. Replace `"prefer": "肩"` with
   `"wait_for_cancel": true` to exercise the real deadline. Set `zenz` in

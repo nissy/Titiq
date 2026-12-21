@@ -44,6 +44,7 @@
 #include "data_manager/testing/mock_data_manager.h"
 #include "dictionary/pos_matcher.h"
 #include "request/conversion_request.h"
+#include "storage/existence_filter.h"
 #include "testing/gunit.h"
 #include "testing/mozctest.h"
 
@@ -200,6 +201,12 @@ TEST_F(CollocationRewriterTest, MatchRightSuffixOnlyWithCurrentLeftWinner) {
 }
 
 TEST_F(CollocationRewriterTest, WholePhraseDoesNotPromoteTheReadingItself) {
+  auto filter = storage::ExistenceFilterBuilder::CreateOptimal(64, 1);
+  filter.Insert("きりがない");
+  const std::string data = filter.SerializeAsString();
+  const auto rewriter = CollocationRewriter::Create(
+      pos_matcher_, data, data_manager_.GetCollocationData()[1]);
+  ASSERT_NE(rewriter, nullptr);
   const uint16_t id = pos_matcher_.GetUnknownId();
   constexpr absl::string_view context = "今朝の山頂はよく晴れていて";
   const CandidateData history[] = {
@@ -223,7 +230,7 @@ TEST_F(CollocationRewriterTest, WholePhraseDoesNotPromoteTheReadingItself) {
       };
       MakeSegment({"ない", ending}, segments.add_segment());
     }
-    EXPECT_FALSE(Rewrite(&segments));
+    EXPECT_FALSE(rewriter->Rewrite(ConversionRequest(), &segments));
     EXPECT_EQ(GetTopValue(segments), "霧がない");
     EXPECT_EQ(segments.conversion_segment(0).candidate(1).value, key);
   }

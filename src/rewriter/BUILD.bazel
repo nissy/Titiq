@@ -108,6 +108,7 @@ mozc_cc_test(
         "//data_manager/testing:mock_data_manager",
         "//dictionary:pos_matcher",
         "//request:conversion_request",
+        "//storage:existence_filter",
         "//testing:gunit_main",
         "//testing:mozctest",
         "@com_google_absl//absl/strings:string_view",

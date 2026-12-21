@@ -861,9 +861,9 @@ Start in [session.cc](../src/session/session.cc).
 - **Calendar boundaries.** For a single free conversion without history or
   manual resizing, an independent date competing with a noun prefix gets a
   small preference when a common noun ending in び (日) completes the
-  reading, optionally before punctuation. Both ends must have the common
-  noun tag. A different user entry or cheaper noun for the same span
-  prevents this preference. An AI suggestion that crosses
+  reading, optionally before punctuation. The following noun must have the
+  common noun tag on both its left and right sides. A different user entry
+  or cheaper noun for the same span prevents this preference. An AI suggestion that crosses
   this boundary and leaves a more costly split with an isolated 日
   (今日 | 給料日 → 供給量 | 日) is declined during the suggestion check.
   Typing further recalculates the boundary (供給量 | 微増). See
