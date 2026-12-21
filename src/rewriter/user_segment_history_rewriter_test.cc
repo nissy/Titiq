@@ -829,6 +829,110 @@ TEST_F(UserSegmentHistoryRewriterTest, ContextualChoiceRequiresExactMatch) {
   ASSERT_TRUE(same.MatchesContextualChoice());
   EXPECT_TRUE(rewriter->ClearHistoryEntry(same, 1, 0));
   miss(ChoiceSegments());
+  rewriter->Finish(selected, committed);
+  rewriter->Rewrite(request, &same);
+  ASSERT_TRUE(same.MatchesContextualChoice());
+  // The following segment excludes protection, but not deletion of
+  // the first segment's history.
+  rewriter->Rewrite(request, &longer);
+  EXPECT_TRUE(rewriter->ClearHistoryEntry(longer, 1, 0));
+  miss(ChoiceSegments());
+}
+
+TEST_F(UserSegmentHistoryRewriterTest, ContextualChoiceFollowsLatestSelection) {
+  auto rewriter = CreateUserSegmentHistoryRewriter();
+  rewriter->Clear();
+  const auto request = CreateConversionRequest();
+  const auto selected = ConversionRequestBuilder()
+                            .SetConversionRequestView(request)
+                            .SetOptions({.explicit_conversion_choice = true})
+                            .Build();
+  // Neither commit nor lookup can enumerate the competing spelling.
+  const auto commit = [&](absl::string_view value, uint64_t id) {
+    Segments segments = ChoiceSegments("新しい", "きかい", value);
+    FixChoice(&segments);
+    segments.set_revert_id(id);
+    rewriter->Finish(selected, segments);
+    return segments;
+  };
+  const auto matches = [&](absl::string_view value) {
+    Segments probe = ChoiceSegments("新しい", "きかい", value);
+    rewriter->Rewrite(request, &probe);
+    return probe.MatchesContextualChoice();
+  };
+
+  commit("機会", 1);
+  ASSERT_TRUE(matches("機会"));
+  const Segments second = commit("機械", 2);
+  EXPECT_FALSE(matches("機会"));
+  ASSERT_TRUE(matches("機械"));
+  rewriter->Revert(second);
+  EXPECT_TRUE(matches("機会"));
+  EXPECT_FALSE(matches("機械"));
+
+  const Segments third = commit("機械", 3);
+  EXPECT_FALSE(matches("機会"));
+  rewriter->ClearHistoryEntry(ChoiceSegments(), 1, 0);
+  EXPECT_TRUE(matches("機械"));
+
+  rewriter->Revert(third);
+  EXPECT_FALSE(matches("機会"));
+  EXPECT_FALSE(matches("機械"));
+
+  // Deleting the latest choice must also prevent a later Undo from
+  // restoring its predecessor. Start with both commits still in history.
+  rewriter->Clear();
+  commit("機会", 4);
+  const Segments latest = commit("機械", 5);
+  ASSERT_TRUE(matches("機械"));
+  ASSERT_TRUE(rewriter->ClearHistoryEntry(
+      ChoiceSegments("新しい", "きかい", "機械"), 1, 0));
+  EXPECT_FALSE(matches("機械"));
+  EXPECT_FALSE(matches("機会"));
+  rewriter->Revert(latest);
+  EXPECT_FALSE(matches("機械"));
+  EXPECT_FALSE(matches("機会"));
+}
+
+TEST_F(UserSegmentHistoryRewriterTest, ContextualChoiceRejectsTruncatedText) {
+  auto rewriter = CreateUserSegmentHistoryRewriter();
+  rewriter->Clear();
+  const auto base = CreateConversionRequest();
+  commands::Context context;
+  context.set_preceding_text("新しい");
+  const auto request = ConversionRequestBuilder()
+                           .SetConversionRequestView(base)
+                           .SetContext(context)
+                           .Build();
+  context.set_preceding_text("しい");
+  const auto truncated = ConversionRequestBuilder()
+                             .SetConversionRequestView(request)
+                             .SetContext(context)
+                             .Build();
+  // The HISTORY segment still says 新しい after the application shortened
+  // the text. Check the two directions separately to expose a stale write.
+  for (bool truncate_at_commit : {false, true}) {
+    SCOPED_TRACE(truncate_at_commit);
+    rewriter->Clear();
+    const auto selected =
+        ConversionRequestBuilder()
+            .SetConversionRequestView(truncate_at_commit ? truncated : request)
+            .SetOptions({.explicit_conversion_choice = true})
+            .Build();
+    Segments committed = ChoiceSegments();
+    FixChoice(&committed);
+    rewriter->Finish(selected, committed);
+    Segments probe = ChoiceSegments();
+    rewriter->Rewrite(truncated, &probe);
+    EXPECT_FALSE(probe.MatchesContextualChoice());
+    if (!truncate_at_commit) {
+      const Segments displayed = probe;
+      rewriter->ClearHistoryEntry(displayed, 1, 0);
+    }
+    probe = ChoiceSegments();
+    rewriter->Rewrite(request, &probe);
+    EXPECT_EQ(probe.MatchesContextualChoice(), !truncate_at_commit);
+  }
 }
 
 TEST_F(UserSegmentHistoryRewriterTest, ContextualChoiceRequiresEligibleCommit) {

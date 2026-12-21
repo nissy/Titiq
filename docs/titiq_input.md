@@ -12,6 +12,9 @@ For [#427](https://github.com/nissy/Titiq/issues/427), choosing a different
 candidate in a single conversion segment and committing it can protect that
 spelling on the next conversion. Both live and Space checks require the same
 immediately preceding committed spelling and reading of the new word.
+Only the latest explicit replacement for that pair is protected. Undoing the
+commit restores the previous choice unless it was deleted. If the app supplies
+preceding text, it must end with the entire preceding spelling.
 The spelling must be first both at history lookup and before AI correction. The rule
 does not rerank candidates. It excludes missing context, consecutive identical
 readings, predictions and older learning records without an explicit choice.

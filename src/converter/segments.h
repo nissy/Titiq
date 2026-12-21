@@ -454,11 +454,25 @@ class Segments final {
     std::string value;
     bool operator==(const SingleChoice&) const = default;
   };
-  std::optional<SingleChoice> SingleChoiceAt(int id) const;
-  void clear_contextual_choice() { contextual_choice_.reset(); }
-  void RememberContextualChoice() { contextual_choice_ = SingleChoiceAt(0); }
+  // Deleting the first candidate is possible even with trailing segments.
+  std::optional<SingleChoice> FirstChoiceAt(int id) const;
+  std::optional<SingleChoice> SingleChoiceAt(int id) const {
+    return conversion_segments_size() == 1 ? FirstChoiceAt(id) : std::nullopt;
+  }
+  struct ChoiceLookup {
+    // Deletion receives the displayed segments without a client Context.
+    bool previous_matches = true;
+    std::optional<SingleChoice> winner;
+    bool operator==(const ChoiceLookup&) const = default;
+  };
+  void clear_contextual_choice() { contextual_choice_ = {}; }
+  void BeginChoiceLookup(absl::string_view preceding_text);
+  void RememberContextualChoice() {
+    contextual_choice_.winner = SingleChoiceAt(0);
+  }
   bool MatchesContextualChoice() const {
-    return contextual_choice_ && contextual_choice_ == SingleChoiceAt(0);
+    return contextual_choice_.winner &&
+           contextual_choice_.winner == SingleChoiceAt(0);
   }
   const auto& contextual_choice() const { return contextual_choice_; }
 
@@ -481,7 +495,7 @@ class Segments final {
   ObjectPool<Segment> pool_;
   std::deque<Segment*> segments_;
   uint64_t revert_id_ = 0;
-  std::optional<SingleChoice> contextual_choice_;
+  ChoiceLookup contextual_choice_;
   // LINT.ThenChange(//converter/segments_matchers.h)
 };
 

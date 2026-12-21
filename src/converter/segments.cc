@@ -539,9 +539,18 @@ bool Segments::Resize(size_t start_index, absl::Span<const uint8_t> new_sizes) {
   return true;
 }
 
-std::optional<Segments::SingleChoice> Segments::SingleChoiceAt(int id) const {
+void Segments::BeginChoiceLookup(absl::string_view preceding_text) {
+  clear_contextual_choice();
   const size_t history = history_segments_size();
-  if (history == 0 || conversion_segments_size() != 1 || id < 0) {
+  contextual_choice_.previous_matches =
+      history > 0 && segment(history - 1).candidates_size() > 0 &&
+      preceding_text.ends_with(segment(history - 1).candidate(0).value);
+}
+
+std::optional<Segments::SingleChoice> Segments::FirstChoiceAt(int id) const {
+  const size_t history = history_segments_size();
+  if (!contextual_choice_.previous_matches || history == 0 ||
+      history == segments_size() || id < 0) {
     return std::nullopt;
   }
   const Segment& previous = segment(history - 1);

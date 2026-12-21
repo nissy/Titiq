@@ -122,6 +122,7 @@ mozc_cc_library(
         ":rewriter_interface",
         "//base:config_file_stream",
         "//base:file_util",
+        "//base:hash",
         "//base:util",
         "//base:vlog",
         "//base/strings:japanese",
