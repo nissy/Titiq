@@ -446,10 +446,10 @@ std::vector<std::pair<size_t, size_t>> ZenzVerifyProtectedRanges(
 // ReadingOfConversion() (bytes), the word). A user's word is placed by its
 // segment, and in the segment by its content word when it is not the whole
 // segment (see UserWordRange()).
-std::vector<std::pair<size_t, std::string>> ZenzVerifyProtectedWords(
-    const engine::ConversionForCheck& conversion,
-    const ZenzProtectedRanges& ranges) {
-  std::vector<std::pair<size_t, std::string>> words;
+std::vector<std::pair<std::optional<size_t>, std::string>>
+ZenzVerifyProtectedWords(const engine::ConversionForCheck& conversion,
+                         const ZenzProtectedRanges& ranges) {
+  std::vector<std::pair<std::optional<size_t>, std::string>> words;
   words.reserve(ranges.size());
   for (size_t i = 0; i < ranges.size(); ++i) {
     const auto [first, second] = ranges[i];
@@ -485,11 +485,9 @@ std::vector<std::pair<size_t, std::string>> ZenzVerifyProtectedWords(
         }
       }
     }
-    if (key_offset.has_value()) {
-      words.emplace_back(*key_offset,
-                         std::string(Util::Utf8SubString(
-                             conversion.value, first, second - first)));
-    }
+    words.emplace_back(key_offset,
+                       std::string(Util::Utf8SubString(conversion.value, first,
+                                                       second - first)));
   }
   return words;
 }
@@ -4884,10 +4882,6 @@ void Session::BeginZenzCheck(
 void Session::PendingZenzLiveCorrection::BeginVerification(
     const engine::ConversionForCheck& conversion) {
   ZenzProtectedRanges ranges = ZenzVerifyProtectedRanges(conversion);
-  for (const auto& [first, second] : ranges) {
-    user_words.emplace_back(
-        Util::Utf8SubString(conversion.value, first, second - first));
-  }
   user_word_places = ZenzVerifyProtectedWords(conversion, ranges);
   sentence_segments.emplace_back(conversion.value, ZenzSegmentsOf(conversion));
   verify_fixer.emplace(mozc_value, confidence_margin, std::move(ranges));
@@ -5877,7 +5871,7 @@ std::optional<std::string> Session::CheckZenzFix(
   // not merely its characters somewhere in the text.  Mozc's places are
   // those of the conversion the check started from (the text shown), so
   // only the fix is converted here.
-  if (!check.user_words.empty()) {
+  if (!check.user_word_places.empty()) {
     if (!check.verify_fixer.has_value()) {
       return "zenz_verify_user_word_changed";
     }
@@ -5895,10 +5889,11 @@ std::optional<std::string> Session::CheckZenzFix(
         fix->value != fixed) {
       return "zenz_verify_user_word_changed";
     }
-    const std::vector<std::pair<size_t, std::string>> kept =
+    const auto kept =
         ZenzVerifyProtectedWords(*fix, ZenzVerifyProtectedRanges(*fix));
     for (const auto& word : check.user_word_places) {
-      if (std::find(kept.begin(), kept.end(), word) == kept.end()) {
+      if (word.first.has_value() &&
+          std::find(kept.begin(), kept.end(), word) == kept.end()) {
         return "zenz_verify_user_word_changed";
       }
     }

@@ -1895,14 +1895,15 @@ TEST_F(EngineConverterTest, PrefixCommitReidentifiesTheRemainingChoice) {
     kReordered,
     kLost,
     kChangedReading,
+    kChangedSplit,
     kAliased,
     kChangedLearningBoundary,
   };
   using Commit = EngineConverterInterface::ConversionCommit;
   for (bool live : {false, true}) {
     for (Suffix suffix : {Suffix::kUnchanged, Suffix::kReordered, Suffix::kLost,
-                          Suffix::kChangedReading, Suffix::kAliased,
-                          Suffix::kChangedLearningBoundary}) {
+                          Suffix::kChangedReading, Suffix::kChangedSplit,
+                          Suffix::kAliased, Suffix::kChangedLearningBoundary}) {
       SCOPED_TRACE(::testing::Message()
                    << live << '/' << static_cast<int>(suffix));
       config_->set_use_live_conversion(live);
@@ -1961,6 +1962,10 @@ TEST_F(EngineConverterTest, PrefixCommitReidentifiesTheRemainingChoice) {
                 break;
               case Suffix::kChangedReading:
                 segments->mutable_conversion_segment(1)->set_key("が");
+                break;
+              case Suffix::kChangedSplit:
+                remaining->set_key("は");
+                segments->mutable_conversion_segment(1)->set_key("しを");
                 break;
               case Suffix::kAliased:
                 remaining->move_candidate(3, 2);
@@ -2107,6 +2112,60 @@ TEST_F(EngineConverterTest, KeepLinkedNumberAndKanaOnFirstPageAfterFocusChange) 
   EXPECT_EQ(window.candidate(0).value(), "２");
   EXPECT_EQ(window.candidate(1).value(), "に");
   EXPECT_EQ(window.candidate(2).value(), "ニ");
+}
+
+TEST_F(EngineConverterTest, ExplicitFirstChoiceEndsAtConversionCancel) {
+  for (bool live : {false, true}) {
+    for (bool correction : {false, true}) {
+      SCOPED_TRACE(::testing::Message() << live << '/' << correction);
+      config_->set_use_live_conversion(live);
+      auto mock_converter = std::make_shared<MockConverter>();
+      EngineConverter converter(mock_converter, request_, config_);
+      Segments segments;
+      const std::string reading = correction ? "きかあ" : "きかい";
+      AddSegmentWithSingleCandidate(&segments, reading, "機会");
+      if (correction) {
+        auto* top =
+            segments.mutable_conversion_segment(0)->mutable_candidate(0);
+        top->reading_correction =
+            converter::Candidate::ReadingCorrection::kTyping;
+        top->corrected_reading = "きかい";
+      }
+      EXPECT_CALL(*mock_converter, StartConversion(_, _))
+          .Times(2)
+          .WillRepeatedly(DoAll(SetArgPointee<1>(segments), Return(true)));
+      composer_->Reset();
+      composer_->InsertCharacterPreedit(reading);
+      const auto reranked = [&] {
+        const auto& top =
+            GetSegments(converter).conversion_segment(0).candidate(0);
+        return (top.attributes & converter::Attribute::RERANKED) != 0;
+      };
+      ASSERT_TRUE(converter.Convert(*composer_));
+      converter.SetCandidateListVisible(true);
+      commands::Output output;
+      converter.FillOutput(*composer_, &output);
+      ASSERT_GT(output.candidate_window().candidate_size(), 0);
+      EXPECT_EQ(output.candidate_window().candidate(0).value(), "機会");
+      EXPECT_FALSE(converter.HasLiveChoices());
+      EXPECT_FALSE(reranked());
+      EXPECT_FALSE(converter.CandidateMoveToId(999, *composer_));
+      EXPECT_FALSE(converter.HasLiveChoices());
+      EXPECT_FALSE(reranked());
+
+      EXPECT_CALL(*mock_converter, FocusSegmentValue(_, 0, 0))
+          .WillOnce(Return(true));
+      ASSERT_TRUE(converter.CandidateMoveToId(0, *composer_));
+      EXPECT_EQ(converter.HasLiveChoices(), live);
+      EXPECT_EQ(reranked(), correction);
+
+      converter.Cancel();
+      EXPECT_FALSE(converter.HasLiveChoices());
+      ASSERT_TRUE(converter.Convert(*composer_));
+      EXPECT_FALSE(converter.HasLiveChoices());
+      EXPECT_FALSE(reranked());
+    }
+  }
 }
 
 TEST_F(EngineConverterTest, LinkedNumberWidthKeepsItsOwnProvenanceAndCoverage) {

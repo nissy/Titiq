@@ -436,12 +436,9 @@ class Session {
     std::optional<ZenzVerifyFixer> verify_fixer;
     // The preferences of the conversion checked.
     engine::ConversionPreferences preferences;
-    // The user's words in Mozc's text: a fix must keep each of them.
-    std::vector<std::string> user_words;
-    // The same words where they are in Mozc's reading
-    // (ZenzVerifyProtectedWords()), from the conversion the check started
-    // from, for comparing with the fix's without converting Mozc's again.
-    std::vector<std::pair<size_t, std::string>> user_word_places;
+    // Every protected range requires rechecking the fix. Only a word with
+    // a known reading offset can also be checked for displacement.
+    std::vector<std::pair<std::optional<size_t>, std::string>> user_word_places;
     // Started by Space with live conversion off: the composition stays until
     // the check ends, then the conversion (fixed or Mozc's) is shown.
     bool space = false;

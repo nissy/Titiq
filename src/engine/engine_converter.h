@@ -325,21 +325,34 @@ class EngineConverter : public EngineConverterInterface {
 
   // Offsets in the composer's reading (characters). A correction can have
   // a different candidate.key, and a choice can span several raw segments.
-  struct LiveEdit {
+  struct ReadingRange {
     size_t begin;
     size_t end;
     std::string key;
+
+    bool Matches(absl::string_view reading) const;
+    bool Matches(const Segment& segment, size_t start) const;
+    void ShiftLeft(size_t consumed) {
+      begin -= consumed;
+      end -= consumed;
+    }
+    bool operator==(const ReadingRange&) const = default;
+  };
+  ReadingRange ReadingFor(size_t index, size_t span) const;
+  struct RemainingFocus;
+
+  struct LiveEdit {
+    ReadingRange reading;
     // Resizing a segment fixes its extent only, not its spelling.
     std::optional<LiveChoice> choice;
     // A linked spelling can coexist with a manually edited boundary.
     bool manual_boundary = false;
 
-    bool Matches(absl::string_view reading) const;
     bool IsExplicitChoice() const {
       return choice && choice->origin == LiveChoice::Origin::kExplicit;
     }
   };
-  void RememberLiveChoice();
+  void RememberLiveChoice(int id);
   void RememberLiveEdit(size_t index, size_t span,
                         std::optional<LiveChoice> choice);
   const LiveEdit* FindLiveEdit(const Segment& segment, size_t begin) const;
@@ -392,7 +405,7 @@ class EngineConverter : public EngineConverterInterface {
 
   // Notifies the converter that the current segment is focused.
   void FocusSelectedCandidate();
-  void SegmentFocus();
+  void SegmentFocus(int id);
 
   // Notifies the converter that the current segment is fixed.
   // Sets the segment type to FIXED_VALUE and moves the selected candidate to

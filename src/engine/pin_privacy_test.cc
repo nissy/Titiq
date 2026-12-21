@@ -7,6 +7,7 @@
 #include "base/system_util.h"
 #include "composer/composer.h"
 #include "composer/table.h"
+#include "converter/attribute.h"
 #include "converter/converter_mock.h"
 #include "converter/segments.h"
 #include "engine/engine_converter.h"
@@ -86,6 +87,10 @@ TEST(PinPrivacyTest, IgnoresStoredPinsWhenEitherPrivacyFlagIsSet) {
       {true, true, false},
   };
   const Segments dictionary = DictionaryCandidates();
+  Segments restricted = dictionary;
+  restricted.mutable_conversion_segment(0)
+      ->mutable_candidate(1)
+      ->ranking_constraints = converter::RankingConstraint::NO_TOP;
   Segments matching = dictionary;
   matching.mutable_conversion_segment(0)->move_candidate(1, 0);
 
@@ -109,7 +114,8 @@ TEST(PinPrivacyTest, IgnoresStoredPinsWhenEitherPrivacyFlagIsSet) {
       EXPECT_CALL(*mock, StartConversion(_, _))
           .WillOnce(DoAll(SetArgPointee<1>(dictionary), Return(true)))
           .WillOnce(DoAll(SetArgPointee<1>(dictionary), Return(true)))
-          .WillOnce(DoAll(SetArgPointee<1>(matching), Return(true)));
+          .WillOnce(DoAll(SetArgPointee<1>(matching), Return(true)))
+          .WillOnce(DoAll(SetArgPointee<1>(restricted), Return(true)));
       ASSERT_TRUE(converter.Convert(composer));
       converter.SetCandidateListVisible(true);
       const char* first = mode.pins_enabled ? kPinned : kDefault;
@@ -128,6 +134,10 @@ TEST(PinPrivacyTest, IgnoresStoredPinsWhenEitherPrivacyFlagIsSet) {
           EXPECT_TRUE(check->user_ranges.empty());
         }
       }
+      CheckWindow(converter, composer, mode.pins_enabled, first);
+      // A stored pin still overrides the automatic ranking constraint.
+      ASSERT_TRUE(converter.Convert(composer));
+      converter.SetCandidateListVisible(true);
       CheckWindow(converter, composer, mode.pins_enabled, first);
     }
   }
