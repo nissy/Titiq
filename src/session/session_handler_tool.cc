@@ -366,7 +366,8 @@ SessionHandlerInterpreter::SessionHandlerInterpreter()
     : SessionHandlerInterpreter(EngineFactory::Create().value()) {}
 
 SessionHandlerInterpreter::SessionHandlerInterpreter(
-    std::unique_ptr<EngineInterface> engine) {
+    std::unique_ptr<EngineInterface> engine, Cleanup cleanup)
+    : cleanup_(cleanup) {
   client_ = std::make_unique<SessionHandlerTool>(std::move(engine));
   last_output_ = std::make_unique<Output>();
   request_ = std::make_unique<Request>();
@@ -380,7 +381,7 @@ SessionHandlerInterpreter::~SessionHandlerInterpreter() {
   // Shut down.
   CHECK(client_->DeleteSession());
 
-  ClearState();
+  if (cleanup_ == kClearHistory) ClearState();
 }
 
 void SessionHandlerInterpreter::ClearState() {

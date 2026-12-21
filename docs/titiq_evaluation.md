@@ -9,7 +9,7 @@ tools/titiq_eval/compare.zsh main my-branch               # about 5 minutes once
 tools/titiq_eval/compare.zsh main my-branch --live-editor # also the LiveEditor scenarios
 ```
 
-Run it by hand when it is needed; nothing schedules it. Nothing installed is
+The conversion quality workflow runs the extended comparison on pull requests. Nothing installed is
 used: each revision is built in its own worktree under
 `~/Library/Caches/titiq/eval/worktrees`, as `verify.zsh` builds its
 checkers (`TITIQ_VERIFY_INSTANCE`), and every run starts from an empty
@@ -26,6 +26,50 @@ Revisions from before [window isolation](https://github.com/nissy/Titiq/issues/6
 can still order real windows. Use a disposable Mac VM for those comparisons.
 The comparison stops if either revision reports a window safety stop
 (exit code 4). Older revisions may only report an ordinary failure.
+
+## Pull request checks
+
+Run `tools/titiq_eval/compare.zsh origin/main HEAD --quality --jobs=2` for the
+same comparison locally. It compares committed revisions. GitHub Actions
+compares the PR base with the proposed merge. Both builds use one generated
+dictionary, the pinned model, and the same test commands, including the
+Session CLI entry point for this mode. This requires revisions compatible
+with that harness. The working tree's learning table must retain every pair
+in either revision. Added pairs are measured on both sides.
+
+Read `report.txt` for general conversion and `quality.txt` for the combined
+decision and per-choice changes. Each side keeps its raw `quality.json`
+locally. Exit 1 requests review if either the general verdict does or any
+previously correct learning probe fails, the target moves down, or it
+disappears. A gain elsewhere cannot cancel these losses. Exit 2 means the
+comparison failed, including an unavailable model, a missing AI response,
+a difference in exclusions, or a failed training selection. Shared romaji
+exclusions stay visible. No score is assigned to an unmeasured input.
+
+- Compare the same typed checks with AI off and on for each revision.
+  Count fixes and losses separately. After a manual choice, also compare
+  the next conversion in that context, including the two cases in #427.
+  These are paired outcomes, not a trace of which internal decision caused them.
+- Look for the first exact spelling across the ordinary Space list, starting
+  at rank 1. Exclude the separate character variants. Check before training,
+  after choosing in the same context and after choosing in the other context.
+  The report includes top 1, top 3 and absence counts.
+- Train three times in an isolated profile. Probe immediately, after an
+  unrelated choice, and after restarting the Session process with the same
+  profile and no replay. Each probe has its own training run. Only the
+  training process for the restart case retains history at exit, using
+  `--test --retain_test_history` with an explicitly marked temporary folder.
+  This does not measure months of learning or restarting the macOS app.
+
+The workflow also runs the existing Session ownership checks and the
+measurement tests. For the C++ pilot install `clang-format==22.1.8` and
+`clang-tidy==22.1.8` in a virtual environment and run
+`python3 -I tools/titiq_eval/lint.py origin/main` on macOS after dictionary
+preparation. Formatting covers changed C++ lines in the four directories.
+Static checks use Bazel compile actions for the selected six targets, with
+diagnostics scoped to their implementation files. Use after move and
+infinite loops block the check. Branch clones and cognitive complexity
+are review prompts. No file length limit applies.
 
 ## Learning from a choice
 

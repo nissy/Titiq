@@ -394,7 +394,7 @@ stage_session_results() {
   zsh -f "$HERE/titiq_verify/run_lock_test.zsh" || return 1
   zsh -f "$HERE/titiq_verify/verify_test.zsh" || return 1
   "$python" -I "$HERE/titiq_verify/session_matrix_test.py" || return 1
-  "$python" -I "$HERE/titiq_eval/learning_test.py"
+  "$python" -I -m unittest discover -s "$HERE/titiq_eval" -p '*_test.py'
 }
 
 # What the package installs, what the uninstaller removes and what the

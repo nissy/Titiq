@@ -1,0 +1,49 @@
+name: Conversion quality
+on: pull_request
+
+permissions:
+  contents: read
+
+concurrency:
+  group: conversion-quality-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  regression:
+    runs-on: macos-15
+    timeout-minutes: 90
+    env:
+      BASE: ${{ github.event.pull_request.base.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Test the comparison and learning safeguards
+        run: |
+          python3 -I -m unittest discover -s tools/titiq_eval -p '*_test.py'
+          python3 -I tools/titiq_verify/session_matrix_test.py
+          python3 tools/check_learning.py
+          python3 tools/check_learning_test.py
+      - name: Prepare one dictionary and the pinned AI model for both revisions
+        run: |
+          python3 tools/dictionary/prepare_daily_dictionary.py
+          zsh -f src/mac/installer/zenz_runtime/stage_model.zsh
+      - name: Check C++ formatting and compile actions
+        run: |
+          python3 -m pip install --only-binary=:all: clang-format==22.1.8 clang-tidy==22.1.8
+          python3 -I tools/titiq_eval/lint.py "$BASE"
+      - name: Compare base and proposed merge
+        run: zsh -f tools/titiq_eval/compare.zsh "$BASE" "$GITHUB_SHA" --quality --jobs=2
+      - name: Keep summaries without raw model inputs
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: conversion-quality
+          path: |
+            tools/titiq_eval/out/latest/report.txt
+            tools/titiq_eval/out/latest/quality.txt
+          if-no-files-found: ignore

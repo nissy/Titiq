@@ -7,7 +7,7 @@
 # (a break of what must keep working). See docs/titiq_evaluation.md.
 #
 #   compare.zsh <base-ref> <candidate-ref> [--live-editor] [--no-ajimee]
-#               [--jobs=N] [--no-build] [bazel args...]
+#               [--quality] [--jobs=N] [--no-build] [bazel args...]
 #
 # The typed items are measured with Zenz off, and again with Zenz on when the
 # Zenz model is staged in src/mac/installer/zenz_runtime (see its
@@ -17,6 +17,7 @@
 # --live-editor also runs verify.zsh's LiveEditor scenarios (editor.json),
 #   which opens LiveEditor windows: on a display no screen shows, for a ref
 #   whose LiveEditor has one (see docs/titiq_verification.md), else on yours.
+# --quality requires the model and also compares learning, retention and ranks.
 # --no-ajimee leaves out AJIMEE-Bench, which is fetched (pinned, checked) the
 #   first time and kept in ~/Library/Caches/titiq/eval.
 # --jobs=N (1 to 8, default 4) runs that many checkers side by side. With Zenz
@@ -51,10 +52,11 @@ readonly HARNESS=(src/session/session_handler_tool.h src/session/session_handler
 
 die() { print -u2 -- "compare: $*"; exit 2; }
 
-refs=() live_editor=0 ajimee=1 jobs=4 build=1 bazel_args=()
+refs=() quality=0 live_editor=0 ajimee=1 jobs=4 build=1 bazel_args=()
 for arg in "$@"; do
   case $arg in
     --live-editor) live_editor=1 ;;
+    --quality) quality=1 ;;
     --no-ajimee) ajimee=0 ;;
     --jobs=*) jobs=${arg#--jobs=} ;;
     --no-build) build=0 ;;
@@ -78,6 +80,7 @@ zenz=0
 if [[ -f $ASSETS/$MODEL ]]; then
   zenz=1
 else
+  (( quality )) && die "--quality needs the Zenz model"
   print "compare: no Zenz model in $ASSETS: measuring with Zenz off only"
   (( live_editor )) && die "--live-editor needs the Zenz model (see $ASSETS/README.md)"
 fi
@@ -115,19 +118,21 @@ scorer_name() {
 checkout_and_build() {
   local tree=$WORK/$1 sha=$2
   if [[ ! -e $tree/.git ]]; then
-    mkdir -p $WORK
-    git -C $ROOT worktree prune
-    git -C $ROOT worktree add --quiet --detach $tree $sha
+    mkdir -p $WORK || return 1
+    git -C $ROOT worktree prune || return 1
+    git -C $ROOT worktree add --quiet --detach $tree $sha || return 1
   else
     # The worktree belongs to this script: whatever a build left there goes.
-    git -C $tree checkout --quiet --force --detach $sha
-    git -C $tree reset --quiet --hard
+    git -C $tree checkout --quiet --force --detach $sha || return 1
+    git -C $tree reset --quiet --hard || return 1
   fi
-  rm -rf -- $tree/$GENERATED
-  cp -c -R $ROOT/$GENERATED $tree/$GENERATED 2>/dev/null || cp -R $ROOT/$GENERATED $tree/$GENERATED
+  rm -rf -- $tree/$GENERATED || return 1
+  cp -c -R $ROOT/$GENERATED $tree/$GENERATED 2>/dev/null || cp -R $ROOT/$GENERATED $tree/$GENERATED || return 1
   local f
-  for f in $HARNESS; do
-    cmp -s $ROOT/$f $tree/$f || cp $ROOT/$f $tree/$f
+  local -a harness=($HARNESS)
+  (( quality )) && harness+=(src/session/session_handler_main.cc)
+  for f in $harness; do
+    cmp -s $ROOT/$f $tree/$f || cp $ROOT/$f $tree/$f || return 1
   done
   local -a tree_targets=($targets)
   # The measuring tools of this tree run the scorer by Titiq's names (the
@@ -137,24 +142,25 @@ checkout_and_build() {
   if (( zenz )) && [[ $(scorer_name $tree) != titiq_zenz_scorer ]]; then
     print "== $1 is from before the rename to Titiq: measuring without Zenz"
     (( live_editor )) && die "--live-editor needs a compatible Zenz runtime on both revisions"
+    (( quality )) && die "--quality requires a compatible Zenz runtime"
     zenz=0
   fi
   (( zenz )) && tree_targets+=(//zenz_scorer:$(scorer_name $tree))
   (( zenz )) && needs_llama_server $tree && tree_targets+=(//zenz_scorer:mozc_zenz_guard)
-  local stamp="$sha ${tree_targets[*]} $(cat ${HARNESS/#/$ROOT/} | shasum | cut -c1-12)"
+  local stamp="$sha ${tree_targets[*]} $(cat ${harness/#/$ROOT/} | shasum | cut -c1-12)"
   if (( ! build )); then
     [[ $(<$WORK/$1.built 2>/dev/null) == "$stamp" ]] ||
       die "$1 was last built for another revision or without these checkers; run without --no-build"
     return 0
   fi
-  rm -f $WORK/$1.built
+  rm -f $WORK/$1.built || return 1
   # MOZCOT_VERIFY_INSTANCE keeps a revision from before the rename to Titiq
   # away from the installed IME's profile, as TITIQ_VERIFY_INSTANCE does now.
   print "== building $1 ($(git -C $tree log -1 --format='%h %s'))"
   (cd $tree/src && "$bazel" ${=BAZEL_STARTUP_ARGS:-} build \
     -c opt --config=oss_macos --define=TITIQ_VERIFY_INSTANCE=1 \
     --define=MOZCOT_VERIFY_INSTANCE=1 \
-    --symlink_prefix=$WORK/$1- --output_filter=DONT_MATCH_ANYTHING $bazel_args $tree_targets)
+    --symlink_prefix=$WORK/$1- --output_filter=DONT_MATCH_ANYTHING $bazel_args $tree_targets) || return 1
   print -r -- "$stamp" > $WORK/$1.built
 }
 
@@ -188,6 +194,10 @@ take_checker_lock compare $ROOT || exit 2
 RUN=$(create_checker_run "$OUT_ROOT") || exit 2
 readonly RUN
 
+if (( quality )); then
+  $python -I $HERE/quality.py check-tables $WORK/{base,candidate}/tools/titiq_eval/learning.tsv ||
+    die "cannot verify the common learning table"
+fi
 prepare_args=()
 (( ajimee )) || prepare_args=(--no-ajimee)
 $python -I $HERE/titiq_eval.py prepare --trees=$WORK/base,$WORK/candidate --out=$RUN/inputs \
@@ -204,11 +214,17 @@ for side in base candidate; do
   print "== measuring $side"
   $python -I $HERE/titiq_eval.py run --inputs=$RUN/inputs --bin=$bin --out=$RUN/$side/results \
     --jobs=$jobs $extra || die "measuring $side failed"
+  if (( quality )); then
+    $python -I $HERE/quality.py measure $bin/session/session_handler_main \
+      $RUN/$side/zenz_runtime $RUN/$side || die "learning measurement failed for $side"
+  fi
 done
 
 print
 rc=0
-$python -I $HERE/titiq_eval.py report --inputs=$RUN/inputs --base=$RUN/base/results \
+report_args=()
+(( quality )) && report_args+=(--quality)
+$python -I $HERE/titiq_eval.py report $report_args --inputs=$RUN/inputs --base=$RUN/base/results \
   --candidate=$RUN/candidate/results --out=$RUN/report.txt \
   --base-name="${refs[1]} (${shas[1][1,10]})" --candidate-name="${refs[2]} (${shas[2][1,10]})" ||
   rc=$?
@@ -216,6 +232,19 @@ if [[ -f $RUN/report.txt ]]; then
   print "Report: $RUN/report.txt"
 else
   die "the comparison produced no report; see $RUN"
+fi
+
+if (( quality && rc < 2 )); then
+  quality_rc=0
+  $python -I $HERE/quality.py compare $RUN/base $RUN/candidate > $RUN/quality.txt || quality_rc=$?
+  cat $RUN/quality.txt
+  [[ -s $RUN/quality.txt ]] && (( quality_rc <= 1 )) || die "learning comparison failed"
+  (( quality_rc == 0 )) || rc=1
+  if (( rc )); then
+    print "Combined verdict: review required" | tee -a $RUN/quality.txt
+  else
+    print "Combined verdict: no blocking regression" | tee -a $RUN/quality.txt
+  fi
 fi
 
 runs=($OUT_ROOT/<->-<->(N/On))

@@ -89,6 +89,9 @@ ABSL_FLAG(std::string, profile, "", "User profile directory");
 ABSL_FLAG(std::string, dictionary, "", "Dictionary: 'oss' or 'test'");
 ABSL_FLAG(bool, test, false, "Run as a test and quit.");
 
+ABSL_FLAG(bool, retain_test_history, false,
+          "Keep learning in a dedicated test profile for a restart probe.");
+
 namespace mozc {
 void Show(const commands::Output& output) {
   for (const auto& segment : output.preedit().segment()) {
@@ -235,8 +238,17 @@ absl::StatusOr<std::unique_ptr<Engine>> CreateEngine(
 
 int main(int argc, char** argv) {
   mozc::InitMozc(argv[0], &argc, &argv);
-  if (!absl::GetFlag(FLAGS_profile).empty()) {
-    const std::string profile = absl::GetFlag(FLAGS_profile);
+  const std::string profile = absl::GetFlag(FLAGS_profile);
+  const bool retain = absl::GetFlag(FLAGS_retain_test_history);
+  if (retain &&
+      (!absl::GetFlag(FLAGS_test) || profile.empty() ||
+       !mozc::FileUtil::FileExists(
+            mozc::FileUtil::JoinPath(profile, ".titiq-retention-test"))
+            .ok())) {
+    std::cerr << "ERROR: retention requires a dedicated test profile\n";
+    return 1;
+  }
+  if (!profile.empty()) {
     if (!mozc::FileUtil::CreateDirectory(profile).ok()) {
       std::cout << "ERROR: Failed to create profile directory: " << profile
                 << std::endl;
@@ -259,7 +271,9 @@ int main(int argc, char** argv) {
     std::cout << "engine init error" << std::endl;
     return 1;
   }
-  mozc::session::SessionHandlerInterpreter handler(*std::move(engine));
+  using Interpreter = mozc::session::SessionHandlerInterpreter;
+  Interpreter handler(*std::move(engine), retain ? Interpreter::kRetainHistory
+                                                 : Interpreter::kClearHistory);
 
   int line_number = 0;
   bool ran_command = false;
