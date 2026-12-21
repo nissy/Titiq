@@ -37,7 +37,7 @@ jobs:
           unzip -q portable_swiftlint.zip -d swiftlint-tool
           echo "$RUNNER_TEMP/swiftlint-tool" >> "$GITHUB_PATH"
 
-      - name: Check input boundaries, state, launch, closed types and SwiftLint
+      - name: Check documentation, audit examples, input boundaries, state, launch, closed types and SwiftLint
         env:
           STATE_BASE: ${{ github.event.pull_request.base.sha || inputs.state_base }}
         run: zsh -f tools/check.zsh --lint-only=macos --base="$STATE_BASE"

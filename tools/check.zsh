@@ -2,7 +2,7 @@
 # Copyright 2026 Titiq contributors.
 # SPDX-License-Identifier: BSD-3-Clause
 #
-# Runs every local check of a macOS change in one go: the six CI lint stages,
+# Runs every local check of a macOS change in one go: the CI lint stages,
 # result checks, Bazel tests, the
 # pre-install check (tools/titiq_verify/verify.zsh) and the install-and-type
 # check in a throwaway VM (tools/titiq_vm/e2e_textedit.zsh). It ends with one
@@ -22,7 +22,7 @@
 #                Commit sources before the conversion comparison. Other checks include local edits.
 #   --no-verify  Skip verify.zsh. The local conversion comparison still runs.
 #   --no-vm      Skip the VM check and the tests that run in a VM.
-#   --lint-only  Run boundary and state checks, SwiftLint and buildifier.
+#   --lint-only  Run boundary, state and documentation checks, SwiftLint and buildifier.
 #   --lint-only=macos  Run the same lint except buildifier (separate Linux job).
 #   --tests-only Run only the Bazel tests the change affects
 #                (tools/check_selection_test.zsh).
@@ -473,6 +473,25 @@ stage_state() {
   return $rc
 }
 stage_quality() { zsh -f "$HERE/titiq_eval/check.zsh" "$base"; }
+stage_docs() {
+  local python
+  python=$(find_python) || return 1
+  "$python" -I -B "$HERE/check_docs.py" --base "$base" || return 1
+  "$python" -I -B - "$HERE" <<'PYTHON'
+import sys
+import unittest
+
+sys.path.insert(0, sys.argv[1])
+suite = unittest.TestSuite()
+for name in ("check_docs_test", "check_operations_test", "check_pr_results_test"):
+    cases = unittest.defaultTestLoader.loadTestsFromName(name)
+    if not cases.countTestCases():
+        sys.exit(f"ERROR no audit tests in {name}")
+    suite.addTests(cases)
+result = unittest.TextTestRunner().run(suite)
+sys.exit(not result.wasSuccessful() or bool(result.skipped))
+PYTHON
+}
 stage_input() { zsh -f "$HERE/check_input.zsh"; }
 stage_launch() { zsh -f "$HERE/check_launch.zsh"; }
 stage_closed() { zsh -f "$HERE/check_closed_state.zsh"; }
@@ -494,6 +513,7 @@ stage() {
 }
 
 cd $ROOT
+stage "Documentation and audit examples" lint stage_docs
 stage "Swift input boundaries" lint stage_input
 stage "State ownership and duplication" lint stage_state
 stage "Launch boundary" lint stage_launch
