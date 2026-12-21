@@ -44,9 +44,13 @@ def run(command):
 def local(lines, head, merge):
     header = (f'Titiq evaluation  base {merge} ({merge[:10]})  ->  '
               f'candidate {head} ({head[:10]})')
-    if lines.count(header) != 1 or 'Combined verdict: no blocking regression' not in lines:
+    # The earlier harness tests print sample verdicts, including deliberate failures.
+    verdict = 'Combined verdict: no blocking regression'
+    report = lines[lines.index(header) + 1:] if lines.count(header) == 1 else []
+    if report.count(verdict) != 1:
         yield 'ERROR', 'Missing or unsuccessful comparison for these revisions'
-    for line in lines:
+        return
+    for line in report[:report.index(verdict)]:
         if re.search(r'Held-out: .* [1-9]\d* broken|Zenz timed out|^Excluded ', line):
             yield 'REVIEW', line.strip()
         elif ' left out in candidate' in line:

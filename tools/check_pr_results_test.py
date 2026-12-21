@@ -89,6 +89,15 @@ stage verify verify stage_verify
         (self.folder / 'editor/.safety-stop').touch()
         self.assertEqual(self.model(), 4)
 
+    def test_ignore_fixture_exclusions_but_require_actual_verdict(self):
+        self.local[:0] = ['Excluded session|b on both sides: no Zenz runtime.',
+                          'Combined verdict: no blocking regression']
+        self.assertEqual(self.model(), 0)
+        self.local.insert(3, 'Excluded session|b on both sides: no Zenz runtime.')
+        self.assertEqual(self.model(), 2)
+        self.local.pop(4)
+        self.assertEqual(self.model(), 1)
+
     def test_unmeasured_or_retried(self):
         self.local[4] = 'SKIP bazel test (nothing affected)'
         self.assertEqual(self.model(), 2)
@@ -101,6 +110,7 @@ stage verify verify stage_verify
             self.summary[-1] = 'RESULT PASS: 6 passed, 0 failed, 1 known/fixed/skipped'
             self.record('editor', 'one', status=status)
             self.assertEqual(self.model(), 2)
+
     def test_retry_needs_first_attempt(self):
         self.summary[6] += '  (run again alone)'
         self.assertEqual(self.model(), 1)
