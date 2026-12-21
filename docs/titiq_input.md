@@ -837,6 +837,18 @@ Start in [session.cc](../src/session/session.cc).
   sentence. This leaves the ordinary candidates, user choices and learned
   spellings available, and records no rejection on the user's behalf.
   See `WouldRomanizeJapanese` and the two `zenz_keep_japanese` editor tests.
+- **Dictionary spellings during AI checks.** In live and Space conversion,
+  for short readings without context, or when the proposed token leads by
+  less than 3 log-probability units (about 20:1), compare the current
+  sentence with exact dictionary entries
+  for the entire hiragana reading. Keep a spelling of two or more kanji if
+  it is the only eligible spelling and no competing or excluded entry is
+  present. This includes words assembled across segments, such as 双務的.
+  For a common noun with hiragana between two kanji, keep the spelling when
+  the proposal starts replacing the last kanji with hiragana (乾き物 → 乾きもの).
+  Recheck on further input so that 総務的な仕事 remains possible. The guard
+  leaves candidate selection and replay alone. See `KeepsDictionarySpelling`
+  and the `zenz_adjacent_compound` editor tests.
 - **Compound nouns in live and Space conversion.** For an automatic
   correction that splits a single noun into multiple kanji words over
   exactly the same reading, compare both paths with the proposed neighbours
