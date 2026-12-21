@@ -783,8 +783,11 @@ Start in [session.cc](../src/session/session.cc).
   correction may replace the text: the privacy of the reading and of the
   text, words the user chose (each stays in its place), the typing and
   spelling corrections shown (each keeps its surface) and English kept as a
-  candidate only. Learning a choice starts from `PrepareLiveChoiceForLearning`
-  (`EngineConverter::HasLiveChoices`).
+  candidate only. For a live correction, `PrepareLiveChoiceForLearning`
+  checks for an explicit live choice. For an ordinary commit, the converter
+  rechecks the selected reading and surface before recording a replacement.
+  A prediction can still be committed and undone when its boundaries cannot
+  be verified for [segment history](titiq_architecture.md#予測の確定と通常文節の照合).
 - **Uppercase romaji ([#419](https://github.com/nissy/Titiq/issues/419)).**
   In both live and Space conversion, keep the Japanese word if the proposed
   replacement is its reading written in uppercase romaji. For example,
