@@ -846,8 +846,18 @@ Start in [session.cc](../src/session/session.cc).
   the ending must be preserved and tagged as a geographic suffix on at
   least one path (いりなか駅 vs 入中 + 駅). This check does not veto a
   correction into a phrase with kana, such as 秋田市 to 飽きたし. See
-  `SplitsPreferredCompound`, `zenz_compound_live`, `zenz_place_space` and
+  `ReplacesPreferredWord`, `zenz_compound_live`, `zenz_place_space` and
   `zenz_split_correction`.
+  A general noun beginning with a kanji numeral (一強他弱) also qualifies
+  if the proposed split retains the same leading numeral as a separate word.
+  Numeric prefixes written with digits and standalone numbers stay exempt.
+- **One-character katakana proposals.** The same cost comparison applies
+  to a single katakana noun spelling out the reading of a kanji. It covers
+  a noun prefix split from an unchanged stem (未入力 → ミ + 入力), and a
+  one-character common noun at the start of the lattice before a particle
+  and an adverb or conjugating word (背がずいぶん高い → セがずいぶん高い).
+  The check runs on an AI proposal, not when replaying a selected candidate.
+  See `zenz_keep_particle_live` and `zenz_keep_prefix_space`.
 - **Kanji words in a check.** The conversions of a check take a
   `SurfacePrefixConstraint`. For a reading of eight characters or fewer
   without preceding text, `keep_kanji_words` makes `ImmutableConverter`

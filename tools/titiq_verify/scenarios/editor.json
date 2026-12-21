@@ -917,6 +917,33 @@
     ]
   },
   {
+    "name": "zenz_keep_particle_live",
+    "description": "A proposed katakana spelling must not absorb the particle after the noun for height.",
+    "config": {"zenz": true, "live_conversion": true},
+    "zenz_response": {"target": "背がずいぶん高い", "prefer": "セ"},
+    "steps": [
+      {"type": "segazuibunntakai"},
+      {"wait_zenz": 2},
+      {"check": {"zenz_settled": true, "zenz_reason": "zenz_verify_mozc_stands", "marked": "背がずいぶん高い"}, "label": "live"},
+      {"key": "Enter"},
+      {"check": {"text": "背がずいぶん高い", "marked": ""}, "label": "committed"}
+    ]
+  },
+  {
+    "name": "zenz_keep_prefix_space",
+    "description": "A single katakana character must not replace the negative prefix of an existing term.",
+    "config": {"zenz": true, "live_conversion": false},
+    "zenz_response": {"target": "未入力の文字を", "prefer": "ミ"},
+    "steps": [
+      {"type": "minyuuryokunomoziwo"},
+      {"key": "Space"},
+      {"wait_zenz": 2},
+      {"check": {"zenz_settled": true, "zenz_reason": "zenz_verify_mozc_stands", "marked": "未入力の文字を"}, "label": "converted"},
+      {"key": "Enter"},
+      {"check": {"text": "未入力の文字を", "marked": ""}, "label": "committed"}
+    ]
+  },
+  {
     "name": "zenz_compound_live",
     "description": "A one-character proposal would split the term before its particle. Keep the whole reading and the following words.",
     "config": {"zenz": true, "live_conversion": true},

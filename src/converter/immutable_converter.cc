@@ -2609,12 +2609,45 @@ struct SurfacePrefixState {
 // the proposed neighbours on both sides, not the costs of two sentences.
 using PrefixPath = absl::Span<const std::pair<const Node*, int>>;
 
-bool SplitsPreferredCompound(const Node& word, PrefixPath path, const Node* eos,
-                             const dictionary::PosMatcher& pos,
-                             const Connector& connector) {
+// A single kana can be an intermediate step to an unrelated name. Only
+// compare when the rest of the original construction is still present.
+bool ReplacesKanjiWithKana(const Node& word, PrefixPath parts,
+                           PrefixPath following,
+                           const dictionary::PosMatcher& pos) {
+  const Node& kana = *parts.front().first;
+  if (parts.size() > 2 || Util::CharsLen(kana.value) != 1 ||
+      Util::GetScriptType(kana.value) != Util::KATAKANA ||
+      japanese_util::HiraganaToKatakana(kana.key) != kana.value ||
+      !pos.IsGeneralNoun(kana.lid) || kana.rid != kana.lid ||
+      ((word.attributes | kana.attributes) &
+       (Node::SPELLING_CORRECTION | Node::KEY_EXPANDED)) ||
+      Util::GetScriptType(word.value) != Util::KANJI) {
+    return false;
+  }
+  if (parts.size() == 2 && pos.IsNounPrefix(word.lid)) {
+    const Node& stem = *parts.back().first;
+    return pos.IsContentNoun(stem.lid) && stem.rid == word.rid &&
+           word.key == absl::StrCat(kana.key, stem.key) &&
+           Util::Utf8SubString(word.value, 1) == stem.value;
+  }
+  // Preserve a sentence-initial noun followed by a particle and a
+  // predicate. Leave standalone names and lists of notes alone.
+  return parts.size() == 1 && word.begin_pos == 0 && word.key == kana.key &&
+         word.lid == kana.lid && word.rid == kana.rid &&
+         Util::CharsLen(word.value) == 1 && following.size() >= 2 &&
+         pos.IsAcceptableParticleAtBeginOfSegment(following[0].first->lid) &&
+         (pos.IsAdverb(following[1].first->lid) ||
+          pos.IsContentWordWithConjugation(following[1].first->lid));
+}
+
+bool ReplacesPreferredWord(const Node& word, PrefixPath path, const Node* eos,
+                           const dictionary::PosMatcher& pos,
+                           const Connector& connector,
+                           absl::string_view numerals) {
   if (word.node_type != Node::NOR_NODE ||
       (word.attributes & Node::USER_DICTIONARY) ||
-      !pos.IsContentNoun(word.lid) || word.constrained_prev != nullptr) {
+      (!pos.IsContentNoun(word.lid) && !pos.IsNounPrefix(word.lid)) ||
+      word.constrained_prev != nullptr) {
     return false;
   }
   size_t first = 0;
@@ -2625,7 +2658,7 @@ bool SplitsPreferredCompound(const Node& word, PrefixPath path, const Node* eos,
   while (end < path.size() && path[end].first->end_pos <= word.end_pos) {
     ++end;
   }
-  if (end - first < 2 || path[first].first->begin_pos != word.begin_pos ||
+  if (end == first || path[first].first->begin_pos != word.begin_pos ||
       path[end - 1].first->end_pos != word.end_pos) {
     return false;
   }
@@ -2633,6 +2666,18 @@ bool SplitsPreferredCompound(const Node& word, PrefixPath path, const Node* eos,
   const Node* left = first == 0 ? word.prev : path[first - 1].first;
   const Node* right = end == path.size() ? eos : path[end].first;
   if (right->constrained_prev != nullptr) return false;
+
+  const bool kana = ReplacesKanjiWithKana(word, parts, path.subspan(end), pos);
+  if (!kana && (parts.size() < 2 || !pos.IsContentNoun(word.lid))) {
+    return false;
+  }
+  // Keep numeric formatting and counters independent of lexical compounds
+  // such as 一強他弱. The latter must retain the same leading numeral.
+  if (!numerals.empty() &&
+      (!pos.IsGeneralNoun(word.lid) || word.rid != word.lid ||
+       parts.front().first->value != numerals)) {
+    return false;
+  }
 
   // A place can be a misread phrase (秋田市 -> 飽きたし). Protect only
   // another spelling of the same place construction, not ordinary prose.
@@ -2655,7 +2700,8 @@ bool SplitsPreferredCompound(const Node& word, PrefixPath path, const Node* eos,
   for (const auto& [part, unused] : parts) {
     if (part->node_type != Node::NOR_NODE ||
         (part->attributes & Node::USER_DICTIONARY) ||
-        Util::GetScriptType(part->value) != Util::KANJI) {
+        (!(kana && part == parts.front().first) &&
+         Util::GetScriptType(part->value) != Util::KANJI)) {
       return false;
     }
     spelling += part->value;
@@ -2905,9 +2951,10 @@ SurfacePrefixOutcome ImmutableConverter::FixPathForSurfacePrefix(
     }
     absl::string_view numerals, suffix;
     if (word != bos_node && word->begin_pos >= history_key_size &&
-        !number_parts(word, &numerals, &suffix) &&
-        SplitsPreferredCompound(*word, path, lattice->eos_node(), pos_matcher_,
-                                connector_)) {
+        (!number_parts(word, &numerals, &suffix) ||
+         (!suffix.empty() && !HasAsciiDigit(prefix))) &&
+        ReplacesPreferredWord(*word, path, lattice->eos_node(), pos_matcher_,
+                              connector_, numerals)) {
       return SurfacePrefixOutcome::kKeptWord;
     }
   }
