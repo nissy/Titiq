@@ -120,6 +120,25 @@ across revisions. The pairs deliberately stress homophones and both orders
 share the same words. These scores do not estimate everyday accuracy,
 prediction, retention after restarting, or learning over many days.
 
+### Comparing response time and the number of corrections
+
+Keep the [#428](https://github.com/nissy/Titiq/issues/428) engineering comparison
+separate from the [stage 3 baseline](https://github.com/nissy/Titiq/issues/140).
+For a Session response measurement, use the isolated checker builds and
+model from the comparison. Hold the checker lock, use a fresh test profile per
+run and alternate the order of the builds. Send one `SEND_KEY` and `SHOW`
+at a time. Time the write through the first preedit and cursor line with
+a monotonic clock. Defer AI callbacks and omit `WAIT_ZENZ` in this run.
+Record the warm-up, sample count, missing replies, median and P95 for each
+key group and setting. This includes pipe and output work. It cannot measure
+candidate rendering, the final AI decision or [time to display](titiq_quality.md#変換品質と性能を比べる).
+
+For a separate correction probe, start with no history. If the default is
+wrong, replay the explicit choice and probe the same context again. Count
+the fewest confirmed selections needed for a correct default. Record the
+cap and report unavailable candidates and unresolved cases separately.
+The fixed three repetitions in the retention test do not measure this count.
+
 ## What is measured
 
 | Suite | How | Items |

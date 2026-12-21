@@ -83,9 +83,11 @@ when the target differs from `origin/main`. Read [window safety](#run-it) first.
    regressions, exclusions and retries before deciding. Documentation REVIEW
    items also yield exit 2. A missing or inconsistent documentation summary
    is an error. Record the two SHAs.
-3. Verify both GitHub Actions checks (`swiftlint` and `buildifier`) on the
-   latest PR commit. Resolve review conversations and compare the target
-   again before merging. If either revision changes, reassess coverage.
+3. Check both GitHub Actions jobs on the latest PR commit. For `main`,
+   [buildifier is required and the macOS swiftlint job is advisory](https://github.com/nissy/Titiq/pull/444#issuecomment-7909493519).
+   Record any pending or cancelled job separately. Keep the local lint checks
+   in steps 1 and 2. Resolve review conversations and compare the target again
+   before merging. If either revision changes, reassess coverage.
    Follow the [audit criteria](titiq_quality.md#監査と完了判定).
 4. Keep [installed-package checks](#what-only-the-vm-or-real-use-answers) for the
    milestone. Use a fresh VM clone per scenario. On failure, find the first
