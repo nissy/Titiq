@@ -109,7 +109,8 @@ Projects through gh. It reads the board, Issues, open PRs and worktrees.
 The default checks the current worktree, required fields, Issue status,
 blocked work and PR links. For blocked work, write each reason and restart
 condition on the same line as its label. Empty labels require review even
-when related words appear elsewhere. At a milestone or during cleanup, add `--full`
+when related words appear elsewhere. If either label appears, the other must
+also be present. With no labels, the report can only check for keywords. At a milestone or during cleanup, add `--full`
 for historical checklists, closed dependencies and all worktrees.
 Keep the private report local. Match worktree numbers to `git worktree list`.
 ERROR blocks the affected check. REVIEW requires a documented decision,
@@ -591,6 +592,9 @@ checks the input controller of its private copy before starting any scenario,
 including with `--no-build`. Rebuild when switching implementations. The
 summary and each scenario's `input_controller` record the selection. Swift
 runs also compare `swift_keys` counted inside InputDriver with `keys_sent`.
+The PR checker compares both counts with the scenario plan. Each character
+in `type` and each `key` sends one event, including repetitions from `repeat`
+and nested `times` steps. A scenario without keystrokes may report zero.
 
 The Swift controller receives a local field in place of the IMK server. It
 uses the normal driver, session commands and rendering code with a local

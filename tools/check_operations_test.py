@@ -41,6 +41,18 @@ class OperationsTest(unittest.TestCase):
         self.assertIn("再開条件", text)
         self.assertNotIn("保留理由", text)
 
+    def test_blocked_fallback_only_without_labels(self):
+        self.assertNotIn("REVIEW", report("Blocked", body="回答待ち。確認完了後に再開。"))
+        self.assertNotIn("REVIEW", report("Blocked", body="1. 理由：確認中\n2. 解除条件：確認後"))
+        for body, missing in (("- **保留理由**：回答待ち。確認完了後に再開。", "再開条件"),
+                              ("1. **保留理由**：回答待ち。確認完了後に再開。", "再開条件"),
+                              ("2) **解除条件**：回答待ちの完了後", "保留理由"),
+                              ("回答待ち。\n- **再開条件**：確認完了後", "保留理由")):
+            with self.subTest(body=body):
+                text = report("Blocked", body=body)
+                self.assertEqual(text.count("REVIEW"), 1)
+                self.assertIn(missing, text)
+
     def test_unfinished_dependency(self):
         self.assertIn("REVIEW #42 Ready", report(blockers=["CLOSED", "OPEN"]))
         self.assertNotIn("REVIEW", report(blockers=["CLOSED"]))

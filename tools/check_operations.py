@@ -102,15 +102,21 @@ def audit(items, issues, prs, full=False):
             yield ("REVIEW" if closed or status == "Done" else "INFO"), f"{number} 未完チェック {checks}"
         if status == "Blocked":
             plain = re.sub(r"[*_`]", "", body)
-            for label, field, fallback in (
-                ("保留理由", r"(?:保留)?理由", r"依存先|待ち|blocked by \S"),
-                ("再開条件", r"(?:再開条件|解除条件)", r"完了後|unblock"),
-            ):
-                values = re.findall(rf"(?m)^[ \t　+>#-]*{field}(?=[:：\s]|$)(.*)$", plain)
-                if values:
-                    present = all(re.search(r"[^\W_]", value) for value in values)
+            labels = {
+                "保留理由": (r"(?:保留)?理由", r"依存先|待ち|blocked by \S"),
+                "再開条件": (r"(?:再開条件|解除条件)", r"完了後|unblock"),
+            }
+            prefix = r"^[ \t　+>#-]*(?:\d+[.)][ \t　]+)?(?:\[[ xX]\][ \t　]+)?"
+            lines = {
+                label: re.findall(rf"(?m){prefix}{field}(?=[:：\s]|$)(.*)$", plain)
+                for label, (field, _) in labels.items()
+            }
+            labeled = any(lines.values())
+            for label, values in lines.items():
+                if labeled:
+                    present = values and all(re.search(r"[^\W_]", value) for value in values)
                 else:
-                    present = re.search(fallback, body, re.I)
+                    present = re.search(labels[label][1], plain, re.I)
                 if not present:
                     yield "REVIEW", f"{number} 本文で{label}を確認できず"
         blockers = nodes(issue["blockedBy"])

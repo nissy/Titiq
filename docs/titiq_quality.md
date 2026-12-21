@@ -181,7 +181,7 @@ LiveEditor は従来版と Swift 版（`--swift-input`）を区別する。ど�
 | 証拠 | 確認できることと限界 |
 | --- | --- |
 | [ローカル検査](titiq_verification.md#run-every-local-check) | `tools/check.zsh` は既定で差分から対象を選ぶ。全体確認では `--all` を使い、実行した対象と除外・スキップを確認する。実行対象ゼロを合格の根拠にしない。 |
-| [Session と LiveEditor](titiq_verification.md#the-two-checkers) | Session は共通の変換出力を検査する。`omitted` は省略した検査。LiveEditor の編集結果と画像は `input_controller` で対象を確認し、Swift 版は `swift_keys` と送信数の一致も確かめる。 |
+| [Session と LiveEditor](titiq_verification.md#the-two-checkers) | Session は共通の変換出力を検査する。`omitted` は省略した検査。LiveEditor の編集結果と画像は `input_controller` で対象を確認し、Swift 版は[予定打鍵数](titiq_verification.md#the-two-checkers)と送信数、`swift_keys` の一致も確かめる。 |
 | [Swift 版の模擬試験](titiq_verification.md#swift-input-tests) | 模擬した入力欄や変換応答を明記する。例えば[部分確定の試験](../src/mac/swift_input/tests/SplitCommitTests.swift)では確定文と残りを指定して本文への反映を調べる。実際の変換や学習、実アプリで同じ割り込みが起きることは別に確かめる。 |
 | [Swift 版の既存機能](https://github.com/nissy/Titiq/issues/223) | 旧試験に対応する試験と、Swift 指定で作ったパッケージを使う仮想 Mac の実操作を照合する。各操作を両モードで次の打鍵、確定、保存まで調べる。LiveEditor で Swift の打鍵を確認しても、実アプリ固有の動作は別に確認する。 |
 | [仮想 Mac](titiq_vm.md#run-the-check) | 標準の TextEdit 検査は新規導入と同じパッケージの再導入でライブ変換オンの `nihon` → Return の保存結果を確認する。オフでの入力と両モードでの再編集・保存は別に検査する。別の版からの更新や他アプリは試した範囲を別記する。 |

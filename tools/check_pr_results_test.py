@@ -50,7 +50,9 @@ stage verify verify stage_verify
 ''')
         (self.folder / 'zenz_runtime').mkdir(parents=True)
         for group in ('session', 'editor'):
-            (source / f'{group}.json').write_text('[{"name":"one"},{"name":"two"}]')
+            cases = [dict(name=name, steps=[{'type': 'ka'}, {'key': 'Enter'}])
+                     for name in ('one', 'two')]
+            (source / f'{group}.json').write_text(json.dumps(cases))
             for name in ('one', 'two'):
                 self.record(group, name)
 
@@ -137,6 +139,33 @@ stage verify verify stage_verify
         self.assertIn('REVIEW Retried', self.log)
         (first / 'result.json').unlink()
         self.assertEqual(self.model(), 1)
+
+    def test_swift_keys_match_each_planned_scenario(self):
+        source = self.root / 'tools/titiq_verify/scenarios/editor.json'
+        source.write_text(json.dumps([
+            {'name': 'one', 'steps': [
+                {'times': 2, 'steps': [
+                    {'type': 'ka'},
+                    {'times': 3, 'steps': [{'key': 'Space', 'repeat': 2}]},
+                ]},
+                {'key': 'Enter'},
+                {'check': {'marked': ''}},
+            ]},
+            {'name': 'two', 'steps': [{'check': {'marked': ''}}]},
+        ]))
+        # Two rounds of two letters and six Spaces, then Enter. The
+        # initial-state check in the second scenario sends no keys.
+        for one, two, expected in ((17, 0, 0), (0, 0, 1), (16, 0, 1), (18, 0, 1),
+                                   (17, 1, 1), (16, 1, 1)):
+            with self.subTest(one=one, two=two):
+                self.record('editor', 'one', keys_sent=one, swift_keys=one)
+                self.record('editor', 'two', keys_sent=two, swift_keys=two)
+                self.assertEqual(self.model(), expected)
+        for sent, verified in ((17, 16), (16, 17)):
+            with self.subTest(sent=sent, verified=verified):
+                self.record('editor', 'one', keys_sent=sent, swift_keys=verified)
+                self.record('editor', 'two', keys_sent=0, swift_keys=0)
+                self.assertEqual(self.model(), 1)
 
     def test_invalid_swift_counts(self):
         for count in (None, '3', -1, True):
