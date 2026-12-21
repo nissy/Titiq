@@ -36,7 +36,7 @@ nothing of this.
 
 ## Select the input controller
 
-The [signing script](https://github.com/nissy/Titiq/blob/71d02e565/tools/release/macos_sign_notarize.zsh#L136-L164)
+The [signing script](../tools/release/macos_sign_notarize.zsh)
 uses the default Objective-C++ controller unless Bazel settings override
 it. One way to select Swift without tracing for verification is to use a
 dedicated checkout with `build:release_build --define=TITIQ_SWIFT_INPUT=1` in its
@@ -50,8 +50,15 @@ enables Swift and diagnostic recording together. Never distribute that package.
 
 ## Each release
 
+Complete the [one-time setup](#once) and [choose the controller](#select-the-input-controller).
+In this checkout, [prepare the dictionary](build_mozc_in_osx.md#prepare-the-dictionary)
+and [stage the Zenz model](../src/mac/installer/zenz_runtime/README.md#stage-the-model).
+The signed build requires both. Run the following steps from the repository
+root, one at a time. Stop if a step fails. Wait for Apple to accept the
+submission before stapling.
+
 ```sh
-tools/release/macos_sign_notarize.zsh build [--name=<word>]
+tools/release/macos_sign_notarize.zsh build
 tools/release/macos_sign_notarize.zsh notarize --wait
 tools/release/macos_sign_notarize.zsh staple
 ```
@@ -60,7 +67,8 @@ tools/release/macos_sign_notarize.zsh staple
   checks that every Mach-O file in it has a Developer ID signature with the
   hardened runtime and a secure timestamp, and copies it to
   `dist/Titiq_v<version>[_<word>]_<commit>_signed_macos_universal.pkg`.
-  Nothing leaves the Mac. The first time, macOS asks whether `codesign` and
+  To label the package, append e.g. `--name=trial` to `build`.
+  The first time, macOS asks whether `codesign` and
   `productsign` may use the keys.
 - `notarize` uploads the package to Apple's notary service. Without `--wait`
   it returns at once; `status` asks for the answer later and prints Apple's

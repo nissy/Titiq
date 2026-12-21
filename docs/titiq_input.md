@@ -2,7 +2,8 @@
 
 Both Mac builds use the same Session for conversion and learning.
 The [architecture guide](titiq_architecture.md) identifies the two input paths.
-Mac controller tests and LiveEditor exercise the default Objective-C++ path.
+LiveEditor defaults to Objective-C++. The [local PR checks](titiq_verification.md#pull-request-checklist)
+select Swift explicitly.
 For Swift, check the [key matrix](titiq_swift_input.md) and [test mapping](titiq_swift_port.md)
 for each operation under [#223](https://github.com/nissy/Titiq/issues/223).
 Trace [which choice was learned](titiq_architecture.md#同じ表記の学習方針だけを変える) separately from the text that the app displayed.
@@ -507,15 +508,16 @@ mark has not ended, because the application owns it and its report can lag
 several keys. This holds after a change of protection as for every key. A
 stricter check would belong to that rule as a whole, not to protection.
 
-If protection changes while the first part of a split is written, the
-remainder is dropped as in the table below. This is a known limit of #257.
+If protection begins after the first insertion, do not write the remainder
+under protection. The [Swift recovery table](titiq_swift_port.md#後半を書くか待つか捨てるか)
+distinguishes stopping this write from discarding the unwritten text.
 
 | After the first insertion | Next action | [Mac regression tests](../src/mac/mozc_imk_input_controller_test.mm) |
 | --- | --- | --- |
 | The original field has no mark, a verified committed prefix and the expected UTF-16 caret | Mark the remainder at that exact insertion point. | `SplitCommitNeverUsesTheMovedSelectionForItsPreedit` |
 | Immediately after our located insertion, the verified old mark changes to `{NSNotFound, NSNotFound}` | Apply the same prefix, field, protection, caret and length checks below. Only this first attempt can use the transition. | `TextEditTraceReplay` |
-| The caret moves (even with no selection), the app selects a suffix, or protection prevents verification | Do not apply the remainder or its candidate list. If the original destination is known, keep only the unwritten preedit while the active field still owns it; navigation can bring the caret back. Do not read protected text or selection. | `SplitCommitNeverUsesTheMovedSelectionForItsPreedit`, `SplitCommitChecksTheCaretAfterReadingTheLastMark` |
-| Swift only: the original caret is known but the current one cannot be read, or the report of the old mark is hidden, outside protection, when the key arrives or just before its write | Keep the unwritten preedit and consume Return, Space, Delete, Tab and conversion commands until the caret is readable and the old mark is reported as ended. Navigation and a modifier pressed alone keep it and go to the application. A reported nonempty mark contradicts the destination, so nothing waits. A hidden report neither proves nor contradicts it: once the caret returns, the rest keeps waiting only while the prefix and any required length still match. Escape, a new character, the mode keys and unmapped keys such as Command shortcuts leave it. The last report before a write must name the destination itself. Never offer it again once the write began. | [`editingKeyWaitsForTheCaretOfTheRemainder`](../src/mac/swift_input/tests/RemainderTests.swift), [`remainderNeedsItsOwnCaretInTheLastReport`](../src/mac/swift_input/tests/RemainderReportTests.swift) |
+| The caret moves, the app selects a suffix or protection prevents verification | Do not apply the remainder or its candidate list. Never read protected text or selection. With a known destination, arrow keys can still move the caret back without discarding the remainder. | `SplitCommitNeverUsesTheMovedSelectionForItsPreedit`, `SplitCommitChecksTheCaretAfterReadingTheLastMark` |
+| Swift only, on the next key with a known destination | An unreadable caret can defer Return. A caret known to have moved discards the remainder on Return and passes the key to the app. See [the rules by destination and key](titiq_swift_port.md#後半を書くか待つか捨てるか). | [Waiting for the caret](../src/mac/swift_input/tests/RemainderTests.swift), [last report before writing](../src/mac/swift_input/tests/RemainderReportTests.swift) |
 | The app reports the same prefix and caret but can still be showing the original longer text | Verify the expected length change as well. If the first write is unconfirmed, do not insert a second copy of the remainder. | `SplitCommitNeverUsesTheMovedSelectionForItsPreedit` |
 | An editing key arrives at the original verified caret | Restore only the unwritten mark before sending the key. With a connection, continue that conversion. If the old session cannot be reconstructed, the Mac can finish the now-verified remainder locally and try a new character once. Never submit the prefix again. | `SplitCommitRecoversOnlyTheUnwrittenPartBeforeTheNextKey`; [Client test](../src/session/client_reconnect_test.cc) `PrefixCommitIsNeverReplayedToReconstructItsRemainingMark` |
 | There is no verifiable origin, a new character starts an edit elsewhere, or another key arrives inside the first insertion | Retire the old server edit instead of disabling fresh input. Do not send the new key to the unfinished old edit. Let the application handle the key if it could still own a mark or the insertion is in flight. | `SplitCommitCannotDisableTheNextFreshKey`, `SplitCommitBlocksReentrantServerRequestsDuringFirstWrite` |

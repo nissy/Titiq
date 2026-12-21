@@ -149,13 +149,16 @@ stop before running another check in the same environment.
 Splitting the run skips the scorer restart and idle checks. Record them
 as untested unless verified separately.
 
-```bash
-tools/titiq_verify/verify.zsh
-```
+For a full Swift run, use the `verify.zsh` command in the
+[PR checklist](#pull-request-checklist). Omitting `--swift-input` selects
+the legacy controller. Session uses the same conversion path in both runs.
 
-It builds the two checkers, runs every scenario and ends with one line, for
+`verify.zsh` builds the two checkers, runs every scenario and ends with one line, for
 example `RESULT PASS: 18 passed, 0 failed, 1 known/fixed/skipped`. It exits
-with status 1 for ordinary check failures or 4 for a window safety stop.
+with status 0 on success, 1 for ordinary check failures or 4 for a window
+safety stop. An out-of-range job count (e.g. `--jobs=0`) or failure to acquire
+the checker lock returns 2.
+Check the summary for skipped, known or retried scenarios even on success.
 A set of scenarios (Session or LiveEditor) none of which ran, because all were
 skipped or none started, adds `FAIL <set>: no scenario ran` and exits with
 status 1: a run that checked nothing is not a pass (#313). It counts the
@@ -252,7 +255,10 @@ their own output base. Bazel test selection uses changes under `src/` since
 checks files directly referenced by tracked symbolic links under `src/`.
 For changes to the Swift state table, see [Swift input tests](#swift-input-tests).
 The script ends with one PASS, FAIL or SKIP line per stage.
-An ordinary stage failure returns 1.
+Exit 0 means the selected stages reported no failures. Inspect SKIP and
+REVIEW separately. An ordinary stage failure returns 1, including a failed
+[conversion comparison](titiq_evaluation.md#reading-exit-statuses).
+An unknown `tools/check.zsh` option returns 2 before any stage runs.
 With the #161 fix a window safety stop from `verify.zsh` skips `vm-e2e`
 and returns 4.
 
@@ -304,8 +310,8 @@ has moved, and a listed one that is gone, fail. An entry added to the list
 passes, so review watches changes to the list and to the script. Solve a new violation by
 responsibility; an exception needs the user's decision.
 The length of `InputState.swift` has no automatic limit, so review watches what
-is added to it. CI runs the same SwiftLint script. Without branch protection,
-a failed check does not prevent a direct merge on GitHub.
+is added to it. CI runs the same SwiftLint script. The [main branch rules](https://github.com/nissy/Titiq/rules/30088486)
+require both lint jobs to pass before merging.
 
 ### Swift and Session state ownership
 
@@ -508,8 +514,7 @@ the same function keeps its id. An `inout` write rests on what receives the
 field, so changing what is around that call keeps its id too. Neither does the
 id see a change in meaning that leaves the syntax the same, such as negating
 the condition around it. Copy the same reasons into the PR. Local `check.zsh`
-and CI enforce this; without branch protection a merge made
-directly on GitHub is not stopped.
+and the macOS lint job enforce this.
 
 | Warning | What to review |
 |---|---|
@@ -660,7 +665,8 @@ and Zenz on. `--manual=name=0,name=1` sets the names of a scenario's `config`
 (for example `--manual=zenz=0`).
 Close the window, press Cmd-Q, or press Ctrl-C in the terminal to finish.
 
-It runs the Objective-C++ controller, engine, renderer and Zenz in one process,
+Add `--swift-input` to `--manual` to try Swift. The default is Objective-C++.
+The editor runs the selected controller, engine, renderer and Zenz in one process,
 with an empty temporary profile: nothing is learned between runs, the
 installed IME is not involved, and no input source is registered or selected.
 It differs from an installed IME in that it is always this one editor (other
