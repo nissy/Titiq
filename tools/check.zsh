@@ -2,8 +2,8 @@
 # Copyright 2026 Titiq contributors.
 # SPDX-License-Identifier: BSD-3-Clause
 #
-# Runs every local check of a macOS change in one go: the lint that CI runs
-# (SwiftLint, buildifier), Swift input boundaries, result checks, Bazel tests, the
+# Runs every local check of a macOS change in one go: the six CI lint stages,
+# result checks, Bazel tests, the
 # pre-install check (tools/titiq_verify/verify.zsh) and the install-and-type
 # check in a throwaway VM (tools/titiq_vm/e2e_textedit.zsh). It ends with one
 # line per stage. Failures return 1, a verify window safety stop returns 4. See
@@ -14,7 +14,7 @@
 # no window appears in front of the person working and no key typed here
 # reaches them.
 #
-#   check.zsh [--all | --base=<ref>] [--no-verify] [--no-vm] [--lint-only | --tests-only]
+#   check.zsh [--all | --base=<ref>] [--no-verify] [--no-vm] [--lint-only[=macos] | --tests-only]
 #
 #   --all        Run every macOS test instead of the affected ones, and the
 #                VM check whatever changed.
@@ -23,6 +23,7 @@
 #   --no-verify  Skip verify.zsh. The local conversion comparison still runs.
 #   --no-vm      Skip the VM check and the tests that run in a VM.
 #   --lint-only  Run boundary and state checks, SwiftLint and buildifier.
+#   --lint-only=macos  Run the same lint except buildifier (separate Linux job).
 #   --tests-only Run only the Bazel tests the change affects
 #                (tools/check_selection_test.zsh).
 #
@@ -54,14 +55,15 @@ readonly BAZEL_OPTS=(-c opt --config=oss_macos)
 die() { print -u2 -- "check: $*"; exit 2; }
 note() { print -- "check: $*"; }
 
-all=0 base=main run_verify=1 run_vm=1 only=
+all=0 base=main run_verify=1 run_vm=1 only= buildifier_off=
 for arg in "$@"; do
   case $arg in
     --all) all=1 ;;
     --base=*) base=${arg#--base=} ;;
     --no-verify) run_verify=0 ;;
     --no-vm) run_vm=0 ;;
-    --lint-only) only=lint ;;
+    --lint-only) only=lint; buildifier_off= ;;
+    --lint-only=macos) only=lint; buildifier_off=--lint-only=macos ;;
     --tests-only) only=tests ;;
     -h|--help) sed -n '2,34p' $0; exit 0 ;;
     *) die "unknown option: $arg (see --help)" ;;
@@ -497,7 +499,7 @@ stage "State ownership and duplication" lint stage_state
 stage "Launch boundary" lint stage_launch
 stage "Closed state types" lint stage_closed
 stage swiftlint lint stage_swiftlint
-stage buildifier lint stage_buildifier
+stage buildifier lint stage_buildifier "$buildifier_off"
 stage "input boundaries and test selection examples" checks stage_check_tests
 stage "VM setup model" checks "$HERE/titiq_vm/setup_test.zsh"
 stage "XCTest result checks" checks "$HERE/titiq_vm/xctests_test.zsh"

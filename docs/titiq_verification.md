@@ -225,8 +225,16 @@ macOS VMs run already (the most macOS allows).
 | `--no-verify` | Skip `verify.zsh`. |
 | `--no-vm` | Skip `vm-e2e` and the tests that open windows. |
 | `--lint-only` | Run boundary and state checks, SwiftLint and buildifier. |
+| `--lint-only=macos` | Run the five lint stages other than buildifier. |
 
-SwiftLint and buildifier come from Homebrew. The script warns when their
+On pull requests, GitHub Actions runs `--lint-only=macos` and buildifier
+in parallel on macOS and Linux respectively. The state check follows the PR
+head's first-parent history for `State-Review` trailers and compares against
+the PR base SHA. The full local `tools/check.zsh` still runs all six stages,
+the tool regression suite, Bazel tests, C++ analysis and conversion quality
+checks. A green lint workflow alone does not establish that these passed.
+
+Locally, SwiftLint and buildifier come from Homebrew. The script warns when their
 versions differ from SwiftLint 0.61.0 and buildifier 10.2.0.
 
 SwiftLint runs strict with the default rules on every Swift file
@@ -240,8 +248,8 @@ has moved, and a listed one that is gone, fail. An entry added to the list
 passes, so review watches changes to the list and to the script. Solve a new violation by
 responsibility; an exception needs the user's decision.
 The length of `InputState.swift` has no automatic limit, so review watches what
-is added to it. The manual CI runs the same script; without branch protection
-neither can stop a merge made directly on GitHub.
+is added to it. CI runs the same SwiftLint script. Without branch protection,
+a failed check does not prevent a direct merge on GitHub.
 
 ### Swift and Session state ownership
 
@@ -444,7 +452,7 @@ the same function keeps its id. An `inout` write rests on what receives the
 field, so changing what is around that call keeps its id too. Neither does the
 id see a change in meaning that leaves the syntax the same, such as negating
 the condition around it. Copy the same reasons into the PR. Local `check.zsh`
-and the manual CI enforce this; without branch protection a merge made
+and CI enforce this; without branch protection a merge made
 directly on GitHub is not stopped.
 
 | Warning | What to review |
