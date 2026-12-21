@@ -16,7 +16,7 @@ What it does not cover:
 The Swift LiveEditor runs the real Swift input path in one offscreen editor
 with no IMK server, so some answers come only from an installed package. They
 are checked together at a milestone in the [VM](titiq_vm.md#run-the-check),
-not for each PR (AGENTS.md section 8). Measure them with the Swift package.
+not for each PR. Measure them with the Swift package.
 Open items are kept on the issue of that milestone (#297 for 2-C).
 
 - IMK's calls and their order. The checker skips `IMKInputController`'s own
@@ -57,6 +57,65 @@ Open items are kept on the issue of that milestone (#297 for 2-C).
 - Opening anything outside the IME. Here every launch is refused (#282). The
   tools, the error dialog and links really opening, and the word passed to the
   word registration, are checked in the installed IME.
+
+## Pull request checklist
+
+Run from the repository root. Substitute the actual remote integration branch
+when the target differs from `origin/main`. Read [window safety](#run-it) first.
+
+1. Before review, run `tools/check.zsh --lint-only --base=origin/main`.
+   Resolve errors and explain each REVIEW in the PR. For state findings use
+   the [required commit trailers](#swift-and-session-state-ownership).
+2. After committing, run `python3.12 -B tools/check_pr_results.py --base origin/main`
+   in a clean worktree. It pins the target SHA, checks HEAD and the merge base,
+   then runs the following stages sequentially. Do not repeat them by hand.
+
+   ```sh
+   tools/check.zsh --no-vm --no-verify --base=origin/main
+   tools/titiq_verify/verify.zsh --swift-input --jobs=4
+   ```
+
+   Both results count. The first includes [C++ and conversion checks](titiq_evaluation.md#pull-request-checks).
+   The second replaces the default Objective-C++ verification run. Confirm
+   `LiveEditor input: swift` and the expected Session and editor scenarios.
+   Exit 4 is a safety stop, 1 an error, 2 requires review and 0 indicates that
+   the recorded evidence passed the automated checks. Inspect individual
+   regressions, exclusions and retries before deciding. Documentation REVIEW
+   items also yield exit 2. A missing or inconsistent documentation summary
+   is an error. Record the two SHAs.
+3. Verify both GitHub Actions checks (`swiftlint` and `buildifier`) on the
+   latest PR commit. Resolve review conversations and compare the target
+   again before merging. If either revision changes, reassess coverage.
+   Follow the [audit criteria](titiq_quality.md#監査と完了判定).
+4. Keep [installed-package checks](#what-only-the-vm-or-real-use-answers) for the
+   milestone. Use a fresh VM clone per scenario. On failure, find the first
+   divergent trace event and reproduce it in a model to locate the change.
+   Only consider another measurement when the model cannot reproduce it.
+   Obtain approval before any mid-milestone app or OS measurement.
+
+### Documentation and operations
+
+The macOS lint job and local lint run `tools/check_docs.py` and offline
+examples for the three audit scripts. New broken relative Markdown targets
+and headings in README, CONTRIBUTING, the PR template and top-level guides
+under docs fail the check. Suspect commands and removed test names require review. When no guide changed,
+give one reason for related changes. References to a changed file are hints. The scan compares with the
+merge base. It does not validate external URLs, all Markdown syntax, the
+meaning of a reference or the accuracy of unchanged instructions.
+
+At handoff, after merging and at milestones, fetch the latest main and run
+`python3.12 -B tools/check_operations.py` locally with read access to GitHub
+Projects through gh. It reads the board, Issues, open PRs and worktrees.
+The default checks the current worktree, required fields, Issue status,
+blocked work and PR links. For blocked work, write each reason and restart
+condition on the same line as its label. Empty labels require review even
+when related words appear elsewhere. At a milestone or during cleanup, add `--full`
+for historical checklists, closed dependencies and all worktrees.
+Keep the private report local. Match worktree numbers to `git worktree list`.
+ERROR blocks the affected check. REVIEW requires a documented decision,
+including checking comments for missing reasons. INFO gives context.
+The report makes no edits. A clean directory can still hold ignored files.
+Never infer permission to delete a worktree or resume paused work.
 
 ## Run it
 
@@ -175,11 +234,8 @@ Look at the PNGs as well as the result line.
 `tools/check.zsh` includes the [full run](#run-it). When splitting it for
 safety, use `tools/check.zsh --no-verify` for the other stages.
 
-To run the lint, the tests and this check together before review:
-
-```bash
-tools/check.zsh
-```
+This section describes the defaults. Use the [PR checklist](#pull-request-checklist)
+for the split run with Swift input.
 
 It checks [Swift input boundaries](#swift-input-tests) and the launch
 boundary (`tools/check_launch.zsh`, below), checks [state ownership](#swift-and-session-state-ownership), runs SwiftLint
@@ -224,13 +280,13 @@ macOS VMs run already (the most macOS allows).
 | `--base=<ref>` | Compare with `<ref>` instead of `main`. |
 | `--no-verify` | Skip `verify.zsh`. |
 | `--no-vm` | Skip `vm-e2e` and the tests that open windows. |
-| `--lint-only` | Run boundary and state checks, SwiftLint and buildifier. |
-| `--lint-only=macos` | Run the five lint stages other than buildifier. |
+| `--lint-only` | Run documentation, boundary and state checks, SwiftLint and buildifier. |
+| `--lint-only=macos` | Run the six lint stages other than buildifier. |
 
 On pull requests, GitHub Actions runs `--lint-only=macos` and buildifier
 in parallel on macOS and Linux respectively. The state check follows the PR
 head's first-parent history for `State-Review` trailers and compares against
-the PR base SHA. The full local `tools/check.zsh` still runs all six stages,
+the PR base SHA. The full local `tools/check.zsh` still runs all seven stages,
 the tool regression suite, Bazel tests, C++ analysis and conversion quality
 checks. A green lint workflow alone does not establish that these passed.
 
@@ -253,7 +309,7 @@ a failed check does not prevent a direct merge on GitHub.
 
 ### Swift and Session state ownership
 
-Run `tools/check_state.zsh origin/codex/feature-swift-phase2c` to check state
+Run `tools/check_state.zsh origin/main` to check state
 changes alone. Use the intended integration branch as the argument. Local
 `check.zsh` passes its `--base` (default `main`). For the manual lint workflow,
 set `state_base` to the remote integration branch to cover the whole PR; it

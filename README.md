@@ -69,38 +69,13 @@ the disk cache, write it in the same config: `build:macos_env --disk_cache=...`.
 
 ## Check
 
-Run the standard local checks from the repository root:
-
-```sh
-tools/check.zsh
-```
-
-It checks the Swift input boundaries, runs SwiftLint `--strict`, buildifier,
-Bazel tests selected from changes under `src/` and their linked inputs, the pre-install check `tools/titiq_verify/verify.zsh`, and `vm-e2e`.
-The VM stage builds its own package and types into TextEdit in a throwaway macOS VM
-(`tools/titiq_vm/e2e_textedit.zsh`). It ends with one PASS, FAIL or SKIP line
-per stage.
-
-Changes to the Swift state table select [both input tests](docs/titiq_verification.md#swift-input-tests).
-LiveEditor uses Objective-C++ even for a Swift change. To check Swift in a
-real app, [pass the Swift package to the VM](docs/titiq_vm.md#run-the-check).
-
-| Option | Effect |
-| :-- | :-- |
-| `--all` | Select all Bazel tests except those tagged `manual` or `nomac`, and request `vm-e2e` regardless of changes. |
-| `--base=<ref>` | Compare with `<ref>` instead of `main`. |
-| `--no-verify` | Skip `verify.zsh`. |
-| `--no-vm` | Skip `vm-e2e` and the tests that open windows in a VM. |
-| `--lint-only` | Run the input boundary checks, SwiftLint and buildifier. |
-
-`vm-e2e` runs when something under `src/` or `tools/titiq_vm/` changed. It
-is skipped when Tart or the golden VM is missing, or when two macOS VMs run
-already. See [docs/titiq_vm.md](docs/titiq_vm.md) to set it up, and
-[docs/titiq_verification.md](docs/titiq_verification.md) for the scenarios
-and their results.
-
-The GitHub Actions workflows run only when started by hand. Checks are run
-locally.
+Start with [the contribution guide](CONTRIBUTING.md) and the
+[pull request checklist](docs/titiq_verification.md#pull-request-checklist).
+GitHub Actions runs lint on PRs. Run the local tests, conversion comparison
+and Swift LiveEditor checks on the same revision before merging.
+See the [command reference](docs/titiq_verification.md#run-every-local-check)
+for the default stages and options and the [VM guide](docs/titiq_vm.md#run-the-check)
+for milestone checks.
 
 ## Install and try it
 

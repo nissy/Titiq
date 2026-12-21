@@ -8,34 +8,17 @@ made. See [README.md](README.md) for the tools and the build.
 Check the [documentation rules](docs/titiq_quality.md#ドキュメントの運用)
 before using a document as the basis for a change. Include affected
 documents in the same pull request, or explain why they still apply.
-For the phase 2 refactoring, follow the integration branch and review
-steps in [the project plan](https://github.com/nissy/Titiq/issues/124).
-The default workflow follows.
+Use the [project plan](https://github.com/nissy/Titiq/issues/124) to find the
+current milestone. Branch from the latest `origin/main` in a dedicated worktree.
+Agree on scope and [design constraints](docs/titiq_design_principles.md) first.
+For a behavior change, include a test or scenario in the same commit.
 
-1. Create a branch from `main`.
-2. Make the change. Update a test or a scenario in
-   `tools/titiq_verify/scenarios/` in the same commit when the behaviour
-   changes.
-3. First read the [safety and isolation instructions](docs/titiq_verification.md#run-it)
-   for the revision under test. Use temporary profiles. When a full run
-   is safe, run the local checks from the repository root.
-
-   ```sh
-   tools/check.zsh
-   ```
-
-   Fix failures and record any checks that could not run.
-4. For a product build, check the package in a [disposable Mac VM](docs/titiq_vm.md).
-   The user installs it for the final check in real apps with their own
-   settings and assesses how typing feels.
-5. Open a pull request against `main`. Write which checks you ran and their
-   results, and anything you could not check.
-
-A person merges pull requests. Automated tools and agents do not.
-
-The GitHub Actions workflows start only by hand (`workflow_dispatch`). They do
-not run on push or on pull requests, so the local checks are the ones that
-count. Ask the maintainer before turning automatic triggers back on.
+Follow the [PR checks](docs/titiq_verification.md#pull-request-checklist)
+and [independent review procedure](docs/titiq_quality.md#監査と完了判定).
+Use the [PR template](.github/pull_request_template.md) to report the revision,
+evidence, unresolved items and rollback plan. A person decides and performs
+the merge. Group [installed-package checks](docs/titiq_verification.md#what-only-the-vm-or-real-use-answers)
+at milestones. The user makes the final check in real apps.
 
 ## Coding style
 
