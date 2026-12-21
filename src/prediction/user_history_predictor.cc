@@ -2401,6 +2401,7 @@ void UserHistoryPredictor::Finish(const ConversionRequest& request,
     if (revert_entries.history_entry) {
       remember_committed(*revert_entries.history_entry);
     }
+    revert_entries.registration_generation = storage_.registration_generation();
     revert_entries.result = selected;
     revert_cache_.Insert(revert_id, std::move(revert_entries));
   }
@@ -3091,9 +3092,10 @@ void UserHistoryPredictor::Revert(uint64_t revert_id, bool revert_all) {
   // Learning-only cancellation leaves the document in place, not a
   // partially deleted prefix that should be learned again on the next key.
   if (!revert_all && !last_committed_entries->entries.empty()) {
-    pending_reverts_.Insert(
-        revert_entries.learning_context_id,
-        PendingRevert{revert_id, std::move(last_committed_entries)});
+    last_committed_entries->registration_generation =
+        revert_entries.registration_generation;
+    pending_reverts_.Insert(revert_entries.learning_context_id,
+                            std::move(last_committed_entries));
   }
 }
 
@@ -3354,11 +3356,13 @@ void UserHistoryPredictor::MaybeProcessPartialRevertEntry(
   const auto owner = request.learning_context_id();
   if (!pending_reverts_.Contains(owner)) return;
   const auto lock = storage_.AcquireLearningLock();
-  PendingRevert pending;
-  if (!lock || !pending_reverts_.Lookup(owner, &pending) ||
+  std::shared_ptr<const RevertEntries> last_committed_entries;
+  if (!lock || !pending_reverts_.Lookup(owner, &last_committed_entries) ||
       !pending_reverts_.Erase(owner))
     return;
-  const auto& last_committed_entries = pending.entries;
+  const bool registrations_unchanged =
+      last_committed_entries->registration_generation ==
+      storage_.registration_generation();
 
   // Gets the actual cursor position after committing the result.
   const int32_t actual_value_end = GuessRevertedValueOffset(
@@ -3415,13 +3419,11 @@ void UserHistoryPredictor::MaybeProcessPartialRevertEntry(
   auto force_insert_entry = [&](const Entry& new_entry) {
     const uint64_t fp = UserHistoryStorage::Fingerprint(new_entry);
     // A derived prefix (京都 of 京都大学) may have no snapshot in the
-    // original commit. After another commit we cannot own an existing word.
+    // original commit. A later registration may own an existing word.
     const bool has_fp = storage_.Contains(fp);
     if (has_fp) {
       const auto saved = storage_.Lookup(fp);
-      if (!saved || saved->removed() ||
-          pending.revert_id != last_finished_id_.load())
-        return false;
+      if (!saved || saved->removed() || !registrations_unchanged) return false;
     }
     EntrySnapshot entry = storage_.Insert(fp);
     if (!entry) return false;

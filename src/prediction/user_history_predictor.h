@@ -431,6 +431,7 @@ class UserHistoryPredictor : public PredictorInterface {
 
   struct RevertEntries {
     uint64_t learning_context_id = 0;
+    uint64_t registration_generation = 0;
     std::optional<UserHistoryStorage::CorrectionChange> typing_correction;
     // The result committed.
     Result result;
@@ -561,11 +562,8 @@ class UserHistoryPredictor : public PredictorInterface {
   FlatConcurrentCache<uint64_t, RevertEntries> revert_cache_;
   std::atomic<uint64_t> last_finished_id_{0};
 
-  struct PendingRevert {
-    uint64_t revert_id;
-    std::shared_ptr<const RevertEntries> entries;
-  };
-  mutable FlatConcurrentCache<uint64_t, PendingRevert> pending_reverts_;
+  mutable FlatConcurrentCache<uint64_t, std::shared_ptr<const RevertEntries>>
+      pending_reverts_;
 
   // A commit that is not linked to what comes next or before it.
   struct UnlinkedCommit {

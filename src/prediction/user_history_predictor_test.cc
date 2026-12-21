@@ -5888,9 +5888,10 @@ TEST_F(UserHistoryPredictorTest, PartialRevert) {
     return absl::c_find(next_fps, next_fp) != next_fps.end();
   };
 
-  auto init_predictor = [&](bool discard_revert = false) {
+  auto init_predictor = [&](bool discard_revert = false, bool seed = false) {
     predictor->ClearAllHistory();
     predictor->Wait();
+    if (seed) ASSERT_TRUE(predictor->AddHistoryEntry("きょうと", "京都"));
 
     Result result;
 
@@ -6001,6 +6002,36 @@ TEST_F(UserHistoryPredictorTest, PartialRevert) {
     EXPECT_FALSE(has_entry("きょうとだいがくを", "京都大学を"));
     EXPECT_TRUE(has_entry("きょうとだいがく", "京都大学"));
     EXPECT_FALSE(has_entry("そつぎょうした", "卒業した"));
+  }
+
+  // Direct registration changes the prefix. Private input does not.
+  for (const bool direct : {false, true}) {
+    SCOPED_TRACE(direct);
+    init_predictor(false, true);
+    if (direct) {
+      ASSERT_TRUE(predictor->AddHistoryEntry("きょうと", "京都"));
+    } else {
+      auto config = config_;
+      config.set_incognito_mode(true);
+      const auto other = ConversionRequestBuilder(42).SetConfig(config).Build();
+      Result result;
+      result.key = "そら";
+      result.value = "空";
+      predictor->Finish(other, {result}, kRevertId + 1);
+    }
+    const auto frequency = [&] {
+      return UserHistoryPredictorTestPeer(*predictor)
+          .storage_()
+          .Lookup("きょうと", "京都")
+          ->suggestion_freq();
+    };
+    const auto before = frequency();
+    suggest_with_context("さとう", "佐藤さんは京都");
+    if (direct) {
+      EXPECT_EQ(frequency(), before);
+    } else {
+      EXPECT_GT(frequency(), before);
+    }
   }
 
   // Another field saves or deletes the prefix before the original field
