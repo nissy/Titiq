@@ -20857,6 +20857,13 @@ class UnansweredZenzClient final : public ZenzClient {
 
 class ZenzVerifyAnswerClient final : public ZenzClient {
  public:
+  struct Proposal {
+    size_t offset;
+    std::string from;
+    std::string to;
+  };
+  Proposal proposal{0, "あ", "愛"};
+
   // The prompts the client is asked about.
   struct Prompts {
     std::mutex mutex;
@@ -20885,9 +20892,10 @@ class ZenzVerifyAnswerClient final : public ZenzClient {
     for (size_t i = 0; i < target.size();) {
       const size_t n = strings::OneCharLen(target[i]);
       const std::string ch = target.substr(i, n);
-      if (i == 0 && ch == "あ" && (agrees_ == nullptr || !agrees_->load())) {
+      if (i == proposal.offset && ch == proposal.from &&
+          (agrees_ == nullptr || !agrees_->load())) {
         response.tokens.push_back(
-            VerifyToken(ch, -4.0f, {{"愛", -0.1f}, {"あ", -4.0f}}));
+            VerifyToken(ch, -4.0f, {{proposal.to, -0.1f}, {ch, -4.0f}}));
       } else {
         response.tokens.push_back(VerifyToken(ch, -0.1f, {{ch, -0.1f}}));
       }
@@ -25109,6 +25117,8 @@ TEST_F(SessionTest, ZenzVerifyProtectsUsersWordsAndNamesNotPlaces) {
       {Name::kNone, converter::Attribute::USER_DICTIONARY, false, "あいうえお"},
       {Name::kPlace, 0, false, "愛うえお"},
       {Name::kPerson, 0, false, "あいうえお"},
+      {Name::kPerson, converter::Attribute::USER_DICTIONARY, true,
+       "あいうえお"},
       {Name::kPlace, converter::Attribute::USER_DICTIONARY, false,
        "あいうえお"},
       {Name::kNone, 0, true, "愛うえお"},
@@ -25173,7 +25183,12 @@ TEST_F(SessionTest, ZenzVerifyProtectsUsersWordsAndNamesNotPlaces) {
       ASSERT_TRUE(session.Convert(&command));
     }
     ASSERT_TRUE(session_peer.zenz_checking());
-    // Enter waits for the check and commits what it gives.
+    session_peer.SettleZenzCheck(&command);
+    ASSERT_GT(calls->load(), 0);
+    if (test_case.want == candidate->value) {
+      EXPECT_EQ(command.output().zenz_live_correction_debug(),
+                "zenz_verify_mozc_stands");
+    }
     command.Clear();
     command.mutable_input()->mutable_key()->set_special_key(
         commands::KeyEvent::ENTER);
@@ -25587,6 +25602,60 @@ TEST_F(SessionTest, ZenzCheckProtectsOnlyTheUsersWordInItsSegment) {
   ASSERT_EQ(check->user_ranges.size(), 1);
   EXPECT_EQ(check->user_ranges[0].first, 0);
   EXPECT_EQ(check->user_ranges[0].second, 3);
+
+  const engine::ZenzChange change{reading, "戻り値の方", "戻り値の型"};
+  auto& store = engine::ZenzRejectionStore::Instance();
+  ASSERT_EQ(check->value, change.mozc);
+  for (bool live : {false, true}) {
+    enum class Case { kInside, kBeside, kRejected };
+    for (Case test : {Case::kInside, Case::kBeside, Case::kRejected}) {
+      const bool rejected = test == Case::kRejected;
+      SCOPED_TRACE(::testing::Message()
+                   << live << '/' << static_cast<int>(test));
+      store.Clear();
+      if (rejected) store.Record({change});
+      Session input(*engine);
+      InitSessionToPrecomposition(&input);
+      SessionTestPeer peer(input);
+      config::Config config;
+      config::ConfigHandler::GetDefaultConfig(&config);
+      config.set_use_live_conversion(live);
+      config.set_use_zenz_live_correction(true);
+      input.SetConfig(config);
+      auto calls = std::make_shared<std::atomic<int>>(0);
+      auto client = std::make_unique<ZenzVerifyAnswerClient>(calls);
+      if (test == Case::kInside) {
+        client->proposal = {std::string("戻り").size(), "値", "地"};
+      } else {
+        client->proposal = {std::string("戻り値の").size(), "方", "型"};
+      }
+      peer.zenz_live_corrector_() =
+          std::make_unique<ZenzLiveCorrector>(std::move(client));
+      InsertCharacterChars("modorichinokata", &input, &command);
+      if (!live) {
+        command.Clear();
+        ASSERT_TRUE(input.Convert(&command));
+      }
+      ASSERT_TRUE(peer.zenz_checking());
+      peer.SettleZenzCheck(&command);
+      if (test == Case::kInside) {
+        EXPECT_EQ(command.output().zenz_live_correction_debug(),
+                  "zenz_verify_mozc_stands");
+      }
+      EXPECT_EQ(!peer.zenz_rejection_withheld_().empty(), rejected);
+      EXPECT_EQ(store.Contains(change), rejected);
+      command.Clear();
+      command.mutable_input()->mutable_key()->set_special_key(
+          commands::KeyEvent::ENTER);
+      ASSERT_TRUE(input.SendKey(&command));
+      EXPECT_GT(calls->load(), 0);
+      EXPECT_EQ(command.output().result().value(),
+                test == Case::kBeside ? change.zenz : change.mozc)
+          << command.output().zenz_live_correction_debug();
+      EXPECT_EQ(store.Contains(change), rejected);
+    }
+  }
+  store.Clear();
 }
 
 namespace {
