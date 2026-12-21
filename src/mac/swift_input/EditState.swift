@@ -47,6 +47,7 @@ final class EditState {
     var pendingTap: (KeyKind, UInt64)?
     // Only advance changes it, after expiring Undo: private even to Core (#328, #360).
     private(set) var revision: UInt32 = 0
+    nonisolated static func nextRevision(after revision: UInt32) -> UInt32 { revision &+ 1 }
 
     init() { slot = EvidenceSlot() }
 
@@ -56,10 +57,10 @@ final class EditState {
 
     // The caret may no longer follow our last commit. Anything that began
     // before this must not restore text, or count as half of a Kana pair.
-    func advance() {
-        rest { _ in .unknown }
+    func advance(delegatingDelete: Bool = false) {
+        rest { delegatingDelete ? $0.afterDelete(at: evidence.selection) : .unknown }
         if case (.kana, _)? = pendingTap { pendingTap = nil }
-        revision &+= 1
+        revision = Self.nextRevision(after: revision)
     }
 
     // Undo alone ends: the caret is still where Titiq left it.
@@ -208,7 +209,7 @@ extension EditState {
     // to undo can come with its place.
     func emptied(at caret: DocumentRange?) {
         guard case .ready(.idle) = stage else { return }
-        stage = .ready(.idle(caret.map(Resting.caret) ?? .unknown))
+        stage = .ready(.idle(caret.map { .caret($0) } ?? .unknown))
     }
 
     // The mark of this version is no longer there (Core.endMark).

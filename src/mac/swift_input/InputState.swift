@@ -152,7 +152,9 @@ final class Core {
         context.revision = revision
     }
 
-    func advanceContext() { state.advance() }
+    func advanceContext(delegatingDelete: Bool = false) {
+        state.advance(delegatingDelete: delegatingDelete)
+    }
 
     func expireUndo() { state.expireUndo() }
 

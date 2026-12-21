@@ -42,7 +42,10 @@ HANDOFFS = {
         "expire Undo on a client revision change (#328)",
         "const commands :: Input & input = command . input ( ) ; "
         "if ( ! input . has_context ( ) || ! input . context ( ) . has_revision ( ) ) return ; "
-        "if ( ClientRevisionChanged ( command ) ) { ClearUndoContext ( ) ; } "
+        "const auto delegated = std :: exchange ( delegated_backspace_revision_ , std :: nullopt ) ; "
+        "if ( ClientRevisionChanged ( command ) ) { "
+        "if ( delegated != input . context ( ) . revision ( ) ) { "
+        "context_ -> mutable_converter ( ) -> RenewLearningContext ( ) ; } ClearUndoContext ( ) ; } "
         "client_revision_ = input . context ( ) . revision ( ) ;",
     ),
     "ClearUndoForCompositionEdit": (

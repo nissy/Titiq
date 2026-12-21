@@ -170,6 +170,7 @@ typedef NS_CLOSED_ENUM(int32_t, TitiqKeyFamily) {
 @interface TitiqKeyContext : NSObject
 - (instancetype)init NS_UNAVAILABLE;
 - (instancetype)initWithRevision:(uint32_t)revision
+         revisionAfterDelegation:(nullable NSNumber *)revisionAfterDelegation
                           secure:(BOOL)secure
                        preceding:(nullable NSString *)preceding
                       correction:(nullable NSString *)correction

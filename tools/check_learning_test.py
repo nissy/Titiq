@@ -52,8 +52,10 @@ class LearningTest(unittest.TestCase):
                     f"undo_contexts_ . clear ( ) ; undo_contexts_ . {assignment} ;",
                     "do not overwrite")
 
-        replace("if ( ClientRevisionChanged ( command ) ) { ClearUndoContext ( ) ; }",
-                "if ( ClientRevisionChanged ( command ) ) { }", "expire Undo on a client revision")
+        replace("ClearUndoContext ( ) ; } client_revision_ =", "} client_revision_ =",
+                "expire Undo on a client revision")
+        replace("delegated != input . context ( ) . revision ( )", "false",
+                "expire Undo on a client revision")
         replace("!= commands :: SessionCommand :: GET_STATUS ) { FollowClientRevision",
                 "== commands :: SessionCommand :: GET_STATUS ) { FollowClientRevision",
                 "GET_STATUS must leave Undo intact")

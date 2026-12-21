@@ -227,6 +227,7 @@ class EngineConverter : public EngineConverterInterface {
   void CommitHead(size_t count, const composer::Composer& composer,
                   size_t* consumed_key_size) override;
 
+  void RenewLearningContext() override;
   uint64_t TakeLearningUndoId() override;
   bool HasSubmittedSegments() const override;
   void RevertLearning(uint64_t id, bool revert_all) override;
@@ -571,6 +572,10 @@ class EngineConverter : public EngineConverterInterface {
   // the history segments should be invalidated. See the implementation of
   // OnStartComposition for details.
   int32_t client_revision_;
+  // Undo and suggestion clones belong to the same field. Restoring a clone
+  // must not restore an expired context for deferred learning.
+  std::shared_ptr<uint64_t> learning_context_id_ =
+      std::make_shared<uint64_t>(0);
 
   bool candidate_list_visible_;
 

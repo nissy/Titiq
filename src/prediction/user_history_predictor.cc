@@ -406,6 +406,7 @@ UserHistoryPredictor::UserHistoryPredictor(const engine::Modules& modules,
       modules_(modules),
       storage_(modules_.GetUserHistoryStorage()),
       revert_cache_(kRevertCacheSize),
+      pending_reverts_(kRevertCacheSize),
       decoder_(decoder) {}
 
 UserHistoryPredictor::~UserHistoryPredictor() = default;
@@ -427,7 +428,7 @@ bool UserHistoryPredictor::Reload() {
 bool UserHistoryPredictor::ClearAllHistory() {
   revert_cache_.Clear();
   last_finished_id_.store(0);
-  last_committed_entries_.store(nullptr);
+  pending_reverts_.Clear();
   storage_.Clear();  // Clear is blocking.
   return true;
 }
@@ -2302,11 +2303,12 @@ void UserHistoryPredictor::Finish(const ConversionRequest& request,
   const auto lock = storage_.AcquireLearningLock();
   if (!lock) return;
 
-  last_committed_entries_.store(nullptr);
+  pending_reverts_.Erase(request.learning_context_id());
 
   if (results.empty() || IsPrivacySensitive(results)) return;
 
   RevertEntries revert_entries;
+  revert_entries.learning_context_id = request.learning_context_id();
   // The separately persisted typing-correction revision retains its existing
   // width. The in-memory commit receipt below is not truncated.
   const auto correction_revision = static_cast<uint32_t>(revert_id);
@@ -3062,6 +3064,10 @@ void UserHistoryPredictor::Revert(uint64_t revert_id, bool revert_all) {
       // Performs the actual revert operation. dic_ will store the
       // reverted entries.
       *committed_entry = revert_entry;
+      if (!revert_all) {
+        last_committed_entries->committed_entries.emplace(
+            fp, revert_entry.SerializeAsString());
+      }
     }
   }
 
@@ -3075,13 +3081,19 @@ void UserHistoryPredictor::Revert(uint64_t revert_id, bool revert_all) {
         committed_history_entry) {
       last_committed_entries->history_entry = *committed_history_entry;
       *committed_history_entry = *revert_entries.history_entry;
+      if (!revert_all) {
+        last_committed_entries->committed_entries.emplace(
+            *history_fp, revert_entries.history_entry->SerializeAsString());
+      }
     }
   }
 
   // Learning-only cancellation leaves the document in place, not a
   // partially deleted prefix that should be learned again on the next key.
   if (!revert_all && !last_committed_entries->entries.empty()) {
-    last_committed_entries_.store(std::move(last_committed_entries));
+    pending_reverts_.Insert(
+        revert_entries.learning_context_id,
+        PendingRevert{revert_id, std::move(last_committed_entries)});
   }
 }
 
@@ -3339,12 +3351,14 @@ void UserHistoryPredictor::MaybeProcessPartialRevertEntry(
   if (request.options().without_side_effects || request.incognito_mode()) {
     return;
   }
-  auto last_committed_entries = last_committed_entries_.load();
-  if (!last_committed_entries) {
+  const auto owner = request.learning_context_id();
+  if (!pending_reverts_.Contains(owner)) return;
+  const auto lock = storage_.AcquireLearningLock();
+  PendingRevert pending;
+  if (!lock || !pending_reverts_.Lookup(owner, &pending) ||
+      !pending_reverts_.Erase(owner))
     return;
-  }
-
-  last_committed_entries_.store(nullptr);
+  const auto& last_committed_entries = pending.entries;
 
   // Gets the actual cursor position after committing the result.
   const int32_t actual_value_end = GuessRevertedValueOffset(
@@ -3356,8 +3370,12 @@ void UserHistoryPredictor::MaybeProcessPartialRevertEntry(
     return;
   }
 
-  const auto lock = storage_.AcquireLearningLock();
-  if (!lock) return;
+  // Do not replay a snapshot over a deletion or a later choice in another
+  // field.
+  for (const auto& [fp, expected] : last_committed_entries->committed_entries) {
+    const auto current = storage_.Lookup(fp);
+    if (!current || current->SerializeAsString() != expected) return;
+  }
 
   // Update chain link from prev_entry to `new_entry`.
   // prev_entry ends at `new_entry_key_begin`.
@@ -3396,9 +3414,17 @@ void UserHistoryPredictor::MaybeProcessPartialRevertEntry(
 
   auto force_insert_entry = [&](const Entry& new_entry) {
     const uint64_t fp = UserHistoryStorage::Fingerprint(new_entry);
+    // A derived prefix (京都 of 京都大学) may have no snapshot in the
+    // original commit. After another commit we cannot own an existing word.
     const bool has_fp = storage_.Contains(fp);
+    if (has_fp) {
+      const auto saved = storage_.Lookup(fp);
+      if (!saved || saved->removed() ||
+          pending.revert_id != last_finished_id_.load())
+        return false;
+    }
     EntrySnapshot entry = storage_.Insert(fp);
-    if (!entry) return;
+    if (!entry) return false;
 
     if (has_fp) {
       // reuse key, value, description and other fields.
@@ -3408,6 +3434,7 @@ void UserHistoryPredictor::MaybeProcessPartialRevertEntry(
       entry->set_suggestion_freq(1);
     }
     entry->set_last_access_time(new_entry.last_access_time());
+    return true;
   };
 
   absl::flat_hash_map<int32_t, int32_t> value_to_key_end_map;
@@ -3505,8 +3532,8 @@ void UserHistoryPredictor::MaybeProcessPartialRevertEntry(
         Entry prefix_entry = committed_entry;
         prefix_entry.set_key(ckey_prefix);
         prefix_entry.set_value(cvalue_prefix);
-        force_insert_entry(prefix_entry);
-        update_chain(key_begin, prefix_entry);
+        if (force_insert_entry(prefix_entry))
+          update_chain(key_begin, prefix_entry);
       }
     }
   }

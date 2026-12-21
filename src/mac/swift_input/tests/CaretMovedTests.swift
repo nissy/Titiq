@@ -98,6 +98,40 @@ struct CaretMovedTests {
         }
     }
 
+    // The same suffix exists on both sides of the commit. Neither copy
+    // proves a continuation, even when the host gave no notification (#442).
+    enum AfterDeletes: CaseIterable { case stayed, earlierCopy, laterCopy, selection }
+
+    @Test(arguments: [false, true], [nil, UInt64(42)])
+    func onlyDeletesInTheCommitKeepTheAnnouncedRevision(live: Bool, undoID: UInt64?) throws {
+        for change in AfterDeletes.allCases {
+            let doc = FakeDocument("仮名仮名仮名", selection: 4..<4)
+            let rig = try CoreRig(doc, live: live)
+            try rig.key(.character, scriptedReply("かな", live: live))
+            try rig.key(.return, scriptedReply(commit: "仮名語😀", undoID: undoID, live: live))
+            try #require(doc.selection == 9..<9)
+            for _ in 0..<2 {
+                let before = rig.core.revision
+                let answer = try rig.key(.delete, scriptedReply(consumed: false))
+                #expect(answer == .passThrough)
+                let sent = try #require(rig.requests.last)
+                #expect(sent.revision == before)
+                #expect(rig.core.phase.undoTarget == nil)
+            }
+            try #require(doc.text == "仮名仮名仮名仮名" && doc.selection == 6..<6)
+            let announced = rig.core.revision
+            switch change {
+            case .stayed: break
+            case .earlierCopy: doc.selection = 2..<2
+            case .laterCopy: doc.selection = 8..<8
+            case .selection: doc.selection = 6..<7
+            }
+            try rig.key(.character, scriptedReply("あ", live: live))
+            let sent = try #require(rig.requests.last)
+            #expect((sent.revision == announced) == (change == .stayed), "\(change)")
+        }
+    }
+
     // The first request of the key already carries it: a probe that answered
     // for the old place would be followed by a key for the new one.
     @Test(arguments: [false, true])

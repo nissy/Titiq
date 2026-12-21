@@ -1465,6 +1465,39 @@ TEST_F(UserHistoryPredictorTest, UserHistoryPredictorRevertFreqTest) {
   freq_eq(0);
 }
 
+TEST_F(UserHistoryPredictorTest, PartialUndoDoesNotRestoreDeletedPrediction) {
+  for (const bool remove : {false, true}) {
+    SCOPED_TRACE(remove);
+    auto* predictor = GetUserHistoryPredictorWithClearedHistory();
+    const auto& storage = UserHistoryPredictorTestPeer(*predictor).storage_();
+    SegmentsProxy segments;
+    const auto request =
+        SetUpInputForConversion("とうきょう", &composer_, &segments);
+    segments.AddCandidate(0, "東京");
+    const auto results = segments.MakeLearningResults();
+    const auto frequency = [&] {
+      const auto entry = storage.Lookup("とうきょう", "東京");
+      return entry && !entry->removed() ? entry->suggestion_freq() : 0;
+    };
+    predictor->Finish(request, results, 1);
+    predictor->Finish(request, results, 2);
+    ASSERT_EQ(frequency(), 2);
+    predictor->Revert(2);
+    ASSERT_EQ(frequency(), 1);
+    if (remove) {
+      ASSERT_TRUE(predictor->ClearHistoryEntry("とうきょう", "東京"));
+      ASSERT_EQ(frequency(), 0);
+    }
+    commands::Context context;
+    context.set_preceding_text("東京");
+    predictor->CommitContext(ConversionRequestBuilder()
+                                 .SetConversionRequestView(request)
+                                 .SetContext(context)
+                                 .Build());
+    EXPECT_EQ(frequency(), remove ? 0 : 2);
+  }
+}
+
 TEST_F(UserHistoryPredictorTest, LearningRevertIdsKeepAllBitsAndAreUsedOnce) {
   auto* predictor = GetUserHistoryPredictorWithClearedHistory();
   const auto& storage = UserHistoryPredictorTestPeer(*predictor).storage_();
@@ -5968,6 +6001,33 @@ TEST_F(UserHistoryPredictorTest, PartialRevert) {
     EXPECT_FALSE(has_entry("きょうとだいがくを", "京都大学を"));
     EXPECT_TRUE(has_entry("きょうとだいがく", "京都大学"));
     EXPECT_FALSE(has_entry("そつぎょうした", "卒業した"));
+  }
+
+  // Another field saves or deletes the prefix before the original field
+  // reveals how much of 京都大学 survived.
+  for (const bool remove : {false, true}) {
+    SCOPED_TRACE(remove);
+    init_predictor();
+    const auto other = ConversionRequestBuilder(42)
+                           .SetConfig(config_)
+                           .SetKey("きょうと")
+                           .Build();
+    Result kyoto;
+    kyoto.key = "きょうと";
+    kyoto.value = "京都";
+    predictor->Finish(other, {kyoto}, kRevertId + 1);
+    ASSERT_TRUE(has_entry("きょうと", "京都"));
+    if (remove) ASSERT_TRUE(predictor->ClearHistoryEntry("きょうと", "京都"));
+    const auto snapshot = [&] {
+      const auto entry = UserHistoryPredictorTestPeer(*predictor)
+                             .storage_()
+                             .Lookup("きょうと", "京都");
+      return entry ? entry->SerializeAsString() : std::string();
+    };
+    const auto before = snapshot();
+    suggest_with_context("さとう", "佐藤さんは京都");
+    EXPECT_EQ(snapshot(), before);
+    EXPECT_TRUE(has_entry("さとうさんは", "佐藤さんは"));
   }
 
   {

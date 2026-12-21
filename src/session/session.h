@@ -572,6 +572,7 @@ class Session {
   // click that goes to the application, a tool's text (#328). Session's text
   // Undo and learning revert end there, as the client's own Undo does.
   std::optional<int32_t> client_revision_;
+  std::optional<int32_t> delegated_backspace_revision_;
 
   std::unique_ptr<ImeContext> CreateContext(
       const EngineInterface& engine) const;

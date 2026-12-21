@@ -46,6 +46,11 @@ struct Request: Sendable {
     var changingOwner = false
     // The edit this request continues, or nil for none (#259).
     var edit: EditID?
+
+    func revisionAfterDelegation(deleting: Bool) -> UInt32? {
+        guard case .key = kind, deleting else { return nil }
+        return EditState.nextRevision(after: revision)
+    }
 }
 
 struct RequestContext: Sendable {

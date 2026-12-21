@@ -83,6 +83,7 @@ class SwiftMozcBridgeTest : public ::testing::Test {
     EXPECT_CALL(*mock_, SendKeyWithContext(_, _, NotNull()))
         .WillOnce(DoAll(SaveArg<0>(&sent), Return(true)));
     TitiqKeyContext *context = [[TitiqKeyContext alloc] initWithRevision:0
+                                                 revisionAfterDelegation:nil
                                                                   secure:NO
                                                                preceding:nil
                                                               correction:nil
@@ -162,14 +163,41 @@ TEST_F(SwiftMozcBridgeTest, SuppressionOutlastsRepeatedConfigReads) {
 // What the bridge sends for each of its own values, by the protobuf name
 // (#356): each direction on its own, so a mix-up made the same way both
 // ways cannot pass.
-TitiqKeyContext *EmptyContext() {
+TitiqKeyContext *EmptyContext(NSNumber *next = nil) {
   return [[TitiqKeyContext alloc] initWithRevision:0
+                           revisionAfterDelegation:next
                                             secure:NO
                                          preceding:nil
                                         correction:nil
                                       privateInput:nil
                                           vertical:NO
                                 suppressSuggestion:NO];
+}
+
+TEST_F(SwiftMozcBridgeTest, ForwardsOptionalDelegationRevision) {
+  NSEvent *event = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                    location:NSZeroPoint
+                               modifierFlags:0
+                                   timestamp:0
+                                windowNumber:0
+                                     context:nil
+                                  characters:@"\x7f"
+                 charactersIgnoringModifiers:@"\x7f"
+                                   isARepeat:NO
+                                     keyCode:kVK_Delete];
+  TitiqMappedKey *key = [bridge_ mapEvent:event direct:NO];
+  ASSERT_TRUE(key != nil);
+  EXPECT_EQ(key.family, TitiqKeyFamilyDelete);
+  mozc::commands::Context absent;
+  mozc::commands::Context supplied;
+  EXPECT_CALL(*mock_, SendKeyWithContext(_, _, NotNull()))
+      .WillOnce(DoAll(SaveArg<1>(&absent), Return(true)))
+      .WillOnce(DoAll(SaveArg<1>(&supplied), Return(true)));
+  [bridge_ key:key test:NO mode:TitiqInputModeHiragana context:EmptyContext()];
+  [bridge_ key:key test:NO mode:TitiqInputModeHiragana context:EmptyContext(@42)];
+  EXPECT_FALSE(absent.has_revision_after_delegation());
+  EXPECT_EQ(supplied.revision(), 0);
+  EXPECT_EQ(supplied.revision_after_delegation(), 42);
 }
 
 TEST_F(SwiftMozcBridgeTest, ModesAreSentByName) {

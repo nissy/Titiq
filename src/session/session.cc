@@ -1472,7 +1472,12 @@ bool Session::ClientRevisionChanged(const commands::Command& command) const {
 void Session::FollowClientRevision(const commands::Command& command) {
   const commands::Input& input = command.input();
   if (!input.has_context() || !input.context().has_revision()) return;
+  const auto delegated =
+      std::exchange(delegated_backspace_revision_, std::nullopt);
   if (ClientRevisionChanged(command)) {
+    if (delegated != input.context().revision()) {
+      context_->mutable_converter()->RenewLearningContext();
+    }
     ClearUndoContext();
   }
   client_revision_ = input.context().revision();
@@ -3486,6 +3491,12 @@ bool Session::Revert(commands::Command* command) {
   if (context_->state() == ImeContext::PRECOMPOSITION) {
     if (CanPersistPersonalization()) {
       ResolveLearning(LastCommitLearning(), LearningDisposition::kUndoText);
+      const auto& input = command->input();
+      if (IsPlainBackspaceKey(input.key()) && input.context().has_revision() &&
+          input.context().has_revision_after_delegation()) {
+        delegated_backspace_revision_ =
+            input.context().revision_after_delegation();
+      }
     }
     return EchoBackAndClearUndoContext(command);
   }
@@ -3507,6 +3518,8 @@ bool Session::Revert(commands::Command* command) {
 }
 
 bool Session::ResetContext(commands::Command* command) {
+  delegated_backspace_revision_.reset();
+  context_->mutable_converter()->RenewLearningContext();
   // A form submission can reset the context after a successful commit.
   // Only an actual revert or undo can roll back that learning.
   ClearPendingRerankedPreeditCommitAfterConvertCancel();
