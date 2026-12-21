@@ -22,10 +22,9 @@ struct CombinedCommitTests: CombinedCommitFixture {
         let doc = rig.document
         let original = try #require(rig.core.phase.mark?.version.edit)
         #expect(rig.core.phase.mark?.styling.unspecifiedSelection == live)
-        // Without a usable length (#211) or permission to read the caret
-        // (#214), keep the prefix only for the same edit.
-        let keepsPrefix = field == .webkit || field == .secure || field == .office
-        let held = keepsPrefix && operation == .clause ? "今日は" : ""
+        // Only the ordinary field can verify the position of the second
+        // clause after committing the first (#211, #214, #348).
+        let held = field != .ordinary && operation == .clause ? "今日は" : ""
         try split(rig, operation, commits: held.isEmpty ? 1 : 0)
         #expect(rig.core.phase.mark?.styling.unspecifiedSelection == live)
         var suffix = operation.suffix
@@ -143,20 +142,12 @@ struct CombinedCommitTests: CombinedCommitFixture {
             switch self {
             case .protectionStarts: doc.secure = true
             case .protectionEnds: doc.secure = false
-            case .evernoteMoved: doc.selection = 5..<5
-            case .evernoteSelected: doc.selection = 4..<5
+            // Keep targeting the trailing 後 even when the clause stays marked.
+            case .evernoteMoved: doc.selection = doc.length..<doc.length
+            case .evernoteSelected: doc.selection = (doc.length - 1)..<doc.length
             case .evernoteUnavailable: doc.reportedSelection = .unavailable
             case .evernoteMarkAtEnd: doc.reportedMark = nil
             case .officeStillMarked: break
-            }
-        }
-
-        // The application's own selection, or the end of the first part.
-        var selection: Range<Int> {
-            switch self {
-            case .evernoteMoved: 5..<5
-            case .evernoteSelected: 4..<5
-            default: 4..<4
             }
         }
     }
@@ -172,28 +163,42 @@ struct CombinedCommitTests: CombinedCommitFixture {
                 let end = try #require(DocumentRange(location: mark.upperBound, length: mark.count))
                 doc.reportedMark = .value(end)
             }
-            var selections = 0
-            var reads = 0
+            let held = operation == .clause && change.field != .ordinary
+            var after: (selections: Int, reads: Int)?
             rig.afterWrite = { _ in
-                selections = doc.selectedRangeReads
-                reads = doc.textReads
+                if change.field == .evernote && held {
+                    // The first write itself must preserve both clauses (#348).
+                    #expect(doc.text == "前今日はいい天気後")
+                    #expect(doc.mark == 1..<8)
+                }
                 change.happen(in: doc)
+                after = (doc.selectedRangeReads, doc.textReads)
             }
-            let held = operation == .clause && (change.field == .secure || change.field == .office)
             try split(rig, operation, commits: held ? 0 : 1)
+            let observed = try #require(after)
             #expect(rig.log.filter { $0 == .mark }.count == (held ? 1 : 0))
-            #expect(doc.textReads == reads)
-            if change.field != .evernote { #expect(doc.selectedRangeReads == selections) }
+            #expect(doc.textReads == observed.reads)
+            if change.field == .evernote {
+                #expect(doc.textReads == 0)
+                switch change {
+                case .evernoteMoved: #expect(doc.selection == (held ? 9..<9 : 5..<5))
+                case .evernoteSelected: #expect(doc.selection == (held ? 8..<9 : 4..<5))
+                default: break
+                }
+            } else {
+                #expect(doc.selectedRangeReads == observed.selections)
+            }
             if held || change == .officeStillMarked {
                 #expect(doc.text == "前" + operation.converted + "後")
                 #expect(doc.markedText == operation.converted)
             } else {
-                // Known limit: the rest (operation.suffix: い while typing,
-                // いい天気 for a clause) is lost. Protection that starts or
-                // ends here is #257; the other changes are #348.
+                // A new edit still loses い when its destination changes
+                // (#348). Protection changes are covered separately (#257).
                 #expect(doc.text == "前今日は後")
                 #expect(doc.mark == nil)
-                #expect(doc.selection == change.selection)
+                if change != .evernoteMoved && change != .evernoteSelected {
+                    #expect(doc.selection == 4..<4)
+                }
             }
         }
     }

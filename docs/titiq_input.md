@@ -457,12 +457,18 @@ continues, the next key edits the remaining clause. If the application ends
 the mark, reset the conversion once before sending the next key. Neither
 case requires reading the selection or the protected text.
 
-For a new edit in these fields, implicit placement is allowed only immediately
-after a successful insertion with unchanged owner and protection and no
-contrary evidence. The legacy input also uses this rule for a remaining
-clause. With selection but no surrounding text, check the expected empty
-caret. Never downgrade to implicit placement on a failed read or a changed
-selection.
+If the field allows selection queries but excludes surrounding text from
+the outset, Swift also keeps the clauses together
+([#348](https://github.com/nissy/Titiq/issues/348)). Once the caret moves
+after a separate commit, it cannot verify the prefix at the original
+location. A new edit still requires the expected empty caret.
+
+For a new edit in a field that excludes selection, implicit placement
+is allowed only immediately after a successful insertion with unchanged
+owner and protection and no contrary evidence. The legacy input also
+uses this rule for a remaining clause. With selection but no surrounding
+text, the legacy input checks the expected empty caret for both operations.
+Never downgrade to implicit placement on a failed read or a changed selection.
 
 If protection changed between the start of the request and its reply, the
 remainder has no proven place. Do not begin with the first part: commit the

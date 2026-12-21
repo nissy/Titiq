@@ -187,6 +187,8 @@ Core は対象が一致し未開始なら、実行中への更新と非公開の
 
 #### 第6回レビューの合意（2026-12-17、両モード）
 
+以下は当時の合意。現在の Swift 版では、最初から選択位置か周辺文を照会しない欄での「両操作」の扱いは新しい入力に限る。同じ変換の文節は[一つの下線に保つ](titiq_input.md#inserting-the-rest-of-a-combined-commit-on-mac)。
+
 [入力仕様](titiq_input.md#inserting-the-rest-of-a-combined-commit-on-mac) と [#174](https://github.com/nissy/Titiq/issues/174) に従い、同じ応答の中でも二つの編集の関係を区別する。アプリ名で書き方を決めず、[共通判定](../src/mac/split_mark.h)に要求時の欄の能力・保護状態を渡す。追加入力かどうかは変換側の応答だけで決め、位置の確認方法から推定しない。
 
 | 操作 | 前半の直後に許されること |

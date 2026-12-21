@@ -1,6 +1,8 @@
 // Copyright 2026 Titiq contributors.
 // SPDX-License-Identifier: BSD-3-Clause
 
+import TitiqSplitMark
+
 extension Core {
     func observe(_ frame: InputContext, then next: FollowUp = .finish) -> Step {
         awaitHost(frame, then: next) { (.observation, .observe(frame.token)) }
@@ -236,12 +238,11 @@ extension Core {
         }
     }
 
-    // Keep one edit together if the field cannot locate the rest. With
-    // selection excluded from the outset, a move after inserting the prefix
-    // would go unnoticed (#214). A length of zero cannot prove a prefix
-    // that already matches the start of the original mark (#211).
+    // An immediate continuation cannot recover the clause if the caret
+    // moves after the first write (#214, #348). Keep the edit together.
+    // A zero length can also prevent proof of the prefix (#211).
     private func needsHeldPrefix(_ first: String, replacing mark: Mark) -> Bool {
-        if facts.splitPath == .implicit { return true }
+        if TitiqSplitUsesImmediate(facts.splitPath) { return true }
         guard let range = mark.range, facts.documentLength == 0, range.end > 0 else { return false }
         return WritePlan.needsLength(first, at: range, replacing: mark.text)
     }
