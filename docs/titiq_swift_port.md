@@ -95,7 +95,7 @@ Swift 側では [CoreRig](../src/mac/swift_input/tests/CoreRig.swift) と [FakeD
 | 同上の `nativeKeyDuringRemainderPreservesTheClause`（統合版は先頭大文字） | 1 / 1 | 下線が残る間に選択変更と打鍵が割り込み、「前この箸a」の代わりに「前このa後」 | 公開版では「はしあ」の読みになった。書き込み中の選択・再入は未確認 |
 | 同上の `SplitCommitCannotDisableTheNextFreshKey` | 1 / 1 | 保護中に通知なしで位置が移動。統合版は次打前の本文が不一致。Swift は次打の本文・保護・本文照会なしの確認は通るが、リセットの要求順が不一致 | 保護欄への移動だけではこの前提を確認できない。位置を知るために保護中の本文や選択を読まない |
 | [通常と取り消し後の挿入拒否](../src/mac/swift_input/tests/TextEditTraceReplay.swift) `ignoredInsertWithIdenticalReports`（統合版は `IgnoredInsertWithIdenticalReports` と `IgnoredRestoredInsertWithIdenticalReports`） | 1 / 2 | 確定が反映されず、報告は成功時と同じ。アプリが明示した挿入位置も無視し、後半が旧下線を置換 | 実測した成功時の値に拒否を組み合わせた反例。実アプリでの拒否は未確認 |
-| 同上の `reportStillHiddenAfterSuccessfulMark` | 1 / 0 | ライブオフで後半 h の下線を置けた後も位置不明が続くと「日本hは」 | TextEdit の成功時は h の位置が返り「日本は」。後半を**送る前**の両値 NSNotFound と区別する。統合版の同条件は未判定 |
+| 同上の `reportStillHiddenAfterSuccessfulMark` | 1 / 0 | ライブオフで後半 h の下線を置けた後も位置不明が続くと「日本hは」 | TextEdit の成功時は h の位置が返り「日本は」。後半を**送る前**の両値 NSNotFound と区別する。統合版の同条件は当時未判定。[後日の旧受け口での結果](https://github.com/nissy/Titiq/issues/216#issuecomment-7903215839) |
 
 **前提未確認**　旧下線の短縮と保護変化が重なる場合、Word で確定後も古い下線が報告される場合、キーボード配列の指定失敗・失効時に新旧設定が混在する可能性は[第8回の記録](#第8回の限定レビュー後の検査211)から継続する。各6本と別に追い、実測なしで製品の失敗や合格に数えない。
 
@@ -104,6 +104,16 @@ Swift 側では [CoreRig](../src/mac/swift_input/tests/CoreRig.swift) と [FakeD
 以下は各レビュー当時の記録で、新しい検査から順に並べた。各回の「統合版」は当時の従来の入力処理を指す。追加した比較試験などを含む各回の実行件数と、冒頭の比較元の旧試験166本は分けて数える。
 未コミット版の検査に添えた `1535a855e` へのリンクは、その後にコミットされた対応箇所を示す。実行時の差分との完全な一致は未確認。
 部分確定を確かめる Ctrl+N の操作例は、どの回も MS-IME のキー表（変換中の Ctrl+N が先頭文節の確定）を前提にする。既定のことえりと macOS の標準キー表では、Ctrl+N は次の候補への移動になる（[キー表の前提](titiq_swift_design.md#第6回レビューの合意2026-12-17両モード)）。
+
+### TextEdit の実測と耐性試験（2026-12-21）
+
+[Swift の試験](../src/mac/swift_input/tests/TextEditTraceReplay.swift)では、前半を確定した直後に下線の位置・長さがともに NSNotFound でも、後半を書けた時点でその範囲が返ることを `TextEditTraceReplay` で照合する。
+次の2本は `TextEditStressTests` に分け、同じ `input_contract_test` で毎回実行する。失敗は全体の不合格に含める。
+
+- [#215](https://github.com/nissy/Titiq/issues/215) の模型は、通常と取り消し後のどちらでも確定を拒み、成功時と同じ本文・選択・下線情報を返し、次の置換位置も無視する。元の選択が残って拒否を検出できる対照は `TextEditInsertionSafety` で調べる。
+- [#216](https://github.com/nissy/Titiq/issues/216) の模型は、後半の h を書けた後も位置不明を返す。旧受け口でも同じ条件を一時的に加えて変換のリセットを確認した。次の a に「は」を返す固定応答での「日本hは」は実機の入力結果ではない。
+
+仮想 macOS 27.2 の TextEdit で[座標と文字属性も調べた](https://github.com/nissy/Titiq/issues/215#issuecomment-7903569477)。未確定でも座標の照会は下線外を返し、文字属性でも判別できなかった。通常の確定時点や下線は変えず、実アプリで反例が確認された場合に再調査する。
 
 ### 第8回の限定レビュー後の検査（#211）
 

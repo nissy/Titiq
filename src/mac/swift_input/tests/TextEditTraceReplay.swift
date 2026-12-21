@@ -146,14 +146,8 @@ struct TextEditTraceReplay {
         #expect(rig.log.filter { $0 == .commit }.count == 1)
     }
 
-    // Stress only. In the successful VM trace the new mark was already
-    // visible. Do not count this variant as a replay of that trace.
-    @Test func reportStillHiddenAfterSuccessfulMark() throws {
-        try replay(TitiqUndoTrace(), hiddenAfterMark: true)
-    }
-
-    private func replay(_ row: TitiqTextEditTrace, prepared: CoreRig? = nil,
-                        hiddenAfterMark: Bool = false) throws {
+    fileprivate func replay(_ row: TitiqTextEditTrace, prepared: CoreRig? = nil,
+                            hiddenAfterMark: Bool = false) throws {
         let rig = try prepared ?? prepare(row)
         let doc = rig.document
         let prefix = String(cString: row.prefix)
@@ -163,6 +157,9 @@ struct TextEditTraceReplay {
         #expect(rig.log.filter { $0 == .mark }.count == 1)
         if hiddenAfterMark {
             #expect(DocumentClient(doc).markedRange() == row.markAfter)
+        } else {
+            let placed = NSRange(location: prefix.utf16.count, length: suffix.utf16.count)
+            #expect(DocumentClient(doc).markedRange() == placed)
         }
         let last = String(cString: row.finalSuffix)
         let expected = prefix + last
@@ -213,18 +210,25 @@ struct TextEditInsertionSafety {
         try ignoreInsert(row, selection: row.selectionBefore)
     }
 
-    @Test(arguments: [false, true])
-    func ignoredInsertWithIdenticalReports(restored: Bool) throws {
-        let row = restored ? TitiqUndoTrace() : TitiqContinueTrace()
-        try ignoreInsert(row, selection: row.selectionAfter)
-    }
-
-    private func ignoreInsert(_ row: TitiqTextEditTrace, selection: NSRange) throws {
+    fileprivate func ignoreInsert(_ row: TitiqTextEditTrace, selection: NSRange) throws {
         let replay = TextEditTraceReplay()
         let rig = try replay.prepare(row)
         try replay.split(row, rig: rig, applied: false, selection: selection)
         #expect(rig.document.text == String(cString: row.converted))
         #expect(rig.document.mark == Range<Int>(row.selectionBefore))
         #expect(!rig.log.contains(.mark))
+    }
+}
+
+@MainActor
+struct TextEditStressTests {
+    @Test(arguments: [false, true])
+    func ignoredInsertWithIdenticalReports(restored: Bool) throws {
+        let row = restored ? TitiqUndoTrace() : TitiqContinueTrace()
+        try TextEditInsertionSafety().ignoreInsert(row, selection: row.selectionAfter)
+    }
+
+    @Test func reportStillHiddenAfterSuccessfulMark() throws {
+        try TextEditTraceReplay().replay(TitiqUndoTrace(), hiddenAfterMark: true)
     }
 }
