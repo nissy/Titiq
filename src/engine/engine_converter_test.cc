@@ -1903,8 +1903,7 @@ TEST_F(EngineConverterTest, PrefixCommitReidentifiesTheRemainingChoice) {
   for (bool live : {false, true}) {
     for (Suffix suffix : {Suffix::kUnchanged, Suffix::kReordered, Suffix::kLost,
                           Suffix::kChangedReading, Suffix::kChangedSplit,
-                          Suffix::kAliased,
-                          Suffix::kChangedLearningBoundary}) {
+                          Suffix::kAliased, Suffix::kChangedLearningBoundary}) {
       SCOPED_TRACE(::testing::Message()
                    << live << '/' << static_cast<int>(suffix));
       config_->set_use_live_conversion(live);
@@ -2126,7 +2125,8 @@ TEST_F(EngineConverterTest, ExplicitFirstChoiceEndsAtConversionCancel) {
       const std::string reading = correction ? "きかあ" : "きかい";
       AddSegmentWithSingleCandidate(&segments, reading, "機会");
       if (correction) {
-        auto* top = segments.mutable_conversion_segment(0)->mutable_candidate(0);
+        auto* top =
+            segments.mutable_conversion_segment(0)->mutable_candidate(0);
         top->reading_correction =
             converter::Candidate::ReadingCorrection::kTyping;
         top->corrected_reading = "きかい";

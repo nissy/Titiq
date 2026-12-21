@@ -447,9 +447,8 @@ std::vector<std::pair<size_t, size_t>> ZenzVerifyProtectedRanges(
 // segment, and in the segment by its content word when it is not the whole
 // segment (see UserWordRange()).
 std::vector<std::pair<std::optional<size_t>, std::string>>
-ZenzVerifyProtectedWords(
-    const engine::ConversionForCheck& conversion,
-    const ZenzProtectedRanges& ranges) {
+ZenzVerifyProtectedWords(const engine::ConversionForCheck& conversion,
+                         const ZenzProtectedRanges& ranges) {
   std::vector<std::pair<std::optional<size_t>, std::string>> words;
   words.reserve(ranges.size());
   for (size_t i = 0; i < ranges.size(); ++i) {
@@ -486,8 +485,9 @@ ZenzVerifyProtectedWords(
         }
       }
     }
-    words.emplace_back(key_offset, std::string(Util::Utf8SubString(
-                                       conversion.value, first, second - first)));
+    words.emplace_back(key_offset,
+                       std::string(Util::Utf8SubString(conversion.value, first,
+                                                       second - first)));
   }
   return words;
 }

@@ -727,7 +727,8 @@ TEST_F(UserSegmentHistoryRewriterTest, HistoryMatchIsIndependentOfPromotion) {
   }
 
   // Reusing candidates with history disabled must discard the previous hit.
-  segments.mutable_segment(0)->add_meta_candidate()->segment_history_match = true;
+  segments.mutable_segment(0)->add_meta_candidate()->segment_history_match =
+      true;
   config_->set_incognito_mode(true);
   EXPECT_FALSE(rewriter->Rewrite(CreateConversionRequest(), &segments));
   EXPECT_FALSE(segments.segment(0).candidate(0).segment_history_match);

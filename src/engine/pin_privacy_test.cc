@@ -88,7 +88,8 @@ TEST(PinPrivacyTest, IgnoresStoredPinsWhenEitherPrivacyFlagIsSet) {
   };
   const Segments dictionary = DictionaryCandidates();
   Segments restricted = dictionary;
-  restricted.mutable_conversion_segment(0)->mutable_candidate(1)
+  restricted.mutable_conversion_segment(0)
+      ->mutable_candidate(1)
       ->ranking_constraints = converter::RankingConstraint::NO_TOP;
   Segments matching = dictionary;
   matching.mutable_conversion_segment(0)->move_candidate(1, 0);

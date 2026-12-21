@@ -81,8 +81,8 @@ using ::mozc::config::Config;
 
 bool IsAsciiDigit(char c) { return c >= '0' && c <= '9'; }
 
-bool MatchesPin(const converter::Candidate& candidate, absl::string_view reading,
-                absl::string_view value) {
+bool MatchesPin(const converter::Candidate& candidate,
+                absl::string_view reading, absl::string_view value) {
   return candidate.key == reading && candidate.value == value &&
          !(candidate.attributes & converter::Attribute::COMMAND_CANDIDATE) &&
          candidate.effective_converted_segment_count() == 1;

@@ -25093,8 +25093,8 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
   engine::ZenzRejectionStore::Instance().Clear();
 }
 
-// What Zenz may not change in live and Space conversion: the user's words and the
-// names of people and organizations; a system place name is not protected.
+// What Zenz may not change in live and Space conversion: the user's words and
+// the names of people and organizations; a system place name is not protected.
 // Zenz would write 愛 for the あ of あいうえお.
 TEST_F(SessionTest, ZenzVerifyProtectsUsersWordsAndNamesNotPlaces) {
   enum class Name { kNone, kPlace, kPerson };
@@ -25109,7 +25109,8 @@ TEST_F(SessionTest, ZenzVerifyProtectsUsersWordsAndNamesNotPlaces) {
       {Name::kNone, converter::Attribute::USER_DICTIONARY, false, "あいうえお"},
       {Name::kPlace, 0, false, "愛うえお"},
       {Name::kPerson, 0, false, "あいうえお"},
-      {Name::kPlace, converter::Attribute::USER_DICTIONARY, false, "あいうえお"},
+      {Name::kPlace, converter::Attribute::USER_DICTIONARY, false,
+       "あいうえお"},
       {Name::kNone, 0, true, "愛うえお"},
       {Name::kNone, converter::Attribute::USER_SEGMENT_HISTORY_REWRITER, true,
        "あいうえお"},
