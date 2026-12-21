@@ -285,6 +285,7 @@ extension Core {
     // waits or is dropped. Nil for any other write or result.
     private func splitWritten(_ plan: WritePlan, _ outcome: WriteOutcome, _ frame: InputContext,
                               then next: FollowUp) -> Step? {
+        if outcome == .unproven, let step = holdSplit(plan, frame) { return step }
         if plan.splitPrefix, outcome.attempted, outcome != .unconfirmed {
             return afterPrefix(plan, outcome, frame)
         }

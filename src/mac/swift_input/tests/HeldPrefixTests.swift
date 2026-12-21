@@ -28,6 +28,21 @@ struct HeldPrefixTests: CombinedCommitFixture {
         #expect(rig.log.filter { $0 == .commit }.count == 1)
     }
 
+    // A length change can be a real edit. Even an unchanged mark range
+    // is insufficient to hold the prefix over someone else's text (#348).
+    @Test(arguments: [false, true])
+    func changedTextAtTheOriginalMarkStopsTheWholeSplit(live: Bool) throws {
+        let rig = try converted(.clause, in: .ordinary, live: live)
+        rig.beforeWrite = { field in
+            let original = field.document.mark
+            try field.document.replace("別の文章です。追加", cursor: 7..<7)
+            field.document.mark = original
+        }
+        try split(rig, .clause, commits: 0)
+        #expect(!rig.log.contains(.mark))
+        #expect(rig.document.text == "前別の文章です。追加後")
+    }
+
     // The application asks for a commit, e.g. when it loses focus: the
     // session returns only the rest, and the held prefix goes ahead of it.
     @Test(arguments: [false, true])
@@ -134,6 +149,27 @@ struct HeldPrefixTests: CombinedCommitFixture {
         let target = try #require(rig.core.phase.undoTarget)
         #expect(target.text == "いい天気")
         #expect(target.span == DocumentRange(location: 4, length: 4))
+    }
+
+    // Backspace continues learning rollback only in the last clause (#442).
+    @Test(arguments: [false, true], [nil, UInt64(7)])
+    func webkitDeleteCannotContinueInTheHeldPrefix(live: Bool, undoID: UInt64?) throws {
+        for moved in [false, true] {
+            let rig = try converted(.clause, in: .webkit, live: live)
+            let doc = rig.document
+            try rig.key(.other, scriptedReply("いい天気", commit: "今日は", live: live), character: "n")
+            try #require(doc.markedText == "今日はいい天気")
+            try rig.key(.return, scriptedReply(commit: "いい天気", undoID: undoID, live: live))
+            try #require(doc.mark == nil && doc.text == "前今日はいい天気後")
+            try #require(rig.key(.delete, scriptedReply(consumed: false)) == .passThrough)
+            try #require(doc.text == "前今日はいい天後" && doc.selection == 7..<7)
+            let announced = rig.core.revision
+            if moved { doc.selection = 3..<3 }
+            try rig.key(.character, scriptedReply("あ", live: live))
+            let sent = try #require(rig.requests.last)
+            #expect((sent.revision != announced) == moved)
+            #expect(doc.text == (moved ? "前今日あはいい天後" : "前今日はいい天あ後"))
+        }
     }
 
     // A held prefix belongs to its edit: after leaving the field, typing

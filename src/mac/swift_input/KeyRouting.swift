@@ -1,6 +1,8 @@
 // Copyright 2026 Titiq contributors.
 // SPDX-License-Identifier: BSD-3-Clause
 
+import TitiqSplitMark
+
 extension Core {
     func observe(_ frame: InputContext, then next: FollowUp = .finish) -> Step {
         awaitHost(frame, then: next) { (.observation, .observe(frame.token)) }
@@ -228,15 +230,21 @@ extension Core {
                 facts.reply = nil
                 return write(.commit(first + rest), frame, then: .reset)
             }
-            // A field that answers the length 0 cannot place the prefix
-            // (#211): keep it marked instead of writing it.
             if case .editing(let mark) = phase, reply.replayKeyAfterCommit != true,
-               let range = mark.range, facts.documentLength == 0, range.end > 0,
-               WritePlan.needsLength(first, at: range, replacing: mark.text) {
+               needsHeldPrefix(first, replacing: mark) {
                 return hold(first, rest, selection, after: "", frame)
             }
             return beginSplit(first, rest, selection, reply, frame)
         }
+    }
+
+    // An immediate continuation cannot recover the clause if the caret
+    // moves after the first write (#214, #348). Keep the edit together.
+    // A zero length can also prevent proof of the prefix (#211).
+    private func needsHeldPrefix(_ first: String, replacing mark: Mark) -> Bool {
+        if TitiqSplitUsesImmediate(facts.splitPath) { return true }
+        guard let range = mark.range, facts.documentLength == 0, range.end > 0 else { return false }
+        return WritePlan.needsLength(first, at: range, replacing: mark.text)
     }
 
     // A reply that continues an edit with a held prefix (#211). Nil when it
@@ -288,6 +296,18 @@ extension Core {
             }
             return (.mark(shown + text, selection: moved), mark.held)
         }
+    }
+
+    // The length changed before a split (#348). Only the same edit can
+    // hold the prefix. Recheck the original text, mark and selection at
+    // the new write: an application edit may have changed all three.
+    func holdSplit(_ plan: WritePlan, _ frame: InputContext) -> Step? {
+        guard let suffix = plan.suffix, case .commit(let first) = plan.action,
+              case .mark(let range) = plan.target, case .editing(var mark) = phase,
+              mark.range == range, suffix.destination.edit == mark.version.edit else { return nil }
+        mark.anchored = true
+        reconciled(mark)
+        return hold(first, suffix.text, suffix.selection, after: "", frame)
     }
 
     // Ctrl+N where the prefix cannot be placed: everything stays marked.

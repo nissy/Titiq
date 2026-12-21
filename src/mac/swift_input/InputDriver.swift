@@ -170,7 +170,12 @@ public final class InputDriver: NSObject {
     @discardableResult
     private func run(_ initial: Event.Kind, _ sender: AnyObject,
                      key: NSEvent? = nil, time: UInt64? = nil) -> Disposition? {
-        executor.run(initial, sender, key: key, time: time)
+        let literal = key.flatMap { event -> String? in
+            guard event.type == .keyDown, event.modifierFlags.isDisjoint(with: [.command, .control, .option])
+            else { return nil }
+            return event.characters
+        }
+        return executor.run(initial, sender, key: key, time: time, literal: literal)
     }
 }
 

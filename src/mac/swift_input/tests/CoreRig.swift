@@ -135,8 +135,8 @@ final class CoreRig {
 
     // Runs the event in the product's executor on the current field.
     func drive(_ event: Event.Kind, reply: Reply?, then second: Reply?, third: Reply? = nil,
-               input: FakeSession.Input? = nil) throws -> Disposition? {
-        try scripted([reply, second, third]) { executor.run(event, client(document), key: input) }
+               input: FakeSession.Input? = nil, literal: String? = nil) throws -> Disposition? {
+        try scripted([reply, second, third]) { executor.run(event, client(document), key: input, literal: literal) }
     }
 
     // Each explicit call has its own script, even during synchronous reentry.

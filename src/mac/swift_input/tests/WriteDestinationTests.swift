@@ -90,20 +90,23 @@ struct WriteDestinationTests {
         #expect(outcome == (change == .protection ? .protectionChanged : .notAttempted))
     }
 
-    // A document of another length than the split was planned for: the commit
-    // goes in, but nothing tells where it ended, so the rest is not written.
-    // Known limit: the rest りん leaves the text (#348).
+    // A change of length stops the prefix before it can remove the rest (#348).
     @Test(arguments: [false, true], [false, true])
-    func aSplitInADocumentOfAnotherLengthWritesNoRest(live: Bool, changes: Bool) throws {
+    func aSplitInADocumentOfAnotherLengthKeepsTheWholeMark(live: Bool, changes: Bool) throws {
         let rig = try CoreRig(live: live)
         try rig.key(.character, scriptedReply("かりん", live: live))
         rig.clearLog()
         if changes { rig.beforeWrite = { $0.document.reportedLength = 99 } }
         try rig.key(.character, scriptedReply("りん", commit: "か", live: live))
         let first = try #require(rig.outcomes.first)
-        if case .prefix = first { #expect(!changes) } else { #expect(changes && first == .unlocatedPrefix) }
-        #expect(rig.log.filter { $0 == .mark }.count == (changes ? 0 : 1))
-        #expect(rig.log.filter { $0 == .commit }.count == 1)
-        #expect(rig.document.text == (changes ? "前か後" : "前かりん後"))
+        if case .prefix = first { #expect(!changes) } else { #expect(changes && first == .unproven) }
+        #expect(rig.log.filter { $0 == .mark }.count == 1)
+        #expect(rig.log.filter { $0 == .commit }.count == (changes ? 0 : 1))
+        #expect(rig.document.text == "前かりん後")
+        #expect(rig.document.markedText == (changes ? "かりん" : "りん"))
+        try rig.key(.return, scriptedReply("", commit: "りん", live: live))
+        #expect(rig.document.text == "前かりん後")
+        #expect(rig.document.mark == nil)
+        #expect(rig.log.filter { $0 == .commit }.count == (changes ? 1 : 2))
     }
 }

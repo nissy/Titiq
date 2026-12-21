@@ -187,6 +187,8 @@ Core は対象が一致し未開始なら、実行中への更新と非公開の
 
 #### 第6回レビューの合意（2026-12-17、両モード）
 
+以下は当時の合意。現在の Swift 版では、最初から選択位置か周辺文を照会しない欄での「両操作」の扱いは新しい入力に限る。同じ変換の文節は[一つの下線に保つ](titiq_input.md#inserting-the-rest-of-a-combined-commit-on-mac)。
+
 [入力仕様](titiq_input.md#inserting-the-rest-of-a-combined-commit-on-mac) と [#174](https://github.com/nissy/Titiq/issues/174) に従い、同じ応答の中でも二つの編集の関係を区別する。アプリ名で書き方を決めず、[共通判定](../src/mac/split_mark.h)に要求時の欄の能力・保護状態を渡す。追加入力かどうかは変換側の応答だけで決め、位置の確認方法から推定しない。
 
 | 操作 | 前半の直後に許されること |
@@ -619,7 +621,7 @@ Swift は保護中も復旧に必要な[中断記録](https://github.com/nissy/T
 
 `Core` は外側と内側の操作を区別し、[キーの入口](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L3000-L3064)と同じ順で判定する。無効な入力先からの打鍵はアプリへ返す。有効な欄では次の順に扱う。
 
-1. **挿入中・部分確定中**　同じ編集の `insertText` 中、または部分確定の前半の書き込みから[後半の下線更新](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L2121-L2175)まで、別の変換要求を重ねない。新しいキー押下は旧編集への追加の書き込みを止め、`RESET_CONTEXT` を呼んでアプリへ返す。部分確定中はこの判定が下線照合中の判定に優先する。前半の照合中など、書き込みの許可前に届いたキーは塞がない。文字・Space・Return・Delete・Escape・Tab・矢印は、下線の書き込みが今の編集の続きなら変換を続け、再変換の選択を引き継ぐ。英数・かなとそのほかのキーは、どちらの場合も表示中の語を終えてから始める。確定などの書き込みの前なら、どのキーも表示中の語を終えてから新しく打つ。選択した文字の確定が変換側から出ているか、確定し得るキーをもう送っていれば、追い越さずにキーを消費する（`EditStage.unwritten`、[#258](https://github.com/nissy/Titiq/issues/258)）。許可後は、旧編集を打ち切ったあとも、外側の呼び出しが戻るまでは新しい操作を始めない（`ExecutionLedger.blocks`、[#371](https://github.com/nissy/Titiq/issues/371)）。封鎖は同じ controller と field で判断し、同じ欄を有効にし直しても続く。封鎖中の入力は `Core.Reduction.begin` が状態を変える前に答える。キーとクリックは文脈を進め、キーはアプリへ返す。確定は取り消しの失効だけを行う。モード・再変換・辞書ツールの結果・候補の操作・補正の時刻は何もしない。単語登録は入力先を読まずに空の画面を開く。封鎖を作る退避は補正の予約を失効させ、立て直しの下線を残すときは候補も失効させる。操作の途中のクリックで失効した一覧は、次の操作を待たずにそのクリックで閉じる（封鎖の有無によらない）。
+1. **挿入中・部分確定中**　同じ編集の `insertText` 中、または部分確定の前半の書き込みから[後半の下線更新](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L2121-L2175)まで、別の変換要求を重ねない。後半の下線を書いている間の文字入力は [#174 の照合](titiq_input.md#inserting-the-rest-of-a-combined-commit-on-mac)を優先する。下線が残るときは文字をアプリに渡さず、元の下線と選択先を照合する。下線を同じ本文で確定した後、最後の下線照会で動く可能性のあるカーソルを再確認する。この確定と文字の挿入中にさらに割り込む文字は消費し、打ち直しを許容する。それ以外の新しいキー押下は旧編集への追加の書き込みを止め、`RESET_CONTEXT` を呼んでアプリへ返す。部分確定中はこの判定が下線照合中の判定に優先する。前半の照合中など、書き込みの許可前に届いたキーは塞がない。文字・Space・Return・Delete・Escape・Tab・矢印は、下線の書き込みが今の編集の続きなら変換を続け、再変換の選択を引き継ぐ。英数・かなとそのほかのキーは、どちらの場合も表示中の語を終えてから始める。確定などの書き込みの前なら、どのキーも表示中の語を終えてから新しく打つ。選択した文字の確定が変換側から出ているか、確定し得るキーをもう送っていれば、追い越さずにキーを消費する（`EditStage.unwritten`、[#258](https://github.com/nissy/Titiq/issues/258)）。許可後は、旧編集を打ち切ったあとも、外側の呼び出しが戻るまでは新しい操作を始めない（`ExecutionLedger.blocks`、[#371](https://github.com/nissy/Titiq/issues/371)）。封鎖は同じ controller と field で判断し、同じ欄を有効にし直しても続く。封鎖中の入力は `Core.Reduction.begin` が状態を変える前に答える。キーとクリックは文脈を進め、キーはアプリへ返す。確定は取り消しの失効だけを行う。モード・再変換・辞書ツールの結果・候補の操作・補正の時刻は何もしない。単語登録は入力先を読まずに空の画面を開く。封鎖を作る退避は補正の予約を失効させ、立て直しの下線を残すときは候補も失効させる。操作の途中のクリックで失効した一覧は、次の操作を待たずにそのクリックで閉じる（封鎖の有無によらない）。
 2. **未反映分があり、同じ編集の下線を照合中**　1 に当たらず、モード切替キー・変換側で表現できるキー・キー押下のいずれかなら、[`checkingMark_ == editRevision_`](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L3059-L3063)で処理済みを返す。下線照合全般に広げない。
 3. **通常の下線更新**　[`setMarkedText` 中](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L2508-L2522)という理由で打鍵を一律に止めない。新しい編集が始まれば、[外側の復帰時の照合](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L2255-L2263)で古い続きだけを止める。
 
