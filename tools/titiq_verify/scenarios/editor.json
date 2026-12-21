@@ -1320,6 +1320,25 @@
     ]
   },
   {
+    "name": "zenz_keeps_pinned_user_word_suffix",
+    "description": "Pin the entire phrase containing the dictionary word 戻り値. The same correction that normally changes 方 to 型 must leave the pinned suffix alone.",
+    "config": {"zenz": false, "live_conversion": true},
+    "user_words": [["もどりち", "戻り値"]],
+    "requires": ["zenz"],
+    "steps": [
+      {"type": "modorichinokata"},
+      {"key": "Space", "repeat": 2},
+      {"toggle_pin": "戻り値の方"},
+      {"key": "Escape", "repeat": 3},
+      {"config": {"zenz": true}},
+      {"type": "modorichinokata"},
+      {"wait_zenz": 15},
+      {"check": {"zenz_settled": true, "marked": "戻り値の方"}, "label": "whole pin protected"},
+      {"key": "Enter"},
+      {"check": {"text": "戻り値の方", "marked": ""}, "label": "committed"}
+    ]
+  },
+  {
     "name": "zenz_keeps_a_user_word",
     "description": "Zenz does not change a word in the user dictionary, even when it would write it otherwise: with 田子の浦 registered for たごのうら, the user's spelling is committed. Skipped when the runtime assets are not staged.",
     "config": {"zenz": true, "live_conversion": true},
