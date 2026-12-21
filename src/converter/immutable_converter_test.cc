@@ -1017,6 +1017,37 @@ Segments SegmentsForKey(absl::string_view key) {
 
 }  // namespace
 
+TEST(ImmutableConverterTest, KeepsUniqueSpellingOnlyDuringSuggestionCheck) {
+  MockDataAndImmutableConverter data_and_converter;
+  ImmutableConverter* converter = data_and_converter.GetConverter();
+  const ConversionRequest request =
+      ConversionRequestBuilder()
+          .SetOptions({.request_type = ConversionRequest::CONVERSION})
+          .Build();
+  using Purpose = SurfacePrefixConstraint::Purpose;
+  const auto kept = [&](absl::string_view key, absl::string_view value,
+                        absl::string_view prefix,
+                        Purpose purpose = Purpose::kCheckSuggestion) {
+    SurfacePrefixConstraint constraint;
+    constraint.prefix = prefix;
+    constraint.purpose = purpose;
+    constraint.reviewed_value = value;
+    Segments segments = SegmentsForKey(key);
+    SurfacePrefixOutcome outcome = SurfacePrefixOutcome::kNotAsked;
+    EXPECT_TRUE(converter->ConvertWithSurfacePrefix(
+        request.options(), constraint, &segments, &outcome));
+    return outcome == SurfacePrefixOutcome::kKeptWord;
+  };
+  EXPECT_TRUE(kept("かがく", "歌学", "科"));
+  EXPECT_FALSE(kept("かがく", "歌学", "科", Purpose::kConvert));
+  EXPECT_FALSE(kept("かがく", "科学", "歌"));
+  EXPECT_FALSE(kept("かがく", "歌学", "歌"));
+  EXPECT_FALSE(kept("きょう", "今日", "京"));
+  EXPECT_TRUE(kept("うらみごと", "恨み言", "恨みご"));
+  EXPECT_FALSE(kept("うらみごと", "恨み言", "恨み事"));
+  EXPECT_FALSE(kept("うらみごと", "恨み言", "裏"));
+}
+
 TEST(ImmutableConverterTest, ConvertsWithSurfacePrefix) {
   MockDataAndImmutableConverter data_and_converter;
   ImmutableConverter* converter = data_and_converter.GetConverter();

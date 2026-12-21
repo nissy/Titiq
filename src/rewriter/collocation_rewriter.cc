@@ -51,6 +51,8 @@
 #include "converter/attribute.h"
 #include "converter/candidate.h"
 #include "converter/segments.h"
+#include "dictionary/dictionary_interface.h"
+#include "dictionary/dictionary_token.h"
 #include "dictionary/pos_matcher.h"
 #include "request/conversion_request.h"
 #include "rewriter/collocation_util.h"
@@ -523,6 +525,7 @@ bool CollocationRewriter::RewriteCollocation(Segments* segments) const {
 }
 
 std::unique_ptr<CollocationRewriter> CollocationRewriter::Create(
+    const dictionary::DictionaryInterface& dictionary,
     dictionary::PosMatcher pos_matcher, absl::string_view collocation_data,
     absl::string_view collocation_suppression_data) {
   absl::StatusOr<CollocationFilter> collocation_filter =
@@ -539,9 +542,9 @@ std::unique_ptr<CollocationRewriter> CollocationRewriter::Create(
     return nullptr;
   }
 
-  return std::make_unique<CollocationRewriter>(std::move(pos_matcher),
-                                               *std::move(collocation_filter),
-                                               *std::move(suppression_filter));
+  return std::make_unique<CollocationRewriter>(
+      dictionary, std::move(pos_matcher), *std::move(collocation_filter),
+      *std::move(suppression_filter));
 }
 
 bool CollocationRewriter::Rewrite(const ConversionRequest& request,
@@ -554,13 +557,53 @@ bool CollocationRewriter::Rewrite(const ConversionRequest& request,
   if (RewriteCollocation(segments)) return true;
   return request.request_type() == ConversionRequest::CONVERSION &&
          !request.options().used_in_predictor_realtime_conversion &&
-         RewriteWholePhrase(segments);
+         RewriteWholePhrase(request, segments);
+}
+
+// A single dictionary entry can corroborate the spelling of two adjacent
+// segments without merging them. Abstain if another spelling competes.
+std::string CollocationRewriter::FindCompound(const ConversionRequest& request,
+                                              const Segments& segments) const {
+  if (segments.conversion_segments_size() != 2) return {};
+  const auto& left = segments.conversion_segment(0).candidate(0);
+  const auto& right = segments.conversion_segment(1).candidate(0);
+  if (left.key != left.content_key || right.key != right.content_key ||
+      !pos_matcher_.IsWeakCompoundNounSuffix(left.lid) ||
+      pos_matcher_.IsUniqueNoun(right.lid) ||
+      !(pos_matcher_.IsGeneralNoun(left.lid) ||
+        pos_matcher_.IsGeneralNoun(right.lid))) {
+    return {};
+  }
+  const std::string key = absl::StrCat(left.key, right.key);
+  if (!Util::IsScriptType(key, Util::HIRAGANA)) return {};
+  std::string value;
+  bool ambiguous = false;
+  dictionary::InlineCallback cb;
+  cb.OnToken([&](absl::string_view, absl::string_view,
+                 const dictionary::Token& token) {
+    using enum dictionary::DictionaryInterface::Callback::ResultType;
+    if (token.key != key) return TRAVERSE_CONTINUE;
+    if (token.attributes != dictionary::Token::NONE || token.lid != token.rid ||
+        pos_matcher_.IsUniqueNoun(token.lid) ||
+        pos_matcher_.IsFunctional(token.lid) ||
+        !Util::IsScriptType(token.value, Util::KANJI) ||
+        ContainsNumber(token.value) ||
+        (!value.empty() && value != token.value)) {
+      ambiguous = true;
+      return TRAVERSE_DONE;
+    }
+    value = token.value;
+    return TRAVERSE_CONTINUE;
+  });
+  dictionary_.LookupExact(key, request.options(), &cb);
+  return ambiguous ? std::string() : value;
 }
 
 // A collocation can be decoded as one segment, or the particle can be
 // included in the content of one candidate but not another. In those cases
 // compare the entire surface without recombining lower-ranked candidates.
-bool CollocationRewriter::RewriteWholePhrase(Segments* segments) const {
+bool CollocationRewriter::RewriteWholePhrase(const ConversionRequest& request,
+                                             Segments* segments) const {
   const size_t count = segments->conversion_segments_size();
   if (count == 0 || count > 2 || segments->resized()) return false;
 
@@ -587,15 +630,25 @@ bool CollocationRewriter::RewriteWholePhrase(Segments* segments) const {
     }
   }
 
-  const auto matches = [&](size_t changed, absl::string_view value) {
+  const std::string compound = FindCompound(request, *segments);
+  const auto matches = [&](size_t changed, const converter::Candidate& row) {
+    const absl::string_view value = row.value;
     if (count == 1) return collocation_filter_.Exists(value);
-    return collocation_filter_.Exists(
+    const auto& top = segments->conversion_segment(changed).candidate(0);
+    const absl::string_view left =
         changed == 0 ? value
-                     : segments->conversion_segment(0).candidate(0).value,
+                     : segments->conversion_segment(0).candidate(0).value;
+    const absl::string_view right =
         changed == 1 ? value
-                     : segments->conversion_segment(1).candidate(0).value);
+                     : segments->conversion_segment(1).candidate(0).value;
+    return collocation_filter_.Exists(left, right) ||
+           (!compound.empty() &&
+            (value == top.value ||
+             (pos_matcher_.IsGeneralNoun(row.lid) && row.lid == top.lid &&
+              row.rid == top.rid && row.content_key == row.key)) &&
+            compound == absl::StrCat(left, right));
   };
-  if (matches(0, segments->conversion_segment(0).candidate(0).value)) {
+  if (matches(0, segments->conversion_segment(0).candidate(0))) {
     return false;
   }
 
@@ -611,7 +664,7 @@ bool CollocationRewriter::RewriteWholePhrase(Segments* segments) const {
       if (row.cost > top.cost + kMaxCostDiff || row.value == top.value ||
           !eligible(*segment, row) ||
           ContainsNumber(top.value) != ContainsNumber(row.value) ||
-          !matches(i, row.value)) {
+          !matches(i, row)) {
         continue;
       }
       // A phrase written entirely in hiragana also matches the raw reading.

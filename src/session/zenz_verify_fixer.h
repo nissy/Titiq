@@ -103,6 +103,9 @@ class ZenzVerifyFixer {
                   ZenzProtectedRanges protected_ranges = {});
 
   Step NextStep() const;
+  // During a conversion step, the surface to check against the dictionary,
+  // or empty when the proposal has enough evidence to proceed normally.
+  std::string DictionarySpellingForCheck(bool short_without_context) const;
   // The answer to a kVerify step: its tokens, or nullopt if it failed.
   void OnVerified(std::optional<std::vector<zenz::ZenzTokenInfo>> tokens);
   // The answer to a kConvert step.

@@ -451,7 +451,7 @@ OK:	すみけし	墨消し	Conversion Expected	墨消し	2.30.5544
 OK:	いりなかえき	いりなか駅	Conversion Expected	いりなか駅	2.30.5544
 OK:	ごかんかんじ	互換漢字	Conversion Expected	互換漢字	2.30.5544
 OK:	CJKごかんかんじ	CJK互換漢字	Conversion Expected	CJK互換漢字	3.33.6153
-FAILED:	とうごうかんじ	統合感じ	Conversion Expected	統合漢字	3.33.6089
+OK:	とうごうかんじ	統合漢字	Conversion Expected	統合漢字	3.33.6153
 OK:	CJKとうごうかんじ	CJK統合漢字	Conversion Expected	CJK統合漢字	3.33.6153
 OK:	CJKごかんようもじ	CJK互換用文字	Conversion Expected	CJK互換用文字	3.33.6153
 OK:	こうきぶしゅ	康煕部首	Conversion Expected	康煕部首	2.30.5544
@@ -581,7 +581,7 @@ OK:	おしもおされもせぬ	押しも押されもせぬ	Conversion Expected	
 OK:	おしもおされぬ	押しも押されぬ	Conversion Expected	押しも押されぬ	3.33.6089
 OK:	ぬきさしならぬ	抜き差しならぬ	Conversion Expected	抜き差しならぬ	3.33.6089
 OK:	へんむてき	片務的	Conversion Expected	片務的	3.33.6089
-FAILED:	そうむてき	総務的	Conversion Expected	双務的	3.33.6089
+OK:	そうむてき	双務的	Conversion Expected	双務的	3.33.6153
 FAILED:	かこつ	過去つ	Conversion Expected	仮骨	3.33.6089
 OK:	ねんのため	年のため	Conversion Expected 3	念のため	3.33.6153
 OK:	えらんだかさ	選んだ傘	Conversion Expected	選んだ傘	3.33.6153

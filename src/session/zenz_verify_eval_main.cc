@@ -170,6 +170,8 @@ int Run() {
         constraint.purpose =
             SurfacePrefixConstraint::Purpose::kCheckSuggestion;
         constraint.keep_kanji_words = keep_kanji_words;
+        constraint.reviewed_value =
+            fixer.DictionarySpellingForCheck(constraint.keep_kanji_words);
         SurfacePrefixOutcome outcome = SurfacePrefixOutcome::kNotAsked;
         ZenzVerifyFixer::ConversionResult result;
         result.value = convert(&constraint, &outcome);

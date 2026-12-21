@@ -198,6 +198,19 @@ ZenzVerifyFixer::Step ZenzVerifyFixer::NextStep() const {
   return {};
 }
 
+std::string ZenzVerifyFixer::DictionarySpellingForCheck(
+    bool short_without_context) const {
+  // A margin of 3 corresponds to about 20:1 in token likelihood. Consider
+  // the actual proposal, since the first choice may have had no path.
+  constexpr float kStrongPreference = 3.0f;
+  if (phase_ != Phase::kConvert ||
+      (!short_without_context &&
+       choices_[choice_].second >= kStrongPreference)) {
+    return {};
+  }
+  return sentence_;
+}
+
 void ZenzVerifyFixer::Finish(Stop stop) {
   stop_ = stop;
   phase_ = Phase::kDone;

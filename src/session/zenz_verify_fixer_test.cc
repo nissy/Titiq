@@ -116,6 +116,21 @@ TEST(FindZenzVerifyDisagreementTest, RefusesTokensThatDoNotSpellTheSentence) {
   EXPECT_FALSE(FindZenzVerifyDisagreement(Agreeing("雨"), "飴だ", 1.0f));
 }
 
+TEST(ZenzVerifyFixerTest, DictionaryCheckUsesEachProposalsMargin) {
+  ZenzVerifyFixer fixer("飴", 1.0f);
+  EXPECT_TRUE(fixer.DictionarySpellingForCheck(false).empty());
+  fixer.OnVerified(std::vector<zenz::ZenzTokenInfo>{
+      Token("飴", -3.5f, {{"雨", -0.5f}, {"天", -1.5f}, {"飴", -3.5f}}),
+      End(),
+  });
+  ASSERT_EQ(fixer.NextStep().text, "雨");
+  EXPECT_TRUE(fixer.DictionarySpellingForCheck(false).empty());
+  EXPECT_EQ(fixer.DictionarySpellingForCheck(true), "飴");
+  fixer.OnConverted({"飴", false, false});
+  ASSERT_EQ(fixer.NextStep().text, "天");
+  EXPECT_EQ(fixer.DictionarySpellingForCheck(false), "飴");
+}
+
 TEST(ZenzVerifyFixerTest, KeepsTheSentenceZenzAgreesWith) {
   ZenzVerifyFixer fixer("雨だ", 1.0f);
   ZenzVerifyFixer::Step step = fixer.NextStep();

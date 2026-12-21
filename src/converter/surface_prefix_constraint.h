@@ -22,6 +22,8 @@ struct SurfacePrefixConstraint {
   // Space may later replay the entire displayed sentence verbatim.
   enum class Purpose { kConvert, kCheckSuggestion };
   Purpose purpose = Purpose::kConvert;
+  // The sentence under review, before applying the suggested prefix.
+  std::string reviewed_value;
 };
 
 enum class SurfacePrefixOutcome {

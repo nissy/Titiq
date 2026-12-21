@@ -2777,6 +2777,62 @@ bool ReplacesPreferredWord(const Node& word, PrefixPath path, const Node* eos,
   return spelling != word.value && original < cost;
 }
 
+// The ranked spelling can differ from the cheapest lattice path. Check the
+// text actually under review against the entire reading, including when
+// the rewriter has assembled a compound from two separate segments.
+bool KeepsDictionarySpelling(const SurfacePrefixConstraint& constraint,
+                             absl::string_view key,
+                             const ConversionOptions& options,
+                             const dictionary::DictionaryInterface& dictionary,
+                             const dictionary::PosMatcher& pos) {
+  const absl::string_view value = constraint.reviewed_value;
+  if (constraint.purpose !=
+          SurfacePrefixConstraint::Purpose::kCheckSuggestion ||
+      value.empty() || value.starts_with(constraint.prefix) ||
+      !Util::IsScriptType(key, Util::HIRAGANA)) {
+    return false;
+  }
+
+  // Allow internal kana only in common nouns, and then only guard against
+  // respelling the final kanji in hiragana (e.g. 乾き物 -> 乾きもの).
+  const size_t length = Util::CharsLen(value);
+  if (length < 2) return false;
+  const bool all_kanji = Util::IsScriptType(value, Util::KANJI);
+  if (!all_kanji) {
+    const absl::string_view stem = Util::Utf8SubString(value, 0, length - 1);
+    if (!Util::IsScriptType(Util::Utf8SubString(value, 0, 1), Util::KANJI) ||
+        !Util::IsScriptType(value.substr(stem.size()), Util::KANJI) ||
+        !Util::IsScriptType(Util::Utf8SubString(value, 1, length - 2),
+                            Util::HIRAGANA) ||
+        !constraint.prefix.starts_with(stem) ||
+        !Util::IsScriptType(
+            absl::string_view(constraint.prefix).substr(stem.size()),
+            Util::HIRAGANA)) {
+      return false;
+    }
+  }
+  bool found = false;
+  bool veto = false;
+  dictionary::InlineCallback callback;
+  callback.OnToken([&](absl::string_view, absl::string_view,
+                       const dictionary::Token& token) {
+    using enum dictionary::DictionaryInterface::Callback::ResultType;
+    if (token.key != key) return TRAVERSE_CONTINUE;
+    if (token.value != value || token.attributes != dictionary::Token::NONE ||
+        token.lid != token.rid || pos.IsFunctional(token.lid) ||
+        pos.IsUniqueNoun(token.lid) || pos.IsNumber(token.lid) ||
+        pos.IsKanjiNumber(token.lid) ||
+        (!all_kanji && !pos.IsGeneralNoun(token.lid))) {
+      veto = true;
+      return TRAVERSE_DONE;
+    }
+    found = true;
+    return TRAVERSE_CONTINUE;
+  });
+  dictionary.LookupExact(key, options, &callback);
+  return found && !veto;
+}
+
 bool HasAsciiDigit(absl::string_view value) {
   const std::string half = japanese_util::FullWidthAsciiToHalfWidthAscii(value);
   return absl::c_any_of(half, [](char c) { return '0' <= c && c <= '9'; });
@@ -4486,8 +4542,11 @@ bool ImmutableConverter::Convert(const ConversionOptions& options,
           conversion.front().segment_type() == Segment::FREE) {
         const size_t history_key_size =
             lattice->key().size() - conversion.front().key().size();
-        applied =
-            FixPathForSurfacePrefix(*constraint, history_key_size, lattice);
+        applied = KeepsDictionarySpelling(*constraint, conversion.front().key(),
+                                          options, dictionary_, pos_matcher_)
+                      ? SurfacePrefixOutcome::kKeptWord
+                      : FixPathForSurfacePrefix(*constraint, history_key_size,
+                                                lattice);
         if (applied == SurfacePrefixOutcome::kApplied &&
             !Viterbi(options, *segments, lattice)) {
           LOG(WARNING) << "viterbi with the surface prefix failed";

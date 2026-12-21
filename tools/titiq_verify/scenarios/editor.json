@@ -917,6 +917,61 @@
     ]
   },
   {
+    "name": "adjacent_compound_space",
+    "description": "Space chooses the dictionary compound for unified ideographs without AI correction.",
+    "config": {"zenz": false, "live_conversion": false},
+    "steps": [
+      {"type": "tougoukannzi"},
+      {"key": "Space"},
+      {"check": {"marked": "統合漢字"}, "label": "converted"},
+      {"key": "Enter"},
+      {"check": {"text": "統合漢字", "marked": ""}, "label": "committed"}
+    ]
+  },
+  {
+    "name": "adjacent_compound_live",
+    "description": "Extending the reading from a legal term to administrative work changes the live spelling before commit.",
+    "config": {"zenz": false, "live_conversion": true},
+    "steps": [
+      {"type": "soumuteki"},
+      {"check": {"marked": "双務的"}, "label": "standalone term"},
+      {"type": "nasigoto"},
+      {"check": {"marked": "総務的な仕事"}, "label": "longer phrase"},
+      {"key": "Enter"},
+      {"check": {"text": "総務的な仕事", "marked": ""}, "label": "committed"}
+    ]
+  },
+  {
+    "name": "zenz_adjacent_compound_space",
+    "description": "Space keeps the legal term through commit even when the scorer favors 総.",
+    "config": {"zenz": true, "live_conversion": false},
+    "zenz_response": {"target": "双務的", "prefer": "総"},
+    "steps": [
+      {"type": "soumuteki"},
+      {"key": "Space"},
+      {"wait_zenz": 2},
+      {"check": {"zenz_settled": true, "marked": "双務的"}, "label": "standalone term"},
+      {"key": "Enter"},
+      {"check": {"text": "双務的", "marked": ""}, "label": "committed"}
+    ]
+  },
+  {
+    "name": "zenz_adjacent_compound_live",
+    "description": "Live conversion keeps 双務的 against a competing score, then switches to 総務的な仕事 as typing continues.",
+    "config": {"zenz": true, "live_conversion": true},
+    "zenz_response": {"target": "双務的", "prefer": "総"},
+    "steps": [
+      {"type": "soumuteki"},
+      {"wait_zenz": 2},
+      {"check": {"zenz_settled": true, "marked": "双務的"}, "label": "standalone term"},
+      {"type": "nasigoto"},
+      {"wait_zenz": 2},
+      {"check": {"zenz_settled": true, "marked": "総務的な仕事"}, "label": "longer phrase"},
+      {"key": "Enter"},
+      {"check": {"text": "総務的な仕事", "marked": ""}, "label": "committed"}
+    ]
+  },
+  {
     "name": "calendar_boundary_space",
     "description": "Space separates today from the following regular closing day.",
     "config": {"zenz": false, "live_conversion": false},

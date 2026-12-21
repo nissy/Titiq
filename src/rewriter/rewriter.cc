@@ -149,7 +149,8 @@ Rewriter::Rewriter(const engine::Modules& modules) {
   AddRewriter(std::make_unique<EnglishVariantsRewriter>(pos_matcher));
   AddRewriter(make_unique_from_tuples<NumberRewriter>(
       data_manager.GetCounterSuffixSortedArray(), pos_matcher));
-  AddRewriter(apply_from_tuples(CollocationRewriter::Create, pos_matcher,
+  AddRewriter(apply_from_tuples(CollocationRewriter::Create, dictionary,
+                                pos_matcher,
                                 data_manager.GetCollocationData()));
   AddRewriter(std::make_unique<SingleKanjiRewriter>(pos_matcher,
                                                     single_kanji_dictionary));
