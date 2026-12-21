@@ -279,7 +279,8 @@ Segments::Segments(const Segments& x)
     : max_history_segments_size_(x.max_history_segments_size_),
       resized_(x.resized_),
       pool_(32),
-      revert_id_(x.revert_id_) {
+      revert_id_(x.revert_id_),
+      contextual_choice_(x.contextual_choice_) {
   // Deep-copy segments.
   for (const Segment* segment : x.segments_) {
     *add_segment() = *segment;
@@ -296,6 +297,7 @@ Segments& Segments::operator=(const Segments& x) {
     *add_segment() = *segment;
   }
   revert_id_ = x.revert_id_;
+  contextual_choice_ = x.contextual_choice_;
   return *this;
 }
 
@@ -537,13 +539,45 @@ bool Segments::Resize(size_t start_index, absl::Span<const uint8_t> new_sizes) {
   return true;
 }
 
+void Segments::BeginChoiceLookup(absl::string_view preceding_text) {
+  clear_contextual_choice();
+  const size_t history = history_segments_size();
+  contextual_choice_.previous_matches =
+      history > 0 && segment(history - 1).candidates_size() > 0 &&
+      preceding_text.ends_with(segment(history - 1).candidate(0).value);
+}
+
+std::optional<Segments::SingleChoice> Segments::FirstChoiceAt(int id) const {
+  const size_t history = history_segments_size();
+  if (!contextual_choice_.previous_matches || history == 0 ||
+      history == segments_size() || id < 0) {
+    return std::nullopt;
+  }
+  const Segment& previous = segment(history - 1);
+  const Segment& current = conversion_segment(0);
+  if (previous.segment_type() != Segment::HISTORY ||
+      previous.candidates_size() == 0 || !current.is_valid_index(id)) {
+    return std::nullopt;
+  }
+  const Candidate& row = current.candidate(id);
+  const std::string& left = previous.candidate(0).value;
+  if (left.empty() || row.key.empty() || row.value.empty() ||
+      row.key != current.key() ||
+      row.effective_converted_segment_count() != 1) {
+    return std::nullopt;
+  }
+  return SingleChoice{left, row.key, row.value};
+}
+
 void Segments::clear_segments() {
+  clear_contextual_choice();
   pool_.Clear();
   resized_ = false;
   segments_.clear();
 }
 
 void Segments::clear_history_segments() {
+  clear_contextual_choice();
   while (!segments_.empty()) {
     Segment* seg = segments_.front();
     if (seg->segment_type() != Segment::HISTORY &&
@@ -555,6 +589,7 @@ void Segments::clear_history_segments() {
 }
 
 void Segments::clear_conversion_segments() {
+  clear_contextual_choice();
   resized_ = false;
   erase_segments(history_segments_end(), end());
 }

@@ -2114,6 +2114,65 @@ TEST_F(EngineConverterTest, KeepLinkedNumberAndKanaOnFirstPageAfterFocusChange) 
   EXPECT_EQ(window.candidate(2).value(), "ニ");
 }
 
+TEST_F(EngineConverterTest, OnlyCommittedReplacementRecordsContext) {
+  enum class Action {
+    kDisplay,
+    kInvalid,
+    kFirst,
+    kReplace,
+    kChanged,
+    kPrivate
+  };
+  for (bool live : {false, true}) {
+    for (Action action :
+         {Action::kDisplay, Action::kInvalid, Action::kFirst, Action::kReplace,
+          Action::kChanged, Action::kPrivate}) {
+      SCOPED_TRACE(::testing::Message() << live << '/' << int(action));
+      config_->set_use_live_conversion(live);
+      config_->set_incognito_mode(action == Action::kPrivate);
+      auto mock = std::make_shared<MockConverter>();
+      EngineConverter converter(mock, request_, config_);
+      Segments segments;
+      AddSegmentWithSingleCandidate(&segments, "新しい", "新しい");
+      segments.mutable_segment(0)->set_segment_type(Segment::HISTORY);
+      AddSegmentWithSingleCandidate(&segments, "きかい", "機械");
+      auto* other = segments.mutable_conversion_segment(0)->add_candidate();
+      other->key = other->content_key = "きかい";
+      other->value = other->content_value = "機会";
+      EXPECT_CALL(*mock, StartConversion(_, _))
+          .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+      composer_->Reset();
+      composer_->InsertCharacterPreedit("きかい");
+      ASSERT_TRUE(converter.Convert(*composer_));
+      converter.SetCandidateListVisible(true);
+      if (action == Action::kInvalid) {
+        EXPECT_FALSE(converter.CandidateMoveToId(999, *composer_));
+      } else if (action != Action::kDisplay) {
+        const int id = action == Action::kFirst ? 0 : 1;
+        EXPECT_CALL(*mock, FocusSegmentValue(_, 0, id)).WillOnce(Return(true));
+        ASSERT_TRUE(converter.CandidateMoveToId(id, *composer_));
+      }
+      EXPECT_CALL(*mock, CommitConversionSegments(_, _))
+          .WillOnce([&](Segments* current, absl::Span<const int> ids) {
+            auto* segment = current->mutable_conversion_segment(0);
+            segment->move_candidate(ids.front(), 0);
+            segment->set_segment_type(Segment::FIXED_VALUE);
+            if (action == Action::kChanged) {
+              segment->mutable_candidate(0)->value = "器械";
+            }
+            return true;
+          });
+      EXPECT_CALL(*mock, FinishConversion(_, _))
+          .WillOnce([&](const ConversionRequest& request, Segments*) {
+            EXPECT_EQ(request.options().explicit_conversion_choice,
+                      action == Action::kReplace);
+          });
+      EXPECT_EQ(converter.Commit(*composer_, Context::default_instance()),
+                EngineConverterInterface::ConversionCommit::kCommitted);
+    }
+  }
+}
+
 TEST_F(EngineConverterTest, ExplicitFirstChoiceEndsAtConversionCancel) {
   for (bool live : {false, true}) {
     for (bool correction : {false, true}) {

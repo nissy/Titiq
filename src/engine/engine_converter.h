@@ -543,6 +543,7 @@ class EngineConverter : public EngineConverterInterface {
   // Do not confuse this with a normally generated prediction candidate.
   // Reset on new prediction/conversion, cancel, and commit.
   bool focused_suggestion_for_learning_ = false;
+  std::optional<Segments::SingleChoice> replacement_;
 
   // Default conversion preferences.
   ConversionPreferences conversion_preferences_;

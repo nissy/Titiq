@@ -8,6 +8,19 @@ For Swift, check the [key matrix](titiq_swift_input.md) and [test mapping](titiq
 for each operation under [#223](https://github.com/nissy/Titiq/issues/223).
 Trace [which choice was learned](titiq_architecture.md#同じ表記の学習方針だけを変える) separately from the text that the app displayed.
 
+For [#427](https://github.com/nissy/Titiq/issues/427), choosing a different
+candidate in a single conversion segment and committing it can protect that
+spelling on the next conversion. Both live and Space checks require the same
+immediately preceding committed spelling and reading of the new word.
+Only the latest explicit replacement for that pair is protected. Undoing the
+commit restores the previous choice unless it was deleted. If the app supplies
+preceding text, it must end with the entire preceding spelling.
+The spelling must be first both at history lookup and before AI correction. The rule
+does not rerank candidates. It excludes missing context, consecutive identical
+readings, predictions and older learning records without an explicit choice.
+See `OnlyCommittedReplacementRecordsContext` and
+`ContextualChoiceRequiresExactMatch`.
+
 Use the state **before** the key. A suggestion shown automatically still
 counts as typing. The prediction rows start when the user chooses a prediction.
 The letters match the [observations in #60](https://github.com/nissy/Titiq/issues/60#issuecomment-7654780937)

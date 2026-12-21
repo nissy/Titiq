@@ -104,6 +104,7 @@ class UserSegmentHistoryRewriter : public RewriterInterface {
   struct RevertEntry {
     std::string key;
     std::string value;
+    std::string previous_record;
     size_t value_begin = 0;
     size_t value_end = 0;
   };
@@ -141,9 +142,9 @@ class UserSegmentHistoryRewriter : public RewriterInterface {
               size_t value_begin, size_t value_end, bool force,
               std::vector<RevertEntry>& revert_entries);
 
-  void MaybeInsertRevertEntry(absl::string_view key, absl::string_view value,
-                              size_t value_begin, size_t value_end,
-                              std::vector<RevertEntry>& revert_entries);
+  void StoreRecord(absl::string_view key, absl::string_view record,
+                   absl::string_view value, size_t begin, size_t end,
+                   std::vector<RevertEntry>& entries);
 
   void MaybeApplyPendingRevert(const ConversionRequest& request) const;
   void ApplyRevert(const PendingRevert& revert, size_t retained_size) const;

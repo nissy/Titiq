@@ -51,6 +51,7 @@
 #include "absl/types/span.h"
 #include "base/config_file_stream.h"
 #include "base/file_util.h"
+#include "base/hash.h"
 #include "base/strings/japanese.h"
 #include "base/util.h"
 #include "base/vlog.h"
@@ -160,6 +161,7 @@ class FeatureKey {
                          absl::string_view base_value) const;
   std::string Left(absl::string_view base_key,
                    absl::string_view base_value) const;
+  std::string ChoiceKey(int id, const ConversionRequest* request) const;
   std::string Right(absl::string_view base_key,
                     absl::string_view base_value) const;
   std::string Current(absl::string_view base_key,
@@ -236,6 +238,48 @@ std::string FeatureKey::Left(absl::string_view base_key,
       "L", base_key,
       NormalizeValue(segments_.segment(index_ - 1).candidate(j).value),
       NormalizeValue(base_value));
+}
+
+// HistoryReconstructor may supply the surface as the key. In that case
+// the current candidates can still identify a possible repeated reading.
+bool CouldRepeatReading(const Segments& segments) {
+  const size_t history = segments.history_segments_size();
+  if (history == 0 || segments.conversion_segments_size() != 1) return false;
+  const Segment& previous = segments.segment(history - 1);
+  if (previous.candidates_size() == 0) return false;
+  const Segment& current = segments.conversion_segment(0);
+  const auto& left = previous.candidate(0).value;
+  if (previous.key() == current.key()) return true;
+  if (previous.key() != left) return false;
+  for (const auto* row : current.candidates()) {
+    if (row->key == current.key() && row->value == left) return true;
+  }
+  return false;
+}
+
+// One slot per context, even when the previous winner is no longer in
+// the candidate list. Deletion has only the displayed segments.
+std::string FeatureKey::ChoiceKey(int id,
+                                  const ConversionRequest* request) const {
+  if (index_ != segments_.history_segments_size()) return "";
+  const auto choice =
+      request ? segments_.SingleChoiceAt(id) : segments_.FirstChoiceAt(id);
+  if (!choice || absl::StrContains(choice->previous, '\t') ||
+      absl::StrContains(choice->reading, '\t') ||
+      absl::StrContains(choice->value, '\t')) {
+    return "";
+  }
+  if (request && request->context().has_preceding_text() &&
+      !absl::EndsWith(request->context().preceding_text(), choice->previous)) {
+    return "";
+  }
+  return StrJoinWithTabs("LatestChoice", choice->reading, choice->previous);
+}
+
+// The existing history file has fixed four-byte records.
+std::string ChoiceRecord(absl::string_view value) {
+  const uint32_t fingerprint = static_cast<uint32_t>(CityFingerprint(value));
+  return std::string(reinterpret_cast<const char*>(&fingerprint), kValueSize);
 }
 
 // Feature "Right"
@@ -553,6 +597,12 @@ void UserSegmentHistoryRewriter::RememberFirstCandidate(
     Insert(key, value, begin, end, force_insert, revert_entries);
   };
 
+  if (request.options().explicit_conversion_choice &&
+      !CouldRepeatReading(segments)) {
+    StoreRecord(fkey.ChoiceKey(0, &request), ChoiceRecord(all_value), all_value,
+                value_begin, value_end, revert_entries);
+  }
+
   insert(fkey.LeftRight(all_key, all_value), all_value, value_begin, value_end);
   insert(fkey.LeftLeft(all_key, all_value), all_value, value_begin, value_end);
   insert(fkey.RightRight(all_key, all_value), all_value, value_begin, value_end);
@@ -861,6 +911,11 @@ bool UserSegmentHistoryRewriter::Rewrite(const ConversionRequest& request,
     MaybeApplyPendingRevert(request);
   }
 
+  if (request.context().has_preceding_text()) {
+    segments->BeginChoiceLookup(request.context().preceding_text());
+  } else {
+    segments->clear_contextual_choice();
+  }
   // Reused candidates may come from a different context. Clear the previous
   // lookup even if history is disabled or the segment is skipped this time.
   for (Segment& segment : *segments) {
@@ -953,6 +1008,22 @@ bool UserSegmentHistoryRewriter::Rewrite(const ConversionRequest& request,
           converter::Attribute::USER_SEGMENT_HISTORY_REWRITER;
     }
   }
+  // Check the winner without participating in scoring, even when there
+  // was no trigger to rerank candidates for this reading.
+  if (request.request_type() == ConversionRequest::CONVERSION &&
+      segments->conversion_segments_size() == 1) {
+    const Segment& segment = segments->conversion_segment(0);
+    const auto& top = segment.candidate(0);
+    const FeatureKey fkey(*segments, *pos_matcher_,
+                          segments->history_segments_size());
+    const auto key = fkey.ChoiceKey(0, &request);
+    if (!key.empty() && segment.segment_type() != Segment::FIXED_VALUE &&
+        !IsNumberSegment(segment) && !IsPunctuation(segment, top) &&
+        storage_->LookupAsString(key) == ChoiceRecord(top.value) &&
+        !CouldRepeatReading(*segments)) {
+      segments->RememberContextualChoice();
+    }
+  }
   return modified;
 }
 
@@ -1028,7 +1099,12 @@ void UserSegmentHistoryRewriter::ApplyRevert(const PendingRevert& revert,
       continue;
     }
 
-    storage_->Delete(entry.key);
+    if (entry.previous_record.empty()) {
+      storage_->Delete(entry.key);
+    } else if (storage_->LookupAsString(entry.key) ==
+               ChoiceRecord(entry.value)) {
+      storage_->Insert(entry.key, entry.previous_record.data());
+    }
   }
 }
 
@@ -1045,6 +1121,21 @@ bool UserSegmentHistoryRewriter::ClearHistoryEntry(const Segments& segments,
 
   FeatureKey fkey(segments, *pos_matcher_, segment_index);
   bool result = false;
+  const auto choice = fkey.ChoiceKey(candidate_index, nullptr);
+  if (!choice.empty()) {
+    const auto record = ChoiceRecord(value);
+    if (storage_->LookupAsString(choice) == record)
+      result |= DeleteEntry(choice);
+    const auto forget = [&](PendingRevert& undo) {
+      for (auto& entry : undo.entries) {
+        if (entry.key == choice && entry.previous_record == record) {
+          entry.previous_record.clear();
+        }
+      }
+    };
+    for (auto& commit : revert_cache_) forget(commit.value);
+    if (pending_revert_) forget(*pending_revert_);
+  }
   result |= DeleteEntry(fkey.LeftRight(key, value));
   result |= DeleteEntry(fkey.LeftLeft(key, value));
   result |= DeleteEntry(fkey.RightRight(key, value));
@@ -1087,57 +1178,39 @@ void UserSegmentHistoryRewriter::Insert(
 
   FeatureValue v;
   DCHECK(v.IsValid());
+  const char* data = reinterpret_cast<const char*>(&v);
   if (force) {
-    const bool existed = storage_->Lookup(key) != nullptr;
-    if (!storage_->Insert(key, reinterpret_cast<const char*>(&v))) return;
-    // An explicit later choice can reaffirm exactly the same preference,
-    // even at the same timestamp. An earlier commit no longer has sole
-    // ownership of that key. Only the small existing undo cache is needed.
-    for (auto& commit : revert_cache_) {
-      std::erase_if(commit.value.entries,
-                    [&](const RevertEntry& entry) { return entry.key == key; });
-    }
-    if (!existed) {
-      MaybeInsertRevertEntry(key, value, value_begin, value_end,
-                             revert_entries);
-    }
+    StoreRecord(key, absl::string_view(data, kValueSize), value, value_begin,
+                value_end, revert_entries);
   } else {
-    // Refreshing an existing preference is not a newly learned one. Undo
-    // must not delete the preference that was already present before Finish.
-    storage_->TryInsert(key, reinterpret_cast<const char*>(&v));
+    storage_->TryInsert(key, data);
   }
 }
 
-void UserSegmentHistoryRewriter::MaybeInsertRevertEntry(
-    absl::string_view key, absl::string_view value,
-    size_t value_begin, size_t value_end,
-    std::vector<RevertEntry>& revert_entries) {
-  if (key.empty()) {
+void UserSegmentHistoryRewriter::StoreRecord(
+    absl::string_view key, absl::string_view record, absl::string_view value,
+    size_t begin, size_t end, std::vector<RevertEntry>& entries) {
+  if (key.empty()) return;
+  const std::string previous(storage_->LookupAsString(key));
+  if (!storage_->Insert(key, record.data())) return;
+  // An earlier undo no longer owns this key, even on a reaffirmation.
+  for (auto& commit : revert_cache_) {
+    std::erase_if(commit.value.entries,
+                  [&](const RevertEntry& entry) { return entry.key == key; });
+  }
+  if (previous == record ||
+      std::any_of(entries.begin(), entries.end(),
+                  [&](const RevertEntry& entry) { return entry.key == key; })) {
     return;
   }
-
-  const auto already_recorded =
-      std::find_if(revert_entries.begin(), revert_entries.end(),
-                   [key](const RevertEntry& entry) {
-                     return entry.key == key;
-                   });
-  if (already_recorded != revert_entries.end()) {
-    return;
-  }
-
-  RevertEntry entry;
-  entry.key = std::string(key);
-  entry.value = std::string(value);
-  entry.value_begin = value_begin;
-  entry.value_end = value_end;
-  revert_entries.emplace_back(std::move(entry));
+  entries.push_back(
+      {std::string(key), std::string(value), previous, begin, end});
 }
 
 bool UserSegmentHistoryRewriter::DeleteEntry(absl::string_view key) {
   if (storage_->Lookup(key) == nullptr) {
     return false;
   }
-  MOZC_VLOG(2) << "Erasing the key: " << key;
   storage_->Delete(key);
   return true;
 }

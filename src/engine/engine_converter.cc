@@ -859,6 +859,7 @@ std::optional<ConversionForCheck> EngineConverter::ConvertForCheck(
   // The committed segments before the reading weigh on the conversion, as
   // in Convert().
   Segments segments = segments_;
+  segments.clear_contextual_choice();
   const bool converted =
       constraint == nullptr
           ? converter_->StartConversion(conversion_request, &segments)
@@ -879,6 +880,9 @@ std::optional<ConversionForCheck> EngineConverter::ConvertForCheck(
       converter::Attribute::USER_DICTIONARY |
       converter::Attribute::USER_SEGMENT_HISTORY_REWRITER |
       converter::Attribute::USER_HISTORY_PREDICTION;
+  const bool contextual_choice = !conversion_request.incognito_mode() &&
+                                 preferences.use_history &&
+                                 segments.MatchesContextualChoice();
   ConversionForCheck result;
   size_t chars = 0;
   size_t key_offset = 0;
@@ -889,7 +893,8 @@ std::optional<ConversionForCheck> EngineConverter::ConvertForCheck(
     }
     const converter::Candidate& top = segment.candidate(0);
     const size_t length = Util::CharsLen(top.value);
-    const bool chosen = IsExplicitLiveChoice(segment, reading_offset);
+    const bool chosen =
+        contextual_choice || IsExplicitLiveChoice(segment, reading_offset);
     bool from_user = chosen || (top.attributes & kFromUser) != 0;
     bool pinned = false;
     if (!from_user && !conversion_request.incognito_mode() &&
@@ -1136,6 +1141,7 @@ bool EngineConverter::ConvertToTransliteration(
   candidate_list_visible_ = false;
   // Treat as top conversion candidate on usage stats.
   selected_candidate_indices_[segment_index_] = 0;
+  replacement_.reset();
   SegmentFocus(GetCandidateIndexForConverter(segment_index_));
   return true;
 }
@@ -1230,6 +1236,7 @@ bool EngineConverter::SwitchKanaType(const composer::Composer& composer) {
   candidate_list_visible_ = false;
   // Treat as top conversion candidate on usage stats.
   selected_candidate_indices_[segment_index_] = 0;
+  replacement_.reset();
   SegmentFocus(GetCandidateIndexForConverter(segment_index_));
   return true;
 }
@@ -1571,6 +1578,9 @@ EngineConverter::ConversionCommit EngineConverter::Commit(
   // This marker is set only by successful suggestion-list focus and cleared
   // on a fresh conversion, prediction, cancellation, or completed commit.
   ConversionRequest::Options options;
+  options.explicit_conversion_choice =
+      CheckState(CONVERSION) && replacement_ &&
+      replacement_ == segments_.SingleChoiceAt(0);
   options.enable_verified_suggestion_segment_learning =
       focused_suggestion_for_learning_ && !request_->mixed_conversion() &&
       !request_->zero_query_suggestion() && conversion_preferences_.use_history;
@@ -1830,6 +1840,7 @@ EngineConverter::ConversionCommit EngineConverter::CommitSegmentsInternal(
 
   // Commit the [0, segments_to_commit - 1] conversion segment.
   CommitSegmentsSize(segments_to_commit);
+  replacement_.reset();
 
   if (!promotions_.empty()) {
     promotions_.erase(promotions_.begin(),
@@ -2257,6 +2268,7 @@ bool EngineConverter::FocusSuggestionCandidateWithoutPrediction(const int id) {
   // changes and the original suggestion provenance no longer applies.
 
   UpdateSelectedCandidateIndex();
+  replacement_.reset();
   SegmentFocus(GetCandidateIndexForConverter(segment_index_));
   return true;
 }
@@ -2471,6 +2483,7 @@ bool EngineConverter::PromotePinnedCandidate(int candidate_id,
   if (!candidate_list_.MoveToId(0)) return false;
   UpdateSelectedCandidateIndex();
   RememberLiveChoice(0);
+  replacement_.reset();
   ResetResult();
   return true;
 }
@@ -2695,6 +2708,7 @@ EngineConverter* EngineConverter::Clone() const {
 void EngineConverter::ResetResult() { result_.Clear(); }
 
 void EngineConverter::ResetState(bool keep_live_edits) {
+  replacement_.reset();
   if (!keep_live_edits) {
     live_edits_.clear();
   }
@@ -2720,6 +2734,11 @@ void EngineConverter::FocusSelectedCandidate() {
     if (candidate->HasTypingCorrectionReading()) {
       candidate->attributes |= converter::Attribute::RERANKED;
     }
+  }
+  replacement_.reset();
+  if (id > 0 && CheckState(CONVERSION) &&
+      !ConversionRequest::IsIncognitoMode(*config_, *request_)) {
+    replacement_ = segments_.SingleChoiceAt(id);
   }
   SegmentFocus(id);
 }
@@ -3450,6 +3469,7 @@ void EngineConverter::UpdateSelectedCandidateIndex() {
 }
 
 void EngineConverter::InitializeSelectedCandidateIndices() {
+  replacement_.reset();
   promotions_.clear();
   selected_candidate_indices_.clear();
   selected_candidate_indices_.resize(segments_.conversion_segments_size());
