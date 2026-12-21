@@ -1601,6 +1601,15 @@ EngineConverter::ConversionCommit EngineConverter::Commit(
     return ConversionCommit::kCommand;
   }
 
+  const auto accepted =
+      CheckState(CONVERSION) &&
+              request_type_ == ConversionRequest::CONVERSION &&
+              conversion_preferences_.use_history &&
+              !focused_suggestion_for_learning_ &&
+              !ConversionRequest::IsIncognitoMode(*config_, *request_) &&
+              candidate_ids->front() == 0
+          ? segments_.SingleChoiceAt(0)
+          : std::nullopt;
   if (!converter_->CommitConversionSegments(&segments_, *candidate_ids)) {
     ResetResult();
     return ConversionCommit::kRejected;
@@ -1614,9 +1623,13 @@ EngineConverter::ConversionCommit EngineConverter::Commit(
   // This marker is set only by successful suggestion-list focus and cleared
   // on a fresh conversion, prediction, cancellation, or completed commit.
   ConversionRequest::Options options;
-  options.explicit_conversion_choice =
-      CheckState(CONVERSION) && replacement_ &&
-      replacement_ == segments_.SingleChoiceAt(0);
+  using Choice = ConversionOptions::Choice;
+  if (CheckState(CONVERSION) && replacement_ &&
+      replacement_ == segments_.SingleChoiceAt(0)) {
+    options.conversion_choice = Choice::kReplaced;
+  } else if (accepted && accepted == segments_.SingleChoiceAt(0)) {
+    options.conversion_choice = Choice::kAccepted;
+  }
   options.enable_verified_suggestion_segment_learning =
       focused_suggestion_for_learning_ && CanLearnSuggestionSegments();
   const ConversionRequest conversion_request =

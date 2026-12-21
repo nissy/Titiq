@@ -15,10 +15,18 @@ immediately preceding committed spelling and reading of the new word.
 Only the latest explicit replacement for that pair is protected. Undoing the
 commit restores the previous choice unless it was deleted. If the app supplies
 preceding text, it must end with the entire preceding spelling.
-The spelling must be first both at history lookup and before AI correction. The rule
-does not rerank candidates. It excludes missing context, consecutive identical
-readings, predictions and older learning records without an explicit choice.
-See `OnlyCommittedReplacementRecordsContext` and
+The spelling must be first both at history lookup and before AI correction. This
+protection excludes missing context, consecutive identical readings, predictions
+and older learning records without an explicit choice.
+
+For [#140](https://github.com/nissy/Titiq/issues/140), an explicit replacement
+breaks ties for the highest history score before recency. Accepting the first
+candidate records a separate preference for that context. With no explicit
+replacement on record, this preference can retain the original first candidate
+when another context would displace it. It cannot promote a different spelling
+or grant AI protection. Both preferences follow history deletion and undo.
+Accepting the first candidate alone does not enable the history deletion menu.
+See `ClassifyCommittedConversionChoice` and
 `ContextualChoiceRequiresExactMatch`.
 
 Use the state **before** the key. A suggestion shown automatically still

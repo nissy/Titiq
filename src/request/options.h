@@ -108,8 +108,9 @@ struct ConversionOptions {
   // verified learning view. No other Finish hooks or result paths change.
   bool enable_verified_suggestion_segment_learning = false;
 
-  // Only a successfully committed replacement in a single conversion segment.
-  bool explicit_conversion_choice = false;
+  // Provenance of a single conversion segment, checked at commit.
+  enum class Choice : uint8_t { kNone, kAccepted, kReplaced };
+  Choice conversion_choice = Choice::kNone;
 
   // When reproducing ordinary conversion for suggestion learning, do not
   // consume a pending undo's delayed history cleanup. Normal requests leave
