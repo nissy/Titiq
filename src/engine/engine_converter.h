@@ -382,13 +382,11 @@ class EngineConverter : public EngineConverterInterface {
       const composer::Composer& composer, const commands::Context& context,
       const ConversionPreferences& preferences,
       bool without_side_effects) const;
-  // The ranking Convert() applies after the converter. Returns false where
-  // Convert() gives up.
-  bool FinishConversionRanking(const composer::Composer& composer,
-                               const commands::Context& context,
-                               const ConversionPreferences& preferences,
-                               const ConversionRequest& conversion_request,
-                               Segments* segments) const;
+  enum class RankingResult { kFailed, kRanked, kPinned };
+  RankingResult FinishConversionRanking(
+      const composer::Composer& composer, const commands::Context& context,
+      const ConversionPreferences& preferences,
+      const ConversionRequest& conversion_request, Segments* segments) const;
   // Fixed candidates are available only for a single conversion segment.
   bool CanUseCandidatePins() const;
 

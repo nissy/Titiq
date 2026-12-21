@@ -222,16 +222,17 @@ Swift 版では [Recovery.swift](../src/mac/swift_input/Recovery.swift)（`obser
 | 自動順位で先頭禁止（`NO_TOP`） | 変換器の自動順位の制約を適用する。 |
 | 通常の単文節に本人の固定がある | 固定の登録と再適用は読み・表記・対象文節数・コマンド除外を共用する。先頭禁止でも既存の固定が自動順位に優先する。 |
 | 保護中または複数文節 | 固定を再適用せず、固定によるAI保護も行わない。 |
-| 手選択・辞書・履歴属性と固定が重なる | ライブ編集は固定の後に復元する。AI照合は手選択・辞書・履歴属性を先に判定し、該当しない場合に固定表記と照合する。 |
+| 手選択・辞書・履歴属性と固定が重なる | ライブ編集は固定の後に復元する。復元後に初めて単文節になる場合も含め、最終的な単文節の先頭候補が固定の読み・表記に一致すれば、辞書・履歴属性の有無にかかわらず全体を守る。 |
 
 ライブと Space の補正は `BeginVerification` で同じ保護範囲から対象語と読み位置を取得する。保護語があれば最終候補を照合し直し、読み位置が分かる語は位置も照合する。ライブでの開始時機や応答の失効条件は別に管理する。
 
-通常の Space とライブ変換で確認した保護範囲を示す。固定と辞書が重なると、固定した末尾が変わる場合がある（[要修正 #439](https://github.com/nissy/Titiq/issues/439)）。
+通常の Space とライブ変換で確認した保護範囲を示す。
 
 | 重なる条件 | 確認した動作 | 回帰試験 |
 |---|---|---|
 | 人名・ユーザー辞書・文節履歴の一致 | 保護対象の人名は維持する。履歴得点だけでは保護せず、通常は保護しない地名もユーザー辞書にあれば守る。 | [ZenzVerifyProtectsUsersWordsAndNamesNotPlaces](../src/session/session_test.cc) |
-| 専門語「戻り値」を辞書に登録し、後ろの「方」から「型」への補正を提案 | 「戻り値」は維持する。同じ補正の拒否記録があれば「戻り値の方」、なければ「戻り値の型」で確定する。 | [ZenzCheckProtectsOnlyTheUsersWordInItsSegment](../src/session/session_test.cc) |
+| 固定せず専門語「戻り値」を辞書に登録し、後ろの「方」から「型」への補正を提案 | 「戻り値」は維持する。同じ補正の拒否記録があれば「戻り値の方」、なければ「戻り値の型」で確定する。 | [ZenzCheckProtectsOnlyTheUsersWordInItsSegment](../src/session/session_test.cc) |
+| 辞書・履歴に一致する単文節を固定（[#439](https://github.com/nissy/Titiq/issues/439)） | 「戻り値の方」を固定すると「方」も維持する。固定解除後は辞書・履歴の語の範囲だけを守る。 | [PinProtectsSuffixEvenWithDictionaryOrHistory](../src/engine/pin_privacy_test.cc)、[zenz_keeps_pinned_user_word_suffix](../tools/titiq_verify/scenarios/editor.json) |
 | 打鍵「くだしあ」に訂正候補「下さい」がある | 訂正後の読み「ください」に対する固定だけではこの候補を先頭にせず、保護もしない。入力した読みに対する固定なら先頭にして全体を守る。 | [TypingCorrectionUsesThePinForTheTypedReading](../src/engine/pin_privacy_test.cc) |
 
 [#427](https://github.com/nissy/Titiq/issues/427) では、通常・ライブとも単文節で先頭以外を明示的に選び、確定後の読み・表記・直前の確定表記が選択時と一致した場合に限り、文節履歴に専用の照合情報を追加する。前の文節は変換器が保持または再構成した直前の `HISTORY` を使う。前文がない場合、同じ読みの連続、予測、複数文節、読みと候補キーが異なる場合は対象外。以前の履歴から手選択を推定しない。本文から再構成した前文の読みが表記そのものの場合、今回の読みの候補に前の表記があれば連続の可能性があるため除外する。候補にない同音語までは判別できない。

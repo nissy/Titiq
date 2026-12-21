@@ -587,7 +587,7 @@ void EngineConverter::RestoreLiveEdits(const ConversionRequest& request,
   }
 }
 
-bool EngineConverter::FinishConversionRanking(
+EngineConverter::RankingResult EngineConverter::FinishConversionRanking(
     const composer::Composer& composer, const commands::Context& context,
     const ConversionPreferences& preferences,
     const ConversionRequest& conversion_request, Segments* segments) const {
@@ -597,7 +597,7 @@ bool EngineConverter::FinishConversionRanking(
       !PreferJapaneseOverCandidateOnlyEnglish(
           composer, conversion_request.config(), conversion_request.request(),
           segments)) {
-    return false;
+    return RankingResult::kFailed;
   }
   // The numeric TOP1 override belongs to the ZIP feature. When that feature
   // is disabled, retain the converter's original ranking even in live mode.
@@ -607,25 +607,37 @@ bool EngineConverter::FinishConversionRanking(
   }
 
   // Explicit user pin has higher priority than history, contextual reranking,
-  // and the normal one-segment ranking. Do not alter partial phrases or Zenz.
-  if (!conversion_request.incognito_mode() &&
-      segments->conversion_segments_size() == 1) {
+  // and the normal one-segment ranking.
+  const auto lookup_pin = [&]() -> std::optional<std::string> {
+    if (conversion_request.incognito_mode() ||
+        segments->conversion_segments_size() != 1) {
+      return std::nullopt;
+    }
+    return PinnedCandidateStore::Instance().Lookup(
+        segments->conversion_segment(0).key());
+  };
+  auto pinned = lookup_pin();
+  if (pinned) {
     Segment* segment = segments->mutable_conversion_segment(0);
-    const auto pinned = PinnedCandidateStore::Instance().Lookup(segment->key());
-    if (pinned.has_value()) {
-      for (size_t i = 0; i < segment->candidates_size(); ++i) {
-        const converter::Candidate& candidate = segment->candidate(i);
-        if (MatchesPin(candidate, segment->key(), *pinned)) {
-          segment->move_candidate(i, 0);
-          break;
-        }
+    for (size_t i = 0; i < segment->candidates_size(); ++i) {
+      if (MatchesPin(segment->candidate(i), segment->key(), *pinned)) {
+        segment->move_candidate(i, 0);
+        break;
       }
     }
   }
   if (HasLiveEdits()) {
     RestoreLiveEdits(conversion_request, segments);
+    pinned = lookup_pin();
   }
-  return true;
+  if (pinned) {
+    const Segment& segment = segments->conversion_segment(0);
+    if (segment.candidates_size() > 0 &&
+        MatchesPin(segment.candidate(0), segment.key(), *pinned)) {
+      return RankingResult::kPinned;
+    }
+  }
+  return RankingResult::kRanked;
 }
 
 bool EngineConverter::Convert(const composer::Composer& composer,
@@ -674,7 +686,8 @@ bool EngineConverter::ConvertInternal(
             conversion_request, *constraint, &fixed, &applied) &&
         applied == SurfacePrefixOutcome::kApplied &&
         FinishConversionRanking(composer, context, preferences,
-                                conversion_request, &fixed) &&
+                                conversion_request,
+                                &fixed) != RankingResult::kFailed &&
         MarkSurfacePrefixSegments(constraint->prefix, &fixed)) {
       // After the ranking: the prefix's candidates stay first.
       AddFreeCandidates(conversion_request, &fixed);
@@ -696,8 +709,9 @@ bool EngineConverter::ConvertInternal(
     ResetState(/*keep_live_edits=*/true);
     return false;
   }
-  if (!FinishConversionRanking(composer, context, preferences,
-                               conversion_request, &segments_)) {
+  if (FinishConversionRanking(composer, context, preferences,
+                              conversion_request,
+                              &segments_) == RankingResult::kFailed) {
     ResetState(/*keep_live_edits=*/true);
     return false;
   }
@@ -825,10 +839,9 @@ namespace {
 // is theirs as a whole, and so is a segment whose content word cannot be
 // placed in it.
 std::pair<size_t, size_t> UserWordRange(const converter::Candidate& top,
-                                        const size_t start,
-                                        const size_t length,
-                                        const bool pinned) {
-  if (pinned || top.content_value.empty() ||
+                                        const size_t start, const size_t length,
+                                        const bool whole_segment) {
+  if (whole_segment || top.content_value.empty() ||
       top.content_value == top.value) {
     return {start, start + length};
   }
@@ -865,9 +878,12 @@ std::optional<ConversionForCheck> EngineConverter::ConvertForCheck(
           ? converter_->StartConversion(conversion_request, &segments)
           : converter_->StartConversionWithSurfacePrefix(
                 conversion_request, *constraint, &segments, outcome);
-  if (!converted ||
-      !FinishConversionRanking(composer, context, preferences,
-                               conversion_request, &segments)) {
+  if (!converted) {
+    return std::nullopt;
+  }
+  const RankingResult ranking = FinishConversionRanking(
+      composer, context, preferences, conversion_request, &segments);
+  if (ranking == RankingResult::kFailed) {
     return std::nullopt;
   }
   // As on screen, a user edit wins over a conflicting Zenz prefix.
@@ -893,20 +909,12 @@ std::optional<ConversionForCheck> EngineConverter::ConvertForCheck(
     }
     const converter::Candidate& top = segment.candidate(0);
     const size_t length = Util::CharsLen(top.value);
-    const bool chosen =
-        contextual_choice || IsExplicitLiveChoice(segment, reading_offset);
-    bool from_user = chosen || (top.attributes & kFromUser) != 0;
-    bool pinned = false;
-    if (!from_user && !conversion_request.incognito_mode() &&
-        segments.conversion_segments_size() == 1) {
-      const auto pinned_value =
-          PinnedCandidateStore::Instance().Lookup(segment.key());
-      pinned = pinned_value.has_value() && *pinned_value == top.value;
-      from_user = pinned;
-    }
-    if (from_user && length > 0) {
+    const bool whole_segment = ranking == RankingResult::kPinned ||
+                               contextual_choice ||
+                               IsExplicitLiveChoice(segment, reading_offset);
+    if ((whole_segment || (top.attributes & kFromUser) != 0) && length > 0) {
       result.user_ranges.push_back(
-          UserWordRange(top, chars, length, pinned || chosen));
+          UserWordRange(top, chars, length, whole_segment));
     }
     for (const converter::ProperNounSpan& span : top.proper_noun_spans) {
       // As GetSelectedProperNounSpans: stale lexical metadata is not used.

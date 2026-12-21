@@ -2,6 +2,7 @@
 #include <cstddef>
 #include <initializer_list>
 #include <memory>
+#include <string>
 
 #include "base/file/temp_dir.h"
 #include "base/file_util.h"
@@ -153,17 +154,29 @@ TEST_F(PinPrivacyTest, IgnoresStoredPinsWhenEitherPrivacyFlagIsSet) {
   }
 }
 
+enum class Incognito { kOff, kConfig, kRequest };
+
 void CheckProtection(const Segments& candidates, const char* expected,
-                     size_t protected_length) {
+                     size_t protected_length,
+                     Incognito incognito = Incognito::kOff) {
+  SCOPED_TRACE(::testing::Message()
+               << "incognito=" << static_cast<int>(incognito)
+               << " protected=" << protected_length);
+  std::string reading;
+  for (const Segment& segment : candidates.conversion_segments()) {
+    reading.append(segment.key().data(), segment.key().size());
+  }
   for (bool live : {false, true}) {
     SCOPED_TRACE(live ? "live" : "manual");
     auto request = std::make_shared<commands::Request>();
     auto config = std::make_shared<config::Config>();
+    config->set_incognito_mode(incognito == Incognito::kConfig);
+    request->set_is_incognito_mode(incognito == Incognito::kRequest);
     config->set_use_live_conversion(live);
     auto table = std::make_shared<composer::Table>();
     ASSERT_TRUE(table->InitializeWithRequestAndConfig(*request, *config));
     composer::Composer composer(table, request, config);
-    composer.SetPreeditTextForTestOnly(candidates.conversion_segment(0).key());
+    composer.SetPreeditTextForTestOnly(reading);
     auto mock = std::make_shared<MockConverter>();
     EngineConverter converter(mock, request, config);
     EXPECT_CALL(*mock, StartConversion(_, _))
@@ -179,6 +192,141 @@ void CheckProtection(const Segments& candidates, const char* expected,
       EXPECT_THAT(check->user_ranges, ElementsAre(Pair(0, protected_length)));
     }
   }
+}
+
+TEST_F(PinPrivacyTest, PinProtectsSuffixEvenWithDictionaryOrHistory) {
+  using converter::Attribute;
+  auto& pins = PinnedCandidateStore::Instance();
+  for (auto attribute :
+       {Attribute::DEFAULT_ATTRIBUTE, Attribute::USER_DICTIONARY,
+        Attribute::USER_SEGMENT_HISTORY_REWRITER,
+        Attribute::USER_HISTORY_PREDICTION}) {
+    SCOPED_TRACE(static_cast<int>(attribute));
+    Segments candidates = DictionaryCandidates();
+    Segment* segment = candidates.mutable_conversion_segment(0);
+    segment->set_key("こうしょうの");
+    for (int i : {0, 1}) {
+      auto* candidate = segment->mutable_candidate(i);
+      candidate->key += "の";
+      candidate->value += "の";
+    }
+    segment->mutable_candidate(1)->attributes = attribute;
+    ASSERT_TRUE(pins.Pin("こうしょうの", "考証の"));
+    CheckProtection(candidates, "考証の", 3);
+    // Keep the same spelling on top even when the pin stops applying.
+    segment->move_candidate(1, 0);
+    CheckProtection(candidates, "考証の", 3);
+    const size_t word = attribute == Attribute::DEFAULT_ATTRIBUTE ? 0 : 2;
+    CheckProtection(candidates, "考証の", word, Incognito::kConfig);
+    CheckProtection(candidates, "考証の", word, Incognito::kRequest);
+    ASSERT_TRUE(pins.Unpin("こうしょうの", "考証の"));
+    CheckProtection(candidates, "考証の", word);
+  }
+}
+
+TEST_F(PinPrivacyTest, PinMatchesOnlyTheRestoredLiveBoundary) {
+  constexpr char kFullReading[] = "こうしょうの";
+  constexpr char kFullValue[] = "考証の";
+  Segments split = DictionaryCandidates();
+  Segment* suffix = split.add_segment();
+  suffix->set_key("の");
+  auto* particle = suffix->add_candidate();
+  particle->key = particle->content_key = "の";
+  particle->value = particle->content_value = "の";
+  Segments joined;
+  joined.InitForConvert(kFullReading);
+  auto* top = joined.mutable_conversion_segment(0)->add_candidate();
+  top->key = kFullReading;
+  top->value = kFullValue;
+  top->content_key = kReading;
+  top->content_value = kPinned;
+
+  auto& pins = PinnedCandidateStore::Instance();
+  ASSERT_TRUE(pins.Pin(kFullReading, kFullValue));
+  auto request = std::make_shared<commands::Request>();
+  auto config = std::make_shared<config::Config>();
+  config->set_use_live_conversion(true);
+  auto table = std::make_shared<composer::Table>();
+  ASSERT_TRUE(table->InitializeWithRequestAndConfig(*request, *config));
+  composer::Composer composer(table, request, config);
+  composer.SetPreeditTextForTestOnly(kFullReading);
+  auto mock = std::make_shared<MockConverter>();
+  EngineConverter converter(mock, request, config);
+  // Shift+Right joins こうしょう|の. Each check starts split again and
+  // must restore the boundary before deciding what to protect.
+  EXPECT_CALL(*mock, StartConversion(_, _))
+      .Times(3)
+      .WillRepeatedly(DoAll(SetArgPointee<1>(split), Return(true)));
+  EXPECT_CALL(*mock, ResizeSegments(_, _, 0, ElementsAre(6)))
+      .Times(3)
+      .WillRepeatedly(DoAll(SetArgPointee<0>(joined), Return(true)));
+  ASSERT_TRUE(converter.Convert(composer));
+  converter.SegmentWidthExpand(composer);
+  for (bool pinned : {true, false}) {
+    SCOPED_TRACE(pinned);
+    if (!pinned) {
+      ASSERT_TRUE(pins.Unpin(kFullReading, kFullValue));
+    }
+    const auto check = converter.ConvertForCheck(
+        composer, commands::Context::default_instance(),
+        converter.conversion_preferences(), nullptr, nullptr);
+    ASSERT_TRUE(check.has_value());
+    ASSERT_EQ(check->segments.size(), 1);
+    EXPECT_EQ(check->segments.front().key, kFullReading);
+    EXPECT_EQ(check->value, kFullValue);
+    if (pinned) {
+      EXPECT_THAT(check->user_ranges, ElementsAre(Pair(0, 3)));
+    } else {
+      EXPECT_TRUE(check->user_ranges.empty());
+    }
+  }
+
+  // Shrinking the same phrase invalidates the whole pin even if the
+  // spelling survives in two segments.
+  ASSERT_TRUE(pins.Pin(kFullReading, kFullValue));
+  split.mutable_conversion_segment(0)->move_candidate(1, 0);
+  EngineConverter shortened(mock, request, config);
+  EXPECT_CALL(*mock, StartConversion(_, _))
+      .Times(2)
+      .WillRepeatedly(DoAll(SetArgPointee<1>(joined), Return(true)));
+  EXPECT_CALL(*mock, ResizeSegments(_, _, 0, ElementsAre(5)))
+      .WillOnce(DoAll(SetArgPointee<0>(split), Return(true)));
+  EXPECT_CALL(*mock, ResizeSegments(_, _, 0, ElementsAre(5, 1)))
+      .WillOnce(DoAll(SetArgPointee<0>(split), Return(true)));
+  ASSERT_TRUE(shortened.Convert(composer));
+  shortened.SegmentWidthShrink(composer);
+  const auto check = shortened.ConvertForCheck(
+      composer, commands::Context::default_instance(),
+      shortened.conversion_preferences(), nullptr, nullptr);
+  ASSERT_TRUE(check.has_value());
+  ASSERT_EQ(check->segments.size(), 2);
+  EXPECT_EQ(check->value, kFullValue);
+  EXPECT_TRUE(check->user_ranges.empty());
+  ASSERT_TRUE(pins.Unpin(kFullReading, kFullValue));
+}
+
+TEST_F(PinPrivacyTest, MatchingSpellingAloneDoesNotProtectIneligibleTop) {
+  Segments candidates = DictionaryCandidates();
+  Segment* segment = candidates.mutable_conversion_segment(0);
+  segment->move_candidate(1, 0);
+  auto* top = segment->mutable_candidate(0);
+  CheckProtection(candidates, kPinned, 2);
+
+  top->key = top->content_key = "こうしょ";
+  CheckProtection(candidates, kPinned, 0);
+  top->key = top->content_key = kReading;
+  top->attributes = converter::Attribute::COMMAND_CANDIDATE;
+  CheckProtection(candidates, kPinned, 0);
+  top->attributes = converter::Attribute::DEFAULT_ATTRIBUTE;
+  top->converted_segment_count = 2;
+  CheckProtection(candidates, kPinned, 0);
+
+  top->converted_segment_count = 1;
+  Segment* next = candidates.add_segment();
+  next->set_key("する");
+  auto* verb = next->add_candidate();
+  verb->key = verb->content_key = verb->value = verb->content_value = "する";
+  CheckProtection(candidates, "考証する", 0);
 }
 
 TEST_F(PinPrivacyTest, TypingCorrectionUsesThePinForTheTypedReading) {
