@@ -228,6 +228,8 @@ for stub in $root/bin/{swiftlint,buildifier,tart} \
 done
 mkdir -p $root/tools/titiq_eval
 touch $root/tools/titiq_eval/learning_test.py
+print '[[ $1 == main ]] || exit 2
+exit ${QUALITY_EXIT:-0}' > $root/tools/titiq_eval/check.zsh
 touch $verify/{session_matrix_test.py,run_lock_test.zsh,verify_test.zsh}
 touch $root/src/mac/{preflight_titiq_release_test,check_package_names_test}.py
 print '#!/bin/sh\nexit ${XCTEST_EXIT:-0}' > $root/tools/titiq_vm/xctests_test.zsh
@@ -239,6 +241,9 @@ check_outer() {
   PATH=$root/bin:/usr/bin:/bin EDITOR_EXIT=$1 MARKER=no \
     zsh -f $root/tools/check.zsh --all >$root/log 2>&1 || rc=$?
   [[ $rc = $2 ]] || fail "exit $rc, expected $2"
+  local outcome=PASS
+  [[ ${QUALITY_EXIT:-0} == 0 ]] || outcome=FAIL
+  grep -q "^$outcome Conversion quality and C++ checks" $root/log || fail 'missing quality status'
   [[ $(grep -c '^VM_CALLED' $root/log) = $3 ]] || fail 'VM calls'
   print "PASS $name"
 }
@@ -246,3 +251,5 @@ check_outer 4 4 0
 check_outer 1 1 1
 check_outer 0 0 1
 XCTEST_EXIT=4 check_outer 0 1 1
+QUALITY_EXIT=1 check_outer 0 1 1
+QUALITY_EXIT=2 check_outer 0 1 1

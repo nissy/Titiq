@@ -9,7 +9,7 @@ tools/titiq_eval/compare.zsh main my-branch               # about 5 minutes once
 tools/titiq_eval/compare.zsh main my-branch --live-editor # also the LiveEditor scenarios
 ```
 
-The conversion quality workflow runs the extended comparison on pull requests. Nothing installed is
+The full local `tools/check.zsh` runs the extended comparison automatically. Nothing installed is
 used: each revision is built in its own worktree under
 `~/Library/Caches/titiq/eval/worktrees`, as `verify.zsh` builds its
 checkers (`TITIQ_VERIFY_INSTANCE`), and every run starts from an empty
@@ -29,9 +29,14 @@ The comparison stops if either revision reports a window safety stop
 
 ## Pull request checks
 
-Run `tools/titiq_eval/compare.zsh origin/main HEAD --quality --jobs=2` for the
-same comparison locally. It compares committed revisions. GitHub Actions
-compares the PR base with the proposed merge. Both builds use one generated
+Run `tools/check.zsh --base=origin/main --no-vm --no-verify` locally before
+merging. The conversion stage compares the merge base with the committed HEAD.
+It checks for source and harness edits before and after measurement. Commit
+these changes before a full run. For just this stage, run
+`zsh -f tools/titiq_eval/check.zsh origin/main`. The quick `--lint-only` and
+`--tests-only` paths do not run this stage. No GitHub runner is needed.
+
+Both builds use one generated
 dictionary, the pinned model, and the same test commands, including the
 Session CLI entry point for this mode. This requires revisions compatible
 with that harness. The working tree's learning table must retain every pair
@@ -61,11 +66,17 @@ exclusions stay visible. No score is assigned to an unmeasured input.
   `--test --retain_test_history` with an explicitly marked temporary folder.
   This does not measure months of learning or restarting the macOS app.
 
-The workflow also runs the existing Session ownership checks and the
-measurement tests. For the C++ pilot install `clang-format==22.1.8` and
-`clang-tidy==22.1.8` in a virtual environment and run
-`python3 -I tools/titiq_eval/lint.py origin/main` on macOS after dictionary
-preparation. Formatting covers changed C++ lines in the four directories.
+The local checks include Session ownership and the measurement tests.
+Prepare the dictionary and stage the pinned model before comparison. Install
+the C++ tools once on macOS (or provide these versions on PATH):
+
+```sh
+envdir="$HOME/.local/share/titiq/quality-tools/22.1.8"
+python3.12 -m venv "$envdir"
+"$envdir/bin/python" -m pip install --only-binary=:all: clang-format==22.1.8 clang-tidy==22.1.8
+```
+
+Formatting covers changed C++ lines in the four directories.
 Static checks use Bazel compile actions for the selected six targets, with
 diagnostics scoped to their implementation files. Use after move and
 infinite loops block the check. Branch clones and cognitive complexity

@@ -185,7 +185,9 @@ It checks [Swift input boundaries](#swift-input-tests) and the launch
 boundary (`tools/check_launch.zsh`, below), checks [state ownership](#swift-and-session-state-ownership), runs SwiftLint
 `--strict` and buildifier, and tests how Bazel targets are selected and
 how the XCTest and Session runners report results. It then runs the Bazel tests
-the change can affect (`-c opt --config=oss_macos`), the ones of them
+the change can affect (`-c opt --config=oss_macos`), the local
+[conversion comparison and C++ analysis](titiq_evaluation.md#pull-request-checks)
+(requires committed sources, the model and pinned tools), the tests
 that open windows in a VM (`window tests (VM)`), `verify.zsh`, and
 `vm-e2e`. Tests tagged `also_fastbuild` check parts that only the developer
 build has (the debug settings), so they run once more without `-c opt`, in
