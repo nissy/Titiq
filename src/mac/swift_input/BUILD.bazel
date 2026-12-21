@@ -129,6 +129,7 @@ INPUT_DRIVER_SRCS = [
     "Ownership.swift",
     "Presentation.swift",
     "Recovery.swift",
+    "SplitTyping.swift",
     "Reply.swift",
     "ReplyWrites.swift",
     "Undo.swift",

@@ -138,7 +138,7 @@ struct SplitCommitTests: SplitFixture {
         try rig.key(.character, scriptedReply("い"))
         #expect(doc.text == "前この後い")
         #expect(doc.mark == 4..<5)
-        #expect(rig.log.filter { $0 == .reset || $0 == .key } == [.key, .reset, .key])
+        #expect(rig.log.filter { $0 == .reset || $0 == .key } == [.key, .reset, .key], "操作 \(rig.log)")
         if secure {
             #expect(rig.requests.last?.context.text == .protected)
             #expect(doc.selectedRangeReads == selections)
@@ -318,14 +318,14 @@ extension SplitCommitTests {
                 if hostEndedMark { doc.mark = nil }
                 doc.selection = 4..<5
                 let answer = try nested.key(.character, character: "a")
-                #expect(answer == .passThrough)
+                #expect(answer == (hostEndedMark ? .passThrough : .consumed))
             }
         }
-        try split(rig, live: live)
+        try splitDuringNativeInput(rig, live: live)
         #expect(doc.text == "前この箸a", "本文 \(doc.text.debugDescription) 操作 \(rig.log)")
         #expect(doc.mark == nil)
         #expect(doc.selection == 5..<5)
-        #expect(rig.log.filter { $0 == .delegate }.count == 1)
+        #expect(rig.log.filter { $0 == .delegate }.count == (hostEndedMark ? 1 : 0))
         #expect(rig.log.filter { $0 == .key }.count == 1)
     }
 }

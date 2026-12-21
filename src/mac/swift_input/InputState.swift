@@ -464,7 +464,16 @@ final class Core {
         return leaveOwner()
     }
 
-    func reduce(_ event: Event) -> Step {
+    func reduce(_ event: Event, literal: String? = nil,
+                probe: ((Token, Mark) -> SplitTarget)? = nil) -> Step {
+        if case .input(let target, .key(let key)) = event.kind, owner == target, active,
+           case .writing(_, let offered, let write, _) = state.stage,
+           let mark = offered.mark, write.plan.splitMark, let probe,
+           [.character, .shiftCharacter, .backslash].contains(key),
+           write.intercept(mark, literal, probe) {
+            cancelTap()
+            return .finish(.consumed)
+        }
         let now = event.uptimeNanoseconds
         switch event.kind {
         case .focus(let target, .activate(let live)): return activate(target, live: live, now)
@@ -565,6 +574,9 @@ private extension Core {
     // meanwhile, but neither its undo nor the place of its caret.
     func wrote(_ result: WriteOutcome, _ prior: EditPhase, _ write: PlannedWrite) -> Step {
         if let mark = state.wrote(write, result) { enterRecovery(mark) }
+        if let interruption = write.interruption {
+            return interruptedSplit(interruption, result, write)
+        }
         let receipt = AppliedCommit(write.plan, result, prior: prior)
         return written(write, result, original: prior.undoTarget, receipt: receipt)
     }

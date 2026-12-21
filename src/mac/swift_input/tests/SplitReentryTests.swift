@@ -58,11 +58,10 @@ struct SplitReentryTests: SplitFixture {
                 try driver.notify(.submit(driver.owner), reply: scriptedReply(commit: "い", live: live))
                 return
             }
-            let answer = try driver.drive(.key(driver.owner, .character), reply: nil, then: nil)
+            let answer = try driver.key(.character, character: "i")
             #expect(answer == .passThrough)
             try driver.notify(.submit(driver.owner))
             try driver.notify(.toolResult(driver.owner, scriptedReply(commit: "箸", undoID: 2)))
-            try driver.document.replace("i", at: chosen)
             driver.document.selection = 3..<3
         }
         if duringLookup { rig.beforeWrite = native } else { rig.afterWrite = native }
@@ -81,15 +80,14 @@ struct SplitReentryTests: SplitFixture {
         let nested: CoreRig.Hook = { driver in
             #expect(driver.document.mark == 3..<4)
             driver.document.selection = 4..<5
-            let answer = try driver.drive(.key(driver.owner, .character), reply: nil, then: nil)
-            #expect(answer == .passThrough)
+            let answer = try driver.key(.character, character: "b")
+            #expect(answer == .consumed)
             try driver.notify(.toolResult(driver.owner, scriptedReply(commit: "箸", undoID: 2)))
-            try driver.document.replace("a", at: 4..<5)
         }
         rig.afterWrite = { driver in
             if deferred { driver.document.selection = 3..<4 } else { driver.afterWrite = nested }
         }
-        try split(rig)
+        try splitDuringNativeInput(rig, live: live)
         if deferred {
             try #require(rig.document.text == "前この後")
             rig.document.selection = 3..<3
@@ -99,10 +97,17 @@ struct SplitReentryTests: SplitFixture {
             let answer = try rig.key(.character)
             #expect(answer == .consumed)
         }
-        #expect(rig.document.text == "前この箸a")
+        #expect(rig.document.text == "前この箸b")
         #expect(rig.document.mark == nil)
+        #expect(!rig.log.contains(.delegate))
         #expect(rig.log.filter { $0 == .key }.count == 1)
         #expect(rig.log.filter { $0 == .reset }.count == 1)
+        try rig.press(.text("う"), character: "u")
+        #expect(rig.document.markedText == "う")
+        try rig.press(.enter)
+        #expect(rig.document.text == "前この箸bう")
+        #expect(rig.document.mark == nil)
+        #expect(rig.session.commits == 2)
     }
 
     @Test(arguments: [false, true], [false, true])
@@ -268,5 +273,52 @@ extension SplitReentryTests {
         #expect(first.selection == 4..<4)
         #expect(other.text == "別う欄")
         #expect(other.mark == 1..<2)
+    }
+}
+
+extension SplitFixture {
+    func splitDuringNativeInput(_ rig: CoreRig, live: Bool) throws {
+        let reply = scriptedReply("箸", commit: "この",
+                                  candidates: samplePage(.conversion, ["箸"], focus: 0), live: live)
+        let result = try rig.key(.character, reply)
+        #expect(result == .consumed)
+        #expect(rig.session.commits == 1)
+    }
+}
+
+extension SplitReentryTests {
+    @Test(arguments: [false, true], [false, true])
+    func nativeInputRechecksDestinationAfterEndingTheMark(live: Bool, protected: Bool) throws {
+        let rig = try start(live, replyLive: live)
+        let doc = rig.document
+        var reads: (selection: Int, text: Int)?
+        rig.afterWrite = { driver in
+            driver.afterWrite = { nested in
+                try #require(doc.markedText == "箸")
+                doc.selection = 4..<5
+                nested.afterWrite = { _ in
+                    try #require(doc.text == "前この箸後" && doc.mark == nil)
+                    reads = (doc.selectedRangeReads, doc.textReads)
+                    if protected {
+                        doc.secure = true
+                    } else {
+                        doc.selection = 0..<1
+                    }
+                }
+                let answer = try nested.key(.character, character: "x")
+                #expect(answer == .consumed)
+            }
+        }
+        try splitDuringNativeInput(rig, live: live)
+        let before = try #require(reads)
+        #expect(doc.text == "前この箸後")
+        #expect(doc.mark == nil)
+        #expect(!rig.log.contains(.delegate))
+        if protected {
+            #expect(doc.selectedRangeReads == before.selection)
+            #expect(doc.textReads == before.text)
+        } else {
+            #expect(doc.selection == 0..<1)
+        }
     }
 }

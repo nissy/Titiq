@@ -32,6 +32,8 @@ struct HeldText: Sendable {
 
 enum RecoveryWrite: Sendable {
     case finish(Observation, held: HeldText?)
+    case preserve(SplitTyping)
+    case insert(SplitTyping)
     case endProtected(DocumentRange)
     case typing(TypingTarget)
 }
@@ -42,7 +44,7 @@ extension RecoveryWrite {
     var takesHiddenEnd: Bool? {
         switch self {
         case .finish: return true
-        case .endProtected: return false
+        case .endProtected, .preserve, .insert: return false
         case .typing: return nil
         }
     }
@@ -196,8 +198,8 @@ extension HostAdapter {
 
     // newTypingTarget. Even a verified range must be distinct from both the
     // abandoned edit and a real application mark covering the new selection.
-    private static func newTypingTarget(_ query: RecoveryQuery, client: AnyObject,
-                                        current: () -> Bool) -> TypingTarget? {
+    static func newTypingTarget(_ query: RecoveryQuery, client: AnyObject,
+                                current: () -> Bool) -> TypingTarget? {
         guard query.interrupted, let origin = query.mark.range,
               current(), TitiqSupportsReplacement(client), current() else { return nil }
         let report = mark(in: client)
@@ -240,6 +242,8 @@ extension HostAdapter {
     func recoveryDestination(_ plan: WritePlan, client: AnyObject, current: () -> Bool) -> Observation? {
         guard current(), let recovery = plan.recovery else { return nil }
         switch recovery {
+        case .preserve(let typing), .insert(let typing):
+            return splitDestination(typing, plan: plan, client: client, current: current)
         case .typing(let target):
             guard plan.target == .selection(target.range),
                   matchesTypingTarget(target, client: client, current: current) else { return nil }
@@ -253,8 +257,8 @@ extension HostAdapter {
 
     // A recovery that finishes a mark writes only where it observed the
     // mark and the selection, and over the text it read there (HeldText).
-    private static func finishDestination(_ expected: Observation, held: HeldText?, plan: WritePlan,
-                                          client: AnyObject, current: () -> Bool) -> Observation? {
+    static func finishDestination(_ expected: Observation, held: HeldText?, plan: WritePlan,
+                                  client: AnyObject, current: () -> Bool) -> Observation? {
         switch expected {
         case .normal(.forbidden, .forbidden): break
         case .normal(let report, .forbidden), .protected(let report):

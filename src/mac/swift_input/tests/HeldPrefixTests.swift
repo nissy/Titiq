@@ -28,6 +28,21 @@ struct HeldPrefixTests: CombinedCommitFixture {
         #expect(rig.log.filter { $0 == .commit }.count == 1)
     }
 
+    // A length change can be a real edit. Even an unchanged mark range
+    // is insufficient to hold the prefix over someone else's text (#348).
+    @Test(arguments: [false, true])
+    func changedTextAtTheOriginalMarkStopsTheWholeSplit(live: Bool) throws {
+        let rig = try converted(.clause, in: .ordinary, live: live)
+        rig.beforeWrite = { field in
+            let original = field.document.mark
+            try field.document.replace("別の文章です。追加", cursor: 7..<7)
+            field.document.mark = original
+        }
+        try split(rig, .clause, commits: 0)
+        #expect(!rig.log.contains(.mark))
+        #expect(rig.document.text == "前別の文章です。追加後")
+    }
+
     // The application asks for a commit, e.g. when it loses focus: the
     // session returns only the rest, and the held prefix goes ahead of it.
     @Test(arguments: [false, true])

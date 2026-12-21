@@ -477,6 +477,13 @@ the held part. The candidate window and the ruby are measured after the
 held part. The converter already committed the first part, so learning is
 the same as in a field with a length.
 
+If the required length no longer agrees just before the first write,
+stop that write ([#348](https://github.com/nissy/Titiq/issues/348)).
+For a remaining clause in the same edit, keep both parts marked only
+after checking the original text, mark and selection again. If that
+check fails, leave the field untouched. This does not authorize a retry
+once the first write has begun.
+
 ### Protection that changes around a write
 
 Decided on 2026-12-18 ([#257](https://github.com/nissy/Titiq/issues/257)). Three rules apply to every
@@ -544,10 +551,16 @@ it. A write already offered to the application is not automatically
 offered again when its result is uncertain. Receiving a server result,
 displaying its remainder and learning that result are separate events.
 
-**Needs verification under [#174](https://github.com/nissy/Titiq/issues/174).**
-In a simulated client, [both Mac paths lost the remaining segment](titiq_swift_port.md#第3回の設計変更前の比較)
-when the selection changed and a key arrived *during the second write*.
-The same sequence has yet to be confirmed in an application.
+**A character during the second write ([#174](https://github.com/nissy/Titiq/issues/174)).**
+In both Swift live modes, an application that already ended the mark takes
+the key. Otherwise, passing the key through could overwrite the remainder.
+Keep the character only for this write. After the call returns, verify the
+mark and the separate selection, including their contents. Commit the mark
+with its own text, then check that the mark ended, the text is intact and
+the caret or selection agrees with the original destination. Insert the
+character once. A client ignoring the range may leave the selected text
+after it. If any proof fails, preserve the document and allow retyping.
+The nested key sequence remains unconfirmed in real applications.
 
 ### Reconnecting during input
 

@@ -36,7 +36,7 @@ extension CoreRig {
         let event: Event.Kind
         if case .modifier? = input { event = .modifier(owner, key) } else { event = .key(owner, key) }
         let target = document
-        guard let answer = try drive(event, reply: reply, then: second, third: third, input: input)
+        guard let answer = try drive(event, reply: reply, then: second, third: third, input: input, literal: character)
         else { throw Failure.noKeyAnswer }
         if answer == .passThrough {
             log.append(.delegate)

@@ -290,6 +290,18 @@ extension Core {
         }
     }
 
+    // The length changed before a split (#348). Only the same edit can
+    // hold the prefix. Recheck the original text, mark and selection at
+    // the new write: an application edit may have changed all three.
+    func holdSplit(_ plan: WritePlan, _ frame: InputContext) -> Step? {
+        guard let suffix = plan.suffix, case .commit(let first) = plan.action,
+              case .mark(let range) = plan.target, case .editing(var mark) = phase,
+              mark.range == range, suffix.destination.edit == mark.version.edit else { return nil }
+        mark.anchored = true
+        reconciled(mark)
+        return hold(first, suffix.text, suffix.selection, after: "", frame)
+    }
+
     // Ctrl+N where the prefix cannot be placed: everything stays marked.
     private func hold(_ first: String, _ rest: String, _ selection: MarkedRange,
                       after shown: String, _ frame: InputContext) -> Step {
