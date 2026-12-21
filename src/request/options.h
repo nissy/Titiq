@@ -108,6 +108,9 @@ struct ConversionOptions {
   // verified learning view. No other Finish hooks or result paths change.
   bool enable_verified_suggestion_segment_learning = false;
 
+  // Only a successfully committed replacement in a single conversion segment.
+  bool explicit_conversion_choice = false;
+
   // When reproducing ordinary conversion for suggestion learning, do not
   // consume a pending undo's delayed history cleanup. Normal requests leave
   // this false, so their existing pending-revert semantics are unchanged.

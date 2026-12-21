@@ -35,6 +35,7 @@
 #include <deque>
 #include <iterator>
 #include <memory>
+#include <optional>
 #include <ostream>
 #include <string>
 #include <type_traits>
@@ -445,6 +446,22 @@ class Segments final {
     return os << segments.DebugString();
   }
 
+  // A single spelling tied to the immediately preceding committed segment.
+  // Capture before a rewrite and check again against the actual winner.
+  struct SingleChoice {
+    std::string previous;
+    std::string reading;
+    std::string value;
+    bool operator==(const SingleChoice&) const = default;
+  };
+  std::optional<SingleChoice> SingleChoiceAt(int id) const;
+  void clear_contextual_choice() { contextual_choice_.reset(); }
+  void RememberContextualChoice() { contextual_choice_ = SingleChoiceAt(0); }
+  bool MatchesContextualChoice() const {
+    return contextual_choice_ && contextual_choice_ == SingleChoiceAt(0);
+  }
+  const auto& contextual_choice() const { return contextual_choice_; }
+
   // Revert id.
   // Client remembers the last finish operation with `revert_id`.
   // TODO(taku): support multiple revert ids to support undo/redo.
@@ -464,6 +481,7 @@ class Segments final {
   ObjectPool<Segment> pool_;
   std::deque<Segment*> segments_;
   uint64_t revert_id_ = 0;
+  std::optional<SingleChoice> contextual_choice_;
   // LINT.ThenChange(//converter/segments_matchers.h)
 };
 

@@ -160,6 +160,7 @@ class FeatureKey {
                          absl::string_view base_value) const;
   std::string Left(absl::string_view base_key,
                    absl::string_view base_value) const;
+  std::string ContextualChoice(int id) const;
   std::string Right(absl::string_view base_key,
                     absl::string_view base_value) const;
   std::string Current(absl::string_view base_key,
@@ -236,6 +237,37 @@ std::string FeatureKey::Left(absl::string_view base_key,
       "L", base_key,
       NormalizeValue(segments_.segment(index_ - 1).candidate(j).value),
       NormalizeValue(base_value));
+}
+
+// HistoryReconstructor may supply the surface as the key. In that case
+// the current candidates can still identify a possible repeated reading.
+bool CouldRepeatReading(const Segments& segments) {
+  const size_t history = segments.history_segments_size();
+  if (history == 0 || segments.conversion_segments_size() != 1) return false;
+  const Segment& previous = segments.segment(history - 1);
+  if (previous.candidates_size() == 0) return false;
+  const Segment& current = segments.conversion_segment(0);
+  const auto& left = previous.candidate(0).value;
+  if (previous.key() == current.key()) return true;
+  if (previous.key() != left) return false;
+  for (const auto* row : current.candidates()) {
+    if (row->key == current.key() && row->value == left) return true;
+  }
+  return false;
+}
+
+// Unlike L, this key names the actual preceding history surface. Never
+// infer an explicit choice from an older feature or a normalized variant.
+std::string FeatureKey::ContextualChoice(int id) const {
+  if (index_ != segments_.history_segments_size()) return "";
+  const auto choice = segments_.SingleChoiceAt(id);
+  if (!choice || absl::StrContains(choice->previous, '\t') ||
+      absl::StrContains(choice->reading, '\t') ||
+      absl::StrContains(choice->value, '\t')) {
+    return "";
+  }
+  return StrJoinWithTabs("ExplicitChoice", choice->reading, choice->previous,
+                         choice->value);
 }
 
 // Feature "Right"
@@ -553,6 +585,12 @@ void UserSegmentHistoryRewriter::RememberFirstCandidate(
     Insert(key, value, begin, end, force_insert, revert_entries);
   };
 
+  if (request.options().explicit_conversion_choice &&
+      !CouldRepeatReading(segments)) {
+    Insert(fkey.ContextualChoice(0), all_value, value_begin, value_end,
+           /*force=*/true, revert_entries);
+  }
+
   insert(fkey.LeftRight(all_key, all_value), all_value, value_begin, value_end);
   insert(fkey.LeftLeft(all_key, all_value), all_value, value_begin, value_end);
   insert(fkey.RightRight(all_key, all_value), all_value, value_begin, value_end);
@@ -861,6 +899,7 @@ bool UserSegmentHistoryRewriter::Rewrite(const ConversionRequest& request,
     MaybeApplyPendingRevert(request);
   }
 
+  segments->clear_contextual_choice();
   // Reused candidates may come from a different context. Clear the previous
   // lookup even if history is disabled or the segment is skipped this time.
   for (Segment& segment : *segments) {
@@ -951,6 +990,21 @@ bool UserSegmentHistoryRewriter::Rewrite(const ConversionRequest& request,
                  converter::Attribute::BEST_CANDIDATE)) {
       segment->mutable_candidate(0)->attributes |=
           converter::Attribute::USER_SEGMENT_HISTORY_REWRITER;
+    }
+  }
+  // Check the winner without participating in scoring, even when there
+  // was no trigger to rerank candidates for this reading.
+  if (request.request_type() == ConversionRequest::CONVERSION &&
+      segments->conversion_segments_size() == 1) {
+    const Segment& segment = segments->conversion_segment(0);
+    const auto& top = segment.candidate(0);
+    const FeatureKey fkey(*segments, *pos_matcher_,
+                          segments->history_segments_size());
+    if (segment.segment_type() != Segment::FIXED_VALUE &&
+        !IsNumberSegment(segment) && !IsPunctuation(segment, top) &&
+        Fetch(fkey.ContextualChoice(0), /*weight=*/1).score != 0 &&
+        !CouldRepeatReading(*segments)) {
+      segments->RememberContextualChoice();
     }
   }
   return modified;
@@ -1045,6 +1099,8 @@ bool UserSegmentHistoryRewriter::ClearHistoryEntry(const Segments& segments,
 
   FeatureKey fkey(segments, *pos_matcher_, segment_index);
   bool result = false;
+  const std::string choice = fkey.ContextualChoice(candidate_index);
+  if (!choice.empty()) result |= DeleteEntry(choice);
   result |= DeleteEntry(fkey.LeftRight(key, value));
   result |= DeleteEntry(fkey.LeftLeft(key, value));
   result |= DeleteEntry(fkey.RightRight(key, value));
@@ -1137,7 +1193,6 @@ bool UserSegmentHistoryRewriter::DeleteEntry(absl::string_view key) {
   if (storage_->Lookup(key) == nullptr) {
     return false;
   }
-  MOZC_VLOG(2) << "Erasing the key: " << key;
   storage_->Delete(key);
   return true;
 }
