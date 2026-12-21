@@ -1059,6 +1059,13 @@ void UserSegmentHistoryRewriter::Revert(const Segments& segments,
   }
 }
 
+void UserSegmentHistoryRewriter::EndLearningContext(uint64_t owner) const {
+  if (const auto* pending = pending_reverts_.LookupWithoutInsert(owner)) {
+    ApplyRevert(*pending, /*retained_size=*/0);
+    pending_reverts_.Erase(owner);
+  }
+}
+
 void UserSegmentHistoryRewriter::DiscardRevert(const Segments& segments) {
   if (segments.revert_id() != 0) {
     revert_cache_.Erase(segments.revert_id());

@@ -29288,7 +29288,7 @@ TEST_F(FirstConvertKeyTest, BackspaceRetainsLearningOnlyFromItsOwnField) {
           if (choose) {
             // A non-default choice creates reversible segment history.
             ASSERT_TRUE(key("Space"));
-            check_segment(expired || (other_field ? !matches : matches));
+            check_segment(!expired && (other_field ? !matches : matches));
           }
         }
       }

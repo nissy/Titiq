@@ -75,6 +75,8 @@ class Predictor : public PredictorInterface {
   bool HasLearningRevert(uint64_t revert_id) const override;
   void Revert(uint64_t revert_id, bool revert_all = false) override;
 
+  void EndLearningContext(uint64_t owner) const override;
+
   // Discards only rollback metadata for a confirmed Finish operation.
   void DiscardRevert(uint64_t revert_id) override;
 

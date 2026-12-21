@@ -67,6 +67,8 @@ class PredictorInterface {
   virtual void Finish(const ConversionRequest& request,
                       absl::Span<const Result> results, uint64_t revert_id) {}
 
+  virtual void EndLearningContext(uint64_t owner) const {}
+
   // A receipt exists only when Finish saved rollback information.
   virtual bool HasLearningRevert(uint64_t revert_id) const { return false; }
 

@@ -2019,6 +2019,9 @@ void EngineConverter::CommitHead(size_t count,
 
 void EngineConverter::RenewLearningContext() {
   static std::atomic<uint64_t> next{1};
+  if (*learning_context_id_ != 0) {
+    converter_->EndLearningContext(*learning_context_id_);
+  }
   *learning_context_id_ = next.fetch_add(1, std::memory_order_relaxed);
 }
 

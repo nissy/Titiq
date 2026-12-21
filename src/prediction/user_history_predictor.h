@@ -83,6 +83,10 @@ class UserHistoryPredictor : public PredictorInterface {
   bool HasLearningRevert(uint64_t revert_id) const override;
   void Revert(uint64_t revert_id, bool revert_all = false) override;
 
+  void EndLearningContext(uint64_t owner) const override {
+    pending_reverts_.Erase(owner);
+  }
+
   // Discard rollback metadata after the caller confirms the commit.
   void DiscardRevert(uint64_t revert_id) override;
 
