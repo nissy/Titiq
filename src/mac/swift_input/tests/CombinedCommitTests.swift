@@ -22,9 +22,10 @@ struct CombinedCommitTests: CombinedCommitFixture {
         let doc = rig.document
         let original = try #require(rig.core.phase.mark?.version.edit)
         #expect(rig.core.phase.mark?.styling.unspecifiedSelection == live)
-        // A field without a usable length keeps the prefix marked (#211,
-        // decided 12/18): one edit, committed once.
-        let held = field == .webkit && operation == .clause ? "今日は" : ""
+        // Without a usable length (#211) or permission to read the caret
+        // (#214), keep the prefix only for the same edit.
+        let keepsPrefix = field == .webkit || field == .secure || field == .office
+        let held = keepsPrefix && operation == .clause ? "今日は" : ""
         try split(rig, operation, commits: held.isEmpty ? 1 : 0)
         #expect(rig.core.phase.mark?.styling.unspecifiedSelection == live)
         var suffix = operation.suffix
@@ -137,7 +138,7 @@ struct CombinedCommitTests: CombinedCommitFixture {
             }
         }
 
-        // What the application does once the first insertion is in its text.
+        // What the application does once the first write returns.
         @MainActor func happen(in doc: FakeDocument) {
             switch self {
             case .protectionStarts: doc.secure = true
@@ -161,7 +162,7 @@ struct CombinedCommitTests: CombinedCommitFixture {
     }
 
     @Test(arguments: [false, true], Change.allCases)
-    func firstInsertionCannotGrantPermissionAfterAChange(live: Bool, change: Change) throws {
+    func firstWriteCannotGrantPermissionAfterAChange(live: Bool, change: Change) throws {
         for operation in Operation.allCases {
             let rig = try converted(operation, in: change.field, live: live)
             let doc = rig.document
@@ -178,11 +179,12 @@ struct CombinedCommitTests: CombinedCommitFixture {
                 reads = doc.textReads
                 change.happen(in: doc)
             }
-            try split(rig, operation)
-            #expect(!rig.log.contains(.mark))
+            let held = operation == .clause && (change.field == .secure || change.field == .office)
+            try split(rig, operation, commits: held ? 0 : 1)
+            #expect(rig.log.filter { $0 == .mark }.count == (held ? 1 : 0))
             #expect(doc.textReads == reads)
             if change.field != .evernote { #expect(doc.selectedRangeReads == selections) }
-            if change == .officeStillMarked {
+            if held || change == .officeStillMarked {
                 #expect(doc.text == "前" + operation.converted + "後")
                 #expect(doc.markedText == operation.converted)
             } else {

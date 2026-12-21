@@ -228,15 +228,22 @@ extension Core {
                 facts.reply = nil
                 return write(.commit(first + rest), frame, then: .reset)
             }
-            // A field that answers the length 0 cannot place the prefix
-            // (#211): keep it marked instead of writing it.
             if case .editing(let mark) = phase, reply.replayKeyAfterCommit != true,
-               let range = mark.range, facts.documentLength == 0, range.end > 0,
-               WritePlan.needsLength(first, at: range, replacing: mark.text) {
+               needsHeldPrefix(first, replacing: mark) {
                 return hold(first, rest, selection, after: "", frame)
             }
             return beginSplit(first, rest, selection, reply, frame)
         }
+    }
+
+    // Keep one edit together if the field cannot locate the rest. With
+    // selection excluded from the outset, a move after inserting the prefix
+    // would go unnoticed (#214). A length of zero cannot prove a prefix
+    // that already matches the start of the original mark (#211).
+    private func needsHeldPrefix(_ first: String, replacing mark: Mark) -> Bool {
+        if facts.splitPath == .implicit { return true }
+        guard let range = mark.range, facts.documentLength == 0, range.end > 0 else { return false }
+        return WritePlan.needsLength(first, at: range, replacing: mark.text)
     }
 
     // A reply that continues an edit with a held prefix (#211). Nil when it

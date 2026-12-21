@@ -64,7 +64,9 @@ Swift 側では [CoreRig](../src/mac/swift_input/tests/CoreRig.swift) と [FakeD
 
 **文書長 0 の欄（2026-12-18 の決定）**　Safari のように文書長 0 を返し、前半の置き場所の証明に文書長が要る欄では、前半を書かず、全文を下線のまま持つ（[決定](https://github.com/nissy/Titiq/issues/211#issuecomment-7831141157)、[比較と仮想 Mac の実測](https://github.com/nissy/Titiq/issues/211#issuecomment-7831125611)、[仕様](titiq_input.md#inserting-the-rest-of-a-combined-commit-on-mac)）。この場合は上の表の対象外で、後半を変換し続けられる。読み返しで証明する案は、Safari が読み取りに空を返したため採らなかった。
 
-Swift 版の既知の不合格は6本から4本（上記の割り込み、`SplitCommitCannotDisableTheNextFreshKey`、`ignoredInsertWithIdenticalReports`、`reportStillHiddenAfterSuccessfulMark`）になった。
+**選択位置を照会しない欄**　保護中や Word 相当の欄で同じ変換の文節が残るときも、Swift 版では[前半と後半を一緒に下線に残す](titiq_input.md#inserting-the-rest-of-a-combined-commit-on-mac)（[#214](https://github.com/nissy/Titiq/issues/214)）。[次の打鍵の試験](../src/mac/swift_input/tests/SplitCommitTests.swift)は、応答を「い」に固定すると後半の誤挿入を見落とすため、次打前の本文と変換側に残った読みを使った結果を確認する。旧受け口と新しい編集を始める打鍵の扱いは変更していない。
+
+当時の Swift 版の既知の不合格は6本から4本（上記の割り込み、`SplitCommitCannotDisableTheNextFreshKey`、`ignoredInsertWithIdenticalReports`、`reportStillHiddenAfterSuccessfulMark`）になった。
 
 ## ② 普段の入力（2026-12-17）
 

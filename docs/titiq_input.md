@@ -447,12 +447,22 @@ commit keeps the direction for the next arrow key on the remaining text.
 [#174](https://github.com/nissy/Titiq/issues/174) applies in both live modes,
 whether a segmented conversion leaves a suffix or the same key starts a
 new edit. The first write owns the old mark or selection. For a new edit (`replay_key_after_commit`), place the first character once.
-For a remaining clause, retain the original conversion. If the host policy
-excludes selection from the outset, both may use implicit placement only
-immediately after a successful insertion with unchanged owner and protection
-and no contrary evidence. With selection but no surrounding text, check the
-expected empty caret. Never downgrade to implicit placement on a failed
-read or a changed selection. The following checks apply to readable fields.
+For a remaining clause, retain the original conversion.
+
+If protection or host policy excludes selection from the outset, the Swift
+input keeps the first part marked with the remaining clause in the same edit
+([#214](https://github.com/nissy/Titiq/issues/214)). A separate insertion
+could send the clause to a caret that moved without notice. While the mark
+continues, the next key edits the remaining clause. If the application ends
+the mark, reset the conversion once before sending the next key. Neither
+case requires reading the selection or the protected text.
+
+For a new edit in these fields, implicit placement is allowed only immediately
+after a successful insertion with unchanged owner and protection and no
+contrary evidence. The legacy input also uses this rule for a remaining
+clause. With selection but no surrounding text, check the expected empty
+caret. Never downgrade to implicit placement on a failed read or a changed
+selection.
 
 If protection changed between the start of the request and its reply, the
 remainder has no proven place. Do not begin with the first part: commit the
