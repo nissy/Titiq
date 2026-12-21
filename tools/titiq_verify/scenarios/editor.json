@@ -917,6 +917,31 @@
     ]
   },
   {
+    "name": "adjacent_compound_space",
+    "description": "Space chooses the dictionary compound for unified ideographs without AI correction.",
+    "config": {"zenz": false, "live_conversion": false},
+    "steps": [
+      {"type": "tougoukannzi"},
+      {"key": "Space"},
+      {"check": {"marked": "統合漢字"}, "label": "converted"},
+      {"key": "Enter"},
+      {"check": {"text": "統合漢字", "marked": ""}, "label": "committed"}
+    ]
+  },
+  {
+    "name": "adjacent_compound_live",
+    "description": "Extending the reading from a legal term to administrative work changes the live spelling before commit.",
+    "config": {"zenz": false, "live_conversion": true},
+    "steps": [
+      {"type": "soumuteki"},
+      {"check": {"marked": "双務的"}, "label": "standalone term"},
+      {"type": "nasigoto"},
+      {"check": {"marked": "総務的な仕事"}, "label": "longer phrase"},
+      {"key": "Enter"},
+      {"check": {"text": "総務的な仕事", "marked": ""}, "label": "committed"}
+    ]
+  },
+  {
     "name": "calendar_boundary_space",
     "description": "Space separates today from the following regular closing day.",
     "config": {"zenz": false, "live_conversion": false},

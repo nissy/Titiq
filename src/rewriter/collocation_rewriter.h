@@ -32,6 +32,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <string>
 #include <utility>
 
 #include "absl/status/statusor.h"
@@ -39,6 +40,7 @@
 #include "absl/types/span.h"
 #include "converter/candidate.h"
 #include "converter/segments.h"
+#include "dictionary/dictionary_interface.h"
 #include "dictionary/pos_matcher.h"
 #include "request/conversion_request.h"
 #include "rewriter/rewriter_interface.h"
@@ -79,16 +81,19 @@ class SuppressionFilter {
 class CollocationRewriter : public RewriterInterface {
  public:
   CollocationRewriter(
+      const dictionary::DictionaryInterface& dictionary,
       dictionary::PosMatcher pos_matcher,
       collocation_rewriter_internal::CollocationFilter collocation_filter,
       collocation_rewriter_internal::SuppressionFilter suppression_filter)
-      : pos_matcher_(std::move(pos_matcher)),
+      : dictionary_(dictionary),
+        pos_matcher_(std::move(pos_matcher)),
         first_name_id_(pos_matcher_.GetFirstNameId()),
         last_name_id_(pos_matcher_.GetLastNameId()),
         collocation_filter_(std::move(collocation_filter)),
         suppression_filter_(std::move(suppression_filter)) {}
 
   static std::unique_ptr<CollocationRewriter> Create(
+      const dictionary::DictionaryInterface& dictionary,
       dictionary::PosMatcher pos_matcher, absl::string_view collocation_data,
       absl::string_view collocation_suppression_data);
 
@@ -101,7 +106,12 @@ class CollocationRewriter : public RewriterInterface {
                               Segment* seg) const;
   bool RewriteUsingNextSegment(Segment* next_seg, Segment* seg) const;
   bool RewriteCollocation(Segments* segments) const;
-  bool RewriteWholePhrase(Segments* segments) const;
+  bool RewriteWholePhrase(const ConversionRequest& request,
+                          Segments* segments) const;
+  std::string FindCompound(const ConversionRequest& request,
+                           const Segments& segments) const;
+
+  const dictionary::DictionaryInterface& dictionary_;
 
   const dictionary::PosMatcher pos_matcher_;
   const uint16_t first_name_id_;

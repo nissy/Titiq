@@ -42,6 +42,8 @@
 #include "converter/candidate.h"
 #include "converter/segments.h"
 #include "data_manager/testing/mock_data_manager.h"
+#include "dictionary/dictionary_interface.h"
+#include "dictionary/dictionary_token.h"
 #include "dictionary/pos_matcher.h"
 #include "request/conversion_request.h"
 #include "storage/existence_filter.h"
@@ -80,9 +82,9 @@ class CollocationRewriterTest : public testing::TestWithTempUserProfile {
 
   CollocationRewriterTest()
       : pos_matcher_(data_manager_.GetPosMatcherData()),
-        collocation_rewriter_(
-            apply_from_tuples(CollocationRewriter::Create, pos_matcher_,
-                              data_manager_.GetCollocationData())) {}
+        collocation_rewriter_(apply_from_tuples(
+            CollocationRewriter::Create, dictionary_, pos_matcher_,
+            data_manager_.GetCollocationData())) {}
 
   // Makes a segment from SegmentData.
   static void MakeSegment(const SegmentData& data, Segment* segment) {
@@ -150,11 +152,67 @@ class CollocationRewriterTest : public testing::TestWithTempUserProfile {
   }
 
   const mozc::testing::MockDataManager data_manager_;
+  class CompoundDictionary : public dictionary::DictionaryInterface {
+   public:
+    void LookupExact(absl::string_view key, Callback* callback) const override {
+      for (const auto& token : entries) {
+        if (token.key == key &&
+            callback->OnToken(key, key, token) == Callback::TRAVERSE_DONE)
+          break;
+      }
+    }
+    std::vector<dictionary::Token> entries;
+  } dictionary_;
   PosMatcher pos_matcher_;
 
  private:
   std::unique_ptr<CollocationRewriter> collocation_rewriter_;
 };
+
+TEST_F(CollocationRewriterTest, ExactCompoundNeedsUniqueUnprotectedMatch) {
+  const uint16_t id = pos_matcher_.GetGeneralNounId();
+  const CandidateData left[] = {
+      {"かがく", "かがく", "科学", "科学", 0, id, id},
+      {"かがく", "かがく", "化学", "化学", 100, id, id},
+  };
+  const CandidateData right[] = {
+      {"はんのう", "はんのう", "反応", "反応", 0, id, id},
+  };
+  const auto make = [&]() {
+    Segments segments;
+    MakeSegment({"かがく", left}, segments.add_segment());
+    MakeSegment({"はんのう", right}, segments.add_segment());
+    return segments;
+  };
+  Segments segments = make();
+  EXPECT_FALSE(Rewrite(&segments));
+  using dictionary::Token;
+  dictionary_.entries.emplace_back("かがくはんのう", "化学反応", 0, id, id,
+                                   Token::NONE);
+  EXPECT_TRUE(Rewrite(&segments));
+  EXPECT_EQ(GetTopValue(segments), "化学反応");
+  EXPECT_EQ(segments.segment(0).candidate(1).value, "科学");
+  EXPECT_EQ(segments.conversion_segments_size(), 2);
+
+  segments = make();
+  segments.mutable_segment(0)->mutable_candidate(1)->cost = 5000;
+  EXPECT_FALSE(Rewrite(&segments));
+  segments = make();
+  segments.mutable_segment(1)->mutable_candidate(0)->attributes |=
+      converter::Attribute::USER_SEGMENT_HISTORY_REWRITER;
+  EXPECT_FALSE(Rewrite(&segments));
+  segments = make();
+  segments.mutable_segment(0)->set_segment_type(Segment::FIXED_VALUE);
+  EXPECT_FALSE(Rewrite(&segments));
+  segments = make();
+  dictionary_.entries.emplace_back("かがくはんのう", "科学反応", 0, id, id,
+                                   Token::NONE);
+  EXPECT_FALSE(Rewrite(&segments));
+  dictionary_.entries.pop_back();
+  dictionary_.entries.front().attributes = Token::USER_DICTIONARY;
+  EXPECT_FALSE(Rewrite(&segments));
+  EXPECT_EQ(GetTopValue(segments), "科学反応");
+}
 
 TEST_F(CollocationRewriterTest, MatchWholePhraseAcrossSuffixBoundaries) {
   for (bool split : {false, true}) {
@@ -205,7 +263,7 @@ TEST_F(CollocationRewriterTest, WholePhraseDoesNotPromoteTheReadingItself) {
   filter.Insert("きりがない");
   const std::string data = filter.SerializeAsString();
   const auto rewriter = CollocationRewriter::Create(
-      pos_matcher_, data, data_manager_.GetCollocationData()[1]);
+      dictionary_, pos_matcher_, data, data_manager_.GetCollocationData()[1]);
   ASSERT_NE(rewriter, nullptr);
   const uint16_t id = pos_matcher_.GetUnknownId();
   constexpr absl::string_view context = "今朝の山頂はよく晴れていて";
