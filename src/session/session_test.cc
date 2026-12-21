@@ -27294,12 +27294,18 @@ TEST_F(SentenceEndLearningTest, StaleCandidateWhileSpaceCheckIsPending) {
 // The same reading can be typed again after cancellation. Its old callback
 // must not consume the new check, including when Space started the check.
 TEST_F(SentenceEndLearningTest, OldCheckAfterRetypingSameReading) {
+  auto& history = engine_->GetModulesForTesting().GetUserHistoryStorage();
+  config_.set_preserve_learning_on_commit_undo(false);
   config_.set_use_zenz_live_correction(true);
   config_.set_zenz_live_correction_min_key_length(2);
   for (const bool live : {false, true}) {
     SCOPED_TRACE(live);
     config_.set_use_live_conversion(live);
+    history.Clear();
     Session session(*engine_);
+    commands::Capability capability;
+    capability.set_text_deletion(commands::Capability::DELETE_PRECEDING_TEXT);
+    session.set_client_capability(capability);
     SessionTestPeer peer(session);
     peer.zenz_live_corrector_() = std::make_unique<ZenzLiveCorrector>(
         std::make_unique<ZenzVerifyAnswerClient>(
@@ -27332,6 +27338,27 @@ TEST_F(SentenceEndLearningTest, OldCheckAfterRetypingSameReading) {
     EXPECT_TRUE(peer.zenz_checking());
     EXPECT_EQ(peer.zenz_check().generation,
               current.live_conversion_generation());
+    EXPECT_TRUE(peer.undo_contexts_().empty());
+    ASSERT_TRUE(SendKey("Enter", &session, &command_));
+    const auto result = command_.output().result();
+    ASSERT_TRUE(result.has_undo_id());
+    const auto frequency = [&] {
+      const auto entry = history.Lookup("きょうは", result.value());
+      return entry && !entry->removed() ? entry->suggestion_freq() : 0;
+    };
+    ASSERT_EQ(frequency(), 1);
+    ASSERT_EQ(peer.undo_contexts_().size(), 1);
+    const auto learning_id = peer.undo_contexts_().back().learning_id;
+    ASSERT_NE(learning_id, 0);
+    ASSERT_TRUE(SendZenzSessionCallback(&session, old, &command_));
+    ASSERT_EQ(peer.undo_contexts_().size(), 1);
+    EXPECT_EQ(peer.undo_contexts_().back().learning_id, learning_id);
+    EXPECT_EQ(frequency(), 1);
+    ASSERT_TRUE(SendUndoWithId(commands::SessionCommand::UNDO, result.undo_id(),
+                               &session, &command_));
+    EXPECT_TRUE(command_.output().has_deletion_range());
+    EXPECT_EQ(frequency(), 0);
+    EXPECT_TRUE(peer.undo_contexts_().empty());
   }
 }
 

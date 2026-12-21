@@ -262,6 +262,13 @@ Swift 版では [Recovery.swift](../src/mac/swift_input/Recovery.swift)（`obser
 
 [#168](https://github.com/nissy/Titiq/issues/168) では、本文の確定 ID と学習を戻すための ID を分ける。`FinishConversion` で予測または文節履歴に実際に取消記録ができたときだけ、`TakeLearningUndoId` でその ID を Session の本文 Undo 記録へ移す。本文 Undo のない句読点の直接確定は、同じ ID を本文 Undo の外の記録に持つ（下の表）。変換器の現在の文節や、直前に成功した別の確定からは借りない。文節の既存キーの更新を、今回新しく足した候補の記録として削除しない。
 
+[#428 工程5](https://github.com/nissy/Titiq/issues/428) では、本文の取消時に学習を残す設定を [Session::ResolveLearning](../src/session/session.cc) で判定する。Backspace と本文 Undo は取消時点の設定に従う。明示的な学習取消はその設定にかかわらず学習だけを戻す。本文の削除範囲の検証と補正拒否の取消は、それぞれの操作側に残す。
+
+- [UndoConsumesOnlyTheStoresThatLearnedThisCommit](../src/converter/converter_test.cc) は予測のみ・文節のみ・両方・どちらもなしの4通りで、同じ確定に二度取消を要求しても、今回の取消記録だけを消費し、先行確定の取消記録が残ることを検査する。
+- [OldCheckAfterRetypingSameReading](../src/session/session_test.cc) は同じ読みの再入力中と確定後に、前の補正要求のコールバックを再送し、予測の学習回数と取消対象を照合する。実モデルの応答を遅らせる試験は含まない。
+- 通常の履歴削除は予測・文節の両方に要求し、打鍵訂正由来の候補は対応する訂正記録を削除する。非表示は抑制辞書への登録であり、[補正拒否](../src/session/external_persistence_test.cc) とも保存先が異なる。[削除と非表示の分岐](../src/converter/converter.cc)を参照。
+- 要修正 [#442](https://github.com/nissy/Titiq/issues/442)。Backspace 後に別の Session の前文が一致すると予測学習が戻る例を確認した。実アプリでの発生と文節履歴への影響は未確認。
+
 | 状態・操作 | 本文 | 予測・文節の学習 |
 | --- | --- | --- |
 | 後ろを残す先頭提出 | 成立した先頭だけに本文 Undo が付く | まだ変換学習を確定しない。前の確定は確定も取消もしない |

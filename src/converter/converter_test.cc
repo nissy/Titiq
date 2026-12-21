@@ -2764,6 +2764,56 @@ TEST_F(ConverterTest, SyncStartsBothSavesAndReportsEachFailure) {
   EXPECT_FALSE(converter.Wait());
 }
 
+TEST_F(ConverterTest, UndoConsumesOnlyTheStoresThatLearnedThisCommit) {
+  ASSERT_OK_AND_ASSIGN(
+      auto modules,
+      engine::Modules::Create(std::make_unique<testing::MockDataManager>()));
+  auto rewriter = std::make_unique<Rewriter>(*modules);
+  auto converter = CreateConverter(std::move(modules), std::move(rewriter),
+                                   DEFAULT_PREDICTOR);
+  auto& prediction = converter->predictor();
+  auto& history = converter->rewriter();
+  ASSERT_TRUE(converter->Wait());
+  const auto commit = [&](absl::string_view key, bool predict, bool remember,
+                          Segments& segments) {
+    Segment& segment = AddSegment(key, Segment::FIXED_VALUE, segments);
+    PushBackCandidate(key, segment);
+    Candidate& candidate = *segment.mutable_candidate(0);
+    candidate.attributes |= Attribute::RERANKED;
+    if (!predict) candidate.attributes |= Attribute::NO_SUGGEST_LEARNING;
+    if (!remember) candidate.attributes |= Attribute::NO_HISTORY_LEARNING;
+    converter->FinishConversion(ConvReq(key, ConversionRequest::CONVERSION),
+                                &segments);
+    return segments.revert_id();
+  };
+
+  Segments earlier;
+  const uint64_t first = commit("きょうは", true, true, earlier);
+  ASSERT_NE(first, 0);
+  ASSERT_TRUE(prediction.HasLearningRevert(first));
+  ASSERT_TRUE(history.HasLearningRevert(first));
+
+  for (bool predict : {false, true}) {
+    for (bool remember : {false, true}) {
+      SCOPED_TRACE(absl::StrCat("prediction=", predict, " segment=", remember));
+      Segments current;
+      const uint64_t id = commit("はし", predict, remember, current);
+      EXPECT_NE(id, first);
+      EXPECT_EQ(id != 0, predict || remember);
+      EXPECT_EQ(prediction.HasLearningRevert(id), predict);
+      EXPECT_EQ(history.HasLearningRevert(id), remember);
+      for (int attempt = 0; attempt < 2; ++attempt) {
+        converter->RevertConversion(&current, /*revert_all=*/true);
+        EXPECT_EQ(current.revert_id(), 0);
+        EXPECT_FALSE(prediction.HasLearningRevert(id));
+        EXPECT_FALSE(history.HasLearningRevert(id));
+        EXPECT_TRUE(prediction.HasLearningRevert(first));
+        EXPECT_TRUE(history.HasLearningRevert(first));
+      }
+    }
+  }
+}
+
 TEST_F(ConverterTest, RevertConversion) {
   auto mock_predictor = absl::make_unique<MockPredictor>();
   auto mock_rewriter = absl::make_unique<MockRewriter>();
