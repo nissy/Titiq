@@ -199,6 +199,36 @@ TEST_F(CollocationRewriterTest, MatchRightSuffixOnlyWithCurrentLeftWinner) {
   EXPECT_EQ(both.segment(1).candidate(1).value, "飼いたい");
 }
 
+TEST_F(CollocationRewriterTest, WholePhraseDoesNotPromoteTheReadingItself) {
+  const uint16_t id = pos_matcher_.GetUnknownId();
+  constexpr absl::string_view context = "今朝の山頂はよく晴れていて";
+  const CandidateData history[] = {
+      {context, context, context, context, 0, id, id},
+  };
+  for (bool split : {false, true}) {
+    SCOPED_TRACE(split);
+    Segments segments;
+    MakeSegment({context, history}, segments.add_segment());
+    segments.mutable_segment(0)->set_segment_type(Segment::HISTORY);
+    const absl::string_view key = split ? "きりが" : "きりがない";
+    const absl::string_view top = split ? "霧が" : "霧がない";
+    const CandidateData words[] = {
+        {key, "きり", top, "霧", 0, id, id},
+        {key, key, key, key, 100, id, id},
+    };
+    MakeSegment({key, words}, segments.add_segment());
+    if (split) {
+      const CandidateData ending[] = {
+          {"ない", "ない", "ない", "ない", 0, id, id},
+      };
+      MakeSegment({"ない", ending}, segments.add_segment());
+    }
+    EXPECT_FALSE(Rewrite(&segments));
+    EXPECT_EQ(GetTopValue(segments), "霧がない");
+    EXPECT_EQ(segments.conversion_segment(0).candidate(1).value, key);
+  }
+}
+
 TEST_F(CollocationRewriterTest, KeepProtectedOrUnrelatedPhraseOrder) {
   const auto prediction = ConversionRequestBuilder()
                               .SetRequestType(ConversionRequest::PREDICTION)

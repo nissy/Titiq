@@ -614,6 +614,15 @@ bool CollocationRewriter::RewriteWholePhrase(Segments* segments) const {
           !matches(i, row.value)) {
         continue;
       }
+      // A phrase written entirely in hiragana also matches the raw reading.
+      // It is insufficient evidence to displace e.g. 霧がない in weather prose.
+      if (Util::IsScriptType(row.value, Util::HIRAGANA) &&
+          (count == 1 ||
+           Util::IsScriptType(
+               segments->conversion_segment(1 - i).candidate(0).value,
+               Util::HIRAGANA))) {
+        continue;
+      }
       // Do not arbitrate between different matching expressions.
       if (target != nullptr) {
         if (target != segment || target->candidate(winner).value != row.value) {
