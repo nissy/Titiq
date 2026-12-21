@@ -960,6 +960,54 @@ TEST_F(UserSegmentHistoryRewriterTest, ContextualChoiceRequiresExactMatch) {
   miss(ChoiceSegments());
 }
 
+TEST_F(UserSegmentHistoryRewriterTest, RankChoicesByCommittedContext) {
+  ScopedClockMock clock(Clock::GetAbslTime());
+  auto rewriter = CreateUserSegmentHistoryRewriter();
+  rewriter->Clear();
+  const auto request = CreateConversionRequest();
+  const auto selected = ConversionRequestBuilder()
+                            .SetConversionRequestView(request)
+                            .SetOptions({.explicit_conversion_choice = true})
+                            .Build();
+  const auto choose = [&](absl::string_view previous, absl::string_view value,
+                          uint64_t id) {
+    Segments committed = ChoiceSegments(previous, "きかい", value);
+    FixChoice(&committed);
+    committed.set_revert_id(id);
+    rewriter->Finish(selected, committed);
+    clock->Advance(absl::Seconds(1));
+  };
+  const auto convert = [&](absl::string_view previous) {
+    Segments probe = ChoiceSegments(previous, "きかい", "奇怪");
+    for (const char* value : {"機械", "機会"}) {
+      auto* other = probe.mutable_conversion_segment(0)->add_candidate();
+      other->key = other->content_key = "きかい";
+      other->value = other->content_value = value;
+    }
+    rewriter->Rewrite(request, &probe);
+    return probe;
+  };
+
+  choose("貴重な", "機会", 1);
+  choose("精密な", "機械", 2);
+  // The newer choice wins without context, but not in the first context.
+  Segments first = convert("貴重な");
+  ASSERT_EQ(first.conversion_segment(0).candidate(0).value, "機会");
+  EXPECT_TRUE(first.MatchesContextualChoice());
+  Segments second = convert("精密な");
+  EXPECT_EQ(second.conversion_segment(0).candidate(0).value, "機械");
+  EXPECT_TRUE(second.MatchesContextualChoice());
+  Segments alone = convert("");
+  EXPECT_EQ(alone.conversion_segment(0).candidate(0).value, "機械");
+  EXPECT_FALSE(alone.MatchesContextualChoice());
+
+  ASSERT_TRUE(rewriter->ClearHistoryEntry(first, 1, 0));
+  Segments cleared = convert("貴重な");
+  EXPECT_EQ(cleared.conversion_segment(0).candidate(0).value, "機械");
+  EXPECT_FALSE(cleared.MatchesContextualChoice());
+  EXPECT_TRUE(convert("精密な").MatchesContextualChoice());
+}
+
 TEST_F(UserSegmentHistoryRewriterTest, ContextualChoiceFollowsLatestSelection) {
   auto rewriter = CreateUserSegmentHistoryRewriter();
   rewriter->Clear();

@@ -942,6 +942,19 @@ bool UserSegmentHistoryRewriter::Rewrite(const ConversionRequest& request,
         converter::Attribute::BEST_CANDIDATE;
   }
 
+  const bool use_choice =
+      request.request_type() == ConversionRequest::CONVERSION &&
+      segments->conversion_segments_size() == 1 &&
+      segments->history_segments_size() > 0;
+  const auto matches_choice = [&](int index) {
+    const FeatureKey fkey(*segments, *pos_matcher_,
+                          segments->history_segments_size());
+    const auto key = fkey.ChoiceKey(index, &request);
+    if (key.empty()) return false;
+    const auto& row = segments->conversion_segment(0).candidate(index);
+    return storage_->LookupAsString(key) == ChoiceRecord(row.value);
+  };
+
   bool modified = false;
   for (size_t i = segments->history_segments_size();
        i < segments->segments_size(); ++i) {
@@ -994,6 +1007,21 @@ bool UserSegmentHistoryRewriter::Rewrite(const ConversionRequest& request,
 
     absl::c_stable_sort(scores, std::greater<ScoreCandidate>());
 
+    // Break ties before recency, without changing the score gap used by
+    // SortCandidates. Check the actual row it moves for duplicate spellings.
+    if (use_choice && scores.size() > 1 && scores[0].score == scores[1].score &&
+        !CouldRepeatReading(*segments)) {
+      for (auto it = scores.begin(); it != scores.end(); ++it) {
+        if (it->score != scores.front().score) break;
+        int index;
+        if (GetSameValueCandidatePosition(segment, it->candidate, &index) &&
+            index >= 0 && matches_choice(index)) {
+          std::rotate(scores.begin(), it, it + 1);
+          break;
+        }
+      }
+    }
+
     const std::string old_top_value = segment->candidate(0).value;
     const bool sorted = SortCandidates(scores, segment);
     modified |= sorted;
@@ -1007,18 +1035,12 @@ bool UserSegmentHistoryRewriter::Rewrite(const ConversionRequest& request,
           converter::Attribute::USER_SEGMENT_HISTORY_REWRITER;
     }
   }
-  // Check the winner without participating in scoring, even when there
-  // was no trigger to rerank candidates for this reading.
-  if (request.request_type() == ConversionRequest::CONVERSION &&
-      segments->conversion_segments_size() == 1) {
+  // Recheck the actual winner, including when no reranking was triggered.
+  if (use_choice) {
     const Segment& segment = segments->conversion_segment(0);
-    const auto& top = segment.candidate(0);
-    const FeatureKey fkey(*segments, *pos_matcher_,
-                          segments->history_segments_size());
-    const auto key = fkey.ChoiceKey(0, &request);
-    if (!key.empty() && segment.segment_type() != Segment::FIXED_VALUE &&
-        !IsNumberSegment(segment) && !IsPunctuation(segment, top) &&
-        storage_->LookupAsString(key) == ChoiceRecord(top.value) &&
+    if (segment.segment_type() != Segment::FIXED_VALUE &&
+        !IsNumberSegment(segment) &&
+        !IsPunctuation(segment, segment.candidate(0)) && matches_choice(0) &&
         !CouldRepeatReading(*segments)) {
       segments->RememberContextualChoice();
     }
