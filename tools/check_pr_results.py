@@ -13,7 +13,7 @@ import re
 import shlex
 import subprocess
 
-from titiq_verify.session_matrix import expand_variants
+from titiq_verify.session_matrix import count_of, expand_variants
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -155,6 +155,18 @@ def scenario_rows(summary):
     return rows, retries, missing
 
 
+def planned_keys(steps):
+    """Count the events posted by RunSteps in mac/live_editor_qa.mm."""
+    total = 0
+    for step in steps:
+        total += len(step.get('type', ''))
+        if 'key' in step:
+            total += count_of(step, 'repeat') if 'repeat' in step else 1
+        if 'times' in step:
+            total += count_of(step, 'times') * planned_keys(step['steps'])
+    return total
+
+
 def swift(folder, head):
     summary = (folder / 'summary.txt').read_text().splitlines()
     if [s for s in summary if s.startswith('tree: ')] != ['tree: ' + head]:
@@ -185,8 +197,9 @@ def swift(folder, head):
         yield 'ERROR', f'Missing first attempt: {name}'
     for group, rows in scenarios.items():
         source = ROOT / f'tools/titiq_verify/scenarios/{group}.json'
-        names = [case['name'] for case in expand_variants(json.loads(source.read_text()))]
-        if len(names) != len(set(names)) or set(names) != rows.keys():
+        plan = list(expand_variants(json.loads(source.read_text())))
+        names = {case['name']: case for case in plan}
+        if len(plan) != len(names) or names.keys() != rows.keys():
             yield 'ERROR', f'{group} summary differs from planned scenario IDs: {set(names) ^ rows.keys()}'
         ran = 0
         for path in (folder / group).glob('*/result.json'):
@@ -202,11 +215,12 @@ def swift(folder, head):
             if row['status'] == 'SKIP':
                 continue
             ran += 1
-            if group == 'editor' and (row.get('input_controller') != 'swift' or
-                                      type(row.get('swift_keys')) is not int or
-                                      type(row.get('keys_sent')) is not int or
-                                      row['swift_keys'] < 0 or row['swift_keys'] != row['keys_sent']):
-                yield 'ERROR', f'Swift input mismatch: {path}'
+            if group == 'editor' and name in names:
+                expected = planned_keys(names[name]['steps'])
+                if (row.get('input_controller') != 'swift' or
+                        any(type(row.get(key)) is not int or row[key] != expected
+                            for key in ('swift_keys', 'keys_sent'))):
+                    yield 'ERROR', f'Swift input mismatch (expected {expected} keys): {path}'
         for name in rows:
             yield 'ERROR', f'Missing {group} result: {name}'
         if not ran:
