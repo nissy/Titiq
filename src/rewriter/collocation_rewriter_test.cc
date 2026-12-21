@@ -38,6 +38,7 @@
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
 #include "base/container/tuple.h"
+#include "converter/attribute.h"
 #include "converter/candidate.h"
 #include "converter/segments.h"
 #include "data_manager/testing/mock_data_manager.h"
@@ -106,9 +107,35 @@ class CollocationRewriterTest : public testing::TestWithTempUserProfile {
     }
   }
 
-  bool Rewrite(Segments* segments) const {
-    const ConversionRequest request;
+  bool Rewrite(Segments* segments,
+               const ConversionRequest& request = ConversionRequest()) const {
     return collocation_rewriter_->Rewrite(request, segments);
+  }
+
+  Segments CatPhrase(bool split) const {
+    const uint16_t id = pos_matcher_.GetUnknownId();
+    Segments segments;
+    if (split) {
+      // Only the original first candidate treats を as a separate suffix.
+      const CandidateData left[] = {
+          {"ねこを", "ねこ", "ネコを", "ネコ", 0, id, id},
+          {"ねこを", "ねこを", "猫を", "猫を", 100, id, id},
+      };
+      const CandidateData right[] = {
+          {"かいたい", "かいたい", "飼いたい", "飼いたい", 0, id, id},
+          {"かいたい", "かいたい", "買いたい", "買いたい", 100, id, id},
+      };
+      MakeSegment({"ねこを", left}, segments.add_segment());
+      MakeSegment({"かいたい", right}, segments.add_segment());
+    } else {
+      constexpr absl::string_view key = "ねこをかいたい";
+      const CandidateData whole[] = {
+          {key, key, "ネコを買いたい", "ネコを買いたい", 0, id, id},
+          {key, key, "猫を飼いたい", "猫を飼いたい", 100, id, id},
+      };
+      MakeSegment({key, whole}, segments.add_segment());
+    }
+    return segments;
   }
 
   // Returns the concatenated string of top candidates.
@@ -127,6 +154,85 @@ class CollocationRewriterTest : public testing::TestWithTempUserProfile {
  private:
   std::unique_ptr<CollocationRewriter> collocation_rewriter_;
 };
+
+TEST_F(CollocationRewriterTest, MatchWholePhraseAcrossSuffixBoundaries) {
+  for (bool split : {false, true}) {
+    SCOPED_TRACE(split);
+    Segments segments = CatPhrase(split);
+    const std::string original = segments.segment(0).candidate(0).value;
+    EXPECT_TRUE(Rewrite(&segments));
+    EXPECT_EQ(GetTopValue(segments), "猫を飼いたい");
+    EXPECT_EQ(segments.segment(0).candidate(1).value, original);
+    if (split) {
+      EXPECT_EQ(segments.segment(1).candidate(0).value, "飼いたい");
+      EXPECT_EQ(segments.segment(1).candidate(1).value, "買いたい");
+    }
+  }
+}
+
+TEST_F(CollocationRewriterTest, MatchRightSuffixOnlyWithCurrentLeftWinner) {
+  const uint16_t id = pos_matcher_.GetUnknownId();
+  const CandidateData left[] = {
+      {"ねこを", "ねこ", "ネコを", "ネコ", 0, id, id},
+      {"ねこを", "ねこを", "猫を", "猫を", 0, id, id},
+  };
+  const CandidateData right[] = {
+      {"かいたい", "かいたい", "解体", "解体", 0, id, id},
+      {"かいたい", "かい", "飼いたい", "飼い", 100, id, id},
+  };
+  Segments both;
+  MakeSegment({"ねこを", left}, both.add_segment());
+  MakeSegment({"かいたい", right}, both.add_segment());
+
+  Segments last = both;
+  last.mutable_segment(0)->move_candidate(1, 0);
+  ASSERT_EQ(GetTopValue(last), "猫を解体");
+  EXPECT_TRUE(Rewrite(&last));
+  EXPECT_EQ(GetTopValue(last), "猫を飼いたい");
+  EXPECT_EQ(last.segment(0).candidate(1).value, "ネコを");
+  EXPECT_EQ(last.segment(1).candidate(1).value, "解体");
+
+  // A whole-phrase match alone cannot promote two alternatives together.
+  EXPECT_FALSE(Rewrite(&both));
+  EXPECT_EQ(GetTopValue(both), "ネコを解体");
+  EXPECT_EQ(both.segment(0).candidate(1).value, "猫を");
+  EXPECT_EQ(both.segment(1).candidate(1).value, "飼いたい");
+}
+
+TEST_F(CollocationRewriterTest, KeepProtectedOrUnrelatedPhraseOrder) {
+  const auto prediction = ConversionRequestBuilder()
+                              .SetRequestType(ConversionRequest::PREDICTION)
+                              .Build();
+  for (bool split : {false, true}) {
+    SCOPED_TRACE(split);
+    const Segments original = CatPhrase(split);
+    const auto check = [&](Segments probe) {
+      Rewrite(&probe);
+      EXPECT_EQ(GetTopValue(probe), GetTopValue(original));
+    };
+
+    Segments blocked = original;
+    blocked.mutable_segment(0)->mutable_candidate(1)->ranking_constraints |=
+        converter::RankingConstraint::NO_TOP;
+    check(blocked);
+
+    Segments custom = original;
+    custom.mutable_segment(0)->mutable_candidate(0)->attributes |=
+        converter::Attribute::USER_DICTIONARY;
+    check(custom);
+
+    Segments costly = original;
+    costly.mutable_segment(0)->mutable_candidate(1)->cost = 10000;
+    check(costly);
+
+    Segments fixed = original;
+    fixed.mutable_segment(0)->set_segment_type(Segment::FIXED_VALUE);
+    check(fixed);
+    Segments predicted = original;
+    Rewrite(&predicted, prediction);
+    EXPECT_EQ(GetTopValue(predicted), GetTopValue(original));
+  }
+}
 
 TEST_F(CollocationRewriterTest, NekowoKaitai) {
   // Make the following Segments:

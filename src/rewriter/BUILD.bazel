@@ -103,6 +103,7 @@ mozc_cc_test(
     deps = [
         ":collocation_rewriter",
         "//base/container:tuple",
+        "//converter:attribute",
         "//converter:segments",
         "//data_manager/testing:mock_data_manager",
         "//dictionary:pos_matcher",

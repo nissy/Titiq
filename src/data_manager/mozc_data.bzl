@@ -319,7 +319,12 @@ def mozc_dataset(
     )
 
     def _get_collocation_error_rate(data_tag):
-        return 1e-5 if data_tag != "mock" else 1e-6
+        # Whole-phrase lookups also visit single segments. Keep the false
+        # positive rate low for the small OSS list. Pass as text to avoid
+        # rounding small rates to zero with %f.
+        if data_tag == "oss":
+            return "1e-10"
+        return "1e-5" if data_tag != "mock" else "1e-6"
 
     native.genrule(
         name = name + "@collocation",
@@ -327,7 +332,7 @@ def mozc_dataset(
         outs = ["collocation.data"],
         cmd = (
             "$(location //rewriter:gen_collocation_data_main) " +
-            "--collocation_data=$< --output=$@ --binary_mode --error_rate=%f" % _get_collocation_error_rate(tag)
+            "--collocation_data=$< --output=$@ --binary_mode --error_rate=%s" % _get_collocation_error_rate(tag)
         ),
         tools = ["//rewriter:gen_collocation_data_main"],
     )
