@@ -219,6 +219,9 @@ class Converter final : public ConverterInterface {
       std::vector<UserDictionaryLookupResult>* results) const override;
 
  private:
+  std::optional<Segments> VerifySuggestionSegments(
+      const ConversionRequest& request, const Segments& committed) const;
+
   // Puts first, in each segment the prefix covers, a candidate that goes on
   // with it when the first does not.
   static void PreferSurfacePrefixCandidates(absl::string_view prefix,

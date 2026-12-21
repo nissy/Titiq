@@ -258,6 +258,20 @@ Swift 版では [Recovery.swift](../src/mac/swift_input/Recovery.swift)（`obser
 
 応答の `private_input` は Client に制限された操作だと知らせ、非公開の確定を再接続用の Undo 履歴に残さない。再生で未確定の制限を再現できない場合は、表記が一致しても復元を成立させない。明示解除後の新規編集の開始時は、直前の非公開語への学習リンクを切る。
 
+### 予測の確定と通常文節の照合
+
+[#428 工程6](https://github.com/nissy/Titiq/issues/428) では、予測の確定結果をそのまま使い、通常変換の文節としても学習できるかを別に調べる。
+
+| 操作 | [変換器](../src/engine/engine_converter.cc)が文節の照合を要求する条件 |
+|---|---|
+| 予測を直接、全体確定 | 混合変換とゼロ入力予測の設定がともにオフで、履歴を利用する場合 |
+| 候補に移動してから全体確定 | 上と同じ条件に加え、予測の候補に移動した記録が残っている場合 |
+| 通常変換、予測の一部だけを確定 | この照合を要求しない |
+
+[確定処理](../src/converter/converter.cc)は保護設定や文節数などを確認した後、前回の保留中の取消を整理してから[通常文節との照合](../src/converter/suggestion_learning.cc)を行う。読み全体を通常変換し、文脈による並べ替え後の候補で表記を一意に説明できる複数文節を優先する。次に予測が持つ複数文節、逆引きした複数文節、元の単文節の順に、辞書と通常変換の双方で読み・表記・区切りを確かめる。順位は通常変換の候補から取る。
+
+照合が成立したときだけ、元の取消 ID を持つ文節履歴用のデータを渡す。照合できなくても予測の確定・学習・取消は元の経路を通る。[直接確定と移動後の比較](../src/engine/engine_converter_test.cc)は `SuggestionLearningEligibilitySurvivesFocus`、[照合できない予測の取消](../src/converter/converter_test.cc)は `UnprovenSuggestionKeepsPredictorUndo` で確認する。
+
 ### 今回の確定に対応する学習だけを取り消す
 
 [#168](https://github.com/nissy/Titiq/issues/168) では、本文の確定 ID と学習を戻すための ID を分ける。`FinishConversion` で予測または文節履歴に実際に取消記録ができたときだけ、`TakeLearningUndoId` でその ID を Session の本文 Undo 記録へ移す。本文 Undo のない句読点の直接確定は、同じ ID を本文 Undo の外の記録に持つ（下の表）。変換器の現在の文節や、直前に成功した別の確定からは借りない。文節の既存キーの更新を、今回新しく足した候補の記録として削除しない。

@@ -1561,6 +1561,11 @@ void EngineConverter::Reset() {
   ResetState();
 }
 
+bool EngineConverter::CanLearnSuggestionSegments() const {
+  return !request_->mixed_conversion() && !request_->zero_query_suggestion() &&
+         conversion_preferences_.use_history;
+}
+
 EngineConverter::ConversionCommit EngineConverter::Commit(
     const composer::Composer& composer, const commands::Context& context) {
   DCHECK(CheckState(PREDICTION | CONVERSION));
@@ -1592,8 +1597,7 @@ EngineConverter::ConversionCommit EngineConverter::Commit(
       CheckState(CONVERSION) && replacement_ &&
       replacement_ == segments_.SingleChoiceAt(0);
   options.enable_verified_suggestion_segment_learning =
-      focused_suggestion_for_learning_ && !request_->mixed_conversion() &&
-      !request_->zero_query_suggestion() && conversion_preferences_.use_history;
+      focused_suggestion_for_learning_ && CanLearnSuggestionSegments();
   const ConversionRequest conversion_request =
       ConversionRequestBuilder(*learning_context_id_)
           .SetComposer(composer)
@@ -1692,8 +1696,7 @@ EngineConverter::SuggestionCommit EngineConverter::CommitSuggestionInternal(
     // unchanged; mobile/mixed and zero-query commits retain their old path.
     ConversionRequest::Options options;
     options.enable_verified_suggestion_segment_learning =
-        !request_->mixed_conversion() && !request_->zero_query_suggestion() &&
-        conversion_preferences_.use_history;
+        CanLearnSuggestionSegments();
     const ConversionRequest conversion_request =
         ConversionRequestBuilder(*learning_context_id_)
             .SetComposer(composer)
