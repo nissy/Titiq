@@ -190,7 +190,22 @@ ADD_MODEL=$model BAZEL=$root/build-selected EDITOR_EXIT=0 MARKER=no \
 [[ $rc == 2 ]] && grep -q 'model added' $root/log || fail 'late model'
 print "PASS late-model"
 check_targets staged "$editor $scorer" --editor-only
+mkdir -p $root/tools/titiq_eval
+print 'import os, sys; sys.exit(int(os.getenv("MEASURE_EXIT", "0")))' > $root/tools/titiq_eval/learning.py
+old_run=${verify}/out/latest
+previous=${old_run:A}
+for expected in 0 2; do
+  rc=0
+  : >$root/targets
+  MEASURE_EXIT=$expected BAZEL=$root/build-selected zsh -f $verify/verify.zsh --learning-only >$root/log 2>&1 || rc=$?
+  [[ $rc == $expected && ${old_run:A} == $previous ]] || fail 'learning status or archive'
+  [[ $(<$root/targets) == "$session"$'\n'"$scorer" ]] || fail 'learning targets'
+done
 rm $model
+rc=0
+zsh -f $verify/verify.zsh --learning-only >$root/log 2>&1 || rc=$?
+[[ $rc == 2 ]] && grep -q 'needs the Zenz model' $root/log || fail 'learning without model'
+print 'PASS learning-only'
 check_targets full-without-model "$session $editor $scorer"
 rc=0
 zsh -f $verify/verify.zsh --no-build --editor-only --swift-input >$root/log 2>&1 || rc=$?
@@ -211,6 +226,8 @@ for stub in $root/bin/{swiftlint,buildifier,tart} \
   print '#!/bin/sh\nexit 0' > $stub
   chmod +x $stub
 done
+mkdir -p $root/tools/titiq_eval
+touch $root/tools/titiq_eval/learning_test.py
 touch $verify/{session_matrix_test.py,run_lock_test.zsh,verify_test.zsh}
 touch $root/src/mac/{preflight_titiq_release_test,check_package_names_test}.py
 print '#!/bin/sh\nexit ${XCTEST_EXIT:-0}' > $root/tools/titiq_vm/xctests_test.zsh

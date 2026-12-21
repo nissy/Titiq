@@ -13,6 +13,7 @@
 #              [bazel args...]
 #   verify.zsh [--swift-input] --manual[=name=0,name=1] [--no-build]
 #
+#   verify.zsh --learning-only   Measure choice retention and interference.
 # --swift-input selects Swift for LiveEditor. On --no-build the selected
 # controller must match the one linked in the existing executable.
 #
@@ -57,7 +58,7 @@ readonly FAILURES=$OUT_ROOT/failures KEEP_FAILED_RUNS=20 FAILURES_MAX_MB=1024
 
 die() { print -u2 -- "verify: $*"; exit 2; }
 
-input=legacy
+input=legacy learning=0
 build=1 only= run_session=1 run_editor=1 jobs=1 manual=0 manual_config=
 session_file=$HERE/scenarios/session.json
 editor_file=$HERE/scenarios/editor.json
@@ -67,6 +68,7 @@ for arg in "$@"; do
     --swift-input|--define=TITIQ_SWIFT_INPUT=1) input=swift ;;
     --no-build) build=0 ;;
     --only=*) only=${arg#--only=} ;;
+    --learning-only) learning=1 ;;
     --session-only) run_editor=0 ;;
     --editor-only) run_session=0 ;;
     --session=*) session_file=${arg#--session=} ;;
@@ -79,6 +81,10 @@ for arg in "$@"; do
   esac
 done
 [[ $jobs == [1-8] ]] || die "--jobs must be 1 to 8"
+if (( learning )); then
+  (( $# == 1 )) || die "use --learning-only on its own"
+  run_editor=0
+fi
 (( manual )) && run_session=0
 session_file=${session_file:A}
 editor_file=${editor_file:A}
@@ -125,6 +131,7 @@ readonly MODEL=models/zenz-v3.2-small-Q5_K_M.gguf
 # Even without a model, the full run exercises the scorer lifecycle.
 with_model=0
 [[ -f $ASSETS/$MODEL ]] && with_model=1
+(( !learning || with_model )) || die "--learning-only needs the Zenz model in $ASSETS"
 full_run=0
 [[ -z $only ]] && (( run_session && run_editor )) && full_run=1
 targets=()
@@ -180,7 +187,9 @@ if [[ -f $ASSETS/$MODEL ]] && (( !with_model )); then
   die "model added during verification setup; rerun to build its scorer"
 fi
 
-RUN=$(create_checker_run "$OUT_ROOT") || exit 2
+run_root=$OUT_ROOT
+(( learning )) && run_root=$HERE:h/titiq_eval/out/learning
+RUN=$(create_checker_run "$run_root") || exit 2
 readonly RUN
 # A parallel build can relink the Bazel output while this run holds the
 # checker lock. Verify and run the same copy, including all child scenarios.
@@ -217,6 +226,21 @@ if (( with_model )); then
   cp $BIN/zenz_scorer/titiq_zenz_scorer $zenz_runtime/
   cp -c $ASSETS/$MODEL $zenz_runtime/models/ 2>/dev/null || cp $ASSETS/$MODEL $zenz_runtime/models/
   chmod u+w $zenz_runtime/*(.)
+fi
+
+prune_runs() {
+  local -a runs=($run_root/<->-<->(N/On))
+  if (( ${#runs} > KEEP_RUNS )); then
+    rm -rf -- ${runs[$((KEEP_RUNS + 1)),-1]}
+  fi
+}
+
+if (( learning )); then
+  print "Learning results: $RUN" | tee -a $summary
+  $python -I $HERE/../titiq_eval/learning.py "$SESSION_BIN" "$zenz_runtime" "$RUN" 2>&1 |
+    tee -a $summary || exit 2
+  prune_runs
+  exit 0
 fi
 
 # LiveEditor can run directly or inside the scorer lifecycle check. A
@@ -369,6 +393,5 @@ kept=$($python -I $HERE/keep_failures.py --run=$RUN --to=$FAILURES \
 [[ -n $kept ]] && print "Failed and skipped cases, kept apart: $kept" | tee -a $summary
 
 # Keep only the newest runs.
-runs=($OUT_ROOT/<->-<->(N/On))
-(( ${#runs} > KEEP_RUNS )) && rm -rf -- ${runs[$((KEEP_RUNS + 1)),-1]}
+prune_runs
 exit $rc

@@ -27,6 +27,43 @@ can still order real windows. Use a disposable Mac VM for those comparisons.
 The comparison stops if either revision reports a window safety stop
 (exit code 4). Older revisions may only report an ordinary failure.
 
+## Learning from a choice
+
+Run `tools/titiq_verify/verify.zsh --learning-only` on each revision with
+the same generated dictionary and Zenz model. This standalone Session
+measurement builds the checkers and requires the model. It opens no editor.
+See `tools/titiq_eval/out/learning/latest/summary.txt` and `learning.csv`
+(the latest five runs are kept separately from ordinary checks). Exit 0
+means measurement completed, not that accuracy passed a threshold. A missing
+candidate, failed selection or commit, missing AI decision or incomplete
+output stops the run. Each training step must also show the same initial
+conversion as the probe with the same prior choices. Compare complete CSVs by settings, reading and both
+contexts before drawing conclusions. This does not change the verdict of
+`compare.zsh`.
+
+[The synthetic pairs](../tools/titiq_eval/learning.tsv) run in both orders,
+with live conversion and AI independently on and off. A and B are the same
+reading after different application-supplied text, e.g. 甘い → 飴 and
+空から降る → 雨. Only the reading is typed. Training explicitly selects
+the named candidate, checks it and commits it, then resets the input context.
+A probe takes the displayed conversion (Space first if live conversion is off)
+and checks what Return commits without selecting a candidate. Each probe
+starts a new process with an empty temporary profile and replays its own
+training. No probe teaches the next one.
+
+| Measure | Denominator and success |
+| --- | --- |
+| 履歴なし | All orders. A was correct before training. |
+| 同じ文脈 / 別の文脈 | All orders. After selecting A once, A / B respectively was correct. |
+| 選び直して改善 | A was initially wrong. After selecting A once, A was correct. |
+| 別の文脈で正解を維持 | A was initially wrong and B correct. After selecting A once, B remained correct. |
+| 両方選んで使い分け | All orders. After selecting A then B, both probes were correct. |
+
+A dash means no eligible cases. The two conditional denominators can change
+across revisions. The pairs deliberately stress homophones and both orders
+share the same words. These scores do not estimate everyday accuracy,
+prediction, retention after restarting, or learning over many days.
+
 ## What is measured
 
 | Suite | How | Items |
