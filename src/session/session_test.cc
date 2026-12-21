@@ -25093,23 +25093,31 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
   engine::ZenzRejectionStore::Instance().Clear();
 }
 
-// What Zenz may not change in Space's conversion: the user's words and the
+// What Zenz may not change in live and Space conversion: the user's words and the
 // names of people and organizations; a system place name is not protected.
 // Zenz would write 愛 for the あ of あいうえお.
 TEST_F(SessionTest, ZenzVerifyProtectsUsersWordsAndNamesNotPlaces) {
-  enum class Mark { kNone, kUserWord, kPlaceName, kPersonName };
+  enum class Name { kNone, kPlace, kPerson };
   struct Case {
-    Mark mark;
+    Name name;
+    uint32_t attributes;
+    bool history_match;
     const char* want;
   };
   const Case kCases[] = {
-      {Mark::kNone, "愛うえお"},
-      {Mark::kUserWord, "あいうえお"},
-      {Mark::kPlaceName, "愛うえお"},
-      {Mark::kPersonName, "あいうえお"},
+      {Name::kNone, 0, false, "愛うえお"},
+      {Name::kNone, converter::Attribute::USER_DICTIONARY, false, "あいうえお"},
+      {Name::kPlace, 0, false, "愛うえお"},
+      {Name::kPerson, 0, false, "あいうえお"},
+      {Name::kPlace, converter::Attribute::USER_DICTIONARY, false, "あいうえお"},
+      {Name::kNone, 0, true, "愛うえお"},
+      {Name::kNone, converter::Attribute::USER_SEGMENT_HISTORY_REWRITER, true,
+       "あいうえお"},
   };
-  for (const Case& test_case : kCases) {
-    SCOPED_TRACE(static_cast<int>(test_case.mark));
+  const auto check = [&](const Case& test_case, bool live) {
+    SCOPED_TRACE(::testing::Message()
+                 << live << '/' << static_cast<int>(test_case.name) << '/'
+                 << test_case.attributes << '/' << test_case.history_match);
     MockEngine engine;
     std::shared_ptr<MockConverter> converter =
         CreateEngineConverterMock(&engine);
@@ -25118,7 +25126,7 @@ TEST_F(SessionTest, ZenzVerifyProtectsUsersWordsAndNamesNotPlaces) {
     InitSessionToPrecomposition(&session);
     config::Config config;
     config::ConfigHandler::GetDefaultConfig(&config);
-    config.set_use_live_conversion(false);
+    config.set_use_live_conversion(live);
     config.set_use_zenz_live_correction(true);
     session.SetConfig(config);
 
@@ -25128,14 +25136,14 @@ TEST_F(SessionTest, ZenzVerifyProtectsUsersWordsAndNamesNotPlaces) {
     converter::Candidate* candidate = segment->add_candidate();
     candidate->key = candidate->content_key = "あいうえお";
     candidate->value = candidate->content_value = "あいうえお";
-    if (test_case.mark == Mark::kUserWord) {
-      candidate->attributes = converter::Attribute::USER_DICTIONARY;
-    } else if (test_case.mark != Mark::kNone) {
+    candidate->attributes = test_case.attributes;
+    candidate->segment_history_match = test_case.history_match;
+    if (test_case.name != Name::kNone) {
       converter::ProperNounSpan name;
       name.key = name.value = "あいうえお";
       name.token_readings = {"あいうえお"};
-      name.is_geographic_name = test_case.mark == Mark::kPlaceName;
-      name.verified_personal_full_name = test_case.mark == Mark::kPersonName;
+      name.is_geographic_name = test_case.name == Name::kPlace;
+      name.verified_personal_full_name = test_case.name == Name::kPerson;
       candidate->proper_noun_spans.push_back(name);
     }
     EXPECT_CALL(*converter, StartConversion(_, _))
@@ -25159,14 +25167,21 @@ TEST_F(SessionTest, ZenzVerifyProtectsUsersWordsAndNamesNotPlaces) {
 
     commands::Command command;
     InsertCharacterChars("aiueo", &session, &command);
-    command.Clear();
-    ASSERT_TRUE(session.Convert(&command));
+    if (!live) {
+      command.Clear();
+      ASSERT_TRUE(session.Convert(&command));
+    }
+    ASSERT_TRUE(session_peer.zenz_checking());
     // Enter waits for the check and commits what it gives.
     command.Clear();
     command.mutable_input()->mutable_key()->set_special_key(
         commands::KeyEvent::ENTER);
     ASSERT_TRUE(session.SendKey(&command));
     EXPECT_EQ(command.output().result().value(), test_case.want);
+  };
+  for (const Case& test_case : kCases) {
+    check(test_case, false);
+    check(test_case, true);
   }
 }
 

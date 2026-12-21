@@ -74,6 +74,7 @@ void Candidate::Clear() {
   usage_id = 0;
   attributes = 0;
   ranking_constraints = RankingConstraint::NONE;
+  segment_history_match = false;
   reading_correction = ReadingCorrection::kNone;
   corrected_reading.clear();
   typing_correction_origin.reset();

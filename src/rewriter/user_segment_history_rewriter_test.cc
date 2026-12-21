@@ -692,6 +692,48 @@ TEST_F(UserSegmentHistoryRewriterTest,
   EXPECT_EQ(after_undo.segment(0).candidate(0).value, "candidate0");
 }
 
+TEST_F(UserSegmentHistoryRewriterTest, HistoryMatchIsIndependentOfPromotion) {
+  auto rewriter = CreateUserSegmentHistoryRewriter();
+  rewriter->Clear();
+  const ConversionRequest request = CreateConversionRequest();
+  Segments segments;
+  InitSegments(&segments, 1);
+  Segment* learned = segments.mutable_segment(0);
+  learned->move_candidate(2, 0);
+  learned->mutable_candidate(0)->attributes |= converter::Attribute::RERANKED;
+  learned->set_segment_type(Segment::FIXED_VALUE);
+  rewriter->Finish(request, segments);
+
+  for (bool already_first : {true, false}) {
+    SCOPED_TRACE(already_first);
+    InitSegments(&segments, 1);
+    Segment* segment = segments.mutable_segment(0);
+    if (already_first) {
+      segment->mutable_candidate(0)->attributes &=
+          ~converter::Attribute::BEST_CANDIDATE;
+      segment->move_candidate(2, 0);
+    }
+    ASSERT_TRUE(rewriter->Rewrite(request, &segments));
+    const auto& top = segment->candidate(0);
+    EXPECT_EQ(top.value, "candidate2");
+    EXPECT_TRUE(top.segment_history_match);
+    EXPECT_TRUE(top.attributes & converter::Attribute::BEST_CANDIDATE);
+    constexpr auto kPromoted =
+        converter::Attribute::USER_SEGMENT_HISTORY_REWRITER;
+    EXPECT_EQ((top.attributes & kPromoted) != 0, !already_first);
+    EXPECT_EQ(segment->candidate(1).value, "candidate0");
+    EXPECT_FALSE(segment->candidate(1).segment_history_match);
+    EXPECT_FALSE(segment->candidate(1).attributes & kPromoted);
+  }
+
+  // Reusing candidates with history disabled must discard the previous hit.
+  segments.mutable_segment(0)->add_meta_candidate()->segment_history_match = true;
+  config_->set_incognito_mode(true);
+  EXPECT_FALSE(rewriter->Rewrite(CreateConversionRequest(), &segments));
+  EXPECT_FALSE(segments.segment(0).candidate(0).segment_history_match);
+  EXPECT_FALSE(segments.segment(0).candidate(-1).segment_history_match);
+}
+
 TEST_F(UserSegmentHistoryRewriterTest, BasicTest) {
   Segments segments;
   std::unique_ptr<UserSegmentHistoryRewriter> rewriter(

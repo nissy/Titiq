@@ -666,6 +666,7 @@ mozc_cc_test(
         "//base/file:temp_dir",
         "//composer",
         "//composer:table",
+        "//converter:attribute",
         "//converter:converter_mock",
         "//converter:segments",
         "//protocol:candidate_window_cc_proto",

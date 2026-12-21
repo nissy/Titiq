@@ -181,6 +181,12 @@ class Candidate {
   // Final ordering constraints. These are separate from scoring attributes so
   // that score/history changes cannot violate hard candidate-ordering policy.
   uint8_t ranking_constraints = RankingConstraint::NONE;
+
+  // Positive segment-history score at the last rewrite, even if this row
+  // stayed in place. This does not establish an explicit choice or a match
+  // against the current text after a candidate is copied or edited.
+  bool segment_history_match = false;
+
   // Both correction sources share one string. Only a romaji correction
   // participates in confirmation and typing-history learning.
   enum class ReadingCorrection : uint8_t { kNone, kSpelling, kTyping };

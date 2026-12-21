@@ -861,6 +861,17 @@ bool UserSegmentHistoryRewriter::Rewrite(const ConversionRequest& request,
     MaybeApplyPendingRevert(request);
   }
 
+  // Reused candidates may come from a different context. Clear the previous
+  // lookup even if history is disabled or the segment is skipped this time.
+  for (Segment& segment : *segments) {
+    for (auto* candidate : segment.candidates()) {
+      candidate->segment_history_match = false;
+    }
+    for (auto& candidate : *segment.mutable_meta_candidates()) {
+      candidate.segment_history_match = false;
+    }
+  }
+
   if (!IsAvailable(request, *segments)) {
     return false;
   }
@@ -908,18 +919,19 @@ bool UserSegmentHistoryRewriter::Rewrite(const ConversionRequest& request,
 
     // for each all candidates expanded
     std::vector<ScoreCandidate> scores;
-    for (size_t l = 0; l < segment->candidates_size(); ++l) {
-      const Score score = GetScore(request, *segments, i, l);
+    const auto score_candidate = [&](int index) {
+      const Score score = GetScore(request, *segments, i, index);
       if (score.score > 0) {
-        scores.emplace_back(score, &segment->candidate(l));
+        auto* candidate = segment->mutable_candidate(index);
+        candidate->segment_history_match = true;
+        scores.emplace_back(score, candidate);
       }
+    };
+    for (size_t l = 0; l < segment->candidates_size(); ++l) {
+      score_candidate(l);
     }
     for (size_t k = 0; k < segment->meta_candidates_size(); ++k) {
-      const int j = -static_cast<int>(k) - 1;
-      const Score score = GetScore(request, *segments, i, j);
-      if (score.score > 0) {
-        scores.emplace_back(score, &segment->candidate(j));
-      }
+      score_candidate(-static_cast<int>(k) - 1);
     }
 
     if (scores.empty()) {

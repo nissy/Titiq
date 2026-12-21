@@ -81,6 +81,13 @@ using ::mozc::config::Config;
 
 bool IsAsciiDigit(char c) { return c >= '0' && c <= '9'; }
 
+bool MatchesPin(const converter::Candidate& candidate, absl::string_view reading,
+                absl::string_view value) {
+  return candidate.key == reading && candidate.value == value &&
+         !(candidate.attributes & converter::Attribute::COMMAND_CANDIDATE) &&
+         candidate.effective_converted_segment_count() == 1;
+}
+
 bool SameCandidateScope(const converter::Candidate& a,
                         const converter::Candidate& b) {
   return a.key == b.key && a.value == b.value &&
@@ -608,9 +615,7 @@ bool EngineConverter::FinishConversionRanking(
     if (pinned.has_value()) {
       for (size_t i = 0; i < segment->candidates_size(); ++i) {
         const converter::Candidate& candidate = segment->candidate(i);
-        if (candidate.key == segment->key() && candidate.value == *pinned &&
-            !(candidate.attributes & converter::Attribute::COMMAND_CANDIDATE) &&
-            candidate.effective_converted_segment_count() == 1) {
+        if (MatchesPin(candidate, segment->key(), *pinned)) {
           segment->move_candidate(i, 0);
           break;
         }
@@ -2437,9 +2442,7 @@ bool EngineConverter::CanPinCandidate(int candidate_id,
     return false;
   }
   const converter::Candidate& candidate = segment.candidate(candidate_id);
-  if (candidate.key != reading || candidate.value != value ||
-      (candidate.attributes & converter::Attribute::COMMAND_CANDIDATE) ||
-      candidate.effective_converted_segment_count() != 1) {
+  if (!MatchesPin(candidate, reading, value)) {
     return false;
   }
   // A valid segment ID need not be present in the currently displayed list
