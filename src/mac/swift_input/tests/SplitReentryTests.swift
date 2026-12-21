@@ -322,3 +322,76 @@ extension SplitReentryTests {
         }
     }
 }
+
+extension SplitReentryTests {
+    @Test(arguments: [false, true], [false, true])
+    func nativeInputChecksSelectionAfterTheLastMarkQuery(live: Bool, moved: Bool) throws {
+        let rig = try start(live, replyLive: live)
+        let doc = rig.document
+        doc.ignoresReplacement = true
+        var queried = false
+        defer {
+            doc.onTextRead = nil
+            doc.onMarkRead = nil
+        }
+        rig.afterWrite = { driver in
+            driver.afterWrite = { nested in
+                try #require(doc.markedText == "箸")
+                doc.selection = 4..<5
+                nested.afterWrite = { _ in
+                    try #require(doc.text == "前この箸後" && doc.mark == nil)
+                    // This field keeps the selection and ignores replacementRange.
+                    doc.selection = 4..<5
+                    doc.onTextRead = { [unowned doc = doc] in
+                        guard let span = doc.readSpans.last, span.location == 4, span.length == 1 else { return }
+                        doc.onTextRead = nil
+                        doc.onMarkRead = { [unowned doc = doc] in
+                            doc.onMarkRead = nil
+                            queried = true
+                            if moved { doc.selection = 0..<1 }
+                        }
+                    }
+                }
+                let answer = try nested.key(.character, character: "x")
+                #expect(answer == .consumed)
+            }
+        }
+        try splitDuringNativeInput(rig, live: live)
+        #expect(queried)
+        #expect(doc.text == (moved ? "前この箸後" : "前この箸x"))
+        #expect(doc.selection == (moved ? 0..<1 : 5..<5))
+        #expect(doc.mark == nil)
+        #expect(!rig.log.contains(.delegate))
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func anotherKeyCannotReplaceTheMarkBeingPreserved(live: Bool, during: Bool) throws {
+        let rig = try start(live, replyLive: live)
+        let doc = rig.document
+        var interrupted = false
+        let second: CoreRig.Hook = { driver in
+            try #require(doc.markedText == "箸" && doc.selection == 4..<5)
+            interrupted = true
+            let answer = try driver.key(.character, character: "y")
+            #expect(answer == .consumed)
+            #expect(doc.text == "前この箸後")
+            #expect(doc.markedText == "箸")
+        }
+        rig.afterWrite = { driver in
+            driver.afterWrite = { nested in
+                try #require(doc.markedText == "箸")
+                doc.selection = 4..<5
+                if during { nested.duringWrite = second } else { nested.beforeWrite = second }
+                let answer = try nested.key(.character, character: "x")
+                #expect(answer == .consumed)
+            }
+        }
+        try splitDuringNativeInput(rig, live: live)
+        #expect(interrupted)
+        #expect(doc.text == "前この箸x")
+        #expect(doc.mark == nil)
+        #expect(doc.selection == 5..<5)
+        #expect(!rig.log.contains(.delegate))
+        #expect(rig.log.filter { $0 == .key }.count == 1)
+    }
+}

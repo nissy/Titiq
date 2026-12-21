@@ -464,13 +464,23 @@ final class Core {
         return leaveOwner()
     }
 
+    private func interceptTyping(_ literal: String?, probe: ((Token, Mark) -> SplitTarget)?) -> Bool {
+        // Delegation inside either recovery write could replace the mark
+        // or move the selection before the pending character reaches it.
+        switch state.stage.destination?.recovery {
+        case .preserve, .insert: return true
+        default: break
+        }
+        guard case .writing(_, let offered, let write, _) = state.stage,
+              let mark = offered.mark, write.plan.splitMark, let probe else { return false }
+        return write.intercept(mark, literal, probe)
+    }
+
     func reduce(_ event: Event, literal: String? = nil,
                 probe: ((Token, Mark) -> SplitTarget)? = nil) -> Step {
         if case .input(let target, .key(let key)) = event.kind, owner == target, active,
-           case .writing(_, let offered, let write, _) = state.stage,
-           let mark = offered.mark, write.plan.splitMark, let probe,
            [.character, .shiftCharacter, .backslash].contains(key),
-           write.intercept(mark, literal, probe) {
+           interceptTyping(literal, probe: probe) {
             cancelTap()
             return .finish(.consumed)
         }

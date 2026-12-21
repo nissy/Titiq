@@ -23,8 +23,7 @@ extension Core {
         // Never retry that mark. The preserve write proves both ranges
         // and their exact contents independently before it can start.
         guard case .type(let typing) = interruption, outcome == .confirmed || outcome == .unconfirmed,
-              write.revision == revision,
-              facts.privacy == .normal else { return discardSession(frame) }
+              write.revision == revision, facts.privacy == .normal else { return discardSession(frame) }
         return finishClientMark(typing.held.text, at: .selection(typing.held.range), proof: .preserve(typing), frame)
     }
 
@@ -73,6 +72,8 @@ extension HostAdapter {
         let selected = target.range.length == 0 ? nil
             : HeldText(range: target.range, text: target.text, knownLength: nil)
         let before = Observation.normal(mark: report, selection: .value(caret))
-        return Self.finishDestination(before, held: selected, plan: plan, client: client, current: current)
+        guard Self.finishDestination(before, held: selected, plan: plan, client: client, current: current) != nil,
+              stable() else { return nil }
+        return before
     }
 }
