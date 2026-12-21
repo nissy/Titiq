@@ -856,6 +856,16 @@ TEST_F(UserSegmentHistoryRewriterTest, HistoryMatchIsIndependentOfPromotion) {
   EXPECT_FALSE(segments.segment(0).candidate(-1).segment_history_match);
 }
 
+using Choice = ConversionOptions::Choice;
+
+ConversionRequest ChoiceRequest(const ConversionRequest& request,
+                                Choice choice) {
+  return ConversionRequestBuilder()
+      .SetConversionRequestView(request)
+      .SetOptions({.conversion_choice = choice})
+      .Build();
+}
+
 // The previous committed text is a HISTORY segment. The selectable word
 // belongs to the new conversion, including when its spelling is already first.
 Segments ChoiceSegments(absl::string_view previous = "新しい",
@@ -888,10 +898,7 @@ TEST_F(UserSegmentHistoryRewriterTest, ContextualChoiceRequiresExactMatch) {
   auto rewriter = CreateUserSegmentHistoryRewriter();
   rewriter->Clear();
   const auto request = CreateConversionRequest();
-  const auto selected = ConversionRequestBuilder()
-                            .SetConversionRequestView(request)
-                            .SetOptions({.explicit_conversion_choice = true})
-                            .Build();
+  const auto selected = ChoiceRequest(request, Choice::kReplaced);
   Segments committed = ChoiceSegments();
   FixChoice(&committed);
   rewriter->Finish(selected, committed);
@@ -960,14 +967,115 @@ TEST_F(UserSegmentHistoryRewriterTest, ContextualChoiceRequiresExactMatch) {
   miss(ChoiceSegments());
 }
 
+TEST_F(UserSegmentHistoryRewriterTest, RankChoicesByCommittedContext) {
+  ScopedClockMock clock(Clock::GetAbslTime());
+  auto rewriter = CreateUserSegmentHistoryRewriter();
+  rewriter->Clear();
+  const auto request = CreateConversionRequest();
+  const auto selected = ChoiceRequest(request, Choice::kReplaced);
+  const auto choose = [&](absl::string_view previous, absl::string_view value,
+                          uint64_t id) {
+    Segments committed = ChoiceSegments(previous, "きかい", value);
+    FixChoice(&committed);
+    committed.set_revert_id(id);
+    rewriter->Finish(selected, committed);
+    clock->Advance(absl::Seconds(1));
+  };
+  const auto convert = [&](absl::string_view previous) {
+    Segments probe = ChoiceSegments(previous, "きかい", "奇怪");
+    for (const char* value : {"機械", "機会"}) {
+      auto* other = probe.mutable_conversion_segment(0)->add_candidate();
+      other->key = other->content_key = "きかい";
+      other->value = other->content_value = value;
+    }
+    rewriter->Rewrite(request, &probe);
+    return probe;
+  };
+
+  choose("貴重な", "機会", 1);
+  choose("精密な", "機械", 2);
+  // The newer choice wins without context, but not in the first context.
+  Segments first = convert("貴重な");
+  ASSERT_EQ(first.conversion_segment(0).candidate(0).value, "機会");
+  EXPECT_TRUE(first.MatchesContextualChoice());
+  Segments second = convert("精密な");
+  EXPECT_EQ(second.conversion_segment(0).candidate(0).value, "機械");
+  EXPECT_TRUE(second.MatchesContextualChoice());
+  Segments alone = convert("");
+  EXPECT_EQ(alone.conversion_segment(0).candidate(0).value, "機械");
+  EXPECT_FALSE(alone.MatchesContextualChoice());
+
+  ASSERT_TRUE(rewriter->ClearHistoryEntry(first, 1, 0));
+  Segments cleared = convert("貴重な");
+  EXPECT_EQ(cleared.conversion_segment(0).candidate(0).value, "機械");
+  EXPECT_FALSE(cleared.MatchesContextualChoice());
+  EXPECT_TRUE(convert("精密な").MatchesContextualChoice());
+}
+
+TEST_F(UserSegmentHistoryRewriterTest, AcceptedDefaultOnlyKeepsItsOwnLead) {
+  auto rewriter = CreateUserSegmentHistoryRewriter();
+  rewriter->Clear();
+  const auto request = CreateConversionRequest();
+  const auto accepted = ChoiceRequest(request, Choice::kAccepted);
+  const auto selected = ChoiceRequest(request, Choice::kReplaced);
+  const auto convert = [&](absl::string_view previous,
+                           absl::string_view top = "機会") {
+    Segments probe = ChoiceSegments(previous, "きかい", top);
+    for (const char* value : {"機械", "機会"}) {
+      if (top == value) continue;
+      auto* other = probe.mutable_conversion_segment(0)->add_candidate();
+      other->key = other->content_key = "きかい";
+      other->value = other->content_value = value;
+    }
+    rewriter->Rewrite(request, &probe);
+    return probe;
+  };
+  Segments original = ChoiceSegments("貴重な");
+  original.mutable_conversion_segment(0)->set_segment_type(
+      Segment::FIXED_VALUE);
+  original.set_revert_id(1);
+  rewriter->Finish(accepted, original);
+
+  Segments replacement = ChoiceSegments("精密な", "きかい", "機械");
+  FixChoice(&replacement);
+  rewriter->Finish(selected, replacement);
+
+  Segments kept = convert("貴重な");
+  EXPECT_EQ(kept.conversion_segment(0).candidate(0).value, "機会");
+  EXPECT_FALSE(kept.MatchesContextualChoice());
+  Segments other = convert("精密な");
+  EXPECT_EQ(other.conversion_segment(0).candidate(0).value, "機械");
+  EXPECT_TRUE(other.MatchesContextualChoice());
+  EXPECT_EQ(convert("").conversion_segment(0).candidate(0).value, "機械");
+  Segments different = convert("貴重な", "奇怪");
+  EXPECT_EQ(different.conversion_segment(0).candidate(0).value, "機械");
+
+  ASSERT_TRUE(rewriter->ClearHistoryEntry(kept, 1, 0));
+  EXPECT_EQ(convert("貴重な").segment(1).candidate(0).value, "機械");
+  EXPECT_TRUE(convert("精密な").MatchesContextualChoice());
+
+  original.set_revert_id(2);
+  rewriter->Finish(accepted, original);
+  EXPECT_EQ(convert("貴重な").segment(1).candidate(0).value, "機会");
+  rewriter->Revert(original, /*revert_all=*/true);
+  EXPECT_EQ(convert("貴重な").segment(1).candidate(0).value, "機械");
+
+  original.set_revert_id(3);
+  rewriter->Finish(accepted, original);
+  replacement = ChoiceSegments("貴重な", "きかい", "機械");
+  FixChoice(&replacement);
+  replacement.set_revert_id(4);
+  rewriter->Finish(selected, replacement);
+  Segments changed = convert("貴重な");
+  EXPECT_EQ(changed.conversion_segment(0).candidate(0).value, "機械");
+  EXPECT_TRUE(changed.MatchesContextualChoice());
+}
+
 TEST_F(UserSegmentHistoryRewriterTest, ContextualChoiceFollowsLatestSelection) {
   auto rewriter = CreateUserSegmentHistoryRewriter();
   rewriter->Clear();
   const auto request = CreateConversionRequest();
-  const auto selected = ConversionRequestBuilder()
-                            .SetConversionRequestView(request)
-                            .SetOptions({.explicit_conversion_choice = true})
-                            .Build();
+  const auto selected = ChoiceRequest(request, Choice::kReplaced);
   // Neither commit nor lookup can enumerate the competing spelling.
   const auto commit = [&](absl::string_view value, uint64_t id) {
     Segments segments = ChoiceSegments("新しい", "きかい", value);
@@ -1035,11 +1143,8 @@ TEST_F(UserSegmentHistoryRewriterTest, ContextualChoiceRejectsTruncatedText) {
   for (bool truncate_at_commit : {false, true}) {
     SCOPED_TRACE(truncate_at_commit);
     rewriter->Clear();
-    const auto selected =
-        ConversionRequestBuilder()
-            .SetConversionRequestView(truncate_at_commit ? truncated : request)
-            .SetOptions({.explicit_conversion_choice = true})
-            .Build();
+    const auto selected = ChoiceRequest(
+        truncate_at_commit ? truncated : request, Choice::kReplaced);
     Segments committed = ChoiceSegments();
     FixChoice(&committed);
     rewriter->Finish(selected, committed);
@@ -1059,10 +1164,7 @@ TEST_F(UserSegmentHistoryRewriterTest, ContextualChoiceRejectsTruncatedText) {
 TEST_F(UserSegmentHistoryRewriterTest, ContextualChoiceRequiresEligibleCommit) {
   auto rewriter = CreateUserSegmentHistoryRewriter();
   const auto request = CreateConversionRequest();
-  const auto selected = ConversionRequestBuilder()
-                            .SetConversionRequestView(request)
-                            .SetOptions({.explicit_conversion_choice = true})
-                            .Build();
+  const auto selected = ChoiceRequest(request, Choice::kReplaced);
   const auto check = [&](Segments committed, const ConversionRequest& commit,
                          Segments probe) {
     rewriter->Clear();

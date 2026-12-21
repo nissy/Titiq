@@ -238,7 +238,7 @@ Space の変換を成立させる。文字・Delete・Esc もこの順を通る�
 | `ZenzCheckWaitEndsAtItsLimit` | Enter で無応答を待ち続けず「あいうえお」を確定し、待機を終える。テストの1秒は検査上の上限で、補正の期限とは異なる |
 | `ZenzVerifyOnSpaceKeyWhileWaitingActsOnConversion`・`ZenzVerifyOnSpaceSubmitWhileWaitingCommitsTheConversion` | オフで Space 直後に Enter でも欄外の確定でも「藍上尾」。遅い通知で確定が増えない |
 | `StaleCandidateWhileSpaceCheckIsPending` | 古い候補通知が届いても「会議」を確定・学習し、取り消しでその学習が戻る |
-| `zenz_enter_while_checking_commits_the_checked_text`・`zenz_shift_letter_while_checking_commits_the_checked_text` | どちらも「肩がこる」を確定する。Enter 後の「今日」だけが未確定。Shift＋英字では「T」が続く |
+| `zenz_enter_while_checking_commits_the_checked_text`・`zenz_shift_letter_while_checking_commits_the_checked_text` | どちらも「肩が痛い」を確定する。Enter 後の「今日」だけが未確定。Shift＋英字では「T」が続く |
 
 ## 失敗と復旧
 

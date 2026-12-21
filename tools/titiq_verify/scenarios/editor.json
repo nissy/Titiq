@@ -711,15 +711,15 @@
   },
   {
     "name": "zenz_live_text_waits_for_the_check",
-    "description": "Live conversion shows only words Zenz has checked, and the kana typed after them: on the way to 肩がこる the text never goes back to kana (かたがこる), and a text Zenz agrees with (今日はいい天気) is shown as Mozc wrote it. 方 is shown on the way, as Zenz takes it for かた alone. Skipped when the runtime assets are not staged.",
+    "description": "Live conversion shows only words Zenz has checked, and the kana typed after them: on the way to 肩が痛い the text never goes back to kana (かたがいたい), and a text Zenz agrees with (今日はいい天気) is shown as Mozc wrote it. 方 is shown on the way, as Zenz takes it for かた alone. Skipped when the runtime assets are not staged.",
     "requires": ["zenz"],
     "config": {"zenz": true, "live_conversion": true},
     "steps": [
-      {"type": "katagakoru"},
+      {"type": "katagaitai"},
       {"wait_zenz": 15},
-      {"check": {"zenz_settled": true, "marked": "肩がこる", "never_marked": "かたがこる"}, "label": "checked text only"},
+      {"check": {"zenz_settled": true, "marked": "肩が痛い", "never_marked": "かたがいたい"}, "label": "checked text only"},
       {"key": "Enter"},
-      {"check": {"text_suffix": "肩がこる"}, "label": "committed"},
+      {"check": {"text_suffix": "肩が痛い"}, "label": "committed"},
       {"type": "kyouhaiitenki"},
       {"wait_zenz": 15},
       {"check": {"zenz_settled": true, "marked": "今日はいい天気"}, "label": "Mozc's text when Zenz agrees"},
@@ -771,44 +771,44 @@
   },
   {
     "name": "zenz_live_text_keys_while_checking",
-    "description": "Keys typed after a checked live text show at once on it and none is lost: かたが is checked as 方が, こる follows it as typed, and the whole is checked again into 肩がこる. Skipped when the runtime assets are not staged.",
+    "description": "Keys typed after a checked live text show at once on it and none is lost: かたが is checked as 方が, いたい follows it as typed, and the whole is checked again into 肩が痛い. Skipped when the runtime assets are not staged.",
     "requires": ["zenz"],
     "config": {"zenz": true, "live_conversion": true},
     "steps": [
       {"hold_zenz": "かたが"},
       {"type": "kataga", "fast": true},
       {"wait_zenz_held": 15},
-      {"type": "koru", "fast": true},
+      {"type": "itai", "fast": true},
       {"wait_zenz": 15},
-      {"check": {"zenz_held_until_key": true, "zenz_settled": true, "marked": "肩がこる", "marked_seen": "方がこ"}, "label": "after the keys"},
+      {"check": {"zenz_held_until_key": true, "zenz_settled": true, "marked": "肩が痛い", "marked_seen": "方がい"}, "label": "after the keys"},
       {"key": "Enter"},
-      {"check": {"text_suffix": "肩がこる"}, "label": "committed"}
+      {"check": {"text_suffix": "肩が痛い"}, "label": "committed"}
     ]
   },
   {
     "name": "zenz_turned_down_change_is_not_made_again",
-    "description": "Ctrl+Delete on Zenz's 肩がこる brings back Mozc's 方がこる, with no list; Enter commits it: Zenz does not make that change again, in another sentence too (最近方がこる), with other text before it. Without the turn-down Zenz makes it there (最近肩がこる). Skipped when the runtime assets are not staged.",
+    "description": "Ctrl+Delete on Zenz's 肩が痛い brings back Mozc's 方が痛い, with no list; Enter commits it: Zenz does not make that change again, in another sentence too (最近方が痛い), with other text before it. Without the turn-down Zenz makes it there (最近肩が痛い). Skipped when the runtime assets are not staged.",
     "requires": ["zenz"],
     "config": {"zenz": true, "live_conversion": true},
     "steps": [
       {"insert": "今日は朝から晴れていて、駅までの道を歩きながら次の旅行の計画を考えていた。\n"},
-      {"type": "saikinnkatagakoru"},
+      {"type": "saikinnkatagaitai"},
       {"wait_zenz": 15},
-      {"check": {"zenz_settled": true, "marked": "最近肩がこる"}, "label": "before the turn-down"},
+      {"check": {"zenz_settled": true, "marked": "最近肩が痛い"}, "label": "before the turn-down"},
       {"key": "Escape"},
       {"key": "Escape"},
-      {"type": "katagakoru"},
+      {"type": "katagaitai"},
       {"wait_zenz": 15},
-      {"check": {"marked": "肩がこる", "status_tag": false}, "label": "Zenz's fix"},
+      {"check": {"zenz_reason": "zenz_live_fixed", "marked": "肩が痛い", "status_tag": false}, "label": "Zenz's fix"},
       {"key": "Ctrl+Delete"},
-      {"check": {"marked": "方がこる", "list": false, "status_tag": false}, "label": "Ctrl+Delete brings back Mozc's text"},
+      {"check": {"marked": "方が痛い", "list": false, "status_tag": false}, "label": "Ctrl+Delete brings back Mozc's text"},
       {"key": "Enter"},
-      {"check": {"text_suffix": "方がこる"}, "label": "committed"},
+      {"check": {"text_suffix": "方が痛い"}, "label": "committed"},
       {"key": "Enter"},
       {"insert": "今日は朝から晴れていて、駅までの道を歩きながら次の旅行の計画を考えていた。\n"},
-      {"type": "saikinnkatagakoru"},
+      {"type": "saikinnkatagaitai"},
       {"wait_zenz": 15},
-      {"check": {"zenz_settled": true, "marked": "最近方がこる", "never_marked": "最近肩がこる"}, "label": "not made again in another sentence"},
+      {"check": {"zenz_settled": true, "marked": "最近方が痛い", "never_marked": "最近肩が痛い"}, "label": "not made again in another sentence"},
       {"key": "Enter"}
     ]
   },
@@ -818,13 +818,13 @@
     "requires": ["zenz"],
     "config": {"zenz": true, "live_conversion": true},
     "steps": [
-      {"hold_zenz": "かたがこる"},
-      {"type": "katagakoru", "fast": true},
+      {"hold_zenz": "かたがいたい"},
+      {"type": "katagaitai", "fast": true},
       {"wait_zenz_held": 15},
       {"key": "Enter", "fast": true},
       {"type": "kyou", "fast": true},
       {"wait_zenz": 15},
-      {"check": {"zenz_held_until_key": true, "text": "肩がこる今日", "marked": "今日"}, "label": "committed the checked text, keys after it arrive"},
+      {"check": {"zenz_held_until_key": true, "text": "肩が痛い今日", "marked": "今日"}, "label": "committed the checked text, keys after it arrive"},
       {"key": "Enter"}
     ]
   },
@@ -834,12 +834,12 @@
     "requires": ["zenz"],
     "config": {"zenz": true, "live_conversion": true},
     "steps": [
-      {"hold_zenz": "かたがこる"},
-      {"type": "katagakoru", "fast": true},
+      {"hold_zenz": "かたがいたい"},
+      {"type": "katagaitai", "fast": true},
       {"wait_zenz_held": 15},
       {"key": "Shift+t", "fast": true},
       {"wait_zenz": 15},
-      {"check": {"zenz_held_until_key": true, "text_suffix": "肩がこるT"}, "label": "committed the checked text, then the letter"},
+      {"check": {"zenz_held_until_key": true, "text_suffix": "肩が痛いT"}, "label": "committed the checked text, then the letter"},
       {"key": "Enter"}
     ]
   },
@@ -914,6 +914,73 @@
       {"key": "Space"},
       {"check": {"list": true}, "label": "Space opens the candidates"},
       {"key": "Escape"}, {"key": "Escape"}
+    ]
+  },
+  {
+    "name": "calendar_boundary_space",
+    "description": "Space separates today from the following regular closing day.",
+    "config": {"zenz": false, "live_conversion": false},
+    "steps": [
+      {"type": "kyouteikyuubi"},
+      {"key": "Space"},
+      {"check": {"marked": "今日定休日"}, "label": "converted"},
+      {"key": "Enter"},
+      {"check": {"text": "今日定休日", "marked": ""}, "label": "committed"}
+    ]
+  },
+  {
+    "name": "calendar_boundary_live",
+    "description": "Extending the reading changes today's payday to a slight increase in supply without committing the prefix.",
+    "config": {"zenz": false, "live_conversion": true},
+    "steps": [
+      {"type": "kyoukyuuryoubi"},
+      {"check": {"marked": "今日給料日"}, "label": "payday"},
+      {"type": "zou"},
+      {"check": {"marked": "供給量微増"}, "label": "longer reading"},
+      {"key": "Enter"},
+      {"check": {"text": "供給量微増", "marked": ""}, "label": "committed"}
+    ]
+  },
+  {
+    "name": "zenz_calendar_boundary_space",
+    "description": "A proposed supply prefix cannot displace the full date phrase with final punctuation.",
+    "config": {"zenz": true, "live_conversion": false, "direct_commit": false},
+    "zenz_response": {"target": "今日給料日！", "prefer": "供"},
+    "steps": [
+      {"type": "kyoukyuuryoubi"},
+      {"key": "Shift+1"},
+      {"key": "Space"},
+      {"wait_zenz": 2},
+      {"check": {"zenz_settled": true, "zenz_reason": "zenz_verify_mozc_stands", "marked": "今日給料日！"}, "label": "converted"},
+      {"key": "Enter"},
+      {"check": {"text": "今日給料日！", "marked": ""}, "label": "committed"}
+    ]
+  },
+  {
+    "name": "zenz_keep_particle_live",
+    "description": "A proposed katakana spelling must not absorb the particle after the noun for height.",
+    "config": {"zenz": true, "live_conversion": true},
+    "zenz_response": {"target": "背がずいぶん高い", "prefer": "セ"},
+    "steps": [
+      {"type": "segazuibunntakai"},
+      {"wait_zenz": 2},
+      {"check": {"zenz_settled": true, "zenz_reason": "zenz_verify_mozc_stands", "marked": "背がずいぶん高い"}, "label": "live"},
+      {"key": "Enter"},
+      {"check": {"text": "背がずいぶん高い", "marked": ""}, "label": "committed"}
+    ]
+  },
+  {
+    "name": "zenz_keep_prefix_space",
+    "description": "A single katakana character must not replace the negative prefix of an existing term.",
+    "config": {"zenz": true, "live_conversion": false},
+    "zenz_response": {"target": "未入力の文字を", "prefer": "ミ"},
+    "steps": [
+      {"type": "minyuuryokunomoziwo"},
+      {"key": "Space"},
+      {"wait_zenz": 2},
+      {"check": {"zenz_settled": true, "zenz_reason": "zenz_verify_mozc_stands", "marked": "未入力の文字を"}, "label": "converted"},
+      {"key": "Enter"},
+      {"check": {"text": "未入力の文字を", "marked": ""}, "label": "committed"}
     ]
   },
   {
@@ -992,58 +1059,58 @@
     "name": "zenz_timing_live_reply",
     "description": "An immediate score changes the text during live typing. Enter commits the displayed text.",
     "config": {"zenz": true, "live_conversion": true},
-    "zenz_response": {"target": "方がこる", "prefer": "肩"},
+    "zenz_response": {"target": "方が痛い", "prefer": "肩"},
     "steps": [
-      {"type": "katagakoru"},
+      {"type": "katagaitai"},
       {"wait_zenz": 2},
-      {"check": {"zenz_settled": true, "zenz_reason": "zenz_live_fixed", "marked": "肩がこる", "layout": true}, "label": "displayed"},
+      {"check": {"zenz_settled": true, "zenz_reason": "zenz_live_fixed", "marked": "肩が痛い", "layout": true}, "label": "displayed"},
       {"capture": "displayed"},
       {"key": "Enter"},
-      {"check": {"text": "肩がこる", "marked": ""}, "label": "committed"}
+      {"check": {"text": "肩が痛い", "marked": ""}, "label": "committed"}
     ]
   },
   {
     "name": "zenz_timing_live_timeout",
     "description": "The normal deadline restores the initial conversion during live typing. Enter commits the displayed text.",
     "config": {"zenz": true, "live_conversion": true},
-    "zenz_response": {"target": "方がこる", "wait_for_cancel": true},
+    "zenz_response": {"target": "方が痛い", "wait_for_cancel": true},
     "steps": [
-      {"type": "katagakoru"},
+      {"type": "katagaitai"},
       {"wait_zenz": 2},
-      {"check": {"zenz_settled": false, "zenz_reason": "zenz_hold_timeout", "marked": "方がこる", "layout": true}, "label": "displayed"},
+      {"check": {"zenz_settled": false, "zenz_reason": "zenz_hold_timeout", "marked": "方が痛い", "layout": true}, "label": "displayed"},
       {"capture": "displayed"},
       {"key": "Enter"},
-      {"check": {"text": "方がこる", "marked": ""}, "label": "committed"}
+      {"check": {"text": "方が痛い", "marked": ""}, "label": "committed"}
     ]
   },
   {
     "name": "zenz_timing_space_reply",
     "description": "An immediate score changes the text during Space with live conversion off. Enter commits the displayed text.",
     "config": {"zenz": true, "live_conversion": false},
-    "zenz_response": {"target": "方がこる", "prefer": "肩"},
+    "zenz_response": {"target": "方が痛い", "prefer": "肩"},
     "steps": [
-      {"type": "katagakoru"},
+      {"type": "katagaitai"},
       {"key": "Space"},
       {"wait_zenz": 2},
-      {"check": {"zenz_settled": true, "zenz_reason": "zenz_verify_space_fixed", "marked": "肩がこる", "layout": true}, "label": "displayed"},
+      {"check": {"zenz_settled": true, "zenz_reason": "zenz_verify_space_fixed", "marked": "肩が痛い", "layout": true}, "label": "displayed"},
       {"capture": "displayed"},
       {"key": "Enter"},
-      {"check": {"text": "肩がこる", "marked": ""}, "label": "committed"}
+      {"check": {"text": "肩が痛い", "marked": ""}, "label": "committed"}
     ]
   },
   {
     "name": "zenz_timing_space_timeout",
     "description": "The normal deadline restores the initial conversion during Space with live conversion off. Enter commits the displayed text.",
     "config": {"zenz": true, "live_conversion": false},
-    "zenz_response": {"target": "方がこる", "wait_for_cancel": true},
+    "zenz_response": {"target": "方が痛い", "wait_for_cancel": true},
     "steps": [
-      {"type": "katagakoru"},
+      {"type": "katagaitai"},
       {"key": "Space"},
       {"wait_zenz": 2},
-      {"check": {"zenz_settled": false, "zenz_reason": "zenz_verify_space_timeout", "marked": "方がこる", "layout": true}, "label": "displayed"},
+      {"check": {"zenz_settled": false, "zenz_reason": "zenz_verify_space_timeout", "marked": "方が痛い", "layout": true}, "label": "displayed"},
       {"capture": "displayed"},
       {"key": "Enter"},
-      {"check": {"text": "方がこる", "marked": ""}, "label": "committed"}
+      {"check": {"text": "方が痛い", "marked": ""}, "label": "committed"}
     ]
   },
   {
@@ -1051,19 +1118,19 @@
     "description": "The selection stays unchanged until Space starts verification. An immediate reply corrects the conversion and Enter commits it.",
     "config": {"zenz": true},
     "variants": {"live_on": {"live_conversion": true}, "live_off": {"live_conversion": false}},
-    "zenz_response": {"target": "方がこる", "prefer": "肩"},
+    "zenz_response": {"target": "方が痛い", "prefer": "肩"},
     "steps": [
-      {"insert": "方がこる"},
+      {"insert": "方が痛い"},
       {"select": 4},
       {"key": "Kana", "fast": true},
       {"key": "Kana"},
-      {"check": {"text": "方がこる", "marked": "方がこる", "never_marked": "肩がこる", "list": false, "zenz_reason": ""}, "label": "no verification before Space"},
+      {"check": {"text": "方が痛い", "marked": "方が痛い", "never_marked": "肩が痛い", "list": false, "zenz_reason": ""}, "label": "no verification before Space"},
       {"key": "Space"},
       {"wait_zenz": 2},
-      {"check": {"zenz_settled": true, "zenz_reason": "zenz_verify_space_fixed", "marked": "肩がこる", "list": true, "layout": true}, "label": "Space shows the corrected conversion and candidates"},
+      {"check": {"zenz_settled": true, "zenz_reason": "zenz_verify_space_fixed", "marked": "肩が痛い", "list": true, "layout": true}, "label": "Space shows the corrected conversion and candidates"},
       {"capture": "displayed"},
       {"key": "Enter"},
-      {"check": {"text": "肩がこる", "marked": ""}, "label": "committed"}
+      {"check": {"text": "肩が痛い", "marked": ""}, "label": "committed"}
     ]
   },
   {
@@ -1071,60 +1138,60 @@
     "description": "Verification starts on Space. At the deadline the initial conversion and candidates appear and Enter commits the displayed text.",
     "config": {"zenz": true},
     "variants": {"live_on": {"live_conversion": true}, "live_off": {"live_conversion": false}},
-    "zenz_response": {"target": "方がこる", "wait_for_cancel": true},
+    "zenz_response": {"target": "方が痛い", "wait_for_cancel": true},
     "steps": [
-      {"insert": "方がこる"},
+      {"insert": "方が痛い"},
       {"select": 4},
       {"key": "Kana", "fast": true},
       {"key": "Kana"},
-      {"check": {"text": "方がこる", "marked": "方がこる", "list": false, "zenz_reason": ""}, "label": "no verification or timeout before Space"},
+      {"check": {"text": "方が痛い", "marked": "方が痛い", "list": false, "zenz_reason": ""}, "label": "no verification or timeout before Space"},
       {"key": "Space"},
       {"wait_zenz": 2},
-      {"check": {"zenz_settled": false, "zenz_reason": "zenz_verify_space_timeout", "marked": "方がこる", "list": true, "layout": true}, "label": "Space shows the initial conversion and candidates after timeout"},
+      {"check": {"zenz_settled": false, "zenz_reason": "zenz_verify_space_timeout", "marked": "方が痛い", "list": true, "layout": true}, "label": "Space shows the initial conversion and candidates after timeout"},
       {"capture": "displayed"},
       {"key": "Enter"},
-      {"check": {"text": "方がこる", "marked": ""}, "label": "committed"}
+      {"check": {"text": "方が痛い", "marked": ""}, "label": "committed"}
     ]
   },
   {
     "name": "zenz_verify_fixes_live_text",
-    "description": "Zenz checks Mozc's live conversion and fixes it along Mozc's own paths: 方がこる becomes 肩がこる in the live text; Space opens the candidates of the fix with the fix chosen and Mozc's word next, as on any text; the next Space picks Mozc's word, and Enter commits it. Zenz keeps no turn-down of it; Mozc learns the word as from any pick, and Zenz leaves a word the user chose, so the next 方がこる stays. Skipped when the runtime assets are not staged.",
+    "description": "Zenz checks Mozc's live conversion and fixes it along Mozc's own paths: 方が痛い becomes 肩が痛い in the live text; Space opens the candidates of the fix with the fix chosen and Mozc's word next, as on any text; the next Space picks Mozc's word, and Enter commits it. Zenz keeps no turn-down of it; Mozc learns the word as from any pick, and Zenz leaves a word the user chose, so the next 方が痛い stays. Skipped when the runtime assets are not staged.",
     "requires": ["zenz"],
     "config": {"zenz": true, "live_conversion": true},
     "steps": [
-      {"type": "katagakoru"},
+      {"type": "katagaitai"},
       {"wait_zenz": 15},
-      {"check": {"zenz_settled": true, "marked": "肩がこる", "layout": true}, "label": "after Zenz"},
+      {"check": {"zenz_settled": true, "zenz_reason": "zenz_live_fixed", "marked": "肩が痛い", "layout": true}, "label": "after Zenz"},
       {"capture": "after_zenz"},
       {"key": "Space"},
-      {"check": {"marked": "肩がこる", "focused": "肩が", "candidates_start": ["肩が", "方が"], "status_tag": false}, "label": "Space opens the candidates of the fix, the fix chosen"},
+      {"check": {"marked": "肩が痛い", "focused": "肩が", "candidates_start": ["肩が", "方が"], "status_tag": false}, "label": "Space opens the candidates of the fix, the fix chosen"},
       {"capture": "space"},
       {"key": "Space"},
-      {"check": {"marked": "方がこる", "focused": "方が"}, "label": "the next Space: Mozc's word"},
+      {"check": {"marked": "方が痛い", "focused": "方が"}, "label": "the next Space: Mozc's word"},
       {"capture": "second_space"},
       {"key": "Enter"},
-      {"check": {"text_suffix": "方がこる"}, "label": "Mozc's word picked from the list"},
-      {"type": "katagakoru"},
+      {"check": {"text_suffix": "方が痛い"}, "label": "Mozc's word picked from the list"},
+      {"type": "katagaitai"},
       {"wait_zenz": 15},
-      {"check": {"zenz_settled": true, "marked": "方がこる"}, "label": "Mozc learned the pick; Zenz leaves it"},
+      {"check": {"zenz_settled": true, "marked": "方が痛い"}, "label": "Mozc learned the pick; Zenz leaves it"},
       {"key": "Enter"},
-      {"check": {"text_suffix": "方がこる方がこる"}, "label": "committed"}
+      {"check": {"text_suffix": "方が痛い方が痛い"}, "label": "committed"}
     ]
   },
   {
     "name": "zenz_verify_fixes_on_space",
-    "description": "With live conversion off, Space has Zenz check Mozc's conversion before it is shown: katagakoru converts to 肩がこる, not 方がこる; Enter commits it. Skipped when the runtime assets are not staged.",
+    "description": "With live conversion off, Space has Zenz check Mozc's conversion before it is shown: katagaitai converts to 肩が痛い, not 方が痛い; Enter commits it. Skipped when the runtime assets are not staged.",
     "requires": ["zenz"],
     "config": {"zenz": true, "live_conversion": false},
     "steps": [
-      {"type": "katagakoru"},
-      {"check": {"marked": "かたがこる"}, "label": "composition"},
+      {"type": "katagaitai"},
+      {"check": {"marked": "かたがいたい"}, "label": "composition"},
       {"key": "Space"},
       {"wait_zenz": 15},
-      {"check": {"zenz_settled": true, "marked": "肩がこる", "layout": true}, "label": "after Space"},
+      {"check": {"zenz_settled": true, "zenz_reason": "zenz_verify_space_fixed", "marked": "肩が痛い", "layout": true}, "label": "after Space"},
       {"capture": "space"},
       {"key": "Enter"},
-      {"check": {"text_suffix": "肩がこる"}, "label": "committed"}
+      {"check": {"text_suffix": "肩が痛い"}, "label": "committed"}
     ]
   },
   {
@@ -1145,20 +1212,20 @@
   },
   {
     "name": "zenz_checks_the_reconversion",
-    "description": "Two Kana presses mark 方がこる as selected. Space starts the Zenz check, opens the candidates with 肩がこる and Enter commits it in place. Skipped when the runtime assets are not staged.",
+    "description": "Two Kana presses mark 方が痛い as selected. Space starts the Zenz check, opens the candidates with 肩が痛い and Enter commits it in place. Skipped when the runtime assets are not staged.",
     "requires": ["zenz"],
     "config": {"zenz": true, "live_conversion": true},
     "steps": [
-      {"insert": "方がこる"},
+      {"insert": "方が痛い"},
       {"select": 4},
       {"key": "Kana", "fast": true},
       {"key": "Kana"},
-      {"check": {"text": "方がこる", "marked": "方がこる", "never_marked": "肩がこる", "list": false, "zenz_reason": ""}, "label": "only the original text is marked"},
+      {"check": {"text": "方が痛い", "marked": "方が痛い", "never_marked": "肩が痛い", "list": false, "zenz_reason": ""}, "label": "only the original text is marked"},
       {"key": "Space"},
       {"wait_zenz": 15},
-      {"check": {"zenz_settled": true, "marked": "肩がこる", "list": true}, "label": "reconverted"},
+      {"check": {"zenz_settled": true, "zenz_reason": "zenz_verify_space_fixed", "marked": "肩が痛い", "list": true}, "label": "reconverted"},
       {"key": "Enter"},
-      {"check": {"text": "肩がこる", "marked": ""}, "label": "committed"}
+      {"check": {"text": "肩が痛い", "marked": ""}, "label": "committed"}
     ]
   },
   {

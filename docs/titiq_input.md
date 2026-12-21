@@ -15,10 +15,18 @@ immediately preceding committed spelling and reading of the new word.
 Only the latest explicit replacement for that pair is protected. Undoing the
 commit restores the previous choice unless it was deleted. If the app supplies
 preceding text, it must end with the entire preceding spelling.
-The spelling must be first both at history lookup and before AI correction. The rule
-does not rerank candidates. It excludes missing context, consecutive identical
-readings, predictions and older learning records without an explicit choice.
-See `OnlyCommittedReplacementRecordsContext` and
+The spelling must be first both at history lookup and before AI correction. This
+protection excludes missing context, consecutive identical readings, predictions
+and older learning records without an explicit choice.
+
+For [#140](https://github.com/nissy/Titiq/issues/140), an explicit replacement
+breaks ties for the highest history score before recency. Accepting the first
+candidate records a separate preference for that context. With no explicit
+replacement on record, this preference can retain the original first candidate
+when another context would displace it. It cannot promote a different spelling
+or grant AI protection. Both preferences follow history deletion and undo.
+Accepting the first candidate alone does not enable the history deletion menu.
+See `ClassifyCommittedConversionChoice` and
 `ContextualChoiceRequiresExactMatch`.
 
 Use the state **before** the key. A suggestion shown automatically still
@@ -838,8 +846,29 @@ Start in [session.cc](../src/session/session.cc).
   the ending must be preserved and tagged as a geographic suffix on at
   least one path (いりなか駅 vs 入中 + 駅). This check does not veto a
   correction into a phrase with kana, such as 秋田市 to 飽きたし. See
-  `SplitsPreferredCompound`, `zenz_compound_live`, `zenz_place_space` and
+  `ReplacesPreferredWord`, `zenz_compound_live`, `zenz_place_space` and
   `zenz_split_correction`.
+  A general noun beginning with a kanji numeral (一強他弱) also qualifies
+  if the proposed split retains the same leading numeral as a separate word.
+  Numeric prefixes written with digits and standalone numbers stay exempt.
+- **One-character katakana proposals.** The same cost comparison applies
+  to a single katakana noun spelling out the reading of a kanji. It covers
+  a noun prefix split from an unchanged stem (未入力 → ミ + 入力), and a
+  one-character common noun at the start of the lattice before a particle
+  and an adverb or conjugating word (背がずいぶん高い → セがずいぶん高い).
+  The check runs on an AI proposal, not when replaying a selected candidate.
+  See `zenz_keep_particle_live` and `zenz_keep_prefix_space`.
+- **Calendar boundaries.** For a single free conversion without history or
+  manual resizing, an independent date competing with a noun prefix gets a
+  small preference when a common noun ending in び (日) completes the
+  reading, optionally before punctuation. The following noun must have the
+  common noun tag on both its left and right sides. A different user entry
+  or cheaper noun for the same span prevents this preference. An AI suggestion that crosses
+  this boundary and leaves a more costly split with an isolated 日
+  (今日 | 給料日 → 供給量 | 日) is declined during the suggestion check.
+  Typing further recalculates the boundary (供給量 | 微増). See
+  `calendar_boundary_live`, `calendar_boundary_space` and
+  `zenz_calendar_boundary_space`.
 - **Kanji words in a check.** The conversions of a check take a
   `SurfacePrefixConstraint`. For a reading of eight characters or fewer
   without preceding text, `keep_kanji_words` makes `ImmutableConverter`

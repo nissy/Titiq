@@ -551,7 +551,94 @@ bool CollocationRewriter::Rewrite(const ConversionRequest& request,
     return false;
   }
 
-  return RewriteCollocation(segments);
+  if (RewriteCollocation(segments)) return true;
+  return request.request_type() == ConversionRequest::CONVERSION &&
+         !request.options().used_in_predictor_realtime_conversion &&
+         RewriteWholePhrase(segments);
+}
+
+// A collocation can be decoded as one segment, or the particle can be
+// included in the content of one candidate but not another. In those cases
+// compare the entire surface without recombining lower-ranked candidates.
+bool CollocationRewriter::RewriteWholePhrase(Segments* segments) const {
+  const size_t count = segments->conversion_segments_size();
+  if (count == 0 || count > 2 || segments->resized()) return false;
+
+  const auto eligible = [&](const Segment& segment,
+                            const converter::Candidate& row) {
+    using converter::Attribute;
+    constexpr uint32_t excluded =
+        Attribute::USER_DICTIONARY | Attribute::USER_SEGMENT_HISTORY_REWRITER |
+        Attribute::USER_HISTORY_PREDICTION | Attribute::RERANKED |
+        Attribute::NO_MODIFICATION | Attribute::COMMAND_CANDIDATE |
+        Attribute::SPELLING_CORRECTION | Attribute::TYPING_CORRECTION |
+        Attribute::TYPING_COMPLETION | Attribute::PARTIALLY_KEY_CONSUMED;
+    return row.key == segment.key() && !row.value.empty() &&
+           row.effective_converted_segment_count() == 1 &&
+           !(row.attributes & excluded) &&
+           !(row.ranking_constraints & converter::RankingConstraint::NO_TOP) &&
+           !IsName(row) && !suppression_filter_.Exists(row);
+  };
+  for (const Segment& segment : segments->conversion_segments()) {
+    if (segment.segment_type() != Segment::FREE ||
+        segment.candidates_size() == 0 || IsKeyUnknown(segment) ||
+        !eligible(segment, segment.candidate(0))) {
+      return false;
+    }
+  }
+
+  const auto matches = [&](size_t changed, absl::string_view value) {
+    if (count == 1) return collocation_filter_.Exists(value);
+    return collocation_filter_.Exists(
+        changed == 0 ? value
+                     : segments->conversion_segment(0).candidate(0).value,
+        changed == 1 ? value
+                     : segments->conversion_segment(1).candidate(0).value);
+  };
+  if (matches(0, segments->conversion_segment(0).candidate(0).value)) {
+    return false;
+  }
+
+  Segment* target = nullptr;
+  size_t winner = 0;
+  for (size_t i = 0; i < count; ++i) {
+    Segment* segment = segments->mutable_conversion_segment(i);
+    const auto& top = segment->candidate(0);
+    if (Util::GetScriptType(top.value) == Util::KATAKANA) continue;
+    const size_t limit = std::min(segment->candidates_size(), kCandidateSize);
+    for (size_t j = 1; j < limit; ++j) {
+      const auto& row = segment->candidate(j);
+      if (row.cost > top.cost + kMaxCostDiff || row.value == top.value ||
+          !eligible(*segment, row) ||
+          ContainsNumber(top.value) != ContainsNumber(row.value) ||
+          !matches(i, row.value)) {
+        continue;
+      }
+      // A phrase written entirely in hiragana also matches the raw reading.
+      // It is insufficient evidence to displace e.g. 霧がない in weather prose.
+      if (Util::IsScriptType(row.value, Util::HIRAGANA) &&
+          (count == 1 ||
+           Util::IsScriptType(
+               segments->conversion_segment(1 - i).candidate(0).value,
+               Util::HIRAGANA))) {
+        continue;
+      }
+      // Do not arbitrate between different matching expressions.
+      if (target != nullptr) {
+        if (target != segment || target->candidate(winner).value != row.value) {
+          return false;
+        }
+        continue;
+      }
+      target = segment;
+      winner = j;
+    }
+  }
+  if (!target) return false;
+  target->move_candidate(winner, 0);
+  target->mutable_candidate(0)->attributes |=
+      converter::Attribute::CONTEXT_SENSITIVE;
+  return true;
 }
 
 bool CollocationRewriter::IsName(const converter::Candidate& cand) const {

@@ -434,6 +434,68 @@ bool EndsWithStringView(absl::string_view text, absl::string_view suffix) {
          text.substr(text.size() - suffix.size()) == suffix;
 }
 
+bool IsOrdinaryCalendarNode(const Node& node) {
+  return node.node_type == Node::NOR_NODE && !node.constrained_prev &&
+         !(node.attributes & (Node::USER_DICTIONARY | Node::KEY_EXPANDED));
+}
+
+// Prefer an independent date over a homophonous noun prefix only when a
+// whole calendar noun follows, optionally with final punctuation.
+bool IsCalendarHead(const Node& day, const Lattice& lattice,
+                    const dictionary::PosMatcher& pos) {
+  return day.begin_pos == 0 && IsOrdinaryCalendarNode(day) &&
+         day.value != "日" && EndsWithStringView(day.value, "日") &&
+         pos.IsContentNoun(day.lid) && !pos.IsUniqueNoun(day.lid) &&
+         absl::c_any_of(lattice.begin_nodes(0), [&](const Node* head) {
+           return head->key == day.key && pos.IsNounPrefix(head->lid) &&
+                  IsOrdinaryCalendarNode(*head);
+         });
+}
+
+bool IsCalendarEvent(const Node& event, const Lattice& lattice,
+                     const dictionary::PosMatcher& pos) {
+  if (!IsOrdinaryCalendarNode(event) || !pos.IsGeneralNoun(event.lid) ||
+      event.lid != event.rid || event.key == "び" ||
+      !EndsWithStringView(event.key, "び") ||
+      !EndsWithStringView(event.value, "日")) {
+    return false;
+  }
+  // An uncommon calendar spelling (悪日) must not promote an unrelated
+  // noun with the same reading (あくび).
+  if (absl::c_any_of(lattice.begin_nodes(event.begin_pos),
+                     [&](const Node* other) {
+                       return other->end_pos == event.end_pos &&
+                              other->value != event.value &&
+                              ((other->attributes & Node::USER_DICTIONARY) ||
+                               (pos.IsContentNoun(other->lid) &&
+                                other->wcost < event.wcost));
+                     })) {
+    return false;
+  }
+  return event.end_pos == lattice.key().size() ||
+         absl::c_any_of(lattice.begin_nodes(event.end_pos),
+                        [&](const Node* tail) {
+                          return tail->end_pos == lattice.key().size() &&
+                                 pos.IsJapanesePunctuations(tail->lid);
+                        });
+}
+
+void PreferCalendarBoundary(const dictionary::PosMatcher& pos,
+                            Lattice* lattice) {
+  for (Node* day : lattice->begin_nodes(0)) {
+    if (day->end_pos < lattice->key().size() &&
+        IsCalendarHead(*day, *lattice, pos) &&
+        absl::c_any_of(
+            lattice->begin_nodes(day->end_pos),
+            [&](const Node* event) {
+              return IsCalendarEvent(*event, *lattice, pos);
+            })) {
+      constexpr int kCalendarBonus = 500;
+      day->wcost -= kCalendarBonus;
+    }
+  }
+}
+
 bool HasFunctionalPathInRange(const FunctionalReachability& reachable,
                               size_t begin_pos, size_t end_pos) {
   if (begin_pos >= reachable.size()) {
@@ -2609,12 +2671,45 @@ struct SurfacePrefixState {
 // the proposed neighbours on both sides, not the costs of two sentences.
 using PrefixPath = absl::Span<const std::pair<const Node*, int>>;
 
-bool SplitsPreferredCompound(const Node& word, PrefixPath path, const Node* eos,
-                             const dictionary::PosMatcher& pos,
-                             const Connector& connector) {
+// A single kana can be an intermediate step to an unrelated name. Only
+// compare when the rest of the original construction is still present.
+bool ReplacesKanjiWithKana(const Node& word, PrefixPath parts,
+                           PrefixPath following,
+                           const dictionary::PosMatcher& pos) {
+  const Node& kana = *parts.front().first;
+  if (parts.size() > 2 || Util::CharsLen(kana.value) != 1 ||
+      Util::GetScriptType(kana.value) != Util::KATAKANA ||
+      japanese_util::HiraganaToKatakana(kana.key) != kana.value ||
+      !pos.IsGeneralNoun(kana.lid) || kana.rid != kana.lid ||
+      ((word.attributes | kana.attributes) &
+       (Node::SPELLING_CORRECTION | Node::KEY_EXPANDED)) ||
+      Util::GetScriptType(word.value) != Util::KANJI) {
+    return false;
+  }
+  if (parts.size() == 2 && pos.IsNounPrefix(word.lid)) {
+    const Node& stem = *parts.back().first;
+    return pos.IsContentNoun(stem.lid) && stem.rid == word.rid &&
+           word.key == absl::StrCat(kana.key, stem.key) &&
+           Util::Utf8SubString(word.value, 1) == stem.value;
+  }
+  // Preserve a sentence-initial noun followed by a particle and a
+  // predicate. Leave standalone names and lists of notes alone.
+  return parts.size() == 1 && word.begin_pos == 0 && word.key == kana.key &&
+         word.lid == kana.lid && word.rid == kana.rid &&
+         Util::CharsLen(word.value) == 1 && following.size() >= 2 &&
+         pos.IsAcceptableParticleAtBeginOfSegment(following[0].first->lid) &&
+         (pos.IsAdverb(following[1].first->lid) ||
+          pos.IsContentWordWithConjugation(following[1].first->lid));
+}
+
+bool ReplacesPreferredWord(const Node& word, PrefixPath path, const Node* eos,
+                           const dictionary::PosMatcher& pos,
+                           const Connector& connector,
+                           absl::string_view numerals) {
   if (word.node_type != Node::NOR_NODE ||
       (word.attributes & Node::USER_DICTIONARY) ||
-      !pos.IsContentNoun(word.lid) || word.constrained_prev != nullptr) {
+      (!pos.IsContentNoun(word.lid) && !pos.IsNounPrefix(word.lid)) ||
+      word.constrained_prev != nullptr) {
     return false;
   }
   size_t first = 0;
@@ -2625,7 +2720,7 @@ bool SplitsPreferredCompound(const Node& word, PrefixPath path, const Node* eos,
   while (end < path.size() && path[end].first->end_pos <= word.end_pos) {
     ++end;
   }
-  if (end - first < 2 || path[first].first->begin_pos != word.begin_pos ||
+  if (end == first || path[first].first->begin_pos != word.begin_pos ||
       path[end - 1].first->end_pos != word.end_pos) {
     return false;
   }
@@ -2633,6 +2728,18 @@ bool SplitsPreferredCompound(const Node& word, PrefixPath path, const Node* eos,
   const Node* left = first == 0 ? word.prev : path[first - 1].first;
   const Node* right = end == path.size() ? eos : path[end].first;
   if (right->constrained_prev != nullptr) return false;
+
+  const bool kana = ReplacesKanjiWithKana(word, parts, path.subspan(end), pos);
+  if (!kana && (parts.size() < 2 || !pos.IsContentNoun(word.lid))) {
+    return false;
+  }
+  // Keep numeric formatting and counters independent of lexical compounds
+  // such as 一強他弱. The latter must retain the same leading numeral.
+  if (!numerals.empty() &&
+      (!pos.IsGeneralNoun(word.lid) || word.rid != word.lid ||
+       parts.front().first->value != numerals)) {
+    return false;
+  }
 
   // A place can be a misread phrase (秋田市 -> 飽きたし). Protect only
   // another spelling of the same place construction, not ordinary prose.
@@ -2655,7 +2762,8 @@ bool SplitsPreferredCompound(const Node& word, PrefixPath path, const Node* eos,
   for (const auto& [part, unused] : parts) {
     if (part->node_type != Node::NOR_NODE ||
         (part->attributes & Node::USER_DICTIONARY) ||
-        Util::GetScriptType(part->value) != Util::KANJI) {
+        (!(kana && part == parts.front().first) &&
+         Util::GetScriptType(part->value) != Util::KANJI)) {
       return false;
     }
     spelling += part->value;
@@ -2903,11 +3011,25 @@ SurfacePrefixOutcome ImmutableConverter::FixPathForSurfacePrefix(
     while (word != bos_node && word->begin_pos >= fixed_end) {
       word = word->prev;
     }
+    // A prefix can cross the boundary and strand the final 日 by itself
+    // (今日 | 給料日 -> 供給量 | 日). Only veto that more costly split.
+    if (history_key_size == 0 && path.size() >= 2 && word != bos_node &&
+        word->prev != bos_node && path.front().first->end_pos == fixed_end &&
+        fixed_end > word->begin_pos &&
+        path[1].first->end_pos == word->end_pos &&
+        path[1].first->value == "日" && best_cost > eos_node->cost &&
+        IsCalendarHead(*word->prev, *lattice, pos_matcher_) &&
+        IsCalendarEvent(*word, *lattice, pos_matcher_) &&
+        IsOrdinaryCalendarNode(*path.front().first) &&
+        IsOrdinaryCalendarNode(*path[1].first)) {
+      return SurfacePrefixOutcome::kKeptWord;
+    }
     absl::string_view numerals, suffix;
     if (word != bos_node && word->begin_pos >= history_key_size &&
-        !number_parts(word, &numerals, &suffix) &&
-        SplitsPreferredCompound(*word, path, lattice->eos_node(), pos_matcher_,
-                                connector_)) {
+        (!number_parts(word, &numerals, &suffix) ||
+         (!suffix.empty() && !HasAsciiDigit(prefix))) &&
+        ReplacesPreferredWord(*word, path, lattice->eos_node(), pos_matcher_,
+                              connector_, numerals)) {
       return SurfacePrefixOutcome::kKeptWord;
     }
   }
@@ -3219,6 +3341,10 @@ bool ImmutableConverter::MakeLattice(const ConversionOptions& options,
     // this automatic guard.
     if (options.request_type == RequestType::CONVERSION &&
         !segments->resized()) {
+      if (history_key.empty() && segments->segments_size() == 1 &&
+          segments->segment(0).segment_type() == Segment::FREE) {
+        PreferCalendarBoundary(pos_matcher_, lattice);
+      }
       ApplyShortCompoundSplitGuard(history_key, lattice);
     }
   }

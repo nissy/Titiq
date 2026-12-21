@@ -54,6 +54,7 @@ class CollocationFilter {
 
   static absl::StatusOr<CollocationFilter> Create(absl::string_view data);
 
+  bool Exists(absl::string_view phrase) const { return filter_.Exists(phrase); }
   bool Exists(absl::string_view left, absl::string_view right) const;
 
  private:
@@ -100,6 +101,7 @@ class CollocationRewriter : public RewriterInterface {
                               Segment* seg) const;
   bool RewriteUsingNextSegment(Segment* next_seg, Segment* seg) const;
   bool RewriteCollocation(Segments* segments) const;
+  bool RewriteWholePhrase(Segments* segments) const;
 
   const dictionary::PosMatcher pos_matcher_;
   const uint16_t first_name_id_;

@@ -2115,7 +2115,8 @@ TEST_F(EngineConverterTest, KeepLinkedNumberAndKanaOnFirstPageAfterFocusChange) 
   EXPECT_EQ(window.candidate(2).value(), "ニ");
 }
 
-TEST_F(EngineConverterTest, OnlyCommittedReplacementRecordsContext) {
+TEST_F(EngineConverterTest, ClassifyCommittedConversionChoice) {
+  using Choice = ConversionOptions::Choice;
   enum class Action {
     kDisplay,
     kInvalid,
@@ -2165,8 +2166,21 @@ TEST_F(EngineConverterTest, OnlyCommittedReplacementRecordsContext) {
           });
       EXPECT_CALL(*mock, FinishConversion(_, _))
           .WillOnce([&](const ConversionRequest& request, Segments*) {
-            EXPECT_EQ(request.options().explicit_conversion_choice,
-                      action == Action::kReplace);
+            const auto choice = request.options().conversion_choice;
+            switch (action) {
+              case Action::kDisplay:
+              case Action::kInvalid:
+              case Action::kFirst:
+                EXPECT_EQ(choice, Choice::kAccepted);
+                break;
+              case Action::kReplace:
+                EXPECT_EQ(choice, Choice::kReplaced);
+                break;
+              case Action::kChanged:
+              case Action::kPrivate:
+                EXPECT_EQ(choice, Choice::kNone);
+                break;
+            }
           });
       EXPECT_EQ(converter.Commit(*composer_, Context::default_instance()),
                 EngineConverterInterface::ConversionCommit::kCommitted);

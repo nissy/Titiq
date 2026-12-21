@@ -147,6 +147,8 @@ std::string StrJoinWithTabs(const Strings&... strings) {
   return absl::StrJoin({static_cast<absl::string_view>(strings)...}, "\t");
 }
 
+using Choice = ConversionOptions::Choice;
+
 class FeatureKey {
  public:
   FeatureKey(const Segments& segments, const PosMatcher& pos_matcher,
@@ -161,7 +163,8 @@ class FeatureKey {
                          absl::string_view base_value) const;
   std::string Left(absl::string_view base_key,
                    absl::string_view base_value) const;
-  std::string ChoiceKey(int id, const ConversionRequest* request) const;
+  std::string ChoiceKey(int id, const ConversionRequest* request,
+                        Choice kind) const;
   std::string Right(absl::string_view base_key,
                     absl::string_view base_value) const;
   std::string Current(absl::string_view base_key,
@@ -259,8 +262,8 @@ bool CouldRepeatReading(const Segments& segments) {
 
 // One slot per context, even when the previous winner is no longer in
 // the candidate list. Deletion has only the displayed segments.
-std::string FeatureKey::ChoiceKey(int id,
-                                  const ConversionRequest* request) const {
+std::string FeatureKey::ChoiceKey(int id, const ConversionRequest* request,
+                                  Choice kind) const {
   if (index_ != segments_.history_segments_size()) return "";
   const auto choice =
       request ? segments_.SingleChoiceAt(id) : segments_.FirstChoiceAt(id);
@@ -273,7 +276,9 @@ std::string FeatureKey::ChoiceKey(int id,
       !absl::EndsWith(request->context().preceding_text(), choice->previous)) {
     return "";
   }
-  return StrJoinWithTabs("LatestChoice", choice->reading, choice->previous);
+  return StrJoinWithTabs(
+      kind == Choice::kReplaced ? "LatestChoice" : "AcceptedTop",
+      choice->reading, choice->previous);
 }
 
 // The existing history file has fixed four-byte records.
@@ -595,10 +600,17 @@ void UserSegmentHistoryRewriter::RememberFirstCandidate(
     Insert(key, value, begin, end, force_insert, revert_entries);
   };
 
-  if (request.options().explicit_conversion_choice &&
-      !CouldRepeatReading(segments)) {
-    StoreRecord(fkey.ChoiceKey(0, &request), ChoiceRecord(all_value), all_value,
-                value_begin, value_end, revert_entries);
+  const Choice kind = request.options().conversion_choice;
+  if (kind != Choice::kNone && !CouldRepeatReading(segments)) {
+    const auto key = fkey.ChoiceKey(0, &request, kind);
+    if (!key.empty() &&
+        (kind == Choice::kReplaced ||
+         storage_
+             ->LookupAsString(fkey.ChoiceKey(0, &request, Choice::kReplaced))
+             .empty())) {
+      StoreRecord(key, ChoiceRecord(all_value), all_value, value_begin,
+                  value_end, revert_entries);
+    }
   }
 
   insert(fkey.LeftRight(all_key, all_value), all_value, value_begin, value_end);
@@ -942,6 +954,19 @@ bool UserSegmentHistoryRewriter::Rewrite(const ConversionRequest& request,
         converter::Attribute::BEST_CANDIDATE;
   }
 
+  const bool use_choice =
+      request.request_type() == ConversionRequest::CONVERSION &&
+      segments->conversion_segments_size() == 1 &&
+      segments->history_segments_size() > 0;
+  const auto matches_choice = [&](int index) {
+    const FeatureKey fkey(*segments, *pos_matcher_,
+                          segments->history_segments_size());
+    const auto key = fkey.ChoiceKey(index, &request, Choice::kReplaced);
+    if (key.empty()) return false;
+    const auto& row = segments->conversion_segment(0).candidate(index);
+    return storage_->LookupAsString(key) == ChoiceRecord(row.value);
+  };
+
   bool modified = false;
   for (size_t i = segments->history_segments_size();
        i < segments->segments_size(); ++i) {
@@ -994,7 +1019,38 @@ bool UserSegmentHistoryRewriter::Rewrite(const ConversionRequest& request,
 
     absl::c_stable_sort(scores, std::greater<ScoreCandidate>());
 
-    const std::string old_top_value = segment->candidate(0).value;
+    // Break ties before recency, without changing the score gap used by
+    // SortCandidates. Check the actual row it moves for duplicate spellings.
+    if (use_choice && scores.size() > 1 && scores[0].score == scores[1].score &&
+        !CouldRepeatReading(*segments)) {
+      for (auto it = scores.begin(); it != scores.end(); ++it) {
+        if (it->score != scores.front().score) break;
+        int index;
+        if (GetSameValueCandidatePosition(segment, it->candidate, &index) &&
+            index >= 0 && matches_choice(index)) {
+          std::rotate(scores.begin(), it, it + 1);
+          break;
+        }
+      }
+    }
+
+    // An accepted default may keep its place, but cannot promote a different
+    // row or acquire the AI protection of a deliberate replacement.
+    const auto& top = segment->candidate(0);
+    if (use_choice && scores.front().candidate->value != top.value &&
+        !CouldRepeatReading(*segments)) {
+      const FeatureKey fkey(*segments, *pos_matcher_, i);
+      const auto key = fkey.ChoiceKey(0, &request, Choice::kAccepted);
+      if (!key.empty() &&
+          storage_->LookupAsString(key) == ChoiceRecord(top.value) &&
+          storage_
+              ->LookupAsString(fkey.ChoiceKey(0, &request, Choice::kReplaced))
+              .empty()) {
+        scores.insert(scores.begin(), ScoreCandidate(scores.front(), &top));
+      }
+    }
+
+    const std::string old_top_value = top.value;
     const bool sorted = SortCandidates(scores, segment);
     modified |= sorted;
 
@@ -1007,18 +1063,12 @@ bool UserSegmentHistoryRewriter::Rewrite(const ConversionRequest& request,
           converter::Attribute::USER_SEGMENT_HISTORY_REWRITER;
     }
   }
-  // Check the winner without participating in scoring, even when there
-  // was no trigger to rerank candidates for this reading.
-  if (request.request_type() == ConversionRequest::CONVERSION &&
-      segments->conversion_segments_size() == 1) {
+  // Recheck the actual winner, including when no reranking was triggered.
+  if (use_choice) {
     const Segment& segment = segments->conversion_segment(0);
-    const auto& top = segment.candidate(0);
-    const FeatureKey fkey(*segments, *pos_matcher_,
-                          segments->history_segments_size());
-    const auto key = fkey.ChoiceKey(0, &request);
-    if (!key.empty() && segment.segment_type() != Segment::FIXED_VALUE &&
-        !IsNumberSegment(segment) && !IsPunctuation(segment, top) &&
-        storage_->LookupAsString(key) == ChoiceRecord(top.value) &&
+    if (segment.segment_type() != Segment::FIXED_VALUE &&
+        !IsNumberSegment(segment) &&
+        !IsPunctuation(segment, segment.candidate(0)) && matches_choice(0) &&
         !CouldRepeatReading(*segments)) {
       segments->RememberContextualChoice();
     }
@@ -1132,8 +1182,9 @@ bool UserSegmentHistoryRewriter::ClearHistoryEntry(const Segments& segments,
 
   FeatureKey fkey(segments, *pos_matcher_, segment_index);
   bool result = false;
-  const auto choice = fkey.ChoiceKey(candidate_index, nullptr);
-  if (!choice.empty()) {
+  for (const auto kind : {Choice::kReplaced, Choice::kAccepted}) {
+    const auto choice = fkey.ChoiceKey(candidate_index, nullptr, kind);
+    if (choice.empty()) continue;
     const auto record = ChoiceRecord(value);
     if (storage_->LookupAsString(choice) == record)
       result |= DeleteEntry(choice);
