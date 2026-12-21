@@ -103,15 +103,11 @@ def check(before, after, changed, read_old, read_new):
     current = {p: '\n'.join(line for _, line, _, history, _ in lines(text) if not history)
                for p, text in new.items()}
     guides_changed = old != new
+    affected = set()
     for file in sorted(changed):
         if not file.startswith(("src/", "tools/", ".github/workflows/")) or file.endswith(".md"):
             continue
-        if not guides_changed:
-            yield "REVIEW", f"{file}: no guide changed; record why in the PR"
-        else:
-            for path, text in current.items():
-                if old.get(path) == new[path] and file in text:
-                    yield "REVIEW", f"{path}: check references to changed {file}"
+        affected.add(file)
         if "test" in file.lower() and file.endswith((".swift", ".cc", ".mm", ".py")):
             def names(text):
                 return {m[m.lastindex] for m in TEST.finditer(text)}
@@ -122,6 +118,12 @@ def check(before, after, changed, read_old, read_new):
                 for path, text in current.items():
                     if re.search(rf"\b{re.escape(name)}\b", text):
                         yield "REVIEW", f"{path}: check removed test name {name} in {file}"
+
+    if affected and not guides_changed:
+        yield "REVIEW", f"{len(affected)} changed file(s), no guide changed; record why once in the PR"
+    for path, text in current.items():
+        if old.get(path) == new[path] and any(file in text for file in affected):
+            yield "INFO", f"{path}: references changed files"
 
 
 def git(*args):

@@ -25,7 +25,8 @@ def main(base):
   directories = sorted({f'src/{label.split(":")[0]}' for label in TARGETS})
   subprocess.run(['git-clang-format', '--diff', base, '--', *directories], cwd=ROOT, check=True)
   targets = ['//' + label for label in TARGETS]
-  subprocess.run(['bazelisk', 'build', *OPTIONS, *targets], cwd=SRC, check=True)
+  # clang-tidy runs outside Bazel and needs generated headers even on cache hits.
+  subprocess.run(['bazelisk', 'build', *OPTIONS, '--remote_download_outputs=all', *targets], cwd=SRC, check=True)
   query = 'mnemonic("CppCompile", ' + ' + '.join(targets) + ')'
   actions = json.loads(output('bazelisk', 'aquery', query, *OPTIONS, '--output=jsonproto'))
   root = output('bazelisk', 'info', 'execution_root')

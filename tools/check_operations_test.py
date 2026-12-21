@@ -13,7 +13,7 @@ def connection(*rows):
     return {"totalCount": len(rows), "nodes": list(rows)}
 
 
-def report(status="Ready", state="OPEN", body="", blockers=(), refs="Refs #42", missing=()):
+def report(status="Ready", state="OPEN", body="", blockers=(), refs="Refs #42", missing=(), full=False):
     fields = connection(*({"field": {"name": field}, "name": status}
                           for field in ops.FIELDS - set(missing)))
     item = {"type": "ISSUE", "content": {"id": "i"}, "fieldValues": fields}
@@ -21,7 +21,7 @@ def report(status="Ready", state="OPEN", body="", blockers=(), refs="Refs #42", 
              "blockedBy": connection(*({"state": b} for b in blockers))}
     pr = {"number": 88, "body": refs}
     return "\n".join(level + " " + message for level, message in
-                     ops.audit({"a": item}, {"i": issue}, {"p": pr}))
+                     ops.audit({"a": item}, {"i": issue}, {"p": pr}, full))
 
 
 class OperationsTest(unittest.TestCase):
@@ -46,12 +46,19 @@ class OperationsTest(unittest.TestCase):
 
     def test_reviews_without_body_leak(self):
         text = report("Blocked", body="secret", refs="<!-- Refs #42 --> #88",
-                      blockers=["CLOSED"])
+                      blockers=["CLOSED"], full=True)
         for key in ("保留理由", "再開条件", "先行課題", "REVIEW PR #88"):
             self.assertIn(key, text)
         self.assertNotIn("secret", text)
         self.assertNotIn("先行課題がすべて終了", report(blockers=["OPEN", "CLOSED"]))
-        self.assertIn("REVIEW #42 未完", report("Done", "CLOSED", "- [ ] todo"))
+        self.assertIn("REVIEW #42 未完", report("Done", "CLOSED", "- [ ] todo", full=True))
+        self.assertNotIn("未完", report("Done", "CLOSED", "- [ ] todo"))
+
+    def test_daily_scope(self):
+        trees = "worktree /old\0HEAD abc\0detached\0\0worktree /here\0HEAD def\0detached\0\0"
+        for counts, status, level in [("0 1", "", "INFO"), ("1 0", "", "REVIEW"), ("0 0", " M x", "REVIEW")]:
+            with patch.object(ops, "git", side_effect=["/here", trees, counts, status]):
+                self.assertEqual([kind for kind, _ in ops.worktrees()], [level])
 
     def test_pagination(self):
         def page(key, more):
@@ -73,7 +80,7 @@ class OperationsTest(unittest.TestCase):
         for counts, changes, expected in (("8 0", "", "用途要確認"),
                                           ("0 1", "", "保留"), ("0 0", " M secret", "保留")):
             with patch.object(ops, "git", side_effect=[tree, counts, changes]):
-                _, message = next(ops.worktrees())
+                _, message = next(ops.worktrees(full=True))
                 self.assertIn(expected, message)
                 self.assertNotIn("secret", message)
 

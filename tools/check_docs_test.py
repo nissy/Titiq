@@ -58,11 +58,15 @@ class DocsTest(unittest.TestCase):
             new["docs/a.md"] = "`xyz`"
             self.assertEqual(findings(old, new), [])
 
+    def test_single_reason_for_related_changes(self):
+        messages = findings({}, {"tools/a.py": "", "tools/b.py": ""})
+        self.assertEqual([level for level, _ in messages], ["REVIEW"])
+
     def test_unrelated_edit_does_not_hide_reference(self):
         old = {"docs/a.md": "`tools/a.py`", "tools/a.py": ""}
         new = {**old, "tools/a.py": "pass", "README.md": "New"}
         self.assertEqual(findings(old, new), [
-            ("REVIEW", "docs/a.md: check references to changed tools/a.py")])
+            ("INFO", "docs/a.md: references changed files")])
 
 
 if __name__ == "__main__":

@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 """Read project status, open PRs and local worktrees without changing them."""
 
+import argparse
 from collections import Counter
 import json
 import re
@@ -69,7 +70,7 @@ def nodes(connection):
     return values
 
 
-def audit(items, issues, prs):
+def audit(items, issues, prs, full=False):
     board = {}
     for item in items.values():
         require(item["type"] in {"ISSUE", "DRAFT_ISSUE", "PULL_REQUEST"})
@@ -97,7 +98,7 @@ def audit(items, issues, prs):
             yield "ERROR", f"{number} Issue の完了状態と Done が不一致"
         body = re.sub(r"<!--.*?-->", "", issue["body"], flags=re.S)
         checks = len(re.findall(r"(?m)^\s*[-*+] \[ \]\s+", body))
-        if checks:
+        if full and checks:
             yield ("REVIEW" if closed or status == "Done" else "INFO"), f"{number} 未完チェック {checks}"
         if status == "Blocked":
             for label, pattern in (("保留理由", r"理由[：: \t　]*[^：:\s]|依存先|待ち|blocked by \S"),
@@ -107,7 +108,7 @@ def audit(items, issues, prs):
         blockers = nodes(issue["blockedBy"])
         if status == "Ready" and any(b["state"] == "OPEN" for b in blockers):
             yield "REVIEW", f"{number} Ready に未完了の先行課題あり"
-        if not closed and blockers and all(b["state"] == "CLOSED" for b in blockers):
+        if full and not closed and blockers and all(b["state"] == "CLOSED" for b in blockers):
             level = "REVIEW" if status in {"Blocked", "Backlog"} else "INFO"
             yield level, f"{number} 先行課題がすべて終了。着手条件を確認"
     numbers = {i["number"] for i in issues.values()}
@@ -122,13 +123,16 @@ def git(*args):
     return run("git", "--no-optional-locks", *args)
 
 
-def worktrees():
+def worktrees(full=False):
+    current = git("rev-parse", "--show-toplevel").rstrip("\n") if not full else None
     records = git("worktree", "list", "--porcelain", "-z").strip("\0").split("\0\0")
     require(records[0])
     for index, record in enumerate(records, 1):
         info = dict(field.partition(" ")[::2] for field in record.split("\0"))
         label = f"worktree {index} {info['HEAD'][:9]}"
         path = info["worktree"]
+        if current and path != current:
+            continue
         try:
             behind, ahead = map(int, git("rev-list", "--left-right", "--count",
                                         "origin/main..." + info["HEAD"]).split())
@@ -136,6 +140,10 @@ def worktrees():
         except (OSError, subprocess.CalledProcessError):
             yield "ERROR", f"{label} 作業ツリーまたは origin/main を取得できず"
             continue
+        if not full:
+            level = "REVIEW" if behind or dirty else "INFO"
+            yield level, f"現在の作業ツリー 遅れ={behind} 独自={ahead} 差分={dirty}"
+            return
         held = dirty or ahead > 0 or "locked" in info
         action = "保留" if held else "用途要確認"
         if info.get("branch") == "refs/heads/main":
@@ -145,11 +153,17 @@ def worktrees():
             f"遅れ={behind} 独自={ahead} {action}")
 
 
+    require(full)
+
+
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--full", action="store_true", help="Include historical checklists and all worktrees")
+    full = parser.parse_args().full
     counts = Counter()
     for source, read in (("GitHub", lambda: audit(fetch("items", ITEMS), fetch("issues", ISSUES),
-                                                fetch("pullRequests", "number body"))),
-                         ("git", worktrees)):
+                                                fetch("pullRequests", "number body"), full)),
+                         ("git", lambda: worktrees(full))):
         try:
             for level, message in read():
                 counts[level] += 1

@@ -96,14 +96,17 @@ when the target differs from `origin/main`. Read [window safety](#run-it) first.
 The macOS lint job and local lint run `tools/check_docs.py` and offline
 examples for the three audit scripts. New broken relative Markdown targets
 and headings in README, CONTRIBUTING, the PR template and top-level guides
-under docs fail the check. Suspect commands, code references, removed test
-names and missing guide updates require review. The scan compares with the
+under docs fail the check. Suspect commands and removed test names require review. When no guide changed,
+give one reason for related changes. References to a changed file are hints. The scan compares with the
 merge base. It does not validate external URLs, all Markdown syntax, the
 meaning of a reference or the accuracy of unchanged instructions.
 
 At handoff, after merging and at milestones, fetch the latest main and run
 `python3.12 -B tools/check_operations.py` locally with read access to GitHub
 Projects through gh. It reads the board, Issues, open PRs and worktrees.
+The default checks the current worktree, required fields, Issue status,
+blocked work and PR links. At a milestone or during cleanup, add `--full`
+for historical checklists, closed dependencies and all worktrees.
 Keep the private report local. Match worktree numbers to `git worktree list`.
 ERROR blocks the affected check. REVIEW requires a documented decision,
 including checking comments for missing reasons. INFO gives context.
