@@ -19,6 +19,8 @@ class ResultsTest(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.folder = self.root / 'tools/titiq_verify/out/20261221-120000'
+        self.docs = ['== Documentation and audit examples',
+                     'Docs: 0 error(s), 0 item(s) to review', '== Swift input boundaries']
         self.local = [
             'Titiq evaluation  base abc (abc)  ->  candidate def (def)',
             'Combined verdict: no blocking regression',
@@ -62,7 +64,7 @@ stage verify verify stage_verify
         (self.folder / 'summary.txt').write_text('\n'.join(self.summary))
         with patch.object(pr, 'ROOT', self.root), patch.object(pr, 'git', return_value='def'), \
              patch.object(pr, 'revision', side_effect=versions or [('def', 'target', 'abc')] * 3), \
-             patch.object(pr, 'run', side_effect=[(local, self.local), (swift, self.output)]) as run, \
+             patch.object(pr, 'run', side_effect=[(local, self.docs + self.local), (swift, self.output)]) as run, \
              contextlib.redirect_stdout(io.StringIO()) as log:
             code = pr.check('origin/main')
             self.commands = [c.args[0] for c in run.call_args_list]
@@ -76,6 +78,19 @@ stage verify verify stage_verify
             ['tools/titiq_verify/verify.zsh', '--swift-input', '--jobs=4']])
         self.assertIn('INFO SKIP verify', self.log)
         self.assertIn('INFO LiveEditor input: swift', self.log)
+
+    def test_documentation_review(self):
+        self.local[:0] = ['Docs: 0 error(s), 1 item(s) to review', 'REVIEW fixture']
+        self.assertEqual(self.model(), 0)
+        self.docs[1:2] = ['REVIEW docs/a.md: check file reference: tools/lost.py',
+                          'Docs: 0 error(s), 1 item(s) to review']
+        self.assertEqual(self.model(), 2)
+        self.assertIn('REVIEW Docs:', self.log)
+        self.assertEqual(self.model(swift=1), 1)
+        for summary in ([], [self.docs[2]] * 2, ['Docs: 0 error(s), 0 item(s) to review'],
+                        ['Docs: 1 error(s), 1 item(s) to review']):
+            self.docs = self.docs[:2] + summary + ['== Swift input boundaries']
+            self.assertEqual(self.model(), 1)
 
     def test_success_never_masks_failure(self):
         for codes in ((1, 0), (0, 1), (1, 1)):

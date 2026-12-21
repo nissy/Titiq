@@ -32,6 +32,15 @@ class OperationsTest(unittest.TestCase):
             self.assertNotIn("ERROR", text)
             self.assertNotIn("REVIEW", text)
 
+    def test_blocked_fields_need_content(self):
+        for body in ("**保留理由**：\n**再開条件**：", "- __保留理由：__　\n- __解除条件：__",
+                     "待ち。完了後に確認。\n**保留理由**：<!-- later -->\n**再開条件**："):
+            self.assertEqual(report("Blocked", body=body).count("REVIEW"), 2)
+        self.assertNotIn("REVIEW", report("Blocked", body="- **保留理由**：回答待ち\n- **再開条件：** 返信あり"))
+        text = report("Blocked", body="**保留理由**：確認中\n**再開条件**： ")
+        self.assertIn("再開条件", text)
+        self.assertNotIn("保留理由", text)
+
     def test_unfinished_dependency(self):
         self.assertIn("REVIEW #42 Ready", report(blockers=["CLOSED", "OPEN"]))
         self.assertNotIn("REVIEW", report(blockers=["CLOSED"]))

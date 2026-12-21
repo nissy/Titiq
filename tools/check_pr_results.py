@@ -41,7 +41,29 @@ def run(command):
     return process.returncode, lines
 
 
+def documentation(lines):
+    # Later test harnesses can print sample findings from other stages.
+    title = '== Documentation and audit examples'
+    if lines.count(title) != 1:
+        yield 'ERROR', 'Missing or ambiguous documentation stage'
+        return
+    summaries = []
+    reviews = 0
+    for line in lines[lines.index(title) + 1:]:
+        if line.startswith('== '):
+            break
+        if line.startswith('Docs:'):
+            summaries.append(line)
+        if line.startswith('REVIEW '):
+            reviews += 1
+    if summaries != [f'Docs: 0 error(s), {reviews} item(s) to review']:
+        yield 'ERROR', 'Missing or inconsistent documentation summary'
+    elif reviews:
+        yield 'REVIEW', summaries[0]
+
+
 def local(lines, head, merge):
+    yield from documentation(lines)
     header = (f'Titiq evaluation  base {merge} ({merge[:10]})  ->  '
               f'candidate {head} ({head[:10]})')
     # The earlier harness tests print sample verdicts, including deliberate failures.

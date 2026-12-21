@@ -80,7 +80,9 @@ when the target differs from `origin/main`. Read [window safety](#run-it) first.
    `LiveEditor input: swift` and the expected Session and editor scenarios.
    Exit 4 is a safety stop, 1 an error, 2 requires review and 0 indicates that
    the recorded evidence passed the automated checks. Inspect individual
-   regressions, exclusions and retries before deciding. Record the two SHAs.
+   regressions, exclusions and retries before deciding. Documentation REVIEW
+   items also yield exit 2. A missing or inconsistent documentation summary
+   is an error. Record the two SHAs.
 3. Verify both GitHub Actions checks (`swiftlint` and `buildifier`) on the
    latest PR commit. Resolve review conversations and compare the target
    again before merging. If either revision changes, reassess coverage.
@@ -105,7 +107,9 @@ At handoff, after merging and at milestones, fetch the latest main and run
 `python3.12 -B tools/check_operations.py` locally with read access to GitHub
 Projects through gh. It reads the board, Issues, open PRs and worktrees.
 The default checks the current worktree, required fields, Issue status,
-blocked work and PR links. At a milestone or during cleanup, add `--full`
+blocked work and PR links. For blocked work, write each reason and restart
+condition on the same line as its label. Empty labels require review even
+when related words appear elsewhere. At a milestone or during cleanup, add `--full`
 for historical checklists, closed dependencies and all worktrees.
 Keep the private report local. Match worktree numbers to `git worktree list`.
 ERROR blocks the affected check. REVIEW requires a documented decision,
