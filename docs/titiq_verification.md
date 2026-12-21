@@ -613,13 +613,13 @@ live_editor_qa started, named by `TITIQ_VERIFY_ZENZ_SCORER`) and the dictionary 
 (`titiq-verify-cost-v1`). The installed IME's folder is never used to start
 programs. Because every run of the checkers shares these sockets, only one
 run of `verify.zsh` or `tools/titiq_eval/compare.zsh` uses them at a time:
-after building, a run that finds another one prints `waiting for another run
+a run that finds another one prints `waiting for another run
 of the checkers to finish` and waits (`tools/titiq_verify/run_lock.zsh`, a
 lock in the user's own temporary folder that goes away with the script, even
 when it is stopped). While waiting it says every minute which run holds the
 lock; `--manual` holds it until its window is closed. The slots of `--jobs`
 are inside one run and are not affected. Two things the lock does not cover:
-the build comes before the lock, so a second run in the same work tree can
+only `verify.zsh` builds before locking (`compare.zsh` locks before updating its shared worktrees), so a second verification in the same work tree can
 replace the checkers the first one is running (run them from separate work
 trees); and `session_handler_main`, `live_editor_qa` or `session_matrix.py`
 called directly take no lock, so do not run them while another run of the

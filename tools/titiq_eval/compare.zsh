@@ -13,7 +13,7 @@
 # Zenz model is staged in src/mac/installer/zenz_runtime (see its
 # README). Zenz runs one scorer per --jobs slot, on the sockets verify.zsh's
 # checkers use, so a run that finds verify.zsh or another compare.zsh measuring
-# says so and waits for it after building (tools/titiq_verify/run_lock.zsh).
+# says so and waits before building (tools/titiq_verify/run_lock.zsh).
 # --live-editor also runs verify.zsh's LiveEditor scenarios (editor.json),
 #   which opens LiveEditor windows: on a display no screen shows, for a ref
 #   whose LiveEditor has one (see docs/titiq_verification.md), else on yours.
@@ -179,17 +179,17 @@ stage_zenz() {
   chmod u+w $2/*(.)
 }
 
+# Both binaries and worktrees are shared across checkouts. Hold the
+# checker lock from the first checkout through the last measurement.
+source $ROOT/tools/titiq_verify/run_lock.zsh
+take_checker_lock compare $ROOT || exit 2
+
 checkout_and_build base $shas[1] || die "the base did not build"
 checkout_and_build candidate $shas[2] || die "the candidate did not build"
 # Two Bazel servers are left running otherwise; the caches stay on disk.
 for side in base candidate; do
   (cd $WORK/$side/src && "$bazel" ${=BAZEL_STARTUP_ARGS:-} shutdown) || true
 done
-
-# One run of the checkers at a time, this script's and verify.zsh's: they
-# share the Zenz and dictionary cost sockets.
-source $ROOT/tools/titiq_verify/run_lock.zsh
-take_checker_lock compare $ROOT || exit 2
 
 RUN=$(create_checker_run "$OUT_ROOT") || exit 2
 readonly RUN
@@ -208,6 +208,10 @@ for side in base candidate; do
   extra=()
   if (( zenz )); then
     stage_zenz $bin $RUN/$side/zenz_runtime $WORK/$side
+    if (( quality )); then
+      $python -I $HERE/quality.py check-model $RUN/$side/zenz_runtime ||
+        die "the staged AI model does not match the runtime lock"
+    fi
     extra=(--zenz-runtime=$RUN/$side/zenz_runtime)
     (( live_editor )) && extra+=(--live-editor)
   fi

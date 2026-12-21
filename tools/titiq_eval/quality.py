@@ -13,6 +13,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import learning
 import ranking
 import retention
+sys.path.insert(0, str(learning.HERE.parent / "zenz_runtime"))
+import runtime_lock
 
 FLAGS = (False, True)
 CHOICES = ('baseline', 'same', 'other', 'both-first', 'both-last')
@@ -156,7 +158,17 @@ def require_cases(cases, tables):
       raise ValueError('an existing learning pair was removed or changed')
 
 
+def check_model(runtime):
+  model = runtime_lock.read_lock(runtime_lock.ROOT)['model']
+  actual = runtime_lock.sha256_file(runtime / 'models' / model['file'])
+  if actual != model['sha256'].upper():
+    raise ValueError('incorrect AI model')
+
+
 def main(command, *paths):
+  if command == 'check-model':
+    check_model(*paths)
+    return 0
   cases = learning.pairs(learning.HERE / 'learning.tsv')
   if command == 'check-tables':
     require_cases(cases, paths)
@@ -166,7 +178,7 @@ def main(command, *paths):
     return 0
   if command == 'compare':
     return compare(*(checked(json.loads((p / 'quality.json').read_text()), cases) for p in paths))
-  raise ValueError('expected check-tables, measure or compare')
+  raise ValueError('expected check-model, check-tables, measure or compare')
 
 
 if __name__ == '__main__':

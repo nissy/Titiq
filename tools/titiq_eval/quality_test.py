@@ -27,6 +27,15 @@ class QualityTest(unittest.TestCase):
       self.assertEqual(q.compare(self.base, self.new), expected)
     return log.getvalue()
 
+  def test_reject_wrong_model_before_measuring(self):
+    with tempfile.TemporaryDirectory() as tmp:
+      model = q.runtime_lock.read_lock(q.runtime_lock.ROOT)['model']
+      folder = Path(tmp) / 'models'
+      folder.mkdir()
+      (folder / model['file']).write_bytes(b'wrong')
+      with self.assertRaisesRegex(ValueError, 'incorrect AI model'):
+        q.check_model(Path(tmp))
+
   def test_can_add_but_not_drop_or_relabel_pairs(self):
     with tempfile.TemporaryDirectory() as tmp:
       table = Path(tmp) / 'learning.tsv'

@@ -37,7 +37,7 @@ these changes before a full run. For just this stage, run
 `--tests-only` paths do not run this stage. No GitHub runner is needed.
 
 Both builds use one generated
-dictionary, the pinned model, and the same test commands, including the
+dictionary, the model checked against the runtime lock on each side, and the same test commands, including the
 Session CLI entry point for this mode. This requires revisions compatible
 with that harness. The working tree's learning table must retain every pair
 in either revision. Added pairs are measured on both sides.
