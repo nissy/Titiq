@@ -41,6 +41,14 @@ class OperationsTest(unittest.TestCase):
         self.assertIn("再開条件", text)
         self.assertNotIn("保留理由", text)
 
+    def test_blocked_fields_ignore_html_spacing(self):
+        for blank in ("<br>", "&nbsp;", "&#160;", "<br />&nbsp;"):
+            with self.subTest(blank=blank):
+                text = report("Blocked", body=f"保留理由：回答待ち\n再開条件：{blank}")
+                self.assertIn("再開条件", text)
+                self.assertNotIn("保留理由", text)
+        self.assertNotIn("REVIEW", report("Blocked", body="保留理由：確認中<BR>&nbsp;再開条件：&nbsp;確認後"))
+
     def test_blocked_fallback_only_without_labels(self):
         self.assertNotIn("REVIEW", report("Blocked", body="回答待ち。確認完了後に再開。"))
         self.assertNotIn("REVIEW", report("Blocked", body="1. 理由：確認中\n2. 解除条件：確認後"))

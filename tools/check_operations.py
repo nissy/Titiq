@@ -4,6 +4,7 @@
 
 import argparse
 from collections import Counter
+from html import unescape
 import json
 import re
 import subprocess
@@ -101,12 +102,14 @@ def audit(items, issues, prs, full=False):
         if full and checks:
             yield ("REVIEW" if closed or status == "Done" else "INFO"), f"{number} 未完チェック {checks}"
         if status == "Blocked":
-            plain = re.sub(r"[*_`]", "", body)
+            plain = re.sub(r"<br\s*/?>", "\n", body, flags=re.I)
+            plain = re.sub(r"[^\S\r\n]", " ", unescape(plain))
+            plain = re.sub(r"[*_`]", "", plain)
             labels = {
                 "保留理由": (r"(?:保留)?理由", r"依存先|待ち|blocked by \S"),
                 "再開条件": (r"(?:再開条件|解除条件)", r"完了後|unblock"),
             }
-            prefix = r"^[ \t　+>#-]*(?:\d+[.)][ \t　]+)?(?:\[[ xX]\][ \t　]+)?"
+            prefix = r"^[ +>#-]*(?:\d+[.)] +)?(?:\[[ xX]\] +)?"
             lines = {
                 label: re.findall(rf"(?m){prefix}{field}(?=[:：\s]|$)(.*)$", plain)
                 for label, (field, _) in labels.items()
