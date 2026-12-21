@@ -620,6 +620,93 @@ TEST_F(UserSegmentHistoryRewriterTest,
   EXPECT_EQ(result.segment(0).candidate(0).value, "candidate0");
 }
 
+// At capacity the oldest field can still report surviving text. Beyond
+// capacity it loses that opportunity, just as if the field had closed.
+TEST_F(UserSegmentHistoryRewriterTest,
+       EvictionFinishesOnlyTheOldestPendingUndo) {
+  auto rewriter = CreateUserSegmentHistoryRewriter();
+  const auto make_segments = [](int index) {
+    Segments segments;
+    InitSegments(&segments, 1);
+    Segment* segment = segments.mutable_segment(0);
+    segment->set_key(absl::StrCat("segment", index));
+    for (size_t j = 0; j < segment->candidates_size(); ++j) {
+      auto* candidate = segment->mutable_candidate(j);
+      candidate->key = candidate->content_key = segment->key();
+    }
+    return segments;
+  };
+  // A separate field may observe the ranking without resolving any undo.
+  const auto top = [&](int index) {
+    Segments probe = make_segments(index);
+    rewriter->Rewrite(CreateConversionRequest(), &probe);
+    return probe.segment(0).candidate(0).value;
+  };
+  enum class Later {
+    kNone,
+    kRecommit,
+    kRecommitSecond,
+    kDelete,
+    kDeleteSecond,
+    kDeleteBeforeUndo
+  };
+  for (const int count : {16, 17}) {
+    for (const Later later :
+         {Later::kNone, Later::kRecommit, Later::kRecommitSecond,
+          Later::kDelete, Later::kDeleteSecond, Later::kDeleteBeforeUndo}) {
+      SCOPED_TRACE(
+          absl::StrCat("count=", count, " later=", static_cast<int>(later)));
+      const bool recommit_second = later == Later::kRecommitSecond;
+      const bool delete_second =
+          later == Later::kDeleteSecond || later == Later::kDeleteBeforeUndo;
+      const bool second = recommit_second || delete_second;
+      rewriter->Clear();
+      for (int i = 0; i < count; ++i) {
+        const auto request = ConversionRequestBuilder(i + 1)
+                                 .SetConfig(*config_)
+                                 .SetRequest(*request_)
+                                 .Build();
+        Segments chosen = make_segments(i);
+        Segment* segment = chosen.mutable_segment(0);
+        segment->move_candidate(2, 0);
+        segment->set_segment_type(Segment::FIXED_VALUE);
+        segment->mutable_candidate(0)->attributes |=
+            converter::Attribute::RERANKED;
+        chosen.set_revert_id(101 + i);
+        rewriter->Finish(request, chosen);
+        ASSERT_TRUE(rewriter->HasLearningRevert(chosen.revert_id()));
+        if (i == 1 && later == Later::kDeleteBeforeUndo) {
+          ASSERT_TRUE(rewriter->ClearHistoryEntry(chosen, 0, 0));
+          rewriter->Revert(chosen);
+          continue;
+        }
+        rewriter->Revert(chosen);
+        if (i != (second ? 1 : 0)) continue;
+        ASSERT_EQ(top(i), "candidate2");
+        if (later == Later::kRecommit || recommit_second) {
+          chosen.set_revert_id(200);
+          rewriter->Finish(CreateConversionRequest(), chosen);
+        } else if (later == Later::kDelete || delete_second) {
+          ASSERT_TRUE(rewriter->ClearHistoryEntry(chosen, 0, 0));
+          ASSERT_EQ(top(i), "candidate0");
+        }
+      }
+      const bool retained = later == Later::kRecommit;
+      // Replacing or deleting every key of the second field frees its slot, so
+      // even the seventeenth field must leave the first undo pending.
+      EXPECT_EQ(top(0),
+                retained || second || (count == 16 && later == Later::kNone)
+                    ? "candidate2"
+                    : "candidate0");
+      rewriter->EndLearningContext(1);
+      EXPECT_EQ(top(0), retained ? "candidate2" : "candidate0");
+      EXPECT_EQ(top(1), delete_second ? "candidate0" : "candidate2");
+      rewriter->EndLearningContext(2);
+      EXPECT_EQ(top(1), recommit_second ? "candidate2" : "candidate0");
+    }
+  }
+}
+
 TEST_F(UserSegmentHistoryRewriterTest, LaterAutomaticCommitKeepsPreference) {
   auto rewriter = CreateUserSegmentHistoryRewriter();
   const auto owner = CreateConversionRequest();

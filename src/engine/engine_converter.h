@@ -318,6 +318,11 @@ class EngineConverter : public EngineConverterInterface {
       std::vector<UserDictionaryLookupResult>* results) const override;
 
  private:
+  struct LearningContext;
+  EngineConverter(std::shared_ptr<LearningContext> context,
+                  std::shared_ptr<const commands::Request> request,
+                  std::shared_ptr<const config::Config> config);
+
   struct LiveChoice {
     enum class Origin { kExplicit, kLinkedNumberWidth };
     converter::Candidate candidate;
@@ -575,8 +580,7 @@ class EngineConverter : public EngineConverterInterface {
   int32_t client_revision_;
   // Undo and suggestion clones belong to the same field. Restoring a clone
   // must not restore an expired context for deferred learning.
-  std::shared_ptr<uint64_t> learning_context_id_ =
-      std::make_shared<uint64_t>(0);
+  std::shared_ptr<LearningContext> learning_context_;
 
   bool candidate_list_visible_;
 

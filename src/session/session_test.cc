@@ -29180,6 +29180,8 @@ TEST_F(FirstConvertKeyTest, BackspaceRetainsLearningOnlyFromItsOwnField) {
     kPrivateOther,
     kNewRevision,
     kReset,
+    kDestroy,
+    kResetAndDestroy,
     kDelegated,
     kRepeated,
     kMovedAfterDelegation
@@ -29189,8 +29191,8 @@ TEST_F(FirstConvertKeyTest, BackspaceRetainsLearningOnlyFromItsOwnField) {
     for (const bool choose : {false, true}) {
       for (const Next next :
            {Next::kOwner, Next::kOther, Next::kPrivateOther, Next::kNewRevision,
-            Next::kReset, Next::kDelegated, Next::kRepeated,
-            Next::kMovedAfterDelegation}) {
+            Next::kReset, Next::kDestroy, Next::kResetAndDestroy,
+            Next::kDelegated, Next::kRepeated, Next::kMovedAfterDelegation}) {
         for (const bool matches : {false, true}) {
           SCOPED_TRACE(absl::StrCat("live=", live, " choose=", choose,
                                     " next=", static_cast<int>(next),
@@ -29200,9 +29202,10 @@ TEST_F(FirstConvertKeyTest, BackspaceRetainsLearningOnlyFromItsOwnField) {
           engine_->Wait();
           config_.set_use_live_conversion(live);
           config_.set_preserve_learning_on_commit_undo(false);
-          Session owner(*engine_), other(*engine_);
+          auto owner = std::make_unique<Session>(*engine_);
+          Session other(*engine_);
           Start(other, "");
-          Start(owner, "");
+          Start(*owner, "");
           int32_t revision = 1;
           const bool delegated = next == Next::kDelegated ||
                                  next == Next::kRepeated ||
@@ -29214,7 +29217,7 @@ TEST_F(FirstConvertKeyTest, BackspaceRetainsLearningOnlyFromItsOwnField) {
             if (delegated && name == "Backspace") {
               context->set_revision_after_delegation(++revision);
             }
-            return owner.SendKey(&command_);
+            return owner->SendKey(&command_);
           };
           for (const char c : std::string("kyouha")) {
             ASSERT_TRUE(key(std::string(1, c)));
@@ -29259,16 +29262,30 @@ TEST_F(FirstConvertKeyTest, BackspaceRetainsLearningOnlyFromItsOwnField) {
             ASSERT_FALSE(command_.output().consumed());
             ASSERT_EQ(frequency(), 0);
           }
-          if (next == Next::kReset) {
+          // Discarding an Undo snapshot must not end the original field.
+          {
+            const ImeContext snapshot(owner->context());
+          }
+          if (choose) check_segment(true);
+          if (next == Next::kReset || next == Next::kResetAndDestroy) {
             SetSendCommandCommand(commands::SessionCommand::RESET_CONTEXT,
                                   &command_);
             command_.mutable_input()->mutable_context()->set_revision(revision);
-            ASSERT_TRUE(owner.SendCommand(&command_));
+            ASSERT_TRUE(owner->SendCommand(&command_));
+          }
+          const bool destroyed =
+              next == Next::kDestroy || next == Next::kResetAndDestroy;
+          if (destroyed) {
+            owner.reset();
+            if (choose) check_segment(false);
+            EXPECT_EQ(frequency(), 0);
+            owner = std::make_unique<Session>(*engine_);
+            Start(*owner, "");
           }
           const bool moved =
               next == Next::kNewRevision || next == Next::kMovedAfterDelegation;
           if (moved) ++revision;
-          const bool expired = moved || next == Next::kReset;
+          const bool expired = moved || next == Next::kReset || destroyed;
 
           const bool other_field =
               next == Next::kOther || next == Next::kPrivateOther;
@@ -29276,13 +29293,15 @@ TEST_F(FirstConvertKeyTest, BackspaceRetainsLearningOnlyFromItsOwnField) {
           context.set_revision(revision);
           context.set_is_private_input(next == Next::kPrivateOther);
           context.set_preceding_text(matches ? value : "別");
-          InsertCharacterCharsWithContext(
-              "a", context, other_field ? &other : &owner, &command_);
+          InsertCharacterCharsWithContext(destroyed ? "kyouha" : "a", context,
+                                          other_field ? &other : owner.get(),
+                                          &command_);
           EXPECT_EQ(frequency(), !expired && !other_field && matches ? 1 : 0);
           if (other_field) {
             context.clear_is_private_input();
             context.set_preceding_text(matches ? "別" : value);
-            InsertCharacterCharsWithContext("a", context, &owner, &command_);
+            InsertCharacterCharsWithContext("a", context, owner.get(),
+                                            &command_);
             EXPECT_EQ(frequency(), matches ? 0 : 1);
           }
           if (choose) {

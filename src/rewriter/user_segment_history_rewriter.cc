@@ -397,9 +397,6 @@ size_t LongestCommittedPrefixSuffixSize(absl::string_view committed_value,
 
 }  // namespace
 
-storage::LruCache<uint64_t, UserSegmentHistoryRewriter::PendingRevert>
-    UserSegmentHistoryRewriter::pending_reverts_(kRevertCacheSize);
-
 void UpdateBestCandidateAfterUserSegmentHistoryRewrite(Segment* segment) {
   DCHECK(segment);
   if (segment->candidates_size() == 0) {
@@ -465,7 +462,8 @@ UserSegmentHistoryRewriter::UserSegmentHistoryRewriter(
     : storage_(std::make_unique<LruStorage>()),
       pos_matcher_(&pos_matcher),
       pos_group_(&pos_group),
-      revert_cache_(kRevertCacheSize) {
+      revert_cache_(kRevertCacheSize),
+      pending_reverts_(kRevertCacheSize) {
   Reload();
 
   CHECK_EQ(sizeof(uint32_t), sizeof(FeatureValue));
@@ -1055,6 +1053,11 @@ void UserSegmentHistoryRewriter::Revert(const Segments& segments,
     ApplyRevert(revert, /*retained_size=*/0);
   } else {
     const auto owner = revert.learning_context_id;
+    // Once displaced, a pending undo can no longer verify surviving text.
+    EndLearningContext(owner);
+    if (pending_reverts_.Size() == kRevertCacheSize) {
+      EndLearningContext(pending_reverts_.Tail()->key);
+    }
     pending_reverts_.Insert(owner, std::move(revert));
   }
 }
@@ -1191,14 +1194,18 @@ void UserSegmentHistoryRewriter::Insert(
     StoreRecord(key, absl::string_view(data, kValueSize), value, value_begin,
                 value_end, revert_entries);
   } else {
-    if (storage_->TryInsert(key, data)) ForgetPendingKey(key);
+    if (storage_->TryInsert(key, data)) ForgetRevertKey(key);
   }
 }
 
-void UserSegmentHistoryRewriter::ForgetPendingKey(absl::string_view key) {
-  for (auto& pending : pending_reverts_) {
-    std::erase_if(pending.value.entries,
-                  [&](const RevertEntry& entry) { return entry.key == key; });
+void UserSegmentHistoryRewriter::ForgetRevertKey(absl::string_view key) {
+  // A later write or deletion supersedes both stages of the same undo.
+  for (auto* cache : {&revert_cache_, &pending_reverts_}) {
+    for (auto& undo : *cache) {
+      std::erase_if(undo.value.entries,
+                    [&](const RevertEntry& entry) { return entry.key == key; });
+      if (undo.value.entries.empty()) cache->Erase(undo.key);
+    }
   }
 }
 
@@ -1209,11 +1216,7 @@ void UserSegmentHistoryRewriter::StoreRecord(
   const std::string previous(storage_->LookupAsString(key));
   if (!storage_->Insert(key, record.data())) return;
   // An earlier undo no longer owns this key, even on a reaffirmation.
-  ForgetPendingKey(key);
-  for (auto& commit : revert_cache_) {
-    std::erase_if(commit.value.entries,
-                  [&](const RevertEntry& entry) { return entry.key == key; });
-  }
+  ForgetRevertKey(key);
   if (previous == record ||
       std::any_of(entries.begin(), entries.end(),
                   [&](const RevertEntry& entry) { return entry.key == key; })) {
@@ -1228,6 +1231,7 @@ bool UserSegmentHistoryRewriter::DeleteEntry(absl::string_view key) {
     return false;
   }
   storage_->Delete(key);
+  ForgetRevertKey(key);
   return true;
 }
 
