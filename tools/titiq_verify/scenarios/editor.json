@@ -917,6 +917,46 @@
     ]
   },
   {
+    "name": "calendar_boundary_space",
+    "description": "Space separates today from the following regular closing day.",
+    "config": {"zenz": false, "live_conversion": false},
+    "steps": [
+      {"type": "kyouteikyuubi"},
+      {"key": "Space"},
+      {"check": {"marked": "今日定休日"}, "label": "converted"},
+      {"key": "Enter"},
+      {"check": {"text": "今日定休日", "marked": ""}, "label": "committed"}
+    ]
+  },
+  {
+    "name": "calendar_boundary_live",
+    "description": "Extending the reading changes today's payday to a slight increase in supply without committing the prefix.",
+    "config": {"zenz": false, "live_conversion": true},
+    "steps": [
+      {"type": "kyoukyuuryoubi"},
+      {"check": {"marked": "今日給料日"}, "label": "payday"},
+      {"type": "zou"},
+      {"check": {"marked": "供給量微増"}, "label": "longer reading"},
+      {"key": "Enter"},
+      {"check": {"text": "供給量微増", "marked": ""}, "label": "committed"}
+    ]
+  },
+  {
+    "name": "zenz_calendar_boundary_space",
+    "description": "A proposed supply prefix cannot displace the full date phrase with final punctuation.",
+    "config": {"zenz": true, "live_conversion": false, "direct_commit": false},
+    "zenz_response": {"target": "今日給料日！", "prefer": "供"},
+    "steps": [
+      {"type": "kyoukyuuryoubi"},
+      {"key": "Shift+1"},
+      {"key": "Space"},
+      {"wait_zenz": 2},
+      {"check": {"zenz_settled": true, "zenz_reason": "zenz_verify_mozc_stands", "marked": "今日給料日！"}, "label": "converted"},
+      {"key": "Enter"},
+      {"check": {"text": "今日給料日！", "marked": ""}, "label": "committed"}
+    ]
+  },
+  {
     "name": "zenz_keep_particle_live",
     "description": "A proposed katakana spelling must not absorb the particle after the noun for height.",
     "config": {"zenz": true, "live_conversion": true},

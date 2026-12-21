@@ -434,6 +434,68 @@ bool EndsWithStringView(absl::string_view text, absl::string_view suffix) {
          text.substr(text.size() - suffix.size()) == suffix;
 }
 
+bool IsOrdinaryCalendarNode(const Node& node) {
+  return node.node_type == Node::NOR_NODE && !node.constrained_prev &&
+         !(node.attributes & (Node::USER_DICTIONARY | Node::KEY_EXPANDED));
+}
+
+// Prefer an independent date over a homophonous noun prefix only when a
+// whole calendar noun follows, optionally with final punctuation.
+bool IsCalendarHead(const Node& day, const Lattice& lattice,
+                    const dictionary::PosMatcher& pos) {
+  return day.begin_pos == 0 && IsOrdinaryCalendarNode(day) &&
+         day.value != "日" && EndsWithStringView(day.value, "日") &&
+         pos.IsContentNoun(day.lid) && !pos.IsUniqueNoun(day.lid) &&
+         absl::c_any_of(lattice.begin_nodes(0), [&](const Node* head) {
+           return head->key == day.key && pos.IsNounPrefix(head->lid) &&
+                  IsOrdinaryCalendarNode(*head);
+         });
+}
+
+bool IsCalendarEvent(const Node& event, const Lattice& lattice,
+                     const dictionary::PosMatcher& pos) {
+  if (!IsOrdinaryCalendarNode(event) || !pos.IsGeneralNoun(event.lid) ||
+      event.lid != event.rid || event.key == "び" ||
+      !EndsWithStringView(event.key, "び") ||
+      !EndsWithStringView(event.value, "日")) {
+    return false;
+  }
+  // An uncommon calendar spelling (悪日) must not promote an unrelated
+  // noun with the same reading (あくび).
+  if (absl::c_any_of(lattice.begin_nodes(event.begin_pos),
+                     [&](const Node* other) {
+                       return other->end_pos == event.end_pos &&
+                              other->value != event.value &&
+                              ((other->attributes & Node::USER_DICTIONARY) ||
+                               (pos.IsContentNoun(other->lid) &&
+                                other->wcost < event.wcost));
+                     })) {
+    return false;
+  }
+  return event.end_pos == lattice.key().size() ||
+         absl::c_any_of(lattice.begin_nodes(event.end_pos),
+                        [&](const Node* tail) {
+                          return tail->end_pos == lattice.key().size() &&
+                                 pos.IsJapanesePunctuations(tail->lid);
+                        });
+}
+
+void PreferCalendarBoundary(const dictionary::PosMatcher& pos,
+                            Lattice* lattice) {
+  for (Node* day : lattice->begin_nodes(0)) {
+    if (day->end_pos < lattice->key().size() &&
+        IsCalendarHead(*day, *lattice, pos) &&
+        absl::c_any_of(
+            lattice->begin_nodes(day->end_pos),
+            [&](const Node* event) {
+              return IsCalendarEvent(*event, *lattice, pos);
+            })) {
+      constexpr int kCalendarBonus = 500;
+      day->wcost -= kCalendarBonus;
+    }
+  }
+}
+
 bool HasFunctionalPathInRange(const FunctionalReachability& reachable,
                               size_t begin_pos, size_t end_pos) {
   if (begin_pos >= reachable.size()) {
@@ -2949,6 +3011,19 @@ SurfacePrefixOutcome ImmutableConverter::FixPathForSurfacePrefix(
     while (word != bos_node && word->begin_pos >= fixed_end) {
       word = word->prev;
     }
+    // A prefix can cross the boundary and strand the final 日 by itself
+    // (今日 | 給料日 -> 供給量 | 日). Only veto that more costly split.
+    if (history_key_size == 0 && path.size() >= 2 && word != bos_node &&
+        word->prev != bos_node && path.front().first->end_pos == fixed_end &&
+        fixed_end > word->begin_pos &&
+        path[1].first->end_pos == word->end_pos &&
+        path[1].first->value == "日" && best_cost > eos_node->cost &&
+        IsCalendarHead(*word->prev, *lattice, pos_matcher_) &&
+        IsCalendarEvent(*word, *lattice, pos_matcher_) &&
+        IsOrdinaryCalendarNode(*path.front().first) &&
+        IsOrdinaryCalendarNode(*path[1].first)) {
+      return SurfacePrefixOutcome::kKeptWord;
+    }
     absl::string_view numerals, suffix;
     if (word != bos_node && word->begin_pos >= history_key_size &&
         (!number_parts(word, &numerals, &suffix) ||
@@ -3266,6 +3341,10 @@ bool ImmutableConverter::MakeLattice(const ConversionOptions& options,
     // this automatic guard.
     if (options.request_type == RequestType::CONVERSION &&
         !segments->resized()) {
+      if (history_key.empty() && segments->segments_size() == 1 &&
+          segments->segment(0).segment_type() == Segment::FREE) {
+        PreferCalendarBoundary(pos_matcher_, lattice);
+      }
       ApplyShortCompoundSplitGuard(history_key, lattice);
     }
   }

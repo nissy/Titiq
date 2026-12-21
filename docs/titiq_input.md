@@ -858,6 +858,17 @@ Start in [session.cc](../src/session/session.cc).
   and an adverb or conjugating word (背がずいぶん高い → セがずいぶん高い).
   The check runs on an AI proposal, not when replaying a selected candidate.
   See `zenz_keep_particle_live` and `zenz_keep_prefix_space`.
+- **Calendar boundaries.** For a single free conversion without history or
+  manual resizing, an independent date competing with a noun prefix gets a
+  small preference when a common noun ending in び (日) completes the
+  reading, optionally before punctuation. Both ends must have the common
+  noun tag. A different user entry or cheaper noun for the same span
+  prevents this preference. An AI suggestion that crosses
+  this boundary and leaves a more costly split with an isolated 日
+  (今日 | 給料日 → 供給量 | 日) is declined during the suggestion check.
+  Typing further recalculates the boundary (供給量 | 微増). See
+  `calendar_boundary_live`, `calendar_boundary_space` and
+  `zenz_calendar_boundary_space`.
 - **Kanji words in a check.** The conversions of a check take a
   `SurfacePrefixConstraint`. For a reading of eight characters or fewer
   without preceding text, `keep_kanji_words` makes `ImmutableConverter`
