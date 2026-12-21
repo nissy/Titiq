@@ -25,12 +25,39 @@ final class PlannedWrite {
     let context: InputContext
     let next: FollowUp
     let revision: UInt32
+    private(set) var interruption: SplitInterruption?
 
     fileprivate init(_ plan: WritePlan, _ context: InputContext, then next: FollowUp, revision: UInt32) {
         self.plan = plan
         self.context = context
         self.next = next
         self.revision = revision
+    }
+
+    func intercept(_ mark: Mark, _ literal: String?,
+                   _ probe: (Token, Mark) -> SplitTarget) -> Bool {
+        guard interruption == nil else {
+            interruption = .stop
+            return true
+        }
+        interruption = .checking
+        let token = plan.token
+        let target = probe(token, mark)
+        guard case .checking = interruption else { return true }
+        switch target {
+        case .ended:
+            interruption = nil
+            return false
+        case .unknown: interruption = .stop
+        case .selected(let selection):
+            guard let range = mark.range, let literal, !literal.isEmpty else {
+                interruption = .stop
+                return true
+            }
+            let held = HeldText(range: range, text: mark.text, knownLength: mark.knownLength)
+            interruption = .type(SplitTyping(held: held, target: selection, literal: literal))
+        }
+        return true
     }
 }
 

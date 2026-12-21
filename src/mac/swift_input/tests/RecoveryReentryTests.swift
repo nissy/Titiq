@@ -129,19 +129,20 @@ struct RecoveryReentryTests: RecoveryFixture {
 
     // splitCommitBlocksReentrantRequestsWhileMarkingItsRemainder.
     @Test(arguments: [false, true])
-    func keyDuringTheSecondWriteGoesToTheApplication(live: Bool) throws {
+    func keyDuringTheSecondWritePreservesTheMarkWhenRangesAreIgnored(live: Bool) throws {
         let rig = try CoreRig(live: live)
         try rig.key(.character, scriptedReply("この箸"))
         rig.clearLog()
         rig.afterWrite = { driver in
             driver.afterWrite = { inner in
-                guard try inner.drive(.key(inner.owner, .character), reply: nil, then: nil) == .passThrough
-                else { throw CoreRig.Failure.noKeyAnswer }
-                try inner.document.replace("a", at: 4..<5)
+                inner.document.selection = 4..<5
+                inner.document.ignoresReplacement = true
+                let answer = try inner.key(.character, character: "a")
+                #expect(answer == .consumed)
             }
         }
         try rig.key(.character, scriptedReply("箸", commit: "この"))
-        #expect(rig.document.text == "前この箸a")
+        #expect(rig.document.text == "前この箸a後")
         #expect(rig.document.mark == nil)
         #expect(rig.log.filter { $0 == .reset }.count == 1)
         #expect(rig.log.filter { $0 == .key }.count == 1)

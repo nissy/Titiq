@@ -158,7 +158,13 @@ struct HostAdapter {
             return .stopped
         }
         if Self.conflicts(plan, before: before) { return .conflict }
-        let positioned = canLocateCommit(plan, client: client, before: before, current: current)
+        let positioned = canLocateCommit(plan, before: before)
+        // A length needed to prove the remainder must still agree before
+        // the prefix goes in. Afterwards the original mark would be lost.
+        if positioned, plan.suffix?.destination.path == .located, let length = plan.anchor?.documentLength {
+            let observed = documentLength(client, current: current)
+            guard current(), observed == length else { return current() ? .unproven : .stopped }
+        }
         #if TITIQ_SWIFT_TRACE
         TitiqTrace("write.position id=\(plan.ordinal.rawValue) located=\(positioned) anchor=\(plan.anchor != nil) "
                    + "requiresLength=\(plan.requiresDocumentLength) hasLength=\(plan.anchor?.documentLength != nil)")
@@ -246,8 +252,7 @@ struct HostAdapter {
     // A reported mark at the end is useful only in conjunction with the
     // independently known start. Never use an arbitrary moved mark as a
     // destination for Undo or the rest of this response.
-    private func canLocateCommit(_ plan: WritePlan, client: AnyObject, before: Observation,
-                                 current: () -> Bool) -> Bool {
+    private func canLocateCommit(_ plan: WritePlan, before: Observation) -> Bool {
         guard plan.splitPrefix || plan.settles else { return true }
         guard plan.protection == .normal, let anchor = plan.anchor, plan.expectedChange != nil else { return false }
         if case .mark(let original) = plan.target, plan.verification != .anchored {
@@ -255,12 +260,8 @@ struct HostAdapter {
                   TitiqSplitCanLocateMark(original.native, reported.native,
                                           capabilities.contains(.surroundingText)) else { return false }
         }
-        if plan.suffix?.destination.path == .located {
-            if plan.requiresDocumentLength && anchor.documentLength == nil { return false }
-            if let length = anchor.documentLength {
-                return self.documentLength(client, current: current) == length && current()
-            }
-        }
+        if plan.suffix?.destination.path == .located, plan.requiresDocumentLength,
+           anchor.documentLength == nil { return false }
         if case .commit("") = plan.action { return false }
         return true
     }

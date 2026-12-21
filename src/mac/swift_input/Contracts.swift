@@ -283,8 +283,9 @@ struct WritePlan: Sendable {
 
 enum WriteOutcome: Equatable, Sendable {
     case undo(UndoMarkResult), insertedAtEnd, unlocatedPrefix
-    // unproven: nothing contradicts the destination of a remainder, but its
-    // caret or the end of the old mark is unknown. A later key can try again.
+    // unproven: a split cannot place its remainder. Before the prefix,
+    // the required length no longer agrees. After it, the caret or the
+    // end of the old mark is unknown and a later key can try again.
     case notAttempted, unproven
     // protectionChanged: nothing was written because protection changed
     // after the plan was made. The Core may plan the write once more (#257).

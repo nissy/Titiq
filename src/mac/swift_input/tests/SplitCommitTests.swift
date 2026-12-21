@@ -128,22 +128,63 @@ struct SplitCommitTests: SplitFixture {
 
     @Test(arguments: [false, true], [false, true])
     func splitCommitCannotDisableTheNextFreshKey(live: Bool, secure: Bool) throws {
-        let rig = try start(live, secure: secure)
+        let rig = try start(live, secure: secure, replyLive: live)
         let doc = rig.document
         let selections = doc.selectedRangeReads
         let reads = doc.textReads
         rig.afterWrite = { $0.document.selection = 4..<4 }
-        try split(rig)
+        try split(rig, live: live, commits: secure ? 0 : 1)
         #expect(!rig.log.contains(.reset))
-        try rig.key(.character, scriptedReply("い"))
-        #expect(doc.text == "前この後い")
-        #expect(doc.mark == 4..<5)
-        #expect(rig.log.filter { $0 == .reset || $0 == .key } == [.key, .reset, .key])
+        #expect(doc.text == (secure ? "前この箸後" : "前この後"))
+        #expect(doc.markedText == (secure ? "この箸" : nil))
+        #expect(doc.selection == 4..<4)
+
+        // Use the session's actual reading. A scripted "い" would hide
+        // whether the old suffix was dropped or sent twice (#214).
+        let key = try rig.press(.text("い"), character: "i")
+        #expect(key == .consumed)
+        let expected = secure ? "前この箸い後" : "前この後い"
+        #expect(doc.text == expected)
+        #expect(doc.mark == (secure ? 1..<5 : 4..<5))
+        let sends = rig.log.filter { $0 == .reset || $0 == .key }
+        #expect(sends == (secure ? [.key, .key] : [.key, .reset, .key]))
+        let enter = try rig.press(.enter)
+        #expect(enter == .consumed)
+        #expect(doc.text == expected)
+        #expect(doc.mark == nil)
+        #expect(doc.selection == 5..<5)
+        #expect(!rig.log.contains(.delegate))
         if secure {
-            #expect(rig.requests.last?.context.text == .protected)
+            #expect(rig.requests.allSatisfy { $0.context.text == .protected })
             #expect(doc.selectedRangeReads == selections)
             #expect(doc.textReads == reads)
         }
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func protectedSplitFollowsOnlyTheReportedEndOfTheMark(live: Bool, ended: Bool) throws {
+        let rig = try start(live, secure: true, replyLive: live)
+        let doc = rig.document
+        rig.afterWrite = { _ in
+            if ended { doc.mark = nil }
+            doc.selection = 5..<5
+        }
+        try split(rig, live: live, commits: 0)
+        #expect(doc.text == "前この箸後")
+        #expect(doc.markedText == (ended ? nil : "この箸"))
+        let key = try rig.press(.text("い"), character: "i")
+        #expect(key == .consumed)
+        let expected = ended ? "前この箸後い" : "前この箸い後"
+        #expect(doc.text == expected)
+        #expect(doc.markedText == (ended ? "い" : "この箸い"))
+        #expect(rig.log.filter { $0 == .reset }.count == (ended ? 1 : 0))
+        let enter = try rig.press(.enter)
+        #expect(enter == .consumed)
+        #expect(doc.text == expected)
+        #expect(doc.mark == nil)
+        #expect(doc.selectedRangeReads == 0)
+        #expect(doc.selectionReads == 0)
+        #expect(doc.textReads == 0)
     }
 
     @Test(arguments: [false, true])
@@ -318,14 +359,14 @@ extension SplitCommitTests {
                 if hostEndedMark { doc.mark = nil }
                 doc.selection = 4..<5
                 let answer = try nested.key(.character, character: "a")
-                #expect(answer == .passThrough)
+                #expect(answer == (hostEndedMark ? .passThrough : .consumed))
             }
         }
-        try split(rig, live: live)
+        try splitDuringNativeInput(rig, live: live)
         #expect(doc.text == "前この箸a", "本文 \(doc.text.debugDescription) 操作 \(rig.log)")
         #expect(doc.mark == nil)
         #expect(doc.selection == 5..<5)
-        #expect(rig.log.filter { $0 == .delegate }.count == 1)
+        #expect(rig.log.filter { $0 == .delegate }.count == (hostEndedMark ? 1 : 0))
         #expect(rig.log.filter { $0 == .key }.count == 1)
     }
 }

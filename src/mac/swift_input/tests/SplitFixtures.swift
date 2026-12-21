@@ -22,12 +22,12 @@ extension SplitFixture {
         return rig
     }
 
-    func split(_ rig: CoreRig, live: Bool? = nil) throws {
+    func split(_ rig: CoreRig, live: Bool? = nil, commits: Int = 1) throws {
         let reply = scriptedReply("箸", commit: "この",
                                   candidates: samplePage(.conversion, ["箸"], focus: 0), live: live)
         let outcome = try rig.key(.character, reply)
         #expect(outcome == .consumed)
-        #expect(rig.log.filter { $0 == .commit }.count == 1)
+        #expect(rig.log.filter { $0 == .commit }.count == commits)
     }
 }
 

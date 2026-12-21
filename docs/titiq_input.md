@@ -460,12 +460,28 @@ commit keeps the direction for the next arrow key on the remaining text.
 [#174](https://github.com/nissy/Titiq/issues/174) applies in both live modes,
 whether a segmented conversion leaves a suffix or the same key starts a
 new edit. The first write owns the old mark or selection. For a new edit (`replay_key_after_commit`), place the first character once.
-For a remaining clause, retain the original conversion. If the host policy
-excludes selection from the outset, both may use implicit placement only
-immediately after a successful insertion with unchanged owner and protection
-and no contrary evidence. With selection but no surrounding text, check the
-expected empty caret. Never downgrade to implicit placement on a failed
-read or a changed selection. The following checks apply to readable fields.
+For a remaining clause, retain the original conversion.
+
+If protection or host policy excludes selection from the outset, the Swift
+input keeps the first part marked with the remaining clause in the same edit
+([#214](https://github.com/nissy/Titiq/issues/214)). A separate insertion
+could send the clause to a caret that moved without notice. While the mark
+continues, the next key edits the remaining clause. If the application ends
+the mark, reset the conversion once before sending the next key. Neither
+case requires reading the selection or the protected text.
+
+If the field allows selection queries but excludes surrounding text from
+the outset, Swift also keeps the clauses together
+([#348](https://github.com/nissy/Titiq/issues/348)). Once the caret moves
+after a separate commit, it cannot verify the prefix at the original
+location. A new edit still requires the expected empty caret.
+
+For a new edit in a field that excludes selection, implicit placement
+is allowed only immediately after a successful insertion with unchanged
+owner and protection and no contrary evidence. The legacy input also
+uses this rule for a remaining clause. With selection but no surrounding
+text, the legacy input checks the expected empty caret for both operations.
+Never downgrade to implicit placement on a failed read or a changed selection.
 
 If protection changed between the start of the request and its reply, the
 remainder has no proven place. Do not begin with the first part: commit the
@@ -489,6 +505,13 @@ and resets. Undo takes back only the session's last commit, the text after
 the held part. The candidate window and the ruby are measured after the
 held part. The converter already committed the first part, so learning is
 the same as in a field with a length.
+
+If the required length no longer agrees just before the first write,
+stop that write ([#348](https://github.com/nissy/Titiq/issues/348)).
+For a remaining clause in the same edit, keep both parts marked only
+after checking the original text, mark and selection again. If that
+check fails, leave the field untouched. This does not authorize a retry
+once the first write has begun.
 
 ### Protection that changes around a write
 
@@ -557,10 +580,20 @@ it. A write already offered to the application is not automatically
 offered again when its result is uncertain. Receiving a server result,
 displaying its remainder and learning that result are separate events.
 
-**Needs verification under [#174](https://github.com/nissy/Titiq/issues/174).**
-In a simulated client, [both Mac paths lost the remaining segment](titiq_swift_port.md#第3回の設計変更前の比較)
-when the selection changed and a key arrived *during the second write*.
-The same sequence has yet to be confirmed in an application.
+**A character during the second write ([#174](https://github.com/nissy/Titiq/issues/174)).**
+In both Swift live modes, an application that already ended the mark takes
+the key. Otherwise, passing the key through could overwrite the remainder.
+Keep the character only for this write. After the call returns, verify the
+mark and the separate selection, including their contents. Commit the mark
+with its own text, then check that the mark ended, the text is intact and
+the caret or selection agrees with the original destination. Insert the
+character once. A client ignoring the range may leave the selected text
+after it. If any proof fails, preserve the document and allow retyping.
+For both writes, recheck the text to be replaced and the selection after
+querying the mark. A field may change the spelling at the same range during
+that query. AppKit exposes separate reads and writes, so a change after the
+last observation cannot be ruled out. The nested key sequence remains
+unconfirmed in real applications.
 
 ### Reconnecting during input
 

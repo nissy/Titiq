@@ -98,6 +98,29 @@ enum TextRead: Equatable {
 }
 
 extension HostAdapter {
+    static func matchesReplacement(_ held: HeldText, expected: Observation,
+                                   plan: WritePlan, client: AnyObject, current: () -> Bool) -> Bool {
+        guard case .normal(let report, let selection) = expected else { return false }
+        func stable() -> Bool { current() && selected(client) == selection && current() }
+        // The span written over: the named range, or the mark.
+        var span = report
+        if case .selection(let target) = plan.target { span = .value(target) }
+        func matchesText() -> Bool {
+            guard let now = readText(client, range: held.range, text: held.text,
+                                     knownLength: held.knownLength, stable: stable).string else { return false }
+            return now.utf16.elementsEqual(held.text.utf16)
+        }
+        guard span == .value(held.range), matchesText(),
+              mark(in: client) == report, current() else { return false }
+        // The mark query can replace text without moving either
+        // range. Check what this split write will overwrite again.
+        switch plan.recovery {
+        case .preserve, .insert:
+            return matchesText()
+        default: return true
+        }
+    }
+
     // Known read limits are useful when an Undo restores a longer reading
     // than the committed spelling. Check stability after *every* host call.
     static func readText(_ client: AnyObject, range: DocumentRange, text: String? = nil,

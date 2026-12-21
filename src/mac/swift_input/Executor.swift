@@ -90,7 +90,7 @@ final class Executor<Host: ExecutorHost> {
 
     @discardableResult
     func run(_ initial: Event.Kind, _ sender: AnyObject,
-             key: Host.Key? = nil, time: UInt64? = nil) -> Disposition? {
+             key: Host.Key? = nil, time: UInt64? = nil, literal: String? = nil) -> Disposition? {
         var event = Event(uptimeNanoseconds: time ?? host.now(), kind: initial)
         #if TITIQ_SWIFT_TRACE
         defer { host.didRun(initial, sender) }
@@ -99,7 +99,10 @@ final class Executor<Host: ExecutorHost> {
             #if TITIQ_SWIFT_TRACE
             TitiqTrace("event \(Trace.event(event.kind)) \(core.traceState)")
             #endif
-            let step = core.reduce(event)
+            let step = core.reduce(event, literal: literal) { [self] token, mark in
+                let adapter = HostAdapter(capabilities: core.capabilities, secureInput: host.secureInput)
+                return adapter.interruptedTarget(mark, client: sender) { self.current(token, sender) }
+            }
             #if TITIQ_SWIFT_TRACE
             TitiqTrace("step \(Trace.step(step)) \(core.traceState)")
             #endif
