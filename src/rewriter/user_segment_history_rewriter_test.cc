@@ -801,6 +801,94 @@ TEST_F(UserSegmentHistoryRewriterTest, BasicTest) {
   }
 }
 
+TEST_F(UserSegmentHistoryRewriterTest, PreferPreviouslyChosenNeighbour) {
+  auto rewriter = CreateUserSegmentHistoryRewriter();
+  rewriter->Clear();
+  ClockMock clock(absl::UnixEpoch());
+  Clock::SetClockForUnitTest(&clock);
+  const ConversionRequest request = CreateConversionRequest();
+  Segments segments;
+
+  auto prepare = [&](absl::string_view left) {
+    InitSegments(&segments, left.empty() ? 1 : 2);
+    if (!left.empty()) {
+      auto* previous = segments.mutable_segment(0);
+      previous->set_segment_type(Segment::HISTORY);
+      previous->set_key(left);
+      previous->mutable_candidate(0)->value = left;
+    }
+    auto* current = segments.mutable_conversion_segment(0);
+    current->set_key("こうか");
+    for (int i = 0; i < 3; ++i) {
+      auto* candidate = current->mutable_candidate(i);
+      candidate->key = candidate->content_key = "こうか";
+      candidate->value = candidate->content_value =
+          i == 0 ? "高架" : i == 1 ? "硬貨" : "効果";
+    }
+  };
+  auto choose = [&](absl::string_view left, int index, uint64_t id) {
+    prepare(left);
+    auto* current = segments.mutable_conversion_segment(0);
+    current->move_candidate(index, 0);
+    current->mutable_candidate(0)->attributes |= converter::Attribute::RERANKED;
+    current->set_segment_type(Segment::FIXED_VALUE);
+    segments.set_revert_id(id);
+    rewriter->Finish(request, segments);
+    clock.Advance(absl::Seconds(1));
+  };
+  auto first = [&](absl::string_view left) {
+    prepare(left);
+    rewriter->Rewrite(request, &segments);
+    return segments.conversion_segment(0).candidate(0).value;
+  };
+
+  choose("百円の", 1, 1);
+  EXPECT_EQ(first("百円の"), "硬貨");
+  EXPECT_EQ(first("十円の"), "硬貨");
+  choose("薬の", 2, 2);
+  EXPECT_EQ(first("百円の"), "硬貨");
+  EXPECT_EQ(first("薬の"), "効果");
+  EXPECT_EQ(first(""), "効果");
+  EXPECT_EQ(first("初めての"), "効果");
+
+  choose("百円の", 2, 3);
+  EXPECT_EQ(first("百円の"), "効果");
+  segments.set_revert_id(3);
+  rewriter->Revert(segments, /*revert_all=*/true);
+  EXPECT_EQ(first("百円の"), "硬貨");
+  rewriter->Clear();
+  EXPECT_EQ(first("百円の"), "高架");
+}
+
+TEST_F(UserSegmentHistoryRewriterTest, UnchosenNeighbourIsNotStrongEvidence) {
+  auto rewriter = CreateUserSegmentHistoryRewriter();
+  rewriter->Clear();
+  const auto request = CreateConversionRequest();
+  Segments segments;
+  InitSegments(&segments, 2);
+  // The left segment showed candidate0, but candidate1 was committed.
+  // The ordinary L feature still names that unchosen default.
+  for (int i = 0; i < 2; ++i) {
+    auto* segment = segments.mutable_segment(i);
+    segment->move_candidate(i + 1, 0);
+    segment->mutable_candidate(0)->attributes |= converter::Attribute::RERANKED;
+    segment->set_segment_type(Segment::FIXED_VALUE);
+  }
+  rewriter->Finish(request, segments);
+  InitSegments(&segments, 1);
+  auto* single = segments.mutable_segment(0);
+  single->set_key("segment1");
+  single->move_candidate(3, 0);
+  single->mutable_candidate(0)->attributes |= converter::Attribute::RERANKED;
+  single->set_segment_type(Segment::FIXED_VALUE);
+  rewriter->Finish(request, segments);
+
+  InitSegments(&segments, 2);
+  segments.mutable_segment(0)->set_segment_type(Segment::HISTORY);
+  rewriter->Rewrite(request, &segments);
+  EXPECT_EQ(segments.conversion_segment(0).candidate(0).value, "candidate3");
+}
+
 // Test for Issue 2155278
 TEST_F(UserSegmentHistoryRewriterTest, SequenceTest) {
   Segments segments;

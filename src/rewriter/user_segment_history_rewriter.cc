@@ -160,6 +160,8 @@ class FeatureKey {
                          absl::string_view base_value) const;
   std::string Left(absl::string_view base_key,
                    absl::string_view base_value) const;
+  std::string AfterHistory(absl::string_view key,
+                           absl::string_view value) const;
   std::string Right(absl::string_view base_key,
                     absl::string_view base_value) const;
   std::string Current(absl::string_view base_key,
@@ -236,6 +238,22 @@ std::string FeatureKey::Left(absl::string_view base_key,
       "L", base_key,
       NormalizeValue(segments_.segment(index_ - 1).candidate(j).value),
       NormalizeValue(base_value));
+}
+
+// L can name the original choice inside a multi-segment conversion.
+// Only use the actual surface of a preceding HISTORY segment as strong
+// evidence. A separate key keeps legacy L entries at their original weight.
+std::string FeatureKey::AfterHistory(absl::string_view key,
+                                     absl::string_view value) const {
+  if (index_ == 0 || segments_.conversion_segments_size() != 1) return "";
+  const Segment& previous = segments_.segment(index_ - 1);
+  // Consecutive repetitions of a reading follow the most recent selection.
+  if (previous.segment_type() != Segment::HISTORY || previous.key() == key ||
+      previous.candidate(0).value.empty()) {
+    return "";
+  }
+  return StrJoinWithTabs("LC", key, NormalizeValue(previous.candidate(0).value),
+                         NormalizeValue(value));
 }
 
 // Feature "Right"
@@ -460,6 +478,13 @@ UserSegmentHistoryRewriter::Score UserSegmentHistoryRewriter::GetScore(
   score.Update(Fetch(fkey.LeftRight(all_key, all_value), trigram_weight));
   score.Update(Fetch(fkey.LeftLeft(all_key, all_value), trigram_weight));
   score.Update(Fetch(fkey.RightRight(all_key, all_value), trigram_weight));
+  // A matching standalone choice outranks an isolated one. Its timestamp
+  // must not be refreshed by a choice made in another context.
+  if (segments_size == 1 && segment_index > 0) {
+    const Score match =
+        Fetch(fkey.AfterHistory(all_key, all_value), single_weight + 1);
+    if (match.score != 0) return match;
+  }
   score.Update(Fetch(fkey.Left(all_key, all_value), bigram_weight));
   score.Update(Fetch(fkey.Right(all_key, all_value), bigram_weight));
   score.Update(Fetch(fkey.Single(all_key, all_value), single_weight));
@@ -556,7 +581,9 @@ void UserSegmentHistoryRewriter::RememberFirstCandidate(
   insert(fkey.LeftRight(all_key, all_value), all_value, value_begin, value_end);
   insert(fkey.LeftLeft(all_key, all_value), all_value, value_begin, value_end);
   insert(fkey.RightRight(all_key, all_value), all_value, value_begin, value_end);
-  insert(fkey.Left(all_key, all_value), all_value, value_begin, value_end);
+  const std::string context = fkey.AfterHistory(all_key, all_value);
+  insert(context.empty() ? fkey.Left(all_key, all_value) : context, all_value,
+         value_begin, value_end);
   insert(fkey.Right(all_key, all_value), all_value, value_begin, value_end);
   insert(fkey.LeftNumber(all_key, all_value), all_value, value_begin, value_end);
   insert(fkey.RightNumber(all_key, all_value), all_value, value_begin, value_end);
@@ -1036,6 +1063,7 @@ bool UserSegmentHistoryRewriter::ClearHistoryEntry(const Segments& segments,
   result |= DeleteEntry(fkey.LeftRight(key, value));
   result |= DeleteEntry(fkey.LeftLeft(key, value));
   result |= DeleteEntry(fkey.RightRight(key, value));
+  result |= DeleteEntry(fkey.AfterHistory(key, value));
   result |= DeleteEntry(fkey.Left(key, value));
   result |= DeleteEntry(fkey.Right(key, value));
   result |= DeleteEntry(fkey.LeftNumber(key, value));
