@@ -5,9 +5,10 @@ SPDX-License-Identifier: BSD-3-Clause
 
 # Swift 版の入力設計と移行の完了条件
 
-**2026-12-17 時点の第2-C**　[① 基本の仕上げ](#基本の仕上げから配布切替まで)を終え、④のコード統合を先に実施した。
-次は[② 既存機能の照合 #223](https://github.com/nissy/Titiq/issues/223)。[③ 製品全体の検証 #139](https://github.com/nissy/Titiq/issues/139)と既定版の配布可否の判定は残っている。
-既定は旧受け口（Objective-C++ 版）、公開版は [v2.1.0](https://github.com/nissy/Titiq/releases/tag/v2.1.0)。任意の先行確認と⑤の本人による最終確認、⑥の配布切替は別に扱う。
+**作業を再開するとき**　現在地と次の作業は[全体計画 #124](https://github.com/nissy/Titiq/issues/124)で確認する。
+[第2-C の統合 #422](https://github.com/nissy/Titiq/pull/422) と [Swift 先行版の公開](https://github.com/nissy/Titiq/releases/tag/v3.0.0) は、
+[品質判定 #139](https://github.com/nissy/Titiq/issues/139) や[正式版への切り替え #225](https://github.com/nissy/Titiq/issues/225) と分けて扱う。
+実機での確認項目は [#297](https://github.com/nissy/Titiq/issues/297) を参照する。
 
 **読み方**　[一打の流れ](#構成と一打の流れ)と[編集の所有者](#編集の所有者)は `main` のコードを追うための案内。
 [設計相談の合意](#合意した10項目と出典)と各回のレビュー記録には、当時の型案や後のレビューで更新した判断も含む。
@@ -322,7 +323,7 @@ Swift は追加入力に新しい編集番号を発行し、変換に残った�
 
 1. 既定の振る舞いは統合版 `1c4a350f6`。関数を同じ形に写す制約を外し、操作順と確認値を対応させる。相違を許す検討に進めるのは、同じ操作列で統合版の本文消失、重複、別欄への書き込み、打鍵の取りこぼしを示せたときに限る。静的な疑い、試験未移植、観測できなかった結果を根拠に変更しない。
 2. [試験対応表](titiq_swift_port.md)に両側の試験名、条件、差、理由、承認状況を残す。統合版にもある P0 を正しい期待値として固定しない。Return・Space・Esc の返却先、再変換失敗時の復旧など利用者に見える変更はまとめてユーザーに確認し、承認までは現行の仕様と区別する。
-3. **当時未承認だった3場面**（[2026-12-17 に決定](titiq_swift_port.md#未決だった3場面の決定2026-12-17)）　再変換の下線が拒否された直後の Space、部分確定で挿入先が取れないときの Return、後半の下線が残る間に割り込んだ打鍵の暗黙置換。ユーザーの判断までは両モードで統合版の動作を変更せず、安全性の試験を合格扱いにしない。
+3. **当時未承認だった3場面**（[2026-12-17 に決定](titiq_swift_port.md#未決だった3場面の決定2026-12-17)）　再変換の下線が拒否された直後の Space、部分確定で挿入先が取れないときの Return、後半の下線が残る間に割り込んだ打鍵の暗黙置換。当時はユーザーの判断まで両モードで統合版の動作を維持し、安全性の試験を合格扱いにしなかった。
 
 ### 第4回で確認した入り得る順番
 
@@ -870,7 +871,7 @@ Swift は保護中も復旧に必要な[中断記録](https://github.com/nissy/T
 - 保護中も下線長ゼロによる終了は判定できる。通常の初打の送信中に保護が変わったときは受理済みの返答を尊重し、選択・本文の追加取得や取り消し用の記録はしない（`SameFieldEndedMarkDoesNotReplaceCurrentSelection`、`KeyContextKeepsTheReplyWhenProtectionChangesDuringSend`）。
 - 保護の事実は2つに分ける（[#257](https://github.com/nissy/Titiq/issues/257)）。`EditEvidence.privacy` は読み取り・送信・学習の可否で、操作の中で一度保護に出会ったら保護のまま。`EditEvidence.protection` は最後に見た欄の状態で、書き込みはこれと一致しなければならない。どちらも `adopt` だけで更新する。証拠（[EditEvidence](../src/mac/swift_input/EditEvidence.swift)）を作れるのは `EvidenceSlot` だけで、作り直しでは毎回新しくする（`renewEvidence`）。EditState が持つのは、自分の初期化子で作った slot だけ。作り直すのは、操作の開始と終了、退役、準備の失敗のときだけで、退役した操作の証拠は次の操作が始まらなくても残らない。保存した古い証拠を戻す道はない（[#360](https://github.com/nissy/Titiq/issues/360)）。部分確定の根拠 `EditEvidence.access` は未観測・有効・失効の3つで、失効したら操作の中で戻らない。失効後の書き込みも書いた位置は記録するが、失効前に見た本文とカーソルは照合にも位置にも使わず、取り消しの対象も作らない。書き込みの直前に保護が変わると `WriteOutcome.protectionChanged` が返り、Core は計画を一度だけ作り直す（`WritePlan.plannedAgain`）（[保護の変化と書き込み](titiq_input.md#protection-that-changes-around-a-write)）。
 
-- [委譲するキー](titiq_swift_input.md#command-と下線)は通常の打鍵の入口でアプリへ返す。アプリにしか扱えない操作を理由に、本文を照合して復旧・確定を始めない。部分確定中と残りの保留中は統合版の中断条件を先に扱う。
+- [委譲するキー](titiq_swift_input.md#command-と下線)は通常の打鍵の入口でアプリへ返す。アプリにしか扱えない操作を理由に、本文を照合して復旧・確定を始めない。部分確定中の割り込みと、[未送信の後半を保留した後の打鍵](titiq_swift_port.md#後半を書くか待つか捨てるか)を区別する。
 - 有効化では相手の交代と同一の相手への復帰を区別する。設定と表示先を結び付けてから再表示する。再表示は送信済みの補正照会を予約し直さない。
 - どの入力が有効か（`active`）と、IMK が有効化を始めた入力と欄（claim）は、[Ownership](../src/mac/swift_input/Ownership.swift) だけが更新する（#346、#353）。2 つは寿命が違うので別の値として持つ。claim は IMK の有効化の開始から要り、表示が参照する。`active` は Core が欄を受け入れた入力を表す。`Core.owner`（[FieldSession](../src/mac/swift_input/FieldSession.swift) の `hold` から導く。離脱後の確定通知に要る）と `executor.client`（入力先への弱い参照）も別に残す。
   - 有効化が最新かどうかは、Ownership が入力の `switching` と claim から判定する。driver と試験で判定を写して持たない。
@@ -893,7 +894,7 @@ Swift は保護中も復旧に必要な[中断記録](https://github.com/nissy/T
   試験は `OwnershipTests`（`CoreRig` を持ち主にして、本番の Ownership と Core を通す）。
 - [統合版の部分確定](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L2216-L2232)のとおり、後半の開始位置が得られなくても前半の確定と打鍵の処理済み判定は維持する。文書長は確定前の本文だけで反映前後を取り違える場合の補助に限る。
 - **普段の打鍵の照合は[統合版と同じ条件](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller.mm#L1186-L1261)にする。** 途切れていない下線では、長さゼロの報告で終了を検出する。選択位置、報告長の完全一致、本文の読み返しを継続条件にしない。中断記録のない初打も含めてアプリの暗黙の置換を使う。通常の下線更新後は呼び出しの成否と所有者・保護の変化だけを調べ、直後の読み返しで反映を判定しない。新たな照合を加える場合は統合版との差と必要な理由を記す。
-- クリック、離席、取り消しなどで元の範囲の検証が必要になった下線を通常の継続と区別する。照合できない中断中の下線を新規入力として上書きしない。再変換では選択文字と保護状態を前文取得の前後と反映前に照合する。部分確定後は[前半の反映・選択位置・下線終了の根拠](titiq_input.md#inserting-the-rest-of-a-combined-commit-on-mac)を照合する。直後の試行に限る根拠は再試行に使わない。残りを書いている最中に別の打鍵が来た場合は統合版に従い打鍵を返す。開始済みの反映は結果を受け取り、同じ文字を再送しない。応答後の暗黙置換の扱いは[未承認](#第3回コードレビューの合意と変更理由)。
+- クリック、離席、取り消しなどで元の範囲の検証が必要になった下線を通常の継続と区別する。照合できない中断中の下線を新規入力として上書きしない。再変換では選択文字と保護状態を前文取得の前後と反映前に照合する。部分確定後は[前半の反映・選択位置・下線終了の根拠](titiq_input.md#inserting-the-rest-of-a-combined-commit-on-mac)を照合する。直後の試行に限る根拠は再試行に使わない。残りを書いている最中に別の打鍵が来た場合は統合版に従い打鍵を返す。開始済みの反映は結果を受け取り、同じ文字を再送しない。応答後の暗黙置換は[第2-C では変更しない決定](titiq_swift_port.md#未決だった3場面の決定2026-12-17)。
 - かな連打の組はモード処理から再編集に進む時点で一度だけ使う。成立後の3打目は新しい組の先頭、不成立なら2打目から再試行する（統合版の `DoubleTapKanaStartsANewPairAfterRestoringText`、`TripleTapKanaUndo`）。
 - 設定と入力先の能力は有効化の準備で Core が受け取る。設定変更通知の内容は次の要求から使い、送信から応答の受理までに設定のためのアプリ呼び出しを挟まない。前文取得の要否と照合材料は要求・照合の値に含める。
 - [応答の後処理](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller.mm#L2266-L2326)ではモード表示・ツール・コールバックの順序を守る。遅延なしは即時実行、予約は入力先と操作を照合する。取り消しと再変換は専用経路を共有する。下線は文節の強調とライブ変換時の選択指定を引き継ぎ、カーソル通知で本文を確定しない。

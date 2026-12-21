@@ -29,27 +29,40 @@ Swift 側では [CoreRig](../src/mac/swift_input/tests/CoreRig.swift) と [FakeD
 | 条件 | 決定 | 検査 |
 | --- | --- | --- |
 | 再変換の下線をアプリが付けなかった後の Space | 変換は始まっていないので、ふつうの Space とする。選択した文字は空白に置き換わる。直前の失敗でキーの役割を変えない | [Swift](https://github.com/nissy/Titiq/blob/e0f144663/src/mac/swift_input/tests/SplitSafetyTests.swift#L733)と旧受け口の同名の試験。期待値を決定に合わせて変更 |
-| 部分確定の後半の位置は分かっているが、今のカーソル位置だけを読めない（保護中を除く） | Return・Space・Delete・Tab・Ctrl+N などは後半を残して消費する。矢印は残してアプリに渡す。Esc は捨てて消費し、次の文字は捨てて新しく入力し（下線の報告が隠れている間は、変換せずアプリに渡す）、英数・かなは捨てて入力の種類を切り替え、対象外のキーは捨ててアプリに渡す。書く・待つ・捨てるの条件は[下の表](#後半を書くか待つか捨てるか)。位置を読め、下線の終了も報告された次のキーで後半を一度だけ戻す。別の位置・文書長や本文の不一致と取得不能・保護は従来どおり待たない。Shift などの単独押しは、後半を残してアプリに渡す | [待つキー](../src/mac/swift_input/tests/RemainderTests.swift)（`editingKeyWaitsForTheCaretOfTheRemainder`）、[書き込み直前に読めない場合](../src/mac/swift_input/tests/RemainderTests.swift)（`editingKeyWaitsWhenTheCaretDisappearsBeforeTheWrite`）、[その他のキー](../src/mac/swift_input/tests/RemainderTests.swift)（`otherKeysStillLeaveTheUnplacedRemainder`）、[別の位置と保護](../src/mac/swift_input/tests/RemainderTests.swift)（`editingKeyDoesNotWaitAfterTheCaretMovedOrProtectionBegan`）、[本文の不一致](../src/mac/swift_input/tests/RemainderTests.swift)（`editingKeyDoesNotRestoreAfterAChangedPrefix`）、[下線の報告との矛盾](../src/mac/swift_input/tests/RemainderReportTests.swift)（`reportedMarkOutweighsAnUnreadableCaret`）、[遅れた補正](../src/mac/swift_input/tests/RemainderTests.swift)（`lateCorrectionKeepsTheUnplacedRemainder`）、[最後の報告が書き込み先か](../src/mac/swift_input/tests/RemainderReportTests.swift)（`remainderNeedsItsOwnCaretInTheLastReport`）、[結果不明を再送しない](../src/mac/swift_input/tests/RemainderReportTests.swift)（`ignoredRemainderIsNotWrittenAgain`）。旧受け口は変更せず、`SplitCommitUnavailableCaretDefersReturn` は旧受け口でのみ不合格 |
+| 部分確定の後半の位置は分かっているが、今のカーソル位置だけを読めない（保護中を除く） | Swift 版は編集キーを消費し、後半を保留する。書き込み先の照合とキーごとの扱いは[下の表](#後半を書くか待つか捨てるか)を参照 | [待つキー](../src/mac/swift_input/tests/RemainderTests.swift)（`editingKeyWaitsForTheCaretOfTheRemainder`）、[書き込み直前に読めない場合](../src/mac/swift_input/tests/RemainderTests.swift)（`editingKeyWaitsWhenTheCaretDisappearsBeforeTheWrite`）、[その他のキー](../src/mac/swift_input/tests/RemainderTests.swift)（`otherKeysStillLeaveTheUnplacedRemainder`）、[別の位置と保護](../src/mac/swift_input/tests/RemainderTests.swift)（`editingKeyDoesNotWaitAfterTheCaretMovedOrProtectionBegan`）、[本文の不一致](../src/mac/swift_input/tests/RemainderTests.swift)（`editingKeyDoesNotRestoreAfterAChangedPrefix`）、[下線の報告との矛盾](../src/mac/swift_input/tests/RemainderReportTests.swift)（`reportedMarkOutweighsAnUnreadableCaret`）、[遅れた補正](../src/mac/swift_input/tests/RemainderTests.swift)（`lateCorrectionKeepsTheUnplacedRemainder`）、[最後の報告が書き込み先か](../src/mac/swift_input/tests/RemainderReportTests.swift)（`remainderNeedsItsOwnCaretInTheLastReport`）、[結果不明を再送しない](../src/mac/swift_input/tests/RemainderReportTests.swift)（`ignoredRemainderIsNotWrittenAgain`）。旧受け口は変更せず、`SplitCommitUnavailableCaretDefersReturn` は旧受け口でのみ不合格 |
 | 後半の下線を書いている間の打鍵の割り込み | 第2-C では変更しない。[#174](https://github.com/nissy/Titiq/issues/174) で追い、実アプリで起きたら最優先で直す | `nativeKeyDuringRemainderPreservesTheClause` は両版で不合格のまま |
 
 ### 後半を書くか、待つか、捨てるか
 
-書き込み直前に、本文の照合を挟んで2回、この表で決める（[実装](../src/mac/swift_input/EditProof.swift)（`valid`））。2回目の最後はカーソル位置の照合で、その後は書くまで何も読まない。打鍵時に先に捨てるのは、保護中、対象外のキー、元の位置が不明な後半、カーソルが別の位置と読めた場合だけ。文書長か本文が合わない、または読めなければ、表によらず捨てる。待つときのキーごとの扱いは `holdRemainder` だけが決める。
+**現行の Swift 版、ライブ変換オン・オフ共通。** 前半の確定後、同じ欄・同じ編集に、元の位置が分かる未送信の後半がある場合を扱う。前半直後の照合で書き込みを見送った場合、次のキーで改めて照合する。書き込みを開始した後は、結果が分からなくても再送しない。
 
-| 下線の報告 | カーソルが書き込み先 | カーソルを読めない | カーソルが別の位置 |
+[書き込み先の照合](../src/mac/swift_input/EditProof.swift)（`verifyCommit`）は、前半の本文を読む前後に行う。最初の照合でカーソルを読めないときは本文を読まずに止まる。必要な文書長や前半の本文を照合して不一致・取得失敗なら復帰不可。下線の終了と挿入位置は最後の報告で確かめる。
+
+| 下線の報告 | 元の位置に選択なし | カーソルを読めない | 別の位置・範囲選択あり |
 | --- | --- | --- | --- |
-| 長さがある | 捨てる | 捨てる | 捨てる |
-| 終了（長さ0） | 続ける | 待つ | 捨てる |
-| 隠れている（位置・長さとも `NSNotFound`）。前半直後の1回 | 続ける | 待つ | 捨てる |
-| 隠れている。次のキー以降 | 待つ | 待つ | 捨てる |
+| 長さがある | 復帰不可 | 復帰不可 | 復帰不可 |
+| 終了（長さ0） | 続ける | 未確認 | 復帰不可 |
+| 隠れている（位置・長さとも `NSNotFound`） | 前半直後の[条件](titiq_input.md#inserting-the-rest-of-a-combined-commit-on-mac)を満たす場合だけ終了と扱う。再試行では最後まで隠れていれば未確認 | 未確認 | 復帰不可 |
 
-下線が終了したかは、2回目の報告で決める。1回目が隠れていても、2回目が終了なら書く。「待つ」は、前半の本文と必要な文書長が合っている場合だけ（[試験](../src/mac/swift_input/tests/RemainderReportTests.swift)（`hiddenMarkDoesNotExcuseAnotherMismatch`））。ただしカーソルを読めない場合は、本文を照合せずに待つ。
+次の打鍵では、保護中や、すでに別の位置・範囲選択を観測した場合は、書き込みを試さず「復帰不可」に進む。対象外のキーも復帰を試さない。照合に成功した場合は後半だけを一度戻してからキーを処理する。下表は次の打鍵で書き込みを開始できなかった場合の[保留の判断](../src/mac/swift_input/WritePlan.swift)と[キーの返し先](../src/mac/swift_input/InputState.swift)。「破棄」は未送信の後半だけを指す。
+
+| キー | 未確認 | 復帰不可 |
+| --- | --- | --- |
+| Return・Space・Delete・Tab・Ctrl+N などの変換操作 | 保留してキーを消費 | 破棄してアプリへ渡す |
+| 矢印 | 保留してアプリへ渡す | 保留してアプリへ渡す |
+| Shift などの単独押し（`modifier(.other)`） | 保留してアプリへ渡す | 破棄してアプリへ渡す |
+| Esc | 破棄してキーを消費 | 同左 |
+| 新しい文字 | 破棄し、下線の終了を確認できれば新しい入力として処理。確認できなければアプリへ渡す | 同左 |
+| 英数・かな | 破棄して入力モードを切り替える | 同左 |
+| 対象外のショートカット | 破棄してアプリへ渡す | 同左 |
+
+例えば「前この後」の「この」を確定し「箸」が未送信なら、カーソルを読めない間の Return では改行しない。別位置での Return では「箸」を破棄する。別位置や保護中でも矢印なら保留し、元の位置に戻り保護が解けて照合に成功すると「箸」だけを戻せる（[移動後の復帰](../src/mac/swift_input/tests/SplitCommitTests.swift) の `splitCommitRecoversOnlyTheUnwrittenPartBeforeTheNextKey`、[本文の不一致](../src/mac/swift_input/tests/RemainderTests.swift) の `editingKeyDoesNotRestoreAfterAChangedPrefix`、[下線とカーソルの照合](../src/mac/swift_input/tests/RemainderReportTests.swift) の `hiddenMarkDoesNotExcuseAnotherMismatch`）。
 
 **隠れている報告の扱い**　隠れた報告は「下線なし」と「答えられない」のどちらにも使われ、区別できない。書ける根拠にはせず、捨てる根拠にもしない（[2026-12-17 のユーザーの決定](https://github.com/nissy/Titiq/issues/223#issuecomment-7805622580)「残して待つ」）。隠れた報告を根拠に書けるのは前半直後の1回だけ（[条件](titiq_input.md#inserting-the-rest-of-a-combined-commit-on-mac)）。前半直後の根拠や本文の変化を次のキーに持ち越す案は、一部だけ反映された場合に後半を二重に書き得るため採用しない。[#252](https://github.com/nissy/Titiq/issues/252) で追う。
 
 **限界**　下線の報告が隠れ続けるアプリでは、後半は戻らず、Return・Space・Delete・Tab などが効かない状態が続く。TextEdit の実測では隠れた報告が続いたため、後半を前半の直後に書けなかった場合に起き得る。抜けられるのは Esc・次の文字・英数・かな・Cmd を使うキー・別の欄への移動で、次の文字は変換されずにアプリへそのまま渡る（[待ち続ける場合](../src/mac/swift_input/tests/RemainderReportTests.swift)（`hiddenMarkKeepsTheRemainderUntilItsEndIsReported`）、[抜けるキー](../src/mac/swift_input/tests/RemainderReportTests.swift)（`hiddenMarkNeverTrapsTheUser`））。待っている間にクリックしてもカーソルを読めなければ待ち続ける。実アプリでの頻度は未確認。
 
-**文書長 0 の欄（2026-12-18 の決定）**　Safari のように文書長 0 を返し、前半の置き場所の証明に文書長が要る欄では、前半を書かず、全文を下線のまま持つ（[決定](https://github.com/nissy/Titiq/issues/211#issuecomment-7831141157)、[比較と仮想 Mac の実測](https://github.com/nissy/Titiq/issues/211#issuecomment-7831125611)、[仕様](titiq_input.md#inserting-the-rest-of-a-combined-commit-on-mac)）。この欄では上の表の「捨てる」に進まず、後半を変換し続けられる。読み返しで証明する案は、Safari が読み取りに空を返したため採らなかった。
+**文書長 0 の欄（2026-12-18 の決定）**　Safari のように文書長 0 を返し、前半の置き場所の証明に文書長が要る欄では、前半を書かず、全文を下線のまま持つ（[決定](https://github.com/nissy/Titiq/issues/211#issuecomment-7831141157)、[比較と仮想 Mac の実測](https://github.com/nissy/Titiq/issues/211#issuecomment-7831125611)、[仕様](titiq_input.md#inserting-the-rest-of-a-combined-commit-on-mac)）。この場合は上の表の対象外で、後半を変換し続けられる。読み返しで証明する案は、Safari が読み取りに空を返したため採らなかった。
 
 Swift 版の既知の不合格は6本から4本（上記の割り込み、`SplitCommitCannotDisableTheNextFreshKey`、`ignoredInsertWithIdenticalReports`、`reportStillHiddenAfterSuccessfulMark`）になった。
 

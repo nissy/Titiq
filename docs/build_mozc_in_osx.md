@@ -4,15 +4,16 @@
 
 ## Summary
 
-If you are not sure what the following commands do, please check the
-descriptions below and make sure the operations before running them.
+These commands build a local package. For installation on the host,
+follow the [release procedure](titiq_macos_signing.md#each-release) and
+[install the verified package](../README.md#install-and-try-it).
+The file under `bazel-bin/` is a build output, not the verified release.
 
 ```
 git clone https://github.com/nissy/titiq.git
 cd titiq/src
 python3 ../tools/dictionary/prepare_daily_dictionary.py
 bazelisk build package --config release_build --define=TITIQ_INSTALLABLE=1
-open bazel-bin/mac/Titiq.pkg
 ```
 
 For a package that includes local Zenz inference, build and stage the runtime first and add `--define=macos_zenz_runtime=1 --macos_cpus=x86_64,arm64` to the package build. See the [runtime build instructions](../src/mac/installer/zenz_runtime/README.md).
@@ -66,7 +67,7 @@ git clone https://github.com/nissy/titiq.git
 cd titiq/src
 ```
 
-Hereafter you can do all the operations without changing directory.
+Run the dictionary and Bazel commands below from `src/`.
 
 ### Prepare the dictionary
 
@@ -87,7 +88,6 @@ This step downloads the source dictionaries and generates the files.
 
 ```
 bazelisk build package --config release_build --define=TITIQ_INSTALLABLE=1
-open bazel-bin/mac/Titiq.pkg
 ```
 
 #### How to specify target CPU architectures
@@ -96,14 +96,12 @@ To build an Intel64 macOS binary regardless of the host CPU architecture.
 
 ```
 bazelisk build package --config release_build --define=TITIQ_INSTALLABLE=1 --macos_cpus=x86_64
-open bazel-bin/mac/Titiq.pkg
 ```
 
 To build a Universal macOS Binary both x86_64 and arm64.
 
 ```
 bazelisk build package --config release_build --define=TITIQ_INSTALLABLE=1 --macos_cpus=x86_64,arm64
-open bazel-bin/mac/Titiq.pkg
 ```
 
 ### Personal Bazel settings
@@ -119,34 +117,20 @@ build:macos_env --disk_cache=/path/to/cache
 
 ### Unit tests
 
-Run the local checks from the repository root:
-
-```
-tools/check.zsh
-```
-
-It runs SwiftLint, buildifier, the Bazel tests that the change can affect, and
-the pre-install check. Add `--all` to run every macOS test. See
-[docs/titiq_verification.md](titiq_verification.md) for details.
-
-The GitHub Actions workflows run only when started by hand, so run the checks
-locally.
+From the repository root, follow the [pull request checklist](titiq_verification.md#pull-request-checklist).
+GitHub Actions runs lint on pull requests. Run the affected tests, conversion
+comparison and Swift LiveEditor checks locally on the same commit.
 
 ### Edit src/config.bzl
 
-You can modify variables in `src/config.bzl` to fit your environment. Note: `~`
-does not represent the home directory. The exact path should be specified.
-
-Tips: the following command makes the specified file untracked by Git.
-
-```
-git update-index --assume-unchanged src/config.bzl
-```
-
-This command reverts the above change.
+Keep changes to the tracked `src/config.bzl` visible to Git. Use
+[personal Bazel settings](#personal-bazel-settings) for local options.
+If you previously set the assume-unchanged bit, clear it from the
+repository root and inspect the working copy before switching branches.
 
 ```
 git update-index --no-assume-unchanged src/config.bzl
+git diff HEAD -- src/config.bzl
 ```
 
 --------------------------------------------------------------------------------

@@ -50,7 +50,8 @@ cd titiq/src
 python3 ../tools/dictionary/prepare_daily_dictionary.py
 ```
 
-Then build the installer package in `src/`:
+For a local build in `src/`, run the following command. For a package to
+install, follow the [release procedure](docs/titiq_macos_signing.md#each-release) instead.
 
 ```sh
 bazelisk build package --config release_build --define=TITIQ_INSTALLABLE=1
@@ -79,14 +80,12 @@ for milestone checks.
 
 ## Install and try it
 
-After the checks pass, the user can install the verified package for a final
-check in real apps. For Swift, follow the [trial and rollback guidance](docs/titiq_swift_design.md#基本の仕上げから配布切替まで).
-Never install a VM trace package on the host. If the verified package is
-the one in `src/bazel-bin`, open it with:
-
-```sh
-open src/bazel-bin/mac/Titiq.pkg
-```
+For the final check in real apps, install the exact package verified for
+that release. The [signing and notarization procedure](docs/titiq_macos_signing.md#each-release)
+prints `ready to hand out:` with the path in `dist/` after stapling and
+validation. Match the recorded SHA-256 and input controller before opening
+that file. Never install the Bazel build output or a VM trace package on the host.
+For Swift, follow the [trial and rollback guidance](docs/titiq_swift_design.md#基本の仕上げから配布切替まで).
 
 A first installation ends with a logout; an upgrade does not. Answer macOS's
 question about enabling Titiq with 許可 (Allow) before you log out.

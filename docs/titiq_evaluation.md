@@ -9,7 +9,7 @@ tools/titiq_eval/compare.zsh main my-branch               # about 5 minutes once
 tools/titiq_eval/compare.zsh main my-branch --live-editor # also the LiveEditor scenarios
 ```
 
-The full local `tools/check.zsh` runs the extended comparison automatically. Nothing installed is
+The full local `tools/check.zsh` runs `compare.zsh --quality` automatically. Nothing installed is
 used: each revision is built in its own worktree under
 `~/Library/Caches/titiq/eval/worktrees`, as `verify.zsh` builds its
 checkers (`TITIQ_VERIFY_INSTANCE`), and every run starts from an empty
@@ -17,20 +17,21 @@ temporary profile. Both sides use the dictionary files generated in this tree
 (`src/data/dictionary_koyasi/generated`), copied in. The report is
 `tools/titiq_eval/out/<time>/report.txt`; `out/latest` points to the newest.
 
-The optional LiveEditor comparison uses each revision's own checker.
-On the current tree, [LiveEditor](titiq_verification.md#the-two-checkers)
-always uses the Objective-C++ controller. The Session results and LiveEditor
-comparison leave [Swift input handling](titiq_verification.md#swift-input-tests)
-untested.
+The optional `compare.zsh --live-editor` comparison uses each revision's
+own checker with its default controller (Objective-C++ on this revision).
+Session exercises the shared conversion path. Run [Swift LiveEditor separately](titiq_verification.md#pull-request-checklist)
+to cover Swift input handling.
 Revisions from before [window isolation](https://github.com/nissy/Titiq/issues/64)
 can still order real windows. Use a disposable Mac VM for those comparisons.
-The comparison stops if either revision reports a window safety stop
-(exit code 4). Older revisions may only report an ordinary failure.
+If LiveEditor exits 4 or leaves a `.safety-stop` marker, measurement stops.
+The comparison reports an incomplete run (exit 2). Follow the
+[window safety procedure](titiq_verification.md#run-it) before retrying.
+Older revisions may only report an ordinary failure.
 
 ## Pull request checks
 
-Run `tools/check.zsh --base=origin/main --no-vm --no-verify` locally before
-merging. The conversion stage compares the merge base with the committed HEAD.
+Follow the [pull request checklist](titiq_verification.md#pull-request-checklist)
+before merging. The conversion stage compares the merge base with the committed HEAD.
 It checks for source and harness edits before and after measurement. Commit
 these changes before a full run. For just this stage, run
 `zsh -f tools/titiq_eval/check.zsh origin/main`. The quick `--lint-only` and
@@ -231,10 +232,26 @@ and, when enabled, `typed_zenz/stdout.json` under `results/`.
 - **NO CHANGE** means none of the other verdicts applied. Two accepted
   spellings can differ even when both pass. Check the differences in the report.
 
-The report exits with 0 for ADOPT and NO CHANGE, 1 for REVIEW and HOLD.
-An incomplete scenario run or mismatched coverage exits with 2 without a
-verdict. If measurement stops before the report, see the failing side's
-checker files above. A verdict alone does not establish identical output.
+Check the `Held-out` counts even on ADOPT. One fix and one break can
+cancel out in the net score. The current reason can say `nothing broken`
+in that case ([#433](https://github.com/nissy/Titiq/issues/433)).
+Only counts are reported for this set.
+
+### Reading exit statuses
+
+| Command | 0 | 1 | 2 |
+| --- | --- | --- | --- |
+| `titiq_eval.py report` | ADOPT or NO CHANGE | REVIEW or HOLD | Incomplete or incompatible evidence |
+| `compare.zsh` | General report passed | General report needs review or is on hold | Comparison failed, including an incomplete measurement |
+| `compare.zsh --quality` | General and learning checks found no blocking regression | Either comparison requires review | Comparison failed, including missing model evidence or a missing AI response |
+
+The standalone `tools/titiq_eval/check.zsh` first checks the source tree
+and runs C++ analysis. A failure there can also return 1 before comparison.
+If measurement stops before the report, inspect the failing side's checker
+files. Never infer a verdict from an exit code without the corresponding
+report. The [local PR runner](titiq_verification.md#pull-request-checklist)
+uses different codes. In particular, its exit 2 means a completed run
+needs review, while a failed comparison makes the local check fail.
 
 A break that is taken on purpose goes into `tools/titiq_eval/accepted.tsv`,
 narrowly: the reading, the expected conversion, the exact output accepted
