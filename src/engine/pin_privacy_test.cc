@@ -1,4 +1,5 @@
 // Copyright 2026 Titiq contributors.
+#include <cstddef>
 #include <initializer_list>
 #include <memory>
 
@@ -68,14 +69,23 @@ void CheckWindow(EngineConverter& converter, const composer::Composer& composer,
   }
 }
 
-TEST(PinPrivacyTest, IgnoresStoredPinsWhenEitherPrivacyFlagIsSet) {
-  // Instance() keeps its first path for the lifetime of this test binary.
-  static const TempDirectory profile = testing::MakeTempDirectoryOrDie();
-  SystemUtil::SetUserProfileDirectory(profile.path());
-  PinnedCandidateStore store(
-      FileUtil::JoinPath(profile.path(), "pinned_candidates.tsv"));
-  ASSERT_TRUE(store.Pin(kReading, kPinned));
+class PinPrivacyTest : public ::testing::Test {
+ public:
+  static void SetUpTestSuite() {
+    // Instance() keeps its first path for the lifetime of this test binary.
+    static const TempDirectory profile = testing::MakeTempDirectoryOrDie();
+    SystemUtil::SetUserProfileDirectory(profile.path());
+    PinnedCandidateStore store(
+        FileUtil::JoinPath(profile.path(), "pinned_candidates.tsv"));
+    ASSERT_TRUE(store.Pin(kReading, kPinned));
+    ASSERT_TRUE(store.Pin("ください", "下さい"));
+    ASSERT_TRUE(store.Pin("profile", profile.path()));
+    ASSERT_EQ(PinnedCandidateStore::Instance().Lookup("profile"),
+              profile.path());
+  }
+};
 
+TEST_F(PinPrivacyTest, IgnoresStoredPinsWhenEitherPrivacyFlagIsSet) {
   constexpr struct {
     bool config;
     bool request;
@@ -141,6 +151,61 @@ TEST(PinPrivacyTest, IgnoresStoredPinsWhenEitherPrivacyFlagIsSet) {
       CheckWindow(converter, composer, mode.pins_enabled, first);
     }
   }
+}
+
+void CheckProtection(const Segments& candidates, const char* expected,
+                     size_t protected_length) {
+  for (bool live : {false, true}) {
+    SCOPED_TRACE(live ? "live" : "manual");
+    auto request = std::make_shared<commands::Request>();
+    auto config = std::make_shared<config::Config>();
+    config->set_use_live_conversion(live);
+    auto table = std::make_shared<composer::Table>();
+    ASSERT_TRUE(table->InitializeWithRequestAndConfig(*request, *config));
+    composer::Composer composer(table, request, config);
+    composer.SetPreeditTextForTestOnly(candidates.conversion_segment(0).key());
+    auto mock = std::make_shared<MockConverter>();
+    EngineConverter converter(mock, request, config);
+    EXPECT_CALL(*mock, StartConversion(_, _))
+        .WillOnce(DoAll(SetArgPointee<1>(candidates), Return(true)));
+    const auto check = converter.ConvertForCheck(
+        composer, commands::Context::default_instance(),
+        converter.conversion_preferences(), nullptr, nullptr);
+    ASSERT_TRUE(check.has_value());
+    EXPECT_EQ(check->value, expected);
+    if (protected_length == 0) {
+      EXPECT_TRUE(check->user_ranges.empty());
+    } else {
+      EXPECT_THAT(check->user_ranges, ElementsAre(Pair(0, protected_length)));
+    }
+  }
+}
+
+TEST_F(PinPrivacyTest, TypingCorrectionUsesThePinForTheTypedReading) {
+  using converter::Attribute;
+  Segments candidates;
+  candidates.InitForConvert("くだしあ");
+  Segment* segment = candidates.mutable_conversion_segment(0);
+  auto* literal = segment->add_candidate();
+  literal->key = literal->content_key = "くだしあ";
+  literal->value = literal->content_value = "下しあ";
+  auto* correction = segment->add_candidate();
+  correction->key = correction->content_key = "くだしあ";
+  correction->value = correction->content_value = "下さい";
+  correction->reading_correction =
+      converter::Candidate::ReadingCorrection::kTyping;
+  correction->corrected_reading = "ください";
+  correction->attributes =
+      Attribute::TYPING_CORRECTION | Attribute::NO_LEARNING;
+
+  CheckProtection(candidates, "下しあ", 0);
+  segment->move_candidate(1, 0);
+  CheckProtection(candidates, "下さい", 0);
+  segment->move_candidate(1, 0);
+  auto& pins = PinnedCandidateStore::Instance();
+  ASSERT_TRUE(pins.Pin("くだしあ", "下さい"));
+  CheckProtection(candidates, "下さい", 3);
+  ASSERT_TRUE(pins.Unpin("くだしあ", "下さい"));
 }
 
 }  // namespace
