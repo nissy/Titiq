@@ -1408,11 +1408,21 @@ void Session::ResolveLearning(uint64_t& learning_id,
   const uint64_t id = std::exchange(learning_id, 0);
   if (id == 0) return;
   auto* converter = context_->mutable_converter();
-  if (disposition == LearningDisposition::kKeep) {
-    converter->ConfirmLearning(id);
-  } else {
-    converter->RevertLearning(id,
-                              disposition == LearningDisposition::kRevertAll);
+  switch (disposition) {
+    case LearningDisposition::kUndoText:
+    case LearningDisposition::kUndoAllText:
+      if (!context_->GetConfig().preserve_learning_on_commit_undo()) {
+        converter->RevertLearning(
+            id, disposition == LearningDisposition::kUndoAllText);
+        return;
+      }
+      [[fallthrough]];
+    case LearningDisposition::kKeep:
+      converter->ConfirmLearning(id);
+      return;
+    case LearningDisposition::kCancelLearning:
+      converter->RevertLearning(id, /*revert_all=*/true);
+      return;
   }
 }
 
@@ -3462,7 +3472,7 @@ bool Session::CancelLastLearning(commands::Command* command) {
   if (CanPersistPersonalization()) {
     // The text stays in the document; a surrounding-text match cannot
     // mean that the canceled learning should be kept.
-    ResolveLearning(LastCommitLearning(), LearningDisposition::kRevertAll);
+    ResolveLearning(LastCommitLearning(), LearningDisposition::kCancelLearning);
   }
 
   command->mutable_output()->set_consumed(true);
@@ -3475,10 +3485,7 @@ bool Session::Revert(commands::Command* command) {
 
   if (context_->state() == ImeContext::PRECOMPOSITION) {
     if (CanPersistPersonalization()) {
-      ResolveLearning(LastCommitLearning(),
-                      context_->GetConfig().preserve_learning_on_commit_undo()
-                          ? LearningDisposition::kKeep
-                          : LearningDisposition::kRevert);
+      ResolveLearning(LastCommitLearning(), LearningDisposition::kUndoText);
     }
     return EchoBackAndClearUndoContext(command);
   }
@@ -3912,12 +3919,9 @@ bool Session::Undo(commands::Command* command) {
         range && range->length() > 0 &&
         command->input().command().has_undo_id() &&
         !entry.context->converter().HasSubmittedSegments();
-    ResolveLearning(entry.learning_id,
-                    context_->GetConfig().preserve_learning_on_commit_undo()
-                        ? LearningDisposition::kKeep
-                    : removed_all_learning_text
-                        ? LearningDisposition::kRevertAll
-                        : LearningDisposition::kRevert);
+    ResolveLearning(entry.learning_id, removed_all_learning_text
+                                           ? LearningDisposition::kUndoAllText
+                                           : LearningDisposition::kUndoText);
   }
 
   PopUndoContext();

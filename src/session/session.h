@@ -583,7 +583,12 @@ class Session {
   std::optional<commands::DeletionRange> UndoRange(
       const commands::Input& input) const;
   void PopUndoContext();
-  enum class LearningDisposition { kKeep, kRevert, kRevertAll };
+  enum class LearningDisposition {
+    kKeep,
+    kUndoText,
+    kUndoAllText,
+    kCancelLearning
+  };
   void ResolveLearning(uint64_t& learning_id, LearningDisposition disposition);
   // The learning of the last commit: the newest Undo entry's, or the one
   // outside text Undo (moved out by typing, or of a direct commit).
