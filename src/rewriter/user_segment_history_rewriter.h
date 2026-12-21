@@ -144,7 +144,7 @@ class UserSegmentHistoryRewriter : public RewriterInterface {
               size_t value_begin, size_t value_end, bool force,
               std::vector<RevertEntry>& revert_entries);
 
-  static void ForgetPendingKey(absl::string_view key);
+  void ForgetRevertKey(absl::string_view key);
   void StoreRecord(absl::string_view key, absl::string_view record,
                    absl::string_view value, size_t begin, size_t end,
                    std::vector<RevertEntry>& entries);
@@ -161,14 +161,9 @@ class UserSegmentHistoryRewriter : public RewriterInterface {
   // Internal LRU cache to store feature keys touched by Finish().
   storage::LruCache<uint64_t, PendingRevert> revert_cache_;
 
-  // Revert() is called on the first Backspace after commit, but at that moment
-  // we still do not know whether the user will erase the whole committed text
-  // or only its tail.  Keep the touched entries pending until surrounding text
-  // is available.
-  //
-  // UserSegmentHistoryRewriter instances can be reconstructed between Revert()
-  // and the next Rewrite(), so this state must not be an instance member.
-  static storage::LruCache<uint64_t, PendingRevert> pending_reverts_;
+  // All clones of a field keep the same converter and its rewriter alive.
+  // Pending entries must only be applied to this rewriter's history.
+  mutable storage::LruCache<uint64_t, PendingRevert> pending_reverts_;
 };
 
 }  // namespace mozc
