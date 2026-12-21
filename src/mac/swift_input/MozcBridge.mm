@@ -301,13 +301,21 @@ std::optional<TitiqTool> Tool(Output::ToolMode mode) {
   Context context_;
 }
 
-- (instancetype)initWithRevision:(uint32_t)revision secure:(BOOL)secure
-                       preceding:(NSString *)preceding correction:(NSString *)correction
-                    privateInput:(NSNumber *)privateInput vertical:(BOOL)vertical
+- (instancetype)initWithRevision:(uint32_t)revision
+         revisionAfterDelegation:(NSNumber *)revisionAfterDelegation
+                          secure:(BOOL)secure
+                       preceding:(NSString *)preceding
+                      correction:(NSString *)correction
+                    privateInput:(NSNumber *)privateInput
+                        vertical:(BOOL)vertical
               suppressSuggestion:(BOOL)suppressSuggestion {
   self = [super init];
   if (!self) return nil;
   context_.set_revision(static_cast<int32_t>(revision));
+  if (revisionAfterDelegation) {
+    context_.set_revision_after_delegation(
+        static_cast<int32_t>(revisionAfterDelegation.unsignedIntValue));
+  }
   if (privateInput) context_.set_is_private_input(privateInput.boolValue);
   if (vertical) context_.set_vertical_writing(true);
   if (suppressSuggestion) context_.add_experimental_features("google_search_box");

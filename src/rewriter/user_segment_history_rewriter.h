@@ -71,6 +71,7 @@ class UserSegmentHistoryRewriter : public RewriterInterface {
   void Clear() override;
   bool HasLearningRevert(uint64_t revert_id) const override;
   void Revert(const Segments& segments, bool revert_all = false) override;
+  void EndLearningContext(uint64_t owner) const override;
   void DiscardRevert(const Segments& segments) override;
   bool ClearHistoryEntry(const Segments& segments, size_t segment_index,
                          int candidate_index) override;
@@ -110,6 +111,7 @@ class UserSegmentHistoryRewriter : public RewriterInterface {
   };
 
   struct PendingRevert {
+    uint64_t learning_context_id = 0;
     std::vector<RevertEntry> entries;
     std::string committed_value;
   };
@@ -142,6 +144,7 @@ class UserSegmentHistoryRewriter : public RewriterInterface {
               size_t value_begin, size_t value_end, bool force,
               std::vector<RevertEntry>& revert_entries);
 
+  static void ForgetPendingKey(absl::string_view key);
   void StoreRecord(absl::string_view key, absl::string_view record,
                    absl::string_view value, size_t begin, size_t end,
                    std::vector<RevertEntry>& entries);
@@ -165,7 +168,7 @@ class UserSegmentHistoryRewriter : public RewriterInterface {
   //
   // UserSegmentHistoryRewriter instances can be reconstructed between Revert()
   // and the next Rewrite(), so this state must not be an instance member.
-  static std::optional<PendingRevert> pending_revert_;
+  static storage::LruCache<uint64_t, PendingRevert> pending_reverts_;
 };
 
 }  // namespace mozc

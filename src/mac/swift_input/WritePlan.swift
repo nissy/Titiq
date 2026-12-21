@@ -299,7 +299,11 @@ extension Core {
         guard let change, plan.settles, outcome != .unlocatedPrefix else { return .unknown }
         let end = outcome == .insertedAtEnd ? change.written.end : change.selection.location
         guard let caret = DocumentRange(location: end, length: 0) else { return .unknown }
-        guard case .commit(let text) = plan.action, let id = plan.undoID else { return .caret(caret) }
+        guard case .commit(let text) = plan.action else { return .caret(caret) }
+        guard let id = plan.undoID else {
+            let held = min(plan.held, change.written.length)
+            return .caret(caret, start: change.written.location + held)
+        }
         // The session undoes only its last commit: with a held prefix,
         // the text after it at the end of what was written (#211).
         let last = String(decoding: text.utf16.dropFirst(plan.held), as: UTF16.self)

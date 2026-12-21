@@ -29171,6 +29171,131 @@ TEST_F(FirstConvertKeyTest, PunctuationCommitFollowsTheRuleOfEnter) {
   }
 }
 
+// After Backspace only the original field can say how much text survived.
+// Give the two fields opposite answers, even when both use revision 1.
+TEST_F(FirstConvertKeyTest, BackspaceRetainsLearningOnlyFromItsOwnField) {
+  enum class Next {
+    kOwner,
+    kOther,
+    kPrivateOther,
+    kNewRevision,
+    kReset,
+    kDelegated,
+    kRepeated,
+    kMovedAfterDelegation
+  };
+  auto& history = engine_->GetModulesForTesting().GetUserHistoryStorage();
+  for (const bool live : {false, true}) {
+    for (const bool choose : {false, true}) {
+      for (const Next next :
+           {Next::kOwner, Next::kOther, Next::kPrivateOther, Next::kNewRevision,
+            Next::kReset, Next::kDelegated, Next::kRepeated,
+            Next::kMovedAfterDelegation}) {
+        for (const bool matches : {false, true}) {
+          SCOPED_TRACE(absl::StrCat("live=", live, " choose=", choose,
+                                    " next=", static_cast<int>(next),
+                                    " matches=", matches));
+          engine_->ClearUserHistory();
+          engine_->ClearUserPrediction();
+          engine_->Wait();
+          config_.set_use_live_conversion(live);
+          config_.set_preserve_learning_on_commit_undo(false);
+          Session owner(*engine_), other(*engine_);
+          Start(other, "");
+          Start(owner, "");
+          int32_t revision = 1;
+          const bool delegated = next == Next::kDelegated ||
+                                 next == Next::kRepeated ||
+                                 next == Next::kMovedAfterDelegation;
+          const auto key = [&](absl::string_view name) {
+            if (!SetSendKeyCommand(name, &command_)) return false;
+            auto* context = command_.mutable_input()->mutable_context();
+            context->set_revision(revision);
+            if (delegated && name == "Backspace") {
+              context->set_revision_after_delegation(++revision);
+            }
+            return owner.SendKey(&command_);
+          };
+          for (const char c : std::string("kyouha")) {
+            ASSERT_TRUE(key(std::string(1, c)));
+          }
+          ASSERT_TRUE(key("Space"));
+          if (choose) ASSERT_TRUE(key("Space"));
+          ASSERT_TRUE(key("Enter"));
+          const std::string value = command_.output().result().value();
+          const auto frequency = [&] {
+            const auto entry = history.Lookup("きょうは", value);
+            return entry && !entry->removed() ? entry->suggestion_freq() : 0;
+          };
+          // Probe without resolving pending learning or relying on rank.
+          const auto check_segment = [&](bool expected) {
+            ConversionRequest::Options options;
+            options.without_side_effects = true;
+            const auto request =
+                ConversionRequestBuilder()
+                    .SetConfig(config_)
+                    .SetOptions(options)
+                    .SetRequestType(ConversionRequest::CONVERSION)
+                    .SetKey("きょうは")
+                    .Build();
+            Segments segments;
+            ASSERT_TRUE(
+                engine_->GetConverter()->StartConversion(request, &segments));
+            ASSERT_EQ(segments.conversion_segments_size(), 1);
+            for (const auto* candidate :
+                 segments.conversion_segment(0).candidates()) {
+              if (candidate->value == value) {
+                EXPECT_EQ(candidate->segment_history_match, expected);
+                return;
+              }
+            }
+            FAIL() << "Missing candidate: " << value;
+          };
+          ASSERT_EQ(frequency(), 1);
+          if (choose) check_segment(true);
+          // Swift advances the revision for each key left to the app.
+          for (int i = 0; i < (next == Next::kRepeated ? 2 : 1); ++i) {
+            ASSERT_TRUE(key("Backspace"));
+            ASSERT_FALSE(command_.output().consumed());
+            ASSERT_EQ(frequency(), 0);
+          }
+          if (next == Next::kReset) {
+            SetSendCommandCommand(commands::SessionCommand::RESET_CONTEXT,
+                                  &command_);
+            command_.mutable_input()->mutable_context()->set_revision(revision);
+            ASSERT_TRUE(owner.SendCommand(&command_));
+          }
+          const bool moved =
+              next == Next::kNewRevision || next == Next::kMovedAfterDelegation;
+          if (moved) ++revision;
+          const bool expired = moved || next == Next::kReset;
+
+          const bool other_field =
+              next == Next::kOther || next == Next::kPrivateOther;
+          commands::Context context;
+          context.set_revision(revision);
+          context.set_is_private_input(next == Next::kPrivateOther);
+          context.set_preceding_text(matches ? value : "別");
+          InsertCharacterCharsWithContext(
+              "a", context, other_field ? &other : &owner, &command_);
+          EXPECT_EQ(frequency(), !expired && !other_field && matches ? 1 : 0);
+          if (other_field) {
+            context.clear_is_private_input();
+            context.set_preceding_text(matches ? "別" : value);
+            InsertCharacterCharsWithContext("a", context, &owner, &command_);
+            EXPECT_EQ(frequency(), matches ? 0 : 1);
+          }
+          if (choose) {
+            // A non-default choice creates reversible segment history.
+            ASSERT_TRUE(key("Space"));
+            check_segment(!expired && (other_field ? !matches : matches));
+          }
+        }
+      }
+    }
+  }
+}
+
 // A changed client revision says the caret may have left the commit: a key,
 // a click or a tool's text the application took without Session (#328).
 // Session's text Undo and learning revert end with it, as the client's own

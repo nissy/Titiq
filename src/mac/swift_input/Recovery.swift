@@ -80,7 +80,7 @@ extension Core {
         // The application moved the caret from where Titiq left it: what
         // comes next no longer follows our last commit (#415). Seen at any
         // key, as the next mark would give the caret a new place.
-        if let caret = phase.restingCaret, let selection = facts.selection, selection != caret {
+        if case .idle(let resting) = phase, let selection = facts.selection, resting.moved(to: selection) {
             advanceContext(within: frame)
         }
 

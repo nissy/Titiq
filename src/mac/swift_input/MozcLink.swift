@@ -60,7 +60,8 @@ final class MozcLink {
 
     // swiftlint:disable:next cyclomatic_complexity - a closed list, each kind handed on (#360)
     func send(_ request: Request, event: NSEvent?) -> Reply? {
-        let context = TitiqKeyContext(request, vertical: renderer.vertical(forEdit: request.edit?.bridged))
+        let context = TitiqKeyContext(request, deleting: keys.last?.1?.family == .delete,
+                                      vertical: renderer.vertical(forEdit: request.edit?.bridged))
         let mode = request.context.settings.mode.bridged
         let raw: TitiqKeyReply?
         switch request.kind {
@@ -118,15 +119,18 @@ final class MozcLink {
 }
 
 private extension TitiqKeyContext {
-    convenience init(_ request: Request, vertical: Bool) {
+    convenience init(_ request: Request, deleting: Bool, vertical: Bool) {
+        let next = request.revisionAfterDelegation(deleting: deleting).map { NSNumber(value: $0) }
         let declaration = request.context.privateInput.map { NSNumber(value: $0) }
         let suppress = request.context.capabilities.contains(.suppressSuggestion)
         switch request.context.text {
         case .protected:
-            self.init(revision: request.revision, secure: true, preceding: nil, correction: nil,
+            self.init(revision: request.revision, revisionAfterDelegation: next,
+                      secure: true, preceding: nil, correction: nil,
                       privateInput: declaration, vertical: vertical, suppressSuggestion: suppress)
         case .normal(let preceding, let correction):
-            self.init(revision: request.revision, secure: false, preceding: preceding,
+            self.init(revision: request.revision, revisionAfterDelegation: next,
+                      secure: false, preceding: preceding,
                       correction: correction, privateInput: declaration, vertical: vertical,
                       suppressSuggestion: suppress)
         }

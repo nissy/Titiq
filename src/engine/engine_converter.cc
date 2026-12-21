@@ -32,6 +32,7 @@
 #include "engine/engine_converter.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -387,6 +388,7 @@ EngineConverter::EngineConverter(
   DCHECK(request_);
   DCHECK(converter_);
   DCHECK(config);
+  RenewLearningContext();
   conversion_preferences_.use_history = true;
   conversion_preferences_.request_suggestion = true;
   candidate_list_.set_page_size(request_->candidate_page_size());
@@ -414,7 +416,7 @@ ConversionRequest EngineConverter::MakeConversionRequest(
   options.enable_user_history_for_conversion = preferences.use_history;
   options.without_side_effects = without_side_effects;
   options.request_type = ConversionRequest::CONVERSION;
-  return ConversionRequestBuilder()
+  return ConversionRequestBuilder(*learning_context_id_)
       .SetComposer(composer)
       .SetRequestView(*request_)
       .SetContextView(context)
@@ -1210,7 +1212,7 @@ bool EngineConverter::SwitchKanaType(const composer::Composer& composer) {
       DCHECK(request_);
       DCHECK(config_);
       const ConversionRequest conversion_request =
-          ConversionRequestBuilder()
+          ConversionRequestBuilder(*learning_context_id_)
               .SetComposer(composer)
               .SetRequestView(*request_)
               .SetConfigView(*config_)
@@ -1302,7 +1304,7 @@ bool EngineConverter::Suggest(const composer::Composer& composer,
   }
 
   DCHECK(config_);
-  ConversionRequestBuilder suggestion_builder;
+  ConversionRequestBuilder suggestion_builder(*learning_context_id_);
   suggestion_builder.SetComposer(composer)
       .SetRequestView(*request_)
       .SetContextView(context)
@@ -1338,7 +1340,7 @@ bool EngineConverter::Suggest(const composer::Composer& composer,
                                          : ConversionRequest::SUGGESTION;
     incognito_options.incognito_mode = true;
     const ConversionRequest incognito_conversion_request =
-        ConversionRequestBuilder()
+        ConversionRequestBuilder(*learning_context_id_)
             .SetConversionRequestView(conversion_request)
             .SetConfigView(*config_)
             .SetOptions(std::move(incognito_options))
@@ -1396,7 +1398,7 @@ bool EngineConverter::Predict(const composer::Composer& composer,
   SetRequestType(ConversionRequest::PREDICTION, options);
   options.use_actual_converter_for_realtime_conversion = true;
   const ConversionRequest conversion_request =
-      ConversionRequestBuilder()
+      ConversionRequestBuilder(*learning_context_id_)
           .SetComposerData(composer.CreateComposerDataForExplicitPrediction())
           .SetRequestView(*request_)
           .SetContextView(context)
@@ -1592,13 +1594,14 @@ EngineConverter::ConversionCommit EngineConverter::Commit(
   options.enable_verified_suggestion_segment_learning =
       focused_suggestion_for_learning_ && !request_->mixed_conversion() &&
       !request_->zero_query_suggestion() && conversion_preferences_.use_history;
-  const ConversionRequest conversion_request = ConversionRequestBuilder()
-                                                   .SetComposer(composer)
-                                                   .SetRequestView(*request_)
-                                                   .SetContextView(context)
-                                                   .SetConfigView(*config_)
-                                                   .SetOptions(options)
-                                                   .Build();
+  const ConversionRequest conversion_request =
+      ConversionRequestBuilder(*learning_context_id_)
+          .SetComposer(composer)
+          .SetRequestView(*request_)
+          .SetContextView(context)
+          .SetConfigView(*config_)
+          .SetOptions(options)
+          .Build();
   converter_->FinishConversion(conversion_request, &segments_);
   ResetState();
   return ConversionCommit::kCommitted;
@@ -1606,12 +1609,13 @@ EngineConverter::ConversionCommit EngineConverter::Commit(
 
 void EngineConverter::CommitContext(const composer::Composer& composer,
                                     const commands::Context& context) {
-  const ConversionRequest conversion_request = ConversionRequestBuilder()
-                                                   .SetComposer(composer)
-                                                   .SetRequestView(*request_)
-                                                   .SetContextView(context)
-                                                   .SetConfigView(*config_)
-                                                   .Build();
+  const ConversionRequest conversion_request =
+      ConversionRequestBuilder(*learning_context_id_)
+          .SetComposer(composer)
+          .SetRequestView(*request_)
+          .SetContextView(context)
+          .SetConfigView(*config_)
+          .Build();
   converter_->CommitContext(conversion_request);
 }
 
@@ -1690,13 +1694,14 @@ EngineConverter::SuggestionCommit EngineConverter::CommitSuggestionInternal(
     options.enable_verified_suggestion_segment_learning =
         !request_->mixed_conversion() && !request_->zero_query_suggestion() &&
         conversion_preferences_.use_history;
-    const ConversionRequest conversion_request = ConversionRequestBuilder()
-                                                     .SetComposer(composer)
-                                                     .SetRequestView(*request_)
-                                                     .SetContextView(context)
-                                                     .SetConfigView(*config_)
-                                                     .SetOptions(options)
-                                                     .Build();
+    const ConversionRequest conversion_request =
+        ConversionRequestBuilder(*learning_context_id_)
+            .SetComposer(composer)
+            .SetRequestView(*request_)
+            .SetContextView(context)
+            .SetConfigView(*config_)
+            .SetOptions(options)
+            .Build();
     converter_->FinishConversion(conversion_request, &segments_);
     DCHECK_EQ(0, segments_.conversion_segments_size());
     ResetState();
@@ -1986,7 +1991,7 @@ void EngineConverter::CommitPreedit(
   ConversionRequest::Options options;
   SetRequestType(ConversionRequest::CONVERSION, options);
   const ConversionRequest conversion_request =
-      ConversionRequestBuilder()
+      ConversionRequestBuilder(*learning_context_id_)
           .SetComposer(composer)
           .SetRequestView(*request_)
           .SetContextView(context)
@@ -2010,6 +2015,14 @@ void EngineConverter::CommitHead(size_t count,
   const std::string composition = TextNormalizer::NormalizeText(preedit);
   output::FillPreeditResult(composition, &result_);
   output::FillCursorOffsetResult(CalculateCursorOffset(composition), &result_);
+}
+
+void EngineConverter::RenewLearningContext() {
+  static std::atomic<uint64_t> next{1};
+  if (*learning_context_id_ != 0) {
+    converter_->EndLearningContext(*learning_context_id_);
+  }
+  *learning_context_id_ = next.fetch_add(1, std::memory_order_relaxed);
 }
 
 uint64_t EngineConverter::TakeLearningUndoId() {
@@ -2180,7 +2193,7 @@ void EngineConverter::ResizeSegmentWidth(const composer::Composer& composer,
   DCHECK(request_);
   DCHECK(config_);
   const ConversionRequest conversion_request =
-      ConversionRequestBuilder()
+      ConversionRequestBuilder(*learning_context_id_)
           .SetComposer(composer)
           .SetRequestView(*request_)
           .SetConfigView(*config_)

@@ -122,6 +122,8 @@ class ConverterInterface {
   virtual void FinishConversion(const ConversionRequest& request,
                                 Segments* segments) const = 0;
 
+  virtual void EndLearningContext(uint64_t owner) const {}
+
   // Confirms a reversible Finish operation by discarding only its rollback
   // metadata. The learned history remains applied.
   virtual void DiscardConversionRevertState(Segments* segments) const {

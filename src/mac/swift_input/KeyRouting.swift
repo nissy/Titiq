@@ -96,7 +96,7 @@ extension Core {
     }
 
     func delegate(_ frame: InputContext) -> Step {
-        if case .key = frame.trigger { advanceContext() }
+        if case .key(let key) = frame.trigger { advanceContext(delegatingDelete: key == .delete) }
         frame.disposition = .passThrough
         return finish(frame)
     }

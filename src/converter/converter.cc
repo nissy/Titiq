@@ -1453,6 +1453,11 @@ void Converter::RevertConversion(Segments* segments, bool revert_all) const {
   segments->set_revert_id(0);
 }
 
+void Converter::EndLearningContext(uint64_t owner) const {
+  predictor_->EndLearningContext(owner);
+  rewriter_->EndLearningContext(owner);
+}
+
 void Converter::DiscardConversionRevertState(Segments* segments) const {
   if (segments == nullptr || segments->revert_id() == 0) {
     return;

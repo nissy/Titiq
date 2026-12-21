@@ -275,6 +275,8 @@ Swift は追加入力に新しい編集番号を発行し、変換に残った�
 
 ### 変換接続と表示
 
+[#442](https://github.com/nissy/Titiq/issues/442) の学習取消では、[削除キーの要求](../src/mac/swift_input/MozcLink.swift)にアプリへ渡す場合の次の版を添える。実際の更新と同じ `EditState.nextRevision` を使う。変換側が未確定文字のない状態で通常の Backspace をアプリに渡した場合だけ、通知した版への進行を同じ欄での削除の続きとして扱う。連続削除のたびに照合し、さらにクリック等で版が進んだ場合や欄のリセットでは継続しない。削除を渡した後は、本文や Undo 対象を残さず、削除後にカーソルがあり得る範囲だけを保持する。次の観測で範囲外または選択ありなら継続しない。通知のない範囲内移動や位置が返らない場合は位置だけで区別できない。開始位置が分からない場合は上限のみを使う。[移動の反例](../src/mac/swift_input/tests/CaretMovedTests.swift)を参照。本文 Undo の失効と保護中の前文取得禁止は変えない。[委譲時の版の試験](../src/mac/swift_input/tests/ContextChangeTests.swift)を参照。
+
 **Mozc との窓口（両方。具体型と試験用の分離は Claude）**　Swift の `MozcLink` は具体型を一つ置き、Objective-C++ の薄い窓口で C++ の protobuf を要求別の値に変換する。
 [既存 Client](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/client/client.cc#L279-L563)の処理を共有し、[応答の省略・拒否・消費](#送信と応答)を保存する。
 成功・失敗だけで英数切替を判定すると、試作のようにモードを失い得る。製品に差し替え用の任意メソッド群を追加せず、試験専用ターゲットで最外部の通信相手だけを交換する。

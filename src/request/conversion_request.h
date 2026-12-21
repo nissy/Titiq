@@ -175,6 +175,8 @@ class ConversionRequest {
   }
   // Returns options by value. Cheap to copy and avoids reference lifetime
   // issues.
+  uint64_t learning_context_id() const { return learning_context_id_; }
+
   Options options() const { return options_; }
   const prediction::Result& history_result() const
       ABSL_ATTRIBUTE_LIFETIME_BOUND {
@@ -283,6 +285,7 @@ class ConversionRequest {
 
   // Options for conversion request.
   Options options_;
+  uint64_t learning_context_id_ = 0;
 
   // Key used for conversion.
   // This is typically a Hiragana text to be converted to Kanji words.
@@ -291,6 +294,11 @@ class ConversionRequest {
 
 class ConversionRequestBuilder {
  public:
+  ConversionRequestBuilder() = default;
+  explicit ConversionRequestBuilder(uint64_t learning_context_id) {
+    request_.learning_context_id_ = learning_context_id;
+  }
+
   ConversionRequest Build() {
     // If the key is specified, use it. Otherwise, generate it.
     // NOTE: Specifying Composer is preferred over specifying key directly.
@@ -367,6 +375,7 @@ class ConversionRequestBuilder {
     request_.context_ = base_convreq.context_;
     request_.config_ = base_convreq.config_;
     request_.history_result_ = base_convreq.history_result_;
+    request_.learning_context_id_ = base_convreq.learning_context_id_;
     request_.options_ = base_convreq.options_;
     request_.key_ = base_convreq.key_;
     return *this;
@@ -380,6 +389,7 @@ class ConversionRequestBuilder {
     request_.request_.set_view(*base_convreq.request_);
     request_.context_.set_view(*base_convreq.context_);
     request_.config_.set_view(*base_convreq.config_);
+    request_.learning_context_id_ = base_convreq.learning_context_id_;
     request_.options_ = base_convreq.options_;
     request_.key_ = base_convreq.key_;
     request_.history_result_.set_view(*base_convreq.history_result_);

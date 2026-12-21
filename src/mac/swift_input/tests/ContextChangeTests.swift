@@ -54,6 +54,28 @@ struct ContextChangeTests: UndoFixture {
         rig.core.mode = .hiragana
     }
 
+    @Test(arguments: [false, true])
+    func delegatedDeletesAnnounceTheRevisionOfTheNextKey(live: Bool) throws {
+        let rig = try CoreRig(live: live)
+        rig.preparedSettings = InputSettings(mode: .hiragana, liveConversion: live,
+                                             correctionContext: false, yenAsBackslash: true)
+        try rig.activate(FakeDocument("日本語", selection: 3..<3))
+        for _ in 0..<2 {
+            let before = rig.core.revision
+            let answer = try rig.key(.delete, scriptedReply(consumed: false))
+            #expect(answer == .passThrough)
+            let sent = try #require(rig.requests.last)
+            #expect(sent.revision == before)
+            #expect(sent.revisionAfterDelegation(deleting: true) == rig.core.revision)
+            #expect(before != rig.core.revision)
+        }
+        let announced = try #require(rig.requests.last?.revisionAfterDelegation(deleting: true))
+        try rig.key(.character, scriptedReply("あ", live: live))
+        let next = try #require(rig.requests.last)
+        #expect(next.revision == announced)
+        #expect(next.revisionAfterDelegation(deleting: false) == nil)
+    }
+
     @Test(arguments: [false, true], Between.allCases)
     func onlyInputOutsideTitiqSeparatesTheNextWord(live: Bool, between: Between) throws {
         let rig = try CoreRig(live: live)

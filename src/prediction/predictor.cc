@@ -166,6 +166,10 @@ void Predictor::Revert(uint64_t revert_id, bool revert_all) {
   user_history_predictor_->Revert(revert_id, revert_all);
 }
 
+void Predictor::EndLearningContext(uint64_t owner) const {
+  user_history_predictor_->EndLearningContext(owner);
+}
+
 void Predictor::DiscardRevert(uint64_t revert_id) {
   user_history_predictor_->DiscardRevert(revert_id);
 }

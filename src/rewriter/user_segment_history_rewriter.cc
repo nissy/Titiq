@@ -397,8 +397,8 @@ size_t LongestCommittedPrefixSuffixSize(absl::string_view committed_value,
 
 }  // namespace
 
-std::optional<UserSegmentHistoryRewriter::PendingRevert>
-    UserSegmentHistoryRewriter::pending_revert_;
+storage::LruCache<uint64_t, UserSegmentHistoryRewriter::PendingRevert>
+    UserSegmentHistoryRewriter::pending_reverts_(kRevertCacheSize);
 
 void UpdateBestCandidateAfterUserSegmentHistoryRewrite(Segment* segment) {
   DCHECK(segment);
@@ -815,6 +815,7 @@ void UserSegmentHistoryRewriter::Finish(const ConversionRequest& request,
 
   if (!revert_entries.empty()) {
     PendingRevert revert_data;
+    revert_data.learning_context_id = request.learning_context_id();
     revert_data.entries = std::move(revert_entries);
     revert_data.committed_value = std::move(committed_value);
     revert_cache_.Insert(segments.revert_id(), std::move(revert_data));
@@ -1029,7 +1030,7 @@ bool UserSegmentHistoryRewriter::Rewrite(const ConversionRequest& request,
 
 void UserSegmentHistoryRewriter::Clear() {
   revert_cache_.Clear();
-  pending_revert_.reset();
+  pending_reverts_.Clear();
   if (storage_ != nullptr) {
     MOZC_VLOG(1) << "Clearing user segment data";
     storage_->Clear();
@@ -1053,7 +1054,15 @@ void UserSegmentHistoryRewriter::Revert(const Segments& segments,
   if (revert_all) {
     ApplyRevert(revert, /*retained_size=*/0);
   } else {
-    pending_revert_ = std::move(revert);
+    const auto owner = revert.learning_context_id;
+    pending_reverts_.Insert(owner, std::move(revert));
+  }
+}
+
+void UserSegmentHistoryRewriter::EndLearningContext(uint64_t owner) const {
+  if (const auto* pending = pending_reverts_.LookupWithoutInsert(owner)) {
+    ApplyRevert(*pending, /*retained_size=*/0);
+    pending_reverts_.Erase(owner);
   }
 }
 
@@ -1065,12 +1074,11 @@ void UserSegmentHistoryRewriter::DiscardRevert(const Segments& segments) {
 
 void UserSegmentHistoryRewriter::MaybeApplyPendingRevert(
     const ConversionRequest& request) const {
-  if (!pending_revert_) {
-    return;
-  }
-
-  if (storage_ == nullptr) {
-    pending_revert_.reset();
+  const auto owner = request.learning_context_id();
+  const auto* pending = pending_reverts_.LookupWithoutInsert(owner);
+  if (!pending) return;
+  if (!storage_) {
+    pending_reverts_.Erase(owner);
     return;
   }
 
@@ -1081,10 +1089,10 @@ void UserSegmentHistoryRewriter::MaybeApplyPendingRevert(
   }
 
   const size_t retained_size = LongestCommittedPrefixSuffixSize(
-      pending_revert_->committed_value, preceding_text);
+      pending->committed_value, preceding_text);
 
-  ApplyRevert(*pending_revert_, retained_size);
-  pending_revert_.reset();
+  ApplyRevert(*pending, retained_size);
+  pending_reverts_.Erase(owner);
 }
 
 void UserSegmentHistoryRewriter::ApplyRevert(const PendingRevert& revert,
@@ -1134,7 +1142,7 @@ bool UserSegmentHistoryRewriter::ClearHistoryEntry(const Segments& segments,
       }
     };
     for (auto& commit : revert_cache_) forget(commit.value);
-    if (pending_revert_) forget(*pending_revert_);
+    for (auto& pending : pending_reverts_) forget(pending.value);
   }
   result |= DeleteEntry(fkey.LeftRight(key, value));
   result |= DeleteEntry(fkey.LeftLeft(key, value));
@@ -1183,7 +1191,14 @@ void UserSegmentHistoryRewriter::Insert(
     StoreRecord(key, absl::string_view(data, kValueSize), value, value_begin,
                 value_end, revert_entries);
   } else {
-    storage_->TryInsert(key, data);
+    if (storage_->TryInsert(key, data)) ForgetPendingKey(key);
+  }
+}
+
+void UserSegmentHistoryRewriter::ForgetPendingKey(absl::string_view key) {
+  for (auto& pending : pending_reverts_) {
+    std::erase_if(pending.value.entries,
+                  [&](const RevertEntry& entry) { return entry.key == key; });
   }
 }
 
@@ -1194,6 +1209,7 @@ void UserSegmentHistoryRewriter::StoreRecord(
   const std::string previous(storage_->LookupAsString(key));
   if (!storage_->Insert(key, record.data())) return;
   // An earlier undo no longer owns this key, even on a reaffirmation.
+  ForgetPendingKey(key);
   for (auto& commit : revert_cache_) {
     std::erase_if(commit.value.entries,
                   [&](const RevertEntry& entry) { return entry.key == key; });

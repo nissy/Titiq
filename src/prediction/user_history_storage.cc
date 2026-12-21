@@ -174,6 +174,7 @@ bool UserHistoryStorage::Load(user_history_predictor::UserHistory&& proto) {
   // Enters syncer's critical section.
   auto lock = AcquireUniqueLock();
 
+  ++registration_generation_;
   dic_->Clear();
   typing_corrections_.Clear();
   for (TypingCorrection& correction : *proto.mutable_typing_corrections()) {
@@ -657,6 +658,7 @@ UserHistoryStorage::EntrySnapshot UserHistoryStorage::Insert(
   auto lock = AcquireUniqueLock();
   needs_sync_ = true;
 
+  ++registration_generation_;
   DicElement* elm = dic_->Insert(fp);
   return EntrySnapshot(elm ? &elm->value : nullptr, std::move(lock));
 }
@@ -666,6 +668,7 @@ void UserHistoryStorage::Insert(Entry entry) const {
 
   auto lock = AcquireUniqueLock();
   needs_sync_ = true;
+  ++registration_generation_;
   dic_->Insert(fp, std::move(entry));
 }
 

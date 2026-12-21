@@ -221,6 +221,13 @@ class UserHistoryStorage {
   // Returns true if `fp` exists in the storage.
   bool Contains(uint64_t fp) const { return static_cast<bool>(Lookup(fp)); }
 
+  // Counts registrations, including direct additions outside Finish. A
+  // rollback only restores entries in place and does not register words.
+  uint64_t registration_generation() const {
+    auto lock = AcquireUniqueLock();
+    return registration_generation_;
+  }
+
   // Inserts or updates the entry associated with `fp`.
   // Returns the inserted or updated entry. LRU order is updated.
   EntrySnapshot Insert(uint64_t fp) const;
@@ -299,6 +306,8 @@ class UserHistoryStorage {
 
   using DicCache = storage::LruCache<uint64_t, Entry>;
   using DicElement = DicCache::Element;
+
+  mutable uint64_t registration_generation_ = 0;
 
   // Sets true if the internal data must be synced.
   mutable std::atomic<bool> needs_sync_ = false;

@@ -409,6 +409,8 @@ class EngineConverterInterface {
   virtual void CommitHead(size_t count, const composer::Composer& composer,
                           size_t* committed_size) = 0;
 
+  virtual void RenewLearningContext() {}
+
   // Move ownership of the undo receipt out of the editable converter state.
   // A submitted prefix or a commit with no reversible learning returns zero.
   virtual uint64_t TakeLearningUndoId() { return 0; }

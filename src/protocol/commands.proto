@@ -625,6 +625,10 @@ message Context {
   // should update the revision whenever the input focus is changed.
   optional int32 revision = 5 [default = 0];
 
+  // The revision the client will use if it passes this key to the host.
+  // Only a delegated Backspace can continue a pending partial learning undo.
+  optional int32 revision_after_delegation = 1005;
+
   // Repeated fields to be used for experimental features.
   repeated string experimental_features = 100;
 }

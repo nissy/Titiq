@@ -620,6 +620,40 @@ TEST_F(UserSegmentHistoryRewriterTest,
   EXPECT_EQ(result.segment(0).candidate(0).value, "candidate0");
 }
 
+TEST_F(UserSegmentHistoryRewriterTest, LaterAutomaticCommitKeepsPreference) {
+  auto rewriter = CreateUserSegmentHistoryRewriter();
+  const auto owner = CreateConversionRequest();
+  const auto other = ConversionRequestBuilder(42)
+                         .SetConfig(*config_)
+                         .SetRequest(*request_)
+                         .Build();
+  for (const bool reaffirm : {false, true}) {
+    SCOPED_TRACE(reaffirm);
+    rewriter->Clear();
+    Segments chosen;
+    InitSegments(&chosen, 1);
+    auto* segment = chosen.mutable_segment(0);
+    segment->move_candidate(2, 0);
+    segment->set_segment_type(Segment::FIXED_VALUE);
+    auto* top = segment->mutable_candidate(0);
+    top->attributes |= converter::Attribute::RERANKED;
+    chosen.set_revert_id(101);
+    rewriter->Finish(owner, chosen);
+    ASSERT_TRUE(rewriter->HasLearningRevert(101));
+    rewriter->Revert(chosen);
+    if (reaffirm) {
+      top->attributes &= ~converter::Attribute::RERANKED;
+      chosen.set_revert_id(102);
+      rewriter->Finish(other, chosen);
+    }
+    Segments probe;
+    InitSegments(&probe, 1);
+    rewriter->Rewrite(owner, &probe);
+    EXPECT_EQ(probe.segment(0).candidate(0).value,
+              reaffirm ? "candidate2" : "candidate0");
+  }
+}
+
 TEST_F(UserSegmentHistoryRewriterTest,
        CancelOnlyNewPreferencesWithoutUsingText) {
   auto rewriter = CreateUserSegmentHistoryRewriter();

@@ -94,19 +94,44 @@ struct Committed: Sendable {
 // have none, and the learning of a commit outlives it (#327, #329).
 enum Resting {
     case unknown
-    case caret(DocumentRange)
+    case caret(DocumentRange, start: Int = 0)
+    // The host decides how much Backspace deletes. Keep only possible
+    // positions in the commit, never its text or an Undo target (#442).
+    case deleting(ClosedRange<Int>)
     case committed(Committed)
 
     var caret: DocumentRange? {
         switch self {
-        case .unknown: return nil
-        case .caret(let caret): return caret
+        case .unknown, .deleting: return nil
+        case .caret(let caret, _): return caret
         case .committed(let commit): return commit.caret
         }
     }
 
+    func afterDelete(at selection: DocumentRange?) -> Resting {
+        switch self {
+        case .unknown: return .unknown
+        case .committed: return withoutUndo.afterDelete(at: selection)
+        case .caret(let caret, let start):
+            guard start <= caret.location else { return .unknown }
+            return .deleting(start...caret.location)
+        case .deleting(let positions):
+            guard let selection else { return self }
+            guard !moved(to: selection) else { return .unknown }
+            return .deleting(positions.lowerBound...selection.location)
+        }
+    }
+
+    func moved(to selection: DocumentRange) -> Bool {
+        if case .deleting(let positions) = self {
+            return selection.length != 0 || !positions.contains(selection.location)
+        }
+        guard let caret else { return false }
+        return caret != selection
+    }
+
     var withoutUndo: Resting {
-        if case .committed(let commit) = self { return .caret(commit.caret) }
+        if case .committed(let commit) = self { return .caret(commit.caret, start: commit.span.location) }
         return self
     }
 }
