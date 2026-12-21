@@ -37,19 +37,22 @@ def pairs(path):
   return result
 
 
-def commands(live, ai, reading, history, test):
+def commands(live, ai, reading, history, test, *, show_list=False, configure=True):
   config = {**session.DEFAULTS, 'live_conversion': live, 'zenz': ai, 'suggest': True}
-  lines = session.config_lines(config) + ['SEND_KEY\tON']
-  for index, choice in enumerate((*history, test)):
+  lines = session.config_lines(config) + ['SEND_KEY\tON'] if configure else []
+  for index, choice in enumerate(history if test is None else (*history, test)):
     lines += ['SET_PRECEDING_TEXT\t' + choice.context, 'SEND_KEYS\t' + reading]
     if not live:
       lines.append('SEND_KEY\tSpace')
     if ai:
       lines.append('WAIT_ZENZ\t15')
     lines.append('SHOW_OUTPUT')
-    if index < len(history):
+    if index < len(history) or show_list:
       if live:
         lines.append('SEND_KEY\tSpace')
+      if index == len(history):
+        lines.append('SHOW_OUTPUT')
+        break
       lines += ['SELECT_CANDIDATE_BY_VALUE\t' + choice.word, 'SHOW_OUTPUT']
     lines += ['SEND_KEY\tEnter', 'SHOW_OUTPUT']
     if index < len(history):
@@ -57,9 +60,10 @@ def commands(live, ai, reading, history, test):
   return lines
 
 
-def observed(outputs, ai, history):
-  for i in range(len(history) + 1):
-    initial = outputs[3 * i]
+def training(outputs, ai, history):
+  if len(outputs) - 3 * len(history) not in (0, 2):
+    raise ValueError('incomplete training or probe')
+  for i, initial in enumerate(outputs[::3]):
     if ai:
       ok, _, reason = session.judge('zenz_settled', True, initial)
       if not ok:
@@ -69,22 +73,37 @@ def observed(outputs, ai, history):
       if (outputs[3 * i + 1]['marked'] != choice.word or
           outputs[3 * i + 2]['committed'] != choice.word):
         raise ValueError(f'could not select and commit {choice.word}')
+  return tuple(output['marked'] for output in outputs[::3])
+
+
+def observed(outputs, ai, history):
+  if len(outputs) != 3 * len(history) + 2:
+    raise ValueError('missing conversion probe')
+  displays = training(outputs, ai, history)
+  initial = outputs[-2]
   result = outputs[-1]['committed']
   if not result or result != initial['marked']:
     raise ValueError(f'displayed {initial["marked"]!r}, committed {result!r}')
-  return tuple(outputs[i]['marked'] for i in range(0, len(outputs), 3))
+  return displays
+
+
+def run_session(binary, profile, lines, *, full_list=False, retain=False):
+  tsv = profile / 'input.tsv'
+  tsv.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+  args = [binary, '--test', '--dictionary=oss', f'--profile={profile}', f'--input={tsv}']
+  if retain:
+    args.append('--retain_test_history')
+  result = subprocess.run(args, capture_output=True, timeout=90,
+                          env={**os.environ, 'TITIQ_VERIFY_ZENZ_SLOT': '0'})
+  return session.parse_outputs(result, lines.count('SHOW_OUTPUT'), full_list=full_list)
 
 
 def trial(binary, live, ai, reading, history, test):
   lines = commands(live, ai, reading, history, test)
-  with tempfile.TemporaryDirectory(prefix='titiq-learning-') as profile:
-    tsv = Path(profile) / 'input.tsv'
-    tsv.write_text('\n'.join(lines) + '\n', encoding='utf-8')
-    result = subprocess.run([binary, '--test', '--dictionary=oss', f'--profile={profile}',
-                             f'--input={tsv}'], capture_output=True, timeout=90,
-                            env={**os.environ, 'TITIQ_VERIFY_ZENZ_SLOT': '0'})
   try:
-    return observed(session.parse_outputs(result, lines.count('SHOW_OUTPUT')), ai, history)
+    with tempfile.TemporaryDirectory(prefix='titiq-learning-') as profile:
+      outputs = run_session(binary, Path(profile), lines)
+    return observed(outputs, ai, history)
   except ValueError as error:
     raise ValueError(f'{live=} {ai=} {reading=} {history=} {test=}: {error}') from error
 

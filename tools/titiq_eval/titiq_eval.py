@@ -37,6 +37,7 @@ import subprocess
 import sys
 import unicodedata
 import urllib.request
+from collections import Counter
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -734,6 +735,63 @@ def verdict(rows):
   return 'NO CHANGE', ['no unaccepted regression or fix; check output differences below']
 
 
+def correction_effects(suites):
+  """Pair the same check with Zenz off and on. Never expose held-out text."""
+  results = {}
+  for key, off in suites['typed'].items():
+    on = suites['typed_zenz'][key]
+    if on.get('skip', '').startswith('Zenz did not answer'):
+      effect = 'timeout'
+    elif 'skip' in off or 'skip' in on:
+      effect = 'excluded'
+    elif off['ok'] == on['ok']:
+      effect = 'same score'
+    else:
+      effect = 'improved' if on['ok'] else 'worsened'
+    results[key] = effect
+  return results
+
+
+def correction_report(base, cand, scope):
+  if not scope['zenz']:
+    return ['Zenz effect not measured (no model).']
+  if 'typed_zenz' not in scope:
+    return ['Zenz effect not measured (no typed items).']
+  defaults = {**TYPED_CONFIG, 'zenz': True}
+  config = scope['typed_zenz']
+  if scope.get('typed') or not isinstance(config, dict) or {**defaults, **config} != defaults:
+    return ['Zenz effect not isolated (other settings differ).']
+
+  def summary(counts):
+    return (f"{counts['improved']} improved, {counts['worsened']} worsened, "
+            f"{counts['same score']} same score")
+
+  before, after = correction_effects(base), correction_effects(cand)
+  lines = ['Zenz effect on typed checks (off -> on)']
+  for name, results in [('base', before), ('candidate', after)]:
+    counts = Counter(results.values())
+    lines.append(f"  {name}: {summary(counts)}, {counts['timeout']} timed out, "
+                 f"{counts['excluded']} otherwise excluded")
+  # When coverage differs, compare like with like as well.
+  common = [key for key in before if {before[key], after[key]}.isdisjoint({'timeout', 'excluded'})]
+  if len(common) != len(before):
+    scores = [summary(Counter(results[key] for key in common)) for results in (before, after)]
+    lines.append(f'  Shared checks ({len(common)}/{len(before)}): {scores[0]} -> {scores[1]}')
+  return lines
+
+
+def require_coverage(base, cand):
+  # A stable exclusion (e.g. romaji unsupported on both revisions) is
+  # different from a missing answer, even if both scorers timed out.
+  for suite in ('typed', 'typed_zenz'):
+    if not base.get(suite) or base[suite].keys() != cand.get(suite, {}).keys():
+      sys.exit(f'incomplete {suite} coverage')
+    for key, result in base[suite].items():
+      skip = result.get('skip')
+      if skip != cand[suite][key].get('skip') or (skip and skip.startswith('Zenz did not answer')):
+        sys.exit(f'{suite}: different exclusions or missing AI response')
+
+
 def report(args):
   inputs = Path(args.inputs)
   all_items = load_items(inputs)
@@ -741,6 +799,8 @@ def report(args):
   cand, candidate_scope = load_revision(inputs, Path(args.candidate), all_items)
   if scope != candidate_scope:
     sys.exit('scenario scope differs between base and candidate')
+  if getattr(args, 'quality', False):
+    require_coverage(base, cand)
   items = {i['id']: i for i in all_items}
   meta = saved_object(inputs / 'meta.json')
   rows = compare(items, base, cand, load_accepted(args.accepted))
@@ -775,6 +835,8 @@ def report(args):
       w(f'  {label}')
       out.extend(lines)
   w('')
+  out.extend(correction_report(base, cand, scope))
+  w('')
   w('By suite and set (base -> candidate)')
   for suite, title in SUITE_TITLES.items():
     if suite not in base or suite not in cand:
@@ -798,7 +860,7 @@ def report(args):
         w(f'    {source:<16} {pct(*rate(base[suite], ids))} -> {pct(*rate(cand[suite], ids))}')
     left_out = sum('skip' in r for r in cand[suite].values())
     if left_out:
-      w(f'    ({left_out} left out: not typeable, or composed another reading)')
+      w(f'    ({left_out} left out in candidate, including any timeouts)')
   for suite, side in (('typed_zenz', base), ('typed_zenz', cand)):
     unanswered = sum(1 for r in side.get(suite, {}).values()
                      if r.get('skip', '').startswith('Zenz did not answer'))
@@ -886,6 +948,7 @@ def main():
   p.add_argument('--zenz-config', default='')
   p.add_argument('--jobs', type=int, default=4)
   p = sub.add_parser('report')
+  p.add_argument('--quality', action='store_true')
   p.add_argument('--inputs', required=True)
   p.add_argument('--base', required=True)
   p.add_argument('--candidate', required=True)

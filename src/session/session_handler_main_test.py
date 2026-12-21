@@ -33,6 +33,17 @@ class SessionHandlerMainTest(unittest.TestCase):
     return subprocess.run(args, capture_output=True, encoding='utf-8',
                           timeout=10, **source)
 
+  def test_retention_requires_an_explicit_dedicated_test_profile(self):
+    dedicated = self.root / 'dedicated'
+    dedicated.mkdir()
+    (dedicated / '.titiq-retention-test').touch()
+    for flags in (['--test'], ['--test', f'--profile={self.root}'],
+                  [f'--profile={dedicated}']):
+      result = subprocess.run([BINARY, '--retain_test_history', *flags],
+                              input='SHOW', capture_output=True, text=True, timeout=10)
+      self.assertNotEqual(result.returncode, 0)
+      self.assertIn('requires a dedicated test profile', result.stderr)
+
   def test_same_verdict_for_file_and_stdin(self):
     # Check final commands with and without a newline. SHOW_LOG prints the
     # candidate on a line of its own, even when debug logs are disabled.

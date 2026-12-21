@@ -45,7 +45,7 @@ def _number(fields, name):
   return int(value)
 
 
-def _blocks(raw):
+def _blocks(raw, schema=_FIELDS):
   """Yield direct fields of each block, keeping nested values out of its parent."""
   if not raw.strip():
     raise ValueError('empty output')
@@ -65,10 +65,10 @@ def _blocks(raw):
     if not line.startswith('  ' * depth) or not name.isidentifier() or not (opening or value):
       raise ValueError(f'malformed output at line {number}')
     child = f'{path}.{name}'
-    if name in _FIELDS.get(path, ()):
-      if opening != (child in _FIELDS):
+    if name in schema.get(path, ()):
+      if opening != (child in schema):
         raise ValueError(f'wrong field type for {child}')
-      if name in fields and name not in ('Segment', 'Candidate'):
+      if name in fields and name not in ('Segment', 'Candidate', 'candidates'):
         raise ValueError(f'duplicate field {child}')
       fields[name] = value
     if opening:
@@ -118,7 +118,31 @@ def parse(raw):
           'focused_index': focus, 'fixed': fixed, 'offered': offered}
 
 
-def parse_outputs(process, expected):
+def _conversion_list(raw):
+  # The all-words message appends character variants from a separate menu.
+  # Only the first window.size entries participate in ordinary paging.
+  schema = {
+      '': {'candidate_window', 'all_candidate_words'},
+      '.candidate_window': {'size'},
+      '.all_candidate_words': {'category', 'candidates'},
+      '.all_candidate_words.candidates': {'index', 'value'},
+  }
+  words, size, category = [], 0, None
+  for path, fields in _blocks(raw, schema):
+    if path == '.candidate_window':
+      size = _number(fields, 'size')
+    elif path == '.all_candidate_words':
+      category = fields.get('category')
+    elif path == '.all_candidate_words.candidates':
+      if _number(fields, 'index') != len(words):
+        raise ValueError('missing or unordered candidate')
+      words.append(_text(fields, 'value'))
+  if category != 'CONVERSION' or not 0 < size <= len(words):
+    raise ValueError('missing or incomplete conversion list')
+  return words[:size]
+
+
+def parse_outputs(process, expected, *, full_list=False):
   """Match each SHOW_OUTPUT to its request. Only whole lines delimit outputs."""
   parts = re.split(rb'^goo\.gle/[a-z]+[ \t]*\n', process.stdout, flags=re.M)[1:]
   if process.returncode or len(parts) != expected:
@@ -127,7 +151,10 @@ def parse_outputs(process, expected):
   for index, part in enumerate(parts, 1):
     try:
       body = re.sub(rb'^\[ PASSED \][^\n]*\n?\Z', b'', part, flags=re.M)
-      outputs.append(parse(body.decode()))
+      raw = body.decode()
+      outputs.append(parse(raw))
+      if full_list and index == expected:
+        outputs[-1]['conversion_list'] = _conversion_list(raw)
     except ValueError as error:
       raise ValueError(f'SHOW_OUTPUT {index}: {error}') from error
   return outputs

@@ -19,8 +19,8 @@
 #   --all        Run every macOS test instead of the affected ones, and the
 #                VM check whatever changed.
 #   --base=<ref> Compare with `git merge-base HEAD <ref>` (default: main).
-#                Uncommitted and untracked files always count as changed.
-#   --no-verify  Skip verify.zsh.
+#                Commit sources before the conversion comparison. Other checks include local edits.
+#   --no-verify  Skip verify.zsh. The local conversion comparison still runs.
 #   --no-vm      Skip the VM check and the tests that run in a VM.
 #   --lint-only  Run boundary and state checks, SwiftLint and buildifier.
 #   --tests-only Run only the Bazel tests the change affects
@@ -394,7 +394,7 @@ stage_session_results() {
   zsh -f "$HERE/titiq_verify/run_lock_test.zsh" || return 1
   zsh -f "$HERE/titiq_verify/verify_test.zsh" || return 1
   "$python" -I "$HERE/titiq_verify/session_matrix_test.py" || return 1
-  "$python" -I "$HERE/titiq_eval/learning_test.py"
+  "$python" -I -m unittest discover -s "$HERE/titiq_eval" -p '*_test.py'
 }
 
 # What the package installs, what the uninstaller removes and what the
@@ -470,6 +470,7 @@ stage_state() {
   fi
   return $rc
 }
+stage_quality() { zsh -f "$HERE/titiq_eval/check.zsh" "$base"; }
 stage_input() { zsh -f "$HERE/check_input.zsh"; }
 stage_launch() { zsh -f "$HERE/check_launch.zsh"; }
 stage_closed() { zsh -f "$HERE/check_closed_state.zsh"; }
@@ -505,6 +506,7 @@ stage "Session result checks" checks stage_session_results
 stage "Postinstall session steps" checks "$ROOT/src/mac/postflight_titiq_session_test.zsh"
 stage "Installer file checks" checks stage_installer_files
 stage "bazel test" tests stage_test
+stage "Conversion quality and C++ checks" checks stage_quality
 stage "window tests (VM)" vm stage_window_tests "$( (( run_vm )) || print -- --no-vm)"
 stage verify verify stage_verify "$( (( run_verify )) || print -- --no-verify)"
 if (( failed == 4 )); then

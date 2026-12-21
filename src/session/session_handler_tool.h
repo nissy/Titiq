@@ -120,7 +120,9 @@ class SessionHandlerTool {
 class SessionHandlerInterpreter final {
  public:
   SessionHandlerInterpreter();
-  explicit SessionHandlerInterpreter(std::unique_ptr<EngineInterface> engine);
+  enum Cleanup { kClearHistory, kRetainHistory };
+  explicit SessionHandlerInterpreter(std::unique_ptr<EngineInterface> engine,
+                                     Cleanup cleanup = kClearHistory);
   ~SessionHandlerInterpreter();
 
   void ClearState();
@@ -142,6 +144,7 @@ class SessionHandlerInterpreter final {
   void ReloadSupplementalModel(absl::string_view model_path);
 
  private:
+  const Cleanup cleanup_;
   std::unique_ptr<SessionHandlerTool> client_;
   config::Config config_;
   std::unique_ptr<commands::Output> last_output_;

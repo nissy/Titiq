@@ -195,6 +195,29 @@ class ScenarioCoverageTest(unittest.TestCase):
       self.assertIn(suite, self.report_cli())
       path.write_text(valid)
     self.assertEqual(m.report(self.args), 0)
+    self.assertIn('candidate: 0 improved, 0 worsened, 1 same score', self.args.out.read_text())
+
+  def test_zenz_effect_pairs_each_item_and_matches_coverage(self):
+    yes, no = {'ok': True}, {'ok': False}
+    timeout = {'skip': 'Zenz did not answer: timeout', 'actual': 'secret'}
+    untyped = {'skip': 'cannot be typed with the default romaji table'}
+    off = {'a': no, 'secret': yes, 'b': yes, 'c': untyped, 'd': no}
+    base = {'typed': off, 'typed_zenz': {'a': yes, 'b': yes, 'c': untyped, 'd': no, 'secret': no}}
+    cand = {'typed': off, 'typed_zenz': {**base['typed_zenz'], 'secret': timeout, 'd': yes}}
+    lines = m.correction_report(base, cand, {'zenz': True, 'typed_zenz': {}})
+    self.assertIn('base: 1 improved, 1 worsened, 2 same score, 0 timed out, 1 otherwise excluded',
+                  lines[1])
+    self.assertIn('candidate: 2 improved, 0 worsened, 1 same score, 1 timed out, 1 otherwise excluded',
+                  lines[2])
+    self.assertIn('Shared checks (3/5): 1 improved, 0 worsened, 2 same score -> '
+                  '2 improved, 0 worsened, 1 same score', lines[3])
+    self.assertNotIn('secret', str(lines))
+
+  def test_zenz_effect_needs_isolated_comparison(self):
+    self.assertIn('no model', m.correction_report({}, {}, {'zenz': False})[0])
+    for setting in ('live_conversion', 'zenz'):
+      scope = {'zenz': True, 'typed_zenz': {setting: False}}
+      self.assertIn('not isolated', m.correction_report({}, {}, scope)[0])
 
   def test_same_ids_but_changed_config_in_saved_run(self):
     self.measure(self.args.base)
@@ -390,6 +413,20 @@ def item(source, key='よみ', expected='読み'):
 
 
 class VerdictTest(unittest.TestCase):
+
+  def test_quality_requires_matching_coverage_even_with_equal_scores(self):
+    ok = {'ok': True, 'actual': '雨'}
+    skip = {'skip': 'cannot be typed with the default romaji table'}
+    timeout = {'skip': 'Zenz did not answer: timeout'}
+
+    def results(row):
+      return {'typed': {'a': ok}, 'typed_zenz': {'a': row, 'b': ok}}
+
+    m.require_coverage(results(skip), results(skip))
+    for before, after in [(ok, skip), (skip, ok), (ok, timeout), (timeout, timeout)]:
+      with self.assertRaises(SystemExit):
+        m.require_coverage(results(before), results(after))
+
 
   def rows(self, before, after, accepted=None):
     items = {i['id']: i for i in (item('oss'), item('regression'), item('titiq_heldout'))}

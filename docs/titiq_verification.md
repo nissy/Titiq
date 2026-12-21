@@ -185,7 +185,9 @@ It checks [Swift input boundaries](#swift-input-tests) and the launch
 boundary (`tools/check_launch.zsh`, below), checks [state ownership](#swift-and-session-state-ownership), runs SwiftLint
 `--strict` and buildifier, and tests how Bazel targets are selected and
 how the XCTest and Session runners report results. It then runs the Bazel tests
-the change can affect (`-c opt --config=oss_macos`), the ones of them
+the change can affect (`-c opt --config=oss_macos`), the local
+[conversion comparison and C++ analysis](titiq_evaluation.md#pull-request-checks)
+(requires committed sources, the model and pinned tools), the tests
 that open windows in a VM (`window tests (VM)`), `verify.zsh`, and
 `vm-e2e`. Tests tagged `also_fastbuild` check parts that only the developer
 build has (the debug settings), so they run once more without `-c opt`, in
@@ -611,13 +613,13 @@ live_editor_qa started, named by `TITIQ_VERIFY_ZENZ_SCORER`) and the dictionary 
 (`titiq-verify-cost-v1`). The installed IME's folder is never used to start
 programs. Because every run of the checkers shares these sockets, only one
 run of `verify.zsh` or `tools/titiq_eval/compare.zsh` uses them at a time:
-after building, a run that finds another one prints `waiting for another run
+a run that finds another one prints `waiting for another run
 of the checkers to finish` and waits (`tools/titiq_verify/run_lock.zsh`, a
 lock in the user's own temporary folder that goes away with the script, even
 when it is stopped). While waiting it says every minute which run holds the
 lock; `--manual` holds it until its window is closed. The slots of `--jobs`
 are inside one run and are not affected. Two things the lock does not cover:
-the build comes before the lock, so a second run in the same work tree can
+only `verify.zsh` builds before locking (`compare.zsh` locks before updating its shared worktrees), so a second verification in the same work tree can
 replace the checkers the first one is running (run them from separate work
 trees); and `session_handler_main`, `live_editor_qa` or `session_matrix.py`
 called directly take no lock, so do not run them while another run of the
