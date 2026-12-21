@@ -219,6 +219,10 @@ Swift 版では [Recovery.swift](../src/mac/swift_input/Recovery.swift)（`obser
 [LiveChoiceLearningAtDirectCommit](../src/session/session_test.cc) は混在時の属性を確認する検査で、永続化は別途確認する。順位や補正保護まで変えていないか照合する。
 現行の候補統合で由来を識別できない場合は記録し、表記の一致だけで学習範囲を広げない。
 
+[#428 工程2](https://github.com/nissy/Titiq/issues/428) では、通常変換とライブ変換の候補操作が成立した時点で同じ候補IDを使い、先頭の訂正候補の明示選択とライブ用の記録を判定する。一覧の表示や部分確定後のフォーカス復元は新しい選択に数えない。変換取消後のひらがな確定は Session で別に判定し、再変換へ選択を持ち越さない。
+
+両モードで部分確定後に残る候補と、ライブで再適用する編集には、元の文節から得た読みと文字単位の範囲（`ReadingRange`）を使う。訂正候補の読みや表示から範囲を推定しない。部分確定後は元の文節ごとの長さや候補の由来も照合する。ライブで複数文節の選択を一つに復元する場合は、結合した読みと範囲を使う。
+
 [#165](https://github.com/nissy/Titiq/issues/165) では、文節フォーカスの連動で、右側の同じ数字・同じ読み範囲の全角・半角が実際に変わった場合にだけ、既存の `LiveEdit` に連動結果を残す。以前の表記を再適用せず、明示選択としても扱わない。`IsExplicitLiveChoice` は読み範囲と候補を照合してから補正保護・学習に渡す。右の候補を利用者が改めて選んだら、その操作が優先する。表記を更新しても、読み範囲が一致する手動の区切りは残り、同じ表記・異なる範囲を別に選べる。[両モードの実辞書検査](../src/session/session_test.cc) と [由来・範囲の単体検査](../src/engine/engine_converter_test.cc) がこの違いを検査する。先頭確定後の未編集部分の復元規則は [#169](https://github.com/nissy/Titiq/issues/169) で別に扱う。
 
 [#175](https://github.com/nissy/Titiq/issues/175) では、Session が [`BeginInput`](https://github.com/nissy/Titiq/blob/71d02e565/src/session/session.cc#L1551-L1594) で入力元の指定と未確定の編集に残る制限を確認してから、[欄離脱時の `SUBMIT`](https://github.com/nissy/Titiq/blob/71d02e565/src/session/session.cc#L1693-L1700) に `is_private_input` を付ける。
