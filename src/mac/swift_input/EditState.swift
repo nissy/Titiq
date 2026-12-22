@@ -25,7 +25,7 @@ final class PlannedWrite {
     let context: InputContext
     let next: FollowUp
     let revision: UInt32
-    var kanaPairTime: UInt64?
+    var deferredModeKey: DeferredModeKey?
     private(set) var interruption: SplitInterruption?
 
     fileprivate init(_ plan: WritePlan, _ context: InputContext, then next: FollowUp, revision: UInt32) {

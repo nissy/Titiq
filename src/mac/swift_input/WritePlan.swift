@@ -266,7 +266,7 @@ extension Core {
         let change = plan.expectedChange
         guard settle(write, outcome, change, receipt) else { return discardSession(frame) }
         if outcome == .confirmed, write.revision == revision, !plan.plannedAgain {
-            facts.confirmedKanaPair = write.kanaPairTime
+            facts.nextModeKey = write.deferredModeKey
         }
         facts.selection = change?.selection
         facts.documentLength = documentLength(after: plan, change, then: next)

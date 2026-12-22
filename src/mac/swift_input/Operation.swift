@@ -24,6 +24,7 @@ enum CheckPurpose {
 final class InputContext {
     let token: Token
     let trigger: Trigger
+    let afterTyping: DeferredModeKey?
     let time: UInt64
     // The context revision this operation belongs to. See Core.continues.
     var revision: UInt32
@@ -34,7 +35,8 @@ final class InputContext {
         return nil
     }
 
-    init(token: Token, trigger: Trigger, time: UInt64, revision: UInt32) {
+    init(token: Token, trigger: Trigger, time: UInt64, revision: UInt32, afterTyping: DeferredModeKey? = nil) {
+        self.afterTyping = afterTyping
         self.token = token
         self.trigger = trigger
         self.time = time

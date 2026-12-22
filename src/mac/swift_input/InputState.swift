@@ -274,6 +274,7 @@ final class Core {
 
     func beginRequest(_ request: Request) -> Bool {
         guard isCurrent(request.token), let call = state.startRequest(request.id, admit: { call in
+            guard allowsDeferredEisu(call, request) else { return false }
             if facts.initialCaret != nil, case .key = call.request.kind {
                 guard case .normal = request.context.text else { return false }
                 return continues(call.context) && facts.privacy == .normal && !facts.invalidated
@@ -332,14 +333,17 @@ final class Core {
             return awaitHost(context) { (.presenting, .present(context.token, withdrawCandidates())) }
         }
         if facts.retryTap && state.pendingTap == nil && continues(context) { state.pendingTap = (.kana, context.time) }
-        // A refused toggle must leave the original text and list visible.
-        // Give it its own key so recovery cannot retry the typed character.
-        if let time = facts.confirmedKanaPair, active, mode == .hiragana, continues(context),
+        // Finish displaying the mark first. Recovery for the mode key
+        // must never retry or delegate the already displayed character.
+        if let pending = facts.nextModeKey, active, continues(context),
+           mode == (context.key == .eisu ? .halfASCII : .hiragana),
            case .editing(let mark) = phase, !mark.anchored, !facts.invalidated {
             let protection = facts.protection
-            let kana = start(context.token.owner, .key(.kana), time)
-            kana.disposition = .consumed
-            return observeKanaPair(kana, under: protection)
+            let (key, time) = pending.press
+            let frame = start(context.token.owner, .key(key), time, afterTyping: pending)
+            frame.disposition = .consumed
+            observeAccess(protection)
+            return observe(frame)
         }
         if let elapsed = reservations.takeElapsed(edit: phase.mark?.version), active {
             return reserve(elapsed.callback, due: elapsed.due, context)
@@ -389,10 +393,11 @@ final class Core {
         }
     }
 
-    private func start(_ target: Owner, _ trigger: Trigger, _ time: UInt64) -> InputContext {
+    private func start(_ target: Owner, _ trigger: Trigger, _ time: UInt64,
+                       afterTyping: DeferredModeKey? = nil) -> InputContext {
         let token = Token(owner: target, operation: OperationID(number()), edit: phase.mark?.version)
         state.renewEvidence()
-        return InputContext(token: token, trigger: trigger, time: time, revision: revision)
+        return InputContext(token: token, trigger: trigger, time: time, revision: revision, afterTyping: afterTyping)
     }
 
     // A list a click's interruption expired is hidden now, not at the next key.
@@ -643,11 +648,17 @@ extension Core {
 
         // The stage as the flows read it: values, read anew each time.
         var admission: AdmissionState { AdmissionState(core.state.stage, core.facts) }
-        func keepTypingForKana(at now: UInt64) -> Bool {
+        func keepTyping(for key: KeyKind, at now: UInt64) -> Bool {
             guard case .planned(_, let write) = core.state.stage,
                   case .key(.character) = write.context.trigger, core.continues(write.context),
                   case .goesOn = core.state.stage.unwritten(core.facts) else { return false }
-            if core.tap(.kana, at: now) { write.kanaPairTime = now }
+            switch (key, write.deferredModeKey) {
+            case (.kana, nil), (.kana, .kanaPair):
+                if core.tap(.kana, at: now) { write.deferredModeKey = .kanaPair(now) }
+            case (.eisu, nil): write.deferredModeKey = .eisu(now, second: nil)
+            case (.eisu, .eisu(let first, nil)): write.deferredModeKey = .eisu(first, second: now)
+            default: return false
+            }
             return true
         }
         // An older call is still running for the owner (#371).
