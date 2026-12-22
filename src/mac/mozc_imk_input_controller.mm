@@ -423,6 +423,8 @@ struct SplitInsertion {
   NSRange caretOnly = kImplicitReplacement;
 };
 
+enum class RemainderWrite { kWritten, kCaretUnavailable, kFailed };
+
 // Server state may contain this preedit before the application does. Do not
 // treat it as a marked range, reuse its candidate list or replay its commit.
 struct UnwrittenPreedit {
@@ -1378,7 +1380,9 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
 - (BOOL)switchMode:(CompositionMode)new_mode client:(id)sender {
   if (![self canDispatchEditingRequest:sender]) return NO;
   if (unwrittenPreedit_ && checkingMark_ == editRevision_) return NO;
-  if (unwrittenPreedit_ && ![self writeUnwrittenPreedit:sender candidates:nullptr splitOrigin:TitiqSplitOriginUnknown]) {
+  if (unwrittenPreedit_ &&
+      [self writeUnwrittenPreedit:sender candidates:nullptr
+                      splitOrigin:TitiqSplitOriginUnknown] != RemainderWrite::kWritten) {
     if (!unwrittenPreedit_ || ![self canDispatchEditingRequest:sender]) return NO;
     const ActiveEdit edit = [self activeEdit];
     [self discardUnwrittenPreedit];
@@ -2206,11 +2210,11 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
 
 // Text insertion and marked-text updates can both call back into the IME.
 // Only the edit that survives both operations may finish the response.
-- (BOOL)writeUnwrittenPreedit:(id)sender
-                   candidates:(const Output *)output
-            splitOrigin:(TitiqSplitOrigin)origin {
+- (RemainderWrite)writeUnwrittenPreedit:(id)sender
+                             candidates:(const Output *)output
+                            splitOrigin:(TitiqSplitOrigin)origin {
   if (!unwrittenPreedit_ || !unwrittenPreedit_->target ||
-      checkingMark_ == editRevision_) return NO;
+      checkingMark_ == editRevision_) return RemainderWrite::kFailed;
   const auto previous = std::exchange(splittingEdit_, editRevision_);
   @try {
     return [self verifyAndWriteUnwrittenPreedit:sender candidates:output
@@ -2220,16 +2224,16 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   }
 }
 
-- (BOOL)verifyAndWriteUnwrittenPreedit:(id)sender
-                            candidates:(const Output *)output
-                     splitOrigin:(TitiqSplitOrigin)origin {
+- (RemainderWrite)verifyAndWriteUnwrittenPreedit:(id)sender
+                                      candidates:(const Output *)output
+                                     splitOrigin:(TitiqSplitOrigin)origin {
   const ActiveEdit before = [self activeEdit];
   const auto target = *unwrittenPreedit_->target;
   const auto readable = [&] {
     return [self ownsActiveEdit:before client:sender] &&
            [self canCheckDocumentInClient:sender] && TitiqCanRead(clientBundle_.c_str());
   };
-  if (!readable()) return NO;
+  if (!readable()) return RemainderWrite::kFailed;
 
   const auto expected = [&] {
     if (target.documentLength &&
@@ -2240,12 +2244,25 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   const auto previous = std::exchange(checkingMark_, editRevision_);
   // The final range/length queries can themselves move the caret. End on
   // a fresh selection check, including for apps that ignore explicit ranges.
-  const bool matches = expected() && [self client:sender stillMatches:target.prefix] &&
-                       readable() && expected() &&
-                       NSEqualRanges(ReadClientRange(sender), target.prefix.selection) &&
-                       readable();
+  // Distinguish a missing caret from a different one at the failing read.
+  // A second query to classify the failure could hide a move.
+  bool missing = false;
+  const auto atCaret = [&] {
+    const auto selection = QueryClientRange(sender, false);
+    if (!readable() || composedString_.length) return false;
+    missing = !selection;
+    return selection && NSEqualRanges(*selection, target.prefix.selection);
+  };
+  const auto &prefix = target.prefix;
+  const bool matches = expected() && !composedString_.length &&
+                       prefix.secure == before.secure && atCaret() &&
+                       [ReadClientText(sender, prefix.range) isEqualToString:prefix.text] &&
+                       readable() && atCaret() && expected() && atCaret();
   checkingMark_ = previous;
-  if (!matches || !unwrittenPreedit_) return NO;
+  if (!unwrittenPreedit_) return RemainderWrite::kFailed;
+  if (!matches) {
+    return missing ? RemainderWrite::kCaretUnavailable : RemainderWrite::kFailed;
+  }
 
   auto rest = std::move(*unwrittenPreedit_);
   // A write without a confirmed result must not be offered a second time.
@@ -2256,15 +2273,15 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
                                         replacing:target.prefix.selection candidates:output
                                      originalKeys:rest.keys duringSplit:YES];
   if (![self isActiveInput:sender] || edit != editRevision_ ||
-      before.revision != contextRevision_ || revision != candidateRevision_) return NO;
+      before.revision != contextRevision_ || revision != candidateRevision_) return RemainderWrite::kFailed;
   [self requireCompositionAnchor];
   // Verify that the new mark really appeared, not just that setMarkedText
   // returned. Keep the interruption guard if the app changed course.
-  if (!anchoredMark_ || ![self verifyAnchoredMark:sender afterDispatch:YES]) return NO;
+  if (!anchoredMark_ || ![self verifyAnchoredMark:sender afterDispatch:YES]) return RemainderWrite::kFailed;
   anchoredMark_.reset();
   if (!output) [self updatePresentation:&rest.remaining client:sender];
   return [self isActiveInput:sender] && edit == editRevision_ &&
-         before.revision == contextRevision_;
+         before.revision == contextRevision_ ? RemainderWrite::kWritten : RemainderWrite::kFailed;
 }
 
 - (BOOL)applyEdit:(const Output &)output
@@ -2327,7 +2344,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
       unwrittenPreedit_ = UnwrittenPreedit{std::move(insertion.target), std::move(remaining), keys};
       if (immediate &&
           [self writeUnwrittenPreedit:sender candidates:&output
-                       splitOrigin:insertion.origin]) return YES;
+                       splitOrigin:insertion.origin] == RemainderWrite::kWritten) return YES;
       if (unwrittenPreedit_) [self resetWritingDirection];
       return NO;
     }
@@ -3150,7 +3167,10 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
     if (checkingMark_ == editRevision_) return YES;
     const ActiveEdit before = [self activeEdit];
     access.Observe(before.secure);
-    if ((!modeKey && !mapped) || ![self writeUnwrittenPreedit:sender candidates:nullptr splitOrigin:TitiqSplitOriginUnknown]) {
+    const auto result = modeKey || mapped
+        ? [self writeUnwrittenPreedit:sender candidates:nullptr splitOrigin:TitiqSplitOriginUnknown]
+        : RemainderWrite::kFailed;
+    if (result != RemainderWrite::kWritten) {
       if (![self continuesActiveEdit:before client:sender]) return YES;
       const bool cancel = mapped && keyEvent.special_key() == KeyEvent::ESCAPE;
       const auto key = keyEvent.special_key();
@@ -3159,6 +3179,9 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
            key == KeyEvent::UP || key == KeyEvent::DOWN ||
            key == KeyEvent::PAGE_UP || key == KeyEvent::PAGE_DOWN ||
            key == KeyEvent::HOME || key == KeyEvent::END);
+      // Return must not insert a newline while the unwritten clause waits
+      // for its caret. The next action must prove the destination again.
+      if (result == RemainderWrite::kCaretUnavailable && mapped && key == KeyEvent::ENTER) return YES;
       if (unwrittenPreedit_ && unwrittenPreedit_->target && navigating) return NO;
       // A native action can edit the document even without changing its
       // length. Only simple navigation keeps a provable reservation.

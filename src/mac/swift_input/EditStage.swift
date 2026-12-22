@@ -143,6 +143,7 @@ enum EditStage {
             return mayCommitSelection(evidence) ? .commits : .converts(selected)
         }
         switch self {
+        case .confirmingUndo: return .commits
         case .planned(.remainder, _): return .none
         case .planned(let prior, let write):
             let plan = write.plan
@@ -151,7 +152,7 @@ enum EditStage {
             guard evidence.outOfStep else { return .none }
             return plan.goesOn(from: prior) && !evidence.invalidated ? .goesOn : .endsFirst
         case .host(_, _, .external, .applyReply): return evidence.outOfStep ? .endsFirst : .none
-        case .unprepared, .preparing, .ready, .host, .sending, .confirmingUndo, .writing, .awaitingReset:
+        case .unprepared, .preparing, .ready, .host, .sending, .writing, .awaitingReset:
             return .none
         }
     }
@@ -311,8 +312,8 @@ enum ReplacementPlan {
 // key continues it. endsFirst: the text shown ends, the session is reset and
 // the key starts anew.
 // converts: it holds the reading of a selection, to be compared first.
-// commits: the answer may commit that selection. Nothing overtakes it: typed
-// over the selection, the key would replace the text (#400).
+// commits: a selection (#400) or Undo preview (#258) awaits confirmation.
+// Delegating the key would replace the entire selection or preview.
 enum Unwritten { case none, goesOn, endsFirst, commits, converts(Conversion) }
 
 // What a second activation of the same field does (EditStage.repeatActivation).

@@ -98,6 +98,9 @@ extension Core {
     }
 
     func delegate(_ frame: InputContext) -> Step {
+        // A native edit could replace the entire mark, including the part
+        // already committed by the converter (#348). Leave it for a retry.
+        if case .key = frame.trigger, frame.isReplacing, heldMark != nil { return finish(frame) }
         if case .key(let key) = frame.trigger { advanceContext(delegatingDelete: key == .delete) }
         frame.disposition = .passThrough
         return finish(frame)
@@ -230,8 +233,8 @@ extension Core {
                 facts.reply = nil
                 return write(.commit(first + rest), frame, then: .reset)
             }
-            if case .editing(let mark) = phase, reply.replayKeyAfterCommit != true,
-               needsHeldPrefix(first, replacing: mark) {
+            if case .editing(let mark) = phase,
+               needsHeldPrefix(first, replacing: mark, reply: reply) {
                 return hold(first, rest, selection, after: "", frame)
             }
             return beginSplit(first, rest, selection, reply, frame)
@@ -241,7 +244,8 @@ extension Core {
     // An immediate continuation cannot recover the clause if the caret
     // moves after the first write (#214, #348). Keep the edit together.
     // A zero length can also prevent proof of the prefix (#211).
-    private func needsHeldPrefix(_ first: String, replacing mark: Mark) -> Bool {
+    private func needsHeldPrefix(_ first: String, replacing mark: Mark, reply: Reply) -> Bool {
+        if reply.replayKeyAfterCommit == true { return facts.splitPath == .caret }
         if TitiqSplitUsesImmediate(facts.splitPath) { return true }
         guard let range = mark.range, facts.documentLength == 0, range.end > 0 else { return false }
         return WritePlan.needsLength(first, at: range, replacing: mark.text)
@@ -262,9 +266,8 @@ extension Core {
                 facts.reply = nil
                 return write(.commit(mark.heldText + first + rest), frame, then: .reset, held: mark.held)
             }
-            // A new key starts a new edit: this edit ends with its held
-            // prefix, and the new one carries none.
-            if reply.replayKeyAfterCommit == true {
+            // Only a caret-only field needs the old spelling in the new mark.
+            if reply.replayKeyAfterCommit == true && facts.splitPath != .caret {
                 return beginSplit(mark.heldText + first, rest, selection, reply, frame, held: mark.held)
             }
             return hold(first, rest, selection, after: mark.heldText, frame)

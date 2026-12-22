@@ -283,28 +283,36 @@ struct ReceiverTests {
 }
 
 extension ReceiverTests {
-    // UndoCannotConfirmOrReplaceANewerEdit while Undo is sent: the new key
-    // goes to the application and the session is reset. A known limit until
-    // the virtual Mac shows it can happen (#258).
-    @Test(arguments: [false, true])
-    func newKeyWhileUndoIsSentGoesToTheApplication(live: Bool) throws {
-        let rig = try CoreRig(FakeDocument("", selection: 0..<0), live: live)
+    // While UNDO is being confirmed, a nested key must not replace the
+    // preview or be replayed. The user can type it again after UNDO (#258).
+    @Test(arguments: [false, true], [false, true])
+    func newKeyWhileUndoIsSentPreservesThePreview(live: Bool, beforeSend: Bool) throws {
+        let rig = try CoreRig(FakeDocument("前後", selection: 1..<1), live: live)
         try rig.key(.character, scriptedReply(commit: "日本", undoID: 42, live: live))
         rig.clearLog()
         let doc = rig.document
         var inner: Disposition?
         rig.duringSend = { preparing in
-            preparing.duringSend = { confirming in
-                try #require(confirming.log.last == .undo(42))
+            try #require(preparing.log.last == .prepareUndo(42))
+            let interrupt: CoreRig.Hook = { confirming in
+                try #require(confirming.log.contains(.undo(42)) == !beforeSend)
+                try #require(confirming.document.markedText == "にほん")
                 inner = try confirming.key(.character, character: "t")
             }
+            if beforeSend { preparing.beforeSend = interrupt } else { preparing.duringSend = interrupt }
         }
-        let preview = scriptedReply("よみ", deletion: .init(offset: -2, length: 2))
+        let preview = scriptedReply("にほん", deletion: .init(offset: -2, length: 2), live: live)
         try rig.notify(.reedit(rig.owner), reply: preview, then: preview)
-        #expect(inner == .passThrough)
-        #expect(rig.log.filter { $0 == .reset }.count == 1)
-        // The key replaced the preview of 日本; the word is lost (#258).
-        #expect(doc.text == "t" && doc.mark == nil)
+        #expect(inner == .consumed)
+        #expect(rig.log.filter { $0 == .undo(42) }.count == 1)
+        #expect(!rig.log.contains(.reset))
+        #expect(!rig.log.contains(.delegate))
+        #expect(!rig.log.contains(.key))
+        #expect(doc.text == "前にほん後" && doc.mark == 1..<4)
+        let retry = try rig.key(.character, scriptedReply("にほんt", live: live), character: "t")
+        #expect(retry == .consumed)
+        #expect(rig.log.filter { $0 == .key }.count == 1)
+        #expect(doc.text == "前にほんt後" && doc.mark == 1..<5)
     }
 
     // undoNeverGuessesBetweenIdenticalSpans, protection starting while the

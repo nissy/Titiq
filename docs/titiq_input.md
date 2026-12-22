@@ -482,7 +482,12 @@ If the field allows selection queries but excludes surrounding text from
 the outset, Swift also keeps the clauses together
 ([#348](https://github.com/nissy/Titiq/issues/348)). Once the caret moves
 after a separate commit, it cannot verify the prefix at the original
-location. A new edit still requires the expected empty caret.
+location. When the same reply starts a new edit, update the whole mark
+once with the previous spelling and the new input. Give the new edit its
+own identity. Escape removes only the new input and retains the spelling.
+While a prefix is held, never delegate a rejected character, backslash,
+Space, Return or Delete to the application. It could replace the entire
+mark. Keep the mark and let the user retry the key.
 
 For a new edit in a field that excludes selection, implicit placement
 is allowed only immediately after a successful insertion with unchanged
@@ -561,7 +566,7 @@ distinguishes stopping this write from discarding the unwritten text.
 | The original field has no mark, a verified committed prefix and the expected UTF-16 caret | Mark the remainder at that exact insertion point. | `SplitCommitNeverUsesTheMovedSelectionForItsPreedit` |
 | Immediately after our located insertion, the verified old mark changes to `{NSNotFound, NSNotFound}` | Apply the same prefix, field, protection, caret and length checks below. Only this first attempt can use the transition. | `TextEditTraceReplay` |
 | The caret moves, the app selects a suffix or protection prevents verification | Do not apply the remainder or its candidate list. Never read protected text or selection. With a known destination, arrow keys can still move the caret back without discarding the remainder. | `SplitCommitNeverUsesTheMovedSelectionForItsPreedit`, `SplitCommitChecksTheCaretAfterReadingTheLastMark` |
-| Swift only, on the next key with a known destination | An unreadable caret can defer Return. A caret known to have moved discards the remainder on Return and passes the key to the app. See [the rules by destination and key](titiq_swift_port.md#後半を書くか待つか捨てるか). | [Waiting for the caret](../src/mac/swift_input/tests/RemainderTests.swift), [last report before writing](../src/mac/swift_input/tests/RemainderReportTests.swift) |
+| On the next key with a known destination | Both versions defer Return when the caret alone is unreadable ([#213](https://github.com/nissy/Titiq/issues/213)). Retry only after checking the original destination again. A caret known to have moved discards the remainder on Return and passes the key to the app. See [the rules by destination and key](titiq_swift_port.md#後半を書くか待つか捨てるか). | [Waiting for the caret](../src/mac/swift_input/tests/RemainderTests.swift), [last report before writing](../src/mac/swift_input/tests/RemainderReportTests.swift) |
 | The app reports the same prefix and caret but can still be showing the original longer text | Verify the expected length change as well. If the first write is unconfirmed, do not insert a second copy of the remainder. | `SplitCommitNeverUsesTheMovedSelectionForItsPreedit` |
 | An editing key arrives at the original verified caret | Restore only the unwritten mark before sending the key. With a connection, continue that conversion. If the old session cannot be reconstructed, the Mac can finish the now-verified remainder locally and try a new character once. Never submit the prefix again. | `SplitCommitRecoversOnlyTheUnwrittenPartBeforeTheNextKey`; [Client test](../src/session/client_reconnect_test.cc) `PrefixCommitIsNeverReplayedToReconstructItsRemainingMark` |
 | There is no verifiable origin, a new character starts an edit elsewhere, or another key arrives inside the first insertion | Retire the old server edit instead of disabling fresh input. Do not send the new key to the unfinished old edit. Let the application handle the key if it could still own a mark or the insertion is in flight. | `SplitCommitCannotDisableTheNextFreshKey`, `SplitCommitBlocksReentrantServerRequestsDuringFirstWrite` |
