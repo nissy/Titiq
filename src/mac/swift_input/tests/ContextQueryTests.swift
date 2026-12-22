@@ -63,7 +63,7 @@ struct ContextQueryTests {
         #expect(client.reads.isEmpty)
         active = true
         client.onLength = { active = false }
-        #expect(host.documentLength(client) { active } == nil)
+        #expect(host.documentLength(client) { active } == .forbidden)
     }
 
     // KeyReadsTheTextOnceForMozcAndZenz, KeyWithoutZenzReadsForMozcOnly and

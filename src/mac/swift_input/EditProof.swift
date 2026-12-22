@@ -212,7 +212,9 @@ extension HostAdapter {
         func target() -> MarkStatus {
             guard valid() else { return .changed }
             if split {
-                if let documentLength, self.documentLength(client, current: valid) != documentLength { return .changed }
+                if let documentLength, self.documentLength(client, current: valid) != .value(documentLength) {
+                    return .changed
+                }
                 guard valid(), let raw = Self.queryMark(client), valid(),
                       TitiqSplitReport(raw) != .other else { return .changed }
                 ended = TitiqSplitMarkEnded(raw, splitOrigin)

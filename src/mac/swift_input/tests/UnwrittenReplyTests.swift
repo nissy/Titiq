@@ -236,3 +236,77 @@ struct UnwrittenReplyTests {
         #expect(changing.filter { !$0.changesSession }.isEmpty)
     }
 }
+
+// An interruption before the converter forgets its first, invisible
+// character must not carry that character into the next edit (#408).
+extension InitialCharacterTests {
+    enum ResetCause: CaseIterable { case fourthKey, clickBeforeWrite, clickDuringObservation }
+
+    @Test(arguments: [false, true], ResetCause.allCases)
+    func interruptingAnotherResetStartsFresh(live: Bool, cause: ResetCause) throws {
+        let rig = try CoreRig(live: live)
+        var last: Disposition?
+        let interrupt: CoreRig.Hook = { resetting in
+            resetting.document.selection = 2..<2
+            last = try resetting.press(.text("え"), character: "e")
+        }
+        let click: CoreRig.Hook = { driver in
+            driver.beforeSend = interrupt
+            try driver.notify(.click(driver.owner))
+        }
+        rig.beforeWrite = { driver in
+            switch cause {
+            case .fourthKey:
+                driver.duringSend = { inner in
+                    inner.beforeSend = { resetting in
+                        resetting.beforeSend = interrupt
+                        try resetting.press(.text("う"), character: "u")
+                    }
+                }
+                try driver.key(.character, scriptedReply(consumed: false), character: "i")
+            case .clickBeforeWrite:
+                try click(driver)
+            case .clickDuringObservation:
+                driver.duringObservation = click
+                try driver.press(.text("い"), character: "i")
+            }
+        }
+        try rig.press(.text("か"), character: "k")
+        try #require(last == .consumed)
+        #expect(rig.document.text == "前後え" && rig.document.markedText == "え")
+        #expect(rig.writes.count == 1)
+        try rig.press(.enter)
+        #expect(rig.document.text == "前後え" && rig.document.mark == nil)
+    }
+
+    // The last selection callback already has its answer. Move in the
+    // preceding mark query, after the reset and before selection is read.
+    @Test(arguments: [false, true])
+    func movementInTheFinalCheckStopsDelegation(live: Bool) throws {
+        let rig = try CoreRig(live: live)
+        var moved = false
+        var second: Disposition?
+        rig.beforeWrite = { driver in
+            driver.duringSend = { inner in
+                inner.duringSend = { resetting in
+                    resetting.duringObservation = { checking in
+                        #expect(checking.core.checkingDelegation && moved)
+                    }
+                    let document = resetting.document
+                    document.onMarkRead = { [unowned document] in
+                        document.onMarkRead = nil
+                        document.selection = 2..<2
+                        moved = true
+                    }
+                }
+            }
+            second = try driver.key(.character, scriptedReply(consumed: false), character: "i")
+        }
+        try rig.press(.text("か"), character: "k")
+        try #require(moved && second == .consumed)
+        #expect(rig.document.text == "前後" && rig.document.mark == nil)
+        try rig.press(.text("う"), character: "u")
+        try rig.press(.enter)
+        #expect(rig.document.text == "前後う" && rig.document.mark == nil)
+    }
+}

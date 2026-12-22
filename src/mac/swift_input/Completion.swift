@@ -54,13 +54,34 @@ extension Core.Reduction {
                 if reply.error == .restoreFailed, core.phase.mark != nil { return core.interruptRecovery(context) }
             }
         }
+        if core.facts.initialCaret != nil, case .key = kind {
+            return initialReply(reply, protection, call)
+        }
         return respond(call, reply)
+    }
+
+    // Only an explicit refusal permits native handling. An interrupted
+    // request must not leave an invisible reading for a later key.
+    private func initialReply(_ reply: Reply, _ protection: Protection?, _ call: Exchange) -> Step {
+        let context = call.context
+        guard core.continues(context), protection == .normal, core.facts.privacy == .normal,
+              !core.facts.invalidated else { return core.discardSession(context) }
+        if reply.sent, reply.consumed == false, reply.error == nil || reply.error == .success {
+            return core.discardSession(context, then: .delegateInitial)
+        }
+        guard reply.url == nil else { return core.discardSession(context) }
+        switch ReplyWrites(reply, replacing: false) {
+        case .single, .split: return respond(call, reply)
+        case .none, .unresolved: return core.discardSession(context)
+        }
     }
     // The request never reached the server.
     private func cancelled(_ call: Exchange, approving original: Committed?) -> Step {
         let context = call.context
         let kind = call.request.kind
         if let original { return core.rollback(context, original, disconnected: true) }
+        if core.facts.initialCaret != nil, case .key = kind { return core.discardSession(context) }
+        if case .delegateRemainder = call.next { return core.finish(context) }
         if case .testKey = kind { return core.send(.key, context) }
         // The key that asked for any of these is already used.
         switch kind {

@@ -164,9 +164,7 @@ final class Core {
         fileprivate let owner: Owner
         fileprivate let version: EditVersion?
         fileprivate init?(_ plan: WritePlan, _ outcome: WriteOutcome, prior: EditPhase) {
-            guard case .commit = plan.action, !plan.splitPrefix,
-                  outcome == .confirmed || outcome == .insertedAtEnd || outcome == .unlocatedPrefix
-            else { return nil }
+            guard case .commit = plan.action, !plan.splitPrefix, outcome.canSettle else { return nil }
             owner = plan.token.owner
             version = prior.mark?.version
         }
@@ -225,7 +223,11 @@ final class Core {
             facts.selection = nil
             return abandon(proof, then: .observeFreshKey)
         case .eisu, .kana: return abandon(proof, then: .route)
-        case nil, .space, .return, .delete, .other, .directCommand, .tab, .unmapped, .arrow:
+        case .space, .return, .delete:
+            // A newer edit retiring this reset must keep its own text.
+            frame.disposition = .consumed
+            return abandon(proof, then: .delegateRemainder)
+        case nil, .other, .directCommand, .tab, .unmapped, .arrow:
             frame.disposition = .passThrough
             return abandon(proof, then: .finish)
         }
@@ -265,6 +267,10 @@ final class Core {
 
     func beginRequest(_ request: Request) -> Bool {
         guard isCurrent(request.token), let call = state.startRequest(request.id, admit: { call in
+            if facts.initialCaret != nil, case .key = call.request.kind {
+                guard case .normal = request.context.text else { return false }
+                return continues(call.context) && facts.privacy == .normal && !facts.invalidated
+            }
             if case .reconvert = call.request.kind { return continues(call.context) }
             return true
         }) else { return false }
@@ -285,10 +291,22 @@ final class Core {
 
     func issuePermit(_ plan: WritePlan) -> WriteAuthorization {
         guard isCurrent(plan.token), !ledger.blocks(plan.token.owner),
-              let write = state.issue(plan, admit: { facts.selected == nil || continues($0.context) },
-                                      offering: { interruptionTarget($1.plan, $0, $1.context) })
+              let write = state.issue(plan, admit: {
+                  (facts.selected == nil && facts.initialCaret == nil) || continues($0.context)
+              },
+              offering: { interruptionTarget($1.plan, $0, $1.context) })
         else { return .rejected }
         return .issued(Permit(write.plan) { [weak self] in self?.state.callReturned(plan) })
+    }
+
+    // Native handling must follow the last selection query without a
+    // document-length query that could move the insertion point again.
+    var checkingDelegation: Bool {
+        guard case .host(_, _, .observation, let next) = state.stage else { return false }
+        switch next {
+        case .delegateInitial, .delegateRemainder: return true
+        default: return false
+        }
     }
 
     func observeLength(_ length: Int?, for token: Token) {

@@ -65,6 +65,9 @@ final class EditEvidence {
     var selected: Conversion?
     var doubleTap = false
     var restoring = false
+    // The converter has an initial reading not yet shown (#408). Keep its
+    // original caret until the write starts or the reset has answered.
+    var initialCaret: DocumentRange?
     var typingTarget: TypingTarget?
     var modeTarget: InputMode?
     var correctionLength: UInt32 = 0

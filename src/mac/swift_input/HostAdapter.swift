@@ -88,10 +88,13 @@ struct HostAdapter {
         return .normal(mark: reported, selection: selection)
     }
 
-    func documentLength(_ client: AnyObject, current: () -> Bool) -> Int? {
-        guard current(), protection == .normal else { return nil }
+    // A lost permission invalidates the entire observation, even when
+    // protection ends before the next query. An unknown length does not.
+    func documentLength(_ client: AnyObject, current: () -> Bool) -> Observed<Int> {
+        guard current(), protection == .normal else { return .forbidden }
         let length = TitiqDocumentLength(client)
-        return current() && protection == .normal && length >= 0 && length != NSNotFound ? length : nil
+        guard current(), protection == .normal else { return .forbidden }
+        return length >= 0 && length != NSNotFound ? .value(length) : .unavailable
     }
 
     // This is the sole explicit re-edit path. A cursor is not a failed read:
@@ -163,7 +166,7 @@ struct HostAdapter {
         // the prefix goes in. Afterwards the original mark would be lost.
         if positioned, plan.suffix?.destination.path == .located, let length = plan.anchor?.documentLength {
             let observed = documentLength(client, current: current)
-            guard current(), observed == length else { return current() ? .unproven : .stopped }
+            guard current(), observed == .value(length) else { return current() ? .unproven : .stopped }
         }
         #if TITIQ_SWIFT_TRACE
         TitiqTrace("write.position id=\(plan.ordinal.rawValue) located=\(positioned) anchor=\(plan.anchor != nil) "

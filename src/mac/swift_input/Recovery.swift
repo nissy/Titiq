@@ -71,12 +71,23 @@ extension Core {
     }
 
     func observed(_ observation: Observation, _ frame: InputContext, then next: FollowUp) -> Step {
+        // A click interrupted the last reset. Compare before replacing the
+        // original observation, without reading any document text.
+        if case .delegateRemainder = next {
+            if case .normal(let mark, .value(let selection)) = observation,
+               EditProof.noMark(mark), selection == facts.selection {
+                frame.disposition = .passThrough
+            }
+            return finish(frame)
+        }
         facts.selection = nil
-        let reported: ObservedRange
         switch report(observation, frame, then: next) {
-        case .mark(let mark): reported = mark
+        case .mark(let mark): return observedMark(mark, frame, then: next)
         case .step(let step): return step
         }
+    }
+
+    private func observedMark(_ reported: ObservedRange, _ frame: InputContext, then next: FollowUp) -> Step {
         // The application moved the caret from where Titiq left it: what
         // comes next no longer follows our last commit (#415). Seen at any
         // key, as the next mark would give the caret a new place.
@@ -84,6 +95,11 @@ extension Core {
             advanceContext(within: frame)
         }
 
+        // No text is queued. The converter still owns the first reading.
+        // Bind the next request and its write to the same empty caret.
+        if let caret = facts.initialCaret {
+            return continueInitial(caret, reported, frame, next)
+        }
         if case .retryCharacter = next { return send(.key, frame) }
         if case .observeFreshKey = next {
             return EditProof.noMark(reported) ? route(frame) : delegate(frame)
@@ -96,6 +112,17 @@ extension Core {
             return finishInterruptedMark(mark, frame, report: reported, then: next)
         }
         return continueMark(mark, reported, frame)
+    }
+
+    private func continueInitial(_ caret: DocumentRange, _ reported: ObservedRange,
+                                 _ frame: InputContext, _ next: FollowUp) -> Step {
+        let matches = continues(frame) && facts.privacy == .normal && !facts.invalidated
+            && EditProof.noMark(reported) && facts.selection == caret
+        // The reset following an unused key could have moved the caret.
+        if case .delegateInitial = next { return matches ? delegate(frame) : finish(frame) }
+        guard matches else { return endUnwritten(frame) }
+        facts.typingTarget = TypingTarget(range: caret, text: "", report: reported)
+        return send(.key, frame)
     }
 
     // The report for a mark that is not in recovery: its edit ends, goes on
@@ -321,6 +348,7 @@ extension Core {
             // The ordinary response owns this new edit. On a stale target
             // keep the old recovery record and forget the server's reply.
             if !outcome.attempted { return discardSession(frame) }
+            facts.initialCaret = nil
             return nil
         }
         guard let receipt else {
