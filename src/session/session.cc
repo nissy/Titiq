@@ -5791,12 +5791,13 @@ bool Session::SubmitFocusCandidate(const std::string& baseline) {
   constexpr int64_t kReserveMsec = 4 * kZenzCheckPollMsec;
   const absl::Time now = Clock::GetAbslTime();
   const int64_t remaining =
-      absl::ToInt64Milliseconds(CurrentZenzCheckDeadline() - now) - kReserveMsec;
+      absl::ToInt64Milliseconds(CurrentZenzCheckDeadline() - now) -
+      kReserveMsec;
   const int64_t rounds = std::max<int64_t>(
       1, fixer.verifies() + static_cast<int64_t>(fixer.FocusScored()));
   const int64_t elapsed = absl::ToInt64Milliseconds(now - check.issued_at);
-  const int64_t cost = std::max<int64_t>(
-      kZenzCheckPollMsec, (elapsed + rounds - 1) / rounds);
+  const int64_t cost =
+      std::max<int64_t>(kZenzCheckPollMsec, (elapsed + rounds - 1) / rounds);
   if (fixer.FocusDecided() || remaining < cost) {
     // Only completed scores can proceed to full validation.
     fixer.FinishFocus();
@@ -5811,7 +5812,8 @@ bool Session::SubmitFocusCandidate(const std::string& baseline) {
   request.verify = true;
   request.verify_target = fixer.FocusTarget();
   if (!EvaluateZenzLiveValuePrivacy(request.verify_target,
-                                    kMaxZenzVerifyValueChars).allow) {
+                                    kMaxZenzVerifyValueChars)
+           .allow) {
     fixer.AbortFocus();
     return false;
   }
@@ -5846,7 +5848,8 @@ bool Session::ValidateFocusCandidate(const std::string& baseline,
   }
   const size_t n = check.sentence_segments.size();
   const size_t withheld = check.withheld.size();
-  const bool accepted = TakeZenzFixUnlessTurnedDown(baseline, *converted, &check);
+  const bool accepted =
+      TakeZenzFixUnlessTurnedDown(baseline, *converted, &check);
   if (!ExpiredZenzCheckReason(Clock::GetAbslTime()).empty()) {
     check.sentence_segments.resize(n);
     check.withheld.resize(withheld);
@@ -5948,7 +5951,8 @@ bool Session::AdvanceZenzVerifyCorrection(commands::Command* command) {
       ExpiredZenzCheckReason(Clock::GetAbslTime()).empty()) {
     const std::string baseline = fixed ? fixer.sentence() : check.mozc_value;
     if (SubmitFocusCandidate(baseline)) return OutputPendingZenzCheck(command);
-    if (!fixer.FocusWinner().empty() && fixer.FocusWinner() != check.mozc_value &&
+    if (!fixer.FocusWinner().empty() &&
+        fixer.FocusWinner() != check.mozc_value &&
         ValidateFocusCandidate(baseline, &reading_correction_offsets)) {
       failed.reset();
       fixed = true;

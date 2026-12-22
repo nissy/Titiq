@@ -21245,13 +21245,14 @@ TEST_F(SessionTest, ZenzFocusTimeoutKeepsCheckedLiveFix) {
   pending.verify_fixer.emplace("あいうえお", 2.0f);
   auto& fixer = *pending.verify_fixer;
   fixer.OnVerified(std::vector<zenz::ZenzTokenInfo>{
-      VerifyToken("あ", -8, {{"愛", -1}, {"あ", -8}}), VerifyToken("いうえお", -1, {}),
-      VerifyToken("", 0, {})});
+      VerifyToken("あ", -8, {{"愛", -1}, {"あ", -8}}),
+      VerifyToken("いうえお", -1, {}), VerifyToken("", 0, {})});
   ASSERT_EQ(fixer.NextStep().text, "愛");
   fixer.OnConverted({"愛うえお", true, false});
   fixer.SupplyFocus({{"愛"}, {"う", "宇"}, {"えお"}});
   fixer.OnVerified(std::vector<zenz::ZenzTokenInfo>{
-      VerifyToken("愛", -1, {}), VerifyToken("う", -2, {{"宇", -1}, {"う", -2}}),
+      VerifyToken("愛", -1, {}),
+      VerifyToken("う", -2, {{"宇", -1}, {"う", -2}}),
       VerifyToken("えお", -1, {}), VerifyToken("", 0, {})});
   ASSERT_TRUE(fixer.done());
   fixer.StartFocus(fixer.sentence());
@@ -21831,9 +21832,8 @@ TEST_F(SessionTest, ZenzFocusSpaceCommitAndLateCallback) {
    private:
     const bool fail_;
   };
-  for (const auto finish : {Finish::kAnswer, Finish::kFailure,
-                            Finish::kExpired, Finish::kSubmit,
-                            Finish::kRechoose}) {
+  for (const auto finish : {Finish::kAnswer, Finish::kFailure, Finish::kExpired,
+                            Finish::kSubmit, Finish::kRechoose}) {
     SCOPED_TRACE(static_cast<int>(finish));
     ScopedClockMock clock(absl::UnixEpoch());
     auto& store = engine::ZenzRejectionStore::Instance();
@@ -21868,8 +21868,9 @@ TEST_F(SessionTest, ZenzFocusSpaceCommitAndLateCallback) {
     ExpectCommitsOfSegments(converter.get());
     EXPECT_CALL(*converter, StartConversionWithSurfacePrefix(_, _, _, _))
         .WillRepeatedly([&mozc](const ConversionRequest&,
-                           const SurfacePrefixConstraint& constraint,
-                           Segments* segments, SurfacePrefixOutcome* outcome) {
+                                const SurfacePrefixConstraint& constraint,
+                                Segments* segments,
+                                SurfacePrefixOutcome* outcome) {
           EXPECT_EQ(constraint.prefix, "その箸です");
           *segments = mozc;
           segments->mutable_conversion_segment(1)->move_candidate(1, 0);

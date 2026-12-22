@@ -242,7 +242,8 @@ struct Edit {
 std::optional<float> LocalGain(const Tokens& tokens, absl::string_view original,
                                absl::string_view alternate, size_t end) {
   size_t pos = 0;
-  while (pos < end && pos < alternate.size() && original[pos] == alternate[pos]) {
+  while (pos < end && pos < alternate.size() &&
+         original[pos] == alternate[pos]) {
     ++pos;
   }
   if (pos >= end || pos == alternate.size()) return std::nullopt;
@@ -303,9 +304,9 @@ std::vector<Edit> FocusEdits(const ZenzVerifyFixer::Groups& groups,
     folded = folded_end;
   }
   if (offset != text.size()) return {};
-  std::stable_sort(edits.begin(), edits.end(), [](const Edit& a, const Edit& b) {
-    return a.priority > b.priority;
-  });
+  std::stable_sort(
+      edits.begin(), edits.end(),
+      [](const Edit& a, const Edit& b) { return a.priority > b.priority; });
   if (edits.size() > 12) edits.resize(12);
   return edits;
 }
@@ -321,8 +322,8 @@ std::vector<std::pair<float, std::string>> FocusSentences(
       const size_t left = std::min(edits[a].segment, edits[b].segment);
       const size_t right = std::max(edits[a].segment, edits[b].segment);
       if (left == right || right - left > 3) continue;
-      const float pair = edits[a].priority +
-                         0.15f * (edits[a].priority + edits[b].priority);
+      const float pair =
+          edits[a].priority + 0.15f * (edits[a].priority + edits[b].priority);
       combos.push_back({pair, {a, b}});
       for (size_t c = b + 1; c < edits.size(); ++c) {
         const size_t at = edits[c].segment;
@@ -333,8 +334,9 @@ std::vector<std::pair<float, std::string>> FocusSentences(
       }
     }
   }
-  std::stable_sort(combos.begin(), combos.end(),
-                   [](const auto& a, const auto& b) { return a.first > b.first; });
+  std::stable_sort(
+      combos.begin(), combos.end(),
+      [](const auto& a, const auto& b) { return a.first > b.first; });
   std::vector<std::pair<float, std::string>> result;
   std::set<std::string> seen{Fold(base)};
   auto add = [&](const Plan& plan) {
@@ -359,17 +361,17 @@ std::vector<std::pair<float, std::string>> FocusSentences(
   for (size_t i = 2; i < combos.size(); ++i) add(combos[i].second);
   // Try compatible edits together first when their combined local
   // evidence is strongest. Equal scores keep the shortlist order.
-  std::stable_sort(result.begin(), result.end(),
-                   [](const auto& a, const auto& b) {
-                     return a.first > b.first;
-                   });
+  std::stable_sort(
+      result.begin(), result.end(),
+      [](const auto& a, const auto& b) { return a.first > b.first; });
   return result;
 }
 }  // namespace
 
 void ZenzVerifyFixer::StartFocus(const std::string& baseline) {
   if (!done() || focus_started_ || stop_ == Stop::kFailed ||
-      stop_ == Stop::kKeptWord) return;
+      stop_ == Stop::kKeptWord)
+    return;
   focus_started_ = true;
   for (auto i = focus_inputs_.rbegin(); i != focus_inputs_.rend(); ++i) {
     if (i->text != baseline || !Spells(i->tokens, Fold(baseline))) continue;
@@ -393,7 +395,8 @@ bool ZenzVerifyFixer::FocusDecided() const {
   // Leave close alternatives in contention until the next budget check.
   constexpr float kLead = 1.0f;
   return focus_best_ - focus_runner_up_ >= kLead &&
-         focus_best_ - focus_initial_ >= focus_queue_[focus_index_].first + kLead;
+         focus_best_ - focus_initial_ >=
+             focus_queue_[focus_index_].first + kLead;
 }
 
 void ZenzVerifyFixer::AbortFocus() {
@@ -466,8 +469,8 @@ void ZenzVerifyFixer::OnVerified(
   const std::string checked =
       japanese::FullWidthAsciiToHalfWidthAscii(sentence_);
   if (focus_groups_.size() >= 3) {
-    focus_inputs_.push_back({sentence_, std::move(focus_groups_), protected_,
-                             *tokens});
+    focus_inputs_.push_back(
+        {sentence_, std::move(focus_groups_), protected_, *tokens});
   }
   const float total = ZenzVerifyTotal(*tokens);
   if (previous_.has_value() && total <= previous_->second) {
