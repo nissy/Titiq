@@ -17,6 +17,29 @@ struct CombinedCommitTests: CombinedCommitFixture {
         try check(.clause, in: field, live: live)
     }
 
+    @Test(arguments: [false, true], [false, true])
+    func rejectedKeyCannotReplaceTheHeldWord(live: Bool, disconnected: Bool) throws {
+        for key in [KeyKind.character, .return, .space, .delete, .backslash, .shiftCharacter] {
+            let rig = try converted(.typing, in: .evernote, live: live)
+            let doc = rig.document
+            try split(rig, .typing, commits: 0)
+            try #require(doc.markedText == "今日はい")
+            rig.clearLog()
+            let reply = disconnected ? scriptedReply(consumed: nil, sent: false, error: nil)
+                : scriptedReply(consumed: false)
+            let answer = try rig.key(key, reply, character: "u")
+            #expect(answer == .consumed)
+            #expect(doc.text == "前今日はい後")
+            #expect(doc.markedText == "今日はい")
+            #expect(!rig.log.contains(.delegate))
+            #expect(!rig.log.contains(.reset))
+            try rig.key(.character, scriptedReply("いあ", live: live), character: "a")
+            #expect(doc.text == "前今日はいあ後")
+            #expect(doc.markedText == "今日はいあ")
+            #expect(doc.textReads == 0)
+        }
+    }
+
     private func check(_ operation: Operation, in field: Field, live: Bool) throws {
         let rig = try converted(operation, in: field, live: live)
         let doc = rig.document

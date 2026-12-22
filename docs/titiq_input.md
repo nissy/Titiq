@@ -485,6 +485,9 @@ after a separate commit, it cannot verify the prefix at the original
 location. When the same reply starts a new edit, update the whole mark
 once with the previous spelling and the new input. Give the new edit its
 own identity. Escape removes only the new input and retains the spelling.
+While a prefix is held, never delegate a rejected character, backslash,
+Space, Return or Delete to the application. It could replace the entire
+mark. Keep the mark and let the user retry the key.
 
 For a new edit in a field that excludes selection, implicit placement
 is allowed only immediately after a successful insertion with unchanged

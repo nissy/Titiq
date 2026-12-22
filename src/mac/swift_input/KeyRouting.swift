@@ -98,6 +98,9 @@ extension Core {
     }
 
     func delegate(_ frame: InputContext) -> Step {
+        // A native edit could replace the entire mark, including the part
+        // already committed by the converter (#348). Leave it for a retry.
+        if case .key = frame.trigger, frame.isReplacing, heldMark != nil { return finish(frame) }
         if case .key(let key) = frame.trigger { advanceContext(delegatingDelete: key == .delete) }
         frame.disposition = .passThrough
         return finish(frame)
