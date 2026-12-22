@@ -8279,6 +8279,50 @@ TEST_F(InputComparisonTest, SplitCommitUnavailableCaretDefersReturn) {
   }
 }
 
+TEST_F(InputComparisonTest, DeferredReturnRequiresTheOriginalCaretAndPrefix) {
+  enum Change { kSame, kMoved, kEdited };
+  for (bool live : {false, true}) {
+    for (Change change : {kSame, kMoved, kEdited}) {
+      SCOPED_TRACE(testing::Message() << live << "/" << change);
+      Split(live, ^{ mock_client_.hideSelection = YES; });
+      EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, _)).Times(0);
+      EXPECT_CALL(*mock_mozc_client_, SendCommandWithContext(Type(Command::RESET_CONTEXT), _, _))
+          .Times(0);
+      EXPECT_TRUE(SendOrDelegate(kVK_Return, @"\n"));
+      ExpectDocument(@"前この後", NSMakeRange(NSNotFound, 0), NSMakeRange(3, 0));
+      Mock::VerifyAndClearExpectations(mock_mozc_client_);
+
+      mock_client_.hideSelection = NO;
+      if (change == kSame) {
+        auto finish = Commit("箸");
+        finish.set_live_conversion(live);
+        EXPECT_CALL(*mock_mozc_client_,
+                    SendKeyWithContext(HasSpecialKey(commands::KeyEvent::ENTER), _, NotNull()))
+            .WillOnce(DoAll(SetArgPointee<2>(finish), Return(true)));
+        EXPECT_TRUE(SendOrDelegate(kVK_Return, @"\n"));
+        ExpectDocument(@"前この箸後", NSMakeRange(NSNotFound, 0), NSMakeRange(4, 0));
+        EXPECT_EQ([mock_client_ getCounter:kMarks], 2);
+        EXPECT_EQ([mock_client_ getCounter:kInserts], 2);
+      } else {
+        if (change == kMoved) {
+          mock_client_.expectedRange = NSMakeRange(4, 0);
+        } else {
+          mock_client_.document = @"前その後";
+        }
+        EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, _)).Times(0);
+        EXPECT_CALL(*mock_mozc_client_, SendCommandWithContext(Type(Command::RESET_CONTEXT), _, _))
+            .WillOnce(Return(true));
+        EXPECT_FALSE(SendOrDelegate(kVK_Return, @"\n"));
+        ExpectDocument(change == kMoved ? @"前この後\n" : @"前その\n後", NSMakeRange(NSNotFound, 0),
+                       NSMakeRange(change == kMoved ? 5 : 4, 0));
+        EXPECT_EQ([mock_client_ getCounter:kMarks], 1);
+        EXPECT_EQ([mock_client_ getCounter:kInserts], 1);
+      }
+      Mock::VerifyAndClearExpectations(mock_mozc_client_);
+    }
+  }
+}
+
 TEST_F(InputComparisonTest, SameFieldActivationDuringUndoCannotExposeAnUnconfirmedMarkToTyping) {
   for (bool live : {false, true}) {
     SCOPED_TRACE(live);

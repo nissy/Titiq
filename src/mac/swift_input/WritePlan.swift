@@ -51,6 +51,9 @@ extension Core {
         let edit: EditID?
         if case .remainder(let pending?) = prior {
             edit = pending.edit
+        } else if plan.held > 0 && facts.reply?.replayKeyAfterCommit == true {
+            // The prefix stays visible, but its candidates belong to the old edit.
+            edit = nil
         } else {
             edit = plan.immediate?.edit ?? prior.mark?.version.edit
         }

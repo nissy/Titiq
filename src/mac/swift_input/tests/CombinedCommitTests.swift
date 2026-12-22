@@ -24,7 +24,7 @@ struct CombinedCommitTests: CombinedCommitFixture {
         #expect(rig.core.phase.mark?.styling.unspecifiedSelection == live)
         // Only the ordinary field can verify the position of the second
         // clause after committing the first (#211, #214, #348).
-        let held = field != .ordinary && operation == .clause ? "今日は" : ""
+        let held = field == .evernote || (field != .ordinary && operation == .clause) ? "今日は" : ""
         try split(rig, operation, commits: held.isEmpty ? 1 : 0)
         #expect(rig.core.phase.mark?.styling.unspecifiedSelection == live)
         var suffix = operation.suffix
@@ -76,6 +76,23 @@ struct CombinedCommitTests: CombinedCommitFixture {
             #expect(!rig.log.contains(.commit))
             #expect(!rig.log.contains(.mark))
         }
+    }
+
+    @Test(arguments: [false, true])
+    func newEditKeepsThePreviousSpellingOnEscape(live: Bool) throws {
+        let rig = try converted(.clause, in: .evernote, live: live)
+        try split(rig, .clause, commits: 0)
+        let edit = rig.core.phase.mark?.version.edit
+        let next = scriptedReply("あ", commit: "いい天気", live: live, replayKeyAfterCommit: true)
+        #expect(try rig.key(.character, next) == .consumed)
+        #expect(rig.core.phase.mark?.version.edit != edit)
+        #expect(rig.document.markedText == "今日はいい天気あ")
+        #expect(!rig.log.contains(.commit))
+        #expect(try rig.key(.escape, scriptedReply("", live: live)) == .consumed)
+        #expect(rig.document.text == "前今日はいい天気後")
+        #expect(rig.document.mark == nil)
+        #expect(rig.log.filter { $0 == .commit }.count == 1)
+        #expect(rig.document.textReads == 0)
     }
 
     enum ProtectionChange: CaseIterable { case starts, ends, onlyDuringSend }
@@ -163,13 +180,14 @@ struct CombinedCommitTests: CombinedCommitFixture {
                 let end = try #require(DocumentRange(location: mark.upperBound, length: mark.count))
                 doc.reportedMark = .value(end)
             }
-            let held = operation == .clause && change.field != .ordinary
+            let held = change.field == .evernote || (operation == .clause && change.field != .ordinary)
+            let shown = held ? "今日は" + operation.suffix : operation.converted
             var after: (selections: Int, reads: Int)?
             rig.afterWrite = { _ in
-                if change.field == .evernote && held {
+                if change.field == .evernote {
                     // The first write itself must preserve both clauses (#348).
-                    #expect(doc.text == "前今日はいい天気後")
-                    #expect(doc.mark == 1..<8)
+                    #expect(doc.text == "前" + shown + "後")
+                    #expect(doc.mark == 1..<(1 + shown.utf16.count))
                 }
                 change.happen(in: doc)
                 after = (doc.selectedRangeReads, doc.textReads)
@@ -181,19 +199,18 @@ struct CombinedCommitTests: CombinedCommitFixture {
             if change.field == .evernote {
                 #expect(doc.textReads == 0)
                 switch change {
-                case .evernoteMoved: #expect(doc.selection == (held ? 9..<9 : 5..<5))
-                case .evernoteSelected: #expect(doc.selection == (held ? 8..<9 : 4..<5))
+                case .evernoteMoved: #expect(doc.selection == doc.length..<doc.length)
+                case .evernoteSelected: #expect(doc.selection == (doc.length - 1)..<doc.length)
                 default: break
                 }
             } else {
                 #expect(doc.selectedRangeReads == observed.selections)
             }
             if held || change == .officeStillMarked {
-                #expect(doc.text == "前" + operation.converted + "後")
-                #expect(doc.markedText == operation.converted)
+                #expect(doc.text == "前" + shown + "後")
+                #expect(doc.markedText == shown)
             } else {
-                // A new edit still loses い when its destination changes
-                // (#348). Protection changes are covered separately (#257).
+                // Protection changes after the first write (#257).
                 #expect(doc.text == "前今日は後")
                 #expect(doc.mark == nil)
                 if change != .evernoteMoved && change != .evernoteSelected {
