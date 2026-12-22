@@ -75,6 +75,10 @@ extension Core {
         switch key {
         case .unmapped: return delegate(frame)
         case .kana:
+            if facts.doubleTap {
+                guard continues(frame), phase.isEditing, !facts.invalidated else { return finish(frame) }
+                return reedit(frame)
+            }
             tap(key, frame)
             return switchMode(.hiragana, frame)
         case .eisu:

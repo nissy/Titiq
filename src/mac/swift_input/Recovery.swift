@@ -27,6 +27,14 @@ extension Core {
         return observe(frame)
     }
 
+    // The pair was pressed during the previous write. A change in either
+    // direction must invalidate it even though the toggle has its own key.
+    func observeKanaPair(_ frame: InputContext, under protection: Protection) -> Step {
+        observeAccess(protection)
+        facts.doubleTap = true
+        return observe(frame)
+    }
+
     private func observeAccess(_ protection: Protection) {
         if case .unobserved = facts.access {
             facts.access = .valid(TitiqSplitAccessForField(

@@ -142,22 +142,20 @@ final class Core {
 
     func cancelTap() { state.pendingTap = nil }
 
-    // A first press can be recorded while typing. Only the mode action
-    // itself may take a pair, after the prior mark has settled (#408).
-    func tap(_ key: KeyKind, at now: UInt64, completingPair: Bool) -> Bool {
+    // Count a press once, even if its mode action must wait for a write.
+    func tap(_ key: KeyKind, at now: UInt64) -> Bool {
         let paired: Bool
         if let (last, time) = state.pendingTap {
             paired = key == last && now >= time && now - time < 500_000_000
         } else {
             paired = false
         }
-        guard !paired || completingPair else { return true }
         state.pendingTap = paired ? nil : (key, now)
         return paired
     }
 
     func tap(_ key: KeyKind, _ context: InputContext) {
-        facts.doubleTap = tap(key, at: context.time, completingPair: true)
+        facts.doubleTap = tap(key, at: context.time)
         context.revision = revision
     }
 
@@ -334,6 +332,15 @@ final class Core {
             return awaitHost(context) { (.presenting, .present(context.token, withdrawCandidates())) }
         }
         if facts.retryTap && state.pendingTap == nil && continues(context) { state.pendingTap = (.kana, context.time) }
+        // A refused toggle must leave the original text and list visible.
+        // Give it its own key so recovery cannot retry the typed character.
+        if let time = facts.confirmedKanaPair, active, mode == .hiragana, continues(context),
+           case .editing(let mark) = phase, !mark.anchored, !facts.invalidated {
+            let protection = facts.protection
+            let kana = start(context.token.owner, .key(.kana), time)
+            kana.disposition = .consumed
+            return observeKanaPair(kana, under: protection)
+        }
         if let elapsed = reservations.takeElapsed(edit: phase.mark?.version), active {
             return reserve(elapsed.callback, due: elapsed.due, context)
         }
@@ -636,10 +643,11 @@ extension Core {
 
         // The stage as the flows read it: values, read anew each time.
         var admission: AdmissionState { AdmissionState(core.state.stage, core.facts) }
-        var continuingCharacter: Bool {
+        func keepTypingForKana(at now: UInt64) -> Bool {
             guard case .planned(_, let write) = core.state.stage,
                   case .key(.character) = write.context.trigger, core.continues(write.context),
                   case .goesOn = core.state.stage.unwritten(core.facts) else { return false }
+            if core.tap(.kana, at: now) { write.kanaPairTime = now }
             return true
         }
         // An older call is still running for the owner (#371).
