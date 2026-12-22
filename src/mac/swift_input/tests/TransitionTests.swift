@@ -195,7 +195,12 @@ struct TransitionTests {
         func current() -> Bool { rig.core.isCurrent(token) }
         switch effect {
         case .prepare: return .completed(token, .prepared(succeeded: true))
-        case .observe: return .host(token, .observed(rig.document.observation))
+        case .observe:
+            let observation = rig.document.observation
+            if case .normal(_, let caret) = observation, caret != .forbidden, !rig.core.checkingDelegation {
+                rig.core.observeLength(rig.document.length, for: token)
+            }
+            return .host(token, .observed(observation))
         case .readSelection(_, let protection):
             let selected = rig.host.selection(client, protection: protection, current: current)
             return .host(token, .readSelection(protection, selected))

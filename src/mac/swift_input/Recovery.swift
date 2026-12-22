@@ -143,7 +143,7 @@ extension Core {
                 guard facts.privacy == .normal, let range = mark.range else { return finish(frame) }
                 return check(mark.proof(range, facts.protection), .redraw, frame)
             }
-            guard acceptsContinuation(mark, reported) else { return finish(frame) }
+            guard acceptsContinuation(mark, reported) else { return interruptContinuation(mark, frame) }
             return route(frame)
         }
         guard let range = mark.range else {

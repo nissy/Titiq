@@ -10,10 +10,31 @@ extension Mark {
         return DocumentRange(location: range.location + selection.location, length: selection.length)
     }
 
-    mutating func recordTail(_ plan: WritePlan, length: Int?) {
-        guard let original = plan.anchor?.original, let length, length >= original.end,
-              range != nil, plan.protection == .normal else { return }
-        continuity = .trailing(length - original.end)
+    struct Continuation: Sendable {
+        let selection: DocumentRange?
+        let previousLength: Int?
+
+        func permits(_ report: DocumentRange, over original: DocumentRange, selected: DocumentRange?) -> Bool {
+            if report.location == original.location {
+                return report.length == previousLength && (selected == nil || selected == selection)
+            }
+            guard report.length == original.length else { return false }
+            guard let selected else { return report.location == original.end }
+            return selected.length == 0 && report.location == selected.location &&
+                (selected.location == original.end || selection == selected)
+        }
+    }
+
+    var continuation: Continuation {
+        var previous: Int?
+        if case .tracked(_, let length) = continuity { previous = length }
+        return Continuation(selection: expectedSelection, previousLength: previous)
+    }
+
+    mutating func recordContinuation(_ plan: WritePlan, length: Int?, previous: Int?) {
+        guard let original = plan.anchor?.original, range != nil, plan.protection == .normal else { return }
+        let tail = length.flatMap { $0 >= original.end ? $0 - original.end : nil }
+        continuity = .tracked(tail: tail, previous: plan.verification == .continuing ? previous : nil)
     }
 
     func canResume(_ report: ObservedRange) -> Bool {
@@ -23,25 +44,23 @@ extension Mark {
         return range == actual
     }
 
-    static func compatible(_ report: DocumentRange, with original: DocumentRange,
-                           expected: DocumentRange?, selected: DocumentRange?) -> Bool {
-        if report.location == original.location { return expected != nil && selected == expected }
-        guard report.length == original.length else { return false }
-        // Under protection only the established end-caret convention can be checked.
-        guard let selected else { return report.location == original.end }
-        return selected.length == 0 && report.location == selected.location &&
-            (original.location...original.end).contains(selected.location)
-    }
 }
 
 extension Core {
+    func interruptContinuation(_ mark: Mark, _ frame: InputContext) -> Step {
+        var interrupted = mark
+        interrupted.continuity = .interrupted
+        recover(interrupted)
+        return discardSession(frame)
+    }
+
     func failedWrite(_ plan: WritePlan, _ outcome: WriteOutcome, _ frame: InputContext) -> Step {
         if facts.followingFrom != nil { return stopFollowing(frame) }
-        if var mark = phase.mark {
+        if let mark = phase.mark {
             // An implicit replacement was refused. Do not let the next
             // recovery commit the range which just displaced this one.
             if outcome == .notAttempted, plan.verification == .continuing, mark.range != nil {
-                mark.continuity = .interrupted
+                return interruptContinuation(mark, frame)
             }
             recover(mark)
         }
@@ -49,15 +68,17 @@ extension Core {
     }
 
     func acceptsContinuation(_ mark: Mark, _ report: ObservedRange) -> Bool {
-        guard let original = mark.range, case .value(let actual) = report, actual != original else { return true }
+        guard let original = mark.range, case .value(let actual) = report else { return true }
+        facts.reportedLength = actual.length
+        if actual == original { return true }
         let selection = facts.selection
-        if Mark.compatible(actual, with: original, expected: mark.expectedSelection, selected: selection) {
+        if mark.continuation.permits(actual, over: original, selected: selection) {
             return true
         }
         // Inserting text before the composition shifts its bounds, caret and
         // document end together. Retain the original reading only in that case.
         guard facts.privacy == .normal, actual.length == original.length, let length = facts.documentLength,
-              case .trailing(let tail) = mark.continuity, length - actual.end == tail, selection != nil
+              case .tracked(let tail?, _) = mark.continuity, length - actual.end == tail, selection != nil
         else { return false }
         var shifted = mark
         shifted.range = actual
@@ -74,12 +95,13 @@ extension HostAdapter {
                              _ current: () -> Bool) -> Bool {
         guard case .mark(let original) = plan.target, case .value(let actual) = report,
               actual != original else { return true }
-        if plan.protection == .protected {
-            return Mark.compatible(actual, with: original, expected: nil, selected: nil)
+        guard let proof = plan.continuation else { return false }
+        if plan.protection == .protected || !capabilities.contains(.selectedRange) {
+            return proof.permits(actual, over: original, selected: nil)
         }
-        guard capabilities.contains(.selectedRange), current(),
+        guard current(),
               case .value(let selection) = Self.selected(client), current(),
-              Mark.compatible(actual, with: original, expected: plan.continuingSelection, selected: selection)
+              proof.permits(actual, over: original, selected: selection)
         else { return false }
         return Self.mark(in: client) == report && current()
     }

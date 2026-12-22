@@ -19,6 +19,7 @@ struct Conversion {
 @MainActor
 final class EditEvidence {
     var shiftedMark = false
+    var reportedLength: Int?
     var followingFrom: FollowingInput?
     // Two facts with different lifetimes (#257). `privacy` decides what may
     // be read, sent or learnt: once the operation met protection it stays

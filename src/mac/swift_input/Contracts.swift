@@ -242,7 +242,7 @@ struct WritePlan: Sendable {
     let anchor: WriteAnchor?
     enum Verification: Sendable { case initial, continuing, anchored, undoPreview }
     var verification: Verification = .anchored
-    var continuingSelection: DocumentRange?
+    var continuation: Mark.Continuation?
     var styling: MarkStyle = .plain
     var recovery: RecoveryWrite?
     var undoID: UInt64?

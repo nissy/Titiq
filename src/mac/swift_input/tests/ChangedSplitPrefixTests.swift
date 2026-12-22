@@ -107,3 +107,18 @@ extension ChangedSplitPrefixTests {
         }
     }
 }
+
+extension ChangedSplitPrefixTests {
+    @Test(arguments: [false, true], [0, 2, Int.max])
+    func anUnusableLengthKeepsTheChangedClauseWithItsSuffix(live: Bool, length: Int) throws {
+        let rig = try start(live, replyLive: live)
+        let doc = rig.document
+        doc.reportedLength = length
+        try rig.key(.other, scriptedReply("箸", commit: "子の", live: live))
+        #expect(doc.text == "前子の箸後" && doc.markedText == "子の箸")
+        #expect(!rig.log.contains(.commit))
+        try rig.key(.return, scriptedReply("", commit: "箸", live: live))
+        #expect(doc.text == "前子の箸後" && doc.mark == nil)
+        #expect(rig.log.filter { $0 == .commit }.count == 1)
+    }
+}

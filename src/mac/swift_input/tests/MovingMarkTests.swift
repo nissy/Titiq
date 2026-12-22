@@ -58,10 +58,12 @@ extension MovingMarkTests {
         if late { rig.beforeWrite = move } else { try move(rig) }
         rig.clearLog()
         for input in [FakeSession.Input.text("い"), .text("い"), .enter] {
+            if case .enter = input { doc.reportedMark = .unavailable }
             let answer = try rig.press(input, character: "i")
             #expect(answer == .consumed && !rig.log.contains(.delegate))
             #expect(doc.text == "前かり後" && doc.mark == 0..<2 && doc.selection == 2..<2)
         }
+        doc.reportedMark = nil
         doc.mark = 1..<3
         doc.selection = 3..<3
         try rig.press(.text("い"), character: "i")
@@ -107,5 +109,42 @@ extension MovingMarkTests {
         doc.reportedMark = nil
         try rig.press(.enter)
         #expect(doc.text == "前かりい後" && doc.mark == nil)
+    }
+}
+extension MovingMarkTests {
+    @Test(arguments: [false, true], [false, true])
+    func surroundingTextNeverBecomesPartOfTheFirstReading(live: Bool, late: Bool) throws {
+        for (span, caret) in [(1..<4, 3..<3), (2..<4, 2..<2)] {
+            let rig = try CoreRig(live: live)
+            let doc = rig.document
+            try rig.press(.text("かり"))
+            try #require(doc.text == "前かり後" && doc.mark == 1..<3 && doc.selection == 3..<3)
+            rig.clearLog()
+            let move: CoreRig.Hook = { driver in
+                driver.document.mark = span
+                driver.document.selection = caret
+            }
+            if late { rig.beforeWrite = move } else { try move(rig) }
+            let answer = try rig.press(.text("い"), character: "i")
+            #expect(answer == .consumed && !rig.log.contains(.delegate))
+            #expect(doc.text == "前かり後", "span \(span), caret \(caret), text \(doc.text)")
+            #expect(doc.mark == span && doc.selection == caret)
+        }
+    }
+
+    // Here the real mark never moves. Only its reported location is the
+    // expected end caret, even when another word follows that caret.
+    @Test(arguments: [false, true])
+    func ordinaryTypingWithTheMarkReportedAtTheExpectedCaret(live: Bool) throws {
+        let doc = FakeDocument("前後続文")
+        let rig = try CoreRig(doc, live: live)
+        try rig.press(.text("かり"))
+        try #require(doc.mark == 1..<3 && doc.selection == 3..<3)
+        doc.reportedMark = .reportedMark(location: 3, length: 2)
+        try rig.press(.text("い"), character: "i")
+        #expect(doc.text == "前かりい後続文" && doc.mark == 1..<4)
+        doc.reportedMark = nil
+        try rig.press(.enter)
+        #expect(doc.text == "前かりい後続文" && doc.mark == nil && !rig.log.contains(.delegate))
     }
 }

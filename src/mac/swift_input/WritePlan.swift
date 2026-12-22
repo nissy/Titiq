@@ -62,7 +62,7 @@ extension Core {
                         text: text, range: plan.expectedChange?.written, protection: facts.protection,
                         selection: selection, styling: plan.styling, anchored: preview != nil,
                         undo: preview.map { .preview($0, inferred: $0.caret) })
-        mark.recordTail(plan, length: facts.documentLength)
+        mark.recordContinuation(plan, length: facts.documentLength, previous: facts.reportedLength)
         mark.held = plan.held
         // Protection that ended since proves nothing about the same edit.
         if mark.range == nil, let old = prior.mark, old.version.edit == id { mark.unplaced = old.unplaced }
@@ -223,7 +223,7 @@ extension Core {
             case .idle: plan.verification = .initial
             case .editing(let prior) where !prior.anchored:
                 plan.verification = .continuing
-                plan.continuingSelection = prior.expectedSelection
+                plan.continuation = prior.continuation
             case .editing, .away, .recovering, .remainder: break
             }
         }

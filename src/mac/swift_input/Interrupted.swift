@@ -137,6 +137,7 @@ extension HostAdapter {
         // view, including one that had no known origin under protection.
         if query.typing, case .value(let first) = query.initialReport,
            first.length > 0, report != query.initialReport, !EditProof.noMark(report) { return .interrupted }
+        guard query.mark.canResume(report) else { return .interrupted }
         if unplaced { return Self.finishUnplaced(report, query: query) }
         if query.protection == .protected { return Self.resolveProtectedMark(report, query: query) }
         let result = finishInterruptedMark(query, report, client: client, current: valid)
