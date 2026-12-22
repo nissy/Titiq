@@ -103,8 +103,8 @@ struct ProtectedInterruptionTests {
         #expect(document.text == "前かりう後続文" && document.markedText == "う")
     }
 
-    // A mark that is hidden, or of another length, is not the one Titiq
-    // made: it writes nothing, and the first key is the application's (#285).
+    // No write over an unrecognized mark. Once protection ends and the
+    // selection is outside a visible mark, delegation is unsafe too (#284).
     @Test(arguments: [false, true], [ObservedRange.reportedMark(location: 1, length: 1), .unavailable])
     func aMarkNotRecognizedIsNotWritten(live: Bool, report: ObservedRange) throws {
         for (between, stays) in [(false, true), (false, false), (true, true), (true, false)] {
@@ -115,7 +115,9 @@ struct ProtectedInterruptionTests {
             document.reportedMark = report
             let (reads, selections) = (document.textReads, document.selectedRangeReads)
             rig.clearLog()
-            #expect(try rig.press(.text("う"), character: "u") == .passThrough, "\(between) \(stays)")
+            let outside = !stays && report != .unavailable
+            #expect(try rig.press(.text("う"), character: "u") == (outside ? .consumed : .passThrough))
+            if outside { #expect(document.text == "前かり後続文" && document.mark == 1..<3) }
             #expect(rig.writes.isEmpty && document.textReads == reads, "\(between) \(stays)")
             if stays { #expect(document.selectedRangeReads == selections) }
         }
@@ -301,5 +303,34 @@ struct ProtectedInterruptionTests {
         try end(rig, .enter, .click)
         try rig.press(.text("う"), character: "u")
         #expect(document.text == "前かりう後続文" && document.markedText == "う")
+    }
+}
+
+extension ProtectedInterruptionTests {
+    // After navigation under protection, the first report places the mark
+    // away from the new caret. Losing that report cannot authorize typing.
+    @Test(arguments: [false, true], [false, true])
+    func navigationBeforeProtectionEndsKeepsTheSeparateMark(live: Bool, hides: Bool) throws {
+        let rig = try typed(live, .mark)
+        let doc = rig.document
+        try end(rig, .hostCommit, .click)
+        let arrow = try rig.drive(.key(rig.owner, .arrow), reply: nil, then: nil)
+        try #require(arrow == .passThrough && doc.mark == 1..<3)
+        #expect(doc.selectedRangeReads == 0 && doc.protectedReads == 0)
+        doc.secure = false
+        doc.selection = 4..<4
+        rig.clearLog()
+        var queries = 0
+        defer { doc.onMarkRead = nil }
+        doc.onMarkRead = { [unowned doc] in
+            queries += 1
+            if hides && queries > 1 { doc.reportedMark = .unavailable }
+        }
+        let answer = try rig.key(.character, character: "u")
+        #expect(queries >= 2)
+        #expect(answer == .consumed && !rig.log.contains(.delegate))
+        #expect(rig.writes.isEmpty && !rig.log.contains(.key))
+        #expect(doc.text == "前かり後続文" && doc.mark == 1..<3 && doc.selection == 4..<4)
+        #expect(doc.textReads == 0)
     }
 }

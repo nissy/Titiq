@@ -52,7 +52,12 @@ struct SplitReentryTests: SplitFixture {
             if duringLookup {
                 try driver.notify(.submit(driver.owner))
                 try driver.notify(.toolResult(driver.owner, scriptedReply(commit: "箸", undoID: 2)))
-                // No write has begun: the word ends and the key is typed (#258).
+                // The field keeps the separate selection when the old mark
+                // is committed unchanged. Only then can the key replace it.
+                driver.afterWrite = { nested in
+                    try #require(nested.document.mark == nil && nested.document.text == "前この箸後")
+                    nested.document.selection = chosen
+                }
                 #expect(try driver.key(.character, scriptedReply("い", live: live)) == .consumed)
                 // The edit of that key, not the one left outside, answers now.
                 try driver.notify(.submit(driver.owner), reply: scriptedReply(commit: "い", live: live))
@@ -68,8 +73,8 @@ struct SplitReentryTests: SplitFixture {
         try rig.key(.character, scriptedReply("箸", commit: "この"))
         #expect(rig.document.text == (duringLookup ? "前この箸い" : "前このi"))
         #expect(rig.document.mark == nil)
-        // The caret left the mark: the word stays there as it is.
-        #expect(rig.log.filter { $0 == .commit }.count == 1)
+        // Before the write, end the old mark before submitting the new one.
+        #expect(rig.log.filter { $0 == .commit }.count == (duringLookup ? 2 : 1))
         #expect(rig.log.filter { $0 == .reset }.count == 1)
         #expect(rig.log.filter { $0 == .key }.count == (duringLookup ? 2 : 1))
     }

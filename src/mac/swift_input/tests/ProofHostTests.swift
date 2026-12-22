@@ -48,10 +48,10 @@ struct ProofHostTests {
         #expect(rig.log == [.key, .key])
     }
 
-    // A suspended edit has an interrupted owner. finishInterruptedMark and
-    // newTypingTarget both reject Office fields; handleEvent returns NO.
+    // A visible mark could be overwritten by a native key. Never query
+    // the Office selection to decide whether to pass the key through.
     @Test(arguments: [false, true], ["com.microsoft.Word", "com.microsoft.Excel", "com.microsoft.Powerpoint"])
-    func officeReactivationReturnsAnUnresolvableKey(live: Bool, bundle: String) throws {
+    func officeReactivationProtectsTheVisibleMark(live: Bool, bundle: String) throws {
         let client = ProofClient()
         client.bundle = bundle
         let doc = FakeDocument()
@@ -62,9 +62,9 @@ struct ProofHostTests {
         _ = try field.run(.deactivate(rig.owner))
         rig.owner = Owner(controller: rig.owner.controller, field: rig.owner.field, activation: ActivationID(2))
         _ = try field.run(.activate(rig.owner, live: rig.liveFields))
-        // The application gets the key; the converter never sees it.
+        // Neither the application nor the converter receives the key.
         let disposition = try field.run(.key(rig.owner, .character))
-        #expect(disposition == .passThrough)
+        #expect(disposition == .consumed)
         #expect(client.document == "前日本きょう後")
         #expect(client.writes == 1)
         #expect(client.bundleReads == 2)

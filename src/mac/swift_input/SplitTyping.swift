@@ -11,10 +11,35 @@ enum SplitTarget { case ended, unknown, selected(TypingTarget) }
 struct SplitTyping: Sendable {
     let held: HeldText
     let target: TypingTarget
-    let literal: String
+    enum Input: Sendable { case literal(String), currentKey }
+    let input: Input
 }
 
 extension Core {
+    func routeAfterObservation(_ reported: ObservedRange, _ frame: InputContext) -> Step {
+        if let target = facts.typingTarget {
+            guard facts.splitPath != .blocked, facts.privacy == .normal, EditProof.noMark(reported),
+                  facts.selection == target.range else { return finish(frame) }
+            facts.typingTarget = TypingTarget(range: target.range, text: target.text, report: reported)
+        }
+        return route(frame)
+    }
+
+    func typeOutside(_ old: Mark, at target: TypingTarget, _ frame: InputContext) -> Step {
+        // An explicit replacement range does not guarantee that a field
+        // will leave a visible mark alone (#284).
+        if case .value(let span) = target.report, span.length > 0 {
+            guard span == old.range, old.original == nil, old.protection == .normal,
+                  capabilities.contains(.surroundingText) else { return interruptRecovery(frame) }
+            let held = HeldText(range: span, text: old.text, knownLength: old.knownLength)
+            let typing = SplitTyping(held: held, target: target, input: .currentKey)
+            return finishClientMark(old.text, at: .selection(span), proof: .preserve(typing), frame)
+        }
+        facts.selection = target.range
+        facts.typingTarget = target
+        return route(frame)
+    }
+
     func interruptedSplit(_ interruption: SplitInterruption, _ outcome: WriteOutcome,
                           _ write: PlannedWrite) -> Step {
         let frame = write.context
@@ -31,11 +56,42 @@ extension Core {
         guard let receipt else { return discardSession(frame) }
         commitApplied(receipt)
         guard case .preserve(let typing) = proof, case .idle = phase else { return discardSession(frame) }
-        return finishClientMark(typing.literal, at: .selection(typing.target.range), proof: .insert(typing), frame)
+        switch typing.input {
+        case .literal(let text):
+            return finishClientMark(text, at: .selection(typing.target.range), proof: .insert(typing), frame)
+        case .currentKey:
+            // Ending the mark can move the selection. Observe it before
+            // asking the converter, then check the same target at the write.
+            advanceContext(within: frame)
+            facts.typingTarget = typing.target
+            return observe(frame)
+        }
     }
 }
 
 extension HostAdapter {
+    // A mark seen earlier in the same operation can become hidden without
+    // ending. Never fall back to delegation or an unchecked replacement.
+    func separateTarget(_ query: RecoveryQuery, _ report: ObservedRange, client: AnyObject,
+                        current: () -> Bool) -> RecoveryResult {
+        let seen = [query.initialReport, report].contains {
+            if case .value(let span) = $0 { return span.length > 0 }
+            return false
+        }
+        if seen, !capabilities.contains(.surroundingText) { return .interrupted }
+        if capabilities.contains(.selectedRange),
+           let target = Self.newTypingTarget(query, client: client, current: current) {
+            guard current() else { return .interrupted }
+            if seen, target.report != query.mark.range.map(ObservedRange.value) { return .interrupted }
+            return .typing(target)
+        }
+        guard current(), !seen else { return .interrupted }
+        let last = Self.mark(in: client)
+        guard current() else { return .interrupted }
+        if case .value(let span) = last, span.length > 0 { return .interrupted }
+        return .unresolved
+    }
+
     func interruptedTarget(_ mark: Mark, client: AnyObject, current: () -> Bool) -> SplitTarget {
         func valid() -> Bool { current() && protection == .normal }
         guard valid(), mark.protection == .normal else { return .unknown }
@@ -43,7 +99,7 @@ extension HostAdapter {
         guard valid() else { return .unknown }
         if EditProof.noMark(report) { return .ended }
         let query = RecoveryQuery(mark: mark, protection: .normal, selection: nil,
-                                  interrupted: true, typing: true, replacing: true)
+                                  interrupted: true, typing: true, replacing: true, initialReport: report)
         guard let range = mark.range, report == .value(range), capabilities.contains(.selectedRange),
               let target = Self.newTypingTarget(query, client: client, current: valid),
               target.report == report, valid() else { return .unknown }
