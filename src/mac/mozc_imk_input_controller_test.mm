@@ -7916,6 +7916,37 @@ class InputComparisonTest : public MozcImkInputControllerTest {
     Mock::VerifyAndClearExpectations(mock_mozc_client_);
   }
 
+  void UndoI(bool accepted, bool move = false) {
+    auto undo = UndoOutput(-1, 1);
+    *undo.mutable_preedit() = PreeditOutput("い", 1).preedit();
+    undo.set_live_conversion(controller_.useLiveConversionForTest);
+    if (accepted) {
+      ExpectSuccessfulUndo(undo);
+    } else {
+      EXPECT_CALL(*mock_mozc_client_,
+                  SendCommandWithContext(Type(Command::PREPARE_UNDO), _, NotNull()))
+          .Times(mock_client_.claimsReplacementSupport && !mock_client_.answersZeroLength
+                     ? testing::Exactly(1) : testing::AtMost(1))
+          .WillRepeatedly([this, undo, move](const auto &request, const auto &, commands::Output *output) {
+            ExpectUndoRequest(request);
+            if (move) mock_client_.expectedRange = NSMakeRange(4, 0);
+            *output = undo;
+            return true;
+          });
+      EXPECT_CALL(*mock_mozc_client_, SendCommandWithContext(Type(Command::UNDO), _, _)).Times(0);
+    }
+    [controller_ invokeUndo:mock_client_];
+    Mock::VerifyAndClearExpectations(mock_mozc_client_);
+  }
+
+  void ConfirmReading(commands::Output output) {
+    output.set_live_conversion(controller_.useLiveConversionForTest);
+    EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, NotNull()))
+        .WillOnce(DoAll(SetArgPointee<2>(output), Return(true)));
+    EXPECT_TRUE(SendOrDelegate(kVK_Return, @"\n"));
+    Mock::VerifyAndClearExpectations(mock_mozc_client_);
+  }
+
   void Split(bool live, void (^afterPrefix)(void), int expectedInserts = 1) {
     Start(live);
     SendCharacter(PreeditOutput("この箸", 3));
@@ -8922,6 +8953,96 @@ TEST_F(InputComparisonTest, FirstCharacterAfterHostCommitSurvivesResetFailure) {
   }
 }
 
+TEST_F(InputComparisonTest, UndoMustNotInsertAtTheStartOfTheCommit) {
+  for (bool live : {false, true}) {
+    SCOPED_TRACE(live);
+    Start(live);
+    CommitForUndo(@"い", @"前", @"後", -1, 1);
+    ExpectDocument(@"前い後", NSMakeRange(NSNotFound, 0), NSMakeRange(1, 0));
+    mock_client_.ignoresReplacementRange = YES;
+    mock_client_.claimsReplacementSupport = YES;
+    auto undo = UndoOutput(0, 1);
+    *undo.mutable_preedit() = PreeditOutput("い", 1).preedit();
+    undo.set_live_conversion(controller_.useLiveConversionForTest);
+    EXPECT_CALL(*mock_mozc_client_, SendCommandWithContext(Type(Command::PREPARE_UNDO), _, NotNull()))
+        .WillOnce(DoAll(SetArgPointee<2>(undo), Return(true)));
+    EXPECT_CALL(*mock_mozc_client_, SendCommandWithContext(Type(Command::UNDO), _, _)).Times(0);
+    [controller_ invokeUndo:mock_client_];
+    ExpectDocument(@"前い後", NSMakeRange(NSNotFound, 0), NSMakeRange(1, 0));
+    Mock::VerifyAndClearExpectations(mock_mozc_client_);
+  }
+}
+
+TEST_F(InputComparisonTest, UndoLeavesAnInsertedMarkAloneWhenEvidenceChanges) {
+  enum Change { kMove, kEdit, kProtect, kLength };
+  for (bool live : {false, true}) {
+    for (Change change : {kMove, kEdit, kProtect, kLength}) {
+      SCOPED_TRACE(testing::Message() << live << "/" << change);
+      Start(live);
+      CommitForUndo(@"い", @"前", @"後");
+      mock_client_.ignoresReplacementRange = YES;
+      mock_client_.claimsReplacementSupport = YES;
+      const int inserts = [mock_client_ getCounter:kInserts];
+      __block int reads = 0;
+      __block int selections = 0;
+      mock_client_.afterMark = ^{
+        mock_client_.afterMark = nil;
+        ExpectDocument(@"前いい後", NSMakeRange(2, 1), NSMakeRange(3, 0));
+        if (change == kMove) mock_client_.expectedRange = NSMakeRange(4, 0);
+        if (change == kEdit) mock_client_.document = @"前別い後";
+        if (change == kLength) {
+          __block int count = 0;
+          mock_client_.onLengthRead = ^{
+            if (++count == 2) mock_client_.document = @"前いX後";
+          };
+        }
+        if (change == kProtect) {
+          reads = [mock_client_ getCounter:"attributedSubstringFromRange:"];
+          selections = [mock_client_ getCounter:"selectedRange"];
+          controller_.secureEventInputStateForTest = 1;
+        }
+      };
+      UndoI(false);
+      EXPECT_EQ([mock_client_ getCounter:kInserts], inserts);
+      mock_client_.onLengthRead = nil;
+      NSString *expected = change == kEdit ? @"前別い後" : @"前いい後";
+      ExpectDocument(change == kLength ? @"前いX後" : expected, NSMakeRange(2, 1),
+                     NSMakeRange(change == kMove ? 4 : 3, 0));
+      if (change == kProtect) {
+        EXPECT_EQ([mock_client_ getCounter:"attributedSubstringFromRange:"], reads);
+        EXPECT_EQ([mock_client_ getCounter:"selectedRange"], selections);
+        controller_.secureEventInputStateForTest = 0;
+      }
+    }
+  }
+}
+
+TEST_F(InputComparisonTest, UndoMustNotInsertBetweenIdenticalNeighbors) {
+  enum Host { kHonors, kIgnores, kUnsupported, kMoves, kZeroLength, kShortRead };
+  for (bool live : {false, true}) {
+    for (Host host : {kHonors, kIgnores, kUnsupported, kMoves, kZeroLength, kShortRead}) {
+      SCOPED_TRACE(testing::Message() << live << "/" << host);
+      Start(live);
+      CommitForUndo(@"い", @"前い", @"い後");
+      mock_client_.ignoresReplacementRange = host != kHonors;
+      mock_client_.claimsReplacementSupport = host != kUnsupported;
+      if (host == kShortRead) mock_client_.readLimit = 1;
+      mock_client_.answersZeroLength = host == kZeroLength;
+      const int marks = [mock_client_ getCounter:kMarks];
+      UndoI(host == kHonors, host == kMoves);
+      if (host == kZeroLength) EXPECT_EQ([mock_client_ getCounter:kMarks], marks);
+      const NSRange none = NSMakeRange(NSNotFound, 0);
+      ExpectDocument(@"前いいい後", host == kHonors ? NSMakeRange(2, 1) : none,
+                     NSMakeRange(host == kMoves ? 4 : 3, 0));
+      if (host == kHonors) ConfirmReading(Commit("い"));
+      SendCharacter(PreeditOutput("あ", 1));
+      ConfirmReading(Commit("あ"));
+      ExpectDocument(host == kMoves ? @"前いいいあ後" : @"前いいあい後", none,
+                     NSMakeRange(host == kMoves ? 5 : 4, 0));
+    }
+  }
+}
+
 TEST_F(InputComparisonTest, NativeKeyDuringRemainderPreservesTheClause) {
   enum Host { kHonors, kIgnores, kUnsupported };
   for (bool live : {false, true}) {
@@ -8935,6 +9056,8 @@ TEST_F(InputComparisonTest, NativeKeyDuringRemainderPreservesTheClause) {
           mock_client_.expectedRange = NSMakeRange(4, 1);
           mock_client_.ignoresReplacementRange = host != kHonors;
           mock_client_.claimsReplacementSupport = host == kIgnores;
+          EXPECT_CALL(*mock_mozc_client_, SendCommandWithContext(Type(Command::RESET_CONTEXT), _, NotNull()))
+              .WillOnce(Return(true));
           EXPECT_TRUE(SendOrDelegate(kVK_ANSI_A, @"a"));
           ExpectDocument(@"前この箸後", NSMakeRange(3, 1), NSMakeRange(4, 1));
           if (host == kUnsupported) return;
@@ -8958,6 +9081,18 @@ TEST_F(InputComparisonTest, NativeKeyDuringRemainderPreservesTheClause) {
       } else {
         ExpectDocument(host == kIgnores ? @"前この箸a後" : @"前この箸a", NSMakeRange(NSNotFound, 0),
                        NSMakeRange(5, 0));
+        NSString *expected = host == kIgnores ? @"前この箸aい後" : @"前この箸aい";
+        auto next = PreeditOutput("い", 1);
+        next.set_live_conversion(live);
+        EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, NotNull()))
+            .WillOnce(DoAll(SetArgPointee<2>(next), Return(true)));
+        EXPECT_TRUE(SendOrDelegate(kVK_ANSI_I, @"i"));
+        ExpectDocument(expected, NSMakeRange(5, 1), NSMakeRange(6, 0));
+        ConfirmReading(CommitWithUndoId(@"い"));
+        ExpectDocument(expected, NSMakeRange(NSNotFound, 0), NSMakeRange(6, 0));
+        UndoI(host == kHonors);
+        ExpectDocument(expected, host == kHonors ? NSMakeRange(5, 1) : NSMakeRange(NSNotFound, 0),
+                       NSMakeRange(6, 0));
       }
     }
   }

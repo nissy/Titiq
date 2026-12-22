@@ -110,7 +110,10 @@ struct HostAdapter {
               let result = SelectedText(range: range, text: text) else { return .unavailable }
         return .value(result)
     }
+}
 
+// Writing requires a fresh permit even when undoing a failed preview.
+extension HostAdapter {
     // A failed SDK call can still have changed the application. Only the
     // observations below can confirm whether it accepted the requested edit.
     func apply(_ plan: WritePlan, to client: AnyObject, current: () -> Bool,
@@ -120,6 +123,8 @@ struct HostAdapter {
         func unwritten() -> WriteOutcome {
             current() && protection != plan.protection ? .protectionChanged : .notAttempted
         }
+        let undoLength = previewLength(plan, client: client, current: stable)
+        guard plan.verification != .undoPreview || undoLength != nil else { return unwritten() }
         let ready: ReadyWrite
         switch prepareWrite(plan, client: client, current: stable) {
         case .ready(let value): ready = value
@@ -140,7 +145,7 @@ struct HostAdapter {
         }
         guard returned else { return .unconfirmed }
         guard stable() else { return plan.splitPrefix && !ready.positioned ? .unlocatedPrefix : .targetChanged }
-        return verifyWrite(plan, ready, client: client, current: stable)
+        return verifyWrite(plan, ready, undoLength: undoLength, client: client, current: stable)
     }
 
     // What the checks before a write found. It allows nothing by itself:
@@ -199,14 +204,15 @@ struct HostAdapter {
 
     // What is known once the call returned without an exception, in the same
     // field and under the same protection. That alone proves no acceptance.
-    private func verifyWrite(_ plan: WritePlan, _ ready: ReadyWrite, client: AnyObject,
+    private func verifyWrite(_ plan: WritePlan, _ ready: ReadyWrite, undoLength: Int?, client: AnyObject,
                              current: () -> Bool) -> WriteOutcome {
         if let takesHidden = plan.recovery?.takesHiddenEnd {
             if let open = Self.unendedRecovery(client, takesHidden: takesHidden, current: current) { return open }
             if case .endProtected = plan.recovery { return .confirmed }
         }
         if plan.verification == .undoPreview {
-            let result = Self.checkUndoMark(plan, client: client, before: ready.before, current: current)
+            let result = verifyPreview(plan, before: ready.before, length: undoLength,
+                                       client: client, current: current)
             guard current() else { return .targetChanged }
             return .undo(result)
         }
