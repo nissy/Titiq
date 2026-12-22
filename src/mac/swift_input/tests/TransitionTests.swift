@@ -212,7 +212,9 @@ struct TransitionTests {
         default: throw Failure.wrongStep
         }
     }
+}
 
+extension TransitionTests {
     @Test(arguments: [false, true])
     func prepareReadEditAndResume(live: Bool) throws {
         let rig = try CoreRig(live: live)
