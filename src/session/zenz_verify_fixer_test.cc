@@ -227,20 +227,25 @@ TEST(ZenzVerifyFixerTest, LimitsRespellingsWithoutExtraScores) {
 
 TEST(ZenzVerifyFixerTest, ScoreFallbackKeepsSpellingOutOfFocus) {
   ZenzVerifyFixer fixer("方の飴", 1.0f);
-  fixer.SupplyFocus({{"方", "かた"}, {"の"}, {"飴", "雨"}});
+  fixer.SupplyFocus({{"方", "かた"}, {"の"}, {"飴", "雨"}}, 4);
   fixer.OnVerified(std::vector<ZenzTokenInfo>{
       Token("方", -5, {{"か", -1}, {"方", -5}}), Token("の", -1, {}),
       Token("飴", -3, {{"雨", -1}, {"飴", -3}}), End()});
   fixer.OnKeptSpelling();
   ASSERT_EQ(fixer.NextStep().text, "方の雨");
   fixer.OnConverted({"方の雨", true, false});
+  fixer.SupplyFocus({{"方"}, {"の"}, {"雨"}}, 5);
   fixer.OnVerified(Agreeing("方の雨", -5));
   ASSERT_EQ(fixer.stop(), Stop::kScoreWorse);
   ASSERT_EQ(fixer.sentence(), "方の飴");
   fixer.StartFocus(fixer.sentence());
+  EXPECT_EQ(fixer.FocusSource(), 4);
   EXPECT_EQ(fixer.FocusTarget(), "方の雨");
   fixer.ScoreFocus(Agreeing("方の雨"));
   EXPECT_FALSE(fixer.focusing());
+  ASSERT_EQ(fixer.FocusChanges().size(), 1);
+  EXPECT_EQ(fixer.FocusChanges()[0].first, 2);
+  EXPECT_EQ(fixer.FocusChanges()[0].second, "雨");
 }
 
 TEST(ZenzVerifyFixerTest, KeepsMozcsSentenceWithoutAPath) {
@@ -342,6 +347,7 @@ TEST(ZenzVerifyFixerTest, FocusOnlyAppliesCompletedWinner) {
   aborted.UseFocusWinner();
   EXPECT_EQ(aborted.sentence(), "甲乙丙");
   EXPECT_TRUE(aborted.prefix().empty());
+  EXPECT_TRUE(aborted.FocusChanges().empty());
 }
 
 TEST(ZenzVerifyFixerTest, FocusCloseRaceAllowsLaterWinner) {

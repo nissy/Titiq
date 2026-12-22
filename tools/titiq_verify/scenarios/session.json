@@ -903,5 +903,31 @@
       {"key": "Enter"},
       {"check": {"committed": "荷物を宿に預けて、一緒にいたいので"}, "label": "commit the displayed sentence"}
     ]
+  },
+  {
+    "name": "zenz_preserve_date.closing_live",
+    "requires": ["zenz"],
+    "config": {"live_conversion": true, "zenz": true, "suggest": true},
+    "steps": [
+      {"type": "sigatunizyuurokunitiwomotteheitennsimasu"}, {"wait_zenz": 15},
+      {"check": {"zenz_settled": true, "marked": "4月26日をもって閉店します"}, "label": "after verification"},
+      {"key": "Space"},
+      {"check": {"marked": "4月26日をもって閉店します"}, "label": "keep the date and kana when opening candidates"},
+      {"key": "Enter"},
+      {"check": {"committed": "4月26日をもって閉店します"}, "label": "commit the displayed sentence"}
+    ]
+  },
+  {
+    "name": "zenz_preserve_date.carry_live",
+    "requires": ["zenz"],
+    "config": {"live_conversion": true, "zenz": true, "suggest": true},
+    "steps": [
+      {"type": "kasawomottedekaketa"}, {"wait_zenz": 15},
+      {"check": {"zenz_settled": true, "marked": "傘を持って出かけた"}, "label": "after verification"},
+      {"key": "Space"},
+      {"check": {"marked": "傘を持って出かけた"}, "label": "keep the verb in kanji when opening candidates"},
+      {"key": "Enter"},
+      {"check": {"committed": "傘を持って出かけた"}, "label": "commit the displayed sentence"}
+    ]
   }
 ]

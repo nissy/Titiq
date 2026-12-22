@@ -21848,7 +21848,14 @@ const engine::ZenzChange kHasiChange{"はし", "橋", "箸"};
 // The gap of one is too small to change a short reading on its own.
 // Only a second, successful whole-sentence score can promote 箸.
 TEST_F(SessionTest, ZenzFocusSpaceCommitAndLateCallback) {
-  enum class Finish { kAnswer, kFailure, kExpired, kSubmit, kRechoose };
+  enum class Finish {
+    kAnswer,
+    kFailure,
+    kExpired,
+    kSubmit,
+    kRechoose,
+    kRestore
+  };
   class Client final : public ZenzClient {
    public:
     explicit Client(bool fail) : fail_(fail) {}
@@ -21873,8 +21880,9 @@ TEST_F(SessionTest, ZenzFocusSpaceCommitAndLateCallback) {
    private:
     const bool fail_;
   };
-  for (const auto finish : {Finish::kAnswer, Finish::kFailure, Finish::kExpired,
-                            Finish::kSubmit, Finish::kRechoose}) {
+  for (const auto finish :
+       {Finish::kAnswer, Finish::kFailure, Finish::kExpired, Finish::kSubmit,
+        Finish::kRechoose, Finish::kRestore}) {
     SCOPED_TRACE(static_cast<int>(finish));
     ScopedClockMock clock(absl::UnixEpoch());
     auto& store = engine::ZenzRejectionStore::Instance();
@@ -21908,12 +21916,19 @@ TEST_F(SessionTest, ZenzFocusSpaceCommitAndLateCallback) {
         .WillRepeatedly(DoAll(SetArgPointee<1>(mozc), Return(true)));
     ExpectCommitsOfSegments(converter.get());
     EXPECT_CALL(*converter, StartConversionWithSurfacePrefix(_, _, _, _))
-        .WillRepeatedly([&mozc](const ConversionRequest&,
-                                const SurfacePrefixConstraint& constraint,
-                                Segments* segments,
-                                SurfacePrefixOutcome* outcome) {
+        .WillRepeatedly([&mozc, finish](
+                            const ConversionRequest&,
+                            const SurfacePrefixConstraint& constraint,
+                            Segments* segments, SurfacePrefixOutcome* outcome) {
           EXPECT_EQ(constraint.prefix, "その箸です");
           *segments = mozc;
+          // Both validation and the conversion shown on Space must restore
+          // the unchanged first segment, even when it has disappeared.
+          if (finish == Finish::kRestore) {
+            auto* first =
+                segments->mutable_conversion_segment(0)->mutable_candidate(0);
+            first->value = first->content_value = "其の";
+          }
           segments->mutable_conversion_segment(1)->move_candidate(1, 0);
           *outcome = SurfacePrefixOutcome::kApplied;
           return true;
@@ -21942,6 +21957,9 @@ TEST_F(SessionTest, ZenzFocusSpaceCommitAndLateCallback) {
       ASSERT_TRUE(SendZenzSessionCallback(&session, late, &command));
       ASSERT_EQ(session.context().state(), ImeContext::CONVERSION);
       EXPECT_FALSE(command.output().has_result());
+      if (finish == Finish::kRestore) {
+        EXPECT_PREEDIT("その箸です", command);
+      }
     }
     if (finish == Finish::kRechoose) {
       EXPECT_PREEDIT("その橋です", command);

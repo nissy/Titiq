@@ -2301,6 +2301,7 @@ TEST_F(EngineConverterTest, LinkedNumberWidthKeepsItsOwnProvenanceAndCoverage) {
       ASSERT_TRUE(checked.has_value());
       EXPECT_EQ(checked->value, link == Link::kWidth ? "１２位" : "１2位");
       ASSERT_EQ(checked->segments.size(), 3);
+      EXPECT_TRUE(checked->checked_heads.empty());  // Explicit live choice.
       ASSERT_EQ(checked->user_ranges.size(),
                 selected_right && link != Link::kWidth ? 2 : 1);
       EXPECT_EQ(checked->user_ranges[0].first, 0);
@@ -7015,6 +7016,139 @@ TEST_F(EngineConverterTest, ConvertForCheckChangesNothing) {
   const Segments& kept = GetSegments(converter);
   EXPECT_EQ(kept.segments_size(), 1);
   EXPECT_EQ(kept.segment(0).key(), "きょう");
+}
+
+TEST_F(EngineConverterTest, DoNotReplayProtectedSentences) {
+  auto mock = std::make_shared<MockConverter>();
+  EngineConverter engine(mock, request_, config_);
+  composer_->InsertCharacterPreedit("そのはしです");
+  for (uint32_t attribute :
+       {converter::Attribute::USER_DICTIONARY,
+        converter::Attribute::USER_SEGMENT_HISTORY_REWRITER,
+        converter::Attribute::USER_HISTORY_PREDICTION}) {
+    Segments source;
+    AddSegmentWithSingleCandidate(&source, "その", "その");
+    AddSegmentWithSingleCandidate(&source, "はし", "橋");
+    AddSegmentWithSingleCandidate(&source, "です", "です");
+    source.mutable_conversion_segment(1)->mutable_candidate(0)->attributes |=
+        attribute;
+    EXPECT_CALL(*mock, StartConversion(_, _))
+        .WillOnce(DoAll(SetArgPointee<1>(source), Return(true)));
+    const auto checked = engine.ConvertForCheck(*composer_, Context(),
+                                                engine.conversion_preferences(),
+                                                nullptr, nullptr);
+    ASSERT_TRUE(checked);
+    ASSERT_EQ(checked->focus_groups.size(), 3);
+    EXPECT_FALSE(checked->user_ranges.empty());
+    EXPECT_TRUE(checked->checked_heads.empty());
+  }
+}
+
+TEST_F(EngineConverterTest, CheckAndReplayPreserveAnUnchangedSegment) {
+  auto mock = std::make_shared<MockConverter>();
+  EngineConverter engine(mock, request_, config_);
+  composer_->InsertCharacterPreedit("みっかにはしをわたる");
+  Segments initial;
+  const auto add = [&](const char* key, const char* word) {
+    auto* part = initial.add_segment();
+    part->set_key(key);
+    auto* c = part->add_candidate();
+    c->key = c->content_key = key;
+    c->value = c->content_value = word;
+    return part;
+  };
+  add("みっかに", "3日に");
+  auto* middle = add("はしを", "端を");
+  auto* alt = middle->add_candidate();
+  alt->key = alt->content_key = "はしを";
+  alt->value = alt->content_value = "橋を";
+  add("わたる", "渡る");
+  EXPECT_CALL(*mock, StartConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(initial), Return(true)));
+  auto prefs = engine.conversion_preferences();
+  auto baseline =
+      engine.ConvertForCheck(*composer_, Context(), prefs, nullptr, nullptr);
+  ASSERT_TRUE(baseline);
+  auto plan = std::make_shared<CheckedSegmentPlan>();
+  plan->original = baseline->checked_heads;
+  ASSERT_EQ(plan->original.size(), 3);
+  plan->changed = {{1, "橋を"}};
+  prefs.checked_plan = plan;
+  SurfacePrefixConstraint constraint;
+  constraint.prefix = "3日に橋を渡る";
+  SurfacePrefixOutcome outcome;
+  bool protect = false;
+  bool existing = false;
+  bool wrong_boundary = false;
+  EXPECT_CALL(*mock, StartConversionWithSurfacePrefix(_, _, _, _))
+      .WillRepeatedly([&](const ConversionRequest&,
+                          const SurfacePrefixConstraint&, Segments* out,
+                          SurfacePrefixOutcome* status) {
+        *out = initial;
+        auto* c = out->mutable_conversion_segment(0)->mutable_candidate(0);
+        c->value = c->content_value = "三日に";
+        c->proper_noun_spans.push_back({0, 0, "みっか", "三日", {"みっか"}});
+        if (protect) c->attributes |= converter::Attribute::USER_DICTIONARY;
+        if (existing) {
+          *out->mutable_conversion_segment(0)->add_candidate() =
+              initial.conversion_segment(0).candidate(0);
+        }
+        if (wrong_boundary) out->mutable_conversion_segment(2)->set_key("わた");
+        out->mutable_conversion_segment(1)->move_candidate(1, 0);
+        *status = SurfacePrefixOutcome::kApplied;
+        return true;
+      });
+  for (bool from_user : {true, false}) {
+    protect = from_user;
+    auto checked = engine.ConvertForCheck(*composer_, Context(), prefs,
+                                          &constraint, &outcome);
+    ASSERT_TRUE(checked);
+    EXPECT_EQ(checked->value, from_user ? "三日に橋を渡る" : "3日に橋を渡る");
+  }
+  plan->original[0].proper_noun_spans.push_back(
+      {0, 0, "みっか", "3日", {"みっか"}});
+  auto protected_name = engine.ConvertForCheck(*composer_, Context(), prefs,
+                                               &constraint, &outcome);
+  ASSERT_TRUE(protected_name);
+  EXPECT_EQ(protected_name->value, "三日に橋を渡る");
+  plan->original[0].proper_noun_spans.clear();
+  // Same text with the wrong edit plan must not move an unrelated word.
+  plan->changed = {{2, "橋を"}};
+  auto wrong_edit = engine.ConvertForCheck(*composer_, Context(), prefs,
+                                           &constraint, &outcome);
+  ASSERT_TRUE(wrong_edit);
+  EXPECT_EQ(wrong_edit->value, "三日に橋を渡る");
+  plan->changed = {{1, "橋を"}};
+  wrong_boundary = true;
+  auto mismatch = engine.ConvertForCheck(*composer_, Context(), prefs,
+                                         &constraint, &outcome);
+  ASSERT_TRUE(mismatch);
+  EXPECT_EQ(mismatch->value, "三日に橋を渡る");
+  wrong_boundary = false;
+  existing = true;
+  // Neither the restored candidate nor the replacement may be a name.
+  for (int index : {0, 1}) {
+    auto* candidate =
+        initial.mutable_conversion_segment(index)->mutable_candidate(index);
+    candidate->proper_noun_spans.push_back(
+        {0, 0, candidate->key, candidate->value, {candidate->key}});
+    auto guarded = engine.ConvertForCheck(*composer_, Context(), prefs,
+                                          &constraint, &outcome);
+    ASSERT_TRUE(guarded);
+    EXPECT_EQ(guarded->value, "三日に橋を渡る");
+    candidate->proper_noun_spans.clear();
+  }
+  EXPECT_CALL(*mock, ResizeSegments(_, _, 0, _)).WillOnce(Return(false));
+  ASSERT_TRUE(engine.ConvertWithSurfacePrefix(*composer_, Context(), prefs,
+                                              constraint, &outcome));
+  EXPECT_EQ(outcome, SurfacePrefixOutcome::kApplied);
+  const auto& current = GetSegments(engine);
+  EXPECT_EQ(current.conversion_segment(0).candidate(0).value, "3日に");
+  ASSERT_EQ(current.conversion_segment(0).candidates_size(), 2);
+  EXPECT_EQ(current.conversion_segment(0).candidate(1).value, "三日に");
+  EXPECT_EQ(current.conversion_segment(1).candidate(0).value, "橋を");
+  EXPECT_TRUE(current.conversion_segment(0).candidate(0).attributes &
+              converter::Attribute::NO_LEARNING);
 }
 
 TEST_F(EngineConverterTest, ConvertForCheckMarksTheUsersWords) {
