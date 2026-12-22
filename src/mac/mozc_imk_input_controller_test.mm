@@ -597,6 +597,7 @@ class MozcImkInputControllerTest : public testing::Test {
   MockIMKServer *mock_server_;
 };
 
+#ifndef TITIQ_TEXTEDIT_STRESS_TEST
 // The attributes the controller gives a run of marked text: those of
 // markForStyle with the underline in a color that follows light and dark.
 NSDictionary *Marked(MozcImkInputController *controller, NSInteger style) {
@@ -681,6 +682,8 @@ bool ComparePreedit(NSAttributedString *expected, NSAttributedString *actual) {
   return true;
 }
 
+#endif  // TITIQ_TEXTEDIT_STRESS_TEST
+
 BOOL SendKeyEvent(unsigned short keyCode, MozcImkInputController *controller, MockClient *client,
                   NSString *characters = @" ",
                   NSTimeInterval timestamp = NSProcessInfo.processInfo.systemUptime) {
@@ -697,6 +700,7 @@ BOOL SendKeyEvent(unsigned short keyCode, MozcImkInputController *controller, Mo
   return [controller handleEvent:event client:client];
 }
 
+#ifndef TITIQ_TEXTEDIT_STRESS_TEST
 void MozcImkInputControllerTest::PressKana(NSTimeInterval time) {
   EXPECT_TRUE(SendKeyEvent(kVK_JIS_Kana, controller_, mock_client_, @" ", time));
 }
@@ -3222,6 +3226,8 @@ TEST_F(MozcImkInputControllerTest, NewPreeditDuringCommitSurvivesTheOldResponse)
   }
 }
 
+#endif  // TITIQ_TEXTEDIT_STRESS_TEST
+
 class TextEditTraceReplay : public MozcImkInputControllerTest {
  protected:
   static constexpr const char *kMark = "setMarkedText:selectionRange:replacementRange:";
@@ -3335,6 +3341,7 @@ class TextEditTraceReplay : public MozcImkInputControllerTest {
   }
 };
 
+#ifndef TITIQ_TEXTEDIT_STRESS_TEST
 TEST_F(TextEditTraceReplay, SegmentTextEdit) { Replay(TitiqSegmentTrace()); }
 TEST_F(TextEditTraceReplay, SegmentControl) { Replay(TitiqControlTrace(TitiqSegmentTrace())); }
 TEST_F(TextEditTraceReplay, ContinueTextEdit) { Replay(TitiqContinueTrace()); }
@@ -3359,6 +3366,8 @@ TEST_F(TextEditTraceReplay, ReturnToField) {
   EXPECT_EQ(other.documentMarkedRange.length, 0);
 }
 
+#endif  // TITIQ_TEXTEDIT_STRESS_TEST
+
 class TextEditInsertionSafety : public TextEditTraceReplay {
  protected:
   void IgnoreInsert(TitiqTextEditTrace row, bool movesSelection) {
@@ -3368,27 +3377,64 @@ class TextEditInsertionSafety : public TextEditTraceReplay {
     // This host claims support, then uses the actual mark for the next write.
     __weak MockClient *app = mock_client_;
     app.beforeMark = ^{ app.ignoresReplacementRange = YES; };
+    // The restored case keeps its strict undo expectations from Prepare.
+    if (movesSelection && !row.restored) {
+      EXPECT_CALL(*mock_mozc_client_,
+                  SendCommandWithContext(Type(commands::SessionCommand::RESET_CONTEXT), _,
+                                         NotNull()))
+          .Times(::testing::AtMost(1))
+          .WillOnce([this](const auto &, const auto &, auto *) {
+            ++reset_count_;
+            return false;
+          });
+    }
     Split(row, false, movesSelection ? row.selectionAfter : row.selectionBefore);
     EXPECT_TRUE([app.document isEqualToString:@(row.converted)]);
     EXPECT_TRUE(NSEqualRanges(app.documentMarkedRange, row.selectionBefore));
     EXPECT_EQ([app getCounter:kMark], marks);
+
+    // Keep the safety failures above. Even when they are unchanged, flag a
+    // different outcome from the known replacement of the entire old mark.
+    if (movesSelection) {
+      NSString *suffix = @(row.suffix);
+      const bool preserved = [app.document isEqualToString:@(row.converted)] &&
+                             NSEqualRanges(app.documentMarkedRange, row.selectionBefore) &&
+                             NSEqualRanges(app.expectedRange, row.selectionAfter) &&
+                             [app getCounter:kMark] == marks;
+      const bool replaced = [app.document isEqualToString:suffix] &&
+                            NSEqualRanges(app.documentMarkedRange, NSMakeRange(0, suffix.length)) &&
+                            NSEqualRanges(app.expectedRange, NSMakeRange(suffix.length, 0)) &&
+                            [app getCounter:kMark] == marks + 1;
+      if (!row.restored) {
+        EXPECT_EQ(reset_count_, replaced ? 1 : 0);
+      }
+      EXPECT_TRUE(preserved || replaced)
+          << "document=" << app.document.UTF8String
+          << " mark=" << NSStringFromRange(app.documentMarkedRange).UTF8String
+          << " selection=" << NSStringFromRange(app.expectedRange).UTF8String
+          << " marks=" << [app getCounter:kMark] - marks;
+    }
   }
+
+ private:
+  int reset_count_ = 0;
 };
 
-TEST_F(TextEditInsertionSafety, IgnoredInsertKeepsSelection) {
-  IgnoreInsert(TitiqContinueTrace(), false);
-}
-
+#ifdef TITIQ_TEXTEDIT_STRESS_TEST
 TEST_F(TextEditInsertionSafety, IgnoredInsertWithIdenticalReports) {
   IgnoreInsert(TitiqContinueTrace(), true);
 }
 
-TEST_F(TextEditInsertionSafety, IgnoredRestoredInsertKeepsSelection) {
-  IgnoreInsert(TitiqUndoTrace(), false);
-}
-
 TEST_F(TextEditInsertionSafety, IgnoredRestoredInsertWithIdenticalReports) {
   IgnoreInsert(TitiqUndoTrace(), true);
+}
+#else
+TEST_F(TextEditInsertionSafety, IgnoredInsertKeepsSelection) {
+  IgnoreInsert(TitiqContinueTrace(), false);
+}
+
+TEST_F(TextEditInsertionSafety, IgnoredRestoredInsertKeepsSelection) {
+  IgnoreInsert(TitiqUndoTrace(), false);
 }
 
 TEST_F(MozcImkInputControllerTest, WritingDirectionFollowsTheRemainingMark) {
@@ -8895,6 +8941,8 @@ TEST_F(InputComparisonTest, NativeKeyDuringRemainderCannotReplaceChangedTextOrFo
     }
   }
 }
+
+#endif  // TITIQ_TEXTEDIT_STRESS_TEST
 
 }  // namespace
 }  // namespace mozc

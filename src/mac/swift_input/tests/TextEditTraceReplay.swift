@@ -8,6 +8,7 @@ import TitiqTextEditFixture
 
 @MainActor
 struct TextEditTraceReplay {
+    #if !TITIQ_TEXTEDIT_STRESS
     @Test(arguments: [false, true])
     func partialCommit(control: Bool) throws {
         let row = TitiqSegmentTrace()
@@ -77,6 +78,7 @@ struct TextEditTraceReplay {
             #expect(rig.log.filter { $0 == .mark }.count == 1)
         }
     }
+    #endif
 
     fileprivate func prepare(_ row: TitiqTextEditTrace) throws -> CoreRig {
         let converted = String(cString: row.converted)
@@ -157,6 +159,7 @@ struct TextEditTraceReplay {
         #expect(rig.log.filter { $0 == .mark }.count == 1)
         if hiddenAfterMark {
             #expect(DocumentClient(doc).markedRange() == row.markAfter)
+            checkHiddenMark(rig, prefix: prefix, suffix: suffix, last: nil, committed: false)
         } else {
             let placed = NSRange(location: prefix.utf16.count, length: suffix.utf16.count)
             #expect(DocumentClient(doc).markedRange() == placed)
@@ -170,6 +173,9 @@ struct TextEditTraceReplay {
             rig.converter.replyIfKeySent = nil
             #expect(next == .consumed)
             #expect(doc.text == expected && doc.markedText == last)
+            if hiddenAfterMark {
+                checkHiddenMark(rig, prefix: prefix, suffix: suffix, last: last, committed: false)
+            }
         }
         let enter = try rig.press(.enter)
         #expect(enter == .consumed)
@@ -179,11 +185,29 @@ struct TextEditTraceReplay {
         #expect(!rig.log.contains(.reset))
         #expect(!rig.log.contains(.delegate))
         #expect(rig.log.filter { $0 == .commit }.count == 2)
+        if hiddenAfterMark {
+            checkHiddenMark(rig, prefix: prefix, suffix: suffix, last: last, committed: true)
+        }
+    }
+
+    // #216: after a reset the fixed reply appends は to 日本h.
+    private func checkHiddenMark(_ rig: CoreRig, prefix: String, suffix: String, last: String?, committed: Bool) {
+        var writes: [CoreRig.Action] = [.commit, .mark]
+        if last != nil { writes.append(.mark) }
+        if committed { writes.append(.commit) }
+        let tail = last ?? suffix
+        let oldPrefix = last == nil ? prefix : prefix + suffix
+        let actual = TraceState(rig)
+        let success = TraceState(prefix, tail, committed: committed, actions: writes)
+        writes.insert(.reset, at: 2)
+        let known = TraceState(oldPrefix, tail, committed: committed, actions: writes)
+        #expect(actual == success || actual == known, "Unexpected #216 state: \(actual)")
     }
 }
 
 @MainActor
 struct TextEditInsertionSafety {
+    #if !TITIQ_TEXTEDIT_STRESS
     @Test(arguments: [false, true])
     func unavailableReportDoesNotAuthorizeReplacingAnotherSelection(live: Bool) throws {
         var row = TitiqUndoTrace()
@@ -209,6 +233,7 @@ struct TextEditInsertionSafety {
         let row = restored ? TitiqUndoTrace() : TitiqContinueTrace()
         try ignoreInsert(row, selection: row.selectionBefore)
     }
+    #endif
 
     fileprivate func ignoreInsert(_ row: TitiqTextEditTrace, selection: NSRange) throws {
         let replay = TextEditTraceReplay()
@@ -217,9 +242,42 @@ struct TextEditInsertionSafety {
         #expect(rig.document.text == String(cString: row.converted))
         #expect(rig.document.mark == Range<Int>(row.selectionBefore))
         #expect(!rig.log.contains(.mark))
+        if selection == row.selectionAfter {
+            // #215: the field replaces the entire original mark with the suffix.
+            let actual = TraceState(rig)
+            let success = TraceState("", String(cString: row.converted), actions: [.commit])
+            let known = TraceState("", String(cString: row.suffix), actions: [.commit, .mark, .reset])
+            #expect(actual == success || actual == known, "Unexpected #215 state: \(actual)")
+        }
     }
 }
 
+// Check the actual field after each key independently of the original
+// expectations. A different failure must not inherit the same diagnosis.
+private struct TraceState: Equatable {
+    let text: String
+    let mark: Range<Int>?
+    let selection: Range<Int>
+    let actions: [CoreRig.Action]
+
+    @MainActor
+    init(_ rig: CoreRig) {
+        text = rig.document.text
+        mark = rig.document.mark
+        selection = rig.document.selection
+        actions = rig.log.filter { [.commit, .mark, .reset, .delegate].contains($0) }
+    }
+
+    init(_ prefix: String, _ tail: String, committed: Bool = false, actions: [CoreRig.Action]) {
+        text = prefix + tail
+        let end = text.utf16.count
+        mark = committed ? nil : prefix.utf16.count..<end
+        selection = end..<end
+        self.actions = actions
+    }
+}
+
+#if TITIQ_TEXTEDIT_STRESS
 @MainActor
 struct TextEditStressTests {
     @Test(arguments: [false, true])
@@ -232,3 +290,4 @@ struct TextEditStressTests {
         try TextEditTraceReplay().replay(TitiqUndoTrace(), hiddenAfterMark: true)
     }
 }
+#endif

@@ -248,69 +248,6 @@ extension OwnershipTests {
     }
 }
 
-// What OwnershipTests set and observe on a rig as a holder.
-@MainActor
-final class Holding {
-    // Fields a test let go, as if their objects went away.
-    var goneFields: Set<FieldID> = []
-    // For Ownership, as InputDriver's.
-    var switching: UInt64 = 0
-    // Runs once inside the next stop of the timer: as a hold ends, before
-    // Core hears of it, an IMK call nested in the leaving.
-    var duringStop: ((CoreRig) -> Void)?
-    // Runs once inside the next deactivation's run, after Core decided it:
-    // an IMK call nested in the leaving, as a write can cause.
-    var duringDeactivate: ((CoreRig) -> Void)?
-    // Runs once inside the next call that shows a mode, after the host took it.
-    var duringModeDisplay: ((CoreRig) -> Void)?
-    fileprivate(set) var lostClaims = 0
-    // Fields left with their display taken down (OwnershipHolder.didLeave).
-    fileprivate(set) var leaves = 0
-
-    func nest(_ hook: ReferenceWritableKeyPath<Holding, ((CoreRig) -> Void)?>, _ rig: CoreRig) {
-        let nested = self[keyPath: hook]
-        self[keyPath: hook] = nil
-        nested?(rig)
-    }
-}
-
-// The tests' holder: Ownership ends it through the same executor entries
-// as InputDriver.
-extension CoreRig: OwnershipHolder {
-    var switching: UInt64 {
-        get { holding.switching }
-        set { holding.switching = newValue }
-    }
-    func didLoseClaim() { holding.lostClaims += 1 }
-    func didLeave(_ field: AnyObject) { holding.leaves += 1 }
-
-    // The executor entry Ownership takes for a field still there (#353).
-    func deactivate() throws {
-        display.closePage()
-        try scripted([]) { executor.deactivate(client(document), retaken: { false }) }
-    }
-
-    // Preserve the identity of each field across A → B → A. A repeated
-    // activation can be ignored by Core while the field is being prepared.
-    func activate(_ target: FakeDocument, deactivateFirst: Bool = true) throws {
-        if deactivateFirst && document !== target && core.active { try deactivate() }
-        if !fields.contains(where: { $0 === target }) { fields.append(target) }
-        let index = try #require(fields.firstIndex { $0 === target })
-        activation += 1
-        document = target
-        owner = Owner(controller: owner.controller, field: FieldID(UInt64(index + 1)),
-                      activation: ActivationID(activation))
-        try notify(.activate(owner, live: liveFields))
-        if let current = core.owner { owner = current }
-    }
-
-    // The fields this rig has activated, less those a test let go (field
-    // IDs are positions in `fields`, from 1).
-    var liveFields: Set<FieldID> {
-        Set(fields.indices.map { FieldID(UInt64($0 + 1)) }).subtracting(holding.goneFields)
-    }
-}
-
 // A temporary mode is restored, and shown, by the next activation whether
 // the field it began in went away or is still there (same driver, another
 // field; no deactivation in between).

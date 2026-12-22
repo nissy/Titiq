@@ -219,7 +219,8 @@ grep -q '^LiveEditor input: swift' $verify/out/latest/summary.txt || fail 'missi
 # universe. A non-verify stage returning 4 must not count as a window stop.
 cp $here/../check.zsh $root/tools/
 touch $root/tools/check_docs.py
-for example in check_docs_test check_operations_test check_pr_results_test; do
+print 'import os, sys; sys.exit(int(os.getenv("STRESS_EXIT", "0")))' > $root/tools/check_textedit_stress.py
+for example in check_docs_test check_operations_test check_pr_results_test check_textedit_stress_test; do
   print 'import unittest
 class Fixture(unittest.TestCase):
     def test_example(self): pass' > $root/tools/$example.py
@@ -243,13 +244,16 @@ print '#!/bin/sh\necho VM_CALLED' > $root/tools/titiq_vm/e2e_textedit.zsh
 chmod +x $root/tools/titiq_vm/{xctests_test,e2e_textedit}.zsh
 git -C $root init -q
 check_outer() {
-  local name=outer-editor-$1-xctest-${XCTEST_EXIT:-0} rc=0
+  local name=outer-editor-$1-xctest-${XCTEST_EXIT:-0}-stress-${STRESS_EXIT:-0} rc=0
   PATH=$root/bin:/usr/bin:/bin EDITOR_EXIT=$1 MARKER=no \
     zsh -f $root/tools/check.zsh --all >$root/log 2>&1 || rc=$?
   [[ $rc = $2 ]] || fail "exit $rc, expected $2"
   local outcome=PASS
   [[ ${QUALITY_EXIT:-0} == 0 ]] || outcome=FAIL
   grep -q "^$outcome Conversion quality and C++ checks" $root/log || fail 'missing quality status'
+  outcome=PASS
+  [[ ${STRESS_EXIT:-0} == 0 ]] || outcome=FAIL
+  grep -q "^$outcome TextEdit stress comparison" $root/log || fail 'missing stress status'
   [[ $(grep -c '^VM_CALLED' $root/log) = $3 ]] || fail 'VM calls'
   print "PASS $name"
 }
@@ -259,3 +263,4 @@ check_outer 0 0 1
 XCTEST_EXIT=4 check_outer 0 1 1
 QUALITY_EXIT=1 check_outer 0 1 1
 QUALITY_EXIT=2 check_outer 0 1 1
+STRESS_EXIT=1 check_outer 0 1 1

@@ -108,7 +108,7 @@ Swift 側では [CoreRig](../src/mac/swift_input/tests/CoreRig.swift) と [FakeD
 ### TextEdit の実測と耐性試験（2026-12-21）
 
 [Swift の試験](../src/mac/swift_input/tests/TextEditTraceReplay.swift)では、前半を確定した直後に下線の位置・長さがともに NSNotFound でも、後半を書けた時点でその範囲が返ることを `TextEditTraceReplay` で照合する。
-次の2本は `TextEditStressTests` に分け、同じ `input_contract_test` で毎回実行する。失敗は全体の不合格に含める。
+当時は Swift の次の2本を `TextEditStressTests` に分け、同じ `input_contract_test` で実行していた。現在は従来版の挿入拒否2本と合わせ、[専用の耐性試験として毎回比較する](titiq_verification.md#textedit-stress-comparison)。実測を再生する試験と、拒否を検出できる対照は通常試験に残す。
 
 - [#215](https://github.com/nissy/Titiq/issues/215) の模型は、通常と取り消し後のどちらでも確定を拒み、成功時と同じ本文・選択・下線情報を返し、次の置換位置も無視する。元の選択が残って拒否を検出できる対照は `TextEditInsertionSafety` で調べる。
 - [#216](https://github.com/nissy/Titiq/issues/216) の模型は、後半の h を書けた後も位置不明を返す。旧受け口でも同じ条件を一時的に加えて変換のリセットを確認した。次の a に「は」を返す固定応答での「日本hは」は実機の入力結果ではない。
