@@ -66,6 +66,7 @@ class ImmutableConverterTestPeer : testing::TestPeer<ImmutableConverter> {
 
   // Make them public via peer class.
   PEER_METHOD(MakeLattice);
+  PEER_METHOD(FixPathForSurfacePrefix);
   PEER_METHOD(Viterbi);
   PEER_METHOD(InsertDummyCandidates);
   PEER_METHOD(ApplyFunctionalKanaGuard);
@@ -1016,6 +1017,50 @@ Segments SegmentsForKey(absl::string_view key) {
 }
 
 }  // namespace
+
+TEST(ImmutableConverterTest, OnlySkipsAnUnambiguousKanaRespelling) {
+  MockDataAndImmutableConverter fixture;
+  using Purpose = SurfacePrefixConstraint::Purpose;
+  using Outcome = SurfacePrefixOutcome;
+  using Check = SurfacePrefixConstraint::SpellingCheck;
+  const auto check = [&](std::string reading, std::string word,
+                         std::string alternate, Purpose purpose,
+                         Check policy = Check::kWord) {
+    Lattice lattice;
+    lattice.SetKey(reading);
+    const auto insert = [&](std::string value) {
+      Node* node = lattice.NewNode();
+      node->key = reading;
+      node->value = value;
+      node->lid = node->rid =
+          fixture.GetPosMatcher().GetContentWordWithConjugationId();
+      lattice.Insert(0, node);
+      node->prev = lattice.bos_node();
+      return node;
+    };
+    lattice.eos_node()->prev = insert(word);
+    insert(reading);
+    if (!alternate.empty()) insert(alternate);
+    SurfacePrefixConstraint constraint;
+    constraint.purpose = purpose;
+    constraint.prefix = reading.substr(0, 3);
+    constraint.reviewed_value = word;
+    constraint.spelling_check = policy;
+    return fixture.GetConverterTestPeer().FixPathForSurfacePrefix(constraint, 0,
+                                                                  &lattice);
+  };
+  EXPECT_EQ(check("あずけ", "預け", "", Purpose::kCheckSuggestion),
+            Outcome::kKeepSpelling);
+  EXPECT_EQ(check("あずけ", "預け", "", Purpose::kConvert), Outcome::kApplied);
+  EXPECT_EQ(check("あずけ", "預け", "", Purpose::kCheckSuggestion,
+                  Check::kWholeReading),
+            Outcome::kApplied);
+  EXPECT_EQ(
+      check("あずけ", "預け", "", Purpose::kCheckSuggestion, Check::kBoth),
+      Outcome::kKeepSpelling);
+  EXPECT_EQ(check("うたっ", "歌っ", "謳っ", Purpose::kCheckSuggestion),
+            Outcome::kApplied);
+}
 
 TEST(ImmutableConverterTest, KeepsUniqueSpellingOnlyDuringSuggestionCheck) {
   MockDataAndImmutableConverter data_and_converter;

@@ -118,17 +118,19 @@ TEST(FindZenzVerifyDisagreementTest, RefusesTokensThatDoNotSpellTheSentence) {
 
 TEST(ZenzVerifyFixerTest, DictionaryCheckUsesEachProposalsMargin) {
   ZenzVerifyFixer fixer("飴", 1.0f);
-  EXPECT_TRUE(fixer.DictionarySpellingForCheck(false).empty());
+  using Check = SurfacePrefixConstraint::SpellingCheck;
+  EXPECT_TRUE(fixer.SuggestionConstraint(false).prefix.empty());
   fixer.OnVerified(std::vector<zenz::ZenzTokenInfo>{
       Token("飴", -3.5f, {{"雨", -0.5f}, {"天", -1.5f}, {"飴", -3.5f}}),
       End(),
   });
   ASSERT_EQ(fixer.NextStep().text, "雨");
-  EXPECT_TRUE(fixer.DictionarySpellingForCheck(false).empty());
-  EXPECT_EQ(fixer.DictionarySpellingForCheck(true), "飴");
+  EXPECT_EQ(fixer.SuggestionConstraint(false).spelling_check, Check::kWord);
+  EXPECT_EQ(fixer.SuggestionConstraint(true).spelling_check, Check::kBoth);
   fixer.OnConverted({"飴", false, false});
   ASSERT_EQ(fixer.NextStep().text, "天");
-  EXPECT_EQ(fixer.DictionarySpellingForCheck(false), "飴");
+  EXPECT_EQ(fixer.SuggestionConstraint(false).spelling_check, Check::kBoth);
+  EXPECT_EQ(fixer.SuggestionConstraint(false).reviewed_value, "飴");
 }
 
 TEST(ZenzVerifyFixerTest, KeepsTheSentenceZenzAgreesWith) {
@@ -169,6 +171,76 @@ TEST(ZenzVerifyFixerTest, FixesWhereZenzDisagreesAndChecksAgain) {
   EXPECT_EQ(fixer.prefix(), "今日は天");
   EXPECT_EQ(fixer.fixes(), 1);
   EXPECT_EQ(fixer.verifies(), 2);
+}
+
+TEST(ZenzVerifyFixerTest, KeepsSpellingAndReusesScoreForLaterCorrection) {
+  ZenzVerifyFixer fixer("方の飴", 1.0f);
+  fixer.SupplyFocus({{"方", "かた"}, {"の"}, {"飴", "雨"}});
+  const auto first = Token("方", -5.0f, {{"か", -0.1f}, {"方", -5.0f}});
+  fixer.OnVerified(std::vector<ZenzTokenInfo>{
+      first, Token("の", -0.1f, {{"の", -0.1f}}),
+      Token("飴", -3.0f, {{"雨", -0.1f}, {"飴", -3.0f}}), End()});
+  ASSERT_EQ(fixer.NextStep().text, "か");
+  fixer.OnKeptSpelling();
+  ASSERT_EQ(fixer.NextStep().kind, Kind::kConvert);
+  EXPECT_EQ(fixer.NextStep().text, "方の雨");
+  EXPECT_EQ(fixer.verifies(), 1);
+  EXPECT_EQ(fixer.fixes(), 0);
+  fixer.SupplyFocus({{"方", "かた"}, {"の"}, {"雨"}});
+  fixer.OnConverted({"方の雨", true, false});
+  auto second = Agreeing("方の雨");
+  second.front() = first;
+  fixer.OnVerified(second);
+  EXPECT_EQ(fixer.stop(), Stop::kPassed);
+  EXPECT_EQ(fixer.sentence(), "方の雨");
+  EXPECT_EQ(fixer.verifies(), 2);
+  fixer.StartFocus(fixer.sentence());
+  EXPECT_FALSE(fixer.focusing());
+}
+
+TEST(ZenzVerifyFixerTest, SkippingSpellingStillRespectsProtectedWords) {
+  ZenzVerifyFixer fixer("方の飴", 1.0f, {{2, 3}});
+  fixer.OnVerified(std::vector<ZenzTokenInfo>{
+      Token("方", -5.0f, {{"か", -0.1f}, {"方", -5.0f}}),
+      Token("の", -0.1f, {{"の", -0.1f}}),
+      Token("飴", -3.0f, {{"雨", -0.1f}, {"飴", -3.0f}}), End()});
+  fixer.OnKeptSpelling();
+  EXPECT_EQ(fixer.stop(), Stop::kPassed);
+  EXPECT_EQ(fixer.sentence(), "方の飴");
+  EXPECT_EQ(fixer.verifies(), 1);
+}
+
+TEST(ZenzVerifyFixerTest, LimitsRespellingsWithoutExtraScores) {
+  ZenzVerifyFixer fixer("方方方方", 1.0f);
+  const auto token = Token("方", -5, {{"か", -1}, {"方", -5}});
+  fixer.OnVerified(
+      std::vector<ZenzTokenInfo>{token, token, token, token, End()});
+  for (const char* prefix : {"か", "方か", "方方か", "方方方か"}) {
+    ASSERT_EQ(fixer.NextStep().text, prefix);
+    fixer.OnKeptSpelling();
+  }
+  EXPECT_EQ(fixer.stop(), Stop::kKeptWord);
+  EXPECT_EQ(fixer.sentence(), "方方方方");
+  EXPECT_EQ(fixer.fixes(), 0);
+  EXPECT_EQ(fixer.verifies(), 1);
+}
+
+TEST(ZenzVerifyFixerTest, ScoreFallbackKeepsSpellingOutOfFocus) {
+  ZenzVerifyFixer fixer("方の飴", 1.0f);
+  fixer.SupplyFocus({{"方", "かた"}, {"の"}, {"飴", "雨"}});
+  fixer.OnVerified(std::vector<ZenzTokenInfo>{
+      Token("方", -5, {{"か", -1}, {"方", -5}}), Token("の", -1, {}),
+      Token("飴", -3, {{"雨", -1}, {"飴", -3}}), End()});
+  fixer.OnKeptSpelling();
+  ASSERT_EQ(fixer.NextStep().text, "方の雨");
+  fixer.OnConverted({"方の雨", true, false});
+  fixer.OnVerified(Agreeing("方の雨", -5));
+  ASSERT_EQ(fixer.stop(), Stop::kScoreWorse);
+  ASSERT_EQ(fixer.sentence(), "方の飴");
+  fixer.StartFocus(fixer.sentence());
+  EXPECT_EQ(fixer.FocusTarget(), "方の雨");
+  fixer.ScoreFocus(Agreeing("方の雨"));
+  EXPECT_FALSE(fixer.focusing());
 }
 
 TEST(ZenzVerifyFixerTest, KeepsMozcsSentenceWithoutAPath) {

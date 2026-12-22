@@ -177,6 +177,7 @@ class SessionTestPeer : testing::TestPeer<Session> {
   PEER_VARIABLE(settled_zenz_check_output_);
   PEER_METHOD(SettleZenzCheck);
   PEER_METHOD(AdvancePendingZenzLiveCorrection);
+  PEER_METHOD(AdvanceZenzVerifyCorrection);
   PEER_METHOD(OutputSettledZenzCheckIfNone);
   PEER_VARIABLE(pending_reranked_preedit_commit_after_convert_cancel_);
   PEER_VARIABLE(pending_command_sequence_);
@@ -21268,6 +21269,46 @@ TEST_F(SessionTest, ZenzFocusTimeoutKeepsCheckedLiveFix) {
   ASSERT_TRUE(SendZenzSessionCallback(&session, callback, &command));
   ASSERT_TRUE(peer.zenz_fix_taken());
   EXPECT_EQ(peer.zenz_fix().value, "愛うえお");
+}
+
+TEST_F(SessionTest, KeepingSpellingDoesNotRestartExpiredLiveCheck) {
+  ScopedClockMock clock(absl::UnixEpoch());
+  MockEngine engine;
+  const auto converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SessionTestPeer peer(session);
+  InitSessionToPrecomposition(&session);
+  auto config = session.context().GetConfig();
+  config.set_use_live_conversion(true);
+  config.set_use_zenz_live_correction(true);
+  session.SetConfig(config);
+  SetLongLiveConversion(&peer, 1);
+  commands::Command command;
+  ASSERT_TRUE(peer.MaybeScheduleZenzLiveCorrection(&command));
+  auto& pending = peer.zenz_check();
+  pending.issued_at = absl::UnixEpoch();
+  pending.verify_fixer.emplace("方の飴", 1.0f);
+  pending.verify_fixer->OnVerified(std::vector<zenz::ZenzTokenInfo>{
+      VerifyToken("方", -5, {{"か", -1}, {"方", -5}}),
+      VerifyToken("の", -1, {}),
+      VerifyToken("飴", -5, {{"雨", -1}, {"飴", -5}}), VerifyToken("", 0, {})});
+  EXPECT_CALL(*converter, StartConversionWithSurfacePrefix(_, _, _, _))
+      .WillOnce([&](const ConversionRequest&, const SurfacePrefixConstraint& c,
+                    Segments* segments, SurfacePrefixOutcome* outcome) {
+        EXPECT_EQ(c.prefix, "か");
+        EXPECT_EQ(c.reviewed_value, "方の飴");
+        *segments = OneSegment("かたのあめ", "方の飴");
+        *outcome = SurfacePrefixOutcome::kKeepSpelling;
+        clock->Advance(absl::Milliseconds(300));
+        return true;
+      });
+  command.Clear();
+  ASSERT_TRUE(peer.AdvanceZenzVerifyCorrection(&command));
+  EXPECT_EQ(command.output().zenz_live_correction_debug(),
+            "zenz_async_timeout");
+  EXPECT_FALSE(peer.zenz_checking());
+  EXPECT_FALSE(command.output().has_result());
+  EXPECT_FALSE(command.output().has_callback());
 }
 
 TEST_F(SessionTest, ReadyButUnconfirmedCorrectionDoesNotStartAnotherCheckLate) {

@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "absl/strings/string_view.h"
+#include "converter/surface_prefix_constraint.h"
 #include "zenz/zenz_token_info.h"
 
 namespace mozc::session {
@@ -103,9 +104,13 @@ class ZenzVerifyFixer {
                   ZenzProtectedRanges protected_ranges = {});
 
   Step NextStep() const;
-  // During a conversion step, the surface to check against the dictionary,
-  // or empty when the proposal has enough evidence to proceed normally.
-  std::string DictionarySpellingForCheck(bool short_without_context) const;
+  // Use the same per-proposal dictionary checks in Session and the evaluator.
+  SurfacePrefixConstraint SuggestionConstraint(
+      bool short_without_context) const;
+  // The proposal only changes spelling. Reuse the score for the rest
+  // of this sentence without accepting a fix or requesting another score.
+  void OnKeptSpelling();
+  bool has_kept_spelling() const { return !kept_spellings_.empty(); }
   // The answer to a kVerify step: its tokens, or nullopt if it failed.
   void OnVerified(std::optional<std::vector<zenz::ZenzTokenInfo>> tokens);
   // The answer to a kConvert step.
@@ -145,7 +150,14 @@ class ZenzVerifyFixer {
   enum class Phase { kVerifySentence, kReadDigits, kConvert, kDone };
 
   void TryNextChoice();
+  void FindNextEdit();
   void Finish(Stop stop);
+
+  struct KeptSpelling {
+    std::string prefix;
+    size_t position;
+  };
+  std::vector<KeptSpelling> kept_spellings_;
 
   struct FocusInput {
     std::string text;
