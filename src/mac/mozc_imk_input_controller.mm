@@ -466,6 +466,9 @@ struct InterruptedMark {
   NSUInteger start;
   NSString *displayed;
   std::optional<AnchoredMark> anchor;
+  // A split can leave a submitted clause inside the application's mark.
+  // Until it ends, a native edit could erase it even on the next key.
+  bool protectsSplit;
 };
 
 // The IMK proxy can keep reporting a mark after the application ended
@@ -479,6 +482,15 @@ struct TypingTarget {
     if (!mark || !reportedMark) return !mark && !reportedMark;
     return NSEqualRanges(*mark, *reportedMark);
   }
+};
+
+// Lives only across the call publishing the remainder and its recovery.
+struct SplitKey {
+  ActiveEdit edit;
+  NSString *literal = nil;
+  std::optional<TypingTarget> target;
+  bool interrupted = false;
+  bool cancelled = false;
 };
 
 struct CompositionToFinish {
@@ -834,6 +846,10 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   // A combined reply owns the old server edit even while the Mac is still
   // querying its first write, before insertText can be called.
   std::optional<uint64_t> splittingEdit_;
+  SplitKey *splitKey_;
+  // UTF-16 units at the start of the native mark already submitted by the
+  // converter. Only the remaining clauses are still editable (#214).
+  NSUInteger heldPrefixLength_;
 }
 #pragma mark accessors for testing
 @synthesize keyCodeMap = keyCodeMap_;
@@ -1477,6 +1493,10 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   }
 }
 
+- (NSString *)heldPrefix {
+  return heldPrefixLength_ ? [composedString_.string substringToIndex:heldPrefixLength_] : @"";
+}
+
 - (BOOL)commitResult:(const Output &)output client:(id)sender replacing:(NSRange)replacement {
   return [self commitResult:output client:sender replacing:replacement split:nullptr];
 }
@@ -1493,6 +1513,18 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
            replacing:(NSRange)replacement
                split:(SplitInsertion *)split
           toolTarget:(const ToolResultTarget *)target {
+  if (heldPrefixLength_) {
+    // The converter's undo ID describes only the suffix. A combined write
+    // cannot safely be undone as if it were that shorter result.
+    Output joined;
+    auto *result = joined.mutable_result();
+    *result = output.result();
+    result->mutable_value()->insert(0, [self heldPrefix].UTF8String);
+    result->clear_undo_id();
+    NSString *text = [NSString stringWithUTF8String:result->value().c_str()];
+    return [self insertString:text output:&joined client:sender replacing:replacement
+                         split:split toolTarget:target];
+  }
   const auto &result = output.result();
   NSString *text = [[NSString alloc] initWithBytes:result.value().data()
                                           length:result.value().size()
@@ -1801,7 +1833,8 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
 - (void)detachCompositionFrom:(id)sender start:(NSUInteger)start {
   if (sender && composedString_.length) {
     [self discardInterruptedMark:sender];
-    interruptedMarks_.push_back({sender, start, [composedString_.string copy], anchoredMark_});
+    interruptedMarks_.push_back({sender, start, [composedString_.string copy], anchoredMark_,
+                                 heldPrefixLength_ != 0 || splitKey_ != nullptr});
   }
   [self clearComposedString];
   [self cancelDelayedSessionCommand];
@@ -1914,6 +1947,77 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   NSString *text = range->length ? ReadClientText(sender, *range) : @"";
   if (!text || !current()) return std::nullopt;
   return TypingTarget{{text, *range, *range}, reportedMark};
+}
+
+// A native character can replace the marked remainder even when a different
+// range is selected. Only delegate if the field has already ended its mark.
+- (BOOL)captureSplitKey:(NSString *)literal client:(id)sender pending:(SplitKey &)key {
+  if (key.interrupted) {
+    key.cancelled = true;
+    return YES;
+  }
+  key.interrupted = true;
+  [self abandonInFlightSplit:sender];
+  // Abandoning the server edit transfers the remainder to interruptedMarks_.
+  ++key.edit.edit;
+  const auto current = [&] {
+    return !key.cancelled && [self ownsActiveEdit:key.edit client:sender];
+  };
+  if (key.edit.secure || !current()) return YES;
+  const auto mark = QueryClientRange(sender, true);
+  if (!current() || !mark) return YES;
+  if (!mark->length) return NO;
+  if (!literal.length) return YES;
+  const auto old = [self interruptedMarkFor:sender];
+  if (!old || old->start != mark->location || old->displayed.length != mark->length ||
+      !TitiqCanRead(clientBundle_.c_str())) return YES;
+  const auto target = [self newTypingTarget:sender edit:key.edit];
+  if (target && target->SameMark(mark) && current()) {
+    key.target = target;
+    key.literal = [literal copy];
+  }
+  return YES;
+}
+
+// Finish the mark with its own spelling before typing. Even an explicit
+// replacement range is ignored by some clients. Recheck both spans after
+// each mark query, since the host can edit in place without notifying IMK.
+- (void)applySplitKey:(const SplitKey &)key client:(id<IMKTextInput>)sender {
+  const auto old = [self interruptedMarkFor:sender];
+  if (!old || !key.target || !key.literal.length) return;
+  const auto current = [&] {
+    return !key.cancelled && [self ownsActiveEdit:key.edit client:sender];
+  };
+  const auto &target = *key.target;
+  const NSRange mark = *target.reportedMark;
+  const NSRange range = target.selection.range;
+  const auto matches = [&](NSRange selection) {
+    const ClientText held{old->displayed, mark, selection};
+    const ClientText selected{target.selection.text, range, selection};
+    return current() && NSEqualRanges(ReadClientRange(sender), selection) &&
+           [held.ReadAtAnchor(sender, current) isEqualToString:held.text] &&
+           (!range.length || [selected.ReadAtAnchor(sender, current) isEqualToString:selected.text]);
+  };
+  @try {
+    if (!current() || !SupportsExplicitReplacement(sender) || !current() ||
+        !target.SameMark(QueryClientRange(sender, true)) || !matches(range)) return;
+    [sender insertText:old->displayed replacementRange:mark];
+    if (!current()) return;
+    const auto remaining = QueryClientRange(sender, true);
+    if (!remaining || remaining->length || !current()) return;
+    const auto caret = QueryClientRange(sender, false);
+    if (!caret || caret->location != range.location ||
+        (caret->length && !NSEqualRanges(*caret, range)) || !current() ||
+        !SupportsExplicitReplacement(sender) || !current()) return;
+    const auto last = QueryClientRange(sender, true);
+    if (!last || last->length || !matches(*caret)) return;
+    [self discardInterruptedMark:sender];
+    [sender insertText:key.literal replacementRange:range];
+  } @catch (NSException *) {
+    // Either write may already have taken effect. Never retry it.
+  } @finally {
+    if ([self sameEdit:key.edit client:sender]) [self advanceContextRevision];
+  }
 }
 
 // This is the first operation after an interruption. Reconcile the old
@@ -2202,7 +2306,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   const uint64_t edit = [self updateComposedString:&output.preedit()
                                     liveConversion:output.live_conversion()
                                          replacing:selection candidates:&output
-                                      originalKeys:keys duringSplit:YES];
+                                      originalKeys:keys duringSplit:YES holding:nil];
   return [self isActiveInput:sender] && edit == editRevision_ &&
          before.revision == contextRevision_ && revision == candidateRevision_ &&
          before.secure == [self isSecureEventInputEnabledForContext];
@@ -2271,7 +2375,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   const uint64_t edit = [self updateComposedString:&rest.remaining.preedit()
                                     liveConversion:rest.remaining.live_conversion()
                                         replacing:target.prefix.selection candidates:output
-                                     originalKeys:rest.keys duringSplit:YES];
+                                     originalKeys:rest.keys duringSplit:YES holding:nil];
   if (![self isActiveInput:sender] || edit != editRevision_ ||
       before.revision != contextRevision_ || revision != candidateRevision_) return RemainderWrite::kFailed;
   [self requireCompositionAnchor];
@@ -2303,12 +2407,36 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   rendererCommand_.clear_output();
   const uint64_t revision = candidateRevision_;
 
+  // A field without a usable selection cannot prove where to put the
+  // remainder after inserting the first clause. Keep the same mark until
+  // the converter finishes the last clause. A new word is a separate edit.
+  const auto path = split ? split->Observe([self isSecureEventInputEnabledForContext])
+                          : TitiqSplitPathBlocked;
+  const bool hold = split && composedString_.length && !output.replay_key_after_commit() &&
+                    (path == TitiqSplitPathImplicit ||
+                     (heldPrefixLength_ && path != TitiqSplitPathBlocked));
+  if (heldPrefixLength_ && split && path == TitiqSplitPathBlocked) {
+    // Protection changed during the request. Finish the entire spelling
+    // once, then retire the suffix still owned by the converter.
+    NSString *text = [[self heldPrefix] stringByAppendingString:
+        [NSString stringWithUTF8String:output.result().value().c_str()]];
+    for (const auto &segment : output.preedit().segment()) {
+      text = [text stringByAppendingString:[NSString stringWithUTF8String:segment.value().c_str()]];
+    }
+    if ([self insertString:text output:nullptr client:sender replacing:replacement]) {
+      [self resetConversionContext];
+    }
+    return NO;
+  }
+  if (heldPrefixLength_ && !HasPreeditText(output.preedit()) && output.result().value().empty()) {
+    // Cancelling or deleting the editable suffix leaves the prefix intact.
+    return [self insertString:[self heldPrefix] output:nullptr client:sender replacing:replacement];
+  }
   // A result and the next preedit can share one response. The result
   // consumes the original target; the remaining mark owns no selection.
-  if (output.has_result() &&
+  if (!hold && output.has_result() &&
       (replacement.location == NSNotFound || !output.result().value().empty())) {
     if (split) {
-      const auto path = split->Observe([self isSecureEventInputEnabledForContext]);
       SplitInsertion insertion{.path = path};
       const bool current = [self commitResult:output client:sender replacing:replacement
                                          split:&insertion];
@@ -2354,11 +2482,18 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
 
   if (revision != candidateRevision_) return NO;
   const int32_t context = contextRevision_;
+  NSString *prefix = [self heldPrefix];
+  if (hold) {
+    // The reading now starts after one more committed clause.
+    liveConversionAnchorLeft_.reset();
+    NSString *first = [NSString stringWithUTF8String:output.result().value().c_str()];
+    prefix = [prefix stringByAppendingString:first];
+  }
   const uint64_t edit = [self updateComposedString:&output.preedit()
                                    liveConversion:output.live_conversion()
                                         replacing:replacement
                                        candidates:&output
-                                     originalKeys:keys];
+                                     originalKeys:keys duringSplit:prefix.length != 0 holding:prefix];
   return edit == editRevision_ && context == contextRevision_ && revision == candidateRevision_;
 }
 
@@ -2524,6 +2659,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
 - (void)clearComposedString {
   if ([self hasDelayedCorrection]) [self cancelDelayedSessionCommand];
   originalString_ = @"";
+  heldPrefixLength_ = 0;
   [composedString_ deleteCharactersInRange:NSMakeRange(0, composedString_.length)];
   compositionStart_.reset();
   anchoredMark_.reset();
@@ -2537,7 +2673,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
                       candidates:(const Output *)output
                     originalKeys:(NSString *)keys {
   return [self updateComposedString:preedit liveConversion:live_conversion replacing:replacement
-                         candidates:output originalKeys:keys duringSplit:NO];
+                         candidates:output originalKeys:keys duringSplit:NO holding:nil];
 }
 
 - (uint64_t)updateComposedString:(const Preedit *)preedit
@@ -2545,7 +2681,8 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
                        replacing:(NSRange)replacement
                       candidates:(const Output *)output
                     originalKeys:(NSString *)keys
-                     duringSplit:(BOOL)split {
+                     duringSplit:(BOOL)split
+                         holding:(NSString *)prefix {
   NSUInteger start = replacement.location;
   if (start == NSNotFound && compositionStart_) {
     start = *compositionStart_;
@@ -2606,7 +2743,12 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
       useUnspecifiedSelectionRange_ = true;
     } else {
       cursorPosition_ = static_cast<int>(
-          CodePointOffsetToUtf16Offset([composedString_ string], preedit->cursor()));
+          prefix.length + CodePointOffsetToUtf16Offset([composedString_ string], preedit->cursor()));
+    }
+    if (prefix.length) {
+      heldPrefixLength_ = prefix.length;
+      [composedString_ insertAttributedString:[[NSAttributedString alloc]
+          initWithString:prefix attributes:underlineAttributes] atIndex:0];
     }
   }
   if ([composedString_ length] == 0) {
@@ -2622,9 +2764,19 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   }
   // The client may reenter during setMarkedText. Return the edit we sent.
   const uint64_t edit = editRevision_;
-  [[self client] setMarkedText:composedString_
-                selectionRange:[self selectionRange]
-              replacementRange:replacement];
+  id sender = [self client];
+  SplitKey key{};
+  if (split) key.edit = [self activeEdit];
+  auto *previous = std::exchange(splitKey_, split ? &key : nullptr);
+  @try {
+    // Abandoning the edit during this call clears the mutable local string.
+    [sender setMarkedText:split ? [composedString_ copy] : composedString_
+           selectionRange:[self selectionRange]
+         replacementRange:replacement];
+    if (key.target) [self applySplitKey:key client:sender];
+  } @finally {
+    splitKey_ = previous;
+  }
   return edit;
 }
 
@@ -2640,7 +2792,8 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   if (![self ownsEdit:edit client:sender]) return NO;
   if (useDisplayedText) {
     if (!composedString_.length) return YES;
-    output.mutable_result()->set_value(composedString_.string.UTF8String);
+    NSString *suffix = [composedString_.string substringFromIndex:heldPrefixLength_];
+    output.mutable_result()->set_value(suffix.UTF8String);
   }
   if (!output.has_result() && !composedString_.length) return YES;
   output.clear_preedit();
@@ -2828,7 +2981,8 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
                      anchorLeft:(std::optional<int> &)anchorLeft {
   // Snapshot only what layout needs before calling the host. Copying the
   // entire output here would duplicate every candidate on each keystroke.
-  const int32_t position = GetRendererAnchorPosition(rendererCommand_.output());
+  const NSInteger position = GetRendererAnchorPosition(rendererCommand_.output()) +
+                             static_cast<NSInteger>(heldPrefixLength_);
   const bool hasReading = HasLiveConversionReading(rendererCommand_.output());
   const bool showPanel = showPreeditPanel_ && rendererCommand_.output().has_preedit();
   const auto *correction = mozc::renderer::mac::ActiveLiveCorrection(rendererCommand_.output());
@@ -3139,8 +3293,36 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   if ([event type] != NSEventTypeKeyDown && [event type] != NSEventTypeFlagsChanged) {
     return NO;
   }
-  if (![self canDispatchEditingRequest:sender]) {
+  const bool dispatch = [self canDispatchEditingRequest:sender];
+  const bool classify = dispatch || (splitKey_ && splittingEdit_ == editRevision_ &&
+                                     event.type == NSEventTypeKeyDown);
+  // An Eisu press depends on whether a mark is still active. A standalone
+  // modifier generates a key only on release. Resolve the previous mark
+  // before either operation, but not on every change of modifier flags.
+  KeyEvent keyEvent;
+  const bool modeKey = classify && [keyCodeMap_ isModeSwitchingKey:event];
+  const bool mapped =
+      classify && !modeKey && [keyCodeMap_ getMozcKeyCodeFromKeyEvent:event toMozcKeyEvent:&keyEvent];
+  const bool plain = !(event.modifierFlags & (NSEventModifierFlagControl | NSEventModifierFlagCommand));
+  const bool typing = mapped && plain && keyEvent.has_key_code() && !keyEvent.has_special_key();
+  const auto special = keyEvent.special_key();
+  // KeyCodeMap declines an event without characters before consulting
+  // mac-specialkeys.tsv. These physical keys can still replace a mark.
+  const bool physicalEdit = !mapped && event.type == NSEventTypeKeyDown &&
+      (event.keyCode == kVK_Space || event.keyCode == kVK_Return ||
+       event.keyCode == kVK_Delete || event.keyCode == kVK_ForwardDelete);
+  const bool replacing = typing || (plain && (physicalEdit || special == KeyEvent::SPACE ||
+      special == KeyEvent::ENTER || special == KeyEvent::BACKSPACE || special == KeyEvent::DEL));
+  if (!dispatch) {
     if ([event type] == NSEventTypeKeyDown && splittingEdit_ == editRevision_) {
+      if (splitKey_ && replacing) {
+        // The converter still owns the suffix of a combined mark. A retry
+        // can continue that edit only if we leave both sides intact.
+        if (heldPrefixLength_) return YES;
+        NSString *literal = typing && !(event.modifierFlags & NSEventModifierFlagOption)
+                                ? event.characters : nil;
+        return [self captureSplitKey:literal client:sender pending:*splitKey_];
+      }
       [self abandonInFlightSplit:sender];
     } else if (insertingEdit_ == editRevision_ && [event type] == NSEventTypeKeyDown) {
       // The application is about to handle a newer key. Even if that edit
@@ -3152,16 +3334,10 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
     return NO;
   }
 
-  // An Eisu press depends on whether a mark is still active. A standalone
-  // modifier generates a key only on release. Resolve the previous mark
-  // before either operation, but not on every change of modifier flags.
-  KeyEvent keyEvent;
-  const bool modeKey = [keyCodeMap_ isModeSwitchingKey:event];
-  const bool mapped =
-      !modeKey && [keyCodeMap_ getMozcKeyCodeFromKeyEvent:event toMozcKeyEvent:&keyEvent];
-  const bool typing =
-      mapped && keyEvent.has_key_code() && !keyEvent.has_special_key() &&
-      !([event modifierFlags] & (NSEventModifierFlagControl | NSEventModifierFlagCommand));
+  if (!mapped && replacing) {
+    const auto interrupted = [self interruptedMarkFor:sender];
+    if (heldPrefixLength_ || (interrupted && interrupted->protectsSplit)) return YES;
+  }
   auto access = [self splitAccess];
   if (unwrittenPreedit_ && (modeKey || mapped || [event type] == NSEventTypeKeyDown)) {
     if (checkingMark_ == editRevision_) return YES;
@@ -3219,7 +3395,9 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   if ((modeKey || mapped) && [self hasInterruptedMark:sender]) {
     const ActiveEdit before = [self activeEdit];
     access.Observe(before.secure);
+    const auto interrupted = [self interruptedMarkFor:sender];
     if (![self finishInterruptedMark:sender]) {
+      if (replacing && interrupted && interrupted->protectsSplit) return YES;
       if (typing && !access.RequiresProtection() && mode_ != mozc::commands::DIRECT) {
         newTarget = [self newTypingTarget:sender edit:before];
       }
@@ -3377,6 +3555,9 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   // A key that goes to the application can move the cursor or change the
   // text, so what Titiq committed may no longer be right before the cursor.
   if (!sent || !output.consumed()) {
+    // Native editing would also replace the prefix already submitted by
+    // the converter. Leave the whole mark available for another attempt.
+    if (heldPrefixLength_ && replacing) return YES;
     if ([event type] == NSEventTypeKeyDown) [self advanceContextRevision];
     return NO;
   }
