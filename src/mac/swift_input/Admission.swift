@@ -154,7 +154,15 @@ extension Core.Reduction {
             return .finish(.passThrough)
         }
         if !admission.blocksServer && core.hasRemainder { return .finish(.consumed) }
-        let unwritten = admission.unwritten(key)
+        let unwritten: Unwritten
+        if key == .kana, core.mode == .hiragana, continuingCharacter {
+            // A first press leaves the planned write alone. A second
+            // press changes the script of the whole reading (#408).
+            if !core.tap(.kana, at: now, completingPair: false) { return .finish(.consumed) }
+            unwritten = .goesOn
+        } else {
+            unwritten = admission.unwritten(key)
+        }
         if case .commits = unwritten { return .finish(.consumed) }
         let next = beginReplacement()
         return replace(unwritten, next, target, trigger, now)

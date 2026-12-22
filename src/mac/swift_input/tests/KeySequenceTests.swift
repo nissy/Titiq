@@ -70,6 +70,89 @@ struct KeySequenceTests {
         #expect(rig.document.markedText == (protected ? "ヨミ" : "よみ"))
     }
 
+    // Kana while already in hiragana changes no text. The interrupted
+    // character must still appear once, before the next key (#408).
+    private func kanaDuringTyping(_ live: Bool) throws -> CoreRig {
+        let rig = try CoreRig(live: live)
+        try rig.press(.text("かり"))
+        rig.clearLog()
+        var inner: Disposition?
+        rig.beforeWrite = { inner = try $0.press(.kana) }
+        let outer = try rig.press(.text("い"), character: "i")
+        try #require(inner == .consumed && outer == .consumed)
+        #expect(rig.document.text == "前かりい後" && rig.document.markedText == "かりい")
+        #expect(rig.session.reading == "かりい" && rig.session.commits == 0)
+        #expect(rig.writes.count == 1 && rig.log.filter { $0 == .key }.count == 1)
+        #expect(!rig.log.contains(.reset) && !rig.log.contains(.toggle))
+        return rig
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func kanaKeepsTheWholeReadingUntilReturn(live: Bool, continuesTyping: Bool) throws {
+        let rig = try kanaDuringTyping(live)
+        if continuesTyping {
+            try rig.press(.text("う"), character: "u")
+            #expect(rig.document.text == "前かりいう後" && rig.document.markedText == "かりいう")
+        }
+        let answer = try rig.press(.enter)
+        #expect(answer == .consumed && rig.session.commits == 1 && rig.session.reading.isEmpty)
+        #expect(rig.document.text == (continuesTyping ? "前かりいう後" : "前かりい後"))
+        #expect(rig.document.mark == nil)
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func theOvertakingKanaStartsAnOrdinaryPair(live: Bool, expired: Bool) throws {
+        let rig = try kanaDuringTyping(live)
+        if expired {
+            rig.clock += 500_000_000
+            try rig.press(.kana)
+            #expect(rig.document.markedText == "かりい" && !rig.log.contains(.toggle))
+        }
+        let answer = try rig.key(.kana, scriptedReply("カリイ", live: live))
+        #expect(answer == .consumed && rig.log.filter { $0 == .toggle }.count == 1)
+        #expect(rig.document.text == "前カリイ後" && rig.document.markedText == "カリイ")
+        try rig.press(.enter)
+        #expect(rig.document.text == "前カリイ後" && rig.document.mark == nil && rig.session.commits == 1)
+    }
+
+    // Both presses arrive before the field sees the appended character.
+    @Test(arguments: [false, true])
+    func bothKanaPressesOvertakeTheSameCharacter(live: Bool) throws {
+        let rig = try CoreRig(live: live)
+        try rig.press(.text("かり"))
+        rig.clearLog()
+        var first: Disposition?
+        var second: Disposition?
+        rig.beforeWrite = { driver in
+            first = try driver.press(.kana)
+            try #require(driver.document.markedText == "かり" && driver.session.reading == "かりい")
+            second = try driver.key(.kana, scriptedReply("カリイ", live: live))
+        }
+        let outer = try rig.press(.text("い"), character: "i")
+        #expect(outer == .consumed && first == .consumed && second == .consumed)
+        #expect(toggles(rig).count == 1 && !rig.log.contains(.reset) && rig.writes.count == 1)
+        #expect(rig.document.text == "前カリイ後" && rig.document.markedText == "カリイ")
+        try rig.press(.enter)
+        #expect(rig.document.text == "前カリイ後" && rig.document.mark == nil && rig.session.commits == 1)
+    }
+
+    enum InterruptedKana: CaseIterable { case katakana, clicked }
+
+    @Test(arguments: [false, true], InterruptedKana.allCases)
+    func kanaStillEndsAnInterruptedEditOutsideHiraganaTyping(live: Bool, change: InterruptedKana) throws {
+        let rig = try CoreRig(mode: change == .katakana ? .fullKatakana : .hiragana, live: live)
+        let shown = change == .katakana ? "カリ" : "かり"
+        try rig.press(.text(shown))
+        if change == .clicked { try rig.notify(.click(rig.owner)) }
+        rig.clearLog()
+        rig.beforeWrite = { try $0.press(.kana) }
+        try rig.press(.text(change == .katakana ? "イ" : "い"), character: "i")
+        #expect(rig.document.text == "前\(shown)後" && rig.document.mark == nil && rig.session.reading.isEmpty)
+        #expect(rig.core.mode == .hiragana && rig.log.filter { $0 == .reset }.count == 1)
+        try rig.press(.text("う"), character: "u")
+        #expect(rig.document.text == "前\(shown)う後" && rig.document.markedText == "う")
+    }
+
     // CancellationDuringMarkQuerySupersedesTheKey. In the old controller an
     // answer arriving while it queried the restored mark dropped the key and
     // the word. Here a candidate choice or a correction arriving then is

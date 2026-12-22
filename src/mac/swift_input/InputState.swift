@@ -142,13 +142,22 @@ final class Core {
 
     func cancelTap() { state.pendingTap = nil }
 
-    // Count a press once the previous mark is settled, as that can change
-    // the context too.
-    func tap(_ key: KeyKind, _ context: InputContext) {
+    // A first press can be recorded while typing. Only the mode action
+    // itself may take a pair, after the prior mark has settled (#408).
+    func tap(_ key: KeyKind, at now: UInt64, completingPair: Bool) -> Bool {
+        let paired: Bool
         if let (last, time) = state.pendingTap {
-            facts.doubleTap = key == last && context.time >= time && context.time - time < 500_000_000
+            paired = key == last && now >= time && now - time < 500_000_000
+        } else {
+            paired = false
         }
-        state.pendingTap = facts.doubleTap ? nil : (key, context.time)
+        guard !paired || completingPair else { return true }
+        state.pendingTap = paired ? nil : (key, now)
+        return paired
+    }
+
+    func tap(_ key: KeyKind, _ context: InputContext) {
+        facts.doubleTap = tap(key, at: context.time, completingPair: true)
         context.revision = revision
     }
 
@@ -627,6 +636,12 @@ extension Core {
 
         // The stage as the flows read it: values, read anew each time.
         var admission: AdmissionState { AdmissionState(core.state.stage, core.facts) }
+        var continuingCharacter: Bool {
+            guard case .planned(_, let write) = core.state.stage,
+                  case .key(.character) = write.context.trigger, core.continues(write.context),
+                  case .goesOn = core.state.stage.unwritten(core.facts) else { return false }
+            return true
+        }
         // An older call is still running for the owner (#371).
         func blocked(_ target: Owner) -> Bool { core.ledger.blocks(target) }
         func start(_ target: Owner, _ trigger: Trigger, _ time: UInt64) -> InputContext {

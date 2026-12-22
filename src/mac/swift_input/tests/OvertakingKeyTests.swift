@@ -108,15 +108,6 @@ struct OvertakingKeyTests {
         #expect(document.text == "前かりえ後" && document.markedText == "え")
     }
 
-    // A key that may write nothing would leave the reading behind the text.
-    @Test(arguments: [false, true])
-    func aKeyThatMayWriteNothingEndsTheText(live: Bool) throws {
-        let rig = try typed(live)
-        rig.beforeWrite = { try $0.press(.kana) }
-        try rig.press(.text("い"), character: "i")
-        #expect(rig.document.text == "前かり後" && rig.document.mark == nil && rig.session.reading.isEmpty)
-    }
-
     // Deleting and Return act on the reading, shown or not.
     @Test(arguments: [false, true], [false, true])
     func editingKeysAnswerForTheWholeReading(live: Bool, deletes: Bool) throws {
