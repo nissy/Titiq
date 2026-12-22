@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="206" viewBox="0 0 800 206">
+  <title>Mozcが変換案を作り、Zenzが文脈を評価します。修正が必要なときはMozcが再変換します。</title>
+  <rect width="800" height="206" rx="16" fill="#f5f4ec"/>
+  <rect x="24" y="24" width="222" height="158" rx="12" fill="#004a3b"/>
+  <rect x="554" y="24" width="222" height="158" rx="12" fill="#fae3c7"/>
+  <g font-family="Helvetica Neue,Arial,Hiragino Sans,sans-serif" text-anchor="middle">
+    <g fill="#fff7e9">
+      <text x="135" y="97" font-size="40" font-weight="700">Mozc</text>
+      <text x="135" y="135" font-size="23">辞書と変換学習</text>
+    </g>
+    <g fill="#673316">
+      <text x="665" y="97" font-size="40" font-weight="700">Zenz</text>
+      <text x="665" y="135" font-size="23">文脈の評価</text>
+    </g>
+    <g font-size="22" font-weight="500">
+      <text x="400" y="54" fill="#004a3b">変換案を渡す</text>
+      <text x="400" y="167" fill="#93431a">必要に応じて再変換</text>
+    </g>
+  </g>
+  <g fill="none" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M272 78h256l-13-12m13 12-13 12" stroke="#004a3b"/>
+    <path d="M528 126H272l13-12m-13 12 13 12" stroke="#b6531b"/>
+  </g>
+</svg>

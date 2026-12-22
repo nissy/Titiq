@@ -1,7 +1,7 @@
 # Contributing to Titiq
 
 Titiq is maintained by one developer. This file describes how changes are
-made. See [README.md](README.md) for the tools and the build.
+made. See [the macOS build instructions](docs/build_mozc_in_osx.md) for setup.
 
 ## Workflow
 

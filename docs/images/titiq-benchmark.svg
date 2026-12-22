@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="172" viewBox="0 0 800 172">
+  <title>評価基準を満たした割合。AI補正あり 93.6%、補正なし 76.8%</title>
+  <rect width="800" height="172" rx="16" fill="#f5f4ec"/>
+  <g font-family="Helvetica Neue,Arial,Hiragino Sans,sans-serif" fill="#004a3b">
+    <g font-size="23" font-weight="600">
+      <text x="32" y="59">AI補正あり</text>
+      <text x="32" y="130">AI補正なし</text>
+    </g>
+    <!-- Both bars start at zero. Full scale is 783 cases. -->
+    <g transform="translate(182 34) scale(.6 1)">
+      <path fill="#dfe5db" d="M0 0h783v32H0zM0 71h783v32H0z"/>
+      <rect width="733" height="32"/>
+      <rect y="71" width="601" height="32" fill="#649580"/>
+    </g>
+    <g font-size="30" font-weight="700" text-anchor="end">
+      <text x="768" y="60">93.6%</text>
+      <text x="768" y="131">76.8%</text>
+    </g>
+  </g>
+</svg>
