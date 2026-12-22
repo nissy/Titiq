@@ -28226,13 +28226,12 @@ class FirstConvertKeyTest : public KanaDoubleTapTest {
                             bool expected) {
     ConversionRequest::Options options;
     options.without_side_effects = true;
-    const auto request =
-        ConversionRequestBuilder()
-            .SetConfig(config_)
-            .SetOptions(options)
-            .SetRequestType(ConversionRequest::CONVERSION)
-            .SetKey(reading)
-            .Build();
+    const auto request = ConversionRequestBuilder()
+                             .SetConfig(config_)
+                             .SetOptions(options)
+                             .SetRequestType(ConversionRequest::CONVERSION)
+                             .SetKey(reading)
+                             .Build();
     Segments segments;
     ASSERT_TRUE(engine_->GetConverter()->StartConversion(request, &segments));
     ASSERT_EQ(segments.conversion_segments_size(), 1);
@@ -28944,8 +28943,8 @@ TEST_F(FirstConvertKeyTest, WebFocusSubmitKeepsBothHistoriesReadOnly) {
     config_.set_use_live_conversion(live);
     for (const bool choose : {false, true}) {
       for (const bool enter : {false, true}) {
-        SCOPED_TRACE(absl::StrCat("live=", live, " choose=", choose,
-                                  " enter=", enter));
+        SCOPED_TRACE(
+            absl::StrCat("live=", live, " choose=", choose, " enter=", enter));
         engine_->ClearUserHistory();
         engine_->ClearUserPrediction();
         engine_->Wait();
@@ -28975,7 +28974,8 @@ TEST_F(FirstConvertKeyTest, WebFocusSubmitKeepsBothHistoriesReadOnly) {
         ASSERT_TRUE(submit());
         EXPECT_FALSE(command_.output().has_result());
         if (enter) {
-          const auto entry = history.Lookup(choose ? "きょうは" : "にほん", shown);
+          const auto entry =
+              history.Lookup(choose ? "きょうは" : "にほん", shown);
           ASSERT_TRUE(entry && !entry->removed());
           EXPECT_EQ(entry->suggestion_freq(), 1);
         } else {
