@@ -954,6 +954,20 @@ std::optional<ConversionForCheck> EngineConverter::ConvertForCheck(
       selected.value_offset += result.value.size();
       result.proper_nouns.push_back(std::move(selected));
     }
+    // Secondary scoring needs alternatives only for sentences of at least
+    // three segments. Do not expose a protected choice as an alternative.
+    if (segments.conversion_segments_size() >= 3) {
+      auto& group = result.focus_groups.emplace_back();
+      group.push_back(top.value);
+      if (!whole_segment && !(top.attributes & kFromUser)) {
+        for (size_t j = 1; j < segment.candidates_size() && j < 8; ++j) {
+          const auto& candidate = segment.candidate(j);
+          if (candidate.key == top.key && !(candidate.attributes & kFromUser)) {
+            group.push_back(candidate.value);
+          }
+        }
+      }
+    }
     result.segments.push_back({std::string(segment.key()), top.value,
                                top.content_key, top.content_value, top.key});
     key_offset += top.key.size();

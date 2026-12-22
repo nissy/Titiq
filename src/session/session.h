@@ -875,7 +875,7 @@ class Session {
   // `reading_correction_offsets` with where the typing corrections are in
   // `fixed`.
   std::optional<std::string> CheckZenzFix(
-      absl::string_view fixed,
+      absl::string_view fixed, absl::string_view prefix,
       std::vector<size_t>* reading_correction_offsets) const;
   // Selection text and the lookup reading have distinct lifetimes.
   bool LoadReconversionReading(absl::string_view text, std::string original);
@@ -898,6 +898,9 @@ class Session {
   bool FinishZenzVerifyOnSpace(mozc::commands::Command* command,
                                std::string prefix,
                                absl::string_view reason);
+  bool SubmitFocusCandidate(const std::string& baseline);
+  bool ValidateFocusCandidate(const std::string& baseline,
+                              std::vector<size_t>* offsets);
   // Runs the check and fix of ZenzCheck() until it needs Zenz (then
   // asks and waits) or ends (then shows the result).
   bool AdvanceZenzVerifyCorrection(mozc::commands::Command* command);
