@@ -898,6 +898,7 @@ class Session {
   bool FinishZenzVerifyOnSpace(mozc::commands::Command* command,
                                std::string prefix,
                                absl::string_view reason);
+  void CheckZenzSuggestion(PendingZenzLiveCorrection& check);
   bool SubmitFocusCandidate(const std::string& baseline);
   bool ValidateFocusCandidate(const std::string& baseline,
                               std::vector<size_t>* offsets);

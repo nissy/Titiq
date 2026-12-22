@@ -165,20 +165,18 @@ int Run() {
           fixer.OnVerified(std::nullopt);
         }
       } else if (step.kind == ZenzVerifyFixer::Step::Kind::kConvert) {
-        SurfacePrefixConstraint constraint;
-        constraint.prefix = step.text;
-        constraint.purpose =
-            SurfacePrefixConstraint::Purpose::kCheckSuggestion;
-        constraint.keep_kanji_words = keep_kanji_words;
-        constraint.reviewed_value =
-            fixer.DictionarySpellingForCheck(constraint.keep_kanji_words);
+        const auto constraint = fixer.SuggestionConstraint(keep_kanji_words);
         SurfacePrefixOutcome outcome = SurfacePrefixOutcome::kNotAsked;
         ZenzVerifyFixer::ConversionResult result;
         result.value = convert(&constraint, &outcome);
         result.applied = outcome == SurfacePrefixOutcome::kApplied;
         result.kept_word = outcome == SurfacePrefixOutcome::kKeptWord;
         convert_us.push_back(MicrosSince(t));
-        fixer.OnConverted(result);
+        if (outcome == SurfacePrefixOutcome::kKeepSpelling) {
+          fixer.OnKeptSpelling();
+        } else {
+          fixer.OnConverted(result);
+        }
       } else {
         break;
       }

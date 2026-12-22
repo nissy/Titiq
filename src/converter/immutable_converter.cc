@@ -2788,6 +2788,8 @@ bool KeepsDictionarySpelling(const SurfacePrefixConstraint& constraint,
   const absl::string_view value = constraint.reviewed_value;
   if (constraint.purpose !=
           SurfacePrefixConstraint::Purpose::kCheckSuggestion ||
+      constraint.spelling_check ==
+          SurfacePrefixConstraint::SpellingCheck::kWord ||
       value.empty() || value.starts_with(constraint.prefix) ||
       !Util::IsScriptType(key, Util::HIRAGANA)) {
     return false;
@@ -2831,6 +2833,92 @@ bool KeepsDictionarySpelling(const SurfacePrefixConstraint& constraint,
   });
   dictionary.LookupExact(key, options, &callback);
   return found && !veto;
+}
+
+// A shared reading and connection IDs do not establish a single verb
+// when there are competing dictionary entries such as 歌っ and 謳っ.
+bool HasCompetingSpelling(const Lattice& lattice, const Node& word) {
+  for (const Node* other : lattice.begin_nodes(word.begin_pos)) {
+    if (other->end_pos == word.end_pos && other->key == word.key &&
+        other->lid == word.lid && other->rid == word.rid &&
+        other->value != word.value &&
+        Util::ContainsScriptType(other->value, Util::KANJI)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// The two paths must use the same reading span. A change of boundaries
+// (e.g. 痛い to い + たい) can correct the meaning, not just the spelling.
+bool IsKanaRespelling(const Node& original, const Node& proposal,
+                      const dictionary::PosMatcher& pos) {
+  if (original.node_type != Node::NOR_NODE ||
+      proposal.node_type != Node::NOR_NODE || original.attributes != 0 ||
+      proposal.attributes != 0 || original.begin_pos != proposal.begin_pos ||
+      original.end_pos != proposal.end_pos || original.key != proposal.key ||
+      proposal.value != proposal.key ||
+      !Util::IsScriptType(proposal.value, Util::HIRAGANA)) {
+    return false;
+  }
+  // Functional nouns (dependent nouns and nominal suffixes) can
+  // have spelling-specific connection IDs. Exclude particles and auxiliaries.
+  const auto nominal = [&](uint16_t id) {
+    return pos.IsFunctional(id) && !pos.IsSuffixWord(id);
+  };
+  if (nominal(original.lid) && nominal(proposal.lid) &&
+      original.lid == original.rid && proposal.lid == proposal.rid) {
+    return Util::IsScriptType(original.value, Util::KANJI);
+  }
+  // A conjugated word can include adjacent particles in a single node.
+  if (original.lid != proposal.lid || original.rid != proposal.rid ||
+      !(pos.IsContentWordWithConjugation(original.lid) ||
+        (pos.IsFunctional(original.lid) && pos.IsFunctional(original.rid)))) {
+    return false;
+  }
+  bool kanji = false;
+  bool kana = false;
+  for (const char32_t c : Utf8AsChars32(original.value)) {
+    const auto script = Util::GetScriptType(c);
+    if (script == Util::KANJI) {
+      kanji = true;
+    } else if (script == Util::HIRAGANA) {
+      kana = true;
+    } else {
+      return false;
+    }
+  }
+  return kanji && kana;
+}
+
+// Only the node completing the proposed prefix can veto this edit.
+// Match earlier words against the text actually checked by Zenz, since
+// accepted corrections need not follow the cheapest path in the lattice.
+bool KeepsWordSpelling(const SurfacePrefixConstraint& constraint,
+                       const Lattice& lattice,
+                       const dictionary::PosMatcher& pos, PrefixPath path,
+                       int prefix_size) {
+  if (constraint.purpose !=
+          SurfacePrefixConstraint::Purpose::kCheckSuggestion ||
+      constraint.spelling_check ==
+          SurfacePrefixConstraint::SpellingCheck::kWholeReading) {
+    return false;
+  }
+  absl::string_view source = constraint.reviewed_value;
+  for (const auto& [candidate, end] : path) {
+    if (end != prefix_size) {
+      if (!absl::ConsumePrefix(&source, candidate->value)) return false;
+      continue;
+    }
+    const Node* original = lattice.eos_node()->prev;
+    while (original && original->begin_pos > candidate->begin_pos) {
+      original = original->prev;
+    }
+    return original && source.starts_with(original->value) &&
+           IsKanaRespelling(*original, *candidate, pos) &&
+           !HasCompetingSpelling(lattice, *original);
+  }
+  return false;
 }
 
 bool HasAsciiDigit(absl::string_view value) {
@@ -3023,6 +3111,11 @@ SurfacePrefixOutcome ImmutableConverter::FixPathForSurfacePrefix(
     node = found->prev;
   }
   std::reverse(path.begin(), path.end());
+
+  if (KeepsWordSpelling(constraint, *lattice, pos_matcher_, path,
+                        prefix_size)) {
+    return SurfacePrefixOutcome::kKeepSpelling;
+  }
 
   if (constraint.keep_kanji_words) {
     absl::string_view numerals, suffix;

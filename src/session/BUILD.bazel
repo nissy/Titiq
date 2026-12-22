@@ -84,6 +84,7 @@ mozc_cc_library(
     deps = [
         "//base:util",
         "//base/strings:japanese",
+        "//converter:surface_prefix_constraint",
         "//zenz:token_info",
         "@com_google_absl//absl/algorithm:container",
         "@com_google_absl//absl/strings",

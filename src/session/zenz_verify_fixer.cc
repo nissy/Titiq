@@ -200,17 +200,20 @@ ZenzVerifyFixer::Step ZenzVerifyFixer::NextStep() const {
   return {};
 }
 
-std::string ZenzVerifyFixer::DictionarySpellingForCheck(
+SurfacePrefixConstraint ZenzVerifyFixer::SuggestionConstraint(
     bool short_without_context) const {
-  // A margin of 3 corresponds to about 20:1 in token likelihood. Consider
-  // the actual proposal, since the first choice may have had no path.
+  if (phase_ != Phase::kConvert) return {};
+  // A margin of 3 corresponds to about 20:1 in token likelihood. The
+  // proposal may differ from the first choice if that choice had no path.
   constexpr float kStrongPreference = 3.0f;
-  if (phase_ != Phase::kConvert ||
-      (!short_without_context &&
-       choices_[choice_].second >= kStrongPreference)) {
-    return {};
-  }
-  return sentence_;
+  using Check = SurfacePrefixConstraint::SpellingCheck;
+  const bool check_whole =
+      short_without_context || choices_[choice_].second < kStrongPreference;
+  return {.prefix = pending_text_,
+          .keep_kanji_words = short_without_context,
+          .purpose = SurfacePrefixConstraint::Purpose::kCheckSuggestion,
+          .reviewed_value = sentence_,
+          .spelling_check = check_whole ? Check::kBoth : Check::kWord};
 }
 
 namespace {
@@ -374,7 +377,9 @@ void ZenzVerifyFixer::StartFocus(const std::string& baseline) {
     return;
   focus_started_ = true;
   for (auto i = focus_inputs_.rbegin(); i != focus_inputs_.rend(); ++i) {
-    if (i->text != baseline || !Spells(i->tokens, Fold(baseline))) continue;
+    if (i->groups.size() < 3 || i->text != baseline ||
+        !Spells(i->tokens, Fold(baseline)))
+      continue;
     focus_initial_ = ZenzVerifyTotal(i->tokens);
     focus_runner_up_ = focus_initial_;
     focus_best_ = focus_initial_ + 3.0f;
@@ -466,12 +471,6 @@ void ZenzVerifyFixer::OnVerified(
     return;
   }
   ++verifies_;
-  const std::string checked =
-      japanese::FullWidthAsciiToHalfWidthAscii(sentence_);
-  if (focus_groups_.size() >= 3) {
-    focus_inputs_.push_back(
-        {sentence_, std::move(focus_groups_), protected_, *tokens});
-  }
   const float total = ZenzVerifyTotal(*tokens);
   if (previous_.has_value() && total <= previous_->second) {
     // Zenz likes the fixed sentence less: keep the one before.
@@ -484,8 +483,22 @@ void ZenzVerifyFixer::OnVerified(
   previous_ = {sentence_, total};
   previous_prefix_ = prefix_;
   previous_protected_ = protected_;
-  const std::optional<ZenzVerifyDisagreement> found =
-      FindZenzVerifyDisagreement(*tokens, checked, threshold_, protected_);
+  focus_inputs_.push_back(
+      {sentence_, std::move(focus_groups_), {}, std::move(*tokens)});
+  FindNextEdit();
+}
+
+void ZenzVerifyFixer::FindNextEdit() {
+  auto& input = focus_inputs_.back();
+  // Never carry a position into a different prefix. Keep these ranges
+  // local to scoring, separate from user choices and dictionary entries.
+  input.ranges = protected_;
+  for (const auto& [prefix, pos] : kept_spellings_) {
+    if (sentence_.starts_with(prefix)) input.ranges.emplace_back(pos, pos + 1);
+  }
+  const std::string checked = Fold(sentence_);
+  const auto found = FindZenzVerifyDisagreement(input.tokens, checked,
+                                                threshold_, input.ranges);
   if (!found.has_value()) {
     Finish(Stop::kPassed);
     return;
@@ -527,6 +540,21 @@ void ZenzVerifyFixer::TryNextChoice() {
     return;  // Ask for the conversion.
   }
   Finish(Stop::kNoPath);
+}
+
+void ZenzVerifyFixer::OnKeptSpelling() {
+  if (phase_ != Phase::kConvert || pending_text_.empty()) return;
+  pending_text_.clear();
+  // Bound skipped positions independently of accepted fixes.
+  if (kept_spellings_.size() >= kMaxFixes) {
+    Finish(Stop::kKeptWord);
+    return;
+  }
+  const size_t pos = Util::CharsLen(head_);
+  kept_spellings_.push_back(
+      {std::string(Util::Utf8SubString(sentence_, 0, pos + 1)), pos});
+  reading_digits_done_.clear();
+  FindNextEdit();
 }
 
 void ZenzVerifyFixer::OnConverted(const ConversionResult& result) {

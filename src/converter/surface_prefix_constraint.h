@@ -24,14 +24,19 @@ struct SurfacePrefixConstraint {
   Purpose purpose = Purpose::kConvert;
   // The sentence under review, before applying the suggested prefix.
   std::string reviewed_value;
+  // Full-sentence rescoring checks the whole reading. A single edit
+  // also checks the word at the end of the proposed prefix.
+  enum class SpellingCheck { kWholeReading, kWord, kBoth };
+  SpellingCheck spelling_check = SpellingCheck::kWholeReading;
 };
 
 enum class SurfacePrefixOutcome {
-  kNotAsked,     // No constraint, or an empty prefix.
-  kApplied,      // Converted along the best path with the prefix.
-  kNoPath,       // No path has the prefix: converted as without it.
-  kKeptWord,     // Keep a compound or a word protected by keep_kanji_words.
-  kUnsupported,  // Not a plain one-segment conversion: as without it.
+  kNotAsked,      // No constraint, or an empty prefix.
+  kApplied,       // Converted along the best path with the prefix.
+  kNoPath,        // No path has the prefix: converted as without it.
+  kKeptWord,      // Keep a compound or a word protected by keep_kanji_words.
+  kKeepSpelling,  // Skip this kana respelling and check later words.
+  kUnsupported,   // Not a plain one-segment conversion: as without it.
 };
 
 }  // namespace mozc

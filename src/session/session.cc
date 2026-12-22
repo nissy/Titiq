@@ -5862,6 +5862,36 @@ bool Session::ValidateFocusCandidate(const std::string& baseline,
   return true;
 }
 
+// Check one prefix without changing the composition or its learning.
+void Session::CheckZenzSuggestion(PendingZenzLiveCorrection& check) {
+  auto& fixer = *check.verify_fixer;
+  const auto constraint = fixer.SuggestionConstraint(check.keep_kanji_words);
+  SurfacePrefixOutcome outcome = SurfacePrefixOutcome::kNotAsked;
+  const auto converted = context_->converter().ConvertForCheck(
+      context_->composer(), context_->client_context(), check.preferences,
+      &constraint, &outcome);
+  if (converted && outcome == SurfacePrefixOutcome::kKeepSpelling) {
+    fixer.OnKeptSpelling();
+    return;
+  }
+  ZenzVerifyFixer::ConversionResult result;
+  if (converted && outcome == SurfacePrefixOutcome::kApplied) {
+    // Romanization is never a user rejection.
+    if (check.WouldRomanizeJapanese(*converted)) {
+      result.kept_word = true;
+    } else if (TakeZenzFixUnlessTurnedDown(fixer.sentence(), *converted,
+                                           &check)) {
+      result.applied = true;
+      result.value = converted->value;
+      result.protected_ranges = ZenzVerifyProtectedRanges(*converted);
+      fixer.SupplyFocus(converted->focus_groups);
+    }
+  } else {
+    result.kept_word = converted && outcome == SurfacePrefixOutcome::kKeptWord;
+  }
+  fixer.OnConverted(result);
+}
+
 bool Session::AdvanceZenzVerifyCorrection(commands::Command* command) {
   // The paths that end the check return at once: `check` and `fixer` are
   // not used after them (ShowZenzLiveFix() takes a copy of the sentence).
@@ -5870,41 +5900,11 @@ bool Session::AdvanceZenzVerifyCorrection(commands::Command* command) {
   while (!fixer.done()) {
     const ZenzVerifyFixer::Step step = fixer.NextStep();
     if (step.kind == ZenzVerifyFixer::Step::Kind::kConvert) {
-      // Mozc converts the reading again, its surface starting with Zenz's
-      // choice. The conversion changes nothing in the session or the
-      // learning.
-      SurfacePrefixConstraint constraint;
-      constraint.prefix = step.text;
-      constraint.purpose = SurfacePrefixConstraint::Purpose::kCheckSuggestion;
-      constraint.keep_kanji_words = check.keep_kanji_words;
-      constraint.reviewed_value =
-          fixer.DictionarySpellingForCheck(constraint.keep_kanji_words);
-      SurfacePrefixOutcome outcome = SurfacePrefixOutcome::kNotAsked;
-      const std::optional<engine::ConversionForCheck> converted =
-          context_->converter().ConvertForCheck(
-              context_->composer(), context_->client_context(),
-              check.preferences, &constraint, &outcome);
-      ZenzVerifyFixer::ConversionResult result;
-      if (converted.has_value()) {
-        result.value = converted->value;
-        result.protected_ranges =
-            ZenzVerifyProtectedRanges(*converted);
-        result.applied = outcome == SurfacePrefixOutcome::kApplied;
-        result.kept_word = outcome == SurfacePrefixOutcome::kKeptWord;
-        if (result.applied && check.WouldRomanizeJapanese(*converted)) {
-          // End the check on the preceding sentence. This is not a user
-          // rejection and must not enter the rejection history.
-          result.kept_word = true;
-          result.applied = false;
-        } else if (result.applied) {
-          result.applied = TakeZenzFixUnlessTurnedDown(
-              fixer.sentence(), *converted, &check);
-        }
+      if (fixer.has_kept_spelling()) {
+        const auto reason = ExpiredZenzCheckReason(Clock::GetAbslTime());
+        if (!reason.empty()) return FinishZenzCheckWithoutFix(command, reason);
       }
-      if (result.applied && converted && !result.kept_word) {
-        fixer.SupplyFocus(converted->focus_groups);
-      }
-      fixer.OnConverted(result);
+      CheckZenzSuggestion(check);
       continue;
     }
     if (step.kind != ZenzVerifyFixer::Step::Kind::kVerify) {
