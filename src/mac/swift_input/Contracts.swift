@@ -293,6 +293,8 @@ enum WriteOutcome: Equatable, Sendable {
     // All remaining outcomes imply the SDK call started, including when it
     // reentered IMK and changed the target before control returned.
     case confirmed, prefix(TitiqSplitOrigin), targetChanged, unconfirmed
+
+    var attempted: Bool { ![.notAttempted, .unproven, .protectionChanged].contains(self) }
 }
 
 enum Proof: Sendable {

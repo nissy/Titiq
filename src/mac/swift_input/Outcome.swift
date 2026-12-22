@@ -71,13 +71,6 @@ extension HostAnswer {
 }
 
 extension WriteOutcome {
-    var attempted: Bool {
-        switch self {
-        case .notAttempted, .unproven, .protectionChanged: return false
-        case .confirmed, .insertedAtEnd, .unlocatedPrefix, .prefix, .targetChanged, .unconfirmed, .undo: return true
-        }
-    }
-
     // For ordinary writes only. A commit still needs its matching receipt.
     var canSettle: Bool {
         switch self {
