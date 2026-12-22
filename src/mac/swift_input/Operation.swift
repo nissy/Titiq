@@ -24,7 +24,12 @@ enum CheckPurpose {
 final class InputContext {
     let token: Token
     let trigger: Trigger
-    let afterTyping: DeferredModeKey?
+    private(set) var afterTyping: DeferredModeKey?
+
+    func appendModeKey(_ key: KeyKind, at time: UInt64) -> Bool {
+        afterTyping?.append(key, at: time) == true
+    }
+
     let time: UInt64
     // The context revision this operation belongs to. See Core.continues.
     var revision: UInt32

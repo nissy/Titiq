@@ -41,12 +41,31 @@ final class ModeRecord {
 // separate action only for a pair. Eisu must switch before its second tap.
 enum DeferredModeKey {
     case kanaPair(UInt64)
-    case eisu(UInt64, second: UInt64?)
+    enum Following {
+        case kana(UInt64)
+        case eisu(UInt64, third: UInt64?)
+    }
+
+    case eisu(UInt64, second: Following?)
+    case returnToKana(UInt64)
     case eisuPair(UInt64)
+
+    // Do not replace the pending mark or the mode request. The same
+    // physical sequence may span both operations.
+    mutating func append(_ key: KeyKind, at time: UInt64) -> Bool {
+        guard case .eisu(let first, let second) = self else { return false }
+        switch (key, second) {
+        case (.kana, nil): self = .eisu(first, second: .kana(time))
+        case (.eisu, nil): self = .eisu(first, second: .eisu(time, third: nil))
+        case (.eisu, .eisu(let next, nil)): self = .eisu(first, second: .eisu(next, third: time))
+        default: return false
+        }
+        return true
+    }
 
     var press: (KeyKind, UInt64) {
         switch self {
-        case .kanaPair(let time): return (.kana, time)
+        case .kanaPair(let time), .returnToKana(let time): return (.kana, time)
         case .eisu(let time, _), .eisuPair(let time): return (.eisu, time)
         }
     }
@@ -86,6 +105,9 @@ extension Core {
     private func resumeModeKey(_ key: DeferredModeKey, _ frame: InputContext) -> Step {
         switch key {
         case .kanaPair: return reedit(frame)
+        case .returnToKana:
+            tap(.kana, frame)
+            return switchMode(.hiragana, frame)
         case .eisu: return switchMode(.halfASCII, frame)
         case .eisuPair:
             facts.doubleTap = true
@@ -96,7 +118,7 @@ extension Core {
     // The host can change protection or invalidate the edit while
     // preparing the request, after the mode key has been observed.
     func allowsDeferredEisu(_ call: Exchange, _ request: Request) -> Bool {
-        guard call.context.afterTyping?.press.0 == .eisu else { return true }
+        guard call.context.afterTyping != nil else { return true }
         switch request.kind {
         case .mode, .commitRaw:
             return continues(call.context) && !facts.invalidated && request.context.text == call.request.context.text
@@ -111,7 +133,20 @@ extension Core {
         // Count both presses before observing again. A cancelled second
         // observation must never let a third press reuse the first.
         _ = tap(.eisu, at: first)
-        if let second, tap(.eisu, at: second) { facts.nextModeKey = .eisuPair(second) }
+        switch second {
+        case nil: break
+        case .kana(let time):
+            cancelTap()
+            facts.nextModeKey = .returnToKana(time)
+        case .eisu(let time, let third):
+            // A pair ends composition in direct mode. A further Eisu
+            // press keeps that mode; it cannot commit the reading twice.
+            if tap(.eisu, at: time) {
+                facts.nextModeKey = .eisuPair(time)
+            } else if let third, tap(.eisu, at: third) {
+                facts.nextModeKey = .eisuPair(third)
+            }
+        }
     }
 
     func switchMode(_ target: InputMode, _ frame: InputContext) -> Step {

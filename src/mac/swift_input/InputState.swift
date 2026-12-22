@@ -649,6 +649,10 @@ extension Core {
         // The stage as the flows read it: values, read anew each time.
         var admission: AdmissionState { AdmissionState(core.state.stage, core.facts) }
         func keepTyping(for key: KeyKind, at now: UInt64) -> Bool {
+            if case .sending(_, let call) = core.state.stage, case .mode(.halfASCII) = call.request.kind,
+               core.continues(call.context), !core.facts.invalidated {
+                return call.context.appendModeKey(key, at: now)
+            }
             guard case .planned(_, let write) = core.state.stage,
                   case .key(.character) = write.context.trigger, core.continues(write.context),
                   case .goesOn = core.state.stage.unwritten(core.facts) else { return false }
@@ -656,8 +660,7 @@ extension Core {
             case (.kana, nil), (.kana, .kanaPair):
                 if core.tap(.kana, at: now) { write.deferredModeKey = .kanaPair(now) }
             case (.eisu, nil): write.deferredModeKey = .eisu(now, second: nil)
-            case (.eisu, .eisu(let first, nil)): write.deferredModeKey = .eisu(first, second: now)
-            default: return false
+            default: return write.deferredModeKey?.append(key, at: now) == true
             }
             return true
         }

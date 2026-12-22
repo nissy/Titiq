@@ -164,3 +164,129 @@ struct DeferredEisuTests {
         #expect(third == .consumed)
     }
 }
+
+extension DeferredEisuTests {
+    enum MoreModeKeys: CaseIterable { case eisuKana, threeEisu }
+
+    private func moreModeKeys(_ sequence: MoreModeKeys, nested: Bool, raw: Reply? = nil) -> CoreRig.Hook {
+        { driver in
+            let first = try driver.key(.eisu)
+            #expect(first == .consumed)
+            if sequence == .threeEisu {
+                let second = try driver.key(.eisu, nested ? nil : raw)
+                #expect(second == .consumed)
+                if !nested {
+                    #expect(driver.document.text == "前karii後" && driver.core.mode == .direct)
+                }
+            }
+            let last = try driver.key(sequence == .threeEisu ? .eisu : .kana)
+            #expect(last == .consumed)
+        }
+    }
+
+    @Test(arguments: [false, true], MoreModeKeys.allCases)
+    func mixedAndThirdKeysPreserveTheWholeWord(live: Bool, sequence: MoreModeKeys) throws {
+        for secure in [false, true] {
+            for nested in [false, true] {
+                let rig = try CoreRig(live: live)
+                rig.document.secure = secure
+                try rig.press(.text("かり"))
+                rig.clearLog()
+                let raw = scriptedReply(commit: "karii", mode: .halfASCII, live: live)
+                let presses = moreModeKeys(sequence, nested: nested, raw: raw)
+                if nested { rig.beforeWrite = presses }
+                let reply = nested && sequence == .threeEisu ? raw : nil
+                let outer = try rig.drive(.key(rig.owner, .character), reply: reply, then: nil,
+                                          input: .text("い"), literal: "i")
+                if !nested { try presses(rig) }
+                #expect(outer == .consumed && !rig.log.contains(.delegate) && !rig.log.contains(.reset))
+                #expect(rig.log.filter { $0 == .key }.count == 1)
+                if secure { #expect(rig.requests.allSatisfy { $0.context.text == .protected }) }
+                try checkModeSequence(rig, sequence)
+                #expect(rig.document.protectedReads == 0)
+            }
+        }
+    }
+
+    private func checkModeSequence(_ rig: CoreRig, _ sequence: MoreModeKeys) throws {
+        let actions = rig.log.filter {
+            if case .mode = $0 { return true }
+            return $0 == .commitRaw || $0 == .commit || $0 == .toggle
+        }
+        switch sequence {
+        case .eisuKana:
+            #expect(actions == [.mode(.halfASCII), .mode(.hiragana)])
+            #expect(rig.core.mode == .hiragana && rig.session.commits == 0)
+            #expect(rig.document.text == "前かりい後" && rig.document.markedText == "かりい")
+            try rig.press(.text("う"), character: "u")
+            #expect(rig.document.text == "前かりいう後" && rig.document.markedText == "かりいう")
+        case .threeEisu:
+            #expect(actions == [.mode(.halfASCII), .commitRaw, .commit, .mode(.direct)])
+            #expect(rig.core.mode == .direct && rig.session.commits == 1)
+            #expect(rig.document.text == "前karii後" && rig.document.mark == nil)
+            rig.clearLog()
+            let next = try rig.key(.character, character: "a")
+            #expect(next == .passThrough && rig.document.text == "前kariia後" && rig.requests.isEmpty)
+        }
+    }
+
+    @Test(arguments: [false, true], MoreModeKeys.allCases)
+    func protectionStopsTheRemainingModeKeys(live: Bool, sequence: MoreModeKeys) throws {
+        let rig = try CoreRig(live: live)
+        try rig.press(.text("かり"))
+        rig.clearLog()
+        rig.beforeWrite = moreModeKeys(sequence, nested: true)
+        rig.afterWrite = { driver in
+            try #require(driver.document.markedText == "かりい")
+            driver.beforeSend = { $0.beforeSend = { $0.document.secure = true } }
+        }
+        let outer = try rig.press(.text("い"), character: "i")
+        try #require(rig.document.secure)
+        #expect(outer == .consumed && !rig.log.contains(.delegate))
+        #expect(rig.log.filter { $0 == .mode(.halfASCII) }.count == 1 && rig.core.mode == .halfASCII)
+        #expect(!rig.log.contains(.mode(.hiragana)) && !rig.log.contains(.commitRaw))
+        #expect(rig.document.text == "前かりい後" && rig.document.protectedReads == 0)
+    }
+}
+
+extension DeferredEisuTests {
+    enum SecondEisu: CaseIterable { case beforeSend, duringSend }
+
+    @Test(arguments: [false, true], SecondEisu.allCases)
+    func secondEisuWaitsForTheModeSwitch(live: Bool, moment: SecondEisu) throws {
+        let rig = try CoreRig(live: live)
+        try rig.press(.text("かり"))
+        rig.clearLog()
+        interruptWithEisu(rig, twice: false)
+        var second: Disposition?
+        rig.afterWrite = { driver in
+            try #require(driver.document.markedText == "かりい")
+            let press: CoreRig.Hook = { switching in
+                #expect(switching.log.contains(.mode(.halfASCII)) == (moment == .duringSend))
+                second = try switching.key(.eisu)
+                #expect(!switching.log.contains(.commitRaw) && switching.document.markedText == "かりい")
+            }
+            switch moment {
+            case .beforeSend: driver.beforeSend = press
+            case .duringSend: driver.duringSend = press
+            }
+        }
+        let raw = scriptedReply(commit: "karii", mode: .halfASCII, live: live)
+        let outer = try rig.drive(.key(rig.owner, .character), reply: raw, then: nil,
+                                  input: .text("い"), literal: "i")
+        try #require(outer == .consumed && second == .consumed)
+        #expect(rig.core.mode == .direct && rig.document.text == "前karii後" && rig.document.mark == nil)
+        let third = try rig.key(.eisu)
+        #expect(third == .consumed && rig.core.mode == .direct)
+        let actions = rig.log.filter {
+            if case .mode = $0 { return true }
+            return $0 == .commitRaw || $0 == .commit
+        }
+        #expect(actions == [.mode(.halfASCII), .commitRaw, .commit, .mode(.direct)])
+        #expect(rig.session.commits == 1 && !rig.log.contains(.reset) && !rig.log.contains(.delegate))
+        #expect(rig.document.text == "前karii後" && rig.document.mark == nil)
+        rig.clearLog()
+        let next = try rig.key(.character, character: "a")
+        #expect(next == .passThrough && rig.requests.isEmpty && rig.document.text == "前kariia後")
+    }
+}
