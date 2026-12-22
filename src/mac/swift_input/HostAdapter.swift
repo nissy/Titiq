@@ -114,7 +114,7 @@ struct HostAdapter {
     // A failed SDK call can still have changed the application. Only the
     // observations below can confirm whether it accepted the requested edit.
     func apply(_ plan: WritePlan, to client: AnyObject, current: () -> Bool,
-               issue: () -> WriteAuthorization) -> WriteOutcome {
+               issue: (Observation) -> WriteAuthorization) -> WriteOutcome {
         func stable() -> Bool { current() && protection == plan.protection }
         // The same field changed only its protection before anything was written.
         func unwritten() -> WriteOutcome {
@@ -129,7 +129,7 @@ struct HostAdapter {
         }
         // Nothing is asked of the field between the permit and the write.
         let returned: Bool
-        switch issue() {
+        switch issue(ready.before) {
         case .rejected: return .notAttempted
         case .issued(let permit):
             #if TITIQ_SWIFT_TRACE

@@ -151,3 +151,61 @@ extension MovingMarkTests {
         #expect(doc.text == "前かりい後続文" && doc.mark == nil && !rig.log.contains(.delegate))
     }
 }
+
+extension MovingMarkTests {
+    @Test(arguments: [false, true], [false, true])
+    func deletingCannotExposeTheFollowingText(live: Bool, late: Bool) throws {
+        let rig = try CoreRig(live: live)
+        let doc = rig.document
+        try rig.press(.text("かり"))
+        try rig.press(.delete)
+        try #require(doc.text == "前か後" && doc.mark == 1..<2 && doc.selection == 2..<2)
+        rig.clearLog()
+        if late {
+            rig.beforeWrite = { $0.document.mark = 1..<3 }
+        } else {
+            doc.mark = 1..<3
+        }
+        try rig.press(.text("い"), character: "i")
+        #expect(doc.text == "前か後" && doc.mark == 1..<3 && !rig.log.contains(.delegate))
+        try rig.press(.enter)
+        #expect(doc.text == "前か後")
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func caughtUpReportRetiresOldLengths(live: Bool, atPermit: Bool) throws {
+        let rig = try CoreRig(live: live)
+        let doc = rig.document
+        try rig.press(.text("か"))
+        try rig.press(.text("り"))
+        doc.reportedMark = .reportedMark(location: 1, length: 1)
+        if atPermit {
+            rig.beforeWrite = { $0.document.reportedMark = nil }
+            try rig.press(.text("い"))
+            try #require(doc.text == "前かりい後" && doc.mark == 1..<4)
+            doc.mark = 1..<2
+        } else {
+            doc.reportedMark = nil
+            rig.beforeWrite = { $0.document.mark = 1..<2 }
+        }
+        let original = doc.text
+        try rig.press(.text("う"))
+        #expect(doc.text == original && doc.mark == 1..<2 && !rig.log.contains(.delegate))
+    }
+}
+
+extension MovingMarkTests {
+    @Test(arguments: [false, true])
+    func aModifierCanRetireAnOldLengthWithoutWriting(live: Bool) throws {
+        let rig = try CoreRig(live: live)
+        let doc = rig.document
+        try rig.press(.text("か"))
+        try rig.press(.text("り"))
+        try rig.press(.modifier)
+        try #require(doc.text == "前かり後" && doc.mark == 1..<3 && doc.selection == 3..<3)
+        doc.mark = 1..<2
+        rig.clearLog()
+        try rig.press(.text("い"))
+        #expect(doc.text == "前かり後" && doc.mark == 1..<2 && !rig.log.contains(.delegate))
+    }
+}

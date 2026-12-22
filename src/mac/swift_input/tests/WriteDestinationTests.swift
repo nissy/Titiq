@@ -82,7 +82,7 @@ struct WriteDestinationTests {
             }
         }
         var asked = 0
-        let outcome = host.apply(plan, to: client, current: { true }, issue: {
+        let outcome = host.apply(plan, to: client, current: { true }, issue: { _ in
             asked += 1
             return .rejected
         })

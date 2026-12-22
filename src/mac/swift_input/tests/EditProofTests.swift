@@ -26,7 +26,7 @@ struct EditProofTests {
             Issue.record("Expected one write after sending the first key")
             return
         }
-        let outcome = rig.host.apply(plan, to: client, current: { active }, issue: { rig.core.issuePermit(plan) })
+        let outcome = rig.host.apply(plan, to: client, current: { active }, issue: { _ in rig.core.issuePermit(plan) })
         #expect(outcome == (reenter ? .targetChanged : .confirmed))
         #expect(client.writes == 1)
         #expect(client.document == "前日本あ後")
@@ -50,7 +50,7 @@ struct EditProofTests {
             return
         }
         if moved { client.selection = NSRange(location: 1, length: 0) }
-        let outcome = rig.host.apply(plan, to: client, current: { true }, issue: { rig.core.issuePermit(plan) })
+        let outcome = rig.host.apply(plan, to: client, current: { true }, issue: { _ in rig.core.issuePermit(plan) })
         #expect(outcome == (moved ? .notAttempted : .confirmed))
         #expect(client.writes == (moved ? 0 : 1))
         #expect(client.document == (moved ? "前日本後" : "前日本　後"))
@@ -85,7 +85,7 @@ struct EditProofTests {
                              target: .selection(caret), action: .mark("い", selection: cursor), anchor: anchor)
         client.onRead = { [weak client] in client?.selection = NSRange(location: 3, length: 1) }
         var asked = false
-        let result = host.apply(plan, to: client, current: { true }, issue: {
+        let result = host.apply(plan, to: client, current: { true }, issue: { _ in
             asked = true
             return .rejected
         })
@@ -112,7 +112,7 @@ struct EditProofTests {
                                      priorSelection: caret, prefix: anchored ? nil : prefix)
             let plan = WritePlan(token: token, ordinal: WriteOrdinal(2), protection: .normal,
                                  target: target, action: .mark("い", selection: cursor), anchor: anchor)
-            let outcome = host.apply(plan, to: client, current: { true }, issue: {
+            let outcome = host.apply(plan, to: client, current: { true }, issue: { _ in
                 Issue.record("Missing mark did not prove the old edit ended")
                 return .rejected
             })

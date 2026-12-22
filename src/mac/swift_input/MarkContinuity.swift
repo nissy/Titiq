@@ -32,16 +32,28 @@ extension Mark {
     }
 
     mutating func recordContinuation(_ plan: WritePlan, length: Int?, reported: Int?) {
-        guard let original = plan.anchor?.original, range != nil, plan.protection == .normal else { return }
+        guard let original = plan.anchor?.original, let range, plan.protection == .normal else { return }
         let tail = length.flatMap { $0 >= original.end ? $0 - original.end : nil }
         // A lagging client can advance through intermediate lengths. Forget
         // them as soon as its report catches up, or the edit changes.
         var previous: Set<Int> = []
         if let proof = plan.continuation, let reported {
-            if reported != original.length { previous = proof.previousLengths }
-            previous.insert(original.length)
+            // An older, longer span could now include adjacent text.
+            if reported != original.length { previous = proof.previousLengths.filter { $0 < range.length } }
+            if original.length < range.length { previous.insert(original.length) }
         }
         continuity = .tracked(tail: tail, previous: previous)
+    }
+
+    // Observation can finish without a write (for example, a modifier).
+    // Retire stale reports on the mark itself, beyond this key's lifetime.
+    func aligned(to actual: DocumentRange) -> Mark {
+        var copy = self
+        copy.range = actual
+        if case .tracked(let tail, _) = continuity {
+            copy.continuity = .tracked(tail: tail, previous: [])
+        }
+        return copy
     }
 
     func canResume(_ report: ObservedRange) -> Bool {
@@ -76,7 +88,10 @@ extension Core {
     func acceptsContinuation(_ mark: Mark, _ report: ObservedRange) -> Bool {
         guard let original = mark.range, case .value(let actual) = report else { return true }
         facts.reportedLength = actual.length
-        if actual == original { return true }
+        if actual == original {
+            if !mark.continuation.previousLengths.isEmpty { reconciled(mark.aligned(to: actual)) }
+            return true
+        }
         let selection = facts.selection
         if mark.continuation.permits(actual, over: original, selected: selection) {
             return true
@@ -86,8 +101,7 @@ extension Core {
         guard facts.privacy == .normal, actual.length == original.length, let length = facts.documentLength,
               case .tracked(let tail?, _) = mark.continuity, length - actual.end == tail, selection != nil
         else { return false }
-        var shifted = mark
-        shifted.range = actual
+        let shifted = mark.aligned(to: actual)
         guard shifted.expectedSelection == selection else { return false }
         facts.shiftedMark = true
         reconciled(shifted)

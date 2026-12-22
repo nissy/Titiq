@@ -297,11 +297,16 @@ final class Core {
         return .perform(.write(plan))
     }
 
-    func issuePermit(_ plan: WritePlan) -> WriteAuthorization {
+    func issuePermit(_ plan: WritePlan, before: Observation = .changed) -> WriteAuthorization {
         guard isCurrent(plan.token), !ledger.blocks(plan.token.owner),
               let write = state.issue(plan, admit: {
                   (facts.selected == nil && facts.initialCaret == nil) || continues($0.context)
-              }, offering: { interruptionTarget($1.plan, $0, $1.context) })
+              }, offering: { prior, write in
+                  if case .normal(.value(let report), _) = before, report == prior.mark?.range {
+                      facts.reportedLength = report.length
+                  }
+                  return interruptionTarget(write.plan, prior, write.context)
+              })
         else { return .rejected }
         facts.followingFrom = nil
         return .issued(Permit(write.plan) { [weak self] in self?.state.callReturned(plan) })
