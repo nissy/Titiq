@@ -138,6 +138,7 @@ enum EditStage {
     // What a key finds that comes before an answer is written (#258).
     @MainActor
     func unwritten(_ evidence: EditEvidence) -> Unwritten {
+        if owesReadingReset(evidence) { return .endsFirst }
         if let selected = evidence.selected {
             guard holdsReading(evidence) else { return .none }
             return mayCommitSelection(evidence) ? .commits : .converts(selected)
@@ -146,16 +147,32 @@ enum EditStage {
         case .confirmingUndo: return .commits
         case .planned(.remainder, _): return .none
         case .planned(let prior, let write):
-            let plan = write.plan
-            if plan.verification == .undoPreview { return .none }
-            guard plan.isMark else { return .endsFirst }
-            guard evidence.outOfStep else { return .none }
-            return plan.goesOn(from: prior) && !evidence.invalidated ? .goesOn : .endsFirst
+            return unwrittenMark(write, prior, evidence)
         case .host(_, _, .external, .applyReply): return evidence.outOfStep ? .endsFirst : .none
         case .unprepared, .preparing, .ready, .host, .sending, .writing, .awaitingReset:
             return .none
         }
     }
+
+    // A key may inherit the converter's reading, never the old write permit.
+    // An initial mark lacks a visible range. Carry only its original caret.
+    @MainActor
+    private func unwrittenMark(_ write: PlannedWrite, _ prior: EditPhase, _ evidence: EditEvidence) -> Unwritten {
+        let plan = write.plan
+        if plan.verification == .undoPreview { return .none }
+        guard plan.isMark else { return .endsFirst }
+        guard evidence.outOfStep else { return .none }
+        if case .idle = prior, case .key(.character) = write.context.trigger,
+           case .noMark = plan.target, plan.verification == .initial,
+           case .mark(let text, _) = plan.action, !text.isEmpty, plan.held == 0,
+           plan.recovery == nil, !plan.plannedAgain, !plan.splitMark,
+           evidence.privacy == .normal, !evidence.invalidated,
+           let caret = plan.anchor?.original, caret.length == 0 {
+            return .initial(caret, revision: write.context.revision)
+        }
+        return plan.goesOn(from: prior) && !evidence.invalidated ? .goesOn : .endsFirst
+    }
+
     // The session may hold the reading of the selection to be converted,
     // and the field does not show it yet (#400).
     @MainActor
@@ -193,8 +210,24 @@ enum EditStage {
         default: return .proceed
         }
     }
+
+    // While the first reading is invisible, another interruption also
+    // retires the key bound to it. A started write owns its usual result.
+    @MainActor
+    private func owesReadingReset(_ evidence: EditEvidence) -> Bool {
+        if case .writing = self { return false }
+        if evidence.initialCaret != nil { return true }
+        // When a click or another key retires the operation, the next
+        // reset owns the obligation even though the caret is gone.
+        guard case .sending(.idle, let call) = self, call.dispatch == .proposed,
+              case .resetContext = call.request.kind else { return false }
+        if case .activate = call.context.trigger { return false }
+        return true
+    }
+
     @MainActor
     func needsResetOnDeparture(_ evidence: EditEvidence) -> Bool {
+        if owesReadingReset(evidence) { return true }
         if evidence.selected != nil, holdsReading(evidence) { return true }
         switch self {
         case .sending(_, let call) where call.dispatch == .started:
@@ -269,6 +302,9 @@ enum EditStage {
     // or an unresolved replacement cannot be replayed natively.
     @MainActor
     func retiredAnswer(_ evidence: EditEvidence) -> Disposition {
+        // A third key can already have placed its own mark when this
+        // observation returns. Native replay would replace that mark.
+        if owesReadingReset(evidence) { return .consumed }
         if let answer = context?.disposition { return answer }
         if case .remainder = content { return .consumed }
         guard content.mark == nil, evidence.reply == nil, evidence.typingTarget == nil,
@@ -311,10 +347,14 @@ enum ReplacementPlan {
 // goesOn: the reading the session holds is the one of the mark shown, and the
 // key continues it. endsFirst: the text shown ends, the session is reset and
 // the key starts anew.
+// initial: only another character at this same caret can take over.
 // converts: it holds the reading of a selection, to be compared first.
 // commits: a selection (#400) or Undo preview (#258) awaits confirmation.
 // Delegating the key would replace the entire selection or preview.
-enum Unwritten { case none, goesOn, endsFirst, commits, converts(Conversion) }
+enum Unwritten {
+    case none, goesOn, endsFirst, commits, converts(Conversion)
+    case initial(DocumentRange, revision: UInt32)
+}
 
 // What a second activation of the same field does (EditStage.repeatActivation).
 enum RepeatActivation {

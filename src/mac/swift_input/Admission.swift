@@ -157,8 +157,23 @@ extension Core.Reduction {
         let unwritten = admission.unwritten(key)
         if case .commits = unwritten { return .finish(.consumed) }
         let next = beginReplacement()
+        return replace(unwritten, next, target, trigger, now)
+    }
+
+    private func replace(_ unwritten: Unwritten, _ next: Replacement, _ target: Owner,
+                         _ trigger: Trigger, _ now: UInt64) -> Step? {
         switch (unwritten, next) {
         case (_, .decline): return .finish(.passThrough)
+        case (.initial(let caret, let revision), _):
+            let frame = start(target, trigger, now)
+            // Even a refused continuation owes a reset until it reaches
+            // the converter. A third key must not inherit the old reading.
+            core.facts.initialCaret = caret
+            guard frame.key == .character, core.revision == revision,
+                  core.capabilities.contains([.selectedRange, .explicitReplacement]) else {
+                return core.endUnwritten(frame)
+            }
+            return core.observe(frame)
         case (.endsFirst, _): return core.endUnwritten(start(target, trigger, now))
         case (.converts(let selected), _): return core.continueSelection(selected, start(target, trigger, now))
         case (_, .proceed), (.goesOn, _): return nil
@@ -195,7 +210,7 @@ struct AdmissionState {
         case .character, .shiftCharacter, .backslash, .space, .return, .delete, .escape, .tab, .arrow: unwritten
         case .eisu, .kana, .other, .directCommand:
             switch unwritten {
-            case .none, .commits: unwritten
+            case .none, .commits, .initial: unwritten
             case .goesOn, .endsFirst, .converts: .endsFirst
             }
         }

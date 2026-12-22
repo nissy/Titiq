@@ -131,6 +131,13 @@ extension Core {
     }
 
     private func resetAnswered(_ succeeded: Bool, _ frame: InputContext, then next: FollowUp) -> Step {
+        if facts.initialCaret != nil {
+            facts.typingTarget = nil
+            if case .delegateInitial = next {
+                return succeeded && continues(frame) ? observe(frame, then: next) : finish(frame)
+            }
+            facts.initialCaret = nil
+        }
         // Client invalidates the replay log before contacting the server.
         // Even a failed reset must not skip the new field's policy.
         if !succeeded {
@@ -141,7 +148,7 @@ extension Core {
                 // The unsent key still needs the host-side recovery proof of
                 // a mark, if there is one.
                 guard phase.mark == nil || phase.isRecovering else { return finish(frame) }
-            case .finish, .retryCharacter, .afterMode, .schedule, .reset,
+            case .finish, .delegateInitial, .retryCharacter, .afterMode, .schedule, .reset,
                  .applyReply, .launchTool, .callback: return finish(frame)
             }
         }
@@ -335,6 +342,7 @@ extension Core {
         case .finish: return finish(frame)
         case .route: return route(frame)
         case .retryCharacter, .observeFreshKey: return observe(frame, then: next)
+        case .delegateInitial: return finish(frame)
         case .launchTool: return launchTool(frame)
         case .callback: return schedule(frame)
         case .applyReply:

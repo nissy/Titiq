@@ -263,6 +263,10 @@ final class Core {
 
     func beginRequest(_ request: Request) -> Bool {
         guard isCurrent(request.token), let call = state.startRequest(request.id, admit: { call in
+            if facts.initialCaret != nil, case .key = call.request.kind {
+                guard case .normal = request.context.text else { return false }
+                return continues(call.context) && facts.privacy == .normal && !facts.invalidated
+            }
             if case .reconvert = call.request.kind { return continues(call.context) }
             return true
         }) else { return false }
@@ -283,10 +287,19 @@ final class Core {
 
     func issuePermit(_ plan: WritePlan) -> WriteAuthorization {
         guard isCurrent(plan.token), !ledger.blocks(plan.token.owner),
-              let write = state.issue(plan, admit: { facts.selected == nil || continues($0.context) },
-                                      offering: { interruptionTarget($1.plan, $0, $1.context) })
+              let write = state.issue(plan, admit: {
+                  (facts.selected == nil && facts.initialCaret == nil) || continues($0.context)
+              },
+              offering: { interruptionTarget($1.plan, $0, $1.context) })
         else { return .rejected }
         return .issued(Permit(write.plan) { [weak self] in self?.state.callReturned(plan) })
+    }
+
+    // Native handling must follow the last selection query without a
+    // document-length query that could move the insertion point again.
+    var checkingInitialDelegation: Bool {
+        if case .host(_, _, .observation, .delegateInitial) = state.stage { return true }
+        return false
     }
 
     func observeLength(_ length: Int?, for token: Token) {
