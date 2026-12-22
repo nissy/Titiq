@@ -135,6 +135,7 @@
 @property(nonatomic) BOOL refuseMark;
 @property(nonatomic) BOOL refuseInsert;
 @property(nonatomic) BOOL ignoresReplacementRange;
+@property(nonatomic) BOOL claimsReplacementSupport;
 @property(nonatomic) BOOL ignoresEmptyInsert;
 @property(nonatomic) BOOL hideMarkedRange;
 @property(nonatomic) BOOL hideSelection;
@@ -215,7 +216,8 @@
 }
 
 - (BOOL)supportsProperty:(TSMDocumentPropertyTag)property {
-  return property == kTSMDocumentSupportDocumentAccessPropertyTag && !self.ignoresReplacementRange;
+  return property == kTSMDocumentSupportDocumentAccessPropertyTag &&
+         (!self.ignoresReplacementRange || self.claimsReplacementSupport);
 }
 
 - (NSRange)selectedRange {
@@ -4416,13 +4418,17 @@ TEST_F(MozcImkInputControllerTest, SplitCommitBlocksReentrantRequestsWhileMarkin
       mock_client_.afterMark = nil;
       EXPECT_TRUE(NSEqualRanges(mock_client_.documentMarkedRange, NSMakeRange(3, 1)));
       mock_client_.expectedRange = NSMakeRange(4, 1);
-      EXPECT_FALSE(SendKeyEvent(kVK_ANSI_A, controller_, mock_client_, @"a"));
+      EXPECT_TRUE(SendKeyEvent(kVK_ANSI_A, controller_, mock_client_, @"a"));
       commands::SessionCommand stale;
       stale.set_type(commands::SessionCommand::SUBMIT_CANDIDATE);
       stale.set_id(0);
       [controller_ sendCommand:stale];
       [controller_ outputResult:CommitWithUndoId(@"箸")];
-      [mock_client_ insertText:@"a" replacementRange:NSMakeRange(4, 1)];
+      mock_client_.afterInsert = ^{
+        mock_client_.afterInsert = nil;
+        EXPECT_TRUE([mock_client_.document isEqualToString:@"前この箸後"]);
+        mock_client_.expectedRange = NSMakeRange(4, 1);
+      };
     };
     [controller_ processOutput:&split client:mock_client_];
     if (deferred) {
@@ -4432,54 +4438,86 @@ TEST_F(MozcImkInputControllerTest, SplitCommitBlocksReentrantRequestsWhileMarkin
     }
     EXPECT_TRUE([mock_client_.document isEqualToString:@"前この箸a"]);
     EXPECT_EQ(mock_client_.documentMarkedRange.length, 0);
+    EXPECT_EQ([mock_client_ getCounter:"insertText:replacementRange:"], 3);
     Mock::VerifyAndClearExpectations(mock_mozc_client_);
   }
 }
 
 TEST_F(MozcImkInputControllerTest, SplitCommitCannotDisableTheNextFreshKey) {
   using Command = commands::SessionCommand;
-  for (bool protected_at_start : {false, true}) {
-    SCOPED_TRACE(protected_at_start);
-    mock_client_ = [[MockClient alloc] init];
-    SetUpController();
-    controller_.mode = commands::HIRAGANA;
-    controller_.secureEventInputStateForTest = protected_at_start;
-    SetDocument(@"前後", NSMakeRange(1, 0));
-    auto old = PreeditOutput("この箸", 3);
-    [controller_ processOutput:&old client:mock_client_];
-    const int ranges = [mock_client_ getCounter:"selectedRange"];
-    const int texts = [mock_client_ getCounter:"attributedSubstringFromRange:"];
-    mock_client_.afterInsert = ^{
+  for (bool live : {false, true}) {
+    for (bool protected_at_start : {false, true}) {
+      SCOPED_TRACE(testing::Message() << live << "/" << protected_at_start);
+      mock_client_ = [[MockClient alloc] init];
+      SetUpController();
+      controller_.mode = commands::HIRAGANA;
+      controller_.useLiveConversionForTest = live;
+      controller_.secureEventInputStateForTest = protected_at_start;
+      SetDocument(@"前後", NSMakeRange(1, 0));
+      auto old = PreeditOutput("この箸", 3);
+      old.set_live_conversion(live);
+      [controller_ processOutput:&old client:mock_client_];
+      const int ranges = [mock_client_ getCounter:"selectedRange"];
+      const int texts = [mock_client_ getCounter:"attributedSubstringFromRange:"];
+      mock_client_.afterInsert = ^{
+        mock_client_.afterInsert = nil;
+        mock_client_.expectedRange = NSMakeRange(4, 0);
+      };
+      bool reset_old = false;
+      if (protected_at_start) {
+        EXPECT_CALL(*mock_mozc_client_, SendCommandWithContext(Type(Command::RESET_CONTEXT), _, _))
+            .Times(0);
+      } else {
+        EXPECT_CALL(*mock_mozc_client_, SendCommandWithContext(Type(Command::RESET_CONTEXT), _, _))
+            .WillOnce([&](const auto &, const auto &, auto *) { return reset_old = true; });
+      }
+      auto split = PreeditOutput("箸", 1);
+      split.set_live_conversion(live);
+      split.mutable_result()->set_type(commands::Result::STRING);
+      split.mutable_result()->set_value("この");
+      [controller_ processOutput:&split client:mock_client_];
       mock_client_.afterInsert = nil;
-      mock_client_.expectedRange = NSMakeRange(4, 0);
-    };
-    bool reset_old = false;
-    EXPECT_CALL(*mock_mozc_client_, SendCommandWithContext(Type(Command::RESET_CONTEXT), _, _))
-        .WillOnce([&](const auto &, const auto &, auto *) { return reset_old = true; });
-    auto split = PreeditOutput("箸", 1);
-    split.mutable_result()->set_type(commands::Result::STRING);
-    split.mutable_result()->set_value("この");
-    [controller_ processOutput:&split client:mock_client_];
-    ASSERT_TRUE([mock_client_.document isEqualToString:@"前この後"]);
-    EXPECT_FALSE(reset_old);
+      ASSERT_STREQ(mock_client_.document.UTF8String, protected_at_start ? "前この箸後" : "前この後");
+      EXPECT_EQ([mock_client_ getCounter:"insertText:replacementRange:"], protected_at_start ? 0 : 1);
+      EXPECT_TRUE(NSEqualRanges(mock_client_.expectedRange, NSMakeRange(4, 0)));
+      EXPECT_FALSE(reset_old);
 
-    EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, NotNull()))
-        .WillOnce([&](const auto &key, const auto &context, auto *reply) {
-          EXPECT_TRUE(reset_old);
-          EXPECT_EQ(key.key_code(), 'i');
-          if (protected_at_start) {
-            EXPECT_EQ(context.input_field_type(), commands::Context::PASSWORD);
-            EXPECT_FALSE(context.has_preceding_text() || context.has_zenz_preceding_text());
-          }
-          *reply = PreeditOutput("い", 1);
-          return true;
-        });
-    EXPECT_TRUE(SendKeyEvent(kVK_ANSI_I, controller_, mock_client_, @"i"));
-    EXPECT_TRUE([mock_client_.document isEqualToString:@"前この後い"]);
-    EXPECT_TRUE(NSEqualRanges(mock_client_.documentMarkedRange, NSMakeRange(4, 1)));
-    if (protected_at_start) {
-      EXPECT_EQ([mock_client_ getCounter:"selectedRange"], ranges);
-      EXPECT_EQ([mock_client_ getCounter:"attributedSubstringFromRange:"], texts);
+      EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, NotNull()))
+          .WillOnce([&](const auto &key, const auto &context, auto *reply) {
+            EXPECT_EQ(reset_old, !protected_at_start);
+            EXPECT_EQ(key.key_code(), 'i');
+            if (protected_at_start) {
+              EXPECT_EQ(context.input_field_type(), commands::Context::PASSWORD);
+              EXPECT_FALSE(context.has_preceding_text() || context.has_zenz_preceding_text());
+            }
+            // The session keeps the last clause until it receives a reset.
+            *reply = reset_old ? PreeditOutput("い", 1) : PreeditOutput("箸い", 2);
+            reply->set_live_conversion(live);
+            return true;
+          });
+      EXPECT_TRUE(SendKeyEvent(kVK_ANSI_I, controller_, mock_client_, @"i"));
+      const char *expected = protected_at_start ? "前この箸い後" : "前この後い";
+      EXPECT_STREQ(mock_client_.document.UTF8String, expected);
+      EXPECT_TRUE(NSEqualRanges(mock_client_.documentMarkedRange,
+                                 protected_at_start ? NSMakeRange(1, 4) : NSMakeRange(4, 1)));
+      commands::Output commit;
+      commit.set_consumed(true);
+      commit.set_live_conversion(live);
+      commit.mutable_result()->set_type(commands::Result::STRING);
+      commit.mutable_result()->set_value(protected_at_start ? "箸い" : "い");
+      EXPECT_CALL(*mock_mozc_client_,
+                  SendKeyWithContext(HasSpecialKey(commands::KeyEvent::ENTER), _, NotNull()))
+          .WillOnce(DoAll(SetArgPointee<2>(commit), Return(true)));
+      EXPECT_TRUE(SendKeyEvent(kVK_Return, controller_, mock_client_));
+      EXPECT_STREQ(mock_client_.document.UTF8String, expected);
+      EXPECT_EQ(mock_client_.documentMarkedRange.length, 0);
+      EXPECT_TRUE(NSEqualRanges(mock_client_.expectedRange, NSMakeRange(5, 0)));
+      EXPECT_EQ([mock_client_ getCounter:"insertText:replacementRange:"], protected_at_start ? 1 : 2);
+      Mock::VerifyAndClearExpectations(mock_mozc_client_);
+      if (protected_at_start) {
+        EXPECT_EQ([mock_client_ getCounter:"selectedRange"], ranges);
+        EXPECT_EQ([mock_client_ getCounter:"attributedSubstringFromRange:"], texts);
+      }
     }
   }
 }
@@ -7832,7 +7870,7 @@ class InputComparisonTest : public MozcImkInputControllerTest {
     Mock::VerifyAndClearExpectations(mock_mozc_client_);
   }
 
-  void Split(bool live, void (^afterPrefix)(void)) {
+  void Split(bool live, void (^afterPrefix)(void), int expectedInserts = 1) {
     Start(live);
     SendCharacter(PreeditOutput("この箸", 3));
     ExpectDocument(@"前この箸後", NSMakeRange(1, 3), NSMakeRange(4, 0));
@@ -7846,13 +7884,30 @@ class InputComparisonTest : public MozcImkInputControllerTest {
     *split.mutable_candidate_window() = FocusedCandidate("箸").candidate_window();
     SendCharacter(split);
     EXPECT_EQ(mock_client_.afterInsert, nil);
-    EXPECT_EQ([mock_client_ getCounter:kInserts], 1);
+    EXPECT_EQ([mock_client_ getCounter:kInserts], expectedInserts);
+  }
+
+  bool SendOptionAOrDelegate() {
+    NSEvent *event = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                      location:NSZeroPoint
+                                 modifierFlags:NSEventModifierFlagOption
+                                     timestamp:NSProcessInfo.processInfo.systemUptime
+                                  windowNumber:0
+                                       context:nil
+                                    characters:@"å"
+                   charactersIgnoringModifiers:@"a"
+                                     isARepeat:NO
+                                       keyCode:kVK_ANSI_A];
+    if ([controller_ handleEvent:event client:mock_client_]) return true;
+    [mock_client_ replaceText:event.characters range:NSMakeRange(NSNotFound, 0) marked:NO];
+    return false;
   }
 
   bool SendOrDelegate(unsigned short code, NSString *text) {
     const bool handled = SendKeyEvent(code, controller_, mock_client_, text);
     if (!handled) {
-      [mock_client_ replaceText:text range:NSMakeRange(NSNotFound, 0) marked:NO];
+      NSString *replacement = code == kVK_Delete || code == kVK_ForwardDelete ? @"" : text;
+      [mock_client_ replaceText:replacement range:NSMakeRange(NSNotFound, 0) marked:NO];
     }
     return handled;
   }
@@ -7999,11 +8054,20 @@ TEST_F(InputComparisonTest, SplitCommitRespectsOriginalFieldCapabilities) {
             EXPECT_TRUE([controller_ handleEvent:ctrlN client:mock_client_]);
           }
           Mock::VerifyAndClearExpectations(mock_mozc_client_);
-          EXPECT_EQ([mock_client_ getCounter:kInserts], 1);
-          if (change == kStable || change == kHiddenMark ||
+          const bool changedAtRequest =
+              change == kProtectionBeforeSend || change == kProtectionDuringSend;
+          // A held clause never reaches the prefix insert or its side effects.
+          const bool held = implicit && !fresh && !changedAtRequest;
+          EXPECT_EQ([mock_client_ getCounter:kInserts], held ? 0 : 1);
+          if (held) {
+            EXPECT_NE(mock_client_.afterInsert, nil);
+            mock_client_.afterInsert = nil;
+            mock_client_.refuseInsert = NO;
+          }
+          if (held || change == kStable || change == kHiddenMark ||
               (change == kEndReport && field == kReadable)) {
             NSString *final = fresh ? @"前今日はい後" : @"前今日は雨後";
-            ExpectDocument(final, NSMakeRange(4, 1), NSMakeRange(5, 0));
+            ExpectDocument(final, held ? old : NSMakeRange(4, 1), NSMakeRange(5, 0));
             EXPECT_EQ([mock_client_ getCounter:kMarks], 2);
             EXPECT_TRUE(NSEqualRanges(mock_client_.lastMarkedReplacementRange,
                                       implicit ? NSMakeRange(NSNotFound, 0) : caret));
@@ -8014,20 +8078,19 @@ TEST_F(InputComparisonTest, SplitCommitRespectsOriginalFieldCapabilities) {
             EXPECT_TRUE(SendOrDelegate(kVK_Return, @"\n"));
             Mock::VerifyAndClearExpectations(mock_mozc_client_);
             ExpectDocument(final, NSMakeRange(NSNotFound, 0), NSMakeRange(5, 0));
-            EXPECT_EQ([mock_client_ getCounter:kInserts], 2);
+            EXPECT_EQ([mock_client_ getCounter:kInserts], held ? 1 : 2);
           } else {
             const bool refused = change == kOldMark;
             ExpectDocument(refused && !fresh ? @"前今日は雨後" : @"前今日は後",
                            refused ? old : NSMakeRange(NSNotFound, 0), after);
             EXPECT_EQ([mock_client_ getCounter:kMarks], 1);
           }
-          const bool changedAtRequest = change == kProtectionBeforeSend || change == kProtectionDuringSend;
           if (changedAtRequest) {
             EXPECT_EQ([mock_client_ getCounter:"selectedRange"], beforeSelection);
             EXPECT_EQ([mock_client_ getCounter:"attributedSubstringFromRange:"], beforeText);
             controller_.secureEventInputStateForTest = field == kSecure;
           }
-          if (changedAtRequest || (field == kOffice && change == kNotifiedMove)) {
+          if (changedAtRequest || (!held && field == kOffice && change == kNotifiedMove)) {
             EXPECT_CALL(*mock_mozc_client_, SendCommandWithContext(Type(Command::RESET_CONTEXT), _, _))
                 .WillOnce(Return(true));
             EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, _)).Times(0);
@@ -8044,6 +8107,196 @@ TEST_F(InputComparisonTest, SplitCommitRespectsOriginalFieldCapabilities) {
           }
         }
       }
+    }
+  }
+}
+
+TEST_F(InputComparisonTest, ReentrantKeyCannotDisplaceTheHeldClauseOrItsRetry) {
+  const auto check = [&](bool live, bool secure, bool updating, bool before,
+                         unsigned short code, NSString *text, bool option = false) {
+    SCOPED_TRACE(testing::Message() << live << "/" << secure << "/" << updating << "/"
+                                    << before << "/" << code << "/" << option);
+    mock_client_ = [[MockClient alloc] init];
+    if (!secure) mock_client_.bundleIdentifier = @"com.microsoft.Word";
+    SetUpController();
+    controller_.mode = commands::HIRAGANA;
+    controller_.useLiveConversionForTest = live;
+    controller_.secureEventInputStateForTest = secure;
+    SetDocument(@"前後", NSMakeRange(1, 0));
+    const int selections = [mock_client_ getCounter:"selectedRange"];
+    const int reads = [mock_client_ getCounter:"attributedSubstringFromRange:"];
+    SendCharacter(PreeditOutput("この箸", 3));
+    auto split = PreeditOutput("箸", 1);
+    *split.mutable_result() = Commit("この").result();
+    if (updating) SendCharacter(split);
+    auto response = updating ? PreeditOutput("橋", 1) : split;
+    response.set_live_conversion(live);
+
+    // The nested key must neither reach the application nor reset the session.
+    EXPECT_CALL(*mock_mozc_client_, SendCommandWithContext(Type(Command::RESET_CONTEXT), _, _))
+        .Times(0);
+    EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, _)).Times(0);
+    void (^interrupt)(void) = ^{
+      mock_client_.beforeMark = nil;
+      mock_client_.afterMark = nil;
+      EXPECT_TRUE(option ? SendOptionAOrDelegate() : SendOrDelegate(code, text));
+      ExpectDocument(updating && !before ? @"前この橋後" : @"前この箸後",
+                     NSMakeRange(1, 3), NSMakeRange(4, 0));
+    };
+    if (before) {
+      mock_client_.beforeMark = interrupt;
+    } else {
+      mock_client_.afterMark = interrupt;
+    }
+    [controller_ processOutput:&response client:mock_client_];
+    ASSERT_EQ(mock_client_.beforeMark, nil);
+    ASSERT_EQ(mock_client_.afterMark, nil);
+    ExpectDocument(updating ? @"前この橋後" : @"前この箸後", NSMakeRange(1, 3), NSMakeRange(4, 0));
+    EXPECT_EQ([mock_client_ getCounter:kInserts], 0);
+
+    // Retry a character, then commit just the editable suffix. Both operations
+    // still need the prefix even when the interrupted write looked successful.
+    auto next = PreeditOutput(updating ? "橋あ" : "箸あ", 2);
+    next.set_live_conversion(live);
+    EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, NotNull()))
+        .WillOnce(DoAll(SetArgPointee<2>(next), Return(true)));
+    EXPECT_TRUE(SendOrDelegate(kVK_ANSI_A, @"a"));
+    NSString *expected = updating ? @"前この橋あ後" : @"前この箸あ後";
+    ExpectDocument(expected, NSMakeRange(1, 4), NSMakeRange(5, 0));
+    EXPECT_EQ([mock_client_ getCounter:kInserts], 0);
+    EXPECT_CALL(*mock_mozc_client_,
+                SendKeyWithContext(HasSpecialKey(commands::KeyEvent::ENTER), _, NotNull()))
+        .WillOnce(DoAll(SetArgPointee<2>(Commit(updating ? "橋あ" : "箸あ")), Return(true)));
+    EXPECT_TRUE(SendOrDelegate(kVK_Return, @"\n"));
+    Mock::VerifyAndClearExpectations(mock_mozc_client_);
+    ExpectDocument(expected, NSMakeRange(NSNotFound, 0), NSMakeRange(5, 0));
+    EXPECT_EQ([mock_client_ getCounter:kInserts], 1);
+    EXPECT_EQ([mock_client_ getCounter:"selectedRange"], selections);
+    EXPECT_EQ([mock_client_ getCounter:"attributedSubstringFromRange:"], reads);
+  };
+  for (bool live : {false, true}) {
+    for (bool secure : {false, true}) {
+      for (bool updating : {false, true}) {
+        for (bool before : {false, true}) {
+          check(live, secure, updating, before, kVK_ANSI_A, @"a");
+          check(live, secure, updating, before, kVK_ANSI_A, @"å", true);
+          check(live, secure, updating, before, kVK_Space, @" ");
+          check(live, secure, updating, before, kVK_Return, @"\r");
+          check(live, secure, updating, before, kVK_Delete, @"");
+          check(live, secure, updating, before, kVK_Delete, @"\x7f");
+          check(live, secure, updating, before, kVK_ForwardDelete, @"");
+        }
+      }
+    }
+  }
+}
+
+TEST_F(InputComparisonTest, EscapeCancelsOnlyTheRemainingClauseWithoutSelectionAccess) {
+  for (bool live : {false, true}) {
+    for (bool secure : {false, true}) {
+      SCOPED_TRACE(testing::Message() << live << "/" << secure);
+      mock_client_ = [[MockClient alloc] init];
+      if (!secure) mock_client_.bundleIdentifier = @"com.microsoft.Word";
+      SetUpController();
+      controller_.mode = commands::HIRAGANA;
+      controller_.useLiveConversionForTest = live;
+      controller_.secureEventInputStateForTest = secure;
+      SetDocument(@"前後", NSMakeRange(1, 0));
+      const int selections = [mock_client_ getCounter:"selectedRange"];
+      const int reads = [mock_client_ getCounter:"attributedSubstringFromRange:"];
+      SendCharacter(PreeditOutput("この箸", 3));
+      auto split = PreeditOutput("箸", 1);
+      *split.mutable_result() = Commit("この").result();
+      SendCharacter(split);
+      ExpectDocument(@"前この箸後", NSMakeRange(1, 3), NSMakeRange(4, 0));
+      EXPECT_EQ([mock_client_ getCounter:kInserts], 0);
+      // A rejected key must not reach the application and replace the whole mark.
+      const auto rejected = [&](unsigned short key, NSString *text) {
+        SCOPED_TRACE(key);
+        commands::Output unhandled;
+        unhandled.set_consumed(false);
+        unhandled.set_live_conversion(live);
+        EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, NotNull()))
+            .WillOnce(DoAll(SetArgPointee<2>(unhandled), Return(true)));
+        EXPECT_TRUE(SendOrDelegate(key, text));
+        Mock::VerifyAndClearExpectations(mock_mozc_client_);
+        ExpectDocument(@"前この箸後", NSMakeRange(1, 3), NSMakeRange(4, 0));
+        EXPECT_EQ([mock_client_ getCounter:kInserts], 0);
+      };
+      rejected(kVK_ANSI_I, @"i");
+      rejected(kVK_Space, @" ");
+      rejected(kVK_Return, @"\r");
+      rejected(kVK_Delete, @"\x7f");
+      commands::Output cancel;
+      cancel.set_consumed(true);
+      cancel.set_live_conversion(live);
+      EXPECT_CALL(*mock_mozc_client_,
+                  SendKeyWithContext(HasSpecialKey(commands::KeyEvent::ESCAPE), _, NotNull()))
+          .WillOnce(DoAll(SetArgPointee<2>(cancel), Return(true)));
+      EXPECT_TRUE(SendKeyEvent(kVK_Escape, controller_, mock_client_));
+      Mock::VerifyAndClearExpectations(mock_mozc_client_);
+      ExpectDocument(@"前この後", NSMakeRange(NSNotFound, 0), NSMakeRange(3, 0));
+      EXPECT_EQ([mock_client_ getCounter:kInserts], 1);
+      EXPECT_EQ([mock_client_ getCounter:"selectedRange"], selections);
+      EXPECT_EQ([mock_client_ getCounter:"attributedSubstringFromRange:"], reads);
+    }
+  }
+}
+
+TEST_F(InputComparisonTest, RepeatedImplicitSplitKeepsBothPrefixesAndStopsIfProtectionChanges) {
+  for (bool live : {false, true}) {
+    for (bool protect : {false, true}) {
+      SCOPED_TRACE(testing::Message() << live << "/" << protect);
+      mock_client_ = [[MockClient alloc] init];
+      mock_client_.bundleIdentifier = @"com.microsoft.Word";
+      SetUpController();
+      controller_.mode = commands::HIRAGANA;
+      controller_.useLiveConversionForTest = live;
+      SetDocument(@"前後", NSMakeRange(1, 0));
+      const int selections = [mock_client_ getCounter:"selectedRange"];
+      const int reads = [mock_client_ getCounter:"attributedSubstringFromRange:"];
+      SendCharacter(PreeditOutput("今日はいい天気", 7));
+      auto first = PreeditOutput("いい天気", 4);
+      *first.mutable_result() = Commit("今日は").result();
+      SendCharacter(first);
+      ExpectDocument(@"前今日はいい天気後", NSMakeRange(1, 7), NSMakeRange(8, 0));
+      EXPECT_EQ([mock_client_ getCounter:kInserts], 0);
+      if (protect) {
+        EXPECT_CALL(*mock_mozc_client_, SendCommandWithContext(Type(Command::RESET_CONTEXT), _, _))
+            .WillOnce(Return(true));
+      } else {
+        EXPECT_CALL(*mock_mozc_client_, SendCommandWithContext(Type(Command::RESET_CONTEXT), _, _))
+            .Times(0);
+      }
+      EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, NotNull()))
+          .WillOnce([&](const auto &, const auto &, commands::Output *reply) {
+            controller_.secureEventInputStateForTest = protect;
+            *reply = PreeditOutput("天気", 2);
+            *reply->mutable_result() = Commit("いい").result();
+            reply->set_live_conversion(live);
+            return true;
+          });
+      EXPECT_TRUE(SendOrDelegate(kVK_ANSI_N, @"n"));
+      if (protect) {
+        ExpectDocument(@"前今日はいい天気後", NSMakeRange(NSNotFound, 0), NSMakeRange(8, 0));
+        EXPECT_EQ([mock_client_ getCounter:kInserts], 1);
+        EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, NotNull()))
+            .WillOnce(DoAll(SetArgPointee<2>(PreeditOutput("い", 1)), Return(true)));
+        EXPECT_TRUE(SendOrDelegate(kVK_ANSI_I, @"i"));
+        ExpectDocument(@"前今日はいい天気い後", NSMakeRange(8, 1), NSMakeRange(9, 0));
+      } else {
+        ExpectDocument(@"前今日はいい天気後", NSMakeRange(1, 7), NSMakeRange(8, 0));
+        EXPECT_EQ([mock_client_ getCounter:kInserts], 0);
+        EXPECT_CALL(*mock_mozc_client_,
+                    SendKeyWithContext(HasSpecialKey(commands::KeyEvent::ENTER), _, NotNull()))
+            .WillOnce(DoAll(SetArgPointee<2>(Commit("転機")), Return(true)));
+        EXPECT_TRUE(SendOrDelegate(kVK_Return, @"\n"));
+        ExpectDocument(@"前今日はいい転機後", NSMakeRange(NSNotFound, 0), NSMakeRange(8, 0));
+      }
+      Mock::VerifyAndClearExpectations(mock_mozc_client_);
+      EXPECT_EQ([mock_client_ getCounter:kInserts], 1);
+      EXPECT_EQ([mock_client_ getCounter:"selectedRange"], selections);
+      EXPECT_EQ([mock_client_ getCounter:"attributedSubstringFromRange:"], reads);
     }
   }
 }
@@ -8539,18 +8792,107 @@ TEST_F(InputComparisonTest, FirstCharacterAfterHostCommitSurvivesResetFailure) {
 }
 
 TEST_F(InputComparisonTest, NativeKeyDuringRemainderPreservesTheClause) {
+  enum Host { kHonors, kIgnores, kUnsupported };
   for (bool live : {false, true}) {
     SCOPED_TRACE(live);
-    Split(live, ^{
-      mock_client_.afterMark = ^{
-        mock_client_.afterMark = nil;
-        ExpectDocument(@"前この箸後", NSMakeRange(3, 1), NSMakeRange(4, 0));
-        mock_client_.expectedRange = NSMakeRange(4, 1);
-        EXPECT_FALSE(SendOrDelegate(kVK_ANSI_A, @"a"));
-      };
-    });
-    EXPECT_EQ(mock_client_.afterMark, nil);
-    ExpectDocument(@"前この箸a", NSMakeRange(NSNotFound, 0), NSMakeRange(5, 0));
+    for (Host host : {kHonors, kIgnores, kUnsupported}) {
+      SCOPED_TRACE(host);
+      Split(live, ^{
+        mock_client_.afterMark = ^{
+          mock_client_.afterMark = nil;
+          ExpectDocument(@"前この箸後", NSMakeRange(3, 1), NSMakeRange(4, 0));
+          mock_client_.expectedRange = NSMakeRange(4, 1);
+          mock_client_.ignoresReplacementRange = host != kHonors;
+          mock_client_.claimsReplacementSupport = host == kIgnores;
+          EXPECT_TRUE(SendOrDelegate(kVK_ANSI_A, @"a"));
+          ExpectDocument(@"前この箸後", NSMakeRange(3, 1), NSMakeRange(4, 1));
+          if (host == kUnsupported) return;
+          mock_client_.afterInsert = ^{
+            mock_client_.afterInsert = nil;
+            ExpectDocument(@"前この箸後", NSMakeRange(NSNotFound, 0), NSMakeRange(4, 0));
+            // A range-ignoring client leaves the caret at the start of the selection.
+            if (host == kHonors) mock_client_.expectedRange = NSMakeRange(4, 1);
+          };
+        };
+      }, host == kUnsupported ? 1 : 3);
+      EXPECT_EQ(mock_client_.afterMark, nil);
+      if (host == kUnsupported) {
+        ExpectDocument(@"前この箸後", NSMakeRange(3, 1), NSMakeRange(4, 1));
+        // Retrying while both ranges remain cannot be delegated either.
+        EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, _)).Times(0);
+        EXPECT_TRUE(SendOrDelegate(kVK_ANSI_A, @"a"));
+        Mock::VerifyAndClearExpectations(mock_mozc_client_);
+        ExpectDocument(@"前この箸後", NSMakeRange(3, 1), NSMakeRange(4, 1));
+        EXPECT_EQ([mock_client_ getCounter:kInserts], 1);
+      } else {
+        ExpectDocument(host == kIgnores ? @"前この箸a後" : @"前この箸a", NSMakeRange(NSNotFound, 0),
+                       NSMakeRange(5, 0));
+      }
+    }
+  }
+}
+
+TEST_F(InputComparisonTest, OptionCharacterDuringRemainderRequiresAnEndedMarkToDelegate) {
+  enum Mark { kPresent, kUnknown, kEnded };
+  for (bool live : {false, true}) {
+    for (Mark mark : {kPresent, kUnknown, kEnded}) {
+      SCOPED_TRACE(testing::Message() << live << "/" << mark);
+      Split(live, ^{
+        mock_client_.afterMark = ^{
+          mock_client_.afterMark = nil;
+          ExpectDocument(@"前この箸後", NSMakeRange(3, 1), NSMakeRange(4, 0));
+          mock_client_.expectedRange = NSMakeRange(4, 1);
+          if (mark == kEnded) mock_client_.documentMarkedRange = NSMakeRange(NSNotFound, 0);
+          mock_client_.hideMarkedRange = mark == kUnknown;
+          EXPECT_EQ(SendOptionAOrDelegate(), mark != kEnded);
+        };
+      });
+      EXPECT_EQ(mock_client_.afterMark, nil);
+      if (mark == kEnded) {
+        ExpectDocument(@"前この箸å", NSMakeRange(NSNotFound, 0), NSMakeRange(5, 0));
+      } else {
+        ExpectDocument(@"前この箸後", NSMakeRange(3, 1), NSMakeRange(4, 1));
+      }
+    }
+  }
+}
+
+TEST_F(InputComparisonTest, NativeKeyDuringRemainderCannotReplaceChangedTextOrFollowACaret) {
+  enum Change { kClause, kSelectionText, kCaret };
+  for (bool live : {false, true}) {
+    SCOPED_TRACE(live);
+    for (Change change : {kClause, kSelectionText, kCaret}) {
+      SCOPED_TRACE(change);
+      Split(live, ^{
+        mock_client_.afterMark = ^{
+          mock_client_.afterMark = nil;
+          mock_client_.expectedRange = NSMakeRange(4, 1);
+          EXPECT_TRUE(SendOrDelegate(kVK_ANSI_A, @"a"));
+          if (change == kClause) {
+            mock_client_.document = @"前この別後";
+            return;
+          }
+          mock_client_.afterInsert = ^{
+            mock_client_.afterInsert = nil;
+            ExpectDocument(@"前この箸後", NSMakeRange(NSNotFound, 0), NSMakeRange(4, 0));
+            if (change == kSelectionText) {
+              mock_client_.expectedRange = NSMakeRange(4, 1);
+              mock_client_.document = @"前この箸新";
+            } else {
+              mock_client_.expectedRange = NSMakeRange(0, 0);
+            }
+          };
+        };
+      }, change == kClause ? 1 : 2);
+      EXPECT_EQ(mock_client_.afterMark, nil);
+      if (change == kClause) {
+        ExpectDocument(@"前この別後", NSMakeRange(3, 1), NSMakeRange(4, 1));
+      } else if (change == kSelectionText) {
+        ExpectDocument(@"前この箸新", NSMakeRange(NSNotFound, 0), NSMakeRange(4, 1));
+      } else {
+        ExpectDocument(@"前この箸後", NSMakeRange(NSNotFound, 0), NSMakeRange(0, 0));
+      }
+    }
   }
 }
 
