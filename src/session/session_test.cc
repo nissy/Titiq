@@ -28221,6 +28221,30 @@ TEST_F(KanaDoubleTapTest, NothingTyped) {
 //   10 reconversion                                the list is open: moves
 class FirstConvertKeyTest : public KanaDoubleTapTest {
  protected:
+  // Probe without resolving pending learning or relying on rank.
+  void ExpectSegmentHistory(absl::string_view reading, absl::string_view value,
+                            bool expected) {
+    ConversionRequest::Options options;
+    options.without_side_effects = true;
+    const auto request =
+        ConversionRequestBuilder()
+            .SetConfig(config_)
+            .SetOptions(options)
+            .SetRequestType(ConversionRequest::CONVERSION)
+            .SetKey(reading)
+            .Build();
+    Segments segments;
+    ASSERT_TRUE(engine_->GetConverter()->StartConversion(request, &segments));
+    ASSERT_EQ(segments.conversion_segments_size(), 1);
+    for (const auto* candidate : segments.conversion_segment(0).candidates()) {
+      if (candidate->value == value) {
+        EXPECT_EQ(candidate->segment_history_match, expected);
+        return;
+      }
+    }
+    FAIL() << "Missing candidate: " << value;
+  }
+
   // The focused entry of the list shown, in the list of the other kinds
   // when it is there.
   std::string FocusedValue() const {
@@ -28912,6 +28936,57 @@ TEST_F(FirstConvertKeyTest, EditingChosenReadingDropsChoice) {
   EXPECT_EQ(GetComposition(command_), "今日は");
 }
 
+// Safari can ask the IME to finish after focus moves or a page replaces
+// the value (#306). Neither a SUBMIT nor a repeated request is an Enter.
+TEST_F(FirstConvertKeyTest, WebFocusSubmitKeepsBothHistoriesReadOnly) {
+  auto& history = engine_->GetModulesForTesting().GetUserHistoryStorage();
+  for (const bool live : {false, true}) {
+    config_.set_use_live_conversion(live);
+    for (const bool choose : {false, true}) {
+      for (const bool enter : {false, true}) {
+        SCOPED_TRACE(absl::StrCat("live=", live, " choose=", choose,
+                                  " enter=", enter));
+        engine_->ClearUserHistory();
+        engine_->ClearUserPrediction();
+        engine_->Wait();
+        Session session(*engine_);
+        Start(session, choose ? "kyouha" : "nihonn");
+        if (choose || enter) {
+          ASSERT_TRUE(SendKey("Space", &session, &command_));
+        }
+        if (choose) {
+          const std::string first = GetComposition(command_);
+          ASSERT_TRUE(SendKey("Space", &session, &command_));
+          ASSERT_NE(GetComposition(command_), first);
+        }
+        const std::string shown = GetComposition(command_);
+        ASSERT_FALSE(shown.empty());
+        ASSERT_TRUE(history.IsEmpty());
+        const auto submit = [&] {
+          return SendCommand(commands::SessionCommand::SUBMIT, &session,
+                             &command_);
+        };
+        ASSERT_TRUE(enter ? SendKey("Enter", &session, &command_) : submit());
+        EXPECT_EQ(command_.output().result().value(), shown);
+        if (!enter) {
+          EXPECT_TRUE(history.IsEmpty());
+          if (choose) ExpectSegmentHistory("きょうは", shown, false);
+        }
+        ASSERT_TRUE(submit());
+        EXPECT_FALSE(command_.output().has_result());
+        if (enter) {
+          const auto entry = history.Lookup(choose ? "きょうは" : "にほん", shown);
+          ASSERT_TRUE(entry && !entry->removed());
+          EXPECT_EQ(entry->suggestion_freq(), 1);
+        } else {
+          EXPECT_TRUE(history.IsEmpty());
+        }
+        if (choose) ExpectSegmentHistory("きょうは", shown, enter);
+      }
+    }
+  }
+}
+
 TEST_F(FirstConvertKeyTest, UndoIdDistinguishesIdenticalCommits) {
   for (const bool live : {false, true}) {
     SCOPED_TRACE(live);
@@ -29440,29 +29515,8 @@ TEST_F(FirstConvertKeyTest, BackspaceRetainsLearningOnlyFromItsOwnField) {
             const auto entry = history.Lookup("きょうは", value);
             return entry && !entry->removed() ? entry->suggestion_freq() : 0;
           };
-          // Probe without resolving pending learning or relying on rank.
           const auto check_segment = [&](bool expected) {
-            ConversionRequest::Options options;
-            options.without_side_effects = true;
-            const auto request =
-                ConversionRequestBuilder()
-                    .SetConfig(config_)
-                    .SetOptions(options)
-                    .SetRequestType(ConversionRequest::CONVERSION)
-                    .SetKey("きょうは")
-                    .Build();
-            Segments segments;
-            ASSERT_TRUE(
-                engine_->GetConverter()->StartConversion(request, &segments));
-            ASSERT_EQ(segments.conversion_segments_size(), 1);
-            for (const auto* candidate :
-                 segments.conversion_segment(0).candidates()) {
-              if (candidate->value == value) {
-                EXPECT_EQ(candidate->segment_history_match, expected);
-                return;
-              }
-            }
-            FAIL() << "Missing candidate: " << value;
+            ExpectSegmentHistory("きょうは", value, expected);
           };
           ASSERT_EQ(frequency(), 1);
           if (choose) check_segment(true);

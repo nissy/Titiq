@@ -446,6 +446,7 @@ swiftc -O -target arm64-apple-macosx14.0 -o "$stage/vm_tool" tools/titiq_vm/vm_t
 | `window` | place of the candidate window at the edge and over a wrapped line; a mouse button held while the list changes (#238, #280) |
 | `tools` | every item of the input menu that opens a window, and the word register's first value (#292, #295) |
 | `webfocus` | a page that moves the focus, ends it, removes the field or sets its value during a composition; `ends` misses the end in a removed field |
+| `webhistory` | Safari field changes, Return and navigation during composition ([#306](https://github.com/nissy/Titiq/issues/306)). See [Safari and learning](#safari-and-learning). |
 
 `guest/uninstall.zsh` cancels the uninstaller's password sheet, then runs
 its script with `sudo` and installs again (#311). Give it the package and
@@ -454,6 +455,24 @@ the restart remain for a real Mac.
 
 [trace_nested.py](../tools/titiq_vm/trace_nested.py) counts the IMK calls
 that arrived and the events that ran inside an older run, in any trace.
+
+#### Safari and learning
+
+Run `scene-webhistory-on` and `scene-webhistory-off` in separate fresh
+guests. Each page starts with `nihonn`. Check the page title in `scene.txt`
+and the screenshot after the next word. In `trace.log`, find each
+`QAHistory-<action>` and count only events from `0 0 press nihonn` until
+just before its `-next` marker. Opening the page can trigger callbacks
+from the previous field before the first key. The second word
+is a separate explicit commit. A request to finish, an attempted write
+and a text undo ID cannot establish that either history changed.
+
+The navigation page goes from a file to a one-shot HTTP response on the
+guest’s loopback interface. Count a process swap only with evidence for the
+same tab in `navigation.txt`. A new page title by itself is insufficient.
+The standard trace does not probe private methods or report learning.
+Use the [session test](titiq_input.md#when-an-input-source-says-not-to-save)
+to check the two histories independently of the browser.
 
 ## Run tests that open windows
 

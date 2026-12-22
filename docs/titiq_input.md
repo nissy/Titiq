@@ -766,6 +766,15 @@ The regression tests supply the declaration through the session protocol.
 The standard macOS input path has not been observed supplying this flag;
 Secure Event Input is covered by its separate password-field mechanism.
 
+A page can replace the value of an active field while the IME is still
+composing. The IME can receive the same request to finish as when the
+user moves to the next field. In both cases the rule for ordinary
+`SUBMIT` above applies, even after a candidate selection. A repeat must
+produce no second result. [WebFocusSubmitKeepsBothHistoriesReadOnly](../src/session/session_test.cc)
+checks the prediction store and the selected candidate’s segment history
+against an explicit Enter in both live modes. See the
+[Safari observations](titiq_vm.md#safari-and-learning) for [#306](https://github.com/nissy/Titiq/issues/306).
+
 ### Following one operation
 
 - **Choose the policy.** In [session.cc](../src/session/session.cc),
