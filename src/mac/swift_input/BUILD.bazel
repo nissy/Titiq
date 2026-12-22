@@ -103,6 +103,7 @@ INPUT_DRIVER_SRCS = [
     "EditPhase.swift",
     "EditProof.swift",
     "Executor.swift",
+    "FollowingInput.swift",
     "HostAdapter.swift",
     "HostContext.swift",
     "InputDriver.swift",

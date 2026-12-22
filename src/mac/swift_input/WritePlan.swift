@@ -231,7 +231,7 @@ extension Core {
     // sent again, and a write planned again is not planned a third time.
     // Parts of a split, an anchored mark, a recovery and Undo stop as before.
     private func planAgain(_ plan: WritePlan, _ frame: InputContext, then next: FollowUp) -> Step? {
-        guard !plan.plannedAgain, plan.split == nil, !plan.splitMark, plan.recovery == nil,
+        guard facts.followingFrom == nil, !plan.plannedAgain, plan.split == nil, !plan.splitMark, plan.recovery == nil,
               plan.undoRollback == nil, plan.verification != .undoPreview, facts.typingTarget == nil
         else { return nil }
         switch (phase, plan.target) {
@@ -266,6 +266,7 @@ extension Core {
         let change = plan.expectedChange
         guard settle(write, outcome, change, receipt) else { return discardSession(frame) }
         if outcome == .confirmed, write.revision == revision, !plan.plannedAgain {
+            frame.following?.wrote(plan, change, in: phase)
             facts.nextModeKey = write.deferredModeKey
         }
         facts.selection = change?.selection

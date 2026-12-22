@@ -131,17 +131,25 @@ struct OvertakingKeyTests {
         #expect(document.text == "前かりう後" && document.markedText == "う", "\(rig.log)")
     }
 
-    // Another key overtakes the write that ends the text: still once.
-    @Test(arguments: [false, true])
-    func aThirdKeyStillEndsTheTextOnce(live: Bool) throws {
+    @Test(arguments: [false, true], [false, true])
+    func aThirdKeyStillEndsTheTextOnce(live: Bool, nested: Bool) throws {
         let rig = try typed(live)
-        rig.beforeWrite = { driver in
-            driver.beforeWrite = { try $0.press(.text("え"), character: "e") }
-            try driver.press(.text("う"), character: "u")
+        var second: Disposition?, third: Disposition?
+        let typeE: CoreRig.Hook = { third = try $0.press(.text("え"), character: "e") }
+        let typeU: CoreRig.Hook = { driver in
+            if nested { driver.beforeWrite = typeE }
+            second = try driver.press(.text("う"), character: "u")
+            if !nested { try typeE(driver) }
         }
+        if nested { rig.beforeWrite = typeU }
+        let first = try rig.press(.enter)
+        if !nested { try typeU(rig) }
+        #expect(first == .consumed && second == .consumed && third == .consumed)
+        #expect(rig.document.text == "前かりうえ後" && rig.document.markedText == "うえ")
+        #expect(rig.log.filter { $0 == .commit }.count == 1 && !rig.log.contains(.delegate))
+        try rig.press(.text("お"), character: "o")
         try rig.press(.enter)
-        #expect(rig.document.text == "前かりえ後" && rig.document.markedText == "え")
-        #expect(rig.writes.count == 2)
+        #expect(rig.document.text == "前かりうえお後" && rig.document.mark == nil)
     }
 
     // The place or the protection changes just before the write that ends the

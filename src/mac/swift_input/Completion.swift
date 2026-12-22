@@ -42,7 +42,13 @@ extension Core.Reduction {
         let context = call.context
         let kind = call.request.kind
         if kind.changesSession { core.facts.fallOutOfStep() }
-        if !targetValid { return core.discardSession(context) }
+        if !targetValid {
+            if core.facts.followingFrom != nil, var mark = core.phase.mark {
+                mark.anchored = true
+                core.recover(mark)
+            }
+            return core.discardSession(context)
+        }
         if let original { return approveUndo(reply, of: original, prior, context) }
         if case .testKey = kind, protection == .protected {
             core.invalidateAccess(.protected)
@@ -79,7 +85,7 @@ extension Core.Reduction {
     private func cancelled(_ call: Exchange, approving original: Committed?) -> Step {
         let context = call.context
         let kind = call.request.kind
-        if context.afterTyping != nil {
+        if context.afterTyping != nil || core.facts.followingFrom != nil {
             core.cancelTap()
             return core.finish(context)
         }
