@@ -252,7 +252,7 @@ extension Core {
                 return hold(first, rest, selection, after: "", frame)
             }
             if case .editing(let mark) = phase,
-               needsHeldPrefix(first, replacing: mark, reply: reply) {
+               needsHeldPrefix(mark, reply: reply) {
                 return hold(first, rest, selection, after: "", frame)
             }
             return beginSplit(first, rest, selection, reply, frame)
@@ -262,11 +262,11 @@ extension Core {
     // An immediate continuation cannot recover the clause if the caret
     // moves after the first write (#214, #348). Keep the edit together.
     // A zero length can also prevent proof of the prefix (#211).
-    private func needsHeldPrefix(_ first: String, replacing mark: Mark, reply: Reply) -> Bool {
+    private func needsHeldPrefix(_ mark: Mark, reply: Reply) -> Bool {
         if reply.replayKeyAfterCommit == true { return facts.splitPath == .caret }
         if TitiqSplitUsesImmediate(facts.splitPath) { return true }
-        guard let range = mark.range, facts.documentLength == 0, range.end > 0 else { return false }
-        return WritePlan.needsLength(first, at: range, replacing: mark.text)
+        guard let range = mark.range else { return false }
+        return (facts.documentLength ?? -1) < range.end
     }
 
     // A reply that continues an edit with a held prefix (#211). Nil when it

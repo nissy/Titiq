@@ -253,9 +253,17 @@ extension HostAdapter {
               plan.protection == .normal else { return .rejected }
         // This ends by comparing the caret with the destination itself. Another
         // observation could only show that two reports agree.
-        let status = verifyCommit(client, range: prefix.range, text: prefix.text, selection: span,
-                                  documentLength: anchor.documentLength, forRemainder: true,
-                                  splitOrigin: plan.splitOrigin, current: current)
+        func verify() -> MarkStatus {
+            verifyCommit(client, range: prefix.range, text: prefix.text, selection: span,
+                         documentLength: anchor.documentLength, forRemainder: true,
+                         splitOrigin: plan.splitOrigin, current: current)
+        }
+        // Only this synchronous continuation can know that an unavailable
+        // result was a transient caret failure. Never retry a write (#252).
+        var status = verify()
+        if status == .unavailable, plan.splitOrigin != .unknown, anchor.documentLength != nil, current() {
+            status = verify()
+        }
         guard current() else { return .rejected }
         switch status {
         case .current: return .observed(.normal(mark: .unavailable, selection: .value(span)))
@@ -306,7 +314,7 @@ extension HostAdapter {
             return Self.rollbackDestination(plan, client: client, current: current)
         }
         if plan.verification == .continuing {
-            return Self.continuingDestination(plan, client: client, current: current)
+            return continuingDestination(plan, client: client, current: current)
         }
         return observedDestination(plan, client: client, current: current)
     }
@@ -328,10 +336,11 @@ extension HostAdapter {
 
     // Ordinary typing over a mark that is not reported as ended. A hidden or
     // failed report does not stop it: some fields answer so while they type.
-    private static func continuingDestination(_ plan: WritePlan, client: AnyObject,
-                                              current: () -> Bool) -> Observation? {
-        let reported = mark(in: client)
-        guard current(), !EditProof.noMark(reported) else { return nil }
+    private func continuingDestination(_ plan: WritePlan, client: AnyObject,
+                                       current: () -> Bool) -> Observation? {
+        let reported = Self.mark(in: client)
+        guard current(), !EditProof.noMark(reported),
+              permitsContinuation(plan, reported, client, current) else { return nil }
         return plan.protection == .protected ? .protected(mark: reported)
             : .normal(mark: reported, selection: .unavailable)
     }

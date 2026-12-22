@@ -638,6 +638,12 @@ macOS は直入力と半角英数を同じ識別子で呼び、`IMKController` �
 Swift は保護中も復旧に必要な[中断記録](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L1757-L1767)に限り、入力先に結び付けて開始位置・IME が表示した文字・元の範囲の照合情報を残す。
 この記録のためにアプリの本文や選択を取得しない。[Client の打鍵の保持・再送](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/client/client_test.cc#L1840-L1868)と[学習の保存制限](titiq_input.md#when-an-input-source-says-not-to-save)は別に検査する。
 
+### 入力中に下線の範囲が変わったとき
+
+通常の打鍵では、[下線の範囲](../src/mac/swift_input/MarkContinuity.swift)を操作開始時と書き込み直前に比較する。下線の始点が同じで長さの報告が遅れるときは、報告が遅れている間に同じ入力で表示した現在より短い長さと一致し、取得できた選択が直前の表示に合うことを確かめる。開始時か書き込み直前に報告が追いついたら、それ以前の長さは使わない。削除前の長い下線は隣の本文を含み得るため、遅延とみなさない。カーソル位置を始点として返す欄もある。前に文字が挿入された場合は、同じ長さの下線と選択位置と文書末尾がそろって移動した場合に限り、操作開始時に位置を合わせる。移動前の位置を確定取り消しに使わない。
+
+範囲が矛盾する場合は、アプリにもその打鍵を渡さず本文を保つ。打ち直しが必要になることがある。いったん矛盾を検出したら、その後に範囲が不明になっても元の下線の範囲または終了を確認するまで再開しない。保護中は本文や選択を照会しない。範囲を取得できない場合や、実際の変更と遅れて届く報告が同じ値になる場合は区別できない。[#264](https://github.com/nissy/Titiq/issues/264) の[模型での試験](../src/mac/swift_input/tests/MovingMarkTests.swift)と実アプリの確認を分ける。
+
 ### 反映中の再入
 
 `Core` は外側と内側の操作を区別し、[キーの入口](https://github.com/nissy/Titiq/blob/1c4a350f674c69c24507f8bfa02efb18592bdbdf/src/mac/mozc_imk_input_controller.mm#L3000-L3064)と同じ順で判定する。無効な入力先からの打鍵はアプリへ返す。有効な欄では次の順に扱う。

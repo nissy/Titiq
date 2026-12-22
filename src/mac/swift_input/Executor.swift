@@ -197,9 +197,9 @@ final class Executor<Host: ExecutorHost> {
             return call(request, sender, key)
         case .write(let plan):
             let outcome = adapter.apply(plan, to: sender, current: { valid(plan.token) },
-                                        issue: {
+                                        issue: { before in
                 guard valid(plan.token), self.matches(adapter, sender, plan.token) else { return .rejected }
-                return self.core.issuePermit(plan)
+                return self.core.issuePermit(plan, before: before)
             })
             return .completed(plan.token, .wrote(plan.ordinal, outcome))
         case .present(let token, let presentation):

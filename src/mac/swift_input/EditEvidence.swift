@@ -18,6 +18,8 @@ struct Conversion {
 // #360). When it is renewed is the state lint's (EditState.renewEvidence).
 @MainActor
 final class EditEvidence {
+    var shiftedMark = false
+    var reportedLength: Int?
     var followingFrom: FollowingInput?
     // Two facts with different lifetimes (#257). `privacy` decides what may
     // be read, sent or learnt: once the operation met protection it stays
