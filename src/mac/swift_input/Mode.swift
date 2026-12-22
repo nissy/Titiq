@@ -56,6 +56,23 @@ extension Core {
         return awaitHost(frame, then: next) { (.presenting, .present(frame.token, modes.present())) }
     }
 
+    // The pair was pressed during the previous write. A change in either
+    // direction must invalidate it even though the toggle has its own key.
+    func observeKanaPair(_ frame: InputContext, under protection: Protection) -> Step {
+        observeAccess(protection)
+        facts.doubleTap = true
+        return observe(frame)
+    }
+
+    func routeKana(_ frame: InputContext) -> Step {
+        if facts.doubleTap {
+            guard continues(frame), phase.isEditing, !facts.invalidated else { return finish(frame) }
+            return reedit(frame)
+        }
+        tap(.kana, frame)
+        return switchMode(.hiragana, frame)
+    }
+
     func switchMode(_ target: InputMode, _ frame: InputContext) -> Step {
         facts.modeTarget = target
         guard mode != target else {
