@@ -90,10 +90,10 @@ extension Core {
         }
         if hasRemainder { return resumeRemainder(frame) }
 
-        guard let mark = phase.mark else { return route(frame) }
+        guard let mark = phase.mark else { return routeAfterObservation(reported, frame) }
         if case .recovering = phase {
             guard active, facts.splitPath != .blocked else { return finish(frame) }
-            return finishInterruptedMark(mark, frame, then: next)
+            return finishInterruptedMark(mark, frame, report: reported, then: next)
         }
         return continueMark(mark, reported, frame)
     }
@@ -260,11 +260,12 @@ extension Core {
         return finishInterruptedMark(mark, frame)
     }
 
-    private func finishInterruptedMark(_ mark: Mark, _ frame: InputContext, then next: FollowUp = .finish) -> Step {
+    private func finishInterruptedMark(_ mark: Mark, _ frame: InputContext, report: ObservedRange = .unavailable,
+                                       then next: FollowUp = .finish) -> Step {
         let query = RecoveryQuery(mark: mark, protection: facts.protection, selection: facts.selection,
                                   interrupted: !facts.restoring,
                                   typing: !facts.restoring && mode != .direct && frame.isTyping,
-                                  replacing: frame.isReplacing)
+                                  replacing: frame.isReplacing, initialReport: report)
         return awaitHost(frame, then: next) { (.recovery, .recover(frame.token, query)) }
     }
 
@@ -277,9 +278,7 @@ extension Core {
             guard endMark(report, for: old) else { return finish(frame) }
             return finishedLocalMark(frame, inserted: false)
         case .typing(let target):
-            facts.selection = target.range
-            facts.typingTarget = target
-            return route(frame)
+            return typeOutside(old, at: target, frame)
         case .endProtected(let span):
             guard let end = DocumentRange(location: span.end, length: 0) else { return finish(frame) }
             return finishClientMark("", at: .selection(end), proof: .endProtected(span), frame)

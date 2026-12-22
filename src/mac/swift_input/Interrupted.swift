@@ -19,6 +19,7 @@ struct RecoveryQuery: Sendable {
     let typing: Bool
     // The key replaces the mark or the selection by itself.
     let replacing: Bool
+    let initialReport: ObservedRange
 }
 
 // The text a recovery write replaces, as it was last read. The application
@@ -110,6 +111,10 @@ extension HostAdapter {
         guard query.mark.unplaced == .once else { return .unresolved }
         let protected = query.protection == .protected
         if case .value(let span) = report {
+            // After protection ends, do not implicitly finish at a
+            // different selection just because the length still matches.
+            if query.interrupted, query.typing, let selection = query.selection,
+               selection.location < span.location || selection.end > span.end { return .interrupted }
             guard span.length == query.mark.text.utf16.count,
                   !query.interrupted || query.replacing else { return .unresolved }
         } else if protected || query.interrupted || (query.selection?.length ?? 0) > 0 {
@@ -125,30 +130,26 @@ extension HostAdapter {
         func valid() -> Bool { current() && protection == query.protection }
         guard valid() else { return .interrupted }
         let unplaced = query.mark.unplaced != .never
-        if unplaced || query.protection == .protected {
-            let report = Self.mark(in: client)
-            guard valid() else { return .interrupted }
-            return unplaced ? Self.finishUnplaced(report, query: query)
-                : Self.resolveProtectedMark(report, query: query)
-        }
-        let result = finishInterruptedMark(query, client: client, current: valid)
+        let needsReport = unplaced || query.protection == .protected || query.interrupted
+        let report = needsReport ? Self.mark(in: client) : .unavailable
         guard valid() else { return .interrupted }
-        if case .unresolved = result, query.typing, capabilities.contains(.selectedRange) {
-            if let target = Self.newTypingTarget(query, client: client, current: valid) { return .typing(target) }
-            if !valid() { return .interrupted }
-        }
-        return result
+        // An interrupted key cannot rely on a mark that disappeared from
+        // view, including one that had no known origin under protection.
+        if query.typing, case .value(let first) = query.initialReport,
+           first.length > 0, report != query.initialReport, !EditProof.noMark(report) { return .interrupted }
+        if unplaced { return Self.finishUnplaced(report, query: query) }
+        if query.protection == .protected { return Self.resolveProtectedMark(report, query: query) }
+        let result = finishInterruptedMark(query, report, client: client, current: valid)
+        guard valid() else { return .interrupted }
+        guard case .unresolved = result, query.typing else { return result }
+        return separateTarget(query, report, client: client, current: valid)
     }
 
-    // finishInterruptedMark and finishUnrestoredComposition share the span
-    // checks, but only the latter can rely on an uninterrupted host edit.
-    private func finishInterruptedMark(_ query: RecoveryQuery, client: AnyObject,
-                                       current: () -> Bool) -> RecoveryResult {
+    private func finishInterruptedMark(_ query: RecoveryQuery, _ report: ObservedRange,
+                                       client: AnyObject, current: () -> Bool) -> RecoveryResult {
         let old = query.mark
         let canSelect = capabilities.contains(.selectedRange)
         if query.interrupted {
-            let report = Self.mark(in: client)
-            guard current() else { return .interrupted }
             if EditProof.noMark(report) { return .ended(report) }
             guard case .value = report, canSelect else { return .unresolved }
         }

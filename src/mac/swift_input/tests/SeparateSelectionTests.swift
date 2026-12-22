@@ -19,24 +19,25 @@ struct SeparateSelectionTests {
     enum Host: CaseIterable {
         case select, end, inside, secure, noSelection, noText, unsupported
         case moved, rewritten, newMark, changeBeforeSend, changeDuringCheck, lostSupport, reactivate
-        case oldMark, oldMarkAtEnd, oldMarkMoves, markEnded, otherMark, endReport
+        case markEnded, otherMark, endReport, visibleWithoutText, visibleWithoutReplacement
 
         var fate: Fate {
             switch self {
-            case .select, .end, .oldMark, .oldMarkAtEnd, .endReport: .applied
+            case .select, .end: .applied
             case .moved, .rewritten, .newMark, .changeDuringCheck, .lostSupport, .reactivate,
-                 .oldMarkMoves, .markEnded: .stale
+                 .markEnded: .stale
             case .changeBeforeSend: .unsent
-            case .inside, .secure, .noSelection, .noText, .unsupported, .otherMark: .refused
+            case .endReport, .otherMark, .visibleWithoutText, .visibleWithoutReplacement: .blocked
+            case .inside, .secure, .noSelection, .noText, .unsupported: .refused
             }
         }
     }
 
     // What becomes of the first key. applied: typed over the selection. stale:
-    // its reply came after a change, so nothing is written. unsent: the change
-    // came first, and the converter was not asked. refused: the selection is
-    // no proven place; the key is the application's.
-    enum Fate { case applied, stale, unsent, refused }
+    // its reply came after a change, so nothing is written. unsent: the key
+    // was consumed before conversion. blocked: delegation could replace a
+    // visible mark. refused: the key is the application's.
+    enum Fate { case applied, stale, unsent, blocked, refused }
 
     // The field the user comes back to: the old mark "きょう" (1..<4) may
     // still stand, and the selection is somewhere else.
@@ -53,7 +54,7 @@ struct SeparateSelectionTests {
             self.doc = doc
             selected = switch host {
             case .inside: 2..<2
-            case .end, .oldMarkAtEnd: 5..<5
+            case .end: 5..<5
             default: 4..<5
             }
             priorMark = !marked ? nil : host == .otherMark ? 4..<5 : doc.mark
@@ -61,14 +62,14 @@ struct SeparateSelectionTests {
             doc.selection = selected
             doc.secure = host == .secure
             switch host {
-            case .oldMark, .oldMarkAtEnd, .oldMarkMoves, .otherMark: break
+            case .otherMark, .visibleWithoutText, .visibleWithoutReplacement: break
             case .endReport: doc.reportedMark = .reportedMark(location: 4, length: 3)
             default: doc.reportedMark = .unavailable
             }
             switch host {
             case .noSelection: doc.reportedSelection = .unavailable
-            case .noText: doc.readable = false
-            case .unsupported: doc.capabilities.remove(.explicitReplacement)
+            case .noText, .visibleWithoutText: doc.readable = false
+            case .unsupported, .visibleWithoutReplacement: doc.capabilities.remove(.explicitReplacement)
             default: break
             }
         }
@@ -91,7 +92,7 @@ struct SeparateSelectionTests {
             case .lostSupport: doc.capabilities.remove(.explicitReplacement)
             case .reactivate: try rig.activate(doc)
             case .markEnded: doc.reportedMark = nil
-            case .newMark, .oldMarkMoves:
+            case .newMark:
                 doc.reportedMark = nil
                 doc.mark = selected
             default: break
@@ -111,7 +112,7 @@ struct SeparateSelectionTests {
             #expect(rig.writes.isEmpty)
             let changed = host == .changeBeforeSend || host == .changeDuringCheck
             #expect(doc.text == (host == .rewritten || changed ? "前きょう新" : "前きょう後"))
-            #expect(doc.mark == (host == .newMark || host == .oldMarkMoves ? selected : priorMark))
+            #expect(doc.mark == (host == .newMark ? selected : priorMark))
             #expect(doc.selection == (host == .moved || changed ? 5..<5 : selected))
         }
     }
@@ -136,7 +137,14 @@ struct SeparateSelectionTests {
             rig.duringSend = { try field.changeDuringSend($0) }
             let fate = host.fate
             let sent = fate == .applied || fate == .stale
-            let answer = try rig.drive(.key(rig.owner, .character), reply: sent ? scriptedReply("い") : nil, then: nil)
+            let answer: Disposition?
+            if fate == .blocked {
+                doc.ignoresReplacement = true
+                answer = try rig.key(.character, character: "i")
+                #expect(!rig.log.contains(.delegate))
+            } else {
+                answer = try rig.drive(.key(rig.owner, .character), reply: sent ? scriptedReply("い") : nil, then: nil)
+            }
             #expect(answer == (fate == .refused ? .passThrough : .consumed))
             #expect(rig.log.filter { $0 == .reset }.count == (fate == .stale ? 2 : 1))
             #expect(rig.log.filter { $0 == .key }.count == (sent ? 1 : 0))
@@ -147,6 +155,188 @@ struct SeparateSelectionTests {
                 #expect(doc.textReads == body)
             }
         }
+    }
+}
+
+// An application can ignore the replacement range and replace its mark
+// even when the selection is elsewhere (#284). Exercise actual delegation.
+extension SeparateSelectionTests {
+    private func returningToOldMark(live: Bool, ignores: Bool, selection: Range<Int>) throws -> CoreRig {
+        let rig = try CoreRig(live: live)
+        let doc = rig.document
+        try rig.key(.character, scriptedReply("きょう", live: live))
+        try rig.deactivate()
+        doc.selection = selection
+        doc.ignoresReplacement = ignores
+        rig.clearLog()
+        try rig.activate(doc)
+        try #require(doc.mark == 1..<4 && doc.selection == selection)
+        return rig
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func endingOldMarkMovesTheSelection(live: Bool, ignores: Bool) throws {
+        for selected in [4..<5, 5..<5] {
+            let rig = try returningToOldMark(live: live, ignores: ignores, selection: selected)
+            let doc = rig.document
+            let answer = try rig.key(.character, character: "i")
+            #expect(answer == .consumed)
+            #expect(!rig.log.contains(.delegate) && !rig.log.contains(.key))
+            #expect(rig.log.filter { $0 == .commit }.count == 1)
+            #expect(doc.text == "前きょう後" && doc.mark == nil && doc.selection == 4..<4)
+            doc.selection = selected
+            try typeAndCommit(rig, live: live, selected: selected)
+        }
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func endingOldMarkKeepsTheSelection(live: Bool, ignores: Bool) throws {
+        for selected in [4..<5, 5..<5] {
+            let rig = try returningToOldMark(live: live, ignores: ignores, selection: selected)
+            rig.afterWrite = { driver in
+                try #require(driver.document.mark == nil && driver.document.text == "前きょう後")
+                try #require(!driver.log.contains(.key))
+                driver.document.selection = selected
+            }
+            try typeAndCommit(rig, live: live, selected: selected)
+            #expect(rig.log.filter { $0 == .commit }.count == 2)
+        }
+    }
+
+    private func typeAndCommit(_ rig: CoreRig, live: Bool, selected: Range<Int>) throws {
+        let doc = rig.document
+        let prefix = selected.isEmpty ? "前きょう後" : "前きょう"
+        let answer = try rig.key(.character, scriptedReply("い", live: live), character: "i")
+        #expect(answer == .consumed && !rig.log.contains(.delegate))
+        #expect(rig.log.filter { $0 == .key }.count == 1)
+        #expect(doc.text == prefix + "い" && doc.markedText == "い")
+        try rig.key(.character, scriptedReply("いう", live: live), character: "u")
+        #expect(doc.text == prefix + "いう" && doc.markedText == "いう")
+        try rig.key(.return, scriptedReply(commit: "いう", live: live))
+        #expect(doc.text == prefix + "いう" && doc.mark == nil)
+        #expect(!rig.log.contains(.delegate))
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func oldMarkMovesDuringConversion(live: Bool, ignores: Bool) throws {
+        let rig = try returningToOldMark(live: live, ignores: ignores, selection: 4..<5)
+        rig.afterWrite = { $0.document.selection = 4..<5 }
+        rig.duringSend = { driver in
+            try #require(driver.log.last == .key)
+            driver.document.mark = 4..<5
+        }
+        let answer = try rig.key(.character, scriptedReply("い", live: live), character: "i")
+        #expect(answer == .consumed)
+        #expect(rig.log.filter { $0 == .commit }.count == 1)
+        #expect(!rig.log.contains(.mark) && !rig.log.contains(.delegate))
+        #expect(rig.document.text == "前きょう後" && rig.document.mark == 4..<5)
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func oldMarkWithDifferentTextIsNotOurs(live: Bool, ignores: Bool) throws {
+        let rig = try returningToOldMark(live: live, ignores: ignores, selection: 4..<5)
+        let doc = rig.document
+        try doc.replace("あした", cursor: 3..<3)
+        doc.selection = 4..<5
+        let answer = try rig.key(.character, character: "i")
+        #expect(answer == .consumed)
+        #expect(!rig.log.contains(.key) && !rig.log.contains(.delegate))
+        #expect(rig.writes.isEmpty)
+        #expect(doc.text == "前あした後" && doc.mark == 1..<4 && doc.selection == 4..<5)
+    }
+}
+
+extension SeparateSelectionTests {
+    @Test(arguments: [false, true], [false, true])
+    func protectionEndsBeforeTheSelectionMovesOutside(live: Bool, ignores: Bool) throws {
+        let rig = try CoreRig(live: live)
+        let doc = rig.document
+        try rig.key(.character, scriptedReply("きょ", live: live))
+        try #require(doc.mark == 1..<3)
+        let reads = (doc.selectedRangeReads, doc.textReads)
+        doc.secure = true
+        try rig.key(.character, scriptedReply("きょう", live: live), character: "u")
+        try #require(doc.mark == 1..<4 && doc.text == "前きょう後")
+        try #require(rig.requests.last?.context.text == .protected)
+        #expect(doc.selectedRangeReads == reads.0 && doc.textReads == reads.1)
+        doc.secure = false
+        try rig.deactivate()
+        doc.selection = 4..<5
+        doc.ignoresReplacement = ignores
+        rig.clearLog()
+        try rig.activate(doc)
+        let answer = try rig.key(.character, character: "i")
+        #expect(answer == .consumed && !rig.log.contains(.delegate))
+        #expect(!rig.log.contains(.key) && rig.writes.isEmpty)
+        #expect(doc.text == "前きょう後" && doc.mark == 1..<4 && doc.selection == 4..<5)
+        #expect(doc.protectedReads == 0)
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func protectionStartsJustAfterEndingTheOldMark(live: Bool, ignores: Bool) throws {
+        let rig = try returningToOldMark(live: live, ignores: ignores, selection: 4..<5)
+        let doc = rig.document
+        var reads: (selection: Int, text: Int)?
+        rig.afterWrite = { driver in
+            try #require(driver.document.mark == nil && driver.document.text == "前きょう後")
+            driver.document.selection = 4..<5
+            reads = (driver.document.selectedRangeReads, driver.document.textReads)
+            driver.document.secure = true
+        }
+        let answer = try rig.key(.character, character: "i")
+        let before = try #require(reads)
+        #expect(answer == .consumed && !rig.log.contains(.delegate))
+        #expect(!rig.log.contains(.key) && rig.writes.count == 1)
+        #expect(doc.text == "前きょう後" && doc.mark == nil && doc.selection == 4..<5)
+        #expect(doc.selectedRangeReads == before.selection && doc.textReads == before.text)
+        #expect(doc.protectedReads == 0)
+    }
+}
+
+extension SeparateSelectionTests {
+    @Test(arguments: [false, true], [false, true])
+    func visibleMarkDoesNotPermitDelegationWithoutSelectionAccess(live: Bool, ignores: Bool) throws {
+        let doc = FakeDocument()
+        doc.capabilities.remove(.selectedRange)
+        let rig = try CoreRig(doc, live: live)
+        try rig.key(.character, scriptedReply("きょう", live: live))
+        try rig.deactivate()
+        doc.selection = 4..<5
+        doc.ignoresReplacement = ignores
+        rig.clearLog()
+        try rig.activate(doc)
+        try #require(doc.mark == 1..<4 && !rig.core.capabilities.contains(.selectedRange))
+        try checkBlockedCharacter(rig)
+        #expect(doc.selectedRangeReads == 0 && doc.selectionReads == 0)
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func oldMarkBecomesHiddenDuringTheSelectionQuery(live: Bool, ignores: Bool) throws {
+        let rig = try returningToOldMark(live: live, ignores: ignores, selection: 4..<5)
+        let doc = rig.document
+        var hidden = false
+        defer {
+            doc.onMarkRead = nil
+            doc.onSelectedRangeRead = nil
+        }
+        doc.onMarkRead = { [unowned doc] in
+            doc.onMarkRead = nil
+            doc.onSelectedRangeRead = { [unowned doc] in
+                doc.onSelectedRangeRead = nil
+                doc.reportedMark = .unavailable
+                hidden = true
+            }
+        }
+        try checkBlockedCharacter(rig)
+        #expect(hidden)
+    }
+
+    private func checkBlockedCharacter(_ rig: CoreRig) throws {
+        let doc = rig.document
+        let answer = try rig.key(.character, character: "i")
+        #expect(answer == .consumed && !rig.log.contains(.delegate))
+        #expect(!rig.log.contains(.key) && rig.writes.isEmpty)
+        #expect(doc.text == "前きょう後" && doc.mark == 1..<4 && doc.selection == 4..<5)
     }
 }
 

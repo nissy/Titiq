@@ -608,6 +608,20 @@ that query. AppKit exposes separate reads and writes, so a change after the
 last observation cannot be ruled out. The nested key sequence remains
 unconfirmed in real applications.
 
+**A new character outside an interrupted mark ([#284](https://github.com/nissy/Titiq/issues/284)).**
+In Swift, when the application still reports the old mark and a separate
+selection, check the original range and spelling before committing it
+unchanged. Never assume the client respects a replacement range. Convert
+the new character only after the mark ends and the destination still
+matches. Recheck before writing. If either check fails, consume the key
+and allow retyping. A visible mark also rules out delegation when the
+selection cannot be queried or the mark stops answering during the check.
+After protection ends, an outside selection cannot authorize an implicit
+commit of the protected spelling. Do not read protected text. The separate-selection
+path for an unavailable mark report remains unchanged. A hidden mark in
+a field that ignores replacement ranges is still a limitation.
+See [the two live modes](../src/mac/swift_input/tests/SeparateSelectionTests.swift).
+
 ### Reconnecting during input
 
 | Before disconnection | Recovery before handling the next key | Regression tests |

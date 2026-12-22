@@ -55,7 +55,7 @@ final class PlannedWrite {
                 return true
             }
             let held = HeldText(range: range, text: mark.text, knownLength: mark.knownLength)
-            interruption = .type(SplitTyping(held: held, target: selection, literal: literal))
+            interruption = .type(SplitTyping(held: held, target: selection, input: .literal(literal)))
         }
         return true
     }
