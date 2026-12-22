@@ -374,6 +374,7 @@ swift_test(
         "tests/ContextQueryTests.swift",
         "tests/ContractTests.swift",
         "tests/CoreTests.swift",
+        "tests/DeferredEisuTests.swift",
         "tests/EditFixtures.swift",
         "tests/EditProofTests.swift",
         "tests/EditStageTests.swift",

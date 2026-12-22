@@ -37,6 +37,40 @@ final class ModeRecord {
     }
 }
 
+// Only presses made before the same continuing mark. Kana needs a
+// separate action only for a pair. Eisu must switch before its second tap.
+enum DeferredModeKey {
+    case kanaPair(UInt64)
+    enum Following {
+        case kana(UInt64)
+        case eisu(UInt64, third: UInt64?)
+    }
+
+    case eisu(UInt64, second: Following?)
+    case returnToKana(UInt64)
+    case eisuPair(UInt64)
+
+    // Do not replace the pending mark or the mode request. The same
+    // physical sequence may span both operations.
+    mutating func append(_ key: KeyKind, at time: UInt64) -> Bool {
+        guard case .eisu(let first, let second) = self else { return false }
+        switch (key, second) {
+        case (.kana, nil): self = .eisu(first, second: .kana(time))
+        case (.eisu, nil): self = .eisu(first, second: .eisu(time, third: nil))
+        case (.eisu, .eisu(let next, nil)): self = .eisu(first, second: .eisu(next, third: time))
+        default: return false
+        }
+        return true
+    }
+
+    var press: (KeyKind, UInt64) {
+        switch self {
+        case .kanaPair(let time), .returnToKana(let time): return (.kana, time)
+        case .eisu(let time, _), .eisuPair(let time): return (.eisu, time)
+        }
+    }
+}
+
 extension Core {
     var mode: InputMode {
         get { modes.current }
@@ -56,21 +90,63 @@ extension Core {
         return awaitHost(frame, then: next) { (.presenting, .present(frame.token, modes.present())) }
     }
 
-    // The pair was pressed during the previous write. A change in either
-    // direction must invalidate it even though the toggle has its own key.
-    func observeKanaPair(_ frame: InputContext, under protection: Protection) -> Step {
-        observeAccess(protection)
-        facts.doubleTap = true
-        return observe(frame)
+    func routeModeKey(_ key: KeyKind, _ frame: InputContext) -> Step {
+        if let deferred = frame.afterTyping {
+            guard continues(frame), case .editing(let mark) = phase,
+                  !mark.anchored, !facts.invalidated else { return finish(frame) }
+            return resumeModeKey(deferred, frame)
+        }
+        tap(key, frame)
+        if key == .kana { return switchMode(.hiragana, frame) }
+        if facts.doubleTap { return send(.commitRaw, frame) }
+        return switchMode(phase.mark == nil ? .direct : .halfASCII, frame)
     }
 
-    func routeKana(_ frame: InputContext) -> Step {
-        if facts.doubleTap {
-            guard continues(frame), phase.isEditing, !facts.invalidated else { return finish(frame) }
-            return reedit(frame)
+    private func resumeModeKey(_ key: DeferredModeKey, _ frame: InputContext) -> Step {
+        switch key {
+        case .kanaPair: return reedit(frame)
+        case .returnToKana:
+            tap(.kana, frame)
+            return switchMode(.hiragana, frame)
+        case .eisu: return switchMode(.halfASCII, frame)
+        case .eisuPair:
+            facts.doubleTap = true
+            return send(.commitRaw, frame)
         }
-        tap(.kana, frame)
-        return switchMode(.hiragana, frame)
+    }
+
+    // The host can change protection or invalidate the edit while
+    // preparing the request, after the mode key has been observed.
+    func allowsDeferredEisu(_ call: Exchange, _ request: Request) -> Bool {
+        guard call.context.afterTyping != nil else { return true }
+        switch request.kind {
+        case .mode, .commitRaw:
+            return continues(call.context) && !facts.invalidated && request.context.text == call.request.context.text
+        default: return true
+        }
+    }
+
+    // A second Eisu press can only follow the successful mode request.
+    func resumeEisu(_ frame: InputContext, switched: Bool) {
+        guard case .eisu(let first, let second) = frame.afterTyping,
+              switched, continues(frame), !facts.invalidated else { return }
+        // Count both presses before observing again. A cancelled second
+        // observation must never let a third press reuse the first.
+        _ = tap(.eisu, at: first)
+        switch second {
+        case nil: break
+        case .kana(let time):
+            cancelTap()
+            facts.nextModeKey = .returnToKana(time)
+        case .eisu(let time, let third):
+            // A pair ends composition in direct mode. A further Eisu
+            // press keeps that mode; it cannot commit the reading twice.
+            if tap(.eisu, at: time) {
+                facts.nextModeKey = .eisuPair(time)
+            } else if let third, tap(.eisu, at: third) {
+                facts.nextModeKey = .eisuPair(third)
+            }
+        }
     }
 
     func switchMode(_ target: InputMode, _ frame: InputContext) -> Step {

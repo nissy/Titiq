@@ -154,7 +154,7 @@ extension Core.Reduction {
             return .finish(.passThrough)
         }
         if !admission.blocksServer && core.hasRemainder { return .finish(.consumed) }
-        if key == .kana, core.mode == .hiragana, keepTypingForKana(at: now) {
+        if key == .kana || key == .eisu, core.mode == .hiragana, keepTyping(for: key, at: now) {
             return .finish(.consumed)
         }
         let unwritten = admission.unwritten(key)

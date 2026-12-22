@@ -79,6 +79,10 @@ extension Core.Reduction {
     private func cancelled(_ call: Exchange, approving original: Committed?) -> Step {
         let context = call.context
         let kind = call.request.kind
+        if context.afterTyping != nil {
+            core.cancelTap()
+            return core.finish(context)
+        }
         if let original { return core.rollback(context, original, disconnected: true) }
         if core.facts.initialCaret != nil, case .key = kind { return core.discardSession(context) }
         if case .delegateRemainder = call.next { return core.finish(context) }

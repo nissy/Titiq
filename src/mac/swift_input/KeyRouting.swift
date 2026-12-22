@@ -74,12 +74,7 @@ extension Core {
         if let selected = facts.selected { return compare(selected, frame) }
         switch key {
         case .unmapped: return delegate(frame)
-        case .kana:
-            return routeKana(frame)
-        case .eisu:
-            tap(key, frame)
-            if facts.doubleTap { return send(.commitRaw, frame) }
-            return switchMode(phase.mark == nil ? .direct : .halfASCII, frame)
+        case .kana, .eisu: return routeModeKey(key, frame)
         case .backslash:
             if mode == .direct && settings.yenAsBackslash {
                 // The converter never sees this character.
@@ -170,6 +165,7 @@ extension Core {
         if reply.error == .restoreFailed && phase.mark != nil { return restoreFailed(frame) }
         switch answer {
         case .mode(let target):
+            resumeEisu(frame, switched: succeeded && reply.consumed != false)
             mode = target
             return showMode(frame)
         case .turnOff: mode = .direct
