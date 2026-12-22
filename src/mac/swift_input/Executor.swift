@@ -188,8 +188,12 @@ final class Executor<Host: ExecutorHost> {
         func valid() -> Bool { current(token, sender) }
         let observation = adapter.observe(sender, current: valid)
         // The caret can still become readable in the check before a write.
-        if case .normal(_, let caret) = observation, caret != .forbidden, valid(), !core.checkingInitialDelegation {
-            core.observeLength(adapter.documentLength(sender, current: valid), for: token)
+        if case .normal(_, let caret) = observation, caret != .forbidden, valid(), !core.checkingDelegation {
+            switch adapter.documentLength(sender, current: valid) {
+            case .forbidden: return .completed(token, .host(.observed(.changed)))
+            case .value(let length): core.observeLength(length, for: token)
+            case .absent, .unavailable: core.observeLength(nil, for: token)
+            }
         }
         return .completed(token, .host(.observed(observation)))
     }

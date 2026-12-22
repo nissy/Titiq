@@ -329,27 +329,30 @@ extension InitialCharacterTests {
         try checkFreshTyping(rig)
     }
 
-    // The protection check immediately after the context read sees secure
-    // input. By the time the target is checked again, protection has ended.
-    @Test(arguments: [false, true])
-    func transientProtectionWhileReadingContextStopsContinuation(live: Bool) throws {
+    // Only the probe just after the length or context read sees protection.
+    @Test(arguments: [false, true], [false, true])
+    func transientProtectionStopsContinuation(live: Bool, afterLength: Bool) throws {
         let rig = try CoreRig(live: live)
         var protectedOnce = false
         rig.beforeWrite = { driver in
-            driver.beforeSend = { inner in
-                inner.document.onTextRead = { [unowned inner] in
-                    inner.document.onTextRead = nil
-                    inner.protectionProbe = { [unowned inner] in
-                        inner.protectionProbe = nil
-                        protectedOnce = true
-                        return true
-                    }
+            let arm = { [unowned driver] in
+                driver.document.onTextRead = nil
+                driver.protectionProbe = { [unowned driver] in
+                    driver.protectionProbe = nil
+                    protectedOnce = true
+                    return true
                 }
+            }
+            if afterLength {
+                driver.duringObservation = { _ in arm() }
+            } else {
+                driver.beforeSend = { $0.document.onTextRead = arm }
             }
             try driver.press(.text("い"), character: "i")
         }
         try rig.press(.text("か"), character: "k")
         try #require(protectedOnce)
+        if afterLength { #expect(rig.document.text == "前い後" && rig.document.markedText == "い") }
         #expect(rig.document.protectedReads == 0)
         try checkFreshTyping(rig)
     }

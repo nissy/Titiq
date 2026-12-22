@@ -151,3 +151,49 @@ extension SplitReentryTests {
         #expect(rig.log.filter { $0 == .key }.count == 1)
     }
 }
+
+extension InitialCharacterTests {
+    // Inject a split reply before the first mark appears. The next key
+    // uses the session's actual remaining reading, not a scripted reply.
+    enum SplitTarget: CaseIterable { case same, moved, protected }
+
+    @Test(arguments: [false, true], SplitTarget.allCases)
+    func splitReplyRequiresTheOriginalCaret(live: Bool, target: SplitTarget) throws {
+        let rig = try CoreRig(live: live)
+        let doc = rig.document
+        var sent = false
+        rig.beforeWrite = { driver in
+            driver.duringSend = { _ in
+                sent = true
+                switch target {
+                case .same: break
+                case .moved: doc.selection = 2..<2
+                case .protected: doc.secure = true
+                }
+            }
+            let reply = scriptedReply("い", commit: "か", live: live)
+            let answer = try driver.key(.character, reply, character: "i")
+            #expect(answer == .consumed)
+        }
+        let outer = try rig.press(.text("か"), character: "k")
+        try #require(sent && outer == .consumed)
+        if target == .same {
+            #expect(doc.text == "前かい後" && doc.mark == 1..<3 && rig.writes.count == 1)
+            #expect(rig.core.phase.mark?.heldText == "か" && rig.session.reading == "い")
+        } else {
+            #expect(doc.text == "前後" && doc.mark == nil && rig.writes.isEmpty)
+            #expect(doc.protectedReads == 0 && !rig.core.hasRemainder)
+            doc.secure = false
+        }
+        try rig.press(.text("う"), character: "u")
+        let text = target == .same ? "前かいう後" : (target == .moved ? "前後う" : "前う後")
+        #expect(doc.text == text && doc.markedText == (target == .same ? "かいう" : "う"))
+        if target == .same {
+            #expect(rig.core.phase.mark?.heldText == "か" && rig.session.reading == "いう")
+        }
+        rig.clearLog()
+        try rig.press(.enter)
+        #expect(doc.text == text && doc.mark == nil && rig.session.reading.isEmpty)
+        #expect(rig.writes.count == 1 && rig.log.contains(.commit))
+    }
+}

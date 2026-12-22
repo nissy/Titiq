@@ -11,7 +11,7 @@ enum Trigger {
 }
 
 enum FollowUp {
-    case finish, route, retryCharacter, afterMode, delegateInitial
+    case finish, route, retryCharacter, afterMode, delegateInitial, delegateRemainder
     case present, schedule, resume, reset
     case applyReply, launchTool, callback, prepare, observeFreshKey
 }

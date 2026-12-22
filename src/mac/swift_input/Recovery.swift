@@ -71,12 +71,23 @@ extension Core {
     }
 
     func observed(_ observation: Observation, _ frame: InputContext, then next: FollowUp) -> Step {
+        // A click interrupted the last reset. Compare before replacing the
+        // original observation, without reading any document text.
+        if case .delegateRemainder = next {
+            if case .normal(let mark, .value(let selection)) = observation,
+               EditProof.noMark(mark), selection == facts.selection {
+                frame.disposition = .passThrough
+            }
+            return finish(frame)
+        }
         facts.selection = nil
-        let reported: ObservedRange
         switch report(observation, frame, then: next) {
-        case .mark(let mark): reported = mark
+        case .mark(let mark): return observedMark(mark, frame, then: next)
         case .step(let step): return step
         }
+    }
+
+    private func observedMark(_ reported: ObservedRange, _ frame: InputContext, then next: FollowUp) -> Step {
         // The application moved the caret from where Titiq left it: what
         // comes next no longer follows our last commit (#415). Seen at any
         // key, as the next mark would give the caret a new place.

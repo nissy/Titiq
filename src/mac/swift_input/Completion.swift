@@ -69,10 +69,11 @@ extension Core.Reduction {
         if reply.sent, reply.consumed == false, reply.error == nil || reply.error == .success {
             return core.discardSession(context, then: .delegateInitial)
         }
-        guard reply.url == nil, case .single = ReplyWrites(reply, replacing: false) else {
-            return core.discardSession(context)
+        guard reply.url == nil else { return core.discardSession(context) }
+        switch ReplyWrites(reply, replacing: false) {
+        case .single, .split: return respond(call, reply)
+        case .none, .unresolved: return core.discardSession(context)
         }
-        return respond(call, reply)
     }
     // The request never reached the server.
     private func cancelled(_ call: Exchange, approving original: Committed?) -> Step {
@@ -80,6 +81,7 @@ extension Core.Reduction {
         let kind = call.request.kind
         if let original { return core.rollback(context, original, disconnected: true) }
         if core.facts.initialCaret != nil, case .key = kind { return core.discardSession(context) }
+        if case .delegateRemainder = call.next { return core.finish(context) }
         if case .testKey = kind { return core.send(.key, context) }
         // The key that asked for any of these is already used.
         switch kind {

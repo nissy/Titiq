@@ -131,6 +131,15 @@ extension Core {
     }
 
     private func resetAnswered(_ succeeded: Bool, _ frame: InputContext, then next: FollowUp) -> Step {
+        if case .delegateRemainder = next {
+            if continues(frame) {
+                frame.disposition = .passThrough
+                return finish(frame)
+            }
+            guard succeeded, facts.privacy == .normal, !facts.invalidated, facts.selection != nil
+            else { return finish(frame) }
+            return observe(frame, then: next)
+        }
         if facts.initialCaret != nil {
             facts.typingTarget = nil
             if case .delegateInitial = next {
@@ -148,7 +157,7 @@ extension Core {
                 // The unsent key still needs the host-side recovery proof of
                 // a mark, if there is one.
                 guard phase.mark == nil || phase.isRecovering else { return finish(frame) }
-            case .finish, .delegateInitial, .retryCharacter, .afterMode, .schedule, .reset,
+            case .finish, .delegateInitial, .delegateRemainder, .retryCharacter, .afterMode, .schedule, .reset,
                  .applyReply, .launchTool, .callback: return finish(frame)
             }
         }
@@ -239,6 +248,11 @@ extension Core {
             guard facts.splitPath != .blocked else {
                 facts.reply = nil
                 return write(.commit(first + rest), frame, then: .reset)
+            }
+            // Before the first mark only the original caret is proven.
+            // Keep the entire reply in the one write bound to that caret.
+            if facts.initialCaret != nil {
+                return hold(first, rest, selection, after: "", frame)
             }
             if case .editing(let mark) = phase,
                needsHeldPrefix(first, replacing: mark, reply: reply) {
@@ -342,7 +356,7 @@ extension Core {
         case .finish: return finish(frame)
         case .route: return route(frame)
         case .retryCharacter, .observeFreshKey: return observe(frame, then: next)
-        case .delegateInitial: return finish(frame)
+        case .delegateInitial, .delegateRemainder: return finish(frame)
         case .launchTool: return launchTool(frame)
         case .callback: return schedule(frame)
         case .applyReply:

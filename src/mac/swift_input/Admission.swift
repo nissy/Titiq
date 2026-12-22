@@ -230,6 +230,10 @@ struct AdmissionState {
         case .preparing: click = .anchor
         case .unprepared, .awaitingReset: click = .ignore
         case .sending where stage.preparingField: click = .ignore
+        case .sending(.idle, let call):
+            // A click invalidates the position. Let the reset finish and
+            // recheck it before the key goes to the application.
+            if case .delegateRemainder = call.next { click = .anchor } else { click = .interrupt }
         case .ready, .host, .sending, .confirmingUndo, .planned, .writing: click = .interrupt
         }
     }

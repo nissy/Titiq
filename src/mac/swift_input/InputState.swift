@@ -223,7 +223,11 @@ final class Core {
             facts.selection = nil
             return abandon(proof, then: .observeFreshKey)
         case .eisu, .kana: return abandon(proof, then: .route)
-        case nil, .space, .return, .delete, .other, .directCommand, .tab, .unmapped, .arrow:
+        case .space, .return, .delete:
+            // A newer edit retiring this reset must keep its own text.
+            frame.disposition = .consumed
+            return abandon(proof, then: .delegateRemainder)
+        case nil, .other, .directCommand, .tab, .unmapped, .arrow:
             frame.disposition = .passThrough
             return abandon(proof, then: .finish)
         }
@@ -297,9 +301,12 @@ final class Core {
 
     // Native handling must follow the last selection query without a
     // document-length query that could move the insertion point again.
-    var checkingInitialDelegation: Bool {
-        if case .host(_, _, .observation, .delegateInitial) = state.stage { return true }
-        return false
+    var checkingDelegation: Bool {
+        guard case .host(_, _, .observation, let next) = state.stage else { return false }
+        switch next {
+        case .delegateInitial, .delegateRemainder: return true
+        default: return false
+        }
     }
 
     func observeLength(_ length: Int?, for token: Token) {

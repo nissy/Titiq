@@ -241,7 +241,7 @@ extension CoreRig {
     private func armObservation(in run: RigRun) {
         guard let hook = duringObservation else { return }
         duringObservation = nil
-        let last = core.checkingInitialDelegation ? .selection : document.lastObservationQuery(core.capabilities)
+        let last = core.checkingDelegation ? .selection : document.lastObservationQuery(core.capabilities)
         run.arm(last, count: 1, hook)
     }
 
@@ -299,7 +299,7 @@ extension CoreRig {
     }
 
     private func queried(_ query: DocumentClient.Query) {
-        if query == .length, core.checkingInitialDelegation {
+        if query == .length, core.checkingDelegation {
             Issue.record("Unexpected document length query before delegating the initial key")
         }
         guard let run = runs.last, let hook = run.answered(query) else { return }

@@ -146,16 +146,94 @@ struct RemainderTests: RemainderFixture {
     }
 
     // The same caret and length do not prove the text before it.
-    @Test(arguments: [false, true])
-    func editingKeyDoesNotRestoreAfterAChangedPrefix(live: Bool) throws {
+    private func changedPrefix(_ live: Bool) throws -> CoreRig {
         let rig = try unplaced(live)
         let doc = rig.document
         doc.reportedSelection = nil
         try doc.replace("その", at: 1..<3)
         doc.selection = 3..<3
-        let answer = try rig.drive(.key(rig.owner, .return), reply: nil, then: nil)
+        return rig
+    }
+
+    // A click during cleanup must not take Return away from the application.
+    @Test(arguments: [false, true], [false, true])
+    func editingKeyDoesNotRestoreAfterAChangedPrefix(live: Bool, click: Bool) throws {
+        let rig = try changedPrefix(live)
+        let doc = rig.document
+        var clicked = false
+        if click {
+            rig.beforeSend = { driver in
+                clicked = true
+                try driver.notify(.click(driver.owner))
+            }
+        }
+        let answer = try rig.key(.return)
+        try #require(clicked == click)
         #expect(answer == .passThrough && !rig.core.hasRemainder)
-        #expect(rig.writes.isEmpty && doc.text == "前その後")
+        #expect(rig.writes.isEmpty && doc.text == "前その\n後")
+        try rig.press(.text("う"), character: "u")
+        try rig.press(.enter)
+        #expect(doc.text == "前その\nう後" && doc.mark == nil)
+    }
+
+    // Once another key starts a new mark, a delegated Return would replace
+    // that mark with a newline. Use key() so the application actually acts.
+    @Test(arguments: [false, true], [false, true])
+    func returnCannotReplaceANewerMarkDuringReset(live: Bool, click: Bool) throws {
+        let rig = try changedPrefix(live)
+        let doc = rig.document
+        var inner: Disposition?
+        rig.beforeSend = { driver in
+            if click { try driver.notify(.click(driver.owner)) }
+            inner = try driver.press(.text("う"), character: "u")
+            #expect(doc.text == "前そのう後" && doc.markedText == "う")
+        }
+        let answer = try rig.key(.return)
+        try #require(inner == .consumed)
+        #expect(answer == .consumed && !rig.core.hasRemainder)
+        #expect(doc.text == "前そのう後" && doc.markedText == "う")
+        try rig.press(.enter)
+        #expect(doc.text == "前そのう後" && doc.mark == nil)
+    }
+
+    // The new mark may already have been committed when Delete returns.
+    // A click alone leaves Delete valid only at the original caret.
+    enum DuringReset: CaseIterable { case click, selectThenClick, commit, clickThenCommit, commitDuringSend }
+
+    @Test(arguments: [false, true], DuringReset.allCases)
+    func deleteCannotEraseANewerCommitDuringReset(live: Bool, event: DuringReset) throws {
+        let rig = try changedPrefix(live)
+        let doc = rig.document
+        var interrupted = false
+        let interrupt: CoreRig.Hook = { driver in
+            if event == .selectThenClick { doc.selection = 0..<1 }
+            if [.click, .selectThenClick, .clickThenCommit].contains(event) {
+                try driver.notify(.click(driver.owner))
+            }
+            if [.commit, .clickThenCommit, .commitDuringSend].contains(event) {
+                try driver.press(.text("う"), character: "u")
+                try driver.press(.enter)
+                #expect(doc.text == "前そのう後" && doc.mark == nil)
+            }
+            interrupted = true
+        }
+        if event == .commitDuringSend {
+            rig.duringSend = interrupt
+        } else {
+            rig.beforeSend = interrupt
+        }
+        let answer = try rig.key(.delete)
+        try #require(interrupted)
+        #expect(!rig.core.hasRemainder && doc.mark == nil)
+        switch event {
+        case .click:
+            #expect(answer == .passThrough && rig.writes.isEmpty && doc.text == "前そ後")
+        case .selectThenClick:
+            #expect(answer == .consumed && rig.writes.isEmpty && doc.text == "前その後")
+            #expect(doc.selection == 0..<1)
+        case .commit, .clickThenCommit, .commitDuringSend:
+            #expect(answer == .consumed && doc.text == "前そのう後")
+        }
     }
 
     // Nobody pressed a key, so a late correction may not discard anything. The

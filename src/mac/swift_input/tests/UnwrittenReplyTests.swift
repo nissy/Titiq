@@ -290,7 +290,7 @@ extension InitialCharacterTests {
             driver.duringSend = { inner in
                 inner.duringSend = { resetting in
                     resetting.duringObservation = { checking in
-                        #expect(checking.core.checkingInitialDelegation && moved)
+                        #expect(checking.core.checkingDelegation && moved)
                     }
                     let document = resetting.document
                     document.onMarkRead = { [unowned document] in
