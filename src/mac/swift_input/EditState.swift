@@ -248,6 +248,11 @@ extension EditState {
         stage = .ready(.idle(.unknown))
     }
 
+    func retireDestination() {
+        guard case .ready(.remainder) = stage else { return }
+        stage = .ready(.remainder(nil))
+    }
+
     func abandonRemainder() {
         guard case .ready(.remainder) = stage else { return }
         stage = .ready(.idle(.unknown))

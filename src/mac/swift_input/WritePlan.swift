@@ -117,7 +117,14 @@ extension Core {
         return finish(frame)
     }
 
-    func resumeRemainder(_ frame: InputContext) -> Step {
+    func resumeRemainder(_ frame: InputContext, _ reported: ObservedRange) -> Step {
+        if case .remainder(nil) = phase, !EditProof.noMark(reported) { return waitForMarkEnd(frame) }
+        if case .value(let mark) = reported, mark.length > 0 {
+            guard case .remainder(let rest?) = phase, facts.privacy == .normal,
+                  facts.selection == nil || facts.selection == rest.caret,
+                  [.space, .return, .delete, .tab, .directCommand, .other].contains(frame.key)
+            else { return waitForMarkEnd(frame) }
+        }
         guard case .remainder(let pending?) = phase, facts.privacy == .normal,
               frame.key != .unmapped else { return discardRemainder(frame) }
         // An unreadable caret proves nothing yet. The check right before the
@@ -296,6 +303,7 @@ extension Core {
             return afterPrefix(plan, continuation, frame)
         }
         guard plan.splitMark, !outcome.attempted else { return nil }
+        if outcome == .occupied { return waitForMarkEnd(frame) }
         guard case .route = next else { return deferRemainder(frame) }
         return outcome == .unproven ? holdRemainder(frame) : discardRemainder(frame)
     }

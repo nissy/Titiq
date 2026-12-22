@@ -199,6 +199,7 @@ extension HostAdapter {
     func verifyCommit(_ client: AnyObject, range: DocumentRange, text: String,
                       selection: DocumentRange, documentLength: Int? = nil,
                       forRemainder: Bool = false, splitOrigin: TitiqSplitOrigin = .unknown,
+                      occupied: () -> Void = {},
                       current: () -> Bool) -> MarkStatus {
         func valid() -> Bool { current() && protection == .normal }
         let split = forRemainder || documentLength != nil
@@ -215,8 +216,11 @@ extension HostAdapter {
                 if let documentLength, self.documentLength(client, current: valid) != .value(documentLength) {
                     return .changed
                 }
-                guard valid(), let raw = Self.queryMark(client), valid(),
-                      TitiqSplitReport(raw) != .other else { return .changed }
+                guard valid(), let raw = Self.queryMark(client), valid() else { return .changed }
+                if TitiqSplitReport(raw) == .other {
+                    occupied()
+                    return .changed
+                }
                 ended = TitiqSplitMarkEnded(raw, splitOrigin)
             }
             // Querying the last mark can itself move the insertion point.
@@ -234,7 +238,7 @@ extension HostAdapter {
     }
 
     enum Destination {
-        case observed(Observation), unproven, rejected
+        case observed(Observation), unproven, occupied, rejected
     }
 
     func destination(_ plan: WritePlan, client: AnyObject, current: () -> Bool) -> Destination {
@@ -251,12 +255,12 @@ extension HostAdapter {
               MarkedRange(location: selection.location, length: selection.length, in: text) != nil,
               case .selection(let span) = plan.target, span == anchor.original, span.length == 0,
               plan.protection == .normal else { return .rejected }
-        // This ends by comparing the caret with the destination itself. Another
-        // observation could only show that two reports agree.
+        // End successful checks with the caret itself, never a second snapshot.
+        var occupied = false
         func verify() -> MarkStatus {
             verifyCommit(client, range: prefix.range, text: prefix.text, selection: span,
                          documentLength: anchor.documentLength, forRemainder: true,
-                         splitOrigin: plan.splitOrigin, current: current)
+                         splitOrigin: plan.splitOrigin, occupied: { occupied = true }, current: current)
         }
         // Only this synchronous continuation can know that an unavailable
         // result was a transient caret failure. Never retry a write (#252).
@@ -268,7 +272,10 @@ extension HostAdapter {
         switch status {
         case .current: return .observed(.normal(mark: .unavailable, selection: .value(span)))
         case .unavailable: return .unproven
-        case .changed: return .rejected
+        case .changed:
+            if occupied { return .occupied }
+            if case .value(let mark) = Self.mark(in: client), mark.length > 0 { return .occupied }
+            return .rejected
         }
     }
 

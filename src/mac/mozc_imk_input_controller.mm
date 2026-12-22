@@ -2339,10 +2339,12 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   };
   if (!readable()) return RemainderWrite::kFailed;
 
+  bool occupied = false;
   const auto expected = [&] {
     if (target.documentLength &&
         (QueryClientLength(sender) != target.documentLength || !readable())) return false;
     const auto mark = ReportedClientRange(sender, true);
+    occupied = mark && TitiqSplitReport(*mark) == TitiqMarkReportOther;
     return mark && readable() && TitiqSplitMarkEnded(*mark, origin);
   };
   const auto previous = std::exchange(checkingMark_, editRevision_);
@@ -2362,8 +2364,16 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
                        prefix.secure == before.secure && atCaret() &&
                        [ReadClientText(sender, prefix.range) isEqualToString:prefix.text] &&
                        readable() && atCaret() && expected() && atCaret();
+  if (!matches && !occupied && !missing && readable()) {
+    const auto mark = QueryClientRange(sender, true);
+    occupied = mark && mark->length;
+  }
   checkingMark_ = previous;
   if (!unwrittenPreedit_) return RemainderWrite::kFailed;
+  if (occupied && [self continuesActiveEdit:before client:sender]) {
+    unwrittenPreedit_ = UnwrittenPreedit{};
+    return RemainderWrite::kFailed;
+  }
   if (!matches) {
     return missing ? RemainderWrite::kCaretUnavailable : RemainderWrite::kFailed;
   }
@@ -2412,6 +2422,23 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   // the converter finishes the last clause. A new word is a separate edit.
   const auto path = split ? split->Observe([self isSecureEventInputEnabledForContext])
                           : TitiqSplitPathBlocked;
+  // A change of protection rules out the second write. The first one
+  // still needs the whole mark, even when only its range can be read.
+  if (split && path == TitiqSplitPathBlocked && composedString_.length) {
+    const ActiveEdit edit = [self activeEdit];
+    const auto previous = std::exchange(checkingMark_, editRevision_);
+    const auto mark = QueryClientRange(sender, true);
+    checkingMark_ = previous;
+    if (![self continuesActiveEdit:edit client:sender] || revision != candidateRevision_) return NO;
+    if (!mark || mark->length != composedString_.length ||
+                 (compositionStart_.value_or(NSNotFound) != NSNotFound && TitiqSplitPositionOfMark(
+                     NSMakeRange(*compositionStart_, composedString_.length), *mark) ==
+                     TitiqSplitPositionConflict)) {
+      [self requireCompositionAnchor];
+      [self abandonComposition:sender];
+      return NO;
+    }
+  }
   const bool hold = split && composedString_.length && !output.replay_key_after_commit() &&
                     (path == TitiqSplitPathImplicit ||
                      (heldPrefixLength_ && path != TitiqSplitPathBlocked));
@@ -2470,9 +2497,11 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
         }
       }
       unwrittenPreedit_ = UnwrittenPreedit{std::move(insertion.target), std::move(remaining), keys};
-      if (immediate &&
-          [self writeUnwrittenPreedit:sender candidates:&output
-                       splitOrigin:insertion.origin] == RemainderWrite::kWritten) return YES;
+      if (immediate) {
+        const auto placement = [self writeUnwrittenPreedit:sender candidates:&output
+                                               splitOrigin:insertion.origin];
+        if (placement == RemainderWrite::kWritten) return YES;
+      }
       if (unwrittenPreedit_) [self resetWritingDirection];
       return NO;
     }
@@ -3358,6 +3387,17 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
       // Return must not insert a newline while the unwritten clause waits
       // for its caret. The next action must prove the destination again.
       if (result == RemainderWrite::kCaretUnavailable && mapped && key == KeyEvent::ENTER) return YES;
+      if (unwrittenPreedit_) {
+        // Never delegate a replacement over the word the field refused.
+        const auto previous = std::exchange(checkingMark_, editRevision_);
+        const auto mark = QueryClientRange(sender, true);
+        checkingMark_ = previous;
+        if (![self continuesActiveEdit:before client:sender] || !unwrittenPreedit_) return YES;
+        if ((mark && mark->length) || (!mark && !unwrittenPreedit_->target)) {
+          unwrittenPreedit_ = UnwrittenPreedit{};
+          return !navigating;
+        }
+      }
       if (unwrittenPreedit_ && unwrittenPreedit_->target && navigating) return NO;
       // A native action can edit the document even without changing its
       // length. Only simple navigation keeps a provable reservation.

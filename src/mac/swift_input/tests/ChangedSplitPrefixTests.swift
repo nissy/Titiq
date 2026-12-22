@@ -122,3 +122,83 @@ extension ChangedSplitPrefixTests {
         #expect(rig.log.filter { $0 == .commit }.count == 1)
     }
 }
+
+extension CombinedCommitTests {
+    // Word can refuse the prefix and still report the original underline.
+    // Passing the next key to the application would replace that entire word.
+    @Test(arguments: [false, true], [false, true])
+    func rejectedPrefixProtectsTheWord(live: Bool, enter: Bool) throws {
+        for field in [Field.office, .ordinary] {
+            try rejectedPrefix(live: live, enter: enter, field: field)
+        }
+    }
+
+    private func rejectedPrefix(live: Bool, enter: Bool, field: Field) throws {
+        let rig = try converted(.typing, in: field, live: live)
+        let doc = rig.document
+        rig.nextWriteApplies = false
+        try split(rig, .typing)
+        try #require(doc.text == "前今日は後" && doc.mark == 1..<4)
+        rig.clearLog()
+        if enter { rig.markQueryRaises = { true } }
+        let answer = try rig.press(enter ? .enter : .text("う"), character: "u")
+        #expect(answer == .consumed && !rig.log.contains(.delegate))
+        #expect(doc.text == "前今日は後", "actual: \(doc.text)")
+        #expect(doc.mark == 1..<4 && doc.selection == 4..<4)
+        rig.markQueryRaises = { true }
+        try rig.press(.enter)
+        #expect(doc.text == "前今日は後" && doc.mark == 1..<4)
+        rig.markQueryRaises = nil
+        doc.mark = nil
+        try rig.press(.text("う"), character: "u")
+        #expect(doc.text == "前今日はう後")
+    }
+}
+
+extension CombinedCommitTests {
+    // #218: even a whole commit would duplicate the part outside this mark.
+    @Test(arguments: [false, true], ProtectionChange.allCases)
+    func shorterMarkWhileSplitChangesProtection(live: Bool, change: ProtectionChange) throws {
+        for operation in Operation.allCases {
+            let rig = try converted(operation, in: .ordinary, live: live)
+            let doc = rig.document
+            let original = "前" + operation.converted + "後"
+            try #require(doc.text == original && rig.core.phase.mark?.range?.location == 1)
+            doc.secure = change == .ends
+            if change == .onlyDuringSend { rig.beforeSend = { _ in doc.secure = true } }
+            var selections = 0
+            rig.duringSend = { driver in
+                try #require(driver.log.last == .key)
+                #expect((driver.requests.last?.context.text == .protected) == (change != .starts))
+                selections = doc.selectedRangeReads
+                doc.mark = 1..<3
+                doc.selection = 3..<3
+                doc.secure = change == .starts
+            }
+            try split(rig, operation, commits: 0)
+            #expect(doc.text == original && doc.mark == 1..<3 && doc.selection == 3..<3)
+            #expect(!rig.log.contains(.mark) && !rig.log.contains(.delegate))
+            #expect(doc.protectedReads == 0)
+            if doc.secure { #expect(doc.selectedRangeReads == selections) }
+        }
+    }
+}
+
+extension CombinedCommitTests {
+    @Test(arguments: [false, true])
+    func shorterMarkWhenProtectionEndsWithoutKnownOrigin(live: Bool) throws {
+        for operation in Operation.allCases {
+            let rig = try converted(operation, in: .secure, live: live)
+            let doc = rig.document
+            try #require(rig.core.phase.mark?.range == nil)
+            rig.duringSend = { _ in
+                doc.mark = 1..<3
+                doc.selection = 3..<3
+                doc.secure = false
+            }
+            try split(rig, operation, commits: 0)
+            #expect(doc.text == "前" + operation.converted + "後" && doc.mark == 1..<3)
+            #expect(doc.protectedReads == 0)
+        }
+    }
+}

@@ -124,6 +124,7 @@ struct HostAdapter {
         switch prepareWrite(plan, client: client, current: stable) {
         case .ready(let value): ready = value
         case .unproven: return .unproven
+        case .occupied: return .occupied
         case .conflict: return .notAttempted
         case .stopped: return unwritten()
         }
@@ -151,22 +152,20 @@ struct HostAdapter {
     }
 
     private enum Preparation {
-        case ready(ReadyWrite), unproven, conflict, stopped
+        case ready(ReadyWrite), unproven, occupied, conflict, stopped
     }
 
     private func prepareWrite(_ plan: WritePlan, client: AnyObject, current: () -> Bool) -> Preparation {
         let found = destination(plan, client: client, current: current)
         guard current(), case .observed(let before) = found else {
+            if current(), case .occupied = found { return .occupied }
             if current(), case .unproven = found { return .unproven }
             return .stopped
         }
         if Self.conflicts(plan, before: before) { return .conflict }
         let positioned = canLocateCommit(plan, before: before)
-        // A length needed to prove the remainder must still agree before
-        // the prefix goes in. Afterwards the original mark would be lost.
-        if positioned, plan.suffix?.destination.path == .located, let length = plan.anchor?.documentLength {
-            let observed = documentLength(client, current: current)
-            guard current(), observed == .value(length) else { return current() ? .unproven : .stopped }
+        if positioned, !matchesPrefixLength(plan, client: client, current: current) {
+            return current() ? .unproven : .stopped
         }
         #if TITIQ_SWIFT_TRACE
         TitiqTrace("write.position id=\(plan.ordinal.rawValue) located=\(positioned) anchor=\(plan.anchor != nil) "
@@ -336,5 +335,13 @@ extension HostAdapter {
         if !secure { TitiqTrace("host.secure end protected=0") }
         #endif
         return secure
+    }
+}
+
+extension HostAdapter {
+    private func matchesPrefixLength(_ plan: WritePlan, client: AnyObject, current: () -> Bool) -> Bool {
+        guard plan.suffix?.destination.path == .located, let length = plan.anchor?.documentLength else { return true }
+        let observed = documentLength(client, current: current)
+        return current() && observed == .value(length)
     }
 }

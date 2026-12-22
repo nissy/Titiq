@@ -105,7 +105,7 @@ extension Core {
         if case .observeFreshKey = next {
             return EditProof.noMark(reported) ? route(frame) : delegate(frame)
         }
-        if hasRemainder { return resumeRemainder(frame) }
+        if hasRemainder { return resumeRemainder(frame, reported) }
 
         guard let mark = phase.mark else { return routeAfterObservation(reported, frame) }
         if case .recovering = phase {
