@@ -290,3 +290,71 @@ extension DeferredEisuTests {
         #expect(next == .passThrough && rig.requests.isEmpty && rig.document.text == "前kariia後")
     }
 }
+
+// The converter has committed the original keys but the field still shows
+// the Japanese mark. A third Eisu cannot replace or restart that commit.
+extension DeferredEisuTests {
+    enum ThirdEisu: CaseIterable { case afterCommit, beforeCommit, beforeDeferredCommit }
+
+    private func commitWithThirdEisu(_ rig: CoreRig, live: Bool, timing: ThirdEisu) throws {
+        try rig.press(.text("かり"))
+        rig.clearLog()
+        var third: Disposition?
+        let interrupt: CoreRig.Hook = { driver in
+            try #require(driver.log.contains(.commitRaw) && driver.session.commits == 1)
+            try #require(driver.document.markedText == "かりい" && !driver.log.contains(.commit))
+            third = try driver.key(.eisu)
+        }
+        let raw = scriptedReply(commit: "karii", mode: .halfASCII, live: live)
+        if timing == .beforeDeferredCommit {
+            interruptWithEisu(rig, twice: true)
+            rig.afterWrite = { driver in
+                // The first request changes mode, the second commits raw text.
+                driver.duringSend = { $0.duringSend = { $0.beforeWrite = interrupt } }
+            }
+            let answer = try rig.drive(.key(rig.owner, .character), reply: raw, then: nil,
+                                       input: .text("い"), literal: "i")
+            #expect(answer == .consumed)
+        } else {
+            try rig.press(.text("い"), character: "i")
+            let first = try rig.key(.eisu)
+            if timing == .beforeCommit { rig.beforeWrite = interrupt }
+            let second = try rig.key(.eisu, raw)
+            #expect(first == .consumed && second == .consumed)
+            if timing == .afterCommit { third = try rig.key(.eisu) }
+        }
+        #expect(third == .consumed && !rig.log.contains(.delegate))
+    }
+
+    @Test(arguments: [false, true], ThirdEisu.allCases)
+    func thirdEisuKeepsTheRawCommitOnce(live: Bool, timing: ThirdEisu) throws {
+        for secure in [false, true] {
+            let rig = try CoreRig(live: live)
+            rig.document.secure = secure
+            try commitWithThirdEisu(rig, live: live, timing: timing)
+            #expect(!rig.log.contains(.reset) && rig.log.filter { $0 == .key }.count == 1)
+            if secure { #expect(rig.requests.allSatisfy { $0.context.text == .protected }) }
+            try checkModeSequence(rig, .threeEisu)
+            #expect(rig.document.protectedReads == 0)
+        }
+    }
+
+    // Even a successful raw reply belongs to the original field only.
+    @Test(arguments: [false, true])
+    func thirdEisuCannotCarryTheRawCommitIntoAnotherField(live: Bool) throws {
+        let rig = try CoreRig(live: live)
+        try rig.press(.text("かりい"))
+        try rig.key(.eisu)
+        let other = FakeDocument("左右", selection: 1..<1)
+        rig.clearLog()
+        rig.beforeWrite = { driver in
+            try #require(driver.log.contains(.commitRaw))
+            let third = try driver.key(.eisu)
+            try #require(third == .consumed)
+            try driver.activate(other)
+        }
+        try rig.key(.eisu, scriptedReply(commit: "karii", mode: .halfASCII, live: live))
+        #expect(rig.document === other && other.text == "左右" && other.mark == nil)
+        #expect(rig.log.filter { $0 == .commitRaw }.count == 1 && !rig.log.contains(.delegate))
+    }
+}
