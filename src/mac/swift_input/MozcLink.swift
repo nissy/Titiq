@@ -53,7 +53,7 @@ final class MozcLink {
     }
 
     // swiftlint:disable:next cyclomatic_complexity - a closed list, each kind handed on (#360)
-    func send(_ request: Request, mapped: TitiqMappedKey?) -> Reply? {
+    func send(_ request: Request, event mapped: TitiqMappedKey?) -> Reply? {
         let context = TitiqKeyContext(request, deleting: mapped?.family == .delete,
                                       vertical: renderer.vertical(forEdit: request.edit?.bridged))
         let mode = request.context.settings.mode.bridged

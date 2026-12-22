@@ -189,7 +189,7 @@ extension InputDriver: ExecutorHost {
         link.configure(client: client, capabilities: capabilities, mode: mode)
     }
     func prepareConverter() -> Bool { link.prepare() }
-    func convert(_ request: Request, key: TitiqMappedKey?) -> Reply? { link.send(request, mapped: key) }
+    func convert(_ request: Request, key: TitiqMappedKey?) -> Reply? { link.send(request, event: key) }
     func present(_ presentation: Presentation, client: AnyObject) -> Bool {
         link.present(presentation, client: client)
     }
