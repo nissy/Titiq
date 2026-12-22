@@ -201,6 +201,7 @@ struct AdmissionState {
     let splitting: Bool
     let blocksServer: Bool
     let needsReset: Bool
+    private let committingRaw: Bool
     private let unwritten: Unwritten
     let submission: Submission
     let click: Click
@@ -211,6 +212,9 @@ struct AdmissionState {
         switch key {
         case .unmapped: .none
         case .character, .shiftCharacter, .backslash, .space, .return, .delete, .escape, .tab, .arrow: unwritten
+        // A further Eisu keeps direct input. It must not retire the pair
+        // between the raw commit request and the field accepting it (#408).
+        case .eisu where committingRaw: .commits
         case .eisu, .kana, .other, .directCommand:
             switch unwritten {
             case .none, .commits, .initial: unwritten
@@ -227,6 +231,7 @@ struct AdmissionState {
         splitting = stage.isSplitting
         blocksServer = stage.blocksServer
         needsReset = stage.needsResetOnDeparture(evidence)
+        committingRaw = evidence.doubleTap && stage.context?.key == .eisu
         unwritten = stage.unwritten(evidence)
         submission = stage.submission
         switch stage {
