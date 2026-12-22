@@ -185,8 +185,9 @@ extension InputDriver: ExecutorHost {
     var secureInput: () -> Bool { HostAdapter.secureInput }
     var reconversionLength: UInt32 { link.reconversionLength }
     func suppressSuggestion() -> Bool { TitiqSuppressSuggestion() }
-    func configure(client: AnyObject, capabilities: FieldCapabilities, mode: InputMode) -> InputSettings? {
-        link.configure(client: client, capabilities: capabilities, mode: mode)
+    func configure(client: AnyObject, capabilities: FieldCapabilities, mode: InputMode,
+                   current: () -> Bool) -> InputSettings? {
+        link.configure(client: client, capabilities: capabilities, mode: mode, current: current)
     }
     func prepareConverter() -> Bool { link.prepare() }
     func convert(_ request: Request, key: TitiqMappedKey?) -> Reply? { link.send(request, event: key) }

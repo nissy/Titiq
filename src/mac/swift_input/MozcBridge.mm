@@ -356,22 +356,25 @@ std::optional<TitiqTool> Tool(Output::ToolMode mode) {
   return YES;
 }
 
-- (BOOL)configureDeletion:(BOOL)deletion suppressLive:(BOOL)suppress {
-  if (!client_) return NO;
+- (BOOL)configureDeletion:(BOOL)deletion suppressLive:(BOOL)suppress
+                     bind:(BOOL (NS_NOESCAPE ^)(BOOL japaneseLayout))bind {
   using mozc::commands::Capability;
   using mozc::config::Config;
+  // Binding can reenter IMK and install a newer configuration. Publish
+  // nothing until the caller confirms it still owns the same operation.
+  Config config;
+  const bool loaded = client_ && client_->GetConfig(&config);
+  if (!bind(loaded && config.use_japanese_layout()) || !loaded) return NO;
+
   Capability capability;
   capability.set_text_deletion(deletion ? Capability::DELETE_PRECEDING_TEXT
                                         : Capability::NO_TEXT_DELETION_CAPABILITY);
   capability.set_suppress_live_conversion(suppress);
   client_->set_client_capability(capability);
-  Config config;
-  if (!client_->GetConfig(&config)) return NO;
   keyCodeMap_.inputMode = config.preedit_method() == Config::KANA ? KANA : ASCII;
   _liveConversion = config.use_live_conversion() && !suppress;
   _correctionContext = config.use_zenz_live_correction();
   _yenAsBackslash = config.yen_sign_character() == Config::BACKSLASH;
-  _japaneseLayout = config.use_japanese_layout();
   _reconversionLength = mozc::session::GetZenzPrecedingTextRequestLength(
       config, Context::NORMAL, /*may_snapshot_client_context=*/true);
   return YES;

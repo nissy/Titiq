@@ -59,7 +59,15 @@ class SwiftMozcBridgeTest : public ::testing::Test {
     Capability capability;
     EXPECT_CALL(*mock_, set_client_capability(_)).WillOnce(SaveArg<0>(&capability));
     EXPECT_CALL(*mock_, GetConfig(NotNull())).WillOnce(DoAll(SetArgPointee<0>(config), Return(true)));
-    EXPECT_TRUE([bridge_ configureDeletion:deletion suppressLive:suppress]);
+    __block int bindings = 0;
+    const BOOL expected = config.use_japanese_layout();
+    const BOOL configured = [bridge_ configureDeletion:deletion suppressLive:suppress bind:^BOOL(BOOL layout) {
+      ++bindings;
+      EXPECT_EQ(layout, expected);
+      return YES;
+    }];
+    EXPECT_TRUE(configured);
+    EXPECT_EQ(bindings, 1);
     testing::Mock::VerifyAndClearExpectations(mock_);
     return capability;
   }
@@ -96,6 +104,20 @@ class SwiftMozcBridgeTest : public ::testing::Test {
     return sent.key_string();
   }
 
+  TitiqMappedKey *DirectYen() {
+    NSEvent *event = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                      location:NSZeroPoint
+                                 modifierFlags:0
+                                     timestamp:0
+                                  windowNumber:0
+                                       context:nil
+                                    characters:@"¥"
+                   charactersIgnoringModifiers:@"¥"
+                                     isARepeat:NO
+                                       keyCode:kVK_JIS_Yen];
+    return [bridge_ mapEvent:event direct:YES];
+  }
+
   NextClient factory_;
   NiceMock<ClientMock> *mock_ = nullptr;
   TitiqMozcBridge *bridge_ = nil;
@@ -114,7 +136,6 @@ TEST_F(SwiftMozcBridgeTest, ReadsEverySettingFromOneConfig) {
   EXPECT_TRUE(bridge_.liveConversion);
   EXPECT_TRUE(bridge_.correctionContext);
   EXPECT_TRUE(bridge_.yenAsBackslash);
-  EXPECT_TRUE(bridge_.japaneseLayout);
 
   // The next read replaces every value; none is kept from the previous one.
   const Capability next = Configure(Config(), NO, NO);
@@ -122,7 +143,6 @@ TEST_F(SwiftMozcBridgeTest, ReadsEverySettingFromOneConfig) {
   EXPECT_FALSE(bridge_.liveConversion);
   EXPECT_FALSE(bridge_.correctionContext);
   EXPECT_FALSE(bridge_.yenAsBackslash);
-  EXPECT_FALSE(bridge_.japaneseLayout);
 }
 
 // The input method setting decides what a key sends, and a new owner keeps it.
@@ -271,7 +291,82 @@ TEST_F(SwiftMozcBridgeTest, CandidateCategoriesAreSentByName) {
 
 TEST_F(SwiftMozcBridgeTest, UnreadableConfigFails) {
   EXPECT_CALL(*mock_, GetConfig(NotNull())).WillOnce(Return(false));
-  EXPECT_FALSE([bridge_ configureDeletion:YES suppressLive:NO]);
+  EXPECT_CALL(*mock_, set_client_capability(_)).Times(0);
+  __block int bindings = 0;
+  const BOOL configured = [bridge_ configureDeletion:YES suppressLive:NO bind:^BOOL(BOOL layout) {
+    ++bindings;
+    EXPECT_FALSE(layout);
+    return YES;
+  }];
+  EXPECT_FALSE(configured);
+  EXPECT_EQ(bindings, 1);
+}
+
+// While the host tries the layout, keys still use the last accepted settings.
+TEST_F(SwiftMozcBridgeTest, RejectedLayoutKeepsBothKeyMappingsUntilSuccess) {
+  Config old;
+  old.set_preedit_method(Config::KANA);
+  old.set_yen_sign_character(Config::BACKSLASH);
+  old.set_use_live_conversion(true);
+  old.set_use_zenz_live_correction(true);
+  old.set_zenz_live_correction_left_context_length(23);
+  Configure(old, YES, NO);
+  Config next;
+  next.set_use_japanese_layout(true);
+  EXPECT_CALL(*mock_, GetConfig(NotNull())).WillOnce(DoAll(SetArgPointee<0>(next), Return(true)));
+  EXPECT_CALL(*mock_, set_client_capability(_)).Times(0);
+  __block int bindings = 0;
+  const BOOL accepted = [bridge_ configureDeletion:NO suppressLive:YES bind:^BOOL(BOOL layout) {
+    ++bindings;
+    EXPECT_TRUE(layout);
+    EXPECT_EQ(DirectYen().family, TitiqKeyFamilyBackslash);
+    return NO;
+  }];
+  EXPECT_FALSE(accepted);
+  EXPECT_EQ(bindings, 1);
+  EXPECT_TRUE(bridge_.liveConversion);
+  EXPECT_TRUE(bridge_.correctionContext);
+  EXPECT_EQ(bridge_.reconversionLength, 23);
+  EXPECT_TRUE(bridge_.yenAsBackslash);
+  EXPECT_EQ(DirectYen().family, TitiqKeyFamilyBackslash);
+  EXPECT_EQ(KanaOfTheAKey(), "ち");
+
+  Configure(next, NO, YES);
+  EXPECT_FALSE(bridge_.liveConversion);
+  EXPECT_FALSE(bridge_.correctionContext);
+  EXPECT_EQ(bridge_.reconversionLength, 0);
+  EXPECT_FALSE(bridge_.yenAsBackslash);
+  EXPECT_TRUE(DirectYen() == nil);
+  EXPECT_EQ(KanaOfTheAKey(), "");
+}
+
+// Losing the field cannot undo a newer field's successful configuration.
+TEST_F(SwiftMozcBridgeTest, InterruptedLayoutKeepsTheNewOwnersMapping) {
+  Configure(Config(), YES, NO);
+  Config outer;
+  outer.set_use_japanese_layout(true);
+  Config inner;
+  inner.set_preedit_method(Config::KANA);
+  inner.set_yen_sign_character(Config::BACKSLASH);
+  EXPECT_CALL(*mock_, GetConfig(NotNull()))
+      .WillOnce(DoAll(SetArgPointee<0>(outer), Return(true)))
+      .WillOnce(DoAll(SetArgPointee<0>(inner), Return(true)));
+  Capability capability;
+  EXPECT_CALL(*mock_, set_client_capability(_)).WillOnce(SaveArg<0>(&capability));
+  const BOOL accepted = [bridge_ configureDeletion:YES suppressLive:NO bind:^BOOL(BOOL layout) {
+    EXPECT_TRUE(layout);
+    const BOOL nested = [bridge_ configureDeletion:NO suppressLive:YES bind:^BOOL(BOOL nestedLayout) {
+      EXPECT_FALSE(nestedLayout);
+      return YES;
+    }];
+    EXPECT_TRUE(nested);
+    return NO;
+  }];
+  EXPECT_FALSE(accepted);
+  EXPECT_EQ(capability.text_deletion(), Capability::NO_TEXT_DELETION_CAPABILITY);
+  EXPECT_TRUE(capability.suppress_live_conversion());
+  EXPECT_EQ(DirectYen().family, TitiqKeyFamilyBackslash);
+  EXPECT_EQ(KanaOfTheAKey(), "ち");
 }
 
 }  // namespace

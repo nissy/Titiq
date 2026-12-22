@@ -17,7 +17,8 @@ protocol ExecutorHost: AnyObject {
     var secureInput: () -> Bool { get }
     var reconversionLength: UInt32 { get }
     func suppressSuggestion() -> Bool
-    func configure(client: AnyObject, capabilities: FieldCapabilities, mode: InputMode) -> InputSettings?
+    func configure(client: AnyObject, capabilities: FieldCapabilities, mode: InputMode,
+                   current: () -> Bool) -> InputSettings?
     // Readies the converter for a new owner.
     func prepareConverter() -> Bool
     // The only call to the converter, from Executor.call.
@@ -181,7 +182,7 @@ final class Executor<Host: ExecutorHost> {
         case .prepare(let token):
             return HostAdapter.prepare(sender, token: token, current: { valid(token) },
                                        suppressSuggestion: host.suppressSuggestion, configure: { caps in
-                host.configure(client: sender, capabilities: caps, mode: core.mode)
+                host.configure(client: sender, capabilities: caps, mode: core.mode) { valid(token) }
             })
         case .refreshSettings(let token, let caps): return refreshSettings(token, caps, sender)
         case .external(let token, let action): return runExternal(token, action, adapter, sender)
@@ -210,7 +211,9 @@ final class Executor<Host: ExecutorHost> {
 
     private func refreshSettings(_ token: Token, _ caps: FieldCapabilities, _ sender: AnyObject) -> Event.Kind {
         guard current(token, sender) else { return .completed(token, .host(.settingsRefreshed(nil))) }
-        let settings = host.configure(client: sender, capabilities: caps, mode: core.mode)
+        let settings = host.configure(client: sender, capabilities: caps, mode: core.mode) {
+            current(token, sender)
+        }
         return .completed(token, .host(.settingsRefreshed(current(token, sender) ? settings : nil)))
     }
 

@@ -309,12 +309,12 @@ extension CoreRig {
 
 extension CoreRig: ExecutorHost {
     func suppressSuggestion() -> Bool { false }
-
-    func configure(client: AnyObject, capabilities: FieldCapabilities, mode: InputMode) -> InputSettings? {
+    func configure(client: AnyObject, capabilities: FieldCapabilities, mode: InputMode,
+                   current: () -> Bool) -> InputSettings? {
         if let run = runs.last {
             do { try once(\.duringPrepare, in: run) } catch { report(error) }
         }
-        guard let preparedSettings else { return nil }
+        guard current(), let preparedSettings else { return nil }
         session.live = preparedSettings.liveConversion
         return preparedSettings
     }

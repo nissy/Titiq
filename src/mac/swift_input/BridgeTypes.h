@@ -206,11 +206,11 @@ typedef NS_CLOSED_ENUM(int32_t, TitiqRowAction) {
 @property(nonatomic, readonly) BOOL liveConversion;
 @property(nonatomic, readonly) BOOL correctionContext;
 @property(nonatomic, readonly) BOOL yenAsBackslash;
-@property(nonatomic, readonly) BOOL japaneseLayout;
 @property(nonatomic, readonly) uint32_t reconversionLength;
 - (BOOL)prepare NS_SWIFT_NAME(prepare());
 - (BOOL)configureDeletion:(BOOL)deletion suppressLive:(BOOL)suppress
-    NS_SWIFT_NAME(configure(deletion:suppressLive:));
+                     bind:(BOOL (NS_NOESCAPE ^)(BOOL japaneseLayout))bind
+    NS_SWIFT_NAME(configure(deletion:suppressLive:bind:));
 - (nullable TitiqMappedKey *)mapEvent:(NSEvent *)event direct:(BOOL)direct
     NS_SWIFT_NAME(map(_:direct:));
 - (nullable TitiqKeyReply *)key:(TitiqMappedKey *)key test:(BOOL)test mode:(TitiqInputMode)mode
