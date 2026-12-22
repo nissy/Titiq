@@ -154,6 +154,9 @@ extension Core.Reduction {
             return .finish(.passThrough)
         }
         if !admission.blocksServer && core.hasRemainder { return .finish(.consumed) }
+        if key == .kana, core.mode == .hiragana, keepTypingForKana(at: now) {
+            return .finish(.consumed)
+        }
         let unwritten = admission.unwritten(key)
         if case .commits = unwritten { return .finish(.consumed) }
         let next = beginReplacement()

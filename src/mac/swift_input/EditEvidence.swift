@@ -64,6 +64,7 @@ final class EditEvidence {
     var continuedList: ListID?
     var selected: Conversion?
     var doubleTap = false
+    var confirmedKanaPair: UInt64?
     var restoring = false
     // The converter has an initial reading not yet shown (#408). Keep its
     // original caret until the write starts or the reset has answered.

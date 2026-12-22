@@ -70,6 +70,131 @@ struct KeySequenceTests {
         #expect(rig.document.markedText == (protected ? "ヨミ" : "よみ"))
     }
 
+    // Kana while already in hiragana changes no text. The interrupted
+    // character must still appear once, before the next key (#408).
+    private func kanaDuringTyping(_ live: Bool) throws -> CoreRig {
+        let rig = try CoreRig(live: live)
+        try rig.press(.text("かり"))
+        rig.clearLog()
+        var inner: Disposition?
+        rig.beforeWrite = { inner = try $0.press(.kana) }
+        let outer = try rig.press(.text("い"), character: "i")
+        try #require(inner == .consumed && outer == .consumed)
+        #expect(rig.document.text == "前かりい後" && rig.document.markedText == "かりい")
+        #expect(rig.session.reading == "かりい" && rig.session.commits == 0)
+        #expect(rig.writes.count == 1 && rig.log.filter { $0 == .key }.count == 1)
+        #expect(!rig.log.contains(.reset) && !rig.log.contains(.toggle))
+        return rig
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func kanaKeepsTheWholeReadingUntilReturn(live: Bool, continuesTyping: Bool) throws {
+        let rig = try kanaDuringTyping(live)
+        if continuesTyping {
+            try rig.press(.text("う"), character: "u")
+            #expect(rig.document.text == "前かりいう後" && rig.document.markedText == "かりいう")
+        }
+        let answer = try rig.press(.enter)
+        #expect(answer == .consumed && rig.session.commits == 1 && rig.session.reading.isEmpty)
+        #expect(rig.document.text == (continuesTyping ? "前かりいう後" : "前かりい後"))
+        #expect(rig.document.mark == nil)
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func theOvertakingKanaStartsAnOrdinaryPair(live: Bool, expired: Bool) throws {
+        let rig = try kanaDuringTyping(live)
+        if expired {
+            rig.clock += 500_000_000
+            try rig.press(.kana)
+            #expect(rig.document.markedText == "かりい" && !rig.log.contains(.toggle))
+        }
+        let answer = try rig.key(.kana, scriptedReply("カリイ", live: live))
+        #expect(answer == .consumed && rig.log.filter { $0 == .toggle }.count == 1)
+        #expect(rig.document.text == "前カリイ後" && rig.document.markedText == "カリイ")
+        try rig.press(.enter)
+        #expect(rig.document.text == "前カリイ後" && rig.document.mark == nil && rig.session.commits == 1)
+    }
+
+    // The same pair just before or just after the field sees the new character.
+    // Even when both keys interrupt the write, the toggle must see the new mark.
+    private func appendThenToggle(live: Bool, nested: Bool, reply: Reply) throws -> CoreRig {
+        let rig = try CoreRig(live: live)
+        try rig.press(.text("かり"))
+        rig.clearLog()
+        var checked = false
+        let pair: CoreRig.Hook = { driver in
+            let first = try driver.press(.kana)
+            #expect(driver.document.markedText == (nested ? "かり" : "かりい"))
+            #expect(driver.session.reading == "かりい")
+            driver.beforeSend = { sending in
+                checked = true
+                #expect(sending.document.text == "前かりい後" && sending.document.markedText == "かりい")
+                #expect(sending.writes.count == 1 && sending.session.reading == "かりい")
+            }
+            let second = try driver.key(.kana, nested ? nil : reply)
+            #expect(first == .consumed && second == .consumed)
+        }
+        if nested { rig.beforeWrite = pair }
+        let outer = try rig.drive(.key(rig.owner, .character), reply: nested ? reply : nil, then: nil,
+                                  input: .text("い"), literal: "i")
+        if !nested { try pair(rig) }
+        #expect(checked && outer == .consumed && toggles(rig).count == 1)
+        #expect(rig.log.filter { $0 == .key }.count == 1)
+        return rig
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func bothKanaPressesOvertakeTheSameCharacter(live: Bool, nested: Bool) throws {
+        let rig = try appendThenToggle(live: live, nested: nested, reply: scriptedReply("カリイ", live: live))
+        let edits = rig.log.filter { $0 == .mark || $0 == .toggle }
+        #expect(edits == [.mark, .toggle, .mark] && !rig.log.contains(.reset) && rig.writes.count == 2)
+        #expect(rig.document.text == "前カリイ後" && rig.document.markedText == "カリイ")
+        try rig.press(.enter)
+        #expect(rig.document.text == "前カリイ後" && rig.document.mark == nil && rig.session.commits == 1)
+    }
+
+    // The appended character has reached the field. The observation for
+    // the deferred pair must not carry the old request across protection.
+    @Test(arguments: [false, true])
+    func protectionDuringKanaReobservationKeepsTheAppendedCharacter(live: Bool) throws {
+        let rig = try CoreRig(live: live)
+        try rig.press(.text("かり"))
+        rig.clearLog()
+        rig.beforeWrite = { driver in
+            let first = try driver.press(.kana)
+            let second = try driver.press(.kana)
+            try #require(first == .consumed && second == .consumed)
+        }
+        rig.afterWrite = { driver in
+            try #require(driver.document.markedText == "かりい")
+            driver.duringObservation = { observing in
+                observing.document.secure = true
+            }
+        }
+        let answer = try rig.press(.text("い"), character: "i")
+        try #require(rig.document.secure)
+        #expect(answer == .consumed && !rig.log.contains(.delegate))
+        #expect(toggles(rig).isEmpty && rig.log.filter { $0 == .key }.count == 1)
+        #expect(rig.document.text == "前かりい後" && rig.document.protectedReads == 0)
+    }
+
+    enum InterruptedKana: CaseIterable { case katakana, clicked }
+
+    @Test(arguments: [false, true], InterruptedKana.allCases)
+    func kanaStillEndsAnInterruptedEditOutsideHiraganaTyping(live: Bool, change: InterruptedKana) throws {
+        let rig = try CoreRig(mode: change == .katakana ? .fullKatakana : .hiragana, live: live)
+        let shown = change == .katakana ? "カリ" : "かり"
+        try rig.press(.text(shown))
+        if change == .clicked { try rig.notify(.click(rig.owner)) }
+        rig.clearLog()
+        rig.beforeWrite = { try $0.press(.kana) }
+        try rig.press(.text(change == .katakana ? "イ" : "い"), character: "i")
+        #expect(rig.document.text == "前\(shown)後" && rig.document.mark == nil && rig.session.reading.isEmpty)
+        #expect(rig.core.mode == .hiragana && rig.log.filter { $0 == .reset }.count == 1)
+        try rig.press(.text("う"), character: "u")
+        #expect(rig.document.text == "前\(shown)う後" && rig.document.markedText == "う")
+    }
+
     // CancellationDuringMarkQuerySupersedesTheKey. In the old controller an
     // answer arriving while it queried the restored mark dropped the key and
     // the word. Here a candidate choice or a correction arriving then is
@@ -113,5 +238,30 @@ struct KeySequenceTests {
         #expect(notices == 1 && next == .consumed)
         #expect(rig.log.contains(.key) && !rig.log.contains(.candidate) && !rig.log.contains(.correct))
         #expect(doc.text == "きょうはい")
+    }
+}
+
+// Refusing or failing the toggle must leave the appended character intact.
+extension KeySequenceTests {
+    @Test(arguments: [false, true], [false, true])
+    func failedKanaPairKeepsTheAppendedCharacter(live: Bool, refused: Bool) throws {
+        let reply = refused ? scriptedReply(consumed: false, live: live)
+            : scriptedReply(mode: nil, consumed: nil, sent: false, error: .failure)
+        var marks: [String?] = []
+        for nested in [false, true] {
+            let rig = try appendThenToggle(live: live, nested: nested, reply: reply)
+            #expect(rig.document.text == "前かりい後", "nested=\(nested) \(rig.log)")
+            marks.append(rig.document.markedText)
+            try rig.press(.text("う"), character: "u")
+            #expect(rig.document.text == "前かりいう後", "nested=\(nested) \(rig.log)")
+            #expect(rig.document.markedText == rig.session.reading && !rig.session.reading.isEmpty)
+            marks.append(rig.document.markedText)
+            #expect(rig.log.filter { $0 == .key }.count == 2)
+            let answer = try rig.press(.enter)
+            #expect(answer == .consumed && rig.document.text == "前かりいう後" && rig.document.mark == nil)
+            #expect(rig.session.commits == 1 && rig.session.reading.isEmpty)
+            #expect(toggles(rig).count == 1)
+        }
+        #expect(Array(marks.prefix(2)) == Array(marks.suffix(2)))
     }
 }

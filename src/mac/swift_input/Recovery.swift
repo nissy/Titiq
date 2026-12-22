@@ -27,7 +27,7 @@ extension Core {
         return observe(frame)
     }
 
-    private func observeAccess(_ protection: Protection) {
+    func observeAccess(_ protection: Protection) {
         if case .unobserved = facts.access {
             facts.access = .valid(TitiqSplitAccessForField(
                 protection == .protected, capabilities.contains(.selectedRange),

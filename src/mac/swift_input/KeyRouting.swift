@@ -75,8 +75,7 @@ extension Core {
         switch key {
         case .unmapped: return delegate(frame)
         case .kana:
-            tap(key, frame)
-            return switchMode(.hiragana, frame)
+            return routeKana(frame)
         case .eisu:
             tap(key, frame)
             if facts.doubleTap { return send(.commitRaw, frame) }
