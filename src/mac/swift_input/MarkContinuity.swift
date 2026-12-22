@@ -12,11 +12,11 @@ extension Mark {
 
     struct Continuation: Sendable {
         let selection: DocumentRange?
-        let previousLength: Int?
+        let previousLengths: Set<Int>
 
         func permits(_ report: DocumentRange, over original: DocumentRange, selected: DocumentRange?) -> Bool {
             if report.location == original.location {
-                return report.length == previousLength && (selected == nil || selected == selection)
+                return previousLengths.contains(report.length) && (selected == nil || selected == selection)
             }
             guard report.length == original.length else { return false }
             guard let selected else { return report.location == original.end }
@@ -26,15 +26,22 @@ extension Mark {
     }
 
     var continuation: Continuation {
-        var previous: Int?
+        var previous: Set<Int> = []
         if case .tracked(_, let length) = continuity { previous = length }
-        return Continuation(selection: expectedSelection, previousLength: previous)
+        return Continuation(selection: expectedSelection, previousLengths: previous)
     }
 
-    mutating func recordContinuation(_ plan: WritePlan, length: Int?, previous: Int?) {
+    mutating func recordContinuation(_ plan: WritePlan, length: Int?, reported: Int?) {
         guard let original = plan.anchor?.original, range != nil, plan.protection == .normal else { return }
         let tail = length.flatMap { $0 >= original.end ? $0 - original.end : nil }
-        continuity = .tracked(tail: tail, previous: plan.verification == .continuing ? previous : nil)
+        // A lagging client can advance through intermediate lengths. Forget
+        // them as soon as its report catches up, or the edit changes.
+        var previous: Set<Int> = []
+        if let proof = plan.continuation, let reported {
+            if reported != original.length { previous = proof.previousLengths }
+            previous.insert(original.length)
+        }
+        continuity = .tracked(tail: tail, previous: previous)
     }
 
     func canResume(_ report: ObservedRange) -> Bool {
@@ -43,7 +50,6 @@ extension Mark {
         guard case .value(let actual) = report else { return false }
         return range == actual
     }
-
 }
 
 extension Core {

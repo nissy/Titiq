@@ -38,10 +38,13 @@ struct MovingMarkTests {
         try rig.press(.text("り"), character: "r")
         try rig.press(.text("い"), character: "i")
         #expect(doc.text == "前かりい後" && doc.markedText == "かりい")
+        doc.reportedMark = .reportedMark(location: 1, length: 2)
+        try rig.press(.text("う"), character: "u")
+        #expect(doc.text == "前かりいう後" && doc.markedText == "かりいう")
         #expect(doc.textReads == reads && !rig.log.contains(.delegate))
         doc.reportedMark = nil
         try rig.press(.enter)
-        #expect(doc.text == "前かりい後" && doc.mark == nil)
+        #expect(doc.text == "前かりいう後" && doc.mark == nil)
     }
 }
 extension MovingMarkTests {

@@ -62,7 +62,8 @@ extension Core {
                         text: text, range: plan.expectedChange?.written, protection: facts.protection,
                         selection: selection, styling: plan.styling, anchored: preview != nil,
                         undo: preview.map { .preview($0, inferred: $0.caret) })
-        mark.recordContinuation(plan, length: facts.documentLength, previous: facts.reportedLength)
+        let reported = prior.mark?.version.edit == id && !facts.shiftedMark ? facts.reportedLength : nil
+        mark.recordContinuation(plan, length: facts.documentLength, reported: reported)
         mark.held = plan.held
         // Protection that ended since proves nothing about the same edit.
         if mark.range == nil, let old = prior.mark, old.version.edit == id { mark.unplaced = old.unplaced }
