@@ -309,28 +309,39 @@ mozc_objc_library(
     visibility = ["//mac/swift_input:__pkg__"],
 )
 
+_CONTROLLER_TEST_DEPS = [
+    ":keycode_map",
+    ":mozc_imk_input_controller",
+    ":renderer_receiver",
+    ":split_mark",
+    ":textedit_trace_fixture",
+    "//base:const",
+    "//base/mac:mac_process",
+    "//base/mac:mac_process_testing",
+    "//base/mac:mac_util",
+    "//client:client_mock",
+    "//protocol:candidate_window_cc_proto",
+    "//renderer:renderer_interface",
+    "//testing:gunit_main_objc",
+    "@com_google_absl//absl/container:flat_hash_map",
+    "@com_google_absl//absl/log",
+    "@com_google_absl//absl/time",
+]
+
 mozc_objc_test(
     name = "mozc_imk_input_controller_test",
     size = "small",
     srcs = ["mozc_imk_input_controller_test.mm"],
-    deps = [
-        ":keycode_map",
-        ":mozc_imk_input_controller",
-        ":renderer_receiver",
-        ":split_mark",
-        ":textedit_trace_fixture",
-        "//base:const",
-        "//base/mac:mac_process",
-        "//base/mac:mac_process_testing",
-        "//base/mac:mac_util",
-        "//client:client_mock",
-        "//protocol:candidate_window_cc_proto",
-        "//renderer:renderer_interface",
-        "//testing:gunit_main_objc",
-        "@com_google_absl//absl/container:flat_hash_map",
-        "@com_google_absl//absl/log",
-        "@com_google_absl//absl/time",
-    ],
+    deps = _CONTROLLER_TEST_DEPS,
+)
+
+mozc_objc_test(
+    name = "textedit_stress_test",
+    size = "small",
+    srcs = ["mozc_imk_input_controller_test.mm"],
+    copts = ["-DTITIQ_TEXTEDIT_STRESS_TEST"],
+    tags = ["manual"],
+    deps = _CONTROLLER_TEST_DEPS,
 )
 
 mozc_objc_library(

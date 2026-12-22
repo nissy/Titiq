@@ -38,7 +38,8 @@ anchor = "TEST_F(MozcImkInputControllerTest, WritingDirectionFollowsTheRemaining
 if (source.count(start) != 1 or source.count(end) != 1
         or target.count(anchor) != 1 or start in target):
     sys.exit("Expected one current replay suite and a history without it")
-suite = source[source.index(start):source.index(end)]
+# The archived suite ends before the conditional block closes.
+suite = source[source.index(start):source.index(end)].replace("#ifndef TITIQ_TEXTEDIT_STRESS_TEST\n", "")
 if suite.count("TEST_F(TextEditTraceReplay,") != 4 or suite.count("TEST_F(") != 4:
     sys.exit("Expected only the four TextEditTraceReplay cases")
 fixture = current.with_name("textedit_trace_fixture.h").read_text()

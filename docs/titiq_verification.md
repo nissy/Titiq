@@ -558,6 +558,26 @@ bazelisk test --config=oss_macos --define=TITIQ_SWIFT_INPUT=1 -c opt \
   --features=swift.enable_testing //mac/swift_input:input_contract_test
 ```
 
+### TextEdit stress comparison
+
+`tools/check.zsh` runs the ordinary tests first. Every test run, including
+`--tests-only` with no affected targets, also runs
+`//mac:textedit_stress_test` and `//mac/swift_input:textedit_stress_test`
+explicitly. Lint alone does not run tests. The two manual targets retain
+the original assertions and can fail when invoked directly. Their raw
+results are in each target's Bazel `test.log`.
+
+The comparison requires both targets to run once. It checks the four
+[TextEdit counterexamples](titiq_swift_port.md#textedit-の実測と耐性試験2026-12-21)
+against the [17 diagnostics](../tools/textedit_stress_expected.txt) recorded
+at `a76861e7a`. The tests also check the document, mark, selection and
+writes so that a different outcome cannot hide behind the same count.
+`KNOWN` identifies an unchanged failure. `FIXED` means the whole case
+passed this time. A passing comparison does not count a known failure as
+an ordinary pass. Missing, repeated or unexpected results fail the check.
+Investigate any diagnostic change before updating the reference. Move a
+confirmed fix into the ordinary suite so a recurrence blocks integration.
+
 For changes to marked text, `MarkLookTests` in `input_contract_test` compares
 the mark Swift builds and the bridge writes with the system's IMK attributes.
 Other Swift tests use simulated input fields. To check the Swift controller in

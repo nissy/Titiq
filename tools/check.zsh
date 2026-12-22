@@ -24,7 +24,7 @@
 #   --no-vm      Skip the VM check and the tests that run in a VM.
 #   --lint-only  Run boundary, state and documentation checks, SwiftLint and buildifier.
 #   --lint-only=macos  Run the same lint except buildifier (separate Linux job).
-#   --tests-only Run only the Bazel tests the change affects
+#   --tests-only Run affected Bazel tests and the TextEdit stress comparison
 #                (tools/check_selection_test.zsh).
 #
 # The VM check runs when something under src/ or tools/titiq_vm/ changed.
@@ -268,6 +268,22 @@ print("\n".join(sorted({label(n) for n in seen} & tests)))
   return 0
 }
 
+# The four counterexamples must run even when the normal selection is empty.
+# Keep their raw test failures separate from the verdict on regressions.
+stage_stress() {
+  local python rc=0 events=$TMP/stress.json
+  python=$(find_python) || return 1
+  [[ -n $bazel ]] || return 1
+  cd $SRC_DIR || return 1
+  bz test $BAZEL_OPTS --features=swift.enable_testing --nocache_test_results \
+    --flaky_test_attempts=1 --build_event_json_file=$events -- \
+    //mac:textedit_stress_test //mac/swift_input:textedit_stress_test >$TMP/stress.log 2>&1 || rc=$?
+  if ! "$python" -I -B "$HERE/check_textedit_stress.py" "$events" "$rc"; then
+    cat $TMP/stress.log >&2
+    return 1
+  fi
+}
+
 stage_test() {
   bazel=${BAZEL:-$(command -v bazelisk || command -v bazel || true)}
   [[ -n $bazel ]] || { print -u2 -- "check: set BAZEL to the bazel binary"; return 1; }
@@ -483,7 +499,7 @@ import unittest
 
 sys.path.insert(0, sys.argv[1])
 suite = unittest.TestSuite()
-for name in ("check_docs_test", "check_operations_test", "check_pr_results_test"):
+for name in ("check_docs_test", "check_operations_test", "check_pr_results_test", "check_textedit_stress_test"):
     cases = unittest.defaultTestLoader.loadTestsFromName(name)
     if not cases.countTestCases():
         sys.exit(f"ERROR no audit tests in {name}")
@@ -528,6 +544,7 @@ stage "Session result checks" checks stage_session_results
 stage "Postinstall session steps" checks "$ROOT/src/mac/postflight_titiq_session_test.zsh"
 stage "Installer file checks" checks stage_installer_files
 stage "bazel test" tests stage_test
+stage "TextEdit stress comparison" tests stage_stress
 stage "Conversion quality and C++ checks" checks stage_quality
 stage "window tests (VM)" vm stage_window_tests "$( (( run_vm )) || print -- --no-vm)"
 stage verify verify stage_verify "$( (( run_verify )) || print -- --no-verify)"

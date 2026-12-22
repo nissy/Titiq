@@ -12,6 +12,13 @@ export HOME=$root BAZEL=$root/bin/bazel BAZEL_STARTUP_ARGS=
 cd "$root"
 mkdir -p src/mac/swift_input/tests docs bin tools
 cp $here/check.zsh tools/
+# Exercise scheduling without running XCTest in this synthetic repository.
+cat > tools/check_textedit_stress.py <<'PYTHON'
+from pathlib import Path
+import sys
+assert sys.argv[2] == '3' and Path(sys.argv[1]).read_text().strip() == 'both'
+Path('../stress-ran').touch()
+PYTHON
 
 # Use a tree as the comparison point without creating any commits.
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY
@@ -44,6 +51,13 @@ digraph {
 DOT
     ;;
   test)
+    for arg in "$@"; do
+      if [[ $arg == --build_event_json_file=* ]]; then
+        [[ $argv[-2] == //mac:textedit_stress_test && $argv[-1] == //mac/swift_input:textedit_stress_test ]] || exit 1
+        print both > "${arg#*=}"
+        exit 3
+      fi
+    done
     if (( ${argv[(Ie)//mac/swift_input:input_contract_test]} )); then
       (( ${argv[(Ie)--features=swift.enable_testing]} )) || exit 1
     else
@@ -59,11 +73,12 @@ export PATH=$root/bin:$PATH
 check() {
   local name=$1 expected=$2 want_rc=$3 rc=0
   shift 3
+  rm -f stress-ran
   : > selected
   # Only the test stage: the other stages need the whole repository.
   zsh -f tools/check.zsh --tests-only "$@" >log 2>&1 || rc=$?
   local actual=$(sed 's@^//mac/swift_input:@@' selected | sort | paste -sd ' ' -)
-  if [[ $rc != $want_rc || $actual != $expected ]]; then
+  if [[ ! -e stress-ran || $rc != $want_rc || $actual != $expected ]]; then
     cat log >&2
     print -u2 -- "FAIL $name: exit $rc, selected '$actual', expected $want_rc '$expected'"
     exit 1
