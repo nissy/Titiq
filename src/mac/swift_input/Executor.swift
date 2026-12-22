@@ -44,14 +44,21 @@ protocol ExecutorHost: AnyObject {
 
 // Runs what Core decides, one effect at a time, and gives Core each result.
 // Only Core decides what follows an external call, a nested one included.
-// Whatever a call needs is passed along it, never kept here, so a nested
-// run cannot take the key or the field of the one it interrupts.
+// A nested character can wait for the call it interrupted, only until
+// that call returns. Its mapped key never replaces the one being sent.
 @MainActor
 final class Executor<Host: ExecutorHost> {
     let core: Core
     private unowned let host: Host
     // The field the executor writes to, as the host's owner set it.
     weak var client: AnyObject?
+
+    private struct WaitingKey {
+        let receipt: FollowingInput
+        let key: Host.Key
+        let event: Event
+    }
+    private var waiting: [WaitingKey]?
 
     init(host: Host, core: Core) {
         self.host = host
@@ -91,15 +98,45 @@ final class Executor<Host: ExecutorHost> {
     @discardableResult
     func run(_ initial: Event.Kind, _ sender: AnyObject,
              key: Host.Key? = nil, time: UInt64? = nil, literal: String? = nil) -> Disposition? {
-        var event = Event(uptimeNanoseconds: time ?? host.now(), kind: initial)
+        let event = Event(uptimeNanoseconds: time ?? host.now(), kind: initial)
+        if let key, waiting != nil, sender === client, !host.secureInput(),
+           let receipt = core.waitForWrite(initial) {
+            waiting?.append(WaitingKey(receipt: receipt, key: key, event: event))
+            return .consumed
+        }
+        let previous = waiting
+        waiting = []
+        defer { waiting = previous }
+        let answer = drive(event, sender, key, literal)
+        var index = 0
+        while answer != .passThrough, index < (waiting?.count ?? 0) {
+            guard let next = waiting?[index], next.receipt.completed else { break }
+            index += 1
+            _ = drive(next.event, sender, next.key, nil, after: next.receipt)
+        }
+        return answer
+    }
+
+    private func matches(_ adapter: HostAdapter, _ sender: AnyObject, _ token: Token) -> Bool {
+        guard let receipt = core.facts.followingFrom else { return true }
+        guard let destination = receipt.previous else { return false }
+        return adapter.atDestination(destination, in: sender) { [self] in
+            current(token, sender) && core.active && core.facts.privacy == .normal && !core.facts.invalidated &&
+                core.revision == receipt.revision && core.phase.mark?.version == destination.version
+        }
+    }
+
+    private func drive(_ first: Event, _ sender: AnyObject, _ key: Host.Key?, _ literal: String?,
+                       after: FollowingInput? = nil) -> Disposition? {
+        var event = first
         #if TITIQ_SWIFT_TRACE
-        defer { host.didRun(initial, sender) }
+        defer { host.didRun(first.kind, sender) }
         #endif
         while true {
             #if TITIQ_SWIFT_TRACE
             TitiqTrace("event \(Trace.event(event.kind)) \(core.traceState)")
             #endif
-            let step = core.reduce(event, literal: literal) { [self] token, mark in
+            let step = core.reduce(event, literal: literal, after: after) { [self] token, mark in
                 let adapter = HostAdapter(capabilities: core.capabilities, secureInput: host.secureInput)
                 return adapter.interruptedTarget(mark, client: sender) { self.current(token, sender) }
             }
@@ -160,7 +197,10 @@ final class Executor<Host: ExecutorHost> {
             return call(request, sender, key)
         case .write(let plan):
             let outcome = adapter.apply(plan, to: sender, current: { valid(plan.token) },
-                                        issue: { self.core.issuePermit(plan) })
+                                        issue: {
+                guard valid(plan.token), self.matches(adapter, sender, plan.token) else { return .rejected }
+                return self.core.issuePermit(plan)
+            })
             return .completed(plan.token, .wrote(plan.ordinal, outcome))
         case .present(let token, let presentation):
             return present(presentation, token, sender)
@@ -226,7 +266,14 @@ final class Executor<Host: ExecutorHost> {
             guard host.prepareConverter(), current() else { return cancelled }
         }
         let adapter = HostAdapter(capabilities: request.context.capabilities, secureInput: host.secureInput)
-        func sameTypingTarget() -> Bool {
+        func sameTypingTarget(_ context: RequestContext) -> Bool {
+            if current(), core.facts.followingFrom != nil {
+                switch request.kind {
+                case .key, .testKey:
+                    guard case .normal = context.text, matches(adapter, sender, token) else { return false }
+                default: break
+                }
+            }
             guard let target = request.typingTarget else { return true }
             return current() && adapter.matchesTypingTarget(target, client: sender, current: current)
         }
@@ -234,9 +281,9 @@ final class Executor<Host: ExecutorHost> {
             reconversionLength: host.reconversionLength, current: current) else { return cancelled }
         var actual = request
         actual.context = context
-        guard sameTypingTarget(), current(), core.beginRequest(actual),
+        guard sameTypingTarget(context), current(), core.beginRequest(actual),
               let reply = host.convert(actual, key: key) else { return cancelled }
-        let verified = sameTypingTarget()
+        let verified = sameTypingTarget(context)
         let answer = ServerAnswer.replied(reply, protection: adapter.protection, targetValid: verified)
         return .completed(token, .server(request.id, answer))
     }

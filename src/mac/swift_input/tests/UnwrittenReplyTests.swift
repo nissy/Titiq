@@ -111,7 +111,9 @@ struct UnwrittenReplyTests {
 
     // A key overtakes the answer: the text shown ends, once, and the key is
     // typed after it (#258). The reconverted selection is #400.
-    @Test(arguments: [false, true], Answer.allCases.filter { ![.sentKey, .sentEnter, .reconversion].contains($0) })
+    @Test(arguments: [false, true], Answer.allCases.filter {
+        ![.sentKey, .sentEnter, .reconversion, .tool].contains($0)
+    })
     func aKeyThatOvertakesAnAnswerFollowsTheText(live: Bool, answer: Answer) throws {
         let rig = try CoreRig(field(answer), live: live)
         try rig.press(.text("かり"))
@@ -124,6 +126,43 @@ struct UnwrittenReplyTests {
         #expect(rig.document.text == (direct ? "前かりu後" : "前かりう後"))
         #expect(rig.document.markedText == (direct ? nil : "う"))
         #expect(rig.writes.count == (direct ? 1 : 2) && rig.log.filter { $0 == .reset }.count == 1)
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func typingFollowsTheToolResultOnce(live: Bool, nested: Bool) throws {
+        let rig = try CoreRig(live: live)
+        try rig.press(.text("かり"))
+        rig.clearLog()
+        var inner: Disposition?
+        let typeU: CoreRig.Hook = { inner = try $0.press(.text("う"), character: "u") }
+        try give(.tool, rig) { driver in
+            if nested { try typeU(driver) }
+        }
+        if !nested { try typeU(rig) }
+        #expect(inner == .consumed && !rig.log.contains(.delegate))
+        #expect(rig.document.text == "前日本う後" && rig.document.markedText == "う")
+        #expect(rig.writes.count == 2 && rig.log.filter { $0 == .reset }.count == 1)
+        #expect(rig.log.filter { $0 == .key }.count == 1)
+        try rig.press(.text("え"), character: "e")
+        try rig.press(.enter)
+        #expect(rig.document.text == "前日本うえ後" && rig.document.mark == nil)
+    }
+
+    @Test(arguments: [false, true])
+    func aKeyWaitingForAToolResultCannotFollowFocus(live: Bool) throws {
+        let rig = try CoreRig(live: live)
+        let other = FakeDocument("左右", selection: 1..<1)
+        try rig.press(.text("かり"))
+        rig.clearLog()
+        try give(.tool, rig) { driver in
+            let inner = try driver.press(.text("う"), character: "u")
+            #expect(inner == .consumed)
+            try driver.activate(other)
+        }
+        #expect(rig.document === other && other.text == "左右" && other.mark == nil)
+        try rig.press(.text("え"), character: "e")
+        try rig.press(.enter)
+        #expect(other.text == "左え右" && other.mark == nil)
     }
 
     // The control: with no event the answer is written, once, and no session
@@ -308,5 +347,54 @@ extension InitialCharacterTests {
         try rig.press(.text("う"), character: "u")
         try rig.press(.enter)
         #expect(rig.document.text == "前後う" && rig.document.mark == nil)
+    }
+}
+
+extension UnwrittenReplyTests {
+    enum WaitingMoment: CaseIterable { case beforeSend, duringSend, beforeWrite }
+    private func arm(_ moment: WaitingMoment, _ change: @escaping CoreRig.Hook) -> CoreRig.Hook {
+        { driver in
+            switch moment {
+            case .beforeSend: driver.beforeSend = change
+            case .duringSend: driver.duringSend = change
+            case .beforeWrite: driver.beforeWrite = change
+            }
+        }
+    }
+    @Test(arguments: [false, true], WaitingMoment.allCases)
+    func waitingCharacterCannotFollowAChange(live: Bool, moment: WaitingMoment) throws {
+        for tool in [false, true] {
+            for protects in [false, true] {
+                let rig = try CoreRig(live: live)
+                try rig.press(.text("かり"))
+                let doc = rig.document
+                let text = tool ? "前日本後" : "前かりい後"
+                var changed = false
+                let change: CoreRig.Hook = { _ in
+                    try #require(doc.text == text && doc.markedText == (tool ? nil : "い"))
+                    changed = true
+                    if protects { doc.secure = true } else { doc.selection = doc.length..<doc.length }
+                }
+                let ready = arm(moment, change)
+                rig.afterWrite = { driver in
+                    if tool { driver.duringSend = ready } else { driver.afterWrite = ready }
+                }
+                let typeU: CoreRig.Hook = { driver in
+                    let answer = try driver.press(.text("う"), character: "u")
+                    #expect(answer == .consumed)
+                }
+                if tool {
+                    try give(.tool, rig, during: typeU)
+                } else {
+                    rig.beforeWrite = typeU
+                    let reply = scriptedReply("い", commit: "かり", live: live, replayKeyAfterCommit: true)
+                    let answer = try rig.key(.character, reply, character: "i")
+                    #expect(answer == .consumed)
+                }
+                try #require(changed)
+                #expect(doc.text == text && doc.protectedReads == 0 && !rig.log.contains(.delegate))
+                #expect(!rig.log.contains(.finish(.passThrough)))
+            }
+        }
     }
 }

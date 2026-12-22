@@ -243,3 +243,102 @@ struct CombinedCommitTests: CombinedCommitFixture {
         }
     }
 }
+
+// A typed character has a single answer containing both the old word and
+// a new mark. A later key belongs after both parts, never between them.
+extension CombinedCommitTests {
+    private func appendI(_ rig: CoreRig, live: Bool) throws {
+        let reply = scriptedReply("い", commit: "かり", live: live, replayKeyAfterCommit: true)
+        let answer = try rig.key(.character, reply, character: "i")
+        #expect(answer == .consumed)
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func typingBeforeThePrefixKeepsBothCharacters(live: Bool, nested: Bool) throws {
+        let rig = try CoreRig(live: live)
+        try rig.press(.text("かり"))
+        rig.clearLog()
+        var inner: Disposition?
+        let typeU: CoreRig.Hook = { driver in
+            if nested {
+                try #require(driver.document.markedText == "かり" && driver.writes.isEmpty)
+                try #require(driver.session.reading == "い")
+            }
+            inner = try driver.press(.text("う"), character: "u")
+        }
+        if nested { rig.beforeWrite = typeU }
+        try appendI(rig, live: live)
+        if !nested { try typeU(rig) }
+        #expect(inner == .consumed && !rig.log.contains(.delegate))
+        #expect(rig.document.text == "前かりいう後" && rig.document.markedText == "いう")
+        #expect(rig.log.filter { $0 == .commit }.count == 1 && rig.log.filter { $0 == .key }.count == 2)
+        try rig.press(.text("え"), character: "e")
+        try rig.press(.enter)
+        #expect(rig.document.text == "前かりいうえ後" && rig.document.mark == nil)
+        #expect(rig.session.commits == 2 && rig.session.reading.isEmpty)
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func aChangedTargetAfterThePrefixCannotReceiveQueuedTyping(live: Bool, protects: Bool) throws {
+        let rig = try CoreRig(live: live)
+        try rig.press(.text("かり"))
+        rig.clearLog()
+        var changed = false
+        rig.beforeWrite = { driver in
+            let inner = try driver.press(.text("う"), character: "u")
+            #expect(inner == .consumed)
+        }
+        rig.afterWrite = { driver in
+            try #require(driver.document.text == "前かり後" && driver.document.mark == nil)
+            changed = true
+            if protects { driver.document.secure = true } else { driver.document.selection = 4..<4 }
+        }
+        try appendI(rig, live: live)
+        try #require(changed)
+        #expect(rig.document.text == "前かり後" && rig.document.mark == nil)
+        #expect(rig.document.protectedReads == 0 && !rig.log.contains(.delegate))
+        #expect(rig.log.filter { $0 == .key }.count == 1)
+    }
+}
+
+// Both characters arrive in the very same callback, before any field
+// mutation. Compare them with the same keys after the preceding edit.
+extension CombinedCommitTests {
+    enum PrecedingEdit: CaseIterable { case split, tool }
+
+    @Test(arguments: [false, true], PrecedingEdit.allCases)
+    func twoKeysBeforeOneWriteKeepTheirOrder(live: Bool, edit: PrecedingEdit) throws {
+        for nested in [false, true] {
+            let rig = try CoreRig(live: live)
+            try rig.press(.text("かり"))
+            rig.clearLog()
+            var answers: [Disposition] = []
+            let pair: CoreRig.Hook = { driver in
+                if nested { try #require(driver.document.markedText == "かり" && driver.writes.isEmpty) }
+                answers.append(try driver.press(.text("う"), character: "u"))
+                if nested { #expect(driver.document.markedText == "かり" && driver.writes.isEmpty) }
+                answers.append(try driver.press(.text("え"), character: "e"))
+            }
+            if nested { rig.beforeWrite = pair }
+            switch edit {
+            case .split: try appendI(rig, live: live)
+            case .tool: try rig.notify(.toolResult(rig.owner, scriptedReply(commit: "日本", consumed: nil)))
+            }
+            if !nested { try pair(rig) }
+            #expect(answers == [.consumed, .consumed])
+            #expect(!rig.log.contains(.delegate) && !rig.log.contains(.finish(.passThrough)))
+            #expect(rig.log.filter { $0 == .key }.count == (edit == .split ? 3 : 2))
+            #expect(rig.log.filter { $0 == .commit }.count == 1)
+            let prefix = edit == .split ? "前かり" : "前日本"
+            let mark = edit == .split ? "いうえ" : "うえ"
+            #expect(rig.document.text == prefix + mark + "後" && rig.document.markedText == mark)
+            #expect(rig.session.reading == mark)
+            let next = try rig.press(.text("お"), character: "o")
+            #expect(next == .consumed && rig.document.markedText == mark + "お")
+            let enter = try rig.press(.enter)
+            #expect(enter == .consumed && rig.document.text == prefix + mark + "お後")
+            #expect(rig.document.mark == nil && rig.session.reading.isEmpty)
+            #expect(rig.log.filter { $0 == .commit }.count == 2)
+        }
+    }
+}

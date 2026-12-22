@@ -103,8 +103,8 @@ public final class InputDriver: NSObject {
             core.cancelTap()
             return false
         }
-        let kind = link.classify(event, mode: core.mode)
-        defer { link.finish(event) }
+        let mapped = link.map(event, mode: core.mode)
+        let kind = link.classify(mapped)
         #if TITIQ_VERIFY_INSTANCE
         if event.type == .keyDown { verifiedKeyCount += 1 }
         #endif
@@ -116,7 +116,7 @@ public final class InputDriver: NSObject {
             input = .input(owner, .key(kind ?? .unmapped))
         }
         let time = event.timestamp > 0 ? UInt64(event.timestamp * 1_000_000_000) : nil
-        return run(input, sender, key: event, time: time) == .consumed
+        return run(input, sender, key: event, mapped: mapped, time: time) == .consumed
     }
 
     @objc(reedit:)
@@ -169,13 +169,13 @@ public final class InputDriver: NSObject {
 
     @discardableResult
     private func run(_ initial: Event.Kind, _ sender: AnyObject,
-                     key: NSEvent? = nil, time: UInt64? = nil) -> Disposition? {
+                     key: NSEvent? = nil, mapped: TitiqMappedKey? = nil, time: UInt64? = nil) -> Disposition? {
         let literal = key.flatMap { event -> String? in
             guard event.type == .keyDown, event.modifierFlags.isDisjoint(with: [.command, .control, .option])
             else { return nil }
             return event.characters
         }
-        return executor.run(initial, sender, key: key, time: time, literal: literal)
+        return executor.run(initial, sender, key: mapped, time: time, literal: literal)
     }
 }
 
@@ -189,7 +189,7 @@ extension InputDriver: ExecutorHost {
         link.configure(client: client, capabilities: capabilities, mode: mode)
     }
     func prepareConverter() -> Bool { link.prepare() }
-    func convert(_ request: Request, key: NSEvent?) -> Reply? { link.send(request, event: key) }
+    func convert(_ request: Request, key: TitiqMappedKey?) -> Reply? { link.send(request, event: key) }
     func present(_ presentation: Presentation, client: AnyObject) -> Bool {
         link.present(presentation, client: client)
     }

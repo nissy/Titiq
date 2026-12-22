@@ -34,6 +34,7 @@ final class InputContext {
     // The context revision this operation belongs to. See Core.continues.
     var revision: UInt32
     var disposition: Disposition?
+    var following: FollowingInput?
     var key: KeyKind? {
         if case .key(let key) = trigger { return key }
         if case .modifier(let key) = trigger { return key }

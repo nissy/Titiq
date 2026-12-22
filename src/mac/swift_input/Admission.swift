@@ -7,7 +7,18 @@
 extension Core.Reduction {
     // Inside an older call nothing new starts: decided here, before any
     // state changes (#371). The application takes a key.
-    func begin(_ input: Input, _ target: Owner, _ now: UInt64) -> Step {
+    func begin(_ input: Input, _ target: Owner, _ now: UInt64, after: FollowingInput? = nil) -> Step {
+        if let after {
+            guard case .key(.character) = input, !blocked(target), !admission.busy,
+                  admits(input, target), !core.hasRemainder, after.take(in: core)
+            else { return .finish(.consumed) }
+            core.cancelTap()
+            let frame = start(target, .key(.character), now)
+            frame.following = after
+            frame.disposition = .consumed
+            core.facts.followingFrom = after
+            return core.observe(frame)
+        }
         guard core.owner == target, blocked(target) else {
             return admits(input, target) ? accept(input, target, now) : refusal(input)
         }

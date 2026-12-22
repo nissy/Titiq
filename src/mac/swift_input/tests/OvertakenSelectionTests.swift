@@ -108,26 +108,54 @@ struct OvertakenSelectionTests {
         }
     }
 
-    // Return went on from the reading and a key overtakes its answer: the
-    // word is committed, once, and only that key is lost (#408).
+    // Return commits the selection once. A character received while it is
+    // being committed starts a new mark after the word (#408).
     @Test(arguments: [false, true], Moment.allCases)
     func aKeyDoesNotOvertakeACommitOfTheSelection(live: Bool, moment: Moment) throws {
-        let rig = try CoreRig(FakeDocument("前今日後", selection: 1..<3), live: live)
-        var inner: Disposition?
-        try reconvert(rig, at: .comparing) { driver in
+        for nested in [false, true] {
+            let rig = try CoreRig(FakeDocument("前今日後", selection: 1..<3), live: live)
+            rig.clearLog()
+            var inner: Disposition?
             let event: CoreRig.Hook = { inner = try $0.press(.text("う"), character: "u") }
-            switch moment {
-            case .sending: driver.duringSend = event
-            // The first comparison is before Return is sent.
-            case .comparing: driver.duringSend = { $0.beforeHostCall = event }
-            case .writing: driver.beforeWrite = event
+            try reconvert(rig, at: .comparing) { driver in
+                if nested {
+                    switch moment {
+                    case .sending: driver.duringSend = event
+                    case .comparing: driver.duringSend = { $0.beforeHostCall = event }
+                    case .writing: driver.beforeWrite = event
+                    }
+                }
+                let answer = try driver.press(.enter)
+                #expect(answer == .consumed)
+            }
+            if !nested { try event(rig) }
+            #expect(inner == .consumed && !rig.log.contains(.delegate))
+            #expect(rig.document.text == "前きょうう後" && rig.document.markedText == "う")
+            #expect(rig.log.filter { $0 == .commit }.count == 1 && rig.session.commits == 1)
+            try rig.press(.text("え"), character: "e")
+            try rig.press(.enter)
+            #expect(rig.document.text == "前きょううえ後" && rig.document.mark == nil)
+            #expect(rig.session.commits == 2 && rig.session.reading.isEmpty)
+        }
+    }
+
+    @Test(arguments: [false, true], [Change.moved, .retyped, .protected])
+    func aChangedSelectionCannotReceiveTheWaitingCharacter(live: Bool, change: Change) throws {
+        let doc = FakeDocument("前今日後", selection: 1..<3)
+        let rig = try CoreRig(doc, live: live)
+        var changed = false
+        try reconvert(rig, at: .comparing) { driver in
+            driver.beforeWrite = { committing in
+                let inner = try committing.press(.text("う"), character: "u")
+                #expect(inner == .consumed)
+                try make(change, doc)
+                changed = true
             }
             try driver.press(.enter)
         }
-        #expect(inner == .consumed && rig.document.text == "前きょう後" && rig.document.mark == nil, "\(rig.log)")
-        #expect(rig.writes.count == 1)
-        try rig.press(.text("え"), character: "e")
-        #expect(rig.document.text == "前きょうえ後", "\(rig.log)")
+        try #require(changed)
+        #expect(doc.text == (change == .retyped ? "前明日後" : "前今日後") && doc.mark == nil)
+        #expect(doc.protectedReads == 0 && !rig.log.contains(.delegate))
     }
 
     // Leaving, or a click, before the key is sent: the reading is dropped.

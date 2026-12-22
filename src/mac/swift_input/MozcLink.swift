@@ -10,11 +10,6 @@ final class MozcLink {
     let renderer: TitiqRendererBridge
     var reconversionLength: UInt32 { bridge.reconversionLength }
 
-    // The modifier tracker must see each event once, including when Session
-    // asks for a probe before the actual key. The driver pops this frame on
-    // return from IMK, even if an intervening activation cancelled the key.
-    private var keys: [(ObjectIdentifier, TitiqMappedKey?)] = []
-
     init(sink: TitiqRendererSink) {
         renderer = TitiqRendererBridge(sink: sink)
     }
@@ -31,10 +26,14 @@ final class MozcLink {
                              yenAsBackslash: bridge.yenAsBackslash)
     }
 
+    // Map once per physical event. The synchronous executor carries this
+    // value through a probe, the actual key, or a nested call (#408).
+    func map(_ event: NSEvent, mode: InputMode) -> TitiqMappedKey? {
+        bridge.map(event, direct: mode == .direct)
+    }
+
     // swiftlint:disable:next cyclomatic_complexity - a closed list, each kind handed on (#360)
-    func classify(_ event: NSEvent, mode: InputMode) -> KeyKind? {
-        let key = bridge.map(event, direct: mode == .direct)
-        keys.append((ObjectIdentifier(event), key))
+    func classify(_ key: TitiqMappedKey?) -> KeyKind? {
         guard let key else { return nil }
         switch key.family {
         case .character: return .character
@@ -53,20 +52,15 @@ final class MozcLink {
         }
     }
 
-    func finish(_ event: NSEvent) {
-        guard keys.last?.0 == ObjectIdentifier(event) else { return }
-        keys.removeLast()
-    }
-
     // swiftlint:disable:next cyclomatic_complexity - a closed list, each kind handed on (#360)
-    func send(_ request: Request, event: NSEvent?) -> Reply? {
-        let context = TitiqKeyContext(request, deleting: keys.last?.1?.family == .delete,
+    func send(_ request: Request, event mapped: TitiqMappedKey?) -> Reply? {
+        let context = TitiqKeyContext(request, deleting: mapped?.family == .delete,
                                       vertical: renderer.vertical(forEdit: request.edit?.bridged))
         let mode = request.context.settings.mode.bridged
         let raw: TitiqKeyReply?
         switch request.kind {
         case .key, .testKey:
-            raw = sendKey(event, request, context)
+            raw = sendKey(mapped, request, context)
         case .turnOn(let target):
             raw = bridge.action(.turnOn, mode: target.bridged, context: context)
         case .turnOff:
@@ -100,9 +94,8 @@ final class MozcLink {
     }
 
     // Only the key of the event being handled, as it was mapped then.
-    private func sendKey(_ event: NSEvent?, _ request: Request, _ context: TitiqKeyContext) -> TitiqKeyReply? {
-        guard let event, let (identity, mapped) = keys.last,
-              identity == ObjectIdentifier(event), let mapped else { return nil }
+    private func sendKey(_ mapped: TitiqMappedKey?, _ request: Request, _ context: TitiqKeyContext) -> TitiqKeyReply? {
+        guard let mapped else { return nil }
         let probe: Bool
         if case .testKey = request.kind { probe = true } else { probe = false }
         return bridge.key(mapped, test: probe, mode: request.context.settings.mode.bridged, context: context)

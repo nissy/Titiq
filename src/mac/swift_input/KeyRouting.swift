@@ -92,6 +92,7 @@ extension Core {
     }
 
     func delegate(_ frame: InputContext) -> Step {
+        if facts.followingFrom != nil { return finish(frame) }
         // A native edit could replace the entire mark, including the part
         // already committed by the converter (#348). Leave it for a retry.
         if case .key = frame.trigger, frame.isReplacing, heldMark != nil { return finish(frame) }
@@ -144,6 +145,7 @@ extension Core {
         // Client invalidates the replay log before contacting the server.
         // Even a failed reset must not skip the new field's policy.
         if !succeeded {
+            frame.following = nil
             switch next {
             case .prepare, .route, .observeFreshKey, .present: break
             case .resume:

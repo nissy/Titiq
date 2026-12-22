@@ -50,6 +50,7 @@ final class Core {
         }
     }
     var phase: EditPhase { state.stage.content }
+    var beforeFollowingCharacter: InputContext? { state.stage.beforeFollowingCharacter(facts) }
     var holdsCandidates: Bool { !candidates.isEmpty }
     #if TITIQ_SWIFT_TRACE
     var traceState: String {
@@ -139,7 +140,6 @@ final class Core {
     func isCurrent(_ token: Token) -> Bool {
         state.stage.context?.token == token && owner == token.owner
     }
-
     func cancelTap() { state.pendingTap = nil }
 
     // Count a press once, even if its mode action must wait for a write.
@@ -301,9 +301,9 @@ final class Core {
         guard isCurrent(plan.token), !ledger.blocks(plan.token.owner),
               let write = state.issue(plan, admit: {
                   (facts.selected == nil && facts.initialCaret == nil) || continues($0.context)
-              },
-              offering: { interruptionTarget($1.plan, $0, $1.context) })
+              }, offering: { interruptionTarget($1.plan, $0, $1.context) })
         else { return .rejected }
+        facts.followingFrom = nil
         return .issued(Permit(write.plan) { [weak self] in self?.state.callReturned(plan) })
     }
 
@@ -348,6 +348,7 @@ final class Core {
         if let elapsed = reservations.takeElapsed(edit: phase.mark?.version), active {
             return reserve(elapsed.callback, due: elapsed.due, context)
         }
+        context.following?.finish(context, in: self)
         state.renewEvidence()
         return context.key == nil ? .idle : .finish(context.disposition ?? .consumed)
     }
@@ -517,7 +518,7 @@ final class Core {
         return write.intercept(mark, literal, probe)
     }
 
-    func reduce(_ event: Event, literal: String? = nil,
+    func reduce(_ event: Event, literal: String? = nil, after: FollowingInput? = nil,
                 probe: ((Token, Mark) -> SplitTarget)? = nil) -> Step {
         if case .input(let target, .key(let key)) = event.kind, owner == target, active,
            [.character, .shiftCharacter, .backslash].contains(key),
@@ -529,7 +530,7 @@ final class Core {
         switch event.kind {
         case .focus(let target, .activate(let live)): return activate(target, live: live, now)
         case .focus(let target, .deactivate): return deactivate(target, now)
-        case .input(let target, let input): return Reduction(self).begin(input, target, now)
+        case .input(let target, let input): return Reduction(self).begin(input, target, now, after: after)
         case .addressed(let token, let addressed): return Reduction(self).receive(addressed, token, now)
         case .completed(let token, let outcome): return complete(token, outcome)
         }
