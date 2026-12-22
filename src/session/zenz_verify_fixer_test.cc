@@ -229,6 +229,162 @@ TEST(ZenzVerifyFixerTest, ReadsTheWholeNumberZenzWrites) {
   EXPECT_EQ(fixer.sentence(), "2005年");
 }
 
+ZenzVerifyFixer AdaptiveTriple() {
+  ZenzVerifyFixer fixer("甲乙丙", 10);
+  fixer.SupplyFocus({{"甲", "壱"}, {"乙", "弐"}, {"丙", "参"}});
+  fixer.OnVerified(std::vector<ZenzTokenInfo>{
+      Token("甲", -5, {{"壱", -1}}), Token("乙", -5, {{"弐", -1}}),
+      Token("丙", -5, {{"参", -1}}), End(0)});
+  fixer.StartFocus(fixer.sentence());
+  return fixer;
+}
+
+TEST(ZenzVerifyFixerTest, FocusStrongCombinedChoiceCanFinishAfterOne) {
+  auto fixer = AdaptiveTriple();
+  EXPECT_FALSE(fixer.FocusDecided());
+  ASSERT_EQ(fixer.FocusTarget(), "壱弐参");
+  fixer.ScoreFocus(Agreeing("壱弐参", -1));
+  EXPECT_TRUE(fixer.FocusDecided());
+  fixer.FinishFocus();
+  EXPECT_FALSE(fixer.focusing());
+  EXPECT_EQ(fixer.FocusScored(), 1);
+  EXPECT_EQ(fixer.FocusWinner(), "壱弐参");
+  EXPECT_EQ(fixer.sentence(), "甲乙丙");
+}
+
+TEST(ZenzVerifyFixerTest, FocusOnlyAppliesCompletedWinner) {
+  auto fixer = AdaptiveTriple();
+  fixer.ScoreFocus(Agreeing(fixer.FocusTarget(), -1));
+  ASSERT_TRUE(fixer.focusing());
+  fixer.UseFocusWinner();
+  EXPECT_EQ(fixer.sentence(), "甲乙丙");
+  EXPECT_TRUE(fixer.prefix().empty());
+  fixer.FinishFocus();
+  fixer.UseFocusWinner();
+  EXPECT_EQ(fixer.sentence(), "壱弐参");
+  EXPECT_EQ(fixer.prefix(), "壱弐参");
+
+  auto aborted = AdaptiveTriple();
+  aborted.ScoreFocus(Agreeing(aborted.FocusTarget(), -1));
+  aborted.AbortFocus();
+  aborted.UseFocusWinner();
+  EXPECT_EQ(aborted.sentence(), "甲乙丙");
+  EXPECT_TRUE(aborted.prefix().empty());
+}
+
+TEST(ZenzVerifyFixerTest, FocusCloseRaceAllowsLaterWinner) {
+  auto fixer = AdaptiveTriple();
+  fixer.ScoreFocus(Agreeing(fixer.FocusTarget(), -3));
+  ASSERT_FALSE(fixer.FocusDecided());
+  ASSERT_TRUE(fixer.focusing());
+  const std::string second = fixer.FocusTarget();
+  fixer.ScoreFocus(Agreeing(second, -2.9f));
+  EXPECT_EQ(fixer.FocusWinner(), second);
+  EXPECT_FALSE(fixer.FocusDecided());
+  const std::string third = fixer.FocusTarget();
+  fixer.ScoreFocus(Agreeing(third, -1));
+  EXPECT_TRUE(fixer.FocusDecided());
+  EXPECT_EQ(fixer.FocusWinner(), third);
+  fixer.AbortFocus();
+  EXPECT_TRUE(fixer.FocusWinner().empty());
+  EXPECT_EQ(fixer.sentence(), "甲乙丙");
+}
+
+TEST(ZenzVerifyFixerTest, FocusBudgetStopCannotUseUnscoredText) {
+  auto fixer = AdaptiveTriple();
+  fixer.FinishFocus();
+  EXPECT_FALSE(fixer.focusing());
+  EXPECT_TRUE(fixer.FocusWinner().empty());
+  EXPECT_EQ(fixer.FocusScored(), 0);
+  fixer.StartFocus(fixer.sentence());
+  EXPECT_FALSE(fixer.focusing());
+  auto partial = AdaptiveTriple();
+  partial.ScoreFocus(Agreeing(partial.FocusTarget(), -3));
+  EXPECT_FALSE(partial.FocusDecided());
+  partial.FinishFocus();
+  EXPECT_FALSE(partial.focusing());
+  EXPECT_EQ(partial.FocusWinner(), "壱弐参");
+  EXPECT_EQ(partial.sentence(), "甲乙丙");
+}
+
+TEST(ZenzVerifyFixerTest, FocusRequiresExactScoreAndStrictGain) {
+  ZenzVerifyFixer fixer("甲乙丙", 10);
+  fixer.SupplyFocus({{"甲", "壱"}, {"乙"}, {"丙"}});
+  auto tokens = Agreeing("甲乙丙", 0);
+  tokens[0] = Token("甲", -3, {{"壱", -2}});
+  fixer.OnVerified(tokens);
+  fixer.StartFocus(fixer.sentence());
+  ASSERT_EQ(fixer.FocusTarget(), "壱乙丙");
+  fixer.ScoreFocus(Agreeing("壱乙丙", 0));
+  EXPECT_TRUE(fixer.FocusWinner().empty());
+  EXPECT_EQ(fixer.sentence(), "甲乙丙");
+  EXPECT_TRUE(fixer.prefix().empty());
+  fixer.StartFocus(fixer.sentence());
+  EXPECT_FALSE(fixer.focusing());
+}
+
+TEST(ZenzVerifyFixerTest, FocusRejectsMissingEndMarker) {
+  ZenzVerifyFixer fixer("甲乙丙", 10);
+  fixer.SupplyFocus({{"甲", "壱"}, {"乙"}, {"丙"}});
+  auto tokens = Agreeing("甲乙丙");
+  tokens[0] = Token("甲", -6, {{"壱", -1}});
+  fixer.OnVerified(tokens);
+  fixer.StartFocus(fixer.sentence());
+  ASSERT_TRUE(fixer.focusing());
+  auto answer = Agreeing("壱乙丙");
+  answer.back().bytes = "余";
+  fixer.ScoreFocus(answer);
+  EXPECT_FALSE(fixer.focusing());
+  EXPECT_TRUE(fixer.FocusWinner().empty());
+  EXPECT_EQ(fixer.sentence(), "甲乙丙");
+}
+
+TEST(ZenzVerifyFixerTest, FocusKeepsProtectedAndShortInputs) {
+  for (bool short_key : {false, true}) {
+    ZenzVerifyFixer fixer("甲乙丙", 10, {{0, 1}});
+    if (short_key) {
+      fixer.SupplyFocus({{"甲", "壱"}, {"乙丙", "弐丙"}});
+    } else {
+      fixer.SupplyFocus({{"甲", "壱"}, {"乙", "弐"}, {"丙"}});
+    }
+    auto tokens = Agreeing("甲乙丙");
+    tokens[0] = Token("甲", -5, {{"壱", -1}});
+    tokens[1] = Token("乙", -5, {{"弐", -1}});
+    fixer.OnVerified(tokens);
+    fixer.StartFocus(fixer.sentence());
+    if (short_key) {
+      EXPECT_FALSE(fixer.focusing());
+    } else {
+      EXPECT_EQ(fixer.FocusTarget(), "甲弐丙");
+      fixer.ScoreFocus(Agreeing("壱弐丙"));
+      EXPECT_FALSE(fixer.focusing());
+      EXPECT_TRUE(fixer.FocusWinner().empty());
+    }
+  }
+}
+
+TEST(ZenzVerifyFixerTest, FocusLimitsWorkAndRollsBackPartialWinner) {
+  for (bool abort : {true, false}) {
+    ZenzVerifyFixer fixer("甲乙丙", 10);
+    fixer.SupplyFocus({{"甲", "壱"}, {"乙", "弐"}, {"丙", "参"}});
+    fixer.OnVerified(std::vector<ZenzTokenInfo>{
+        Token("甲", -5, {{"壱", -1}}), Token("乙", -5, {{"弐", -1}}),
+        Token("丙", -5, {{"参", -1}}), End()});
+    fixer.StartFocus(fixer.sentence());
+    int count = 0;
+    while (fixer.focusing()) {
+      ASSERT_LT(count, 4);
+      const auto target = fixer.FocusTarget();
+      fixer.ScoreFocus(Agreeing(target, target == "壱弐参" ? 0 : -1));
+      ++count;
+      if (abort) fixer.AbortFocus();
+    }
+    EXPECT_EQ(fixer.sentence(), "甲乙丙");
+    EXPECT_EQ(fixer.FocusWinner(), abort ? "" : "壱弐参");
+    EXPECT_EQ(count, abort ? 1 : 4);
+  }
+}
+
 TEST(ZenzVerifyFixerTest, StopsAtTheSameConstraintAgain) {
   // Zenz goes back and forth between い and あ at the start. (Each sentence's
   // total is higher than the one before.)

@@ -21223,6 +21223,53 @@ TEST_F(SessionTest, TakingALiveFixDropsItsCheck) {
       << GetComposition(command);
 }
 
+TEST_F(SessionTest, ZenzFocusTimeoutKeepsCheckedLiveFix) {
+  ScopedClockMock clock(absl::UnixEpoch());
+  MockEngine engine;
+  CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SessionTestPeer peer(session);
+  InitSessionToPrecomposition(&session);
+  auto config = session.context().GetConfig();
+  config.set_use_live_conversion(true);
+  config.set_use_zenz_live_correction(true);
+  session.SetConfig(config);
+  SetLongLiveConversion(&peer, 1);
+  peer.zenz_live_corrector_() = std::make_unique<ZenzLiveCorrector>(
+      std::make_unique<UnansweredZenzClient>());
+  commands::Command command;
+  ASSERT_TRUE(peer.MaybeScheduleZenzLiveCorrection(&command));
+  const auto callback = command.output().callback().session_command();
+  auto& pending = peer.zenz_check();
+  pending.issued_at = absl::UnixEpoch();
+  pending.verify_fixer.emplace("あいうえお", 2.0f);
+  auto& fixer = *pending.verify_fixer;
+  fixer.OnVerified(std::vector<zenz::ZenzTokenInfo>{
+      VerifyToken("あ", -8, {{"愛", -1}, {"あ", -8}}),
+      VerifyToken("いうえお", -1, {}), VerifyToken("", 0, {})});
+  ASSERT_EQ(fixer.NextStep().text, "愛");
+  fixer.OnConverted({"愛うえお", true, false});
+  fixer.SupplyFocus({{"愛"}, {"う", "宇"}, {"えお"}});
+  fixer.OnVerified(std::vector<zenz::ZenzTokenInfo>{
+      VerifyToken("愛", -1, {}),
+      VerifyToken("う", -2, {{"宇", -1}, {"う", -2}}),
+      VerifyToken("えお", -1, {}), VerifyToken("", 0, {})});
+  ASSERT_TRUE(fixer.done());
+  fixer.StartFocus(fixer.sentence());
+  ASSERT_TRUE(fixer.focusing());
+  clock->Advance(absl::Milliseconds(300));
+  command.Clear();
+  ASSERT_TRUE(peer.AdvancePendingZenzLiveCorrection(&command));
+  ASSERT_FALSE(peer.zenz_checking());
+  ASSERT_TRUE(peer.zenz_fix_taken());
+  EXPECT_EQ(peer.zenz_fix().value, "愛うえお");
+  EXPECT_FALSE(command.output().has_result());
+  EXPECT_FALSE(command.output().has_callback());
+  ASSERT_TRUE(SendZenzSessionCallback(&session, callback, &command));
+  ASSERT_TRUE(peer.zenz_fix_taken());
+  EXPECT_EQ(peer.zenz_fix().value, "愛うえお");
+}
+
 TEST_F(SessionTest, ReadyButUnconfirmedCorrectionDoesNotStartAnotherCheckLate) {
   ScopedClockMock clock(absl::UnixEpoch());
   MockEngine engine;
@@ -21756,6 +21803,128 @@ const engine::ZenzChange kKataChange{"かた", "方", "肩"};
 const engine::ZenzChange kHasiChange{"はし", "橋", "箸"};
 
 }  // namespace
+
+// The gap of one is too small to change a short reading on its own.
+// Only a second, successful whole-sentence score can promote 箸.
+TEST_F(SessionTest, ZenzFocusSpaceCommitAndLateCallback) {
+  enum class Finish { kAnswer, kFailure, kExpired, kSubmit, kRechoose };
+  class Client final : public ZenzClient {
+   public:
+    explicit Client(bool fail) : fail_(fail) {}
+    bool IsAvailable() const override { return true; }
+    ZenzLiveResponse Convert(const ZenzLiveRequest& request) override {
+      ZenzLiveResponse response;
+      response.generation = request.generation;
+      response.key = request.key;
+      if (request.verify_target == "その橋です") {
+        response.ok = true;
+        response.tokens = {VerifyToken("その", -2, {}),
+                           VerifyToken("橋", -2, {{"箸", -1}, {"橋", -2}}),
+                           VerifyToken("です", -2, {}), VerifyToken("", 0, {})};
+      } else if (!fail_ && request.verify_target == "その箸です") {
+        response.ok = true;
+        response.tokens = {VerifyToken("その箸です", -1, {}),
+                           VerifyToken("", 0, {})};
+      }
+      return response;
+    }
+
+   private:
+    const bool fail_;
+  };
+  for (const auto finish : {Finish::kAnswer, Finish::kFailure, Finish::kExpired,
+                            Finish::kSubmit, Finish::kRechoose}) {
+    SCOPED_TRACE(static_cast<int>(finish));
+    ScopedClockMock clock(absl::UnixEpoch());
+    auto& store = engine::ZenzRejectionStore::Instance();
+    store.Clear();
+    if (finish == Finish::kRechoose) store.Record({kHasiChange});
+    MockEngine engine;
+    auto converter = CreateEngineConverterMock(&engine);
+    Session session(engine);
+    SetCustomKeymapForSession(kSegmentKeymap, &session);
+    SessionTestPeer peer(session);
+    InitSessionToPrecomposition(&session);
+    auto config = session.context().GetConfig();
+    config.set_use_live_conversion(false);
+    config.set_use_zenz_live_correction(true);
+    session.SetConfig(config);
+    commands::Command command;
+    InsertCharacterChars("sonohashidesu", &session, &command);
+    Segments mozc = OneSegment("その", "その");
+    Segment* middle = mozc.add_segment();
+    middle->set_key("はし");
+    for (const char* word : {"橋", "箸"}) {
+      auto* candidate = middle->add_candidate();
+      candidate->key = candidate->content_key = "はし";
+      candidate->value = candidate->content_value = word;
+    }
+    auto* last = mozc.add_segment();
+    last->set_key("です");
+    auto* end = last->add_candidate();
+    end->key = end->content_key = end->value = end->content_value = "です";
+    EXPECT_CALL(*converter, StartConversion(_, _))
+        .WillRepeatedly(DoAll(SetArgPointee<1>(mozc), Return(true)));
+    ExpectCommitsOfSegments(converter.get());
+    EXPECT_CALL(*converter, StartConversionWithSurfacePrefix(_, _, _, _))
+        .WillRepeatedly([&mozc](const ConversionRequest&,
+                                const SurfacePrefixConstraint& constraint,
+                                Segments* segments,
+                                SurfacePrefixOutcome* outcome) {
+          EXPECT_EQ(constraint.prefix, "その箸です");
+          *segments = mozc;
+          segments->mutable_conversion_segment(1)->move_candidate(1, 0);
+          *outcome = SurfacePrefixOutcome::kApplied;
+          return true;
+        });
+    peer.zenz_live_corrector_() = std::make_unique<ZenzLiveCorrector>(
+        std::make_unique<Client>(finish == Finish::kFailure));
+    command.Clear();
+    ASSERT_TRUE(session.Convert(&command));
+    // One callback can consume several immediate answers. Take exactly the
+    // first one to observe the outstanding comparison before settling it.
+    ASSERT_TRUE(peer.zenz_checking());
+    const auto generation = peer.zenz_check().generation;
+    ASSERT_TRUE(peer.zenz_live_corrector_()->WaitForResult(
+        generation, absl::Now() + absl::Seconds(1)));
+    command.Clear();
+    ASSERT_TRUE(peer.AdvancePendingZenzLiveCorrection(&command));
+    ASSERT_TRUE(peer.zenz_checking());
+    ASSERT_TRUE(peer.zenz_check().verify_fixer.has_value());
+    ASSERT_EQ(peer.zenz_check().verify_fixer->FocusTarget(), "その箸です");
+    ASSERT_TRUE(command.output().has_callback());
+    const auto late = command.output().callback().session_command();
+    ASSERT_TRUE(peer.zenz_live_corrector_()->WaitForResult(
+        generation, absl::Now() + absl::Seconds(1)));
+    if (finish == Finish::kExpired) clock->Advance(absl::Milliseconds(80));
+    if (finish != Finish::kSubmit) {
+      ASSERT_TRUE(SendZenzSessionCallback(&session, late, &command));
+      ASSERT_EQ(session.context().state(), ImeContext::CONVERSION);
+      EXPECT_FALSE(command.output().has_result());
+    }
+    if (finish == Finish::kRechoose) {
+      EXPECT_PREEDIT("その橋です", command);
+      ASSERT_EQ(peer.zenz_rejection_withheld_().size(), 1);
+      EXPECT_EQ(peer.zenz_rejection_withheld_().front().value, "その箸です");
+      EXPECT_TRUE(store.Contains(kHasiChange));
+      ASSERT_TRUE(SendKey("Right", &session, &command));
+      ASSERT_TRUE(SendKey("Space", &session, &command));
+      EXPECT_PREEDIT("その箸です", command);
+    }
+    ASSERT_TRUE(SendKey("Enter", &session, &command));
+    EXPECT_FALSE(store.Contains(kHasiChange));
+    store.Clear();
+    EXPECT_EQ(command.output().result().value(),
+              finish == Finish::kFailure || finish == Finish::kExpired
+                  ? "その橋です"
+                  : "その箸です");
+    EXPECT_FALSE(peer.zenz_checking());
+    ASSERT_TRUE(SendZenzSessionCallback(&session, late, &command));
+    EXPECT_FALSE(command.output().has_result());
+    EXPECT_FALSE(command.output().has_callback());
+    EXPECT_EQ(session.context().state(), ImeContext::PRECOMPOSITION);
+  }
+}
 
 TEST_F(SessionTest, ExternalNoLearningGovernsEachStoreAtCommitTime) {
   enum class Declaration {

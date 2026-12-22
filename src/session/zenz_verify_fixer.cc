@@ -4,8 +4,10 @@
 #include "session/zenz_verify_fixer.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <optional>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -211,6 +213,214 @@ std::string ZenzVerifyFixer::DictionarySpellingForCheck(
   return sentence_;
 }
 
+namespace {
+using Tokens = std::vector<zenz::ZenzTokenInfo>;
+
+bool Spells(const Tokens& tokens, absl::string_view expected) {
+  if (tokens.size() < 2 || !tokens.back().bytes.empty() ||
+      !std::isfinite(ZenzVerifyTotal(tokens))) {
+    return false;
+  }
+  for (size_t i = 0; i + 1 < tokens.size(); ++i) {
+    if (tokens[i].bytes.empty() ||
+        !absl::StartsWith(expected, tokens[i].bytes)) {
+      return false;
+    }
+    expected.remove_prefix(tokens[i].bytes.size());
+  }
+  return expected.empty();
+}
+
+struct Edit {
+  float priority;
+  size_t segment;
+  std::string word;
+};
+
+// Compare at a token boundary inside both spellings of this segment.
+// A differing byte inside a UTF-8 character is not a token boundary.
+std::optional<float> LocalGain(const Tokens& tokens, absl::string_view original,
+                               absl::string_view alternate, size_t end) {
+  size_t pos = 0;
+  while (pos < end && pos < alternate.size() &&
+         original[pos] == alternate[pos]) {
+    ++pos;
+  }
+  if (pos >= end || pos == alternate.size()) return std::nullopt;
+  pos = WholeChars(original.substr(0, pos)).size();
+  const auto rest = alternate.substr(pos);
+  for (const auto& token : tokens) {
+    if (pos < token.bytes.size()) {
+      if (pos != 0) return std::nullopt;
+      std::optional<float> best;
+      for (const auto& alt : token.top) {
+        const float gain = alt.logprob - token.logprob;
+        if (!alt.bytes.empty() && std::isfinite(gain) && gain >= 1.0f &&
+            absl::StartsWith(rest, alt.bytes) && (!best || gain > *best)) {
+          best = gain;
+        }
+      }
+      return best;
+    }
+    pos -= token.bytes.size();
+  }
+  return std::nullopt;
+}
+
+std::vector<Edit> FocusEdits(const ZenzVerifyFixer::Groups& groups,
+                             const ZenzProtectedRanges& ranges,
+                             const Tokens& tokens, const std::string& text) {
+  std::vector<Edit> edits;
+  const std::string original = Fold(text);
+  std::set<std::string> seen{original};
+  size_t offset = 0;
+  size_t chars = 0;
+  size_t folded = 0;
+  for (size_t i = 0; i < groups.size(); ++i) {
+    const auto& group = groups[i];
+    if (group.empty() || text.compare(offset, group[0].size(), group[0]) != 0) {
+      return {};
+    }
+    const size_t end = chars + Util::CharsLen(group[0]);
+    const size_t next = offset + group[0].size();
+    const size_t folded_end = folded + Fold(group[0]).size();
+    if (!absl::c_any_of(ranges, [&](const auto& r) {
+          return r.first < end && chars < r.second;
+        })) {
+      for (size_t j = 1; j < group.size(); ++j) {
+        if (group[j].empty()) continue;
+        std::string alt = original;
+        const auto word = Fold(group[j]);
+        alt.replace(folded, folded_end - folded, word);
+        if (!seen.insert(alt).second) continue;
+        if (auto gain = LocalGain(tokens, original, alt,
+                                  std::min(folded_end, folded + word.size()))) {
+          edits.push_back({*gain - 0.15f * (j - 1), i, group[j]});
+        }
+      }
+    }
+    offset = next;
+    chars = end;
+    folded = folded_end;
+  }
+  if (offset != text.size()) return {};
+  std::stable_sort(
+      edits.begin(), edits.end(),
+      [](const Edit& a, const Edit& b) { return a.priority > b.priority; });
+  if (edits.size() > 12) edits.resize(12);
+  return edits;
+}
+
+std::vector<std::pair<float, std::string>> FocusSentences(
+    const ZenzVerifyFixer::Groups& groups, const std::vector<Edit>& edits,
+    const std::string& base) {
+  if (edits.empty()) return {};
+  using Plan = std::vector<size_t>;
+  std::vector<std::pair<float, Plan>> combos;
+  for (size_t a = 0; a < edits.size(); ++a) {
+    for (size_t b = a + 1; b < edits.size(); ++b) {
+      const size_t left = std::min(edits[a].segment, edits[b].segment);
+      const size_t right = std::max(edits[a].segment, edits[b].segment);
+      if (left == right || right - left > 3) continue;
+      const float pair =
+          edits[a].priority + 0.15f * (edits[a].priority + edits[b].priority);
+      combos.push_back({pair, {a, b}});
+      for (size_t c = b + 1; c < edits.size(); ++c) {
+        const size_t at = edits[c].segment;
+        if (at != left && at != right &&
+            std::max(right, at) - std::min(left, at) <= 3) {
+          combos.push_back({pair + 0.15f * edits[c].priority, {a, b, c}});
+        }
+      }
+    }
+  }
+  std::stable_sort(
+      combos.begin(), combos.end(),
+      [](const auto& a, const auto& b) { return a.first > b.first; });
+  std::vector<std::pair<float, std::string>> result;
+  std::set<std::string> seen{Fold(base)};
+  auto add = [&](const Plan& plan) {
+    if (result.size() >= 4) return;
+    std::string text;
+    for (size_t i = 0; i < groups.size(); ++i) {
+      const std::string* word = &groups[i].front();
+      for (const size_t j : plan) {
+        if (edits[j].segment == i) word = &edits[j].word;
+      }
+      text += *word;
+    }
+    if (seen.insert(Fold(text)).second) {
+      float priority = 0;
+      for (const size_t j : plan) priority += edits[j].priority;
+      result.emplace_back(priority, std::move(text));
+    }
+  };
+  add({0});
+  for (size_t i = 0; i < combos.size() && i < 2; ++i) add(combos[i].second);
+  for (size_t i = 1; i < edits.size(); ++i) add({i});
+  for (size_t i = 2; i < combos.size(); ++i) add(combos[i].second);
+  // Try compatible edits together first when their combined local
+  // evidence is strongest. Equal scores keep the shortlist order.
+  std::stable_sort(
+      result.begin(), result.end(),
+      [](const auto& a, const auto& b) { return a.first > b.first; });
+  return result;
+}
+}  // namespace
+
+void ZenzVerifyFixer::StartFocus(const std::string& baseline) {
+  if (!done() || focus_started_ || stop_ == Stop::kFailed ||
+      stop_ == Stop::kKeptWord)
+    return;
+  focus_started_ = true;
+  for (auto i = focus_inputs_.rbegin(); i != focus_inputs_.rend(); ++i) {
+    if (i->text != baseline || !Spells(i->tokens, Fold(baseline))) continue;
+    focus_initial_ = ZenzVerifyTotal(i->tokens);
+    focus_runner_up_ = focus_initial_;
+    focus_best_ = focus_initial_ + 3.0f;
+    const auto edits = FocusEdits(i->groups, i->ranges, i->tokens, baseline);
+    focus_queue_ = FocusSentences(i->groups, edits, baseline);
+    break;
+  }
+  focus_inputs_.clear();
+}
+
+std::string ZenzVerifyFixer::FocusTarget() const {
+  return focusing() ? Fold(focus_queue_[focus_index_].second) : std::string();
+}
+
+bool ZenzVerifyFixer::FocusDecided() const {
+  if (!focusing() || focus_winner_.empty()) return false;
+  // Local evidence is a scheduling estimate, never a sentence score.
+  // Leave close alternatives in contention until the next budget check.
+  constexpr float kLead = 1.0f;
+  return focus_best_ - focus_runner_up_ >= kLead &&
+         focus_best_ - focus_initial_ >=
+             focus_queue_[focus_index_].first + kLead;
+}
+
+void ZenzVerifyFixer::AbortFocus() {
+  focus_started_ = true;
+  focus_queue_.clear();
+  focus_winner_.clear();
+}
+
+void ZenzVerifyFixer::ScoreFocus(const Tokens& tokens) {
+  if (!focusing() || !Spells(tokens, FocusTarget())) {
+    AbortFocus();
+    return;
+  }
+  const float score = ZenzVerifyTotal(tokens);
+  if (score > focus_best_) {
+    if (!focus_winner_.empty()) focus_runner_up_ = focus_best_;
+    focus_best_ = score;
+    focus_winner_ = focus_queue_[focus_index_].second;
+  } else {
+    focus_runner_up_ = std::max(focus_runner_up_, score);
+  }
+  ++focus_index_;
+}
+
 void ZenzVerifyFixer::Finish(Stop stop) {
   stop_ = stop;
   phase_ = Phase::kDone;
@@ -258,6 +468,10 @@ void ZenzVerifyFixer::OnVerified(
   ++verifies_;
   const std::string checked =
       japanese::FullWidthAsciiToHalfWidthAscii(sentence_);
+  if (focus_groups_.size() >= 3) {
+    focus_inputs_.push_back(
+        {sentence_, std::move(focus_groups_), protected_, *tokens});
+  }
   const float total = ZenzVerifyTotal(*tokens);
   if (previous_.has_value() && total <= previous_->second) {
     // Zenz likes the fixed sentence less: keep the one before.

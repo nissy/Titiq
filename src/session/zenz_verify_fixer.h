@@ -111,6 +111,26 @@ class ZenzVerifyFixer {
   // The answer to a kConvert step.
   void OnConverted(const ConversionResult& result);
 
+  // Each segment starts with its current spelling, followed by alternatives
+  // with the same reading. Supply these before the corresponding score.
+  using Groups = std::vector<std::vector<std::string>>;
+  void SupplyFocus(const Groups& groups) { focus_groups_ = groups; }
+  // Optional scoring leaves the normal answer untouched until all checks pass.
+  void StartFocus(const std::string& baseline);
+  size_t FocusScored() const { return focus_index_; }
+  bool FocusDecided() const;
+  void FinishFocus() { focus_queue_.resize(focus_index_); }
+  bool focusing() const { return focus_index_ < focus_queue_.size(); }
+  std::string FocusTarget() const;
+  void ScoreFocus(const std::vector<zenz::ZenzTokenInfo>& tokens);
+  void AbortFocus();
+  const std::string& FocusWinner() const { return focus_winner_; }
+  void UseFocusWinner() {
+    if (focusing() || focus_winner_.empty()) return;
+    sentence_ = focus_winner_;
+    prefix_ = sentence_;
+  }
+
   bool done() const { return stop_ != Stop::kNone; }
   Stop stop() const { return stop_; }
   // The sentence to show: Mozc's, or Zenz's fix of it.
@@ -127,6 +147,21 @@ class ZenzVerifyFixer {
   void TryNextChoice();
   void Finish(Stop stop);
 
+  struct FocusInput {
+    std::string text;
+    Groups groups;
+    ZenzProtectedRanges ranges;
+    std::vector<zenz::ZenzTokenInfo> tokens;
+  };
+  Groups focus_groups_;
+  std::vector<FocusInput> focus_inputs_;
+  std::vector<std::pair<float, std::string>> focus_queue_;
+  float focus_initial_ = 0;
+  float focus_runner_up_ = 0;
+  size_t focus_index_ = 0;
+  float focus_best_ = 0;
+  std::string focus_winner_;
+  bool focus_started_ = false;
   std::string original_;
   float threshold_;
   std::string sentence_;

@@ -75,6 +75,8 @@ struct ConversionForCheck {
     std::string reading;
   };
   std::vector<Segment> segments;
+  // The top spelling and eligible alternatives with the same reading.
+  std::vector<std::vector<std::string>> focus_groups;
 };
 
 struct ConversionPreferences {

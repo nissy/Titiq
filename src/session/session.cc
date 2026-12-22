@@ -4902,6 +4902,7 @@ void Session::PendingZenzLiveCorrection::BeginVerification(
   user_word_places = ZenzVerifyProtectedWords(conversion, ranges);
   sentence_segments.emplace_back(conversion.value, ZenzSegmentsOf(conversion));
   verify_fixer.emplace(mozc_value, confidence_margin, std::move(ranges));
+  verify_fixer->SupplyFocus(conversion.focus_groups);
 }
 
 namespace {
@@ -5524,6 +5525,15 @@ bool Session::AdvancePendingZenzLiveCorrection(commands::Command* command) {
     }
 #endif  // TITIQ_VERIFY_INSTANCE
 
+    if (pending.verify_fixer->focusing()) {
+      if (!response->ok || response->timeout ||
+          !ExpiredZenzCheckReason(Clock::GetAbslTime()).empty()) {
+        pending.verify_fixer->AbortFocus();
+      } else {
+        pending.verify_fixer->ScoreFocus(response->tokens);
+      }
+      return AdvanceZenzVerifyCorrection(command);
+    }
     if (!response->ok && response->debug == "socket_verify_unsupported") {
       zenz_verify_unsupported_ = true;
       return FinishZenzCheckWithoutFix(command, "socket_verify_unsupported");
@@ -5544,6 +5554,10 @@ bool Session::AdvancePendingZenzLiveCorrection(commands::Command* command) {
     reason = "zenz_async_poll_exhausted";
   }
   if (!reason.empty()) {
+    if (pending.verify_fixer->focusing()) {
+      pending.verify_fixer->AbortFocus();
+      return AdvanceZenzVerifyCorrection(command);
+    }
     ZenzDebugOutput(absl::StrCat(
         "[zenz] async no result reason=", reason,
         " generation=", pending.generation, " poll_count=", pending.poll_count,
@@ -5764,6 +5778,90 @@ bool Session::TakeZenzFixUnlessTurnedDown(
   return true;
 }
 
+// Optional work uses the original deadline and pending generation. Never
+// overwrite the checked sentence while another score is outstanding.
+bool Session::SubmitFocusCandidate(const std::string& baseline) {
+  auto& check = *ZenzCheck();
+  auto& fixer = *check.verify_fixer;
+  fixer.StartFocus(baseline);
+  if (!fixer.focusing()) return false;
+
+  // Estimate one more round including callbacks. Reserve four poll intervals
+  // for validation and final conversion inside the existing deadline.
+  constexpr int64_t kReserveMsec = 4 * kZenzCheckPollMsec;
+  const absl::Time now = Clock::GetAbslTime();
+  const int64_t remaining =
+      absl::ToInt64Milliseconds(CurrentZenzCheckDeadline() - now) -
+      kReserveMsec;
+  const int64_t rounds = std::max<int64_t>(
+      1, fixer.verifies() + static_cast<int64_t>(fixer.FocusScored()));
+  const int64_t elapsed = absl::ToInt64Milliseconds(now - check.issued_at);
+  const int64_t cost =
+      std::max<int64_t>(kZenzCheckPollMsec, (elapsed + rounds - 1) / rounds);
+  if (fixer.FocusDecided() || remaining < cost) {
+    // Only completed scores can proceed to full validation.
+    fixer.FinishFocus();
+    return false;
+  }
+
+  ZenzLiveRequest request;
+  request.generation = check.generation;
+  request.key = check.key;
+  request.prompt = check.prompt;
+  request.pipe_name = context_->GetConfig().zenz_live_correction_pipe_name();
+  request.verify = true;
+  request.verify_target = fixer.FocusTarget();
+  if (!EvaluateZenzLiveValuePrivacy(request.verify_target,
+                                    kMaxZenzVerifyValueChars)
+           .allow) {
+    fixer.AbortFocus();
+    return false;
+  }
+  request.timeout_msec = std::min<int64_t>(remaining, check.WaitMsec());
+  EnsureZenzLiveCorrector()->Submit(std::move(request));
+  return true;
+}
+
+bool Session::ValidateFocusCandidate(const std::string& baseline,
+                                     std::vector<size_t>* offsets) {
+  auto& check = *ZenzCheck();
+  auto& fixer = *check.verify_fixer;
+  SurfacePrefixConstraint constraint;
+  constraint.prefix = fixer.FocusWinner();
+  constraint.purpose = SurfacePrefixConstraint::Purpose::kCheckSuggestion;
+  constraint.keep_kanji_words = check.keep_kanji_words;
+  constraint.reviewed_value = baseline;
+  SurfacePrefixOutcome outcome = SurfacePrefixOutcome::kNotAsked;
+  const auto converted = context_->converter().ConvertForCheck(
+      context_->composer(), context_->client_context(), check.preferences,
+      &constraint, &outcome);
+  if (!converted || outcome != SurfacePrefixOutcome::kApplied ||
+      converted->value != fixer.FocusWinner() ||
+      check.WouldRomanizeJapanese(*converted)) {
+    return false;
+  }
+  // Validate the complete alternative before changing the checked sentence.
+  std::vector<size_t> candidate_offsets;
+  if (CheckZenzFix(fixer.FocusWinner(), fixer.FocusWinner(),
+                   &candidate_offsets)) {
+    return false;
+  }
+  const size_t n = check.sentence_segments.size();
+  const size_t withheld = check.withheld.size();
+  const bool accepted =
+      TakeZenzFixUnlessTurnedDown(baseline, *converted, &check);
+  if (!ExpiredZenzCheckReason(Clock::GetAbslTime()).empty()) {
+    check.sentence_segments.resize(n);
+    check.withheld.resize(withheld);
+    return false;
+  }
+  // Keep a timely rejection so a manual selection can lift it on commit.
+  if (!accepted) return false;
+  fixer.UseFocusWinner();
+  *offsets = std::move(candidate_offsets);
+  return true;
+}
+
 bool Session::AdvanceZenzVerifyCorrection(commands::Command* command) {
   // The paths that end the check return at once: `check` and `fixer` are
   // not used after them (ShowZenzLiveFix() takes a copy of the sentence).
@@ -5803,6 +5901,9 @@ bool Session::AdvanceZenzVerifyCorrection(commands::Command* command) {
               fixer.sentence(), *converted, &check);
         }
       }
+      if (result.applied && converted && !result.kept_word) {
+        fixer.SupplyFocus(converted->focus_groups);
+      }
       fixer.OnConverted(result);
       continue;
     }
@@ -5840,10 +5941,23 @@ bool Session::AdvanceZenzVerifyCorrection(commands::Command* command) {
       ZenzRedactedTextStats("value", fixer.sentence())));
   const bool changed = fixer.sentence() != check.mozc_value;
   std::vector<size_t> reading_correction_offsets;
-  const std::optional<std::string> failed =
-      changed ? CheckZenzFix(fixer.sentence(), &reading_correction_offsets)
+  std::optional<std::string> failed =
+      changed ? CheckZenzFix(fixer.sentence(), fixer.prefix(),
+                             &reading_correction_offsets)
               : std::nullopt;
-  const bool fixed = changed && !failed.has_value();
+  bool fixed = changed && !failed.has_value();
+  if (!check.initial_reconversion && check.withheld.empty() &&
+      IsZenzAllowedForInput() &&
+      ExpiredZenzCheckReason(Clock::GetAbslTime()).empty()) {
+    const std::string baseline = fixed ? fixer.sentence() : check.mozc_value;
+    if (SubmitFocusCandidate(baseline)) return OutputPendingZenzCheck(command);
+    if (!fixer.FocusWinner().empty() &&
+        fixer.FocusWinner() != check.mozc_value &&
+        ValidateFocusCandidate(baseline, &reading_correction_offsets)) {
+      failed.reset();
+      fixed = true;
+    }
+  }
   // The fixes passed over because the user turned them down.
   zenz_rejection_withheld_ = std::move(check.withheld);
   check.withheld.clear();
@@ -5876,7 +5990,7 @@ bool Session::AdvanceZenzVerifyCorrection(commands::Command* command) {
 }
 
 std::optional<std::string> Session::CheckZenzFix(
-    absl::string_view fixed,
+    absl::string_view fixed, absl::string_view prefix,
     std::vector<size_t>* reading_correction_offsets) const {
   reading_correction_offsets->clear();
   const PendingZenzLiveCorrection& check = *ZenzCheck();
@@ -5895,7 +6009,7 @@ std::optional<std::string> Session::CheckZenzFix(
       return "zenz_verify_user_word_changed";
     }
     SurfacePrefixConstraint constraint;
-    constraint.prefix = check.verify_fixer->prefix();
+    constraint.prefix = std::string(prefix);
     constraint.keep_kanji_words = check.keep_kanji_words;
     SurfacePrefixOutcome outcome = SurfacePrefixOutcome::kNotAsked;
     const std::optional<engine::ConversionForCheck> fix =
@@ -6931,6 +7045,11 @@ void Session::SettleZenzCheck(commands::Command* shown) {
     if (ZenzCheck() != nullptr && absl::Now() >= deadline) {
       ZenzDebugOutput("[zenz] waited too long: Mozc's text");
       output->clear_output();
+      if (ZenzCheck()->verify_fixer && ZenzCheck()->verify_fixer->focusing()) {
+        ZenzCheck()->verify_fixer->AbortFocus();
+        AdvanceZenzVerifyCorrection(output);
+        break;
+      }
       FinishZenzCheckWithoutFix(output, space ? "zenz_verify_space_timeout"
                                               : "zenz_hold_timeout_on_commit");
       break;
