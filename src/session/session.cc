@@ -4847,9 +4847,9 @@ bool Session::MaybeScheduleZenzLiveCorrection(commands::Command* command) {
   return true;
 }
 
-void Session::BeginZenzCheck(
-    PendingZenzLiveCorrection pending, absl::string_view corrected_key,
-    const engine::ConversionForCheck* space_conversion) {
+void Session::BeginZenzCheck(PendingZenzLiveCorrection pending,
+                             absl::string_view corrected_key,
+                             engine::ConversionForCheck* space_conversion) {
   // Only ordinary input can fall back to Mozc's last commit. A selection
   // still owns its original range after Esc or a change of character kind;
   // its reading does not make that last commit the text before the range.
@@ -4879,7 +4879,7 @@ void Session::BeginZenzCheck(
       Util::CharsLen(pending.key) <= kZenzConfidenceShortKeyChars;
   if (space_conversion != nullptr) {
     pending.space = true;
-    pending.BeginVerification(*space_conversion);
+    pending.BeginVerification(std::move(*space_conversion));
   } else {
     ZenzDebugOutput(absl::StrCat(
         "[zenz] scheduled ", ZenzRedactedTextStats("key", pending.key), " ",
@@ -4897,12 +4897,18 @@ void Session::BeginZenzCheck(
 }
 
 void Session::PendingZenzLiveCorrection::BeginVerification(
-    const engine::ConversionForCheck& conversion) {
+    engine::ConversionForCheck&& conversion) {
   ZenzProtectedRanges ranges = ZenzVerifyProtectedRanges(conversion);
   user_word_places = ZenzVerifyProtectedWords(conversion, ranges);
   sentence_segments.emplace_back(conversion.value, ZenzSegmentsOf(conversion));
   verify_fixer.emplace(mozc_value, confidence_margin, std::move(ranges));
-  verify_fixer->SupplyFocus(conversion.focus_groups);
+  SaveChoices(std::move(conversion));
+}
+
+void Session::PendingZenzLiveCorrection::SaveChoices(
+    engine::ConversionForCheck&& conversion) {
+  verify_fixer->SupplyFocus(conversion.focus_groups, checked.size());
+  checked.push_back(std::move(conversion.checked_heads));
 }
 
 namespace {
@@ -5488,7 +5494,7 @@ bool Session::AdvancePendingZenzLiveCorrection(commands::Command* command) {
       return FinishZenzCheckWithoutFix(command, "zenz_hold_timeout");
     }
     // The user's words in the shown text, from the same conversion.
-    const std::optional<engine::ConversionForCheck> shown =
+    std::optional<engine::ConversionForCheck> shown =
         context_->converter().ConvertForCheck(
             context_->composer(), context_->client_context(),
             pending.preferences, nullptr, nullptr);
@@ -5499,7 +5505,7 @@ bool Session::AdvancePendingZenzLiveCorrection(commands::Command* command) {
                                        "zenz_verify_shown_text_differs");
     }
     pending.issued_at = now;
-    pending.BeginVerification(*shown);
+    pending.BeginVerification(std::move(*shown));
     return AdvanceZenzVerifyCorrection(command);
   }
 
@@ -5619,7 +5625,7 @@ bool Session::MaybeStartZenzVerifyOnSpace(
            .allow) {
     return false;
   }
-  const std::optional<engine::ConversionForCheck> mozc =
+  std::optional<engine::ConversionForCheck> mozc =
       context_->converter().ConvertForCheck(
           composer, context_->client_context(), preferences, nullptr, nullptr);
   if (!mozc.has_value() || mozc->value.empty() ||
@@ -5654,6 +5660,7 @@ bool Session::FinishZenzVerifyOnSpace(commands::Command* command,
   // The check ends below: what is needed of it is copied first.
   const PendingZenzLiveCorrection& check = *ZenzCheck();
   const ConversionPreferences preferences = check.preferences;
+  const auto replay = check.replay;
   const bool show_candidate_window = check.space_show_candidate_window;
   const bool initial_reconversion = check.initial_reconversion;
   SurfacePrefixConstraint constraint;
@@ -5681,9 +5688,12 @@ bool Session::FinishZenzVerifyOnSpace(commands::Command* command,
   bool converted = false;
   if (!constraint.prefix.empty()) {
     SurfacePrefixOutcome outcome = SurfacePrefixOutcome::kNotAsked;
+    // Keep the plan local to this conversion, outside the undo record.
+    auto current = preferences;
+    current.checked_plan = replay;
     converted = context_->mutable_converter()->ConvertWithSurfacePrefix(
-        context_->composer(), context_->client_context(), preferences,
-        constraint, &outcome);
+        context_->composer(), context_->client_context(), current, constraint,
+        &outcome);
     ZenzDebugOutput(absl::StrCat(
         "[zenz] verify on space applied=",
         ZenzBool(outcome == SurfacePrefixOutcome::kApplied)));
@@ -5831,9 +5841,17 @@ bool Session::ValidateFocusCandidate(const std::string& baseline,
   constraint.purpose = SurfacePrefixConstraint::Purpose::kCheckSuggestion;
   constraint.keep_kanji_words = check.keep_kanji_words;
   constraint.reviewed_value = baseline;
+  auto preferences = check.preferences;
+  if (fixer.FocusSource() < check.checked.size()) {
+    auto& source = check.checked[fixer.FocusSource()];
+    if (!source.empty()) {
+      preferences.checked_plan = std::make_shared<engine::CheckedSegmentPlan>(
+          engine::CheckedSegmentPlan{std::move(source), fixer.FocusChanges()});
+    }
+  }
   SurfacePrefixOutcome outcome = SurfacePrefixOutcome::kNotAsked;
   const auto converted = context_->converter().ConvertForCheck(
-      context_->composer(), context_->client_context(), check.preferences,
+      context_->composer(), context_->client_context(), preferences,
       &constraint, &outcome);
   if (!converted || outcome != SurfacePrefixOutcome::kApplied ||
       converted->value != fixer.FocusWinner() ||
@@ -5857,6 +5875,7 @@ bool Session::ValidateFocusCandidate(const std::string& baseline,
   }
   // Keep a timely rejection so a manual selection can lift it on commit.
   if (!accepted) return false;
+  check.replay = std::move(preferences.checked_plan);
   fixer.UseFocusWinner();
   *offsets = std::move(candidate_offsets);
   return true;
@@ -5867,7 +5886,7 @@ void Session::CheckZenzSuggestion(PendingZenzLiveCorrection& check) {
   auto& fixer = *check.verify_fixer;
   const auto constraint = fixer.SuggestionConstraint(check.keep_kanji_words);
   SurfacePrefixOutcome outcome = SurfacePrefixOutcome::kNotAsked;
-  const auto converted = context_->converter().ConvertForCheck(
+  auto converted = context_->converter().ConvertForCheck(
       context_->composer(), context_->client_context(), check.preferences,
       &constraint, &outcome);
   if (converted && outcome == SurfacePrefixOutcome::kKeepSpelling) {
@@ -5884,7 +5903,7 @@ void Session::CheckZenzSuggestion(PendingZenzLiveCorrection& check) {
       result.applied = true;
       result.value = converted->value;
       result.protected_ranges = ZenzVerifyProtectedRanges(*converted);
-      fixer.SupplyFocus(converted->focus_groups);
+      check.SaveChoices(std::move(*converted));
     }
   } else {
     result.kept_word = converted && outcome == SurfacePrefixOutcome::kKeptWord;
@@ -6077,6 +6096,7 @@ bool Session::ShowZenzLiveFix(std::string zenz_value,
   shown.display_key = ZenzOutputValidator::RestoreUserVisibleSymbolStyle(
       symbol_style_source, check.mozc_value, check.key);
   shown.value = zenz_value;
+  shown.replay = check.replay;
   shown.mozc.value = check.mozc_value;
   // The words of Zenz's text, from the conversion that made it.
   const std::vector<engine::ZenzSegment>* zenz_segments = nullptr;
@@ -7107,14 +7127,16 @@ bool Session::PromoteVisibleZenzFixToConversion() {
   }
   SurfacePrefixConstraint constraint;
   constraint.prefix = fix->value;
+  auto preferences = LiveConversionPreferences();
+  preferences.checked_plan = fix->replay;
   SurfacePrefixOutcome outcome = SurfacePrefixOutcome::kNotAsked;
   // With the live conversion's preferences: when Mozc cannot write the fix,
   // the converter falls back to the live text Zenz checked, not to another
   // conversion nobody checked.
   const bool converted =
       context_->mutable_converter()->ConvertWithSurfacePrefix(
-          context_->composer(), context_->client_context(),
-          LiveConversionPreferences(), constraint, &outcome);
+          context_->composer(), context_->client_context(), preferences,
+          constraint, &outcome);
   ZenzDebugOutput(absl::StrCat(
       "[zenz] fix kept for the conversion applied=",
       ZenzBool(converted && outcome == SurfacePrefixOutcome::kApplied)));

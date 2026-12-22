@@ -77,6 +77,15 @@ struct ConversionForCheck {
   std::vector<Segment> segments;
   // The top spelling and eligible alternatives with the same reading.
   std::vector<std::vector<std::string>> focus_groups;
+  // Original candidates for unchanged positions in a rescored sentence.
+  std::vector<converter::Candidate> checked_heads;
+};
+
+// Only the accepted plan survives the check for live-to-Space replay.
+struct CheckedSegmentPlan {
+  std::vector<converter::Candidate> original;
+  // Index and exact spelling selected from the same-reading group.
+  std::vector<std::pair<size_t, std::string>> changed;
 };
 
 struct ConversionPreferences {
@@ -101,6 +110,7 @@ struct ConversionPreferences {
   // Live conversion must not select an exact CANDIDATE_ONLY English spelling.
   // Ordinary explicit conversion and suggestion do not set this option.
   bool prevent_candidate_only_english_auto_selection = false;
+  std::shared_ptr<const CheckedSegmentPlan> checked_plan;
 };
 
 // Class handling ConverterInterface with a session state.  This class

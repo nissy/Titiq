@@ -453,7 +453,11 @@ class Session {
     // Fixes not made because the user turned them down.
     std::vector<ZenzRejectionCandidate> withheld;
 
-    void BeginVerification(const engine::ConversionForCheck& conversion);
+    using Snapshot = std::shared_ptr<const engine::CheckedSegmentPlan>;
+    std::vector<std::vector<converter::Candidate>> checked;
+    Snapshot replay;
+    void SaveChoices(engine::ConversionForCheck&& conversion);
+    void BeginVerification(engine::ConversionForCheck&& conversion);
     bool WouldRomanizeJapanese(const engine::ConversionForCheck& fix) const;
     // Space's or a reconversion's check when the privacy mode changes: only
     // its conversion request stays. Its prompt (which may hold the text
@@ -509,6 +513,7 @@ class Session {
     // Space or ↓ kept the fix shown because Mozc could not write it: the
     // next Space or ↓ on it opens Mozc's list instead.
     bool kept_by_convert_next = false;
+    PendingZenzLiveCorrection::Snapshot replay;
     std::string key;
     std::string display_key;
     std::string value;
@@ -834,7 +839,7 @@ class Session {
   bool ResumeCommandSequence(mozc::commands::Command* command);
   void BeginZenzCheck(PendingZenzLiveCorrection pending,
                       absl::string_view corrected_key,
-                      const engine::ConversionForCheck* space_conversion);
+                      engine::ConversionForCheck* space_conversion);
   bool OutputPendingZenzCheck(commands::Command* command) const;
   bool ApplyZenzLiveCorrection(mozc::commands::Command* command);
   bool AdvancePendingZenzLiveCorrection(commands::Command* command);

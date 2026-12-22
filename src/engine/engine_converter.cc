@@ -80,6 +80,11 @@ namespace {
 using ::mozc::commands::Request;
 using ::mozc::config::Config;
 
+constexpr uint32_t kFromUser =
+    converter::Attribute::USER_DICTIONARY |
+    converter::Attribute::USER_SEGMENT_HISTORY_REWRITER |
+    converter::Attribute::USER_HISTORY_PREDICTION;
+
 bool IsAsciiDigit(char c) { return c >= '0' && c <= '9'; }
 
 bool MatchesPin(const converter::Candidate& candidate,
@@ -613,7 +618,8 @@ void EngineConverter::RestoreLiveEdits(const ConversionRequest& request,
 EngineConverter::RankingResult EngineConverter::FinishConversionRanking(
     const composer::Composer& composer, const commands::Context& context,
     const ConversionPreferences& preferences,
-    const ConversionRequest& conversion_request, Segments* segments) const {
+    const ConversionRequest& conversion_request, Segments* segments,
+    const SurfacePrefixConstraint* applied) const {
   ContextualCandidateReranker contextual_candidate_reranker;
   contextual_candidate_reranker.Rerank(segments, context.preceding_text());
   if (preferences.prevent_candidate_only_english_auto_selection &&
@@ -659,6 +665,10 @@ EngineConverter::RankingResult EngineConverter::FinishConversionRanking(
         MatchesPin(segment.candidate(0), segment.key(), *pinned)) {
       return RankingResult::kPinned;
     }
+  }
+  if (applied && preferences.checked_plan) {
+    PreserveCheckedSegments(*preferences.checked_plan, applied->prefix,
+                            segments);
   }
   return RankingResult::kRanked;
 }
@@ -709,8 +719,8 @@ bool EngineConverter::ConvertInternal(
             conversion_request, *constraint, &fixed, &applied) &&
         applied == SurfacePrefixOutcome::kApplied &&
         FinishConversionRanking(composer, context, preferences,
-                                conversion_request,
-                                &fixed) != RankingResult::kFailed &&
+                                conversion_request, &fixed,
+                                constraint) != RankingResult::kFailed &&
         MarkSurfacePrefixSegments(constraint->prefix, &fixed)) {
       // After the ranking: the prefix's candidates stay first.
       AddFreeCandidates(conversion_request, &fixed);
@@ -786,6 +796,84 @@ void EngineConverter::AddFreeCandidates(const ConversionRequest& request,
     }
     for (const converter::Candidate& candidate : path) {
       add(candidate);
+    }
+  }
+}
+
+namespace {
+
+bool CanReplay(const converter::Candidate& candidate, absl::string_view key) {
+  return candidate.key == key && !candidate.value.empty() &&
+         !(candidate.attributes & kFromUser) &&
+         candidate.effective_converted_segment_count() == 1;
+}
+
+// A missing spelling may be inserted from the checked sentence. If present,
+// move it without duplication, unless that would override a protected word.
+std::optional<size_t> FindOriginalCandidate(
+    const Segment& segment, const converter::Candidate& original) {
+  for (size_t i = 1; i < segment.candidates_size(); ++i) {
+    const auto& candidate = segment.candidate(i);
+    if (candidate.value != original.value) continue;
+    if (!CanReplay(candidate, original.key) ||
+        !candidate.proper_noun_spans.empty()) {
+      return std::nullopt;
+    }
+    return i;
+  }
+  return segment.candidates_size();
+}
+
+}  // namespace
+
+// Check the entire plan before moving anything. Only an unchanged position
+// may recover its previous spelling. The converter must supply each edit.
+void EngineConverter::PreserveCheckedSegments(const CheckedSegmentPlan& plan,
+                                              absl::string_view target,
+                                              Segments* result) const {
+  const size_t n = result->conversion_segments_size();
+  if (n < 3 || plan.original.size() != n || plan.changed.empty() ||
+      plan.changed.size() > 3 || HasLiveEdits() ||
+      result->MatchesContextualChoice()) {
+    return;
+  }
+  std::vector<std::pair<size_t, size_t>> restore;
+  size_t changed = 0;
+  for (size_t i = 0; i < n; ++i) {
+    const Segment& part = result->conversion_segment(i);
+    if (part.candidates_size() == 0) return;
+    const auto& top = part.candidate(0);
+    const auto& old = plan.original[i];
+    if (!CanReplay(top, part.key()) || !CanReplay(old, part.key()) ||
+        !old.proper_noun_spans.empty()) {
+      return;
+    }
+    const auto edit = std::find_if(plan.changed.begin(), plan.changed.end(),
+                                   [i](const auto& e) { return e.first == i; });
+    const bool edited = edit != plan.changed.end();
+    const auto& word = edited ? edit->second : old.value;
+    if (!target.starts_with(word)) return;
+    target.remove_prefix(word.size());
+    if (edited) {
+      if (top.value != word || top.value == old.value ||
+          !top.proper_noun_spans.empty()) {
+        return;
+      }
+      ++changed;
+    } else if (old.value != top.value) {
+      // A name on the discarded temporary top was never selected.
+      auto index = FindOriginalCandidate(part, old);
+      if (!index) return;
+      restore.emplace_back(i, *index);
+    }
+  }
+  if (!target.empty() || changed != plan.changed.size()) return;
+  for (const auto& [i, index] : restore) {
+    Segment* segment = result->mutable_conversion_segment(i);
+    if (index < segment->candidates_size()) {
+      segment->move_candidate(index, 0);
+    } else {
+      *segment->push_front_candidate() = plan.original[i];
     }
   }
 }
@@ -904,21 +992,18 @@ std::optional<ConversionForCheck> EngineConverter::ConvertForCheck(
   if (!converted) {
     return std::nullopt;
   }
+  const bool applied = outcome && *outcome == SurfacePrefixOutcome::kApplied;
   const RankingResult ranking = FinishConversionRanking(
-      composer, context, preferences, conversion_request, &segments);
+      composer, context, preferences, conversion_request, &segments,
+      applied ? constraint : nullptr);
   if (ranking == RankingResult::kFailed) {
     return std::nullopt;
   }
   // As on screen, a user edit wins over a conflicting Zenz prefix.
-  if (HasLiveEdits() && constraint != nullptr && outcome != nullptr &&
-      *outcome == SurfacePrefixOutcome::kApplied &&
+  if (HasLiveEdits() && constraint && applied &&
       !MarkSurfacePrefixSegments(constraint->prefix, &segments)) {
     *outcome = SurfacePrefixOutcome::kNoPath;
   }
-  constexpr uint32_t kFromUser =
-      converter::Attribute::USER_DICTIONARY |
-      converter::Attribute::USER_SEGMENT_HISTORY_REWRITER |
-      converter::Attribute::USER_HISTORY_PREDICTION;
   const bool contextual_choice = !conversion_request.incognito_mode() &&
                                  preferences.use_history &&
                                  segments.MatchesContextualChoice();
@@ -974,6 +1059,19 @@ std::optional<ConversionForCheck> EngineConverter::ConvertForCheck(
     reading_offset += segment.key_len();
     absl::StrAppend(&result.value, top.value);
     chars += length;
+  }
+  // Capture only an eligible source. A replay itself will not be rescored.
+  if (!preferences.checked_plan && !result.focus_groups.empty() &&
+      result.user_ranges.empty() && result.proper_nouns.empty() &&
+      !HasLiveEdits()) {
+    result.checked_heads.reserve(segments.conversion_segments_size());
+    for (const Segment& part : segments.conversion_segments()) {
+      if (!CanReplay(part.candidate(0), part.key())) {
+        result.checked_heads.clear();
+        break;
+      }
+      result.checked_heads.push_back(part.candidate(0));
+    }
   }
   return result;
 }

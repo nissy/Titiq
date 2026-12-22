@@ -119,7 +119,19 @@ class ZenzVerifyFixer {
   // Each segment starts with its current spelling, followed by alternatives
   // with the same reading. Supply these before the corresponding score.
   using Groups = std::vector<std::vector<std::string>>;
-  void SupplyFocus(const Groups& groups) { focus_groups_ = groups; }
+  // Keep the source and the edits together. Equal sentences can have
+  // different reading boundaries, even within the same check.
+  struct FocusSentence {
+    float priority = 0;
+    std::string text;
+    std::vector<std::pair<size_t, std::string>> changed;
+  };
+  void SupplyFocus(const Groups& groups, size_t source = 0) {
+    focus_groups_ = groups;
+    focus_source_ = source;
+  }
+  size_t FocusSource() const { return focus_source_; }
+  const auto& FocusChanges() const { return focus_winner_.changed; }
   // Optional scoring leaves the normal answer untouched until all checks pass.
   void StartFocus(const std::string& baseline);
   size_t FocusScored() const { return focus_index_; }
@@ -129,10 +141,10 @@ class ZenzVerifyFixer {
   std::string FocusTarget() const;
   void ScoreFocus(const std::vector<zenz::ZenzTokenInfo>& tokens);
   void AbortFocus();
-  const std::string& FocusWinner() const { return focus_winner_; }
+  const std::string& FocusWinner() const { return focus_winner_.text; }
   void UseFocusWinner() {
-    if (focusing() || focus_winner_.empty()) return;
-    sentence_ = focus_winner_;
+    if (focusing() || FocusWinner().empty()) return;
+    sentence_ = FocusWinner();
     prefix_ = sentence_;
   }
 
@@ -164,15 +176,17 @@ class ZenzVerifyFixer {
     Groups groups;
     ZenzProtectedRanges ranges;
     std::vector<zenz::ZenzTokenInfo> tokens;
+    size_t source;
   };
+  size_t focus_source_ = 0;
   Groups focus_groups_;
   std::vector<FocusInput> focus_inputs_;
-  std::vector<std::pair<float, std::string>> focus_queue_;
+  std::vector<FocusSentence> focus_queue_;
   float focus_initial_ = 0;
   float focus_runner_up_ = 0;
   size_t focus_index_ = 0;
   float focus_best_ = 0;
-  std::string focus_winner_;
+  FocusSentence focus_winner_;
   bool focus_started_ = false;
   std::string original_;
   float threshold_;

@@ -388,11 +388,15 @@ class EngineConverter : public EngineConverterInterface {
       const composer::Composer& composer, const commands::Context& context,
       const ConversionPreferences& preferences,
       bool without_side_effects) const;
+  void PreserveCheckedSegments(const CheckedSegmentPlan& plan,
+                               absl::string_view target,
+                               Segments* result) const;
   enum class RankingResult { kFailed, kRanked, kPinned };
   RankingResult FinishConversionRanking(
       const composer::Composer& composer, const commands::Context& context,
       const ConversionPreferences& preferences,
-      const ConversionRequest& conversion_request, Segments* segments) const;
+      const ConversionRequest& conversion_request, Segments* segments,
+      const SurfacePrefixConstraint* applied = nullptr) const;
   // Fixed candidates are available only for a single conversion segment.
   bool CanUseCandidatePins() const;
 
