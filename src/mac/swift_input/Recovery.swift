@@ -71,7 +71,7 @@ extension Core {
     }
 
     func observed(_ observation: Observation, _ frame: InputContext, then next: FollowUp) -> Step {
-        if let prior = facts.followingFrom, !prior.accepts(observation, in: self) { return finish(frame) }
+        if let prior = facts.followingFrom, !prior.accepts(observation, in: self) { return stopFollowing(frame) }
         // A click interrupted the last reset. Compare before replacing the
         // original observation, without reading any document text.
         if case .delegateRemainder = next {

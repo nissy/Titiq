@@ -301,9 +301,9 @@ final class Core {
         guard isCurrent(plan.token), !ledger.blocks(plan.token.owner),
               let write = state.issue(plan, admit: {
                   (facts.selected == nil && facts.initialCaret == nil) || continues($0.context)
-              },
-              offering: { interruptionTarget($1.plan, $0, $1.context) })
+              }, offering: { interruptionTarget($1.plan, $0, $1.context) })
         else { return .rejected }
+        facts.followingFrom = nil
         return .issued(Permit(write.plan) { [weak self] in self?.state.callReturned(plan) })
     }
 

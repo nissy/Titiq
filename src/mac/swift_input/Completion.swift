@@ -42,13 +42,10 @@ extension Core.Reduction {
         let context = call.context
         let kind = call.request.kind
         if kind.changesSession { core.facts.fallOutOfStep() }
-        if !targetValid {
-            if core.facts.followingFrom != nil, var mark = core.phase.mark {
-                mark.anchored = true
-                core.recover(mark)
-            }
-            return core.discardSession(context)
+        if core.facts.followingFrom != nil, !targetValid || reply.error == .restoreFailed {
+            return core.stopFollowing(context)
         }
+        if !targetValid { return core.discardSession(context) }
         if let original { return approveUndo(reply, of: original, prior, context) }
         if case .testKey = kind, protection == .protected {
             core.invalidateAccess(.protected)
@@ -82,10 +79,22 @@ extension Core.Reduction {
         }
     }
     // The request never reached the server.
+    private func cancelFollowing(_ kind: Request.Kind, _ context: InputContext) -> Step? {
+        if case .resetContext = kind { context.following = nil }
+        if core.facts.followingFrom != nil {
+            switch kind {
+            case .testKey, .key: return core.stopFollowing(context)
+            default: break
+            }
+        }
+        return nil
+    }
+
     private func cancelled(_ call: Exchange, approving original: Committed?) -> Step {
         let context = call.context
         let kind = call.request.kind
-        if context.afterTyping != nil || core.facts.followingFrom != nil {
+        if let stopped = cancelFollowing(kind, context) { return stopped }
+        if context.afterTyping != nil {
             core.cancelTap()
             return core.finish(context)
         }

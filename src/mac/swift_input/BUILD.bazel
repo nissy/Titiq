@@ -384,6 +384,7 @@ swift_test(
         "tests/FieldPreparationTests.swift",
         "tests/FieldSessionTests.swift",
         "tests/FieldSettingsTests.swift",
+        "tests/FollowingInputRegressionTests.swift",
         "tests/GeneratedSequenceTests.swift",
         "tests/HeldPrefixTests.swift",
         "tests/InterruptedMarkTests.swift",

@@ -244,6 +244,13 @@ extension Core {
         return write(plan.action, frame, then: next, again: true, held: plan.held)
     }
 
+    private func failedWrite(_ frame: InputContext) -> Step {
+        if facts.followingFrom != nil { return stopFollowing(frame) }
+        // An uncertain write is never retryable, even after offering its mark.
+        if let mark = phase.mark { recover(mark) }
+        return discardSession(frame)
+    }
+
     func written(_ write: PlannedWrite, _ outcome: WriteOutcome, original: Committed?,
                  receipt: AppliedCommit? = nil) -> Step {
         let (plan, frame, next) = (write.plan, write.context, write.next)
@@ -253,14 +260,7 @@ extension Core {
         if plan.undoRollback != nil { return rollbackWritten(frame, then: next, receipt: receipt) }
         if plan.verification == .undoPreview { return undoWritten(outcome, frame, original: original) }
         if let step = splitWritten(plan, outcome, frame, then: next) { return step }
-        guard outcome.canSettle else {
-            // The permit publishes the offered mark before setMarkedText. An
-            // uncertain result must never make the same write retryable.
-            if let mark = phase.mark {
-                recover(mark)
-            }
-            return discardSession(frame)
-        }
+        guard outcome.canSettle else { return failedWrite(frame) }
         facts.retryTap = false
         facts.selected = nil
         let change = plan.expectedChange

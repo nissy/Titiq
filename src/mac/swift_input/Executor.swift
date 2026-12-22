@@ -199,7 +199,6 @@ final class Executor<Host: ExecutorHost> {
             let outcome = adapter.apply(plan, to: sender, current: { valid(plan.token) },
                                         issue: {
                 guard valid(plan.token), self.matches(adapter, sender, plan.token) else { return .rejected }
-                self.core.facts.followingFrom = nil
                 return self.core.issuePermit(plan)
             })
             return .completed(plan.token, .wrote(plan.ordinal, outcome))

@@ -81,7 +81,7 @@ extension EditStage {
     @MainActor
     func beforeFollowingCharacter(_ facts: EditEvidence) -> InputContext? {
         guard let frame = context else { return nil }
-        if facts.followingFrom != nil, frame.following != nil { return frame }
+        if frame.following != nil { return frame }
         if facts.selected != nil, frame.key == .return, case .commits = unwritten(facts) { return frame }
         guard case .planned(_, let write) = self else { return nil }
         switch frame.trigger {
@@ -96,6 +96,18 @@ extension EditStage {
 }
 
 extension Core {
+    // No reply for this character may be retried after losing the proof.
+    // The next physical key must check even a mark at the very same range.
+    func stopFollowing(_ frame: InputContext) -> Step {
+        frame.following = nil
+        facts.followingFrom = nil
+        if var mark = phase.mark {
+            mark.anchored = true
+            recover(mark)
+        }
+        return discardSession(frame)
+    }
+
     func waitForWrite(_ input: Event.Kind) -> FollowingInput? {
         guard case .input(let field, .key(.character)) = input, field == owner, active, mode == .hiragana,
               capabilities.contains([.selectedRange, .surroundingText, .explicitReplacement]),
