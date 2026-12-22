@@ -28,11 +28,10 @@ struct RemainderReportTests: RemainderFixture {
                     doc.reportedSelection = nil
                     rig.beforeWrite = { (_: CoreRig) in hide() }
                 } else { hide() }
-                // The application gets the key back once the rest is gone.
-                // Known limit where the report contradicts (!waits): the
-                // rest 箸 is lost, as with a stale mark in Word (#217).
+                // A conflicting mark retires the suffix but still protects
+                // the original word against a native replacement (#220).
                 let answer = try rig.drive(.key(rig.owner, key), reply: nil, then: nil)
-                #expect(answer == (waits ? .consumed : .passThrough), "\(report) \(key)")
+                #expect(answer == .consumed && rig.core.hasRemainder, "\(report) \(key)")
                 #expect(pending(rig) == (waits ? "箸" : nil), "\(report) \(key)")
                 #expect(rig.writes.isEmpty && doc.text == "前この後", "\(report) \(key)")
             }
@@ -149,7 +148,14 @@ struct RemainderReportTests: RemainderFixture {
             doc.reportedMark = .unavailable
             if atWrite { rig.beforeWrite = change } else { try change(rig) }
             let answer = try rig.drive(.key(rig.owner, .return), reply: nil, then: nil)
-            #expect(answer == .passThrough && !rig.core.hasRemainder, "\(index)")
+            if index == 3 {
+                #expect(answer == .consumed && rig.core.hasRemainder && pending(rig) == nil)
+                doc.reportedMark = .unavailable
+                try rig.press(.enter)
+                #expect(doc.text == "前この後" && !rig.log.contains(.delegate))
+            } else {
+                #expect(answer == .passThrough && !rig.core.hasRemainder, "\(index)")
+            }
             #expect(rig.writes.isEmpty, "\(index)")
         }
     }

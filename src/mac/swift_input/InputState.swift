@@ -215,6 +215,12 @@ final class Core {
         return abandon(proof, then: .finish)
     }
 
+    func waitForMarkEnd(_ frame: InputContext) -> Step {
+        state.retireDestination()
+        if frame.key == .arrow { frame.disposition = .passThrough }
+        return finish(frame)
+    }
+
     func discardRemainder(_ frame: InputContext) -> Step {
         guard let proof = UnsentRemainder(frame, in: self) else { return finish(frame) }
         // Native navigation can put the caret back. Any other unhandled

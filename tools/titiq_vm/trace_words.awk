@@ -233,7 +233,7 @@ $3 == "event" && ($4 in result) {
   if ($4 == "wrote" && wait_part[depth] == "remainder" && !saved) {
     remainder_plans++
     o = $6; sub(/^outcome=/, "", o)
-    if (o != "notAttempted" && o != "unproven" && o != "protectionChanged") {
+    if (o != "notAttempted" && o != "occupied" && o != "unproven" && o != "protectionChanged") {
       remainder_writes++
       remainder_outcome = o
     }

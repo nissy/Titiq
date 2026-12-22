@@ -46,6 +46,8 @@ Swift 側では [CoreRig](../src/mac/swift_input/tests/CoreRig.swift) と [FakeD
 
 次の打鍵では、保護中や、すでに別の位置・範囲選択を観測した場合は、書き込みを試さず「復帰不可」に進む。対象外のキーも復帰を試さない。照合に成功した場合は後半だけを一度戻してからキーを処理する。下表は次の打鍵で書き込みを開始できなかった場合の[保留の判断](../src/mac/swift_input/WritePlan.swift)と[キーの返し先](../src/mac/swift_input/InputState.swift)。「破棄」は未送信の後半だけを指す。
 
+以下はアプリに打鍵を渡しても旧下線を置換しない場合の扱い。後半の位置を再照合できる欄では、保留できる変換操作は最後の照合まで待つ。旧下線が残っていて復帰できない場合は後半の予約を破棄し、本文の保護だけを残す。終了が分かるまで、文字や Return はアプリに渡さない。途中の照会失敗を下線の終了とみなさない（[#220](https://github.com/nissy/Titiq/issues/220)）。
+
 | キー | 未確認 | 復帰不可 |
 | --- | --- | --- |
 | Return・Space・Delete・Tab・Ctrl+N などの変換操作 | 保留してキーを消費 | 破棄してアプリへ渡す |
@@ -97,7 +99,12 @@ Swift 側では [CoreRig](../src/mac/swift_input/tests/CoreRig.swift) と [FakeD
 | [通常と取り消し後の挿入拒否](../src/mac/swift_input/tests/TextEditTraceReplay.swift) `ignoredInsertWithIdenticalReports`（統合版は `IgnoredInsertWithIdenticalReports` と `IgnoredRestoredInsertWithIdenticalReports`） | 1 / 2 | 確定が反映されず、報告は成功時と同じ。アプリが明示した挿入位置も無視し、後半が旧下線を置換 | 実測した成功時の値に拒否を組み合わせた反例。実アプリでの拒否は未確認 |
 | 同上の `reportStillHiddenAfterSuccessfulMark` | 1 / 0 | ライブオフで後半 h の下線を置けた後も位置不明が続くと「日本hは」 | TextEdit の成功時は h の位置が返り「日本は」。後半を**送る前**の両値 NSNotFound と区別する。統合版の同条件は当時未判定。[後日の旧受け口での結果](https://github.com/nissy/Titiq/issues/216#issuecomment-7903215839) |
 
-**前提未確認**　旧下線の短縮と保護変化が重なる場合、Word で確定後も古い下線が報告される場合、キーボード配列の指定失敗・失効時に新旧設定が混在する可能性は[第8回の記録](#第8回の限定レビュー後の検査211)から継続する。各6本と別に追い、実測なしで製品の失敗や合格に数えない。
+**第2-C での追加確認**　以下は[第8回の記録](#第8回の限定レビュー後の検査211)の後に模型で確認した範囲。実際の Word で下線の報告が遅れるかどうかは [#217](https://github.com/nissy/Titiq/issues/217) に残す。
+
+- [#218](https://github.com/nissy/Titiq/issues/218)　変換の応答を待つ間に保護が切り替わり、下線が短くなると、従来版では「今日は雨」が「今日はは雨」になった。前半を書けるかどうかは後半の送信可否とは別に判断する。元の範囲と矛盾したら書かない。保護中は本文と選択を読まない。
+- [#220](https://github.com/nissy/Titiq/issues/220)　前半の確定を拒否され、旧下線が残っていれば次の文字や Return をアプリに渡さず本文を保つ。下線終了後に打ち直せる。[Swift 版](../src/mac/swift_input/tests/ChangedSplitPrefixTests.swift)と[従来版](../src/mac/mozc_imk_input_controller_test.mm)で、両ライブ設定を検査する。
+- [#219](https://github.com/nissy/Titiq/issues/219)　[設定の取得](../src/mac/swift_input/MozcBridge.mm)と配列指定が終わり、同じ入力先と操作が有効な場合だけ、キー割り当て・円キー・変換設定などをまとめて反映する。配列指定の例外や途中の失効を検出する。アプリが正常に戻って指定を無視した場合までは判定できない。[試験](../src/mac/swift_input/tests/MozcBridge_test.mm)では拒否、再試行、入れ子の設定変更を区別する。
+
 
 ## 同一操作列の比較
 

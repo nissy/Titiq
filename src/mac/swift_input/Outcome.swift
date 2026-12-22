@@ -75,7 +75,8 @@ extension WriteOutcome {
     var canSettle: Bool {
         switch self {
         case .confirmed, .insertedAtEnd, .unlocatedPrefix: return true
-        case .notAttempted, .unproven, .protectionChanged, .prefix, .targetChanged, .unconfirmed, .undo: return false
+        case .notAttempted, .occupied, .unproven, .protectionChanged, .prefix, .targetChanged, .unconfirmed, .undo:
+            return false
         }
     }
 
@@ -87,7 +88,7 @@ extension WriteOutcome {
     // immediate or verify, and only if the corresponding remainder survived.
     var prefixContinuation: PrefixContinuation? {
         switch self {
-        case .notAttempted, .unproven, .protectionChanged, .unconfirmed: return nil
+        case .notAttempted, .occupied, .unproven, .protectionChanged, .unconfirmed: return nil
         case .unlocatedPrefix: return .unlocated
         case .targetChanged, .insertedAtEnd, .undo: return .deferred
         case .confirmed: return .immediate

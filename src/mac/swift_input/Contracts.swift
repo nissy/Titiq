@@ -287,7 +287,7 @@ enum WriteOutcome: Equatable, Sendable {
     // unproven: a split cannot place its remainder. Before the prefix,
     // the required length no longer agrees. After it, the caret or the
     // end of the old mark is unknown and a later key can try again.
-    case notAttempted, unproven
+    case notAttempted, unproven, occupied
     // protectionChanged: nothing was written because protection changed
     // after the plan was made. The Core may plan the write once more (#257).
     case protectionChanged
@@ -295,7 +295,7 @@ enum WriteOutcome: Equatable, Sendable {
     // reentered IMK and changed the target before control returned.
     case confirmed, prefix(TitiqSplitOrigin), targetChanged, unconfirmed
 
-    var attempted: Bool { ![.notAttempted, .unproven, .protectionChanged].contains(self) }
+    var attempted: Bool { ![.notAttempted, .occupied, .unproven, .protectionChanged].contains(self) }
 }
 
 enum Proof: Sendable {

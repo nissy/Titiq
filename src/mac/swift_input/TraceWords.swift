@@ -59,7 +59,7 @@ enum Trace {
         case .undo: return "undo"
         case .insertedAtEnd: return "insertedAtEnd"
         case .unlocatedPrefix: return "unlocatedPrefix"
-        case .notAttempted: return "notAttempted"
+        case .notAttempted, .occupied: return outcome == .occupied ? "occupied" : "notAttempted"
         case .protectionChanged: return "protectionChanged"
         case .unproven: return "unproven"
         case .confirmed: return "confirmed"

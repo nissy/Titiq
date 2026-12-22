@@ -70,8 +70,9 @@ final class ProofHost: ExecutorHost {
         return true
     }
 
-    func configure(client: AnyObject, capabilities: FieldCapabilities, mode: InputMode) -> InputSettings? {
-        rig.preparedSettings
+    func configure(client: AnyObject, capabilities: FieldCapabilities, mode: InputMode,
+                   current: () -> Bool) -> InputSettings? {
+        current() ? rig.preparedSettings : nil
     }
 
     func prepareConverter() -> Bool { true }

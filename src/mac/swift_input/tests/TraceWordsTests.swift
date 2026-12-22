@@ -62,6 +62,7 @@ struct TraceWordsTests {
         let outcomes: [(WriteOutcome, String)] = [
             (.undo(UndoMarkResult()), "undo"), (.insertedAtEnd, "insertedAtEnd"),
             (.unlocatedPrefix, "unlocatedPrefix"), (.notAttempted, "notAttempted"),
+            (.occupied, "occupied"),
             (.protectionChanged, "protectionChanged"), (.unproven, "unproven"), (.confirmed, "confirmed"),
             (.prefix(.unknown), "prefix(\(TitiqSplitOrigin.unknown.rawValue))"),
             (.targetChanged, "targetChanged"), (.unconfirmed, "unconfirmed")

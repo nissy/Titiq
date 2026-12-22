@@ -16,11 +16,13 @@ final class MozcLink {
 
     func prepare() -> Bool { bridge.prepare() }
 
-    func configure(client: AnyObject, capabilities: FieldCapabilities, mode: InputMode) -> InputSettings? {
+    func configure(client: AnyObject, capabilities: FieldCapabilities, mode: InputMode,
+                   current: () -> Bool) -> InputSettings? {
         let updated = bridge.configure(deletion: capabilities.contains(.selectedRange),
-                                       suppressLive: capabilities.contains(.suppressLiveConversion))
-        let bound = renderer.bind(client, japaneseLayout: updated && bridge.japaneseLayout)
-        guard updated && bound else { return nil }
+                                       suppressLive: capabilities.contains(.suppressLiveConversion)) { layout in
+            current() && renderer.bind(client, japaneseLayout: layout) && current()
+        }
+        guard updated else { return nil }
         return InputSettings(mode: mode, liveConversion: bridge.liveConversion,
                              correctionContext: bridge.correctionContext,
                              yenAsBackslash: bridge.yenAsBackslash)

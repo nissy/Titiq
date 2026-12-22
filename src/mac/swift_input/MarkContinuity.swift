@@ -113,6 +113,10 @@ extension HostAdapter {
     // Check again at the permit boundary. Do not relocate after conversion.
     func permitsContinuation(_ plan: WritePlan, _ report: ObservedRange, _ client: AnyObject,
                              _ current: () -> Bool) -> Bool {
+        if case .implicitMark(let length) = plan.target, case .commit = plan.action,
+           case .value(let actual) = report {
+            return actual.length == length
+        }
         guard case .mark(let original) = plan.target, case .value(let actual) = report,
               actual != original else { return true }
         guard let proof = plan.continuation else { return false }

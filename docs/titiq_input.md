@@ -502,6 +502,16 @@ surrounding text, the legacy input checks the expected empty caret for
 both operations.
 Never downgrade to implicit placement on a failed read or a changed selection.
 
+If the application refuses the first write and still reports a mark,
+a native Return or character can replace the entire word. Once the
+destination has been retired, consume replacement keys until the field
+reports the end of that mark. A failed query cannot release this guard.
+The user may need to retype the key ([#220](https://github.com/nissy/Titiq/issues/220)).
+
+If the mark has shortened during a protection change, stop before the
+first write. Never read protected selections or text to resolve a mismatch
+([#218](https://github.com/nissy/Titiq/issues/218)).
+
 If protection changed between the start of the request and its reply, the
 remainder has no proven place. Do not begin with the first part: commit the
 whole text at once and reset the conversion, so neither part is lost. The

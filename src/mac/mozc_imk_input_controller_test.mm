@@ -7999,6 +7999,50 @@ TEST(SplitMarkTest, ImmediatePermissionDependsOnOriginalCapabilities) {
   EXPECT_FALSE(TitiqSplitAllowsImmediate(TitiqSplitPathCaret, none, old, old));
 }
 
+// #218: a protection change blocks the second write. It cannot authorize
+// replacing a narrower part of the original conversion with the first part.
+TEST_F(InputComparisonTest, ShorterMarkWhileSplitChangesProtection) {
+  for (bool live : {false, true}) {
+    for (bool starts : {false, true}) {
+      for (bool fresh : {false, true}) {
+        SCOPED_TRACE(testing::Message() << live << "/" << starts << "/" << fresh);
+        Start(live);
+        controller_.secureEventInputStateForTest = 0;
+        SendCharacter(fresh ? PreeditOutput("今日は", 3) : PreeditOutput("今日は雨", 4));
+        NSString *original = fresh ? @"前今日は後" : @"前今日は雨後";
+        ExpectDocument(original, NSMakeRange(1, fresh ? 3 : 4), NSMakeRange(fresh ? 4 : 5, 0));
+        controller_.secureEventInputStateForTest = !starts;
+        int selections = 0;
+        int reads = 0;
+        EXPECT_CALL(*mock_mozc_client_, SendCommandWithContext(Type(Command::RESET_CONTEXT), _, _))
+            .WillOnce(Return(true));
+        EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, NotNull()))
+            .WillOnce([&](const auto &, const auto &, commands::Output *reply) {
+              selections = [mock_client_ getCounter:"selectedRange"];
+              reads = [mock_client_ getCounter:"attributedSubstringFromRange:"];
+              mock_client_.documentMarkedRange = NSMakeRange(1, 2);
+              mock_client_.expectedRange = NSMakeRange(3, 0);
+              controller_.secureEventInputStateForTest = starts;
+              *reply = PreeditOutput(fresh ? "い" : "雨", 1);
+              *reply->mutable_result() = Commit("今日は").result();
+              reply->set_live_conversion(live);
+              reply->set_replay_key_after_commit(fresh);
+              return true;
+            });
+        EXPECT_TRUE(SendOrDelegate(kVK_ANSI_I, @"i"));
+        Mock::VerifyAndClearExpectations(mock_mozc_client_);
+        ExpectDocument(original, NSMakeRange(1, 2), NSMakeRange(3, 0));
+        EXPECT_EQ([mock_client_ getCounter:kInserts], 0);
+        EXPECT_EQ([mock_client_ getCounter:kMarks], 1);
+        if (starts) {
+          EXPECT_EQ([mock_client_ getCounter:"selectedRange"], selections);
+          EXPECT_EQ([mock_client_ getCounter:"attributedSubstringFromRange:"], reads);
+        }
+      }
+    }
+  }
+}
+
 TEST_F(InputComparisonTest, SplitCommitRespectsOriginalFieldCapabilities) {
   enum Field { kReadable, kOffice, kSecure, kEvernote };
   enum Change { kStable, kHiddenMark, kProtectionChanged, kOldMark, kMoved, kSelected,
@@ -8152,6 +8196,47 @@ TEST_F(InputComparisonTest, SplitCommitRespectsOriginalFieldCapabilities) {
             EXPECT_EQ([mock_client_ getCounter:"attributedSubstringFromRange:"], reads);
           }
         }
+      }
+    }
+  }
+}
+
+TEST_F(InputComparisonTest, RejectedPrefixProtectsTheWord) {
+  for (bool live : {false, true}) {
+    for (bool office : {false, true}) {
+      for (bool enter : {false, true}) {
+        SCOPED_TRACE(testing::Message() << live << "/" << office << "/" << enter);
+        mock_client_ = [[MockClient alloc] init];
+        if (office) mock_client_.bundleIdentifier = @"com.microsoft.Word";
+        SetUpController();
+        controller_.mode = commands::HIRAGANA;
+        controller_.useLiveConversionForTest = live;
+        SetDocument(@"前後", NSMakeRange(1, 0));
+        SendCharacter(PreeditOutput("今日は", 3));
+        auto split = PreeditOutput("い", 1);
+        *split.mutable_result() = Commit("今日は").result();
+        split.set_live_conversion(live);
+        split.set_replay_key_after_commit(true);
+        mock_client_.refuseInsert = YES;
+        EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, NotNull()))
+            .WillOnce(DoAll(SetArgPointee<2>(split), Return(true)));
+        EXPECT_TRUE(SendOrDelegate(kVK_ANSI_I, @"i"));
+        Mock::VerifyAndClearExpectations(mock_mozc_client_);
+        mock_client_.refuseInsert = NO;
+        EXPECT_EQ([mock_client_ getCounter:kInserts], 1);
+        ExpectDocument(@"前今日は後", NSMakeRange(1, 3), NSMakeRange(4, 0));
+        EXPECT_CALL(*mock_mozc_client_, SendCommandWithContext(Type(Command::RESET_CONTEXT), _, _))
+            .Times(testing::AtMost(1)).WillRepeatedly(Return(true));
+        mock_client_.hideMarkedRange = enter;
+        EXPECT_TRUE(enter ? SendOrDelegate(kVK_Return, @"\n") : SendOrDelegate(kVK_ANSI_U, @"u"));
+        mock_client_.hideMarkedRange = YES;
+        EXPECT_TRUE(SendOrDelegate(kVK_Return, @"\n"));
+        mock_client_.hideMarkedRange = NO;
+        ExpectDocument(@"前今日は後", NSMakeRange(1, 3), NSMakeRange(4, 0));
+        mock_client_.documentMarkedRange = NSMakeRange(NSNotFound, 0);
+        EXPECT_FALSE(SendOrDelegate(kVK_Return, @"\n"));
+        Mock::VerifyAndClearExpectations(mock_mozc_client_);
+        ExpectDocument(@"前今日は\n後", NSMakeRange(NSNotFound, 0), NSMakeRange(5, 0));
       }
     }
   }
