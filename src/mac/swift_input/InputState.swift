@@ -164,9 +164,7 @@ final class Core {
         fileprivate let owner: Owner
         fileprivate let version: EditVersion?
         fileprivate init?(_ plan: WritePlan, _ outcome: WriteOutcome, prior: EditPhase) {
-            guard case .commit = plan.action, !plan.splitPrefix,
-                  outcome == .confirmed || outcome == .insertedAtEnd || outcome == .unlocatedPrefix
-            else { return nil }
+            guard case .commit = plan.action, !plan.splitPrefix, outcome.canSettle else { return nil }
             owner = plan.token.owner
             version = prior.mark?.version
         }

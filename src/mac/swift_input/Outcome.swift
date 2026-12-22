@@ -1,6 +1,8 @@
 // Copyright 2026 Titiq contributors.
 // SPDX-License-Identifier: BSD-3-Clause
 
+import TitiqSplitMark
+
 // What answers a call. Each family answers one kind of call: the field's
 // preparation, another host call, a request to the server or a write.
 enum Outcome: Sendable {
@@ -64,6 +66,39 @@ extension HostAnswer {
         case .presented: return .presentation
         case .candidatesPresented(let request, _): return .candidates(request)
         case .scheduled(let id, _): return .schedule(id)
+        }
+    }
+}
+
+extension WriteOutcome {
+    var attempted: Bool {
+        switch self {
+        case .notAttempted, .unproven, .protectionChanged: return false
+        case .confirmed, .insertedAtEnd, .unlocatedPrefix, .prefix, .targetChanged, .unconfirmed, .undo: return true
+        }
+    }
+
+    // For ordinary writes only. A commit still needs its matching receipt.
+    var canSettle: Bool {
+        switch self {
+        case .confirmed, .insertedAtEnd, .unlocatedPrefix: return true
+        case .notAttempted, .unproven, .protectionChanged, .prefix, .targetChanged, .unconfirmed, .undo: return false
+        }
+    }
+
+    enum PrefixContinuation {
+        case unlocated, deferred, immediate, verify(TitiqSplitOrigin)
+    }
+
+    // Nil leaves the prior edit in place. Only the current call can use
+    // immediate or verify, and only if the corresponding remainder survived.
+    var prefixContinuation: PrefixContinuation? {
+        switch self {
+        case .notAttempted, .unproven, .protectionChanged, .unconfirmed: return nil
+        case .unlocatedPrefix: return .unlocated
+        case .targetChanged, .insertedAtEnd, .undo: return .deferred
+        case .confirmed: return .immediate
+        case .prefix(let origin): return .verify(origin)
         }
     }
 }

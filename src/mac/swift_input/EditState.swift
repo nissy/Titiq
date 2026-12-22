@@ -207,10 +207,12 @@ extension EditState {
     // the state lint checks that Core does (#360).
     func wrote(_ issued: PlannedWrite, _ result: WriteOutcome) -> Mark? {
         guard case .writing(let prior, let offered, let write, _) = stage, write === issued else { return nil }
-        if write.plan.splitPrefix && result == .unlocatedPrefix {
-            stage = .ready(.remainder(nil))
-        } else if write.plan.splitPrefix {
-            stage = .ready(result == .unconfirmed ? prior : offered)
+        if write.plan.splitPrefix {
+            switch result.prefixContinuation {
+            case nil: stage = .ready(prior)
+            case .unlocated: stage = .ready(.remainder(nil))
+            case .deferred, .immediate, .verify: stage = .ready(offered)
+            }
         } else if result == .unconfirmed || result == .targetChanged, var mark = offered.mark ?? prior.mark {
             mark.anchored = true
             return mark

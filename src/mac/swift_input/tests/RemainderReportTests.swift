@@ -285,3 +285,82 @@ extension RemainderReportTests {
         #expect(rig.writes.filter { if case .mark("箸", _) = $0.action { true } else { false } }.count == 1)
     }
 }
+
+extension RemainderReportTests {
+    // Protection starts just before the suffix. The original key leaves
+    // the unwritten rest pending. A later Return cannot use that permission.
+    @Test(arguments: [false, true])
+    func protectionBeforeTheSuffixSeparatesTheSplitFromTheNextReturn(live: Bool) throws {
+        let rig = try start(live, replyLive: live)
+        let doc = rig.document
+        rig.afterWrite = { driver in
+            driver.beforeWrite = { $0.document.secure = true }
+        }
+        try split(rig, live: live)
+        #expect(rig.outcomes.last == .protectionChanged && pending(rig) == "箸")
+        #expect(doc.text == "前この後" && doc.mark == nil)
+        #expect(rig.writes.count == 1 && !rig.log.contains(.reset))
+
+        doc.secure = false
+        rig.clearLog()
+        rig.beforeWrite = { $0.document.secure = true }
+        let answer = try rig.drive(.key(rig.owner, .return), reply: nil, then: nil)
+        #expect(answer == .passThrough && !rig.core.hasRemainder)
+        #expect(rig.outcomes == [.protectionChanged] && rig.writes.isEmpty)
+        #expect(doc.text == "前この後" && doc.mark == nil)
+    }
+
+    // The field inserted the prefix but raised before acknowledging it.
+    // The next letter must use the session's own reading after recovery.
+    @Test(arguments: [false, true])
+    func uncertainAppliedPrefixDoesNotReplayEitherPart(live: Bool) throws {
+        let rig = try start(live, replyLive: live)
+        let doc = rig.document
+        rig.nextWriteUnconfirmed = true
+        try split(rig, live: live)
+        try #require(rig.outcomes == [.unconfirmed])
+        try #require(doc.text == "前この後" && doc.mark == nil)
+        #expect(!rig.core.hasRemainder && !rig.log.contains(.show))
+
+        let answer = try rig.press(.text("い"), character: "i")
+        #expect(answer == .consumed)
+        #expect(doc.text == "前このい後" && doc.mark == 3..<4)
+        #expect(rig.log.filter { $0 == .commit || $0 == .mark } == [.commit, .mark])
+        let enter = try rig.press(.enter)
+        #expect(enter == .consumed)
+        #expect(doc.text == "前このい後" && doc.mark == nil)
+    }
+
+    // The field actually installed the suffix. Neither an exception nor
+    // a change of protection after insertion permits a second offer.
+    @Test(arguments: [false, true], [false, true])
+    func appliedSuffixIsNeverOfferedTwice(live: Bool, deferred: Bool) throws {
+        for raises in [false, true] {
+            let rig = try deferred ? unplaced(live) : start(live, replyLive: live)
+            let doc = rig.document
+            let interrupt: CoreRig.Hook = { driver in
+                if raises {
+                    driver.nextWriteUnconfirmed = true
+                } else {
+                    driver.afterWrite = { $0.document.secure = true }
+                }
+            }
+            if deferred {
+                doc.reportedSelection = nil
+                try interrupt(rig)
+                let answer = try rig.drive(.key(rig.owner, .return), reply: nil, then: nil)
+                #expect(answer == .consumed && !rig.log.contains(.key))
+            } else {
+                rig.afterWrite = interrupt
+                try split(rig, live: live)
+            }
+            #expect(rig.outcomes.last == (raises ? .unconfirmed : .targetChanged))
+            #expect(!rig.core.hasRemainder && !rig.log.contains(.show))
+            try #require(doc.text == "前この箸後" && doc.mark == 3..<4)
+            doc.secure = false
+            try rig.key(.character, scriptedReply("い", live: live), character: "i")
+            #expect(doc.text == "前この箸い後" && doc.mark == 4..<5)
+            #expect(rig.log.filter { $0 == .mark }.count == 2)
+        }
+    }
+}

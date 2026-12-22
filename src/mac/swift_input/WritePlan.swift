@@ -79,11 +79,12 @@ extension Core {
         return write(.commit(first), frame, then: .present, suffix: suffix, held: held)
     }
 
-    private func afterPrefix(_ plan: WritePlan, _ outcome: WriteOutcome, _ frame: InputContext) -> Step {
+    private func afterPrefix(_ plan: WritePlan, _ continuation: WriteOutcome.PrefixContinuation,
+                             _ frame: InputContext) -> Step {
         facts.typingTarget = nil
         if let suffix = plan.suffix,
            TitiqSplitUsesImmediate(suffix.destination.path),
-           outcome == .confirmed, case .remainder(nil) = phase {
+           case .immediate = continuation, case .remainder(nil) = phase {
             // The original field excluded one query. Only this synchronous
             // continuation can use the limited destination, never a retry.
             let caret = suffix.destination.path == .caret ? plan.expectedChange?.selection : nil
@@ -99,7 +100,7 @@ extension Core {
             next.split = .immediate(suffix.destination)
             return propose(next, frame, then: .present)
         }
-        guard case .prefix(let origin) = outcome, case .remainder(let pending?) = phase else {
+        guard case .verify(let origin) = continuation, case .remainder(let pending?) = phase else {
             return deferRemainder(frame)
         }
         // The replacement evidence belongs to this call, never to resumeRemainder.
@@ -252,7 +253,7 @@ extension Core {
         if plan.undoRollback != nil { return rollbackWritten(frame, then: next, receipt: receipt) }
         if plan.verification == .undoPreview { return undoWritten(outcome, frame, original: original) }
         if let step = splitWritten(plan, outcome, frame, then: next) { return step }
-        guard outcome == .confirmed || outcome == .insertedAtEnd || outcome == .unlocatedPrefix else {
+        guard outcome.canSettle else {
             // The permit publishes the offered mark before setMarkedText. An
             // uncertain result must never make the same write retryable.
             if let mark = phase.mark {
@@ -289,8 +290,8 @@ extension Core {
     private func splitWritten(_ plan: WritePlan, _ outcome: WriteOutcome, _ frame: InputContext,
                               then next: FollowUp) -> Step? {
         if outcome == .unproven, let step = holdSplit(plan, frame) { return step }
-        if plan.splitPrefix, outcome.attempted, outcome != .unconfirmed {
-            return afterPrefix(plan, outcome, frame)
+        if plan.splitPrefix, let continuation = outcome.prefixContinuation {
+            return afterPrefix(plan, continuation, frame)
         }
         guard plan.splitMark, !outcome.attempted else { return nil }
         guard case .route = next else { return deferRemainder(frame) }
