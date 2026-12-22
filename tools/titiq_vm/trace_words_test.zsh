@@ -40,7 +40,7 @@ has HostCalls.mm 'TRACE_BEGIN("setMark");'
 has HostCalls.mm 'TRACE_BEGIN("insert");'
 has Request.swift 'case prepareUndo(UInt64), undo(UInt64)'
 has Contracts.swift 'enum WriteAction: Sendable {'
-has Contracts.swift 'var attempted: Bool { ![.notAttempted, .unproven, .protectionChanged].contains(self) }'
+has Contracts.swift 'var attempted: Bool { ![.notAttempted, .occupied, .unproven, .protectionChanged].contains(self) }'
 # Every word an event is traced as is either an initial or a result kind in
 # the awk: each case of the families of Event.Kind, focus, input and
 # addressed, and of a completion's answer, host and server by their own
@@ -194,6 +194,9 @@ check attempted-unconfirmed 'QASplit tail=unknown moved=none text=match' 'QASpli
 check after-save-plan 'QASplit tail=waiting moved=none text=prefix' 'QASplit text=prefix saved16=3 expected16=7'
 { split_trace confirmed confirmed } > $tmp/trace
 check prefix-confirmed 'QASplit tail=written moved=none text=match' 'QASplit text=match'
+# A remaining underline prevented the write. Only the guard remains.
+{ split_trace occupied '' unlocated } > $tmp/trace
+check occupied 'QASplit tail=waiting moved=none text=prefix' 'QASplit text=prefix'
 for held in remainder unlocated; do
   { split_trace unproven '' $held } > $tmp/trace
   check "held $held" 'QASplit tail=waiting moved=none text=prefix' 'QASplit text=prefix'
