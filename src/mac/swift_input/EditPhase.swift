@@ -10,6 +10,8 @@ struct Mark {
     let version: EditVersion
     let text: String
     var range: DocumentRange?
+    enum Continuity { case unknown, trailing(Int), interrupted }
+    var continuity = Continuity.unknown
     let protection: Protection
     let selection: MarkedRange
     let styling: MarkStyle

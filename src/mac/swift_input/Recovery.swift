@@ -109,7 +109,7 @@ extension Core {
 
         guard let mark = phase.mark else { return routeAfterObservation(reported, frame) }
         if case .recovering = phase {
-            guard active, facts.splitPath != .blocked else { return finish(frame) }
+            guard active, facts.splitPath != .blocked, mark.canResume(reported) else { return finish(frame) }
             return finishInterruptedMark(mark, frame, report: reported, then: next)
         }
         return continueMark(mark, reported, frame)
@@ -137,13 +137,13 @@ extension Core {
             recover(mark)
             return discardSession(frame, then: frame.isTyping ? .resume : .finish)
         }
-        // An uninterrupted edit is owned by the application until it reports
-        // a zero length. The reported text and length can lag several keys.
+        // A delayed report may still refer to the same edit (#264).
         if case .editing = phase, !mark.anchored {
             if case .cursor = frame.trigger {
                 guard facts.privacy == .normal, let range = mark.range else { return finish(frame) }
                 return check(mark.proof(range, facts.protection), .redraw, frame)
             }
+            guard acceptsContinuation(mark, reported) else { return finish(frame) }
             return route(frame)
         }
         guard let range = mark.range else {

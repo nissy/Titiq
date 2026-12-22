@@ -62,6 +62,7 @@ extension Core {
                         text: text, range: plan.expectedChange?.written, protection: facts.protection,
                         selection: selection, styling: plan.styling, anchored: preview != nil,
                         undo: preview.map { .preview($0, inferred: $0.caret) })
+        mark.recordTail(plan, length: facts.documentLength)
         mark.held = plan.held
         // Protection that ended since proves nothing about the same edit.
         if mark.range == nil, let old = prior.mark, old.version.edit == id { mark.unplaced = old.unplaced }
@@ -147,7 +148,8 @@ extension Core {
         let source = writeSource(preview: preview)
         var length = source.documentLength
         if suffix != nil, case .commit(let text) = action, let origin = source.origin,
-           WritePlan.needsLength(text, at: origin, replacing: old?.text) {
+           WritePlan.needsLength(text, at: origin, replacing: old?.text)
+            || (suffix?.destination.path == .located && (facts.documentLength ?? -1) >= origin.end) {
             length = facts.documentLength
         }
         // After protection changed, the write still records where it went,
@@ -219,7 +221,9 @@ extension Core {
         } else if facts.selected == nil {
             switch phase {
             case .idle: plan.verification = .initial
-            case .editing(let prior) where !prior.anchored: plan.verification = .continuing
+            case .editing(let prior) where !prior.anchored:
+                plan.verification = .continuing
+                plan.continuingSelection = prior.expectedSelection
             case .editing, .away, .recovering, .remainder: break
             }
         }
@@ -244,13 +248,6 @@ extension Core {
         return write(plan.action, frame, then: next, again: true, held: plan.held)
     }
 
-    private func failedWrite(_ frame: InputContext) -> Step {
-        if facts.followingFrom != nil { return stopFollowing(frame) }
-        // An uncertain write is never retryable, even after offering its mark.
-        if let mark = phase.mark { recover(mark) }
-        return discardSession(frame)
-    }
-
     func written(_ write: PlannedWrite, _ outcome: WriteOutcome, original: Committed?,
                  receipt: AppliedCommit? = nil) -> Step {
         let (plan, frame, next) = (write.plan, write.context, write.next)
@@ -260,7 +257,7 @@ extension Core {
         if plan.undoRollback != nil { return rollbackWritten(frame, then: next, receipt: receipt) }
         if plan.verification == .undoPreview { return undoWritten(outcome, frame, original: original) }
         if let step = splitWritten(plan, outcome, frame, then: next) { return step }
-        guard outcome.canSettle else { return failedWrite(frame) }
+        guard outcome.canSettle else { return failedWrite(plan, outcome, frame) }
         facts.retryTap = false
         facts.selected = nil
         let change = plan.expectedChange
@@ -278,7 +275,7 @@ extension Core {
     // somewhere: nowhere known if anything advanced the context meanwhile.
     private func settle(_ write: PlannedWrite, _ outcome: WriteOutcome, _ change: ExpectedChange?,
                         _ receipt: AppliedCommit?) -> Bool {
-        let resting = write.revision == revision ? resting(write.plan, outcome, change) : .unknown
+        let resting = !facts.shiftedMark && write.revision == revision ? resting(write.plan, outcome, change) : .unknown
         switch write.plan.action {
         case .commit:
             guard let receipt else { return false }
@@ -302,8 +299,7 @@ extension Core {
         return outcome == .unproven ? holdRemainder(frame) : discardRemainder(frame)
     }
 
-    // Where this write left the caret, if its place is known, with what an
-    // Undo of its commit would take back, if the session can undo it.
+    // The resting caret and the commit available for Undo.
     private func resting(_ plan: WritePlan, _ outcome: WriteOutcome, _ change: ExpectedChange?) -> Resting {
         guard let change, plan.settles, outcome != .unlocatedPrefix else { return .unknown }
         let end = outcome == .insertedAtEnd ? change.written.end : change.selection.location
