@@ -661,6 +661,32 @@ struct UndoMark {
   std::optional<AnchoredMark> inferred;
 };
 
+// A client ignoring replacementRange can insert the preview anywhere inside
+// the commit, even at its start where an ordinary replacement looks identical.
+// A length increase alone must never authorize deleting an adjacent word.
+template <class IsCurrent>
+bool HasInsertedUndoPreview(id<IMKTextInput> client, const ClientText &committed,
+                            NSString *text, int cursor, NSUInteger length,
+                            const IsCurrent &current) {
+  const NSUInteger start = committed.selection.location;
+  const NSUInteger offset = cursor < 0 ? text.length : static_cast<NSUInteger>(cursor);
+  if (!text.length || offset > text.length || start < committed.range.location ||
+      start > NSMaxRange(committed.range)) return false;
+  const NSRange mark = NSMakeRange(start, text.length);
+  const NSRange caret = NSMakeRange(start + offset, 0);
+  const auto stable = [&] {
+    return current() && NSEqualRanges(ReadClientRange(client), caret) && current() &&
+           NSEqualRanges(ReadClientRange(client, true), mark) && current();
+  };
+  if (!current() || QueryClientLength(client) != length || !stable()) return false;
+  const NSRange insertion = NSMakeRange(start - committed.range.location, 0);
+  NSString *expected = [committed.text stringByReplacingCharactersInRange:insertion withString:text];
+  const NSRange span = NSMakeRange(committed.range.location, expected.length);
+  const ClientText combined{expected, span, mark};
+  NSString *actual = combined.ReadAtAnchor(client, stable, /*marked=*/true, committed.range.length);
+  return [actual isEqualToString:expected];
+}
+
 template <class IsCurrent>
 UndoMark CheckUndoMark(id<IMKTextInput> client, const ClientText &committed,
                        NSRange previousMark, NSString *text, int cursor,
@@ -2170,13 +2196,17 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
       ![self canCheckDocumentInClient:sender]) {
     return;
   }
+  // Query length before revalidating the caret and text: the call can reenter.
+  const int32_t context = contextRevision_;
+  const auto before = QueryClientLength(sender);
+  if (!before || *before < NSMaxRange(target.committed.range) ||
+      context != contextRevision_ || ![self canCheckDocumentInClient:sender]) return;
   const NSRange previousMark = ReadClientRange(sender, true);
   if (previousMark.length != 0 || !undoTarget_ || undoTarget_->undo_id != target.undo_id ||
-      ![self canReplaceLastCommit:sender]) {
+      ![self canReplaceLastCommit:sender] || context != contextRevision_) {
     return;
   }
 
-  const int32_t context = contextRevision_;
   const uint64_t edit = [self updateComposedString:&preview.preedit()
                                    liveConversion:preview.live_conversion()
                                         replacing:target.committed.range
@@ -2188,10 +2218,23 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   };
   NSString *text = [composedString_.string copy];
   const int cursor = cursorPosition_;
-  const auto checkMark = [&] {
-    return CheckUndoMark(sender, target.committed, previousMark, text, cursor, current);
+  NSRange rollback = NSMakeRange(target.committed.range.location, text.length);
+  const auto checkMark = [&](bool initial) -> UndoMark {
+    const ClientText &commit = target.committed;
+    if (!current() || text.length >= NSNotFound - *before) return {};
+    const auto after = QueryClientLength(sender);
+    if (!current() || !after) return {};
+    if (*after != *before - commit.range.length + text.length) {
+      if (initial && *after == *before + text.length &&
+          HasInsertedUndoPreview(sender, commit, text, cursor, *after, current)) {
+        rollback = NSMakeRange(commit.selection.location, text.length);
+        return {.on_failure = @""};
+      }
+      return {};
+    }
+    return CheckUndoMark(sender, commit, previousMark, text, cursor, current);
   };
-  UndoMark state = checkMark();
+  UndoMark state = checkMark(/*initial=*/true);
   if (edit != editRevision_) return;
   // The span belongs to the mark, even if the client deactivates or
   // enables input protection while the undo command is in flight.
@@ -2212,7 +2255,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
       }
       return;
     }
-    state = checkMark();
+    state = checkMark(/*initial=*/false);
   }
   // Recommit an ambiguous, unchanged spelling so the next key cannot
   // overwrite it. The same check protects rollback after a failed request.
@@ -2223,8 +2266,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
     [self detachCompositionFrom:sender start:target.committed.range.location];
   } else {
     [self clearComposedString];
-    const NSRange mark = NSMakeRange(target.committed.range.location, text.length);
-    [sender insertText:state.on_failure replacementRange:mark];
+    [sender insertText:state.on_failure replacementRange:rollback];
   }
   if (disconnected && current()) {
     [self discardRestoredCompositionForEdit:edit];

@@ -318,7 +318,7 @@ extension HostAdapter {
         }
         if plan.recovery != nil { return recoveryDestination(plan, client: client, current: current) }
         if plan.undoRollback != nil {
-            return Self.rollbackDestination(plan, client: client, current: current)
+            return undoDestination(plan, client: client, current: current)
         }
         if plan.verification == .continuing {
             return continuingDestination(plan, client: client, current: current)

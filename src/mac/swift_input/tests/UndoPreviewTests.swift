@@ -234,3 +234,141 @@ struct UndoPreviewTests {
         #expect(!rig.log.contains(.delegate))
     }
 }
+
+extension UndoPreviewTests {
+    // The preview starts exactly where a successful replacement would start.
+    @Test(arguments: [false, true])
+    func undoMustNotInsertAtTheStartOfTheCommit(_ live: Bool) throws {
+        let rig = try committed(live, text: "い", offset: -1, moveBack: 1)
+        let doc = rig.document
+        try #require(doc.selection == 1..<1)
+        doc.ignoresReplacement = true
+        defer {
+            #expect(rig.log.contains(.prepareUndo(42)), "操作 \(rig.log)")
+            #expect(!rig.log.contains(.undo(42)), "操作 \(rig.log)")
+        }
+        let preview = scriptedReply("い", deletion: .init(offset: 0, length: 1), live: live)
+        try rig.notify(.reedit(rig.owner), reply: preview)
+        #expect(doc.text == "前い後")
+        #expect(doc.mark == nil)
+        #expect(doc.selection == 1..<1)
+    }
+
+    // The insertion is already observed. Change the marked text during the
+    // length check for the separate write that would remove it.
+    @Test func undoMustRecheckTheTextAfterMeasuringTheInsertion() throws {
+        let doc = FakeDocument("前いい後", selection: 3..<3)
+        doc.mark = 2..<3
+        let client = DocumentClient(doc)
+        let host = HostAdapter(capabilities: doc.capabilities) { false }
+        let extra = try #require(DocumentRange(location: 2, length: 1))
+        let original = Committed(id: 42, text: "い", span: try #require(DocumentRange(location: 1, length: 1)),
+                                 caret: try #require(DocumentRange(location: 2, length: 0)), cursorOffset: 0)
+        let anchor = WriteAnchor(original: extra, documentLength: 4, commitCursorOffset: 0, priorText: "い",
+                                 priorSelection: nil)
+        var plan = WritePlan(token: StageScript.token(), ordinal: WriteOrdinal(2), protection: .normal,
+                             target: .selection(extra), action: .commit(""), anchor: anchor)
+        plan.undoRollback = (original, try #require(MarkedRange(location: 1, length: 0, in: "い")))
+        client.queried = { query in
+            guard query == .length else { return }
+            do { try doc.replace("X", cursor: 1..<1) } catch { Issue.record(error) }
+        }
+        _ = host.apply(plan, to: client, current: { true }, issue: { _ in
+            Issue.record("変更済みの下線を消す許可を求めた")
+            return .rejected
+        })
+        #expect(doc.text == "前いX後")
+    }
+
+    @Test(arguments: [false, true])
+    func undoLeavesAnInsertedMarkAloneWhenEvidenceChanges(_ live: Bool) throws {
+        enum Change { case move, edit, protect }
+        for change in [Change.move, .edit, .protect] {
+            let rig = try committed(live, text: "い")
+            let doc = rig.document
+            doc.ignoresReplacement = true
+            rig.afterWrite = { _ in
+                try #require(doc.text == "前いい後" && doc.mark == 2..<3)
+                switch change {
+                case .move: doc.selection = 4..<4
+                case .edit:
+                    doc.mark = nil
+                    doc.selection = 1..<2
+                    try doc.replace("別")
+                    doc.mark = 2..<3
+                    doc.selection = 3..<3
+                case .protect:
+                    doc.secure = true
+                    doc.onSelectedRangeRead = { Issue.record("保護中に選択を照会") }
+                }
+            }
+            try rig.undoLastCommit()
+            #expect(!rig.log.contains(.undo(42)))
+            #expect(rig.writes.count == 1)
+            #expect(doc.protectedReads == 0)
+            #expect(doc.text == (change == .edit ? "前別い後" : "前いい後"))
+            #expect(doc.mark == 2..<3)
+            #expect(doc.selection == (change == .move ? 4..<4 : 3..<3))
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func undoMustNotInsertBetweenIdenticalNeighbors(_ live: Bool) throws {
+        enum Host { case honors, ignores, unsupported, moves, zeroLength, shortRead }
+        for host in [Host.honors, .ignores, .unsupported, .moves, .zeroLength, .shortRead] {
+            let rig = try committed(live, text: "い", prefix: "前い", suffix: "い後")
+            let doc = rig.document
+            doc.ignoresReplacement = host != .honors
+            if host == .zeroLength { doc.reportedLength = 0 }
+            if host == .shortRead { doc.readLimit = 1 }
+            if host == .unsupported { doc.capabilities.remove(.explicitReplacement) }
+            if host == .moves { rig.duringSend = { $0.document.selection = 4..<4 } }
+            try rig.undoLastCommit()
+            if host == .zeroLength {
+                #expect(rig.writes.isEmpty)
+            } else if host != .unsupported {
+                #expect(rig.log.contains(.prepareUndo(42)))
+            }
+            #expect(rig.log.contains(.undo(42)) == (host == .honors))
+            #expect(rig.session.undos == (host == .honors ? 1 : 0))
+            try #require(doc.text == "前いいい後")
+            #expect(doc.mark == (host == .honors ? 2..<3 : nil))
+            #expect(doc.selection == (host == .moves ? 4..<4 : 3..<3))
+            if host == .honors { try rig.press(.enter) }
+            try rig.press(.text("あ"))
+            try rig.press(.enter)
+            #expect(doc.text == (host == .moves ? "前いいいあ後" : "前いいあい後"))
+            #expect(doc.mark == nil)
+        }
+    }
+}
+
+extension SplitCommitTests {
+    @Test(arguments: [false, true], [false, true])
+    func undoAfterInterruptedSplit(live: Bool, ignores: Bool) throws {
+        let rig = try start(live, replyLive: live)
+        let doc = rig.document
+        doc.ignoresReplacement = ignores
+        rig.afterWrite = { driver in
+            driver.afterWrite = { nested in
+                try #require(doc.markedText == "箸")
+                doc.selection = 4..<5
+                let answer = try nested.key(.character, character: "a")
+                #expect(answer == .consumed)
+            }
+        }
+        try splitDuringNativeInput(rig, live: live)
+        let suffix = ignores ? "後" : ""
+        try #require(doc.text == "前この箸a" + suffix && doc.mark == nil && doc.selection == 5..<5)
+        try rig.press(.text("い"))
+        try rig.press(.enter)
+        try #require(doc.text == "前この箸aい" + suffix && doc.mark == nil)
+        rig.clearLog()
+        try rig.undoLastCommit()
+        #expect(rig.log.contains(.prepareUndo(1)))
+        #expect(rig.log.contains(.undo(1)) == !ignores)
+        #expect(doc.text == "前この箸aい" + suffix)
+        #expect(doc.mark == (ignores ? nil : 5..<6))
+        #expect(doc.selection == 6..<6)
+    }
+}

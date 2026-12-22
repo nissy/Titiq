@@ -7,6 +7,7 @@ struct UndoMarkResult: Equatable, Sendable {
     var accepted = false
     var onFailure: String?
     var inferredCaret: DocumentRange?
+    var insertedLength: Int?
 }
 
 // The preview as it was written, and the caret an offset mark may start at:
@@ -40,6 +41,56 @@ private struct UndoSight {
 }
 
 extension HostAdapter {
+    // Query before checking the selection and text because length can reenter.
+    func previewLength(_ plan: WritePlan, client: AnyObject, current: () -> Bool) -> Int? {
+        guard plan.verification == .undoPreview, let span = plan.anchor?.original,
+              case .value(let length) = documentLength(client, current: current),
+              length >= span.end else { return nil }
+        return length
+    }
+
+    // A field may insert the preview at the caret instead of replacing the
+    // commit. Even an exact mark can then be wrong (caret at the word start).
+    func verifyPreview(_ plan: WritePlan, before: Observation, length: Int?,
+                       client: AnyObject, current: () -> Bool) -> UndoMarkResult {
+        guard let length, let span = plan.anchor?.original, let written = plan.expectedChange?.written,
+              case .value(let after) = documentLength(client, current: current) else { return .init() }
+        if after - length != written.length - span.length {
+            guard after - length == written.length else { return .init() }
+            return .init(insertedLength: after)
+        }
+        return Self.checkUndoMark(plan, client: client, before: before, current: current)
+    }
+
+    // The new permit covers only the extra mark. Check the whole original
+    // spelling on both sides of the insertion, including a caret inside it.
+    func undoDestination(_ plan: WritePlan, client: AnyObject, current: () -> Bool) -> Observation? {
+        guard case .commit("") = plan.action else {
+            return Self.rollbackDestination(plan, client: client, current: current)
+        }
+        guard let (original, cursor) = plan.undoRollback, let anchor = plan.anchor,
+              let length = anchor.documentLength, let text = anchor.priorText,
+              case .selection(let mark) = plan.target, mark == anchor.original,
+              mark.location == original.caret.location, mark.length == text.utf16.count,
+              let span = DocumentRange(location: original.span.location,
+                                       length: original.span.length + mark.length),
+              span.end <= length, mark.location >= span.location, mark.end <= span.end,
+              let selection = DocumentRange(location: mark.location + cursor.location, length: cursor.length)
+        else { return nil }
+        func stable() -> Bool {
+            current() && Self.selected(client) == .value(selection)
+                && current() && Self.mark(in: client) == .value(mark) && current()
+        }
+        var units = Array(original.text.utf16)
+        units.insert(contentsOf: text.utf16, at: mark.location - span.location)
+        // A length query can itself change the text. Read the spelling last.
+        guard documentLength(client, current: current) == .value(length),
+              let actual = Self.readText(client, range: span, text: String(decoding: units, as: UTF16.self),
+                                         knownLength: original.span.length, stable: stable).string,
+              actual.utf16.elementsEqual(units) else { return nil }
+        return .normal(mark: .value(mark), selection: .value(selection))
+    }
+
     // CheckUndoMark. Only a changed report matching the old caret or the
     // verified new end can identify an offset mark. Read at the original
     // location, never at that reported offset (the next word may be equal).
@@ -207,6 +258,10 @@ extension Core {
             return send(.undo(original.id), frame)
         }
         if result.inferredCaret == nil { mark.releaseOriginal() }
+        if let length = result.insertedLength {
+            recover(mark)
+            return rollback(frame, original, disconnected: false, replacement: "", insertedLength: length)
+        }
         guard let replacement = result.onFailure else {
             recover(mark)
             return finish(frame)
@@ -216,14 +271,27 @@ extension Core {
     }
 
     func rollback(_ frame: InputContext, _ original: Committed, disconnected: Bool,
-                  replacement: String? = nil) -> Step {
-        guard let mark = phase.mark, let span = mark.range else { return finish(frame) }
+                  replacement: String? = nil, insertedLength: Int? = nil) -> Step {
+        guard let mark = phase.mark, var span = mark.range else { return finish(frame) }
+        if insertedLength != nil {
+            guard let extra = DocumentRange(location: original.caret.location, length: span.length)
+            else { return finish(frame) }
+            span = extra
+        }
         facts.fallOutOfStep()
-        let anchor = WriteAnchor(original: span, documentLength: nil, commitCursorOffset: 0,
+        let anchor = WriteAnchor(original: span, documentLength: insertedLength, commitCursorOffset: 0,
                                  priorText: mark.text, priorSelection: mark.previousCaret)
         var plan = WritePlan(token: frame.token, ordinal: WriteOrdinal(number()), protection: facts.protection,
                              target: .selection(span), action: .commit(replacement ?? original.text), anchor: anchor)
-        plan.undoRollback = (original, mark.selection)
+        var cursor = mark.selection
+        if insertedLength != nil, mark.styling.unspecifiedSelection {
+            // Live conversion leaves the selection to the host. Only the end
+            // caret is evidence for removing an unwanted insertion here.
+            guard let end = MarkedRange(location: span.length, length: 0, in: mark.text)
+            else { return finish(frame) }
+            cursor = end
+        }
+        plan.undoRollback = (original, cursor)
         return propose(plan, frame, then: disconnected ? .reset : .finish)
     }
 }

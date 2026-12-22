@@ -973,6 +973,15 @@ Start in [session.cc](../src/session/session.cc).
   Use the verified document range for reading and replacement. A mark
   expanded at the old caret can still identify the new edit in TextEdit
   (`UndoWithMarkAtOldCaretKeepsTextOnNextKey`).
+  Skip the preview when the field cannot report a length covering the
+  commit. Verify the change in UTF-16 units before accepting the preview. If the field inserted the entire
+  preview at the caret instead of replacing the commit, decline Undo.
+  Remove only that extra mark, after verifying its range and selection,
+  document length, and the original spelling around it in the same
+  unprotected field. A matching word next door is insufficient evidence.
+  If the length becomes unavailable, neither approve nor delete the preview
+  (`UndoMustNotInsertBetweenIdenticalNeighbors`,
+  `UndoMustNotInsertAtTheStartOfTheCommit`, #468).
   Only an accepted edit sends `UNDO` with the same ID. Abandoning the
   preview needs no reset. See [Undo.swift](../src/mac/swift_input/Undo.swift)
   for the Swift preview and approval path. Other clients can still send `UNDO` directly.
