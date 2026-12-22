@@ -1,101 +1,101 @@
-<p align="center">
-  <img src="src/data/images/icon.svg" width="112" height="112">
-</p>
+<p><img src="docs/images/titiq-header.svg" width="100%" alt="Titiq — macOS のための日本語入力"></p>
 
-# Titiq
+Titiq（ティティック）は、macOS 向けの日本語入力ソフトです。
 
-Titiq（ティティック）は、[Mozkey](https://github.com/koyasi777/mozkey)
-（koyasi777）をもとにした、[Mozc](https://github.com/google/mozc) の非公式の
-派生版です。macOS 用の日本語入力ソフトです。Google、Mozc、Mozkey の公式配布物
-ではありません。
+**[ダウンロード](https://github.com/nissy/Titiq/releases/latest)** · [リリースノート](https://github.com/nissy/Titiq/releases) · [導入手順](#インストール)
 
-Titiq (pronounced "tee-tick") is a Japanese input method for macOS, an
-unofficial derivative of Mozc by way of Mozkey. It is not an official product
-of Google, Mozc or Mozkey.
+## 選んだ言葉を残して書き進める
 
-macOS is the only target for now. Android and iOS may follow later.
+たとえば「はし」を「橋」に変換して、続けて「をわたる」と打つ。
+Titiq のライブ変換では、「橋」を選んだところでいったん確定する必要はありません。
+選んだ表記と文節の区切りを保ちながら、続きを入力できます。
 
-## Development
+- **入力しながら変換する**　ライブ変換では、入力中の文字が自動で漢字かな交じりに変わります。オフにすると、好きなタイミングで <kbd>Space</kbd> を押して変換できます。
+- **文の途中を直す**　前の文節に戻って候補を変更しても、ほかの文節で選んだ表記は保持されます。あとから届いた AI の補正も、手で選んだ候補を上書きしません。
+- **確定した言葉を見直す**　文章の一部を選択して再変換すると、元の表記から編集を始められます。<kbd>Space</kbd> で候補を探し、<kbd>Enter</kbd> で確定します。
 
-The [project plan (#124)](https://github.com/nissy/Titiq/issues/124) tracks
-[phase 2-C verification (#139)](https://github.com/nissy/Titiq/issues/139),
-including [Swift input parity (#223)](https://github.com/nissy/Titiq/issues/223).
-Before changing input behavior, check the [documentation rules](docs/titiq_quality.md#ドキュメントの運用)
-and [which controller owns the change](docs/titiq_swift_design.md#旧受け口と-swift-版の併存と撤去).
+## 変換のしくみ
 
-## Requirements
+![Mozc が変換案を作り、Zenz が文脈を評価。必要に応じて Mozc が再変換します。](docs/images/titiq-conversion.svg)
 
-- macOS 12 or later.
-- [Xcode](https://apps.apple.com/us/app/xcode/id497799835) 16.0 or later.
-  The Command Line Tools alone are not enough.
-- [Bazelisk](https://github.com/bazelbuild/bazelisk). It runs the Bazel
-  version set in [src/.bazeliskrc](src/.bazeliskrc).
-- Python 3.12 or later. The script that prepares the dictionary (see below)
-  runs the first of `python3.12`, `python3` and `python` on `PATH` that is
-  3.12 or later, whichever Python starts it.
-- SwiftLint 0.61.0 and buildifier 10.2.0, for the checks.
+「しよう」を「使用」と書くか、ひらがなのままにするかは文脈で変わります。
+「資料を使用する」なら漢字が自然ですが、[「仕上げは明日にしよう」](src/data/test/quality_regression_test/oss.tsv#L129)なら、ひらがなが自然です。
 
-```sh
-brew install bazelisk swiftlint buildifier
-```
+1. **Mozc が文を組み立てる**　読みを文節に分け、辞書、単語のつながり、過去の変換履歴から最初の案を作ります。
+2. **Zenz が文脈を読む**　変換案を文全体で評価し、別の表記がふさわしそうな箇所を探します。
+3. **Mozc が別の案を作る**　Zenz が示した表記を手がかりに、入力した読みに合う変換をやり直します。修正後の文を再び評価し、元の案を上回るかを確かめます。
 
-## Build
+通常の補正で案を作り直すのは最大3回です。時間内に補正が得られない場合も、Mozc の変換結果を使えます。
 
-The dictionary files that the build uses are generated and not committed.
-Prepare them once after cloning, and again when you want to refresh them:
+<details>
+<summary><strong>AI の補正をどこまで採用するか</strong></summary>
 
-```sh
-git clone https://github.com/nissy/titiq.git
-cd titiq/src
-python3 ../tools/dictionary/prepare_daily_dictionary.py
-```
+### 選んだ表記を守る
 
-For a local build in `src/`, run the following command. For a package to
-install, follow the [release procedure](docs/titiq_macos_signing.md#each-release) instead.
+候補を選ぶと、Titiq はその時点で補正待ちを打ち切ります。
+「橋」を選んだあとに AI が「箸」を提案しても、表記は「橋」のままです。
 
-```sh
-bazelisk build package --config release_build --define=TITIQ_INSTALLABLE=1
-```
+また、Mozc がユーザー辞書や学習履歴から採用した語には、補正から守る範囲を設定します。
+[Zenz v3.2 small](https://huggingface.co/Miwa-Keita/zenz-v3.2-small-gguf) が別の表記を高く評価しても、
+その範囲を書き換える案は採用しません。
 
-The package is `src/bazel-bin/mac/Titiq.pkg`. It contains binaries for the CPU
-of the build machine. Add `--macos_cpus=x86_64,arm64` for a Universal package.
-The default input controller is Objective-C++. For a Swift test package,
-add `--define=TITIQ_SWIFT_INPUT=1` to the build command.
-See [docs/build_mozc_in_osx.md](docs/build_mozc_in_osx.md) for details,
-including a package with local Zenz inference.
+### 同じ読みでも、打ち直したら別の入力
 
-Personal Bazel settings can go in `src/user.bazelrc`, which git ignores. To
-override an option that [src/.bazelrc](src/.bazelrc) sets in a config, such as
-the disk cache, write it in the same config: `build:macos_env --disk_cache=...`.
+「きょうは」の「は」を消して打ち直すと、画面の読みは元に戻ります。
+Titiq は補正を依頼した時点の入力と照合し、打ち直す前の結果が届いても反映しません。
 
-## Check
+[入力から確定までの処理](docs/titiq_architecture.md) · [AI 補正の実装](src/session/zenz_verify_fixer.h)
 
-Start with [the contribution guide](CONTRIBUTING.md) and the
-[pull request checklist](docs/titiq_verification.md#pull-request-checklist).
-GitHub Actions runs lint on PRs. Run the local tests, conversion comparison
-and Swift LiveEditor checks on the same revision before merging.
-See the [command reference](docs/titiq_verification.md#run-every-local-check)
-for the default stages and options and the [VM guide](docs/titiq_vm.md#run-the-check)
-for milestone checks.
+</details>
 
-## Install and try it
+## 何を覚えるか
 
-For the final check in real apps, install the exact package verified for
-that release. The [signing and notarization procedure](docs/titiq_macos_signing.md#each-release)
-prints `ready to hand out:` with the path in `dist/` after stapling and
-validation. Match the recorded SHA-256 and input controller before opening
-that file. Never install the Bazel build output or a VM trace package on the host.
-For Swift, follow the [trial and rollback guidance](docs/titiq_swift_design.md#基本の仕上げから配布切替まで).
+**自分で選んだ言葉**は、Mozc が次の変換に生かします。AI が自動で直した表記は、原則として手で選んだ言葉と同じ変換履歴には加えません。
 
-A first installation ends with a logout; an upgrade does not. Answer macOS's
-question about enabling Titiq with 許可 (Allow) before you log out.
+**元に戻した補正**は、変換履歴とは別に覚えます。たとえば「はし」の「橋」を AI が「箸」に変えたとします。
 
-## More
+- 「橋」に戻して確定すると、次から「橋 → 箸」という補正を控えます。「箸」は引き続き候補から選べます。
+- 補正が見送られた場面で「箸」を選んで確定すると、その記録を解除します。
 
-- [CONTRIBUTING.md](CONTRIBUTING.md): how changes are made.
-- [docs/build_mozc_in_osx.md](docs/build_mozc_in_osx.md): building on macOS.
-- [docs/titiq_verification.md](docs/titiq_verification.md): the local checks.
-- [docs/titiq_vm.md](docs/titiq_vm.md): the throwaway VM for install checks.
-- [src/mac/TITIQ_MACOS_INSTALL_TESTING.md](src/mac/TITIQ_MACOS_INSTALL_TESTING.md):
-  installer tests.
-- [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+文の前半だけを確定した場合、[補正の記録](src/engine/zenz_rejection_store.h)も確定した部分だけが対象です。
+
+## 変換精度
+
+同じ783問を使い、AI 補正によって評価基準を満たす入力がどれだけ増えるかを調べました。
+
+![AI 補正あり 93.6%（733件）、評価用に補正を無効にした場合 76.8%（601件）](docs/images/titiq-benchmark.svg)
+
+補正ありで **733件**、補正なしで **601件** が基準を満たし、差は **132件** でした。
+「補正なし」は検査専用の条件です。ライブ変換をオフにしたときも、スペースキーでの変換に AI 補正が働きます。
+
+<details>
+<summary>測定条件と結果の読み方</summary>
+
+[検査記録 #462](https://github.com/nissy/Titiq/pull/462) に基づく開発時の測定です。
+ローマ字で打鍵し、ライブ変換の補正を待って確定した結果を、設問ごとの許容表記や指定語の有無で判定しました。
+入力条件が合わない7件は両方から除外しています。
+
+この数値は特定の問題セットでの結果で、日常の文章すべてに対する正解率や入力速度を示すものではありません。
+
+[評価方法とデータセット](docs/titiq_evaluation.md)
+
+</details>
+
+## プライバシー
+
+AI による変換補正は Mac 上で完結します。推論のために入力した文章を外部の AI サービスに送信することはありません。
+シークレットモードでは、過去に元に戻した補正の記録を読み書きしません。
+
+## インストール
+
+**macOS 12 以降** · Apple シリコン搭載 Mac / Intel Mac
+
+1. [ダウンロードページ](https://github.com/nissy/Titiq/releases/latest)から、署名・公証済みの `.pkg` ファイルをダウンロードします。
+2. ファイルを開き、インストーラの案内に従います。入力ソースの追加を求められたら「許可」を選びます。
+3. 入力メニューから「Titiq」を選びます。表示されない場合は、ログアウトして再度ログインしてください。
+
+---
+
+Titiq は [Mozc](https://github.com/google/mozc) を基にした非公式の派生版です。
+
+[ライセンス](LICENSE) · [第三者の著作物](THIRD_PARTY_NOTICES.md) · [同梱モデルと推論ライブラリ](src/mac/installer/zenz_runtime/licenses/THIRD_PARTY_NOTICES.md)

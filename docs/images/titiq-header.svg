@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="260" viewBox="0 0 960 260">
+  <title>Titiq — Japanese input for macOS</title>
+  <defs>
+    <clipPath id="frame"><rect width="960" height="260" rx="22"/></clipPath>
+  </defs>
+  <g clip-path="url(#frame)">
+    <rect width="960" height="260" fill="#004a3b"/>
+    <circle cx="792" cy="182" r="221" fill="#0a5948"/>
+    <circle cx="792" cy="182" r="176" fill="#176954"/>
+    <circle cx="792" cy="182" r="130" fill="#44826a"/>
+    <path fill="#faebd1" d="M533 46q0 17 16 17-16 0-16 17 0-17-16-17 16 0 16-17M463 162q0 10 10 10-10 0-10 10 0-10-10-10 10 0 10-10"/>
+    <circle cx="590" cy="128" r="4" fill="#faebd1"/>
+    <!-- Shrike from src/data/images/icon.svg, cropped to the banner. -->
+    <g transform="translate(469 -45) scale(.404)">
+      <!-- Ivory throat and the outer silhouette of the shrike. -->
+      <path fill="#faebd1" d="M91 875
+        C161 766 172 694 246 563 L175 591
+        C262 411 431 276 594 277
+        C759 276 891 386 938 499 Q947 521 946 547
+        Q948 560 959 568 C1043 590 1114 645 1086 724
+        C1049 690 978 697 921 709
+        C825 740 748 812 747 875
+        C746 900 759 927 757 971 Q755 1060 684 1168 H91Z"/>
+      <!-- Rust-coloured crown and nape. -->
+      <path fill="#d45d18" d="M91 875
+        C161 766 172 694 246 563 L175 591
+        C262 411 431 276 594 277
+        C759 276 891 386 938 499 Q947 521 946 547
+        L930 547 Q904 566 883 566
+        C776 549 689 501 596 501
+        C471 500 361 604 263 745
+        C375 781 461 826 452 882
+        C406 930 317 966 240 1115 Q225 1142 214 1168 H91Z"/>
+      <!-- Dark eye stripe, pale eye and the hooked bill. -->
+      <path fill="#3b2619" d="M263 745
+        C366 592 475 499 593 499
+        C695 498 813 555 915 570 Q938 574 958 567
+        L994 619 L920 710 Q891 690 839 692 L861 661
+        C808 659 768 681 710 676 C666 673 627 659 572 658
+        C467 655 366 702 263 745Z"/>
+      <path fill="#faebd1" d="M710 545 L756 559
+        C750 589 787 607 800 574 L814 579
+        C805 617 761 629 732 608 Q700 583 710 545Z"/>
+      <path fill="#594032" d="M930 572 Q944 571 958 567
+        C1042 588 1116 646 1086 724
+        C1076 674 1006 656 946 659 Q873 658 839 692
+        C860 646 914 615 930 572Z"/>
+      <path fill="#3b2619" d="M839 692
+        C880 656 949 655 988 661 C1043 666 1079 688 1086 724
+        C1057 697 995 692 920 710 Q890 690 839 692Z"/>
+    </g>
+    <!-- Titiq wordmark -->
+    <g fill="#faebd1" transform="translate(74 48)">
+      <path d="M0 0h96v22H61v88H35V22H0zM102 32h24v78h-24zM149 12h24v20h21v19h-21v32q0 11 14 8l7-2v19q-45 13-45-23V51h-12V32h12zM208 32h24v78h-24z"/>
+      <path fill-rule="evenodd" d="M304 32h24v108h-24V101c-20 24-60 10-60-30s40-54 60-30zm-18 19c-24 0-24 40 0 40s24-40 0-40z"/>
+      <circle cx="114" cy="9" r="13" fill="#fa8847"/>
+      <circle cx="220" cy="9" r="13" fill="#fa8847"/>
+      <text y="160" font-family="Helvetica Neue,Arial,sans-serif" font-size="20" font-weight="500" letter-spacing="1.7">Japanese input for macOS</text>
+    </g>
+  </g>
+</svg>
