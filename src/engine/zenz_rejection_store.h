@@ -79,6 +79,8 @@ bool ZenzSegmentsShow(const std::vector<ZenzSegment>& segments,
 // the user profile, cleared with the learning. The caller neither reads nor
 // writes it in secret mode, and in input that is not recorded (private input)
 // only reads it; password fields are not checked at all.
+// A file that is there but cannot be read is never written over: the decisions
+// made meanwhile are kept in memory, and join the file's once it can be read.
 class ZenzRejectionStore final {
   struct UndoToken {};
 
@@ -127,8 +129,32 @@ class ZenzRejectionStore final {
     std::vector<Decision> decisions;
   };
 
-  void LoadLocked();
+  // A decision made while the file cannot be read.
+  struct Pending {
+    ZenzChange change;
+    bool reject;
+    // Empty or expired: it cannot be undone.
+    std::weak_ptr<const UndoToken> owner;
+  };
+
+  enum class File { kUnread, kRead, kUnreadable };
+
+  // Reads the file into entries_. False if it is there, or may be, but cannot
+  // be read. Only a file known to be absent is an empty one.
+  bool ReadLocked();
+  // Reads the file unless it was read; one that could not be read only with
+  // `retry`, so that looking a change up does not read the disk each time.
+  // Returns whether decisions made meanwhile have joined it, to be saved.
+  bool LoadLocked(bool retry);
   void SaveLocked();
+  // Makes one decision. Returns whether what is saved changes.
+  bool DecideLocked(const ZenzChange& change, bool reject,
+                    const UndoReceipt& owner);
+  // Keeps one decision until the file can be read.
+  void HoldLocked(const ZenzChange& change, bool reject,
+                  const UndoReceipt& owner);
+  // Drops the least recently turned down past kMaxEntries.
+  void TrimLocked();
   // Only the reversible suffix needs individual owners. Its baseline is
   // the most recent decision which can no longer be undone.
   void SealExpiredLocked();
@@ -137,12 +163,15 @@ class ZenzRejectionStore final {
 
   std::string path_;
   std::mutex mu_;
-  bool loaded_ = false;
+  File file_ = File::kUnread;
   uint64_t revision_ = 0;
   // Least recently turned down first.
   std::vector<Entry> entries_;
   // In-memory only, with at most the decisions of live Undo entries.
   std::map<ZenzChange, ActiveDecisions> active_;
+  // In the order they were made. Empty unless the file cannot be read, when
+  // entries_ and active_ are.
+  std::vector<Pending> pending_;
 };
 
 }  // namespace mozc::engine

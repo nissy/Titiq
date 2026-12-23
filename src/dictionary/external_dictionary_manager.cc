@@ -3,8 +3,11 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <string>
+#include <system_error>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -318,58 +321,65 @@ absl::Status ExternalDictionaryManager::PollOnce(bool force_read) {
   absl::Status first_error = absl::OkStatus();
   size_t updated_sources = 0;
   for (Source& source : next) {
+    const auto fail = [&](absl::Status error) {
+      source.error = std::string(error.message());
+      if (first_error.ok()) first_error = std::move(error);
+    };
     const auto before_time = FileUtil::GetModificationTime(source.path);
     if (!before_time.ok()) {
-      source.error = std::string(before_time.status().message());
-      if (first_error.ok()) first_error = before_time.status();
+      source.checked.reset();
+      fail(before_time.status());
       continue;
     }
-    const auto now = std::chrono::steady_clock::now();
-    if (!force_read && source.error.empty() && source.modified_at.has_value() &&
-        *source.modified_at == *before_time && source.has_full_read &&
-        now - source.full_read_at < kFullReadInterval) {
+    // Without opening the file: most polls end here.
+    std::error_code size_error;
+    const uintmax_t size =
+        std::filesystem::file_size(source.path, size_error);
+    if (size_error) {
+      source.checked.reset();
+      fail(absl::ErrnoToStatus(
+          size_error.value(), absl::StrCat("Cannot get size: ", source.path)));
+      continue;
+    }
+    const Check check{*before_time, size, std::chrono::steady_clock::now()};
+    if (!force_read && source.checked.has_value() &&
+        source.checked->modified_at == check.modified_at &&
+        source.checked->size == check.size &&
+        check.at - source.checked->at < kFullReadInterval) {
+      // An error stays as it was reported.
+      continue;
+    }
+    source.checked.reset();
+    if (size > kMaxFileBytes) {
+      source.checked = check;
+      fail(absl::ResourceExhaustedError("External TSV exceeds 16 MiB"));
       continue;
     }
     const auto contents = FileUtil::GetContents(source.path);
     if (!contents.ok()) {
-      source.error = std::string(contents.status().message());
-      if (first_error.ok()) first_error = contents.status();
-      continue;
-    }
-    if (contents->size() > kMaxFileBytes) {
-      const absl::Status err =
-          absl::ResourceExhaustedError("External TSV exceeds 16 MiB");
-      source.error = std::string(err.message());
-      if (first_error.ok()) first_error = err;
+      fail(contents.status());
       continue;
     }
     const auto after_time = FileUtil::GetModificationTime(source.path);
     if (!after_time.ok() || *after_time != *before_time) {
-      const absl::Status err =
-          absl::AbortedError("External TSV changed during read");
-      source.error = std::string(err.message());
-      if (first_error.ok()) first_error = err;
+      fail(absl::AbortedError("External TSV changed during read"));
       continue;
     }
     // Periodic full-byte checks are cheap when the file hasn't changed.
-    if (source.has_full_read && source.last_contents &&
-        *source.last_contents == *contents) {
-      source.modified_at = *after_time;
-      source.full_read_at = now;
+    if (source.last_contents && *source.last_contents == *contents) {
+      source.checked = check;
       source.error.clear();
       continue;
     }
+    // ParseTsv checks the size again: the file can grow after file_size().
     auto parsed = ParseTsv(*contents);
+    source.checked = check;
     if (!parsed.ok()) {
-      source.error = std::string(parsed.status().message());
-      if (first_error.ok()) first_error = parsed.status();
+      fail(parsed.status());
       continue;
     }
     source.good = std::move(*parsed);
     source.last_contents = std::make_shared<const std::string>(*contents);
-    source.modified_at = *after_time;
-    source.full_read_at = now;
-    source.has_full_read = true;
     source.error.clear();
     ++updated_sources;
   }

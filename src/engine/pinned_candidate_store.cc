@@ -83,25 +83,17 @@ bool PinnedCandidateStore::LoadLocked() {
   if (loaded_) return true;
   if (path_.empty()) return false;
 
-  // A genuinely absent file is the only acceptable empty initial state.
-  // In particular, do not use a failed GetContents() as evidence of absence:
+  // A genuinely absent file is the only acceptable empty initial state:
   // permission errors and transient I/O failures must not erase old pins.
-  const absl::Status exists = FileUtil::FileExists(path_);
-  if (absl::IsNotFound(exists)) {
+  const auto read = FileUtil::GetContentsIfExists(path_);
+  if (!read.ok()) return false;
+  const std::optional<std::string>& file = *read;
+  if (!file.has_value()) {
     entries_.clear();
     loaded_ = true;
     return true;
   }
-  if (!exists.ok()) return false;
-
-  // FileExists() also succeeds for directories on POSIX. A directory must
-  // not be passed into GetContents(), which expects a regular file stream.
-  // Fail closed on unexpected directory-status errors as well.
-  const absl::Status directory = FileUtil::DirectoryExists(path_);
-  if (directory.ok() || !absl::IsNotFound(directory)) return false;
-
-  const auto file = FileUtil::GetContents(path_);
-  if (!file.ok() || file->size() > kMaxFileBytes) return false;
+  if (file->size() > kMaxFileBytes) return false;
 
   // Parse transactionally. An invalid row, duplicate key, or excess entry
   // count makes the *whole* file unusable; keep the original bytes intact.

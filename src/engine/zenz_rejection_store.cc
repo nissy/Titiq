@@ -14,7 +14,9 @@
 #include <utility>
 #include <vector>
 
+#include "absl/log/log.h"
 #include "absl/status/status.h"
+#include "absl/status/statusor.h"
 #include "absl/strings/str_split.h"
 #include "absl/strings/string_view.h"
 #include "base/file_util.h"
@@ -184,18 +186,42 @@ ZenzRejectionStore& ZenzRejectionStore::Instance() {
   return *store;
 }
 
-void ZenzRejectionStore::LoadLocked() {
-  if (loaded_) {
-    return;
+bool ZenzRejectionStore::LoadLocked(const bool retry) {
+  if (file_ == File::kRead || (file_ == File::kUnreadable && !retry)) {
+    return false;
   }
-  loaded_ = true;
+  if (!ReadLocked()) {
+    if (file_ == File::kUnread) {
+      LOG(ERROR) << "The rejections of corrections cannot be read; they are "
+                    "left as they are, and new ones are not saved.";
+    }
+    file_ = File::kUnreadable;
+    return false;
+  }
+  file_ = File::kRead;
+  // As if the file had been read before them. A decision whose owner is gone
+  // is one that cannot be undone.
+  const std::vector<Pending> pending = std::exchange(pending_, {});
+  for (const Pending& decision : pending) {
+    DecideLocked(decision.change, decision.reject, decision.owner.lock());
+  }
+  TrimLocked();
+  return !pending.empty();
+}
+
+bool ZenzRejectionStore::ReadLocked() {
   entries_.clear();
-  if (path_.empty() || !FileUtil::FileExists(path_).ok()) {
-    return;
+  if (path_.empty()) {
+    return true;
   }
-  const absl::StatusOr<std::string> file = FileUtil::GetContents(path_);
-  if (!file.ok() || file->size() > kMaxFileBytes) {
-    return;
+  const absl::StatusOr<std::optional<std::string>> read =
+      FileUtil::GetContentsIfExists(path_);
+  if (!read.ok()) {
+    return false;
+  }
+  const std::optional<std::string>& file = *read;
+  if (!file.has_value() || file->size() > kMaxFileBytes) {
+    return true;
   }
   for (absl::string_view row :
        absl::StrSplit(*file, '\n', absl::SkipEmpty())) {
@@ -212,10 +238,19 @@ void ZenzRejectionStore::LoadLocked() {
       entries_.push_back({std::move(change), ++revision_});
     }
   }
-  if (entries_.size() > kMaxEntries) {
-    entries_.erase(entries_.begin(),
-                   entries_.end() - static_cast<ptrdiff_t>(kMaxEntries));
+  TrimLocked();
+  return true;
+}
+
+void ZenzRejectionStore::TrimLocked() {
+  if (entries_.size() <= kMaxEntries) {
+    return;
   }
+  const auto first_kept = entries_.end() - static_cast<ptrdiff_t>(kMaxEntries);
+  for (auto it = entries_.begin(); it != first_kept; ++it) {
+    active_.erase(it->change);
+  }
+  entries_.erase(entries_.begin(), first_kept);
 }
 
 void ZenzRejectionStore::SaveLocked() {
@@ -248,13 +283,16 @@ bool ZenzRejectionStore::Contains(const ZenzChange& change) {
 
 bool ZenzRejectionStore::ContainsAny(const std::vector<ZenzChange>& changes) {
   std::lock_guard<std::mutex> lock(mu_);
-  LoadLocked();
-  for (const ZenzChange& change : changes) {
-    if (EffectiveLocked(change) != 0) {
-      return true;
+  LoadLocked(/*retry=*/false);
+  return std::ranges::any_of(changes, [&](const ZenzChange& change) {
+    if (file_ != File::kUnreadable) {
+      return EffectiveLocked(change) != 0;
     }
-  }
-  return false;
+    const auto last =
+        std::find_if(pending_.rbegin(), pending_.rend(),
+                     [&](const Pending& p) { return p.change == change; });
+    return last != pending_.rend() && last->reject;
+  });
 }
 
 void ZenzRejectionStore::SealExpiredLocked() {
@@ -305,6 +343,31 @@ bool ZenzRejectionStore::SetEffectiveLocked(const ZenzChange& change,
   return true;
 }
 
+bool ZenzRejectionStore::DecideLocked(const ZenzChange& change,
+                                      const bool reject,
+                                      const UndoReceipt& owner) {
+  const uint64_t rejection = reject ? ++revision_ : 0;
+  if (owner) {
+    auto [active, inserted] = active_.try_emplace(change);
+    if (inserted) {
+      active->second.baseline = EffectiveLocked(change);
+    }
+    active->second.decisions.push_back({rejection, owner});
+  } else {
+    // Held without an undoable body. An earlier Undo must not cross it.
+    active_.erase(change);
+  }
+  return SetEffectiveLocked(change, rejection);
+}
+
+void ZenzRejectionStore::HoldLocked(const ZenzChange& change, const bool reject,
+                                    const UndoReceipt& owner) {
+  pending_.push_back({change, reject, owner});
+  if (pending_.size() > kMaxEntries) {
+    pending_.erase(pending_.begin());
+  }
+}
+
 ZenzRejectionStore::UndoReceipt ZenzRejectionStore::Record(
     const std::vector<ZenzChange>& rejected,
     const std::vector<ZenzChange>& lifted, bool undoable) {
@@ -312,10 +375,9 @@ ZenzRejectionStore::UndoReceipt ZenzRejectionStore::Record(
     return {};
   }
   std::lock_guard<std::mutex> lock(mu_);
-  LoadLocked();
+  bool changed = LoadLocked(/*retry=*/true);
   SealExpiredLocked();
   UndoReceipt receipt;
-  bool changed = false;
   const auto apply = [&](const std::vector<ZenzChange>& changes, bool reject) {
     for (auto it = changes.begin(); it != changes.end(); ++it) {
       const ZenzChange& change = *it;
@@ -325,33 +387,19 @@ ZenzRejectionStore::UndoReceipt ZenzRejectionStore::Record(
           (reject && std::ranges::find(lifted, change) != lifted.end())) {
         continue;
       }
-      const uint64_t rejection = reject ? ++revision_ : 0;
-      if (undoable) {
-        auto [active, inserted] = active_.try_emplace(change);
-        if (inserted) {
-          active->second.baseline = EffectiveLocked(change);
-        }
-        if (!receipt) {
-          receipt = std::make_shared<UndoToken>();
-        }
-        active->second.decisions.push_back({rejection, receipt});
-      } else {
-        // Held without an undoable body. An earlier Undo must not cross it.
-        active_.erase(change);
+      if (undoable && !receipt) {
+        receipt = std::make_shared<UndoToken>();
       }
-      changed |= SetEffectiveLocked(change, rejection);
+      if (file_ == File::kUnreadable) {
+        HoldLocked(change, reject, receipt);
+      } else {
+        changed |= DecideLocked(change, reject, receipt);
+      }
     }
   };
   apply(rejected, true);
   apply(lifted, false);
-  if (entries_.size() > kMaxEntries) {
-    const auto first_kept =
-        entries_.end() - static_cast<ptrdiff_t>(kMaxEntries);
-    for (auto it = entries_.begin(); it != first_kept; ++it) {
-      active_.erase(it->change);
-    }
-    entries_.erase(entries_.begin(), first_kept);
-  }
+  TrimLocked();
   if (changed) {
     SaveLocked();
   }
@@ -363,8 +411,13 @@ void ZenzRejectionStore::Undo(const UndoReceipt& receipt) {
     return;
   }
   std::lock_guard<std::mutex> lock(mu_);
+  bool changed = LoadLocked(/*retry=*/true);
+  if (file_ == File::kUnreadable) {
+    std::erase_if(pending_,
+                  [&](const Pending& p) { return p.owner.lock() == receipt; });
+    return;
+  }
   SealExpiredLocked();
-  bool changed = false;
   std::vector<Entry> restored;
   for (auto it = active_.begin(); it != active_.end();) {
     auto& [baseline, decisions] = it->second;
@@ -403,9 +456,10 @@ void ZenzRejectionStore::Undo(const UndoReceipt& receipt) {
 
 void ZenzRejectionStore::Clear() {
   std::lock_guard<std::mutex> lock(mu_);
-  loaded_ = true;
+  file_ = File::kRead;
   entries_.clear();
   active_.clear();
+  pending_.clear();
   SaveLocked();
 }
 
