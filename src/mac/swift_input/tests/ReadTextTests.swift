@@ -45,6 +45,47 @@ struct ReadTextTests {
         #expect(HostAdapter.readText(client, range: span) { calls += 1; return calls == 1 } == .contradicted)
     }
 
+    // #435: an answer without text names no other text, whatever range
+    // comes with it. Chrome gives nil and {0, 0} for a mark it shows.
+    @Test func aReadWithoutTextIsUnreadableNotContradicted() throws {
+        let client = ProofClient()
+        client.document = "前にほん後"
+        client.withholds = { _ in true }
+        let span = try #require(DocumentRange(location: 1, length: 3))
+        #expect(HostAdapter.readText(client, range: span) { true } == .unreadable)
+        #expect(HostAdapter.readText(client, range: span, text: "にほん", knownLength: 2) { true }
+                == .unreadable)
+    }
+
+    // #435: a mark whose text the field withholds is accepted by its exact
+    // place only for the write that just made it, never for a later proof.
+    @Test func aWithheldMarkIsAcceptedOnlyWhereItWasJustWritten() throws {
+        let client = ProofClient()
+        client.document = "前日本後"
+        client.mark = NSRange(location: 1, length: 2)
+        client.selection = NSRange(location: 3, length: 0)
+        client.withholds = { _ in true }
+        let host = try client.preparedHost()
+        let span = AnchoredSpan(range: try #require(DocumentRange(location: 1, length: 2)), text: "日本")
+        #expect(host.checkAnchoredMark(client, span) { true } == .unavailable)
+        #expect(host.checkAnchoredMark(client, span, withheld: .acceptsWrittenPlace) { true } == .current)
+        // Elsewhere, or with text named for another range, it is not.
+        client.mark = NSRange(location: 2, length: 2)
+        #expect(host.checkAnchoredMark(client, span, withheld: .acceptsWrittenPlace) { true } != .current)
+        client.mark = NSRange(location: 1, length: 2)
+        client.withholds = nil
+        client.answeredRange = { NSRange(location: $0.location + 1, length: $0.length) }
+        #expect(host.checkAnchoredMark(client, span, withheld: .acceptsWrittenPlace) { true } != .current)
+        // A caret or a mark that moves during the read leaves nothing proven.
+        client.answeredRange = nil
+        client.withholds = { _ in true }
+        client.onRead = { [weak client] in client?.selection = NSRange(location: 1, length: 0) }
+        #expect(host.checkAnchoredMark(client, span, withheld: .acceptsWrittenPlace) { true } != .current)
+        client.selection = NSRange(location: 3, length: 0)
+        client.onRead = { [weak client] in client?.mark = NSRange(location: 2, length: 2) }
+        #expect(host.checkAnchoredMark(client, span, withheld: .acceptsWrittenPlace) { true } != .current)
+    }
+
     // An application that shortens a read at a limit answers for the part
     // it returns: not a contradiction, and the split read still serves.
     @Test func aShortenedReadFallsBackToTheSplitRead() throws {

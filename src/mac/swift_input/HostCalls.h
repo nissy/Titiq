@@ -32,12 +32,14 @@ NSInteger TitiqDocumentLength(id client);
 // How the application answered the range of a read (stringFromRange:
 // actualRange:). Matched: the requested range, or for a preceding read one
 // inside it with the same end. Unanswered: the range was left unset, and only
-// the text's length vouches for it. Partial: a part of the request, as an
-// application that shortens reads at a limit or at the document's end
-// answers, with text that fills it; the read fails as a short one did
-// before. Contradicted: a range that leaves the request, or text of another
-// length than the range it is answered for, so the field is not where the
-// caller thinks.
+// the text's length vouches for it; also any answer without text, whatever
+// range it names (#435): with no text nothing can stand for another range, and
+// Chrome names {0, 0} for a mark it shows but cannot read. Partial: a part of
+// the request, as an application that shortens reads at a limit or at the
+// document's end answers, with text that fills it; the read fails as a short
+// one did before. Contradicted: text with a range that leaves the request, or
+// text of another length than the range it is answered for, so the field is
+// not where the caller thinks.
 typedef NS_ENUM(NSInteger, TitiqReadAnswer) {
   TitiqReadAnswerMatched,
   TitiqReadAnswerUnanswered,

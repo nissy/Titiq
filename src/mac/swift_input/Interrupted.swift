@@ -65,12 +65,13 @@ enum MarkStatus { case current, changed, unavailable }
 extension HostAdapter {
     // CheckAnchoredMark. In particular, a failed read is not proof the
     // application changed the text. Never retry that read at a new location.
-    func checkAnchoredMark(_ client: AnyObject, _ span: AnchoredSpan, current: () -> Bool) -> MarkStatus {
-        anchoredStatus(client, span, current: current).status
+    func checkAnchoredMark(_ client: AnyObject, _ span: AnchoredSpan, withheld: WithheldText = .unproven,
+                           current: () -> Bool) -> MarkStatus {
+        anchoredStatus(client, span, withheld: withheld, current: current).status
     }
 
     // A mark visibly elsewhere is rejected before the selection is read.
-    private func anchoredStatus(_ client: AnyObject, _ span: AnchoredSpan,
+    private func anchoredStatus(_ client: AnyObject, _ span: AnchoredSpan, withheld: WithheldText = .unproven,
                                 current: () -> Bool) -> (status: MarkStatus, observation: Observation?) {
         func valid() -> Bool { current() && protection == .normal }
         let range = span.range
@@ -84,11 +85,25 @@ extension HostAdapter {
         if !span.placed(actual) { return (.changed, nil) }
         guard case .value(let selection) = Self.selected(client), valid() else { return (.unavailable, nil) }
         if !span.identified(actual, selection: selection) { return (.changed, nil) }
-        guard let result = Self.readText(client, range: range, text: span.text, knownLength: span.knownLength,
-                                         stable: { valid() && Self.selected(client) == .value(selection) && valid() }
-        ).string, valid(), Self.mark(in: client) == report, valid() else { return (.unavailable, nil) }
+        let read = Self.readText(client, range: range, text: span.text, knownLength: span.knownLength,
+                                 stable: { valid() && Self.selected(client) == .value(selection) && valid() })
+        let observation = Observation.normal(mark: report, selection: .value(selection))
+        guard valid(), Self.mark(in: client) == report, valid() else { return (.unavailable, nil) }
+        guard let result = read.string else {
+            let placed = withheld == .acceptsWrittenPlace && read == .unreadable && actual == range
+                && Self.selected(client) == .value(selection) && valid()
+            return Self.withheldStatus(placed: placed, observation)
+        }
         guard result.utf16.elementsEqual(span.text.utf16) else { return (.changed, nil) }
-        return (.current, .normal(mark: report, selection: .value(selection)))
+        return (.current, observation)
+    }
+
+    // A mark whose text was withheld: accepted only at the exact place it was
+    // written, with the selection still identifying it after the read, and no
+    // text named for another range (#435).
+    private static func withheldStatus(placed: Bool, _ observation: Observation)
+        -> (status: MarkStatus, observation: Observation?) {
+        placed ? (.current, observation) : (.unavailable, nil)
     }
 
     // ResolveProtectedMark. There is no document or selection access here.

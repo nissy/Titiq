@@ -373,8 +373,36 @@ static bool g_manual = false;
 // was shown on the way and not only at the end.
 std::vector<std::string> g_marked_seen;
 
+// "host" in a scenario's config: the field reports itself to the input method
+// as Chrome 158 did on a disposable Mac (#435), one difference at a time over
+// a page that holds the true text. Words separated by spaces:
+//   access  none of the differences, only the separate field (the control)
+//   length  the document length is always 0
+//   caret   after a commit the selection is the caret the commit left, even
+//           when the same key set a new mark behind it
+//   ended   with no mark, both parts of the marked range are NSNotFound
+//   text    text is read from a copy the page sends with a commit: never a
+//           composition, for which the answer is nil at {0, 0}
+//   synced  with text: the page also sends its text and caret after each key.
+//           Not recorded: assumed, for the pages where the letters go on
+//   late    with synced: what a key sends arrives after the next key
+struct HostModel {
+  bool on = false, length = false, caret = false, ended = false, text = false, synced = false,
+       late = false;
+};
+static HostModel g_host_model;
+
 @interface QAView : NSTextView
 @end
+
+// The field as the input method sees it. Every write reaches the page (the
+// editor) at once; only what is reported differs.
+@interface QAHostField : NSObject
+- (instancetype)initWithPage:(QAView *)page;
+- (void)keyEnded:(BOOL)handled;
+- (void)leaveField:(BOOL)kept;
+@end
+static QAHostField *g_host_field;
 
 @implementation QAView
 - (BOOL)respondsToSelector:(SEL)selector {
@@ -390,7 +418,11 @@ std::vector<std::string> g_marked_seen;
 - (void)keyDown:(NSEvent *)event {
   ++g_delivered;
   if (g_manual) g_log << "key " << event.keyCode << std::endl;
-  if (![g_controller handleEvent:event client:self]) [super keyDown:event];
+  const id client = g_host_field ?: (id)self;
+  const bool taken = [g_controller handleEvent:event client:client];
+  if (g_host_field) g_log << "  key taken=" << taken << std::endl;
+  if (!taken) [super keyDown:event];
+  [g_host_field keyEnded:!taken];
   ++g_handled;
 }
 // The controller under test is this editor's only input method. Without
@@ -476,6 +508,118 @@ std::vector<std::string> g_marked_seen;
 
 // The editor's window. In a scenario it never becomes key (see
 // KeepKeyboardAway); with --manual it is an ordinary window.
+@implementation QAHostField {
+  QAView *page_;
+  // What the browser holds of the page, and what is still on its way.
+  NSString *text_, *next_text_;
+  NSRange caret_, next_caret_;
+  NSString *committed_;  // By the key being handled.
+  NSRange committed_caret_;
+  BOOL caret_held_;
+  NSRange kept_mark_;
+}
+- (instancetype)initWithPage:(QAView *)page {
+  if ((self = [super init])) {
+    page_ = page;
+    kept_mark_ = NSMakeRange(NSNotFound, 0);
+    text_ = [page.string copy];
+  }
+  return self;
+}
+// After a key. `handled`: the page took the key itself.
+- (void)keyEnded:(BOOL)handled {
+  if (committed_) {
+    text_ = committed_;
+    caret_ = committed_caret_;
+    caret_held_ = g_host_model.caret;
+    committed_ = nil;
+  }
+  if (next_text_) {
+    text_ = next_text_;
+    caret_ = next_caret_;
+    next_text_ = nil;
+  }
+  if (!handled && !g_host_model.synced) return;
+  if (g_host_model.late && !handled) {
+    next_text_ = [page_.string copy];
+    next_caret_ = page_.selectedRange;
+    return;
+  }
+  text_ = [page_.string copy];
+  caret_held_ = NO;
+}
+// Another field of the same page. The page ends the composition itself; the
+// browser drops its mark too, unless `kept`.
+- (void)leaveField:(BOOL)kept {
+  kept_mark_ = kept ? page_.markedRange : NSMakeRange(NSNotFound, 0);
+  [page_ unmarkText];
+  g_log << "  left field with \"" << Str(page_.string) << "\"" << std::endl;
+  page_.string = @"";
+  text_ = @"";
+  next_text_ = nil;
+  caret_held_ = NO;
+}
+- (NSString *)bundleIdentifier {
+  return page_.bundleIdentifier;
+}
+- (void)selectInputMode:(NSString *)mode {
+  [page_ selectInputMode:mode];
+}
+- (void)overrideKeyboardWithKeyboardNamed:(NSString *)name {
+}
+- (NSArray *)validAttributesForMarkedText {
+  return page_.validAttributesForMarkedText;
+}
+// Chrome answers yes (replacement supported=1 in its trace).
+- (BOOL)supportsProperty:(TSMDocumentPropertyTag)property {
+  return property == kTSMDocumentSupportDocumentAccessPropertyTag;
+}
+- (NSInteger)length {
+  return g_host_model.length ? 0 : page_.string.length;
+}
+- (NSRange)markedRange {
+  NSRange range = kept_mark_.location != NSNotFound ? kept_mark_ : page_.markedRange;
+  if (g_host_model.ended && range.length == 0) range = NSMakeRange(NSNotFound, NSNotFound);
+  g_log << "  ? markedRange " << Str(NSStringFromRange(range)) << std::endl;
+  return range;
+}
+- (NSRange)selectedRange {
+  const NSRange range = caret_held_ ? caret_ : page_.selectedRange;
+  g_log << "  ? selectedRange " << Str(NSStringFromRange(range)) << std::endl;
+  return range;
+}
+- (NSAttributedString *)attributedSubstringFromRange:(NSRange)range {
+  NSString *text = [self stringFromRange:range actualRange:nullptr];
+  return text ? [[NSAttributedString alloc] initWithString:text] : nil;
+}
+- (NSString *)stringFromRange:(NSRange)range actualRange:(NSRange *)actual {
+  NSString *source = g_host_model.text ? text_ : page_.string;
+  const NSRange got = NSIntersectionRange(range, NSMakeRange(0, source.length));
+  NSString *text = got.length ? [source substringWithRange:got] : nil;
+  if (actual) *actual = got;  // {0, 0} when nothing is there.
+  g_log << "  ? string " << Str(NSStringFromRange(range)) << " -> "
+        << (text ? "\"" + Str(text) + "\"" : std::string("nil")) << " "
+        << Str(NSStringFromRange(got)) << std::endl;
+  return text;
+}
+- (void)setMarkedText:(id)text selectionRange:(NSRange)r replacementRange:(NSRange)replacement {
+  caret_held_ = NO;
+  kept_mark_ = NSMakeRange(NSNotFound, 0);
+  [page_ setMarkedText:text selectionRange:r replacementRange:replacement];
+}
+- (void)insertText:(id)text replacementRange:(NSRange)replacement {
+  caret_held_ = NO;
+  kept_mark_ = NSMakeRange(NSNotFound, 0);
+  [page_ insertText:text replacementRange:replacement];
+  // Chrome puts the text into its own copy at once.
+  text_ = committed_ = [page_.string copy];
+  committed_caret_ = page_.selectedRange;
+}
+- (NSDictionary *)attributesForCharacterIndex:(NSInteger)index lineHeightRectangle:(NSRect *)rect {
+  return [page_ attributesForCharacterIndex:index lineHeightRectangle:rect];
+}
+@end
+
 @interface QAHostWindow : NSWindow
 @end
 
@@ -1438,6 +1582,18 @@ void ApplyConfig(NSDictionary *c) {
       g_config.set_learn_typing_corrections(on);
     } else if (k == "silent_client") {
       g_silent_client = on;
+    } else if (k == "host") {
+      g_host_model = {.on = true};
+      for (NSString *part in [c[name] componentsSeparatedByString:@" "]) {
+        const std::string p = Str(part);
+        if (p == "length") g_host_model.length = true;
+        else if (p == "caret") g_host_model.caret = true;
+        else if (p == "ended") g_host_model.ended = true;
+        else if (p == "late") g_host_model.late = true;
+        else if (p == "text") g_host_model.text = true;
+        else if (p == "synced") g_host_model.synced = true;
+        else Expect(p == "access", "unknown host difference " + p);
+      }
     } else if (k == "theme") {
       // auto, light or dark: the panel's color setting.
       static const std::map<std::string, mozc::config::Config::RendererWindowColorTheme> themes = {
@@ -1574,6 +1730,18 @@ void RunSteps(NSArray *steps) {
       const NSUInteger length =
           MIN((NSUInteger)[use(@"select") integerValue], caret);
       g_editor.selectedRange = NSMakeRange(caret - length, length);
+      SettleKeys();
+    }
+    if (NSString *how = use(@"next_field")) {
+      // To another field of the modelled page. "same": the application says
+      // nothing to the input method; "activate": it leaves and returns;
+      // "kept": as "same", and the browser keeps its composition flag.
+      if (!g_host_field) DefinitionError("next_field needs a host in config");
+      [g_host_field leaveField:[how isEqual:@"kept"]];
+      if ([how isEqual:@"activate"]) {
+        [g_controller deactivateServer:g_host_field];
+        [g_controller activateServer:g_host_field];
+      }
       SettleKeys();
     }
     if (use(@"config")) ApplyConfig(use(@"config"));
@@ -2098,7 +2266,8 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
 #endif
   g_receiver = [[RendererReceiver alloc] init];
   [MozcImkInputController setGlobalRendererReceiver:g_receiver];
-  g_controller = [[MozcImkInputController alloc] initWithServer:nil delegate:nil client:g_editor];
+  if (g_host_model.on) g_host_field = [[QAHostField alloc] initWithPage:g_editor];
+  g_controller = [[MozcImkInputController alloc] initWithServer:nil delegate:nil client:g_host_field ?: (id)g_editor];
 #ifdef TITIQ_SWIFT_INPUT
   if (!g_controller || factory.next) {
     WriteJson(name, "FAIL", "Swift controller did not take the local session");
@@ -2112,7 +2281,7 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
   [g_controller setupCapability];
 #endif
   [g_controller setRenderer:std::make_unique<ObservedRenderer>()];
-  [g_controller activateServer:g_editor];
+  [g_controller activateServer:g_host_field ?: (id)g_editor];
 #ifndef TITIQ_SWIFT_INPUT
   g_controller.mode = mozc::commands::HIRAGANA;
   [g_controller handleConfig];

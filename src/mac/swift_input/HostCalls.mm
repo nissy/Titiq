@@ -110,15 +110,16 @@ NSString *TitiqReadText(id client, NSRange range, BOOL preceding, TitiqReadAnswe
     NSRange actual = NSMakeRange(NSNotFound, 0);
     NSString *text = [(id<IMKTextInput>)client stringFromRange:range actualRange:&actual];
     const NSUInteger length = text ? text.length : 0;
-    if (actual.location != NSNotFound) {
+    // No text is no answer, whatever range comes with it (#435).
+    if (text && actual.location != NSNotFound) {
       const bool inside = actual.location >= range.location && actual.length <= range.length &&
                           NSMaxRange(actual) <= NSMaxRange(range);
       const bool fits = preceding ? NSMaxRange(actual) == NSMaxRange(range)
                                   : NSEqualRanges(actual, range);
       // Text that does not fill the range it is answered for contradicts it.
-      const bool filled = !text || length == actual.length;
+      const bool filled = length == actual.length;
       answer = !inside || !filled ? TitiqReadAnswerContradicted
-               : fits && text     ? TitiqReadAnswerMatched
+               : fits             ? TitiqReadAnswerMatched
                                   : TitiqReadAnswerPartial;
     }
     // Positions only: the answer carries no text.

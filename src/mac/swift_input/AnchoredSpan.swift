@@ -40,3 +40,9 @@ struct AnchoredSpan: Sendable {
         return settled || selection == range || selection == previousCaret
     }
 }
+
+// What a mark whose text the field withholds can still prove (#435). Some
+// fields (Chrome) never return the text of a mark they show. Its place alone
+// may only accept a mark this same call just wrote there: that writes
+// nothing more. A write over the mark, or one that ends it, needs its text.
+enum WithheldText { case unproven, acceptsWrittenPlace }

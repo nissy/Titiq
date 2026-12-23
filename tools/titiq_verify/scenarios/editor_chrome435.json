@@ -1,0 +1,1202 @@
+[
+ {
+  "name": "chrome435_shift_control.on",
+  "description": "#435 text copy: control",
+  "config": {
+   "live_conversion": true,
+   "host": "access"
+  },
+  "steps": [
+   {
+    "type": "tesutotesuto"
+   },
+   {
+    "check": {
+     "text": "テストテスト"
+    },
+    "label": "typed"
+   },
+   {
+    "key": "Shift+t"
+   },
+   {
+    "check": {
+     "text": "テストテストT"
+    },
+    "label": "T"
+   },
+   {
+    "type": "e"
+   },
+   {
+    "check": {
+     "text": "テストテストTe"
+    },
+    "label": "e"
+   },
+   {
+    "type": "s"
+   },
+   {
+    "check": {
+     "text": "テストテストTes"
+    },
+    "label": "s"
+   },
+   {
+    "type": "t"
+   },
+   {
+    "check": {
+     "text": "テストテストTest"
+    },
+    "label": "t"
+   },
+   {
+    "key": "Enter"
+   },
+   {
+    "check": {
+     "text": "テストテストTest",
+     "marked": ""
+    },
+    "label": "Enter"
+   }
+  ]
+ },
+ {
+  "name": "chrome435_shift_fast_control.on",
+  "description": "#435 text copy: control",
+  "config": {
+   "live_conversion": true,
+   "host": "access"
+  },
+  "steps": [
+   {
+    "type": "tesutotesuto",
+    "fast": true
+   },
+   {
+    "key": "Shift+t",
+    "fast": true
+   },
+   {
+    "type": "est",
+    "fast": true
+   },
+   {
+    "check": {
+     "text": "テストテストTest"
+    },
+    "label": "fast"
+   }
+  ]
+ },
+ {
+  "name": "chrome435_after_space_control.on",
+  "description": "#435 text copy: control",
+  "config": {
+   "live_conversion": true,
+   "host": "access"
+  },
+  "steps": [
+   {
+    "type": "kyou"
+   },
+   {
+    "key": "Space"
+   },
+   {
+    "type": "haiku"
+   },
+   {
+    "key": "Enter"
+   },
+   {
+    "check": {
+     "text": "今日は行く",
+     "marked": ""
+    },
+    "label": "typed on after Space"
+   }
+  ]
+ },
+ {
+  "name": "chrome435_words_control.on",
+  "description": "#435 text copy: control",
+  "config": {
+   "live_conversion": true,
+   "host": "access"
+  },
+  "steps": [
+   {
+    "type": "aiu"
+   },
+   {
+    "key": "Enter"
+   },
+   {
+    "type": "aiu"
+   },
+   {
+    "key": "Enter"
+   },
+   {
+    "check": {
+     "marked": ""
+    },
+    "label": "two words"
+   }
+  ]
+ },
+ {
+  "name": "chrome435_shift_never.on",
+  "description": "#435 text copy: never",
+  "config": {
+   "live_conversion": true,
+   "host": "length caret ended text"
+  },
+  "steps": [
+   {
+    "type": "tesutotesuto"
+   },
+   {
+    "check": {
+     "text": "テストテスト"
+    },
+    "label": "typed"
+   },
+   {
+    "key": "Shift+t"
+   },
+   {
+    "check": {
+     "text": "テストテストT"
+    },
+    "label": "T"
+   },
+   {
+    "type": "e"
+   },
+   {
+    "check": {
+     "text": "テストテストTe"
+    },
+    "label": "e"
+   },
+   {
+    "type": "s"
+   },
+   {
+    "check": {
+     "text": "テストテストTes"
+    },
+    "label": "s"
+   },
+   {
+    "type": "t"
+   },
+   {
+    "check": {
+     "text": "テストテストTest"
+    },
+    "label": "t"
+   },
+   {
+    "key": "Enter"
+   },
+   {
+    "check": {
+     "text": "テストテストTest",
+     "marked": ""
+    },
+    "label": "Enter"
+   }
+  ]
+ },
+ {
+  "name": "chrome435_shift_fast_never.on",
+  "description": "#435 text copy: never",
+  "config": {
+   "live_conversion": true,
+   "host": "length caret ended text"
+  },
+  "steps": [
+   {
+    "type": "tesutotesuto",
+    "fast": true
+   },
+   {
+    "key": "Shift+t",
+    "fast": true
+   },
+   {
+    "type": "est",
+    "fast": true
+   },
+   {
+    "check": {
+     "text": "テストテストTest"
+    },
+    "label": "fast"
+   }
+  ]
+ },
+ {
+  "name": "chrome435_after_space_never.on",
+  "description": "#435 text copy: never",
+  "config": {
+   "live_conversion": true,
+   "host": "length caret ended text"
+  },
+  "steps": [
+   {
+    "type": "kyou"
+   },
+   {
+    "key": "Space"
+   },
+   {
+    "type": "haiku"
+   },
+   {
+    "key": "Enter"
+   },
+   {
+    "check": {
+     "text": "今日は行く",
+     "marked": ""
+    },
+    "label": "typed on after Space"
+   }
+  ]
+ },
+ {
+  "name": "chrome435_words_never.on",
+  "description": "#435 text copy: never",
+  "config": {
+   "live_conversion": true,
+   "host": "length caret ended text"
+  },
+  "steps": [
+   {
+    "type": "aiu"
+   },
+   {
+    "key": "Enter"
+   },
+   {
+    "type": "aiu"
+   },
+   {
+    "key": "Enter"
+   },
+   {
+    "check": {
+     "marked": ""
+    },
+    "label": "two words"
+   }
+  ]
+ },
+ {
+  "name": "chrome435_shift_after_key.on",
+  "description": "#435 text copy: after_key",
+  "config": {
+   "live_conversion": true,
+   "host": "length caret ended text synced"
+  },
+  "steps": [
+   {
+    "type": "tesutotesuto"
+   },
+   {
+    "check": {
+     "text": "テストテスト"
+    },
+    "label": "typed"
+   },
+   {
+    "key": "Shift+t"
+   },
+   {
+    "check": {
+     "text": "テストテストT"
+    },
+    "label": "T"
+   },
+   {
+    "type": "e"
+   },
+   {
+    "check": {
+     "text": "テストテストTe"
+    },
+    "label": "e"
+   },
+   {
+    "type": "s"
+   },
+   {
+    "check": {
+     "text": "テストテストTes"
+    },
+    "label": "s"
+   },
+   {
+    "type": "t"
+   },
+   {
+    "check": {
+     "text": "テストテストTest"
+    },
+    "label": "t"
+   },
+   {
+    "key": "Enter"
+   },
+   {
+    "check": {
+     "text": "テストテストTest",
+     "marked": ""
+    },
+    "label": "Enter"
+   }
+  ]
+ },
+ {
+  "name": "chrome435_shift_fast_after_key.on",
+  "description": "#435 text copy: after_key",
+  "config": {
+   "live_conversion": true,
+   "host": "length caret ended text synced"
+  },
+  "steps": [
+   {
+    "type": "tesutotesuto",
+    "fast": true
+   },
+   {
+    "key": "Shift+t",
+    "fast": true
+   },
+   {
+    "type": "est",
+    "fast": true
+   },
+   {
+    "check": {
+     "text": "テストテストTest"
+    },
+    "label": "fast"
+   }
+  ]
+ },
+ {
+  "name": "chrome435_after_space_after_key.on",
+  "description": "#435 text copy: after_key",
+  "config": {
+   "live_conversion": true,
+   "host": "length caret ended text synced"
+  },
+  "steps": [
+   {
+    "type": "kyou"
+   },
+   {
+    "key": "Space"
+   },
+   {
+    "type": "haiku"
+   },
+   {
+    "key": "Enter"
+   },
+   {
+    "check": {
+     "text": "今日は行く",
+     "marked": ""
+    },
+    "label": "typed on after Space"
+   }
+  ]
+ },
+ {
+  "name": "chrome435_words_after_key.on",
+  "description": "#435 text copy: after_key",
+  "config": {
+   "live_conversion": true,
+   "host": "length caret ended text synced"
+  },
+  "steps": [
+   {
+    "type": "aiu"
+   },
+   {
+    "key": "Enter"
+   },
+   {
+    "type": "aiu"
+   },
+   {
+    "key": "Enter"
+   },
+   {
+    "check": {
+     "marked": ""
+    },
+    "label": "two words"
+   }
+  ]
+ },
+ {
+  "name": "chrome435_shift_after_next_key.on",
+  "description": "#435 text copy: after_next_key",
+  "config": {
+   "live_conversion": true,
+   "host": "length caret ended text synced late"
+  },
+  "steps": [
+   {
+    "type": "tesutotesuto"
+   },
+   {
+    "check": {
+     "text": "テストテスト"
+    },
+    "label": "typed"
+   },
+   {
+    "key": "Shift+t"
+   },
+   {
+    "check": {
+     "text": "テストテストT"
+    },
+    "label": "T"
+   },
+   {
+    "type": "e"
+   },
+   {
+    "check": {
+     "text": "テストテストTe"
+    },
+    "label": "e"
+   },
+   {
+    "type": "s"
+   },
+   {
+    "check": {
+     "text": "テストテストTes"
+    },
+    "label": "s"
+   },
+   {
+    "type": "t"
+   },
+   {
+    "check": {
+     "text": "テストテストTest"
+    },
+    "label": "t"
+   },
+   {
+    "key": "Enter"
+   },
+   {
+    "check": {
+     "text": "テストテストTest",
+     "marked": ""
+    },
+    "label": "Enter"
+   }
+  ]
+ },
+ {
+  "name": "chrome435_shift_fast_after_next_key.on",
+  "description": "#435 text copy: after_next_key",
+  "config": {
+   "live_conversion": true,
+   "host": "length caret ended text synced late"
+  },
+  "steps": [
+   {
+    "type": "tesutotesuto",
+    "fast": true
+   },
+   {
+    "key": "Shift+t",
+    "fast": true
+   },
+   {
+    "type": "est",
+    "fast": true
+   },
+   {
+    "check": {
+     "text": "テストテストTest"
+    },
+    "label": "fast"
+   }
+  ]
+ },
+ {
+  "name": "chrome435_after_space_after_next_key.on",
+  "description": "#435 text copy: after_next_key",
+  "config": {
+   "live_conversion": true,
+   "host": "length caret ended text synced late"
+  },
+  "steps": [
+   {
+    "type": "kyou"
+   },
+   {
+    "key": "Space"
+   },
+   {
+    "type": "haiku"
+   },
+   {
+    "key": "Enter"
+   },
+   {
+    "check": {
+     "text": "今日は行く",
+     "marked": ""
+    },
+    "label": "typed on after Space"
+   }
+  ]
+ },
+ {
+  "name": "chrome435_words_after_next_key.on",
+  "description": "#435 text copy: after_next_key",
+  "config": {
+   "live_conversion": true,
+   "host": "length caret ended text synced late"
+  },
+  "steps": [
+   {
+    "type": "aiu"
+   },
+   {
+    "key": "Enter"
+   },
+   {
+    "type": "aiu"
+   },
+   {
+    "key": "Enter"
+   },
+   {
+    "check": {
+     "marked": ""
+    },
+    "label": "two words"
+   }
+  ]
+ },
+ {
+  "name": "chrome435_shift_control.off",
+  "description": "#435 text copy: control",
+  "config": {
+   "live_conversion": false,
+   "host": "access"
+  },
+  "steps": [
+   {
+    "type": "tesutotesuto"
+   },
+   {
+    "check": {
+     "text": "てすとてすと"
+    },
+    "label": "typed"
+   },
+   {
+    "key": "Shift+t"
+   },
+   {
+    "check": {
+     "text": "てすとてすとT"
+    },
+    "label": "T"
+   },
+   {
+    "type": "e"
+   },
+   {
+    "check": {
+     "text": "てすとてすとTe"
+    },
+    "label": "e"
+   },
+   {
+    "type": "s"
+   },
+   {
+    "check": {
+     "text": "てすとてすとTes"
+    },
+    "label": "s"
+   },
+   {
+    "type": "t"
+   },
+   {
+    "check": {
+     "text": "てすとてすとTest"
+    },
+    "label": "t"
+   },
+   {
+    "key": "Enter"
+   },
+   {
+    "check": {
+     "text": "てすとてすとTest",
+     "marked": ""
+    },
+    "label": "Enter"
+   }
+  ]
+ },
+ {
+  "name": "chrome435_shift_fast_control.off",
+  "description": "#435 text copy: control",
+  "config": {
+   "live_conversion": false,
+   "host": "access"
+  },
+  "steps": [
+   {
+    "type": "tesutotesuto",
+    "fast": true
+   },
+   {
+    "key": "Shift+t",
+    "fast": true
+   },
+   {
+    "type": "est",
+    "fast": true
+   },
+   {
+    "check": {
+     "text": "てすとてすとTest"
+    },
+    "label": "fast"
+   }
+  ]
+ },
+ {
+  "name": "chrome435_after_space_control.off",
+  "description": "#435 text copy: control",
+  "config": {
+   "live_conversion": false,
+   "host": "access"
+  },
+  "steps": [
+   {
+    "type": "kyou"
+   },
+   {
+    "key": "Space"
+   },
+   {
+    "type": "haiku"
+   },
+   {
+    "key": "Enter"
+   },
+   {
+    "check": {
+     "text": "今日はいく",
+     "marked": ""
+    },
+    "label": "typed on after Space"
+   }
+  ]
+ },
+ {
+  "name": "chrome435_words_control.off",
+  "description": "#435 text copy: control",
+  "config": {
+   "live_conversion": false,
+   "host": "access"
+  },
+  "steps": [
+   {
+    "type": "aiu"
+   },
+   {
+    "key": "Enter"
+   },
+   {
+    "type": "aiu"
+   },
+   {
+    "key": "Enter"
+   },
+   {
+    "check": {
+     "marked": ""
+    },
+    "label": "two words"
+   }
+  ]
+ },
+ {
+  "name": "chrome435_shift_never.off",
+  "description": "#435 text copy: never",
+  "config": {
+   "live_conversion": false,
+   "host": "length caret ended text"
+  },
+  "steps": [
+   {
+    "type": "tesutotesuto"
+   },
+   {
+    "check": {
+     "text": "てすとてすと"
+    },
+    "label": "typed"
+   },
+   {
+    "key": "Shift+t"
+   },
+   {
+    "check": {
+     "text": "てすとてすとT"
+    },
+    "label": "T"
+   },
+   {
+    "type": "e"
+   },
+   {
+    "check": {
+     "text": "てすとてすとTe"
+    },
+    "label": "e"
+   },
+   {
+    "type": "s"
+   },
+   {
+    "check": {
+     "text": "てすとてすとTes"
+    },
+    "label": "s"
+   },
+   {
+    "type": "t"
+   },
+   {
+    "check": {
+     "text": "てすとてすとTest"
+    },
+    "label": "t"
+   },
+   {
+    "key": "Enter"
+   },
+   {
+    "check": {
+     "text": "てすとてすとTest",
+     "marked": ""
+    },
+    "label": "Enter"
+   }
+  ]
+ },
+ {
+  "name": "chrome435_shift_fast_never.off",
+  "description": "#435 text copy: never",
+  "config": {
+   "live_conversion": false,
+   "host": "length caret ended text"
+  },
+  "steps": [
+   {
+    "type": "tesutotesuto",
+    "fast": true
+   },
+   {
+    "key": "Shift+t",
+    "fast": true
+   },
+   {
+    "type": "est",
+    "fast": true
+   },
+   {
+    "check": {
+     "text": "てすとてすとTest"
+    },
+    "label": "fast"
+   }
+  ]
+ },
+ {
+  "name": "chrome435_after_space_never.off",
+  "description": "#435 text copy: never",
+  "config": {
+   "live_conversion": false,
+   "host": "length caret ended text"
+  },
+  "steps": [
+   {
+    "type": "kyou"
+   },
+   {
+    "key": "Space"
+   },
+   {
+    "type": "haiku"
+   },
+   {
+    "key": "Enter"
+   },
+   {
+    "check": {
+     "text": "今日はいく",
+     "marked": ""
+    },
+    "label": "typed on after Space"
+   }
+  ]
+ },
+ {
+  "name": "chrome435_words_never.off",
+  "description": "#435 text copy: never",
+  "config": {
+   "live_conversion": false,
+   "host": "length caret ended text"
+  },
+  "steps": [
+   {
+    "type": "aiu"
+   },
+   {
+    "key": "Enter"
+   },
+   {
+    "type": "aiu"
+   },
+   {
+    "key": "Enter"
+   },
+   {
+    "check": {
+     "marked": ""
+    },
+    "label": "two words"
+   }
+  ]
+ },
+ {
+  "name": "chrome435_shift_after_key.off",
+  "description": "#435 text copy: after_key",
+  "config": {
+   "live_conversion": false,
+   "host": "length caret ended text synced"
+  },
+  "steps": [
+   {
+    "type": "tesutotesuto"
+   },
+   {
+    "check": {
+     "text": "てすとてすと"
+    },
+    "label": "typed"
+   },
+   {
+    "key": "Shift+t"
+   },
+   {
+    "check": {
+     "text": "てすとてすとT"
+    },
+    "label": "T"
+   },
+   {
+    "type": "e"
+   },
+   {
+    "check": {
+     "text": "てすとてすとTe"
+    },
+    "label": "e"
+   },
+   {
+    "type": "s"
+   },
+   {
+    "check": {
+     "text": "てすとてすとTes"
+    },
+    "label": "s"
+   },
+   {
+    "type": "t"
+   },
+   {
+    "check": {
+     "text": "てすとてすとTest"
+    },
+    "label": "t"
+   },
+   {
+    "key": "Enter"
+   },
+   {
+    "check": {
+     "text": "てすとてすとTest",
+     "marked": ""
+    },
+    "label": "Enter"
+   }
+  ]
+ },
+ {
+  "name": "chrome435_shift_fast_after_key.off",
+  "description": "#435 text copy: after_key",
+  "config": {
+   "live_conversion": false,
+   "host": "length caret ended text synced"
+  },
+  "steps": [
+   {
+    "type": "tesutotesuto",
+    "fast": true
+   },
+   {
+    "key": "Shift+t",
+    "fast": true
+   },
+   {
+    "type": "est",
+    "fast": true
+   },
+   {
+    "check": {
+     "text": "てすとてすとTest"
+    },
+    "label": "fast"
+   }
+  ]
+ },
+ {
+  "name": "chrome435_after_space_after_key.off",
+  "description": "#435 text copy: after_key",
+  "config": {
+   "live_conversion": false,
+   "host": "length caret ended text synced"
+  },
+  "steps": [
+   {
+    "type": "kyou"
+   },
+   {
+    "key": "Space"
+   },
+   {
+    "type": "haiku"
+   },
+   {
+    "key": "Enter"
+   },
+   {
+    "check": {
+     "text": "今日はいく",
+     "marked": ""
+    },
+    "label": "typed on after Space"
+   }
+  ]
+ },
+ {
+  "name": "chrome435_words_after_key.off",
+  "description": "#435 text copy: after_key",
+  "config": {
+   "live_conversion": false,
+   "host": "length caret ended text synced"
+  },
+  "steps": [
+   {
+    "type": "aiu"
+   },
+   {
+    "key": "Enter"
+   },
+   {
+    "type": "aiu"
+   },
+   {
+    "key": "Enter"
+   },
+   {
+    "check": {
+     "marked": ""
+    },
+    "label": "two words"
+   }
+  ]
+ },
+ {
+  "name": "chrome435_shift_after_next_key.off",
+  "description": "#435 text copy: after_next_key",
+  "config": {
+   "live_conversion": false,
+   "host": "length caret ended text synced late"
+  },
+  "steps": [
+   {
+    "type": "tesutotesuto"
+   },
+   {
+    "check": {
+     "text": "てすとてすと"
+    },
+    "label": "typed"
+   },
+   {
+    "key": "Shift+t"
+   },
+   {
+    "check": {
+     "text": "てすとてすとT"
+    },
+    "label": "T"
+   },
+   {
+    "type": "e"
+   },
+   {
+    "check": {
+     "text": "てすとてすとTe"
+    },
+    "label": "e"
+   },
+   {
+    "type": "s"
+   },
+   {
+    "check": {
+     "text": "てすとてすとTes"
+    },
+    "label": "s"
+   },
+   {
+    "type": "t"
+   },
+   {
+    "check": {
+     "text": "てすとてすとTest"
+    },
+    "label": "t"
+   },
+   {
+    "key": "Enter"
+   },
+   {
+    "check": {
+     "text": "てすとてすとTest",
+     "marked": ""
+    },
+    "label": "Enter"
+   }
+  ]
+ },
+ {
+  "name": "chrome435_shift_fast_after_next_key.off",
+  "description": "#435 text copy: after_next_key",
+  "config": {
+   "live_conversion": false,
+   "host": "length caret ended text synced late"
+  },
+  "steps": [
+   {
+    "type": "tesutotesuto",
+    "fast": true
+   },
+   {
+    "key": "Shift+t",
+    "fast": true
+   },
+   {
+    "type": "est",
+    "fast": true
+   },
+   {
+    "check": {
+     "text": "てすとてすとTest"
+    },
+    "label": "fast"
+   }
+  ]
+ },
+ {
+  "name": "chrome435_after_space_after_next_key.off",
+  "description": "#435 text copy: after_next_key",
+  "config": {
+   "live_conversion": false,
+   "host": "length caret ended text synced late"
+  },
+  "steps": [
+   {
+    "type": "kyou"
+   },
+   {
+    "key": "Space"
+   },
+   {
+    "type": "haiku"
+   },
+   {
+    "key": "Enter"
+   },
+   {
+    "check": {
+     "text": "今日はいく",
+     "marked": ""
+    },
+    "label": "typed on after Space"
+   }
+  ]
+ },
+ {
+  "name": "chrome435_words_after_next_key.off",
+  "description": "#435 text copy: after_next_key",
+  "config": {
+   "live_conversion": false,
+   "host": "length caret ended text synced late"
+  },
+  "steps": [
+   {
+    "type": "aiu"
+   },
+   {
+    "key": "Enter"
+   },
+   {
+    "type": "aiu"
+   },
+   {
+    "key": "Enter"
+   },
+   {
+    "check": {
+     "marked": ""
+    },
+    "label": "two words"
+   }
+  ]
+ }
+]

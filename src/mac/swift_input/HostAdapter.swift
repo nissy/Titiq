@@ -218,7 +218,8 @@ extension HostAdapter {
         }
         if plan.anchor?.prefix != nil, case .mark(let text, _) = plan.action {
             guard let span = plan.expectedChange?.written else { return .unconfirmed }
-            let accepted = checkAnchoredMark(client, AnchoredSpan(range: span, text: text), current: current)
+            let accepted = checkAnchoredMark(client, AnchoredSpan(range: span, text: text),
+                                             withheld: .acceptsWrittenPlace, current: current)
             guard current() else { return .targetChanged }
             return accepted == .current ? .confirmed : .unconfirmed
         }
