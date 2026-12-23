@@ -60,19 +60,33 @@ extension MovingMarkTests {
         }
         if late { rig.beforeWrite = move } else { try move(rig) }
         rig.clearLog()
-        for input in [FakeSession.Input.text("い"), .text("い"), .enter] {
-            if case .enter = input { doc.reportedMark = .unavailable }
-            let answer = try rig.press(input, character: "i")
-            #expect(answer == .consumed && !rig.log.contains(.delegate))
-            #expect(doc.text == "前かり後" && doc.mark == 0..<2 && doc.selection == 2..<2)
-        }
-        doc.reportedMark = nil
+        #expect(try rig.press(.text("い"), character: "i") == .consumed && !rig.log.contains(.delegate))
+        #expect(doc.text == "前かり後" && doc.mark == 0..<2 && doc.selection == 2..<2)
         doc.mark = 1..<3
         doc.selection = 3..<3
         try rig.press(.text("い"), character: "i")
         #expect(doc.text == "前かりい後")
         try rig.press(.enter)
         #expect(doc.text == "前かりい後" && doc.mark == nil && doc.selection == 4..<4)
+    }
+
+    // Known limitation (#435): Titiq writes nothing over a mark that stands
+    // elsewhere, and stops one key at most. The next one goes on, and the
+    // application replaces its own mark with it: the word, and any text it
+    // moved the mark over. No application is known to move it (#264).
+    @Test(arguments: [false, true], [false, true])
+    func aMovedMarkStopsOneKeyAndIsThenReplacedByTheNext(live: Bool, enter: Bool) throws {
+        let rig = try CoreRig(live: live)
+        let doc = rig.document
+        try rig.press(.text("かり"))
+        doc.mark = 0..<2
+        doc.selection = 2..<2
+        rig.clearLog()
+        #expect(try rig.press(.text("い"), character: "i") == .consumed)
+        #expect(doc.text == "前かり後" && rig.writes.isEmpty)
+        #expect(try rig.press(enter ? .enter : .text("い"), character: "i") == (enter ? .passThrough : .consumed))
+        #expect(doc.text == (enter ? "\nり後" : "いり後"))
+        #expect(!rig.log.contains(.commit))
     }
 
     @Test(arguments: [false, true], [false, true])
@@ -168,8 +182,9 @@ extension MovingMarkTests {
         }
         try rig.press(.text("い"), character: "i")
         #expect(doc.text == "前か後" && doc.mark == 1..<3 && !rig.log.contains(.delegate))
-        try rig.press(.enter)
-        #expect(doc.text == "前か後")
+        // The next key goes on (aMovedMarkStopsOneKeyAndIsThenReplacedByTheNext).
+        #expect(try rig.press(.enter) == .passThrough && !rig.log.contains(.commit))
+        #expect(doc.text == "前\n")
     }
 
     @Test(arguments: [false, true], [false, true])

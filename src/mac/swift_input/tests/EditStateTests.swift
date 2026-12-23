@@ -126,7 +126,7 @@ struct EditStateTests {
         let issued = try script.write(plan)
         #expect(state.wrote(issued, .unlocatedPrefix) == nil)
         state.committed(nil, leaving: .committed(try StageScript.committed()))
-        guard case .ready(.remainder(nil)) = state.stage else {
+        guard case .ready(.remainder(nil, _)) = state.stage else {
             Issue.record("the rest was dropped: \(state.stage)")
             return
         }

@@ -124,21 +124,22 @@ struct ProtectedInterruptionTests {
     }
 
     // Every key that replaces the mark or the selection by itself ends the
-    // mark first; the others leave it, and reach the application.
+    // mark, and only Delete then goes on (#435); the others leave it, and
+    // reach the application.
     @Test(arguments: [false, true], [KeyKind.space, .return, .delete, .arrow, .tab, .escape])
     func theNextKeyFollowsTheTextShown(live: Bool, key: KeyKind) throws {
         let leaves = ![.space, .return, .delete].contains(key)
         for (report, between, stays) in Report.allCases.flatMap({ report in
-            [(report, false, true), (report, false, false), (report, true, true), (report, true, false)]
-        }) {
+            [(report, false, true), (report, false, false), (report, true, true), (report, true, false)] }) {
             let rig = try typed(live, report)
             let document = rig.document
             let row = "\(report) \(between) \(stays)"
             if between { try rig.notify(.click(rig.owner)) } else { try end(rig, .hostCommit, .click) }
             document.secure = stays
             rig.clearLog()
-            let answer = leaves ? nil : scriptedReply(consumed: false)
-            #expect(try rig.drive(.key(rig.owner, key), reply: answer, then: nil) == .passThrough, "\(row)")
+            rig.converter.replyIfKeySent = scriptedReply(consumed: false)
+            let answer = try rig.drive(.key(rig.owner, key), reply: nil, then: nil)
+            #expect(answer == (leaves || key == .delete ? .passThrough : .consumed), "\(row)")
             #expect(document.text == "前かり後続文", "\(row)")
             #expect(document.mark == (leaves ? 1..<3 : nil), "\(row)")
             #expect(rig.writes.count == (leaves ? 0 : 1), "\(row)")

@@ -43,6 +43,12 @@ struct AnchoredSpan: Sendable {
 
 // What a mark whose text the field withholds can still prove (#435). Some
 // fields (Chrome) never return the text of a mark they show. Its place alone
-// may only accept a mark this same call just wrote there: that writes
-// nothing more. A write over the mark, or one that ends it, needs its text.
-enum WithheldText { case unproven, acceptsWrittenPlace }
+// may accept a mark this same call just wrote there: that writes nothing
+// more. A write over the mark, or one that ends it, needs its text, except
+// in a silent field or at the last key (HeldText.withheld).
+//
+// A silent field (Chrome while a mark shows) answers neither the text nor
+// the length of its document: no later key could prove more. Its mark is
+// taken where it was written, with the selection still inside (#435). One
+// that answers a length may only be unreadable for now, and must prove it.
+enum WithheldText { case unproven, acceptsWrittenPlace, acceptsSilentField }

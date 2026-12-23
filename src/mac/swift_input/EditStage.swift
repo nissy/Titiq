@@ -96,8 +96,8 @@ enum EditStage {
         switch self {
         case .host(let phase, _, .observation, _), .host(let phase, _, .checking, _), .planned(let phase, _):
             switch phase {
-            case .editing, .away, .remainder(.some): return true
-            case .idle, .recovering, .remainder(nil): return false
+            case .editing, .away, .remainder(.some, _): return true
+            case .idle, .recovering, .remainder(nil, _): return false
             }
         case .host, .ready, .unprepared, .preparing, .sending, .confirmingUndo, .writing, .awaitingReset:
             return false

@@ -261,7 +261,8 @@ extension ToolAndDisplayTests {
         }
         #expect(delivered == (deliver ? 1 : 0), "\(arrival)")
         rig.clearLog()
-        try rig.key(.return, scriptedReply(commit: "日本", live: live))
+        // The key that finishes an interrupted mark is not sent (#435).
+        try rig.key(.return, arrival == .recovering ? nil : scriptedReply(commit: "日本", live: live))
         return Outcome(text: rig.document.text, marked: rig.document.markedText, log: rig.log)
     }
 }

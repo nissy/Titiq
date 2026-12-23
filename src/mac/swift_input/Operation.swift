@@ -12,7 +12,8 @@ enum Trigger {
 
 enum FollowUp {
     case finish, route, retryCharacter, afterMode, delegateInitial, delegateRemainder
-    case present, schedule, resume, reset
+    // restart: the session is reset, and then the unsent key resumes.
+    case present, schedule, resume, reset, restart
     case applyReply, launchTool, callback, prepare, observeFreshKey
 }
 

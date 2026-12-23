@@ -254,6 +254,10 @@ struct WritePlan: Sendable {
     // The first units of the text that the session committed earlier in
     // this edit (#211): kept on a mark, excluded from a commit's undo.
     var held = 0
+    // A key was already stopped for this rest: with the committed words, the
+    // caret and the length all as expected, a mark still hidden counts as
+    // ended, as it does twice after a recovery write (EditProof.recoveryEnd).
+    var last = false
     // Planned again after protection overtook it; never planned once more.
     var plannedAgain = false
     struct Continuation: Sendable {

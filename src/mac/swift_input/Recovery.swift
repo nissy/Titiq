@@ -109,7 +109,8 @@ extension Core {
 
         guard let mark = phase.mark else { return routeAfterObservation(reported, frame) }
         if case .recovering = phase {
-            guard active, facts.splitPath != .blocked, mark.canResume(reported) else { return finish(frame) }
+            guard active, facts.splitPath != .blocked, mark.canResume(reported) || isLast(mark, frame)
+            else { return finish(frame) }
             return finishInterruptedMark(mark, frame, report: reported, then: next)
         }
         return continueMark(mark, reported, frame)
@@ -207,7 +208,8 @@ extension Core {
     // it is.
     private func continuingChecked(_ status: MarkStatus, _ frame: InputContext) -> Step {
         guard var mark = phase.mark else { return finish(frame) }
-        if status == .unavailable, mark.previousCaret != nil, facts.privacy == .normal {
+        if status == .unavailable, mark.previousCaret != nil, facts.privacy == .normal, !isLast(mark, frame) {
+            if frame.settlesMark { keyStopped() }
             return finish(frame)
         }
         mark.anchored = true
@@ -215,6 +217,7 @@ extension Core {
             recover(mark)
             return discardSession(frame, then: frame.key == nil ? .finish : .resume)
         }
+        mark.stopped = false
         reconciled(mark)
         return route(frame)
     }
@@ -293,7 +296,7 @@ extension Core {
         let query = RecoveryQuery(mark: mark, protection: facts.protection, selection: facts.selection,
                                   interrupted: !facts.restoring,
                                   typing: !facts.restoring && mode != .direct && frame.isTyping,
-                                  replacing: frame.isReplacing, initialReport: report)
+                                  replacing: frame.isReplacing, last: isLast(mark, frame), initialReport: report)
         return awaitHost(frame, then: next) { (.recovery, .recover(frame.token, query)) }
     }
 
@@ -353,43 +356,32 @@ extension Core {
             return nil
         }
         guard let receipt else {
-            if outcome == .targetChanged || facts.restoring { return interruptRecovery(frame) }
-            // Nor may the key replace the mark when the field or only its
-            // protection changed after the mark was checked (#258). A field
-            // that takes no named place refuses each time: no key is held.
-            if outcome == .protectionChanged { return interruptRecovery(frame) }
-            if outcome == .notAttempted, capabilities.contains(.explicitReplacement) { return interruptRecovery(frame) }
-            if [.unconfirmed, .notAttempted].contains(outcome), case .finish = proof { return interruptRecovery(frame) }
-            return frame.key == nil ? finish(frame) : delegate(frame)
+            return unfinished(proof, outcome, frame)
         }
         commitApplied(receipt)
-        return finishedLocalMark(frame, inserted: true)
+        return finishedLocalMark(frame, inserted: true, at: plan.finishedRange)
     }
 
-    private func finishedLocalMark(_ frame: InputContext, inserted: Bool) -> Step {
+    private func unfinished(_ proof: RecoveryWrite, _ outcome: WriteOutcome, _ frame: InputContext) -> Step {
+        if let step = leaveAttempted(outcome, frame) { return step }
+        if outcome == .targetChanged || facts.restoring { return interruptRecovery(frame) }
+        // Nor may the key replace the mark when the field or only its
+        // protection changed after the mark was checked (#258). A field
+        // that takes no named place refuses each time: no key is held.
+        if outcome == .protectionChanged { return interruptRecovery(frame) }
+        if outcome == .notAttempted, capabilities.contains(.explicitReplacement) { return interruptRecovery(frame) }
+        if [.unconfirmed, .notAttempted].contains(outcome), case .finish = proof { return interruptRecovery(frame) }
+        return frame.key == nil ? finish(frame) : delegate(frame)
+    }
+
+    private func finishedLocalMark(_ frame: InputContext, inserted: Bool, at word: DocumentRange? = nil) -> Step {
         guard case .idle = phase else { return finish(frame) }
         clearReservation()
         advanceContext(within: frame)
+        if let word { markFinished(at: word) }
         facts.selection = nil
         facts.documentLength = nil
-        let next: FollowUp
-        if facts.restoring {
-            // A completed mode request is not sent again. Only the new
-            // character in the first failed key request can be retried.
-            if inserted, let target = facts.modeTarget {
-                mode = target
-                returnMode = nil
-            }
-            next = inserted && frame.isTyping ? .retryCharacter : .finish
-        } else {
-            switch frame.trigger {
-            case .key, .modifier: next = .resume
-            case .mode: next = .route
-            case .activate, .deactivate, .submit, .reedit, .candidate, .callback, .cursor, .click,
-                 .toolResult, .registerWord: next = .finish
-            }
-        }
-        return hideRecoveredCandidates(frame, then: next)
+        return hideRecoveredCandidates(frame, then: afterFinishedMark(frame, inserted: inserted))
     }
 }
 

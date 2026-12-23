@@ -62,7 +62,7 @@ Swift 側では [CoreRig](../src/mac/swift_input/tests/CoreRig.swift) と [FakeD
 
 **隠れている報告の扱い**　隠れた報告は「下線なし」と「答えられない」のどちらにも使われ、区別できない。書ける根拠にはせず、捨てる根拠にもしない（[2026-12-17 のユーザーの決定](https://github.com/nissy/Titiq/issues/223#issuecomment-7805622580)「残して待つ」）。隠れた報告を根拠に書けるのは前半直後の1回だけ（[条件](titiq_input.md#inserting-the-rest-of-a-combined-commit-on-mac)）。前半直後の根拠や本文の変化を次のキーに持ち越す案は、一部だけ反映された場合に後半を二重に書き得るため採用しない。[#252](https://github.com/nissy/Titiq/issues/252) で追う。
 
-**限界**　下線の報告が隠れ続けるアプリでは、後半は戻らず、Return・Space・Delete・Tab などが効かない状態が続く。TextEdit の実測では隠れた報告が続いたため、後半を前半の直後に書けなかった場合に起き得る。抜けられるのは Esc・次の文字・英数・かな・Cmd を使うキー・別の欄への移動で、次の文字は変換されずにアプリへそのまま渡る（[待ち続ける場合](../src/mac/swift_input/tests/RemainderReportTests.swift)（`hiddenMarkKeepsTheRemainderUntilItsEndIsReported`）、[抜けるキー](../src/mac/swift_input/tests/RemainderReportTests.swift)（`hiddenMarkNeverTrapsTheUser`））。待っている間にクリックしてもカーソルを読めなければ待ち続ける。実アプリでの頻度は未確認。
+**限界**　下線の報告が隠れたままのアプリでは、Return・Space・Delete・Tab などは一度だけ止まる。その次の打鍵で、前半の本文・文書長・カーソルが一致すれば後半を確定し、一致しなければ後半を捨てる（[一打だけ待つ場合](../src/mac/swift_input/tests/RemainderReportTests.swift)（`hiddenMarkKeepsTheRemainderForOneKey`）、[キーを止めるのは一打まで](titiq_swift_design.md#キーを止めるのは一打まで)）。
 
 **文書長を確認できない欄**　[#252](https://github.com/nissy/Titiq/issues/252) では、文書長が取得不能、または元の下線の末尾に届かない場合にも #211 の扱いを広げた。前半の表記が変わっても、同一の変換内で文節を分けるときは、前半を書かず、全文を下線のまま持つ（[当初の決定](https://github.com/nissy/Titiq/issues/211#issuecomment-7831141157)、[比較と仮想 Mac の実測](https://github.com/nissy/Titiq/issues/211#issuecomment-7831125611)、[仕様](titiq_input.md#inserting-the-rest-of-a-combined-commit-on-mac)）。この場合は上の表の対象外で、後半を変換し続けられる。読み返しで証明する案は、Safari が読み取りに空を返したため採らなかった。
 

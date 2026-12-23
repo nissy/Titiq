@@ -19,10 +19,25 @@ extension Core {
     func routeAfterObservation(_ reported: ObservedRange, _ frame: InputContext) -> Step {
         if let target = facts.typingTarget {
             guard facts.splitPath != .blocked, facts.privacy == .normal, EditProof.noMark(reported),
-                  facts.selection == target.range else { return finish(frame) }
-            facts.typingTarget = TypingTarget(range: target.range, text: target.text, report: reported)
+                  facts.selection == target.selection else { return finish(frame) }
+            facts.typingTarget = target.reported(reported)
+        } else {
+            facts.typingTarget = targetAfterFinishedWord(reported, frame)
         }
         return route(frame)
+    }
+
+    // Chrome keeps the highlighted part of a word selected after the word is
+    // finished at its range. What is typed next goes after the word, not over
+    // that part (#435).
+    private func targetAfterFinishedWord(_ reported: ObservedRange, _ frame: InputContext) -> TypingTarget? {
+        guard case .idle(.finished(let word)) = phase, facts.privacy == .normal,
+              facts.selected == nil, frame.isTyping || frame.key == .backslash,
+              capabilities.contains(.explicitReplacement), let selection = facts.selection, selection.length > 0,
+              selection.location >= word.location, selection.end <= word.end,
+              let end = DocumentRange(location: word.end, length: 0) else { return nil }
+        if case .value(let mark) = reported, mark.length > 0 { return nil }
+        return TypingTarget(range: end, selection: selection, text: "", report: reported)
     }
 
     func typeOutside(_ old: Mark, at target: TypingTarget, _ frame: InputContext) -> Step {
@@ -99,7 +114,7 @@ extension HostAdapter {
         guard valid() else { return .unknown }
         if EditProof.noMark(report) { return .ended }
         let query = RecoveryQuery(mark: mark, protection: .normal, selection: nil,
-                                  interrupted: true, typing: true, replacing: true, initialReport: report)
+                                  interrupted: true, typing: true, replacing: true, last: false, initialReport: report)
         guard let range = mark.range, report == .value(range), capabilities.contains(.selectedRange),
               let target = Self.newTypingTarget(query, client: client, current: valid),
               target.report == report, valid() else { return .unknown }

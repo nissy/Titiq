@@ -46,7 +46,7 @@ extension RemainderFixture {
     }
 
     func pending(_ rig: CoreRig) -> String? {
-        guard case .remainder(let rest?) = rig.core.phase else { return nil }
+        guard case .remainder(let rest?, _) = rig.core.phase else { return nil }
         return rest.text
     }
 

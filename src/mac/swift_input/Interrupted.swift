@@ -3,64 +3,14 @@
 
 import TitiqBridge
 
-// A new character, unlike a retry, can target an independently selected
-// range outside an unresolved mark. A zero-length selection is a valid caret.
-struct TypingTarget: Sendable {
-    let range: DocumentRange
-    let text: String
-    let report: ObservedRange
-}
-
-struct RecoveryQuery: Sendable {
-    let mark: Mark
-    let protection: Protection
-    let selection: DocumentRange?
-    let interrupted: Bool
-    let typing: Bool
-    // The key replaces the mark or the selection by itself.
-    let replacing: Bool
-    let initialReport: ObservedRange
-}
-
-// The text a recovery write replaces, as it was last read. The application
-// may change it after that check, so the write reads it again. This is kept
-// apart from the write target: an implicit mark replacement checks it too.
-struct HeldText: Sendable {
-    let range: DocumentRange
-    let text: String
-    let knownLength: Int?
-}
-
-enum RecoveryWrite: Sendable {
-    case finish(Observation, held: HeldText?)
-    case preserve(SplitTyping)
-    case insert(SplitTyping)
-    case endProtected(DocumentRange)
-    case typing(TypingTarget)
-}
-
-extension RecoveryWrite {
-    // Whether a write ending an interrupted mark accepts a hidden report as
-    // its end (EditProof.recoveryEnd); nil for a write that does not end one.
-    var takesHiddenEnd: Bool? {
-        switch self {
-        case .finish: return true
-        case .endProtected, .preserve, .insert: return false
-        case .typing: return nil
-        }
-    }
-}
-
-enum RecoveryResult: Sendable {
-    case ended(ObservedRange)
-    case commit(String, replacing: DocumentRange?, held: HeldText?, observed: Observation)
-    case endProtected(DocumentRange)
-    case typing(TypingTarget)
-    case unresolved
-    case interrupted
-}
-
 enum MarkStatus { case current, changed, unavailable }
+
+// withheld: the mark was taken by its place, its text not answered.
+private struct AnchoredResult {
+    let status: MarkStatus
+    var observation: Observation?
+    var withheld = false
+}
 
 extension HostAdapter {
     // CheckAnchoredMark. In particular, a failed read is not proof the
@@ -72,38 +22,55 @@ extension HostAdapter {
 
     // A mark visibly elsewhere is rejected before the selection is read.
     private func anchoredStatus(_ client: AnyObject, _ span: AnchoredSpan, withheld: WithheldText = .unproven,
-                                current: () -> Bool) -> (status: MarkStatus, observation: Observation?) {
+                                current: () -> Bool) -> AnchoredResult {
         func valid() -> Bool { current() && protection == .normal }
         let range = span.range
         guard valid(), range.length > 0, range.length == span.text.utf16.count,
               capabilities.contains(.selectedRange)
-        else { return (.unavailable, nil) }
+        else { return AnchoredResult(status: .unavailable) }
         let report = Self.mark(in: client)
-        guard valid() else { return (.unavailable, nil) }
-        if EditProof.noMark(report) { return (.changed, nil) }
-        guard case .value(let actual) = report else { return (.unavailable, nil) }
-        if !span.placed(actual) { return (.changed, nil) }
-        guard case .value(let selection) = Self.selected(client), valid() else { return (.unavailable, nil) }
-        if !span.identified(actual, selection: selection) { return (.changed, nil) }
+        guard valid() else { return AnchoredResult(status: .unavailable) }
+        if EditProof.noMark(report) { return AnchoredResult(status: .changed) }
+        guard case .value(let actual) = report else { return AnchoredResult(status: .unavailable) }
+        if !span.placed(actual) { return AnchoredResult(status: .changed) }
+        guard case .value(let selection) = Self.selected(client), valid()
+        else { return AnchoredResult(status: .unavailable) }
+        if !span.identified(actual, selection: selection) { return AnchoredResult(status: .changed) }
         let read = Self.readText(client, range: range, text: span.text, knownLength: span.knownLength,
                                  stable: { valid() && Self.selected(client) == .value(selection) && valid() })
         let observation = Observation.normal(mark: report, selection: .value(selection))
-        guard valid(), Self.mark(in: client) == report, valid() else { return (.unavailable, nil) }
+        guard valid(), Self.mark(in: client) == report, valid() else { return AnchoredResult(status: .unavailable) }
         guard let result = read.string else {
-            let placed = withheld == .acceptsWrittenPlace && read == .unreadable && actual == range
+            let placed = accepts(withheld, client: client, current: valid) && read == .unreadable && actual == range
                 && Self.selected(client) == .value(selection) && valid()
             return Self.withheldStatus(placed: placed, observation)
         }
-        guard result.utf16.elementsEqual(span.text.utf16) else { return (.changed, nil) }
-        return (.current, observation)
+        guard result.utf16.elementsEqual(span.text.utf16) else { return AnchoredResult(status: .changed) }
+        return AnchoredResult(status: .current, observation: observation)
+    }
+
+    private func accepts(_ withheld: WithheldText, client: AnyObject, current: () -> Bool) -> Bool {
+        switch withheld {
+        case .unproven: return false
+        case .acceptsWrittenPlace: return true
+        case .acceptsSilentField: return isSilent(client, current: current)
+        }
+    }
+
+    private func isSilent(_ client: AnyObject, current: () -> Bool) -> Bool {
+        guard capabilities.contains(.surroundingText) else { return false }
+        switch documentLength(client, current: current) {
+        case .value(0), .unavailable: return true
+        case .value, .absent, .forbidden: return false
+        }
     }
 
     // A mark whose text was withheld: accepted only at the exact place it was
     // written, with the selection still identifying it after the read, and no
     // text named for another range (#435).
-    private static func withheldStatus(placed: Bool, _ observation: Observation)
-        -> (status: MarkStatus, observation: Observation?) {
-        placed ? (.current, observation) : (.unavailable, nil)
+    private static func withheldStatus(placed: Bool, _ observation: Observation) -> AnchoredResult {
+        placed ? AnchoredResult(status: .current, observation: observation, withheld: true)
+            : AnchoredResult(status: .unavailable)
     }
 
     // ResolveProtectedMark. There is no document or selection access here.
@@ -141,7 +108,7 @@ extension HostAdapter {
                        observed: protected ? .protected(mark: report) : .normal(mark: report, selection: .forbidden))
     }
 
-    func recover(_ query: RecoveryQuery, client: AnyObject, current: () -> Bool) -> RecoveryResult {
+    func resolve(_ query: RecoveryQuery, client: AnyObject, current: () -> Bool) -> RecoveryResult {
         func valid() -> Bool { current() && protection == query.protection }
         guard valid() else { return .interrupted }
         let unplaced = query.mark.unplaced != .never
@@ -189,7 +156,7 @@ extension HostAdapter {
                                     current: () -> Bool) -> RecoveryResult? {
         let old = query.mark
         guard capabilities.contains(.selectedRange), let range = old.range else { return .unresolved }
-        let result = anchoredStatus(client, old.span(at: range), current: current)
+        let result = anchoredStatus(client, old.span(at: range), withheld: .acceptsSilentField, current: current)
         guard current() else { return .interrupted }
         switch result.status {
         case .unavailable: return .unresolved
@@ -197,7 +164,7 @@ extension HostAdapter {
         case .current:
             let text = query.interrupted ? old.original?.text ?? old.text : old.text
             guard let observation = result.observation else { return .unresolved }
-            let held = HeldText(range: range, text: old.text, knownLength: old.knownLength)
+            let held = HeldText(range: range, text: old.text, knownLength: old.knownLength, withheld: result.withheld)
             return .commit(text, replacing: range, held: held, observed: observation)
         }
     }
@@ -236,7 +203,7 @@ extension HostAdapter {
         func valid() -> Bool { current() && protection == .normal }
         guard valid(), TitiqSupportsReplacement(client), valid(),
               Self.mark(in: client) == target.report, valid(),
-              Self.selected(client) == .value(target.range), valid() else { return false }
+              Self.selected(client) == .value(target.selection), valid() else { return false }
         if target.range.length == 0 { return true }
         guard let text = Self.readText(client, range: target.range, stable: {
             valid() && Self.selected(client) == .value(target.range) && valid()
@@ -264,7 +231,7 @@ extension HostAdapter {
         case .typing(let target):
             guard plan.target == .selection(target.range),
                   matchesTypingTarget(target, client: client, current: current) else { return nil }
-            return .normal(mark: target.report, selection: .value(target.range))
+            return .normal(mark: target.report, selection: .value(target.selection))
         case .endProtected(let span):
             return Self.endProtectedMark(span, plan: plan, client: client, current: current)
         case .finish(let expected, let held):

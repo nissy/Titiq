@@ -61,8 +61,8 @@ final class Core {
         case .editing: content = "editing"
         case .away: content = "away"
         case .recovering: content = "recovering"
-        case .remainder(nil): content = "unlocated"
-        case .remainder(.some): content = "remainder"
+        case .remainder(nil, _): content = "unlocated"
+        case .remainder(.some, _): content = "remainder"
         }
         let operation = state.stage.context?.token.operation.rawValue ?? 0
         let field = owner?.field.rawValue ?? 0, activation = owner?.activation.rawValue ?? 0
@@ -182,6 +182,8 @@ final class Core {
         state.committed(receipt.version, leaving: resting)
     }
 
+    func markFinished(at word: DocumentRange) { state.finished(at: word) }
+
     func markEmptied(at caret: DocumentRange?) { state.emptied(at: caret) }
 
     // A report with no mark ends the mark it was read for: the stage
@@ -225,7 +227,7 @@ final class Core {
         guard let proof = UnsentRemainder(frame, in: self) else { return finish(frame) }
         // Native navigation can put the caret back. Any other unhandled
         // action can change the text without changing the document length.
-        if frame.key == .arrow, case .remainder(.some) = phase {
+        if frame.key == .arrow, case .remainder(.some, _) = phase {
             frame.disposition = .passThrough
             return finish(frame)
         }
@@ -247,6 +249,17 @@ final class Core {
     }
 
     func reconciled(_ mark: Mark) { state.reconcile(mark) }
+
+    func keyStopped() { state.stoppedKey() }
+
+    // The application kept the whole mark a split was to replace.
+    func takeBack(_ mark: Mark) {
+        guard case .ready(.remainder) = state.stage else { return }
+        enterRecovery(mark)
+    }
+
+    // The mark is given up as it stands in the field (leaveUnsettled).
+    func markLeft(_ mark: Mark) { state.markEnded(mark.version) }
 
     func recover(_ mark: Mark) {
         guard case .ready(let prior) = state.stage, prior.mark?.version == mark.version else { return }
@@ -359,6 +372,7 @@ final class Core {
         if let elapsed = reservations.takeElapsed(edit: phase.mark?.version), active {
             return reserve(elapsed.callback, due: elapsed.due, context)
         }
+        if let step = leaveUnsettled(context) { return step }
         context.following?.finish(context, in: self)
         state.renewEvidence()
         return context.key == nil ? .idle : .finish(context.disposition ?? .consumed)

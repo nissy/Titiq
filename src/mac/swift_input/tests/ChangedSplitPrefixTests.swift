@@ -125,7 +125,8 @@ extension ChangedSplitPrefixTests {
 
 extension CombinedCommitTests {
     // Word can refuse the prefix and still report the original underline.
-    // Passing the next key to the application would replace that entire word.
+    // Passing the next key to the application would replace that entire word:
+    // the one after it finds the underline where the word is and ends it.
     @Test(arguments: [false, true], [false, true])
     func rejectedPrefixProtectsTheWord(live: Bool, enter: Bool) throws {
         for field in [Field.office, .ordinary] {
@@ -140,18 +141,29 @@ extension CombinedCommitTests {
         try split(rig, .typing)
         try #require(doc.text == "前今日は後" && doc.mark == 1..<4)
         rig.clearLog()
-        if enter { rig.markQueryRaises = { true } }
         let answer = try rig.press(enter ? .enter : .text("う"), character: "u")
         #expect(answer == .consumed && !rig.log.contains(.delegate))
         #expect(doc.text == "前今日は後", "actual: \(doc.text)")
         #expect(doc.mark == 1..<4 && doc.selection == 4..<4)
-        rig.markQueryRaises = { true }
-        try rig.press(.enter)
-        #expect(doc.text == "前今日は後" && doc.mark == 1..<4)
-        rig.markQueryRaises = nil
-        doc.mark = nil
+        #expect(try rig.press(.enter) == .consumed && !rig.log.contains(.delegate))
+        #expect(doc.text == "前今日は後" && doc.mark == nil)
         try rig.press(.text("う"), character: "u")
         #expect(doc.text == "前今日はう後")
+    }
+
+    // Known limitation (#435): where the field cannot say that the underline
+    // is still there, nothing tells the refusal from a success. One key is
+    // stopped, and the next one replaces the word the application kept.
+    @Test(arguments: [false, true], [Field.office, .ordinary])
+    func anUnreadableRefusalStopsOneKey(live: Bool, field: Field) throws {
+        let rig = try converted(.typing, in: field, live: live)
+        let doc = rig.document
+        rig.nextWriteApplies = false
+        try split(rig, .typing)
+        rig.markQueryRaises = { true }
+        #expect(try rig.press(.enter) == .consumed && doc.text == "前今日は後")
+        #expect(try rig.press(.enter) == .passThrough)
+        #expect(doc.text == "前\n後")
     }
 }
 

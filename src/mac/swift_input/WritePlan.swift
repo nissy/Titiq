@@ -35,11 +35,12 @@ extension Core {
                   let change = plan.expectedChange,
                   !plan.requiresDocumentLength || change.documentLength != nil,
                   let prefix = SelectedText(range: change.written, text: text) else {
-                return .remainder(nil)
+                return .remainder(nil, RestWait(mark: prior.mark))
             }
             return .remainder(Remainder(edit: suffix.destination.edit, prefix: prefix, caret: change.selection,
                                         text: suffix.text, selection: suffix.selection,
-                                        styling: plan.styling, documentLength: change.documentLength))
+                                        styling: plan.styling, documentLength: change.documentLength),
+                              RestWait(mark: prior.mark))
         }
     }
 
@@ -49,7 +50,7 @@ extension Core {
                           after prior: EditPhase) -> Mark {
         let preview = plan.verification == .undoPreview ? prior.undoTarget : nil
         let edit: EditID?
-        if case .remainder(let pending?) = prior {
+        if case .remainder(let pending?, _) = prior {
             edit = pending.edit
         } else if plan.held > 0 && facts.reply?.replayKeyAfterCommit == true {
             // The prefix stays visible, but its candidates belong to the old edit.
@@ -65,8 +66,17 @@ extension Core {
         let reported = prior.mark?.version.edit == id && !facts.shiftedMark ? facts.reportedLength : nil
         mark.recordContinuation(plan, length: facts.documentLength, reported: reported)
         mark.held = plan.held
+        // Chrome names the start of a mark written past a word it keeps
+        // selected wrongly at every later key: such a mark goes on without a
+        // place, as in a field that answers none (#435).
+        if case .typing(let target) = plan.recovery, target.selection != target.range {
+            mark.range = nil
+            mark.allowUnplaced()
+        }
         // Protection that ended since proves nothing about the same edit.
-        if mark.range == nil, let old = prior.mark, old.version.edit == id { mark.unplaced = old.unplaced }
+        if mark.range == nil, let old = prior.mark, old.version.edit == id || plan.held > 0 {
+            mark.unplaced = old.unplaced
+        }
         if facts.privacy == .protected { mark.allowUnplaced() }
         return mark
     }
@@ -86,7 +96,7 @@ extension Core {
         facts.typingTarget = nil
         if let suffix = plan.suffix,
            TitiqSplitUsesImmediate(suffix.destination.path),
-           case .immediate = continuation, case .remainder(nil) = phase {
+           case .immediate = continuation, case .remainder(nil, _) = phase {
             // The original field excluded one query. Only this synchronous
             // continuation can use the limited destination, never a retry.
             let caret = suffix.destination.path == .caret ? plan.expectedChange?.selection : nil
@@ -102,49 +112,12 @@ extension Core {
             next.split = .immediate(suffix.destination)
             return propose(next, frame, then: .present)
         }
-        guard case .verify(let origin) = continuation, case .remainder(let pending?) = phase else {
+        guard case .verify(let origin) = continuation, case .remainder(let pending?, _) = phase else {
             return deferRemainder(frame)
         }
         // The replacement evidence belongs to this call, never to resumeRemainder.
         return write(.mark(pending.text, selection: pending.selection), frame, then: .present,
                      splitOrigin: origin)
-    }
-
-    private func deferRemainder(_ frame: InputContext) -> Step {
-        facts.reply = nil
-        if candidate != nil { return present(frame) }
-        if reservation != nil { return schedule(frame) }
-        return finish(frame)
-    }
-
-    func resumeRemainder(_ frame: InputContext, _ reported: ObservedRange) -> Step {
-        if case .remainder(nil) = phase, !EditProof.noMark(reported) { return waitForMarkEnd(frame) }
-        if case .value(let mark) = reported, mark.length > 0 {
-            guard case .remainder(let rest?) = phase, facts.privacy == .normal,
-                  facts.selection == nil || facts.selection == rest.caret,
-                  [.space, .return, .delete, .tab, .directCommand, .other].contains(frame.key)
-            else { return waitForMarkEnd(frame) }
-        }
-        guard case .remainder(let pending?) = phase, facts.privacy == .normal,
-              frame.key != .unmapped else { return discardRemainder(frame) }
-        // An unreadable caret proves nothing yet. The check right before the
-        // write decides, so both moments follow the same rule.
-        if let caret = facts.selection, caret != pending.caret { return discardRemainder(frame) }
-        return write(.mark(pending.text, selection: pending.selection), frame, then: .route)
-    }
-
-    // Nothing shows that the destination is wrong, only that it is unproven.
-    // Escape, a new character and the mode keys still leave.
-    private func holdRemainder(_ frame: InputContext) -> Step {
-        if case .modifier = frame.trigger {
-            frame.disposition = .passThrough
-            return finish(frame)
-        }
-        switch frame.key {
-        case .space, .return, .delete, .tab, .directCommand, .other: return finish(frame)
-        case nil, .character, .shiftCharacter, .backslash, .escape, .eisu, .kana, .arrow, .unmapped:
-            return discardRemainder(frame)
-        }
     }
 
     // Resolve a target anew for each step. A reported location at the end of
@@ -173,6 +146,7 @@ extension Core {
         plan.split = suffix.map(WritePlan.Split.prefix)
         plan.plannedAgain = again
         plan.held = held
+        plan.last = isLastForRest(frame)
         if let fresh = facts.typingTarget { plan.recovery = .typing(fresh) }
         plan.settles = action.endsEdit && facts.privacy == .normal
         if case .commit = action, facts.reply?.privateInput != true, plan.settles {
@@ -186,7 +160,7 @@ extension Core {
     // split, a new place to type, the commit an Undo previews, a reconverted
     // selection, the mark, or the selection last read, if it is known.
     private func writeSource(preview: Committed?) -> WriteSource {
-        if case .remainder(let rest?) = phase {
+        if case .remainder(let rest?, _) = phase {
             return WriteSource(target: .selection(rest.caret), origin: rest.caret, priorSelection: rest.caret,
                                prefix: rest.prefix, documentLength: rest.documentLength)
         }
@@ -217,7 +191,7 @@ extension Core {
             plan.styling = phase.mark?.styling ?? .plain
             return
         }
-        if case .remainder(let pending?) = phase {
+        if case .remainder(let pending?, _) = phase {
             plan.styling = pending.styling
             plan.splitOrigin = splitOrigin
             return
@@ -302,7 +276,12 @@ extension Core {
         if plan.splitPrefix, let continuation = outcome.prefixContinuation {
             return afterPrefix(plan, continuation, frame)
         }
-        guard plan.splitMark, !outcome.attempted else { return nil }
+        guard plan.splitMark else { return nil }
+        guard !outcome.attempted else {
+            // This key did place the rest: another one it leaves is new.
+            facts.resumedRemainder = false
+            return nil
+        }
         if outcome == .occupied { return waitForMarkEnd(frame) }
         guard case .route = next else { return deferRemainder(frame) }
         return outcome == .unproven ? holdRemainder(frame) : discardRemainder(frame)

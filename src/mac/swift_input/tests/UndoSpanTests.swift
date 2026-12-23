@@ -138,9 +138,9 @@ struct UndoSpanTests: UndoFixture {
             try rig.activate(doc)
         }
         try rig.press(.enter)
-        // Every route commits the recovered preview as shown, once. The
-        // session has no reading left, so Enter then goes to the application.
-        #expect(doc.text == (answer == .sameReading ? "にほん" : "にほん\n") && doc.mark == nil, note)
+        // Every route commits the preview as shown, once. Enter does no more
+        // after it, whether or not the preview was recovered (#435).
+        #expect(doc.text == "にほん" && doc.mark == nil, note)
     }
 
     // Canonically equivalent is not the same text: が and か with a voiced
