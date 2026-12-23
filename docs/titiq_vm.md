@@ -277,6 +277,69 @@ does not export process arguments, the launchd dump, application logs or the
 system log. On failure it also checks the app signature in `codesign.txt`.
 A run takes about 80 seconds after the build.
 
+## Type in three apps
+
+```sh
+tools/titiq_vm/typing.zsh --pkg=<Titiq.pkg>            # live conversion on, then off
+tools/titiq_vm/typing.zsh --pkg=<Titiq.pkg> --live=on --repeat=5
+```
+
+Use this for everyday checks of typing. It starts from the *ready VM*, where
+Titiq is already installed and enabled; an update has not asked for the confirmation so far. A
+first installation, the confirmation and uninstalling are checked only from
+`titiq-golden`, with [the check above](#run-the-check).
+
+Each clone writes the live conversion setting, updates Titiq to the package
+and checks that the installed app is the one in the package. Then, in
+TextEdit, Chrome and Safari, it types a trial and the scenes of
+[typing_scenes.txt](../tools/titiq_vm/guest/typing_scenes.txt), and compares
+the whole field exactly, with any trailing newline. The web page is a local
+file. `--scenes=<file>` takes another list in the same format; `?` as the
+text only records what was typed.
+
+Before the scenes it checks only that the app is in front, that Hiragana is
+selected, and that the trial gives `あ`. The selected source can read back as
+Hiragana while the app still gets Latin letters (#221), so the typed text
+decides. If it is not `あ`, the script selects ABC and Hiragana again, up to
+6 times.
+
+| Answer | Meaning | What happens |
+| --- | --- | --- |
+| `PASS` | Every scene gave its text | |
+| `FAIL` | Another text (in the trial too, such as `ああ`), text still being composed, an app that left the front during a scene, a failed update, a crash or restart of Titiq, or no answer once the update began | Never tried again |
+| `ENVIRONMENT` | The clone ended before the update, an app did not open, or the trial gave only Latin letters or nothing | A new clone, 2 more at most (`--retries`) |
+| `STOP` | A new clone would stop in the same way: no VM slot, the ready VM is not ready, another version stayed installed, or no scene has a text to compare | The whole run stops |
+
+`ENVIRONMENT` is not a pass, and it does not prove that the package is
+innocent: a package that cannot type at all also ends there. The exit status
+is 0 for `PASS`, 1 for `FAIL`, 2 for `STOP` and 3 when only the environment
+failed; `FAIL` comes first. A clone may take 15 minutes in the VM
+(`run.zsh --limit`) and is then deleted. A clone that could not be deleted is
+named in `summary.txt`, and the status is not 0. `summary.txt` has one line per clone, also for the replaced ones, with
+the number of tries that each trial needed. Report both: why Latin letters
+come out (#221) is not known, and it may be Titiq. Next to it, each clone's folder holds
+`trials.tsv` (every trial), `results.tsv`, screenshots and `installer.log`.
+`--trace` also collects Titiq's trace, from before the update on, and needs a
+[package built for it](titiq_macos_signing.md).
+
+`run.zsh` gives up copying the results after 2 minutes, for every script.
+
+`/bin/zsh -f tools/titiq_vm/typing_test.zsh` checks these decisions without
+a VM.
+
+### The ready VM
+
+`TITIQ_VM_READY` names it (default `titiq-input-qa-base-20261223`). Never
+type in it or use it for anything but cloning. It was made on 2026-12-23
+from a clone of `titiq-golden`: official Chrome 158 copied to
+`/Applications`, a notarized Titiq package installed (103.0.0, SHA-256 `069e20fa…25bce`), its postinstall run
+once more as in the check above, macOS's confirmation answered by hand,
+ABC selected, then a restart. Its Titiq profile is empty.
+
+Make it again in the same way after making `titiq-golden` again for a new
+macOS, under a new name, and change the default. A newer Titiq needs no new
+ready VM, because every clone updates it.
+
 ## Trace a combined commit in TextEdit
 
 Use [split_textedit.zsh](../tools/titiq_vm/guest/split_textedit.zsh) with a

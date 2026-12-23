@@ -96,6 +96,15 @@ vm_ssh_opts() {
     -o ConnectTimeout=5 -o ServerAliveInterval=15 -o LogLevel=ERROR)
 }
 
+# Runs a command for at most $1 seconds (0: no limit) and gives its status, or
+# 137 when it had to be killed. A guest command that hangs keeps SSH alive.
+vm_limited() {
+  /usr/bin/perl -e 'my $limit = shift; my $pid = fork // die;
+    if (!$pid) { exec @ARGV; exit 127 }
+    $SIG{ALRM} = sub { kill 9, $pid }; alarm $limit; waitpid $pid, 0;
+    exit($? & 127 ? 128 + ($? & 127) : $? >> 8)' -- "$@"
+}
+
 # Runs a command in VM $1 (the rest of the arguments, as one shell line).
 vm_ssh() {
   local vm=$1 ip
@@ -103,7 +112,7 @@ vm_ssh() {
   shift
   ip=$(tart ip $vm)
   vm_ssh_opts $vm
-  /usr/bin/ssh $ssh_opts $VM_USER@$ip "$@"
+  vm_limited ${vm_limit:-0} /usr/bin/ssh $ssh_opts $VM_USER@$ip "$@"
 }
 
 # Copies files: vm_scp <vm> <scp arguments>, with "vm:" before a VM path.
@@ -113,7 +122,7 @@ vm_scp() {
   shift
   ip=$(tart ip $vm)
   vm_ssh_opts $vm
-  /usr/bin/scp -q $ssh_opts "${@/#vm:/$VM_USER@$ip:}"
+  vm_limited ${vm_limit:-0} /usr/bin/scp -q $ssh_opts "${@/#vm:/$VM_USER@$ip:}"
 }
 
 # Waits up to $2 seconds until VM $1 answers SSH and its login session is up
@@ -142,10 +151,15 @@ vm_wait_rebooted() {
 }
 
 # Stops VM $1 if it runs and deletes it, with its known_hosts file. Never
-# fails, so that it can run from a trap.
+# fails, so that it can run from a trap, but names a VM that is still there.
 vm_destroy() {
+  local try
   tart stop --timeout 30 $1 >/dev/null 2>&1 || true
   [[ -z ${vm_pid:-} ]] || wait $vm_pid 2>/dev/null || true
-  tart delete $1 >/dev/null 2>&1 || true
+  for try in 1 2 3; do
+    tart delete $1 >/dev/null 2>&1 || true
+    vm_exists $1 || break
+    (( try == 3 )) && note "could not delete the VM $1; delete it with 'tart delete $1'" || sleep 5
+  done
   rm -f "$VM_STATE/known_hosts.$1"
 }

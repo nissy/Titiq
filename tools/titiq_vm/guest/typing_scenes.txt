@@ -1,0 +1,21 @@
+# The scenes of ../typing.zsh, one per line:
+#   name|text with live conversion|text without it|keys
+# The fields before the keys are compared exactly with the whole field. A
+# lone ? only records what was typed, for looking into a problem.
+# Keys, separated by spaces: a word is typed letter by letter; SP RET ESC BS
+# TAB LEFT RIGHT UP DOWN KANA EISU are single keys; S- C- M- O- hold Shift,
+# Control, Command, Option; W waits 0.6 s and W3 0.3 s; AWAY switches to
+# Finder and back. FAST first types without pauses.
+word|日本|にほん|nihonn W RET
+space|日本|日本|nihonn W SP W RET
+sentence|私は学生です|わたしはがくせいです|watasihagakuseidesu W RET
+fast|私は学生です|わたしはがくせいです|FAST watasihagakuseidesu W RET
+capital|テストテストTest|てすとてすとTest|tesutotesuto W S-t est W RET
+digits|2026年12月23日、|2026ねん12がつ23にち、|2026nen12gatu23niti, W RET
+away|テストテスト|てすとてすと|tesuto W RET W AWAY W tesuto W RET
+# Leaving while composing is recorded only. In Chrome the first letter typed
+# after Return is lost (テスト, a line break, エスト; 3 of 3 clones on 2026-12-23,
+# main 6f0c59696, before PR #473 changed what follows such a leave; not tried
+# since). A pass says nothing about it. Keep it last, because it can spoil the
+# scenes after it.
+away_open|?|?|tesuto W AWAY W RET W tesuto W RET
