@@ -541,6 +541,7 @@ stage swiftlint lint stage_swiftlint
 stage buildifier lint stage_buildifier "$buildifier_off"
 stage "input boundaries and test selection examples" checks stage_check_tests
 stage "VM setup model" checks "$HERE/titiq_vm/setup_test.zsh"
+stage "VM typing model" checks "$HERE/titiq_vm/typing_test.zsh"
 stage "XCTest result checks" checks "$HERE/titiq_vm/xctests_test.zsh"
 stage "Trace word checks" checks "$HERE/titiq_vm/trace_words_test.zsh"
 stage "Session result checks" checks stage_session_results

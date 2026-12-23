@@ -8,8 +8,8 @@
 # deletes the VM. The VM is deleted also when something fails or the run is
 # interrupted. See docs/titiq_vm.md.
 #
-#   run.zsh [--put=<file>]... [--out=<dir>] [--wait=<seconds>] [--keep]
-#           <guest script> [args...]
+#   run.zsh [--put=<file>]... [--out=<dir>] [--wait=<seconds>] [--limit=<seconds>]
+#           [--keep] <guest script> [args...]
 #
 # In the VM, the script and the --put files are in ~/titiq_vm/in/, and the
 # script runs there with zsh, as the user admin, with TITIQ_VM_OUT set to
@@ -25,6 +25,8 @@
 #
 # --wait   How long to wait for a free VM slot when two VMs run already
 #          (default 0: fail at once).
+# --limit  The longest time for one run of the script in the VM (default 0:
+#          none). After it, the VM is deleted and the status is 137.
 # --keep   Do not delete the VM at the end (for looking into a failure; it is
 #          still stopped). Delete it with `tart delete <name>`.
 
@@ -33,14 +35,15 @@ setopt err_exit no_unset pipe_fail
 
 source ${0:A:h}/common.zsh
 
-puts=() out= wait_slot=0 keep=0
+puts=() out= wait_slot=0 limit=0 keep=0
 while (( $# )); do
   case $1 in
     --put=*) puts+=(${${1#--put=}:A}) ;;
     --out=*) out=${${1#--out=}:A} ;;
     --wait=*) wait_slot=${1#--wait=} ;;
+    --limit=<->) limit=${1#--limit=} ;;
     --keep) keep=1 ;;
-    -h|--help) sed -n '2,24p' $0; exit 0 ;;
+    -h|--help) sed -n '2,/^$/p' $0; exit 0 ;;
     -*) die "unknown option: $1" ;;
     *) break ;;
   esac
@@ -94,14 +97,17 @@ main() {
   local rc pass boot
   for pass in 1 2 3 4; do
     rc=0
+    vm_limit=$limit
     vm_ssh $VM "cd ~/titiq_vm/in && TITIQ_VM_OUT=~/titiq_vm/out TITIQ_VM_PASS=$pass zsh ./${(q)script:t} ${(j: :)${(@q)args}}" ||
       rc=$?
+    vm_limit=0
     (( rc == 100 && pass < 4 )) || break
     note "restarting the VM for a new login session"
     boot=$(vm_ssh $VM 'sysctl -n kern.boottime')
     vm_ssh $VM 'sudo shutdown -r now' >/dev/null 2>&1 || true
     vm_wait_rebooted $VM "$boot" 300
   done
+  vm_limit=120
   vm_scp $VM -r 'vm:titiq_vm/out/.' $out/ || note "could not copy the results"
   note "script exit status $rc, $(( SECONDS - started )) s in all; results in $out"
   return $rc
