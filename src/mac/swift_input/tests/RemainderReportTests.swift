@@ -85,23 +85,26 @@ struct RemainderReportTests: RemainderFixture {
     }
 
     // A hidden mark never proves that the old one ended, even at the right
-    // caret. The rest waits until the application reports the end.
-    @Test(arguments: [false, true], [KeyKind.return, .space, .delete, .tab, .other])
-    func hiddenMarkKeepsTheRemainderUntilItsEndIsReported(live: Bool, key: KeyKind) throws {
-        let rig = try unplaced(live)
-        let doc = rig.document
-        doc.reportedMark = .unavailable
-        for selection in [ObservedRange.unavailable, nil, nil] {
-            doc.reportedSelection = selection
-            let answer = try rig.drive(.key(rig.owner, key), reply: nil, then: nil)
-            #expect(answer == .consumed && pending(rig) == "箸")
+    // caret: the rest waits. While it is still hidden at the next key, and
+    // everything else agrees, that key commits the rest and no more (#435).
+    @Test(arguments: [false, true], [KeyKind.return, .space, .tab, .other])
+    func hiddenMarkKeepsTheRemainderForOneKey(live: Bool, key: KeyKind) throws {
+        for reported in [false, true] {
+            let rig = try unplaced(live)
+            let doc = rig.document
+            doc.reportedMark = .unavailable
+            doc.reportedSelection = nil
+            let first = try rig.drive(.key(rig.owner, key), reply: nil, then: nil)
+            #expect(first == .consumed && pending(rig) == "箸")
             #expect(rig.writes.isEmpty && doc.text == "前この後")
+            if reported {
+                doc.reportedMark = nil
+                rig.duringSend = { #expect($0.document.text == "前この箸後" && $0.document.mark == 3..<4) }
+            }
+            let answer = try rig.key(key, reported ? scriptedReply("端", live: live) : nil)
+            #expect(answer == .consumed && !rig.core.hasRemainder)
+            #expect(doc.text == (reported ? "前この端後" : "前この箸後") && doc.mark == (reported ? 3..<4 : nil))
         }
-        doc.reportedMark = nil
-        rig.duringSend = { #expect($0.document.text == "前この箸後" && $0.document.mark == 3..<4) }
-        let answer = try rig.key(key, scriptedReply("端", live: live))
-        #expect(answer == .consumed && !rig.core.hasRemainder)
-        #expect(doc.text == "前この端後" && doc.mark == 3..<4)
     }
 
     // The last report decides. One taken before the text was read neither
@@ -150,9 +153,11 @@ struct RemainderReportTests: RemainderFixture {
             let answer = try rig.drive(.key(rig.owner, .return), reply: nil, then: nil)
             if index == 3 {
                 #expect(answer == .consumed && rig.core.hasRemainder && pending(rig) == nil)
+                // The next key gives the rest up: the caret is not its own.
                 doc.reportedMark = .unavailable
-                try rig.press(.enter)
-                #expect(doc.text == "前この後" && !rig.log.contains(.delegate))
+                doc.reportedSelection = .unavailable
+                #expect(try rig.drive(.key(rig.owner, .return), reply: nil, then: nil) == .passThrough)
+                #expect(doc.text == "前この後" && !rig.core.hasRemainder)
             } else {
                 #expect(answer == .passThrough && !rig.core.hasRemainder, "\(index)")
             }

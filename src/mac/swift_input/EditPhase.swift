@@ -23,6 +23,9 @@ struct Mark {
     // never carries them.
     var held = 0
     var unplaced = Unplaced.never
+    // A key was stopped while this mark could not be settled
+    // (Core.leaveUnsettled). It ends with the mark: a new one is made without it.
+    var stopped = false
     var heldText: String { String(decoding: text.utf16.prefix(held), as: UTF16.self) }
 
     // A mark that met protection without a proven place: what the
@@ -101,10 +104,13 @@ enum Resting {
     // positions in the commit, never its text or an Undo target (#442).
     case deleting(ClosedRange<Int>)
     case committed(Committed)
+    // An interrupted mark was ended at this range by name. The application
+    // may keep a part of the word selected (#435).
+    case finished(DocumentRange)
 
     var caret: DocumentRange? {
         switch self {
-        case .unknown, .deleting: return nil
+        case .unknown, .deleting, .finished: return nil
         case .caret(let caret, _): return caret
         case .committed(let commit): return commit.caret
         }
@@ -112,7 +118,7 @@ enum Resting {
 
     func afterDelete(at selection: DocumentRange?) -> Resting {
         switch self {
-        case .unknown: return .unknown
+        case .unknown, .finished: return .unknown
         case .committed: return withoutUndo.afterDelete(at: selection)
         case .caret(let caret, let start):
             guard start <= caret.location else { return .unknown }
@@ -127,6 +133,9 @@ enum Resting {
     func moved(to selection: DocumentRange) -> Bool {
         if case .deleting(let positions) = self {
             return selection.length != 0 || !positions.contains(selection.location)
+        }
+        if case .finished(let word) = self {
+            return selection.location < word.location || selection.end > word.end
         }
         guard let caret else { return false }
         return caret != selection
@@ -155,7 +164,7 @@ enum EditPhase {
     case editing(Mark)
     case away(Mark)
     case recovering(Mark)
-    case remainder(Remainder?)
+    case remainder(Remainder?, RestWait)
 
     var undoTarget: Committed? {
         if case .idle(.committed(let target)) = self { return target }
@@ -174,6 +183,27 @@ enum EditPhase {
             value.anchored = true
             return value
         case .idle, .remainder: return nil
+        }
+    }
+
+    var stopped: Bool {
+        if case .remainder(_, let wait) = self { return wait.stopped }
+        return mark?.stopped == true
+    }
+
+    var stoppingKey: EditPhase {
+        switch self {
+        case .editing(var mark):
+            mark.stopped = true
+            return .editing(mark)
+        case .away(var mark):
+            mark.stopped = true
+            return .away(mark)
+        case .recovering(var mark):
+            mark.stopped = true
+            return .recovering(mark)
+        case .remainder(let rest, let wait): return .remainder(rest, RestWait(stopped: true, mark: wait.mark))
+        case .idle: return self
         }
     }
 

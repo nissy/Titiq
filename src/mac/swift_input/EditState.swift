@@ -211,7 +211,7 @@ extension EditState {
         if write.plan.splitPrefix {
             switch result.prefixContinuation {
             case nil: stage = .ready(prior)
-            case .unlocated: stage = .ready(.remainder(nil))
+            case .unlocated: stage = .ready(.remainder(nil, RestWait(mark: prior.mark)))
             case .deferred, .immediate, .verify: stage = .ready(offered)
             }
         } else if result == .unconfirmed || result == .targetChanged, var mark = offered.mark ?? prior.mark {
@@ -242,6 +242,12 @@ extension EditState {
         stage = .ready(.idle(caret.map { .caret($0) } ?? .unknown))
     }
 
+    // An interrupted mark was ended at this range (Core.finishedLocalMark).
+    func finished(at word: DocumentRange) {
+        guard case .ready(.idle) = stage else { return }
+        stage = .ready(.idle(.finished(word)))
+    }
+
     // The mark of this version is no longer there (Core.endMark).
     func markEnded(_ version: EditVersion) {
         guard case .ready(let prior) = stage, prior.mark?.version == version else { return }
@@ -249,13 +255,18 @@ extension EditState {
     }
 
     func retireDestination() {
-        guard case .ready(.remainder) = stage else { return }
-        stage = .ready(.remainder(nil))
+        guard case .ready(.remainder(_, let wait)) = stage else { return }
+        stage = .ready(.remainder(nil, wait))
     }
 
     func abandonRemainder() {
         guard case .ready(.remainder) = stage else { return }
         stage = .ready(.idle(.unknown))
+    }
+
+    func stoppedKey() {
+        guard case .ready(let prior) = stage else { return }
+        stage = .ready(prior.stoppingKey)
     }
 
     func reconcile(_ mark: Mark) {

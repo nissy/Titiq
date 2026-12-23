@@ -106,9 +106,10 @@ extension HostAdapter {
         var span = report
         if case .selection(let target) = plan.target { span = .value(target) }
         func matchesText() -> Bool {
-            guard let now = readText(client, range: held.range, text: held.text,
-                                     knownLength: held.knownLength, stable: stable).string else { return false }
-            return now.utf16.elementsEqual(held.text.utf16)
+            let read = readText(client, range: held.range, text: held.text, knownLength: held.knownLength,
+                                stable: stable)
+            return read.string.map { $0.utf16.elementsEqual(held.text.utf16) }
+                ?? (held.withheld && read == .unreadable && stable())
         }
         guard span == .value(held.range), matchesText(),
               mark(in: client) == report, current() else { return false }
@@ -199,8 +200,7 @@ extension HostAdapter {
     func verifyCommit(_ client: AnyObject, range: DocumentRange, text: String,
                       selection: DocumentRange, documentLength: Int? = nil,
                       forRemainder: Bool = false, splitOrigin: TitiqSplitOrigin = .unknown,
-                      occupied: () -> Void = {},
-                      current: () -> Bool) -> MarkStatus {
+                      takesHidden: Bool = false, occupied: () -> Void = {}, current: () -> Bool) -> MarkStatus {
         func valid() -> Bool { current() && protection == .normal }
         let split = forRemainder || documentLength != nil
         let required: FieldCapabilities = split ? [.selectedRange, .surroundingText] : .selectedRange
@@ -221,7 +221,7 @@ extension HostAdapter {
                     occupied()
                     return .changed
                 }
-                ended = TitiqSplitMarkEnded(raw, splitOrigin)
+                ended = TitiqSplitMarkEnded(raw, splitOrigin) || (takesHidden && TitiqSplitReport(raw) == .hidden)
             }
             // Querying the last mark can itself move the insertion point.
             let caret = Self.selected(client)
@@ -251,16 +251,16 @@ extension HostAdapter {
     // The rest goes right after a verified prefix and nowhere else.
     private func remainderDestination(_ plan: WritePlan, _ anchor: WriteAnchor, after prefix: SelectedText,
                                       client: AnyObject, current: () -> Bool) -> Destination {
-        guard current(), case .mark(let text, let selection) = plan.action,
-              MarkedRange(location: selection.location, length: selection.length, in: text) != nil,
-              case .selection(let span) = plan.target, span == anchor.original, span.length == 0,
-              plan.protection == .normal else { return .rejected }
+        guard current(), plan.writesRemainder, plan.protection == .normal,
+              case .selection(let span) = plan.target, span == anchor.original, span.length == 0
+        else { return .rejected }
         // End successful checks with the caret itself, never a second snapshot.
         var occupied = false
         func verify() -> MarkStatus {
             verifyCommit(client, range: prefix.range, text: prefix.text, selection: span,
                          documentLength: anchor.documentLength, forRemainder: true,
-                         splitOrigin: plan.splitOrigin, occupied: { occupied = true }, current: current)
+                         splitOrigin: plan.splitOrigin, takesHidden: plan.last,
+                         occupied: { occupied = true }, current: current)
         }
         // Only this synchronous continuation can know that an unavailable
         // result was a transient caret failure. Never retry a write (#252).

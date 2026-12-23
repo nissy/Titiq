@@ -73,6 +73,9 @@ final class EditEvidence {
     // original caret until the write starts or the reset has answered.
     var initialCaret: DocumentRange?
     var typingTarget: TypingTarget?
+    // This key began while a split's rest waited: if it ends with the rest
+    // still waiting, it was stopped.
+    var resumedRemainder = false
     var modeTarget: InputMode?
     var correctionLength: UInt32 = 0
     var reconversionCallback: Reply.Callback?

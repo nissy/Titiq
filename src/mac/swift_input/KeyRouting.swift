@@ -153,8 +153,8 @@ extension Core {
                 // The unsent key still needs the host-side recovery proof of
                 // a mark, if there is one.
                 guard phase.mark == nil || phase.isRecovering else { return finish(frame) }
-            case .finish, .delegateInitial, .delegateRemainder, .retryCharacter, .afterMode, .schedule, .reset,
-                 .applyReply, .launchTool, .callback: return finish(frame)
+            case .finish, .delegateInitial, .delegateRemainder, .retryCharacter, .afterMode, .schedule,
+                 .reset, .restart, .applyReply, .launchTool, .callback: return finish(frame)
             }
         }
         return advance(frame, next)
@@ -263,10 +263,17 @@ extension Core {
     // moves after the first write (#214, #348). Keep the edit together.
     // A zero length can also prevent proof of the prefix (#211).
     private func needsHeldPrefix(_ mark: Mark, reply: Reply) -> Bool {
-        if reply.replayKeyAfterCommit == true { return facts.splitPath == .caret }
+        if reply.replayKeyAfterCommit == true { return holdsReplay(mark) }
         if TitiqSplitUsesImmediate(facts.splitPath) { return true }
-        guard let range = mark.range else { return false }
+        guard let range = mark.range else { return true }
         return (facts.documentLength ?? -1) < range.end
+    }
+
+    // The key's own new mark stays in one with the committed part where only
+    // the caret is known, or where the field would place the rest after a
+    // first part whose own place is not known (#435).
+    private func holdsReplay(_ mark: Mark) -> Bool {
+        facts.splitPath == .caret || (mark.range == nil && facts.splitPath == .located)
     }
 
     // A reply that continues an edit with a held prefix (#211). Nil when it
@@ -284,8 +291,7 @@ extension Core {
                 facts.reply = nil
                 return write(.commit(mark.heldText + first + rest), frame, then: .reset, held: mark.held)
             }
-            // Only a caret-only field needs the old spelling in the new mark.
-            if reply.replayKeyAfterCommit == true && facts.splitPath != .caret {
+            if reply.replayKeyAfterCommit == true && !holdsReplay(mark) {
                 return beginSplit(mark.heldText + first, rest, selection, reply, frame, held: mark.held)
             }
             return hold(first, rest, selection, after: mark.heldText, frame)
@@ -365,6 +371,7 @@ extension Core {
         case .resume: return resume(frame)
         case .prepare: return prepare(frame)
         case .reset: return discardSession(frame, then: .present)
+        case .restart: return discardSession(frame, then: .resume)
         }
     }
 }

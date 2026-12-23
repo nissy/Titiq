@@ -46,15 +46,12 @@ struct RemainderTests: RemainderFixture {
         #expect(doc.text == "前この箸後" && doc.mark == nil && !rig.core.hasRemainder)
     }
 
+    // One key at most: theRestIsKeptWhileItCanBePlaced has the next (#435).
     @Test(arguments: [false, true], [KeyKind.return, .space, .delete, .tab, .other])
     func editingKeyWaitsForTheCaretOfTheRemainder(live: Bool, key: KeyKind) throws {
         let rig = try unplaced(live)
         let doc = rig.document
-        for _ in 0..<2 {
-            let answer = try rig.key(key)
-            #expect(answer == .consumed)
-            #expect(pending(rig) == "箸")
-        }
+        #expect(try rig.key(key) == .consumed && pending(rig) == "箸")
         #expect(!rig.log.contains(.reset) && !rig.log.contains(.key) && rig.writes.isEmpty)
         #expect(doc.text == "前この後" && doc.selection == 3..<3)
         // The next key restores the rest once and then has its own meaning.

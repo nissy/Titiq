@@ -300,7 +300,7 @@ extension SplitCommitTests {
         if unavailable {
             #expect(!rig.log.contains(.key))
             #expect(rig.writes.isEmpty)
-            if case .remainder(let pending?) = rig.core.phase {
+            if case .remainder(let pending?, _) = rig.core.phase {
                 #expect(pending.text == "箸")
                 #expect(pending.caret == DocumentRange(location: 3, length: 0))
             } else {
