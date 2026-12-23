@@ -32,6 +32,7 @@
 
 #include <cstdint>
 #include <ios>
+#include <optional>
 #include <string>
 
 #include "absl/status/status.h"
@@ -165,6 +166,14 @@ class FileUtil {
   // Returns the file path resolved from the given symbolic link.
   // This is a wrapper of std::filesystem::read_symlink.
   static absl::StatusOr<std::string> ReadSymlink(absl::string_view filename);
+
+  // The contents of a regular file, or nullopt if FileExists() finds none
+  // (also a path whose device is gone). A failed read is never nullopt: an
+  // error means that a file is there, or may be, but cannot be read: a store
+  // must not take it for an empty file and write over it. The error's code
+  // does not tell the cause reliably.
+  static absl::StatusOr<std::optional<std::string>> GetContentsIfExists(
+      absl::string_view filename);
 
   // Reads the contents of the file `filename` and returns it.
   static absl::StatusOr<std::string> GetContents(

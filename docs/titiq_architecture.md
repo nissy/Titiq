@@ -374,6 +374,8 @@ Swift 版では [Recovery.swift](../src/mac/swift_input/Recovery.swift)（`obser
 
 永続ファイル `zenz_rejections.tsv` は有効な拒否の集合と順番だけを従来の形式で保持する。決定の所有と順序の比較は同じプロセスの共有ストア内だけ。Undo が失効した決定より古い操作には戻らず、その差分を永続化しない。同じ確定中の重複は一つにし、別の範囲で両方の判断がある場合は従来どおり解除を優先する。容量で忘れた拒否を旧 Undo から復活させず、解除の取消で他の拒否を追い出さない。
 
+ファイルがあるのに読めない間は、ファイルに触れない（[#486](https://github.com/nissy/Titiq/issues/486)）。「ない」と確かめられたときだけ空で始める。その間の判断は起きた順にメモリに持ち、次に断る・解除する・取り消すときに読み直す。読めたら、ファイルの内容に順に当てて保存する。照会だけでは読み直さない。読めない状態が続くと、新しい判断は変換サーバーの終了まで効く。それまでの記録を守ることを優先する。待てる判断は1000件までで、超えると古いものから落とす。落ちたのが解除なら、読めた後に元の拒否が戻る。
+
 実辞書・合成補正の両欄を使う `SharedZenzDecisionsFollowBothEditorsUndo` は両モードで最初・両方の Undo、本文の再通知、同じ入力の補正と一時ファイルの再読み込みを確認する。`PrivateReaffirmationDoesNotOutlivePublicUndo` で非保存の対照、`UndoCannotRestoreAcrossClearOrStoreRestart` と `UndoDoesNotRecreateEvictedDecisions` で共有ストアの失効を確認する。入力欄は別 Session として操作する検査であり、複数の OS プロセスによるファイル競合や、実アプリからその配置に自然に至ることを示すものではない。
 
 ### 一部だけ反映されたとき

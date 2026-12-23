@@ -29,15 +29,19 @@
 
 #include "base/file_util.h"
 
+#include <filesystem>
 #include <ios>
+#include <optional>
 #include <string>
 
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
+#include "absl/strings/string_view.h"
 #include "absl/time/clock.h"
 #include "absl/time/time.h"
 #include "base/file/temp_dir.h"
 #include "base/file_stream.h"
+#include "base/file_util_mock.h"
 #include "base/thread.h"
 #include "testing/gmock.h"
 #include "testing/gunit.h"
@@ -249,6 +253,61 @@ TEST(FileUtilTest, AtomicRenameWhileReading) {
   absl::StatusOr<std::string> content = FileUtil::GetContents(to);
   ASSERT_OK(content);
   EXPECT_EQ(*content, "new");
+}
+
+TEST(FileUtilTest, GetContentsIfExistsTellsAbsentFromUnreadable) {
+  TempDirectory temp_dir = testing::MakeTempDirectoryOrDie();
+  const std::string path = FileUtil::JoinPath(temp_dir.path(), "store");
+  absl::StatusOr<std::optional<std::string>> read =
+      FileUtil::GetContentsIfExists(path);
+  ASSERT_OK(read);
+  EXPECT_FALSE(read->has_value());
+
+  CreateTestFile(path, "");
+  read = FileUtil::GetContentsIfExists(path);
+  ASSERT_OK(read);
+  EXPECT_EQ(*read, "");
+  CreateTestFile(path, "test");
+  read = FileUtil::GetContentsIfExists(path);
+  ASSERT_OK(read);
+  EXPECT_EQ(*read, "test");
+
+  // Never NotFound: the file is there. (Permissions do not stop root.)
+  std::filesystem::permissions(path, std::filesystem::perms::none);
+  if (!FileUtil::GetContents(path).ok()) {
+    read = FileUtil::GetContentsIfExists(path);
+    EXPECT_FALSE(read.ok());
+    EXPECT_FALSE(absl::IsNotFound(read.status()));
+  }
+  std::filesystem::permissions(path, std::filesystem::perms::owner_all);
+  ASSERT_OK(FileUtil::Unlink(path));
+
+  ASSERT_OK(FileUtil::CreateDirectory(path));
+  read = FileUtil::GetContentsIfExists(path);
+  EXPECT_FALSE(read.ok());
+  EXPECT_FALSE(absl::IsNotFound(read.status()));
+  ASSERT_OK(FileUtil::RemoveDirectory(path));
+}
+
+// The code of a failed read comes from errno: even NotFound, after the file was
+// seen, is no evidence that there is no file.
+TEST(FileUtilTest, GetContentsIfExistsDoesNotTrustNotFoundOfTheRead) {
+  class SeenFile : public FileUtilMock {
+   public:
+    absl::Status FileExists(absl::string_view) const override {
+      return absl::OkStatus();
+    }
+    absl::Status DirectoryExists(absl::string_view) const override {
+      return absl::NotFoundError("not a directory");
+    }
+  };
+  TempDirectory temp_dir = testing::MakeTempDirectoryOrDie();
+  const std::string path = FileUtil::JoinPath(temp_dir.path(), "gone");
+  SeenFile seen;
+  ASSERT_TRUE(absl::IsNotFound(FileUtil::GetContents(path).status()));
+  const auto read = FileUtil::GetContentsIfExists(path);
+  EXPECT_FALSE(read.ok());
+  EXPECT_FALSE(absl::IsNotFound(read.status()));
 }
 
 TEST(FileUtilTest, CreateHardLink) {

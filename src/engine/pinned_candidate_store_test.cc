@@ -3,6 +3,7 @@
 
 #include <atomic>
 #include <cstddef>
+#include <filesystem>
 #include <functional>
 #include <string>
 #include <thread>
@@ -135,6 +136,33 @@ TEST(PinnedCandidateStoreTest, ReadFailureCannotCreateOrOverwrite) {
   EXPECT_FALSE(store.Unpin("こうしょう", "考証"));
   EXPECT_TRUE(FileUtil::DirectoryExists(path).ok());
   EXPECT_FALSE(FileUtil::FileExists(path + ".tmp").ok());
+}
+
+// A rename replaces a file that cannot be read: only the failed load stands
+// between a new pin and the loss of the old ones.
+TEST(PinnedCandidateStoreTest, UnreadableFileIsNeverReplaced) {
+  auto temp_dir = mozc::TempDirectory::Default().CreateTempDirectory();
+  ASSERT_TRUE(temp_dir.ok());
+  const std::string path = FileUtil::JoinPath(temp_dir->path(), "pins.tsv");
+  const std::string contents = "こうしょう\t交渉\n";
+  ASSERT_TRUE(FileUtil::SetContents(path, contents).ok());
+  std::filesystem::permissions(path, std::filesystem::perms::none);
+  if (FileUtil::GetContents(path).ok()) {
+    GTEST_SKIP() << "Permissions do not stop this user.";
+  }
+
+  PinnedCandidateStore store(path);
+  EXPECT_FALSE(store.Lookup("こうしょう").has_value());
+  EXPECT_FALSE(store.Pin("かんじ", "漢字"));
+  EXPECT_FALSE(store.Unpin("こうしょう", "交渉"));
+  std::filesystem::permissions(path, std::filesystem::perms::owner_all);
+  const auto after = FileUtil::GetContents(path);
+  ASSERT_TRUE(after.ok());
+  EXPECT_EQ(*after, contents);
+
+  // Readable again, the same store takes both.
+  EXPECT_TRUE(store.Pin("かんじ", "漢字"));
+  EXPECT_EQ(store.Lookup("こうしょう"), "交渉");
 }
 
 TEST(PinnedCandidateStoreTest, MutationRefreshesStaleCacheBeforeWrite) {

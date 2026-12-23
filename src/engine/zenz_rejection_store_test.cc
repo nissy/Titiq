@@ -5,13 +5,17 @@
 
 #include <atomic>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <thread>
 #include <vector>
 
+#include "absl/status/status.h"
 #include "absl/status/statusor.h"
+#include "absl/strings/string_view.h"
 #include "base/file/temp_dir.h"
 #include "base/file_util.h"
+#include "base/file_util_mock.h"
 #include "base/system_util.h"
 #include "testing/gunit.h"
 
@@ -336,6 +340,178 @@ TEST(ZenzRejectionStoreTest, TooLargeFileStartsEmpty) {
   EXPECT_FALSE(store.Contains({"かた", "方", "肩"}));
   store.Record({{"はし", "橋", "箸"}});
   EXPECT_EQ(*FileUtil::GetContents(path), "はし\t橋\t箸\n");
+}
+
+// The file cannot be read while a directory is in its place.
+class UnreadableRejectionsTest : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    absl::StatusOr<TempDirectory> made =
+        TempDirectory::Default().CreateTempDirectory();
+    ASSERT_TRUE(made.ok());
+    directory_ = std::make_unique<TempDirectory>(*std::move(made));
+    path_ = NewPath(*directory_);
+    kept_ = path_ + ".kept";
+  }
+
+  void Write(const std::string& contents) {
+    ASSERT_TRUE(FileUtil::SetContents(path_, contents).ok());
+  }
+  void MakeUnreadable() {
+    if (FileUtil::FileExists(path_).ok()) {
+      ASSERT_TRUE(FileUtil::AtomicRename(path_, kept_).ok());
+    }
+    ASSERT_TRUE(FileUtil::CreateDirectory(path_).ok());
+  }
+  void MakeReadable() {
+    ASSERT_TRUE(FileUtil::RemoveDirectory(path_).ok());
+    if (FileUtil::FileExists(kept_).ok()) {
+      ASSERT_TRUE(FileUtil::AtomicRename(kept_, path_).ok());
+    }
+  }
+  std::string Contents() { return FileUtil::GetContents(path_).value_or(""); }
+
+  const ZenzChange kata_{"かた", "方", "肩"};
+  const ZenzChange hashi_{"はし", "橋", "箸"};
+  const ZenzChange ame_{"あめ", "雨", "飴"};
+  const ZenzChange kumo_{"くも", "雲", "蜘蛛"};
+  std::unique_ptr<TempDirectory> directory_;
+  std::string path_;
+  std::string kept_;
+};
+
+TEST_F(UnreadableRejectionsTest, NewDecisionsJoinTheFile) {
+  Write("かた\t方\t肩\n");
+  MakeUnreadable();
+  ZenzRejectionStore store(path_);
+  EXPECT_FALSE(store.Contains(kata_));
+  store.Record({hashi_});
+  store.Record({ame_});
+  EXPECT_TRUE(store.Contains(hashi_));
+  EXPECT_TRUE(FileUtil::DirectoryExists(path_).ok());
+  EXPECT_FALSE(FileUtil::FileExists(path_ + ".tmp").ok());
+
+  MakeReadable();
+  // Looking up reads nothing again; the next decision does.
+  EXPECT_FALSE(store.Contains(kata_));
+  EXPECT_EQ(Contents(), "かた\t方\t肩\n");
+  store.Record({kumo_});
+  EXPECT_EQ(Contents(),
+            "かた\t方\t肩\nはし\t橋\t箸\nあめ\t雨\t飴\nくも\t雲\t蜘蛛\n");
+  EXPECT_TRUE(store.Contains(kata_));
+}
+
+TEST_F(UnreadableRejectionsTest, SavedEvenIfTheNextDecisionChangesNothing) {
+  Write("かた\t方\t肩\n");
+  MakeUnreadable();
+  ZenzRejectionStore store(path_);
+  store.Record({hashi_});
+  MakeReadable();
+  store.Record({hashi_});
+  EXPECT_EQ(Contents(), "かた\t方\t肩\nはし\t橋\t箸\n");
+}
+
+TEST_F(UnreadableRejectionsTest, AbsentAfterAllIsAnEmptyFile) {
+  MakeUnreadable();
+  ZenzRejectionStore store(path_);
+  store.Record({hashi_});
+  MakeReadable();
+  store.Record({}, {ame_});
+  EXPECT_EQ(Contents(), "はし\t橋\t箸\n");
+}
+
+// Undo goes back to the decision before, or to what the file has, whether the
+// file can be read again before Undo or after.
+TEST_F(UnreadableRejectionsTest, UndoReturnsToTheDecisionBefore) {
+  enum class Before { kNothing, kFinalLift, kExpiredLift, kUndoableLift };
+  for (const Before before : {Before::kNothing, Before::kFinalLift,
+                              Before::kExpiredLift, Before::kUndoableLift}) {
+    for (const bool readable_first : {false, true}) {
+      SCOPED_TRACE(static_cast<int>(before));
+      SCOPED_TRACE(readable_first);
+      Write("かた\t方\t肩\n");
+      MakeUnreadable();
+      ZenzRejectionStore store(path_);
+      ZenzRejectionStore::UndoReceipt lift;
+      if (before != Before::kNothing) {
+        lift = store.Record({}, {kata_}, before != Before::kFinalLift);
+        if (before == Before::kExpiredLift) lift.reset();
+      }
+      const auto reject = store.Record({kata_}, {}, true);
+      ASSERT_TRUE(store.Contains(kata_));
+      if (readable_first) {
+        MakeReadable();
+        store.Undo(reject);
+      } else {
+        store.Undo(reject);
+        EXPECT_FALSE(store.Contains(kata_));
+        MakeReadable();
+        store.Record({ame_});
+      }
+      // Lifted, it does not come back from the file.
+      EXPECT_EQ(store.Contains(kata_), before == Before::kNothing);
+      if (before == Before::kUndoableLift) {
+        store.Undo(lift);
+        EXPECT_TRUE(store.Contains(kata_));
+      }
+      EXPECT_EQ(ZenzRejectionStore(path_).Contains(kata_),
+                store.Contains(kata_));
+      store.Clear();
+    }
+  }
+}
+
+TEST_F(UnreadableRejectionsTest, JoinsAtMostTheNewestEntries) {
+  std::string rows;
+  for (int i = 0; i < 1500; ++i) {
+    rows += "f" + std::to_string(i) + "\tb\tc\n";
+  }
+  Write(rows);
+  MakeUnreadable();
+  ZenzRejectionStore store(path_);
+  store.Record({hashi_});
+  store.Record({{"f1499", "b", "c"}});
+  MakeReadable();
+  store.Record({ame_});
+  EXPECT_TRUE(store.Contains(hashi_));
+  EXPECT_TRUE(store.Contains(ame_));
+  EXPECT_TRUE(store.Contains({"f1499", "b", "c"}));
+  EXPECT_FALSE(store.Contains({"f501", "b", "c"}));
+  EXPECT_TRUE(store.Contains({"f502", "b", "c"}));
+  EXPECT_TRUE(
+      Contents().ends_with("はし\t橋\t箸\nf1499\tb\tc\nあめ\t雨\t飴\n"));
+}
+
+TEST_F(UnreadableRejectionsTest, ClearDropsWhatWaited) {
+  ZenzRejectionStore store(path_);
+  MakeUnreadable();
+  const auto receipt = store.Record({hashi_}, {}, true);
+  ASSERT_TRUE(FileUtil::RemoveDirectory(path_).ok());
+  store.Clear();
+  store.Undo(receipt);
+  store.Record({ame_});
+  EXPECT_FALSE(store.Contains(hashi_));
+  EXPECT_EQ(Contents(), "あめ\t雨\t飴\n");
+}
+
+// An error of the check itself does not mean that there is no file.
+TEST_F(UnreadableRejectionsTest, FailedCheckIsNotAnAbsentFile) {
+  class FailingCheck : public FileUtilMock {
+   public:
+    absl::Status FileExists(absl::string_view) const override {
+      return absl::PermissionDeniedError("check");
+    }
+  };
+  Write("かた\t方\t肩\n");
+  ZenzRejectionStore store(path_);
+  {
+    FailingCheck failing;
+    store.Record({hashi_});
+    EXPECT_TRUE(store.Contains(hashi_));
+  }
+  EXPECT_EQ(Contents(), "かた\t方\t肩\n");
+  store.Record({ame_});
+  EXPECT_EQ(Contents(), "かた\t方\t肩\nはし\t橋\t箸\nあめ\t雨\t飴\n");
 }
 
 TEST(ZenzRejectionStoreTest, WriteFailureKeepsWhatIsInMemory) {

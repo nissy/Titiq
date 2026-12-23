@@ -38,6 +38,7 @@
 #include <filesystem>  // NOLINT(build/c++17)
 #include <ios>
 #include <iterator>
+#include <optional>
 #include <string>
 // Use <system_error> for std::filesystem::equivalent.
 #include <system_error>  // NOLINT(build/c++11)
@@ -358,6 +359,26 @@ absl::StatusOr<std::string> FileUtil::ReadSymlink(absl::string_view filename) {
         absl::StrCat(error_code.message(), " (code=", error_code.value(), ")"));
   }
   return link_path.string();
+}
+
+absl::StatusOr<std::optional<std::string>> FileUtil::GetContentsIfExists(
+    absl::string_view filename) {
+  const absl::Status exists = FileExists(filename);
+  if (absl::IsNotFound(exists)) return std::nullopt;
+  if (!exists.ok()) return exists;
+  // FileExists() also succeeds for a directory.
+  const absl::Status directory = DirectoryExists(filename);
+  if (directory.ok()) {
+    return absl::FailedPreconditionError(
+        absl::StrCat("Is a directory: ", filename));
+  }
+  if (!absl::IsNotFound(directory)) return directory;
+  absl::StatusOr<std::string> contents = GetContents(filename);
+  if (!contents.ok()) {
+    // Its code comes from errno, which can be left from an earlier call.
+    return absl::UnavailableError(contents.status().message());
+  }
+  return *std::move(contents);
 }
 
 absl::StatusOr<std::string> FileUtil::GetContents(

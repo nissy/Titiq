@@ -78,14 +78,22 @@ class ExternalDictionaryManager final {
   void Stop();
 
  private:
+  // The last check of a file that came to an end: read as it was, or turned
+  // down for what is in it. The same file gives the same result again.
+  struct Check {
+    // FileUtil::GetModificationTime returns a uint64_t timestamp.
+    uint64_t modified_at;
+    uintmax_t size;
+    std::chrono::steady_clock::time_point at;
+  };
+
   struct Source {
     std::string path;
     bool allow_prefix = false;
     std::shared_ptr<const Snapshot> good;
-    // FileUtil::GetModificationTime returns a uint64_t timestamp.
-    std::optional<uint64_t> modified_at;
-    std::chrono::steady_clock::time_point full_read_at{};
-    bool has_full_read = false;
+    // None while the file could not be read, or changed while it was read:
+    // the next poll tries again.
+    std::optional<Check> checked;
     std::shared_ptr<const std::string> last_contents;
     std::string error;
   };

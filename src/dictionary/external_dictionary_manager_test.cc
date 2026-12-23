@@ -3,6 +3,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <thread>
@@ -181,6 +182,28 @@ TEST_F(ExternalDictionaryManagerTest, EmptyFileIsValidAndClearsPreviousData) {
   EXPECT_EQ(manager.GetStatus().entry_count, 0);
 }
 
+// The size alone is enough: a file that cannot even be opened is refused for
+// its size. Made small enough, it is read like any other.
+TEST_F(ExternalDictionaryManagerTest, OversizedFileIsRefusedUnread) {
+  const std::string path = File("large.tsv");
+  Write(path, std::string(16 * 1024 * 1024 + 1, 'x'));
+  std::filesystem::permissions(path, std::filesystem::perms::none);
+  if (FileUtil::GetContents(path).ok()) {
+    GTEST_SKIP() << "Permissions do not stop this user.";
+  }
+  ExternalDictionaryManager manager(std::chrono::seconds(3), false);
+  manager.SetPath(path);
+  EXPECT_FALSE(manager.PollOnceForTesting().ok());
+  EXPECT_NE(manager.GetStatus().error.find("exceeds 16 MiB"),
+            std::string::npos)
+      << manager.GetStatus().error;
+
+  std::filesystem::permissions(path, std::filesystem::perms::owner_all);
+  Write(path, "777\tSmall\n");
+  EXPECT_TRUE(manager.PollOnceForTesting().ok());
+  EXPECT_EQ(manager.LookupExact("777"), std::vector<std::string>{"Small"});
+}
+
 TEST_F(ExternalDictionaryManagerTest, RejectsOversizedFile) {
   const std::string path = File("large.tsv");
   Write(path, std::string(16 * 1024 * 1024 + 1, 'x'));
@@ -214,6 +237,107 @@ TEST_F(ExternalDictionaryManagerTest, WorkerPicksUpChangesWithoutRestart) {
   ASSERT_TRUE(FileUtil::AtomicRename(next, path).ok());
   EXPECT_TRUE(await_value("After"));
   manager.Stop();
+}
+
+// A file turned down for what is in it is not read again until it changes.
+TEST_F(ExternalDictionaryManagerTest, ErrorIsNotReadAgainUntilTheFileChanges) {
+  const std::string path = File("wrong.tsv");
+  const std::string clock = File("clock.tsv");
+  Write(path, "777\tGood\n");
+  Write(clock, "1\t0\n");
+  ExternalDictionaryManager manager(std::chrono::milliseconds(10));
+  manager.SetPaths({path, clock});
+
+  const auto await = [](const auto& done) {
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!done()) {
+      if (std::chrono::steady_clock::now() > deadline) return false;
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return true;
+  };
+  // Waits until both files were polled at least once more.
+  int ticks = 0;
+  const auto polled = [&] {
+    for (int i = 0; i < 2; ++i) {
+      const std::string tick = std::to_string(++ticks);
+      Write(clock, "1\t" + tick + "\n");
+      std::filesystem::last_write_time(
+          clock, std::filesystem::file_time_type::clock::now() +
+                     std::chrono::seconds(ticks));
+      if (!await([&] {
+            return manager.LookupExact("1") == std::vector<std::string>{tick};
+          })) {
+        return false;
+      }
+    }
+    return true;
+  };
+  const auto value_is = [&](const std::string& value) {
+    return manager.LookupExact("777") == std::vector<std::string>{value};
+  };
+  const auto failed = [&] {
+    return manager.GetStatus().state ==
+           ExternalDictionaryManager::State::kError;
+  };
+  ASSERT_TRUE(await([&] { return value_is("Good"); }));
+  const auto good_time = std::filesystem::last_write_time(path);
+
+  Write(path, "777 Wrong\n");
+  const auto wrong_time = good_time + std::chrono::seconds(10);
+  std::filesystem::last_write_time(path, wrong_time);
+  ASSERT_TRUE(await(failed));
+  ASSERT_TRUE(polled());
+
+  // Put right with the same size and time: only reading it again would tell.
+  const std::string next = File("wrong.next.tsv");
+  Write(next, "777\tRight\n");
+  std::filesystem::last_write_time(next, wrong_time);
+  ASSERT_TRUE(FileUtil::AtomicRename(next, path).ok());
+  ASSERT_TRUE(polled());
+  EXPECT_TRUE(failed());
+  EXPECT_TRUE(manager.GetStatus().serving_stale_data);
+  EXPECT_TRUE(value_is("Good"));
+
+  // Another time, or another size, is another file.
+  std::filesystem::last_write_time(path, wrong_time + std::chrono::seconds(1));
+  EXPECT_TRUE(await([&] { return value_is("Right") && !failed(); }));
+  Write(next, "777 Wrong again\n");
+  std::filesystem::last_write_time(next, wrong_time);
+  ASSERT_TRUE(FileUtil::AtomicRename(next, path).ok());
+  ASSERT_TRUE(await(failed));
+  Write(next, "777\tRight again!\n");
+  std::filesystem::last_write_time(next, wrong_time);
+  ASSERT_TRUE(FileUtil::AtomicRename(next, path).ok());
+  EXPECT_TRUE(await([&] { return value_is("Right again!") && !failed(); }));
+
+  // Back to an earlier time, as a restored copy has.
+  Write(next, "777 Wrong\n");
+  std::filesystem::last_write_time(next, wrong_time + std::chrono::seconds(5));
+  ASSERT_TRUE(FileUtil::AtomicRename(next, path).ok());
+  ASSERT_TRUE(await(failed));
+  Write(next, "777\tRight\n");
+  std::filesystem::last_write_time(next, good_time);
+  ASSERT_TRUE(FileUtil::AtomicRename(next, path).ok());
+  EXPECT_TRUE(await([&] { return value_is("Right") && !failed(); }));
+  manager.Stop();
+}
+
+TEST_F(ExternalDictionaryManagerTest, FileThatComesBackUnchangedIsNotNew) {
+  const std::string path = File("away.tsv");
+  const std::string away = File("away.kept.tsv");
+  Write(path, "777\tGood\n");
+  ExternalDictionaryManager manager(std::chrono::seconds(3), false);
+  manager.SetPath(path);
+  ASSERT_TRUE(manager.PollOnceForTesting().ok());
+  const auto snapshot = manager.GetSnapshot();
+  ASSERT_TRUE(FileUtil::AtomicRename(path, away).ok());
+  ASSERT_FALSE(manager.PollOnceForTesting().ok());
+  ASSERT_TRUE(FileUtil::AtomicRename(away, path).ok());
+  ASSERT_TRUE(manager.PollOnceForTesting().ok());
+  EXPECT_EQ(manager.GetStatus().revision, 1);
+  EXPECT_EQ(manager.GetSnapshot(), snapshot);
 }
 
 TEST_F(ExternalDictionaryManagerTest, LookupIsSafeDuringRepeatedSwaps) {

@@ -485,6 +485,7 @@ mozc_cc_test(
     deps = [
         ":file_stream",
         ":file_util",
+        ":file_util_mock",
         ":thread",
         ":util",
         "//base/file:temp_dir",
@@ -494,6 +495,7 @@ mozc_cc_test(
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/status:statusor",
         "@com_google_absl//absl/strings:str_format",
+        "@com_google_absl//absl/strings:string_view",
         "@com_google_absl//absl/time",
     ],
 )
