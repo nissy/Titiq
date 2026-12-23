@@ -424,8 +424,11 @@ stage_installer_files() {
   "$python" -I "$ROOT/src/mac/check_package_names_test.py"
 }
 
+# LiveEditor with the Swift input controller, as in the PR checklist: the
+# input the next package ships. The legacy controller lacks parts of it, such
+# as the client window level the candidate panels follow (#307).
 stage_verify() {
-  $HERE/titiq_verify/verify.zsh
+  $HERE/titiq_verify/verify.zsh --swift-input
 }
 
 # Installs the package in a throwaway VM and types into TextEdit. A simple

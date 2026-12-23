@@ -217,6 +217,8 @@ grep -q '^LiveEditor input: swift' $verify/out/latest/summary.txt || fail 'missi
 
 # Check the outer runner too. Supply only stub tools and an empty Bazel
 # universe. A non-verify stage returning 4 must not count as a window stop.
+# The stub editor reports Swift: check.zsh must ask verify.zsh for it, and a
+# legacy request would stop on the mismatch.
 cp $here/../check.zsh $root/tools/
 touch $root/tools/check_docs.py
 print 'import os, sys; sys.exit(int(os.getenv("STRESS_EXIT", "0")))' > $root/tools/check_textedit_stress.py
@@ -245,7 +247,7 @@ chmod +x $root/tools/titiq_vm/{xctests_test,e2e_textedit}.zsh
 git -C $root init -q
 check_outer() {
   local name=outer-editor-$1-xctest-${XCTEST_EXIT:-0}-stress-${STRESS_EXIT:-0} rc=0
-  PATH=$root/bin:/usr/bin:/bin EDITOR_EXIT=$1 MARKER=no \
+  PATH=$root/bin:/usr/bin:/bin EDITOR_EXIT=$1 MARKER=no TEST_INPUT=swift \
     zsh -f $root/tools/check.zsh --all >$root/log 2>&1 || rc=$?
   [[ $rc = $2 ]] || fail "exit $rc, expected $2"
   local outcome=PASS
