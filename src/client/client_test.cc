@@ -1403,6 +1403,7 @@ TEST_F(SessionPlaybackTest, UndoRestoresTheInputsBeforeACandidateCommit) {
   auto undo = Reading(123);
   undo.mutable_deletion_range()->set_offset(-1);
   undo.mutable_deletion_range()->set_length(1);
+  undo.set_undo_restored_reading(true);
   SetMockOutput(undo);
   command.set_undo_id(42);
   command.set_type(commands::SessionCommand::PREPARE_UNDO);
@@ -1412,12 +1413,80 @@ TEST_F(SessionPlaybackTest, UndoRestoresTheInputsBeforeACandidateCommit) {
   command.set_type(commands::SessionCommand::UNDO);
   ASSERT_TRUE(client_->SendCommand(command, &output));
   client_peer().GetHistoryInputs(&history);
-  ASSERT_EQ(history.size(), 2);
-  EXPECT_EQ(history.front().key().key_code(), 'i');
-  EXPECT_FALSE(history.front().replay_after_undo());
-  EXPECT_EQ(history.back().key().special_key(), commands::KeyEvent::SPACE);
-  EXPECT_TRUE(history.back().replay_after_undo());
-  EXPECT_EQ(history.back().expected_replay_settings(), 41);
+  ASSERT_EQ(history.size(), 3);
+  EXPECT_EQ(history[0].key().key_code(), 'i');
+  EXPECT_EQ(history[1].key().special_key(), commands::KeyEvent::SPACE);
+  // A step of its own ends the replay as Undo left the edit.
+  EXPECT_EQ(history[2].command().type(),
+            commands::SessionCommand::RESTORE_UNDONE_EDIT);
+  std::string reading;
+  for (const auto& segment : undo.preedit().segment()) {
+    reading += segment.value();
+  }
+  EXPECT_FALSE(reading.empty());
+  EXPECT_EQ(history[2].command().restore_reading(), reading);
+  EXPECT_EQ(history[2].expected_replay_settings(), 41);
+}
+
+// Only the last commit's keys are kept. Undo of the one before it, or of one
+// typed with too many keys to replay, still shows its reading, and a lost
+// connection then ends the edit instead of restoring another text.
+TEST_F(SessionPlaybackTest, UndoWithoutItsWholeHistoryIsNeverReplayed) {
+  uint64_t id = 200;
+  commands::KeyEvent key;
+  key.set_key_code('i');
+  commands::Output output;
+  struct Case {
+    int keys;
+    bool of_last_commit;
+    bool replayed;
+  };
+  // The step Undo adds counts too: 510 keys are the most.
+  for (const Case& c : {Case{1, true, true}, Case{1, false, false},
+                        Case{510, true, true}, Case{511, true, false},
+                        Case{512, true, false}, Case{600, true, false}}) {
+    SCOPED_TRACE(::testing::Message() << c.keys << "/" << c.of_last_commit);
+    ASSERT_TRUE(SetupConnection(++id));
+    auto typed = Reading(id);
+    typed.set_replay_settings(41);
+    SetMockOutput(typed);
+    for (int i = 0; i < c.keys; ++i) ASSERT_TRUE(client_->SendKey(key, &output));
+
+    commands::Output commit;
+    commit.set_id(id);
+    commit.set_consumed(true);
+    commit.mutable_result()->set_type(commands::Result::STRING);
+    commit.mutable_result()->set_value("胃");
+    commit.mutable_result()->set_undo_id(42);
+    SetMockOutput(commit);
+    commands::KeyEvent enter;
+    enter.set_special_key(commands::KeyEvent::ENTER);
+    ASSERT_TRUE(client_->SendKey(enter, &output));
+
+    auto undone = Reading(id);
+    undone.set_replay_settings(41);
+    undone.mutable_deletion_range()->set_offset(-1);
+    undone.mutable_deletion_range()->set_length(1);
+    undone.set_undo_restored_reading(true);
+    SetMockOutput(undone);
+    commands::SessionCommand undo;
+    undo.set_type(commands::SessionCommand::UNDO);
+    undo.set_undo_id(c.of_last_commit ? 42 : 41);
+    ASSERT_TRUE(client_->SendCommand(undo, &output));
+    ASSERT_TRUE(output.has_preedit());
+
+    // The mock answers every replayed input as the session would.
+    auto restored = Reading(++id);
+    restored.set_replay_settings(41);
+    SetMockOutput(restored);
+    EXPECT_EQ(client_->SendKey(key, &output), c.replayed);
+    if (!c.replayed) {
+      EXPECT_EQ(output.error_code(), commands::Output::RESTORE_FAILED);
+    }
+    EXPECT_FALSE(output.has_result());
+    client_ = nullptr;
+    SetUp();
+  }
 }
 
 TEST_F(SessionPlaybackTest, ReplayMismatchProtectsTheMarkAndAllowsNewInput) {

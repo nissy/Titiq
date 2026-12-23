@@ -813,6 +813,33 @@
     ]
   },
   {
+    "name": "zenz_undo_after_committing_the_fix",
+    "description": "Undo of the committed 肩が痛い (four characters) restores its reading of six, and leaves the text before it. The reading can be converted, or committed and undone again.",
+    "requires": ["zenz"],
+    "config": {"zenz": true, "live_conversion": true},
+    "steps": [
+      {"type": "kyouha"},
+      {"wait_zenz": 15},
+      {"key": "Enter"},
+      {"check": {"text": "今日は", "marked": ""}, "label": "the commit before"},
+      {"type": "katagaitai"},
+      {"wait_zenz": 15},
+      {"check": {"zenz_reason": "zenz_live_fixed", "marked": "肩が痛い"}, "label": "Zenz's fix"},
+      {"key": "Enter"},
+      {"check": {"text": "今日は肩が痛い", "marked": ""}, "label": "the fix is committed"},
+      {"key": "Ctrl+Backspace"},
+      {"check": {"text": "今日はかたがいたい", "marked": "かたがいたい"}, "label": "its reading is restored"},
+      {"key": "Enter"},
+      {"check": {"text": "今日はかたがいたい", "marked": ""}, "label": "the reading is committed"},
+      {"key": "Ctrl+Backspace"},
+      {"check": {"text": "今日はかたがいたい", "marked": "かたがいたい"}, "label": "and undone by its own length"},
+      {"key": "Backspace"},
+      {"check": {"text": "今日はかたがいた", "marked": "かたがいた"}, "label": "only the reading is edited"},
+      {"key": "Enter"},
+      {"check": {"text": "今日はかたがいた", "marked": ""}, "label": "committed once"}
+    ]
+  },
+  {
     "name": "zenz_enter_while_checking_commits_the_checked_text",
     "description": "Enter while Zenz checks the live text (the previous display shown) waits for the check and commits the text it checked, not Mozc's text that was never shown; the keys typed right after Enter all arrive, after the commit. Skipped when the runtime assets are not staged.",
     "requires": ["zenz"],

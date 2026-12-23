@@ -584,7 +584,10 @@ class Session {
 
   void PushUndoContext(std::unique_ptr<ImeContext> before,
                        uint64_t learning_id = 0);
-  void PushDirectCommitUndoContext();
+  // Back to editing `reading`, the one shown or committed. The choices made
+  // in the live conversion apply again. Nothing changes outside a conversion.
+  static void ReturnToReading(absl::string_view reading, ImeContext* context);
+  bool RestoreUndoneEdit(commands::Command* command);
   bool PrepareUndo(mozc::commands::Command* command) const;
   std::optional<commands::DeletionRange> UndoRange(
       const commands::Input& input) const;
@@ -663,8 +666,16 @@ class Session {
                                     commands::Command* command);
   void CommitSourceTextDirectly(commands::Command* command);
   void CommitRawTextDirectly(commands::Command* command);
+  // What Undo restores after a commit without EngineConverter.
+  enum class DirectCommitUndo {
+    kNone,     // Nothing: the commit ends the Undo entries before it.
+    kReading,  // The reading (ReturnToReading), with no learning to revert.
+  };
+  // The Undo entry, the commit and the result that Undo measures belong
+  // together: a caller only chooses which Undo.
   void CommitStringDirectly(absl::string_view key, absl::string_view preedit,
-                            commands::Command* command, bool with_undo = false);
+                            commands::Command* command,
+                            DirectCommitUndo undo = DirectCommitUndo::kNone);
   // CommitStringDirectly for a commit with no text Undo that learned: holds
   // `learning_id` outside text Undo once the commit has ended the record
   // before. Nothing committed keeps it.

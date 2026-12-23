@@ -1,12 +1,17 @@
 // Copyright 2026 Titiq contributors.
 // SPDX-License-Identifier: BSD-3-Clause
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <string>
 #include <utility>
+#include <vector>
 
+#include "absl/strings/match.h"
+#include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
+#include "absl/time/clock.h"
 #include "absl/time/time.h"
 #include "base/version.h"
 #include "client/client.h"
@@ -22,14 +27,70 @@
 #include "protocol/config.pb.h"
 #include "session/session_handler.h"
 #include "session/session_handler_test_util.h"
+#include "session/zenz_live_corrector.h"
+#include "session/zenz_test_peer.h"
 #include "testing/gunit.h"
+#include "testing/test_peer.h"
 
 namespace mozc {
+
+// SessionHandler grants its test peers by name.
+class KeyMapManagerAccessorTestPeer : public testing::TestPeer<SessionHandler> {
+ public:
+  explicit KeyMapManagerAccessorTestPeer(SessionHandler& handler)
+      : testing::TestPeer<SessionHandler>(handler) {}
+
+  PEER_VARIABLE(session_map_);
+};
+
 namespace {
 
 using commands::Input;
 using commands::Output;
 using commands::SessionCommand;
+
+// Prefers 転機 to 天気, and agrees with everything else.
+class HomophoneScorer final : public session::ZenzClient {
+ public:
+  bool IsAvailable() const override { return true; }
+
+  session::ZenzLiveResponse Convert(
+      const session::ZenzLiveRequest& request) override {
+    constexpr absl::string_view kShown = "天気";
+    constexpr absl::string_view kFix = "転機";
+    session::ZenzLiveResponse response;
+    response.generation = request.generation;
+    response.key = request.key;
+    response.ok = request.verify;
+    const std::string& target = request.verify_target;
+    const size_t at = target.find(kShown);
+    const auto agree = [&](absl::string_view text) {
+      if (!text.empty()) Token(text, -0.1f, {{text, -0.1f}}, response);
+    };
+    if (at == std::string::npos) {
+      agree(target);
+    } else {
+      agree(absl::string_view(target).substr(0, at));
+      Token(kShown, -8.0f, {{kFix, -0.1f}, {kShown, -8.0f}}, response);
+      agree(absl::string_view(target).substr(at + kShown.size()));
+    }
+    Token("", -0.01f, {{"", -0.01f}}, response);
+    return response;
+  }
+
+ private:
+  static void Token(absl::string_view bytes, float logprob,
+                    std::vector<std::pair<absl::string_view, float>> top,
+                    session::ZenzLiveResponse& response) {
+    zenz::ZenzTokenInfo token;
+    token.bytes = std::string(bytes);
+    token.logprob = logprob;
+    for (const auto& [text, score] : top) {
+      token.top.push_back({std::string(text), score});
+    }
+    response.tokens.push_back(std::move(token));
+  }
+};
 
 // Never launch, contact or stop an installed converter.
 class LocalLauncher final : public client::ServerLauncherInterface {
@@ -68,9 +129,24 @@ class LocalServer final : public IPCClientFactoryInterface {
   int commits = 0;
   std::string letters;
   char expire_on = '\0';
+  // Gives every session, also one made by a reconnect, a HomophoneScorer.
+  bool corrects = false;
   commands::Context last_key_context;
 
  private:
+  void SetScorer(uint64_t id) {
+    if (!corrects || id == 0 || id == scored_) return;
+    auto* session = KeyMapManagerAccessorTestPeer(handler)
+                        .session_map_()
+                        ->MutableLookupWithoutInsert(id);
+    if (session == nullptr) return;
+    session::SessionTestPeer::SetScorer(**session,
+                                        std::make_unique<HomophoneScorer>());
+    scored_ = id;
+  }
+
+  uint64_t scored_ = 0;
+
   class Connection final : public IPCClientInterface {
    public:
     explicit Connection(LocalServer& server) : server_(server) {}
@@ -98,6 +174,7 @@ class LocalServer final : public IPCClientFactoryInterface {
           session::testing::DeleteSession(&server_.handler, input.id());
         }
       }
+      server_.SetScorer(input.id());
       if (!server_.handler.EvalCommand(&command)) return false;
       if (command.output().has_result()) ++server_.commits;
       return command.output().SerializeToString(response);
@@ -457,6 +534,313 @@ TEST_P(ClientReconnectTest, SpaceAfterUndoContinuesTheRestoredConversion) {
   Key("Enter");
   EXPECT_EQ(committed_, "きょうは");
   EXPECT_EQ(Frequency("きょうは", "きょうは"), 1);
+}
+
+// Text held while deleting is committed as it is shown, and Undo restores its
+// reading. Replaying the keys alone would show a conversion again.
+TEST_P(ClientReconnectTest, UndoThatRestoredAReadingSurvivesAReconnect) {
+  if (!live()) return;  // Without live conversion, the keys show the reading.
+  const std::string reading = "きょうはいいてん";
+  // What is pressed between Undo and the lost connection.
+  enum class After { kNothing, kLetter, kCommitAndUndo, kReconnect };
+  for (const After after : {After::kNothing, After::kLetter,
+                            After::kCommitAndUndo, After::kReconnect}) {
+    SCOPED_TRACE(static_cast<int>(after));
+    for (const char letter : std::string("kyouhaiitenki")) {
+      Key(std::string(1, letter));
+    }
+    Key("Backspace");
+    ASSERT_NE(Marked(), reading);
+    const auto commit_and_undo = [&] {
+      Key("Enter");
+      ASSERT_TRUE(out_.result().has_undo_id());
+      SessionCommand undo;
+      undo.set_type(SessionCommand::UNDO);
+      undo.set_undo_id(out_.result().undo_id());
+      ASSERT_TRUE(client_->SendCommand(undo, &out_));
+      ASSERT_TRUE(out_.has_deletion_range());
+      ASSERT_TRUE(out_.undo_restored_reading());
+      ASSERT_EQ(Marked(), reading);
+      committed_.clear();
+    };
+    ASSERT_NO_FATAL_FAILURE(commit_and_undo());
+
+    std::string expected = reading;
+    if (after == After::kLetter) {
+      Key("i");
+      expected += "い";
+    } else if (after == After::kCommitAndUndo) {
+      ASSERT_NO_FATAL_FAILURE(commit_and_undo());
+    } else if (after == After::kReconnect) {
+      ReconnectOn("i");
+      expected += "い";
+    }
+    EXPECT_EQ(Reading(), expected);
+    if (after == After::kNothing) {
+      ReconnectOn("Enter");
+      EXPECT_EQ(committed_, reading);
+    } else {
+      ReconnectOn("u");
+      EXPECT_EQ(Reading(), expected + "う");
+      EXPECT_TRUE(committed_.empty());
+      Key("Enter");
+    }
+    EXPECT_FALSE(out_.has_preedit());
+    committed_.clear();
+  }
+}
+
+// Commits 今日はいい転機, which Zenz corrected, with the real converter.
+class CorrectionReconnectTest : public ClientReconnectTest {
+ protected:
+  static constexpr absl::string_view kReading = "きょうはいいてんき";
+
+  void SetUp() override {
+    ClientReconnectTest::SetUp();
+    config::Config config = config::ConfigHandler::GetCopiedConfig();
+    config.set_use_zenz_live_correction(true);
+    ASSERT_TRUE(client_->SetConfig(config));
+    server_->corrects = true;
+    // Keys pressed under other settings are never replayed: start afresh.
+    Key("a");
+    Key("Enter");
+    committed_.clear();
+  }
+
+  void CommitCorrection() {
+    for (const char letter : std::string("kyouhaiitenki")) {
+      Key(std::string(1, letter));
+    }
+    // As the application does: ask again for as long as it is told to.
+    for (int i = 0;
+         i < 200 && out_.has_callback() && !absl::StrContains(Marked(), "転機");
+         ++i) {
+      absl::SleepFor(absl::Milliseconds(5));
+      last_callback_ = out_.callback().session_command();
+      const SessionCommand next = last_callback_;
+      ASSERT_TRUE(client_->SendCommand(next, &out_));
+    }
+    ASSERT_TRUE(absl::StrContains(Marked(), "転機")) << Marked();
+    const std::string before = committed_;
+    Key("Enter");
+    text_ = committed_.substr(before.size());
+    ASSERT_TRUE(absl::StrContains(text_, "転機")) << text_;
+    ASSERT_TRUE(out_.result().has_undo_id());
+    undo_id_ = out_.result().undo_id();
+  }
+
+  bool Send(SessionCommand::CommandType type) {
+    SessionCommand command;
+    command.set_type(type);
+    command.set_undo_id(undo_id_);
+    return client_->SendCommand(command, &out_);
+  }
+
+  void Undo() {
+    ASSERT_TRUE(Send(SessionCommand::UNDO));
+    ASSERT_TRUE(out_.has_deletion_range());
+    ASSERT_TRUE(out_.undo_restored_reading());
+    ASSERT_EQ(Marked(), kReading);
+    committed_.clear();
+  }
+
+  void ExpectNotLearned() {
+    EXPECT_FALSE(server_->history.Lookup(kReading, text_));
+    EXPECT_EQ(Frequency("てんき", "転機"), 0);
+  }
+
+  SessionCommand last_callback_;
+  std::string text_;
+  uint64_t undo_id_ = 0;
+};
+
+// The replayed keys and answers may show another text than the first time
+// (#489). What Undo restored does not depend on it.
+TEST_P(CorrectionReconnectTest, UndoSurvivesAReconnect) {
+  for (const bool type_on : {false, true}) {
+    SCOPED_TRACE(type_on);
+    ASSERT_NO_FATAL_FAILURE(CommitCorrection());
+    ASSERT_NO_FATAL_FAILURE(Undo());
+    if (type_on) {
+      ReconnectOn("u");
+      EXPECT_EQ(Reading(), absl::StrCat(kReading, "う"));
+      EXPECT_TRUE(committed_.empty());
+      Key("Enter");
+    } else {
+      ReconnectOn("Enter");
+      EXPECT_EQ(committed_, kReading);
+    }
+    EXPECT_FALSE(out_.has_preedit());
+    committed_.clear();
+  }
+}
+
+TEST_P(CorrectionReconnectTest, RestoredReadingConvertsAfterAReconnect) {
+  ASSERT_NO_FATAL_FAILURE(CommitCorrection());
+  ASSERT_NO_FATAL_FAILURE(Undo());
+  ReconnectOn("Space");
+  EXPECT_EQ(Reading(), kReading);
+  EXPECT_NE(Marked(), kReading);
+  EXPECT_TRUE(committed_.empty());
+  Key("Enter");
+  EXPECT_FALSE(committed_.empty());
+  EXPECT_FALSE(out_.has_preedit());
+}
+
+// The candidate chosen is committed once, or the edit ends uncommitted.
+TEST_P(CorrectionReconnectTest, CandidateChosenAfterUndoIsCommittedAtMostOnce) {
+  ASSERT_NO_FATAL_FAILURE(CommitCorrection());
+  ASSERT_NO_FATAL_FAILURE(Undo());
+  Key("Space");
+  Key("Space");
+  const std::string chosen = Marked();
+  if (GetParam().reconnect) {
+    ASSERT_TRUE(session::testing::DeleteSession(&server_->handler, out_.id()));
+  }
+  commands::KeyEvent enter;
+  enter.set_mode(commands::HIRAGANA);
+  enter.set_special_key(commands::KeyEvent::ENTER);
+  if (client_->SendKey(enter, &out_)) {
+    EXPECT_EQ(out_.result().value(), chosen);
+    EXPECT_EQ(server_->commits, visible_commits_ + 1);
+  } else {
+    EXPECT_TRUE(GetParam().reconnect);
+    EXPECT_EQ(out_.error_code(), Output::RESTORE_FAILED);
+    EXPECT_FALSE(out_.has_result());
+    EXPECT_EQ(server_->commits, visible_commits_);
+  }
+}
+
+// A new session knows nothing of the commit: the text stays as it is.
+TEST_P(CorrectionReconnectTest, ConnectionLostBeforeUndoKeepsTheCommit) {
+  if (!GetParam().reconnect) return;
+  for (const bool prepared : {false, true}) {
+    SCOPED_TRACE(prepared);
+    ASSERT_NO_FATAL_FAILURE(CommitCorrection());
+    if (prepared) {
+      ASSERT_TRUE(Send(SessionCommand::PREPARE_UNDO));
+      ASSERT_TRUE(out_.has_deletion_range());
+    }
+    ASSERT_TRUE(session::testing::DeleteSession(&server_->handler, out_.id()));
+    Send(SessionCommand::UNDO);
+    EXPECT_FALSE(out_.has_deletion_range());
+    EXPECT_FALSE(out_.has_preedit());
+    EXPECT_FALSE(out_.has_result());
+    EXPECT_EQ(server_->commits, visible_commits_);
+  }
+}
+
+TEST_P(CorrectionReconnectTest, LateAnswerAfterUndoChangesNothing) {
+  ASSERT_NO_FATAL_FAILURE(CommitCorrection());
+  ASSERT_EQ(last_callback_.type(), SessionCommand::APPLY_ZENZ_LIVE_CORRECTION);
+  ASSERT_NO_FATAL_FAILURE(Undo());
+  const SessionCommand late = last_callback_;
+  ASSERT_TRUE(client_->SendCommand(late, &out_));
+  EXPECT_FALSE(out_.has_result());
+  EXPECT_FALSE(out_.has_deletion_range());
+  // Neither the edit nor what the client expects of it changed.
+  ReconnectOn("u");
+  EXPECT_EQ(Reading(), absl::StrCat(kReading, "う"));
+}
+
+// The fix itself is never learned, whatever follows its commit. The commit
+// before keeps what it learned: the fix is the one Backspace speaks of.
+TEST_P(CorrectionReconnectTest, CorrectionIsNeverLearned) {
+  if (GetParam().reconnect) return;
+  enum class After { kBackspace, kRevert, kUndoAndKatakana, kUndoAndNextWord };
+  for (const After after : {After::kBackspace, After::kRevert,
+                            After::kUndoAndKatakana, After::kUndoAndNextWord}) {
+    SCOPED_TRACE(static_cast<int>(after));
+    for (const char letter : std::string("asa")) Key(std::string(1, letter));
+    Key("F7");
+    Key("Enter");
+    ASSERT_EQ(committed_, "アサ");
+    const int learned = Frequency("あさ", "アサ");
+    ASSERT_GT(learned, 0);
+    ASSERT_NO_FATAL_FAILURE(CommitCorrection());
+    if (after == After::kBackspace || after == After::kRevert) {
+      if (after == After::kBackspace) {
+        Key("Backspace");
+      } else {
+        SessionCommand revert;
+        revert.set_type(SessionCommand::REVERT);
+        client_->SendCommand(revert, &out_);
+      }
+      EXPECT_FALSE(out_.has_deletion_range());
+      Send(SessionCommand::UNDO);
+      EXPECT_FALSE(out_.has_deletion_range());
+    } else {
+      ASSERT_NO_FATAL_FAILURE(Undo());
+      if (after == After::kUndoAndKatakana) {
+        Key("F7");
+        Key("Enter");
+        EXPECT_EQ(committed_, "キョウハイイテンキ");
+      } else {
+        Key("Escape");
+        EXPECT_FALSE(out_.has_preedit());
+        for (const char letter : std::string("yoru")) {
+          Key(std::string(1, letter));
+        }
+        Key("Enter");
+        EXPECT_FALSE(committed_.empty());
+      }
+    }
+    EXPECT_EQ(Frequency("あさ", "アサ"), learned);
+    ExpectNotLearned();
+    committed_.clear();
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(LiveConversion, CorrectionReconnectTest,
+                         ::testing::Values(Scenario{true, false},
+                                           Scenario{true, true}),
+                         [](const auto& info) {
+                           return info.param.reconnect ? "Reconnect"
+                                                       : "Connected";
+                         });
+
+// A suggestion submitted by a click is committed directly too.
+TEST_P(ClientReconnectTest, UndoOfASubmittedSuggestionSurvivesAReconnect) {
+  if (!live()) return;
+  for (const char letter : std::string("kaigi")) Key(std::string(1, letter));
+  ASSERT_EQ(out_.candidate_window().category(), commands::SUGGESTION);
+  ASSERT_GT(out_.candidate_window().candidate_size(), 0);
+  const auto row = out_.candidate_window().candidate(0);
+  SessionCommand submit;
+  submit.set_type(SessionCommand::SUBMIT_CANDIDATE);
+  submit.set_candidate_category(commands::SUGGESTION);
+  submit.set_id(row.id());
+  submit.set_text(row.value());
+  ASSERT_TRUE(client_->SendCommand(submit, &out_));
+  ASSERT_EQ(out_.result().value(), row.value());
+  ++visible_commits_;
+  SessionCommand undo;
+  undo.set_type(SessionCommand::UNDO);
+  undo.set_undo_id(out_.result().undo_id());
+  ASSERT_TRUE(client_->SendCommand(undo, &out_));
+  ASSERT_TRUE(out_.undo_restored_reading());
+  ASSERT_EQ(Marked(), "かいぎ");
+
+  ReconnectOn("Enter");
+  EXPECT_EQ(committed_, "かいぎ");
+}
+
+// A setting changed after Undo may end the edit on a reconnect, but never
+// commits it.
+TEST_P(ClientReconnectTest, UndoThatCannotBeReplayedCommitsNothing) {
+  for (const char letter : std::string("kaigisitu"))
+    Key(std::string(1, letter));
+  Key("Enter");
+  ASSERT_TRUE(out_.result().has_undo_id());
+  SessionCommand undo;
+  undo.set_type(SessionCommand::UNDO);
+  undo.set_undo_id(out_.result().undo_id());
+  ASSERT_TRUE(client_->SendCommand(undo, &out_));
+  ASSERT_TRUE(out_.has_preedit());
+  config::Config config = config::ConfigHandler::GetCopiedConfig();
+  config.set_use_live_conversion(!live());
+  config::ConfigHandler::SetConfig(config);
+  MoveAfterChange();
 }
 
 TEST_P(ClientReconnectTest, ChangedLiveSettingCannotCommitDuringReplay) {

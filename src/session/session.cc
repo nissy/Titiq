@@ -1375,19 +1375,6 @@ void Session::PushUndoContext(std::unique_ptr<ImeContext> before,
   DCHECK_LE(undo_contexts_.size(), kMultipleUndoMaxSize);
 }
 
-void Session::PushDirectCommitUndoContext() {
-  // The client saw a held spelling, not the converter's hidden selection.
-  // Restore the editable reading and any explicit edits that still match.
-  auto before = std::make_unique<ImeContext>(*context_);
-  if (before->state() == ImeContext::CONVERSION) {
-    SetSessionState(ImeContext::COMPOSITION, before.get());
-    if (before->converter().IsActive()) {
-      before->mutable_converter()->CancelForLiveEditing();
-    }
-  }
-  PushUndoContext(std::move(before));
-}
-
 void Session::PopUndoContext() {
   if (!HasUndoContext()) {
     return;
@@ -1564,6 +1551,8 @@ struct Session::CommandPolicy {
       case C::UNDO:
       case C::RECONVERT_SELECTION_OR_INSERT_SPACE:
         return {LiveTextUse::kPreserve, InputHandling::kKeepShown};
+      case C::RESTORE_UNDONE_EDIT:
+        return {LiveTextUse::kPreserve, InputHandling::kOwnOutput};
 
       default:
         return {LiveTextUse::kLeave, InputHandling::kKeepShown};
@@ -1698,13 +1687,6 @@ void Session::FinishInput(commands::Command* command, InputHandling handling) {
     OutputShownWhileZenzChecks(command);
   }
   OutputSettledZenzCheckIfNone(command);
-  if (command->input().replay_after_undo() &&
-      command->input().has_expected_replay_settings()) {
-    // PopUndoContext leaves the selected conversion editable, even if the
-    // same spelling was first shown as an automatic live conversion.
-    ClearLiveConversionState();
-    command->mutable_output()->clear_live_conversion();
-  }
   MaybeSetUndoStatus(command, committed);
   // A composition-mode notification updates the menu. The Mac does not
   // apply its preedit to the editor.
@@ -1833,6 +1815,8 @@ bool Session::ExecuteSessionCommand(commands::Command* command) {
       return ConvertReverse(command);
     case C::UNDO:
       return Undo(command);
+    case C::RESTORE_UNDONE_EDIT:
+      return RestoreUndoneEdit(command);
     case C::RESET_CONTEXT:
       return ResetContext(command);
     case C::MOVE_CURSOR:
@@ -3946,6 +3930,29 @@ bool Session::Undo(commands::Command* command) {
     *command->mutable_output()->mutable_deletion_range() = *range;
   }
 
+  Output(command);
+  command->mutable_output()->set_undo_restored_reading(context_->state() ==
+                                                       ImeContext::COMPOSITION);
+  return true;
+}
+
+bool Session::RestoreUndoneEdit(commands::Command* command) {
+  // Only the client's replay asks for this, after the keys of the edit.
+  if (!command->input().has_expected_replay_settings() ||
+      !(context_->state() &
+        (ImeContext::COMPOSITION | ImeContext::CONVERSION))) {
+    return DoNothing(command);
+  }
+  command->mutable_output()->set_consumed(true);
+  // As in Undo: a replayed cancel must not teach the next commit.
+  ClearPendingRerankedPreeditCommitAfterConvertCancel();
+  // PopUndoContext leaves the edit without a live conversion or a check, even
+  // if the same spelling was first shown as an automatic live conversion.
+  ClearLiveConversionState();
+  if (command->input().command().has_restore_reading()) {
+    ReturnToReading(command->input().command().restore_reading(),
+                    context_.get());
+  }
   Output(command);
   return true;
 }
@@ -6333,29 +6340,27 @@ bool Session::PrepareLiveChoiceForLearning(absl::string_view shown) {
 }
 
 bool Session::CommitDisplayedCorrection(commands::Command* command) {
+  std::string reading;
+  std::string value;
   if (auto shown = TakeLiveTextUntilRedraw()) {
-    PushDirectCommitUndoContext();
-    ClearLiveConversionState();
-    CommitStringDirectly(shown->reading, shown->value, command,
-                         /*with_undo=*/true);
-    // Undo removes exactly the committed spelling, which can be shorter
-    // than its reading. There is no converter learning to revert.
-    *context_->mutable_output() = command->output();
-    return true;
-  }
-  const ZenzLiveShown* const fix = VisibleZenzFix();
-  if (fix == nullptr) {
-    return false;
-  }
-
-  if (PrepareLiveChoiceForLearning(fix->value)) {
-    return CommitNotTriggeringZeroQuerySuggest(command);
+    reading = std::move(shown->reading);
+    value = std::move(shown->value);
+  } else {
+    const ZenzLiveShown* const fix = VisibleZenzFix();
+    if (fix == nullptr) {
+      return false;
+    }
+    if (PrepareLiveChoiceForLearning(fix->value)) {
+      return CommitNotTriggeringZeroQuerySuggest(command);
+    }
+    reading = fix->key;
+    value = fix->value;
   }
 
-  const std::string key = fix->key;
-  const std::string value = fix->value;
+  // The converter may not be able to write this text, so Undo cannot always
+  // restore it as a conversion. The reading can be edited in any case.
   ClearLiveConversionState();
-  CommitStringDirectly(key, value, command);
+  CommitStringDirectly(reading, value, command, DirectCommitUndo::kReading);
   return true;
 }
 
@@ -6608,6 +6613,26 @@ bool Session::TryCandidateShortcut(commands::Command* command) {
   ClearPendingRerankedPreeditCommitAfterConvertCancel();
   Output(command);
   return true;
+}
+
+void Session::ReturnToReading(const absl::string_view reading,
+                              ImeContext* context) {
+  if (context->state() != ImeContext::CONVERSION) {
+    return;
+  }
+  SetSessionState(ImeContext::COMPOSITION, context);
+  if (context->converter().IsActive()) {
+    context->mutable_converter()->CancelForLiveEditing();
+  }
+  // A final n that was committed as ん stays ん: a vowel typed next does not
+  // take it, as in ResumeConversionForTyping. One shown as n is still open.
+  if (!reading.ends_with("ん") && !reading.ends_with("ン")) {
+    return;
+  }
+  if (auto resolved = ResolveLoneTrailingN(context->composer(),
+                                           /*after_conversion=*/true)) {
+    *context->mutable_composer() = std::move(*resolved);
+  }
 }
 
 void Session::ResumeConversionForTyping() {
@@ -7023,9 +7048,8 @@ bool Session::CommitInternal(commands::Command* command,
 }
 
 // The caller chooses the text and learning target before the composition
-// changes. Converter commits save the result for Undo. A direct commit
-// normally has no text to restore. CommitDisplayedCorrection can keep the
-// reading for Undo if it committed the text held until redraw.
+// changes. Converter commits save the result for Undo. A direct commit saves
+// its own only if Undo restores its reading (CommitStringDirectly).
 bool Session::FinishCommit(commands::Command* command, CommitScope scope,
                            bool trigger_zero_query_suggest) {
   if (scope != CommitScope::kPrefix || !context_->converter().IsActive()) {
@@ -7418,12 +7442,18 @@ void Session::CommitRawTextDirectly(commands::Command* command) {
 
 void Session::CommitStringDirectly(absl::string_view key,
                                    absl::string_view preedit,
-                                   commands::Command* command, bool with_undo) {
+                                   commands::Command* command,
+                                   const DirectCommitUndo undo) {
   if (key.empty() || preedit.empty()) {
     return;
   }
 
-  if (!with_undo) {
+  if (undo == DirectCommitUndo::kReading) {
+    // The copy keeps the previous commit's result, for an Undo of that one.
+    auto before = std::make_unique<ImeContext>(*context_);
+    ReturnToReading(key, before.get());
+    PushUndoContext(std::move(before));
+  } else {
     // A new direct result has no Undo entry. The leftover record from a
     // previous edit cannot describe this newly inserted text.
     ClearUndoContext();
@@ -7438,6 +7468,11 @@ void Session::CommitStringDirectly(absl::string_view key,
   result->mutable_value()->append(preedit);
   FinishCommit(command, CommitScope::kDirect,
                context_->GetRequest().zero_query_suggestion());
+  if (undo == DirectCommitUndo::kReading) {
+    // Undo removes exactly the committed spelling, which can be shorter
+    // than its reading.
+    *context_->mutable_output() = command->output();
+  }
 }
 
 void Session::CommitDirectlyHoldingLearning(absl::string_view key,

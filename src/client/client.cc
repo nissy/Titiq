@@ -359,9 +359,7 @@ void Client::PushHistory(const commands::Input &input,
       if (undo_history_ && undo_history_->id == command.undo_id()) {
         history_inputs_ = std::move(undo_history_->inputs);
         undo_history_.reset();
-        if (!history_inputs_.empty()) {
-          history_inputs_.back().set_replay_after_undo(true);
-        }
+        AddUndoneEditToHistory(output);
       } else {
         ResetHistory();
       }
@@ -411,6 +409,27 @@ void Client::PushHistory(const commands::Input &input,
           output.replay_settings());
     }
   }
+}
+
+void Client::AddUndoneEditToHistory(const commands::Output& undone) {
+  if (history_inputs_.empty()) return;
+  // A step of its own, not a mark on the last input: that input can be a
+  // callback, which a new session rejects as stale without reading a mark.
+  commands::Input restore;
+  restore.set_type(commands::Input::SEND_COMMAND);
+  restore.mutable_command()->set_type(
+      commands::SessionCommand::RESTORE_UNDONE_EDIT);
+  if (undone.undo_restored_reading()) {
+    std::string* reading = restore.mutable_command()->mutable_restore_reading();
+    for (const auto& segment : undone.preedit().segment()) {
+      reading->append(segment.value());
+    }
+  }
+  const commands::Input& last = history_inputs_.back();
+  if (last.has_expected_replay_settings()) {
+    restore.set_expected_replay_settings(last.expected_replay_settings());
+  }
+  history_inputs_.push_back(std::move(restore));
 }
 
 void Client::ResetHistory() {
