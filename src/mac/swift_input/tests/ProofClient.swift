@@ -68,11 +68,18 @@ final class ProofClient: NSObject {
     var answeredRange: ((NSRange) -> NSRange?)?
     // The text it returns instead of the document's, if set.
     var answeredText: String?
+    // A read it answers with no text and the range {0, 0}, as Chrome does
+    // for a mark it shows but cannot read (#435).
+    var withholds: ((NSRange) -> Bool)?
 
     @objc(stringFromRange:actualRange:)
     func read(_ range: NSRange, actualRange: NSRangePointer?) -> String? {
         reads.append(range)
         onRead?()
+        if withholds?(range) == true {
+            actualRange?.pointee = NSRange(location: 0, length: 0)
+            return nil
+        }
         let reported = reportedDocument ?? document
         guard range.length <= limit, NSMaxRange(range) <= reported.utf16.count else { return nil }
         guard let answered = answeredRange.map({ $0(range) }) ?? range else {
