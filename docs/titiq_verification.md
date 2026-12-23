@@ -240,8 +240,9 @@ Look at the PNGs as well as the result line.
 `tools/check.zsh` includes the [full run](#run-it). When splitting it for
 safety, use `tools/check.zsh --no-verify` for the other stages.
 
-This section describes the defaults. Use the [PR checklist](#pull-request-checklist)
-for the split run with Swift input.
+Its verify stage runs `verify.zsh --swift-input`, the same input as the
+[PR checklist](#pull-request-checklist). Run `verify.zsh` without it by hand
+to check the legacy controller.
 
 It checks [Swift input boundaries](#swift-input-tests) and the launch
 boundary (`tools/check_launch.zsh`, below), checks [state ownership](#swift-and-session-state-ownership), runs SwiftLint
