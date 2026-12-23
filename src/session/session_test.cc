@@ -40,6 +40,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <random>
 #include <string>
 #include <thread>
 #include <tuple>
@@ -26402,6 +26403,530 @@ TEST_F(SessionTest, UndoAfterHeldLiveSuggestionCommitRestoresComposition) {
   }
 }
 
+// Undo after committing the text a correction (Zenz's fix) shows (#485).
+class UndoOfShownFixTest : public SessionTest {
+ protected:
+  using C = commands::SessionCommand;
+
+  void SetUp() override {
+    SessionTest::SetUp();
+    converter_ = CreateEngineConverterMock(&engine_);
+    session_ = std::make_unique<Session>(engine_);
+    SetCustomKeymapForSession(
+        "status\tkey\tcommand\n"
+        "Precomposition\tCtrl Backspace\tUndo\n"
+        "Precomposition\tBackspace\tRevert\n"
+        "Composition\tEnter\tCommit\n"
+        "Composition\tSpace\tConvert\n"
+        "Conversion\tEnter\tCommit\n"
+        "Conversion\tEscape\tCancel\n"
+        "Conversion\tSpace\tConvertNext\n"
+        "Conversion\tShift Down\tCommitOnlyFirstSegment\n"
+        "Conversion\tCtrl 0\tInsertHalfSpace\n"
+        "Conversion\tCtrl 9\tInsertFullSpace\n"
+        "Conversion\tCtrl 8\tIMEOff\n",
+        session_.get());
+    InitSessionToPrecomposition(session_.get());
+    config::Config config = session_->context().GetConfig();
+    config.set_use_live_conversion(true);
+    config.set_live_conversion_min_key_length(1);
+    config.set_use_zenz_live_correction(false);
+    config.set_use_auto_conversion(false);
+    config.set_use_direct_commit(true);
+    config.set_direct_commit_key(config::Config::DIRECT_COMMIT_KUTEN);
+    config.set_preserve_learning_on_commit_undo(false);
+    session_->SetConfig(config);
+    commands::Capability capability;
+    capability.set_text_deletion(commands::Capability::DELETE_PRECEDING_TEXT);
+    session_->set_client_capability(capability);
+    EXPECT_CALL(*converter_, StartConversion(_, _))
+        .WillRepeatedly(
+            [](const ConversionRequest& request, Segments* segments) {
+              *segments =
+                  OneSegment(request.key(), absl::StrCat("亜", request.key()));
+              return true;
+            });
+  }
+
+  void TearDown() override {
+    session_.reset();
+    SessionTest::TearDown();
+  }
+
+  // Types `keys`, read as `reading`, and shows `value` as the fix.
+  void ShowFix(absl::string_view keys, absl::string_view reading,
+               absl::string_view value) {
+    InsertCharacterChars(keys, session_.get(), &command_);
+    SessionTestPeer peer(*session_);
+    ASSERT_TRUE(peer.live_conversion_active_());
+    auto& fix = peer.take_zenz_fix();
+    fix.key = std::string(reading);
+    fix.mozc.value = peer.live_conversion_value_();
+    fix.value = std::string(value);
+    ASSERT_NE(peer.VisibleZenzFix(), nullptr);
+  }
+
+  void CommitFix(absl::string_view keys, absl::string_view reading,
+                 absl::string_view value) {
+    ASSERT_NO_FATAL_FAILURE(ShowFix(keys, reading, value));
+    ASSERT_TRUE(SendKey("Enter", session_.get(), &command_));
+    ASSERT_EQ(command_.output().result().value(), value);
+    ASSERT_EQ(command_.output().result().key(), reading);
+    ASSERT_FALSE(command_.output().has_preedit());
+  }
+
+  // As the Mac does: a preview, then Undo of the same commit.
+  void UndoCommit(int length, absl::string_view reading) {
+    ASSERT_TRUE(command_.output().result().has_undo_id());
+    const uint64_t id = command_.output().result().undo_id();
+    for (const auto type : {C::PREPARE_UNDO, C::UNDO}) {
+      SCOPED_TRACE(type);
+      ASSERT_TRUE(SendUndoWithId(type, id, session_.get(), &command_));
+      ASSERT_TRUE(command_.output().has_deletion_range());
+      EXPECT_EQ(command_.output().deletion_range().offset(), -length);
+      EXPECT_EQ(command_.output().deletion_range().length(), length);
+      EXPECT_FALSE(command_.output().has_result());
+      EXPECT_EQ(GetComposition(command_), reading);
+    }
+    EXPECT_TRUE(command_.output().undo_restored_reading());
+    EXPECT_FALSE(command_.output().live_conversion());
+    EXPECT_EQ(session_->context().state(), ImeContext::COMPOSITION);
+  }
+
+  MockEngine engine_;
+  std::shared_ptr<MockConverter> converter_;
+  std::unique_ptr<Session> session_;
+  commands::Command command_;
+};
+
+TEST_F(UndoOfShownFixTest, RestoresTheReadingAndRemovesTheSpelling) {
+  // Shorter and longer than the reading, and outside the BMP: the range
+  // counts the characters committed.
+  const std::pair<const char*, int> values[] = {
+      {"愛", 1}, {"𠮷野家", 3}, {"愛うえおかき", 6}};
+  for (const auto& [value, length] : values) {
+    SCOPED_TRACE(value);
+    CommitFix("aiu", "あいう", value);
+    UndoCommit(length, "あいう");
+    // The reading is an ordinary composition again.
+    ASSERT_TRUE(SendKey("Enter", session_.get(), &command_));
+    EXPECT_EQ(command_.output().result().value(), "あいう");
+  }
+}
+
+TEST_F(UndoOfShownFixTest, RestoredReadingCanBeTypedOnOrConverted) {
+  CommitFix("aiu", "あいう", "愛う");
+  UndoCommit(2, "あいう");
+  InsertCharacterChars("e", session_.get(), &command_);
+  EXPECT_EQ(GetComposition(command_), "亜あいうえ");
+  EXPECT_FALSE(command_.output().has_result());
+
+  ASSERT_TRUE(SendCommand(C::REVERT, session_.get(), &command_));
+  CommitFix("aiu", "あいう", "愛う");
+  UndoCommit(2, "あいう");
+  ASSERT_TRUE(SendKey("Space", session_.get(), &command_));
+  EXPECT_EQ(GetComposition(command_), "亜あいう");
+  EXPECT_FALSE(command_.output().has_result());
+}
+
+// Typing the next word ends text Undo of the commit before, as after an
+// ordinary commit. Its result cannot be measured for the fix's Undo either.
+TEST_F(UndoOfShownFixTest, UndoDoesNotReachTheCommitBeforeTyping) {
+  const std::pair<const char*, const char*> before[] = {{"aiueo", "愛うえお"},
+                                                        {"a", "亜"}};
+  for (const auto& [keys, value] : before) {
+    SCOPED_TRACE(value);
+    SessionTestPeer peer(*session_);
+    const bool longer = std::string(keys) == "aiueo";
+    CommitFix(keys, longer ? "あいうえお" : "あ", value);
+    CommitFix("ai", "あい", "愛い");
+    ASSERT_EQ(peer.undo_contexts_().size(), 1);
+    UndoCommit(2, "あい");
+    ASSERT_TRUE(SendCommand(C::UNDO, session_.get(), &command_));
+    EXPECT_FALSE(command_.output().has_deletion_range());
+    EXPECT_EQ(session_->context().state(), ImeContext::COMPOSITION);
+    EXPECT_EQ(session_->context().composer().GetStringForPreedit(), "あい");
+    ASSERT_TRUE(SendCommand(C::RESET_CONTEXT, session_.get(), &command_));
+  }
+}
+
+// With no edit between them, as after a partial commit, each commit is
+// undone by its own length and with its own learning only.
+TEST_F(UndoOfShownFixTest, EachCommitIsUndoneByItsOwnLengthAndLearning) {
+  for (const bool preserve : {false, true}) {
+    SCOPED_TRACE(preserve);
+    config::Config config = session_->context().GetConfig();
+    config.set_preserve_learning_on_commit_undo(preserve);
+    session_->SetConfig(config);
+    SessionTestPeer peer(*session_);
+    ShowFix("ai", "あい", "愛");
+    // The commit before: five characters, which learned something.
+    peer.PushUndoContext(std::make_unique<ImeContext>(session_->context()),
+                         kMockLearningId);
+    commands::Result* result =
+        peer.context_()->mutable_output()->mutable_result();
+    result->set_type(commands::Result::STRING);
+    result->set_value("愛うえおか");
+    EXPECT_CALL(*converter_, RevertConversion(_, _)).Times(0);
+    ASSERT_TRUE(SendKey("Enter", session_.get(), &command_));
+    ASSERT_EQ(command_.output().result().value(), "愛");
+    ASSERT_EQ(peer.undo_contexts_().size(), 2);
+    UndoCommit(1, "あい");
+    ASSERT_EQ(peer.undo_contexts_().size(), 1);
+    EXPECT_EQ(peer.undo_contexts_().back().learning_id, kMockLearningId);
+    ASSERT_EQ(session_->context().output().result().value(), "愛うえおか");
+    ASSERT_TRUE(SendCommand(C::RESET_CONTEXT, session_.get(), &command_));
+  }
+}
+
+// Every way of committing the fix follows an ordinary commit's rule.
+TEST_F(UndoOfShownFixTest, OtherCommitsOfTheFix) {
+  ShowFix("aiu", "あいう", "愛う");
+  ASSERT_TRUE(SendKey("Shift Down", session_.get(), &command_));
+  ASSERT_EQ(command_.output().result().value(), "愛う");
+  UndoCommit(2, "あいう");
+  ASSERT_TRUE(SendCommand(C::REVERT, session_.get(), &command_));
+
+  // Ctrl+Backspace asks the client for Undo instead of going to the app.
+  CommitFix("aiu", "あいう", "愛う");
+  ASSERT_TRUE(SendKey("Ctrl Backspace", session_.get(), &command_));
+  EXPECT_TRUE(command_.output().consumed());
+  EXPECT_EQ(command_.output().callback().session_command().type(), C::UNDO);
+  ASSERT_TRUE(SendCommand(C::RESET_CONTEXT, session_.get(), &command_));
+
+  // Turning the IME off keeps only this commit, until it is turned on.
+  SessionTestPeer peer(*session_);
+  CommitFix("aiueo", "あいうえお", "愛うえお");
+  ShowFix("aiu", "あいう", "愛う");
+  ASSERT_TRUE(SendKey("Ctrl 8", session_.get(), &command_));
+  EXPECT_EQ(command_.output().result().value(), "愛う");
+  EXPECT_EQ(session_->context().state(), ImeContext::DIRECT);
+  EXPECT_EQ(peer.undo_contexts_().size(), 1);
+  ASSERT_TRUE(SendCommand(C::TURN_ON_IME, session_.get(), &command_));
+  EXPECT_TRUE(peer.undo_contexts_().empty());
+}
+
+// Text added by the same key would be left behind by Undo.
+TEST_F(UndoOfShownFixTest, CommitsThatAddTextHaveNoUndo) {
+  SessionTestPeer peer(*session_);
+  const std::pair<const char*, const char*> spaces[] = {{"Ctrl 0", "愛う "},
+                                                        {"Ctrl 9", "愛う　"}};
+  for (const auto& [key, value] : spaces) {
+    SCOPED_TRACE(key);
+    ShowFix("aiu", "あいう", "愛う");
+    ASSERT_TRUE(SendKey(key, session_.get(), &command_));
+    EXPECT_EQ(command_.output().result().value(), value);
+    EXPECT_FALSE(command_.output().result().has_undo_id());
+    EXPECT_TRUE(peer.undo_contexts_().empty());
+  }
+  ShowFix("aiu", "あいう", "愛う");
+  InsertCharacterString("。", ".", session_.get(), &command_);
+  EXPECT_EQ(command_.output().result().value(), "愛う。");
+  EXPECT_FALSE(command_.output().result().has_undo_id());
+  EXPECT_TRUE(peer.undo_contexts_().empty());
+}
+
+TEST_F(UndoOfShownFixTest, MovedCaretEndsUndo) {
+  SessionTestPeer peer(*session_);
+  // The caret may have left the commit.
+  CommitFix("aiu", "あいう", "愛う");
+  const uint64_t id = command_.output().result().undo_id();
+  for (const int revision : {1, 2}) {
+    SetSendCommandCommand(revision == 1 ? C::STOP_KEY_TOGGLING : C::UNDO,
+                          &command_);
+    command_.mutable_input()->mutable_context()->set_revision(revision);
+    if (revision == 2) {
+      command_.mutable_input()->mutable_command()->set_undo_id(id);
+    }
+    session_->SendCommand(&command_);
+  }
+  EXPECT_FALSE(command_.output().has_deletion_range());
+  EXPECT_TRUE(peer.undo_contexts_().empty());
+}
+
+TEST_F(UndoOfShownFixTest, ClientWithoutDeletionKeepsTheCommit) {
+  session_->set_client_capability(commands::Capability());
+  CommitFix("aiu", "あいう", "愛う");
+  ASSERT_TRUE(SendUndoWithId(C::UNDO, command_.output().result().undo_id(),
+                             session_.get(), &command_));
+  EXPECT_FALSE(command_.output().has_deletion_range());
+  EXPECT_FALSE(command_.output().has_preedit());
+  EXPECT_EQ(session_->context().state(), ImeContext::PRECOMPOSITION);
+}
+
+// Undo of the text needs no learning: it works where nothing is recorded.
+// This is the session alone: the Mac keeps no Undo for a private commit, so
+// Ctrl+Backspace right after it is expected to do nothing there.
+TEST_F(UndoOfShownFixTest, IncognitoCommitCanBeUndone) {
+  config::Config config = session_->context().GetConfig();
+  config.set_incognito_mode(true);
+  session_->SetConfig(config);
+  EXPECT_CALL(*converter_, FinishConversion(_, _)).Times(0);
+  EXPECT_CALL(*converter_, RevertConversion(_, _)).Times(0);
+  CommitFix("aiu", "あいう", "愛う");
+  EXPECT_TRUE(command_.output().private_input());
+  UndoCommit(2, "あいう");
+  EXPECT_TRUE(command_.output().private_input());
+}
+
+// ん committed from a final n does not take the vowel typed after Undo.
+TEST_F(UndoOfShownFixTest, FinalNStaysASyllable) {
+  CommitFix("ain", "あいん", "愛ん");
+  UndoCommit(2, "あいん");
+  InsertCharacterChars("a", session_.get(), &command_);
+  EXPECT_EQ(session_->context().composer().GetQueryForConversion(), "あいんあ");
+}
+
+// A choice Mozc cannot write together with the fix: the direct commit still
+// has its Undo, and the choice applies to the restored reading.
+TEST_F(UndoOfShownFixTest, ChoiceThatMozcCannotWriteWithTheFix) {
+  EXPECT_CALL(*converter_, StartConversion(_, _))
+      .WillRepeatedly([](const ConversionRequest& request, Segments* segments) {
+        segments->clear_conversion_segments();
+        Segment* first = segments->add_segment();
+        first->set_key("あ");
+        AddCandidate("あ", "亜", first);
+        AddCandidate("あ", "阿", first);
+        if (request.key() != "あ") {
+          const std::string rest(request.key().substr(strlen("あ")));
+          Segment* second = segments->add_segment();
+          second->set_key(rest);
+          AddCandidate(rest, "居", second);
+        }
+        return true;
+      });
+  EXPECT_CALL(*converter_, FocusSegmentValue(_, 0, 1))
+      .WillRepeatedly(Return(true));
+  EXPECT_CALL(*converter_, StartConversionWithSurfacePrefix(_, _, _, _))
+      .WillRepeatedly(Return(false));
+  InsertCharacterChars("a", session_.get(), &command_);
+  ASSERT_TRUE(SendKey("Space", session_.get(), &command_));
+  ASSERT_TRUE(SendKey("Space", session_.get(), &command_));
+  ASSERT_EQ(GetComposition(command_), "阿");
+  CommitFix("i", "あい", "阿伊");
+  UndoCommit(2, "あい");
+  EXPECT_TRUE(session_->context().converter().HasLiveChoices());
+  InsertCharacterChars("u", session_.get(), &command_);
+  EXPECT_EQ(GetComposition(command_), "阿居");
+}
+
+// Undo counts code points, also for characters made of several of them.
+TEST_F(UndoOfShownFixTest, CharactersOfSeveralCodePoints) {
+  for (const std::string value :
+       {"👨‍👩‍👧", "❤️", "👍🏽", "🇯🇵", "か\u3099", "葛\U000E0100"}) {
+    SCOPED_TRACE(value);
+    CommitFix("aiu", "あいう", value);
+    UndoCommit(Util::CharsLen(value), "あいう");
+    ASSERT_TRUE(SendCommand(C::RESET_CONTEXT, session_.get(), &command_));
+  }
+}
+
+// The restored reading follows the keys of an ordinary composition.
+TEST_F(UndoOfShownFixTest, KeysOnTheRestoredReading) {
+  struct Case {
+    const char* key;
+    const char* shown;
+    const char* committed;
+  };
+  const Case cases[] = {
+      {"Backspace", "あい", ""}, {"Escape", "", ""},    {"F7", "アイウ", ""},
+      {"Enter", "", "あいう"},   {".", "", "あいう。"},
+  };
+  for (const Case& c : cases) {
+    SCOPED_TRACE(c.key);
+    config::Config config = session_->context().GetConfig();
+    config.set_custom_keymap_table(
+        absl::StrCat(config.custom_keymap_table(),
+                     "Composition\tBackspace\tBackspace\n"
+                     "Composition\tEscape\tCancel\n"
+                     "Composition\tF7\tConvertToFullKatakana\n"));
+    session_->SetConfig(config);
+    session_->SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(config));
+    CommitFix("aiu", "あいう", "愛う");
+    UndoCommit(2, "あいう");
+    EXPECT_CALL(*converter_, RevertConversion(_, _)).Times(0);
+    if (absl::string_view(c.key) == ".") {
+      InsertCharacterString("。", ".", session_.get(), &command_);
+    } else {
+      ASSERT_TRUE(SendKey(c.key, session_.get(), &command_));
+    }
+    EXPECT_FALSE(command_.output().has_deletion_range());
+    EXPECT_EQ(command_.output().result().value(), c.committed);
+    if (absl::string_view(c.key) != "F7") {
+      EXPECT_EQ(GetComposition(command_), c.shown);
+    }
+    ASSERT_TRUE(SendCommand(C::RESET_CONTEXT, session_.get(), &command_));
+  }
+}
+
+// An ID identifies one commit, once.
+TEST_F(UndoOfShownFixTest, StaleAndRepeatedUndoChangeNothing) {
+  CommitFix("aiu", "あいう", "愛う");
+  const uint64_t first = command_.output().result().undo_id();
+  CommitFix("aiu", "あいう", "愛う");
+  const uint64_t second = command_.output().result().undo_id();
+  ASSERT_NE(first, second);
+  ASSERT_TRUE(SendUndoWithId(C::UNDO, first, session_.get(), &command_));
+  EXPECT_FALSE(command_.output().has_deletion_range());
+  EXPECT_EQ(session_->context().state(), ImeContext::PRECOMPOSITION);
+  ASSERT_TRUE(SendUndoWithId(C::UNDO, second, session_.get(), &command_));
+  EXPECT_EQ(command_.output().deletion_range().length(), 2);
+  ASSERT_TRUE(SendUndoWithId(C::UNDO, second, session_.get(), &command_));
+  EXPECT_FALSE(command_.output().has_deletion_range());
+  EXPECT_EQ(session_->context().composer().GetStringForPreedit(), "あいう");
+}
+
+// Undo alone does not turn the fix down: the user may want it again.
+TEST_F(UndoOfShownFixTest, UndoTurnsNothingDown) {
+  engine::ZenzRejectionStore& store = engine::ZenzRejectionStore::Instance();
+  store.Clear();
+  const engine::ZenzChange change{"あ", "亜", "愛"};
+  ShowFix("aiu", "あいう", "愛う");
+  SessionTestPeer peer(*session_);
+  peer.zenz_fix().mozc.changes.push_back({change, 0, strlen("あ")});
+  ASSERT_TRUE(SendKey("Enter", session_.get(), &command_));
+  UndoCommit(2, "あいう");
+  EXPECT_FALSE(store.Contains(change));
+  EXPECT_FALSE(peer.zenz_rejection_reverted_().has_value());
+  store.Clear();
+}
+
+TEST_F(UndoOfShownFixTest, SettingsChangedBeforeUndoKeepTheCommit) {
+  CommitFix("aiu", "あいう", "愛う");
+  const uint64_t id = command_.output().result().undo_id();
+  config::Config config = session_->context().GetConfig();
+  config.set_use_live_conversion(false);
+  session_->SetConfig(config);
+  ASSERT_TRUE(SendUndoWithId(C::UNDO, id, session_.get(), &command_));
+  EXPECT_FALSE(command_.output().has_deletion_range());
+  EXPECT_FALSE(command_.output().has_preedit());
+}
+
+// The commit before put the caret inside its brackets. Only the fix's own
+// place counts for its Undo.
+TEST_F(UndoOfShownFixTest, CaretOfTheCommitBeforeDoesNotMoveTheRange) {
+  ShowFix("ai", "あい", "愛");
+  SessionTestPeer peer(*session_);
+  peer.PushUndoContext(std::make_unique<ImeContext>(session_->context()),
+                       kMockLearningId);
+  commands::Result* result =
+      peer.context_()->mutable_output()->mutable_result();
+  result->set_type(commands::Result::STRING);
+  result->set_value("「」");
+  result->set_cursor_offset(-1);
+  ASSERT_TRUE(SendKey("Enter", session_.get(), &command_));
+  ASSERT_EQ(command_.output().result().value(), "愛");
+  UndoCommit(1, "あい");
+}
+
+// Committing a fix the user had turned down lifts that. Undo turns it down
+// again, a preview does not, and nothing returns after everything was cleared.
+TEST_F(UndoOfShownFixTest, UndoTakesBackWhatTheCommitDecided) {
+  engine::ZenzRejectionStore& store = engine::ZenzRejectionStore::Instance();
+  const engine::ZenzChange change{"あ", "亜", "愛"};
+  for (const bool clear : {false, true}) {
+    SCOPED_TRACE(clear);
+    store.Clear();
+    store.Record({change});
+    ASSERT_TRUE(store.Contains(change));
+    ShowFix("aiu", "あいう", "愛う");
+    SessionTestPeer peer(*session_);
+    peer.zenz_rejection_withheld_().push_back(
+        {"愛う", {{change, 0, strlen("あ")}}});
+    ASSERT_TRUE(SendKey("Enter", session_.get(), &command_));
+    ASSERT_EQ(command_.output().result().value(), "愛う");
+    EXPECT_FALSE(store.Contains(change));
+    const uint64_t id = command_.output().result().undo_id();
+    ASSERT_TRUE(SendUndoWithId(C::PREPARE_UNDO, id, session_.get(), &command_));
+    EXPECT_FALSE(store.Contains(change));
+    if (clear) store.Clear();
+    ASSERT_TRUE(SendUndoWithId(C::UNDO, id, session_.get(), &command_));
+    EXPECT_EQ(command_.output().deletion_range().length(), 2);
+    EXPECT_EQ(GetComposition(command_), "あいう");
+    EXPECT_EQ(store.Contains(change), !clear);
+    ASSERT_TRUE(SendCommand(C::RESET_CONTEXT, session_.get(), &command_));
+  }
+  store.Clear();
+}
+
+// Undo gives the reading back, so MS-IME's second press edits it. After an
+// ordinary commit it returns from the conversion to the reading instead.
+TEST_F(UndoOfShownFixTest, SecondCtrlBackspace) {
+  for (const auto& [keymap, shown] :
+       {std::pair(config::Config::MACOS, "あいう"),
+        std::pair(config::Config::MSIME, "あい")}) {
+    SCOPED_TRACE(shown);
+    config::Config config = session_->context().GetConfig();
+    config.set_session_keymap(keymap);
+    session_->SetConfig(config);
+    session_->SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(config));
+    CommitFix("aiu", "あいう", "愛う");
+    const uint64_t id = command_.output().result().undo_id();
+    ASSERT_TRUE(SendKey("Ctrl Backspace", session_.get(), &command_));
+    ASSERT_EQ(command_.output().callback().session_command().type(), C::UNDO);
+    ASSERT_TRUE(SendUndoWithId(C::UNDO, id, session_.get(), &command_));
+    ASSERT_EQ(command_.output().deletion_range().length(), 2);
+    ASSERT_EQ(GetComposition(command_), "あいう");
+    ASSERT_TRUE(SendKey("Ctrl Backspace", session_.get(), &command_));
+    EXPECT_FALSE(command_.output().has_deletion_range());
+    EXPECT_FALSE(command_.output().has_result());
+    EXPECT_FALSE(command_.output().has_callback());
+    EXPECT_EQ(session_->context().composer().GetStringForPreedit(), shown);
+    ASSERT_TRUE(SendCommand(C::RESET_CONTEXT, session_.get(), &command_));
+  }
+}
+
+// Replaying a conversion left by Escape must not make committing the restored
+// reading a choice against that conversion: Undo had ended that already.
+TEST_F(UndoOfShownFixTest, ReplayForgetsACanceledConversion) {
+  InsertCharacterChars("aiu", session_.get(), &command_);
+  ASSERT_TRUE(SendKey("Space", session_.get(), &command_));
+  ASSERT_TRUE(SendKey("Escape", session_.get(), &command_));
+  SessionTestPeer peer(*session_);
+  ASSERT_TRUE(peer.pending_reranked_preedit_commit_after_convert_cancel_());
+  SetSendCommandCommand(C::RESTORE_UNDONE_EDIT, &command_);
+  command_.mutable_input()->mutable_command()->set_restore_reading("あいう");
+  command_.mutable_input()->set_expected_replay_settings(1);
+  ASSERT_TRUE(session_->SendCommand(&command_));
+  EXPECT_EQ(GetComposition(command_), "あいう");
+  EXPECT_FALSE(peer.pending_reranked_preedit_commit_after_convert_cancel_());
+}
+
+// Replaying the keys shows the live text. The last step puts back what Undo
+// left, even right after a callback that a new session rejects as stale.
+TEST_F(UndoOfShownFixTest, ReplayEndsInTheUndoneEdit) {
+  for (const bool reading : {true, false}) {
+    SCOPED_TRACE(reading);
+    InsertCharacterChars("ain", session_.get(), &command_);
+    ASSERT_EQ(session_->context().state(), ImeContext::CONVERSION);
+    const std::string shown = GetComposition(command_);
+    C callback;
+    callback.set_type(C::APPLY_ZENZ_LIVE_CORRECTION);
+    callback.set_live_conversion_generation(12345);
+    ASSERT_TRUE(SendZenzSessionCallback(session_.get(), callback, &command_));
+
+    SetSendCommandCommand(C::RESTORE_UNDONE_EDIT, &command_);
+    if (reading) {
+      command_.mutable_input()->mutable_command()->set_restore_reading(
+          "あいん");
+    }
+    // Only a replay may ask for it.
+    commands::Command direct = command_;
+    ASSERT_TRUE(session_->SendCommand(&direct));
+    EXPECT_EQ(GetComposition(direct), shown);
+    EXPECT_EQ(session_->context().state(), ImeContext::CONVERSION);
+
+    command_.mutable_input()->set_expected_replay_settings(1);
+    ASSERT_TRUE(session_->SendCommand(&command_));
+    EXPECT_FALSE(command_.output().has_result());
+    EXPECT_FALSE(command_.output().live_conversion());
+    EXPECT_EQ(GetComposition(command_), reading ? "あいん" : shown);
+    EXPECT_EQ(session_->context().state(),
+              reading ? ImeContext::COMPOSITION : ImeContext::CONVERSION);
+    ASSERT_TRUE(SendCommand(C::RESET_CONTEXT, session_.get(), &command_));
+  }
+}
+
 // Without Zenz, the display held for deletion is the same.
 TEST_F(SessionTest, LiveDisplayHeldForDeletionWithoutZenz) {
   MockEngine engine;
@@ -26458,6 +26983,110 @@ TEST_F(SessionTest, LiveDisplayHeldForDeletionWithoutZenz) {
 
 
 namespace mozc::session {
+
+// Many orders of typing, committing (with a fix or without) and Undo, with the
+// real converter, against the text an application would have: Undo only ever
+// removes the whole of the last commit, and shows the text it removed again.
+class UndoSequenceTest : public TypingCorrectionRegressionTest {};
+
+TEST_F(UndoSequenceTest, UndoRemovesOnlyTheLastCommit) {
+  using C = commands::SessionCommand;
+  config_.set_session_keymap(config::Config::MACOS);
+  config_.set_use_live_conversion(true);
+  config_.set_live_conversion_min_key_length(1);
+  config_.set_use_zenz_live_correction(false);
+  const char* const words[] = {"a",    "hon",      "katagaitai", "kyouha",
+                               "desu", "iitenkin", "shi",        "n"};
+  const char* const fixes[] = {"愛", "𠮷野家で", "肩が痛い",
+                               "👨‍👩‍👧と", "ほん"};
+  int fixed = 0;
+  int undone_fixes = 0;
+  int undone_others = 0;
+  for (uint32_t seed = 1; seed <= 150; ++seed) {
+    std::mt19937 random(seed);
+    Session session(*engine_);
+    session.SetConfig(config_);
+    InitSessionToPrecomposition(&session);
+    commands::Capability capability;
+    capability.set_text_deletion(commands::Capability::DELETE_PRECEDING_TEXT);
+    session.set_client_capability(capability);
+    SessionTestPeer peer(session);
+
+    std::string document;
+    // The last commit that Undo may take back, and the reading of a fix.
+    std::string last;
+    std::string last_reading;
+    std::string trace = absl::StrCat("seed ", seed, ":");
+    for (int step = 0; step < 25; ++step) {
+      const uint32_t action = random() % 9;
+      std::string reading;
+      if (action <= 3) {
+        const char* word = words[random() % std::size(words)];
+        absl::StrAppend(&trace, " ", word);
+        InsertCharacterChars(word, &session, &command_);
+      } else if (action == 4 || action == 5) {
+        if (action == 4 && peer.live_conversion_active_() &&
+            session.context().state() == ImeContext::CONVERSION) {
+          auto& fix = peer.take_zenz_fix();
+          fix.key = peer.live_conversion_key_();
+          fix.mozc.value = peer.live_conversion_value_();
+          fix.value = fixes[random() % std::size(fixes)];
+          if (peer.VisibleZenzFix() != nullptr) {
+            reading = fix.key;
+            ++fixed;
+          }
+        }
+        absl::StrAppend(&trace, reading.empty() ? " Enter" : " Fix+Enter");
+        ASSERT_TRUE(SendKey("Enter", &session, &command_)) << trace;
+      } else if (action == 6) {
+        absl::StrAppend(&trace, " Undo");
+        ASSERT_TRUE(SendCommand(C::UNDO, &session, &command_)) << trace;
+      } else {
+        // Without a composition these keys go to the application.
+        if (session.context().state() == ImeContext::PRECOMPOSITION) continue;
+        const char* const key = action == 7 ? "Backspace" : "Space";
+        absl::StrAppend(&trace, " ", key);
+        ASSERT_TRUE(SendKey(key, &session, &command_)) << trace;
+      }
+      SCOPED_TRACE(trace);
+      const commands::Output& output = command_.output();
+      if (output.has_deletion_range()) {
+        ASSERT_EQ(action, 6);
+        const int length = output.deletion_range().length();
+        ASSERT_EQ(output.deletion_range().offset(), -length);
+        ASSERT_FALSE(last.empty());
+        ASSERT_EQ(length, Util::CharsLen(last));
+        ASSERT_TRUE(document.ends_with(last));
+        document.resize(document.size() - last.size());
+        ASSERT_FALSE(output.has_result());
+        ASSERT_FALSE(GetComposition(command_).empty());
+        if (last_reading.empty()) {
+          ++undone_others;
+        } else {
+          ++undone_fixes;
+          ASSERT_TRUE(output.undo_restored_reading());
+          ASSERT_EQ(session.context().composer().GetQueryForConversion(),
+                    last_reading);
+        }
+        last.clear();
+        last_reading.clear();
+      }
+      if (output.has_result()) {
+        document += output.result().value();
+        last = output.result().value();
+        last_reading = reading;
+        if (!reading.empty()) {
+          ASSERT_TRUE(output.result().has_undo_id());
+          ASSERT_FALSE(output.has_preedit());
+        }
+      }
+    }
+  }
+  // The orders did reach what they are for.
+  EXPECT_GT(fixed, 50);
+  EXPECT_GT(undone_fixes, 10);
+  EXPECT_GT(undone_others, 10);
+}
 
 // The history never joins the end of a sentence to what was typed after it,
 // and conversion (Space) never offers what the history predicts.

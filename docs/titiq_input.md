@@ -76,7 +76,7 @@ for the named Session tests. Tests marked Mac are in
 | G · Conversion restored by undo | Type, revise, Enter | Keep · Resume editing the restored choice in live mode. Learn the revised text once. | `KeepChoiceWhenTypingAfterUndo` |
 | Correction pending or shown | Type, Space or Enter | Keep · A late reply cannot replace a manual choice or cause a second commit. | `ZenzCheckStateByOperationTable`, `ZenzLiveSpaceOnTheFixOpensItsCandidates` |
 | Correction still visible after disabling it | Enter or direct punctuation | Keep · Commit the visible spelling until the app receives a new display. | `ZenzCheckDroppedWhenTheSettingIsTurnedOff` |
-| Partial or direct commit | Commit a segment or type configured punctuation | Keep · Undo restores a segment. A direct commit has no text Undo; its learning follows the rule of a commit by Enter (#330). | `UndoForMultipleSegments`, `LiveChoiceLearningAtDirectCommit`, `ExplicitLearningCancelRollsBackLearningOutsideUndo`, `PunctuationCommitFollowsTheRuleOfEnter` |
+| Partial or direct commit | Commit a segment or type configured punctuation | Keep · Undo restores a segment. A direct commit has no text Undo, except the shown text of a correction or of a held display (#485); its learning follows the rule of a commit by Enter (#330). | `UndoForMultipleSegments`, `LiveChoiceLearningAtDirectCommit`, `ExplicitLearningCancelRollsBackLearningOutsideUndo`, `PunctuationCommitFollowsTheRuleOfEnter` |
 
 When picking a number makes a neighboring number change from `2` to `２`,
 live typing or deleting a new suffix leaves the untouched number as `２`.
@@ -414,6 +414,7 @@ even if the previous key changed the script or moved a segment.
 | A key or command after the client changed its context revision (a key or a click that went to the application, a tool's text) | The caret may have left what Titiq committed. | Before acting, end text Undo and Backspace's learning revert, as the client's own Undo ends. A probe (`TEST_SEND_KEY`, `PREPARE_UNDO`, `GET_STATUS`) answers as if they had ended and changes nothing. No revision, or the first one seen, changes nothing (#328). | `ClientRevisionChangeEndsUndoAndLearning`, `ClientRevisionChangeEndsTextUndo`, Swift `onlyInputOutsideTitiqSeparatesTheNextWord` |
 | With no mark, a key after the application moved the caret or made a selection without a key or a click that reached Titiq (Cmd+V, a menu, a drag; Swift) | The selection read for the key is not where Titiq's last write left the caret. | Advance the context revision before the first request, with the result of the row above. The same after a commit with no Undo, and after text typed since was deleted. A selection that cannot be read, protection and a caret back at the same place change nothing (#415). | Swift `aMovedCaretEndsWhatDeleteCouldRevert`, `aProbeAlreadyCarriesTheNewRevision`, `anOvertakenWriteLeavesNoPlace` |
 | Explicitly cancel the last learning | Leave the committed text and its text Undo intact. | Cancel only the reversible learning actually created by the commit. Seeing the same text before the next key does not put its learning back. A later text Undo cannot cancel it a second time. | `ExplicitLearningCancellationDoesNotRelearnUnchangedText`, `ExplicitCancelLastLearningKeepsTextUndo`, `CancelOnlyNewPreferencesWithoutUsingText` |
+| Undo after committing a shown correction | Restore the reading and remove exactly the committed characters. Without a correction, Undo restores the conversion instead: Mozc may not be able to write the corrected text. So the next Esc clears the restored reading, where it first returns a restored conversion to its reading; and with the MS-IME keymap a second Ctrl+Backspace deletes the last character of the reading, where it first returns a restored conversion to its reading. A space or punctuation committed by the same key leaves no text Undo. | The correction itself learns nothing. Leave the learning of the commit before alone. If a manual choice was learned with it, the ordinary commit's Undo applies. | `UndoOfShownFixTest` (`SecondCtrlBackspace`), `CorrectionReconnectTest`, `LiveChoiceLearningAtDirectCommit` |
 | Undo and edit | A directly submitted suggestion returns to the reading. Enter after selection restores the selected spelling. | Replace only the committed range. Invalidate earlier callbacks. | `UndoAfterHeldLiveSuggestionCommitRestoresComposition`, `KeepChoiceWhenTypingAfterUndo`, LiveEditor `undo_after_candidate_edit` |
 
 ### Finishing a composition on Mac
@@ -647,7 +648,7 @@ See [the two live modes](../src/mac/swift_input/tests/SeparateSelectionTests.swi
 | Before disconnection | Recovery before handling the next key | Regression tests |
 | --- | --- | --- |
 | A key committed the previous choice and started another word | Replay only the key starting the new word. A partial commit within a word does not start a new word. | `TypingAfterChoiceKeepsOnlyTheEditableText`, `PendingRomanJoinsTheNextVowel` |
-| Undo restored an edit | Restore the input preceding that commit and clear live conversion as Undo did. Keep private text out of the undo backup. | `UndoRestoresTheChoiceWithoutReplayingTheCommit`, `SpaceAfterUndoContinuesTheRestoredConversion` |
+| Undo restored an edit | Replay the input preceding that commit, then restore the edit as Undo left it in a step of its own (`RESTORE_UNDONE_EDIT`): the reading if Undo showed the reading, otherwise the conversion. Keep private text out of the undo backup. | `UndoRestoresTheChoiceWithoutReplayingTheCommit`, `SpaceAfterUndoContinuesTheRestoredConversion`, `UndoThatRestoredAReadingSurvivesAReconnect`, `ReplayEndsInTheUndoneEdit`, `UndoWithoutItsWholeHistoryIsNeverReplayed` |
 | Settings or candidate rows changed | Reject changed settings before interpreting a key. Do not repeat a commit, deletion or pin. Compare spelling, reading, segmentation and cursor before continuing. | `ChangedLiveSettingCannotCommitDuringReplay`, `ReplayCannotHideTheNextCandidate`, `PlaybackCannotCommitWhenAKeyChangesMeaning` |
 | Reconstruction failed | Discard the partial session. Mac finishes the existing mark in the same field and can retry a new character once. A changed selection, input protection or a newer edit takes precedence. | `LostSessionDuringPlaybackStopsBeforeRetry`, Mac `FailedReplay*` |
 | The app edited the mark during recovery | Read the current text at the recorded start of the edit. A reported mark may point at the caret. Verify the selection and mark again after reading. | Mac `FailedReplayKeepsTextChangedInsideTheApplicationsMark` |
@@ -963,8 +964,9 @@ Start in [session.cc](../src/session/session.cc).
   `ShownLiveConversionText` captures the displayed spelling and reading.
   `CommitDisplayedCorrection` and `MaybeCommitLivePunctuation` use
   `PrepareLiveChoiceForLearning` to distinguish a manual choice from a fix.
-  `FinishCommit` updates the session and output for full, prefix and direct
-  commits. In the [Objective-C++ controller](../src/mac/mozc_imk_input_controller.mm),
+  `CommitStringDirectly` keeps the Undo entry, the direct commit and the
+  result that Undo measures together. `FinishCommit` updates the session and
+  output for full, prefix and direct commits. In the [Objective-C++ controller](../src/mac/mozc_imk_input_controller.mm),
   `ReportsMarkAtEnd` identifies a possible caret report
   at commit and undo. A mark that moves to another span cannot authorize
   undo. A previously verified caret can lie inside the expanded reading.

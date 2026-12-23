@@ -486,6 +486,11 @@ message SessionCommand {
     // session or learning. Only after replacing the text, send UNDO with
     // the same ID. Abandoning a preview needs no cancellation.
     PREPARE_UNDO = 36;
+
+    // The last step of replaying the keys of an edit that UNDO had restored:
+    // the keys alone show it as it was typed, not as UNDO left it. Only for
+    // a replay (Input.expected_replay_settings).
+    RESTORE_UNDONE_EDIT = 37;
   }
   required CommandType type = 1;
 
@@ -554,6 +559,10 @@ message SessionCommand {
   // CONVERT_REVERSE: edit the selection literally until the user asks to
   // convert it. Other clients still expect candidates in the first reply.
   optional bool defer_reconversion = 20;
+
+  // RESTORE_UNDONE_EDIT: the reading that UNDO showed, if it left the
+  // reading to edit (Output.undo_restored_reading).
+  optional string restore_reading = 21;
 }
 
 message Context {
@@ -1366,8 +1375,10 @@ message Input {
   // Present only when reconstructing a composition. Reject the operation
   // before interpreting it under a different key map or conversion policy.
   optional fixed64 expected_replay_settings = 21 [jstype = JS_STRING];
-  // Recreate the editing state reached by Undo, without replaying a commit.
-  optional bool replay_after_undo = 22 [default = false];
+  // Was replay_after_undo, a mark on the last replayed input. That input can
+  // be a stale callback, which changes nothing: see RESTORE_UNDONE_EDIT.
+  reserved 22;
+  reserved "replay_after_undo";
 
   reserved 16;  // deprecated check_spelling_request
 }
@@ -1663,6 +1674,9 @@ message Output {
   optional fixed64 replay_settings = 37 [jstype = JS_STRING];
   // A private edit must not be retained for a subsequent Undo.
   optional bool private_input = 38 [default = false];
+  // UNDO left the reading to edit, not a conversion. Replaying its keys can
+  // end in a conversion instead, for example with live conversion.
+  optional bool undo_restored_reading = 39 [default = false];
 
   reserved 19;  // Deprecated storage_entry
   reserved 20;  // Deprecated cloud_sync_status

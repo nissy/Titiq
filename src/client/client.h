@@ -243,6 +243,8 @@ class Client : public ClientInterface {
   bool RestoreFailed(commands::Output* output);
   void PushHistory(const commands::Input& input,
                    const commands::Output& output);
+  // Ends the replay of an edit that Undo restored as Undo left it.
+  void AddUndoneEditToHistory(const commands::Output& undone);
   void ResetHistory();
 
   // Execute |input| and check the version by seeing the

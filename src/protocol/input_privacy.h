@@ -18,6 +18,7 @@ inline bool CanDeclarePrivateInput(const Input& input) {
     case SessionCommand::RESUME_COMMAND_SEQUENCE:
     case SessionCommand::GET_STATUS:
     case SessionCommand::PREPARE_UNDO:
+    case SessionCommand::RESTORE_UNDONE_EDIT:
       return false;
     default:
       return true;
