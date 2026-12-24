@@ -33,6 +33,15 @@ bool IsValidField(absl::string_view field) {
          field.find_first_of("\t\r\n") == absl::string_view::npos;
 }
 
+std::string TemporaryPath(const std::string& path) { return path + ".tmp"; }
+
+// A file that cannot be removed, as in a folder that cannot be changed, may
+// still be emptied.
+bool EraseFile(const std::string& path) {
+  return FileUtil::UnlinkIfExists(path).ok() ||
+         FileUtil::SetContents(path, "").ok();
+}
+
 // The change of a segment's content word, when the segment changed only
 // there: what follows the content word (が of 方が) is the same on both
 // sides. Mozc's candidates say where their content word ends; one side's
@@ -258,10 +267,7 @@ bool ZenzRejectionStore::SaveLocked() {
     return true;
   }
   if (entries_.empty()) {
-    // A file that cannot be removed, as in a folder that cannot be changed,
-    // may still be emptied.
-    return FileUtil::UnlinkIfExists(path_).ok() ||
-           FileUtil::SetContents(path_, "").ok();
+    return EraseFile(path_);
   }
   std::string content;
   for (const auto& [change, revision] : entries_) {
@@ -272,7 +278,7 @@ bool ZenzRejectionStore::SaveLocked() {
         .append(change.zenz)
         .append("\n");
   }
-  const std::string temp = path_ + ".tmp";
+  const std::string temp = TemporaryPath(path_);
   if (!FileUtil::SetContents(temp, content).ok() ||
       !FileUtil::AtomicRename(temp, path_).ok()) {
     FileUtil::UnlinkOrLogError(temp);
@@ -464,7 +470,9 @@ bool ZenzRejectionStore::Clear() {
   entries_.clear();
   active_.clear();
   pending_.clear();
-  return SaveLocked();
+  // A save that was cut off may have left the temporary file.
+  const bool temp_erased = path_.empty() || EraseFile(TemporaryPath(path_));
+  return SaveLocked() && temp_erased;
 }
 
 }  // namespace mozc::engine

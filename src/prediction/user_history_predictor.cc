@@ -419,6 +419,7 @@ bool UserHistoryPredictor::ClearAllHistory() {
 }
 
 bool UserHistoryPredictor::ClearUnusedHistory() {
+  storage_.Wait();  // Until the file is read, nothing can be saved.
   storage_.Apply(history_operation::DeleteUnusedWords{});
   storage_.AsyncSave();
   // With nothing to delete, there is nothing to save, and no failure.

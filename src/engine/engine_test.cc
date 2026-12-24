@@ -47,6 +47,7 @@
 #include "base/config_file_stream.h"
 #include "base/file/temp_dir.h"
 #include "base/file_util.h"
+#include "base/stored_file.h"
 #include "base/thread.h"
 #include "config/character_form_manager.h"
 #include "config/config_handler.h"
@@ -587,6 +588,43 @@ TEST_F(ReplaceModulesTest, ClearUnusedFailsOnlyWithSomethingToDelete) {
 
   ASSERT_TRUE(engine_->ClearUserPrediction());
   EXPECT_TRUE(engine_->ClearUnusedUserPrediction());  // There is no file.
+}
+
+// The user presses the button right after the start of the server.
+TEST_F(ReplaceModulesTest, ClearUnusedWaitsForTheFirstReading) {
+  class SlowDisk : public StoredFileCalls {
+   public:
+    explicit SlowDisk(std::string path) : path_(std::move(path)) {
+      SetForUnitTest(this);
+    }
+    ~SlowDisk() override { SetForUnitTest(nullptr); }
+    int Open(const char* path, int flags, mode_t mode) override {
+      if (path_ == path) {
+        release.WaitForNotificationWithTimeout(absl::Seconds(5));
+      }
+      return StoredFileCalls::Open(path, flags, mode);
+    }
+    absl::Notification release;
+
+   private:
+    const std::string path_;
+  };
+  engine_.reset();
+  ASSERT_EQ(::chmod(path_.c_str(), 0), 0);
+  SlowDisk disk(path_);
+  engine_ =
+      Engine::CreateEngine(
+          Modules::Create(std::make_unique<testing::MockDataManager>()).value())
+          .value();
+  ASSERT_FALSE(disk.release.HasBeenNotified());
+  Thread responding([&disk] {
+    absl::SleepFor(absl::Milliseconds(200));
+    disk.release.Notify();
+  });
+  EXPECT_FALSE(engine_->ClearUnusedUserPrediction());
+  responding.Join();
+  ASSERT_EQ(::chmod(path_.c_str(), 0600), 0);
+  engine_.reset();
 }
 
 TEST_F(ReplaceModulesTest, KeepsAChangeMadeAfterTheSnapshotOfASave) {

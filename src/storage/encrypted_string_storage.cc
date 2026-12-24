@@ -172,6 +172,16 @@ bool EncryptedStringStorage::PutBrokenPasswordAside() {
   return true;
 }
 
+bool EncryptedStringStorage::EraseBrokenPassword() {
+  if (absl::Status s = RemoveStoredFile(PasswordManager::GetFileName());
+      !s.ok()) {
+    LOG(ERROR) << s;
+    return false;
+  }
+  password_state_ = StoredFileJudge::kMissing;
+  return true;
+}
+
 bool EncryptedStringStorage::Erase() {
   absl::MutexLock l(mutex_);
   ++changes_;
@@ -184,6 +194,19 @@ bool EncryptedStringStorage::Erase() {
       LOG(ERROR) << s;
       erased = false;
     }
+  }
+  // A broken password was only for what was erased. It is not left for the next
+  // start, which would keep a copy of it (#509). Only the second of two
+  // readings can tell that it is broken.
+  StoredFileJudge judge;
+  const auto read = [&judge] {
+    const PasswordManager::StoredPassword stored =
+        PasswordManager::ReadPassword();
+    return judge.Judge(stored.reading, !stored.password.empty());
+  };
+  if (read() == StoredFileJudge::kUnavailable &&
+      read() == StoredFileJudge::kBroken) {
+    erased &= EraseBrokenPassword();
   }
   return erased;
 }
@@ -235,14 +258,9 @@ bool EncryptedStringStorage::Save(absl::string_view input) {
 
   absl::MutexLock l(mutex_);
   if (erased_) {
-    // A broken password was only for what was erased: it is not kept (#509).
-    if (password_state_ == StoredFileJudge::kBroken) {
-      if (absl::Status s = RemoveStoredFile(PasswordManager::GetFileName());
-          !s.ok()) {
-        LOG(ERROR) << s;
-        return false;
-      }
-      password_state_ = StoredFileJudge::kMissing;
+    // It may not have been known to be broken when the file was erased.
+    if (password_state_ == StoredFileJudge::kBroken && !EraseBrokenPassword()) {
+      return false;
     }
   } else if (state_ != State::kLoaded && state_ != State::kMissing) {
     LOG(ERROR) << "Not saved: the current file is not loaded";

@@ -547,6 +547,23 @@ TEST(ZenzRejectionStoreTest, ClearReportsWhatIsLeftInTheFile) {
 }
 #endif  // !_WIN32
 
+// A save that was cut off leaves what it wrote.
+TEST(ZenzRejectionStoreTest, ClearRemovesTheTemporaryFile) {
+  absl::StatusOr<TempDirectory> made =
+      TempDirectory::Default().CreateTempDirectory();
+  ASSERT_TRUE(made.ok());
+  const std::string path = FileUtil::JoinPath(made->path(), "r.tsv");
+  const std::string temp = path + ".tmp";
+  ASSERT_TRUE(FileUtil::SetContents(temp, "かた\t方\t肩\n").ok());
+  ZenzRejectionStore store(path);
+  EXPECT_TRUE(store.Clear());
+  EXPECT_FALSE(FileUtil::FileExists(temp).ok());
+
+  ASSERT_TRUE(FileUtil::CreateDirectory(temp).ok());
+  EXPECT_FALSE(store.Clear());
+  ASSERT_TRUE(FileUtil::RemoveDirectory(temp).ok());
+}
+
 TEST(ZenzRejectionStoreTest, WriteFailureKeepsWhatIsInMemory) {
   absl::StatusOr<TempDirectory> made =
       TempDirectory::Default().CreateTempDirectory();

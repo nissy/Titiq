@@ -791,7 +791,9 @@ Client::ClearResult Client::Clear(commands::Input::CommandType type) {
   InitInput(&input);
   input.set_type(type);
   commands::Output output;
-  if (!Call(input, &output)) return ClearResult::kNoAnswer;
+  // The server fills the ID of every answer. Without one, the reply is empty:
+  // the server could not handle the request.
+  if (!Call(input, &output) || !output.has_id()) return ClearResult::kNoAnswer;
   return output.error_code() == commands::Output::SESSION_SUCCESS
              ? ClearResult::kCleared
              : ClearResult::kFailed;

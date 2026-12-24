@@ -798,6 +798,8 @@ TEST_F(ClientTest, ClearTellsAFailureFromNoAnswer) {
   reply.set_error_code(commands::Output::SESSION_FAILURE);
   SetMockOutput(reply);
   EXPECT_EQ(clear(), ClearResult::kFailed);
+  SetMockOutput(commands::Output());  // The server could not handle it.
+  EXPECT_EQ(clear(), ClearResult::kNoAnswer);
   client_factory_->SetConnection(false);
   EXPECT_EQ(clear(), ClearResult::kNoAnswer);
 }

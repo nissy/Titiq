@@ -85,8 +85,9 @@ class EncryptedStringStorage {
   bool Save(absl::string_view input);
 
   // Removes the file and what was kept of broken ones, with the copy of their
-  // password. Returns false if something is left. Even then the file is not
-  // read again, and the next Save() replaces it.
+  // password, and the password itself if it is broken. Returns false if
+  // something is left. Even then the file is not read again, and the next
+  // Save() replaces it.
   bool Erase();
   // Removes only what was kept of broken files.
   bool EraseBroken();
@@ -106,6 +107,7 @@ class EncryptedStringStorage {
   // Leaves a usable password in `password_` and in its file.
   bool PreparePassword() ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
   bool PutBrokenPasswordAside() ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
+  bool EraseBrokenPassword() ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
 
   const std::string filename_;
   absl::Mutex mutex_;
