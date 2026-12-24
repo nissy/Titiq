@@ -112,8 +112,8 @@ TEST_F(EngineConverterStressTest, ConvertToHalfWidthForRandomAsciiInput) {
           kInputStringLength, kTestCases[test].min, kTestCases[test].max);
 
       composer.InsertCharacterPreedit(input);
-      sconverter.ConvertToTransliteration(
-          composer, commands::Context::default_instance(),
+      sconverter.ConvertToTransliteration(composer,
+                                          commands::Context::default_instance(),
                                           transliteration::HALF_ASCII);
       sconverter.FillOutput(composer, &output);
 

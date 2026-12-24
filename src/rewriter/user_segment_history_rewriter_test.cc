@@ -978,11 +978,11 @@ TEST_F(UserSegmentHistoryRewriterTest, EndUnderProtectionWaitsForAnyWrite) {
 TEST_F(UserSegmentHistoryRewriterTest, LaterAutomaticCommitKeepsPreference) {
   auto rewriter = CreateUserSegmentHistoryRewriter();
   const auto owner = CreateConversionRequest();
-  const auto other = ConversionRequestBuilder(
-                         42, commands::Context::default_instance())
-                         .SetConfig(*config_)
-                         .SetRequest(*request_)
-                         .Build();
+  const auto other =
+      ConversionRequestBuilder(42, commands::Context::default_instance())
+          .SetConfig(*config_)
+          .SetRequest(*request_)
+          .Build();
   for (const bool reaffirm : {false, true}) {
     SCOPED_TRACE(reaffirm);
     rewriter->Clear();

@@ -156,7 +156,6 @@ class UserSegmentHistoryRewriter : public RewriterInterface {
   std::vector<Deletion> deletions_;
   const dictionary::PosMatcher* pos_matcher_;
   const dictionary::PosGroup* pos_group_;
-
 };
 
 }  // namespace mozc

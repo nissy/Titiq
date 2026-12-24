@@ -27010,8 +27010,8 @@ TEST_F(SessionTest, LiveDisplayHeldForDeletionWithoutZenz) {
   EXPECT_EQ(command.output().deletion_range().length(), 3);
   EXPECT_EQ(PreeditText(command), "かいぎし");
   EXPECT_EQ(session.context().state(), ImeContext::PRECOMPOSITION);
-  ASSERT_TRUE(SendUndoWithId(commands::SessionCommand::UNDO, id, &session,
-                             &command));
+  ASSERT_TRUE(
+      SendUndoWithId(commands::SessionCommand::UNDO, id, &session, &command));
   EXPECT_EQ(command.output().deletion_range().offset(), -3);
   EXPECT_EQ(command.output().deletion_range().length(), 3);
   EXPECT_FALSE(command.output().has_result());
@@ -27021,7 +27021,6 @@ TEST_F(SessionTest, LiveDisplayHeldForDeletionWithoutZenz) {
 
 }  // namespace session
 }  // namespace mozc
-
 
 namespace mozc::session {
 
@@ -30405,11 +30404,11 @@ class ProtectedRequestTest : public FirstConvertKeyTest {
   };
   void Watch(MockConverter& converter) {
     const auto see = [this](const char* name, const ConversionRequest& r) {
-      seen_.push_back(
-          {name, r.context().preceding_text(), r.learning_context_id(),
-           !r.options().without_side_effects,
-           r.config().history_learning_level() ==
-               config::Config::DEFAULT_HISTORY});
+      seen_.push_back({name, r.context().preceding_text(),
+                       r.learning_context_id(),
+                       !r.options().without_side_effects,
+                       r.config().history_learning_level() ==
+                           config::Config::DEFAULT_HISTORY});
     };
     const auto predictions = [] {
       Segments segments;
@@ -30454,9 +30453,8 @@ class ProtectedRequestTest : public FirstConvertKeyTest {
           *segments = predictions();
         });
     ON_CALL(converter, FinishConversion(_, _))
-        .WillByDefault([=](const ConversionRequest& r, Segments*) {
-          see("finish", r);
-        });
+        .WillByDefault(
+            [=](const ConversionRequest& r, Segments*) { see("finish", r); });
   }
   std::vector<Seen> seen_;
 };
@@ -30467,10 +30465,9 @@ TEST_F(ProtectedRequestTest, EveryOperationSendsTheContextOfTheEdit) {
       for (const Protection protection :
            {Protection::kNone, Protection::kPrivate, Protection::kPassword}) {
         if (!Exists(operation, protection, live)) continue;
-        SCOPED_TRACE(absl::StrCat("live=", live,
-                                  " operation=", static_cast<int>(operation),
-                                  " protection=",
-                                  static_cast<int>(protection)));
+        SCOPED_TRACE(absl::StrCat(
+            "live=", live, " operation=", static_cast<int>(operation),
+            " protection=", static_cast<int>(protection)));
         MockEngine engine;
         auto converter = CreateEngineConverterMock(&engine);
         Watch(*converter);
@@ -30509,8 +30506,8 @@ TEST_F(ProtectedRequestTest, PasswordDuringADelayedSequenceProtectsTheEdit) {
     for (const char* rest : {"SegmentWidthShrink", "Cancel|Convert"}) {
       for (const Resumed resumed :
            {Resumed::kPassword, Resumed::kOldPrivate, Resumed::kPlain}) {
-        SCOPED_TRACE(absl::StrCat("live=", live, " rest=", rest, " resumed=",
-                                  static_cast<int>(resumed)));
+        SCOPED_TRACE(absl::StrCat("live=", live, " rest=", rest,
+                                  " resumed=", static_cast<int>(resumed)));
         MockEngine engine;
         auto converter = CreateEngineConverterMock(&engine);
         Watch(*converter);
@@ -30575,10 +30572,9 @@ TEST_F(ProtectedRequestTest, ProtectedOperationsKeepTheWaitingUndo) {
       for (const Protection protection :
            {Protection::kNone, Protection::kPrivate, Protection::kPassword}) {
         if (!Exists(operation, protection, live)) continue;
-        SCOPED_TRACE(absl::StrCat("live=", live,
-                                  " operation=", static_cast<int>(operation),
-                                  " protection=",
-                                  static_cast<int>(protection)));
+        SCOPED_TRACE(absl::StrCat(
+            "live=", live, " operation=", static_cast<int>(operation),
+            " protection=", static_cast<int>(protection)));
         Clear();
         config_.set_use_live_conversion(live);
         Session session(*engine_);
@@ -30594,7 +30590,8 @@ TEST_F(ProtectedRequestTest, ProtectedOperationsKeepTheWaitingUndo) {
         const std::string key = Prepare(session, operation, context, "kyouha");
         ASSERT_TRUE(Key(session, key, context));
         // As a control, an ordinary field without the text undoes it all.
-        ExpectSegmentHistory("きょうは", value, protection != Protection::kNone);
+        ExpectSegmentHistory("きょうは", value,
+                             protection != Protection::kNone);
         if (protection != Protection::kPrivate) continue;
 
         // The prediction waits too: it comes back where the text is left.
@@ -30620,9 +30617,8 @@ TEST_F(ProtectedRequestTest, FieldEndUnderProtectionWaitsToUndoLearning) {
   enum class End { kRevision, kReset, kDestroy, kResetAndDestroy };
   config_.set_preserve_learning_on_commit_undo(false);
   for (const bool live : {false, true}) {
-    for (const Guard guard :
-         {Guard::kNone, Guard::kPrivate, Guard::kPassword, Guard::kIncognito,
-          Guard::kEarlierPrivate}) {
+    for (const Guard guard : {Guard::kNone, Guard::kPrivate, Guard::kPassword,
+                              Guard::kIncognito, Guard::kEarlierPrivate}) {
       for (const End end : {End::kRevision, End::kReset, End::kDestroy,
                             End::kResetAndDestroy}) {
         SCOPED_TRACE(absl::StrCat("live=", live,
@@ -30708,7 +30704,8 @@ TEST_F(ProtectedRequestTest, KindChangedWhileTypingKeepsWhatIsLeft) {
     const char* raw;
     const char* key;
   };
-  for (const Row& row : {Row{false, true, "k", "F10"}, {true, true, "k", "F10"},
+  for (const Row& row : {Row{false, true, "k", "F10"},
+                         {true, true, "k", "F10"},
                          {false, false, "ka", "F7"}}) {
     SCOPED_TRACE(absl::StrCat("live=", row.live, " key=", row.key));
     Clear();

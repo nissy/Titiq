@@ -181,8 +181,8 @@ TEST(ImeContextTest, CopyContext) {
     source.set_state(ImeContext::CONVERSION);
     source.mutable_composer()->InsertCharacter("a");
     source.mutable_composer()->InsertCharacter("n");
-    source.mutable_converter()->Convert(
-        source.composer(), commands::Context::default_instance());
+    source.mutable_converter()->Convert(source.composer(),
+                                        commands::Context::default_instance());
     constexpr absl::string_view kQuick = "早い";
     source.mutable_composer()->set_source_text(kQuick);
 
