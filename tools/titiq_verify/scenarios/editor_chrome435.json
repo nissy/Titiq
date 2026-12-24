@@ -1533,5 +1533,233 @@
     "label": "back"
    }
   ]
+ },
+ {
+  "name": "chrome504_word_after_absence.on",
+  "description": "#504 the word begun after a return is committed by Return and stays",
+  "config": {
+   "live_conversion": true,
+   "host": "length ended text place"
+  },
+  "steps": [
+   {
+    "insert": "x"
+   },
+   {
+    "type": "ka"
+   },
+   {
+    "check": {
+     "text": "xか"
+    },
+    "label": "typed"
+   },
+   {
+    "next_field": "application"
+   },
+   {
+    "type": "i"
+   },
+   {
+    "check": {
+     "text": "xかい"
+    },
+    "label": "back"
+   },
+   {
+    "key": "Enter"
+   },
+   {
+    "check": {
+     "text": "xかい",
+     "marked": ""
+    },
+    "label": "Enter"
+   },
+   {
+    "type": "u"
+   },
+   {
+    "check": {
+     "text": "xかいう"
+    },
+    "label": "next word"
+   },
+   {
+    "key": "Enter"
+   },
+   {
+    "check": {
+     "text": "xかいう",
+     "marked": ""
+    },
+    "label": "Enter again"
+   }
+  ]
+ },
+ {
+  "name": "chrome504_two_absences.on",
+  "description": "#504 each of two words left behind stays, and so does what follows",
+  "config": {
+   "live_conversion": true,
+   "host": "length ended text place"
+  },
+  "steps": [
+   {
+    "insert": "x"
+   },
+   {
+    "type": "ka"
+   },
+   {
+    "next_field": "application"
+   },
+   {
+    "type": "i"
+   },
+   {
+    "next_field": "application"
+   },
+   {
+    "type": "u"
+   },
+   {
+    "key": "Enter"
+   },
+   {
+    "check": {
+     "text": "xかいう",
+     "marked": ""
+    },
+    "label": "Enter"
+   },
+   {
+    "type": "o"
+   },
+   {
+    "key": "Enter"
+   },
+   {
+    "check": {
+     "text": "xかいうお",
+     "marked": ""
+    },
+    "label": "Enter again"
+   }
+  ]
+ },
+ {
+  "name": "chrome504_word_after_absence.off",
+  "description": "#504 the word begun after a return is committed by Return and stays",
+  "config": {
+   "live_conversion": false,
+   "host": "length ended text place"
+  },
+  "steps": [
+   {
+    "insert": "x"
+   },
+   {
+    "type": "ka"
+   },
+   {
+    "check": {
+     "text": "xか"
+    },
+    "label": "typed"
+   },
+   {
+    "next_field": "application"
+   },
+   {
+    "type": "i"
+   },
+   {
+    "check": {
+     "text": "xかい"
+    },
+    "label": "back"
+   },
+   {
+    "key": "Enter"
+   },
+   {
+    "check": {
+     "text": "xかい",
+     "marked": ""
+    },
+    "label": "Enter"
+   },
+   {
+    "type": "u"
+   },
+   {
+    "check": {
+     "text": "xかいう"
+    },
+    "label": "next word"
+   },
+   {
+    "key": "Enter"
+   },
+   {
+    "check": {
+     "text": "xかいう",
+     "marked": ""
+    },
+    "label": "Enter again"
+   }
+  ]
+ },
+ {
+  "name": "chrome504_two_absences.off",
+  "description": "#504 each of two words left behind stays, and so does what follows",
+  "config": {
+   "live_conversion": false,
+   "host": "length ended text place"
+  },
+  "steps": [
+   {
+    "insert": "x"
+   },
+   {
+    "type": "ka"
+   },
+   {
+    "next_field": "application"
+   },
+   {
+    "type": "i"
+   },
+   {
+    "next_field": "application"
+   },
+   {
+    "type": "u"
+   },
+   {
+    "key": "Enter"
+   },
+   {
+    "check": {
+     "text": "xかいう",
+     "marked": ""
+    },
+    "label": "Enter"
+   },
+   {
+    "type": "o"
+   },
+   {
+    "key": "Enter"
+   },
+   {
+    "check": {
+     "text": "xかいうお",
+     "marked": ""
+    },
+    "label": "Enter again"
+   }
+  ]
  }
 ]

@@ -640,14 +640,16 @@ static QAHostField *g_host_field;
   return text;
 }
 - (void)setMarkedText:(id)text selectionRange:(NSRange)r replacementRange:(NSRange)replacement {
-  const bool left = kept_mark_.location != NSNotFound, shown = caret_held_ && writes_ == 1;
+  const NSUInteger finished = kept_mark_.location;
   caret_held_ = NO;
   kept_mark_ = NSMakeRange(NSNotFound, 0);
   [page_ setMarkedText:text selectionRange:r replacementRange:replacement];
-  if (left) {
-    // The next word begins where the browser showed its caret.
-    copy_ = shown ? caret_.location : page_.markedRange.location;
-    writes_ = 0;
+  if (finished != NSNotFound) {
+    // The browser still reports the mark the page finished: a write without a
+    // place changes its length alone, so this word is reported from the old
+    // start, and the caret is the real one (#504).
+    copy_ = finished;
+    writes_ = 1;
   }
   ++writes_;
   lagging_ = NO;

@@ -76,6 +76,11 @@ extension Core {
             mark.place = .unknown(.once)
         }
         if plan.immediate?.unnamed != nil { mark.place = .unknown(.once) }
+        // The field goes on reporting the mark it finished, and so reports
+        // this one from there: known to be wrong from the start (#504).
+        if prior.mark == nil, case .noMark = plan.target, let leftover = facts.leftover {
+            mark.place = .unreliable(leftover.resized(to: text.utf16.count), .once)
+        }
         // Protection that ended since proves nothing about the same edit.
         if mark.range == nil, let old = prior.mark, old.version.edit == id || plan.held > 0 {
             mark.place = old.place.carried(to: text.utf16.count)

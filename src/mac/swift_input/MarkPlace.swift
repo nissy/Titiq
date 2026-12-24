@@ -6,7 +6,8 @@
 enum MarkPlace {
     case reported(DocumentRange)
     case unknown(Unplaced)
-    // The field contradicted its own report (MarkSight). Nothing it reports
+    // The field contradicted its own report (MarkSight), or still reported a
+    // mark it had finished when this one began (#504). Nothing it reports
     // is compared or named: a write goes over the mark it has, and a word
     // that must end is committed so once.
     case unreliable(ReportedSpan, Unplaced)
