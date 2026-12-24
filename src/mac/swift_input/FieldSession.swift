@@ -52,7 +52,10 @@ final class FieldSession {
     // Moving to another field keeps the mark of the one left, while it is
     // still there, and takes back the mark the target was left with.
     func change(leaving mark: Mark?, to target: Owner, live: Set<FieldID>) -> Mark? {
-        if let old = owner, live.contains(old.field), let mark { interrupted[old.field] = mark }
+        if let old = owner, live.contains(old.field), var mark {
+            mark.leave()
+            interrupted[old.field] = mark
+        }
         return interrupted.removeValue(forKey: target.field)
     }
 

@@ -36,6 +36,13 @@ struct RecoveryQuery: Sendable {
     let initialReport: ObservedRange
 }
 
+extension RecoveryQuery {
+    func scene(_ report: ObservedRange) -> MarkScene {
+        MarkScene(protection: protection, report: report, selection: selection, interrupted: interrupted,
+                  last: last, sight: .nothing)
+    }
+}
+
 // The text a recovery write replaces, as it was last read. The application
 // may change it after that check, so the write reads it again. This is kept
 // apart from the write target: an implicit mark replacement checks it too.
@@ -75,4 +82,5 @@ enum RecoveryResult: Sendable {
     case typing(TypingTarget)
     case unresolved
     case interrupted
+    case released
 }

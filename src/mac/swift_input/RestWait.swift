@@ -7,7 +7,7 @@ import TitiqSplitMark
 // application may have refused the first part and kept all of it.
 struct RestWait {
     var stopped = false
-    let mark: Mark?
+    var mark: Mark?
 }
 
 // The steps of a split's rest that could not be written with its first part.

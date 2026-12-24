@@ -9,7 +9,7 @@ import TitiqSplitMark
 struct Mark {
     let version: EditVersion
     let text: String
-    var range: DocumentRange?
+    var place: MarkPlace
     enum Continuity { case unknown, tracked(tail: Int?, previous: Set<Int>), interrupted }
     var continuity = Continuity.unknown
     let protection: Protection
@@ -17,28 +17,55 @@ struct Mark {
     let styling: MarkStyle
     var anchored: Bool
     var undo: UndoEvidence?
+    // Where the field reported this mark as its text was last read and found
+    // to be ours. Some fields (TextEdit after an undo) report another start
+    // than the mark's own: while that start stays, the mark did not move (#499).
+    var provenStart: Int?
     // held: UTF-16 units at the start of the text that the session already
     // committed in this same edit, still marked because the field cannot
     // locate the rest (#211, #214, #348). A new edit or another destination
     // never carries them.
     var held = 0
-    var unplaced = Unplaced.never
     // A key was stopped while this mark could not be settled
     // (Core.leaveUnsettled). It ends with the mark: a new one is made without it.
     var stopped = false
-    var heldText: String { String(decoding: text.utf16.prefix(held), as: UTF16.self) }
+    // The user left the field with this mark (Core.leaveOwner). It goes on
+    // only once its text was read again where it was (continuingChecked).
+    // Meanwhile the field showed the mark with its selection, without one,
+    // or neither.
+    enum Absence { case unseen, kept, lost }
+    var absence: Absence?
+    // The field answers the document length 0: what it reports of the place
+    // of this mark may be a copy. wordStart: where its caret said last that
+    // the word begins, before any click; written: nothing but its first write
+    // has been made.
+    var silentField = false
+    enum WordStart: Equatable { case written, unseen, seen(Int) }
+    var wordStart = WordStart.written
+    // A click, or a write not confirmed: the selection may be the user's own.
+    var questioned = false
 
-    // A mark that met protection without a proven place: what the
-    // application reports may be its caret, so only the length can be
-    // compared and no place is named. A write then touches what the user's
-    // own key would replace, the mark or else the selection. It is tried
-    // once: an application that keeps reporting the mark would repeat the
-    // text at each key, and no key may be held for it (#239, #401).
-    enum Unplaced { case never, once, spent }
+    init(version: EditVersion, text: String, range: DocumentRange?, protection: Protection, selection: MarkedRange,
+         styling: MarkStyle, anchored: Bool, undo: UndoEvidence? = nil) {
+        self.version = version
+        self.text = text
+        place = range.map(MarkPlace.reported) ?? .unknown(.never)
+        self.protection = protection
+        self.selection = selection
+        self.styling = styling
+        self.anchored = anchored
+        self.undo = undo
+    }
+
+    var range: DocumentRange? { place.range }
+    var left: Bool { absence != nil }
+    mutating func leave() { if absence != .lost { absence = .unseen } }
+    var unplaced: MarkPlace.Unplaced { place.unplaced }
+    var heldText: String { String(decoding: text.utf16.prefix(held), as: UTF16.self) }
 
     // It met protection, or its reading was taken from the session (#258).
     mutating func allowUnplaced() {
-        if range == nil, unplaced == .never { unplaced = .once }
+        if case .unknown(.never) = place { place = .unknown(.once) }
     }
 
     enum UndoEvidence {
@@ -191,56 +218,58 @@ enum EditPhase {
         return mark?.stopped == true
     }
 
-    var stoppingKey: EditPhase {
+    // The same phase with its own mark changed. A split's rest has none.
+    func changingMark(_ change: (inout Mark) -> Void) -> EditPhase {
         switch self {
         case .editing(var mark):
-            mark.stopped = true
+            change(&mark)
             return .editing(mark)
         case .away(var mark):
-            mark.stopped = true
+            change(&mark)
             return .away(mark)
         case .recovering(var mark):
-            mark.stopped = true
+            change(&mark)
             return .recovering(mark)
-        case .remainder(let rest, let wait): return .remainder(rest, RestWait(stopped: true, mark: wait.mark))
-        case .idle: return self
-        }
-    }
-
-    var requiringProof: EditPhase {
-        switch self {
-        case .editing(var mark):
-            mark.anchored = true
-            return .editing(mark)
-        case .recovering(var mark):
-            mark.anchored = true
-            return .recovering(mark)
-        case .away, .idle, .remainder: return self
-        }
-    }
-
-    var meetingProtection: EditPhase {
-        guard var mark else { return self }
-        mark.allowUnplaced()
-        switch self {
-        case .editing: return .editing(mark)
-        case .recovering: return .recovering(mark)
-        case .away(let left):
-            mark.anchored = left.anchored
-            return .away(mark)
         case .idle, .remainder: return self
         }
     }
 
-    var afterLeaving: EditPhase {
+    var stoppingKey: EditPhase {
+        if case .remainder(let rest, let wait) = self {
+            return .remainder(rest, RestWait(stopped: true, mark: wait.mark))
+        }
+        return changingMark { $0.stopped = true }
+    }
+
+    var requiringProof: EditPhase {
+        let away = if case .away = self { true } else { false }
+        return changingMark {
+            $0.questioned = true
+            guard !away else { return }
+            $0.anchored = true
+            $0.provenStart = nil
+        }
+    }
+
+    var meetingProtection: EditPhase { changingMark { $0.allowUnplaced() } }
+
+    // What an ended hold of the field leaves. A second activation of the
+    // field still held ends it too, but the user went nowhere.
+    func afterLeaving(departing: Bool) -> EditPhase {
         switch self {
-        case .editing(let mark), .away(let mark):
+        case .editing(var mark), .away(var mark):
+            mark.provenStart = nil
+            if departing { mark.leave() }
             return .away(mark)
         case .recovering(var mark):
             mark.anchored = true
+            mark.provenStart = nil
+            if departing { mark.leave() }
             return .recovering(mark)
         case .idle: return .idle(.unknown)
-        case .remainder: return self
+        case .remainder(let rest, var wait):
+            if departing { wait.mark?.leave() }
+            return .remainder(rest, wait)
         }
     }
 }

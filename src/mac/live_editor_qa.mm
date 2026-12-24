@@ -386,9 +386,12 @@ std::vector<std::string> g_marked_seen;
 //   synced  with text: the page also sends its text and caret after each key.
 //           Not recorded: assumed, for the pages where the letters go on
 //   late    with synced: what a key sends arrives after the next key
+//   place   a mark is reported from a copy of the caret, which starts at 0
+//           and catches up at the key after a commit; so is the selection
+//           after the first write of a word
 struct HostModel {
   bool on = false, length = false, caret = false, ended = false, text = false, synced = false,
-       late = false;
+       late = false, place = false;
 };
 static HostModel g_host_model;
 
@@ -401,6 +404,8 @@ static HostModel g_host_model;
 - (instancetype)initWithPage:(QAView *)page;
 - (void)keyEnded:(BOOL)handled;
 - (void)leaveField:(BOOL)kept;
+- (void)leaveApplication;
+- (void)returnToApplication;
 @end
 static QAHostField *g_host_field;
 
@@ -517,6 +522,10 @@ static QAHostField *g_host_field;
   NSRange committed_caret_;
   BOOL caret_held_;
   NSRange kept_mark_;
+  // With `place`: the browser's copy of the caret, and the writes of the word.
+  NSUInteger copy_, writes_;
+  BOOL lagging_;
+  BOOL away_;
 }
 - (instancetype)initWithPage:(QAView *)page {
   if ((self = [super init])) {
@@ -528,6 +537,10 @@ static QAHostField *g_host_field;
 }
 // After a key. `handled`: the page took the key itself.
 - (void)keyEnded:(BOOL)handled {
+  if (lagging_) {
+    copy_ = page_.selectedRange.location;
+    lagging_ = NO;
+  }
   if (committed_) {
     text_ = committed_;
     caret_ = committed_caret_;
@@ -559,6 +572,23 @@ static QAHostField *g_host_field;
   next_text_ = nil;
   caret_held_ = NO;
 }
+// Another application comes to the front, and this one again. The page ends
+// the composition and keeps its text; the browser goes on reporting the mark
+// until the next write, with no selection while it is away and without an
+// answer for the text (VM trace of Chrome, 2026-12-24).
+- (void)leaveApplication {
+  const NSRange mark = self.markedRange, caret = self.selectedRange;
+  if (mark.length > 0) kept_mark_ = mark;
+  if (g_host_model.place && writes_ == 1) {
+    caret_ = caret;
+    caret_held_ = YES;
+  }
+  [page_ unmarkText];
+  away_ = YES;
+}
+- (void)returnToApplication {
+  away_ = NO;
+}
 - (NSString *)bundleIdentifier {
   return page_.bundleIdentifier;
 }
@@ -578,13 +608,20 @@ static QAHostField *g_host_field;
   return g_host_model.length ? 0 : page_.string.length;
 }
 - (NSRange)markedRange {
-  NSRange range = kept_mark_.location != NSNotFound ? kept_mark_ : page_.markedRange;
+  const bool kept = kept_mark_.location != NSNotFound;
+  NSRange range = kept ? kept_mark_ : page_.markedRange;
+  if (g_host_model.place && !kept && range.length > 0) range.location = copy_;
   if (g_host_model.ended && range.length == 0) range = NSMakeRange(NSNotFound, NSNotFound);
   g_log << "  ? markedRange " << Str(NSStringFromRange(range)) << std::endl;
   return range;
 }
 - (NSRange)selectedRange {
-  const NSRange range = caret_held_ ? caret_ : page_.selectedRange;
+  NSRange range = caret_held_ ? caret_ : page_.selectedRange;
+  if (g_host_model.place && (lagging_ || writes_ == 0)) range = NSMakeRange(copy_, 0);
+  if (g_host_model.place && writes_ == 1 && page_.markedRange.length > 0) {
+    range.location = copy_ + (range.location - page_.markedRange.location);
+  }
+  if (away_) range = NSMakeRange(NSNotFound, NSNotFound);
   g_log << "  ? selectedRange " << Str(NSStringFromRange(range)) << std::endl;
   return range;
 }
@@ -603,14 +640,27 @@ static QAHostField *g_host_field;
   return text;
 }
 - (void)setMarkedText:(id)text selectionRange:(NSRange)r replacementRange:(NSRange)replacement {
+  const bool left = kept_mark_.location != NSNotFound, shown = caret_held_ && writes_ == 1;
   caret_held_ = NO;
   kept_mark_ = NSMakeRange(NSNotFound, 0);
   [page_ setMarkedText:text selectionRange:r replacementRange:replacement];
+  if (left) {
+    // The next word begins where the browser showed its caret.
+    copy_ = shown ? caret_.location : page_.markedRange.location;
+    writes_ = 0;
+  }
+  ++writes_;
+  lagging_ = NO;
 }
 - (void)insertText:(id)text replacementRange:(NSRange)replacement {
   caret_held_ = NO;
   kept_mark_ = NSMakeRange(NSNotFound, 0);
+  const NSUInteger before = page_.string.length - page_.markedRange.length;
   [page_ insertText:text replacementRange:replacement];
+  // A word written once is thought to stand where its mark was reported.
+  copy_ = writes_ == 1 ? copy_ + (page_.string.length - before) : page_.selectedRange.location;
+  writes_ = 0;
+  lagging_ = YES;
   // Chrome puts the text into its own copy at once.
   text_ = committed_ = [page_.string copy];
   committed_caret_ = page_.selectedRange;
@@ -1592,6 +1642,7 @@ void ApplyConfig(NSDictionary *c) {
         else if (p == "late") g_host_model.late = true;
         else if (p == "text") g_host_model.text = true;
         else if (p == "synced") g_host_model.synced = true;
+        else if (p == "place") g_host_model.place = true;
         else Expect(p == "access", "unknown host difference " + p);
       }
     } else if (k == "theme") {
@@ -1735,13 +1786,20 @@ void RunSteps(NSArray *steps) {
     if (NSString *how = use(@"next_field")) {
       // To another field of the modelled page. "same": the application says
       // nothing to the input method; "activate": it leaves and returns;
-      // "kept": as "same", and the browser keeps its composition flag.
+      // "kept": as "same", and the browser keeps its composition flag;
+      // "application": to another application and back to the same field.
       if (!g_host_field) DefinitionError("next_field needs a host in config");
-      [g_host_field leaveField:[how isEqual:@"kept"]];
-      if ([how isEqual:@"activate"]) {
+      const bool application = [how isEqual:@"application"];
+      if (application) {
+        [g_host_field leaveApplication];
+      } else {
+        [g_host_field leaveField:[how isEqual:@"kept"]];
+      }
+      if (application || [how isEqual:@"activate"]) {
         [g_controller deactivateServer:g_host_field];
         [g_controller activateServer:g_host_field];
       }
+      if (application) [g_host_field returnToApplication];
       SettleKeys();
     }
     if (use(@"config")) ApplyConfig(use(@"config"));

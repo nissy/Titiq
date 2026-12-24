@@ -16,8 +16,10 @@ extension HostAdapter {
     // CheckAnchoredMark. In particular, a failed read is not proof the
     // application changed the text. Never retry that read at a new location.
     func checkAnchoredMark(_ client: AnyObject, _ span: AnchoredSpan, withheld: WithheldText = .unproven,
-                           current: () -> Bool) -> MarkStatus {
-        anchoredStatus(client, span, withheld: withheld, current: current).status
+                           proven: (DocumentRange) -> Void = { _ in }, current: () -> Bool) -> MarkStatus {
+        let result = anchoredStatus(client, span, withheld: withheld, current: current)
+        if !result.withheld, case .normal(.value(let report), _) = result.observation { proven(report) }
+        return result.status
     }
 
     // A mark visibly elsewhere is rejected before the selection is read.
@@ -86,26 +88,24 @@ extension HostAdapter {
         return .commit(query.mark.text, replacing: span, held: held, observed: .protected(mark: report))
     }
 
-    // The same rule while protection lasts and once it has ended: reading
-    // the text at a reported place could copy what stands next to the mark.
-    private static func finishUnplaced(_ report: ObservedRange, query: RecoveryQuery) -> RecoveryResult {
+    // Ends a mark that has no place to name (MarkEnding). The same rule while
+    // protection lasts and once it has ended: reading the text at a reported
+    // place could copy what stands next to the mark.
+    static func finishUnplaced(_ report: ObservedRange, query: RecoveryQuery) -> RecoveryResult {
         if EditProof.noMark(report) { return .ended(report) }
-        guard query.mark.unplaced == .once else { return .unresolved }
-        let protected = query.protection == .protected
-        if case .value(let span) = report {
-            // After protection ends, do not implicitly finish at a
-            // different selection just because the length still matches.
-            if query.interrupted, query.typing, let selection = query.selection,
-               selection.location < span.location || selection.end > span.end { return .interrupted }
-            guard span.length == query.mark.text.utf16.count,
-                  !query.interrupted || query.replacing else { return .unresolved }
-        } else if protected || query.interrupted || (query.selection?.length ?? 0) > 0 {
-            // Only an uninterrupted edit in an ordinary field goes on with a
-            // hidden report: nothing has ended its mark.
-            return .unresolved
+        let mark = query.mark
+        switch mark.ending(in: query.scene(report)) {
+        case .released: return .released
+        case .elsewhere: return .interrupted
+        case .named, .held: return .unresolved
+        case .overMark:
+            // A key that would not replace the mark leaves it as it is.
+            guard !query.interrupted || query.replacing || query.last || mark.place.isUnreliable
+            else { return .unresolved }
+            return .commit(mark.text, replacing: nil, held: nil,
+                           observed: query.protection == .protected ? .protected(mark: report)
+                               : .normal(mark: report, selection: .forbidden))
         }
-        return .commit(query.mark.text, replacing: nil, held: nil,
-                       observed: protected ? .protected(mark: report) : .normal(mark: report, selection: .forbidden))
     }
 
     func resolve(_ query: RecoveryQuery, client: AnyObject, current: () -> Bool) -> RecoveryResult {
@@ -119,13 +119,34 @@ extension HostAdapter {
         // view, including one that had no known origin under protection.
         if query.typing, case .value(let first) = query.initialReport,
            first.length > 0, report != query.initialReport, !EditProof.noMark(report) { return .interrupted }
-        guard query.mark.canResume(report) else { return .interrupted }
+        guard query.mark.canResume(report, selection: query.selection) else { return .interrupted }
         if unplaced { return Self.finishUnplaced(report, query: query) }
         if query.protection == .protected { return Self.resolveProtectedMark(report, query: query) }
+        if let result = finishProvenMark(query, report, client: client, current: valid) { return result }
+        // The proven start alone lets nothing else be written.
+        guard query.mark.canResume(report, selection: nil) else { return .interrupted }
         let result = finishInterruptedMark(query, report, client: client, current: valid)
         guard valid() else { return .interrupted }
         guard case .unresolved = result, query.typing else { return result }
         return separateTarget(query, report, client: client, current: valid)
+    }
+
+    // Reported from the start seen when its text was last read, not from its
+    // own range: only that range, where the text was read, is named, and
+    // only while it still reads as ours (#499).
+    func finishProvenMark(_ query: RecoveryQuery, _ report: ObservedRange, client: AnyObject,
+                          current: () -> Bool) -> RecoveryResult? {
+        let old = query.mark
+        guard query.protection == .normal, case .value(let actual) = report, let range = old.range, actual != range,
+              capabilities.contains([.selectedRange, .surroundingText]),
+              case .value(let selection) = Self.selected(client), current(),
+              old.staysProven(actual, selection: selection) else { return nil }
+        let read = Self.readText(client, range: range, text: old.text, knownLength: old.knownLength,
+                                 stable: { current() && Self.selected(client) == .value(selection) && current() })
+        guard let text = read.string, text.utf16.elementsEqual(old.text.utf16), current() else { return nil }
+        let held = HeldText(range: range, text: old.text, knownLength: old.knownLength)
+        return .commit(old.text, replacing: range, held: held,
+                       observed: .normal(mark: report, selection: .value(selection)))
     }
 
     private func finishInterruptedMark(_ query: RecoveryQuery, _ report: ObservedRange,

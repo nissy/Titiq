@@ -21,7 +21,9 @@ extension Core {
         switch phase {
         case .recovering(let mark):
             guard mark.stopped else {
-                keyStopped()
+                // A key whose word is shown did its work: only what followed
+                // it, as the correction of live conversion, was refused (#499).
+                if !facts.showedWord { keyStopped() }
                 return nil
             }
             return leave(mark, frame)
@@ -57,7 +59,8 @@ extension Core {
     }
 
     // What the key that found the mark finished, or finished it, goes on to.
-    func afterFinishedMark(_ frame: InputContext, inserted: Bool) -> FollowUp {
+    func afterFinishedMark(_ frame: InputContext, _ end: MarkEnd) -> FollowUp {
+        let inserted = end.wroteWord
         if facts.restoring {
             // A completed mode request is not sent again. Only the new
             // character in the first failed key request can be retried.
@@ -68,15 +71,24 @@ extension Core {
             return inserted && frame.isTyping ? .retryCharacter : .finish
         }
         switch frame.trigger {
-        // The key that finished the mark did so and no more (#435): only
-        // one that types, deletes or switches goes on after it.
-        case .key where inserted && !frame.goesOnAfterMark: return .finish
+        // The key that finished the mark, or let it go, did so and no more
+        // (#435): only one that types, deletes or switches goes on after it.
+        case .key where end.takesKey && !frame.goesOnAfterMark: return .finish
         case .key, .modifier: return .resume
         case .mode: return .route
         case .activate, .deactivate, .submit, .reedit, .candidate, .callback, .cursor, .click,
              .toolResult, .registerWord: return .finish
         }
     }
+}
+
+// How a mark ended. released: the application had finished the word while
+// the user was away, so Titiq wrote nothing and only forgets it.
+enum MarkEnd {
+    case written(DocumentRange?), released, gone
+
+    var wroteWord: Bool { if case .written = self { true } else { false } }
+    var takesKey: Bool { if case .gone = self { false } else { true } }
 }
 
 extension InputContext {
@@ -115,7 +127,7 @@ extension HostAdapter {
                   let settled = settleWhereWritten(query, client: client, current: valid),
                   case .commit(_, _, let held?, _) = settled, held.withheld else { return result }
             return settled
-        case .ended, .commit, .endProtected: return result
+        case .ended, .commit, .endProtected, .released: return result
         }
     }
 
@@ -130,23 +142,41 @@ extension HostAdapter {
         if EditProof.noMark(report) { return .ended(report) }
         guard query.protection == .normal, case .value(let shown) = report,
               shown.length == old.text.utf16.count else { return nil }
-        // Its place was not kept (makeMark): only its length can agree.
-        if old.unplaced == .once, old.protection == .normal {
-            return .commit(old.text, replacing: nil, held: nil,
-                           observed: .normal(mark: report, selection: .forbidden))
+        if let result = finishProvenMark(query, report, client: client, current: current) { return result }
+        guard let range = old.range else {
+            let result = Self.finishUnplaced(report, query: query)
+            guard old.protection == .normal, case .commit = result else { return nil }
+            return result
         }
-        guard let range = old.range, shown == range else { return nil }
         let text = old.original?.text ?? old.text
         guard capabilities.contains(.selectedRange) else {
+            guard shown == range else { return nil }
             return .commit(text, replacing: nil, held: nil, observed: .normal(mark: report, selection: .forbidden))
         }
         let selection = Self.selected(client)
         let read = Self.readText(client, range: range, text: old.text, knownLength: old.knownLength,
                                  stable: { current() && Self.selected(client) == selection && current() })
-        guard current(), read != .contradicted, read.string.map({ $0.utf16.elementsEqual(old.text.utf16) }) ?? true
+        guard current(), read != .contradicted, read.string.map({ $0.utf16.elementsEqual(old.text.utf16) }) ?? true,
+              old.stands(at: range, reported: shown, selection: selection, answered: read.string != nil)
         else { return nil }
         let held = HeldText(range: range, text: old.text, knownLength: old.knownLength, withheld: read == .unreadable)
         return .commit(text, replacing: range, held: held, observed: .normal(mark: report, selection: selection))
+    }
+}
+
+private extension Mark {
+    // The mark is reported where it was written; or it reads as ours there
+    // with the caret where Titiq left it, and only the report begins later in
+    // the word (#499): no text before the word is under it. A caret elsewhere
+    // that may be the user's own needs the text too.
+    func stands(at range: DocumentRange, reported: DocumentRange, selection: ObservedRange, answered: Bool) -> Bool {
+        guard reported == range else {
+            return answered && !left && reported.location > range.location && reported.location <= range.end
+                && selection == expectedSelection.map(ObservedRange.value)
+        }
+        if answered { return true }
+        guard questioned, case .value(let caret) = selection else { return true }
+        return caret.location >= range.location && caret.end <= range.end
     }
 }
 

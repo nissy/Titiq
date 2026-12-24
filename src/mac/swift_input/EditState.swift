@@ -216,6 +216,7 @@ extension EditState {
             }
         } else if result == .unconfirmed || result == .targetChanged, var mark = offered.mark ?? prior.mark {
             mark.anchored = true
+            mark.questioned = true
             return mark
         } else {
             stage = .ready(offered)
@@ -274,6 +275,12 @@ extension EditState {
         stage = .ready(.editing(mark))
     }
 
+    // What a look showed of the mark (Core.routeSight).
+    func changeMark(_ change: (inout Mark) -> Void) {
+        guard case .ready(let prior) = stage else { return }
+        stage = .ready(prior.changingMark(change))
+    }
+
     // Only Core.enterRecovery calls this, as candidates and the reservation
     // expire with it (#237); the state lint checks the caller.
     func enterRecovery(_ mark: Mark) { stage = .ready(.recovering(mark)) }
@@ -296,6 +303,8 @@ extension EditState {
         guard case .writing(let prior, .editing(var mark), let write, let call) = stage, !stage.isSplitting
         else { return false }
         mark.anchored = true
+        mark.questioned = true
+        mark.provenStart = nil
         stage = .writing(previous: prior, offered: .editing(mark), write, call)
         return true
     }
@@ -303,6 +312,10 @@ extension EditState {
 
 // What an operation leaves when it retires, and the field's own changes.
 extension EditState {
+    // Whether the hold of the field ends with the operation, and whether the
+    // user went elsewhere: not in a second activation of the same field.
+    enum Departure { case none, again, left }
+
     // What a retired operation leaves: what it began from, what a started
     // write offered, or a previewed Undo mark that no longer holds its original.
     var remaining: EditPhase {
@@ -323,8 +336,8 @@ extension EditState {
     // be proven again is returned, for Core to put into recovery; the state
     // lint checks that Core does (#237, #360, #371).
     // The operation's evidence goes with it, whether or not another starts.
-    func retire(leaving: Bool) -> Mark? {
-        let content = leaving ? remaining.afterLeaving : remaining
+    func retire(_ departure: Departure) -> Mark? {
+        let content = departure == .none ? remaining : remaining.afterLeaving(departing: departure == .left)
         renewEvidence()
         if case .recovering(let mark) = content { return mark }
         stage = .ready(content)
