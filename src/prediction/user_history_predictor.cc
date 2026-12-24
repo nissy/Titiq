@@ -637,11 +637,18 @@ bool UserHistoryPredictor::ZeroQueryLookupEntry(
     // See LookupEntry: a learned text that goes on past the end of a
     // sentence is not offered.
     if (HasSentenceEndInside(result->value())) return false;
+    // The rest may have been deleted on its own (で of 東京で).
+    if (IsRemovedFromHistory(*result)) return false;
     entry_queue.Push(result);
     return true;
   }
 
   return false;
+}
+
+bool UserHistoryPredictor::IsRemovedFromHistory(const Entry& entry) const {
+  ConstEntrySnapshot saved = storage_.Lookup(entry);
+  return saved && saved->removed();
 }
 
 bool UserHistoryPredictor::RomanFuzzyLookupEntry(
@@ -668,8 +675,8 @@ bool UserHistoryPredictor::RomanFuzzyLookupEntry(
 UserHistoryPredictor::Entry* absl_nonnull UserHistoryPredictor::AddEntry(
     const Entry& entry, EntryPriorityQueue& entry_queue) const {
   // We add an entry even if it was marked as removed so that it can be used to
-  // generate prediction by entry chaining. The deleted entry itself is never
-  // shown in the final prediction result as it is filtered finally.
+  // generate prediction by entry chaining. Nothing filters the queue later:
+  // the caller must not push a removed entry itself.
   Entry* new_entry = entry_queue.NewEntry();
   DCHECK(new_entry);
   *new_entry = entry;
@@ -692,8 +699,7 @@ UserHistoryPredictor::AddEntryWithNewKeyValue(
                                     *new_entry);
 
   // Sets removed field true if the new key and value were removed.
-  ConstEntrySnapshot e = storage_.Lookup(*new_entry);
-  new_entry->set_removed(e && e->removed());
+  new_entry->set_removed(IsRemovedFromHistory(*new_entry));
 
   return new_entry;
 }
@@ -1488,10 +1494,13 @@ UserHistoryPredictor::CreateEntryQueueFromHistoryForPrediction(
       return true;
     }
 
-    // Non-standard lookup.
-    if (RomanFuzzyLookupEntry(roman_request_key, entry, entry_queue) ||
-        ZeroQueryLookupEntry(request, request_key, entry, prev_entry,
-                             entry_queue)) {
+    // Non-standard lookup. These offer the entry itself, so a deleted or
+    // reverted one is skipped. It still goes on to the lookup below, which
+    // can join it with the next entry.
+    if (!entry.removed() && entry.suggestion_freq() > 0 &&
+        (RomanFuzzyLookupEntry(roman_request_key, entry, entry_queue) ||
+         ZeroQueryLookupEntry(request, request_key, entry, prev_entry,
+                              entry_queue))) {
       return true;
     }
 

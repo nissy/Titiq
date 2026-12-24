@@ -349,6 +349,10 @@ class UserHistoryPredictor : public PredictorInterface {
   Entry* absl_nonnull AddEntry(const Entry& entry,
                                EntryPriorityQueue& entry_queue) const;
 
+  // Returns true if the history holds a removed entry of the same key and
+  // value.
+  bool IsRemovedFromHistory(const Entry& entry) const;
+
   // Adds the entry whose key and value are modified to a priority queue.
   Entry* absl_nonnull AddEntryWithNewKeyValue(
       const ConversionRequest& request, std::string key, std::string value,

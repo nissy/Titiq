@@ -75,6 +75,7 @@
 #include "dictionary/dictionary_mock.h"
 #include "dictionary/dictionary_token.h"
 #include "engine/modules.h"
+#include "engine/supplemental_model_interface.h"
 #include "engine/supplemental_model_mock.h"
 #include "prediction/realtime_decoder.h"
 #include "prediction/result.h"
@@ -372,6 +373,13 @@ class UserHistoryPredictorTest : public testing::TestWithTempUserProfile {
 
   void TearDown() override { request_.Clear(); }
 
+  engine::MockSupplementalModel* UseMockSupplementalModel() {
+    auto mock = std::make_unique<engine::MockSupplementalModel>();
+    engine::MockSupplementalModel* mock_ptr = mock.get();
+    data_and_predictor_ = CreateDataAndPredictor(std::move(mock));
+    return mock_ptr;
+  }
+
   ConversionRequest CreateConversionRequestWithOptions(
       const composer::Composer& composer, ConversionRequest::Options options,
       const SegmentsProxy& segments_proxy) const {
@@ -662,12 +670,15 @@ class UserHistoryPredictorTest : public testing::TestWithTempUserProfile {
     std::unique_ptr<UserHistoryPredictor> predictor;
   };
 
-  std::unique_ptr<DataAndPredictor> CreateDataAndPredictor() const {
+  std::unique_ptr<DataAndPredictor> CreateDataAndPredictor(
+      std::unique_ptr<engine::SupplementalModelInterface> model =
+          nullptr) const {
     auto ret = std::make_unique<DataAndPredictor>();
-    ret->modules = engine::ModulesPresetBuilder()
-                       .PresetDictionary(std::make_unique<MockDictionary>())
-                       .Build(std::make_unique<testing::MockDataManager>())
-                       .value();
+    engine::ModulesPresetBuilder builder;
+    builder.PresetDictionary(std::make_unique<MockDictionary>());
+    if (model) builder.PresetSupplementalModel(std::move(model));
+    ret->modules =
+        builder.Build(std::make_unique<testing::MockDataManager>()).value();
     ret->realtime_decoder = std::make_unique<MockRealtimeDecoder>();
     ret->predictor = std::make_unique<UserHistoryPredictor>(
         *ret->modules, *ret->realtime_decoder);
@@ -5453,6 +5464,136 @@ TEST_F(UserHistoryPredictorTest, TypingCorrection) {
       SetUpInputForSuggestion("かつこ", &composer_, &segments_proxy);
   results = predictor->Predict(convreq6);
   EXPECT_TRUE(results.empty());
+}
+
+// A deleted or reverted entry is offered by none of the lookups.
+TEST_F(UserHistoryPredictorTest, HiddenEntryIsNotOfferedByAnyLookup) {
+  engine::MockSupplementalModel* mock_ptr = UseMockSupplementalModel();
+  UserHistoryPredictor* predictor = GetUserHistoryPredictorWithClearedHistory();
+  request_.set_zero_query_suggestion(true);
+  request_.mutable_decoder_experiment_params()
+      ->set_typing_correction_apply_user_history_size(1);
+
+  enum State { kLive, kDeleted, kReverted };
+  struct Case {
+    absl::string_view name;
+    absl::string_view history_key;
+    absl::string_view history_value;
+    absl::string_view typed;
+    absl::string_view corrected;
+    absl::string_view entry_key;
+    absl::string_view entry_value;
+    absl::string_view offered;
+  };
+  constexpr Case kCases[] = {
+      {"ordinary", "", "", "おねがいし", "", "おねがいします", "お願いします",
+       "お願いします"},
+      {"misspelled romaji", "", "", "おねがいしまうs", "", "おねがいします",
+       "お願いします", "お願いします"},
+      {"zero query", "とうきょう", "東京", "", "", "とうきょうで", "東京で",
+       "で"},
+      {"corrected reading", "", "", "かつこ", "がっこ", "がっこう", "学校",
+       "学校"},
+  };
+  for (const Case& c : kCases) {
+    for (const State state : {kLive, kDeleted, kReverted}) {
+      SCOPED_TRACE(absl::StrCat(c.name, " state=", static_cast<int>(state)));
+      predictor->ClearAllHistory();
+      if (!c.history_key.empty()) {
+        InsertEntry(predictor, c.history_key, c.history_value);
+      }
+      UserHistoryPredictor::Entry* entry =
+          InsertEntry(predictor, c.entry_key, c.entry_value);
+      if (state != kLive) entry->set_suggestion_freq(0);
+      if (state == kDeleted) entry->set_removed(true);
+
+      std::vector<TypeCorrectedQuery> corrected;
+      if (!c.corrected.empty()) {
+        corrected.push_back(TypeCorrectedQuery{
+            std::string(c.corrected), TypeCorrectedQuery::CORRECTION, 1.0});
+      }
+      EXPECT_CALL(*mock_ptr, CorrectComposition(_))
+          .WillRepeatedly(Return(corrected));
+
+      SegmentsProxy segments_proxy;
+      const ConversionRequest convreq =
+          c.history_key.empty()
+              ? SetUpInputForSuggestion(c.typed, &composer_, &segments_proxy)
+              : SetUpInputForSuggestionWithHistory(c.typed, c.history_key,
+                                                   c.history_value, &composer_,
+                                                   &segments_proxy);
+      EXPECT_EQ(FindCandidateByValue(c.offered, predictor->Predict(convreq))
+                    .has_value(),
+                state == kLive);
+    }
+  }
+}
+
+// 東京, 東京で and で are all in the history, and only で was deleted.
+TEST_F(UserHistoryPredictorTest, ZeroQueryDoesNotOfferDeletedRest) {
+  UserHistoryPredictor* predictor = GetUserHistoryPredictorWithClearedHistory();
+  request_.set_zero_query_suggestion(true);
+  InsertEntry(predictor, "とうきょう", "東京");
+  InsertEntry(predictor, "とうきょうで", "東京で");
+  InsertEntry(predictor, "で", "で");
+
+  SegmentsProxy segments_proxy;
+  const auto offers_rest = [&] {
+    const ConversionRequest convreq = SetUpInputForSuggestionWithHistory(
+        "", "とうきょう", "東京", &composer_, &segments_proxy);
+    return FindCandidateByValue("で", predictor->Predict(convreq));
+  };
+  EXPECT_TRUE(offers_rest());
+  ASSERT_TRUE(predictor->ClearHistoryEntry("で", "で"));
+  EXPECT_FALSE(offers_rest());
+}
+
+// The misspelled lookup must not stop a deleted entry from being joined with
+// the next one by the corrected reading. The joined text can be deleted too.
+TEST_F(UserHistoryPredictorTest, DeletedEntryIsStillJoinedForCorrectedReading) {
+  engine::MockSupplementalModel* mock_ptr = UseMockSupplementalModel();
+  UserHistoryPredictor* predictor = GetUserHistoryPredictorWithClearedHistory();
+  request_.mutable_decoder_experiment_params()
+      ->set_typing_correction_apply_user_history_size(1);
+  EXPECT_CALL(*mock_ptr, CorrectComposition(_))
+      .WillRepeatedly(Return(std::vector<TypeCorrectedQuery>{TypeCorrectedQuery{
+          "おねがいしま", TypeCorrectedQuery::CORRECTION, 1.0}}));
+
+  UserHistoryPredictor::Entry* first =
+      InsertEntry(predictor, "おねがいします", "お願いします");
+  AppendEntry(predictor, "たなかさん", "田中さん", first);
+  ASSERT_TRUE(predictor->ClearHistoryEntry("おねがいします", "お願いします"));
+
+  SegmentsProxy segments_proxy;
+  const auto predict = [&] {
+    const ConversionRequest convreq =
+        SetUpInputForSuggestion("おねがいしまうs", &composer_, &segments_proxy);
+    return predictor->Predict(convreq);
+  };
+  std::vector<Result> results = predict();
+  EXPECT_FALSE(FindCandidateByValue("お願いします", results));
+  EXPECT_TRUE(FindCandidateByValue("お願いします田中さん", results));
+
+  UserHistoryPredictor::Entry* joined = InsertEntry(
+      predictor, "おねがいしますたなかさん", "お願いします田中さん");
+  joined->set_removed(true);
+  joined->set_suggestion_freq(0);
+  EXPECT_FALSE(FindCandidateByValue("お願いします田中さん", predict()));
+}
+
+// A deleted entry no longer hides a live one of the same written form.
+TEST_F(UserHistoryPredictorTest, DeletedEntryDoesNotHideAnotherReading) {
+  UserHistoryPredictor* predictor = GetUserHistoryPredictorWithClearedHistory();
+  InsertEntry(predictor, "おねがいしますね", "お願い");
+  InsertEntry(predictor, "おねがいします", "お願い");
+  ASSERT_TRUE(predictor->ClearHistoryEntry("おねがいします", "お願い"));
+
+  SegmentsProxy segments_proxy;
+  const ConversionRequest convreq =
+      SetUpInputForSuggestion("おねがいしまうs", &composer_, &segments_proxy);
+  const std::vector<Result> results = predictor->Predict(convreq);
+  ASSERT_EQ(results.size(), 1);
+  EXPECT_EQ(results[0].key, "おねがいしますね");
 }
 
 TEST_F(UserHistoryPredictorTest, MaxCharCoverage) {
