@@ -40,11 +40,11 @@ struct EditorFooter: View {
     }
 }
 
-@discardableResult func editorError(_ message: String) -> Bool {
+@discardableResult func editorError(_ message: String, in window: NSWindow? = NSApp.keyWindow) -> Bool {
     let dialog = NSAlert()
     dialog.messageText = message
     dialog.addButton(withTitle: "閉じる")
-    if let window = NSApp.keyWindow {
+    if let window {
         dialog.beginSheetModal(for: window)
     } else {
         DispatchQueue.main.async { dialog.runModal() }

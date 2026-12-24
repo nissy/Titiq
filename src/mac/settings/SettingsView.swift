@@ -90,6 +90,8 @@ struct SettingsView: View {
         cancel.keyEquivalent = "\r"
     }
 
+    @discardableResult private func save() -> Bool { finishInput(in: parentWindow) && store.save() }
+
     var body: some View {
         let selected = page
         HStack(spacing: 0) {
@@ -140,8 +142,9 @@ struct SettingsView: View {
                     Button("初期値に戻す") { confirm("reset") }.disabled(!store.loaded)
                     Spacer()
                     Button("キャンセル", action: close).keyboardShortcut(.cancelAction)
-                    Button("適用") { store.save() }.disabled(!store.loaded || !store.dirty)
-                    Button("OK") { if store.save() { close() } }
+                    Button("適用") { save() }
+                        .disabled(!store.loaded || !(store.dirty || store.hasUnfinishedInput))
+                    Button("OK") { if save() { close() } }
                         .keyboardShortcut(.defaultAction).disabled(!store.loaded)
                 }.padding(.horizontal, 18).padding(.vertical, 12)
             }
