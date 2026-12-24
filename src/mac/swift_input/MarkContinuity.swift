@@ -13,22 +13,31 @@ extension Mark {
     struct Continuation: Sendable {
         let selection: DocumentRange?
         let previousLengths: Set<Int>
+        let provenStart: Int?
 
         func permits(_ report: DocumentRange, over original: DocumentRange, selected: DocumentRange?) -> Bool {
             if report.location == original.location {
                 return previousLengths.contains(report.length) && (selected == nil || selected == selection)
             }
+            if staysProven(report, over: original, selected: selected) { return true }
             guard report.length == original.length else { return false }
             guard let selected else { return report.location == original.end }
             return selected.length == 0 && report.location == selected.location &&
                 (selected.location == original.end || selection == selected)
+        }
+
+        // The mark is still reported from where its text was last read, with
+        // its own length and with the caret where the last write left it (#499).
+        func staysProven(_ report: DocumentRange, over original: DocumentRange, selected: DocumentRange?) -> Bool {
+            guard let selected, selected == selection, report.location == provenStart else { return false }
+            return report.length == original.length || previousLengths.contains(report.length)
         }
     }
 
     var continuation: Continuation {
         var previous: Set<Int> = []
         if case .tracked(_, let length) = continuity { previous = length }
-        return Continuation(selection: expectedSelection, previousLengths: previous)
+        return Continuation(selection: expectedSelection, previousLengths: previous, provenStart: provenStart)
     }
 
     mutating func recordContinuation(_ plan: WritePlan, length: Int?, reported: Int?) {
@@ -49,18 +58,24 @@ extension Mark {
     // Retire stale reports on the mark itself, beyond this key's lifetime.
     func aligned(to actual: DocumentRange) -> Mark {
         var copy = self
-        copy.range = actual
+        if actual.location != range?.location { copy.provenStart = nil }
+        copy.place = .reported(actual)
         if case .tracked(let tail, _) = continuity {
             copy.continuity = .tracked(tail: tail, previous: [])
         }
         return copy
     }
 
-    func canResume(_ report: ObservedRange) -> Bool {
-        guard case .interrupted = continuity else { return true }
+    func canResume(_ report: ObservedRange, selection: DocumentRange?) -> Bool {
+        guard case .interrupted = continuity, !place.isUnreliable else { return true }
         if EditProof.noMark(report) { return true }
         guard case .value(let actual) = report else { return false }
-        return range == actual
+        return range == actual || staysProven(actual, selection: selection)
+    }
+
+    func staysProven(_ report: DocumentRange, selection: DocumentRange?) -> Bool {
+        guard let range, original == nil else { return false }
+        return continuation.staysProven(report, over: range, selected: selection)
     }
 }
 
@@ -115,7 +130,7 @@ extension HostAdapter {
                              _ current: () -> Bool) -> Bool {
         if case .implicitMark(let length) = plan.target, case .commit = plan.action,
            case .value(let actual) = report {
-            return actual.length == length
+            return length == nil || actual.length == length
         }
         guard case .mark(let original) = plan.target, case .value(let actual) = report,
               actual != original else { return true }

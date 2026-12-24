@@ -24,6 +24,8 @@ final class FakeDocument {
     var readLimit = Int.max
     var onMarkRead: (() -> Void)?
     var onTextRead: (() -> Void)?
+    // After each change of the text: the text before it, and what was named.
+    var onReplaced: ((_ before: String, _ named: Range<Int>?) -> Void)?
     private(set) var selectedRangeReads = 0
     var onSelectedRangeRead: (() -> Void)?
     var secure = false
@@ -177,10 +179,12 @@ final class FakeDocument {
         let relative = cursor ?? count..<count
         guard span.lowerBound >= 0, span.upperBound <= units.count,
               relative.lowerBound >= 0, relative.upperBound <= count else { throw Error.invalidRange }
+        let before = self.text
         units.replaceSubrange(span, with: text.utf16)
         let start = span.lowerBound
         mark = cursor == nil || count == 0 ? nil : start..<(start + count)
         selection = (start + relative.lowerBound)..<(start + relative.upperBound)
+        onReplaced?(before, explicit)
     }
 
     func delegated(_ key: KeyKind, character: String) throws {

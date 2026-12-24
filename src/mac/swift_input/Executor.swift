@@ -193,7 +193,9 @@ final class Executor<Host: ExecutorHost> {
             let value = adapter.selection(sender, protection: protection) { valid(token) }
             return .completed(token, .host(.readSelection(protection, value)))
         case .check(let token, let proof):
-            return .completed(token, .host(.checked(adapter.check(proof, in: sender) { valid(token) })))
+            let status = adapter.check(proof, in: sender, proven: { self.core.observeProof($0, for: token) },
+                                       current: { valid(token) })
+            return .completed(token, .host(.checked(status)))
         case .send(let request):
             return call(request, sender, key)
         case .write(let plan):
@@ -230,11 +232,17 @@ final class Executor<Host: ExecutorHost> {
     private func observeField(_ token: Token, _ adapter: HostAdapter, _ sender: AnyObject) -> Event.Kind {
         func valid() -> Bool { current(token, sender) }
         let observation = adapter.observe(sender, current: valid)
+        core.observeSight(.nothing, for: token)
         // The caret can still become readable in the check before a write.
         if case .normal(_, let caret) = observation, caret != .forbidden, valid(), !core.checkingDelegation {
             switch adapter.documentLength(sender, current: valid) {
             case .forbidden: return .completed(token, .host(.observed(.changed)))
-            case .value(let length): core.observeLength(length, for: token)
+            case .value(let length):
+                core.observeLength(length, for: token)
+                if length == 0, valid(), let sighting = core.sighting {
+                    let sight = adapter.look(sighting, observation, client: sender, current: valid)
+                    core.observeSight(sight, for: token)
+                }
             case .absent, .unavailable: core.observeLength(nil, for: token)
             }
         }

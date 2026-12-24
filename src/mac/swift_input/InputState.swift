@@ -250,6 +250,16 @@ final class Core {
 
     func reconciled(_ mark: Mark) { state.reconcile(mark) }
 
+    var currentTrigger: Trigger? { state.stage.context?.trigger }
+
+    func changeMark(_ change: (inout Mark) -> Void) { state.changeMark(change) }
+
+    // The rest of an unnamed split is never kept for a later key.
+    func abandonRest(_ frame: InputContext) -> Step {
+        guard let proof = UnsentRemainder(frame, in: self) else { return finish(frame) }
+        return abandon(proof, then: .finish)
+    }
+
     func keyStopped() { state.stoppedKey() }
 
     // The application kept the whole mark a split was to replace.
@@ -345,6 +355,15 @@ final class Core {
         if isCurrent(token) { facts.documentLength = length }
     }
 
+    func observeSight(_ sight: MarkSight, for token: Token) {
+        if isCurrent(token) { facts.sight = sight }
+    }
+
+    // A check found our text at its place while the mark was reported here.
+    func observeProof(_ report: DocumentRange, for token: Token) {
+        if isCurrent(token) { facts.provenStart = report.location }
+    }
+
     // A mark that met protection without a proven place keeps that (#401).
     func adopt(_ protection: Protection) {
         facts.adopt(protection)
@@ -384,11 +403,11 @@ final class Core {
 
     // A real departure and a second activation of the current field have
     // different evidence. Only departure can detach an in-progress write.
-    private func leaveOwner() -> Bool {
+    private func leaveOwner(_ departure: EditState.Departure = .left) -> Bool {
         let detach = state.stage.needsResetOnDeparture(facts) || hasRemainder
         // Never hand an old key to the application in a different field.
         retire(answer: state.stage.context?.disposition ?? .consumed)
-        adopt(leaving: true)
+        adopt(departure)
         // A list authorizes actions only within its activation (#238).
         candidates.leave()
         return detach
@@ -414,7 +433,7 @@ final class Core {
         case .keep: return .proceed
         case .retire(let obligation):
             retire(answer: state.stage.retiredAnswer(facts))
-            adopt(leaving: false)
+            adopt(.none)
             return obligation.replacement
         }
     }
@@ -471,7 +490,7 @@ final class Core {
         let arrival = session.arrive(target, live: live)
         if arrival == .repeated && repeatActivation() { return .idle }
         let changed = arrival == .differentField
-        let detach = leaveOwner()
+        let detach = leaveOwner(arrival == .repeated ? .again : .left)
         if changed {
             let restored = session.change(leaving: phase.mark, to: target, live: live)
             state.leaveField()
@@ -590,8 +609,8 @@ private extension Core {
 
     // What a retired operation leaves. A mark it leaves to be proven again
     // enters recovery like any other (#237, #371).
-    func adopt(leaving: Bool) {
-        if let mark = state.retire(leaving: leaving) { enterRecovery(mark) }
+    func adopt(_ departure: EditState.Departure) {
+        if let mark = state.retire(departure) { enterRecovery(mark) }
     }
 }
 

@@ -24,7 +24,7 @@ extension Core {
             return mark.undo == nil ? .editing(mark) : .recovering(mark)
         case .commit(let text):
             if plan.recovery != nil, case .recovering(var mark) = prior, mark.unplaced == .once {
-                mark.unplaced = .spent
+                mark.place = mark.place.spent
                 return .recovering(mark)
             }
             if plan.recovery != nil || plan.undoRollback != nil { return prior }
@@ -66,16 +66,23 @@ extension Core {
         let reported = prior.mark?.version.edit == id && !facts.shiftedMark ? facts.reportedLength : nil
         mark.recordContinuation(plan, length: facts.documentLength, reported: reported)
         mark.held = plan.held
+        if let old = prior.mark, old.version.edit == id, old.range?.location == mark.range?.location {
+            mark.provenStart = old.provenStart
+        }
         // Chrome names the start of a mark written past a word it keeps
         // selected wrongly at every later key: such a mark goes on without a
         // place, as in a field that answers none (#435).
         if case .typing(let target) = plan.recovery, target.selection != target.range {
-            mark.range = nil
-            mark.allowUnplaced()
+            mark.place = .unknown(.once)
         }
+        if plan.immediate?.unnamed != nil { mark.place = .unknown(.once) }
         // Protection that ended since proves nothing about the same edit.
         if mark.range == nil, let old = prior.mark, old.version.edit == id || plan.held > 0 {
-            mark.unplaced = old.unplaced
+            mark.place = old.place.carried(to: text.utf16.count)
+        }
+        mark.silentField = prior.mark?.silentField ?? (facts.documentLength == 0)
+        if let old = prior.mark, old.version.edit == id {
+            mark.wordStart = old.wordStart == .written ? .unseen : old.wordStart
         }
         if facts.privacy == .protected { mark.allowUnplaced() }
         return mark
@@ -86,8 +93,10 @@ extension Core {
         facts.reply = reply
         let fresh = reply.replayKeyAfterCommit == true
         let edit = fresh ? EditID(number()) : (phase.mark?.version.edit ?? EditID(number()))
-        let suffix = WritePlan.Suffix(text: rest, selection: selection,
-                                      destination: .init(edit: edit, path: facts.splitPath))
+        let destination = fresh && splitsUnnamed
+            ? WritePlan.Continuation(edit: edit, path: .implicit, unnamed: facts.report)
+            : WritePlan.Continuation(edit: edit, path: facts.splitPath)
+        let suffix = WritePlan.Suffix(text: rest, selection: selection, destination: destination)
         return write(.commit(first), frame, then: .present, suffix: suffix, held: held)
     }
 
@@ -112,6 +121,7 @@ extension Core {
             next.split = .immediate(suffix.destination)
             return propose(next, frame, then: .present)
         }
+        if plan.suffix?.destination.unnamed != nil { return abandonRest(frame) }
         guard case .verify(let origin) = continuation, case .remainder(let pending?, _) = phase else {
             return deferRemainder(frame)
         }
@@ -126,7 +136,8 @@ extension Core {
                suffix: WritePlan.Suffix? = nil, preview: Committed? = nil,
                splitOrigin: TitiqSplitOrigin = .unknown, again: Bool = false, held: Int = 0) -> Step {
         let old = phase.mark
-        let source = writeSource(preview: preview)
+        let source = suffix?.destination.unnamed == nil ? writeSource(preview: preview)
+            : WriteSource(target: .implicitMark(length: nil), origin: nil, priorSelection: nil)
         var length = source.documentLength
         if suffix != nil, case .commit(let text) = action, let origin = source.origin,
            WritePlan.needsLength(text, at: origin, replacing: old?.text)
@@ -178,7 +189,10 @@ extension Core {
                                priorText: chosen.text, priorSelection: chosen.range)
         }
         if let mark = phase.mark {
-            return WriteSource(target: mark.range.map(WriteTarget.mark) ?? .implicitMark(length: mark.text.utf16.count),
+            // Under protection the length is all that can be compared.
+            let compared = !mark.place.isUnreliable || facts.protection == .protected
+            let length = compared ? mark.text.utf16.count : nil
+            return WriteSource(target: mark.range.map(WriteTarget.mark) ?? .implicitMark(length: length),
                                origin: mark.range, priorText: mark.text, priorSelection: mark.previousCaret)
         }
         return WriteSource(target: .noMark, origin: facts.selection, priorSelection: facts.selection)
@@ -263,7 +277,7 @@ extension Core {
             guard let receipt else { return false }
             commitApplied(receipt, leaving: resting)
         case .mark(let text, _):
-            if text.isEmpty { markEmptied(at: resting.caret) }
+            if text.isEmpty { markEmptied(at: resting.caret) } else { facts.showedWord = true }
         }
         return true
     }
@@ -283,6 +297,7 @@ extension Core {
             return nil
         }
         if outcome == .occupied { return waitForMarkEnd(frame) }
+        if plan.immediate?.unnamed != nil { return abandonRest(frame) }
         guard case .route = next else { return deferRemainder(frame) }
         return outcome == .unproven ? holdRemainder(frame) : discardRemainder(frame)
     }

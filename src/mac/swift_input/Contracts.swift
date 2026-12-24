@@ -213,7 +213,8 @@ enum CorrectionSchedule: Sendable {
 }
 
 enum WriteTarget: Equatable, Sendable {
-    case implicitMark(length: Int)
+    // nil: the length reported is not compared (MarkPlace.unreliable).
+    case implicitMark(length: Int?)
     case selection(DocumentRange)
     case mark(DocumentRange)
     case noMark
@@ -263,6 +264,10 @@ struct WritePlan: Sendable {
     struct Continuation: Sendable {
         let edit: EditID
         let path: TitiqSplitPath
+        // The mark as the key that splits it found it, in a field that
+        // answers the document length 0. Neither part is written to a named
+        // place, and the rest starts without one (#435, #477).
+        var unnamed: ObservedRange?
     }
     struct Suffix: Sendable {
         let text: String
