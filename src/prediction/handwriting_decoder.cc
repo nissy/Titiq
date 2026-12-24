@@ -168,8 +168,7 @@ HandwritingDecoder::GenerateQueryForHandwriting(
   }
 
   const ConversionRequest request_for_realtime =
-      ConversionRequestBuilder()
-          .SetConversionRequestView(request)
+      ConversionRequestBuilder::From(request)
           .SetRequestType(ConversionRequest::REVERSE_CONVERSION)
           .SetKey(composition_event.composition_string())
           .Build();

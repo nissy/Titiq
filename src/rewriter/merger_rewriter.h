@@ -168,8 +168,10 @@ class MergerRewriter : public RewriterInterface {
     }
   }
 
-  void EndLearningContext(uint64_t owner) const override {
-    for (const auto& rewriter : rewriters_) rewriter->EndLearningContext(owner);
+  void EndLearningContext(uint64_t owner, LearningEnd end) const override {
+    for (const auto& rewriter : rewriters_) {
+      rewriter->EndLearningContext(owner, end);
+    }
   }
 
   void DiscardRevert(const Segments& segments) override {

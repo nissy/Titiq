@@ -58,7 +58,7 @@ class UserBoundaryHistoryRewriter : public RewriterInterface {
   bool Clear() override;
   bool HasLearningRevert(uint64_t revert_id) const override;
   void Revert(const Segments& segments, bool revert_all = false) override;
-  void EndLearningContext(uint64_t owner) const override;
+  void EndLearningContext(uint64_t owner, LearningEnd end) const override;
   void DiscardRevert(const Segments& segments) override;
   void TakeOver(RewriterInterface& previous) override;
 

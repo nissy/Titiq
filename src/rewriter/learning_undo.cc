@@ -129,9 +129,9 @@ void LearningUndo::Revert(uint64_t revert_id, bool revert_all) {
   }
   const uint64_t owner = commit.learning_context_id;
   // Once displaced, a pending undo can no longer verify surviving text.
-  EndLearningContext(owner);
+  EndLearningContext(owner, LearningEnd::kNow);
   if (pending_.Size() == kCacheSize) {
-    EndLearningContext(pending_.Tail()->key);
+    EndLearningContext(pending_.Tail()->key, LearningEnd::kNow);
   }
   pending_.Insert(owner, std::move(commit));
 }
@@ -140,10 +140,31 @@ void LearningUndo::Discard(uint64_t revert_id) {
   if (revert_id != 0) commits_.Erase(revert_id);
 }
 
-void LearningUndo::EndLearningContext(uint64_t owner) {
-  if (const Commit* pending = pending_.LookupWithoutInsert(owner)) {
-    Apply(*pending, /*retained_size=*/0);
-    pending_.Erase(owner);
+void LearningUndo::EndLearningContext(uint64_t owner, LearningEnd end) {
+  Commit* pending = pending_.MutableLookupWithoutInsert(owner);
+  if (!pending) return;
+  if (end == LearningEnd::kWhenAllowed) {
+    pending->field_ended = true;
+    return;
+  }
+  Apply(*pending, /*retained_size=*/0);
+  pending_.Erase(owner);
+}
+
+void LearningUndo::TakeOver(LearningUndo& previous) {
+  for (auto& commit : previous.pending_) {
+    if (commit.value.field_ended && pending_.Size() < kCacheSize) {
+      pending_.Insert(commit.key, std::move(commit.value));
+    }
+  }
+  previous.Clear();
+}
+
+void LearningUndo::ApplyEnded() {
+  for (auto& commit : pending_) {
+    if (!commit.value.field_ended) continue;
+    Apply(commit.value, /*retained_size=*/0);
+    pending_.Erase(commit.key);
   }
 }
 
@@ -157,6 +178,7 @@ void LearningUndo::ApplyBeforeLookup(const ConversionRequest& request) {
 }
 
 void LearningUndo::ApplyBeforeLearning(const ConversionRequest& request) {
+  ApplyEnded();
   const uint64_t owner = request.learning_context_id();
   const Commit* pending = pending_.LookupWithoutInsert(owner);
   if (!pending) return;

@@ -6215,7 +6215,10 @@ TEST_F(UserHistoryPredictorTest, PartialRevert) {
     } else {
       auto config = config_;
       config.set_incognito_mode(true);
-      const auto other = ConversionRequestBuilder(42).SetConfig(config).Build();
+      const auto other =
+          ConversionRequestBuilder(42, commands::Context::default_instance())
+              .SetConfig(config)
+              .Build();
       Result result;
       result.key = "そら";
       result.value = "空";
@@ -6241,7 +6244,8 @@ TEST_F(UserHistoryPredictorTest, PartialRevert) {
   for (const bool remove : {false, true}) {
     SCOPED_TRACE(remove);
     init_predictor();
-    const auto other = ConversionRequestBuilder(42)
+    const auto other = ConversionRequestBuilder(
+                           42, commands::Context::default_instance())
                            .SetConfig(config_)
                            .SetKey("きょうと")
                            .Build();

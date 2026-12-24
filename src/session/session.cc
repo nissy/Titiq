@@ -1334,6 +1334,13 @@ std::vector<engine::ZenzSegment> ZenzCommittedSegments(
 Session::Session(const EngineInterface& engine)
     : context_(CreateContext(engine)) {}
 
+Session::~Session() {
+  // The last converter of the field finishes at once what waits there.
+  if (const LearningEnd end = FieldLearningEnd(); end != LearningEnd::kNow) {
+    context_->mutable_converter()->RenewLearningContext(end);
+  }
+}
+
 std::unique_ptr<ImeContext> Session::CreateContext(
     const EngineInterface& engine) const {
   auto context = std::make_unique<ImeContext>(engine.CreateEngineConverter());
@@ -1463,7 +1470,7 @@ void Session::FollowClientRevision(const commands::Command& command) {
       std::exchange(delegated_backspace_revision_, std::nullopt);
   if (ClientRevisionChanged(command)) {
     if (delegated != input.context().revision()) {
-      context_->mutable_converter()->RenewLearningContext();
+      context_->mutable_converter()->RenewLearningContext(FieldLearningEnd());
     }
     ClearUndoContext();
   }
@@ -1619,7 +1626,10 @@ void Session::BeginInput(commands::Command* command) {
   input_blocks_persistence_ = private_input_field_ || external_private ||
                               protected_edit || !IsZenzAllowedForInput();
   if (input_blocks_persistence_) {
-    if (editing && (declaration || private_input_field_ || protected_edit)) {
+    // A password field is seen when the command is sent, also for a callback:
+    // unlike a declaration, it cannot be an old copy.
+    if (editing && (declaration || private_input_field_ || protected_edit ||
+                    !IsZenzAllowedForInput())) {
       context_->mutable_client_context()->set_is_private_input(true);
     }
     // The converter consumes the current request at commit, not the frozen
@@ -2913,7 +2923,8 @@ bool Session::AdoptChosenPrediction() {
   context_->mutable_composer()->EditErase();
   context_->mutable_composer()->InsertCharacterPreedit(key);
   if (!context_->mutable_converter()->ConvertToTransliteration(
-          context_->composer(), transliteration::HIRAGANA)) {
+          context_->composer(), context_->client_context(),
+          transliteration::HIRAGANA)) {
     // The prediction is gone: the key acts on what was typed.
     LOG(ERROR) << "Conversion of the prediction failed.";
     *context_->mutable_composer() = std::move(typed);
@@ -3503,7 +3514,7 @@ bool Session::Revert(commands::Command* command) {
 
 bool Session::ResetContext(commands::Command* command) {
   delegated_backspace_revision_.reset();
-  context_->mutable_converter()->RenewLearningContext();
+  context_->mutable_converter()->RenewLearningContext(FieldLearningEnd());
   // A form submission can reset the context after a successful commit.
   // Only an actual revert or undo can roll back that learning.
   ClearPendingRerankedPreeditCommitAfterConvertCancel();
@@ -5382,6 +5393,18 @@ bool Session::IsZenzAllowedForInput() const {
 
 bool Session::CanReadZenzMemory() const {
   return IsZenzAllowedForInput() && !IsIncognito(*context_);
+}
+
+LearningEnd Session::FieldLearningEnd() const {
+  const auto& edit = context_->client_context();
+  const bool protected_edit =
+      (context_->state() &
+       (ImeContext::COMPOSITION | ImeContext::CONVERSION)) &&
+      (edit.is_private_input() ||
+       edit.input_field_type() == commands::Context::PASSWORD);
+  return CanPersistPersonalization() && !protected_edit
+             ? LearningEnd::kNow
+             : LearningEnd::kWhenAllowed;
 }
 
 bool Session::CanPersistPersonalization() const {
@@ -7787,7 +7810,7 @@ bool Session::AttachLiveConversionSuggestionCandidateWindow(
         suggestion_context->converter().conversion_preferences();
     conversion_preferences.request_suggestion = input.request_suggestion();
     has_suggestion =
-        suggestion_context->mutable_converter()->SuggestWithPreferences(
+        suggestion_context->mutable_converter()->Suggest(
             suggestion_composer, input.context(), conversion_preferences);
   } else {
     has_suggestion = suggestion_context->mutable_converter()->Suggest(
@@ -7842,7 +7865,7 @@ bool Session::ConvertToTransliteration(
   command->mutable_output()->set_consumed(true);
 
   if (!context_->mutable_converter()->ConvertToTransliteration(
-          context_->composer(), type)) {
+          context_->composer(), context_->client_context(), type)) {
     return false;
   }
   // An explicit transliteration supersedes the running Zenz check.
@@ -7879,7 +7902,8 @@ bool Session::SwitchKanaType(commands::Command* command) {
   }
   command->mutable_output()->set_consumed(true);
 
-  if (!context_->mutable_converter()->SwitchKanaType(context_->composer())) {
+  if (!context_->mutable_converter()->SwitchKanaType(
+          context_->composer(), context_->client_context())) {
     return false;
   }
   CancelPendingZenzLiveCorrection();
@@ -8070,7 +8094,7 @@ bool Session::ConvertToHalfWidth(commands::Command* command) {
   command->mutable_output()->set_consumed(true);
 
   if (!context_->mutable_converter()->ConvertToHalfWidth(
-          context_->composer())) {
+          context_->composer(), context_->client_context())) {
     return false;
   }
   CancelPendingZenzLiveCorrection();
@@ -8606,7 +8630,8 @@ bool Session::SegmentWidthExpand(commands::Command* command) {
     return DoNothing(command);
   }
   command->mutable_output()->set_consumed(true);
-  context_->mutable_converter()->SegmentWidthExpand(context_->composer());
+  context_->mutable_converter()->SegmentWidthExpand(
+      context_->composer(), context_->client_context());
   Output(command);
   return true;
 }
@@ -8616,7 +8641,8 @@ bool Session::SegmentWidthShrink(commands::Command* command) {
     return DoNothing(command);
   }
   command->mutable_output()->set_consumed(true);
-  context_->mutable_converter()->SegmentWidthShrink(context_->composer());
+  context_->mutable_converter()->SegmentWidthShrink(
+      context_->composer(), context_->client_context());
   Output(command);
   return true;
 }
@@ -8627,7 +8653,8 @@ bool Session::ReportBug(commands::Command* command) {
 
 bool Session::ConvertNext(commands::Command* command) {
   command->mutable_output()->set_consumed(true);
-  context_->mutable_converter()->CandidateNext(context_->composer());
+  context_->mutable_converter()->CandidateNext(context_->composer(),
+                                              context_->client_context());
   Output(command);
   return true;
 }
@@ -8703,7 +8730,8 @@ bool Session::PredictAndConvert(commands::Command* command,
     prediction_context->mutable_converter()->Cancel();
     SetSessionState(ImeContext::COMPOSITION, prediction_context.get());
     if (!prediction_context->mutable_converter()->Predict(
-            prediction_context->composer())) {
+            prediction_context->composer(),
+            prediction_context->client_context())) {
       return OutputShownLiveConversion(command);
     }
     // Tab drops the visible correction without recording a rejection.

@@ -4119,7 +4119,8 @@ TEST_F(SessionTest,
       .WillOnce(DoAll(SetArgPointee<1>(live_segments), Return(true)));
 
   ASSERT_TRUE(session_peer.context_()->mutable_converter()->Convert(
-      session_peer.context_()->composer()));
+      session_peer.context_()->composer(),
+      session_peer.context_()->client_context()));
   session_peer.context_()->set_state(ImeContext::CONVERSION);
   session_peer.live_conversion_active_() = true;
   session_peer.live_conversion_key_() = "ふる";
@@ -30263,6 +30264,518 @@ TEST_F(FirstConvertKeyTest, BackspaceRetainsLearningOnlyFromItsOwnField) {
         }
       }
     }
+  }
+}
+
+// #483: a request for the user's input always carries the context of the edit,
+// whatever the operation, so that protection and the text before the caret
+// reach the converter.
+class ProtectedRequestTest : public FirstConvertKeyTest {
+ protected:
+  enum class Protection { kNone, kPrivate, kPassword };
+  enum class Operation {
+    kResize,         // Shift + arrow on a segment.
+    kKind,           // F7 before a conversion, bound as in MS-IME.
+    kHalfWidth,      // F8 before a conversion, bound as in MS-IME.
+    kKana,           // Muhenkan before a conversion, bound as in MS-IME.
+    kPredictionEnd,  // Next at the end of the predictions.
+    kLiveTab,        // Tab on live conversion without a list.
+    kPredictionKind  // F7 on a chosen prediction.
+  };
+  static constexpr Operation kOperations[] = {
+      Operation::kResize,        Operation::kKind,
+      Operation::kHalfWidth,     Operation::kKana,
+      Operation::kPredictionEnd, Operation::kLiveTab,
+      Operation::kPredictionKind};
+
+  static bool IsPrediction(Operation operation) {
+    return operation == Operation::kPredictionEnd ||
+           operation == Operation::kLiveTab ||
+           operation == Operation::kPredictionKind;
+  }
+  // The operations that start from what is typed, not from a conversion.
+  static bool StartsTyping(Operation operation) {
+    return operation == Operation::kKind ||
+           operation == Operation::kHalfWidth || operation == Operation::kKana;
+  }
+  // Tab starts no prediction in a password field, and live conversion is
+  // needed only for its own Tab.
+  static bool Exists(Operation operation, Protection protection, bool live) {
+    if (operation == Operation::kLiveTab && !live) return false;
+    return !IsPrediction(operation) || protection != Protection::kPassword;
+  }
+
+  static void Protect(Protection protection, commands::Context& context) {
+    if (protection == Protection::kPrivate) context.set_is_private_input(true);
+    if (protection == Protection::kPassword) {
+      context.set_input_field_type(commands::Context::PASSWORD);
+    }
+  }
+
+  bool Key(Session& session, absl::string_view name,
+           const commands::Context& context) {
+    if (!SetSendKeyCommand(name, &command_)) return false;
+    *command_.mutable_input()->mutable_context() = context;
+    return session.SendKey(&command_);
+  }
+
+  // Types and stops just before the last key of the operation, which it
+  // returns.
+  std::string Prepare(Session& session, Operation operation,
+                      commands::Context context, absl::string_view raw) {
+    if (operation == Operation::kLiveTab) context.set_suppress_suggestion(true);
+    // A single character is not converted yet with live conversion.
+    if (StartsTyping(operation) && config_.use_live_conversion()) {
+      raw = raw.substr(0, 1);
+    }
+    for (const char c : raw) {
+      EXPECT_TRUE(Key(session, std::string(1, c), context));
+    }
+    switch (operation) {
+      case Operation::kResize:
+        EXPECT_TRUE(Key(session, "Space", context));
+        EXPECT_TRUE(session.context().converter().CheckState(
+            engine::EngineConverterInterface::CONVERSION));
+        return "Shift Left";
+      case Operation::kKind:
+      case Operation::kHalfWidth:
+      case Operation::kKana:
+        EXPECT_EQ(session.context().state(), ImeContext::COMPOSITION);
+        return operation == Operation::kKind        ? "F7"
+               : operation == Operation::kHalfWidth ? "F8"
+                                                    : "Muhenkan";
+      case Operation::kLiveTab:
+        EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
+        EXPECT_FALSE(command_.output().has_candidate_window());
+        return "Tab";
+      case Operation::kPredictionEnd:
+      case Operation::kPredictionKind:
+        EXPECT_TRUE(Key(session, "Tab", context));
+        EXPECT_TRUE(session.context().converter().CheckState(
+            engine::EngineConverterInterface::PREDICTION));
+        if (operation == Operation::kPredictionKind) return "F7";
+        EXPECT_TRUE(Key(session, "Up", context));  // To the last one.
+        return "Down";
+    }
+  }
+
+  static config::Config::SessionKeymap KeymapFor(Operation operation) {
+    return StartsTyping(operation) ? config::Config::MSIME
+                                   : config::Config::MACOS;
+  }
+
+  // Chooses another spelling of きょうは, commits it and deletes its last
+  // character: what was learned waits for the next text before the caret.
+  std::string CommitAndDelete(Session& session,
+                              const commands::Context& context) {
+    for (const char c : std::string("kyouha")) {
+      EXPECT_TRUE(Key(session, std::string(1, c), context));
+    }
+    for (const char* name : {"Space", "Space", "Enter"}) {
+      EXPECT_TRUE(Key(session, name, context));
+    }
+    const std::string value = command_.output().result().value();
+    ExpectSegmentHistory("きょうは", value, true);
+    EXPECT_TRUE(Key(session, "Backspace", context));
+    EXPECT_FALSE(command_.output().consumed());
+    ExpectSegmentHistory("きょうは", value, true);
+    return value;
+  }
+
+  void Clear() {
+    engine_->ClearUserHistory();
+    engine_->ClearUserPrediction();
+    engine_->Wait();
+  }
+
+  int Frequency(absl::string_view value) {
+    const auto entry =
+        engine_->GetModulesForTesting().GetUserHistoryStorage().Lookup(
+            "きょうは", value);
+    return entry && !entry->removed() ? entry->suggestion_freq() : 0;
+  }
+
+  // A converter that keeps every request it gets.
+  struct Seen {
+    std::string operation;
+    std::string preceding;
+    uint64_t owner;
+    bool writes;
+    bool learns;
+  };
+  void Watch(MockConverter& converter) {
+    const auto see = [this](const char* name, const ConversionRequest& r) {
+      seen_.push_back(
+          {name, r.context().preceding_text(), r.learning_context_id(),
+           !r.options().without_side_effects,
+           r.config().history_learning_level() ==
+               config::Config::DEFAULT_HISTORY});
+    };
+    const auto predictions = [] {
+      Segments segments;
+      Segment* segment = segments.add_segment();
+      segment->set_key("かたがはし");
+      for (const char* value : {"肩が箸", "方が橋"}) {
+        auto* candidate = segment->add_candidate();
+        candidate->key = candidate->content_key = "かたがはし";
+        candidate->value = candidate->content_value = value;
+      }
+      return segments;
+    };
+    ON_CALL(converter, StartConversion(_, _))
+        .WillByDefault([=](const ConversionRequest& r, Segments* segments) {
+          see("convert", r);
+          *segments = KatagaHasi();
+          return true;
+        });
+    ON_CALL(converter, ResizeSegments(_, _, _, _))
+        .WillByDefault([=](Segments*, const ConversionRequest& r, size_t,
+                           absl::Span<const uint8_t>) {
+          see("resize", r);
+          return true;
+        });
+    ON_CALL(converter, StartPrediction(_, _))
+        .WillByDefault([=](const ConversionRequest& r, Segments* segments) {
+          see("suggest", r);
+          *segments = predictions();
+          return true;
+        });
+    ON_CALL(converter, StartPredictionWithPreviousSuggestion(_, _, _))
+        .WillByDefault([=](const ConversionRequest& r, const Segment&,
+                           Segments* segments) {
+          see("predict", r);
+          *segments = predictions();
+          return true;
+        });
+    ON_CALL(converter, PrependCandidates(_, _, _))
+        .WillByDefault([=](const ConversionRequest& r, const Segment&,
+                           Segments* segments) {
+          see("prepend", r);
+          *segments = predictions();
+        });
+    ON_CALL(converter, FinishConversion(_, _))
+        .WillByDefault([=](const ConversionRequest& r, Segments*) {
+          see("finish", r);
+        });
+  }
+  std::vector<Seen> seen_;
+};
+
+TEST_F(ProtectedRequestTest, EveryOperationSendsTheContextOfTheEdit) {
+  for (const bool live : {false, true}) {
+    for (const Operation operation : kOperations) {
+      for (const Protection protection :
+           {Protection::kNone, Protection::kPrivate, Protection::kPassword}) {
+        if (!Exists(operation, protection, live)) continue;
+        SCOPED_TRACE(absl::StrCat("live=", live,
+                                  " operation=", static_cast<int>(operation),
+                                  " protection=",
+                                  static_cast<int>(protection)));
+        MockEngine engine;
+        auto converter = CreateEngineConverterMock(&engine);
+        Watch(*converter);
+        seen_.clear();
+        config_.set_use_live_conversion(live);
+        Session session(engine);
+        UseKeymap(session, KeymapFor(operation));
+        InitSessionToPrecomposition(&session);
+        commands::Context context;
+        context.set_preceding_text("前の文");
+        Protect(protection, context);
+        const std::string key =
+            Prepare(session, operation, context, "katagahasi");
+        const size_t before = seen_.size();
+        // The last key says nothing of the field: the edit keeps it.
+        ASSERT_TRUE(SendKey(key, &session, &command_));
+        ASSERT_GT(seen_.size(), before);
+        for (size_t i = before; i < seen_.size(); ++i) {
+          SCOPED_TRACE(seen_[i].operation);
+          EXPECT_EQ(seen_[i].preceding, "前の文");
+          EXPECT_EQ(seen_[i].writes, protection == Protection::kNone);
+          EXPECT_EQ(seen_[i].learns, protection == Protection::kNone);
+          EXPECT_NE(seen_[i].owner, 0);
+          EXPECT_EQ(seen_[i].owner, seen_[0].owner);
+        }
+      }
+    }
+  }
+}
+
+// The rest of a delayed key binding comes as a callback, which is no
+// declaration. A password field that began meanwhile still protects the edit.
+TEST_F(ProtectedRequestTest, PasswordDuringADelayedSequenceProtectsTheEdit) {
+  enum class Resumed { kPassword, kOldPrivate, kPlain };
+  for (const bool live : {false, true}) {
+    for (const char* rest : {"SegmentWidthShrink", "Cancel|Convert"}) {
+      for (const Resumed resumed :
+           {Resumed::kPassword, Resumed::kOldPrivate, Resumed::kPlain}) {
+        SCOPED_TRACE(absl::StrCat("live=", live, " rest=", rest, " resumed=",
+                                  static_cast<int>(resumed)));
+        MockEngine engine;
+        auto converter = CreateEngineConverterMock(&engine);
+        Watch(*converter);
+        seen_.clear();
+        Session session(engine);
+        SetCustomKeymapForSession(
+            absl::StrCat("status\tkey\tcommand\n",
+                         "Composition\tCtrl b\tConvert|Delay(700)|", rest,
+                         "\nConversion\tCtrl b\tConvertNext|Delay(700)|", rest,
+                         "\nConversion\tEnter\tCommit\n"),
+            &session);
+        config::Config config = session.context().GetConfig();
+        config.set_use_live_conversion(live);
+        config.set_use_zenz_live_correction(false);
+        session.SetConfig(config);
+        InitSessionToPrecomposition(&session);
+        InsertCharacterChars("katagahasi", &session, &command_);
+        ASSERT_TRUE(SendKey("Ctrl b", &session, &command_));
+        ASSERT_TRUE(command_.output().has_callback());
+        const commands::SessionCommand callback =
+            command_.output().callback().session_command();
+        ASSERT_EQ(callback.type(),
+                  commands::SessionCommand::RESUME_COMMAND_SEQUENCE);
+
+        const size_t before = seen_.size();
+        SetSendCommandCommand(callback.type(), &command_);
+        *command_.mutable_input()->mutable_command() = callback;
+        auto* context = command_.mutable_input()->mutable_context();
+        if (resumed == Resumed::kPassword) {
+          context->set_input_field_type(commands::Context::PASSWORD);
+        } else if (resumed == Resumed::kOldPrivate) {
+          context->set_is_private_input(true);
+        }
+        ASSERT_TRUE(session.SendCommand(&command_));
+        const bool password = resumed == Resumed::kPassword;
+        EXPECT_EQ(session.context().client_context().is_private_input(),
+                  password);
+        ASSERT_GT(seen_.size(), before);
+        for (size_t i = before; i < seen_.size(); ++i) {
+          SCOPED_TRACE(seen_[i].operation);
+          // The callback itself is private with an old declaration.
+          if (resumed == Resumed::kOldPrivate) continue;
+          EXPECT_EQ(seen_[i].writes, !password);
+        }
+        // The same edit stays protected once the password field has gone.
+        ASSERT_TRUE(SetSendKeyCommand("Enter", &command_));
+        command_.mutable_input()->mutable_context()->set_input_field_type(
+            commands::Context::NORMAL);
+        ASSERT_TRUE(session.SendKey(&command_));
+        ASSERT_EQ(seen_.back().operation, "finish");
+        EXPECT_EQ(seen_.back().learns, !password);
+      }
+    }
+  }
+}
+
+// What an ordinary Backspace left waiting is not written by a protected edit.
+TEST_F(ProtectedRequestTest, ProtectedOperationsKeepTheWaitingUndo) {
+  config_.set_preserve_learning_on_commit_undo(false);
+  for (const bool live : {false, true}) {
+    for (const Operation operation : kOperations) {
+      for (const Protection protection :
+           {Protection::kNone, Protection::kPrivate, Protection::kPassword}) {
+        if (!Exists(operation, protection, live)) continue;
+        SCOPED_TRACE(absl::StrCat("live=", live,
+                                  " operation=", static_cast<int>(operation),
+                                  " protection=",
+                                  static_cast<int>(protection)));
+        Clear();
+        config_.set_use_live_conversion(live);
+        Session session(*engine_);
+        UseKeymap(session, KeymapFor(operation));
+        InitSessionToPrecomposition(&session);
+        commands::Context context;
+        context.set_revision(1);
+        const std::string value = CommitAndDelete(session, context);
+        ASSERT_EQ(Frequency(value), 0);
+
+        context.set_preceding_text("別");
+        Protect(protection, context);
+        const std::string key = Prepare(session, operation, context, "kyouha");
+        ASSERT_TRUE(Key(session, key, context));
+        // As a control, an ordinary field without the text undoes it all.
+        ExpectSegmentHistory("きょうは", value, protection != Protection::kNone);
+        if (protection != Protection::kPrivate) continue;
+
+        // The prediction waits too: it comes back where the text is left.
+        for (int i = 0;
+             i < 5 && session.context().state() != ImeContext::PRECOMPOSITION;
+             ++i) {
+          ASSERT_TRUE(Key(session, "Escape", context));
+        }
+        ASSERT_EQ(session.context().state(), ImeContext::PRECOMPOSITION);
+        context.set_is_private_input(false);
+        context.set_preceding_text(value);
+        ASSERT_TRUE(Key(session, "a", context));
+        EXPECT_EQ(Frequency(value), 1);
+      }
+    }
+  }
+}
+
+// The end of a field finishes what waits there, but not while protected: the
+// next ordinary conversion does, in any field.
+TEST_F(ProtectedRequestTest, FieldEndUnderProtectionWaitsToUndoLearning) {
+  enum class Guard { kNone, kPrivate, kPassword, kIncognito, kEarlierPrivate };
+  enum class End { kRevision, kReset, kDestroy, kResetAndDestroy };
+  config_.set_preserve_learning_on_commit_undo(false);
+  for (const bool live : {false, true}) {
+    for (const Guard guard :
+         {Guard::kNone, Guard::kPrivate, Guard::kPassword, Guard::kIncognito,
+          Guard::kEarlierPrivate}) {
+      for (const End end : {End::kRevision, End::kReset, End::kDestroy,
+                            End::kResetAndDestroy}) {
+        SCOPED_TRACE(absl::StrCat("live=", live,
+                                  " guard=", static_cast<int>(guard),
+                                  " end=", static_cast<int>(end)));
+        Clear();
+        config_.set_use_live_conversion(live);
+        auto session = std::make_unique<Session>(*engine_);
+        UseKeymap(*session, config::Config::MACOS);
+        InitSessionToPrecomposition(session.get());
+        commands::Context context;
+        context.set_revision(1);
+        const std::string value = CommitAndDelete(*session, context);
+
+        context.set_preceding_text(value);
+        if (guard == Guard::kPrivate || guard == Guard::kEarlierPrivate) {
+          context.set_is_private_input(true);
+        } else if (guard == Guard::kPassword) {
+          context.set_input_field_type(commands::Context::PASSWORD);
+        } else if (guard == Guard::kIncognito) {
+          config::Config incognito = config_;
+          incognito.set_incognito_mode(true);
+          session->SetConfig(incognito);
+        }
+        if (end == End::kRevision) context.set_revision(2);
+        if (guard != Guard::kNone) {
+          ASSERT_TRUE(Key(*session, "a", context));
+        }
+        if (guard == Guard::kEarlierPrivate) {
+          // The field is ordinary again, but this edit is not.
+          context.set_is_private_input(false);
+          ASSERT_TRUE(Key(*session, "i", context));
+          ASSERT_TRUE(session->context().client_context().is_private_input());
+        }
+        switch (end) {
+          case End::kRevision:
+            if (guard == Guard::kNone) {
+              // Only the command: nothing is converted.
+              SetSendCommandCommand(commands::SessionCommand::SUBMIT,
+                                    &command_);
+              *command_.mutable_input()->mutable_context() = context;
+              session->SendCommand(&command_);
+            }
+            break;
+          case End::kReset:
+          case End::kResetAndDestroy:
+            SetSendCommandCommand(commands::SessionCommand::RESET_CONTEXT,
+                                  &command_);
+            *command_.mutable_input()->mutable_context() = context;
+            ASSERT_TRUE(session->SendCommand(&command_));
+            break;
+          case End::kDestroy:
+            break;
+        }
+        if (end == End::kDestroy || end == End::kResetAndDestroy) {
+          session.reset();
+        }
+        ExpectSegmentHistory("きょうは", value, guard != Guard::kNone);
+
+        // Nothing is kept for the text that is still there: another field's
+        // text says nothing of the field that ended.
+        Session other(*engine_);
+        UseKeymap(other, config::Config::MACOS);
+        InitSessionToPrecomposition(&other);
+        commands::Context ordinary;
+        ordinary.set_preceding_text(value);
+        InsertCharacterCharsWithContext("ai", ordinary, &other, &command_);
+        ASSERT_TRUE(Key(other, "Space", ordinary));
+        ExpectSegmentHistory("きょうは", value, false);
+        EXPECT_EQ(Frequency(value), 0);
+      }
+    }
+  }
+}
+
+// The kind of characters changed before a conversion looks at the text left by
+// Backspace, also when no suggestion looked at it before.
+TEST_F(ProtectedRequestTest, KindChangedWhileTypingKeepsWhatIsLeft) {
+  config_.set_preserve_learning_on_commit_undo(false);
+  struct Row {
+    bool live;
+    bool realtime;
+    const char* raw;
+    const char* key;
+  };
+  for (const Row& row : {Row{false, true, "k", "F10"}, {true, true, "k", "F10"},
+                         {false, false, "ka", "F7"}}) {
+    SCOPED_TRACE(absl::StrCat("live=", row.live, " key=", row.key));
+    Clear();
+    config_.set_use_live_conversion(row.live);
+    config_.set_use_realtime_conversion(row.realtime);
+    Session session(*engine_);
+    UseKeymap(session, config::Config::MSIME);
+    InitSessionToPrecomposition(&session);
+    InsertCharacterChars("kyouhahasi", &session, &command_);
+    ASSERT_TRUE(SendKey("Space", &session, &command_));
+    ASSERT_TRUE(SendKey("Space", &session, &command_));
+    ASSERT_TRUE(SendKey("Right", &session, &command_));
+    ASSERT_TRUE(SendKey("Space", &session, &command_));
+    if (row.live) ASSERT_TRUE(SendKey("Space", &session, &command_));
+    ASSERT_EQ(command_.output().preedit().segment_size(), 2);
+    const std::string first = command_.output().preedit().segment(0).value();
+    const std::string second = command_.output().preedit().segment(1).value();
+    ASSERT_TRUE(SendKey("Enter", &session, &command_));
+    ASSERT_EQ(command_.output().result().value(), first + second);
+    ExpectSegmentHistory("きょうは", first, true);
+    ExpectSegmentHistory("はし", second, true);
+    ASSERT_TRUE(SendKey("Backspace", &session, &command_));
+
+    commands::Context context;
+    context.set_preceding_text(first);
+    InsertCharacterCharsWithContext(row.raw, context, &session, &command_);
+    ASSERT_EQ(session.context().state(), ImeContext::COMPOSITION);
+    ASSERT_TRUE(Key(session, row.key, context));
+    ExpectSegmentHistory("きょうは", first, true);
+    ExpectSegmentHistory("はし", second, false);
+  }
+}
+
+// A misspelling typed under protection is not kept in memory for other fields.
+// Live conversion would find the correction again by itself, so it is off.
+TEST_F(ProtectedRequestTest, ProtectedReadingIsNotOfferedAsACorrection) {
+  config_.set_use_live_conversion(false);
+  for (const Protection protection :
+       {Protection::kNone, Protection::kPrivate, Protection::kPassword}) {
+    SCOPED_TRACE(static_cast<int>(protection));
+    Clear();
+    const auto type = [&](Session& session, const commands::Context& context) {
+      UseKeymap(session, config::Config::MSIME);
+      InitSessionToPrecomposition(&session);
+      InsertCharacterCharsWithContext("kudasia", context, &session, &command_);
+    };
+    const auto offered = [&] {
+      return absl::c_linear_search(Page(), "ください");
+    };
+    // Forget what the previous round left.
+    Session seed(*engine_);
+    type(seed, commands::Context());
+    ASSERT_TRUE(SendKey("Backspace", &seed, &command_));
+    ASSERT_TRUE(SendKey("F7", &seed, &command_));
+    Session before(*engine_);
+    type(before, commands::Context());
+    ASSERT_FALSE(offered());
+
+    Session session(*engine_);
+    commands::Context context;
+    Protect(protection, context);
+    type(session, context);
+    ASSERT_EQ(session.context().state(), ImeContext::COMPOSITION);
+    ASSERT_TRUE(Key(session, "F7", context));
+    Session other(*engine_);
+    type(other, commands::Context());
+    EXPECT_EQ(offered(), protection == Protection::kNone);
   }
 }
 

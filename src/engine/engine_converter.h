@@ -100,16 +100,18 @@ class EngineConverter : public EngineConverterInterface {
 
   // Sends a transliteration request to the converter.
   bool ConvertToTransliteration(
-      const composer::Composer& composer,
+      const composer::Composer& composer, const commands::Context& context,
       transliteration::TransliterationType type) override;
 
   // Converts the current composition to half-width characters.
   // NOTE(komatsu): This function might be merged to ConvertToTransliteration.
-  bool ConvertToHalfWidth(const composer::Composer& composer) override;
+  bool ConvertToHalfWidth(const composer::Composer& composer,
+                          const commands::Context& context) override;
 
   // Switches the composition to Hiragana, full-width Katakana or
   // half-width Katakana by rotation.
-  bool SwitchKanaType(const composer::Composer& composer) override;
+  bool SwitchKanaType(const composer::Composer& composer,
+                      const commands::Context& context) override;
 
   // Sends a suggestion request to the converter.
   // Brings base class overloads into scope to avoid name hiding.
@@ -227,7 +229,7 @@ class EngineConverter : public EngineConverterInterface {
   void CommitHead(size_t count, const composer::Composer& composer,
                   size_t* consumed_key_size) override;
 
-  void RenewLearningContext() override;
+  void RenewLearningContext(LearningEnd end) override;
   uint64_t TakeLearningUndoId() override;
   bool HasSubmittedSegments() const override;
   void RevertLearning(uint64_t id, bool revert_all) override;
@@ -250,11 +252,14 @@ class EngineConverter : public EngineConverterInterface {
   void SegmentFocusLeftEdge() override;
 
   // Resizes the focused segment.
-  void SegmentWidthExpand(const composer::Composer& composer) override;
-  void SegmentWidthShrink(const composer::Composer& composer) override;
+  void SegmentWidthExpand(const composer::Composer& composer,
+                          const commands::Context& context) override;
+  void SegmentWidthShrink(const composer::Composer& composer,
+                          const commands::Context& context) override;
 
   // Moves the focus of candidates.
-  void CandidateNext(const composer::Composer& composer) override;
+  void CandidateNext(const composer::Composer& composer,
+                     const commands::Context& context) override;
   void CandidateNextPage() override;
   void CandidatePrev() override;
   void CandidatePrevPage() override;
@@ -384,6 +389,9 @@ class EngineConverter : public EngineConverterInterface {
   // from learning.
   bool MarkSurfacePrefixSegments(absl::string_view prefix,
                                  Segments* segments) const;
+  // Every request for the user's input starts here (#483).
+  ConversionRequestBuilder RequestBuilder(
+      const commands::Context& context ABSL_ATTRIBUTE_LIFETIME_BOUND) const;
   ConversionRequest MakeConversionRequest(
       const composer::Composer& composer, const commands::Context& context,
       const ConversionPreferences& preferences,
@@ -465,7 +473,8 @@ class EngineConverter : public EngineConverterInterface {
 
   // If focus_id is pointing to the last of suggestions,
   // call StartPrediction().
-  void MaybeExpandPrediction(const composer::Composer& composer);
+  void MaybeExpandPrediction(const composer::Composer& composer,
+                             const commands::Context& context);
 
   // Returns the value of candidate to be used by the converter.
   std::string GetSelectedCandidateValue(size_t segment_index) const;
@@ -487,7 +496,8 @@ class EngineConverter : public EngineConverterInterface {
 
   void SegmentFocusInternal(size_t segment_index);
   size_t SegmentStart(size_t index) const;
-  void ResizeSegmentWidth(const composer::Composer& composer, int delta);
+  void ResizeSegmentWidth(const composer::Composer& composer,
+                          const commands::Context& context, int delta);
 
   void FillConversion(commands::Preedit* preedit) const;
   void FillResult(commands::Result* result) const;

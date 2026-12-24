@@ -58,6 +58,8 @@ class LearningUndo {
     uint64_t learning_context_id = 0;
     std::string value;  // What was committed.
     std::vector<Entry> entries;
+    // Its field has ended while nothing could be written: none of it is left.
+    bool field_ended = false;
   };
 
   // `storage` must outlive this.
@@ -80,8 +82,11 @@ class LearningUndo {
   // part of the committed text is still in the document.
   void Revert(uint64_t revert_id, bool revert_all);
   void Discard(uint64_t revert_id);
-  // The document can no longer be seen: what waits is undone as a whole.
-  void EndLearningContext(uint64_t owner);
+  // The document can no longer be seen: what waits is undone as a whole, at
+  // once or before the next conversion or commit that may write.
+  void EndLearningContext(uint64_t owner, LearningEnd end);
+  // `previous` was used for the same file until now, and its fields are closed.
+  void TakeOver(LearningUndo& previous);
 
   // Must be called before the storage is looked up for a conversion.
   void ApplyBeforeLookup(const ConversionRequest& request);
@@ -89,6 +94,7 @@ class LearningUndo {
   void ApplyBeforeLearning(const ConversionRequest& request);
 
  private:
+  void ApplyEnded();
   void Apply(const Commit& commit, size_t retained_size);
 
   storage::LruStorage& storage_;

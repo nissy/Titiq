@@ -7,6 +7,7 @@
 
 #include "base/file_util.h"
 #include "base/file/temp_dir.h"
+#include "composer/key_parser.h"
 #include "config/config_handler.h"
 #include "data_manager/data_manager.h"
 #include "data_manager/testing/mock_data_manager.h"
@@ -114,6 +115,18 @@ class ExternalDictionarySessionHandlerE2ETest
       return false;
     }
     return true;
+  }
+
+  commands::Output SendKey(const std::string& name,
+                           const commands::Context& context) {
+    commands::Command command;
+    command.mutable_input()->set_id(session_id_);
+    command.mutable_input()->set_type(commands::Input::SEND_KEY);
+    *command.mutable_input()->mutable_context() = context;
+    EXPECT_TRUE(
+        KeyParser::ParseKey(name, command.mutable_input()->mutable_key()));
+    EXPECT_TRUE(handler_->EvalCommand(&command));
+    return command.output();
   }
 
   bool SendInput(commands::Input::CommandType type,
@@ -357,6 +370,92 @@ TEST_F(ExternalDictionarySessionHandlerE2ETest,
   ASSERT_TRUE(submit.output().has_result()) << submit.ShortDebugString();
   EXPECT_EQ(submit.output().result().key(), "ぐうぐる");
   EXPECT_EQ(submit.output().result().value(), surface);
+}
+
+// #483: whatever makes the conversion again, a protected input shows no
+// external entry. The same keys in an ordinary field do.
+TEST_F(ExternalDictionarySessionHandlerE2ETest,
+       ProtectedInputShowsNoEntryAfterAnyOperation) {
+  enum class Protection { kNone, kPrivate, kPassword, kPasswordAtTheEnd };
+  // Before a conversion, except for the first and the last.
+  enum class Operation { kResize, kKind, kHalfWidth, kKana, kPredictionKind };
+  const std::string surface = "外部辞書保護候補";
+  ASSERT_TRUE(FileUtil::SetContents(path_, "ぐうぐる\t" + surface + "\n").ok());
+  Initialize(true);
+  ASSERT_NE(handler_, nullptr);
+  for (const Operation operation :
+       {Operation::kResize, Operation::kKind, Operation::kHalfWidth,
+        Operation::kKana, Operation::kPredictionKind}) {
+    config::Config config = config::ConfigHandler::GetCopiedConfig();
+    config.set_session_keymap(operation == Operation::kResize ||
+                                      operation == Operation::kPredictionKind
+                                  ? config::Config::MACOS
+                                  : config::Config::MSIME);
+    config::ConfigHandler::SetConfig(config);
+    ASSERT_TRUE(SendConfig(true, path_));
+    ASSERT_TRUE(manager_->PollOnceForTesting().ok());
+    for (const Protection protection :
+         {Protection::kNone, Protection::kPrivate, Protection::kPassword,
+          Protection::kPasswordAtTheEnd}) {
+      // Tab starts no prediction in a password field.
+      if (operation == Operation::kPredictionKind &&
+          protection == Protection::kPassword) {
+        continue;
+      }
+      SCOPED_TRACE(::testing::Message() << static_cast<int>(operation) << "/"
+                                      << static_cast<int>(protection));
+      ASSERT_TRUE(SendInput(commands::Input::SEND_COMMAND,
+                            commands::SessionCommand::RESET_CONTEXT));
+      commands::Context context;
+      // Of this field, not of the one before.
+      context.set_is_private_input(protection == Protection::kPrivate);
+      context.set_input_field_type(protection == Protection::kPassword
+                                       ? commands::Context::PASSWORD
+                                       : commands::Context::NORMAL);
+      SendKey("ON", context);
+      for (const char c : std::string("guuguru")) {
+        SendKey(std::string(1, c), context);
+      }
+      std::string key;
+      switch (operation) {
+        case Operation::kResize:
+          SendKey("Space", context);
+          key = "Shift Right";
+          break;
+        case Operation::kKind:
+          key = "F7";
+          break;
+        case Operation::kHalfWidth:
+          key = "F8";
+          break;
+        case Operation::kKana:
+          key = "Muhenkan";
+          break;
+        case Operation::kPredictionKind: {
+          // The prediction of the reading itself.
+          commands::Output output = SendKey("Tab", context);
+          for (int i = 0; i < 20 && (output.preedit().segment_size() != 1 ||
+                                     output.preedit().segment(0).key() !=
+                                         "ぐうぐる");
+               ++i) {
+            output = SendKey("Down", context);
+          }
+          ASSERT_EQ(output.preedit().segment(0).key(), "ぐうぐる");
+          key = "F7";
+          break;
+        }
+      }
+      if (protection == Protection::kPasswordAtTheEnd) {
+        context.set_input_field_type(commands::Context::PASSWORD);
+      }
+      SendKey(key, context);
+      bool shown = false;
+      for (int i = 0; i < 60 && !shown; ++i) {
+        shown = ContainsSurface(SendKey("Space", context), surface);
+      }
+      EXPECT_EQ(shown, protection == Protection::kNone);
+    }
+  }
 }
 
 TEST_F(ExternalDictionarySessionHandlerE2ETest,

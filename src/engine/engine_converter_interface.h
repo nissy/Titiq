@@ -148,15 +148,6 @@ class EngineConverterInterface {
                        const commands::Context& context) {
     return Convert(composer, context, conversion_preferences());
   }
-  virtual bool Convert(const composer::Composer& composer,
-                       const ConversionPreferences& preferences) {
-    return Convert(composer, commands::Context::default_instance(),
-                   preferences);
-  }
-  virtual bool Convert(const composer::Composer& composer) {
-    return Convert(composer, commands::Context::default_instance(),
-                   conversion_preferences());
-  }
 
   // Convert() with the surface starting with `constraint.prefix` (Zenz's
   // fix), where Mozc has such a path and it stays first after the ranking;
@@ -186,28 +177,23 @@ class EngineConverterInterface {
     return std::nullopt;
   }
 
-  // Titiq compatibility wrapper for fork-specific callers.
-  virtual bool ConvertWithPreferences(
-      const composer::Composer& composer,
-      const ConversionPreferences& preferences) {
-    return Convert(composer, commands::Context::default_instance(),
-                   preferences);
-  }
   // Get reading text (e.g. from "猫" to "ねこ").
   virtual bool GetReadingText(absl::string_view str, std::string* reading) = 0;
 
   // Send a transliteration request to the converter.
   virtual bool ConvertToTransliteration(
-      const composer::Composer& composer,
+      const composer::Composer& composer, const commands::Context& context,
       transliteration::TransliterationType type) = 0;
 
   // Convert the current composition to half-width characters.
   // NOTE(komatsu): This function might be merged to ConvertToTransliteration.
-  virtual bool ConvertToHalfWidth(const composer::Composer& composer) = 0;
+  virtual bool ConvertToHalfWidth(const composer::Composer& composer,
+                                  const commands::Context& context) = 0;
 
   // Switch the composition to Hiragana, full-width Katakana or
   // half-width Katakana by rotation.
-  virtual bool SwitchKanaType(const composer::Composer& composer) = 0;
+  virtual bool SwitchKanaType(const composer::Composer& composer,
+                              const commands::Context& context) = 0;
 
   // Sends a suggestion request to the converter.
   virtual bool Suggest(const composer::Composer& composer,
@@ -217,22 +203,7 @@ class EngineConverterInterface {
                        const commands::Context& context) {
     return Suggest(composer, context, conversion_preferences());
   }
-  virtual bool Suggest(const composer::Composer& composer,
-                       const ConversionPreferences& preferences) {
-    return Suggest(composer, commands::Context::default_instance(),
-                   preferences);
-  }
-  virtual bool Suggest(const composer::Composer& composer) {
-    return Suggest(composer, commands::Context::default_instance(),
-                   conversion_preferences());
-  }
 
-  // Titiq compatibility wrapper for fork-specific callers.
-  virtual bool SuggestWithPreferences(
-      const composer::Composer& composer, const commands::Context& context,
-      const ConversionPreferences& preferences) {
-    return Suggest(composer, context, preferences);
-  }
   // Sends a prediction request to the converter.
   virtual bool Predict(const composer::Composer& composer,
                        const commands::Context& context,
@@ -241,23 +212,7 @@ class EngineConverterInterface {
                        const commands::Context& context) {
     return Predict(composer, context, conversion_preferences());
   }
-  virtual bool Predict(const composer::Composer& composer,
-                       const ConversionPreferences& preferences) {
-    return Predict(composer, commands::Context::default_instance(),
-                   preferences);
-  }
-  virtual bool Predict(const composer::Composer& composer) {
-    return Predict(composer, commands::Context::default_instance(),
-                   conversion_preferences());
-  }
 
-  // Titiq compatibility wrapper for fork-specific callers.
-  virtual bool PredictWithPreferences(
-      const composer::Composer& composer,
-      const ConversionPreferences& preferences) {
-    return Predict(composer, commands::Context::default_instance(),
-                   preferences);
-  }
   // Clear conversion segments, but keep the context.
   virtual void Cancel() = 0;
 
@@ -421,7 +376,9 @@ class EngineConverterInterface {
   virtual void CommitHead(size_t count, const composer::Composer& composer,
                           size_t* committed_size) = 0;
 
-  virtual void RenewLearningContext() {}
+  // The field has ended. What waits to be undone there is finished as `end`
+  // says, and the next input belongs to another field.
+  virtual void RenewLearningContext(LearningEnd end) {}
 
   // Move ownership of the undo receipt out of the editable converter state.
   // A submitted prefix or a commit with no reversible learning returns zero.
@@ -459,11 +416,14 @@ class EngineConverterInterface {
   virtual void SegmentFocusLeftEdge() = 0;
 
   // Resize the focused segment.
-  virtual void SegmentWidthExpand(const composer::Composer& composer) = 0;
-  virtual void SegmentWidthShrink(const composer::Composer& composer) = 0;
+  virtual void SegmentWidthExpand(const composer::Composer& composer,
+                                  const commands::Context& context) = 0;
+  virtual void SegmentWidthShrink(const composer::Composer& composer,
+                                  const commands::Context& context) = 0;
 
   // Move the focus of candidates.
-  virtual void CandidateNext(const composer::Composer& composer) = 0;
+  virtual void CandidateNext(const composer::Composer& composer,
+                             const commands::Context& context) = 0;
   virtual void CandidateNextPage() = 0;
   virtual void CandidatePrev() = 0;
   virtual void CandidatePrevPage() = 0;

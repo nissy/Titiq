@@ -82,8 +82,7 @@ bool RealtimeDecoder::PushBackTopConversionResult(
   options.create_partial_candidates = false;
   options.used_in_predictor_realtime_conversion = true;
   options.request_type = ConversionRequest::CONVERSION;
-  const ConversionRequest tmp_request = ConversionRequestBuilder()
-                                            .SetConversionRequestView(request)
+  const ConversionRequest tmp_request = ConversionRequestBuilder::From(request)
                                             .SetOptions(std::move(options))
                                             .Build();
 
@@ -126,7 +125,7 @@ std::vector<Result> RealtimeDecoder::Decode(
   }
 
   const ConversionRequest request_for_realtime =
-      ConversionRequestBuilder().SetConversionRequestView(request).Build();
+      ConversionRequestBuilder::From(request).Build();
 
   Segments tmp_segments = converter::PrepareSegmentsFromRequest(request);
   DCHECK_EQ(tmp_segments.conversion_segments_size(), 1);
@@ -190,8 +189,7 @@ std::vector<Result> RealtimeDecoder::ReverseDecode(
   Segments tmp_segments = converter::PrepareSegmentsFromRequest(request);
 
   const ConversionRequest request_for_reverse =
-      ConversionRequestBuilder()
-          .SetConversionRequestView(request)
+      ConversionRequestBuilder::From(request)
           .SetRequestType(ConversionRequest::REVERSE_CONVERSION)
           .Build();
 
@@ -239,8 +237,7 @@ std::optional<Result> RealtimeDecoder::DecodeSuffix(
     options.disable_prefix_penalty = true;
   }
 
-  const ConversionRequest req = ConversionRequestBuilder()
-                                    .SetConversionRequestView(request)
+  const ConversionRequest req = ConversionRequestBuilder::From(request)
                                     .SetOptions(std::move(options))
                                     .SetEmptyHistoryResult()
                                     .SetKey(suffix)

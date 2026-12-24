@@ -107,7 +107,7 @@ class RewriterInterface {
     Finish(request, committed_segments);
   }
 
-  virtual void EndLearningContext(uint64_t owner) const {}
+  virtual void EndLearningContext(uint64_t owner, LearningEnd end) const {}
 
   // A receipt exists only when Finish saved rollback information.
   virtual bool HasLearningRevert(uint64_t revert_id) const { return false; }

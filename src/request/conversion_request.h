@@ -292,11 +292,32 @@ class ConversionRequest {
   std::string key_;
 };
 
+// How to finish an undo of learning that waited for a field that has ended.
+enum class LearningEnd {
+  kNow,
+  // The field is protected: nothing is written until a conversion or a commit
+  // that may write.
+  kWhenAllowed,
+};
+
 class ConversionRequestBuilder {
  public:
+  // Neither protection nor the text before the caret is known, and learning is
+  // allowed. Only for a lookup in the dictionary (tools/check_learning.py).
   ConversionRequestBuilder() = default;
-  explicit ConversionRequestBuilder(uint64_t learning_context_id) {
+  // For the user's input. The context says whether it is protected.
+  ConversionRequestBuilder(
+      uint64_t learning_context_id,
+      const commands::Context& context ABSL_ATTRIBUTE_LIFETIME_BOUND) {
     request_.learning_context_id_ = learning_context_id;
+    SetContextView(context);
+  }
+  // For another request on behalf of `base`, with the same protection.
+  static ConversionRequestBuilder From(
+      const ConversionRequest& base ABSL_ATTRIBUTE_LIFETIME_BOUND) {
+    ConversionRequestBuilder builder;
+    builder.SetConversionRequestView(base);
+    return builder;
   }
 
   ConversionRequest Build() {

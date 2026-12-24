@@ -654,10 +654,8 @@ void Converter::PrependCorrectedPredictions(const ConversionRequest& request,
 
   Segments fixed = *segments;
   fixed.InitForConvert(corrected);
-  const ConversionRequest fixed_request = ConversionRequestBuilder()
-                                              .SetConversionRequestView(request)
-                                              .SetKey(corrected)
-                                              .Build();
+  const ConversionRequest fixed_request =
+      ConversionRequestBuilder::From(request).SetKey(corrected).Build();
   if (!PredictForRequestWithSegments(fixed_request, &fixed)) return;
   const Segment& from = fixed.conversion_segment(0);
   Segment* to = segments->mutable_conversion_segment(0);
@@ -753,8 +751,7 @@ void Converter::FinishConversion(const ConversionRequest& request,
   const prediction::Result history_result = HistorySegmentsToResult(*segments);
   const std::vector<prediction::Result> committed_results =
       ConversionSegmentsToResults(*segments);
-  const ConversionRequest finish_req = ConversionRequestBuilder()
-                                           .SetConversionRequestView(request)
+  const ConversionRequest finish_req = ConversionRequestBuilder::From(request)
                                            .SetHistoryResultView(history_result)
                                            .Build();
 
@@ -1089,9 +1086,9 @@ void Converter::RevertConversion(Segments* segments, bool revert_all) const {
   segments->set_revert_id(0);
 }
 
-void Converter::EndLearningContext(uint64_t owner) const {
+void Converter::EndLearningContext(uint64_t owner, LearningEnd end) const {
   predictor_->EndLearningContext(owner);
-  rewriter_->EndLearningContext(owner);
+  rewriter_->EndLearningContext(owner, end);
 }
 
 void Converter::DiscardConversionRevertState(Segments* segments) const {
@@ -1481,8 +1478,7 @@ std::vector<prediction::Result> Converter::PredictForConversion(
   // Build ConversionRequest with history_result extracted from segments,
   // consistent with PredictForRequestWithSegments.
   const prediction::Result history_result = HistorySegmentsToResult(segments);
-  const ConversionRequest conv_req = ConversionRequestBuilder()
-                                         .SetConversionRequestView(request)
+  const ConversionRequest conv_req = ConversionRequestBuilder::From(request)
                                          .SetHistoryResultView(history_result)
                                          .Build();
 
@@ -1881,8 +1877,7 @@ bool Converter::PredictForRequestWithSegments(const ConversionRequest& request,
 
   const prediction::Result history_result = HistorySegmentsToResult(*segments);
 
-  const ConversionRequest conv_req = ConversionRequestBuilder()
-                                         .SetConversionRequestView(request)
+  const ConversionRequest conv_req = ConversionRequestBuilder::From(request)
                                          .SetHistoryResultView(history_result)
                                          .Build();
 

@@ -66,6 +66,7 @@ namespace session {
 class Session {
  public:
   explicit Session(const EngineInterface& engine);
+  ~Session();
   Session(const Session&) = delete;
   Session& operator=(const Session&) = delete;
 
@@ -794,6 +795,9 @@ class Session {
   // Private input may read existing corrections; incognito may not.
   bool CanReadZenzMemory() const;
   bool CanPersistPersonalization() const;
+  // When the undo of learning that waits in this field may be finished, if the
+  // field ends now.
+  LearningEnd FieldLearningEnd() const;
   // Waits for the running check's answer until `wait_end`; true when it is
   // there.
   bool WaitForZenzCheckAnswer(absl::Time wait_end);

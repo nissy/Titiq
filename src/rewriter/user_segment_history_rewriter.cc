@@ -846,6 +846,7 @@ void UserSegmentHistoryRewriter::TakeOver(RewriterInterface& previous) {
   auto* other = dynamic_cast<UserSegmentHistoryRewriter*>(&previous);
   if (other == nullptr) return;
   file_.TakeOver(other->file_);
+  undo_.TakeOver(other->undo_);
   deletions_ = std::exchange(other->deletions_, {});
   if (deletions_.empty()) return;
   // This one may have read the files already, all of what was left.
@@ -1083,8 +1084,9 @@ void UserSegmentHistoryRewriter::Revert(const Segments& segments,
   undo_.Revert(segments.revert_id(), revert_all);
 }
 
-void UserSegmentHistoryRewriter::EndLearningContext(uint64_t owner) const {
-  undo_.EndLearningContext(owner);
+void UserSegmentHistoryRewriter::EndLearningContext(uint64_t owner,
+                                                    LearningEnd end) const {
+  undo_.EndLearningContext(owner, end);
 }
 
 void UserSegmentHistoryRewriter::DiscardRevert(const Segments& segments) {

@@ -476,7 +476,7 @@ TEST_F(EngineConverterTest, DeleteOrSuppressCandidateKeepsMeaningsSeparate) {
   EXPECT_CALL(*mock_converter, StartConversion(_, _))
       .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
   composer_->InsertCharacterPreedit("こうしょう");
-  ASSERT_TRUE(converter.Convert(*composer_));
+  ASSERT_TRUE(converter.Convert(*composer_, Context::default_instance()));
 
   EXPECT_CALL(*mock_converter, DeleteCandidateFromHistory(_, 0, 0))
       .WillOnce(Return(true));
@@ -521,7 +521,7 @@ TEST_F(EngineConverterTest, CandidateDeleteReproSuppressibleAction) {
   EXPECT_CALL(*mock_converter, StartConversion(_, _))
       .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
   composer_->InsertCharacterPreedit("こうしょう");
-  ASSERT_TRUE(converter.Convert(*composer_));
+  ASSERT_TRUE(converter.Convert(*composer_, Context::default_instance()));
 
   // The candidate has no history provenance. A suppression action must not
   // consult or mutate history, even if the lower layer could report success.
@@ -556,7 +556,7 @@ TEST_F(EngineConverterTest, CanonicalEnglishCandidateCanBeHidden) {
   EXPECT_CALL(*mock_converter, StartConversion(_, _))
       .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
   composer_->InsertCharacterPreedit("github");
-  ASSERT_TRUE(converter.Convert(*composer_));
+  ASSERT_TRUE(converter.Convert(*composer_, Context::default_instance()));
 
   EXPECT_CALL(*mock_converter, DeleteCandidateFromHistory(_, 0, 0)).Times(0);
   EXPECT_CALL(*mock_converter, AddSuppressionEntry("github", "GitHub"))
@@ -587,7 +587,7 @@ TEST_F(EngineConverterTest,
   EXPECT_CALL(*mock_converter, StartConversion(_, _))
       .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
   composer_->InsertCharacterPreedit("ただひとつ");
-  ASSERT_TRUE(converter.Convert(*composer_));
+  ASSERT_TRUE(converter.Convert(*composer_, Context::default_instance()));
 
   EXPECT_CALL(*mock_converter, DeleteCandidateFromHistory(_, 0, 0)).Times(0);
   EXPECT_CALL(*mock_converter, AddSuppressionEntry(_, _)).Times(0);
@@ -721,7 +721,7 @@ TEST_F(EngineConverterTest,
   composer_->InsertCharacterPreedit("あい");
   const std::string composition = composer_->GetStringForPreedit();
   EXPECT_CALL(*mock_converter, StartConversion(_, _)).WillOnce(Return(false));
-  EXPECT_FALSE(converter.Convert(*composer_));
+  EXPECT_FALSE(converter.Convert(*composer_, Context::default_instance()));
   EXPECT_TRUE(converter.CheckState(EngineConverterInterface::COMPOSITION));
   commands::Output output;
   converter.FillOutput(*composer_, &output);
@@ -971,7 +971,7 @@ TEST_F(EngineConverterTest, ConvertWithSurfacePrefixListsTheFreeCandidates) {
       converter.conversion_preferences(), constraint, &outcome));
   EXPECT_EQ(outcome, SurfacePrefixOutcome::kApplied);
 
-  converter.CandidateNext(*composer_);
+  converter.CandidateNext(*composer_, Context::default_instance());
   commands::Output output;
   converter.FillOutput(*composer_, &output);
   ASSERT_TRUE(output.has_candidate_window());
@@ -1000,7 +1000,7 @@ TEST_F(EngineConverterTest, Convert) {
   EXPECT_SELECTED_CANDIDATE_INDICES_EQ(converter, expected_indices);
 
   composer_->InsertCharacterPreedit(kChars_Aiueo);
-  EXPECT_TRUE(converter.Convert(*composer_));
+  EXPECT_TRUE(converter.Convert(*composer_, Context::default_instance()));
   ASSERT_TRUE(converter.IsActive());
   expected_indices.push_back(0);
   EXPECT_SELECTED_CANDIDATE_INDICES_EQ(converter, expected_indices);
@@ -1058,7 +1058,7 @@ TEST_F(EngineConverterTest, PromotePinnedCandidateWithoutReconversion) {
   }
   EXPECT_CALL(*mock_converter, StartConversion(_, _))
       .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
-  ASSERT_TRUE(converter.Convert(*composer_));
+  ASSERT_TRUE(converter.Convert(*composer_, Context::default_instance()));
   ASSERT_TRUE(IsCandidateListVisible(converter));
   EXPECT_FALSE(converter.CanPinCandidate(1, "こうじょう", "考証"));
   EXPECT_FALSE(converter.CanPinCandidate(1, "こうしょう", "存在しない候補"));
@@ -1107,7 +1107,7 @@ TEST_F(EngineConverterTest, PinEligibilityRejectsMetaAndCommandCandidates) {
   const std::string meta_value = segment->meta_candidate(0).value;
   EXPECT_CALL(*mock_converter, StartConversion(_, _))
       .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
-  ASSERT_TRUE(converter.Convert(*composer_));
+  ASSERT_TRUE(converter.Convert(*composer_, Context::default_instance()));
   ASSERT_TRUE(IsCandidateListVisible(converter));
   EXPECT_TRUE(converter.CanResumeLiveEditing());
   EXPECT_TRUE(converter.CanPinCandidate(0, "こうしょう", "交渉"));
@@ -1315,7 +1315,7 @@ TEST_F(EngineConverterTest, ConvertWithSpellingCorrection) {
   }
 
   composer_->InsertCharacterPreedit(kChars_Aiueo);
-  EXPECT_TRUE(converter.Convert(*composer_));
+  EXPECT_TRUE(converter.Convert(*composer_, Context::default_instance()));
   ASSERT_TRUE(converter.IsActive());
   EXPECT_TRUE(IsCandidateListVisible(converter));
 }
@@ -1334,7 +1334,7 @@ TEST_F(EngineConverterTest, ConvertWithA11yTalkbackEnabled) {
   }
 
   composer_->InsertCharacterPreedit(kChars_Aiueo);
-  EXPECT_TRUE(converter.Convert(*composer_));
+  EXPECT_TRUE(converter.Convert(*composer_, Context::default_instance()));
   ASSERT_TRUE(converter.IsActive());
   EXPECT_TRUE(IsCandidateListVisible(converter));
 }
@@ -1351,7 +1351,8 @@ TEST_F(EngineConverterTest, ConvertToTransliteration) {
         .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
   }
 
-  EXPECT_TRUE(converter.ConvertToTransliteration(*composer_,
+  EXPECT_TRUE(converter.ConvertToTransliteration(
+      *composer_, Context::default_instance(),
                                                  transliteration::HALF_ASCII));
   std::vector<int> expected_indices = {0};
   {  // Check the conversion #1
@@ -1368,7 +1369,8 @@ TEST_F(EngineConverterTest, ConvertToTransliteration) {
     EXPECT_SELECTED_CANDIDATE_INDICES_EQ(converter, expected_indices);
   }
 
-  EXPECT_TRUE(converter.ConvertToTransliteration(*composer_,
+  EXPECT_TRUE(converter.ConvertToTransliteration(
+      *composer_, Context::default_instance(),
                                                  transliteration::HALF_ASCII));
   {  // Check the conversion #2
     commands::Output output;
@@ -1384,7 +1386,8 @@ TEST_F(EngineConverterTest, ConvertToTransliteration) {
     EXPECT_SELECTED_CANDIDATE_INDICES_EQ(converter, expected_indices);
   }
 
-  EXPECT_TRUE(converter.ConvertToTransliteration(*composer_,
+  EXPECT_TRUE(converter.ConvertToTransliteration(
+      *composer_, Context::default_instance(),
                                                  transliteration::FULL_ASCII));
   {  // Check the conversion #3
     commands::Output output;
@@ -1415,7 +1418,7 @@ TEST_F(EngineConverterTest, ConvertToTransliterationWithMultipleSegments) {
   }
 
   // Convert
-  EXPECT_TRUE(converter.Convert(*composer_));
+  EXPECT_TRUE(converter.Convert(*composer_, Context::default_instance()));
   std::vector<int> expected_indices = {0, 0};
   {  // Check the conversion #1
     commands::Output output;
@@ -1433,7 +1436,8 @@ TEST_F(EngineConverterTest, ConvertToTransliterationWithMultipleSegments) {
   }
 
   // Convert to half-width alphanumeric.
-  EXPECT_TRUE(converter.ConvertToTransliteration(*composer_,
+  EXPECT_TRUE(converter.ConvertToTransliteration(
+      *composer_, Context::default_instance(),
                                                  transliteration::HALF_ASCII));
   {  // Check the conversion #2
     commands::Output output;
@@ -1478,7 +1482,8 @@ TEST_F(EngineConverterTest, ConvertToTransliterationWithoutCascadigWindow) {
         .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
   }
 
-  EXPECT_TRUE(converter.ConvertToTransliteration(*composer_,
+  EXPECT_TRUE(converter.ConvertToTransliteration(
+      *composer_, Context::default_instance(),
                                                  transliteration::FULL_ASCII));
   std::vector<int> expected_indices = {0};
   {  // Check the conversion #1
@@ -1495,7 +1500,8 @@ TEST_F(EngineConverterTest, ConvertToTransliterationWithoutCascadigWindow) {
     EXPECT_SELECTED_CANDIDATE_INDICES_EQ(converter, expected_indices);
   }
 
-  EXPECT_TRUE(converter.ConvertToTransliteration(*composer_,
+  EXPECT_TRUE(converter.ConvertToTransliteration(
+      *composer_, Context::default_instance(),
                                                  transliteration::FULL_ASCII));
   {  // Check the conversion #2
     commands::Output output;
@@ -1511,7 +1517,8 @@ TEST_F(EngineConverterTest, ConvertToTransliterationWithoutCascadigWindow) {
     EXPECT_SELECTED_CANDIDATE_INDICES_EQ(converter, expected_indices);
   }
 
-  EXPECT_TRUE(converter.ConvertToTransliteration(*composer_,
+  EXPECT_TRUE(converter.ConvertToTransliteration(
+      *composer_, Context::default_instance(),
                                                  transliteration::FULL_ASCII));
   {  // Check the conversion #3
     commands::Output output;
@@ -1542,7 +1549,7 @@ TEST_F(EngineConverterTest, MultiSegmentsConversion) {
     EXPECT_CALL(*mock_converter, StartConversion(_, _))
         .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
   }
-  EXPECT_TRUE(converter.Convert(*composer_));
+  EXPECT_TRUE(converter.Convert(*composer_, Context::default_instance()));
   std::vector<int> expected_indices = {0, 0};
   {
     EXPECT_EQ(GetSegmentIndex(converter), 0);
@@ -1569,7 +1576,7 @@ TEST_F(EngineConverterTest, MultiSegmentsConversion) {
 
   // Test for candidates [CandidateNext]
   EXPECT_FALSE(IsCandidateListVisible(converter));
-  converter.CandidateNext(*composer_);
+  converter.CandidateNext(*composer_, Context::default_instance());
   expected_indices[0] += 1;
   {
     EXPECT_TRUE(IsCandidateListVisible(converter));
@@ -1705,7 +1712,7 @@ TEST_F(EngineConverterTest, MultiSegmentsConversion) {
   // Test for candidate motion. [CandidateNext]
   converter.SegmentFocusRight();  // Focus to the last segment.
   EXPECT_EQ(GetSegmentIndex(converter), 1);
-  converter.CandidateNext(*composer_);
+  converter.CandidateNext(*composer_, Context::default_instance());
   expected_indices[1] += 1;
   {
     EXPECT_TRUE(IsCandidateListVisible(converter));
@@ -1835,7 +1842,7 @@ TEST_F(EngineConverterTest, RestoreDeduplicatedSelectionAfterPartialCommit) {
   EXPECT_CALL(*mock_converter, StartConversion(_, _))
       .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
   composer_->InsertCharacterPreedit("このはし");
-  ASSERT_TRUE(converter.Convert(*composer_));
+  ASSERT_TRUE(converter.Convert(*composer_, Context::default_instance()));
 
   // The duplicate 橋 is hidden, so the second row (箸) has ID 2.
   EXPECT_CALL(*mock_converter, CommitSegmentValue(_, 0, 0))
@@ -1843,7 +1850,7 @@ TEST_F(EngineConverterTest, RestoreDeduplicatedSelectionAfterPartialCommit) {
   converter.SegmentFocusRight();
   EXPECT_CALL(*mock_converter, FocusSegmentValue(_, 1, 2))
       .WillOnce(Return(true));
-  converter.CandidateNext(*composer_);
+  converter.CandidateNext(*composer_, Context::default_instance());
   EXPECT_CALL(*mock_converter, CommitSegmentValue(_, 1, 2))
       .WillOnce(FixSegmentValue);
   converter.SegmentFocusLeft();
@@ -1879,7 +1886,7 @@ TEST_F(EngineConverterTest, RestoreDeduplicatedSelectionAfterPartialCommit) {
   EXPECT_EQ(window.candidate(2).value(), "端");
   EXPECT_CALL(*mock_converter, FocusSegmentValue(_, 0, 3))
       .WillOnce(Return(true));
-  converter.CandidateNext(*composer_);
+  converter.CandidateNext(*composer_, Context::default_instance());
   EXPECT_EQ(GetCandidateList(converter).focused_index(), 2);
 
   // The duplicate 橋 still resolves to its original row.
@@ -1935,7 +1942,7 @@ TEST_F(EngineConverterTest, PrefixCommitReidentifiesTheRemainingChoice) {
           .WillOnce(DoAll(SetArgPointee<1>(before), Return(true)));
       composer_->Reset();
       composer_->InsertCharacterPreedit("このはしを");
-      ASSERT_TRUE(converter.Convert(*composer_));
+      ASSERT_TRUE(converter.Convert(*composer_, Context::default_instance()));
       EXPECT_CALL(*mock_converter, CommitSegmentValue(_, 0, 0))
           .WillOnce(FixSegmentValue);
       converter.SegmentFocusRight();
@@ -2005,7 +2012,7 @@ TEST_F(EngineConverterTest, PrefixCommitReidentifiesTheRemainingChoice) {
       EXPECT_CALL(*mock_converter, StartConversion(_, _))
           .WillOnce(DoAll(SetArgPointee<1>(next), Return(true)));
       converter.CancelForLiveEditing();
-      ASSERT_TRUE(converter.Convert(*composer_));
+      ASSERT_TRUE(converter.Convert(*composer_, Context::default_instance()));
       EXPECT_EQ(GetSegments(converter).conversion_segment(0).candidate(0).value,
                 "橋");
     }
@@ -2029,7 +2036,7 @@ TEST_F(EngineConverterTest,
     FillT13Ns(&before, composer_.get());
     EXPECT_CALL(*mock_converter, StartConversion(_, _))
         .WillOnce(DoAll(SetArgPointee<1>(before), Return(true)));
-    ASSERT_TRUE(converter.Convert(*composer_));
+    ASSERT_TRUE(converter.Convert(*composer_, Context::default_instance()));
     EXPECT_CALL(*mock_converter, CommitSegmentValue(_, _, 0))
         .WillRepeatedly(FixSegmentValue);
     converter.SegmentFocusRight();
@@ -2079,7 +2086,7 @@ TEST_F(EngineConverterTest, KeepLinkedNumberAndKanaOnFirstPageAfterFocusChange) 
   EXPECT_CALL(*mock_converter, StartConversion(_, _))
       .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
   composer_->InsertCharacterPreedit("いちに");
-  ASSERT_TRUE(converter.Convert(*composer_));
+  ASSERT_TRUE(converter.Convert(*composer_, Context::default_instance()));
 
   EXPECT_CALL(*mock_converter, CommitSegmentValue(_, 0, 0))
       .WillOnce(FixSegmentValue);
@@ -2097,7 +2104,7 @@ TEST_F(EngineConverterTest, KeepLinkedNumberAndKanaOnFirstPageAfterFocusChange) 
         segments->mutable_conversion_segment(1)->move_candidate(4, 0);
         return true;
       });
-  converter.CandidateNext(*composer_);
+  converter.CandidateNext(*composer_, Context::default_instance());
   EXPECT_CALL(*mock_converter, CommitSegmentValue(_, 0, 1))
       .WillOnce(FixSegmentValue);
   converter.SegmentFocusRight();
@@ -2145,7 +2152,7 @@ TEST_F(EngineConverterTest, ClassifyCommittedConversionChoice) {
           .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
       composer_->Reset();
       composer_->InsertCharacterPreedit("きかい");
-      ASSERT_TRUE(converter.Convert(*composer_));
+      ASSERT_TRUE(converter.Convert(*composer_, Context::default_instance()));
       converter.SetCandidateListVisible(true);
       if (action == Action::kInvalid) {
         EXPECT_FALSE(converter.CandidateMoveToId(999, *composer_));
@@ -2215,7 +2222,7 @@ TEST_F(EngineConverterTest, ExplicitFirstChoiceEndsAtConversionCancel) {
             GetSegments(converter).conversion_segment(0).candidate(0);
         return (top.attributes & converter::Attribute::RERANKED) != 0;
       };
-      ASSERT_TRUE(converter.Convert(*composer_));
+      ASSERT_TRUE(converter.Convert(*composer_, Context::default_instance()));
       converter.SetCandidateListVisible(true);
       commands::Output output;
       converter.FillOutput(*composer_, &output);
@@ -2235,7 +2242,7 @@ TEST_F(EngineConverterTest, ExplicitFirstChoiceEndsAtConversionCancel) {
 
       converter.Cancel();
       EXPECT_FALSE(converter.HasLiveChoices());
-      ASSERT_TRUE(converter.Convert(*composer_));
+      ASSERT_TRUE(converter.Convert(*composer_, Context::default_instance()));
       EXPECT_FALSE(converter.HasLiveChoices());
       EXPECT_FALSE(reranked());
     }
@@ -2272,7 +2279,7 @@ TEST_F(EngineConverterTest, LinkedNumberWidthKeepsItsOwnProvenanceAndCoverage) {
           .WillRepeatedly(DoAll(SetArgPointee<1>(segments), Return(true)));
       composer_->Reset();
       composer_->InsertCharacterPreedit("いちにい");
-      ASSERT_TRUE(converter.Convert(*composer_));
+      ASSERT_TRUE(converter.Convert(*composer_, Context::default_instance()));
       EXPECT_CALL(*mock_converter, CommitSegmentValue(_, _, _))
           .WillRepeatedly(FixSegmentValue);
       if (selected_right) {
@@ -2306,7 +2313,7 @@ TEST_F(EngineConverterTest, LinkedNumberWidthKeepsItsOwnProvenanceAndCoverage) {
                 selected_right && link != Link::kWidth ? 2 : 1);
       EXPECT_EQ(checked->user_ranges[0].first, 0);
       EXPECT_EQ(checked->user_ranges[0].second, 1);
-      ASSERT_TRUE(converter.Convert(*composer_));
+      ASSERT_TRUE(converter.Convert(*composer_, Context::default_instance()));
       if (link == Link::kWidth) {
         const Segment& after = GetSegments(converter).conversion_segment(1);
         EXPECT_EQ(after.segment_type(), Segment::FIXED_BOUNDARY);
@@ -2380,17 +2387,18 @@ TEST_F(EngineConverterTest, LinkedNumberWidthDoesNotRetireAManualBoundary) {
   EXPECT_CALL(*mock_converter, FocusSegmentValue(_, 1, _))
       .WillRepeatedly(Return(true));
   composer_->InsertCharacterPreedit("いちにい");
-  ASSERT_TRUE(converter.Convert(*composer_));
+  ASSERT_TRUE(converter.Convert(*composer_, Context::default_instance()));
   converter.SegmentFocusRight();
   converter.SegmentWidthShrink(
-      *composer_);  // Only the right boundary is manual.
+      *composer_,
+      Context::default_instance());  // Only the right boundary is manual.
   converter.SegmentFocusLeft();
   ASSERT_TRUE(converter.CandidateMoveToId(1, *composer_));  // １ links ２.
 
   for (bool reselect : {false, true}) {
     SCOPED_TRACE(reselect);
     converter.CancelForLiveEditing();
-    ASSERT_TRUE(converter.Convert(*composer_));
+    ASSERT_TRUE(converter.Convert(*composer_, Context::default_instance()));
     EXPECT_FALSE(GetSegments(converter).resized());
     converter.SegmentFocusRight();
     const auto& segment = GetSegments(converter).conversion_segment(1);
@@ -2425,18 +2433,18 @@ TEST_F(EngineConverterTest, RestoreHiddenTransliterationAfterFocusChange) {
   FillT13Ns(&segments, composer_.get());
   EXPECT_CALL(*mock_converter, StartConversion(_, _))
       .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
-  ASSERT_TRUE(converter.Convert(*composer_));
+  ASSERT_TRUE(converter.Convert(*composer_, Context::default_instance()));
   constexpr int kRomanId = -1 - transliteration::HALF_ASCII;
   EXPECT_CALL(*mock_converter, FocusSegmentValue(_, 0, kRomanId))
       .WillOnce(Return(true));
   ASSERT_TRUE(converter.ConvertToTransliteration(
-      *composer_, transliteration::HALF_ASCII));
+      *composer_, Context::default_instance(), transliteration::HALF_ASCII));
   EXPECT_CALL(*mock_converter, CommitSegmentValue(_, 0, kRomanId))
       .WillOnce(FixSegmentValue);
   converter.SegmentFocusRight();
   EXPECT_CALL(*mock_converter, FocusSegmentValue(_, 1, 1))
       .WillOnce(Return(true));
-  converter.CandidateNext(*composer_);
+  converter.CandidateNext(*composer_, Context::default_instance());
   EXPECT_CALL(*mock_converter, CommitSegmentValue(_, 1, 1))
       .WillOnce(FixSegmentValue);
   converter.SegmentFocusLeft();
@@ -2497,7 +2505,7 @@ TEST_F(EngineConverterTest, Transliterations) {
   EXPECT_CALL(*mock_converter, StartConversion(_, _))
       .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
 
-  EXPECT_TRUE(converter.Convert(*composer_));
+  EXPECT_TRUE(converter.Convert(*composer_, Context::default_instance()));
   std::vector<int> expected_indices;
   expected_indices.push_back(0);
   EXPECT_FALSE(IsCandidateListVisible(converter));
@@ -2505,7 +2513,7 @@ TEST_F(EngineConverterTest, Transliterations) {
 
   // The t13n list is hidden: the next candidate after the only one is that
   // one again, and the window shows it alone.
-  converter.CandidateNext(*composer_);
+  converter.CandidateNext(*composer_, Context::default_instance());
   EXPECT_TRUE(IsCandidateListVisible(converter));
   EXPECT_SELECTED_CANDIDATE_INDICES_EQ(converter, expected_indices);
   converter.CandidatePrev();
@@ -2528,7 +2536,7 @@ TEST_F(EngineConverterTest, Transliterations) {
 
   // F7 still picks a kind there: it is shown, with no row focused.
   EXPECT_TRUE(converter.ConvertToTransliteration(
-      *composer_, transliteration::FULL_KATAKANA));
+      *composer_, Context::default_instance(), transliteration::FULL_KATAKANA));
   output.Clear();
   converter.FillOutput(*composer_, &output);
   EXPECT_EQ(output.preedit().segment(0).value(), "クマ");
@@ -2542,10 +2550,10 @@ TEST_F(EngineConverterTest, Transliterations) {
 
   // From there, the next candidate is the first of the list, and so is the
   // previous one, the last.
-  converter.CandidateNext(*composer_);
+  converter.CandidateNext(*composer_, Context::default_instance());
   EXPECT_SELECTED_CANDIDATE_INDICES_EQ(converter, expected_indices);
   EXPECT_TRUE(converter.ConvertToTransliteration(
-      *composer_, transliteration::FULL_KATAKANA));
+      *composer_, Context::default_instance(), transliteration::FULL_KATAKANA));
   converter.CandidatePrev();
   EXPECT_SELECTED_CANDIDATE_INDICES_EQ(converter, expected_indices);
 }
@@ -2575,7 +2583,7 @@ TEST_F(EngineConverterTest, T13NWithResegmentation) {
     EXPECT_CALL(*mock_converter, StartConversion(_, _))
         .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
   }
-  EXPECT_TRUE(converter.Convert(*composer_));
+  EXPECT_TRUE(converter.Convert(*composer_, Context::default_instance()));
   Mock::VerifyAndClearExpectations(&mock_converter);
   std::vector<int> expected_indices = {0, 0};
   EXPECT_SELECTED_CANDIDATE_INDICES_EQ(converter, expected_indices);
@@ -2612,13 +2620,13 @@ TEST_F(EngineConverterTest, T13NWithResegmentation) {
     EXPECT_CALL(*mock_converter, ResizeSegments(_, _, _, _))
         .WillOnce(DoAll(SetArgPointee<0>(segments), Return(true)));
   }
-  converter.SegmentWidthShrink(*composer_);
+  converter.SegmentWidthShrink(*composer_, Context::default_instance());
   Mock::VerifyAndClearExpectations(&mock_converter);
   expected_indices.push_back(0);
   EXPECT_SELECTED_CANDIDATE_INDICES_EQ(converter, expected_indices);
 
   // Convert to half katakana. Expected index should be 0.
-  converter.ConvertToTransliteration(*composer_,
+  converter.ConvertToTransliteration(*composer_, Context::default_instance(),
                                      transliteration::HALF_KATAKANA);
   expected_indices[0] = 0;
   {
@@ -2650,7 +2658,8 @@ TEST_F(EngineConverterTest, ConvertToHalfWidth) {
   FillT13Ns(&segments, composer_.get());
   EXPECT_CALL(*mock_converter, StartConversion(_, _))
       .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
-  EXPECT_TRUE(converter.ConvertToHalfWidth(*composer_));
+  EXPECT_TRUE(converter.ConvertToHalfWidth(
+      *composer_, Context::default_instance()));
   expected_indices.push_back(0);
   EXPECT_FALSE(IsCandidateListVisible(converter));
   EXPECT_SELECTED_CANDIDATE_INDICES_EQ(converter, expected_indices);
@@ -2668,7 +2677,8 @@ TEST_F(EngineConverterTest, ConvertToHalfWidth) {
   }
 
   // Composition will be transliterated to "ａｂｃ".
-  EXPECT_TRUE(converter.ConvertToTransliteration(*composer_,
+  EXPECT_TRUE(converter.ConvertToTransliteration(
+      *composer_, Context::default_instance(),
                                                  transliteration::FULL_ASCII));
   EXPECT_SELECTED_CANDIDATE_INDICES_EQ(converter, expected_indices);
   {  // Make sure the output
@@ -2683,7 +2693,8 @@ TEST_F(EngineConverterTest, ConvertToHalfWidth) {
     EXPECT_EQ(conversion.segment(0).value(), "ａｂｃ");
   }
 
-  EXPECT_TRUE(converter.ConvertToHalfWidth(*composer_));
+  EXPECT_TRUE(converter.ConvertToHalfWidth(
+      *composer_, Context::default_instance()));
   EXPECT_SELECTED_CANDIDATE_INDICES_EQ(converter, expected_indices);
   EXPECT_FALSE(IsCandidateListVisible(converter));
   {  // Make sure the output
@@ -2698,7 +2709,8 @@ TEST_F(EngineConverterTest, ConvertToHalfWidth) {
     EXPECT_EQ(conversion.segment(0).value(), "abc");
   }
 
-  EXPECT_TRUE(converter.ConvertToHalfWidth(*composer_));
+  EXPECT_TRUE(converter.ConvertToHalfWidth(
+      *composer_, Context::default_instance()));
   EXPECT_SELECTED_CANDIDATE_INDICES_EQ(converter, expected_indices);
   EXPECT_FALSE(IsCandidateListVisible(converter));
   {  // Make sure the output
@@ -2733,7 +2745,8 @@ TEST_F(EngineConverterTest, ConvertToHalfWidth2) {
   FillT13Ns(&segments, composer_.get());
   EXPECT_CALL(*mock_converter, StartConversion(_, _))
       .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
-  EXPECT_TRUE(converter.ConvertToHalfWidth(*composer_));
+  EXPECT_TRUE(converter.ConvertToHalfWidth(
+      *composer_, Context::default_instance()));
   std::vector<int> expected_indices;
   expected_indices.push_back(0);
   EXPECT_FALSE(IsCandidateListVisible(converter));
@@ -2770,7 +2783,8 @@ TEST_F(EngineConverterTest, SwitchKanaTypeFromCompositionMode) {
   FillT13Ns(&segments, composer_.get());
   EXPECT_CALL(*mock_converter, StartConversion(_, _))
       .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
-  EXPECT_TRUE(converter.SwitchKanaType(*composer_));
+  EXPECT_TRUE(converter.SwitchKanaType(
+      *composer_, Context::default_instance()));
   std::vector<int> expected_indices = {0};
   EXPECT_FALSE(IsCandidateListVisible(converter));
   EXPECT_SELECTED_CANDIDATE_INDICES_EQ(converter, expected_indices);
@@ -2787,7 +2801,8 @@ TEST_F(EngineConverterTest, SwitchKanaTypeFromCompositionMode) {
     EXPECT_EQ(conversion.segment(0).value(), "アｂｃ");
   }
 
-  EXPECT_TRUE(converter.SwitchKanaType(*composer_));
+  EXPECT_TRUE(converter.SwitchKanaType(
+      *composer_, Context::default_instance()));
   EXPECT_FALSE(IsCandidateListVisible(converter));
   EXPECT_SELECTED_CANDIDATE_INDICES_EQ(converter, expected_indices);
   {
@@ -2802,7 +2817,8 @@ TEST_F(EngineConverterTest, SwitchKanaTypeFromCompositionMode) {
     EXPECT_EQ(conversion.segment(0).value(), "ｱbc");
   }
 
-  EXPECT_TRUE(converter.SwitchKanaType(*composer_));
+  EXPECT_TRUE(converter.SwitchKanaType(
+      *composer_, Context::default_instance()));
   EXPECT_FALSE(IsCandidateListVisible(converter));
   EXPECT_SELECTED_CANDIDATE_INDICES_EQ(converter, expected_indices);
   {
@@ -2835,7 +2851,7 @@ TEST_F(EngineConverterTest, SwitchKanaTypeFromConversionMode) {
   FillT13Ns(&segments, composer_.get());
   EXPECT_CALL(*mock_converter, StartConversion(_, _))
       .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
-  EXPECT_TRUE(converter.Convert(*composer_));
+  EXPECT_TRUE(converter.Convert(*composer_, Context::default_instance()));
   std::vector<int> expected_indices = {0};
   EXPECT_FALSE(IsCandidateListVisible(converter));
   EXPECT_SELECTED_CANDIDATE_INDICES_EQ(converter, expected_indices);
@@ -2852,7 +2868,8 @@ TEST_F(EngineConverterTest, SwitchKanaTypeFromConversionMode) {
     EXPECT_EQ(conversion.segment(0).value(), "漢字");
   }
 
-  EXPECT_TRUE(converter.SwitchKanaType(*composer_));
+  EXPECT_TRUE(converter.SwitchKanaType(
+      *composer_, Context::default_instance()));
   EXPECT_FALSE(IsCandidateListVisible(converter));
   EXPECT_SELECTED_CANDIDATE_INDICES_EQ(converter, expected_indices);
   {
@@ -2867,7 +2884,8 @@ TEST_F(EngineConverterTest, SwitchKanaTypeFromConversionMode) {
     EXPECT_EQ(conversion.segment(0).value(), "かんじ");
   }
 
-  EXPECT_TRUE(converter.SwitchKanaType(*composer_));
+  EXPECT_TRUE(converter.SwitchKanaType(
+      *composer_, Context::default_instance()));
   EXPECT_FALSE(IsCandidateListVisible(converter));
   EXPECT_SELECTED_CANDIDATE_INDICES_EQ(converter, expected_indices);
   {
@@ -2882,7 +2900,8 @@ TEST_F(EngineConverterTest, SwitchKanaTypeFromConversionMode) {
     EXPECT_EQ(conversion.segment(0).value(), "カンジ");
   }
 
-  EXPECT_TRUE(converter.SwitchKanaType(*composer_));
+  EXPECT_TRUE(converter.SwitchKanaType(
+      *composer_, Context::default_instance()));
   EXPECT_FALSE(IsCandidateListVisible(converter));
   EXPECT_SELECTED_CANDIDATE_INDICES_EQ(converter, expected_indices);
   {
@@ -2897,7 +2916,8 @@ TEST_F(EngineConverterTest, SwitchKanaTypeFromConversionMode) {
     EXPECT_EQ(conversion.segment(0).value(), "ｶﾝｼﾞ");
   }
 
-  EXPECT_TRUE(converter.SwitchKanaType(*composer_));
+  EXPECT_TRUE(converter.SwitchKanaType(
+      *composer_, Context::default_instance()));
   EXPECT_FALSE(IsCandidateListVisible(converter));
   EXPECT_SELECTED_CANDIDATE_INDICES_EQ(converter, expected_indices);
   {
@@ -2936,7 +2956,8 @@ TEST_F(EngineConverterTest, ResizeSegmentsFailedInSwitchKanaType) {
       .WillOnce(Return(true));
 
   // Calling SwitchKanaType() with the above set up doesn't crash.
-  EXPECT_TRUE(converter.SwitchKanaType(*composer_));
+  EXPECT_TRUE(converter.SwitchKanaType(
+      *composer_, Context::default_instance()));
 }
 
 TEST_F(EngineConverterTest, CommitFirstSegment) {
@@ -2953,7 +2974,7 @@ TEST_F(EngineConverterTest, CommitFirstSegment) {
   const std::string kInbou = "いんぼう";
 
   composer_->InsertCharacterPreedit(kKamabokono + kInbou);
-  EXPECT_TRUE(converter.Convert(*composer_));
+  EXPECT_TRUE(converter.Convert(*composer_, Context::default_instance()));
   Mock::VerifyAndClearExpectations(&mock_converter);
   std::vector<int> expected_indices = {0, 0};
   EXPECT_FALSE(IsCandidateListVisible(converter));
@@ -2973,7 +2994,7 @@ TEST_F(EngineConverterTest, CommitFirstSegment) {
 
   EXPECT_CALL(*mock_converter, FocusSegmentValue(_, 0, 1))
       .WillOnce(Return(true));
-  converter.CandidateNext(*composer_);
+  converter.CandidateNext(*composer_, Context::default_instance());
   Mock::VerifyAndClearExpectations(&mock_converter);
   expected_indices[0] += 1;
   EXPECT_TRUE(IsCandidateListVisible(converter));
@@ -3041,7 +3062,7 @@ TEST_F(EngineConverterTest, CommitHeadToFocusedSegments) {
   }
 
   composer_->InsertCharacterPreedit(kIberiko + kNekowo + kItadaita);
-  EXPECT_TRUE(converter.Convert(*composer_));
+  EXPECT_TRUE(converter.Convert(*composer_, Context::default_instance()));
   Mock::VerifyAndClearExpectations(&mock_converter);
   // Here [イベリコ]|猫を|頂いた
 
@@ -3084,7 +3105,7 @@ TEST_F(EngineConverterTest, CommitHeadToFocusedSegmentsAtLastSegment) {
   const std::string kInbou = "いんぼう";
 
   composer_->InsertCharacterPreedit(kKamabokono + kInbou);
-  EXPECT_TRUE(converter.Convert(*composer_));
+  EXPECT_TRUE(converter.Convert(*composer_, Context::default_instance()));
   // Here [かまぼこの]|陰謀
 
   converter.SegmentFocusRight();
@@ -3274,7 +3295,7 @@ TEST_F(EngineConverterTest, PredictIsNotCalledInPredictionState) {
   EXPECT_CALL(*mock_converter, StartPredictionWithPreviousSuggestion(_, _, _))
       .WillOnce(DoAll(SetArgPointee<2>(segments), Return(true)));
   composer_->InsertCharacterPreedit("てすと");
-  EXPECT_TRUE(converter.Predict(*composer_));
+  EXPECT_TRUE(converter.Predict(*composer_, Context::default_instance()));
   Mock::VerifyAndClearExpectations(&mock_converter);
 
   // Then, call Predict() again. PredictForRequest() is not called.
@@ -3282,7 +3303,7 @@ TEST_F(EngineConverterTest, PredictIsNotCalledInPredictionState) {
       .Times(0);
   EXPECT_CALL(*mock_converter, PrependCandidates(_, _, _))
       .WillOnce(SetArgPointee<2>(segments));
-  EXPECT_TRUE(converter.Predict(*composer_));
+  EXPECT_TRUE(converter.Predict(*composer_, Context::default_instance()));
 }
 
 TEST_F(EngineConverterTest, SuggestionLearningEligibilitySurvivesFocus) {
@@ -3348,7 +3369,7 @@ TEST_F(EngineConverterTest, ReplacedPredictionDropsSuggestionLearning) {
   AddSegmentWithSingleCandidate(&expanded, "あい", "藍");
   EXPECT_CALL(*mock, StartPredictionWithPreviousSuggestion(_, _, _))
       .WillOnce(DoAll(SetArgPointee<2>(expanded), Return(true)));
-  converter.CandidateNext(*composer_);
+  converter.CandidateNext(*composer_, Context::default_instance());
   EXPECT_CALL(*mock, CommitConversionSegments(_, _)).WillOnce(Return(true));
   EXPECT_CALL(*mock, FinishConversion(_, _))
       .WillOnce([](const ConversionRequest& request, Segments* segments) {
@@ -3691,7 +3712,7 @@ TEST_F(EngineConverterTest, SuggestAndPredict) {
               PrependCandidates(
                   _, EqualsSegment(suggest_segments.conversion_segment(0)), _))
       .WillOnce(SetArgPointee<2>(suggest_segments));
-  EXPECT_TRUE(converter.Predict(*composer_));
+  EXPECT_TRUE(converter.Predict(*composer_, Context::default_instance()));
 
   Mock::VerifyAndClearExpectations(&mock_converter);
 
@@ -3729,7 +3750,7 @@ TEST_F(EngineConverterTest, SuggestAndPredict) {
 
   EXPECT_CALL(*mock_converter, FocusSegmentValue(_, 0, 1))
       .WillOnce(Return(true));
-  converter.CandidateNext(*composer_);
+  converter.CandidateNext(*composer_, Context::default_instance());
 
   Mock::VerifyAndClearExpectations(&mock_converter);
 
@@ -3771,7 +3792,7 @@ TEST_F(EngineConverterTest, SuggestAndPredict) {
               StartPredictionWithPreviousSuggestion(
                   _, EqualsSegment(suggest_segments.conversion_segment(0)), _))
       .WillRepeatedly(DoAll(SetArgPointee<2>(expanded_segments), Return(true)));
-  converter.CandidateNext(*composer_);
+  converter.CandidateNext(*composer_, Context::default_instance());
   Mock::VerifyAndClearExpectations(&mock_converter);
   expected_indices[0] += 2;
   EXPECT_SELECTED_CANDIDATE_INDICES_EQ(converter, expected_indices);
@@ -3799,7 +3820,7 @@ TEST_F(EngineConverterTest, SuggestAndPredict) {
   // "モンドリアン" is focused.
   EXPECT_CALL(*mock_converter, FocusSegmentValue(_, 0, 4))
       .WillOnce(Return(true));
-  converter.CandidateNext(*composer_);
+  converter.CandidateNext(*composer_, Context::default_instance());
   Mock::VerifyAndClearExpectations(&mock_converter);
   expected_indices[0] += 1;
   EXPECT_SELECTED_CANDIDATE_INDICES_EQ(converter, expected_indices);
@@ -3847,7 +3868,7 @@ TEST_F(EngineConverterTest, SuggestAndPredict) {
                                    _, EqualsSegment(kEmptySegment), _))
       .WillOnce(DoAll(SetArgPointee<2>(nwp_segments), Return(true)));
   expected_indices.push_back(0);
-  EXPECT_TRUE(converter.Predict(*composer_));
+  EXPECT_TRUE(converter.Predict(*composer_, Context::default_instance()));
   Mock::VerifyAndClearExpectations(&mock_converter);
   EXPECT_TRUE(converter.IsActive());
   EXPECT_SELECTED_CANDIDATE_INDICES_EQ(converter, expected_indices);
@@ -4167,7 +4188,7 @@ TEST_F(EngineConverterTest, ReloadConfig) {
       .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
 
   composer_->InsertCharacterPreedit("aiueo");
-  EXPECT_TRUE(converter.Convert(*composer_));
+  EXPECT_TRUE(converter.Convert(*composer_, Context::default_instance()));
   converter.SetCandidateListVisible(true);
 
   {  // Set OperationPreferences
@@ -4220,7 +4241,7 @@ TEST_F(EngineConverterTest, OutputAllCandidateWords) {
 
   EXPECT_CALL(*mock_converter, StartConversion(_, _))
       .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
-  EXPECT_TRUE(converter.Convert(*composer_));
+  EXPECT_TRUE(converter.Convert(*composer_, Context::default_instance()));
   Mock::VerifyAndClearExpectations(&mock_converter);
   {
     ASSERT_TRUE(converter.IsActive());
@@ -4242,7 +4263,7 @@ TEST_F(EngineConverterTest, OutputAllCandidateWords) {
 
   EXPECT_CALL(*mock_converter, FocusSegmentValue(_, 0, 1))
       .WillOnce(Return(true));
-  converter.CandidateNext(*composer_);
+  converter.CandidateNext(*composer_, Context::default_instance());
   Mock::VerifyAndClearExpectations(&mock_converter);
   {
     ASSERT_TRUE(converter.IsActive());
@@ -4319,8 +4340,8 @@ TEST_F(EngineConverterTest, GetPreeditAndGetConversion) {
         .WillOnce(DoAll(SetArgPointee<2>(segments), Return(true)));
     EXPECT_CALL(*mock_converter, FocusSegmentValue(_, 0, 1))
         .WillOnce(Return(true));
-    converter.Predict(*composer_);
-    converter.CandidateNext(*composer_);
+    converter.Predict(*composer_, Context::default_instance());
+    converter.CandidateNext(*composer_, Context::default_instance());
     std::string preedit;
     GetPreedit(converter, 0, 1, &preedit);
     EXPECT_EQ(preedit, "[content_key:conversion1-2]");
@@ -4363,8 +4384,8 @@ TEST_F(EngineConverterTest, GetPreeditAndGetConversion) {
         .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
     EXPECT_CALL(*mock_converter, FocusSegmentValue(_, 0, 1))
         .WillOnce(Return(true));
-    converter.Convert(*composer_);
-    converter.CandidateNext(*composer_);
+    converter.Convert(*composer_, Context::default_instance());
+    converter.CandidateNext(*composer_, Context::default_instance());
     std::string preedit;
     GetPreedit(converter, 0, 2, &preedit);
     EXPECT_EQ(preedit, "[key:conversion1][key:conversion2]");
@@ -4444,11 +4465,11 @@ TEST_F(EngineConverterTest, Clone) {
     ExpectSameEngineConverter(src, *dest);
 
     // Convert source
-    EXPECT_TRUE(src.Convert(*composer_));
+    EXPECT_TRUE(src.Convert(*composer_, Context::default_instance()));
     EXPECT_TRUE(src.IsActive());
 
     // Convert destination and validate
-    EXPECT_TRUE(dest->Convert(*composer_));
+    EXPECT_TRUE(dest->Convert(*composer_, Context::default_instance()));
     ExpectSameEngineConverter(src, *dest);
 
     // Copy converted and validate
@@ -4568,7 +4589,8 @@ TEST_F(EngineConverterTest, Issue1960362) {
       .WillRepeatedly(DoAll(SetArgPointee<1>(segments), Return(true)));
   EXPECT_CALL(*mock_converter, ResizeSegments(_, _, _, _))
       .WillRepeatedly(DoAll(SetArgPointee<0>(resized_segments), Return(true)));
-  EXPECT_TRUE(converter.ConvertToTransliteration(*composer_,
+  EXPECT_TRUE(converter.ConvertToTransliteration(
+      *composer_, Context::default_instance(),
                                                  transliteration::HALF_ASCII));
   EXPECT_FALSE(IsCandidateListVisible(converter));
 
@@ -4605,7 +4627,7 @@ TEST_F(EngineConverterTest, Issue1978201) {
   EXPECT_CALL(*mock_converter, StartPredictionWithPreviousSuggestion(_, _, _))
       .WillRepeatedly(DoAll(SetArgPointee<2>(segments), Return(true)));
 
-  EXPECT_TRUE(converter.Predict(*composer_));
+  EXPECT_TRUE(converter.Predict(*composer_, Context::default_instance()));
   EXPECT_TRUE(converter.IsActive());
 
   {  // Check the conversion
@@ -4621,7 +4643,7 @@ TEST_F(EngineConverterTest, Issue1978201) {
   }
 
   // Meaningless segment manipulations.
-  converter.SegmentWidthShrink(*composer_);
+  converter.SegmentWidthShrink(*composer_, Context::default_instance());
   converter.SegmentFocusLeft();
   converter.SegmentFocusLast();
 
@@ -4668,7 +4690,7 @@ TEST_F(EngineConverterTest, Issue2029557) {
   SetAiueo(&segments);
   EXPECT_CALL(*mock_converter, StartPredictionWithPreviousSuggestion(_, _, _))
       .WillOnce(DoAll(SetArgPointee<2>(segments), Return(true)));
-  EXPECT_TRUE(converter.Predict(*composer_));
+  EXPECT_TRUE(converter.Predict(*composer_, Context::default_instance()));
   EXPECT_TRUE(converter.IsActive());
 
   // Transliteration (as <F6>)
@@ -4681,7 +4703,8 @@ TEST_F(EngineConverterTest, Issue2029557) {
   FillT13Ns(&segments, composer_.get());
   EXPECT_CALL(*mock_converter, StartConversion(_, _))
       .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
-  EXPECT_TRUE(converter.ConvertToTransliteration(*composer_,
+  EXPECT_TRUE(converter.ConvertToTransliteration(
+      *composer_, Context::default_instance(),
                                                  transliteration::HIRAGANA));
   EXPECT_TRUE(converter.IsActive());
 }
@@ -4742,7 +4765,7 @@ TEST_F(EngineConverterTest, Issue2040116) {
         .WillOnce(DoAll(SetArgPointee<2>(segments), Return(false)));
   }
   // Get prediction
-  EXPECT_FALSE(converter.Predict(*composer_));
+  EXPECT_FALSE(converter.Predict(*composer_, Context::default_instance()));
   Mock::VerifyAndClearExpectations(&mock_converter);
   EXPECT_FALSE(converter.IsActive());
 
@@ -4758,7 +4781,7 @@ TEST_F(EngineConverterTest, Issue2040116) {
         .WillOnce(DoAll(SetArgPointee<2>(segments), Return(true)));
   }
   // Get prediction again
-  EXPECT_TRUE(converter.Predict(*composer_));
+  EXPECT_TRUE(converter.Predict(*composer_, Context::default_instance()));
   Mock::VerifyAndClearExpectations(&mock_converter);
   EXPECT_TRUE(converter.IsActive());
 
@@ -4785,7 +4808,7 @@ TEST_F(EngineConverterTest, Issue2040116) {
   }
   // Hide prediction
   EXPECT_CALL(*mock_converter, FocusSegmentValue(_, 0, 0));
-  converter.CandidateNext(*composer_);
+  converter.CandidateNext(*composer_, Context::default_instance());
   Mock::VerifyAndClearExpectations(&mock_converter);
   EXPECT_TRUE(converter.IsActive());
 
@@ -4905,7 +4928,7 @@ TEST_F(EngineConverterTest, DeleteCandidateFromHistory) {
     EXPECT_CALL(*mock_converter, StartConversion(_, _))
         .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
 
-    converter.Convert(*composer_);
+    converter.Convert(*composer_, Context::default_instance());
   }
   EXPECT_TRUE(converter.DeleteCandidateFromHistory(std::nullopt));
   EXPECT_TRUE(converter.DeleteCandidateFromHistory(1));
@@ -4963,7 +4986,7 @@ TEST_F(EngineConverterTest, CommandCandidate) {
       .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
 
   composer_->InsertCharacterPreedit(kChars_Aiueo);
-  EXPECT_TRUE(converter.Convert(*composer_));
+  EXPECT_TRUE(converter.Convert(*composer_, Context::default_instance()));
 
   converter.Commit(*composer_, Context::default_instance());
   commands::Output output;
@@ -4986,7 +5009,7 @@ TEST_F(EngineConverterTest, CommandCandidateWithCommitCommands) {
     SetCommandCandidate(&segments, 0, 0, converter::Candidate::DEFAULT_COMMAND);
     EXPECT_CALL(*mock_converter, StartConversion(_, _))
         .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
-    converter.Convert(*composer_);
+    converter.Convert(*composer_, Context::default_instance());
 
     size_t committed_size = 0;
     converter.CommitFirstSegment(*composer_, Context::default_instance(),
@@ -5009,7 +5032,7 @@ TEST_F(EngineConverterTest, CommandCandidateWithCommitCommands) {
     SetCommandCandidate(&segments, 1, 0, converter::Candidate::DEFAULT_COMMAND);
     EXPECT_CALL(*mock_converter, StartConversion(_, _))
         .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
-    converter.Convert(*composer_);
+    converter.Convert(*composer_, Context::default_instance());
     EXPECT_FALSE(converter.CanResumeLiveEditing());
 
     EXPECT_CALL(*mock_converter, CommitSegments(_, ::testing::ElementsAre(0)))
@@ -5081,7 +5104,7 @@ TEST_F(EngineConverterTest, ExecuteCommandCandidate) {
         .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
 
     composer_->InsertCharacterPreedit(kChars_Aiueo);
-    EXPECT_TRUE(converter.Convert(*composer_));
+    EXPECT_TRUE(converter.Convert(*composer_, Context::default_instance()));
 
     converter.Commit(*composer_, Context::default_instance());
     commands::Output output;
@@ -5109,7 +5132,7 @@ TEST_F(EngineConverterTest, ExecuteCommandCandidate) {
         .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
 
     composer_->InsertCharacterPreedit(kChars_Aiueo);
-    EXPECT_TRUE(converter.Convert(*composer_));
+    EXPECT_TRUE(converter.Convert(*composer_, Context::default_instance()));
 
     converter.Commit(*composer_, Context::default_instance());
     commands::Output output;
@@ -5137,7 +5160,7 @@ TEST_F(EngineConverterTest, ExecuteCommandCandidate) {
         .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
 
     composer_->InsertCharacterPreedit(kChars_Aiueo);
-    EXPECT_TRUE(converter.Convert(*composer_));
+    EXPECT_TRUE(converter.Convert(*composer_, Context::default_instance()));
 
     converter.Commit(*composer_, Context::default_instance());
     commands::Output output;
@@ -5165,7 +5188,7 @@ TEST_F(EngineConverterTest, ExecuteCommandCandidate) {
         .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
 
     composer_->InsertCharacterPreedit(kChars_Aiueo);
-    EXPECT_TRUE(converter.Convert(*composer_));
+    EXPECT_TRUE(converter.Convert(*composer_, Context::default_instance()));
 
     converter.Commit(*composer_, Context::default_instance());
     commands::Output output;
@@ -5215,7 +5238,7 @@ TEST_F(EngineConverterTest, ExecuteLiveCommandCandidates) {
       EXPECT_CALL(*mock_converter, FinishConversion(_, _)).Times(0);
       composer_->Reset();
       composer_->InsertCharacterPreedit(kChars_Aiueo);
-      ASSERT_TRUE(converter.Convert(*composer_));
+      ASSERT_TRUE(converter.Convert(*composer_, Context::default_instance()));
       EXPECT_FALSE(converter.CanResumeLiveEditing());
       commands::Output output;
       converter.FillOutput(*composer_, &output);
@@ -5249,14 +5272,14 @@ TEST_F(EngineConverterTest, PropagateConfigToRenderer) {
 
     commands::Output output;
     composer_->InsertCharacterPreedit(kChars_Aiueo);
-    converter.Convert(*composer_);
+    converter.Convert(*composer_, Context::default_instance());
 
     EXPECT_FALSE(IsCandidateListVisible(converter));
     output.Clear();
     converter.FillOutput(*composer_, &output);
     EXPECT_FALSE(output.has_config());
 
-    converter.CandidateNext(*composer_);
+    converter.CandidateNext(*composer_, Context::default_instance());
     EXPECT_TRUE(IsCandidateListVisible(converter));
     output.Clear();
     converter.FillOutput(*composer_, &output);
@@ -5278,7 +5301,7 @@ TEST_F(EngineConverterTest, ConversionFail) {
     composer_->InsertCharacterPreedit(kChars_Aiueo);
 
     // Falls back to composition state.
-    EXPECT_FALSE(converter.Convert(*composer_));
+    EXPECT_FALSE(converter.Convert(*composer_, Context::default_instance()));
     Mock::VerifyAndClearExpectations(&mock_converter);
     EXPECT_FALSE(IsCandidateListVisible(converter));
     EXPECT_TRUE(converter.CheckState(EngineConverterInterface::COMPOSITION));
@@ -5321,7 +5344,7 @@ TEST_F(EngineConverterTest, ConversionFail) {
         .WillOnce(DoAll(SetArgPointee<1>(segments), Return(false)));
 
     // Falls back to composition state.
-    EXPECT_FALSE(converter.Convert(*composer_));
+    EXPECT_FALSE(converter.Convert(*composer_, Context::default_instance()));
     Mock::VerifyAndClearExpectations(&mock_converter);
     EXPECT_FALSE(IsCandidateListVisible(converter));
     EXPECT_TRUE(converter.CheckState(EngineConverterInterface::COMPOSITION));
@@ -5574,7 +5597,7 @@ TEST_F(EngineConverterTest, ResultTokens) {
       .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
 
   composer_->InsertCharacterPreedit("きょうははれ");
-  EXPECT_TRUE(converter.Convert(*composer_));
+  EXPECT_TRUE(converter.Convert(*composer_, Context::default_instance()));
   ASSERT_TRUE(converter.IsActive());
 
   commands::Output output;
@@ -5626,7 +5649,7 @@ TEST_F(EngineConverterTest, ResultTokensWithInnerSegements) {
       .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
 
   composer_->InsertCharacterPreedit("きょうははれ");
-  EXPECT_TRUE(converter.Convert(*composer_));
+  EXPECT_TRUE(converter.Convert(*composer_, Context::default_instance()));
   ASSERT_TRUE(converter.IsActive());
 
   commands::Output output;
@@ -5692,7 +5715,7 @@ TEST_F(EngineConverterTest, FullSentenceCandidateInConversion) {
       .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
 
   composer_->InsertCharacterPreedit("わたしは");
-  EXPECT_TRUE(converter.Convert(*composer_));
+  EXPECT_TRUE(converter.Convert(*composer_, Context::default_instance()));
   ASSERT_TRUE(converter.IsActive());
 
   // Default: candidate 0 is focused -> 2 segments rendered
@@ -5708,7 +5731,7 @@ TEST_F(EngineConverterTest, FullSentenceCandidateInConversion) {
   // Move candidate to candidate 1 (FULL_SENTENCE)
   EXPECT_CALL(*mock_converter, FocusSegmentValue(_, 0, 1))
       .WillOnce(Return(true));
-  converter.CandidateNext(*composer_);
+  converter.CandidateNext(*composer_, Context::default_instance());
 
   // Now candidate 1 is focused -> 1 segment rendered for the full sentence
   {
@@ -5772,7 +5795,7 @@ TEST_F(EngineConverterTest, MultiSegmentCandidateAtNonZeroIndex) {
       .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
 
   composer_->InsertCharacterPreedit("きょうはいい");
-  EXPECT_TRUE(converter.Convert(*composer_));
+  EXPECT_TRUE(converter.Convert(*composer_, Context::default_instance()));
   ASSERT_TRUE(converter.IsActive());
 
   // Focus segment 1
@@ -5783,7 +5806,7 @@ TEST_F(EngineConverterTest, MultiSegmentCandidateAtNonZeroIndex) {
   // Select candidate 1 on segment 1 (converted_segment_count = 2)
   EXPECT_CALL(*mock_converter, FocusSegmentValue(_, 1, 1))
       .WillOnce(Return(true));
-  converter.CandidateNext(*composer_);
+  converter.CandidateNext(*composer_, Context::default_instance());
 
   // Preedit should show 2 segments: seg 0 ("今日", unfocused) and seg 1
   // ("は良い", focused)
@@ -5835,13 +5858,13 @@ TEST_F(EngineConverterTest, ResizeMultiSegmentCandidateWidth) {
       .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
 
   composer_->InsertCharacterPreedit("わたしのなまえはなかのです");
-  EXPECT_TRUE(converter.Convert(*composer_));
+  EXPECT_TRUE(converter.Convert(*composer_, Context::default_instance()));
   ASSERT_TRUE(converter.IsActive());
 
   // Select candidate 1 on segment 0 ("私の名前は", key length = 8)
   EXPECT_CALL(*mock_converter, FocusSegmentValue(_, 0, 1))
       .WillOnce(Return(true));
-  converter.CandidateNext(*composer_);
+  converter.CandidateNext(*composer_, Context::default_instance());
 
   // Shrink segment width by 1.
   // Original segment 0 has key_len = 4, but selected candidate has key_len = 8.
@@ -5849,7 +5872,7 @@ TEST_F(EngineConverterTest, ResizeMultiSegmentCandidateWidth) {
   EXPECT_CALL(*mock_converter,
               ResizeSegments(_, _, 0, ::testing::ElementsAre(7)))
       .WillOnce(Return(true));
-  converter.SegmentWidthShrink(*composer_);
+  converter.SegmentWidthShrink(*composer_, Context::default_instance());
 }
 
 TEST_F(EngineConverterTest, ResizeMultiSegmentBackToExistingBoundary) {
@@ -5865,10 +5888,10 @@ TEST_F(EngineConverterTest, ResizeMultiSegmentBackToExistingBoundary) {
   EXPECT_CALL(*mock_converter, StartConversion(_, _))
       .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
   composer_->InsertCharacterPreedit("きょうは");
-  ASSERT_TRUE(converter.Convert(*composer_));
+  ASSERT_TRUE(converter.Convert(*composer_, Context::default_instance()));
   EXPECT_CALL(*mock_converter, FocusSegmentValue(_, 0, 1))
       .WillOnce(Return(true));
-  converter.CandidateNext(*composer_);
+  converter.CandidateNext(*composer_, Context::default_instance());
   ASSERT_EQ(GetSegmentSpan(converter, 0), 2);
 
   // The requested length is already the length of the first raw segment.
@@ -5877,13 +5900,13 @@ TEST_F(EngineConverterTest, ResizeMultiSegmentBackToExistingBoundary) {
   EXPECT_CALL(*mock_converter,
               ResizeSegments(_, _, 0, ::testing::ElementsAre(3)))
       .WillOnce(DoAll(SetArgPointee<0>(segments), Return(true)));
-  converter.SegmentWidthShrink(*composer_);
+  converter.SegmentWidthShrink(*composer_, Context::default_instance());
   ASSERT_EQ(GetSegmentSpan(converter, 0), 1);
   EXPECT_EQ(GetSegments(converter).conversion_segment(0).candidate(0).value,
             "今日");
   EXPECT_CALL(*mock_converter, FocusSegmentValue(_, 0, 1))
       .WillOnce(Return(true));
-  converter.CandidateNext(*composer_);
+  converter.CandidateNext(*composer_, Context::default_instance());
   EXPECT_EQ(GetSegmentSpan(converter, 0), 2);
 }
 
@@ -5925,13 +5948,13 @@ TEST_F(EngineConverterTest, FocusRightAfterMultiSegmentCandidateSelection) {
       .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
 
   composer_->InsertCharacterPreedit("わたしのなまえはなかのです");
-  EXPECT_TRUE(converter.Convert(*composer_));
+  EXPECT_TRUE(converter.Convert(*composer_, Context::default_instance()));
   ASSERT_TRUE(converter.IsActive());
 
   // Select candidate 1 on segment 0 ("私の名前は", converted_segment_count = 2)
   EXPECT_CALL(*mock_converter, FocusSegmentValue(_, 0, 1))
       .WillOnce(Return(true));
-  converter.CandidateNext(*composer_);
+  converter.CandidateNext(*composer_, Context::default_instance());
 
   // Focus right. SegmentFix commits segment 0 candidate 1.
   EXPECT_CALL(*mock_converter, CommitSegmentValue(_, 0, 1))
@@ -5944,7 +5967,7 @@ TEST_F(EngineConverterTest, FocusRightAfterMultiSegmentCandidateSelection) {
   EXPECT_CALL(*mock_converter,
               ResizeSegments(_, _, 2, ::testing::ElementsAre(4)))
       .WillOnce(Return(true));
-  converter.SegmentWidthShrink(*composer_);
+  converter.SegmentWidthShrink(*composer_, Context::default_instance());
 }
 
 TEST_F(EngineConverterTest, KeepResizeFocusAfterRestoringMultiSegmentChoice) {
@@ -5962,10 +5985,10 @@ TEST_F(EngineConverterTest, KeepResizeFocusAfterRestoringMultiSegmentChoice) {
   EXPECT_CALL(*mock_converter, StartConversion(_, _))
       .WillOnce(DoAll(SetArgPointee<1>(initial), Return(true)));
   composer_->InsertCharacterPreedit("わたしのなまえはなかのです");
-  ASSERT_TRUE(converter.Convert(*composer_));
+  ASSERT_TRUE(converter.Convert(*composer_, Context::default_instance()));
   EXPECT_CALL(*mock_converter, FocusSegmentValue(_, 0, 1))
       .WillOnce(Return(true));
-  converter.CandidateNext(*composer_);
+  converter.CandidateNext(*composer_, Context::default_instance());
   EXPECT_CALL(*mock_converter, CommitSegmentValue(_, 0, 1))
       .WillOnce(FixSegmentValue);
   converter.SegmentFocusRight();
@@ -5988,7 +6011,7 @@ TEST_F(EngineConverterTest, KeepResizeFocusAfterRestoringMultiSegmentChoice) {
   EXPECT_CALL(*mock_converter,
               ResizeSegments(_, _, 0, ::testing::ElementsAre(8, 4, 1)))
       .WillOnce(DoAll(SetArgPointee<0>(restored), Return(true)));
-  converter.SegmentWidthShrink(*composer_);
+  converter.SegmentWidthShrink(*composer_, Context::default_instance());
 
   commands::Output output;
   converter.FillOutput(*composer_, &output);
@@ -6038,13 +6061,13 @@ TEST_F(EngineConverterTest, FocusLeftAfterMultiSegmentCandidateSelection) {
       .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
 
   composer_->InsertCharacterPreedit("わたしのなまえはなかのです");
-  EXPECT_TRUE(converter.Convert(*composer_));
+  EXPECT_TRUE(converter.Convert(*composer_, Context::default_instance()));
   ASSERT_TRUE(converter.IsActive());
 
   // Select candidate 1 on segment 0 ("私の名前は", converted_segment_count = 2)
   EXPECT_CALL(*mock_converter, FocusSegmentValue(_, 0, 1))
       .WillOnce(Return(true));
-  converter.CandidateNext(*composer_);
+  converter.CandidateNext(*composer_, Context::default_instance());
 
   // Focus right -> moves to "中野です" (index 2).
   // CommitSegmentValue moves candidate to position 0 without erasing segments.
@@ -6084,7 +6107,7 @@ TEST_F(EngineConverterTest, FocusLeftAfterMultiSegmentCandidateSelection) {
   // Wrap to the original first candidate "私の".
   EXPECT_CALL(*mock_converter, FocusSegmentValue(_, 0, 0))
       .WillOnce(Return(true));
-  converter.CandidateNext(*composer_);
+  converter.CandidateNext(*composer_, Context::default_instance());
 
   // Preedit should now restore "名前は": [私の] 名前は 中野です
   {
@@ -6137,14 +6160,14 @@ TEST_F(EngineConverterTest, FocusNavigationWithSpan3Candidate) {
       .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
 
   composer_->InsertCharacterPreedit("とうきょうとしぶやくに");
-  EXPECT_TRUE(converter.Convert(*composer_));
+  EXPECT_TRUE(converter.Convert(*composer_, Context::default_instance()));
   ASSERT_TRUE(converter.IsActive());
 
   // Select candidate 1 on segment 0 ("東京都渋谷区", converted_segment_count =
   // 3)
   EXPECT_CALL(*mock_converter, FocusSegmentValue(_, 0, 1))
       .WillOnce(Return(true));
-  converter.CandidateNext(*composer_);
+  converter.CandidateNext(*composer_, Context::default_instance());
 
   // Focus right -> moves to "に" (index 3).
   EXPECT_CALL(*mock_converter, CommitSegmentValue(_, 0, 1))
@@ -6172,7 +6195,7 @@ TEST_F(EngineConverterTest, FocusNavigationWithSpan3Candidate) {
   // Wrap to the original first candidate "東京".
   EXPECT_CALL(*mock_converter, FocusSegmentValue(_, 0, 0))
       .WillOnce(Return(true));
-  converter.CandidateNext(*composer_);
+  converter.CandidateNext(*composer_, Context::default_instance());
 
   // Preedit should restore all segments: [東京] 都 渋谷区 に
   {
@@ -6227,7 +6250,7 @@ TEST_F(EngineConverterTest,
       .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
 
   composer_->InsertCharacterPreedit("きょうはいいてんきですね");
-  EXPECT_TRUE(converter.Convert(*composer_));
+  EXPECT_TRUE(converter.Convert(*composer_, Context::default_instance()));
   ASSERT_TRUE(converter.IsActive());
 
   // Focus right from seg 0 to seg 1.
@@ -6239,7 +6262,7 @@ TEST_F(EngineConverterTest,
   // Select candidate 1 on segment 1 ("いい天気", converted_segment_count = 2)
   EXPECT_CALL(*mock_converter, FocusSegmentValue(_, 1, 1))
       .WillOnce(Return(true));
-  converter.CandidateNext(*composer_);
+  converter.CandidateNext(*composer_, Context::default_instance());
 
   // Focus right -> moves to "ですね" (index 3).
   EXPECT_CALL(*mock_converter, CommitSegmentValue(_, 1, 1))
@@ -6268,7 +6291,7 @@ TEST_F(EngineConverterTest,
   // Wrap to the original first candidate "良い".
   EXPECT_CALL(*mock_converter, FocusSegmentValue(_, 1, 0))
       .WillOnce(Return(true));
-  converter.CandidateNext(*composer_);
+  converter.CandidateNext(*composer_, Context::default_instance());
 
   // Preedit should restore segment 2: 今日は [良い] 天気 ですね
   {
@@ -6305,7 +6328,7 @@ TEST_F(EngineConverterTest, Commit_FullSentenceCandidate) {
   EXPECT_CALL(*mock_converter, StartConversion(_, _))
       .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
 
-  EXPECT_TRUE(converter.Convert(*composer_));
+  EXPECT_TRUE(converter.Convert(*composer_, Context::default_instance()));
 
   // Commit with a full-sentence candidate selected on segment 0.
   EXPECT_CALL(*mock_converter,
@@ -6328,7 +6351,7 @@ TEST_F(EngineConverterTest, SameValueWithDifferentCoverageIsSelectable) {
   composer_->InsertCharacterPreedit("1+0=");
   EXPECT_CALL(*mock_converter, StartConversion(_, _))
       .WillOnce(DoAll(SetArgPointee<1>(original), Return(true)));
-  ASSERT_TRUE(converter.Convert(*composer_));
+  ASSERT_TRUE(converter.Convert(*composer_, Context::default_instance()));
 
   // After the edit, the first digit and the result have the same spelling.
   Segments segments;
@@ -6344,7 +6367,7 @@ TEST_F(EngineConverterTest, SameValueWithDifferentCoverageIsSelectable) {
   EXPECT_CALL(*mock_converter,
               ResizeSegments(_, _, 0, ::testing::ElementsAre(1)))
       .WillOnce(DoAll(SetArgPointee<0>(segments), Return(true)));
-  converter.SegmentWidthShrink(*composer_);
+  converter.SegmentWidthShrink(*composer_, Context::default_instance());
   ASSERT_EQ(GetSegmentSpan(converter, 0), 1);
   EXPECT_CALL(*mock_converter, FocusSegmentValue(_, 0, 1))
       .WillOnce(Return(true));
@@ -6365,7 +6388,7 @@ TEST_F(EngineConverterTest, ResizeSkipsIneligibleNewFirstCandidate) {
   composer_->InsertCharacterPreedit("あい");
   EXPECT_CALL(*mock_converter, StartConversion(_, _))
       .WillOnce(DoAll(SetArgPointee<1>(original), Return(true)));
-  ASSERT_TRUE(converter.Convert(*composer_));
+  ASSERT_TRUE(converter.Convert(*composer_, Context::default_instance()));
 
   Segments resized;
   resized.set_resized(true);
@@ -6381,7 +6404,7 @@ TEST_F(EngineConverterTest, ResizeSkipsIneligibleNewFirstCandidate) {
   EXPECT_CALL(*mock_converter,
               ResizeSegments(_, _, 0, ::testing::ElementsAre(1)))
       .WillOnce(DoAll(SetArgPointee<0>(resized), Return(true)));
-  converter.SegmentWidthShrink(*composer_);
+  converter.SegmentWidthShrink(*composer_, Context::default_instance());
   const auto& selected = GetSegments(converter).conversion_segment(0);
   EXPECT_EQ(selected.candidate(0).value, "亜");
   EXPECT_EQ(selected.candidate(1).value, "設定");
@@ -6397,7 +6420,7 @@ TEST_F(EngineConverterTest, FocusFallsBackToReadingWithoutAutoSelectingCommands)
   composer_->InsertCharacterPreedit("あい");
   EXPECT_CALL(*mock_converter, StartConversion(_, _))
       .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
-  ASSERT_TRUE(converter.Convert(*composer_));
+  ASSERT_TRUE(converter.Convert(*composer_, Context::default_instance()));
   EXPECT_CALL(*mock_converter, CommitSegmentValue(_, 0, 0))
       .WillOnce([](Segments* segs, size_t, int) {
         Segment* first = segs->mutable_conversion_segment(0);
@@ -6434,7 +6457,7 @@ TEST_F(EngineConverterTest, FocusKeepsExplicitChoiceReservedForSelection) {
   composer_->InsertCharacterPreedit("あい");
   EXPECT_CALL(*mock_converter, StartConversion(_, _))
       .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
-  ASSERT_TRUE(converter.Convert(*composer_));
+  ASSERT_TRUE(converter.Convert(*composer_, Context::default_instance()));
   EXPECT_CALL(*mock_converter, FocusSegmentValue(_, 0, 1))
       .WillOnce(Return(true));
   ASSERT_TRUE(converter.CandidateMoveToId(1, *composer_));
@@ -6476,7 +6499,7 @@ TEST_F(EngineConverterTest, FocusKeepsWholeCandidatesOnEachSide) {
   EXPECT_CALL(*mock_converter, StartConversion(_, _))
       .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
 
-  EXPECT_TRUE(converter.Convert(*composer_));
+  EXPECT_TRUE(converter.Convert(*composer_, Context::default_instance()));
 
   // Initially focus is at seg0.
   EXPECT_EQ(GetSegmentIndex(converter), 0);
@@ -6547,7 +6570,7 @@ TEST_F(EngineConverterTest, GetPreeditWithMultiSegmentCandidateKey) {
       .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
 
   composer_->InsertCharacterPreedit("わたしのなまえはなかのです");
-  EXPECT_TRUE(converter.Convert(*composer_));
+  EXPECT_TRUE(converter.Convert(*composer_, Context::default_instance()));
 
   // Multi-segment candidate on segment 0 (span = 2) + single segment 2:
   std::string preedit;
@@ -6587,7 +6610,7 @@ TEST_F(EngineConverterTest, GetPreedit_FallbackWhenCandidateKeyIsEmpty) {
       .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
 
   composer_->InsertCharacterPreedit("わたしはなかのです");
-  EXPECT_TRUE(converter.Convert(*composer_));
+  EXPECT_TRUE(converter.Convert(*composer_, Context::default_instance()));
 
   // When cand0->key is empty on a 2-span candidate, it falls back to
   // segment(0).key() ("わたしは") and advances span (2), so only "わたしは"
@@ -6635,7 +6658,7 @@ TEST_F(EngineConverterTest, IsFullSentenceCandidateSelected) {
   EXPECT_CALL(*mock_converter, StartConversion(_, _))
       .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
 
-  EXPECT_TRUE(converter.Convert(*composer_));
+  EXPECT_TRUE(converter.Convert(*composer_, Context::default_instance()));
 
   // 1. Full-sentence candidate covering all 3 segments (cand0, count = 3 >= 3).
   EXPECT_TRUE(IsFullSentenceCandidateSelected(converter));
@@ -6643,13 +6666,13 @@ TEST_F(EngineConverterTest, IsFullSentenceCandidateSelected) {
   // 2. Partial multi-segment candidate (cand1, count = 2 < 3): returns false.
   EXPECT_CALL(*mock_converter, FocusSegmentValue(_, 0, 1))
       .WillOnce(Return(true));
-  converter.CandidateNext(*composer_);
+  converter.CandidateNext(*composer_, Context::default_instance());
   EXPECT_FALSE(IsFullSentenceCandidateSelected(converter));
 
   // 3. Single-segment candidate (cand2, count = 1 < 3): returns false.
   EXPECT_CALL(*mock_converter, FocusSegmentValue(_, 0, 2))
       .WillOnce(Return(true));
-  converter.CandidateNext(*composer_);
+  converter.CandidateNext(*composer_, Context::default_instance());
   EXPECT_FALSE(IsFullSentenceCandidateSelected(converter));
 
   // 4. Focus right to segment 1. Now segment_index_ != 0, so returns false.
@@ -6682,7 +6705,7 @@ TEST_F(EngineConverterTest, CommitFirstSegmentFullSentenceCandidate) {
       .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
 
   composer_->InsertCharacterPreedit("きょうはいいてんきですね");
-  EXPECT_TRUE(converter.Convert(*composer_));
+  EXPECT_TRUE(converter.Convert(*composer_, Context::default_instance()));
 
   // When full-sentence candidate is selected at segment 0, CommitFirstSegment
   // should commit all segments at once via Commit().
@@ -6720,7 +6743,7 @@ TEST_F(EngineConverterTest, CommitFirstSegmentSingleSegmentCandidate) {
       .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
 
   composer_->InsertCharacterPreedit("きょうはいいてんきですね");
-  EXPECT_TRUE(converter.Convert(*composer_));
+  EXPECT_TRUE(converter.Convert(*composer_, Context::default_instance()));
 
   // Single-segment candidate at segment 0 commits only the first segment.
   EXPECT_CALL(*mock_converter, CommitSegments(_, _)).WillOnce(Return(true));
@@ -6755,7 +6778,7 @@ TEST_F(EngineConverterTest, RejectedCommitKeepsBothChoicesAndReading) {
     composer_->InsertCharacterPreedit("このはしを");
     EXPECT_CALL(*mock_converter, StartConversion(_, _))
         .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
-    ASSERT_TRUE(converter.Convert(*composer_));
+    ASSERT_TRUE(converter.Convert(*composer_, Context::default_instance()));
     EXPECT_CALL(*mock_converter, CommitSegmentValue(_, 0, 0))
         .WillOnce(FixSegmentValue);
     converter.SegmentFocusRight();
@@ -6821,7 +6844,7 @@ TEST_F(EngineConverterTest, CommitFirstSegmentPartialMultiSegmentCandidate) {
       .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
 
   composer_->InsertCharacterPreedit("ここではきものをぬぐ");
-  EXPECT_TRUE(converter.Convert(*composer_));
+  EXPECT_TRUE(converter.Convert(*composer_, Context::default_instance()));
 
   EXPECT_CALL(*mock_converter, CommitSegments(_, ::testing::ElementsAre(0)))
       .WillOnce([](Segments* segs, absl::Span<const int> ids) {
@@ -6874,7 +6897,7 @@ TEST_F(EngineConverterTest, CommitHeadToFocusedSegmentsMultiSegmentCandidate) {
       .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
 
   composer_->InsertCharacterPreedit("ここではきものをぬぐ");
-  EXPECT_TRUE(converter.Convert(*composer_));
+  EXPECT_TRUE(converter.Convert(*composer_, Context::default_instance()));
   ASSERT_TRUE(converter.CandidateMoveToId(1, *composer_));
 
   EXPECT_CALL(*mock_converter, CommitSegments(_, ::testing::ElementsAre(1)))
@@ -6952,7 +6975,7 @@ TEST_F(EngineConverterTest, PredictUsesReadingWithoutEditingTheDisplay) {
           EXPECT_EQ(request.composer().GetInputMode(), composer_->GetInputMode());
           return false;
         });
-    EXPECT_FALSE(converter.Predict(*composer_));
+    EXPECT_FALSE(converter.Predict(*composer_, Context::default_instance()));
     EXPECT_EQ(composer_->GetStringForPreedit(), c.displayed);
     EXPECT_EQ(composer_->GetCursor(), c.display_cursor);
   }

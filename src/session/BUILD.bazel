@@ -1340,6 +1340,7 @@ mozc_cc_test(
         ":session_handler_test_util",
         "//base:file_util",
         "//base/file:temp_dir",
+        "//composer:key_parser",
         "//config:config_handler",
         "//data_manager",
         "//data_manager/testing:mock_data_manager",
