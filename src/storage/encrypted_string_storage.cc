@@ -91,8 +91,16 @@ EncryptedStringStorage::State EncryptedStringStorage::Read(
   absl::MutexLock l(mutex_);
   if (changes != changes_) return State::kUnavailable;
   was_read_ = true;
-  state_ = State::kUnavailable;
-  if (password_.empty() && password_unavailable_) return state_;
+  const State state = JudgeReading(reading, output, valid);
+  if (!in_use_) state_ = state;
+  in_use_ |= state == State::kLoaded;
+  return state;
+}
+
+EncryptedStringStorage::State EncryptedStringStorage::JudgeReading(
+    const FileReading& reading, std::string* output,
+    absl::FunctionRef<bool(absl::string_view)> valid) {
+  if (password_.empty() && password_unavailable_) return State::kUnavailable;
 
   std::string contents;
   if (reading.contents.size() >= kSaltSize && !password_.empty()) {
@@ -106,24 +114,24 @@ EncryptedStringStorage::State EncryptedStringStorage::Read(
   const StoredFileJudge::State file = judge_.Judge(reading, !contents.empty());
   if (reading.result == FileReading::kUnavailable) {
     LOG(ERROR) << "The encrypted file cannot be read now";
-    return state_;
+    return State::kUnavailable;
   }
   if (password_state_ == StoredFileJudge::kUnavailable) {
-    return state_ = State::kSuspected;
+    return State::kSuspected;
   }
   switch (file) {
     case StoredFileJudge::kGood:
       *output = std::move(contents);
-      return state_ = State::kLoaded;
+      return State::kLoaded;
     case StoredFileJudge::kMissing:
-      return state_ = State::kMissing;
+      return State::kMissing;
     case StoredFileJudge::kBroken:
       LOG(ERROR) << "The encrypted file is broken";
-      return state_ = State::kBroken;
+      return State::kBroken;
     case StoredFileJudge::kUnavailable:
-      return state_ = State::kSuspected;
+      return State::kSuspected;
   }
-  return state_;
+  return State::kUnavailable;
 }
 
 bool EncryptedStringStorage::PrepareForNew() {
@@ -149,6 +157,7 @@ bool EncryptedStringStorage::PrepareForNew() {
     state_ = State::kUnavailable;
     return false;
   }
+  in_use_ = true;
   return true;
 }
 
@@ -255,6 +264,7 @@ bool EncryptedStringStorage::Save(absl::string_view input) {
     return false;
   }
   state_ = State::kLoaded;
+  in_use_ = true;
   erased_ = false;
   was_read_ = true;
   return true;

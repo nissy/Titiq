@@ -11,6 +11,7 @@
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <iostream>
 #include <map>
 #include <memory>
@@ -78,6 +79,10 @@ class UserHistoryStorageTestPeer
     return value_.log_.operations().size();
   }
   UserHistoryContents& contents() { return *value_.contents_; }
+  // `f` is called each time the operations were applied without the lock.
+  void set_while_applying(std::function<void()> f) {
+    value_.while_applying_for_test_ = std::move(f);
+  }
 };
 
 namespace {
@@ -631,6 +636,24 @@ TEST_F(CorrectionReplayTest, ChoiceConfirmsTheObservationInTheFile) {
   EXPECT_EQ(Freq(*storage, "きょう", "今日"), 5);
 }
 
+// The user chose 今日 twice while the file, which has 京, was not readable.
+TEST_F(CorrectionReplayTest, ChoiceDoesNotConfirmAnotherWordInTheFile) {
+  SeedCorrection("きょう", "京", TypingCorrection::SUGGESTED);
+  auto storage = StartUnreadable();
+  Commit(*storage, 1, {Inferred()});
+  const auto match = storage->LookupTypingCorrection("きよう");
+  ASSERT_TRUE(match);
+  ASSERT_EQ(match->value, "今日");
+  Commit(*storage, 2, {ConfirmStoredCorrection{match->origin}});
+  EXPECT_TRUE(IsSelected(*storage, "今日"));
+  Recover(*storage);
+  // As if the file had been readable.
+  const auto found = storage->LookupTypingCorrection("きよう");
+  ASSERT_TRUE(found);
+  EXPECT_EQ(found->value, "京");
+  EXPECT_TRUE(found->pending_confirmation_id);
+}
+
 TEST_F(CorrectionReplayTest, OldCandidateDoesNotConfirm) {
   SeedCorrection("きょう", "今日", TypingCorrection::SUGGESTED);
   auto storage = StartUnreadable();
@@ -948,101 +971,220 @@ TEST_F(UserHistoryReplayTest, FileThatLookedBrokenOnceIsTakenIn) {
   EXPECT_EQ(Contents(BrokenFilePath(file_)), "(none)");
 }
 
+TEST_F(UserHistoryReplayTest, FileThatLookedBrokenOnceIsReadWithoutLearning) {
+  Seed({Stored("きょう", "今日", 50)});
+  const std::string original = Contents(file_);
+  for (const bool save : {false, true}) {
+    SCOPED_TRACE(save);
+    Write(file_, original.substr(0, 40));
+    auto storage = Start();
+    EXPECT_EQ(Freq(*storage, "きょう", "今日"), 0);
+    Write(file_, original);
+    if (save) {
+      storage->AsyncSave();
+    } else {
+      storage->RetryReading();
+    }
+    Peer(*storage).WaitForReader();
+    EXPECT_EQ(Freq(*storage, "きょう", "今日"), 50);
+    EXPECT_EQ(Contents(file_), original);
+  }
+
+  // A broken one is put aside only for something to save.
+  Write(file_, "broken");
+  auto storage = Start();
+  for (int i = 0; i < 3; ++i) {
+    storage->AsyncSave();
+    Peer(*storage).WaitForReader();
+    EXPECT_TRUE(storage->Wait());
+    clock_.Advance(absl::Minutes(1));
+  }
+  EXPECT_EQ(Contents(file_), "broken");
+  EXPECT_EQ(Contents(BrokenFilePath(file_)), "(none)");
+  Commit(*storage, 1, {Learn({Learned("あした", "明日")})});
+  storage->AsyncSave();
+  EXPECT_TRUE(storage->Wait());
+  EXPECT_EQ(Contents(BrokenFilePath(file_)), "broken");
+  storage.reset();
+  EXPECT_EQ(Freq(*Start(), "あした", "明日"), 1);
+}
+
 // The same random operations give the same history whether the file was
 // readable or not.
 TEST_F(UserHistoryReplayTest, SameResultAsWithAReadableFile) {
   constexpr absl::string_view kWords[] = {"あ", "い", "う", "え", "お", "か"};
-  // While the file is not readable, it is not known that a word the user
-  // deletes was already dropped from the file, as one shown too often and then
-  // deleted with the unused ones. Its deletion leaves a mark all the same. The
-  // words committed after it are linked to the mark, and so to the word once it
-  // is learned again.
-  const auto describe = [&](UserHistoryStorage& storage, bool links) {
+  // The differences that are allowed appear only with some operations:
+  // - A deletion leaves a mark even if the word was already dropped from the
+  //   file, as one shown too often and then deleted with the unused ones.
+  // - A new word that was undone leaves a mark only in a readable history.
+  // Words committed after a mark are linked to it.
+  enum Kind { kPlain, kDeletesUnused, kUndoes, kKinds };
+  const auto describe = [&](UserHistoryStorage& storage, Kind kind) {
     std::map<std::string, std::string> result;
     storage.ForEach([&](uint64_t, const Entry& entry) {
-      if (!entry.removed()) {
-        Entry compared = entry;
-        if (!links) compared.clear_next_entry_fps();
-        result[entry.key()] = compared.ShortDebugString();
-      }
+      if (kind != kPlain && entry.removed()) return true;
+      Entry compared = entry;
+      if (kind != kPlain) compared.clear_next_entry_fps();
+      // Unset is the same as 0.
+      compared.set_suggestion_freq(entry.suggestion_freq());
+      compared.set_shown_freq(entry.shown_freq());
+      result[entry.key()] = compared.ShortDebugString();
       return true;
     });
     for (const absl::string_view word : kWords) {
-      const auto match = storage.LookupTypingCorrection(word);
-      result[absl::StrCat("correction ", word)] =
-          match ? absl::StrCat(match->value, " ",
-                               match->pending_confirmation_id.has_value())
-                : "";
+      std::string& correction = result[absl::StrCat("correction ", word)];
+      if (const auto match = storage.LookupTypingCorrection(word)) {
+        absl::StrAppend(&correction, match->value, " ",
+                        match->pending_confirmation_id.has_value());
+      }
+      for (const absl::string_view target : kWords) {
+        if (storage.IsTypingCorrectionDeleted(word, target, target)) {
+          absl::StrAppend(&correction, " not ", target);
+        }
+      }
     }
     return result;
   };
-  for (int seed = 0; seed < 1000; ++seed) {
+  const std::string readable_file = file_ + ".readable";
+  int choices = 0, deletions = 0, undone = 0;
+  for (int seed = 0; seed < 600; ++seed) {
     SCOPED_TRACE(seed);
-    const bool delete_unused = seed % 2 == 1;
+    const Kind kind = static_cast<Kind>(seed % kKinds);
+    std::seed_seq seq{seed};
+    std::mt19937 random(seq);  // The same in every run.
+    const auto word = [&] {
+      return std::string(kWords[absl::Uniform(random, 0, 6)]);
+    };
     UserHistory history;
-    {
-      std::seed_seq seq{seed, 1};
-      std::mt19937 random(seq);  // The same in every run.
-      for (const absl::string_view word : kWords) {
-        if (absl::Bernoulli(random, 0.5)) {
-          Entry entry = Stored(word, word, absl::Uniform(random, 1, 60));
-          entry.set_shown_freq(absl::Uniform(random, 0, 100));
-          *history.add_entries() = entry;
-        }
-      }
-      for (const absl::string_view word : kWords) {
-        const absl::string_view target = kWords[absl::Uniform(random, 0, 6)];
-        if (word == target || absl::Bernoulli(random, 0.5)) continue;
-        AddCorrection(history, word, target, target,
-                      static_cast<TypingCorrection::Selection>(
-                          absl::Uniform(random, 0, 3)),
-                      1);
+    for (const absl::string_view w : kWords) {
+      if (absl::Bernoulli(random, 0.5)) {
+        Entry entry = Stored(w, w, absl::Uniform(random, 1, 60));
+        entry.set_shown_freq(absl::Uniform(random, 0, 100));
+        *history.add_entries() = entry;
       }
     }
     if (history.entries().empty()) continue;  // Nothing to be read.
-    std::map<std::string, std::string> results[2];
-    for (const bool readable : {true, false}) {
-      Allow();
-      Seed(history);
-      auto storage = readable ? Start() : StartUnreadable();
-      std::seed_seq seq{seed, 2};
-      std::mt19937 random(seq);  // The same in every run.
-      const auto word = [&] {
-        return std::string(kWords[absl::Uniform(random, 0, 6)]);
-      };
-      for (int i = 0; i < 40; ++i) {
-        const int kind = absl::Uniform(random, 0, 10);
-        if (kind == 0) {
-          const std::string w = word();
-          storage->Apply(DeleteWord{.key = w, .value = w});
-        } else if (kind == 1) {
-          const std::string w = word();
-          storage->Apply(AddWord{.key = w, .value = w, .time = 100});
-        } else if (kind == 2 && delete_unused) {
-          storage->Apply(DeleteUnusedWords{});
-        } else {
-          const std::string a = word(), b = word(), c = word();
-          const uint32_t revision = i + 100;
-          std::vector<CommitPart> parts;
-          if (kind == 3 && a != b) {
-            parts.push_back(LearnInferredCorrection{
-                .source = a, .key = b, .value = b, .entries = {Learned(b, b)}});
-          }
-          parts.push_back(Learn(
-              {Learned(b, b)},
-              PrecedingLink{.previous_fp = Fp(c, c), .next_fps = {Fp(b, b)}}));
-          if (kind == 4 && a != b) {
-            parts.push_back(
-                RecordManualCorrection{.source = a, .key = b, .value = b});
-          }
-          parts.push_back(CountShown{{{a, a}, {b, b}}});
-          Commit(*storage, revision, parts);
-        }
-      }
-      if (!readable) Recover(*storage);
-      results[readable] = describe(*storage, /*links=*/!delete_unused);
+    for (const absl::string_view w : kWords) {
+      const std::string target = word();
+      if (w == target || absl::Bernoulli(random, 0.5)) continue;
+      AddCorrection(
+          history, w, target, target,
+          static_cast<TypingCorrection::Selection>(absl::Uniform(random, 0, 3)),
+          1);
     }
-    EXPECT_EQ(results[0], results[1]);
+    Allow();
+    Seed(history);
+    ASSERT_OK(FileUtil::UnlinkIfExists(readable_file));
+    ASSERT_OK(FileUtil::CopyFile(file_, readable_file));
+    auto readable = std::make_unique<UserHistoryStorage>(readable_file);
+    readable->Wait();
+    auto unreadable = StartUnreadable();
+    UserHistoryStorage* const storages[] = {readable.get(), unreadable.get()};
+
+    std::optional<Committed> last[2];
+    for (int i = 0; i < 40; ++i) {
+      const uint32_t revision = i + 100;
+      const int operation = absl::Uniform(random, 0, 14);
+      const std::string a = word(), b = word(), c = word();
+      std::vector<CommitPart> parts[2];
+      const auto add_part = [&parts](const CommitPart& part) {
+        for (auto& p : parts) p.push_back(part);
+      };
+      if (operation == 0) {
+        for (auto* storage : storages) {
+          storage->Apply(DeleteWord{.key = a, .value = a});
+        }
+        continue;
+      }
+      if (operation == 1) {
+        for (auto* storage : storages) {
+          storage->Apply(AddWord{.key = a, .value = a, .time = 100});
+        }
+        continue;
+      }
+      if (operation == 2 && kind == kDeletesUnused) {
+        for (auto* storage : storages) storage->Apply(DeleteUnusedWords{});
+        continue;
+      }
+      if (operation <= 4 && kind == kUndoes) {
+        if (!last[0]) continue;
+        ++undone;
+        for (int k = 0; k < 2; ++k) {
+          const Undone undo = Undo(*storages[k], *last[k]);
+          if (operation == 4) Relearn(*storages[k], undo, {a, b});
+          last[k].reset();
+        }
+        continue;
+      }
+      // What the user sees is what is in memory.
+      const auto seen = unreadable->LookupTypingCorrection(a);
+      const auto stored = readable->LookupTypingCorrection(a);
+      const bool same = seen && stored && seen->value == stored->value;
+      if (operation == 5) {
+        if (!same) continue;
+        ++deletions;
+        EXPECT_TRUE(readable->DeleteTypingCorrection(stored->origin));
+        EXPECT_TRUE(unreadable->DeleteTypingCorrection(seen->origin));
+        continue;
+      }
+      std::string learned = b;
+      if (operation <= 7 && seen && seen->pending_confirmation_id) {
+        // The stored correction was chosen. With another one in the file, the
+        // choice would have been an inferred one, which changes nothing.
+        ++choices;
+        learned = seen->value;
+        parts[1].push_back(ConfirmStoredCorrection{seen->origin});
+        if (same && stored->pending_confirmation_id) {
+          parts[0].push_back(ConfirmStoredCorrection{stored->origin});
+        }
+      } else if (operation == 8 && a != b) {
+        add_part(LearnInferredCorrection{
+            .source = a, .key = b, .value = b, .entries = {Learned(b, b)}});
+      }
+      std::vector<LearnedEntry> entries = {Learned(learned, learned)};
+      if (operation == 9 && c != learned)
+        entries.push_back(Learned(c, c, 3, 3));
+      add_part(
+          Learn(entries, PrecedingLink{.previous_fp = Fp(c, c),
+                                       .next_fps = {Fp(learned, learned)}}));
+      if (operation == 10 && a != b) {
+        add_part(RecordManualCorrection{.source = a, .key = b, .value = b});
+      }
+      // How often a word was shown is not undone.
+      if (kind != kUndoes) add_part(CountShown{{{a, a}, {b, b}}});
+      for (int k = 0; k < 2; ++k) {
+        last[k] = Commit(*storages[k], revision, parts[k]);
+      }
+    }
+    Recover(*unreadable);
+    EXPECT_EQ(describe(*unreadable, kind), describe(*readable, kind));
+    if (HasFailure()) return;
+  }
+  EXPECT_GT(choices, 100);
+  EXPECT_GT(deletions, 100);
+  EXPECT_GT(undone, 100);
+}
+
+// The operations change while they are applied to the file.
+TEST_F(UserHistoryReplayTest, UndoWhileTakingIn) {
+  // Once, or every time until the lock is held.
+  for (const int changes : {1, 100}) {
+    SCOPED_TRACE(changes);
+    Allow();
+    Seed({Stored("きょう", "今日", 50), Stored("あした", "明日", 50)});
+    auto storage = StartUnreadable();
+    Commit(*storage, 1, {Learn({Learned("あした", "明日")})});
+    Committed last = Commit(*storage, 2, {Learn({Learned("きょう", "今日")})});
+    int calls = 0;
+    Peer(*storage).set_while_applying([&] {
+      if (++calls > changes) return;
+      Undo(*storage, last);
+      last = Commit(*storage, calls + 2, {Learn({Learned("きょう", "今日")})});
+    });
+    Recover(*storage);
+    EXPECT_EQ(calls, changes == 1 ? 2 : 3);
+    EXPECT_EQ(Freq(*storage, "きょう", "今日"), 51);
+    EXPECT_EQ(Freq(*storage, "あした", "明日"), 51);
   }
 }
 

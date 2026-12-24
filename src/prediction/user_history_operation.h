@@ -52,6 +52,10 @@ struct PrecedingLink {
 // 1a. A stored correction was chosen.
 struct ConfirmStoredCorrection {
   converter::TypingCorrectionOrigin origin;
+  // Reading and text of the corrected word that was chosen, unless `origin`
+  // names a compound. Set when the choice is accepted: the history read later
+  // may correct the same reading to another word.
+  std::optional<std::pair<std::string, std::string>> stem;
 };
 
 // 1b. An inferred correction was chosen. Without a record for `source`, the

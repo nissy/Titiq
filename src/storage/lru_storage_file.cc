@@ -63,9 +63,9 @@ void LruStorageFile::RequestCheck() {
   if (!HasUnreadFile() || erase_again_) return;
   {
     absl::MutexLock lock(mutex_);
-    const std::optional<State>& state =
+    const std::optional<Checked>& state =
         storage_.IsOpen() ? pending_state_ : state_;
-    if (state && *state != StoredFileJudge::kUnavailable) return;
+    if (state && state->state != StoredFileJudge::kUnavailable) return;
   }
   const absl::Time now = Clock::GetAbslTime();
   if (now < next_trial_ || checking_) return;
@@ -85,7 +85,7 @@ bool LruStorageFile::PrepareAtTheEnd(Remover remover) {
   {
     // There is no learning that needs a new file.
     absl::MutexLock lock(mutex_);
-    if (state_ != StoredFileJudge::kGood) state_.reset();
+    if (state_ && state_->state != StoredFileJudge::kGood) state_.reset();
   }
   return OpenChecked(remover);
 }
@@ -115,18 +115,21 @@ void LruStorageFile::Check(uint64_t generation) {
 
   absl::MutexLock lock(mutex_);
   if (generation != generation_) return;
-  state_ = judge_.Judge(reading,
-                        LruStorage::ReadFormat(reading.contents).has_value());
-  pending_state_ = pending_judge_.Judge(
-      pending, pending_format &&
-                   pending_format->value_size == format_.value_size &&
-                   pending_format->seed == format_.seed);
+  state_ = {judge_.Judge(reading,
+                         LruStorage::ReadFormat(reading.contents).has_value()),
+            reading.identity};
+  pending_state_ = {
+      pending_judge_.Judge(
+          pending, pending_format &&
+                       pending_format->value_size == format_.value_size &&
+                       pending_format->seed == format_.seed),
+      pending.identity};
 }
 
 bool LruStorageFile::OpenChecked(Remover remover) {
   bool changed = false;
   if (!storage_.IsOpen()) {
-    std::optional<State> state;
+    std::optional<Checked> state;
     {
       absl::MutexLock lock(mutex_);
       state = std::exchange(state_, std::nullopt);
@@ -136,7 +139,7 @@ bool LruStorageFile::OpenChecked(Remover remover) {
     changed = storage_.used_size() > 0;
   }
   if (pending_left_) {
-    std::optional<State> state;
+    std::optional<Checked> state;
     {
       absl::MutexLock lock(mutex_);
       state = std::exchange(pending_state_, std::nullopt);
@@ -146,13 +149,14 @@ bool LruStorageFile::OpenChecked(Remover remover) {
   return changed;
 }
 
-bool LruStorageFile::OpenFile(State state) {
-  switch (state) {
+bool LruStorageFile::OpenFile(const Checked& checked) {
+  switch (checked.state) {
     case StoredFileJudge::kUnavailable:
       return false;
     case StoredFileJudge::kMissing:
       return !HasContents(path_) && Create();
     case StoredFileJudge::kBroken:
+      if (!IsSameFile(path_, checked.identity)) return false;
       if (absl::Status s = MoveBrokenFileAside(path_); !s.ok()) {
         LOG(ERROR) << s;
         return false;
@@ -177,8 +181,8 @@ bool LruStorageFile::Create() {
          storage_.Open(path_.c_str());
 }
 
-bool LruStorageFile::MergePending(State state, Remover remover) {
-  switch (state) {
+bool LruStorageFile::MergePending(const Checked& checked, Remover remover) {
+  switch (checked.state) {
     case StoredFileJudge::kUnavailable:
       return false;
     case StoredFileJudge::kMissing:
@@ -187,6 +191,7 @@ bool LruStorageFile::MergePending(State state, Remover remover) {
       pending_left_ = false;
       return false;
     case StoredFileJudge::kBroken:
+      if (!IsSameFile(pending_path_, checked.identity)) return false;
       if (absl::Status s = MoveBrokenFileAside(pending_path_); !s.ok()) {
         LOG(ERROR) << s;
         return false;
@@ -239,7 +244,7 @@ bool LruStorageFile::RemoveFiles() {
   if (!storage_.IsOpen() && remove(path_)) {
     // The next learning makes a new one without waiting for a check.
     absl::MutexLock lock(mutex_);
-    state_ = StoredFileJudge::kMissing;
+    state_ = {StoredFileJudge::kMissing, {}};
   }
   remove(TemporaryFilePath(path_));
   remove(BrokenFilePath(path_));

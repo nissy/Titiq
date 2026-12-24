@@ -257,6 +257,32 @@ TEST_F(EncryptedStringStorageStateTest, UnreadableKeyIsNotReplaced) {
   EXPECT_EQ(LoadAfterRestart(), "old");
 }
 
+// Another reading may still be under way when the contents are in use.
+TEST_F(EncryptedStringStorageStateTest, LateFailureToReadDoesNotStopSaving) {
+  ASSERT_TRUE(storage_->Save("old"));
+  for (const bool saved : {false, true}) {
+    SCOPED_TRACE(saved);
+    Restart();
+    ASSERT_EQ(Read(), State::kLoaded);
+    if (saved) {
+      ASSERT_TRUE(storage_->Save("old"));
+    }
+    ASSERT_EQ(::chmod(filename_.c_str(), 0), 0);
+    EXPECT_EQ(Read(), State::kUnavailable);
+    EXPECT_TRUE(storage_->Save("new"));
+    EXPECT_EQ(LoadAfterRestart(), "new");
+  }
+
+  Remove(filename_);
+  Restart();
+  ASSERT_EQ(Read(), State::kMissing);
+  ASSERT_TRUE(storage_->PrepareForNew());
+  Write(filename_, "broken");
+  EXPECT_EQ(Read(), State::kSuspected);
+  EXPECT_TRUE(storage_->Save("newer"));
+  EXPECT_EQ(LoadAfterRestart(), "newer");
+}
+
 TEST_F(EncryptedStringStorageStateTest, KeyLostWhileRunningIsWrittenBack) {
   ASSERT_TRUE(storage_->Save("old"));
   std::string output;

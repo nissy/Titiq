@@ -33,6 +33,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -340,6 +341,10 @@ class UserHistoryStorage {
   bool IsUnreadable() const {
     return !taken_in_ && file_state_ == FileState::kUnavailable;
   }
+  // Looked broken once. It may have been read while it was being written.
+  bool LooksBroken() const {
+    return !taken_in_ && file_state_ == FileState::kSuspected;
+  }
   // Drops each SetAside that `drops` returns true for.
   void DropSetAside(absl::FunctionRef<bool(const SetAside&)> drops);
 
@@ -381,6 +386,9 @@ class UserHistoryStorage {
   std::optional<uint64_t> new_clear_mark_;
   // Files that Clear() could not remove.
   bool erase_again_ = false;
+
+  // Called each time the operations were applied without the lock.
+  std::function<void()> while_applying_for_test_;
 
   // Has its own lock. Taken after `mutex_`.
   std::unique_ptr<storage::EncryptedStringStorage> file_;

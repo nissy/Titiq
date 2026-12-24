@@ -53,6 +53,9 @@ std::string BrokenFilePath(absl::string_view path);
 // The temporary file of ReplaceStoredFile().
 std::string TemporaryFilePath(absl::string_view path);
 
+// Whether the file is still the one of an earlier reading.
+bool IsSameFile(const std::string& path, const FileReading::Identity& identity);
+
 // Renames a broken file to BrokenFilePath(). Fails without changing `path`.
 absl::Status MoveBrokenFileAside(const std::string& path);
 

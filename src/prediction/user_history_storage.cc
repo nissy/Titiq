@@ -155,6 +155,7 @@ void UserHistoryStorage::AsyncSave() {
       if (!log_.empty()) save_requested_ = true;
       return;
     }
+    if (LooksBroken() && log_.empty()) StartReadingAgain(/*at_once=*/false);
     if (!contents_->changed() && log_.empty() && !erase_again_) return;
     // Coalesce requests until the next snapshot includes their changes.
     save_requested_ = true;
@@ -166,7 +167,9 @@ void UserHistoryStorage::AsyncSave() {
 
 void UserHistoryStorage::RetryReading() {
   auto lock = AcquireLearningLock();
-  if (lock && IsUnreadable()) StartReadingAgain(/*at_once=*/false);
+  if (lock && (IsUnreadable() || LooksBroken())) {
+    StartReadingAgain(/*at_once=*/false);
+  }
 }
 
 void UserHistoryStorage::StartReadingAgain(bool at_once) {
@@ -174,8 +177,9 @@ void UserHistoryStorage::StartReadingAgain(bool at_once) {
   const absl::Time now = Clock::GetAbslTime();
   if (now < next_reading_ || reading_again_.exchange(true)) return;
   next_reading_ = now + kReadingInterval;
-  reader_.Schedule([this] {
-    if (TakeIn(/*start=*/false)) Save();
+  // Without anything to save, a broken file is left where it is.
+  reader_.Schedule([this, only_look = LooksBroken()] {
+    if (TakeIn(/*start=*/only_look)) Save();
     reading_again_ = false;
   });
 }
@@ -279,6 +283,7 @@ bool UserHistoryStorage::TakeInLoaded(
       lock.unlock();
       for (const auto& operation : operations) ApplyTo(*contents, operation);
       applied = operations.size();
+      if (while_applying_for_test_) while_applying_for_test_();
       lock.lock();
       if (reading != reading_) return taken_in_;
       if (version != log_.version()) continue;
@@ -550,11 +555,17 @@ bool UserHistoryStorage::Apply(const history_operation::CommitPart& part,
   const bool learned = contents_->Apply(part, correction_revision, receipt);
   // A choice made of an old candidate is not accepted. The revision cannot be
   // checked later.
-  const bool refused =
-      std::holds_alternative<history_operation::ConfirmStoredCorrection>(
-          part) &&
-      !receipt.typing_correction;
-  if (!taken_in_ && !refused) log_.AddPart(correction_revision, part);
+  const auto* confirm =
+      std::get_if<history_operation::ConfirmStoredCorrection>(&part);
+  if (taken_in_) {
+    // Nothing to apply again.
+  } else if (!confirm) {
+    log_.AddPart(correction_revision, part);
+  } else if (receipt.typing_correction) {
+    history_operation::ConfirmStoredCorrection accepted = *confirm;
+    accepted.stem = contents_->GetCorrectedStem(confirm->origin.source);
+    log_.AddPart(correction_revision, std::move(accepted));
+  }
   DropSetAside([&receipt](const SetAside& aside) {
     return absl::c_any_of(receipt.entries, [&aside](const auto& entry) {
       const Entry& before = std::get<2>(entry);

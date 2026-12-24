@@ -164,6 +164,12 @@ std::string TemporaryFilePath(absl::string_view path) {
   return absl::StrCat(path, ".tmp");
 }
 
+bool IsSameFile(const std::string& path,
+                const FileReading::Identity& identity) {
+  struct stat info;
+  return ::stat(path.c_str(), &info) == 0 && GetIdentity(info) == identity;
+}
+
 absl::Status MoveBrokenFileAside(const std::string& path) {
   if (::chmod(path.c_str(), 0600) != 0) {
     return absl::ErrnoToStatus(errno, "cannot change the mode");

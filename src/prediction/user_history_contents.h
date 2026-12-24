@@ -178,6 +178,10 @@ class UserHistoryContents {
   std::optional<CorrectionChange> ConfirmTypingCorrection(
       absl::string_view before, absl::string_view value,
       uint32_t observation_id, uint32_t revert_id);
+  // Reading and text that the correction of `source` leads to, also when it was
+  // deleted.
+  std::optional<std::pair<std::string, std::string>> GetCorrectedStem(
+      uint64_t source) const;
   std::optional<CorrectionChange> ConfirmTypingCorrection(
       const converter::TypingCorrectionOrigin& origin, uint32_t revert_id);
   // Marks a stored correction, and the history entries it resolves to, as

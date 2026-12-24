@@ -424,6 +424,13 @@ std::optional<UserHistoryContents::Spelling> UserHistoryContents::GetStem(
   return Spelling(match->key, match->value);
 }
 
+std::optional<UserHistoryContents::Spelling>
+UserHistoryContents::GetCorrectedStem(uint64_t source) const {
+  const TypingCorrection* correction =
+      typing_corrections_.LookupWithoutInsert(source);
+  return correction ? GetStem(*correction) : std::nullopt;
+}
+
 bool UserHistoryContents::IsUsable(uint64_t fp) const {
   const Entry* entry = dic_.LookupWithoutInsert(fp);
   return entry && !entry->removed() && entry->suggestion_freq() != 0;
@@ -947,7 +954,13 @@ void UserHistoryContents::Apply(const history_operation::Commit& operation) {
       continue;
     }
     // The revision was checked when the choice was accepted. These contents
-    // count their own.
+    // count their own, and may have another word for the same reading. A
+    // compound is found by its own fingerprint.
+    if (!confirm->origin.compound &&
+        (!confirm->stem ||
+         GetCorrectedStem(confirm->origin.source) != confirm->stem)) {
+      continue;
+    }
     history_operation::ConfirmStoredCorrection accepted = *confirm;
     if (const TypingCorrection* stored =
             typing_corrections_.LookupWithoutInsert(accepted.origin.source)) {

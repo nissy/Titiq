@@ -201,6 +201,35 @@ TEST_F(LruStorageFileTest, FileThatCameBackIsNotReplaced) {
   EXPECT_EQ(Lookup(file, "old"), "aaaa");
 }
 
+TEST_F(LruStorageFileTest, FileRestoredAfterItWasFoundBrokenIsUsed) {
+  Write(path_, "broken");
+  LruStorageFile file(path_, kFormat, /*has_pending=*/false);
+  file.Prepare(Keep);
+  LruStorageFileTestPeer(file).Wait();  // Found to be broken again.
+  Seed(path_, "old", "aaaa");
+  EXPECT_FALSE(file.Prepare(Keep));
+  EXPECT_FALSE(file.storage().IsOpen());
+  EXPECT_EQ(Contents(BrokenFilePath(path_)), "(none)");
+  clock_.Advance(absl::Seconds(30));
+  EXPECT_TRUE(LearnTwice(file));
+  EXPECT_EQ(Lookup(file, "old"), "aaaa");
+}
+
+TEST_F(LruStorageFileTest, PendingFileRestoredAfterItWasFoundBrokenIsMerged) {
+  Seed(path_, "old", "aaaa");
+  Write(pending_, "broken");
+  LruStorageFile file(path_, kFormat, /*has_pending=*/true);
+  file.Prepare(Keep);
+  LruStorageFileTestPeer(file).Wait();  // Found to be broken again.
+  Seed(pending_, "older", "bbbb");
+  EXPECT_FALSE(file.Prepare(Keep));
+  EXPECT_EQ(Contents(BrokenFilePath(pending_)), "(none)");
+  clock_.Advance(absl::Seconds(30));
+  EXPECT_TRUE(LearnTwice(file));
+  EXPECT_EQ(Lookup(file, "older"), "bbbb");
+  EXPECT_EQ(Contents(pending_), "(none)");
+}
+
 TEST_F(LruStorageFileTest, RecordsAreRemovedBeforeUse) {
   Seed(path_, "old", "aaaa");
   Seed(pending_, "older", "bbbb");

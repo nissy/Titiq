@@ -68,7 +68,8 @@ class EncryptedStringStorage {
 
   // `valid` checks the decrypted contents. A file is broken only when it is
   // found so twice in a row; until then it is suspected. Does not make other
-  // functions wait while the disk does not respond.
+  // functions wait while the disk does not respond. Once Save() is allowed, it
+  // stays so whatever is read later: the contents in use are the latest.
   State Read(std::string* output,
              absl::FunctionRef<bool(absl::string_view)> valid);
   // Returns true when loaded. Any contents are valid.
@@ -97,6 +98,9 @@ class EncryptedStringStorage {
   virtual bool Decrypt(absl::string_view salt, std::string* data) const;
 
  private:
+  State JudgeReading(const FileReading& reading, std::string* output,
+                     absl::FunctionRef<bool(absl::string_view)> valid)
+      ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
   // Reads the password file unless the password is known.
   void ReadPassword() ABSL_LOCKS_EXCLUDED(mutex_);
   // Leaves a usable password in `password_` and in its file.
@@ -109,6 +113,8 @@ class EncryptedStringStorage {
   StoredFileJudge password_judge_;
   StoredFileJudge::State password_state_ = StoredFileJudge::kUnavailable;
   State state_ = State::kUnavailable;
+  // The file was loaded, saved or prepared. Readings do not change `state_`.
+  bool in_use_ = false;
   bool was_read_ = false;
   // The user erased the file. It must not come back.
   bool erased_ = false;

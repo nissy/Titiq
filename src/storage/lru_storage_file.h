@@ -66,13 +66,19 @@ class LruStorageFile {
 
  private:
   using State = StoredFileJudge::State;
+  // What a check found, and in which file: another one may be there by the time
+  // the result is used.
+  struct Checked {
+    State state;
+    FileReading::Identity identity;
+  };
 
   void Check(uint64_t generation);
   void StartCheck();
   bool OpenChecked(Remover remover);
-  bool OpenFile(State state);
+  bool OpenFile(const Checked& checked);
   bool Create();
-  bool MergePending(State state, Remover remover);
+  bool MergePending(const Checked& checked, Remover remover);
   bool RemoveFiles();
 
   const std::string path_;
@@ -85,8 +91,8 @@ class LruStorageFile {
 
   absl::Mutex mutex_;
   // The results of a check, until they are used.
-  std::optional<State> state_ ABSL_GUARDED_BY(mutex_);
-  std::optional<State> pending_state_ ABSL_GUARDED_BY(mutex_);
+  std::optional<Checked> state_ ABSL_GUARDED_BY(mutex_);
+  std::optional<Checked> pending_state_ ABSL_GUARDED_BY(mutex_);
   StoredFileJudge judge_ ABSL_GUARDED_BY(mutex_);
   StoredFileJudge pending_judge_ ABSL_GUARDED_BY(mutex_);
   // Changed by Erase(). A check of the files before it means nothing.
