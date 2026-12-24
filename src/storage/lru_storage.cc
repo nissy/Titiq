@@ -182,8 +182,7 @@ bool LruStorage::Clear() {
   std::fill(mmap_.begin() + offset, mmap_.end(), 0);
   lru_list_.clear();
   lru_map_.clear();
-  Open(mmap_.begin(), mmap_.size());
-  return true;
+  return OpenMapped();
 }
 
 bool LruStorage::Merge(const char* filename) {
@@ -195,6 +194,10 @@ bool LruStorage::Merge(const char* filename) {
 }
 
 bool LruStorage::Merge(const LruStorage& storage) {
+  if (!IsOpen() || !storage.IsOpen()) {
+    return false;
+  }
+
   if (storage.value_size() != value_size()) {
     return false;
   }
@@ -247,11 +250,12 @@ bool LruStorage::Merge(const LruStorage& storage) {
     std::fill(new_end, end_, 0);
   }
 
-  return Open(mmap_.begin(), mmap_.size());
+  return OpenMapped();
 }
 
 bool LruStorage::OpenOrCreate(const char* filename, size_t new_value_size,
                               size_t new_size, uint32_t new_seed) {
+  Close();
   if (absl::Status s = FileUtil::FileExists(filename); !s.ok()) {
     // This is also an expected scenario. Let's create a new data file.
     MOZC_VLOG(1) << filename << " does not exist. Creating a new one.";
@@ -263,7 +267,6 @@ bool LruStorage::OpenOrCreate(const char* filename, size_t new_value_size,
   }
 
   if (!Open(filename)) {
-    Close();
     LOG(ERROR) << "Failed to open the file or the data is corrupted. "
                   "So try to recreate new file. filename: "
                << filename;
@@ -279,7 +282,6 @@ bool LruStorage::OpenOrCreate(const char* filename, size_t new_value_size,
       return false;
     }
     if (!Open(filename)) {
-      Close();
       LOG(ERROR) << "Open failed after CreateStorageFile. Give up...";
       return false;
     }
@@ -294,7 +296,6 @@ bool LruStorage::OpenOrCreate(const char* filename, size_t new_value_size,
       return false;
     }
     if (!Open(filename)) {
-      Close();
       LOG(ERROR) << "Open failed after CreateStorageFile";
       return false;
     }
@@ -310,6 +311,7 @@ bool LruStorage::OpenOrCreate(const char* filename, size_t new_value_size,
 }
 
 bool LruStorage::Open(const char* filename) {
+  Close();
   absl::StatusOr<Mmap> mmap = Mmap::Map(filename, Mmap::READ_WRITE);
   if (!mmap.ok()) {
     LOG(ERROR) << "Cannot open " << filename
@@ -318,18 +320,27 @@ bool LruStorage::Open(const char* filename) {
   }
   mmap_ = *std::move(mmap);
 
-  if (mmap_.size() < 8) {
+  filename_ = filename;
+  return OpenMapped();
+}
+
+bool LruStorage::OpenMapped() {
+  if (ReadMapped()) {
+    return true;
+  }
+  // The fields may already describe the broken file. Nothing may use them.
+  Close();
+  return false;
+}
+
+bool LruStorage::ReadMapped() {
+  if (mmap_.size() < kFileHeaderSize) {
     LOG(ERROR) << "file size is too small";
     return false;
   }
 
-  filename_ = filename;
-  return Open(mmap_.begin(), mmap_.size());
-}
-
-bool LruStorage::Open(char* ptr, size_t ptr_size) {
-  begin_ = ptr;
-  end_ = ptr + ptr_size;
+  begin_ = mmap_.begin();
+  end_ = mmap_.end();
 
   value_size_ = LoadUnalignedAdvance<uint32_t>(begin_);
   size_ = LoadUnalignedAdvance<uint32_t>(begin_);
@@ -383,6 +394,12 @@ void LruStorage::Close() {
   mmap_.Close();
   lru_list_.clear();
   lru_map_.clear();
+  value_size_ = 0;
+  size_ = 0;
+  seed_ = 0;
+  next_item_ = nullptr;
+  begin_ = nullptr;
+  end_ = nullptr;
 }
 
 const char* absl_nullable LruStorage::Lookup(const absl::string_view key,
@@ -423,7 +440,7 @@ bool LruStorage::Touch(const absl::string_view key) {
 }
 
 bool LruStorage::Insert(const absl::string_view key, const char* value) {
-  if (value == nullptr) {
+  if (value == nullptr || !IsOpen()) {
     return false;
   }
   const uint64_t fp = LegacyFingerprintWithSeed(key, seed_);
@@ -468,6 +485,9 @@ bool LruStorage::Insert(const absl::string_view key, const char* value) {
 }
 
 bool LruStorage::TryInsert(const absl::string_view key, const char* value) {
+  if (!IsOpen()) {
+    return false;
+  }
   const uint64_t fp = LegacyFingerprintWithSeed(key, seed_);
   auto it = lru_map_.find(fp);
   if (it != lru_map_.end()) {

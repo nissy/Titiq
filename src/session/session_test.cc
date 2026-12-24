@@ -11976,9 +11976,10 @@ TEST_F(TypingCorrectionRegressionTest, OneTypoKeepsMultipleConfirmedCompounds) {
   CommitEditTwice("nihom", 1, "ngo", "日本語");
   ChooseCorrection("nihom", "日本");
   CommitEditTwice("nihom", 1, "nzin", "日本人");
-  auto& history = engine_->GetModulesForTesting().GetUserHistoryStorage();
-  ASSERT_TRUE(history.Save());
-  ASSERT_TRUE(history.Load());
+  ASSERT_TRUE(engine_->GetModulesForTesting().GetUserHistoryStorage().Save());
+  // A new engine reads what was saved.
+  engine_ = MockDataEngineFactory::Create().value();
+  ASSERT_TRUE(engine_->Wait());
   for (const auto& [raw, expected] :
        {std::pair{"nihomgo", "日本語"}, std::pair{"nihomzin", "日本人"}}) {
     Session session(*engine_);
@@ -12124,13 +12125,22 @@ TEST_F(TypingCorrectionRegressionTest,
   Start(session, "nihom");
   ASSERT_TRUE(SendKey("Space", &session, &command_));
   ASSERT_EQ(GetComposition(command_), "日本");
+  // The saved file still has the correction when it is deleted.
+  ASSERT_TRUE(engine_->GetModulesForTesting().GetUserHistoryStorage().Save());
   SetSendCommandCommand(commands::SessionCommand::DELETE_CANDIDATE_FROM_HISTORY,
                         &command_);
   command_.mutable_input()->mutable_command()->set_id(0);
   ASSERT_TRUE(session.SendCommand(&command_));
+  // Registering a word right after does not bring it back (#491).
+  ASSERT_TRUE(engine_->ReloadAndWait());
+  EXPECT_FALSE(engine_->GetModulesForTesting()
+                   .GetUserHistoryStorage()
+                   .LookupTypingCorrection("にほm"));
+  ASSERT_TRUE(engine_->GetModulesForTesting().GetUserHistoryStorage().Save());
+  // A new engine reads what was saved.
+  engine_ = MockDataEngineFactory::Create().value();
+  ASSERT_TRUE(engine_->Wait());
   auto& history = engine_->GetModulesForTesting().GetUserHistoryStorage();
-  ASSERT_TRUE(history.Save());
-  ASSERT_TRUE(history.Load());
   EXPECT_FALSE(history.LookupTypingCorrection("にほm"));
   EXPECT_TRUE(history.Lookup("にほんご", "日本語"));
   Session fresh(*engine_);

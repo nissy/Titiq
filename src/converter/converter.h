@@ -181,7 +181,8 @@ class Converter final : public ConverterInterface {
                        const SurfacePrefixConstraint* constraint,
                        SurfacePrefixOutcome* outcome) const;
 
-  // Reloads internal data, e.g., user dictionary, etc.
+  // Reloads the user dictionary. What was learned stays: this process is the
+  // one that changes it, and its latest changes may not be saved yet (#491).
   bool Reload();
 
   // Synchronizes internal data, e.g., user dictionary, etc.

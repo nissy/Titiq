@@ -134,11 +134,6 @@ class RewriterInterface {
   // this event happens, e.g., when user moves to another text area.
   virtual bool Sync() { return true; }
 
-  // Reloads internal data from local file system.  This method is called when
-  // the server received RELOAD command from the client.  Currently, this event
-  // happens when user edited the user dictionary by dictionary tool.
-  virtual bool Reload() { return true; }
-
   // Clears internal data on local storage.  This method is called when the
   // server received CLEAR_USER_HISTORY command from the client.  Currently,
   // this event happens when user explicitly requested "clear user history"

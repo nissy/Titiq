@@ -197,15 +197,6 @@ class MergerRewriter : public RewriterInterface {
     return result;
   }
 
-  // Reloads internal data from local file system.
-  bool Reload() override {
-    bool result = false;
-    for (const std::unique_ptr<RewriterInterface>& rewriter : rewriters_) {
-      result |= rewriter->Reload();
-    }
-    return result;
-  }
-
   // Clears internal data
   void Clear() override {
     for (const std::unique_ptr<RewriterInterface>& rewriter : rewriters_) {

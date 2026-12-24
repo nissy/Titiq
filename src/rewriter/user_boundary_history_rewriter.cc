@@ -169,7 +169,7 @@ class SegmentsKey {
 
 }  // namespace
 
-UserBoundaryHistoryRewriter::UserBoundaryHistoryRewriter() { Reload(); }
+UserBoundaryHistoryRewriter::UserBoundaryHistoryRewriter() { OpenStorage(); }
 
 void UserBoundaryHistoryRewriter::Finish(const ConversionRequest& request,
                                          const Segments& segments) {
@@ -284,13 +284,12 @@ UserBoundaryHistoryRewriter::CheckResizeSegmentsRequest(
 
 bool UserBoundaryHistoryRewriter::Sync() { return true; }
 
-bool UserBoundaryHistoryRewriter::Reload() {
+void UserBoundaryHistoryRewriter::OpenStorage() {
   const std::string filename = ConfigFileStream::GetFileName(kFileName);
   if (!storage_.OpenOrCreate(filename.c_str(), kValueSize, kLruSize,
                              kSeedValue)) {
     LOG(WARNING) << "cannot initialize UserBoundaryHistoryRewriter";
-    storage_.Clear();
-    return false;
+    return;
   }
 
   constexpr absl::string_view kFileSuffix = ".merge_pending";
@@ -303,8 +302,6 @@ bool UserBoundaryHistoryRewriter::Reload() {
   } else if (!absl::IsNotFound(s)) {
     LOG(ERROR) << "Cannot check if " << merge_pending_file << " exists: " << s;
   }
-
-  return true;
 }
 
 bool UserBoundaryHistoryRewriter::Insert(const ConversionRequest& request,

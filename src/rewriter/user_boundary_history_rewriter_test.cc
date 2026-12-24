@@ -113,6 +113,43 @@ TEST_F(UserBoundaryHistoryRewriterTest, CreateFile) {
   EXPECT_OK(FileUtil::FileExists(history_file));
 }
 
+// A directory in the place of the file: it can be neither opened nor made.
+TEST_F(UserBoundaryHistoryRewriterTest, WorksWithoutItsFile) {
+  const std::string path =
+      FileUtil::JoinPath(SystemUtil::GetUserProfileDirectory(), "boundary.db");
+  ASSERT_OK(FileUtil::UnlinkIfExists(path));
+  ASSERT_OK(FileUtil::CreateDirectory(path));
+  SetIncognito(false);
+  SetLearningLevel(config::Config::DEFAULT_HISTORY);
+  const ConversionRequest convreq = CreateConversionRequest();
+  for (int start = 0; start < 2; ++start) {
+    SCOPED_TRACE(start);
+    UserBoundaryHistoryRewriter rewriter;
+    Segments segments = MakeSegments({"たん", "ぽぽ"}, Segment::FIXED_VALUE);
+    segments.set_resized(true);
+    rewriter.Finish(convreq, segments);
+    segments = MakeSegments({"たんぽぽ"}, Segment::FREE);
+    EXPECT_FALSE(
+        rewriter.CheckResizeSegmentsRequest(convreq, segments).has_value());
+    rewriter.Clear();
+  }
+  ASSERT_OK(FileUtil::RemoveDirectory(path));
+
+  // The next start can make the file, and the one after reads it.
+  {
+    UserBoundaryHistoryRewriter rewriter;
+    Segments segments = MakeSegments({"たん", "ぽぽ"}, Segment::FIXED_VALUE);
+    segments.set_resized(true);
+    rewriter.Finish(convreq, segments);
+  }
+  UserBoundaryHistoryRewriter rewriter;
+  const auto resize_request = rewriter.CheckResizeSegmentsRequest(
+      convreq, MakeSegments({"たんぽぽ"}, Segment::FREE));
+  ASSERT_TRUE(resize_request.has_value());
+  EXPECT_THAT(resize_request->segment_sizes,
+              ElementsAre(2, 2, 0, 0, 0, 0, 0, 0));
+}
+
 // Test if the rewriter can learn the splitting position at which user
 // explicitly resized segments.
 TEST_F(UserBoundaryHistoryRewriterTest, SplitSegmentByHistory) {

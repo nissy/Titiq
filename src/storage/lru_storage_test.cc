@@ -32,7 +32,9 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <fstream>
 #include <functional>
+#include <ios>
 #include <iterator>
 #include <limits>
 #include <set>
@@ -318,6 +320,131 @@ TEST_F(LruStorageTest, InvalidFileOpenTest) {
   // cannot open
   EXPECT_FALSE(storage.Open(file.path().c_str()));
   EXPECT_FALSE(storage.Insert("test", nullptr));
+}
+
+// Whatever left it closed, a storage has no items and takes none (#496).
+void ExpectClosed(LruStorage& storage) {
+  TempFile file(testing::MakeTempFileOrDie());
+  LruStorage open;
+  ASSERT_TRUE(open.OpenOrCreate(file.path().c_str(), 4, 10, kSeed));
+  ASSERT_TRUE(open.Insert("open", "aaaa"));
+  const LruStorage never_opened;
+
+  EXPECT_FALSE(storage.IsOpen());
+  EXPECT_EQ(storage.size(), 0);
+  EXPECT_FALSE(storage.Insert("test", "bbbb"));
+  EXPECT_FALSE(storage.TryInsert("test", "bbbb"));
+  EXPECT_EQ(storage.Lookup("test"), nullptr);
+  EXPECT_FALSE(storage.Touch("test"));
+  EXPECT_TRUE(storage.Delete("test"));
+  EXPECT_EQ(storage.DeleteElementsBefore(1), 0);
+  EXPECT_FALSE(storage.Merge(open));
+  EXPECT_FALSE(open.Merge(storage));
+  EXPECT_FALSE(storage.Merge(never_opened));
+  EXPECT_EQ(storage.used_size(), 0);
+  EXPECT_EQ(open.LookupAsString("open"), "aaaa");
+
+  // It can be opened later.
+  EXPECT_TRUE(storage.Open(file.path().c_str()));
+  EXPECT_TRUE(storage.Insert("test", "bbbb"));
+  EXPECT_EQ(storage.LookupAsString("test"), "bbbb");
+}
+
+TEST_F(LruStorageTest, NeverOpened) {
+  LruStorage storage;
+  ExpectClosed(storage);
+}
+
+TEST_F(LruStorageTest, ClosedByABrokenFile) {
+  const auto header = [](uint32_t value_size, uint32_t size) {
+    const uint32_t fields[] = {value_size, size, kSeed};
+    return std::string(reinterpret_cast<const char*>(fields), sizeof(fields));
+  };
+  for (const std::string& contents :
+       {std::string(), header(4, 10).substr(0, 8), header(4, 10).substr(0, 11),
+        header(4, 10), header(3, 10), header(4, 0), header(0, 10),
+        header(4, 10) + "short"}) {
+    for (const bool was_open : {false, true}) {
+      SCOPED_TRACE(contents.size());
+      TempFile good(testing::MakeTempFileOrDie());
+      TempFile broken(testing::MakeTempFileOrDie());
+      ASSERT_OK(FileUtil::SetContents(broken.path(), contents));
+      LruStorage storage;
+      if (was_open) {
+        ASSERT_TRUE(storage.OpenOrCreate(good.path().c_str(), 4, 10, kSeed));
+        ASSERT_TRUE(storage.Insert("before", "aaaa"));
+      }
+      EXPECT_FALSE(storage.Open(broken.path().c_str()));
+      ExpectClosed(storage);
+    }
+  }
+}
+
+TEST_F(LruStorageTest, ClosedByAFileThatCannotBeOpened) {
+  TempFile good(testing::MakeTempFileOrDie());
+  LruStorage storage;
+  ASSERT_TRUE(storage.OpenOrCreate(good.path().c_str(), 4, 10, kSeed));
+  EXPECT_FALSE(storage.Open((good.path() + ".missing").c_str()));
+  ExpectClosed(storage);
+}
+
+TEST_F(LruStorageTest, ClosedWhenANewFileCannotBeCreated) {
+  TempFile good(testing::MakeTempFileOrDie());
+  LruStorage storage;
+  ASSERT_TRUE(storage.OpenOrCreate(good.path().c_str(), 4, 10, kSeed));
+  const std::string path = good.path() + ".missing/storage.db";
+  EXPECT_FALSE(storage.OpenOrCreate(path.c_str(), 4, 10, kSeed));
+  ExpectClosed(storage);
+}
+
+TEST_F(LruStorageTest, ClosedWhenAnotherFormatCannotBeCreated) {
+  TempFile file(testing::MakeTempFileOrDie());
+  LruStorage storage;
+  ASSERT_TRUE(storage.OpenOrCreate(file.path().c_str(), 4, 10, kSeed));
+  EXPECT_FALSE(storage.OpenOrCreate(file.path().c_str(), 3, 10, kSeed));
+  ExpectClosed(storage);
+}
+
+TEST_F(LruStorageTest, ClosedWhenItCannotReadItsOwnFileAgain) {
+  for (const bool merge : {false, true}) {
+    SCOPED_TRACE(merge);
+    TempFile file(testing::MakeTempFileOrDie());
+    TempFile other_file(testing::MakeTempFileOrDie());
+    LruStorage storage;
+    LruStorage other;
+    ASSERT_TRUE(storage.OpenOrCreate(file.path().c_str(), 4, 10, kSeed));
+    ASSERT_TRUE(other.OpenOrCreate(other_file.path().c_str(), 4, 10, kSeed));
+    ASSERT_TRUE(storage.Insert("before", "aaaa"));
+    {
+      // In place: the file stays mapped.
+      std::fstream header(file.path(),
+                          std::ios::in | std::ios::out | std::ios::binary);
+      const uint32_t broken = 3;
+      header.write(reinterpret_cast<const char*>(&broken), sizeof(broken));
+      ASSERT_TRUE(header.flush().good());
+    }
+    EXPECT_FALSE(merge ? storage.Merge(other) : storage.Clear());
+    ExpectClosed(storage);
+  }
+}
+
+TEST_F(LruStorageTest, TakesItemsAfterClearAndMerge) {
+  TempFile file(testing::MakeTempFileOrDie());
+  TempFile other_file(testing::MakeTempFileOrDie());
+  LruStorage storage;
+  LruStorage other;
+  ASSERT_TRUE(storage.OpenOrCreate(file.path().c_str(), 4, 10, kSeed));
+  ASSERT_TRUE(other.OpenOrCreate(other_file.path().c_str(), 4, 10, kSeed));
+  ASSERT_TRUE(storage.Insert("before", "aaaa"));
+  EXPECT_TRUE(storage.Clear());
+  EXPECT_EQ(storage.Lookup("before"), nullptr);
+  EXPECT_TRUE(storage.Insert("cleared", "bbbb"));
+  ASSERT_TRUE(other.Insert("other", "cccc"));
+  EXPECT_TRUE(storage.Merge(other));
+  EXPECT_TRUE(storage.Insert("merged", "dddd"));
+  EXPECT_EQ(storage.LookupAsString("cleared"), "bbbb");
+  EXPECT_EQ(storage.LookupAsString("other"), "cccc");
+  EXPECT_EQ(storage.LookupAsString("merged"), "dddd");
 }
 
 TEST_F(LruStorageTest, OpenOrCreateTest) {

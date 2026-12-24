@@ -418,13 +418,6 @@ bool UserHistoryPredictor::Sync() {
   return true;
 }
 
-bool UserHistoryPredictor::Reload() {
-  // Don't replace unsaved changes with an older snapshot after a failed sync.
-  if (!storage_.Wait()) return false;
-  storage_.AsyncLoad();
-  return true;
-}
-
 bool UserHistoryPredictor::ClearAllHistory() {
   revert_cache_.Clear();
   last_finished_id_.store(0);

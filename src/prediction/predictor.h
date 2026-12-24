@@ -96,9 +96,6 @@ class Predictor : public PredictorInterface {
   // Syncs user history.
   bool Sync() override;
 
-  // Reloads user history.
-  bool Reload() override;
-
   // Waits for syncer to complete.
   bool Wait() override;
 

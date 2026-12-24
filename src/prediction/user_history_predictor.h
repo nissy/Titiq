@@ -96,9 +96,6 @@ class UserHistoryPredictor : public PredictorInterface {
   // Sync user history data to local file.
   bool Sync() override;
 
-  // Reloads from local disk.
-  bool Reload() override;
-
   // Clears LRU data.
   bool ClearAllHistory() override;
 

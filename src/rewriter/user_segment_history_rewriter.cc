@@ -469,7 +469,7 @@ UserSegmentHistoryRewriter::UserSegmentHistoryRewriter(
       pos_group_(&pos_group),
       revert_cache_(kRevertCacheSize),
       pending_reverts_(kRevertCacheSize) {
-  Reload();
+  OpenStorage();
 
   CHECK_EQ(sizeof(uint32_t), sizeof(FeatureValue));
   CHECK_EQ(sizeof(uint32_t), sizeof(KeyTriggerValue));
@@ -683,8 +683,8 @@ bool UserSegmentHistoryRewriter::IsAvailable(const ConversionRequest& request,
     return false;
   }
 
-  if (storage_ == nullptr) {
-    MOZC_VLOG(2) << "storage is NULL";
+  if (!storage_->IsOpen()) {
+    MOZC_VLOG(2) << "storage is not open";
     return false;
   }
 
@@ -834,13 +834,12 @@ void UserSegmentHistoryRewriter::Finish(const ConversionRequest& request,
 
 bool UserSegmentHistoryRewriter::Sync() { return true; }
 
-bool UserSegmentHistoryRewriter::Reload() {
+void UserSegmentHistoryRewriter::OpenStorage() {
   const std::string filename = ConfigFileStream::GetFileName(kFileName);
   if (!storage_->OpenOrCreate(filename.c_str(), kValueSize, kLruSize,
                               kSeedValue)) {
     LOG(WARNING) << "cannot initialize UserSegmentHistoryRewriter";
-    storage_.reset();
-    return false;
+    return;
   }
 
   constexpr char kFileSuffix[] = ".merge_pending";
@@ -853,8 +852,6 @@ bool UserSegmentHistoryRewriter::Reload() {
   } else if (!absl::IsNotFound(s)) {
     LOG(ERROR) << "Cannot check if " << merge_pending_file << " exists: " << s;
   }
-
-  return true;
 }
 
 bool UserSegmentHistoryRewriter::ShouldRewrite(
@@ -864,7 +861,6 @@ bool UserSegmentHistoryRewriter::ShouldRewrite(
     return false;
   }
 
-  DCHECK(storage_.get());
   const KeyTriggerValue* v1 =
       reinterpret_cast<const KeyTriggerValue*>(storage_->Lookup(segment.key()));
 
@@ -889,8 +885,6 @@ void UserSegmentHistoryRewriter::InsertTriggerKey(const Segment& segment) {
     MOZC_VLOG(2) << "InsertTriggerKey is skipped";
     return;
   }
-
-  DCHECK(storage_.get());
 
   KeyTriggerValue v;
   static_assert(sizeof(uint32_t) == sizeof(v),
@@ -1079,10 +1073,8 @@ bool UserSegmentHistoryRewriter::Rewrite(const ConversionRequest& request,
 void UserSegmentHistoryRewriter::Clear() {
   revert_cache_.Clear();
   pending_reverts_.Clear();
-  if (storage_ != nullptr) {
-    MOZC_VLOG(1) << "Clearing user segment data";
-    storage_->Clear();
-  }
+  MOZC_VLOG(1) << "Clearing user segment data";
+  storage_->Clear();
 }
 
 bool UserSegmentHistoryRewriter::HasLearningRevert(uint64_t revert_id) const {
@@ -1130,10 +1122,6 @@ void UserSegmentHistoryRewriter::MaybeApplyPendingRevert(
   const auto owner = request.learning_context_id();
   const auto* pending = pending_reverts_.LookupWithoutInsert(owner);
   if (!pending) return;
-  if (!storage_) {
-    pending_reverts_.Erase(owner);
-    return;
-  }
 
   std::string preceding_text(request.context().preceding_text());
 
@@ -1150,7 +1138,6 @@ void UserSegmentHistoryRewriter::MaybeApplyPendingRevert(
 
 void UserSegmentHistoryRewriter::ApplyRevert(const PendingRevert& revert,
                                              size_t retained_size) const {
-  if (!storage_) return;
   for (const RevertEntry& entry : revert.entries) {
     if (entry.key.empty()) {
       continue;

@@ -744,6 +744,8 @@ mozc_cc_test(
         "//base:port",
         "//composer:query",
         "//config:config_handler",
+        "//converter:converter_interface",
+        "//converter:segments",
         "//data_manager",
         "//data_manager/testing:mock_data_manager",
         "//engine",
@@ -763,6 +765,7 @@ mozc_cc_test(
         "@com_google_absl//absl/log:check",
         "@com_google_absl//absl/random",
         "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
         "@com_google_absl//absl/strings:string_view",
         "@com_google_absl//absl/time",
     ] + mozc_select(

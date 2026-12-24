@@ -125,6 +125,9 @@ class MockRealtimeDecoder : public RealtimeDecoder {
 
 class UserHistoryStorageTestPeer {
  public:
+  static void Load(UserHistoryStorage& storage) { storage.Load(); }
+  static void AsyncLoad(UserHistoryStorage& storage) { storage.AsyncLoad(); }
+
   // Hold the save task open after it has written its snapshot and released
   // the history lock. The timeout only guards against a blocking regression.
   static void PauseAfterSnapshot(UserHistoryStorage& storage,
@@ -1582,9 +1585,13 @@ TEST_F(UserHistoryPredictorTest, UndoAndNewChoiceSurviveAnOngoingSave) {
   SegmentsProxy segments;
   const auto request = SetUpInputForConversion("きょうは", &composer_, &segments);
   segments.AddCandidate(0, "今日は");
-  const auto frequency = [&](absl::string_view value) {
-    const auto entry = storage.Lookup("きょうは", value);
+  const auto frequency_in = [](const UserHistoryStorage& history,
+                               absl::string_view value) {
+    const auto entry = history.Lookup("きょうは", value);
     return entry && !entry->removed() ? entry->suggestion_freq() : 0;
+  };
+  const auto frequency = [&](absl::string_view value) {
+    return frequency_in(storage, value);
   };
   predictor->Finish(request, segments.MakeLearningResults(), 1);
   ASSERT_EQ(frequency("今日は"), 1);
@@ -1611,10 +1618,12 @@ TEST_F(UserHistoryPredictorTest, UndoAndNewChoiceSurviveAnOngoingSave) {
   EXPECT_TRUE(predictor->Sync());
   release.Notify();
   ASSERT_TRUE(predictor->Wait());
-  ASSERT_TRUE(predictor->Reload());
-  ASSERT_TRUE(predictor->Wait());
   EXPECT_EQ(frequency("今日は"), 0);
   EXPECT_EQ(frequency("きょうは"), 1);
+  UserHistoryStorage saved;
+  ASSERT_TRUE(saved.Wait());
+  EXPECT_EQ(frequency_in(saved, "今日は"), 0);
+  EXPECT_EQ(frequency_in(saved, "きょうは"), 1);
 }
 
 TEST_F(UserHistoryPredictorTest, LoadingHistoryDefersReadsAndLearning) {
@@ -1628,7 +1637,7 @@ TEST_F(UserHistoryPredictorTest, LoadingHistoryDefersReadsAndLearning) {
   {
     // Keep the loader from replacing the history until after these calls.
     const auto lock = storage.AcquireUniqueLock();
-    storage.AsyncLoad();
+    UserHistoryStorageTestPeer::AsyncLoad(storage);
     ASSERT_TRUE(storage.IsSyncerRunning());
     EXPECT_TRUE(predictor->Convert(request).empty());
     predictor->Revert(1);
@@ -6893,7 +6902,7 @@ TEST_F(UserHistoryPredictorTest, EmptyInnerSegmentBoundaryAttributeTest) {
   // for entries both with and without inner_segment_boundaries.
   auto& storage = UserHistoryPredictorTestPeer(*predictor).storage_();
   storage.Save();
-  storage.Load();
+  UserHistoryStorageTestPeer::Load(storage);
 
   auto entry_with_boundary =
       storage.Lookup(UserHistoryStorage::Fingerprint(kKey1, kValue1));

@@ -67,7 +67,6 @@ class UserSegmentHistoryRewriter : public RewriterInterface {
       const ConversionRequest& request, const Segments& committed_segments,
       const Segments* suggestion_learning_segments) override;
   bool Sync() override;
-  bool Reload() override;
   void Clear() override;
   bool HasLearningRevert(uint64_t revert_id) const override;
   void Revert(const Segments& segments, bool revert_all = false) override;
@@ -115,6 +114,8 @@ class UserSegmentHistoryRewriter : public RewriterInterface {
     std::vector<RevertEntry> entries;
     std::string committed_value;
   };
+
+  void OpenStorage();
 
   static Segments MakeLearningSegmentsFromInnerSegments(
       const ConversionRequest& request, const Segments& segments);

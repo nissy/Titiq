@@ -54,10 +54,10 @@ class UserBoundaryHistoryRewriter : public RewriterInterface {
   void Finish(const ConversionRequest& request,
               const Segments& segments) override;
   bool Sync() override;
-  bool Reload() override;
   void Clear() override;
 
  private:
+  void OpenStorage();
   bool Insert(const ConversionRequest& request, const Segments& segments);
 
   storage::LruStorage storage_;

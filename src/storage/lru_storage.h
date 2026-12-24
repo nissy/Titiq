@@ -48,16 +48,22 @@ namespace storage {
 class LruStorage {
  public:
   LruStorage() = default;
-  LruStorage(LruStorage&&) = default;
-  LruStorage& operator=(LruStorage&&) = default;
+  LruStorage(const LruStorage&) = delete;
+  LruStorage& operator=(const LruStorage&) = delete;
   ~LruStorage() { Close(); }
 
+  // A failure leaves the storage closed.
   bool Open(const char* filename);
   void Close();
 
+  // A closed storage has no items and takes none, so a caller can look up,
+  // insert, delete, merge and clear without a check of its own (#496). Write()
+  // and Read() work on the file directly and need an open storage.
+  bool IsOpen() const { return !mmap_.empty(); }
+
   // Try to open existing database
   // If the file is broken or cannot open, tries to recreate
-  // new file
+  // new file. A failure leaves the storage closed.
   bool OpenOrCreate(const char* filename, size_t new_value_size,
                     size_t new_size, uint32_t new_seed);
 
@@ -155,8 +161,9 @@ class LruStorage {
   static constexpr size_t kItemHeaderSize = 12;
 
  private:
-  // Initializes this LRU from memory buffer.
-  bool Open(char* ptr, size_t ptr_size);
+  // Initializes this LRU from `mmap_`. A failure closes the storage.
+  bool OpenMapped();
+  bool ReadMapped();
 
   // Deletes the element from |fp| or |it|.
   bool Delete(uint64_t fp);

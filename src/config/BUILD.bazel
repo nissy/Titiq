@@ -257,6 +257,20 @@ mozc_cc_library(
 )
 
 mozc_cc_test(
+    name = "character_form_manager_closed_storage_test",
+    size = "small",
+    srcs = ["character_form_manager_closed_storage_test.cc"],
+    deps = [
+        ":character_form_manager",
+        "//base:file_util",
+        "//base:system_util",
+        "//protocol:config_cc_proto",
+        "//testing:gunit_main",
+        "//testing:mozctest",
+    ],
+)
+
+mozc_cc_test(
     name = "character_form_manager_test",
     size = "large",
     srcs = ["character_form_manager_test.cc"],

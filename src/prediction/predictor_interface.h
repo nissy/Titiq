@@ -102,9 +102,6 @@ class PredictorInterface {
   // Syncs user history to local disk.
   virtual bool Sync() { return true; }
 
-  // Reloads user history data from local disk.
-  virtual bool Reload() { return true; }
-
   // Waits for syncer thread to complete.
   virtual bool Wait() { return true; }
 

@@ -232,6 +232,54 @@ TEST_F(UserSegmentHistoryRewriterTest, InvalidInputsTest) {
   rewriter->Finish(convreq, segments);
 }
 
+// A directory in the place of the file: it can be neither opened nor made.
+TEST_F(UserSegmentHistoryRewriterTest, WorksWithoutItsFile) {
+  const std::string path =
+      FileUtil::JoinPath(SystemUtil::GetUserProfileDirectory(), "segment.db");
+  ASSERT_OK(FileUtil::UnlinkIfExists(path));
+  ASSERT_OK(FileUtil::CreateDirectory(path));
+  for (int start = 0; start < 2; ++start) {
+    SCOPED_TRACE(start);
+    std::unique_ptr<UserSegmentHistoryRewriter> rewriter(
+        CreateUserSegmentHistoryRewriter());
+    const ConversionRequest convreq = CreateConversionRequest();
+    Segments segments;
+    InitSegments(&segments, 1);
+    segments.mutable_segment(0)->move_candidate(2, 0);
+    segments.mutable_segment(0)->mutable_candidate(0)->attributes |=
+        converter::Attribute::RERANKED;
+    segments.mutable_segment(0)->set_segment_type(Segment::FIXED_VALUE);
+    rewriter->Finish(convreq, segments);
+    EXPECT_FALSE(rewriter->ClearHistoryEntry(segments, 0, 0));
+    rewriter->Revert(segments);
+    InitSegments(&segments, 1);
+    EXPECT_FALSE(rewriter->Rewrite(convreq, &segments));
+    EXPECT_EQ(segments.segment(0).candidate(0).value, "candidate0");
+    rewriter->Clear();
+  }
+  ASSERT_OK(FileUtil::RemoveDirectory(path));
+
+  // The next start can make the file, and the one after reads it.
+  for (const bool learn : {true, false}) {
+    SCOPED_TRACE(learn);
+    std::unique_ptr<UserSegmentHistoryRewriter> rewriter(
+        CreateUserSegmentHistoryRewriter());
+    const ConversionRequest convreq = CreateConversionRequest();
+    Segments segments;
+    InitSegments(&segments, 1);
+    if (learn) {
+      segments.mutable_segment(0)->move_candidate(2, 0);
+      segments.mutable_segment(0)->mutable_candidate(0)->attributes |=
+          converter::Attribute::RERANKED;
+      segments.mutable_segment(0)->set_segment_type(Segment::FIXED_VALUE);
+      rewriter->Finish(convreq, segments);
+    } else {
+      EXPECT_TRUE(rewriter->Rewrite(convreq, &segments));
+      EXPECT_EQ(segments.segment(0).candidate(0).value, "candidate2");
+    }
+  }
+}
+
 TEST_F(UserSegmentHistoryRewriterTest, IncognitoModeTest) {
   Segments segments;
   std::unique_ptr<UserSegmentHistoryRewriter> rewriter(

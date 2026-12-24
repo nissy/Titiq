@@ -132,9 +132,18 @@ class ExternalPersistenceTest : public ::testing::Test {
   }
 
   int Frequency() const {
-    const auto entry =
-        engine_->GetModulesForTesting().GetUserHistoryStorage().Lookup(
-            "きょうは", "きょうは");
+    return Frequency(engine_->GetModulesForTesting().GetUserHistoryStorage());
+  }
+
+  // What the next start would read.
+  static int SavedFrequency() {
+    const prediction::UserHistoryStorage saved;
+    EXPECT_TRUE(saved.Wait());
+    return Frequency(saved);
+  }
+
+  static int Frequency(const prediction::UserHistoryStorage& history) {
+    const auto entry = history.Lookup("きょうは", "きょうは");
     return entry && !entry->removed() ? entry->suggestion_freq() : 0;
   }
 
@@ -142,7 +151,7 @@ class ExternalPersistenceTest : public ::testing::Test {
   std::unique_ptr<Engine> engine_;
 };
 
-TEST_F(ExternalPersistenceTest, PrivateCommitKeepsBothStoresUnchangedOnReload) {
+TEST_F(ExternalPersistenceTest, PrivateCommitKeepsBothStoresUnchangedOnDisk) {
   for (bool live : {false, true}) {
     for (bool withheld : {false, true}) {
       for (bool submit : {false, true}) {
@@ -170,11 +179,55 @@ TEST_F(ExternalPersistenceTest, PrivateCommitKeepsBothStoresUnchangedOnReload) {
           EXPECT_TRUE(command.output().private_input());
         }
         ASSERT_TRUE(engine_->Sync());
-        ASSERT_TRUE(engine_->ReloadAndWait());
+        ASSERT_TRUE(engine_->Wait());
         EXPECT_EQ(Frequency(), frequency);
+        EXPECT_EQ(SavedFrequency(), frequency);
         EXPECT_EQ(ZenzRejectionStore(path_).Contains(change), withheld);
       }
     }
+  }
+}
+
+// The dictionary tool asks for a reload each time a word is saved (#491). What
+// was learned or taken back since the last save must outlive it.
+TEST_F(ExternalPersistenceTest, DictionaryReloadKeepsUnsavedLearning) {
+  for (bool live : {false, true}) {
+    SCOPED_TRACE(live);
+    Session session(*engine_);
+    ASSERT_NO_FATAL_FAILURE(Configure(session, live));
+    commands::Command command;
+    const int before = Frequency();
+    ASSERT_NO_FATAL_FAILURE(ChooseHiragana(session, command));
+    ASSERT_TRUE(Send(session, Special(KeyEvent::ENTER), command));
+    ASSERT_EQ(command.output().result().value(), "きょうは");
+    ASSERT_EQ(Frequency(), before + 1);
+    ASSERT_TRUE(engine_->ReloadAndWait());
+    EXPECT_EQ(Frequency(), before + 1);
+
+    // Saved, then taken back: the saved file still has it.
+    ASSERT_NO_FATAL_FAILURE(ChooseHiragana(session, command));
+    ASSERT_TRUE(Send(session, Special(KeyEvent::ENTER), command));
+    ASSERT_TRUE(command.output().result().has_undo_id());
+    const uint64_t undo_id = command.output().result().undo_id();
+    const int learned = Frequency();
+    ASSERT_TRUE(engine_->Sync());
+    ASSERT_TRUE(engine_->Wait());
+    ASSERT_TRUE(
+        Action(session, SessionCommand::UNDO, command, std::nullopt, undo_id));
+    ASSERT_EQ(Frequency(), learned - 1);
+    ASSERT_TRUE(engine_->ReloadAndWait());
+    EXPECT_EQ(Frequency(), learned - 1);
+
+    // Learning goes on, and all of it is saved. The undo put the conversion
+    // back in the first session, so type in another.
+    Session next(*engine_);
+    ASSERT_NO_FATAL_FAILURE(Configure(next, live));
+    ASSERT_NO_FATAL_FAILURE(ChooseHiragana(next, command));
+    ASSERT_TRUE(Send(next, Special(KeyEvent::ENTER), command));
+    EXPECT_EQ(Frequency(), learned);
+    ASSERT_TRUE(engine_->Sync());
+    ASSERT_TRUE(engine_->Wait());
+    EXPECT_EQ(SavedFrequency(), learned);
   }
 }
 

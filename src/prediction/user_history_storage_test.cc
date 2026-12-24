@@ -62,8 +62,12 @@ class UserHistoryStorageTest : public testing::TestWithTempUserProfile {};
 class UserHistoryStorageTestPeer
     : public testing::TestPeer<UserHistoryStorage> {
  public:
+  using testing::TestPeer<UserHistoryStorage>::TestPeer;
+
   PEER_STATIC_METHOD(FingerprintDepereated);
   PEER_STATIC_METHOD(MigrateNextEntries);
+  PEER_METHOD(AsyncLoad);
+  PEER_METHOD(Load);
 };
 
 TEST_F(UserHistoryStorageTest, TypingCorrectionsPersistAndUndoIndependently) {
@@ -85,7 +89,7 @@ TEST_F(UserHistoryStorageTest, TypingCorrectionsPersistAndUndoIndependently) {
   ASSERT_TRUE(second);
   storage.RevertTypingCorrection(*first, 1);  // A newer edit owns this mapping.
   ASSERT_TRUE(storage.Save());
-  ASSERT_TRUE(storage.Load());
+  ASSERT_TRUE(UserHistoryStorageTestPeer(storage).Load());
   const auto match = storage.LookupTypingCorrection("くだしあ");
   ASSERT_TRUE(match);
   EXPECT_EQ(match->value, "下さい");
@@ -123,7 +127,7 @@ TEST_F(UserHistoryStorageTest, DeletedTypingCorrectionStaysDeleted) {
   // must still be visible to inference, also after a reload.
   ASSERT_TRUE(storage.Lookup("ください", "下さい"));
   ASSERT_TRUE(storage.Save());
-  ASSERT_TRUE(storage.Load());
+  ASSERT_TRUE(UserHistoryStorageTestPeer(storage).Load());
   EXPECT_TRUE(
       storage.IsTypingCorrectionDeleted("くだしあ", "ください", "下さい"));
   EXPECT_FALSE(
@@ -187,7 +191,7 @@ TEST_F(UserHistoryStorageTest, OnlyConfirmsThePendingObservationOnce) {
   ASSERT_TRUE(change);
   EXPECT_FALSE(storage.ConfirmTypingCorrection("くだしあ", "下さい", 1, 3));
   ASSERT_TRUE(storage.Save());
-  ASSERT_TRUE(storage.Load());
+  ASSERT_TRUE(UserHistoryStorageTestPeer(storage).Load());
   const auto match = storage.LookupTypingCorrection("くだしあ");
   ASSERT_TRUE(match);
   EXPECT_FALSE(match->pending_confirmation_id.has_value());
@@ -235,7 +239,7 @@ TEST_F(UserHistoryStorageTest, EmbeddedCorrectionTracksItsCommittedEntry) {
       storage.LookupTypingCorrectionSpans("おくってくだしあね").empty());
   ASSERT_TRUE(storage.ConfirmTypingCorrection("くだしあ", "下さい", 1, 2));
   ASSERT_TRUE(storage.Save());
-  ASSERT_TRUE(storage.Load());
+  ASSERT_TRUE(UserHistoryStorageTestPeer(storage).Load());
   const auto spans = storage.LookupTypingCorrectionSpans("おくってくだしあね");
   ASSERT_EQ(spans.size(), 1);
   EXPECT_EQ(spans[0].byte_offset, std::string("おくって").size());
@@ -283,7 +287,7 @@ TEST_F(UserHistoryStorageTest, OldSharedCompoundSelectionRequiresANewChoice) {
       history.ConfirmTypingCorrection(compound[0].match.origin, 3);
   ASSERT_TRUE(both);
   ASSERT_TRUE(history.Save());
-  ASSERT_TRUE(history.Load());
+  ASSERT_TRUE(UserHistoryStorageTestPeer(history).Load());
   const auto again = history.LookupTypingCorrection("こうがく");
   ASSERT_TRUE(again);
   EXPECT_FALSE(again->pending_confirmation_id);
@@ -315,7 +319,7 @@ TEST_F(UserHistoryStorageTest, CompoundPrefixSurvivesReloadAndFollowsUndo) {
       storage.ConfirmTypingCorrection("にほm", "日本", 1, 2);
   ASSERT_TRUE(confirmation);
   ASSERT_TRUE(storage.Save());
-  ASSERT_TRUE(storage.Load());
+  ASSERT_TRUE(UserHistoryStorageTestPeer(storage).Load());
   const auto spans = storage.LookupTypingCorrectionSpans("にほmじん");
   ASSERT_EQ(spans.size(), 1);
   EXPECT_EQ(spans.front().match.value, "日本人");
@@ -392,7 +396,7 @@ TEST_F(UserHistoryStorageTest, CompoundDeletionAndUndoKeepOtherSpellings) {
   ASSERT_TRUE(history.DeleteTypingCorrection(language.front().match.origin));
   history.RevertTypingCorrection(*person, 3);
   ASSERT_TRUE(history.Save());
-  ASSERT_TRUE(history.Load());
+  ASSERT_TRUE(UserHistoryStorageTestPeer(history).Load());
   const auto remaining = history.LookupTypingCorrectionSpans("にほmじん");
   ASSERT_EQ(remaining.size(), 1);
   EXPECT_EQ(remaining.front().match.value, "日本人");
@@ -427,7 +431,7 @@ TEST_F(UserHistoryStorageTest, BasicTest) {
   storage.Wait();
   EXPECT_FALSE(storage.IsSyncerRunning());
 
-  storage.AsyncLoad();
+  UserHistoryStorageTestPeer(storage).AsyncLoad();
   EXPECT_TRUE(storage.IsSyncerRunning());
   storage.Wait();
   EXPECT_FALSE(storage.IsSyncerRunning());
@@ -557,7 +561,7 @@ TEST_F(UserHistoryStorageTest, BasicTest) {
   storage.Clear();
   EXPECT_TRUE(storage.IsEmpty());
 
-  storage.AsyncLoad();
+  UserHistoryStorageTestPeer(storage).AsyncLoad();
   storage.Wait();
   EXPECT_TRUE(storage.IsEmpty());
 }
@@ -773,7 +777,7 @@ TEST_F(UserHistoryStorageTest, ClearWhileAsyncLoadAndSaveTest) {
 
   // Clear() while AsyncLoad() is in flight must wait for the background task
   // and leave both memory and disk cleared.
-  storage.AsyncLoad();
+  UserHistoryStorageTestPeer(storage).AsyncLoad();
   storage.Clear();
   storage.Wait();
   EXPECT_TRUE(storage.IsEmpty());
@@ -807,7 +811,7 @@ TEST_F(UserHistoryStorageTest, WaitDoesNotOverwriteExternalChangesWithoutAnother
   ASSERT_TRUE(external.Save());
 
   ASSERT_TRUE(local.Wait());
-  local.AsyncLoad();
+  UserHistoryStorageTestPeer(local).AsyncLoad();
   ASSERT_TRUE(local.Wait());
   EXPECT_TRUE(local.Contains(MakeEntry(1)));
   EXPECT_FALSE(local.Contains(MakeEntry(2)));
@@ -833,7 +837,7 @@ TEST_F(UserHistoryStorageTest, LoadClearsMemoryWhenFileRemovedTest) {
 
   // Reloading storage2 when the backing file no longer exists must clear its
   // in-memory cache rather than retaining stale entries.
-  storage2.AsyncLoad();
+  UserHistoryStorageTestPeer(storage2).AsyncLoad();
   storage2.Wait();
   EXPECT_TRUE(storage2.IsEmpty());
 
@@ -843,7 +847,7 @@ TEST_F(UserHistoryStorageTest, LoadClearsMemoryWhenFileRemovedTest) {
   storage2.Insert(MakeEntry(2));
   EXPECT_FALSE(storage2.IsEmpty());
   ASSERT_OK(FileUtil::SetContents(file.path(), "corrupted_storage"));
-  storage2.AsyncLoad();
+  UserHistoryStorageTestPeer(storage2).AsyncLoad();
   storage2.Wait();
   EXPECT_TRUE(storage2.IsEmpty());
   EXPECT_TRUE(storage2.Save());
@@ -856,7 +860,7 @@ TEST_F(UserHistoryStorageTest, LoadClearsMemoryWhenFileRemovedTest) {
   EXPECT_FALSE(storage2.IsEmpty());
   storage::EncryptedStringStorage encrypted_storage(file.path());
   ASSERT_TRUE(encrypted_storage.Save("invalid_protobuf_payload"));
-  storage2.AsyncLoad();
+  UserHistoryStorageTestPeer(storage2).AsyncLoad();
   storage2.Wait();
   EXPECT_TRUE(storage2.IsEmpty());
   EXPECT_TRUE(storage2.Save());

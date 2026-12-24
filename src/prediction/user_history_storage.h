@@ -172,9 +172,6 @@ class UserHistoryStorage {
   // Non-blocking version of Save.
   void AsyncSave();
 
-  // Non-blocking version of Load.
-  void AsyncLoad();
-
   // Waits for the active task and completes any save requested after its
   // snapshot. Returns false if that save failed.
   bool Wait() const;
@@ -204,9 +201,6 @@ class UserHistoryStorage {
   // the for-loop is skipped due to the recursive call, resulting in better
   // performance on the same thread.
   UniqueLock AcquireUniqueLock() const;
-
-  // Loads the user history from the local disk. This method is blocking.
-  bool Load();
 
   // Saves the user history to the local disk. This method is blocking.
   bool Save() const;
@@ -293,6 +287,13 @@ class UserHistoryStorage {
 
   friend class UserHistoryStorageTestPeer;
 
+  // The file is read once, when the storage is made. After that this object
+  // has the latest history, and reading again would drop unsaved changes
+  // (#491).
+  bool Load();
+  // Non-blocking version of Load().
+  void AsyncLoad();
+
   const std::string& filename() const { return filename_; }
 
   bool Load(user_history_predictor::UserHistory&& proto);
@@ -312,7 +313,7 @@ class UserHistoryStorage {
   // Sets true if the internal data must be synced.
   mutable std::atomic<bool> needs_sync_ = false;
 
-  // A change alone must not force a write before an explicit reload.
+  // A change alone does not make Wait() save: the save must be requested.
   mutable std::atomic<bool> save_requested_ = false;
 
   // Sets true to cancel the syncer threads.
