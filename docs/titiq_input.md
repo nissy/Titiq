@@ -113,9 +113,10 @@ kind of a segment in D selects it, so the next key uses E.
 | E / F · Conversion or prediction selected | Next | Next | Previous | Next |
 
 While suggestions are shown during typing, the first row has a small `tab`
-key at its right end if Tab selects it under the current bindings. After
-selection, the rows show their number keys in that place. Conversion lists
-and vertical writing have no `tab` key.
+key at its right end if the current bindings let Tab enter the predictions.
+After selection, the rows show their number keys, if enabled, in that place.
+Conversion lists, vertical writing and a list outside the panel have no `tab`
+key. The example in the settings always shows it.
 See `FirstSuggestionShowsTabWhileTabEntersPredictions` in
 [session_test.cc](../src/session/session_test.cc).
 

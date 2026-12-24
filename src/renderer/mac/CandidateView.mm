@@ -756,8 +756,7 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
     // candidates keep the reading's left edge.
     if (panelLook_) panelKeys_.push_back(candidate.annotation().shortcut());
     const NSAttributedString *shortcut = MacViewUtil::ToNSAttributedString(
-        (candidate.pinned() ? "固" : panelLook_ ? "" : candidate.annotation().shortcut()),
-        style_.shortcut_style());
+        candidate.pinned() ? "固" : [self leadingKey:candidate], style_.shortcut_style());
     std::string value = candidate.value();
     const bool plain_correction = panelLook_ && IsDidYouMean(candidate.annotation().description());
     if (candidate.annotation().has_prefix() && !plain_correction) {
@@ -822,10 +821,20 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
   [self setNeedsDisplay:YES];
 }
 
+// The key in the column before the candidate. The panel has its keys at the
+// right end, and only the panel shows the suggestions' Tab.
+- (std::string)leadingKey:(const CandidateWindow::Candidate &)candidate {
+  if (panelLook_ ||
+      mozc::renderer::mac::IsPassiveSuggestionCandidateWindow(candidate_window_)) {
+    return "";
+  }
+  return candidate.annotation().shortcut();
+}
+
 - (BOOL)hasShortcuts {
   for (const auto &candidate : candidate_window_.candidate()) {
     if (candidate.pinned()) return YES;
-    if (!panelLook_ && !candidate.annotation().shortcut().empty()) return YES;
+    if (![self leadingKey:candidate].empty()) return YES;
   }
   return NO;
 }
@@ -1010,14 +1019,8 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
   for (int i = 0; i < candidate_window_.candidate_size(); ++i) {
     const CandidateWindow::Candidate &candidate = candidate_window_.candidate(i);
 
-    // The suggestions while typing carry Tab, which only the panel shows.
-    const std::string key =
-        mozc::renderer::mac::IsPassiveSuggestionCandidateWindow(candidate_window_)
-            ? ""
-            : candidate.annotation().shortcut();
     const NSAttributedString *shortcut = MacViewUtil::ToNSAttributedString(
-        candidate.pinned() ? "固" : key,
-        style_.shortcut_style());
+        candidate.pinned() ? "固" : [self leadingKey:candidate], style_.shortcut_style());
 
     std::string value = candidate.value();
     if (candidate.annotation().has_prefix()) {

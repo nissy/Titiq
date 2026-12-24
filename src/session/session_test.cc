@@ -2753,6 +2753,25 @@ TEST_F(SessionTest, FirstSuggestionShowsTabWhileTabEntersPredictions) {
                     .annotation()
                     .shortcut(),
                 "1");
+
+      if (!test.bindings.empty()) continue;
+      // The list opened with Space instead has its numbers, not Tab.
+      command.Clear();
+      ASSERT_TRUE(
+          SendSpecialKey(commands::KeyEvent::ESCAPE, &session, &command));
+      for (int i = 0; i < 2; ++i) {
+        command.Clear();
+        ASSERT_TRUE(
+            SendSpecialKey(commands::KeyEvent::SPACE, &session, &command));
+      }
+      ASSERT_EQ(command.output().candidate_window().category(),
+                commands::CONVERSION);
+      EXPECT_EQ(command.output()
+                    .candidate_window()
+                    .candidate(0)
+                    .annotation()
+                    .shortcut(),
+                "1");
     }
   }
 }
