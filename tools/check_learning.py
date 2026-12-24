@@ -1,6 +1,7 @@
 # Copyright 2026 Titiq contributors.
 # SPDX-License-Identifier: BSD-3-Clause
-"""Check the ownership of undoable learning in Session (#330, #340)."""
+"""Check who owns undoable learning (#330, #340) and who may ask for a
+conversion without the context of the field (#483)."""
 
 from collections import Counter
 from pathlib import Path
@@ -45,7 +46,7 @@ HANDOFFS = {
         "const auto delegated = std :: exchange ( delegated_backspace_revision_ , std :: nullopt ) ; "
         "if ( ClientRevisionChanged ( command ) ) { "
         "if ( delegated != input . context ( ) . revision ( ) ) { "
-        "context_ -> mutable_converter ( ) -> RenewLearningContext ( ) ; } ClearUndoContext ( ) ; } "
+        "context_ -> mutable_converter ( ) -> RenewLearningContext ( FieldLearningEnd ( ) ) ; } ClearUndoContext ( ) ; } "
         "client_revision_ = input . context ( ) . revision ( ) ;",
     ),
     "ClearUndoForCompositionEdit": (
@@ -157,8 +158,81 @@ def violations(stream):
             yield 1, f"expected one learning boundary: {boundary}, found {found[boundary]}"
 
 
+# #483. A request without the context of the field is an ordinary one: under
+# protection it could learn, show the external dictionary or finish an undo.
+REQUEST = "src/request/conversion_request.h"
+ENGINE = "src/engine/engine_converter"
+BUILDER = "ConversionRequestBuilder"
+# What a file may do besides ConversionRequestBuilder::From(request).
+BUILDERS = {
+    # The one entry for the user's input.
+    f"{ENGINE}.h": [f"{BUILDER} RequestBuilder ("],
+    f"{ENGINE}.cc": [f"{BUILDER} EngineConverter :: RequestBuilder (",
+                     f"{BUILDER} builder ( learning_context_ -> id , context ) ;"],
+    # Lookups in the dictionary, on behalf of no field.
+    "src/converter/converter.cc": [f"{BUILDER} ( )"],
+    "src/converter/reverse_converter.cc": [f"{BUILDER} ( )"],
+    "src/prediction/user_history_predictor.cc": [f"{BUILDER} ( )"],
+}
+# Tools for evaluation, which are not in the product.
+TOOLS = {
+    "src/converter/converter_main.cc",
+    "src/converter/immutable_converter_main.cc",
+    "src/converter/quality_regression_util.cc",
+    "src/converter/zenz_verify_proto_main.cc",
+    "src/session/zenz_verify_eval_main.cc",
+}
+SETTERS = ("SetContext", "SetContextView", "SetConversionRequest", "SetConversionRequestView")
+
+
+def request_violations(path, stream):
+    words = [token for token, _ in stream]
+    allowed = Counter(BUILDERS.get(path, ()))
+    for i, (token, line) in enumerate(stream):
+        def at(offset, pattern):
+            expected = pattern.split()
+            return words[i + offset:i + offset + len(expected)] == expected
+
+        if token == BUILDER and not at(1, ":: From ("):
+            match = next((use for use in allowed if allowed[use] and at(0, use)), None)
+            if match is None:
+                yield line, ("start a request from the field's context (RequestBuilder) "
+                             "or from another request (From)")
+            else:
+                allowed[match] -= 1
+        elif token in SETTERS and words[i - 1] in (".", "->") and at(1, "("):
+            yield line, "give the context when the request is started"
+        elif token == "ConversionRequest" and (
+                any(at(1, made) for made in ("( )", "{ }", "> ( )"))
+                or re.fullmatch(r"[A-Za-z_]\w*", "".join(words[i + 1:i + 2]))
+                and any(at(2, made) for made in (";", "{ }", "= { }"))):
+            yield line, "a request made without a builder is not protected"
+        elif (token == "Context" and at(1, ":: default_instance")
+              and path.startswith(("src/engine/", "src/session/"))):
+            yield line, "an empty context says that the field is not protected"
+    for use, left in allowed.items():
+        if left:
+            yield 1, f"expected {left} more: {use}"
+
+
+def product_files():
+    names = subprocess.run(
+        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--",
+         "src/*.cc", "src/*.h", "src/*.mm"], check=True, capture_output=True, text=True,
+    ).stdout.split("\0")
+    word = re.compile(r"ConversionRequest|Context::default_instance")
+    for name in sorted(set(names) - TOOLS - {"", REQUEST}):
+        path = Path(name)
+        if (name.endswith("_test.cc") or "/testing/" in name or not path.is_file()
+                or not word.search(path.read_text(encoding="utf-8", errors="replace"))):
+            continue
+        yield name
+
+
 if __name__ == "__main__":
-    errors = list(violations(list(tokens(SOURCE))))
-    for number, reason in errors:
-        print(f"{SOURCE}:{number}: error: {reason}")
+    errors = [(SOURCE, *error) for error in violations(list(tokens(SOURCE)))]
+    for name in product_files():
+        errors += [(name, *error) for error in request_violations(name, list(tokens(name)))]
+    for name, number, reason in errors:
+        print(f"{name}:{number}: error: {reason}")
     sys.exit(bool(errors))
