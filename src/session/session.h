@@ -958,6 +958,10 @@ class Session {
   void OutputFromState(mozc::commands::Command* command);
   void Output(mozc::commands::Command* command);
   void MaybeUpdateCandidateActionFooter(mozc::commands::Output* output) const;
+  // Marks the first of the suggestions shown while typing with Tab, as the
+  // chosen rows are with their numbers, while Tab enters the predictions.
+  void MarkPredictionKey(mozc::commands::Output* output) const;
+  bool TabEntersPredictions() const;
   void OutputMode(mozc::commands::Command* command) const;
   void OutputComposition(mozc::commands::Command* command) const;
   void OutputKey(mozc::commands::Command* command) const;
@@ -1023,6 +1027,8 @@ class Session {
                                commands::Command* command);
   bool SendKeyPrecompositionState(const commands::KeyEvent& binding_key,
                                   commands::Command* command);
+  bool ResolveCompositionBinding(const commands::KeyEvent& binding_key,
+                                 std::vector<std::string>* sequence) const;
   bool SendKeyCompositionState(const commands::KeyEvent& binding_key,
                                commands::Command* command,
                                bool toggle_hiragana_katakana);

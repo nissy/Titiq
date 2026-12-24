@@ -96,16 +96,39 @@ std::string PanelDescription(const std::string &description) {
   return plain;
 }
 
-// The number key at the right end of a panel row: a small rounded key, the
+// The key at the right end of a panel row, its number or Tab: a small rounded key, the
 // space kept for it after the note, and its distance from the row's end
 // (clear of the usages marker).
 constexpr CGFloat kPanelKeySize = 15.0;
 constexpr CGFloat kPanelKeyGap = 10.0;
 constexpr CGFloat kPanelKeyTrailing = 10.0;
 constexpr CGFloat kPanelKeyRadius = 4.0;
+// The space on each side of a label wider than a digit.
+constexpr CGFloat kPanelKeyLabelPadding = 4.0;
 
 // The key grows and shrinks with the display size, as the text beside it does.
 CGFloat PanelKeySize(CGFloat scale) { return std::round(kPanelKeySize * scale); }
+
+NSAttributedString *PanelKeyLabel(const std::string &key,
+                                  const mozc::renderer::RendererStyle &style, NSColor *ink) {
+  const CGFloat scale = MacViewUtil::PanelScale(style);
+  const CGFloat fontSize = std::max<CGFloat>(std::min<CGFloat>(9.0, 9.0 * scale),
+                                             style.description_style().font_size() * 0.8);
+  return [[NSAttributedString alloc]
+      initWithString:[NSString stringWithUTF8String:key.c_str()]
+          attributes:@{
+            NSFontAttributeName : [NSFont monospacedDigitSystemFontOfSize:fontSize
+                                                                   weight:NSFontWeightMedium],
+            NSForegroundColorAttributeName : ink
+          }];
+}
+
+// A digit's key is square. A longer label widens it.
+CGFloat PanelKeyWidth(NSAttributedString *label, CGFloat scale) {
+  const CGFloat square = PanelKeySize(scale);
+  if (label.length <= 1) return square;
+  return std::max(square, std::ceil(label.size.width + 2 * kPanelKeyLabelPadding * scale));
+}
 
 // The line height of the system font at the size of |style|.
 CGFloat SystemLineHeight(const mozc::renderer::RendererStyle::TextStyle &style) {
@@ -491,7 +514,7 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
   // Cache of attributed strings which is allocated at updateLayout.
   NSArray *candidateStringsCache_;
 
-  // Panel look: the number key of each row, drawn as a small key at the
+  // Panel look: the key of each row (its number, or Tab), drawn as a small key at the
   // right end of the row ("" for none).
   std::vector<std::string> panelKeys_;
 
@@ -773,7 +796,9 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
     if (panelLook_ && !panelKeys_.back().empty()) {
       // Room for the key after the note.
       const CGFloat scale = MacViewUtil::PanelScale(style_);
-      descriptionSize.width += std::round(kPanelKeyGap * scale) + PanelKeySize(scale) +
+      const CGFloat keyWidth =
+          PanelKeyWidth(PanelKeyLabel(panelKeys_.back(), style_, NSColor.textColor), scale);
+      descriptionSize.width += std::round(kPanelKeyGap * scale) + keyWidth +
                                std::round(kPanelKeyTrailing * scale);
     }
     if (descriptionSize.width > 0) {
@@ -985,8 +1010,13 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
   for (int i = 0; i < candidate_window_.candidate_size(); ++i) {
     const CandidateWindow::Candidate &candidate = candidate_window_.candidate(i);
 
+    // The suggestions while typing carry Tab, which only the panel shows.
+    const std::string key =
+        mozc::renderer::mac::IsPassiveSuggestionCandidateWindow(candidate_window_)
+            ? ""
+            : candidate.annotation().shortcut();
     const NSAttributedString *shortcut = MacViewUtil::ToNSAttributedString(
-        (candidate.pinned() ? "固" : candidate.annotation().shortcut()),
+        candidate.pinned() ? "固" : key,
         style_.shortcut_style());
 
     std::string value = candidate.value();
@@ -1445,19 +1475,21 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
   }
 }
 
-// The number key of a panel row: a small rounded key in the gray of the
+// The key of a panel row: a small rounded key in the gray of the
 // notes, a little darker on the selected row.
 - (void)drawPanelKey:(const std::string &)key row:(int)row {
   const NSRect rowRect = MacViewUtil::ToNSRect(tableLayout_.GetRowRect(row));
   const CGFloat scale = MacViewUtil::PanelScale(style_);
   const CGFloat keySize = PanelKeySize(scale);
-  const NSRect cap = NSMakeRect(NSMaxX(rowRect) - std::round(kPanelKeyTrailing * scale) - keySize,
-                                std::round(NSMidY(rowRect) - keySize / 2), keySize, keySize);
   NSColor *ink = MacViewUtil::ToNSColor(style_.description_style().foreground_color());
   if (row == focusedRow_) {
     ink = [MacViewUtil::ToNSColor(style_.candidate_style().foreground_color())
         colorWithAlphaComponent:0.7];
   }
+  NSAttributedString *label = PanelKeyLabel(key, style_, ink);
+  const CGFloat keyWidth = PanelKeyWidth(label, scale);
+  const NSRect cap = NSMakeRect(NSMaxX(rowRect) - std::round(kPanelKeyTrailing * scale) - keyWidth,
+                                std::round(NSMidY(rowRect) - keySize / 2), keyWidth, keySize);
   NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(cap, 0.5, 0.5)
                                                        xRadius:kPanelKeyRadius * scale
                                                        yRadius:kPanelKeyRadius * scale];
@@ -1466,16 +1498,6 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
   [[ink colorWithAlphaComponent:0.45] setStroke];
   [path setLineWidth:1.0];
   [path stroke];
-  const CGFloat fontSize =
-      std::max<CGFloat>(std::min<CGFloat>(9.0, 9.0 * scale),
-                        style_.description_style().font_size() * 0.8);
-  NSAttributedString *label = [[NSAttributedString alloc]
-      initWithString:[NSString stringWithUTF8String:key.c_str()]
-          attributes:@{
-            NSFontAttributeName : [NSFont monospacedDigitSystemFontOfSize:fontSize
-                                                                   weight:NSFontWeightMedium],
-            NSForegroundColorAttributeName : ink
-          }];
   const NSSize size = label.size;
   [label drawAtPoint:NSMakePoint(NSMidX(cap) - size.width / 2, NSMidY(cap) - size.height / 2)];
 }

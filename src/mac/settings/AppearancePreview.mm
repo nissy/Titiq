@@ -58,6 +58,7 @@ commands::CandidateWindow TypingList(const config::Config &config) {
     row->set_index(i);
     row->set_id(i);
     row->set_value(values[i]);
+    if (i == 0) row->mutable_annotation()->set_shortcut("tab");
   }
   return list;
 }
