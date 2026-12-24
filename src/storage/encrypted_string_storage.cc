@@ -171,7 +171,7 @@ bool EncryptedStringStorage::Erase() {
   for (const std::string& path :
        {filename_, TemporaryFilePath(filename_), BrokenFilePath(filename_),
         BrokenFilePath(PasswordManager::GetFileName())}) {
-    if (absl::Status s = FileUtil::UnlinkIfExists(path); !s.ok()) {
+    if (absl::Status s = RemoveStoredFile(path); !s.ok()) {
       LOG(ERROR) << s;
       erased = false;
     }
@@ -185,7 +185,7 @@ bool EncryptedStringStorage::EraseBroken() {
   for (const std::string& path :
        {BrokenFilePath(filename_),
         BrokenFilePath(PasswordManager::GetFileName())}) {
-    if (absl::Status s = FileUtil::UnlinkIfExists(path); !s.ok()) {
+    if (absl::Status s = RemoveStoredFile(path); !s.ok()) {
       LOG(ERROR) << s;
       erased = false;
     }

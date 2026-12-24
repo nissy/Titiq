@@ -95,7 +95,10 @@ class TestRewriter : public RewriterInterface {
     return return_value_;
   }
 
-  void Clear() override { buffer_->append(name_ + ".Clear();"); }
+  bool Clear() override {
+    buffer_->append(name_ + ".Clear();");
+    return true;
+  }
 
  private:
   std::string* buffer_;

@@ -48,6 +48,7 @@
 #include "rewriter/rewriter_interface.h"
 #include "storage/lru_cache.h"
 #include "storage/lru_storage.h"
+#include "storage/lru_storage_file.h"
 
 namespace mozc {
 
@@ -55,6 +56,7 @@ class UserSegmentHistoryRewriter : public RewriterInterface {
  public:
   UserSegmentHistoryRewriter(const dictionary::PosMatcher& pos_matcher,
                              const dictionary::PosGroup& pos_group);
+  ~UserSegmentHistoryRewriter() override;
 
   bool Rewrite(const ConversionRequest& request,
                Segments* segments) const override;
@@ -67,13 +69,14 @@ class UserSegmentHistoryRewriter : public RewriterInterface {
       const ConversionRequest& request, const Segments& committed_segments,
       const Segments* suggestion_learning_segments) override;
   bool Sync() override;
-  void Clear() override;
+  bool Clear() override;
   bool HasLearningRevert(uint64_t revert_id) const override;
   void Revert(const Segments& segments, bool revert_all = false) override;
   void EndLearningContext(uint64_t owner) const override;
   void DiscardRevert(const Segments& segments) override;
   bool ClearHistoryEntry(const Segments& segments, size_t segment_index,
                          int candidate_index) override;
+  void TakeOver(RewriterInterface& previous) override;
 
  private:
   friend class UserSegmentHistoryRewriterTestPeer;
@@ -115,7 +118,22 @@ class UserSegmentHistoryRewriter : public RewriterInterface {
     std::string committed_value;
   };
 
-  void OpenStorage();
+  // A record that the user deleted while there was a file that could not be
+  // read.
+  struct Deletion {
+    std::string key;
+    // Deletes the record of the key only if it is this one, unless empty.
+    std::string record;
+    // Whether it is deleted from `storage_`, which leaves ".merge_pending".
+    bool in_storage = false;
+    bool operator==(const Deletion&) const = default;
+  };
+
+  // Before the first lookup of learning.
+  void PrepareStorage();
+  void RememberDeletion(absl::string_view key, absl::string_view record);
+  void RemoveDeleted(storage::LruStorage& storage) const;
+  void FinishDeletions();
 
   static Segments MakeLearningSegmentsFromInnerSegments(
       const ConversionRequest& request, const Segments& segments);
@@ -155,7 +173,9 @@ class UserSegmentHistoryRewriter : public RewriterInterface {
   // Returns true if deletion succeeded.
   bool DeleteEntry(absl::string_view key);
 
-  std::unique_ptr<storage::LruStorage> storage_;
+  storage::LruStorageFile file_;
+  storage::LruStorage* storage_;  // Of `file_`.
+  std::vector<Deletion> deletions_;
   const dictionary::PosMatcher* pos_matcher_;
   const dictionary::PosGroup* pos_group_;
 

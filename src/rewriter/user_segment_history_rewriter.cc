@@ -44,13 +44,11 @@
 #include "absl/container/btree_set.h"
 #include "absl/log/check.h"
 #include "absl/log/log.h"
-#include "absl/status/status.h"
 #include "absl/strings/match.h"
 #include "absl/strings/str_join.h"
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
 #include "base/config_file_stream.h"
-#include "base/file_util.h"
 #include "base/hash.h"
 #include "base/strings/japanese.h"
 #include "base/util.h"
@@ -464,15 +462,22 @@ bool UserSegmentHistoryRewriter::SortCandidates(
 
 UserSegmentHistoryRewriter::UserSegmentHistoryRewriter(
     const PosMatcher& pos_matcher, const PosGroup& pos_group)
-    : storage_(std::make_unique<LruStorage>()),
+    : file_(ConfigFileStream::GetFileName(kFileName),
+            {.value_size = kValueSize, .size = kLruSize, .seed = kSeedValue},
+            /*has_pending=*/true),
+      storage_(&file_.storage()),
       pos_matcher_(&pos_matcher),
       pos_group_(&pos_group),
       revert_cache_(kRevertCacheSize),
       pending_reverts_(kRevertCacheSize) {
-  OpenStorage();
-
   CHECK_EQ(sizeof(uint32_t), sizeof(FeatureValue));
   CHECK_EQ(sizeof(uint32_t), sizeof(KeyTriggerValue));
+}
+
+UserSegmentHistoryRewriter::~UserSegmentHistoryRewriter() {
+  if (deletions_.empty()) return;
+  file_.PrepareAtTheEnd(
+      [this](LruStorage& storage) { RemoveDeleted(storage); });
 }
 
 UserSegmentHistoryRewriter::Score UserSegmentHistoryRewriter::GetScore(
@@ -683,11 +688,6 @@ bool UserSegmentHistoryRewriter::IsAvailable(const ConversionRequest& request,
     return false;
   }
 
-  if (!storage_->IsOpen()) {
-    MOZC_VLOG(2) << "storage is not open";
-    return false;
-  }
-
   // check that all segments have candidate
   for (const Segment& segment : segments) {
     if (segment.candidates_size() == 0) {
@@ -792,6 +792,11 @@ void UserSegmentHistoryRewriter::Finish(const ConversionRequest& request,
   // A new commit must never be followed by an older Undo's deferred delete.
   // This also protects paths that do not run the optional suggestion probe.
   MaybeApplyPendingRevert(request);
+  PrepareStorage();
+  if (!storage_->IsOpen()) {
+    MOZC_VLOG(2) << "storage is not open";
+    return;
+  }
 
   const Segments target_segments =
       UseInnerSegments(request)
@@ -834,24 +839,56 @@ void UserSegmentHistoryRewriter::Finish(const ConversionRequest& request,
 
 bool UserSegmentHistoryRewriter::Sync() { return true; }
 
-void UserSegmentHistoryRewriter::OpenStorage() {
-  const std::string filename = ConfigFileStream::GetFileName(kFileName);
-  if (!storage_->OpenOrCreate(filename.c_str(), kValueSize, kLruSize,
-                              kSeedValue)) {
-    LOG(WARNING) << "cannot initialize UserSegmentHistoryRewriter";
-    return;
+void UserSegmentHistoryRewriter::PrepareStorage() {
+  if (file_.Prepare([this](LruStorage& storage) { RemoveDeleted(storage); })) {
+    // Undo would put back the records as they were before the file was read.
+    revert_cache_.Clear();
+    pending_reverts_.Clear();
   }
+  FinishDeletions();
+}
 
-  constexpr char kFileSuffix[] = ".merge_pending";
-  const std::string merge_pending_file = filename + kFileSuffix;
+void UserSegmentHistoryRewriter::RememberDeletion(absl::string_view key,
+                                                  absl::string_view record) {
+  if (key.empty() || !file_.HasUnreadFile()) return;
+  Deletion deletion = {.key = std::string(key),
+                       .record = std::string(record),
+                       .in_storage = storage_->IsOpen()};
+  if (absl::c_linear_search(deletions_, deletion)) return;
+  deletions_.push_back(std::move(deletion));
+}
 
-  // merge pending file does not always exist.
-  if (absl::Status s = FileUtil::FileExists(merge_pending_file); s.ok()) {
-    storage_->Merge(merge_pending_file.c_str());
-    FileUtil::UnlinkOrLogError(merge_pending_file);
-  } else if (!absl::IsNotFound(s)) {
-    LOG(ERROR) << "Cannot check if " << merge_pending_file << " exists: " << s;
+void UserSegmentHistoryRewriter::RemoveDeleted(LruStorage& storage) const {
+  for (const Deletion& deletion : deletions_) {
+    // The user may have chosen it again since then.
+    if (deletion.in_storage && &storage == storage_) continue;
+    if (deletion.record.empty() ||
+        storage.LookupAsString(deletion.key) == deletion.record) {
+      storage.Delete(deletion.key);
+    }
   }
+}
+
+void UserSegmentHistoryRewriter::FinishDeletions() {
+  if (!file_.HasUnreadFile()) {
+    deletions_.clear();
+  } else if (storage_->IsOpen()) {
+    for (Deletion& deletion : deletions_) deletion.in_storage = true;
+  }
+}
+
+void UserSegmentHistoryRewriter::TakeOver(RewriterInterface& previous) {
+  auto* other = dynamic_cast<UserSegmentHistoryRewriter*>(&previous);
+  if (other == nullptr) return;
+  file_.TakeOver(other->file_);
+  deletions_ = std::exchange(other->deletions_, {});
+  if (deletions_.empty()) return;
+  // This one may have read the files already, all of what was left.
+  if (!file_.HasUnreadFile()) {
+    for (Deletion& deletion : deletions_) deletion.in_storage = false;
+  }
+  if (storage_->IsOpen()) RemoveDeleted(*storage_);
+  FinishDeletions();
 }
 
 bool UserSegmentHistoryRewriter::ShouldRewrite(
@@ -932,7 +969,7 @@ bool UserSegmentHistoryRewriter::Rewrite(const ConversionRequest& request,
     }
   }
 
-  if (!IsAvailable(request, *segments)) {
+  if (!IsAvailable(request, *segments) || !storage_->IsOpen()) {
     return false;
   }
 
@@ -1070,11 +1107,12 @@ bool UserSegmentHistoryRewriter::Rewrite(const ConversionRequest& request,
   return modified;
 }
 
-void UserSegmentHistoryRewriter::Clear() {
+bool UserSegmentHistoryRewriter::Clear() {
   revert_cache_.Clear();
   pending_reverts_.Clear();
   MOZC_VLOG(1) << "Clearing user segment data";
-  storage_->Clear();
+  deletions_.clear();
+  return file_.Erase();
 }
 
 bool UserSegmentHistoryRewriter::HasLearningRevert(uint64_t revert_id) const {
@@ -1173,6 +1211,7 @@ bool UserSegmentHistoryRewriter::ClearHistoryEntry(const Segments& segments,
     const auto choice = fkey.ChoiceKey(candidate_index, nullptr, kind);
     if (choice.empty()) continue;
     const auto record = ChoiceRecord(value);
+    RememberDeletion(choice, record);
     if (storage_->LookupAsString(choice) == record)
       result |= DeleteEntry(choice);
     const auto forget = [&](PendingRevert& undo) {
@@ -1185,15 +1224,16 @@ bool UserSegmentHistoryRewriter::ClearHistoryEntry(const Segments& segments,
     for (auto& commit : revert_cache_) forget(commit.value);
     for (auto& pending : pending_reverts_) forget(pending.value);
   }
-  result |= DeleteEntry(fkey.LeftRight(key, value));
-  result |= DeleteEntry(fkey.LeftLeft(key, value));
-  result |= DeleteEntry(fkey.RightRight(key, value));
-  result |= DeleteEntry(fkey.Left(key, value));
-  result |= DeleteEntry(fkey.Right(key, value));
-  result |= DeleteEntry(fkey.LeftNumber(key, value));
-  result |= DeleteEntry(fkey.RightNumber(key, value));
-  result |= DeleteEntry(fkey.Single(key, value));
-  result |= DeleteEntry(fkey.Current(key, value));
+  for (const std::string& feature :
+       {fkey.LeftRight(key, value), fkey.LeftLeft(key, value),
+        fkey.RightRight(key, value), fkey.Left(key, value),
+        fkey.Right(key, value), fkey.LeftNumber(key, value),
+        fkey.RightNumber(key, value), fkey.Single(key, value),
+        fkey.Current(key, value)}) {
+    RememberDeletion(feature, /*record=*/"");
+    result |= DeleteEntry(feature);
+  }
+  file_.RequestCheck();
   return result;
 }
 

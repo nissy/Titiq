@@ -56,6 +56,9 @@ std::string TemporaryFilePath(absl::string_view path);
 // Renames a broken file to BrokenFilePath(). Fails without changing `path`.
 absl::Status MoveBrokenFileAside(const std::string& path);
 
+// Fails also when the file may exist in a folder that is not there now.
+absl::Status RemoveStoredFile(const std::string& path);
+
 // Decides what a stored file is from consecutive readings.
 class StoredFileJudge {
  public:

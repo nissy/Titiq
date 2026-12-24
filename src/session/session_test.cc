@@ -67,6 +67,7 @@
 #include "composer/composer.h"
 #include "composer/key_parser.h"
 #include "composer/table.h"
+#include "config/character_form_manager.h"
 #include "config/config_handler.h"
 #include "converter/attribute.h"
 #include "converter/candidate.h"
@@ -119,6 +120,18 @@ class UserHistoryStorageTestPeer {
 namespace mozc {
 
 namespace session {
+
+// All tests share the manager, so its file must not be in the folder of one of
+// them: a file in a folder that is gone cannot be cleared.
+class CharacterFormHistoryEnvironment : public ::testing::Environment {
+ public:
+  void SetUp() override {
+    config::CharacterFormManager::GetCharacterFormManager();
+  }
+};
+
+::testing::Environment* const kCharacterFormHistoryEnvironment =
+    ::testing::AddGlobalTestEnvironment(new CharacterFormHistoryEnvironment);
 
 class SessionTestPeer : testing::TestPeer<Session> {
  public:

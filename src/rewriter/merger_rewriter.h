@@ -198,9 +198,19 @@ class MergerRewriter : public RewriterInterface {
   }
 
   // Clears internal data
-  void Clear() override {
+  bool Clear() override {
+    bool cleared = true;
     for (const std::unique_ptr<RewriterInterface>& rewriter : rewriters_) {
-      rewriter->Clear();
+      cleared &= rewriter->Clear();
+    }
+    return cleared;
+  }
+
+  void TakeOver(RewriterInterface& previous) override {
+    auto* merger = dynamic_cast<MergerRewriter*>(&previous);
+    if (merger == nullptr) return;
+    for (const auto& rewriter : rewriters_) {
+      for (const auto& other : merger->rewriters_) rewriter->TakeOver(*other);
     }
   }
 

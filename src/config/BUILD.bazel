@@ -235,6 +235,7 @@ mozc_cc_library(
         "//base/strings:unicode",
         "//protocol:config_cc_proto",
         "//storage:lru_storage",
+        "//storage:lru_storage_file",
         "@com_google_absl//absl/base:no_destructor",
         "@com_google_absl//absl/container:flat_hash_map",
         "@com_google_absl//absl/log",

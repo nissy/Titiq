@@ -111,7 +111,8 @@ class CharacterFormManager {
   std::optional<const NumberFormStyle> GetLastNumberStyle() const;
 
   // Clears history data. This method does not clear config data.
-  void ClearHistory();
+  // Returns false if some of it could not be removed.
+  bool ClearHistory();
 
   // Clears internal rules.
   void Clear();
@@ -139,6 +140,9 @@ class CharacterFormManager {
   static CharacterFormManager* GetCharacterFormManager();
 
  private:
+  // Before the first lookup of learning.
+  void PrepareToLearn();
+
   class Data;
 
   friend class absl::NoDestructor<CharacterFormManager>;

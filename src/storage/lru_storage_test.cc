@@ -107,6 +107,12 @@ void RunTest(LruStorage* storage, uint32_t size) {
   }
 }
 
+bool CreateAndOpen(LruStorage& storage, const std::string& path,
+                   size_t value_size = 4, size_t size = 10) {
+  return LruStorage::CreateStorageFile(path.c_str(), value_size, size, kSeed) &&
+         storage.Open(path.c_str());
+}
+
 std::vector<std::string> GetValuesInStorageOrder(const LruStorage& storage) {
   std::vector<std::string> ret;
   for (size_t i = 0; i < storage.used_size(); ++i) {
@@ -326,7 +332,7 @@ TEST_F(LruStorageTest, InvalidFileOpenTest) {
 void ExpectClosed(LruStorage& storage) {
   TempFile file(testing::MakeTempFileOrDie());
   LruStorage open;
-  ASSERT_TRUE(open.OpenOrCreate(file.path().c_str(), 4, 10, kSeed));
+  ASSERT_TRUE(CreateAndOpen(open, file.path()));
   ASSERT_TRUE(open.Insert("open", "aaaa"));
   const LruStorage never_opened;
 
@@ -337,6 +343,7 @@ void ExpectClosed(LruStorage& storage) {
   EXPECT_EQ(storage.Lookup("test"), nullptr);
   EXPECT_FALSE(storage.Touch("test"));
   EXPECT_TRUE(storage.Delete("test"));
+  EXPECT_FALSE(storage.Clear());
   EXPECT_EQ(storage.DeleteElementsBefore(1), 0);
   EXPECT_FALSE(storage.Merge(open));
   EXPECT_FALSE(open.Merge(storage));
@@ -371,7 +378,7 @@ TEST_F(LruStorageTest, ClosedByABrokenFile) {
       ASSERT_OK(FileUtil::SetContents(broken.path(), contents));
       LruStorage storage;
       if (was_open) {
-        ASSERT_TRUE(storage.OpenOrCreate(good.path().c_str(), 4, 10, kSeed));
+        ASSERT_TRUE(CreateAndOpen(storage, good.path()));
         ASSERT_TRUE(storage.Insert("before", "aaaa"));
       }
       EXPECT_FALSE(storage.Open(broken.path().c_str()));
@@ -383,25 +390,8 @@ TEST_F(LruStorageTest, ClosedByABrokenFile) {
 TEST_F(LruStorageTest, ClosedByAFileThatCannotBeOpened) {
   TempFile good(testing::MakeTempFileOrDie());
   LruStorage storage;
-  ASSERT_TRUE(storage.OpenOrCreate(good.path().c_str(), 4, 10, kSeed));
+  ASSERT_TRUE(CreateAndOpen(storage, good.path()));
   EXPECT_FALSE(storage.Open((good.path() + ".missing").c_str()));
-  ExpectClosed(storage);
-}
-
-TEST_F(LruStorageTest, ClosedWhenANewFileCannotBeCreated) {
-  TempFile good(testing::MakeTempFileOrDie());
-  LruStorage storage;
-  ASSERT_TRUE(storage.OpenOrCreate(good.path().c_str(), 4, 10, kSeed));
-  const std::string path = good.path() + ".missing/storage.db";
-  EXPECT_FALSE(storage.OpenOrCreate(path.c_str(), 4, 10, kSeed));
-  ExpectClosed(storage);
-}
-
-TEST_F(LruStorageTest, ClosedWhenAnotherFormatCannotBeCreated) {
-  TempFile file(testing::MakeTempFileOrDie());
-  LruStorage storage;
-  ASSERT_TRUE(storage.OpenOrCreate(file.path().c_str(), 4, 10, kSeed));
-  EXPECT_FALSE(storage.OpenOrCreate(file.path().c_str(), 3, 10, kSeed));
   ExpectClosed(storage);
 }
 
@@ -412,8 +402,8 @@ TEST_F(LruStorageTest, ClosedWhenItCannotReadItsOwnFileAgain) {
     TempFile other_file(testing::MakeTempFileOrDie());
     LruStorage storage;
     LruStorage other;
-    ASSERT_TRUE(storage.OpenOrCreate(file.path().c_str(), 4, 10, kSeed));
-    ASSERT_TRUE(other.OpenOrCreate(other_file.path().c_str(), 4, 10, kSeed));
+    ASSERT_TRUE(CreateAndOpen(storage, file.path()));
+    ASSERT_TRUE(CreateAndOpen(other, other_file.path()));
     ASSERT_TRUE(storage.Insert("before", "aaaa"));
     {
       // In place: the file stays mapped.
@@ -433,8 +423,8 @@ TEST_F(LruStorageTest, TakesItemsAfterClearAndMerge) {
   TempFile other_file(testing::MakeTempFileOrDie());
   LruStorage storage;
   LruStorage other;
-  ASSERT_TRUE(storage.OpenOrCreate(file.path().c_str(), 4, 10, kSeed));
-  ASSERT_TRUE(other.OpenOrCreate(other_file.path().c_str(), 4, 10, kSeed));
+  ASSERT_TRUE(CreateAndOpen(storage, file.path()));
+  ASSERT_TRUE(CreateAndOpen(other, other_file.path()));
   ASSERT_TRUE(storage.Insert("before", "aaaa"));
   EXPECT_TRUE(storage.Clear());
   EXPECT_EQ(storage.Lookup("before"), nullptr);
@@ -447,28 +437,6 @@ TEST_F(LruStorageTest, TakesItemsAfterClearAndMerge) {
   EXPECT_EQ(storage.LookupAsString("merged"), "dddd");
 }
 
-TEST_F(LruStorageTest, OpenOrCreateTest) {
-  TempFile file(testing::MakeTempFileOrDie());
-  ASSERT_OK(FileUtil::SetContents(file.path(), "test"));
-
-  {
-    LruStorage storage;
-    EXPECT_FALSE(storage.Open(file.path().c_str()))
-        << "Corrupted file should be detected as an error.";
-  }
-
-  {
-    LruStorage storage;
-    EXPECT_TRUE(storage.OpenOrCreate(file.path().c_str(), 4, 10, kSeed))
-        << "Corrupted file should be replaced with new one.";
-    uint32_t v = 823;
-    storage.Insert("test", reinterpret_cast<const char*>(&v));
-    const uint32_t* result =
-        reinterpret_cast<const uint32_t*>(storage.Lookup("test"));
-    CHECK_EQ(v, *result);
-  }
-}
-
 TEST_F(LruStorageTest, Delete) {
   ScopedClockMock clock(absl::FromUnixSeconds(1));
   clock->AutoAdvance(absl::Seconds(1));
@@ -477,8 +445,7 @@ TEST_F(LruStorageTest, Delete) {
   constexpr size_t kNumElements = 4;
   LruStorage storage;
   TempFile file(testing::MakeTempFileOrDie());
-  ASSERT_TRUE(storage.OpenOrCreate(file.path().c_str(), kValueSize,
-                                   kNumElements, kSeed));
+  ASSERT_TRUE(CreateAndOpen(storage, file.path(), kValueSize, kNumElements));
 
   EXPECT_TRUE(storage.Delete("nothing to delete"));
 
@@ -566,10 +533,9 @@ TEST_F(LruStorageTest, DeleteElementsBefore) {
   constexpr size_t kNumElements = 4;
   LruStorage storage;
   TempFile file(testing::MakeTempFileOrDie());
-  ASSERT_TRUE(storage.OpenOrCreate(file.path().c_str(), kValueSize,
-                                   kNumElements, kSeed));
+  ASSERT_TRUE(CreateAndOpen(storage, file.path(), kValueSize, kNumElements));
 
-  // Auto advance clock after opening the file; otherwise OpenOrCreate()
+  // Auto advance clock after opening the file; otherwise opening it
   // advances the clock.
   clock->AutoAdvance(absl::Seconds(1));
 

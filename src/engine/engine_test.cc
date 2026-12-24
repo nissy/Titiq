@@ -515,6 +515,30 @@ TEST_F(ReplaceModulesTest, KeepsWhatWasLearnedWhileTheFileCannotBeRead) {
   EXPECT_TRUE(Saved("あたらしい", "新しい"));
 }
 
+#ifdef __APPLE__
+// The history of segments is opened again for the new modules.
+TEST_F(ReplaceModulesTest, ClearedSegmentHistoryDoesNotComeBack) {
+  const std::string path = ConfigFileStream::GetFileName("user://segment.db");
+  engine_.reset();
+  ASSERT_OK_AND_ASSIGN(const std::string empty, FileUtil::GetContents(path));
+  std::string learned = empty;
+  // The first item: a fingerprint, the time of use and the value.
+  ASSERT_GT(learned.size(), 28);
+  learned.replace(12, 16, std::string(16, '\1'));
+  ASSERT_OK(FileUtil::SetContents(path, learned));
+
+  ASSERT_EQ(::chmod(path.c_str(), 0), 0);
+  engine_ = Engine::CreateEngine(Build()).value();
+  ASSERT_EQ(::chmod(path.c_str(), 0600), 0);
+  ASSERT_EQ(::chflags(path.c_str(), UF_IMMUTABLE), 0);
+  EXPECT_FALSE(engine_->ClearUserHistory());
+  ASSERT_EQ(::chflags(path.c_str(), 0), 0);
+  EXPECT_EQ(FileUtil::GetContents(path).value_or(""), learned);
+  ASSERT_OK(engine_->ReloadModules(Build()));
+  EXPECT_EQ(FileUtil::GetContents(path).value_or(""), empty);
+}
+#endif  // __APPLE__
+
 TEST_F(ReplaceModulesTest, KeepsAChangeMadeAfterTheSnapshotOfASave) {
   std::unique_ptr<Modules> modules = Build();
   Learn("まえ", "前");

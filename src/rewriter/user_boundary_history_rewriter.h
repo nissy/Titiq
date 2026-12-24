@@ -35,7 +35,7 @@
 #include "converter/segments.h"
 #include "request/conversion_request.h"
 #include "rewriter/rewriter_interface.h"
-#include "storage/lru_storage.h"
+#include "storage/lru_storage_file.h"
 
 namespace mozc {
 
@@ -54,13 +54,13 @@ class UserBoundaryHistoryRewriter : public RewriterInterface {
   void Finish(const ConversionRequest& request,
               const Segments& segments) override;
   bool Sync() override;
-  void Clear() override;
+  bool Clear() override;
+  void TakeOver(RewriterInterface& previous) override;
 
  private:
-  void OpenStorage();
   bool Insert(const ConversionRequest& request, const Segments& segments);
 
-  storage::LruStorage storage_;
+  storage::LruStorageFile file_;
 };
 
 }  // namespace mozc

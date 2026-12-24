@@ -34,10 +34,10 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
-#include <ios>
 #include <iterator>
 #include <list>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -53,10 +53,9 @@
 #include "absl/time/time.h"
 #include "base/bits.h"
 #include "base/clock.h"
-#include "base/file_stream.h"
-#include "base/file_util.h"
 #include "base/hash.h"
 #include "base/mmap.h"
+#include "base/stored_file.h"
 #include "base/vlog.h"
 
 namespace mozc {
@@ -113,17 +112,6 @@ std::unique_ptr<LruStorage> LruStorage::Create(const char* filename) {
   return result;
 }
 
-std::unique_ptr<LruStorage> LruStorage::Create(const char* filename,
-                                               size_t value_size, size_t size,
-                                               uint32_t seed) {
-  auto result = std::make_unique<LruStorage>();
-  if (!result->OpenOrCreate(filename, value_size, size, seed)) {
-    LOG(ERROR) << "could not open LruStorage";
-    return nullptr;
-  }
-  return result;
-}
-
 bool LruStorage::CreateStorageFile(const char* filename, size_t value_size,
                                    size_t size, uint32_t seed) {
   if (value_size == 0 || value_size > kMaxValueSize) {
@@ -141,45 +129,28 @@ bool LruStorage::CreateStorageFile(const char* filename, size_t value_size,
     return false;
   }
 
-  OutputFileStream ofs(filename, std::ios::binary | std::ios::out);
-  if (!ofs) {
-    LOG(ERROR) << "cannot open " << filename;
+  const uint32_t header[] = {static_cast<uint32_t>(value_size),
+                             static_cast<uint32_t>(size), seed};
+  static_assert(sizeof(header) == kFileHeaderSize);
+  std::string contents(reinterpret_cast<const char*>(header), sizeof(header));
+  contents.resize(kFileHeaderSize + (kItemHeaderSize + value_size) * size);
+  if (absl::Status s = ReplaceStoredFile(filename, contents); !s.ok()) {
+    LOG(ERROR) << "cannot create " << filename << ": " << s;
     return false;
   }
-
-  const uint32_t value_size_uint32 = static_cast<uint32_t>(value_size);
-  const uint32_t size_uint32 = static_cast<uint32_t>(size);
-
-  ofs.write(reinterpret_cast<const char*>(&value_size_uint32),
-            sizeof(value_size_uint32));
-  ofs.write(reinterpret_cast<const char*>(&size_uint32), sizeof(size_uint32));
-  ofs.write(reinterpret_cast<const char*>(&seed), sizeof(seed));
-  std::vector<char> ary(value_size, '\0');
-  const uint32_t last_access_time = 0;
-  const uint64_t fp = 0;
-
-  for (size_t i = 0; i < size; ++i) {
-    ofs.write(reinterpret_cast<const char*>(&fp), sizeof(fp));
-    ofs.write(reinterpret_cast<const char*>(&last_access_time),
-              sizeof(last_access_time));
-    ofs.write(reinterpret_cast<const char*>(&ary[0]),
-              static_cast<std::streamsize>(ary.size() * sizeof(ary[0])));
-  }
-
   return true;
 }
 
 // Reopen file after initializing mapped page.
 bool LruStorage::Clear() {
-  // Don't need to clear the page if the lru list is empty
-  if (mmap_.empty() || lru_list_.empty()) {
-    return true;
-  }
-  const size_t offset = sizeof(value_size_) + sizeof(size_) + sizeof(seed_);
-  if (offset >= mmap_.size()) {  // should not happen
+  if (!IsOpen()) {
     return false;
   }
-  std::fill(mmap_.begin() + offset, mmap_.end(), 0);
+  // Don't need to clear the page if the lru list is empty
+  if (lru_list_.empty()) {
+    return true;
+  }
+  std::fill(begin_, end_, 0);
   lru_list_.clear();
   lru_map_.clear();
   return OpenMapped();
@@ -253,63 +224,6 @@ bool LruStorage::Merge(const LruStorage& storage) {
   return OpenMapped();
 }
 
-bool LruStorage::OpenOrCreate(const char* filename, size_t new_value_size,
-                              size_t new_size, uint32_t new_seed) {
-  Close();
-  if (absl::Status s = FileUtil::FileExists(filename); !s.ok()) {
-    // This is also an expected scenario. Let's create a new data file.
-    MOZC_VLOG(1) << filename << " does not exist. Creating a new one.";
-    if (!LruStorage::CreateStorageFile(filename, new_value_size, new_size,
-                                       new_seed)) {
-      LOG(ERROR) << "CreateStorageFile failed against " << filename;
-      return false;
-    }
-  }
-
-  if (!Open(filename)) {
-    LOG(ERROR) << "Failed to open the file or the data is corrupted. "
-                  "So try to recreate new file. filename: "
-               << filename;
-    // If the file exists but is corrupted, the following operation may
-    // may fix some problem. However, if the file was temporarily locked
-    // by some processes and now no longer locked, the following operation
-    // is likely to result in a simple permanent data loss.
-    // TODO(yukawa, team): Do not clear the data whenever we can open the
-    //     data file and the content is actually valid.
-    if (!LruStorage::CreateStorageFile(filename, new_value_size, new_size,
-                                       new_seed)) {
-      LOG(ERROR) << "CreateStorageFile failed";
-      return false;
-    }
-    if (!Open(filename)) {
-      LOG(ERROR) << "Open failed after CreateStorageFile. Give up...";
-      return false;
-    }
-  }
-
-  // File format has changed
-  if (new_value_size != value_size() || new_size != size()) {
-    Close();
-    if (!LruStorage::CreateStorageFile(filename, new_value_size, new_size,
-                                       new_seed)) {
-      LOG(ERROR) << "CreateStorageFile failed";
-      return false;
-    }
-    if (!Open(filename)) {
-      LOG(ERROR) << "Open failed after CreateStorageFile";
-      return false;
-    }
-  }
-
-  if (new_value_size != value_size() || new_size != size()) {
-    Close();
-    LOG(ERROR) << "file is broken";
-    return false;
-  }
-
-  return true;
-}
-
 bool LruStorage::Open(const char* filename) {
   Close();
   absl::StatusOr<Mmap> mmap = Mmap::Map(filename, Mmap::READ_WRITE);
@@ -333,38 +247,53 @@ bool LruStorage::OpenMapped() {
   return false;
 }
 
-bool LruStorage::ReadMapped() {
-  if (mmap_.size() < kFileHeaderSize) {
+std::optional<LruStorage::Format> LruStorage::ReadFormat(
+    absl::string_view contents) {
+  if (contents.size() < kFileHeaderSize) {
     LOG(ERROR) << "file size is too small";
-    return false;
+    return std::nullopt;
   }
 
-  begin_ = mmap_.begin();
-  end_ = mmap_.end();
+  const char* header = contents.data();
+  Format format;
+  format.value_size = LoadUnalignedAdvance<uint32_t>(header);
+  format.size = LoadUnalignedAdvance<uint32_t>(header);
+  format.seed = LoadUnalignedAdvance<uint32_t>(header);
 
-  value_size_ = LoadUnalignedAdvance<uint32_t>(begin_);
-  size_ = LoadUnalignedAdvance<uint32_t>(begin_);
-  seed_ = LoadUnalignedAdvance<uint32_t>(begin_);
-
-  if (value_size_ % 4 != 0) {
-    LOG(ERROR) << "value_size_ must be 4 byte alignment";
-    return false;
+  if (format.value_size % 4 != 0) {
+    LOG(ERROR) << "value_size must be 4 byte alignment";
+    return std::nullopt;
   }
 
-  if (size_ == 0 || size_ > kMaxLruSize) {
-    LOG(ERROR) << "LRU size is invalid: " << size_;
-    return false;
+  if (format.size == 0 || format.size > kMaxLruSize) {
+    LOG(ERROR) << "LRU size is invalid: " << format.size;
+    return std::nullopt;
   }
 
-  if (value_size_ == 0 || value_size_ > kMaxValueSize) {
-    LOG(ERROR) << "value_size is invalid: " << value_size_;
-    return false;
+  if (format.value_size == 0 || format.value_size > kMaxValueSize) {
+    LOG(ERROR) << "value_size is invalid: " << format.value_size;
+    return std::nullopt;
   }
 
-  if (mmap_.size() != kFileHeaderSize + item_size() * size_) {
+  if (contents.size() !=
+      kFileHeaderSize + (kItemHeaderSize + format.value_size) * format.size) {
     LOG(ERROR) << "LRU file is broken";
+    return std::nullopt;
+  }
+  return format;
+}
+
+bool LruStorage::ReadMapped() {
+  const std::optional<Format> format =
+      ReadFormat(absl::string_view(mmap_.begin(), mmap_.size()));
+  if (!format) {
     return false;
   }
+  value_size_ = format->value_size;
+  size_ = format->size;
+  seed_ = format->seed;
+  begin_ = mmap_.begin() + kFileHeaderSize;
+  end_ = mmap_.end();
 
   std::vector<char*> ary;
   for (char* begin = begin_; begin < end_; begin += item_size()) {

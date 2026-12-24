@@ -75,7 +75,7 @@ class VariantsRewriter : public RewriterInterface {
                Segments* segments) const override;
   void Finish(const ConversionRequest& request,
               const Segments& segments) override;
-  void Clear() override;
+  bool Clear() override;
 
   // Used by UserSegmentHistoryRewriter.
   // TODO(noriyukit): I'd be better to prepare some utility for rewriters.

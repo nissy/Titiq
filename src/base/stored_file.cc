@@ -174,6 +174,13 @@ absl::Status MoveBrokenFileAside(const std::string& path) {
   return absl::OkStatus();
 }
 
+absl::Status RemoveStoredFile(const std::string& path) {
+  if (::unlink(path.c_str()) == 0) return absl::OkStatus();
+  const int error = errno;
+  if (error == ENOENT && IsCertainlyMissing(path)) return absl::OkStatus();
+  return absl::ErrnoToStatus(error, absl::StrCat("cannot remove ", path));
+}
+
 StoredFileJudge::State StoredFileJudge::Judge(const FileReading& reading,
                                               bool valid) {
   const std::optional<Suspicion> previous = suspicion_;

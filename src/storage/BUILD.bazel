@@ -50,10 +50,10 @@ mozc_cc_library(
     deps = [
         "//base:bits",
         "//base:clock",
-        "//base:file_stream",
         "//base:file_util",
         "//base:hash",
         "//base:mmap",
+        "//base:stored_file",
         "//base:vlog",
         "@com_google_absl//absl/algorithm:container",
         "@com_google_absl//absl/base:nullability",
@@ -63,6 +63,49 @@ mozc_cc_library(
         "@com_google_absl//absl/log:check",
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/time",
+    ],
+)
+
+mozc_cc_library(
+    name = "lru_storage_file",
+    srcs = ["lru_storage_file.cc"],
+    hdrs = ["lru_storage_file.h"],
+    visibility = [
+        "//config:__pkg__",
+        "//rewriter:__pkg__",
+    ],
+    deps = [
+        ":lru_storage",
+        "//base:clock",
+        "//base:stored_file",
+        "//base:thread",
+        "@com_google_absl//absl/base:core_headers",
+        "@com_google_absl//absl/functional:function_ref",
+        "@com_google_absl//absl/log",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/synchronization",
+        "@com_google_absl//absl/time",
+    ],
+)
+
+mozc_cc_test(
+    name = "lru_storage_file_test",
+    size = "small",
+    srcs = ["lru_storage_file_test.cc"],
+    deps = [
+        ":lru_storage",
+        ":lru_storage_file",
+        "//base:clock",
+        "//base:clock_mock",
+        "//base:config_file_stream",
+        "//base:file_util",
+        "//base:stored_file",
+        "//testing:gunit_main",
+        "//testing:mozctest",
+        "//testing:test_peer",
         "@com_google_absl//absl/strings",
         "@com_google_absl//absl/time",
     ],
