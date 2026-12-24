@@ -1712,6 +1712,7 @@ void Session::FinishInput(commands::Command* command, InputHandling handling) {
     // Its selected text does not withdraw the restriction on the same edit.
     context_->mutable_client_context()->set_is_private_input(true);
   }
+  MarkPredictionKey(command->mutable_output());
 }
 
 bool Session::SendCommand(commands::Command* command) {
@@ -2833,6 +2834,15 @@ bool ChangesCharacterKind(keymap::ConversionState::Commands key_command) {
 }
 }  // namespace
 
+bool Session::ResolveCompositionBinding(
+    const commands::KeyEvent& binding_key,
+    keymap::CommandSequence* sequence) const {
+  const keymap::KeyMapManager& keymap = context_->GetKeyMapManager();
+  return context_->converter().CheckState(EngineConverterInterface::SUGGESTION)
+             ? keymap.GetCommandSequenceSuggestion(binding_key, sequence)
+             : keymap.GetCommandSequenceComposition(binding_key, sequence);
+}
+
 bool Session::SendKeyCompositionState(const commands::KeyEvent& binding_key,
                                       commands::Command* command,
                                       const bool toggle_hiragana_katakana) {
@@ -2840,17 +2850,7 @@ bool Session::SendKeyCompositionState(const commands::KeyEvent& binding_key,
     return ExecuteCommandSequence({HiraganaKatakanaToggleCommand()}, command);
   }
   keymap::CommandSequence command_sequence;
-  const keymap::KeyMapManager* keymap = &context_->GetKeyMapManager();
-  const bool has_visible_suggestion =
-      context_->converter().CheckState(EngineConverterInterface::SUGGESTION);
-  const bool result =
-      has_visible_suggestion
-          ? keymap->GetCommandSequenceSuggestion(binding_key,
-                                                 &command_sequence)
-          : keymap->GetCommandSequenceComposition(binding_key,
-                                                  &command_sequence);
-
-  if (!result) {
+  if (!ResolveCompositionBinding(binding_key, &command_sequence)) {
     return DoNothing(command);
   }
   return ExecuteCommandSequence(command_sequence, command);
@@ -8844,6 +8844,42 @@ void Session::MaybeUpdateCandidateActionFooter(
   footer->set_label(
       absl::StrCat(key_label,
                    deletable ? "で履歴削除" : "で候補非表示"));
+}
+
+bool Session::TabEntersPredictions() const {
+  if (!IsZenzAllowedForInput()) {
+    return false;  // PredictAndConvert() does nothing in such a field.
+  }
+  commands::KeyEvent tab;
+  tab.set_special_key(commands::KeyEvent::TAB);
+  if (context_->state() == ImeContext::COMPOSITION) {
+    keymap::CommandSequence sequence;
+    keymap::CompositionState::Commands command;
+    return ResolveCompositionBinding(tab, &sequence) && sequence.size() == 1 &&
+           context_->GetKeyMapManager().ResolveCompositionCommandName(
+               sequence.front(), &command) &&
+           command == keymap::CompositionState::PREDICT_AND_CONVERT;
+  }
+  if (context_->state() != ImeContext::CONVERSION) {
+    return false;
+  }
+  const ConversionBinding binding =
+      ResolveConversionBinding(tab, tab, /*toggle_hiragana_katakana=*/false);
+  return binding.sequence.size() == 1 &&
+         binding.first == keymap::ConversionState::PREDICT_AND_CONVERT;
+}
+
+void Session::MarkPredictionKey(commands::Output* output) const {
+  if (!output->has_candidate_window() ||
+      output->candidate_window().candidate_size() == 0 ||
+      !IsPassiveLiveSuggestionCandidateWindow(output->candidate_window()) ||
+      !TabEntersPredictions()) {
+    return;
+  }
+  output->mutable_candidate_window()
+      ->mutable_candidate(0)
+      ->mutable_annotation()
+      ->set_shortcut("tab");
 }
 
 void Session::OutputMode(commands::Command* command) const {

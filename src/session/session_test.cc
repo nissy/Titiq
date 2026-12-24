@@ -2650,6 +2650,132 @@ TEST_F(SessionTest, LiveConversionAttachesPassiveSuggestionCandidateWindow) {
   EXPECT_PREEDIT("阿", command);
 }
 
+// The first suggestion shows Tab while Tab enters the predictions, and only
+// then. Once a row is chosen, the rows have their numbers.
+TEST_F(SessionTest, FirstSuggestionShowsTabWhileTabEntersPredictions) {
+  struct Case {
+    absl::string_view name;
+    absl::string_view bindings;
+    bool with_live;
+    bool without_live;
+  };
+  constexpr Case kCases[] = {
+      {"default", "", true, true},
+      {"unbound",
+       "Composition\tSpace\tConvert\n"
+       "Conversion\tSpace\tConvertNext\n",
+       false, false},
+      {"commits",
+       "Composition\tTab\tCommit\n"
+       "Conversion\tTab\tCommit\n",
+       false, false},
+      {"commits after entering",
+       "Composition\tTab\tPredictAndConvert|Commit\n"
+       "Conversion\tTab\tPredictAndConvert|Commit\n",
+       false, false},
+      {"suggestions only",
+       "Composition\tTab\tCommit\n"
+       "Conversion\tTab\tCommit\n"
+       "Suggestion\tTab\tPredictAndConvert\n",
+       true, true},
+      {"not in live conversion",
+       "Composition\tTab\tPredictAndConvert\n"
+       "LiveConversion\tTab\tCommit\n",
+       false, true},
+  };
+  for (const Case& test : kCases) {
+    for (const bool live : {true, false}) {
+      SCOPED_TRACE(absl::StrCat(test.name, live ? " live" : " not live"));
+      MockEngine engine;
+      std::shared_ptr<MockConverter> converter =
+          CreateEngineConverterMock(&engine);
+      Session session(engine);
+      InitSessionToPrecomposition(&session);
+      config::Config config;
+      config::ConfigHandler::GetDefaultConfig(&config);
+      config.set_use_live_conversion(live);
+      config.set_live_conversion_min_key_length(1);
+      config.set_session_keymap(config::Config::MACOS);
+      if (!test.bindings.empty()) {
+        config.set_session_keymap(config::Config::CUSTOM);
+        config.set_custom_keymap_table(
+            absl::StrCat("status\tkey\tcommand\n", test.bindings));
+      }
+      session.SetConfig(config);
+      session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(config));
+
+      Segments conversion;
+      Segment* word = conversion.add_segment();
+      word->set_key("あ");
+      AddCandidate("あ", "亜", word);
+      Segments suggestions;
+      Segment* suggestion = suggestions.add_segment();
+      suggestion->set_key("あ");
+      AddCandidate("あ", "ありがとう", suggestion);
+      AddCandidate("あ", "ありがたい", suggestion);
+      EXPECT_CALL(*converter, StartConversion(_, _))
+          .WillRepeatedly(DoAll(SetArgPointee<1>(conversion), Return(true)));
+      EXPECT_CALL(*converter, StartPrediction(_, _))
+          .WillRepeatedly(DoAll(SetArgPointee<1>(suggestions), Return(true)));
+      EXPECT_CALL(*converter, StartPredictionWithPreviousSuggestion(_, _, _))
+          .WillRepeatedly(DoAll(SetArgPointee<2>(suggestions), Return(true)));
+      EXPECT_CALL(*converter, PrependCandidates(_, _, _))
+          .WillRepeatedly(SetArgPointee<2>(suggestions));
+
+      commands::Command command;
+      InsertCharacterString("あ", "a", &session, &command);
+      ASSERT_EQ(command.output().live_conversion(), live);
+      ASSERT_EQ(command.output().candidate_window().category(),
+                commands::SUGGESTION);
+      ASSERT_EQ(command.output().candidate_window().candidate_size(), 2);
+      const bool shown = live ? test.with_live : test.without_live;
+      EXPECT_EQ(command.output()
+                    .candidate_window()
+                    .candidate(0)
+                    .annotation()
+                    .shortcut(),
+                shown ? "tab" : "");
+      EXPECT_EQ(command.output()
+                    .candidate_window()
+                    .candidate(1)
+                    .annotation()
+                    .shortcut(),
+                "");
+      if (!shown) continue;
+
+      command.Clear();
+      ASSERT_TRUE(SendSpecialKey(commands::KeyEvent::TAB, &session, &command));
+      EXPECT_PREEDIT("ありがとう", command);
+      ASSERT_EQ(command.output().candidate_window().focused_index(), 0);
+      EXPECT_EQ(command.output()
+                    .candidate_window()
+                    .candidate(0)
+                    .annotation()
+                    .shortcut(),
+                "1");
+
+      if (!test.bindings.empty()) continue;
+      // The list opened with Space instead has its numbers, not Tab.
+      command.Clear();
+      ASSERT_TRUE(
+          SendSpecialKey(commands::KeyEvent::ESCAPE, &session, &command));
+      for (int i = 0; i < 2; ++i) {
+        command.Clear();
+        ASSERT_TRUE(
+            SendSpecialKey(commands::KeyEvent::SPACE, &session, &command));
+      }
+      ASSERT_EQ(command.output().candidate_window().category(),
+                commands::CONVERSION);
+      EXPECT_EQ(command.output()
+                    .candidate_window()
+                    .candidate(0)
+                    .annotation()
+                    .shortcut(),
+                "1");
+    }
+  }
+}
+
 TEST_F(SessionTest, LiveConversionSpaceConvertsTheTextNotThePredictions) {
   MockEngine engine;
   std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);

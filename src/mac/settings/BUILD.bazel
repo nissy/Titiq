@@ -263,13 +263,10 @@ swift_test(
 
 swift_test(
     name = "appearance_preview_test",
-    srcs = [
-        "AppearanceControls.swift",
-        "AppearancePage.swift",
-        "SettingsControls.swift",
-        "SettingsStore.swift",
-        "testing/AppearancePreviewTest.swift",
-    ],
+    srcs = glob(
+        ["*.swift"],
+        exclude = ["SettingsApp.swift"],
+    ) + ["testing/AppearancePreviewTest.swift"],
     tags = ["shows_windows"],
     target_compatible_with = ["@platforms//os:macos"],
     deps = [

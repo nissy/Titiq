@@ -112,6 +112,14 @@ kind of a segment in D selects it, so the next key uses E.
 | D · Live text | Open on the displayed text | Same as Space | Same as Space | Request predictions |
 | E / F · Conversion or prediction selected | Next | Next | Previous | Next |
 
+While suggestions are shown during typing, the first row has a small `tab`
+key at its right end if the current bindings let Tab enter the predictions.
+After selection, the rows show their number keys, if enabled, in that place.
+Conversion lists, vertical writing and a list outside the panel have no `tab`
+key. The example in the settings always shows it.
+See `FirstSuggestionShowsTabWhileTabEntersPredictions` in
+[session_test.cc](../src/session/session_test.cc).
+
 For [#57](https://github.com/nissy/Titiq/issues/57), both full-width and
 half-width katakana use the reading in a copy of the input. Displaying タベル
 still lets Tab find 食べる for たべる. The lookup cursor follows input chunks,
