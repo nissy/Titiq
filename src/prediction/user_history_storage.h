@@ -38,16 +38,20 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "absl/base/nullability.h"
+#include "absl/container/flat_hash_map.h"
 #include "absl/functional/function_ref.h"
 #include "absl/strings/string_view.h"
 #include "absl/synchronization/mutex.h"
 #include "absl/types/span.h"
 #include "base/thread.h"
 #include "converter/typing_correction_origin.h"
+#include "prediction/user_history_operation.h"
 #include "prediction/user_history_predictor.pb.h"
 #include "storage/encrypted_string_storage.h"
 #include "storage/lru_cache.h"
@@ -165,7 +169,58 @@ class UserHistoryStorage {
   void RevertTypingCorrection(const CorrectionChange& change,
                               uint32_t revert_id);
 
-  using EntrySnapshot = internal::Snapshot<Entry>;
+  // This field is serialized to user history storage.
+  enum EntryFlag : uint32_t {
+    ENTRY_FLAG_NONE = 0,
+    // Set when this entry was committed immediately after a number.
+    // This is the UserHistoryPredictor equivalent of the legacy
+    // UserSegmentHistoryRewriter "LN" (Left Number) feature.
+    ENTRY_FLAG_LEFT_NUMBER = 1 << 0,
+    // The committed candidate carries a hard NO_TOP ranking constraint.
+    ENTRY_FLAG_NO_TOP_RANK = 1 << 1,
+  };
+
+  // What one commit changed, so that it can be undone.
+  struct CommitReceipt {
+    std::optional<CorrectionChange> typing_correction;
+    // The preceding word, whose link to the commit is undone.
+    std::optional<Entry> history_entry;
+    // [key_begin, value_begin, entry before the commit].
+    std::vector<std::tuple<int32_t, int32_t, Entry>> entries;
+  };
+  // Serialized entries by fingerprint, to find what another field changed.
+  using EntryImages = absl::flat_hash_map<uint64_t, std::string>;
+
+  // Applies one part of a commit and adds what it changed to `receipt`.
+  // `correction_revision` marks the corrections this commit changes.
+  // Returns true if LearnInferredCorrection learned its entries.
+  bool Apply(const history_operation::CommitPart& part,
+             uint32_t correction_revision, CommitReceipt& receipt);
+
+  void Apply(const history_operation::AddWord& operation);
+  // Returns true if an entry or an N-gram link was removed.
+  bool Apply(const history_operation::DeleteWord& operation);
+  void Apply(const history_operation::DeleteUnusedWords& operation);
+
+  // Undoes a commit. An entry that no longer equals its image in `committed`
+  // was changed by another field and stays. Returns what was undone, with the
+  // entries as they were after the commit. `reverted` gets the images of the
+  // restored entries.
+  CommitReceipt RevertCommit(const CommitReceipt& receipt,
+                             const EntryImages& committed,
+                             uint32_t correction_revision,
+                             EntryImages& reverted);
+
+  // An entry that remains whole after a partial undo, or a part of one.
+  using RemainingEntry = std::variant<Entry, history_operation::AddCutWord>;
+  // Learns again what remains of an undone commit. Does nothing if an entry
+  // no longer equals its image in `reverted`: a deletion or a later choice in
+  // another field wins. A cut word that is already stored is counted only
+  // when nothing was registered since the commit.
+  void RelearnRemaining(absl::Span<const RemainingEntry> remaining,
+                        const EntryImages& reverted,
+                        uint64_t registration_generation);
+
   using ConstEntrySnapshot = internal::Snapshot<const Entry>;
   using UniqueLock = std::unique_lock<RecursiveMutex>;
 
@@ -209,9 +264,6 @@ class UserHistoryStorage {
   // `func` is the callback. When `func` returns false, stops the iteration.
   void ForEach(absl::FunctionRef<bool(uint64_t, const Entry&)> func) const;
 
-  //  Iterates the all entries in LRU order. Mutable entries are passed.
-  void ForEach(absl::FunctionRef<bool(uint64_t, Entry&)> func);
-
   // Returns true if `fp` exists in the storage.
   bool Contains(uint64_t fp) const { return static_cast<bool>(Lookup(fp)); }
 
@@ -222,22 +274,11 @@ class UserHistoryStorage {
     return registration_generation_;
   }
 
-  // Inserts or updates the entry associated with `fp`.
-  // Returns the inserted or updated entry. LRU order is updated.
-  EntrySnapshot Insert(uint64_t fp) const;
-
-  // Inserts new `entry` and update LRU order.
-  void Insert(Entry entry) const;
-
   // Lookup the immutable entry associated with `fp`.
   // LRU order is not updated.
   ConstEntrySnapshot Lookup(uint64_t fp) const;
 
-  // Lookup the mutable entry associated with `fp`.
-  // LRU order is not updated.
-  EntrySnapshot MutableLookup(uint64_t fp) const;
-
-  // Defines the wrapper of Contains/Lookup/MutableLookup that
+  // Defines the wrapper of Contains/Lookup that
   // accept arbitrary `args`. Fingerprint(args) must be defined.
 #define DEFINE_FP_WRAPPER(Method, RetType)                   \
   template <typename... Args>                                \
@@ -247,7 +288,6 @@ class UserHistoryStorage {
 
   DEFINE_FP_WRAPPER(Contains, bool);
   DEFINE_FP_WRAPPER(Lookup, ConstEntrySnapshot);
-  DEFINE_FP_WRAPPER(MutableLookup, EntrySnapshot);
 
 #undef DEFINE_FP_WRAPPER
 
@@ -270,9 +310,6 @@ class UserHistoryStorage {
       absl::FunctionRef<bool(uint64_t, const Entry&)> func,
       int size = -1) const;
 
-  // Erases `fps` from the storage.
-  void Erase(absl::Span<const uint64_t> fps) const;
-
   // Returns true if the storage is empty.
   bool IsEmpty() const;
 
@@ -286,6 +323,61 @@ class UserHistoryStorage {
       bool incomplete_romaji = false) const;  // Caller holds the lock.
 
   friend class UserHistoryStorageTestPeer;
+
+  // The storage is changed only by the operations above. All of the functions
+  // below that return or take an entry need the lock.
+
+  // Inserts or finds the entry associated with `fp`. LRU order is updated.
+  // The contents are those of an unrelated entry when `fp` is new.
+  Entry& Insert(uint64_t fp);
+
+  // Inserts new `entry` and update LRU order.
+  void Insert(Entry entry);
+
+  // Lookup the mutable entry associated with `fp`.
+  // LRU order is not updated.
+  Entry* absl_nullable MutableLookup(uint64_t fp);
+
+  // Erases `fps` from the storage.
+  void Erase(absl::Span<const uint64_t> fps);
+
+  bool ApplyPart(const history_operation::ConfirmStoredCorrection& part,
+                 uint32_t correction_revision, CommitReceipt& receipt);
+  bool ApplyPart(const history_operation::LearnInferredCorrection& part,
+                 uint32_t correction_revision, CommitReceipt& receipt);
+  bool ApplyPart(const history_operation::TouchCorrections& part,
+                 uint32_t correction_revision, CommitReceipt& receipt);
+  bool ApplyPart(const history_operation::LearnEntries& part,
+                 uint32_t correction_revision, CommitReceipt& receipt);
+  bool ApplyPart(const history_operation::RecordManualCorrection& part,
+                 uint32_t correction_revision, CommitReceipt& receipt);
+  bool ApplyPart(const history_operation::CountShown& part,
+                 uint32_t correction_revision, CommitReceipt& receipt);
+
+  void Learn(const history_operation::LearnedEntry& learned,
+             CommitReceipt& receipt);
+  void Link(const history_operation::PrecedingLink& link,
+            CommitReceipt& receipt);
+  void AddRemaining(const history_operation::AddCutWord& cut,
+                    bool count_existing);
+
+  // Inserts a new |fp| into |entry|.
+  // it makes a bigram connection from entry to next_entry.
+  static void InsertNextEntry(uint64_t fp, Entry& entry);
+  // Erases all the next_entries whose entry_fp field equals |fp|.
+  static void EraseNextEntries(uint64_t fp, Entry& entry);
+
+  // Recursively finds the N-gram history that produces |target_key| and
+  // |target_value| and removes the last link.
+  // Returns true if a link was removed.
+  bool RemoveNgramChain(absl::string_view target_key,
+                        absl::string_view target_value, Entry& entry);
+
+  // Removes entry when key/value are the prefix of entry with
+  // the inner boundary constraint. entry->removed() gets true when removed.
+  static bool RemoveEntryWithInnerSegment(absl::string_view key,
+                                          absl::string_view value,
+                                          Entry& entry);
 
   // The file is read once, when the storage is made. After that this object
   // has the latest history, and reading again would drop unsaved changes

@@ -46,7 +46,6 @@
 #include "absl/base/nullability.h"
 #include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
-#include "absl/functional/any_invocable.h"
 #include "absl/hash/hash.h"
 #include "absl/log/check.h"
 #include "absl/log/log.h"
@@ -54,7 +53,6 @@
 #include "absl/strings/escaping.h"
 #include "absl/strings/match.h"
 #include "absl/strings/str_cat.h"
-#include "absl/strings/str_join.h"
 #include "absl/strings/string_view.h"
 #include "absl/time/time.h"
 #include "absl/types/span.h"
@@ -92,9 +90,6 @@ constexpr size_t kMaxPrevValueTrial = 500;
 // Don't save key/value that are longer than kMaxStringLength to avoid memory
 // explosion. Matches the converter's max character length (1024 bytes).
 constexpr size_t kMaxStringLength = 1024;
-
-// Maximum size of next_entries
-constexpr size_t kMaxNextEntriesSize = 6;
 
 // Uses '\t' as a key/value delimiter
 constexpr absl::string_view kDelimiter = "\t";
@@ -427,198 +422,13 @@ bool UserHistoryPredictor::ClearAllHistory() {
 }
 
 bool UserHistoryPredictor::ClearUnusedHistory() {
-  std::vector<uint64_t> keys;
-
-  storage_.ForEach([&](uint64_t fp, const Entry& entry) {
-    if (entry.suggestion_freq() == 0) {
-      keys.push_back(fp);
-    }
-    return true;
-  });
-
-  storage_.Erase(keys);
+  storage_.Apply(history_operation::DeleteUnusedWords{});
   storage_.AsyncSave();
-
   return true;
-}
-
-// Erases all the next_entries whose entry_fp field equals |fp|.
-void UserHistoryPredictor::EraseNextEntries(uint64_t fp, Entry& entry) {
-  auto& next_fps = *entry.mutable_next_entry_fps();
-  auto new_end = std::remove(next_fps.begin(), next_fps.end(), fp);
-  next_fps.erase(new_end, next_fps.end());
-}
-
-// Recursively finds the Ngram history that produces |target_key| and
-// |target_value| and removes the last link. For example, if there exists a
-// chain like
-//    ("aaa", "AAA") -- ("bbb", "BBB") -- ("ccc", "CCC"),
-// and if target_key == "aaabbbccc" and target_value == "AAABBBCCC", the link
-// from ("bbb", "BBB") to ("ccc", "CCC") is removed.
-// return true if a link was removed.
-bool UserHistoryPredictor::RemoveNgramChain(absl::string_view target_key,
-                                            absl::string_view target_value,
-                                            Entry& entry) {
-  if (!target_key.starts_with(entry.key()) ||
-      !target_value.starts_with(entry.value())) {
-    return false;
-  }
-
-  // Returns value of RemoveNgramChain() method. See the comments in
-  // implementation.
-  enum RemoveNgramChainResult {
-    DONE,
-    TAIL,
-    NOT_FOUND,
-  };
-
-  constexpr size_t kMaxNgramChainDepth = 32;
-  absl::flat_hash_set<std::pair<uint64_t, size_t>> seen;
-  std::vector<absl::string_view> key_ngrams, value_ngrams;
-  absl::AnyInvocable<RemoveNgramChainResult(Entry&, size_t, size_t)>
-      remove_ngram_chain_internal =
-          [&](Entry& entry, size_t key_ngrams_len,
-              size_t value_ngrams_len) -> RemoveNgramChainResult {
-    if (key_ngrams.size() >= kMaxNgramChainDepth) {
-      return NOT_FOUND;
-    }
-
-    // Prune branches that do not match the prefix of remaining target
-    // key/value.
-    if (!target_key.substr(key_ngrams_len).starts_with(entry.key()) ||
-        !target_value.substr(value_ngrams_len).starts_with(entry.value())) {
-      return NOT_FOUND;
-    }
-
-    // Memoize visited state (entry fingerprint and key offset) to prevent
-    // redundant searches and cycles without needing to erase on backtracking.
-    const uint64_t current_fp =
-        UserHistoryStorage::Fingerprint(entry.key(), entry.value());
-    if (!seen.insert({current_fp, key_ngrams_len}).second) {
-      return NOT_FOUND;
-    }
-
-    // Updates the lengths with the current entry node.
-    key_ngrams_len += entry.key().size();
-    value_ngrams_len += entry.value().size();
-
-    // This is the case where ngram key and value are shorter than the target
-    // key and value, respectively. In this case, we need to find further
-    // entries to concatenate in order to make |target_key| and |target_value|.
-    if (key_ngrams_len < target_key.size() &&
-        value_ngrams_len < target_value.size()) {
-      key_ngrams.push_back(entry.key());
-      value_ngrams.push_back(entry.value());
-      for (const uint64_t fp : entry.next_entry_fps()) {
-        EntrySnapshot e = storage_.MutableLookup(fp);
-        if (!e) {
-          continue;
-        }
-        switch (
-            remove_ngram_chain_internal(*e, key_ngrams_len, value_ngrams_len)) {
-          case DONE:
-            return DONE;
-          case TAIL:
-            // |entry| is the second-to-the-last node. So cut the link to the
-            // child entry.
-            EraseNextEntries(fp, entry);
-            return DONE;
-          default:
-            break;
-        }
-      }
-      // Recovers the state.
-      key_ngrams.pop_back();
-      value_ngrams.pop_back();
-      return NOT_FOUND;
-    }
-
-    // This is the case where the current ngram key and value have the same
-    // lengths as those of |target_key| and |target_value|, respectively.
-    if (key_ngrams_len == target_key.size() &&
-        value_ngrams_len == target_value.size()) {
-      key_ngrams.push_back(entry.key());
-      value_ngrams.push_back(entry.value());
-      const std::string ngram_key = absl::StrJoin(key_ngrams, "");
-      const std::string ngram_value = absl::StrJoin(value_ngrams, "");
-      if (ngram_key == target_key && ngram_value == target_value) {
-        // |entry| is the last node. So return TAIL to tell the caller so that
-        // it can remove the link to this last node.
-        return TAIL;
-      }
-      key_ngrams.pop_back();
-      value_ngrams.pop_back();
-      return NOT_FOUND;
-    }
-
-    return NOT_FOUND;
-  };
-
-  return remove_ngram_chain_internal(entry, 0, 0) == DONE;
-}
-
-// static
-bool UserHistoryPredictor::RemoveEntryWithInnerSegment(absl::string_view key,
-                                                       absl::string_view value,
-                                                       Entry& entry) {
-  if (entry.inner_segment_boundary_size() == 0) {
-    return false;
-  }
-
-  // TODO(taku): Support multiple matches.
-
-  // Checks from value as value is less likely matched.
-  const auto value_start = absl::string_view(entry.value()).find(value);
-  if (value_start == absl::string_view::npos) return false;
-
-  const auto key_start = absl::string_view(entry.key()).find(key);
-  if (key_start == absl::string_view::npos) return false;
-
-  const converter::InnerSegments inner_segments(entry.key(), entry.value(),
-                                                entry.inner_segment_boundary());
-
-  const uint32_t key_end = key_start + key.size();
-  const uint32_t value_end = value_start + value.size();
-
-  uint32_t key_len = 0;
-  uint32_t value_len = 0;
-  bool start_match = false;
-
-  for (const auto& it : inner_segments) {
-    if (key_len == key_start && value_len == value_start) {
-      start_match = true;
-    }
-
-    // Ends at the key/value or content_key/value boundary.
-    if ((key_len + it.GetKey().size() == key_end &&
-         value_len + it.GetValue().size() == value_end) ||
-        (key_len + it.GetContentKey().size() == key_end &&
-         value_len + it.GetContentValue().size() == value_end)) {
-      if (start_match) {
-        entry.set_suggestion_freq(0);
-        entry.set_shown_freq(0);
-        entry.set_removed(true);
-        return true;
-      }
-      return false;
-    }
-
-    key_len += it.GetKey().size();
-    value_len += it.GetValue().size();
-
-    // Exceeds the boundary.
-    if (!start_match && (key_len > key_start || value_len > value_start)) {
-      return false;
-    }
-  }
-
-  return false;
 }
 
 bool UserHistoryPredictor::ClearHistoryEntry(absl::string_view key,
                                              absl::string_view value) {
-  bool deleted = false;
-
   // The stored data uses the kPrefixZeroSpace for the prefix space, so
   // we replace the prefix space with kPrefixZeroSpace.
   std::string normalized_key, normalized_value;
@@ -636,38 +446,8 @@ bool UserHistoryPredictor::ClearHistoryEntry(absl::string_view key,
   key = maybe_normalize_prefix_space(key, normalized_key);
   value = maybe_normalize_prefix_space(value, normalized_value);
 
-  {
-    // Finds the history entry that has the exactly same key and value and has
-    // not been removed yet. If exists, remove it.
-    EntrySnapshot entry = storage_.MutableLookup(key, value);
-    if (entry && !entry->removed()) {
-      entry->set_suggestion_freq(0);
-      entry->set_shown_freq(0);
-      entry->set_removed(true);
-      // We don't clear entry->next_entries() so that we can generate prediction
-      // by chaining.
-      deleted = true;
-    }
-  }
-
-  {
-    // Two case
-    // 1) Finds a chain of history entries that produces key and value.
-    //   If exists, remove the link so that N-gram history prediction never
-    //   generates this key value pair.
-    // 2) key/value are the substring of entry.
-    storage_.ForEach([&](uint64_t fp, Entry& entry) {
-      // Removed entries may still be part of an N-gram chain. Only count
-      // an inner-segment removal when the entry has not already been removed.
-      if (RemoveNgramChain(key, value, entry) ||
-          (!entry.removed() && RemoveEntryWithInnerSegment(key, value, entry))) {
-        deleted = true;
-      }
-      return true;
-    });
-  }
-
-  return deleted;
+  return storage_.Apply(history_operation::DeleteWord{
+      .key = std::string(key), .value = std::string(value)});
 }
 
 bool UserHistoryPredictor::AddHistoryEntry(absl::string_view key,
@@ -682,20 +462,11 @@ bool UserHistoryPredictor::AddHistoryEntry(absl::string_view key,
     return false;
   }
 
-  EntrySnapshot entry =
-      storage_.Insert(UserHistoryStorage::Fingerprint(key, value));
-  if (!entry) {
-    return false;
-  }
-
-  entry->set_key(key);
-  entry->set_value(value);
-  entry->set_removed(false);
-  entry->set_suggestion_freq(entry->suggestion_freq() + 1);
-
-  const uint64_t last_access_time = absl::ToUnixSeconds(Clock::GetAbslTime());
-  entry->set_last_access_time(last_access_time);
-
+  storage_.Apply(history_operation::AddWord{
+      .key = std::string(key),
+      .value = std::string(value),
+      .time =
+          static_cast<uint64_t>(absl::ToUnixSeconds(Clock::GetAbslTime()))});
   return true;
 }
 
@@ -2054,28 +1825,6 @@ std::vector<Result> UserHistoryPredictor::MakeResults(
   return results;
 }
 
-// static
-void UserHistoryPredictor::InsertNextEntry(uint64_t fp, Entry& entry) {
-  if (fp == 0) {
-    return;
-  }
-
-  auto& next_fps = *(entry.mutable_next_entry_fps());
-
-  // Emulates LRU. next_fps.back() is the latest fp.
-  // Here we remove all elements equal to `fp` to de-dup the next_fps.
-  next_fps.erase(std::remove(next_fps.begin(), next_fps.end(), fp),
-                 next_fps.end());
-  next_fps.Add(fp);  // always push to the last.
-
-  // Removes the older items when the size exceeds the capacity.
-  // The top elements are older.
-  if (next_fps.size() > kMaxNextEntriesSize) {
-    next_fps.erase(next_fps.begin(),
-                   next_fps.begin() + next_fps.size() - kMaxNextEntriesSize);
-  }
-}
-
 bool UserHistoryPredictor::IsValidEntry(const Entry& entry) const {
   return !entry.removed() && IsValidEntryIgnoringRemovedField(entry);
 }
@@ -2098,14 +1847,14 @@ bool UserHistoryPredictor::IsValidEntryIgnoringRemovedField(
   return true;
 }
 
-void UserHistoryPredictor::Insert(
-    const ConversionRequest& request, int32_t key_begin, int32_t value_begin,
-    absl::string_view key, absl::string_view value,
-    absl::string_view description,
+// static
+std::optional<UserHistoryPredictor::LearnedEntry>
+UserHistoryPredictor::MakeLearnedEntry(
+    int32_t key_begin, int32_t value_begin, absl::string_view key,
+    absl::string_view value, absl::string_view description,
     converter::InnerSegmentBoundarySpan inner_segment_boundary,
     absl::Span<const uint64_t> next_fps, bool allow_partial_match,
-    uint64_t last_access_time,
-    UserHistoryPredictor::RevertEntries& revert_entries, uint32_t entry_flags) {
+    uint64_t last_access_time, uint32_t entry_flags) {
   // b/279560433: Preprocess key value
   // (key|value)_begin don't change after StripTrailingAsciiWhitespace.
   key = absl::StripTrailingAsciiWhitespace(key);
@@ -2114,13 +1863,13 @@ void UserHistoryPredictor::Insert(
   if (!Util::IsValidUtf8(key) || !Util::IsValidUtf8(value)) {
     DLOG(ERROR) << "Invalid UTF8: " << absl::BytesToHexString(key) << " "
                 << absl::BytesToHexString(value);
-    return;
+    return std::nullopt;
   }
 
   if (key.empty() || value.empty() || key.size() > kMaxStringLength ||
       value.size() > kMaxStringLength ||
       description.size() > kMaxStringLength) {
-    return;
+    return std::nullopt;
   }
 
   // Do not remember text that ends with a punctuation.
@@ -2143,7 +1892,7 @@ void UserHistoryPredictor::Insert(
     }
     if (EndsWithPunctuation(value) || key.empty() || value.empty() ||
         !StartsWithValidLetter(value)) {
-      return;
+      return std::nullopt;
     }
     // The boundaries were of the text with the punctuation, and what follows
     // a punctuation does not continue the text before it.
@@ -2151,115 +1900,17 @@ void UserHistoryPredictor::Insert(
     next_fps = {};
   }
 
-  // Okay ready to insert.
-  const uint64_t fp = UserHistoryStorage::Fingerprint(key, value);
-
-  // One commit learns a text once (the text before a punctuation can also be
-  // a word of the same commit): the first record keeps what Revert restores.
-  for (const auto& [unused_key_begin, unused_value_begin, reverted] :
-       revert_entries.entries) {
-    if (reverted.key() == key && reverted.value() == value) {
-      if (EntrySnapshot entry = storage_.MutableLookup(key, value)) {
-        for (const auto next_fp : next_fps) {
-          InsertNextEntry(next_fp, *entry);
-        }
-      }
-      return;
-    }
-  }
-
-  const bool has_fp = storage_.Contains(fp);
-  EntrySnapshot entry = storage_.Insert(fp);
-  if (!entry) {
-    MOZC_VLOG(2) << "insert failed";
-    return;
-  }
-
-  Entry revert_entry;
-  if (has_fp) {
-    // Roll back to the entry state before this commit.
-    revert_entry = *entry;
-  } else {
-    // This entry did not exist before this commit.
-    //
-    // After Revert, it must not remain as an active zero-frequency entry.
-    // Such an entry can still participate in prediction chaining even though
-    // the commit itself was reverted.
-    revert_entry.set_key(key);
-    revert_entry.set_value(value);
-    revert_entry.set_removed(true);
-    revert_entry.set_suggestion_freq(0);
-    revert_entry.set_shown_freq(0);
-  }
-
-  // `entry` might be reused from the heap, so explicitly clear.
-  if (!has_fp) {
-    entry->Clear();
-  }
-
-  entry->set_key(key);
-  entry->set_value(value);
-  entry->set_removed(false);
-  entry->clear_attributes();
-  // NO_TOP reflects the semantic provenance of the latest committed form, so
-  // unlike accumulated context flags it must also be clearable when the same
-  // key/value is later committed from an unconstrained source.
-  entry->set_entry_flags(
-      (entry->entry_flags() & ~ENTRY_FLAG_NO_TOP_RANK) | entry_flags);
-
-  if (allow_partial_match) entry->set_allow_partial_match(true);
-
-  if (description.empty()) {
-    entry->clear_description();
-  } else {
-    entry->set_description(description);
-  }
-
-  MaybePopulateInnerSegmentBoundary(request, inner_segment_boundary, *entry);
-  revert_entries.entries.emplace_back(key_begin, value_begin,
-                                      std::move(revert_entry));
-  entry->set_last_access_time(last_access_time);
-  entry->set_suggestion_freq(entry->suggestion_freq() + 1);
-
-  // Inserts next_fp to the entry
-  for (const auto next_fp : next_fps) {
-    InsertNextEntry(next_fp, *entry);
-  }
-
-  MOZC_VLOG(2) << entry->key() << " " << entry->value()
-               << " has been inserted: " << *entry;
-}
-
-void UserHistoryPredictor::MaybeRemoveUnselectedHistory(
-    absl::Span<const Result> results,
-    UserHistoryPredictor::RevertEntries& revert_entries) {
-  static constexpr size_t kMaxHistorySize = 5;
-  static constexpr float kMinSelectedRatio = 0.05;
-
-  for (size_t i = 0; i < std::min(results.size(), kMaxHistorySize); ++i) {
-    EntrySnapshot entry =
-        storage_.MutableLookup(results[i].key, results[i].value);
-    if (!entry) {
-      continue;
-    }
-    // Note(b/339742825): For now shown freq is only used here and it's OK to
-    // increment the value here.
-    entry->set_shown_freq(entry->shown_freq() + 1);
-
-    const float selected_ratio =
-        1.0 * entry->suggestion_freq() / entry->shown_freq();
-
-    if (selected_ratio < kMinSelectedRatio) {
-      Entry revert_entry = *entry;
-      revert_entry.set_shown_freq(std::max<int>(0, entry->shown_freq() - 1));
-      revert_entries.entries.emplace_back(0, 0, std::move(revert_entry));
-
-      entry->set_suggestion_freq(0);
-      entry->set_shown_freq(0);
-      entry->set_removed(true);
-      continue;
-    }
-  }
+  return LearnedEntry{.key_begin = key_begin,
+                      .value_begin = value_begin,
+                      .key = std::string(key),
+                      .value = std::string(value),
+                      .description = std::string(description),
+                      .inner_segment_boundary = {inner_segment_boundary.begin(),
+                                                 inner_segment_boundary.end()},
+                      .next_fps = {next_fps.begin(), next_fps.end()},
+                      .allow_partial_match = allow_partial_match,
+                      .last_access_time = last_access_time,
+                      .entry_flags = entry_flags};
 }
 
 void UserHistoryPredictor::Finish(const ConversionRequest& request,
@@ -2316,41 +1967,50 @@ void UserHistoryPredictor::Finish(const ConversionRequest& request,
     if (chosen == selected.typing_corrections.end()) {
       // Nothing to learn.
     } else if (chosen->origin) {
-      revert_entries.typing_correction = storage_.ConfirmTypingCorrection(
-          *chosen->origin, correction_revision);
+      storage_.Apply(
+          history_operation::ConfirmStoredCorrection{*chosen->origin},
+          correction_revision, revert_entries);
     } else if (chosen->inferred) {
       // An explicit choice of an inferred correction records that mapping.
       // The inferred candidate sits where repeated conversion keys land on
       // the next homophone, so one choice cannot replace the literal input.
       // It stays second until it is chosen again on a later conversion,
       // which may also be inside another phrase.
-      const auto existing = storage_.LookupTypingCorrection(chosen->source);
-      if (!existing) {
-        // Learn the corrected reading. Undo covers the entry and the alias.
-        Result target;
-        target.key = chosen->reading;
-        target.value = chosen->value;
-        const auto verified =
-            MakeLearningSegments(request, absl::MakeConstSpan(&target, 1));
-        InsertHistory(request, verified, revert_entries);
-        if (!revert_entries.entries.empty()) {
-          revert_entries.typing_correction = storage_.RecordTypingCorrection(
-              chosen->source, target.key, target.value, correction_revision, 0,
-              std::nullopt, /*explicitly_selected=*/false);
-        }
-      } else if (existing->pending_confirmation_id &&
-                 existing->key == chosen->reading &&
-                 existing->value == chosen->value) {
-        revert_entries.typing_correction = storage_.ConfirmTypingCorrection(
-            existing->origin, correction_revision);
+      Result target;
+      target.key = chosen->reading;
+      target.value = chosen->value;
+      LearnedHistory verified = MakeLearnedHistory(
+          request,
+          MakeLearningSegments(request, absl::MakeConstSpan(&target, 1)));
+      if (storage_.Apply(
+              history_operation::LearnInferredCorrection{
+                  .source = chosen->source,
+                  .key = target.key,
+                  .value = target.value,
+                  .entries = std::move(verified.learned.entries),
+                  .link = std::move(verified.learned.link)},
+              correction_revision, revert_entries) &&
+          verified.rest) {
+        last_rest_.store(std::move(verified.rest));
       }
     }
   }
   // A stored correction that keeps being used must not age out of the
   // bounded correction cache or lose its history entry.
+  history_operation::TouchCorrections used;
   for (const auto& correction : selected.typing_corrections) {
-    if (correction.origin) storage_.TouchTypingCorrection(*correction.origin);
+    if (correction.origin) used.origins.push_back(*correction.origin);
   }
+  if (!used.origins.empty()) {
+    storage_.Apply(used, correction_revision, revert_entries);
+  }
+
+  const auto learn = [&](const SegmentsForLearning& segments) {
+    LearnedHistory history = MakeLearnedHistory(request, segments);
+    storage_.Apply(std::move(history.learned), correction_revision,
+                   revert_entries);
+    if (history.rest) last_rest_.store(std::move(history.rest));
+  };
 
   // A generated correction can confirm the existing mapping without creating
   // an ordinary history entry for the mistyped reading.
@@ -2360,23 +2020,31 @@ void UserHistoryPredictor::Finish(const ConversionRequest& request,
                converter::Attribute::NO_SUGGEST_LEARNING)) {
     const SegmentsForLearning learning_segments =
         MakeLearningSegments(request, results);
-    InsertHistory(request, learning_segments, revert_entries);
+    learn(learning_segments);
 
+    // The dictionary is looked up only when the correction can be recorded.
     if (!revert_entries.typing_correction &&
         request.AllowsLearnedTypingCorrection() &&
         !revert_entries.entries.empty() &&
         !(selected.attributes & converter::Attribute::NO_LEARNING) &&
         !(selected.ranking_constraints &
           converter::RankingConstraint::NO_TOP)) {
-      revert_entries.typing_correction = LearnManualTypingCorrection(
-          request, selected, learning_segments, correction_revision);
+      if (const auto manual = MakeManualTypingCorrection(request, selected,
+                                                         learning_segments)) {
+        storage_.Apply(*manual, correction_revision, revert_entries);
+      }
     }
-    MaybeRemoveUnselectedHistory(results, revert_entries);
+    static constexpr size_t kMaxShown = 5;
+    history_operation::CountShown shown;
+    for (const Result& result :
+         results.first(std::min(results.size(), kMaxShown))) {
+      shown.shown.emplace_back(result.key, result.value);
+    }
+    storage_.Apply(shown, correction_revision, revert_entries);
   } else if (!selected.typing_correction_segments.empty() &&
              selected.typing_correction_segments.size() <
                  selected.inner_segments().size()) {
-    InsertHistory(request, MakeLearningSegments(request, results),
-                  revert_entries);
+    learn(MakeLearningSegments(request, results));
   }
 
   if (!revert_entries.entries.empty() || revert_entries.typing_correction) {
@@ -2487,10 +2155,10 @@ std::optional<size_t> FindCompoundSuffixBytes(
 }
 }  // namespace
 
-std::optional<UserHistoryStorage::CorrectionChange>
-UserHistoryPredictor::LearnManualTypingCorrection(
+std::optional<history_operation::RecordManualCorrection>
+UserHistoryPredictor::MakeManualTypingCorrection(
     const ConversionRequest& request, const Result& selected,
-    const SegmentsForLearning& segments, uint32_t revert_id) {
+    const SegmentsForLearning& segments) const {
   std::string corrected;
   const absl::string_view before =
       request.composer().GetCorrectedFromReading(&corrected);
@@ -2552,9 +2220,12 @@ UserHistoryPredictor::LearnManualTypingCorrection(
       if (!value_suffix_bytes) return std::nullopt;
       *value_suffix_bytes += seg.value.size() - compound_value.size();
     }
-    return storage_.RecordTypingCorrection(source, seg.key, seg.value,
-                                           revert_id, suffix.size(),
-                                           value_suffix_bytes);
+    return history_operation::RecordManualCorrection{
+        .source = std::string(source),
+        .key = std::string(seg.key),
+        .value = std::string(seg.value),
+        .key_suffix_bytes = suffix.size(),
+        .value_suffix_bytes = value_suffix_bytes};
   }
   return std::nullopt;
 }
@@ -2665,22 +2336,22 @@ UserHistoryPredictor::MakeLearningSegments(
   return learning_segments;
 }
 
-void UserHistoryPredictor::InsertHistory(
+UserHistoryPredictor::LearnedHistory UserHistoryPredictor::MakeLearnedHistory(
     const ConversionRequest& request,
-    const UserHistoryPredictor::SegmentsForLearning& learning_segments,
-    UserHistoryPredictor::RevertEntries& revert_entries) {
+    const SegmentsForLearning& learning_segments) const {
   const uint64_t last_access_time = absl::ToUnixSeconds(Clock::GetAbslTime());
 
-  InsertHistoryForConversionSegments(request, last_access_time,
-                                     learning_segments, revert_entries);
-  InsertHistoryForHistorySegments(request, last_access_time, learning_segments,
-                                  revert_entries);
+  LearnedHistory history;
+  MakeEntriesForConversionSegments(last_access_time, learning_segments,
+                                   history.learned.entries);
+  MakeLinkFromHistorySegments(request, learning_segments, history);
+  return history;
 }
 
-void UserHistoryPredictor::InsertHistoryForHistorySegments(
-    const ConversionRequest& request, uint64_t last_access_time,
+void UserHistoryPredictor::MakeLinkFromHistorySegments(
+    const ConversionRequest& request,
     const SegmentsForLearning& learning_segments,
-    UserHistoryPredictor::RevertEntries& revert_entries) {
+    LearnedHistory& learned_history) const {
   // Makes a link from the last history_segment to the first conversion
   // segment or to the entire user input.
   if (learning_segments.history_segments.empty() ||
@@ -2715,9 +2386,9 @@ void UserHistoryPredictor::InsertHistoryForHistorySegments(
     const absl::string_view key = conversion_segment.key;
     if (!rest.empty() && !key.empty() &&
         (rest.starts_with(key) || key.starts_with(rest))) {
-      last_rest_.store(std::make_shared<const UnlinkedCommit>(
+      learned_history.rest = std::make_shared<const UnlinkedCommit>(
           UnlinkedCommit{std::string(conversion_segment.key),
-                         std::string(conversion_segment.value), ""}));
+                         std::string(conversion_segment.value), ""});
       return;
     }
   }
@@ -2762,43 +2433,33 @@ void UserHistoryPredictor::InsertHistoryForHistorySegments(
     return;
   }
 
-  EntrySnapshot history_entry =
-      storage_.MutableLookup(LearningSegmentFingerprint(history_segment));
-  if (!history_entry) {
-    return;
-  }
-
-  revert_entries.history_entry = *history_entry;
-
-  if (learning_segments.has_space_prefix) {
+  history_operation::PrecedingLink link;
+  link.previous_fp = LearningSegmentFingerprint(history_segment);
+  if (!learning_segments.has_space_prefix) {
+    link.next_fps = LearningSegmentFingerprints(conversion_segment);
+  } else if (conversion_segment.key == conversion_segment.content_key &&
+             conversion_segment.value == conversion_segment.content_value) {
     // Space is mainly used to make a search query, e.g. ラーメン_渋谷.
     // So the next word would mainly be a noun. We only predict space-prefixed
     // word when the next word has no functional word.
-    if (conversion_segment.key == conversion_segment.content_key &&
-        conversion_segment.value == conversion_segment.content_value) {
-      // Uses zero-width space as an internal representation of prefix-space.
-      const std::string key =
-          absl::StrCat(kPrefixZeroSpace, conversion_segment.key);
-      const std::string value =
-          absl::StrCat(kPrefixZeroSpace, conversion_segment.value);
-      Insert(request, 0, 0, key, value, "", {}, {}, last_access_time,
-             false, /* allow_partial_match */
-             revert_entries);
-      InsertNextEntry(UserHistoryStorage::Fingerprint(key, value),
-                      *history_entry);
-    }
-  } else {
-    for (const uint64_t next_fp :
-         LearningSegmentFingerprints(conversion_segment)) {
-      InsertNextEntry(next_fp, *history_entry);
-    }
+    // Uses zero-width space as an internal representation of prefix-space.
+    const std::string key =
+        absl::StrCat(kPrefixZeroSpace, conversion_segment.key);
+    const std::string value =
+        absl::StrCat(kPrefixZeroSpace, conversion_segment.value);
+    // This entry has always been learned without the time of the commit and
+    // open to partial matches.
+    link.spaced = MakeLearnedEntry(0, 0, key, value, "", {}, {},
+                                   /*allow_partial_match=*/true,
+                                   /*last_access_time=*/0);
+    link.next_fps = {UserHistoryStorage::Fingerprint(key, value)};
   }
+  learned_history.learned.link = std::move(link);
 }
 
-void UserHistoryPredictor::InsertSentencesOfConversionSegments(
-    const ConversionRequest& request, uint64_t last_access_time,
-    const SegmentsForLearning& learning_segments,
-    UserHistoryPredictor::RevertEntries& revert_entries) {
+void UserHistoryPredictor::MakeEntriesForSentences(
+    uint64_t last_access_time, const SegmentsForLearning& learning_segments,
+    std::vector<LearnedEntry>& entries) const {
   const auto& segments = learning_segments.conversion_segments;
   size_t first = 0;
   for (size_t i = 0; i < segments.size(); ++i) {
@@ -2806,23 +2467,22 @@ void UserHistoryPredictor::InsertSentencesOfConversionSegments(
       // This segment holds the end of one sentence and the start of the
       // next: the sentence before it is learned without it, and it is not.
       if (i > first + 1) {
-        InsertSegmentRange(request, last_access_time, learning_segments, first,
-                           i - 1, revert_entries);
+        MakeEntryForSegmentRange(last_access_time, learning_segments, first,
+                                 i - 1, entries);
       }
       first = i + 1;
       continue;
     }
     if (i + 1 < segments.size() && !EndsSentence(segments[i].value)) continue;
-    InsertSegmentRange(request, last_access_time, learning_segments, first, i,
-                       revert_entries);
+    MakeEntryForSegmentRange(last_access_time, learning_segments, first, i,
+                             entries);
     first = i + 1;
   }
 }
 
-void UserHistoryPredictor::InsertSegmentRange(
-    const ConversionRequest& request, uint64_t last_access_time,
-    const SegmentsForLearning& learning_segments, size_t begin, size_t last,
-    UserHistoryPredictor::RevertEntries& revert_entries) {
+void UserHistoryPredictor::MakeEntryForSegmentRange(
+    uint64_t last_access_time, const SegmentsForLearning& learning_segments,
+    size_t begin, size_t last, std::vector<LearnedEntry>& entries) const {
   const auto& segments = learning_segments.conversion_segments;
   const absl::string_view all_key = learning_segments.conversion_segments_key;
   const absl::string_view all_value =
@@ -2848,23 +2508,25 @@ void UserHistoryPredictor::InsertSegmentRange(
                 segments[j].content_key.size(),
                 segments[j].content_value.size());
   }
-  Insert(request, head.key_begin, head.value_begin, key, value, "",
-         builder.Build(key, value), {},
-         begin == 0 && learning_segments.allow_partial_match,
-         last_access_time, revert_entries);
+  auto entry = MakeLearnedEntry(
+      head.key_begin, head.value_begin, key, value, "",
+      builder.Build(key, value), {},
+      begin == 0 && learning_segments.allow_partial_match, last_access_time);
+  if (entry) entries.push_back(*std::move(entry));
 }
 
-void UserHistoryPredictor::InsertHistoryForConversionSegments(
-    const ConversionRequest& request, uint64_t last_access_time,
-    const SegmentsForLearning& learning_segments,
-    UserHistoryPredictor::RevertEntries& revert_entries) {
+void UserHistoryPredictor::MakeEntriesForConversionSegments(
+    uint64_t last_access_time, const SegmentsForLearning& learning_segments,
+    std::vector<LearnedEntry>& entries) const {
+  const auto add = [&entries](std::optional<LearnedEntry> entry) {
+    if (entry) entries.push_back(*std::move(entry));
+  };
   // A commit that goes on past the end of a sentence is learned one sentence
   // at a time: the start of the next sentence is not part of this one.
   const bool crosses_sentence_end =
       HasSentenceEndInside(learning_segments.conversion_segments_value);
   if (crosses_sentence_end) {
-    InsertSentencesOfConversionSegments(request, last_access_time,
-                                        learning_segments, revert_entries);
+    MakeEntriesForSentences(last_access_time, learning_segments, entries);
   }
 
   // Inserts all_key/all_value.
@@ -2875,11 +2537,12 @@ void UserHistoryPredictor::InsertHistoryForConversionSegments(
                       [](const auto& segment) {
                         return segment.skip_suggestion_learning;
                       })) {
-    Insert(request, 0, 0, learning_segments.conversion_segments_key,
-           learning_segments.conversion_segments_value, "",
-           learning_segments.inner_segment_boundary, {},
-           learning_segments.allow_partial_match, /* allow_partial_match */
-           last_access_time, revert_entries);
+    add(MakeLearnedEntry(
+        0, 0, learning_segments.conversion_segments_key,
+        learning_segments.conversion_segments_value, "",
+        learning_segments.inner_segment_boundary, {},
+        learning_segments.allow_partial_match, /* allow_partial_match */
+        last_access_time));
   }
 
   absl::flat_hash_set<std::vector<uint64_t>> seen;
@@ -2902,7 +2565,7 @@ void UserHistoryPredictor::InsertHistoryForConversionSegments(
     }
     std::vector<uint64_t> next_fps;
     // No link from the end of a sentence to the start of the next one, as
-    // between commits (see InsertHistoryForHistorySegments).
+    // between commits (see MakeLinkFromHistorySegments).
     if (i + 1 < learning_segments.conversion_segments.size() &&
         !EndsSentence(segment.value) &&
         !HasSentenceEndInside(
@@ -2951,18 +2614,18 @@ void UserHistoryPredictor::InsertHistoryForConversionSegments(
           {{segment.key.size(), segment.value.size(),
             segment.content_key.size(), segment.content_value.size()}},
           segment.key, segment.value);
-      Insert(request, segment.key_begin, segment.value_begin,
-             segment.content_key, segment.content_value, segment.description,
-             {}, {}, allow_partial_match, last_access_time, revert_entries,
-             entry_flags);
+      add(MakeLearnedEntry(segment.key_begin, segment.value_begin,
+                           segment.content_key, segment.content_value,
+                           segment.description, {}, {}, allow_partial_match,
+                           last_access_time, entry_flags));
     }
 
     const bool allow_partial_match =
         (i == 0 && learning_segments.allow_partial_match && !has_content_kv);
-    Insert(request, segment.key_begin, segment.value_begin, segment.key,
-           segment.value, segment.description, inner_segment_boundary,
-           next_fps_to_set, allow_partial_match, last_access_time,
-           revert_entries, entry_flags);
+    add(MakeLearnedEntry(segment.key_begin, segment.value_begin, segment.key,
+                         segment.value, segment.description,
+                         inner_segment_boundary, next_fps_to_set,
+                         allow_partial_match, last_access_time, entry_flags));
 
     // Learn the corresponding closing bracket when an opening bracket is
     // committed. This keeps the new UserHistoryPredictor path at parity with
@@ -2971,16 +2634,16 @@ void UserHistoryPredictor::InsertHistoryForConversionSegments(
     absl::string_view close_bracket_value;
     if (Util::IsOpenBracket(segment.key, &close_bracket_key) &&
         Util::IsOpenBracket(segment.value, &close_bracket_value)) {
-      Insert(request, 0, 0, close_bracket_key, close_bracket_value,
-             segment.description, {}, {}, /*allow_partial_match=*/false,
-             last_access_time, revert_entries);
+      add(MakeLearnedEntry(0, 0, close_bracket_key, close_bracket_value,
+                           segment.description, {}, {},
+                           /*allow_partial_match=*/false, last_access_time));
     } else if (has_content_kv &&
                Util::IsOpenBracket(segment.content_key, &close_bracket_key) &&
                Util::IsOpenBracket(segment.content_value,
                                    &close_bracket_value)) {
-      Insert(request, 0, 0, close_bracket_key, close_bracket_value,
-             segment.description, {}, {}, /*allow_partial_match=*/false,
-             last_access_time, revert_entries);
+      add(MakeLearnedEntry(0, 0, close_bracket_key, close_bracket_value,
+                           segment.description, {}, {},
+                           /*allow_partial_match=*/false, last_access_time));
     }
 
     prev_value = segment.value;
@@ -3006,81 +2669,14 @@ void UserHistoryPredictor::Revert(uint64_t revert_id, bool revert_all) {
     last_rest_.store(nullptr);
   }
 
-  if (revert_entries.typing_correction) {
-    storage_.RevertTypingCorrection(*revert_entries.typing_correction,
-                                    static_cast<uint32_t>(revert_id));
-    if (revert_entries.entries.empty()) return;
-  }
-
-  // `last_committed_entries` keeps the original entries before Revert.
+  // `last_committed_entries` keeps the entries as they were after the commit,
+  // so that what remains of it can be learned again.
   auto last_committed_entries = std::make_shared<RevertEntries>();
-
-  // `revert_entries.entries` store the entries before the commit,
-  // while `last_committed_entries->entries` will store the entries after the
-  // commit.
+  static_cast<UserHistoryStorage::CommitReceipt&>(*last_committed_entries) =
+      storage_.RevertCommit(revert_entries, revert_entries.committed_entries,
+                            static_cast<uint32_t>(revert_id),
+                            last_committed_entries->committed_entries);
   last_committed_entries->result = revert_entries.result;
-
-  // Check every touched entry before applying any inverse. The preceding
-  // word can also be one of the conversion entries. If another session has
-  // changed an entry, its effects cannot safely be separated from ours by
-  // replacing the entry with an old snapshot.
-  absl::flat_hash_set<uint64_t> unchanged;
-  for (const auto& [fp, expected] : revert_entries.committed_entries) {
-    if (const auto current = storage_.Lookup(fp);
-        current && current->SerializeAsString() == expected) {
-      unchanged.insert(fp);
-    }
-  }
-  const std::optional<uint64_t> history_fp =
-      revert_entries.history_entry
-          ? std::make_optional(
-                UserHistoryStorage::Fingerprint(*revert_entries.history_entry))
-          : std::nullopt;
-  for (const auto& [key_begin, value_begin, revert_entry] :
-       revert_entries.entries) {
-    // We do not explicitly remove the entry from the `dic_`, but simply
-    // rollback to the previous entry. This behavior is consistent with the
-    // partial-revert operation. Entry with zero frequency is not suggested in
-    // the first place.
-    // Currently, dic_ stores the committed entries, but wants to rollback
-    // to them to reverted entries..
-    const uint64_t fp = UserHistoryStorage::Fingerprint(revert_entry);
-    if (unchanged.erase(fp) == 0) continue;
-    if (EntrySnapshot committed_entry = storage_.MutableLookup(fp);
-        committed_entry) {
-      // Stores the entries after the commit so we can redo the commit
-      // operations after Revert().
-      last_committed_entries->entries.emplace_back(key_begin, value_begin,
-                                                   *committed_entry);
-      if (history_fp == fp) {
-        last_committed_entries->history_entry = *committed_entry;
-      }
-      // Performs the actual revert operation. dic_ will store the
-      // reverted entries.
-      *committed_entry = revert_entry;
-      if (!revert_all) {
-        last_committed_entries->committed_entries.emplace(
-            fp, revert_entry.SerializeAsString());
-      }
-    }
-  }
-
-  // The conversion entries were recorded before the preceding-word link.
-  // If both refer to the same word, the first snapshot above has already
-  // restored its frequency and its links. Do not restore the intermediate
-  // state captured after learning that word but before adding the link.
-  if (history_fp && unchanged.erase(*history_fp) != 0) {
-    if (EntrySnapshot committed_history_entry =
-            storage_.MutableLookup(*history_fp);
-        committed_history_entry) {
-      last_committed_entries->history_entry = *committed_history_entry;
-      *committed_history_entry = *revert_entries.history_entry;
-      if (!revert_all) {
-        last_committed_entries->committed_entries.emplace(
-            *history_fp, revert_entries.history_entry->SerializeAsString());
-      }
-    }
-  }
 
   // Learning-only cancellation leaves the document in place, not a
   // partially deleted prefix that should be learned again on the next key.
@@ -3353,10 +2949,6 @@ void UserHistoryPredictor::MaybeProcessPartialRevertEntry(
   if (!lock || !pending_reverts_.Lookup(owner, &last_committed_entries) ||
       !pending_reverts_.Erase(owner))
     return;
-  const bool registrations_unchanged =
-      last_committed_entries->registration_generation ==
-      storage_.registration_generation();
-
   // Gets the actual cursor position after committing the result.
   const int32_t actual_value_end = GuessRevertedValueOffset(
       last_committed_entries->result.value, request.context().preceding_text());
@@ -3367,69 +2959,23 @@ void UserHistoryPredictor::MaybeProcessPartialRevertEntry(
     return;
   }
 
-  // Do not replay a snapshot over a deletion or a later choice in another
-  // field.
-  for (const auto& [fp, expected] : last_committed_entries->committed_entries) {
-    const auto current = storage_.Lookup(fp);
-    if (!current || current->SerializeAsString() != expected) return;
-  }
+  std::vector<UserHistoryStorage::RemainingEntry> remaining;
 
-  // Update chain link from prev_entry to `new_entry`.
-  // prev_entry ends at `new_entry_key_begin`.
-  auto update_chain = [&](int32_t new_entry_key_begin, const Entry& new_entry) {
-    uint64_t prev_entry_fp = 0;
-
+  // Returns the word that ends at `new_entry_key_begin`, or 0.
+  auto find_previous = [&](int32_t new_entry_key_begin) -> uint64_t {
     if (new_entry_key_begin == 0) {
-      if (last_committed_entries->history_entry.has_value()) {
-        prev_entry_fp = UserHistoryStorage::Fingerprint(
-            last_committed_entries->history_entry.value());
-      }
-    } else {
-      for (const auto& [key_begin, value_begin, committed_entry] :
-           last_committed_entries->entries) {
-        if (new_entry_key_begin == key_begin + committed_entry.key().size()) {
-          prev_entry_fp = UserHistoryStorage::Fingerprint(committed_entry);
-          break;
-        }
+      return last_committed_entries->history_entry
+                 ? UserHistoryStorage::Fingerprint(
+                       *last_committed_entries->history_entry)
+                 : 0;
+    }
+    for (const auto& [key_begin, value_begin, committed_entry] :
+         last_committed_entries->entries) {
+      if (new_entry_key_begin == key_begin + committed_entry.key().size()) {
+        return UserHistoryStorage::Fingerprint(committed_entry);
       }
     }
-
-    if (prev_entry_fp == 0) return;
-
-    if (EntrySnapshot prev_entry = storage_.MutableLookup(prev_entry_fp);
-        prev_entry) {
-      const uint64_t next_entry_fp = UserHistoryStorage::Fingerprint(new_entry);
-      InsertNextEntry(next_entry_fp, *prev_entry);
-    }
-  };
-
-  auto insert_entry = [&](const Entry& new_entry) {
-    if (EntrySnapshot entry = storage_.MutableLookup(new_entry); entry) {
-      *entry = new_entry;
-    }
-  };
-
-  auto force_insert_entry = [&](const Entry& new_entry) {
-    const uint64_t fp = UserHistoryStorage::Fingerprint(new_entry);
-    // A derived prefix (京都 of 京都大学) may have no snapshot in the
-    // original commit. A later registration may own an existing word.
-    const bool has_fp = storage_.Contains(fp);
-    if (has_fp) {
-      const auto saved = storage_.Lookup(fp);
-      if (!saved || saved->removed() || !registrations_unchanged) return false;
-    }
-    EntrySnapshot entry = storage_.Insert(fp);
-    if (!entry) return false;
-
-    if (has_fp) {
-      // reuse key, value, description and other fields.
-      entry->set_suggestion_freq(entry->suggestion_freq() + 1);
-    } else {
-      *entry = new_entry;  // copy key and value
-      entry->set_suggestion_freq(1);
-    }
-    entry->set_last_access_time(new_entry.last_access_time());
-    return true;
+    return 0;
   };
 
   absl::flat_hash_map<int32_t, int32_t> value_to_key_end_map;
@@ -3485,7 +3031,7 @@ void UserHistoryPredictor::MaybeProcessPartialRevertEntry(
     if (value_end <= actual_value_end) {
       // `committed_entry` exists in the remained context.
       // safely rollback the `committed_entry`.
-      insert_entry(committed_entry);
+      remaining.push_back(committed_entry);
     } else if (value_begin < actual_value_end && actual_value_end < value_end) {
       // Cursor is at the middle of the `committed_entry.value()`.
       // Heuristically obtain the prefix key (= ckey_prefix).
@@ -3524,14 +3070,18 @@ void UserHistoryPredictor::MaybeProcessPartialRevertEntry(
       }
 
       if (!ckey_prefix.empty() && !cvalue_prefix.empty()) {
-        Entry prefix_entry = committed_entry;
-        prefix_entry.set_key(ckey_prefix);
-        prefix_entry.set_value(cvalue_prefix);
-        if (force_insert_entry(prefix_entry))
-          update_chain(key_begin, prefix_entry);
+        history_operation::AddCutWord cut;
+        cut.word = committed_entry;
+        cut.word.set_key(ckey_prefix);
+        cut.word.set_value(cvalue_prefix);
+        cut.previous_fp = find_previous(key_begin);
+        remaining.push_back(std::move(cut));
       }
     }
   }
+  storage_.RelearnRemaining(remaining,
+                            last_committed_entries->committed_entries,
+                            last_committed_entries->registration_generation);
 }
 
 }  // namespace mozc::prediction

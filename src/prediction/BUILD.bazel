@@ -70,7 +70,10 @@ mozc_cc_library(
 mozc_cc_library(
     name = "user_history_storage",
     srcs = ["user_history_storage.cc"],
-    hdrs = ["user_history_storage.h"],
+    hdrs = [
+        "user_history_operation.h",
+        "user_history_storage.h",
+    ],
     visibility = [
         "//converter:__pkg__",
         "//engine:__pkg__",
@@ -84,12 +87,15 @@ mozc_cc_library(
         "//base:thread",
         "//base:util",
         "//base/strings:unicode",
+        "//converter:inner_segment",
         "//converter:typing_correction_origin",
         "//storage:encrypted_string_storage",
         "//storage:lru_cache",
         "@com_google_absl//absl/algorithm:container",
         "@com_google_absl//absl/base:nullability",
         "@com_google_absl//absl/container:flat_hash_map",
+        "@com_google_absl//absl/container:flat_hash_set",
+        "@com_google_absl//absl/functional:any_invocable",
         "@com_google_absl//absl/functional:function_ref",
         "@com_google_absl//absl/log",
         "@com_google_absl//absl/log:check",
@@ -114,6 +120,7 @@ mozc_cc_test(
         "//testing:mozctest",
         "//testing:test_peer",
         "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/types:span",
     ],
 )
 
@@ -150,7 +157,6 @@ mozc_cc_library(
         "@com_google_absl//absl/base:nullability",
         "@com_google_absl//absl/container:flat_hash_map",
         "@com_google_absl//absl/container:flat_hash_set",
-        "@com_google_absl//absl/functional:any_invocable",
         "@com_google_absl//absl/hash",
         "@com_google_absl//absl/log",
         "@com_google_absl//absl/log:check",

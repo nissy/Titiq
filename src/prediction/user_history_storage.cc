@@ -35,17 +35,23 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
+#include <variant>
+#include <vector>
 
 #include "absl/algorithm/container.h"
 #include "absl/base/nullability.h"
 #include "absl/container/flat_hash_map.h"
+#include "absl/container/flat_hash_set.h"
+#include "absl/functional/any_invocable.h"
 #include "absl/functional/function_ref.h"
 #include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "absl/strings/escaping.h"
 #include "absl/strings/str_cat.h"
+#include "absl/strings/str_join.h"
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
 #include "base/config_file_stream.h"
@@ -53,6 +59,9 @@
 #include "base/hash.h"
 #include "base/strings/unicode.h"
 #include "base/util.h"
+#include "converter/inner_segment.h"
+#include "converter/typing_correction_origin.h"
+#include "prediction/user_history_operation.h"
 #include "prediction/user_history_predictor.pb.h"
 #include "storage/encrypted_string_storage.h"
 #include "storage/lru_cache.h"
@@ -69,6 +78,9 @@ constexpr absl::string_view kDelimiter = "\t";
 // Note that actual entries serialized to the disk may be smaller
 // than this size.
 constexpr size_t kLruCacheSize = 10000;
+
+// Maximum size of next_entries
+constexpr size_t kMaxNextEntriesSize = 6;
 
 // File name for the history
 constexpr absl::string_view kFileName = "user://.history.db";
@@ -642,41 +654,559 @@ void UserHistoryStorage::ForEach(
   }
 }
 
-void UserHistoryStorage::ForEach(
-    absl::FunctionRef<bool(uint64_t fp, Entry& entry)> func) {
-  auto lock = AcquireUniqueLock();
+UserHistoryStorage::Entry& UserHistoryStorage::Insert(uint64_t fp) {
+  needs_sync_ = true;
+  ++registration_generation_;
+  return dic_->Insert(fp)->value;
+}
 
-  for (DicElement& elm : *dic_) {
-    if (!func(elm.key, elm.value)) {
-      break;
+void UserHistoryStorage::Insert(Entry entry) {
+  Insert(Fingerprint(entry)) = std::move(entry);
+}
+
+UserHistoryStorage::Entry* absl_nullable UserHistoryStorage::MutableLookup(
+    uint64_t fp) {
+  needs_sync_ = true;
+  return dic_->MutableLookupWithoutInsert(fp);
+}
+
+void UserHistoryStorage::Erase(absl::Span<const uint64_t> fps) {
+  if (fps.empty()) return;
+  needs_sync_ = true;
+  for (const uint64_t fp : fps) {
+    dic_->Erase(fp);
+  }
+}
+
+bool UserHistoryStorage::Apply(const history_operation::CommitPart& part,
+                               uint32_t correction_revision,
+                               CommitReceipt& receipt) {
+  auto lock = AcquireUniqueLock();
+  return std::visit(
+      [&](const auto& p) { return ApplyPart(p, correction_revision, receipt); },
+      part);
+}
+
+bool UserHistoryStorage::ApplyPart(
+    const history_operation::ConfirmStoredCorrection& part,
+    uint32_t correction_revision, CommitReceipt& receipt) {
+  receipt.typing_correction =
+      ConfirmTypingCorrection(part.origin, correction_revision);
+  return false;
+}
+
+bool UserHistoryStorage::ApplyPart(
+    const history_operation::LearnInferredCorrection& part,
+    uint32_t correction_revision, CommitReceipt& receipt) {
+  if (const auto existing = LookupTypingCorrection(part.source)) {
+    if (existing->pending_confirmation_id && existing->key == part.key &&
+        existing->value == part.value) {
+      receipt.typing_correction =
+          ConfirmTypingCorrection(existing->origin, correction_revision);
+    }
+    return false;
+  }
+  // Learn the corrected reading. Undo covers the entry and the alias.
+  for (const auto& entry : part.entries) Learn(entry, receipt);
+  if (part.link) Link(*part.link, receipt);
+  if (!receipt.entries.empty()) {
+    receipt.typing_correction = RecordTypingCorrection(
+        part.source, part.key, part.value, correction_revision);
+  }
+  return true;
+}
+
+bool UserHistoryStorage::ApplyPart(
+    const history_operation::TouchCorrections& part,
+    uint32_t correction_revision, CommitReceipt& receipt) {
+  for (const auto& origin : part.origins) TouchTypingCorrection(origin);
+  return false;
+}
+
+bool UserHistoryStorage::ApplyPart(const history_operation::LearnEntries& part,
+                                   uint32_t correction_revision,
+                                   CommitReceipt& receipt) {
+  for (const auto& entry : part.entries) Learn(entry, receipt);
+  if (part.link) Link(*part.link, receipt);
+  return false;
+}
+
+bool UserHistoryStorage::ApplyPart(
+    const history_operation::RecordManualCorrection& part,
+    uint32_t correction_revision, CommitReceipt& receipt) {
+  if (receipt.typing_correction || receipt.entries.empty()) return false;
+  receipt.typing_correction = RecordTypingCorrection(
+      part.source, part.key, part.value, correction_revision,
+      part.key_suffix_bytes, part.value_suffix_bytes);
+  return false;
+}
+
+// Removes history entries when the selected ratio is under the threshold.
+// Selected ratio:
+//  (# of candidate committed) / (# of candidate shown on commit event)
+bool UserHistoryStorage::ApplyPart(const history_operation::CountShown& part,
+                                   uint32_t correction_revision,
+                                   CommitReceipt& receipt) {
+  static constexpr float kMinSelectedRatio = 0.05;
+
+  for (const auto& [key, value] : part.shown) {
+    Entry* entry = MutableLookup(Fingerprint(key, value));
+    if (!entry) {
+      continue;
+    }
+    // Note(b/339742825): For now shown freq is only used here and it's OK to
+    // increment the value here.
+    entry->set_shown_freq(entry->shown_freq() + 1);
+
+    const float selected_ratio =
+        1.0 * entry->suggestion_freq() / entry->shown_freq();
+
+    if (selected_ratio < kMinSelectedRatio) {
+      Entry before = *entry;
+      before.set_shown_freq(std::max<int>(0, entry->shown_freq() - 1));
+      receipt.entries.emplace_back(0, 0, std::move(before));
+
+      entry->set_suggestion_freq(0);
+      entry->set_shown_freq(0);
+      entry->set_removed(true);
+    }
+  }
+  return false;
+}
+
+void UserHistoryStorage::Learn(const history_operation::LearnedEntry& learned,
+                               CommitReceipt& receipt) {
+  const uint64_t fp = Fingerprint(learned.key, learned.value);
+
+  // One commit learns a text once (the text before a punctuation can also be
+  // a word of the same commit): the first record keeps what Revert restores.
+  for (const auto& [unused_key_begin, unused_value_begin, before] :
+       receipt.entries) {
+    if (before.key() == learned.key && before.value() == learned.value) {
+      if (Entry* entry = MutableLookup(fp)) {
+        for (const uint64_t next_fp : learned.next_fps) {
+          InsertNextEntry(next_fp, *entry);
+        }
+      }
+      return;
+    }
+  }
+
+  const bool has_fp = dic_->HasKey(fp);
+  Entry& entry = Insert(fp);
+
+  Entry before;
+  if (has_fp) {
+    // Roll back to the entry state before this commit.
+    before = entry;
+  } else {
+    // This entry did not exist before this commit.
+    //
+    // After Revert, it must not remain as an active zero-frequency entry.
+    // Such an entry can still participate in prediction chaining even though
+    // the commit itself was reverted.
+    before.set_key(learned.key);
+    before.set_value(learned.value);
+    before.set_removed(true);
+    before.set_suggestion_freq(0);
+    before.set_shown_freq(0);
+    // `entry` might be reused from the heap, so explicitly clear.
+    entry.Clear();
+  }
+
+  entry.set_key(learned.key);
+  entry.set_value(learned.value);
+  entry.set_removed(false);
+  entry.clear_attributes();
+  // NO_TOP reflects the semantic provenance of the latest committed form, so
+  // unlike accumulated context flags it must also be clearable when the same
+  // key/value is later committed from an unconstrained source.
+  entry.set_entry_flags((entry.entry_flags() & ~ENTRY_FLAG_NO_TOP_RANK) |
+                        learned.entry_flags);
+
+  if (learned.allow_partial_match) entry.set_allow_partial_match(true);
+
+  if (learned.description.empty()) {
+    entry.clear_description();
+  } else {
+    entry.set_description(learned.description);
+  }
+
+  if (!learned.inner_segment_boundary.empty()) {
+    entry.mutable_inner_segment_boundary()->Assign(
+        learned.inner_segment_boundary.begin(),
+        learned.inner_segment_boundary.end());
+  }
+  receipt.entries.emplace_back(learned.key_begin, learned.value_begin,
+                               std::move(before));
+  entry.set_last_access_time(learned.last_access_time);
+  entry.set_suggestion_freq(entry.suggestion_freq() + 1);
+
+  for (const uint64_t next_fp : learned.next_fps) {
+    InsertNextEntry(next_fp, entry);
+  }
+}
+
+void UserHistoryStorage::Link(const history_operation::PrecedingLink& link,
+                              CommitReceipt& receipt) {
+  Entry* previous = MutableLookup(link.previous_fp);
+  if (!previous) return;
+  receipt.history_entry = *previous;
+  if (link.spaced) {
+    Learn(*link.spaced, receipt);
+    // A full cache may have dropped the previous word for the new one.
+    previous = MutableLookup(link.previous_fp);
+    if (!previous) return;
+  }
+  for (const uint64_t next_fp : link.next_fps) {
+    InsertNextEntry(next_fp, *previous);
+  }
+}
+
+void UserHistoryStorage::Apply(const history_operation::AddWord& operation) {
+  auto lock = AcquireUniqueLock();
+  Entry& entry = Insert(Fingerprint(operation.key, operation.value));
+  entry.set_key(operation.key);
+  entry.set_value(operation.value);
+  entry.set_removed(false);
+  entry.set_suggestion_freq(entry.suggestion_freq() + 1);
+  entry.set_last_access_time(operation.time);
+}
+
+bool UserHistoryStorage::Apply(const history_operation::DeleteWord& operation) {
+  auto lock = AcquireUniqueLock();
+  const absl::string_view key = operation.key;
+  const absl::string_view value = operation.value;
+  bool deleted = false;
+
+  // Finds the history entry that has the exactly same key and value and has
+  // not been removed yet. If exists, remove it.
+  if (Entry* entry = MutableLookup(Fingerprint(key, value));
+      entry && !entry->removed()) {
+    entry->set_suggestion_freq(0);
+    entry->set_shown_freq(0);
+    entry->set_removed(true);
+    // We don't clear entry->next_entries() so that we can generate prediction
+    // by chaining.
+    deleted = true;
+  }
+
+  // Two case
+  // 1) Finds a chain of history entries that produces key and value.
+  //   If exists, remove the link so that N-gram history prediction never
+  //   generates this key value pair.
+  // 2) key/value are the substring of entry.
+  for (DicElement& element : *dic_) {
+    Entry& entry = element.value;
+    // Removed entries may still be part of an N-gram chain. Only count
+    // an inner-segment removal when the entry has not already been removed.
+    if (RemoveNgramChain(key, value, entry) ||
+        (!entry.removed() && RemoveEntryWithInnerSegment(key, value, entry))) {
+      deleted = true;
+    }
+  }
+  return deleted;
+}
+
+void UserHistoryStorage::Apply(const history_operation::DeleteUnusedWords&) {
+  auto lock = AcquireUniqueLock();
+  std::vector<uint64_t> unused;
+  for (const DicElement& element : *dic_) {
+    if (element.value.suggestion_freq() == 0) unused.push_back(element.key);
+  }
+  Erase(unused);
+}
+
+UserHistoryStorage::CommitReceipt UserHistoryStorage::RevertCommit(
+    const CommitReceipt& receipt, const EntryImages& committed,
+    uint32_t correction_revision, EntryImages& reverted) {
+  auto lock = AcquireUniqueLock();
+  CommitReceipt undone;
+  if (receipt.typing_correction) {
+    RevertTypingCorrection(*receipt.typing_correction, correction_revision);
+    if (receipt.entries.empty()) return undone;
+  }
+
+  // Check every touched entry before applying any inverse. The preceding
+  // word can also be one of the conversion entries. If another session has
+  // changed an entry, its effects cannot safely be separated from ours by
+  // replacing the entry with an old snapshot.
+  absl::flat_hash_set<uint64_t> unchanged;
+  for (const auto& [fp, expected] : committed) {
+    if (const Entry* current = dic_->LookupWithoutInsert(fp);
+        current && current->SerializeAsString() == expected) {
+      unchanged.insert(fp);
+    }
+  }
+  const std::optional<uint64_t> history_fp =
+      receipt.history_entry
+          ? std::make_optional(Fingerprint(*receipt.history_entry))
+          : std::nullopt;
+  for (const auto& [key_begin, value_begin, before] : receipt.entries) {
+    // We do not explicitly remove the entry from the `dic_`, but simply
+    // rollback to the previous entry. This behavior is consistent with the
+    // partial-revert operation. Entry with zero frequency is not suggested in
+    // the first place.
+    const uint64_t fp = Fingerprint(before);
+    if (unchanged.erase(fp) == 0) continue;
+    Entry* entry = MutableLookup(fp);
+    if (!entry) continue;
+    // Stores the entries after the commit so we can redo the commit
+    // operations after Revert().
+    undone.entries.emplace_back(key_begin, value_begin, *entry);
+    if (history_fp == fp) undone.history_entry = *entry;
+    *entry = before;
+    reverted.emplace(fp, before.SerializeAsString());
+  }
+
+  // The conversion entries were recorded before the preceding-word link.
+  // If both refer to the same word, the first snapshot above has already
+  // restored its frequency and its links. Do not restore the intermediate
+  // state captured after learning that word but before adding the link.
+  if (history_fp && unchanged.erase(*history_fp) != 0) {
+    if (Entry* entry = MutableLookup(*history_fp)) {
+      undone.history_entry = *entry;
+      *entry = *receipt.history_entry;
+      reverted.emplace(*history_fp, receipt.history_entry->SerializeAsString());
+    }
+  }
+  return undone;
+}
+
+void UserHistoryStorage::RelearnRemaining(
+    absl::Span<const RemainingEntry> remaining, const EntryImages& reverted,
+    uint64_t registration_generation) {
+  auto lock = AcquireUniqueLock();
+  const bool registrations_unchanged =
+      registration_generation == registration_generation_;
+  for (const auto& [fp, expected] : reverted) {
+    const Entry* current = dic_->LookupWithoutInsert(fp);
+    if (!current || current->SerializeAsString() != expected) return;
+  }
+  for (const RemainingEntry& entry : remaining) {
+    if (const Entry* whole = std::get_if<Entry>(&entry)) {
+      if (Entry* stored = MutableLookup(Fingerprint(*whole))) *stored = *whole;
+    } else {
+      AddRemaining(std::get<history_operation::AddCutWord>(entry),
+                   registrations_unchanged);
     }
   }
 }
 
-UserHistoryStorage::EntrySnapshot UserHistoryStorage::Insert(
-    uint64_t fp) const {
-  auto lock = AcquireUniqueLock();
-  needs_sync_ = true;
+void UserHistoryStorage::AddRemaining(const history_operation::AddCutWord& cut,
+                                      bool count_existing) {
+  const uint64_t fp = Fingerprint(cut.word);
+  // A derived prefix (京都 of 京都大学) may have no snapshot in the
+  // original commit. A later registration may own an existing word.
+  const Entry* saved = dic_->LookupWithoutInsert(fp);
+  if (saved && (saved->removed() || !count_existing)) return;
+  const uint32_t freq = saved ? saved->suggestion_freq() + 1 : 1;
 
-  ++registration_generation_;
-  DicElement* elm = dic_->Insert(fp);
-  return EntrySnapshot(elm ? &elm->value : nullptr, std::move(lock));
+  Entry& entry = Insert(fp);
+  // An existing word keeps its description and other fields.
+  if (!saved) entry = cut.word;
+  entry.set_suggestion_freq(freq);
+  entry.set_last_access_time(cut.word.last_access_time());
+
+  if (cut.previous_fp == 0) return;
+  if (Entry* previous = MutableLookup(cut.previous_fp)) {
+    InsertNextEntry(fp, *previous);
+  }
 }
 
-void UserHistoryStorage::Insert(Entry entry) const {
-  const uint64_t fp = Fingerprint(entry);
-
-  auto lock = AcquireUniqueLock();
-  needs_sync_ = true;
-  ++registration_generation_;
-  dic_->Insert(fp, std::move(entry));
+// static
+// Erases all the next_entries whose entry_fp field equals |fp|.
+void UserHistoryStorage::EraseNextEntries(uint64_t fp, Entry& entry) {
+  auto& next_fps = *entry.mutable_next_entry_fps();
+  auto new_end = std::remove(next_fps.begin(), next_fps.end(), fp);
+  next_fps.erase(new_end, next_fps.end());
 }
 
-UserHistoryStorage::EntrySnapshot UserHistoryStorage::MutableLookup(
-    uint64_t fp) const {
-  auto lock = AcquireUniqueLock();
-  needs_sync_ = true;
-  return EntrySnapshot(dic_->MutableLookupWithoutInsert(fp), std::move(lock));
+// Recursively finds the Ngram history that produces |target_key| and
+// |target_value| and removes the last link. For example, if there exists a
+// chain like
+//    ("aaa", "AAA") -- ("bbb", "BBB") -- ("ccc", "CCC"),
+// and if target_key == "aaabbbccc" and target_value == "AAABBBCCC", the link
+// from ("bbb", "BBB") to ("ccc", "CCC") is removed.
+// return true if a link was removed.
+bool UserHistoryStorage::RemoveNgramChain(absl::string_view target_key,
+                                          absl::string_view target_value,
+                                          Entry& entry) {
+  if (!target_key.starts_with(entry.key()) ||
+      !target_value.starts_with(entry.value())) {
+    return false;
+  }
+
+  // Returns value of RemoveNgramChain() method. See the comments in
+  // implementation.
+  enum RemoveNgramChainResult {
+    DONE,
+    TAIL,
+    NOT_FOUND,
+  };
+
+  constexpr size_t kMaxNgramChainDepth = 32;
+  absl::flat_hash_set<std::pair<uint64_t, size_t>> seen;
+  std::vector<absl::string_view> key_ngrams, value_ngrams;
+  absl::AnyInvocable<RemoveNgramChainResult(Entry&, size_t, size_t)>
+      remove_ngram_chain_internal =
+          [&](Entry& entry, size_t key_ngrams_len,
+              size_t value_ngrams_len) -> RemoveNgramChainResult {
+    if (key_ngrams.size() >= kMaxNgramChainDepth) {
+      return NOT_FOUND;
+    }
+
+    // Prune branches that do not match the prefix of remaining target
+    // key/value.
+    if (!target_key.substr(key_ngrams_len).starts_with(entry.key()) ||
+        !target_value.substr(value_ngrams_len).starts_with(entry.value())) {
+      return NOT_FOUND;
+    }
+
+    // Memoize visited state (entry fingerprint and key offset) to prevent
+    // redundant searches and cycles without needing to erase on backtracking.
+    const uint64_t current_fp = Fingerprint(entry);
+    if (!seen.insert({current_fp, key_ngrams_len}).second) {
+      return NOT_FOUND;
+    }
+
+    // Updates the lengths with the current entry node.
+    key_ngrams_len += entry.key().size();
+    value_ngrams_len += entry.value().size();
+
+    // This is the case where ngram key and value are shorter than the target
+    // key and value, respectively. In this case, we need to find further
+    // entries to concatenate in order to make |target_key| and |target_value|.
+    if (key_ngrams_len < target_key.size() &&
+        value_ngrams_len < target_value.size()) {
+      key_ngrams.push_back(entry.key());
+      value_ngrams.push_back(entry.value());
+      for (const uint64_t fp : entry.next_entry_fps()) {
+        Entry* e = MutableLookup(fp);
+        if (!e) {
+          continue;
+        }
+        switch (
+            remove_ngram_chain_internal(*e, key_ngrams_len, value_ngrams_len)) {
+          case DONE:
+            return DONE;
+          case TAIL:
+            // |entry| is the second-to-the-last node. So cut the link to the
+            // child entry.
+            EraseNextEntries(fp, entry);
+            return DONE;
+          default:
+            break;
+        }
+      }
+      // Recovers the state.
+      key_ngrams.pop_back();
+      value_ngrams.pop_back();
+      return NOT_FOUND;
+    }
+
+    // This is the case where the current ngram key and value have the same
+    // lengths as those of |target_key| and |target_value|, respectively.
+    if (key_ngrams_len == target_key.size() &&
+        value_ngrams_len == target_value.size()) {
+      key_ngrams.push_back(entry.key());
+      value_ngrams.push_back(entry.value());
+      const std::string ngram_key = absl::StrJoin(key_ngrams, "");
+      const std::string ngram_value = absl::StrJoin(value_ngrams, "");
+      if (ngram_key == target_key && ngram_value == target_value) {
+        // |entry| is the last node. So return TAIL to tell the caller so that
+        // it can remove the link to this last node.
+        return TAIL;
+      }
+      key_ngrams.pop_back();
+      value_ngrams.pop_back();
+      return NOT_FOUND;
+    }
+
+    return NOT_FOUND;
+  };
+
+  return remove_ngram_chain_internal(entry, 0, 0) == DONE;
+}
+
+// static
+bool UserHistoryStorage::RemoveEntryWithInnerSegment(absl::string_view key,
+                                                     absl::string_view value,
+                                                     Entry& entry) {
+  if (entry.inner_segment_boundary_size() == 0) {
+    return false;
+  }
+
+  // TODO(taku): Support multiple matches.
+
+  // Checks from value as value is less likely matched.
+  const auto value_start = absl::string_view(entry.value()).find(value);
+  if (value_start == absl::string_view::npos) return false;
+
+  const auto key_start = absl::string_view(entry.key()).find(key);
+  if (key_start == absl::string_view::npos) return false;
+
+  const converter::InnerSegments inner_segments(entry.key(), entry.value(),
+                                                entry.inner_segment_boundary());
+
+  const uint32_t key_end = key_start + key.size();
+  const uint32_t value_end = value_start + value.size();
+
+  uint32_t key_len = 0;
+  uint32_t value_len = 0;
+  bool start_match = false;
+
+  for (const auto& it : inner_segments) {
+    if (key_len == key_start && value_len == value_start) {
+      start_match = true;
+    }
+
+    // Ends at the key/value or content_key/value boundary.
+    if ((key_len + it.GetKey().size() == key_end &&
+         value_len + it.GetValue().size() == value_end) ||
+        (key_len + it.GetContentKey().size() == key_end &&
+         value_len + it.GetContentValue().size() == value_end)) {
+      if (start_match) {
+        entry.set_suggestion_freq(0);
+        entry.set_shown_freq(0);
+        entry.set_removed(true);
+        return true;
+      }
+      return false;
+    }
+
+    key_len += it.GetKey().size();
+    value_len += it.GetValue().size();
+
+    // Exceeds the boundary.
+    if (!start_match && (key_len > key_start || value_len > value_start)) {
+      return false;
+    }
+  }
+
+  return false;
+}
+
+// static
+void UserHistoryStorage::InsertNextEntry(uint64_t fp, Entry& entry) {
+  if (fp == 0) {
+    return;
+  }
+
+  auto& next_fps = *(entry.mutable_next_entry_fps());
+
+  // Emulates LRU. next_fps.back() is the latest fp.
+  // Here we remove all elements equal to `fp` to de-dup the next_fps.
+  next_fps.erase(std::remove(next_fps.begin(), next_fps.end(), fp),
+                 next_fps.end());
+  next_fps.Add(fp);  // always push to the last.
+
+  // Removes the older items when the size exceeds the capacity.
+  // The top elements are older.
+  if (next_fps.size() > kMaxNextEntriesSize) {
+    next_fps.erase(next_fps.begin(),
+                   next_fps.begin() + next_fps.size() - kMaxNextEntriesSize);
+  }
 }
 
 UserHistoryStorage::ConstEntrySnapshot UserHistoryStorage::Lookup(
@@ -717,19 +1247,6 @@ UserHistoryStorage::ConstEntrySnapshot UserHistoryStorage::FindIf(
   }
 
   return ConstEntrySnapshot(nullptr, std::move(lock));
-}
-
-void UserHistoryStorage::Erase(absl::Span<const uint64_t> fps) const {
-  if (fps.empty()) {
-    return;
-  }
-
-  auto lock = AcquireUniqueLock();
-  needs_sync_ = true;
-
-  for (const uint64_t fp : fps) {
-    dic_->Erase(fp);
-  }
 }
 
 bool UserHistoryStorage::IsEmpty() const {

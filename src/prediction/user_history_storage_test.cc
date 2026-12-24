@@ -30,6 +30,7 @@
 #include "prediction/user_history_storage.h"
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -37,9 +38,11 @@
 
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
+#include "absl/types/span.h"
 #include "base/file/temp_dir.h"
 #include "base/file_util.h"
 #include "base/thread.h"
+#include "prediction/user_history_operation.h"
 #include "storage/encrypted_string_storage.h"
 #include "testing/gmock.h"
 #include "testing/gunit.h"
@@ -68,6 +71,19 @@ class UserHistoryStorageTestPeer
   PEER_STATIC_METHOD(MigrateNextEntries);
   PEER_METHOD(AsyncLoad);
   PEER_METHOD(Load);
+
+  void Insert(Entry entry) {
+    const auto lock = value_.AcquireUniqueLock();
+    value_.Insert(std::move(entry));
+  }
+  void Erase(absl::Span<const uint64_t> fps) {
+    const auto lock = value_.AcquireUniqueLock();
+    value_.Erase(fps);
+  }
+  Entry* MutableLookup(uint64_t fp) {
+    const auto lock = value_.AcquireUniqueLock();
+    return value_.MutableLookup(fp);
+  }
 };
 
 TEST_F(UserHistoryStorageTest, TypingCorrectionsPersistAndUndoIndependently) {
@@ -77,7 +93,7 @@ TEST_F(UserHistoryStorageTest, TypingCorrectionsPersistAndUndoIndependently) {
   entry.set_key("ください");
   entry.set_value("下さい");
   entry.set_suggestion_freq(1);
-  storage.Insert(entry);
+  UserHistoryStorageTestPeer(storage).Insert(entry);
   const auto first =
       storage.RecordTypingCorrection("くだしあ", "ください", "下さい", 1);
   ASSERT_TRUE(first);
@@ -114,7 +130,7 @@ TEST_F(UserHistoryStorageTest, DeletedTypingCorrectionStaysDeleted) {
   entry.set_key("ください");
   entry.set_value("下さい");
   entry.set_suggestion_freq(1);
-  storage.Insert(entry);
+  UserHistoryStorageTestPeer(storage).Insert(entry);
   ASSERT_TRUE(
       storage.RecordTypingCorrection("くだしあ", "ください", "下さい", 1));
   EXPECT_FALSE(
@@ -156,7 +172,7 @@ TEST_F(UserHistoryStorageTest, UsedTypingCorrectionDoesNotAgeOut) {
     entry.set_key(key);
     entry.set_value(value);
     entry.set_suggestion_freq(1);
-    storage.Insert(entry);
+    UserHistoryStorageTestPeer(storage).Insert(entry);
     return storage.RecordTypingCorrection(before, key, value, revert_id);
   };
   ASSERT_TRUE(record("くだしあ", "ください", "下さい", 1));
@@ -181,7 +197,7 @@ TEST_F(UserHistoryStorageTest, OnlyConfirmsThePendingObservationOnce) {
   entry.set_key("ください");
   entry.set_value("下さい");
   entry.set_suggestion_freq(1);
-  storage.Insert(entry);
+  UserHistoryStorageTestPeer(storage).Insert(entry);
   ASSERT_TRUE(
       storage.RecordTypingCorrection("くだしあ", "ください", "下さい", 1));
   EXPECT_FALSE(storage.ConfirmTypingCorrection("くだしあ", "下さい", 9, 2));
@@ -231,7 +247,7 @@ TEST_F(UserHistoryStorageTest, EmbeddedCorrectionTracksItsCommittedEntry) {
   entry.set_key("くださいね");
   entry.set_value("下さいね");
   entry.set_suggestion_freq(1);
-  storage.Insert(entry);
+  UserHistoryStorageTestPeer(storage).Insert(entry);
   const size_t suffix = std::string("ね").size();
   ASSERT_TRUE(storage.RecordTypingCorrection("くだしあ", entry.key(),
                                              entry.value(), 1, suffix));
@@ -247,7 +263,7 @@ TEST_F(UserHistoryStorageTest, EmbeddedCorrectionTracksItsCommittedEntry) {
   EXPECT_EQ(spans[0].match.key, "ください");
   EXPECT_EQ(spans[0].match.value, "下さい");
   entry.set_removed(true);
-  storage.Insert(entry);
+  UserHistoryStorageTestPeer(storage).Insert(entry);
   EXPECT_TRUE(
       storage.LookupTypingCorrectionSpans("おくってくだしあね").empty());
 }
@@ -310,7 +326,7 @@ TEST_F(UserHistoryStorageTest, CompoundPrefixSurvivesReloadAndFollowsUndo) {
   entry.set_key("にほんじん");
   entry.set_value("日本人");
   entry.set_suggestion_freq(1);
-  storage.Insert(entry);
+  UserHistoryStorageTestPeer(storage).Insert(entry);
   const size_t reading_suffix = std::string("じん").size();
   const size_t written_suffix = std::string("人").size();
   ASSERT_TRUE(storage.RecordTypingCorrection(
@@ -332,7 +348,7 @@ TEST_F(UserHistoryStorageTest, CompoundPrefixSurvivesReloadAndFollowsUndo) {
   ASSERT_EQ(reverted.size(), 1);
   EXPECT_TRUE(reverted.front().match.pending_confirmation_id.has_value());
   entry.set_removed(true);
-  storage.Insert(entry);
+  UserHistoryStorageTestPeer(storage).Insert(entry);
   EXPECT_FALSE(storage.LookupTypingCorrection("にほm"));
 }
 
@@ -345,7 +361,7 @@ TEST_F(UserHistoryStorageTest, RemovedCompoundDoesNotBlockLaterManualEdits) {
        {std::tuple{"ご", "日本語", 1}, std::tuple{"じん", "日本人", 2}}) {
     entry.set_key(absl::StrCat("にほん", suffix));
     entry.set_value(word);
-    history.Insert(entry);
+    UserHistoryStorageTestPeer(history).Insert(entry);
     ASSERT_TRUE(history.RecordTypingCorrection("にほm", entry.key(), word, id,
                                                std::string(suffix).size(),
                                                std::string("人").size()));
@@ -354,11 +370,11 @@ TEST_F(UserHistoryStorageTest, RemovedCompoundDoesNotBlockLaterManualEdits) {
   ASSERT_EQ(person.size(), 1);
   ASSERT_TRUE(history.ConfirmTypingCorrection(person[0].match.origin, 3));
   entry.set_removed(true);
-  history.Insert(entry);
+  UserHistoryStorageTestPeer(history).Insert(entry);
   entry.set_key("にほん");
   entry.set_value("二本");
   entry.set_removed(false);
-  history.Insert(entry);
+  UserHistoryStorageTestPeer(history).Insert(entry);
   ASSERT_TRUE(history.RecordTypingCorrection("にほm", "にほん", "二本", 4));
   const auto next = history.LookupTypingCorrection("にほm");
   ASSERT_TRUE(next);
@@ -375,7 +391,7 @@ TEST_F(UserHistoryStorageTest, CompoundDeletionAndUndoKeepOtherSpellings) {
     entry.set_key(absl::StrCat("にほん", suffix));
     entry.set_value(absl::StrCat("日本", kanji));
     entry.set_suggestion_freq(1);
-    history.Insert(entry);
+    UserHistoryStorageTestPeer(history).Insert(entry);
     return history.RecordTypingCorrection("にほm", entry.key(), entry.value(),
                                           id, suffix.size(), kanji.size());
   };
@@ -420,7 +436,7 @@ TEST_F(UserHistoryStorageTest, BasicTest) {
   for (int i = 0; i < 100; ++i) {
     Entry entry = MakeEntry(i);
     entries.push_back(entry);
-    storage.Insert(std::move(entry));
+    UserHistoryStorageTestPeer(storage).Insert(std::move(entry));
   }
 
   EXPECT_FALSE(storage.IsEmpty());
@@ -451,7 +467,7 @@ TEST_F(UserHistoryStorageTest, BasicTest) {
   for (const Entry& entry : entries) {
     const uint64_t fp = UserHistoryStorage::Fingerprint(entry);
     EXPECT_TRUE(storage.Contains(fp));
-    auto snapshot = storage.MutableLookup(fp);
+    auto snapshot = UserHistoryStorageTestPeer(storage).MutableLookup(fp);
     EXPECT_TRUE(snapshot);
     EXPECT_EQ(snapshot->key(), entry.key());
     EXPECT_EQ(snapshot->value(), entry.value());
@@ -459,7 +475,7 @@ TEST_F(UserHistoryStorageTest, BasicTest) {
 
     // const_snapshot refers to the same entry.
     const auto const_snapshot = storage.Lookup(fp);
-    EXPECT_EQ(const_snapshot.get(), snapshot.get());
+    EXPECT_EQ(const_snapshot.get(), snapshot);
     EXPECT_TRUE(const_snapshot->removed());
     snapshot->set_removed(false);
     EXPECT_FALSE(const_snapshot->removed());
@@ -482,7 +498,7 @@ TEST_F(UserHistoryStorageTest, BasicTest) {
     auto it = entries.rbegin();
     storage.ForEach([&](uint64_t fp, const Entry& entry) {
       EXPECT_TRUE(storage.Contains(fp));
-      auto snapshot = storage.MutableLookup(fp);
+      auto snapshot = UserHistoryStorageTestPeer(storage).MutableLookup(fp);
       EXPECT_EQ(snapshot->key(), it->key());
       EXPECT_EQ(snapshot->value(), it->value());
       ++it;
@@ -532,7 +548,7 @@ TEST_F(UserHistoryStorageTest, BasicTest) {
   // Insert new entry.
   {
     const Entry entry = MakeEntry(10000);
-    storage.Insert(entry);
+    UserHistoryStorageTestPeer(storage).Insert(entry);
     auto head = storage.Head();
     EXPECT_EQ(entry.key(), head->key());
     EXPECT_EQ(entry.value(), head->value());
@@ -546,7 +562,7 @@ TEST_F(UserHistoryStorageTest, BasicTest) {
       fps.emplace_back(UserHistoryStorage::Fingerprint(entry));
     }
 
-    storage.Erase(fps);
+    UserHistoryStorageTestPeer(storage).Erase(fps);
 
     for (uint64_t fp : fps) {
       EXPECT_FALSE(storage.Contains(fp));
@@ -582,7 +598,7 @@ TEST_F(UserHistoryStorageTest, MultiThreadsTest) {
 
         for (int n = 0; n < 100; ++n) {
           Entry entry = MakeEntry(i * n);
-          storage.Insert(std::move(entry));
+          UserHistoryStorageTestPeer(storage).Insert(std::move(entry));
         }
 
         for (int n = 0; n < 100; ++n) {
@@ -639,7 +655,7 @@ TEST_F(UserHistoryStorageTest, SyncTest) {
   UserHistoryStorage storage(file.path());
 
   storage.Wait();
-  storage.Insert(MakeEntry(0));
+  UserHistoryStorageTestPeer(storage).Insert(MakeEntry(0));
   storage.Save();
 
   // Removes the file
@@ -651,7 +667,7 @@ TEST_F(UserHistoryStorageTest, SyncTest) {
   EXPECT_FALSE(FileUtil::FileExists(file.path()).ok());
 
   // File is created.
-  storage.Insert(MakeEntry(1000));
+  UserHistoryStorageTestPeer(storage).Insert(MakeEntry(1000));
   storage.Save();
   EXPECT_OK(FileUtil::FileExists(file.path()));
 
@@ -668,7 +684,7 @@ TEST_F(UserHistoryStorageTest, CancelTest) {
     storage.Wait();
     for (int i = 0; i < 100; ++i) {
       Entry entry = MakeEntry(i);
-      storage.Insert(std::move(entry));
+      UserHistoryStorageTestPeer(storage).Insert(std::move(entry));
     }
   }
 
@@ -770,7 +786,7 @@ TEST_F(UserHistoryStorageTest, ClearWhileAsyncLoadAndSaveTest) {
   storage.Wait();
 
   for (int i = 0; i < 1000; ++i) {
-    storage.Insert(MakeEntry(i));
+    UserHistoryStorageTestPeer(storage).Insert(MakeEntry(i));
   }
   EXPECT_TRUE(storage.Save());
   EXPECT_OK(FileUtil::FileExists(file.path()));
@@ -786,7 +802,7 @@ TEST_F(UserHistoryStorageTest, ClearWhileAsyncLoadAndSaveTest) {
   // Clear() while AsyncSave() is in flight must wait for the background task
   // and not allow the old snapshot to be written back to disk.
   for (int i = 0; i < 1000; ++i) {
-    storage.Insert(MakeEntry(i));
+    UserHistoryStorageTestPeer(storage).Insert(MakeEntry(i));
   }
   storage.AsyncSave();
   storage.Clear();
@@ -799,15 +815,16 @@ TEST_F(UserHistoryStorageTest, WaitDoesNotOverwriteExternalChangesWithoutAnother
   const TempFile file = testing::MakeTempFileOrDie();
   UserHistoryStorage local(file.path());
   ASSERT_TRUE(local.Wait());
-  local.Insert(MakeEntry(1));
+  UserHistoryStorageTestPeer(local).Insert(MakeEntry(1));
   local.AsyncSave();
   ASSERT_TRUE(local.Wait());
 
-  local.Insert(MakeEntry(2));  // No save requested for this edit.
+  UserHistoryStorageTestPeer(local).Insert(
+      MakeEntry(2));  // No save requested for this edit.
   UserHistoryStorage external(file.path());
   ASSERT_TRUE(external.Wait());
   ASSERT_TRUE(external.Contains(MakeEntry(1)));
-  external.Insert(MakeEntry(3));
+  UserHistoryStorageTestPeer(external).Insert(MakeEntry(3));
   ASSERT_TRUE(external.Save());
 
   ASSERT_TRUE(local.Wait());
@@ -822,7 +839,7 @@ TEST_F(UserHistoryStorageTest, LoadClearsMemoryWhenFileRemovedTest) {
   const TempFile file = testing::MakeTempFileOrDie();
   UserHistoryStorage storage1(file.path());
   storage1.Wait();
-  storage1.Insert(MakeEntry(1));
+  UserHistoryStorageTestPeer(storage1).Insert(MakeEntry(1));
   EXPECT_TRUE(storage1.Save());
   EXPECT_OK(FileUtil::FileExists(file.path()));
 
@@ -844,7 +861,7 @@ TEST_F(UserHistoryStorageTest, LoadClearsMemoryWhenFileRemovedTest) {
   // If storage2 has unsaved in-memory entries and Load() fails due to a
   // corrupted storage file, both the in-memory cache and needs_sync_ must be
   // reset so a subsequent Save() does not unlink the backing file.
-  storage2.Insert(MakeEntry(2));
+  UserHistoryStorageTestPeer(storage2).Insert(MakeEntry(2));
   EXPECT_FALSE(storage2.IsEmpty());
   ASSERT_OK(FileUtil::SetContents(file.path(), "corrupted_storage"));
   UserHistoryStorageTestPeer(storage2).AsyncLoad();
@@ -856,7 +873,7 @@ TEST_F(UserHistoryStorageTest, LoadClearsMemoryWhenFileRemovedTest) {
   // Likewise, if EncryptedStringStorage succeeds but the decrypted payload is
   // not a valid UserHistory protobuf, Load() must clear the in-memory cache and
   // reset needs_sync_.
-  storage2.Insert(MakeEntry(3));
+  UserHistoryStorageTestPeer(storage2).Insert(MakeEntry(3));
   EXPECT_FALSE(storage2.IsEmpty());
   storage::EncryptedStringStorage encrypted_storage(file.path());
   ASSERT_TRUE(encrypted_storage.Save("invalid_protobuf_payload"));
@@ -865,6 +882,179 @@ TEST_F(UserHistoryStorageTest, LoadClearsMemoryWhenFileRemovedTest) {
   EXPECT_TRUE(storage2.IsEmpty());
   EXPECT_TRUE(storage2.Save());
   EXPECT_OK(FileUtil::FileExists(file.path()));
+}
+
+// Operations. The parts of a commit are applied as Finish makes them.
+
+history_operation::LearnedEntry Learned(absl::string_view key,
+                                        absl::string_view value,
+                                        uint64_t time = 100) {
+  return {.key = std::string(key),
+          .value = std::string(value),
+          .last_access_time = time};
+}
+
+Entry Stored(absl::string_view key, absl::string_view value, int freq,
+             bool removed = false) {
+  Entry entry;
+  entry.set_key(key);
+  entry.set_value(value);
+  entry.set_suggestion_freq(freq);
+  entry.set_removed(removed);
+  return entry;
+}
+
+// The same commit records a correction to a word and removes that word for
+// being shown too often. Counting first would leave the correction out.
+TEST_F(UserHistoryStorageTest, CorrectionIsRecordedBeforeShownRemovesItsWord) {
+  UserHistoryStorage storage;
+  storage.Wait();
+  Entry often_shown = Stored("かいぎ", "会議", 1);
+  often_shown.set_shown_freq(100);
+  UserHistoryStorageTestPeer(storage).Insert(often_shown);
+
+  UserHistoryStorage::CommitReceipt receipt;
+  storage.Apply(history_operation::LearnEntries{{Learned("かいぎ", "会議")}}, 7,
+                receipt);
+  storage.Apply(
+      history_operation::RecordManualCorrection{
+          .source = "かいき", .key = "かいぎ", .value = "会議"},
+      7, receipt);
+  EXPECT_TRUE(receipt.typing_correction);
+  storage.Apply(history_operation::CountShown{{{"かいぎ", "会議"}}}, 7,
+                receipt);
+  EXPECT_TRUE(storage.Lookup("かいぎ", "会議")->removed());
+}
+
+TEST_F(UserHistoryStorageTest, ManualCorrectionNeedsALearnedWord) {
+  UserHistoryStorage storage;
+  storage.Wait();
+  UserHistoryStorageTestPeer(storage).Insert(Stored("かいぎ", "会議", 1));
+
+  const history_operation::RecordManualCorrection correction = {
+      .source = "かいき", .key = "かいぎ", .value = "会議"};
+  UserHistoryStorage::CommitReceipt receipt;
+  storage.Apply(correction, 7, receipt);
+  EXPECT_FALSE(receipt.typing_correction);
+  EXPECT_FALSE(storage.LookupTypingCorrection("かいき"));
+
+  storage.Apply(history_operation::LearnEntries{{Learned("かいぎ", "会議")}}, 7,
+                receipt);
+  storage.Apply(correction, 7, receipt);
+  EXPECT_TRUE(receipt.typing_correction);
+  EXPECT_TRUE(storage.LookupTypingCorrection("かいき"));
+}
+
+TEST_F(UserHistoryStorageTest, ConfirmationWithAnOldRevisionIsRefused) {
+  UserHistoryStorage storage;
+  storage.Wait();
+  UserHistoryStorageTestPeer(storage).Insert(Stored("かいぎ", "会議", 1));
+  ASSERT_TRUE(storage.RecordTypingCorrection("かいき", "かいぎ", "会議", 1));
+  auto origin = storage.LookupTypingCorrection("かいき")->origin;
+
+  UserHistoryStorage::CommitReceipt receipt;
+  origin.revision = 2;
+  storage.Apply(history_operation::ConfirmStoredCorrection{origin}, 3, receipt);
+  EXPECT_FALSE(receipt.typing_correction);
+
+  origin.revision = 1;
+  storage.Apply(history_operation::ConfirmStoredCorrection{origin}, 3, receipt);
+  EXPECT_TRUE(receipt.typing_correction);
+}
+
+TEST_F(UserHistoryStorageTest, InferredCorrectionLearnsOnlyWithoutARecord) {
+  UserHistoryStorage storage;
+  storage.Wait();
+  const history_operation::LearnInferredCorrection choice = {
+      .source = "かいき",
+      .key = "かいぎ",
+      .value = "会議",
+      .entries = {Learned("かいぎ", "会議")}};
+
+  UserHistoryStorage::CommitReceipt first;
+  EXPECT_TRUE(storage.Apply(choice, 1, first));
+  EXPECT_TRUE(first.typing_correction);
+  EXPECT_TRUE(
+      storage.LookupTypingCorrection("かいき")->pending_confirmation_id);
+
+  // The second choice confirms. It does not count the word again.
+  UserHistoryStorage::CommitReceipt second;
+  EXPECT_FALSE(storage.Apply(choice, 2, second));
+  EXPECT_TRUE(second.typing_correction);
+  EXPECT_TRUE(second.entries.empty());
+  EXPECT_FALSE(
+      storage.LookupTypingCorrection("かいき")->pending_confirmation_id);
+  EXPECT_EQ(storage.Lookup("かいぎ", "会議")->suggestion_freq(), 1);
+}
+
+TEST_F(UserHistoryStorageTest, LinkIsLearnedOnlyAfterAKnownWord) {
+  UserHistoryStorage storage;
+  storage.Wait();
+  const uint64_t previous = UserHistoryStorage::Fingerprint("らーめん", "麺");
+  history_operation::LearnEntries learned;
+  learned.link = history_operation::PrecedingLink{
+      .previous_fp = previous,
+      .next_fps = {UserHistoryStorage::Fingerprint("_しぶや", "_渋谷")},
+      .spaced = Learned("_しぶや", "_渋谷")};
+
+  UserHistoryStorage::CommitReceipt receipt;
+  storage.Apply(learned, 1, receipt);
+  EXPECT_FALSE(storage.Contains("_しぶや", "_渋谷"));
+
+  UserHistoryStorageTestPeer(storage).Insert(Stored("らーめん", "麺", 1));
+  storage.Apply(learned, 1, receipt);
+  EXPECT_TRUE(storage.Contains("_しぶや", "_渋谷"));
+  EXPECT_EQ(storage.Lookup(previous)->next_entry_fps_size(), 1);
+  ASSERT_TRUE(receipt.history_entry);
+  EXPECT_EQ(receipt.history_entry->next_entry_fps_size(), 0);
+}
+
+// 京都 remains after a part of 京都大学 was undone.
+TEST_F(UserHistoryStorageTest, CutWordDoesNotBringBackADeletedWord) {
+  UserHistoryStorage storage;
+  storage.Wait();
+  const history_operation::AddCutWord cut = {.word =
+                                                 Stored("きょうと", "京都", 5)};
+  const auto relearn = [&](uint64_t generation) {
+    storage.RelearnRemaining({cut}, {}, generation);
+    return storage.Lookup("きょうと", "京都");
+  };
+
+  // Unknown: learned once, whatever the count of the word it was cut from.
+  EXPECT_EQ(relearn(storage.registration_generation())->suggestion_freq(), 1);
+  // Known: counted, unless something was registered since the commit.
+  EXPECT_EQ(relearn(storage.registration_generation())->suggestion_freq(), 2);
+  EXPECT_EQ(relearn(storage.registration_generation() - 1)->suggestion_freq(),
+            2);
+  // Deleted: stays deleted.
+  EXPECT_TRUE(storage.Apply(
+      history_operation::DeleteWord{.key = "きょうと", .value = "京都"}));
+  EXPECT_TRUE(relearn(storage.registration_generation())->removed());
+  EXPECT_EQ(relearn(storage.registration_generation())->suggestion_freq(), 0);
+}
+
+// Undo leaves the word that another field changed, and only that word.
+TEST_F(UserHistoryStorageTest, RevertCommitKeepsWhatAnotherFieldChanged) {
+  UserHistoryStorage storage;
+  storage.Wait();
+  UserHistoryStorage::CommitReceipt receipt;
+  storage.Apply(history_operation::LearnEntries{{Learned("あ", "亜"),
+                                                 Learned("い", "井")}},
+                1, receipt);
+  UserHistoryStorage::EntryImages committed;
+  for (const auto& [key, value] :
+       {std::pair("あ", "亜"), std::pair("い", "井")}) {
+    committed[UserHistoryStorage::Fingerprint(key, value)] =
+        storage.Lookup(key, value)->SerializeAsString();
+  }
+  storage.Apply(history_operation::AddWord{.key = "い", .value = "井"});
+
+  UserHistoryStorage::EntryImages reverted;
+  const auto undone = storage.RevertCommit(receipt, committed, 1, reverted);
+  EXPECT_EQ(undone.entries.size(), 1);
+  EXPECT_EQ(reverted.size(), 1);
+  EXPECT_TRUE(storage.Lookup("あ", "亜")->removed());
+  EXPECT_EQ(storage.Lookup("い", "井")->suggestion_freq(), 2);
 }
 
 }  // namespace mozc::prediction

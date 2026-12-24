@@ -100,6 +100,19 @@
 #include "testing/test_peer.h"
 #include "transliteration/transliteration.h"
 
+namespace mozc::prediction {
+
+class UserHistoryStorageTestPeer {
+ public:
+  static void Insert(UserHistoryStorage& storage,
+                     UserHistoryStorage::Entry entry) {
+    const auto lock = storage.AcquireUniqueLock();
+    storage.Insert(std::move(entry));
+  }
+};
+
+}  // namespace mozc::prediction
+
 namespace mozc {
 
 namespace session {
@@ -11818,7 +11831,7 @@ TEST_F(TypingCorrectionRegressionTest, IgnoresPreviouslyLearnedInflectionStem) {
   entry.set_key("あたらしく");
   entry.set_value("新しく");
   entry.set_suggestion_freq(2);
-  history.Insert(entry);
+  prediction::UserHistoryStorageTestPeer::Insert(history, entry);
   for (int id : {1, 2}) {
     ASSERT_TRUE(history.RecordTypingCorrection("あたらしい", entry.key(),
                                                entry.value(), id,
@@ -27391,7 +27404,7 @@ TEST_F(SentenceEndLearningTest, BrokenLearnedTextIsNotOffered) {
   prediction::UserHistoryStorage::Entry broken = *learned;
   broken.set_key("よろしくおねがいします。しく");
   broken.set_value("よろしくお願いします。しく");
-  storage.Insert(broken);
+  prediction::UserHistoryStorageTestPeer::Insert(storage, broken);
   ASSERT_TRUE(Learned("よろしくおねがいします。しく",
                       "よろしくお願いします。しく"));
   for (const absl::string_view key : {"", "Tab"}) {
@@ -27517,7 +27530,7 @@ TEST_F(SentenceEndLearningTest, TextIsNotJoinedToItself) {
       entry.add_next_entry_fps(
           UserHistoryStorage::Fingerprint(next_key, next_value));
     }
-    storage.Insert(entry);
+    prediction::UserHistoryStorageTestPeer::Insert(storage, entry);
   };
   make("かい", "回", "ぎ", "ぎ");
   make("ぎ", "ぎ", "かいぎ", "回ぎ");

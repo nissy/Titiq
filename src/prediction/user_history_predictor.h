@@ -58,6 +58,7 @@
 #include "prediction/predictor_interface.h"
 #include "prediction/realtime_decoder.h"
 #include "prediction/result.h"
+#include "prediction/user_history_operation.h"
 #include "prediction/user_history_predictor.pb.h"
 #include "prediction/user_history_storage.h"
 #include "request/conversion_request.h"
@@ -118,19 +119,13 @@ class UserHistoryPredictor : public PredictorInterface {
   }
 
   using Entry = user_history_predictor::UserHistory::Entry;
-  using EntrySnapshot = UserHistoryStorage::EntrySnapshot;
   using ConstEntrySnapshot = UserHistoryStorage::ConstEntrySnapshot;
 
-  // This field is serialized to user history storage.
-  enum EntryFlag : uint32_t {
-    ENTRY_FLAG_NONE = 0,
-    // Set when this entry was committed immediately after a number.
-    // This is the UserHistoryPredictor equivalent of the legacy
-    // UserSegmentHistoryRewriter "LN" (Left Number) feature.
-    ENTRY_FLAG_LEFT_NUMBER = 1 << 0,
-    // The committed candidate carries a hard NO_TOP ranking constraint.
-    ENTRY_FLAG_NO_TOP_RANK = 1 << 1,
-  };
+  static constexpr auto ENTRY_FLAG_NONE = UserHistoryStorage::ENTRY_FLAG_NONE;
+  static constexpr auto ENTRY_FLAG_LEFT_NUMBER =
+      UserHistoryStorage::ENTRY_FLAG_LEFT_NUMBER;
+  static constexpr auto ENTRY_FLAG_NO_TOP_RANK =
+      UserHistoryStorage::ENTRY_FLAG_NO_TOP_RANK;
 
  private:
   struct SegmentForLearning {
@@ -382,11 +377,10 @@ class UserHistoryPredictor : public PredictorInterface {
                                   size_t max_prediction_char_coverage,
                                   EntryPriorityQueue& entry_queue) const;
 
-  std::optional<UserHistoryStorage::CorrectionChange>
-  LearnManualTypingCorrection(const ConversionRequest& request,
-                              const Result& selected,
-                              const SegmentsForLearning& segments,
-                              uint32_t revert_id);
+  std::optional<history_operation::RecordManualCorrection>
+  MakeManualTypingCorrection(const ConversionRequest& request,
+                             const Result& selected,
+                             const SegmentsForLearning& segments) const;
 
   SegmentsForLearning MakeLearningSegments(
       const ConversionRequest& request, absl::Span<const Result> results) const;
@@ -430,94 +424,77 @@ class UserHistoryPredictor : public PredictorInterface {
                             const Entry* absl_nullable prev_entry,
                             EntryPriorityQueue& entry_queue) const;
 
-  struct RevertEntries {
+  // The receipt of a commit. In `pending_reverts_`, `entries` and
+  // `history_entry` are those after the commit.
+  // entry.key/value() starts from the result.key/value[key/value_begin].
+  struct RevertEntries : UserHistoryStorage::CommitReceipt {
     uint64_t learning_context_id = 0;
     uint64_t registration_generation = 0;
-    std::optional<UserHistoryStorage::CorrectionChange> typing_correction;
     // The result committed.
     Result result;
 
-    // History entry (previous context).
-    // The chain link from history entry to the first entries are reverted.
-    std::optional<Entry> history_entry;
-
-    // Actual primitive entries associated with the last commit operation.
-    // vector of [key_begin, value_begin, revert_entry].
-    // `revert_entry` is stored in the LRU cache.
-    // entry.key/value() starts from the result.key/value[key/value_begin].
-    std::vector<std::tuple<int32_t, int32_t, Entry>> entries;
     // Only the affected entries, as they were immediately after Finish.
     // The old values above cannot overwrite a subsequent personalization.
-    absl::flat_hash_map<uint64_t, std::string> committed_entries;
+    UserHistoryStorage::EntryImages committed_entries;
   };
 
-  void InsertHistory(const ConversionRequest& request,
-                     const SegmentsForLearning& learning_segments,
-                     RevertEntries& revert_entries);
+  // A commit that is not linked to what comes next or before it.
+  struct UnlinkedCommit {
+    std::string key;
+    std::string value;
+    // For a completion: the part of the reading not typed (よう of おはよう
+    // after おは).
+    std::string rest_key;
+  };
 
-  void InsertHistoryForHistorySegments(
-      const ConversionRequest& request, uint64_t last_access_time,
-      const SegmentsForLearning& learning_segments,
-      RevertEntries& revert_entries);
+  using LearnedEntry = history_operation::LearnedEntry;
 
-  // Learns segments [begin, last] of a commit, one sentence, as one entry.
-  void InsertSegmentRange(const ConversionRequest& request,
-                          uint64_t last_access_time,
-                          const SegmentsForLearning& learning_segments,
-                          size_t begin, size_t last,
-                          RevertEntries& revert_entries);
-  // Learns each sentence of a commit that goes on past the end of one as an
+  // What a commit learns, made without looking at the storage.
+  struct LearnedHistory {
+    history_operation::LearnEntries learned;
+    // Set when the commit is the rest of a reading completed before.
+    std::shared_ptr<const UnlinkedCommit> rest;
+  };
+
+  LearnedHistory MakeLearnedHistory(
+      const ConversionRequest& request,
+      const SegmentsForLearning& learning_segments) const;
+
+  void MakeLinkFromHistorySegments(const ConversionRequest& request,
+                                   const SegmentsForLearning& learning_segments,
+                                   LearnedHistory& learned_history) const;
+
+  // Adds segments [begin, last] of a commit, one sentence, as one entry.
+  void MakeEntryForSegmentRange(uint64_t last_access_time,
+                                const SegmentsForLearning& learning_segments,
+                                size_t begin, size_t last,
+                                std::vector<LearnedEntry>& entries) const;
+  // Adds each sentence of a commit that goes on past the end of one as an
   // entry of its own.
-  void InsertSentencesOfConversionSegments(
-      const ConversionRequest& request, uint64_t last_access_time,
-      const SegmentsForLearning& learning_segments,
-      UserHistoryPredictor::RevertEntries& revert_entries);
-  void InsertHistoryForConversionSegments(
-      const ConversionRequest& request, uint64_t last_access_time,
-      const SegmentsForLearning& learning_segments,
-      RevertEntries& revert_entries);
+  void MakeEntriesForSentences(uint64_t last_access_time,
+                               const SegmentsForLearning& learning_segments,
+                               std::vector<LearnedEntry>& entries) const;
+  void MakeEntriesForConversionSegments(
+      uint64_t last_access_time, const SegmentsForLearning& learning_segments,
+      std::vector<LearnedEntry>& entries) const;
 
-  // Inserts |key,value,description| to the internal dictionary database.
+  // Checks |key,value,description| and makes the entry to learn.
+  // Returns nullopt when the text is not learned.
   // |inner_segment_boundary| inner segment boundary information.
   // |key_begin,value_begin|: string byte offset on result.(key|value).
   // |next_fp|: fingerprints of the next segment.
   // |allow_partial_match|: allow key/value to be a content_key/value.
   // |last_access_time|: the time when this entry was created.
-  // Entry's contents and request_type will be checked before insertion.
-  void Insert(const ConversionRequest& request, int32_t key_begin,
-              int32_t value_begin, absl::string_view key,
-              absl::string_view value, absl::string_view description,
-              converter::InnerSegmentBoundarySpan inner_segment_boundary,
-              absl::Span<const uint64_t> next_fps, bool allow_partial_match,
-              uint64_t last_access_time, RevertEntries& revert_entries,
-              uint32_t entry_flags = ENTRY_FLAG_NONE);
-
-  // Inserts a new |fp| into |entry|.
-  // it makes a bigram connection from entry to next_entry.
-  static void InsertNextEntry(uint64_t fp, Entry& entry);
-
-  static void EraseNextEntries(uint64_t fp, Entry& entry);
-
-  // Recursively removes a chain of Entries in |dic_|.
-  // Returns true if at least one chain is removed.
-  bool RemoveNgramChain(absl::string_view target_key,
-                        absl::string_view target_value, Entry& entry);
-
-  // Removes entry when key/value are the prefix of entry with
-  // the inner boundary constraint. entry->removed() gets true when removed.
-  static bool RemoveEntryWithInnerSegment(absl::string_view key,
-                                          absl::string_view value,
-                                          Entry& entry);
+  static std::optional<LearnedEntry> MakeLearnedEntry(
+      int32_t key_begin, int32_t value_begin, absl::string_view key,
+      absl::string_view value, absl::string_view description,
+      converter::InnerSegmentBoundarySpan inner_segment_boundary,
+      absl::Span<const uint64_t> next_fps, bool allow_partial_match,
+      uint64_t last_access_time, uint32_t entry_flags = ENTRY_FLAG_NONE);
 
   // Returns true if the input first candidate seems to be a privacy sensitive
   // such like password.
   bool IsPrivacySensitive(absl::Span<const Result> results) const;
-
-  // Removes history entries when the selected ratio is under the threshold.
-  // Selected ratio:
-  //  (# of candidate committed) / (# of candidate shown on commit event)
-  void MaybeRemoveUnselectedHistory(absl::Span<const Result> results,
-                                    RevertEntries& revert_entries);
 
   // Returns the value string byte offset on `reverted_value` with the context
   // information populated from the client. When all characters in
@@ -566,14 +543,6 @@ class UserHistoryPredictor : public PredictorInterface {
   mutable FlatConcurrentCache<uint64_t, std::shared_ptr<const RevertEntries>>
       pending_reverts_;
 
-  // A commit that is not linked to what comes next or before it.
-  struct UnlinkedCommit {
-    std::string key;
-    std::string value;
-    // For a completion: the part of the reading not typed (よう of おはよう
-    // after おは).
-    std::string rest_key;
-  };
   // The last commit when it completed a reading typed only in part (a
   // prediction picked, as おはよう after おは); else null.  What is committed
   // next is often the rest of that reading typed by habit (よう).
