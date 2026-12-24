@@ -319,20 +319,17 @@ bool SessionHandler::ReloadAndWait(commands::Command* command) {
 
 bool SessionHandler::ClearUserHistory(commands::Command* command) {
   MOZC_VLOG(1) << "Clearing user history";
-  engine_->ClearUserHistory();
-  return true;
+  return engine_->ClearUserHistory();
 }
 
 bool SessionHandler::ClearUserPrediction(commands::Command* command) {
   MOZC_VLOG(1) << "Clearing user prediction";
-  engine_->ClearUserPrediction();
-  return true;
+  return engine_->ClearUserPrediction();
 }
 
 bool SessionHandler::ClearUnusedUserPrediction(commands::Command* command) {
   MOZC_VLOG(1) << "Clearing unused user prediction";
-  engine_->ClearUnusedUserPrediction();
-  return true;
+  return engine_->ClearUnusedUserPrediction();
 }
 
 bool SessionHandler::AddUserHistory(commands::Command* command) {

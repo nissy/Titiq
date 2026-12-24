@@ -242,7 +242,7 @@ bool Engine::ClearUserHistory() {
     history.AsyncSave();
   }
   // The changes of Zenz's that the user turned down are learning too.
-  engine::ZenzRejectionStore::Instance().Clear();
+  cleared &= engine::ZenzRejectionStore::Instance().Clear();
   return cleared;
 }
 

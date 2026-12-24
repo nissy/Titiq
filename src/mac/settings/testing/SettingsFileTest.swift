@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 import Foundation
 import XCTest
+import SettingsBridge
 import SettingsTestSession
 
 // Each transaction uses the same model as the window. An independent protobuf
@@ -52,6 +53,11 @@ private final class FileAudit {
         XCTAssertEqual(try Data(contentsOf: file), before, key)
         store.reload()
     }
+}
+
+private final class FailingClient: MKSettingsClient {
+    var result = MKActionResult.done
+    override func performAction(_ action: String) -> MKActionResult { result }
 }
 
 final class SettingsFileTest: XCTestCase {
@@ -225,7 +231,25 @@ extension SettingsFileTest {
         let before = try Data(contentsOf: audit.file)
         let client = audit.store.client
         for action in ["clearHistory", "clearUnused", "clearPrediction"] {
-            XCTAssertTrue(client.performAction(action), action)
+            XCTAssertEqual(client.performAction(action), .done, action)
+        }
+        let failing = FailingClient()
+        let store = SettingsStore(client: failing)
+        let left = "一部の学習が残っている可能性があります。もう一度お試しください。"
+        for (action, failed, noAnswer) in [
+            ("clearHistory", "学習履歴を消去できませんでした。", "変換サーバーが応答しません。設定を反映できませんでした。"),
+            ("clearUnused", "未使用の入力履歴を削除できませんでした。",
+             "変換サーバーが応答しません。未使用の入力履歴を削除できませんでした。"),
+            ("clearPrediction", "入力履歴を削除できませんでした。", "変換サーバーが応答しません。設定を反映できませんでした。")
+        ] {
+            failing.result = .failed
+            XCTAssertEqual(store.action(action)?.title, failed)
+            XCTAssertEqual(store.action(action)?.message, left)
+            failing.result = .noAnswer
+            XCTAssertEqual(store.action(action)?.title, noAnswer)
+            XCTAssertEqual(store.action(action)?.message, "")
+            failing.result = .done
+            XCTAssertNil(store.action(action))
         }
         XCTAssertEqual(try Data(contentsOf: audit.file), before)
     }

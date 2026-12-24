@@ -774,16 +774,29 @@ commands::Output::ConfigUpdateResult Client::CompareAndSetConfig(
   return output.config_update_result();
 }
 
-bool Client::ClearUserHistory() {
-  return CallCommand(commands::Input::CLEAR_USER_HISTORY);
+Client::ClearResult Client::ClearUserHistory() {
+  return Clear(commands::Input::CLEAR_USER_HISTORY);
 }
 
-bool Client::ClearUserPrediction() {
-  return CallCommand(commands::Input::CLEAR_USER_PREDICTION);
+Client::ClearResult Client::ClearUserPrediction() {
+  return Clear(commands::Input::CLEAR_USER_PREDICTION);
 }
 
-bool Client::ClearUnusedUserPrediction() {
-  return CallCommand(commands::Input::CLEAR_UNUSED_USER_PREDICTION);
+Client::ClearResult Client::ClearUnusedUserPrediction() {
+  return Clear(commands::Input::CLEAR_UNUSED_USER_PREDICTION);
+}
+
+Client::ClearResult Client::Clear(commands::Input::CommandType type) {
+  commands::Input input;
+  InitInput(&input);
+  input.set_type(type);
+  commands::Output output;
+  // The server fills the ID of every answer. Without one, the reply is empty:
+  // the server could not handle the request.
+  if (!Call(input, &output) || !output.has_id()) return ClearResult::kNoAnswer;
+  return output.error_code() == commands::Output::SESSION_SUCCESS
+             ? ClearResult::kCleared
+             : ClearResult::kFailed;
 }
 
 bool Client::Shutdown() {

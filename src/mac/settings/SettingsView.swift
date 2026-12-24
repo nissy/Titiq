@@ -50,10 +50,11 @@ struct SettingsView: View {
     }
 
     private func runAction(_ name: String) {
-        guard let message = store.action(name) else { return }
+        guard let failure = store.action(name) else { return }
         let alert = NSAlert()
         alert.alertStyle = .critical
-        alert.messageText = message
+        alert.messageText = failure.title
+        alert.informativeText = failure.message
         alert.addButton(withTitle: "閉じる")
         if let parentWindow { alert.beginSheetModal(for: parentWindow) }
     }

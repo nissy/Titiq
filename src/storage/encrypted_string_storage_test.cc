@@ -460,16 +460,47 @@ TEST_F(EncryptedStringStorageStateTest, ErasedFileIsNotReadAgain) {
 #endif  // __APPLE__
 }
 
-// The file is not read before it is erased, so the password is not known.
+// The password is found to be broken only after the file was erased.
 TEST_F(EncryptedStringStorageStateTest, EraseBeforeReading) {
   ASSERT_TRUE(storage_->Save("old"));
   Remove(key_);
   Write(key_, "broken");
   Restart();
+  ASSERT_EQ(::chmod(key_.c_str(), 0), 0);
   EXPECT_TRUE(storage_->Erase());
+  ASSERT_EQ(::chmod(key_.c_str(), 0600), 0);
   EXPECT_FALSE(storage_->Save("new"));  // The key was read only once.
   EXPECT_TRUE(storage_->Save("new"));
-  EXPECT_EQ(Contents(BrokenFilePath(key_)), "broken");
+  // The broken key is not kept: what it was for was erased.
+  EXPECT_EQ(Contents(BrokenFilePath(key_)), "(none)");
+  EXPECT_EQ(LoadAfterRestart(), "new");
+}
+
+// The server may stop before anything is saved again.
+TEST_F(EncryptedStringStorageStateTest, EraseLeavesNoBrokenKeyToTheNextStart) {
+  ASSERT_TRUE(storage_->Save("old"));
+  const std::string key = Contents(key_);
+  Restart();
+  EXPECT_TRUE(storage_->Erase());
+  EXPECT_EQ(Contents(key_), key);  // It can be used.
+
+  Remove(key_);
+  Write(key_, "broken");
+#ifdef __APPLE__
+  MacUtil::SetSerialNumberForUnitTest("");
+  Restart();
+  EXPECT_TRUE(storage_->Erase());
+  EXPECT_EQ(Contents(key_), "broken");  // It cannot be checked now.
+  MacUtil::SetSerialNumberForUnitTest(nullptr);
+#endif  // __APPLE__
+
+  Restart();
+  EXPECT_TRUE(storage_->Erase());
+  Restart();
+  EXPECT_EQ(Read(), State::kMissing);
+  ASSERT_TRUE(storage_->PrepareForNew());
+  ASSERT_TRUE(storage_->Save("new"));
+  EXPECT_EQ(Contents(BrokenFilePath(key_)), "(none)");
   EXPECT_EQ(LoadAfterRestart(), "new");
 }
 

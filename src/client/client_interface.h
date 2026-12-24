@@ -165,9 +165,14 @@ class ClientInterface {
   }
 
   // Clear history data
-  virtual bool ClearUserHistory() = 0;
-  virtual bool ClearUserPrediction() = 0;
-  virtual bool ClearUnusedUserPrediction() = 0;
+  enum class ClearResult {
+    kCleared,
+    kFailed,    // The server answered that some of the data may be left.
+    kNoAnswer,  // Whether anything was cleared is not known.
+  };
+  virtual ClearResult ClearUserHistory() = 0;
+  virtual ClearResult ClearUserPrediction() = 0;
+  virtual ClearResult ClearUnusedUserPrediction() = 0;
 
   // Shutdonw server
   virtual bool Shutdown() = 0;

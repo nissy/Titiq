@@ -33,6 +33,15 @@ bool IsValidField(absl::string_view field) {
          field.find_first_of("\t\r\n") == absl::string_view::npos;
 }
 
+std::string TemporaryPath(const std::string& path) { return path + ".tmp"; }
+
+// A file that cannot be removed, as in a folder that cannot be changed, may
+// still be emptied.
+bool EraseFile(const std::string& path) {
+  return FileUtil::UnlinkIfExists(path).ok() ||
+         FileUtil::SetContents(path, "").ok();
+}
+
 // The change of a segment's content word, when the segment changed only
 // there: what follows the content word (が of 方が) is the same on both
 // sides. Mozc's candidates say where their content word ends; one side's
@@ -253,13 +262,12 @@ void ZenzRejectionStore::TrimLocked() {
   entries_.erase(entries_.begin(), first_kept);
 }
 
-void ZenzRejectionStore::SaveLocked() {
+bool ZenzRejectionStore::SaveLocked() {
   if (path_.empty()) {
-    return;
+    return true;
   }
   if (entries_.empty()) {
-    FileUtil::UnlinkIfExists(path_).IgnoreError();
-    return;
+    return EraseFile(path_);
   }
   std::string content;
   for (const auto& [change, revision] : entries_) {
@@ -270,11 +278,13 @@ void ZenzRejectionStore::SaveLocked() {
         .append(change.zenz)
         .append("\n");
   }
-  const std::string temp = path_ + ".tmp";
+  const std::string temp = TemporaryPath(path_);
   if (!FileUtil::SetContents(temp, content).ok() ||
       !FileUtil::AtomicRename(temp, path_).ok()) {
     FileUtil::UnlinkOrLogError(temp);
+    return false;
   }
+  return true;
 }
 
 bool ZenzRejectionStore::Contains(const ZenzChange& change) {
@@ -454,13 +464,15 @@ void ZenzRejectionStore::Undo(const UndoReceipt& receipt) {
   }
 }
 
-void ZenzRejectionStore::Clear() {
+bool ZenzRejectionStore::Clear() {
   std::lock_guard<std::mutex> lock(mu_);
   file_ = File::kRead;
   entries_.clear();
   active_.clear();
   pending_.clear();
-  SaveLocked();
+  // A save that was cut off may have left the temporary file.
+  const bool temp_erased = path_.empty() || EraseFile(TemporaryPath(path_));
+  return SaveLocked() && temp_erased;
 }
 
 }  // namespace mozc::engine

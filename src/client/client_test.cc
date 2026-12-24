@@ -782,6 +782,28 @@ TEST_F(ClientTest, SyncDataReportsServerFailureWithoutReplayingInput) {
   EXPECT_EQ(input.id(), kId);
 }
 
+TEST_F(ClientTest, ClearTellsAFailureFromNoAnswer) {
+  using ClearResult = ClientInterface::ClearResult;
+  ASSERT_TRUE(SetupConnection(0));
+  const auto clear = [&] {
+    const ClearResult result = client_->ClearUserHistory();
+    EXPECT_EQ(client_->ClearUserPrediction(), result);
+    EXPECT_EQ(client_->ClearUnusedUserPrediction(), result);
+    return result;
+  };
+  commands::Output reply;
+  reply.set_id(0);
+  SetMockOutput(reply);
+  EXPECT_EQ(clear(), ClearResult::kCleared);
+  reply.set_error_code(commands::Output::SESSION_FAILURE);
+  SetMockOutput(reply);
+  EXPECT_EQ(clear(), ClearResult::kFailed);
+  SetMockOutput(commands::Output());  // The server could not handle it.
+  EXPECT_EQ(clear(), ClearResult::kNoAnswer);
+  client_factory_->SetConnection(false);
+  EXPECT_EQ(clear(), ClearResult::kNoAnswer);
+}
+
 TEST_F(ClientTest, SetConfig) {
   const int mock_id = 0;
   EXPECT_TRUE(SetupConnection(mock_id));

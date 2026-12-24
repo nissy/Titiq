@@ -243,11 +243,18 @@ final class SettingsStore: ObservableObject {
             self.set(key, edited.utf8.elementsEqual(conditionPrefix(saved).utf8) ? saved : edited)
         })
     }
-    func action(_ name: String) -> String? {
-        guard !client.performAction(name) else { return nil }
-        switch name {
-        case "clearHistory", "clearPrediction": return "変換サーバーが応答しません。設定を反映できませんでした。"
-        case "clearUnused": return "変換サーバーが応答しません。未使用の入力履歴を削除できませんでした。"
+    // What to show when the action failed.
+    func action(_ name: String) -> (title: String, message: String)? {
+        let left = "一部の学習が残っている可能性があります。もう一度お試しください。"
+        switch (client.performAction(name), name) {
+        case (.done, _): return nil
+        case (.failed, "clearHistory"): return ("学習履歴を消去できませんでした。", left)
+        case (.failed, "clearUnused"): return ("未使用の入力履歴を削除できませんでした。", left)
+        case (.failed, "clearPrediction"): return ("入力履歴を削除できませんでした。", left)
+        case (_, "clearHistory"), (_, "clearPrediction"):
+            return ("変換サーバーが応答しません。設定を反映できませんでした。", "")
+        case (_, "clearUnused"):
+            return ("変換サーバーが応答しません。未使用の入力履歴を削除できませんでした。", "")
         default: return nil
         }
     }

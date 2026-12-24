@@ -666,6 +666,7 @@ mozc_cc_library(
         "//config:config_handler",
         "//protocol:commands_cc_proto",
         "//protocol:config_cc_proto",
+        "//testing:gunit",
         "//testing:mozctest",
         "@com_google_absl//absl/flags:flag",
     ],

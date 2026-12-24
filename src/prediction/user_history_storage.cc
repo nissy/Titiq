@@ -507,7 +507,8 @@ bool UserHistoryStorage::ClearTypingCorrections() {
     contents_->Apply(clear);
     Record(clear);
   }
-  bool done = clear.id == 0 || WriteClearMark(clear.id);
+  // Without a mark, the corrections are gone once the file is saved.
+  bool done = clear.id == 0 ? Save() : WriteClearMark(clear.id);
   // Files that cannot be read may hold corrections too.
   done &= file_->EraseBroken();
   auto lock = AcquireUniqueLock();

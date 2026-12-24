@@ -448,6 +448,28 @@ TEST_F(SessionHandlerTest, ShutdownTest) {
   }
 }
 
+TEST_F(SessionHandlerTest, ClearReportsTheFailureOfTheEngine) {
+  for (const bool cleared : {true, false}) {
+    SCOPED_TRACE(cleared);
+    auto engine = std::make_unique<::testing::NiceMock<MockEngine>>();
+    ON_CALL(*engine, ClearUserHistory()).WillByDefault(Return(cleared));
+    ON_CALL(*engine, ClearUserPrediction()).WillByDefault(Return(cleared));
+    ON_CALL(*engine, ClearUnusedUserPrediction())
+        .WillByDefault(Return(cleared));
+    SessionHandler handler(std::move(engine));
+    for (const auto type : {commands::Input::CLEAR_USER_HISTORY,
+                            commands::Input::CLEAR_USER_PREDICTION,
+                            commands::Input::CLEAR_UNUSED_USER_PREDICTION}) {
+      commands::Command command;
+      command.mutable_input()->set_type(type);
+      EXPECT_TRUE(handler.EvalCommand(&command));
+      EXPECT_EQ(command.output().error_code(),
+                cleared ? commands::Output::SESSION_SUCCESS
+                        : commands::Output::SESSION_FAILURE);
+    }
+  }
+}
+
 TEST_F(SessionHandlerTest, ClearHistoryTest) {
   SessionHandler handler(CreateMockDataEngine());
 

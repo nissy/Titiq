@@ -110,7 +110,9 @@ class ZenzRejectionStore final {
   // Takes back only this commit's still-reversible decisions.
   void Undo(const UndoReceipt& receipt);
   // Drops all rejection records and invalidates all outstanding receipts.
-  void Clear();
+  // Returns false if some may be left in the file, to be read again at the next
+  // start.
+  bool Clear();
 
  private:
   struct Entry {
@@ -146,7 +148,7 @@ class ZenzRejectionStore final {
   // `retry`, so that looking a change up does not read the disk each time.
   // Returns whether decisions made meanwhile have joined it, to be saved.
   bool LoadLocked(bool retry);
-  void SaveLocked();
+  bool SaveLocked();
   // Makes one decision. Returns whether what is saved changes.
   bool DecideLocked(const ZenzChange& change, bool reject,
                     const UndoReceipt& owner);

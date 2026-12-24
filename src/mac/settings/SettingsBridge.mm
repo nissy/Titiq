@@ -487,22 +487,29 @@ void MKInitialize() {
   else mozc::MacUtil::RemovePrelauncherLoginItem();
   return enabled == [self isLoginItemEnabled];
 }
-- (BOOL)performAction:(NSString*)action {
+- (MKActionResult)performAction:(NSString*)action {
   if ([action isEqual:@"dictionary_tool"])
-    return _client->LaunchTool(action.UTF8String, "");
+    return _client->LaunchTool(action.UTF8String, "") ? MKActionResultDone : MKActionResultFailed;
+  using ClearResult = mozc::client::ClientInterface::ClearResult;
+  ClearResult result = ClearResult::kNoAnswer;
   if ([action isEqual:@"clearHistory"]) {
     _client->CheckVersionOrRestartServer();
-    return _client->ClearUserHistory();
-  }
-  if ([action isEqual:@"clearPrediction"]) {
+    result = _client->ClearUserHistory();
+  } else if ([action isEqual:@"clearPrediction"]) {
     _client->CheckVersionOrRestartServer();
-    return _client->ClearUserPrediction();
-  }
-  if ([action isEqual:@"clearUnused"]) {
+    result = _client->ClearUserPrediction();
+  } else if ([action isEqual:@"clearUnused"]) {
     _client->CheckVersionOrRestartServer();
-    return _client->ClearUnusedUserPrediction();
+    result = _client->ClearUnusedUserPrediction();
   }
-  return NO;
+  switch (result) {
+    case ClearResult::kCleared:
+      return MKActionResultDone;
+    case ClearResult::kFailed:
+      return MKActionResultFailed;
+    case ClearResult::kNoAnswer:
+      return MKActionResultNoAnswer;
+  }
 }
 - (NSString*)keymap:(NSInteger)preset {
   if (preset < Config::ATOK || preset > Config::MACOS) return @"";
