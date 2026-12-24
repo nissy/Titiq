@@ -91,7 +91,10 @@ struct Details<Content: View>: View {
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Button { toggled.toggle() } label: {
+            Button {
+                if open { leaveInput(in: NSApp.keyWindow) }
+                toggled.toggle()
+            } label: {
                 HStack(spacing: 4) {
                     Image(systemName: open ? "chevron.down" : "chevron.right").font(.caption).frame(width: 10)
                     Text("詳細")

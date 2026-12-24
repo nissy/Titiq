@@ -40,8 +40,7 @@ struct ConversionPage: View {
             rows.toggle("システム辞書からのサジェスト自動表示を有効にする", "use_dictionary_suggest")
             rows.toggle("変換結果をサジェストに含める", "use_realtime_conversion")
             Note("入力中のサジェストには、「システム辞書からのサジェスト」がオンのときに加わります。本文と同じ内容の 1 件だけなら出しません。")
-            SettingsNumberRow(label: "サジェストの最大候補数",
-                              value: store.boundedInteger("suggestions_size", in: 1...9), range: 1...9)
+            rows.number("サジェストの最大候補数", "suggestions_size", 1...9)
         }
         Card("訂正") {
             rows.toggle("「もしかして」変換", "use_spelling_correction")
@@ -76,7 +75,7 @@ struct ConversionPage: View {
         ForEach([("プロファイル", "profile"), ("トピック", "topic"), ("スタイル", "style"), ("設定", "settings")],
                 id: \.1) { label, field in
             SettingRow(label) {
-                ConditionField(label: label, text: store.zenzCondition("zenz_live_correction_" + field))
+                ConditionField(store: store, label: label, key: "zenz_live_correction_" + field)
                     .frame(maxWidth: 240)
             }
         }

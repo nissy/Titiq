@@ -304,6 +304,7 @@ swift_test(
         "testing/QtPersistenceParityTest.swift",
         "testing/SettingsLifecycleControls.swift",
         "testing/SettingsLifecycleTest.swift",
+        "testing/SettingsUnfinishedInputTest.swift",
     ],
     defines = ["TITIQ_SETTINGS_TEST"] + select({
         ":optimized": [],

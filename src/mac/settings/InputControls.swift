@@ -22,8 +22,8 @@ struct InputRows {
         }
     }
     func number(_ label: String, _ key: String, _ range: ClosedRange<Int>,
-                _ unit: String) -> some View {
-        SettingsNumberRow(label: label, value: store.boundedInteger(key, in: range),
+                _ unit: String = "") -> some View {
+        SettingsNumberRow(store: store, label: label, value: store.boundedInteger(key, in: range),
                           range: range, unit: unit)
     }
 }
@@ -79,40 +79,30 @@ struct CharacterFormTable: View {
 }
 
 struct SettingsNumberRow: View {
+    let store: SettingsStore
     let label: String
     let value: Binding<Int>
     let range: ClosedRange<Int>
     var unit = ""
-    var step = 1
+
+    /// The number in |text|, which a Japanese input method may give in full width.
+    private func number(_ text: String) -> Int? {
+        let halfWidth = text.applyingTransform(.fullwidthToHalfwidth, reverse: false) ?? text
+        return Int(halfWidth.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { range.contains($0) ? $0 : nil }
+    }
 
     var body: some View {
         SettingRow(label) {
-            TextField(label, value: value, format: InputNumberFormat(range: range))
-                .labelsHidden().multilineTextAlignment(.trailing).frame(width: 66)
+            InputField(store: store, label: label, text: Binding(get: { String(value.wrappedValue) }, set: {
+                if let number = number($0) { value.wrappedValue = number }
+            }), isNumber: true, problem: {
+                number($0) == nil ? "「\(label)」は、\(range.lowerBound)〜\(range.upperBound)の整数で入力してください。" : nil
+            }).frame(width: 66)
             if !unit.isEmpty {
                 Text(unit).foregroundStyle(.secondary)
             }
-            Stepper(label, value: value, in: range, step: step).labelsHidden()
+            Stepper(label, value: value, in: range).labelsHidden()
         }
-    }
-}
-
-private struct InputNumberFormat: ParseableFormatStyle, ParseStrategy {
-    let range: ClosedRange<Int>
-    var parseStrategy: Self { self }
-
-    func format(_ value: Int) -> String {
-        value.formatted(.number.grouping(.never))
-    }
-
-    func parse(_ text: String) throws -> Int {
-        var digits = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if range.upperBound >= 1000, let separator = Locale.current.groupingSeparator,
-           !digits.contains(separator + separator) {
-            digits = digits.replacingOccurrences(of: separator, with: "")
-        }
-        guard let value = Int(digits), range.contains(value) else { throw CocoaError(.formatting) }
-        return value
     }
 }
 
@@ -140,38 +130,192 @@ private final class ConditionFormatter: Formatter {
     }
 }
 
-struct ConditionField: NSViewRepresentable {
+struct ConditionField: View {
+    let store: SettingsStore
     let label: String
+    let key: String
+    var body: some View {
+        InputField(store: store, label: label, text: store.zenzCondition(key), formatter: ConditionFormatter())
+    }
+}
+
+/// A text field of the settings window.
+///
+/// - Text that can be saved goes to the store as it is typed.
+/// - For text |problem| refuses, the store has the value from before the edit:
+///   the "1" on the way from "15" to "" is nobody's choice.
+/// - Text an input method has not committed changes nothing yet.
+/// - The store knows of the text it does not have. `finishInput` settles it
+///   before anything is saved.
+/// - The field goes back to the value when it is left with refused text, when
+///   the store replaces its values, and when it is disabled.
+struct InputField: NSViewRepresentable {
+    @ObservedObject var store: SettingsStore
+    let label: String
+    /// The value as the field shows it.
     @Binding var text: String
+    var isNumber = false
+    var formatter: Formatter?
+    /// Why a text cannot be saved.
+    var problem: (String) -> String? = { _ in nil }
 
-    final class Coordinator: NSObject, NSTextFieldDelegate {
-        var text: Binding<String>
-        init(_ text: Binding<String>) { self.text = text }
-
-        func controlTextDidChange(_ notification: Notification) {
-            guard let field = notification.object as? NSTextField,
-                  (field.currentEditor() as? NSTextView)?.hasMarkedText() != true else { return }
-            text.wrappedValue = field.stringValue
+    final class Field: NSTextField {
+        var isComposing: Bool { (currentEditor() as? NSTextView)?.hasMarkedText() == true }
+        /// Shows |text|, also in place of another spelling of the same characters.
+        func show(_ text: String) {
+            if !stringValue.utf8.elementsEqual(text.utf8) { stringValue = text }
         }
     }
 
-    func makeCoordinator() -> Coordinator { Coordinator($text) }
+    @MainActor
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var parent: InputField
+        /// The value the field and the store last agreed on.
+        private var agreed: String
+        /// The value to go back to from refused text.
+        private var before: String
+        /// Why the text the field was last left with could not be saved.
+        private var refusal: String?
+        private var generation: Int
+        private weak var edited: Field?
+        init(_ parent: InputField) {
+            self.parent = parent
+            agreed = parent.text
+            before = agreed
+            generation = parent.store.generation
+        }
 
-    func makeNSView(context: Context) -> NSTextField {
-        let field = NSTextField()
+        /// Gives committed |text| to the store.
+        private func take(_ text: String) {
+            refusal = parent.problem(text)
+            let value = refusal == nil ? text : before
+            if !value.utf8.elementsEqual(agreed.utf8) {
+                parent.text = value
+                agreed = parent.text
+            }
+            wait(refusal != nil)
+        }
+        private func wait(_ unfinished: Bool) {
+            if parent.store.hasUnfinishedInput != unfinished { parent.store.hasUnfinishedInput = unfinished }
+        }
+        private func takeEdited() {
+            guard let editor = edited?.currentEditor() as? NSTextView else { return }
+            if editor.hasMarkedText() { wait(true) } else { take(editor.string) }
+        }
+
+        /// Settles the text of |editor| before saving. Why it cannot be saved, or nil.
+        func finish(_ editor: NSTextView, in window: NSWindow) -> String? {
+            if let problem = parent.problem(editor.string) { return problem }
+            guard editor.hasMarkedText() else {
+                before = parent.text
+                return nil
+            }
+            // Leaving the field commits the text of the input method, which may
+            // change it. The field is not entered again: a late commit would add
+            // the text a second time.
+            window.makeFirstResponder(nil)
+            return refusal
+        }
+
+        /// The store or the page has changed.
+        func update(_ field: Field, enabled: Bool) {
+            let replaced = generation != parent.store.generation
+            generation = parent.store.generation
+            let text = parent.text
+            let changed = replaced || !text.utf8.elementsEqual(agreed.utf8)
+            if edited != nil && (!enabled || replaced && field.isComposing) {
+                // Drops the text without an end of editing, which would save it.
+                field.abortEditing()
+                stopWatching()
+                // Not while SwiftUI is updating its views.
+                DispatchQueue.main.async { self.wait(false) }
+            }
+            field.isEnabled = enabled
+            if changed { (agreed, before) = (text, text) }
+            // While it is edited, only another value replaces the text: "" on
+            // the way to another number stays.
+            if !field.isComposing && (changed || field.currentEditor() == nil) { field.show(text) }
+        }
+
+        private func stopWatching() {
+            NotificationCenter.default.removeObserver(self, name: NSTextStorage.didProcessEditingNotification,
+                                                      object: nil)
+            edited = nil
+        }
+
+        func controlTextDidBeginEditing(_ notification: Notification) {
+            guard let field = notification.object as? Field,
+                  let storage = (field.currentEditor() as? NSTextView)?.textStorage else { return }
+            edited = field
+            before = parent.text
+            // The field itself says nothing of text an input method composes or takes back.
+            NotificationCenter.default.addObserver(self, selector: #selector(textChanged),
+                                                   name: NSTextStorage.didProcessEditingNotification, object: storage)
+        }
+
+        @objc private func textChanged() {
+            // The input method is in the middle of its change.
+            DispatchQueue.main.async { [weak self] in self?.takeEdited() }
+        }
+
+        func controlTextDidChange(_ notification: Notification) { takeEdited() }
+
+        /// Return ends the editing before it presses OK: refused text stops it here.
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy command: Selector) -> Bool {
+            command == #selector(NSResponder.insertNewline) && !finishInput(in: control.window)
+        }
+
+        func controlTextDidEndEditing(_ notification: Notification) {
+            guard let field = notification.object as? Field else { return }
+            stopWatching()
+            take(field.stringValue)
+            field.show(parent.text)
+            wait(false)
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeNSView(context: Context) -> Field {
+        let field = Field()
+        field.stringValue = text
         field.placeholderString = label
         field.setAccessibilityLabel(label)
-        field.formatter = ConditionFormatter()
+        if isNumber {
+            field.alignment = .right
+            field.usesSingleLineMode = true
+            field.cell?.wraps = false
+            field.cell?.isScrollable = true
+        }
+        field.formatter = formatter
         field.delegate = context.coordinator
         field.setContentHuggingPriority(.defaultLow, for: .horizontal)
         return field
     }
 
-    func updateNSView(_ field: NSTextField, context: Context) {
-        context.coordinator.text = $text
-        field.isEnabled = context.environment.isEnabled
-        if (field.currentEditor() as? NSTextView)?.hasMarkedText() != true && field.stringValue != text {
-            field.stringValue = text
-        }
+    func updateNSView(_ field: Field, context: Context) {
+        context.coordinator.parent = self
+        context.coordinator.update(field, enabled: context.environment.isEnabled)
     }
+}
+
+@MainActor private func editedInput(in window: NSWindow?) -> (NSTextView, InputField.Coordinator)? {
+    guard let editor = window?.firstResponder as? NSTextView,
+          let field = editor.delegate as AnyObject? as? InputField.Field,
+          let input = field.delegate as? InputField.Coordinator else { return nil }
+    return (editor, input)
+}
+
+/// Leaves the field being edited in |window|. For before the field goes away:
+/// SwiftUI would end the editing while it is updating its views.
+@MainActor func leaveInput(in window: NSWindow?) {
+    if editedInput(in: window) != nil { window?.makeFirstResponder(nil) }
+}
+
+/// Settles the text being typed in |window|, so that what the window shows is
+/// what is saved. If it cannot be saved, the reason is shown: false.
+@MainActor func finishInput(in window: NSWindow?) -> Bool {
+    guard let window, let (editor, input) = editedInput(in: window),
+          let problem = input.finish(editor, in: window) else { return true }
+    return editorError(problem, in: window)
 }

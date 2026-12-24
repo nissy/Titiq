@@ -49,6 +49,7 @@ final class SettingsLifecycleTest: XCTestCase {
         try checkActionFailures(file)
         try checkConcurrentSources()
         try checkQtPersistence(delegate, file: file)
+        try checkShownInputIsSaved(delegate)
     }
 }
 

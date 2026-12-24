@@ -8,6 +8,10 @@ final class SettingsStore: ObservableObject {
     let client: MKSettingsClient
     @Published private(set) var values: [String: Any] = [:]
     @Published var error: String?
+    /// A field shows text that is not in |values|: see `InputField`.
+    @Published var hasUnfinishedInput = false
+    /// Changes when edits are dropped: by loading or resetting.
+    private(set) var generation = 0
     private var baseline: [String: Any] = [:]
     // Original fields of edited rules, keyed by their current spelling until Apply.
     var pendingEnglishRuleSources: [String: [String: Any]] = [:]
@@ -38,6 +42,7 @@ final class SettingsStore: ObservableObject {
             return
         }
         accept(current)
+        generation += 1
     }
     private func clearStagedEditorState() {
         pendingEnglishRuleSources.removeAll()
@@ -60,6 +65,7 @@ final class SettingsStore: ObservableObject {
         values = baseline
         set("user_roman_table_presets", personal)
         resetPending = true
+        generation += 1
     }
     private var changes: [String: Any] {
         values.filter { key, value in
