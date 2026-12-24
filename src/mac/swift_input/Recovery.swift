@@ -95,6 +95,8 @@ extension Core {
         if case .idle(let resting) = phase, let selection = facts.selection, resting.moved(to: selection) {
             advanceContext(within: frame)
         }
+        facts.leftover = phase.mark == nil
+            ? ReportedSpan.leftover(reported, documentLength: facts.documentLength) : nil
 
         // No text is queued. The converter still owns the first reading.
         // Bind the next request and its write to the same empty caret.
