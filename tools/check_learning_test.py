@@ -6,7 +6,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from check_learning import BUILDERS, SOURCE, request_violations, tokens, violations
+from check_learning import BUILDERS, CONTEXTS, SOURCE, request_violations, tokens, violations
 
 
 class LearningTest(unittest.TestCase):
@@ -94,6 +94,24 @@ class LearningTest(unittest.TestCase):
         empty = "Convert ( composer , commands :: Context :: default_instance ( ) ) ;"
         self.assertIn("empty context", str(reasons("src/session/session.cc", empty)))
         self.assertEqual(reasons("src/client/client.cc", empty), [])
+        for code in ("Convert ( composer , commands :: Context ( ) ) ;",
+                     "Convert ( composer , commands :: Context { } ) ;",
+                     "commands :: Context empty ;",
+                     "const commands :: Context empty { } ;",
+                     "commands :: Context empty = { } ;",
+                     "std :: make_unique < commands :: Context > ( ) ;"):
+            for path in ("src/session/session.cc", "src/engine/engine_converter.cc"):
+                self.assertIn("empty context", str(reasons(path, code)), code)
+            self.assertEqual(reasons("src/client/client.cc", code), [], code)
+        for code in ("bool Convert ( const commands :: Context & context ) ;",
+                     "commands :: Context context = input . context ( ) ;",
+                     "std :: optional < commands :: Context > context_ ;"):
+            self.assertEqual(reasons("src/session/session.cc", code), [], code)
+        for path, uses in CONTEXTS.items():
+            code = " ".join(uses)
+            self.assertEqual(reasons(path, code), [], path)
+            self.assertIn("empty context", str(reasons(path, f"{code} {uses[0]}")), path)
+            self.assertIn("expected 1 more", str(reasons(path, "")), path)
         for path, uses in BUILDERS.items():
             code = " ".join(uses)
             self.assertEqual(reasons(path, code), [], path)

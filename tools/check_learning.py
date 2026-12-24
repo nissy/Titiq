@@ -174,6 +174,8 @@ BUILDERS = {
     "src/converter/reverse_converter.cc": [f"{BUILDER} ( )"],
     "src/prediction/user_history_predictor.cc": [f"{BUILDER} ( )"],
 }
+# The context of the edit itself, filled from the input.
+CONTEXTS = {"src/session/ime_context.h": ["Context client_context ;"]}
 # Tools for evaluation, which are not in the product.
 TOOLS = {
     "src/converter/converter_main.cc",
@@ -187,11 +189,17 @@ SETTERS = ("SetContext", "SetContextView", "SetConversionRequest", "SetConversio
 
 def request_violations(path, stream):
     words = [token for token, _ in stream]
-    allowed = Counter(BUILDERS.get(path, ()))
+    allowed = Counter([*BUILDERS.get(path, ()), *CONTEXTS.get(path, ())])
+    typed = path.startswith(("src/engine/", "src/session/"))
     for i, (token, line) in enumerate(stream):
         def at(offset, pattern):
             expected = pattern.split()
             return words[i + offset:i + offset + len(expected)] == expected
+
+        def empty():
+            return (any(at(1, made) for made in ("( )", "{ }", "> ( )"))
+                    or re.fullmatch(r"[A-Za-z_]\w*", "".join(words[i + 1:i + 2]))
+                    and any(at(2, made) for made in (";", "{ }", "= { }")))
 
         if token == BUILDER and not at(1, ":: From ("):
             match = next((use for use in allowed if allowed[use] and at(0, use)), None)
@@ -202,14 +210,14 @@ def request_violations(path, stream):
                 allowed[match] -= 1
         elif token in SETTERS and words[i - 1] in (".", "->") and at(1, "("):
             yield line, "give the context when the request is started"
-        elif token == "ConversionRequest" and (
-                any(at(1, made) for made in ("( )", "{ }", "> ( )"))
-                or re.fullmatch(r"[A-Za-z_]\w*", "".join(words[i + 1:i + 2]))
-                and any(at(2, made) for made in (";", "{ }", "= { }"))):
+        elif token == "ConversionRequest" and empty():
             yield line, "a request made without a builder is not protected"
-        elif (token == "Context" and at(1, ":: default_instance")
-              and path.startswith(("src/engine/", "src/session/"))):
-            yield line, "an empty context says that the field is not protected"
+        elif token == "Context" and typed and (at(1, ":: default_instance") or empty()):
+            match = next((use for use in allowed if allowed[use] and at(0, use)), None)
+            if match is None:
+                yield line, "an empty context says that the field is not protected"
+            else:
+                allowed[match] -= 1
     for use, left in allowed.items():
         if left:
             yield 1, f"expected {left} more: {use}"
@@ -220,7 +228,7 @@ def product_files():
         ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--",
          "src/*.cc", "src/*.h", "src/*.mm"], check=True, capture_output=True, text=True,
     ).stdout.split("\0")
-    word = re.compile(r"ConversionRequest|Context::default_instance")
+    word = re.compile(r"ConversionRequest|\bContext\b")
     for name in sorted(set(names) - TOOLS - {"", REQUEST}):
         path = Path(name)
         if (name.endswith("_test.cc") or "/testing/" in name or not path.is_file()

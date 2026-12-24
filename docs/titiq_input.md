@@ -743,8 +743,13 @@ explicit `false` applies to the next new edit; the already marked text,
 including the remainder after a partial commit, keeps its restriction.
 A delayed callback or status query does not change the declaration.
 A password field is different: it is seen when the command is sent, not
-copied from an earlier one. If one is active when the rest of a delayed key
-binding arrives, the edit is protected from then until it is committed.
+copied from an earlier one. Any command that arrives with one protects the
+edit from then until it is committed: a key, the rest of a delayed key
+binding, the callback of an AI correction or a status query. Secure Event
+Input is a state of the whole Mac. If another application enables it after
+the keys were typed, the word being typed in an ordinary field is not learned
+either and shows no external dictionary entry. The next new edit is ordinary
+again once Secure Event Input is off.
 The Client can resend the last explicit host restriction when the IPC
 session is replaced, without replaying a commit. A context reset ends the
 edit, not the declaration. An identified owner change retires the old
@@ -765,7 +770,7 @@ Status of this table: the rows follow [#175](https://github.com/nissy/Titiq/issu
 | Reconnect to a marked edit whose restriction was not captured by the replay | Decline the restoration without sending the next commit. Do not start using the old reading as new public input. | [ReplayWithoutTheEditsPrivatePolicyCannotCommit](../src/session/client_reconnect_test.cc) |
 | Predict or convert while an earlier ordinary Undo has delayed learning changes | Read the existing candidates. Do not run the deferred predictor or segment-history writes from the protected input. | [PartialRevert](../src/prediction/user_history_predictor_test.cc), [CheckConversionKeepsPendingRevert](../src/rewriter/user_segment_history_rewriter_test.cc), [ProtectedOperationsKeepTheWaitingUndo](../src/session/session_test.cc) |
 | Any operation that converts or predicts again: a segment's length, the kind of characters before a conversion or on a chosen prediction, Tab on live conversion, the end of the predictions ([#483](https://github.com/nissy/Titiq/issues/483)) | Send the context of the edit, with its protection and preceding text, as Space does. Under protection, show no external dictionary entry and keep nothing for other fields. | [EveryOperationSendsTheContextOfTheEdit](../src/session/session_test.cc), [ProtectedReadingIsNotOfferedAsACorrection](../src/session/session_test.cc), [ProtectedInputShowsNoEntryAfterAnyOperation](../src/session/external_dictionary_session_handler_e2e_test.cc) |
-| A password field begins while a delayed key binding waits | Protect the edit when the rest of the binding runs, until the commit. An old declaration in the callback does not change the edit. | [PasswordDuringADelayedSequenceProtectsTheEdit](../src/session/session_test.cc) |
+| A callback or status query arrives with a password field during an ordinary edit, such as the rest of a delayed key binding | Protect the edit from then until the commit. An old declaration in the callback does not change the edit. The test covers the delayed binding. | [PasswordDuringADelayedSequenceProtectsTheEdit](../src/session/session_test.cc) |
 | The field ends (reset, moved caret, closed session) under protection or incognito while an ordinary Undo has delayed segment changes | Write nothing. Complete the undo, with no text left, before the next conversion or commit that may write, in any field. | [FieldEndUnderProtectionWaitsToUndoLearning](../src/session/session_test.cc), [EndUnderProtectionWaitsForAnyWrite](../src/rewriter/user_segment_history_rewriter_test.cc) |
 | Password field, or incognito from the request or settings | Password input still does not acquire surrounding text or use Zenz. Incognito also suppresses reads of personalization. Neither is treated as an ordinary field exit. | [ExternalNoLearningGovernsEachStoreAtCommitTime](../src/session/session_test.cc), [PinAndUnpinUsePrivacyAtCommandTime](../src/session/pin_privacy_test.cc) |
 
