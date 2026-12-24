@@ -87,7 +87,7 @@ constexpr absl::string_view kFileName = "user://.history.db";
 }  // namespace
 
 UserHistoryStorage::UserHistoryStorage(absl::string_view filename)
-    : dic_(std::make_unique<DicCache>(kLruCacheSize)), filename_(filename) {
+    : dic_(std::make_unique<DicCache>(kLruCacheSize)), file_(filename) {
   AsyncLoad();
 }
 
@@ -107,7 +107,7 @@ UserHistoryStorage::~UserHistoryStorage() {
   Save();
 }
 
-bool UserHistoryStorage::Wait() const {
+bool UserHistoryStorage::Wait() {
   task_manager_.Wait();
   // Clear and destruction handle the final contents themselves.
   return canceled_ || !save_requested_ || Save();
@@ -143,43 +143,57 @@ void UserHistoryStorage::AsyncLoad() {
   });
 }
 
-void UserHistoryStorage::Clear() {
+bool UserHistoryStorage::Clear() {
   canceled_ = true;
   Wait();
   canceled_ = false;
   auto lock = AcquireUniqueLock();
   dic_ = std::make_unique<DicCache>(kLruCacheSize);
   typing_corrections_.Clear();
-  needs_sync_ = true;
-  Save();
+  // Whatever the file is, it is not wanted any more.
+  const bool erased = file_.Erase();
+  file_ready_ = true;
+  needs_sync_ = !erased;
+  return erased;
 }
 
 bool UserHistoryStorage::Load() {
-  storage::EncryptedStringStorage storage(filename());
-
-  std::string input;
-  if (!storage.Load(&input)) {
+  {
     auto lock = AcquireUniqueLock();
     dic_->Clear();
     typing_corrections_.Clear();
     needs_sync_ = false;
-    LOG(ERROR) << "Can't load user history data.";
-    return false;
+    file_ready_ = false;
   }
-
   user_history_predictor::UserHistory proto;
-  if (!proto.ParseFromString(input)) {
-    auto lock = AcquireUniqueLock();
-    dic_->Clear();
-    typing_corrections_.Clear();
-    needs_sync_ = false;
-    LOG(ERROR) << "ParseFromString failed. message looks broken";
+  std::string input;
+  if (file_.Read(&input, [&proto](absl::string_view contents) {
+        return proto.ParseFromString(contents);
+      }) != storage::EncryptedStringStorage::State::kLoaded) {
+    LOG(ERROR) << "Can't load user history data.";
     return false;
   }
 
   MigrateNextEntries(&proto);
 
-  return Load(std::move(proto));
+  file_ready_ = Load(std::move(proto));
+  return file_ready_;
+}
+
+bool UserHistoryStorage::PrepareFile() {
+  if (file_ready_) return true;
+  using State = storage::EncryptedStringStorage::State;
+  std::string unused;
+  const State state = file_.Read(&unused, [](absl::string_view contents) {
+    return user_history_predictor::UserHistory().ParseFromString(contents);
+  });
+  if ((state != State::kMissing && state != State::kBroken) ||
+      !file_.PrepareForNew()) {
+    LOG(ERROR) << "Not saved: the user history was not loaded";
+    return false;
+  }
+  file_ready_ = true;
+  return true;
 }
 
 bool UserHistoryStorage::Load(user_history_predictor::UserHistory&& proto) {
@@ -252,7 +266,7 @@ bool UserHistoryStorage::Load(user_history_predictor::UserHistory&& proto) {
   return true;
 }
 
-bool UserHistoryStorage::Save() const {
+bool UserHistoryStorage::Save() {
   user_history_predictor::UserHistory proto;
   {
     // Enters syncer's critical section.
@@ -261,6 +275,16 @@ bool UserHistoryStorage::Save() const {
     // Preserve changes made after this snapshot for the next save.
     save_requested_ = false;
     if (!needs_sync_.exchange(false)) return true;
+  }
+  const auto failed = [this] {
+    needs_sync_ = true;
+    save_requested_ = true;
+    return false;
+  };
+  if (!PrepareFile()) return failed();
+  {
+    auto lock = AcquireUniqueLock();
+    needs_sync_ = false;
     for (const auto& item : typing_corrections_) {
       auto* saved = proto.add_typing_corrections();
       *saved = item.value;
@@ -293,11 +317,6 @@ bool UserHistoryStorage::Save() const {
   // Reverse the contents to keep the LRU order when loading.
   absl::c_reverse(*proto.mutable_entries());
 
-  const auto failed = [this] {
-    needs_sync_ = true;
-    save_requested_ = true;
-    return false;
-  };
   std::string output;
   if (!proto.AppendToString(&output)) {
     LOG(ERROR) << "AppendToString failed";
@@ -307,12 +326,12 @@ bool UserHistoryStorage::Save() const {
   // Remove the storage file when proto is empty because
   // storing empty file causes an error.
   if (output.empty()) {
-    if (FileUtil::UnlinkIfExists(filename()).ok()) return true;
+    if (FileUtil::UnlinkIfExists(std::string(file_.filename())).ok())
+      return true;
     return failed();
   }
 
-  storage::EncryptedStringStorage storage(filename());
-  if (!storage.Save(output)) {
+  if (!file_.Save(output)) {
     LOG(ERROR) << "Can't save user history data.";
     return failed();
   }

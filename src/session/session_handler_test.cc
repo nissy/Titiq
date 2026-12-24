@@ -1042,7 +1042,7 @@ TEST_F(SessionHandlerTest, ReloadKeepsUnsavedLearning) {
       if (save_failed) ASSERT_OK(FileUtil::RemoveDirectory(tmp));
       EXPECT_EQ(send(commands::Input::SYNC_DATA),
                 commands::Output::SESSION_SUCCESS);
-      const prediction::UserHistoryStorage saved;
+      prediction::UserHistoryStorage saved;
       ASSERT_TRUE(saved.Wait());
       EXPECT_TRUE(saved.Lookup("とうきょう", "東京"));
     }
@@ -1064,7 +1064,7 @@ TEST_F(SessionHandlerTest, ReloadKeepsUnsavedDeletion) {
     ASSERT_TRUE(created->Sync());
     ASSERT_TRUE(created->Wait());
     const Engine& engine = *created;
-    const prediction::UserHistoryStorage& history =
+    prediction::UserHistoryStorage& history =
         engine.GetModulesForTesting().GetUserHistoryStorage();
     ASSERT_TRUE(has(history));
     SessionHandler handler(std::move(created));
@@ -1091,7 +1091,7 @@ TEST_F(SessionHandlerTest, ReloadKeepsUnsavedDeletion) {
     command.mutable_input()->set_type(commands::Input::SYNC_DATA);
     ASSERT_TRUE(handler.EvalCommand(&command));
     EXPECT_EQ(command.output().error_code(), commands::Output::SESSION_SUCCESS);
-    const prediction::UserHistoryStorage saved;
+    prediction::UserHistoryStorage saved;
     ASSERT_TRUE(saved.Wait());
     EXPECT_FALSE(has(saved));
   }

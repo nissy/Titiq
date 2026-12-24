@@ -124,7 +124,7 @@ class LocalServer final : public IPCClientFactoryInterface {
   }
 
   const engine::Modules& modules;
-  const prediction::UserHistoryStorage& history;
+  prediction::UserHistoryStorage& history;
   SessionHandler handler;
   int commits = 0;
   std::string letters;

@@ -30,20 +30,20 @@
 #include "storage/encrypted_string_storage.h"
 
 #include <cstddef>
-#include <ios>
 #include <string>
+#include <utility>
 
+#include "absl/functional/function_ref.h"
 #include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "absl/status/status.h"
-#include "absl/status/statusor.h"
 #include "absl/strings/string_view.h"
+#include "absl/synchronization/mutex.h"
 #include "base/encryptor.h"
-#include "base/file_stream.h"
 #include "base/file_util.h"
-#include "base/mmap.h"
 #include "base/password_manager.h"
 #include "base/random.h"
+#include "base/stored_file.h"
 #include "base/vlog.h"
 
 namespace mozc {
@@ -57,57 +57,214 @@ constexpr size_t kSaltSize = 32;
 constexpr size_t kMaxFileSize = 64 * 1024 * 1024;
 }  // namespace
 
-bool EncryptedStringStorage::Load(std::string* output) const {
-  DCHECK(output);
+bool EncryptedStringStorage::Load(std::string* output) {
+  return Read(output, [](absl::string_view) { return true; }) == State::kLoaded;
+}
 
-  std::string salt;
-
-  // Reads encrypted message and salt from local file
+void EncryptedStringStorage::ReadPassword() {
   {
-    const absl::StatusOr<Mmap> mmap = Mmap::Map(filename_, Mmap::READ_ONLY);
-    if (!mmap.ok()) {
-      LOG(ERROR) << "cannot open user history file: " << mmap.status();
+    absl::MutexLock l(mutex_);
+    if (!password_.empty()) return;
+  }
+  PasswordManager::StoredPassword stored = PasswordManager::ReadPassword();
+  absl::MutexLock l(mutex_);
+  if (!password_.empty()) return;
+  password_unavailable_ = stored.reading.result == FileReading::kUnavailable;
+  password_state_ =
+      password_judge_.Judge(stored.reading, !stored.password.empty());
+  password_ = std::move(stored.password);
+}
+
+EncryptedStringStorage::State EncryptedStringStorage::Read(
+    std::string* output, absl::FunctionRef<bool(absl::string_view)> valid) {
+  DCHECK(output);
+  uint64_t changes;
+  {
+    absl::MutexLock l(mutex_);
+    if (erased_) return State::kUnavailable;
+    changes = changes_;
+  }
+  // The state of the password is recorded whatever the file is.
+  ReadPassword();
+  const FileReading reading = ReadStoredFile(filename_, kMaxFileSize);
+
+  absl::MutexLock l(mutex_);
+  if (changes != changes_) return State::kUnavailable;
+  was_read_ = true;
+  state_ = State::kUnavailable;
+  if (password_.empty() && password_unavailable_) return state_;
+
+  std::string contents;
+  if (reading.contents.size() >= kSaltSize && !password_.empty()) {
+    contents = reading.contents.substr(kSaltSize);
+    const absl::string_view salt =
+        absl::string_view(reading.contents).substr(0, kSaltSize);
+    if (!Decrypt(salt, &contents) || !valid(contents)) contents.clear();
+  }
+  // Without a password that can be used, the contents cannot be checked: they
+  // are as good as broken, once the password itself is known to be so.
+  const StoredFileJudge::State file = judge_.Judge(reading, !contents.empty());
+  if (reading.result == FileReading::kUnavailable) {
+    LOG(ERROR) << "The encrypted file cannot be read now";
+    return state_;
+  }
+  if (password_state_ == StoredFileJudge::kUnavailable) {
+    return state_ = State::kSuspected;
+  }
+  switch (file) {
+    case StoredFileJudge::kGood:
+      *output = std::move(contents);
+      return state_ = State::kLoaded;
+    case StoredFileJudge::kMissing:
+      return state_ = State::kMissing;
+    case StoredFileJudge::kBroken:
+      LOG(ERROR) << "The encrypted file is broken";
+      return state_ = State::kBroken;
+    case StoredFileJudge::kUnavailable:
+      return state_ = State::kSuspected;
+  }
+  return state_;
+}
+
+bool EncryptedStringStorage::PrepareForNew() {
+  absl::MutexLock l(mutex_);
+  if (state_ != State::kMissing && state_ != State::kBroken) return false;
+  const std::string password_file = PasswordManager::GetFileName();
+  if (state_ == State::kBroken) {
+    if (absl::Status s = MoveBrokenFileAside(filename_); !s.ok()) {
+      LOG(ERROR) << s;
+      state_ = State::kUnavailable;
       return false;
     }
-
-    if (mmap->size() < kSaltSize) {
-      LOG(ERROR) << "file size is too small";
-      return false;
+    // From here on, a crash leaves either the file or its other name.
+    state_ = State::kMissing;
+    // The other name must not go with the password of an earlier file.
+    if (password_state_ != StoredFileJudge::kBroken &&
+        (password_.empty() ||
+         !PasswordManager::SaveCopyForBrokenFile(password_))) {
+      FileUtil::UnlinkIfExists(BrokenFilePath(password_file)).IgnoreError();
     }
+  }
+  if (!PutBrokenPasswordAside()) {
+    state_ = State::kUnavailable;
+    return false;
+  }
+  return true;
+}
 
-    if (mmap->size() > kMaxFileSize) {
-      LOG(ERROR) << "file size is too big.";
-      return false;
+bool EncryptedStringStorage::PutBrokenPasswordAside() {
+  if (password_state_ != StoredFileJudge::kBroken) return true;
+  if (absl::Status s = MoveBrokenFileAside(PasswordManager::GetFileName());
+      !s.ok()) {
+    LOG(ERROR) << s;
+    return false;
+  }
+  password_state_ = StoredFileJudge::kMissing;
+  return true;
+}
+
+bool EncryptedStringStorage::Erase() {
+  absl::MutexLock l(mutex_);
+  ++changes_;
+  erased_ = true;
+  bool erased = true;
+  for (const std::string& path :
+       {filename_, TemporaryFilePath(filename_), BrokenFilePath(filename_),
+        BrokenFilePath(PasswordManager::GetFileName())}) {
+    if (absl::Status s = FileUtil::UnlinkIfExists(path); !s.ok()) {
+      LOG(ERROR) << s;
+      erased = false;
     }
+  }
+  return erased;
+}
 
-    // copy salt
-    salt.assign(mmap->begin(), kSaltSize);
+bool EncryptedStringStorage::EraseBroken() {
+  absl::MutexLock l(mutex_);
+  bool erased = true;
+  for (const std::string& path :
+       {BrokenFilePath(filename_),
+        BrokenFilePath(PasswordManager::GetFileName())}) {
+    if (absl::Status s = FileUtil::UnlinkIfExists(path); !s.ok()) {
+      LOG(ERROR) << s;
+      erased = false;
+    }
+  }
+  return erased;
+}
 
-    // copy body
-    output->assign(mmap->begin() + kSaltSize, mmap->size() - kSaltSize);
+bool EncryptedStringStorage::PreparePassword() {
+  if (password_.empty()) {
+    if (password_state_ != StoredFileJudge::kMissing) return false;
+    std::string password = PasswordManager::CreatePassword();
+    if (!PasswordManager::SavePassword(password)) return false;
+    password_ = std::move(password);
+    password_state_ = StoredFileJudge::kGood;
+    return true;
+  }
+  // The password file may have been lost since it was read. Always write the
+  // same password back: with a new one, a failure to save the file after it
+  // would make the old file unreadable.
+  const PasswordManager::StoredPassword stored =
+      PasswordManager::ReadPassword();
+  return stored.password == password_ ||
+         stored.reading.result == FileReading::kUnavailable ||
+         PasswordManager::SavePassword(password_);
+}
+
+bool EncryptedStringStorage::Save(absl::string_view input) {
+  bool was_read;
+  {
+    absl::MutexLock l(mutex_);
+    was_read = was_read_ || erased_;
+  }
+  if (!was_read) {
+    std::string unused;
+    Load(&unused);
+  }
+  ReadPassword();
+
+  absl::MutexLock l(mutex_);
+  if (erased_) {
+    if (!PutBrokenPasswordAside()) return false;
+  } else if (state_ != State::kLoaded && state_ != State::kMissing) {
+    LOG(ERROR) << "Not saved: the current file is not loaded";
+    return false;
+  }
+  if (!PreparePassword()) {
+    LOG(ERROR) << "The password is not available";
+    return false;
   }
 
-  return Decrypt(salt, output);
+  const std::string salt = mozc::Random().ByteString(kSaltSize);
+  std::string output(input);
+  if (!Encrypt(salt, &output)) {
+    return false;
+  }
+  output.insert(0, salt);
+  // A larger file would be taken for a broken one.
+  if (output.size() > kMaxFileSize) {
+    LOG(ERROR) << "Too large to save";
+    return false;
+  }
+
+  MOZC_VLOG(1) << "Syncing user history to: " << filename_;
+  ++changes_;
+  if (absl::Status s = ReplaceStoredFile(filename_, output); !s.ok()) {
+    LOG(ERROR) << "Can't save the encrypted file: " << s;
+    return false;
+  }
+  state_ = State::kLoaded;
+  erased_ = false;
+  was_read_ = true;
+  return true;
 }
 
 bool EncryptedStringStorage::Decrypt(absl::string_view salt,
                                      std::string* data) const {
   DCHECK(data);
-
-  std::string password;
-  if (!PasswordManager::GetPassword(&password)) {
-    LOG(ERROR) << "PasswordManager::GetPassword() failed";
-    return false;
-  }
-
-  if (password.empty()) {
-    LOG(ERROR) << "password is empty";
-    return false;
-  }
-
-  // Decrypt message
   Encryptor::Key key;
-  if (!key.DeriveFromPassword(password, salt)) {
+  if (!key.DeriveFromPassword(password_, salt)) {
     LOG(ERROR) << "Encryptor::Key::DeriveFromPassword failed";
     return false;
   }
@@ -120,64 +277,11 @@ bool EncryptedStringStorage::Decrypt(absl::string_view salt,
   return true;
 }
 
-bool EncryptedStringStorage::Save(absl::string_view input) const {
-  // Generate salt.
-  const std::string salt = mozc::Random().ByteString(kSaltSize);
-
-  std::string output(input);
-  if (!Encrypt(salt, &output)) {
-    return false;
-  }
-
-  const std::string tmp_filename = filename_ + ".tmp";
-  {
-    OutputFileStream ofs(tmp_filename, std::ios::out | std::ios::binary);
-    if (!ofs) {
-      LOG(ERROR) << "failed to write: " << tmp_filename;
-      return false;
-    }
-
-    MOZC_VLOG(1) << "Syncing user history to: " << filename_;
-    ofs.write(salt.data(), salt.size());
-    ofs.write(output.data(), output.size());
-    // A buffered write may first report an error on close. Never replace
-    // the previous history with a partial salt or ciphertext.
-    ofs.close();
-    if (ofs.fail()) {
-      LOG(ERROR) << "Failed to finish writing encrypted history";
-      FileUtil::UnlinkOrLogError(tmp_filename);
-      return false;
-    }
-  }
-
-  if (absl::Status s = FileUtil::AtomicRename(tmp_filename, filename_);
-      !s.ok()) {
-    LOG(ERROR) << "AtomicRename failed: " << s << "; from: " << tmp_filename
-               << ", to: " << filename_;
-    FileUtil::UnlinkOrLogError(tmp_filename);
-    return false;
-  }
-
-  return true;
-}
-
 bool EncryptedStringStorage::Encrypt(absl::string_view salt,
                                      std::string* data) const {
   DCHECK(data);
-
-  std::string password;
-  if (!PasswordManager::GetPassword(&password)) {
-    LOG(ERROR) << "PasswordManager::GetPassword() failed";
-    return false;
-  }
-
-  if (password.empty()) {
-    LOG(ERROR) << "password is empty";
-    return false;
-  }
-
   Encryptor::Key key;
-  if (!key.DeriveFromPassword(password, salt)) {
+  if (!key.DeriveFromPassword(password_, salt)) {
     LOG(ERROR) << "Encryptor::Key::DeriveFromPassword() failed";
     return false;
   }

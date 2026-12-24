@@ -32,6 +32,7 @@
 #import <Foundation/Foundation.h>
 #include <TargetConditionals.h>
 
+#include <atomic>
 #include <cerrno>
 #include <limits>
 #include <optional>
@@ -209,8 +210,23 @@ std::string MacUtil::GetResourcesDirectory() {
   return result;
 }
 
-#if TARGET_OS_IPHONE
+namespace {
+std::atomic<const char *> g_serial_number_for_test = nullptr;
+std::string GetMachineSerialNumber();
+}  // namespace
+
+void MacUtil::SetSerialNumberForUnitTest(const char *serial_number) {
+  g_serial_number_for_test.store(serial_number);
+}
+
 std::string MacUtil::GetSerialNumber() {
+  if (const char *replaced = g_serial_number_for_test.load()) return replaced;
+  return GetMachineSerialNumber();
+}
+
+#if TARGET_OS_IPHONE
+namespace {
+std::string GetMachineSerialNumber() {
   std::string result;
   NSString *const kSerialNumberNSString = [[UIDevice currentDevice].identifierForVendor UUIDString];
   if (kSerialNumberNSString != nil) {
@@ -218,8 +234,10 @@ std::string MacUtil::GetSerialNumber() {
   }
   return result;
 }
+}  // namespace
 #else   // TARGET_OS_IPHONE
-std::string MacUtil::GetSerialNumber() {
+namespace {
+std::string GetMachineSerialNumber() {
   // Please refer to TN1103 for the details
   // http://developer.apple.com/library/mac/#technotes/tn/tn1103.html
   std::string result;
@@ -240,6 +258,7 @@ std::string MacUtil::GetSerialNumber() {
   // Return the empty string if failed.
   return result;
 }
+}  // namespace
 
 MacUtil::LaunchdStart MacUtil::LaunchdStart::FromJob(
     int start_error, std::optional<int64_t> reported_pid) {

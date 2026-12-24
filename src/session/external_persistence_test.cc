@@ -137,7 +137,7 @@ class ExternalPersistenceTest : public ::testing::Test {
 
   // What the next start would read.
   static int SavedFrequency() {
-    const prediction::UserHistoryStorage saved;
+    prediction::UserHistoryStorage saved;
     EXPECT_TRUE(saved.Wait());
     return Frequency(saved);
   }

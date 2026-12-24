@@ -229,11 +229,11 @@ class UserHistoryStorage {
 
   // Waits for the active task and completes any save requested after its
   // snapshot. Returns false if that save failed.
-  bool Wait() const;
+  bool Wait();
 
-  // Clears the storage and internal data.
-  // This method is blocking.
-  void Clear();
+  // Clears the storage and internal data. This method is blocking. Returns
+  // false if a file could not be removed.
+  bool Clear();
 
   // Returns true if the syncer is running.
   bool IsSyncerRunning() const;
@@ -258,7 +258,7 @@ class UserHistoryStorage {
   UniqueLock AcquireUniqueLock() const;
 
   // Saves the user history to the local disk. This method is blocking.
-  bool Save() const;
+  bool Save();
 
   // Iterates the all entries in LRU order.
   // `func` is the callback. When `func` returns false, stops the iteration.
@@ -386,7 +386,10 @@ class UserHistoryStorage {
   // Non-blocking version of Load().
   void AsyncLoad();
 
-  const std::string& filename() const { return filename_; }
+  // Reads the file again when it was not loaded, and makes it ready to be
+  // saved. The file is never replaced before it is known to be missing or
+  // broken.
+  bool PrepareFile();
 
   bool Load(user_history_predictor::UserHistory&& proto);
 
@@ -401,6 +404,10 @@ class UserHistoryStorage {
   using DicElement = DicCache::Element;
 
   mutable uint64_t registration_generation_ = 0;
+
+  // The file may be replaced with the contents in memory: it was loaded, or
+  // there is nothing in it to lose.
+  std::atomic<bool> file_ready_ = false;
 
   // Sets true if the internal data must be synced.
   mutable std::atomic<bool> needs_sync_ = false;
@@ -419,7 +426,7 @@ class UserHistoryStorage {
 
   storage::LruCache<uint64_t, TypingCorrection> typing_corrections_{256};
 
-  const std::string filename_;
+  storage::EncryptedStringStorage file_;
 };
 }  // namespace mozc::prediction
 

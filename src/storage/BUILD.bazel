@@ -34,6 +34,7 @@ load(
     "//:build_defs.bzl",
     "mozc_cc_library",
     "mozc_cc_test",
+    "mozc_select",
 )
 
 package(default_visibility = ["//visibility:private"])
@@ -155,16 +156,17 @@ mozc_cc_library(
     visibility = ["//prediction:__pkg__"],
     deps = [
         "//base:encryptor",
-        "//base:file_stream",
         "//base:file_util",
-        "//base:mmap",
         "//base:random",
+        "//base:stored_file",
         "//base:vlog",
+        "@com_google_absl//absl/base:core_headers",
+        "@com_google_absl//absl/functional:function_ref",
         "@com_google_absl//absl/log",
         "@com_google_absl//absl/log:check",
         "@com_google_absl//absl/status",
-        "@com_google_absl//absl/status:statusor",
         "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/synchronization",
     ],
 )
 
@@ -176,8 +178,12 @@ mozc_cc_test(
         ":encrypted_string_storage",
         "//base:file_stream",
         "//base:file_util",
+        "//base:stored_file",
         "//base:system_util",
         "//testing:gunit_main",
         "//testing:mozctest",
-    ],
+        "@com_google_absl//absl/strings",
+    ] + mozc_select(
+        apple = ["//base/mac:mac_util"],
+    ),
 )

@@ -29,7 +29,10 @@
 
 #include "prediction/user_history_storage.h"
 
+#include <sys/stat.h>
+
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <tuple>
@@ -39,8 +42,10 @@
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
+#include "base/config_file_stream.h"
 #include "base/file/temp_dir.h"
 #include "base/file_util.h"
+#include "base/stored_file.h"
 #include "base/thread.h"
 #include "prediction/user_history_operation.h"
 #include "storage/encrypted_string_storage.h"
@@ -226,6 +231,7 @@ TEST_F(UserHistoryStorageTest, OlderTypingCorrectionMatchesInsidePhrase) {
   old->set_target(UserHistoryStorage::Fingerprint(*entry));
   old->set_observations(2);
   TempFile file(testing::MakeTempFileOrDie());
+  ASSERT_OK(FileUtil::Unlink(file.path()));
   storage::EncryptedStringStorage on_disk(file.path());
   ASSERT_TRUE(on_disk.Save(proto.SerializeAsString()));
   UserHistoryStorage history(file.path());
@@ -282,6 +288,7 @@ TEST_F(UserHistoryStorageTest, OldSharedCompoundSelectionRequiresANewChoice) {
   target->set_key_suffix_bytes(std::string("ぶ").size());
   target->set_value_suffix_bytes(std::string("部").size());
   TempFile file(testing::MakeTempFileOrDie());
+  ASSERT_OK(FileUtil::Unlink(file.path()));
   storage::EncryptedStringStorage on_disk(file.path());
   ASSERT_TRUE(on_disk.Save(proto.SerializeAsString()));
   UserHistoryStorage history(file.path());
@@ -764,6 +771,7 @@ TEST_F(UserHistoryStorageTest, UserHistoryStorageContainingInvalidEntries) {
 
   TempFile file(testing::MakeTempFileOrDie());
   // Write directly to the file to keep invalid entries for testing.
+  ASSERT_OK(FileUtil::Unlink(file.path()));
   storage::EncryptedStringStorage file_storage(file.path());
   ASSERT_TRUE(file_storage.Save(history.SerializeAsString()));
 
@@ -875,6 +883,8 @@ TEST_F(UserHistoryStorageTest, LoadClearsMemoryWhenFileRemovedTest) {
   // reset needs_sync_.
   UserHistoryStorageTestPeer(storage2).Insert(MakeEntry(3));
   EXPECT_FALSE(storage2.IsEmpty());
+  // A broken file is not saved over.
+  ASSERT_OK(FileUtil::Unlink(file.path()));
   storage::EncryptedStringStorage encrypted_storage(file.path());
   ASSERT_TRUE(encrypted_storage.Save("invalid_protobuf_payload"));
   UserHistoryStorageTestPeer(storage2).AsyncLoad();
@@ -882,6 +892,103 @@ TEST_F(UserHistoryStorageTest, LoadClearsMemoryWhenFileRemovedTest) {
   EXPECT_TRUE(storage2.IsEmpty());
   EXPECT_TRUE(storage2.Save());
   EXPECT_OK(FileUtil::FileExists(file.path()));
+}
+
+// The states of the file (#492).
+class UserHistoryFileTest : public UserHistoryStorageTest {
+ protected:
+  static std::string Contents(const std::string& path) {
+    return FileUtil::GetContents(path).value_or("(none)");
+  }
+  static void Write(const std::string& path, absl::string_view contents) {
+    ASSERT_OK(FileUtil::UnlinkIfExists(path));
+    ASSERT_OK(FileUtil::SetContents(path, contents));
+  }
+  static std::unique_ptr<UserHistoryStorage> Start() {
+    auto storage = std::make_unique<UserHistoryStorage>();
+    storage->Wait();
+    return storage;
+  }
+  // As on a commit and SYNC_DATA after it.
+  static bool LearnAndSync(UserHistoryStorage& storage, absl::string_view key,
+                           absl::string_view value) {
+    storage.Apply(history_operation::AddWord{
+        .key = std::string(key), .value = std::string(value), .time = 100});
+    storage.AsyncSave();
+    return storage.Wait();
+  }
+
+  const std::string file_ = ConfigFileStream::GetFileName("user://.history.db");
+  const std::string key_ =
+      ConfigFileStream::GetFileName("user://.encrypt_key.db");
+};
+
+TEST_F(UserHistoryFileTest, FirstWordIsSaved) {
+  EXPECT_TRUE(LearnAndSync(*Start(), "きょう", "今日"));
+  EXPECT_TRUE(Start()->Contains("きょう", "今日"));
+  EXPECT_EQ(Contents(BrokenFilePath(file_)), "(none)");
+}
+
+TEST_F(UserHistoryFileTest, UnreadableFileIsNotReplaced) {
+  ASSERT_TRUE(LearnAndSync(*Start(), "きょう", "今日"));
+  const std::string original = Contents(file_);
+  ASSERT_EQ(::chmod(file_.c_str(), 0), 0);
+  EXPECT_FALSE(LearnAndSync(*Start(), "あした", "明日"));
+  ASSERT_EQ(::chmod(file_.c_str(), 0600), 0);
+  EXPECT_EQ(Contents(file_), original);
+  EXPECT_TRUE(Start()->Contains("きょう", "今日"));
+}
+
+TEST_F(UserHistoryFileTest, BrokenFileIsKeptByTheFirstSave) {
+  ASSERT_TRUE(LearnAndSync(*Start(), "きょう", "今日"));
+  Write(file_, "broken");
+  {
+    auto storage = Start();
+    EXPECT_EQ(Contents(file_), "broken");
+    EXPECT_TRUE(LearnAndSync(*storage, "あした", "明日"));
+  }
+  EXPECT_EQ(Contents(BrokenFilePath(file_)), "broken");
+  EXPECT_TRUE(Start()->Contains("あした", "明日"));
+
+  // Only the latest broken file is kept. An empty one has nothing to keep.
+  Write(file_, "broken again");
+  EXPECT_TRUE(LearnAndSync(*Start(), "あした", "明日"));
+  EXPECT_EQ(Contents(BrokenFilePath(file_)), "broken again");
+  Write(file_, "");
+  EXPECT_TRUE(LearnAndSync(*Start(), "あした", "明日"));
+  EXPECT_EQ(Contents(BrokenFilePath(file_)), "broken again");
+}
+
+TEST_F(UserHistoryFileTest, BrokenKeyIsKeptByTheFirstSave) {
+  Write(key_, "broken");
+  EXPECT_TRUE(LearnAndSync(*Start(), "きょう", "今日"));
+  EXPECT_EQ(Contents(BrokenFilePath(key_)), "broken");
+  EXPECT_TRUE(Start()->Contains("きょう", "今日"));
+}
+
+// Another storage is made and dropped when the dictionary data is replaced.
+TEST_F(UserHistoryFileTest, UnusedStorageDoesNotTouchABrokenFile) {
+  Write(file_, "broken");
+  Start().reset();
+  Start().reset();
+  EXPECT_EQ(Contents(file_), "broken");
+  EXPECT_EQ(Contents(BrokenFilePath(file_)), "(none)");
+}
+
+TEST_F(UserHistoryFileTest, ClearRemovesABrokenFile) {
+  ASSERT_TRUE(LearnAndSync(*Start(), "きょう", "今日"));
+  Write(BrokenFilePath(file_), "earlier");
+  Write(BrokenFilePath(key_), "earlier key");
+  Write(file_, "broken");
+  auto storage = Start();
+  EXPECT_TRUE(storage->Clear());
+  for (const std::string& path :
+       {file_, BrokenFilePath(file_), BrokenFilePath(key_)}) {
+    EXPECT_EQ(Contents(path), "(none)");
+  }
+  EXPECT_TRUE(LearnAndSync(*storage, "あした", "明日"));
+  EXPECT_EQ(Contents(BrokenFilePath(file_)), "(none)");
+  EXPECT_TRUE(Start()->Contains("あした", "明日"));
 }
 
 // Operations. The parts of a commit are applied as Finish makes them.

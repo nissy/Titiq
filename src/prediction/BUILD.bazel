@@ -112,7 +112,9 @@ mozc_cc_test(
     srcs = ["user_history_storage_test.cc"],
     deps = [
         ":user_history_storage",
+        "//base:config_file_stream",
         "//base:file_util",
+        "//base:stored_file",
         "//base:thread",
         "//base/file:temp_dir",
         "//storage:encrypted_string_storage",

@@ -316,7 +316,8 @@ constexpr size_t kSaltSize = 32;
 bool Encryptor::ProtectData(const absl::string_view plain_text,
                             std::string* cipher_text) {
   std::string password;
-  if (!PasswordManager::GetPassword(&password)) {
+  if (!PasswordManager::InitPassword() ||
+      !PasswordManager::GetPassword(&password)) {
     LOG(ERROR) << "Cannot get password";
     return false;
   }

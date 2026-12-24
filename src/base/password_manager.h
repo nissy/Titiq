@@ -32,6 +32,9 @@
 
 #include <string>
 
+#include "absl/strings/string_view.h"
+#include "base/stored_file.h"
+
 namespace mozc {
 
 // PasswordManager is a class for managing
@@ -51,18 +54,32 @@ class PasswordManager {
   PasswordManager(const PasswordManager&) = delete;
   PasswordManager& operator=(const PasswordManager&) = delete;
 
-  // Initialize password.
-  // If password is not found, make a random password internally.
-  // return false if initialization failed.
-  // Do nothing and return true if password is found.
+  // Makes a random password if there certainly is no password file.
+  // Returns true if a password can be used. A file that cannot be read, or
+  // is broken, is never replaced: the user history depends on it (#492).
   static bool InitPassword();
 
-  // get current password
-  // Call InitPassword() if need be
+  // Reads the current password. Never makes one.
   static bool GetPassword(std::string* password);
 
   // remove current password
   static bool RemovePassword();
+
+  // For the owner of the encrypted file, which decides what to do with a
+  // password file that cannot be used.
+  struct StoredPassword {
+    FileReading reading;
+    // Empty unless the password can be used.
+    std::string password;
+  };
+  static StoredPassword ReadPassword();
+  static std::string CreatePassword();
+  // Replaces the password file. The old one stays on failure.
+  static bool SavePassword(absl::string_view password);
+  // Keeps a copy next to the password file, for a broken file that this
+  // password encrypted.
+  static bool SaveCopyForBrokenFile(absl::string_view password);
+  static std::string GetFileName();
 };
 
 }  // namespace mozc

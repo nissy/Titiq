@@ -420,7 +420,7 @@ class ReplaceModulesTest : public EngineTest {
 
   // What the next start would read.
   static bool Saved(absl::string_view key, absl::string_view value) {
-    const prediction::UserHistoryStorage saved;
+    prediction::UserHistoryStorage saved;
     EXPECT_TRUE(saved.Wait());
     return Has(saved, key, value);
   }
