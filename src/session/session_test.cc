@@ -107,7 +107,10 @@ class UserHistoryStorageTestPeer {
   static void Insert(UserHistoryStorage& storage,
                      UserHistoryStorage::Entry entry) {
     const auto lock = storage.AcquireUniqueLock();
-    storage.Insert(std::move(entry));
+    storage.contents_->Insert(std::move(entry));
+  }
+  static UserHistoryContents& Contents(UserHistoryStorage& storage) {
+    return *storage.contents_;
   }
 };
 
@@ -11833,9 +11836,10 @@ TEST_F(TypingCorrectionRegressionTest, IgnoresPreviouslyLearnedInflectionStem) {
   entry.set_suggestion_freq(2);
   prediction::UserHistoryStorageTestPeer::Insert(history, entry);
   for (int id : {1, 2}) {
-    ASSERT_TRUE(history.RecordTypingCorrection("あたらしい", entry.key(),
-                                               entry.value(), id,
-                                               std::string("く").size()));
+    ASSERT_TRUE(prediction::UserHistoryStorageTestPeer::Contents(history)
+                    .RecordTypingCorrection("あたらしい", entry.key(),
+                                            entry.value(), id,
+                                            std::string("く").size()));
   }
   Session session(*engine_);
   Start(session, "atarasii");

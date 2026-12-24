@@ -29,6 +29,8 @@
 
 #include "engine/engine.h"
 
+#include <sys/stat.h>
+
 #include <chrono>
 #include <filesystem>
 #include <memory>
@@ -495,6 +497,22 @@ TEST_F(ReplaceModulesTest, KeepsTheLatestHistory) {
       EXPECT_EQ(Saved("あたらしい", "新しい"), change != Change::kDelete);
     }
   }
+}
+
+// What is learned while the file cannot be read goes on with the history.
+TEST_F(ReplaceModulesTest, KeepsWhatWasLearnedWhileTheFileCannotBeRead) {
+  engine_.reset();
+  ASSERT_EQ(::chmod(path_.c_str(), 0), 0);
+  engine_ = Engine::CreateEngine(Build()).value();
+  Learn("あたらしい", "新しい");
+  EXPECT_FALSE(Save());
+  ASSERT_OK(engine_->ReloadModules(Build()));
+  EXPECT_TRUE(Learned("あたらしい", "新しい"));
+  EXPECT_FALSE(Save());
+  ASSERT_EQ(::chmod(path_.c_str(), 0600), 0);
+  engine_.reset();
+  EXPECT_TRUE(Saved("むかし", "昔"));
+  EXPECT_TRUE(Saved("あたらしい", "新しい"));
 }
 
 TEST_F(ReplaceModulesTest, KeepsAChangeMadeAfterTheSnapshotOfASave) {

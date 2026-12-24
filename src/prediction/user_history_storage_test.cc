@@ -72,24 +72,28 @@ class UserHistoryStorageTestPeer
  public:
   using testing::TestPeer<UserHistoryStorage>::TestPeer;
 
-  PEER_STATIC_METHOD(FingerprintDepereated);
-  PEER_STATIC_METHOD(MigrateNextEntries);
   PEER_METHOD(AsyncLoad);
   PEER_METHOD(Load);
 
   void Insert(Entry entry) {
     const auto lock = value_.AcquireUniqueLock();
-    value_.Insert(std::move(entry));
+    value_.contents_->Insert(std::move(entry));
   }
   void Erase(absl::Span<const uint64_t> fps) {
     const auto lock = value_.AcquireUniqueLock();
-    value_.Erase(fps);
+    value_.contents_->Erase(fps);
   }
   Entry* MutableLookup(uint64_t fp) {
     const auto lock = value_.AcquireUniqueLock();
-    return value_.MutableLookup(fp);
+    return value_.contents_->MutableLookup(fp);
   }
+  UserHistoryContents& contents() { return *value_.contents_; }
 };
+
+// Changes the contents without an operation.
+UserHistoryContents& Contents(UserHistoryStorage& storage) {
+  return UserHistoryStorageTestPeer(storage).contents();
+}
 
 TEST_F(UserHistoryStorageTest, TypingCorrectionsPersistAndUndoIndependently) {
   UserHistoryStorage storage;
@@ -99,30 +103,31 @@ TEST_F(UserHistoryStorageTest, TypingCorrectionsPersistAndUndoIndependently) {
   entry.set_value("下さい");
   entry.set_suggestion_freq(1);
   UserHistoryStorageTestPeer(storage).Insert(entry);
-  const auto first =
-      storage.RecordTypingCorrection("くだしあ", "ください", "下さい", 1);
+  const auto first = Contents(storage).RecordTypingCorrection(
+      "くだしあ", "ください", "下さい", 1);
   ASSERT_TRUE(first);
   const auto checked = storage.LookupTypingCorrection("くだしあ");
   ASSERT_TRUE(checked.has_value());
   EXPECT_EQ(checked->pending_confirmation_id, 1);
   const auto second =
-      storage.ConfirmTypingCorrection("くだしあ", "下さい", 1, 2);
+      Contents(storage).ConfirmTypingCorrection("くだしあ", "下さい", 1, 2);
   ASSERT_TRUE(second);
-  storage.RevertTypingCorrection(*first, 1);  // A newer edit owns this mapping.
+  Contents(storage).RevertTypingCorrection(
+      *first, 1);  // A newer edit owns this mapping.
   ASSERT_TRUE(storage.Save());
   ASSERT_TRUE(UserHistoryStorageTestPeer(storage).Load());
   const auto match = storage.LookupTypingCorrection("くだしあ");
   ASSERT_TRUE(match);
   EXPECT_EQ(match->value, "下さい");
   EXPECT_FALSE(match->pending_confirmation_id.has_value());
-  storage.RevertTypingCorrection(*second, 2);
+  Contents(storage).RevertTypingCorrection(*second, 2);
   ASSERT_TRUE(storage.LookupTypingCorrection("くだしあ"));
   EXPECT_EQ(storage.LookupTypingCorrection("くだしあ")->pending_confirmation_id,
             1);
-  storage.RevertTypingCorrection(*first, 1);
+  Contents(storage).RevertTypingCorrection(*first, 1);
   EXPECT_FALSE(storage.LookupTypingCorrection("くだしあ"));
-  ASSERT_TRUE(
-      storage.RecordTypingCorrection("くだしあ", "ください", "下さい", 3));
+  ASSERT_TRUE(Contents(storage).RecordTypingCorrection("くだしあ", "ください",
+                                                       "下さい", 3));
   storage.Clear();
   EXPECT_FALSE(storage.LookupTypingCorrection("くだしあ"));
 }
@@ -136,8 +141,8 @@ TEST_F(UserHistoryStorageTest, DeletedTypingCorrectionStaysDeleted) {
   entry.set_value("下さい");
   entry.set_suggestion_freq(1);
   UserHistoryStorageTestPeer(storage).Insert(entry);
-  ASSERT_TRUE(
-      storage.RecordTypingCorrection("くだしあ", "ください", "下さい", 1));
+  ASSERT_TRUE(Contents(storage).RecordTypingCorrection("くだしあ", "ください",
+                                                       "下さい", 1));
   EXPECT_FALSE(
       storage.IsTypingCorrectionDeleted("くだしあ", "ください", "下さい"));
   const auto match = storage.LookupTypingCorrection("くだしあ");
@@ -178,7 +183,8 @@ TEST_F(UserHistoryStorageTest, UsedTypingCorrectionDoesNotAgeOut) {
     entry.set_value(value);
     entry.set_suggestion_freq(1);
     UserHistoryStorageTestPeer(storage).Insert(entry);
-    return storage.RecordTypingCorrection(before, key, value, revert_id);
+    return Contents(storage).RecordTypingCorrection(before, key, value,
+                                                    revert_id);
   };
   ASSERT_TRUE(record("くだしあ", "ください", "下さい", 1));
   const auto used = storage.LookupTypingCorrection("くだしあ");
@@ -188,7 +194,7 @@ TEST_F(UserHistoryStorageTest, UsedTypingCorrectionDoesNotAgeOut) {
   for (int i = 0; i < 400; ++i) {
     ASSERT_TRUE(record(absl::StrCat("source", i), absl::StrCat("key", i),
                        absl::StrCat("value", i), i + 2));
-    if (i % 100 == 0) storage.TouchTypingCorrection(used->origin);
+    if (i % 100 == 0) Contents(storage).TouchTypingCorrection(used->origin);
   }
   EXPECT_TRUE(storage.LookupTypingCorrection("くだしあ"));
   // An untouched old one is evicted.
@@ -203,21 +209,25 @@ TEST_F(UserHistoryStorageTest, OnlyConfirmsThePendingObservationOnce) {
   entry.set_value("下さい");
   entry.set_suggestion_freq(1);
   UserHistoryStorageTestPeer(storage).Insert(entry);
-  ASSERT_TRUE(
-      storage.RecordTypingCorrection("くだしあ", "ください", "下さい", 1));
-  EXPECT_FALSE(storage.ConfirmTypingCorrection("くだしあ", "下さい", 9, 2));
-  EXPECT_FALSE(storage.ConfirmTypingCorrection("くだしあ", "ください", 1, 2));
+  ASSERT_TRUE(Contents(storage).RecordTypingCorrection("くだしあ", "ください",
+                                                       "下さい", 1));
+  EXPECT_FALSE(
+      Contents(storage).ConfirmTypingCorrection("くだしあ", "下さい", 9, 2));
+  EXPECT_FALSE(
+      Contents(storage).ConfirmTypingCorrection("くだしあ", "ください", 1, 2));
   const auto change =
-      storage.ConfirmTypingCorrection("くだしあ", "下さい", 1, 2);
+      Contents(storage).ConfirmTypingCorrection("くだしあ", "下さい", 1, 2);
   ASSERT_TRUE(change);
-  EXPECT_FALSE(storage.ConfirmTypingCorrection("くだしあ", "下さい", 1, 3));
+  EXPECT_FALSE(
+      Contents(storage).ConfirmTypingCorrection("くだしあ", "下さい", 1, 3));
   ASSERT_TRUE(storage.Save());
   ASSERT_TRUE(UserHistoryStorageTestPeer(storage).Load());
   const auto match = storage.LookupTypingCorrection("くだしあ");
   ASSERT_TRUE(match);
   EXPECT_FALSE(match->pending_confirmation_id.has_value());
-  storage.RevertTypingCorrection(*change, 2);
-  EXPECT_TRUE(storage.ConfirmTypingCorrection("くだしあ", "下さい", 1, 4));
+  Contents(storage).RevertTypingCorrection(*change, 2);
+  EXPECT_TRUE(
+      Contents(storage).ConfirmTypingCorrection("くだしあ", "下さい", 1, 4));
 }
 
 TEST_F(UserHistoryStorageTest, OlderTypingCorrectionMatchesInsidePhrase) {
@@ -240,7 +250,7 @@ TEST_F(UserHistoryStorageTest, OlderTypingCorrectionMatchesInsidePhrase) {
   const auto pending = history.LookupTypingCorrection("くだしあ");
   ASSERT_TRUE(pending && pending->pending_confirmation_id);
   EXPECT_TRUE(history.LookupTypingCorrectionSpans("おくってくだしあ").empty());
-  ASSERT_TRUE(history.ConfirmTypingCorrection(pending->origin, 5));
+  ASSERT_TRUE(Contents(history).ConfirmTypingCorrection(pending->origin, 5));
   const auto matches = history.LookupTypingCorrectionSpans("おくってくだしあ");
   ASSERT_EQ(matches.size(), 1);
   EXPECT_EQ(matches.front().match.value, "下さい");
@@ -255,11 +265,12 @@ TEST_F(UserHistoryStorageTest, EmbeddedCorrectionTracksItsCommittedEntry) {
   entry.set_suggestion_freq(1);
   UserHistoryStorageTestPeer(storage).Insert(entry);
   const size_t suffix = std::string("ね").size();
-  ASSERT_TRUE(storage.RecordTypingCorrection("くだしあ", entry.key(),
-                                             entry.value(), 1, suffix));
+  ASSERT_TRUE(Contents(storage).RecordTypingCorrection(
+      "くだしあ", entry.key(), entry.value(), 1, suffix));
   EXPECT_TRUE(
       storage.LookupTypingCorrectionSpans("おくってくだしあね").empty());
-  ASSERT_TRUE(storage.ConfirmTypingCorrection("くだしあ", "下さい", 1, 2));
+  ASSERT_TRUE(
+      Contents(storage).ConfirmTypingCorrection("くだしあ", "下さい", 1, 2));
   ASSERT_TRUE(storage.Save());
   ASSERT_TRUE(UserHistoryStorageTestPeer(storage).Load());
   const auto spans = storage.LookupTypingCorrectionSpans("おくってくだしあね");
@@ -299,15 +310,15 @@ TEST_F(UserHistoryStorageTest, OldSharedCompoundSelectionRequiresANewChoice) {
   ASSERT_EQ(compound.size(), 1);
   ASSERT_TRUE(compound[0].match.pending_confirmation_id);
   const auto chosen =
-      history.ConfirmTypingCorrection(compound[0].match.origin, 1);
+      Contents(history).ConfirmTypingCorrection(compound[0].match.origin, 1);
   ASSERT_TRUE(chosen);
-  history.RevertTypingCorrection(*chosen, 1);
-  ASSERT_TRUE(history.ConfirmTypingCorrection(stem->origin, 2));
+  Contents(history).RevertTypingCorrection(*chosen, 1);
+  ASSERT_TRUE(Contents(history).ConfirmTypingCorrection(stem->origin, 2));
   compound = history.LookupTypingCorrectionSpans("こうがくぶ");
   ASSERT_EQ(compound.size(), 1);
   EXPECT_TRUE(compound[0].match.pending_confirmation_id);
   const auto both =
-      history.ConfirmTypingCorrection(compound[0].match.origin, 3);
+      Contents(history).ConfirmTypingCorrection(compound[0].match.origin, 3);
   ASSERT_TRUE(both);
   ASSERT_TRUE(history.Save());
   ASSERT_TRUE(UserHistoryStorageTestPeer(history).Load());
@@ -318,7 +329,7 @@ TEST_F(UserHistoryStorageTest, OldSharedCompoundSelectionRequiresANewChoice) {
   ASSERT_EQ(compound.size(), 1);
   EXPECT_FALSE(compound[0].match.pending_confirmation_id);
   ASSERT_TRUE(history.DeleteTypingCorrection(again->origin));
-  history.RevertTypingCorrection(*both, 3);
+  Contents(history).RevertTypingCorrection(*both, 3);
   EXPECT_FALSE(history.LookupTypingCorrection("こうがく"));
   compound = history.LookupTypingCorrectionSpans("こうがくぶ");
   ASSERT_EQ(compound.size(), 1);
@@ -336,10 +347,10 @@ TEST_F(UserHistoryStorageTest, CompoundPrefixSurvivesReloadAndFollowsUndo) {
   UserHistoryStorageTestPeer(storage).Insert(entry);
   const size_t reading_suffix = std::string("じん").size();
   const size_t written_suffix = std::string("人").size();
-  ASSERT_TRUE(storage.RecordTypingCorrection(
+  ASSERT_TRUE(Contents(storage).RecordTypingCorrection(
       "にほm", entry.key(), entry.value(), 1, reading_suffix, written_suffix));
   const auto confirmation =
-      storage.ConfirmTypingCorrection("にほm", "日本", 1, 2);
+      Contents(storage).ConfirmTypingCorrection("にほm", "日本", 1, 2);
   ASSERT_TRUE(confirmation);
   ASSERT_TRUE(storage.Save());
   ASSERT_TRUE(UserHistoryStorageTestPeer(storage).Load());
@@ -350,7 +361,7 @@ TEST_F(UserHistoryStorageTest, CompoundPrefixSurvivesReloadAndFollowsUndo) {
   ASSERT_TRUE(prefix);
   EXPECT_EQ(prefix->key, "にほん");
   EXPECT_EQ(prefix->value, "日本");
-  storage.RevertTypingCorrection(*confirmation, 2);
+  Contents(storage).RevertTypingCorrection(*confirmation, 2);
   const auto reverted = storage.LookupTypingCorrectionSpans("にほmじん");
   ASSERT_EQ(reverted.size(), 1);
   EXPECT_TRUE(reverted.front().match.pending_confirmation_id.has_value());
@@ -369,20 +380,22 @@ TEST_F(UserHistoryStorageTest, RemovedCompoundDoesNotBlockLaterManualEdits) {
     entry.set_key(absl::StrCat("にほん", suffix));
     entry.set_value(word);
     UserHistoryStorageTestPeer(history).Insert(entry);
-    ASSERT_TRUE(history.RecordTypingCorrection("にほm", entry.key(), word, id,
-                                               std::string(suffix).size(),
-                                               std::string("人").size()));
+    ASSERT_TRUE(Contents(history).RecordTypingCorrection(
+        "にほm", entry.key(), word, id, std::string(suffix).size(),
+        std::string("人").size()));
   }
   const auto person = history.LookupTypingCorrectionSpans("にほmじん");
   ASSERT_EQ(person.size(), 1);
-  ASSERT_TRUE(history.ConfirmTypingCorrection(person[0].match.origin, 3));
+  ASSERT_TRUE(
+      Contents(history).ConfirmTypingCorrection(person[0].match.origin, 3));
   entry.set_removed(true);
   UserHistoryStorageTestPeer(history).Insert(entry);
   entry.set_key("にほん");
   entry.set_value("二本");
   entry.set_removed(false);
   UserHistoryStorageTestPeer(history).Insert(entry);
-  ASSERT_TRUE(history.RecordTypingCorrection("にほm", "にほん", "二本", 4));
+  ASSERT_TRUE(
+      Contents(history).RecordTypingCorrection("にほm", "にほん", "二本", 4));
   const auto next = history.LookupTypingCorrection("にほm");
   ASSERT_TRUE(next);
   EXPECT_EQ(next->value, "二本");
@@ -399,16 +412,16 @@ TEST_F(UserHistoryStorageTest, CompoundDeletionAndUndoKeepOtherSpellings) {
     entry.set_value(absl::StrCat("日本", kanji));
     entry.set_suggestion_freq(1);
     UserHistoryStorageTestPeer(history).Insert(entry);
-    return history.RecordTypingCorrection("にほm", entry.key(), entry.value(),
-                                          id, suffix.size(), kanji.size());
+    return Contents(history).RecordTypingCorrection(
+        "にほm", entry.key(), entry.value(), id, suffix.size(), kanji.size());
   };
   ASSERT_TRUE(record("ご", "語", 1));
-  ASSERT_TRUE(history.ConfirmTypingCorrection("にほm", "日本", 1, 2));
+  ASSERT_TRUE(Contents(history).ConfirmTypingCorrection("にほm", "日本", 1, 2));
   const auto person = record("じん", "人", 3);
   ASSERT_TRUE(person);
   const auto stale = history.LookupTypingCorrectionSpans("にほmご");
   ASSERT_EQ(stale.size(), 1);
-  history.RevertTypingCorrection(*person, 3);
+  Contents(history).RevertTypingCorrection(*person, 3);
   EXPECT_FALSE(history.DeleteTypingCorrection(stale.front().match.origin));
   auto previous = history.LookupTypingCorrectionSpans("にほmご");
   ASSERT_EQ(previous.size(), 1);
@@ -417,7 +430,7 @@ TEST_F(UserHistoryStorageTest, CompoundDeletionAndUndoKeepOtherSpellings) {
   const auto language = history.LookupTypingCorrectionSpans("にほmご");
   ASSERT_EQ(language.size(), 1);
   ASSERT_TRUE(history.DeleteTypingCorrection(language.front().match.origin));
-  history.RevertTypingCorrection(*person, 3);
+  Contents(history).RevertTypingCorrection(*person, 3);
   ASSERT_TRUE(history.Save());
   ASSERT_TRUE(UserHistoryStorageTestPeer(history).Load());
   const auto remaining = history.LookupTypingCorrectionSpans("にほmじん");
@@ -726,13 +739,13 @@ TEST_F(UserHistoryStorageTest, MigrateNextEntriesTest) {
     Entry* entry = proto.add_entries();
     *entry = MakeEntry(i);
     for (int k = i + 1; k < i + 5 && k < 100; ++k) {
-      const uint32_t fp = UserHistoryStorageTestPeer::FingerprintDepereated(
+      const uint32_t fp = UserHistoryContents::FingerprintDepereated(
           absl::StrCat("key", k), absl::StrCat("value", k));
       entry->add_next_entries_deprecated()->set_entry_fp(fp);
     }
   }
 
-  UserHistoryStorageTestPeer::MigrateNextEntries(&proto);
+  UserHistoryContents::MigrateNextEntries(&proto);
 
   for (int i = 0; i < 100; ++i) {
     const auto& entry = proto.entries(i);
@@ -1056,7 +1069,8 @@ TEST_F(UserHistoryStorageTest, ConfirmationWithAnOldRevisionIsRefused) {
   UserHistoryStorage storage;
   storage.Wait();
   UserHistoryStorageTestPeer(storage).Insert(Stored("かいぎ", "会議", 1));
-  ASSERT_TRUE(storage.RecordTypingCorrection("かいき", "かいぎ", "会議", 1));
+  ASSERT_TRUE(
+      Contents(storage).RecordTypingCorrection("かいき", "かいぎ", "会議", 1));
   auto origin = storage.LookupTypingCorrection("かいき")->origin;
 
   UserHistoryStorage::CommitReceipt receipt;
@@ -1122,8 +1136,10 @@ TEST_F(UserHistoryStorageTest, CutWordDoesNotBringBackADeletedWord) {
   storage.Wait();
   const history_operation::AddCutWord cut = {.word =
                                                  Stored("きょうと", "京都", 5)};
+  UserHistoryStorage::EntryImages unused;
+  const auto undone = storage.RevertCommit({}, {}, 1, unused);
   const auto relearn = [&](uint64_t generation) {
-    storage.RelearnRemaining({cut}, {}, generation);
+    storage.RelearnRemaining(undone, {cut}, {}, generation);
     return storage.Lookup("きょうと", "京都");
   };
 

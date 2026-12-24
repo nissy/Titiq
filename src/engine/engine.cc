@@ -128,6 +128,7 @@ absl::Status Engine::ReloadModules(std::unique_ptr<engine::Modules> modules) {
   if (!status.ok()) {
     return status;
   }
+  converter_->modules().GetUserHistoryStorage().RetryReading();
   // The user dictionary may have changed since `modules` were built.
   ReloadAndWait();
   return absl::OkStatus();
@@ -231,15 +232,16 @@ bool Engine::LookupDictionaryCostEntries(
 }
 
 bool Engine::ClearUserHistory() {
+  bool cleared = true;
   if (converter_) {
     converter_->rewriter().Clear();
     auto& history = converter_->modules().GetUserHistoryStorage();
-    history.ClearTypingCorrections();
+    cleared = history.ClearTypingCorrections();
     history.AsyncSave();
   }
   // The changes of Zenz's that the user turned down are learning too.
   engine::ZenzRejectionStore::Instance().Clear();
-  return true;
+  return cleared;
 }
 
 bool Engine::ClearUserPrediction() {

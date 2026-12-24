@@ -96,6 +96,12 @@ using CommitPart =
                  TouchCorrections, LearnEntries, RecordManualCorrection,
                  CountShown>;
 
+// One commit.
+struct Commit {
+  uint32_t revision = 0;
+  std::vector<CommitPart> parts;
+};
+
 // What the user registers by hand.
 struct AddWord {
   std::string key;
@@ -112,13 +118,44 @@ struct AddCutWord {
   uint64_t previous_fp = 0;
 };
 
+// What remains of a commit after a part of it was undone.
+struct RelearnRemaining {
+  std::vector<std::variant<LearnedEntry, AddCutWord>> remaining;
+  // Counts a cut word that is already stored.
+  bool count_existing = false;
+};
+
 // The user deleted one history entry.
 struct DeleteWord {
   std::string key;
   std::string value;
+  // The word was in the history when the user deleted it.
+  bool was_known = false;
 };
 
 struct DeleteUnusedWords {};
+
+// The user deleted a typing correction. Holds all that a record of the
+// deletion needs, as the history read later may not have the correction.
+struct DeleteCorrection {
+  // As it was before the deletion.
+  user_history_predictor::UserHistory::TypingCorrection record;
+  // Reading and text of the corrected word.
+  std::optional<std::pair<std::string, std::string>> stem;
+  // The fingerprint of the compound when only that was deleted.
+  std::optional<uint64_t> compound;
+};
+
+// The user cleared the typing corrections.
+struct ClearCorrections {
+  // Saved with the contents, to tell whether they include a clear that was
+  // recorded in its own file. 0 when it was not.
+  uint64_t id = 0;
+};
+
+using Operation =
+    std::variant<Commit, RelearnRemaining, AddWord, DeleteWord,
+                 DeleteUnusedWords, DeleteCorrection, ClearCorrections>;
 
 }  // namespace mozc::prediction::history_operation
 

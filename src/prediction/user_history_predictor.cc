@@ -91,8 +91,6 @@ constexpr size_t kMaxPrevValueTrial = 500;
 // explosion. Matches the converter's max character length (1024 bytes).
 constexpr size_t kMaxStringLength = 1024;
 
-// Uses '\t' as a key/value delimiter
-constexpr absl::string_view kDelimiter = "\t";
 constexpr absl::string_view kEmojiDescription = "絵文字";
 constexpr absl::string_view kEmoticonDescription = "顔文字";
 
@@ -417,8 +415,7 @@ bool UserHistoryPredictor::ClearAllHistory() {
   revert_cache_.Clear();
   last_finished_id_.store(0);
   pending_reverts_.Clear();
-  storage_.Clear();  // Clear is blocking.
-  return true;
+  return storage_.Clear();  // Clear is blocking.
 }
 
 bool UserHistoryPredictor::ClearUnusedHistory() {
@@ -2023,9 +2020,10 @@ void UserHistoryPredictor::Finish(const ConversionRequest& request,
     learn(learning_segments);
 
     // The dictionary is looked up only when the correction can be recorded.
-    if (!revert_entries.typing_correction &&
+    if (((!revert_entries.typing_correction &&
+          !revert_entries.entries.empty()) ||
+         storage_.NeedsEveryPart()) &&
         request.AllowsLearnedTypingCorrection() &&
-        !revert_entries.entries.empty() &&
         !(selected.attributes & converter::Attribute::NO_LEARNING) &&
         !(selected.ranking_constraints &
           converter::RankingConstraint::NO_TOP)) {
@@ -2967,7 +2965,7 @@ void UserHistoryPredictor::MaybeProcessPartialRevertEntry(
       return last_committed_entries->history_entry
                  ? UserHistoryStorage::Fingerprint(
                        *last_committed_entries->history_entry)
-                 : 0;
+                 : last_committed_entries->unknown_previous_fp;
     }
     for (const auto& [key_begin, value_begin, committed_entry] :
          last_committed_entries->entries) {
@@ -3079,7 +3077,7 @@ void UserHistoryPredictor::MaybeProcessPartialRevertEntry(
       }
     }
   }
-  storage_.RelearnRemaining(remaining,
+  storage_.RelearnRemaining(*last_committed_entries, remaining,
                             last_committed_entries->committed_entries,
                             last_committed_entries->registration_generation);
 }

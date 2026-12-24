@@ -127,27 +127,28 @@ class UserHistoryStorageTestPeer {
  public:
   using Entry = UserHistoryStorage::Entry;
   static Entry& Insert(UserHistoryStorage& storage, uint64_t fp) {
-    return storage.Insert(fp);
+    return storage.contents_->Insert(fp);
   }
   static Entry* MutableLookup(UserHistoryStorage& storage,
                               absl::string_view key, absl::string_view value) {
-    return storage.MutableLookup(UserHistoryStorage::Fingerprint(key, value));
+    return storage.contents_->MutableLookup(
+        UserHistoryStorage::Fingerprint(key, value));
   }
   static bool RemoveNgramChain(UserHistoryStorage& storage,
                                absl::string_view key, absl::string_view value,
                                Entry& entry) {
-    return storage.RemoveNgramChain(key, value, entry);
+    return storage.contents_->RemoveNgramChain(key, value, entry);
   }
   static bool RemoveEntryWithInnerSegment(absl::string_view key,
                                           absl::string_view value,
                                           Entry& entry) {
-    return UserHistoryStorage::RemoveEntryWithInnerSegment(key, value, entry);
+    return UserHistoryContents::RemoveEntryWithInnerSegment(key, value, entry);
   }
   static void InsertNextEntry(uint64_t fp, Entry& entry) {
-    UserHistoryStorage::InsertNextEntry(fp, entry);
+    UserHistoryContents::InsertNextEntry(fp, entry);
   }
   static void EraseNextEntries(uint64_t fp, Entry& entry) {
-    UserHistoryStorage::EraseNextEntries(fp, entry);
+    UserHistoryContents::EraseNextEntries(fp, entry);
   }
 
   static void Load(UserHistoryStorage& storage) { storage.Load(); }
@@ -1523,6 +1524,28 @@ TEST_F(UserHistoryPredictorTest, PartialUndoDoesNotRestoreDeletedPrediction) {
                                  .Build());
     EXPECT_EQ(frequency(), remove ? 0 : 2);
   }
+}
+
+// Undo leaves a new word as a deleted one, so that deleting it changes nothing
+// in the history.
+TEST_F(UserHistoryPredictorTest, PartialUndoDoesNotRestoreDeletedNewWord) {
+  auto* predictor = GetUserHistoryPredictorWithClearedHistory();
+  const auto& storage = UserHistoryPredictorTestPeer(*predictor).storage_();
+  SegmentsProxy segments;
+  const auto request =
+      SetUpInputForConversion("とうきょう", &composer_, &segments);
+  segments.AddCandidate(0, "東京");
+  predictor->Finish(request, segments.MakeLearningResults(), 1);
+  predictor->Revert(1);
+  predictor->ClearHistoryEntry("とうきょう", "東京");
+  commands::Context context;
+  context.set_preceding_text("東京");
+  predictor->CommitContext(ConversionRequestBuilder()
+                               .SetConversionRequestView(request)
+                               .SetContext(context)
+                               .Build());
+  const auto entry = storage.Lookup("とうきょう", "東京");
+  EXPECT_TRUE(!entry || entry->removed());
 }
 
 TEST_F(UserHistoryPredictorTest, LearningRevertIdsKeepAllBitsAndAreUsedOnce) {
