@@ -121,10 +121,24 @@ mozc_cc_test(
 )
 
 mozc_cc_library(
+    name = "learning_undo",
+    srcs = ["learning_undo.cc"],
+    hdrs = ["learning_undo.h"],
+    deps = [
+        "//request:conversion_request",
+        "//storage:lru_cache",
+        "//storage:lru_storage",
+        "@com_google_absl//absl/algorithm:container",
+        "@com_google_absl//absl/strings",
+    ],
+)
+
+mozc_cc_library(
     name = "user_segment_history_rewriter",
     srcs = ["user_segment_history_rewriter.cc"],
     hdrs = ["user_segment_history_rewriter.h"],
     deps = [
+        ":learning_undo",
         ":rewriter_interface",
         "//base:config_file_stream",
         "//base:hash",
@@ -138,7 +152,6 @@ mozc_cc_library(
         "//dictionary:pos_matcher",
         "//protocol:config_cc_proto",
         "//request:conversion_request",
-        "//storage:lru_cache",
         "//storage:lru_storage",
         "//storage:lru_storage_file",
         "@com_google_absl//absl/algorithm:container",
@@ -194,13 +207,13 @@ mozc_cc_library(
     srcs = ["user_boundary_history_rewriter.cc"],
     hdrs = ["user_boundary_history_rewriter.h"],
     deps = [
+        ":learning_undo",
         ":rewriter_interface",
         "//base:config_file_stream",
         "//base:vlog",
         "//converter:segments",
         "//protocol:config_cc_proto",
         "//request:conversion_request",
-        "//storage:lru_cache",
         "//storage:lru_storage",
         "//storage:lru_storage_file",
         "@com_google_absl//absl/log:check",
@@ -220,6 +233,7 @@ mozc_cc_test(
         "//base:system_util",
         "//config:config_handler",
         "//converter:segments",
+        "//protocol:commands_cc_proto",
         "//protocol:config_cc_proto",
         "//request:conversion_request",
         "//testing:gunit_main",

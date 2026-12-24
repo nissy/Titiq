@@ -83,8 +83,6 @@ constexpr size_t kMaxRerankSize = 5;
 
 constexpr char kFileName[] = "user://segment.db";
 
-constexpr size_t kRevertCacheSize = 16;
-
 bool UseInnerSegments(const ConversionRequest& request) {
   return request.request().mixed_conversion();
 }
@@ -388,16 +386,6 @@ bool IsT13NCandidate(const converter::Candidate& cand) {
   return (cand.lid == 0 && cand.rid == 0);
 }
 
-size_t LongestCommittedPrefixSuffixSize(absl::string_view committed_value,
-                                        absl::string_view preceding_text) {
-  for (size_t size = committed_value.size(); size > 0; --size) {
-    if (absl::EndsWith(preceding_text, committed_value.substr(0, size))) {
-      return size;
-    }
-  }
-  return 0;
-}
-
 }  // namespace
 
 void UpdateBestCandidateAfterUserSegmentHistoryRewrite(Segment* segment) {
@@ -466,10 +454,9 @@ UserSegmentHistoryRewriter::UserSegmentHistoryRewriter(
             {.value_size = kValueSize, .size = kLruSize, .seed = kSeedValue},
             /*has_pending=*/true),
       storage_(&file_.storage()),
+      undo_(file_.storage()),
       pos_matcher_(&pos_matcher),
-      pos_group_(&pos_group),
-      revert_cache_(kRevertCacheSize),
-      pending_reverts_(kRevertCacheSize) {
+      pos_group_(&pos_group) {
   CHECK_EQ(sizeof(uint32_t), sizeof(FeatureValue));
   CHECK_EQ(sizeof(uint32_t), sizeof(KeyTriggerValue));
 }
@@ -572,7 +559,7 @@ bool UserSegmentHistoryRewriter::Replaceable(
 void UserSegmentHistoryRewriter::RememberFirstCandidate(
     const ConversionRequest& request, const Segments& segments,
     size_t segment_index, size_t value_begin, size_t value_end,
-    std::vector<RevertEntry>& revert_entries) {
+    LearningUndo::Commit& commit) {
   const Segment& seg = segments.segment(segment_index);
   const converter::Candidate& candidate = seg.candidate(0);
 
@@ -600,9 +587,8 @@ void UserSegmentHistoryRewriter::RememberFirstCandidate(
 
   FeatureKey fkey(segments, *pos_matcher_, segment_index);
 
-  auto insert = [&](absl::string_view key, absl::string_view value,
-                    size_t begin, size_t end) {
-    Insert(key, value, begin, end, force_insert, revert_entries);
+  auto insert = [&](absl::string_view key, size_t end) {
+    Insert(key, end, force_insert, commit);
   };
 
   const Choice kind = request.options().conversion_choice;
@@ -613,47 +599,36 @@ void UserSegmentHistoryRewriter::RememberFirstCandidate(
          storage_
              ->LookupAsString(fkey.ChoiceKey(0, &request, Choice::kReplaced))
              .empty())) {
-      StoreRecord(key, ChoiceRecord(all_value), all_value, value_begin,
-                  value_end, revert_entries);
+      undo_.Store(key, ChoiceRecord(all_value), value_end, commit);
     }
   }
 
-  insert(fkey.LeftRight(all_key, all_value), all_value, value_begin, value_end);
-  insert(fkey.LeftLeft(all_key, all_value), all_value, value_begin, value_end);
-  insert(fkey.RightRight(all_key, all_value), all_value, value_begin, value_end);
-  insert(fkey.Left(all_key, all_value), all_value, value_begin, value_end);
-  insert(fkey.Right(all_key, all_value), all_value, value_begin, value_end);
-  insert(fkey.LeftNumber(all_key, all_value), all_value, value_begin, value_end);
-  insert(fkey.RightNumber(all_key, all_value), all_value, value_begin, value_end);
-  insert(fkey.Single(all_key, all_value), all_value, value_begin, value_end);
+  insert(fkey.LeftRight(all_key, all_value), value_end);
+  insert(fkey.LeftLeft(all_key, all_value), value_end);
+  insert(fkey.RightRight(all_key, all_value), value_end);
+  insert(fkey.Left(all_key, all_value), value_end);
+  insert(fkey.Right(all_key, all_value), value_end);
+  insert(fkey.LeftNumber(all_key, all_value), value_end);
+  insert(fkey.RightNumber(all_key, all_value), value_end);
+  insert(fkey.Single(all_key, all_value), value_end);
   if (!context_sensitive && is_replaceable_with_top) {
-    insert(fkey.Current(all_key, all_value), all_value, value_begin, value_end);
+    insert(fkey.Current(all_key, all_value), value_end);
   }
 
   if (all_value != content_value && all_key != content_key &&
       is_replaceable_with_top) {
-    const size_t content_value_begin = value_begin;
     const size_t content_value_end = value_begin + content_value.size();
 
-    insert(fkey.LeftRight(content_key, content_value), content_value,
-           content_value_begin, content_value_end);
-    insert(fkey.LeftLeft(content_key, content_value), content_value,
-           content_value_begin, content_value_end);
-    insert(fkey.RightRight(content_key, content_value), content_value,
-           content_value_begin, content_value_end);
-    insert(fkey.Left(content_key, content_value), content_value,
-           content_value_begin, content_value_end);
-    insert(fkey.Right(content_key, content_value), content_value,
-           content_value_begin, content_value_end);
-    insert(fkey.LeftNumber(content_key, content_value), content_value,
-           content_value_begin, content_value_end);
-    insert(fkey.RightNumber(content_key, content_value), content_value,
-           content_value_begin, content_value_end);
-    insert(fkey.Single(content_key, content_value), content_value,
-           content_value_begin, content_value_end);
+    insert(fkey.LeftRight(content_key, content_value), content_value_end);
+    insert(fkey.LeftLeft(content_key, content_value), content_value_end);
+    insert(fkey.RightRight(content_key, content_value), content_value_end);
+    insert(fkey.Left(content_key, content_value), content_value_end);
+    insert(fkey.Right(content_key, content_value), content_value_end);
+    insert(fkey.LeftNumber(content_key, content_value), content_value_end);
+    insert(fkey.RightNumber(content_key, content_value), content_value_end);
+    insert(fkey.Single(content_key, content_value), content_value_end);
     if (!context_sensitive) {
-      insert(fkey.Current(content_key, content_value), content_value,
-             content_value_begin, content_value_end);
+      insert(fkey.Current(content_key, content_value), content_value_end);
     }
   }
 
@@ -661,16 +636,13 @@ void UserSegmentHistoryRewriter::RememberFirstCandidate(
   absl::string_view close_bracket_value;
   if (Util::IsOpenBracket(content_key, &close_bracket_key) &&
       Util::IsOpenBracket(content_value, &close_bracket_value)) {
-    const size_t close_bracket_value_begin = value_begin;
     const size_t close_bracket_value_end =
         value_begin + close_bracket_value.size();
 
     insert(fkey.Single(close_bracket_key, close_bracket_value),
-           close_bracket_value, close_bracket_value_begin,
            close_bracket_value_end);
     if (!context_sensitive) {
       insert(fkey.Current(close_bracket_key, close_bracket_value),
-             close_bracket_value, close_bracket_value_begin,
              close_bracket_value_end);
     }
   }
@@ -755,7 +727,7 @@ void UserSegmentHistoryRewriter::PrepareForSuggestionLearning(
   if (request.request_type() == ConversionRequest::CONVERSION &&
       request.config().history_learning_level() == Config::DEFAULT_HISTORY &&
       !request.incognito_mode()) {
-    MaybeApplyPendingRevert(request);
+    undo_.ApplyBeforeLearning(request);
   }
 }
 
@@ -791,7 +763,7 @@ void UserSegmentHistoryRewriter::Finish(const ConversionRequest& request,
 
   // A new commit must never be followed by an older Undo's deferred delete.
   // This also protects paths that do not run the optional suggestion probe.
-  MaybeApplyPendingRevert(request);
+  undo_.ApplyBeforeLearning(request);
   PrepareStorage();
   if (!storage_->IsOpen()) {
     MOZC_VLOG(2) << "storage is not open";
@@ -802,8 +774,8 @@ void UserSegmentHistoryRewriter::Finish(const ConversionRequest& request,
       UseInnerSegments(request)
           ? MakeLearningSegmentsFromInnerSegments(request, segments)
           : segments;
-  std::vector<RevertEntry> revert_entries;
-  std::string committed_value;
+  LearningUndo::Commit commit;
+  commit.learning_context_id = request.learning_context_id();
   for (size_t i = target_segments.history_segments_size();
        i < target_segments.segments_size(); ++i) {
     const Segment& segment = target_segments.segment(i);
@@ -813,11 +785,11 @@ void UserSegmentHistoryRewriter::Finish(const ConversionRequest& request,
             converter::Attribute::NO_HISTORY_LEARNING) {
       continue;
     }
-    const size_t value_begin = committed_value.size();
+    const size_t value_begin = commit.value.size();
     if (segment.candidates_size() > 0) {
-      absl::StrAppend(&committed_value, segment.candidate(0).value);
+      absl::StrAppend(&commit.value, segment.candidate(0).value);
     }
-    const size_t value_end = committed_value.size();
+    const size_t value_end = commit.value.size();
 
     if (IsNumberSegment(segment)) {
       continue;
@@ -825,16 +797,10 @@ void UserSegmentHistoryRewriter::Finish(const ConversionRequest& request,
 
     InsertTriggerKey(segment);
     RememberFirstCandidate(request, target_segments, i, value_begin, value_end,
-                          revert_entries);
+                           commit);
   }
 
-  if (!revert_entries.empty()) {
-    PendingRevert revert_data;
-    revert_data.learning_context_id = request.learning_context_id();
-    revert_data.entries = std::move(revert_entries);
-    revert_data.committed_value = std::move(committed_value);
-    revert_cache_.Insert(segments.revert_id(), std::move(revert_data));
-  }
+  undo_.Add(segments.revert_id(), std::move(commit));
 }
 
 bool UserSegmentHistoryRewriter::Sync() { return true; }
@@ -842,8 +808,7 @@ bool UserSegmentHistoryRewriter::Sync() { return true; }
 void UserSegmentHistoryRewriter::PrepareStorage() {
   if (file_.Prepare([this](LruStorage& storage) { RemoveDeleted(storage); })) {
     // Undo would put back the records as they were before the file was read.
-    revert_cache_.Clear();
-    pending_reverts_.Clear();
+    undo_.Clear();
   }
   FinishDeletions();
 }
@@ -946,12 +911,7 @@ void UserSegmentHistoryRewriter::InsertTriggerKey(const Segment& segment) {
 
 bool UserSegmentHistoryRewriter::Rewrite(const ConversionRequest& request,
                                          Segments* segments) const {
-  if (!request.options().skip_pending_revert_for_suggestion_learning &&
-      !request.options().without_side_effects && !request.incognito_mode() &&
-      (request.request_type() == ConversionRequest::CONVERSION ||
-       !request.key().empty())) {
-    MaybeApplyPendingRevert(request);
-  }
+  undo_.ApplyBeforeLookup(request);
 
   if (request.context().has_preceding_text()) {
     segments->BeginChoiceLookup(request.context().preceding_text());
@@ -1108,90 +1068,27 @@ bool UserSegmentHistoryRewriter::Rewrite(const ConversionRequest& request,
 }
 
 bool UserSegmentHistoryRewriter::Clear() {
-  revert_cache_.Clear();
-  pending_reverts_.Clear();
+  undo_.Clear();
   MOZC_VLOG(1) << "Clearing user segment data";
   deletions_.clear();
   return file_.Erase();
 }
 
 bool UserSegmentHistoryRewriter::HasLearningRevert(uint64_t revert_id) const {
-  const auto* revert = revert_cache_.LookupWithoutInsert(revert_id);
-  return revert && !revert->entries.empty();
+  return undo_.Has(revert_id);
 }
 
 void UserSegmentHistoryRewriter::Revert(const Segments& segments,
                                         bool revert_all) {
-  const PendingRevert* stored =
-      revert_cache_.LookupWithoutInsert(segments.revert_id());
-  if (!stored) return;
-
-  PendingRevert revert = *stored;
-  revert_cache_.Erase(segments.revert_id());
-  if (revert.entries.empty()) return;
-  if (revert_all) {
-    ApplyRevert(revert, /*retained_size=*/0);
-  } else {
-    const auto owner = revert.learning_context_id;
-    // Once displaced, a pending undo can no longer verify surviving text.
-    EndLearningContext(owner);
-    if (pending_reverts_.Size() == kRevertCacheSize) {
-      EndLearningContext(pending_reverts_.Tail()->key);
-    }
-    pending_reverts_.Insert(owner, std::move(revert));
-  }
+  undo_.Revert(segments.revert_id(), revert_all);
 }
 
 void UserSegmentHistoryRewriter::EndLearningContext(uint64_t owner) const {
-  if (const auto* pending = pending_reverts_.LookupWithoutInsert(owner)) {
-    ApplyRevert(*pending, /*retained_size=*/0);
-    pending_reverts_.Erase(owner);
-  }
+  undo_.EndLearningContext(owner);
 }
 
 void UserSegmentHistoryRewriter::DiscardRevert(const Segments& segments) {
-  if (segments.revert_id() != 0) {
-    revert_cache_.Erase(segments.revert_id());
-  }
-}
-
-void UserSegmentHistoryRewriter::MaybeApplyPendingRevert(
-    const ConversionRequest& request) const {
-  const auto owner = request.learning_context_id();
-  const auto* pending = pending_reverts_.LookupWithoutInsert(owner);
-  if (!pending) return;
-
-  std::string preceding_text(request.context().preceding_text());
-
-  if (!request.key().empty() && absl::EndsWith(preceding_text, request.key())) {
-    preceding_text.resize(preceding_text.size() - request.key().size());
-  }
-
-  const size_t retained_size = LongestCommittedPrefixSuffixSize(
-      pending->committed_value, preceding_text);
-
-  ApplyRevert(*pending, retained_size);
-  pending_reverts_.Erase(owner);
-}
-
-void UserSegmentHistoryRewriter::ApplyRevert(const PendingRevert& revert,
-                                             size_t retained_size) const {
-  for (const RevertEntry& entry : revert.entries) {
-    if (entry.key.empty()) {
-      continue;
-    }
-
-    if (entry.value_end <= retained_size) {
-      continue;
-    }
-
-    if (entry.previous_record.empty()) {
-      storage_->Delete(entry.key);
-    } else if (storage_->LookupAsString(entry.key) ==
-               ChoiceRecord(entry.value)) {
-      storage_->Insert(entry.key, entry.previous_record.data());
-    }
-  }
+  undo_.Discard(segments.revert_id());
 }
 
 bool UserSegmentHistoryRewriter::ClearHistoryEntry(const Segments& segments,
@@ -1214,15 +1111,7 @@ bool UserSegmentHistoryRewriter::ClearHistoryEntry(const Segments& segments,
     RememberDeletion(choice, record);
     if (storage_->LookupAsString(choice) == record)
       result |= DeleteEntry(choice);
-    const auto forget = [&](PendingRevert& undo) {
-      for (auto& entry : undo.entries) {
-        if (entry.key == choice && entry.previous_record == record) {
-          entry.previous_record.clear();
-        }
-      }
-    };
-    for (auto& commit : revert_cache_) forget(commit.value);
-    for (auto& pending : pending_reverts_) forget(pending.value);
+    undo_.ForgetPrevious(choice, record);
   }
   for (const std::string& feature :
        {fkey.LeftRight(key, value), fkey.LeftLeft(key, value),
@@ -1257,10 +1146,9 @@ UserSegmentHistoryRewriter::Score UserSegmentHistoryRewriter::Fetch(
   return {0, 0};
 }
 
-void UserSegmentHistoryRewriter::Insert(
-    absl::string_view key, absl::string_view value,
-    size_t value_begin, size_t value_end, bool force,
-    std::vector<RevertEntry>& revert_entries) {
+void UserSegmentHistoryRewriter::Insert(absl::string_view key, size_t value_end,
+                                        bool force,
+                                        LearningUndo::Commit& commit) {
   if (key.empty()) {
     return;
   }
@@ -1269,39 +1157,10 @@ void UserSegmentHistoryRewriter::Insert(
   DCHECK(v.IsValid());
   const char* data = reinterpret_cast<const char*>(&v);
   if (force) {
-    StoreRecord(key, absl::string_view(data, kValueSize), value, value_begin,
-                value_end, revert_entries);
+    undo_.Store(key, absl::string_view(data, kValueSize), value_end, commit);
   } else {
-    if (storage_->TryInsert(key, data)) ForgetRevertKey(key);
+    if (storage_->TryInsert(key, data)) undo_.Forget(key);
   }
-}
-
-void UserSegmentHistoryRewriter::ForgetRevertKey(absl::string_view key) {
-  // A later write or deletion supersedes both stages of the same undo.
-  for (auto* cache : {&revert_cache_, &pending_reverts_}) {
-    for (auto& undo : *cache) {
-      std::erase_if(undo.value.entries,
-                    [&](const RevertEntry& entry) { return entry.key == key; });
-      if (undo.value.entries.empty()) cache->Erase(undo.key);
-    }
-  }
-}
-
-void UserSegmentHistoryRewriter::StoreRecord(
-    absl::string_view key, absl::string_view record, absl::string_view value,
-    size_t begin, size_t end, std::vector<RevertEntry>& entries) {
-  if (key.empty()) return;
-  const std::string previous(storage_->LookupAsString(key));
-  if (!storage_->Insert(key, record.data())) return;
-  // An earlier undo no longer owns this key, even on a reaffirmation.
-  ForgetRevertKey(key);
-  if (previous == record ||
-      std::any_of(entries.begin(), entries.end(),
-                  [&](const RevertEntry& entry) { return entry.key == key; })) {
-    return;
-  }
-  entries.push_back(
-      {std::string(key), std::string(value), previous, begin, end});
 }
 
 bool UserSegmentHistoryRewriter::DeleteEntry(absl::string_view key) {
@@ -1309,7 +1168,7 @@ bool UserSegmentHistoryRewriter::DeleteEntry(absl::string_view key) {
     return false;
   }
   storage_->Delete(key);
-  ForgetRevertKey(key);
+  undo_.Forget(key);
   return true;
 }
 

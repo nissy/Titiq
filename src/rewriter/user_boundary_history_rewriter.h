@@ -34,6 +34,7 @@
 
 #include "converter/segments.h"
 #include "request/conversion_request.h"
+#include "rewriter/learning_undo.h"
 #include "rewriter/rewriter_interface.h"
 #include "storage/lru_storage_file.h"
 
@@ -55,12 +56,17 @@ class UserBoundaryHistoryRewriter : public RewriterInterface {
               const Segments& segments) override;
   bool Sync() override;
   bool Clear() override;
+  bool HasLearningRevert(uint64_t revert_id) const override;
+  void Revert(const Segments& segments, bool revert_all = false) override;
+  void EndLearningContext(uint64_t owner) const override;
+  void DiscardRevert(const Segments& segments) override;
   void TakeOver(RewriterInterface& previous) override;
 
  private:
   bool Insert(const ConversionRequest& request, const Segments& segments);
 
   storage::LruStorageFile file_;
+  mutable LearningUndo undo_;  // Of `file_`.
 };
 
 }  // namespace mozc
