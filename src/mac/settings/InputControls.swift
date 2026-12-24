@@ -142,8 +142,10 @@ struct ConditionField: View {
 /// A text field of the settings window.
 ///
 /// - Text that can be saved goes to the store as it is typed.
-/// - Text an input method has not committed, or |problem| refuses, waits in the
-///   field, and the store knows that there is some. `finishInput` settles it
+/// - For text |problem| refuses, the store has the value from before the edit:
+///   the "1" on the way from "15" to "" is nobody's choice.
+/// - Text an input method has not committed changes nothing yet.
+/// - The store knows of the text it does not have. `finishInput` settles it
 ///   before anything is saved.
 /// - The field goes back to the value when it is left with refused text, when
 ///   the store replaces its values, and when it is disabled.
@@ -158,7 +160,6 @@ struct InputField: NSViewRepresentable {
     var problem: (String) -> String? = { _ in nil }
 
     final class Field: NSTextField {
-        var problem: (String) -> String? = { _ in nil }
         var isComposing: Bool { (currentEditor() as? NSTextView)?.hasMarkedText() == true }
         /// Shows |text|, also in place of another spelling of the same characters.
         func show(_ text: String) {
@@ -171,29 +172,49 @@ struct InputField: NSViewRepresentable {
         var parent: InputField
         /// The value the field and the store last agreed on.
         private var agreed: String
+        /// The value to go back to from refused text.
+        private var before: String
+        /// Why the text the field was last left with could not be saved.
+        private var refusal: String?
         private var generation: Int
         private weak var edited: Field?
         init(_ parent: InputField) {
             self.parent = parent
             agreed = parent.text
+            before = agreed
             generation = parent.store.generation
         }
 
-        /// Gives |text| to the store unless it has to wait.
-        private func take(_ text: String, composing: Bool, of field: Field) {
-            let unfinished = composing || field.problem(text) != nil
-            if !unfinished && !text.utf8.elementsEqual(agreed.utf8) {
-                parent.text = text
+        /// Gives committed |text| to the store.
+        private func take(_ text: String) {
+            refusal = parent.problem(text)
+            let value = refusal == nil ? text : before
+            if !value.utf8.elementsEqual(agreed.utf8) {
+                parent.text = value
                 agreed = parent.text
             }
-            wait(unfinished)
+            wait(refusal != nil)
         }
         private func wait(_ unfinished: Bool) {
             if parent.store.hasUnfinishedInput != unfinished { parent.store.hasUnfinishedInput = unfinished }
         }
         private func takeEdited() {
-            guard let field = edited, let editor = field.currentEditor() as? NSTextView else { return }
-            take(editor.string, composing: editor.hasMarkedText(), of: field)
+            guard let editor = edited?.currentEditor() as? NSTextView else { return }
+            if editor.hasMarkedText() { wait(true) } else { take(editor.string) }
+        }
+
+        /// Settles the text of |editor| before saving. Why it cannot be saved, or nil.
+        func finish(_ editor: NSTextView, in window: NSWindow) -> String? {
+            if let problem = parent.problem(editor.string) { return problem }
+            guard editor.hasMarkedText() else {
+                before = parent.text
+                return nil
+            }
+            // Leaving the field commits the text of the input method, which may
+            // change it. The field is not entered again: a late commit would add
+            // the text a second time.
+            window.makeFirstResponder(nil)
+            return refusal
         }
 
         /// The store or the page has changed.
@@ -210,11 +231,10 @@ struct InputField: NSViewRepresentable {
                 DispatchQueue.main.async { self.wait(false) }
             }
             field.isEnabled = enabled
+            if changed { (agreed, before) = (text, text) }
             // While it is edited, only another value replaces the text: "" on
             // the way to another number stays.
-            guard !field.isComposing, changed || field.currentEditor() == nil else { return }
-            agreed = text
-            field.show(text)
+            if !field.isComposing && (changed || field.currentEditor() == nil) { field.show(text) }
         }
 
         private func stopWatching() {
@@ -227,6 +247,7 @@ struct InputField: NSViewRepresentable {
             guard let field = notification.object as? Field,
                   let storage = (field.currentEditor() as? NSTextView)?.textStorage else { return }
             edited = field
+            before = parent.text
             // The field itself says nothing of text an input method composes or takes back.
             NotificationCenter.default.addObserver(self, selector: #selector(textChanged),
                                                    name: NSTextStorage.didProcessEditingNotification, object: storage)
@@ -247,7 +268,7 @@ struct InputField: NSViewRepresentable {
         func controlTextDidEndEditing(_ notification: Notification) {
             guard let field = notification.object as? Field else { return }
             stopWatching()
-            take(field.stringValue, composing: false, of: field)
+            take(field.stringValue)
             field.show(parent.text)
             wait(false)
         }
@@ -274,20 +295,27 @@ struct InputField: NSViewRepresentable {
 
     func updateNSView(_ field: Field, context: Context) {
         context.coordinator.parent = self
-        field.problem = problem
         context.coordinator.update(field, enabled: context.environment.isEnabled)
     }
 }
 
+@MainActor private func editedInput(in window: NSWindow?) -> (NSTextView, InputField.Coordinator)? {
+    guard let editor = window?.firstResponder as? NSTextView,
+          let field = editor.delegate as AnyObject? as? InputField.Field,
+          let input = field.delegate as? InputField.Coordinator else { return nil }
+    return (editor, input)
+}
+
+/// Leaves the field being edited in |window|. For before the field goes away:
+/// SwiftUI would end the editing while it is updating its views.
+@MainActor func leaveInput(in window: NSWindow?) {
+    if editedInput(in: window) != nil { window?.makeFirstResponder(nil) }
+}
+
 /// Settles the text being typed in |window|, so that what the window shows is
-/// what is saved. Text that cannot be saved stays as it is, and the reason is
-/// shown: false.
+/// what is saved. If it cannot be saved, the reason is shown: false.
 @MainActor func finishInput(in window: NSWindow?) -> Bool {
-    guard let window, let editor = window.firstResponder as? NSTextView,
-          let field = editor.delegate as AnyObject? as? InputField.Field else { return true }
-    if let problem = field.problem(editor.string) { return editorError(problem, in: window) }
-    // Leaving the field commits the text of the input method. The field is not
-    // entered again: a late commit would add the text a second time.
-    if editor.hasMarkedText() { window.makeFirstResponder(nil) }
-    return true
+    guard let window, let (editor, input) = editedInput(in: window),
+          let problem = input.finish(editor, in: window) else { return true }
+    return editorError(problem, in: window)
 }

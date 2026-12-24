@@ -33,7 +33,10 @@ struct SettingsView: View {
     let close: () -> Void
     private var page: Category {
         get { Category(stored: store.number("settings_dialog_category")) }
-        nonmutating set { store.set("settings_dialog_category", newValue.rawValue) }
+        nonmutating set {
+            leaveInput(in: parentWindow)
+            store.set("settings_dialog_category", newValue.rawValue)
+        }
     }
     @FocusState private var focusedCategory: Category?
     @State var editor: Editor?

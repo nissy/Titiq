@@ -43,6 +43,7 @@ extension SettingsLifecycleTest {
         }
         try checkCancelledComposition(delegate)
         try checkOtherPage(delegate)
+        try checkLeftWithRefusedText(delegate)
         try checkStepper(delegate)
         try checkReturn(delegate)
         try checkReset(delegate)
@@ -70,7 +71,7 @@ extension SettingsLifecycleTest {
         (view as? NSTextField).map { [$0] } ?? view.subviews.flatMap(fields)
     }
 
-    /// Types |text| over the whole field, committed or still composed by the input method.
+    /// Types |text| over the whole field: key by key, or still composed by the input method.
     private func type(_ text: String, composing: Bool, into label: String, of window: NSWindow) throws -> NSTextField {
         let field = try XCTUnwrap(fields(XCTUnwrap(window.contentView)).first { $0.placeholderString == label }, label)
         XCTAssertTrue(window.makeFirstResponder(field))
@@ -81,7 +82,8 @@ extension SettingsLifecycleTest {
                                  replacementRange: NSRange(location: NSNotFound, length: 0))
             XCTAssertTrue(editor.hasMarkedText())
         } else {
-            editor.insertText(text, replacementRange: editor.selectedRange())
+            editor.deleteBackward(nil)
+            for character in text { editor.insertText(String(character), replacementRange: editor.selectedRange()) }
         }
         settle()
         return field
@@ -143,6 +145,38 @@ extension SettingsLifecycleTest {
         try press("プライバシー", in: window)
         try press("OK", in: window)
         XCTAssertNil(delegate.window)
+        XCTAssertEqual(SettingsStore().number(key), 5)
+    }
+
+    /// A number on the way to refused text ("9" of "99") is not kept, however the field is left.
+    private func checkLeftWithRefusedText(_ delegate: SettingsDelegate) throws {
+        let (label, key) = Self.numbers[0]
+        for leave in ["Tab", "alert", "プライバシー", "details.live"] {
+            _ = try seed()
+            let window = try conversion(delegate)
+            let field = try type("99", composing: false, into: label, of: window)
+            switch leave {
+            case "Tab": field.currentEditor()?.insertTab(nil)
+            case "alert":
+                try press("OK", in: window)
+                try dismiss("閉じる", sheet: XCTUnwrap(window.attachedSheet, leave))
+                window.makeFirstResponder(nil)
+            default: try press(leave, in: window)
+            }
+            settle()
+            try press("OK", in: window)
+            XCTAssertNil(delegate.window, leave)
+            XCTAssertEqual(SettingsStore().number(key), 3, leave)
+        }
+        // What was applied is what a later edit goes back to.
+        _ = try seed()
+        let window = try conversion(delegate)
+        _ = try type("5", composing: false, into: label, of: window)
+        try press("適用", in: window)
+        _ = try type("99", composing: false, into: label, of: window)
+        window.makeFirstResponder(nil)
+        settle()
+        try press("OK", in: window)
         XCTAssertEqual(SettingsStore().number(key), 5)
     }
 
