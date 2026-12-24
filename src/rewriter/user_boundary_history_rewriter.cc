@@ -366,7 +366,7 @@ void UserBoundaryHistoryRewriter::Revert(const Segments& segments,
 }
 
 void UserBoundaryHistoryRewriter::EndLearningContext(uint64_t owner,
-                                                    LearningEnd end) const {
+                                                     LearningEnd end) const {
   undo_.EndLearningContext(owner, end);
 }
 

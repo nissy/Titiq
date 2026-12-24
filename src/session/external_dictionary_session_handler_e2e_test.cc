@@ -5,8 +5,8 @@
 #include <string>
 #include <utility>
 
-#include "base/file_util.h"
 #include "base/file/temp_dir.h"
+#include "base/file_util.h"
 #include "composer/key_parser.h"
 #include "config/config_handler.h"
 #include "data_manager/data_manager.h"
@@ -403,7 +403,7 @@ TEST_F(ExternalDictionarySessionHandlerE2ETest,
         continue;
       }
       SCOPED_TRACE(::testing::Message() << static_cast<int>(operation) << "/"
-                                      << static_cast<int>(protection));
+                                        << static_cast<int>(protection));
       ASSERT_TRUE(SendInput(commands::Input::SEND_COMMAND,
                             commands::SessionCommand::RESET_CONTEXT));
       commands::Context context;
@@ -434,9 +434,9 @@ TEST_F(ExternalDictionarySessionHandlerE2ETest,
         case Operation::kPredictionKind: {
           // The prediction of the reading itself.
           commands::Output output = SendKey("Tab", context);
-          for (int i = 0; i < 20 && (output.preedit().segment_size() != 1 ||
-                                     output.preedit().segment(0).key() !=
-                                         "ぐうぐる");
+          for (int i = 0;
+               i < 20 && (output.preedit().segment_size() != 1 ||
+                          output.preedit().segment(0).key() != "ぐうぐる");
                ++i) {
             output = SendKey("Down", context);
           }

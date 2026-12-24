@@ -7809,9 +7809,8 @@ bool Session::AttachLiveConversionSuggestionCandidateWindow(
     ConversionPreferences conversion_preferences =
         suggestion_context->converter().conversion_preferences();
     conversion_preferences.request_suggestion = input.request_suggestion();
-    has_suggestion =
-        suggestion_context->mutable_converter()->Suggest(
-            suggestion_composer, input.context(), conversion_preferences);
+    has_suggestion = suggestion_context->mutable_converter()->Suggest(
+        suggestion_composer, input.context(), conversion_preferences);
   } else {
     has_suggestion = suggestion_context->mutable_converter()->Suggest(
         suggestion_composer, input.context());
@@ -8630,8 +8629,8 @@ bool Session::SegmentWidthExpand(commands::Command* command) {
     return DoNothing(command);
   }
   command->mutable_output()->set_consumed(true);
-  context_->mutable_converter()->SegmentWidthExpand(
-      context_->composer(), context_->client_context());
+  context_->mutable_converter()->SegmentWidthExpand(context_->composer(),
+                                                    context_->client_context());
   Output(command);
   return true;
 }
@@ -8641,8 +8640,8 @@ bool Session::SegmentWidthShrink(commands::Command* command) {
     return DoNothing(command);
   }
   command->mutable_output()->set_consumed(true);
-  context_->mutable_converter()->SegmentWidthShrink(
-      context_->composer(), context_->client_context());
+  context_->mutable_converter()->SegmentWidthShrink(context_->composer(),
+                                                    context_->client_context());
   Output(command);
   return true;
 }
@@ -8654,7 +8653,7 @@ bool Session::ReportBug(commands::Command* command) {
 bool Session::ConvertNext(commands::Command* command) {
   command->mutable_output()->set_consumed(true);
   context_->mutable_converter()->CandidateNext(context_->composer(),
-                                              context_->client_context());
+                                               context_->client_context());
   Output(command);
   return true;
 }

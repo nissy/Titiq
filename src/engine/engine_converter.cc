@@ -1583,8 +1583,8 @@ bool EngineConverter::Predict(const composer::Composer& composer,
   return true;
 }
 
-void EngineConverter::MaybeExpandPrediction(
-    const composer::Composer& composer, const commands::Context& context) {
+void EngineConverter::MaybeExpandPrediction(const composer::Composer& composer,
+                                            const commands::Context& context) {
   DCHECK(CheckState(PREDICTION | CONVERSION));
 
   // Expand the current suggestions and fill with Prediction results.
@@ -1743,10 +1743,7 @@ EngineConverter::ConversionCommit EngineConverter::Commit(
   options.enable_verified_suggestion_segment_learning =
       focused_suggestion_for_learning_ && CanLearnSuggestionSegments();
   const ConversionRequest conversion_request =
-      RequestBuilder(context)
-          .SetComposer(composer)
-          .SetOptions(options)
-          .Build();
+      RequestBuilder(context).SetComposer(composer).SetOptions(options).Build();
   converter_->FinishConversion(conversion_request, &segments_);
   ResetState();
   return ConversionCommit::kCommitted;
@@ -1755,9 +1752,7 @@ EngineConverter::ConversionCommit EngineConverter::Commit(
 void EngineConverter::CommitContext(const composer::Composer& composer,
                                     const commands::Context& context) {
   const ConversionRequest conversion_request =
-      RequestBuilder(context)
-          .SetComposer(composer)
-          .Build();
+      RequestBuilder(context).SetComposer(composer).Build();
   converter_->CommitContext(conversion_request);
 }
 
@@ -1835,11 +1830,10 @@ EngineConverter::SuggestionCommit EngineConverter::CommitSuggestionInternal(
     ConversionRequest::Options options;
     options.enable_verified_suggestion_segment_learning =
         CanLearnSuggestionSegments();
-    const ConversionRequest conversion_request =
-        RequestBuilder(context)
-            .SetComposer(composer)
-            .SetOptions(options)
-            .Build();
+    const ConversionRequest conversion_request = RequestBuilder(context)
+                                                     .SetComposer(composer)
+                                                     .SetOptions(options)
+                                                     .Build();
     converter_->FinishConversion(conversion_request, &segments_);
     DCHECK_EQ(0, segments_.conversion_segments_size());
     ResetState();

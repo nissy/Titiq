@@ -127,8 +127,8 @@ TEST_F(PinPrivacyTest, IgnoresStoredPinsWhenEitherPrivacyFlagIsSet) {
           .WillOnce(DoAll(SetArgPointee<1>(dictionary), Return(true)))
           .WillOnce(DoAll(SetArgPointee<1>(matching), Return(true)))
           .WillOnce(DoAll(SetArgPointee<1>(restricted), Return(true)));
-      ASSERT_TRUE(converter.Convert(
-          composer, commands::Context::default_instance()));
+      ASSERT_TRUE(
+          converter.Convert(composer, commands::Context::default_instance()));
       converter.SetCandidateListVisible(true);
       const char* first = mode.pins_enabled ? kPinned : kDefault;
 
@@ -148,8 +148,8 @@ TEST_F(PinPrivacyTest, IgnoresStoredPinsWhenEitherPrivacyFlagIsSet) {
       }
       CheckWindow(converter, composer, mode.pins_enabled, first);
       // A stored pin still overrides the automatic ranking constraint.
-      ASSERT_TRUE(converter.Convert(
-          composer, commands::Context::default_instance()));
+      ASSERT_TRUE(
+          converter.Convert(composer, commands::Context::default_instance()));
       converter.SetCandidateListVisible(true);
       CheckWindow(converter, composer, mode.pins_enabled, first);
     }
@@ -262,8 +262,8 @@ TEST_F(PinPrivacyTest, PinMatchesOnlyTheRestoredLiveBoundary) {
   EXPECT_CALL(*mock, ResizeSegments(_, _, 0, ElementsAre(6)))
       .Times(3)
       .WillRepeatedly(DoAll(SetArgPointee<0>(joined), Return(true)));
-  ASSERT_TRUE(converter.Convert(
-      composer, commands::Context::default_instance()));
+  ASSERT_TRUE(
+      converter.Convert(composer, commands::Context::default_instance()));
   converter.SegmentWidthExpand(composer, commands::Context::default_instance());
   for (bool pinned : {true, false}) {
     SCOPED_TRACE(pinned);
@@ -296,8 +296,8 @@ TEST_F(PinPrivacyTest, PinMatchesOnlyTheRestoredLiveBoundary) {
       .WillOnce(DoAll(SetArgPointee<0>(split), Return(true)));
   EXPECT_CALL(*mock, ResizeSegments(_, _, 0, ElementsAre(5, 1)))
       .WillOnce(DoAll(SetArgPointee<0>(split), Return(true)));
-  ASSERT_TRUE(shortened.Convert(
-      composer, commands::Context::default_instance()));
+  ASSERT_TRUE(
+      shortened.Convert(composer, commands::Context::default_instance()));
   shortened.SegmentWidthShrink(composer, commands::Context::default_instance());
   const auto check = shortened.ConvertForCheck(
       composer, commands::Context::default_instance(),

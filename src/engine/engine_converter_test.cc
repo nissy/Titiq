@@ -1352,8 +1352,7 @@ TEST_F(EngineConverterTest, ConvertToTransliteration) {
   }
 
   EXPECT_TRUE(converter.ConvertToTransliteration(
-      *composer_, Context::default_instance(),
-                                                 transliteration::HALF_ASCII));
+      *composer_, Context::default_instance(), transliteration::HALF_ASCII));
   std::vector<int> expected_indices = {0};
   {  // Check the conversion #1
     commands::Output output;
@@ -1370,8 +1369,7 @@ TEST_F(EngineConverterTest, ConvertToTransliteration) {
   }
 
   EXPECT_TRUE(converter.ConvertToTransliteration(
-      *composer_, Context::default_instance(),
-                                                 transliteration::HALF_ASCII));
+      *composer_, Context::default_instance(), transliteration::HALF_ASCII));
   {  // Check the conversion #2
     commands::Output output;
     converter.FillOutput(*composer_, &output);
@@ -1387,8 +1385,7 @@ TEST_F(EngineConverterTest, ConvertToTransliteration) {
   }
 
   EXPECT_TRUE(converter.ConvertToTransliteration(
-      *composer_, Context::default_instance(),
-                                                 transliteration::FULL_ASCII));
+      *composer_, Context::default_instance(), transliteration::FULL_ASCII));
   {  // Check the conversion #3
     commands::Output output;
     converter.FillOutput(*composer_, &output);
@@ -1437,8 +1434,7 @@ TEST_F(EngineConverterTest, ConvertToTransliterationWithMultipleSegments) {
 
   // Convert to half-width alphanumeric.
   EXPECT_TRUE(converter.ConvertToTransliteration(
-      *composer_, Context::default_instance(),
-                                                 transliteration::HALF_ASCII));
+      *composer_, Context::default_instance(), transliteration::HALF_ASCII));
   {  // Check the conversion #2
     commands::Output output;
     converter.FillOutput(*composer_, &output);
@@ -1483,8 +1479,7 @@ TEST_F(EngineConverterTest, ConvertToTransliterationWithoutCascadigWindow) {
   }
 
   EXPECT_TRUE(converter.ConvertToTransliteration(
-      *composer_, Context::default_instance(),
-                                                 transliteration::FULL_ASCII));
+      *composer_, Context::default_instance(), transliteration::FULL_ASCII));
   std::vector<int> expected_indices = {0};
   {  // Check the conversion #1
     commands::Output output;
@@ -1501,8 +1496,7 @@ TEST_F(EngineConverterTest, ConvertToTransliterationWithoutCascadigWindow) {
   }
 
   EXPECT_TRUE(converter.ConvertToTransliteration(
-      *composer_, Context::default_instance(),
-                                                 transliteration::FULL_ASCII));
+      *composer_, Context::default_instance(), transliteration::FULL_ASCII));
   {  // Check the conversion #2
     commands::Output output;
     converter.FillOutput(*composer_, &output);
@@ -1518,8 +1512,7 @@ TEST_F(EngineConverterTest, ConvertToTransliterationWithoutCascadigWindow) {
   }
 
   EXPECT_TRUE(converter.ConvertToTransliteration(
-      *composer_, Context::default_instance(),
-                                                 transliteration::FULL_ASCII));
+      *composer_, Context::default_instance(), transliteration::FULL_ASCII));
   {  // Check the conversion #3
     commands::Output output;
     converter.FillOutput(*composer_, &output);
@@ -2658,8 +2651,8 @@ TEST_F(EngineConverterTest, ConvertToHalfWidth) {
   FillT13Ns(&segments, composer_.get());
   EXPECT_CALL(*mock_converter, StartConversion(_, _))
       .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
-  EXPECT_TRUE(converter.ConvertToHalfWidth(
-      *composer_, Context::default_instance()));
+  EXPECT_TRUE(
+      converter.ConvertToHalfWidth(*composer_, Context::default_instance()));
   expected_indices.push_back(0);
   EXPECT_FALSE(IsCandidateListVisible(converter));
   EXPECT_SELECTED_CANDIDATE_INDICES_EQ(converter, expected_indices);
@@ -2678,8 +2671,7 @@ TEST_F(EngineConverterTest, ConvertToHalfWidth) {
 
   // Composition will be transliterated to "ａｂｃ".
   EXPECT_TRUE(converter.ConvertToTransliteration(
-      *composer_, Context::default_instance(),
-                                                 transliteration::FULL_ASCII));
+      *composer_, Context::default_instance(), transliteration::FULL_ASCII));
   EXPECT_SELECTED_CANDIDATE_INDICES_EQ(converter, expected_indices);
   {  // Make sure the output
     commands::Output output;
@@ -2693,8 +2685,8 @@ TEST_F(EngineConverterTest, ConvertToHalfWidth) {
     EXPECT_EQ(conversion.segment(0).value(), "ａｂｃ");
   }
 
-  EXPECT_TRUE(converter.ConvertToHalfWidth(
-      *composer_, Context::default_instance()));
+  EXPECT_TRUE(
+      converter.ConvertToHalfWidth(*composer_, Context::default_instance()));
   EXPECT_SELECTED_CANDIDATE_INDICES_EQ(converter, expected_indices);
   EXPECT_FALSE(IsCandidateListVisible(converter));
   {  // Make sure the output
@@ -2709,8 +2701,8 @@ TEST_F(EngineConverterTest, ConvertToHalfWidth) {
     EXPECT_EQ(conversion.segment(0).value(), "abc");
   }
 
-  EXPECT_TRUE(converter.ConvertToHalfWidth(
-      *composer_, Context::default_instance()));
+  EXPECT_TRUE(
+      converter.ConvertToHalfWidth(*composer_, Context::default_instance()));
   EXPECT_SELECTED_CANDIDATE_INDICES_EQ(converter, expected_indices);
   EXPECT_FALSE(IsCandidateListVisible(converter));
   {  // Make sure the output
@@ -2745,8 +2737,8 @@ TEST_F(EngineConverterTest, ConvertToHalfWidth2) {
   FillT13Ns(&segments, composer_.get());
   EXPECT_CALL(*mock_converter, StartConversion(_, _))
       .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
-  EXPECT_TRUE(converter.ConvertToHalfWidth(
-      *composer_, Context::default_instance()));
+  EXPECT_TRUE(
+      converter.ConvertToHalfWidth(*composer_, Context::default_instance()));
   std::vector<int> expected_indices;
   expected_indices.push_back(0);
   EXPECT_FALSE(IsCandidateListVisible(converter));
@@ -2783,8 +2775,8 @@ TEST_F(EngineConverterTest, SwitchKanaTypeFromCompositionMode) {
   FillT13Ns(&segments, composer_.get());
   EXPECT_CALL(*mock_converter, StartConversion(_, _))
       .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
-  EXPECT_TRUE(converter.SwitchKanaType(
-      *composer_, Context::default_instance()));
+  EXPECT_TRUE(
+      converter.SwitchKanaType(*composer_, Context::default_instance()));
   std::vector<int> expected_indices = {0};
   EXPECT_FALSE(IsCandidateListVisible(converter));
   EXPECT_SELECTED_CANDIDATE_INDICES_EQ(converter, expected_indices);
@@ -2801,8 +2793,8 @@ TEST_F(EngineConverterTest, SwitchKanaTypeFromCompositionMode) {
     EXPECT_EQ(conversion.segment(0).value(), "アｂｃ");
   }
 
-  EXPECT_TRUE(converter.SwitchKanaType(
-      *composer_, Context::default_instance()));
+  EXPECT_TRUE(
+      converter.SwitchKanaType(*composer_, Context::default_instance()));
   EXPECT_FALSE(IsCandidateListVisible(converter));
   EXPECT_SELECTED_CANDIDATE_INDICES_EQ(converter, expected_indices);
   {
@@ -2817,8 +2809,8 @@ TEST_F(EngineConverterTest, SwitchKanaTypeFromCompositionMode) {
     EXPECT_EQ(conversion.segment(0).value(), "ｱbc");
   }
 
-  EXPECT_TRUE(converter.SwitchKanaType(
-      *composer_, Context::default_instance()));
+  EXPECT_TRUE(
+      converter.SwitchKanaType(*composer_, Context::default_instance()));
   EXPECT_FALSE(IsCandidateListVisible(converter));
   EXPECT_SELECTED_CANDIDATE_INDICES_EQ(converter, expected_indices);
   {
@@ -2868,8 +2860,8 @@ TEST_F(EngineConverterTest, SwitchKanaTypeFromConversionMode) {
     EXPECT_EQ(conversion.segment(0).value(), "漢字");
   }
 
-  EXPECT_TRUE(converter.SwitchKanaType(
-      *composer_, Context::default_instance()));
+  EXPECT_TRUE(
+      converter.SwitchKanaType(*composer_, Context::default_instance()));
   EXPECT_FALSE(IsCandidateListVisible(converter));
   EXPECT_SELECTED_CANDIDATE_INDICES_EQ(converter, expected_indices);
   {
@@ -2884,8 +2876,8 @@ TEST_F(EngineConverterTest, SwitchKanaTypeFromConversionMode) {
     EXPECT_EQ(conversion.segment(0).value(), "かんじ");
   }
 
-  EXPECT_TRUE(converter.SwitchKanaType(
-      *composer_, Context::default_instance()));
+  EXPECT_TRUE(
+      converter.SwitchKanaType(*composer_, Context::default_instance()));
   EXPECT_FALSE(IsCandidateListVisible(converter));
   EXPECT_SELECTED_CANDIDATE_INDICES_EQ(converter, expected_indices);
   {
@@ -2900,8 +2892,8 @@ TEST_F(EngineConverterTest, SwitchKanaTypeFromConversionMode) {
     EXPECT_EQ(conversion.segment(0).value(), "カンジ");
   }
 
-  EXPECT_TRUE(converter.SwitchKanaType(
-      *composer_, Context::default_instance()));
+  EXPECT_TRUE(
+      converter.SwitchKanaType(*composer_, Context::default_instance()));
   EXPECT_FALSE(IsCandidateListVisible(converter));
   EXPECT_SELECTED_CANDIDATE_INDICES_EQ(converter, expected_indices);
   {
@@ -2916,8 +2908,8 @@ TEST_F(EngineConverterTest, SwitchKanaTypeFromConversionMode) {
     EXPECT_EQ(conversion.segment(0).value(), "ｶﾝｼﾞ");
   }
 
-  EXPECT_TRUE(converter.SwitchKanaType(
-      *composer_, Context::default_instance()));
+  EXPECT_TRUE(
+      converter.SwitchKanaType(*composer_, Context::default_instance()));
   EXPECT_FALSE(IsCandidateListVisible(converter));
   EXPECT_SELECTED_CANDIDATE_INDICES_EQ(converter, expected_indices);
   {
@@ -2956,8 +2948,8 @@ TEST_F(EngineConverterTest, ResizeSegmentsFailedInSwitchKanaType) {
       .WillOnce(Return(true));
 
   // Calling SwitchKanaType() with the above set up doesn't crash.
-  EXPECT_TRUE(converter.SwitchKanaType(
-      *composer_, Context::default_instance()));
+  EXPECT_TRUE(
+      converter.SwitchKanaType(*composer_, Context::default_instance()));
 }
 
 TEST_F(EngineConverterTest, CommitFirstSegment) {
@@ -4590,8 +4582,7 @@ TEST_F(EngineConverterTest, Issue1960362) {
   EXPECT_CALL(*mock_converter, ResizeSegments(_, _, _, _))
       .WillRepeatedly(DoAll(SetArgPointee<0>(resized_segments), Return(true)));
   EXPECT_TRUE(converter.ConvertToTransliteration(
-      *composer_, Context::default_instance(),
-                                                 transliteration::HALF_ASCII));
+      *composer_, Context::default_instance(), transliteration::HALF_ASCII));
   EXPECT_FALSE(IsCandidateListVisible(converter));
 
   commands::Output output;
@@ -4704,8 +4695,7 @@ TEST_F(EngineConverterTest, Issue2029557) {
   EXPECT_CALL(*mock_converter, StartConversion(_, _))
       .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
   EXPECT_TRUE(converter.ConvertToTransliteration(
-      *composer_, Context::default_instance(),
-                                                 transliteration::HIRAGANA));
+      *composer_, Context::default_instance(), transliteration::HIRAGANA));
   EXPECT_TRUE(converter.IsActive());
 }
 
