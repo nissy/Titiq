@@ -221,13 +221,19 @@ bool UserHistoryStorage::TakeIn(bool start) {
     reading = reading_;
   }
   const ClearMark mark = ReadClearMark();
+  if (mark.state == ClearMark::kUnavailable) {
+    // A clear must not be forgotten. Once read, the file counts as in use and
+    // could not be replaced by a new one, so it is not even read.
+    auto lock = AcquireUniqueLock();
+    if (reading != reading_) return taken_in_;
+    file_state_ = FileState::kUnavailable;
+    return false;
+  }
   user_history_predictor::UserHistory history;
   std::string unused;
-  FileState state = file_->Read(&unused, [&](absl::string_view contents) {
+  const FileState state = file_->Read(&unused, [&](absl::string_view contents) {
     return history.ParseFromString(contents);
   });
-  // A clear must not be forgotten.
-  if (mark.state == ClearMark::kUnavailable) state = FileState::kUnavailable;
   {
     auto lock = AcquireUniqueLock();
     if (reading != reading_) return taken_in_;

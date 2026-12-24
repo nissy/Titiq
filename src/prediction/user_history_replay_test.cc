@@ -1009,6 +1009,31 @@ TEST_F(UserHistoryReplayTest, FileThatLookedBrokenOnceIsReadWithoutLearning) {
   EXPECT_EQ(Freq(*Start(), "あした", "明日"), 1);
 }
 
+// Only the mark of a clear was not readable, and then the history was lost.
+TEST_F(UserHistoryReplayTest, NewHistoryIsSavedAfterOnlyTheMarkWasUnreadable) {
+  for (const bool broken : {false, true}) {
+    SCOPED_TRACE(broken);
+    Seed({Stored("きょう", "今日", 50)});
+    Write(mark_, "mark");
+    ASSERT_EQ(::chmod(mark_.c_str(), 0), 0);
+    auto storage = Start();
+    EXPECT_EQ(Freq(*storage, "きょう", "今日"), 0);  // Not taken in.
+    ASSERT_OK(FileUtil::Unlink(mark_));
+    ASSERT_OK(FileUtil::Unlink(file_));
+    if (broken) Write(file_, "broken");
+    Commit(*storage, 1, {Learn({Learned("あした", "明日")})});
+    for (int i = 0; i < 3; ++i) {
+      clock_.Advance(absl::Minutes(1));
+      storage->AsyncSave();
+      Peer(*storage).WaitForReader();
+      storage->Wait();
+    }
+    EXPECT_TRUE(Peer(*storage).IsTakenIn());
+    storage.reset();
+    EXPECT_EQ(Freq(*Start(), "あした", "明日"), 1);
+  }
+}
+
 // The same random operations give the same history whether the file was
 // readable or not.
 TEST_F(UserHistoryReplayTest, SameResultAsWithAReadableFile) {
