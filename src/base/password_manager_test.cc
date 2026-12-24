@@ -29,15 +29,23 @@
 
 #include "base/password_manager.h"
 
+#include <sys/stat.h>
+
 #include <string>
 
+#include "base/file_util.h"
+#include "base/system_util.h"
 #include "testing/gunit.h"
 #include "testing/mozctest.h"
 
 namespace mozc {
 namespace {
 
-class PasswordManagerTest : public testing::TestWithTempUserProfile {};
+class PasswordManagerTest : public testing::TestWithTempUserProfile {
+ protected:
+  const std::string file_ = FileUtil::JoinPath(
+      SystemUtil::GetUserProfileDirectory(), ".encrypt_key.db");
+};
 
 TEST_F(PasswordManagerTest, PasswordManagerTest) {
   std::string password1, password2;
@@ -55,6 +63,35 @@ TEST_F(PasswordManagerTest, PasswordManagerTest) {
   EXPECT_TRUE(PasswordManager::GetPassword(&password1));
   EXPECT_TRUE(PasswordManager::GetPassword(&password2));
   EXPECT_EQ(password1, password2);
+}
+
+// The user history cannot be read any more with a new password.
+TEST_F(PasswordManagerTest, UnreadablePasswordIsNotReplaced) {
+  std::string original, password;
+  ASSERT_TRUE(PasswordManager::InitPassword());
+  ASSERT_TRUE(PasswordManager::GetPassword(&original));
+
+  ASSERT_EQ(::chmod(file_.c_str(), 0), 0);
+  EXPECT_FALSE(PasswordManager::GetPassword(&password));
+  EXPECT_FALSE(PasswordManager::InitPassword());
+
+  ASSERT_EQ(::chmod(file_.c_str(), 0400), 0);
+  ASSERT_TRUE(PasswordManager::GetPassword(&password));
+  EXPECT_EQ(password, original);
+}
+
+TEST_F(PasswordManagerTest, BrokenPasswordIsNotReplaced) {
+  ASSERT_TRUE(FileUtil::SetContents(file_, "broken").ok());
+  std::string password;
+  EXPECT_FALSE(PasswordManager::GetPassword(&password));
+  EXPECT_FALSE(PasswordManager::InitPassword());
+  EXPECT_EQ(FileUtil::GetContents(file_).value_or(""), "broken");
+}
+
+TEST_F(PasswordManagerTest, ReadingDoesNotMakeAPassword) {
+  std::string password;
+  EXPECT_FALSE(PasswordManager::GetPassword(&password));
+  EXPECT_FALSE(FileUtil::FileExists(file_).ok());
 }
 
 }  // namespace

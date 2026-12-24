@@ -95,12 +95,10 @@ class TestRewriter : public RewriterInterface {
     return return_value_;
   }
 
-  bool Reload() override {
-    buffer_->append(name_ + ".Reload();");
-    return return_value_;
+  bool Clear() override {
+    buffer_->append(name_ + ".Clear();");
+    return true;
   }
-
-  void Clear() override { buffer_->append(name_ + ".Clear();"); }
 
  private:
   std::string* buffer_;
@@ -335,27 +333,6 @@ TEST_F(MergerRewriterTest, Sync) {
             "b.Sync();"
             "c.Sync();"
             "d.Sync();");
-}
-
-TEST_F(MergerRewriterTest, Reload) {
-  std::string call_result;
-  MergerRewriter merger;
-  merger.AddRewriter(std::make_unique<TestRewriter>(&call_result, "a", false));
-  merger.AddRewriter(std::make_unique<TestRewriter>(&call_result, "b", false));
-  merger.AddRewriter(std::make_unique<TestRewriter>(&call_result, "c", false));
-  EXPECT_FALSE(merger.Reload());
-  EXPECT_EQ(call_result,
-            "a.Reload();"
-            "b.Reload();"
-            "c.Reload();");
-  merger.AddRewriter(std::make_unique<TestRewriter>(&call_result, "d", true));
-  call_result.clear();
-  EXPECT_TRUE(merger.Reload());
-  EXPECT_EQ(call_result,
-            "a.Reload();"
-            "b.Reload();"
-            "c.Reload();"
-            "d.Reload();");
 }
 
 TEST_F(MergerRewriterTest, Clear) {

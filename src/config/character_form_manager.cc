@@ -56,12 +56,14 @@
 #include "config/config_handler.h"
 #include "protocol/config.pb.h"
 #include "storage/lru_storage.h"
+#include "storage/lru_storage_file.h"
 
 namespace mozc {
 namespace config {
 namespace {
 
 using ::mozc::storage::LruStorage;
+using ::mozc::storage::LruStorageFile;
 
 constexpr uint32_t kLruSize = 128;           // enough?
 constexpr uint32_t kSeedValue = 0x7fe1fed1;  // random seed value for storage
@@ -114,9 +116,6 @@ class CharacterFormManagerImpl {
 
   // set default setting
   virtual void SetDefaultRule() = 0;
-
-  // clear storage (not clear setting)
-  void ClearHistory();
 
   // Note that rule is MERGED.
   // Call Clear() first if you want to set rule from scratch
@@ -423,12 +422,6 @@ Config::CharacterForm CharacterFormManagerImpl::GetCharacterForm(
   }
 
   return it->second;
-}
-
-void CharacterFormManagerImpl::ClearHistory() {
-  if (storage_ != nullptr) {
-    storage_->Clear();
-  }
 }
 
 void CharacterFormManagerImpl::GuessAndSetCharacterForm(
@@ -751,29 +744,27 @@ class CharacterFormManager::Data {
   CharacterFormManagerImpl* GetPreeditManager() { return preedit_.get(); }
   CharacterFormManagerImpl* GetConversionManager() { return conversion_.get(); }
   NumberStyleManager* GetNumberStyleManager() { return number_style_.get(); }
+  LruStorageFile& GetFile() { return file_; }
 
  private:
   std::unique_ptr<PreeditCharacterFormManagerImpl> preedit_;
   std::unique_ptr<ConversionCharacterFormManagerImpl> conversion_;
   std::unique_ptr<NumberStyleManager> number_style_;
-  std::unique_ptr<LruStorage> storage_;
+  LruStorageFile file_;
 };
 
-CharacterFormManager::Data::Data() {
-  const std::string filename = ConfigFileStream::GetFileName(kFileName);
-  const uint32_t key_type = 0;
-  storage_ = LruStorage::Create(filename.c_str(), sizeof(key_type), kLruSize,
-                                kSeedValue);
-  if (!storage_) {
-    LOG(ERROR) << "cannot open " << filename;
-    storage_ = std::make_unique<LruStorage>();
-  }
+CharacterFormManager::Data::Data()
+    : file_(ConfigFileStream::GetFileName(kFileName),
+            {.value_size = sizeof(uint32_t),
+             .size = kLruSize,
+             .seed = kSeedValue},
+            /*has_pending=*/false) {
   preedit_ = std::make_unique<PreeditCharacterFormManagerImpl>();
   conversion_ = std::make_unique<ConversionCharacterFormManagerImpl>();
   number_style_ = std::make_unique<NumberStyleManager>();
-  preedit_->set_storage(storage_.get());
-  conversion_->set_storage(storage_.get());
-  number_style_->set_storage(storage_.get());
+  preedit_->set_storage(&file_.storage());
+  conversion_->set_storage(&file_.storage());
+  number_style_->set_storage(&file_.storage());
   conversion_->set_number_style_manager(number_style_.get());
 }
 
@@ -849,11 +840,13 @@ Config::CharacterForm CharacterFormManager::GetConversionCharacterForm(
   return data_->GetConversionManager()->GetCharacterForm(input);
 }
 
-void CharacterFormManager::ClearHistory() {
-  // no need to call, as storage is shared
-  // GetPreeditManager()->ClearHistory();
+void CharacterFormManager::PrepareToLearn() {
+  data_->GetFile().Prepare([](LruStorage&) {});
+}
+
+bool CharacterFormManager::ClearHistory() {
   MOZC_VLOG(1) << "CharacterFormManager::ClearHistory() is called";
-  data_->GetConversionManager()->ClearHistory();
+  return data_->GetFile().Erase();
 }
 
 void CharacterFormManager::Clear() {
@@ -866,6 +859,7 @@ void CharacterFormManager::SetCharacterForm(const absl::string_view input,
                                             Config::CharacterForm form) {
   // no need to call Preedit, as storage is shared
   // GetPreeditManager()->SetCharacterForm(input, form);
+  PrepareToLearn();
   data_->GetConversionManager()->SetCharacterForm(input, form);
 }
 
@@ -873,11 +867,13 @@ void CharacterFormManager::GuessAndSetCharacterForm(
     const absl::string_view input) {
   // no need to call Preedit, as storage is shared
   // GetPreeditManager()->SetCharacterForm(input, form);
+  PrepareToLearn();
   data_->GetConversionManager()->GuessAndSetCharacterForm(input);
 }
 
 void CharacterFormManager::SetLastNumberStyle(
     const NumberFormStyle& form_style) {
+  PrepareToLearn();
   // A numeric style commit also establishes the conversion width of '0'.
   // The inner update may reconcile the *previous* style; the explicit newly
   // committed style must be written last.  Conversion rules set to a fixed

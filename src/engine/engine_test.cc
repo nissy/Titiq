@@ -29,27 +29,66 @@
 
 #include "engine/engine.h"
 
+#include <sys/stat.h>
+
+#include <chrono>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "absl/algorithm/container.h"
 #include "absl/log/check.h"
+#include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
-#include "base/file_util.h"
+#include "absl/synchronization/notification.h"
+#include "absl/time/time.h"
+#include "base/config_file_stream.h"
 #include "base/file/temp_dir.h"
+#include "base/file_util.h"
+#include "base/thread.h"
 #include "config/config_handler.h"
+#include "converter/candidate.h"
+#include "converter/converter_interface.h"
+#include "converter/segments.h"
 #include "data_manager/data_manager.h"
 #include "data_manager/testing/mock_data_manager.h"
+#include "dictionary/user_dictionary_storage.h"
 #include "engine/modules.h"
 #include "engine/supplemental_model_interface.h"
 #include "prediction/user_history_storage.h"
 #include "protocol/engine_builder.pb.h"
+#include "protocol/user_dictionary_storage.pb.h"
 #include "testing/gmock.h"
 #include "testing/gunit.h"
 #include "testing/mozctest.h"
+#include "testing/test_peer.h"
 
 namespace mozc {
+namespace prediction {
+
+class UserHistoryStorageTestPeer
+    : public testing::TestPeer<UserHistoryStorage> {
+ public:
+  using testing::TestPeer<UserHistoryStorage>::TestPeer;
+
+  PEER_METHOD(AsyncLoad);
+
+  // Holds the save task open after it has written its snapshot.
+  void PauseAfterSnapshot(absl::Notification& release) {
+    absl::Notification saved;
+    value_.task_manager_.Schedule([&] {
+      EXPECT_TRUE(value_.Save());
+      saved.Notify();
+      EXPECT_TRUE(release.WaitForNotificationWithTimeout(absl::Seconds(30)));
+    });
+    saved.WaitForNotification();
+  }
+};
+
+}  // namespace prediction
+
 namespace engine {
 
 namespace {
@@ -334,9 +373,8 @@ TEST_F(EngineTest, ReloadModulesSyncsUserHistoryStorageTest) {
   EXPECT_TRUE(
       engine_->GetModulesForTesting().GetUserHistoryStorage().IsEmpty());
 
-  // Conversely, if new user history is added to the active engine after
-  // another Modules instance was prebuilt, ReloadModules must flush the old
-  // converter's storage and reload it into the new Modules instance.
+  // Conversely, user history added to the active engine after another Modules
+  // instance was prebuilt must be in the engine after ReloadModules.
   ASSERT_OK_AND_ASSIGN(
       std::unique_ptr<Modules> empty_prebuilt_modules,
       engine::Modules::Create(std::make_unique<testing::MockDataManager>()));
@@ -347,6 +385,296 @@ TEST_F(EngineTest, ReloadModulesSyncsUserHistoryStorageTest) {
   ASSERT_OK(engine_->ReloadModules(std::move(empty_prebuilt_modules)));
   EXPECT_FALSE(
       engine_->GetModulesForTesting().GetUserHistoryStorage().IsEmpty());
+}
+
+// The history of the engine in use goes on in the modules that replace its own
+// (#491). They were built before, with a copy that may be old by now.
+class ReplaceModulesTest : public EngineTest {
+ protected:
+  void SetUp() override {
+    EngineTest::SetUp();
+    ASSERT_OK(engine_->ReloadModules(Build()));
+    ASSERT_TRUE(engine_->Wait());
+    Learn("むかし", "昔");
+    ASSERT_TRUE(Save());
+  }
+
+  static std::unique_ptr<Modules> Build() {
+    auto modules =
+        Modules::Create(std::make_unique<testing::MockDataManager>()).value();
+    modules->GetUserHistoryStorage().Wait();
+    return modules;
+  }
+
+  static bool Has(const prediction::UserHistoryStorage& history,
+                  absl::string_view key, absl::string_view value) {
+    const auto entry = history.Lookup(key, value);
+    return entry && !entry->removed() && entry->suggestion_freq() > 0;
+  }
+
+  prediction::UserHistoryStorage& History() {
+    return engine_->GetModulesForTesting().GetUserHistoryStorage();
+  }
+
+  bool Learned(absl::string_view key, absl::string_view value) {
+    return Has(History(), key, value);
+  }
+
+  // What the next start would read.
+  static bool Saved(absl::string_view key, absl::string_view value) {
+    prediction::UserHistoryStorage saved;
+    EXPECT_TRUE(saved.Wait());
+    return Has(saved, key, value);
+  }
+
+  void Learn(absl::string_view key, absl::string_view value) {
+    EXPECT_TRUE(engine_->AddUserHistory(key, value));
+    EXPECT_TRUE(Learned(key, value));
+  }
+
+  bool Delete(absl::string_view key, absl::string_view value) {
+    Segments segments;
+    Segment* segment = segments.add_segment();
+    segment->set_key(key);
+    converter::Candidate* candidate = segment->add_candidate();
+    candidate->key = candidate->content_key = std::string(key);
+    candidate->value = candidate->content_value = std::string(value);
+    return engine_->GetConverter()->DeleteCandidateFromHistory(segments, 0, 0);
+  }
+
+  bool Save() { return engine_->Sync() && engine_->Wait(); }
+
+  const std::string path_ = ConfigFileStream::GetFileName("user://.history.db");
+};
+
+TEST_F(ReplaceModulesTest, KeepsTheLatestHistory) {
+  enum class Change { kLearn, kDelete, kClear };
+  enum class Disk { kUsable, kUnreadable, kUnwritable };
+  for (const Change change :
+       {Change::kLearn, Change::kDelete, Change::kClear}) {
+    for (const Disk disk :
+         {Disk::kUsable, Disk::kUnreadable, Disk::kUnwritable}) {
+      SCOPED_TRACE(
+          absl::StrCat(static_cast<int>(change), "/", static_cast<int>(disk)));
+      ASSERT_TRUE(engine_->ClearUserPrediction());
+      Learn("むかし", "昔");
+      ASSERT_TRUE(Save());
+      std::unique_ptr<Modules> modules = Build();
+      ASSERT_TRUE(Has(modules->GetUserHistoryStorage(), "むかし", "昔"));
+
+      switch (change) {
+        case Change::kLearn:
+          Learn("あたらしい", "新しい");
+          break;
+        case Change::kDelete:
+          ASSERT_TRUE(Delete("むかし", "昔"));
+          break;
+        case Change::kClear:
+          ASSERT_TRUE(engine_->ClearUserPrediction());
+          Learn("あたらしい", "新しい");
+          break;
+      }
+      const std::string tmp = absl::StrCat(path_, ".tmp");
+      if (disk == Disk::kUnreadable) {
+        // Saved first: a pending change would write a readable file again.
+        ASSERT_TRUE(Save());
+        ASSERT_OK(FileUtil::SetContents(path_, "broken"));
+      } else if (disk == Disk::kUnwritable) {
+        ASSERT_OK(FileUtil::CreateDirectory(tmp));
+        ASSERT_FALSE(Save());
+      }
+
+      ASSERT_OK(engine_->ReloadModules(std::move(modules)));
+      EXPECT_EQ(Learned("むかし", "昔"), change == Change::kLearn);
+      EXPECT_EQ(Learned("あたらしい", "新しい"), change != Change::kDelete);
+
+      // Learning goes on, and nothing that was deleted comes back later.
+      if (disk == Disk::kUnwritable) ASSERT_OK(FileUtil::RemoveDirectory(tmp));
+      Learn("つぎ", "次");
+      ASSERT_TRUE(Save());
+      EXPECT_TRUE(Saved("つぎ", "次"));
+      EXPECT_EQ(Saved("むかし", "昔"), change == Change::kLearn);
+      EXPECT_EQ(Saved("あたらしい", "新しい"), change != Change::kDelete);
+    }
+  }
+}
+
+// What is learned while the file cannot be read goes on with the history.
+TEST_F(ReplaceModulesTest, KeepsWhatWasLearnedWhileTheFileCannotBeRead) {
+  engine_.reset();
+  ASSERT_EQ(::chmod(path_.c_str(), 0), 0);
+  engine_ = Engine::CreateEngine(Build()).value();
+  Learn("あたらしい", "新しい");
+  EXPECT_FALSE(Save());
+  ASSERT_OK(engine_->ReloadModules(Build()));
+  EXPECT_TRUE(Learned("あたらしい", "新しい"));
+  EXPECT_FALSE(Save());
+  ASSERT_EQ(::chmod(path_.c_str(), 0600), 0);
+  engine_.reset();
+  EXPECT_TRUE(Saved("むかし", "昔"));
+  EXPECT_TRUE(Saved("あたらしい", "新しい"));
+}
+
+#ifdef __APPLE__
+// The history of segments is opened again for the new modules.
+TEST_F(ReplaceModulesTest, ClearedSegmentHistoryDoesNotComeBack) {
+  const std::string path = ConfigFileStream::GetFileName("user://segment.db");
+  engine_.reset();
+  ASSERT_OK_AND_ASSIGN(const std::string empty, FileUtil::GetContents(path));
+  std::string learned = empty;
+  // The first item: a fingerprint, the time of use and the value.
+  ASSERT_GT(learned.size(), 28);
+  learned.replace(12, 16, std::string(16, '\1'));
+  ASSERT_OK(FileUtil::SetContents(path, learned));
+
+  ASSERT_EQ(::chmod(path.c_str(), 0), 0);
+  engine_ = Engine::CreateEngine(Build()).value();
+  ASSERT_EQ(::chmod(path.c_str(), 0600), 0);
+  ASSERT_EQ(::chflags(path.c_str(), UF_IMMUTABLE), 0);
+  EXPECT_FALSE(engine_->ClearUserHistory());
+  ASSERT_EQ(::chflags(path.c_str(), 0), 0);
+  EXPECT_EQ(FileUtil::GetContents(path).value_or(""), learned);
+  ASSERT_OK(engine_->ReloadModules(Build()));
+  EXPECT_EQ(FileUtil::GetContents(path).value_or(""), empty);
+}
+#endif  // __APPLE__
+
+TEST_F(ReplaceModulesTest, KeepsAChangeMadeAfterTheSnapshotOfASave) {
+  std::unique_ptr<Modules> modules = Build();
+  Learn("まえ", "前");
+  absl::Notification release;
+  prediction::UserHistoryStorageTestPeer(History()).PauseAfterSnapshot(release);
+  Learn("あと", "後");
+  // The replacement waits for the save if it gets there before the release.
+  // Either order must keep both.
+  Thread replace(
+      [&] { EXPECT_OK(engine_->ReloadModules(std::move(modules))); });
+  release.Notify();
+  replace.Join();
+  EXPECT_TRUE(Learned("まえ", "前"));
+  EXPECT_TRUE(Learned("あと", "後"));
+  ASSERT_TRUE(Save());
+  EXPECT_TRUE(Saved("まえ", "前"));
+  EXPECT_TRUE(Saved("あと", "後"));
+}
+
+TEST_F(ReplaceModulesTest, DropsACopyThatIsStillBeingRead) {
+  std::unique_ptr<Modules> modules = Build();
+  prediction::UserHistoryStorage& copy = modules->GetUserHistoryStorage();
+  Learn("あたらしい", "新しい");
+  auto lock = copy.AcquireUniqueLock();
+  prediction::UserHistoryStorageTestPeer(copy).AsyncLoad();
+  // The read may end before the copy is dropped. Either order must do.
+  Thread replace(
+      [&] { EXPECT_OK(engine_->ReloadModules(std::move(modules))); });
+  lock.unlock();
+  replace.Join();
+  EXPECT_TRUE(Learned("むかし", "昔"));
+  EXPECT_TRUE(Learned("あたらしい", "新しい"));
+}
+
+TEST_F(ReplaceModulesTest, DroppingTheCopyDoesNotWriteTheFile) {
+  std::unique_ptr<Modules> modules = Build();
+  Learn("あたらしい", "新しい");  // Not saved.
+  ASSERT_OK_AND_ASSIGN(const std::string before, FileUtil::GetContents(path_));
+  ASSERT_OK(engine_->ReloadModules(std::move(modules)));
+  // Each save uses another salt.
+  ASSERT_OK_AND_ASSIGN(const std::string after, FileUtil::GetContents(path_));
+  EXPECT_TRUE(before == after);
+  EXPECT_TRUE(Learned("あたらしい", "新しい"));
+}
+
+TEST_F(ReplaceModulesTest, CanBeRepeatedWhileAnOldConverterIsHeld) {
+  std::shared_ptr<const ConverterInterface> old = engine_->GetConverter();
+  std::unique_ptr<Modules> second = Build();
+  std::unique_ptr<Modules> third = Build();
+  Learn("いち", "一");
+  ASSERT_OK(engine_->ReloadModules(std::move(second)));
+  Learn("に", "二");
+  ASSERT_OK(engine_->ReloadModules(std::move(third)));
+  old.reset();
+  Learn("さん", "三");
+  ASSERT_TRUE(Save());
+  for (const auto& [key, value] : {std::pair{"むかし", "昔"},
+                                   {"いち", "一"},
+                                   {"に", "二"},
+                                   {"さん", "三"}}) {
+    SCOPED_TRACE(key);
+    EXPECT_TRUE(Learned(key, value));
+    EXPECT_TRUE(Saved(key, value));
+  }
+}
+
+TEST_F(ReplaceModulesTest, SavesWhatIsLearnedAfterwardsWhenTheEngineEnds) {
+  Learn("まえ", "前");
+  ASSERT_OK(engine_->ReloadModules(Build()));
+  Learn("あと", "後");
+  engine_.reset();
+  EXPECT_TRUE(Saved("むかし", "昔"));
+  EXPECT_TRUE(Saved("まえ", "前"));
+  EXPECT_TRUE(Saved("あと", "後"));
+}
+
+// What the dictionary tool does: it saves the file, then asks for a reload.
+TEST_F(ReplaceModulesTest, ReloadTakesAddedAndRemovedWords) {
+  const std::string path =
+      ConfigFileStream::GetFileName("user://user_dictionary.db");
+  auto time = std::filesystem::file_time_type::clock::now();
+  const auto save = [&](bool with_word) {
+    UserDictionaryStorage storage(path);
+    ASSERT_TRUE(storage.Lock());
+    ASSERT_OK(storage.CreateDictionary("test"));
+    if (with_word) {
+      auto* entry = storage.GetProto().mutable_dictionaries(0)->add_entries();
+      entry->set_key("てすとご");
+      entry->set_value("試験語");
+      entry->set_pos(user_dictionary::UserDictionary::NOUN);
+    }
+    ASSERT_OK(storage.Save());
+    ASSERT_TRUE(storage.UnLock());
+    // A file with the same time is not read again.
+    time += std::chrono::seconds(10);
+    std::filesystem::last_write_time(path, time);
+  };
+  const auto usable = [&] {
+    std::vector<UserDictionaryLookupResult> results;
+    engine_->GetConverter()->LookupUserDictionaryPrefixEntries("てすとご",
+                                                               &results);
+    return absl::c_any_of(
+        results, [](const auto& result) { return result.value == "試験語"; });
+  };
+  ASSERT_FALSE(usable());
+  for (const bool with_word : {true, false}) {
+    SCOPED_TRACE(with_word);
+    ASSERT_NO_FATAL_FAILURE(save(with_word));
+    ASSERT_TRUE(engine_->ReloadAndWait());
+    EXPECT_EQ(usable(), with_word);
+  }
+}
+
+TEST_F(ReplaceModulesTest, ReadsTheUserDictionaryAgain) {
+  std::unique_ptr<Modules> modules = Build();
+  modules->GetUserDictionary().WaitForReloader();
+  ASSERT_TRUE(
+      engine_->GetModulesForTesting().GetUserDictionary().AddSuppressionEntry(
+          "グーグル", "グーグル"));
+  ASSERT_FALSE(
+      modules->GetUserDictionary().IsSuppressedEntry("ぐーぐる", "グーグル"));
+  ASSERT_OK(engine_->ReloadModules(std::move(modules)));
+  EXPECT_TRUE(
+      engine_->GetModulesForTesting().GetUserDictionary().IsSuppressedEntry(
+          "ぐーぐる", "グーグル"));
+}
+
+TEST_F(ReplaceModulesTest, BrokenDataLeavesTheHistoryInUse) {
+  Learn("まえ", "前");
+  ASSERT_TRUE(engine_->SendEngineReloadRequest(invalid_data_request_));
+  EngineReloadResponse response;
+  ASSERT_FALSE(engine_->MaybeReloadEngine(&response));
+  Learn("あと", "後");
+  ASSERT_TRUE(Save());
+  EXPECT_TRUE(Saved("まえ", "前"));
+  EXPECT_TRUE(Saved("あと", "後"));
 }
 }  // namespace engine
 }  // namespace mozc

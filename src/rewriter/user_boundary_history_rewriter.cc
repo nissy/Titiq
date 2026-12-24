@@ -39,13 +39,10 @@
 #include <vector>
 
 #include "absl/log/check.h"
-#include "absl/log/log.h"
-#include "absl/status/status.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_join.h"
 #include "absl/strings/string_view.h"
 #include "base/config_file_stream.h"
-#include "base/file_util.h"
 #include "base/vlog.h"
 #include "converter/segments.h"
 #include "protocol/config.pb.h"
@@ -169,7 +166,10 @@ class SegmentsKey {
 
 }  // namespace
 
-UserBoundaryHistoryRewriter::UserBoundaryHistoryRewriter() { Reload(); }
+UserBoundaryHistoryRewriter::UserBoundaryHistoryRewriter()
+    : file_(ConfigFileStream::GetFileName(kFileName),
+            {.value_size = kValueSize, .size = kLruSize, .seed = kSeedValue},
+            /*has_pending=*/true) {}
 
 void UserBoundaryHistoryRewriter::Finish(const ConversionRequest& request,
                                          const Segments& segments) {
@@ -250,7 +250,7 @@ UserBoundaryHistoryRewriter::CheckResizeSegmentsRequest(
     for (size_t seg_size = keys_size; seg_size != 0; --seg_size) {
       absl::string_view key = segments_key->GetKey(seg_idx, seg_size);
       const LengthArray* value =
-          reinterpret_cast<const LengthArray*>(storage_.Lookup(key));
+          reinterpret_cast<const LengthArray*>(file_.storage().Lookup(key));
       if (value == nullptr) {
         // If the key is not in the history, resize is not needed.
         // Continue to the next step with a smaller segment key.
@@ -283,29 +283,6 @@ UserBoundaryHistoryRewriter::CheckResizeSegmentsRequest(
 }
 
 bool UserBoundaryHistoryRewriter::Sync() { return true; }
-
-bool UserBoundaryHistoryRewriter::Reload() {
-  const std::string filename = ConfigFileStream::GetFileName(kFileName);
-  if (!storage_.OpenOrCreate(filename.c_str(), kValueSize, kLruSize,
-                             kSeedValue)) {
-    LOG(WARNING) << "cannot initialize UserBoundaryHistoryRewriter";
-    storage_.Clear();
-    return false;
-  }
-
-  constexpr absl::string_view kFileSuffix = ".merge_pending";
-  const std::string merge_pending_file = absl::StrCat(filename, kFileSuffix);
-
-  // merge pending file does not always exist.
-  if (absl::Status s = FileUtil::FileExists(merge_pending_file); s.ok()) {
-    storage_.Merge(merge_pending_file.c_str());
-    FileUtil::UnlinkOrLogError(merge_pending_file);
-  } else if (!absl::IsNotFound(s)) {
-    LOG(ERROR) << "Cannot check if " << merge_pending_file << " exists: " << s;
-  }
-
-  return true;
-}
 
 bool UserBoundaryHistoryRewriter::Insert(const ConversionRequest& request,
                                          const Segments& segments) {
@@ -340,6 +317,7 @@ bool UserBoundaryHistoryRewriter::Insert(const ConversionRequest& request,
     return false;
   }
 
+  file_.Prepare([](storage::LruStorage&) {});
   for (size_t seg_idx = 0; seg_idx < target_segments_size; ++seg_idx) {
     constexpr size_t kMaxKeysSize = 5;
     const int keys_size =
@@ -351,16 +329,22 @@ bool UserBoundaryHistoryRewriter::Insert(const ConversionRequest& request,
       MOZC_VLOG(2) << "InserteSegment key: " << key << " " << seg_idx << " "
                    << seg_size << " "
                    << absl::StrJoin(length_array.ToUint8Array(), " ");
-      storage_.Insert(key, reinterpret_cast<const char*>(&length_array));
+      file_.storage().Insert(key, reinterpret_cast<const char*>(&length_array));
     }
   }
 
   return true;
 }
 
-void UserBoundaryHistoryRewriter::Clear() {
+bool UserBoundaryHistoryRewriter::Clear() {
   MOZC_VLOG(1) << "Clearing user segment data";
-  storage_.Clear();
+  return file_.Erase();
+}
+
+void UserBoundaryHistoryRewriter::TakeOver(RewriterInterface& previous) {
+  if (auto* other = dynamic_cast<UserBoundaryHistoryRewriter*>(&previous)) {
+    file_.TakeOver(other->file_);
+  }
 }
 
 }  // namespace mozc

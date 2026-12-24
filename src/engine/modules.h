@@ -48,6 +48,9 @@
 #include "prediction/zero_query_dict.h"
 
 namespace mozc {
+
+class Engine;
+
 namespace engine {
 
 class Modules {
@@ -136,6 +139,14 @@ class Modules {
 
   Modules() = default;
 
+  // Goes on with the history that `active` is using, unsaved changes included,
+  // in place of the copy read when these modules were built. Only before a
+  // converter is made of these modules: it keeps a reference to the storage.
+  friend class ::mozc::Engine;
+  void TakeOverUserHistory(const Modules& active) {
+    user_history_storage_ = active.user_history_storage_;
+  }
+
   absl::Status Init(std::unique_ptr<const DataManager> data_manager);
 
   std::unique_ptr<const DataManager> data_manager_;
@@ -149,7 +160,9 @@ class Modules {
   std::unique_ptr<dictionary::DictionaryInterface> suffix_dictionary_;
   std::unique_ptr<dictionary::DictionaryInterface> dictionary_;
   std::unique_ptr<const dictionary::PosGroup> pos_group_;
-  std::unique_ptr<prediction::UserHistoryStorage> user_history_storage_;
+  // Shared with the modules that these replaced, for as long as something still
+  // holds a converter made of them.
+  std::shared_ptr<prediction::UserHistoryStorage> user_history_storage_;
   SuggestionFilter suggestion_filter_;
   std::unique_ptr<const dictionary::SingleKanjiDictionary>
       single_kanji_dictionary_;

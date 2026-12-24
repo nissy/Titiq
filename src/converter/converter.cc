@@ -1780,10 +1780,7 @@ void Converter::TrimCandidates(const ConversionRequest& request,
   }
 }
 
-bool Converter::Reload() {
-  modules().GetUserDictionary().Reload();
-  return rewriter().Reload() && predictor().Reload();
-}
+bool Converter::Reload() { return modules().GetUserDictionary().Reload(); }
 
 bool Converter::Sync() {
   // These stores are independent. A failure in one must not skip the other.

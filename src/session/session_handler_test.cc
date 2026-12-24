@@ -43,6 +43,7 @@
 #include "absl/log/check.h"
 #include "absl/random/random.h"
 #include "absl/status/statusor.h"
+#include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
 #include "absl/time/time.h"
 #include "base/clock.h"
@@ -51,6 +52,9 @@
 #include "base/file_util.h"
 #include "base/port.h"
 #include "config/config_handler.h"
+#include "converter/candidate.h"
+#include "converter/converter_interface.h"
+#include "converter/segments.h"
 #include "data_manager/data_manager.h"
 #include "data_manager/testing/mock_data_manager.h"
 #include "engine/engine.h"
@@ -996,6 +1000,101 @@ TEST_F(SessionHandlerTest, SyncDataCanRetryAFailedWriteWithoutLearningTwice) {
   const auto learned = reopened.Lookup("とうきょう", "東京");
   ASSERT_TRUE(learned);
   EXPECT_EQ(learned->suggestion_freq(), 1);
+}
+
+// The dictionary tool sends RELOAD each time a word is saved (#491).
+TEST_F(SessionHandlerTest, ReloadKeepsUnsavedLearning) {
+  const std::string tmp =
+      ConfigFileStream::GetFileName("user://.history.db.tmp");
+  for (const auto type :
+       {commands::Input::RELOAD, commands::Input::RELOAD_AND_WAIT}) {
+    for (const bool save_failed : {false, true}) {
+      SCOPED_TRACE(absl::StrCat(type, "/", save_failed));
+      auto created = CreateMockDataEngine();
+      ASSERT_TRUE(created->Wait());
+      const Engine& engine = *created;
+      ASSERT_TRUE(created->ClearUserPrediction());
+      SessionHandler handler(std::move(created));
+      const auto send = [&](commands::Input::CommandType input) {
+        commands::Command command;
+        command.mutable_input()->set_type(input);
+        EXPECT_TRUE(handler.EvalCommand(&command));
+        return command.output().error_code();
+      };
+      commands::Command add;
+      add.mutable_input()->set_type(commands::Input::ADD_USER_HISTORY);
+      auto* entry = add.mutable_input()->mutable_user_history_data();
+      entry->set_key("とうきょう");
+      entry->set_value("東京");
+      ASSERT_TRUE(handler.EvalCommand(&add));
+      if (save_failed) {
+        ASSERT_OK(FileUtil::CreateDirectory(tmp));
+        EXPECT_EQ(send(commands::Input::SYNC_DATA),
+                  commands::Output::SESSION_FAILURE);
+      }
+
+      send(type);
+      // A read in the background would end here.
+      engine.GetModulesForTesting().GetUserHistoryStorage().Wait();
+      EXPECT_TRUE(engine.GetModulesForTesting().GetUserHistoryStorage().Lookup(
+          "とうきょう", "東京"));
+
+      if (save_failed) ASSERT_OK(FileUtil::RemoveDirectory(tmp));
+      EXPECT_EQ(send(commands::Input::SYNC_DATA),
+                commands::Output::SESSION_SUCCESS);
+      prediction::UserHistoryStorage saved;
+      ASSERT_TRUE(saved.Wait());
+      EXPECT_TRUE(saved.Lookup("とうきょう", "東京"));
+    }
+  }
+}
+
+TEST_F(SessionHandlerTest, ReloadKeepsUnsavedDeletion) {
+  const auto has = [](const prediction::UserHistoryStorage& history) {
+    const auto entry = history.Lookup("とうきょう", "東京");
+    return entry && !entry->removed() && entry->suggestion_freq() > 0;
+  };
+  for (const auto type :
+       {commands::Input::RELOAD, commands::Input::RELOAD_AND_WAIT}) {
+    SCOPED_TRACE(type);
+    auto created = CreateMockDataEngine();
+    ASSERT_TRUE(created->Wait());
+    ASSERT_TRUE(created->ClearUserPrediction());
+    ASSERT_TRUE(created->AddUserHistory("とうきょう", "東京"));
+    ASSERT_TRUE(created->Sync());
+    ASSERT_TRUE(created->Wait());
+    const Engine& engine = *created;
+    prediction::UserHistoryStorage& history =
+        engine.GetModulesForTesting().GetUserHistoryStorage();
+    ASSERT_TRUE(has(history));
+    SessionHandler handler(std::move(created));
+
+    // An ordinary candidate, not a correction.
+    Segments segments;
+    Segment* segment = segments.add_segment();
+    segment->set_key("とうきょう");
+    converter::Candidate* candidate = segment->add_candidate();
+    candidate->key = candidate->content_key = "とうきょう";
+    candidate->value = candidate->content_value = "東京";
+    ASSERT_TRUE(
+        engine.GetConverter()->DeleteCandidateFromHistory(segments, 0, 0));
+    ASSERT_FALSE(has(history));
+
+    commands::Command command;
+    command.mutable_input()->set_type(type);
+    ASSERT_TRUE(handler.EvalCommand(&command));
+    // A read in the background would end here.
+    ASSERT_TRUE(history.Wait());
+    EXPECT_FALSE(has(history));
+
+    command.Clear();
+    command.mutable_input()->set_type(commands::Input::SYNC_DATA);
+    ASSERT_TRUE(handler.EvalCommand(&command));
+    EXPECT_EQ(command.output().error_code(), commands::Output::SESSION_SUCCESS);
+    prediction::UserHistoryStorage saved;
+    ASSERT_TRUE(saved.Wait());
+    EXPECT_FALSE(has(saved));
+  }
 }
 
 // Tests the interaction with DataLoader for successful Engine reload event.

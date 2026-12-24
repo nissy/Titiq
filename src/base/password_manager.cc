@@ -29,24 +29,25 @@
 
 #include "base/password_manager.h"
 
-#include <sys/stat.h>
+#include <sys/types.h>
 
 #include <cstddef>
-#include <cstdlib>
 #include <string>
+#include <utility>
 
 #include "absl/base/const_init.h"
 #include "absl/log/log.h"
 #include "absl/status/status.h"
-#include "absl/status/statusor.h"
+#include "absl/strings/string_view.h"
 #include "absl/synchronization/mutex.h"
 #include "base/file_util.h"
-#include "base/mmap.h"
 #include "base/random.h"
+#include "base/stored_file.h"
 #include "base/system_util.h"
 
 #if defined(__APPLE__)
 #include "base/encryptor.h"
+#include "base/mac/mac_util.h"
 #endif  // __APPLE__
 
 namespace mozc {
@@ -56,259 +57,109 @@ constexpr char kPasswordFile[] = ".encrypt_key.db";  // dot-file (hidden file)
 
 constexpr size_t kPasswordSize = 32;
 
-std::string CreateRandomPassword() {
-  mozc::Random random;
-  return random.ByteString(kPasswordSize);
+// Typical file size is 32 * 5 = 160byte.
+constexpr size_t kMaxFileSize = 4096;
+
+constinit absl::Mutex g_mutex(absl::kConstInit);
+
+#if defined(__APPLE__)
+// The password is encrypted with the serial number of the machine. When that
+// is not available, nothing can be said about the file.
+bool CanUnprotect() { return !MacUtil::GetSerialNumber().empty(); }
+bool Protect(absl::string_view password, std::string* data) {
+  return Encryptor::ProtectData(password, data);
 }
-
-// RAII class to make a given file writable/read-only
-class ScopedReadWriteFile {
- public:
-  explicit ScopedReadWriteFile(const std::string& filename)
-      : filename_(filename) {
-    if (absl::Status s = FileUtil::FileExists(filename_); !s.ok()) {
-      LOG(WARNING) << "file not found: " << filename << ": " << s;
-      return;
-    }
-    chmod(filename_.c_str(), 0600);  // write temporary
-  }
-
-  ~ScopedReadWriteFile() {
-    if (absl::Status s = FileUtil::FileExists(filename_); !s.ok()) {
-      LOG(WARNING) << "file not found: " << filename_;
-      return;
-    }
-    chmod(filename_.c_str(), 0400);  // read only
-  }
-
- private:
-  std::string filename_;
-};
-
-std::string GetFileName() {
-  return FileUtil::JoinPath(SystemUtil::GetUserProfileDirectory(),
-                            kPasswordFile);
+bool Unprotect(absl::string_view data, std::string* password) {
+  return Encryptor::UnprotectData(data, password);
 }
+#else   // __APPLE__
+// We use plain text file for password storage on Linux. If you port this module
+// to other Linux distro, you might want to implement a new password manager
+// which adopts some secure mechanism such like gnome-keyring.
+bool CanUnprotect() { return true; }
+bool Protect(absl::string_view password, std::string* data) {
+  *data = password;
+  return true;
+}
+bool Unprotect(absl::string_view data, std::string* password) {
+  *password = data;
+  return true;
+}
+#endif  // __APPLE__
 
-bool SavePassword(const std::string& password) {
-  const std::string filename = GetFileName();
-  ScopedReadWriteFile l(filename);
-  if (absl::Status s = FileUtil::SetContents(filename, password); !s.ok()) {
+bool WritePassword(const std::string& filename, absl::string_view password,
+                   mode_t mode) {
+  std::string data;
+  if (password.size() != kPasswordSize || !Protect(password, &data)) {
+    LOG(ERROR) << "Cannot protect the password";
+    return false;
+  }
+  if (absl::Status s = ReplaceStoredFile(filename, data, mode); !s.ok()) {
     LOG(ERROR) << "Cannot save password: " << s;
     return false;
   }
   return true;
 }
 
-bool LoadPassword(std::string* password) {
-  const std::string filename = GetFileName();
-  const absl::StatusOr<Mmap> mmap = Mmap::Map(filename, Mmap::READ_ONLY);
-  if (!mmap.ok()) {
-    LOG(ERROR) << "cannot open: " << filename << ": " << mmap.status();
-    return false;
-  }
-
-  // Seems that the size of DPAPI-encrypted-message
-  // becomes bigger than the original message.
-  // Typical file size is 32 * 5 = 160byte.
-  // We just set the maximum file size to be 4096byte just in case.
-  if (mmap->empty() || mmap->size() > 4096) {
-    LOG(ERROR) << "Invalid password is saved";
-    return false;
-  }
-
-  password->assign(mmap->begin(), mmap->size());
-
-  return true;
-}
-
-bool RemovePasswordFile() {
-  const std::string filename = GetFileName();
-  ScopedReadWriteFile l(filename);
-  if (absl::Status s = FileUtil::Unlink(filename); !s.ok()) {
-    LOG(ERROR) << "Cannot unlink " << filename << ": " << s;
-    return false;
-  }
-  return true;
-}
-
 }  // namespace
 
-//////////////////////////////////////////////////////////////////
-// PlainPasswordManager
-class PlainPasswordManager {
- public:
-  static bool SetPassword(const std::string& password);
-  static bool GetPassword(std::string* password);
-  static bool RemovePassword();
-};
-
-bool PlainPasswordManager::SetPassword(const std::string& password) {
-  if (password.size() != kPasswordSize) {
-    LOG(ERROR) << "Invalid password given";
-    return false;
-  }
-
-  if (!SavePassword(password)) {
-    LOG(ERROR) << "SavePassword failed";
-    return false;
-  }
-
-  return true;
+std::string PasswordManager::GetFileName() {
+  return FileUtil::JoinPath(SystemUtil::GetUserProfileDirectory(),
+                            kPasswordFile);
 }
 
-bool PlainPasswordManager::GetPassword(std::string* password) {
-  if (password == nullptr) {
-    LOG(ERROR) << "password is nullptr";
-    return false;
-  }
-
-  password->clear();
-
-  if (!LoadPassword(password)) {
-    LOG(ERROR) << "LoadPassword failed";
-    return false;
-  }
-
-  if (password->size() != kPasswordSize) {
-    LOG(ERROR) << "Password size is invalid";
-    return false;
-  }
-
-  return true;
+std::string PasswordManager::CreatePassword() {
+  return Random().ByteString(kPasswordSize);
 }
 
-bool PlainPasswordManager::RemovePassword() { return RemovePasswordFile(); }
-
-//////////////////////////////////////////////////////////////////
-// WinPasswordManager
-// We use this manager with both Windows and Mac
-#if defined(__APPLE__)
-class WinMacPasswordManager {
- public:
-  static bool SetPassword(const std::string& password);
-  static bool GetPassword(std::string* password);
-  static bool RemovePassword();
-};
-
-bool WinMacPasswordManager::SetPassword(const std::string& password) {
-  if (password.size() != kPasswordSize) {
-    LOG(ERROR) << "password size is invalid";
-    return false;
+PasswordManager::StoredPassword PasswordManager::ReadPassword() {
+  StoredPassword stored;
+  stored.reading = ReadStoredFile(GetFileName(), kMaxFileSize);
+  if (stored.reading.result != FileReading::kRead ||
+      stored.reading.contents.empty()) {
+    return stored;
   }
-
-  std::string enc_password;
-  if (!Encryptor::ProtectData(password, &enc_password)) {
-    LOG(ERROR) << "ProtectData failed";
-    return false;
+  if (!CanUnprotect()) {
+    stored.reading.result = FileReading::kUnavailable;
+    return stored;
   }
-
-  return SavePassword(enc_password);
+  std::string password;
+  if (Unprotect(stored.reading.contents, &password) &&
+      password.size() == kPasswordSize) {
+    stored.password = std::move(password);
+  }
+  return stored;
 }
 
-bool WinMacPasswordManager::GetPassword(std::string* password) {
-  if (password == nullptr) {
-    LOG(ERROR) << "password is nullptr";
-    return false;
-  }
-
-  std::string enc_password;
-  if (!LoadPassword(&enc_password)) {
-    LOG(ERROR) << "LoadPassword failed";
-    return false;
-  }
-
-  password->clear();
-  if (!Encryptor::UnprotectData(enc_password, password)) {
-    LOG(ERROR) << "UnprotectData failed";
-    return false;
-  }
-
-  if (password->size() != kPasswordSize) {
-    LOG(ERROR) << "password size is invalid";
-    return false;
-  }
-
-  return true;
+bool PasswordManager::SavePassword(absl::string_view password) {
+  absl::MutexLock l(g_mutex);
+  return WritePassword(GetFileName(), password, 0400);
 }
 
-bool WinMacPasswordManager::RemovePassword() { return RemovePasswordFile(); }
-#endif  // __APPLE__
-
-// We use plain text file for password storage on Linux. If you port this module
-// to other Linux distro, you might want to implement a new password manager
-// which adopts some secure mechanism such like gnome-keyring.
-#if defined(__linux__) || defined(__wasm__)
-typedef PlainPasswordManager DefaultPasswordManager;
-#endif  // __linux__ || __wasm__
-
-// Windows or Mac
-#if defined(__APPLE__)
-typedef WinMacPasswordManager DefaultPasswordManager;
-#endif  // defined(__APPLE__)
-
-namespace {
-
-constinit absl::Mutex g_mutex(absl::kConstInit);
-
-class PasswordManagerImpl {
- public:
-  PasswordManagerImpl() = delete;
-  ~PasswordManagerImpl() = delete;
-
-  static bool InitPassword() {
-    absl::MutexLock l(g_mutex);
-    return InitPasswordUnlocked();
-  }
-
-  static bool GetPassword(std::string* password) {
-    absl::MutexLock l(g_mutex);
-    if (DefaultPasswordManager::GetPassword(password)) {
-      return true;
-    }
-
-    LOG(WARNING) << "Cannot get password. call InitPassword";
-
-    if (!InitPasswordUnlocked()) {
-      LOG(ERROR) << "InitPassword failed";
-      return false;
-    }
-
-    if (!DefaultPasswordManager::GetPassword(password)) {
-      LOG(ERROR) << "Cannot get password.";
-      return false;
-    }
-
-    return true;
-  }
-
-  static bool RemovePassword() {
-    absl::MutexLock l(g_mutex);
-    return DefaultPasswordManager().RemovePassword();
-  }
-
- private:
-  static bool InitPasswordUnlocked() {
-    std::string password;
-    if (DefaultPasswordManager::GetPassword(&password)) {
-      return true;
-    }
-    password = CreateRandomPassword();
-    return DefaultPasswordManager::SetPassword(password);
-  }
-};
-}  // namespace
+bool PasswordManager::SaveCopyForBrokenFile(absl::string_view password) {
+  absl::MutexLock l(g_mutex);
+  return WritePassword(BrokenFilePath(GetFileName()), password, 0600);
+}
 
 bool PasswordManager::InitPassword() {
-  return PasswordManagerImpl::InitPassword();
+  const StoredPassword stored = ReadPassword();
+  if (!stored.password.empty()) return true;
+  return stored.reading.result == FileReading::kMissing &&
+         SavePassword(CreatePassword());
 }
 
 bool PasswordManager::GetPassword(std::string* password) {
-  return PasswordManagerImpl::GetPassword(password);
+  *password = ReadPassword().password;
+  return !password->empty();
 }
 
-// remove current password
 bool PasswordManager::RemovePassword() {
-  return PasswordManagerImpl::RemovePassword();
+  absl::MutexLock l(g_mutex);
+  if (absl::Status s = FileUtil::Unlink(GetFileName()); !s.ok()) {
+    LOG(ERROR) << "Cannot unlink the password: " << s;
+    return false;
+  }
+  return true;
 }
+
 }  // namespace mozc

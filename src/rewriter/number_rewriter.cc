@@ -627,7 +627,6 @@ NumberRewriter::NumberRewriter(absl::string_view counter_suffix_data,
     : pos_matcher_(std::move(pos_matcher)) {
   DCHECK(SerializedStringArray::VerifyData(counter_suffix_data));
   suffix_array_.Set(counter_suffix_data);
-  Reload();
 }
 
 NumberRewriter::~NumberRewriter() = default;

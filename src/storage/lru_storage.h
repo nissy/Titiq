@@ -34,6 +34,7 @@
 #include <cstdint>
 #include <list>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -47,19 +48,25 @@ namespace storage {
 
 class LruStorage {
  public:
+  struct Format {
+    size_t value_size = 0;
+    size_t size = 0;
+    uint32_t seed = 0;
+  };
+
   LruStorage() = default;
-  LruStorage(LruStorage&&) = default;
-  LruStorage& operator=(LruStorage&&) = default;
+  LruStorage(const LruStorage&) = delete;
+  LruStorage& operator=(const LruStorage&) = delete;
   ~LruStorage() { Close(); }
 
+  // A failure leaves the storage closed.
   bool Open(const char* filename);
   void Close();
 
-  // Try to open existing database
-  // If the file is broken or cannot open, tries to recreate
-  // new file
-  bool OpenOrCreate(const char* filename, size_t new_value_size,
-                    size_t new_size, uint32_t new_seed);
+  // A closed storage has no items and takes none, so a caller can look up,
+  // insert, delete and merge without a check of its own (#496). Write()
+  // and Read() work on the file directly and need an open storage.
+  bool IsOpen() const { return !mmap_.empty(); }
 
   // Looks up elements by key.
   const char* absl_nullable Lookup(absl::string_view key,
@@ -81,7 +88,8 @@ class LruStorage {
   // most recently used one).
   void GetAllValues(std::vector<std::string>* values) const;
 
-  // Clears all LRU cache.  The mapped file is also initialized
+  // Clears all LRU cache.  The mapped file is also initialized. Fails if the
+  // storage is closed: the file may still have items.
   bool Clear();
 
   // Merges other data into this LRU.
@@ -140,12 +148,10 @@ class LruStorage {
   // Creates Instance from file. Call Open internally
   static std::unique_ptr<LruStorage> Create(const char* filename);
 
-  // Creates Instance from file. Call OpenOrCreate internally
-  static std::unique_ptr<LruStorage> Create(const char* filename,
-                                            size_t value_size, size_t size,
-                                            uint32_t seed);
+  // Returns nullopt unless `contents` are a whole and correct file.
+  static std::optional<Format> ReadFormat(absl::string_view contents);
 
-  // Creates an empty LRU db file
+  // Creates an empty LRU db file. A file that exists stays when it fails.
   static bool CreateStorageFile(const char* filename, size_t value_size,
                                 size_t size, uint32_t seed);
 
@@ -155,8 +161,9 @@ class LruStorage {
   static constexpr size_t kItemHeaderSize = 12;
 
  private:
-  // Initializes this LRU from memory buffer.
-  bool Open(char* ptr, size_t ptr_size);
+  // Initializes this LRU from `mmap_`. A failure closes the storage.
+  bool OpenMapped();
+  bool ReadMapped();
 
   // Deletes the element from |fp| or |it|.
   bool Delete(uint64_t fp);

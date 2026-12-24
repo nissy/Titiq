@@ -1217,10 +1217,11 @@ message Input {
     // shutdowon server safely
     SHUTDOWN = 9;
 
-    // reload mutable data (like config, user-dic, history)
+    // reload the config and the user dictionary. What was learned stays as it
+    // is in the server.
     RELOAD = 10;
 
-    // realod mutable data and wait for finish
+    // RELOAD, then wait for it and for a save requested before
     // Note: Reloading of user dictionary data is async so that
     // it will not block the typing.
     // This command wait for the reloader.

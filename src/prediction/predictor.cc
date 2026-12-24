@@ -196,8 +196,6 @@ bool Predictor::Wait() { return user_history_predictor_->Wait(); }
 
 bool Predictor::Sync() { return user_history_predictor_->Sync(); }
 
-bool Predictor::Reload() { return user_history_predictor_->Reload(); }
-
 std::vector<Result> Predictor::PredictForDesktop(
     const ConversionRequest& request) const {
   DCHECK(!IsMixedConversionEnabled(request));

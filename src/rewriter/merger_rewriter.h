@@ -197,19 +197,20 @@ class MergerRewriter : public RewriterInterface {
     return result;
   }
 
-  // Reloads internal data from local file system.
-  bool Reload() override {
-    bool result = false;
+  // Clears internal data
+  bool Clear() override {
+    bool cleared = true;
     for (const std::unique_ptr<RewriterInterface>& rewriter : rewriters_) {
-      result |= rewriter->Reload();
+      cleared &= rewriter->Clear();
     }
-    return result;
+    return cleared;
   }
 
-  // Clears internal data
-  void Clear() override {
-    for (const std::unique_ptr<RewriterInterface>& rewriter : rewriters_) {
-      rewriter->Clear();
+  void TakeOver(RewriterInterface& previous) override {
+    auto* merger = dynamic_cast<MergerRewriter*>(&previous);
+    if (merger == nullptr) return;
+    for (const auto& rewriter : rewriters_) {
+      for (const auto& other : merger->rewriters_) rewriter->TakeOver(*other);
     }
   }
 

@@ -29,6 +29,8 @@
 
 #include "rewriter/user_segment_history_rewriter.h"
 
+#include <sys/stat.h>
+
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -63,6 +65,7 @@
 #include "request/conversion_request.h"
 #include "request/request_test_util.h"
 #include "rewriter/number_rewriter.h"
+#include "storage/lru_storage_file.h"
 #include "testing/gmock.h"
 #include "testing/gunit.h"
 #include "testing/mozctest.h"
@@ -70,6 +73,16 @@
 #include "transliteration/transliteration.h"
 
 namespace mozc {
+namespace storage {
+
+class LruStorageFileTestPeer : public testing::TestPeer<LruStorageFile> {
+ public:
+  explicit LruStorageFileTestPeer(LruStorageFile& file)
+      : testing::TestPeer<LruStorageFile>(file) {}
+  void Wait() { value_.checker_.Wait(); }
+};
+
+}  // namespace storage
 
 class UserSegmentHistoryRewriterTestPeer
     : public testing::TestPeer<UserSegmentHistoryRewriter> {
@@ -80,6 +93,7 @@ class UserSegmentHistoryRewriterTestPeer
 
   PEER_STATIC_METHOD(MakeLearningSegmentsFromInnerSegments);
   PEER_VARIABLE(storage_);
+  void WaitForCheck() { storage::LruStorageFileTestPeer(value_.file_).Wait(); }
 };
 
 namespace {
@@ -221,6 +235,130 @@ TEST_F(UserSegmentHistoryRewriterTest, CreateFile) {
   EXPECT_OK(FileUtil::FileExists(history_file));
 }
 
+// The file cannot be read at the start, and can be read later (#492).
+class UnreadableSegmentHistoryTest : public UserSegmentHistoryRewriterTest {
+ protected:
+  void SetUp() override {
+    UserSegmentHistoryRewriterTest::SetUp();
+    auto rewriter = CreateUserSegmentHistoryRewriter();
+    rewriter->Clear();
+    Learn(*rewriter, 2, 1);
+    ASSERT_EQ(Top(*rewriter), "candidate2");
+  }
+  void TearDown() override {
+    Allow();
+    UserSegmentHistoryRewriterTest::TearDown();
+  }
+
+  void Block() { ASSERT_EQ(::chmod(path_.c_str(), 0), 0); }
+  void Allow() { ::chmod(path_.c_str(), 0600); }
+
+  static Segments Committed(int candidate, uint64_t revert_id) {
+    Segments segments;
+    InitSegments(&segments, 1);
+    Segment* segment = segments.mutable_segment(0);
+    segment->move_candidate(candidate, 0);
+    segment->mutable_candidate(0)->attributes |= converter::Attribute::RERANKED;
+    segment->mutable_candidate(0)->key = segment->key();
+    segment->set_segment_type(Segment::FIXED_VALUE);
+    segments.set_revert_id(revert_id);
+    return segments;
+  }
+  void Learn(UserSegmentHistoryRewriter& rewriter, int candidate,
+             uint64_t revert_id) {
+    rewriter.Finish(CreateConversionRequest(), Committed(candidate, revert_id));
+  }
+  std::string Top(const UserSegmentHistoryRewriter& rewriter) {
+    Segments segments;
+    InitSegments(&segments, 1);
+    rewriter.Rewrite(CreateConversionRequest(), &segments);
+    return segments.segment(0).candidate(0).value;
+  }
+  // The first learning asks for the check, and is lost.
+  void Recover(UserSegmentHistoryRewriter& rewriter) {
+    Allow();
+    Learn(rewriter, 7, 100);
+    UserSegmentHistoryRewriterTestPeer(rewriter).WaitForCheck();
+  }
+
+  const std::string path_ =
+      FileUtil::JoinPath(SystemUtil::GetUserProfileDirectory(), "segment.db");
+  ClockMock later_{Clock::GetAbslTime() + absl::Minutes(10)};
+};
+
+TEST_F(UnreadableSegmentHistoryTest, LearningGoesOn) {
+  Block();
+  auto rewriter = CreateUserSegmentHistoryRewriter();
+  EXPECT_EQ(Top(*rewriter), "candidate0");
+  EXPECT_FALSE(rewriter->HasLearningRevert(100));
+  Recover(*rewriter);
+  EXPECT_FALSE(rewriter->HasLearningRevert(100));
+
+  // Undo of the learning that opened the file leaves what was in it.
+  Learn(*rewriter, 2, 3);
+  EXPECT_EQ(Top(*rewriter), "candidate2");
+  rewriter->Revert(Committed(2, 3), /*revert_all=*/true);
+  EXPECT_EQ(Top(*rewriter), "candidate2");
+  Learn(*rewriter, 4, 4);
+  rewriter->Revert(Committed(4, 4), /*revert_all=*/true);
+  EXPECT_EQ(Top(*rewriter), "candidate2");
+  rewriter.reset();
+  EXPECT_EQ(Top(*CreateUserSegmentHistoryRewriter()), "candidate2");
+}
+
+TEST_F(UnreadableSegmentHistoryTest, DeletedRecordDoesNotComeBack) {
+  enum When { kNextLearning, kEnd, kReplaced };
+  for (const When when : {kNextLearning, kEnd, kReplaced}) {
+    SCOPED_TRACE(when);
+    Allow();
+    {
+      auto rewriter = CreateUserSegmentHistoryRewriter();
+      rewriter->Clear();
+      Learn(*rewriter, 2, 1);
+    }
+    Block();
+    auto rewriter = CreateUserSegmentHistoryRewriter();
+    EXPECT_FALSE(rewriter->ClearHistoryEntry(Committed(2, 0), 0, 0));
+    switch (when) {
+      case kNextLearning:
+        UserSegmentHistoryRewriterTestPeer(*rewriter).WaitForCheck();
+        Clock::SetClockForUnitTest(&later_);
+        Recover(*rewriter);
+        Learn(*rewriter, 0, 5);
+        EXPECT_EQ(Top(*rewriter), "candidate0");
+        // It can be learned again.
+        later_.Advance(absl::Seconds(1));
+        Learn(*rewriter, 2, 6);
+        EXPECT_EQ(Top(*rewriter), "candidate2");
+        rewriter->ClearHistoryEntry(Committed(2, 0), 0, 0);
+        Clock::SetClockForUnitTest(nullptr);
+        break;
+      case kEnd:
+        Allow();
+        break;
+      case kReplaced: {
+        Allow();
+        auto next = CreateUserSegmentHistoryRewriter();
+        next->TakeOver(*rewriter);
+        EXPECT_EQ(Top(*next), "candidate0");
+        break;
+      }
+    }
+    rewriter.reset();
+    EXPECT_EQ(Top(*CreateUserSegmentHistoryRewriter()), "candidate0");
+  }
+}
+
+TEST_F(UnreadableSegmentHistoryTest, ClearedRecordsDoNotComeBack) {
+  Block();
+  auto rewriter = CreateUserSegmentHistoryRewriter();
+  EXPECT_TRUE(rewriter->Clear());
+  Learn(*rewriter, 3, 2);
+  EXPECT_EQ(Top(*rewriter), "candidate3");
+  rewriter.reset();
+  EXPECT_EQ(Top(*CreateUserSegmentHistoryRewriter()), "candidate3");
+}
+
 TEST_F(UserSegmentHistoryRewriterTest, InvalidInputsTest) {
   Segments segments;
   std::unique_ptr<UserSegmentHistoryRewriter> rewriter(
@@ -230,6 +368,54 @@ TEST_F(UserSegmentHistoryRewriterTest, InvalidInputsTest) {
   const ConversionRequest convreq = CreateConversionRequest();
   EXPECT_FALSE(rewriter->Rewrite(convreq, &segments));
   rewriter->Finish(convreq, segments);
+}
+
+// A directory in the place of the file: it can be neither opened nor made.
+TEST_F(UserSegmentHistoryRewriterTest, WorksWithoutItsFile) {
+  const std::string path =
+      FileUtil::JoinPath(SystemUtil::GetUserProfileDirectory(), "segment.db");
+  ASSERT_OK(FileUtil::UnlinkIfExists(path));
+  ASSERT_OK(FileUtil::CreateDirectory(path));
+  for (int start = 0; start < 2; ++start) {
+    SCOPED_TRACE(start);
+    std::unique_ptr<UserSegmentHistoryRewriter> rewriter(
+        CreateUserSegmentHistoryRewriter());
+    const ConversionRequest convreq = CreateConversionRequest();
+    Segments segments;
+    InitSegments(&segments, 1);
+    segments.mutable_segment(0)->move_candidate(2, 0);
+    segments.mutable_segment(0)->mutable_candidate(0)->attributes |=
+        converter::Attribute::RERANKED;
+    segments.mutable_segment(0)->set_segment_type(Segment::FIXED_VALUE);
+    rewriter->Finish(convreq, segments);
+    EXPECT_FALSE(rewriter->ClearHistoryEntry(segments, 0, 0));
+    rewriter->Revert(segments);
+    InitSegments(&segments, 1);
+    EXPECT_FALSE(rewriter->Rewrite(convreq, &segments));
+    EXPECT_EQ(segments.segment(0).candidate(0).value, "candidate0");
+    rewriter->Clear();
+  }
+  ASSERT_OK(FileUtil::RemoveDirectory(path));
+
+  // The next start can make the file, and the one after reads it.
+  for (const bool learn : {true, false}) {
+    SCOPED_TRACE(learn);
+    std::unique_ptr<UserSegmentHistoryRewriter> rewriter(
+        CreateUserSegmentHistoryRewriter());
+    const ConversionRequest convreq = CreateConversionRequest();
+    Segments segments;
+    InitSegments(&segments, 1);
+    if (learn) {
+      segments.mutable_segment(0)->move_candidate(2, 0);
+      segments.mutable_segment(0)->mutable_candidate(0)->attributes |=
+          converter::Attribute::RERANKED;
+      segments.mutable_segment(0)->set_segment_type(Segment::FIXED_VALUE);
+      rewriter->Finish(convreq, segments);
+    } else {
+      EXPECT_TRUE(rewriter->Rewrite(convreq, &segments));
+      EXPECT_EQ(segments.segment(0).candidate(0).value, "candidate2");
+    }
+  }
 }
 
 TEST_F(UserSegmentHistoryRewriterTest, IncognitoModeTest) {

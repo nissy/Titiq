@@ -134,16 +134,15 @@ class RewriterInterface {
   // this event happens, e.g., when user moves to another text area.
   virtual bool Sync() { return true; }
 
-  // Reloads internal data from local file system.  This method is called when
-  // the server received RELOAD command from the client.  Currently, this event
-  // happens when user edited the user dictionary by dictionary tool.
-  virtual bool Reload() { return true; }
-
   // Clears internal data on local storage.  This method is called when the
   // server received CLEAR_USER_HISTORY command from the client.  Currently,
   // this event happens when user explicitly requested "clear user history"
-  // on settings UI.
-  virtual void Clear() {}
+  // on settings UI.  Returns false if some of it could not be removed.
+  virtual bool Clear() { return true; }
+
+  // `previous` was used until now, and this one replaces it: what the user
+  // deleted there must not come back.
+  virtual void TakeOver(RewriterInterface& previous) {}
 
   // We plan to deprecate the following rewriters in the future, as equivalent
   // functionalities have already been implemented. To experimentally disable

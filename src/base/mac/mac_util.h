@@ -72,6 +72,9 @@ class MacUtil {
 
   // Returns the machine serial number.
   static std::string GetSerialNumber();
+  // Replaces the serial number, for one that is not available ("") or that of
+  // another machine. nullptr restores the real one.
+  static void SetSerialNumberForUnitTest(const char* serial_number);
 
 #if !TARGET_OS_IPHONE
   struct LaunchdStart {

@@ -175,7 +175,7 @@ class ClientInterface {
   // Sync server data, e.g., (prediction data) into disk
   virtual bool SyncData() = 0;
 
-  // Reload server data, e.g., (user dictionary, prediction data)
+  // Reload the user dictionary. What the server learned is not read again.
   virtual bool Reload() = 0;
 
   // Cleanup un-used sessions

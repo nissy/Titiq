@@ -712,8 +712,8 @@ void VariantsRewriter::Finish(const ConversionRequest& request,
   }
 }
 
-void VariantsRewriter::Clear() {
-  CharacterFormManager::GetCharacterFormManager()->ClearHistory();
+bool VariantsRewriter::Clear() {
+  return CharacterFormManager::GetCharacterFormManager()->ClearHistory();
 }
 
 bool VariantsRewriter::Rewrite(const ConversionRequest& request,

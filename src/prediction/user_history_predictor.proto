@@ -123,4 +123,7 @@ message UserHistory {
   }
   repeated TypingCorrection typing_corrections = 7;
   repeated Entry entries = 6;
+  // The last clearing of typing corrections that these contents include. See
+  // UserHistoryStorage::ClearTypingCorrections().
+  optional fixed64 applied_clear = 8;
 }

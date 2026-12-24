@@ -125,6 +125,35 @@ class MockRealtimeDecoder : public RealtimeDecoder {
 
 class UserHistoryStorageTestPeer {
  public:
+  using Entry = UserHistoryStorage::Entry;
+  static Entry& Insert(UserHistoryStorage& storage, uint64_t fp) {
+    return storage.contents_->Insert(fp);
+  }
+  static Entry* MutableLookup(UserHistoryStorage& storage,
+                              absl::string_view key, absl::string_view value) {
+    return storage.contents_->MutableLookup(
+        UserHistoryStorage::Fingerprint(key, value));
+  }
+  static bool RemoveNgramChain(UserHistoryStorage& storage,
+                               absl::string_view key, absl::string_view value,
+                               Entry& entry) {
+    return storage.contents_->RemoveNgramChain(key, value, entry);
+  }
+  static bool RemoveEntryWithInnerSegment(absl::string_view key,
+                                          absl::string_view value,
+                                          Entry& entry) {
+    return UserHistoryContents::RemoveEntryWithInnerSegment(key, value, entry);
+  }
+  static void InsertNextEntry(uint64_t fp, Entry& entry) {
+    UserHistoryContents::InsertNextEntry(fp, entry);
+  }
+  static void EraseNextEntries(uint64_t fp, Entry& entry) {
+    UserHistoryContents::EraseNextEntries(fp, entry);
+  }
+
+  static void Load(UserHistoryStorage& storage) { storage.Load(); }
+  static void AsyncLoad(UserHistoryStorage& storage) { storage.AsyncLoad(); }
+
   // Hold the save task open after it has written its snapshot and released
   // the history lock. The timeout only guards against a blocking regression.
   static void PauseAfterSnapshot(UserHistoryStorage& storage,
@@ -153,15 +182,11 @@ class UserHistoryPredictorTestPeer
   PEER_STATIC_METHOD(GetRomanMisspelledKey);
   PEER_STATIC_METHOD(GetMatchTypeFromInput);
   PEER_STATIC_METHOD(GetInputKeyFromRequest);
-  PEER_STATIC_METHOD(InsertNextEntry);
-  PEER_STATIC_METHOD(EraseNextEntries);
   PEER_STATIC_METHOD(GuessRevertedValueOffset);
-  PEER_STATIC_METHOD(RemoveEntryWithInnerSegment);
   PEER_METHOD(IsValidEntry);
   PEER_METHOD(IsValidEntryIgnoringRemovedField);
   PEER_METHOD(RomanFuzzyLookupEntry);
   PEER_METHOD(LookupEntry);
-  PEER_METHOD(RemoveNgramChain);
   PEER_METHOD(IsProperNoun);
   PEER_VARIABLE(storage_);
   PEER_DECLARE(MatchType);
@@ -436,13 +461,14 @@ class UserHistoryPredictorTest : public testing::TestWithTempUserProfile {
       UserHistoryPredictor* predictor, absl::string_view key,
       absl::string_view value) {
     const uint64_t fp = UserHistoryStorage::Fingerprint(key, value);
-    auto e = UserHistoryPredictorTestPeer(*predictor).storage_().Insert(fp);
-    e->set_key(key);
-    e->set_value(value);
-    e->set_removed(false);
-    e->set_suggestion_freq(1);
-    e->set_last_access_time(1);
-    return e.get();
+    UserHistoryPredictor::Entry& e = UserHistoryStorageTestPeer::Insert(
+        UserHistoryPredictorTestPeer(*predictor).storage_(), fp);
+    e.set_key(key);
+    e.set_value(value);
+    e.set_removed(false);
+    e.set_suggestion_freq(1);
+    e.set_last_access_time(1);
+    return &e;
   }
 
   static UserHistoryPredictor::Entry* AppendEntry(
@@ -1366,7 +1392,8 @@ TEST_F(UserHistoryPredictorTest, UserHistoryPredictorUnusedHistoryTest) {
     EXPECT_EQ(results[0].value, "私の名前は中野です");
 
     // Generates unused entry.
-    auto entry = predictor_peer.storage_().MutableLookup(kKey, kValue);
+    auto* entry = UserHistoryStorageTestPeer::MutableLookup(
+        predictor_peer.storage_(), kKey, kValue);
     ASSERT_TRUE(entry);
     // Implementing Revert at zero frequency is a valid and
     // consistent way to implement redo.
@@ -1435,7 +1462,8 @@ TEST_F(UserHistoryPredictorTest, UserHistoryPredictorRevertFreqTest) {
   segments_proxy.AddCandidate(0, kValue);
 
   auto freq_eq = [&](int expected_freq) {
-    auto entry = predictor_peer.storage_().MutableLookup(kKey, kValue);
+    auto* entry = UserHistoryStorageTestPeer::MutableLookup(
+        predictor_peer.storage_(), kKey, kValue);
     if (expected_freq == 0) {
       EXPECT_TRUE(!entry || entry->suggestion_freq() == expected_freq);
     } else {
@@ -1496,6 +1524,28 @@ TEST_F(UserHistoryPredictorTest, PartialUndoDoesNotRestoreDeletedPrediction) {
                                  .Build());
     EXPECT_EQ(frequency(), remove ? 0 : 2);
   }
+}
+
+// Undo leaves a new word as a deleted one, so that deleting it changes nothing
+// in the history.
+TEST_F(UserHistoryPredictorTest, PartialUndoDoesNotRestoreDeletedNewWord) {
+  auto* predictor = GetUserHistoryPredictorWithClearedHistory();
+  const auto& storage = UserHistoryPredictorTestPeer(*predictor).storage_();
+  SegmentsProxy segments;
+  const auto request =
+      SetUpInputForConversion("とうきょう", &composer_, &segments);
+  segments.AddCandidate(0, "東京");
+  predictor->Finish(request, segments.MakeLearningResults(), 1);
+  predictor->Revert(1);
+  predictor->ClearHistoryEntry("とうきょう", "東京");
+  commands::Context context;
+  context.set_preceding_text("東京");
+  predictor->CommitContext(ConversionRequestBuilder()
+                               .SetConversionRequestView(request)
+                               .SetContext(context)
+                               .Build());
+  const auto entry = storage.Lookup("とうきょう", "東京");
+  EXPECT_TRUE(!entry || entry->removed());
 }
 
 TEST_F(UserHistoryPredictorTest, LearningRevertIdsKeepAllBitsAndAreUsedOnce) {
@@ -1582,9 +1632,13 @@ TEST_F(UserHistoryPredictorTest, UndoAndNewChoiceSurviveAnOngoingSave) {
   SegmentsProxy segments;
   const auto request = SetUpInputForConversion("きょうは", &composer_, &segments);
   segments.AddCandidate(0, "今日は");
-  const auto frequency = [&](absl::string_view value) {
-    const auto entry = storage.Lookup("きょうは", value);
+  const auto frequency_in = [](const UserHistoryStorage& history,
+                               absl::string_view value) {
+    const auto entry = history.Lookup("きょうは", value);
     return entry && !entry->removed() ? entry->suggestion_freq() : 0;
+  };
+  const auto frequency = [&](absl::string_view value) {
+    return frequency_in(storage, value);
   };
   predictor->Finish(request, segments.MakeLearningResults(), 1);
   ASSERT_EQ(frequency("今日は"), 1);
@@ -1611,10 +1665,12 @@ TEST_F(UserHistoryPredictorTest, UndoAndNewChoiceSurviveAnOngoingSave) {
   EXPECT_TRUE(predictor->Sync());
   release.Notify();
   ASSERT_TRUE(predictor->Wait());
-  ASSERT_TRUE(predictor->Reload());
-  ASSERT_TRUE(predictor->Wait());
   EXPECT_EQ(frequency("今日は"), 0);
   EXPECT_EQ(frequency("きょうは"), 1);
+  UserHistoryStorage saved;
+  ASSERT_TRUE(saved.Wait());
+  EXPECT_EQ(frequency_in(saved, "今日は"), 0);
+  EXPECT_EQ(frequency_in(saved, "きょうは"), 1);
 }
 
 TEST_F(UserHistoryPredictorTest, LoadingHistoryDefersReadsAndLearning) {
@@ -1628,7 +1684,7 @@ TEST_F(UserHistoryPredictorTest, LoadingHistoryDefersReadsAndLearning) {
   {
     // Keep the loader from replacing the history until after these calls.
     const auto lock = storage.AcquireUniqueLock();
-    storage.AsyncLoad();
+    UserHistoryStorageTestPeer::AsyncLoad(storage);
     ASSERT_TRUE(storage.IsSyncerRunning());
     EXPECT_TRUE(predictor->Convert(request).empty());
     predictor->Revert(1);
@@ -3791,7 +3847,8 @@ TEST_F(UserHistoryPredictorTest, RealtimeConversionInnerSegment) {
                         kRevertId);
 
       UserHistoryPredictorTestPeer predictor_peer(*predictor);
-      auto entry = predictor_peer.storage_().MutableLookup(kKey, kValue);
+      auto* entry = UserHistoryStorageTestPeer::MutableLookup(
+          predictor_peer.storage_(), kKey, kValue);
       EXPECT_TRUE(entry);
     }
     segments_proxy.Clear();
@@ -3894,7 +3951,7 @@ TEST_F(UserHistoryPredictorTest, InsertNextEntry) {
     for (const uint64_t fp : fps) {
       e.add_next_entry_fps(fp);
     }
-    UserHistoryPredictorTestPeer::InsertNextEntry(new_fp, e);
+    UserHistoryStorageTestPeer::InsertNextEntry(new_fp, e);
     return e.next_entry_fps();
   };
 
@@ -3921,22 +3978,22 @@ TEST_F(UserHistoryPredictorTest, EraseNextEntries) {
   e.add_next_entry_fps(10);
   e.add_next_entry_fps(100);
 
-  UserHistoryPredictorTestPeer::EraseNextEntries(1234, e);
+  UserHistoryStorageTestPeer::EraseNextEntries(1234, e);
   EXPECT_EQ(e.next_entry_fps_size(), 5);
 
-  UserHistoryPredictorTestPeer::EraseNextEntries(30, e);
+  UserHistoryStorageTestPeer::EraseNextEntries(30, e);
   ASSERT_EQ(e.next_entry_fps_size(), 4);
   for (size_t i = 0; i < 4; ++i) {
     EXPECT_NE(e.next_entry_fps(i), 30);
   }
 
-  UserHistoryPredictorTestPeer::EraseNextEntries(10, e);
+  UserHistoryStorageTestPeer::EraseNextEntries(10, e);
   ASSERT_EQ(e.next_entry_fps_size(), 2);
   for (size_t i = 0; i < 2; ++i) {
     EXPECT_NE(e.next_entry_fps(i), 10);
   }
 
-  UserHistoryPredictorTestPeer::EraseNextEntries(100, e);
+  UserHistoryStorageTestPeer::EraseNextEntries(100, e);
   EXPECT_EQ(e.next_entry_fps_size(), 0);
 }
 
@@ -3960,7 +4017,8 @@ TEST_F(UserHistoryPredictorTest, RemoveNgramChain) {
 
   // The method should return NOT_FOUND for key-value pairs not in the chain.
   for (size_t i = 0; i < entries.size(); ++i) {
-    EXPECT_FALSE(predictor_peer.RemoveNgramChain("hoge", "HOGE", *entries[i]));
+    EXPECT_FALSE(UserHistoryStorageTestPeer::RemoveNgramChain(
+        predictor_peer.storage_(), "hoge", "HOGE", *entries[i]));
   }
   // Moreover, all nodes and links should be kept.
   for (size_t i = 0; i < entries.size(); ++i) {
@@ -3972,7 +4030,8 @@ TEST_F(UserHistoryPredictorTest, RemoveNgramChain) {
   {
     // Try deleting the chain for "abc". Only the link from "b" to "c" should be
     // removed.
-    EXPECT_TRUE(predictor_peer.RemoveNgramChain("abc", "ABC", *a));
+    EXPECT_TRUE(UserHistoryStorageTestPeer::RemoveNgramChain(
+        predictor_peer.storage_(), "abc", "ABC", *a));
     for (size_t i = 0; i < entries.size(); ++i) {
       EXPECT_FALSE(entries[i]->removed());
     }
@@ -3982,7 +4041,8 @@ TEST_F(UserHistoryPredictorTest, RemoveNgramChain) {
   {
     // Try deleting the chain for "a". Since this is the head of the chain, the
     // function returns TAIL and nothing should be removed.
-    EXPECT_FALSE(predictor_peer.RemoveNgramChain("a", "A", *a));
+    EXPECT_FALSE(UserHistoryStorageTestPeer::RemoveNgramChain(
+        predictor_peer.storage_(), "a", "A", *a));
     for (size_t i = 0; i < entries.size(); ++i) {
       EXPECT_FALSE(entries[i]->removed());
     }
@@ -3991,7 +4051,8 @@ TEST_F(UserHistoryPredictorTest, RemoveNgramChain) {
   }
   {
     // Further delete the chain for "ab".  Now all the links should be removed.
-    EXPECT_TRUE(predictor_peer.RemoveNgramChain("ab", "AB", *a));
+    EXPECT_TRUE(UserHistoryStorageTestPeer::RemoveNgramChain(
+        predictor_peer.storage_(), "ab", "AB", *a));
     for (size_t i = 0; i < entries.size(); ++i) {
       EXPECT_FALSE(entries[i]->removed());
     }
@@ -4007,7 +4068,7 @@ TEST_F(UserHistoryPredictorTest, RemoveEntryWithInnerSegment) {
     entry.set_value("京都の");
     entry.set_key("きょうとの");
 
-    EXPECT_FALSE(UserHistoryPredictorTestPeer::RemoveEntryWithInnerSegment(
+    EXPECT_FALSE(UserHistoryStorageTestPeer::RemoveEntryWithInnerSegment(
         "きょうと", "京都", entry));
     EXPECT_FALSE(entry.removed());
 
@@ -4015,7 +4076,7 @@ TEST_F(UserHistoryPredictorTest, RemoveEntryWithInnerSegment) {
              {{15, 9, 12, 6}}, "きょうとの", "京都の")) {
       entry.add_inner_segment_boundary(encoded);
     }
-    EXPECT_TRUE(UserHistoryPredictorTestPeer::RemoveEntryWithInnerSegment(
+    EXPECT_TRUE(UserHistoryStorageTestPeer::RemoveEntryWithInnerSegment(
         "きょうと", "京都", entry));
     EXPECT_TRUE(entry.removed());
   }
@@ -4032,48 +4093,48 @@ TEST_F(UserHistoryPredictorTest, RemoveEntryWithInnerSegment) {
     }
 
     // All prefix
-    EXPECT_FALSE(UserHistoryPredictorTestPeer::RemoveEntryWithInnerSegment(
+    EXPECT_FALSE(UserHistoryStorageTestPeer::RemoveEntryWithInnerSegment(
         "きょう", "京", entry));
-    EXPECT_TRUE(UserHistoryPredictorTestPeer::RemoveEntryWithInnerSegment(
+    EXPECT_TRUE(UserHistoryStorageTestPeer::RemoveEntryWithInnerSegment(
         "きょうと", "京都", entry));
-    EXPECT_TRUE(UserHistoryPredictorTestPeer::RemoveEntryWithInnerSegment(
+    EXPECT_TRUE(UserHistoryStorageTestPeer::RemoveEntryWithInnerSegment(
         "きょうとの", "京都の", entry));
-    EXPECT_FALSE(UserHistoryPredictorTestPeer::RemoveEntryWithInnerSegment(
+    EXPECT_FALSE(UserHistoryStorageTestPeer::RemoveEntryWithInnerSegment(
         "きょうとのれき", "京都の歴", entry));
-    EXPECT_TRUE(UserHistoryPredictorTestPeer::RemoveEntryWithInnerSegment(
+    EXPECT_TRUE(UserHistoryStorageTestPeer::RemoveEntryWithInnerSegment(
         "きょうとのれきし", "京都の歴史", entry));
-    EXPECT_TRUE(UserHistoryPredictorTestPeer::RemoveEntryWithInnerSegment(
+    EXPECT_TRUE(UserHistoryStorageTestPeer::RemoveEntryWithInnerSegment(
         "きょうとのれきしある", "京都の歴史ある", entry));
-    EXPECT_FALSE(UserHistoryPredictorTestPeer::RemoveEntryWithInnerSegment(
+    EXPECT_FALSE(UserHistoryStorageTestPeer::RemoveEntryWithInnerSegment(
         "きょうとのれきしあるお", "京都の歴史あるお", entry));
-    EXPECT_TRUE(UserHistoryPredictorTestPeer::RemoveEntryWithInnerSegment(
+    EXPECT_TRUE(UserHistoryStorageTestPeer::RemoveEntryWithInnerSegment(
         "きょうとのれきしあるおてら", "京都の歴史あるお寺", entry));
-    EXPECT_TRUE(UserHistoryPredictorTestPeer::RemoveEntryWithInnerSegment(
+    EXPECT_TRUE(UserHistoryStorageTestPeer::RemoveEntryWithInnerSegment(
         "きょうとのれきしあるおてらは", "京都の歴史あるお寺は", entry));
 
     // Partial
-    EXPECT_TRUE(UserHistoryPredictorTestPeer::RemoveEntryWithInnerSegment(
+    EXPECT_TRUE(UserHistoryStorageTestPeer::RemoveEntryWithInnerSegment(
         "れきし", "歴史", entry));
-    EXPECT_FALSE(UserHistoryPredictorTestPeer::RemoveEntryWithInnerSegment(
+    EXPECT_FALSE(UserHistoryStorageTestPeer::RemoveEntryWithInnerSegment(
         "れきしあ", "歴史あ", entry));
-    EXPECT_TRUE(UserHistoryPredictorTestPeer::RemoveEntryWithInnerSegment(
+    EXPECT_TRUE(UserHistoryStorageTestPeer::RemoveEntryWithInnerSegment(
         "れきしある", "歴史ある", entry));
-    EXPECT_FALSE(UserHistoryPredictorTestPeer::RemoveEntryWithInnerSegment(
+    EXPECT_FALSE(UserHistoryStorageTestPeer::RemoveEntryWithInnerSegment(
         "れきしあるお", "歴史あるお", entry));
-    EXPECT_TRUE(UserHistoryPredictorTestPeer::RemoveEntryWithInnerSegment(
+    EXPECT_TRUE(UserHistoryStorageTestPeer::RemoveEntryWithInnerSegment(
         "れきしあるおてら", "歴史あるお寺", entry));
-    EXPECT_TRUE(UserHistoryPredictorTestPeer::RemoveEntryWithInnerSegment(
+    EXPECT_TRUE(UserHistoryStorageTestPeer::RemoveEntryWithInnerSegment(
         "れきしあるおてらは", "歴史あるお寺は", entry));
 
-    EXPECT_FALSE(UserHistoryPredictorTestPeer::RemoveEntryWithInnerSegment(
+    EXPECT_FALSE(UserHistoryStorageTestPeer::RemoveEntryWithInnerSegment(
         "お", "お", entry));
-    EXPECT_TRUE(UserHistoryPredictorTestPeer::RemoveEntryWithInnerSegment(
+    EXPECT_TRUE(UserHistoryStorageTestPeer::RemoveEntryWithInnerSegment(
         "おてら", "お寺", entry));
-    EXPECT_TRUE(UserHistoryPredictorTestPeer::RemoveEntryWithInnerSegment(
+    EXPECT_TRUE(UserHistoryStorageTestPeer::RemoveEntryWithInnerSegment(
         "おてらは", "お寺は", entry));
-    EXPECT_FALSE(UserHistoryPredictorTestPeer::RemoveEntryWithInnerSegment(
+    EXPECT_FALSE(UserHistoryStorageTestPeer::RemoveEntryWithInnerSegment(
         "てら", "寺", entry));
-    EXPECT_FALSE(UserHistoryPredictorTestPeer::RemoveEntryWithInnerSegment(
+    EXPECT_FALSE(UserHistoryStorageTestPeer::RemoveEntryWithInnerSegment(
         "てらは", "寺は", entry));
   }
 }
@@ -6559,14 +6620,16 @@ TEST_F(UserHistoryPredictorTest, ExactMatchTest) {
     predictor->Finish(convreq1, segments_proxy.MakeLearningResults(),
                       kRevertId);
     UserHistoryPredictorTestPeer predictor_peer(*predictor);
-    auto entry = predictor_peer.storage_().MutableLookup(kKey, kValue);
+    auto* entry = UserHistoryStorageTestPeer::MutableLookup(
+        predictor_peer.storage_(), kKey, kValue);
     EXPECT_TRUE(entry);
     segments_proxy.Clear();
   }
 
   for (int freq : {1, 2}) {
     UserHistoryPredictorTestPeer predictor_peer(*predictor);
-    auto entry = predictor_peer.storage_().MutableLookup(kKey, kValue);
+    auto* entry = UserHistoryStorageTestPeer::MutableLookup(
+        predictor_peer.storage_(), kKey, kValue);
     ASSERT_TRUE(entry);
     entry->set_suggestion_freq(freq);
     ASSERT_EQ(entry->inner_segment_boundary_size(), 3);
@@ -6893,7 +6956,7 @@ TEST_F(UserHistoryPredictorTest, EmptyInnerSegmentBoundaryAttributeTest) {
   // for entries both with and without inner_segment_boundaries.
   auto& storage = UserHistoryPredictorTestPeer(*predictor).storage_();
   storage.Save();
-  storage.Load();
+  UserHistoryStorageTestPeer::Load(storage);
 
   auto entry_with_boundary =
       storage.Lookup(UserHistoryStorage::Fingerprint(kKey1, kValue1));
@@ -7038,7 +7101,8 @@ TEST_F(UserHistoryPredictorTest,
   const std::string target_value = "A" + std::string(24, 'x');
 
   const absl::Time start = absl::Now();
-  EXPECT_FALSE(predictor_peer.RemoveNgramChain(target_key, target_value, *a));
+  EXPECT_FALSE(UserHistoryStorageTestPeer::RemoveNgramChain(
+      predictor_peer.storage_(), target_key, target_value, *a));
   const absl::Duration elapsed = absl::Now() - start;
 
   // Generous threshold to detect exponential blowup while avoiding flakes
@@ -7067,7 +7131,8 @@ TEST_F(UserHistoryPredictorTest,
   const std::string target_value = std::string(10, 'A');
 
   const absl::Time start = absl::Now();
-  EXPECT_FALSE(predictor_peer.RemoveNgramChain(target_key, target_value, *a));
+  EXPECT_FALSE(UserHistoryStorageTestPeer::RemoveNgramChain(
+      predictor_peer.storage_(), target_key, target_value, *a));
   const absl::Duration elapsed = absl::Now() - start;
 
   EXPECT_LT(elapsed, absl::Seconds(1));

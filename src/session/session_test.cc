@@ -67,6 +67,7 @@
 #include "composer/composer.h"
 #include "composer/key_parser.h"
 #include "composer/table.h"
+#include "config/character_form_manager.h"
 #include "config/config_handler.h"
 #include "converter/attribute.h"
 #include "converter/candidate.h"
@@ -100,9 +101,37 @@
 #include "testing/test_peer.h"
 #include "transliteration/transliteration.h"
 
+namespace mozc::prediction {
+
+class UserHistoryStorageTestPeer {
+ public:
+  static void Insert(UserHistoryStorage& storage,
+                     UserHistoryStorage::Entry entry) {
+    const auto lock = storage.AcquireUniqueLock();
+    storage.contents_->Insert(std::move(entry));
+  }
+  static UserHistoryContents& Contents(UserHistoryStorage& storage) {
+    return *storage.contents_;
+  }
+};
+
+}  // namespace mozc::prediction
+
 namespace mozc {
 
 namespace session {
+
+// All tests share the manager, so its file must not be in the folder of one of
+// them: a file in a folder that is gone cannot be cleared.
+class CharacterFormHistoryEnvironment : public ::testing::Environment {
+ public:
+  void SetUp() override {
+    config::CharacterFormManager::GetCharacterFormManager();
+  }
+};
+
+::testing::Environment* const kCharacterFormHistoryEnvironment =
+    ::testing::AddGlobalTestEnvironment(new CharacterFormHistoryEnvironment);
 
 class SessionTestPeer : testing::TestPeer<Session> {
  public:
@@ -11818,11 +11847,12 @@ TEST_F(TypingCorrectionRegressionTest, IgnoresPreviouslyLearnedInflectionStem) {
   entry.set_key("あたらしく");
   entry.set_value("新しく");
   entry.set_suggestion_freq(2);
-  history.Insert(entry);
+  prediction::UserHistoryStorageTestPeer::Insert(history, entry);
   for (int id : {1, 2}) {
-    ASSERT_TRUE(history.RecordTypingCorrection("あたらしい", entry.key(),
-                                               entry.value(), id,
-                                               std::string("く").size()));
+    ASSERT_TRUE(prediction::UserHistoryStorageTestPeer::Contents(history)
+                    .RecordTypingCorrection("あたらしい", entry.key(),
+                                            entry.value(), id,
+                                            std::string("く").size()));
   }
   Session session(*engine_);
   Start(session, "atarasii");
@@ -11976,9 +12006,10 @@ TEST_F(TypingCorrectionRegressionTest, OneTypoKeepsMultipleConfirmedCompounds) {
   CommitEditTwice("nihom", 1, "ngo", "日本語");
   ChooseCorrection("nihom", "日本");
   CommitEditTwice("nihom", 1, "nzin", "日本人");
-  auto& history = engine_->GetModulesForTesting().GetUserHistoryStorage();
-  ASSERT_TRUE(history.Save());
-  ASSERT_TRUE(history.Load());
+  ASSERT_TRUE(engine_->GetModulesForTesting().GetUserHistoryStorage().Save());
+  // A new engine reads what was saved.
+  engine_ = MockDataEngineFactory::Create().value();
+  ASSERT_TRUE(engine_->Wait());
   for (const auto& [raw, expected] :
        {std::pair{"nihomgo", "日本語"}, std::pair{"nihomzin", "日本人"}}) {
     Session session(*engine_);
@@ -12124,13 +12155,22 @@ TEST_F(TypingCorrectionRegressionTest,
   Start(session, "nihom");
   ASSERT_TRUE(SendKey("Space", &session, &command_));
   ASSERT_EQ(GetComposition(command_), "日本");
+  // The saved file still has the correction when it is deleted.
+  ASSERT_TRUE(engine_->GetModulesForTesting().GetUserHistoryStorage().Save());
   SetSendCommandCommand(commands::SessionCommand::DELETE_CANDIDATE_FROM_HISTORY,
                         &command_);
   command_.mutable_input()->mutable_command()->set_id(0);
   ASSERT_TRUE(session.SendCommand(&command_));
+  // Registering a word right after does not bring it back (#491).
+  ASSERT_TRUE(engine_->ReloadAndWait());
+  EXPECT_FALSE(engine_->GetModulesForTesting()
+                   .GetUserHistoryStorage()
+                   .LookupTypingCorrection("にほm"));
+  ASSERT_TRUE(engine_->GetModulesForTesting().GetUserHistoryStorage().Save());
+  // A new engine reads what was saved.
+  engine_ = MockDataEngineFactory::Create().value();
+  ASSERT_TRUE(engine_->Wait());
   auto& history = engine_->GetModulesForTesting().GetUserHistoryStorage();
-  ASSERT_TRUE(history.Save());
-  ASSERT_TRUE(history.Load());
   EXPECT_FALSE(history.LookupTypingCorrection("にほm"));
   EXPECT_TRUE(history.Lookup("にほんご", "日本語"));
   Session fresh(*engine_);
@@ -27381,7 +27421,7 @@ TEST_F(SentenceEndLearningTest, BrokenLearnedTextIsNotOffered) {
   prediction::UserHistoryStorage::Entry broken = *learned;
   broken.set_key("よろしくおねがいします。しく");
   broken.set_value("よろしくお願いします。しく");
-  storage.Insert(broken);
+  prediction::UserHistoryStorageTestPeer::Insert(storage, broken);
   ASSERT_TRUE(Learned("よろしくおねがいします。しく",
                       "よろしくお願いします。しく"));
   for (const absl::string_view key : {"", "Tab"}) {
@@ -27507,7 +27547,7 @@ TEST_F(SentenceEndLearningTest, TextIsNotJoinedToItself) {
       entry.add_next_entry_fps(
           UserHistoryStorage::Fingerprint(next_key, next_value));
     }
-    storage.Insert(entry);
+    prediction::UserHistoryStorageTestPeer::Insert(storage, entry);
   };
   make("かい", "回", "ぎ", "ぎ");
   make("ぎ", "ぎ", "かいぎ", "回ぎ");
