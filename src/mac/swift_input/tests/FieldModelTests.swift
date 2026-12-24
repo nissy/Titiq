@@ -39,6 +39,28 @@ struct FieldModelTests {
         #expect(doc.text == "xきょう")
     }
 
+    // #504: a word written without a place while the finished one is still
+    // reported has that one's start, until a commit ends it.
+    @Test(arguments: [FieldModel.Kind.chromium, .claude], [false, true])
+    func theNextWordIsReportedFromTheFinishedOne(kind: FieldModel.Kind, old: Bool) throws {
+        let field = try FieldModel(kind, live: false)
+        field.answersOldCaret = old
+        let doc = field.doc
+        try field.show("き", "きょ")
+        try field.leave()
+        try field.comeBack()
+        let start = kind == .chromium ? 0 : 1
+        try doc.replace("い", cursor: 1..<1)
+        #expect(doc.text == "xきょい" && doc.mark == 3..<4)
+        #expect(doc.underline == range(start, 1) && doc.selectedRange() == range(old ? 3 : 4, 0))
+        try doc.replace("いろ", cursor: 2..<2)
+        #expect(doc.underline == range(start, 2) && doc.selectedRange() == range(5, 0))
+        try doc.replace("色", cursor: nil)
+        #expect(doc.text == "xきょ色" && doc.mark == nil)
+        try doc.replace("に", cursor: 1..<1)
+        #expect(doc.underline == range(4, 1))
+    }
+
     @Test func claudeAnswersTheTextBeforeAMarkJustWritten() throws {
         let field = try FieldModel(.claude, live: false)
         let doc = field.doc

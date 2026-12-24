@@ -456,6 +456,7 @@ swift_test(
         "tests/UndoSpanTests.swift",
         "tests/UnnamedSplitTests.swift",
         "tests/UnwrittenReplyTests.swift",
+        "tests/WordAfterAbsenceTests.swift",
         "tests/WriteBoundaryTests.swift",
         "tests/WriteDestinationTests.swift",
     ],

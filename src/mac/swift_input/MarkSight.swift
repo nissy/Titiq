@@ -51,6 +51,15 @@ struct ReportedSpan: Sendable {
 
     func resized(to length: Int) -> ReportedSpan { ReportedSpan(location: location, length: length) }
 
+    // Seen with no mark of ours, in a field that answers the length 0: the
+    // field finished a mark and was not told of it, so it still reports it.
+    // Chrome then reports the next word from the same start, wherever that
+    // word is (#504).
+    static func leftover(_ report: ObservedRange, documentLength: Int?) -> ReportedSpan? {
+        guard documentLength == 0, case .value(let span) = report, span.length > 0 else { return nil }
+        return ReportedSpan(span)
+    }
+
     func matches(_ report: ObservedRange) -> Bool {
         guard case .value(let actual) = report else { return false }
         return actual.location == location && actual.length == length

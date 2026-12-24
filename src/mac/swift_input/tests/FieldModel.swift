@@ -9,9 +9,12 @@
 // - chromium: no text while a mark is reported. The mark is reported from a
 //   copy of the caret, which starts at 0; the selection is the copy's after
 //   the first write of a word, and the real one after that. With no mark the
-//   report is hidden, never ended.
+//   report is hidden, never ended. While it still reports a mark it finished,
+//   a word written without a place is reported from that one's start (#504:
+//   setMarkedText then changes the length alone).
 // - claude: true places, but the text just after a mark was written is still
-//   the one before it.
+//   the one before it. A word begun under the report of a finished one is
+//   reported as in chromium.
 // - safari: true places and text.
 // Leaving the application ends the mark in the first two, which go on
 // reporting it; in Safari it stays.
@@ -26,6 +29,15 @@ final class FieldModel {
     private var copy = 0
     private var writes = 0
     private var ended = false
+    // Where the report of a finished mark began, for a word begun under it.
+    private var oldStart: Int?
+    // Every record of Chrome and of Claude keeps it. Off: a field that then
+    // reports the true place, which no record shows.
+    var keepsOldStart = true
+    // The selection after the first write of that word was the real one in
+    // about half of the records, and in most others still the caret before
+    // the write.
+    var answersOldCaret = false
     private var shownSelection: ObservedRange?
     private var markLength = 0
     // The copy catches up with the caret at the key after a commit.
@@ -52,15 +64,9 @@ final class FieldModel {
     }
 
     private func replacedInChromium(_ before: String, _ named: Range<Int>?) {
-        if ended {
-            // The next word begins where the field shows its caret.
-            if writes < 2, case .value(let shown)? = shownSelection {
-                copy = shown.location
-            } else {
-                copy = doc.mark?.lowerBound ?? doc.selection.lowerBound
-            }
-            writes = 0
-        }
+        let next = ended && doc.mark != nil
+        let old = doc.reportedSelection ?? doc.mark.map { .reportedMark(location: $0.lowerBound, length: 0) }
+        if ended { writes = 0 }
         ended = false
         guard let mark = doc.mark else {
             let committed = doc.text.utf16.count - before.utf16.count + markLength
@@ -78,13 +84,26 @@ final class FieldModel {
         doc.readable = false
         doc.reportedMark = .reportedMark(location: copy, length: mark.count)
         let offset = doc.selection.lowerBound - mark.lowerBound
-        doc.reportedSelection = writes > 1 ? nil
-            : .reportedMark(location: copy + offset, length: doc.selection.count)
+        if next {
+            if !keepsOldStart {
+                copy = mark.lowerBound
+                doc.reportedMark = nil
+            }
+            doc.reportedSelection = answersOldCaret ? old : nil
+        } else {
+            doc.reportedSelection = writes > 1 ? nil
+                : .reportedMark(location: copy + offset, length: doc.selection.count)
+        }
     }
 
     private func replacedInClaude(_ before: String) {
+        if doc.mark == nil { oldStart = nil }
+        doc.reportedSelection = ended && answersOldCaret
+            ? doc.mark.map { .reportedMark(location: $0.lowerBound, length: 0) } : nil
         ended = false
-        doc.reportedMark = nil
+        doc.reportedMark = keepsOldStart ? oldStart.flatMap { start in
+            doc.mark.map { .reportedMark(location: start, length: $0.count) }
+        } : nil
         // An editable page ends in a line break of its own.
         doc.reportedText = doc.mark == nil ? nil : before + "\n"
     }
@@ -148,6 +167,7 @@ final class FieldModel {
             if doc.reportedMark == nil {
                 doc.reportedMark = .reportedMark(location: mark.lowerBound, length: mark.count)
             }
+            if kind == .claude, keepsOldStart { oldStart = oldStart ?? mark.lowerBound }
             doc.mark = nil
             doc.reportedSelection = .absent
             ended = true
@@ -166,6 +186,20 @@ final class FieldModel {
     func leaveAndComeBack(mode: InputMode = .hiragana) throws {
         try leave()
         try comeBack(mode: mode)
+    }
+
+    // A click in the page: as recorded in Chrome, a request to commit comes
+    // first, with no selection answered, and the caret moves after it. No
+    // click is told to Titiq.
+    func pageClick(at caret: Int) throws {
+        settle()
+        doc.reportedSelection = .absent
+        try submit()
+        guard doc.mark == nil else { throw CoreRig.Failure.extraKeyAnswer }
+        settle()
+        doc.selection = caret..<caret
+        doc.reportedSelection = nil
+        copy = caret
     }
 
     func submit() throws {

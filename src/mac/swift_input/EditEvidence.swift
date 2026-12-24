@@ -23,6 +23,8 @@ final class EditEvidence {
     // The mark as this operation's look found it, and what else it showed.
     var report: ObservedRange?
     var sight = MarkSight.nothing
+    // What the field still reports of a mark that is no longer ours.
+    var leftover: ReportedSpan?
     // Where a check that found our text at its place saw the mark reported.
     var provenStart: Int?
     // A write of this operation showed its word.
