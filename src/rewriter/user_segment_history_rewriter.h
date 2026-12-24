@@ -45,8 +45,8 @@
 #include "dictionary/pos_group.h"
 #include "dictionary/pos_matcher.h"
 #include "request/conversion_request.h"
+#include "rewriter/learning_undo.h"
 #include "rewriter/rewriter_interface.h"
-#include "storage/lru_cache.h"
 #include "storage/lru_storage.h"
 #include "storage/lru_storage_file.h"
 
@@ -104,20 +104,6 @@ class UserSegmentHistoryRewriter : public RewriterInterface {
     const converter::Candidate* candidate;
   };
 
-  struct RevertEntry {
-    std::string key;
-    std::string value;
-    std::string previous_record;
-    size_t value_begin = 0;
-    size_t value_end = 0;
-  };
-
-  struct PendingRevert {
-    uint64_t learning_context_id = 0;
-    std::vector<RevertEntry> entries;
-    std::string committed_value;
-  };
-
   // A record that the user deleted while there was a file that could not be
   // read.
   struct Deletion {
@@ -145,12 +131,11 @@ class UserSegmentHistoryRewriter : public RewriterInterface {
   bool Replaceable(const ConversionRequest& request,
                    const converter::Candidate& best_candidate,
                    const converter::Candidate& target_candidate) const;
-  // |revert_entries| will be stored to Segments and used to revert last
-  // Finish() operation in Revert().
+  // Adds what was written to `commit`, for Revert().
   void RememberFirstCandidate(const ConversionRequest& request,
                               const Segments& segments, size_t segment_index,
                               size_t value_begin, size_t value_end,
-                              std::vector<RevertEntry>& revert_entries);
+                              LearningUndo::Commit& commit);
 
   bool ShouldRewrite(const Segment& segment, size_t* max_candidates_size) const;
   void InsertTriggerKey(const Segment& segment);
@@ -159,32 +144,19 @@ class UserSegmentHistoryRewriter : public RewriterInterface {
   bool SortCandidates(absl::Span<const ScoreCandidate> sorted_scores,
                       Segment* segment) const;
   Score Fetch(absl::string_view key, uint32_t weight) const;
-  void Insert(absl::string_view key, absl::string_view value,
-              size_t value_begin, size_t value_end, bool force,
-              std::vector<RevertEntry>& revert_entries);
+  void Insert(absl::string_view key, size_t value_end, bool force,
+              LearningUndo::Commit& commit);
 
-  void ForgetRevertKey(absl::string_view key);
-  void StoreRecord(absl::string_view key, absl::string_view record,
-                   absl::string_view value, size_t begin, size_t end,
-                   std::vector<RevertEntry>& entries);
-
-  void MaybeApplyPendingRevert(const ConversionRequest& request) const;
-  void ApplyRevert(const PendingRevert& revert, size_t retained_size) const;
   // Returns true if deletion succeeded.
   bool DeleteEntry(absl::string_view key);
 
   storage::LruStorageFile file_;
   storage::LruStorage* storage_;  // Of `file_`.
+  mutable LearningUndo undo_;
   std::vector<Deletion> deletions_;
   const dictionary::PosMatcher* pos_matcher_;
   const dictionary::PosGroup* pos_group_;
 
-  // Internal LRU cache to store feature keys touched by Finish().
-  storage::LruCache<uint64_t, PendingRevert> revert_cache_;
-
-  // All clones of a field keep the same converter and its rewriter alive.
-  // Pending entries must only be applied to this rewriter's history.
-  mutable storage::LruCache<uint64_t, PendingRevert> pending_reverts_;
 };
 
 }  // namespace mozc

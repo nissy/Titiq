@@ -29,6 +29,7 @@
 
 #include "rewriter/user_boundary_history_rewriter.h"
 
+#include <cstdint>
 #include <optional>
 #include <string>
 
@@ -39,6 +40,7 @@
 #include "config/config_handler.h"
 #include "converter/candidate.h"
 #include "converter/segments.h"
+#include "protocol/commands.pb.h"
 #include "protocol/config.pb.h"
 #include "request/conversion_request.h"
 #include "rewriter/rewriter_interface.h"
@@ -212,6 +214,82 @@ TEST_F(UserBoundaryHistoryRewriterTest, JoinSegmentsByHistory) {
     EXPECT_THAT(resize_request->segment_sizes,
                 ElementsAre(4, 0, 0, 0, 0, 0, 0, 0));
   }
+}
+
+TEST_F(UserBoundaryHistoryRewriterTest, UndoRestoresTheBoundariesBefore) {
+  const ConversionRequest convreq = CreateConversionRequest();
+  UserBoundaryHistoryRewriter rewriter;
+  const auto learn = [&](absl::Span<const absl::string_view> texts,
+                         uint64_t revert_id) {
+    Segments segments = MakeSegments(texts, Segment::FIXED_VALUE);
+    segments.set_resized(true);
+    segments.set_revert_id(revert_id);
+    rewriter.Finish(convreq, segments);
+    return segments;
+  };
+  // The length of the first segment of たんぽぽ, or 0 if it was not learned.
+  const auto learned = [&]() -> int {
+    const auto resize_request = rewriter.CheckResizeSegmentsRequest(
+        convreq, MakeSegments({"たんぽぽ"}, Segment::FREE));
+    return resize_request ? resize_request->segment_sizes[0] : 0;
+  };
+
+  for (const bool revert_all : {false, true}) {
+    SCOPED_TRACE(revert_all);
+    ASSERT_TRUE(rewriter.Clear());
+    const Segments only = learn({"たん", "ぽぽ"}, 1);
+    EXPECT_TRUE(rewriter.HasLearningRevert(1));
+    EXPECT_EQ(learned(), 2);
+    rewriter.Revert(only, revert_all);
+    EXPECT_EQ(learned(), 0);
+
+    const Segments first = learn({"たん", "ぽぽ"}, 1);
+    const Segments second = learn({"た", "んぽぽ"}, 2);
+    EXPECT_EQ(learned(), 1);
+    rewriter.Revert(second, revert_all);
+    EXPECT_EQ(learned(), 2);
+    // The later commit took the record over from the first one.
+    rewriter.Revert(first, revert_all);
+    EXPECT_EQ(learned(), 2);
+  }
+
+  // The same boundaries again change nothing, so there is nothing to undo.
+  learn({"たん", "ぽぽ"}, 3);
+  const Segments again = learn({"たん", "ぽぽ"}, 4);
+  EXPECT_FALSE(rewriter.HasLearningRevert(4));
+  rewriter.Revert(again, /*revert_all=*/true);
+  EXPECT_EQ(learned(), 2);
+
+  // A commit after the undo is learned, also with the same boundaries.
+  rewriter.Revert(learn({"た", "んぽぽ"}, 5));
+  learn({"た", "んぽぽ"}, 6);
+  EXPECT_EQ(learned(), 1);
+
+  // The learning is kept, as with "preserve learning on undo".
+  const Segments kept = learn({"たん", "ぽぽ"}, 7);
+  rewriter.DiscardRevert(kept);
+  rewriter.Revert(kept, /*revert_all=*/true);
+  EXPECT_EQ(learned(), 2);
+}
+
+// Only a part of the committed text was removed from the document.
+TEST_F(UserBoundaryHistoryRewriterTest, UndoKeepsTheBoundariesOfWhatIsLeft) {
+  UserBoundaryHistoryRewriter rewriter;
+  Segments segments =
+      MakeSegments({"たん", "ぽぽ", "さく"}, Segment::FIXED_VALUE);
+  segments.set_resized(true);
+  segments.set_revert_id(1);
+  rewriter.Finish(CreateConversionRequest(), segments);
+  rewriter.Revert(segments);
+
+  commands::Context context;
+  context.set_preceding_text("たんぽぽ");
+  const ConversionRequest convreq =
+      ConversionRequestBuilder().SetConfig(config_).SetContext(context).Build();
+  EXPECT_TRUE(rewriter.CheckResizeSegmentsRequest(
+      convreq, MakeSegments({"たんぽぽ"}, Segment::FREE)));
+  EXPECT_FALSE(rewriter.CheckResizeSegmentsRequest(
+      convreq, MakeSegments({"ぽぽさく"}, Segment::FREE)));
 }
 
 TEST_F(UserBoundaryHistoryRewriterTest,

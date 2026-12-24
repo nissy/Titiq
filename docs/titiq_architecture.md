@@ -332,7 +332,7 @@ Swift 版では [Recovery.swift](../src/mac/swift_input/Recovery.swift)（`obser
 
 ### 今回の確定に対応する学習だけを取り消す
 
-[#168](https://github.com/nissy/Titiq/issues/168) では、本文の確定 ID と学習を戻すための ID を分ける。`FinishConversion` で予測または文節履歴に実際に取消記録ができたときだけ、`TakeLearningUndoId` でその ID を Session の本文 Undo 記録へ移す。本文 Undo のない句読点の直接確定は、同じ ID を本文 Undo の外の記録に持つ（下の表）。変換器の現在の文節や、直前に成功した別の確定からは借りない。文節の既存キーの更新を、今回新しく足した候補の記録として削除しない。
+[#168](https://github.com/nissy/Titiq/issues/168) では、本文の確定 ID と学習を戻すための ID を分ける。`FinishConversion` で予測・文節・文節の区切りのどれかの履歴に実際に取消記録ができたときだけ、`TakeLearningUndoId` でその ID を Session の本文 Undo 記録へ移す。本文 Undo のない句読点の直接確定は、同じ ID を本文 Undo の外の記録に持つ（下の表）。変換器の現在の文節や、直前に成功した別の確定からは借りない。文節の既存キーの更新を、今回新しく足した候補の記録として削除しない。文節と区切りの取消は、同じ [LearningUndo](../src/rewriter/learning_undo.h) が持つ（[#494](https://github.com/nissy/Titiq/issues/494)）。下の「文節」の決まりは区切りにも当たる。同じ読みの区切りを後の確定が書き換えたら、前の確定の取消ではその読みを戻さない。
 
 [#428 工程5](https://github.com/nissy/Titiq/issues/428) では、本文の取消時に学習を残す設定を [Session::ResolveLearning](../src/session/session.cc) で判定する。Backspace と本文 Undo は取消時点の設定に従う。明示的な学習取消はその設定にかかわらず学習だけを戻す。本文の削除範囲の検証と補正拒否の取消は、それぞれの操作側に残す。
 

@@ -47,6 +47,7 @@
 #include "converter/segments.h"
 #include "protocol/config.pb.h"
 #include "request/conversion_request.h"
+#include "rewriter/learning_undo.h"
 #include "rewriter/rewriter_interface.h"
 #include "storage/lru_storage.h"
 
@@ -169,7 +170,8 @@ class SegmentsKey {
 UserBoundaryHistoryRewriter::UserBoundaryHistoryRewriter()
     : file_(ConfigFileStream::GetFileName(kFileName),
             {.value_size = kValueSize, .size = kLruSize, .seed = kSeedValue},
-            /*has_pending=*/true) {}
+            /*has_pending=*/true),
+      undo_(file_.storage()) {}
 
 void UserBoundaryHistoryRewriter::Finish(const ConversionRequest& request,
                                          const Segments& segments) {
@@ -193,6 +195,8 @@ void UserBoundaryHistoryRewriter::Finish(const ConversionRequest& request,
     return;
   }
 
+  // Also without a new boundary: the commit ends what could be undone.
+  undo_.ApplyBeforeLearning(request);
   if (segments.resized()) {
     Insert(request, segments);
   }
@@ -201,6 +205,7 @@ void UserBoundaryHistoryRewriter::Finish(const ConversionRequest& request,
 std::optional<RewriterInterface::ResizeSegmentsRequest>
 UserBoundaryHistoryRewriter::CheckResizeSegmentsRequest(
     const ConversionRequest& request, const Segments& segments) const {
+  undo_.ApplyBeforeLookup(request);
   if (segments.resized()) {
     return std::nullopt;
   }
@@ -317,7 +322,18 @@ bool UserBoundaryHistoryRewriter::Insert(const ConversionRequest& request,
     return false;
   }
 
-  file_.Prepare([](storage::LruStorage&) {});
+  // Undo would put back the records as they were before the file was read.
+  if (file_.Prepare([](storage::LruStorage&) {})) undo_.Clear();
+
+  LearningUndo::Commit commit;
+  commit.learning_context_id = request.learning_context_id();
+  std::vector<size_t> value_ends;
+  for (const Segment& segment : segments.conversion_segments()) {
+    if (segment.candidates_size() > 0) {
+      absl::StrAppend(&commit.value, segment.candidate(0).value);
+    }
+    value_ends.push_back(commit.value.size());
+  }
   for (size_t seg_idx = 0; seg_idx < target_segments_size; ++seg_idx) {
     constexpr size_t kMaxKeysSize = 5;
     const int keys_size =
@@ -329,14 +345,36 @@ bool UserBoundaryHistoryRewriter::Insert(const ConversionRequest& request,
       MOZC_VLOG(2) << "InserteSegment key: " << key << " " << seg_idx << " "
                    << seg_size << " "
                    << absl::StrJoin(length_array.ToUint8Array(), " ");
-      file_.storage().Insert(key, reinterpret_cast<const char*>(&length_array));
+      undo_.Store(key,
+                  absl::string_view(
+                      reinterpret_cast<const char*>(&length_array), kValueSize),
+                  value_ends[seg_idx + seg_size - 1], commit);
     }
   }
+  undo_.Add(segments.revert_id(), std::move(commit));
 
   return true;
 }
 
+bool UserBoundaryHistoryRewriter::HasLearningRevert(uint64_t revert_id) const {
+  return undo_.Has(revert_id);
+}
+
+void UserBoundaryHistoryRewriter::Revert(const Segments& segments,
+                                         bool revert_all) {
+  undo_.Revert(segments.revert_id(), revert_all);
+}
+
+void UserBoundaryHistoryRewriter::EndLearningContext(uint64_t owner) const {
+  undo_.EndLearningContext(owner);
+}
+
+void UserBoundaryHistoryRewriter::DiscardRevert(const Segments& segments) {
+  undo_.Discard(segments.revert_id());
+}
+
 bool UserBoundaryHistoryRewriter::Clear() {
+  undo_.Clear();
   MOZC_VLOG(1) << "Clearing user segment data";
   return file_.Erase();
 }

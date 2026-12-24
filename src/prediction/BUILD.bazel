@@ -253,6 +253,7 @@ mozc_cc_test(
         "//dictionary:dictionary_mock",
         "//dictionary:dictionary_token",
         "//engine:modules",
+        "//engine:supplemental_model_interface",
         "//engine:supplemental_model_mock",
         "//protocol:commands_cc_proto",
         "//protocol:config_cc_proto",
