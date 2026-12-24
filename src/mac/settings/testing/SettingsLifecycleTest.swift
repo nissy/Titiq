@@ -6,6 +6,13 @@ import XCTest
 import SettingsTestSession
 import SettingsBridge
 
+private struct FailedClear {
+    let label: String
+    let action: String
+    let result: MKActionResult
+    let message: String
+}
+
 private final class FailingActionClient: MKSettingsClient {
     var actions: [String] = []
     var result = MKActionResult.noAnswer
@@ -258,15 +265,22 @@ extension SettingsLifecycleTest {
         // The dictionary cost inspector is a developer's tool, not in the settings.
         XCTAssertNil(element("辞書コスト検索（読み取り専用）…", in: window))
         // Both kinds of history are cleared on 辞書と学習, next to each other.
-        for (label, action, result, message) in [
-            ("学習履歴のクリア…", "clearHistory", .noAnswer, "変換サーバーが応答しません。設定を反映できませんでした。"),
-            ("未使用の履歴を削除…", "clearUnused", .noAnswer, "変換サーバーが応答しません。未使用の入力履歴を削除できませんでした。"),
-            ("全入力履歴を削除…", "clearPrediction", .noAnswer, "変換サーバーが応答しません。設定を反映できませんでした。"),
-            ("学習履歴のクリア…", "clearHistory", .failed, "学習履歴を消去できませんでした。"),
-            ("未使用の履歴を削除…", "clearUnused", .failed, "未使用の入力履歴を削除できませんでした。"),
-            ("全入力履歴を削除…", "clearPrediction", .failed, "入力履歴を削除できませんでした。")
-        ] as [(String, String, MKActionResult, String)] {
-            client.result = result
+        for failed in [
+            FailedClear(label: "学習履歴のクリア…", action: "clearHistory", result: .noAnswer,
+                        message: "変換サーバーが応答しません。設定を反映できませんでした。"),
+            FailedClear(label: "未使用の履歴を削除…", action: "clearUnused", result: .noAnswer,
+                        message: "変換サーバーが応答しません。未使用の入力履歴を削除できませんでした。"),
+            FailedClear(label: "全入力履歴を削除…", action: "clearPrediction", result: .noAnswer,
+                        message: "変換サーバーが応答しません。設定を反映できませんでした。"),
+            FailedClear(label: "学習履歴のクリア…", action: "clearHistory", result: .failed,
+                        message: "学習履歴を消去できませんでした。"),
+            FailedClear(label: "未使用の履歴を削除…", action: "clearUnused", result: .failed,
+                        message: "未使用の入力履歴を削除できませんでした。"),
+            FailedClear(label: "全入力履歴を削除…", action: "clearPrediction", result: .failed,
+                        message: "入力履歴を削除できませんでした。")
+        ] {
+            let (label, action) = (failed.label, failed.action)
+            client.result = failed.result
             let previous = client.actions
             try cancelWithKeys(label, in: window)
             XCTAssertEqual(client.actions, previous)
@@ -276,9 +290,9 @@ extension SettingsLifecycleTest {
             try dismiss("実行", sheet: confirmation)
             XCTAssertEqual(client.actions.last, action)
             let failure = try XCTUnwrap(window.attachedSheet, action)
-            XCTAssertNotNil(element(message, in: failure), action)
+            XCTAssertNotNil(element(failed.message, in: failure), action)
             let left = element("一部の学習が残っている可能性があります。もう一度お試しください。", in: failure)
-            XCTAssertEqual(left != nil, result == .failed, action)
+            XCTAssertEqual(left != nil, failed.result == .failed, action)
             XCTAssertNil(element("再読み込み", in: failure))
             try dismiss("閉じる", sheet: failure)
             XCTAssertNil(store.error)
