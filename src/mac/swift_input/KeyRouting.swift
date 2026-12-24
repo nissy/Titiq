@@ -176,6 +176,9 @@ extension Core {
         // A host commit cannot carry candidates or an undo target into
         // the field the application may be about to select.
         facts.reply = nil
+        // A mark the user left is none of the session's: the mode changes
+        // without a write for it (Core.routeSight).
+        if phase.mark?.left == true { return present(frame) }
         let fallback = !succeeded || (facts.modeTarget == nil && reply.result == nil)
         if fallback, let mark = phase.mark {
             // A held prefix still requires the original mark (#211).
@@ -273,7 +276,15 @@ extension Core {
     // the caret is known, or where the field would place the rest after a
     // first part whose own place is not known (#435).
     private func holdsReplay(_ mark: Mark) -> Bool {
-        facts.splitPath == .caret || (mark.range == nil && facts.splitPath == .located)
+        !splitsUnnamed && (facts.splitPath == .caret || (mark.range == nil && facts.splitPath == .located))
+    }
+
+    // The field answers the document length 0 under the mark: whatever place
+    // it reports, a key that commits this word and begins the next one writes
+    // both without naming any (#435, #477). A clause committed inside the
+    // same word (Ctrl+N) stays in one mark instead (needsHeldPrefix).
+    var splitsUnnamed: Bool {
+        phase.isEditing && facts.splitPath == .located && facts.documentLength == 0 && facts.report != nil
     }
 
     // A reply that continues an edit with a held prefix (#211). Nil when it

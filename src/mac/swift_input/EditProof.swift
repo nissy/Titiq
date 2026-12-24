@@ -82,21 +82,6 @@ enum EditProof {
     }
 }
 
-// What a read of an exact range gave. contradicted: the application named
-// another range for its text (TitiqReadAnswerContradicted), so the field is
-// not as the caller assumed: like a change during the read, it may neither
-// vouch for the range nor let the caller fall back to what it showed before.
-enum TextRead: Equatable {
-    case text(String)
-    case unreadable
-    case contradicted
-
-    var string: String? {
-        if case .text(let value) = self { return value }
-        return nil
-    }
-}
-
 extension HostAdapter {
     static func matchesReplacement(_ held: HeldText, expected: Observation,
                                    plan: WritePlan, client: AnyObject, current: () -> Bool) -> Bool {
@@ -122,60 +107,12 @@ extension HostAdapter {
         }
     }
 
-    // Known read limits are useful when an Undo restores a longer reading
-    // than the committed spelling. Check stability after *every* host call.
-    static func readText(_ client: AnyObject, range: DocumentRange, text: String? = nil,
-                         knownLength: Int? = nil, stable: () -> Bool) -> TextRead {
-        guard stable() else { return .unreadable }
-        if case .finished(let read) = readOnce(client, range.native, stable: stable) { return read }
-        guard let limit = knownLength, limit > 0, limit < range.length,
-              let text, text.utf16.count == range.length else { return .unreadable }
-        return readPieces(client, range: range, text: text, limit: limit, stable: stable)
-    }
-
-    private enum ReadAttempt {
-        case finished(TextRead), noText
-    }
-
-    // One read of exactly this range. Only a steady field that returned no
-    // usable text for it (noText) may be read in pieces. A usable text of
-    // another length is unreadable, and is not read in pieces.
-    private static func readOnce(_ client: AnyObject, _ range: NSRange, stable: () -> Bool) -> ReadAttempt {
-        var answer = TitiqReadAnswer.unanswered
-        let actual = TitiqReadText(client, range, false, &answer)
-        // A contradiction stands even if the field then changes or cannot
-        // be read: it must not turn into an unreadable text.
-        let steady = stable()
-        if answer == .contradicted { return .finished(.contradicted) }
-        guard steady else { return .finished(.unreadable) }
-        guard let actual else { return .noText }
-        return .finished(actual.utf16.count == range.length ? .text(actual) : .unreadable)
-    }
-
-    // A field that gave no usable text for the whole range is read in pieces of
-    // the length it is known to answer, never splitting a surrogate pair.
-    private static func readPieces(_ client: AnyObject, range: DocumentRange, text: String, limit: Int,
-                                   stable: () -> Bool) -> TextRead {
-        let units = Array(text.utf16)
-        var parts = ""
-        var start = 0
-        while start < range.length {
-            var end = start + min(limit, range.length - start)
-            if end < range.length, UTF16.isLeadSurrogate(units[end - 1]) { end -= 1 }
-            guard end > start, stable() else { return .unreadable }
-            let slice = NSRange(location: range.location + start, length: end - start)
-            guard case .finished(let read) = readOnce(client, slice, stable: stable) else { return .unreadable }
-            guard let part = read.string else { return read }
-            parts += part
-            start = end
-        }
-        return .text(parts)
-    }
-
-    func check(_ proof: Proof, in client: AnyObject, current: () -> Bool) -> MarkStatus {
+    // proven: where the mark was reported as its text was found in its place.
+    func check(_ proof: Proof, in client: AnyObject, proven: (DocumentRange) -> Void = { _ in },
+               current: () -> Bool) -> MarkStatus {
         switch proof {
         case .mark(let span, let protection):
-            return verify(client, span, protection: protection, current: current)
+            return verify(client, span, protection: protection, proven: proven, current: current)
         case .commit(let range, let text, let selection):
             return verifyCommit(client, range: range, text: text, selection: selection,
                                 current: current) == .current ? .current : .unavailable
@@ -185,13 +122,13 @@ extension HostAdapter {
     }
 
     func verify(_ client: AnyObject, _ span: AnchoredSpan, protection initial: Protection,
-                current: () -> Bool) -> MarkStatus {
+                proven: (DocumentRange) -> Void = { _ in }, current: () -> Bool) -> MarkStatus {
         func valid() -> Bool { current() && protection == initial }
         guard valid(), !span.text.isEmpty, span.text.utf16.count == span.range.length else { return .unavailable }
         if initial == .protected {
             return Self.mark(in: client) == .value(span.range) && valid() ? .current : .unavailable
         }
-        return checkAnchoredMark(client, span, current: valid)
+        return checkAnchoredMark(client, span, proven: proven, current: valid)
     }
 
     // ClientText::ReadAtAnchor for the original commit, before and after a
@@ -245,6 +182,10 @@ extension HostAdapter {
         if let anchor = plan.anchor, let prefix = anchor.prefix {
             return remainderDestination(plan, anchor, after: prefix, client: client, current: current)
         }
+        if let report = plan.suffix?.destination.unnamed {
+            return unnamedPrefix(plan, over: report, client: client, current: current)
+        }
+        if plan.immediate?.unnamed != nil { return unnamedRest(plan, client: client, current: current) }
         return ordinaryDestination(plan, client: client, current: current).map(Destination.observed) ?? .rejected
     }
 
@@ -388,7 +329,7 @@ extension HostAdapter {
             guard plan.verification == .initial || EditProof.noMark(reported) else { return false }
             return plan.anchor.map { selected == .value($0.original) } ?? true
         case .implicitMark(let length):
-            guard case .value(let mark) = reported else { return false }
+            guard let length, case .value(let mark) = reported else { return false }
             return length > 0 && mark.length == length
         case .mark(let span):
             guard span.length > 0, case .value(let observed) = reported else { return false }

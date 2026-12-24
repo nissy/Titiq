@@ -20,6 +20,13 @@ struct Conversion {
 final class EditEvidence {
     var shiftedMark = false
     var reportedLength: Int?
+    // The mark as this operation's look found it, and what else it showed.
+    var report: ObservedRange?
+    var sight = MarkSight.nothing
+    // Where a check that found our text at its place saw the mark reported.
+    var provenStart: Int?
+    // A write of this operation showed its word.
+    var showedWord = false
     var followingFrom: FollowingInput?
     // Two facts with different lifetimes (#257). `privacy` decides what may
     // be read, sent or learnt: once the operation met protection it stays

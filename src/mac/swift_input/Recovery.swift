@@ -107,9 +107,12 @@ extension Core {
         }
         if hasRemainder { return resumeRemainder(frame, reported) }
 
+        facts.report = reported
+        if let step = routeSight(reported, frame) { return step }
         guard let mark = phase.mark else { return routeAfterObservation(reported, frame) }
         if case .recovering = phase {
-            guard active, facts.splitPath != .blocked, mark.canResume(reported) || isLast(mark, frame)
+            guard active, facts.splitPath != .blocked,
+                  mark.canResume(reported, selection: facts.selection) || isLast(mark, frame)
             else { return finish(frame) }
             return finishInterruptedMark(mark, frame, report: reported, then: next)
         }
@@ -149,7 +152,8 @@ extension Core {
         }
         guard let range = mark.range else {
             recover(mark)
-            if mark.unplaced == .once, frame.isReplacing { return discardSession(frame, then: .resume) }
+            let ends = frame.isReplacing || (mark.place.isUnreliable && frame.settlesMark)
+            if mark.unplaced == .once, ends { return discardSession(frame, then: .resume) }
             if frame.key != nil { frame.disposition = .passThrough }
             return discardSession(frame)
         }
@@ -218,6 +222,8 @@ extension Core {
             return discardSession(frame, then: frame.key == nil ? .finish : .resume)
         }
         mark.stopped = false
+        mark.absence = nil
+        mark.provenStart = facts.provenStart
         reconciled(mark)
         return route(frame)
     }
@@ -305,9 +311,10 @@ extension Core {
         switch result {
         case .interrupted: return interruptRecovery(frame)
         case .unresolved: return unresolvedRecovery(of: old, frame, then: next)
+        case .released: return release(old, frame)
         case .ended(let report):
             guard endMark(report, for: old) else { return finish(frame) }
-            return finishedLocalMark(frame, inserted: false)
+            return finishedLocalMark(frame, .gone)
         case .typing(let target):
             return typeOutside(old, at: target, frame)
         case .endProtected(let span):
@@ -359,7 +366,7 @@ extension Core {
             return unfinished(proof, outcome, frame)
         }
         commitApplied(receipt)
-        return finishedLocalMark(frame, inserted: true, at: plan.finishedRange)
+        return finishedLocalMark(frame, .written(plan.finishedRange))
     }
 
     private func unfinished(_ proof: RecoveryWrite, _ outcome: WriteOutcome, _ frame: InputContext) -> Step {
@@ -374,14 +381,14 @@ extension Core {
         return frame.key == nil ? finish(frame) : delegate(frame)
     }
 
-    private func finishedLocalMark(_ frame: InputContext, inserted: Bool, at word: DocumentRange? = nil) -> Step {
+    private func finishedLocalMark(_ frame: InputContext, _ end: MarkEnd) -> Step {
         guard case .idle = phase else { return finish(frame) }
         clearReservation()
         advanceContext(within: frame)
-        if let word { markFinished(at: word) }
+        if case .written(let word?) = end { markFinished(at: word) }
         facts.selection = nil
         facts.documentLength = nil
-        return hideRecoveredCandidates(frame, then: afterFinishedMark(frame, inserted: inserted))
+        return hideRecoveredCandidates(frame, then: afterFinishedMark(frame, end))
     }
 }
 

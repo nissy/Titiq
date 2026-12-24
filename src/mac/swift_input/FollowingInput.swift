@@ -17,9 +17,14 @@ final class FollowingInput {
         return false
     }
 
+    enum Evidence {
+        case proof(Proof, selection: DocumentRange)
+        // The rest of an unnamed split, as it was written.
+        case unplaced(Mark)
+    }
+
     struct Destination {
-        let proof: Proof
-        let selection: DocumentRange
+        let evidence: Evidence
         let version: EditVersion?
     }
 
@@ -35,7 +40,13 @@ final class FollowingInput {
 
     func accepts(_ observation: Observation, in core: Core) -> Bool {
         guard let previous, core.revision == revision,
-              case .normal(let mark, .value(previous.selection)) = observation else { return false }
+              case .normal(let mark, .value(let selection)) = observation else { return false }
+        switch previous.evidence {
+        case .unplaced(let written):
+            guard case .value(let report) = mark else { return false }
+            return core.phase.mark?.version == previous.version && written.agrees(report, selection: selection)
+        case .proof(_, let expected): guard selection == expected else { return false }
+        }
         if previous.version == nil { return EditProof.noMark(mark) }
         guard let current = core.phase.mark, current.version == previous.version,
               let range = current.range else { return false }
@@ -52,14 +63,19 @@ final class FollowingInput {
 
     func wrote(_ plan: WritePlan, _ change: ExpectedChange?, in phase: EditPhase) {
         stage = .pending
+        if plan.immediate?.unnamed != nil, case .editing(let mark) = phase, !mark.anchored {
+            stage = .written(Destination(evidence: .unplaced(mark), version: mark.version))
+            return
+        }
         guard let change, change.selection.length == 0, !plan.plannedAgain else { return }
         switch (plan.action, phase) {
         case (.commit(let text), .idle) where !text.isEmpty:
             let proof = Proof.commit(range: change.written, text: text, selection: change.selection)
-            stage = .written(Destination(proof: proof, selection: change.selection, version: nil))
+            stage = .written(Destination(evidence: .proof(proof, selection: change.selection), version: nil))
         case (.mark, .editing(let mark)) where mark.range == change.written && !mark.anchored:
             let proof = mark.proof(change.written, .normal)
-            stage = .written(Destination(proof: proof, selection: change.selection, version: mark.version))
+            stage = .written(Destination(evidence: .proof(proof, selection: change.selection),
+                                         version: mark.version))
         default: break
         }
     }
@@ -124,10 +140,20 @@ extension HostAdapter {
     func atDestination(_ destination: FollowingInput.Destination, in client: AnyObject,
                        current: () -> Bool) -> Bool {
         func valid() -> Bool { current() && protection == .normal }
-        guard valid(), check(destination.proof, in: client, current: valid) == .current, valid() else { return false }
+        guard valid() else { return false }
+        let selection: DocumentRange
+        switch destination.evidence {
+        case .unplaced(let written):
+            guard case .value(let report) = Self.mark(in: client), valid(),
+                  case .value(let selected) = Self.selected(client), valid() else { return false }
+            return written.agrees(report, selection: selected)
+        case .proof(let proof, let expected):
+            guard check(proof, in: client, current: valid) == .current, valid() else { return false }
+            selection = expected
+        }
         if destination.version == nil {
             guard EditProof.noMark(Self.mark(in: client)), valid() else { return false }
         }
-        return Self.selected(client) == .value(destination.selection) && valid()
+        return Self.selected(client) == .value(selection) && valid()
     }
 }

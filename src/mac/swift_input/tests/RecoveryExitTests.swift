@@ -14,7 +14,11 @@ struct RecoveryExitTests: RemainderFixture {
 
     // Chrome answers no text and the length 0 while a mark is shown. After a
     // switch of applications it keeps the highlighted clause selected.
-    private func chrome(_ live: Bool, clause: Range<Int>) throws -> CoreRig {
+    // finished: it ends the word as the user leaves, and goes on reporting the
+    // mark until the next write (VM trace s6cl/s6one2-chrome/pre-ce-a1r:
+    // compositionend at line 17 of the events, the mark {0, 1} without a
+    // selection at 157 and 163 of the trace).
+    private func chrome(_ live: Bool, clause: Range<Int>, finished: Bool = false) throws -> CoreRig {
         let rig = try CoreRig(live: live)
         let doc = rig.document
         doc.readable = false
@@ -23,31 +27,45 @@ struct RecoveryExitTests: RemainderFixture {
         try #require(doc.mark == 1..<6)
         doc.selection = clause
         try rig.deactivate()
+        if finished {
+            doc.mark = nil
+            doc.reportedSelection = .absent
+            doc.reportedMark = .reportedMark(location: 1, length: 5)
+            doc.onReplaced = { [unowned doc] _, _ in doc.reportedMark = nil }
+        }
         try rig.activate(doc)
+        doc.reportedSelection = nil
         rig.clearLog()
         rig.afterWrite = { _ in
             doc.readable = true
-            doc.selection = clause
+            if !clause.isEmpty { doc.selection = clause }
         }
         return rig
     }
 
     // It then names the start of the word as the place of the next mark,
-    // which really stands after it.
+    // which really stands after it. The clause is reported as selected only
+    // while the word is marked: after a first part committed from {1, 3} the
+    // caret {4, 0} came back (VM trace cS-chrome/mid-ce-cont, 1597 and 1619).
     private func reportAtStart(_ doc: FakeDocument) {
         doc.onMarkRead = { [unowned doc] in
             doc.reportedMark = doc.mark.map { .reportedMark(location: 1, length: $0.count) }
         }
         doc.reportedSelection = .reportedMark(location: 6, length: 1)
+        doc.onReplaced = { [unowned doc] _, _ in
+            if doc.mark == nil { doc.reportedSelection = nil }
+        }
     }
 
     @Test(arguments: [false, true], [1..<4, 4..<6, 1..<6, 6..<6])
     func chromeGoesOnAfterTheWord(live: Bool, clause: Range<Int>) throws {
-        let rig = try chrome(live, clause: clause)
+        let rig = try chrome(live, clause: clause, finished: true)
         let doc = rig.document
         #expect(try rig.key(.character, scriptedReply("い", live: live)) == .consumed)
         #expect(doc.text == "前今日は晴れい後" && doc.mark == 6..<7)
-        #expect(rig.log.filter { $0 == .commit }.count == 1)
+        // With nothing selected the place cannot be told, and Titiq lets go
+        // of the word the application finished.
+        #expect(rig.log.filter { $0 == .commit }.count == (clause.isEmpty ? 0 : 1))
         if !clause.isEmpty { reportAtStart(doc) }
         #expect(try rig.key(.character, scriptedReply("いろ", live: live)) == .consumed)
         #expect(doc.text == "前今日は晴れいろ後" && doc.mark == 6..<8)
@@ -82,15 +100,37 @@ struct RecoveryExitTests: RemainderFixture {
     @Test(arguments: [false, true], Self.committing)
     func chromeCommitsTheWordAndNoMore(live: Bool, key: KeyKind) throws {
         for clause in [1..<4, 6..<6] {
-            let rig = try chrome(live, clause: clause)
+            let rig = try chrome(live, clause: clause, finished: true)
             let doc = rig.document
             #expect(try rig.drive(.key(rig.owner, key), reply: nil, then: nil) == .consumed)
             #expect(doc.text == "前今日は晴れ後" && doc.mark == nil && rig.core.phase.mark == nil)
-            #expect(rig.writes.count == 1 && !rig.log.contains(.key))
+            #expect(rig.writes.count == (clause.isEmpty ? 0 : 1) && !rig.log.contains(.key))
             // The part still selected is Titiq's own word, not the user's choice.
             #expect(try rig.key(.character, scriptedReply("い", live: live)) == .consumed)
             #expect(doc.text == "前今日は晴れい後" && doc.mark == 6..<7)
         }
+    }
+
+    // Not seen in Chrome: a field that keeps the word marked, and answers all
+    // else as Chrome does. Its selection stayed with the word while the user
+    // was away, so the word is still Titiq's to commit.
+    @Test(arguments: [false, true], Self.committing)
+    func aWordStillMarkedIsCommitted(live: Bool, key: KeyKind) throws {
+        let rig = try chrome(live, clause: 6..<6)
+        let doc = rig.document
+        #expect(try rig.drive(.key(rig.owner, key), reply: nil, then: nil) == .consumed)
+        #expect(doc.text == "前今日は晴れ後" && doc.mark == nil && rig.writes.count == 1)
+        #expect(!rig.log.contains(.delegate) && rig.core.phase.mark == nil)
+        #expect(try rig.key(.character, scriptedReply("い", live: live)) == .consumed)
+        #expect(doc.text == "前今日は晴れい後" && doc.mark == 6..<7)
+    }
+
+    @Test(arguments: [false, true])
+    func aLetterAfterAWordStillMarkedFollowsIt(live: Bool) throws {
+        let rig = try chrome(live, clause: 6..<6)
+        #expect(try rig.key(.character, scriptedReply("い", live: live)) == .consumed)
+        #expect(rig.document.text == "前今日は晴れい後" && rig.document.mark == 6..<7)
+        #expect(rig.writes.count == 2)
     }
 
     // After a click, or a caret elsewhere, the selection is the user's own.

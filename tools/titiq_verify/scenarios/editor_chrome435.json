@@ -1198,5 +1198,340 @@
     "label": "two words"
    }
   ]
+ },
+ {
+  "name": "chrome435_place_split.on",
+  "description": "#435 place: a word committed by the next one keeps the text before it",
+  "config": {
+   "live_conversion": true,
+   "host": "length ended text place"
+  },
+  "steps": [
+   {
+    "insert": "x"
+   },
+   {
+    "type": "tesuto"
+   },
+   {
+    "key": "Shift+t"
+   },
+   {
+    "check": {
+     "text": "xテストT"
+    },
+    "label": "T"
+   },
+   {
+    "type": "est"
+   },
+   {
+    "key": "Enter"
+   },
+   {
+    "check": {
+     "text": "xテストTest",
+     "marked": ""
+    },
+    "label": "Enter"
+   }
+  ]
+ },
+ {
+  "name": "chrome477_return_typing.on",
+  "description": "#477 back from another application: typing goes on after the word",
+  "config": {
+   "live_conversion": true,
+   "host": "length ended text place"
+  },
+  "steps": [
+   {
+    "insert": "x"
+   },
+   {
+    "type": "a"
+   },
+   {
+    "check": {
+     "text": "xあ"
+    },
+    "label": "typed"
+   },
+   {
+    "next_field": "application"
+   },
+   {
+    "type": "i"
+   },
+   {
+    "check": {
+     "text": "xあい"
+    },
+    "label": "back"
+   },
+   {
+    "key": "Enter"
+   },
+   {
+    "check": {
+     "text": "xあい",
+     "marked": ""
+    },
+    "label": "Enter"
+   }
+  ]
+ },
+ {
+  "name": "chrome477_return_enter.on",
+  "description": "#477 back from another application: Enter only commits",
+  "config": {
+   "live_conversion": true,
+   "host": "length ended text place"
+  },
+  "steps": [
+   {
+    "insert": "x"
+   },
+   {
+    "type": "tesuto"
+   },
+   {
+    "next_field": "application"
+   },
+   {
+    "key": "Enter"
+   },
+   {
+    "check": {
+     "text": "xテスト",
+     "marked": ""
+    },
+    "label": "back"
+   },
+   {
+    "type": "a"
+   },
+   {
+    "key": "Enter"
+   },
+   {
+    "check": {
+     "text": "xテストあ",
+     "marked": ""
+    },
+    "label": "Enter"
+   }
+  ]
+ },
+ {
+  "name": "chrome435_place_split.off",
+  "description": "#435 place: a word committed by the next one keeps the text before it",
+  "config": {
+   "live_conversion": false,
+   "host": "length ended text place"
+  },
+  "steps": [
+   {
+    "insert": "x"
+   },
+   {
+    "type": "tesuto"
+   },
+   {
+    "key": "Shift+t"
+   },
+   {
+    "check": {
+     "text": "xてすとT"
+    },
+    "label": "T"
+   },
+   {
+    "type": "est"
+   },
+   {
+    "key": "Enter"
+   },
+   {
+    "check": {
+     "text": "xてすとTest",
+     "marked": ""
+    },
+    "label": "Enter"
+   }
+  ]
+ },
+ {
+  "name": "chrome477_return_typing.off",
+  "description": "#477 back from another application: typing goes on after the word",
+  "config": {
+   "live_conversion": false,
+   "host": "length ended text place"
+  },
+  "steps": [
+   {
+    "insert": "x"
+   },
+   {
+    "type": "a"
+   },
+   {
+    "check": {
+     "text": "xあ"
+    },
+    "label": "typed"
+   },
+   {
+    "next_field": "application"
+   },
+   {
+    "type": "i"
+   },
+   {
+    "check": {
+     "text": "xあい"
+    },
+    "label": "back"
+   },
+   {
+    "key": "Enter"
+   },
+   {
+    "check": {
+     "text": "xあい",
+     "marked": ""
+    },
+    "label": "Enter"
+   }
+  ]
+ },
+ {
+  "name": "chrome477_return_enter.off",
+  "description": "#477 back from another application: Enter only commits",
+  "config": {
+   "live_conversion": false,
+   "host": "length ended text place"
+  },
+  "steps": [
+   {
+    "insert": "x"
+   },
+   {
+    "type": "tesuto"
+   },
+   {
+    "next_field": "application"
+   },
+   {
+    "key": "Enter"
+   },
+   {
+    "check": {
+     "text": "xてすと",
+     "marked": ""
+    },
+    "label": "back"
+   },
+   {
+    "type": "a"
+   },
+   {
+    "key": "Enter"
+   },
+   {
+    "check": {
+     "text": "xてすとあ",
+     "marked": ""
+    },
+    "label": "Enter"
+   }
+  ]
+ },
+ {
+  "name": "chrome477_second_word_enter.off",
+  "description": "#477 back from another application: a second word of clauses is not written twice",
+  "config": {
+   "live_conversion": false,
+   "host": "length ended text place"
+  },
+  "steps": [
+   {
+    "insert": "x"
+   },
+   {
+    "type": "kyou"
+   },
+   {
+    "key": "Space"
+   },
+   {
+    "type": "kyouhaiitenki"
+   },
+   {
+    "key": "Space"
+   },
+   {
+    "check": {
+     "text": "x今日今日はいい天気"
+    },
+    "label": "converted"
+   },
+   {
+    "next_field": "application"
+   },
+   {
+    "key": "Enter"
+   },
+   {
+    "check": {
+     "text": "x今日今日はいい天気",
+     "marked": ""
+    },
+    "label": "back"
+   }
+  ]
+ },
+ {
+  "name": "chrome477_second_word_typing.off",
+  "description": "#477 back from another application: a second word of clauses is not written twice",
+  "config": {
+   "live_conversion": false,
+   "host": "length ended text place"
+  },
+  "steps": [
+   {
+    "insert": "x"
+   },
+   {
+    "type": "kyou"
+   },
+   {
+    "key": "Space"
+   },
+   {
+    "type": "kyouhaiitenki"
+   },
+   {
+    "key": "Space"
+   },
+   {
+    "check": {
+     "text": "x今日今日はいい天気"
+    },
+    "label": "converted"
+   },
+   {
+    "next_field": "application"
+   },
+   {
+    "type": "a"
+   },
+   {
+    "check": {
+     "text_suffix": "いい天気あ"
+    },
+    "label": "back"
+   }
+  ]
  }
 ]
