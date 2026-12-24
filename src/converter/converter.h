@@ -127,7 +127,7 @@ class Converter final : public ConverterInterface {
   void ResetConversion(Segments* segments) const override;
   void RevertConversion(Segments* segments,
                         bool revert_all = false) const override;
-  void EndLearningContext(uint64_t owner) const override;
+  void EndLearningContext(uint64_t owner, LearningEnd end) const override;
   void DiscardConversionRevertState(Segments* segments) const override;
 
   [[nodiscard]]

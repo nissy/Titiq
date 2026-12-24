@@ -6,7 +6,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from check_learning import SOURCE, tokens, violations
+from check_learning import BUILDERS, CONTEXTS, SOURCE, request_violations, tokens, violations
 
 
 class LearningTest(unittest.TestCase):
@@ -64,6 +64,60 @@ class LearningTest(unittest.TestCase):
                 "move the last learning ID")
         replace("|| context_ -> client_context ( ) . is_private_input ( )", "|| false",
                 "release learning under private input")
+
+        renew = "revision ( ) ) { context_ -> mutable_converter ( ) -> RenewLearningContext ("
+        replace(f"{renew} FieldLearningEnd ( ) )", f"{renew} LearningEnd :: kNow )",
+                "expire Undo on a client revision")
+
+    def test_requests(self):
+        def reasons(path, code):
+            return [reason for _, reason in
+                    request_violations(path, [(word, 1) for word in code.split()])]
+
+        other = "src/prediction/predictor.cc"
+        for code in ("auto r = ConversionRequestBuilder :: From ( request ) . Build ( ) ;",
+                     "bool Predict ( const ConversionRequest & request ) ;",
+                     "ConversionRequest request = builder . Build ( ) ;",
+                     "void SetContext ( int context ) ;"):
+            self.assertEqual(reasons(other, code), [], code)
+        for code, reason in (
+                ("auto r = ConversionRequestBuilder ( ) . Build ( ) ;", "start a request"),
+                ("ConversionRequestBuilder builder ;", "start a request"),
+                ("ConversionRequestBuilder ( id , empty ) ;", "start a request"),
+                ("builder . SetContextView ( empty ) ;", "give the context"),
+                ("builder . SetConversionRequest ( base ) ;", "give the context"),
+                ("Finish ( ConversionRequest ( ) ) ;", "without a builder"),
+                ("ConversionRequest request ;", "without a builder"),
+                ("const ConversionRequest request { } ;", "without a builder"),
+                ("std :: make_unique < ConversionRequest > ( ) ;", "without a builder")):
+            self.assertIn(reason, str(reasons(other, code)), code)
+        empty = "Convert ( composer , commands :: Context :: default_instance ( ) ) ;"
+        self.assertIn("empty context", str(reasons("src/session/session.cc", empty)))
+        self.assertEqual(reasons("src/client/client.cc", empty), [])
+        for code in ("Convert ( composer , commands :: Context ( ) ) ;",
+                     "Convert ( composer , commands :: Context { } ) ;",
+                     "commands :: Context empty ;",
+                     "const commands :: Context empty { } ;",
+                     "commands :: Context empty = { } ;",
+                     "std :: make_unique < commands :: Context > ( ) ;"):
+            for path in ("src/session/session.cc", "src/engine/engine_converter.cc"):
+                self.assertIn("empty context", str(reasons(path, code)), code)
+            self.assertEqual(reasons("src/client/client.cc", code), [], code)
+        for code in ("bool Convert ( const commands :: Context & context ) ;",
+                     "commands :: Context context = input . context ( ) ;",
+                     "std :: optional < commands :: Context > context_ ;"):
+            self.assertEqual(reasons("src/session/session.cc", code), [], code)
+        for path, uses in CONTEXTS.items():
+            code = " ".join(uses)
+            self.assertEqual(reasons(path, code), [], path)
+            self.assertIn("empty context", str(reasons(path, f"{code} {uses[0]}")), path)
+            self.assertIn("expected 1 more", str(reasons(path, "")), path)
+        for path, uses in BUILDERS.items():
+            code = " ".join(uses)
+            self.assertEqual(reasons(path, code), [], path)
+            # Neither one more nor one that is no longer there.
+            self.assertIn("start a request", str(reasons(path, f"{code} {uses[0]}")), path)
+            self.assertIn("expected 1 more", str(reasons(path, "")), path)
 
     def test_lexer(self):
         with tempfile.TemporaryDirectory() as folder:

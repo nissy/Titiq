@@ -32,6 +32,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <type_traits>
 #include <utility>
 
 #include "absl/strings/str_cat.h"
@@ -298,6 +299,33 @@ TEST(ConversionRequestTest, PrivateInputPreservesNoHistoryPolicy) {
   EXPECT_EQ(config::Config::NO_HISTORY,
             convreq.config().history_learning_level());
   EXPECT_FALSE(convreq.incognito_mode());
+}
+
+// The owner of learning comes only with the context of its field (#483).
+static_assert(!std::is_constructible_v<ConversionRequestBuilder, uint64_t>);
+
+TEST(ConversionRequestTest, RequestsOnBehalfOfAnotherKeepItsProtection) {
+  commands::Context context;
+  context.set_preceding_text("前");
+  context.set_input_field_type(commands::Context::PASSWORD);
+  config::Config config;
+  config.set_history_learning_level(config::Config::DEFAULT_HISTORY);
+  const ConversionRequest base = ConversionRequestBuilder(7, context)
+                                     .SetConfig(config)
+                                     .SetKey("あ")
+                                     .Build();
+  // Neither other options nor another config takes the protection away.
+  const ConversionRequest request = ConversionRequestBuilder::From(base)
+                                        .SetConfig(config)
+                                        .SetOptions({})
+                                        .SetKey("い")
+                                        .Build();
+  EXPECT_EQ(request.key(), "い");
+  EXPECT_EQ(request.learning_context_id(), 7);
+  EXPECT_EQ(request.context().preceding_text(), "前");
+  EXPECT_TRUE(request.options().without_side_effects);
+  EXPECT_EQ(request.config().history_learning_level(),
+            config::Config::READ_ONLY);
 }
 
 TEST(ConversionRequestTest, GetSurroundingContextTest) {

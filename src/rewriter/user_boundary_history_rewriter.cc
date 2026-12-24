@@ -365,8 +365,9 @@ void UserBoundaryHistoryRewriter::Revert(const Segments& segments,
   undo_.Revert(segments.revert_id(), revert_all);
 }
 
-void UserBoundaryHistoryRewriter::EndLearningContext(uint64_t owner) const {
-  undo_.EndLearningContext(owner);
+void UserBoundaryHistoryRewriter::EndLearningContext(uint64_t owner,
+                                                    LearningEnd end) const {
+  undo_.EndLearningContext(owner, end);
 }
 
 void UserBoundaryHistoryRewriter::DiscardRevert(const Segments& segments) {
@@ -382,6 +383,7 @@ bool UserBoundaryHistoryRewriter::Clear() {
 void UserBoundaryHistoryRewriter::TakeOver(RewriterInterface& previous) {
   if (auto* other = dynamic_cast<UserBoundaryHistoryRewriter*>(&previous)) {
     file_.TakeOver(other->file_);
+    undo_.TakeOver(other->undo_);
   }
 }
 

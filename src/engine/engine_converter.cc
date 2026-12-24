@@ -372,7 +372,7 @@ int32_t CalculateCursorOffset(absl::string_view committed_text) {
 struct EngineConverter::LearningContext {
   explicit LearningContext(std::shared_ptr<const ConverterInterface> owner)
       : converter(std::move(owner)), id(NextId()) {}
-  ~LearningContext() { converter->EndLearningContext(id); }
+  ~LearningContext() { converter->EndLearningContext(id, LearningEnd::kNow); }
 
   static uint64_t NextId() {
     static std::atomic<uint64_t> next{1};
@@ -434,6 +434,13 @@ const ConversionPreferences& EngineConverter::conversion_preferences() const {
   return conversion_preferences_;
 }
 
+ConversionRequestBuilder EngineConverter::RequestBuilder(
+    const commands::Context& context) const {
+  ConversionRequestBuilder builder(learning_context_->id, context);
+  builder.SetRequestView(*request_).SetConfigView(*config_);
+  return builder;
+}
+
 ConversionRequest EngineConverter::MakeConversionRequest(
     const composer::Composer& composer, const commands::Context& context,
     const ConversionPreferences& preferences,
@@ -442,11 +449,8 @@ ConversionRequest EngineConverter::MakeConversionRequest(
   options.enable_user_history_for_conversion = preferences.use_history;
   options.without_side_effects = without_side_effects;
   options.request_type = ConversionRequest::CONVERSION;
-  return ConversionRequestBuilder(learning_context_->id)
+  return RequestBuilder(context)
       .SetComposer(composer)
-      .SetRequestView(*request_)
-      .SetContextView(context)
-      .SetConfigView(*config_)
       .SetOptions(std::move(options))
       .Build();
 }
@@ -1219,7 +1223,7 @@ void CycleAlphaCase(Attributes query_attr, CandidateList& candidate_list) {
 }  // namespace
 
 bool EngineConverter::ConvertToTransliteration(
-    const composer::Composer& composer,
+    const composer::Composer& composer, const commands::Context& context,
     const transliteration::TransliterationType type) {
   DCHECK(CheckState(COMPOSITION | SUGGESTION | PREDICTION | CONVERSION));
   if (CheckState(PREDICTION)) {
@@ -1234,7 +1238,7 @@ bool EngineConverter::ConvertToTransliteration(
        (HALF_WIDTH | FULL_WIDTH | ASCII | HIRAGANA | KATAKANA));
 
   if (CheckState(COMPOSITION | SUGGESTION)) {
-    if (!Convert(composer)) {
+    if (!Convert(composer, context)) {
       LOG(ERROR) << "Conversion failed";
       return false;
     }
@@ -1249,7 +1253,7 @@ bool EngineConverter::ConvertToTransliteration(
            segments_.conversion_segments().drop(segment_index_ + 1)) {
         offset += segment.key_len();
       }
-      ResizeSegmentWidth(composer, offset);
+      ResizeSegmentWidth(composer, context, offset);
     }
 
     DCHECK(CheckState(CONVERSION));
@@ -1289,7 +1293,8 @@ bool EngineConverter::ConvertToTransliteration(
   return true;
 }
 
-bool EngineConverter::ConvertToHalfWidth(const composer::Composer& composer) {
+bool EngineConverter::ConvertToHalfWidth(const composer::Composer& composer,
+                                         const commands::Context& context) {
   DCHECK(CheckState(COMPOSITION | SUGGESTION | PREDICTION | CONVERSION));
   if (CheckState(PREDICTION)) {
     // TODO(komatsu): A better way is to transliterate the key of the
@@ -1311,13 +1316,16 @@ bool EngineConverter::ConvertToHalfWidth(const composer::Composer& composer) {
       Util::ContainsScriptType(composition, Util::HIRAGANA) ||
       Util::ContainsScriptType(composition, Util::KANJI) ||
       Util::IsKanaSymbolContained(composition)) {
-    return ConvertToTransliteration(composer, transliteration::HALF_KATAKANA);
+    return ConvertToTransliteration(composer, context,
+                                    transliteration::HALF_KATAKANA);
   } else {
-    return ConvertToTransliteration(composer, transliteration::HALF_ASCII);
+    return ConvertToTransliteration(composer, context,
+                                    transliteration::HALF_ASCII);
   }
 }
 
-bool EngineConverter::SwitchKanaType(const composer::Composer& composer) {
+bool EngineConverter::SwitchKanaType(const composer::Composer& composer,
+                                     const commands::Context& context) {
   DCHECK(CheckState(COMPOSITION | SUGGESTION | PREDICTION | CONVERSION));
   if (CheckState(PREDICTION)) {
     // TODO(komatsu): A better way is to transliterate the key of the
@@ -1328,7 +1336,7 @@ bool EngineConverter::SwitchKanaType(const composer::Composer& composer) {
 
   Attributes attributes = NO_ATTRIBUTES;
   if (CheckState(COMPOSITION | SUGGESTION)) {
-    if (!Convert(composer)) {
+    if (!Convert(composer, context)) {
       LOG(ERROR) << "Conversion failed";
       return false;
     }
@@ -1345,10 +1353,8 @@ bool EngineConverter::SwitchKanaType(const composer::Composer& composer) {
       DCHECK(request_);
       DCHECK(config_);
       const ConversionRequest conversion_request =
-          ConversionRequestBuilder(learning_context_->id)
+          RequestBuilder(context)
               .SetComposer(composer)
-              .SetRequestView(*request_)
-              .SetConfigView(*config_)
               .SetRequestType(ConversionRequest::CONVERSION)
               .Build();
       if (!converter_->ResizeSegments(&segments_, conversion_request, 0,
@@ -1437,12 +1443,8 @@ bool EngineConverter::Suggest(const composer::Composer& composer,
   }
 
   DCHECK(config_);
-  ConversionRequestBuilder suggestion_builder(learning_context_->id);
-  suggestion_builder.SetComposer(composer)
-      .SetRequestView(*request_)
-      .SetContextView(context)
-      .SetConfigView(*config_)
-      .SetOptions(std::move(options));
+  auto suggestion_builder = RequestBuilder(context);
+  suggestion_builder.SetComposer(composer).SetOptions(std::move(options));
   if (!use_partial_composition && !use_prediction_candidate &&
       ExactCandidateOnlyRule(composer, *config_, *request_) != nullptr) {
     // The full conversion key includes the unresolved final Roman suffix.
@@ -1473,8 +1475,7 @@ bool EngineConverter::Suggest(const composer::Composer& composer,
                                          : ConversionRequest::SUGGESTION;
     incognito_options.incognito_mode = true;
     const ConversionRequest incognito_conversion_request =
-        ConversionRequestBuilder(learning_context_->id)
-            .SetConversionRequestView(conversion_request)
+        ConversionRequestBuilder::From(conversion_request)
             .SetConfigView(*config_)
             .SetOptions(std::move(incognito_options))
             .Build();
@@ -1531,11 +1532,8 @@ bool EngineConverter::Predict(const composer::Composer& composer,
   SetRequestType(ConversionRequest::PREDICTION, options);
   options.use_actual_converter_for_realtime_conversion = true;
   const ConversionRequest conversion_request =
-      ConversionRequestBuilder(learning_context_->id)
+      RequestBuilder(context)
           .SetComposerData(composer.CreateComposerDataForExplicitPrediction())
-          .SetRequestView(*request_)
-          .SetContextView(context)
-          .SetConfigView(*config_)
           .SetOptions(std::move(options))
           .Build();
 
@@ -1586,7 +1584,7 @@ bool EngineConverter::Predict(const composer::Composer& composer,
 }
 
 void EngineConverter::MaybeExpandPrediction(
-    const composer::Composer& composer) {
+    const composer::Composer& composer, const commands::Context& context) {
   DCHECK(CheckState(PREDICTION | CONVERSION));
 
   // Expand the current suggestions and fill with Prediction results.
@@ -1621,7 +1619,7 @@ void EngineConverter::MaybeExpandPrediction(
       previous_segment.candidate(previous_id);
   const std::string previous_key = previous_candidate.key;
   const std::string previous_value = previous_candidate.value;
-  if (!Predict(composer, conversion_preferences_)) {
+  if (!Predict(composer, context, conversion_preferences_)) {
     return;
   }
 
@@ -1745,11 +1743,8 @@ EngineConverter::ConversionCommit EngineConverter::Commit(
   options.enable_verified_suggestion_segment_learning =
       focused_suggestion_for_learning_ && CanLearnSuggestionSegments();
   const ConversionRequest conversion_request =
-      ConversionRequestBuilder(learning_context_->id)
+      RequestBuilder(context)
           .SetComposer(composer)
-          .SetRequestView(*request_)
-          .SetContextView(context)
-          .SetConfigView(*config_)
           .SetOptions(options)
           .Build();
   converter_->FinishConversion(conversion_request, &segments_);
@@ -1760,11 +1755,8 @@ EngineConverter::ConversionCommit EngineConverter::Commit(
 void EngineConverter::CommitContext(const composer::Composer& composer,
                                     const commands::Context& context) {
   const ConversionRequest conversion_request =
-      ConversionRequestBuilder(learning_context_->id)
+      RequestBuilder(context)
           .SetComposer(composer)
-          .SetRequestView(*request_)
-          .SetContextView(context)
-          .SetConfigView(*config_)
           .Build();
   converter_->CommitContext(conversion_request);
 }
@@ -1844,11 +1836,8 @@ EngineConverter::SuggestionCommit EngineConverter::CommitSuggestionInternal(
     options.enable_verified_suggestion_segment_learning =
         CanLearnSuggestionSegments();
     const ConversionRequest conversion_request =
-        ConversionRequestBuilder(learning_context_->id)
+        RequestBuilder(context)
             .SetComposer(composer)
-            .SetRequestView(*request_)
-            .SetContextView(context)
-            .SetConfigView(*config_)
             .SetOptions(options)
             .Build();
     converter_->FinishConversion(conversion_request, &segments_);
@@ -2140,11 +2129,8 @@ void EngineConverter::CommitPreedit(
   ConversionRequest::Options options;
   SetRequestType(ConversionRequest::CONVERSION, options);
   const ConversionRequest conversion_request =
-      ConversionRequestBuilder(learning_context_->id)
+      RequestBuilder(context)
           .SetComposer(composer)
-          .SetRequestView(*request_)
-          .SetContextView(context)
-          .SetConfigView(*config_)
           .SetOptions(std::move(options))
           .Build();
   converter_->FinishConversion(conversion_request, &segments_);
@@ -2166,8 +2152,8 @@ void EngineConverter::CommitHead(size_t count,
   output::FillCursorOffsetResult(CalculateCursorOffset(composition), &result_);
 }
 
-void EngineConverter::RenewLearningContext() {
-  converter_->EndLearningContext(learning_context_->id);
+void EngineConverter::RenewLearningContext(LearningEnd end) {
+  converter_->EndLearningContext(learning_context_->id, end);
   learning_context_->id = LearningContext::NextId();
 }
 
@@ -2328,6 +2314,7 @@ size_t EngineConverter::SegmentStart(size_t index) const {
 }
 
 void EngineConverter::ResizeSegmentWidth(const composer::Composer& composer,
+                                         const commands::Context& context,
                                          int delta) {
   DCHECK(CheckState(PREDICTION | CONVERSION));
   candidate_list_visible_ = false;
@@ -2339,10 +2326,8 @@ void EngineConverter::ResizeSegmentWidth(const composer::Composer& composer,
   DCHECK(request_);
   DCHECK(config_);
   const ConversionRequest conversion_request =
-      ConversionRequestBuilder(learning_context_->id)
+      RequestBuilder(context)
           .SetComposer(composer)
-          .SetRequestView(*request_)
-          .SetConfigView(*config_)
           .SetRequestType(ConversionRequest::CONVERSION)
           .Build();
   const Segment& segment = segments_.conversion_segment(segment_index_);
@@ -2400,12 +2385,14 @@ void EngineConverter::ResizeSegmentWidth(const composer::Composer& composer,
   UpdateSelectedCandidateIndex();
 }
 
-void EngineConverter::SegmentWidthExpand(const composer::Composer& composer) {
-  ResizeSegmentWidth(composer, 1);
+void EngineConverter::SegmentWidthExpand(const composer::Composer& composer,
+                                         const commands::Context& context) {
+  ResizeSegmentWidth(composer, context, 1);
 }
 
-void EngineConverter::SegmentWidthShrink(const composer::Composer& composer) {
-  ResizeSegmentWidth(composer, -1);
+void EngineConverter::SegmentWidthShrink(const composer::Composer& composer,
+                                         const commands::Context& context) {
+  ResizeSegmentWidth(composer, context, -1);
 }
 
 bool EngineConverter::FocusSuggestionCandidateWithoutPrediction(const int id) {
@@ -2440,11 +2427,12 @@ bool EngineConverter::FocusSuggestionCandidateWithoutPrediction(const int id) {
   return true;
 }
 
-void EngineConverter::CandidateNext(const composer::Composer& composer) {
+void EngineConverter::CandidateNext(const composer::Composer& composer,
+                                    const commands::Context& context) {
   DCHECK(CheckState(PREDICTION | CONVERSION));
   ResetResult();
 
-  MaybeExpandPrediction(composer);
+  MaybeExpandPrediction(composer, context);
   // A kind of characters picked by F6 to F10 is in the hidden entry, the
   // last: the next candidate is the first of the list, as after the last.
   if (candidate_list_.focused_candidate().HasSubcandidateList()) {

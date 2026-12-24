@@ -320,8 +320,7 @@ std::optional<Segments> Converter::VerifySuggestionSegments(
     normal_options.skip_pending_revert_for_suggestion_learning = true;
     normal_options.use_explicit_key_for_user_history_conversion = true;
     const ConversionRequest normal_request =
-        ConversionRequestBuilder()
-            .SetConversionRequestView(request)
+        ConversionRequestBuilder::From(request)
             .SetOptions(normal_options)
             .SetKey(selected.key)
             .Build();

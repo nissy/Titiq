@@ -392,6 +392,12 @@ The following changes fail even when the old version has the same problem.
 `src/session/session.cc` without building Mozc. It checks ownership of
 `learning_outside_undo_`, transfer to punctuation and the explicit cleanup
 around stack removal (#330). Direct stack operations of unknown shape fail.
+In all product files that name a conversion request, it also refuses one made
+without the context of the field (#483): a `ConversionRequestBuilder` outside
+the list in the checker other than `From(request)`, a context set afterwards,
+a `ConversionRequest` made without a builder, and an empty
+`commands::Context` in `src/engine` or `src/session`, however it is made. Tests and evaluation tools are left out. Add to
+the list only a lookup made on behalf of no field.
 These narrow checks depend on the spelling and adjacency of operations. Review
 a refactor with the fixtures and Session tests. They cannot establish runtime
 ordering through aliases, macros, other files or all conditional paths.

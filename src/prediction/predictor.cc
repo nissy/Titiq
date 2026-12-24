@@ -213,8 +213,7 @@ std::vector<Result> Predictor::PredictForDesktop(
   options.max_user_history_prediction_candidates_size_for_zero_query =
       prediction_size;
   ConversionRequest request_for_prediction =
-      ConversionRequestBuilder()
-          .SetConversionRequestView(request)
+      ConversionRequestBuilder::From(request)
           .SetOptions(std::move(options))
           .Build();
 
@@ -228,8 +227,7 @@ std::vector<Result> Predictor::PredictForDesktop(
     options2.max_dictionary_prediction_candidates_size =
         prediction_size - user_history_results.size();
     const ConversionRequest request_for_prediction2 =
-        ConversionRequestBuilder()
-            .SetConversionRequestView(request_for_prediction)
+        ConversionRequestBuilder::From(request_for_prediction)
             .SetOptions(std::move(options2))
             .Build();
     dictionary_results =
@@ -255,8 +253,7 @@ std::vector<Result> Predictor::PredictForMixedConversion(
       kPredictionSizeForMixedConersion;
 
   const ConversionRequest request_for_predict =
-      ConversionRequestBuilder()
-          .SetConversionRequestView(request)
+      ConversionRequestBuilder::From(request)
           .SetOptions(std::move(options))
           .Build();
 

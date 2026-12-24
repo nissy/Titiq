@@ -272,6 +272,41 @@ TEST_F(UserBoundaryHistoryRewriterTest, UndoRestoresTheBoundariesBefore) {
   EXPECT_EQ(learned(), 2);
 }
 
+// A field that ended under protection (#483) is undone by the next request that
+// may write, also after the engine was replaced.
+TEST_F(UserBoundaryHistoryRewriterTest, EndUnderProtectionWaitsForAnyWrite) {
+  for (const bool replaced : {false, true}) {
+    SCOPED_TRACE(replaced);
+    auto rewriter = std::make_unique<UserBoundaryHistoryRewriter>();
+    ASSERT_TRUE(rewriter->Clear());
+    const auto learned = [&](const commands::Context& context) {
+      const ConversionRequest request =
+          ConversionRequestBuilder(2, context).SetConfig(config_).Build();
+      return rewriter
+          ->CheckResizeSegmentsRequest(
+              request, MakeSegments({"たんぽぽ"}, Segment::FREE))
+          .has_value();
+    };
+    commands::Context hidden, left;
+    hidden.set_input_field_type(commands::Context::PASSWORD);
+    left.set_preceding_text("たんぽぽ");
+    Segments segments = MakeSegments({"たん", "ぽぽ"}, Segment::FIXED_VALUE);
+    segments.set_resized(true);
+    segments.set_revert_id(1);
+    rewriter->Finish(
+        ConversionRequestBuilder(1, left).SetConfig(config_).Build(), segments);
+    rewriter->Revert(segments);
+    rewriter->EndLearningContext(1, LearningEnd::kWhenAllowed);
+    if (replaced) {
+      auto next = std::make_unique<UserBoundaryHistoryRewriter>();
+      next->TakeOver(*rewriter);
+      rewriter = std::move(next);
+    }
+    EXPECT_TRUE(learned(hidden));
+    EXPECT_FALSE(learned(left));
+  }
+}
+
 // Only a part of the committed text was removed from the document.
 TEST_F(UserBoundaryHistoryRewriterTest, UndoKeepsTheBoundariesOfWhatIsLeft) {
   UserBoundaryHistoryRewriter rewriter;

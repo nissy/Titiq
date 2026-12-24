@@ -270,8 +270,7 @@ std::vector<Result> DictionaryPredictionAggregator::
     // Populates all information, e.g., history segments, from `request`,
     // and overrides the options and key.
     const ConversionRequest corrected_request =
-        ConversionRequestBuilder()
-            .SetConversionRequestView(request)
+        ConversionRequestBuilder::From(request)
             .SetOptions(std::move(options))
             .SetKey(key)
             .Build();
@@ -390,8 +389,7 @@ void DictionaryPredictionAggregator::AggregateRealtime(
       insert_realtime_top_from_actual_converter;
 
   const ConversionRequest request_for_realtime =
-      ConversionRequestBuilder()
-          .SetConversionRequestView(request)
+      ConversionRequestBuilder::From(request)
           .SetOptions(std::move(options))
           .Build();
 

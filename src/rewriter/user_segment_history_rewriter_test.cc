@@ -848,7 +848,8 @@ TEST_F(UserSegmentHistoryRewriterTest,
       const bool second = recommit_second || delete_second;
       rewriter->Clear();
       for (int i = 0; i < count; ++i) {
-        const auto request = ConversionRequestBuilder(i + 1)
+        const auto request = ConversionRequestBuilder(
+                                 i + 1, commands::Context::default_instance())
                                  .SetConfig(*config_)
                                  .SetRequest(*request_)
                                  .Build();
@@ -884,11 +885,92 @@ TEST_F(UserSegmentHistoryRewriterTest,
                 retained || second || (count == 16 && later == Later::kNone)
                     ? "candidate2"
                     : "candidate0");
-      rewriter->EndLearningContext(1);
+      rewriter->EndLearningContext(1, LearningEnd::kNow);
       EXPECT_EQ(top(0), retained ? "candidate2" : "candidate0");
       EXPECT_EQ(top(1), delete_second ? "candidate0" : "candidate2");
-      rewriter->EndLearningContext(2);
+      rewriter->EndLearningContext(2, LearningEnd::kNow);
       EXPECT_EQ(top(1), recommit_second ? "candidate2" : "candidate0");
+    }
+  }
+}
+
+// A field that ended under protection (#483): the undo is finished by the next
+// request that may write, whoever it belongs to, and never before.
+TEST_F(UserSegmentHistoryRewriterTest, EndUnderProtectionWaitsForAnyWrite) {
+  enum class Then {
+    kLookup,
+    kProtectedLookup,
+    kLearnedAgain,
+    kDeleted,
+    kNewEngine
+  };
+  for (const Then then :
+       {Then::kLookup, Then::kProtectedLookup, Then::kLearnedAgain,
+        Then::kDeleted, Then::kNewEngine}) {
+    SCOPED_TRACE(static_cast<int>(then));
+    auto rewriter = CreateUserSegmentHistoryRewriter();
+    rewriter->Clear();
+    commands::Context left;
+    // Still there, but no text can speak for a field that ended.
+    left.set_preceding_text("candidate2");
+    commands::Context hidden;
+    hidden.set_is_private_input(true);
+    const auto request = [&](uint64_t owner, const commands::Context& context) {
+      return ConversionRequestBuilder(owner, context)
+          .SetConfig(*config_)
+          .SetRequest(*request_)
+          .Build();
+    };
+    const auto top = [&](const commands::Context& context) {
+      Segments probe;
+      InitSegments(&probe, 1);
+      rewriter->Rewrite(request(1000, context), &probe);
+      return probe.segment(0).candidate(0).value;
+    };
+    const auto commit = [&](uint64_t owner) {
+      Segments chosen;
+      InitSegments(&chosen, 1);
+      Segment* segment = chosen.mutable_segment(0);
+      for (size_t i = 0; i < segment->candidates_size(); ++i) {
+        segment->mutable_candidate(i)->key = segment->key();
+      }
+      segment->move_candidate(2, 0);
+      segment->set_segment_type(Segment::FIXED_VALUE);
+      segment->mutable_candidate(0)->attributes |=
+          converter::Attribute::RERANKED;
+      chosen.set_revert_id(owner);
+      rewriter->Finish(request(owner, left), chosen);
+      return chosen;
+    };
+    const Segments chosen = commit(1);
+    rewriter->Revert(chosen);
+    rewriter->EndLearningContext(1, LearningEnd::kWhenAllowed);
+    ASSERT_EQ(top(hidden), "candidate2");
+    switch (then) {
+      case Then::kLookup:
+        EXPECT_EQ(top(left), "candidate0");
+        break;
+      case Then::kProtectedLookup:
+        EXPECT_EQ(top(hidden), "candidate2");
+        EXPECT_EQ(top(left), "candidate0");
+        break;
+      case Then::kLearnedAgain:
+        commit(2);
+        EXPECT_EQ(top(left), "candidate2");
+        break;
+      case Then::kDeleted:
+        ASSERT_TRUE(rewriter->ClearHistoryEntry(chosen, 0, 0));
+        commit(2);
+        EXPECT_EQ(top(left), "candidate2");
+        break;
+      case Then::kNewEngine: {
+        auto next = CreateUserSegmentHistoryRewriter();
+        next->TakeOver(*rewriter);
+        rewriter = std::move(next);
+        EXPECT_EQ(top(hidden), "candidate2");
+        EXPECT_EQ(top(left), "candidate0");
+        break;
+      }
     }
   }
 }
@@ -896,7 +978,8 @@ TEST_F(UserSegmentHistoryRewriterTest,
 TEST_F(UserSegmentHistoryRewriterTest, LaterAutomaticCommitKeepsPreference) {
   auto rewriter = CreateUserSegmentHistoryRewriter();
   const auto owner = CreateConversionRequest();
-  const auto other = ConversionRequestBuilder(42)
+  const auto other = ConversionRequestBuilder(
+                         42, commands::Context::default_instance())
                          .SetConfig(*config_)
                          .SetRequest(*request_)
                          .Build();
