@@ -3,6 +3,10 @@
 
 #include "engine/zenz_rejection_store.h"
 
+#ifndef _WIN32
+#include <sys/stat.h>
+#endif  // !_WIN32
+
 #include <atomic>
 #include <cstdint>
 #include <memory>
@@ -486,8 +490,9 @@ TEST_F(UnreadableRejectionsTest, ClearDropsWhatWaited) {
   ZenzRejectionStore store(path_);
   MakeUnreadable();
   const auto receipt = store.Record({hashi_}, {}, true);
+  EXPECT_FALSE(store.Clear());  // The file may still have records.
   ASSERT_TRUE(FileUtil::RemoveDirectory(path_).ok());
-  store.Clear();
+  EXPECT_TRUE(store.Clear());
   store.Undo(receipt);
   store.Record({ame_});
   EXPECT_FALSE(store.Contains(hashi_));
@@ -513,6 +518,34 @@ TEST_F(UnreadableRejectionsTest, FailedCheckIsNotAnAbsentFile) {
   store.Record({ame_});
   EXPECT_EQ(Contents(), "かた\t方\t肩\nはし\t橋\t箸\nあめ\t雨\t飴\n");
 }
+
+#ifndef _WIN32
+TEST(ZenzRejectionStoreTest, ClearReportsWhatIsLeftInTheFile) {
+  absl::StatusOr<TempDirectory> made =
+      TempDirectory::Default().CreateTempDirectory();
+  ASSERT_TRUE(made.ok());
+  const std::string folder(made->path());
+  const std::string path = FileUtil::JoinPath(folder, "r.tsv");
+  const ZenzChange kata{"かた", "方", "肩"};
+  // The file cannot be removed from the folder, but it can be emptied unless
+  // it is read-only too.
+  for (const bool writable : {true, false}) {
+    ASSERT_TRUE(FileUtil::SetContents(path, "かた\t方\t肩\n").ok());
+    ZenzRejectionStore store(path);
+    ASSERT_TRUE(store.Contains(kata));
+    if (!writable) ASSERT_EQ(::chmod(path.c_str(), 0400), 0);
+    ASSERT_EQ(::chmod(folder.c_str(), 0500), 0);
+    EXPECT_EQ(store.Clear(), writable);
+    EXPECT_FALSE(store.Contains(kata));
+    // What the next start reads.
+    EXPECT_EQ(ZenzRejectionStore(path).Contains(kata), !writable);
+    ASSERT_EQ(::chmod(folder.c_str(), 0700), 0);
+    // It can be tried again.
+    EXPECT_TRUE(store.Clear());
+    EXPECT_FALSE(ZenzRejectionStore(path).Contains(kata));
+  }
+}
+#endif  // !_WIN32
 
 TEST(ZenzRejectionStoreTest, WriteFailureKeepsWhatIsInMemory) {
   absl::StatusOr<TempDirectory> made =

@@ -758,6 +758,18 @@ TEST_F(CorrectionReplayTest, ClearOfAReadableFileLeavesNoMark) {
   EXPECT_FALSE(Start()->LookupTypingCorrection("きよう"));
 }
 
+TEST_F(CorrectionReplayTest, ClearThatCannotBeSavedFails) {
+  SeedCorrection("きょう", "今日", TypingCorrection::SELECTED);
+  auto storage = Start();
+  const std::string tmp = file_ + ".tmp";
+  ASSERT_OK(FileUtil::CreateDirectory(tmp));
+  EXPECT_FALSE(storage->ClearTypingCorrections());
+  EXPECT_TRUE(Start()->LookupTypingCorrection("きよう"));
+  ASSERT_OK(FileUtil::RemoveDirectory(tmp));
+  EXPECT_TRUE(storage->ClearTypingCorrections());
+  EXPECT_FALSE(Start()->LookupTypingCorrection("きよう"));
+}
+
 TEST_F(CorrectionReplayTest, ClearRemovesAFileFoundBroken) {
   for (const bool broken_at_start : {true, false}) {
     SCOPED_TRACE(broken_at_start);

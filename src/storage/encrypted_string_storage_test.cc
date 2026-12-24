@@ -469,7 +469,8 @@ TEST_F(EncryptedStringStorageStateTest, EraseBeforeReading) {
   EXPECT_TRUE(storage_->Erase());
   EXPECT_FALSE(storage_->Save("new"));  // The key was read only once.
   EXPECT_TRUE(storage_->Save("new"));
-  EXPECT_EQ(Contents(BrokenFilePath(key_)), "broken");
+  // The broken key is not kept: what it was for was erased.
+  EXPECT_EQ(Contents(BrokenFilePath(key_)), "(none)");
   EXPECT_EQ(LoadAfterRestart(), "new");
 }
 

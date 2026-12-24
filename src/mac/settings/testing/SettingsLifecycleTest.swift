@@ -8,9 +8,10 @@ import SettingsBridge
 
 private final class FailingActionClient: MKSettingsClient {
     var actions: [String] = []
-    override func performAction(_ action: String) -> Bool {
+    var result = MKActionResult.noAnswer
+    override func performAction(_ action: String) -> MKActionResult {
         actions.append(action)
-        return false
+        return result
     }
 }
 
@@ -257,11 +258,15 @@ extension SettingsLifecycleTest {
         // The dictionary cost inspector is a developer's tool, not in the settings.
         XCTAssertNil(element("辞書コスト検索（読み取り専用）…", in: window))
         // Both kinds of history are cleared on 辞書と学習, next to each other.
-        for (label, action, message) in [
-            ("学習履歴のクリア…", "clearHistory", "変換サーバーが応答しません。設定を反映できませんでした。"),
-            ("未使用の履歴を削除…", "clearUnused", "変換サーバーが応答しません。未使用の入力履歴を削除できませんでした。"),
-            ("全入力履歴を削除…", "clearPrediction", "変換サーバーが応答しません。設定を反映できませんでした。")
-        ] {
+        for (label, action, result, message) in [
+            ("学習履歴のクリア…", "clearHistory", .noAnswer, "変換サーバーが応答しません。設定を反映できませんでした。"),
+            ("未使用の履歴を削除…", "clearUnused", .noAnswer, "変換サーバーが応答しません。未使用の入力履歴を削除できませんでした。"),
+            ("全入力履歴を削除…", "clearPrediction", .noAnswer, "変換サーバーが応答しません。設定を反映できませんでした。"),
+            ("学習履歴のクリア…", "clearHistory", .failed, "学習履歴を消去できませんでした。"),
+            ("未使用の履歴を削除…", "clearUnused", .failed, "未使用の入力履歴を削除できませんでした。"),
+            ("全入力履歴を削除…", "clearPrediction", .failed, "入力履歴を削除できませんでした。")
+        ] as [(String, String, MKActionResult, String)] {
+            client.result = result
             let previous = client.actions
             try cancelWithKeys(label, in: window)
             XCTAssertEqual(client.actions, previous)
@@ -272,6 +277,8 @@ extension SettingsLifecycleTest {
             XCTAssertEqual(client.actions.last, action)
             let failure = try XCTUnwrap(window.attachedSheet, action)
             XCTAssertNotNil(element(message, in: failure), action)
+            let left = element("一部の学習が残っている可能性があります。もう一度お試しください。", in: failure)
+            XCTAssertEqual(left != nil, result == .failed, action)
             XCTAssertNil(element("再読み込み", in: failure))
             try dismiss("閉じる", sheet: failure)
             XCTAssertNil(store.error)

@@ -235,7 +235,15 @@ bool EncryptedStringStorage::Save(absl::string_view input) {
 
   absl::MutexLock l(mutex_);
   if (erased_) {
-    if (!PutBrokenPasswordAside()) return false;
+    // A broken password was only for what was erased: it is not kept (#509).
+    if (password_state_ == StoredFileJudge::kBroken) {
+      if (absl::Status s = RemoveStoredFile(PasswordManager::GetFileName());
+          !s.ok()) {
+        LOG(ERROR) << s;
+        return false;
+      }
+      password_state_ = StoredFileJudge::kMissing;
+    }
   } else if (state_ != State::kLoaded && state_ != State::kMissing) {
     LOG(ERROR) << "Not saved: the current file is not loaded";
     return false;

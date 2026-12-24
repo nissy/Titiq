@@ -48,6 +48,7 @@
 #include "base/file/temp_dir.h"
 #include "base/file_util.h"
 #include "base/thread.h"
+#include "config/character_form_manager.h"
 #include "config/config_handler.h"
 #include "converter/candidate.h"
 #include "converter/converter_interface.h"
@@ -116,6 +117,18 @@ class SupplementalModelForTesting : public engine::SupplementalModelInterface {
 constexpr absl::string_view kMockMagicNumber = "MOCK";
 constexpr absl::string_view kOssMagicNumber = "\xEFMOZC\x0D\x0A";
 constexpr int kMiddlePriority = 50;
+
+// All tests share the manager, so its file must not be in the folder of one of
+// them: a file in a folder that is gone cannot be cleared.
+class CharacterFormHistoryEnvironment : public ::testing::Environment {
+ public:
+  void SetUp() override {
+    config::CharacterFormManager::GetCharacterFormManager();
+  }
+};
+
+::testing::Environment* const kCharacterFormHistoryEnvironment =
+    ::testing::AddGlobalTestEnvironment(new CharacterFormHistoryEnvironment);
 }  // namespace
 
 class EngineTest : public testing::TestWithTempUserProfile {
@@ -538,6 +551,43 @@ TEST_F(ReplaceModulesTest, ClearedSegmentHistoryDoesNotComeBack) {
   EXPECT_EQ(FileUtil::GetContents(path).value_or(""), empty);
 }
 #endif  // __APPLE__
+
+// For the rejections of corrections, see external_persistence_test.cc.
+TEST_F(ReplaceModulesTest, ClearReportsEachFileThatIsLeft) {
+  EXPECT_TRUE(engine_->ClearUserHistory());
+  // A folder where a file is to be removed.
+  for (const absl::string_view name : {"segment.db", "boundary.db"}) {
+    SCOPED_TRACE(name);
+    const std::string path =
+        ConfigFileStream::GetFileName(absl::StrCat("user://", name));
+    const std::string broken = absl::StrCat(path, ".broken");
+    ASSERT_OK(FileUtil::CreateDirectory(broken));
+    ASSERT_OK(FileUtil::SetContents(FileUtil::JoinPath(broken, "x"), "x"));
+    EXPECT_FALSE(engine_->ClearUserHistory());
+    ASSERT_OK(FileUtil::Unlink(FileUtil::JoinPath(broken, "x")));
+    ASSERT_OK(FileUtil::RemoveDirectory(broken));
+    EXPECT_TRUE(engine_->ClearUserHistory());
+  }
+}
+
+TEST_F(ReplaceModulesTest, ClearUnusedFailsOnlyWithSomethingToDelete) {
+  // Without a word that is left, the file is removed and not written.
+  Learn("のこる", "残る");
+  ASSERT_TRUE(Save());
+  EXPECT_TRUE(engine_->ClearUnusedUserPrediction());
+  const std::string tmp = absl::StrCat(path_, ".tmp");
+  ASSERT_OK(FileUtil::CreateDirectory(tmp));
+  // Nothing is unused.
+  EXPECT_TRUE(engine_->ClearUnusedUserPrediction());
+  ASSERT_TRUE(Delete("むかし", "昔"));
+  EXPECT_FALSE(engine_->ClearUnusedUserPrediction());
+  ASSERT_OK(FileUtil::RemoveDirectory(tmp));
+  EXPECT_TRUE(engine_->ClearUnusedUserPrediction());
+  EXPECT_FALSE(Saved("むかし", "昔"));
+
+  ASSERT_TRUE(engine_->ClearUserPrediction());
+  EXPECT_TRUE(engine_->ClearUnusedUserPrediction());  // There is no file.
+}
 
 TEST_F(ReplaceModulesTest, KeepsAChangeMadeAfterTheSnapshotOfASave) {
   std::unique_ptr<Modules> modules = Build();

@@ -21,6 +21,7 @@
 #include "protocol/config.pb.h"
 #include "session/session.h"
 #include "session/zenz_test_peer.h"
+#include "testing/gmock.h"
 #include "testing/gunit.h"
 #include "testing/mozctest.h"
 
@@ -186,6 +187,17 @@ TEST_F(ExternalPersistenceTest, PrivateCommitKeepsBothStoresUnchangedOnDisk) {
       }
     }
   }
+}
+
+TEST_F(ExternalPersistenceTest, ClearFailsWhileTheRejectionsAreLeft) {
+  ZenzRejectionStore::Instance().Record({{"きょうは", "きょうは", "今日は"}});
+  EXPECT_TRUE(engine_->ClearUserHistory());
+  // A folder in the place of the file cannot be removed as one.
+  ASSERT_OK(FileUtil::UnlinkIfExists(path_));
+  ASSERT_OK(FileUtil::CreateDirectory(path_));
+  EXPECT_FALSE(engine_->ClearUserHistory());
+  ASSERT_OK(FileUtil::RemoveDirectory(path_));
+  EXPECT_TRUE(engine_->ClearUserHistory());
 }
 
 // The dictionary tool asks for a reload each time a word is saved (#491). What

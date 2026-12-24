@@ -11,6 +11,12 @@ NS_ASSUME_NONNULL_BEGIN
     NS_SWIFT_NAME(binding(for:distinguishSides:));
 @end
 
+typedef NS_ENUM(NSInteger, MKActionResult) {
+  MKActionResultDone,
+  MKActionResultFailed,    // The server could not do all of it.
+  MKActionResultNoAnswer,  // The server did not answer.
+};
+
 @interface MKSettingsClient : NSObject
 - (nullable NSDictionary<NSString *, id> *)load;
 - (NSDictionary<NSString *, id> *)values;
@@ -33,7 +39,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, readonly) BOOL lastSaveCommittedConfig;
 - (BOOL)isLoginItemEnabled NS_SWIFT_NAME(isLoginItemEnabled());
 - (BOOL)setLoginItemEnabled:(BOOL)enabled;
-- (BOOL)performAction:(NSString *)action;
+- (MKActionResult)performAction:(NSString *)action;
 - (NSString *)keymap:(NSInteger)preset;
 - (NSString *)romanTable:(NSString *)preset;
 - (NSArray<NSString *> *)commands;

@@ -253,13 +253,15 @@ void ZenzRejectionStore::TrimLocked() {
   entries_.erase(entries_.begin(), first_kept);
 }
 
-void ZenzRejectionStore::SaveLocked() {
+bool ZenzRejectionStore::SaveLocked() {
   if (path_.empty()) {
-    return;
+    return true;
   }
   if (entries_.empty()) {
-    FileUtil::UnlinkIfExists(path_).IgnoreError();
-    return;
+    // A file that cannot be removed, as in a folder that cannot be changed,
+    // may still be emptied.
+    return FileUtil::UnlinkIfExists(path_).ok() ||
+           FileUtil::SetContents(path_, "").ok();
   }
   std::string content;
   for (const auto& [change, revision] : entries_) {
@@ -274,7 +276,9 @@ void ZenzRejectionStore::SaveLocked() {
   if (!FileUtil::SetContents(temp, content).ok() ||
       !FileUtil::AtomicRename(temp, path_).ok()) {
     FileUtil::UnlinkOrLogError(temp);
+    return false;
   }
+  return true;
 }
 
 bool ZenzRejectionStore::Contains(const ZenzChange& change) {
@@ -454,13 +458,13 @@ void ZenzRejectionStore::Undo(const UndoReceipt& receipt) {
   }
 }
 
-void ZenzRejectionStore::Clear() {
+bool ZenzRejectionStore::Clear() {
   std::lock_guard<std::mutex> lock(mu_);
   file_ = File::kRead;
   entries_.clear();
   active_.clear();
   pending_.clear();
-  SaveLocked();
+  return SaveLocked();
 }
 
 }  // namespace mozc::engine

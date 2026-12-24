@@ -40,6 +40,7 @@
 #include "protocol/commands.pb.h"
 #include "protocol/config.pb.h"
 #include "session/session_handler.h"
+#include "testing/gunit.h"
 
 ABSL_DECLARE_FLAG(int32_t, max_session_size);
 ABSL_DECLARE_FLAG(int32_t, create_session_min_interval);
@@ -55,6 +56,18 @@ namespace testing {
 using ::mozc::commands::Command;
 using ::mozc::config::CharacterFormManager;
 using ::mozc::config::ConfigHandler;
+
+namespace {
+// All tests share the manager, so its file must not be in the folder of one of
+// them: a file in a folder that is gone cannot be cleared.
+class CharacterFormHistoryEnvironment : public ::testing::Environment {
+ public:
+  void SetUp() override { CharacterFormManager::GetCharacterFormManager(); }
+};
+
+::testing::Environment* const kCharacterFormHistoryEnvironment =
+    ::testing::AddGlobalTestEnvironment(new CharacterFormHistoryEnvironment);
+}  // namespace
 
 bool CreateSession(SessionHandler* handler, uint64_t* id) {
   Command command;
