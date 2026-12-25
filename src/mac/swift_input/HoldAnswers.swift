@@ -31,8 +31,8 @@ extension Executor {
     // the first of them stands after the caret now.
     private func first(_ hold: Hold<Host.Key>, _ sender: AnyObject, _ adapter: HostAdapter) -> Reply {
         let letter = String(hold.text.prefix(1))
-        hold.followedBySame = (core.facts.documentLength ?? 0) == 0
-            && core.facts.selection.map { adapter.reads(letter, at: $0.end, sender) } ?? true
+        if (core.facts.documentLength ?? 0) == 0,
+           core.facts.selection.map({ adapter.reads(letter, at: $0.end, sender) }) ?? true { hold.hidesMark = true }
         return .letters(hold)
     }
 
@@ -71,10 +71,11 @@ extension Executor {
             // Their first mark, or no field for one: there is none to look at.
             return core.showsUnsent ? first(hold, sender, adapter) : commit(hold)
         }
-        let place = adapter.place(of: mark, sameAfter: hold.followedBySame, client: sender) {
+        let place = adapter.place(of: mark, mayHide: hold.hidesMark, client: sender) {
             self.goesOn(hold, request, sender)
         }
         guard place != .changed else { return changed() }
+        if place == .unread { hold.hidesMark = true }
         if place == .same, let reply = replay(hold, request, sender, adapter, typed: false) { return reply }
         guard core.unsent === hold else { return .waiting }
         // Only a letter goes on from here, however long that takes.
@@ -109,7 +110,7 @@ extension Executor {
         guard let mark = core.phase.mark else { return nil }
         // Before anything is sent, and again before it is written.
         func stands() -> HostAdapter.HeldPlace {
-            adapter.place(of: mark, sameAfter: hold.followedBySame, client: sender, current: valid)
+            adapter.place(of: mark, mayHide: hold.hidesMark, client: sender, current: valid)
         }
         let before = stands()
         guard before.mayChange(typed: typed) else { return before == .changed ? changed() : nil }
@@ -233,9 +234,9 @@ extension HostAdapter {
         return Self.readText(client, range: range, stable: normal).string == text
     }
 
-    // Whether the mark of the letters is still the one written. sameAfter: what
+    // Whether the mark of the letters is still the one written. mayHide: what
     // reads as they do may stand after them, where the length is hidden.
-    func place(of mark: Mark, sameAfter: Bool, client: AnyObject, current: () -> Bool) -> HeldPlace {
+    func place(of mark: Mark, mayHide: Bool, client: AnyObject, current: () -> Bool) -> HeldPlace {
         func valid() -> Bool { current() && protection == .normal }
         guard valid() else { return .later }
         // Nothing such a field reports is compared. Core goes on with the mark
@@ -253,6 +254,6 @@ extension HostAdapter {
         let read = Self.readMark(client, range: range, text: mark.text, stable: valid)
         if read == .unreadable { return valid() ? .unread : .later }
         guard let text = read.string, text.utf16.elementsEqual(mark.text.utf16) else { return .changed }
-        return sameAfter && Self.hidesLength(client) ? .unread : .same
+        return mayHide && Self.hidesLength(client) ? .unread : .same
     }
 }

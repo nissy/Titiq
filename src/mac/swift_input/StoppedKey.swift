@@ -164,7 +164,7 @@ extension HostAdapter {
         let selection = Self.selected(client)
         let read = Self.readMark(client, range: range, text: old.text, knownLength: old.knownLength,
                                  stable: { current() && Self.selected(client) == selection && current() })
-        let named = Self.names(old, client)
+        let named = Self.names(query, client)
         guard current(), read != .contradicted, read.string.map({ $0.utf16.elementsEqual(old.text.utf16) }) ?? true,
               old.stands(at: range, reported: shown, selection: selection, answered: read.string != nil)
         else { return nil }

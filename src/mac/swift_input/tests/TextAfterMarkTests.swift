@@ -80,19 +80,22 @@ struct TextAfterMarkTests {
         }
     }
 
-    // A click in the mark, which the application says nothing of.
+    // A click in the mark, which the application says nothing of. After its
+    // first letter Chrome reports the mark and the caret where the caret was
+    // before: named there, the word would take a letter of the text.
     @Test(arguments: App.allCases, [KeyKind.character, .return])
     func aClickInTheMarkLeavesTheWord(app: App, key: KeyKind) throws {
-        for held in [false, true] {
+        for (held, letters) in [(false, "k"), (false, "u"), (false, "kyou"), (true, "k"), (true, "u"), (true, "kyou")] {
             try each(app) { field, head, tail in
                 if held { field.silent(1000) }
-                try field.type("kyou")
+                try field.type(letters)
                 try field.rig.notify(.click(field.rig.owner))
                 try field.press(key, key == .character ? "a" : "")
                 try field.press(.return)
-                let word = (held ? "kyou" : "きょう") + (key == .character ? "a" : "")
-                #expect(field.text.replacing("\n", with: "") == head + word + tail
-                        || field.text.replacing("\n", with: "") == head + Romaji.all(word) + tail, "\(field.text)")
+                let word = held ? letters : Romaji.all(letters), next = key == .character ? "a" : ""
+                let shown = [word + next, Romaji.all(word + next), word + Romaji.all(next)]
+                #expect(shown.contains { field.text.replacing("\n", with: "") == head + $0 + tail },
+                        "CL \(held) \(letters) \(head)|\(tail): \(field.text)")
             }
         }
     }
@@ -133,13 +136,19 @@ struct TextAfterMarkTests {
     func aWordFinishedMeanwhileStandsOnce(kind: FieldModel.Kind, key: KeyKind) throws {
         for head in Self.heads {
             for tail in Self.tails {
-                let field = try FieldModel(kind, head + tail, at: head.utf16.count, live: false)
-                try field.show("k", "き", "きょう")
-                try field.leaveAndComeBack()
-                try field.press(key, key == .character ? scriptedReply(kind == .safari ? "きょうか" : "か", live: false)
-                    : nil)
-                let next = key == .character ? "か" : ""
-                #expect(field.doc.text == head + "きょう" + next + tail, "\(field.doc.text)")
+                // One write, some, and a word converted, which stays selected:
+                // in Chrome a letter then takes its place, as before.
+                for word in ["う", "きょう", "今日"] where word != "今日" || kind != .chromium || key == .return {
+                    let field = try FieldModel(kind, head + tail, at: head.utf16.count, live: false)
+                    if word == "う" { try field.show(word) } else { try field.show("k", "き", "きょう") }
+                    if word == "今日" { try field.convert(word, selecting: head.utf16.count..<(head.utf16.count + 2)) }
+                    try field.leaveAndComeBack()
+                    let reply = scriptedReply(kind == .safari ? word + "か" : "か", live: false)
+                    try field.press(key, key == .character ? reply : nil)
+                    let next = key == .character ? "か" : ""
+                    #expect(field.doc.text.replacing("\n", with: "") == head + word + next + tail,
+                            "AW \(word) \(head)|\(tail): \(field.doc.text)")
+                }
             }
         }
     }
@@ -148,13 +157,17 @@ struct TextAfterMarkTests {
     @Test(arguments: App.allCases, [KeyKind.character, .return])
     func heldLettersFinishedMeanwhileStandOnce(app: App, key: KeyKind) throws {
         guard app != .textEdit else { return }
-        try each(app) { field, head, tail in
-            field.silent(1000)
-            try field.type("kyou")
-            try field.leaveAndComeBack()
-            try field.press(key, key == .character ? "a" : "")
-            let next = key == .character ? "a" : ""
-            #expect(field.text.replacing("\n", with: "") == head + "kyou" + next + tail, "\(field.text)")
+        try each(app) { _, head, tail in
+            for letters in ["k", "kyou"] {
+                let field = try SlowField(app, text: head, tail: tail)
+                field.silent(1000)
+                try field.type(letters)
+                try field.leaveAndComeBack()
+                try field.press(key, key == .character ? "a" : "")
+                let next = key == .character ? "a" : ""
+                #expect(field.text.replacing("\n", with: "") == head + letters + next + tail,
+                        "HA \(letters) \(head)|\(tail): \(field.text)")
+            }
         }
     }
 
@@ -168,6 +181,24 @@ struct TextAfterMarkTests {
             try field.type("kyou")
             let report = field.doc.underline
             field.doc.mark = nil
+            field.doc.reportedMark = report
+            field.rig.clearLog()
+            try field.wait(9)
+            #expect(field.rig.writes.isEmpty, "\(field.text)")
+        }
+    }
+
+    // The page takes the letters as its text, and only then the copy has them:
+    // a field that withheld the mark once is not believed later.
+    @Test(arguments: ["", "。", "x"])
+    func theTimerNeverWritesOverWhatThePageTook(tail: String) throws {
+        for head in Self.heads {
+            let field = try SlowField(.chrome, text: head, tail: tail)
+            field.silent(6)
+            try field.type("kyou")
+            try field.wait(1)
+            let report = field.doc.underline
+            (field.doc.mark, field.doc.reportedText) = (nil, nil)
             field.doc.reportedMark = report
             field.rig.clearLog()
             try field.wait(9)

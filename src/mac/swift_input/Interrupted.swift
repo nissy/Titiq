@@ -141,7 +141,7 @@ extension HostAdapter {
               capabilities.contains([.selectedRange, .surroundingText]),
               case .value(let selection) = Self.selected(client), current(),
               old.staysProven(actual, selection: selection) else { return nil }
-        let read = Self.readText(client, range: range, text: old.text, knownLength: old.knownLength,
+        let read = Self.readMark(client, range: range, text: old.text, knownLength: old.knownLength,
                                  stable: { current() && Self.selected(client) == .value(selection) && current() })
         guard let text = read.string, text.utf16.elementsEqual(old.text.utf16), current() else { return nil }
         let held = HeldText(range: range, text: old.text, knownLength: old.knownLength)
@@ -187,7 +187,7 @@ extension HostAdapter {
             let text = query.interrupted ? old.original?.text ?? old.text : old.text
             guard let observation = result.observation else { return .unresolved }
             let held = HeldText(range: range, text: old.text, knownLength: old.knownLength, withheld: result.withheld)
-            let named = Self.names(old, client)
+            let named = Self.names(query, client)
             guard current() else { return .unresolved }
             return .commit(text, replacing: named ? range : nil, held: held, observed: observation)
         }

@@ -39,9 +39,13 @@ extension HostAdapter {
     // Whether the write that ends a mark names its place. Where the length is
     // hidden the place may be a copy, and naming it would take the text next to
     // the mark. One the application may have ended is named all the same: over
-    // the word it finished, or else that would stand twice.
-    static func names(_ mark: Mark, _ client: AnyObject) -> Bool {
-        mark.anchoring == .doubted || mark.left || !hidesLength(client)
+    // the word it finished, or else that would stand twice. A doubt alone does
+    // not name a word written once: until then Chrome reports its caret from
+    // the old copy too, and nothing tells that the place is another's.
+    static func names(_ query: RecoveryQuery, _ client: AnyObject) -> Bool {
+        let mark = query.mark
+        return query.namedOnly || mark.left || (mark.anchoring == .doubted && mark.wordStart != .written)
+            || !hidesLength(client)
     }
 
     // Known read limits are useful when an Undo restores a longer reading
