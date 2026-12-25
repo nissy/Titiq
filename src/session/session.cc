@@ -578,11 +578,6 @@ bool IsIncognito(const ImeContext& context) {
                                             context.GetRequest());
 }
 
-bool StartsWithString(absl::string_view text, absl::string_view prefix) {
-  return text.size() >= prefix.size() &&
-         text.substr(0, prefix.size()) == prefix;
-}
-
 // The longest reading and text Zenz checks, by characters (a token is about
 // one character).  The scorer answers for at most 255 tokens of sentence
 // (kMaxZenzTokenInfoTokens with the end), and fits the prompt and the

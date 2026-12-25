@@ -25263,6 +25263,7 @@ TEST_F(SessionTest, ZenzCheckStateByOperationTable) {
       case Op::kSwitchFieldType:
       case Op::kUndo:
         return {"", on_screen, checked};
+      case Op::kCtrlDelete:  // want_for answers it.
       case Op::kCount:
         break;
     }
