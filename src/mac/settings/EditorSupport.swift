@@ -21,6 +21,7 @@ struct EditorSheet: View {
 
 struct EditorFooter: View {
     @Environment(\.dismiss) private var dismiss
+    @State private var place = WindowReader.Holder()
     var canSave = true
     var close: (() -> Void)?
     let save: () -> Bool
@@ -33,21 +34,27 @@ struct EditorFooter: View {
             Spacer()
             Button("キャンセル") { finish() }.keyboardShortcut(.cancelAction)
             Button("決定") {
-                NSApp.keyWindow?.makeFirstResponder(nil)
+                let window = place.view?.window
+                guard finishInput(in: window) else { return }
+                window?.makeFirstResponder(nil)
                 DispatchQueue.main.async { if save() { finish() } }
             }.keyboardShortcut(.defaultAction).disabled(!canSave)
-        }
+        }.background(WindowReader(holder: place))
     }
 }
 
-@discardableResult func editorError(_ message: String, in window: NSWindow? = NSApp.keyWindow) -> Bool {
+@discardableResult func editorError(_ message: String, in window: NSWindow? = NSApp.keyWindow,
+                                    then: @escaping () -> Void = {}) -> Bool {
     let dialog = NSAlert()
     dialog.messageText = message
     dialog.addButton(withTitle: "閉じる")
     if let window {
-        dialog.beginSheetModal(for: window)
+        dialog.beginSheetModal(for: window) { _ in then() }
     } else {
-        DispatchQueue.main.async { dialog.runModal() }
+        DispatchQueue.main.async {
+            dialog.runModal()
+            then()
+        }
     }
     return false
 }

@@ -99,12 +99,17 @@ struct ExternalDictionaryDraft {
 
 struct ExternalPage: View {
     @ObservedObject var store: SettingsStore
-    let close: (() -> Void)?
+    private let save: () -> Bool
+    private let close: (() -> Void)?
     @State private var draft: ExternalDictionaryDraft
     @State private var editing: RuleRow?
     @State private var help = false
-    init(store: SettingsStore, close: (() -> Void)? = nil) {
+    /// A sheet of the settings, which save |store| later.
+    init(store: SettingsStore) { self.init(store: store, save: { true }, close: nil) }
+    /// A window of its own. |save| saves |store|, or shows why it could not and is false.
+    init(store: SettingsStore, save: @escaping () -> Bool, close: (() -> Void)?) {
         self.store = store
+        self.save = save
         self.close = close
         _draft = State(initialValue: ExternalDictionaryDraft(store: store))
     }
@@ -176,7 +181,8 @@ struct ExternalPage: View {
             .foregroundStyle(.secondary)
             .textSelection(.enabled)
             EditorFooter(close: close) {
-                draft.stage(in: store) || editorError("使用する TSV ファイルを追加してください。")
+                guard draft.stage(in: store) else { return editorError("使用する TSV ファイルを追加してください。") }
+                return save()
             }
         }
         .sheet(item: $editing) { row in ExternalEdit(row: row) { draft.edit($0) } }
@@ -184,7 +190,7 @@ struct ExternalPage: View {
     }
 }
 
-private struct ExternalEdit: View {
+struct ExternalEdit: View {
     @State var row: RuleRow
     let save: (RuleRow) -> Void
     var body: some View {
@@ -347,7 +353,6 @@ struct EnglishPage: View {
                 Button("書き出し…") { export() }
             }
             EditorFooter {
-                NSApp.keyWindow?.makeFirstResponder(nil)
                 if let error = draft.stage(in: store) { return editorError(error) }
                 return true
             }
@@ -358,7 +363,7 @@ struct EnglishPage: View {
     }
 }
 
-private struct EnglishEdit: View {
+struct EnglishEdit: View {
     @State var row: EnglishRule
     let save: (EnglishRule) -> Void
     var body: some View {

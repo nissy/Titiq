@@ -22,6 +22,8 @@ enum SettingsApplication {
 final class SettingsDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private(set) var window: NSWindow?
     private(set) var externalWindow: NSWindow?
+    /// The settings a new window edits.
+    var openStore: () -> SettingsStore = { SettingsStore() }
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         let bar = NSMenu()
@@ -61,22 +63,16 @@ final class SettingsDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
             present(externalWindow)
             return
         }
-        let store = SettingsStore()
+        let store = openStore()
         let window = makeWindow("外部辞書の設定", size: NSSize(width: 800, height: 520))
         externalWindow = window
-        window.contentView = NSHostingView(rootView: ExternalPage(store: store, close: { [weak window] in
-            guard let window else { return }
-            if let error = store.saveExternalDictionary() { self.showError(error, in: window) } else { window.close() }
-        }).padding(20))
+        window.contentView = NSHostingView(rootView: ExternalPage(store: store, save: { [weak window] in
+            // The window stays with its edits: they are nowhere else.
+            store.saveExternalDictionary().map { editorError($0, in: window) } ?? true
+        }, close: { [weak window] in window?.close() }).padding(20))
         present(window)
-        if let error = store.error { showError(error, in: window) }
-    }
-
-    private func showError(_ message: String, in window: NSWindow) {
-        let alert = NSAlert()
-        alert.messageText = message
-        alert.addButton(withTitle: "閉じる")
-        alert.beginSheetModal(for: window) { _ in window.close() }
+        // Without the settings there is nothing to edit.
+        if let error = store.error { editorError(error, in: window) { [weak window] in window?.close() } }
     }
 
     private func showSettings() {
@@ -87,7 +83,7 @@ final class SettingsDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate 
         let size = NSSize(width: 900, height: 624)
         let window = makeWindow("Titiq 環境設定", size: size)
         self.window = window
-        let settings = SettingsView(store: SettingsStore(), window: window, close: { [weak window] in
+        let settings = SettingsView(store: openStore(), window: window, close: { [weak window] in
             window?.close()
         })
         window.contentView = NSHostingView(rootView: settings)

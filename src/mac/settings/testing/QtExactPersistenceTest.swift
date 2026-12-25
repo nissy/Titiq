@@ -136,7 +136,12 @@ extension SettingsLifecycleTest {
         let window = try external(delegate)
         try change(window)
         try press(accept ? "決定" : "キャンセル", in: window)
-        if warning { try dismiss("閉じる", sheet: XCTUnwrap(window.attachedSheet)) }
+        if warning {
+            // The window keeps the edits that were not saved (#482).
+            try dismiss("閉じる", sheet: XCTUnwrap(window.attachedSheet))
+            XCTAssertTrue(delegate.externalWindow === window)
+            try press("キャンセル", in: window)
+        }
         XCTAssertNil(delegate.externalWindow)
     }
 
