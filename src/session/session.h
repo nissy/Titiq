@@ -47,6 +47,7 @@
 #include "composer/composer.h"
 #include "composer/table.h"
 #include "engine/engine_interface.h"
+#include "engine/retry_segment.h"
 #include "engine/zenz_rejection_store.h"
 #include "protocol/commands.pb.h"
 #include "protocol/config.pb.h"
@@ -55,10 +56,11 @@
 #include "session/live_conversion_presentation.h"
 #include "session/zenz_context_assembler.h"
 #include "session/zenz_live_corrector.h"
-#include "session/zenz_reading_correction.h"
 #include "session/zenz_prompt_builder.h"
+#include "session/zenz_reading_correction.h"
 #include "session/zenz_verify_fixer.h"
 #include "transliteration/transliteration.h"
+#include "zenz/zenz_token_info.h"
 
 namespace mozc {
 namespace session {
@@ -392,6 +394,10 @@ class Session {
   // The changes Ctrl+Delete put back in this composition: Zenz does not make
   // them again while it is typed on.
   std::vector<engine::ZenzChange> zenz_reverted_changes_;
+  // Zenz's changes the retry key put aside, while a text without them is
+  // shown. Typing on or committing a part keeps them away for the rest of the
+  // composition (zenz_reverted_changes_); nothing is turned down for good.
+  std::vector<engine::ZenzPlacedChange> zenz_fix_put_aside_;
   // The operation being handled came while Zenz's check went on, before its
   // fix was seen (IsZenzFixUnseen() when it came).
   bool zenz_key_fix_unseen_ = false;
@@ -548,6 +554,66 @@ class Session {
     const PendingZenzLiveCorrection* const check = ZenzCheck();
     return check != nullptr && check->space;
   }
+
+  // What Zenz answered of the texts of this reading: the retry key orders its
+  // texts by it without asking again. Neither the prompt nor the text before
+  // the cursor is kept.
+  struct ZenzCheckedTexts {
+    std::string key;
+    bool protected_input = false;
+    // The text (ASCII in half width) and its tokens.
+    std::vector<std::pair<std::string, std::vector<zenz::ZenzTokenInfo>>> texts;
+  };
+  ZenzCheckedTexts zenz_checked_texts_;
+  void KeepZenzCheckedText(absl::string_view text,
+                           const std::vector<zenz::ZenzTokenInfo>& tokens);
+
+  // One round of the retry key: the texts it goes through, in an order set
+  // when it starts, and the state it started from, which it comes back to.
+  // It ends when anything else changes what is shown (EndRetryRoundIfChanged)
+  // or the settings, the protection or the field change.
+  struct RetryRound {
+    struct Text {
+      std::unique_ptr<ImeContext> context;
+      std::optional<ZenzSpaceFix> space_fix;
+      // Zenz's fix is not in it, though it was shown.
+      bool without_fix = false;
+    };
+    struct Original {
+      std::unique_ptr<ImeContext> context;
+      bool live = false;
+      std::string live_key;
+      std::string live_preedit;
+      std::string live_value;
+      commands::Preedit live_preedit_output;
+      std::optional<PendingLiveConversionPresentation> live_presentation;
+      std::optional<ZenzLiveShown> live_fix;
+      std::optional<ZenzSpaceFix> space_fix;
+      std::vector<engine::ZenzPlacedChange> put_aside;
+    };
+    Original original;
+    std::vector<Text> texts;
+    std::vector<engine::ZenzPlacedChange> fix_changes;
+    // The next of `texts` to show; the original is shown at 0.
+    size_t next = 0;
+    bool protected_input = false;
+    // RetryScreen() after the key.
+    std::string screen;
+  };
+  std::unique_ptr<RetryRound> retry_round_;
+
+  bool RetryConversion(commands::Command* command);
+  bool RetrySelection(commands::Command* command);
+  std::unique_ptr<RetryRound> NewRetryRound() const;
+  // Adds the texts made from the conversion on screen, but not `original`.
+  void FillRetryRound(absl::string_view original, RetryRound* round) const;
+  bool ShowNextRetry(commands::Command* command);
+  void RestoreRetryOriginal(const RetryRound::Original& original);
+  bool OutputRetryOriginal(commands::Command* command);
+  void ReplaceContextForRetry(const ImeContext& context);
+  std::string RetryReading() const;
+  std::string RetryScreen() const;
+  void EndRetryRoundIfChanged();
 
   ZenzContextAssembler zenz_context_assembler_;
   std::unique_ptr<ZenzLiveCorrector> zenz_live_corrector_;
@@ -729,6 +795,10 @@ class Session {
   bool ConvertLiveReading(commands::Command* command,
                           const std::string& live_conversion_key,
                           const std::string& live_conversion_preedit);
+  // Makes the converter's conversion the live text.
+  void ShowConversionAsLiveText(commands::Command* command,
+                                const std::string& live_conversion_key,
+                                const std::string& live_conversion_preedit);
   void RefreshPendingConversionForPrivacy();
   // After deletion or cancellation of an obsolete check, edit and commit
   // the held display. Navigation can start a fresh check on the new ranking.
@@ -764,6 +834,8 @@ class Session {
   // segments and candidates works on the checked text.  False when Mozc
   // cannot write the fix (then Mozc's live text, which Zenz checked).
   bool PromoteVisibleZenzFixToConversion();
+  // The same on `context`.
+  bool WriteZenzFix(const ZenzLiveShown& fix, ImeContext* context) const;
   // Opens the list with the text shown chosen: live conversion becomes an
   // ordinary conversion of it (Zenz's fix kept when Mozc can write it).
   bool OpenListOnShownText(commands::Command* command);
@@ -900,8 +972,9 @@ class Session {
   // Selection text and the lookup reading have distinct lifetimes.
   bool LoadReconversionReading(absl::string_view text, std::string original);
   bool PrepareSelectionReading();
-  bool StartReconversion(commands::Command* command);
-  bool ConvertSelection(commands::Command* command, bool use_history);
+  bool StartReconversion(commands::Command* command, bool show_list = true);
+  bool ConvertSelection(commands::Command* command, bool use_history,
+                        bool show_list = true);
   bool StartConversionWithoutHistory(commands::Command* command);
   bool LeaveTheSelectionOnFailedReconversion(commands::Command* command);
   ImeContext::State state_before_reconversion_ = ImeContext::PRECOMPOSITION;
@@ -933,6 +1006,7 @@ class Session {
   // Keeps the changes Ctrl+Delete put back, for the rest of the composition.
   void NoteZenzRevertedChanges(
       const std::vector<engine::ZenzPlacedChange>& changes);
+  void NoteZenzFixPutAside();
   // The text of the conversion on screen, its selected candidates.
   std::string SelectedConversionText() const;
   // Space's conversion shows Zenz's fix as it was made: no list is open and

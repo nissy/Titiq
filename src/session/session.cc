@@ -45,6 +45,7 @@
 #include <variant>
 #include <vector>
 
+#include "absl/container/flat_hash_set.h"
 #include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "absl/random/random.h"
@@ -67,6 +68,7 @@
 #include "engine/engine_converter_interface.h"
 #include "engine/engine_interface.h"
 #include "engine/pinned_candidate_store.h"
+#include "engine/retry_segment.h"
 #include "engine/zenz_rejection_store.h"
 #include "protocol/commands.pb.h"
 #include "protocol/config.pb.h"
@@ -76,6 +78,7 @@
 #include "session/key_event_transformer.h"
 #include "session/keymap.h"
 #include "session/live_conversion_presentation.h"
+#include "session/retry_conversion.h"
 #include "session/vertical_writing_key_transform.h"
 #include "session/zenz_client_context.h"
 #include "session/zenz_client_factory.h"
@@ -1632,6 +1635,13 @@ void Session::BeginInput(commands::Command* command) {
     command->mutable_input()->mutable_context()->set_is_private_input(true);
   }
   settled_zenz_check_output_.reset();
+  if (retry_round_ &&
+      retry_round_->protected_input != input_blocks_persistence_) {
+    retry_round_.reset();
+  }
+  if (zenz_checked_texts_.protected_input != input_blocks_persistence_) {
+    zenz_checked_texts_ = {};
+  }
   // Config and Request arrive separately. Only the effective mode at the
   // next key, command or callback can affect an unseen conversion.
   const bool incognito = IsIncognito(*context_);
@@ -1677,7 +1687,12 @@ void Session::FinishInput(commands::Command* command, InputHandling handling) {
     if (context_->state() == ImeContext::PRECOMPOSITION) {
       zenz_reverted_changes_.clear();
     }
+    if (!(context_->state() &
+          (ImeContext::COMPOSITION | ImeContext::CONVERSION))) {
+      zenz_checked_texts_ = {};
+    }
     if (context_->state() != ImeContext::CONVERSION) {
+      zenz_fix_put_aside_.clear();
       zenz_space_fix_.reset();
       live_conversion_active_ = false;
       // Space with live conversion off waits in the composition.
@@ -1687,6 +1702,7 @@ void Session::FinishInput(commands::Command* command, InputHandling handling) {
       }
     }
   }
+  EndRetryRoundIfChanged();
   if (handling == InputHandling::kKeepShown ||
       handling == InputHandling::kSwitchMode) {
     OutputShownWhileZenzChecks(command);
@@ -2464,6 +2480,9 @@ bool Session::ExecuteCompositionCommand(
     case keymap::CompositionState::CONVERT:
       return Convert(command);
 
+    case keymap::CompositionState::RETRY_CONVERSION:
+      return RetryConversion(command);
+
     case keymap::CompositionState::CONVERT_WITHOUT_HISTORY:
       return ConvertWithoutHistory(command);
 
@@ -2640,6 +2659,9 @@ bool Session::ExecuteConversionCommand(
 
     case keymap::ConversionState::CONVERT_PREV_PAGE:
       return ConvertPrevPage(command);
+
+    case keymap::ConversionState::RETRY_CONVERSION:
+      return RetryConversion(command);
 
     case keymap::ConversionState::PREDICT_AND_CONVERT:
       return PredictAndConvert(command);
@@ -2969,6 +2991,7 @@ struct Session::ConversionBinding {
         // While typing, there is no chosen candidate to delete.
         if (!has_fix) return Action::kEndCheck;
         break;
+      case keymap::ConversionState::RETRY_CONVERSION:
       case keymap::ConversionState::COMMIT_FIRST_SUGGESTION:
       case keymap::ConversionState::BACKSPACE:
       case keymap::ConversionState::INSERT_CHARACTER:
@@ -3049,6 +3072,9 @@ Session::LiveTextUse Session::GetLiveTextUse(
     case keymap::ConversionState::COMMIT_FIRST_SUGGESTION:
       // The result of trying the suggestion determines whether the currently
       // displayed text or its check can be discarded.
+      return LiveTextUse::kPreserve;
+    case keymap::ConversionState::RETRY_CONVERSION:
+      // It compares what is shown before and after the wait.
       return LiveTextUse::kPreserve;
     // Commit all or part of the text shown.
     case keymap::ConversionState::COMMIT:
@@ -3535,12 +3561,18 @@ void Session::SetTable(std::shared_ptr<const composer::Table> table) {
     return;
   }
   ClearUndoContext();
+  retry_round_.reset();
   context_->mutable_composer()->SetTable(std::move(table));
 }
 
 void Session::SetConfig(std::shared_ptr<const config::Config> config) {
   DCHECK(config);
   ClearUndoContext();
+  // A text the retry key put there stays as one chosen from the list does.
+  const bool retried = live_conversion_active_ && retry_round_ != nullptr &&
+                       retry_round_->next > 0;
+  retry_round_.reset();
+  zenz_checked_texts_ = {};
   // Whether live conversion works here is not the user's setting: this client
   // can suppress it, and a caller can supply an unnormalized config. The
   // config stays what the user chose, for whatever shows or saves it.
@@ -3559,7 +3591,12 @@ void Session::SetConfig(std::shared_ptr<const config::Config> config) {
   LiveText shown;
   if (live_changed || correction_changed) {
     shown = ShownLiveConversionText();
-    if (live_conversion_active_ && !live) {
+    if (retried && !live) {
+      ClearZenzLiveCorrectionState();
+      live_conversion_active_ = false;
+      context_->mutable_converter()->SetCandidateListVisible(false);
+      shown = {};
+    } else if (live_conversion_active_ && !live) {
       SetSessionState(ImeContext::COMPOSITION, context_.get());
       context_->mutable_converter()->Cancel();
       ClearLiveConversionState();
@@ -3586,6 +3623,7 @@ void Session::SetConfig(std::shared_ptr<const config::Config> config) {
 void Session::SetRequest(std::shared_ptr<const commands::Request> request) {
   DCHECK(request);
   ClearUndoContext();
+  retry_round_.reset();
   context_->SetRequest(std::move(request));
 }
 
@@ -3629,6 +3667,7 @@ void Session::RefreshPendingConversionForPrivacy() {
 void Session::SetKeyMapManager(
     std::shared_ptr<const mozc::keymap::KeyMapManager> key_map_manager) {
   DCHECK(key_map_manager);
+  retry_round_.reset();
   context_->SetKeyMapManager(key_map_manager);
 }
 
@@ -3750,12 +3789,13 @@ bool Session::PrepareSelectionReading() {
                                  std::string(composer.source_text()));
 }
 
-bool Session::StartReconversion(commands::Command* command) {
+bool Session::StartReconversion(commands::Command* command,
+                                const bool show_list) {
   // Resolve Space synchronously so a failed lookup cannot replace an
   // existing marked selection or show a transient reading.
   if (MaybeStartZenzVerifyOnSpace(
           command, context_->converter().conversion_preferences(),
-          /*show_candidate_window=*/true, /*initial_reconversion=*/true)) {
+          /*show_candidate_window=*/show_list, /*initial_reconversion=*/true)) {
     // FinishZenzVerifyOnSpace() gives the output: the conversion, or the
     // selection left as it is.
     SettleZenzCheck(command);
@@ -3772,7 +3812,7 @@ bool Session::StartReconversion(commands::Command* command) {
   command->mutable_output()->set_consumed(true);
 
   SetSessionState(ImeContext::CONVERSION, context_.get());
-  context_->mutable_converter()->SetCandidateListVisible(true);
+  context_->mutable_converter()->SetCandidateListVisible(show_list);
   Output(command);
   ResumeCommandSequenceAfterReconversion(command);
   return true;
@@ -4218,6 +4258,9 @@ void Session::ClearLiveConversionText() {
 }
 
 void Session::PrepareReadingEdit(ReadingEdit edit) {
+  if (edit == ReadingEdit::kInsert && live_conversion_active_) {
+    NoteZenzFixPutAside();
+  }
   if (held_live_conversion_display_) {
     // The converter has already advanced to a result that was never shown.
     // Only the visible prefix can survive, including when it was empty.
@@ -4444,7 +4487,14 @@ bool Session::ConvertLiveReading(commands::Command* command,
           live_preferences)) {
     return false;
   }
+  ShowConversionAsLiveText(command, live_conversion_key,
+                           live_conversion_preedit);
+  return true;
+}
 
+void Session::ShowConversionAsLiveText(
+    commands::Command* command, const std::string& live_conversion_key,
+    const std::string& live_conversion_preedit) {
   // Live conversion is a temporary view of the same ongoing composition.
   // SetSessionState(CONVERSION) also calls Composer::ResetInputMode(), which
   // marks the next key as a new input. That separates a pending roman suffix
@@ -4483,7 +4533,6 @@ bool Session::ConvertLiveReading(commands::Command* command,
     live_conversion_preedit_output_.Clear();
     live_conversion_value_ = context_->composer().GetStringForSubmission();
   }
-  return true;
 }
 
 bool Session::StartLiveConversion(
@@ -5558,6 +5607,8 @@ bool Session::AdvancePendingZenzLiveCorrection(commands::Command* command) {
           !ExpiredZenzCheckReason(Clock::GetAbslTime()).empty()) {
         pending.verify_fixer->AbortFocus();
       } else {
+        KeepZenzCheckedText(pending.verify_fixer->FocusTarget(),
+                            response->tokens);
         pending.verify_fixer->ScoreFocus(response->tokens);
       }
       return AdvanceZenzVerifyCorrection(command);
@@ -5567,6 +5618,8 @@ bool Session::AdvancePendingZenzLiveCorrection(commands::Command* command) {
       return FinishZenzCheckWithoutFix(command, "socket_verify_unsupported");
     }
     if (response->ok && !response->timeout) {
+      KeepZenzCheckedText(pending.verify_fixer->NextStep().text,
+                          response->tokens);
       pending.verify_fixer->OnVerified(std::move(response->tokens));
     } else {
       pending.verify_fixer->OnVerified(std::nullopt);
@@ -6159,6 +6212,7 @@ bool Session::ShowZenzLiveFix(std::string zenz_value,
   // its prompt and the segments `check` and zenz_segments pointed into. Its
   // generation is not advanced, as no request of it is still out (#338).
   zenz_live_ = std::move(shown);
+  zenz_fix_put_aside_.clear();
   pending_live_conversion_presentation_.reset();
 
   held_live_conversion_display_.reset();
@@ -6231,6 +6285,11 @@ void Session::NoteZenzRevertedChanges(
       zenz_reverted_changes_.push_back(placed.change);
     }
   }
+}
+
+void Session::NoteZenzFixPutAside() {
+  NoteZenzRevertedChanges(zenz_fix_put_aside_);
+  zenz_fix_put_aside_.clear();
 }
 
 std::string Session::SelectedConversionText() const {
@@ -7067,7 +7126,9 @@ bool Session::CommitInternal(commands::Command* command,
 // its own only if Undo restores its reading (CommitStringDirectly).
 bool Session::FinishCommit(commands::Command* command, CommitScope scope,
                            bool trigger_zero_query_suggest) {
-  if (scope != CommitScope::kPrefix || !context_->converter().IsActive()) {
+  if (scope == CommitScope::kPrefix && context_->converter().IsActive()) {
+    NoteZenzFixPutAside();
+  } else {
     SetSessionState(ImeContext::PRECOMPOSITION, context_.get());
     if (trigger_zero_query_suggest) {
       Suggest(command->input());
@@ -7164,18 +7225,22 @@ bool Session::PromoteVisibleZenzFixToConversion() {
   if (fix == nullptr) {
     return false;
   }
+  return WriteZenzFix(*fix, context_.get());
+}
+
+bool Session::WriteZenzFix(const ZenzLiveShown& fix,
+                           ImeContext* context) const {
   SurfacePrefixConstraint constraint;
-  constraint.prefix = fix->value;
+  constraint.prefix = fix.value;
   auto preferences = LiveConversionPreferences();
-  preferences.checked_plan = fix->replay;
+  preferences.checked_plan = fix.replay;
   SurfacePrefixOutcome outcome = SurfacePrefixOutcome::kNotAsked;
   // With the live conversion's preferences: when Mozc cannot write the fix,
   // the converter falls back to the live text Zenz checked, not to another
   // conversion nobody checked.
-  const bool converted =
-      context_->mutable_converter()->ConvertWithSurfacePrefix(
-          context_->composer(), context_->client_context(), preferences,
-          constraint, &outcome);
+  const bool converted = context->mutable_converter()->ConvertWithSurfacePrefix(
+      context->composer(), context->client_context(), preferences, constraint,
+      &outcome);
   ZenzDebugOutput(absl::StrCat(
       "[zenz] fix kept for the conversion applied=",
       ZenzBool(converted && outcome == SurfacePrefixOutcome::kApplied)));
@@ -8311,13 +8376,270 @@ bool Session::Convert(commands::Command* command) {
   return true;
 }
 
-bool Session::ConvertSelection(commands::Command* command, bool use_history) {
+// The retry key (docs/titiq_input.md): another text of the same reading.
+
+bool Session::RetryConversion(commands::Command* command) {
+  command->mutable_output()->set_consumed(true);
+  const auto input_mode = context_->composer().GetInputMode();
+  if (input_mode == transliteration::HALF_ASCII ||
+      input_mode == transliteration::FULL_ASCII ||
+      context_->converter().CheckState(EngineConverterInterface::PREDICTION)) {
+    return DoNothing(command);
+  }
+  if (context_->state() == ImeContext::COMPOSITION) {
+    return context_->composer().editing_selection() ? RetrySelection(command)
+                                                    : Convert(command);
+  }
+  // A text that comes while the key waits is only shown: it is not passed
+  // over before it was seen.
+  if (live_conversion_active_) {
+    const LiveText before = ShownLiveConversionText();
+    const bool held = before.held && ZenzCheck() == nullptr;
+    PrepareLiveText(LiveTextUse::kUseConversion);
+    if (held || ShownLiveConversionText().value != before.value) {
+      return OutputShownLiveConversion(command);
+    }
+  } else if (zenz_key_fix_unseen_) {
+    return DoNothing(command);
+  }
+  if (!retry_round_) {
+    auto round = NewRetryRound();
+    FillRetryRound(live_conversion_active_ ? ShownLiveConversionText().value
+                                           : SelectedConversionText(),
+                   round.get());
+    if (round->texts.empty()) return DoNothing(command);
+    retry_round_ = std::move(round);
+  }
+  return ShowNextRetry(command);
+}
+
+bool Session::RetrySelection(commands::Command* command) {
+  if (retry_round_) return ShowNextRetry(command);
+  auto round = NewRetryRound();
+  const std::string selection = context_->composer().GetStringForPreedit();
+  commands::Command scratch;
+  *scratch.mutable_input() = command->input();
+  ConvertSelection(&scratch, /*use_history=*/true, /*show_list=*/false);
+  if (context_->state() == ImeContext::CONVERSION) {
+    FillRetryRound(selection, round.get());
+    if (SelectedConversionText() != selection) {
+      round->texts.insert(round->texts.begin(),
+                          {std::make_unique<ImeContext>(*context_),
+                           zenz_space_fix_, /*without_fix=*/false});
+      if (round->texts.size() > kMaxRetryTexts) round->texts.pop_back();
+    }
+  }
+  if (round->texts.empty()) {
+    RestoreRetryOriginal(round->original);
+    return OutputRetryOriginal(command);
+  }
+  retry_round_ = std::move(round);
+  return ShowNextRetry(command);
+}
+
+std::unique_ptr<Session::RetryRound> Session::NewRetryRound() const {
+  auto round = std::make_unique<RetryRound>();
+  round->protected_input = input_blocks_persistence_;
+  RetryRound::Original& original = round->original;
+  original.context = std::make_unique<ImeContext>(*context_);
+  original.live = live_conversion_active_;
+  original.live_key = live_conversion_key_;
+  original.live_preedit = live_conversion_preedit_;
+  original.live_value = live_conversion_value_;
+  original.live_preedit_output = live_conversion_preedit_output_;
+  original.live_presentation = pending_live_conversion_presentation_;
+  if (const auto* const fix = std::get_if<ZenzLiveShown>(&zenz_live_)) {
+    original.live_fix = *fix;
+  }
+  original.space_fix = zenz_space_fix_;
+  original.put_aside = zenz_fix_put_aside_;
+  return round;
+}
+
+void Session::FillRetryRound(const absl::string_view original,
+                             RetryRound* const round) const {
+  absl::flat_hash_set<std::string> seen{std::string(original)};
+  const auto add = [&](std::unique_ptr<ImeContext> context,
+                       std::optional<ZenzSpaceFix> space_fix,
+                       const bool without_fix) {
+    std::string text = RetryText(context->converter().GetRetrySegments());
+    if (text.empty() || !seen.insert(std::move(text)).second) return;
+    round->texts.push_back(
+        {std::move(context), std::move(space_fix), without_fix});
+  };
+
+  // Where Zenz's fix is shown, the text before it comes first. The others
+  // are made from the fix, or from that text when Mozc cannot write the fix.
+  auto base = std::make_unique<ImeContext>(*context_);
+  bool without_fix = false;
+  if (const ZenzLiveShown* const fix = VisibleZenzFix()) {
+    round->fix_changes = fix->mozc.changes;
+    add(std::make_unique<ImeContext>(*context_), std::nullopt,
+        /*without_fix=*/true);
+    if (!WriteZenzFix(*fix, base.get()) ||
+        RetryText(base->converter().GetRetrySegments()) != fix->value) {
+      base = std::make_unique<ImeContext>(*context_);
+      without_fix = true;
+    }
+  } else if (IsZenzSpaceFixShown()) {
+    round->fix_changes = zenz_space_fix_->mozc.changes;
+    auto before = std::make_unique<ImeContext>(*context_);
+    if (before->mutable_converter()->Convert(before->composer(),
+                                             before->client_context(),
+                                             zenz_space_fix_->preferences)) {
+      add(std::move(before), std::nullopt, /*without_fix=*/true);
+    }
+  }
+
+  const std::vector<engine::RetrySegment> segments =
+      base->converter().GetRetrySegments();
+  const std::string text =
+      japanese::FullWidthAsciiToHalfWidthAscii(RetryText(segments));
+  const std::vector<zenz::ZenzTokenInfo>* tokens = nullptr;
+  if (zenz_checked_texts_.key == RetryReading()) {
+    for (const auto& [checked, info] : zenz_checked_texts_.texts) {
+      if (checked == text) tokens = &info;
+    }
+  }
+  for (const RetryProposal& proposal : ProposeRetries(segments, tokens)) {
+    if (round->texts.size() >= kMaxRetryTexts) break;
+    auto context = std::make_unique<ImeContext>(*base);
+    // What the converter shows then can differ (the width of a number that
+    // follows another): only the text proposed is shown.
+    if (context->mutable_converter()->ReplaceForRetry(proposal.changes) &&
+        RetryText(context->converter().GetRetrySegments()) == proposal.text) {
+      add(std::move(context), zenz_space_fix_, without_fix);
+    }
+  }
+}
+
+std::string Session::RetryReading() const {
+  return live_conversion_active_ ? live_conversion_key_
+                                 : context_->composer().GetQueryForConversion();
+}
+
+void Session::KeepZenzCheckedText(
+    const absl::string_view text,
+    const std::vector<zenz::ZenzTokenInfo>& tokens) {
+  if (tokens.empty() || ZenzCheck() == nullptr) return;
+  if (zenz_checked_texts_.key != ZenzCheck()->key) {
+    zenz_checked_texts_ = {.key = ZenzCheck()->key,
+                           .protected_input = input_blocks_persistence_};
+  }
+  auto& texts = zenz_checked_texts_.texts;
+  std::string folded = japanese::FullWidthAsciiToHalfWidthAscii(text);
+  std::erase_if(texts,
+                [&](const auto& entry) { return entry.first == folded; });
+  constexpr size_t kMaxCheckedTexts = 6;
+  if (texts.size() >= kMaxCheckedTexts) texts.erase(texts.begin());
+  texts.emplace_back(std::move(folded), tokens);
+}
+
+bool Session::ShowNextRetry(commands::Command* command) {
+  RetryRound& round = *retry_round_;
+  if (round.next == round.texts.size()) {
+    round.next = 0;
+    RestoreRetryOriginal(round.original);
+    OutputRetryOriginal(command);
+  } else {
+    const RetryRound::Text& text = round.texts[round.next++];
+    ClearZenzLiveCorrectionState();
+    pending_live_conversion_presentation_.reset();
+    zenz_space_fix_ = text.space_fix;
+    zenz_fix_put_aside_ =
+        text.without_fix ? round.fix_changes : round.original.put_aside;
+    ReplaceContextForRetry(*text.context);
+    if (round.original.live) {
+      // As after Space, the syllable has ended: a vowel typed next does not
+      // turn the ん shown into another kana.
+      if (auto resolved = ResolveLoneTrailingN(context_->composer(),
+                                               /*after_conversion=*/true)) {
+        *context_->mutable_composer() = *std::move(resolved);
+      }
+      commands::Command scratch;
+      ShowConversionAsLiveText(&scratch, round.original.live_key,
+                               context_->composer().GetStringForPreedit());
+      OutputShownLiveConversion(command);
+    } else {
+      context_->mutable_converter()->SetCandidateListVisible(false);
+      Output(command);
+    }
+  }
+  round.screen = RetryScreen();
+  return true;
+}
+
+void Session::RestoreRetryOriginal(const RetryRound::Original& original) {
+  ClearZenzLiveCorrectionState();
+  ReplaceContextForRetry(*original.context);
+  live_conversion_active_ = original.live;
+  live_conversion_key_ = original.live_key;
+  live_conversion_preedit_ = original.live_preedit;
+  live_conversion_value_ = original.live_value;
+  live_conversion_preedit_output_ = original.live_preedit_output;
+  pending_live_conversion_presentation_ = original.live_presentation;
+  if (original.live_fix) zenz_live_ = *original.live_fix;
+  zenz_space_fix_ = original.space_fix;
+  zenz_fix_put_aside_ = original.put_aside;
+  if (!original.live && context_->state() == ImeContext::CONVERSION) {
+    context_->mutable_converter()->SetCandidateListVisible(false);
+  }
+}
+
+bool Session::OutputRetryOriginal(commands::Command* command) {
+  command->mutable_output()->set_consumed(true);
+  if (live_conversion_active_) return OutputShownLiveConversion(command);
+  if (context_->state() == ImeContext::COMPOSITION) {
+    OutputComposition(command);
+  } else {
+    Output(command);
+  }
+  return true;
+}
+
+void Session::ReplaceContextForRetry(const ImeContext& context) {
+  auto next = std::make_unique<ImeContext>(context);
+  // Of the client and the clock, not of the text.
+  next->set_last_command_time(context_->last_command_time());
+  *next->mutable_client_capability() = context_->client_capability();
+  context_ = std::move(next);
+}
+
+std::string Session::RetryScreen() const {
+  const composer::Composer& composer = context_->composer();
+  std::string screen = absl::StrCat(
+      context_->state(), "\n", live_conversion_active_, "\n",
+      composer.GetQueryForConversion(), "\n", composer.GetStringForPreedit(),
+      "\n", composer.GetCursor(), "\n", composer.GetInputMode(), "\n",
+      composer.source_text(), "\n",
+      context_->client_context().input_field_type(), "\n",
+      context_->converter().CheckState(EngineConverterInterface::PREDICTION),
+      context_->converter().IsCandidateListVisible(), "\n",
+      ShownLiveConversionText().value, "\n");
+  if (const ZenzLiveShown* const fix = VisibleZenzFix()) {
+    absl::StrAppend(&screen, fix->kept_by_convert_next);
+  }
+  for (const auto& segment : context_->converter().GetRetrySegments()) {
+    absl::StrAppend(&screen, "\n", segment.key, "\t", segment.value, "\t",
+                    segment.span, segment.fixed, segment.focused);
+  }
+  return screen;
+}
+
+void Session::EndRetryRoundIfChanged() {
+  if (retry_round_ && retry_round_->screen != RetryScreen()) {
+    retry_round_.reset();
+  }
+}
+
+bool Session::ConvertSelection(commands::Command* command,
+                               const bool use_history, const bool show_list) {
   // The app already marked the selection. Commit a change of representation
   // only once conversion has succeeded, preserving the cursor on failure.
   composer::Composer selection = context_->composer();
   if (PrepareSelectionReading()) {
     if (use_history) {
-      StartReconversion(command);
+      StartReconversion(command, show_list);
     } else {
       StartConversionWithoutHistory(command);
     }

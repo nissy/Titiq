@@ -18,6 +18,7 @@ Composition	Ctrl Left	MoveCursorToBeginning
 Composition	Ctrl m	Commit
 Composition	Ctrl Right	MoveCursorToEnd
 Composition	Ctrl s	MoveCursorLeft
+Composition	Ctrl t	RetryConversion
 Composition	Delete	Delete
 Composition	Eisu	ToggleAlphanumericMode
 Composition	End	MoveCursorToEnd
@@ -77,6 +78,7 @@ Conversion	Ctrl q	SegmentWidthShrink
 Conversion	Ctrl r	ConvertPrevPage
 Conversion	Ctrl Right	SegmentFocusLast
 Conversion	Ctrl s	SegmentFocusLeft
+Conversion	Ctrl t	RetryConversion
 Conversion	Ctrl v	ConvertNextPage
 Conversion	Ctrl w	SegmentWidthExpand
 Conversion	Ctrl x	ConvertNext

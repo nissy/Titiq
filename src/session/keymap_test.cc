@@ -443,6 +443,32 @@ TEST_F(KeyMapTest, BuiltinKeymapsRevertZenzFixWithCtrlDelete) {
   }
 }
 
+// Ctrl T: another text, in the keymaps of the Mac. MS-IME has its own.
+TEST_F(KeyMapTest, BuiltinKeymapsRetryWithCtrlT) {
+  commands::KeyEvent ctrl_t;
+  ASSERT_TRUE(KeyParser::ParseKey("Ctrl t", &ctrl_t));
+  for (const config::Config::SessionKeymap kind :
+       {config::Config::ATOK, config::Config::MSIME, config::Config::KOTOERI,
+        config::Config::MOBILE, config::Config::CHROMEOS,
+        config::Config::MACOS}) {
+    SCOPED_TRACE(config::Config::SessionKeymap_Name(kind));
+    const bool retry = kind == config::Config::ATOK ||
+                       kind == config::Config::KOTOERI ||
+                       kind == config::Config::MACOS;
+    KeyMapManager manager(GetDefaultConfig(kind));
+    CommandSequence commands;
+    for (const bool found :
+         {manager.GetCommandSequenceComposition(ctrl_t, &commands) &&
+              commands.front() == "RetryConversion",
+          manager.GetCommandSequenceConversion(ctrl_t, &commands) &&
+              commands.front() == "RetryConversion"}) {
+      EXPECT_EQ(found, retry);
+    }
+    PrecompositionState::Commands none;
+    EXPECT_FALSE(retry && manager.GetCommandPrecomposition(ctrl_t, &none));
+  }
+}
+
 TEST_F(KeyMapTest, RevertZenzToMozcMustBeStandalone) {
   KeyMapManager manager;
   KeyMapManagerTestPeer peer(manager);

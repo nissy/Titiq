@@ -127,6 +127,7 @@ struct CompositionState {
     COMMIT_FIRST_SUGGESTION,  // ATOK's Shift-Enter style
     CONVERT,                  // Move to Conversion status.
     CONVERT_WITHOUT_HISTORY,  // Move to Conversion status.
+    RETRY_CONVERSION,         // As CONVERT; then another text.
     PREDICT_AND_CONVERT,
     // Switching to ConversionState
     CONVERT_TO_HIRAGANA,       // F6
@@ -179,6 +180,7 @@ struct ConversionState {
     CONVERT_PREV,
     CONVERT_NEXT_PAGE,
     CONVERT_PREV_PAGE,
+    RETRY_CONVERSION,  // Another text of the same reading.
     PREDICT_AND_CONVERT,
     COMMIT,          // Move to Precomposition status.
     COMMIT_SEGMENT,  // Down on the ATOK style.
