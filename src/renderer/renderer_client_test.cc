@@ -820,6 +820,78 @@ TEST_F(RendererClientTest,
   Close(std::move(field));
 }
 
+TEST_F(RendererClientTest, DisplayAfterOneLostAtTheStartRequestsAtOnce) {
+  auto field = NewField();
+  world_.ends_on_displays = true;
+  field->ExecCommand(Show("1"));
+  // It has answered and ended on the display. The watch has not seen that yet.
+  Wait(absl::Milliseconds(100));
+  EXPECT_EQ(world_.requests(), 1);
+  EXPECT_EQ(world_.noop_pids.size(), 1);
+  EXPECT_EQ(world_.watches(), 1);
+  world_.ends_on_displays = false;
+  field->ExecCommand(Show("2"));
+  EXPECT_EQ(world_.requests(), 2);
+  Wait(absl::Seconds(1));
+  EXPECT_EQ(world_.received(), Labels({"2"}));
+  Close(std::move(field));
+}
+
+TEST_F(RendererClientTest, TypingToARendererThatEndsOnEveryDisplayIsLimited) {
+  world_.on_request = OnRequest::kThrottle;
+  world_.ends_on_displays = true;
+  auto field = NewField();
+  for (int i = 0; i < 4 * 60; ++i) {
+    field->ExecCommand(Show("1"));
+    Wait(absl::Seconds(1));
+  }
+  EXPECT_EQ(world_.requests(), 5);
+  EXPECT_EQ(world_.received(), Labels());
+  // It is not given up.
+  world_.ends_on_displays = false;
+  Wait(absl::Minutes(5));
+  field->ExecCommand(Show("2"));
+  Wait(absl::Seconds(1));
+  EXPECT_EQ(world_.requests(), 6);
+  EXPECT_EQ(world_.screen(), "2");
+  Close(std::move(field));
+}
+
+TEST_F(RendererClientTest, RefusalAfterAnEarlyEndIsASecondFailure) {
+  auto field = NewField();
+  int requests = 0;
+  for (int i = 0; i < 2; ++i) {
+    world_.on_request = OnRequest::kStart;
+    field->ExecCommand(Show("1"));
+    EXPECT_EQ(world_.requests(), ++requests);
+    Wait(absl::Seconds(1));
+    EXPECT_EQ(world_.screen(), "1");
+    world_.Die();
+    world_.on_request = OnRequest::kRefuse;
+    field->ExecCommand(Show("2"));
+    EXPECT_EQ(world_.requests(), ++requests);
+    // The interval starts over at the refusal.
+    Wait(absl::Seconds(29));
+    field->ExecCommand(Show("3"));
+    EXPECT_EQ(world_.requests(), requests);
+    Wait(absl::Seconds(1));
+  }
+  world_.on_request = OnRequest::kStart;
+  field->ExecCommand(Show("4"));
+  EXPECT_EQ(world_.requests(), ++requests);
+  Wait(absl::Seconds(1));
+  world_.Die();
+  // The fifth failure.
+  field->ExecCommand(Show("5"));
+  Wait(absl::Seconds(298));
+  field->ExecCommand(Show("6"));
+  EXPECT_EQ(world_.requests(), requests);
+  Wait(absl::Seconds(1));
+  field->ExecCommand(Show("7"));
+  EXPECT_EQ(world_.requests(), requests + 1);
+  Close(std::move(field));
+}
+
 TEST_F(RendererClientTest, RendererThatKeepsEndingIsRequestedLessOften) {
   world_.on_request = OnRequest::kThrottle;
   auto field = NewField();
@@ -987,6 +1059,45 @@ TEST_F(RendererClientTest, ThrottledStartAfterAHideShowsNothing) {
     world_.Die();
     Wait(absl::Minutes(1));
   }
+}
+
+TEST_F(RendererClientTest, ThrottledStartShowsTheFieldMovedTo) {
+  world_.on_request = OnRequest::kThrottle;
+  auto a = NewField();
+  auto b = NewField();
+  a->ExecCommand(Show("1"));
+  Wait(absl::Seconds(3));
+  world_.Die();
+  a->ExecCommand(Show("a"));
+  Wait(absl::Seconds(2));
+  b->Activate();
+  b->ExecCommand(Show("b"));
+  EXPECT_TRUE(a->ExecCommand(Hide()));
+  Close(std::move(a));
+  Wait(absl::Seconds(20));
+  EXPECT_EQ(world_.received(), Labels({"1", "b"}));
+  EXPECT_EQ(world_.screen(), "b");
+  EXPECT_EQ(world_.requests(), 2);
+  Close(std::move(b));
+}
+
+TEST_F(RendererClientTest, ThrottledStartHidesADisplayThatArrivesLate) {
+  world_.on_request = OnRequest::kThrottle;
+  auto field = NewField();
+  field->ExecCommand(Show("1"));
+  Wait(absl::Seconds(3));
+  // The next process will draw it, and nobody can tell yet.
+  world_.DieOnNextDisplay();
+  field->ExecCommand(Show("2"));
+  Wait(absl::Seconds(2));
+  EXPECT_EQ(world_.requests(), 2);
+  EXPECT_FALSE(field->ExecCommand(Hide()));
+  Close(std::move(field));
+  Wait(absl::Seconds(20));
+  EXPECT_EQ(world_.received(), Labels({"1", "2", "-"}));
+  EXPECT_EQ(world_.screen(), "");
+  EXPECT_EQ(world_.requests(), 2);
+  EXPECT_EQ(world_.watches(), 0);
 }
 
 TEST_F(RendererClientTest, WallClockDoesNotMatter) {

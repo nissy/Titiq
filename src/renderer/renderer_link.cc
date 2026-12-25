@@ -153,8 +153,10 @@ bool RendererLink::Update(FieldId field, const RendererCommand& command) {
 }
 
 bool RendererLink::Show(const RendererCommand& command) {
-  // While watching, a start that is on its way needs no look.
-  if (watching_ && (request_due_ || asked_ || ending_ != 0)) {
+  // While watching, a start that is on its way needs no look. Once it has
+  // answered, it is not on its way any more, and may have ended since.
+  const bool starting = asked_ && answered_pid_ == 0;
+  if (watching_ && (request_due_ || starting || ending_ != 0)) {
     want_ = command;
     return true;
   }
