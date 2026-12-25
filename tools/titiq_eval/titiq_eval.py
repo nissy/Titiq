@@ -712,26 +712,38 @@ def compare(items, base, cand, accepted):
   return rows
 
 
+def breaks(rows):
+  """Splits the unaccepted breaks by how they count: (blocking, held-out, other).
+
+  Each break counts by itself. A fix elsewhere never makes up for it.
+  """
+  blocking, heldout, other = [], [], []
+  for r in rows:
+    if r['kind'] != 'broken':
+      continue
+    if r['suite'] == 'scenarios' or r['source'] in BLOCKING_SOURCES:
+      blocking.append(r)
+    elif r['source'] == HELDOUT:
+      heldout.append(r)
+    else:
+      other.append(r)
+  return blocking, heldout, other
+
+
 def verdict(rows):
-  blocking = [r for r in rows if r['kind'] == 'broken' and
-              (r['suite'] == 'scenarios' or r['source'] in BLOCKING_SOURCES)]
-  heldout = [r for r in rows if r['source'] == HELDOUT]
-  heldout_net = (sum(r['kind'] == 'fixed' for r in heldout) -
-                 sum(r['kind'] == 'broken' for r in heldout))
-  review = [r for r in rows if r['kind'] == 'broken' and r not in blocking and
-            r['source'] != HELDOUT]
+  blocking, heldout, other = breaks(rows)
   reasons = []
   if blocking:
     reasons.append(f'{len(blocking)} break(s) of the regression set, Titiq\'s own '
                    'misconversions or the scenarios')
-  if heldout_net < 0:
-    reasons.append(f'the held-out set got worse by {-heldout_net}')
+  if heldout:
+    reasons.append(f'{len(heldout)} break(s) of the held-out set (items not shown)')
   if reasons:
     return 'HOLD', reasons
-  if review:
-    return 'REVIEW', [f'{len(review)} other break(s) to read one by one']
+  if other:
+    return 'REVIEW', [f'{len(other)} other break(s) to read one by one']
   if any(r['kind'] == 'fixed' for r in rows):
-    return 'ADOPT', ['fixes only, nothing broken']
+    return 'ADOPT', ['fixes only, no unaccepted break']
   return 'NO CHANGE', ['no unaccepted regression or fix; check output differences below']
 
 
@@ -879,17 +891,16 @@ def report(args):
       f'{sum(r["kind"] == "broken" for r in heldout)} broken, '
       f'{sum(r["kind"] == "changed" for r in heldout)} changed (items not shown)')
     w('')
+  blocking, _, other = breaks(rows)
   sections = [
-      ('Blocking breaks', lambda r: r['kind'] == 'broken' and
-       (r['suite'] == 'scenarios' or r['source'] in BLOCKING_SOURCES)),
-      ('Other breaks', lambda r: r['kind'] == 'broken' and r['suite'] != 'scenarios' and
-       r['source'] not in BLOCKING_SOURCES | {HELDOUT}),
-      ('Accepted breaks (accepted.tsv)', lambda r: r['kind'] == 'accepted'),
-      ('Fixed', lambda r: r['kind'] == 'fixed' and r['source'] != HELDOUT),
-      ('Output changed, result the same', lambda r: r['kind'] == 'changed' and r['source'] != HELDOUT),
+      ('Blocking breaks', blocking),
+      ('Other breaks', other),
+      ('Accepted breaks (accepted.tsv)', [r for r in rows if r['kind'] == 'accepted']),
+      ('Fixed', [r for r in rows if r['kind'] == 'fixed' and r['source'] != HELDOUT]),
+      ('Output changed, result the same',
+       [r for r in rows if r['kind'] == 'changed' and r['source'] != HELDOUT]),
   ]
-  for title, keep in sections:
-    chosen = [r for r in rows if keep(r)]
+  for title, chosen in sections:
     if not chosen:
       continue
     w(f'{title} ({len(chosen)})')

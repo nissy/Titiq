@@ -244,17 +244,19 @@ and, when enabled, `typed_zenz/stdout.json` under `results/`.
   See [conversion quality](titiq_quality.md#変換品質).
 
 - **HOLD** means an unaccepted regression in `regression.tsv`,
-  `titiq.tsv` or a scenario, or a net loss on the held-out set.
+  `titiq.tsv`, a scenario or the held-out set.
 - **REVIEW** flags other unaccepted regressions outside the held-out set
   when no HOLD condition applies. Read them one by one.
 - **ADOPT** means the comparison found a fix and no HOLD or REVIEW condition.
 - **NO CHANGE** means none of the other verdicts applied. Two accepted
   spellings can differ even when both pass. Check the differences in the report.
 
-Check the `Held-out` counts even on ADOPT. One fix and one break can
-cancel out in the net score. The current reason can say `nothing broken`
-in that case ([#433](https://github.com/nissy/Titiq/issues/433)).
-Only counts are reported for this set.
+Every break counts by itself: fixes never make up for one, in any set.
+Only counts are reported for the held-out set (`Held-out`), so its breaks
+hold the change instead of asking for a review of each. Reports made before
+[#433](https://github.com/nissy/Titiq/issues/433) judged that set by fixes
+minus breaks and could say ADOPT with `nothing broken` despite a break:
+check their `Held-out` counts.
 
 ### Reading exit statuses
 

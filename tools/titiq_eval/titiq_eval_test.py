@@ -268,6 +268,35 @@ class ScenarioCoverageTest(unittest.TestCase):
     self.assertEqual(m.verdict(rows)[0], 'NO CHANGE')
     self.assertEqual(rows[0]['kind'], 'changed')
 
+  def heldout_report(self, changes):
+    """Reports held-out items given as (right in base, right in candidate)."""
+    items = [item(m.HELDOUT, f'ひみつ{n}', f'秘密{n}') for n in range(len(changes))]
+    results = [{'scenarios': {'session|a': {'ok': True, 'actual': 'PASS'}},
+                'typed': {i['id']: {'ok': pair[side], 'actual': f'{i["key"]}{pair[side]}'}
+                          for i, pair in zip(items, changes)}}
+               for side in (0, 1)]
+    scope = {'zenz': False, 'editor': False}
+    with mock.patch.object(m, 'load_items', return_value=items), \
+         mock.patch.object(m, 'load_revision', side_effect=[(r, scope) for r in results]):
+      code = m.report(self.args)
+    return code, self.args.out.read_text()
+
+  def test_report_tells_heldout_breaks_that_fixes_offset(self):
+    # The verdict, the counts and the exit agree, and no held-out text shows.
+    fixed, broken = (False, True), (True, False)
+    for changes, code, decision, counts in [
+        ([fixed, broken], 1, 'HOLD', '1 fixed, 1 broken'),
+        ([fixed, fixed, broken], 1, 'HOLD', '2 fixed, 1 broken'),
+        ([broken], 1, 'HOLD', '0 fixed, 1 broken'),
+        ([fixed], 0, 'ADOPT', '1 fixed, 0 broken')]:
+      with self.subTest(counts=counts):
+        got, report = self.heldout_report(changes)
+        self.assertEqual(got, code)
+        self.assertIn(f'VERDICT {decision}: ', report)
+        self.assertIn(f'Held-out: {counts}, 0 changed (items not shown)', report)
+        self.assertNotIn('nothing broken', report)
+        self.assertNotRegex(report, 'ひみつ|秘密')
+
   def test_different_scope_or_missing_evidence_cannot_pass(self):
     self.measure(self.args.base)
     self.measure(self.args.candidate, editor='PASS a\n', zenz='runtime')
@@ -451,10 +480,30 @@ class VerdictTest(unittest.TestCase):
                      {'oss': False, 'regression': True, 'titiq_heldout': True})
     self.assertEqual(m.verdict(rows)[0], 'REVIEW')
 
-  def test_heldout_counts_only_as_a_whole(self):
-    rows = self.rows({'oss': False, 'regression': True, 'titiq_heldout': True},
-                     {'oss': True, 'regression': True, 'titiq_heldout': False})
+  def test_fixes_never_make_up_for_a_heldout_break(self):
+    # (fixed, broken) held-out items, with a fix elsewhere (#433).
+    for fixed, broken, decision in [(0, 1, 'HOLD'), (1, 1, 'HOLD'), (3, 3, 'HOLD'),
+                                    (3, 1, 'HOLD'), (1, 3, 'HOLD'), (2, 0, 'ADOPT'),
+                                    (0, 0, 'ADOPT')]:
+      with self.subTest(fixed=fixed, broken=broken):
+        rows = [{'suite': 'typed', 'source': m.HELDOUT, 'kind': kind}
+                for kind in ['fixed'] * fixed + ['broken'] * broken + ['changed']]
+        rows.append({'suite': 'typed', 'source': 'oss', 'kind': 'fixed'})
+        got, reasons = m.verdict(rows)
+        self.assertEqual(got, decision)
+        if broken:
+          self.assertEqual(reasons, [f'{broken} break(s) of the held-out set (items not shown)'])
+
+  def test_heldout_break_holds_even_where_others_ask_for_review(self):
+    rows = self.rows({'oss': True, 'regression': True, 'titiq_heldout': True},
+                     {'oss': False, 'regression': True, 'titiq_heldout': False})
     self.assertEqual(m.verdict(rows)[0], 'HOLD')
+
+  def test_accepted_break_is_not_called_nothing_broken(self):
+    rows = self.rows({'oss': False, 'regression': True, 'titiq_heldout': True},
+                     {'oss': True, 'regression': False, 'titiq_heldout': True},
+                     {('よみ', '読み'): ('c', 'reason')})
+    self.assertEqual(m.verdict(rows), ('ADOPT', ['fixes only, no unaccepted break']))
 
   def test_fixes_only(self):
     rows = self.rows({'oss': False, 'regression': True, 'titiq_heldout': True},
