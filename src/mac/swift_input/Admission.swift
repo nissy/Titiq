@@ -36,6 +36,7 @@ extension Core.Reduction {
     }
 
     private func admits(_ input: Input, _ target: Owner) -> Bool {
+        if core.settingsUnread { return admitsUnread(input, target) }
         let owned = core.active && core.owner == target, free = owned && !admission.busy
         let prepared = free && !admission.preparingField
         switch input.admission {
@@ -47,6 +48,18 @@ extension Core.Reduction {
         case .idleOwner: return prepared && core.phase.isIdle
         case .toolResult(let applies): return applies && prepared && !core.hasRemainder && !core.phase.isRecovering
         case .submission: return core.owner == target && !admission.preparingField && !core.hasRemainder
+        }
+    }
+
+    // The settings are unread: only a key that finds a mark begins, and a
+    // click, which makes its place doubtful (#478).
+    private func admitsUnread(_ input: Input, _ target: Owner) -> Bool {
+        guard core.active, core.owner == target, !admission.preparingField else { return false }
+        switch input {
+        case .click: return true
+        case .key(.unmapped), .key(.kana): return false
+        case .key: return core.phase.mark != nil
+        case .modifier, .mode, .submit, .cursor, .reedit, .toolResult, .registerWord: return false
         }
     }
 
@@ -125,6 +138,10 @@ extension Core.Reduction {
             return .idle
         }
         let before = admission
+        if core.settingsUnread, before.ready {
+            anchorClick()
+            return .idle
+        }
         switch before.click {
         case .anchor:
             anchorClick()
@@ -152,6 +169,8 @@ extension Core.Reduction {
         if key != .kana && key != .eisu && !modifier { core.cancelTap() }
         if admission.busy, let answer = overtake(target, key, now, trigger, modifier: modifier) { return answer }
         let context = start(target, trigger, now)
+        // Eisu is the application's there, whatever becomes of the word.
+        if core.settingsUnread && key == .eisu { context.disposition = .passThrough }
         if key == .unmapped && !core.hasRemainder { return core.delegate(context) }
         return core.observe(context)
     }
@@ -170,7 +189,7 @@ extension Core.Reduction {
         }
         let unwritten = admission.unwritten(key)
         if case .commits = unwritten { return .finish(.consumed) }
-        let next = beginReplacement()
+        let next = beginReplacement(byKey: true)
         return replace(unwritten, next, target, trigger, now)
     }
 

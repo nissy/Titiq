@@ -33,6 +33,12 @@ final class Core {
     var owner: Owner? { session.owner }
     var active: Bool { session.active }
     var capabilities: FieldCapabilities { session.capabilities }
+    var settingsUnread: Bool { session.settingsUnread }
+    // The session was to drop its reading, and was not told: in a field whose
+    // settings are unread nothing is sent. One for the input, as its session
+    // is, whichever field it holds; paid only by the answer to a reset (#478).
+    private(set) var owesReset = false
+    func oweReset() { owesReset = true }
     func interruptedMark(_ field: FieldID) -> Mark? { session.interruptedMark(field) }
     private let state: EditState
     let modes: ModeRecord
@@ -406,7 +412,7 @@ final class Core {
     private func leaveOwner(_ departure: EditState.Departure = .left) -> Bool {
         let detach = state.stage.needsResetOnDeparture(facts) || hasRemainder
         // Never hand an old key to the application in a different field.
-        retire(answer: state.stage.context?.disposition ?? .consumed)
+        retire(answer: .decided(state.stage.context?.disposition ?? .consumed))
         adopt(departure)
         // A list authorizes actions only within its activation (#238).
         candidates.leave()
@@ -417,7 +423,7 @@ final class Core {
     // stage offered (EditStage.repeatActivation), goes back to recovery.
     private func revokePreview(_ offered: Mark) {
         var mark = offered
-        retire(answer: .consumed)
+        retire(answer: .decided(.consumed))
         mark.anchored = true
         enterRecovery(mark)
         state.renewEvidence()
@@ -427,12 +433,13 @@ final class Core {
     // Only a second user edit can replace a live query. The stage decides
     // what the replacement owes the server and whether the operation retires
     // (EditStage.replacement); the ledger and the evidence change here (#360).
-    private func beginReplacement() -> Replacement {
+    private func beginReplacement(byKey: Bool = false) -> Replacement {
         switch state.stage.replacement(facts) {
         case .decline: return .decline
         case .keep: return .proceed
         case .retire(let obligation):
-            retire(answer: state.stage.retiredAnswer(facts))
+            let goesOn = byKey && goesOnOvertaken(state.stage.context)
+            retire(answer: goesOn ? .unlessMarked : .decided(state.stage.retiredAnswer(facts)))
             adopt(.none)
             return obligation.replacement
         }
@@ -475,6 +482,7 @@ final class Core {
     // may have left our last commit, though. Return false to prepare again.
     // The stage decides what the repeat means (EditStage.repeatActivation).
     private func repeatActivation() -> Bool {
+        if settingsUnread, state.stage.context == nil { return false }
         switch state.stage.repeatActivation {
         case .prepareAgain: return false
         case .revoke(let offered): revokePreview(offered)
@@ -597,7 +605,7 @@ final class Core {
 private extension Core {
     // The retired operation keeps its outstanding completion, key answer
     // and word registration.
-    func retire(answer: Disposition) {
+    func retire(answer: ExecutionLedger.Answer) {
         guard let context = state.stage.context, let completion = state.stage.completion else { return }
         // Nothing reserved runs inside the older call this leaves (#371).
         if state.stage.blocksServer { reservations.clear() }
@@ -619,7 +627,7 @@ private extension Core {
     // An answer goes to the stage that awaits it. The answer and the stage are
     // matched in full before any state changes (#362).
     func complete(_ token: Token, _ outcome: Outcome) -> Step {
-        if let answer = ledger.settle(token, outcome) { return answer }
+        if let answer = ledger.settle(token, outcome, marked: phase.mark != nil) { return answer }
         guard isCurrent(token), let awaited = state.stage.completion,
               outcome.answers(awaited, started: state.stage.started) else { return .idle }
         switch (state.stage, outcome) {
@@ -653,17 +661,22 @@ private extension Core {
     func replied(_ answer: ServerAnswer, _ call: Exchange, _ prior: EditPhase,
                  approving original: Committed?) -> Step {
         guard state.answered(call.context) else { return .idle }
+        if case .resetContext = call.request.kind, case .replied = answer { owesReset = false }
         return Reduction(self).replied(answer, call, prior, approving: original)
     }
 
     // The field was prepared for this input, or could not be.
-    func prepared(_ succeeded: Bool, _ caps: FieldCapabilities, _ configuration: InputSettings?,
+    func prepared(_ succeeded: Bool, _ caps: FieldCapabilities, _ configuration: SettingsReading?,
                   _ context: InputContext) -> Step {
         guard state.prepared(succeeded, context) else { return .idle }
         guard succeeded else { return .idle }
-        session.prepared(caps)
-        if let configuration { settings = configuration }
-        return resume(context)
+        guard configuration?.isUnread != true else {
+            session.prepared(caps, settingsUnread: true)
+            return finish(context)
+        }
+        session.prepared(caps, settingsUnread: false)
+        if let read = configuration?.value { settings = read }
+        return owesReset ? payReset(context) : resume(context)
     }
 
     // A write that started returned. A commit stands whatever arrived
@@ -714,7 +727,7 @@ extension Core {
         func start(_ target: Owner, _ trigger: Trigger, _ time: UInt64) -> InputContext {
             core.start(target, trigger, time)
         }
-        func beginReplacement() -> Replacement { core.beginReplacement() }
+        func beginReplacement(byKey: Bool = false) -> Replacement { core.beginReplacement(byKey: byKey) }
         func detachUnfinishedEdit(_ context: InputContext) -> Step { core.detachUnfinishedEdit(context) }
         func detachAfterInterruption(_ context: InputContext) -> Step { core.detachAfterInterruption(context) }
         func anchorClick() { core.anchorClick() }

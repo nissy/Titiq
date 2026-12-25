@@ -15,6 +15,10 @@ final class FieldSession {
 
     private(set) var hold = Hold.none
     private(set) var capabilities: FieldCapabilities = []
+    // What the field can do is known, but the converter did not answer its
+    // settings: no key is converted, and a mark left here can still end
+    // (KeyExit.swift, #478).
+    private(set) var settingsUnread = false
     // The mark of each field this input left while it still exists (#353).
     private var interrupted: [FieldID: Mark] = [:]
 
@@ -63,9 +67,13 @@ final class FieldSession {
     func enter(_ target: Owner) {
         hold = .active(target)
         capabilities = []
+        settingsUnread = false
     }
 
-    func prepared(_ capabilities: FieldCapabilities) { self.capabilities = capabilities }
+    func prepared(_ capabilities: FieldCapabilities, settingsUnread: Bool) {
+        self.capabilities = capabilities
+        self.settingsUnread = settingsUnread
+    }
 
     func leave() {
         if case .active(let owner) = hold { hold = .left(owner) }

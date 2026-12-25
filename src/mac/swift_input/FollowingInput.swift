@@ -125,7 +125,10 @@ extension Core {
     }
 
     func waitForWrite(_ input: Event.Kind) -> FollowingInput? {
+        // With the settings unread the first key may go to the application,
+        // and one that waited could not follow it there (#478).
         guard case .input(let field, .key(.character)) = input, field == owner, active, mode == .hiragana,
+              !settingsUnread,
               capabilities.contains([.selectedRange, .surroundingText, .explicitReplacement]),
               facts.privacy == .normal, !facts.invalidated,
               let frame = beforeFollowingCharacter, continues(frame) else { return nil }

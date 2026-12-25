@@ -34,6 +34,9 @@ struct RecoveryQuery: Sendable {
     // A key was already stopped for this mark: this one settles it or leaves.
     let last: Bool
     let initialReport: ObservedRange
+    // Only a write that names its place: one without goes to the caret where
+    // the application had finished the word (#478).
+    var namedOnly = false
 }
 
 extension RecoveryQuery {

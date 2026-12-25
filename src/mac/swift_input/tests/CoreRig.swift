@@ -75,8 +75,7 @@ final class CoreRig {
     var nextWriteApplies = true
     // The next write raises in the edit call after the field took it.
     var nextWriteUnconfirmed = false
-    // When it answers true, a mark query raises, as a host whose query
-    // fails (#312).
+    // When it answers true, a mark query raises, as a host's can (#312).
     var markQueryRaises: (() -> Bool)?
     // The correction length the converter asks for with a reconversion.
     var reconversionLength: UInt32 = 0
@@ -310,13 +309,14 @@ extension CoreRig {
 extension CoreRig: ExecutorHost {
     func suppressSuggestion() -> Bool { false }
     func configure(client: AnyObject, capabilities: FieldCapabilities, mode: InputMode,
-                   current: () -> Bool) -> InputSettings? {
+                   current: () -> Bool) -> SettingsReading {
         if let run = runs.last {
             do { try once(\.duringPrepare, in: run) } catch { report(error) }
         }
-        guard current(), let preparedSettings else { return nil }
+        guard current() else { return .refused }
+        guard let preparedSettings else { return .unread }
         session.live = preparedSettings.liveConversion
-        return preparedSettings
+        return .read(preparedSettings)
     }
 
     func prepareConverter() -> Bool { true }

@@ -38,6 +38,13 @@ final class FieldModel {
     // about half of the records, and in most others still the caret before
     // the write.
     var answersOldCaret = false
+    // A Tab that no input method took is typed, as a text view does. Not
+    // measured in an application.
+    var typesTab = false
+    // As Safari was measured with the converter ended (#478): a key no input
+    // method took does nothing while a mark is shown. Off: every such key
+    // replaces the mark.
+    var ignoresKeysOverMark = false
     private var shownSelection: ObservedRange?
     private var markLength = 0
     // The copy catches up with the caret at the key after a commit.
@@ -135,10 +142,21 @@ final class FieldModel {
         default: .modifier
         }
         let answer = try rig.drive(.key(rig.owner, key), reply: nil, then: nil, input: input, literal: character)
-        if answer == .passThrough, [.character, .space, .return, .delete].contains(key) {
-            try doc.delegated(key, character: character)
-        }
+        if answer == .passThrough { try pass(key, character) }
         return answer
+    }
+
+    // What the field does with a key that no input method took.
+    private func pass(_ key: KeyKind, _ character: String) throws {
+        // Measured in Safari and TextEdit, with a mark or without; not in
+        // Chrome, where it did nothing (#478).
+        if key == .kana, kind == .safari { return try doc.replace("\u{10}") }
+        guard !ignoresKeysOverMark || doc.mark == nil else { return }
+        switch key {
+        case .character, .space, .return, .delete: try doc.delegated(key, character: character)
+        case .tab where typesTab: try doc.replace("\t")
+        default: break
+        }
     }
 
     func show(_ readings: String...) throws {
@@ -186,6 +204,15 @@ final class FieldModel {
     func leaveAndComeBack(mode: InputMode = .hiragana) throws {
         try leave()
         try comeBack(mode: mode)
+    }
+
+    // Another field of the same input is used before this one again.
+    func leaveThroughAnotherField(_ other: FakeDocument = FakeDocument("", selection: 0..<0)) throws {
+        let doc = doc
+        try leave()
+        try rig.activate(other)
+        try rig.activate(doc)
+        try comeBack()
     }
 
     // A click in the page: as recorded in Chrome, a request to commit comes

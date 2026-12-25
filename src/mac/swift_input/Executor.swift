@@ -18,7 +18,7 @@ protocol ExecutorHost: AnyObject {
     var reconversionLength: UInt32 { get }
     func suppressSuggestion() -> Bool
     func configure(client: AnyObject, capabilities: FieldCapabilities, mode: InputMode,
-                   current: () -> Bool) -> InputSettings?
+                   current: () -> Bool) -> SettingsReading
     // Readies the converter for a new owner.
     func prepareConverter() -> Bool
     // The only call to the converter, from Executor.call.
@@ -105,6 +105,7 @@ final class Executor<Host: ExecutorHost> {
             waiting?.append(WaitingKey(receipt: receipt, key: key, event: event))
             return .consumed
         }
+        let keepsKana = initial.keepsKana(in: core)
         let previous = waiting
         waiting = []
         defer { waiting = previous }
@@ -115,7 +116,7 @@ final class Executor<Host: ExecutorHost> {
             index += 1
             _ = drive(next.event, sender, next.key, nil, after: next.receipt)
         }
-        return answer
+        return keepsKana ? .consumed : answer
     }
 
     private func matches(_ adapter: HostAdapter, _ sender: AnyObject, _ token: Token) -> Bool {
@@ -216,7 +217,7 @@ final class Executor<Host: ExecutorHost> {
         let settings = host.configure(client: sender, capabilities: caps, mode: core.mode) {
             current(token, sender)
         }
-        return .completed(token, .host(.settingsRefreshed(current(token, sender) ? settings : nil)))
+        return .completed(token, .host(.settingsRefreshed(current(token, sender) ? settings.value : nil)))
     }
 
     private func runExternal(_ token: Token, _ action: ExternalAction, _ adapter: HostAdapter,

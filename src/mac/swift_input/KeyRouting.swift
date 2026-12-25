@@ -40,7 +40,7 @@ extension Core {
         return self.request(request, frame, then: next)
     }
 
-    func route(_ frame: InputContext) -> Step {
+    func routeTrigger(_ frame: InputContext) -> Step {
         switch frame.trigger {
         case .activate, .click: return redisplay(frame)
         case .cursor, .deactivate: return finish(frame)
@@ -125,7 +125,7 @@ extension Core {
         }
     }
 
-    private func resetAnswered(_ succeeded: Bool, _ frame: InputContext, then next: FollowUp) -> Step {
+    func resetAnswered(_ succeeded: Bool, _ frame: InputContext, then next: FollowUp) -> Step {
         if case .delegateRemainder = next {
             if continues(frame) {
                 frame.disposition = .passThrough
@@ -207,7 +207,9 @@ extension Core {
             return restoreFailed(frame)
         }
         guard succeeded, reply.consumed == true else {
-            if case .key = kind { return delegate(frame) }
+            if case .key = kind {
+                return (succeeded ? endBefore(unused: frame) : nil) ?? delegate(frame)
+            }
             if case .commitRaw = kind { return switchMode(phase.mark == nil ? .direct : .halfASCII, frame) }
             return finish(frame)
         }
