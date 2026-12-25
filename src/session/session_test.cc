@@ -3964,6 +3964,59 @@ TEST_F(SessionTest,
             1);
 }
 
+// #521: a list hidden for the new reading must not be used by the next key.
+TEST_F(SessionTest, SuppressedSuggestionDropsTheListOfTheLastReading) {
+  Segments old_list;
+  Segment* segment = old_list.add_segment();
+  segment->set_key("AI");
+  AddCandidate("AI", "AIチャット", segment);
+
+  for (const bool by_client : {false, true}) {
+    for (const bool tab : {false, true}) {
+      SCOPED_TRACE(::testing::Message() << by_client << tab);
+      MockEngine engine;
+      std::shared_ptr<MockConverter> converter =
+          CreateEngineConverterMock(&engine);
+      Session session(engine);
+      InitSessionToPrecomposition(&session);
+      config::Config config;
+      config::ConfigHandler::GetDefaultConfig(&config);
+      config.set_use_live_conversion(false);
+      config.set_use_dictionary_suggest(by_client);
+      config.set_shift_key_mode_switch(config::Config::ASCII_INPUT_MODE);
+      session.SetConfig(config);
+
+      EXPECT_CALL(*converter, StartPrediction(_, _))
+          .WillRepeatedly(DoAll(SetArgPointee<1>(old_list), Return(true)));
+      commands::Command command;
+      for (const char* key : {"A", "I", "d"}) {
+        ASSERT_TRUE(SendKey(key, &session, &command));
+      }
+      ASSERT_EQ(command.output().candidate_window().category(),
+                commands::SUGGESTION);
+      ASSERT_TRUE(SetSendKeyCommand("e", &command));
+      command.mutable_input()->mutable_context()->set_suppress_suggestion(
+          by_client);
+      ASSERT_TRUE(session.SendKey(&command));
+      ASSERT_FALSE(command.output().has_candidate_window());
+      EXPECT_FALSE(session.context().converter().CheckState(
+          engine::EngineConverterInterface::SUGGESTION));
+
+      if (tab) {
+        // The predictions are for the new reading, not added to the old list.
+        EXPECT_CALL(*converter, PrependCandidates(_, _, _)).Times(0);
+        EXPECT_CALL(*converter, StartPredictionWithPreviousSuggestion(_, _, _))
+            .WillOnce(Return(false));
+        ASSERT_TRUE(SendKey("Tab", &session, &command));
+      } else {
+        SendKey("Shift Enter", &session, &command);
+      }
+      EXPECT_NE(command.output().result().value(), "AIチャット");
+      EXPECT_NE(GetComposition(command), "AIチャット");
+    }
+  }
+}
+
 TEST_F(
     SessionTest,
     ShiftedAsciiRevertSuppressesSuggestionInMaybeStartLiveConversion) {
@@ -12405,51 +12458,62 @@ TEST_F(SessionTest, MobilePartialPrediction) {
     candidate = AddCandidate(kShino, "shino", segment);
   }
 
-  MockEngine engine;
-  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+  for (const bool suppress : {false, true}) {
+    SCOPED_TRACE(suppress);
+    MockEngine engine;
+    std::shared_ptr<MockConverter> converter =
+        CreateEngineConverterMock(&engine);
 
-  Session session(engine);
-  InitSessionToPrecomposition(&session, request);
+    Session session(engine);
+    InitSessionToPrecomposition(&session, request);
 
-  commands::Command command;
-  EXPECT_CALL(*converter, StartPrediction(_, _))
-      .WillRepeatedly(
-          DoAll(SetArgPointee<1>(segments_watashino), Return(true)));
-  InsertCharacterChars("watashino", &session, &command);
-  ASSERT_TRUE(command.output().has_candidate_window());
-  EXPECT_EQ(command.output().candidate_window().candidate_size(), 2);
-  EXPECT_EQ(command.output().candidate_window().candidate(0).value(), "私の");
+    commands::Command command;
+    EXPECT_CALL(*converter, StartPrediction(_, _))
+        .WillRepeatedly(
+            DoAll(SetArgPointee<1>(segments_watashino), Return(true)));
+    InsertCharacterChars("watashino", &session, &command);
+    ASSERT_TRUE(command.output().has_candidate_window());
+    EXPECT_EQ(command.output().candidate_window().candidate_size(), 2);
+    EXPECT_EQ(command.output().candidate_window().candidate(0).value(), "私の");
 
-  // partial suggestion for "わた|しの"
-  EXPECT_CALL(*converter, StartPrediction(_, _))
-      .WillRepeatedly(DoAll(SetArgPointee<1>(segments_wata), Return(true)));
-  command.Clear();
-  EXPECT_TRUE(session.MoveCursorLeft(&command));
-  command.Clear();
-  EXPECT_TRUE(session.MoveCursorLeft(&command));
-  // partial suggestion candidates
-  ASSERT_TRUE(command.output().has_candidate_window());
-  EXPECT_EQ(command.output().candidate_window().candidate_size(), 2);
-  EXPECT_EQ(command.output().candidate_window().candidate(0).value(), "綿");
+    // partial suggestion for "わた|しの"
+    EXPECT_CALL(*converter, StartPrediction(_, _))
+        .WillRepeatedly(DoAll(SetArgPointee<1>(segments_wata), Return(true)));
+    command.Clear();
+    EXPECT_TRUE(session.MoveCursorLeft(&command));
+    command.Clear();
+    EXPECT_TRUE(session.MoveCursorLeft(&command));
+    // partial suggestion candidates
+    ASSERT_TRUE(command.output().has_candidate_window());
+    EXPECT_EQ(command.output().candidate_window().candidate_size(), 2);
+    EXPECT_EQ(command.output().candidate_window().candidate(0).value(), "綿");
 
-  // commit partial prediction
-  EXPECT_CALL(*converter, CommitPartialSuggestionSegmentValue(_, _, _, _, _))
-      .WillOnce(DoAll(SetArgPointee<0>(segments_wata), Return(true)));
-  SetSendCommandCommand(commands::SessionCommand::SUBMIT_CANDIDATE, &command);
-  command.mutable_input()->mutable_command()->set_id(0);
-  EXPECT_CALL(*converter, StartPrediction(_, _))
-      .WillOnce(DoAll(SetArgPointee<1>(segments_shino), Return(true)));
-  session.SendCommand(&command);
-  EXPECT_TRUE(command.output().consumed());
-  EXPECT_RESULT_AND_KEY("綿", "わた", command);
+    // commit partial prediction
+    EXPECT_CALL(*converter, CommitPartialSuggestionSegmentValue(_, _, _, _, _))
+        .WillOnce(DoAll(SetArgPointee<0>(segments_wata), Return(true)));
+    SetSendCommandCommand(commands::SessionCommand::SUBMIT_CANDIDATE, &command);
+    command.mutable_input()->mutable_command()->set_id(0);
+    command.mutable_input()->mutable_context()->set_suppress_suggestion(
+        suppress);
+    EXPECT_CALL(*converter, StartPrediction(_, _))
+        .Times(suppress ? 0 : 1)
+        .WillRepeatedly(DoAll(SetArgPointee<1>(segments_shino), Return(true)));
+    session.SendCommand(&command);
+    EXPECT_TRUE(command.output().consumed());
+    EXPECT_RESULT_AND_KEY("綿", "わた", command);
 
-  // remaining text in preedit
-  EXPECT_EQ(command.output().preedit().cursor(), 2);
-  EXPECT_SINGLE_SEGMENT("しの", command);
+    // remaining text in preedit
+    EXPECT_EQ(command.output().preedit().cursor(), 2);
+    EXPECT_SINGLE_SEGMENT("しの", command);
 
-  // Suggestion for new text fills the candidates.
-  EXPECT_TRUE(command.output().has_candidate_window());
-  EXPECT_EQ(command.output().candidate_window().candidate(0).value(), "四ノ宮");
+    // Suggestion for new text fills the candidates. Without one, the list for
+    // the committed text goes but the result above stays.
+    ASSERT_EQ(command.output().has_candidate_window(), !suppress);
+    if (!suppress) {
+      EXPECT_EQ(command.output().candidate_window().candidate(0).value(),
+                "四ノ宮");
+    }
+  }
 }
 
 TEST_F(SessionTest, ToggleAlphanumericMode) {
@@ -21437,6 +21501,53 @@ TEST_F(SessionTest, ZenzFocusTimeoutKeepsCheckedLiveFix) {
   ASSERT_TRUE(SendZenzSessionCallback(&session, callback, &command));
   ASSERT_TRUE(peer.zenz_fix_taken());
   EXPECT_EQ(peer.zenz_fix().value, "愛うえお");
+}
+
+// Only a dictionary name that is a part of the longer katakana word gives
+// way. The user's words (typed in the dictionary, fixed or chosen) never do.
+TEST_F(SessionTest, KatakanaWordOnlyTakesInPiecesOfItself) {
+  MockEngine engine;
+  CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SessionTestPeer peer(session);
+  InitSessionToPrecomposition(&session);
+  auto config = session.context().GetConfig();
+  config.set_use_live_conversion(true);
+  config.set_use_zenz_live_correction(true);
+  session.SetConfig(config);
+  SetLongLiveConversion(&peer, 1);
+  commands::Command command;
+  ASSERT_TRUE(peer.MaybeScheduleZenzLiveCorrection(&command));
+  auto& pending = peer.zenz_check();
+  pending.key = "れざんとふはな";
+
+  struct Case {
+    std::optional<size_t> place;
+    std::string surface;
+    bool users;
+    bool piece;
+  };
+  for (const Case& c :
+       std::vector<Case>{{0, "レザン", false, true},
+                         {0, "レザン", true, false},       // The user's own.
+                         {0, "レザントフ", false, false},  // The same word.
+                         {6, "ントフハ", false, true},     // Across its end.
+                         {15, "ハナ", false, false},       // After it.
+                         {9, "塗布", false, false},        // Not in katakana.
+                         {std::nullopt, "レザン", false, false}}) {
+    SCOPED_TRACE(c.surface);
+    pending.user_word_places = {{c.place, c.surface}};
+    pending.user_words = c.users ? 1 : 0;
+    engine::ConversionForCheck fix;
+    fix.value = "レザントフは名";
+    EXPECT_EQ(pending.KeepsProtectedWords(fix, {{0, 15}}),
+              c.piece || !c.place.has_value());
+    EXPECT_FALSE(c.place.has_value() && pending.KeepsProtectedWords(fix, {}));
+    // The word is written another way again: the name is a word of its own.
+    fix.value = "れざんとふは名";
+    EXPECT_EQ(pending.KeepsProtectedWords(fix, {{0, 15}}),
+              !c.place.has_value());
+  }
 }
 
 TEST_F(SessionTest, KeepingSpellingDoesNotRestartExpiredLiveCheck) {

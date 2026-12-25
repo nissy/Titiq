@@ -406,6 +406,21 @@
     ]
   },
   {
+    "name": "tab_selects_first_suggestion_shown",
+    "description": "Tab selects the first suggestion on the screen, live conversion on or off, not the raw keys that an explicit prediction would put before it (#521).",
+    "config": {"suggest": true, "zenz": false},
+    "variants": {"live_on": {"live_conversion": true}, "live_off": {"live_conversion": false}},
+    "steps": [
+      {"type": "AIdekaihatusuruto"}, {"key": "Space"}, {"key": "Enter"},
+      {"type": "AIdekaihatusuruto"},
+      {"check": {"candidates_start": ["AIで開発すると"]}, "label": "suggested from the history"},
+      {"key": "Tab"},
+      {"check": {"marked": "AIで開発すると", "focused_index": 0}, "label": "Tab: the first row shown"},
+      {"key": "Enter"},
+      {"check": {"committed": "AIで開発すると"}, "label": "committed"}
+    ]
+  },
+  {
     "name": "space_on_chosen_prediction",
     "description": "tamas, Tab, Space: Space goes to the next prediction, as ↓ and Tab, live conversion on too; Esc returns to what was typed, the pending letter included, and Enter commits it.",
     "variants": {"live_on": {"live_conversion": true}, "live_off": {"live_conversion": false}},
@@ -792,6 +807,160 @@
       {"check": {"focused": "カイシャで", "marked": "今日はカイシャでご飯を食べる"}, "label": "first ↓: the next candidate"},
       {"key": "Down"},
       {"check": {"focused": "かいしゃで"}, "label": "again: moves"}
+    ]
+  },
+  {
+    "name": "zenz_katakana_word.name_live",
+    "requires": ["zenz"],
+    "config": {"live_conversion": true, "zenz": true, "suggest": true},
+    "steps": [
+      {"type": "makune-anitegamiwookutta"}, {"wait_zenz": 15},
+      {"check": {"zenz_settled": true, "marked": "マクネーアに手紙を送った"}, "label": "after verification"},
+      {"key": "Enter"},
+      {"check": {"committed": "マクネーアに手紙を送った"}, "label": "commit the displayed sentence"}
+    ]
+  },
+  {
+    "name": "zenz_katakana_word.name_space",
+    "requires": ["zenz"],
+    "config": {"live_conversion": false, "zenz": true, "suggest": true},
+    "steps": [
+      {"type": "makune-anitegamiwookutta"}, {"key": "Space"}, {"wait_zenz": 15},
+      {"check": {"zenz_settled": true, "marked": "マクネーアに手紙を送った"}, "label": "after verification"},
+      {"key": "Enter"},
+      {"check": {"committed": "マクネーアに手紙を送った"}, "label": "commit the displayed sentence"}
+    ]
+  },
+  {
+    "name": "zenz_katakana_word.known_reading_live",
+    "requires": ["zenz"],
+    "config": {"live_conversion": true, "zenz": true, "suggest": true},
+    "steps": [
+      {"type": "jittenpo"}, {"wait_zenz": 15},
+      {"check": {"zenz_settled": true, "marked": "実店舗"}, "label": "after verification"},
+      {"key": "Enter"},
+      {"check": {"committed": "実店舗"}, "label": "commit the displayed sentence"}
+    ]
+  },
+  {
+    "name": "zenz_katakana_word.known_reading_space",
+    "requires": ["zenz"],
+    "config": {"live_conversion": false, "zenz": true, "suggest": true},
+    "steps": [
+      {"type": "jittenpo"}, {"key": "Space"}, {"wait_zenz": 15},
+      {"check": {"zenz_settled": true, "marked": "実店舗"}, "label": "after verification"},
+      {"key": "Enter"},
+      {"check": {"committed": "実店舗"}, "label": "commit the displayed sentence"}
+    ]
+  },
+  {
+    "name": "zenz_katakana_word.comma_live",
+    "description": "A comma right after the name ends the word.",
+    "requires": ["zenz"],
+    "config": {"live_conversion": true, "zenz": true, "suggest": true},
+    "steps": [
+      {"type": "makune-a,tegamiwookutta"}, {"wait_zenz": 15},
+      {"check": {"zenz_settled": true, "marked": "マクネーア、手紙を送った"}, "label": "after verification"},
+      {"key": "Enter"},
+      {"check": {"committed": "マクネーア、手紙を送った"}, "label": "commit the displayed sentence"}
+    ]
+  },
+  {
+    "name": "zenz_katakana_word.chosen_again_live",
+    "description": "A spelling the user chose for the whole reading stays, also where Mozc reads it as two segments (支援|足りない).",
+    "requires": ["zenz"],
+    "config": {"live_conversion": true, "zenz": true, "suggest": true},
+    "steps": [
+      {"key": "Escape", "repeat": 4}, {"insert": ""}, {"type": "kyouha"}, {"wait_zenz": 15}, {"key": "Enter"}, {"insert": "今日は"}, {"type": "sientarinai"}, {"wait_zenz": 15},
+      {"key": "Space"}, {"wait_zenz": 15}, {"key": "Space"},
+      {"check": {"marked": "支援足りない"}, "label": "the user chooses it"},
+      {"key": "Enter"},
+      {"key": "Escape", "repeat": 4}, {"insert": ""}, {"type": "kyouha"}, {"wait_zenz": 15}, {"key": "Enter"}, {"insert": "今日は"}, {"type": "sientarinai"}, {"wait_zenz": 15},
+      {"check": {"zenz_settled": true, "marked": "支援足りない"}, "label": "the choice stands"}
+    ]
+  },
+  {
+    "name": "zenz_katakana_word.not_learned_live",
+    "description": "Committing a katakana word leaves the readings in it as they were.",
+    "requires": ["zenz"],
+    "config": {"live_conversion": true, "zenz": true, "suggest": true},
+    "steps": [
+      {"times": 3, "steps": [{"type": "makune-anitegamiwookutta"}, {"wait_zenz": 15}, {"key": "Enter"}, {"type": "sientarinai"}, {"wait_zenz": 15}, {"key": "Enter"}]},
+      {"type": "makuwoakeru"}, {"wait_zenz": 15},
+      {"check": {"marked": "幕を開ける"}, "label": "まく"},
+      {"key": "Escape", "repeat": 4},
+      {"type": "sien"}, {"wait_zenz": 15},
+      {"check": {"marked": "支援"}, "label": "しえん"},
+      {"key": "Escape", "repeat": 4},
+      {"type": "siengatarinai"}, {"wait_zenz": 15},
+      {"check": {"marked": "支援が足りない"}, "label": "しえんが"}
+    ]
+  },
+  {
+    "name": "zenz_katakana_word.turned_down_live",
+    "description": "Ctrl+Delete turns the word down: it is not made again.",
+    "requires": ["zenz"],
+    "config": {"live_conversion": true, "zenz": true, "suggest": true},
+    "steps": [
+      {"type": "sientarinai"}, {"wait_zenz": 15},
+      {"key": "Ctrl+Delete"}, {"key": "Enter"},
+      {"type": "sientarinai"}, {"wait_zenz": 15},
+      {"check": {"zenz_settled": true, "marked": "支援足りない"}, "label": "not made again"}
+    ]
+  },
+  {
+    "name": "zenz_katakana_word.comma_space",
+    "description": "A comma right after the name ends the word.",
+    "requires": ["zenz"],
+    "config": {"live_conversion": false, "zenz": true, "suggest": true},
+    "steps": [
+      {"type": "makune-a,tegamiwookutta"}, {"key": "Space"}, {"wait_zenz": 15},
+      {"check": {"zenz_settled": true, "marked": "マクネーア、手紙を送った"}, "label": "after verification"},
+      {"key": "Enter"},
+      {"check": {"committed": "マクネーア、手紙を送った"}, "label": "commit the displayed sentence"}
+    ]
+  },
+  {
+    "name": "zenz_katakana_word.chosen_again_space",
+    "description": "A spelling the user chose for the whole reading stays, also where Mozc reads it as two segments (支援|足りない).",
+    "requires": ["zenz"],
+    "config": {"live_conversion": false, "zenz": true, "suggest": true},
+    "steps": [
+      {"key": "Escape", "repeat": 4}, {"insert": ""}, {"type": "kyouha"}, {"key": "Space"}, {"wait_zenz": 15}, {"key": "Enter"}, {"insert": "今日は"}, {"type": "sientarinai"}, {"key": "Space"}, {"wait_zenz": 15},
+      {"key": "Space"},
+      {"check": {"marked": "支援足りない"}, "label": "the user chooses it"},
+      {"key": "Enter"},
+      {"key": "Escape", "repeat": 4}, {"insert": ""}, {"type": "kyouha"}, {"key": "Space"}, {"wait_zenz": 15}, {"key": "Enter"}, {"insert": "今日は"}, {"type": "sientarinai"}, {"key": "Space"}, {"wait_zenz": 15},
+      {"check": {"zenz_settled": true, "marked": "支援足りない"}, "label": "the choice stands"}
+    ]
+  },
+  {
+    "name": "zenz_katakana_word.not_learned_space",
+    "description": "Committing a katakana word leaves the readings in it as they were.",
+    "requires": ["zenz"],
+    "config": {"live_conversion": false, "zenz": true, "suggest": true},
+    "steps": [
+      {"times": 3, "steps": [{"type": "makune-anitegamiwookutta"}, {"key": "Space"}, {"wait_zenz": 15}, {"key": "Enter"}, {"type": "sientarinai"}, {"key": "Space"}, {"wait_zenz": 15}, {"key": "Enter"}]},
+      {"type": "makuwoakeru"}, {"key": "Space"}, {"wait_zenz": 15},
+      {"check": {"marked": "幕を開ける"}, "label": "まく"},
+      {"key": "Escape", "repeat": 4},
+      {"type": "sien"}, {"key": "Space"}, {"wait_zenz": 15},
+      {"check": {"marked": "支援"}, "label": "しえん"},
+      {"key": "Escape", "repeat": 4},
+      {"type": "siengatarinai"}, {"key": "Space"}, {"wait_zenz": 15},
+      {"check": {"marked": "支援が足りない"}, "label": "しえんが"}
+    ]
+  },
+  {
+    "name": "zenz_katakana_word.turned_down_space",
+    "description": "Ctrl+Delete turns the word down: it is not made again.",
+    "requires": ["zenz"],
+    "config": {"live_conversion": false, "zenz": true, "suggest": true},
+    "steps": [
+      {"type": "sientarinai"}, {"key": "Space"}, {"wait_zenz": 15},
+      {"key": "Ctrl+Delete"}, {"key": "Enter"},
+      {"type": "sientarinai"}, {"key": "Space"}, {"wait_zenz": 15},
+      {"check": {"zenz_settled": true, "marked": "しえんたりない"}, "label": "not made again"}
     ]
   },
   {

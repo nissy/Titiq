@@ -4,7 +4,10 @@
 #ifndef MOZC_CONVERTER_SURFACE_PREFIX_CONSTRAINT_H_
 #define MOZC_CONVERTER_SURFACE_PREFIX_CONSTRAINT_H_
 
+#include <cstddef>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace mozc {
 
@@ -17,6 +20,14 @@ struct SurfacePrefixConstraint {
   // Refuse a path that puts kana, in nodes of its own, inside the reading of
   // a word of two or more Kanji on Mozc's own best path (特区|つ for 突厥).
   bool keep_kanji_words = false;
+
+  // Where the reading (bytes, the history excluded) has katakana words that
+  // the dictionary lacks (マクネーア): a path can take each as one noun.
+  std::vector<std::pair<size_t, size_t>> katakana_words;
+  // The last of them is only proposed. There is no path for it where the
+  // dictionary, or the user's, has a word with that reading, however it is
+  // written.
+  bool proposes_katakana_word = false;
 
   // Only a newly proposed prefix is evidence for changing a compound.
   // Space may later replay the entire displayed sentence verbatim.

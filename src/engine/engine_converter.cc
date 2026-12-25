@@ -1008,9 +1008,16 @@ std::optional<ConversionForCheck> EngineConverter::ConvertForCheck(
       !MarkSurfacePrefixSegments(constraint->prefix, &segments)) {
     *outcome = SurfacePrefixOutcome::kNoPath;
   }
-  const bool contextual_choice = !conversion_request.incognito_mode() &&
-                                 preferences.use_history &&
-                                 segments.MatchesContextualChoice();
+  const bool use_choice =
+      !conversion_request.incognito_mode() && preferences.use_history;
+  // A fix may join segments of Mozc's into one whose spelling the user has
+  // chosen: Mozc's own conversion had no such segment to protect.
+  if (use_choice && constraint && *outcome == SurfacePrefixOutcome::kApplied &&
+      segments.contextual_choice().overruled) {
+    *outcome = SurfacePrefixOutcome::kKeptWord;
+  }
+  const bool contextual_choice =
+      use_choice && segments.MatchesContextualChoice();
   ConversionForCheck result;
   size_t chars = 0;
   size_t key_offset = 0;
@@ -1572,6 +1579,8 @@ bool EngineConverter::Predict(const composer::Composer& composer,
     }
   }
 
+  KeepSuggestionsFirst();
+
   // This marker refers to the old displayed suggestion IDs. It must only be
   // invalidated after successfully replacing that list.
   focused_suggestion_for_learning_ = false;
@@ -1581,6 +1590,27 @@ bool EngineConverter::Predict(const composer::Composer& composer,
   candidate_list_visible_ = true;
   InitializeSelectedCandidateIndices();
   return true;
+}
+
+void EngineConverter::KeepSuggestionsFirst() {
+  if (segments_.conversion_segments_size() != 1) {
+    return;
+  }
+  Segment* segment = segments_.mutable_conversion_segment(0);
+  int place = 0;
+  for (size_t i = 0; i < previous_suggestions_.candidates_size(); ++i) {
+    const converter::Candidate& suggestion = previous_suggestions_.candidate(i);
+    const int size = static_cast<int>(segment->candidates_size());
+    for (int j = place; j < size; ++j) {
+      const converter::Candidate& candidate = segment->candidate(j);
+      if (candidate.key == suggestion.key &&
+          candidate.value == suggestion.value) {
+        segment->move_candidate(j, place);
+        ++place;
+        break;
+      }
+    }
+  }
 }
 
 void EngineConverter::MaybeExpandPrediction(const composer::Composer& composer,

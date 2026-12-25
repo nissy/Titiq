@@ -48,6 +48,8 @@
 #include "converter/segments_matchers.h"
 #include "data_manager/testing/mock_data_manager.h"
 #include "dictionary/dictionary_interface.h"
+#include "dictionary/dictionary_mock.h"
+#include "dictionary/dictionary_token.h"
 #include "engine/modules.h"
 #include "protocol/commands.pb.h"
 #include "request/conversion_request.h"
@@ -1134,6 +1136,116 @@ TEST(ImmutableConverterTest, ConvertsWithSurfacePrefix) {
                                                   &same, &outcome));
   EXPECT_EQ(outcome, SurfacePrefixOutcome::kApplied);
   EXPECT_EQ(ConversionValue(same), top);
+}
+
+TEST(ImmutableConverterTest, SurfacePrefixTakesAnUnknownKatakanaWord) {
+  MockDataAndImmutableConverter data_and_converter;
+  ImmutableConverter* converter = data_and_converter.GetConverter();
+  const ConversionRequest request =
+      ConversionRequestBuilder()
+          .SetOptions({.request_type = ConversionRequest::CONVERSION,
+                       .max_conversion_candidates_size = 20})
+          .Build();
+  constexpr absl::string_view kKey = "まくねーあがきた";
+  Segments before = SegmentsForKey(kKey);
+  ASSERT_TRUE(converter->Convert(request.options(), &before));
+
+  SurfacePrefixConstraint constraint;
+  constraint.prefix = "マクネーアが";
+  constraint.katakana_words = {{0, 15}};
+  SurfacePrefixOutcome outcome = SurfacePrefixOutcome::kNotAsked;
+  Segments fixed = SegmentsForKey(kKey);
+  ASSERT_TRUE(converter->ConvertWithSurfacePrefix(request.options(), constraint,
+                                                  &fixed, &outcome));
+  EXPECT_EQ(outcome, SurfacePrefixOutcome::kApplied);
+  EXPECT_TRUE(ConversionValue(fixed).starts_with("マクネーアが"))
+      << ConversionValue(fixed);
+
+  // Of the word only the place is told: nothing need follow it.
+  const auto outcome_of = [&](absl::string_view key, absl::string_view prefix,
+                              std::pair<size_t, size_t> word) {
+    SurfacePrefixConstraint proposal;
+    proposal.prefix = std::string(prefix);
+    proposal.katakana_words = {word};
+    proposal.proposes_katakana_word = true;
+    SurfacePrefixOutcome result = SurfacePrefixOutcome::kNotAsked;
+    Segments segments = SegmentsForKey(key);
+    EXPECT_TRUE(converter->ConvertWithSurfacePrefix(request.options(), proposal,
+                                                    &segments, &result));
+    if (result == SurfacePrefixOutcome::kApplied) {
+      EXPECT_TRUE(ConversionValue(segments).starts_with(prefix))
+          << ConversionValue(segments);
+    }
+    return result;
+  };
+  for (const absl::string_view key :
+       {"まくねーあがきた", "まくねーあ、きた", "まくねーあ", "まくねーあ3",
+        "まくねーあ」"}) {
+    SCOPED_TRACE(key);
+    EXPECT_EQ(outcome_of(key, "マクネーア", {0, 15}),
+              SurfacePrefixOutcome::kApplied);
+  }
+  EXPECT_EQ(outcome_of("まくねーあ", "マクネーア", {0, 18}),
+            SurfacePrefixOutcome::kNoPath);
+
+  // A reading the dictionary has is not an unknown word (京都).
+  EXPECT_EQ(outcome_of("きょうと", "キョウト", {0, 12}),
+            SurfacePrefixOutcome::kNoPath);
+
+  // Nor is one that Mozc's path writes whole in kanji.
+  constexpr absl::string_view kKanji = "とうきょうかがく";
+  Segments kanji = SegmentsForKey(kKanji);
+  ASSERT_TRUE(converter->Convert(request.options(), &kanji));
+  ASSERT_TRUE(Util::IsScriptType(ConversionValue(kanji), Util::KANJI))
+      << ConversionValue(kanji);
+  EXPECT_EQ(outcome_of(kKanji, "トウキョウカガク", {0, 24}),
+            SurfacePrefixOutcome::kNoPath);
+
+  // The word is gone with the prefix.
+  Segments after = SegmentsForKey(kKey);
+  ASSERT_TRUE(converter->Convert(request.options(), &after));
+  EXPECT_EQ(ConversionValue(after), ConversionValue(before));
+}
+
+// A word of the user's dictionary is known too, however it is written.
+TEST(ImmutableConverterTest, UserWordIsNotAnUnknownKatakanaWord) {
+  for (const bool registered : {false, true}) {
+    SCOPED_TRACE(registered);
+    auto user =
+        std::make_unique<::testing::NiceMock<dictionary::MockUserDictionary>>();
+    ON_CALL(*user, LookupPrefix)
+        .WillByDefault([registered](absl::string_view key,
+                                    DictionaryInterface::Callback* callback) {
+          constexpr absl::string_view kWord = "まくねーあ";
+          if (!registered || !key.starts_with(kWord)) return;
+          callback->OnKey(kWord);
+          callback->OnActualKey(kWord, kWord, 0);
+          dictionary::Token token(kWord, "幕音亜", 30000, 1, 1,
+                                  dictionary::Token::USER_DICTIONARY);
+          callback->OnToken(kWord, kWord, token);
+        });
+    const auto modules =
+        engine::ModulesPresetBuilder()
+            .PresetUserDictionary(std::move(user))
+            .Build(std::make_unique<testing::MockDataManager>())
+            .value();
+    const ImmutableConverter converter(*modules);
+    const ConversionRequest request =
+        ConversionRequestBuilder()
+            .SetOptions({.request_type = ConversionRequest::CONVERSION,
+                         .max_conversion_candidates_size = 20})
+            .Build();
+    SurfacePrefixConstraint constraint;
+    constraint.prefix = "マクネーア";
+    constraint.katakana_words = {{0, 15}};
+    constraint.proposes_katakana_word = true;
+    SurfacePrefixOutcome outcome = SurfacePrefixOutcome::kNotAsked;
+    Segments segments = SegmentsForKey("まくねーあがきた");
+    ASSERT_TRUE(converter.ConvertWithSurfacePrefix(
+        request.options(), constraint, &segments, &outcome));
+    EXPECT_EQ(outcome, registered ? SurfacePrefixOutcome::kNoPath
+                                  : SurfacePrefixOutcome::kApplied);
+  }
 }
 
 TEST(ImmutableConverterTest, ConvertsAsWithoutPrefixWhenNoPathHasIt) {

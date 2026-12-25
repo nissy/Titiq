@@ -4597,6 +4597,90 @@ std::vector<uint16_t> ImmutableConverter::MakeGroup(
   return group;
 }
 
+namespace {
+
+// Whether the dictionary, or the user's, has a word with this very reading.
+bool HasWord(const Lattice& lattice, size_t begin, size_t end) {
+  // Reached by another reading.
+  constexpr uint32_t kOtherReading =
+      Node::SPELLING_CORRECTION | Node::KEY_EXPANDED;
+  return absl::c_any_of(lattice.begin_nodes(begin), [&](const Node* node) {
+    return node->end_pos == end &&
+           (node->attributes == 0 ||
+            ((node->attributes & Node::USER_DICTIONARY) != 0 &&
+             (node->attributes & kOtherReading) == 0));
+  });
+}
+
+// Whether Mozc's path writes the whole reading in kanji (未|添加). Such words
+// leave nothing unread, unlike those a name is broken into (奴隷|グル).
+bool IsWrittenInKanji(const Lattice& lattice, size_t begin, size_t end) {
+  bool found = false;
+  for (const Node* node = lattice.eos_node()->prev;
+       node != nullptr && node->prev != nullptr; node = node->prev) {
+    if (node->end_pos <= begin || node->begin_pos >= end) continue;
+    if (Util::GetScriptType(node->value) != Util::KANJI) return false;
+    found = true;
+  }
+  return found;
+}
+
+// Gives the lattice one noun at [begin, end) that writes the reading in
+// katakana. The cost is that of an unknown word: only a path that has to
+// spell the word uses it, and the conversion without a surface prefix never
+// sees it.
+void InsertKatakanaWord(size_t begin, size_t end, uint16_t pos_id,
+                        const Connector& connector, Lattice* lattice) {
+  const absl::string_view key =
+      absl::string_view(lattice->key()).substr(begin, end - begin);
+  // Where the first Viterbi would have reached it from.
+  Node* left = nullptr;
+  int cost = std::numeric_limits<int>::max();
+  for (Node* node : lattice->end_nodes(begin)) {
+    if (node != lattice->bos_node() && node->prev == nullptr) continue;
+    const int c = node->cost + connector.GetTransitionCost(node->rid, pos_id);
+    if (c < cost) {
+      cost = c;
+      left = node;
+    }
+  }
+  if (left == nullptr) return;
+  Node* node = lattice->NewNode();
+  node->lid = pos_id;
+  node->rid = pos_id;
+  node->wcost = kMaxCost / 2;
+  node->key.assign(key);
+  node->value = japanese_util::HiraganaToKatakana(key);
+  node->node_type = Node::NOR_NODE;
+  lattice->Insert(begin, node);
+  node->prev = left;
+  node->cost = cost + node->wcost;
+}
+
+// Adds the constraint's katakana words after `history` bytes of the lattice.
+// False if the proposed one is not for a word the dictionary lacks.
+bool AddKatakanaWords(const SurfacePrefixConstraint& constraint, size_t history,
+                      uint16_t pos_id, const Connector& connector,
+                      Lattice* lattice) {
+  const auto& words = constraint.katakana_words;
+  for (size_t i = 0; i < words.size(); ++i) {
+    const size_t begin = history + words[i].first;
+    const size_t end = history + words[i].second;
+    if (begin >= end || end > lattice->key().size()) return false;
+    const bool has_word = HasWord(*lattice, begin, end);
+    if (constraint.proposes_katakana_word && i + 1 == words.size() &&
+        (has_word || IsWrittenInKanji(*lattice, begin, end))) {
+      return false;
+    }
+    if (!has_word) {
+      InsertKatakanaWord(begin, end, pos_id, connector, lattice);
+    }
+  }
+  return true;
+}
+
+}  // namespace
+
 bool ImmutableConverter::Convert(const ConversionOptions& options,
                                  Segments* segments, Lattice* lattice) const {
   return Convert(options, nullptr, segments, lattice, nullptr);
@@ -4635,11 +4719,18 @@ bool ImmutableConverter::Convert(const ConversionOptions& options,
           conversion.front().segment_type() == Segment::FREE) {
         const size_t history_key_size =
             lattice->key().size() - conversion.front().key().size();
-        applied = KeepsDictionarySpelling(*constraint, conversion.front().key(),
-                                          options, dictionary_, pos_matcher_)
-                      ? SurfacePrefixOutcome::kKeptWord
-                      : FixPathForSurfacePrefix(*constraint, history_key_size,
-                                                lattice);
+        if (KeepsDictionarySpelling(*constraint, conversion.front().key(),
+                                    options, dictionary_, pos_matcher_)) {
+          applied = SurfacePrefixOutcome::kKeptWord;
+        } else if (!AddKatakanaWords(*constraint, history_key_size,
+                                     pos_matcher_.GetUniqueNounId(), connector_,
+                                     lattice)) {
+          // After the first Viterbi: Mozc's own path never has these words.
+          applied = SurfacePrefixOutcome::kNoPath;
+        } else {
+          applied =
+              FixPathForSurfacePrefix(*constraint, history_key_size, lattice);
+        }
         if (applied == SurfacePrefixOutcome::kApplied &&
             !Viterbi(options, *segments, lattice)) {
           LOG(WARNING) << "viterbi with the surface prefix failed";

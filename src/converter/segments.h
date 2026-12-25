@@ -463,6 +463,8 @@ class Segments final {
     // Deletion receives the displayed segments without a client Context.
     bool previous_matches = true;
     std::optional<SingleChoice> winner;
+    // The user chose another spelling here than the first candidate.
+    bool overruled = false;
     bool operator==(const ChoiceLookup&) const = default;
   };
   void clear_contextual_choice() { contextual_choice_ = {}; }
@@ -470,6 +472,7 @@ class Segments final {
   void RememberContextualChoice() {
     contextual_choice_.winner = SingleChoiceAt(0);
   }
+  void RememberOverruledChoice() { contextual_choice_.overruled = true; }
   bool MatchesContextualChoice() const {
     return contextual_choice_.winner &&
            contextual_choice_.winner == SingleChoiceAt(0);

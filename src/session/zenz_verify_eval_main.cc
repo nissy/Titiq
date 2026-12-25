@@ -121,6 +121,8 @@ int Run() {
             .SetRequestView(request)
             .SetConfigView(config)
             .Build();
+    // Of the last conversion.
+    ZenzVerifyFixer::Readings readings;
     auto convert = [&](const SurfacePrefixConstraint* constraint,
                        SurfacePrefixOutcome* outcome) {
       Segments segments;
@@ -130,10 +132,15 @@ int Run() {
               : converter.StartConversionWithSurfacePrefix(
                     conversion_request, *constraint, &segments, outcome);
       std::string value;
+      readings.clear();
       if (ok) {
         for (const Segment& segment : segments.conversion_segments()) {
           if (segment.candidates_size() == 0) break;
-          absl::StrAppend(&value, segment.candidate(0).value);
+          const converter::Candidate& top = segment.candidate(0);
+          absl::StrAppend(&value, top.value);
+          readings.push_back(
+              {std::string(segment.key()), top.value,
+               top.key.empty() ? segment.key().size() : top.key.size()});
         }
       }
       return value;
@@ -145,6 +152,7 @@ int Run() {
     ZenzVerifyFixer fixer(
         convert(nullptr, nullptr),
         session::ZenzConfidenceMarginFor(key, has_context));
+    fixer.SupplyReadings(readings);
     convert_us.push_back(MicrosSince(t));
     while (!fixer.done()) {
       const ZenzVerifyFixer::Step step = fixer.NextStep();
@@ -170,6 +178,7 @@ int Run() {
         ZenzVerifyFixer::ConversionResult result;
         result.value = convert(&constraint, &outcome);
         result.applied = outcome == SurfacePrefixOutcome::kApplied;
+        result.readings = readings;
         result.kept_word = outcome == SurfacePrefixOutcome::kKeptWord;
         convert_us.push_back(MicrosSince(t));
         if (outcome == SurfacePrefixOutcome::kKeepSpelling) {

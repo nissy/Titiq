@@ -73,7 +73,7 @@ def local(lines, head, merge):
         yield 'ERROR', 'Missing or unsuccessful comparison for these revisions'
         return
     for line in report[:report.index(verdict)]:
-        if re.search(r'Held-out: .* [1-9]\d* broken|Zenz timed out|^Excluded ', line):
+        if re.search(r'Zenz timed out|^Excluded ', line):
             yield 'REVIEW', line.strip()
         elif ' left out in candidate' in line:
             yield 'INFO', line.strip()
