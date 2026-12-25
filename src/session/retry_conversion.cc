@@ -49,8 +49,11 @@ std::string Normalize(absl::string_view text) {
       japanese::HalfWidthKatakanaToFullWidthKatakana(FoldAscii(text))));
 }
 
+// A word in kana or kanji. The marks among the kana are not one alone.
 bool HasJapanese(absl::string_view text) {
+  constexpr std::u32string_view kMarks = U"ー・゛゜ｰ･ﾞﾟ";
   for (const char32_t c : Utf8AsChars32(text)) {
+    if (kMarks.find(c) != std::u32string_view::npos) continue;
     switch (Util::GetScriptType(c)) {
       case Util::HIRAGANA:
       case Util::KATAKANA:

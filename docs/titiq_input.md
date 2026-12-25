@@ -214,7 +214,9 @@ marked Proposed are details that wait for the same confirmation.
   record of the correction for this key only (`Session::zenz_fix_taken_`).
   Moving the focus keeps it. It ends for good when another text is shown, also
   when the user then chooses the same words again, when the text is typed on
-  or converted anew, and with the conversion. A round brings it back with its
+  or converted anew, when the correction is turned off, when the protection of
+  the input changes, and with the conversion
+  (`TheFixTakenEndsWithTheSettingAndTheProtection`). A round brings it back with its
   original. Ctrl+Delete in E does not use it and acts as before.
 - **Words left alone.** Keep · A word chosen from the list, a changed kind of
   characters and a linked number width. A resized segment keeps its length but
@@ -230,15 +232,18 @@ marked Proposed are details that wait for the same confirmation.
   千円 (`MarksAndNumbersStay`, `NeverShowsACommand`,
   `NeverChangesAParticleOrTheReading`).
 - **A mark, digits or letters for a reading in kana.** Proposed · They are
-  replaced as any word: 1 for いち by 位置, 市 or 一, ○ for まる by 丸, Suica
-  for すいか by 西瓜, with a particle or without
-  (`RetryConversionTest.AMarkOrLettersForAReadingAreReplaced`). This is the one
-  place where a number in kanji counts as another word.
+  replaced as any word: 1 for いち by 位置 or 市, ○ for まる by 丸, Suica for
+  すいか by 西瓜, with a particle or without
+  (`RetryConversionTest.AMarkOrLettersForAReadingAreReplaced`). 一 is another
+  word only for 1 alone: 一に is not shown for 1に, nor 一人 for 1人. A reading
+  of only ー or ・ is a mark, not kana.
 - **Hiragana.** Proposed · A word in hiragana is a text of its own: こと for
   事, ください for 下さい. In katakana it is not
   (`RetryConversionTest.HiraganaIsAnotherWord`). A text that is the whole
-  reading is not shown, as it looks like the reading after Esc
-  (`RetryConversionTest.TheReadingItselfIsNotProposed`).
+  reading is not proposed, as it looks like the reading after Esc
+  (`RetryConversionTest.TheReadingItselfIsNotProposed`). The exception is the
+  text before a correction: where Zenz made ください 下さい, ください comes
+  first.
 - **How the texts are made.** Proposed · Only the first 24 candidates of a word
   are looked at. The probabilities of up to six texts the correction checked
   are kept while the reading is the same (`ZenzAnswersEndWithTheInput`). In E
@@ -270,6 +275,8 @@ the mark does not match (`KeysSentAgain`, Session's side only). By the code of
 the client the [recovery](titiq_swift_input.md#失敗と復旧) then ends in its
 failure path instead of committing another text; this has not been tested end
 to end.
+A text of one word cannot be turned into its hiragana with the key (下さい to
+ください, 事 to こと, also as a selection). The candidate list has it.
 A user who had removed Ctrl+T from a custom keymap before this version gets it
 once.
 

@@ -1640,6 +1640,7 @@ void Session::BeginInput(commands::Command* command) {
       retry_round_->protected_input != input_blocks_persistence_) {
     retry_round_.reset();
   }
+  EndZenzFixTakenIfOver();
   if (zenz_checked_texts_.protected_input != input_blocks_persistence_) {
     zenz_checked_texts_ = {};
   }
@@ -1703,13 +1704,7 @@ void Session::FinishInput(commands::Command* command, InputHandling handling) {
       }
     }
   }
-  // It ends with the conversion, and for good with another text, also when the
-  // user chooses the same again.
-  if (zenz_fix_taken_ &&
-      (context_->state() != ImeContext::CONVERSION || live_conversion_active_ ||
-       SelectedConversionText() != zenz_fix_taken_->shown)) {
-    zenz_fix_taken_.reset();
-  }
+  EndZenzFixTakenIfOver();
   EndRetryRoundIfChanged();
   if (handling == InputHandling::kKeepShown ||
       handling == InputHandling::kSwitchMode) {
@@ -3619,6 +3614,7 @@ void Session::SetConfig(std::shared_ptr<const config::Config> config) {
     zenz_rejection_withheld_.clear();
   }
   context_->SetConfig(std::move(config), live);
+  if (correction_changed) EndZenzFixTakenIfOver();
   if (suggestion_policy_changed && live_suggestion_.context &&
       !HasUsableLiveSuggestion()) {
     // The settings transition, not a later redraw, retires the hidden
@@ -6296,6 +6292,18 @@ void Session::NoteZenzRevertedChanges(
   }
 }
 
+void Session::EndZenzFixTakenIfOver() {
+  // With another text it ends for good, also when the user chooses the same
+  // again.
+  if (zenz_fix_taken_ &&
+      (context_->state() != ImeContext::CONVERSION || live_conversion_active_ ||
+       !context_->GetConfig().use_zenz_live_correction() ||
+       zenz_fix_taken_->protected_input != input_blocks_persistence_ ||
+       SelectedConversionText() != zenz_fix_taken_->shown)) {
+    zenz_fix_taken_.reset();
+  }
+}
+
 void Session::NoteZenzFixPutAside() {
   NoteZenzRevertedChanges(zenz_fix_put_aside_);
   zenz_fix_put_aside_.clear();
@@ -7236,8 +7244,10 @@ bool Session::PromoteVisibleZenzFixToConversion() {
     return false;
   }
   if (!WriteZenzFix(*fix, context_.get())) return false;
-  zenz_fix_taken_ = ZenzFixTaken{SelectedConversionText(), fix->mozc.changes,
-                                 LiveConversionPreferences()};
+  zenz_fix_taken_ = ZenzFixTaken{.shown = SelectedConversionText(),
+                                 .changes = fix->mozc.changes,
+                                 .preferences = LiveConversionPreferences(),
+                                 .protected_input = input_blocks_persistence_};
   return true;
 }
 

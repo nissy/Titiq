@@ -33780,6 +33780,39 @@ TEST_F(RetryKeyTest, TheFixTakenFromTheLiveTextIsPutAsideFirst) {
   }
 }
 
+// Nor is it kept when the correction is turned off, or for a field that has
+// become private.
+TEST_F(RetryKeyTest, TheFixTakenEndsWithTheSettingAndTheProtection) {
+  Open(/*live=*/true, /*zenz=*/false);
+  Type("kikai");
+  const std::string mozc = Shown();
+  const auto start = [&] {
+    Open(/*live=*/true, /*zenz=*/true,
+         {3, mozc.substr(3), mozc == "機会" ? "械" : "会"});
+    Type("kikai");
+    Press("Space");
+    ASSERT_NE(Shown(), mozc);
+    ASSERT_TRUE(peer().zenz_fix_taken_().has_value());
+  };
+  ASSERT_NO_FATAL_FAILURE(start());
+  SetConfig();
+  EXPECT_TRUE(peer().zenz_fix_taken_().has_value());
+  config_.set_use_zenz_live_correction(false);
+  SetConfig();
+  EXPECT_FALSE(peer().zenz_fix_taken_().has_value());
+  config_.set_use_zenz_live_correction(true);
+  SetConfig();
+  Retry();
+  EXPECT_TRUE(peer().zenz_fix_put_aside_().empty());
+
+  ASSERT_NO_FATAL_FAILURE(start());
+  SetSendKeyCommand("Ctrl t", &command_);
+  command_.mutable_input()->mutable_context()->set_is_private_input(true);
+  ASSERT_TRUE(session_->SendKey(&command_));
+  EXPECT_FALSE(peer().zenz_fix_taken_().has_value());
+  EXPECT_TRUE(peer().zenz_fix_put_aside_().empty());
+}
+
 // The text before Space's fix is made again: the user's words stay theirs in
 // it, for the next round, too.
 TEST_F(RetryKeyTest, WordsChosenStayInTheTextBeforeTheFix) {

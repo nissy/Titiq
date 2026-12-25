@@ -2807,8 +2807,14 @@ bool EngineConverter::ConvertKeepingEdits(
     const composer::Composer& composer, const commands::Context& context,
     const ConversionPreferences& preferences, const bool keep_retried) {
   if (!keep_retried) {
+    // The length the user set stays.
+    for (LiveEdit& edit : live_edits_) {
+      if (edit.choice && edit.choice->origin == LiveChoice::Origin::kRetry) {
+        edit.choice.reset();
+      }
+    }
     std::erase_if(live_edits_, [](const LiveEdit& edit) {
-      return edit.choice && edit.choice->origin == LiveChoice::Origin::kRetry;
+      return !edit.choice && !edit.manual_boundary;
     });
   }
   // A conversion restores the edits as live conversion does.

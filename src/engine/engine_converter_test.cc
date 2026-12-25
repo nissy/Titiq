@@ -7552,5 +7552,47 @@ TEST_F(EngineConverterTest, ConvertKeepingEditsKeepsTheUsersWord) {
   }
 }
 
+// The key's word goes, the length the user gave the segment stays.
+TEST_F(EngineConverterTest, ConvertKeepingEditsKeepsTheLengthUnderARetry) {
+  config_->set_use_live_conversion(false);
+  auto mock_converter = std::make_shared<MockConverter>();
+  EngineConverter converter(mock_converter, request_, config_);
+  Segments joined;
+  AddSegmentWithSingleCandidate(&joined, "きかい", "機会");
+  Segments split;
+  AddSegmentWithSingleCandidate(&split, "きか", "気化");
+  converter::Candidate* const other =
+      split.mutable_conversion_segment(0)->add_candidate();
+  other->key = other->content_key = "きか";
+  other->value = other->content_value = "帰化";
+  AddSegmentWithSingleCandidate(&split, "い", "胃");
+  split.set_resized(true);
+  EXPECT_CALL(*mock_converter, StartConversion(_, _))
+      .WillRepeatedly(DoAll(SetArgPointee<1>(joined), Return(true)));
+  EXPECT_CALL(*mock_converter, ResizeSegment(_, _, _, _))
+      .WillRepeatedly(DoAll(SetArgPointee<0>(split), Return(true)));
+  EXPECT_CALL(*mock_converter, ResizeSegments(_, _, _, _))
+      .WillRepeatedly(DoAll(SetArgPointee<0>(split), Return(true)));
+  EXPECT_CALL(*mock_converter, FocusSegmentValue(_, _, _))
+      .WillRepeatedly(Return(true));
+  EXPECT_CALL(*mock_converter, CommitSegmentValue(_, _, _))
+      .WillRepeatedly(FixSegmentValue);
+  composer_->Reset();
+  composer_->InsertCharacterPreedit("きかい");
+  const Context& context = Context::default_instance();
+  ASSERT_TRUE(converter.Convert(*composer_, context));
+  converter.SegmentWidthShrink(*composer_, context);
+  ASSERT_EQ(converter.GetRetrySegments().size(), 2);
+  ASSERT_TRUE(
+      converter.ReplaceForRetry(std::vector<RetryReplacement>{{0, "帰化", 1}}));
+  ASSERT_TRUE(converter.ConvertKeepingEdits(*composer_, context,
+                                            converter.conversion_preferences(),
+                                            /*keep_retried=*/false));
+  const std::vector<RetrySegment> shown = converter.GetRetrySegments();
+  ASSERT_EQ(shown.size(), 2);
+  EXPECT_EQ(shown[0].key, "きか");
+  EXPECT_EQ(shown[0].value, "気化");
+}
+
 }  // namespace engine
 }  // namespace mozc

@@ -394,14 +394,17 @@ class Session {
   std::optional<ZenzSpaceFix> zenz_space_fix_;
   // Space or an arrow made Zenz's fix of the live text the conversion the user
   // works on. Only for the retry key, which shows the text before the fix
-  // first: Ctrl+Delete acts there as on any conversion. It ends when another
-  // text is shown, and with the conversion.
+  // first: Ctrl+Delete acts there as on any conversion.
   struct ZenzFixTaken {
     std::string shown;
     std::vector<engine::ZenzPlacedChange> changes;
     engine::ConversionPreferences preferences;
+    bool protected_input = false;
   };
   std::optional<ZenzFixTaken> zenz_fix_taken_;
+  // It ends with the conversion, when another text is shown, when the
+  // correction is turned off and when the protection of the input changes.
+  void EndZenzFixTakenIfOver();
   // The changes Ctrl+Delete put back in this composition: Zenz does not make
   // them again while it is typed on.
   std::vector<engine::ZenzChange> zenz_reverted_changes_;

@@ -108,6 +108,15 @@ TEST(RetryConversionTest, AMarkOrLettersForAReadingAreReplaced) {
             (List{"桶"}));
   // Typed as they are.
   EXPECT_TRUE(Texts({Word("ok", "OK", {{"桶", 1000}})}).empty());
+  // ー and ・ are marks, though Unicode has them among the katakana.
+  EXPECT_TRUE(
+      Texts({Word("ー", "〜", {{"ー", 1000}, {"ｰ", 1000}, {"長音", 1000}})})
+          .empty());
+  EXPECT_TRUE(
+      Texts({Word("・", "…", {{"・", 1000}, {"･", 1000}, {"中黒", 1000}})})
+          .empty());
+  EXPECT_EQ(Texts({Word("てん", "点", {{"・", 1000}, {"天", 1000}})}),
+            (List{"天"}));
 }
 
 // Symbols cost as little as the first word (SymbolRewriter).
