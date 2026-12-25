@@ -50,7 +50,11 @@ struct Mark {
     var unsent: HoldID?
     // How far the caret was last seen from where the mark as it was reported has
     // it. Chrome reports the mark from a copy of the caret, but the caret itself.
-    var drift: Int?
+    // Nil: a key may have been typed there since.
+    var drift: Int? = 0
+    // So many keys the application may have typed over it, and still report
+    // it, or before it (KeyTime).
+    var overtyped = 0
     // A click, or a write not confirmed: the selection may be the user's own.
     var questioned = false
 
@@ -67,8 +71,10 @@ struct Mark {
         metProtection = protection == .protected
     }
 
+    // Measured only with the caret at the end.
     func drift(_ report: ObservedRange, _ caret: DocumentRange) -> Int? {
-        guard case .value(let shown) = report, shown.length == text.utf16.count else { return nil }
+        guard case .value(let shown) = report, shown.length == text.utf16.count,
+              selection.length == 0, selection.location == shown.length, caret.length == 0 else { return nil }
         return caret.location - shown.location - selection.location
     }
 

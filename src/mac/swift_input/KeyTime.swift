@@ -9,15 +9,24 @@ extension Executor {
     func press(_ owner: Owner, _ sender: AnyObject, time: UInt64? = nil, literal: String? = nil,
                _ map: () -> (kind: KeyKind, key: Host.Key?)) -> Disposition? {
         let outermost = budget == nil
-        defer { if outermost { answeredAt = host.now() } }
         var mapped = map()
-        let age = age(of: time)
+        let age = age(of: time), came = host.now()
+        defer {
+            if outermost { answeredAt = host.now() }
+            // The application may have typed this key meanwhile. One that was
+            // late already was looked at below.
+            let limit = WaitPolicy.writeLimit(marked: false)
+            if (age > limit ? 0 : age) + host.now() - came > limit { core.changeMark { $0.drift = nil } }
+        }
         return within(.input(owner, .key(mapped.kind)), age: age) {
             if readSettings(for: mapped.kind, owner, sender) { mapped = map() }
             switch typed(mapped.kind, literal, age: age, sender) {
-            case .inPlace: mapped = (.unmapped, nil)
+            case .withoutMark: mapped = (.unmapped, nil)
             // The mark goes on as it was.
-            case .beforeMark: return .consumed
+            case .beforeMark(let count):
+                core.changeMark { $0.drift? += count }
+                return .consumed
+            case .unclear: guard core.doubtMark() else { return .consumed }
             case nil: break
             }
             let answer = perform(.input(owner, .key(mapped.kind)), sender, key: mapped.key, time: time,
@@ -41,9 +50,8 @@ extension Executor {
     private func typed(_ key: KeyKind, _ literal: String?, age: UInt64, _ sender: AnyObject) -> HostAdapter.Typed? {
         guard age > WaitPolicy.writeLimit(marked: false), key.isLetter || key == .space, client === sender,
               let literal, !literal.isEmpty else { return nil }
-        let adapter = HostAdapter(capabilities: core.capabilities, secureInput: host.secureInput)
-        guard let mark = core.phase.mark else { return adapter.follows(literal, sender) ? .inPlace : nil }
-        return adapter.typed(literal, over: mark, sender)
+        return HostAdapter(capabilities: core.capabilities, secureInput: host.secureInput)
+            .typed(literal, over: core.phase.mark, sender)
     }
 
     func within<T>(_ event: Event.Kind, age: UInt64 = 0, _ body: () -> T) -> T {
@@ -98,28 +106,51 @@ extension KeyKind {
     }
 }
 
+// Whether the application typed a key itself before Titiq had it. The one
+// place that tells, by what TextEdit and Chrome were measured to answer.
 extension HostAdapter {
-    enum Typed { case inPlace, beforeMark }
-
-    // TextEdit types it over the mark, and Chrome before it: there the caret
-    // moves, and the place the mark is reported at does not.
-    func typed(_ text: String, over mark: Mark, _ client: AnyObject) -> Typed? {
-        guard capabilities.contains(.selectedRange), protection == .normal else { return nil }
-        let report = Self.mark(in: client)
-        if EditProof.noMark(report) { return follows(text, client) ? .inPlace : nil }
-        guard let drift = mark.drift, case .value(let caret) = Self.selected(client), protection == .normal,
-              mark.drift(report, caret) == drift + text.utf16.count else { return nil }
-        return .beforeMark
+    enum Typed {
+        // With no mark it did, or that cannot be told. Given the key, it types
+        // it only if it did not.
+        case withoutMark
+        // Chrome types before the mark, which stays.
+        case beforeMark(Int)
+        // TextEdit types over the mark and goes on reporting it.
+        case unclear
     }
 
-    // Whether the caret stands right after this text.
-    func follows(_ text: String, _ client: AnyObject) -> Bool {
+    // Nil: it did not.
+    func typed(_ text: String, over mark: Mark?, _ client: AnyObject) -> Typed? {
         func normal() -> Bool { protection == .normal }
-        guard capabilities.contains([.selectedRange, .surroundingText]), normal(),
-              case .value(let caret) = Self.selected(client), caret.length == 0,
-              let range = DocumentRange(location: caret.location - text.utf16.count, length: text.utf16.count)
-        else { return false }
-        return Self.readText(client, range: range, stable: normal).string == text
+        let readsCaret = capabilities.contains(.selectedRange) && normal()
+        guard let mark, case let report = Self.mark(in: client), !EditProof.noMark(report) else {
+            return readsCaret ? typed(text, client, normal) : .withoutMark
+        }
+        guard readsCaret, normal(), case .value(let span) = report,
+              case .value(let caret) = Self.selected(client), normal() else { return .unclear }
+        let read = capabilities.contains(.surroundingText)
+            ? Self.readText(client, range: span, stable: normal).string : nil
+        if let read {
+            // Over a mark that begins with the same letter it may read the same.
+            let stands = read == mark.text && (!read.hasPrefix(text)
+                || (read != text && mark.agrees(span, selection: caret)))
+            return stands ? nil : .unclear
+        }
+        guard let before = mark.drift, let drift = mark.drift(report, caret) else { return .unclear }
+        return drift == before ? nil : drift == before + text.utf16.count ? .beforeMark(text.utf16.count) : .unclear
+    }
+
+    private func typed(_ text: String, _ client: AnyObject, _ normal: () -> Bool) -> Typed? {
+        guard capabilities.contains(.surroundingText), case .value(let caret) = Self.selected(client), normal()
+        else { return .withoutMark }
+        guard caret.length == 0 else { return nil }
+        guard let range = DocumentRange(location: caret.location - text.utf16.count, length: text.utf16.count) else {
+            // Chrome answers 0 until its caret moved.
+            if case .value(1...) = documentLength(client, current: normal) { return nil }
+            return .withoutMark
+        }
+        guard let read = Self.readText(client, range: range, stable: normal).string else { return .withoutMark }
+        return read == text ? .withoutMark : nil
     }
 }
 
@@ -140,6 +171,18 @@ extension Core {
             if frame.key?.isLetter == true { frame.disposition = .passThrough }
             return discardSession(frame)
         }
-        return interruptContinuation(mark, frame)
+        doubtMark()
+        return interruptContinuation(phase.mark ?? mark, frame)
+    }
+
+    // The application may have typed a key over the mark. The key that finds
+    // out ends there: nothing of it is written or sent, and the next one ends
+    // the mark. False: that is under way already.
+    @discardableResult
+    func doubtMark() -> Bool {
+        dropUnsent()
+        changeMark { $0.overtyped += 1 }
+        guard currentTrigger == nil, case .editing = phase else { return false }
+        return true
     }
 }

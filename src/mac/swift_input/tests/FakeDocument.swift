@@ -40,6 +40,12 @@ final class FakeDocument {
         return answersRange(span)
     }
     var ignoresReplacement = false
+    // TextEdit after it typed over a mark itself: until the next write it goes
+    // on reporting that mark, and a write that names its place goes to the
+    // caret (#478).
+    var overtyped: Range<Int>? {
+        didSet { reportedMark = overtyped.flatMap(range).map(ObservedRange.value) }
+    }
     // WebKit answers a read that runs past the end with the text up to the
     // end, and one wholly past it with an empty string (TextIterator
     // resolveCharacterRange); other fakes answer nil.
@@ -174,13 +180,15 @@ final class FakeDocument {
     func replace(_ text: String, at explicit: Range<Int>? = nil,
                  cursor: Range<Int>? = nil) throws {
         let implicit = mark ?? selection
-        let span = ignoresReplacement ? implicit : (explicit ?? implicit)
+        let named = overtyped != nil && explicit == overtyped ? nil : explicit
+        let span = ignoresReplacement ? implicit : (named ?? implicit)
         let count = text.utf16.count
         let relative = cursor ?? count..<count
         guard span.lowerBound >= 0, span.upperBound <= units.count,
               relative.lowerBound >= 0, relative.upperBound <= count else { throw Error.invalidRange }
         let before = self.text
         units.replaceSubrange(span, with: text.utf16)
+        if overtyped != nil { overtyped = nil }
         let start = span.lowerBound
         mark = cursor == nil || count == 0 ? nil : start..<(start + count)
         selection = (start + relative.lowerBound)..<(start + relative.upperBound)

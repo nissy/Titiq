@@ -68,9 +68,17 @@ extension Mark {
 
     func canResume(_ report: ObservedRange, selection: DocumentRange?) -> Bool {
         guard case .interrupted = continuity, !place.isUnreliable else { return true }
-        if EditProof.noMark(report) { return true }
+        if EditProof.noMark(report) || endsUnplaced(report) { return true }
         guard case .value(let actual) = report else { return false }
         return range == actual || staysProven(actual, selection: selection)
+    }
+
+    // Only a late key interrupted it, and no click: with no place to compare,
+    // as in Office, it ends as one whose answer was lost. The next key would
+    // type over it.
+    func endsUnplaced(_ report: ObservedRange) -> Bool {
+        guard overtyped > 0, range == nil, !questioned, !left, case .value(let actual) = report else { return false }
+        return actual.length == text.utf16.count
     }
 
     func staysProven(_ report: DocumentRange, selection: DocumentRange?) -> Bool {
@@ -91,8 +99,9 @@ extension Core {
     func failedWrite(_ plan: WritePlan, _ outcome: WriteOutcome, _ frame: InputContext) -> Step {
         if facts.followingFrom != nil { return stopFollowing(frame) }
         if facts.late { return lateWrite(frame) }
-        if !outcome.attempted, outcome != .protectionChanged, holdsUnsent, unsent?.refuse() == true {
-            return scheduleUnsent(frame)
+        if !outcome.attempted, outcome != .protectionChanged, holdsUnsent {
+            // A letter waits with the others. Another key does so once.
+            if frame.key?.isLetter == true || unsent?.refuse() == true { return scheduleUnsent(frame) }
         }
         dropUnsent()
         if let mark = phase.mark {

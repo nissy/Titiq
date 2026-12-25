@@ -427,6 +427,7 @@ swift_test(
         "tests/InterruptedProtectionTests.swift",
         "tests/InterruptedTests.swift",
         "tests/KanaKeyTests.swift",
+        "tests/KeyAgeTests.swift",
         "tests/KeyExitTests.swift",
         "tests/KeySequenceTests.swift",
         "tests/MarkEndingTests.swift",

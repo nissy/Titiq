@@ -112,6 +112,19 @@ struct HoldOwnerTests {
                 "\(field.text)")
     }
 
+    @Test(arguments: [App.textEdit, .safari])
+    func lettersOfRefusedWritesStay(app: App) throws {
+        let field = try SlowField.held(app, "kyou", 1000)
+        for letter in ["a", "i", "u"] {
+            field.rig.beforeWrite = { _ in field.doc.reportedMark = .reportedMark(location: 0, length: 9) }
+            try field.press(.character, letter)
+            field.doc.reportedMark = nil
+        }
+        #expect(field.text == "xkyou")
+        try field.press(.return)
+        #expect(field.text == "xkyouaiu" && field.marked == nil && field.commits == 1, "\(field.text)")
+    }
+
     // Chrome: only a letter writes, so it may take longer than thirty seconds.
     @Test func chromeWaitsForALetterAndNotForThirtySeconds() throws {
         for seconds in [2.0, 40] {
@@ -208,76 +221,6 @@ struct HeldContentTests {
         var passed = false
         for _ in 0..<6 { passed = try field.press(.return) == .passThrough || passed }
         #expect(passed && HoldOwnerTests.count("kyou", in: field.text) <= 1, "\(field.text)")
-    }
-}
-
-// How long ago the application gave Titiq a key (#478, #542).
-@MainActor
-struct KeyAgeTests {
-    typealias App = SlowField.App
-
-    // Another field of this input method, in which a key takes that long.
-    private func busy(_ field: SlowField, _ seconds: Double) throws {
-        let other = try SlowField(.safari)
-        other.rig.clock = field.now
-        other.rig.duringObservation = { _ in other.pass(seconds) }
-        try other.press(.character, "a")
-        field.rig.clock = other.now
-    }
-
-    @Test(arguments: [App.textEdit, .chrome], ["", "kyou"])
-    func aKeyThatWaitedForAnotherFieldIsNotWrittenLate(app: App, word: String) throws {
-        for seconds in [1.0, 2.2, 2.8, 3.5] {
-            let field = try SlowField(app)
-            try field.type(word)
-            let shown = Romaji.all(word)
-            let sent = field.now
-            try busy(field, seconds)
-            field.rig.slowness = second / 100
-            try field.press(.character, "a", sent: sent)
-            field.rig.slowness = 0
-            let text = field.text
-            let count = text.filter { "aあ".contains($0) }.count
-            let whole = word.isEmpty || text.contains(shown)
-            #expect(count <= 1 && (word.isEmpty ? count == 1 : true), "\(seconds) \(text)")
-            // TextEdit itself types over the mark after three seconds.
-            #expect(whole || (app == .textEdit && seconds > 3), "\(seconds) \(text)")
-            field.pass(0.1)
-            try field.type("i")
-            #expect(HoldOwnerTests.count("い", in: field.text) + HoldOwnerTests.count("i", in: field.text) <= 1)
-            #expect(word.isEmpty || HoldOwnerTests.count(shown, in: field.text) == (whole ? 1 : 0),
-                    "\(seconds) \(field.text)")
-        }
-    }
-
-    // The application typed the key itself long ago, and Titiq was not busy.
-    @Test(arguments: [App.textEdit, .chrome], [KeyKind.character, .space])
-    func aKeyTheApplicationTypedIsNotTypedAgain(app: App, key: KeyKind) throws {
-        for word in ["", "kyou"] {
-            let field = try SlowField(app)
-            try field.type(word)
-            let shown = Romaji.all(word), letter = key == .space ? " " : "a"
-            field.pass(4)
-            try field.press(key, letter, sent: field.now - 4 * second)
-            let expected = app == .textEdit || word.isEmpty ? "x" + letter : "x" + letter + shown
-            #expect(field.text == expected, "\(field.text)")
-            field.pass(0.1)
-            try field.type("i")
-            #expect(field.text.hasPrefix("x" + letter) && HoldOwnerTests.count("い", in: field.text)
-                    + HoldOwnerTests.count("i", in: field.text) <= 1, "\(field.text)")
-            let stays = !word.isEmpty && app == .chrome
-            #expect(!stays || HoldOwnerTests.count(shown, in: field.text) == 1, "\(field.text)")
-        }
-    }
-
-    // The application was busy, and gives the keys only now.
-    @Test(arguments: App.allCases)
-    func keysOfABusyApplicationAreConverted(app: App) throws {
-        let field = try SlowField(app)
-        let pressed = field.now
-        field.pass(5)
-        for letter in "kyoua" { try field.press(.character, String(letter), pressed: pressed) }
-        #expect(field.text == "xきょうあ" && field.marked == "きょうあ", "\(field.text)")
     }
 }
 

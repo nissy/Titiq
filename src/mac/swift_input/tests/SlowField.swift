@@ -94,7 +94,9 @@ enum Romaji {
 
 // An application that waits three seconds for the answer to a key and then
 // acts on the key itself, as was measured (#478): TextEdit types it over the
-// mark, Chrome before the mark. Safari waits for the answer.
+// mark and goes on reporting the mark, with the real caret and length. Chrome
+// types it before the mark, and only its caret moves. Safari waits for the
+// answer.
 @MainActor
 final class SlowField {
     enum App: CaseIterable, Sendable { case textEdit, safari, chrome }
@@ -119,14 +121,14 @@ final class SlowField {
     var marked: String? { doc.markedText }
     var commits: Int { rig.log.filter { $0 == .commit }.count }
 
-    init(_ app: App, live: Bool = false, probe: Bool = false) throws {
+    init(_ app: App, live: Bool = false, probe: Bool = false, tail: String = "") throws {
         self.app = app
         switch app {
         case .textEdit:
             model = nil
-            rig = try CoreRig(FakeDocument("x", selection: 1..<1), live: live, probe: probe)
+            rig = try CoreRig(FakeDocument("x" + tail, selection: 1..<1), live: live, probe: probe)
         case .safari, .chrome:
-            let field = try FieldModel(app == .safari ? .safari : .chromium, live: live, probe: probe)
+            let field = try FieldModel(app == .safari ? .safari : .chromium, "x" + tail, live: live, probe: probe)
             model = field
             rig = field.rig
         }
@@ -174,7 +176,9 @@ final class SlowField {
         default: return
         }
         guard app == .chrome, let mark = doc.mark else {
+            let mark = doc.mark
             try? doc.replace(typed)
+            if let mark { doc.overtyped = mark }
             return
         }
         let (caret, count, report) = (doc.selection, typed.utf16.count, doc.reportedMark)
@@ -208,12 +212,18 @@ final class SlowField {
                                     time: pressed ?? sent)
         timeOut()
         let acted = waiting.removeLast().acted
+        checkReset()
         if answer == .passThrough, !acted {
             if let model { try model.pass(key, character) } else if key != .tab, key != .arrow, key != .escape {
                 try doc.delegated(key, character: key == .space ? " " : character)
             }
         }
         return answer
+    }
+
+    // The session never has the reading of a mark with letters held.
+    private func checkReset() {
+        #expect(rig.core.unsent == nil || rig.core.phase.mark?.unsent == nil || rig.core.owesReset, "\(text)")
     }
 
     // A tenth of a second between two keys.
@@ -230,6 +240,7 @@ final class SlowField {
         while let due = rig.timer.reservation?.due, rig.timer.fire != nil, due <= end {
             rig.clock = max(rig.clock, due)
             try rig.fireTimer()
+            checkReset()
         }
         rig.clock = max(rig.clock, end)
     }

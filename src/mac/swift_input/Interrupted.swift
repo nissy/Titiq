@@ -155,7 +155,7 @@ extension HostAdapter {
         let canSelect = capabilities.contains(.selectedRange)
         if query.interrupted {
             if EditProof.noMark(report) { return .ended(report) }
-            guard case .value = report, canSelect else { return .unresolved }
+            guard case .value = report, canSelect || old.endsUnplaced(report) else { return .unresolved }
         }
         if old.anchored, let result = finishAnchoredMark(query, client: client, current: current) {
             return result
@@ -352,6 +352,10 @@ private struct CompositionProbe {
         }
         let actual = read(range)
         guard stable(), actual != .contradicted else { return missing }
+        if let actual = actual.string, query.mark.overtyped > 0, actual != shown {
+            // The application typed over it: what reads there is its own.
+            return .ended(.absent)
+        }
         if let actual = actual.string { return finish(actual, at: marked == nil || offset ? range : nil, read: range) }
         if query.interrupted { return .unresolved }
         return range.length == shown.utf16.count ? finish(shown) : missing

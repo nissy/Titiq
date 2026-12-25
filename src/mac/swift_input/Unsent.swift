@@ -65,6 +65,8 @@ extension Core {
         var mark = offered
         switch facts.reply?.unsent {
         case .letters(let id) where id == unsent?.id:
+            // An answer for an earlier key may have paid the reset.
+            oweReset()
             if case .unknown = mark.place { dropUnsent() } else { mark.unsent = id }
         case .converted: dropUnsent(keepingReply: true)
         case .letters, .waiting, .ready, nil: break

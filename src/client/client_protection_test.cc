@@ -125,6 +125,29 @@ TEST_F(ClientProtectionTest, EverySendLooksAgain) {
   EXPECT_EQ(converter_.sessions.begin()->second.text, "b");
 }
 
+// The same with a word that is being typed: it cannot be read again, and
+// neither it nor the key goes out once more.
+TEST_F(ClientProtectionTest, ProtectionInTheMiddleOfASendEndsTheWord) {
+  ASSERT_TRUE(Command(SessionCommand::RESET_CONTEXT));
+  ASSERT_TRUE(Key('a'));
+  converter_.received.clear();
+  int sent = 0;
+  converter_.on_input = [&](const Input& input) {
+    if (input.type() != Input::SEND_KEY) return;
+    if (++sent > 1) return;
+    converter_.Stop();
+    protected_ = true;
+  };
+  EXPECT_FALSE(Key('b'));
+  EXPECT_EQ(out_.error_code(), commands::Output::RESTORE_FAILED);
+  EXPECT_EQ(sent, 1);
+  for (const Input& input : converter_.received) {
+    if (input.type() == Input::SEND_KEY) {
+      EXPECT_NE(input.key().key_code(), 'a');
+    }
+  }
+}
+
 // The selected text and the request for text never go out, and the edit that
 // is being typed is still there for the next key.
 TEST_F(ClientProtectionTest, SelectedTextIsWithheldAndTheEditStays) {
