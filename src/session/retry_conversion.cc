@@ -13,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include "absl/strings/ascii.h"
 #include "absl/strings/match.h"
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
@@ -42,10 +43,10 @@ std::string FoldAscii(absl::string_view text) {
   return japanese::FullWidthAsciiToHalfWidthAscii(text);
 }
 
-// The same for every width and kind of kana.
+// The same for every width, case and kind of kana.
 std::string Normalize(absl::string_view text) {
-  return japanese::KatakanaToHiragana(
-      japanese::HalfWidthKatakanaToFullWidthKatakana(FoldAscii(text)));
+  return absl::AsciiStrToLower(japanese::KatakanaToHiragana(
+      japanese::HalfWidthKatakanaToFullWidthKatakana(FoldAscii(text))));
 }
 
 bool HasJapanese(absl::string_view text) {
@@ -64,26 +65,57 @@ bool HasJapanese(absl::string_view text) {
 
 bool IsDigit(char32_t c) {
   constexpr std::u32string_view kKanji =
-      U"〇零一二三四五六七八九十百千万億兆壱壹弐貳参參肆伍陸漆捌玖拾廿";
-  return (U'0' <= c && c <= U'9') || (U'０' <= c && c <= U'９') ||
-         (0x2460 <= c && c <= 0x2473) ||  // circled
+      U"〇零一二三四五六七八九十百千万億兆京"
+      U"壱壹弌弐貳貮弍参參弎肆伍陸漆捌玖拾廿佰陌仟阡萬";
+  return (U'0' <= c && c <= U'9') ||
+         (0x2460 <= c && c <= 0x249B) ||  // circled, (1), 1.
+         (0x24EA <= c && c <= 0x24FF) || (0x2776 <= c && c <= 0x2793) ||
+         (0x3251 <= c && c <= 0x325F) || (0x32B1 <= c && c <= 0x32BF) ||
+         (0x3220 <= c && c <= 0x3229) || (0x3280 <= c && c <= 0x3289) ||
          (0x2160 <= c && c <= 0x217F) ||  // Roman
+         (0x2070 <= c && c <= 0x2089) ||  // small
+         c == 0xB9 || c == 0xB2 || c == 0xB3 ||
          kKanji.find(c) != std::u32string_view::npos;
+}
+
+// The length of the number at `begin`, with what only its style adds: 1,000,
+// 0x3e8, 0b11. The text is Normalize()d.
+size_t NumberLength(std::u32string_view text, size_t begin) {
+  if (!IsDigit(text[begin])) return 0;
+  const auto is_ascii_digit = [&](size_t i, bool hex) {
+    return i < text.size() && ((U'0' <= text[i] && text[i] <= U'9') ||
+                               (hex && U'a' <= text[i] && text[i] <= U'f'));
+  };
+  size_t end = begin + 1;
+  if (text[begin] == U'0' && end < text.size() &&
+      (text[end] == U'x' || text[end] == U'b') &&
+      is_ascii_digit(end + 1, text[end] == U'x')) {
+    const bool hex = text[end] == U'x';
+    for (++end; is_ascii_digit(end, hex);) ++end;
+    return end - begin;
+  }
+  while (end < text.size() &&
+         (IsDigit(text[end]) ||
+          ((text[end] == U',' || text[end] == U'.') &&
+           is_ascii_digit(end - 1, false) && is_ascii_digit(end + 1, false)))) {
+    ++end;
+  }
+  return end - begin;
 }
 
 // Every number written the same way, or nullopt without one.
 std::optional<std::string> WithoutNumberStyle(absl::string_view text) {
+  const std::u32string characters = Util::Utf8ToUtf32(text);
   std::string result;
-  bool in_number = false;
   bool found = false;
-  for (const absl::string_view character : Utf8AsChars(text)) {
-    const char32_t c = Util::Utf8ToCodepoint(character);
-    if (IsDigit(c)) {
-      if (!in_number) result += '0';
-      in_number = found = true;
+  for (size_t i = 0; i < characters.size();) {
+    if (const size_t length = NumberLength(characters, i); length > 0) {
+      result += '0';
+      found = true;
+      i += length;
     } else {
-      in_number = false;
-      result += character;
+      Util::CodepointToUtf8Append(characters[i], &result);
+      ++i;
     }
   }
   return found ? std::make_optional(std::move(result)) : std::nullopt;
@@ -95,10 +127,12 @@ bool IsAnotherWord(absl::string_view key, absl::string_view shown,
   if (value.empty()) return false;
   const std::string normalized = Normalize(value);
   if (normalized == Normalize(shown)) return false;
-  // Letters, digits, symbols and emoji for a kana reading.
-  if (HasJapanese(key) && !HasJapanese(value)) return false;
-  // The reading itself, in either kind of kana.
-  if (normalized == Normalize(key)) return false;
+  // Letters, digits, symbols and emoji, and punctuation: neither they nor
+  // another text for them.
+  if (!HasJapanese(shown) || !HasJapanese(value)) return false;
+  // The reading only turned to katakana. In hiragana it is another way to
+  // write the word (事 and こと).
+  if (normalized == Normalize(key) && value != key) return false;
   const auto number = WithoutNumberStyle(normalized);
   return !number || number != WithoutNumberStyle(Normalize(shown));
 }
@@ -260,8 +294,7 @@ std::vector<RetryProposal> ProposeRetries(
   std::set<std::string> texts{Normalize(text)};
   const auto add = [&](std::vector<RetryReplacement> changes) {
     RetryProposal proposal{TextWith(segments, changes), std::move(changes)};
-    if (proposals.size() < kMaxRetryTexts &&
-        texts.insert(Normalize(proposal.text)).second) {
+    if (texts.insert(Normalize(proposal.text)).second) {
       proposals.push_back(std::move(proposal));
     }
   };

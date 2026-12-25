@@ -38,6 +38,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -568,47 +569,13 @@ class Session {
   void KeepZenzCheckedText(absl::string_view text,
                            const std::vector<zenz::ZenzTokenInfo>& tokens);
 
-  // One round of the retry key: the texts it goes through, in an order set
-  // when it starts, and the state it started from, which it comes back to.
-  // It ends when anything else changes what is shown (EndRetryRoundIfChanged)
-  // or the settings, the protection or the field change.
-  struct RetryRound {
-    struct Text {
-      std::unique_ptr<ImeContext> context;
-      std::optional<ZenzSpaceFix> space_fix;
-      // Zenz's fix is not in it, though it was shown.
-      bool without_fix = false;
-    };
-    struct Original {
-      std::unique_ptr<ImeContext> context;
-      bool live = false;
-      std::string live_key;
-      std::string live_preedit;
-      std::string live_value;
-      commands::Preedit live_preedit_output;
-      std::optional<PendingLiveConversionPresentation> live_presentation;
-      std::optional<ZenzLiveShown> live_fix;
-      std::optional<ZenzSpaceFix> space_fix;
-      std::vector<engine::ZenzPlacedChange> put_aside;
-    };
-    Original original;
-    std::vector<Text> texts;
-    std::vector<engine::ZenzPlacedChange> fix_changes;
-    // The next of `texts` to show; the original is shown at 0.
-    size_t next = 0;
-    bool protected_input = false;
-    // RetryScreen() after the key.
-    std::string screen;
-  };
+  // One round of the retry key (defined with what it keeps, below).
+  struct RetryRound;
   std::unique_ptr<RetryRound> retry_round_;
 
   bool RetryConversion(commands::Command* command);
   bool RetrySelection(commands::Command* command);
-  std::unique_ptr<RetryRound> NewRetryRound() const;
-  // Adds the texts made from the conversion on screen, but not `original`.
-  void FillRetryRound(absl::string_view original, RetryRound* round) const;
   bool ShowNextRetry(commands::Command* command);
-  void RestoreRetryOriginal(const RetryRound::Original& original);
   bool OutputRetryOriginal(commands::Command* command);
   void ReplaceContextForRetry(const ImeContext& context);
   std::string RetryReading() const;
@@ -1164,6 +1131,99 @@ class Session {
 
   // Commits the raw text of the composition.
   bool CommitRawText(commands::Command* command);
+
+  // What a round of the retry key brings back at its end, and what it leaves
+  // alone. Every member of Session is in one of these lists: adding one means
+  // deciding which (tools/check_learning.py).
+  static constexpr std::tuple kRetryRestored{
+      &Session::live_conversion_active_,
+      &Session::live_conversion_key_,
+      &Session::live_conversion_preedit_,
+      &Session::live_conversion_value_,
+      &Session::live_conversion_preedit_output_,
+      &Session::pending_live_conversion_presentation_,
+      &Session::zenz_rejection_reverted_,
+      &Session::zenz_rejection_withheld_,
+      &Session::zenz_space_fix_,
+      &Session::zenz_reverted_changes_,
+      &Session::zenz_fix_put_aside_,
+      &Session::pending_reranked_preedit_commit_after_convert_cancel_,
+      &Session::pending_reranked_preedit_commit_key_,
+      &Session::pending_reranked_preedit_commit_value_,
+      &Session::pending_reranked_preedit_commit_segment_keys_,
+  };
+  // In part, by SetRetryState(): not the clock and the client of the context,
+  // and of the correction only a fix shown.
+  static constexpr std::tuple kRetryRestoredInPart{
+      &Session::context_,
+      &Session::zenz_live_,
+  };
+  static constexpr std::tuple kRetryLeftAlone{
+      // Of the operation being handled, or of the screen before it.
+      &Session::pending_command_sequence_,
+      &Session::command_sequence_generation_,
+      &Session::command_sequence_waits_for_reconversion_,
+      &Session::pending_command_sequence_key_,
+      &Session::settled_zenz_check_output_,
+      &Session::zenz_key_fix_unseen_,
+      &Session::zenz_commit_segments_,
+      &Session::undo_entry_pushed_,
+      &Session::live_text_until_redraw_,
+      // Of the client, the field, the settings or the scorer.
+      &Session::suppress_live_conversion_,
+      &Session::zenz_verify_unsupported_,
+      &Session::zenz_password_input_,
+      &Session::private_input_field_,
+      &Session::input_blocks_persistence_,
+      &Session::last_input_incognito_,
+      &Session::client_revision_,
+      &Session::delegated_backspace_revision_,
+      &Session::zenz_context_assembler_,
+      &Session::zenz_live_corrector_,
+      // Drawn anew with the text, or never there when a round starts.
+      &Session::composition_holds_passive_suggestion_,
+      &Session::live_suggestion_,
+      &Session::held_live_conversion_display_,
+      // Only goes up; what Zenz answered stays true of its texts.
+      &Session::zenz_live_generation_,
+      &Session::zenz_checked_texts_,
+      // Changed only by what ends the round.
+      &Session::undo_contexts_,
+      &Session::learning_outside_undo_,
+      &Session::state_before_reconversion_,
+      &Session::retry_round_,
+  };
+  template <typename... Values>
+  static std::tuple<Values...> ValuesOf(std::tuple<Values Session::*...>);
+
+  // The state the round started from, or the one a text of it is shown in.
+  struct RetryState {
+    std::unique_ptr<ImeContext> context;
+    std::optional<ZenzLiveShown> live_fix;
+    decltype(ValuesOf(kRetryRestored)) values;
+  };
+  RetryState CopyRetryState() const;
+  void SetRetryState(const RetryState& state);
+
+  // The texts the key goes through, in an order set when it starts, and the
+  // state it comes back to. It ends when anything else changes what is shown
+  // (EndRetryRoundIfChanged) or the settings, the protection or the field
+  // change.
+  struct RetryRound {
+    RetryState original;
+    std::vector<RetryState> texts;
+    // The next of `texts` to show; the original is shown at 0.
+    size_t next = 0;
+    bool protected_input = false;
+    // RetryScreen() after the key.
+    std::string screen;
+  };
+  std::unique_ptr<RetryRound> NewRetryRound() const;
+  // Adds the texts made from the conversion on screen, but not `original`.
+  void FillRetryRound(absl::string_view original, RetryRound* round) const;
+  // Zenz's fix of Space's conversion is the text on screen, whether the list
+  // is open or not (IsZenzSpaceFixShown() is about Ctrl+Delete).
+  bool IsTextOfZenzSpaceFix() const;
 };
 
 }  // namespace session

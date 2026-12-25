@@ -6,7 +6,8 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from check_learning import BUILDERS, CONTEXTS, SOURCE, request_violations, tokens, violations
+from check_learning import (BUILDERS, CONTEXTS, HEADER, SOURCE, request_violations,
+                            retry_violations, tokens, violations)
 
 
 class LearningTest(unittest.TestCase):
@@ -118,6 +119,20 @@ class LearningTest(unittest.TestCase):
             # Neither one more nor one that is no longer there.
             self.assertIn("start a request", str(reasons(path, f"{code} {uses[0]}")), path)
             self.assertIn("expected 1 more", str(reasons(path, "")), path)
+
+    def test_retry_lists(self):
+        stream = list(tokens(Path(__file__).resolve().parents[1] / HEADER))
+        self.assertEqual(list(retry_violations(stream)), [])
+        words = [word for word, _ in stream]
+        at = words.index("live_conversion_active_")
+        for added in ("bool added_ = false ;", "std :: string added_ ;", "int added_ { } ;"):
+            changed = stream[:at-1] + [(word, 1) for word in added.split()] + stream[at-1:]
+            self.assertIn("added_", str(list(retry_violations(changed))), added)
+        for name in ("zenz_rejection_withheld_", "zenz_live_", "undo_contexts_"):
+            entry = ["&", "Session", "::", name, ","]
+            i = next(i for i in range(len(words)) if words[i:i+5] == entry)
+            self.assertIn(name, str(list(retry_violations(stream[:i] + stream[i+5:]))))
+            self.assertIn(name, str(list(retry_violations(stream[:i] + stream[i:i+5] + stream[i:]))))
 
     def test_lexer(self):
         with tempfile.TemporaryDirectory() as folder:

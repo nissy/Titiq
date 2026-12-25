@@ -29,8 +29,9 @@ struct RetryProposal {
 // The text the segments show.
 std::string RetryText(const std::vector<engine::RetrySegment>& segments);
 
-// The best first; never the text shown. `tokens` is Zenz's check of that
-// text (ASCII in half width), or null: the dictionary's order then.
+// The best first, as many as there are; never the text shown. `tokens` is
+// Zenz's check of that text (ASCII in half width), or null: the dictionary's
+// order then.
 std::vector<RetryProposal> ProposeRetries(
     const std::vector<engine::RetrySegment>& segments,
     const std::vector<zenz::ZenzTokenInfo>* tokens);

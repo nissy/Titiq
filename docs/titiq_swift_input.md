@@ -82,7 +82,7 @@ SPDX-License-Identifier: BSD-3-Clause
 
 **Ctrl+T（やり直し変換）**は変換側に渡す通常のキーで、入力層に専用の処理はない。
 119通りの表には含めず、同じ状態の名前で[入力表](titiq_input.md#another-text-of-the-same-reading)に載せる。
-DIRECT・A はアプリ、B・C・R_READY は Space と同じ、D・E・RC・R は一覧を開かず別の案、F と英数入力は何もしない。
+DIRECT・A はアプリ、B・C・R_READY は Space と同じ、D・E・RC・R は一覧を開かず別の案、F と英数で入力中（B〜E）は何もしない。再変換（R・R_READY・RC）は英数でも働く。
 
 ### 表の読み方
 

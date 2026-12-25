@@ -45,8 +45,7 @@ TEST(RetryConversionTest, DictionaryOrderWithoutZenz) {
 
 TEST(RetryConversionTest, OnlyOtherWordsAreProposed) {
   EXPECT_EQ(Texts({Word("きかい", "機会",
-                        {{"きかい", 1000},
-                         {"キカイ", 1000},
+                        {{"キカイ", 1000},
                          {"ｷｶｲ", 1000},
                          {"kikai", 1000},
                          {"☆", 1000},
@@ -54,13 +53,52 @@ TEST(RetryConversionTest, OnlyOtherWordsAreProposed) {
                          {"機会", 900},
                          {"機械", 1500}})}),
             (List{"機械"}));
-  // Width and the kind of kana.
+  // Width, case and the kind of kana.
   EXPECT_TRUE(Texts({Word("abc", "abc", {{"ＡＢＣ", 1000}, {"ａｂｃ", 1000}})})
-                  .size() <= 1);
+                  .empty());
+  EXPECT_TRUE(Texts({Word("あいぽんは", "iPhoneは",
+                          {{"IPHONEは", 1000}, {"ｉｐｈｏｎｅは", 1000}})})
+                  .empty());
   EXPECT_TRUE(Texts({Word("こーひー", "コーヒー", {{"ｺｰﾋｰ", 1000}})}).empty());
 }
 
+// 事 and こと: another way to write the word. Not コト.
+TEST(RetryConversionTest, HiraganaIsAnotherWord) {
+  EXPECT_EQ(Texts({Word("こと", "事", {{"コト", 1000}, {"こと", 1000}})}),
+            (List{"こと"}));
+  EXPECT_EQ(Texts({Word("ください", "下さい",
+                        {{"クダサイ", 1000}, {"ください", 1000}})}),
+            (List{"ください"}));
+  EXPECT_TRUE(Texts({Word("こと", "コト", {{"こと", 1000}})}).empty());
+}
+
+// Symbols cost as little as the first word (SymbolRewriter).
+TEST(RetryConversionTest, PunctuationStays) {
+  const std::vector<engine::RetryAlternative> marks = {
+      {"．", 1000}, {"…", 1000}, {"・", 1000}, {"句点", 1000}};
+  EXPECT_TRUE(Texts({Word("。", "。", marks)}).empty());
+  EXPECT_EQ(
+      Texts({Word("きかい", "機会", {{"機械", 1400}}), Word("、", "、", marks),
+             Word("しちょう", "視聴", {{"市長", 1500}}),
+             Word("。", "。", marks)}),
+      (List{"機械、視聴。", "機会、市長。"}));
+}
+
 TEST(RetryConversionTest, AnotherStyleOfTheNumberIsNotAnotherWord) {
+  for (const char* shown : {"千円", "1000円", "１，０００円"}) {
+    EXPECT_EQ(Texts({Word("せんえん", shown,
+                          {{"千円", 1000},
+                           {"1,000円", 1000},
+                           {"１０００円", 1000},
+                           {"壱阡円", 1000},
+                           {"0x3e8円", 1000},
+                           {"0b1111101000円", 1000},
+                           {"千縁", 1200}})}),
+              (List{"千縁"}));
+  }
+  EXPECT_TRUE(
+      Texts({Word("10", "10", {{"十", 1000}, {"⑩", 1000}, {"0xa", 1000}})})
+          .empty());
   EXPECT_EQ(
       Texts({Word(
           "さんにん", "三人",
@@ -102,15 +140,17 @@ TEST(RetryConversionTest, FarWorseWordsAreLeftOut) {
             (List{"気"}));
 }
 
-TEST(RetryConversionTest, AtMostSixAndNoneTwice) {
+// More than one round shows: a text the converter cannot make gives its place
+// to the next one.
+TEST(RetryConversionTest, EveryTextOnceInOrder) {
   std::vector<engine::RetryAlternative> words;
   for (const char* value : {"亜", "以", "宇", "江", "尾", "加", "木", "九"}) {
     words.push_back({value, 1000});
     words.push_back({value, 1000});
   }
   const List texts = Texts({Word("き", "気", words)});
-  EXPECT_EQ(texts.size(), kMaxRetryTexts);
-  EXPECT_EQ(texts, (List{"亜", "以", "宇", "江", "尾", "加"}));
+  EXPECT_GT(texts.size(), kMaxRetryTexts);
+  EXPECT_EQ(texts, (List{"亜", "以", "宇", "江", "尾", "加", "木", "九"}));
 }
 
 Tokens Check(std::vector<zenz::ZenzTokenInfo> tokens) {
