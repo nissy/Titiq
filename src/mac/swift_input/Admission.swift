@@ -60,14 +60,15 @@ extension Core.Reduction {
         guard core.active, core.owner == target, !admission.preparingField else { return false }
         switch input {
         case .click: return true
-        case .key(.unmapped), .key(.eisu), .key(.kana): return false
+        case .key(.unmapped), .key(.kana): return false
         case .key: return core.phase.mark != nil
         case .modifier, .mode, .submit, .cursor, .reedit, .toolResult, .registerWord: return false
         }
     }
 
-    // A mode key given to an application can put a control character over the
-    // mark (#478).
+    // Nothing begins, so the mark cannot end first. Given to an application,
+    // the Kana key put a control character over it (#478); Eisu waits for a
+    // mark that can end (routeUnread).
     private func refused(_ key: KeyKind) -> Disposition {
         core.active && core.phase.mark != nil && (key == .eisu || key == .kana) ? .consumed : .passThrough
     }

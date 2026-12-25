@@ -112,17 +112,71 @@ struct UnreadSettingsTests {
         expectQuiet(field, field.doc.text)
     }
 
-    // The mode keys would put a control character in the text (#478).
-    @Test(arguments: [KeyKind.kana, .eisu], FieldModel.Kind.allCases)
-    func theModeKeysNeverReachTheWord(key: KeyKind, kind: FieldModel.Kind) throws {
+    // The Kana key would put a control character in the text (#478).
+    @Test(arguments: FieldModel.Kind.allCases)
+    func theKanaKeyNeverReachesTheWord(kind: FieldModel.Kind) throws {
         for (live, way) in [(false, Way.sameField), (true, .sameField), (false, .otherField), (true, .otherField)] {
             let (field, text) = try returned(kind, .typed, way, live: live)
-            for _ in 0..<2 { #expect(try field.press(key) == .consumed) }
+            for _ in 0..<2 { #expect(try field.press(.kana) == .consumed) }
             #expect(field.doc.text == text && field.rig.writes.isEmpty)
             #expect(field.rig.core.phase.mark != nil)
             expectQuiet(field, "\(live) \(way)")
             #expect(try field.press(.return) == .consumed)
             #expect(field.doc.text == text && field.doc.mark == nil && field.rig.core.phase.mark == nil)
+        }
+    }
+
+    // Eisu reaches the application, which switches, once the word has ended.
+    @Test(arguments: FieldModel.Kind.allCases, Way.allCases)
+    func eisuEndsTheWordAndGoesOn(kind: FieldModel.Kind, way: Way) throws {
+        for (live, word) in [false, true].flatMap({ live in [Word.oneKey, .typed, .clause].map { (live, $0) } }) {
+            let (field, text) = try returned(kind, word, way, live: live)
+            for _ in 0..<2 {
+                #expect(try field.press(.eisu) == .passThrough, "\(live) \(word)")
+                #expect(field.doc.text == text && field.doc.mark == nil, "\(live) \(word) \(field.doc.text)")
+                #expect(field.rig.core.phase.mark == nil && field.rig.writes.count == (kind == .safari ? 1 : 0))
+            }
+            expectQuiet(field, "\(live) \(word)")
+        }
+    }
+
+    // Nothing tells that the word ended: Eisu waits, and nothing is written.
+    enum Untold: CaseIterable, Sendable { case selectionNotRead, reportHidden, placeUnknown }
+    @Test(arguments: Untold.allCases, [false, true])
+    func eisuWaitsWhereTheEndIsNotTold(untold: Untold, live: Bool) throws {
+        let rig = try CoreRig(live: live)
+        let doc = rig.document
+        try rig.key(.character, scriptedReply("きょう", live: live))
+        if untold == .placeUnknown { rig.core.changeMark { $0.place = .unknown(.once) } }
+        try rig.deactivate()
+        switch untold {
+        case .selectionNotRead: doc.capabilities = [.surroundingText]
+        case .reportHidden: doc.reportedMark = .unavailable
+        case .placeUnknown: doc.selection = 2..<3
+        }
+        rig.preparedSettings = nil
+        try rig.activate(doc)
+        rig.clearLog()
+        for _ in 0..<2 { #expect(try rig.key(.eisu) == .consumed) }
+        #expect(doc.text == "前きょう後" && doc.mark == 1..<4 && rig.writes.isEmpty && rig.requests.isEmpty)
+        #expect(rig.core.phase.mark != nil)
+    }
+
+    // Nor where the field is still being prepared, or could not be.
+    @Test func theModeKeysWaitWhileNothingCanBegin() throws {
+        let rig = try CoreRig()
+        try rig.key(.character, scriptedReply("きょう"))
+        try rig.deactivate()
+        rig.owner = Owner(controller: rig.owner.controller, field: rig.owner.field, activation: ActivationID(99))
+        guard case .perform(.prepare(let token)) = rig.step(.activate(rig.owner, live: rig.liveFields))
+        else { throw CoreRig.Failure.unexpectedCommand }
+        for prepared in [false, true] {
+            if prepared { _ = rig.step(.completed(token, .prepared(succeeded: false))) }
+            for key in [KeyKind.eisu, .kana] {
+                guard case .finish(.consumed) = rig.step(.key(rig.owner, key))
+                else { Issue.record("\(prepared) \(key)"); continue }
+            }
+            #expect(rig.core.phase.mark != nil)
         }
     }
 

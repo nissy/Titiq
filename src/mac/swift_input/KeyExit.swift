@@ -72,7 +72,7 @@ extension Core {
         // As in Office, or where the report is hidden: whether the word is
         // still marked cannot be told.
         guard capabilities.contains(.selectedRange), case .value(let shown) = reported else {
-            frame.disposition = .passThrough
+            if !waitsForEnd(frame) { frame.disposition = .passThrough }
             return finish(frame)
         }
         guard facts.protection == .normal, let caret = facts.selection else { return nil }
@@ -85,8 +85,11 @@ extension Core {
         return discardSession(frame, then: .route)
     }
 
+    // Eisu reaches the application only once the mark ended (#478).
+    func waitsForEnd(_ frame: InputContext) -> Bool { settingsUnread && frame.switchesMode }
+
     func unsettledUnread(_ mark: Mark, _ frame: InputContext) -> Step {
-        stopsKey(for: mark, frame) ? finish(frame) : delegate(frame)
+        waitsForEnd(frame) || stopsKey(for: mark, frame) ? finish(frame) : delegate(frame)
     }
 
     // The reset is owed instead of sent: what follows goes on as after one
