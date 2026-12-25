@@ -200,7 +200,9 @@ struct HeldContentTests {
     @Test(arguments: App.allCases, Ends.allCases)
     func whatOnlyTheConverterLacksStaysOnce(app: App, ends: Ends) throws {
         for unread in [false, true] {
-            for key in [KeyKind.character, .space, .return, .delete, .arrow, .tab, .eisu] {
+            for key in [KeyKind.character, .space, .return, .delete, .arrow, .tab, .eisu, .kana] {
+                // The Kana key asks the application nothing.
+                if key == .kana, ends == .protectedMeanwhile { continue }
                 let field = try SlowField(app)
                 if unread {
                     let doc = field.doc
