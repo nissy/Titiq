@@ -115,12 +115,11 @@ int Run() {
 
     composer::Composer composer(table, request, config);
     composer.SetPreeditTextForTestOnly(key);
-    const ConversionRequest conversion_request =
-        ConversionRequestBuilder()
-            .SetComposer(composer)
-            .SetRequestView(request)
-            .SetConfigView(config)
-            .Build();
+    const ConversionRequest conversion_request = ConversionRequestBuilder()
+                                                     .SetComposer(composer)
+                                                     .SetRequestView(request)
+                                                     .SetConfigView(config)
+                                                     .Build();
     auto convert = [&](const SurfacePrefixConstraint* constraint,
                        SurfacePrefixOutcome* outcome) {
       Segments segments;
@@ -142,9 +141,8 @@ int Run() {
     const auto start = std::chrono::steady_clock::now();
     std::vector<int64_t> verify_us, convert_us;
     auto t = std::chrono::steady_clock::now();
-    ZenzVerifyFixer fixer(
-        convert(nullptr, nullptr),
-        session::ZenzConfidenceMarginFor(key, has_context));
+    ZenzVerifyFixer fixer(convert(nullptr, nullptr),
+                          session::ZenzConfidenceMarginFor(key, has_context));
     convert_us.push_back(MicrosSince(t));
     while (!fixer.done()) {
       const ZenzVerifyFixer::Step step = fixer.NextStep();
