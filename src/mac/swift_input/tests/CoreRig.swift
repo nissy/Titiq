@@ -44,6 +44,8 @@ final class CoreRig {
     var clock: UInt64 = 0
     // What the application takes for each question.
     var slowness: UInt64 = 0
+    // After time passed inside a call.
+    var onTime: (() -> Void)?
     var log: [Action] = []
     struct Launch: Equatable { let tool: Reply.Tool; let selection: String? }
     // Tools the executor launched, with their initial text.
@@ -305,6 +307,7 @@ extension CoreRig {
 
     private func queried(_ query: DocumentClient.Query) {
         clock += slowness
+        onTime?()
         if query == .length, core.checkingDelegation {
             Issue.record("Unexpected document length query before delegating the initial key")
         }
@@ -335,7 +338,7 @@ extension CoreRig: ExecutorHost {
         do {
             log.append(Action(request.kind))
             if case .reconvert(let original) = request.kind { checkReconverted(original) }
-            response = try ended?.failure(of: request, core.currentTrigger?.key, &session)
+            response = try ended?.failure(of: request, core.currentTrigger?.key, &session, key)
                 ?? converter.reply(to: request.kind, input: key, session: session, pending: &run.pending)
         } catch {
             report(error)

@@ -1,0 +1,203 @@
+// Copyright 2026 Titiq contributors.
+// SPDX-License-Identifier: BSD-3-Clause
+
+import Testing
+@testable import TitiqInput
+
+let second: UInt64 = 1_000_000_000
+
+// When a converter answers again, in the time of a rig (#478).
+@MainActor
+final class ConverterDelay {
+    enum Trouble {
+        case none
+        // It runs and answers nothing before this time.
+        case silent(until: UInt64)
+        // It ended. A start that is asked for takes this long.
+        case ended(takes: UInt64)
+    }
+    private let rig: CoreRig
+    private var trouble = Trouble.none
+    private var readyAt: UInt64?
+    private var waited = false
+    // Ends by itself after this many answers.
+    var dies: Int?
+    private(set) var asks = 0
+    // Answers with kana for what was typed.
+    var converts = true
+
+    init(_ rig: CoreRig) { self.rig = rig }
+
+    func set(_ trouble: Trouble) {
+        self.trouble = trouble
+        waited = false
+        readyAt = if case .silent(let until) = trouble { until } else { nil }
+    }
+
+    var up: Bool {
+        if case .none = trouble { return true }
+        guard let readyAt, rig.clock >= readyAt else { return false }
+        trouble = .none
+        return true
+    }
+
+    // Waits as the client does: once for one trouble, and not at all for what
+    // only asks. Nil when it needs no time.
+    func reach(_ answer: Patience.Answer, within left: UInt64) -> UInt64? {
+        guard !up else { return nil }
+        if case .ended(let takes) = trouble {
+            guard answer != .leave else { return nil }
+            if readyAt == nil {
+                asks += 1
+                readyAt = takes == .max ? .max : rig.clock + takes
+            }
+            guard answer == .wait else { return nil }
+        }
+        guard !waited, let readyAt else { return nil }
+        waited = true
+        let took = min(left, readyAt > rig.clock ? readyAt - rig.clock : 0)
+        rig.clock += took
+        rig.onTime?()
+        return took
+    }
+
+    func answered() {
+        guard let left = dies else { return }
+        dies = left > 1 ? left - 1 : nil
+        if left == 1 { set(.ended(takes: second)) }
+    }
+}
+
+// Enough of the converter to tell what was converted from what was not.
+enum Romaji {
+    private static let table = [("kyo", "きょ"), ("ha", "は"), ("ka", "か"), ("a", "あ"), ("i", "い"), ("u", "う"),
+                                ("o", "お"), (" ", "")]
+
+    static func kana(_ text: String) -> String {
+        if text == "きょう " { return "今日" }
+        for (roman, kana) in table where text.hasSuffix(roman) { return text.dropLast(roman.count) + kana }
+        return text
+    }
+}
+
+// An application that waits three seconds for the answer to a key and then
+// acts on the key itself, as was measured (#478): TextEdit types it over the
+// mark, Chrome before the mark. Safari waits for the answer.
+@MainActor
+final class SlowField {
+    enum App: CaseIterable, Sendable { case textEdit, safari, chrome }
+    static let patience = 3 * second
+
+    let app: App
+    let rig: CoreRig
+    let ended = EndedConverter()
+    let delay: ConverterDelay
+    private let model: FieldModel?
+    // The keys the application still waits for, with when it began to.
+    private var waiting: [(start: UInt64, key: KeyKind, character: String, acted: Bool)] = []
+    var doc: FakeDocument { rig.document }
+    var text: String { doc.text }
+    var marked: String? { doc.markedText }
+    var commits: Int { rig.log.filter { $0 == .commit }.count }
+
+    init(_ app: App, live: Bool = false, probe: Bool = false) throws {
+        self.app = app
+        switch app {
+        case .textEdit:
+            model = nil
+            rig = try CoreRig(FakeDocument("x", selection: 1..<1), live: live, probe: probe)
+        case .safari, .chrome:
+            let field = try FieldModel(app == .safari ? .safari : .chromium, live: live, probe: probe)
+            model = field
+            rig = field.rig
+        }
+        delay = ConverterDelay(rig)
+        ended.delay = delay
+        rig.ended = ended
+        rig.clock = 100 * second
+        rig.onTime = { [unowned self] in timeOut() }
+    }
+
+    var now: UInt64 { rig.clock }
+    func pass(_ seconds: Double) { rig.clock += UInt64(seconds * Double(second)) }
+    func silent(_ seconds: Double) { delay.set(.silent(until: now + UInt64(seconds * Double(second)))) }
+    func stop(takes seconds: Double) { delay.set(.ended(takes: UInt64(seconds * Double(second)))) }
+
+    private func timeOut() {
+        guard app != .safari else { return }
+        for index in waiting.indices where !waiting[index].acted
+            && rig.clock - waiting[index].start > Self.patience {
+            waiting[index].acted = true
+            act(waiting[index].key, waiting[index].character)
+        }
+    }
+
+    private func act(_ key: KeyKind, _ character: String) {
+        let typed: String
+        switch key {
+        case .character, .shiftCharacter, .space: typed = character
+        case .return: typed = "\n"
+        case .delete:
+            guard doc.mark != nil else {
+                try? doc.delegated(.delete, character: "")
+                return
+            }
+            typed = "\u{8}"
+        default: return
+        }
+        guard app == .chrome, let mark = doc.mark else {
+            try? doc.replace(typed)
+            return
+        }
+        let (caret, count) = (doc.selection, typed.utf16.count)
+        doc.mark = nil
+        try? doc.replace(typed, at: mark.lowerBound..<mark.lowerBound)
+        doc.mark = (mark.lowerBound + count)..<(mark.upperBound + count)
+        doc.selection = (caret.lowerBound + count)..<(caret.upperBound + count)
+        doc.reportedMark = .reportedMark(location: mark.lowerBound + count, length: mark.count)
+        doc.reportedSelection = nil
+    }
+
+    @discardableResult
+    func press(_ key: KeyKind, _ character: String = "") throws -> Disposition? {
+        model?.settle()
+        let input: FakeSession.Input = switch key {
+        case .return: .enter
+        case .escape: .escape
+        case .delete: .delete
+        case .character, .shiftCharacter, .backslash: .text(character)
+        case .space: .text(" ")
+        default: .modifier
+        }
+        waiting.append((now, key, character, false))
+        let answer = try rig.drive(.key(rig.owner, key), reply: nil, then: nil, input: input, literal: character)
+        timeOut()
+        let acted = waiting.removeLast().acted
+        if answer == .passThrough, !acted {
+            if let model { try model.pass(key, character) } else if key != .tab, key != .arrow, key != .escape {
+                try doc.delegated(key, character: key == .space ? " " : character)
+            }
+        }
+        return answer
+    }
+
+    // A tenth of a second between two keys.
+    func type(_ letters: String) throws {
+        for letter in letters {
+            try press(letter == " " ? .space : .character, String(letter))
+            pass(0.1)
+        }
+    }
+
+    // Lets the timers of this many seconds run, as the run loop does.
+    func wait(_ seconds: Double) throws {
+        let end = now + UInt64(seconds * Double(second))
+        while let due = rig.timer.reservation?.due, rig.timer.fire != nil, due <= end {
+            rig.clock = max(rig.clock, due)
+            try rig.fireTimer()
+        }
+        rig.clock = max(rig.clock, end)
+    }
+
+    func submit() throws { try rig.notify(.submit(rig.owner)) }
+}

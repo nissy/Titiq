@@ -116,7 +116,7 @@ final class FieldModel {
     }
 
     // What the field answers once the last key is over.
-    private func settle() {
+    func settle() {
         switch kind {
         case .chromium where lagging:
             lagging = false
@@ -147,7 +147,7 @@ final class FieldModel {
     }
 
     // What the field does with a key that no input method took.
-    private func pass(_ key: KeyKind, _ character: String) throws {
+    func pass(_ key: KeyKind, _ character: String) throws {
         // Measured in Safari and TextEdit, with a mark or without; not in
         // Chrome, where it did nothing (#478).
         if key == .kana, kind == .safari { return try doc.replace("\u{10}") }

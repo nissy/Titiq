@@ -23,6 +23,8 @@ final class EndedConverter {
     var replays = true
     // Whether a request gets no answer in time, and is acted on later.
     var late: ((Request.Kind) -> Bool)?
+    // Set where time matters: when it answers again, and what passes time.
+    var delay: ConverterDelay?
     // An assigned key turns the input method on and off.
     var toggles = false
 
@@ -68,6 +70,13 @@ final class EndedConverter {
     }
 
     private func reaches() -> Bool {
+        if delay != nil {
+            guard let patience = allowed.last else { return true }
+            let left = patience.deadline > spent ? patience.deadline - spent : 0
+            guard let took = delay?.reach(patience.answer, within: left) else { return delay?.up == true }
+            spent += took
+            return delay?.up == true
+        }
         guard power != .running else { return true }
         guard let answer = allowed.last?.answer, answer != .leave, !starting else { return false }
         starts += 1
@@ -82,7 +91,9 @@ final class EndedConverter {
     }
 
     // Nil: the converter answers this itself.
-    func failure(of request: Request, _ key: KeyKind?, _ session: inout FakeSession) -> Reply? {
+    func failure(of request: Request, _ key: KeyKind?, _ session: inout FakeSession,
+                 _ input: FakeSession.Input? = nil) -> Reply? {
+        if delay != nil { return delayed(request, input, &session) }
         if case .resetContext = request.kind {
             return power == .running && !lost ? nil : session.resetReply(succeeds: true)
         }
@@ -102,6 +113,31 @@ final class EndedConverter {
             return patience?.answer == .leave ? kept : given
         }
         return answer(request, key, &session)
+    }
+
+    // As above, with the time it takes. A session is lost with the process
+    // that had it, and the client does not use one again that did not answer.
+    private func delayed(_ request: Request, _ input: FakeSession.Input?, _ session: inout FakeSession) -> Reply? {
+        if case .resetContext = request.kind {
+            if delay?.up == true { return nil }
+            lost = true
+            return session.resetReply(succeeds: true)
+        }
+        let kept = scriptedReply(mode: nil, consumed: nil, sent: false, error: .failure)
+        let given = session.reading.isEmpty ? kept
+            : scriptedReply(mode: nil, consumed: nil, sent: false, error: .restoreFailed)
+        guard reaches() else {
+            lost = true
+            return allowed.last?.answer == .leave ? kept : given
+        }
+        if lost {
+            lost = false
+            if session.reading.isEmpty { session.begin(.hiragana) }
+        }
+        received.append(request.kind)
+        guard case .key = request.kind, case .text(let text)? = input else { return nil }
+        delay?.answered()
+        return delay?.converts == true ? scriptedReply(Romaji.kana(session.reading + text)) : nil
     }
 
     private func answer(_ request: Request, _ key: KeyKind?, _ session: inout FakeSession) -> Reply? {
