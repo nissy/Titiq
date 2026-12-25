@@ -159,6 +159,35 @@ mozc_cc_test(
     ],
 )
 
+mozc_cc_library(
+    name = "converter_fake",
+    testonly = True,
+    hdrs = ["converter_fake.h"],
+    deps = [
+        ":client_interface",
+        "//base:version",
+        "//ipc",
+        "//protocol:commands_cc_proto",
+        "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/time",
+    ],
+)
+
+mozc_cc_test(
+    name = "client_protection_test",
+    size = "small",
+    srcs = ["client_protection_test.cc"],
+    deps = [
+        ":client",
+        ":client_interface",
+        ":converter_fake",
+        "//protocol:commands_cc_proto",
+        "//testing:gunit_main",
+        "//testing:mozctest",
+        "@com_google_absl//absl/strings",
+    ],
+)
+
 mozc_cc_test(
     name = "character_renderability_test",
     size = "small",

@@ -30,8 +30,10 @@
 #ifndef MOZC_CLIENT_CLIENT_MOCK_H_
 #define MOZC_CLIENT_CLIENT_MOCK_H_
 
+#include <functional>
 #include <memory>
 #include <string>
+#include <utility>
 
 #include "absl/strings/string_view.h"
 #include "absl/time/time.h"
@@ -46,6 +48,11 @@ namespace client {
 
 class ClientMock : public client::ClientInterface {
  public:
+  void SetProtectionProbe(std::function<bool()> probe) override {
+    protection_probe = std::move(probe);
+  }
+  std::function<bool()> protection_probe;
+
   MOCK_METHOD(void, SetIPCClientFactory,
               (IPCClientFactoryInterface * client_factory), (override));
   MOCK_METHOD(void, SetServerLauncher,

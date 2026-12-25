@@ -121,6 +121,23 @@ bool IsPrivate(const commands::Input& input) {
          input.command().type() == commands::SessionCommand::SUBMIT;
 }
 
+// Protection began after |input| was written as ordinary input. Returns false
+// if it must not be sent: a reconversion carries the selected text, and the
+// read-only probe asks for text. A reset carries no text at all.
+bool ProtectInput(commands::Input* input) {
+  if (input->type() == commands::Input::TEST_SEND_KEY ||
+      input->command().type() == commands::SessionCommand::CONVERT_REVERSE) {
+    return false;
+  }
+  if (input->command().type() != commands::SessionCommand::RESET_CONTEXT) {
+    commands::Context* context = input->mutable_context();
+    context->clear_preceding_text();
+    context->clear_zenz_preceding_text();
+    context->set_input_field_type(commands::Context::PASSWORD);
+  }
+  return true;
+}
+
 // The replay buffer can contain keystrokes, surrounding text and settings.
 // Keep the diagnostic writer independent of the actual requests and responses.
 void RecordSessionRetry(commands::Input::CommandType type,
@@ -513,6 +530,9 @@ bool Client::CheckVersionOrRestartServer() {
 
 bool Client::EnsureCallCommand(commands::Input *input,
                                commands::Output *output) {
+  // A request that was protected from the start stays as its caller wrote it.
+  const bool began_protected = IsProtected();
+  bool withheld = false;
   // The old edit stops belonging to the client when it requests a reset.
   // A reconnect during this call must restore only the input mode.
   const bool reset =
@@ -536,6 +556,15 @@ bool Client::EnsureCallCommand(commands::Input *input,
     return server_status_ == SERVER_OK || (EnsureSession() && PlaybackHistory());
   };
   const auto send = [&] {
+    if (!began_protected && IsProtected()) {
+      if (!ProtectInput(input)) {
+        withheld = true;
+        return false;
+      }
+      if (cut_history_link && input->has_context()) {
+        commands::BreakPrivateHistoryLink(*input->mutable_context());
+      }
+    }
     // A commit has no replay input. Supply the actual host restriction even
     // in that case; never infer one from a private server response.
     if (restore_host_privacy_ && host_private_input_ &&
@@ -553,10 +582,17 @@ bool Client::EnsureCallCommand(commands::Input *input,
     }
     return output->error_code() == commands::Output::SESSION_SUCCESS;
   };
+  // Nothing was sent, so the edit and its session are still the same.
+  const auto withhold = [&] {
+    output->Clear();
+    output->set_error_code(commands::Output::SESSION_FAILURE);
+    return false;
+  };
   if (!ready()) {
     return RestoreFailed(output);
   }
   if (!send()) {
+    if (withheld) return withhold();
     if (server_status_ != SERVER_SHUTDOWN &&
         server_status_ != SERVER_INVALID_SESSION) {
       return RestoreFailed(output);
@@ -565,6 +601,7 @@ bool Client::EnsureCallCommand(commands::Input *input,
     RecordSessionRetry(input->type(), history_inputs_.size());
 #endif  // DEBUG
     if (!ready() || !send()) {
+      if (withheld) return withhold();
 #ifndef DEBUG
       RecordSessionRetry(input->type(), history_inputs_.size());
 #endif  // DEBUG

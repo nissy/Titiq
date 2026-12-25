@@ -33,6 +33,7 @@
 #define MOZC_CLIENT_CLIENT_H_
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -109,6 +110,10 @@ class Client : public ClientInterface {
   ~Client() override;
 
   void NotifyInputOwnerChanged() override;
+
+  void SetProtectionProbe(std::function<bool()> probe) override {
+    protection_probe_ = std::move(probe);
+  }
 
   // Initializes `request_` with the flag.
   // This function should be called before EnsureSession.
@@ -226,6 +231,8 @@ class Client : public ClientInterface {
   // re-issue session id if it is not available.
   bool EnsureCallCommand(commands::Input* input, commands::Output* output);
 
+  bool IsProtected() const { return protection_probe_ && protection_probe_(); }
+
   // The most primitive Call method
   // This method won't change the server_status_ even
   // when version mismatch happens. In this case,
@@ -298,6 +305,7 @@ class Client : public ClientInterface {
   // any temporary mode that belongs to the in-progress composition.
   commands::CompositionMode mode_after_composition_;
   commands::Capability client_capability_;
+  std::function<bool()> protection_probe_;
 };
 
 class ClientFactory {

@@ -123,6 +123,12 @@ class SwiftMozcBridgeTest : public ::testing::Test {
   TitiqMozcBridge *bridge_ = nil;
 };
 
+// The client asks again right before it sends (#478).
+TEST_F(SwiftMozcBridgeTest, ClientCanAskAboutProtection) {
+  ASSERT_TRUE(mock_->protection_probe);
+  EXPECT_EQ(mock_->protection_probe(), IsSecureEventInputEnabled() != 0);
+}
+
 TEST_F(SwiftMozcBridgeTest, ReadsEverySettingFromOneConfig) {
   Config config;
   config.set_preedit_method(Config::KANA);

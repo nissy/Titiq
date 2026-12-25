@@ -343,6 +343,7 @@ std::optional<TitiqTool> Tool(Output::ToolMode mode) {
   self = [super init];
   if (!self) return nil;
   client_ = mozc::client::ClientFactory::NewClient();
+  if (client_) client_->SetProtectionProbe([] { return IsSecureEventInputEnabled() != 0; });
   keyCodeMap_ = [[KeyCodeMap alloc] init];
   return self;
 }

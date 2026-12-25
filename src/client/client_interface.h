@@ -33,6 +33,7 @@
 #define MOZC_CLIENT_CLIENT_INTERFACE_H_
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 
@@ -85,6 +86,11 @@ class ClientInterface {
 
   // An identified new input owner is not an ordinary composition reset.
   virtual void NotifyInputOwnerChanged() {}
+
+  // Tells whether the input is protected (a password) now. The client asks
+  // when a request arrives and again right before each send: starting the
+  // converter in between can take seconds. Without a probe it never asks.
+  virtual void SetProtectionProbe(std::function<bool()> probe) {}
 
   // NOTE: Client class does NOT take the ownership of client_factory
   virtual void SetIPCClientFactory(
