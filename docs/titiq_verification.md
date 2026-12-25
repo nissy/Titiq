@@ -40,20 +40,21 @@ Open items are kept on the issue of that milestone (#297 for 2-C).
   `overrideKeyboardWithKeyboardNamed:` (a no-op here), and the windows the
   suggestion check looks at (`TitiqSuppressSuggestion` is `NO` here).
 - What a field states while secure input is on (#285). The disposable VM
-  build observes, at the end of an activation, a mode request, and a key that
-  finds secure input changed, whether any process holds secure input and the
-  client's `supportsProperty:` answer for the `'enis'` and `'inis'` TSM
-  document properties (`SecureProbe` in `swift_input/Trace.swift`). Only which
-  combinations were seen is kept, never how often, and an observation during
-  which secure input changed is dropped. They are written as `secure.probe
-  entry=... secure=0|1 enis=0|1|unknown inis=0|1|unknown` once secure input
-  has ended, so lines seen while it was on can appear after a later
-  document's marker: read them per run step, not per document. Compare
-  password fields in Safari, Chrome and an `NSSecureTextField`, an ordinary
-  field, an ordinary field while a background app keeps secure input, `sudo`
-  in Terminal, secure input starting and ending in one field, and switching
-  fields while it is on. `entry=mode(...)` shows the mode requested, not
-  which input source macOS selected; read that from the input menu.
+  build made with `build --vm-trace --secure-probe` observes, at the end of an
+  activation, a mode request, and a key that finds secure input changed,
+  whether any process holds secure input and the client's `supportsProperty:`
+  answer for the `'enis'` and `'inis'` TSM document properties (`SecureProbe`
+  in `swift_input/Trace.swift`). Only which combinations were seen is kept,
+  never how often, and an observation during which secure input changed is
+  dropped. They are written as `secure.probe entry=... secure=0|1
+  enis=0|1|unknown inis=0|1|unknown` once secure input has ended, so lines seen
+  while it was on can appear after a later document's marker: read them per run
+  step, not per document. Compare password fields in Safari, Chrome and an
+  `NSSecureTextField`, an ordinary field, an ordinary field while a background
+  app keeps secure input, `sudo` in Terminal, secure input starting and ending
+  in one field, and switching fields while it is on. `entry=mode(...)` shows
+  the mode requested, not which input source macOS selected; read that from the
+  input menu.
 - Opening anything outside the IME. Here every launch is refused (#282). The
   tools, the error dialog and links really opening, and the word passed to the
   word registration, are checked in the installed IME.

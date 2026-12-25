@@ -58,7 +58,7 @@ protocol ExecutorHost: AnyObject {
     // and before it runs, and answers whether the run goes on. A run that
     // stops runs nothing more and answers nil (#316).
     func observe(_ kind: Event.Kind, _ step: Step) -> Bool
-    #if TITIQ_SWIFT_TRACE
+    #if TITIQ_SECURE_PROBE
     func didRun(_ initial: Event.Kind, _ client: AnyObject)
     #endif
 }
@@ -177,7 +177,7 @@ final class Executor<Host: ExecutorHost> {
         let before = typing
         typing = stroke
         defer { typing = before }
-        #if TITIQ_SWIFT_TRACE
+        #if TITIQ_SECURE_PROBE
         defer { host.didRun(first.kind, sender) }
         #endif
         while true {

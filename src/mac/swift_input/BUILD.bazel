@@ -22,8 +22,24 @@ config_setting(
     },
 )
 
+# The measurement of #285 asks the application more than Titiq does, and
+# Chrome crashes at a password field when asked (#478). A trace build does so
+# only on request.
+config_setting(
+    name = "trace_secure_probe",
+    define_values = {
+        "TITIQ_DISPOSABLE_VM": "1",
+        "TITIQ_SECURE_PROBE": "1",
+        "TITIQ_SWIFT_INPUT": "1",
+        "TITIQ_SWIFT_TRACE": "1",
+    },
+)
+
 TRACE_DEFINES = select({
     ":trace_synthetic_input": ["TITIQ_SWIFT_TRACE"],
+    "//conditions:default": [],
+}) + select({
+    ":trace_secure_probe": ["TITIQ_SECURE_PROBE"],
     "//conditions:default": [],
 })
 
@@ -156,10 +172,10 @@ INPUT_DRIVER_SRCS = [
 swift_library(
     name = "input_driver",
     srcs = INPUT_DRIVER_SRCS + select({
-        ":trace_synthetic_input": [
-            "Trace.swift",
-            "TraceWords.swift",
-        ],
+        ":trace_synthetic_input": ["TraceWords.swift"],
+        "//conditions:default": [],
+    }) + select({
+        ":trace_secure_probe": ["Trace.swift"],
         "//conditions:default": [],
     }),
     defines = TRACE_DEFINES + select({

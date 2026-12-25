@@ -388,7 +388,7 @@ extension CoreRig: ExecutorHost {
         }
     }
 
-    #if TITIQ_SWIFT_TRACE
+    #if TITIQ_SECURE_PROBE
     func didRun(_ initial: Event.Kind, _ client: AnyObject) {}
     #endif
 

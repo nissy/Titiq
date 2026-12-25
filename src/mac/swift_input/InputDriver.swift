@@ -221,7 +221,7 @@ extension InputDriver: ExecutorHost {
     func holds(_ client: AnyObject) -> Bool { Self.ownership.holds(self, client) }
     // Every run goes on to its end: only the tests' host stops one (#316).
     func observe(_ kind: Event.Kind, _ step: Step) -> Bool { true }
-    #if TITIQ_SWIFT_TRACE
+    #if TITIQ_SECURE_PROBE
     // The field that ran still holds the driver, and no activation comes in
     // while the probe asks it.
     func didRun(_ initial: Event.Kind, _ client: AnyObject) {

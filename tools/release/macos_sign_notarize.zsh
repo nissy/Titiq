@@ -5,12 +5,14 @@
 # Builds the macOS installer signed with Developer ID, has Apple notarize it
 # and staples the ticket to it. See docs/titiq_macos_signing.md.
 #
-#   macos_sign_notarize.zsh build [--vm-trace] [--name=<word>]
+#   macos_sign_notarize.zsh build [--vm-trace [--secure-probe]] [--name=<word>]
 #   macos_sign_notarize.zsh notarize [--vm-trace] [--wait] [<pkg>]
 #   macos_sign_notarize.zsh status [--vm-trace] [<submission id>]
 #   macos_sign_notarize.zsh staple [--vm-trace] [<pkg>]
 #   --vm-trace selects a diagnostic package and state in dist/vm-trace/.
 #   Only use it with the disposable guest described in docs/titiq_vm.md.
+#   --secure-probe adds the measurement of #285, which crashes Chrome at a
+#   password field.
 #
 #   build     Builds the Universal package with the apps signed by the
 #             "Developer ID Application" certificate and the package by the
@@ -142,6 +144,9 @@ cmd_build() {
   for arg in "$@"; do
     case $arg in
       --name=*) word=${arg#--name=} ;;
+      --secure-probe)
+        (( VM_TRACE )) || die "--secure-probe needs --vm-trace"
+        input_flags+=(--define=TITIQ_SECURE_PROBE=1) ;;
       *) die "unknown argument: $arg" ;;
     esac
   done

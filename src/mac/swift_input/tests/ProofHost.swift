@@ -170,7 +170,7 @@ final class ProofHost: ExecutorHost {
     func startTimer(after seconds: Double, _ fire: @escaping () -> Void) { Issue.record("started a timer") }
     func stopTimer() { Issue.record("stopped a timer") }
 
-    #if TITIQ_SWIFT_TRACE
+    #if TITIQ_SECURE_PROBE
     func didRun(_ initial: Event.Kind, _ client: AnyObject) {}
     #endif
 }

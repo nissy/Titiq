@@ -46,6 +46,7 @@ static void AppendTrace(NSString *line) {
   }
 }
 
+#if TITIQ_SECURE_PROBE
 int TitiqTraceSupportsProperty(id client, uint32_t tag) {
   @try {
     if (![client respondsToSelector:@selector(supportsProperty:)]) return -1;
@@ -54,6 +55,7 @@ int TitiqTraceSupportsProperty(id client, uint32_t tag) {
     return -1;
   }
 }
+#endif  // TITIQ_SECURE_PROBE
 
 void TitiqTrace(NSString *line) {
   const int saved = errno;
