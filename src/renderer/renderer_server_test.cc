@@ -43,7 +43,6 @@
 #include "ipc/ipc_test_util.h"
 #include "protocol/config.pb.h"
 #include "protocol/renderer_command.pb.h"
-#include "renderer/renderer_client.h"
 #include "renderer/renderer_interface.h"
 #include "renderer/renderer_style_handler.h"
 #include "testing/gunit.h"
@@ -90,31 +89,6 @@ class TestRendererServer : public RendererServer {
     command.ParseFromString(proto_message);
     return ExecCommandInternal(command);
   }
-};
-
-// A renderer launcher which does nothing.
-class DummyRendererLauncher : public RendererLauncherInterface {
- public:
-  void StartRenderer(
-      absl::string_view name, absl::string_view renderer_path,
-      bool disable_renderer_path_check,
-      IPCClientFactoryInterface* ipc_client_factory_interface) override {
-    LOG(INFO) << name << " " << renderer_path;
-  }
-
-  bool ForceTerminateRenderer(absl::string_view name) override { return true; }
-
-  void OnFatal(RendererErrorType type) override {
-    LOG(ERROR) << static_cast<int>(type);
-  }
-
-  bool IsAvailable() const override { return true; }
-
-  bool CanConnect() const override { return true; }
-
-  void SetPendingCommand(const commands::RendererCommand& command) override {}
-
-  void set_suppress_error_dialog(bool suppress) override {}
 };
 
 class RendererServerTest : public testing::TestWithTempUserProfile {};
@@ -399,26 +373,33 @@ TEST_F(RendererServerTest, IPCTest) {
   server->StartServer();
   absl::SleepFor(absl::Seconds(1));
 
-  DummyRendererLauncher launcher;
-  std::unique_ptr<RendererClient> client = RendererClient::CreateForTesting(
-      server->GetServiceName(), &on_memory_client_factory, &launcher,
-      RendererClient::RendererPathCheckMode::DISABLED);
-
-  commands::RendererCommand command;
-  command.set_type(commands::RendererCommand::NOOP);
+  const std::unique_ptr<IPCClientInterface> client =
+      on_memory_client_factory.NewClient(server->GetServiceName());
+  const auto send = [&client](commands::RendererCommand::CommandType type) {
+    commands::RendererCommand command;
+    command.set_type(type);
+    std::string response;
+    return client->Call(command.SerializeAsString(), &response,
+                        absl::Seconds(1));
+  };
 
   // renderer is called via IPC
-  client->ExecCommand(command);
+  EXPECT_TRUE(send(commands::RendererCommand::UPDATE));
   EXPECT_EQ(renderer.counter(), 1);
 
-  client->ExecCommand(command);
-  client->ExecCommand(command);
-  client->ExecCommand(command);
+  // A NOOP is answered, but must not take the place of a waiting command. The
+  // server goes on.
+  EXPECT_TRUE(send(commands::RendererCommand::NOOP));
+  EXPECT_EQ(renderer.counter(), 1);
+
+  EXPECT_TRUE(send(commands::RendererCommand::UPDATE));
+  EXPECT_TRUE(send(commands::RendererCommand::UPDATE));
+  EXPECT_TRUE(send(commands::RendererCommand::UPDATE));
   EXPECT_EQ(renderer.counter(), 4);
 
   // Gracefully shutdown the server.
   renderer.Shutdown();
-  client->ExecCommand(command);
+  send(commands::RendererCommand::UPDATE);
   server->Wait();
 }
 

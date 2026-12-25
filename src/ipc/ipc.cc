@@ -84,12 +84,18 @@ uint32_t IPCClient::GetServerProtocolVersion() const {
 
 absl::string_view IPCClient::GetServerProductVersion() const {
   DCHECK(ipc_path_manager_);
-  return ipc_path_manager_->GetServerProductVersion();
+  server_product_version_ = ipc_path_manager_->GetServerProductVersion();
+  return server_product_version_;
 }
 
 uint32_t IPCClient::GetServerProcessId() const {
   DCHECK(ipc_path_manager_);
   return ipc_path_manager_->GetServerProcessId();
+}
+
+// static
+std::optional<IPCServerInfo> IPCClient::ReadServerInfo(absl::string_view name) {
+  return IPCPathManager::GetIPCPathManager(name)->ReadServerInfo();
 }
 
 // static

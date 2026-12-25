@@ -161,6 +161,15 @@ bool RendererServer::Process(absl::string_view request, std::string* response) {
   // No need to set the result code.
   response->clear();
 
+  // The answer alone is what a NOOP is for: it shows that we receive. Passed
+  // on, it would replace a command that has not been drawn yet, even a hide.
+  // Returning false would end the server.
+  commands::RendererCommand command;
+  if (command.ParseFromString(request) &&
+      command.type() == commands::RendererCommand::NOOP) {
+    return true;
+  }
+
   // Cannot call the method directly like renderer_interface_->ExecCommand()
   // as it's not thread-safe.
   return AsyncExecCommand(request);

@@ -29,6 +29,7 @@
 
 #include "ipc/ipc_path_manager.h"
 
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
@@ -156,5 +157,60 @@ TEST_F(IPCPathManagerTest, PathNameTest) {
   EXPECT_EQ(loaded_path.key(), original_path.key());
   EXPECT_EQ(loaded_path.process_id(), original_path.process_id());
   EXPECT_EQ(loaded_path.thread_id(), original_path.thread_id());
+}
+
+namespace {
+std::string SerializedInfo(uint32_t process_id, const std::string& version) {
+  ipc::IPCPathInfo info;
+  info.set_key(std::string(32, 'a'));
+  info.set_process_id(process_id);
+  info.set_protocol_version(IPC_PROTOCOL_VERSION);
+  info.set_product_version(version);
+  return info.SerializeAsString();
+}
+}  // namespace
+
+// For the thread sanitizer.
+TEST_F(IPCPathManagerTest, ReloadWhileVersionIsRead) {
+  const std::string filename = FileUtil::JoinPath(
+      SystemUtil::GetUserProfileDirectory(), ".reload_race_test.ipc");
+  ASSERT_OK(FileUtil::SetContents(filename, SerializedInfo(1, "1.0.0.0")));
+  IPCPathManager* manager =
+      IPCPathManager::GetIPCPathManager("reload_race_test");
+  ASSERT_TRUE(manager->LoadPathName());
+  Thread reader([manager] {
+    const absl::Time end = absl::Now() + absl::Seconds(3);
+    while (absl::Now() < end) {
+      EXPECT_EQ(std::string(manager->GetServerProductVersion()).size(), 7);
+      EXPECT_NE(manager->GetServerProcessId(), 0);
+      EXPECT_NE(manager->GetServerProtocolVersion(), 0);
+      std::string path;
+      EXPECT_TRUE(manager->GetPathName(&path));
+    }
+  });
+  for (int i = 2; i <= 3; ++i) {
+    // Timestamps are in seconds.
+    absl::SleepFor(absl::Milliseconds(1100));
+    EXPECT_OK(FileUtil::SetContents(filename, SerializedInfo(i, "2.0.0.0")));
+    EXPECT_TRUE(manager->LoadPathName());
+  }
+  reader.Join();
+}
+
+TEST_F(IPCPathManagerTest, ServerInfoIsAlwaysReadAgain) {
+  const std::string filename = FileUtil::JoinPath(
+      SystemUtil::GetUserProfileDirectory(), ".server_info_test.ipc");
+  EXPECT_FALSE(IPCClient::ReadServerInfo("server_info_test").has_value());
+  // Both within a second, most of the time.
+  for (uint32_t pid = 1; pid <= 2; ++pid) {
+    ASSERT_OK(FileUtil::SetContents(filename, SerializedInfo(pid, "1.2.3.4")));
+    const auto info = IPCClient::ReadServerInfo("server_info_test");
+    ASSERT_TRUE(info.has_value());
+    EXPECT_EQ(info->process_id, pid);
+    EXPECT_EQ(info->protocol_version, IPC_PROTOCOL_VERSION);
+    EXPECT_EQ(info->product_version, "1.2.3.4");
+  }
+  ASSERT_OK(FileUtil::SetContents(filename, "foobar"));
+  EXPECT_FALSE(IPCClient::ReadServerInfo("server_info_test").has_value());
 }
 }  // namespace mozc

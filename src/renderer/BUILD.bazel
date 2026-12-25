@@ -49,6 +49,22 @@ load(
 package(default_visibility = ["//visibility:private"])
 
 mozc_cc_library(
+    name = "renderer_link",
+    srcs = ["renderer_link.cc"],
+    hdrs = ["renderer_link.h"],
+    deps = [
+        "//base:clock",
+        "//base:version",
+        "//ipc",
+        "//protocol:renderer_cc_proto",
+        "@com_google_absl//absl/base:core_headers",
+        "@com_google_absl//absl/log",
+        "@com_google_absl//absl/synchronization",
+        "@com_google_absl//absl/time",
+    ],
+)
+
+mozc_cc_library(
     name = "renderer_client",
     srcs = ["renderer_client.cc"],
     hdrs = ["renderer_client.h"],
@@ -60,17 +76,13 @@ mozc_cc_library(
     ],
     deps = [
         ":renderer_interface",
-        "//base:clock",
+        ":renderer_link",
         "//base:process",
         "//base:system_util",
         "//base:thread",
-        "//base:version",
-        "//base:vlog",
-        "//client:client_interface",
         "//ipc",
-        "//ipc:named_event",
         "//protocol:renderer_cc_proto",
-        "@com_google_absl//absl/base:core_headers",
+        "@com_google_absl//absl/base:no_destructor",
         "@com_google_absl//absl/base:nullability",
         "@com_google_absl//absl/log",
         "@com_google_absl//absl/strings",
@@ -88,14 +100,17 @@ mozc_cc_test(
     tags = ["noandroid"],
     deps = [
         ":renderer_client",
-        "//base:number_util",
+        ":renderer_link",
+        "//base:clock",
+        "//base:thread",
         "//base:version",
         "//ipc",
-        "//protocol:commands_cc_proto",
+        "//ipc:named_event",
         "//protocol:renderer_cc_proto",
         "//testing:gunit_main",
-        "@com_google_absl//absl/log",
+        "//testing:mozctest",
         "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/synchronization",
         "@com_google_absl//absl/time",
     ],
 )
@@ -209,7 +224,6 @@ mozc_cc_test(
     srcs = ["renderer_server_test.cc"],
     tags = ["noandroid"],
     deps = [
-        ":renderer_client",
         ":renderer_interface",
         ":renderer_server",
         ":renderer_style_handler",

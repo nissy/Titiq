@@ -74,6 +74,12 @@ TEST(MacUtil, LaunchdJobCanBeStartingBeforeItHasAPid) {
             Start::kFailed);
 }
 
+TEST(MacUtil, UnknownLaunchdJobIsNotRunning) {
+  const MacUtil::LaunchdJob job = MacUtil::FindLaunchdJob("NoSuchServiceForTesting");
+  EXPECT_EQ(job.status, MacUtil::LaunchdJob::kNotRunning);
+  EXPECT_EQ(job.pid, 0);
+}
+
 TEST(MacUtil, IsSuppressSuggestionWindow) {
   EXPECT_FALSE(MacUtil::IsSuppressSuggestionWindow("", ""));
   EXPECT_FALSE(MacUtil::IsSuppressSuggestionWindow("", "Test"));

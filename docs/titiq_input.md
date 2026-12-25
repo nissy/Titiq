@@ -380,6 +380,18 @@ The Swift controller keeps three facts apart (#238):
 3. The renderer accepting a command does not prove what is on screen. The
    bridge clears the need to hide only after a hide was accepted and no
    display started meanwhile, so a failed hide is sent again.
+   A hide the renderer has not answered is also kept by
+   [`RendererLink`](../src/renderer/renderer_link.h) and sent once the
+   renderer answers, even if the field has gone.
+4. All fields of one IME process share one `RendererLink`, and only the field
+   that last asked for a display can hide it. While the renderer starts, only
+   the latest command is kept. The renderer is ready when it answers a `NOOP`,
+   not when a process or the shared event exists (#487, #488).
+5. A renderer that ended is requested again by the next display, at least 30
+   seconds after the previous request, and 5 minutes after five failures in a
+   row. The interval is the same for every field, and requests never stop for
+   good. Text input and conversion do not depend on it.
+   `RendererClientTest.KeepsTryingLessOftenAfterFailures`.
 
 | Pointer operation | Expected behavior | Renderer or receiver test |
 | --- | --- | --- |

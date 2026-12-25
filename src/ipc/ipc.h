@@ -33,6 +33,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 
 #include "absl/strings/string_view.h"
@@ -67,6 +68,13 @@ enum IPCErrorType {
   IPC_QUIT_EVENT_SIGNALED,
   IPC_MORE_DATA,
   IPC_ERROR_TYPE_SIZE
+};
+
+// What a server wrote about itself when it started.
+struct IPCServerInfo {
+  uint32_t process_id = 0;
+  uint32_t protocol_version = 0;
+  std::string product_version;
 };
 
 class IPCClientInterface {
@@ -151,6 +159,10 @@ class IPCClient : public IPCClientInterface {
   // Do not use it unless version mismatch happens
   static bool TerminateServer(absl::string_view name);
 
+  // Reads what the last server named |name| wrote, always from the file. It
+  // may have ended since: compare |process_id| with the running process.
+  static std::optional<IPCServerInfo> ReadServerInfo(absl::string_view name);
+
 #ifdef __APPLE__
   // Mach applies the timeout separately to one send and each receive.
   static absl::Duration TimeoutPerOperation(absl::Duration budget) {
@@ -174,6 +186,8 @@ class IPCClient : public IPCClientInterface {
 #endif  // __APPLE__
   bool connected_;
   IPCPathManager* ipc_path_manager_;
+  // Holds the string that GetServerProductVersion() returned last.
+  mutable std::string server_product_version_;
   IPCErrorType last_ipc_error_;
 };
 

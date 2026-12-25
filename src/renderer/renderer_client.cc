@@ -29,32 +29,29 @@
 
 #include "renderer/renderer_client.h"
 
-#include <atomic>
-#include <climits>
+#include <signal.h>
+
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
 #include <utility>
 
+#include "absl/base/no_destructor.h"
 #include "absl/base/nullability.h"
-#include "absl/base/thread_annotations.h"
 #include "absl/log/log.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
-#include "absl/synchronization/mutex.h"
-#include "absl/time/clock.h"
+#include "absl/synchronization/notification.h"
 #include "absl/time/time.h"
-#include "base/clock.h"
 #include "base/process.h"
 #include "base/system_util.h"
 #include "base/thread.h"
-#include "base/version.h"
-#include "base/vlog.h"
 #include "ipc/ipc.h"
-#include "ipc/named_event.h"
 #include "protocol/renderer_command.pb.h"
+#include "renderer/renderer_link.h"
 
 #ifdef __APPLE__
 #include "base/mac/mac_util.h"
@@ -65,457 +62,144 @@ namespace renderer {
 namespace {
 
 constexpr absl::Duration kIpcTimeout = absl::Milliseconds(100);
-constexpr absl::Duration kRendererWaitTimeout = absl::Seconds(30);
-constexpr absl::Duration kRendererWaitSleepTime = absl::Seconds(10);
-constexpr size_t kMaxErrorTimes = 5;
-constexpr absl::Duration kRetryIntervalTime = absl::Seconds(30);
 constexpr char kServiceName[] = "renderer";
 
-inline void CallCommand(IPCClientInterface* client,
-                        const commands::RendererCommand& command) {
-  std::string buf;
-  if (!command.SerializeToString(&buf)) {
-    LOG(ERROR) << "SerializeToString failed";
-    return;
-  }
-
-  // basically, we don't need to get the result
-  std::string result;
-
-  if (!client->Call(buf, &result, kIpcTimeout)) {
-    LOG(ERROR) << "Cannot send the request: ";
-  }
-}
-}  // namespace
-
-class RendererLauncher : public RendererLauncherInterface {
+class SystemRendererProcess final : public RendererProcess {
  public:
-  RendererLauncher() = default;
+  explicit SystemRendererProcess(absl::string_view name) : name_(name) {}
 
-  ~RendererLauncher() override {
-    if (!launcher_.has_value()) {
-      // StartRenderer has never been called.
-      return;
-    }
-
-    if (!launcher_->Ready()) {
-      NamedEventNotifier notify(name_.c_str());
-      notify.Notify();
-    }
-    launcher_->Wait();
+#ifdef __APPLE__
+  bool Request() override {
+    return MacUtil::RequestLaunchdService("Renderer").status !=
+           MacUtil::LaunchdStart::kFailed;
   }
 
-  void StartRenderer(
-      absl::string_view name, absl::string_view path,
-      bool disable_renderer_path_check,
-      IPCClientFactoryInterface* ipc_client_factory_interface) override {
-    if (Status() == RendererStatus::RENDERER_LAUNCHING ||
-        Status() == RendererStatus::RENDERER_READY ||
-        Status() == RendererStatus::RENDERER_TIMEOUT) {
-      // Renderer is already launching.
-      // The renderer is still up and running when in the pending command state.
-      return;
+  Seen Look() override {
+    const MacUtil::LaunchdJob job = MacUtil::FindLaunchdJob("Renderer");
+    switch (job.status) {
+      case MacUtil::LaunchdJob::kUnknown:
+        return {Seen::kUnknown};
+      case MacUtil::LaunchdJob::kNotRunning:
+        return {Seen::kNotRunning};
+      case MacUtil::LaunchdJob::kRunning:
+        return {Seen::kRunning, static_cast<uint32_t>(job.pid)};
     }
-    SetStatus(RendererStatus::RENDERER_LAUNCHING);
-    name_ = name;
-    path_ = path;
-    disable_renderer_path_check_ = disable_renderer_path_check;
-    ipc_client_factory_interface_ = ipc_client_factory_interface;
-    if (launcher_.has_value()) {
-      launcher_->Wait();
-    }
-    launcher_.emplace([this] { ThreadMain(); });
+    return {Seen::kUnknown};
+  }
+#else   // __APPLE__
+  bool Request() override {
+    size_t pid = 0;
+    return Process::SpawnProcess(SystemUtil::GetRendererPath(), "", &pid);
   }
 
-  bool ForceTerminateRenderer(absl::string_view name) override {
-    return IPCClient::TerminateServer(name);
+  Seen Look() override {
+    const std::unique_ptr<IPCClientInterface> client = NewClient();
+    if (!client->Connected()) return {Seen::kNotRunning};
+    return {Seen::kRunning, client->GetServerProcessId()};
+  }
+#endif  // __APPLE__
+
+  std::optional<IPCServerInfo> ReadInfo() override {
+    return IPCClient::ReadServerInfo(name_);
   }
 
-  void OnFatal(RendererErrorType type) override {
-    LOG(ERROR) << "OnFatal is called: " << static_cast<int>(type);
-
-    std::string error_type;
-    switch (type) {
-      case RendererLauncherInterface::RENDERER_VERSION_MISMATCH:
-        error_type = "renderer_version_mismatch";
-        break;
-      case RendererLauncherInterface::RENDERER_FATAL:
-        error_type = "renderer_fatal";
-        break;
-      default:
-        LOG(ERROR) << "Unknown error: " << type;
-        return;
+  bool Send(const commands::RendererCommand& command) override {
+    std::string request;
+    if (!command.SerializeToString(&request)) {
+      LOG(ERROR) << "SerializeToString failed";
+      return false;
     }
+    std::string response;
+    return NewClient()->Call(request, &response, kIpcTimeout);
+  }
 
-    if (!suppress_error_dialog_) {
-      Process::LaunchErrorMessageDialog(error_type);
+  // The link has just seen that this is the renderer. IPCClient's own
+  // TerminateServer trusts the file alone, which can name another process.
+  void Terminate(uint32_t pid) override {
+    if (::kill(static_cast<pid_t>(pid), SIGKILL) != 0) {
+      LOG(ERROR) << "Cannot end the renderer";
     }
   }
 
-  bool IsAvailable() const override {
-    return (Status() == RendererStatus::RENDERER_READY);
+  void ShowVersionMismatch() override {
+    Process::LaunchErrorMessageDialog("renderer_version_mismatch");
   }
 
-  bool CanConnect() const override {
-    switch (Status()) {
-      case RendererStatus::RENDERER_UNKNOWN:
-      case RendererStatus::RENDERER_READY:
-        return true;
-      case RendererStatus::RENDERER_LAUNCHING:
-        MOZC_VLOG(1) << "now starting renderer";
-        return false;
-      case RendererStatus::RENDERER_TIMEOUT:
-      case RendererStatus::RENDERER_TERMINATED:
-        if (error_times_ <= kMaxErrorTimes &&
-            Clock::GetAbslTime() - last_launch_time_ >= kRetryIntervalTime) {
-          return true;
-        }
-        MOZC_VLOG(1) << "never re-launch renderer";
-        return false;
-      case RendererStatus::RENDERER_FATAL:
-        MOZC_VLOG(1) << "never re-launch renderer";
-        return false;
-      default:
-        LOG(ERROR) << "Unknown status";
-        return false;
-    }
-
-    return false;
+  void StartWatch(std::function<void()> watch) override {
+    JoinWatch();
+    watch_.emplace(std::move(watch));
   }
 
-  void SetPendingCommand(const commands::RendererCommand& command) override
-      ABSL_LOCKS_EXCLUDED(mu_) {
-    // ignore NOOP|SHUTDOWN
-    if (command.type() == commands::RendererCommand::UPDATE) {
-      absl::MutexLock l(mu_);
-      if (!pending_command_.has_value()) {
-        pending_command_ = command;
-      }
-    }
-  }
+  void JoinWatch() override { watch_.reset(); }
 
-  void set_suppress_error_dialog(bool suppress) override {
-    suppress_error_dialog_ = suppress;
+  bool Pause(absl::Duration duration,
+             const absl::Notification& cancel) override {
+    return !cancel.WaitForNotificationWithTimeout(duration);
   }
 
  private:
-  enum class RendererStatus {
-    RENDERER_UNKNOWN = 0,
-    RENDERER_LAUNCHING = 1,
-    RENDERER_READY = 2,
-    RENDERER_TIMEOUT = 3,
-    RENDERER_TERMINATED = 4,
-    RENDERER_FATAL = 5,
-  };
-
-  RendererStatus Status() const ABSL_LOCKS_EXCLUDED(mu_) {
-    absl::MutexLock l(mu_);
-    return renderer_status_;
+  std::unique_ptr<IPCClientInterface> NewClient() const {
+    return IPCClientFactory::GetIPCClientFactory()->NewClient(
+        name_, SystemUtil::GetRendererPath());
   }
 
-  void SetStatus(RendererStatus status) ABSL_LOCKS_EXCLUDED(mu_) {
-    absl::MutexLock l(mu_);
-    renderer_status_ = status;
-  }
-
-  void ThreadMain() {
-    last_launch_time_ = Clock::GetAbslTime();
-
-    NamedEventListener listener(name_.c_str());
-    const bool listener_is_available = listener.IsAvailable();
-
-#if defined(__APPLE__)
-    // Start renderer process by using launch_msg API.
-    pid_t pid = 0;
-    const bool result = MacUtil::StartLaunchdService("Renderer", &pid);
-#else                     // __APPLE__
-    size_t tmp = 0;
-    const bool result = Process::SpawnProcess(path_, "", &tmp);
-    uint32_t pid = static_cast<uint32_t>(tmp);
-#endif                    // __APPLE__
-
-    if (!result) {
-      LOG(ERROR) << "Can't start process";
-      SetStatus(RendererStatus::RENDERER_FATAL);
-      return;
-    }
-
-    if (listener_is_available) {
-      const int ret = listener.WaitEventOrProcess(kRendererWaitTimeout, pid);
-      switch (ret) {
-        case NamedEventListener::TIMEOUT:
-          LOG(ERROR) << "seems that mozc_renderer is not ready within "
-                     << kRendererWaitTimeout << " msec";
-          SetStatus(RendererStatus::RENDERER_TIMEOUT);
-          ++error_times_;
-          break;
-        case NamedEventListener::EVENT_SIGNALED:
-          MOZC_VLOG(1) << "mozc_renderer is launched successfully within "
-                       << kRendererWaitTimeout << " msec";
-          FlushPendingCommand();
-          error_times_ = 0;
-          break;
-        case NamedEventListener::PROCESS_SIGNALED:
-          LOG(ERROR) << "Mozc renderer is terminated";
-          SetStatus(RendererStatus::RENDERER_TERMINATED);
-          ++error_times_;
-          break;
-        default:
-          LOG(ERROR) << "Unknown status";
-          SetStatus(RendererStatus::RENDERER_FATAL);
-          ++error_times_;
-      }
-    } else {
-      LOG(ERROR) << "cannot make NamedEventListener ";
-      absl::SleepFor(kRendererWaitSleepTime);
-      FlushPendingCommand();
-      error_times_ = 0;
-    }
-
-    if (Status() == RendererStatus::RENDERER_FATAL) {
-      OnFatal(RendererLauncherInterface::RENDERER_FATAL);
-    }
-  }
-
-  void FlushPendingCommand() ABSL_LOCKS_EXCLUDED(mu_) {
-    absl::MutexLock l(mu_);
-    if (ipc_client_factory_interface_ != nullptr &&
-        pending_command_.has_value()) {
-      std::unique_ptr<IPCClientInterface> client(CreateIPCClient());
-      if (client != nullptr) {
-        CallCommand(client.get(), *pending_command_);
-      }
-    }
-    pending_command_.reset();
-
-    // |renderer_status_| is also protected by mutex.
-    // Until this method finishes, SetPendingCommand is blocked.
-    // RendererClint checks the status AGAIN after SetPendingCommand.
-    renderer_status_ = RendererStatus::RENDERER_READY;
-    error_times_ = 0;
-  }
-
-  std::unique_ptr<IPCClientInterface> CreateIPCClient() const {
-    if (ipc_client_factory_interface_ == nullptr) {
-      return nullptr;
-    }
-    if (disable_renderer_path_check_) {
-      return ipc_client_factory_interface_->NewClient(name_, "");
-    }
-    return ipc_client_factory_interface_->NewClient(name_, path_);
-  }
-
-  std::string name_;
-  std::string path_;
-  absl::Time last_launch_time_ = absl::UnixEpoch();
-  std::atomic<size_t> error_times_ = 0;
-  IPCClientFactoryInterface* ipc_client_factory_interface_ = nullptr;
-  mutable absl::Mutex mu_;
-  std::optional<commands::RendererCommand> pending_command_
-      ABSL_GUARDED_BY(mu_);
-  RendererStatus renderer_status_ ABSL_GUARDED_BY(mu_) =
-      RendererStatus::RENDERER_UNKNOWN;
-  bool disable_renderer_path_check_ = false;
-  bool suppress_error_dialog_ = false;
-  std::optional<BackgroundFuture<void>> launcher_;
+  const std::string name_;
+  std::optional<Thread> watch_;
 };
 
-RendererClient::RendererClient(
-    absl::string_view name,
-    IPCClientFactoryInterface* absl_nullable ipc_client_factory_for_testing,
-    RendererLauncherInterface* absl_nullable renderer_launcher_for_testing,
-    bool disable_renderer_path_check_for_testing)
-    : is_window_visible_(false),
-      version_mismatch_nums_(0),
-      name_(name),
-      default_renderer_launcher_(std::make_unique<RendererLauncher>()),
-      ipc_client_factory_for_testing_(ipc_client_factory_for_testing),
-      renderer_launcher_for_testing_(renderer_launcher_for_testing),
-      disable_renderer_path_check_for_testing_(
-          disable_renderer_path_check_for_testing) {}
-
-RendererClient::~RendererClient() {
-  if (!IsAvailable() || !is_window_visible_) {
-    return;
-  }
-  commands::RendererCommand command;
-  command.set_visible(false);
-  command.set_type(commands::RendererCommand::UPDATE);
-  ExecCommand(command);
-}
-
-bool RendererClient::Activate() {
-  if (IsAvailable()) {  // already running
-    return true;
-  }
-  commands::RendererCommand command;
-  command.set_type(commands::RendererCommand::NOOP);
-  return ExecCommand(command);
-}
-
-bool RendererClient::IsAvailable() const {
-  return GetRendererLauncher()->IsAvailable();
-}
-
-bool RendererClient::Shutdown(bool force) {
-  std::unique_ptr<IPCClientInterface> client(CreateIPCClient());
-
-  if (!client) {
-    LOG(ERROR) << "Cannot make client object";
-    return false;
-  }
-
-  if (!client->Connected()) {
-    MOZC_VLOG(1) << "renderer is not running.";
-    return true;
-  }
-
-  if (force) {
-    if (!GetRendererLauncher()->ForceTerminateRenderer(name_)) {
-      LOG(ERROR) << "ForceTerminateServer failed";
-      return false;
-    }
-  } else {
-    commands::RendererCommand command;
-    command.set_type(commands::RendererCommand::SHUTDOWN);
-    return ExecCommand(command);
-  }
-
-  return true;
-}
-
-void RendererClient::set_suppress_error_dialog(bool suppress) {
-  GetRendererLauncher()->set_suppress_error_dialog(suppress);
-}
-
-bool RendererClient::ExecCommand(const commands::RendererCommand& command) {
-  RendererLauncherInterface* absl_nonnull renderer_launcher =
-      GetRendererLauncher();
-
-  if (!renderer_launcher->CanConnect()) {
-    renderer_launcher->SetPendingCommand(command);
-    // Check CanConnect() again, as the status might be changed
-    // after SetPendingCommand().
-    if (!renderer_launcher->CanConnect()) {
-      MOZC_VLOG(1) << "renderer_launcher::CanConnect() return false";
-      return true;
-    }
-  }
-
-  // Drop the current request if version mismatch happens.
-  constexpr int kMaxVersionMismatchNums = 3;
-  if (version_mismatch_nums_ >= kMaxVersionMismatchNums) {
-    return true;
-  }
-
-  MOZC_VLOG(2) << "Sending: " << command;
-
-  std::unique_ptr<IPCClientInterface> client(CreateIPCClient());
-
-  // In case IPCClient::Init fails with timeout error, the last error should be
-  // checked here.  See also b/3264926.
-  // TODO(yukawa): Check any other error.
-  if (client->GetLastIPCError() == IPC_TIMEOUT_ERROR) {
-    return false;
-  }
-
-  is_window_visible_ = command.visible();
-
-  if (!client->Connected()) {
-    // We don't need to send HIDE if the renderer is not running
-    if (command.type() == commands::RendererCommand::UPDATE &&
-        (!is_window_visible_ || !command.has_output())) {
-      LOG(WARNING) << "Discards a HIDE command since the "
-                   << "renderer is not running";
-      return true;
-    }
-    LOG(WARNING) << "cannot connect to renderer. restarting";
-    renderer_launcher->SetPendingCommand(command);
-    renderer_launcher->StartRenderer(name_, SystemUtil::GetRendererPath(),
-                                     disable_renderer_path_check_for_testing_,
-                                     GetIPCClientFactory());
-    return true;
-  }
-
-  if (IPC_PROTOCOL_VERSION > client->GetServerProtocolVersion()) {
-    LOG(WARNING) << "Protocol version mismatch: "
-                 << static_cast<int>(IPC_PROTOCOL_VERSION) << " "
-                 << client->GetServerProtocolVersion();
-    if (!renderer_launcher->ForceTerminateRenderer(name_)) {
-      LOG(ERROR) << "ForceTerminateServer failed";
-    }
-    ++version_mismatch_nums_;
-    renderer_launcher->SetPendingCommand(command);
-    return true;
-  } else if (IPC_PROTOCOL_VERSION < client->GetServerProtocolVersion()) {
-    version_mismatch_nums_ = INT_MAX;
-    renderer_launcher->OnFatal(
-        RendererLauncherInterface::RENDERER_VERSION_MISMATCH);
-    LOG(ERROR) << "client protocol version is older than "
-               << "renderer protocol version.";
-    return true;
-  }
-
-  if (Version::CompareVersion(client->GetServerProductVersion(),
-                              Version::GetMozcVersion())) {
-    LOG(WARNING) << "Version mismatch: " << client->GetServerProductVersion()
-                 << " " << Version::GetMozcVersion();
-    renderer_launcher->SetPendingCommand(command);
-    commands::RendererCommand shutdown_command;
-    shutdown_command.set_type(commands::RendererCommand::SHUTDOWN);
-    CallCommand(client.get(), shutdown_command);
-    ++version_mismatch_nums_;
-    return true;
-  }
-
-  CallCommand(client.get(), command);
-
-  return true;
-}
-
-IPCClientFactoryInterface* absl_nonnull RendererClient::GetIPCClientFactory()
-    const {
-  if (ipc_client_factory_for_testing_ != nullptr) {
-    return ipc_client_factory_for_testing_;
-  }
-  return IPCClientFactory::GetIPCClientFactory();  // This is singleton
-}
-
-RendererLauncherInterface* absl_nonnull RendererClient::GetRendererLauncher()
-    const {
-  if (renderer_launcher_for_testing_ != nullptr) {
-    return renderer_launcher_for_testing_;
-  }
-  return default_renderer_launcher_.get();
-}
-
-std::unique_ptr<IPCClientInterface> RendererClient::CreateIPCClient() const {
-  return GetIPCClientFactory()->NewClient(
-      name_, disable_renderer_path_check_for_testing_
-                 ? ""
-                 : SystemUtil::GetRendererPath());
-}
-
-std::unique_ptr<RendererClient> RendererClient::Create() {
+std::string ServiceName() {
   std::string name = kServiceName;
   const std::string desktop_name = SystemUtil::GetDesktopNameAsString();
   if (!desktop_name.empty()) {
     absl::StrAppend(&name, ".", desktop_name);
   }
-  return std::unique_ptr<RendererClient>(
-      new RendererClient(name, nullptr, nullptr, false));
+  return name;
+}
+
+}  // namespace
+
+RendererClient::RendererClient(std::shared_ptr<RendererLink> absl_nonnull link)
+    : link_(std::move(link)), field_(link_->NewField()) {}
+
+RendererClient::~RendererClient() { link_->Leave(field_); }
+
+bool RendererClient::Activate() {
+  link_->Activate();
+  return true;
+}
+
+bool RendererClient::IsAvailable() const { return link_->IsAvailable(); }
+
+bool RendererClient::Shutdown(bool force) { return link_->Shutdown(force); }
+
+void RendererClient::set_suppress_error_dialog(bool suppress) {
+  link_->set_suppress_error_dialog(suppress);
+}
+
+bool RendererClient::ExecCommand(const commands::RendererCommand& command) {
+  switch (command.type()) {
+    case commands::RendererCommand::NOOP:
+      return Activate();
+    case commands::RendererCommand::UPDATE:
+      return link_->Update(field_, command);
+    case commands::RendererCommand::SHUTDOWN:
+      return Shutdown(/*force=*/false);
+  }
+  return false;
+}
+
+std::unique_ptr<RendererClient> RendererClient::Create() {
+  // Lives until the process ends, so that a field that closes never waits for
+  // the watch.
+  static const absl::NoDestructor<std::shared_ptr<RendererLink>> link(
+      std::make_shared<RendererLink>(
+          std::make_unique<SystemRendererProcess>(ServiceName())));
+  return CreateForTesting(*link);
 }
 
 std::unique_ptr<RendererClient> RendererClient::CreateForTesting(
-    absl::string_view name,
-    IPCClientFactoryInterface* absl_nullable ipc_client_factory_for_testing,
-    RendererLauncherInterface* absl_nullable renderer_launcher_for_testing,
-    RendererPathCheckMode renderer_path_check_mode) {
-  const bool disable_renderer_path_check_for_testing =
-      (renderer_path_check_mode == RendererPathCheckMode::DISABLED);
-  return std::unique_ptr<RendererClient>(new RendererClient(
-      name, ipc_client_factory_for_testing, renderer_launcher_for_testing,
-      disable_renderer_path_check_for_testing));
+    std::shared_ptr<RendererLink> absl_nonnull link) {
+  return std::unique_ptr<RendererClient>(new RendererClient(std::move(link)));
 }
 
 }  // namespace renderer

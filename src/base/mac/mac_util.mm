@@ -274,23 +274,27 @@ MacUtil::LaunchdStart MacUtil::LaunchdStart::FromJob(
   return {kRunning, static_cast<pid_t>(*reported_pid)};
 }
 
-bool MacUtil::StartLaunchdService(const std::string &service_name, pid_t *pid) {
-  const LaunchdStart start = RequestLaunchdService(service_name);
-  if (pid) *pid = start.pid;
-  return start.status == LaunchdStart::kRunning;
+namespace {
+launch_data_t AskLaunchd(const std::string &label, const char *key) {
+  launch_data_t command = launch_data_alloc(LAUNCH_DATA_DICTIONARY);
+  launch_data_dict_insert(command, launch_data_new_string(label.c_str()), key);
+  launch_data_t response = launch_msg(command);
+  launch_data_free(command);
+  return response;
 }
+
+// The process ID in the answer to LAUNCH_KEY_GETJOB, if it has one.
+std::optional<int64_t> ReportedPid(launch_data_t job) {
+  launch_data_t pid = launch_data_dict_lookup(job, LAUNCH_JOBKEY_PID);
+  if (!pid) return std::nullopt;
+  // Another type is as wrong as a process ID that no process has.
+  return launch_data_get_type(pid) == LAUNCH_DATA_INTEGER ? launch_data_get_integer(pid) : -1;
+}
+}  // namespace
 
 MacUtil::LaunchdStart MacUtil::RequestLaunchdService(absl::string_view service_name) {
   const std::string label = GetLabelForSuffix(service_name);
-
-  const auto request = [&](const char *key) {
-    launch_data_t command = launch_data_alloc(LAUNCH_DATA_DICTIONARY);
-    launch_data_dict_insert(command, launch_data_new_string(label.c_str()), key);
-    launch_data_t response = launch_msg(command);
-    launch_data_free(command);
-    return response;
-  };
-  launch_data_t result_data = request(LAUNCH_KEY_STARTJOB);
+  launch_data_t result_data = AskLaunchd(label, LAUNCH_KEY_STARTJOB);
   if (result_data == nullptr) {
     LOG(ERROR) << "Failed to launch the specified service";
     return {LaunchdStart::kFailed};
@@ -300,26 +304,42 @@ MacUtil::LaunchdStart MacUtil::RequestLaunchdService(absl::string_view service_n
                               : EINVAL;
   launch_data_free(result_data);
 
-  launch_data_t job = request(LAUNCH_KEY_GETJOB);
+  launch_data_t job = AskLaunchd(label, LAUNCH_KEY_GETJOB);
   if (job == nullptr) {
     LOG(ERROR) << "Unexpected error: launchd doesn't return the data for the service.";
-    return {LaunchdStart::kFailed};
+    return {LaunchdStart::kFailed, 0, start_error};
   }
 
   LaunchdStart start{LaunchdStart::kFailed};
   if (launch_data_get_type(job) == LAUNCH_DATA_DICTIONARY) {
-    launch_data_t pid_data = launch_data_dict_lookup(job, LAUNCH_JOBKEY_PID);
-    if (!pid_data) {
-      start = LaunchdStart::FromJob(start_error, std::nullopt);
-    } else if (launch_data_get_type(pid_data) == LAUNCH_DATA_INTEGER) {
-      start = LaunchdStart::FromJob(start_error, launch_data_get_integer(pid_data));
-    }
+    start = LaunchdStart::FromJob(start_error, ReportedPid(job));
   }
+  start.error = start_error;
   launch_data_free(job);
   if (start.status == LaunchdStart::kFailed) {
     LOG(ERROR) << "Cannot start " << label << ", launchd error: " << start_error;
   }
   return start;
+}
+
+MacUtil::LaunchdJob MacUtil::FindLaunchdJob(absl::string_view service_name) {
+  launch_data_t job = AskLaunchd(GetLabelForSuffix(service_name), LAUNCH_KEY_GETJOB);
+  if (job == nullptr) return {};
+  LaunchdJob found;
+  if (launch_data_get_type(job) == LAUNCH_DATA_DICTIONARY) {
+    const std::optional<int64_t> pid = ReportedPid(job);
+    if (!pid) {
+      found.status = LaunchdJob::kNotRunning;
+    } else if (*pid > 0 && *pid <= std::numeric_limits<pid_t>::max()) {
+      found = {LaunchdJob::kRunning, static_cast<pid_t>(*pid)};
+    }
+  } else if (launch_data_get_type(job) == LAUNCH_DATA_ERRNO &&
+             launch_data_get_errno(job) == ESRCH) {
+    // Not loaded.
+    found.status = LaunchdJob::kNotRunning;
+  }
+  launch_data_free(job);
+  return found;
 }
 
 bool MacUtil::CheckPrelauncherLoginItemStatus() {
