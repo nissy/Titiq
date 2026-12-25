@@ -1109,6 +1109,24 @@ TEST_F(ClientWaitTest, AVersionThatStaysWrongIsToldOnce) {
   }
 }
 
+// Another field finds the same, and does not tell it again.
+TEST_F(ClientWaitTest, AVersionThatStaysWrongIsToldOnceInAllFields) {
+  for (const bool newer : {true, false}) {
+    SCOPED_TRACE(newer);
+    StartRecord::Get().ResetForTesting();
+    world_.Stop();
+    world_.converter.Start();
+    world_.converter.protocol = IPC_PROTOCOL_VERSION + (newer ? 1 : -1);
+    world_.stays_old = !newer;
+    world_.reports.clear();
+    for (int field = 0; field < 3; ++field) {
+      client_ = MakeClient();
+      for (int i = 0; i < 3; ++i) EXPECT_FALSE(Type('a'));
+    }
+    EXPECT_EQ(world_.reports.size(), 1);
+  }
+}
+
 // Whoever sets the patience can wait longer for a start.
 TEST_F(ClientWaitTest, TheWaitForAStartCanBeLonger) {
   world_.start_takes = absl::InfiniteDuration();

@@ -91,6 +91,9 @@ extension Core {
     func failedWrite(_ plan: WritePlan, _ outcome: WriteOutcome, _ frame: InputContext) -> Step {
         if facts.followingFrom != nil { return stopFollowing(frame) }
         if facts.late { return lateWrite(frame) }
+        if !outcome.attempted, outcome != .protectionChanged, holdsUnsent, unsent?.refuse() == true {
+            return scheduleUnsent(frame)
+        }
         dropUnsent()
         if let mark = phase.mark {
             // An implicit replacement was refused. Do not let the next

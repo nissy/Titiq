@@ -5,7 +5,7 @@
 extension Executor {
     // Nil: the converter is asked.
     func answerHeld(_ request: Request, _ sender: AnyObject, _ adapter: HostAdapter) -> Reply? {
-        guard let hold = heldNow else {
+        guard let hold = heldNow, hold.meetsKey else {
             // Nothing is sent in a field whose settings are unread.
             guard core.settingsUnread, case .key = request.kind else { return nil }
             return holdUnanswered(request) ?? .unsent(.failure)
@@ -31,17 +31,13 @@ extension Executor {
         if typing?.kind == .delete {
             hold.deleteLast()
             if hold.strokes.isEmpty { core.dropUnsent() }
-            return .letters(hold)
+            return core.phase.isIdle && !core.showsUnsent ? commit(hold) : .letters(hold)
         }
         guard typing?.isLetter == true || typing?.kind == .space else { return commit(hold) }
         if core.phase.isIdle {
             guard core.showsUnsent else {
                 // Not here: the application types it, unless another followed.
-                guard hold.strokes.count > 1 else {
-                    core.dropUnsent()
-                    return .unused
-                }
-                return commit(hold)
+                return hold.strokes.count > 1 ? commit(hold) : .unused
             }
             if hold.context == nil { hold.context = request.context }
             return .letters(hold)
@@ -51,7 +47,7 @@ extension Executor {
     }
 
     private func commit(_ hold: Hold<Host.Key>) -> Reply {
-        core.dropUnsent()
+        hold.show()
         return .commit(hold.text)
     }
 
@@ -60,12 +56,20 @@ extension Executor {
     // answers no text: there only a letter writes, as with any mark.
     private func look(_ hold: Hold<Host.Key>, _ request: Request, _ sender: AnyObject,
                       _ adapter: HostAdapter) -> Reply {
-        let mark = core.phase.mark
-        let place = mark.map { adapter.place(of: $0, client: sender) { self.goesOn(hold, request, sender) } }
-        guard let mark, let place, place != .changed else { return changed() }
+        guard let mark = core.phase.mark else {
+            // Their first mark, or no field for one: there is none to look at.
+            return core.showsUnsent ? .letters(hold) : commit(hold)
+        }
+        let place = adapter.place(of: mark, client: sender) { self.goesOn(hold, request, sender) }
+        guard place != .changed else { return changed() }
         if place == .same, let reply = replay(hold, request, sender, adapter, typed: false) { return reply }
-        guard core.unsent == hold.id else { return .waiting }
-        if host.now() - hold.began >= MozcLink.limit(.start) || !host.mayAnswerLater { core.dropUnsent() }
+        guard core.unsent === hold else { return .waiting }
+        // Only a letter goes on from here, however long that takes.
+        if place == .unread, converter().connect() { return .ready }
+        if host.now() - hold.began >= MozcLink.limit(.start) || !host.mayAnswerLater {
+            if place == .unread, hold.hasUnseen { return .ready }
+            core.dropUnsent()
+        }
         return place == .same && mark.text != hold.text ? .letters(hold) : .waiting
     }
 
@@ -96,7 +100,7 @@ extension Executor {
         guard before.mayChange(typed: typed) else { return before == .changed ? changed() : nil }
         guard valid(), converter().connect(), readSettings(hold) else { return nil }
         guard !hold.endsInside(core.settings) else { return giveUp(hold) }
-        guard send(hold, request, adapter, valid) else { return core.unsent == hold.id ? nil : giveUp(hold) }
+        guard send(hold, request, adapter, valid) else { return core.unsent === hold ? nil : giveUp(hold) }
         let after = stands()
         guard after.mayChange(typed: typed) else { return after == .changed ? changed() : nil }
         guard valid(), hold.isAnswered, var reply = hold.answer else { return nil }
@@ -129,6 +133,7 @@ extension Executor {
                                revision: request.revision, context: context), key)
         }
         let plain = RequestContext.Text.normal(preceding: nil, correctionPreceding: nil)
+        core.oweReset()
         if hold.sent == 0, tell(.resetContext, nil, plain)?.succeeded != true { return false }
         while !hold.isAnswered {
             guard valid(), adapter.protection == .normal, host.now() - start <= MozcLink.limit(.brief)
@@ -169,6 +174,12 @@ private extension Reply {
         Reply(consumed: true, result: Commit(text: text, key: nil, cursorOffset: 0, undoID: nil))
     }
 
+    static var ready: Reply {
+        var reply = Reply(consumed: true)
+        reply.unsent = .ready
+        return reply
+    }
+
     static var waiting: Reply {
         var reply = Reply(consumed: true)
         reply.unsent = .waiting
@@ -177,6 +188,7 @@ private extension Reply {
 
     @MainActor
     static func letters<Key>(_ hold: Hold<Key>) -> Reply {
+        hold.show()
         let text = hold.text, count = UInt32(text.unicodeScalars.count)
         let segment = Segment(highlighted: false, value: text, scalarCount: count, key: nil, pendingRoman: nil,
                               correctedReading: nil)

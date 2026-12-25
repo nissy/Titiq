@@ -248,7 +248,13 @@ class Client : public ClientInterface {
   // The same as above for a client with a Patience. A failure can leave the
   // edit as it is, and only a wrong version or answer is permanent.
   bool ConnectWithin();
-  enum class Failed { kConnecting, kRestoring, kDiffers, kSending };
+  enum class Failed {
+    kConnecting,
+    kRestoring,
+    kWithheld,
+    kDiffers,
+    kSending
+  };
   bool FailWithin(const commands::Input& input, Failed failed,
                   commands::Output* output);
   bool IsModeSwitch(const commands::Input& input) const;
@@ -284,7 +290,8 @@ class Client : public ClientInterface {
                            commands::Output* output);
 
   // Keep request contents in memory only, to recover after a server restart.
-  bool PlaybackHistory();
+  // |withheld| tells that the field was protected before all of it was sent.
+  bool PlaybackHistory(bool* withheld);
   void DiscardSession();
   bool RestoreFailed(commands::Output* output);
   void PushHistory(const commands::Input& input,

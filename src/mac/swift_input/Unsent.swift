@@ -12,8 +12,8 @@ extension Core {
     var holdsUnsent: Bool {
         guard let unsent else { return false }
         return switch phase {
-        case .idle: true
-        case .editing(let mark): mark.unsent == unsent
+        case .idle: unsent.hasUnseen
+        case .editing(let mark): mark.unsent == unsent.id
         case .away, .recovering, .remainder: false
         }
     }
@@ -31,7 +31,7 @@ extension Core {
         switch frame.trigger {
         case .key: return send(.key, frame)
         case .submit where phase.mark != nil: return send(.submit, frame)
-        case .callback(let look) where phase.mark != nil: return send(.correct(look), frame)
+        case .callback(let look): return send(.correct(look), frame)
         default: return finish(frame)
         }
     }
@@ -41,15 +41,33 @@ extension Core {
         reserve(.unsentLook, due: frame.time + WaitPolicy.lookInterval, frame)
     }
 
+    // The mark is gone, and those it showed with it.
+    func loseShown() {
+        unsent?.markEnded()
+        if unsent?.hasUnseen == false { dropUnsent() }
+    }
+
+    // With no mark, those not shown yet are all there is of them.
+    func settleUnsent(_ frame: InputContext) -> Step? {
+        guard phase.isIdle, let unsent else { return nil }
+        if frame.disposition == .passThrough { unsent.keyPassed() }
+        loseShown()
+        guard self.unsent != nil, active else {
+            dropUnsent()
+            return nil
+        }
+        return reservation?.notice.token == frame.token ? nil : scheduleUnsent(frame)
+    }
+
     // The mark a write offers for this reply: with letters it is theirs, and
     // with their conversion it is like any other.
     func offerUnsent(_ offered: Mark) -> Mark {
         var mark = offered
         switch facts.reply?.unsent {
-        case .letters(let id) where id == unsent:
+        case .letters(let id) where id == unsent?.id:
             if case .unknown = mark.place { dropUnsent() } else { mark.unsent = id }
         case .converted: dropUnsent(keepingReply: true)
-        case .letters, .waiting, nil: break
+        case .letters, .waiting, .ready, nil: break
         }
         return mark
     }
@@ -61,9 +79,15 @@ extension Reply {
         case letters(HoldID)
         // The mark stays as it is.
         case waiting
+        // So does it, and only a letter goes on.
+        case ready
         // The converter had all of them.
         case converted
     }
+}
+
+extension Reply {
+    var leavesMark: Bool { unsent == .waiting || unsent == .ready }
 }
 
 extension Reply.Callback {

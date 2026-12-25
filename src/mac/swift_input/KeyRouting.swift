@@ -207,7 +207,7 @@ extension Core {
     }
 
     func apply(_ reply: Reply, _ frame: InputContext) -> Step {
-        if reply.unsent == .waiting { return schedule(frame) }
+        if reply.leavesMark { return schedule(frame) }
         let action = ReplyWrites(reply, replacing: phase.mark != nil && facts.typingTarget == nil)
         takeMode(of: reply)
         if let mark = heldMark, let step = applyHeld(action, mark, reply, frame) { return step }

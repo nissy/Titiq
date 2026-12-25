@@ -291,7 +291,9 @@ extension Core {
     }
 
     func schedule(_ frame: InputContext) -> Step {
-        if holdsUnsent, phase.isEditing { return scheduleUnsent(frame) }
+        if holdsUnsent, phase.isEditing {
+            return facts.reply?.unsent == .ready ? finish(frame) : scheduleUnsent(frame)
+        }
         if facts.reply == nil, let pending = reservation, pending.edit == phase.mark?.version {
             guard case .activate = frame.trigger else { return finish(frame) }
             return reserve(pending.callback, due: pending.due, frame)

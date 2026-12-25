@@ -112,15 +112,32 @@ struct WaitPolicy {
         // IMK can call in the middle of an event, for this input or another.
         // An application waits for all of it together.
         private static var outer: Budget?
+        // When the last events, of any input, kept this one waiting.
+        private static var busy: [(from: UInt64, to: UInt64)] = []
+        // How long they did, before the first event came.
+        private let waited: UInt64
 
         static func within<T>(_ policy: WaitPolicy, from start: UInt64, at now: UInt64 = 0, age: UInt64 = 0,
                               _ body: (Budget) -> T) -> T {
             let before = outer
             let budget = Budget(policy: policy, start: start, end: before?.end ?? start + MozcLink.limit(.event),
-                                age: age, first: before?.first ?? policy, came: before?.came ?? now)
+                                age: age, first: before?.first ?? policy, came: before?.came ?? now,
+                                waited: before?.waited ?? blocked(since: now - min(age, now), until: now))
             outer = budget
             defer { outer = before }
             return body(budget)
+        }
+
+        // The outermost event is over.
+        static func ended(from start: UInt64, at now: UInt64) {
+            guard outer == nil, now > start else { return }
+            busy.append((start, now))
+        }
+
+        private static func blocked(since sent: UInt64, until now: UInt64) -> UInt64 {
+            let kept = 10 * MozcLink.limit(.write)
+            busy.removeAll { $0.to > now || now - $0.to > kept }
+            return busy.reduce(0) { $0 + ($1.to > sent ? $1.to - max($1.from, sent) : 0) }
         }
 
         func patience(protected: Bool) -> Patience {
@@ -136,9 +153,10 @@ struct WaitPolicy {
         }
 
         // The application may have acted on the key itself before a write that
-        // begins now is over (#478).
+        // begins now is over (#478). It counts from when it sent the key, but not
+        // the time in which it was busy itself.
         func isLate(at now: UInt64, marked: Bool) -> Bool {
-            first.isKey && now > came && now - came > WaitPolicy.writeLimit(marked: marked)
+            first.isKey && now >= came && now - came + waited > WaitPolicy.writeLimit(marked: marked)
         }
     }
 }

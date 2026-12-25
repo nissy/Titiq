@@ -40,10 +40,10 @@ final class Core {
     private(set) var owesReset = false
     func oweReset() { owesReset = true }
     // The letters that are held, if any (Unsent.swift).
-    private(set) var unsent: HoldID?
+    private(set) var unsent: Held?
 
-    func holdUnsent(_ id: HoldID) {
-        unsent = id
+    func holdUnsent(_ hold: Held) {
+        unsent = hold
         oweReset()
     }
 
@@ -237,6 +237,7 @@ final class Core {
     func endMark(_ report: ObservedRange, for mark: Mark) -> Bool {
         guard EditProof.noMark(report) else { return false }
         state.markEnded(mark.version)
+        loseShown()
         return true
     }
 
@@ -418,7 +419,7 @@ final class Core {
     }
 
     func finish(_ context: InputContext) -> Step {
-        if phase.isIdle { dropUnsent() }
+        if let step = settleUnsent(context) { return step }
         endWordMode()
         if active && modeUnshown { return showMode(context, then: .finish) }
         if active && candidates.awaitsWithdrawal {
@@ -707,7 +708,10 @@ private extension Core {
     func replied(_ answer: ServerAnswer, _ call: Exchange, _ prior: EditPhase,
                  approving original: Committed?) -> Step {
         guard state.answered(call.context) else { return .idle }
-        if case .resetContext = call.request.kind, case .replied = answer, unsent == nil { owesReset = false }
+        // Letters that came after this key are sent with a reset of their own.
+        if case .resetContext = call.request.kind, case .replied = answer, unsent?.meetsKey != true {
+            owesReset = false
+        }
         return Reduction(self).replied(answer, call, prior, approving: original)
     }
 
@@ -729,6 +733,9 @@ private extension Core {
     // meanwhile, but neither its undo nor the place of its caret.
     func wrote(_ result: WriteOutcome, _ prior: EditPhase, _ write: PlannedWrite) -> Step {
         if let mark = state.wrote(write, result) { enterRecovery(mark) }
+        if result.attempted {
+            unsent?.written()
+        }
         if let interruption = write.interruption {
             return interruptedSplit(interruption, result, write)
         }

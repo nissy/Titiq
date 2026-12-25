@@ -150,6 +150,7 @@ extension Core {
                 guard facts.privacy == .normal, let range = mark.range else { return finish(frame) }
                 return check(mark.proof(range, facts.protection), .redraw, frame)
             }
+            if let caret = facts.selection { changeMark { $0.drift = $0.drift(reported, caret) } }
             guard acceptsContinuation(mark, reported) else { return interruptContinuation(mark, frame) }
             return route(frame)
         }
@@ -298,7 +299,7 @@ extension Core {
         if facts.splitPath == .blocked { return interruptRecovery(frame) }
         facts.restoring = true
         recover(mark)
-        return finishInterruptedMark(mark, frame)
+        return finishInterruptedMark(mark, frame, report: facts.report ?? .unavailable)
     }
 
     private func finishInterruptedMark(_ mark: Mark, _ frame: InputContext, report: ObservedRange = .unavailable,

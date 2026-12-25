@@ -88,6 +88,8 @@ enum Romaji {
         for (roman, kana) in table where text.hasSuffix(roman) { return text.dropLast(roman.count) + kana }
         return text
     }
+
+    static func all(_ letters: String) -> String { letters.reduce("") { kana($0 + String($1)) } }
 }
 
 // An application that waits three seconds for the answer to a key and then
@@ -111,6 +113,7 @@ final class SlowField {
         var acted = false
     }
     private var waiting: [Waiting] = []
+    var actsAt: UInt64 = 0
     var doc: FakeDocument { rig.document }
     var text: String { doc.text }
     var marked: String? { doc.markedText }
@@ -139,7 +142,14 @@ final class SlowField {
     func silent(_ seconds: Double) { delay.set(.silent(until: now + UInt64(seconds * Double(second)))) }
     func stop(takes seconds: Double) { delay.set(.ended(takes: UInt64(seconds * Double(second)))) }
 
+    // What the application does by itself while a call is under way.
+    var meanwhile: (() -> Void)?
+
     private func timeOut() {
+        if let act = meanwhile, now >= actsAt {
+            meanwhile = nil
+            act()
+        }
         guard app != .safari else { return }
         for index in waiting.indices where !waiting[index].acted
             && rig.clock - waiting[index].start > Self.patience {
@@ -159,24 +169,31 @@ final class SlowField {
                 return
             }
             typed = "\u{8}"
+        // As measured, it types the character of the arrow.
+        case .arrow: typed = "\u{1C}"
         default: return
         }
         guard app == .chrome, let mark = doc.mark else {
             try? doc.replace(typed)
             return
         }
-        let (caret, count) = (doc.selection, typed.utf16.count)
+        let (caret, count, report) = (doc.selection, typed.utf16.count, doc.reportedMark)
         doc.mark = nil
         try? doc.replace(typed, at: mark.lowerBound..<mark.lowerBound)
         doc.mark = (mark.lowerBound + count)..<(mark.upperBound + count)
         doc.selection = (caret.lowerBound + count)..<(caret.upperBound + count)
-        doc.reportedMark = .reportedMark(location: mark.lowerBound + count, length: mark.count)
-        doc.reportedSelection = nil
+        // As measured, it reports the mark where it was, and the caret itself.
+        (doc.reportedMark, doc.reportedSelection) = (report, nil)
+        doc.readable = false
     }
 
     @discardableResult
-    func press(_ key: KeyKind, _ character: String = "") throws -> Disposition? {
-        model?.settle()
+    // sent: when the application gave the key to the system, if it reaches the
+    // input method only now. pressed: when the user did, if the application was
+    // busy itself.
+    func press(_ key: KeyKind, _ character: String = "", sent: UInt64? = nil,
+               pressed: UInt64? = nil) throws -> Disposition? {
+        if sent == nil { model?.settle() }
         let input: FakeSession.Input = switch key {
         case .return: .enter
         case .escape: .escape
@@ -185,8 +202,10 @@ final class SlowField {
         case .space: .text(" ")
         default: .modifier
         }
-        waiting.append(Waiting(start: now, key: key, character: character))
-        let answer = try rig.drive(.key(rig.owner, key), reply: nil, then: nil, input: input, literal: character)
+        waiting.append(Waiting(start: sent ?? now, key: key, character: character))
+        timeOut()
+        let answer = try rig.drive(.key(rig.owner, key), reply: nil, then: nil, input: input, literal: character,
+                                    time: pressed ?? sent)
         timeOut()
         let acted = waiting.removeLast().acted
         if answer == .passThrough, !acted {
@@ -217,11 +236,11 @@ final class SlowField {
 
     // The converter answers again meanwhile. Chrome does not answer the text of
     // a mark, so there it takes a letter: what that adds is returned.
-    func comesBack(_ seconds: Double) throws -> String {
+    func comesBack(_ seconds: Double, writes: Bool = false) throws -> String {
         rig.clearLog()
         try wait(seconds)
         guard app == .chrome else { return "" }
-        #expect(rig.writes.isEmpty, "\(text)")
+        if !writes { #expect(rig.writes.isEmpty, "\(text)") }
         try type("h")
         pass(2)
         try type("a")

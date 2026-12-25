@@ -83,6 +83,8 @@ final class CoreRig {
     var nextWriteUnconfirmed = false
     // When it answers true, a mark query raises, as a host's can (#312).
     var markQueryRaises: (() -> Bool)?
+    // What a key shows while it is held, as in Kana input.
+    var shows: ((String) -> String)?
     // The correction length the converter asks for with a reconversion.
     var reconversionLength: UInt32 = 0
     private(set) var outcomes: [WriteOutcome] = []
@@ -143,8 +145,10 @@ final class CoreRig {
 
     // Runs the event in the product's executor on the current field.
     func drive(_ event: Event.Kind, reply: Reply?, then second: Reply?, third: Reply? = nil,
-               input: FakeSession.Input? = nil, literal: String? = nil) throws -> Disposition? {
-        try scripted([reply, second, third]) { executor.deliver(event, client(document), key: input, literal: literal) }
+               input: FakeSession.Input? = nil, literal: String? = nil, time: UInt64? = nil) throws -> Disposition? {
+        try scripted([reply, second, third]) {
+            executor.deliver(event, client(document), key: input, literal: literal, time: time)
+        }
     }
 
     // Each explicit call has its own script, even during synchronous reentry.

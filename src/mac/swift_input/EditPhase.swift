@@ -48,6 +48,9 @@ struct Mark {
     var wordStart = WordStart.written
     // It shows letters the converter has not had (Unsent.swift).
     var unsent: HoldID?
+    // How far the caret was last seen from where the mark as it was reported has
+    // it. Chrome reports the mark from a copy of the caret, but the caret itself.
+    var drift: Int?
     // A click, or a write not confirmed: the selection may be the user's own.
     var questioned = false
 
@@ -62,6 +65,11 @@ struct Mark {
         self.anchored = anchored
         self.undo = undo
         metProtection = protection == .protected
+    }
+
+    func drift(_ report: ObservedRange, _ caret: DocumentRange) -> Int? {
+        guard case .value(let shown) = report, shown.length == text.utf16.count else { return nil }
+        return caret.location - shown.location - selection.location
     }
 
     var range: DocumentRange? { place.range }

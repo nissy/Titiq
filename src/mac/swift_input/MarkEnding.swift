@@ -1,6 +1,9 @@
 // Copyright 2026 Titiq contributors.
 // SPDX-License-Identifier: BSD-3-Clause
 
+import Foundation
+import TitiqSplitMark
+
 // How a mark that no longer simply goes on is ended (#435, #477): whether
 // Titiq writes its word, and whether that write names a place. The first key
 // after an absence, a mark without a place and the last key for a mark ask
@@ -88,5 +91,27 @@ extension Mark {
         if scene.protection == .protected { return !anchored && seen.matches(scene.report) ? .overMark : .held }
         guard let selection = scene.selection, holds(selection) ?? true else { return .elsewhere }
         return .overMark
+    }
+}
+
+extension HostAdapter {
+    // The application can end the word while its key waits for the converter.
+    // With no place to compare, as in Office, writing it then would type it
+    // twice. Nil: nothing says so (EditProof.recoveryEnd). Both NSNotFound say
+    // it only if this key found a mark that has a length.
+    func endedMeanwhile(_ query: RecoveryQuery, client: AnyObject, current: () -> Bool) -> RecoveryResult? {
+        var shown = false
+        if case .value(let first) = query.initialReport { shown = first.length > 0 }
+        var first: NSRange?
+        while true {
+            let raw = Self.queryMark(client)
+            guard current() else { return .interrupted }
+            guard let raw else { return .unresolved }
+            switch EditProof.recoveryEnd(raw, takesHidden: shown, after: first) {
+            case .ended: return .ended(.absent)
+            case .askAgain where TitiqSplitReport(raw) == .hidden: first = raw
+            case .askAgain, .open: return nil
+            }
+        }
     }
 }

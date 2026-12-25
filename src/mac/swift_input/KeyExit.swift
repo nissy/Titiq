@@ -9,7 +9,7 @@
 // checks as anywhere, but with nothing asked of the converter.
 extension Core {
     func route(_ frame: InputContext) -> Step {
-        if holdsUnsent { return routeUnsent(frame) }
+        if holdsUnsent, unsent?.meetsKey == true { return routeUnsent(frame) }
         if settingsUnread { return routeUnread(frame) }
         return owesReset ? payReset(frame) : routeTrigger(frame)
     }

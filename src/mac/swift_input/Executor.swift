@@ -87,7 +87,8 @@ final class Executor<Host: ExecutorHost> {
     // The letters that wait for the converter, and the key under way, which
     // may become one (Hold.swift).
     var hold: Hold<Host.Key>?
-    var typing: Hold<Host.Key>.Stroke?
+    var typing: Hold<Host.Key>.Stroke? { didSet { hold?.typing = typing } }
+    private var arrivals: UInt64 = 0
     // A hundred letters were held for the start under way: no more are.
     var overflowed = false
 
@@ -136,7 +137,8 @@ final class Executor<Host: ExecutorHost> {
     func perform(_ initial: Event.Kind, _ sender: AnyObject,
                  key: Host.Key?, time: UInt64?, literal: String?) -> Disposition? {
         let event = Event(uptimeNanoseconds: time ?? host.now(), kind: initial)
-        let stroke = Hold<Host.Key>.Stroke(initial, key, literal.flatMap { host.letters(key, $0) })
+        arrivals += 1
+        let stroke = Hold<Host.Key>.Stroke(initial, key, literal.flatMap { host.letters(key, $0) }, order: arrivals)
         if let answered = beforeHeld(event, stroke, sender) { return answered.disposition }
         if waiting != nil, sender === client, !host.secureInput(),
            key != nil, let stroke, let receipt = core.waitForWrite(initial) {

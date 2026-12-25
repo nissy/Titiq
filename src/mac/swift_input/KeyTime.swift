@@ -14,7 +14,12 @@ extension Executor {
         let age = age(of: time)
         return within(.input(owner, .key(mapped.kind)), age: age) {
             if readSettings(for: mapped.kind, owner, sender) { mapped = map() }
-            if wasTyped(mapped.kind, literal, age: age, sender) { mapped = (.unmapped, nil) }
+            switch typed(mapped.kind, literal, age: age, sender) {
+            case .inPlace: mapped = (.unmapped, nil)
+            // The mark goes on as it was.
+            case .beforeMark: return .consumed
+            case nil: break
+            }
             let answer = perform(.input(owner, .key(mapped.kind)), sender, key: mapped.key, time: time,
                                  literal: literal)
             if answer == .consumed, client === sender, host.holds(sender) { host.setLayout(client: sender) }
@@ -33,14 +38,18 @@ extension Executor {
     // The application may have typed a key itself that comes so late. The time
     // alone does not tell: a key can also wait for an application that was
     // busy.
-    private func wasTyped(_ key: KeyKind, _ literal: String?, age: UInt64, _ sender: AnyObject) -> Bool {
-        guard age > WaitPolicy.writeLimit(marked: false), key.isLetter, core.phase.mark == nil, client === sender,
-              let literal, !literal.isEmpty else { return false }
-        return HostAdapter(capabilities: core.capabilities, secureInput: host.secureInput).follows(literal, sender)
+    private func typed(_ key: KeyKind, _ literal: String?, age: UInt64, _ sender: AnyObject) -> HostAdapter.Typed? {
+        guard age > WaitPolicy.writeLimit(marked: false), key.isLetter || key == .space, client === sender,
+              let literal, !literal.isEmpty else { return nil }
+        let adapter = HostAdapter(capabilities: core.capabilities, secureInput: host.secureInput)
+        guard let mark = core.phase.mark else { return adapter.follows(literal, sender) ? .inPlace : nil }
+        return adapter.typed(literal, over: mark, sender)
     }
 
     func within<T>(_ event: Event.Kind, age: UInt64 = 0, _ body: () -> T) -> T {
         let policy = WaitPolicy(event, marked: core.phase.mark != nil, held: core.holdsUnsent)
+        let came = host.now()
+        defer { WaitPolicy.Budget.ended(from: came, at: host.now()) }
         return WaitPolicy.Budget.within(policy, from: host.converterTime(), at: host.now(), age: age) {
             let before = budget
             budget = $0
@@ -90,6 +99,19 @@ extension KeyKind {
 }
 
 extension HostAdapter {
+    enum Typed { case inPlace, beforeMark }
+
+    // TextEdit types it over the mark, and Chrome before it: there the caret
+    // moves, and the place the mark is reported at does not.
+    func typed(_ text: String, over mark: Mark, _ client: AnyObject) -> Typed? {
+        guard capabilities.contains(.selectedRange), protection == .normal else { return nil }
+        let report = Self.mark(in: client)
+        if EditProof.noMark(report) { return follows(text, client) ? .inPlace : nil }
+        guard let drift = mark.drift, case .value(let caret) = Self.selected(client), protection == .normal,
+              mark.drift(report, caret) == drift + text.utf16.count else { return nil }
+        return .beforeMark
+    }
+
     // Whether the caret stands right after this text.
     func follows(_ text: String, _ client: AnyObject) -> Bool {
         func normal() -> Bool { protection == .normal }
@@ -108,7 +130,11 @@ extension Core {
     // forgets it: the application may have written over it. Letters held are
     // kept, and written the next time.
     func lateWrite(_ frame: InputContext) -> Step {
-        if holdsUnsent, phase.isEditing { return scheduleUnsent(frame) }
+        if holdsUnsent, let unsent {
+            guard phase.isIdle, frame.key?.isLetter == true, unsent.beginsWithKey else { return scheduleUnsent(frame) }
+            frame.disposition = .passThrough
+            return finish(frame)
+        }
         dropUnsent()
         guard let mark = phase.mark else {
             if frame.key?.isLetter == true { frame.disposition = .passThrough }

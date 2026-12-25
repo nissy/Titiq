@@ -419,6 +419,11 @@ bool StartRecord::TakeReport() {
   return true;
 }
 
+bool StartRecord::TakePermanentReport() {
+  absl::MutexLock lock(mutex_);
+  return !std::exchange(state_.reported, true);
+}
+
 void StartRecord::ResetForTesting() {
   absl::MutexLock lock(mutex_);
   state_ = State();

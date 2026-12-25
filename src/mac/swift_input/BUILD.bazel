@@ -421,6 +421,7 @@ swift_test(
         "tests/GeneratedSequenceTests.swift",
         "tests/HeldPrefixTests.swift",
         "tests/HoldLimitTests.swift",
+        "tests/HoldOwnerTests.swift",
         "tests/HoldTests.swift",
         "tests/InterruptedMarkTests.swift",
         "tests/InterruptedProtectionTests.swift",

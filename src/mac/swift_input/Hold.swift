@@ -5,16 +5,59 @@
 // type a key themselves after three seconds, so none of them can wait for it.
 // They are shown as they were typed in one mark, and once the converter
 // answers, all of them go to it from the first and that mark is written once
-// more. Nothing here ever commits by itself.
+// more.
+//
+// The one record of them, which Core refers to (Core.unsent). Letters the
+// application has go with the mark that shows them, however it ends. The
+// others stay, and are shown in a mark of their own.
 @MainActor
-final class Hold<Key> {
+class Held {
+    let id: HoldID
+    // How many the application has.
+    fileprivate(set) var shown = 0
+    // How many the write under way gives it.
+    fileprivate var showing: Int?
+    private var refused = false
+
+    init(_ id: HoldID) { self.id = id }
+
+    var hasUnseen: Bool { false }
+    // The key under way was typed after one of them, or is one.
+    var meetsKey: Bool { true }
+    // The key under way is the first of them, and not shown.
+    var beginsWithKey: Bool { false }
+    fileprivate func removeFirst(_ count: Int) {}
+
+    // The write the last answer asked for was made.
+    func written() {
+        shown = showing ?? shown
+        (showing, refused) = (nil, false)
+    }
+
+    // It was not. False: nor was the one before.
+    func refuse() -> Bool {
+        defer { (showing, refused) = (nil, true) }
+        return !refused
+    }
+
+    // The mark of those shown is gone.
+    func markEnded() { removeFirst(shown) }
+
+    // The application types the key under way.
+    func keyPassed() { if beginsWithKey { removeFirst(1) } }
+}
+
+final class Hold<Key>: Held {
     struct Stroke {
+        // In which the keys came: one can come in the middle of another.
+        let order: UInt64
         let kind: KeyKind
         var key: Key?
         let shown: String
 
-        init?(_ event: Event.Kind, _ key: Key?, _ shown: String?) {
+        init?(_ event: Event.Kind, _ key: Key?, _ shown: String?, order: UInt64) {
             guard case .input(_, .key(let kind)) = event else { return nil }
+            self.order = order
             self.kind = kind
             self.key = key
             self.shown = kind == .space ? "" : shown ?? ""
@@ -27,7 +70,6 @@ final class Hold<Key> {
         }
     }
 
-    let id: HoldID
     let owner: Owner
     private(set) var strokes: [Stroke]
     let began: UInt64
@@ -38,13 +80,29 @@ final class Hold<Key> {
     private(set) var answer: Reply?
     // The last answer was handed on, to be written.
     var offered = false
+    // The key under way.
+    var typing: Stroke?
 
     init(_ id: HoldID, _ owner: Owner, _ first: Stroke, at now: UInt64) {
-        self.id = id
         self.owner = owner
         strokes = [first]
         began = now
+        super.init(id)
     }
+
+    override var hasUnseen: Bool { strokes.dropFirst(shown).contains { $0.kind != .space } }
+    override var meetsKey: Bool { typing.map { key in strokes.contains { $0.order <= key.order } } ?? true }
+    override var beginsWithKey: Bool { shown == 0 && typing != nil && strokes.first?.order == typing?.order }
+
+    fileprivate override func removeFirst(_ count: Int) {
+        guard count > 0 else { return }
+        strokes.removeFirst(min(count, strokes.count))
+        (shown, context) = (0, nil)
+        restart()
+    }
+
+    // The answer shows all of them.
+    func show() { showing = strokes.count }
 
     var text: String { strokes.map(\.shown).joined() }
     var isFull: Bool { strokes.count >= 100 }
@@ -58,6 +116,7 @@ final class Hold<Key> {
     func deleteLast() {
         if endsWithSpace { strokes.removeLast() }
         if !strokes.isEmpty { strokes.removeLast() }
+        shown = min(shown, strokes.count)
         restart()
     }
 
@@ -78,7 +137,9 @@ final class Hold<Key> {
 
     // A letter can follow neither: the word was converted before it.
     func endsWord(_ settings: InputSettings) -> Bool { endsWithSpace || ends(strokes.last, settings) }
-    func endsInside(_ settings: InputSettings) -> Bool { strokes.dropLast().contains { ends($0, settings) } }
+    func endsInside(_ settings: InputSettings) -> Bool {
+        strokes.dropLast().contains { $0.kind == .space || ends($0, settings) }
+    }
 
     private func ends(_ stroke: Stroke?, _ settings: InputSettings) -> Bool {
         guard let shown = stroke?.shown, shown.count == 1 else { return false }
@@ -110,6 +171,11 @@ extension Executor {
             case .ends:
                 overflowed = hold.isFull
                 _ = perform(.input(owner, .submit), sender, key: nil, time: nil, literal: nil)
+                // Not written, or a letter came in the middle of it.
+                if let left = heldNow, let stroke, stroke.isLetter {
+                    left.add(stroke)
+                    return core.currentTrigger != nil ? Answered(disposition: .consumed) : nil
+                }
                 core.dropUnsent()
             }
         }
@@ -146,7 +212,7 @@ extension Executor {
     }
 
     var heldNow: Hold<Host.Key>? {
-        guard let hold, hold.id == core.unsent, hold.owner == core.owner, core.holdsUnsent else { return nil }
+        guard let hold, hold === core.unsent, hold.owner == core.owner, core.holdsUnsent else { return nil }
         return hold
     }
 
@@ -165,14 +231,15 @@ extension Executor {
         }
         guard !overflowed, let owner = core.owner else { return nil }
         let hold = Hold(HoldID(core.number()), owner, stroke, at: host.now())
+        hold.typing = typing
         self.hold = hold
-        core.holdUnsent(hold.id)
+        core.holdUnsent(hold)
         return hold
     }
 
     // Once the outermost event is over.
     func settleHold() {
-        guard let hold, core.unsent != hold.id else { return }
+        guard let hold, core.unsent !== hold else { return }
         if hold.offered, !core.owesReset { host.heldEditShown() }
         self.hold = nil
     }

@@ -89,6 +89,8 @@ class StartRecord {
   bool MayComeLater() const;
   // Whether to tell the user now. True once in a row of failures.
   bool TakeReport();
+  // The same for a converter that no new start would change.
+  bool TakePermanentReport();
 
   void ResetForTesting();
 

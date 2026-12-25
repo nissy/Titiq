@@ -72,7 +72,9 @@ extension CoreRig {
     func connect() -> Bool { ended?.connect() ?? true }
     var mayAnswerLater: Bool { ended?.mayAnswerLater ?? false }
     func heldEditShown() { ended?.heldEdits += 1 }
-    func letters(_ key: FakeSession.Input?, _ literal: String?) -> String? { literal }
+    func letters(_ key: FakeSession.Input?, _ literal: String?) -> String? {
+        literal.map { shows?($0) ?? $0 }
+    }
     func remap(_ key: FakeSession.Input) -> FakeSession.Input { key }
     func setLayout(client: AnyObject) { layouts += 1 }
     func prepareConverter() -> Bool { true }
@@ -101,11 +103,11 @@ extension Trigger {
 extension Executor {
     // As InputDriver does: a key goes in by press, any other event by run.
     func deliver(_ event: Event.Kind, _ sender: AnyObject, key: Host.Key? = nil,
-                 literal: String? = nil) -> Disposition? {
+                 literal: String? = nil, time: UInt64? = nil) -> Disposition? {
         guard case .input(let owner, .key(let kind)) = event else {
             return run(event, sender, key: key, literal: literal)
         }
-        return press(owner, sender, literal: literal) { (kind, key) }
+        return press(owner, sender, time: time, literal: literal) { (kind, key) }
     }
 }
 

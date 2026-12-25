@@ -161,6 +161,7 @@ extension HostAdapter {
             return result
         }
         guard canSelect else {
+            if let ended = endedMeanwhile(query, client: client, current: current) { return ended }
             return .commit(old.text, replacing: nil, held: nil,
                            observed: .normal(mark: .forbidden, selection: .forbidden))
         }

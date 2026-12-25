@@ -139,6 +139,24 @@ bool ProtectInput(commands::Input* input) {
   return true;
 }
 
+// What a replay sends once the field is protected. Returns false for what was
+// typed before that: only the mode goes out, without the text around it.
+bool ProtectReplay(commands::Input* input) {
+  if (IsPrivate(*input)) return true;
+  if (input->command().type() !=
+      commands::SessionCommand::SWITCH_COMPOSITION_MODE) {
+    return false;
+  }
+  const commands::Context& context = input->context();
+  if (!context.preceding_text().empty()) {
+    input->mutable_context()->clear_preceding_text();
+  }
+  if (!context.zenz_preceding_text().empty()) {
+    input->mutable_context()->clear_zenz_preceding_text();
+  }
+  return true;
+}
+
 // The replay buffer can contain keystrokes, surrounding text and settings.
 // Keep the diagnostic writer independent of the actual requests and responses.
 void RecordSessionRetry(commands::Input::CommandType type,
@@ -266,11 +284,12 @@ bool Client::ConnectWithin() {
     case SERVER_FATAL:
       return false;
     case SERVER_BROKEN_MESSAGE:
-      OnFatal(ServerLauncherInterface::SERVER_BROKEN_MESSAGE);
-      server_status_ = SERVER_FATAL;
-      return false;
     case SERVER_VERSION_MISMATCH:
-      OnFatal(ServerLauncherInterface::SERVER_VERSION_MISMATCH);
+      if (StartRecord::Get().TakePermanentReport()) {
+        OnFatal(server_status_ == SERVER_BROKEN_MESSAGE
+                    ? ServerLauncherInterface::SERVER_BROKEN_MESSAGE
+                    : ServerLauncherInterface::SERVER_VERSION_MISMATCH);
+      }
       server_status_ = SERVER_FATAL;
       return false;
     case SERVER_OK:
@@ -355,7 +374,7 @@ bool Client::EnsureSession() {
   return true;
 }
 
-bool Client::PlaybackHistory() {
+bool Client::PlaybackHistory(bool* withheld) {
   if (history_inputs_.size() >= kMaxPlayBackSize) {
     return false;
   }
@@ -364,6 +383,12 @@ bool Client::PlaybackHistory() {
   MOZC_VLOG(1) << "Playback history: size=" << history_inputs_.size();
   for (size_t i = 0; i < history_inputs_.size(); ++i) {
     auto& input = history_inputs_[i];
+    // Protection can begin while the converter starts, or between two of these.
+    if (IsProtected() && !ProtectReplay(&input)) {
+      *withheld = expected_preedit_.segment_size() != 0;
+      if (*withheld) return false;
+      continue;
+    }
     input.set_id(id_);
     if (!CallAndCheckVersion(input, &output) || output.id() != id_ ||
         output.error_code() != commands::Output::SESSION_SUCCESS ||
@@ -650,7 +675,14 @@ bool Client::PrepareSession(Failed* failed) {
   if (server_status_ == SERVER_OK) return !patience_ || EnsureConnection();
   if (!EnsureSession()) return false;
   *failed = Failed::kRestoring;
-  if (PlaybackHistory()) return true;
+  bool withheld = false;
+  if (PlaybackHistory(&withheld)) return true;
+  if (withheld) {
+    // What was restored so far is not the edit.
+    server_status_ = SERVER_INVALID_SESSION;
+    *failed = Failed::kWithheld;
+    return false;
+  }
   if (server_status_ == SERVER_OK && !out_of_time_) {
     *failed = Failed::kDiffers;
   }
@@ -741,6 +773,9 @@ bool Client::EnsureCallCommand(commands::Input *input,
     return false;
   };
   const auto fail = [&] {
+    if (failed == Failed::kWithheld) {
+      return ProtectInput(input) ? RestoreFailed(output) : withhold();
+    }
     return patience_ ? FailWithin(*input, failed, output)
                      : RestoreFailed(output);
   };

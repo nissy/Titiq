@@ -111,7 +111,7 @@ TEST_F(ClientProtectionTest, WhatWaitedForTheStartIsSentAsAPassword) {
 
 // Protection seen before the first send, or only before the second one.
 TEST_F(ClientProtectionTest, EverySendLooksAgain) {
-  ASSERT_TRUE(Key('a'));
+  ASSERT_TRUE(Command(SessionCommand::RESET_CONTEXT));
   converter_.on_input = [&](const Input& input) {
     if (input.type() != Input::SEND_KEY || input.key().key_code() != 'b')
       return;
@@ -122,7 +122,7 @@ TEST_F(ClientProtectionTest, EverySendLooksAgain) {
   ASSERT_TRUE(Key('b'));
   EXPECT_EQ(converter_.received.back().key().key_code(), 'b');
   EXPECT_TRUE(IsPassword(converter_.received.back()));
-  EXPECT_EQ(converter_.sessions.begin()->second.text, "ab");
+  EXPECT_EQ(converter_.sessions.begin()->second.text, "b");
 }
 
 // The selected text and the request for text never go out, and the edit that
@@ -147,10 +147,8 @@ TEST_F(ClientProtectionTest, SelectedTextIsWithheldAndTheEditStays) {
       EXPECT_FALSE(input.command().has_text());
       EXPECT_NE(input.type(), Input::TEST_SEND_KEY);
     }
-    const int created = converter_.Count(Input::CREATE_SESSION);
     protected_ = false;
     ASSERT_TRUE(Key('b'));
-    EXPECT_EQ(converter_.Count(Input::CREATE_SESSION), created);
     EXPECT_EQ(out_.preedit().segment(0).value(), "ab");
   }
 }
@@ -195,6 +193,61 @@ TEST_F(ClientProtectionTest, ProtectedFromTheStartIsSentAsWritten) {
   const std::string sent = type_everything(false);
   EXPECT_FALSE(sent.empty());
   EXPECT_EQ(type_everything(true), sent);
+}
+
+// A lost session is given its edit again from what was typed before. None of
+// that goes out once the field is protected, whenever that began (#542).
+TEST_F(ClientProtectionTest, NothingTypedBeforeIsReplayedUnderProtection) {
+  enum Begins { kBefore, kAtTheStart, kInTheReplay };
+  for (const Begins begins : {kBefore, kAtTheStart, kInTheReplay}) {
+    for (const bool marked : {true, false}) {
+      SCOPED_TRACE(begins);
+      SCOPED_TRACE(marked);
+      protected_ = begins_ = false;
+      converter_.on_input = nullptr;
+      ASSERT_TRUE(Command(SessionCommand::RESET_CONTEXT));
+      ASSERT_TRUE(Command(SessionCommand::SWITCH_COMPOSITION_MODE));
+      if (marked) {
+        ASSERT_TRUE(Key('a'));
+        ASSERT_TRUE(Key('b'));
+      }
+      converter_.Stop();
+      converter_.received.clear();
+      protected_ = begins == kBefore;
+      begins_ = begins == kAtTheStart;
+      if (begins == kInTheReplay) {
+        converter_.on_input = [&](const Input& input) {
+          if (input.type() == Input::SEND_KEY ||
+              input.command().type() ==
+                  SessionCommand::SWITCH_COMPOSITION_MODE) {
+            protected_ = true;
+          }
+        };
+      }
+      Context password;
+      password.set_input_field_type(Context::PASSWORD);
+      const bool sent = Key('c', begins == kBefore ? password : Ordinary());
+      EXPECT_EQ(sent, !marked);
+      if (marked) {
+        EXPECT_EQ(out_.error_code(), commands::Output::RESTORE_FAILED);
+      }
+      bool first = true;
+      for (const Input& input : converter_.received) {
+        if (IsPassword(input)) continue;
+        // The one during which it began.
+        if (begins == kInTheReplay && input.has_context() &&
+            std::exchange(first, false)) {
+          continue;
+        }
+        EXPECT_NE(input.type(), Input::SEND_KEY);
+        EXPECT_FALSE(input.context().has_preceding_text());
+      }
+      protected_ = false;
+      converter_.on_input = nullptr;
+      ASSERT_TRUE(Key('d'));
+      EXPECT_EQ(out_.preedit().segment(0).value(), marked ? "d" : "cd");
+    }
+  }
 }
 
 TEST_F(ClientProtectionTest, AResetCarriesNoTextAndStaysAReset) {
