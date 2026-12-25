@@ -36,6 +36,46 @@ struct TextAfterMarkTests {
         }
     }
 
+    // The first letter kept the application waiting, and the others come while
+    // the timer asks it (seen in Chrome): no key of their own writes them.
+    enum After: CaseIterable, Sendable { case nothing, away, returned, letter, converter }
+    @Test(arguments: App.allCases, After.allCases)
+    func lettersThatMeetTheTimerAreShown(app: App, after: After) throws {
+        for head in Self.heads {
+            for tail in Self.tails + [""] {
+                let field = try SlowField(app, text: head, tail: tail)
+                field.silent(after == .converter ? 1.2 : 1000)
+                try field.type("k")
+                field.rig.duringObservation = { _ in
+                    for letter in "you" { try field.press(.character, String(letter)) }
+                }
+                try field.wait(0.4)
+                #expect(field.rig.duringObservation == nil)
+                if after != .converter {
+                    #expect(field.text == head + "kyou" + tail && field.marked == "kyou", "\(field.text)")
+                }
+                var word = "kyou"
+                switch after {
+                case .nothing: try field.wait(3)
+                case .away:
+                    guard app != .textEdit else { continue }
+                    try field.leaveAndComeBack()
+                    try field.press(.character, "a")
+                    word += "a"
+                case .returned: try field.press(.return)
+                case .letter:
+                    try field.press(.character, "a")
+                    word += "a"
+                case .converter:
+                    try field.wait(1)
+                    try field.press(.character, "a")
+                    word = "きょうあ"
+                }
+                #expect(field.text == head + word + tail, "\(field.text)")
+            }
+        }
+    }
+
     // Held, and ended by a key before the converter is there.
     @Test(arguments: App.allCases, [KeyKind.return, .arrow, .escape])
     func heldLettersEndAsShown(app: App, key: KeyKind) throws {

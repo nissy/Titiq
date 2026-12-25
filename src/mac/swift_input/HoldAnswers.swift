@@ -64,7 +64,8 @@ extension Executor {
 
     // Of the timer, which writes only where the mark reads as it was written.
     // Chrome goes on answering the place of a mark that the page removed, and
-    // answers no text: there only a letter writes, as with any mark.
+    // answers no text: there only a letter writes, as with any mark. One that
+    // came in the middle of another event had no write of its own: this is it.
     private func look(_ hold: Hold<Host.Key>, _ request: Request, _ sender: AnyObject,
                       _ adapter: HostAdapter) -> Reply {
         guard let mark = core.phase.mark else {
@@ -76,15 +77,15 @@ extension Executor {
         }
         guard place != .changed else { return changed() }
         if place == .unread { hold.hidesMark = true }
-        if place == .same, let reply = replay(hold, request, sender, adapter, typed: false) { return reply }
+        if place.mayChange(typed: hold.hasUnseen),
+           let reply = replay(hold, request, sender, adapter, typed: hold.hasUnseen) { return reply }
         guard core.unsent === hold else { return .waiting }
         // Only a letter goes on from here, however long that takes.
-        if place == .unread, converter().connect() { return .ready }
-        if host.now() - hold.began >= MozcLink.limit(.start) || !host.mayAnswerLater {
-            if place == .unread, hold.hasUnseen { return .ready }
-            core.dropUnsent()
-        }
-        return place == .same && mark.text != hold.text ? .letters(hold) : .waiting
+        if place == .unread, !hold.hasUnseen, converter().connect(), !hold.hasUnseen { return .ready }
+        let writes = place.mayChange(typed: hold.hasUnseen) && mark.text != hold.text
+        // Those not shown yet are shown first.
+        if !writes, host.now() - hold.began >= MozcLink.limit(.start) || !host.mayAnswerLater { core.dropUnsent() }
+        return writes ? .letters(hold) : .waiting
     }
 
     private func changed() -> Reply {
@@ -223,7 +224,8 @@ extension HostAdapter {
         case later
         case changed
 
-        // The timer goes by the text alone (look).
+        // typed: a letter is to be shown. Without one the timer goes by the
+        // text alone (look).
         func mayChange(typed: Bool) -> Bool { self == .same || (typed && self == .unread) }
     }
 
