@@ -194,17 +194,65 @@ struct HeldContentTests {
         }
     }
 
-    // A key that comes under protection ends them: what is shown stays once,
-    // and the converter has nothing of it.
-    @Test(arguments: [App.textEdit, .safari],
-          [KeyKind.character, .space, .return, .kana, .eisu, .arrow, .delete])
-    func aKeyUnderProtectionEndsThem(app: App, key: KeyKind) throws {
+    // Nothing but the converter is missing: what is shown stays once, also
+    // where protection hides it, and the converter has nothing of it.
+    enum Ends: CaseIterable, Sendable { case protected, protectedMeanwhile, givenUp, protectedAfter }
+    @Test(arguments: App.allCases, Ends.allCases)
+    func whatOnlyTheConverterLacksStaysOnce(app: App, ends: Ends) throws {
+        for unread in [false, true] {
+            for key in [KeyKind.character, .space, .return, .delete, .arrow, .tab, .eisu] {
+                let field = try SlowField(app)
+                if unread {
+                    let doc = field.doc
+                    try field.rig.deactivate()
+                    field.stop(takes: 1000)
+                    try field.rig.activate(doc)
+                    try #require(field.rig.core.settingsUnread)
+                } else { field.silent(1000) }
+                try field.type("kyou")
+                try #require(field.marked == "kyou")
+                field.ended.clearLog()
+                if ends == .givenUp || ends == .protectedAfter { try field.wait(40) }
+                switch ends {
+                case .protected, .protectedAfter: field.doc.secure = true
+                case .protectedMeanwhile: field.rig.duringObservation = { _ in field.doc.secure = true }
+                case .givenUp: break
+                }
+                for _ in 0..<2 { try field.press(key, key == .character ? "a" : key == .space ? " " : "") }
+                #expect(field.doc.secure == (ends != .givenUp) && field.doc.protectedReads == 0)
+                #expect(field.rig.core.unsent == nil || ends == .givenUp, "\(unread) \(key)")
+                #expect(field.ended.received.isEmpty, "\(unread) \(key)")
+                let text = field.text
+                #expect(HoldOwnerTests.count(key == .delete ? "ky" : "kyou", in: text) == 1, "\(unread) \(key) \(text)")
+            }
+        }
+    }
+
+    // Office holds none. A word there stays too.
+    @Test(arguments: [KeyKind.character, .space, .return, .delete, .arrow])
+    func underProtectionAWordInOfficeStays(key: KeyKind) throws {
+        let field = try SlowField(.textEdit)
+        let doc = FakeDocument("", selection: 0..<0)
+        doc.capabilities = [.surroundingText, .explicitReplacement]
+        try field.rig.activate(doc)
+        try field.type("kyou")
+        field.silent(1000)
+        doc.secure = true
+        for _ in 0..<2 { try field.press(key, key == .character ? "a" : key == .space ? " " : "") }
+        #expect(HoldOwnerTests.count("きょ", in: field.text) == 1 && doc.protectedReads == 0, "\(field.text)")
+    }
+
+    // The application may have changed what it shows: under protection the
+    // word is not written over that, as with any mark (#239).
+    @Test(arguments: App.allCases)
+    func underProtectionADoubtedMarkIsNotWrittenOver(app: App) throws {
         let field = try SlowField.held(app, "kyou", 1000)
-        field.ended.clearLog()
+        try field.rig.notify(.click(field.rig.owner))
+        try field.doc.replace("東京都庁", at: 1..<5)
+        field.doc.mark = 1..<5
         field.doc.secure = true
-        try field.press(key, key == .character ? "a" : key == .space ? " " : "")
-        #expect(field.rig.core.unsent == nil && field.ended.received.isEmpty && field.doc.protectedReads == 0)
-        #expect(field.marked == nil && HoldOwnerTests.count("kyo", in: field.text) == 1, "\(field.text)")
+        try field.press(.return)
+        #expect(!field.text.contains("kyou") && field.doc.protectedReads == 0, "\(field.text)")
     }
 
     // In Kana input the key K shows what it types.

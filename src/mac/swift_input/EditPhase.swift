@@ -15,7 +15,16 @@ struct Mark {
     let protection: Protection
     let selection: MarkedRange
     let styling: MarkStyle
-    var anchored: Bool
+    // Why it is read again, where it was written, before it ends. The
+    // converter has nothing of it, which says nothing of what the field shows;
+    // or the application may have changed it.
+    enum Anchoring { case none, unsent, doubted }
+    private(set) var anchoring: Anchoring
+    var anchored: Bool {
+        get { anchoring != .none }
+        set { anchoring = newValue ? .doubted : .none }
+    }
+    mutating func anchorUnsent() { if anchoring == .none { anchoring = .unsent } }
     var undo: UndoEvidence?
     // Where the field reported this mark as its text was last read and found
     // to be ours. Some fields (TextEdit after an undo) report another start
@@ -66,7 +75,7 @@ struct Mark {
         self.protection = protection
         self.selection = selection
         self.styling = styling
-        self.anchored = anchored
+        anchoring = anchored ? .doubted : .none
         self.undo = undo
         metProtection = protection == .protected
     }

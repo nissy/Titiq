@@ -192,6 +192,8 @@ struct KeyAgeTests {
         try field.press(.return)
         let text = field.text
         #expect(HoldOwnerTests.count("u", in: text) == 2 && HoldOwnerTests.count("i", in: text) == 1, "\(text)")
+        // The application typed the late one: it is not kept too.
+        #expect(HoldOwnerTests.count("a", in: text) == 1, "\(text)")
     }
 
     // Also with no mark. The late key is the application's, and not kept too.

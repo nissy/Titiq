@@ -75,7 +75,7 @@ extension Core {
             if old.anchored { return discardSession(frame) }
             return interruptRecovery(frame)
         }
-        if settingsUnread { return unsettledUnread(old, frame) }
+        if mayHaveEnded(old) { return unsettledUnread(old, frame) }
         if stopsKey(for: old, frame) { return finish(frame) }
         // Do not let the native Return replace an unreadable mark
         // when the same key has already failed its original proof.
@@ -92,7 +92,7 @@ extension Core {
             // Executor holds the letter, or answers that nothing was sent.
             return frame.key?.isLetter == true && showsUnsent ? send(.key, frame) : delegate(frame)
         }
-        mark.anchored = true
+        mark.anchorUnsent()
         recover(mark)
         return discardSession(frame, then: .resume)
     }
@@ -112,10 +112,16 @@ extension Core {
         // had finished the word.
         if mark.absence == .lost { return release(mark, frame) }
         // The user put the caret elsewhere: that is where the key works.
-        if caret.isInside(shown) || mark.range.map(caret.isInside) == true { return nil }
+        // Chrome reports a new word at an old place, but shows the caret.
+        if caret.isInside(shown) || mark.range.map(caret.isInside) ?? mark.holds(caret) == true { return nil }
         markLeft(mark)
         return discardSession(frame, then: .route)
     }
+
+    // The user left the field with this mark, or clicked: the application may
+    // have finished the word, and nothing is known of it since. A word typed
+    // here since then only waits for the converter.
+    func mayHaveEnded(_ mark: Mark) -> Bool { settingsUnread && mark.anchoring == .doubted }
 
     func unsettledUnread(_ mark: Mark, _ frame: InputContext) -> Step {
         stopsKey(for: mark, frame) ? finish(frame) : delegate(frame)
@@ -140,7 +146,7 @@ extension Core {
         // An application that asks for the word gets it as it is shown.
         if case .submit = frame.trigger, phase.mark != nil { return restoreFailed(frame) }
         if var mark = phase.mark {
-            mark.anchored = true
+            mark.anchorUnsent()
             recover(mark)
         }
         return discardSession(frame, then: frame.key == nil ? .route : .resume)

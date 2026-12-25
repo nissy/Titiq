@@ -88,7 +88,9 @@ extension Mark {
     // be inside the word, where its caret placed it before.
     private func contradictedEnding(_ seen: ReportedSpan, _ scene: MarkScene) -> MarkEnding {
         guard case .value(let span) = scene.report, span.length == text.utf16.count else { return .held }
-        if scene.protection == .protected { return !anchored && seen.matches(scene.report) ? .overMark : .held }
+        if scene.protection == .protected {
+            return anchoring != .doubted && seen.matches(scene.report) ? .overMark : .held
+        }
         guard let selection = scene.selection, holds(selection) ?? true else { return .elsewhere }
         return .overMark
     }

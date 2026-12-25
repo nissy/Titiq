@@ -116,7 +116,7 @@ extension Core {
         if case .recovering = phase {
             guard active, facts.splitPath != .blocked,
                   mark.canResume(reported, selection: facts.selection) || isLast(mark, frame)
-            else { return settingsUnread ? unsettledUnread(mark, frame) : finish(frame) }
+            else { return mayHaveEnded(mark) ? unsettledUnread(mark, frame) : finish(frame) }
             return finishInterruptedMark(mark, frame, report: reported, then: next)
         }
         return continueMark(mark, reported, frame)
@@ -309,14 +309,14 @@ extension Core {
                                   interrupted: !facts.restoring,
                                   typing: !settingsUnread && !facts.restoring && mode != .direct && frame.isTyping,
                                   replacing: endsUnplaced(mark, frame), last: isLast(mark, frame),
-                                  initialReport: report, namedOnly: settingsUnread)
+                                  initialReport: report, namedOnly: mayHaveEnded(mark))
         return awaitHost(frame, then: next) { (.recovery, .recover(frame.token, query)) }
     }
 
     func recovered(_ result: RecoveryResult, _ frame: InputContext, then next: FollowUp) -> Step {
         guard case .recovering(let old) = phase else { return finish(frame) }
         switch result {
-        case .interrupted: return settingsUnread ? unsettledUnread(old, frame) : interruptRecovery(frame)
+        case .interrupted: return mayHaveEnded(old) ? unsettledUnread(old, frame) : interruptRecovery(frame)
         case .unresolved: return unsettled(old, frame, then: next)
         case .released: return release(old, frame)
         case .ended(let report):

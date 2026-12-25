@@ -76,12 +76,12 @@ extension HostAdapter {
     }
 
     // ResolveProtectedMark. There is no document or selection access here.
-    // A previously anchored mark may have been edited by the application.
+    // The application may have edited a mark that is in doubt.
     static func resolveProtectedMark(_ report: ObservedRange, query: RecoveryQuery) -> RecoveryResult {
         if EditProof.noMark(report) { return .ended(report) }
         guard case .value(let span) = report, span == query.mark.range,
               span.length == query.mark.text.utf16.count else { return .unresolved }
-        if query.mark.anchored {
+        if query.mark.anchoring == .doubted {
             return query.interrupted ? .endProtected(span) : .unresolved
         }
         let held = HeldText(range: span, text: query.mark.text, knownLength: nil)
