@@ -215,6 +215,11 @@ marked Proposed are details that wait for the same confirmation.
   reading. Proposed · Candidates that run a command or are not learned (dates,
   times, calculations) and another style of the same number
   (`NeverShowsACommand`, `NeverChangesAParticleOrTheReading`).
+- **How the texts are made.** Proposed · Only the first 24 candidates of a word
+  are looked at. The probabilities of up to six texts the correction checked
+  are kept while the reading is the same (`ZenzAnswersEndWithTheInput`). In E
+  and RC, a text made from the corrected one keeps the record of the
+  correction, as moving to another candidate does.
 - **After the key.** Keep · The rows of the state after it apply. The focus is
   on the word replaced, the first one of several. So ← in D starts from that
   word, not from the end. Proposed · A final n has become ん, as after Space.
