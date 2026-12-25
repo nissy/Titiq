@@ -7592,38 +7592,34 @@ bool ShouldSuppressShiftedAsciiAutoSuggestion(
 bool Session::Suggest(const commands::Input& input) {
   composition_holds_passive_suggestion_ = false;
 
+  ConversionPreferences preferences =
+      context_->converter().conversion_preferences();
   if (SuppressSuggestion(input)) {
-    return false;
-  }
-
-  if (ShouldSuppressShiftedAsciiAutoSuggestion(context_->GetConfig(),
-                                               context_->composer())) {
+    preferences.request_suggestion = false;
+  } else if (ShouldSuppressShiftedAsciiAutoSuggestion(context_->GetConfig(),
+                                                      context_->composer())) {
     live_suggestion_ = {};
-    return false;
+    preferences.request_suggestion = false;
+  } else if (input.has_request_suggestion() &&
+             input.type() == commands::Input::SEND_KEY) {
+    // |request_suggestion| is not supposed to always ensure suppressing
+    // suggestion since this field is used for performance improvement
+    // by skipping interim suggestions.  However, the implementation of
+    // EngineConverter::Suggest does not perform suggest
+    // whenever this flag is on.  So the caller should consider whether
+    // this flag should be set or not.  Because the original logic was
+    // implemented in Session::InserCharacter, we check the input.type()
+    // is SEND_KEY assuming SEND_KEY results InsertCharacter (in most
+    // cases).
+    //
+    // TODO(komatsu): Move the logic into EngineConverter.
+    preferences.request_suggestion = input.request_suggestion();
   }
 
-  // |request_suggestion| is not supposed to always ensure suppressing
-  // suggestion since this field is used for performance improvement
-  // by skipping interim suggestions.  However, the implementation of
-  // EngineConverter::Suggest does not perform suggest
-  // whenever this flag is on.  So the caller should consider whether
-  // this flag should be set or not.  Because the original logic was
-  // implemented in Session::InserCharacter, we check the input.type()
-  // is SEND_KEY assuming SEND_KEY results InsertCharacter (in most
-  // cases).
-  //
-  // TODO(komatsu): Move the logic into EngineConverter.
-  if (input.has_request_suggestion() &&
-      input.type() == commands::Input::SEND_KEY) {
-    ConversionPreferences conversion_preferences =
-        context_->converter().conversion_preferences();
-    conversion_preferences.request_suggestion = input.request_suggestion();
-    return context_->mutable_converter()->Suggest(
-        context_->composer(), input.context(), conversion_preferences);
-  }
-
+  // Ask the converter even if there is to be no list: it drops the last one,
+  // which Tab or Shift+Enter would otherwise use for the new reading (#521).
   return context_->mutable_converter()->Suggest(context_->composer(),
-                                                input.context());
+                                                input.context(), preferences);
 }
 
 // Decide before the edit discards the list. A physical romaji key can

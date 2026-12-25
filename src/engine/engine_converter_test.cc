@@ -3335,6 +3335,24 @@ TEST_F(EngineConverterTest, PredictKeepsTheSuggestionsShownFirst) {
   EXPECT_EQ(output.candidate_window().candidate(1).value(), "三");
   EXPECT_EQ(output.candidate_window().candidate(2).value(), "raw");
   EXPECT_EQ(output.candidate_window().candidate(3).value(), "new");
+
+  // After the last row, more predictions are added behind the rows shown.
+  for (int i = 0; i < 3; ++i) {
+    converter.CandidateNext(*composer_, Context::default_instance());
+  }
+  EXPECT_CALL(*mock_converter, StartPredictionWithPreviousSuggestion(_, _, _))
+      .WillOnce(DoAll(
+          SetArgPointee<2>(make_segments({"raw", "一", "三", "new", "more"})),
+          Return(true)));
+  converter.CandidateNext(*composer_, Context::default_instance());
+  output.Clear();
+  converter.FillOutput(*composer_, &output);
+  ASSERT_EQ(output.candidate_window().candidate_size(), 5);
+  EXPECT_EQ(output.candidate_window().candidate(0).value(), "一");
+  EXPECT_EQ(output.candidate_window().candidate(1).value(), "三");
+  EXPECT_EQ(output.candidate_window().candidate(2).value(), "raw");
+  EXPECT_EQ(output.candidate_window().focused_index(), 4);
+  EXPECT_EQ(output.preedit().segment(0).value(), "more");
 }
 
 TEST_F(EngineConverterTest, SuggestionLearningEligibilitySurvivesFocus) {

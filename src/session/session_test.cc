@@ -3964,6 +3964,59 @@ TEST_F(SessionTest,
             1);
 }
 
+// #521: a list hidden for the new reading must not be used by the next key.
+TEST_F(SessionTest, SuppressedSuggestionDropsTheListOfTheLastReading) {
+  Segments old_list;
+  Segment* segment = old_list.add_segment();
+  segment->set_key("AI");
+  AddCandidate("AI", "AIチャット", segment);
+
+  for (const bool by_client : {false, true}) {
+    for (const bool tab : {false, true}) {
+      SCOPED_TRACE(::testing::Message() << by_client << tab);
+      MockEngine engine;
+      std::shared_ptr<MockConverter> converter =
+          CreateEngineConverterMock(&engine);
+      Session session(engine);
+      InitSessionToPrecomposition(&session);
+      config::Config config;
+      config::ConfigHandler::GetDefaultConfig(&config);
+      config.set_use_live_conversion(false);
+      config.set_use_dictionary_suggest(by_client);
+      config.set_shift_key_mode_switch(config::Config::ASCII_INPUT_MODE);
+      session.SetConfig(config);
+
+      EXPECT_CALL(*converter, StartPrediction(_, _))
+          .WillRepeatedly(DoAll(SetArgPointee<1>(old_list), Return(true)));
+      commands::Command command;
+      for (const char* key : {"A", "I", "d"}) {
+        ASSERT_TRUE(SendKey(key, &session, &command));
+      }
+      ASSERT_EQ(command.output().candidate_window().category(),
+                commands::SUGGESTION);
+      ASSERT_TRUE(SetSendKeyCommand("e", &command));
+      command.mutable_input()->mutable_context()->set_suppress_suggestion(
+          by_client);
+      ASSERT_TRUE(session.SendKey(&command));
+      ASSERT_FALSE(command.output().has_candidate_window());
+      EXPECT_FALSE(session.context().converter().CheckState(
+          engine::EngineConverterInterface::SUGGESTION));
+
+      if (tab) {
+        // The predictions are for the new reading, not added to the old list.
+        EXPECT_CALL(*converter, PrependCandidates(_, _, _)).Times(0);
+        EXPECT_CALL(*converter, StartPredictionWithPreviousSuggestion(_, _, _))
+            .WillOnce(Return(false));
+        ASSERT_TRUE(SendKey("Tab", &session, &command));
+      } else {
+        SendKey("Shift Enter", &session, &command);
+      }
+      EXPECT_NE(command.output().result().value(), "AIチャット");
+      EXPECT_NE(GetComposition(command), "AIチャット");
+    }
+  }
+}
+
 TEST_F(
     SessionTest,
     ShiftedAsciiRevertSuppressesSuggestionInMaybeStartLiveConversion) {
