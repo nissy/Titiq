@@ -161,10 +161,16 @@ private extension DocumentRange {
 }
 
 extension Core {
-    // Half-width Latin is for a word: without one it is direct input. Where the
-    // word ended with the converter this is owed; otherwise `present` asked.
-    func endHalfASCII() {
-        guard active, mode == .halfASCII, phase.isIdle else { return }
-        switchUnasked(to: .direct)
+    // What the mode is without a word.
+    var restingMode: InputMode { returnMode ?? mode }
+
+    // A word that ended without the converter leaves the mode as the converter
+    // would: a temporary one goes back by itself, as there. Half-width Latin
+    // is for a word, and without one it is direct input, which is owed.
+    func endWordMode() {
+        guard active, phase.isIdle else { return }
+        if restingMode == .halfASCII { return switchUnasked(to: .direct) }
+        guard restingMode != mode else { return }
+        (mode, returnMode) = (restingMode, nil)
     }
 }

@@ -859,8 +859,10 @@ bool Client::GetConfig(config::Config *config) {
   commands::Output output;
   if (!Call(input, &output)) {
     // One of an old version never answers. What waits has it replaced, as the
-    // first session does.
+    // first session does. Where nothing was sent, for a status that is
+    // permanent or not yet told, the version is still that of an older call.
     if (!patience_ || patience_->answer != Patience::kWait ||
+        server_status_ >= SERVER_TIMEOUT ||
         server_protocol_version_ == IPC_PROTOCOL_VERSION ||
         !CheckVersionOrRestartServerInternal(input, &output)) {
       return false;

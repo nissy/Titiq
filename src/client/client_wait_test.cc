@@ -50,6 +50,9 @@ struct World {
   int looks = 0;
   int classic_starts = 0;
   bool classic_start_works = true;
+  // What the start above brings is no newer, or the old one does not end.
+  bool stays_old = false;
+  bool cannot_end = false;
   int terminated = 0;
   absl::Duration waited = absl::ZeroDuration();
   std::vector<ServerLauncherInterface::ServerErrorType> reports;
@@ -121,13 +124,16 @@ class Launcher final : public ServerLauncherInterface {
   bool StartServer(ClientInterface*) override {
     ++world_.classic_starts;
     if (!world_.classic_start_works) return false;
-    world_.converter.product = Version::GetMozcVersion();
-    world_.converter.protocol = IPC_PROTOCOL_VERSION;
+    if (!world_.stays_old) {
+      world_.converter.product = Version::GetMozcVersion();
+      world_.converter.protocol = IPC_PROTOCOL_VERSION;
+    }
     world_.converter.Start();
     return true;
   }
   bool ForceTerminateServer(absl::string_view) override {
     ++world_.terminated;
+    if (world_.cannot_end) return false;
     world_.Stop();
     return true;
   }
@@ -827,6 +833,38 @@ TEST_F(ClientWaitTest, ReadingTheSettingsReplacesAnOldConverter) {
     EXPECT_TRUE(Type('a'));
     EXPECT_EQ(world_.terminated, 1);
     EXPECT_EQ(Text(), "a");
+  }
+}
+
+// As an unread field asks before each key that waits: whatever is wrong with
+// the version is told and tried once.
+TEST_F(ClientWaitTest, AVersionThatStaysWrongIsToldOnce) {
+  enum Case { kNewer, kStaysOld, kCannotEnd, kCannotStart };
+  for (const Case state : {kNewer, kStaysOld, kCannotEnd, kCannotStart}) {
+    SCOPED_TRACE(state);
+    StartRecord::Get().ResetForTesting();
+    client_ = MakeClient();
+    world_.Stop();
+    world_.converter.Start();
+    world_.converter.protocol =
+        IPC_PROTOCOL_VERSION + (state == kNewer ? 1 : -1);
+    world_.stays_old = state == kStaysOld;
+    world_.cannot_end = state == kCannotEnd;
+    world_.classic_start_works = state != kCannotStart;
+    world_.classic_starts = world_.terminated = 0;
+    world_.reports.clear();
+    for (int i = 0; i < 3; ++i) {
+      Allow(Patience::kWait, /*typed=*/true);
+      config::Config config;
+      EXPECT_FALSE(
+          client_->GetConfig(&config) ||
+          (client_->EnsureConnection() && client_->GetConfig(&config)));
+      EXPECT_FALSE(SendKey('a'));
+    }
+    EXPECT_EQ(world_.reports.size(), 1);
+    EXPECT_EQ(world_.terminated, state == kNewer ? 0 : 1);
+    EXPECT_EQ(world_.classic_starts,
+              state == kStaysOld || state == kCannotStart ? 1 : 0);
   }
 }
 

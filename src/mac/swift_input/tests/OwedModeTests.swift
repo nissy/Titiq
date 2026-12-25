@@ -220,6 +220,30 @@ struct UntoldModeTests {
         #expect(field.rig.core.mode == .hiragana && field.doc.markedText == "a")
     }
 
+    // Shift and the converter itself switch for a while, and the mode before
+    // comes back with the end of the word.
+    @Test(arguments: [(InputMode.halfASCII, InputMode.hiragana), (.halfASCII, .fullKatakana),
+                      (.fullKatakana, .hiragana), (.fullASCII, .hiragana), (.fullASCII, .fullASCII)], [false, true])
+    func aTemporaryModeEndsWithItsWord(modes: (during: InputMode, before: InputMode), live: Bool) throws {
+        for submits in [false, true] {
+            var fields: [FieldModel] = []
+            for power in [nil, EndedConverter.Power.refused] {
+                let field = try EndedConverterTests().leave(.safari, live: live, stop: nil)
+                try field.press(.shiftCharacter, scriptedReply("きょうA", mode: modes.during, comeback: modes.before))
+                #expect(field.rig.core.mode == modes.during && field.doc.markedText == "きょうA")
+                if let power { field.rig.ended?.stop(power) }
+                if submits { try field.submit() } else { #expect(try field.press(.return) == .consumed) }
+                #expect(field.doc.text == "xきょうA" && field.doc.mark == nil)
+                #expect(field.rig.core.mode == modes.before && field.rig.core.modes.owed == nil)
+                field.rig.ended?.recover()
+                #expect(try field.press(.character) == .consumed)
+                #expect(field.doc.markedText == "a" && field.rig.core.mode == modes.before)
+                fields.append(field)
+            }
+            #expect(fields[0].rig.display.modes.last == fields[1].rig.display.modes.last, "\(submits)")
+        }
+    }
+
     // The answer itself, whichever request brought it.
     @Test func anAnswerLeavesTheModeOwed() throws {
         for owed in [nil, InputMode.fullKatakana] {

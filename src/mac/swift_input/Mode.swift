@@ -248,7 +248,7 @@ extension Core {
         if frame.key == .eisu && facts.doubleTap && facts.modeTarget == nil {
             return switchMode(phase.mark == nil ? .direct : .halfASCII, frame)
         }
-        if mode == .halfASCII && phase.mark == nil { return switchMode(.direct, frame) }
+        if mode == .halfASCII && restingMode == mode && phase.mark == nil { return switchMode(.direct, frame) }
         if let reply = facts.reply, phase.mark != nil || reply.candidates != nil {
             return showCandidates(reply, frame, then: .schedule, keeping: facts.continuedList)
         }
