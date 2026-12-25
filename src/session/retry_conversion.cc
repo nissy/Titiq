@@ -127,14 +127,19 @@ bool IsAnotherWord(absl::string_view key, absl::string_view shown,
   if (value.empty()) return false;
   const std::string normalized = Normalize(value);
   if (normalized == Normalize(shown)) return false;
-  // Letters, digits, symbols and emoji, and punctuation: neither they nor
-  // another text for them.
-  if (!HasJapanese(shown) || !HasJapanese(value)) return false;
+  // Letters, digits, symbols and emoji, and punctuation are not proposed, and
+  // stay where they were typed. For a reading in kana (いち shown as 1, すいか
+  // as Suica) there are other words.
+  if (!HasJapanese(value) || !(HasJapanese(shown) || HasJapanese(key))) {
+    return false;
+  }
   // The reading only turned to katakana. In hiragana it is another way to
   // write the word (事 and こと).
   if (normalized == Normalize(key) && value != key) return false;
+  // Another style of the number, but 一 is a word where いち gave 1.
   const auto number = WithoutNumberStyle(normalized);
-  return !number || number != WithoutNumberStyle(Normalize(shown));
+  return !number || !HasJapanese(shown) ||
+         number != WithoutNumberStyle(Normalize(shown));
 }
 
 size_t SpanOf(const RetrySegment& segment) {
@@ -291,7 +296,10 @@ std::vector<RetryProposal> ProposeRetries(
       [](const Edit& a, const Edit& b) { return a.priority > b.priority; });
 
   std::vector<RetryProposal> proposals;
-  std::set<std::string> texts{Normalize(text)};
+  // Not the reading as a whole: Esc shows that, and the two look the same.
+  std::string reading;
+  for (const RetrySegment& segment : segments) reading += segment.key;
+  std::set<std::string> texts{Normalize(text), Normalize(reading)};
   const auto add = [&](std::vector<RetryReplacement> changes) {
     RetryProposal proposal{TextWith(segments, changes), std::move(changes)};
     if (texts.insert(Normalize(proposal.text)).second) {

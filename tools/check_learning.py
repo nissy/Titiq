@@ -237,7 +237,7 @@ def retry_violations(stream):
         yield 1, "class Session not found"
         return
     members, listed = {}, Counter()
-    nesting, parens, owner = 0, 0, None
+    nesting, parens, owner, value = 0, 0, None, False
     for i in range(start + 2, len(stream)):
         token, line = stream[i]
         if nesting == 1 and token in RETRY_LISTS and words[i+1] == "{":
@@ -245,9 +245,12 @@ def retry_violations(stream):
         if owner and words[i-3:i] == ["&", "Session", "::"]:
             listed[token] += 1
         parens += int(token == "(") - int(token == ")")
-        if (nesting == 1 and not parens and re.fullmatch(r"[a-z]\w*_", token)
-                and words[i+1] in (";", "=", "{")):
-            members[token] = line
+        # Whatever stands around the name (an array, an annotation, another
+        # name after a comma), but not in the value given to it.
+        if nesting == 1 and not parens:
+            value = token == "=" or value and token not in (";", ",")
+            if not value and re.fullmatch(r"[A-Za-z]\w*_", token):
+                members[token] = line
         nesting += int(token == "{") - int(token == "}")
         if owner and token == "}":
             owner = None

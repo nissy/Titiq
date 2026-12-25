@@ -328,6 +328,16 @@ class EngineConverterInterface {
   // the same reading. Empty when there is no conversion.
   virtual std::vector<RetrySegment> GetRetrySegments() const { return {}; }
 
+  // Convert(), with the words chosen and the segments resized in the
+  // conversion there is now, with live conversion or without. The words the
+  // retry key put there stay only with `keep_retried`.
+  virtual bool ConvertKeepingEdits(const composer::Composer& composer,
+                                   const commands::Context& context,
+                                   const ConversionPreferences& preferences,
+                                   bool keep_retried) {
+    return false;
+  }
+
   // Replaces the words, closes the list and focuses the first of them. They
   // count as chosen by the user, except that GetRetrySegments() does not
   // give them as fixed. False when a word is not there: the conversion is

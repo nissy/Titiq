@@ -184,11 +184,11 @@ marked Proposed are details that wait for the same confirmation.
 | DIRECT, A | Keep · Goes to the application. | same | `DoesNothingWhereThereIsNoText` |
 | B, C, D, E or G, ASCII input mode (before their rows below) | Keep · Nothing. Proposed · Also the ASCII of Shift+letter. | same | `DoesNothingInAsciiInput` |
 | R, R_READY, RC, ASCII input mode | Keep · The rows of these states: a reconversion starts in the input mode before it (decided 2026-12-25). | their rows | `ReplacesASelectionInAsciiInput` |
-| B / C, R_READY | Keep · As Space, the list included. | E, RC | `OnAReadingDoesWhatSpaceDoes` |
+| B / C, R_READY | Keep · As Space, the list included. In R_READY with an ASCII input mode, Space types a space but the key converts. | E, RC | `OnAReadingDoesWhatSpaceDoes`, `ReplacesASelectionInAsciiInput` |
 | D | Keep · Another text. | D | `GoesRoundTheTextsOfOneReading` |
 | D · Display held after Backspace | Keep · Shows the text checked at that moment. The next press replaces it. | D | `AHeldDisplayIsShownFirst` |
 | E / RC, with or without the list | Keep · Closes the list and shows another text. | E, RC without a list | `GoesRoundTheTextsOfOneReading` |
-| D / E / RC · Correction shown | Keep · The text before the correction comes first, with the list open or closed. A word the user chose stays. | same, without a list | `TheTextBeforeTheFixComesFirst`, `TheTextBeforeTheFixKeepsTheChosenWord`, `AFixMozcCannotWriteComesBackAsItWas` |
+| D / E / RC · Correction shown | Keep · The text before the correction comes first, with the list open or closed, also when Space or an arrow took the correction from D to E. A word the user chose stays. | same, without a list | `TheTextBeforeTheFixComesFirst`, `TheFixTakenFromTheLiveTextIsPutAsideFirst`, `TheTextBeforeTheFixKeepsTheChosenWord`, `WordsChosenStayInTheTextBeforeTheFix`, `AFixMozcCannotWriteComesBackAsItWas` |
 | F | Keep · Nothing. | F | `DoesNothingOnAPrediction` |
 | G | Keep · The row of the state undo came back to. | that state | `UndoBringsTheReplacedTextBack` |
 | R | Keep · Reads the selection as Space does and shows the conversion if it differs from the selection, otherwise the next text. | RC without a list | `ReplacesASelectionAndComesBackToIt` |
@@ -196,10 +196,10 @@ marked Proposed are details that wait for the same confirmation.
 - **One round.** Keep · At most six texts, none twice, in an order set at the
   first press. After the last one the original comes back with its
   segments, choices, correction and focus, and committing it is as if the key
-  was never pressed, except that a list open before stays closed: Ctrl+Delete
-  then turns a correction down instead of removing the candidate. What was
-  turned down before stays so (`ASelectionBackKeepsWhatWasTurnedDown`). A
-  round from R ends in the selection as it was edited,
+  was never pressed. What was turned down before stays so
+  (`ASelectionBackKeepsWhatWasTurnedDown`). Proposed · A list open before
+  stays closed: Ctrl+Delete then turns Space's correction down instead of
+  removing the candidate. Keep · A round from R ends in the selection as it was edited,
   with its width and cursor.
 - **End of a round.** Keep · Any other operation that changes the reading,
   text, state, segments, choice, list or input mode, new settings, a change in
@@ -210,6 +210,12 @@ marked Proposed are details that wait for the same confirmation.
   brings a text that was not on screen, or a change of the settings left one
   undrawn, that press only shows it (`ATextNotSeenIsShownFirst`,
   `ATextNotDrawnIsShownFirst`). R is the exception.
+- **A correction taken from D.** Proposed · Space or an arrow in D keeps a
+  record of the correction for this key only (`Session::zenz_fix_taken_`).
+  Moving the focus keeps it. It ends for good when another text is shown, also
+  when the user then chooses the same words again, when the text is typed on
+  or converted anew, and with the conversion. A round brings it back with its
+  original. Ctrl+Delete in E does not use it and acts as before.
 - **Words left alone.** Keep · A word chosen from the list, a changed kind of
   characters and a linked number width. A resized segment keeps its length but
   not its word. A word the key itself put there is replaced again. Proposed · A
@@ -217,14 +223,22 @@ marked Proposed are details that wait for the same confirmation.
   (`LeavesTheUsersWords`).
 - **Texts never shown.** Keep · Another particle or reading, the same word in
   another width or kind of kana, and symbols, letters or digits. Proposed ·
-  Another case of the same letters, anything in place of a mark or number,
+  Another case of the same letters, anything in place of letters, a mark or a
+  number typed as such (the reading has no kana or kanji),
   candidates that run a command or are not learned (dates, times,
   calculations), and another style of the same number: 1,000円 or 0x3e8円 for
   千円 (`MarksAndNumbersStay`, `NeverShowsACommand`,
   `NeverChangesAParticleOrTheReading`).
-- **Hiragana.** Proposed · The reading in hiragana is a text of its own: こと
-  for 事, ください for 下さい. In katakana it is not
-  (`RetryConversionTest.HiraganaIsAnotherWord`).
+- **A mark, digits or letters for a reading in kana.** Proposed · They are
+  replaced as any word: 1 for いち by 位置, 市 or 一, ○ for まる by 丸, Suica
+  for すいか by 西瓜, with a particle or without
+  (`RetryConversionTest.AMarkOrLettersForAReadingAreReplaced`). This is the one
+  place where a number in kanji counts as another word.
+- **Hiragana.** Proposed · A word in hiragana is a text of its own: こと for
+  事, ください for 下さい. In katakana it is not
+  (`RetryConversionTest.HiraganaIsAnotherWord`). A text that is the whole
+  reading is not shown, as it looks like the reading after Esc
+  (`RetryConversionTest.TheReadingItselfIsNotProposed`).
 - **How the texts are made.** Proposed · Only the first 24 candidates of a word
   are looked at. The probabilities of up to six texts the correction checked
   are kept while the reading is the same (`ZenzAnswersEndWithTheInput`). In E
@@ -256,9 +270,6 @@ the mark does not match (`KeysSentAgain`, Session's side only). By the code of
 the client the [recovery](titiq_swift_input.md#失敗と復旧) then ends in its
 failure path instead of committing another text; this has not been tested end
 to end.
-Proposed · When Space or ← takes a correction shown in D to E, its record is
-gone, as before the key existed: Ctrl+T there starts with another word, not
-with the text before the correction.
 A user who had removed Ctrl+T from a custom keymap before this version gets it
 once.
 

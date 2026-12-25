@@ -1695,6 +1695,7 @@ void Session::FinishInput(commands::Command* command, InputHandling handling) {
     if (context_->state() != ImeContext::CONVERSION) {
       zenz_fix_put_aside_.clear();
       zenz_space_fix_.reset();
+      zenz_fix_taken_.reset();
       live_conversion_active_ = false;
       // Space with live conversion off waits in the composition.
       if (!(ZenzSpaceChecking() &&
@@ -1702,6 +1703,11 @@ void Session::FinishInput(commands::Command* command, InputHandling handling) {
         ClearZenzLiveCorrectionState();
       }
     }
+  }
+  // Another text ends it for good, also when the user chooses the same again.
+  if (zenz_fix_taken_ && (live_conversion_active_ ||
+                          SelectedConversionText() != zenz_fix_taken_->shown)) {
+    zenz_fix_taken_.reset();
   }
   EndRetryRoundIfChanged();
   if (handling == InputHandling::kKeepShown ||
@@ -5760,6 +5766,7 @@ bool Session::FinishZenzVerifyOnSpace(commands::Command* command,
   }
   CancelPendingZenzLiveCorrection();
   zenz_space_fix_.reset();
+  zenz_fix_taken_.reset();
 
   bool converted = false;
   if (!constraint.prefix.empty()) {
@@ -6312,6 +6319,7 @@ bool Session::IsZenzSpaceFixShown() const {
 bool Session::RevertZenzSpaceFix(commands::Command* command) {
   ZenzSpaceFix fix = std::move(*zenz_space_fix_);
   zenz_space_fix_.reset();
+  zenz_fix_taken_.reset();
   ZenzDebugOutput("[zenz] revert the fix of Space's conversion to mozc");
   command->mutable_output()->set_consumed(true);
   if (!context_->mutable_converter()->Convert(
@@ -7226,7 +7234,10 @@ bool Session::PromoteVisibleZenzFixToConversion() {
   if (fix == nullptr) {
     return false;
   }
-  return WriteZenzFix(*fix, context_.get());
+  if (!WriteZenzFix(*fix, context_.get())) return false;
+  zenz_fix_taken_ = ZenzFixTaken{SelectedConversionText(), fix->mozc.changes,
+                                 LiveConversionPreferences()};
+  return true;
 }
 
 bool Session::WriteZenzFix(const ZenzLiveShown& fix,
@@ -8448,8 +8459,13 @@ std::unique_ptr<Session::RetryRound> Session::NewRetryRound() const {
 }
 
 Session::RetryState Session::CopyRetryState() const {
+  return RetryStateWith(std::make_unique<ImeContext>(*context_));
+}
+
+Session::RetryState Session::RetryStateWith(
+    std::unique_ptr<ImeContext> context) const {
   RetryState state;
-  state.context = std::make_unique<ImeContext>(*context_);
+  state.context = std::move(context);
   if (const auto* const fix = std::get_if<ZenzLiveShown>(&zenz_live_)) {
     state.live_fix = *fix;
   }
@@ -8474,35 +8490,18 @@ bool Session::IsTextOfZenzSpaceFix() const {
          SelectedConversionText() == zenz_space_fix_->shown;
 }
 
-namespace {
-// Whether every word the user chose in `segments` is in `other`, too.
-bool KeepsChosenWords(const std::vector<engine::RetrySegment>& segments,
-                      const std::vector<engine::RetrySegment>& other) {
-  const auto words = [](const std::vector<engine::RetrySegment>& from,
-                        const bool all) {
-    absl::flat_hash_set<std::string> places;
-    size_t begin = 0;
-    for (size_t i = 0; i < from.size();) {
-      const size_t span = std::max<size_t>(from[i].span, 1);
-      size_t end = begin;
-      for (size_t j = i; j < std::min(i + span, from.size()); ++j) {
-        end += from[j].key.size();
-      }
-      if (all || from[i].fixed) {
-        places.insert(absl::StrCat(begin, " ", end, " ", from[i].value));
-      }
-      begin = end;
-      i += span;
-    }
-    return places;
-  };
-  const absl::flat_hash_set<std::string> there = words(other, /*all=*/true);
-  const absl::flat_hash_set<std::string> chosen =
-      words(segments, /*all=*/false);
-  return std::all_of(chosen.begin(), chosen.end(),
-                     [&](const auto& word) { return there.contains(word); });
+std::optional<Session::ZenzFixTaken> Session::FixOfConversion() const {
+  if (IsTextOfZenzSpaceFix()) {
+    return ZenzFixTaken{zenz_space_fix_->shown, zenz_space_fix_->mozc.changes,
+                        zenz_space_fix_->preferences};
+  }
+  if (zenz_fix_taken_ && !live_conversion_active_ &&
+      context_->state() == ImeContext::CONVERSION &&
+      SelectedConversionText() == zenz_fix_taken_->shown) {
+    return zenz_fix_taken_;
+  }
+  return std::nullopt;
 }
-}  // namespace
 
 void Session::FillRetryRound(const absl::string_view original,
                              RetryRound* const round) const {
@@ -8516,11 +8515,11 @@ void Session::FillRetryRound(const absl::string_view original,
                        const bool without_fix) {
     std::string text = RetryText(context->converter().GetRetrySegments());
     if (text.empty() || !seen.insert(std::move(text)).second) return;
-    RetryState state = CopyRetryState();
-    state.context = std::move(context);
+    RetryState state = RetryStateWith(std::move(context));
     state.live_fix.reset();
     if (without_fix) {
       std::get<std::optional<ZenzSpaceFix>>(state.values).reset();
+      std::get<std::optional<ZenzFixTaken>>(state.values).reset();
       std::get<std::vector<engine::ZenzPlacedChange>>(state.values) =
           fix_changes;
     }
@@ -8539,14 +8538,14 @@ void Session::FillRetryRound(const absl::string_view original,
       base = std::make_unique<ImeContext>(*context_);
       without_fix = true;
     }
-  } else if (IsTextOfZenzSpaceFix()) {
-    fix_changes = zenz_space_fix_->mozc.changes;
+  } else if (const auto fix = FixOfConversion()) {
+    fix_changes = fix->changes;
     auto before = std::make_unique<ImeContext>(*context_);
-    if (before->mutable_converter()->Convert(before->composer(),
-                                             before->client_context(),
-                                             zenz_space_fix_->preferences) &&
-        KeepsChosenWords(context_->converter().GetRetrySegments(),
-                         before->converter().GetRetrySegments())) {
+    // Words the key put there after Space's fix are not the user's. Those in
+    // a live text were there before its fix.
+    if (before->mutable_converter()->ConvertKeepingEdits(
+            before->composer(), before->client_context(), fix->preferences,
+            /*keep_retried=*/!IsTextOfZenzSpaceFix())) {
       add(std::move(before), /*without_fix=*/true);
     }
   }
@@ -8563,6 +8562,8 @@ void Session::FillRetryRound(const absl::string_view original,
   }
   for (const RetryProposal& proposal : ProposeRetries(segments, tokens)) {
     if (round->texts.size() >= kMaxRetryTexts) break;
+    // A copy of the context is made only for a text that can be shown.
+    if (seen.contains(proposal.text)) continue;
     auto context = std::make_unique<ImeContext>(*base);
     // What the converter shows then can differ (the width of a number that
     // follows another): only the text proposed is shown.

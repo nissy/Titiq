@@ -2803,6 +2803,21 @@ std::vector<RetrySegment> EngineConverter::GetRetrySegments() const {
   return result;
 }
 
+bool EngineConverter::ConvertKeepingEdits(
+    const composer::Composer& composer, const commands::Context& context,
+    const ConversionPreferences& preferences, const bool keep_retried) {
+  if (!keep_retried) {
+    std::erase_if(live_edits_, [](const LiveEdit& edit) {
+      return edit.choice && edit.choice->origin == LiveChoice::Origin::kRetry;
+    });
+  }
+  // A conversion restores the edits as live conversion does.
+  const bool live_conversion = std::exchange(live_conversion_, true);
+  const bool converted = Convert(composer, context, preferences);
+  live_conversion_ = live_conversion;
+  return converted;
+}
+
 bool EngineConverter::ReplaceForRetry(
     absl::Span<const RetryReplacement> changes) {
   if (!CheckState(CONVERSION)) return false;

@@ -64,12 +64,50 @@ TEST(RetryConversionTest, OnlyOtherWordsAreProposed) {
 
 // 事 and こと: another way to write the word. Not コト.
 TEST(RetryConversionTest, HiraganaIsAnotherWord) {
-  EXPECT_EQ(Texts({Word("こと", "事", {{"コト", 1000}, {"こと", 1000}})}),
-            (List{"こと"}));
-  EXPECT_EQ(Texts({Word("ください", "下さい",
+  EXPECT_EQ(
+      Texts({Word("まなぶ", "学ぶ"),
+             Word("ことが", "事が", {{"コトが", 1000}, {"ことが", 1000}})}),
+      (List{"学ぶことが"}));
+  EXPECT_EQ(Texts({Word("みて", "見て"),
+                   Word("ください", "下さい",
                         {{"クダサイ", 1000}, {"ください", 1000}})}),
-            (List{"ください"}));
-  EXPECT_TRUE(Texts({Word("こと", "コト", {{"こと", 1000}})}).empty());
+            (List{"見てください"}));
+  EXPECT_TRUE(
+      Texts({Word("みる", "見る"), Word("こと", "コト", {{"こと", 1000}})})
+          .empty());
+}
+
+// The whole text in hiragana looks like the reading that Esc shows.
+TEST(RetryConversionTest, TheReadingItselfIsNotProposed) {
+  EXPECT_EQ(Texts({Word("きかい", "機会", {{"きかい", 1000}, {"機械", 1200}})}),
+            (List{"機械"}));
+  EXPECT_TRUE(
+      Texts({Word("する", "する"), Word("ことが", "事が", {{"ことが", 1000}}),
+             Word("ある", "ある")})
+          .empty());
+}
+
+// The reading decides, not the look of the word shown.
+TEST(RetryConversionTest, AMarkOrLettersForAReadingAreReplaced) {
+  EXPECT_EQ(Texts({Word("いち", "1",
+                        {{"１", 1000},
+                         {"①", 1000},
+                         {"位置", 1000},
+                         {"市", 1100},
+                         {"一", 1200}})}),
+            (List{"位置", "市", "一"}));
+  EXPECT_EQ(Texts({Word("まる", "○", {{"●", 1000}, {"丸", 1000}})}),
+            (List{"丸"}));
+  EXPECT_EQ(Texts({Word("すいか", "Suica",
+                        {{"SUICA", 1000}, {"☆", 1000}, {"西瓜", 1000}})}),
+            (List{"西瓜"}));
+  EXPECT_EQ(Texts({Word("すいかで", "Suicaで",
+                        {{"SUICAで", 1000}, {"西瓜で", 1000}})}),
+            (List{"西瓜で"}));
+  EXPECT_EQ(Texts({Word("おーけー", "OK", {{"ok", 1000}, {"桶", 1000}})}),
+            (List{"桶"}));
+  // Typed as they are.
+  EXPECT_TRUE(Texts({Word("ok", "OK", {{"桶", 1000}})}).empty());
 }
 
 // Symbols cost as little as the first word (SymbolRewriter).

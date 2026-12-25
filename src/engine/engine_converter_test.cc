@@ -7501,5 +7501,56 @@ TEST_F(EngineConverterTest, RetryWordOverSegmentsIsCommittedOnce) {
   EXPECT_EQ(rest[0].value, "中野");
 }
 
+// Converted again: the user's word stays, the key's own only when asked, and
+// Convert() without live conversion keeps neither.
+TEST_F(EngineConverterTest, ConvertKeepingEditsKeepsTheUsersWord) {
+  for (const bool live : {false, true}) {
+    SCOPED_TRACE(live);
+    config_->set_use_live_conversion(live);
+    auto mock_converter = std::make_shared<MockConverter>();
+    EngineConverter converter(mock_converter, request_, config_);
+    Segments segments;
+    AddSegmentWithSingleCandidate(&segments, "きかい", "機会");
+    AddSegmentWithSingleCandidate(&segments, "しちょう", "視聴");
+    for (const auto& [i, key, value] :
+         {std::tuple{0, "きかい", "機械"}, {1, "しちょう", "市長"}}) {
+      converter::Candidate* const candidate =
+          segments.mutable_conversion_segment(i)->add_candidate();
+      candidate->key = candidate->content_key = key;
+      candidate->value = candidate->content_value = value;
+    }
+    EXPECT_CALL(*mock_converter, StartConversion(_, _))
+        .WillRepeatedly(DoAll(SetArgPointee<1>(segments), Return(true)));
+    EXPECT_CALL(*mock_converter, FocusSegmentValue(_, _, _))
+        .WillRepeatedly(Return(true));
+    EXPECT_CALL(*mock_converter, CommitSegmentValue(_, _, _))
+        .WillRepeatedly(FixSegmentValue);
+    composer_->Reset();
+    composer_->InsertCharacterPreedit("きかいしちょう");
+    const Context& context = Context::default_instance();
+    ASSERT_TRUE(converter.Convert(*composer_, context));
+    converter.CandidateNext(*composer_, context);
+    ASSERT_TRUE(converter.ReplaceForRetry(
+        std::vector<RetryReplacement>{{1, "市長", 1}}));
+    for (const bool keep_retried : {false, true}) {
+      const std::unique_ptr<EngineConverterInterface> copy(converter.Clone());
+      ASSERT_TRUE(copy->ConvertKeepingEdits(
+          *composer_, context, copy->conversion_preferences(), keep_retried));
+      const std::vector<RetrySegment> shown = copy->GetRetrySegments();
+      ASSERT_EQ(shown.size(), 2);
+      EXPECT_EQ(shown[0].value, "機械");
+      EXPECT_TRUE(shown[0].fixed);
+      EXPECT_EQ(shown[1].value, keep_retried ? "市長" : "視聴");
+      EXPECT_FALSE(shown[1].fixed);
+      // Only for that conversion: the setting is as it was.
+      EXPECT_EQ(copy->HasLiveChoices(), live);
+    }
+    if (!live) {
+      ASSERT_TRUE(converter.Convert(*composer_, context));
+      EXPECT_EQ(converter.GetRetrySegments()[0].value, "機会");
+    }
+  }
+}
+
 }  // namespace engine
 }  // namespace mozc

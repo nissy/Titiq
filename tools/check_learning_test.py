@@ -125,7 +125,11 @@ class LearningTest(unittest.TestCase):
         self.assertEqual(list(retry_violations(stream)), [])
         words = [word for word, _ in stream]
         at = words.index("live_conversion_active_")
-        for added in ("bool added_ = false ;", "std :: string added_ ;", "int added_ { } ;"):
+        for added in ("bool added_ = false ;", "std :: string added_ ;", "int added_ { } ;",
+                      "int added_ [ 2 ] ;", "int added_ ABSL_GUARDED_BY ( mutex ) ;",
+                      "int live_conversion_active_ , added_ ;", "int added_ : 1 ;",
+                      "int live_conversion_active_ = 1 , added_ = 2 ;",
+                      "[ [ maybe_unused ] ] int added_ ;"):
             changed = stream[:at-1] + [(word, 1) for word in added.split()] + stream[at-1:]
             self.assertIn("added_", str(list(retry_violations(changed))), added)
         for name in ("zenz_rejection_withheld_", "zenz_live_", "undo_contexts_"):

@@ -392,6 +392,16 @@ class Session {
     engine::ConversionPreferences preferences;
   };
   std::optional<ZenzSpaceFix> zenz_space_fix_;
+  // Space or an arrow made Zenz's fix of the live text the conversion the user
+  // works on. Only for the retry key, which shows the text before the fix
+  // first: Ctrl+Delete acts there as on any conversion. It ends when another
+  // text is shown, and with the conversion.
+  struct ZenzFixTaken {
+    std::string shown;
+    std::vector<engine::ZenzPlacedChange> changes;
+    engine::ConversionPreferences preferences;
+  };
+  std::optional<ZenzFixTaken> zenz_fix_taken_;
   // The changes Ctrl+Delete put back in this composition: Zenz does not make
   // them again while it is typed on.
   std::vector<engine::ZenzChange> zenz_reverted_changes_;
@@ -1145,6 +1155,7 @@ class Session {
       &Session::zenz_rejection_reverted_,
       &Session::zenz_rejection_withheld_,
       &Session::zenz_space_fix_,
+      &Session::zenz_fix_taken_,
       &Session::zenz_reverted_changes_,
       &Session::zenz_fix_put_aside_,
       &Session::pending_reranked_preedit_commit_after_convert_cancel_,
@@ -1203,6 +1214,8 @@ class Session {
     decltype(ValuesOf(kRetryRestored)) values;
   };
   RetryState CopyRetryState() const;
+  // The same, but for a conversion made for the round.
+  RetryState RetryStateWith(std::unique_ptr<ImeContext> context) const;
   void SetRetryState(const RetryState& state);
 
   // The texts the key goes through, in an order set when it starts, and the
@@ -1224,6 +1237,8 @@ class Session {
   // Zenz's fix of Space's conversion is the text on screen, whether the list
   // is open or not (IsZenzSpaceFixShown() is about Ctrl+Delete).
   bool IsTextOfZenzSpaceFix() const;
+  // That fix, or the one taken from the live text, while it is on screen.
+  std::optional<ZenzFixTaken> FixOfConversion() const;
 };
 
 }  // namespace session

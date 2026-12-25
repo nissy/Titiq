@@ -137,6 +137,10 @@ class EngineConverter : public EngineConverterInterface {
     return live_conversion_ && !live_edits_.empty();
   }
   std::vector<RetrySegment> GetRetrySegments() const override;
+  bool ConvertKeepingEdits(const composer::Composer& composer,
+                           const commands::Context& context,
+                           const ConversionPreferences& preferences,
+                           bool keep_retried) override;
   bool ReplaceForRetry(absl::Span<const RetryReplacement> changes) override;
 
   // Clears conversion segments and the context.
@@ -605,7 +609,8 @@ class EngineConverter : public EngineConverterInterface {
   // Disjoint edits. Merely navigating across a segment does not make it
   // an edit, even though SegmentFix() fixes its value.
   // Without live conversion they only tell the retry key which words are
-  // the user's, and end with the conversion: nothing is restored from them.
+  // the user's, and end with the conversion: only ConvertKeepingEdits()
+  // restores them.
   std::vector<LiveEdit> live_edits_;
 
   // Indicates whether config_ will be updated by the command candidate.

@@ -197,6 +197,7 @@ class SessionTestPeer : testing::TestPeer<Session> {
   }
   PEER_VARIABLE(zenz_rejection_reverted_);
   PEER_VARIABLE(zenz_space_fix_);
+  PEER_VARIABLE(zenz_fix_taken_);
   PEER_VARIABLE(zenz_reverted_changes_);
   PEER_VARIABLE(zenz_fix_put_aside_);
   PEER_VARIABLE(zenz_checked_texts_);
@@ -33281,32 +33282,83 @@ TEST_F(RetryKeyTest, KeysSentAgain) {
 TEST_F(RetryKeyTest, ReplacesASelectionInAsciiInput) {
   for (const auto mode : {commands::HALF_ASCII, commands::FULL_ASCII}) {
     for (const bool live : {false, true}) {
-      Open(live, /*zenz=*/false);
-      SetSendCommandCommand(C::SWITCH_COMPOSITION_MODE, &command_);
-      command_.mutable_input()->mutable_command()->set_composition_mode(mode);
-      ASSERT_TRUE(session_->SendCommand(&command_));
-      Select("機会");
-      ASSERT_EQ(session_->context().composer().GetInputMode(),
-                mode == commands::HALF_ASCII ? transliteration::HALF_ASCII
-                                             : transliteration::FULL_ASCII);
-      const std::string first = Retry();
-      EXPECT_NE(first, "機会");
-      EXPECT_FALSE(ListOpen());
-      EXPECT_NE(Retry(), first);  // RC
-      Round("機会");
-      EXPECT_EQ(session_->context().composer().GetInputMode(),
-                mode == commands::HALF_ASCII ? transliteration::HALF_ASCII
-                                             : transliteration::FULL_ASCII);
+      SCOPED_TRACE(absl::StrCat(mode, live));
+      const auto start = [&](absl::string_view text) {
+        Open(live, /*zenz=*/false);
+        SetSendCommandCommand(C::SWITCH_COMPOSITION_MODE, &command_);
+        command_.mutable_input()->mutable_command()->set_composition_mode(mode);
+        ASSERT_TRUE(session_->SendCommand(&command_));
+        Select(text);
+      };
+      const auto expect_mode = [&] {
+        EXPECT_EQ(session_->context().composer().GetInputMode(),
+                  mode == commands::HALF_ASCII ? transliteration::HALF_ASCII
+                                               : transliteration::FULL_ASCII);
+      };
+      // The word shown is what Enter commits; back at the selection, that is.
+      for (const char* text : {"機会", "Macの機会"}) {
+        SCOPED_TRACE(text);
+        Open(live, /*zenz=*/false);
+        Select(text);
+        const std::vector<std::string> in_kana = Round(text);
+        ASSERT_NO_FATAL_FAILURE(start(text));
+        expect_mode();
+        const std::vector<std::string> texts = Round(text);
+        EXPECT_EQ(texts, in_kana);
+        ASSERT_GE(texts.size(), 2);
+        expect_mode();
+        Press("Enter");
+        EXPECT_EQ(command_.output().result().value(), text);
+
+        ASSERT_NO_FATAL_FAILURE(start(text));
+        EXPECT_EQ(Retry(), texts[0]);
+        EXPECT_FALSE(ListOpen());
+        EXPECT_EQ(Retry(), texts[1]);
+        Press("Esc");  // R_READY: the key converts, though Space is a space.
+        ASSERT_EQ(session_->context().state(), ImeContext::COMPOSITION);
+        const std::string reading = Reading();
+        const std::string shown = Retry();
+        EXPECT_EQ(session_->context().state(), ImeContext::CONVERSION);
+        EXPECT_NE(shown, reading);
+        Press("Esc");
+        EXPECT_EQ(Reading(), reading);
+        Press("Esc");
+        EXPECT_EQ(command_.output().result().value(), text);
+        EXPECT_FALSE(command_.output().has_preedit());
+      }
+
+      // An edited selection comes back as edited.
+      ASSERT_NO_FATAL_FAILURE(start("視聴機会"));
+      Press("Backspace");
+      const std::string edited = Shown();
+      ASSERT_EQ(edited, "視聴機");
       Retry();
-      Press("Esc");  // R_READY
-      ASSERT_EQ(session_->context().state(), ImeContext::COMPOSITION);
-      ASSERT_EQ(Reading(), "きかい");
-      Retry();
-      EXPECT_EQ(session_->context().state(), ImeContext::CONVERSION);
+      Round(edited);
+      EXPECT_TRUE(session_->context().composer().editing_selection());
       Press("Enter");
-      EXPECT_TRUE(command_.output().has_result());
+      EXPECT_EQ(command_.output().result().value(), edited);
     }
   }
+  // Learned as in kana input.
+  engine_->ClearUserHistory();
+  Open(/*live=*/false, /*zenz=*/false);
+  Type("kikai");
+  Press("Space");
+  const std::string first = Shown();
+  Open(/*live=*/false, /*zenz=*/false);
+  SetSendCommandCommand(C::SWITCH_COMPOSITION_MODE, &command_);
+  command_.mutable_input()->mutable_command()->set_composition_mode(
+      commands::HALF_ASCII);
+  ASSERT_TRUE(session_->SendCommand(&command_));
+  Select(first);
+  const std::string chosen = Retry();
+  ASSERT_NE(chosen, first);
+  Press("Enter");
+  ASSERT_EQ(command_.output().result().value(), chosen);
+  Open(/*live=*/false, /*zenz=*/false);
+  Type("kikai");
+  Press("Space");
+  EXPECT_EQ(Shown(), chosen);
 }
 
 // The keys of the states after it act on the text shown.
@@ -33671,6 +33723,107 @@ TEST_F(RetryKeyTest, TheFixPutAsideEndsWithTheCommit) {
   EXPECT_EQ(command_.output().result().value(), mozc);
   ASSERT_EQ(session_->context().state(), ImeContext::CONVERSION);
   EXPECT_TRUE(peer().zenz_fix_put_aside_().empty());
+}
+
+// D -> Space or an arrow -> E: still the text before the fix first.
+TEST_F(RetryKeyTest, TheFixTakenFromTheLiveTextIsPutAsideFirst) {
+  Open(/*live=*/true, /*zenz=*/false);
+  Type("atarasiikikaiwosagasu");
+  const std::string mozc = Shown();
+  const size_t at = mozc.find("機");
+  ASSERT_NE(at, std::string::npos) << mozc;
+  const std::string from = mozc.substr(at + 3, 3);
+  ASSERT_TRUE(from == "会" || from == "械") << mozc;
+  const std::string to = from == "会" ? "械" : "会";
+  std::string fixed = mozc;
+  fixed.replace(at + 3, 3, to);
+  for (const char* key : {"Space", "Left"}) {
+    SCOPED_TRACE(key);
+    const auto start = [&] {
+      Open(/*live=*/true, /*zenz=*/true, {at + 3, from, to});
+      Type("atarasiikikaiwosagasu");
+      ASSERT_EQ(Shown(), fixed);
+      ASSERT_NE(peer().VisibleZenzFix(), nullptr);
+      Press(key);
+      ASSERT_EQ(Shown(), fixed);
+      ASSERT_FALSE(peer().live_conversion_active_());
+    };
+    ASSERT_NO_FATAL_FAILURE(start());
+    // Ctrl+Delete is not about the fix there, as before.
+    EXPECT_FALSE(peer().zenz_space_fix_().has_value());
+    EXPECT_EQ(Retry(), mozc);
+    EXPECT_FALSE(peer().zenz_fix_put_aside_().empty());
+    const std::vector<std::string> rest = Round(fixed);
+    EXPECT_EQ(std::count(rest.begin(), rest.end(), mozc), 0);
+    EXPECT_TRUE(peer().zenz_fix_put_aside_().empty());
+    EXPECT_EQ(Retry(), mozc);
+    Press("Enter");
+    EXPECT_EQ(command_.output().result().value(), mozc);
+
+    // The focus alone changes nothing of it.
+    ASSERT_NO_FATAL_FAILURE(start());
+    Press("Right");
+    ASSERT_EQ(Shown(), fixed);
+    EXPECT_EQ(Retry(), mozc);
+
+    // Another word chosen ends it, also when the first one is chosen again.
+    ASSERT_NO_FATAL_FAILURE(start());
+    ASSERT_TRUE(peer().zenz_fix_taken_().has_value());
+    Press("Down");
+    ASSERT_NE(Shown(), fixed);
+    EXPECT_FALSE(peer().zenz_fix_taken_().has_value());
+    Press("Up");
+    ASSERT_EQ(Shown(), fixed);
+    EXPECT_FALSE(peer().zenz_fix_taken_().has_value());
+    Press("Enter");
+    EXPECT_FALSE(peer().zenz_fix_taken_().has_value());
+  }
+}
+
+// The text before Space's fix is made again: the user's words stay theirs in
+// it, for the next round, too.
+TEST_F(RetryKeyTest, WordsChosenStayInTheTextBeforeTheFix) {
+  Open(/*live=*/false, /*zenz=*/false);
+  Type("atarasiikikaiwosagasu");
+  Press("Space");
+  const std::string mozc = Shown();
+  const size_t at = mozc.find("機");
+  ASSERT_NE(at, std::string::npos) << mozc;
+  const std::string from = mozc.substr(at + 3, 3);
+  const std::string to = from == "会" ? "械" : "会";
+  Open(/*live=*/false, /*zenz=*/true, {at + 3, from, to});
+  Type("atarasiikikaiwosagasu");
+  Press("Space");
+  const std::string fixed = Shown();
+  ASSERT_NE(fixed, mozc);
+  // The last word, chosen by going away and back.
+  Press("Right");
+  Press("Down");
+  Press("Up");
+  ASSERT_EQ(Shown(), fixed);
+  const auto words = session_->context().converter().GetRetrySegments();
+  ASSERT_EQ(words.size(), 2);
+  ASSERT_FALSE(words[0].fixed);
+  ASSERT_TRUE(words[1].fixed);
+  ASSERT_EQ(Retry(), mozc);
+  EXPECT_TRUE(session_->context().converter().GetRetrySegments()[1].fixed);
+  Press("Right");  // Ends the round.
+  ASSERT_EQ(peer().retry_round_(), nullptr);
+  const std::vector<std::string> texts = Round(mozc);
+  ASSERT_FALSE(texts.empty());
+  for (const std::string& other : texts) {
+    EXPECT_TRUE(absl::EndsWith(other, words[1].value)) << other;
+  }
+}
+
+// One word in hiragana looks like its reading (Esc); in a sentence it does not.
+TEST_F(RetryKeyTest, TheReadingAsAWholeIsNotShown) {
+  for (const bool live : {false, true}) {
+    Open(live, /*zenz=*/false);
+    Type("kikai");
+    if (!live) Press("Space");
+    for (const std::string& other : Round(Shown())) EXPECT_NE(other, "きかい");
+  }
 }
 
 }  // namespace mozc::session
