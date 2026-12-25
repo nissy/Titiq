@@ -248,13 +248,7 @@ class Client : public ClientInterface {
   // The same as above for a client with a Patience. A failure can leave the
   // edit as it is, and only a wrong version or answer is permanent.
   bool ConnectWithin();
-  enum class Failed {
-    kConnecting,
-    kRestoring,
-    kWithheld,
-    kDiffers,
-    kSending
-  };
+  enum class Failed { kConnecting, kRestoring, kWithheld, kDiffers, kSending };
   bool FailWithin(const commands::Input& input, Failed failed,
                   commands::Output* output);
   bool IsModeSwitch(const commands::Input& input) const;

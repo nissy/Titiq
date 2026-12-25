@@ -218,8 +218,13 @@ typedef NS_CLOSED_ENUM(int32_t, TitiqPatience) {
 
 // The times of client/wait_limits.h.
 typedef NS_CLOSED_ENUM(int32_t, TitiqLimit) {
-  TitiqLimitKey, TitiqLimitBrief, TitiqLimitEvent, TitiqLimitWrite, TitiqLimitMarkedWrite,
-  TitiqLimitStart, TitiqLimitHold,
+  TitiqLimitKey,
+  TitiqLimitBrief,
+  TitiqLimitEvent,
+  TitiqLimitWrite,
+  TitiqLimitMarkedWrite,
+  TitiqLimitStart,
+  TitiqLimitHold,
 };
 
 // One instance per IMK controller. nil means no Client call was made.
@@ -244,7 +249,8 @@ typedef NS_CLOSED_ENUM(int32_t, TitiqLimit) {
           full:(BOOL)full
          typed:(BOOL)typed
     newSession:(BOOL)newSession
-      replaces:(BOOL)replaces NS_SWIFT_NAME(allow(_:until:cutShort:full:typed:newSession:replaces:));
+      replaces:(BOOL)replaces
+    NS_SWIFT_NAME(allow(_:until:cutShort:full:typed:newSession:replaces:));
 - (BOOL)prepare NS_SWIFT_NAME(prepare());
 // Whether the converter can be called now, as far as is known without asking
 // one that answered last.

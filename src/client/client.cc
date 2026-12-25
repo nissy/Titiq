@@ -915,8 +915,7 @@ bool Client::GetConfig(config::Config *config) {
     // that is permanent or not yet told, the version is still that of an older
     // call.
     if (!patience_ || patience_->answer == Patience::kLeave ||
-        !patience_->replaces ||
-        server_status_ >= SERVER_TIMEOUT ||
+        !patience_->replaces || server_status_ >= SERVER_TIMEOUT ||
         server_protocol_version_ == IPC_PROTOCOL_VERSION ||
         !CheckVersionOrRestartServerInternal(input, &output)) {
       return false;

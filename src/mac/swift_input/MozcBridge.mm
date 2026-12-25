@@ -302,7 +302,8 @@ std::optional<TitiqTool> Tool(Output::ToolMode mode) {
   return [self initWithKey:key kana:nil family:family];
 }
 
-- (instancetype)initWithKey:(const KeyEvent &)key kana:(NSString *)kana
+- (instancetype)initWithKey:(const KeyEvent &)key
+                       kana:(NSString *)kana
                      family:(TitiqKeyFamily)family {
   self = [super init];
   if (!self) return nil;
@@ -373,13 +374,20 @@ std::optional<TitiqTool> Tool(Output::ToolMode mode) {
 + (uint64_t)limit:(TitiqLimit)limit {
   const auto time = [limit] {
     switch (limit) {
-      case TitiqLimitKey: return mozc::client::kKeyWait;
-      case TitiqLimitBrief: return mozc::client::kBriefWait;
-      case TitiqLimitEvent: return mozc::client::kEventWait;
-      case TitiqLimitWrite: return mozc::client::kWriteStart;
-      case TitiqLimitMarkedWrite: return mozc::client::kMarkedWriteStart;
-      case TitiqLimitStart: return mozc::client::kStartWait;
-      case TitiqLimitHold: return mozc::client::kHoldInterval;
+      case TitiqLimitKey:
+        return mozc::client::kKeyWait;
+      case TitiqLimitBrief:
+        return mozc::client::kBriefWait;
+      case TitiqLimitEvent:
+        return mozc::client::kEventWait;
+      case TitiqLimitWrite:
+        return mozc::client::kWriteStart;
+      case TitiqLimitMarkedWrite:
+        return mozc::client::kMarkedWriteStart;
+      case TitiqLimitStart:
+        return mozc::client::kStartWait;
+      case TitiqLimitHold:
+        return mozc::client::kHoldInterval;
     }
   };
   return absl::ToInt64Nanoseconds(time());
