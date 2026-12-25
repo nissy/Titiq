@@ -1883,6 +1883,30 @@ TEST_F(MozcImkInputControllerTest, FailedReplayInChromeKeepsTheWordAndTheTextAft
   }
 }
 
+// With text before the word, Chrome goes on reporting the mark and the caret
+// from the start of the text. The word is really one letter further on.
+TEST_F(MozcImkInputControllerTest, ReturningToChromeWithAnOldPlaceWritesNothing) {
+  enum Action { kNothing, kMode, kSubmit };
+  for (bool live : {false, true}) {
+    for (Action action : {kNothing, kMode, kSubmit}) {
+      SCOPED_TRACE(testing::Message() << live << "/" << action);
+      StartInChrome(live, @"", "きょう", @"前にほn");
+      mock_client_.document = @"前きょうにほn";
+      EXPECT_CALL(*mock_mozc_client_, SendCommandWithContext(_, _, NotNull()))
+          .WillRepeatedly(Return(true));
+      LeaveChromeAndReturn(/*copied=*/false);
+      EXPECT_TRUE(NSEqualRanges(mock_client_.endedMarkedRange, NSMakeRange(0, 3)));
+      EXPECT_TRUE(NSEqualRanges(mock_client_.expectedRange, NSMakeRange(3, 0)));
+      if (action == kMode) [controller_ switchMode:commands::HIRAGANA client:mock_client_];
+      if (action == kSubmit) [controller_ commitComposition:mock_client_];
+      EXPECT_TRUE([mock_client_.document isEqualToString:@"前きょうにほn"])
+          << mock_client_.document.UTF8String;
+      EXPECT_EQ([mock_client_ getCounter:"insertText:replacementRange:"], 0);
+      Mock::VerifyAndClearExpectations(mock_mozc_client_);
+    }
+  }
+}
+
 // A known limit: the same letters after the word cannot be told from the word,
 // so the edit goes on. Where Chrome reports the right place, no text is lost.
 TEST_F(MozcImkInputControllerTest, ReturningToChromeBeforeTheSameLettersGoesOn) {
