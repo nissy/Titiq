@@ -34,6 +34,7 @@
 #include <cstdint>
 #include <iterator>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -796,8 +797,8 @@ TEST_F(SessionHandlerTest, SuppressLiveConversionIsSessionLocal) {
   ASSERT_NE(normal, nullptr);
   ASSERT_NE(suppressed->get(), nullptr);
   ASSERT_NE(normal->get(), nullptr);
-  EXPECT_FALSE((*suppressed)->context().GetConfig().use_live_conversion());
-  EXPECT_TRUE((*normal)->context().GetConfig().use_live_conversion());
+  EXPECT_FALSE((*suppressed)->context().use_live_conversion());
+  EXPECT_TRUE((*normal)->context().use_live_conversion());
 
   // A per-key capability update must not erase the creation-time policy.
   commands::Command key;
@@ -818,8 +819,188 @@ TEST_F(SessionHandlerTest, SuppressLiveConversionIsSessionLocal) {
     EXPECT_EQ(update.output().config().use_live_conversion(), enabled);
     EXPECT_EQ(config::ConfigHandler::GetCopiedConfig().use_live_conversion(),
               enabled);
-    EXPECT_FALSE((*suppressed)->context().GetConfig().use_live_conversion());
-    EXPECT_EQ((*normal)->context().GetConfig().use_live_conversion(), enabled);
+    EXPECT_FALSE((*suppressed)->context().use_live_conversion());
+    EXPECT_EQ((*normal)->context().use_live_conversion(), enabled);
+    // Both keep what the user chose.
+    for (const auto* session : {suppressed, normal}) {
+      EXPECT_EQ((*session)->context().GetConfig().use_live_conversion(),
+                enabled);
+    }
+  }
+}
+
+// Converts こまんど, which offers the command candidates, and commits |value|.
+// Returns the output of the key that commits it.
+commands::Output CommitCommandCandidate(SessionHandler& handler, uint64_t id,
+                                        absl::string_view value) {
+  commands::Command command;
+  const auto send = [&](const auto& set_input) {
+    command.Clear();
+    command.mutable_input()->set_id(id);
+    set_input(command.mutable_input());
+    EXPECT_TRUE(handler.EvalCommand(&command));
+  };
+  const auto special_key = [&](commands::KeyEvent::SpecialKey key) {
+    send([&](commands::Input* input) {
+      input->set_type(commands::Input::SEND_KEY);
+      input->mutable_key()->set_special_key(key);
+    });
+  };
+  special_key(commands::KeyEvent::ON);
+  for (const char c : absl::string_view("komando")) {
+    send([&](commands::Input* input) {
+      input->set_type(commands::Input::SEND_KEY);
+      input->mutable_key()->set_key_code(c);
+    });
+  }
+  special_key(commands::KeyEvent::SPACE);
+  std::optional<int32_t> selected;
+  std::string offered;
+  for (const auto& candidate :
+       command.output().all_candidate_words().candidates()) {
+    absl::StrAppend(&offered, candidate.value(), " ");
+    if (candidate.value() == value) selected = candidate.id();
+  }
+  EXPECT_TRUE(selected.has_value()) << value << " is not in: " << offered;
+  if (!selected.has_value()) return commands::Output();
+  send([&](commands::Input* input) {
+    input->set_type(commands::Input::SEND_COMMAND);
+    input->mutable_command()->set_type(
+        commands::SessionCommand::SELECT_CANDIDATE);
+    input->mutable_command()->set_id(*selected);
+  });
+  special_key(commands::KeyEvent::ENTER);
+  return command.output();
+}
+
+std::string WithoutMetadata(config::Config config) {
+  config.clear_general_config();
+  return config.SerializeAsString();
+}
+
+// Committing a command candidate changes its own setting and no other, and
+// the candidate offered is the opposite of the setting, in every client.
+TEST_F(SessionHandlerTest, CommandCandidateChangesOnlyItsSetting) {
+  absl::SetFlag(&FLAGS_create_session_min_interval, 0);
+  struct Toggle {
+    absl::string_view on;
+    absl::string_view off;
+    void (config::Config::*set)(bool);
+  };
+  const Toggle toggles[] = {
+      {"シークレットモードをオン", "シークレットモードをオフ",
+       &config::Config::set_incognito_mode},
+      {"サジェスト機能の一時停止", "サジェスト機能を元に戻す",
+       &config::Config::set_presentation_mode},
+      {"ライブ変換をオン", "ライブ変換をオフ",
+       &config::Config::set_use_live_conversion},
+  };
+  for (const bool suppress : {false, true}) {
+    for (const bool live : {false, true}) {
+      for (const Toggle& toggle : toggles) {
+        for (const bool turn_on : {false, true}) {
+          const absl::string_view value = turn_on ? toggle.on : toggle.off;
+          SCOPED_TRACE(
+              absl::StrCat("suppress=", suppress, " live=", live, " ", value));
+          config::Config config = config::ConfigHandler::GetCopiedConfig();
+          config.set_preedit_method(config::Config::ROMAN);
+          config.set_use_history_suggest(true);
+          config.set_show_candidate_window_on_initial_conversion(true);
+          config.set_use_auto_conversion(false);
+          config.set_use_zenz_live_correction(false);
+          config.set_incognito_mode(false);
+          config.set_presentation_mode(false);
+          config.set_use_live_conversion(live);
+          (config.*toggle.set)(!turn_on);
+          ASSERT_TRUE(config::ConfigHandler::SetConfig(config));
+          config = config::ConfigHandler::GetCopiedConfig();
+
+          SessionHandler handler(CreateMockDataEngine());
+          commands::Command create;
+          create.mutable_input()->set_type(commands::Input::CREATE_SESSION);
+          create.mutable_input()
+              ->mutable_capability()
+              ->set_suppress_live_conversion(suppress);
+          ASSERT_TRUE(handler.EvalCommand(&create));
+          const commands::Output output =
+              CommitCommandCandidate(handler, create.output().id(), value);
+
+          (config.*toggle.set)(turn_on);
+          EXPECT_FALSE(output.has_result());
+          EXPECT_EQ(output.config_update_result(),
+                    commands::Output::CONFIG_UPDATE_SUCCESS);
+          EXPECT_EQ(WithoutMetadata(config::ConfigHandler::GetCopiedConfig()),
+                    WithoutMetadata(config));
+          // The client gets the whole of the settings.
+          EXPECT_EQ(WithoutMetadata(output.config()), WithoutMetadata(config));
+        }
+      }
+    }
+  }
+}
+
+// A setting that could not be written still works, and stays with the next one.
+TEST_F(SessionHandlerTest, CommandCandidateKeepsSettingThatWasNotWritten) {
+  using config::ConfigHandler;
+  absl::SetFlag(&FLAGS_create_session_min_interval, 0);
+  config::Config config = ConfigHandler::GetCopiedConfig();
+  config.set_preedit_method(config::Config::ROMAN);
+  config.set_use_history_suggest(true);
+  config.set_show_candidate_window_on_initial_conversion(true);
+  config.set_use_zenz_live_correction(false);
+  config.set_incognito_mode(false);
+  config.set_presentation_mode(false);
+  ASSERT_TRUE(ConfigHandler::SetConfig(config));
+  SessionHandler handler(CreateMockDataEngine());
+  uint64_t id = 0;
+  ASSERT_TRUE(CreateSession(handler, &id));
+
+  struct RestoreFilename {
+    std::string filename;
+    ~RestoreFilename() { ConfigHandler::SetConfigFileNameForTesting(filename); }
+  } restore{ConfigHandler::GetConfigFileNameForTesting()};
+  // ConfigFileStream rejects writes to system:// resources.
+  ConfigHandler::SetConfigFileNameForTesting(
+      "system://titiq_command_candidate_failure_test.db");
+  config = ConfigHandler::GetCopiedConfig();
+  config.set_use_zenz_live_correction(false);
+  config.set_incognito_mode(false);
+  config.set_presentation_mode(false);
+  config.set_preedit_method(config::Config::ROMAN);
+  config.set_use_history_suggest(true);
+  config.set_show_candidate_window_on_initial_conversion(true);
+  // The session has not been given this one yet.
+  const uint32_t suggestions = config.suggestions_size() == 3 ? 4 : 3;
+  config.set_suggestions_size(suggestions);
+  ConfigHandler::SetConfig(config);
+
+  for (const absl::string_view value :
+       {"シークレットモードをオン", "サジェスト機能の一時停止"}) {
+    const commands::Output output = CommitCommandCandidate(handler, id, value);
+    EXPECT_EQ(output.config_update_result(),
+              commands::Output::CONFIG_UPDATE_FAILED);
+    EXPECT_TRUE(ConfigHandler::GetCopiedConfig().incognito_mode());
+  }
+  EXPECT_TRUE(ConfigHandler::GetCopiedConfig().presentation_mode());
+  EXPECT_EQ(ConfigHandler::GetCopiedConfig().suggestions_size(), suggestions);
+}
+
+// SET_CONFIG replaces the settings: a rule left out is gone.
+TEST_F(SessionHandlerTest, SetConfigReplacesRepeatedFields) {
+  SessionHandler handler(CreateMockDataEngine());
+  for (const int count : {2, 1}) {
+    commands::Command save;
+    save.mutable_input()->set_type(commands::Input::SET_CONFIG);
+    auto* requested = save.mutable_input()->mutable_config();
+    *requested = config::ConfigHandler::GetCopiedConfig();
+    requested->clear_character_form_rules();
+    for (int i = 0; i < count; ++i) {
+      requested->add_character_form_rules()->set_group(i == 0 ? "ア" : "A");
+    }
+    ASSERT_TRUE(handler.EvalCommand(&save));
+    EXPECT_EQ(
+        config::ConfigHandler::GetCopiedConfig().character_form_rules_size(),
+        count);
   }
 }
 

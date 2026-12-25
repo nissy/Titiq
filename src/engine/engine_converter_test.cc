@@ -2192,9 +2192,11 @@ TEST_F(EngineConverterTest, ExplicitFirstChoiceEndsAtConversionCancel) {
   for (bool live : {false, true}) {
     for (bool correction : {false, true}) {
       SCOPED_TRACE(::testing::Message() << live << '/' << correction);
-      config_->set_use_live_conversion(live);
+      // The setting is not what the converter goes by.
+      config_->set_use_live_conversion(!live);
       auto mock_converter = std::make_shared<MockConverter>();
       EngineConverter converter(mock_converter, request_, config_);
+      converter.SetConfig(config_, live);
       Segments segments;
       const std::string reading = correction ? "きかあ" : "きかい";
       AddSegmentWithSingleCandidate(&segments, reading, "機会");
@@ -2242,6 +2244,36 @@ TEST_F(EngineConverterTest, ExplicitFirstChoiceEndsAtConversionCancel) {
   }
 }
 
+TEST_F(EngineConverterTest, LiveEditsFollowTheGivenLiveConversion) {
+  for (bool live : {false, true}) {
+    SCOPED_TRACE(live);
+    config_->set_use_live_conversion(!live);
+    auto mock_converter = std::make_shared<MockConverter>();
+    EngineConverter converter(mock_converter, request_, config_);
+    converter.SetConfig(config_, live);
+    Segments segments;
+    AddSegmentWithSingleCandidate(&segments, "きかい", "機会");
+    EXPECT_CALL(*mock_converter, StartConversion(_, _))
+        .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+    composer_->Reset();
+    composer_->InsertCharacterPreedit("きかい");
+    ASSERT_TRUE(converter.Convert(*composer_, Context::default_instance()));
+
+    Segments resized;
+    AddSegmentWithSingleCandidate(&resized, "きか", "気化");
+    AddSegmentWithSingleCandidate(&resized, "い", "胃");
+    EXPECT_CALL(*mock_converter, ResizeSegments(_, _, 0, _))
+        .WillOnce(DoAll(SetArgPointee<0>(resized), Return(true)));
+    converter.SegmentWidthShrink(*composer_, Context::default_instance());
+    EXPECT_EQ(converter.HasLiveEdits(), live);
+
+    // Turning it off forgets them, whatever the setting is.
+    config_->set_use_live_conversion(true);
+    converter.SetConfig(config_, false);
+    EXPECT_FALSE(converter.HasLiveEdits());
+  }
+}
+
 TEST_F(EngineConverterTest, LinkedNumberWidthKeepsItsOwnProvenanceAndCoverage) {
   enum class Link { kWidth, kRefreshTheSameValue, kSpansAnotherSegment };
   for (Link link :
@@ -2249,9 +2281,10 @@ TEST_F(EngineConverterTest, LinkedNumberWidthKeepsItsOwnProvenanceAndCoverage) {
     for (bool selected_right : {false, true}) {
       SCOPED_TRACE(::testing::Message()
                    << static_cast<int>(link) << '/' << selected_right);
-      config_->set_use_live_conversion(true);
+      config_->set_use_live_conversion(false);
       auto mock_converter = std::make_shared<MockConverter>();
       EngineConverter converter(mock_converter, request_, config_);
+      converter.SetConfig(config_, /*live_conversion=*/true);
       Segments segments;
       AddSegmentWithSingleCandidate(&segments, "いち", "一");
       AddSegmentWithSingleCandidate(&segments, "に", "2");
@@ -5158,9 +5191,10 @@ TEST_F(EngineConverterTest, ExecuteCommandCandidate) {
     converter.FillOutput(*composer_, &output);
     EXPECT_FALSE(output.has_result());
 
-    // The config in the |output| has the updated value, but |config_| keeps
-    // the previous value.
+    // The config in the |output| has only the updated value, "off" included,
+    // and |config_| keeps the previous value.
     EXPECT_TRUE(output.has_config());
+    EXPECT_TRUE(output.config().has_incognito_mode());
     EXPECT_TRUE(output.config().incognito_mode());
     EXPECT_FALSE(config_->incognito_mode());
   }
@@ -5186,9 +5220,10 @@ TEST_F(EngineConverterTest, ExecuteCommandCandidate) {
     converter.FillOutput(*composer_, &output);
     EXPECT_FALSE(output.has_result());
 
-    // The config in the |output| has the updated value, but |config_| keeps
-    // the previous value.
+    // The config in the |output| has only the updated value, "off" included,
+    // and |config_| keeps the previous value.
     EXPECT_TRUE(output.has_config());
+    EXPECT_TRUE(output.config().has_incognito_mode());
     EXPECT_FALSE(output.config().incognito_mode());
     EXPECT_FALSE(config_->incognito_mode());
   }
@@ -5214,9 +5249,10 @@ TEST_F(EngineConverterTest, ExecuteCommandCandidate) {
     converter.FillOutput(*composer_, &output);
     EXPECT_FALSE(output.has_result());
 
-    // The config in the |output| has the updated value, but |config_| keeps
-    // the previous value.
+    // The config in the |output| has only the updated value, "off" included,
+    // and |config_| keeps the previous value.
     EXPECT_TRUE(output.has_config());
+    EXPECT_TRUE(output.config().has_presentation_mode());
     EXPECT_TRUE(output.config().presentation_mode());
     EXPECT_FALSE(config_->presentation_mode());
   }
@@ -5242,9 +5278,10 @@ TEST_F(EngineConverterTest, ExecuteCommandCandidate) {
     converter.FillOutput(*composer_, &output);
     EXPECT_FALSE(output.has_result());
 
-    // The config in the |output| has the updated value, but |config_| keeps
-    // the previous value.
+    // The config in the |output| has only the updated value, "off" included,
+    // and |config_| keeps the previous value.
     EXPECT_TRUE(output.has_config());
+    EXPECT_TRUE(output.config().has_presentation_mode());
     EXPECT_FALSE(output.config().presentation_mode());
     EXPECT_FALSE(config_->presentation_mode());
   }
@@ -5263,7 +5300,7 @@ TEST_F(EngineConverterTest, ExecuteLiveCommandCandidates) {
                    << " command=" << command);
       config_->set_use_live_conversion(live);
       const Config before = *config_;
-      Config expected = before;
+      Config expected;
       switch (command) {
         case Candidate::ENABLE_LIVE_CONVERSION:
           expected.set_use_live_conversion(true);

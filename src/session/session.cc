@@ -3541,20 +3541,17 @@ void Session::SetTable(std::shared_ptr<const composer::Table> table) {
 void Session::SetConfig(std::shared_ptr<const config::Config> config) {
   DCHECK(config);
   ClearUndoContext();
-  // A caller can supply an unnormalized config. Never modify the shared
-  // user setting, even when this client suppresses live conversion.
-  if (config->use_live_conversion() &&
-      (config->use_auto_conversion() || suppress_live_conversion_)) {
-    auto normalized = std::make_shared<config::Config>(*config);
-    normalized->set_use_live_conversion(false);
-    config = std::move(normalized);
-  }
+  // Whether live conversion works here is not the user's setting: this client
+  // can suppress it, and a caller can supply an unnormalized config. The
+  // config stays what the user chose, for whatever shows or saves it.
+  const bool live = config->use_live_conversion() &&
+                    !config->use_auto_conversion() &&
+                    !suppress_live_conversion_;
 
   const config::Config& old = context_->GetConfig();
   const bool correction_changed =
       old.use_zenz_live_correction() != config->use_zenz_live_correction();
-  const bool live_changed =
-      old.use_live_conversion() != config->use_live_conversion();
+  const bool live_changed = context_->live_conversion() != live;
   const bool suggestion_policy_changed =
       old.use_dictionary_suggest() != config->use_dictionary_suggest();
   // Settings do not redraw the client. A normal conversion and a correction
@@ -3562,7 +3559,7 @@ void Session::SetConfig(std::shared_ptr<const config::Config> config) {
   LiveText shown;
   if (live_changed || correction_changed) {
     shown = ShownLiveConversionText();
-    if (live_conversion_active_ && !config->use_live_conversion()) {
+    if (live_conversion_active_ && !live) {
       SetSessionState(ImeContext::COMPOSITION, context_.get());
       context_->mutable_converter()->Cancel();
       ClearLiveConversionState();
@@ -3576,7 +3573,7 @@ void Session::SetConfig(std::shared_ptr<const config::Config> config) {
     zenz_rejection_reverted_.reset();
     zenz_rejection_withheld_.clear();
   }
-  context_->SetConfig(std::move(config));
+  context_->SetConfig(std::move(config), live);
   if (suggestion_policy_changed && live_suggestion_.context &&
       !HasUsableLiveSuggestion()) {
     // The settings transition, not a later redraw, retires the hidden
