@@ -110,12 +110,12 @@ extension Core {
         if hasRemainder { return resumeRemainder(frame, reported) }
 
         facts.report = reported
-        if let step = routeSight(reported, frame) { return step }
+        if let step = routeSight(reported, frame) ?? leaveUnread(reported, frame) { return step }
         guard let mark = phase.mark else { return routeAfterObservation(reported, frame) }
         if case .recovering = phase {
             guard active, facts.splitPath != .blocked,
                   mark.canResume(reported, selection: facts.selection) || isLast(mark, frame)
-            else { return finish(frame) }
+            else { return settingsUnread ? unsettledUnread(mark, frame) : finish(frame) }
             return finishInterruptedMark(mark, frame, report: reported, then: next)
         }
         return continueMark(mark, reported, frame)
@@ -141,7 +141,8 @@ extension Core {
         }
         if facts.privacy == .protected, mark.anchored, mark.range != nil {
             recover(mark)
-            return discardSession(frame, then: frame.isTyping ? .resume : .finish)
+            // Unread, every key ends the mark in its own turn (routeUnread).
+            return discardSession(frame, then: frame.isTyping || settingsUnread ? .resume : .finish)
         }
         // A delayed report may still refer to the same edit (#264).
         if case .editing = phase, !mark.anchored {
@@ -154,7 +155,7 @@ extension Core {
         }
         guard let range = mark.range else {
             recover(mark)
-            let ends = frame.isReplacing || (mark.place.isUnreliable && frame.settlesMark)
+            let ends = endsUnplaced(mark, frame) || (mark.place.isUnreliable && frame.settlesMark)
             if mark.unplaced == .once, ends { return discardSession(frame, then: .resume) }
             if frame.key != nil { frame.disposition = .passThrough }
             return discardSession(frame)
@@ -235,6 +236,7 @@ extension Core {
     func discardSession(_ frame: InputContext, then next: FollowUp = .finish) -> Step {
         advanceContext(within: frame)
         releasePresentation()
+        if settingsUnread { return goOnUnsent(frame, then: next) }
         return send(.resetContext, frame, then: next)
     }
 
@@ -303,16 +305,17 @@ extension Core {
                                        then next: FollowUp = .finish) -> Step {
         let query = RecoveryQuery(mark: mark, protection: facts.protection, selection: facts.selection,
                                   interrupted: !facts.restoring,
-                                  typing: !facts.restoring && mode != .direct && frame.isTyping,
-                                  replacing: frame.isReplacing, last: isLast(mark, frame), initialReport: report)
+                                  typing: !settingsUnread && !facts.restoring && mode != .direct && frame.isTyping,
+                                  replacing: endsUnplaced(mark, frame), last: isLast(mark, frame),
+                                  initialReport: report, namedOnly: settingsUnread)
         return awaitHost(frame, then: next) { (.recovery, .recover(frame.token, query)) }
     }
 
     func recovered(_ result: RecoveryResult, _ frame: InputContext, then next: FollowUp) -> Step {
         guard case .recovering(let old) = phase else { return finish(frame) }
         switch result {
-        case .interrupted: return interruptRecovery(frame)
-        case .unresolved: return unresolvedRecovery(of: old, frame, then: next)
+        case .interrupted: return settingsUnread ? unsettledUnread(old, frame) : interruptRecovery(frame)
+        case .unresolved: return unsettled(old, frame, then: next)
         case .released: return release(old, frame)
         case .ended(let report):
             guard endMark(report, for: old) else { return finish(frame) }
@@ -326,19 +329,6 @@ extension Core {
             let target = replacement.map(WriteTarget.selection) ?? .implicitMark(length: old.text.utf16.count)
             return finishClientMark(text, at: target, proof: .finish(observed, held: held), frame)
         }
-    }
-
-    // Nothing proved that the mark can be finished: it stays recorded, and
-    // Titiq writes no text for it.
-    private func unresolvedRecovery(of old: Mark, _ frame: InputContext, then next: FollowUp) -> Step {
-        if facts.restoring {
-            if old.anchored { return discardSession(frame) }
-            return interruptRecovery(frame)
-        }
-        // Do not let the native Return replace an unreadable mark
-        // when the same key has already failed its original proof.
-        if case .resume = next, old.unplaced == .never { return finish(frame) }
-        return frame.key == nil ? finish(frame) : delegate(frame)
     }
 
     func finishClientMark(_ text: String, at target: WriteTarget, proof: RecoveryWrite,

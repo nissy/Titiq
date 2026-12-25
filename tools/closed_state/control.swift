@@ -46,7 +46,7 @@ private func sessionTransitions(_ owner: Owner) -> Bool {
         _ = session.change(leaving: nil, to: owner, live: [owner.field])
     }
     session.enter(owner)
-    session.prepared([])
+    session.prepared([], settingsUnread: false)
     session.leave()
     session.release()
     return session.owner == nil && !session.active && session.capabilities.isEmpty

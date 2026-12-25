@@ -17,15 +17,18 @@ final class MozcLink {
     func prepare() -> Bool { bridge.prepare() }
 
     func configure(client: AnyObject, capabilities: FieldCapabilities, mode: InputMode,
-                   current: () -> Bool) -> InputSettings? {
+                   current: () -> Bool) -> SettingsReading {
+        var bound = false
         let updated = bridge.configure(deletion: capabilities.contains(.selectedRange),
                                        suppressLive: capabilities.contains(.suppressLiveConversion)) { layout in
-            current() && renderer.bind(client, japaneseLayout: layout) && current()
+            bound = current() && renderer.bind(client, japaneseLayout: layout) && current()
+            return bound
         }
-        guard updated else { return nil }
-        return InputSettings(mode: mode, liveConversion: bridge.liveConversion,
+        guard bound else { return .refused }
+        guard updated else { return .unread }
+        return .read(InputSettings(mode: mode, liveConversion: bridge.liveConversion,
                              correctionContext: bridge.correctionContext,
-                             yenAsBackslash: bridge.yenAsBackslash)
+                             yenAsBackslash: bridge.yenAsBackslash))
     }
 
     // Map once per physical event. The synchronous executor carries this

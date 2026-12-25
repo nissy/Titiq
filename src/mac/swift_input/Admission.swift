@@ -23,7 +23,10 @@ extension Core.Reduction {
             return admits(input, target) ? accept(input, target, now) : refusal(input)
         }
         switch input {
-        case .key where core.active: core.advanceContext(); return .finish(.passThrough)
+        case .key(let key) where core.active:
+            let answer = refused(key)
+            core.advanceContext()
+            return .finish(answer)
         // A click moves the caret: what is shown or being prepared must be
         // proven again. Inside an older call it is all a click does (#371).
         case .click where core.active:
@@ -36,6 +39,7 @@ extension Core.Reduction {
     }
 
     private func admits(_ input: Input, _ target: Owner) -> Bool {
+        if core.settingsUnread { return admitsUnread(input, target) }
         let owned = core.active && core.owner == target, free = owned && !admission.busy
         let prepared = free && !admission.preparingField
         switch input.admission {
@@ -50,9 +54,28 @@ extension Core.Reduction {
         }
     }
 
+    // The settings are unread: only a key that finds a mark begins, and a
+    // click, which makes its place doubtful (#478).
+    private func admitsUnread(_ input: Input, _ target: Owner) -> Bool {
+        guard core.active, core.owner == target, !admission.preparingField else { return false }
+        switch input {
+        case .click: return true
+        case .key(.unmapped), .key(.eisu), .key(.kana): return false
+        case .key: return core.phase.mark != nil
+        case .modifier, .mode, .submit, .cursor, .reedit, .toolResult, .registerWord: return false
+        }
+    }
+
+    // A mode key given to an application can put a control character over the
+    // mark (#478).
+    private func refused(_ key: KeyKind) -> Disposition {
+        core.active && core.phase.mark != nil && (key == .eisu || key == .kana) ? .consumed : .passThrough
+    }
+
     private func refusal(_ input: Input) -> Step {
         switch input {
-        case .key, .modifier: return .finish(.passThrough)
+        case .key(let key): return .finish(refused(key))
+        case .modifier: return .finish(.passThrough)
         // The operation under way already opens it: one request, one launch.
         case .registerWord: return admission.busy && core.facts.registering ? .idle : .openEmptyWordRegister
         case .mode, .submit, .reedit, .click, .cursor, .toolResult: return .idle
@@ -125,6 +148,10 @@ extension Core.Reduction {
             return .idle
         }
         let before = admission
+        if core.settingsUnread, before.ready {
+            anchorClick()
+            return .idle
+        }
         switch before.click {
         case .anchor:
             anchorClick()

@@ -33,6 +33,12 @@ final class Core {
     var owner: Owner? { session.owner }
     var active: Bool { session.active }
     var capabilities: FieldCapabilities { session.capabilities }
+    var settingsUnread: Bool { session.settingsUnread }
+    // The session was to drop its reading, and was not told: in a field whose
+    // settings are unread nothing is sent. One for the input, as its session
+    // is, whichever field it holds; paid only by the answer to a reset (#478).
+    private(set) var owesReset = false
+    func oweReset() { owesReset = true }
     func interruptedMark(_ field: FieldID) -> Mark? { session.interruptedMark(field) }
     private let state: EditState
     let modes: ModeRecord
@@ -475,6 +481,7 @@ final class Core {
     // may have left our last commit, though. Return false to prepare again.
     // The stage decides what the repeat means (EditStage.repeatActivation).
     private func repeatActivation() -> Bool {
+        if settingsUnread, state.stage.context == nil { return false }
         switch state.stage.repeatActivation {
         case .prepareAgain: return false
         case .revoke(let offered): revokePreview(offered)
@@ -653,17 +660,22 @@ private extension Core {
     func replied(_ answer: ServerAnswer, _ call: Exchange, _ prior: EditPhase,
                  approving original: Committed?) -> Step {
         guard state.answered(call.context) else { return .idle }
+        if case .resetContext = call.request.kind, case .replied = answer { owesReset = false }
         return Reduction(self).replied(answer, call, prior, approving: original)
     }
 
     // The field was prepared for this input, or could not be.
-    func prepared(_ succeeded: Bool, _ caps: FieldCapabilities, _ configuration: InputSettings?,
+    func prepared(_ succeeded: Bool, _ caps: FieldCapabilities, _ configuration: SettingsReading?,
                   _ context: InputContext) -> Step {
         guard state.prepared(succeeded, context) else { return .idle }
         guard succeeded else { return .idle }
-        session.prepared(caps)
-        if let configuration { settings = configuration }
-        return resume(context)
+        guard configuration?.isUnread != true else {
+            session.prepared(caps, settingsUnread: true)
+            return finish(context)
+        }
+        session.prepared(caps, settingsUnread: false)
+        if let read = configuration?.value { settings = read }
+        return owesReset ? payReset(context) : resume(context)
     }
 
     // A write that started returned. A commit stands whatever arrived

@@ -21,6 +21,10 @@ struct Mark {
     // to be ours. Some fields (TextEdit after an undo) report another start
     // than the mark's own: while that start stays, the mark did not move (#499).
     var provenStart: Int?
+    // It was written, or was held, while its field was protected: no key is
+    // stopped for it (#401). Its place says nothing of this, as the second
+    // word of a split has none in any field.
+    var metProtection: Bool
     // held: UTF-16 units at the start of the text that the session already
     // committed in this same edit, still marked because the field cannot
     // locate the rest (#211, #214, #348). A new edit or another destination
@@ -55,6 +59,7 @@ struct Mark {
         self.styling = styling
         self.anchored = anchored
         self.undo = undo
+        metProtection = protection == .protected
     }
 
     var range: DocumentRange? { place.range }
@@ -251,7 +256,12 @@ enum EditPhase {
         }
     }
 
-    var meetingProtection: EditPhase { changingMark { $0.allowUnplaced() } }
+    var meetingProtection: EditPhase {
+        changingMark {
+            $0.metProtection = true
+            $0.allowUnplaced()
+        }
+    }
 
     // What an ended hold of the field leaves. A second activation of the
     // field still held ends it too, but the user went nowhere.

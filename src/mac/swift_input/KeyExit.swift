@@ -1,0 +1,117 @@
+// Copyright 2026 Titiq contributors.
+// SPDX-License-Identifier: BSD-3-Clause
+
+// Whether a key may reach the application while a mark is still recorded
+// (#478). A key that may replace the mark is stopped only where the next one
+// can still end the word by the place it has: stopping it anywhere else would
+// lose the key and keep nothing. And how a mark ends in a field whose settings
+// could not be read, as when the converter has ended: by the same looks and
+// checks as anywhere, but with nothing asked of the converter.
+extension Core {
+    func route(_ frame: InputContext) -> Step {
+        if settingsUnread { return routeUnread(frame) }
+        return owesReset ? payReset(frame) : routeTrigger(frame)
+    }
+
+    // The mark could not be settled. False: the key is the application's.
+    func stopsKey(for mark: Mark, _ frame: InputContext) -> Bool {
+        guard frame.mayReplaceMark, facts.privacy == .normal, !mark.metProtection,
+              capabilities.contains(.selectedRange), case .value(let shown)? = facts.report, shown.length > 0
+        else { return false }
+        // Where only its length can be compared the word is not written while
+        // the settings are unread (RecoveryQuery.namedOnly).
+        return mark.range != nil || (mark.unplaced == .once && !settingsUnread)
+    }
+
+    // A key that may replace a mark of no known place ends it first. Under
+    // protection Tab leaves it as it is, as before (#401).
+    func endsUnplaced(_ mark: Mark, _ frame: InputContext) -> Bool {
+        mark.metProtection || facts.privacy == .protected ? frame.isReplacing : frame.mayReplaceMark
+    }
+
+    // The converter answered, but did not use a key that would replace the
+    // word shown. That word ends first, as any still being typed does,
+    // without naming its place. Chrome reports that from a copy of the caret.
+    // A mark that holds a committed part keeps the key instead (delegate).
+    func endBefore(unused frame: InputContext) -> Step? {
+        guard frame.mayReplaceMark, case .editing(let mark) = phase, !mark.anchored, mark.held == 0,
+              facts.typingTarget == nil, !facts.restoring, facts.privacy == .normal, !mark.metProtection
+        else { return nil }
+        return write(.commit(mark.text), frame, then: frame.goesOnAfterMark ? .restart : .reset)
+    }
+
+    // Nothing proved that the mark can be finished: it stays recorded, and
+    // Titiq writes no text for it.
+    func unsettled(_ old: Mark, _ frame: InputContext, then next: FollowUp) -> Step {
+        if facts.restoring {
+            if old.anchored { return discardSession(frame) }
+            return interruptRecovery(frame)
+        }
+        if settingsUnread { return unsettledUnread(old, frame) }
+        if stopsKey(for: old, frame) { return finish(frame) }
+        // Do not let the native Return replace an unreadable mark
+        // when the same key has already failed its original proof.
+        if case .resume = next, old.unplaced == .never { return finish(frame) }
+        return frame.key == nil ? finish(frame) : delegate(frame)
+    }
+
+    // A key in a field whose settings are unread, once its mark was looked
+    // for. The word ends where it was proven; then the key does what it does
+    // without one.
+    func routeUnread(_ frame: InputContext) -> Step {
+        guard frame.key != nil else { return finish(frame) }
+        guard var mark = phase.mark else { return delegate(frame) }
+        mark.anchored = true
+        recover(mark)
+        return discardSession(frame, then: .resume)
+    }
+
+    // What the field shows leaves nothing to end there. Nil goes on.
+    func leaveUnread(_ reported: ObservedRange, _ frame: InputContext) -> Step? {
+        guard settingsUnread, frame.key != nil, let mark = phase.mark, !EditProof.noMark(reported) else { return nil }
+        // As in Office, or where the report is hidden: whether the word is
+        // still marked cannot be told.
+        guard capabilities.contains(.selectedRange), case .value(let shown) = reported else {
+            frame.disposition = .passThrough
+            return finish(frame)
+        }
+        guard facts.protection == .normal, let caret = facts.selection else { return nil }
+        // Away, the field showed the mark with no selection of its own: Claude
+        // had finished the word.
+        if mark.absence == .lost { return release(mark, frame) }
+        // The user put the caret elsewhere: that is where the key works.
+        if caret.isInside(shown) || mark.range.map(caret.isInside) == true { return nil }
+        markLeft(mark)
+        return discardSession(frame, then: .route)
+    }
+
+    func unsettledUnread(_ mark: Mark, _ frame: InputContext) -> Step {
+        stopsKey(for: mark, frame) ? finish(frame) : delegate(frame)
+    }
+
+    // The reset is owed instead of sent: what follows goes on as after one
+    // that failed.
+    func goOnUnsent(_ frame: InputContext, then next: FollowUp) -> Step {
+        oweReset()
+        return resetAnswered(false, frame, then: next)
+    }
+
+    // The converter still has what an unread field ended, and would go on
+    // from it: that is dropped before anything else is asked.
+    func payReset(_ frame: InputContext) -> Step {
+        if var mark = phase.mark {
+            mark.anchored = true
+            recover(mark)
+        }
+        return discardSession(frame, then: frame.key == nil ? .route : .resume)
+    }
+}
+
+extension InputContext {
+    // Tab too is typed by a text view, though no conversion takes it.
+    var mayReplaceMark: Bool { isReplacing || key == .tab }
+}
+
+private extension DocumentRange {
+    func isInside(_ other: DocumentRange) -> Bool { location >= other.location && end <= other.end }
+}

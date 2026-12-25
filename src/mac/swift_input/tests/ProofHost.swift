@@ -71,8 +71,8 @@ final class ProofHost: ExecutorHost {
     }
 
     func configure(client: AnyObject, capabilities: FieldCapabilities, mode: InputMode,
-                   current: () -> Bool) -> InputSettings? {
-        current() ? rig.preparedSettings : nil
+                   current: () -> Bool) -> SettingsReading {
+        current() ? rig.preparedSettings.map(SettingsReading.read) ?? .unread : .refused
     }
 
     func prepareConverter() -> Bool { true }

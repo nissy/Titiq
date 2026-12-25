@@ -83,7 +83,7 @@ extension Core {
 
     // A field that cannot show the mode leaves it for one that can.
     private var showsMode: Bool { capabilities.contains(.displayModeSwitch) }
-    var modeUnshown: Bool { showsMode && modes.unshown }
+    var modeUnshown: Bool { showsMode && modes.unshown && !settingsUnread }
 
     func showMode(_ frame: InputContext, then next: FollowUp = .afterMode) -> Step {
         guard showsMode else { return advance(frame, next) }

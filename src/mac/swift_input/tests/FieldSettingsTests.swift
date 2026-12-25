@@ -59,7 +59,7 @@ struct FieldSettingsTests {
         let failure = HostAdapter.prepare(NSObject(), token: token, current: { rig.core.isCurrent(token) },
                                           suppressSuggestion: { false }, configure: { _ in
             Issue.record("An unidentified field was treated as a restricted one")
-            return rig.preparedSettings
+            return .unread
         })
         guard case .completed(_, .prepared(false, _, _)) = failure, case .idle = rig.step(failure) else {
             throw CoreRig.Failure.unexpectedCommand
@@ -72,6 +72,21 @@ struct FieldSettingsTests {
         #expect(rig.writes.isEmpty)
         #expect(rig.document.text == "前i後")
         #expect(rig.document.mark == nil)
+    }
+
+    // Only a converter that did not answer leaves the field usable: one that
+    // was not bound is not prepared at all (#478).
+    @Test func anUnboundFieldIsNotPrepared() throws {
+        let rig = try CoreRig()
+        let token = Token(owner: rig.owner, operation: OperationID(1), edit: nil)
+        for refused in [false, true] {
+            let outcome = HostAdapter.prepare(rig.client(rig.document), token: token, current: { true },
+                                              suppressSuggestion: { false },
+                                              configure: { _ in refused ? .refused : .unread })
+            guard case .completed(_, .prepared(let succeeded, _, let settings)) = outcome
+            else { Issue.record("\(outcome)"); return }
+            #expect(succeeded == !refused && (settings?.isUnread ?? false) == !refused)
+        }
     }
 
     @Test func onlyTheDictionaryToolsSuppressLiveConversion() {

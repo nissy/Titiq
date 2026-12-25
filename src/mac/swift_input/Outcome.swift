@@ -7,10 +7,20 @@ import TitiqSplitMark
 // preparation, another host call, a request to the server or a write.
 enum Outcome: Sendable {
     case prepared(succeeded: Bool, capabilities: FieldCapabilities = [.selectedRange, .surroundingText],
-                  settings: InputSettings? = nil)
+                  settings: SettingsReading? = nil)
     case host(HostAnswer)
     case server(RequestID, ServerAnswer)
     case wrote(WriteOrdinal, WriteOutcome)
+}
+
+// The converter's settings, as the field asked for them. unread: the converter
+// did not answer, which says nothing of the field (#478). refused: the field
+// was not bound, or is not current any more.
+enum SettingsReading: Sendable {
+    case read(InputSettings), unread, refused
+
+    var isUnread: Bool { if case .unread = self { true } else { false } }
+    var value: InputSettings? { if case .read(let settings) = self { settings } else { nil } }
 }
 
 enum HostAnswer: Sendable {

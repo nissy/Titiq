@@ -35,14 +35,15 @@ struct HostAdapter {
 
     static func prepare(_ client: AnyObject, token: Token, current: () -> Bool,
                         suppressSuggestion: () -> Bool,
-                        configure: (FieldCapabilities) -> InputSettings?) -> Event.Kind {
+                        configure: (FieldCapabilities) -> SettingsReading) -> Event.Kind {
         guard var caps = capabilities(client, current: current) else {
             return .completed(token, .prepared(succeeded: false))
         }
         if suppressSuggestion() { caps.insert(.suppressSuggestion) }
-        guard current(), let settings = configure(caps), current() else {
-            return .completed(token, .prepared(succeeded: false))
-        }
+        guard current() else { return .completed(token, .prepared(succeeded: false)) }
+        let settings = configure(caps)
+        if case .refused = settings { return .completed(token, .prepared(succeeded: false)) }
+        guard current() else { return .completed(token, .prepared(succeeded: false)) }
         return .completed(token, .prepared(succeeded: true, capabilities: caps, settings: settings))
     }
 

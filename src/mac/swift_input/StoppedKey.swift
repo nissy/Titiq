@@ -114,6 +114,12 @@ extension InputContext {
 extension HostAdapter {
     // What recovery does with an interrupted mark, and at the last key for it.
     func recover(_ query: RecoveryQuery, client: AnyObject, current: () -> Bool) -> RecoveryResult {
+        let result = settle(query, client: client, current: current)
+        if query.namedOnly, case .commit(_, nil, _, _) = result { return .unresolved }
+        return result
+    }
+
+    private func settle(_ query: RecoveryQuery, client: AnyObject, current: () -> Bool) -> RecoveryResult {
         func valid() -> Bool { current() && protection == query.protection }
         let result = resolve(query, client: client, current: current)
         guard query.last, valid() else { return result }
