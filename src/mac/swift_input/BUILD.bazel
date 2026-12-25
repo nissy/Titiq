@@ -474,6 +474,7 @@ swift_test(
         "tests/SplitFixtures.swift",
         "tests/SplitReentryTests.swift",
         "tests/SplitTypingTests.swift",
+        "tests/TextAfterMarkTests.swift",
         "tests/ToolAndDisplayTests.swift",
         "tests/TransitionTests.swift",
         "tests/UnconfirmedWriteTests.swift",

@@ -203,7 +203,7 @@ final class SlowField {
         doc.selection = (caret.lowerBound + count)..<(caret.upperBound + count)
         // As measured, it reports the mark where it was, and the caret itself.
         (doc.reportedMark, doc.reportedSelection) = (report, nil)
-        doc.readable = false
+        doc.reportedText = doc.textWithoutMark
     }
 
     @discardableResult
@@ -274,6 +274,8 @@ final class SlowField {
     }
 
     func submit() throws { try rig.notify(.submit(rig.owner)) }
+
+    func leaveAndComeBack() throws { try model?.leaveAndComeBack() }
 
     enum Trouble: CaseIterable, Sendable { case silent, ended }
 

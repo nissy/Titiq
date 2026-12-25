@@ -8,7 +8,7 @@ extension Executor {
         guard let hold = heldNow, hold.meetsKey else {
             // Nothing is sent in a field whose settings are unread.
             guard core.settingsUnread, case .key = request.kind else { return nil }
-            return holdUnanswered(request) ?? .unsent(.failure)
+            return holdUnanswered(request, sender, adapter) ?? .unsent(.failure)
         }
         switch request.kind {
         case .key: return answerKey(hold, request, sender, adapter)
@@ -19,10 +19,20 @@ extension Executor {
     }
 
     // A letter was sent and got no answer.
-    func holdUnanswered(_ request: Request) -> Reply? {
+    func holdUnanswered(_ request: Request, _ sender: AnyObject, _ adapter: HostAdapter) -> Reply? {
         guard case .key = request.kind, let typing, typing.kind.isLetter, typing.isLetter, core.unsent == nil,
               core.showsUnsent, let hold = begin(typing) else { return nil }
         hold.context = request.context
+        return first(hold, sender, adapter)
+    }
+
+    // They are to be shown with no mark there yet. A field that answers its
+    // text without the mark may answer these very letters for it, but only if
+    // the first of them stands after the caret now.
+    private func first(_ hold: Hold<Host.Key>, _ sender: AnyObject, _ adapter: HostAdapter) -> Reply {
+        let letter = String(hold.text.prefix(1))
+        hold.followedBySame = (core.facts.documentLength ?? 0) == 0
+            && core.facts.selection.map { adapter.reads(letter, at: $0.end, sender) } ?? true
         return .letters(hold)
     }
 
@@ -41,7 +51,7 @@ extension Executor {
                 return hold.strokes.count > 1 ? commit(hold) : .unused
             }
             if hold.context == nil { hold.context = request.context }
-            return .letters(hold)
+            return first(hold, sender, adapter)
         }
         if let reply = replay(hold, request, sender, adapter, typed: true) { return reply }
         return core.phase.mark?.text == hold.text ? .waiting : .letters(hold)
@@ -59,9 +69,11 @@ extension Executor {
                       _ adapter: HostAdapter) -> Reply {
         guard let mark = core.phase.mark else {
             // Their first mark, or no field for one: there is none to look at.
-            return core.showsUnsent ? .letters(hold) : commit(hold)
+            return core.showsUnsent ? first(hold, sender, adapter) : commit(hold)
         }
-        let place = adapter.place(of: mark, client: sender) { self.goesOn(hold, request, sender) }
+        let place = adapter.place(of: mark, sameAfter: hold.followedBySame, client: sender) {
+            self.goesOn(hold, request, sender)
+        }
         guard place != .changed else { return changed() }
         if place == .same, let reply = replay(hold, request, sender, adapter, typed: false) { return reply }
         guard core.unsent === hold else { return .waiting }
@@ -96,7 +108,9 @@ extension Executor {
         func valid() -> Bool { goesOn(hold, request, sender) }
         guard let mark = core.phase.mark else { return nil }
         // Before anything is sent, and again before it is written.
-        func stands() -> HostAdapter.HeldPlace { adapter.place(of: mark, client: sender, current: valid) }
+        func stands() -> HostAdapter.HeldPlace {
+            adapter.place(of: mark, sameAfter: hold.followedBySame, client: sender, current: valid)
+        }
         let before = stands()
         guard before.mayChange(typed: typed) else { return before == .changed ? changed() : nil }
         guard valid(), converter().connect(), readSettings(hold) else { return nil }
@@ -212,8 +226,16 @@ extension HostAdapter {
         func mayChange(typed: Bool) -> Bool { self == .same || (typed && self == .unread) }
     }
 
-    // Whether the mark of the letters is still the one written.
-    func place(of mark: Mark, client: AnyObject, current: () -> Bool) -> HeldPlace {
+    func reads(_ text: String, at location: Int, _ client: AnyObject) -> Bool {
+        func normal() -> Bool { protection == .normal }
+        guard capabilities.contains(.surroundingText), normal(),
+              let range = DocumentRange(location: location, length: text.utf16.count) else { return false }
+        return Self.readText(client, range: range, stable: normal).string == text
+    }
+
+    // Whether the mark of the letters is still the one written. sameAfter: what
+    // reads as they do may stand after them, where the length is hidden.
+    func place(of mark: Mark, sameAfter: Bool, client: AnyObject, current: () -> Bool) -> HeldPlace {
         func valid() -> Bool { current() && protection == .normal }
         guard valid() else { return .later }
         // Nothing such a field reports is compared. Core goes on with the mark
@@ -228,10 +250,9 @@ extension HostAdapter {
         }
         guard Self.selected(client) == mark.expectedSelection.map(ObservedRange.value), valid() else { return .later }
         guard capabilities.contains(.surroundingText) else { return .unread }
-        switch Self.readText(client, range: range, stable: valid) {
-        case .text(let text): return text.utf16.elementsEqual(mark.text.utf16) ? .same : .changed
-        case .unreadable: return valid() ? .unread : .later
-        case .contradicted: return .changed
-        }
+        let read = Self.readMark(client, range: range, text: mark.text, stable: valid)
+        if read == .unreadable { return valid() ? .unread : .later }
+        guard let text = read.string, text.utf16.elementsEqual(mark.text.utf16) else { return .changed }
+        return sameAfter && Self.hidesLength(client) ? .unread : .same
     }
 }

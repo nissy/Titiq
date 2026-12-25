@@ -134,7 +134,7 @@ extension HostAdapter {
         guard readsCaret, normal(), case .value(let span) = report,
               case .value(let caret) = Self.selected(client), normal() else { return .unclear }
         let read = capabilities.contains(.surroundingText)
-            ? Self.readText(client, range: span, stable: normal).string : nil
+            ? Self.readMark(client, range: span, text: mark.text, stable: normal).string : nil
         if let read {
             // Over a mark that begins with the same letter it may read the same.
             let stands = read == mark.text && (!read.hasPrefix(text)

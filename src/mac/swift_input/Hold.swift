@@ -78,6 +78,8 @@ final class Hold<Key>: Held {
     let began: UInt64
     // Of the first letter, with the text before it.
     var context: RequestContext?
+    // The same letter stood after the caret before they were shown (first).
+    var followedBySame = false
     // How many the converter had since its last reset, with its last answer.
     private(set) var sent = 0
     private(set) var answer: Reply?

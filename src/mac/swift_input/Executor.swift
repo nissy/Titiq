@@ -354,9 +354,9 @@ final class Executor<Host: ExecutorHost> {
             return .completed(token, .server(request.id, answer))
         }
         guard var reply = ask(actual, key) else { return cancelled }
-        if !reply.succeeded { reply = holdUnanswered(actual) ?? reply } else if case .key = actual.kind {
-            overflowed = false
-        }
+        if !reply.succeeded {
+            reply = holdUnanswered(actual, sender, adapter) ?? reply
+        } else if case .key = actual.kind { overflowed = false }
         let verified = sameTypingTarget(context)
         let answer = ServerAnswer.replied(reply, protection: adapter.protection, targetValid: verified)
         return .completed(token, .server(request.id, answer))

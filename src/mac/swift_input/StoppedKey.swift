@@ -162,13 +162,15 @@ extension HostAdapter {
             return .commit(text, replacing: nil, held: nil, observed: .normal(mark: report, selection: .forbidden))
         }
         let selection = Self.selected(client)
-        let read = Self.readText(client, range: range, text: old.text, knownLength: old.knownLength,
+        let read = Self.readMark(client, range: range, text: old.text, knownLength: old.knownLength,
                                  stable: { current() && Self.selected(client) == selection && current() })
+        let named = Self.names(old, client)
         guard current(), read != .contradicted, read.string.map({ $0.utf16.elementsEqual(old.text.utf16) }) ?? true,
               old.stands(at: range, reported: shown, selection: selection, answered: read.string != nil)
         else { return nil }
         let held = HeldText(range: range, text: old.text, knownLength: old.knownLength, withheld: read == .unreadable)
-        return .commit(text, replacing: range, held: held, observed: .normal(mark: report, selection: selection))
+        return .commit(text, replacing: named ? range : nil, held: held,
+                       observed: .normal(mark: report, selection: selection))
     }
 }
 

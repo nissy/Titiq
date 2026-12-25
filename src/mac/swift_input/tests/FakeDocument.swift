@@ -61,6 +61,10 @@ final class FakeDocument {
     }
 
     var text: String { String(decoding: units, as: UTF16.self) }
+    var textWithoutMark: String {
+        String(decoding: units[..<(mark?.lowerBound ?? units.count)] + units[(mark?.upperBound ?? units.count)...],
+               as: UTF16.self)
+    }
     var markedText: String? { mark.map { String(decoding: units[$0], as: UTF16.self) } }
 
     private func range(_ span: Range<Int>) -> DocumentRange? {

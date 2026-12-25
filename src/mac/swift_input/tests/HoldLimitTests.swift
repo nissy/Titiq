@@ -166,7 +166,10 @@ struct HeldFieldTests {
         #expect(field.text == text && field.rig.writes.isEmpty, "\(field.text)")
         try field.type("ha")
         // A caret that only moved is taken for an old answer, as with any mark.
-        #expect(change == .moved ? field.text == "xきょうは" : !field.text.contains("きょう"), "\(field.text)")
+        // Safari answers the length 0, as Chrome does for what stands after
+        // the mark: another text of the same length cannot be told from that.
+        let goesOn = change == .moved || (change == .otherText && app == .safari)
+        #expect(goesOn ? field.text == "xきょうは" : !field.text.contains("きょう"), "\(field.text)")
     }
 
     // Chrome answers the caret before its first write once more.

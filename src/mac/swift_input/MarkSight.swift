@@ -131,7 +131,7 @@ extension HostAdapter {
             return mark.left && mark.agrees(span, selection: selection) ? .selected : .nothing
         }
         func stable() -> Bool { current() && protection == .normal && Self.selected(client) == selected && current() }
-        let read = Self.readText(client, range: span, text: mark.text, knownLength: mark.knownLength, stable: stable)
+        let read = Self.readMark(client, range: span, text: mark.text, knownLength: mark.knownLength, stable: stable)
         guard stable(), Self.mark(in: client) == report, current(), protection == .normal else { return .nothing }
         if let text = read.string, text.utf16.elementsEqual(mark.text.utf16) {
             return unlocated ? .located(SeenPlace(span, of: mark)) : .nothing
