@@ -409,6 +409,19 @@ std::string ReadingOfConversion(const engine::ConversionForCheck& conversion) {
   return reading;
 }
 
+ZenzVerifyFixer::Readings ZenzReadingsOf(
+    const engine::ConversionForCheck& conversion) {
+  ZenzVerifyFixer::Readings readings;
+  readings.reserve(conversion.segments.size());
+  for (const engine::ConversionForCheck::Segment& segment :
+       conversion.segments) {
+    readings.push_back({segment.key, segment.value,
+                        segment.reading.empty() ? segment.key.size()
+                                                : segment.reading.size()});
+  }
+  return readings;
+}
+
 // The character ranges of Mozc's conversion that Zenz's check must leave as
 // they are: the user's words, and the system dictionary's proper nouns that
 // ShouldProtectSelectedSystemProperNoun() keeps.
@@ -4918,9 +4931,52 @@ void Session::PendingZenzLiveCorrection::BeginVerification(
     engine::ConversionForCheck&& conversion) {
   ZenzProtectedRanges ranges = ZenzVerifyProtectedRanges(conversion);
   user_word_places = ZenzVerifyProtectedWords(conversion, ranges);
+  user_words = conversion.user_ranges.size();
   sentence_segments.emplace_back(conversion.value, ZenzSegmentsOf(conversion));
   verify_fixer.emplace(mozc_value, confidence_margin, std::move(ranges));
+  verify_fixer->SupplyReadings(ZenzReadingsOf(conversion));
   SaveChoices(std::move(conversion));
+}
+
+bool Session::PendingZenzLiveCorrection::KeepsProtectedWords(
+    const engine::ConversionForCheck& fix,
+    const KatakanaWords& katakana_words) const {
+  const auto kept =
+      ZenzVerifyProtectedWords(fix, ZenzVerifyProtectedRanges(fix));
+  for (size_t i = 0; i < user_word_places.size(); ++i) {
+    const auto& word = user_word_places[i];
+    if (word.first.has_value() &&
+        std::find(kept.begin(), kept.end(), word) == kept.end() &&
+        !IsPieceOfKatakanaWord(i, fix.value, katakana_words)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool Session::PendingZenzLiveCorrection::IsPieceOfKatakanaWord(
+    size_t index, absl::string_view fixed,
+    const KatakanaWords& katakana_words) const {
+  // Only a name of the system dictionary, written in katakana as the word is
+  // (so its surface is as long as its reading). Never the user's own words.
+  if (index < user_words) return false;
+  const auto& [place, surface] = user_word_places[index];
+  if (!place.has_value() || !Util::IsScriptType(surface, Util::KATAKANA)) {
+    return false;
+  }
+  const size_t begin = *place;
+  const size_t end = begin + surface.size();
+  return std::any_of(
+      katakana_words.begin(), katakana_words.end(), [&](const auto& word) {
+        // A later fix may have written the word another way again.
+        return begin < word.second && word.first < end &&
+               (begin != word.first || end != word.second) &&
+               word.second <= key.size() &&
+               absl::StrContains(
+                   fixed,
+                   japanese::HiraganaToKatakana(absl::string_view(key).substr(
+                       word.first, word.second - word.first)));
+      });
 }
 
 void Session::PendingZenzLiveCorrection::SaveChoices(
@@ -5701,6 +5757,7 @@ bool Session::FinishZenzVerifyOnSpace(commands::Command* command,
   std::optional<ZenzRejectionCandidate> turn_down;
   if (!constraint.prefix.empty() && check.verify_fixer &&
       !check.sentence_segments.empty()) {
+    constraint.katakana_words = check.verify_fixer->katakana_words();
     const std::string& fixed = check.verify_fixer->sentence();
     for (const auto& [sentence, segments] : check.sentence_segments) {
       if (sentence == fixed) {
@@ -5868,6 +5925,7 @@ bool Session::ValidateFocusCandidate(const std::string& baseline,
   auto& fixer = *check.verify_fixer;
   SurfacePrefixConstraint constraint;
   constraint.prefix = fixer.FocusWinner();
+  constraint.katakana_words = fixer.katakana_words();
   constraint.purpose = SurfacePrefixConstraint::Purpose::kCheckSuggestion;
   constraint.keep_kanji_words = check.keep_kanji_words;
   constraint.reviewed_value = baseline;
@@ -5926,13 +5984,16 @@ void Session::CheckZenzSuggestion(PendingZenzLiveCorrection& check) {
   ZenzVerifyFixer::ConversionResult result;
   if (converted && outcome == SurfacePrefixOutcome::kApplied) {
     // Romanization is never a user rejection.
-    if (check.WouldRomanizeJapanese(*converted)) {
+    if (check.WouldRomanizeJapanese(*converted) ||
+        (constraint.proposes_katakana_word &&
+         !check.KeepsProtectedWords(*converted, constraint.katakana_words))) {
       result.kept_word = true;
     } else if (TakeZenzFixUnlessTurnedDown(fixer.sentence(), *converted,
                                            &check)) {
       result.applied = true;
       result.value = converted->value;
       result.protected_ranges = ZenzVerifyProtectedRanges(*converted);
+      result.readings = ZenzReadingsOf(*converted);
       check.SaveChoices(std::move(*converted));
     }
   } else {
@@ -6059,6 +6120,7 @@ std::optional<std::string> Session::CheckZenzFix(
     }
     SurfacePrefixConstraint constraint;
     constraint.prefix = std::string(prefix);
+    constraint.katakana_words = check.verify_fixer->katakana_words();
     constraint.keep_kanji_words = check.keep_kanji_words;
     SurfacePrefixOutcome outcome = SurfacePrefixOutcome::kNotAsked;
     const std::optional<engine::ConversionForCheck> fix =
@@ -6071,13 +6133,8 @@ std::optional<std::string> Session::CheckZenzFix(
         fix->value != fixed) {
       return "zenz_verify_user_word_changed";
     }
-    const auto kept =
-        ZenzVerifyProtectedWords(*fix, ZenzVerifyProtectedRanges(*fix));
-    for (const auto& word : check.user_word_places) {
-      if (word.first.has_value() &&
-          std::find(kept.begin(), kept.end(), word) == kept.end()) {
-        return "zenz_verify_user_word_changed";
-      }
+    if (!check.KeepsProtectedWords(*fix, constraint.katakana_words)) {
+      return "zenz_verify_user_word_changed";
     }
   }
   // Every typing/spelling correction shown keeps its surface in place.
@@ -6127,6 +6184,9 @@ bool Session::ShowZenzLiveFix(std::string zenz_value,
       symbol_style_source, check.mozc_value, check.key);
   shown.value = zenz_value;
   shown.replay = check.replay;
+  if (check.verify_fixer) {
+    shown.katakana_words = check.verify_fixer->katakana_words();
+  }
   shown.mozc.value = check.mozc_value;
   // The words of Zenz's text, from the conversion that made it.
   const std::vector<engine::ZenzSegment>* zenz_segments = nullptr;
@@ -7174,6 +7234,7 @@ bool Session::PromoteVisibleZenzFixToConversion() {
   }
   SurfacePrefixConstraint constraint;
   constraint.prefix = fix->value;
+  constraint.katakana_words = fix->katakana_words;
   auto preferences = LiveConversionPreferences();
   preferences.checked_plan = fix->replay;
   SurfacePrefixOutcome outcome = SurfacePrefixOutcome::kNotAsked;
