@@ -55,6 +55,9 @@ struct KeyAgeTests {
             let text = field.text
             #expect(text.hasPrefix("x" + letter + back) && text.hasSuffix(tail), "\(text)")
             #expect(text.utf16.count <= ("x" + letter + back + tail).utf16.count + 2, "\(text)")
+            // Chrome tells that the mark is as it was, and the word goes on. One
+            // of a single letter may end there.
+            #expect(app == .textEdit || shown.count == 1 || field.commits == 0, "\(text)")
         }
     }
 
@@ -189,6 +192,29 @@ struct KeyAgeTests {
         try field.press(.return)
         let text = field.text
         #expect(HoldOwnerTests.count("u", in: text) == 2 && HoldOwnerTests.count("i", in: text) == 1, "\(text)")
+    }
+
+    // Also with no mark. The late key is the application's, and not kept too.
+    @Test(arguments: [App.textEdit, .chrome])
+    func aLateKeyIsNotKeptWithWhatIsNotShown(app: App) throws {
+        var met = 0
+        for step in [0.2, 0.4, 0.6, 1] {
+            let field = try SlowField.troubled(app, .ended, 1000)
+            field.rig.slowness = UInt64(step * Double(second))
+            field.rig.duringObservation = { _ in try field.press(.character, "a") }
+            try field.press(.character, "k")
+            field.rig.slowness = 0
+            guard field.marked == nil, field.rig.core.unsent?.hasUnseen == true else { continue }
+            met += 1
+            let sent = field.now
+            try field.busy(4)
+            try field.press(.character, "o", sent: sent)
+            try field.wait(1)
+            try field.press(.return)
+            let text = field.text
+            #expect(HoldOwnerTests.count("o", in: text) == 1 && HoldOwnerTests.count("a", in: text) == 1, "\(text)")
+        }
+        #expect(met > 0)
     }
 
     // A click or Cmd ends them too when it cannot be told whether the mark is

@@ -172,6 +172,41 @@ struct HeldContentTests {
         #expect(field.ended.received.count == received && field.text == "xkyou")
     }
 
+    // It begins while the timer looks at the mark, whichever look that is. An
+    // answer the converter gave before may still be written, as with any word.
+    @Test(arguments: [App.textEdit, .safari])
+    func protectionInTheMiddleOfALookReadsNoMore(app: App) throws {
+        for look in 1...5 {
+            let field = try SlowField.held(app, "kyou", 2)
+            field.pass(3)
+            var looks = 0, received = 0
+            field.rig.markQueryRaises = {
+                looks += 1
+                if looks == look {
+                    field.doc.secure = true
+                    received = field.ended.received.count
+                }
+                return false
+            }
+            try field.wait(0.3)
+            #expect(field.doc.secure && field.doc.protectedReads == 0, "\(look) \(field.text)")
+            #expect(field.ended.received.count == received, "\(look) \(field.text)")
+        }
+    }
+
+    // A key that comes under protection ends them: what is shown stays once,
+    // and the converter has nothing of it.
+    @Test(arguments: [App.textEdit, .safari],
+          [KeyKind.character, .space, .return, .kana, .eisu, .arrow, .delete])
+    func aKeyUnderProtectionEndsThem(app: App, key: KeyKind) throws {
+        let field = try SlowField.held(app, "kyou", 1000)
+        field.ended.clearLog()
+        field.doc.secure = true
+        try field.press(key, key == .character ? "a" : key == .space ? " " : "")
+        #expect(field.rig.core.unsent == nil && field.ended.received.isEmpty && field.doc.protectedReads == 0)
+        #expect(field.marked == nil && HoldOwnerTests.count("kyo", in: field.text) == 1, "\(field.text)")
+    }
+
     // In Kana input the key K shows what it types.
     @Test(arguments: App.allCases)
     func kanaInputShowsKana(app: App) throws {
