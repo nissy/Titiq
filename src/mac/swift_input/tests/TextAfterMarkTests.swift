@@ -228,6 +228,38 @@ struct TextAfterMarkTests {
         }
     }
 
+    // The page takes the mark as its text and says nothing, before the timer
+    // looks. With no letter to show nothing is written; one that came meanwhile
+    // is written as its own key would write it, and only once.
+    @Test(arguments: [false, true])
+    func aLookWritesOnlyForALetter(comes: Bool) throws {
+        for (head, tail) in Self.heads.flatMap({ head in (Self.tails + [""]).map { (head, $0) } }) {
+            func taken() throws -> SlowField {
+                let field = try SlowField(.chrome, text: head, tail: tail)
+                field.silent(1000)
+                try field.type("k")
+                return field
+            }
+            func take(_ field: SlowField) {
+                let report = field.doc.underline
+                field.doc.mark = nil
+                field.doc.reportedMark = report
+            }
+            let field = try taken()
+            field.rig.clearLog()
+            field.rig.duringObservation = { [unowned field] _ in
+                if comes { try field.press(.character, "y") }
+                take(field)
+            }
+            try field.wait(3)
+            #expect(field.rig.writes.count == (comes ? 1 : 0), "\(field.text)")
+            let other = try taken()
+            take(other)
+            if comes { try other.press(.character, "y") }
+            #expect(field.text == other.text, "\(field.text) \(other.text)")
+        }
+    }
+
     // The page takes the letters as its text, and only then the copy has them:
     // a field that withheld the mark once is not believed later.
     @Test(arguments: ["", "。", "x"])
