@@ -10,6 +10,7 @@
 #include <optional>
 
 #include "absl/base/thread_annotations.h"
+#include "absl/functional/function_ref.h"
 #include "absl/synchronization/mutex.h"
 #include "absl/time/time.h"
 #include "ipc/ipc.h"
@@ -69,6 +70,11 @@ class RendererProcess {
 class RendererLink {
  public:
   using FieldId = uint64_t;
+
+  // The one link of this process, made with `create` on the first call. When
+  // the process exits, a start asked for by then is still requested.
+  static std::shared_ptr<RendererLink> ForThisProcess(
+      absl::FunctionRef<std::unique_ptr<RendererProcess>()> create);
 
   explicit RendererLink(std::unique_ptr<RendererProcess> process);
   RendererLink(const RendererLink&) = delete;

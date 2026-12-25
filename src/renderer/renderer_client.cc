@@ -33,10 +33,8 @@
 #include <string>
 #include <utility>
 
-#include "absl/base/no_destructor.h"
 #include "absl/base/nullability.h"
 #include "absl/strings/str_cat.h"
-#include "absl/time/time.h"
 #include "base/system_util.h"
 #include "protocol/renderer_command.pb.h"
 #include "renderer/renderer_link.h"
@@ -56,19 +54,6 @@ std::string ServiceName() {
   }
   return name;
 }
-
-// The start is requested on another thread. A process that ends right after
-// Activate(), such as the prelauncher, must not take the request with it.
-class RequestAtExit {
- public:
-  explicit RequestAtExit(RendererLink& link) : link_(link) {}
-  RequestAtExit(const RequestAtExit&) = delete;
-  RequestAtExit& operator=(const RequestAtExit&) = delete;
-  ~RequestAtExit() { link_.WaitForRequest(absl::Seconds(5)); }
-
- private:
-  RendererLink& link_;
-};
 
 }  // namespace
 
@@ -103,13 +88,8 @@ bool RendererClient::ExecCommand(const commands::RendererCommand& command) {
 }
 
 std::unique_ptr<RendererClient> RendererClient::Create() {
-  // Lives until the process ends, so that a field that closes never waits for
-  // the watch.
-  static const absl::NoDestructor<std::shared_ptr<RendererLink>> link(
-      std::make_shared<RendererLink>(
-          std::make_unique<SystemRendererProcess>(ServiceName())));
-  static const RequestAtExit at_exit(**link);
-  return CreateForTesting(*link);
+  return CreateForTesting(RendererLink::ForThisProcess(
+      [] { return std::make_unique<SystemRendererProcess>(ServiceName()); }));
 }
 
 std::unique_ptr<RendererClient> RendererClient::CreateForTesting(

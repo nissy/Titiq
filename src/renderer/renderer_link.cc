@@ -8,6 +8,8 @@
 #include <optional>
 #include <utility>
 
+#include "absl/base/no_destructor.h"
+#include "absl/functional/function_ref.h"
 #include "absl/log/log.h"
 #include "absl/synchronization/mutex.h"
 #include "absl/time/time.h"
@@ -46,7 +48,29 @@ RendererCommand TypeOnly(RendererCommand::CommandType type) {
   return command;
 }
 
+// The start is requested on another thread. A process that ends right after
+// Activate(), such as the prelauncher, must not take the request with it.
+class RequestAtExit {
+ public:
+  explicit RequestAtExit(RendererLink& link) : link_(link) {}
+  RequestAtExit(const RequestAtExit&) = delete;
+  RequestAtExit& operator=(const RequestAtExit&) = delete;
+  ~RequestAtExit() { link_.WaitForRequest(absl::Seconds(5)); }
+
+ private:
+  RendererLink& link_;
+};
+
 }  // namespace
+
+std::shared_ptr<RendererLink> RendererLink::ForThisProcess(
+    absl::FunctionRef<std::unique_ptr<RendererProcess>()> create) {
+  // Never destroyed, so that a field that closes never waits for the watch.
+  static const absl::NoDestructor<std::shared_ptr<RendererLink>> link(
+      std::make_shared<RendererLink>(create()));
+  static const RequestAtExit at_exit(**link);
+  return *link;
+}
 
 RendererLink::RendererLink(std::unique_ptr<RendererProcess> process)
     : process_(std::move(process)) {}
@@ -373,7 +397,14 @@ RendererLink::Next RendererLink::WaitForProcess() {
     asked_ = false;
     if (!WantsHide()) return EndWatch();
   }
-  if (!asked_ && !want_.has_value()) return EndWatch();
+  if (!asked_) {
+    if (!want_.has_value()) return EndWatch();
+    if (!WantsHide() && MayRequest()) {
+      // The field that wants this display could not tell that nothing runs.
+      request_due_ = true;
+      return Next::kRequest;
+    }
+  }
   if (!Passed(absent_since_, kAbsenceLimit)) return Next::kWait;
   if (asked_) {
     request_open_ = false;

@@ -396,7 +396,7 @@ The Swift controller keeps three facts apart (#238):
    the latest command is kept. The renderer is ready when it answers a `NOOP`,
    not when a process or the shared event exists (#487, #488). The input asks
    launchd at most once for each command, and never requests a start itself.
-5. A renderer that ended is requested again by the next display, never without
+5. A renderer that ended is requested again for the next display, never without
    one. Requests are at least 30 seconds apart, and 5 minutes after five
    failures in a row. The interval is the same for every field, and requests
    never stop for good. Time during sleep does not count. Text input and
@@ -404,17 +404,21 @@ The Swift controller keeps three facts apart (#238):
 
 | The renderer | Window and hide | Start and interval | Test in `RendererClientTest` |
 | --- | --- | --- | --- |
-| No process is running | The window has gone. A display that got no answer may still arrive, so its hide is kept. | The next display requests a start. | `RequestedAtOnceAfterALongRun`, `HideFollowsADisplayThatWasStillArriving` |
+| No process is running | The window has gone. A display that got no answer may still arrive, so its hide is kept for 30 seconds, and the next hide after that starts over. | A display requests a start. | `RequestedAtOnceAfterALongRun`, `HideFollowsADisplayThatWasStillArriving`, `HideFollowsALostDisplayAfterTheWatchEnded` |
+| launchd refuses the request | The display is dropped. A hide is kept as above. | A failure. | `KeepsTryingLessOftenAfterFailures` |
+| It was requested, but no process appears | The latest command is kept for 30 seconds since the request. | A failure after that. | `ProcessMayAppearLater`, `RequestsAgainWhenTheProcessNeverAppears` |
+| launchd does not say whether one is running | The latest command is kept for 30 seconds. | None is requested, and nothing is counted. If launchd then says that none is running, a display that is still wanted requests the start. | `SilentLaunchdIsNotAFailure`, `DisplayIsNotLostWhenLaunchdAnswersLate` |
 | Another process than the one that answered is running | It may have drawn the display, so the hide is sent once it answers. | None is requested. | `DisplayDrawnByALaterProcessIsHidden` |
-| It ends before it receives | Nothing is sent before its file names the process, or 2 seconds have passed. The renderer writes the file after its windows are ready, just before it receives. | A failure, once for each request. | `CrashAtStartLeavesNothingInTheMailbox`, `EarlyDeathCountsOnceAsAFailure` |
+| It ends before it receives | Nothing is sent before its file names the process, or 2 seconds have passed. The renderer writes the file late in its start. Only reading the settings and starting to receive come after it. | A failure, once for each request. | `CrashAtStartLeavesNothingInTheMailbox`, `EarlyDeathCountsOnceAsAFailure` |
 | An old version from before an update | The latest command waits for the new one. | It is ended, and the new one is requested without an interval. | `OldRendererIsReplacedOnceItHasEnded` |
 | The version we requested is old as well | The display is dropped. | It is ended. A failure, so the interval applies, and nothing happens until the next display. | `InstalledOldRendererIsNotReplacedOnItsOwn` |
 | An old version that does not end within 30 seconds | No candidates. The latest command is kept until it ends. | A failure. It is ended again after the interval. | `OldRendererThatDoesNotEndIsEndedAgain` |
 | It is frozen | The latest command is kept as long as the process runs. After 30 seconds it is tried every 5 seconds. | Neither ended nor counted. | `HideWaitsAsLongAsTheRendererIsFrozen` |
 
-A renderer that takes more than 2 seconds to fail before it writes its file
-is sent a `NOOP` that it never receives. Whether launchd then starts it again
-by itself is not measured yet.
+Two cases can leave a `NOOP` that the renderer never receives: it takes more
+than 2 seconds to fail without writing its file, or it fails between writing
+the file and receiving. Whether launchd then starts it again by itself, more
+often than the interval, is not measured yet.
 
 | Pointer operation | Expected behavior | Renderer or receiver test |
 | --- | --- | --- |

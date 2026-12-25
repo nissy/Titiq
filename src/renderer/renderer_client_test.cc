@@ -6,8 +6,10 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <deque>
 #include <functional>
+#include <iostream>
 #include <memory>
 #include <optional>
 #include <string>
@@ -167,6 +169,13 @@ class World {
     answers_requests_ = answers;
   }
 
+  // While true, a watch that starts sees nothing yet, so the input comes first.
+  // Nothing may wait for the watches meanwhile.
+  void HoldWatches(bool hold) {
+    absl::MutexLock lock(mutex_);
+    watches_may_look_ = !hold;
+  }
+
   // Only the wall clock moves, as when the system sleeps.
   void MoveWallClock(absl::Duration duration) {
     absl::MutexLock lock(mutex_);
@@ -197,7 +206,11 @@ class World {
 
   Seen Look() {
     absl::MutexLock lock(mutex_);
-    if (IsInput()) ++input_looks;
+    if (IsInput()) {
+      ++input_looks;
+    } else {
+      mutex_.Await(absl::Condition(&watches_may_look_));
+    }
     if (launchd_silent) return {Seen::kUnknown};
     const Seen seen =
         pid_ ? Seen{Seen::kRunning, pid_} : Seen{Seen::kNotRunning};
@@ -401,6 +414,7 @@ class World {
   uint32_t last_pid_ = 100;
   bool receiving_ = false;
   bool answers_requests_ = true;
+  bool watches_may_look_ = true;
   bool die_on_display_ = false;
   bool replace_on_send_ = false;
   std::deque<RendererCommand> mailbox_;
@@ -751,9 +765,11 @@ TEST_F(RendererClientTest, SleepDoesNotGiveUpAHide) {
   auto field = NewField();
   Connect(*field);
   world_.DieOnNextDisplay();
+  world_.HoldWatches(true);
   field->ExecCommand(Show("1"));
   EXPECT_FALSE(field->ExecCommand(Hide()));
   Close(std::move(field));
+  world_.HoldWatches(false);
   world_.MoveWallClock(absl::Hours(8));
   Wait(absl::Seconds(2));
   EXPECT_EQ(world_.watches(), 1);
@@ -820,6 +836,29 @@ TEST_F(RendererClientTest, ProcessThatEndsAfterActivateWaitsForTheRequest) {
   EXPECT_EQ(world_.request_pids.size(), 1);
 }
 
+// The rest of the process's life, in a child of its own.
+void ActivateAndExit() {
+  class SlowLaunchd : public FakeProcess {
+   public:
+    using FakeProcess::FakeProcess;
+    bool Request() override {
+      absl::SleepFor(absl::Milliseconds(300));
+      std::cerr << "requested" << std::endl;
+      return false;
+    }
+  };
+  static World* world = new World("renderer_exit_test");
+  RendererClient::CreateForTesting(RendererLink::ForThisProcess([] {
+    return std::make_unique<SlowLaunchd>(*world);
+  }))->Activate();
+  std::exit(0);
+}
+
+TEST(RendererClientDeathTest, ExitWaitsForTheRequest) {
+  GTEST_FLAG_SET(death_test_style, "threadsafe");
+  EXPECT_EXIT(ActivateAndExit(), ::testing::ExitedWithCode(0), "requested");
+}
+
 TEST_F(RendererClientTest, CrashAtStartLeavesNothingInTheMailbox) {
   world_.receives_at_start = false;
   auto field = NewField();
@@ -851,6 +890,64 @@ TEST_F(RendererClientTest, SilentLaunchdIsNotAFailure) {
   field->ExecCommand(Show("2"));
   Wait(absl::Seconds(3));
   EXPECT_EQ(world_.screen(), "2");
+  Close(std::move(field));
+}
+
+TEST_F(RendererClientTest, DisplayIsNotLostWhenLaunchdAnswersLate) {
+  auto field = NewField();
+  world_.launchd_silent = true;
+  field->ExecCommand(Show("1"));
+  Wait(absl::Seconds(2));
+  EXPECT_EQ(world_.requests(), 0);
+  world_.launchd_silent = false;
+  Wait(absl::Seconds(3));
+  EXPECT_EQ(world_.requests(), 1);
+  EXPECT_EQ(world_.screen(), "1");
+  Close(std::move(field));
+}
+
+TEST_F(RendererClientTest, HideIsNotAReasonToStartWhenLaunchdAnswersLate) {
+  auto field = NewField();
+  world_.launchd_silent = true;
+  field->ExecCommand(Show("1"));
+  field->ExecCommand(Hide());
+  Wait(absl::Seconds(2));
+  world_.launchd_silent = false;
+  Wait(absl::Seconds(3));
+  EXPECT_EQ(world_.requests(), 0);
+  EXPECT_EQ(world_.watches(), 0);
+  Close(std::move(field));
+}
+
+TEST_F(RendererClientTest, LateAnswerOfLaunchdKeepsTheInterval) {
+  world_.on_request = OnRequest::kRefuse;
+  auto field = NewField();
+  field->ExecCommand(Show("1"));
+  Wait(absl::Seconds(5));
+  EXPECT_EQ(world_.requests(), 1);
+  world_.launchd_silent = true;
+  field->ExecCommand(Show("2"));
+  Wait(absl::Seconds(2));
+  world_.launchd_silent = false;
+  Wait(absl::Seconds(3));
+  EXPECT_EQ(world_.requests(), 1);
+  Close(std::move(field));
+}
+
+TEST_F(RendererClientTest, LostDisplayIsRequestedOnceOnItsOwn) {
+  auto field = NewField();
+  Connect(*field);
+  const int requests = world_.requests();
+  world_.receives_at_start = false;
+  world_.DieOnNextDisplay();
+  field->ExecCommand(Show("1"));
+  Wait(absl::Seconds(1));
+  EXPECT_EQ(world_.requests(), requests + 1);
+  // It fails again. No loop without another display.
+  world_.Die();
+  Wait(absl::Minutes(10));
+  EXPECT_EQ(world_.requests(), requests + 1);
+  EXPECT_EQ(world_.watches(), 0);
   Close(std::move(field));
 }
 
@@ -996,8 +1093,10 @@ TEST_F(RendererClientTest, HideFollowsADisplayThatWasStillArriving) {
   auto field = NewField();
   Connect(*field);
   world_.DieOnNextDisplay();
+  world_.HoldWatches(true);
   EXPECT_TRUE(field->ExecCommand(Show("1")));
   EXPECT_FALSE(field->ExecCommand(Hide()));
+  world_.HoldWatches(false);
   // launchd starts it for the message left in the mailbox.
   world_.Start();
   world_.Receive();
@@ -1010,6 +1109,7 @@ TEST_F(RendererClientTest, HideFollowsADisplayThatWasStillArriving) {
 TEST_F(RendererClientTest, HideFollowsALostDisplayAfterTheWatchEnded) {
   auto field = NewField();
   Connect(*field);
+  world_.on_request = OnRequest::kRefuse;
   world_.DieOnNextDisplay();
   field->ExecCommand(Show("1"));
   Wait(absl::Seconds(35));
@@ -1028,8 +1128,10 @@ TEST_F(RendererClientTest, DisplayAfterThatRequestsAtOnce) {
   Connect(*field);
   const int requests = world_.requests();
   world_.DieOnNextDisplay();
+  world_.HoldWatches(true);
   field->ExecCommand(Show("1"));
   EXPECT_FALSE(field->ExecCommand(Hide()));
+  world_.HoldWatches(false);
   Wait(absl::Seconds(20));
   EXPECT_EQ(world_.requests(), requests);
   world_.on_request = OnRequest::kAccept;
