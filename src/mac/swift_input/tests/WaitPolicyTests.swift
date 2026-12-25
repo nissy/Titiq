@@ -27,7 +27,7 @@ struct WaitPolicyTests {
             }
             #expect(result.answer == expected, "\(key) \(marked) \(protected)")
             #expect(result.typed == (expected != .leave) && result.newSession)
-            #expect(!result.cutShort && result.deadline == (expected == .wait ? 20_000_000_000 : 1_000_000_000))
+            #expect(!result.cutShort && result.deadline == (expected == .wait ? 30_000_000_000 : 3_000_000_000))
         }
     }
 
@@ -95,7 +95,7 @@ struct WaitPolicyTests {
 
     enum Quiet: CaseIterable, Sendable { case move, leave, space, submit }
 
-    // An application that takes 2 seconds for each question leaves the
+    // An application that takes 5 seconds for each question leaves the
     // converter all of its time.
     @Test(arguments: Quiet.allCases, [false, true])
     func aSlowFieldTakesNoneOfIt(event: Quiet, live: Bool) throws {
@@ -103,7 +103,7 @@ struct WaitPolicyTests {
             let word = event != .space
             let field = try EndedConverterTests().leave(.safari, live: live, probe: probe, stop: nil, word: word)
             let (rig, ended) = (field.rig, try #require(field.rig.ended))
-            rig.slowness = 2_000_000_000
+            rig.slowness = 5_000_000_000
             let (clock, spent) = (rig.clock, ended.spent)
             switch event {
             case .move: try rig.activate(FakeDocument("別欄"))

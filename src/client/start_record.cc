@@ -61,19 +61,19 @@ Spent& GetSpent() {
 
 absl::Time ConverterTime::Now() {
   Spent& spent = GetSpent();
-  absl::MutexLock lock(&spent.mutex);
+  absl::MutexLock lock(spent.mutex);
   return spent.since ? spent.until + (UptimeNow() - *spent.since) : spent.until;
 }
 
 ConverterTime::Running::Running() {
   Spent& spent = GetSpent();
-  absl::MutexLock lock(&spent.mutex);
+  absl::MutexLock lock(spent.mutex);
   spent.since = UptimeNow();
 }
 
 ConverterTime::Running::~Running() {
   Spent& spent = GetSpent();
-  absl::MutexLock lock(&spent.mutex);
+  absl::MutexLock lock(spent.mutex);
   spent.until += UptimeNow() - *std::exchange(spent.since, std::nullopt);
 }
 
@@ -90,12 +90,12 @@ bool StartRecord::Connect(const Request& request, bool* waited) {
   const ConverterSeen seen = Look(request.launcher);
   Step step;
   {
-    absl::MutexLock lock(&mutex_);
+    absl::MutexLock lock(mutex_);
     step = Decide(seen, patience, UptimeNow());
   }
   if (step.kind == Step::kAsk) {
     const std::optional<uint32_t> pid = request.launcher.RequestStart();
-    absl::MutexLock lock(&mutex_);
+    absl::MutexLock lock(mutex_);
     step = Asked(pid, patience, UptimeNow());
   }
   if (step.kind != Step::kWait && step.kind != Step::kTry) {
@@ -105,20 +105,20 @@ bool StartRecord::Connect(const Request& request, bool* waited) {
   const absl::Time from = UptimeNow();
   const ConverterWait result = request.launcher.WaitUntilReady(
       request.client, step.pid, step.limit, request.is_protected);
-  absl::MutexLock lock(&mutex_);
+  absl::MutexLock lock(mutex_);
   return Finish(step, result, from, UptimeNow());
 }
 
 ConverterSeen StartRecord::Look(ServerLauncherInterface& launcher) {
   const absl::Time now = UptimeNow();
   {
-    absl::MutexLock lock(&mutex_);
+    absl::MutexLock lock(mutex_);
     const bool failed =
         state_.phase == Phase::kPausing || state_.phase == Phase::kStuck;
     if (failed && now - state_.looked_at < kLookInterval) return state_.seen;
   }
   const ConverterSeen seen = launcher.LookAtConverter();
-  absl::MutexLock lock(&mutex_);
+  absl::MutexLock lock(mutex_);
   state_.seen = seen;
   state_.looked_at = now;
   return seen;
@@ -327,7 +327,7 @@ void StartRecord::NoteSteadyRun(absl::Time now) {
 }
 
 void StartRecord::Answered(uint32_t pid) {
-  absl::MutexLock lock(&mutex_);
+  absl::MutexLock lock(mutex_);
   if (pid == 0) return;
   if (pid == state_.ready_pid && state_.phase == Phase::kIdle) return;
   // Not one that was asked for in vain, unless it is that very process.
@@ -336,7 +336,7 @@ void StartRecord::Answered(uint32_t pid) {
 }
 
 void StartRecord::AnsweredKey() {
-  absl::MutexLock lock(&mutex_);
+  absl::MutexLock lock(mutex_);
   state_.typed = true;
   state_.failures = 0;
   state_.brief = false;
@@ -346,7 +346,7 @@ void StartRecord::AnsweredKey() {
 }
 
 void StartRecord::KeyTimedOut(bool waited_for_start) {
-  absl::MutexLock lock(&mutex_);
+  absl::MutexLock lock(mutex_);
   if (waited_for_start) {
     Count();
     state_.grave = true;
@@ -356,18 +356,18 @@ void StartRecord::KeyTimedOut(bool waited_for_start) {
 }
 
 void StartRecord::Replaced(bool started) {
-  absl::MutexLock lock(&mutex_);
+  absl::MutexLock lock(mutex_);
   state_ = State();
   if (!started) Fail(/*grave=*/true, UptimeNow());
 }
 
 bool StartRecord::IsStuck() const {
-  absl::MutexLock lock(&mutex_);
+  absl::MutexLock lock(mutex_);
   return state_.phase == Phase::kStuck;
 }
 
 bool StartRecord::TakeReport() {
-  absl::MutexLock lock(&mutex_);
+  absl::MutexLock lock(mutex_);
   if (state_.reported) return false;
   const bool failed =
       state_.failures > 1 || (state_.failures > 0 && state_.grave);
@@ -377,7 +377,7 @@ bool StartRecord::TakeReport() {
 }
 
 void StartRecord::ResetForTesting() {
-  absl::MutexLock lock(&mutex_);
+  absl::MutexLock lock(mutex_);
   state_ = State();
 }
 

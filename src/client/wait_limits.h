@@ -11,10 +11,13 @@
 namespace mozc::client {
 
 // What a key may take that needs the converter, from its start to its answer.
-inline constexpr absl::Duration kKeyWait = absl::Seconds(20);
+// As long as every client waits for an answer (kDefaultTimeout in client.cc):
+// one that was stopped for 25 seconds still converts what was typed.
+inline constexpr absl::Duration kKeyWait = absl::Seconds(30);
 // The same for what goes on without the converter, and for a start that is
-// tried again after a failure.
-inline constexpr absl::Duration kBriefWait = absl::Seconds(1);
+// tried again after a failure. The first answer of a converter that the system
+// reads from the disk again took up to 2.2 seconds.
+inline constexpr absl::Duration kBriefWait = absl::Seconds(3);
 // To see whether a converter that did not answer does again.
 inline constexpr absl::Duration kLookWait = absl::Milliseconds(200);
 // A look without a wait: one that is ready answers well within this.

@@ -378,7 +378,7 @@ TEST_F(ClientWaitTest, OnlyAnAnsweredKeyEndsTheRow) {
 }
 
 TEST_F(ClientWaitTest, AStartThatEndsLateIsFoundByTheNextKey) {
-  world_.start_takes = absl::Seconds(24);
+  world_.start_takes = kKeyWait + absl::Seconds(4);
   EXPECT_FALSE(Type('a'));
   now() += absl::Seconds(4);
   EXPECT_EQ(Took([&] { EXPECT_TRUE(Type('b')); }), absl::ZeroDuration());
@@ -399,9 +399,9 @@ TEST_F(ClientWaitTest, AskingNeverWaitsAndRequestsOnce) {
   // Less than a second is left, and nobody waited yet.
   world_.Stop();
   now() += absl::Minutes(1);
-  world_.start_takes = absl::Milliseconds(20400);
+  world_.start_takes = kKeyWait + absl::Milliseconds(400);
   EXPECT_FALSE(Ask());
-  now() += absl::Milliseconds(19700);
+  now() += kKeyWait - absl::Milliseconds(300);
   EXPECT_TRUE(Type('b'));
   EXPECT_EQ(Text(), "b");
 }
@@ -410,7 +410,7 @@ TEST_F(ClientWaitTest, OneBudgetForAllOfAKey) {
   ASSERT_TRUE(Type('a'));
   world_.Stop();
   now() += absl::Minutes(1);
-  world_.converter.delay = [](const Input&) { return absl::Seconds(4); };
+  world_.converter.delay = [](const Input&) { return absl::Seconds(6); };
   // The start takes 2 seconds, and then 5 of 6 answers can still arrive.
   world_.converter.on_input = nullptr;
   Allow(Patience::kWait, true);
@@ -441,14 +441,13 @@ TEST_F(ClientWaitTest, ASlowApplicationTakesNoneOfTheTime) {
     ASSERT_TRUE(Type('a'));
     Allow(Patience::kLeave);
     now() += slow;
-    world_.converter.delay = [](const Input&) {
-      return absl::Milliseconds(600);
-    };
+    const absl::Duration answer = kBriefWait * 0.6;
+    world_.converter.delay = [answer](const Input&) { return answer; };
     EXPECT_TRUE(Send(command));
     EXPECT_EQ(world_.converter.timeouts.back(), kBriefWait);
     // Its own time counts, however long the application takes again.
     now() += slow;
-    const absl::Duration left = kBriefWait - absl::Milliseconds(600);
+    const absl::Duration left = kBriefWait - answer;
     EXPECT_EQ(Took([&] { Send(SessionCommand::SWITCH_COMPOSITION_MODE); }),
               left);
     EXPECT_EQ(world_.converter.timeouts.back(), left);
@@ -476,7 +475,7 @@ TEST_F(ClientWaitTest, ACutShortTimeoutMarksAndShowsNothing) {
     return SendKey(code);
   };
   ASSERT_TRUE(Type('a'));
-  world_.converter.delay = [](const Input&) { return absl::Seconds(3); };
+  world_.converter.delay = [](const Input&) { return kBriefWait * 2; };
   world_.converter.acts_late = false;
   EXPECT_EQ(Took([&] { EXPECT_FALSE(interrupt('b')); }), kBriefWait);
   EXPECT_FALSE(StartRecord::Get().IsStuck());
@@ -488,6 +487,7 @@ TEST_F(ClientWaitTest, ACutShortTimeoutMarksAndShowsNothing) {
   const int requests = world_.requests;
   world_.Stop();
   now() += absl::Minutes(1);
+  world_.start_takes = kBriefWait * 2;
   EXPECT_EQ(Took([&] { EXPECT_FALSE(interrupt('d')); }), kBriefWait);
   EXPECT_TRUE(world_.reports.empty());
   EXPECT_TRUE(Type('e'));
@@ -498,7 +498,7 @@ TEST_F(ClientWaitTest, ACutShortTimeoutMarksAndShowsNothing) {
   now() += absl::Minutes(1);
   world_.start_takes = absl::Milliseconds(100);
   world_.converter.on_input = [&](const Input&) {
-    world_.converter.delay = [](const Input&) { return absl::Seconds(3); };
+    world_.converter.delay = [](const Input&) { return kBriefWait * 2; };
   };
   EXPECT_FALSE(interrupt('f'));
   EXPECT_TRUE(world_.reports.empty());
@@ -536,7 +536,7 @@ TEST_F(ClientWaitTest, ABriefTimeoutDoesNotShortenTheNextKey) {
   };
   for (const auto& operation : brief) {
     ASSERT_TRUE(Type('a'));
-    world_.converter.delay = [](const Input&) { return absl::Seconds(3); };
+    world_.converter.delay = [](const Input&) { return kBriefWait * 2; };
     world_.converter.acts_late = false;
     EXPECT_EQ(Took(operation), kBriefWait);
     EXPECT_TRUE(world_.reports.empty());
@@ -629,6 +629,25 @@ TEST_F(ClientWaitTest, AResetNeverStartsOrEndsTheConverter) {
     EXPECT_TRUE(Type('b'));
     EXPECT_EQ(Text(), "b");
   }
+}
+
+// The session was lost, and the converter runs again: a field that is left
+// makes no new one only to reset it, nor does it ask or wait for anything.
+TEST_F(ClientWaitTest, AResetOfALostSessionTouchesNothing) {
+  ASSERT_TRUE(Type('a'));
+  world_.Stop();
+  EXPECT_FALSE(Leave(SessionCommand::SUBMIT));
+  world_.converter.Start();
+  world_.converter.delay = [](const Input&) { return kBriefWait * 2; };
+  const size_t received = world_.converter.timeouts.size();
+  const int looks = world_.looks;
+  EXPECT_EQ(Took([&] { EXPECT_TRUE(Leave(SessionCommand::RESET_CONTEXT)); }),
+            absl::ZeroDuration());
+  EXPECT_EQ(world_.converter.timeouts.size(), received);
+  EXPECT_EQ(world_.looks, looks);
+  world_.converter.delay = nullptr;
+  ASSERT_TRUE(Type('b'));
+  EXPECT_EQ(Text(), "b");
 }
 
 TEST_F(ClientWaitTest, APrivateFieldStaysPrivateThroughAReset) {
@@ -875,7 +894,7 @@ TEST_F(ClientWaitTest, ASwitchThatIsLateKeepsTheSession) {
     ASSERT_TRUE(Type('a'));
     const uint64_t id = out_.id();
     world_.converter.acts_late = acts;
-    world_.converter.delay = [](const Input&) { return absl::Seconds(3); };
+    world_.converter.delay = [](const Input&) { return kBriefWait * 2; };
     EXPECT_FALSE(Leave(SessionCommand::SWITCH_COMPOSITION_MODE));
     world_.converter.delay = nullptr;
     ASSERT_TRUE(Type('b'));
@@ -898,7 +917,7 @@ TEST_F(ClientWaitTest, AHalfRestoredSessionIsNeverUsed) {
     world_.converter.Start();
     int inputs = 0;
     world_.converter.delay = [&](const Input&) {
-      return inputs++ == late ? absl::Seconds(3) : absl::ZeroDuration();
+      return inputs++ == late ? kBriefWait * 2 : absl::ZeroDuration();
     };
     EXPECT_FALSE(Leave(SessionCommand::SWITCH_COMPOSITION_MODE));
     EXPECT_EQ(out_.error_code(), Output::SESSION_FAILURE);

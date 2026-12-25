@@ -250,6 +250,19 @@ class Client : public ClientInterface {
   bool FailWithin(const commands::Input& input, Failed failed,
                   commands::Output* output);
   bool IsModeSwitch(const commands::Input& input) const;
+
+  // The steps of EnsureCallCommand. |failed| tells how far it came.
+  bool PrepareSession(Failed* failed);
+  bool PrepareFirst(Failed* failed);
+  // Protection began after the request was made. False: it must not be sent.
+  bool ProtectMidway(commands::Input* input, bool cut_history_link);
+  bool SendPrepared(commands::Input* input, bool declaration,
+                    commands::Output* output);
+
+  // The one exchange of Call, and what its end says about the server.
+  bool Exchange(IPCClientInterface& client, const std::string& request);
+  // Within the time that is left.
+  bool SendWithin(IPCClientInterface& client, const std::string& request);
   bool AcceptReset(commands::Output* output);
   // Tells the user once that the converter cannot be reached.
   void ReportFailure();

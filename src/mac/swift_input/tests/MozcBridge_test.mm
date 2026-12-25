@@ -315,9 +315,9 @@ TEST_F(SwiftMozcBridgeTest, PatienceIsHandedOver) {
       EXPECT_EQ(mock_->patience->new_session, !flag);
     }
   }
-  EXPECT_EQ([TitiqMozcBridge limitFor:TitiqPatienceWait], 20'000'000'000);
-  EXPECT_EQ([TitiqMozcBridge limitFor:TitiqPatienceAsk], 1'000'000'000);
-  EXPECT_EQ([TitiqMozcBridge limitFor:TitiqPatienceLeave], 1'000'000'000);
+  EXPECT_EQ([TitiqMozcBridge limitFor:TitiqPatienceWait], 30'000'000'000);
+  EXPECT_EQ([TitiqMozcBridge limitFor:TitiqPatienceAsk], 3'000'000'000);
+  EXPECT_EQ([TitiqMozcBridge limitFor:TitiqPatienceLeave], 3'000'000'000);
 }
 
 // The converter is told that it stays off, never switched to a mode.
