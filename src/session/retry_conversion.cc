@@ -186,13 +186,16 @@ std::optional<float> TokenGain(const Tokens& tokens, absl::string_view original,
       original.begin(), original.end(), alternate.begin(), alternate.end());
   const size_t diff = first - original.begin();
   if (diff >= original.size() || diff >= alternate.size()) return std::nullopt;
+  // The texts are in half width, and Zenz can answer in full width.
   size_t pos = 0;
+  std::string spelled;
   for (const zenz::ZenzTokenInfo& token : tokens) {
     if (token.bytes.empty() || !std::isfinite(token.logprob)) {
       return std::nullopt;
     }
-    if (diff >= pos + token.bytes.size()) {
-      pos += token.bytes.size();
+    spelled += token.bytes;
+    if (const size_t end = FoldAscii(spelled).size(); diff >= end) {
+      pos = end;
       continue;
     }
     const absl::string_view rest = alternate.substr(pos);
@@ -202,8 +205,8 @@ std::optional<float> TokenGain(const Tokens& tokens, absl::string_view original,
       if (!std::isfinite(other.logprob)) continue;
       least = std::min(least, other.logprob);
       // Only a token that reaches the difference says something about it.
-      if (pos + other.bytes.size() > diff &&
-          absl::StartsWith(rest, other.bytes)) {
+      const std::string bytes = FoldAscii(other.bytes);
+      if (pos + bytes.size() > diff && absl::StartsWith(rest, bytes)) {
         best = std::max(best.value_or(other.logprob), other.logprob);
       }
     }
@@ -290,6 +293,7 @@ void AddEdits(const std::vector<RetrySegment>& segments, size_t begin,
   std::erase_if(words, [&](const Edit& edit) {
     return !edit.own && edit.likelihood && *edit.likelihood < *best - kFloor;
   });
+  // The user's own words take no place from the others.
   size_t rank = 0;
   for (Edit& edit : words) {
     if (rank >= kMaxAlternativesPerSegment && !edit.own) continue;
@@ -298,7 +302,7 @@ void AddEdits(const std::vector<RetrySegment>& segments, size_t begin,
         std::clamp(edit.likelihood.value_or(reference) - reference, -8.0f,
                    0.0f) -
         0.25f * static_cast<float>(rank);
-    ++rank;
+    if (!edit.own) ++rank;
     edit.priority = dictionary;
     if (tokens != nullptr) {
       const auto gain =

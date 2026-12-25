@@ -32,6 +32,7 @@
 #ifndef MOZC_SESSION_SESSION_H_
 #define MOZC_SESSION_SESSION_H_
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -583,9 +584,15 @@ class Session {
   std::string RetryReading() const;
   std::string RetryScreen() const;
   void EndRetryRoundIfChanged();
-  // Zenz did not answer the retry key in time: not asked for scores before.
-  absl::Time retry_unscored_until_ = absl::InfinitePast();
-  void PauseRetryScores();
+  // After several rounds in a row whose scores came too late, the retry key
+  // does not ask for them for a while. Only that, a round with its scores and
+  // turning the correction on or off change it.
+  struct RetryScorePause {
+    int late_rounds = 0;
+    // Not of the wall clock, which can be set back.
+    std::chrono::steady_clock::time_point until;
+  };
+  RetryScorePause retry_score_pause_;
 
   ZenzContextAssembler zenz_context_assembler_;
   std::unique_ptr<ZenzLiveCorrector> zenz_live_corrector_;
@@ -795,7 +802,9 @@ class Session {
   // display's 300 ms); then what Zenz answered is shown, or Mozc's text.
   // `shown`, when given, gets the output of the check's end (what is shown
   // then); otherwise it is dropped, for the operation's own output.
-  void SettleZenzCheck(commands::Command* shown = nullptr);
+  // An operation can wait less: until `latest` (real time).
+  void SettleZenzCheck(commands::Command* shown = nullptr,
+                       absl::Time latest = absl::InfiniteFuture());
   // When SettleZenzCheck() dropped the check's end and the operation gave no
   // text, gives the check's end (what is shown now).
   void OutputSettledZenzCheckIfNone(commands::Command* command);
@@ -1070,7 +1079,8 @@ class Session {
   LiveTextUse GetLiveTextUse(keymap::ConversionState::Commands command,
                              const commands::KeyEvent& key) const;
   // Returns whether the operation uses the result of a pending check.
-  bool PrepareLiveText(LiveTextUse use);
+  bool PrepareLiveText(LiveTextUse use,
+                       absl::Time latest = absl::InfiniteFuture());
   void FinishInput(commands::Command* command, InputHandling handling);
   bool SwitchCompositionMode(commands::Command* command);
   bool ExecuteSessionCommand(commands::Command* command);
@@ -1189,7 +1199,7 @@ class Session {
       // Of the client, the field, the settings or the scorer.
       &Session::suppress_live_conversion_,
       &Session::zenz_verify_unsupported_,
-      &Session::retry_unscored_until_,
+      &Session::retry_score_pause_,
       &Session::zenz_password_input_,
       &Session::private_input_field_,
       &Session::input_blocks_persistence_,
@@ -1254,7 +1264,7 @@ class Session {
   // asked, or did not answer for all of them in time. Changes no text.
   std::optional<std::vector<MadeRetry>> ScoreRetries(
       const ImeContext& base, const std::vector<engine::RetrySegment>& segments,
-      const absl::flat_hash_set<std::string>& seen, absl::Time latest);
+      const absl::flat_hash_set<std::string>& seen, absl::Time deadline);
   // Waits for the answer until `deadline` (real time).
   std::optional<std::vector<zenz::ZenzTokenInfo>> AskZenzForRetry(
       const std::string& key, const std::string& prompt,

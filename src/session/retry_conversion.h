@@ -27,6 +27,10 @@ inline constexpr size_t kMaxRetryTexts = 6;
 // one with several words replaced.
 inline constexpr size_t kMaxScoredRetries = 8;
 
+// Of both, the places the user's own words take before the others. More of
+// them compete for the rest as any word does.
+inline constexpr size_t kMaxFavoredOwnRetries = 2;
+
 struct RetryProposal {
   std::string text;
   // In the order of the segments.

@@ -207,11 +207,16 @@ constexpr uint32_t kZenzVerifyOnSpaceWaitMsec = 80;
 // before it answers: the answer is shown as soon as it is there, not at the
 // next ask. Keys typed meanwhile wait as long, and none is lost.
 constexpr uint32_t kZenzCheckAnswerWaitMsec = 10;
-// The retry key waits this long at most for the scores of its texts, once for
-// a round; past it they come in the dictionary's order.
-constexpr uint32_t kRetryScoreWaitMsec = 150;
-// After a wait for nothing the scorer is not asked for scores this long.
-constexpr absl::Duration kRetryScorePause = absl::Seconds(30);
+// The retry key waits this long at most for Zenz: for the check of the live
+// text, if there is one, and the scores of its texts together. Past it the
+// texts come in the dictionary's order. A reconversion's first check has its
+// own limit before it.
+constexpr absl::Duration kRetryWait = absl::Milliseconds(150);
+// Scores too late in this many rounds running are not asked for this long.
+constexpr int kLateRetryRounds = 2;
+constexpr std::chrono::seconds kRetryScorePause(30);
+// With less time left for them than this, being late says nothing of Zenz.
+constexpr absl::Duration kMinRetryScoreWait = absl::Milliseconds(100);
 constexpr uint32_t kDefaultZenzLiveCorrectionMinKeyLength = 2;
 
 bool IsLiveConversionTrailingDecorativeSymbol(char32_t c) {
@@ -1665,7 +1670,7 @@ void Session::CancelCommandSequence() {
 
 // Only navigation starts a new check on a held display. A commit waits
 // for an existing check or uses what the user saw.
-bool Session::PrepareLiveText(LiveTextUse use) {
+bool Session::PrepareLiveText(LiveTextUse use, const absl::Time latest) {
   const bool navigate = use == LiveTextUse::kUseConversion;
   const bool wait = navigate || use == LiveTextUse::kCommit;
   if (wait || use == LiveTextUse::kLeave) {
@@ -1673,7 +1678,7 @@ bool Session::PrepareLiveText(LiveTextUse use) {
   }
   if (ZenzCheck() != nullptr) {
     if (wait && (live_conversion_active_ || ZenzSpaceChecking())) {
-      SettleZenzCheck();
+      SettleZenzCheck(/*shown=*/nullptr, latest);
     } else if (ZenzSpaceChecking() && use != LiveTextUse::kPreserve) {
       // The command uses the kana on screen. Physical keys have already
       // waited for Space before resolving their bindings.
@@ -1692,9 +1697,6 @@ void Session::FinishInput(commands::Command* command, InputHandling handling) {
     UpdateZenzRejections(*command, committed);
     if (context_->state() == ImeContext::PRECOMPOSITION) {
       zenz_reverted_changes_.clear();
-    }
-    if (!(context_->state() &
-          (ImeContext::COMPOSITION | ImeContext::CONVERSION))) {
     }
     if (context_->state() != ImeContext::CONVERSION) {
       zenz_fix_put_aside_.clear();
@@ -3611,6 +3613,7 @@ void Session::SetConfig(std::shared_ptr<const config::Config> config) {
       ClearZenzLiveCorrectionState();
     }
   }
+  if (correction_changed) retry_score_pause_ = {};
   if (correction_changed && !config->use_zenz_live_correction()) {
     zenz_rejection_reverted_.reset();
     zenz_rejection_withheld_.clear();
@@ -7142,13 +7145,15 @@ bool Session::FinishCommit(commands::Command* command, CommitScope scope,
   return true;
 }
 
-void Session::SettleZenzCheck(commands::Command* shown) {
+void Session::SettleZenzCheck(commands::Command* shown,
+                              const absl::Time latest) {
   if (ZenzCheck() == nullptr) {
     return;
   }
   const bool space = ZenzCheck()->space;
   // A forcing key never waits past the existing display/request limit.
-  const absl::Time deadline = ToZenzWorkerDeadline(CurrentZenzCheckDeadline());
+  const absl::Time deadline =
+      std::min(ToZenzWorkerDeadline(CurrentZenzCheckDeadline()), latest);
   ZenzDebugOutput("[zenz] the operation waits for the check");
   commands::Command scratch;
   commands::Command* const output = shown != nullptr ? shown : &scratch;
@@ -8386,8 +8391,7 @@ bool Session::Convert(commands::Command* command) {
 
 bool Session::RetryConversion(commands::Command* command) {
   // One press waits this long at most, the check it waits for included.
-  const absl::Time latest =
-      absl::Now() + absl::Milliseconds(kZenzLiveHoldMaxMsec);
+  const absl::Time latest = absl::Now() + kRetryWait;
   command->mutable_output()->set_consumed(true);
   // A reconversion starts in the input mode before it, whatever the text is.
   const auto input_mode = context_->composer().GetInputMode();
@@ -8409,7 +8413,7 @@ bool Session::RetryConversion(commands::Command* command) {
   if (live_conversion_active_) {
     const LiveText before = ShownLiveConversionText();
     const bool held = before.held && ZenzCheck() == nullptr;
-    PrepareLiveText(LiveTextUse::kUseConversion);
+    PrepareLiveText(LiveTextUse::kUseConversion, latest);
     if (undrawn || held || ShownLiveConversionText().value != before.value) {
       return OutputShownLiveConversion(command);
     }
@@ -8441,7 +8445,7 @@ bool Session::RetrySelection(commands::Command* command) {
       round->texts.push_back(CopyRetryState());
     }
     // Its check has a limit of its own, as on Space.
-    FillRetryRound(selection, absl::InfiniteFuture(), round.get());
+    FillRetryRound(selection, absl::Now() + kRetryWait, round.get());
   }
   retry_round_ = std::move(round);
   return ShowNextRetry(command);
@@ -8554,15 +8558,16 @@ void Session::FillRetryRound(const absl::string_view original,
       kMaxRetryTexts - std::min(kMaxRetryTexts, round->texts.size());
   auto retries = ScoreRetries(*base, segments, seen, latest);
   if (!retries) retries = MakeRetries(*base, std::move(proposals), seen, room);
-  while (retries->size() > room) {
-    // The user's own words are the last to go.
-    const auto last =
-        std::find_if(retries->rbegin(), retries->rend(),
-                     [](const auto& retry) { return !retry.proposal.own; });
-    retries->erase(last == retries->rend() ? retries->end() - 1
-                                           : std::next(last).base());
-  }
+  size_t own = std::min<size_t>(
+      kMaxFavoredOwnRetries,
+      std::count_if(retries->begin(), retries->end(),
+                    [](const auto& retry) { return retry.proposal.own; }));
+  size_t others = room - std::min(room, own);
   for (MadeRetry& retry : *retries) {
+    // The best of the user's own words have their places kept.
+    size_t& places = retry.proposal.own && own > 0 ? own : others;
+    if (places == 0) continue;
+    --places;
     add(std::move(retry.context), without_fix);
   }
 }
@@ -8570,12 +8575,16 @@ void Session::FillRetryRound(const absl::string_view original,
 std::vector<Session::MadeRetry> Session::MakeRetries(
     const ImeContext& base, std::vector<RetryProposal> proposals,
     const absl::flat_hash_set<std::string>& seen, const size_t limit) const {
-  // The user's own words are among them, however far down.
+  // The best of the user's own words are among them, however far down.
   std::map<size_t, MadeRetry> made;
   for (const bool own : {true, false}) {
-    for (size_t i = 0; i < proposals.size() && made.size() < limit; ++i) {
+    const size_t places = own ? std::min(limit, kMaxFavoredOwnRetries) : limit;
+    for (size_t i = 0; i < proposals.size() && made.size() < places; ++i) {
       RetryProposal& proposal = proposals[i];
-      if (proposal.own != own || seen.contains(proposal.text)) continue;
+      if ((own && !proposal.own) || made.contains(i) ||
+          seen.contains(proposal.text)) {
+        continue;
+      }
       auto context = std::make_unique<ImeContext>(base);
       // What the converter shows then can differ (the width of a number that
       // follows another): only the text proposed is shown.
@@ -8592,11 +8601,11 @@ std::vector<Session::MadeRetry> Session::MakeRetries(
 
 std::optional<std::vector<Session::MadeRetry>> Session::ScoreRetries(
     const ImeContext& base, const std::vector<engine::RetrySegment>& segments,
-    const absl::flat_hash_set<std::string>& seen, const absl::Time latest) {
+    const absl::flat_hash_set<std::string>& seen, const absl::Time deadline) {
   const std::string key = RetryReading();
   // The operation has waited for the check there was.
   if (ZenzCheck() != nullptr || RefuseZenz(key).refused ||
-      Clock::GetAbslTime() < retry_unscored_until_) {
+      std::chrono::steady_clock::now() < retry_score_pause_.until) {
     return std::nullopt;
   }
   std::string reading;
@@ -8606,8 +8615,6 @@ std::optional<std::vector<Session::MadeRetry>> Session::ScoreRetries(
   ZenzAssembledContext before;
   const std::string prompt = ZenzPrompt(reading, &before);
   const absl::Time began = absl::Now();
-  const absl::Time deadline =
-      std::min(began + absl::Milliseconds(kRetryScoreWaitMsec), latest);
   size_t asked = 0;
   const auto end = [&](absl::string_view result) {
     // No text: how long the key waited, and for how many answers.
@@ -8615,11 +8622,19 @@ std::optional<std::vector<Session::MadeRetry>> Session::ScoreRetries(
         absl::StrCat("[zenz] retry scores result=", result, " asked=", asked,
                      " us=", absl::ToInt64Microseconds(absl::Now() - began)));
   };
+  const auto late = [&](absl::string_view result) {
+    // Late again and again: the next presses do not wait for nothing.
+    if (deadline - began >= kMinRetryScoreWait &&
+        ++retry_score_pause_.late_rounds >= kLateRetryRounds) {
+      retry_score_pause_ = {.until = std::chrono::steady_clock::now() +
+                                     kRetryScorePause};
+    }
+    end(result);
+    return std::nullopt;
+  };
   const auto fail = [&]() -> std::optional<std::vector<MadeRetry>> {
-    // Slow, not refused: the next presses do not wait for nothing.
-    const bool slow = absl::Now() >= deadline;
-    if (slow) PauseRetryScores();
-    end(slow ? "timeout" : "failed");
+    if (absl::Now() >= deadline) return late("timeout");
+    end("failed");
     return std::nullopt;
   };
   const auto ask = [&](const std::string& text) {
@@ -8639,13 +8654,11 @@ std::optional<std::vector<Session::MadeRetry>> Session::ScoreRetries(
   const absl::Time first_answered = absl::Now();
   for (const MadeRetry& retry : retries) {
     // The first answer above reads the text before the cursor, too, and says
-    // nothing of how long the others take.
-    if (!scores.empty() && (absl::Now() - first_answered) / scores.size() *
-                                   (retries.size() - scores.size()) >
-                               deadline - absl::Now()) {
-      PauseRetryScores();
-      end("gave_up");
-      return std::nullopt;
+    // nothing of how long the others take. Nor does one of those.
+    if (scores.size() >= 2 && (absl::Now() - first_answered) / scores.size() *
+                                      (retries.size() - scores.size()) >
+                                  deadline - absl::Now()) {
+      return late("gave_up");
     }
     const auto answer = ask(retry.proposal.text);
     if (!answer) return fail();
@@ -8677,6 +8690,7 @@ std::optional<std::vector<Session::MadeRetry>> Session::ScoreRetries(
   for (const size_t i : OrderRetries(segments, scored(), *shown_score)) {
     result.push_back({retries[i].proposal, std::move(retries[i].context)});
   }
+  retry_score_pause_.late_rounds = 0;
   end("used");
   return result;
 }
@@ -8711,10 +8725,6 @@ std::optional<std::vector<zenz::ZenzTokenInfo>> Session::AskZenzForRetry(
     return std::nullopt;
   }
   return std::move(response->tokens);
-}
-
-void Session::PauseRetryScores() {
-  retry_unscored_until_ = Clock::GetAbslTime() + kRetryScorePause;
 }
 
 std::string Session::RetryReading() const {

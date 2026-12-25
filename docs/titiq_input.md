@@ -262,26 +262,34 @@ marked Proposed are details that wait for the same confirmation.
   word is a text with one segment in kana or kanji, marks not counted
   (`ScoresOrderTheTexts`, `RetryConversionTest.BrokenTextsAreLeftOut`,
   `EachPlaceHasItsOwnBest`, `NothingIsLeftOutOfOneWord`).
-- **When Zenz is asked.** Keep · For 0.15 seconds at most; past that it is the
-  dictionary's order (decided 2026-12-26). Proposed · Once for a round, at its
+- **When Zenz is asked.** Keep · A press waits 0.15 seconds at most, the check
+  of the live text it waits for included; past that it is the dictionary's
+  order (decided 2026-12-26). From R, 0.08 for the check on Space come before
+  it (`TheCheckAndTheScoresShareTheLimit`). Proposed · Once for a round, at its
   first press, and all the scores are used or none. A key typed meanwhile waits
   and acts on the text shown. The conditions are those of the check on Space:
   not in a password field, not with corrections off, and not in an ASCII input
-  mode (`Session::RefuseZenz`). Zenz is asked about the text shown first, whose
+  mode (`Session::RefuseZenz`); secret mode changes nothing
+  (`ScoredInSecretMode`). Zenz is asked about the text shown first, whose
   answer chooses at most eight texts to ask about, then about the text with
-  every word replaced that is better than the one shown, up to three. When the
-  answers so far, the first not counted, show that the rest will be late, it
-  stops at once, and after a wait for nothing the key does not ask for 30
-  seconds. A press waits 0.3 seconds at most, the check it waits for included;
-  from R, 0.08 for the check on Space and 0.15
-  (`WithoutEveryScoreTheOrderIsTheDictionarys`, `ASlowScorerIsLeftAlone`,
-  `NothingLeftIsRemembered`, `AReconversionInAsciiIsNotScored`,
-  `ScoresHaveThePromptOfTheCorrection`,
+  every word replaced that is better than the one shown, up to three. When two
+  or more answers, the first not counted, show that the rest will be late, it
+  stops at once (`WithoutEveryScoreTheOrderIsTheDictionarys`,
+  `OneSlowTextIsWaitedFor`, `NothingLeftIsRemembered`,
+  `AReconversionInAsciiIsNotScored`, `ScoresHaveThePromptOfTheCorrection`,
   `TwoWordsZenzPrefersAreReplacedTogether`).
-- **The user's own words.** Proposed · A word of the user's dictionary, and one
-  that learning has put first, are left out by neither limit and are the last
-  to give up their place among the six (`ARegisteredWordStays`,
-  `RetryConversionTest.TheUsersOwnWordsStay`).
+- **After late scores.** Proposed · Late in two rounds running, the scores are
+  not asked for in that input field for 30 seconds
+  (`Session::retry_score_pause_`). A round with less than 0.1 seconds left for
+  them and a refusal do not count. A round with its scores starts the count
+  again, and turning corrections on or off ends the pause
+  (`ASlowScorerIsLeftAlone`).
+- **The user's own words.** Keep · A word of the user's dictionary, and one that
+  learning has put first, are left out by neither limit, however bad the score
+  (`ARegisteredWordStays`, `RetryConversionTest.TheUsersOwnWordsStay`).
+  Proposed · The best two have their places kept among the eight and the six;
+  more of them compete for the rest as any word does
+  (`RegisteredWordsDoNotTakeEveryPlace`).
 - **How the texts are made.** Proposed · Only the first 24 candidates of a word
   are looked at, and eight of them that are not far. Nothing Zenz answered is
   kept after the press. In E and RC, a text made from the corrected one keeps
@@ -318,8 +326,14 @@ list has them. Other spellings of the same word (変る, 云う) take places of 
 six. The score tells how likely the letters are for the reading, not whether
 the text makes sense: 石を伝える stays, and a rare name or an old form of a
 letter (西塔さん, 庖丁) can be left out. For a single word its order says little.
+Broken texts still come: with one wrong word on screen, about a third of them
+were left out in the measurements (142 of 434). A word committed by mistake that
+learning has put first is the user's own from then on, and no limit leaves it
+out. Where 枯葉 is shown, 彼は can come, as 今日は for 教派.
 When the scorer is late the same text can bring another order, also after the
 converter restarts.
+In E, Space's check reads a mistyped word as typed, but the scores are of the
+corrected reading.
 A user who had removed Ctrl+T from a custom keymap before this version gets it
 once.
 

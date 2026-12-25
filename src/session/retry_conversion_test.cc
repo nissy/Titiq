@@ -221,6 +221,19 @@ TEST(RetryConversionTest, ZenzOrdersTheWords) {
   const Tokens other =
       Check({{"市", -0.5f, {{"市", -0.5f}}}, {"長", 0.0f, {}}});
   EXPECT_EQ(Texts(segments, &other), Texts(segments));
+  // An answer in full width, of a text and words in either.
+  const std::vector<RetrySegment> mixed = {
+      Word("abcの", "ＡＢＣの", {}),
+      Word("しちょう", "視聴", {{"試聴", 1000}, {"市長", 1500}})};
+  const Tokens wide = Check({{"ＡＢＣ", -0.1f, {}},
+                             {"の", -0.1f, {}},
+                             {"視", -2.0f, {{"視", -2.0f}, {"市", -0.5f}}},
+                             {"聴", -0.1f, {}}});
+  EXPECT_EQ(Texts(mixed, &wide).front(), "ＡＢＣの市長");
+  const std::vector<RetrySegment> letter = {
+      Word("えいきゅう", "永久", {{"営求", 1000}, {"Ａ級", 1500}})};
+  const Tokens level = Check({{"永久", -2.0f, {{"Ａ級", -0.5f}}}});
+  EXPECT_EQ(Texts(letter, &level).front(), "Ａ級");
 }
 
 // A word without a cost says nothing of the others.
@@ -250,6 +263,14 @@ TEST(RetryConversionTest, TheUsersOwnWordsStay) {
   // The same word again, from the dictionary first.
   EXPECT_EQ(Texts({Word("き", "気", {{"鬼", 9000}, {"鬼", 9500, 1, true}})}),
             (List{"鬼"}));
+  // However many there are, the best of the others is still there.
+  words.clear();
+  for (const char* value :
+       {"亜", "以", "宇", "江", "尾", "加", "木", "九", "毛", "古"}) {
+    words.push_back({value, 9000, 1, true});
+  }
+  words.push_back({"機", 1500});
+  EXPECT_EQ(Texts({Word("き", "気", words)}).front(), "機");
 }
 
 // Eight of a segment, those far from the best not counted.
