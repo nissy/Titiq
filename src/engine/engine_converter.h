@@ -296,7 +296,8 @@ class EngineConverter : public EngineConverterInterface {
   void SetRequest(std::shared_ptr<const commands::Request> request) override;
 
   // Sets setting by the config;
-  void SetConfig(std::shared_ptr<const config::Config> config) override;
+  void SetConfig(std::shared_ptr<const config::Config> config,
+                 bool live_conversion) override;
 
   // Set setting by the context.
   void OnStartComposition(const commands::Context& context) override;
@@ -555,6 +556,9 @@ class EngineConverter : public EngineConverterInterface {
 
   std::shared_ptr<const commands::Request> request_;
   std::shared_ptr<const config::Config> config_;
+  // Whether live conversion works here, whatever |config_| says: see
+  // SetConfig().
+  bool live_conversion_ = false;
 
   EngineConverterInterface::State state_;
 

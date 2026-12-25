@@ -88,7 +88,7 @@ TEST(ImeContextTest, BasicTest) {
   EXPECT_EQ(context.state(), ImeContext::COMPOSITION);
 
   context.SetRequest(request);
-  context.SetConfig(config);
+  context.SetConfig(config, /*live_conversion=*/false);
   context.SetKeyMapManager(keymap);
   EXPECT_PROTO_EQ(*request, context.GetRequest());
   EXPECT_PROTO_EQ(*config, context.GetConfig());
@@ -104,6 +104,24 @@ TEST(ImeContextTest, BasicTest) {
 
   context.mutable_output()->set_id(1414);
   EXPECT_EQ(context.output().id(), 1414);
+}
+
+// What works is told apart from what the user chose, also in a copy.
+TEST(ImeContextTest, LiveConversionIsNotTheSetting) {
+  auto config = std::make_shared<config::Config>();
+  for (const bool setting : {false, true}) {
+    for (const bool live : {false, true}) {
+      config->set_use_live_conversion(setting);
+      ImeContext context(
+          std::make_unique<EngineConverter>(std::make_shared<MockConverter>()));
+      context.SetConfig(config, live);
+      const ImeContext copy(context);
+      EXPECT_EQ(context.use_live_conversion(), live);
+      EXPECT_EQ(context.GetConfig().use_live_conversion(), setting);
+      EXPECT_EQ(copy.use_live_conversion(), live);
+      EXPECT_EQ(copy.GetConfig().use_live_conversion(), setting);
+    }
+  }
 }
 
 TEST(ImeContextTest, CopyContext) {
@@ -145,7 +163,7 @@ TEST(ImeContextTest, CopyContext) {
   {
     ImeContext source(std::make_unique<EngineConverter>(converter));
     source.SetRequest(request);
-    source.SetConfig(config);
+    source.SetConfig(config, /*live_conversion=*/false);
     source.SetKeyMapManager(keymap);
     source.mutable_composer()->SetTable(table);
 
@@ -172,7 +190,7 @@ TEST(ImeContextTest, CopyContext) {
 
     ImeContext source(std::make_unique<EngineConverter>(converter));
     source.SetRequest(request);
-    source.SetConfig(config);
+    source.SetConfig(config, /*live_conversion=*/false);
     source.SetKeyMapManager(keymap);
     source.mutable_composer()->SetTable(table);
     source.set_create_time(kCreateTime);

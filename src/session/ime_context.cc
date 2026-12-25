@@ -63,6 +63,7 @@ ImeContext::CopyableData::CopyableData()
       last_command_time(absl::InfinitePast()),
       request(composer::GetSharedDefaultRequest()),
       config(config::ConfigHandler::GetSharedDefaultConfig()),
+      live_conversion(config->use_live_conversion()),
       key_map_manager(GetSharedDefaultKeyMapManager()),
       composer(composer::Table::GetSharedDefaultTable(), request, config),
       state(NONE) {
@@ -85,8 +86,9 @@ ImeContext::ImeContext(const ImeContext& src) : data_(src.data_) {
 void ImeContext::RefreshSuggestionInput(const ImeContext& input) {
   // A suggestion can outlive a settings change. CommitSuggestionById may
   // learn immediately, so update its converter before the selection.
-  if (data_.config != input.data_.config) {
-    converter_->SetConfig(input.data_.config);
+  if (data_.config != input.data_.config ||
+      data_.live_conversion != input.data_.live_conversion) {
+    converter_->SetConfig(input.data_.config, input.data_.live_conversion);
   }
   if (data_.request != input.data_.request) {
     converter_->SetRequest(input.data_.request);
@@ -108,12 +110,14 @@ const commands::Request& ImeContext::GetRequest() const {
   return *data_.request;
 }
 
-void ImeContext::SetConfig(std::shared_ptr<const config::Config> config) {
+void ImeContext::SetConfig(std::shared_ptr<const config::Config> config,
+                           bool live_conversion) {
   DCHECK(config);
   data_.config = std::move(config);
+  data_.live_conversion = live_conversion;
 
   if (converter_) {
-    converter_->SetConfig(data_.config);
+    converter_->SetConfig(data_.config, live_conversion);
   }
 
   data_.composer.SetConfig(data_.config);

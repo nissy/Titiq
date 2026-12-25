@@ -418,7 +418,8 @@ EngineConverter::EngineConverter(
   conversion_preferences_.use_history = true;
   conversion_preferences_.request_suggestion = true;
   candidate_list_.set_page_size(request_->candidate_page_size());
-  SetConfig(std::move(config));
+  const bool live_conversion = config->use_live_conversion();
+  SetConfig(std::move(config), live_conversion);
 }
 
 bool EngineConverter::CheckState(
@@ -486,7 +487,7 @@ bool EngineConverter::ReadingRange::Matches(absl::string_view reading) const {
 }
 
 void EngineConverter::RememberLiveChoice(int id) {
-  if (!CheckState(CONVERSION) || !config_->use_live_conversion()) {
+  if (!CheckState(CONVERSION) || !live_conversion_) {
     return;
   }
   // Restore as one editable segment. Preserve the learning signal normally
@@ -2382,7 +2383,7 @@ void EngineConverter::ResizeSegmentWidth(const composer::Composer& composer,
     return;
   }
   restore_focus();
-  if (config_->use_live_conversion()) {
+  if (live_conversion_) {
     RememberLiveEdit(segment_index_, /*span=*/1, std::nullopt);
     // Resizing can recompute the remaining segments. Preserve independent
     // edits there as well as during subsequent typing.
@@ -2566,14 +2567,14 @@ void EngineConverter::PopOutput(const composer::Composer& composer,
 }
 
 namespace {
+// The config of |output| has only the setting |command| changes, "off"
+// included: SessionHandler merges it into the current settings.
 void MaybeFillConfig(converter::Candidate::Command command,
-                     const config::Config& base_config,
                      commands::Output* output) {
   if (command == converter::Candidate::DEFAULT_COMMAND) {
     return;
   }
 
-  *output->mutable_config() = base_config;
   switch (command) {
     case converter::Candidate::ENABLE_INCOGNITO_MODE:
       output->mutable_config()->set_incognito_mode(true);
@@ -2818,7 +2819,7 @@ void EngineConverter::FillOutput(const composer::Composer& composer,
     }
   }
 
-  MaybeFillConfig(updated_command_, *config_, output);
+  MaybeFillConfig(updated_command_, output);
 
   if (!IsActive()) {
     return;
@@ -2983,7 +2984,7 @@ void EngineConverter::SegmentFocus(int id) {
     // A formerly explicit spelling can become the automatic answer again.
     // This promotion did not supply the signal of an explicit rerank.
     candidate->attributes &= ~converter::Attribute::RERANKED;
-    if (config_->use_live_conversion()) {
+    if (live_conversion_) {
       RememberLiveEdit(
           number.index, /*span=*/1,
           LiveChoice{*candidate, LiveChoice::Origin::kLinkedNumberWidth});
@@ -3547,10 +3548,12 @@ void EngineConverter::SetRequest(
   candidate_list_.set_page_size(request_->candidate_page_size());
 }
 
-void EngineConverter::SetConfig(std::shared_ptr<const config::Config> config) {
+void EngineConverter::SetConfig(std::shared_ptr<const config::Config> config,
+                                bool live_conversion) {
   DCHECK(config);
   config_ = std::move(config);
-  if (!config_->use_live_conversion()) {
+  live_conversion_ = live_conversion;
+  if (!live_conversion_) {
     live_edits_.clear();
   }
   updated_command_ = converter::Candidate::DEFAULT_COMMAND;

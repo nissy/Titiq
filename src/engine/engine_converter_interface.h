@@ -472,7 +472,10 @@ class EngineConverterInterface {
 
   // Set setting by the config.
   // Currently this is especially for EngineConverter.
-  virtual void SetConfig(std::shared_ptr<const config::Config> config) = 0;
+  // |config| is what the user chose. |live_conversion| is whether live
+  // conversion works in this session, which can differ from the setting.
+  virtual void SetConfig(std::shared_ptr<const config::Config> config,
+                         bool live_conversion) = 0;
 
   // Update the internal state by the context.
   virtual void OnStartComposition(const commands::Context& context) = 0;

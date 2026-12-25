@@ -17769,6 +17769,53 @@ TEST_F(SessionTest, ConvertReverse) {
   EXPECT_GT(command.output().candidate_window().candidate_size(), 0);
 }
 
+// A setting saved while a selection is converted again does not turn live
+// conversion off for the composition after it.
+TEST_F(SessionTest, SettingSavedDuringReconversionKeepsLiveConversion) {
+  MockEngine engine;
+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  InitSessionToPrecomposition(&session);
+  config::Config config;
+  config::ConfigHandler::GetDefaultConfig(&config);
+  config.set_use_auto_conversion(false);
+  config.set_use_live_conversion(true);
+  session.SetConfig(config);
+
+  constexpr absl::string_view kKanjiAiueo = "阿伊宇江於";
+  commands::Command command;
+  SetupCommandForReverseConversion(kKanjiAiueo, command.mutable_input());
+  SetupMockForReverseConversion(kKanjiAiueo, "あいうえお", converter.get());
+  ASSERT_TRUE(session.SendCommand(&command));
+  ASSERT_TRUE(session.context().reconverting_selection());
+  EXPECT_FALSE(session.context().use_live_conversion());
+
+  config.set_suggestions_size(config.suggestions_size() + 1);
+  session.SetConfig(config);
+  EXPECT_FALSE(session.context().use_live_conversion());
+  EXPECT_TRUE(session.context().live_conversion());
+
+  // The candidate chosen in the composition after it is remembered.
+  command.Clear();
+  ASSERT_TRUE(session.Commit(&command));
+  Segments segments;
+  segments.InitForConvert("あ");
+  AddCandidate("あ", "亜", segments.mutable_conversion_segment(0));
+  AddCandidate("あ", "阿", segments.mutable_conversion_segment(0));
+  EXPECT_CALL(*converter, StartConversion(_, _))
+      .WillRepeatedly(DoAll(SetArgPointee<1>(segments), Return(true)));
+  EXPECT_CALL(*converter, FocusSegmentValue(_, 0, 1)).WillOnce(Return(true));
+  command.Clear();
+  InsertCharacterString("あ", "a", &session, &command);
+  EXPECT_TRUE(session.context().use_live_conversion());
+  command.Clear();
+  ASSERT_TRUE(SendSpecialKey(commands::KeyEvent::SPACE, &session, &command));
+  SetSendCommandCommand(commands::SessionCommand::SELECT_CANDIDATE, &command);
+  command.mutable_input()->mutable_command()->set_id(1);
+  ASSERT_TRUE(session.SendCommand(&command));
+  EXPECT_TRUE(session.context().converter().HasLiveChoices());
+}
+
 // A Mac selection starts as editable text. Space asks for its reading
 // and conversion, whether or not ordinary typing converts live.
 class DeferredReconversionTest : public SessionTest,

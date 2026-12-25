@@ -97,7 +97,7 @@ class ImeContext final {
   }
   // Keep the user's setting intact for the next ordinary composition.
   bool use_live_conversion() const {
-    return GetConfig().use_live_conversion() && !reconverting_selection();
+    return data_.live_conversion && !reconverting_selection();
   }
   State state() const { return data_.state; }
   void set_state(State state) {
@@ -114,7 +114,12 @@ class ImeContext final {
   void SetRequest(std::shared_ptr<const commands::Request> request);
   const commands::Request& GetRequest() const;
 
-  void SetConfig(std::shared_ptr<const config::Config> config);
+  // |config| is what the user chose. |live_conversion| is whether live
+  // conversion works in this session, which can differ from the setting.
+  void SetConfig(std::shared_ptr<const config::Config> config,
+                 bool live_conversion);
+  // Whether live conversion works for an ordinary composition.
+  bool live_conversion() const { return data_.live_conversion; }
   const config::Config& GetConfig() const;
 
   void SetKeyMapManager(
@@ -161,6 +166,7 @@ class ImeContext final {
 
     std::shared_ptr<const commands::Request> request;
     std::shared_ptr<const config::Config> config;
+    bool live_conversion = false;
     std::shared_ptr<const keymap::KeyMapManager> key_map_manager;
 
     composer::Composer composer;

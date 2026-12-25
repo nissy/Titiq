@@ -561,6 +561,7 @@ std::unique_ptr<session::Session> SessionHandler::NewSession() {
   return std::make_unique<session::Session>(*engine_);
 }
 
+// The config in the output replaces all of the settings, so it must be whole.
 void SessionHandler::MaybeUpdateConfig(commands::Command* command) {
   if (!command->output().has_config()) {
     return;
@@ -605,6 +606,13 @@ bool SessionHandler::SendInput(commands::Command* command) {
   output->set_replay_settings(replay_settings_);
   if (ConversionRequest::IsIncognitoMode(*config_, *request_)) {
     output->set_private_input(true);
+  }
+  if (output->has_config()) {
+    // The session gives only the setting it changes. Every other setting stays
+    // as it is now, including one that could not be written to the file.
+    config::Config config = config::ConfigHandler::GetCopiedConfig();
+    config.MergeFrom(output->config());
+    *output->mutable_config() = std::move(config);
   }
   MaybeUpdateConfig(command);
   return true;
