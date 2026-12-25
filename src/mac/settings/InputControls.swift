@@ -23,7 +23,7 @@ struct InputRows {
     }
     func number(_ label: String, _ key: String, _ range: ClosedRange<Int>,
                 _ unit: String = "") -> some View {
-        SettingsNumberRow(store: store, label: label, value: store.boundedInteger(key, in: range),
+        SettingsNumberRow(owner: store, label: label, value: store.boundedInteger(key, in: range),
                           range: range, unit: unit)
     }
 }
@@ -79,7 +79,7 @@ struct CharacterFormTable: View {
 }
 
 struct SettingsNumberRow: View {
-    let store: SettingsStore
+    let owner: InputOwner
     let label: String
     let value: Binding<Int>
     let range: ClosedRange<Int>
@@ -93,7 +93,7 @@ struct SettingsNumberRow: View {
 
     var body: some View {
         SettingRow(label) {
-            InputField(store: store, label: label, text: Binding(get: { String(value.wrappedValue) }, set: {
+            InputField(owner: owner, label: label, text: Binding(get: { String(value.wrappedValue) }, set: {
                 if let number = number($0) { value.wrappedValue = number }
             }), isNumber: true, problem: {
                 number($0) == nil ? "「\(label)」は、\(range.lowerBound)〜\(range.upperBound)の整数で入力してください。" : nil
@@ -135,22 +135,22 @@ struct ConditionField: View {
     let label: String
     let key: String
     var body: some View {
-        InputField(store: store, label: label, text: store.zenzCondition(key), formatter: ConditionFormatter())
+        InputField(owner: store, label: label, text: store.zenzCondition(key), formatter: ConditionFormatter())
     }
 }
 
-/// A text field of the settings window.
+/// A text field of the settings, in the window or in a sheet with values of its own.
 ///
-/// - Text that can be saved goes to the store as it is typed.
-/// - For text |problem| refuses, the store has the value from before the edit:
+/// - Text that can be saved becomes the value as it is typed.
+/// - For text |problem| refuses, the value is the one from before the edit:
 ///   the "1" on the way from "15" to "" is nobody's choice.
 /// - Text an input method has not committed changes nothing yet.
-/// - The store knows of the text it does not have. `finishInput` settles it
+/// - The owner knows of text that is not the value. `finishInput` settles it
 ///   before anything is saved.
 /// - The field goes back to the value when it is left with refused text, when
-///   the store replaces its values, and when it is disabled.
+///   the owner replaces its values, and when it is disabled.
 struct InputField: NSViewRepresentable {
-    @ObservedObject var store: SettingsStore
+    @ObservedObject var owner: InputOwner
     let label: String
     /// The value as the field shows it.
     @Binding var text: String
@@ -170,7 +170,7 @@ struct InputField: NSViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, NSTextFieldDelegate {
         var parent: InputField
-        /// The value the field and the store last agreed on.
+        /// The value as the field last had it.
         private var agreed: String
         /// The value to go back to from refused text.
         private var before: String
@@ -182,10 +182,10 @@ struct InputField: NSViewRepresentable {
             self.parent = parent
             agreed = parent.text
             before = agreed
-            generation = parent.store.generation
+            generation = parent.owner.generation
         }
 
-        /// Gives committed |text| to the store.
+        /// Makes committed |text| the value.
         private func take(_ text: String) {
             refusal = parent.problem(text)
             let value = refusal == nil ? text : before
@@ -196,7 +196,7 @@ struct InputField: NSViewRepresentable {
             wait(refusal != nil)
         }
         private func wait(_ unfinished: Bool) {
-            if parent.store.hasUnfinishedInput != unfinished { parent.store.hasUnfinishedInput = unfinished }
+            if parent.owner.hasUnfinishedInput != unfinished { parent.owner.hasUnfinishedInput = unfinished }
         }
         private func takeEdited() {
             guard let editor = edited?.currentEditor() as? NSTextView else { return }
@@ -217,10 +217,10 @@ struct InputField: NSViewRepresentable {
             return refusal
         }
 
-        /// The store or the page has changed.
+        /// The value, the owner or the page has changed.
         func update(_ field: Field, enabled: Bool) {
-            let replaced = generation != parent.store.generation
-            generation = parent.store.generation
+            let replaced = generation != parent.owner.generation
+            generation = parent.owner.generation
             let text = parent.text
             let changed = replaced || !text.utf8.elementsEqual(agreed.utf8)
             if edited != nil && (!enabled || replaced && field.isComposing) {

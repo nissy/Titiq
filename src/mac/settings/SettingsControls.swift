@@ -31,24 +31,6 @@ struct SettingRow<Content: View>: View {
         HStack(spacing: 12) { Text(title); Spacer(minLength: 6); content }
     }
 }
-struct NumberRow: View {
-    let label: String, unit: String
-    let range: ClosedRange<Int>
-    @Binding var value: Int
-    init(_ label: String, _ value: Binding<Int>, _ range: ClosedRange<Int>, _ unit: String = "") {
-        self.label = label; self._value = value; self.range = range; self.unit = unit
-    }
-    var body: some View {
-        SettingRow(label) {
-            TextField(label, value: Binding(get: { value }, set: {
-                value = min(range.upperBound, max(range.lowerBound, $0))
-            }), format: .number)
-                .labelsHidden().multilineTextAlignment(.trailing).frame(width: 66)
-            if !unit.isEmpty { Text(unit).foregroundStyle(.secondary) }
-            Stepper(label, value: $value, in: range).labelsHidden()
-        }
-    }
-}
 struct ChoiceRow: View {
     let label: String, choices: [String]
     @Binding var value: Int
@@ -114,4 +96,18 @@ struct Note: View {
     var body: some View {
         Text(text).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
+}
+
+/// The window a view is in.
+struct WindowReader: NSViewRepresentable {
+    final class Holder {
+        weak var view: NSView?
+    }
+    let holder: Holder
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        holder.view = view
+        return view
+    }
+    func updateNSView(_ view: NSView, context: Context) { holder.view = view }
 }

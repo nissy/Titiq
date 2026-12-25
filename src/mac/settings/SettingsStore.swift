@@ -4,14 +4,18 @@ import AppKit
 import SwiftUI
 import SettingsBridge
 
-final class SettingsStore: ObservableObject {
+/// What the text fields of a window share: see `InputField`.
+class InputOwner: ObservableObject {
+    /// A field shows text that its value is not.
+    @Published var hasUnfinishedInput = false
+    /// Changes when edits are dropped: by loading or resetting.
+    fileprivate(set) var generation = 0
+}
+
+final class SettingsStore: InputOwner {
     let client: MKSettingsClient
     @Published private(set) var values: [String: Any] = [:]
     @Published var error: String?
-    /// A field shows text that is not in |values|: see `InputField`.
-    @Published var hasUnfinishedInput = false
-    /// Changes when edits are dropped: by loading or resetting.
-    private(set) var generation = 0
     private var baseline: [String: Any] = [:]
     // Original fields of edited rules, keyed by their current spelling until Apply.
     var pendingEnglishRuleSources: [String: [String: Any]] = [:]
@@ -32,6 +36,7 @@ final class SettingsStore: ObservableObject {
 
     init(client: MKSettingsClient = MKSettingsClient()) {
         self.client = client
+        super.init()
         reload()
     }
 
@@ -164,10 +169,12 @@ final class SettingsStore: ObservableObject {
         let latest = MKSettingsClient()
         guard latest.load() != nil else { return "現在の設定を再取得できませんでした。" }
         if edits["external_dictionary_source_options"] != nil && !client.hasSameExternalSources(as: latest) {
-            return "編集中に外部辞書の設定が更新されました。もう一度開いて設定してください。"
+            return "編集中に外部辞書の設定が更新されました。キャンセルで閉じてから、もう一度開いて設定してください。"
         }
-        return latest.save(edits, reset: false, englishRuleSources: nil,
-                           externalSourceUnknownFields: pendingExternalUnknownFields)
+        let failure = latest.save(edits, reset: false, englishRuleSources: nil,
+                                  externalSourceUnknownFields: pendingExternalUnknownFields)
+        // The next save reads the settings again: this window has no 再読み込み.
+        return latest.lastSaveNeedsReload ? "保存できたことを確かめられませんでした。もう一度「決定」を押してください。" : failure
     }
     func set(_ key: String, _ value: Any) {
         if key == "external_dictionary_source_options" {

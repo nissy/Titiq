@@ -86,12 +86,13 @@ struct CommandSequenceDraft {
     }
 }
 
-private struct CommandDelayEditor: View {
+struct CommandDelayEditor: View {
     @State var milliseconds: Int
+    @StateObject private var input = InputOwner()
     let save: (Int) -> Void
     var body: some View {
         VStack {
-            NumberRow("待機時間", $milliseconds, 0...5000, "ms")
+            SettingsNumberRow(owner: input, label: "待機時間", value: $milliseconds, range: 0...5000, unit: "ms")
             EditorFooter { save(milliseconds); return true }
         }.padding(18).frame(width: 310)
     }

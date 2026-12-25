@@ -360,7 +360,7 @@ struct RomanPage: View {
     }
 }
 
-private struct RomanEdit: View {
+struct RomanEdit: View {
     @State var row: RuleRow
     let save: (RuleRow) -> Void
     var body: some View {

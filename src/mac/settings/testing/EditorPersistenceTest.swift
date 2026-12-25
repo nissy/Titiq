@@ -35,6 +35,8 @@ final class EditorPersistenceTest: XCTestCase {
         checkLegacyKeymapEdits()
         try checkRecordedKeys(session)
         try checkCommandEditor()
+        try checkTypedDelay()
+        try checkComposedEditorText()
         try checkPersonalManager(directory)
         try checkPresetLicenses(directory)
         try checkRomanSearch(file)

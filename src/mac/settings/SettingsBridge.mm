@@ -463,6 +463,7 @@ void MKInitialize() {
     englishRuleSources:(NSDictionary<NSString*, NSString*>*)sources
     externalSourceUnknownFields:(NSArray<NSData*>*)unknownFields {
   _lastSaveCommittedConfig = NO;
+  _lastSaveNeedsReload = NO;
   Config next;
   NSString* error = [self buildConfig:next changes:changes reset:reset englishRuleSources:sources
       externalSourceUnknownFields:unknownFields];
@@ -475,8 +476,13 @@ void MKInitialize() {
       _snapshot = committed;
       _lastSaveCommittedConfig = YES;
       break;
-    case Output::CONFIG_UPDATE_CONFLICT: return @"ほかで設定が変更されました。再読み込みしてから変更してください。";
-    case Output::CONFIG_UPDATE_UNKNOWN: _snapshot.reset(); return @"保存結果が不明です。再読み込みしてください。";
+    case Output::CONFIG_UPDATE_CONFLICT:
+      _lastSaveNeedsReload = YES;
+      return @"ほかで設定が変更されました。再読み込みしてから変更してください。";
+    case Output::CONFIG_UPDATE_UNKNOWN:
+      _lastSaveNeedsReload = YES;
+      _snapshot.reset();
+      return @"保存結果が不明です。再読み込みしてください。";
     default: return @"設定サーバーに保存できませんでした。";
   }
   return nil;

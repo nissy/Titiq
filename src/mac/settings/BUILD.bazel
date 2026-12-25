@@ -299,6 +299,7 @@ swift_test(
         "testing/InputPagesShim.swift",
         "testing/QtExactPersistenceTest.swift",
         "testing/QtPersistenceParityTest.swift",
+        "testing/SettingsExternalWindowTest.swift",
         "testing/SettingsLifecycleControls.swift",
         "testing/SettingsLifecycleTest.swift",
         "testing/SettingsUnfinishedInputTest.swift",

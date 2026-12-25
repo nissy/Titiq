@@ -37,6 +37,8 @@ typedef NS_ENUM(NSInteger, MKActionResult) {
            externalSourceUnknownFields:(nullable NSArray<NSData *> *)unknownFields
     NS_SWIFT_NAME(projectedConfig(_:reset:englishRuleSources:externalSourceUnknownFields:));
 @property(nonatomic, readonly) BOOL lastSaveCommittedConfig;
+// The last save met another change of the settings, or its result is unknown.
+@property(nonatomic, readonly) BOOL lastSaveNeedsReload;
 - (BOOL)isLoginItemEnabled NS_SWIFT_NAME(isLoginItemEnabled());
 - (BOOL)setLoginItemEnabled:(BOOL)enabled;
 - (MKActionResult)performAction:(NSString *)action;
