@@ -12458,51 +12458,62 @@ TEST_F(SessionTest, MobilePartialPrediction) {
     candidate = AddCandidate(kShino, "shino", segment);
   }
 
-  MockEngine engine;
-  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+  for (const bool suppress : {false, true}) {
+    SCOPED_TRACE(suppress);
+    MockEngine engine;
+    std::shared_ptr<MockConverter> converter =
+        CreateEngineConverterMock(&engine);
 
-  Session session(engine);
-  InitSessionToPrecomposition(&session, request);
+    Session session(engine);
+    InitSessionToPrecomposition(&session, request);
 
-  commands::Command command;
-  EXPECT_CALL(*converter, StartPrediction(_, _))
-      .WillRepeatedly(
-          DoAll(SetArgPointee<1>(segments_watashino), Return(true)));
-  InsertCharacterChars("watashino", &session, &command);
-  ASSERT_TRUE(command.output().has_candidate_window());
-  EXPECT_EQ(command.output().candidate_window().candidate_size(), 2);
-  EXPECT_EQ(command.output().candidate_window().candidate(0).value(), "私の");
+    commands::Command command;
+    EXPECT_CALL(*converter, StartPrediction(_, _))
+        .WillRepeatedly(
+            DoAll(SetArgPointee<1>(segments_watashino), Return(true)));
+    InsertCharacterChars("watashino", &session, &command);
+    ASSERT_TRUE(command.output().has_candidate_window());
+    EXPECT_EQ(command.output().candidate_window().candidate_size(), 2);
+    EXPECT_EQ(command.output().candidate_window().candidate(0).value(), "私の");
 
-  // partial suggestion for "わた|しの"
-  EXPECT_CALL(*converter, StartPrediction(_, _))
-      .WillRepeatedly(DoAll(SetArgPointee<1>(segments_wata), Return(true)));
-  command.Clear();
-  EXPECT_TRUE(session.MoveCursorLeft(&command));
-  command.Clear();
-  EXPECT_TRUE(session.MoveCursorLeft(&command));
-  // partial suggestion candidates
-  ASSERT_TRUE(command.output().has_candidate_window());
-  EXPECT_EQ(command.output().candidate_window().candidate_size(), 2);
-  EXPECT_EQ(command.output().candidate_window().candidate(0).value(), "綿");
+    // partial suggestion for "わた|しの"
+    EXPECT_CALL(*converter, StartPrediction(_, _))
+        .WillRepeatedly(DoAll(SetArgPointee<1>(segments_wata), Return(true)));
+    command.Clear();
+    EXPECT_TRUE(session.MoveCursorLeft(&command));
+    command.Clear();
+    EXPECT_TRUE(session.MoveCursorLeft(&command));
+    // partial suggestion candidates
+    ASSERT_TRUE(command.output().has_candidate_window());
+    EXPECT_EQ(command.output().candidate_window().candidate_size(), 2);
+    EXPECT_EQ(command.output().candidate_window().candidate(0).value(), "綿");
 
-  // commit partial prediction
-  EXPECT_CALL(*converter, CommitPartialSuggestionSegmentValue(_, _, _, _, _))
-      .WillOnce(DoAll(SetArgPointee<0>(segments_wata), Return(true)));
-  SetSendCommandCommand(commands::SessionCommand::SUBMIT_CANDIDATE, &command);
-  command.mutable_input()->mutable_command()->set_id(0);
-  EXPECT_CALL(*converter, StartPrediction(_, _))
-      .WillOnce(DoAll(SetArgPointee<1>(segments_shino), Return(true)));
-  session.SendCommand(&command);
-  EXPECT_TRUE(command.output().consumed());
-  EXPECT_RESULT_AND_KEY("綿", "わた", command);
+    // commit partial prediction
+    EXPECT_CALL(*converter, CommitPartialSuggestionSegmentValue(_, _, _, _, _))
+        .WillOnce(DoAll(SetArgPointee<0>(segments_wata), Return(true)));
+    SetSendCommandCommand(commands::SessionCommand::SUBMIT_CANDIDATE, &command);
+    command.mutable_input()->mutable_command()->set_id(0);
+    command.mutable_input()->mutable_context()->set_suppress_suggestion(
+        suppress);
+    EXPECT_CALL(*converter, StartPrediction(_, _))
+        .Times(suppress ? 0 : 1)
+        .WillRepeatedly(DoAll(SetArgPointee<1>(segments_shino), Return(true)));
+    session.SendCommand(&command);
+    EXPECT_TRUE(command.output().consumed());
+    EXPECT_RESULT_AND_KEY("綿", "わた", command);
 
-  // remaining text in preedit
-  EXPECT_EQ(command.output().preedit().cursor(), 2);
-  EXPECT_SINGLE_SEGMENT("しの", command);
+    // remaining text in preedit
+    EXPECT_EQ(command.output().preedit().cursor(), 2);
+    EXPECT_SINGLE_SEGMENT("しの", command);
 
-  // Suggestion for new text fills the candidates.
-  EXPECT_TRUE(command.output().has_candidate_window());
-  EXPECT_EQ(command.output().candidate_window().candidate(0).value(), "四ノ宮");
+    // Suggestion for new text fills the candidates. Without one, the list for
+    // the committed text goes but the result above stays.
+    ASSERT_EQ(command.output().has_candidate_window(), !suppress);
+    if (!suppress) {
+      EXPECT_EQ(command.output().candidate_window().candidate(0).value(),
+                "四ノ宮");
+    }
+  }
 }
 
 TEST_F(SessionTest, ToggleAlphanumericMode) {
