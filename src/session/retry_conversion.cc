@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <map>
 #include <optional>
 #include <set>
 #include <string>
@@ -21,6 +22,7 @@
 #include "base/strings/unicode.h"
 #include "base/util.h"
 #include "engine/retry_segment.h"
+#include "session/zenz_verify_fixer.h"
 #include "zenz/zenz_token_info.h"
 
 namespace mozc {
@@ -36,6 +38,8 @@ constexpr size_t kMaxAlternativesPerSegment = 8;
 constexpr size_t kMaxChangedTogether = 3;
 // Natural log: a text this much less likely than the best is not shown.
 constexpr float kFloor = 6.0f;
+// The same by Zenz's score of the whole text.
+constexpr float kScoreFloor = 8.0f;
 // The dictionary's cost is -500 * log(probability).
 constexpr float kCostPerNat = 500.0f;
 
@@ -210,20 +214,19 @@ std::optional<float> TokenGain(const Tokens& tokens, absl::string_view original,
 }
 
 // The check must be of this very text: all but its end mark spell it.
-bool IsCheckOf(const Tokens& tokens, absl::string_view text) {
+bool IsCheckOf(const Tokens& tokens, absl::string_view folded_text) {
   std::string spelled;
   for (const zenz::ZenzTokenInfo& token : tokens) spelled += token.bytes;
-  return spelled == text;
+  return !tokens.empty() && tokens.back().bytes.empty() &&
+         FoldAscii(spelled) == folded_text;
 }
 
 struct Edit {
   RetryReplacement change;
+  bool own = false;
+  // By the dictionary (natural log), where the word has a cost.
+  std::optional<float> likelihood;
   float priority = 0;
-  // How much more likely than the word shown the dictionary finds it. The
-  // priority has a bound on this, for the order only.
-  float cost_gain = 0;
-  // Zenz finds it more likely than the word shown.
-  bool preferred = false;
 };
 
 // Whether a word of `span` segments put at `begin` leaves the user's alone.
@@ -239,15 +242,14 @@ void AddEdits(const std::vector<RetrySegment>& segments, size_t begin,
               absl::string_view folded_text, const Tokens* tokens,
               std::vector<Edit>* edits) {
   const RetrySegment& segment = segments[begin];
-  std::set<std::string> seen;
-  size_t rank = 0;
-  const size_t first = edits->size();
+  std::vector<Edit> words;
+  std::map<std::string, size_t> seen;
   // The word shown is one of the segment's words, too: where no other is near
   // the best, the segment keeps it.
-  float best = 0;
+  std::optional<float> shown;
+  std::optional<float> best;
   for (const RetryAlternative& alternative : segment.alternatives) {
     const size_t span = std::max<size_t>(alternative.span, 1);
-    if (rank >= kMaxAlternativesPerSegment) break;
     if (span > segments.size() - begin ||
         !ReplacesNoFixedWord(segments, begin, span)) {
       continue;
@@ -258,38 +260,74 @@ void AddEdits(const std::vector<RetrySegment>& segments, size_t begin,
       end += SpanOf(segments[end]);
     }
     end = std::min(end, segments.size());
-    Edit edit{.change = {begin, alternative.value, span}};
+    Edit edit{.change = {begin, alternative.value, span},
+              .own = alternative.own};
     const Part before = Show(segments, begin, end, {});
-    Part after = Show(segments, begin, end, {&edit.change, 1});
-    after.cost += static_cast<float>(alternative.cost - segment.cost);
+    const Part after = Show(segments, begin, end, {&edit.change, 1});
+    if (!IsAnotherWord(before.key, before.text, after.text)) continue;
     const std::string normalized = Normalize(after.text);
-    if (!IsAnotherWord(before.key, before.text, after.text) ||
-        !seen.insert(WithoutNumberStyle(normalized).value_or(normalized))
-             .second) {
+    const auto [word, added] = seen.emplace(
+        WithoutNumberStyle(normalized).value_or(normalized), words.size());
+    if (!added) {
+      words[word->second].own |= edit.own;
       continue;
     }
-    edit.cost_gain = (before.cost - after.cost) / kCostPerNat;
-    best = std::max(best, edit.cost_gain);
-    const float dictionary = std::clamp(edit.cost_gain, -8.0f, 0.0f) -
-                             0.25f * static_cast<float>(rank);
+    // Relative to the word shown, or to a cost of 0 where it brought none.
+    if (alternative.cost != 0) {
+      edit.likelihood = (before.cost - after.cost -
+                         static_cast<float>(alternative.cost - segment.cost)) /
+                        kCostPerNat;
+      best = std::max(best.value_or(*edit.likelihood), *edit.likelihood);
+    }
+    words.push_back(std::move(edit));
+  }
+  if (segment.cost != 0) {
+    shown = 0.0f;
+    best = std::max(best.value_or(0.0f), 0.0f);
+  }
+  // By the dictionary: Zenz knows only the first token, and the お of おくる
+  // is that of お佝僂, too.
+  std::erase_if(words, [&](const Edit& edit) {
+    return !edit.own && edit.likelihood && *edit.likelihood < *best - kFloor;
+  });
+  size_t rank = 0;
+  for (Edit& edit : words) {
+    if (rank >= kMaxAlternativesPerSegment && !edit.own) continue;
+    const float reference = shown.value_or(best.value_or(0.0f));
+    const float dictionary =
+        std::clamp(edit.likelihood.value_or(reference) - reference, -8.0f,
+                   0.0f) -
+        0.25f * static_cast<float>(rank);
     ++rank;
     edit.priority = dictionary;
     if (tokens != nullptr) {
       const auto gain =
           TokenGain(*tokens, folded_text,
                     FoldAscii(TextWith(segments, {&edit.change, 1})));
-      edit.preferred = gain && *gain > 0.0f;
       edit.priority = gain ? *gain + 0.2f * dictionary : dictionary - 1.0f;
     }
     edits->push_back(std::move(edit));
   }
-  // By the dictionary: Zenz knows only the first token, and the お of おくる
-  // is that of お佝僂, too.
-  edits->erase(std::remove_if(edits->begin() + first, edits->end(),
-                              [best](const Edit& edit) {
-                                return edit.cost_gain < best - kFloor;
-                              }),
-               edits->end());
+}
+
+// Whether two texts replace a word in the same place.
+bool InOnePlace(const std::vector<RetrySegment>& segments,
+                const RetryReplacement& a, const RetryReplacement& b) {
+  const auto end = [&](const RetryReplacement& change) {
+    return change.segment +
+           std::max(change.span, SpanOf(segments[change.segment]));
+  };
+  return a.segment < end(b) && b.segment < end(a);
+}
+
+bool IsOneWord(const std::vector<RetrySegment>& segments) {
+  size_t words = 0;
+  for (size_t i = 0; i < segments.size(); i += SpanOf(segments[i])) {
+    if (HasJapanese(segments[i].key) || HasJapanese(segments[i].value)) {
+      ++words;
+    }
+  }
+  return words <= 1;
 }
 
 }  // namespace
@@ -314,41 +352,79 @@ std::vector<RetryProposal> ProposeRetries(
 
   std::vector<RetryProposal> proposals;
   std::set<std::string> texts{Normalize(text)};
-  const auto add = [&](std::vector<RetryReplacement> changes) {
-    RetryProposal proposal{TextWith(segments, changes), std::move(changes)};
-    if (texts.insert(Normalize(proposal.text)).second) {
-      proposals.push_back(std::move(proposal));
-    }
-  };
-
-  // Where Zenz prefers another word in several places, they change together
-  // first.
-  std::vector<RetryReplacement> together;
-  for (const Edit& edit : edits) {
-    const size_t begin = edit.change.segment;
-    const bool overlaps =
-        std::any_of(together.begin(), together.end(), [&](const auto& other) {
-          const auto end = [&](size_t i, size_t span) {
-            return i + std::max(span, SpanOf(segments[i]));
-          };
-          return begin < end(other.segment, other.span) &&
-                 other.segment < end(begin, edit.change.span);
-        });
-    if (edit.preferred && !overlaps && together.size() < kMaxChangedTogether) {
-      together.push_back(edit.change);
-    }
-  }
-  if (together.size() >= 2) {
-    std::sort(
-        together.begin(), together.end(),
-        [](const auto& a, const auto& b) { return a.segment < b.segment; });
-    add(std::move(together));
-  }
   for (Edit& edit : edits) {
-    if (edit.priority < edits.front().priority - kFloor) break;
-    add({std::move(edit.change)});
+    // Those Zenz is to be asked about have its whole answer to come.
+    if (tokens == nullptr && !edit.own &&
+        edit.priority < edits.front().priority - kFloor) {
+      continue;
+    }
+    std::string with = TextWith(segments, {&edit.change, 1});
+    if (texts.insert(Normalize(with)).second) {
+      proposals.push_back(
+          {std::move(with), {std::move(edit.change)}, edit.own});
+    }
   }
   return proposals;
+}
+
+std::optional<float> RetryScore(const Tokens& tokens, absl::string_view text) {
+  if (!IsCheckOf(tokens, FoldAscii(text))) return std::nullopt;
+  const float score = ZenzVerifyTotal(tokens);
+  return std::isfinite(score) ? std::make_optional(score) : std::nullopt;
+}
+
+std::optional<RetryProposal> JoinRetries(
+    const std::vector<RetrySegment>& segments,
+    absl::Span<const ScoredRetry> retries, float shown_score) {
+  std::vector<ScoredRetry> better;
+  for (const ScoredRetry& retry : retries) {
+    if (retry.score > shown_score) better.push_back(retry);
+  }
+  std::stable_sort(
+      better.begin(), better.end(),
+      [](const auto& a, const auto& b) { return a.score > b.score; });
+  RetryProposal joined;
+  for (const ScoredRetry& retry : better) {
+    const RetryReplacement& change = retry.proposal->changes.front();
+    if (joined.changes.size() < kMaxChangedTogether &&
+        std::none_of(joined.changes.begin(), joined.changes.end(),
+                     [&](const RetryReplacement& other) {
+                       return InOnePlace(segments, change, other);
+                     })) {
+      joined.changes.push_back(change);
+    }
+  }
+  if (joined.changes.size() < 2) return std::nullopt;
+  std::sort(joined.changes.begin(), joined.changes.end(),
+            [](const auto& a, const auto& b) { return a.segment < b.segment; });
+  joined.text = TextWith(segments, joined.changes);
+  return joined;
+}
+
+std::vector<size_t> OrderRetries(const std::vector<RetrySegment>& segments,
+                                 absl::Span<const ScoredRetry> retries,
+                                 float shown_score) {
+  const bool one_word = IsOneWord(segments);
+  std::vector<size_t> order;
+  for (size_t i = 0; i < retries.size(); ++i) {
+    const auto& [proposal, score] = retries[i];
+    // Of the texts with another word in this place, and the one shown.
+    float best = shown_score;
+    for (const auto& [other, other_score] : retries) {
+      if (proposal->changes.size() == 1 && other->changes.size() == 1 &&
+          InOnePlace(segments, proposal->changes[0], other->changes[0])) {
+        best = std::max(best, other_score);
+      }
+    }
+    if (one_word || proposal->own || score > shown_score ||
+        score >= best - kScoreFloor) {
+      order.push_back(i);
+    }
+  }
+  std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+    return retries[a].score > retries[b].score;
+  });
+  return order;
 }
 
 }  // namespace session

@@ -31,12 +31,14 @@
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <iostream>
 #include <iterator>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -61,6 +63,7 @@
 #include "absl/types/span.h"
 #include "base/clock_mock.h"
 #include "base/strings/assign.h"
+#include "base/strings/japanese.h"
 #include "base/strings/unicode.h"
 #include "base/system_util.h"
 #include "base/util.h"
@@ -200,7 +203,7 @@ class SessionTestPeer : testing::TestPeer<Session> {
   PEER_VARIABLE(zenz_fix_taken_);
   PEER_VARIABLE(zenz_reverted_changes_);
   PEER_VARIABLE(zenz_fix_put_aside_);
-  PEER_VARIABLE(zenz_checked_texts_);
+  PEER_VARIABLE(retry_unscored_until_);
   PEER_VARIABLE(retry_round_);
   PEER_VARIABLE(zenz_rejection_withheld_);
   PEER_VARIABLE(held_live_conversion_display_);
@@ -32350,6 +32353,72 @@ class RetryKeyTest : public TypingCorrectionRegressionTest {
     ASSERT_EQ(Shown(), text);
   }
 
+  // Zenz's answers from now on: a score for a whole text.
+  struct Scores {
+    std::map<std::string, float> of;
+    float other = -8.5f;
+    // Answered with a failure, or as another text.
+    std::string failed;
+    std::string mistaken;
+    std::string debug;
+    absl::Duration first_wait;
+    absl::Duration wait;
+    std::mutex mutex;
+    std::vector<ZenzLiveRequest> asked;
+    int count() {
+      std::lock_guard<std::mutex> lock(mutex);
+      return asked.size();
+    }
+  };
+  class ScoringClient final : public ZenzClient {
+   public:
+    explicit ScoringClient(std::shared_ptr<Scores> scores)
+        : scores_(std::move(scores)) {}
+    bool IsAvailable() const override { return true; }
+    ZenzLiveResponse Convert(const ZenzLiveRequest& request) override {
+      Scores& scores = *scores_;
+      int before;
+      {
+        std::lock_guard<std::mutex> lock(scores.mutex);
+        before = scores.asked.size();
+        scores.asked.push_back(request);
+      }
+      absl::SleepFor(before == 0 ? scores.first_wait : scores.wait);
+      const std::string& text = request.verify_target;
+      ZenzLiveResponse response;
+      response.generation = request.generation;
+      response.key = request.key;
+      response.ok = scores.debug.empty() && text != scores.failed;
+      response.debug = scores.debug;
+      const auto score = scores.of.find(text);
+      response.tokens = {
+          VerifyToken(text == scores.mistaken
+                          ? "別の文"
+                          : japanese::FullWidthAsciiToHalfWidthAscii(text),
+                      score == scores.of.end() ? scores.other : score->second,
+                      {}),
+          VerifyToken("", 0.0f, {})};
+      return response;
+    }
+
+   private:
+    const std::shared_ptr<Scores> scores_;
+  };
+  std::shared_ptr<Scores> Score(std::map<std::string, float> of) {
+    auto scores = std::make_shared<Scores>();
+    scores->of = std::move(of);
+    peer().zenz_live_corrector_() = std::make_unique<ZenzLiveCorrector>(
+        std::make_unique<ScoringClient>(scores));
+    return scores;
+  }
+
+  // What the key shows without Zenz.
+  std::vector<std::string> ByDictionary(absl::string_view keys) {
+    Open(/*live=*/true, /*zenz=*/false);
+    Type(keys);
+    return Round(Shown());
+  }
+
   std::unique_ptr<Session> session_;
   std::shared_ptr<std::atomic<int>> calls_;
 };
@@ -33081,17 +33150,6 @@ TEST_F(RetryKeyTest, ALateAnswerDoesNotReplaceTheText) {
 }
 
 // Zenz's answers are kept for the texts of one reading only.
-TEST_F(RetryKeyTest, ZenzAnswersEndWithTheInput) {
-  Open(/*live=*/true, /*zenz=*/true);
-  Type("kikai");
-  EXPECT_EQ(peer().zenz_checked_texts_().key, "きかい");
-  EXPECT_EQ(peer().zenz_checked_texts_().texts.size(), 1);
-  Type("ga");
-  EXPECT_EQ(peer().zenz_checked_texts_().key, "きかいが");
-  Press("Enter");
-  EXPECT_TRUE(peer().zenz_checked_texts_().texts.empty());
-}
-
 // A selection opened for reconversion (R).
 TEST_F(RetryKeyTest, ReplacesASelectionAndComesBackToIt) {
   // Every selection once, and one with every setting.
@@ -33876,6 +33934,246 @@ TEST_F(RetryKeyTest, NoReadingAndNoFarWordInASentence) {
       }
     }
   }
+}
+
+// The texts by Zenz's scores of them, in every state with a text to replace.
+TEST_F(RetryKeyTest, ScoresOrderTheTexts) {
+  using List = std::vector<std::string>;
+  ASSERT_THAT(ByDictionary("kusurigakiku"),
+              ::testing::IsSupersetOf({"薬が聴く", "薬が効く", "薬が菊"}));
+  for (const char* state : {"D", "E", "RC", "R"}) {
+    SCOPED_TRACE(state);
+    engine_->ClearUserHistory();
+    const bool live = absl::string_view(state) == "D";
+    Open(live, /*zenz=*/true);
+    if (absl::string_view(state) == "R") {
+      Select("薬が聞く");
+    } else if (absl::string_view(state) == "RC") {
+      Select("薬が聞く");
+      Press("Space");
+    } else {
+      Type("kusurigakiku");
+      if (!live) Press("Space");
+    }
+    ASSERT_EQ(Shown(), "薬が聞く");
+    const auto scores =
+        Score({{"薬が聞く", -8}, {"薬が効く", -1}, {"薬が菊", -9.5f}});
+    const List texts = Round("薬が聞く");
+    ASSERT_FALSE(texts.empty());
+    EXPECT_EQ(texts.front(), "薬が効く");
+    EXPECT_THAT(texts, ::testing::Contains("薬が聴く"));
+    EXPECT_THAT(texts, ::testing::Not(::testing::Contains("薬が菊")));
+    // Asked once for a round, one text at a time.
+    const int asked = scores->count();
+    // Those shown, 菊 and the text on screen; in R, Space's check before.
+    EXPECT_EQ(asked, static_cast<int>(texts.size()) +
+                         (absl::string_view(state) == "R" ? 3 : 2));
+    EXPECT_LE(asked, 10);
+    EXPECT_EQ(scores->asked[0].verify_target, "薬が聞く");
+    EXPECT_EQ(Round("薬が聞く"), texts);
+    EXPECT_EQ(Retry(), texts.front());
+    EXPECT_EQ(scores->count(), asked);
+    EXPECT_FALSE(peer().zenz_checking());
+    Press("Enter");
+    EXPECT_EQ(command_.output().result().value(), "薬が効く");
+  }
+}
+
+// Zenz did not answer for every text in time: as without it.
+TEST_F(RetryKeyTest, WithoutEveryScoreTheOrderIsTheDictionarys) {
+  const std::vector<std::string> expected = ByDictionary("kusurigakiku");
+  for (const char* what : {"failed", "mistaken", "refused", "nan", "slow",
+                           "slow first", "off", "password"}) {
+    SCOPED_TRACE(what);
+    const absl::string_view name = what;
+    Open(/*live=*/true, /*zenz=*/true);
+    Type("kusurigakiku");
+    const std::string text = Shown();
+    const auto scores = Score({{"薬が効く", -1}, {"薬が菊", -40}});
+    if (name == "failed") scores->failed = "薬が効く";
+    if (name == "mistaken") scores->mistaken = "薬が効く";
+    if (name == "refused") scores->debug = "socket_verify_unsupported";
+    if (name == "nan") scores->of["薬が効く"] = NAN;
+    if (name == "slow") scores->wait = absl::Milliseconds(60);
+    if (name == "slow first") scores->first_wait = absl::Milliseconds(400);
+    if (name == "off") {
+      config_.set_use_zenz_live_correction(false);
+      SetConfig();
+      scores->asked.clear();
+    }
+    if (name == "password") {
+      ASSERT_TRUE(SetSendKeyCommand("Ctrl t", &command_));
+      command_.mutable_input()->mutable_context()->set_input_field_type(
+          commands::Context::PASSWORD);
+      ASSERT_TRUE(session_->SendKey(&command_));
+      EXPECT_EQ(scores->count(), 0);
+      continue;
+    }
+    EXPECT_EQ(Round(text), expected);
+    if (name == "off") {
+      EXPECT_EQ(scores->count(), 0);
+    }
+    if (name == "refused" || name == "slow first") {
+      EXPECT_EQ(scores->count(), 1);
+    }
+  }
+}
+
+// The first answer reads the text before the cursor, too: slow, it says
+// nothing of the others.
+TEST_F(RetryKeyTest, ASlowFirstAnswerIsWaitedFor) {
+  Open(/*live=*/true, /*zenz=*/true);
+  Type("kusurigakiku");
+  const auto scores = Score({{"薬が効く", -1}});
+  scores->first_wait = absl::Milliseconds(70);
+  EXPECT_EQ(Retry(), "薬が効く");
+}
+
+// Too slow for all the texts: seen after a few of them, and not asked again
+// for a while.
+TEST_F(RetryKeyTest, ASlowScorerIsLeftAlone) {
+  const std::string by_dictionary = ByDictionary("kusurigakiku").front();
+  Open(/*live=*/false, /*zenz=*/true);
+  Type("kusurigakiku");
+  Press("Space");
+  const auto scores = Score({{"薬が効く", -1}});
+  scores->wait = absl::Milliseconds(45);
+  const absl::Time began = absl::Now();
+  EXPECT_EQ(Retry(), by_dictionary);
+  EXPECT_LT(absl::Now() - began, absl::Milliseconds(140));
+  EXPECT_EQ(scores->count(), 2);
+  scores->wait = absl::ZeroDuration();
+  const auto again = [&] {
+    // Another key ends the round.
+    Press("Escape");
+    ASSERT_TRUE(SendKey("Space", session_.get(), &command_));
+    Settle();
+    scores->asked.clear();
+  };
+  again();
+  EXPECT_EQ(Retry(), by_dictionary);
+  EXPECT_EQ(scores->count(), 0);
+  peer().retry_unscored_until_() = absl::InfinitePast();
+  again();
+  EXPECT_EQ(Retry(), "薬が効く");
+}
+
+// Nothing is left to show: found once.
+TEST_F(RetryKeyTest, NothingLeftIsRemembered) {
+  for (const bool live : {true, false}) {
+    Open(live, /*zenz=*/true);
+    Type("atuihigatuduku");
+    if (!live) Press("Space");
+    const std::string text = Shown();
+    const auto scores = Score({{text, 0}});
+    scores->other = -30;
+    EXPECT_EQ(Retry().empty() ? text : Shown(), text);
+    const int asked = scores->count();
+    EXPECT_GE(asked, 2);
+    Retry();
+    Retry();
+    EXPECT_EQ(scores->count(), asked);
+    Press("Enter");
+    EXPECT_EQ(command_.output().result().value(), text);
+  }
+}
+
+// Letters are being typed: Zenz is not asked, as on Space.
+TEST_F(RetryKeyTest, AReconversionInAsciiIsNotScored) {
+  Open(/*live=*/false, /*zenz=*/false);
+  Select("薬が聞く");
+  const std::vector<std::string> expected = Round("薬が聞く");
+  for (const auto mode : {commands::HALF_ASCII, commands::FULL_ASCII}) {
+    Open(/*live=*/false, /*zenz=*/true);
+    SetSendCommandCommand(C::SWITCH_COMPOSITION_MODE, &command_);
+    command_.mutable_input()->mutable_command()->set_composition_mode(mode);
+    ASSERT_TRUE(session_->SendCommand(&command_));
+    const auto scores = Score({{"薬が効く", -1}});
+    Select("薬が聞く");
+    EXPECT_EQ(Round("薬が聞く"), expected);
+    EXPECT_EQ(scores->count(), 0);
+  }
+}
+
+// The scores are of the prompt the correction uses.
+TEST_F(RetryKeyTest, ScoresHaveThePromptOfTheCorrection) {
+  for (const bool live : {true, false}) {
+    for (const char* keys : {"kusurigakiku", "huinnkigakawaru"}) {
+      SCOPED_TRACE(absl::StrCat(live, keys));
+      // Space's check reads ふいんき as typed, the live one as corrected.
+      if (!live && absl::string_view(keys) != "kusurigakiku") continue;
+      Open(live, /*zenz=*/true);
+      Type("kyouha");
+      Press("Enter");
+      auto calls = std::make_shared<std::atomic<int>>(0);
+      auto prompts = std::make_shared<ZenzVerifyAnswerClient::Prompts>();
+      peer().zenz_live_corrector_() = std::make_unique<ZenzLiveCorrector>(
+          std::make_unique<ZenzVerifyAnswerClient>(calls, prompts));
+      Type(keys);
+      if (!live) Press("Space");
+      ASSERT_FALSE(prompts->prompts.empty());
+      const auto scores = Score({});
+      Retry();
+      ASSERT_GE(scores->count(), 1);
+      for (const ZenzLiveRequest& request : scores->asked) {
+        EXPECT_EQ(request.prompt, prompts->prompts.back());
+        EXPECT_TRUE(request.verify);
+      }
+    }
+  }
+}
+
+// The text before the correction is first, whatever its score, and is not
+// asked about.
+TEST_F(RetryKeyTest, TheTextBeforeTheFixIsNotScored) {
+  Open(/*live=*/true, /*zenz=*/true, {0, "医", "意"});
+  Type("isiwotutaeru");
+  ASSERT_EQ(Shown(), "意思を伝える");
+  const auto scores = Score({{"意思を伝える", 0}, {"医師を伝える", -50}});
+  scores->other = -2;
+  const std::vector<std::string> texts = Round("意思を伝える");
+  EXPECT_EQ(texts.front(), "医師を伝える");
+  EXPECT_LE(texts.size(), 6);
+  for (const ZenzLiveRequest& request : scores->asked) {
+    EXPECT_NE(request.verify_target, "医師を伝える");
+  }
+}
+
+TEST_F(RetryKeyTest, TwoWordsZenzPrefersAreReplacedTogether) {
+  Open(/*live=*/true, /*zenz=*/true);
+  Type("kaiginosityouwookuru");
+  ASSERT_EQ(Shown(), "会議の視聴を送る");
+  const auto scores = Score({{"会議の視聴を送る", -9},
+                             {"会議の市長を送る", -5},
+                             {"会議の視聴を贈る", -6},
+                             {"会議の市長を贈る", -5.5f}});
+  scores->other = -30;
+  EXPECT_EQ(Round("会議の視聴を送る"),
+            (std::vector<std::string>{"会議の市長を送る", "会議の市長を贈る",
+                                      "会議の視聴を贈る"}));
+}
+
+// A word registered without a part of speech costs 4000 more, and Zenz does
+// not know it.
+TEST_F(RetryKeyTest, ARegisteredWordStays) {
+  auto& dictionary = engine_->GetModulesForTesting().GetUserDictionary();
+  dictionary.WaitForReloader();
+  user_dictionary::UserDictionaryStorage storage;
+  auto* registered = storage.add_dictionaries();
+  registered->set_id(1);
+  registered->set_name("retry");
+  auto* entry = registered->add_entries();
+  entry->set_key("きく");
+  entry->set_value("喜久");
+  entry->set_pos(user_dictionary::UserDictionary::NO_POS);
+  ASSERT_TRUE(dictionary.Load(storage));
+  EXPECT_THAT(ByDictionary("kusurigakiku"), ::testing::Contains("薬が喜久"));
+  Open(/*live=*/true, /*zenz=*/true);
+  Type("kusurigakiku");
+  const std::string text = Shown();
+  const auto scores = Score({{text, 0}, {"薬が喜久", -40}});
+  scores->other = -1;
+  EXPECT_THAT(Round(text), ::testing::Contains("薬が喜久"));
 }
 
 }  // namespace mozc::session

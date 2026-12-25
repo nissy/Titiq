@@ -2867,7 +2867,7 @@
   },
   {
     "name": "retry_key_first_text",
-    "description": "With the real Zenz model, the first text Ctrl+T shows for the five sentences of #541. Where Zenz's fix is shown, that is the text before it.",
+    "description": "With the real Zenz model, the first text Ctrl+T shows for the five sentences of #541. Where Zenz's fix is shown, that is the text before it, otherwise the one Zenz finds likeliest.",
     "requires": ["zenz"],
     "config": {"zenz": true, "live_conversion": true},
     "steps": [
@@ -2899,7 +2899,7 @@
       {"wait_zenz": 15},
       {"check": {"zenz_settled": true, "marked": "会議の視聴を送る"}, "label": "会議の視聴を送る"},
       {"key": "Ctrl+t"},
-      {"check": {"never_marked": "会議の視聴をおくる"}, "label": "another word, not the reading"},
+      {"check": {"marked": "会議の視聴を贈る", "never_marked": "会議の視聴をおくる"}, "label": "会議の視聴を贈る"},
       {"key": "Escape", "repeat": 4}
     ]
   }

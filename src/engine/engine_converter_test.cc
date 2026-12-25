@@ -7630,7 +7630,7 @@ TEST_F(EngineConverterTest, RetrySegmentsLeaveOutAWordCutShort) {
   }
 }
 
-// The particle stays outside the word, whichever of the two is shown.
+// The particle does not go into the word, but it can come out of it.
 TEST_F(EngineConverterTest, RetrySegmentsKeepTheParticle) {
   struct Word {
     const char* content_key;
@@ -7644,7 +7644,7 @@ TEST_F(EngineConverterTest, RetrySegmentsKeepTheParticle) {
   for (const auto& [words, expected] :
        {std::pair{std::vector{today, sect, capital, whole},
                   std::vector<std::string>{"今日は", "京は", "強は"}},
-        {std::vector{sect, today}, {"教派"}},
+        {std::vector{sect, today}, {"教派", "今日は"}},
         {std::vector{whole, sect, today}, {"強は", "教派", "今日は"}}}) {
     SCOPED_TRACE(words[0].value);
     auto mock_converter = std::make_shared<MockConverter>();
@@ -7672,6 +7672,38 @@ TEST_F(EngineConverterTest, RetrySegmentsKeepTheParticle) {
     }
     EXPECT_EQ(values, expected);
   }
+}
+
+TEST_F(EngineConverterTest, RetrySegmentsTellTheUsersOwnWords) {
+  auto mock_converter = std::make_shared<MockConverter>();
+  EngineConverter converter(mock_converter, request_, config_);
+  Segments segments;
+  AddSegmentWithSingleCandidate(&segments, "ふいんき", "雰囲気");
+  Segment* const segment = segments.mutable_conversion_segment(0);
+  segment->mutable_candidate(0)->corrected_reading = "ふんいき";
+  for (const uint32_t attributes :
+       {0u, static_cast<uint32_t>(converter::Attribute::USER_DICTIONARY),
+        static_cast<uint32_t>(
+            converter::Attribute::USER_SEGMENT_HISTORY_REWRITER)}) {
+    converter::Candidate* const candidate = segment->add_candidate();
+    candidate->key = candidate->content_key = "ふんいき";
+    candidate->value = candidate->content_value =
+        absl::StrCat("語", attributes);
+    candidate->attributes = attributes;
+  }
+  EXPECT_CALL(*mock_converter, StartConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+  composer_->Reset();
+  composer_->InsertCharacterPreedit("ふいんき");
+  ASSERT_TRUE(converter.Convert(*composer_, Context::default_instance()));
+  const std::vector<RetrySegment> shown = converter.GetRetrySegments();
+  ASSERT_EQ(shown.size(), 1);
+  // What Zenz reads: the corrected reading, as its check does.
+  EXPECT_EQ(shown[0].reading, "ふんいき");
+  ASSERT_EQ(shown[0].alternatives.size(), 4);
+  EXPECT_FALSE(shown[0].alternatives[1].own);
+  EXPECT_TRUE(shown[0].alternatives[2].own);
+  EXPECT_TRUE(shown[0].alternatives[3].own);
 }
 
 }  // namespace engine

@@ -2754,12 +2754,13 @@ bool IsCutShort(const converter::Candidate& candidate,
   return word.size() < shown.size() && absl::StartsWith(shown, word);
 }
 
-// Whether both words have the same particle, or none. 教派 has the reading of
-// 今日は with the particle in the word: it cuts the text in another way. One
-// that still shows the particle at its end (位師を) keeps it.
-bool HasSameParticle(const converter::Candidate& candidate,
-                     const converter::Candidate& shown) {
-  return candidate.functional_key() == shown.functional_key() ||
+// 教派 has the reading of 今日は with the particle in the word: it cuts the
+// text in another way. One that still shows the particle at its end (位師を)
+// keeps it, and where 教派 is shown, 今日は brings the particle back.
+bool KeepsTheParticle(const converter::Candidate& candidate,
+                      const converter::Candidate& shown) {
+  return shown.functional_key().empty() ||
+         candidate.functional_key() == shown.functional_key() ||
          (absl::EndsWith(candidate.value, shown.functional_value()) &&
           absl::EndsWith(shown.value, candidate.functional_value()));
 }
@@ -2807,9 +2808,9 @@ std::vector<RetrySegment> EngineConverter::GetRetrySegments() const {
     retry.span = shown.effective_converted_segment_count();
     retry.fixed = fixed;
     retry.focused = i == segment_index_;
-    if (!head || fixed) continue;
-    const std::string reading =
-        RetryReading(shown, ReadingFor(i, retry.span).key);
+    if (!head) continue;
+    retry.reading = RetryReading(shown, ReadingFor(i, retry.span).key);
+    if (fixed) continue;
     for (size_t j = 0;
          j < std::min(segment.candidates_size(), kMaxRetryCandidates); ++j) {
       const converter::Candidate& candidate = segment.candidate(j);
@@ -2817,14 +2818,18 @@ std::vector<RetrySegment> EngineConverter::GetRetrySegments() const {
       if (span > size - i || !IsRetryWord(candidate)) continue;
       const std::string key = ReadingFor(i, span).key;
       if (RetryReading(candidate, key) !=
-          (span == retry.span ? reading : key)) {
+          (span == retry.span ? retry.reading : key)) {
         continue;
       }
       if (span == retry.span && (IsCutShort(candidate, shown.value) ||
-                                 !HasSameParticle(candidate, shown))) {
+                                 !KeepsTheParticle(candidate, shown))) {
         continue;
       }
-      retry.alternatives.push_back({candidate.value, candidate.cost, span});
+      retry.alternatives.push_back(
+          {candidate.value, candidate.cost, span,
+           (candidate.attributes &
+            (converter::Attribute::USER_DICTIONARY |
+             converter::Attribute::USER_SEGMENT_HISTORY_REWRITER)) != 0});
     }
   }
   return result;

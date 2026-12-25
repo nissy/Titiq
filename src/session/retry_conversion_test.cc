@@ -3,6 +3,7 @@
 
 #include "session/retry_conversion.h"
 
+#include <cmath>
 #include <cstddef>
 #include <string>
 #include <vector>
@@ -182,10 +183,10 @@ TEST(RetryConversionTest, FarWorseWordsAreLeftOut) {
                           {{"會社の", 5200}, {"回社の", 6200}})})
                   .empty());
   // Or another word, likelier than the one shown.
-  EXPECT_EQ(Texts({Word("き", "木", {{"気", 0}, {"機", 2900}, {"器", 3100}})}),
+  EXPECT_EQ(Texts({Word("き", "木", {{"気", 1}, {"機", 2900}, {"器", 3100}})}),
             (List{"気", "機"}));
   // Each segment by its own best.
-  EXPECT_EQ(Texts({Word("しちょうを", "視聴を", {{"市長を", 0}}),
+  EXPECT_EQ(Texts({Word("しちょうを", "視聴を", {{"市長を", 1}}),
                    Word("おくる", "送る", {{"贈る", 3500}, {"お佝僂", 9000}})}),
             (List{"市長を送る", "視聴を贈る"}));
   // Zenz lists the お of おくる, not お佝僂.
@@ -222,16 +223,163 @@ TEST(RetryConversionTest, ZenzOrdersTheWords) {
   EXPECT_EQ(Texts(segments, &other), Texts(segments));
 }
 
-TEST(RetryConversionTest, WordsZenzPrefersChangeTogetherFirst) {
+// A word without a cost says nothing of the others.
+TEST(RetryConversionTest, WordsWithoutACostStay) {
+  RetrySegment shown = Word("き", "木", {{"気", 5000}, {"機", 5500}});
+  shown.cost = 0;
+  EXPECT_EQ(Texts({shown}), (List{"気", "機"}));
+  shown.alternatives.push_back({"器", 9000});
+  EXPECT_EQ(Texts({shown}), (List{"気", "機"}));
+  EXPECT_EQ(Texts({Word("き", "木", {{"記", 0}, {"気", 3400}, {"機", 9000}})}),
+            (List{"記", "気"}));
+}
+
+// Registered by the user, or first for what the user chose before.
+TEST(RetryConversionTest, TheUsersOwnWordsStay) {
+  std::vector<engine::RetryAlternative> words;
+  for (const char* value : {"亜", "以", "宇", "江", "尾", "加", "木", "九"}) {
+    words.push_back({value, 1000});
+  }
+  words.push_back({"貴", 9000});
+  words.push_back({"鬼", 9000, 1, true});
+  EXPECT_EQ(Texts({Word("き", "気", words)}).back(), "鬼");
+  EXPECT_EQ(Texts({Word("き", "気", words)}).size(), 9);
+  // The same word again, from the dictionary first.
+  EXPECT_EQ(Texts({Word("き", "気", {{"鬼", 9000}, {"鬼", 9500, 1, true}})}),
+            (List{"鬼"}));
+}
+
+// Eight of a segment, those far from the best not counted.
+TEST(RetryConversionTest, FarWordsTakeNoPlace) {
+  std::vector<engine::RetryAlternative> words;
+  for (const char* value : {"亜", "以", "宇", "江", "尾", "加", "木", "九"}) {
+    words.push_back({value, 9000});
+  }
+  words.push_back({"機", 1500});
+  EXPECT_EQ(Texts({Word("き", "気", words)}), (List{"機"}));
+}
+
+TEST(RetryConversionTest, ScoreIsOfTheTextAsked) {
+  const Tokens tokens = Check({{"Ab", -1.0f, {}}, {"機", -2.0f, {}}});
+  // Zenz's vocabulary has ASCII in half width.
+  EXPECT_NEAR(RetryScore(tokens, "Ａｂ機").value(), -3.1f, 1e-4);
+  EXPECT_FALSE(RetryScore(tokens, "Ab気").has_value());
+  EXPECT_FALSE(RetryScore({}, "").has_value());
+  EXPECT_FALSE(RetryScore({{"Ab機", -1.0f, {}}}, "Ab機").has_value());
+  EXPECT_FALSE(RetryScore(Check({{"機", -INFINITY, {}}}), "機").has_value());
+}
+
+struct Scored {
+  std::string text;
+  float score;
+};
+
+// The order of the texts with one word replaced, by these scores; the text
+// joined from them is among them when it has a score.
+List Order(const std::vector<RetrySegment>& segments, float shown,
+           const std::vector<Scored>& scores) {
+  std::vector<RetryProposal> proposals = ProposeRetries(segments, nullptr);
+  const auto score = [&](const RetryProposal& proposal) {
+    for (const Scored& scored : scores) {
+      if (scored.text == proposal.text) return scored.score;
+    }
+    ADD_FAILURE() << proposal.text;
+    return 0.0f;
+  };
+  const auto scored = [&] {
+    std::vector<ScoredRetry> result;
+    for (const RetryProposal& proposal : proposals) {
+      result.push_back({&proposal, score(proposal)});
+    }
+    return result;
+  };
+  if (auto joined = JoinRetries(segments, scored(), shown)) {
+    proposals.push_back(*std::move(joined));
+  }
+  List texts;
+  for (const size_t i : OrderRetries(segments, scored(), shown)) {
+    texts.push_back(proposals[i].text);
+  }
+  return texts;
+}
+
+TEST(RetryConversionTest, ScoresOrderTheTexts) {
   const std::vector<RetrySegment> segments = {
-      Word("きかい", "機会", {{"器械", 1000}}),
-      Word("しちょう", "視聴", {{"市長", 1000}})};
-  const Tokens tokens = Check({{"機", -2.0f, {{"器", -0.5f}}},
-                               {"会", -0.1f, {}},
-                               {"視", -2.0f, {{"市", -0.3f}}},
-                               {"聴", -0.1f, {}}});
-  EXPECT_EQ(Texts(segments, &tokens),
-            (List{"器械市長", "機会市長", "器械視聴"}));
+      Word("くすりが", "薬が"),
+      Word("きく", "聞く", {{"聴く", 1000}, {"菊", 1000}, {"効く", 1000}})};
+  EXPECT_EQ(Order(segments, -8,
+                  {{"薬が聴く", -9}, {"薬が菊", -8.5f}, {"薬が効く", -1}}),
+            (List{"薬が効く", "薬が菊", "薬が聴く"}));
+  // Equal: the dictionary's order.
+  EXPECT_EQ(
+      Order(segments, -8, {{"薬が聴く", -9}, {"薬が菊", -9}, {"薬が効く", -9}}),
+      (List{"薬が聴く", "薬が菊", "薬が効く"}));
+}
+
+TEST(RetryConversionTest, BrokenTextsAreLeftOut) {
+  const std::vector<RetrySegment> segments = {
+      Word("くすりが", "薬が"),
+      Word("きく", "聞く", {{"聴く", 1000}, {"菊", 1000}, {"効く", 1000}})};
+  // From the best word in this place, though the text shown is no better.
+  EXPECT_EQ(Order(segments, -8,
+                  {{"薬が聴く", -9}, {"薬が菊", -9.5f}, {"薬が効く", -1}}),
+            (List{"薬が効く", "薬が聴く"}));
+  // Better than the text shown stays.
+  EXPECT_EQ(Order(segments, -12,
+                  {{"薬が聴く", -11}, {"薬が菊", -13}, {"薬が効く", -1}}),
+            (List{"薬が効く", "薬が聴く"}));
+  // The user's own word stays.
+  std::vector<RetrySegment> own = segments;
+  own[1].alternatives[1].own = true;
+  EXPECT_EQ(
+      Order(own, 0, {{"薬が聴く", -30}, {"薬が菊", -30}, {"薬が効く", -1}}),
+      (List{"薬が効く", "薬が菊"}));
+}
+
+// Another place that is broken, too, does not count.
+TEST(RetryConversionTest, EachPlaceHasItsOwnBest) {
+  const std::vector<RetrySegment> segments = {
+      Word("きかいを", "機会を", {{"機械を", 1000}, {"奇怪を", 1000}}),
+      Word("かう", "飼う", {{"買う", 1000}})};
+  EXPECT_EQ(Order(segments, -20,
+                  {{"機械を飼う", -10},
+                   {"奇怪を飼う", -20.5f},
+                   {"機会を買う", -10},
+                   {"機械を買う", 0}}),
+            (List{"機械を買う", "機械を飼う", "機会を買う"}));
+  EXPECT_EQ(Order(segments, -20,
+                  {{"機械を飼う", -21},
+                   {"奇怪を飼う", -22},
+                   {"機会を買う", -1},
+                   {"機械を買う", 0}}),
+            (List{"機会を買う", "機械を飼う", "奇怪を飼う"}));
+}
+
+// Zenz's score says little of a word alone.
+TEST(RetryConversionTest, NothingIsLeftOutOfOneWord) {
+  const RetrySegment word =
+      Word("きかいを", "機械を", {{"奇怪を", 1000}, {"機会を", 1000}});
+  const std::vector<Scored> scores = {
+      {"奇怪を", -30}, {"機会を", -2}, {"奇怪を。", -30}, {"機会を。", -2}};
+  EXPECT_EQ(Order({word}, 0, scores), (List{"機会を", "奇怪を"}));
+  EXPECT_EQ(Order({word, Word("。", "。")}, 0, scores),
+            (List{"機会を。", "奇怪を。"}));
+}
+
+TEST(RetryConversionTest, WordsZenzPrefersAreJoined) {
+  const std::vector<RetrySegment> segments = {
+      Word("きかいを", "機会を", {{"器械を", 1000}, {"機械を", 1000}}),
+      Word("かう", "飼う", {{"買う", 1000}})};
+  // The best of each place, and where its own score puts it.
+  EXPECT_EQ(Order(segments, -5,
+                  {{"器械を飼う", -4},
+                   {"機械を飼う", -3},
+                   {"機会を買う", -1},
+                   {"機械を買う", -2}}),
+            (List{"機会を買う", "機械を買う", "機械を飼う", "器械を飼う"}));
+  EXPECT_EQ(Order(segments, -5,
+                  {{"器械を飼う", -4}, {"機械を飼う", -3}, {"機会を買う", -6}}),
+            (List{"機械を飼う", "器械を飼う", "機会を買う"}));
 }
 
 TEST(RetryConversionTest, NothingWithoutAnotherWord) {

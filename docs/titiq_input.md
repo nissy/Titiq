@@ -242,22 +242,50 @@ marked Proposed are details that wait for the same confirmation.
   sentences it took the place of the words wanted (おくる before 市長). The
   exception is the text before a correction: where Zenz made ください 下さい,
   ください comes first.
-- **Far or cut words.** Keep · A word far from the best one is left out,
-  whatever the correction found: it knows only the first token of a word, and
-  the お of おくる is that of お佝僂, too. Proposed · Far is more than 6.0 nats
-  by the dictionary's costs (500 to a nat) from the best word of the same
-  segment, the one shown included. A segment with no other word near stays as
-  it is, and 極める for 決める is only in the list
-  (`RetryConversionTest.FarWorseWordsAreLeftOut`). Keep · A word that lacks
-  the end of the one shown is never a text: the name 続 for 続く
-  (`EngineConverterTest.RetrySegmentsLeaveOutAWordCutShort`). Proposed · Nor
-  is one that takes the particle into the word, or lets one out of it: 教派
-  for 今日は (`EngineConverterTest.RetrySegmentsKeepTheParticle`).
+- **Far or cut words.** Keep · A word far from the best one is left out.
+  Proposed · Far is more than 6.0 nats by the dictionary's costs (500 to a nat)
+  from the best word of the same segment, the one shown included. A segment
+  with no other word near stays as it is, and 極める for 決める is only in the
+  list. A word without a cost counts as near and is no measure for the others
+  (`RetryConversionTest.FarWorseWordsAreLeftOut`, `WordsWithoutACostStay`).
+  Keep · A word that lacks the end of the one shown is never a text: the name
+  続 for 続く (`EngineConverterTest.RetrySegmentsLeaveOutAWordCutShort`).
+  Proposed · Nor is one that takes the particle into the word: 教派 for 今日は.
+  The other way is: where 教派 is shown, 今日は is a text
+  (`EngineConverterTest.RetrySegmentsKeepTheParticle`).
+- **The order.** Keep · With corrections on, Zenz scores each whole text, with
+  the prompt of its check, and the likeliest comes first. A text more than 8
+  worse than the best of those with another word in the same place, the one
+  shown included, is left out, unless it is better than the one shown or the
+  text is a single word (decided 2026-12-26). Without the scores it is the
+  dictionary's order, and nothing is left out by a score. Proposed · A single
+  word is a text with one segment in kana or kanji, marks not counted
+  (`ScoresOrderTheTexts`, `RetryConversionTest.BrokenTextsAreLeftOut`,
+  `EachPlaceHasItsOwnBest`, `NothingIsLeftOutOfOneWord`).
+- **When Zenz is asked.** Keep · For 0.15 seconds at most; past that it is the
+  dictionary's order (decided 2026-12-26). Proposed · Once for a round, at its
+  first press, and all the scores are used or none. A key typed meanwhile waits
+  and acts on the text shown. The conditions are those of the check on Space:
+  not in a password field, not with corrections off, and not in an ASCII input
+  mode (`Session::RefuseZenz`). Zenz is asked about the text shown first, whose
+  answer chooses at most eight texts to ask about, then about the text with
+  every word replaced that is better than the one shown, up to three. When the
+  answers so far, the first not counted, show that the rest will be late, it
+  stops at once, and after a wait for nothing the key does not ask for 30
+  seconds. A press waits 0.3 seconds at most, the check it waits for included;
+  from R, 0.08 for the check on Space and 0.15
+  (`WithoutEveryScoreTheOrderIsTheDictionarys`, `ASlowScorerIsLeftAlone`,
+  `NothingLeftIsRemembered`, `AReconversionInAsciiIsNotScored`,
+  `ScoresHaveThePromptOfTheCorrection`,
+  `TwoWordsZenzPrefersAreReplacedTogether`).
+- **The user's own words.** Proposed · A word of the user's dictionary, and one
+  that learning has put first, are left out by neither limit and are the last
+  to give up their place among the six (`ARegisteredWordStays`,
+  `RetryConversionTest.TheUsersOwnWordsStay`).
 - **How the texts are made.** Proposed · Only the first 24 candidates of a word
-  are looked at. The probabilities of up to six texts the correction checked
-  are kept while the reading is the same (`ZenzAnswersEndWithTheInput`). In E
-  and RC, a text made from the corrected one keeps the record of the
-  correction, as moving to another candidate does.
+  are looked at, and eight of them that are not far. Nothing Zenz answered is
+  kept after the press. In E and RC, a text made from the corrected one keeps
+  the record of the correction, as moving to another candidate does.
 - **After the key.** Keep · The rows of the state after it apply. The focus is
   on the word replaced, the first one of several. So ← in D starts from that
   word, not from the end. Proposed · A final n has become ん, as after Space.
@@ -286,8 +314,12 @@ failure path instead of committing another text; this has not been tested end
 to end.
 A word cannot be turned into its hiragana with the key (下さい to ください, 事
 to こと), nor into one written with less at its end (話し to 話). The candidate
-list has them. Other spellings of the same word (変る, 云う) and words of another
-part of speech (菊 for 聞く) take places of the six.
+list has them. Other spellings of the same word (変る, 云う) take places of the
+six. The score tells how likely the letters are for the reading, not whether
+the text makes sense: 石を伝える stays, and a rare name or an old form of a
+letter (西塔さん, 庖丁) can be left out. For a single word its order says little.
+When the scorer is late the same text can bring another order, also after the
+converter restarts.
 A user who had removed Ctrl+T from a custom keymap before this version gets it
 once.
 

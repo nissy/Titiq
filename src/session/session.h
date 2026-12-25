@@ -43,6 +43,7 @@
 #include <variant>
 #include <vector>
 
+#include "absl/container/flat_hash_set.h"
 #include "absl/strings/string_view.h"
 #include "absl/time/time.h"
 #include "composer/composer.h"
@@ -55,6 +56,7 @@
 #include "session/ime_context.h"
 #include "session/keymap.h"
 #include "session/live_conversion_presentation.h"
+#include "session/retry_conversion.h"
 #include "session/zenz_context_assembler.h"
 #include "session/zenz_live_corrector.h"
 #include "session/zenz_prompt_builder.h"
@@ -569,19 +571,6 @@ class Session {
     return check != nullptr && check->space;
   }
 
-  // What Zenz answered of the texts of this reading: the retry key orders its
-  // texts by it without asking again. Neither the prompt nor the text before
-  // the cursor is kept.
-  struct ZenzCheckedTexts {
-    std::string key;
-    bool protected_input = false;
-    // The text (ASCII in half width) and its tokens.
-    std::vector<std::pair<std::string, std::vector<zenz::ZenzTokenInfo>>> texts;
-  };
-  ZenzCheckedTexts zenz_checked_texts_;
-  void KeepZenzCheckedText(absl::string_view text,
-                           const std::vector<zenz::ZenzTokenInfo>& tokens);
-
   // One round of the retry key (defined with what it keeps, below).
   struct RetryRound;
   std::unique_ptr<RetryRound> retry_round_;
@@ -594,6 +583,9 @@ class Session {
   std::string RetryReading() const;
   std::string RetryScreen() const;
   void EndRetryRoundIfChanged();
+  // Zenz did not answer the retry key in time: not asked for scores before.
+  absl::Time retry_unscored_until_ = absl::InfinitePast();
+  void PauseRetryScores();
 
   ZenzContextAssembler zenz_context_assembler_;
   std::unique_ptr<ZenzLiveCorrector> zenz_live_corrector_;
@@ -904,6 +896,17 @@ class Session {
   // zenz live correction.
   bool MaybeScheduleZenzLiveCorrection(mozc::commands::Command* command);
   bool ResumeCommandSequence(mozc::commands::Command* command);
+  // Whether Zenz may be asked about this reading, for every caller: the
+  // setting, the field, the input mode, the scorer and what the reading holds.
+  struct ZenzRefusal {
+    bool refused = false;
+    // For the checker, where it is told.
+    std::string reason;
+  };
+  ZenzRefusal RefuseZenz(absl::string_view key);
+  // The prompt of a check, with the text before the cursor it may use.
+  std::string ZenzPrompt(absl::string_view corrected_key,
+                         ZenzAssembledContext* before) const;
   void BeginZenzCheck(PendingZenzLiveCorrection pending,
                       absl::string_view corrected_key,
                       engine::ConversionForCheck* space_conversion);
@@ -1186,6 +1189,7 @@ class Session {
       // Of the client, the field, the settings or the scorer.
       &Session::suppress_live_conversion_,
       &Session::zenz_verify_unsupported_,
+      &Session::retry_unscored_until_,
       &Session::zenz_password_input_,
       &Session::private_input_field_,
       &Session::input_blocks_persistence_,
@@ -1198,9 +1202,8 @@ class Session {
       &Session::composition_holds_passive_suggestion_,
       &Session::live_suggestion_,
       &Session::held_live_conversion_display_,
-      // Only goes up; what Zenz answered stays true of its texts.
+      // Only goes up.
       &Session::zenz_live_generation_,
-      &Session::zenz_checked_texts_,
       // Changed only by what ends the round.
       &Session::undo_contexts_,
       &Session::learning_outside_undo_,
@@ -1236,7 +1239,26 @@ class Session {
   };
   std::unique_ptr<RetryRound> NewRetryRound() const;
   // Adds the texts made from the conversion on screen, but not `original`.
-  void FillRetryRound(absl::string_view original, RetryRound* round) const;
+  // Zenz is waited for until `latest` (real time) at most.
+  void FillRetryRound(absl::string_view original, absl::Time latest,
+                      RetryRound* round);
+  struct MadeRetry {
+    RetryProposal proposal;
+    std::unique_ptr<ImeContext> context;
+  };
+  // The first `limit` texts that the converter can make, in their order.
+  std::vector<MadeRetry> MakeRetries(
+      const ImeContext& base, std::vector<RetryProposal> proposals,
+      const absl::flat_hash_set<std::string>& seen, size_t limit) const;
+  // The texts to show by Zenz's scores of them, or nullopt: Zenz may not be
+  // asked, or did not answer for all of them in time. Changes no text.
+  std::optional<std::vector<MadeRetry>> ScoreRetries(
+      const ImeContext& base, const std::vector<engine::RetrySegment>& segments,
+      const absl::flat_hash_set<std::string>& seen, absl::Time latest);
+  // Waits for the answer until `deadline` (real time).
+  std::optional<std::vector<zenz::ZenzTokenInfo>> AskZenzForRetry(
+      const std::string& key, const std::string& prompt,
+      const std::string& text, absl::Time deadline);
   // Zenz's fix of Space's conversion is the text on screen, whether the list
   // is open or not (IsZenzSpaceFixShown() is about Ctrl+Delete).
   bool IsTextOfZenzSpaceFix() const;
