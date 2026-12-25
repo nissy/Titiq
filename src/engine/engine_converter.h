@@ -471,6 +471,11 @@ class EngineConverter : public EngineConverterInterface {
   // Returns the candidate index to be used by the converter.
   int GetCandidateIndexForConverter(size_t segment_index) const;
 
+  // Puts the suggestions already shown back at the front of the predictions,
+  // in their order. The rewriters run again for a prediction and can put
+  // another candidate first, but Tab selects the first row on the screen.
+  void KeepSuggestionsFirst();
+
   // If focus_id is pointing to the last of suggestions,
   // call StartPrediction().
   void MaybeExpandPrediction(const composer::Composer& composer,
