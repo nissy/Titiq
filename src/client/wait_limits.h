@@ -45,7 +45,8 @@ inline constexpr int kFailuresBeforeLongInterval = 5;
 
 static_assert(kGlance < kLookWait && kLookWait <= kBriefWait &&
               kLookWait < kLookInterval);
-static_assert(kBriefWait < kKeyWait && kKeyWait <= kEventWait && kEventWait < kMarkedWriteStart &&
+static_assert(kBriefWait < kKeyWait && kKeyWait <= kEventWait &&
+              kEventWait < kMarkedWriteStart &&
               kMarkedWriteStart < kWriteStart &&
               kWriteStart < kApplicationWait);
 // One start must neither pass for a steady run nor outlast the pause.

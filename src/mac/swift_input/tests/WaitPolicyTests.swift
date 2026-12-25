@@ -26,6 +26,7 @@ struct WaitPolicyTests {
             default: marked && !protected ? .wait : .ask
             }
             #expect(result.answer == expected, "\(key) \(marked) \(protected)")
+            #expect(result.replaces == (expected == .wait && !marked))
             #expect(result.typed == (expected != .leave) && result.newSession)
             #expect(!result.cutShort && result.full == (expected == .wait))
             #expect(result.deadline == (expected == .wait ? 1_000_000_000 : 200_000_000))

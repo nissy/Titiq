@@ -38,7 +38,10 @@ package(default_visibility = ["//visibility:private"])
 
 mozc_cc_library(
     name = "client_interface",
-    hdrs = ["client_interface.h"],
+    hdrs = [
+        "client_interface.h",
+        "wait_limits.h",
+    ],
     visibility = [
         "//gui:__subpackages__",
         "//mac:__pkg__",
@@ -83,7 +86,6 @@ mozc_cc_library(
     hdrs = [
         "client.h",
         "start_record.h",
-        "wait_limits.h",
     ],
     local_defines = mozc_select(
         oss = ["MOZC_USE_SVS_JAPANESE"],

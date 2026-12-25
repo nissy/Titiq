@@ -295,6 +295,7 @@ class Client : public ClientInterface {
 
   // Ends the running server. |answers| tells whether it can still be asked to.
   bool EndOldServer(bool answers);
+  bool EndOldWithin(bool answers);
 
   // Execute |input| and check the version by seeing the
   // initial response. If a new version is available, automatically

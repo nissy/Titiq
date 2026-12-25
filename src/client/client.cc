@@ -875,10 +875,12 @@ bool Client::GetConfig(config::Config *config) {
 
   commands::Output output;
   if (!Call(input, &output)) {
-    // One of an old version never answers. What waits has it replaced, as the
-    // first session does. Where nothing was sent, for a status that is
-    // permanent or not yet told, the version is still that of an older call.
-    if (!patience_ || patience_->answer != Patience::kWait ||
+    // One of an old version never answers. What may have it replaced does so
+    // here, as the first session does. Where nothing was sent, for a status
+    // that is permanent or not yet told, the version is still that of an older
+    // call.
+    if (!patience_ || patience_->answer == Patience::kLeave ||
+        !patience_->replaces ||
         server_status_ >= SERVER_TIMEOUT ||
         server_protocol_version_ == IPC_PROTOCOL_VERSION ||
         !CheckVersionOrRestartServerInternal(input, &output)) {
@@ -1286,6 +1288,39 @@ bool Client::EndOldServer(bool answers) {
   return true;
 }
 
+// Whatever it does, this request comes to nothing: the next one finds the
+// converter that takes its place.
+bool Client::EndOldWithin(bool answers) {
+  server_status_ = SERVER_SHUTDOWN;
+  if (!patience_->replaces) return false;
+  StartRecord& record = StartRecord::Get();
+  switch (record.MeetOld(server_process_id_)) {
+    case StartRecord::Old::kWait:
+      return false;
+    case StartRecord::Old::kPermanent:
+      LOG(ERROR) << "Server version mismatch even after server reboot";
+      server_status_ = SERVER_BROKEN_MESSAGE;
+      return false;
+    case StartRecord::Old::kForce:
+      answers = false;
+      break;
+    case StartRecord::Old::kEnd:
+      break;
+  }
+  const uint32_t pid = server_process_id_;
+  if (answers) {
+    // One that does not answer this either is met again by the next request.
+    if (!CallCommand(commands::Input::SHUTDOWN)) return false;
+  } else if (!server_launcher_->ForceTerminateServer(kServerAddress)) {
+    LOG(ERROR) << "ForceTerminateProcess failed";
+    server_status_ = SERVER_BROKEN_MESSAGE;
+    return false;
+  }
+  server_status_ = SERVER_SHUTDOWN;
+  record.Ending(pid);
+  return false;
+}
+
 bool Client::CheckVersionOrRestartServerInternal(const commands::Input &input,
                                                  commands::Output *output) {
   for (int trial = 0; trial < 2; ++trial) {
@@ -1317,20 +1352,8 @@ bool Client::CheckVersionOrRestartServerInternal(const commands::Input &input,
         return false;
       }
 
-      // Replacing the server takes the time it always took, and none of what
-      // the event may wait: ConverterTime does not run.
-      const std::optional<Patience> patience =
-          std::exchange(patience_, std::nullopt);
-      const bool ended = EndOldServer(/*answers=*/call_result);
-      const bool started = ended && patience && StartServer();
-      patience_ = patience;
-      if (!ended) return false;
-      if (patience_) {
-        StartRecord::Get().Replaced(started);
-        server_status_ = started ? SERVER_INVALID_SESSION : SERVER_SHUTDOWN;
-        if (!started) return false;
-        continue;
-      }
+      if (patience_) return EndOldWithin(/*answers=*/call_result);
+      if (!EndOldServer(/*answers=*/call_result)) return false;
 
       server_status_ = SERVER_UNKNOWN;
       if (!EnsureConnection()) {

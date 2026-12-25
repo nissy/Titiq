@@ -243,7 +243,8 @@ typedef NS_CLOSED_ENUM(int32_t, TitiqLimit) {
       cutShort:(BOOL)cutShort
           full:(BOOL)full
          typed:(BOOL)typed
-    newSession:(BOOL)newSession NS_SWIFT_NAME(allow(_:until:cutShort:full:typed:newSession:));
+    newSession:(BOOL)newSession
+      replaces:(BOOL)replaces NS_SWIFT_NAME(allow(_:until:cutShort:full:typed:newSession:replaces:));
 - (BOOL)prepare NS_SWIFT_NAME(prepare());
 // Whether the converter can be called now, as far as is known without asking
 // one that answered last.

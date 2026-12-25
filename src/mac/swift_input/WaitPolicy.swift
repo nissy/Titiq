@@ -25,6 +25,9 @@ struct Patience: Equatable, Sendable {
     let typed: Bool
     // Whether a lost session may be made again.
     let newSession: Bool
+    // Whether a converter of an old version may be ended for it. Never over a
+    // word: that ends first, as it is shown.
+    let replaces: Bool
 }
 
 // The one place that decides it, from the event, the mark recorded when it
@@ -50,6 +53,7 @@ struct WaitPolicy {
     let isKey: Bool
     private let terms: Terms
     private let newSession: Bool
+    private let replaces: Bool
 
     // held: letters are held (Hold). What looks for the converter only asks.
     init(_ event: Event.Kind, marked: Bool, held: Bool = false) {
@@ -69,6 +73,7 @@ struct WaitPolicy {
         self.marked = marked
         self.isKey = isKey
         self.newSession = newSession
+        replaces = held ? terms.answer == .ask : terms.answer == .wait && !marked
     }
 
     private static func terms(_ key: KeyKind, marked: Bool, held: Bool) -> Terms {
@@ -127,7 +132,7 @@ struct WaitPolicy {
             let deadline = min(end, start + min(limit, left))
             return Patience(answer: protected ? policy.terms.protected : policy.terms.answer, deadline: deadline,
                             cutShort: deadline < start + limit, full: full, typed: policy.terms.typed,
-                            newSession: policy.newSession)
+                            newSession: policy.newSession, replaces: policy.replaces && !protected)
         }
 
         // The application may have acted on the key itself before a write that

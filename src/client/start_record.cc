@@ -139,6 +139,7 @@ StartRecord::Step StartRecord::Decide(const ConverterSeen& seen,
 StartRecord::Step StartRecord::MeetRunning(const ConverterSeen& seen,
                                            const Patience& patience,
                                            absl::Time now) {
+  if (seen.pid == state_.old_pid && seen.pid != 0) return MeetEnding(now);
   // It never answers this client. The version check ends or refuses it.
   if (seen.other_protocol) return {Step::kConnected};
   if (seen.pid == state_.ready_pid && Looks(patience)) {
@@ -159,6 +160,16 @@ StartRecord::Step StartRecord::MeetRunning(const ConverterSeen& seen,
   if (state_.phase != Phase::kStarting) Begin(seen.pid, /*ours=*/false, now);
   state_.start_pid = seen.pid;
   return Wait(patience, now);
+}
+
+// One that was told to end. It may have to be told once more.
+StartRecord::Step StartRecord::MeetEnding(absl::Time now) {
+  if (now - state_.ended_at < kStartWait) return {};
+  if (state_.phase != Phase::kPausing) {
+    Fail(now);
+    return {};
+  }
+  return PauseIsOver(now) ? Step{Step::kConnected} : Step{};
 }
 
 StartRecord::Step StartRecord::MeetGone(const Patience& patience,
@@ -219,8 +230,8 @@ StartRecord::Step StartRecord::Wait(const Patience& patience, absl::Time now) {
   const absl::Time end = state_.asked_at + kStartWait;
   absl::Duration limit = absl::ZeroDuration();
   if (patience.answer == Patience::kWait) {
-    limit = std::min(
-        {kKeyWait - state_.waited, end - now, patience.deadline - now});
+    limit = std::min({patience.start_wait - state_.waited, end - now,
+                      patience.deadline - now});
   }
   if (limit >= kLeast) return {Step::kWait, state_.start_pid, limit};
   // Nobody waits, but one that is ready now is used.
@@ -349,6 +360,7 @@ void StartRecord::AnsweredKey() {
   state_.failures = 0;
   state_.early_end = false;
   state_.reported = false;
+  state_.old_pid = 0;
 }
 
 void StartRecord::TimedOut(uint32_t pid, const Patience& patience,
@@ -365,10 +377,22 @@ void StartRecord::TimedOut(uint32_t pid, const Patience& patience,
   (patience.full ? state_.silent : state_.slow) = true;
 }
 
-void StartRecord::Replaced(bool started) {
+StartRecord::Old StartRecord::MeetOld(uint32_t pid) const {
   absl::MutexLock lock(mutex_);
-  state_ = State();
-  if (!started) Fail(UptimeNow());
+  if (state_.old_pid == 0) return Old::kEnd;
+  if (state_.old_pid != pid) return Old::kPermanent;
+  return UptimeNow() - state_.ended_at < kStartWait ? Old::kWait : Old::kForce;
+}
+
+void StartRecord::Ending(uint32_t pid) {
+  absl::MutexLock lock(mutex_);
+  State next;
+  next.failures = state_.failures;
+  next.reported = state_.reported;
+  next.old_pid = pid;
+  next.ended_at = UptimeNow();
+  next.seen = {.state = ConverterSeen::kRunning, .pid = pid};
+  state_ = next;
 }
 
 bool StartRecord::MustLook(const Patience& patience) const {

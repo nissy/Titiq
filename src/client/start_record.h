@@ -72,8 +72,17 @@ class StartRecord {
   void TimedOut(uint32_t pid, const Patience& patience, absl::Time since);
   // Whether to see if it answers at all before anything is sent to it.
   bool MustLook(const Patience& patience) const;
-  // An old version was ended, and a new one started or not.
-  void Replaced(bool started);
+  // What to do about a converter of an old version.
+  enum class Old {
+    kEnd,        // Ask it to end.
+    kForce,      // It was asked, and did not.
+    kWait,       // It is about to end.
+    kPermanent,  // The one that took its place is old as well.
+  };
+  Old MeetOld(uint32_t pid) const;
+  // It was told to end. Until it did, it is not one that can be called. What
+  // is asked for then starts the next one.
+  void Ending(uint32_t pid);
 
   bool IsStuck() const;
   // Whether it may still answer: nothing failed so far.
@@ -115,6 +124,10 @@ class StartRecord {
     // The first request that it did not answer, until it answers one.
     std::optional<absl::Time> silent_since;
 
+    // One of an old version that was told to end, until a key was answered.
+    uint32_t old_pid = 0;
+    absl::Time ended_at = absl::InfinitePast();
+
     absl::Time failed_at = absl::InfinitePast();
     absl::Time looked_at = absl::InfinitePast();
     absl::Time tried_at = absl::InfinitePast();
@@ -130,6 +143,7 @@ class StartRecord {
   ConverterSeen Look(ServerLauncherInterface& launcher);
   Step Decide(const ConverterSeen& seen, const Patience& patience,
               absl::Time now) ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
+  Step MeetEnding(absl::Time now) ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
   Step MeetRunning(const ConverterSeen& seen, const Patience& patience,
                    absl::Time now) ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
   Step MeetGone(const Patience& patience, absl::Time now)

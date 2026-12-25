@@ -98,6 +98,10 @@ class Launcher final : public ServerLauncherInterface {
     if (world_.refuses) return std::nullopt;
     if (!world_.converter.running && !world_.ready_at) {
       ++world_.converter.pid;
+      if (!world_.stays_old) {
+        world_.converter.product = Version::GetMozcVersion();
+        world_.converter.protocol = IPC_PROTOCOL_VERSION;
+      }
       world_.ready_at = world_.converter.now + world_.start_takes;
     }
     return world_.converter.pid;
@@ -141,7 +145,11 @@ class Launcher final : public ServerLauncherInterface {
     world_.Stop();
     return true;
   }
-  bool WaitServer(uint32_t) override { return true; }
+  // Ten seconds is what the real one waits at most.
+  bool WaitServer(uint32_t) override {
+    if (world_.converter.running) world_.converter.now += absl::Seconds(10);
+    return !world_.converter.running;
+  }
   void OnFatal(ServerErrorType type) override {
     world_.reports.push_back(type);
   }
@@ -179,14 +187,25 @@ class ClientWaitTest : public testing::TestWithTempUserProfile {
 
   absl::Time& now() { return world_.converter.now; }
 
-  void Allow(Patience::Answer answer, bool typed = false) {
+  void StartOld(bool other_protocol) {
+    world_.converter.Start();
+    if (other_protocol) {
+      world_.converter.protocol = IPC_PROTOCOL_VERSION - 1;
+    } else {
+      world_.converter.product = "0.0.0.0";
+    }
+  }
+
+  void Allow(Patience::Answer answer, bool typed = false,
+             bool replaces = true) {
     world_.Settle();
     client_->SetPatience(
         {.answer = answer,
          .deadline = ConverterTime::Now() +
                      (answer == Patience::kWait ? kKeyWait : kBriefWait),
          .full = answer == Patience::kWait,
-         .typed = typed});
+         .typed = typed,
+         .replaces = replaces});
   }
 
   bool SendKey(char code) {
@@ -957,32 +976,82 @@ TEST_F(ClientWaitTest, AWrongVersionOrAnswerIsPermanent) {
   EXPECT_EQ(world_.reports.size(), 1);
 }
 
-TEST_F(ClientWaitTest, AnOldConverterIsReplacedAsBefore) {
-  for (const bool works : {true, false}) {
-    SCOPED_TRACE(works);
-    StartRecord::Get().ResetForTesting();
-    client_ = MakeClient();
-    world_.Stop();
-    world_.converter.Start();
-    world_.converter.protocol = IPC_PROTOCOL_VERSION - 1;
-    world_.classic_starts = world_.terminated = 0;
-    world_.classic_start_works = works;
-    EXPECT_EQ(Type('a'), works);
-    EXPECT_EQ(world_.terminated, 1);
-    EXPECT_EQ(world_.classic_starts, 1);
-    EXPECT_EQ(world_.reports.size(), works ? 0 : 1);
-    if (works) {
-      // Its end is not an early one.
-      world_.Stop();
-      EXPECT_EQ(Took([&] { EXPECT_TRUE(Type('b')); }), world_.start_takes);
-      EXPECT_EQ(Text(), "ab");
-    } else {
-      world_.converter.protocol = IPC_PROTOCOL_VERSION;
-      EXPECT_FALSE(Type('a'));
-      now() += kRetryInterval;
-      world_.start_takes = absl::Milliseconds(500);
-      EXPECT_TRUE(Type('a'));
+// Nothing waits for the end of the old one, and the next is waited for as any
+// start is (#478).
+TEST_F(ClientWaitTest, AnOldConverterIsReplacedWithinTheTimeOfAKey) {
+  // One that cannot be spoken to is gone at once.
+  StartOld(/*other_protocol=*/true);
+  EXPECT_EQ(Took([&] { EXPECT_TRUE(Type('a')); }), world_.start_takes);
+  EXPECT_EQ(Text(), "a");
+  EXPECT_EQ(world_.terminated, 1);
+  EXPECT_EQ(world_.requests, 1);
+
+  // Another update. This one is told, and takes a while.
+  world_.Stop();
+  StartOld(/*other_protocol=*/false);
+  world_.converter.received.clear();
+  for (int i = 0; i < 3; ++i) {
+    EXPECT_EQ(Took([&] { EXPECT_FALSE(Type('b')); }), absl::ZeroDuration());
+    EXPECT_EQ(world_.converter.Count(commands::Input::SHUTDOWN), 1);
+    EXPECT_TRUE(client_->MayAnswerLater());
+    now() += absl::Seconds(5);
+  }
+  world_.Stop();
+  EXPECT_EQ(Took([&] { EXPECT_TRUE(Type('c')); }), world_.start_takes);
+  EXPECT_EQ(Text(), "c");
+  EXPECT_EQ(world_.terminated, 1);
+  EXPECT_EQ(world_.requests, 2);
+  EXPECT_EQ(world_.classic_starts, 0);
+  EXPECT_TRUE(world_.reports.empty());
+  // Its end was not an early one.
+  world_.Stop();
+  EXPECT_TRUE(Type('d'));
+  EXPECT_EQ(Text(), "cd");
+}
+
+// The next one starts too late for the key: the key does not wait for it.
+TEST_F(ClientWaitTest, TheOneThatReplacesItCanBeLate) {
+  world_.start_takes = absl::Seconds(5);
+  StartOld(/*other_protocol=*/true);
+  EXPECT_EQ(Took([&] { EXPECT_FALSE(Type('a')); }), kKeyWait);
+  EXPECT_TRUE(client_->MayAnswerLater());
+  now() += world_.start_takes;
+  EXPECT_TRUE(Ask('a'));
+  EXPECT_EQ(Text(), "a");
+  EXPECT_EQ(world_.terminated, 1);
+  EXPECT_TRUE(world_.reports.empty());
+}
+
+// It was told and stays: that is one failure, and then it is made to end.
+TEST_F(ClientWaitTest, AnOldConverterThatStaysIsForced) {
+  StartOld(/*other_protocol=*/false);
+  EXPECT_FALSE(Type('a'));
+  now() += kStartWait;
+  EXPECT_FALSE(Type('a'));
+  EXPECT_FALSE(client_->MayAnswerLater());
+  EXPECT_EQ(world_.reports.size(), 1);
+  EXPECT_EQ(world_.terminated, 0);
+  now() += kRetryInterval;
+  EXPECT_TRUE(Type('a'));
+  EXPECT_EQ(world_.terminated, 1);
+  EXPECT_EQ(world_.reports.size(), 1);
+}
+
+// An event with a word on the screen does not begin it.
+TEST_F(ClientWaitTest, NotEveryEventReplacesAnOldConverter) {
+  for (const bool other_protocol : {true, false}) {
+    SCOPED_TRACE(other_protocol);
+    StartOld(other_protocol);
+    for (int i = 0; i < 3; ++i) {
+      Allow(Patience::kWait, /*typed=*/true, /*replaces=*/false);
+      config::Config config;
+      client_->GetConfig(&config);
+      EXPECT_FALSE(SendKey('a'));
     }
+    EXPECT_EQ(world_.terminated, 0);
+    EXPECT_EQ(world_.converter.Count(commands::Input::SHUTDOWN), 0);
+    EXPECT_TRUE(client_->MayAnswerLater());
+    EXPECT_TRUE(world_.reports.empty());
   }
 }
 
@@ -994,15 +1063,12 @@ TEST_F(ClientWaitTest, ReadingTheSettingsReplacesAnOldConverter) {
     StartRecord::Get().ResetForTesting();
     client_ = MakeClient();
     world_.Stop();
-    world_.converter.Start();
-    world_.converter.protocol = IPC_PROTOCOL_VERSION - 1;
-    world_.classic_starts = world_.terminated = 0;
-    const bool waits = answer == Patience::kWait;
+    StartOld(/*other_protocol=*/true);
+    world_.terminated = 0;
     Allow(answer, /*typed=*/true);
     config::Config config;
-    EXPECT_EQ(client_->GetConfig(&config), waits);
-    EXPECT_EQ(world_.terminated, waits);
-    EXPECT_EQ(world_.classic_starts, waits);
+    EXPECT_FALSE(client_->GetConfig(&config));
+    EXPECT_EQ(world_.terminated, answer == Patience::kLeave ? 0 : 1);
     EXPECT_TRUE(world_.reports.empty());
     EXPECT_TRUE(Type('a'));
     EXPECT_EQ(world_.terminated, 1);
@@ -1024,10 +1090,10 @@ TEST_F(ClientWaitTest, AVersionThatStaysWrongIsToldOnce) {
         IPC_PROTOCOL_VERSION + (state == kNewer ? 1 : -1);
     world_.stays_old = state == kStaysOld;
     world_.cannot_end = state == kCannotEnd;
-    world_.classic_start_works = state != kCannotStart;
-    world_.classic_starts = world_.terminated = 0;
+    world_.refuses = state == kCannotStart;
+    world_.requests = world_.terminated = 0;
     world_.reports.clear();
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < 4; ++i) {
       Allow(Patience::kWait, /*typed=*/true);
       config::Config config;
       EXPECT_FALSE(
@@ -1035,11 +1101,26 @@ TEST_F(ClientWaitTest, AVersionThatStaysWrongIsToldOnce) {
           (client_->EnsureConnection() && client_->GetConfig(&config)));
       EXPECT_FALSE(SendKey('a'));
     }
+    EXPECT_FALSE(client_->MayAnswerLater());
     EXPECT_EQ(world_.reports.size(), 1);
     EXPECT_EQ(world_.terminated, state == kNewer ? 0 : 1);
-    EXPECT_EQ(world_.classic_starts,
+    EXPECT_EQ(world_.requests,
               state == kStaysOld || state == kCannotStart ? 1 : 0);
   }
+}
+
+// Whoever sets the patience can wait longer for a start.
+TEST_F(ClientWaitTest, TheWaitForAStartCanBeLonger) {
+  world_.start_takes = absl::InfiniteDuration();
+  const auto wait = [&] {
+    client_->SetPatience({.answer = Patience::kWait,
+                          .deadline = ConverterTime::Now() + 3 * kKeyWait,
+                          .typed = true,
+                          .start_wait = 2 * kKeyWait});
+    return Took([&] { EXPECT_FALSE(SendKey('a')); });
+  };
+  EXPECT_EQ(wait(), 2 * kKeyWait);
+  EXPECT_EQ(wait(), absl::ZeroDuration());
 }
 
 // Only the switch was late: its session is still whole.

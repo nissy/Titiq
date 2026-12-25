@@ -394,7 +394,8 @@ std::optional<TitiqTool> Tool(Output::ToolMode mode) {
       cutShort:(BOOL)cutShort
           full:(BOOL)full
          typed:(BOOL)typed
-    newSession:(BOOL)newSession {
+    newSession:(BOOL)newSession
+      replaces:(BOOL)replaces {
   using mozc::client::Patience;
   if (!client_) return;
   Patience patience;
@@ -414,6 +415,7 @@ std::optional<TitiqTool> Tool(Output::ToolMode mode) {
   patience.full = full;
   patience.typed = typed;
   patience.new_session = newSession;
+  patience.replaces = replaces;
   client_->SetPatience(patience);
 }
 

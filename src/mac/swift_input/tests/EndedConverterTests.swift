@@ -224,7 +224,7 @@ struct EndedConverterTests {
             model.stop(row[0] == "refused" ? .refused : .ended)
             let answer: Patience.Answer = row[1] == "wait" ? .wait : row[1] == "ask" ? .ask : .leave
             model.allow(Patience(answer: answer, deadline: 1, cutShort: false, full: true, typed: false,
-                                 newSession: true))
+                                 newSession: true, replaces: false))
             let failure = model.failure(of: request, nil, &session)
             let reply = failure ?? scriptedReply(row[2] == "key" ? session.reading + "b" : session.reading)
             session.apply(reply, to: request)

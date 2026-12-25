@@ -21,7 +21,8 @@ final class MozcLink {
 
     func allow(_ patience: Patience) {
         bridge.allow(patience.answer.bridged, until: patience.deadline, cutShort: patience.cutShort,
-                     full: patience.full, typed: patience.typed, newSession: patience.newSession)
+                     full: patience.full, typed: patience.typed, newSession: patience.newSession,
+                     replaces: patience.replaces)
     }
 
     func prepare() -> Bool { bridge.prepare() }

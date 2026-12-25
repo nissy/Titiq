@@ -40,6 +40,7 @@
 
 #include "absl/strings/string_view.h"
 #include "absl/time/time.h"
+#include "client/wait_limits.h"
 #include "ipc/ipc.h"
 #include "protocol/commands.pb.h"
 #include "protocol/config.pb.h"
@@ -72,6 +73,11 @@ struct Patience {
   bool typed = false;
   // Whether a lost session may be made again for this.
   bool new_session = true;
+  // Whether a converter of an old version may be ended for this. The event
+  // does not wait for the next one.
+  bool replaces = true;
+  // What all events together wait for one start.
+  absl::Duration start_wait = kKeyWait;
 };
 
 // What the system says about the converter, without starting it.
