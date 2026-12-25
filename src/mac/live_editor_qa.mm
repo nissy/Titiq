@@ -1772,8 +1772,7 @@ void RunSteps(NSArray *steps) {
       }
       const auto shown = [] {
         const NSRange mark = g_editor.markedRange;
-        return mark.length == 0 ? std::string()
-                                : Str([g_editor.string substringWithRange:mark]);
+        return mark.length == 0 ? std::string() : Str([g_editor.string substringWithRange:mark]);
       };
       for (int i = 0; i < repeat; ++i) {
         if (code < 0) {
