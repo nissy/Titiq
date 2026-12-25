@@ -29,15 +29,17 @@ struct FieldSettingsTests {
         client.bundle = "test.field"
         rig.preparedSettings = failure ? nil : InputSettings(
             mode: .hiragana, liveConversion: !live, correctionContext: false, yenAsBackslash: true)
-        _ = try field.run(.mode(rig.owner, failure ? .direct : .hiragana))
+        field.failsModes = failure
+        _ = try field.run(.mode(rig.owner, failure ? .halfASCII : .hiragana))
         #expect(client.bundleReads == 1)
         #expect(client.windowReads == 1)
         #expect(client.supportReads == supportReads)
         #expect(rig.core.capabilities == initial)
         #expect(rig.core.settings.liveConversion == (failure ? live : !live))
         #expect(rig.core.settings.yenAsBackslash == !failure)
-        #expect(rig.core.mode == .hiragana)
+        #expect(rig.core.mode == (failure ? .halfASCII : .hiragana))
         #expect(rig.core.phase.mark?.version == edit)
+        field.failsModes = false
         let answer = try field.key("あい")
         #expect(answer == .consumed)
         #expect(client.document == "前あい後")

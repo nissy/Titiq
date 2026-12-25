@@ -32,6 +32,8 @@ final class ProofHost: ExecutorHost {
     private(set) var writes: [Write] = []
     private lazy var executor = Executor(host: self, core: rig.core)
     private var runs: [Run] = []
+    // The converter cannot be told of a change of mode.
+    var failsModes = false
 
     init(_ rig: CoreRig, _ client: ProofClient) {
         self.rig = rig
@@ -52,7 +54,7 @@ final class ProofHost: ExecutorHost {
         defer { runs.removeLast() }
         executor.client = client
         // The executor does not own its host.
-        let answer = withExtendedLifetime(self) { executor.run(event, client) }
+        let answer = withExtendedLifetime(self) { executor.deliver(event, client) }
         if let error = run.error { throw error }
         #expect(Course(cancelled: run.cancelled, unused: run.replies.count) == course)
         return answer
@@ -75,6 +77,9 @@ final class ProofHost: ExecutorHost {
         current() ? rig.preparedSettings.map(SettingsReading.read) ?? .unread : .refused
     }
 
+    func allow(_ patience: Patience) {}
+    func readSettings(capabilities: FieldCapabilities, mode: InputMode) -> InputSettings? { rig.preparedSettings }
+    func setLayout(client: AnyObject) {}
     func prepareConverter() -> Bool { true }
 
     func convert(_ request: Request, key: FakeSession.Input?) -> Reply? {
@@ -86,6 +91,10 @@ final class ProofHost: ExecutorHost {
         if case .resetContext = request.kind {
             rig.log.append(.reset)
             reply = scriptedReply()
+        } else if case .mode = request.kind {
+            rig.log.append(CoreRig.Action(request.kind))
+            reply = failsModes ? scriptedReply(mode: nil, consumed: nil, sent: false, error: .failure)
+                : scriptedReply()
         } else {
             if case .testKey = request.kind { rig.log.append(.testKey) } else { rig.log.append(.key) }
             reply = run.replies.removeFirst()
@@ -140,7 +149,7 @@ final class ProofHost: ExecutorHost {
             return true
         case .send(let request):
             switch request.kind {
-            case .resetContext: return true
+            case .resetContext, .mode: return true
             case .key, .testKey: return !run.replies.isEmpty
             default: return false
             }

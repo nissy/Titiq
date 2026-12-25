@@ -138,6 +138,20 @@ final class Core {
         modes = ModeRecord(settings.mode)
     }
 
+    // Whether this key is worth asking for settings that could not be read,
+    // between two operations. A shortcut and a key that only switches are not,
+    // nor is a letter in direct input, which has no kind (#478).
+    func readsSettings(for key: KeyKind, _ target: Owner) -> Bool {
+        guard settingsUnread, active, owner == target, !ledger.blocks(target), case .ready = state.stage
+        else { return false }
+        return ![.unmapped, .kana, .eisu].contains(key)
+    }
+
+    func settingsRead(_ value: InputSettings) {
+        session.prepared(capabilities, settingsUnread: false)
+        settings = value
+    }
+
     func number() -> UInt64 {
         sequence += 1
         return sequence
@@ -579,6 +593,7 @@ final class Core {
             return .finish(.consumed)
         }
         let now = event.uptimeNanoseconds
+        if case .input(let target, .mode(let shown)) = event.kind, owner == target { modes.hostShows(shown) }
         switch event.kind {
         case .focus(let target, .activate(let live)): return activate(target, live: live, now)
         case .focus(let target, .deactivate): return deactivate(target, now)

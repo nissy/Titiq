@@ -83,9 +83,10 @@ struct ModeDisplayTests {
         }
     }
 
-    // Cut short before the converter answers, the switch never happened.
+    // Cut short before the converter answers, the switch never happened, and
+    // the menu, which already shows it, is told so once (#478).
     @Test(arguments: [false, true])
-    func aSwitchCutShortBeforeTheAnswerChangesAndShowsNothing(live: Bool) throws {
+    func aSwitchCutShortBeforeTheAnswerIsShownBackOnce(live: Bool) throws {
         let rig = try CoreRig(live: live)
         try rig.press(.text("かり"))
         rig.clearLog()
@@ -93,7 +94,7 @@ struct ModeDisplayTests {
         try rig.notify(.mode(rig.owner, .direct))
         #expect(rig.core.mode == .hiragana)
         try rig.press(.text("う"), character: "u")
-        #expect(rig.core.mode == .hiragana && rig.display.modes.isEmpty)
+        #expect(rig.core.mode == .hiragana && rig.display.modes == [.hiragana])
     }
 
     // A temporary mode cut short in a field left ends there: the menu never

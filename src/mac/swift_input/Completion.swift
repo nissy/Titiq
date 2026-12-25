@@ -107,6 +107,7 @@ extension Core.Reduction {
         case .reconvert, .prepareUndo, .toggleKana: return core.finish(context)
         default: break
         }
+        if let ended = core.endCancelled(call) { return ended }
         if context.key != nil && core.facts.typingTarget == nil { return core.delegate(context) }
         return core.finish(context)
     }

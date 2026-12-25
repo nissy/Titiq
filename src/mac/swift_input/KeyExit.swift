@@ -45,10 +45,32 @@ extension Core {
         return write(.commit(mark.text), frame, then: frame.goesOnAfterMark ? .restart : .reset)
     }
 
+    // A key failed on its way, whatever the reason: the word it was typed over
+    // ends once, as it is shown. The session may still have it, unless the
+    // failure says that it was given up (restoreFailed): that is dropped
+    // before anything else is sent (#478). A mark that holds a committed part
+    // keeps the key instead (delegate).
+    func endUnsent(_ frame: InputContext) -> Step? {
+        guard case .key = frame.trigger, phase.mark != nil, heldMark == nil, !facts.restoring,
+              facts.typingTarget == nil
+        else { return nil }
+        oweReset()
+        return restoreFailed(frame)
+    }
+
+    // The same for one that was cancelled before it was sent.
+    func endCancelled(_ call: Exchange) -> Step? {
+        if case .retryCharacter = call.next { oweReset() }
+        guard case .key = call.request.kind else { return nil }
+        return endUnsent(call.context)
+    }
+
     // Nothing proved that the mark can be finished: it stays recorded, and
     // Titiq writes no text for it.
     func unsettled(_ old: Mark, _ frame: InputContext, then next: FollowUp) -> Step {
         if facts.restoring {
+            // Under protection no key is stopped (#401).
+            if frame.key != nil, facts.privacy == .protected { return delegate(frame) }
             if old.anchored { return discardSession(frame) }
             return interruptRecovery(frame)
         }

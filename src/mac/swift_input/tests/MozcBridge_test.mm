@@ -9,9 +9,10 @@
 #include <string>
 #include <utility>
 
-#import "mac/swift_input/BridgeTypes.h"
+#include "absl/time/time.h"
 #include "client/client.h"
 #include "client/client_mock.h"
+#import "mac/swift_input/BridgeTypes.h"
 #include "protocol/commands.pb.h"
 #include "protocol/config.pb.h"
 #include "testing/gunit.h"
@@ -293,6 +294,56 @@ TEST_F(SwiftMozcBridgeTest, CandidateCategoriesAreSentByName) {
     EXPECT_EQ(command.type(), mozc::commands::SessionCommand::SELECT_CANDIDATE);
     EXPECT_EQ(command.candidate_category(), expected) << category;
   }
+}
+
+// What an event may wait for reaches the client as it is (#478).
+TEST_F(SwiftMozcBridgeTest, PatienceIsHandedOver) {
+  using mozc::client::Patience;
+  const std::pair<TitiqPatience, Patience::Answer> answers[] = {
+      {TitiqPatienceWait, Patience::kWait},
+      {TitiqPatienceAsk, Patience::kAsk},
+      {TitiqPatienceLeave, Patience::kLeave},
+  };
+  for (const auto &[answer, expected] : answers) {
+    for (const BOOL flag : {NO, YES}) {
+      [bridge_ allow:answer until:5'000'000'000 typed:flag newSession:!flag];
+      ASSERT_TRUE(mock_->patience.has_value());
+      EXPECT_EQ(mock_->patience->answer, expected);
+      EXPECT_EQ(mock_->patience->deadline, absl::UnixEpoch() + absl::Seconds(5));
+      EXPECT_EQ(mock_->patience->typed, static_cast<bool>(flag));
+      EXPECT_EQ(mock_->patience->new_session, !flag);
+    }
+  }
+  EXPECT_EQ([TitiqMozcBridge limitFor:TitiqPatienceWait], 20'000'000'000);
+  EXPECT_EQ([TitiqMozcBridge limitFor:TitiqPatienceAsk], 1'000'000'000);
+  EXPECT_EQ([TitiqMozcBridge limitFor:TitiqPatienceLeave], 1'000'000'000);
+}
+
+// The converter is told that it stays off, never switched to a mode.
+TEST_F(SwiftMozcBridgeTest, StayingOffTurnsTheConverterOff) {
+  mozc::commands::SessionCommand command;
+  EXPECT_CALL(*mock_, SendCommandWithContext(_, _, NotNull()))
+      .WillOnce(DoAll(SaveArg<0>(&command), Return(true)));
+  [bridge_ action:TitiqActionStayOff mode:TitiqInputModeDirect context:EmptyContext()];
+  EXPECT_EQ(command.type(), mozc::commands::SessionCommand::TURN_OFF_IME);
+}
+
+// Read before a key, and once more after the converter was started: the key
+// is mapped with these settings, and the field is not touched.
+TEST_F(SwiftMozcBridgeTest, SettingsAreReadBeforeAKeyWithoutTheField) {
+  Config config;
+  config.set_preedit_method(Config::KANA);
+  config.set_yen_sign_character(Config::BACKSLASH);
+  config.set_use_japanese_layout(true);
+  EXPECT_CALL(*mock_, GetConfig(NotNull()))
+      .WillOnce(Return(false))
+      .WillOnce(DoAll(SetArgPointee<0>(config), Return(true)));
+  EXPECT_CALL(*mock_, EnsureConnection()).WillOnce(Return(true));
+  EXPECT_CALL(*mock_, set_client_capability(_));
+  EXPECT_TRUE([bridge_ configureDeletion:YES suppressLive:NO bind:nil]);
+  EXPECT_TRUE(bridge_.japaneseLayout);
+  EXPECT_EQ(DirectYen().family, TitiqKeyFamilyBackslash);
+  EXPECT_EQ(KanaOfTheAKey(), "ち");
 }
 
 TEST_F(SwiftMozcBridgeTest, UnreadableConfigFails) {

@@ -16,9 +16,16 @@ protocol ExecutorHost: AnyObject {
     // Whether secure input is on, as HostAdapter reads it.
     var secureInput: () -> Bool { get }
     var reconversionLength: UInt32 { get }
+    // What each call to the converter from here on may wait.
+    func allow(_ patience: Patience)
     func suppressSuggestion() -> Bool
     func configure(client: AnyObject, capabilities: FieldCapabilities, mode: InputMode,
                    current: () -> Bool) -> SettingsReading
+    // Reads the settings again for a field already bound. The application is
+    // not called: the keyboard layout they ask for is set by setLayout, once
+    // the key they were read for is over.
+    func readSettings(capabilities: FieldCapabilities, mode: InputMode) -> InputSettings?
+    func setLayout(client: AnyObject)
     // Readies the converter for a new owner.
     func prepareConverter() -> Bool
     // The only call to the converter, from Executor.call.
@@ -60,6 +67,8 @@ final class Executor<Host: ExecutorHost> {
         let event: Event
     }
     private var waiting: [WaitingKey]?
+    // The event under way, and what it may still wait.
+    private var budget: WaitPolicy.Budget?
 
     init(host: Host, core: Core) {
         self.host = host
@@ -99,6 +108,11 @@ final class Executor<Host: ExecutorHost> {
     @discardableResult
     func run(_ initial: Event.Kind, _ sender: AnyObject,
              key: Host.Key? = nil, time: UInt64? = nil, literal: String? = nil) -> Disposition? {
+        within(initial) { perform(initial, sender, key: key, time: time, literal: literal) }
+    }
+
+    private func perform(_ initial: Event.Kind, _ sender: AnyObject,
+                         key: Host.Key?, time: UInt64?, literal: String?) -> Disposition? {
         let event = Event(uptimeNanoseconds: time ?? host.now(), kind: initial)
         if let key, waiting != nil, sender === client, !host.secureInput(),
            let receipt = core.waitForWrite(initial) {
@@ -183,7 +197,7 @@ final class Executor<Host: ExecutorHost> {
         case .prepare(let token):
             return HostAdapter.prepare(sender, token: token, current: { valid(token) },
                                        suppressSuggestion: host.suppressSuggestion, configure: { caps in
-                host.configure(client: sender, capabilities: caps, mode: core.mode) { valid(token) }
+                converter().configure(client: sender, capabilities: caps, mode: core.mode) { valid(token) }
             })
         case .refreshSettings(let token, let caps): return refreshSettings(token, caps, sender)
         case .external(let token, let action): return runExternal(token, action, adapter, sender)
@@ -214,10 +228,13 @@ final class Executor<Host: ExecutorHost> {
 
     private func refreshSettings(_ token: Token, _ caps: FieldCapabilities, _ sender: AnyObject) -> Event.Kind {
         guard current(token, sender) else { return .completed(token, .host(.settingsRefreshed(nil))) }
-        let settings = host.configure(client: sender, capabilities: caps, mode: core.mode) {
+        let reading = converter().configure(client: sender, capabilities: caps, mode: core.mode) {
             current(token, sender)
         }
-        return .completed(token, .host(.settingsRefreshed(current(token, sender) ? settings.value : nil)))
+        // A converter that does not answer keeps no one from switching: the
+        // settings stay as they are (#478).
+        let settings = reading.isUnread ? core.settings : reading.value
+        return .completed(token, .host(.settingsRefreshed(current(token, sender) ? settings : nil)))
     }
 
     private func runExternal(_ token: Token, _ action: ExternalAction, _ adapter: HostAdapter,
@@ -275,7 +292,7 @@ final class Executor<Host: ExecutorHost> {
         func current() -> Bool { core.isCurrent(token) && client === sender }
         guard current() else { return cancelled }
         if request.changingOwner {
-            guard host.prepareConverter(), current() else { return cancelled }
+            guard converter().prepareConverter(), current() else { return cancelled }
         }
         let adapter = HostAdapter(capabilities: request.context.capabilities, secureInput: host.secureInput)
         func sameTypingTarget(_ context: RequestContext) -> Bool {
@@ -293,11 +310,66 @@ final class Executor<Host: ExecutorHost> {
             reconversionLength: host.reconversionLength, current: current) else { return cancelled }
         var actual = request
         actual.context = context
-        guard sameTypingTarget(context), current(), core.beginRequest(actual),
-              let reply = host.convert(actual, key: key) else { return cancelled }
+        guard sameTypingTarget(context), current(), core.beginRequest(actual) else { return cancelled }
+        // A mode the converter was not told goes ahead of what it would
+        // answer with its own. If that cannot be told, neither can the
+        // request.
+        let converter = converter(protected: context.text == .protected)
+        var answered: Reply?
+        for next in core.afterOwedMode(actual) {
+            let last = next.id == actual.id
+            answered = converter.convert(next, key: last ? key : nil)
+            guard !last, answered?.succeeded == true else { break }
+            core.modePaid()
+        }
+        guard let reply = answered else { return cancelled }
         let verified = sameTypingTarget(context)
         let answer = ServerAnswer.replied(reply, protection: adapter.protection, targetValid: verified)
         return .completed(token, .server(request.id, answer))
+    }
+}
+
+// What an event may wait for, and the settings it needs first (#478).
+extension Executor {
+    // A key, as the host maps it. Where the settings are unread the converter
+    // is asked for them first, and the key is mapped again with what it says:
+    // Kana input and the Yen key hold from the first press (#478).
+    func press(_ owner: Owner, _ sender: AnyObject, time: UInt64? = nil, literal: String? = nil,
+               _ map: () -> (kind: KeyKind, key: Host.Key?)) -> Disposition? {
+        var mapped = map()
+        return within(.input(owner, .key(mapped.kind))) {
+            if readSettings(for: mapped.kind, owner, sender) { mapped = map() }
+            let answer = perform(.input(owner, .key(mapped.kind)), sender, key: mapped.key, time: time,
+                                 literal: literal)
+            if answer == .consumed, client === sender, host.holds(sender) { host.setLayout(client: sender) }
+            return answer
+        }
+    }
+
+    private func within<T>(_ event: Event.Kind, _ body: () -> T) -> T {
+        let policy = WaitPolicy(event, marked: core.phase.mark != nil)
+        return WaitPolicy.Budget.within(policy, from: host.now()) {
+            let before = budget
+            budget = $0
+            defer { budget = before }
+            return body()
+        }
+    }
+
+    // Whoever calls the converter does it through here.
+    private func converter(protected: Bool = false) -> Host {
+        if let budget { host.allow(budget.patience(protected: protected)) }
+        return host
+    }
+
+    // Only between operations. Nothing of the field is read or asked.
+    private func readSettings(for key: KeyKind, _ owner: Owner, _ sender: AnyObject) -> Bool {
+        guard waiting == nil, client === sender, core.readsSettings(for: key, owner),
+              let settings = converter(protected: host.secureInput())
+                  .readSettings(capabilities: core.capabilities, mode: core.mode),
+              client === sender, core.readsSettings(for: key, owner) else { return false }
+        core.settingsRead(settings)
+        return true
     }
 }
 

@@ -51,15 +51,16 @@ extension Core.Reduction {
         }
     }
 
-    // The settings are unread: only a key that finds a mark begins, and a
-    // click, which makes its place doubtful (#478).
+    // The settings are unread: only a key that finds a mark begins, a click,
+    // which makes its place doubtful, and what switches the mode (#478).
     private func admitsUnread(_ input: Input, _ target: Owner) -> Bool {
         guard core.active, core.owner == target, !admission.preparingField else { return false }
         switch input {
         case .click: return true
-        case .key(.unmapped), .key(.kana): return false
+        case .key(.kana), .key(.eisu), .mode: return true
+        case .key(.unmapped): return false
         case .key: return core.phase.mark != nil
-        case .modifier, .mode, .submit, .cursor, .reedit, .toolResult, .registerWord: return false
+        case .modifier, .submit, .cursor, .reedit, .toolResult, .registerWord: return false
         }
     }
 
@@ -72,17 +73,25 @@ extension Core.Reduction {
         }
     }
 
+    // As with the converter running, but only here: in the middle of another
+    // operation the mode is shown when that one ends.
+    private func switchUnasked(to mode: InputMode, _ input: Input, _ target: Owner, _ now: UInt64) -> Step {
+        core.switchUnasked(to: mode)
+        guard admission.ready else { return input.isKey ? .finish(.consumed) : .idle }
+        let trigger: Trigger
+        if case .key(let key) = input { trigger = .key(key) } else { trigger = .mode(mode) }
+        return core.finish(start(target, trigger, now))
+    }
+
     private func accept(_ input: Input, _ target: Owner, _ now: UInt64) -> Step {
+        if core.settingsUnread, let mode = core.modeAsked(by: input) {
+            return switchUnasked(to: mode, input, target, now)
+        }
         switch input {
         case .key(let kind): return key(target, kind, now, modifier: false)
         case .modifier(let kind): return key(target, kind, now, modifier: true)
         case .mode(let value):
-            // Both Latin modes have one name in macOS. In direct input it is
-            // the mode already in force, whatever mark is still to be ended:
-            // macOS may send back the mode it was asked to show (#403).
-            let direct = value == .halfASCII && (core.mode == .direct || core.phase.mark == nil)
-            let requested: InputMode = direct ? .direct : value
-            let context = start(target, .mode(requested), now)
+            let context = start(target, .mode(core.switched(to: value)), now)
             return core.awaitHost(context) { (.settings, .refreshSettings(context.token, core.capabilities)) }
         case .submit: return submit(target, now)
         case .click: return click(target, now)
@@ -169,8 +178,6 @@ extension Core.Reduction {
         if key != .kana && key != .eisu && !modifier { core.cancelTap() }
         if admission.busy, let answer = overtake(target, key, now, trigger, modifier: modifier) { return answer }
         let context = start(target, trigger, now)
-        // Eisu is the application's there, whatever becomes of the word.
-        if core.settingsUnread && key == .eisu { context.disposition = .passThrough }
         if key == .unmapped && !core.hasRemainder { return core.delegate(context) }
         return core.observe(context)
     }

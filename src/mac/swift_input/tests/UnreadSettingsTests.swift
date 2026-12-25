@@ -122,34 +122,36 @@ struct UnreadSettingsTests {
             let (field, text) = try returned(kind, .typed, way, live: live)
             for _ in 0..<2 { #expect(try field.press(.kana) == .consumed) }
             #expect(field.doc.text == text && field.rig.writes.isEmpty)
-            #expect(field.rig.core.phase.mark != nil)
+            #expect(field.rig.core.phase.mark != nil && field.rig.core.mode == .hiragana)
             expectQuiet(field, "\(live) \(way)")
             #expect(try field.press(.return) == .consumed)
             #expect(field.doc.text == text && field.doc.mark == nil && field.rig.core.phase.mark == nil)
         }
     }
 
-    // Eisu reaches the application, which switches, once the word has ended.
+    // Eisu switches as with the converter running: the word stays as it is.
     @Test(arguments: FieldModel.Kind.allCases, Way.allCases)
-    func eisuEndsTheWordAndGoesOn(kind: FieldModel.Kind, way: Way) throws {
+    func eisuSwitchesAndKeepsTheWord(kind: FieldModel.Kind, way: Way) throws {
         for (live, word) in [false, true].flatMap({ live in [Word.oneKey, .typed, .clause].map { (live, $0) } }) {
             let (field, text) = try returned(kind, word, way, live: live)
+            let mark = field.doc.mark
             for _ in 0..<2 {
-                #expect(try field.press(.eisu) == .passThrough, "\(live) \(word)")
-                #expect(field.doc.text == text && field.doc.mark == nil, "\(live) \(word) \(field.doc.text)")
-                #expect(field.rig.core.phase.mark == nil && field.rig.writes.count == (kind == .safari ? 1 : 0))
+                #expect(try field.press(.eisu) == .consumed, "\(live) \(word)")
+                #expect(field.doc.text == text && field.doc.mark == mark, "\(live) \(word) \(field.doc.text)")
+                #expect(field.rig.core.phase.mark != nil && field.rig.writes.isEmpty)
+                #expect(field.rig.core.mode == .halfASCII && field.rig.display.modes == [.halfASCII])
             }
-            expectQuiet(field, "\(live) \(word)")
+            #expect(field.rig.requests.isEmpty && !field.rig.log.contains(.observe))
         }
     }
 
-    // Nothing tells that the word ended: Eisu is the application's, as
-    // before, however often it is pressed, and nothing is written.
+    // Nothing tells whether the word ended: Eisu switches all the same,
+    // however often it is pressed, and nothing is written.
     enum Untold: CaseIterable, Sendable {
         case selectionNotRead, reportHidden, placeUnknown, placeUnknownProtected, selectionUnread
     }
     @Test(arguments: Untold.allCases, [false, true])
-    func eisuIsNeverStopped(untold: Untold, live: Bool) throws {
+    func eisuNeedsNoProofOfTheWord(untold: Untold, live: Bool) throws {
         let rig = try CoreRig(live: live)
         let doc = rig.document
         try rig.key(.character, scriptedReply("きょう", live: live))
@@ -170,18 +172,19 @@ struct UnreadSettingsTests {
         try rig.activate(doc)
         rig.clearLog()
         for _ in 0..<2 {
-            #expect(try rig.drive(.key(rig.owner, .eisu), reply: nil, then: nil) == .passThrough)
+            #expect(try rig.drive(.key(rig.owner, .eisu), reply: nil, then: nil) == .consumed)
         }
+        #expect(rig.core.mode == .halfASCII && rig.core.phase.mark?.stopped != true)
         #expect(doc.text == "前きょう後" && rig.writes.isEmpty && rig.requests.isEmpty && doc.protectedReads == 0)
     }
 
-    // The word was written by its place, and the field goes on reporting it.
+    // The field goes on reporting the word, whatever becomes of it.
     @Test(arguments: [false, true])
-    func eisuIsNotStoppedByALastingReport(live: Bool) throws {
+    func eisuAsksForNoReport(live: Bool) throws {
         let (field, text) = try returned(.safari, live: live)
         field.doc.reportedMark = .reportedMark(location: 1, length: 3)
-        for _ in 0..<3 { #expect(try field.press(.eisu) == .passThrough) }
-        #expect(field.doc.text == text && !field.rig.writes.isEmpty)
+        for _ in 0..<3 { #expect(try field.press(.eisu) == .consumed) }
+        #expect(field.doc.text == text && field.rig.writes.isEmpty && field.rig.core.mode == .halfASCII)
     }
 
     // A shortcut, or a modifier alone, leaves the word for the next key.
@@ -197,16 +200,19 @@ struct UnreadSettingsTests {
         #expect(field.doc.text == text && field.doc.mark == nil)
     }
 
-    // The other inputs do as in a field that could not be prepared.
+    // The other inputs do as in a field that could not be prepared, but for
+    // the menu, which only switches.
     @Test(arguments: FieldModel.Kind.allCases, [false, true])
     func nothingButAKeyStarts(kind: FieldModel.Kind, live: Bool) throws {
         let (field, text) = try returned(kind, live: live)
         let (rig, owner) = (field.rig, field.rig.owner)
-        for event in [Event.Kind.mode(owner, .halfASCII), .submit(owner), .reedit(owner),
-                      .input(owner, .cursor), .click(owner)] {
+        try rig.notify(.mode(owner, .halfASCII))
+        #expect(rig.core.mode == .halfASCII && rig.display.modes == [.halfASCII])
+        rig.clearLog()
+        for event in [Event.Kind.submit(owner), .reedit(owner), .input(owner, .cursor), .click(owner)] {
             try rig.notify(event)
         }
-        #expect(field.doc.text == text && rig.writes.isEmpty && rig.core.mode == .hiragana)
+        #expect(field.doc.text == text && rig.writes.isEmpty && rig.core.mode == .halfASCII)
         #expect(rig.core.phase.mark != nil)
         expectQuiet(field, "\(rig.log)")
         #expect(try field.press(.return) == .consumed)
@@ -319,8 +325,10 @@ extension UnreadSettingsTests {
         try rig.activate(doc)
         rig.clearLog()
         let answer = try rig.drive(.key(rig.owner, key), reply: nil, then: nil)
-        #expect(answer == (key == .character || key == .eisu ? .passThrough : .consumed))
-        #expect(doc.text == "前きょう後" && doc.mark == nil && rig.core.phase.mark == nil)
+        #expect(answer == (key == .character ? .passThrough : .consumed))
+        // Eisu only switches, there too.
+        #expect(doc.text == "前きょう後" && (doc.mark == nil) == (key != .eisu))
+        #expect((rig.core.phase.mark == nil) == (key != .eisu))
         #expect(doc.protectedReads == 0 && doc.selectedRangeReads == reads && rig.requests.isEmpty)
     }
 }

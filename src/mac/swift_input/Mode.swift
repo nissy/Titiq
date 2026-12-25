@@ -8,6 +8,10 @@ extension Reply {
     }
 }
 
+private extension InputMode {
+    var isLatin: Bool { self == .direct || self == .halfASCII }
+}
+
 extension Reply.Callback {
     var isCorrection: Bool { action == .correction }
 }
@@ -18,21 +22,35 @@ extension Reply.Callback {
 // cut short before its display leaves that to the next operation (#403).
 @MainActor
 final class ModeRecord {
-    var current: InputMode
+    var current: InputMode { didSet { if current != oldValue { told = nil } } }
     var comeback: InputMode?
     private var asked: InputMode
+    // What the host says it shows, whether or not Titiq goes along with it.
+    // Known until the mode changes or is shown.
+    private var told: InputMode?
+    // The mode chosen while the converter could not be told. It goes ahead of
+    // the next request that would be answered with another one, and outlives a
+    // reset: a new session begins in no mode the user chose (#478).
+    var owed: InputMode?
 
     init(_ mode: InputMode) {
         current = mode
         asked = mode
     }
 
-    var unshown: Bool { current != asked }
+    // Both Latin modes have one name in macOS.
+    var unshown: Bool {
+        if let told { return told != current && !(told.isLatin && current.isLatin) }
+        return current != asked
+    }
+
+    func hostShows(_ mode: InputMode) { told = mode }
 
     // Recorded as the host is asked, whatever it answers: a host that cannot
     // show the mode is not asked again, nor is it for a notice it sends back.
     func present() -> Presentation {
         asked = current
+        told = nil
         return .mode(current)
     }
 }
@@ -83,7 +101,46 @@ extension Core {
 
     // A field that cannot show the mode leaves it for one that can.
     private var showsMode: Bool { capabilities.contains(.displayModeSwitch) }
-    var modeUnshown: Bool { showsMode && modes.unshown && !settingsUnread }
+    var modeUnshown: Bool { showsMode && modes.unshown }
+
+    // What to send for this request: the mode owed goes first where the
+    // converter would answer with a mode of its own, not the user's.
+    func afterOwedMode(_ request: Request) -> [Request] {
+        // Turning off would commit the reading there.
+        guard let owed = modes.owed, request.kind.mayAnswerMode, owed != .direct || phase.mark == nil
+        else { return [request] }
+        return [Request(token: request.token, id: RequestID(number()), kind: .mode(owed),
+                        revision: request.revision, context: request.context, edit: request.edit), request]
+    }
+
+    func modePaid() { modes.owed = nil }
+
+    // The mode an input asks for in a field whose settings are unread.
+    func modeAsked(by input: Input) -> InputMode? {
+        switch input {
+        case .key(.kana): .hiragana
+        case .key(.eisu): phase.mark == nil ? .direct : .halfASCII
+        case .mode(let value): switched(to: value)
+        case .key, .modifier, .submit, .reedit, .click, .cursor, .registerWord, .toolResult: nil
+        }
+    }
+
+    // Both Latin modes have one name in macOS. In direct input it is the mode
+    // already in force, whatever mark is still to be ended: macOS may send
+    // back the mode it was asked to show (#403).
+    func switched(to value: InputMode) -> InputMode {
+        value == .halfASCII && (mode == .direct || phase.mark == nil) ? .direct : value
+    }
+
+    // Neither the converter nor the field is asked, and the mark stays: only
+    // the mode changes, and is owed.
+    func switchUnasked(to target: InputMode) {
+        cancelTap()
+        guard mode != target else { return }
+        returnMode = nil
+        mode = target
+        modes.owed = target
+    }
 
     func showMode(_ frame: InputContext, then next: FollowUp = .afterMode) -> Step {
         guard showsMode else { return advance(frame, next) }
@@ -278,5 +335,61 @@ extension Core {
         facts.modeTarget = nil
         if frame.key == .kana && facts.doubleTap && continues(frame) { return reedit(frame) }
         return finish(frame)
+    }
+}
+
+extension Core {
+    // A change of mode, or a commit the host asked for.
+    func modeAnswered(_ answer: ModeAnswer, _ reply: Reply, _ succeeded: Bool,
+                      _ frame: InputContext) -> Step {
+        if case .turnOn(let target) = answer { return send(.mode(target), frame) }
+        if let target = answer.mode { modes.owed = succeeded ? nil : target }
+        if reply.error == .restoreFailed && phase.mark != nil { return restoreFailed(frame) }
+        switch answer {
+        case .mode(let target):
+            resumeEisu(frame, switched: succeeded && reply.consumed != false)
+            mode = target
+            return showMode(frame)
+        case .turnOff: mode = .direct
+        case .turnOn, .submit: break
+        }
+        // A host commit cannot carry candidates or an undo target into
+        // the field the application may be about to select.
+        facts.reply = nil
+        // A mark the user left is none of the session's: the mode changes
+        // without a write for it (Core.routeSight).
+        if phase.mark?.left == true { return present(frame) }
+        let fallback = !succeeded || (facts.modeTarget == nil && reply.result == nil)
+        if fallback, let mark = phase.mark {
+            // A held prefix still requires the original mark (#211).
+            return write(.commit(mark.text), frame, then: .reset, held: mark.held)
+        }
+        guard succeeded, let result = reply.result else {
+            if phase.mark != nil, let start = MarkedRange(cursor: 0, in: "") {
+                let (next, held) = holding(.mark("", selection: start))
+                return write(next, frame, then: .present, held: held)
+            }
+            return present(frame)
+        }
+        let (action, held) = holding(.commit(result.text))
+        return write(action, frame, then: .present, held: held)
+    }
+}
+
+// The requests whose answer changes the mode or commits for the host
+// (Core.modeAnswered): only these reach its commit (#360).
+enum ModeAnswer {
+    case turnOn(InputMode)
+    case mode(InputMode)
+    case turnOff
+    case submit
+
+    // The mode the converter is in once this succeeded.
+    var mode: InputMode? {
+        switch self {
+        case .mode(let target): target
+        case .turnOff: .direct
+        case .turnOn, .submit: nil
+        }
     }
 }

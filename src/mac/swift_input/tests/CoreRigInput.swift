@@ -60,6 +60,49 @@ extension CoreRig {
     }
 }
 
+// The host's part that needs nothing of the call under way.
+extension CoreRig {
+    func allow(_ patience: Patience) { ended?.allow(patience) }
+
+    func readSettings(capabilities: FieldCapabilities, mode: InputMode) -> InputSettings? {
+        ended?.readsSettings() ?? true ? preparedSettings : nil
+    }
+
+    func setLayout(client: AnyObject) { layouts += 1 }
+    func prepareConverter() -> Bool { true }
+    func open(_ url: String, from client: AnyObject, current: () -> Bool) {}
+
+    func launch(_ tool: Reply.Tool, selection: String?) {
+        launches.append(Launch(tool: tool, selection: selection))
+    }
+
+    func openEmptyWordRegister() {
+        if let tool = ExternalAction.emptyWordRegister {
+            launches.append(Launch(tool: tool.tool, selection: tool.selection))
+        }
+    }
+
+    func now() -> UInt64 {
+        clock += 1
+        return clock
+    }
+}
+
+extension Trigger {
+    var key: KeyKind? { if case .key(let key) = self { key } else { nil } }
+}
+
+extension Executor {
+    // As InputDriver does: a key goes in by press, any other event by run.
+    func deliver(_ event: Event.Kind, _ sender: AnyObject, key: Host.Key? = nil,
+                 literal: String? = nil) -> Disposition? {
+        guard case .input(let owner, .key(let kind)) = event else {
+            return run(event, sender, key: key, literal: literal)
+        }
+        return press(owner, sender, literal: literal) { (kind, key) }
+    }
+}
+
 // What OwnershipTests set and observe on a rig as a holder.
 @MainActor
 final class Holding {

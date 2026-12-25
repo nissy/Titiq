@@ -90,4 +90,6 @@ struct Reply: Sendable {
     var renderData: Data?
     var launchTool: Tool?
     var url: String?
+
+    var succeeded: Bool { sent && (error == nil || error == .success) }
 }

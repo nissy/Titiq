@@ -363,7 +363,12 @@ extension Core {
 
     private func unfinished(_ proof: RecoveryWrite, _ outcome: WriteOutcome, _ frame: InputContext) -> Step {
         if let step = leaveAttempted(outcome, frame) { return step }
-        if outcome == .targetChanged || facts.restoring { return interruptRecovery(frame) }
+        if outcome == .targetChanged || facts.restoring {
+            // Under protection no key is held (#401).
+            let passes = facts.restoring && outcome == .notAttempted && frame.key != nil
+                && facts.privacy == .protected
+            return passes ? delegate(frame) : interruptRecovery(frame)
+        }
         // Nor may the key replace the mark when the field or only its
         // protection changed after the mark was checked (#258). A field
         // that takes no named place refuses each time: no key is held.

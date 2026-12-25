@@ -103,20 +103,20 @@ public final class InputDriver: NSObject {
             core.cancelTap()
             return false
         }
-        let mapped = link.map(event, mode: core.mode)
-        let kind = link.classify(mapped)
-        #if TITIQ_VERIFY_INSTANCE
-        if event.type == .keyDown { verifiedKeyCount += 1 }
-        #endif
-        let input: Event.Kind
-        if event.type == .flagsChanged {
-            guard let kind else { return false }
-            input = .input(owner, .modifier(kind))
-        } else {
-            input = .input(owner, .key(kind ?? .unmapped))
-        }
         let time = event.timestamp > 0 ? UInt64(event.timestamp * 1_000_000_000) : nil
-        return run(input, sender, key: event, mapped: mapped, time: time) == .consumed
+        if event.type == .keyDown {
+            #if TITIQ_VERIFY_INSTANCE
+            verifiedKeyCount += 1
+            #endif
+            let plain = event.modifierFlags.isDisjoint(with: [.command, .control, .option])
+            return executor.press(owner, sender, time: time, literal: plain ? event.characters : nil) {
+                let mapped = link.map(event, mode: core.mode)
+                return (link.classify(mapped) ?? .unmapped, mapped)
+            } == .consumed
+        }
+        let mapped = link.map(event, mode: core.mode)
+        guard let kind = link.classify(mapped) else { return false }
+        return executor.run(.input(owner, .modifier(kind)), sender, key: mapped, time: time) == .consumed
     }
 
     @objc(reedit:)
@@ -153,6 +153,8 @@ public final class InputDriver: NSObject {
 
     @objc(mode:client:)
     public func setMode(_ raw: TitiqInputMode, client sender: AnyObject) {
+        // Refused here or not, the host shows this mode now.
+        core.modes.hostShows(InputMode(raw))
         guard let owner = core.owner, owns(owner, sender) else { return }
         run(.input(owner, .mode(InputMode(raw))), sender)
     }
@@ -167,16 +169,7 @@ public final class InputDriver: NSObject {
         run(.addressed(token, .candidate(action)), sender)
     }
 
-    @discardableResult
-    private func run(_ initial: Event.Kind, _ sender: AnyObject,
-                     key: NSEvent? = nil, mapped: TitiqMappedKey? = nil, time: UInt64? = nil) -> Disposition? {
-        let literal = key.flatMap { event -> String? in
-            guard event.type == .keyDown, event.modifierFlags.isDisjoint(with: [.command, .control, .option])
-            else { return nil }
-            return event.characters
-        }
-        return executor.run(initial, sender, key: mapped, time: time, literal: literal)
-    }
+    private func run(_ event: Event.Kind, _ sender: AnyObject) { executor.run(event, sender) }
 }
 
 // The product's world for the executor: IMK's field, MozcLink, the renderer,
@@ -189,6 +182,11 @@ extension InputDriver: ExecutorHost {
                    current: () -> Bool) -> SettingsReading {
         link.configure(client: client, capabilities: capabilities, mode: mode, current: current)
     }
+    func allow(_ patience: Patience) { link.allow(patience) }
+    func readSettings(capabilities: FieldCapabilities, mode: InputMode) -> InputSettings? {
+        link.readSettings(capabilities: capabilities, mode: mode)
+    }
+    func setLayout(client: AnyObject) { link.setLayout(client: client) }
     func prepareConverter() -> Bool { link.prepare() }
     func convert(_ request: Request, key: TitiqMappedKey?) -> Reply? { link.send(request, event: key) }
     func present(_ presentation: Presentation, client: AnyObject) -> Bool {

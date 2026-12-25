@@ -16,7 +16,8 @@ extension Core {
     func leaveUnsettled(_ frame: InputContext) -> Step? {
         // The mode keys are not counted, but they too end what a stopped key
         // left before they switch.
-        let switches = phase.stopped && frame.switchesMode
+        // With the settings unread they switch and touch nothing.
+        let switches = phase.stopped && frame.switchesMode && !settingsUnread
         guard active, switches || (frame.settlesMark && frame.disposition != .passThrough) else { return nil }
         switch phase {
         case .recovering(let mark):
@@ -68,7 +69,8 @@ extension Core {
                 mode = target
                 returnMode = nil
             }
-            return inserted && frame.isTyping ? .retryCharacter : .finish
+            guard inserted, frame.isTyping else { return .finish }
+            return owesReset ? .retryAfterReset : .retryCharacter
         }
         switch frame.trigger {
         // The key that finished the mark, or let it go, did so and no more

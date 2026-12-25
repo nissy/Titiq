@@ -180,8 +180,14 @@ typedef NS_CLOSED_ENUM(int32_t, TitiqKeyFamily) {
 @end
 
 typedef NS_CLOSED_ENUM(int32_t, TitiqAction) {
-  TitiqActionTurnOn, TitiqActionTurnOff, TitiqActionMode, TitiqActionSubmit, TitiqActionReset,
-  TitiqActionCommitRaw, TitiqActionToggleKana,
+  TitiqActionTurnOn,
+  TitiqActionTurnOff,
+  TitiqActionMode,
+  TitiqActionStayOff,
+  TitiqActionSubmit,
+  TitiqActionReset,
+  TitiqActionCommitRaw,
+  TitiqActionToggleKana,
 };
 
 typedef NS_CLOSED_ENUM(int32_t, TitiqRowAction) {
@@ -201,15 +207,33 @@ typedef NS_CLOSED_ENUM(int32_t, TitiqRowAction) {
 @property(nonatomic, readonly, copy) NSString *value;
 @end
 
+// client::Patience::Answer.
+typedef NS_CLOSED_ENUM(int32_t, TitiqPatience) {
+  TitiqPatienceWait,
+  TitiqPatienceAsk,
+  TitiqPatienceLeave,
+};
+
 // One instance per IMK controller. nil means no Client call was made.
 @interface TitiqMozcBridge : NSObject
 @property(nonatomic, readonly) BOOL liveConversion;
 @property(nonatomic, readonly) BOOL correctionContext;
 @property(nonatomic, readonly) BOOL yenAsBackslash;
 @property(nonatomic, readonly) uint32_t reconversionLength;
+@property(nonatomic, readonly) BOOL japaneseLayout;
+// For how long an event may go on with this answer, in nanoseconds.
++ (uint64_t)limitFor:(TitiqPatience)answer NS_SWIFT_NAME(limit(_:));
+// Holds for every call below, until the next one. The deadline is an uptime
+// in nanoseconds.
+- (void)allow:(TitiqPatience)answer
+         until:(uint64_t)deadline
+         typed:(BOOL)typed
+    newSession:(BOOL)newSession NS_SWIFT_NAME(allow(_:until:typed:newSession:));
 - (BOOL)prepare NS_SWIFT_NAME(prepare());
-- (BOOL)configureDeletion:(BOOL)deletion suppressLive:(BOOL)suppress
-                     bind:(BOOL (NS_NOESCAPE ^)(BOOL japaneseLayout))bind
+// Without `bind` only the settings are read, and the field is not touched.
+- (BOOL)configureDeletion:(BOOL)deletion
+             suppressLive:(BOOL)suppress
+                     bind:(nullable BOOL(NS_NOESCAPE ^)(BOOL japaneseLayout))bind
     NS_SWIFT_NAME(configure(deletion:suppressLive:bind:));
 - (nullable TitiqMappedKey *)mapEvent:(NSEvent *)event direct:(BOOL)direct
     NS_SWIFT_NAME(map(_:direct:));

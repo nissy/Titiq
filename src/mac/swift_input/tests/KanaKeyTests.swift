@@ -25,6 +25,12 @@ struct KanaKeyTests {
         rig.clearLog()
         for _ in 0..<2 { #expect(try kana(rig) == .consumed) }
         #expect(doc.text == text && rig.writes.isEmpty && rig.requests.isEmpty && rig.display.modes.isEmpty)
+        // It switches there as well.
+        #expect(try rig.drive(.key(rig.owner, .eisu), reply: nil, then: nil) == .consumed)
+        #expect(rig.core.mode == (marked ? .halfASCII : .direct))
+        #expect(try kana(rig) == .consumed)
+        #expect(rig.core.mode == .hiragana && rig.display.modes == [marked ? .halfASCII : .direct, .hiragana])
+        #expect(doc.text == text && rig.writes.isEmpty && rig.requests.isEmpty)
     }
 
     @Test(arguments: [false, true])

@@ -11,10 +11,12 @@
 #include <optional>
 #include <string>
 
+#include "absl/time/time.h"
 #include "client/client.h"
 #include "client/client_interface.h"
-#include "mac/swift_input/BridgeNames.h"
+#include "client/wait_limits.h"
 #import "mac/KeyCodeMap.h"
+#include "mac/swift_input/BridgeNames.h"
 #include "protocol/candidate_window.pb.h"
 #include "protocol/commands.pb.h"
 #include "protocol/config.pb.h"
@@ -348,6 +350,35 @@ std::optional<TitiqTool> Tool(Output::ToolMode mode) {
   return self;
 }
 
++ (uint64_t)limitFor:(TitiqPatience)answer {
+  return absl::ToInt64Nanoseconds(answer == TitiqPatienceWait ? mozc::client::kKeyWait
+                                                              : mozc::client::kBriefWait);
+}
+
+- (void)allow:(TitiqPatience)answer
+         until:(uint64_t)deadline
+         typed:(BOOL)typed
+    newSession:(BOOL)newSession {
+  using mozc::client::Patience;
+  if (!client_) return;
+  Patience patience;
+  switch (answer) {
+    case TitiqPatienceWait:
+      patience.answer = Patience::kWait;
+      break;
+    case TitiqPatienceAsk:
+      patience.answer = Patience::kAsk;
+      break;
+    case TitiqPatienceLeave:
+      patience.answer = Patience::kLeave;
+      break;
+  }
+  patience.deadline = absl::UnixEpoch() + absl::Nanoseconds(deadline);
+  patience.typed = typed;
+  patience.new_session = newSession;
+  client_->SetPatience(patience);
+}
+
 - (BOOL)prepare {
   if (!client_) return NO;
   const auto method = keyCodeMap_.inputMode;
@@ -364,8 +395,10 @@ std::optional<TitiqTool> Tool(Output::ToolMode mode) {
   // Binding can reenter IMK and install a newer configuration. Publish
   // nothing until the caller confirms it still owns the same operation.
   Config config;
-  const bool loaded = client_ && client_->GetConfig(&config);
-  if (!bind(loaded && config.use_japanese_layout()) || !loaded) return NO;
+  const bool loaded = client_ && (client_->GetConfig(&config) ||
+                                  (client_->EnsureConnection() && client_->GetConfig(&config)));
+  if (bind && !bind(loaded && config.use_japanese_layout())) return NO;
+  if (!loaded) return NO;
 
   Capability capability;
   capability.set_text_deletion(deletion ? Capability::DELETE_PRECEDING_TEXT
@@ -375,6 +408,7 @@ std::optional<TitiqTool> Tool(Output::ToolMode mode) {
   keyCodeMap_.inputMode = config.preedit_method() == Config::KANA ? KANA : ASCII;
   _liveConversion = config.use_live_conversion() && !suppress;
   _correctionContext = config.use_zenz_live_correction();
+  _japaneseLayout = config.use_japanese_layout();
   _yenAsBackslash = config.yen_sign_character() == Config::BACKSLASH;
   _reconversionLength = mozc::session::GetZenzPrecedingTextRequestLength(
       config, Context::NORMAL, /*may_snapshot_client_context=*/true);
@@ -459,6 +493,9 @@ std::optional<TitiqTool> Tool(Output::ToolMode mode) {
       if (mode == TitiqInputModeDirect) return nil;
       command.set_type(SessionCommand::SWITCH_COMPOSITION_MODE);
       command.set_composition_mode(titiq::names::CompositionMode(mode));
+      break;
+    case TitiqActionStayOff:
+      command.set_type(SessionCommand::TURN_OFF_IME);
       break;
     case TitiqActionCommitRaw: command.set_type(SessionCommand::COMMIT_RAW_TEXT); break;
     case TitiqActionToggleKana: command.set_type(SessionCommand::TOGGLE_HIRAGANA_KATAKANA); break;

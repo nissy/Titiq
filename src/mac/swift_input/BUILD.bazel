@@ -91,6 +91,7 @@ mozc_objc_library(
         "//renderer:renderer_client",
         "//renderer:renderer_interface",
         "//session:zenz_context_request",
+        "@com_google_absl//absl/time",
     ],
 )
 
@@ -144,6 +145,7 @@ INPUT_DRIVER_SRCS = [
     "TextRead.swift",
     "Undo.swift",
     "UnnamedSplit.swift",
+    "WaitPolicy.swift",
     "WritePlan.swift",
 ]
 
@@ -257,6 +259,7 @@ mozc_objc_test(
         "//protocol:commands_cc_proto",
         "//protocol:config_cc_proto",
         "//testing:gunit_main_objc",
+        "@com_google_absl//absl/time",
     ],
 )
 
@@ -310,6 +313,14 @@ genrule(
     tools = [":generate_matrix"],
 )
 
+genrule(
+    name = "ended_converter_table",
+    testonly = True,
+    srcs = ["//client:converter_ended.tsv"],
+    outs = ["EndedConverterTable.swift"],
+    cmd = "(echo 'let endedConverterTable = \"\"\"'; cat $<; echo '\"\"\"') > $@",
+)
+
 mozc_objc_library(
     name = "reply_fixture",
     testonly = True,
@@ -343,6 +354,7 @@ TEXTEDIT_TEST_SRCS = [
     "tests/ConverterScript.swift",
     "tests/CoreRig.swift",
     "tests/CoreRigInput.swift",
+    "tests/EndedConverter.swift",
     "tests/FakeDocument.swift",
     "tests/FakeSession.swift",
     "tests/RigAction.swift",
@@ -371,6 +383,7 @@ swift_test(
 swift_test(
     name = "input_contract_test",
     srcs = TEXTEDIT_TEST_SRCS + [
+        "EndedConverterTable.swift",
         "GeneratedMatrix.swift",
         "tests/AdmissionTests.swift",
         "tests/BridgeNameTests.swift",
@@ -392,7 +405,9 @@ swift_test(
         "tests/EditStageTests.swift",
         "tests/EditStateTests.swift",
         "tests/EndedAwayTests.swift",
+        "tests/EndedConverterTests.swift",
         "tests/EvidenceTests.swift",
+        "tests/FailedKeyTests.swift",
         "tests/FieldModel.swift",
         "tests/FieldModelTests.swift",
         "tests/FieldPreparationTests.swift",
@@ -420,6 +435,7 @@ swift_test(
         "tests/OvertakenSelectionTests.swift",
         "tests/OvertakenUnreadTests.swift",
         "tests/OvertakingKeyTests.swift",
+        "tests/OwedModeTests.swift",
         "tests/OwnershipTests.swift",
         "tests/PageExpiryTests.swift",
         "tests/PrecedingTextTests.swift",
@@ -461,6 +477,7 @@ swift_test(
         "tests/UnnamedSplitTests.swift",
         "tests/UnreadSettingsTests.swift",
         "tests/UnwrittenReplyTests.swift",
+        "tests/WaitPolicyTests.swift",
         "tests/WordAfterAbsenceTests.swift",
         "tests/WriteBoundaryTests.swift",
         "tests/WriteDestinationTests.swift",

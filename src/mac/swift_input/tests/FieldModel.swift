@@ -50,11 +50,11 @@ final class FieldModel {
     // The copy catches up with the caret at the key after a commit.
     private var lagging = false
 
-    init(_ kind: Kind, _ text: String = "x", at caret: Int = 1, live: Bool) throws {
+    init(_ kind: Kind, _ text: String = "x", at caret: Int = 1, live: Bool, probe: Bool = false) throws {
         self.kind = kind
         self.live = live
         let doc = FakeDocument(text, selection: caret..<caret)
-        rig = try CoreRig(doc, live: live)
+        rig = try CoreRig(doc, live: live, probe: probe)
         doc.reportedLength = 0
         if kind == .chromium {
             doc.reportedMark = .unavailable
