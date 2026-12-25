@@ -32,6 +32,7 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -52,6 +53,8 @@ class ClientMock : public client::ClientInterface {
     protection_probe = std::move(probe);
   }
   std::function<bool()> protection_probe;
+  void SetPatience(const Patience& next) override { patience = next; }
+  std::optional<Patience> patience;
 
   MOCK_METHOD(void, SetIPCClientFactory,
               (IPCClientFactoryInterface * client_factory), (override));

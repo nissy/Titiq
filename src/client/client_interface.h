@@ -35,6 +35,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 
 #include "absl/strings/string_view.h"
@@ -47,6 +48,40 @@ namespace mozc {
 
 namespace client {
 class ClientInterface;
+
+// How long a request may wait for a converter that is not running or does not
+// answer (#478). Whoever sends the request decides; the client never infers it.
+struct Patience {
+  enum Answer {
+    kWait,   // Request a start, and wait for it.
+    kAsk,    // Request a start, and go on without it.
+    kLeave,  // Send only if the converter runs.
+  };
+  Answer answer = kLeave;
+  // For all that belongs to one event: the start, restoring the edit, and
+  // every send. By UptimeNow() in start_record.h.
+  absl::Time deadline = absl::InfinitePast();
+  // A key the user typed, not one that stands for a command.
+  bool typed = false;
+  // Whether a lost session may be made again for this.
+  bool new_session = true;
+};
+
+// What the system says about the converter, without starting it.
+struct ConverterSeen {
+  enum State { kUnknown, kNotRunning, kRunning };
+  State state = kUnknown;
+  uint32_t pid = 0;
+  // This process wrote its record, so it will soon answer.
+  bool announced = false;
+  bool other_protocol = false;
+};
+
+struct ConverterWait {
+  enum End { kReady, kEnded, kTimeout, kProtected };
+  End end = kTimeout;
+  uint32_t pid = 0;
+};
 
 class ServerLauncherInterface {
  public:
@@ -61,6 +96,17 @@ class ServerLauncherInterface {
   virtual ~ServerLauncherInterface() = default;
 
   virtual bool StartServer(ClientInterface* client) = 0;
+
+  // The three steps of a start for a client with a Patience.
+  virtual ConverterSeen LookAtConverter() { return {}; }
+  // The process ID, or 0 while there is none yet. Nothing if it was refused.
+  virtual std::optional<uint32_t> RequestStart() { return std::nullopt; }
+  // Asks |is_protected| at least once a second, and then waits no longer.
+  virtual ConverterWait WaitUntilReady(
+      const ClientInterface& client, uint32_t pid, absl::Duration limit,
+      const std::function<bool()>& is_protected) {
+    return {};
+  }
 
   // terminate the server.
   // You should not call this method unless protocol version mismatch happens.
@@ -91,6 +137,10 @@ class ClientInterface {
   // when a request arrives and again right before each send: starting the
   // converter in between can take seconds. Without a probe it never asks.
   virtual void SetProtectionProbe(std::function<bool()> probe) {}
+
+  // Applies to everything from now on, until the next call. A client that was
+  // never told keeps waiting as it always did.
+  virtual void SetPatience(const Patience& patience) {}
 
   // NOTE: Client class does NOT take the ownership of client_factory
   virtual void SetIPCClientFactory(

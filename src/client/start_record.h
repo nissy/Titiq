@@ -1,0 +1,131 @@
+// Copyright 2026 Titiq contributors.
+// SPDX-License-Identifier: BSD-3-Clause
+
+#ifndef MOZC_CLIENT_START_RECORD_H_
+#define MOZC_CLIENT_START_RECORD_H_
+
+#include <cstdint>
+#include <functional>
+#include <optional>
+
+#include "absl/base/thread_annotations.h"
+#include "absl/synchronization/mutex.h"
+#include "absl/time/time.h"
+#include "client/client_interface.h"
+
+namespace mozc::client {
+
+// Time that stands still while the system sleeps, as the converter does.
+absl::Time UptimeNow();
+// nullptr restores the real clock.
+void SetUptimeForTesting(std::function<absl::Time()> clock);
+
+// What this process knows about starting the converter (#478). All input
+// fields share it, so one that cannot start is neither waited for nor
+// requested again by each of them. Only clients with a Patience use it.
+//
+// It never waits, sends or shows anything while it holds its lock.
+class StartRecord {
+ public:
+  struct Request {
+    ServerLauncherInterface& launcher;
+    const ClientInterface& client;
+    Patience patience;
+    const std::function<bool()>& is_protected;
+  };
+
+  static StartRecord& Get();
+
+  // Whether the converter can be called now. Requests a start and waits for
+  // it as far as |request| allows. |waited| tells whether it did wait.
+  bool Connect(const Request& request, bool* waited);
+
+  // A converter with this process ID answered something.
+  void Answered(uint32_t pid);
+  // It answered a key the user typed: only this ends a row of failures.
+  void AnsweredKey();
+  // A key used up its whole wait. A converter that also had to start may only
+  // have been slow; one that ran is taken to be stuck.
+  void KeyTimedOut(bool waited_for_start);
+  // An old version was ended, and a new one started or not.
+  void Replaced(bool started);
+
+  bool IsStuck() const;
+  // Whether to tell the user now. True once in a row of failures.
+  bool TakeReport();
+
+  void ResetForTesting();
+
+ private:
+  enum class Phase {
+    kIdle,      // Runs, or nothing was requested.
+    kStarting,  // Has a process or a request, and has not answered yet.
+    kPausing,   // Failed. Not requested again before the interval is over.
+    kStuck,     // Runs but does not answer.
+  };
+  struct State {
+    Phase phase = Phase::kIdle;
+    int failures = 0;
+    // One start adds one failure at most.
+    bool counted = false;
+    bool brief = false;
+    bool early_end = false;  // One start of ours ended right after it began.
+    bool grave = false;      // The last failure alone is worth a report.
+    bool reported = false;
+
+    // The start that is, or was, waited for.
+    uint32_t start_pid = 0;
+    bool ours = false;
+    absl::Time asked_at = absl::InfinitePast();
+    absl::Duration waited = absl::ZeroDuration();
+
+    // The converter that answered.
+    uint32_t ready_pid = 0;
+    bool ready_ours = false;
+    bool typed = false;
+    absl::Time ready_at = absl::InfinitePast();
+
+    absl::Time failed_at = absl::InfinitePast();
+    absl::Time looked_at = absl::InfinitePast();
+    absl::Time tried_at = absl::InfinitePast();
+    ConverterSeen seen;
+  };
+  struct Step {
+    enum Kind { kFail, kConnected, kAsk, kWait, kTry };
+    Kind kind = kFail;
+    uint32_t pid = 0;
+    absl::Duration limit = absl::ZeroDuration();
+  };
+
+  ConverterSeen Look(ServerLauncherInterface& launcher);
+  Step Decide(const ConverterSeen& seen, const Patience& patience,
+              absl::Time now) ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
+  Step MeetRunning(const ConverterSeen& seen, const Patience& patience,
+                   absl::Time now) ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
+  Step MeetGone(const Patience& patience, absl::Time now)
+      ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
+  bool PauseIsOver(absl::Time now) const ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
+  bool EndedEarly(absl::Time now) ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
+  Step Wait(const Patience& patience, absl::Time now)
+      ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
+  Step Try(uint32_t pid, absl::Duration at_most, const Patience& patience,
+           absl::Time now) ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
+  Step Asked(std::optional<uint32_t> pid, const Patience& patience,
+             absl::Time now) ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
+  bool Finish(const Step& step, ConverterWait result, absl::Time from,
+              absl::Time now) ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
+  void Begin(uint32_t pid, bool ours, absl::Time now)
+      ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
+  void Ready(uint32_t pid, absl::Time now)
+      ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
+  void Fail(bool grave, absl::Time now) ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
+  void Count() ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
+  void NoteSteadyRun(absl::Time now) ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
+
+  mutable absl::Mutex mutex_;
+  State state_ ABSL_GUARDED_BY(mutex_);
+};
+
+}  // namespace mozc::client
+
+#endif  // MOZC_CLIENT_START_RECORD_H_

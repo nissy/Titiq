@@ -78,9 +78,12 @@ mozc_cc_library(
     srcs = [
         "client.cc",
         "server_launcher.cc",
+        "start_record.cc",
     ],
     hdrs = [
         "client.h",
+        "start_record.h",
+        "wait_limits.h",
     ],
     local_defines = mozc_select(
         oss = ["MOZC_USE_SVS_JAPANESE"],
@@ -114,10 +117,13 @@ mozc_cc_library(
         "//protocol:dictionary_cost_limits",
         "//protocol:input_privacy",
         "//session:key_info_util",
+        "@com_google_absl//absl/base:core_headers",
+        "@com_google_absl//absl/base:no_destructor",
         "@com_google_absl//absl/functional:function_ref",
         "@com_google_absl//absl/log",
         "@com_google_absl//absl/log:check",
         "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/synchronization",
         "@com_google_absl//absl/time",
     ] + mozc_select(
         apple = [
@@ -185,6 +191,32 @@ mozc_cc_test(
         "//testing:gunit_main",
         "//testing:mozctest",
         "@com_google_absl//absl/strings",
+    ],
+)
+
+# The model of the client in the Swift tests keeps to the same table.
+exports_files(
+    ["converter_ended.tsv"],
+    visibility = ["//mac/swift_input:__pkg__"],
+)
+
+mozc_cc_test(
+    name = "client_wait_test",
+    size = "small",
+    srcs = ["client_wait_test.cc"],
+    data = ["converter_ended.tsv"],
+    deps = [
+        ":client",
+        ":client_interface",
+        ":converter_fake",
+        "//base:version",
+        "//ipc",
+        "//protocol:commands_cc_proto",
+        "//protocol:config_cc_proto",
+        "//testing:gunit_main",
+        "//testing:mozctest",
+        "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/time",
     ],
 )
 

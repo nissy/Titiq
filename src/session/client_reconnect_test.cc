@@ -3,7 +3,9 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -16,6 +18,8 @@
 #include "base/version.h"
 #include "client/client.h"
 #include "client/client_interface.h"
+#include "client/start_record.h"
+#include "client/wait_limits.h"
 #include "composer/key_parser.h"
 #include "config/config_handler.h"
 #include "engine/engine.h"
@@ -129,6 +133,17 @@ class LocalServer final : public IPCClientFactoryInterface {
   int commits = 0;
   std::string letters;
   char expire_on = '\0';
+  // The converter's process. A new one knows none of the old sessions.
+  bool stopped = false;
+  uint32_t pid = 1;
+  int starts = 0;
+  void Stop(uint64_t session) {
+    if (session != 0) session::testing::DeleteSession(&handler, session);
+    stopped = true;
+  }
+  // Which input gets no answer in time, and whether it still has its effect.
+  std::function<bool(const Input&)> late;
+  bool acts_late = true;
   // Gives every session, also one made by a reconnect, a HomophoneScorer.
   bool corrects = false;
   commands::Context last_key_context;
@@ -150,21 +165,26 @@ class LocalServer final : public IPCClientFactoryInterface {
   class Connection final : public IPCClientInterface {
    public:
     explicit Connection(LocalServer& server) : server_(server) {}
-    bool Connected() const override { return true; }
+    bool Connected() const override { return !server_.stopped; }
     uint32_t GetServerProtocolVersion() const override {
       return IPC_PROTOCOL_VERSION;
     }
     absl::string_view GetServerProductVersion() const override {
       return version_;
     }
-    uint32_t GetServerProcessId() const override { return 0; }
-    IPCErrorType GetLastIPCError() const override { return IPC_NO_ERROR; }
+    uint32_t GetServerProcessId() const override { return server_.pid; }
+    IPCErrorType GetLastIPCError() const override { return error_; }
 
     bool Call(absl::string_view request, std::string* response,
               absl::Duration) override {
       commands::Command command;
       if (!command.mutable_input()->ParseFromString(request)) return false;
       const auto& input = command.input();
+      if (server_.late && server_.late(input)) {
+        if (server_.acts_late) server_.handler.EvalCommand(&command);
+        error_ = IPC_TIMEOUT_ERROR;
+        return false;
+      }
       if (input.type() == Input::SEND_KEY)
         server_.last_key_context = input.context();
       if (input.type() == Input::SEND_KEY && input.key().has_key_code()) {
@@ -183,7 +203,41 @@ class LocalServer final : public IPCClientFactoryInterface {
    private:
     LocalServer& server_;
     const std::string version_ = Version::GetMozcVersion();
+    IPCErrorType error_ = IPC_NO_ERROR;
   };
+};
+
+// Starts the local converter again when it is waited for.
+class RestartingLauncher final : public client::ServerLauncherInterface {
+ public:
+  explicit RestartingLauncher(LocalServer& server) : server_(server) {}
+  client::ConverterSeen LookAtConverter() override {
+    client::ConverterSeen seen;
+    seen.state = server_.stopped ? client::ConverterSeen::kNotRunning
+                                 : client::ConverterSeen::kRunning;
+    seen.pid = server_.stopped ? 0 : server_.pid;
+    seen.announced = !server_.stopped;
+    return seen;
+  }
+  std::optional<uint32_t> RequestStart() override {
+    ++server_.starts;
+    return ++server_.pid;
+  }
+  client::ConverterWait WaitUntilReady(const client::ClientInterface&, uint32_t,
+                                       absl::Duration,
+                                       const std::function<bool()>&) override {
+    server_.stopped = false;
+    return {client::ConverterWait::kReady, server_.pid};
+  }
+  bool StartServer(client::ClientInterface*) override { return false; }
+  bool ForceTerminateServer(absl::string_view) override { return false; }
+  bool WaitServer(uint32_t) override { return false; }
+  void OnFatal(ServerErrorType) override { ADD_FAILURE() << "IPC failure"; }
+  std::string server_program() const override { return {}; }
+  void set_suppress_error_dialog(bool) override {}
+
+ private:
+  LocalServer& server_;
 };
 
 struct Scenario {
@@ -1052,6 +1106,237 @@ TEST_P(ClientReconnectTest, ReplayingACompletePrivateEditKeepsItsPolicy) {
   EXPECT_FALSE(server_->last_key_context.has_zenz_preceding_text());
   EXPECT_FALSE(server_->last_key_context.has_following_text());
 }
+
+// The converter itself ends and is started again, for a client that says how
+// long it may wait (#478). Connected: it never ends.
+class ConverterStopTest : public ClientReconnectTest {
+ protected:
+  void SetUp() override {
+    client::StartRecord::Get().ResetForTesting();
+    ClientReconnectTest::SetUp();
+    client_->SetServerLauncher(std::make_unique<RestartingLauncher>(*server_));
+    Allow(client::Patience::kWait);
+  }
+  void TearDown() override {
+    ClientReconnectTest::TearDown();
+    client::StartRecord::Get().ResetForTesting();
+  }
+
+  void Allow(client::Patience::Answer answer) {
+    client_->SetPatience(
+        {.answer = answer,
+         .deadline = client::UptimeNow() + (answer == client::Patience::kWait
+                                                ? client::kKeyWait
+                                                : client::kBriefWait),
+         .typed = answer == client::Patience::kWait});
+  }
+  void Stop() {
+    if (GetParam().reconnect) server_->Stop(out_.id());
+  }
+  bool Switch(commands::CompositionMode mode) {
+    SessionCommand command;
+    command.set_type(SessionCommand::SWITCH_COMPOSITION_MODE);
+    command.set_composition_mode(mode);
+    Output output;
+    const bool sent = client_->SendCommand(command, &output);
+    if (sent) out_ = output;
+    error_ = output.error_code();
+    return sent;
+  }
+  // The user chose a mode: at once, or owed to the converter until a key.
+  void Choose(commands::CompositionMode mode) {
+    Allow(client::Patience::kLeave);
+    if (!Switch(mode)) {
+      EXPECT_TRUE(GetParam().reconnect);
+      EXPECT_NE(error_, Output::RESTORE_FAILED);
+      EXPECT_EQ(server_->starts, 0);
+      Allow(client::Patience::kWait);
+      ASSERT_TRUE(Switch(mode));
+      EXPECT_EQ(server_->starts, 1);
+    }
+    Allow(client::Patience::kWait);
+  }
+
+  Output::ErrorCode error_ = Output::SESSION_SUCCESS;
+};
+
+TEST_P(ConverterStopTest, ACommitIsLearnedOnce) {
+  ChooseHiragana();
+  Key("Enter");
+  ASSERT_EQ(committed_, "きょうは");
+  ASSERT_EQ(Frequency("きょうは", "きょうは"), 1);
+  Stop();
+  // The settings are read first, as a key does.
+  config::Config config;
+  Allow(client::Patience::kLeave);
+  EXPECT_EQ(client_->GetConfig(&config), !GetParam().reconnect);
+  Allow(client::Patience::kWait);
+  EXPECT_TRUE(client_->EnsureConnection() && client_->GetConfig(&config));
+  Key("i");
+  EXPECT_EQ(Marked(), "い");
+  EXPECT_EQ(Frequency("きょうは", "きょうは"), 1);
+  EXPECT_EQ(server_->starts, GetParam().reconnect ? 1 : 0);
+}
+
+TEST_P(ConverterStopTest, TheModeOutlivesTheConverter) {
+  const std::pair<commands::CompositionMode, absl::string_view> modes[] = {
+      {commands::HIRAGANA, "あ"},
+      {commands::FULL_KATAKANA, "ア"},
+      {commands::HALF_KATAKANA, "ｱ"},
+      {commands::FULL_ASCII, "ａ"}};
+  for (const auto& [mode, letter] : modes) {
+    SCOPED_TRACE(mode);
+    ASSERT_TRUE(Switch(mode));
+    Stop();
+    Key("a", mode);
+    EXPECT_EQ(Marked(), letter);
+    EXPECT_EQ(out_.mode(), mode);
+    Key("Enter", mode);
+    EXPECT_EQ(committed_, letter);
+    EXPECT_EQ(out_.mode(), mode);
+    committed_.clear();
+  }
+}
+
+TEST_P(ConverterStopTest, AModeChosenOverAWordGoesOnWithIt) {
+  const std::pair<commands::CompositionMode, absl::string_view> modes[] = {
+      {commands::FULL_KATAKANA, "かキ"}, {commands::HALF_ASCII, "かki"}};
+  for (const auto& [mode, text] : modes) {
+    SCOPED_TRACE(mode);
+    server_->starts = 0;
+    ASSERT_TRUE(Switch(commands::HIRAGANA));
+    Key("k");
+    Key("a");
+    const std::string shown = Marked();
+    Stop();
+    ASSERT_NO_FATAL_FAILURE(Choose(mode));
+    EXPECT_EQ(Marked(), shown);
+    EXPECT_FALSE(out_.has_result());
+    Key("k", mode);
+    Key("i", mode);
+    EXPECT_EQ(out_.mode(), mode);
+    if (!live()) EXPECT_EQ(Marked(), text);
+    EXPECT_TRUE(committed_.empty());
+    Key("Enter", mode);
+    if (!live()) EXPECT_EQ(committed_, text);
+    EXPECT_FALSE(out_.has_preedit());
+    committed_.clear();
+  }
+}
+
+// The list was made again and is in another order: the row that now has the
+// number is not the one that was clicked.
+TEST_P(ConverterStopTest, AClickNeverChoosesAnotherCandidate) {
+  for (const char* key : {"k", "a", "n", "j", "i", "Space", "Space"}) Key(key);
+  const auto& window = out_.candidate_window();
+  ASSERT_GT(window.candidate_size(), 2);
+  const int focus = window.focused_index() == 2 ? 1 : 2;
+  const auto row = window.candidate(focus);
+  const std::string shown = Marked();
+  for (const bool same : {false, true}) {
+    SCOPED_TRACE(same);
+    Stop();
+    SessionCommand click;
+    click.set_type(SessionCommand::SELECT_CANDIDATE);
+    click.set_candidate_category(commands::CONVERSION);
+    click.set_id(row.id());
+    click.set_text(same ? row.value() : "別の語");
+    Allow(client::Patience::kWait);
+    ASSERT_TRUE(client_->SendCommand(click, &out_));
+    EXPECT_FALSE(out_.has_result());
+    if (same) {
+      EXPECT_EQ(Marked(), row.value());
+    } else if (out_.has_preedit()) {
+      EXPECT_EQ(Marked(), shown);
+    }
+  }
+}
+
+// Only the switch gets no answer in time, and the converter takes it or not.
+TEST_P(ConverterStopTest, ASwitchAnsweredLateKeepsTheSession) {
+  if (GetParam().reconnect) return;
+  for (const bool acts : {false, true}) {
+    for (const bool again : {false, true}) {
+      SCOPED_TRACE(::testing::Message() << acts << again);
+      Allow(client::Patience::kWait);
+      ASSERT_TRUE(Switch(commands::HIRAGANA));
+      Key("k");
+      Key("a");
+      const uint64_t session = out_.id();
+      server_->acts_late = acts;
+      server_->late = [](const Input& input) {
+        return input.type() == Input::SEND_COMMAND;
+      };
+      Allow(client::Patience::kLeave);
+      EXPECT_FALSE(Switch(commands::FULL_KATAKANA));
+      EXPECT_NE(error_, Output::RESTORE_FAILED);
+      server_->late = nullptr;
+      const auto mode =
+          again ? commands::HALF_KATAKANA : commands::FULL_KATAKANA;
+      Allow(client::Patience::kWait);
+      ASSERT_TRUE(Switch(mode));  // What is owed, before the key.
+      Key("k", mode);
+      Key("i", mode);
+      EXPECT_EQ(out_.id(), session);
+      EXPECT_EQ(out_.mode(), mode);
+      if (!live()) EXPECT_EQ(Marked(), again ? "かｷ" : "かキ");
+      EXPECT_TRUE(committed_.empty());
+      Key("Enter", mode);
+      committed_.clear();
+    }
+  }
+}
+
+// The time ran out in the middle of the replay. Half of the word is no word:
+// the next key begins it again, also with a switch among what is replayed.
+TEST_P(ConverterStopTest, AReplayCutShortStartsOver) {
+  if (!GetParam().reconnect) return;
+  for (const bool switched : {false, true}) {
+    for (int cut = 1; cut <= 4; ++cut) {
+      SCOPED_TRACE(::testing::Message() << switched << cut);
+      const auto mode = switched ? commands::FULL_KATAKANA : commands::HIRAGANA;
+      Allow(client::Patience::kWait);
+      ASSERT_TRUE(Switch(commands::HIRAGANA));
+      Key("k");
+      Key("a");
+      if (switched) ASSERT_TRUE(Switch(mode));
+      Key("k", mode);
+      Key("i", mode);
+      const std::string shown = Marked(), reading = Reading();
+      Stop();
+      // It runs again before the user goes on.
+      server_->stopped = false;
+      ++server_->pid;
+      int sent = 0;
+      server_->late = [&](const Input& input) {
+        return input.type() == Input::SEND_KEY && ++sent == cut;
+      };
+      Allow(client::Patience::kLeave);
+      EXPECT_FALSE(Switch(mode));
+      EXPECT_NE(error_, Output::RESTORE_FAILED);
+      server_->late = nullptr;
+      Allow(client::Patience::kWait);
+      ASSERT_TRUE(Switch(mode));
+      EXPECT_EQ(Marked(), shown);
+      Key("u", mode);
+      EXPECT_EQ(out_.mode(), mode);
+      EXPECT_TRUE(Reading().starts_with(reading)) << Reading();
+      EXPECT_TRUE(committed_.empty());
+      Key("Enter", mode);
+      EXPECT_FALSE(out_.has_preedit());
+      committed_.clear();
+    }
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    LiveConversion, ConverterStopTest,
+    ::testing::Values(Scenario{false, false}, Scenario{false, true},
+                      Scenario{true, false}, Scenario{true, true}),
+    [](const auto& test) {
+      return std::string(test.param.live ? "LiveOn" : "LiveOff") +
+             (test.param.reconnect ? "Stopped" : "Connected");
+    });
 
 // Each control and interruption starts with its own empty learning profile.
 INSTANTIATE_TEST_SUITE_P(

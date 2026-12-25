@@ -87,6 +87,12 @@ class ServerLauncher : public ServerLauncherInterface {
 
   void OnFatal(ServerLauncherInterface::ServerErrorType type) override;
 
+  ConverterSeen LookAtConverter() override;
+  std::optional<uint32_t> RequestStart() override;
+  ConverterWait WaitUntilReady(
+      const ClientInterface& client, uint32_t pid, absl::Duration limit,
+      const std::function<bool()>& is_protected) override;
+
   // return server program
   std::string server_program() const override;
 
@@ -114,6 +120,7 @@ class Client : public ClientInterface {
   void SetProtectionProbe(std::function<bool()> probe) override {
     protection_probe_ = std::move(probe);
   }
+  void SetPatience(const Patience& patience) override { patience_ = patience; }
 
   // Initializes `request_` with the flag.
   // This function should be called before EnsureSession.
@@ -231,6 +238,17 @@ class Client : public ClientInterface {
   // re-issue session id if it is not available.
   bool EnsureCallCommand(commands::Input* input, commands::Output* output);
 
+  // The same as above for a client with a Patience. A failure can leave the
+  // edit as it is, and only a wrong version or answer is permanent.
+  bool ConnectWithin();
+  enum class Failed { kConnecting, kRestoring, kDiffers, kSending };
+  bool FailWithin(const commands::Input& input, Failed failed,
+                  commands::Output* output);
+  bool IsModeSwitch(const commands::Input& input) const;
+  bool AcceptReset(commands::Output* output);
+  // Tells the user once that the converter cannot be reached.
+  void ReportFailure();
+
   bool IsProtected() const { return protection_probe_ && protection_probe_(); }
 
   // The most primitive Call method
@@ -254,6 +272,9 @@ class Client : public ClientInterface {
   // Ends the replay of an edit that Undo restored as Undo left it.
   void AddUndoneEditToHistory(const commands::Output& undone);
   void ResetHistory();
+
+  // Ends the running server. |answers| tells whether it can still be asked to.
+  bool EndOldServer(bool answers);
 
   // Execute |input| and check the version by seeing the
   // initial response. If a new version is available, automatically
@@ -306,6 +327,11 @@ class Client : public ClientInterface {
   commands::CompositionMode mode_after_composition_;
   commands::Capability client_capability_;
   std::function<bool()> protection_probe_;
+  std::optional<Patience> patience_;
+  // The deadline of the last event that waited for a start.
+  absl::Time waited_until_ = absl::InfinitePast();
+  // The last call had no time left, so nothing was sent.
+  bool out_of_time_ = false;
 };
 
 class ClientFactory {
