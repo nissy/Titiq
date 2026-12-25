@@ -11,7 +11,7 @@ import Testing
 @MainActor
 struct UnreadSettingsTests {
     enum Way: CaseIterable, Sendable { case sameField, otherField }
-    enum Word: CaseIterable, Sendable { case oneKey, typed, clause, second }
+    enum Word: CaseIterable, Sendable { case oneKey, typed, clause, clauses, second }
     nonisolated static let replacing: [KeyKind] = [.character, .delete, .return, .space, .tab]
     nonisolated static let committing: [KeyKind] = [.return, .space, .tab, .escape, .arrow, .other]
     nonisolated static let finished: [FieldModel.Kind] = [.chromium, .claude]
@@ -30,6 +30,9 @@ struct UnreadSettingsTests {
         case .clause:
             try field.show("き", "きょ", "きょう")
             try field.convert("今日は", selecting: 1..<4)
+        case .clauses:
+            try field.show("き", "きょ", "きょう")
+            try field.convert("今日はいい天気", selecting: 1..<4)
         case .second:
             try field.show("て", "てす", "テスト")
             try field.goOn("テスト", then: "T")
@@ -140,44 +143,31 @@ struct UnreadSettingsTests {
         }
     }
 
-    // Nothing tells that the word ended: Eisu waits, and nothing is written.
-    enum Untold: CaseIterable, Sendable { case selectionNotRead, reportHidden, placeUnknown }
+    // Nothing tells that the word ended: Eisu is the application's, as
+    // before, however often it is pressed, and nothing is written.
+    enum Untold: CaseIterable, Sendable { case selectionNotRead, reportHidden, placeUnknown, placeUnknownProtected }
     @Test(arguments: Untold.allCases, [false, true])
-    func eisuWaitsWhereTheEndIsNotTold(untold: Untold, live: Bool) throws {
+    func eisuIsNeverStopped(untold: Untold, live: Bool) throws {
         let rig = try CoreRig(live: live)
         let doc = rig.document
         try rig.key(.character, scriptedReply("きょう", live: live))
-        if untold == .placeUnknown { rig.core.changeMark { $0.place = .unknown(.once) } }
+        if untold == .placeUnknown || untold == .placeUnknownProtected {
+            rig.core.changeMark { $0.place = .unknown(.once) }
+        }
         try rig.deactivate()
         switch untold {
         case .selectionNotRead: doc.capabilities = [.surroundingText]
         case .reportHidden: doc.reportedMark = .unavailable
         case .placeUnknown: doc.selection = 2..<3
+        case .placeUnknownProtected: doc.secure = true
         }
         rig.preparedSettings = nil
         try rig.activate(doc)
         rig.clearLog()
-        for _ in 0..<2 { #expect(try rig.key(.eisu) == .consumed) }
-        #expect(doc.text == "前きょう後" && doc.mark == 1..<4 && rig.writes.isEmpty && rig.requests.isEmpty)
-        #expect(rig.core.phase.mark != nil)
-    }
-
-    // Nor where the field is still being prepared, or could not be.
-    @Test func theModeKeysWaitWhileNothingCanBegin() throws {
-        let rig = try CoreRig()
-        try rig.key(.character, scriptedReply("きょう"))
-        try rig.deactivate()
-        rig.owner = Owner(controller: rig.owner.controller, field: rig.owner.field, activation: ActivationID(99))
-        guard case .perform(.prepare(let token)) = rig.step(.activate(rig.owner, live: rig.liveFields))
-        else { throw CoreRig.Failure.unexpectedCommand }
-        for prepared in [false, true] {
-            if prepared { _ = rig.step(.completed(token, .prepared(succeeded: false))) }
-            for key in [KeyKind.eisu, .kana] {
-                guard case .finish(.consumed) = rig.step(.key(rig.owner, key))
-                else { Issue.record("\(prepared) \(key)"); continue }
-            }
-            #expect(rig.core.phase.mark != nil)
+        for _ in 0..<2 {
+            #expect(try rig.drive(.key(rig.owner, .eisu), reply: nil, then: nil) == .passThrough)
         }
+        #expect(doc.text == "前きょう後" && rig.writes.isEmpty && rig.requests.isEmpty && doc.protectedReads == 0)
     }
 
     // A shortcut, or a modifier alone, leaves the word for the next key.
@@ -251,6 +241,45 @@ extension UnreadSettingsTests {
         }
     }
 
+    // The same with several clauses, the first of them selected.
+    @Test(arguments: FieldModel.Kind.allCases, committing)
+    func severalClausesStayOnceWhenNothingWasSeen(kind: FieldModel.Kind, key: KeyKind) throws {
+        for live in [false, true] {
+            let field = try model(kind, live: live)
+            let text = try write(.clauses, in: field)
+            field.rig.preparedSettings = nil
+            try comeBack(field)
+            #expect(try field.press(key) == .consumed, "\(live)")
+            #expect(field.doc.text == text && field.doc.mark == nil, "\(live) \(field.doc.text)")
+        }
+    }
+
+    // Where the word is still marked, too, its record goes with the caret:
+    // the letter replaces it in a field that lets it, as before. A limit.
+    @Test(arguments: [false, true])
+    func theCaretElsewhereLeavesTheMarkInSafari(live: Bool) throws {
+        let field = try model(.safari, "xyz", at: 3, live: live)
+        try field.show("き", "きょう")
+        try comeBack(field)
+        field.doc.selection = 1..<1
+        #expect(try field.press(.character) == .passThrough)
+        #expect(field.doc.text == "xyza" && field.rig.writes.isEmpty && field.rig.core.phase.mark == nil)
+    }
+
+    // A letter that arrives while the word is about to be written is not
+    // lost: it was the application's before.
+    @Test(arguments: [false, true])
+    func aLetterInsideTheWriteIsNotLost(live: Bool) throws {
+        let (field, _) = try returned(.safari, live: live)
+        field.rig.beforeWrite = { driver in
+            let answer = try driver.key(.character, character: "b")
+            #expect(answer == .passThrough)
+        }
+        try field.press(.character)
+        let text = field.doc.text
+        #expect(["xきょうab", "xきょうba"].contains(text) && field.doc.mark == nil, "\(text)")
+    }
+
     // As in Office, whose selection is not asked for, or where the report is
     // hidden: whether the word is still marked cannot be told. Nothing is
     // written, and no key is stopped, as before.
@@ -278,7 +307,7 @@ extension UnreadSettingsTests {
         }
     }
 
-    @Test(arguments: [false, true], [KeyKind.character, .return, .arrow])
+    @Test(arguments: [false, true], [KeyKind.character, .return, .arrow, .eisu])
     func protectionEndsTheWordAtOnce(live: Bool, key: KeyKind) throws {
         let rig = try CoreRig(live: live)
         let doc = rig.document
@@ -290,7 +319,7 @@ extension UnreadSettingsTests {
         try rig.activate(doc)
         rig.clearLog()
         let answer = try rig.drive(.key(rig.owner, key), reply: nil, then: nil)
-        #expect(answer == (key == .character ? .passThrough : .consumed))
+        #expect(answer == (key == .character || key == .eisu ? .passThrough : .consumed))
         #expect(doc.text == "前きょう後" && doc.mark == nil && rig.core.phase.mark == nil)
         #expect(doc.protectedReads == 0 && doc.selectedRangeReads == reads && rig.requests.isEmpty)
     }

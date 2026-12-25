@@ -157,7 +157,7 @@ extension Core {
             recover(mark)
             let ends = endsUnplaced(mark, frame) || (mark.place.isUnreliable && frame.settlesMark)
             if mark.unplaced == .once, ends { return discardSession(frame, then: .resume) }
-            if frame.key != nil, !waitsForEnd(frame) { frame.disposition = .passThrough }
+            if frame.key != nil { frame.disposition = .passThrough }
             return discardSession(frame)
         }
         return check(mark.proof(range, facts.protection), .continuing, frame)

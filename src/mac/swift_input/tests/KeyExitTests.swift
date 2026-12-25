@@ -121,12 +121,12 @@ extension UnreadSettingsTests {
 
 // With the converter running.
 extension UnreadSettingsTests {
-    // Back through another field: the word Claude had finished was written
-    // again at the caret.
+    // Back through another field: the word Claude had finished is not written
+    // again at the caret, whichever way it is recorded.
     @Test(arguments: FieldModel.Kind.allCases, [KeyKind.return, .character])
     func throughAnotherFieldTheWordStaysOnce(kind: FieldModel.Kind, key: KeyKind) throws {
         for (live, word) in [false, true].flatMap({ live in Word.allCases.map { (live, $0) } }) {
-            guard word != .clause || key == .return else { continue }
+            guard word != .clause && word != .clauses || key == .return else { continue }
             let field = try model(kind, live: live)
             let text = try write(word, in: field)
             try field.leaveThroughAnotherField()
@@ -167,6 +167,22 @@ extension UnreadSettingsTests {
         }
         // The letter is asked again, and begins a word of its own.
         #expect(field.doc.text == text && field.doc.markedText == (key == .character ? "a" : nil), "\(field.doc.text)")
+    }
+
+    // Nor one on the way back, or after a click: that word ends by its place.
+    @Test(arguments: [false, true], replacing)
+    func anUnusedKeyDoesNotReplaceTheWordLeft(clicked: Bool, key: KeyKind) throws {
+        for (kind, live) in FieldModel.Kind.allCases.flatMap({ [($0, false), ($0, true)] }) {
+            // A click ends the word in the other two (pageClick).
+            guard !clicked || kind == .safari else { continue }
+            let field = try model(kind, live: live)
+            try field.show("き", "きょう")
+            if clicked { try field.rig.notify(.click(field.rig.owner)) } else { try field.leaveAndComeBack() }
+            _ = try field.press(key, scriptedReply(consumed: false))
+            let kept = key == .delete ? "xきょ" : key == .character ? "xきょうa" : "xきょう"
+            #expect(field.doc.text == kept, "\(kind) \(live) \(field.doc.text)")
+            #expect(field.doc.markedText == nil || key == .character, "\(kind) \(live)")
+        }
     }
 
     // The field shows the mark elsewhere on the way back: the first key that

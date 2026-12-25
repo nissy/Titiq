@@ -433,12 +433,13 @@ final class Core {
     // Only a second user edit can replace a live query. The stage decides
     // what the replacement owes the server and whether the operation retires
     // (EditStage.replacement); the ledger and the evidence change here (#360).
-    private func beginReplacement() -> Replacement {
+    private func beginReplacement(byKey: Bool = false) -> Replacement {
         switch state.stage.replacement(facts) {
         case .decline: return .decline
         case .keep: return .proceed
         case .retire(let obligation):
-            retire(answer: state.stage.retiredAnswer(facts))
+            let goesOn = byKey && goesOnOvertaken(state.stage.context)
+            retire(answer: goesOn ? .passThrough : state.stage.retiredAnswer(facts))
             adopt(.none)
             return obligation.replacement
         }
@@ -726,7 +727,7 @@ extension Core {
         func start(_ target: Owner, _ trigger: Trigger, _ time: UInt64) -> InputContext {
             core.start(target, trigger, time)
         }
-        func beginReplacement() -> Replacement { core.beginReplacement() }
+        func beginReplacement(byKey: Bool = false) -> Replacement { core.beginReplacement(byKey: byKey) }
         func detachUnfinishedEdit(_ context: InputContext) -> Step { core.detachUnfinishedEdit(context) }
         func detachAfterInterruption(_ context: InputContext) -> Step { core.detachAfterInterruption(context) }
         func anchorClick() { core.anchorClick() }

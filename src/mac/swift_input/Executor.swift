@@ -105,6 +105,7 @@ final class Executor<Host: ExecutorHost> {
             waiting?.append(WaitingKey(receipt: receipt, key: key, event: event))
             return .consumed
         }
+        let keepsKana = initial.keepsKana(in: core)
         let previous = waiting
         waiting = []
         defer { waiting = previous }
@@ -115,7 +116,7 @@ final class Executor<Host: ExecutorHost> {
             index += 1
             _ = drive(next.event, sender, next.key, nil, after: next.receipt)
         }
-        return answer
+        return keepsKana && answer == .passThrough ? .consumed : answer
     }
 
     private func matches(_ adapter: HostAdapter, _ sender: AnyObject, _ token: Token) -> Bool {

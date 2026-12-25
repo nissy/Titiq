@@ -23,10 +23,7 @@ extension Core.Reduction {
             return admits(input, target) ? accept(input, target, now) : refusal(input)
         }
         switch input {
-        case .key(let key) where core.active:
-            let answer = refused(key)
-            core.advanceContext()
-            return .finish(answer)
+        case .key where core.active: core.advanceContext(); return .finish(.passThrough)
         // A click moves the caret: what is shown or being prepared must be
         // proven again. Inside an older call it is all a click does (#371).
         case .click where core.active:
@@ -66,17 +63,9 @@ extension Core.Reduction {
         }
     }
 
-    // Nothing begins, so the mark cannot end first. Given to an application,
-    // the Kana key put a control character over it (#478); Eisu waits for a
-    // mark that can end (routeUnread).
-    private func refused(_ key: KeyKind) -> Disposition {
-        core.active && core.phase.mark != nil && (key == .eisu || key == .kana) ? .consumed : .passThrough
-    }
-
     private func refusal(_ input: Input) -> Step {
         switch input {
-        case .key(let key): return .finish(refused(key))
-        case .modifier: return .finish(.passThrough)
+        case .key, .modifier: return .finish(.passThrough)
         // The operation under way already opens it: one request, one launch.
         case .registerWord: return admission.busy && core.facts.registering ? .idle : .openEmptyWordRegister
         case .mode, .submit, .reedit, .click, .cursor, .toolResult: return .idle
@@ -198,7 +187,7 @@ extension Core.Reduction {
         }
         let unwritten = admission.unwritten(key)
         if case .commits = unwritten { return .finish(.consumed) }
-        let next = beginReplacement()
+        let next = beginReplacement(byKey: true)
         return replace(unwritten, next, target, trigger, now)
     }
 

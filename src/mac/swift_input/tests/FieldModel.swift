@@ -42,8 +42,8 @@ final class FieldModel {
     // measured in an application.
     var typesTab = false
     // As Safari was measured with the converter ended (#478): a key no input
-    // method took does nothing while a mark is shown, except that the Kana
-    // key puts U+0010 over it. Off: every such key replaces the mark.
+    // method took does nothing while a mark is shown. Off: every such key
+    // replaces the mark.
     var ignoresKeysOverMark = false
     private var shownSelection: ObservedRange?
     private var markLength = 0
@@ -148,10 +148,10 @@ final class FieldModel {
 
     // What the field does with a key that no input method took.
     private func pass(_ key: KeyKind, _ character: String) throws {
-        guard !ignoresKeysOverMark || doc.mark == nil else {
-            if key == .kana { try doc.replace("\u{10}") }
-            return
-        }
+        // Measured in Safari and TextEdit, with a mark or without; not in
+        // Chrome, where it did nothing (#478).
+        if key == .kana, kind == .safari { return try doc.replace("\u{10}") }
+        guard !ignoresKeysOverMark || doc.mark == nil else { return }
         switch key {
         case .character, .space, .return, .delete: try doc.delegated(key, character: character)
         case .tab where typesTab: try doc.replace("\t")

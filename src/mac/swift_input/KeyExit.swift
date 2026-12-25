@@ -30,13 +30,18 @@ extension Core {
     }
 
     // The converter answered, but did not use a key that would replace the
-    // word shown. That word ends first, as any still being typed does,
-    // without naming its place. Chrome reports that from a copy of the caret.
-    // A mark that holds a committed part keeps the key instead (delegate).
+    // word shown. That word ends first. One still being typed does so without
+    // naming its place, which Chrome reports from a copy of the caret; one
+    // the user left or clicked ends where it was just proven. A mark that
+    // holds a committed part keeps the key instead (delegate).
     func endBefore(unused frame: InputContext) -> Step? {
-        guard frame.mayReplaceMark, case .editing(let mark) = phase, !mark.anchored, mark.held == 0,
+        guard frame.mayReplaceMark, case .editing(let mark) = phase, mark.held == 0,
               facts.typingTarget == nil, !facts.restoring, facts.privacy == .normal, !mark.metProtection
         else { return nil }
+        guard !mark.anchored else {
+            recover(mark)
+            return discardSession(frame, then: .resume)
+        }
         return write(.commit(mark.text), frame, then: frame.goesOnAfterMark ? .restart : .reset)
     }
 
@@ -72,7 +77,7 @@ extension Core {
         // As in Office, or where the report is hidden: whether the word is
         // still marked cannot be told.
         guard capabilities.contains(.selectedRange), case .value(let shown) = reported else {
-            if !waitsForEnd(frame) { frame.disposition = .passThrough }
+            frame.disposition = .passThrough
             return finish(frame)
         }
         guard facts.protection == .normal, let caret = facts.selection else { return nil }
@@ -85,12 +90,13 @@ extension Core {
         return discardSession(frame, then: .route)
     }
 
-    // Eisu reaches the application only once the mark ended (#478).
-    func waitsForEnd(_ frame: InputContext) -> Bool { settingsUnread && frame.switchesMode }
-
     func unsettledUnread(_ mark: Mark, _ frame: InputContext) -> Step {
-        waitsForEnd(frame) || stopsKey(for: mark, frame) ? finish(frame) : delegate(frame)
+        stopsKey(for: mark, frame) ? finish(frame) : delegate(frame)
     }
+
+    // A key overtaken while the settings are unread: the converter never had
+    // it, and the word ends with the one after it.
+    func goesOnOvertaken(_ frame: InputContext?) -> Bool { settingsUnread && frame?.goesOnAfterMark == true }
 
     // The reset is owed instead of sent: what follows goes on as after one
     // that failed.
@@ -107,6 +113,17 @@ extension Core {
             recover(mark)
         }
         return discardSession(frame, then: frame.key == nil ? .route : .resume)
+    }
+}
+
+extension Event.Kind {
+    // The Kana key without Command, in the field Titiq holds. Whatever became
+    // of it, the application does not get it: Safari and TextEdit put U+0010
+    // in the text (#478).
+    @MainActor
+    func keepsKana(in core: Core) -> Bool {
+        guard case .input(let target, .key(.kana)) = self else { return false }
+        return core.active && core.owner == target
     }
 }
 
