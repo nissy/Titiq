@@ -89,12 +89,6 @@ bool IsAsciiDigitChar(absl::string_view ch) {
   return ch.size() == 1 && ch[0] >= '0' && ch[0] <= '9';
 }
 
-bool IsKatakana(absl::string_view text) {
-  // IsScriptType takes ー in a katakana word, but not on its own.
-  return text == "ー" ||
-         (!text.empty() && Util::IsScriptType(text, Util::KATAKANA));
-}
-
 // Full and half width ASCII count as the same: the rewriters set the width.
 bool SameTextPrefix(absl::string_view value, absl::string_view prefix) {
   return absl::StartsWith(Fold(value), Fold(prefix));
@@ -197,7 +191,6 @@ ZenzVerifyFixer::Step ZenzVerifyFixer::NextStep() const {
       return {Step::Kind::kVerify,
               japanese::FullWidthAsciiToHalfWidthAscii(sentence_)};
     case Phase::kReadDigits:
-    case Phase::kReadKatakana:
       return {Step::Kind::kVerify, pending_text_};
     case Phase::kConvert:
       return {Step::Kind::kConvert, pending_text_};
@@ -214,14 +207,10 @@ SurfacePrefixConstraint ZenzVerifyFixer::SuggestionConstraint(
   // proposal may differ from the first choice if that choice had no path.
   constexpr float kStrongPreference = 3.0f;
   using Check = SurfacePrefixConstraint::SpellingCheck;
-  auto words = katakana_words_;
-  if (!katakana_prefix_.empty()) words.push_back(katakana_place_);
   const bool check_whole =
       short_without_context || choices_[choice_].second < kStrongPreference;
   return {.prefix = pending_text_,
           .keep_kanji_words = short_without_context,
-          .katakana_words = std::move(words),
-          .proposes_katakana_word = !katakana_prefix_.empty(),
           .purpose = SurfacePrefixConstraint::Purpose::kCheckSuggestion,
           .reviewed_value = sentence_,
           .spelling_check = check_whole ? Check::kBoth : Check::kWord};
@@ -441,14 +430,6 @@ void ZenzVerifyFixer::ScoreFocus(const Tokens& tokens) {
   ++focus_index_;
 }
 
-void ZenzVerifyFixer::RestorePrevious() {
-  sentence_ = previous_->sentence;
-  prefix_ = previous_->prefix;
-  protected_ = previous_->protected_ranges;
-  katakana_words_ = previous_->katakana_words;
-  readings_ = previous_->readings;
-}
-
 void ZenzVerifyFixer::Finish(Stop stop) {
   stop_ = stop;
   phase_ = Phase::kDone;
@@ -482,13 +463,6 @@ void ZenzVerifyFixer::OnVerified(
     TryNextChoice();
     return;
   }
-  if (phase_ == Phase::kReadKatakana) {
-    if (tokens.has_value()) OnKatakanaRead(*tokens);
-    pending_text_.clear();
-    phase_ = Phase::kConvert;
-    TryNextChoice();
-    return;
-  }
   if (phase_ != Phase::kVerifySentence) {
     return;
   }
@@ -497,35 +471,22 @@ void ZenzVerifyFixer::OnVerified(
     // stands only if its own check finds it better. Mozc's sentence stays.
     sentence_ = original_;
     prefix_.clear();
-    katakana_words_.clear();
     Finish(Stop::kFailed);
     return;
   }
   ++verifies_;
   const float total = ZenzVerifyTotal(*tokens);
-  if (!katakana_prefix_.empty()) {
-    const float gain = total - previous_->total;
-    if (gain <= kKatakanaWordGain) {
-      // Not the whole word: go on with the character alone, as before it.
-      // At the end of the reading both can spell the same prefix.
-      seen_prefixes_.erase(katakana_prefix_);
-      katakana_prefix_.clear();
-      RestorePrevious();
-      --fixes_;
-      phase_ = Phase::kConvert;
-      TryNextChoice();
-      return;
-    }
-    katakana_prefix_.clear();
-  }
-  if (previous_.has_value() && total <= previous_->total) {
+  if (previous_.has_value() && total <= previous_->second) {
     // Zenz likes the fixed sentence less: keep the one before.
-    RestorePrevious();
+    sentence_ = previous_->first;
+    prefix_ = previous_prefix_;
+    protected_ = previous_protected_;
     Finish(Stop::kScoreWorse);
     return;
   }
-  previous_ = {sentence_,  total,           prefix_,
-               protected_, katakana_words_, readings_};
+  previous_ = {sentence_, total};
+  previous_prefix_ = prefix_;
+  previous_protected_ = protected_;
   focus_inputs_.push_back({sentence_,
                            std::move(focus_groups_),
                            {},
@@ -560,8 +521,6 @@ void ZenzVerifyFixer::FindNextEdit() {
   head_ = std::string(Util::Utf8SubString(sentence_, 0, head_chars));
   choices_ = found->choices;
   choice_ = 0;
-  katakana_done_.clear();
-  katakana_prefix_.clear();
   phase_ = Phase::kConvert;
   TryNextChoice();
 }
@@ -578,23 +537,6 @@ void ZenzVerifyFixer::TryNextChoice() {
           japanese::FullWidthAsciiToHalfWidthAscii(head_), ch);
       return;
     }
-    if (IsKatakana(ch) && katakana_done_.insert(choice_).second) {
-      // So is a katakana word. Show Zenz the rest of the reading in katakana
-      // once: the word ends where Zenz would write something else.
-      katakana_rest_ = KatakanaAfterHead();
-      if (katakana_rest_.text.starts_with(ch)) {
-        phase_ = Phase::kReadKatakana;
-        pending_text_ = Fold(head_) + katakana_rest_.text;
-        return;
-      }
-    }
-    if (!katakana_prefix_.empty() &&
-        !seen_prefixes_.contains(katakana_prefix_)) {
-      pending_text_ = katakana_prefix_;
-      phase_ = Phase::kConvert;
-      return;
-    }
-    katakana_prefix_.clear();
     std::string prefix = head_ + ch;
     if (seen_prefixes_.contains(prefix)) {
       Finish(Stop::kSameConstraint);
@@ -605,110 +547,6 @@ void ZenzVerifyFixer::TryNextChoice() {
     return;  // Ask for the conversion.
   }
   Finish(Stop::kNoPath);
-}
-
-ZenzVerifyFixer::KatakanaRest ZenzVerifyFixer::KatakanaAfterHead() const {
-  absl::string_view head = head_;
-  KatakanaRest rest;
-  std::string reading;
-  bool found = false;
-  bool cut = false;
-  for (const auto& [key, value, length] : readings_) {
-    // Read as another word: places after it are not those of the reading.
-    if (length != key.size()) {
-      if (!found) return {};
-      cut = true;
-      break;
-    }
-    if (found) {
-      reading += key;
-      continue;
-    }
-    if (!head.empty() && head.starts_with(value)) {
-      head.remove_prefix(value.size());
-      rest.begin += length;
-      continue;
-    }
-    // The edit is in this segment. Kana before it spells its own reading;
-    // where kanji comes first the place is unknown.
-    if (!absl::string_view(value).starts_with(head)) return {};
-    const std::string kana = japanese::HiraganaToKatakana(head);
-    const std::string key_kana = japanese::HiraganaToKatakana(key);
-    if (!key_kana.starts_with(kana)) return {};
-    reading = key_kana.substr(kana.size());
-    rest.begin += kana.size();
-    found = true;
-  }
-  if (!found) return {};
-  const std::string kana = japanese::HiraganaToKatakana(reading);
-  size_t end = 0;
-  size_t chars = 0;
-  // Punctuation, digits and letters end the word whatever Zenz says.
-  while (end < kana.size()) {
-    const size_t length = WholeCharLen(absl::string_view(kana).substr(end));
-    if (length == 0 ||
-        !IsKatakana(absl::string_view(kana).substr(end, length))) {
-      cut = false;
-      break;
-    }
-    if (chars == kMaxKatakanaWordChars) {
-      cut = true;
-      break;
-    }
-    end += length;
-    ++chars;
-  }
-  rest.text = kana.substr(0, end);
-  rest.goes_on = cut;
-  return rest;
-}
-
-void ZenzVerifyFixer::OnKatakanaRead(const Tokens& tokens) {
-  const absl::string_view text = pending_text_;
-  if (!Spells(tokens, text)) return;
-  const size_t begin = Fold(head_).size();
-  size_t pos = 0;
-  std::string next;
-  for (const zenz::ZenzTokenInfo& token : tokens) {
-    // The choice's own character is Zenz's already.
-    if (pos > begin) {
-      const zenz::ZenzTokenAlternative* top = nullptr;
-      for (const zenz::ZenzTokenAlternative& c : token.top) {
-        if (!c.bytes.empty()) {
-          top = &c;
-          break;
-        }
-      }
-      if (pos == text.size()) break;
-      if (top == nullptr) return;
-      if (!Continues(top->bytes, text.substr(pos))) {
-        next = FirstChar(top->bytes);
-        break;
-      }
-    }
-    pos += token.bytes.size();
-  }
-  const absl::string_view word = text.substr(begin, pos - begin);
-  if (!IsKatakana(word)) return;
-  // The katakana Mozc already had before it belongs to the word.
-  size_t chars = Util::CharsLen(word);
-  size_t before = 0;
-  for (size_t i = Util::CharsLen(head_);
-       i > 0 && IsKatakana(Util::Utf8SubString(head_, i - 1, 1)); --i) {
-    ++chars;
-    before += Util::Utf8SubString(head_, i - 1, 1).size();
-  }
-  if (chars < kMinKatakanaWordChars) return;
-  if (pos == text.size()) {
-    // Nothing in kana follows in the reading, or it was not all shown.
-    if (katakana_rest_.goes_on) return;
-  } else if (next.empty() || IsKatakana(next)) {
-    // Zenz reads another katakana here: the word is not this reading.
-    return;
-  }
-  katakana_prefix_ = absl::StrCat(head_, word, next);
-  const size_t place = katakana_rest_.begin;
-  katakana_place_ = {place - std::min(before, place), place + word.size()};
 }
 
 void ZenzVerifyFixer::OnKeptSpelling() {
@@ -732,12 +570,6 @@ void ZenzVerifyFixer::OnConverted(const ConversionResult& result) {
   }
   const std::string prefix = std::move(pending_text_);
   pending_text_.clear();
-  if (result.kept_word && !katakana_prefix_.empty()) {
-    // Only the whole word is refused here; the character is judged alone.
-    katakana_prefix_.clear();
-    TryNextChoice();
-    return;
-  }
   if (result.kept_word) {
     // Keep the preceding sentence, including any earlier accepted fixes.
     Finish(Stop::kKeptWord);
@@ -749,18 +581,11 @@ void ZenzVerifyFixer::OnConverted(const ConversionResult& result) {
     sentence_ = result.value;
     prefix_ = prefix;
     protected_ = result.protected_ranges;
-    readings_ = result.readings;
-    if (!katakana_prefix_.empty()) katakana_words_.push_back(katakana_place_);
     reading_digits_done_.clear();
     phase_ = Phase::kVerifySentence;
     return;
   }
-  if (!katakana_prefix_.empty()) {
-    // No path with the whole word: go on with the character alone.
-    katakana_prefix_.clear();
-  } else {
-    ++choice_;
-  }
+  ++choice_;
   TryNextChoice();
 }
 

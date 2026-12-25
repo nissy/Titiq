@@ -21503,53 +21503,6 @@ TEST_F(SessionTest, ZenzFocusTimeoutKeepsCheckedLiveFix) {
   EXPECT_EQ(peer.zenz_fix().value, "愛うえお");
 }
 
-// Only a dictionary name that is a part of the longer katakana word gives
-// way. The user's words (typed in the dictionary, fixed or chosen) never do.
-TEST_F(SessionTest, KatakanaWordOnlyTakesInPiecesOfItself) {
-  MockEngine engine;
-  CreateEngineConverterMock(&engine);
-  Session session(engine);
-  SessionTestPeer peer(session);
-  InitSessionToPrecomposition(&session);
-  auto config = session.context().GetConfig();
-  config.set_use_live_conversion(true);
-  config.set_use_zenz_live_correction(true);
-  session.SetConfig(config);
-  SetLongLiveConversion(&peer, 1);
-  commands::Command command;
-  ASSERT_TRUE(peer.MaybeScheduleZenzLiveCorrection(&command));
-  auto& pending = peer.zenz_check();
-  pending.key = "れざんとふはな";
-
-  struct Case {
-    std::optional<size_t> place;
-    std::string surface;
-    bool users;
-    bool piece;
-  };
-  for (const Case& c :
-       std::vector<Case>{{0, "レザン", false, true},
-                         {0, "レザン", true, false},       // The user's own.
-                         {0, "レザントフ", false, false},  // The same word.
-                         {6, "ントフハ", false, true},     // Across its end.
-                         {15, "ハナ", false, false},       // After it.
-                         {9, "塗布", false, false},        // Not in katakana.
-                         {std::nullopt, "レザン", false, false}}) {
-    SCOPED_TRACE(c.surface);
-    pending.user_word_places = {{c.place, c.surface}};
-    pending.user_words = c.users ? 1 : 0;
-    engine::ConversionForCheck fix;
-    fix.value = "レザントフは名";
-    EXPECT_EQ(pending.KeepsProtectedWords(fix, {{0, 15}}),
-              c.piece || !c.place.has_value());
-    EXPECT_FALSE(c.place.has_value() && pending.KeepsProtectedWords(fix, {}));
-    // The word is written another way again: the name is a word of its own.
-    fix.value = "れざんとふは名";
-    EXPECT_EQ(pending.KeepsProtectedWords(fix, {{0, 15}}),
-              !c.place.has_value());
-  }
-}
-
 TEST_F(SessionTest, KeepingSpellingDoesNotRestartExpiredLiveCheck) {
   ScopedClockMock clock(absl::UnixEpoch());
   MockEngine engine;

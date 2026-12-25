@@ -440,8 +440,6 @@ class Session {
     // Every protected range requires rechecking the fix. Only a word with
     // a known reading offset can also be checked for displacement.
     std::vector<std::pair<std::optional<size_t>, std::string>> user_word_places;
-    // The first of them are the user's own; the rest are dictionary names.
-    size_t user_words = 0;
     // Started by Space with live conversion off: the composition stays until
     // the check ends, then the conversion (fixed or Mozc's) is shown.
     bool space = false;
@@ -461,15 +459,6 @@ class Session {
     Snapshot replay;
     void SaveChoices(engine::ConversionForCheck&& conversion);
     void BeginVerification(engine::ConversionForCheck&& conversion);
-    using KatakanaWords = std::vector<std::pair<size_t, size_t>>;
-    // Whether every word of user_word_places stays in `fix`, a conversion
-    // with `katakana_words` (see SurfacePrefixConstraint).
-    bool KeepsProtectedWords(const engine::ConversionForCheck& fix,
-                             const KatakanaWords& katakana_words) const;
-    // Whether user_word_places[index] is a dictionary name that `fixed` shows
-    // to be a piece of a longer katakana word.
-    bool IsPieceOfKatakanaWord(size_t index, absl::string_view fixed,
-                               const KatakanaWords& katakana_words) const;
     bool WouldRomanizeJapanese(const engine::ConversionForCheck& fix) const;
     // Space's or a reconversion's check when the privacy mode changes: only
     // its conversion request stays. Its prompt (which may hold the text
@@ -526,7 +515,6 @@ class Session {
     // next Space or ↓ on it opens Mozc's list instead.
     bool kept_by_convert_next = false;
     PendingZenzLiveCorrection::Snapshot replay;
-    PendingZenzLiveCorrection::KatakanaWords katakana_words;
     std::string key;
     std::string display_key;
     std::string value;

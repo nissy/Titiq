@@ -115,14 +115,11 @@ int Run() {
 
     composer::Composer composer(table, request, config);
     composer.SetPreeditTextForTestOnly(key);
-    const ConversionRequest conversion_request =
-        ConversionRequestBuilder()
-            .SetComposer(composer)
-            .SetRequestView(request)
-            .SetConfigView(config)
-            .Build();
-    // Of the last conversion.
-    ZenzVerifyFixer::Readings readings;
+    const ConversionRequest conversion_request = ConversionRequestBuilder()
+                                                     .SetComposer(composer)
+                                                     .SetRequestView(request)
+                                                     .SetConfigView(config)
+                                                     .Build();
     auto convert = [&](const SurfacePrefixConstraint* constraint,
                        SurfacePrefixOutcome* outcome) {
       Segments segments;
@@ -132,15 +129,10 @@ int Run() {
               : converter.StartConversionWithSurfacePrefix(
                     conversion_request, *constraint, &segments, outcome);
       std::string value;
-      readings.clear();
       if (ok) {
         for (const Segment& segment : segments.conversion_segments()) {
           if (segment.candidates_size() == 0) break;
-          const converter::Candidate& top = segment.candidate(0);
-          absl::StrAppend(&value, top.value);
-          readings.push_back(
-              {std::string(segment.key()), top.value,
-               top.key.empty() ? segment.key().size() : top.key.size()});
+          absl::StrAppend(&value, segment.candidate(0).value);
         }
       }
       return value;
@@ -149,10 +141,8 @@ int Run() {
     const auto start = std::chrono::steady_clock::now();
     std::vector<int64_t> verify_us, convert_us;
     auto t = std::chrono::steady_clock::now();
-    ZenzVerifyFixer fixer(
-        convert(nullptr, nullptr),
-        session::ZenzConfidenceMarginFor(key, has_context));
-    fixer.SupplyReadings(readings);
+    ZenzVerifyFixer fixer(convert(nullptr, nullptr),
+                          session::ZenzConfidenceMarginFor(key, has_context));
     convert_us.push_back(MicrosSince(t));
     while (!fixer.done()) {
       const ZenzVerifyFixer::Step step = fixer.NextStep();
@@ -178,7 +168,6 @@ int Run() {
         ZenzVerifyFixer::ConversionResult result;
         result.value = convert(&constraint, &outcome);
         result.applied = outcome == SurfacePrefixOutcome::kApplied;
-        result.readings = readings;
         result.kept_word = outcome == SurfacePrefixOutcome::kKeptWord;
         convert_us.push_back(MicrosSince(t));
         if (outcome == SurfacePrefixOutcome::kKeepSpelling) {
