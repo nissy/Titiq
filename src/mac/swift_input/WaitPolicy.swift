@@ -103,7 +103,7 @@ struct WaitPolicy {
         private let policy: WaitPolicy
         private let start: UInt64
         private let end: UInt64
-        // How long ago it was sent, when it came.
+        // How long this input method had kept it waiting, when it came.
         private let age: UInt64
         // Of the event that is not in the middle of another.
         private let first: WaitPolicy
@@ -114,7 +114,7 @@ struct WaitPolicy {
         private static var outer: Budget?
         // When the last events, of any input, kept this one waiting.
         private static var busy: [(from: UInt64, to: UInt64)] = []
-        // How long they did, before the first event came.
+        // The age of the first event.
         private let waited: UInt64
 
         static func within<T>(_ policy: WaitPolicy, from start: UInt64, at now: UInt64 = 0, age: UInt64 = 0,
@@ -122,7 +122,7 @@ struct WaitPolicy {
             let before = outer
             let budget = Budget(policy: policy, start: start, end: before?.end ?? start + MozcLink.limit(.event),
                                 age: age, first: before?.first ?? policy, came: before?.came ?? now,
-                                waited: before?.waited ?? blocked(since: now - min(age, now), until: now))
+                                waited: before?.waited ?? age)
             outer = budget
             defer { outer = before }
             return body(budget)
@@ -134,10 +134,24 @@ struct WaitPolicy {
             busy.append((start, now))
         }
 
-        private static func blocked(since sent: UInt64, until now: UInt64) -> UInt64 {
-            let kept = 10 * MozcLink.limit(.write)
-            busy.removeAll { $0.to > now || now - $0.to > kept }
-            return busy.reduce(0) { $0 + ($1.to > sent ? $1.to - max($1.from, sent) : 0) }
+        // How long the events right before now kept one waiting that was sent
+        // then. After a pause this input method was free: what came later than
+        // that waited for its application, which counts only from when it
+        // sends the key.
+        static func blocked(since sent: UInt64, until now: UInt64) -> UInt64 {
+            let pause = MozcLink.limit(.brief)
+            var (free, total) = (now, UInt64(0))
+            func add(_ start: UInt64, _ end: UInt64) {
+                total += end > max(start, sent) ? end - max(start, sent) : 0
+                free = start
+            }
+            if let outer { add(outer.came, now) }
+            busy.removeAll { $0.to > now || now - $0.to > 10 * MozcLink.limit(.write) }
+            for event in busy.reversed() {
+                guard free <= event.to + pause else { break }
+                add(event.from, event.to)
+            }
+            return total
         }
 
         func patience(protected: Bool) -> Patience {
@@ -153,8 +167,7 @@ struct WaitPolicy {
         }
 
         // The application may have acted on the key itself before a write that
-        // begins now is over (#478). It counts from when it sent the key, but not
-        // the time in which it was busy itself.
+        // begins now is over (#478).
         func isLate(at now: UInt64, marked: Bool) -> Bool {
             first.isKey && now >= came && now - came + waited > WaitPolicy.writeLimit(marked: marked)
         }

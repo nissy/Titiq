@@ -9,15 +9,6 @@ import Testing
 struct KeyAgeTests {
     typealias App = SlowField.App
 
-    // Another field of this input method, in which a key takes that long.
-    private func busy(_ field: SlowField, _ seconds: Double) throws {
-        let other = try SlowField(.safari)
-        other.rig.clock = field.now
-        other.rig.duringObservation = { _ in other.pass(seconds) }
-        try other.press(.character, "a")
-        field.rig.clock = other.now
-    }
-
     @Test(arguments: [App.textEdit, .chrome], ["", "kyou"])
     func aKeyThatWaitedForAnotherFieldIsNotWrittenLate(app: App, word: String) throws {
         for seconds in [1.0, 2.2, 2.8, 3.5] {
@@ -25,7 +16,7 @@ struct KeyAgeTests {
             try field.type(word)
             let shown = Romaji.all(word)
             let sent = field.now
-            try busy(field, seconds)
+            try field.busy(seconds)
             field.rig.slowness = second / 100
             try field.press(.character, "a", sent: sent)
             field.rig.slowness = 0
@@ -43,7 +34,7 @@ struct KeyAgeTests {
         }
     }
 
-    // The application typed the key itself long ago, and Titiq was not busy.
+    // The application typed the key itself while Titiq was busy elsewhere.
     // What TextEdit typed over comes back with the next key, as measured.
     @Test(arguments: [App.textEdit, .chrome], ["", "k", "a", "kyo", "kyou"])
     func aKeyTheApplicationTypedIsNotTypedAgain(app: App, word: String) throws {
@@ -51,8 +42,9 @@ struct KeyAgeTests {
             let field = try SlowField(app, tail: tail)
             try field.type(word)
             let shown = Romaji.all(word), letter = key == .space ? " " : "a"
-            field.pass(4)
-            try field.press(key, letter, sent: field.now - 4 * second)
+            let sent = field.now
+            try field.busy(4)
+            try field.press(key, letter, sent: sent)
             let stays = app == .textEdit ? "" : shown
             #expect(field.text == "x" + letter + stays + tail, "\(field.text)")
             // Where another text reads in its place, that is the application's,
@@ -72,8 +64,9 @@ struct KeyAgeTests {
         let field = try SlowField(app)
         try field.type(word)
         for _ in 0..<2 {
-            field.pass(4)
-            try field.press(.character, "a", sent: field.now - 4 * second)
+            let sent = field.now
+            try field.busy(4)
+            try field.press(.character, "a", sent: sent)
         }
         #expect(field.text.hasPrefix("xaa") && !field.text.contains("あ"), "\(field.text)")
         try field.type("i")
@@ -106,31 +99,102 @@ struct KeyAgeTests {
         }
     }
 
+    private func office(_ app: App = .textEdit) throws -> SlowField {
+        let field = try SlowField(app)
+        let doc = FakeDocument("", selection: 0..<0)
+        doc.capabilities = [.surroundingText, .explicitReplacement]
+        try field.rig.activate(doc)
+        return field
+    }
+
     // Office answers no caret: nothing tells, and the word stays.
     @Test(arguments: [false, true])
     func whereNothingTellsTheWordStays(secure: Bool) throws {
-        let field = try SlowField(.textEdit)
-        let doc = FakeDocument("", selection: 0..<0)
-        if !secure { doc.capabilities = [.surroundingText, .explicitReplacement] }
-        try field.rig.activate(doc)
+        let field = try secure ? SlowField(.safari) : office(.safari)
         try field.type("kyou")
-        doc.secure = secure
-        let pressed = field.now
-        field.pass(5)
-        try field.press(.character, "a", pressed: pressed)
-        doc.secure = false
-        #expect(field.text == "きょう" && doc.protectedReads == 0, "\(field.text)")
+        let shown = field.text
+        field.doc.secure = secure
+        let sent = field.now
+        try field.busy(4)
+        try field.press(.character, "a", sent: sent)
+        field.doc.secure = false
+        #expect(field.text == shown && field.doc.protectedReads == 0, "\(field.text)")
         try field.type("ii")
-        #expect(field.text.hasPrefix("きょう") && field.text.utf16.count <= 5, "\(field.text)")
+        #expect(field.text.hasPrefix(shown) && field.text.utf16.count <= shown.utf16.count + 2, "\(field.text)")
+    }
+
+    // The application keeps the key that Titiq gave it, as Cmd+A: the caret
+    // may be anywhere, and nothing is written there.
+    @Test func afterAnotherKeyNothingIsWrittenBlindly() throws {
+        let field = try office(.safari)
+        try field.type("kyou")
+        field.rig.duringSend = { _ in field.pass(3.5) }
+        try field.press(.character, "a")
+        #expect(try field.press(.unmapped) == .passThrough)
+        field.rig.clearLog()
+        try field.press(.character, "i")
+        #expect(field.commits == 0, "\(field.text)")
+    }
+
+    // TextEdit asks for the word when it gave up waiting, as measured.
+    @Test(arguments: ["", "後ろの文"], [KeyKind.character, .space, .delete])
+    func theRequestAfterATimeoutWritesOnce(tail: String, key: KeyKind) throws {
+        for before in [false, true] {
+            let field = try SlowField(.textEdit, tail: tail)
+            try field.type("kyou")
+            field.rig.duringSend = { _ in
+                field.pass(3.5)
+                if before { try field.submit() }
+            }
+            try field.press(key, key == .character ? "a" : key == .space ? " " : "")
+            if !before { try field.submit() }
+            field.pass(0.1)
+            try field.type("ii")
+            let text = field.text
+            #expect(HoldOwnerTests.count("きょう", in: text) == (tail.isEmpty ? 1 : 0), "\(text)")
+            #expect(text.hasSuffix(tail) && (tail.isEmpty || HoldOwnerTests.count("後", in: text) == 1), "\(text)")
+        }
+    }
+
+    // A slow key that the application did not type leaves the word as it is,
+    // whatever comes next.
+    @Test(arguments: App.allCases)
+    func aSlowKeyThatWasNotTypedChangesNothing(app: App) throws {
+        for seconds in [2.7, 5] where app == .safari || seconds < 3 {
+            let field = try SlowField(app)
+            try field.type("kyo")
+            field.rig.afterWrite = { _ in field.pass(seconds) }
+            try field.press(.character, "u")
+            try field.rig.notify(.cursor(field.rig.owner))
+            _ = try field.rig.drive(.input(field.rig.owner, .modifier(.other)),
+                                          reply: scriptedReply(consumed: false), then: nil)
+            try field.type("a")
+            #expect(field.text == "xきょうあ" && field.marked == "きょうあ", "\(field.text)")
+        }
+    }
+
+    // Letters that are not shown yet stay when a late key says nothing.
+    @Test(arguments: [App.textEdit, .chrome])
+    func aLateKeyKeepsWhatIsNotShown(app: App) throws {
+        let field = try SlowField.held(app, "kyou", 1000)
+        field.rig.slowness = second * (app == .chrome ? 6 : 3) / 10
+        try field.press(.character, "u")
+        field.rig.slowness = 0
+        try #require(field.marked == "kyou")
+        let sent = field.now
+        try field.busy(4)
+        try field.press(.character, "a", sent: sent)
+        try field.press(.return)
+        try field.type("i")
+        try field.press(.return)
+        let text = field.text
+        #expect(HoldOwnerTests.count("u", in: text) == 2 && HoldOwnerTests.count("i", in: text) == 1, "\(text)")
     }
 
     // Titiq answered too late there to write.
     @Test(arguments: [KeyKind.character, .space, .return, .delete])
     func aLateAnswerKeepsTheWordWhereNothingTells(key: KeyKind) throws {
-        let field = try SlowField(.safari)
-        let doc = FakeDocument("", selection: 0..<0)
-        doc.capabilities = [.surroundingText, .explicitReplacement]
-        try field.rig.activate(doc)
+        let field = try office(.safari)
         try field.type("kyou")
         field.rig.duringSend = { _ in field.pass(3.5) }
         try field.press(key, key == .character ? "a" : key == .space ? " " : "")
@@ -149,24 +213,39 @@ struct KeyAgeTests {
         field.pass(5)
         try field.press(.character, "a", pressed: pressed)
         try field.type("ii")
-        #expect(HoldOwnerTests.count("きょう", in: field.text) == 1 && !field.text.contains("a"), "\(field.text)")
+        #expect(field.text == "xきょうあいい", "\(field.text)")
     }
 
-    // The application was busy, and gives the keys only now. Chrome answers no
-    // true caret before its first word: there the first letter is typed.
-    @Test(arguments: App.allCases)
-    func keysOfABusyApplicationAreConverted(app: App) throws {
-        for first in [true, false] {
-            let field = try SlowField(app)
-            if !first {
-                try field.type("i")
-                try field.press(.return)
+    // Only the application was busy: the keys are as good as new, also where
+    // the field tells nothing.
+    enum Place: CaseIterable, Sendable { case textEdit, safari, chrome, office }
+    @Test(arguments: Place.allCases, ["", "x"])
+    func keysOfABusyApplicationAreConverted(place: Place, text: String) throws {
+        for word in ["", "kyou"] {
+            let field = switch place {
+            case .textEdit: try SlowField(.textEdit, text: text)
+            case .safari: try SlowField(.safari, text: text)
+            case .chrome: try SlowField(.chrome, text: text)
+            case .office: try office()
             }
+            let before = field.text
+            try field.type(word)
+            // A clause is selected.
+            if place == .chrome, !word.isEmpty { field.doc.selection = field.doc.mark ?? 0..<0 }
             let pressed = field.now
-            field.pass(5)
+            field.pass(3)
             for letter in "kyoua" { try field.press(.character, String(letter), pressed: pressed) }
-            let expected = first ? app == .chrome ? "xkyおうあ" : "xきょうあ" : "xいきょうあ"
-            #expect(field.text == expected, "\(field.text)")
+            #expect(field.text == before + Romaji.all(word) + "きょうあ", "\(field.text)")
         }
+    }
+
+    // Titiq was busy, and free again long before the key came.
+    @Test func whatWasOverBeforeTheKeyCameDoesNotCount() throws {
+        let field = try SlowField(.chrome, text: "")
+        let pressed = field.now
+        try field.busy(4)
+        field.pass(3)
+        try field.press(.character, "a", pressed: pressed)
+        #expect(field.text == "あ", "\(field.text)")
     }
 }

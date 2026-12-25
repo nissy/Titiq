@@ -41,7 +41,10 @@ class Held {
     }
 
     // The mark of those shown is gone.
-    func markEnded() { removeFirst(shown) }
+    func markEnded() {
+        removeFirst(shown)
+        showing = nil
+    }
 
     // The application types the key under way.
     func keyPassed() { if beginsWithKey { removeFirst(1) } }
@@ -111,6 +114,12 @@ final class Hold<Key>: Held {
     var next: Stroke { strokes[sent] }
 
     func add(_ stroke: Stroke) { strokes.append(stroke) }
+
+    // The key under way ended a mark first, and only now meets those left.
+    func addTyping() {
+        guard let typing, typing.isLetter, !strokes.contains(where: { $0.order >= typing.order }) else { return }
+        add(typing)
+    }
 
     // The last letter that is seen, with a Space after it.
     func deleteLast() {

@@ -101,12 +101,22 @@ enum Romaji {
 final class SlowField {
     enum App: CaseIterable, Sendable { case textEdit, safari, chrome }
     static let patience = 3 * second
+    private static var begins: UInt64 = 0
 
     let app: App
     let rig: CoreRig
     let ended = EndedConverter()
     let delay: ConverterDelay
     private let model: FieldModel?
+    // Another field of this input method, in which a key takes that long.
+    func busy(_ seconds: Double) throws {
+        let other = try SlowField(.safari)
+        other.rig.clock = now
+        other.rig.duringObservation = { _ in other.pass(seconds) }
+        try other.press(.character, "a")
+        rig.clock = other.now
+    }
+
     // The keys the application still waits for, with when it began to.
     private struct Waiting {
         let start: UInt64
@@ -121,21 +131,26 @@ final class SlowField {
     var marked: String? { doc.markedText }
     var commits: Int { rig.log.filter { $0 == .commit }.count }
 
-    init(_ app: App, live: Bool = false, probe: Bool = false, tail: String = "") throws {
+    init(_ app: App, live: Bool = false, probe: Bool = false, text: String = "x",
+         tail: String = "") throws {
         self.app = app
+        let caret = text.utf16.count
         switch app {
         case .textEdit:
             model = nil
-            rig = try CoreRig(FakeDocument("x" + tail, selection: 1..<1), live: live, probe: probe)
+            rig = try CoreRig(FakeDocument(text + tail, selection: caret..<caret), live: live, probe: probe)
         case .safari, .chrome:
-            let field = try FieldModel(app == .safari ? .safari : .chromium, "x" + tail, live: live, probe: probe)
+            let field = try FieldModel(app == .safari ? .safari : .chromium, text + tail, at: caret, live: live,
+                                       probe: probe)
             model = field
             rig = field.rig
         }
         delay = ConverterDelay(rig)
         ended.delay = delay
         rig.ended = ended
-        rig.clock = 100 * second
+        // Never before an earlier test: the time events took is kept for all.
+        Self.begins += 1000 * second
+        rig.clock = Self.begins
         rig.onTime = { [unowned self] in timeOut() }
     }
 

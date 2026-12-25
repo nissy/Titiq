@@ -110,7 +110,7 @@ extension Core {
         if hasRemainder { return resumeRemainder(frame, reported) }
 
         facts.report = reported
-        if case .editing(let mark) = phase, mark.overtyped > 0 { return interruptContinuation(mark, frame) }
+        if let mark = doubted(by: frame) { return interruptContinuation(mark, frame) }
         if let step = routeSight(reported, frame) ?? leaveUnread(reported, frame) { return step }
         guard let mark = phase.mark else { return routeAfterObservation(reported, frame) }
         if case .recovering = phase {

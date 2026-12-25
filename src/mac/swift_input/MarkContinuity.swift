@@ -89,7 +89,7 @@ extension Mark {
 
 extension Core {
     func interruptContinuation(_ mark: Mark, _ frame: InputContext) -> Step {
-        dropUnsent()
+        if mark.overtyped > 0 { loseShown() } else { dropUnsent() }
         var interrupted = mark
         interrupted.continuity = .interrupted
         recover(interrupted)

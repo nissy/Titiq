@@ -16,12 +16,15 @@ extension Executor {
             // The application may have typed this key meanwhile. One that was
             // late already was looked at below.
             let limit = WaitPolicy.writeLimit(marked: false)
-            if (age > limit ? 0 : age) + host.now() - came > limit { core.changeMark { $0.drift = nil } }
+            if (age > limit ? 0 : age) + host.now() - came > limit { core.mayHaveTyped() }
         }
         return within(.input(owner, .key(mapped.kind)), age: age) {
             if readSettings(for: mapped.kind, owner, sender) { mapped = map() }
             switch typed(mapped.kind, literal, age: age, sender) {
-            case .withoutMark: mapped = (.unmapped, nil)
+            case .withoutMark:
+                // Letters not shown yet stay, for the timer.
+                if core.unsent?.hasUnseen == true { return .passThrough }
+                mapped = (.unmapped, nil)
             // The mark goes on as it was.
             case .beforeMark(let count):
                 core.changeMark { $0.drift? += count }
@@ -36,22 +39,21 @@ extension Executor {
         }
     }
 
-    // How long ago the key was sent: after it was pressed, and after the one
-    // before it was answered. One without a time was sent now.
+    // How long this input method kept the key waiting since it was pressed,
+    // and since the one before it was answered. An old key alone does not
+    // tell: it can have waited for an application that was busy.
     private func age(of time: UInt64?) -> UInt64 {
         guard let time, time > 0 else { return 0 }
-        let (now, sent) = (host.now(), max(time, answeredAt))
-        return now > sent ? now - sent : 0
+        return WaitPolicy.Budget.blocked(since: max(time, answeredAt), until: host.now())
     }
 
-    // The application may have typed a key itself that comes so late. The time
-    // alone does not tell: a key can also wait for an application that was
-    // busy.
+    // The application may have typed a key itself that comes so late.
     private func typed(_ key: KeyKind, _ literal: String?, age: UInt64, _ sender: AnyObject) -> HostAdapter.Typed? {
+        let adapter = HostAdapter(capabilities: core.capabilities, secureInput: host.secureInput)
+        if client === sender, let mark = core.doubtedMark, !adapter.typedOver(mark, sender) { core.trustMark() }
         guard age > WaitPolicy.writeLimit(marked: false), key.isLetter || key == .space, client === sender,
               let literal, !literal.isEmpty else { return nil }
-        return HostAdapter(capabilities: core.capabilities, secureInput: host.secureInput)
-            .typed(literal, over: core.phase.mark, sender)
+        return adapter.typed(literal, over: core.phase.mark, sender)
     }
 
     func within<T>(_ event: Event.Kind, age: UInt64 = 0, _ body: () -> T) -> T {
@@ -140,6 +142,17 @@ extension HostAdapter {
         return drift == before ? nil : drift == before + text.utf16.count ? .beforeMark(text.utf16.count) : .unclear
     }
 
+    // The key before took too long, and wrote nothing that would tell. Only a
+    // field that speaks of its whole text does.
+    func typedOver(_ mark: Mark, _ client: AnyObject) -> Bool {
+        func normal() -> Bool { protection == .normal }
+        guard capabilities.contains([.selectedRange, .surroundingText]), normal(),
+              case let report = Self.mark(in: client), !EditProof.noMark(report),
+              case .value(let span) = report, normal(),
+              case .value(1...) = documentLength(client, current: normal) else { return false }
+        return Self.readText(client, range: span, stable: normal).string != mark.text
+    }
+
     private func typed(_ text: String, _ client: AnyObject, _ normal: () -> Bool) -> Typed? {
         guard capabilities.contains(.surroundingText), case .value(let caret) = Self.selected(client), normal()
         else { return .withoutMark }
@@ -175,13 +188,31 @@ extension Core {
         return interruptContinuation(phase.mark ?? mark, frame)
     }
 
+    // A key took so long that the application may have typed it.
+    func mayHaveTyped() {
+        changeMark { ($0.drift, $0.overtyped) = (nil, max(1, $0.overtyped)) }
+    }
+
+    // The mark goes on, but for a key that took so long.
+    var doubtedMark: Mark? {
+        guard currentTrigger == nil, case .editing(let mark) = phase, mark.overtyped > 0 else { return nil }
+        return mark
+    }
+
+    func doubted(by frame: InputContext) -> Mark? {
+        guard case .key = frame.trigger, case .editing(let mark) = phase, mark.overtyped > 0 else { return nil }
+        return mark
+    }
+
+    func trustMark() { changeMark { $0.overtyped = 0 } }
+
     // The application may have typed a key over the mark. The key that finds
     // out ends there: nothing of it is written or sent, and the next one ends
     // the mark. False: that is under way already.
     @discardableResult
     func doubtMark() -> Bool {
-        dropUnsent()
-        changeMark { $0.overtyped += 1 }
+        loseShown()
+        changeMark { ($0.overtyped, $0.unsent) = ($0.overtyped + 1, nil) }
         guard currentTrigger == nil, case .editing = phase else { return false }
         return true
     }

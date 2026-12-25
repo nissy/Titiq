@@ -96,7 +96,11 @@ extension Core {
         // A native edit could replace the entire mark, including the part
         // already committed by the converter (#348). Leave it for a retry.
         if case .key = frame.trigger, frame.isReplacing, heldMark != nil { return finish(frame) }
-        if case .key(let key) = frame.trigger { advanceContext(delegatingDelete: key == .delete) }
+        if case .key(let key) = frame.trigger {
+            advanceContext(delegatingDelete: key == .delete)
+            // The application may move the caret with it, as a click does.
+            changeMark { $0.questioned = $0.questioned || $0.overtyped > 0 }
+        }
         frame.disposition = .passThrough
         return finish(frame)
     }

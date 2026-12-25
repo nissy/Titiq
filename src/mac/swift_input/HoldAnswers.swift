@@ -34,6 +34,7 @@ extension Executor {
             return core.phase.isIdle && !core.showsUnsent ? commit(hold) : .letters(hold)
         }
         guard typing?.isLetter == true || typing?.kind == .space else { return commit(hold) }
+        hold.addTyping()
         if core.phase.isIdle {
             guard core.showsUnsent else {
                 // Not here: the application types it, unless another followed.
