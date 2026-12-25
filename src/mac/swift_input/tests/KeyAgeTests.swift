@@ -303,3 +303,44 @@ struct KeyAgeTests {
         #expect(field.text == "あ", "\(field.text)")
     }
 }
+
+extension KeyAgeTests {
+    // Titiq is busy twice, and Chrome types both keys before the word: that is
+    // how far its caret moved, and the next key ends the word where it is.
+    @Test(arguments: [KeyKind.return, .arrow, .character, .space, .escape], [false, true])
+    func theWordEndsWhereTwoLateKeysMovedIt(key: KeyKind, comesBack: Bool) throws {
+        let field = try movedTwice()
+        if comesBack { field.pass(12) }
+        for _ in 0..<2 {
+            try field.press(key, key == .character ? "o" : key == .space ? " " : "")
+            try field.wait(1)
+            #expect(HoldOwnerTests.count("kyou", in: field.text) == 1, "\(field.text)")
+        }
+    }
+
+    // The field reports another length, so nothing may end the word. The key
+    // that gives it up leaves it, and no letter not shown yet takes its place.
+    @Test(arguments: [false, true])
+    func whatIsNotShownNeverTakesThePlaceOfAWordGivenUp(comesBack: Bool) throws {
+        let field = try movedTwice()
+        field.doc.reportedMark = .value(try #require(DocumentRange(location: 0, length: 2)))
+        if comesBack { field.pass(12) }
+        for _ in 0..<3 {
+            try field.press(.tab)
+            try field.wait(1)
+            #expect(field.text == "xaikyou" && field.commits == 0, "\(field.text)")
+        }
+        #expect(field.rig.core.unsent == nil && field.rig.core.phase.mark == nil)
+    }
+
+    private func movedTwice() throws -> SlowField {
+        let field = try SlowField.held(.chrome, "kyou", 12)
+        field.rig.duringObservation = { _ in field.pass(3.5) }
+        try field.press(.character, "a")
+        let sent = field.now
+        try field.busy(4)
+        try field.press(.character, "i", sent: sent)
+        try #require(field.text == "xaikyou" && field.rig.core.unsent?.hasUnseen == true, "\(field.text)")
+        return field
+    }
+}

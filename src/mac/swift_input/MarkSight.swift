@@ -90,12 +90,16 @@ extension Mark {
         wordStart = .seen(selected.location - selection.location)
     }
 
+    mutating func noteMoved(by count: Int) {
+        if case .seen(let start, let moved) = wordStart { wordStart = .seen(start, moved: moved + count) }
+    }
+
     // Whether the selection is inside the word as its caret placed it; nil
     // when that was never seen. The highlighted clause may be selected. What the
     // application typed before the word moved it.
     func holds(_ selected: DocumentRange) -> Bool? {
-        guard case .seen(let start) = wordStart else { return nil }
-        return selected.location >= start && selected.end <= start + text.utf16.count + overtyped
+        guard case .seen(let start, let moved) = wordStart else { return nil }
+        return selected.location >= start && selected.end <= start + text.utf16.count + moved + overtyped
     }
 
     mutating func contradict(_ seen: SeenPlace) {

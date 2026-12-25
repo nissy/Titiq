@@ -236,8 +236,7 @@ final class Core {
     // mark is returned; the check and the change are one step (#370).
     func endMark(_ report: ObservedRange, for mark: Mark) -> Bool {
         guard EditProof.noMark(report) else { return false }
-        state.markEnded(mark.version)
-        loseShown()
+        forget(mark, standing: false)
         return true
     }
 
@@ -315,7 +314,15 @@ final class Core {
     }
 
     // The mark is given up as it stands in the field (leaveUnsettled).
-    func markLeft(_ mark: Mark) { state.markEnded(mark.version) }
+    func markLeft(_ mark: Mark) { forget(mark, standing: !(facts.report.map(EditProof.noMark) ?? false)) }
+
+    // The only way a mark is forgotten with no write. What is written next
+    // takes the place of a mark that still stands, so letters not shown yet
+    // go with it: the word in the field comes before them (#478).
+    private func forget(_ mark: Mark, standing: Bool) {
+        state.markEnded(mark.version)
+        if standing { dropUnsent() } else { loseShown() }
+    }
 
     func recover(_ mark: Mark) {
         guard case .ready(let prior) = state.stage, prior.mark?.version == mark.version else { return }

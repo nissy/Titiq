@@ -50,10 +50,11 @@ struct Mark {
     var absence: Absence?
     // The field answers the document length 0: what it reports of the place
     // of this mark may be a copy. wordStart: where its caret said last that
-    // the word begins, before any click; written: nothing but its first write
-    // has been made.
+    // the word begins, before any click, and how far past it the application
+    // may have moved the word since; written: nothing but its first write has
+    // been made.
     var silentField = false
-    enum WordStart: Equatable { case written, unseen, seen(Int) }
+    enum WordStart: Equatable { case written, unseen, seen(Int, moved: Int = 0) }
     var wordStart = WordStart.written
     // It shows letters the converter has not had (Unsent.swift).
     var unsent: HoldID?

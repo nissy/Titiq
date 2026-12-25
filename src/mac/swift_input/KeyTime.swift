@@ -27,7 +27,10 @@ extension Executor {
                 mapped = (.unmapped, nil)
             // The mark goes on as it was.
             case .beforeMark(let count):
-                core.changeMark { $0.drift? += count }
+                core.changeMark {
+                    $0.drift? += count
+                    $0.noteMoved(by: count)
+                }
                 return .consumed
             case .unclear: guard core.doubtMark() else { return .consumed }
             case nil: break
@@ -204,7 +207,13 @@ extension Core {
         return mark
     }
 
-    func trustMark() { changeMark { $0.overtyped = 0 } }
+    // Not typed over: but it may have been typed before the mark.
+    func trustMark() {
+        changeMark {
+            $0.noteMoved(by: $0.overtyped)
+            $0.overtyped = 0
+        }
+    }
 
     // The application may have typed a key over the mark. The key that finds
     // out ends there: nothing of it is written or sent, and the next one ends
