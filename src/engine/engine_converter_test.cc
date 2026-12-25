@@ -3298,6 +3298,63 @@ TEST_F(EngineConverterTest, PredictIsNotCalledInPredictionState) {
   EXPECT_TRUE(converter.Predict(*composer_, Context::default_instance()));
 }
 
+// #521: the rewriters can add a candidate before the suggestions shown.
+TEST_F(EngineConverterTest, PredictKeepsTheSuggestionsShownFirst) {
+  const auto make_segments = [](const std::vector<std::string>& values) {
+    Segments segments;
+    Segment* segment = segments.add_segment();
+    segment->set_key(kChars_Aiueo);
+    for (const std::string& value : values) {
+      converter::Candidate* candidate = segment->add_candidate();
+      candidate->key = kChars_Aiueo;
+      candidate->content_key = kChars_Aiueo;
+      candidate->value = value;
+      candidate->content_value = value;
+    }
+    return segments;
+  };
+  auto mock_converter = std::make_shared<MockConverter>();
+  EngineConverter converter(mock_converter, request_, config_);
+  composer_->InsertCharacterPreedit(kChars_Aiueo);
+  EXPECT_CALL(*mock_converter, StartPrediction(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(make_segments({"一", "二", "三"})),
+                      Return(true)));
+  ASSERT_TRUE(converter.Suggest(*composer_, Context::default_instance()));
+
+  // "二" is no longer offered; "raw" and "new" are.
+  EXPECT_CALL(*mock_converter, PrependCandidates(_, _, _))
+      .WillOnce(SetArgPointee<2>(make_segments({"raw", "三", "new", "一"})));
+  ASSERT_TRUE(converter.Predict(*composer_, Context::default_instance()));
+
+  commands::Output output;
+  converter.FillOutput(*composer_, &output);
+  ASSERT_EQ(output.candidate_window().candidate_size(), 4);
+  EXPECT_EQ(output.candidate_window().focused_index(), 0);
+  EXPECT_EQ(output.preedit().segment(0).value(), "一");
+  EXPECT_EQ(output.candidate_window().candidate(0).value(), "一");
+  EXPECT_EQ(output.candidate_window().candidate(1).value(), "三");
+  EXPECT_EQ(output.candidate_window().candidate(2).value(), "raw");
+  EXPECT_EQ(output.candidate_window().candidate(3).value(), "new");
+
+  // After the last row, more predictions are added behind the rows shown.
+  for (int i = 0; i < 3; ++i) {
+    converter.CandidateNext(*composer_, Context::default_instance());
+  }
+  EXPECT_CALL(*mock_converter, StartPredictionWithPreviousSuggestion(_, _, _))
+      .WillOnce(DoAll(
+          SetArgPointee<2>(make_segments({"raw", "一", "三", "new", "more"})),
+          Return(true)));
+  converter.CandidateNext(*composer_, Context::default_instance());
+  output.Clear();
+  converter.FillOutput(*composer_, &output);
+  ASSERT_EQ(output.candidate_window().candidate_size(), 5);
+  EXPECT_EQ(output.candidate_window().candidate(0).value(), "一");
+  EXPECT_EQ(output.candidate_window().candidate(1).value(), "三");
+  EXPECT_EQ(output.candidate_window().candidate(2).value(), "raw");
+  EXPECT_EQ(output.candidate_window().focused_index(), 4);
+  EXPECT_EQ(output.preedit().segment(0).value(), "more");
+}
+
 TEST_F(EngineConverterTest, SuggestionLearningEligibilitySurvivesFocus) {
   composer_->InsertCharacterPreedit("あい");
   const Context& context = Context::default_instance();

@@ -406,6 +406,21 @@
     ]
   },
   {
+    "name": "tab_selects_first_suggestion_shown",
+    "description": "Tab selects the first suggestion on the screen, live conversion on or off, not the raw keys that an explicit prediction would put before it (#521).",
+    "config": {"suggest": true, "zenz": false},
+    "variants": {"live_on": {"live_conversion": true}, "live_off": {"live_conversion": false}},
+    "steps": [
+      {"type": "AIdekaihatusuruto"}, {"key": "Space"}, {"key": "Enter"},
+      {"type": "AIdekaihatusuruto"},
+      {"check": {"candidates_start": ["AIで開発すると"]}, "label": "suggested from the history"},
+      {"key": "Tab"},
+      {"check": {"marked": "AIで開発すると", "focused_index": 0}, "label": "Tab: the first row shown"},
+      {"key": "Enter"},
+      {"check": {"committed": "AIで開発すると"}, "label": "committed"}
+    ]
+  },
+  {
     "name": "space_on_chosen_prediction",
     "description": "tamas, Tab, Space: Space goes to the next prediction, as ↓ and Tab, live conversion on too; Esc returns to what was typed, the pending letter included, and Enter commits it.",
     "variants": {"live_on": {"live_conversion": true}, "live_off": {"live_conversion": false}},
