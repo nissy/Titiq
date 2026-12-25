@@ -887,18 +887,19 @@ def report(args):
     w('')
   heldout = [r for r in rows if r['source'] == HELDOUT]
   if heldout:
-    w(f'Held-out: {sum(r["kind"] == "fixed" for r in heldout)} fixed, '
-      f'{sum(r["kind"] == "broken" for r in heldout)} broken, '
-      f'{sum(r["kind"] == "changed" for r in heldout)} changed (items not shown)')
+    counts = Counter(r['kind'] for r in heldout)
+    w('Held-out: ' + ', '.join(f'{counts[kind]} {kind}' for kind in
+                               ('fixed', 'broken', 'accepted', 'changed')) + ' (items not shown)')
     w('')
-  blocking, _, other = breaks(rows)
+  # Only what may be shown: the held-out set is left out before any list.
+  shown = [r for r in rows if r['source'] != HELDOUT]
+  blocking, _, other = breaks(shown)
   sections = [
       ('Blocking breaks', blocking),
       ('Other breaks', other),
-      ('Accepted breaks (accepted.tsv)', [r for r in rows if r['kind'] == 'accepted']),
-      ('Fixed', [r for r in rows if r['kind'] == 'fixed' and r['source'] != HELDOUT]),
-      ('Output changed, result the same',
-       [r for r in rows if r['kind'] == 'changed' and r['source'] != HELDOUT]),
+      ('Accepted breaks (accepted.tsv)', [r for r in shown if r['kind'] == 'accepted']),
+      ('Fixed', [r for r in shown if r['kind'] == 'fixed']),
+      ('Output changed, result the same', [r for r in shown if r['kind'] == 'changed']),
   ]
   for title, chosen in sections:
     if not chosen:

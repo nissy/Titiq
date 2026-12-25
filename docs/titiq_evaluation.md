@@ -190,7 +190,8 @@ The items:
   has, so a test a change adds counts, and one it drops still does.
 - `titiq.tsv`: misconversions met while using Titiq.
 - `titiq_heldout.tsv`: the same, held out. The report shows only counts for
-  them, so that no change is tuned on them.
+  them, so that no change is tuned on them. As of 2026-12-25 this table and
+  `titiq.tsv` hold no items: until some are added, neither guards anything.
 - `tools/titiq_eval/short_context.tsv`: every short phrase of `oss.tsv`,
   `regression.tsv` and `titiq.tsv` that the romaji table can type, with a
   sentence before it (reported as the text before the cursor). The sentence
@@ -287,6 +288,24 @@ counts as right in every suite, Mozc's own included, and for the same phrase
 after a sentence; the tables themselves stay as upstream has them. An
 alternative is for a spelling as usual as the expected one, not for a
 misconversion that a change cannot fix: that one goes into `accepted.tsv`.
+
+A held-out break is taken the same way, but the report does not say which
+item broke. Whoever decides to take it, once the change is final:
+
+1. Compares the suites of `base/results/results.json` and
+   `candidate/results/results.json` in the run's folder for a
+   `titiq_heldout|...` item whose `ok` went from true to false. The reading,
+   the expected conversion and the candidate's `actual` are there.
+2. Moves its line from `titiq_heldout.tsv` to `titiq.tsv`, with a line in
+   `short_context.tsv` for a short phrase, and adds it to `accepted.tsv`, all
+   in the same change. The tests refuse an accepted item left in the held-out
+   table.
+
+The item moves because `accepted.tsv` shows it in the repository: from then on
+a change can be tuned on it, so it no longer measures what the held-out set is
+for. In `titiq.tsv` it is still measured, and any other wrong output still
+blocks. Until the move is merged, the comparison measures the item in both
+tables, and `Held-out` counts it as accepted without showing it.
 
 ## Recording a misconversion
 

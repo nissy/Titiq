@@ -119,9 +119,11 @@ stage verify verify stage_verify
         self.local[4] = 'SKIP bazel test (nothing affected)'
         self.assertEqual(self.model(), 2)
         self.local[4] = 'PASS bazel test (30s)'
-        self.local.insert(1, 'Held-out: 1 fixed, 1 broken, 0 changed')
-        self.assertEqual(self.model(), 2)
-        self.local.pop(1)
+        # A held-out break holds the comparison, whatever was fixed (#433).
+        self.local[1:2] = ['Held-out: 1 fixed, 1 broken, 0 accepted, 0 changed (items not shown)',
+                           'Combined verdict: review required']
+        self.assertEqual(self.model(), 1)
+        self.local[1:3] = ['Combined verdict: no blocking regression']
         for status in ('KNOWN', 'FIXED', 'SKIP'):
             self.summary[6] = status + ' one  (reason)'
             self.summary[-1] = 'RESULT PASS: 6 passed, 0 failed, 1 known/fixed/skipped'

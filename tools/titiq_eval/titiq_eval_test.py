@@ -268,7 +268,7 @@ class ScenarioCoverageTest(unittest.TestCase):
     self.assertEqual(m.verdict(rows)[0], 'NO CHANGE')
     self.assertEqual(rows[0]['kind'], 'changed')
 
-  def heldout_report(self, changes):
+  def heldout_report(self, changes, accepted=None):
     """Reports held-out items given as (right in base, right in candidate)."""
     items = [item(m.HELDOUT, f'ひみつ{n}', f'秘密{n}') for n in range(len(changes))]
     results = [{'scenarios': {'session|a': {'ok': True, 'actual': 'PASS'}},
@@ -277,7 +277,8 @@ class ScenarioCoverageTest(unittest.TestCase):
                for side in (0, 1)]
     scope = {'zenz': False, 'editor': False}
     with mock.patch.object(m, 'load_items', return_value=items), \
-         mock.patch.object(m, 'load_revision', side_effect=[(r, scope) for r in results]):
+         mock.patch.object(m, 'load_revision', side_effect=[(r, scope) for r in results]), \
+         mock.patch.object(m, 'load_accepted', return_value=accepted or {}):
       code = m.report(self.args)
     return code, self.args.out.read_text()
 
@@ -293,9 +294,16 @@ class ScenarioCoverageTest(unittest.TestCase):
         got, report = self.heldout_report(changes)
         self.assertEqual(got, code)
         self.assertIn(f'VERDICT {decision}: ', report)
-        self.assertIn(f'Held-out: {counts}, 0 changed (items not shown)', report)
+        self.assertIn(f'Held-out: {counts}, 0 accepted, 0 changed (items not shown)', report)
         self.assertNotIn('nothing broken', report)
         self.assertNotRegex(report, 'ひみつ|秘密')
+
+  def test_accepted_heldout_break_is_counted_but_not_shown(self):
+    code, report = self.heldout_report(
+        [(True, False)], {('ひみつ0', '秘密0'): ('ひみつ0False', '理由の文')})
+    self.assertEqual(code, 0)
+    self.assertIn('Held-out: 0 fixed, 0 broken, 1 accepted, 0 changed (items not shown)', report)
+    self.assertNotRegex(report, 'ひみつ|秘密|理由の文|Accepted breaks')
 
   def test_different_scope_or_missing_evidence_cannot_pass(self):
     self.measure(self.args.base)
@@ -371,6 +379,12 @@ class ItemsTest(unittest.TestCase):
              if i['typed'] and i['short'] and i['source'] in ('oss', 'regression', 'titiq')
              and m.romaji_for(i['key'])]
     self.assertEqual(keys(m.context_items(m.ROOT / m.CONTEXT_TABLE)), keys(short))
+
+  def test_accepted_items_are_no_longer_held_out(self):
+    # accepted.tsv shows the item, so it moves to titiq.tsv (#433).
+    accepted = m.load_accepted(m.HERE / 'accepted.tsv')
+    heldout = [i for i in m.table_items(m.ROOT / m.TABLE_DIR) if i['source'] == m.HELDOUT]
+    self.assertFalse({m.item_key(i['id']) for i in heldout} & accepted.keys())
 
   def test_prepare_measures_the_candidates_sentence(self):
     trees = []
@@ -481,7 +495,9 @@ class VerdictTest(unittest.TestCase):
     self.assertEqual(m.verdict(rows)[0], 'REVIEW')
 
   def test_fixes_never_make_up_for_a_heldout_break(self):
-    # (fixed, broken) held-out items, with a fix elsewhere (#433).
+    # (fixed, broken) held-out items, with a fix elsewhere. As many fixes as
+    # breaks, or more, are the cases that once passed (#433). More breaks than
+    # fixes held then too; there the reason now gives the breaks, not the net.
     for fixed, broken, decision in [(0, 1, 'HOLD'), (1, 1, 'HOLD'), (3, 3, 'HOLD'),
                                     (3, 1, 'HOLD'), (1, 3, 'HOLD'), (2, 0, 'ADOPT'),
                                     (0, 0, 'ADOPT')]:
