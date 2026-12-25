@@ -265,7 +265,9 @@ marked Proposed are details that wait for the same confirmation.
 - **When Zenz is asked.** Keep · A press waits 0.15 seconds at most, the check
   of the live text it waits for included; past that it is the dictionary's
   order (decided 2026-12-26). From R, 0.08 for the check on Space come before
-  it (`TheCheckAndTheScoresShareTheLimit`). Proposed · Once for a round, at its
+  it (`TheCheckAndTheScoresShareTheLimit`). A check cut short there is not
+  started again: that text gets no correction afterwards. Proposed · Once for a
+  round, at its
   first press, and all the scores are used or none. A key typed meanwhile waits
   and acts on the text shown. The conditions are those of the check on Space:
   not in a password field, not with corrections off, and not in an ASCII input
