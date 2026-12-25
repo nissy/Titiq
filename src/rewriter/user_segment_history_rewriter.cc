@@ -1060,9 +1060,16 @@ bool UserSegmentHistoryRewriter::Rewrite(const ConversionRequest& request,
     const Segment& segment = segments->conversion_segment(0);
     if (segment.segment_type() != Segment::FIXED_VALUE &&
         !IsNumberSegment(segment) &&
-        !IsPunctuation(segment, segment.candidate(0)) && matches_choice(0) &&
+        !IsPunctuation(segment, segment.candidate(0)) &&
         !CouldRepeatReading(*segments)) {
-      segments->RememberContextualChoice();
+      const FeatureKey fkey(*segments, *pos_matcher_,
+                            segments->history_segments_size());
+      const auto key = fkey.ChoiceKey(0, &request, Choice::kReplaced);
+      if (matches_choice(0)) {
+        segments->RememberContextualChoice();
+      } else if (!key.empty() && !storage_->LookupAsString(key).empty()) {
+        segments->RememberOverruledChoice();
+      }
     }
   }
   return modified;

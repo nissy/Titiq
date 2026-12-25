@@ -1008,9 +1008,16 @@ std::optional<ConversionForCheck> EngineConverter::ConvertForCheck(
       !MarkSurfacePrefixSegments(constraint->prefix, &segments)) {
     *outcome = SurfacePrefixOutcome::kNoPath;
   }
-  const bool contextual_choice = !conversion_request.incognito_mode() &&
-                                 preferences.use_history &&
-                                 segments.MatchesContextualChoice();
+  const bool use_choice =
+      !conversion_request.incognito_mode() && preferences.use_history;
+  // A fix may join segments of Mozc's into one whose spelling the user has
+  // chosen: Mozc's own conversion had no such segment to protect.
+  if (use_choice && constraint && *outcome == SurfacePrefixOutcome::kApplied &&
+      segments.contextual_choice().overruled) {
+    *outcome = SurfacePrefixOutcome::kKeptWord;
+  }
+  const bool contextual_choice =
+      use_choice && segments.MatchesContextualChoice();
   ConversionForCheck result;
   size_t chars = 0;
   size_t key_offset = 0;

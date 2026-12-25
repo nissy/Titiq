@@ -47,6 +47,15 @@ std::vector<ZenzTokenInfo> Agreeing(const std::string& sentence,
   return tokens;
 }
 
+ZenzVerifyFixer::Readings ReadingsOf(
+    const std::vector<std::pair<std::string, std::string>>& segments) {
+  ZenzVerifyFixer::Readings readings;
+  for (const auto& [key, value] : segments) {
+    readings.push_back({key, value, key.size()});
+  }
+  return readings;
+}
+
 TEST(FindZenzVerifyDisagreementTest, PassesOverProtectedWords) {
   // 今日は飴: 飴 (character 3) is the user's word.
   const std::vector<ZenzTokenInfo> tokens = {
@@ -304,6 +313,245 @@ TEST(ZenzVerifyFixerTest, ReadsTheWholeNumberZenzWrites) {
   fixer.OnVerified(Agreeing("2005年"));
   EXPECT_EQ(fixer.stop(), Stop::kPassed);
   EXPECT_EQ(fixer.sentence(), "2005年");
+}
+
+// Zenz's answer for `text`, preferring `other` to its character `at`.
+std::vector<ZenzTokenInfo> Preferring(const std::string& text, size_t at,
+                                      const std::string& other) {
+  std::vector<ZenzTokenInfo> tokens = Agreeing(text);
+  tokens[at].logprob = -5.0f;
+  tokens[at].top = {{other, -0.1f}, {tokens[at].bytes, -5.0f}};
+  return tokens;
+}
+
+TEST(ZenzVerifyFixerTest, ReadsTheWholeKatakanaWordZenzWrites) {
+  ZenzVerifyFixer fixer("レザン塗布は学者", 1.0f);
+  fixer.SupplyReadings(
+      ReadingsOf({{"れざんとふは", "レザン塗布は"}, {"がくしゃ", "学者"}}));
+  fixer.OnVerified(Preferring("レザン塗布は学者", 3, "ト"));
+  ZenzVerifyFixer::Step step = fixer.NextStep();
+  ASSERT_EQ(step.kind, Kind::kVerify);
+  EXPECT_EQ(step.text, "レザントフハガクシャ");
+  fixer.OnVerified(Preferring("レザントフハガクシャ", 5, "は"));
+  step = fixer.NextStep();
+  ASSERT_EQ(step.kind, Kind::kConvert);
+  EXPECT_EQ(step.text, "レザントフは");
+  fixer.OnConverted({"レザントフは学者", true, false});
+  fixer.OnVerified(Agreeing("レザントフは学者"));
+  EXPECT_EQ(fixer.stop(), Stop::kPassed);
+  EXPECT_EQ(fixer.sentence(), "レザントフは学者");
+  EXPECT_EQ(fixer.fixes(), 1);
+  // れざんとふ is 15 bytes from the start, レザン of Mozc's own included.
+  using Places = std::vector<std::pair<size_t, size_t>>;
+  EXPECT_EQ(fixer.katakana_words(), (Places{{0, 15}}));
+}
+
+TEST(ZenzVerifyFixerTest, KatakanaWordWithoutAPathFallsBackToTheCharacter) {
+  ZenzVerifyFixer fixer("レザン塗布は学者", 1.0f);
+  fixer.SupplyReadings(
+      ReadingsOf({{"れざんとふは", "レザン塗布は"}, {"がくしゃ", "学者"}}));
+  fixer.OnVerified(Preferring("レザン塗布は学者", 3, "ト"));
+  fixer.OnVerified(Preferring("レザントフハガクシャ", 5, "は"));
+  EXPECT_EQ(fixer.NextStep().text, "レザントフは");
+  fixer.OnConverted({"", false, false});
+  EXPECT_EQ(fixer.NextStep().kind, Kind::kConvert);
+  EXPECT_EQ(fixer.NextStep().text, "レザント");
+  fixer.OnConverted({"", false, false});
+  EXPECT_EQ(fixer.stop(), Stop::kNoPath);
+  EXPECT_EQ(fixer.sentence(), "レザン塗布は学者");
+  EXPECT_TRUE(fixer.katakana_words().empty());
+}
+
+TEST(ZenzVerifyFixerTest, KatakanaWordOfAFixZenzLikesLessIsForgotten) {
+  ZenzVerifyFixer fixer("レザン塗布は学者", 1.0f);
+  fixer.SupplyReadings(
+      ReadingsOf({{"れざんとふは", "レザン塗布は"}, {"がくしゃ", "学者"}}));
+  fixer.OnVerified(Preferring("レザン塗布は学者", 3, "ト"));
+  fixer.OnVerified(Preferring("レザントフハガクシャ", 5, "は"));
+  fixer.OnConverted({"レザントフは学者", true, false});
+  fixer.OnVerified(Agreeing("レザントフは学者", -5.0f));
+  // The word alone is given up; the character is tried as before.
+  EXPECT_EQ(fixer.sentence(), "レザン塗布は学者");
+  EXPECT_TRUE(fixer.katakana_words().empty());
+  EXPECT_EQ(fixer.fixes(), 0);
+  ASSERT_EQ(fixer.NextStep().kind, Kind::kConvert);
+  EXPECT_EQ(fixer.NextStep().text, "レザント");
+  fixer.OnConverted({"", false, false});
+  EXPECT_EQ(fixer.stop(), Stop::kNoPath);
+}
+
+TEST(ZenzVerifyFixerTest, KatakanaWordForOrdinaryWordsNeedsAClearGain) {
+  // Per character of the fixed sentence; Mozc's own totals about -5.6.
+  for (const auto& [logprob, taken] :
+       {std::pair(-0.1f, true), std::pair(-0.45f, false)}) {
+    ZenzVerifyFixer fixer("未入力の文字", 1.0f);
+    fixer.SupplyReadings(
+        ReadingsOf({{"みにゅうりょくの", "未入力の"}, {"もじ", "文字"}}));
+    fixer.OnVerified(Preferring("未入力の文字", 0, "ミ"));
+    EXPECT_EQ(fixer.NextStep().text, "ミニュウリョクノモジ");
+    fixer.OnVerified(Preferring("ミニュウリョクノモジ", 7, "の"));
+    EXPECT_EQ(fixer.NextStep().text, "ミニュウリョクの");
+    EXPECT_TRUE(fixer.SuggestionConstraint(false).proposes_katakana_word);
+    fixer.OnConverted({"ミニュウリョクの文字", true, false});
+    fixer.OnVerified(Agreeing("ミニュウリョクの文字", logprob));
+    EXPECT_EQ(fixer.sentence(),
+              taken ? "ミニュウリョクの文字" : "未入力の文字");
+    if (!taken) {
+      EXPECT_EQ(fixer.NextStep().kind, Kind::kConvert);
+      EXPECT_EQ(fixer.NextStep().text, "ミ");
+      EXPECT_FALSE(fixer.SuggestionConstraint(false).proposes_katakana_word);
+      EXPECT_TRUE(fixer.SuggestionConstraint(false).katakana_words.empty());
+    }
+  }
+}
+
+TEST(ZenzVerifyFixerTest, KatakanaWordNeedsAKnownPlaceAndThreeCharacters) {
+  {
+    // Mozc took the reading for another (a fixed mistake): so is this place.
+    ZenzVerifyFixer fixer("塗布は", 1.0f);
+    fixer.SupplyReadings({{"とふは", "塗布は", 12}});
+    fixer.OnVerified(Preferring("塗布は", 0, "ト"));
+    EXPECT_EQ(fixer.NextStep().kind, Kind::kConvert);
+    EXPECT_EQ(fixer.NextStep().text, "ト");
+  }
+  {
+    // Kanji before the edit in its segment: the place is unknown.
+    ZenzVerifyFixer fixer("山田塗布は", 1.0f);
+    fixer.SupplyReadings(ReadingsOf({{"やまだとふは", "山田塗布は"}}));
+    fixer.OnVerified(Preferring("山田塗布は", 2, "ト"));
+    EXPECT_EQ(fixer.NextStep().kind, Kind::kConvert);
+    EXPECT_EQ(fixer.NextStep().text, "山田ト");
+  }
+  {
+    // ト and フ are only two.
+    ZenzVerifyFixer fixer("塗布は", 1.0f);
+    fixer.SupplyReadings(ReadingsOf({{"とふは", "塗布は"}}));
+    fixer.OnVerified(Preferring("塗布は", 0, "ト"));
+    EXPECT_EQ(fixer.NextStep().text, "トフハ");
+    fixer.OnVerified(Preferring("トフハ", 2, "は"));
+    EXPECT_EQ(fixer.NextStep().kind, Kind::kConvert);
+    EXPECT_EQ(fixer.NextStep().text, "ト");
+  }
+  {
+    // A failed reading leaves the character.
+    ZenzVerifyFixer fixer("塗布は", 1.0f);
+    fixer.SupplyReadings(ReadingsOf({{"とふは", "塗布は"}}));
+    fixer.OnVerified(Preferring("塗布は", 0, "ト"));
+    fixer.OnVerified(std::nullopt);
+    EXPECT_EQ(fixer.NextStep().kind, Kind::kConvert);
+    EXPECT_EQ(fixer.NextStep().text, "ト");
+  }
+}
+
+// The word ends at the end of the reading or at what is not kana in it: no
+// more is needed after it.
+TEST(ZenzVerifyFixerTest, KatakanaWordEndsWithTheKanaOfTheReading) {
+  struct Case {
+    std::string key;
+    std::string value;
+    bool taken;
+  };
+  std::string longest;
+  for (int i = 0; i < 6; ++i) longest += "とふは";
+  const std::string too_long = longest + "とふは";
+  for (const Case& c : std::vector<Case>{{"とふは", "塗布は", true},
+                                         {"とふは、", "塗布は、", true},
+                                         {"とふは」", "塗布は」", true},
+                                         {"とふは3", "塗布は3", true},
+                                         {longest, "塗布は", true},
+                                         {too_long, "塗布は", false}}) {
+    SCOPED_TRACE(c.key);
+    ZenzVerifyFixer fixer(c.value, 1.0f);
+    fixer.SupplyReadings(ReadingsOf({{c.key, c.value}}));
+    fixer.OnVerified(Preferring(c.value, 0, "ト"));
+    ASSERT_EQ(fixer.NextStep().kind, Kind::kVerify);
+    const std::string shown = fixer.NextStep().text;
+    EXPECT_TRUE(shown.starts_with("トフハ"));
+    fixer.OnVerified(Agreeing(shown));
+    ASSERT_EQ(fixer.NextStep().kind, Kind::kConvert);
+    EXPECT_EQ(fixer.NextStep().text, c.taken ? shown : "ト");
+    const auto constraint = fixer.SuggestionConstraint(false);
+    EXPECT_EQ(constraint.proposes_katakana_word, c.taken);
+    using Places = std::vector<std::pair<size_t, size_t>>;
+    EXPECT_EQ(constraint.katakana_words,
+              c.taken ? Places({{0, shown.size()}}) : Places());
+  }
+}
+
+// At the end of the reading the word and the character can spell the same
+// prefix (レザン都 → レザント). Without a clear gain for the word, the
+// character is still judged as any other.
+TEST(ZenzVerifyFixerTest, KatakanaWordOfOneMoreCharacterFallsBackToo) {
+  ZenzVerifyFixer fixer("レザン都", 1.0f);
+  fixer.SupplyReadings(ReadingsOf({{"れざんと", "レザン都"}}));
+  fixer.OnVerified(Preferring("レザン都", 3, "ト"));
+  ASSERT_EQ(fixer.NextStep().text, "レザント");
+  fixer.OnVerified(Agreeing("レザント"));
+  ASSERT_EQ(fixer.NextStep().text, "レザント");
+  ASSERT_TRUE(fixer.SuggestionConstraint(false).proposes_katakana_word);
+  fixer.OnConverted({"レザント", true, false});
+  // Mozc's own total is about -5.3.
+  fixer.OnVerified(Agreeing("レザント", -0.8f));
+  ASSERT_EQ(fixer.NextStep().kind, Kind::kConvert);
+  EXPECT_EQ(fixer.NextStep().text, "レザント");
+  EXPECT_FALSE(fixer.SuggestionConstraint(false).proposes_katakana_word);
+  fixer.OnConverted({"レザント", true, false});
+  fixer.OnVerified(Agreeing("レザント", -0.8f));
+  EXPECT_EQ(fixer.stop(), Stop::kPassed);
+  EXPECT_EQ(fixer.sentence(), "レザント");
+  EXPECT_TRUE(fixer.katakana_words().empty());
+}
+
+// The place of a word is that of the reading of the sentence it is in, also
+// when the fix before it changed the segments. A word that would take in a
+// kept word is refused alone: the fix before it stands.
+TEST(ZenzVerifyFixerTest, KatakanaWordAfterAFixUsesTheFixedReadings) {
+  for (const bool kept : {false, true}) {
+    SCOPED_TRACE(kept);
+    ZenzVerifyFixer fixer("飴のレザン塗布は", 1.0f);
+    fixer.SupplyReadings(
+        ReadingsOf({{"あめのれざんとふは", "飴のレザン塗布は"}}));
+    fixer.OnVerified(Preferring("飴のレザン塗布は", 0, "雨"));
+    ASSERT_EQ(fixer.NextStep().text, "雨");
+    ZenzVerifyFixer::ConversionResult result{"雨のレザン塗布は", true, false};
+    result.readings =
+        ReadingsOf({{"あめの", "雨の"}, {"れざんとふは", "レザン塗布は"}});
+    fixer.OnConverted(result);
+    auto better = Preferring("雨のレザン塗布は", 5, "ト");
+    better.back().logprob += 1.0f;
+    fixer.OnVerified(std::move(better));
+    ASSERT_EQ(fixer.NextStep().text, "雨のレザントフハ");
+    fixer.OnVerified(Preferring("雨のレザントフハ", 7, "は"));
+    ASSERT_EQ(fixer.NextStep().text, "雨のレザントフは");
+    using Places = std::vector<std::pair<size_t, size_t>>;
+    EXPECT_EQ(fixer.SuggestionConstraint(false).katakana_words,
+              (Places{{9, 24}}));
+    if (kept) {
+      fixer.OnConverted({"", false, true});
+      ASSERT_EQ(fixer.NextStep().text, "雨のレザント");
+      fixer.OnConverted({"", false, false});
+      EXPECT_EQ(fixer.stop(), Stop::kNoPath);
+      EXPECT_EQ(fixer.sentence(), "雨のレザン塗布は");
+      EXPECT_EQ(fixer.prefix(), "雨");
+      EXPECT_TRUE(fixer.katakana_words().empty());
+    } else {
+      fixer.OnConverted({"雨のレザントフは", true, false});
+      fixer.OnVerified(Agreeing("雨のレザントフは"));
+      EXPECT_EQ(fixer.sentence(), "雨のレザントフは");
+      EXPECT_EQ(fixer.katakana_words(), (Places{{9, 24}}));
+    }
+  }
+}
+
+// Where Mozc read a mistake as another word, its places are not known.
+TEST(ZenzVerifyFixerTest, KatakanaWordStopsBeforeAFixedMistake) {
+  ZenzVerifyFixer fixer("塗布はふんいき", 1.0f);
+  fixer.SupplyReadings({{"とふは", "塗布は", 9}, {"ふいんき", "ふんいき", 15}});
+  fixer.OnVerified(Preferring("塗布はふんいき", 0, "ト"));
+  ASSERT_EQ(fixer.NextStep().text, "トフハ");
+  fixer.OnVerified(Agreeing("トフハ"));
+  EXPECT_EQ(fixer.NextStep().text, "ト");
+  EXPECT_FALSE(fixer.SuggestionConstraint(false).proposes_katakana_word);
 }
 
 ZenzVerifyFixer AdaptiveTriple() {

@@ -7150,6 +7150,7 @@ TEST_F(EngineConverterTest, CheckAndReplayPreserveAnUnchangedSegment) {
   bool protect = false;
   bool existing = false;
   bool wrong_boundary = false;
+  bool overruled = false;
   EXPECT_CALL(*mock, StartConversionWithSurfacePrefix(_, _, _, _))
       .WillRepeatedly([&](const ConversionRequest&,
                           const SurfacePrefixConstraint&, Segments* out,
@@ -7165,9 +7166,27 @@ TEST_F(EngineConverterTest, CheckAndReplayPreserveAnUnchangedSegment) {
         }
         if (wrong_boundary) out->mutable_conversion_segment(2)->set_key("わた");
         out->mutable_conversion_segment(1)->move_candidate(1, 0);
+        if (overruled) out->RememberOverruledChoice();
         *status = SurfacePrefixOutcome::kApplied;
         return true;
       });
+  // The spelling the user chose wins over a fix, unless history is off.
+  const auto outcome_of = [&](bool has_choice, bool use_history,
+                              bool incognito) {
+    overruled = has_choice;
+    config_->set_incognito_mode(incognito);
+    ConversionPreferences choice_prefs = prefs;
+    choice_prefs.use_history = use_history;
+    EXPECT_TRUE(engine.ConvertForCheck(*composer_, Context(), choice_prefs,
+                                       &constraint, &outcome));
+    overruled = false;
+    config_->set_incognito_mode(false);
+    return outcome;
+  };
+  EXPECT_EQ(outcome_of(true, true, false), SurfacePrefixOutcome::kKeptWord);
+  EXPECT_EQ(outcome_of(false, true, false), SurfacePrefixOutcome::kApplied);
+  EXPECT_EQ(outcome_of(true, false, false), SurfacePrefixOutcome::kApplied);
+  EXPECT_EQ(outcome_of(true, true, true), SurfacePrefixOutcome::kApplied);
   for (bool from_user : {true, false}) {
     protect = from_user;
     auto checked = engine.ConvertForCheck(*composer_, Context(), prefs,

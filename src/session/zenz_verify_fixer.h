@@ -62,6 +62,13 @@ class ZenzVerifyFixer {
   static constexpr int kMaxFixes = 3;
   // Digits Zenz may add to a number it writes in Arabic digits.
   static constexpr int kMaxNumberDigits = 12;
+  // A katakana word is taken as one unit from this many characters, and
+  // looked for in this many characters of the reading at most.
+  static constexpr size_t kMinKatakanaWordChars = 3;
+  static constexpr size_t kMaxKatakanaWordChars = 20;
+  // How much more Zenz must like the sentence when a katakana word replaces
+  // ordinary words: with less, names swallow them (未入力 as ミニュウリョク).
+  static constexpr float kKatakanaWordGain = 3.0f;
 
   enum class Stop {
     kNone,
@@ -71,8 +78,6 @@ class ZenzVerifyFixer {
     kNoPath,
     kKeptWord,
     kScoreWorse,
-    // A check could not be had: Mozc's sentence stays, even after a fix,
-    // since the fixed sentence was not checked.
     kFailed,
   };
 
@@ -86,6 +91,16 @@ class ZenzVerifyFixer {
     std::string text;
   };
 
+  // Each segment's reading and surface in a sentence. They place a katakana
+  // word in the reading.
+  struct Reading {
+    std::string key;
+    std::string value;
+    // Bytes of the reading Mozc took it for, where it fixed a mistake in key.
+    size_t length;
+  };
+  using Readings = std::vector<Reading>;
+
   struct ConversionResult {
     // The first candidate's value.
     std::string value;
@@ -96,6 +111,7 @@ class ZenzVerifyFixer {
     bool kept_word = false;
     // See ZenzProtectedRanges, in `value`.
     ZenzProtectedRanges protected_ranges;
+    Readings readings;
   };
 
   // `sentence`: Mozc's conversion of the reading. `threshold`: see
@@ -131,6 +147,8 @@ class ZenzVerifyFixer {
     focus_source_ = source;
   }
   size_t FocusSource() const { return focus_source_; }
+  // Of the first sentence, before its score.
+  void SupplyReadings(Readings readings) { readings_ = std::move(readings); }
   const auto& FocusChanges() const { return focus_winner_.changed; }
   // Optional scoring leaves the normal answer untouched until all checks pass.
   void StartFocus(const std::string& baseline);
@@ -148,6 +166,13 @@ class ZenzVerifyFixer {
     prefix_ = sentence_;
   }
 
+  // Where the katakana words of the accepted fixes are in the reading, in
+  // bytes. A dictionary name inside one, or across its end, is only a piece
+  // of it (アガ in マクネーア|が).
+  const std::vector<std::pair<size_t, size_t>>& katakana_words() const {
+    return katakana_words_;
+  }
+
   bool done() const { return stop_ != Stop::kNone; }
   Stop stop() const { return stop_; }
   // The sentence to show: Mozc's, or Zenz's fix of it.
@@ -159,11 +184,26 @@ class ZenzVerifyFixer {
   int fixes() const { return fixes_; }
 
  private:
-  enum class Phase { kVerifySentence, kReadDigits, kConvert, kDone };
+  enum class Phase {
+    kVerifySentence,
+    kReadDigits,
+    kReadKatakana,
+    kConvert,
+    kDone
+  };
 
   void TryNextChoice();
+  void RestorePrevious();
   void FindNextEdit();
   void Finish(Stop stop);
+  // The reading after head_ in katakana, up to what cannot be katakana.
+  struct KatakanaRest {
+    std::string text;      // Empty when its place is unknown.
+    size_t begin = 0;      // Where it starts in the reading (bytes).
+    bool goes_on = false;  // More katakana may follow than is in text.
+  };
+  KatakanaRest KatakanaAfterHead() const;
+  void OnKatakanaRead(const std::vector<zenz::ZenzTokenInfo>& tokens);
 
   struct KeptSpelling {
     std::string prefix;
@@ -197,11 +237,18 @@ class ZenzVerifyFixer {
   int verifies_ = 0;
   int fixes_ = 0;
 
-  // The sentence before the last fix and Zenz's total for it.
-  std::optional<std::pair<std::string, float>> previous_;
-  std::string previous_prefix_;
+  // The last sentence Zenz checked and liked best, with all that goes with
+  // it: RestorePrevious() brings it back whole.
+  struct Checked {
+    std::string sentence;
+    float total;
+    std::string prefix;
+    ZenzProtectedRanges protected_ranges;
+    std::vector<std::pair<size_t, size_t>> katakana_words;
+    Readings readings;
+  };
+  std::optional<Checked> previous_;
   ZenzProtectedRanges protected_;
-  ZenzProtectedRanges previous_protected_;
   std::set<std::string> seen_prefixes_;
 
   // The disagreement being fixed.
@@ -214,6 +261,16 @@ class ZenzVerifyFixer {
   std::string pending_text_;
   // The choices whose number has been read on.
   std::set<size_t> reading_digits_done_;
+  Readings readings_;
+  // The choices whose katakana word has been read.
+  std::set<size_t> katakana_done_;
+  // head_, the katakana word and what Zenz writes after it. Converted before
+  // the choice's own character, which stays as the fallback.
+  std::string katakana_prefix_;
+  KatakanaRest katakana_rest_;
+  // Where that word is in the reading; see katakana_words().
+  std::pair<size_t, size_t> katakana_place_;
+  std::vector<std::pair<size_t, size_t>> katakana_words_;
 };
 
 }  // namespace mozc::session

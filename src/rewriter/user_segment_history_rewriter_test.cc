@@ -1178,6 +1178,7 @@ TEST_F(UserSegmentHistoryRewriterTest, ContextualChoiceRequiresExactMatch) {
   rewriter->Rewrite(request, &same);
   const auto& top = same.conversion_segment(0).candidate(0);
   ASSERT_TRUE(same.MatchesContextualChoice());
+  EXPECT_FALSE(same.contextual_choice().overruled);
   EXPECT_FALSE(top.attributes &
                converter::Attribute::USER_SEGMENT_HISTORY_REWRITER);
   // A later rewriter can replace the winner without redoing the lookup.
@@ -1200,6 +1201,15 @@ TEST_F(UserSegmentHistoryRewriterTest, ContextualChoiceRequiresExactMatch) {
   miss(changed_text);
   miss(ChoiceSegments("新しい", "きかいに"));
   miss(ChoiceSegments("新しい", "きかい", "機械"));
+  // Only another spelling of the same reading after the same text overrules.
+  const auto overrules = [&](Segments probe) {
+    rewriter->Rewrite(request, &probe);
+    return probe.contextual_choice().overruled;
+  };
+  EXPECT_TRUE(overrules(ChoiceSegments("新しい", "きかい", "機械")));
+  EXPECT_FALSE(overrules(ChoiceSegments("")));
+  EXPECT_FALSE(overrules(ChoiceSegments("別の", "きかい", "機械")));
+  EXPECT_FALSE(overrules(ChoiceSegments("新しい", "きかいに", "機械に")));
   Segments corrected = ChoiceSegments();
   corrected.mutable_conversion_segment(0)->mutable_candidate(0)->key = "きかあ";
   miss(corrected);
@@ -1218,6 +1228,17 @@ TEST_F(UserSegmentHistoryRewriterTest, ContextualChoiceRequiresExactMatch) {
   ASSERT_TRUE(same.MatchesContextualChoice());
   rewriter->Rewrite(disabled, &same);
   EXPECT_FALSE(same.MatchesContextualChoice());
+  Segments another = ChoiceSegments("新しい", "きかい", "機械");
+  rewriter->Rewrite(disabled, &another);
+  EXPECT_FALSE(another.contextual_choice().overruled);
+
+  // A private conversion must not reveal that a choice was recorded.
+  ASSERT_TRUE(overrules(ChoiceSegments("新しい", "きかい", "機械")));
+  config_->set_incognito_mode(true);
+  const auto incognito = CreateConversionRequest();
+  rewriter->Rewrite(incognito, &another);
+  EXPECT_FALSE(another.contextual_choice().overruled);
+  config_->set_incognito_mode(false);
 
   Segments other = ChoiceSegments("別の");
   rewriter->ClearHistoryEntry(other, 1, 0);
@@ -1358,9 +1379,16 @@ TEST_F(UserSegmentHistoryRewriterTest, ContextualChoiceFollowsLatestSelection) {
     rewriter->Rewrite(request, &probe);
     return probe.MatchesContextualChoice();
   };
+  const auto overrules = [&](absl::string_view value) {
+    Segments probe = ChoiceSegments("新しい", "きかい", value);
+    rewriter->Rewrite(request, &probe);
+    return probe.contextual_choice().overruled;
+  };
 
+  EXPECT_FALSE(overrules("機械"));
   commit("機会", 1);
   ASSERT_TRUE(matches("機会"));
+  EXPECT_TRUE(overrules("機械"));
   const Segments second = commit("機械", 2);
   EXPECT_FALSE(matches("機会"));
   ASSERT_TRUE(matches("機械"));
@@ -1373,9 +1401,14 @@ TEST_F(UserSegmentHistoryRewriterTest, ContextualChoiceFollowsLatestSelection) {
   rewriter->ClearHistoryEntry(ChoiceSegments(), 1, 0);
   EXPECT_TRUE(matches("機械"));
 
+  EXPECT_TRUE(overrules("機会"));
+
+  // Without the choice there is nothing to overrule.
   rewriter->Revert(third);
   EXPECT_FALSE(matches("機会"));
   EXPECT_FALSE(matches("機械"));
+  EXPECT_FALSE(overrules("機会"));
+  EXPECT_FALSE(overrules("機械"));
 
   // Deleting the latest choice must also prevent a later Undo from
   // restoring its predecessor. Start with both commits still in history.
@@ -1390,6 +1423,7 @@ TEST_F(UserSegmentHistoryRewriterTest, ContextualChoiceFollowsLatestSelection) {
   rewriter->Revert(latest);
   EXPECT_FALSE(matches("機械"));
   EXPECT_FALSE(matches("機会"));
+  EXPECT_FALSE(overrules("機械"));
 }
 
 TEST_F(UserSegmentHistoryRewriterTest, ContextualChoiceRejectsTruncatedText) {
