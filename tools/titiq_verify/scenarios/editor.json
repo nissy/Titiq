@@ -2808,5 +2808,61 @@
           "repeat": 4
         }
       ]
-    }
+    },
+  {
+    "name": "retry_key_round",
+    "description": "Ctrl+T shows another text of the same reading without a list, comes back to the original after the last one, and Enter commits the text shown once. With live conversion off, Space converts first.",
+    "variants": {"live_on": {"live_conversion": true}, "live_off": {"live_conversion": false}},
+    "config": {"zenz": false},
+    "steps": [
+      {"type": "kikai"},
+      {"key": "Space"},
+      {"check": {"marked": "機会"}, "label": "original"},
+      {"key": "Ctrl+t"},
+      {"check": {"marked": "機械", "text": "機械", "list": false}, "label": "another text"},
+      {"key": "Ctrl+t", "repeat": 6},
+      {"check": {"marked": "機会", "text": "機会", "list": false}, "label": "back to the original"},
+      {"key": "Ctrl+t"},
+      {"key": "Enter"},
+      {"check": {"marked": "", "text": "機械"}, "label": "committed once"}
+    ]
+  },
+  {
+    "name": "retry_key_live",
+    "description": "On live text Ctrl+T keeps live conversion: the round comes back to the original, the word stays while typing on, and Enter commits once.",
+    "config": {"zenz": false, "live_conversion": true},
+    "steps": [
+      {"type": "kikai"},
+      {"check": {"marked": "機会"}, "label": "original"},
+      {"key": "Ctrl+t"},
+      {"check": {"marked": "機械", "text": "機械"}, "label": "another text"},
+      {"key": "Ctrl+t", "repeat": 6},
+      {"check": {"marked": "機会", "text": "機会"}, "label": "back to the original"},
+      {"key": "Ctrl+t"},
+      {"type": "wo"},
+      {"check": {"marked": "機械を"}, "label": "typed on"},
+      {"key": "Enter"},
+      {"check": {"marked": "", "text": "機械を"}, "label": "committed once"}
+    ]
+  },
+  {
+    "name": "retry_key_reconversion",
+    "description": "On a selection opened by two Kana presses, Ctrl+T shows another text without a list and Enter commits it once in its place.",
+    "variants": {"live_on": {"live_conversion": true}, "live_off": {"live_conversion": false}},
+    "config": {"zenz": false},
+    "steps": [
+      {"insert": "機会"},
+      {"select": 2},
+      {"key": "Kana", "fast": true},
+      {"key": "Kana"},
+      {"check": {"text": "機会", "marked": "機会", "list": false}, "label": "the selection is marked"},
+      {"key": "Ctrl+t"},
+      {"check": {"marked": "機械", "text": "機械", "list": false}, "label": "another text"},
+      {"key": "Ctrl+t", "repeat": 6},
+      {"check": {"marked": "機会", "text": "機会", "list": false}, "label": "back to the selection"},
+      {"key": "Ctrl+t"},
+      {"key": "Enter"},
+      {"check": {"marked": "", "text": "機械"}, "label": "committed once"}
+    ]
+  }
 ]
