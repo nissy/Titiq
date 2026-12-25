@@ -64,6 +64,7 @@
 #include "data_manager/testing/mock_data_manager.h"
 #include "engine/candidate_list.h"
 #include "engine/engine_converter_interface.h"
+#include "engine/retry_segment.h"
 #include "protocol/candidate_window.pb.h"
 #include "protocol/commands.pb.h"
 #include "protocol/config.pb.h"
@@ -7376,6 +7377,87 @@ TEST_F(EngineConverterTest, ConvertForCheckFailsWhereConvertWould) {
                                     converter.conversion_preferences(),
                                     nullptr, nullptr)
                    .has_value());
+}
+
+// The retry key: which words it is given, and which it leaves to the user.
+TEST_F(EngineConverterTest, RetrySegmentsAcrossSeveralSegments) {
+  for (const bool live : {false, true}) {
+    SCOPED_TRACE(live);
+    config_->set_use_live_conversion(live);
+    auto mock_converter = std::make_shared<MockConverter>();
+    EngineConverter converter(mock_converter, request_, config_);
+    Segments segments;
+    AddSegmentWithSingleCandidate(&segments, "わたしの", "私の");
+    Segment* const first = segments.mutable_conversion_segment(0);
+    const auto add = [](Segment* segment, const std::string& key,
+                        const std::string& value) {
+      converter::Candidate* const candidate = segment->add_candidate();
+      candidate->key = candidate->content_key = key;
+      candidate->value = candidate->content_value = value;
+      return candidate;
+    };
+    add(first, "わたしのなまえは", "私の名前は")->converted_segment_count = 2;
+    add(first, "わたしの", "渡しの");
+    add(first, "わたしの", "設定をオン")->attributes |=
+        converter::Attribute::COMMAND_CANDIDATE;
+    add(first, "わたしの", "20261225")->attributes |=
+        converter::Attribute::NO_LEARNING;
+    add(first, "わたくしの", "私くしの");
+    AddSegmentWithSingleCandidate(&segments, "なまえは", "名前は");
+    add(segments.mutable_conversion_segment(1), "なまえは", "生絵は");
+    EXPECT_CALL(*mock_converter, StartConversion(_, _))
+        .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+    EXPECT_CALL(*mock_converter, FocusSegmentValue(_, _, _))
+        .WillRepeatedly(Return(true));
+    EXPECT_CALL(*mock_converter, CommitSegmentValue(_, _, _))
+        .WillRepeatedly(FixSegmentValue);
+    composer_->Reset();
+    composer_->InsertCharacterPreedit("わたしのなまえは");
+    ASSERT_TRUE(converter.Convert(*composer_, Context::default_instance()));
+
+    const std::vector<RetrySegment> original = converter.GetRetrySegments();
+    ASSERT_EQ(original.size(), 2);
+    std::vector<std::string> values;
+    for (const RetryAlternative& word : original[0].alternatives) {
+      values.push_back(word.value);
+    }
+    EXPECT_THAT(values, ::testing::ElementsAre("私の", "私の名前は", "渡しの"));
+
+    // Put there by the key: replaced again by it.
+    const std::unique_ptr<EngineConverterInterface> wide(converter.Clone());
+    const std::vector<RetryReplacement> joined = {{0, "私の名前は", 2}};
+    ASSERT_TRUE(wide->ReplaceForRetry(joined));
+    EXPECT_FALSE(wide->IsCandidateListVisible());
+    std::vector<RetrySegment> shown = wide->GetRetrySegments();
+    EXPECT_EQ(shown[0].value, "私の名前は");
+    EXPECT_EQ(shown[0].span, 2);
+    EXPECT_FALSE(shown[0].fixed);
+    EXPECT_FALSE(shown[0].alternatives.empty());
+    ASSERT_TRUE(
+        wide->ReplaceForRetry(std::vector<RetryReplacement>{{0, "渡しの", 1}}));
+    EXPECT_EQ(wide->GetRetrySegments()[0].value, "渡しの");
+    // The converter it was made from is as it was.
+    EXPECT_EQ(converter.GetRetrySegments(), original);
+    // No such word.
+    for (const char* value : {"私", "設定をオン"}) {
+      const std::unique_ptr<EngineConverterInterface> copy(converter.Clone());
+      EXPECT_FALSE(
+          copy->ReplaceForRetry(std::vector<RetryReplacement>{{0, value, 1}}));
+    }
+
+    // Chosen by the user: neither it nor what it covers.
+    converter.CandidateNext(*composer_, Context::default_instance());
+    shown = converter.GetRetrySegments();
+    ASSERT_EQ(shown[0].value, "私の名前は");
+    EXPECT_TRUE(shown[0].fixed);
+    EXPECT_TRUE(shown[1].fixed);
+    EXPECT_TRUE(shown[0].alternatives.empty());
+    converter.CandidatePrev();
+    shown = converter.GetRetrySegments();
+    EXPECT_EQ(shown[0].value, "私の");
+    EXPECT_TRUE(shown[0].fixed);
+    EXPECT_FALSE(shown[1].fixed);
+  }
 }
 
 }  // namespace engine

@@ -45,6 +45,7 @@
 #include "composer/composer.h"
 #include "converter/converter_interface.h"
 #include "converter/segments.h"
+#include "engine/retry_segment.h"
 #include "protocol/commands.pb.h"
 #include "protocol/config.pb.h"
 #include "transliteration/transliteration.h"
@@ -320,6 +321,18 @@ class EngineConverterInterface {
     if (segments != nullptr) {
       segments->clear();
     }
+    return false;
+  }
+
+  // The conversion for the retry key: each segment with the other words of
+  // the same reading. Empty when there is no conversion.
+  virtual std::vector<RetrySegment> GetRetrySegments() const { return {}; }
+
+  // Replaces the words, closes the list and focuses the first of them. They
+  // count as chosen by the user, except that GetRetrySegments() does not
+  // give them as fixed. False when a word is not there: the conversion is
+  // then to be thrown away (callers work on a Clone()).
+  virtual bool ReplaceForRetry(absl::Span<const RetryReplacement> changes) {
     return false;
   }
 

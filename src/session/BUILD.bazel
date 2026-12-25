@@ -103,6 +103,33 @@ mozc_cc_test(
 )
 
 mozc_cc_library(
+    name = "retry_conversion",
+    srcs = ["retry_conversion.cc"],
+    hdrs = ["retry_conversion.h"],
+    deps = [
+        "//base:util",
+        "//base/strings:japanese",
+        "//base/strings:unicode",
+        "//engine:retry_segment",
+        "//zenz:token_info",
+        "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/types:span",
+    ],
+)
+
+mozc_cc_test(
+    name = "retry_conversion_test",
+    size = "small",
+    srcs = ["retry_conversion_test.cc"],
+    deps = [
+        ":retry_conversion",
+        "//engine:retry_segment",
+        "//testing:gunit_main",
+        "//zenz:token_info",
+    ],
+)
+
+mozc_cc_library(
     name = "zenz_proper_noun_protection",
     srcs = ["zenz_proper_noun_protection.cc"],
     hdrs = ["zenz_proper_noun_protection.h"],
@@ -231,6 +258,7 @@ mozc_cc_library(
         ":key_event_transformer",
         ":keymap",
         ":live_conversion_presentation",
+        ":retry_conversion",
         ":vertical_writing_key_transform",
         ":zenz_client_context",
         ":zenz_confidence_gate",
@@ -253,6 +281,7 @@ mozc_cc_library(
         "//engine:engine_converter_interface",
         "//engine:engine_interface",
         "//engine:pinned_candidate_store",
+        "//engine:retry_segment",
         "//engine:zenz_rejection_store",
         "//protocol:commands_cc_proto",
         "//protocol:config_cc_proto",
@@ -262,6 +291,7 @@ mozc_cc_library(
         "//zenz:token_info",
         "//zenz:unix_socket_path",
         "//zenz:wire_protocol",
+        "@com_google_absl//absl/container:flat_hash_set",
         "@com_google_absl//absl/log",
         "@com_google_absl//absl/log:check",
         "@com_google_absl//absl/random",
