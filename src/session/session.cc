@@ -1695,7 +1695,6 @@ void Session::FinishInput(commands::Command* command, InputHandling handling) {
     if (context_->state() != ImeContext::CONVERSION) {
       zenz_fix_put_aside_.clear();
       zenz_space_fix_.reset();
-      zenz_fix_taken_.reset();
       live_conversion_active_ = false;
       // Space with live conversion off waits in the composition.
       if (!(ZenzSpaceChecking() &&
@@ -1704,9 +1703,11 @@ void Session::FinishInput(commands::Command* command, InputHandling handling) {
       }
     }
   }
-  // Another text ends it for good, also when the user chooses the same again.
-  if (zenz_fix_taken_ && (live_conversion_active_ ||
-                          SelectedConversionText() != zenz_fix_taken_->shown)) {
+  // It ends with the conversion, and for good with another text, also when the
+  // user chooses the same again.
+  if (zenz_fix_taken_ &&
+      (context_->state() != ImeContext::CONVERSION || live_conversion_active_ ||
+       SelectedConversionText() != zenz_fix_taken_->shown)) {
     zenz_fix_taken_.reset();
   }
   EndRetryRoundIfChanged();

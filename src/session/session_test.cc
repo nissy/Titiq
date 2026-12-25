@@ -33819,10 +33819,14 @@ TEST_F(RetryKeyTest, WordsChosenStayInTheTextBeforeTheFix) {
 // One word in hiragana looks like its reading (Esc); in a sentence it does not.
 TEST_F(RetryKeyTest, TheReadingAsAWholeIsNotShown) {
   for (const bool live : {false, true}) {
-    Open(live, /*zenz=*/false);
-    Type("kikai");
-    if (!live) Press("Space");
-    for (const std::string& other : Round(Shown())) EXPECT_NE(other, "きかい");
+    for (const bool zenz : {false, true}) {
+      Open(live, zenz);
+      Type("kikai");
+      if (!live) Press("Space");
+      for (const std::string& other : Round(Shown())) {
+        EXPECT_NE(other, "きかい");
+      }
+    }
   }
 }
 
