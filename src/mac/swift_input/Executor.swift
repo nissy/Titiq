@@ -28,9 +28,20 @@ protocol ExecutorHost: AnyObject {
     // the key they were read for is over.
     func readSettings(capabilities: FieldCapabilities, mode: InputMode) -> InputSettings?
     func setLayout(client: AnyObject)
+    // Whether the converter can be called now. One that answered last is not
+    // asked.
+    func connect() -> Bool
+    // Whether one that does not answer may still do so.
+    var mayAnswerLater: Bool { get }
+    // Letters that were held are shown converted.
+    func heldEditShown()
+    // What a key shows before it is converted, if anything.
+    func letters(_ key: Key?, _ literal: String?) -> String?
+    // The key as the settings read since map it.
+    func remap(_ key: Key) -> Key
     // Readies the converter for a new owner.
     func prepareConverter() -> Bool
-    // The only call to the converter, from Executor.call.
+    // The only call to the converter, from Executor.ask.
     func convert(_ request: Request, key: Key?) -> Reply?
     func present(_ presentation: Presentation, client: AnyObject) -> Bool
     func open(_ url: String, from client: AnyObject, current: () -> Bool)
@@ -65,7 +76,7 @@ final class Executor<Host: ExecutorHost> {
 
     struct WaitingKey {
         let receipt: FollowingInput
-        let key: Host.Key
+        let stroke: Hold<Host.Key>.Stroke
         let event: Event
     }
     private(set) var waiting: [WaitingKey]?
@@ -73,6 +84,12 @@ final class Executor<Host: ExecutorHost> {
     var budget: WaitPolicy.Budget?
     // When the last key was answered.
     var answeredAt: UInt64 = 0
+    // The letters that wait for the converter, and the key under way, which
+    // may become one (Hold.swift).
+    var hold: Hold<Host.Key>?
+    var typing: Hold<Host.Key>.Stroke?
+    // A hundred letters were held for the start under way: no more are.
+    var overflowed = false
 
     init(host: Host, core: Core) {
         self.host = host
@@ -100,6 +117,7 @@ final class Executor<Host: ExecutorHost> {
         leave()
         guard let owner, !retaken() else { return }
         core.releaseField(owner)
+        settleHold()
     }
 
     // The list first: a list a nested activation shows while the timer
@@ -118,21 +136,26 @@ final class Executor<Host: ExecutorHost> {
     func perform(_ initial: Event.Kind, _ sender: AnyObject,
                  key: Host.Key?, time: UInt64?, literal: String?) -> Disposition? {
         let event = Event(uptimeNanoseconds: time ?? host.now(), kind: initial)
-        if let key, waiting != nil, sender === client, !host.secureInput(),
-           let receipt = core.waitForWrite(initial) {
-            waiting?.append(WaitingKey(receipt: receipt, key: key, event: event))
+        let stroke = Hold<Host.Key>.Stroke(initial, key, literal.flatMap { host.letters(key, $0) })
+        if let answered = beforeHeld(event, stroke, sender) { return answered.disposition }
+        if waiting != nil, sender === client, !host.secureInput(),
+           key != nil, let stroke, let receipt = core.waitForWrite(initial) {
+            waiting?.append(WaitingKey(receipt: receipt, stroke: stroke, event: event))
             return .consumed
         }
         let keepsKana = initial.keepsKana(in: core)
         let previous = waiting
         waiting = []
-        defer { waiting = previous }
-        let answer = drive(event, sender, key, literal)
+        defer {
+            waiting = previous
+            if previous == nil { settleHold() }
+        }
+        let answer = drive(event, sender, key, stroke, literal)
         var index = 0
         while answer != .passThrough, index < (waiting?.count ?? 0) {
             guard let next = waiting?[index], next.receipt.completed else { break }
             index += 1
-            _ = drive(next.event, sender, next.key, nil, after: next.receipt)
+            _ = drive(next.event, sender, next.stroke.key, next.stroke, nil, after: next.receipt)
         }
         return keepsKana ? .consumed : answer
     }
@@ -146,9 +169,12 @@ final class Executor<Host: ExecutorHost> {
         }
     }
 
-    private func drive(_ first: Event, _ sender: AnyObject, _ key: Host.Key?, _ literal: String?,
-                       after: FollowingInput? = nil) -> Disposition? {
+    private func drive(_ first: Event, _ sender: AnyObject, _ key: Host.Key?, _ stroke: Hold<Host.Key>.Stroke?,
+                       _ literal: String?, after: FollowingInput? = nil) -> Disposition? {
         var event = first
+        let before = typing
+        typing = stroke
+        defer { typing = before }
         #if TITIQ_SWIFT_TRACE
         defer { host.didRun(first.kind, sender) }
         #endif
@@ -316,22 +342,38 @@ final class Executor<Host: ExecutorHost> {
             reconversionLength: host.reconversionLength, current: current) else { return cancelled }
         var actual = request
         actual.context = context
+        let held = core.holdsUnsent
         guard sameTypingTarget(context), current(), core.beginRequest(actual) else { return cancelled }
-        // A mode the converter was not told goes ahead of what it would
-        // answer with its own. If that cannot be told, neither can the
-        // request.
-        let converter = converter(protected: context.text == .protected)
+        // Protection ended the hold: its letters are not the session's.
+        if held, !core.holdsUnsent { return cancelled }
+        if let reply = answerHeld(actual, sender, adapter) {
+            let verified = sameTypingTarget(context)
+            let answer = ServerAnswer.replied(reply, protection: adapter.protection, targetValid: verified)
+            return .completed(token, .server(request.id, answer))
+        }
+        guard var reply = ask(actual, key) else { return cancelled }
+        if !reply.succeeded { reply = holdUnanswered(actual) ?? reply } else if case .key = actual.kind {
+            overflowed = false
+        }
+        let verified = sameTypingTarget(context)
+        let answer = ServerAnswer.replied(reply, protection: adapter.protection, targetValid: verified)
+        return .completed(token, .server(request.id, answer))
+    }
+}
+
+extension Executor {
+    // A mode the converter was not told goes ahead of what it would answer
+    // with its own. If that cannot be told, neither can the request.
+    func ask(_ request: Request, _ key: Host.Key?) -> Reply? {
+        let converter = converter(protected: request.context.text == .protected)
         var answered: Reply?
-        for next in core.afterOwedMode(actual) {
-            let last = next.id == actual.id
+        for next in core.afterOwedMode(request) {
+            let last = next.id == request.id
             answered = converter.convert(next, key: last ? key : nil)
             guard !last, answered?.succeeded == true else { break }
             core.modePaid()
         }
-        guard let reply = answered else { return cancelled }
-        let verified = sameTypingTarget(context)
-        let answer = ServerAnswer.replied(reply, protection: adapter.protection, targetValid: verified)
-        return .completed(token, .server(request.id, answer))
+        return answered
     }
 }
 

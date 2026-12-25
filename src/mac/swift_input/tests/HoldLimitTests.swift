@@ -30,9 +30,9 @@ struct HoldLimitTests {
             #expect(texts.contains(field.text), "\(during) \(field.text)")
             #expect(field.commits <= 1)
             // Nothing of it is in what is typed next.
-            try field.press(.return)
+            if field.marked != nil { try field.press(.return) }
             let word = field.text
-            #expect(field.marked == nil && texts.contains(word), "\(during) \(word)")
+            #expect(field.marked == nil && texts.contains(word), "\(event) \(during) \(word)")
             try field.type("ha")
             #expect(field.text == word + "は" && field.marked == "は", "\(during) \(field.text)")
         }
@@ -55,7 +55,7 @@ struct HoldLimitTests {
     @Test func officeTakesTheLetters() throws {
         let field = try SlowField(.textEdit)
         let doc = FakeDocument("", selection: 0..<0)
-        doc.capabilities = [.displayModeSwitch, .explicitReplacement]
+        doc.capabilities = [.surroundingText, .explicitReplacement]
         try field.rig.activate(doc)
         field.silent(20)
         let start = field.now
@@ -110,6 +110,77 @@ struct HoldLimitTests {
             try field.rig.activate(doc)
         }
         #expect(field.now - start < 3 * second)
+    }
+}
+
+// The field changes under the letters that are held.
+@MainActor
+struct HeldFieldTests {
+    typealias App = SlowField.App
+
+    // Chrome goes on answering the place of a mark that the page removed, as
+    // was measured (#478).
+    @Test func whatAPageRemovedStaysAway() throws {
+        let field = try SlowField.held(.chrome, "kyou", 3)
+        let doc = field.doc
+        let caret = doc.reportedSelection ?? .reportedMark(location: doc.selection.lowerBound, length: 0)
+        let mark = doc.reportedMark
+        (doc.mark, doc.selection) = (0..<5, 0..<5)
+        try doc.replace("")
+        (doc.reportedMark, doc.reportedSelection) = (mark, caret)
+        field.rig.clearLog()
+        try field.wait(40)
+        #expect(field.text == "" && field.rig.writes.isEmpty, "\(field.text)")
+    }
+
+    // The field changes while its letters are sent.
+    @Test(arguments: [App.textEdit, .safari])
+    func aChangeBeforeTheWriteIsSeen(app: App) throws {
+        let field = try SlowField.held(app, "kyou", 2)
+        let doc = field.doc
+        field.rig.clearLog()
+        field.rig.duringSend = { _ in
+            (doc.mark, doc.selection) = (1..<5, 1..<5)
+            try doc.replace("abcd", cursor: 4..<4)
+            (doc.mark, doc.selection) = (1..<5, 5..<5)
+        }
+        try field.wait(6)
+        #expect(field.text == "xabcd" && field.rig.writes.isEmpty, "\(field.text)")
+    }
+
+    // What the application did with it meanwhile is never written over.
+    enum Change: CaseIterable, Sendable { case committed, cleared, moved, otherText }
+    @Test(arguments: Change.allCases, [App.textEdit, .safari])
+    func aChangedFieldIsLeftAlone(change: Change, app: App) throws {
+        let field = try SlowField.held(app, "kyou", 3)
+        let doc = field.doc
+        switch change {
+        case .committed: doc.mark = nil
+        case .cleared: (doc.mark, doc.selection) = (0..<5, 0..<5); try doc.replace("")
+        case .moved: doc.selection = 0..<0
+        case .otherText: (doc.mark, doc.selection) = (1..<5, 1..<5); try doc.replace("abcd", cursor: 4..<4)
+        }
+        let text = field.text
+        field.rig.clearLog()
+        try field.wait(6)
+        #expect(field.text == text && field.rig.writes.isEmpty, "\(field.text)")
+        try field.type("ha")
+        // A caret that only moved is taken for an old answer, as with any mark.
+        #expect(change == .moved ? field.text == "xきょうは" : !field.text.contains("きょう"), "\(field.text)")
+    }
+
+    // Chrome answers the caret before its first write once more.
+    @Test func aSelectionThatIsLateIsWaitedFor() throws {
+        let field = try SlowField.troubled(.chrome, .silent, 1.1)
+        try field.type("a")
+        #expect(field.marked == "a")
+        try field.wait(1)
+        field.doc.reportedSelection = .reportedMark(location: 0, length: 0)
+        try field.type("i")
+        #expect(field.marked == "ai" && field.text == "xai", "\(field.text)")
+        field.doc.reportedSelection = nil
+        try field.type("u")
+        #expect(field.text == "xあいう" && field.marked == "あいう", "\(field.text)")
     }
 }
 

@@ -30,49 +30,66 @@ struct Patience: Equatable, Sendable {
 // The one place that decides it, from the event, the mark recorded when it
 // came and protection.
 struct WaitPolicy {
-    let answer: Patience.Answer
+    // Leave: whatever goes on without the converter.
+    private struct Terms {
+        let answer: Patience.Answer
+        let protected: Patience.Answer
+        let full: Bool
+        let typed: Bool
+
+        init(answer: Patience.Answer = .leave, protected: Patience.Answer = .leave, full: Bool = false,
+             typed: Bool = false) {
+            self.answer = answer
+            self.protected = protected
+            self.full = full
+            self.typed = typed
+        }
+    }
     let marked: Bool
     // An application waits for the answer to a key, and only so long.
     let isKey: Bool
-    private let full: Bool
-    private let protected: Patience.Answer
-    private let typed: Bool
+    private let terms: Terms
     private let newSession: Bool
 
-    init(_ event: Event.Kind, marked: Bool) {
-        var (answer, protected) = (Patience.Answer.leave, Patience.Answer.leave)
-        var (full, typed, newSession, isKey) = (false, false, true, false)
+    // held: letters are held (Hold). What looks for the converter only asks.
+    init(_ event: Event.Kind, marked: Bool, held: Bool = false) {
+        var terms = Terms()
+        var (newSession, isKey) = (true, false)
         switch event {
-        case .input(_, .key(let key)):
-            isKey = true
-            switch key {
-            // They only switch, whatever the converter does.
-            case .kana, .eisu: break
-            case .unmapped: break
-            case .character, .shiftCharacter, .backslash:
-                (answer, protected, full, typed) = (.wait, .ask, true, true)
-            // The application takes them where there is nothing to convert.
-            case .space, .return, .delete, .escape, .tab, .arrow, .other, .directCommand:
-                (answer, protected, full, typed) = (marked ? .wait : .ask, .ask, marked, true)
-            }
-        case .addressed(_, .candidate): (answer, full) = (.wait, true)
-        case .addressed(_, .correctionDue): newSession = false
+        case .input(_, .key(let key)): (terms, isKey) = (Self.terms(key, marked: marked, held: held), true)
+        case .addressed(_, .candidate): terms = Terms(answer: .wait, full: true)
+        case .addressed(_, .correctionDue):
+            if held { terms = Terms(answer: .ask, protected: .ask, full: true) } else { newSession = false }
         // The end of a word, and what may bring one back.
-        case .input(_, .submit), .focus(_, .deactivate): full = marked
-        case .input(_, .reedit): full = true
+        case .input(_, .submit), .focus(_, .deactivate): terms = Terms(full: marked)
+        case .input(_, .reedit): terms = Terms(full: true)
         case .focus, .input, .completed: break
         }
-        self.answer = answer
+        self.terms = terms
         self.marked = marked
         self.isKey = isKey
-        self.full = full
-        self.protected = protected
-        self.typed = typed
         self.newSession = newSession
+    }
+
+    private static func terms(_ key: KeyKind, marked: Bool, held: Bool) -> Terms {
+        switch key {
+        // They only switch, whatever the converter does.
+        case .kana, .eisu, .unmapped: return Terms()
+        case .character, .shiftCharacter, .backslash:
+            return held ? Terms(answer: .ask, protected: .ask, full: true)
+                : Terms(answer: .wait, protected: .ask, full: true, typed: true)
+        case .space where held, .other where held: return Terms(answer: .ask, protected: .ask, full: true)
+        // The application takes them where there is nothing to convert.
+        case .space, .return, .delete, .escape, .tab, .arrow, .other, .directCommand:
+            return Terms(answer: marked ? .wait : .ask, protected: .ask, full: marked, typed: true)
+        }
     }
 
     // How long after it came an event may still begin a write.
     static func writeLimit(marked: Bool) -> UInt64 { MozcLink.limit(marked ? .markedWrite : .write) }
+
+    // How often letters that are held are tried (Hold).
+    static let lookInterval = MozcLink.limit(.hold)
 
     // One budget for an event, counted from when it came: its settings, what is owed
     // and each request share it.
@@ -102,14 +119,14 @@ struct WaitPolicy {
         }
 
         func patience(protected: Bool) -> Patience {
-            let full = policy.full && !protected
+            let full = policy.terms.full && !protected
             let limit = MozcLink.limit(full ? .key : .brief)
             // A key that comes late only looks whether the converter answers.
             let room = WaitPolicy.writeLimit(marked: policy.marked)
             let left = max(MozcLink.limit(.brief), room > age ? room - age : 0)
             let deadline = min(end, start + min(limit, left))
-            return Patience(answer: protected ? policy.protected : policy.answer, deadline: deadline,
-                            cutShort: deadline < start + limit, full: full, typed: policy.typed,
+            return Patience(answer: protected ? policy.terms.protected : policy.terms.answer, deadline: deadline,
+                            cutShort: deadline < start + limit, full: full, typed: policy.terms.typed,
                             newSession: policy.newSession)
         }
 

@@ -40,7 +40,7 @@ extension Executor {
     }
 
     func within<T>(_ event: Event.Kind, age: UInt64 = 0, _ body: () -> T) -> T {
-        let policy = WaitPolicy(event, marked: core.phase.mark != nil)
+        let policy = WaitPolicy(event, marked: core.phase.mark != nil, held: core.holdsUnsent)
         return WaitPolicy.Budget.within(policy, from: host.converterTime(), at: host.now(), age: age) {
             let before = budget
             budget = $0
@@ -52,6 +52,10 @@ extension Executor {
     // A word that an earlier key left to be ended is read again right before
     // it is written, so that key never comes too late.
     func isLate(_ plan: WritePlan) -> Bool {
+        if isOutdated {
+            core.facts.late = true
+            return true
+        }
         if case .commit = plan.action, plan.recovery != nil { return false }
         guard budget?.isLate(at: host.now(), marked: core.phase.mark != nil) == true else { return false }
         core.facts.late = true
@@ -101,8 +105,11 @@ extension Core {
     // A write that would come after the application acted on the key itself
     // was not begun. With no mark the application types the key, or did (#478).
     // A mark is read again before the next key ends it, and the converter
-    // forgets it: the application may have written over it.
+    // forgets it: the application may have written over it. Letters held are
+    // kept, and written the next time.
     func lateWrite(_ frame: InputContext) -> Step {
+        if holdsUnsent, phase.isEditing { return scheduleUnsent(frame) }
+        dropUnsent()
         guard let mark = phase.mark else {
             if frame.key?.isLetter == true { frame.disposition = .passThrough }
             return discardSession(frame)

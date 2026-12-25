@@ -165,6 +165,8 @@ typedef NS_CLOSED_ENUM(int32_t, TitiqKeyFamily) {
 @interface TitiqMappedKey : NSObject
 - (instancetype)init NS_UNAVAILABLE;
 @property(nonatomic, readonly) TitiqKeyFamily family;
+// The Kana this key types with Kana input, or nil.
+@property(nonatomic, readonly, nullable) NSString *kana;
 @end
 
 @interface TitiqKeyContext : NSObject
@@ -217,6 +219,7 @@ typedef NS_CLOSED_ENUM(int32_t, TitiqPatience) {
 // The times of client/wait_limits.h.
 typedef NS_CLOSED_ENUM(int32_t, TitiqLimit) {
   TitiqLimitKey, TitiqLimitBrief, TitiqLimitEvent, TitiqLimitWrite, TitiqLimitMarkedWrite,
+  TitiqLimitStart, TitiqLimitHold,
 };
 
 // One instance per IMK controller. nil means no Client call was made.
@@ -224,6 +227,9 @@ typedef NS_CLOSED_ENUM(int32_t, TitiqLimit) {
 @property(nonatomic, readonly) BOOL liveConversion;
 @property(nonatomic, readonly) BOOL correctionContext;
 @property(nonatomic, readonly) BOOL yenAsBackslash;
+@property(nonatomic, readonly) BOOL kanaInput;
+// The punctuation that starts a conversion by itself, or "".
+@property(nonatomic, readonly) NSString *wordEnds;
 @property(nonatomic, readonly) uint32_t reconversionLength;
 @property(nonatomic, readonly) BOOL japaneseLayout;
 // In nanoseconds.
@@ -239,6 +245,13 @@ typedef NS_CLOSED_ENUM(int32_t, TitiqLimit) {
          typed:(BOOL)typed
     newSession:(BOOL)newSession NS_SWIFT_NAME(allow(_:until:cutShort:full:typed:newSession:));
 - (BOOL)prepare NS_SWIFT_NAME(prepare());
+// Whether the converter can be called now, as far as is known without asking
+// one that answered last.
+- (BOOL)connect NS_SWIFT_NAME(connect());
+// Whether one that does not answer may still do so.
+- (BOOL)mayAnswerLater NS_SWIFT_NAME(mayAnswerLater());
+// What was typed meanwhile is shown converted.
+- (void)heldEditShown NS_SWIFT_NAME(heldEditShown());
 // Without `bind` only the settings are read, and the field is not touched.
 - (BOOL)configureDeletion:(BOOL)deletion
              suppressLive:(BOOL)suppress
@@ -246,6 +259,8 @@ typedef NS_CLOSED_ENUM(int32_t, TitiqLimit) {
     NS_SWIFT_NAME(configure(deletion:suppressLive:bind:));
 - (nullable TitiqMappedKey *)mapEvent:(NSEvent *)event direct:(BOOL)direct
     NS_SWIFT_NAME(map(_:direct:));
+// The same key as the settings read since map it.
+- (TitiqMappedKey *)remap:(TitiqMappedKey *)key NS_SWIFT_NAME(remap(_:));
 - (nullable TitiqKeyReply *)key:(TitiqMappedKey *)key test:(BOOL)test mode:(TitiqInputMode)mode
                         context:(TitiqKeyContext *)context NS_SWIFT_NAME(key(_:test:mode:context:));
 - (nullable TitiqKeyReply *)action:(TitiqAction)action mode:(TitiqInputMode)mode

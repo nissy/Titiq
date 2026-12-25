@@ -58,7 +58,18 @@ final class MozcLink {
 
     private func settings(_ mode: InputMode) -> InputSettings {
         InputSettings(mode: mode, liveConversion: bridge.liveConversion,
-                      correctionContext: bridge.correctionContext, yenAsBackslash: bridge.yenAsBackslash)
+                      correctionContext: bridge.correctionContext, yenAsBackslash: bridge.yenAsBackslash,
+                      wordEnds: bridge.wordEnds)
+    }
+
+    func connect() -> Bool { bridge.connect() }
+    var mayAnswerLater: Bool { bridge.mayAnswerLater() }
+    func heldEditShown() { bridge.heldEditShown() }
+    func remap(_ key: TitiqMappedKey) -> TitiqMappedKey { bridge.remap(key) }
+
+    // What this key shows before it is converted.
+    func letters(_ key: TitiqMappedKey?, _ literal: String?) -> String? {
+        bridge.kanaInput && literal != nil ? key?.kana ?? literal : literal
     }
 
     // Map once per physical event. The synchronous executor carries this

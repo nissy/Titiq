@@ -69,6 +69,11 @@ extension CoreRig {
         ended?.readsSettings() ?? true ? preparedSettings : nil
     }
 
+    func connect() -> Bool { ended?.connect() ?? true }
+    var mayAnswerLater: Bool { ended?.mayAnswerLater ?? false }
+    func heldEditShown() { ended?.heldEdits += 1 }
+    func letters(_ key: FakeSession.Input?, _ literal: String?) -> String? { literal }
+    func remap(_ key: FakeSession.Input) -> FakeSession.Input { key }
     func setLayout(client: AnyObject) { layouts += 1 }
     func prepareConverter() -> Bool { true }
     func open(_ url: String, from client: AnyObject, current: () -> Bool) {}

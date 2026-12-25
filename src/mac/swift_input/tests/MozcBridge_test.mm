@@ -74,18 +74,22 @@ class SwiftMozcBridgeTest : public ::testing::Test {
   }
 
   // What the A key sends in hiragana: its kana with kana input, else nothing.
-  std::string KanaOfTheAKey() {
-    NSEvent *event = [NSEvent keyEventWithType:NSEventTypeKeyDown
-                                      location:NSZeroPoint
-                                 modifierFlags:0
-                                     timestamp:0
-                                  windowNumber:0
-                                       context:nil
-                                    characters:@"a"
-                   charactersIgnoringModifiers:@"a"
-                                     isARepeat:NO
-                                       keyCode:kVK_ANSI_A];
-    TitiqMappedKey *key = [bridge_ mapEvent:event direct:NO];
+  std::string KanaOfTheAKey() { return KanaSent([bridge_ mapEvent:AKey() direct:NO]); }
+
+  NSEvent *AKey() {
+    return [NSEvent keyEventWithType:NSEventTypeKeyDown
+                            location:NSZeroPoint
+                       modifierFlags:0
+                           timestamp:0
+                        windowNumber:0
+                             context:nil
+                          characters:@"a"
+         charactersIgnoringModifiers:@"a"
+                           isARepeat:NO
+                             keyCode:kVK_ANSI_A];
+  }
+
+  std::string KanaSent(TitiqMappedKey *key) {
     EXPECT_TRUE(key != nil);
     if (!key) return "";
     mozc::commands::KeyEvent sent;
@@ -162,6 +166,33 @@ TEST_F(SwiftMozcBridgeTest, KanaInputFollowsTheSetting) {
   EXPECT_EQ(KanaOfTheAKey(), "\xE3\x81\xA1");
   Configure(Config(), YES, NO);
   EXPECT_EQ(KanaOfTheAKey(), "");
+}
+
+// A key held before the settings were read is sent as they say (#478).
+TEST_F(SwiftMozcBridgeTest, AKeyIsMappedAgain) {
+  Config kana;
+  kana.set_preedit_method(Config::KANA);
+  Configure(Config(), YES, NO);
+  TitiqMappedKey *roman = [bridge_ mapEvent:AKey() direct:NO];
+  EXPECT_FALSE(bridge_.kanaInput);
+  Configure(kana, YES, NO);
+  EXPECT_TRUE(bridge_.kanaInput);
+  TitiqMappedKey *typed = [bridge_ remap:roman];
+  EXPECT_EQ(KanaSent(typed), "\xE3\x81\xA1");  // ち
+  Configure(Config(), YES, NO);
+  EXPECT_EQ(KanaSent([bridge_ remap:typed]), "");
+}
+
+TEST_F(SwiftMozcBridgeTest, ReadsWhatEndsAWord) {
+  EXPECT_EQ(bridge_.wordEnds.length, 0);
+  Config config;
+  config.set_auto_conversion_key(Config::AUTO_CONVERSION_KUTEN |
+                                 Config::AUTO_CONVERSION_QUESTION_MARK);
+  Configure(config, YES, NO);
+  EXPECT_EQ(bridge_.wordEnds.length, 0);
+  config.set_use_auto_conversion(true);
+  Configure(config, YES, NO);
+  EXPECT_TRUE([bridge_.wordEnds isEqualToString:@".。．?？"]);
 }
 
 TEST_F(SwiftMozcBridgeTest, FieldWithoutDeletionSaysSo) {

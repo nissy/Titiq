@@ -64,6 +64,11 @@ final class EndedConverter {
         allowed.append(patience)
     }
 
+    // Only a converter with a delay is one that letters are held for.
+    var mayAnswerLater: Bool { delay?.mayAnswerLater == true }
+    var heldEdits = 0
+    func connect() -> Bool { delay?.isMissing == true ? reaches() : true }
+
     func readsSettings() -> Bool {
         reads += 1
         return reaches()

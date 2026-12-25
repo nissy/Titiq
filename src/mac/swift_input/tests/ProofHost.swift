@@ -81,6 +81,11 @@ final class ProofHost: ExecutorHost {
     func converterTime() -> UInt64 { 0 }
     func readSettings(capabilities: FieldCapabilities, mode: InputMode) -> InputSettings? { rig.preparedSettings }
     func setLayout(client: AnyObject) {}
+    func connect() -> Bool { true }
+    var mayAnswerLater: Bool { false }
+    func heldEditShown() {}
+    func letters(_ key: FakeSession.Input?, _ literal: String?) -> String? { literal }
+    func remap(_ key: FakeSession.Input) -> FakeSession.Input { key }
     func prepareConverter() -> Bool { true }
 
     func convert(_ request: Request, key: FakeSession.Input?) -> Reply? {

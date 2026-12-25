@@ -46,6 +46,8 @@ struct Mark {
     var silentField = false
     enum WordStart: Equatable { case written, unseen, seen(Int) }
     var wordStart = WordStart.written
+    // It shows letters the converter has not had (Unsent.swift).
+    var unsent: HoldID?
     // A click, or a write not confirmed: the selection may be the user's own.
     var questioned = false
 

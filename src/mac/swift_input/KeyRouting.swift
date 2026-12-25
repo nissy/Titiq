@@ -199,13 +199,17 @@ extension Core {
         return apply(reply, frame)
     }
 
+    // While a mode is owed the converter's own is not the user's.
+    private func takeMode(of reply: Reply) {
+        guard modes.owed == nil, let confirmed = reply.currentMode else { return }
+        mode = confirmed
+        returnMode = reply.status?.activated == false ? nil : reply.status?.comebackMode
+    }
+
     func apply(_ reply: Reply, _ frame: InputContext) -> Step {
+        if reply.unsent == .waiting { return schedule(frame) }
         let action = ReplyWrites(reply, replacing: phase.mark != nil && facts.typingTarget == nil)
-        // While a mode is owed the converter's own is not the user's.
-        if modes.owed == nil, let confirmed = reply.currentMode {
-            mode = confirmed
-            returnMode = reply.status?.activated == false ? nil : reply.status?.comebackMode
-        }
+        takeMode(of: reply)
         if let mark = heldMark, let step = applyHeld(action, mark, reply, frame) { return step }
         switch action {
         case .unresolved:

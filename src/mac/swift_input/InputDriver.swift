@@ -187,6 +187,11 @@ extension InputDriver: ExecutorHost {
     func readSettings(capabilities: FieldCapabilities, mode: InputMode) -> InputSettings? {
         link.readSettings(capabilities: capabilities, mode: mode)
     }
+    func connect() -> Bool { link.connect() }
+    var mayAnswerLater: Bool { link.mayAnswerLater }
+    func heldEditShown() { link.heldEditShown() }
+    func letters(_ key: TitiqMappedKey?, _ literal: String?) -> String? { link.letters(key, literal) }
+    func remap(_ key: TitiqMappedKey) -> TitiqMappedKey { link.remap(key) }
     func setLayout(client: AnyObject) { link.setLayout(client: client) }
     func prepareConverter() -> Bool { link.prepare() }
     func convert(_ request: Request, key: TitiqMappedKey?) -> Reply? { link.send(request, event: key) }

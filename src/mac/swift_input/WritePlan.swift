@@ -91,7 +91,7 @@ extension Core {
             mark.metProtection = mark.metProtection || old.metProtection
         }
         if facts.privacy == .protected { mark.allowUnplaced() }
-        return mark
+        return offerUnsent(mark)
     }
 
     func beginSplit(_ first: String, _ rest: String, _ selection: MarkedRange,

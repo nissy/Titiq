@@ -6,6 +6,8 @@ struct InputSettings: Sendable {
     let liveConversion: Bool
     let correctionContext: Bool
     let yenAsBackslash: Bool
+    // The punctuation that converts the word it ends, as it is typed.
+    var wordEnds = ""
 }
 
 struct FieldCapabilities: OptionSet, Sendable {

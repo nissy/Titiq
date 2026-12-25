@@ -46,6 +46,18 @@ NSString *DecodeText(const std::string &text) {
                                encoding:NSUTF8StringEncoding];
 }
 
+NSString *WordEnds(const mozc::config::Config &config) {
+  using mozc::config::Config;
+  NSMutableString *ends = [NSMutableString string];
+  if (!config.use_auto_conversion()) return ends;
+  const uint32_t keys = config.auto_conversion_key();
+  if (keys & Config::AUTO_CONVERSION_KUTEN) [ends appendString:@".。．"];
+  if (keys & Config::AUTO_CONVERSION_TOUTEN) [ends appendString:@",、，"];
+  if (keys & Config::AUTO_CONVERSION_QUESTION_MARK) [ends appendString:@"?？"];
+  if (keys & Config::AUTO_CONVERSION_EXCLAMATION_MARK) [ends appendString:@"!！"];
+  return ends;
+}
+
 // Preserve the renderer's native page data, including row annotations,
 // shortcuts and nested pages. Commits and callbacks never enter this copy.
 NSData *DisplayData(const Output &output) {
@@ -287,9 +299,15 @@ std::optional<TitiqTool> Tool(Output::ToolMode mode) {
 }
 
 - (instancetype)initWithKey:(const KeyEvent &)key family:(TitiqKeyFamily)family {
+  return [self initWithKey:key kana:nil family:family];
+}
+
+- (instancetype)initWithKey:(const KeyEvent &)key kana:(NSString *)kana
+                     family:(TitiqKeyFamily)family {
   self = [super init];
   if (!self) return nil;
   key_ = key;
+  _kana = [kana copy];
   _family = family;
   return self;
 }
@@ -346,6 +364,7 @@ std::optional<TitiqTool> Tool(Output::ToolMode mode) {
   self = [super init];
   if (!self) return nil;
   client_ = mozc::client::ClientFactory::NewClient();
+  _wordEnds = @"";
   if (client_) client_->SetProtectionProbe([] { return IsSecureEventInputEnabled() != 0; });
   keyCodeMap_ = [[KeyCodeMap alloc] init];
   return self;
@@ -359,6 +378,8 @@ std::optional<TitiqTool> Tool(Output::ToolMode mode) {
       case TitiqLimitEvent: return mozc::client::kEventWait;
       case TitiqLimitWrite: return mozc::client::kWriteStart;
       case TitiqLimitMarkedWrite: return mozc::client::kMarkedWriteStart;
+      case TitiqLimitStart: return mozc::client::kStartWait;
+      case TitiqLimitHold: return mozc::client::kHoldInterval;
     }
   };
   return absl::ToInt64Nanoseconds(time());
@@ -405,6 +426,18 @@ std::optional<TitiqTool> Tool(Output::ToolMode mode) {
   return YES;
 }
 
+- (BOOL)connect {
+  return client_ && client_->EnsureConnection();
+}
+
+- (BOOL)mayAnswerLater {
+  return client_ && client_->MayAnswerLater();
+}
+
+- (void)heldEditShown {
+  if (client_) client_->HeldEditShown();
+}
+
 - (BOOL)configureDeletion:(BOOL)deletion suppressLive:(BOOL)suppress
                      bind:(BOOL (NS_NOESCAPE ^)(BOOL japaneseLayout))bind {
   using mozc::commands::Capability;
@@ -426,6 +459,8 @@ std::optional<TitiqTool> Tool(Output::ToolMode mode) {
   _liveConversion = config.use_live_conversion() && !suppress;
   _correctionContext = config.use_zenz_live_correction();
   _japaneseLayout = config.use_japanese_layout();
+  _kanaInput = config.preedit_method() == Config::KANA;
+  _wordEnds = WordEnds(config);
   _yenAsBackslash = config.yen_sign_character() == Config::BACKSLASH;
   _reconversionLength = mozc::session::GetZenzPrecedingTextRequestLength(
       config, Context::NORMAL, /*may_snapshot_client_context=*/true);
@@ -455,7 +490,29 @@ std::optional<TitiqTool> Tool(Output::ToolMode mode) {
       return nil;
     }
   }
-  return [[TitiqMappedKey alloc] initWithKey:key family:family];
+  return [[TitiqMappedKey alloc] initWithKey:key kana:[self kanaFor:event key:key] family:family];
+}
+
+- (NSString *)kanaFor:(NSEvent *)event key:(const KeyEvent &)key {
+  if (event.type != NSEventTypeKeyDown || key.has_special_key()) return nil;
+  if (key.has_key_string()) return @(key.key_string().c_str());
+  const auto method = keyCodeMap_.inputMode;
+  KeyEvent kana;
+  keyCodeMap_.inputMode = KANA;
+  const bool mapped = [keyCodeMap_ getMozcKeyCodeFromKeyEvent:event toMozcKeyEvent:&kana];
+  keyCodeMap_.inputMode = method;
+  return mapped && kana.has_key_string() ? @(kana.key_string().c_str()) : nil;
+}
+
+- (TitiqMappedKey *)remap:(TitiqMappedKey *)mapped {
+  KeyEvent key = [mapped nativeKey];
+  if (!mapped.kana) return mapped;
+  if (_kanaInput) {
+    key.set_key_string(mapped.kana.UTF8String);
+  } else {
+    key.clear_key_string();
+  }
+  return [[TitiqMappedKey alloc] initWithKey:key kana:mapped.kana family:mapped.family];
 }
 
 // All SDK observations precede this last check. A change in either direction

@@ -31,9 +31,6 @@ inline constexpr absl::Duration kWriteStart = absl::Milliseconds(2500);
 inline constexpr absl::Duration kStartWait = absl::Seconds(30);
 // How often held letters are tried.
 inline constexpr absl::Duration kHoldInterval = absl::Milliseconds(250);
-// Where a field answers no text for a mark, how long after the last key it is
-// still replaced without another one.
-inline constexpr absl::Duration kUnreadHold = absl::Seconds(3);
 // To see whether a converter that did not answer does again.
 inline constexpr absl::Duration kLookWait = absl::Milliseconds(200);
 // A look without a wait: one that is ready answers well within this.

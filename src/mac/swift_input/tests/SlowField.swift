@@ -20,6 +20,7 @@ final class ConverterDelay {
     private var trouble = Trouble.none
     private var readyAt: UInt64?
     private var waited = false
+    private var since: UInt64 = 0
     // Ends by itself after this many answers.
     var dies: Int?
     private(set) var asks = 0
@@ -30,6 +31,7 @@ final class ConverterDelay {
 
     func set(_ trouble: Trouble) {
         self.trouble = trouble
+        since = rig.clock
         waited = false
         readyAt = if case .silent(let until) = trouble { until } else { nil }
     }
@@ -40,6 +42,14 @@ final class ConverterDelay {
         trouble = .none
         return true
     }
+
+    // A client knows of a silent one only once it waited for it.
+    var isMissing: Bool {
+        guard !isBack else { return false }
+        if case .silent = trouble { return waited }
+        return true
+    }
+    var mayAnswerLater: Bool { isBack || rig.clock - since < 30 * second }
 
     // Waits as the client does: once for one trouble, and not at all for what
     // only asks. Nil when it needs no time.
@@ -203,6 +213,19 @@ final class SlowField {
             try rig.fireTimer()
         }
         rig.clock = max(rig.clock, end)
+    }
+
+    // The converter answers again meanwhile. Chrome does not answer the text of
+    // a mark, so there it takes a letter: what that adds is returned.
+    func comesBack(_ seconds: Double) throws -> String {
+        rig.clearLog()
+        try wait(seconds)
+        guard app == .chrome else { return "" }
+        #expect(rig.writes.isEmpty, "\(text)")
+        try type("h")
+        pass(2)
+        try type("a")
+        return "は"
     }
 
     func submit() throws { try rig.notify(.submit(rig.owner)) }

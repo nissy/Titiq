@@ -81,6 +81,7 @@ extension Mark {
 
 extension Core {
     func interruptContinuation(_ mark: Mark, _ frame: InputContext) -> Step {
+        dropUnsent()
         var interrupted = mark
         interrupted.continuity = .interrupted
         recover(interrupted)
@@ -90,6 +91,7 @@ extension Core {
     func failedWrite(_ plan: WritePlan, _ outcome: WriteOutcome, _ frame: InputContext) -> Step {
         if facts.followingFrom != nil { return stopFollowing(frame) }
         if facts.late { return lateWrite(frame) }
+        dropUnsent()
         if let mark = phase.mark {
             // An implicit replacement was refused. Do not let the next
             // recovery commit the range which just displaced this one.

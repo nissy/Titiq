@@ -105,6 +105,8 @@ INPUT_DRIVER_SRCS = [
     "EditProof.swift",
     "Executor.swift",
     "FollowingInput.swift",
+    "Hold.swift",
+    "HoldAnswers.swift",
     "HostAdapter.swift",
     "HostContext.swift",
     "InputDriver.swift",
@@ -146,6 +148,7 @@ INPUT_DRIVER_SRCS = [
     "TextRead.swift",
     "Undo.swift",
     "UnnamedSplit.swift",
+    "Unsent.swift",
     "WaitPolicy.swift",
     "WritePlan.swift",
 ]

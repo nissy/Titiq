@@ -9,6 +9,7 @@
 // checks as anywhere, but with nothing asked of the converter.
 extension Core {
     func route(_ frame: InputContext) -> Step {
+        if holdsUnsent { return routeUnsent(frame) }
         if settingsUnread { return routeUnread(frame) }
         return owesReset ? payReset(frame) : routeTrigger(frame)
     }
@@ -87,7 +88,10 @@ extension Core {
     // without one.
     func routeUnread(_ frame: InputContext) -> Step {
         guard frame.key != nil else { return finish(frame) }
-        guard var mark = phase.mark else { return delegate(frame) }
+        guard var mark = phase.mark else {
+            // Executor holds the letter, or answers that nothing was sent.
+            return frame.key?.isLetter == true && showsUnsent ? send(.key, frame) : delegate(frame)
+        }
         mark.anchored = true
         recover(mark)
         return discardSession(frame, then: .resume)
@@ -95,7 +99,8 @@ extension Core {
 
     // What the field shows leaves nothing to end there. Nil goes on.
     func leaveUnread(_ reported: ObservedRange, _ frame: InputContext) -> Step? {
-        guard settingsUnread, frame.key != nil, let mark = phase.mark, !EditProof.noMark(reported) else { return nil }
+        guard settingsUnread, !holdsUnsent, frame.key != nil, let mark = phase.mark, !EditProof.noMark(reported)
+        else { return nil }
         // As in Office, or where the report is hidden: whether the word is
         // still marked cannot be told.
         guard capabilities.contains(.selectedRange), case .value(let shown) = reported else {
@@ -132,6 +137,8 @@ extension Core {
     // The converter still has what an unread field ended, and would go on
     // from it: that is dropped before anything else is asked.
     func payReset(_ frame: InputContext) -> Step {
+        // An application that asks for the word gets it as it is shown.
+        if case .submit = frame.trigger, phase.mark != nil { return restoreFailed(frame) }
         if var mark = phase.mark {
             mark.anchored = true
             recover(mark)

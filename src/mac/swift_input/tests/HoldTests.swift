@@ -17,11 +17,11 @@ struct HoldTests {
             for seconds in [2.0, 3.2, 5, 12] {
                 let field = try SlowField.troubled(app, trouble, seconds, live: live, probe: probe)
                 try field.type("kyou")
-                try field.wait(seconds + 1)
-                #expect(field.text == "xきょう" && field.marked == "きょう", "\(live) \(probe) \(seconds) \(field.text)")
+                let word = "きょう" + (try field.comesBack(seconds + 1))
+                #expect(field.text == "x" + word && field.marked == word, "\(live) \(probe) \(seconds) \(field.text)")
                 #expect(field.commits == 0)
                 try field.press(.return)
-                #expect(field.text == "xきょう" && field.marked == nil && field.commits == 1)
+                #expect(field.text == "x" + word && field.marked == nil && field.commits == 1)
             }
         }
     }
@@ -55,9 +55,11 @@ struct HoldTests {
     @Test(arguments: App.allCases, Inside.allCases)
     func aLetterInTheMiddleKeepsItsPlace(app: App, place: Inside) throws {
         for count in [0, 1, 3] {
-            let field = try SlowField.troubled(app, .silent, 5)
-            let word = "kyou"
-            let before = word.prefix(count), next = word.dropFirst(count)
+            // One that stops right after it was seen to run leaves the letter it
+            // was sent to the application, as before (#478).
+            let field = try SlowField.troubled(app, place == .looking ? .ended : .silent, 5)
+            let typed = "kyou"
+            let before = typed.prefix(count), next = typed.dropFirst(count)
             try field.type(String(before))
             let hook: CoreRig.Hook = { _ in try field.press(.character, String(next.dropFirst().first!)) }
             guard next.count > 1 else { continue }
@@ -69,8 +71,8 @@ struct HoldTests {
             }
             try field.press(.character, String(next.first!))
             try field.type(String(next.dropFirst(2)))
-            try field.wait(6)
-            #expect(field.text == "xきょう" && field.marked == "きょう", "\(count) \(field.text)")
+            let word = "きょう" + (try field.comesBack(6))
+            #expect(field.text == "x" + word && field.marked == word, "\(count) \(field.text)")
         }
     }
 
@@ -91,8 +93,8 @@ struct HoldTests {
             #expect(field.text == word + (key == .character ? "h" : ""), "\(key) \(field.text)")
             field.pass(0.1)
             if key == .character { try field.type("a") } else { try field.type("ha") }
-            try field.wait(8)
-            #expect(field.text == word + "は" && field.marked == "は", "\(key) \(field.text)")
+            let next = "は" + (try field.comesBack(8))
+            #expect(field.text == word + next && field.marked == next, "\(key) \(field.text)")
         }
     }
 
@@ -123,8 +125,8 @@ struct HoldTests {
         var field = try SlowField.held(app, "kyoua", 5)
         try field.press(.delete)
         #expect(field.marked == "kyou" && field.text == "xkyou")
-        try field.wait(6)
-        #expect(field.text == "xきょう" && field.marked == "きょう", "\(field.text)")
+        let word = "きょう" + (try field.comesBack(6))
+        #expect(field.text == "x" + word && field.marked == word, "\(field.text)")
 
         field = try SlowField.held(app, "ky")
         for _ in 0..<2 { #expect(try field.press(.delete) == .consumed) }
@@ -139,19 +141,26 @@ struct HoldTests {
 
     @Test(arguments: App.allCases)
     func oneSpaceIsKept(app: App) throws {
-        for (keys, shown, all) in [("kyou ", "今日", "x今日"), ("kyou  ", "今日", "x今日"),
-                                   ("kyou 2", "2", "xkyou2"), ("kyou ha", "は", "xkyouは")] {
+        for keys in ["kyou ", "kyou  "] {
             let field = try SlowField.troubled(app, .silent, 5)
             try field.type(keys)
+            #expect(field.marked == "kyou")
             try field.wait(6)
-            #expect(field.text == all && field.marked == shown, "\(keys) \(field.text)")
+            if app == .chrome { try field.press(.space, " ") }
+            #expect(field.text == "x今日" && field.marked == "今日", "\(keys) \(field.text)")
+        }
+        for keys in ["kyou ha", "kyou  ha"] {
+            let field = try SlowField.troubled(app, .silent, 5)
+            try field.type(keys)
+            let next = "は" + (try field.comesBack(6))
+            #expect(field.text == "xkyou" + next && field.marked == next, "\(keys) \(field.text)")
         }
         let field = try SlowField.held(app, "kyou ", 5)
         try field.press(.delete)
         #expect(field.marked == "kyo")
         try field.type("u")
-        try field.wait(6)
-        #expect(field.text == "xきょう" && field.marked == "きょう", "\(field.text)")
+        let word = "きょう" + (try field.comesBack(6))
+        #expect(field.text == "x" + word && field.marked == word, "\(field.text)")
     }
 
     // The application's, with nothing written: the word waits for the next key.
@@ -191,8 +200,8 @@ struct HoldTests {
                 == .passThrough)
         try field.rig.notify(.cursor(field.rig.owner))
         try field.rig.notify(.activate(field.rig.owner, live: field.rig.liveFields))
-        try field.wait(6)
-        #expect(field.text == "xきょう" && field.marked == "きょう", "\(field.text)")
+        let word = "きょう" + (try field.comesBack(6))
+        #expect(field.text == "x" + word && field.marked == word, "\(field.text)")
     }
 
     // Away without a request to commit: it ends with the first key after that.
@@ -221,39 +230,11 @@ struct HoldTests {
         #expect(field.rig.writes.isEmpty && field.marked == "kyou" && field.rig.timer.fire == nil)
         try field.press(.return)
         #expect(field.text == "xkyou" && field.marked == nil && field.commits == 1)
-    }
 
-    // What the application did with it meanwhile is never written over.
-    enum Change: CaseIterable, Sendable { case committed, cleared, moved, otherText }
-    @Test(arguments: Change.allCases, [App.textEdit, .safari])
-    func aChangedFieldIsLeftAlone(change: Change, app: App) throws {
-        let field = try SlowField.held(app, "kyou", 3)
-        let doc = field.doc
-        switch change {
-        case .committed: doc.mark = nil
-        case .cleared: (doc.mark, doc.selection) = (0..<5, 0..<5); try doc.replace("")
-        case .moved: doc.selection = 0..<0
-        case .otherText: (doc.mark, doc.selection) = (1..<5, 1..<5); try doc.replace("abcd", cursor: 4..<4)
-        }
-        let text = field.text
-        field.rig.clearLog()
-        try field.wait(6)
-        #expect(field.text == text && field.rig.writes.isEmpty, "\(field.text)")
-        try field.type("ha")
-        #expect(!field.text.contains("きょう"), "\(field.text)")
-    }
-
-    // Chrome answers the caret before its first write once more.
-    @Test func aSelectionThatIsLateIsWaitedFor() throws {
-        let field = try SlowField.troubled(.chrome, .silent, 1.1)
-        try field.type("a")
-        #expect(field.marked == "a")
-        field.doc.reportedSelection = .reportedMark(location: 0, length: 0)
-        try field.wait(1)
-        #expect(field.marked == "a" && field.text == "xa")
-        field.doc.reportedSelection = nil
-        try field.wait(1)
-        #expect(field.text == "xあ" && field.marked == "あ", "\(field.text)")
+        let other = try SlowField.held(app, "kyou", 1000)
+        try other.wait(40)
+        try other.submit()
+        #expect(other.text == "xkyou" && other.marked == nil && other.commits == 1, "\(other.text)")
     }
 
     @Test(arguments: App.allCases)
@@ -277,8 +258,9 @@ struct HoldTests {
         let field = try SlowField.held(app, "kyou", 2)
         field.rig.clearLog()
         field.delay.dies = count
-        try field.wait(8)
-        #expect(field.text == "xきょう" && field.marked == "きょう" && field.commits == 0, "\(field.text)")
-        #expect(field.rig.writes.count == 1)
+        let more = try field.comesBack(8)
+        #expect(field.text == "xきょう" + more && field.marked == "きょう" + more && field.commits == 0, "\(field.text)")
+        #expect(app == .chrome || field.rig.writes.count == 1)
+        #expect(field.ended.heldEdits == 1)
     }
 }

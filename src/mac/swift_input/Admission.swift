@@ -59,8 +59,9 @@ extension Core.Reduction {
         case .click: return true
         case .key(.kana), .key(.eisu), .mode: return true
         case .key(.unmapped): return false
-        case .key: return core.phase.mark != nil
-        case .modifier, .submit, .cursor, .reedit, .toolResult, .registerWord: return false
+        case .key: return core.phase.mark != nil || core.holdsUnsent
+        case .submit: return core.holdsUnsent
+        case .modifier, .cursor, .reedit, .toolResult, .registerWord: return false
         }
     }
 
