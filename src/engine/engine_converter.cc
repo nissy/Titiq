@@ -2741,6 +2741,19 @@ bool IsRetryWord(const converter::Candidate& candidate) {
            converter::RankingConstraint::NO_TOP);
 }
 
+// Whether the end of the word shown is missing: the name 続 (つづく) for the
+// verb 続く. Both have the same reading, but a letter of the text is lost.
+bool IsCutShort(const converter::Candidate& candidate,
+                absl::string_view shown) {
+  absl::string_view word = candidate.value;
+  const absl::string_view particle = candidate.functional_value();
+  if (absl::EndsWith(word, particle) && absl::EndsWith(shown, particle)) {
+    word.remove_suffix(particle.size());
+    shown.remove_suffix(particle.size());
+  }
+  return word.size() < shown.size() && absl::StartsWith(shown, word);
+}
+
 // The list a user looks through; words further down are not proposed.
 constexpr size_t kMaxRetryCandidates = 24;
 
@@ -2797,6 +2810,7 @@ std::vector<RetrySegment> EngineConverter::GetRetrySegments() const {
           (span == retry.span ? reading : key)) {
         continue;
       }
+      if (span == retry.span && IsCutShort(candidate, shown.value)) continue;
       retry.alternatives.push_back({candidate.value, candidate.cost, span});
     }
   }

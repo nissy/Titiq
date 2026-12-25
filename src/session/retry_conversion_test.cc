@@ -37,6 +37,11 @@ std::vector<std::string> Texts(const std::vector<RetrySegment>& segments,
 
 using List = std::vector<std::string>;
 
+Tokens Check(std::vector<zenz::ZenzTokenInfo> tokens) {
+  tokens.push_back({"", -0.1f, {}});
+  return tokens;
+}
+
 TEST(RetryConversionTest, DictionaryOrderWithoutZenz) {
   EXPECT_EQ(Texts({Word("きかい", "機会",
                         {{"機会", 1000}, {"機械", 1100}, {"奇怪", 2500}})}),
@@ -62,29 +67,16 @@ TEST(RetryConversionTest, OnlyOtherWordsAreProposed) {
   EXPECT_TRUE(Texts({Word("こーひー", "コーヒー", {{"ｺｰﾋｰ", 1000}})}).empty());
 }
 
-// 事 and こと: another way to write the word. Not コト.
-TEST(RetryConversionTest, HiraganaIsAnotherWord) {
+// The reading in hiragana or katakana, a word or the whole text.
+TEST(RetryConversionTest, TheReadingIsNotProposed) {
   EXPECT_EQ(
-      Texts({Word("まなぶ", "学ぶ"),
-             Word("ことが", "事が", {{"コトが", 1000}, {"ことが", 1000}})}),
-      (List{"学ぶことが"}));
-  EXPECT_EQ(Texts({Word("みて", "見て"),
-                   Word("ください", "下さい",
-                        {{"クダサイ", 1000}, {"ください", 1000}})}),
-            (List{"見てください"}));
-  EXPECT_TRUE(
-      Texts({Word("みる", "見る"), Word("こと", "コト", {{"こと", 1000}})})
-          .empty());
-}
-
-// The whole text in hiragana looks like the reading that Esc shows.
-TEST(RetryConversionTest, TheReadingItselfIsNotProposed) {
-  EXPECT_EQ(Texts({Word("きかい", "機会", {{"きかい", 1000}, {"機械", 1200}})}),
-            (List{"機械"}));
-  EXPECT_TRUE(
-      Texts({Word("する", "する"), Word("ことが", "事が", {{"ことが", 1000}}),
-             Word("ある", "ある")})
-          .empty());
+      Texts({Word("かいぎの", "会議の", {{"かいぎの", 1000}}),
+             Word("しちょうを", "視聴を",
+                  {{"しちょうを", 1000}, {"市長を", 1500}}),
+             Word("おくる", "送る", {{"おくる", 1000}, {"オクル", 1000}})}),
+      (List{"会議の市長を送る"}));
+  EXPECT_TRUE(Texts({Word("こと", "事", {{"こと", 1000}})}).empty());
+  EXPECT_TRUE(Texts({Word("こと", "コト", {{"こと", 1000}})}).empty());
 }
 
 // The reading decides, not the look of the word shown.
@@ -185,6 +177,19 @@ TEST(RetryConversionTest, FarWorseWordsAreLeftOut) {
   // 500 is a factor of e: 6.0 below the best is the limit.
   EXPECT_EQ(Texts({Word("き", "木", {{"気", 1000}, {"機", 9000}})}),
             (List{"気"}));
+  // Not by how far from the word shown, but from the best other word.
+  EXPECT_EQ(Texts({Word("き", "木", {{"気", 6000}, {"機", 8900}})}),
+            (List{"気", "機"}));
+  // However far, and in another segment.
+  EXPECT_EQ(Texts({Word("しちょうを", "視聴を", {{"市長を", 5500}}),
+                   Word("おくる", "送る", {{"贈る", 6500}, {"お佝僂", 9000}})}),
+            (List{"市長を送る", "視聴を贈る"}));
+  // Zenz lists the お of おくる, not お佝僂.
+  const Tokens tokens =
+      Check({{"送", -0.5f, {{"お", -1.5f}, {"贈", -2.0f}}}, {"る", 0.0f, {}}});
+  EXPECT_EQ(Texts({Word("おくる", "送る", {{"贈る", 1600}, {"お佝僂", 9700}})},
+                  &tokens),
+            (List{"贈る"}));
 }
 
 // More than one round shows: a text the converter cannot make gives its place
@@ -198,11 +203,6 @@ TEST(RetryConversionTest, EveryTextOnceInOrder) {
   const List texts = Texts({Word("き", "気", words)});
   EXPECT_GT(texts.size(), kMaxRetryTexts);
   EXPECT_EQ(texts, (List{"亜", "以", "宇", "江", "尾", "加", "木", "九"}));
-}
-
-Tokens Check(std::vector<zenz::ZenzTokenInfo> tokens) {
-  tokens.push_back({"", -0.1f, {}});
-  return tokens;
 }
 
 TEST(RetryConversionTest, ZenzOrdersTheWords) {

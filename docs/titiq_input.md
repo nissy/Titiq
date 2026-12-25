@@ -237,13 +237,20 @@ marked Proposed are details that wait for the same confirmation.
   (`RetryConversionTest.AMarkOrLettersForAReadingAreReplaced`). 一 is another
   word only for 1 alone: 一に is not shown for 1に, nor 一人 for 1人. A reading
   of only ー or ・ is a mark, not kana.
-- **Hiragana.** Proposed · A word in hiragana is a text of its own: こと for
-  事, ください for 下さい. In katakana it is not
-  (`RetryConversionTest.HiraganaIsAnotherWord`). A text that is the whole
-  reading is not proposed, as it looks like the reading after Esc
-  (`RetryConversionTest.TheReadingItselfIsNotProposed`). The exception is the
-  text before a correction: where Zenz made ください 下さい, ください comes
-  first.
+- **The reading in kana.** Keep · Neither the hiragana nor the katakana of the
+  reading is a text (`RetryConversionTest.TheReadingIsNotProposed`): in real
+  sentences it took the place of the words wanted (おくる before 市長). The
+  exception is the text before a correction: where Zenz made ください 下さい,
+  ください comes first.
+- **Far or cut words.** Keep · A word more than 6.0 nats less likely than the
+  best other text, by the dictionary's costs (500 to a nat), is left out,
+  whatever the correction found: it knows only the first token of a word, and
+  the お of おくる is that of お佝僂, too
+  (`RetryConversionTest.FarWorseWordsAreLeftOut`). A word that lacks the end of
+  the one shown is never a text: the name 続 for 続く
+  (`EngineConverterTest.RetrySegmentsLeaveOutAWordCutShort`). Proposed · A
+  word likelier than the one shown counts as equal to it, so that it does not
+  shut out the words of other segments.
 - **How the texts are made.** Proposed · Only the first 24 candidates of a word
   are looked at. The probabilities of up to six texts the correction checked
   are kept while the reading is the same (`ZenzAnswersEndWithTheInput`). In E
@@ -275,8 +282,11 @@ the mark does not match (`KeysSentAgain`, Session's side only). By the code of
 the client the [recovery](titiq_swift_input.md#失敗と復旧) then ends in its
 failure path instead of committing another text; this has not been tested end
 to end.
-A text of one word cannot be turned into its hiragana with the key (下さい to
-ください, 事 to こと, also as a selection). The candidate list has it.
+A word cannot be turned into its hiragana with the key (下さい to ください, 事
+to こと), nor into one written with less at its end (話し to 話). The candidate
+list has them. Where no other word is near the best, words far from the one
+shown can still come (回社 for 会社, 都築 for 続く), and other spellings of the same word (変る,
+云う) take places of the six.
 A user who had removed Ctrl+T from a custom keymap before this version gets it
 once.
 

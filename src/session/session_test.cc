@@ -33849,15 +33849,27 @@ TEST_F(RetryKeyTest, WordsChosenStayInTheTextBeforeTheFix) {
   }
 }
 
-// One word in hiragana looks like its reading (Esc); in a sentence it does not.
-TEST_F(RetryKeyTest, TheReadingAsAWholeIsNotShown) {
+// What a real sentence showed (#541): the reading, a prefix with a rare noun,
+// a rare spelling, a name that lacks the end of the verb.
+TEST_F(RetryKeyTest, NoReadingAndNoFarWordInASentence) {
   for (const bool live : {false, true}) {
-    for (const bool zenz : {false, true}) {
-      Open(live, zenz);
-      Type("kikai");
+    for (const auto& [keys, wrong] :
+         std::vector<std::pair<const char*, std::vector<const char*>>>{
+             {"kaiginosityouwookuru", {"おくる", "しちょう", "かいぎ", "佝僂"}},
+             {"atarasiikikaiwosagasu", {"さがす", "あたらしいきかい"}},
+             {"isiwotutaeru", {"いしを", "い死"}},
+             {"atuihigatuduku", {"つづく", "あつい", "日が続\n"}}}) {
+      SCOPED_TRACE(absl::StrCat(keys, live));
+      Open(live, /*zenz=*/false);
+      Type(keys);
       if (!live) Press("Space");
-      for (const std::string& other : Round(Shown())) {
-        EXPECT_NE(other, "きかい");
+      const std::vector<std::string> texts = Round(Shown());
+      ASSERT_FALSE(texts.empty());
+      for (const std::string& other : texts) {
+        for (const char* part : wrong) {
+          EXPECT_FALSE(absl::StrContains(absl::StrCat(other, "\n"), part))
+              << other;
+        }
       }
     }
   }

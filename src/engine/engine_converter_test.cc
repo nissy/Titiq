@@ -7594,5 +7594,41 @@ TEST_F(EngineConverterTest, ConvertKeepingEditsKeepsTheLengthUnderARetry) {
   EXPECT_EQ(shown[0].value, "気化");
 }
 
+// A word that lacks the end of the one shown, with a particle or without. One
+// written with fewer kana inside is another spelling.
+TEST_F(EngineConverterTest, RetrySegmentsLeaveOutAWordCutShort) {
+  for (const std::string& particle : {std::string(), std::string("が")}) {
+    auto mock_converter = std::make_shared<MockConverter>();
+    EngineConverter converter(mock_converter, request_, config_);
+    Segments segments;
+    AddSegmentWithSingleCandidate(&segments, "つづく" + particle,
+                                  "続く" + particle);
+    AddSegmentWithSingleCandidate(&segments, "かわる" + particle,
+                                  "変わる" + particle);
+    for (const auto& [i, key, value] : {std::tuple{0, "つづく", "続"},
+                                        {0, "つづく", "都築"},
+                                        {1, "かわる", "変る"}}) {
+      converter::Candidate* const candidate =
+          segments.mutable_conversion_segment(i)->add_candidate();
+      candidate->content_key = key;
+      candidate->content_value = value;
+      candidate->key = key + particle;
+      candidate->value = value + particle;
+    }
+    EXPECT_CALL(*mock_converter, StartConversion(_, _))
+        .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+    composer_->Reset();
+    composer_->InsertCharacterPreedit("つづく" + particle + "かわる" +
+                                      particle);
+    ASSERT_TRUE(converter.Convert(*composer_, Context::default_instance()));
+    const std::vector<RetrySegment> shown = converter.GetRetrySegments();
+    ASSERT_EQ(shown.size(), 2);
+    ASSERT_EQ(shown[0].alternatives.size(), 2);
+    EXPECT_EQ(shown[0].alternatives[1].value, "都築" + particle);
+    ASSERT_EQ(shown[1].alternatives.size(), 2);
+    EXPECT_EQ(shown[1].alternatives[1].value, "変る" + particle);
+  }
+}
+
 }  // namespace engine
 }  // namespace mozc

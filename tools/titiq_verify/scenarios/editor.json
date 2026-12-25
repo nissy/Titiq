@@ -2899,7 +2899,7 @@
       {"wait_zenz": 15},
       {"check": {"zenz_settled": true, "marked": "会議の視聴を送る"}, "label": "会議の視聴を送る"},
       {"key": "Ctrl+t"},
-      {"check": {"marked": "会議の市長を送る"}, "label": "会議の市長を送る"},
+      {"check": {"never_marked": "会議の視聴をおくる"}, "label": "another word, not the reading"},
       {"key": "Escape", "repeat": 4}
     ]
   }

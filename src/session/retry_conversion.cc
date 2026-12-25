@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <optional>
 #include <set>
 #include <string>
@@ -136,9 +137,8 @@ bool IsAnotherWord(absl::string_view key, absl::string_view shown,
   if (!HasJapanese(value) || !(HasJapanese(shown) || HasJapanese(key))) {
     return false;
   }
-  // The reading only turned to katakana. In hiragana it is another way to
-  // write the word (事 and こと).
-  if (normalized == Normalize(key) && value != key) return false;
+  // The reading itself, in either kana: the list has it.
+  if (normalized == Normalize(key)) return false;
   // Another style of the number, but 一 is a word where いち gave 1.
   const auto number = WithoutNumberStyle(normalized);
   return !number || !HasJapanese(shown) ||
@@ -220,6 +220,9 @@ bool IsCheckOf(const Tokens& tokens, absl::string_view text) {
 struct Edit {
   RetryReplacement change;
   float priority = 0;
+  // How much less likely than the word shown the dictionary finds it, 0 at
+  // most. The priority has a bound on this, for the order only.
+  float cost_gain = 0;
   // Zenz finds it more likely than the word shown.
   bool preferred = false;
 };
@@ -262,9 +265,9 @@ void AddEdits(const std::vector<RetrySegment>& segments, size_t begin,
              .second) {
       continue;
     }
+    edit.cost_gain = std::min((before.cost - after.cost) / kCostPerNat, 0.0f);
     const float dictionary =
-        std::clamp((before.cost - after.cost) / kCostPerNat, -8.0f, 0.0f) -
-        0.25f * static_cast<float>(rank);
+        std::max(edit.cost_gain, -8.0f) - 0.25f * static_cast<float>(rank);
     ++rank;
     edit.priority = dictionary;
     if (tokens != nullptr) {
@@ -294,15 +297,19 @@ std::vector<RetryProposal> ProposeRetries(
   for (size_t i = 0; i < segments.size(); i += SpanOf(segments[i])) {
     AddEdits(segments, i, folded, tokens, &edits);
   }
+  // Far from the best by the dictionary. Zenz cannot tell: it knows only the
+  // first token, and the お of おくる is that of お佝僂, too.
+  float best = -std::numeric_limits<float>::infinity();
+  for (const Edit& edit : edits) best = std::max(best, edit.cost_gain);
+  std::erase_if(edits, [best](const Edit& edit) {
+    return edit.cost_gain < best - kFloor;
+  });
   std::stable_sort(
       edits.begin(), edits.end(),
       [](const Edit& a, const Edit& b) { return a.priority > b.priority; });
 
   std::vector<RetryProposal> proposals;
-  // Not the reading as a whole: Esc shows that, and the two look the same.
-  std::string reading;
-  for (const RetrySegment& segment : segments) reading += segment.key;
-  std::set<std::string> texts{Normalize(text), Normalize(reading)};
+  std::set<std::string> texts{Normalize(text)};
   const auto add = [&](std::vector<RetryReplacement> changes) {
     RetryProposal proposal{TextWith(segments, changes), std::move(changes)};
     if (texts.insert(Normalize(proposal.text)).second) {
