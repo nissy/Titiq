@@ -232,6 +232,9 @@ TEST(RetryConversionTest, WordsWithoutACostStay) {
   EXPECT_EQ(Texts({shown}), (List{"気", "機"}));
   EXPECT_EQ(Texts({Word("き", "木", {{"記", 0}, {"気", 3400}, {"機", 9000}})}),
             (List{"記", "気"}));
+  shown = Word("き", "木", {{"記", 0}, {"気", 1000}});
+  shown.cost = 10000;
+  EXPECT_EQ(Texts({shown}), (List{"記", "気"}));
 }
 
 // Registered by the user, or first for what the user chose before.
@@ -353,6 +356,13 @@ TEST(RetryConversionTest, EachPlaceHasItsOwnBest) {
                    {"機会を買う", -1},
                    {"機械を買う", 0}}),
             (List{"機会を買う", "機械を飼う", "奇怪を飼う"}));
+  // Nor does the text with both replaced.
+  EXPECT_EQ(Order(segments, -20,
+                  {{"機械を飼う", -19},
+                   {"奇怪を飼う", -22},
+                   {"機会を買う", -19},
+                   {"機械を買う", 0}}),
+            (List{"機械を買う", "機械を飼う", "機会を買う", "奇怪を飼う"}));
 }
 
 // Zenz's score says little of a word alone.

@@ -32363,6 +32363,7 @@ class RetryKeyTest : public TypingCorrectionRegressionTest {
     std::string debug;
     absl::Duration first_wait;
     absl::Duration wait;
+    std::atomic<bool> cancelled = false;
     std::mutex mutex;
     std::vector<ZenzLiveRequest> asked;
     int count() {
@@ -32383,7 +32384,12 @@ class RetryKeyTest : public TypingCorrectionRegressionTest {
         before = scores.asked.size();
         scores.asked.push_back(request);
       }
-      absl::SleepFor(before == 0 ? scores.first_wait : scores.wait);
+      const absl::Time answered =
+          absl::Now() + (before == 0 ? scores.first_wait : scores.wait);
+      while (absl::Now() < answered && !IsCancelRequested()) {
+        absl::SleepFor(absl::Milliseconds(1));
+      }
+      if (absl::Now() < answered) scores.cancelled = true;
       const std::string& text = request.verify_target;
       ZenzLiveResponse response;
       response.generation = request.generation;
@@ -34027,6 +34033,19 @@ TEST_F(RetryKeyTest, ASlowFirstAnswerIsWaitedFor) {
   const auto scores = Score({{"薬が効く", -1}});
   scores->first_wait = absl::Milliseconds(70);
   EXPECT_EQ(Retry(), "薬が効く");
+
+  // Up to the limit. The scorer does not work on for nothing.
+  Open(/*live=*/true, /*zenz=*/true);
+  Type("kusurigakiku");
+  const auto late = Score({});
+  late->first_wait = absl::Milliseconds(600);
+  const absl::Time began = absl::Now();
+  Retry();
+  EXPECT_LT(absl::Now() - began, absl::Milliseconds(400));
+  for (int i = 0; i < 100 && !late->cancelled; ++i) {
+    absl::SleepFor(absl::Milliseconds(1));
+  }
+  EXPECT_TRUE(late->cancelled);
 }
 
 // Too slow for all the texts: seen after a few of them, and not asked again
@@ -34162,10 +34181,13 @@ TEST_F(RetryKeyTest, ARegisteredWordStays) {
   auto* registered = storage.add_dictionaries();
   registered->set_id(1);
   registered->set_name("retry");
-  auto* entry = registered->add_entries();
-  entry->set_key("きく");
-  entry->set_value("喜久");
-  entry->set_pos(user_dictionary::UserDictionary::NO_POS);
+  for (const auto& [key, value] :
+       {std::pair{"きく", "喜久"}, {"かいぎ", "快議"}}) {
+    auto* entry = registered->add_entries();
+    entry->set_key(key);
+    entry->set_value(value);
+    entry->set_pos(user_dictionary::UserDictionary::NO_POS);
+  }
   ASSERT_TRUE(dictionary.Load(storage));
   EXPECT_THAT(ByDictionary("kusurigakiku"), ::testing::Contains("薬が喜久"));
   Open(/*live=*/true, /*zenz=*/true);
@@ -34174,6 +34196,20 @@ TEST_F(RetryKeyTest, ARegisteredWordStays) {
   const auto scores = Score({{text, 0}, {"薬が喜久", -40}});
   scores->other = -1;
   EXPECT_THAT(Round(text), ::testing::Contains("薬が喜久"));
+
+  // Also where there are more texts than places.
+  EXPECT_THAT(ByDictionary("kaiginosityouwookuru"),
+              ::testing::AllOf(::testing::SizeIs(6),
+                               ::testing::Contains("快議の視聴を送る")));
+  Open(/*live=*/true, /*zenz=*/true);
+  Type("kaiginosityouwookuru");
+  const std::string meeting = Shown();
+  const auto many = Score({{meeting, -2}, {"快議の視聴を送る", -40}});
+  many->other = -3;
+  EXPECT_THAT(Round(meeting),
+              ::testing::AllOf(::testing::SizeIs(6),
+                               ::testing::Contains("快議の視聴を送る")));
+  EXPECT_GE(many->count(), 9);
 }
 
 }  // namespace mozc::session
