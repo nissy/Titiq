@@ -396,23 +396,34 @@ The Swift controller keeps three facts apart (#238):
    the latest command is kept. The renderer is ready when it answers a `NOOP`,
    not when a process or the shared event exists (#487, #488). The input asks
    launchd at most once for each command, and never requests a start itself.
-5. A renderer that ended is requested again for the next display, never without
-   one. Requests are at least 30 seconds apart, and 5 minutes after five
-   failures in a row. The interval is the same for every field, and requests
-   never stop for good. Time during sleep does not count. Text input and
+5. A renderer that ended is requested again only for a display, or when a field
+   becomes active. How long that waits depends on the last request:
+   - The renderer answered: no wait, once for each answer.
+   - It was refused, brought no process, or ended before an answer: 30 seconds
+     since that request.
+
+   Both kinds count as failures in a row, the first only if the renderer ended
+   within 30 seconds of its answer. After five, requests are 5 minutes apart.
+   Being seen running 30 seconds after its answer clears the count. The count is
+   the same for every field, and requests never stop for good. launchd itself
+   starts the renderer at most once in 10 seconds, so its window can take that
+   long to come back. Time during sleep does not count. Text input and
    conversion do not depend on it.
 
 | The renderer | Window and hide | Start and interval | Test in `RendererClientTest` |
 | --- | --- | --- | --- |
-| No process is running | The window has gone. A display that got no answer may still arrive, so its hide is kept for 30 seconds, and the next hide after that starts over. | A display requests a start. A visible command with nothing to draw does not. | `RequestedAtOnceAfterALongRun`, `VisibleWithoutOutputNeverStarts`, `LostCommandWithoutOutputNeverStarts`, `HideFollowsADisplayThatWasStillArriving`, `HideFollowsALostDisplayAfterTheWatchEnded` |
-| launchd refuses the request | The display is dropped. A hide is kept as above. | A failure. | `KeepsTryingLessOftenAfterFailures` |
+| No process is running | The window has gone. A display that got no answer may still arrive, so its hide is kept for 30 seconds, and the next hide after that starts over. | A display requests a start, at once if the last one answered. A visible command with nothing to draw does not. | `RequestedAtOnceAfterALongRun`, `VisibleWithoutOutputNeverStarts`, `LostCommandWithoutOutputNeverStarts`, `HideFollowsADisplayThatWasStillArriving`, `HideFollowsALostDisplayAfterTheWatchEnded` |
+| launchd refuses the request | The display is dropped. A hide is kept as above. | A failure, also right after one for ending early. | `KeepsTryingLessOftenAfterFailures`, `RefusalAfterAnEarlyEndIsASecondFailure` |
 | It was requested, but no process appears | The latest command is kept for 30 seconds since the request. | A failure after that. | `ProcessMayAppearLater`, `RequestsAgainWhenTheProcessNeverAppears` |
 | launchd does not say whether one is running | The latest command is kept for 30 seconds. | None is requested, and nothing is counted. If launchd then says that none is running, a display that is still wanted requests the start. | `SilentLaunchdIsNotAFailure`, `DisplayIsNotLostWhenLaunchdAnswersLate` |
 | Another process than the one that answered is running | It may have drawn the display, so the hide is sent once it answers. | None is requested. | `DisplayDrawnByALaterProcessIsHidden` |
-| It ends before it receives | Nothing is sent before its file names the process, or 2 seconds have passed. The renderer writes the file late in its start. Only reading the settings and starting to receive come after it. | A failure, once for each request. | `CrashAtStartLeavesNothingInTheMailbox`, `EarlyDeathCountsOnceAsAFailure` |
+| It ends before it receives | Nothing is sent before its file names the process, or 2 seconds have passed. The renderer writes the file late in its start. Only reading the settings and starting to receive come after it. | A failure, once for each request, so the interval applies. | `CrashAtStartLeavesNothingInTheMailbox`, `EarlyDeathCountsOnceAsAFailure` |
+| It answered, then ended | As in the first row. A display that a connected renderer lost is requested once without another key. One lost right after the start is dropped, but the next display requests at once. | No interval. A failure if it ended within 30 seconds of its answer, and after five in a row 5 minutes. Seen gone later than that, it is neither counted nor cleared. | `AnsweredRendererIsRequestedAtOnceEachTime`, `DisplayLostByAShortRunIsRequestedAtOnce`, `DisplayAfterOneLostAtTheStartRequestsAtOnce`, `RendererThatEndsOnEveryDisplayIsNotRequestedOnItsOwn`, `TypingToARendererThatEndsOnEveryDisplayIsLimited`, `RendererThatKeepsEndingIsRequestedLessOften`, `RunIsMeasuredFromItsAnswer`, `FailureAfterAnAnswerKeepsTheInterval` |
+| It ended within 10 seconds of its start and was requested again | launchd accepts the request and starts it 10 seconds after the previous start (measured on macOS 27.2). The latest command of the field that asked last is kept, and a hide leaves nothing to show. A display that may still arrive is hidden after the start. | None is requested meanwhile, and the wait is not a failure. | `ThrottledStartShowsOnlyTheLatest`, `ThrottledStartAfterAHideShowsNothing`, `ThrottledStartShowsTheFieldMovedTo`, `ThrottledStartHidesADisplayThatArrivesLate` |
+| Another process started it | As if this one had. | Its answer counts like any other, but clears earlier failures only after 30 seconds. | `RendererStartedByOthersIsUsedAtOnce`, `ProcessStartedByOthersDoesNotForgetFailures` |
 | An old version from before an update | The latest command waits for the new one. | It is ended, and the new one is requested without an interval. | `OldRendererIsReplacedOnceItHasEnded` |
 | The version we requested is old as well | The display is dropped. | It is ended. A failure, so the interval applies, and nothing happens until the next display. | `InstalledOldRendererIsNotReplacedOnItsOwn` |
-| An old version that does not end within 30 seconds | No candidates. The latest command is kept until it ends. | A failure. It is ended again after the interval. | `OldRendererThatDoesNotEndIsEndedAgain` |
+| An old version that does not end within 30 seconds | No candidates. The latest command is kept until it ends. | A failure. It is ended again after the interval. | `OldRendererThatDoesNotEndIsEndedAgain`, `OldRendererAfterAnAnswerIsEndedAtTheInterval` |
 | It is frozen | The latest command is kept as long as the process runs. After 30 seconds it is tried every 5 seconds. | Neither ended nor counted. | `HideWaitsAsLongAsTheRendererIsFrozen` |
 
 Two cases can leave a `NOOP` that the renderer never receives: it takes more

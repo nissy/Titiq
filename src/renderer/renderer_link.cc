@@ -24,6 +24,8 @@ namespace {
 using commands::RendererCommand;
 using Seen = RendererProcess::Seen;
 
+// Between two requests after a failure. A renderer that ends sooner than that
+// counts as one.
 constexpr absl::Duration kRetryInterval = absl::Seconds(30);
 // After kFailuresBeforeLongInterval failures in a row.
 constexpr absl::Duration kLongRetryInterval = absl::Minutes(5);
@@ -151,8 +153,10 @@ bool RendererLink::Update(FieldId field, const RendererCommand& command) {
 }
 
 bool RendererLink::Show(const RendererCommand& command) {
-  // While watching, a start that is on its way needs no look.
-  if (watching_ && (request_due_ || asked_ || ending_ != 0)) {
+  // While watching, a start that is on its way needs no look. Once it has
+  // answered, it is not on its way any more, and may have ended since.
+  const bool starting = asked_ && answered_pid_ == 0;
+  if (watching_ && (request_due_ || starting || ending_ != 0)) {
     want_ = command;
     return true;
   }
@@ -255,13 +259,13 @@ void RendererLink::Observe(const Seen& seen) {
   }
   if (running) {
     request_appeared_ = true;
-    if (seen.pid == peer_ && Passed(last_request_, kRetryInterval)) {
+    if (seen.pid == peer_ && Passed(RunSince(), kRetryInterval)) {
       failures_ = 0;
     }
   } else if (request_open_ && request_appeared_) {
     request_open_ = false;
     // Seen gone later than that, it is not known when it ended.
-    if (!Passed(last_request_, kRetryInterval)) {
+    if (!Passed(RunSince(), kRetryInterval)) {
       ++failures_;
       LOG(ERROR) << "The renderer ended soon after its start";
     }
@@ -272,12 +276,22 @@ bool RendererLink::Passed(absl::Duration since, absl::Duration interval) const {
   return process_->Uptime() - since >= interval;
 }
 
+absl::Duration RendererLink::RunSince() const {
+  return answered_pid_ != 0 ? answered_since_ : last_request_;
+}
+
 absl::Duration RendererLink::RetryInterval() const {
   return failures_ >= kFailuresBeforeLongInterval ? kLongRetryInterval
                                                   : kRetryInterval;
 }
 
 bool RendererLink::MayRequest() const {
+  // It started and answered, so there is no reason to wait. Once for each
+  // answer: a request forgets it. RetryInterval() stays as it is, because an
+  // old renderer is ended at that interval too.
+  if (answered_pid_ != 0 && failures_ < kFailuresBeforeLongInterval) {
+    return true;
+  }
   return Passed(last_request_, RetryInterval());
 }
 
@@ -449,6 +463,7 @@ RendererLink::Next RendererLink::Request() {
   last_request_ = process_->Uptime();
   request_appeared_ = false;
   request_open_ = accepted;
+  answered_pid_ = 0;
   if (!accepted) {
     ++failures_;
     LOG(ERROR) << "The renderer cannot be requested";
@@ -514,6 +529,10 @@ void RendererLink::Replace(uint32_t pid) {
 
 RendererLink::Next RendererLink::Confirm(uint32_t pid) {
   peer_ = pid;
+  if (pid != answered_pid_) {
+    answered_pid_ = pid;
+    answered_since_ = process_->Uptime();
+  }
   if (!want_.has_value()) return EndWatch();
   const RendererCommand command = *std::move(want_);
   want_.reset();
