@@ -33397,4 +33397,118 @@ TEST_F(RetryKeyTest, CorrectionOffKeepsTheTextBeforeTheFix) {
   EXPECT_EQ(command_.output().result().value(), mozc);
 }
 
+// A click that arrives after the key closed the list finds no row.
+TEST_F(RetryKeyTest, ARowOfTheClosedListIsNotThere) {
+  Open(/*live=*/true, /*zenz=*/false);
+  Type("kikai");
+  Press("Space");
+  ASSERT_TRUE(ListOpen());
+  const commands::CandidateWindow window = command_.output().candidate_window();
+  const std::string text = Retry();
+  ASSERT_FALSE(ListOpen());
+  for (const auto& row : window.candidate()) {
+    SetSendCommandCommand(C::SELECT_CANDIDATE, &command_);
+    auto* click = command_.mutable_input()->mutable_command();
+    click->set_candidate_category(window.category());
+    click->set_id(row.id());
+    click->set_text(row.value());
+    session_->SendCommand(&command_);
+    EXPECT_FALSE(command_.output().has_result());
+    EXPECT_EQ(Shown(), text);
+    EXPECT_NE(peer().retry_round_(), nullptr);
+  }
+  Press("Enter");
+  EXPECT_EQ(command_.output().result().value(), text);
+}
+
+// Undoing a partial commit brings the whole text back; the next round is of
+// that text, not of the rest.
+TEST_F(RetryKeyTest, APartialCommitUndoneIsReplacedAsAWhole) {
+  for (const bool live : {false, true}) {
+    SCOPED_TRACE(live);
+    Open(live, /*zenz=*/false);
+    Type("kaiginosityouwookuru");
+    if (!live) Press("Space");
+    const std::string text = Retry();
+    Press("VirtualEnter");
+    ASSERT_TRUE(command_.output().has_result());
+    Retry();
+    ASSERT_TRUE(SendCommand(C::UNDO, session_.get(), &command_));
+    EXPECT_EQ(Reading(), "かいぎのしちょうをおくる");
+    EXPECT_EQ(Shown(), text);
+    EXPECT_EQ(peer().retry_round_(), nullptr);
+    EXPECT_NE(Retry(), text);
+    Round(text);
+  }
+}
+
+// However it is committed, the word shown is learned as by Enter there.
+TEST_F(RetryKeyTest, EveryCommitLearnsAsWithoutTheKey) {
+  for (const bool live : {false, true}) {
+    for (const char* way : {"submit", "period"}) {
+      SCOPED_TRACE(absl::StrCat(way, live));
+      std::string next[2];
+      std::string chosen[2];
+      for (const bool key : {false, true}) {
+        // The same word, from the list or by the key.
+        ASSERT_TRUE(engine_->ClearUserHistory());
+        ASSERT_TRUE(engine_->ClearUserPrediction());
+        Open(live, /*zenz=*/false);
+        Type("kikai");
+        if (!live) Press("Space");
+        if (key) {
+          Retry();
+        } else {
+          if (live) Press("Space");
+          Press("Space");
+        }
+        chosen[key] = Shown();
+        if (absl::string_view(way) == "submit") {
+          SendCommand(C::SUBMIT, session_.get(), &command_);
+          EXPECT_EQ(command_.output().result().value(), chosen[key]);
+        } else {
+          config_.set_use_direct_commit(true);
+          config_.set_direct_commit_key(config::Config::DIRECT_COMMIT_KUTEN);
+          SetConfig();
+          SendKey(".", session_.get(), &command_);
+        }
+        Open(live, /*zenz=*/false);
+        Type("kikai");
+        if (!live) Press("Space");
+        next[key] = Shown();
+      }
+      ASSERT_EQ(chosen[0], chosen[1]);
+      EXPECT_EQ(next[0], next[1]);
+    }
+  }
+}
+
+// A selection back as it was is accepted without learning; one replaced is
+// committed once, also right after the key.
+TEST_F(RetryKeyTest, ASelectionBackIsNotLearned) {
+  Open(/*live=*/false, /*zenz=*/false);
+  Type("kikai");
+  Press("Space");
+  const std::string first = Shown();
+  const std::string other = Retry();
+  Open(/*live=*/false, /*zenz=*/false);
+  Select(other);
+  Round(other);
+  Press("Enter");
+  ASSERT_EQ(command_.output().result().value(), other);
+  Open(/*live=*/false, /*zenz=*/false);
+  Type("kikai");
+  Press("Space");
+  EXPECT_EQ(Shown(), first);
+
+  Open(/*live=*/true, /*zenz=*/true);
+  Select(other);
+  SendKey("Ctrl t", session_.get(), &command_);
+  const std::string shown = Shown();
+  ASSERT_NE(shown, other);
+  SendKey("Enter", session_.get(), &command_);
+  EXPECT_EQ(command_.output().result().value(), shown);
+  EXPECT_FALSE(command_.output().has_preedit());
+}
+
 }  // namespace mozc::session

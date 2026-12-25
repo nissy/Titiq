@@ -7460,5 +7460,46 @@ TEST_F(EngineConverterTest, RetrySegmentsAcrossSeveralSegments) {
   }
 }
 
+// A word over two segments put there by the key: a partial commit uses the
+// reading of both once and leaves only the rest.
+TEST_F(EngineConverterTest, RetryWordOverSegmentsIsCommittedOnce) {
+  auto mock_converter = std::make_shared<MockConverter>();
+  EngineConverter converter(mock_converter, request_, config_);
+  Segments segments;
+  AddSegmentWithSingleCandidate(&segments, "わたしの", "私の");
+  AddSegmentWithSingleCandidate(&segments, "なまえは", "名前は");
+  AddSegmentWithSingleCandidate(&segments, "なかの", "中野");
+  converter::Candidate* const joined =
+      segments.mutable_conversion_segment(0)->add_candidate();
+  joined->key = joined->content_key = "わたしのなまえは";
+  joined->value = joined->content_value = "渡しの名前は";
+  joined->converted_segment_count = 2;
+  EXPECT_CALL(*mock_converter, StartConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+  EXPECT_CALL(*mock_converter, FocusSegmentValue(_, _, _))
+      .WillRepeatedly(Return(true));
+  EXPECT_CALL(*mock_converter, CommitSegments(_, ::testing::ElementsAre(1)))
+      .WillOnce([](Segments* segments, absl::Span<const int>) {
+        for (int i = 0; i < 2; ++i) {
+          segments->mutable_segment(i)->set_segment_type(Segment::SUBMITTED);
+        }
+        return true;
+      });
+  composer_->Reset();
+  composer_->InsertCharacterPreedit("わたしのなまえはなかの");
+  ASSERT_TRUE(converter.Convert(*composer_, Context::default_instance()));
+  ASSERT_TRUE(converter.ReplaceForRetry(
+      std::vector<RetryReplacement>{{0, "渡しの名前は", 2}}));
+  size_t size = 0;
+  converter.CommitFirstSegment(*composer_, Context::default_instance(), &size);
+  EXPECT_EQ(size, Util::CharsLen("わたしのなまえは"));
+  commands::Output output;
+  converter.FillOutput(*composer_, &output);
+  EXPECT_EQ(output.result().value(), "渡しの名前は");
+  const std::vector<RetrySegment> rest = converter.GetRetrySegments();
+  ASSERT_EQ(rest.size(), 1);
+  EXPECT_EQ(rest[0].value, "中野");
+}
+
 }  // namespace engine
 }  // namespace mozc
