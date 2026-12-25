@@ -33251,4 +33251,150 @@ TEST_F(RetryKeyTest, ReconversionStartsInTheModeBefore) {
   }
 }
 
+// The keys of the states after it act on the text shown.
+TEST_F(RetryKeyTest, OtherKeysActOnTheTextShown) {
+  for (const bool live : {false, true}) {
+    for (const char* key :
+         {"Down", "Shift Enter", "off", "Ctrl Backspace", "Ctrl Delete"}) {
+      SCOPED_TRACE(absl::StrCat(key, live));
+      Open(live, /*zenz=*/false);
+      Type("kinou");
+      Press("Enter");
+      Type("kikai");
+      if (!live) Press("Space");
+      const std::string text = Retry();
+      const absl::string_view name = key;
+      if (name == "Down") {
+        Press(key);
+        EXPECT_TRUE(ListOpen());
+        EXPECT_FALSE(command_.output().has_result());
+        if (live) EXPECT_EQ(Shown(), text);
+      } else if (name == "off") {
+        SendCommand(C::TURN_OFF_IME, session_.get(), &command_);
+        EXPECT_EQ(command_.output().result().value(), text);
+      } else if (name == "Ctrl Backspace") {
+        // Not bound with a mark: the text committed before stays.
+        SendKey(key, session_.get(), &command_);
+        EXPECT_FALSE(command_.output().has_deletion_range());
+        EXPECT_FALSE(command_.output().has_result());
+        Press("Enter");
+        EXPECT_EQ(command_.output().result().value(), text);
+      } else {
+        // Never commits a text that is not on screen.
+        SendKey(key, session_.get(), &command_);
+        if (command_.output().has_result()) {
+          EXPECT_EQ(command_.output().result().value(), text);
+        } else {
+          EXPECT_EQ(Reading(), "きかい");
+        }
+      }
+    }
+  }
+}
+
+// After a round Ctrl+Delete turns the fix down, as if the key was not pressed.
+TEST_F(RetryKeyTest, TheFixIsTurnedDownAfterARoundAsBefore) {
+  for (const bool live : {false, true}) {
+    SCOPED_TRACE(live);
+    Open(live, /*zenz=*/false);
+    Type("kikai");
+    if (!live) Press("Space");
+    const std::string mozc = Shown();
+    const std::string to = mozc == "機会" ? "械" : "会";
+    std::string shown[2];
+    for (const bool round : {false, true}) {
+      Open(live, /*zenz=*/true, {3, mozc.substr(3), to});
+      Type("kikai");
+      if (!live) {
+        Press("Space");
+        peer().context_()->mutable_converter()->SetCandidateListVisible(false);
+      }
+      const std::string fixed = Shown();
+      ASSERT_NE(fixed, mozc);
+      if (round) Round(fixed);
+      shown[round] = Press("Ctrl Delete");
+      EXPECT_FALSE(command_.output().has_result());
+    }
+    EXPECT_EQ(shown[0], mozc);
+    EXPECT_EQ(shown[1], shown[0]);
+  }
+}
+
+// The final n is over, as after Space.
+TEST_F(RetryKeyTest, AFinalNStaysAfterTheKey) {
+  for (const bool live : {false, true}) {
+    Open(live, /*zenz=*/false);
+    Type("kikan");
+    if (!live) Press("Space");
+    const std::string text = Retry();
+    SendKey("i", session_.get(), &command_);
+    if (live) {
+      EXPECT_EQ(Reading(), "きかんい");
+    } else {
+      EXPECT_EQ(command_.output().result().value(), text);
+      EXPECT_EQ(Shown(), "い");
+    }
+  }
+}
+
+// Protection that began and ended, or secret mode, before the commit.
+TEST_F(RetryKeyTest, NothingIsLearnedOncePrivate) {
+  for (const bool live : {false, true}) {
+    for (const bool secret : {false, true}) {
+      SCOPED_TRACE(absl::StrCat(live, secret));
+      Open(live, /*zenz=*/false);
+      Type("kikai");
+      if (!live) Press("Space");
+      const std::string original = Shown();
+      const std::string text = Retry();
+      if (secret) {
+        config_.set_incognito_mode(true);
+        SetConfig();
+      } else {
+        // A key that changes nothing brings it.
+        SetSendKeyCommand("Ctrl y", &command_);
+        command_.mutable_input()->mutable_context()->set_is_private_input(true);
+        ASSERT_TRUE(session_->SendKey(&command_));
+      }
+      SendKey("Enter", session_.get(), &command_);
+      EXPECT_EQ(command_.output().result().value(), text);
+      Open(live, /*zenz=*/false);
+      Type("kikai");
+      if (!live) Press("Space");
+      EXPECT_EQ(Shown(), original);
+    }
+  }
+}
+
+// Protection starts in a round of a selection: Esc still gives it back.
+TEST_F(RetryKeyTest, ASelectionComesBackAfterProtectionStarts) {
+  Open(/*live=*/true, /*zenz=*/false);
+  Select("機会");
+  const std::string text = Retry();
+  ASSERT_NE(text, "機会");
+  for (const bool last : {false, true}) {
+    SetSendKeyCommand("Esc", &command_);
+    command_.mutable_input()->mutable_context()->set_is_private_input(true);
+    ASSERT_TRUE(session_->SendKey(&command_));
+    EXPECT_EQ(command_.output().has_result(), last);
+  }
+  EXPECT_EQ(command_.output().result().value(), "機会");
+}
+
+// Correction is turned off while the text before the fix is shown.
+TEST_F(RetryKeyTest, CorrectionOffKeepsTheTextBeforeTheFix) {
+  Open(/*live=*/true, /*zenz=*/false);
+  Type("kikai");
+  const std::string mozc = Shown();
+  Open(/*live=*/true, /*zenz=*/true,
+       {3, mozc.substr(3), mozc == "機会" ? "械" : "会"});
+  Type("kikai");
+  ASSERT_NE(peer().VisibleZenzFix(), nullptr);
+  ASSERT_EQ(Retry(), mozc);
+  config_.set_use_zenz_live_correction(false);
+  SetConfig();
+  Press("Enter");
+  EXPECT_EQ(command_.output().result().value(), mozc);
+}
+
 }  // namespace mozc::session
