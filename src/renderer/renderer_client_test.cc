@@ -92,7 +92,9 @@ class WallClock : public ClockInterface {
 // watch run whenever it is due and waits until all of them pause again.
 class World {
  public:
-  enum class OnRequest { kRefuse, kAccept, kStart };
+  // kThrottle: like launchd, accepts at once but starts no sooner than 10
+  // seconds after the previous start.
+  enum class OnRequest { kRefuse, kAccept, kStart, kThrottle };
 
   explicit World(std::string service) : service_(std::move(service)) {}
 
@@ -155,6 +157,12 @@ class World {
       for (Pauser* pauser : pausers_) {
         if (!next || pauser->until < next->until) next = pauser;
       }
+      if (start_at_ && *start_at_ <= until &&
+          (!next || *start_at_ <= next->until)) {
+        SetUptime(std::max(uptime_, *start_at_));
+        LaunchLocked();
+        continue;
+      }
       if (!next || next->until > until) break;
       SetUptime(std::max(uptime_, next->until));
       WakeLocked(*next);
@@ -197,9 +205,12 @@ class World {
     request_pids.push_back(pid_);
     if (IsInput()) ++input_requests;
     if (on_request == OnRequest::kRefuse) return false;
-    if (on_request == OnRequest::kStart && pid_ == 0) {
-      StartLocked();
-      if (receives_at_start) ReceiveLocked();
+    if (pid_ != 0) return true;
+    if (on_request == OnRequest::kThrottle &&
+        uptime_ - last_start_ < absl::Seconds(10)) {
+      start_at_ = last_start_ + absl::Seconds(10);
+    } else if (on_request != OnRequest::kAccept) {
+      LaunchLocked();
     }
     return true;
   }
@@ -235,6 +246,10 @@ class World {
     if (die_on_display_ && command.visible()) {
       die_on_display_ = false;
       mailbox_.push_back(command);
+      DieLocked();
+      return false;
+    }
+    if (receiving_ && ends_on_displays && command.visible()) {
       DieLocked();
       return false;
     }
@@ -334,6 +349,7 @@ class World {
   bool receives_at_start = true;
   bool launchd_silent = false;
   bool ends_slowly = false;
+  bool ends_on_displays = false;
   bool writes_file = true;
   std::string version = Version::GetMozcVersion();
   uint32_t protocol = IPC_PROTOCOL_VERSION;
@@ -355,6 +371,7 @@ class World {
   // With the lock held, for `after_look`.
   uint32_t StartLocked() {
     pid_ = ++last_pid_;
+    last_start_ = uptime_;
     return pid_;
   }
   void DieLocked() {
@@ -389,6 +406,12 @@ class World {
         +[](int* running) { return *running == 0; }, &running_));
   }
 
+  void LaunchLocked() {
+    start_at_.reset();
+    StartLocked();
+    if (receives_at_start) ReceiveLocked();
+  }
+
   void ReceiveLocked() {
     if (writes_file) file = IPCServerInfo{pid_, protocol, version};
     receiving_ = true;
@@ -412,6 +435,9 @@ class World {
   absl::Duration uptime_ = absl::Hours(100);
   uint32_t pid_ = 0;
   uint32_t last_pid_ = 100;
+  absl::Duration last_start_ = -absl::InfiniteDuration();
+  // When launchd will start what was requested too soon.
+  std::optional<absl::Duration> start_at_;
   bool receiving_ = false;
   bool answers_requests_ = true;
   bool watches_may_look_ = true;
@@ -726,6 +752,8 @@ TEST_F(RendererClientTest, RendererStartedByOthersIsUsedAtOnce) {
 }
 
 TEST_F(RendererClientTest, EarlyDeathCountsOnceAsAFailure) {
+  // It ends before it answers.
+  world_.receives_at_start = false;
   auto field = NewField();
   for (int i = 1; i <= 5; ++i) {
     field->ExecCommand(Show("1"));
@@ -743,6 +771,222 @@ TEST_F(RendererClientTest, EarlyDeathCountsOnceAsAFailure) {
   field->ExecCommand(Show("4"));
   EXPECT_EQ(world_.requests(), 6);
   Close(std::move(field));
+}
+
+// ---- After an answer
+
+TEST_F(RendererClientTest, AnsweredRendererIsRequestedAtOnceEachTime) {
+  auto field = NewField();
+  int requests = 0;
+  for (const int seconds : {60, 1, 17}) {
+    field->ExecCommand(Show("1"));
+    EXPECT_EQ(world_.requests(), ++requests);
+    Wait(absl::Seconds(seconds));
+    EXPECT_EQ(world_.screen(), "1");
+    world_.Die();
+    // Nothing happens without a display.
+    Wait(absl::Seconds(2));
+    EXPECT_EQ(world_.requests(), requests);
+  }
+  field->ExecCommand(Show("2"));
+  Wait(absl::Seconds(1));
+  EXPECT_EQ(world_.screen(), "2");
+  Close(std::move(field));
+}
+
+TEST_F(RendererClientTest, DisplayLostByAShortRunIsRequestedAtOnce) {
+  auto field = NewField();
+  field->ExecCommand(Show("1"));
+  Wait(absl::Seconds(5));
+  world_.DieOnNextDisplay();
+  field->ExecCommand(Show("2"));
+  // It would be requested even without the answer, but only at the interval.
+  Wait(absl::Seconds(1));
+  EXPECT_EQ(world_.requests(), 2);
+  EXPECT_EQ(world_.screen(), "2");
+  Close(std::move(field));
+}
+
+TEST_F(RendererClientTest,
+       RendererThatEndsOnEveryDisplayIsNotRequestedOnItsOwn) {
+  auto field = NewField();
+  Connect(*field);
+  const int requests = world_.requests();
+  world_.ends_on_displays = true;
+  field->ExecCommand(Show("1"));
+  Wait(absl::Minutes(10));
+  EXPECT_EQ(world_.requests(), requests + 1);
+  EXPECT_EQ(world_.watches(), 0);
+  Close(std::move(field));
+}
+
+TEST_F(RendererClientTest, RendererThatKeepsEndingIsRequestedLessOften) {
+  world_.on_request = OnRequest::kThrottle;
+  auto field = NewField();
+  for (int i = 1; i <= 5; ++i) {
+    field->ExecCommand(Show("1"));
+    EXPECT_EQ(world_.requests(), i);
+    // The wait for launchd is not a failure of its own.
+    Wait(absl::Seconds(11));
+    EXPECT_EQ(world_.screen(), "1");
+    world_.Die();
+  }
+  field->ExecCommand(Show("2"));
+  Wait(absl::Seconds(288));
+  field->ExecCommand(Show("3"));
+  EXPECT_EQ(world_.requests(), 5);
+  Wait(absl::Seconds(1));
+  field->ExecCommand(Show("4"));
+  EXPECT_EQ(world_.requests(), 6);
+  // One long run, and it is requested at once again.
+  Wait(absl::Seconds(40));
+  EXPECT_TRUE(field->IsAvailable());
+  world_.Die();
+  field->ExecCommand(Show("5"));
+  EXPECT_EQ(world_.requests(), 7);
+  Close(std::move(field));
+}
+
+TEST_F(RendererClientTest, FailureAfterAnAnswerKeepsTheInterval) {
+  for (const bool refused : {true, false}) {
+    auto field = NewField();
+    Connect(*field);
+    const int requests = world_.requests();
+    world_.Die();
+    world_.on_request = refused ? OnRequest::kRefuse : OnRequest::kStart;
+    world_.receives_at_start = false;
+    field->ExecCommand(Show("1"));
+    EXPECT_EQ(world_.requests(), requests + 1);
+    Wait(absl::Seconds(1));
+    world_.Die();
+    Wait(absl::Seconds(28));
+    field->ExecCommand(Show("2"));
+    EXPECT_EQ(world_.requests(), requests + 1);
+    Wait(absl::Seconds(1));
+    field->ExecCommand(Show("3"));
+    EXPECT_EQ(world_.requests(), requests + 2);
+    world_.Die();
+    Wait(absl::Minutes(5));
+    Close(std::move(field));
+  }
+}
+
+TEST_F(RendererClientTest, ProcessStartedByOthersDoesNotForgetFailures) {
+  world_.on_request = OnRequest::kRefuse;
+  auto field = NewField();
+  for (int i = 1; i <= 5; ++i) {
+    field->ExecCommand(Show("1"));
+    Wait(absl::Seconds(31));
+  }
+  EXPECT_EQ(world_.requests(), 5);
+  world_.Start();
+  world_.Receive();
+  field->ExecCommand(Show("2"));
+  Wait(absl::Seconds(1));
+  EXPECT_EQ(world_.screen(), "2");
+  // Seen running, but not for long.
+  EXPECT_TRUE(field->IsAvailable());
+  world_.Die();
+  field->ExecCommand(Show("3"));
+  EXPECT_EQ(world_.requests(), 5);
+
+  world_.Start();
+  world_.Receive();
+  field->ExecCommand(Show("4"));
+  Wait(absl::Seconds(31));
+  EXPECT_TRUE(field->IsAvailable());
+  world_.Die();
+  field->ExecCommand(Show("5"));
+  EXPECT_EQ(world_.requests(), 6);
+  Close(std::move(field));
+}
+
+TEST_F(RendererClientTest, AnotherAnswerOfTheSameProcessIsNotANewRun) {
+  world_.on_request = OnRequest::kRefuse;
+  auto field = NewField();
+  for (int i = 1; i <= 5; ++i) {
+    field->ExecCommand(Show("1"));
+    Wait(absl::Seconds(31));
+  }
+  world_.Start();
+  world_.Receive();
+  field->ExecCommand(Show("2"));
+  Wait(absl::Seconds(20));
+  world_.Freeze();
+  field->ExecCommand(Show("3"));
+  Wait(absl::Seconds(2));
+  world_.Thaw();
+  Wait(absl::Seconds(13));
+  EXPECT_EQ(world_.screen(), "3");
+  EXPECT_TRUE(field->IsAvailable());
+  world_.Die();
+  field->ExecCommand(Show("4"));
+  EXPECT_EQ(world_.requests(), 6);
+  Close(std::move(field));
+}
+
+TEST_F(RendererClientTest, RunIsMeasuredFromItsAnswer) {
+  world_.on_request = OnRequest::kAccept;
+  auto field = NewField();
+  for (int i = 1; i <= 5; ++i) {
+    field->ExecCommand(Show("1"));
+    EXPECT_EQ(world_.requests(), i);
+    // A late start does not make a short run a long one.
+    Wait(absl::Seconds(7));
+    world_.Start();
+    world_.Receive();
+    Wait(absl::Seconds(25));
+    world_.Die();
+  }
+  field->ExecCommand(Show("2"));
+  EXPECT_EQ(world_.requests(), 5);
+  Close(std::move(field));
+}
+
+TEST_F(RendererClientTest, ThrottledStartShowsOnlyTheLatest) {
+  world_.on_request = OnRequest::kThrottle;
+  auto field = NewField();
+  field->ExecCommand(Show("1"));
+  Wait(absl::Seconds(3));
+  world_.Die();
+  field->ExecCommand(Show("2"));
+  for (const char* label : {"3", "4", "5"}) {
+    Wait(absl::Seconds(2));
+    field->ExecCommand(Show(label));
+  }
+  EXPECT_EQ(world_.screen(), "");
+  Wait(absl::Seconds(3));
+  EXPECT_EQ(world_.received(), Labels({"1", "5"}));
+  EXPECT_EQ(world_.requests(), 2);
+  Close(std::move(field));
+}
+
+TEST_F(RendererClientTest, ThrottledStartAfterAHideShowsNothing) {
+  world_.on_request = OnRequest::kThrottle;
+  for (const bool close : {true, false}) {
+    auto field = NewField();
+    field->ExecCommand(Show("1"));
+    Wait(absl::Seconds(3));
+    const int requests = world_.requests();
+    const size_t received = world_.received().size();
+    world_.Die();
+    field->ExecCommand(Show("2"));
+    Wait(absl::Seconds(3));
+    if (close) {
+      Close(std::move(field));
+    } else {
+      EXPECT_TRUE(field->ExecCommand(Hide()));
+    }
+    Wait(absl::Seconds(20));
+    EXPECT_EQ(world_.requests(), requests + 1);
+    EXPECT_EQ(world_.received().size(), received);
+    EXPECT_EQ(world_.screen(), "");
+    EXPECT_EQ(world_.watches(), 0);
+    if (field) Close(std::move(field));
+    // The next start is not too soon.
+    world_.Die();
+    Wait(absl::Minutes(1));
+  }
 }
 
 TEST_F(RendererClientTest, WallClockDoesNotMatter) {
@@ -1331,6 +1575,23 @@ TEST_F(RendererClientTest, OldRendererThatDoesNotEndIsEndedAgain) {
   world_.Die();
   Wait(absl::Seconds(10));
   EXPECT_EQ(world_.received(), Labels({"2"}));
+  Close(std::move(field));
+}
+
+TEST_F(RendererClientTest, OldRendererAfterAnAnswerIsEndedAtTheInterval) {
+  auto field = NewField();
+  Connect(*field);
+  world_.Die();
+  world_.version = kOldVersion;
+  world_.ends_slowly = true;
+  world_.Start();
+  world_.Receive();
+  field->ExecCommand(Show("1"));
+  Wait(absl::Seconds(25));
+  EXPECT_EQ(world_.terminated.size(), 1);
+  Wait(absl::Seconds(10));
+  EXPECT_EQ(world_.terminated.size(), 2);
+  EXPECT_EQ(world_.received().size(), before_);
   Close(std::move(field));
 }
 

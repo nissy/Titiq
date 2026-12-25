@@ -123,8 +123,12 @@ class RendererLink {
       ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
   bool Passed(absl::Duration since, absl::Duration interval) const
       ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
+  // When the last run started, as far as failures are concerned: at its answer,
+  // or at the request if it has not answered.
+  absl::Duration RunSince() const ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
   // Between two requests, and between two terminations.
   absl::Duration RetryInterval() const ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
+  // Whether the interval since the last request, if it needs one, has passed.
   bool MayRequest() const ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
   // Has the watch request a start.
   void RequestSoon() ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
@@ -191,6 +195,10 @@ class RendererLink {
       -absl::InfiniteDuration();
   bool request_open_ ABSL_GUARDED_BY(mutex_) = false;
   bool request_appeared_ ABSL_GUARDED_BY(mutex_) = false;
+  // The last process that answered since the last request, and since when. It
+  // stays after that process has ended: the next request need not wait.
+  uint32_t answered_pid_ ABSL_GUARDED_BY(mutex_) = 0;
+  absl::Duration answered_since_ ABSL_GUARDED_BY(mutex_);
   int failures_ ABSL_GUARDED_BY(mutex_) = 0;
   absl::Duration last_termination_ ABSL_GUARDED_BY(mutex_) =
       -absl::InfiniteDuration();
