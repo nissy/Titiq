@@ -36,6 +36,10 @@ using commands::Input;
 using commands::Output;
 using commands::SessionCommand;
 
+// Too late for what is brief. A key can end an edit and begin a new one.
+constexpr absl::Duration kTardy = absl::Milliseconds(240);
+static_assert(kBriefWait < kTardy);
+
 // The system as the test sets it up, shared by every client.
 struct World {
   ConverterFake converter;
@@ -43,7 +47,7 @@ struct World {
   bool refuses = false;
   bool crashes_at_start = false;
   // From the request until it answers. A process exists at once.
-  absl::Duration start_takes = absl::Seconds(2);
+  absl::Duration start_takes = absl::Milliseconds(500);
   std::optional<absl::Time> ready_at;
 
   int requests = 0;
@@ -56,8 +60,8 @@ struct World {
   int terminated = 0;
   absl::Duration waited = absl::ZeroDuration();
   std::vector<ServerLauncherInterface::ServerErrorType> reports;
-  // Runs after each second of a wait.
-  std::function<void()> each_second;
+  // Runs after each tenth of a second of a wait.
+  std::function<void()> each_step;
 
   bool Settle() {
     if (ready_at && converter.now >= *ready_at) {
@@ -113,11 +117,11 @@ class Launcher final : public ServerLauncherInterface {
       }
       if (now >= end) return {ConverterWait::kTimeout};
       if (is_protected()) return {ConverterWait::kProtected};
-      absl::Duration step = std::min(end - now, absl::Seconds(1));
+      absl::Duration step = std::min(end - now, absl::Milliseconds(100));
       if (world_.ready_at) step = std::min(step, *world_.ready_at - now);
       now += step;
       world_.waited += step;
-      if (world_.each_second) world_.each_second();
+      if (world_.each_step) world_.each_step();
     }
   }
 
@@ -181,6 +185,7 @@ class ClientWaitTest : public testing::TestWithTempUserProfile {
         {.answer = answer,
          .deadline = ConverterTime::Now() +
                      (answer == Patience::kWait ? kKeyWait : kBriefWait),
+         .full = answer == Patience::kWait,
          .typed = typed});
   }
 
@@ -239,7 +244,7 @@ class ClientWaitTest : public testing::TestWithTempUserProfile {
 TEST_F(ClientWaitTest, AKeyStartsTheConverterAndContinuesTheEdit) {
   ASSERT_TRUE(Type('a'));
   EXPECT_EQ(world_.requests, 1);
-  EXPECT_EQ(world_.waited, absl::Seconds(2));
+  EXPECT_EQ(world_.waited, world_.start_takes);
   world_.Stop();
   now() += absl::Minutes(1);
   ASSERT_TRUE(Type('b'));
@@ -267,15 +272,26 @@ TEST_F(ClientWaitTest, OnlyTheFirstKeyWaitsLong) {
 }
 
 TEST_F(ClientWaitTest, AStartThatNeverEndsIsWaitedForOnce) {
+  const auto ten = [&] {
+    for (int i = 0; i < 10; ++i) EXPECT_FALSE(Type('a'));
+  };
   world_.start_takes = absl::InfiniteDuration();
-  EXPECT_EQ(Took([&] { EXPECT_FALSE(Type('a')); }), kKeyWait);
+  EXPECT_EQ(Took(ten), kKeyWait);
+  // It may only be slow.
+  EXPECT_TRUE(world_.reports.empty());
+  EXPECT_TRUE(client_->MayAnswerLater());
+  now() += kStartWait - kKeyWait - absl::Seconds(1);
+  EXPECT_EQ(Took(ten), absl::ZeroDuration());
+  EXPECT_TRUE(client_->MayAnswerLater());
+  now() += absl::Seconds(1);
+  EXPECT_EQ(Took(ten), absl::ZeroDuration());
+  EXPECT_FALSE(client_->MayAnswerLater());
   EXPECT_EQ(world_.reports.size(), 1);
-  EXPECT_EQ(Took([&] { EXPECT_FALSE(Type('a')); }), absl::ZeroDuration());
+  EXPECT_EQ(world_.requests, 1);
+
   now() += kRetryInterval;
-  EXPECT_EQ(Took([&] {
-              for (int i = 0; i < 10; ++i) EXPECT_FALSE(Type('a'));
-            }),
-            kBriefWait);
+  EXPECT_EQ(Took(ten), kKeyWait);
+  EXPECT_FALSE(client_->MayAnswerLater());
   EXPECT_EQ(world_.requests, 2);
   EXPECT_EQ(world_.reports.size(), 1);
 
@@ -283,6 +299,59 @@ TEST_F(ClientWaitTest, AStartThatNeverEndsIsWaitedForOnce) {
   std::unique_ptr<Client> first = std::exchange(client_, MakeClient());
   EXPECT_EQ(Took([&] { EXPECT_FALSE(Type('a')); }), absl::ZeroDuration());
   EXPECT_EQ(world_.requests, 2);
+}
+
+// Before it answered, or after it answered something: one more is requested,
+// and the second time in a row it failed.
+TEST_F(ClientWaitTest, AStartThatComesToNothingIsMadeOnceMore) {
+  for (const bool answers : {false, true}) {
+    SCOPED_TRACE(answers);
+    StartRecord::Get().ResetForTesting();
+    world_.Stop();
+    world_.requests = 0;
+    world_.reports.clear();
+    client_ = MakeClient();
+    for (int start = 1; start <= 2; ++start) {
+      EXPECT_FALSE(Ask());
+      EXPECT_EQ(world_.requests, start);
+      if (answers) {
+        now() += absl::Seconds(2);
+        EXPECT_TRUE(ReadConfig());
+      }
+      EXPECT_TRUE(client_->MayAnswerLater());
+      world_.Stop();
+    }
+    EXPECT_FALSE(Type('a'));
+    EXPECT_FALSE(client_->MayAnswerLater());
+    EXPECT_EQ(world_.requests, 2);
+    EXPECT_EQ(world_.reports.size(), 1);
+  }
+}
+
+// What is held for it is sent without a wait. Its answers alone do not end a
+// row of failures, only what the user sees of them.
+TEST_F(ClientWaitTest, OnlyWhatIsShownOfAHeldEditEndsTheRow) {
+  const auto send = [&] {
+    client_->SetPatience({.answer = Patience::kAsk,
+                          .deadline = ConverterTime::Now() + kKeyWait,
+                          .full = true});
+    return SendKey('a');
+  };
+  for (const bool shown : {false, true}) {
+    SCOPED_TRACE(shown);
+    StartRecord::Get().ResetForTesting();
+    world_.Stop();
+    client_ = MakeClient();
+    for (int i = 0; i < 2; ++i) {
+      EXPECT_FALSE(send());
+      now() += absl::Seconds(2);
+      EXPECT_TRUE(send());
+      if (shown) client_->HeldEditShown();
+      world_.Stop();
+    }
+    send();
+    EXPECT_EQ(client_->MayAnswerLater(), shown);
+  }
 }
 
 TEST_F(ClientWaitTest, FiveFailuresMakeThePauseLong) {
@@ -313,25 +382,21 @@ TEST_F(ClientWaitTest, FiveFailuresMakeThePauseLong) {
 
 // The converter ran, answered the settings only, and then stopped.
 TEST_F(ClientWaitTest, OneThatOnlyGaveTheSettingsIsWaitedForInFull) {
-  const absl::Duration takes = kBriefWait + absl::Seconds(2);
-  world_.start_takes = takes;
   world_.converter.Start();
   ASSERT_TRUE(ReadConfig());
   world_.Stop();
-  EXPECT_EQ(Took([&] { EXPECT_TRUE(Type('a')); }), takes);
+  EXPECT_EQ(Took([&] { EXPECT_TRUE(Type('a')); }), world_.start_takes);
 
-  for (const bool early : {false, true}) {
-    SCOPED_TRACE(early);
+  for (const auto ran : {absl::Seconds(1), kSteadyRun}) {
     StartRecord::Get().ResetForTesting();
     world_.Stop();
     client_ = MakeClient();
     ASSERT_FALSE(Ask());
-    now() += takes;
+    now() += world_.start_takes;
     ASSERT_TRUE(ReadConfig());
-    now() += early ? kSteadyRun - absl::Seconds(1) : kSteadyRun;
+    now() += ran;
     world_.Stop();
-    EXPECT_EQ(Took([&] { EXPECT_EQ(Type('a'), !early); }),
-              early ? kBriefWait : takes);
+    EXPECT_EQ(Took([&] { EXPECT_TRUE(Type('a')); }), world_.start_takes);
   }
 }
 
@@ -374,7 +439,7 @@ TEST_F(ClientWaitTest, OnlyAnAnsweredKeyEndsTheRow) {
     world_.start_takes = absl::InfiniteDuration();
     EXPECT_EQ(Took([&] { EXPECT_FALSE(Type('a')); }), kKeyWait);
     EXPECT_EQ(world_.reports.size(), 1);
-    world_.start_takes = absl::Seconds(2);
+    world_.start_takes = absl::Milliseconds(500);
   }
 }
 
@@ -393,18 +458,9 @@ TEST_F(ClientWaitTest, AskingNeverWaitsAndRequestsOnce) {
             }),
             absl::ZeroDuration());
   EXPECT_EQ(world_.requests, 1);
-  now() += absl::Seconds(4);
-  EXPECT_EQ(Took([&] { EXPECT_TRUE(Type('a')); }), absl::Seconds(2));
+  now() += absl::Milliseconds(5500);
+  EXPECT_EQ(Took([&] { EXPECT_TRUE(Type('a')); }), absl::Milliseconds(500));
   EXPECT_EQ(world_.requests, 1);
-
-  // Less than a second is left, and nobody waited yet.
-  world_.Stop();
-  now() += absl::Minutes(1);
-  world_.start_takes = kKeyWait + absl::Milliseconds(400);
-  EXPECT_FALSE(Ask());
-  now() += kKeyWait - absl::Milliseconds(300);
-  EXPECT_TRUE(Type('b'));
-  EXPECT_EQ(Text(), "b");
 }
 
 TEST_F(ClientWaitTest, OneBudgetForAllOfAKey) {
@@ -415,7 +471,6 @@ TEST_F(ClientWaitTest, OneBudgetForAllOfAKey) {
   // Each answer arrives in time, but not all of them.
   world_.converter.on_input = nullptr;
   Allow(Patience::kWait, true);
-  world_.start_takes = absl::Seconds(2);
   const auto delay = world_.converter.delay;
   world_.converter.delay = nullptr;
   ASSERT_TRUE(client_->EnsureConnection());
@@ -476,7 +531,7 @@ TEST_F(ClientWaitTest, ACutShortTimeoutMarksAndShowsNothing) {
     return SendKey(code);
   };
   ASSERT_TRUE(Type('a'));
-  world_.converter.delay = [](const Input&) { return kBriefWait * 2; };
+  world_.converter.delay = [](const Input&) { return kTardy; };
   world_.converter.acts_late = false;
   EXPECT_EQ(Took([&] { EXPECT_FALSE(interrupt('b')); }), kBriefWait);
   EXPECT_FALSE(StartRecord::Get().IsStuck());
@@ -499,7 +554,7 @@ TEST_F(ClientWaitTest, ACutShortTimeoutMarksAndShowsNothing) {
   now() += absl::Minutes(1);
   world_.start_takes = absl::Milliseconds(100);
   world_.converter.on_input = [&](const Input&) {
-    world_.converter.delay = [](const Input&) { return kBriefWait * 2; };
+    world_.converter.delay = [](const Input&) { return kTardy; };
   };
   EXPECT_FALSE(interrupt('f'));
   EXPECT_TRUE(world_.reports.empty());
@@ -511,7 +566,7 @@ TEST_F(ClientWaitTest, EveryClientKnowsAStuckConverter) {
   ASSERT_TRUE(Type('a'));
   world_.converter.delay = [](const Input&) { return absl::Hours(1); };
   EXPECT_FALSE(Type('b'));
-  ASSERT_TRUE(StartRecord::Get().IsStuck());
+  EXPECT_FALSE(StartRecord::Get().IsStuck());
   now() += kLookInterval;
   EXPECT_EQ(Took([&] {
               for (int i = 0; i < 5; ++i) {
@@ -520,6 +575,9 @@ TEST_F(ClientWaitTest, EveryClientKnowsAStuckConverter) {
               }
             }),
             kLookWait);
+  now() += kStartWait;
+  EXPECT_EQ(Took([&] { EXPECT_FALSE(ReadConfig()); }), kLookWait);
+  EXPECT_TRUE(StartRecord::Get().IsStuck());
   world_.converter.delay = nullptr;
   now() += kLookInterval;
   client_ = MakeClient();
@@ -537,24 +595,28 @@ TEST_F(ClientWaitTest, ABriefTimeoutDoesNotShortenTheNextKey) {
   };
   for (const auto& operation : brief) {
     ASSERT_TRUE(Type('a'));
-    world_.converter.delay = [](const Input&) { return kBriefWait * 2; };
+    world_.converter.delay = [](const Input&) { return kTardy; };
     world_.converter.acts_late = false;
     EXPECT_EQ(Took(operation), kBriefWait);
     EXPECT_TRUE(world_.reports.empty());
     EXPECT_FALSE(StartRecord::Get().IsStuck());
-    EXPECT_TRUE(Type('b'));
+    bool first = true;
+    world_.converter.delay = [&](const Input&) {
+      return std::exchange(first, false) ? kTardy : kGlance;
+    };
+    EXPECT_GE(Took([&] { EXPECT_TRUE(Type('b')); }), kTardy);
     world_.converter.delay = nullptr;
     ASSERT_TRUE(Leave(SessionCommand::RESET_CONTEXT));
   }
 }
 
-TEST_F(ClientWaitTest, OnlyAStuckConverterIsLookedAtBriefly) {
+TEST_F(ClientWaitTest, ASilentConverterIsOnlyLookedAt) {
   ASSERT_TRUE(Type('a'));
   world_.converter.delay = [](const Input&) { return absl::Hours(1); };
   world_.converter.acts_late = false;
   EXPECT_EQ(Took([&] { EXPECT_FALSE(Type('b')); }), kKeyWait);
-  ASSERT_EQ(world_.reports.size(), 1);
-  EXPECT_EQ(world_.reports[0], ServerLauncherInterface::SERVER_TIMEOUT);
+  EXPECT_TRUE(world_.reports.empty());
+  EXPECT_TRUE(client_->MayAnswerLater());
   const int requests = world_.requests;
   EXPECT_EQ(Took([&] {
               for (int i = 0; i < 10; ++i) EXPECT_FALSE(Type('c'));
@@ -567,7 +629,14 @@ TEST_F(ClientWaitTest, OnlyAStuckConverterIsLookedAtBriefly) {
             }),
             kLookWait);
   EXPECT_EQ(world_.requests, requests);
-  EXPECT_EQ(world_.reports.size(), 1);
+  EXPECT_TRUE(world_.reports.empty());
+
+  // Now it is stuck, and the next key says so.
+  now() += kStartWait;
+  EXPECT_EQ(Took([&] { EXPECT_FALSE(Type('c')); }), kLookWait);
+  EXPECT_FALSE(client_->MayAnswerLater());
+  ASSERT_EQ(world_.reports.size(), 1);
+  EXPECT_EQ(world_.reports[0], ServerLauncherInterface::SERVER_TIMEOUT);
 
   now() += kLookInterval;
   world_.converter.delay = nullptr;
@@ -613,7 +682,7 @@ TEST_F(ClientWaitTest, WhatDoesNotWaitIsStoppedOnce) {
     EXPECT_EQ(world_.requests, requests);
     EXPECT_TRUE(world_.reports.empty());
     EXPECT_FALSE(StartRecord::Get().IsStuck());
-    world_.converter.delay = [](const Input&) { return kBriefWait * 2; };
+    world_.converter.delay = [](const Input&) { return kTardy; };
     EXPECT_TRUE(Type('b'));
 
     // The answer ended it, so what does not wait has its own time again.
@@ -632,16 +701,14 @@ TEST_F(ClientWaitTest, WhatDoesNotWaitIsStoppedOnce) {
     EXPECT_EQ(Took([&] { EXPECT_FALSE(ReadConfig()); }), kBriefWait);
     world_.converter.delay = nullptr;
     ASSERT_TRUE(Type('c'));
-    // The key itself still finds one that is stuck.
+    // The key itself still takes its own time.
     world_.converter.delay = never;
     EXPECT_FALSE(ReadConfig());
     EXPECT_EQ(Took([&] { EXPECT_FALSE(Type('d')); }), kKeyWait);
-    EXPECT_TRUE(StartRecord::Get().IsStuck());
-    EXPECT_EQ(world_.reports.size(), 1);
+    EXPECT_FALSE(StartRecord::Get().IsStuck());
     world_.converter.delay = nullptr;
     now() += kLookInterval;
     ASSERT_TRUE(Type('e'));
-    world_.reports.clear();
     ASSERT_TRUE(Leave(SessionCommand::RESET_CONTEXT));
   }
 }
@@ -657,13 +724,16 @@ TEST_F(ClientWaitTest, TimeWithoutAnAnswerIsNoSteadyRun) {
   now() += kSteadyRun;
   world_.Stop();
   const int requests = world_.requests;
+  EXPECT_EQ(Took([&] { EXPECT_FALSE(Type('b')); }), kKeyWait);
+  now() += kSteadyRun;
+  world_.Stop();
   EXPECT_EQ(Took([&] { EXPECT_FALSE(Type('b')); }), absl::ZeroDuration());
-  EXPECT_EQ(world_.requests, requests);
+  EXPECT_EQ(world_.requests, requests + 1);
   EXPECT_EQ(world_.reports.size(), 1);
   now() += kRetryInterval;
   world_.converter.delay = nullptr;
   EXPECT_TRUE(Type('c'));
-  EXPECT_EQ(world_.requests, requests + 1);
+  EXPECT_EQ(world_.requests, requests + 2);
 }
 
 TEST_F(ClientWaitTest, AResetNeverStartsOrEndsTheConverter) {
@@ -723,7 +793,7 @@ TEST_F(ClientWaitTest, AResetOfALostSessionTouchesNothing) {
   world_.Stop();
   EXPECT_FALSE(Leave(SessionCommand::SUBMIT));
   world_.converter.Start();
-  world_.converter.delay = [](const Input&) { return kBriefWait * 2; };
+  world_.converter.delay = [](const Input&) { return kTardy; };
   const size_t received = world_.converter.timeouts.size();
   const int looks = world_.looks;
   EXPECT_EQ(Took([&] { EXPECT_TRUE(Leave(SessionCommand::RESET_CONTEXT)); }),
@@ -805,26 +875,26 @@ TEST_F(ClientWaitTest, AnEditThatIsNotTheSameIsNeverContinued) {
   }
 }
 
-TEST_F(ClientWaitTest, ProtectionEndsTheWaitWithinASecond) {
+TEST_F(ClientWaitTest, ProtectionEndsTheWait) {
   ASSERT_TRUE(Type('a'));
   for (const bool reverse : {false, true}) {
     SCOPED_TRACE(reverse);
     world_.is_protected = false;
     world_.Stop();
     now() += absl::Minutes(1);
-    world_.start_takes = absl::Seconds(10);
-    world_.each_second = [&] { world_.is_protected = true; };
+    world_.start_takes = absl::Milliseconds(800);
+    world_.each_step = [&] { world_.is_protected = true; };
     world_.converter.received.clear();
     Allow(Patience::kWait, true);
     EXPECT_LE(Took([&] {
                 EXPECT_FALSE(reverse ? Send(SessionCommand::CONVERT_REVERSE)
                                      : SendKey('b'));
               }),
-              absl::Seconds(1));
+              absl::Milliseconds(100));
     EXPECT_TRUE(world_.converter.received.empty());
     EXPECT_TRUE(world_.reports.empty());
     // The request stays, and is not a failure.
-    world_.each_second = nullptr;
+    world_.each_step = nullptr;
     world_.is_protected = false;
     const int requests = world_.requests;
     EXPECT_TRUE(Type('c'));
@@ -979,7 +1049,7 @@ TEST_F(ClientWaitTest, ASwitchThatIsLateKeepsTheSession) {
     ASSERT_TRUE(Type('a'));
     const uint64_t id = out_.id();
     world_.converter.acts_late = acts;
-    world_.converter.delay = [](const Input&) { return kBriefWait * 2; };
+    world_.converter.delay = [](const Input&) { return kTardy; };
     EXPECT_FALSE(Leave(SessionCommand::SWITCH_COMPOSITION_MODE));
     world_.converter.delay = nullptr;
     ASSERT_TRUE(Type('b'));

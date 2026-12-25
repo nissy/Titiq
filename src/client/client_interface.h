@@ -65,6 +65,9 @@ struct Patience {
   // Whether what the event interrupted left it less than its own time. That it
   // ran out then says nothing about the converter.
   bool cut_short = false;
+  // Whether the event may take as long as a key (kKeyWait). One that ran out
+  // of less says little about the converter.
+  bool full = false;
   // A key the user typed, not one that stands for a command.
   bool typed = false;
   // Whether a lost session may be made again for this.
@@ -145,6 +148,14 @@ class ClientInterface {
   // Applies to everything from now on, until the next call. A client that was
   // never told keeps waiting as it always did.
   virtual void SetPatience(const Patience& patience) {}
+
+  // Whether a converter that is not there now may still come: its start, or
+  // its answer, is only late and has not failed.
+  virtual bool MayAnswerLater() const { return false; }
+
+  // Letters that were held for the converter are shown converted. Only this,
+  // and not each answer on the way, ends a row of failures (#478).
+  virtual void HeldEditShown() {}
 
   // NOTE: Client class does NOT take the ownership of client_factory
   virtual void SetIPCClientFactory(

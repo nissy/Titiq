@@ -82,7 +82,7 @@ StartRecord& StartRecord::Get() {
   return *record;
 }
 
-bool StartRecord::Connect(const Request& request, bool* waited) {
+bool StartRecord::Connect(const Request& request) {
   const ConverterTime::Running running;
   Patience patience = request.patience;
   // Both clocks run from here on.
@@ -101,7 +101,6 @@ bool StartRecord::Connect(const Request& request, bool* waited) {
   if (step.kind != Step::kWait && step.kind != Step::kTry) {
     return step.kind == Step::kConnected;
   }
-  *waited |= step.kind == Step::kWait;
   const absl::Time from = UptimeNow();
   const ConverterWait result = request.launcher.WaitUntilReady(
       request.client, step.pid, step.limit, request.is_protected);
@@ -173,8 +172,10 @@ StartRecord::Step StartRecord::MeetGone(const Patience& patience,
       // Accepted by launchd, and no process yet.
       if (state_.start_pid == 0) return Wait(patience, now);
       if (state_.ours) {
-        Fail(/*grave=*/false, now);
-        return {};
+        if (!FirstEarlyEnd()) {
+          Fail(now);
+          return {};
+        }
       }
       state_.phase = Phase::kIdle;
       break;
@@ -183,7 +184,7 @@ StartRecord::Step StartRecord::MeetGone(const Patience& patience,
       break;
     case Phase::kIdle:
       if (EndedEarly(now)) {
-        Fail(/*grave=*/true, now);
+        Fail(now);
         return {};
       }
       break;
@@ -198,34 +199,28 @@ bool StartRecord::PauseIsOver(absl::Time now) const {
                                                          : kRetryInterval);
 }
 
-// Whether a start of ours came to nothing again. The first time in a row, the
-// next start is only given less time.
+// The first time in a row that a start of ours came to nothing, another one
+// is requested at once.
+bool StartRecord::FirstEarlyEnd() {
+  return state_.failures == 0 && !std::exchange(state_.early_end, true);
+}
+
+// Whether a start of ours ended soon again, before it answered a key.
 bool StartRecord::EndedEarly(absl::Time now) {
   if (state_.ready_pid == 0) return false;
   NoteSteadyRun(now);
   const bool early =
       state_.ready_ours && !state_.typed && Ran(now) < kSteadyRun;
   state_.ready_pid = 0;
-  if (!early) return false;
-  if (state_.failures > 0 || state_.early_end) return true;
-  state_.early_end = true;
-  state_.brief = true;
-  return false;
+  return early && !FirstEarlyEnd();
 }
 
 StartRecord::Step StartRecord::Wait(const Patience& patience, absl::Time now) {
-  const absl::Time end = state_.asked_at + kKeyWait;
+  const absl::Time end = state_.asked_at + kStartWait;
   absl::Duration limit = absl::ZeroDuration();
   if (patience.answer == Patience::kWait) {
-    if (state_.brief) {
-      limit = kBriefWait - state_.waited;
-    } else {
-      limit = end - now;
-      if (state_.waited == absl::ZeroDuration()) {
-        limit = std::max(limit, kBriefWait);
-      }
-    }
-    limit = std::min(limit, patience.deadline - now);
+    limit = std::min(
+        {kKeyWait - state_.waited, end - now, patience.deadline - now});
   }
   if (limit >= kLeast) return {Step::kWait, state_.start_pid, limit};
   // Nobody waits, but one that is ready now is used.
@@ -233,7 +228,7 @@ StartRecord::Step StartRecord::Wait(const Patience& patience, absl::Time now) {
     const Step step = Try(state_.start_pid, kGlance, patience, now);
     if (step.kind == Step::kTry) return step;
   }
-  if (now >= end) Fail(/*grave=*/true, now);
+  if (now >= end) Fail(now);
   return {};
 }
 
@@ -249,7 +244,7 @@ StartRecord::Step StartRecord::Asked(std::optional<uint32_t> pid,
                                      const Patience& patience, absl::Time now) {
   Begin(pid.value_or(0), /*ours=*/true, now);
   if (!pid.has_value()) {
-    Fail(/*grave=*/true, now);
+    Fail(now);
     return {};
   }
   if (patience.answer != Patience::kWait) return {};
@@ -266,8 +261,8 @@ bool StartRecord::Finish(const Step& step, ConverterWait result,
     case ConverterWait::kEnded:
       state_.seen = {ConverterSeen::kNotRunning};
       if (state_.phase == Phase::kStarting) {
-        if (state_.ours) {
-          Fail(/*grave=*/false, now);
+        if (state_.ours && !FirstEarlyEnd()) {
+          Fail(now);
         } else {
           state_.phase = Phase::kIdle;
         }
@@ -276,9 +271,11 @@ bool StartRecord::Finish(const Step& step, ConverterWait result,
     case ConverterWait::kProtected:
       return false;
     case ConverterWait::kTimeout:
-      if (state_.phase == Phase::kStarting &&
-          now >= state_.asked_at + kKeyWait) {
-        Fail(/*grave=*/true, now);
+      if (state_.phase == Phase::kStarting) {
+        if (now >= state_.asked_at + kStartWait) Fail(now);
+      } else if (state_.silent && state_.phase == Phase::kIdle &&
+                 now - state_.silent_since.value_or(now) >= kStartWait) {
+        state_.phase = Phase::kStuck;
       }
       return false;
   }
@@ -307,25 +304,20 @@ void StartRecord::Ready(uint32_t pid, absl::Time now) {
   state_.phase = Phase::kIdle;
 }
 
-void StartRecord::Count() {
+void StartRecord::Fail(absl::Time now) {
   if (!std::exchange(state_.counted, true)) ++state_.failures;
-  state_.brief = true;
-}
-
-void StartRecord::Fail(bool grave, absl::Time now) {
-  Count();
   state_.phase = Phase::kPausing;
-  state_.grave = grave;
   state_.failed_at = now;
 }
 
 bool StartRecord::Looks(const Patience& patience) const {
-  return state_.phase == Phase::kStuck ||
-         (state_.slow && patience.answer != Patience::kWait);
+  return state_.phase == Phase::kStuck || state_.silent ||
+         (state_.slow && !patience.full);
 }
 
 void StartRecord::Heard(absl::Time now) {
   state_.slow = false;
+  state_.silent = false;
   if (!state_.silent_since) return;
   state_.ready_at += now - *state_.silent_since;
   state_.silent_since.reset();
@@ -336,9 +328,7 @@ absl::Duration StartRecord::Ran(absl::Time now) const {
 }
 
 void StartRecord::NoteSteadyRun(absl::Time now) {
-  if (Ran(now) < kSteadyRun) return;
-  state_.brief = false;
-  state_.early_end = false;
+  if (Ran(now) >= kSteadyRun) state_.early_end = false;
 }
 
 void StartRecord::Answered(uint32_t pid) {
@@ -357,32 +347,28 @@ void StartRecord::AnsweredKey() {
   absl::MutexLock lock(mutex_);
   state_.typed = true;
   state_.failures = 0;
-  state_.brief = false;
   state_.early_end = false;
-  state_.grave = false;
   state_.reported = false;
 }
 
 void StartRecord::TimedOut(uint32_t pid, const Patience& patience,
-                           absl::Time since, bool waited_for_start) {
+                           absl::Time since) {
   absl::MutexLock lock(mutex_);
-  const bool known = pid == state_.ready_pid;
-  if (known && !state_.silent_since) state_.silent_since = since;
-  if (patience.cut_short) return;
-  if (patience.answer != Patience::kWait) {
-    state_.slow |= known;
-  } else if (waited_for_start) {
-    Count();
-    state_.grave = true;
-  } else {
-    state_.phase = Phase::kStuck;
+  if (pid == 0) return;
+  if (pid != state_.ready_pid) {
+    // It took the place of the one that is known, and answered nothing yet.
+    state_.ours = false;
+    Ready(pid, since);
   }
+  if (!state_.silent_since) state_.silent_since = since;
+  if (patience.cut_short) return;
+  (patience.full ? state_.silent : state_.slow) = true;
 }
 
 void StartRecord::Replaced(bool started) {
   absl::MutexLock lock(mutex_);
   state_ = State();
-  if (!started) Fail(/*grave=*/true, UptimeNow());
+  if (!started) Fail(UptimeNow());
 }
 
 bool StartRecord::MustLook(const Patience& patience) const {
@@ -395,12 +381,16 @@ bool StartRecord::IsStuck() const {
   return state_.phase == Phase::kStuck;
 }
 
+bool StartRecord::MayComeLater() const {
+  absl::MutexLock lock(mutex_);
+  return state_.failures == 0 && state_.phase != Phase::kStuck &&
+         state_.seen.state != ConverterSeen::kUnknown;
+}
+
 bool StartRecord::TakeReport() {
   absl::MutexLock lock(mutex_);
   if (state_.reported) return false;
-  const bool failed =
-      state_.failures > 1 || (state_.failures > 0 && state_.grave);
-  if (state_.phase != Phase::kStuck && !failed) return false;
+  if (state_.phase != Phase::kStuck && state_.failures == 0) return false;
   state_.reported = true;
   return true;
 }

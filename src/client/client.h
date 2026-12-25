@@ -121,6 +121,8 @@ class Client : public ClientInterface {
     protection_probe_ = std::move(probe);
   }
   void SetPatience(const Patience& patience) override { patience_ = patience; }
+  bool MayAnswerLater() const override;
+  void HeldEditShown() override;
 
   // Initializes `request_` with the flag.
   // This function should be called before EnsureSession.
@@ -346,8 +348,6 @@ class Client : public ClientInterface {
   commands::Capability client_capability_;
   std::function<bool()> protection_probe_;
   std::optional<Patience> patience_;
-  // The deadline of the last event that waited for a start.
-  absl::Time waited_until_ = absl::InfinitePast();
   // The last call had no time left, so nothing was sent.
   bool out_of_time_ = false;
 };

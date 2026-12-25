@@ -1128,6 +1128,7 @@ class ConverterStopTest : public ClientReconnectTest {
          .deadline = client::ConverterTime::Now() +
                      (answer == client::Patience::kWait ? client::kKeyWait
                                                         : client::kBriefWait),
+         .full = answer == client::Patience::kWait,
          .typed = answer == client::Patience::kWait});
   }
   void Stop() {

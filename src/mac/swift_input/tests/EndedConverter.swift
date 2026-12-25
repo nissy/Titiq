@@ -73,9 +73,9 @@ final class EndedConverter {
         if delay != nil {
             guard let patience = allowed.last else { return true }
             let left = patience.deadline > spent ? patience.deadline - spent : 0
-            guard let took = delay?.reach(patience.answer, within: left) else { return delay?.up == true }
+            guard let took = delay?.reach(patience.answer, within: left) else { return delay?.isBack == true }
             spent += took
-            return delay?.up == true
+            return delay?.isBack == true
         }
         guard power != .running else { return true }
         guard let answer = allowed.last?.answer, answer != .leave, !starting else { return false }
@@ -119,7 +119,7 @@ final class EndedConverter {
     // that had it, and the client does not use one again that did not answer.
     private func delayed(_ request: Request, _ input: FakeSession.Input?, _ session: inout FakeSession) -> Reply? {
         if case .resetContext = request.kind {
-            if delay?.up == true { return nil }
+            if delay?.isBack == true { return nil }
             lost = true
             return session.resetReply(succeeds: true)
         }

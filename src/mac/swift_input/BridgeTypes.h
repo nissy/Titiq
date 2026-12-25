@@ -214,6 +214,11 @@ typedef NS_CLOSED_ENUM(int32_t, TitiqPatience) {
   TitiqPatienceLeave,
 };
 
+// The times of client/wait_limits.h.
+typedef NS_CLOSED_ENUM(int32_t, TitiqLimit) {
+  TitiqLimitKey, TitiqLimitBrief, TitiqLimitEvent, TitiqLimitWrite, TitiqLimitMarkedWrite,
+};
+
 // One instance per IMK controller. nil means no Client call was made.
 @interface TitiqMozcBridge : NSObject
 @property(nonatomic, readonly) BOOL liveConversion;
@@ -221,8 +226,8 @@ typedef NS_CLOSED_ENUM(int32_t, TitiqPatience) {
 @property(nonatomic, readonly) BOOL yenAsBackslash;
 @property(nonatomic, readonly) uint32_t reconversionLength;
 @property(nonatomic, readonly) BOOL japaneseLayout;
-// For how long an event may go on with this answer, in nanoseconds.
-+ (uint64_t)limitFor:(TitiqPatience)answer NS_SWIFT_NAME(limit(_:));
+// In nanoseconds.
++ (uint64_t)limit:(TitiqLimit)limit NS_SWIFT_NAME(limit(_:));
 // The clock of those deadlines, in nanoseconds: it runs only while a converter
 // is started, waited for or asked.
 + (uint64_t)converterTime NS_SWIFT_NAME(converterTime());
@@ -230,8 +235,9 @@ typedef NS_CLOSED_ENUM(int32_t, TitiqPatience) {
 - (void)allow:(TitiqPatience)answer
          until:(uint64_t)deadline
       cutShort:(BOOL)cutShort
+          full:(BOOL)full
          typed:(BOOL)typed
-    newSession:(BOOL)newSession NS_SWIFT_NAME(allow(_:until:cutShort:typed:newSession:));
+    newSession:(BOOL)newSession NS_SWIFT_NAME(allow(_:until:cutShort:full:typed:newSession:));
 - (BOOL)prepare NS_SWIFT_NAME(prepare());
 // Without `bind` only the settings are read, and the field is not touched.
 - (BOOL)configureDeletion:(BOOL)deletion

@@ -90,6 +90,8 @@ final class EditEvidence {
     var reconversionCallback: Reply.Callback?
     var retryTap = false
     var registering = false
+    // A write was not begun, for it came too late (WaitPolicy.Budget.isLate).
+    var late = false
 
     fileprivate init() {}
 }

@@ -284,10 +284,8 @@ bool Client::ConnectWithin() {
   }
   if (server_launcher_ == nullptr) return false;
   const std::function<bool()> is_protected = [this] { return IsProtected(); };
-  bool waited = false;
   const bool connected = StartRecord::Get().Connect(
-      {*server_launcher_, *this, *patience_, is_protected}, &waited);
-  if (waited) waited_until_ = patience_->deadline;
+      {*server_launcher_, *this, *patience_, is_protected});
   if (!connected) {
     ReportFailure();
     return false;
@@ -295,6 +293,14 @@ bool Client::ConnectWithin() {
   if (server_status_ != SERVER_OK) server_status_ = SERVER_INVALID_SESSION;
   return true;
 }
+
+bool Client::MayAnswerLater() const {
+  // A status past this one is permanent.
+  return server_launcher_ != nullptr && server_status_ <= SERVER_TIMEOUT &&
+         StartRecord::Get().MayComeLater();
+}
+
+void Client::HeldEditShown() { StartRecord::Get().AnsweredKey(); }
 
 void Client::ReportFailure() {
   if (patience_->answer != Patience::kWait || !patience_->typed ||
@@ -1226,8 +1232,7 @@ bool Client::Exchange(IPCClientInterface& client, const std::string& request) {
   }
   server_status_ = SERVER_TIMEOUT;
   if (patience_) {
-    StartRecord::Get().TimedOut(server_process_id_, *patience_, since,
-                                waited_until_ == patience_->deadline);
+    StartRecord::Get().TimedOut(server_process_id_, *patience_, since);
   }
   return false;
 }
@@ -1322,7 +1327,6 @@ bool Client::CheckVersionOrRestartServerInternal(const commands::Input &input,
       if (!ended) return false;
       if (patience_) {
         StartRecord::Get().Replaced(started);
-        waited_until_ = patience_->deadline;
         server_status_ = started ? SERVER_INVALID_SESSION : SERVER_SHUTDOWN;
         if (!started) return false;
         continue;

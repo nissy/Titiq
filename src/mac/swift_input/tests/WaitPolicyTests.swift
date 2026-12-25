@@ -27,7 +27,8 @@ struct WaitPolicyTests {
             }
             #expect(result.answer == expected, "\(key) \(marked) \(protected)")
             #expect(result.typed == (expected != .leave) && result.newSession)
-            #expect(!result.cutShort && result.deadline == (expected == .wait ? 30_000_000_000 : 3_000_000_000))
+            #expect(!result.cutShort && result.full == (expected == .wait))
+            #expect(result.deadline == (expected == .wait ? 1_000_000_000 : 200_000_000))
         }
     }
 
@@ -40,6 +41,12 @@ struct WaitPolicyTests {
             for marked in [false, true] {
                 let result = patience(event, marked: marked)
                 #expect(result.answer == .leave && !result.typed && result.newSession, "\(event)")
+                let full = switch event {
+                case .input(_, .submit), .focus(_, .deactivate): marked
+                case .input(_, .reedit): true
+                default: false
+                }
+                #expect(result.full == full, "\(event)")
             }
         }
         #expect(patience(.candidate(token, choice), marked: true).answer == .wait)
@@ -64,23 +71,42 @@ struct WaitPolicyTests {
         #expect(rig.document.text == "前きょうa後" && rig.document.markedText == "きょうa")
     }
 
-    // One event has one budget, and what comes in the middle of it no more.
-    @Test func whatComesInsideHasNoMoreTime() {
-        let outer = WaitPolicy(.submit(owner), marked: true), inner = WaitPolicy(.key(owner, .character), marked: true)
-        WaitPolicy.Budget.within(outer, from: 100) { outside in
-            WaitPolicy.Budget.within(inner, from: 500) { inside in
-                #expect(inside.patience(protected: false).answer == .wait)
-                #expect(inside.patience(protected: false).deadline == outside.patience(protected: false).deadline)
-                #expect(inside.patience(protected: false).cutShort)
-            }
-        }
-        WaitPolicy.Budget.within(inner, from: 100) { _ in
-            WaitPolicy.Budget.within(outer, from: 500) { inside in
-                #expect(inside.patience(protected: false).deadline == 500 + MozcLink.limit(.leave))
+    // Each event has its own time, and all that comes inside one no more than
+    // that of one event together.
+    @Test func whatComesInsideSharesTheTimeOfTheEvent() {
+        let key = WaitPolicy(.key(owner, .character), marked: true)
+        let mode = WaitPolicy(.mode(owner, .direct), marked: true)
+        let (full, brief, all) = (MozcLink.limit(.key), MozcLink.limit(.brief), MozcLink.limit(.event))
+        WaitPolicy.Budget.within(mode, from: 100) { outside in
+            #expect(outside.patience(protected: false).deadline == 100 + brief)
+            WaitPolicy.Budget.within(key, from: 100 + brief) { inside in
+                #expect(inside.patience(protected: false).deadline == 100 + brief + full)
                 #expect(!inside.patience(protected: false).cutShort)
             }
         }
-        #expect(patience(.key(owner, .character)).deadline == MozcLink.limit(.wait))
+        WaitPolicy.Budget.within(key, from: 100) { _ in
+            WaitPolicy.Budget.within(key, from: 100 + full) { inside in
+                #expect(inside.patience(protected: false).deadline == 100 + all)
+                #expect(inside.patience(protected: false).cutShort)
+            }
+            WaitPolicy.Budget.within(mode, from: 100 + full) { inside in
+                #expect(inside.patience(protected: false).deadline == 100 + full + brief)
+                #expect(!inside.patience(protected: false).cutShort)
+            }
+        }
+    }
+
+    // A key that was sent long ago leaves the converter less time.
+    @Test(arguments: [false, true])
+    func aLateKeyWaitsLess(marked: Bool) {
+        let limit = WaitPolicy.writeLimit(marked: marked)
+        for (age, left) in [(0, second), (limit - second / 2, second / 2), (limit, second / 5),
+                            (9 * second, second / 5)] {
+            WaitPolicy.Budget.within(WaitPolicy(.key(owner, .character), marked: marked), from: 0, age: age) {
+                let result = $0.patience(protected: false)
+                #expect(result.deadline == left && result.cutShort == (age > 0), "\(age)")
+            }
+        }
     }
 
     @Test func allThatAKeyAsksSharesItsBudget() throws {
@@ -103,7 +129,7 @@ struct WaitPolicyTests {
             let word = event != .space
             let field = try EndedConverterTests().leave(.safari, live: live, probe: probe, stop: nil, word: word)
             let (rig, ended) = (field.rig, try #require(field.rig.ended))
-            rig.slowness = 2 * MozcLink.limit(.leave)
+            rig.slowness = 2 * MozcLink.limit(.brief)
             let (clock, spent) = (rig.clock, ended.spent)
             switch event {
             case .move: try rig.activate(FakeDocument("別欄"))
@@ -113,11 +139,12 @@ struct WaitPolicyTests {
             case .submit: try field.submit()
             }
             // A new field is only asked what it can do, which no rig counts.
-            #expect(event == .move || rig.clock - clock > MozcLink.limit(.leave), "\(probe)")
+            #expect(event == .move || rig.clock - clock > MozcLink.limit(.brief), "\(probe)")
             #expect(!ended.allowed.isEmpty)
-            let latest = ended.spent + MozcLink.limit(.leave)
-            #expect(ended.allowed.allSatisfy { !$0.cutShort && (spent + 1...latest).contains($0.deadline)
-                && $0.deadline > spent + MozcLink.limit(.leave) }, "\(probe)")
+            for patience in ended.allowed {
+                let limit = MozcLink.limit(patience.full ? .key : .brief)
+                #expect(!patience.cutShort && (spent + 1 + limit...ended.spent + limit).contains(patience.deadline))
+            }
         }
     }
 

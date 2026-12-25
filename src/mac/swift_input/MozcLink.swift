@@ -14,14 +14,14 @@ final class MozcLink {
         renderer = TitiqRendererBridge(sink: sink)
     }
 
-    // For how long an event may go on, in nanoseconds.
-    static func limit(_ answer: Patience.Answer) -> UInt64 { TitiqMozcBridge.limit(answer.bridged) }
+    // In nanoseconds.
+    nonisolated static func limit(_ limit: TitiqLimit) -> UInt64 { TitiqMozcBridge.limit(limit) }
 
     static func converterTime() -> UInt64 { TitiqMozcBridge.converterTime() }
 
     func allow(_ patience: Patience) {
         bridge.allow(patience.answer.bridged, until: patience.deadline, cutShort: patience.cutShort,
-                     typed: patience.typed, newSession: patience.newSession)
+                     full: patience.full, typed: patience.typed, newSession: patience.newSession)
     }
 
     func prepare() -> Bool { bridge.prepare() }

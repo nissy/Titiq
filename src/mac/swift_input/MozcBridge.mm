@@ -351,9 +351,17 @@ std::optional<TitiqTool> Tool(Output::ToolMode mode) {
   return self;
 }
 
-+ (uint64_t)limitFor:(TitiqPatience)answer {
-  return absl::ToInt64Nanoseconds(answer == TitiqPatienceWait ? mozc::client::kKeyWait
-                                                              : mozc::client::kBriefWait);
++ (uint64_t)limit:(TitiqLimit)limit {
+  const auto time = [limit] {
+    switch (limit) {
+      case TitiqLimitKey: return mozc::client::kKeyWait;
+      case TitiqLimitBrief: return mozc::client::kBriefWait;
+      case TitiqLimitEvent: return mozc::client::kEventWait;
+      case TitiqLimitWrite: return mozc::client::kWriteStart;
+      case TitiqLimitMarkedWrite: return mozc::client::kMarkedWriteStart;
+    }
+  };
+  return absl::ToInt64Nanoseconds(time());
 }
 
 + (uint64_t)converterTime {
@@ -363,6 +371,7 @@ std::optional<TitiqTool> Tool(Output::ToolMode mode) {
 - (void)allow:(TitiqPatience)answer
          until:(uint64_t)deadline
       cutShort:(BOOL)cutShort
+          full:(BOOL)full
          typed:(BOOL)typed
     newSession:(BOOL)newSession {
   using mozc::client::Patience;
@@ -381,6 +390,7 @@ std::optional<TitiqTool> Tool(Output::ToolMode mode) {
   }
   patience.deadline = absl::UnixEpoch() + absl::Nanoseconds(deadline);
   patience.cut_short = cutShort;
+  patience.full = full;
   patience.typed = typed;
   patience.new_session = newSession;
   client_->SetPatience(patience);

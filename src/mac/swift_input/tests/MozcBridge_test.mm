@@ -306,18 +306,21 @@ TEST_F(SwiftMozcBridgeTest, PatienceIsHandedOver) {
   };
   for (const auto &[answer, expected] : answers) {
     for (const BOOL flag : {NO, YES}) {
-      [bridge_ allow:answer until:5'000'000'000 cutShort:!flag typed:flag newSession:!flag];
+      [bridge_ allow:answer until:5'000'000'000 cutShort:!flag full:flag typed:flag newSession:!flag];
       ASSERT_TRUE(mock_->patience.has_value());
       EXPECT_EQ(mock_->patience->answer, expected);
       EXPECT_EQ(mock_->patience->deadline, absl::UnixEpoch() + absl::Seconds(5));
       EXPECT_EQ(mock_->patience->cut_short, !flag);
+      EXPECT_EQ(mock_->patience->full, static_cast<bool>(flag));
       EXPECT_EQ(mock_->patience->typed, static_cast<bool>(flag));
       EXPECT_EQ(mock_->patience->new_session, !flag);
     }
   }
-  EXPECT_EQ([TitiqMozcBridge limitFor:TitiqPatienceWait], 30'000'000'000);
-  EXPECT_EQ([TitiqMozcBridge limitFor:TitiqPatienceAsk], 3'000'000'000);
-  EXPECT_EQ([TitiqMozcBridge limitFor:TitiqPatienceLeave], 3'000'000'000);
+  EXPECT_EQ([TitiqMozcBridge limit:TitiqLimitKey], 1'000'000'000);
+  EXPECT_EQ([TitiqMozcBridge limit:TitiqLimitBrief], 200'000'000);
+  EXPECT_EQ([TitiqMozcBridge limit:TitiqLimitEvent], 1'500'000'000);
+  EXPECT_EQ([TitiqMozcBridge limit:TitiqLimitMarkedWrite], 2'000'000'000);
+  EXPECT_EQ([TitiqMozcBridge limit:TitiqLimitWrite], 2'500'000'000);
 }
 
 // The converter is told that it stays off, never switched to a mode.

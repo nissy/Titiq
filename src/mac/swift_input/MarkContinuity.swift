@@ -89,6 +89,7 @@ extension Core {
 
     func failedWrite(_ plan: WritePlan, _ outcome: WriteOutcome, _ frame: InputContext) -> Step {
         if facts.followingFrom != nil { return stopFollowing(frame) }
+        if facts.late { return lateWrite(frame) }
         if let mark = phase.mark {
             // An implicit replacement was refused. Do not let the next
             // recovery commit the range which just displaced this one.

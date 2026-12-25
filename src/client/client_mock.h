@@ -54,6 +54,10 @@ class ClientMock : public client::ClientInterface {
   }
   std::function<bool()> protection_probe;
   void SetPatience(const Patience& next) override { patience = next; }
+  bool MayAnswerLater() const override { return may_answer_later; }
+  void HeldEditShown() override { ++held_edits_shown; }
+  bool may_answer_later = false;
+  int held_edits_shown = 0;
   std::optional<Patience> patience;
 
   MOCK_METHOD(void, SetIPCClientFactory,

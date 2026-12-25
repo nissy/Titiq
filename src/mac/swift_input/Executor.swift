@@ -59,18 +59,20 @@ protocol ExecutorHost: AnyObject {
 @MainActor
 final class Executor<Host: ExecutorHost> {
     let core: Core
-    private unowned let host: Host
+    unowned let host: Host
     // The field the executor writes to, as the host's owner set it.
     weak var client: AnyObject?
 
-    private struct WaitingKey {
+    struct WaitingKey {
         let receipt: FollowingInput
         let key: Host.Key
         let event: Event
     }
-    private var waiting: [WaitingKey]?
+    private(set) var waiting: [WaitingKey]?
     // The event under way, and what it may still wait.
-    private var budget: WaitPolicy.Budget?
+    var budget: WaitPolicy.Budget?
+    // When the last key was answered.
+    var answeredAt: UInt64 = 0
 
     init(host: Host, core: Core) {
         self.host = host
@@ -113,8 +115,8 @@ final class Executor<Host: ExecutorHost> {
         within(initial) { perform(initial, sender, key: key, time: time, literal: literal) }
     }
 
-    private func perform(_ initial: Event.Kind, _ sender: AnyObject,
-                         key: Host.Key?, time: UInt64?, literal: String?) -> Disposition? {
+    func perform(_ initial: Event.Kind, _ sender: AnyObject,
+                 key: Host.Key?, time: UInt64?, literal: String?) -> Disposition? {
         let event = Event(uptimeNanoseconds: time ?? host.now(), kind: initial)
         if let key, waiting != nil, sender === client, !host.secureInput(),
            let receipt = core.waitForWrite(initial) {
@@ -216,9 +218,11 @@ final class Executor<Host: ExecutorHost> {
         case .send(let request):
             return call(request, sender, key)
         case .write(let plan):
+            guard !isLate(plan) else { return .completed(plan.token, .wrote(plan.ordinal, .notAttempted)) }
             let outcome = adapter.apply(plan, to: sender, current: { valid(plan.token) },
                                         issue: { before in
-                guard valid(plan.token), self.matches(adapter, sender, plan.token) else { return .rejected }
+                guard valid(plan.token), self.matches(adapter, sender, plan.token), !self.isLate(plan)
+                else { return .rejected }
                 return self.core.issuePermit(plan, before: before)
             })
             return .completed(plan.token, .wrote(plan.ordinal, outcome))
@@ -328,50 +332,6 @@ final class Executor<Host: ExecutorHost> {
         let verified = sameTypingTarget(context)
         let answer = ServerAnswer.replied(reply, protection: adapter.protection, targetValid: verified)
         return .completed(token, .server(request.id, answer))
-    }
-}
-
-// What an event may wait for, and the settings it needs first (#478).
-extension Executor {
-    // A key, as the host maps it. Where the settings are unread the converter
-    // is asked for them first, and the key is mapped again with what it says:
-    // Kana input and the Yen key hold from the first press (#478).
-    func press(_ owner: Owner, _ sender: AnyObject, time: UInt64? = nil, literal: String? = nil,
-               _ map: () -> (kind: KeyKind, key: Host.Key?)) -> Disposition? {
-        var mapped = map()
-        return within(.input(owner, .key(mapped.kind))) {
-            if readSettings(for: mapped.kind, owner, sender) { mapped = map() }
-            let answer = perform(.input(owner, .key(mapped.kind)), sender, key: mapped.key, time: time,
-                                 literal: literal)
-            if answer == .consumed, client === sender, host.holds(sender) { host.setLayout(client: sender) }
-            return answer
-        }
-    }
-
-    private func within<T>(_ event: Event.Kind, _ body: () -> T) -> T {
-        let policy = WaitPolicy(event, marked: core.phase.mark != nil)
-        return WaitPolicy.Budget.within(policy, from: host.converterTime()) {
-            let before = budget
-            budget = $0
-            defer { budget = before }
-            return body()
-        }
-    }
-
-    // Whoever calls the converter does it through here.
-    private func converter(protected: Bool = false) -> Host {
-        if let budget { host.allow(budget.patience(protected: protected)) }
-        return host
-    }
-
-    // Only between operations. Nothing of the field is read or asked.
-    private func readSettings(for key: KeyKind, _ owner: Owner, _ sender: AnyObject) -> Bool {
-        guard waiting == nil, client === sender, core.readsSettings(for: key, owner),
-              let settings = converter(protected: host.secureInput())
-                  .readSettings(capabilities: core.capabilities, mode: core.mode),
-              client === sender, core.readsSettings(for: key, owner) else { return false }
-        core.settingsRead(settings)
-        return true
     }
 }
 

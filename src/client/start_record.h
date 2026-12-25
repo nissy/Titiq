@@ -54,26 +54,30 @@ class StartRecord {
   static StartRecord& Get();
 
   // Whether the converter can be called now. Requests a start and waits for
-  // it as far as |request| allows. |waited| tells whether it did wait.
-  bool Connect(const Request& request, bool* waited);
+  // it as far as |request| allows. All events together wait kKeyWait for one
+  // start, and the start may take kStartWait.
+  bool Connect(const Request& request);
 
   // A converter with this process ID answered something.
   void Answered(uint32_t pid);
-  // It answered a key the user typed: only this ends a row of failures.
+  // It answered a key the user typed, or what was held for it is shown: only
+  // this ends a row of failures.
   void AnsweredKey();
   // A request that was sent to it at |since| used up all of |patience|.
-  // Two marks can follow, unless the patience was cut short. Both belong to
-  // that converter, last until it answers, and make MustLook true:
-  //   slow   What does not wait used up its time. Only for its like.
-  //   stuck  A key did, without a start that may only have been slow. For all.
-  void TimedOut(uint32_t pid, const Patience& patience, absl::Time since,
-                bool waited_for_start);
+  // A mark can follow, unless the patience was cut short. It belongs to that
+  // converter, lasts until it answers, and makes MustLook true:
+  //   slow    A brief patience was used up. Only for its like.
+  //   silent  A full one was. For all.
+  // One that is silent for kStartWait, and does not answer a look, is stuck.
+  void TimedOut(uint32_t pid, const Patience& patience, absl::Time since);
   // Whether to see if it answers at all before anything is sent to it.
   bool MustLook(const Patience& patience) const;
   // An old version was ended, and a new one started or not.
   void Replaced(bool started);
 
   bool IsStuck() const;
+  // Whether it may still answer: nothing failed so far.
+  bool MayComeLater() const;
   // Whether to tell the user now. True once in a row of failures.
   bool TakeReport();
 
@@ -91,9 +95,8 @@ class StartRecord {
     int failures = 0;
     // One start adds one failure at most.
     bool counted = false;
-    bool brief = false;
-    bool early_end = false;  // One start of ours ended right after it began.
-    bool grave = false;      // The last failure alone is worth a report.
+    // One start of ours came to nothing. The next is not a failure yet.
+    bool early_end = false;
     bool reported = false;
 
     // The start that is, or was, waited for.
@@ -108,6 +111,7 @@ class StartRecord {
     bool typed = false;
     absl::Time ready_at = absl::InfinitePast();
     bool slow = false;
+    bool silent = false;
     // The first request that it did not answer, until it answers one.
     std::optional<absl::Time> silent_since;
 
@@ -131,6 +135,7 @@ class StartRecord {
   Step MeetGone(const Patience& patience, absl::Time now)
       ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
   bool PauseIsOver(absl::Time now) const ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
+  bool FirstEarlyEnd() ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
   bool EndedEarly(absl::Time now) ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
   Step Wait(const Patience& patience, absl::Time now)
       ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
@@ -144,8 +149,7 @@ class StartRecord {
       ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
   void Ready(uint32_t pid, absl::Time now)
       ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
-  void Fail(bool grave, absl::Time now) ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
-  void Count() ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
+  void Fail(absl::Time now) ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
   bool Looks(const Patience& patience) const
       ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
   void Heard(absl::Time now) ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);

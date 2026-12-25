@@ -34,7 +34,7 @@ final class ConverterDelay {
         readyAt = if case .silent(let until) = trouble { until } else { nil }
     }
 
-    var up: Bool {
+    var isBack: Bool {
         if case .none = trouble { return true }
         guard let readyAt, rig.clock >= readyAt else { return false }
         trouble = .none
@@ -44,7 +44,7 @@ final class ConverterDelay {
     // Waits as the client does: once for one trouble, and not at all for what
     // only asks. Nil when it needs no time.
     func reach(_ answer: Patience.Answer, within left: UInt64) -> UInt64? {
-        guard !up else { return nil }
+        guard !isBack else { return nil }
         if case .ended(let takes) = trouble {
             guard answer != .leave else { return nil }
             if readyAt == nil {
@@ -94,7 +94,13 @@ final class SlowField {
     let delay: ConverterDelay
     private let model: FieldModel?
     // The keys the application still waits for, with when it began to.
-    private var waiting: [(start: UInt64, key: KeyKind, character: String, acted: Bool)] = []
+    private struct Waiting {
+        let start: UInt64
+        let key: KeyKind
+        let character: String
+        var acted = false
+    }
+    private var waiting: [Waiting] = []
     var doc: FakeDocument { rig.document }
     var text: String { doc.text }
     var marked: String? { doc.markedText }
@@ -169,7 +175,7 @@ final class SlowField {
         case .space: .text(" ")
         default: .modifier
         }
-        waiting.append((now, key, character, false))
+        waiting.append(Waiting(start: now, key: key, character: character))
         let answer = try rig.drive(.key(rig.owner, key), reply: nil, then: nil, input: input, literal: character)
         timeOut()
         let acted = waiting.removeLast().acted
@@ -200,4 +206,25 @@ final class SlowField {
     }
 
     func submit() throws { try rig.notify(.submit(rig.owner)) }
+
+    enum Trouble: CaseIterable, Sendable { case silent, ended }
+
+    func begin(_ trouble: Trouble, _ seconds: Double) {
+        if case .silent = trouble { silent(seconds) } else { stop(takes: seconds) }
+    }
+
+    static func troubled(_ app: App, _ trouble: Trouble = .silent, _ seconds: Double = 5, live: Bool = false,
+                         probe: Bool = false) throws -> SlowField {
+        let field = try SlowField(app, live: live, probe: probe)
+        field.begin(trouble, seconds)
+        return field
+    }
+
+    // Shows "kyou", held.
+    static func held(_ app: App, _ letters: String = "kyou", _ seconds: Double = 20) throws -> SlowField {
+        let field = try troubled(app, .silent, seconds)
+        try field.type(letters)
+        try #require(field.marked == letters.replacing(" ", with: ""), "\(field.text)")
+        return field
+    }
 }
