@@ -27,7 +27,7 @@ struct WaitPolicyTests {
             }
             #expect(result.answer == expected, "\(key) \(marked) \(protected)")
             #expect(result.typed == (expected != .leave) && result.newSession)
-            #expect(result.deadline == (expected == .wait ? 20_000_000_000 : 1_000_000_000))
+            #expect(!result.cutShort && result.deadline == (expected == .wait ? 20_000_000_000 : 1_000_000_000))
         }
     }
 
@@ -71,11 +71,13 @@ struct WaitPolicyTests {
             WaitPolicy.Budget.within(inner, from: 500) { inside in
                 #expect(inside.patience(protected: false).answer == .wait)
                 #expect(inside.patience(protected: false).deadline == outside.patience(protected: false).deadline)
+                #expect(inside.patience(protected: false).cutShort)
             }
         }
         WaitPolicy.Budget.within(inner, from: 100) { _ in
             WaitPolicy.Budget.within(outer, from: 500) { inside in
                 #expect(inside.patience(protected: false).deadline == 500 + MozcLink.limit(.leave))
+                #expect(!inside.patience(protected: false).cutShort)
             }
         }
         #expect(patience(.key(owner, .character)).deadline == MozcLink.limit(.wait))
@@ -88,6 +90,34 @@ struct WaitPolicyTests {
             _ = try field.press(.character)
             let allowed = try #require(field.rig.ended?.allowed)
             #expect(allowed.count >= 2 && allowed.allSatisfy { $0 == allowed[0] } && allowed[0].typed)
+        }
+    }
+
+    enum Quiet: CaseIterable, Sendable { case move, leave, space, submit }
+
+    // An application that takes 2 seconds for each question leaves the
+    // converter all of its time.
+    @Test(arguments: Quiet.allCases, [false, true])
+    func aSlowFieldTakesNoneOfIt(event: Quiet, live: Bool) throws {
+        for probe in [false, true] {
+            let word = event != .space
+            let field = try EndedConverterTests().leave(.safari, live: live, probe: probe, stop: nil, word: word)
+            let (rig, ended) = (field.rig, try #require(field.rig.ended))
+            rig.slowness = 2_000_000_000
+            let (clock, spent) = (rig.clock, ended.spent)
+            switch event {
+            case .move: try rig.activate(FakeDocument("別欄"))
+            // The application asks for the word first.
+            case .leave: (_, _) = (try field.submit(), try field.leave())
+            case .space: _ = try field.press(.space)
+            case .submit: try field.submit()
+            }
+            // A new field is only asked what it can do, which no rig counts.
+            #expect(event == .move || rig.clock - clock > MozcLink.limit(.leave), "\(probe)")
+            #expect(!ended.allowed.isEmpty)
+            let latest = ended.spent + MozcLink.limit(.leave)
+            #expect(ended.allowed.allSatisfy { !$0.cutShort && (spent + 1...latest).contains($0.deadline)
+                && $0.deadline > spent + MozcLink.limit(.leave) }, "\(probe)")
         }
     }
 

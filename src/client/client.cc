@@ -851,9 +851,20 @@ bool Client::GetConfig(config::Config *config) {
   InitInput(&input);
   input.set_type(commands::Input::GET_CONFIG);
 
+  // Another field's client may have found it stuck.
+  if (patience_ && StartRecord::Get().IsStuck() && !ConnectWithin()) {
+    return false;
+  }
+
   commands::Output output;
   if (!Call(input, &output)) {
-    return false;
+    // One of an old version never answers. What waits has it replaced, as the
+    // first session does.
+    if (!patience_ || patience_->answer != Patience::kWait ||
+        server_protocol_version_ == IPC_PROTOCOL_VERSION ||
+        !CheckVersionOrRestartServerInternal(input, &output)) {
+      return false;
+    }
   }
 
   if (!output.has_config()) {
@@ -1014,16 +1025,44 @@ bool Client::PingServerUntil(absl::Time deadline) const {
   const auto in_time = [deadline] {
     return deadline == absl::InfiniteFuture() || Clock::GetAbslTime() < deadline;
   };
-  if (client_factory_ == nullptr || !in_time()) {
-    return false;
-  }
+  if (!in_time()) return false;
+  const bool answered =
+      Ping([&](IPCClientInterface& client, absl::string_view request) {
+        std::string response;
+        absl::Duration timeout = timeout_;
+        if (deadline != absl::InfiniteFuture()) {
+          // Looking up the launchd job can itself consume part of the budget.
+          absl::Duration remaining = deadline - Clock::GetAbslTime();
+#ifdef __APPLE__
+          remaining = IPCClient::TimeoutPerOperation(remaining);
+#endif  // __APPLE__
+          if (remaining < absl::Milliseconds(1)) return false;
+          timeout = timeout < absl::ZeroDuration()
+                        ? remaining
+                        : std::min(timeout, remaining);
+        }
+        return client.Call(request, &response, timeout);
+      });
+  // Synchronous port lookup in Call has no send/receive timeout.
+  return answered && in_time();
+}
+
+bool Client::PingServerFor(absl::Duration limit) const {
+  return Ping([limit](IPCClientInterface& client, absl::string_view request) {
+    std::string response;
+    return client.CallWithin(request, &response, limit);
+  });
+}
+
+bool Client::Ping(
+    absl::FunctionRef<bool(IPCClientInterface&, absl::string_view)> call)
+    const {
+  if (client_factory_ == nullptr) return false;
 
   commands::Input input;
-
   InitInput(&input);
   input.set_type(commands::Input::NO_OPERATION);
 
-  // Call IPC
   std::unique_ptr<IPCClientInterface> client(client_factory_->NewClient(
       kServerAddress, server_launcher_->server_program()));
 
@@ -1037,32 +1076,17 @@ bool Client::PingServerUntil(absl::Time deadline) const {
     return false;
   }
 
-  // Serialize
   std::string request;
-  std::string response;
   if (!input.SerializeToString(&request)) {
     LOG(ERROR) << "SerializeToString failed";
     return false;
   }
 
-  absl::Duration timeout = timeout_;
-  if (deadline != absl::InfiniteFuture()) {
-    // Looking up the launchd job can itself consume part of the budget.
-    absl::Duration remaining = deadline - Clock::GetAbslTime();
-#ifdef __APPLE__
-    remaining = IPCClient::TimeoutPerOperation(remaining);
-#endif
-    if (remaining < absl::Milliseconds(1)) return false;
-    timeout = timeout < absl::ZeroDuration() ? remaining
-                                            : std::min(timeout, remaining);
-  }
-  if (!client->Call(request, &response, timeout)) {
-    LOG(ERROR) << "IPCClient::Call failed: " << client->GetLastIPCError();
+  if (!call(*client, request)) {
+    LOG(ERROR) << "Ping failed: " << client->GetLastIPCError();
     return false;
   }
-
-  // Synchronous port lookup in Call has no send/receive timeout.
-  return in_time();
+  return true;
 }
 
 bool Client::CallCommand(commands::Input::CommandType type) {
@@ -1152,7 +1176,8 @@ bool Client::Call(const commands::Input &input, commands::Output *output) {
 
   const auto call = [&] {
     if (!patience_) return client->Call(request, &response_, timeout_);
-    const absl::Duration left = patience_->deadline - UptimeNow();
+    const ConverterTime::Running running;
+    const absl::Duration left = patience_->deadline - ConverterTime::Now();
     out_of_time_ = left < absl::Milliseconds(1);
     return !out_of_time_ && client->CallWithin(request, &response_, left);
   };
@@ -1161,7 +1186,8 @@ bool Client::Call(const commands::Input &input, commands::Output *output) {
     LOG(ERROR) << "Call failure, command type: " << input.type();
     if (client->GetLastIPCError() == IPC_TIMEOUT_ERROR) {
       server_status_ = SERVER_TIMEOUT;
-      if (patience_ && patience_->answer == Patience::kWait) {
+      if (patience_ && patience_->answer == Patience::kWait &&
+          !patience_->cut_short) {
         StartRecord::Get().KeyTimedOut(waited_until_ == patience_->deadline);
       }
     } else {
@@ -1268,17 +1294,16 @@ bool Client::CheckVersionOrRestartServerInternal(const commands::Input &input,
         return false;
       }
 
-      // Replacing the server takes the time it always took.
+      // Replacing the server takes the time it always took, and none of what
+      // the event may wait: ConverterTime does not run.
       const std::optional<Patience> patience =
           std::exchange(patience_, std::nullopt);
-      const absl::Time began = UptimeNow();
       const bool ended = EndOldServer(/*answers=*/call_result);
       const bool started = ended && patience && StartServer();
       patience_ = patience;
       if (!ended) return false;
       if (patience_) {
         StartRecord::Get().Replaced(started);
-        patience_->deadline += UptimeNow() - began;
         waited_until_ = patience_->deadline;
         server_status_ = started ? SERVER_INVALID_SESSION : SERVER_SHUTDOWN;
         if (!started) return false;

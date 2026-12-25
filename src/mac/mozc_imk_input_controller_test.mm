@@ -7844,8 +7844,6 @@ TEST_F(MozcImkInputControllerTest, PositionZeroAfterACommitIsNothingBefore) {
   EXPECT_EQ(context.zenz_preceding_text(), "");
 }
 
-// The application calls commitComposition: when the user clicks elsewhere or
-// the focus moves, composing or not: the cursor may leave the committed text.
 // The client asks again right before it sends (#478).
 TEST_F(MozcImkInputControllerTest, ClientSeesTheProtectionOfTheMoment) {
   ASSERT_TRUE(mock_mozc_client_->protection_probe);
@@ -7855,6 +7853,8 @@ TEST_F(MozcImkInputControllerTest, ClientSeesTheProtectionOfTheMoment) {
   }
 }
 
+// The application calls commitComposition: when the user clicks elsewhere or
+// the focus moves, composing or not: the cursor may leave the committed text.
 TEST_F(MozcImkInputControllerTest, CommitCompositionChangesTheRevision) {
   struct Row {
     const char *name;

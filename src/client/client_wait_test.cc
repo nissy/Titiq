@@ -173,8 +173,8 @@ class ClientWaitTest : public testing::TestWithTempUserProfile {
     world_.Settle();
     client_->SetPatience(
         {.answer = answer,
-         .deadline =
-             now() + (answer == Patience::kWait ? kKeyWait : kBriefWait),
+         .deadline = ConverterTime::Now() +
+                     (answer == Patience::kWait ? kKeyWait : kBriefWait),
          .typed = typed});
   }
 
@@ -424,6 +424,102 @@ TEST_F(ClientWaitTest, OneBudgetForAllOfAKey) {
   EXPECT_EQ(Took([&] { EXPECT_TRUE(Type('c')); }), absl::ZeroDuration());
 }
 
+// What the application takes between two requests of one event is not the
+// converter's.
+TEST_F(ClientWaitTest, ASlowApplicationTakesNoneOfTheTime) {
+  const absl::Duration slow = absl::Seconds(25);
+  for (const auto command :
+       {SessionCommand::SWITCH_COMPOSITION_MODE, SessionCommand::SUBMIT,
+        SessionCommand::RESET_CONTEXT}) {
+    SCOPED_TRACE(command);
+    ASSERT_TRUE(Type('a'));
+    Allow(Patience::kLeave);
+    now() += slow;
+    world_.converter.delay = [](const Input&) {
+      return absl::Milliseconds(600);
+    };
+    EXPECT_TRUE(Send(command));
+    EXPECT_EQ(world_.converter.timeouts.back(), kBriefWait);
+    // Its own time counts, however long the application takes again.
+    now() += slow;
+    const absl::Duration left = kBriefWait - absl::Milliseconds(600);
+    EXPECT_EQ(Took([&] { Send(SessionCommand::SWITCH_COMPOSITION_MODE); }),
+              left);
+    EXPECT_EQ(world_.converter.timeouts.back(), left);
+    world_.converter.delay = nullptr;
+  }
+  Allow(Patience::kWait, true);
+  now() += slow;
+  EXPECT_TRUE(SendKey('b'));
+  // The same for a start.
+  world_.Stop();
+  now() += absl::Minutes(1);
+  Allow(Patience::kWait, true);
+  now() += slow;
+  EXPECT_EQ(Took([&] { EXPECT_TRUE(SendKey('c')); }), world_.start_takes);
+}
+
+// A key in the middle of an event with less time left it: that it ran out
+// says nothing about the converter.
+TEST_F(ClientWaitTest, ACutShortTimeoutMarksAndShowsNothing) {
+  const auto interrupt = [&](char code) {
+    client_->SetPatience({.answer = Patience::kWait,
+                          .deadline = ConverterTime::Now() + kBriefWait,
+                          .cut_short = true,
+                          .typed = true});
+    return SendKey(code);
+  };
+  ASSERT_TRUE(Type('a'));
+  world_.converter.delay = [](const Input&) { return absl::Seconds(3); };
+  world_.converter.acts_late = false;
+  EXPECT_EQ(Took([&] { EXPECT_FALSE(interrupt('b')); }), kBriefWait);
+  EXPECT_FALSE(StartRecord::Get().IsStuck());
+  EXPECT_TRUE(world_.reports.empty());
+  // The next one has its own time.
+  EXPECT_TRUE(Type('c'));
+  world_.converter.delay = nullptr;
+
+  const int requests = world_.requests;
+  world_.Stop();
+  now() += absl::Minutes(1);
+  EXPECT_EQ(Took([&] { EXPECT_FALSE(interrupt('d')); }), kBriefWait);
+  EXPECT_TRUE(world_.reports.empty());
+  EXPECT_TRUE(Type('e'));
+  EXPECT_EQ(world_.requests, requests + 1);
+
+  // The start was in time and the answer was not: no failure either.
+  world_.Stop();
+  now() += absl::Minutes(1);
+  world_.start_takes = absl::Milliseconds(100);
+  world_.converter.on_input = [&](const Input&) {
+    world_.converter.delay = [](const Input&) { return absl::Seconds(3); };
+  };
+  EXPECT_FALSE(interrupt('f'));
+  EXPECT_TRUE(world_.reports.empty());
+  EXPECT_FALSE(StartRecord::Get().TakeReport());
+}
+
+// Each input has a client of its own, and all of them meet the same converter.
+TEST_F(ClientWaitTest, EveryClientKnowsAStuckConverter) {
+  ASSERT_TRUE(Type('a'));
+  world_.converter.delay = [](const Input&) { return absl::Hours(1); };
+  EXPECT_FALSE(Type('b'));
+  ASSERT_TRUE(StartRecord::Get().IsStuck());
+  now() += kLookInterval;
+  EXPECT_EQ(Took([&] {
+              for (int i = 0; i < 5; ++i) {
+                client_ = MakeClient();
+                EXPECT_FALSE(ReadConfig());
+              }
+            }),
+            kLookWait);
+  world_.converter.delay = nullptr;
+  now() += kLookInterval;
+  client_ = MakeClient();
+  EXPECT_TRUE(ReadConfig());
+  EXPECT_FALSE(StartRecord::Get().IsStuck());
+}
+
 TEST_F(ClientWaitTest, ABriefTimeoutDoesNotShortenTheNextKey) {
   const std::function<void()> brief[] = {
       [&] { EXPECT_FALSE(Leave(SessionCommand::SWITCH_COMPOSITION_MODE)); },
@@ -572,7 +668,7 @@ TEST_F(ClientWaitTest, ACorrectionMakesNoSession) {
   const int created = world_.converter.Count(Input::CREATE_SESSION);
   const auto correct = [&] {
     client_->SetPatience({.answer = Patience::kLeave,
-                          .deadline = now() + kBriefWait,
+                          .deadline = ConverterTime::Now() + kBriefWait,
                           .new_session = false});
     return Send(SessionCommand::APPLY_ZENZ_LIVE_CORRECTION);
   };
@@ -707,6 +803,30 @@ TEST_F(ClientWaitTest, AnOldConverterIsReplacedAsBefore) {
       world_.start_takes = absl::Milliseconds(500);
       EXPECT_TRUE(Type('a'));
     }
+  }
+}
+
+// The settings come before the first session, and an old one never gives them.
+TEST_F(ClientWaitTest, ReadingTheSettingsReplacesAnOldConverter) {
+  for (const auto answer :
+       {Patience::kLeave, Patience::kAsk, Patience::kWait}) {
+    SCOPED_TRACE(answer);
+    StartRecord::Get().ResetForTesting();
+    client_ = MakeClient();
+    world_.Stop();
+    world_.converter.Start();
+    world_.converter.protocol = IPC_PROTOCOL_VERSION - 1;
+    world_.classic_starts = world_.terminated = 0;
+    const bool waits = answer == Patience::kWait;
+    Allow(answer, /*typed=*/true);
+    config::Config config;
+    EXPECT_EQ(client_->GetConfig(&config), waits);
+    EXPECT_EQ(world_.terminated, waits);
+    EXPECT_EQ(world_.classic_starts, waits);
+    EXPECT_TRUE(world_.reports.empty());
+    EXPECT_TRUE(Type('a'));
+    EXPECT_EQ(world_.terminated, 1);
+    EXPECT_EQ(Text(), "a");
   }
 }
 

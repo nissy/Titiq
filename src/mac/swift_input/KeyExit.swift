@@ -159,3 +159,12 @@ extension InputContext {
 private extension DocumentRange {
     func isInside(_ other: DocumentRange) -> Bool { location >= other.location && end <= other.end }
 }
+
+extension Core {
+    // Half-width Latin is for a word: without one it is direct input. Where the
+    // word ended with the converter this is owed; otherwise `present` asked.
+    func endHalfASCII() {
+        guard active, mode == .halfASCII, phase.isIdle else { return }
+        switchUnasked(to: .direct)
+    }
+}

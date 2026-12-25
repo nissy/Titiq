@@ -260,8 +260,7 @@ ConverterWait ServerLauncher::WaitUntilReady(
   while (true) {
     const absl::Duration left = std::min(deadline - UptimeNow(), kSlice);
     if (left < absl::Milliseconds(1)) return {ConverterWait::kTimeout};
-    // PingServerUntil reads the wall clock.
-    if (client.PingServerUntil(Clock::GetAbslTime() + left)) {
+    if (client.PingServerFor(left)) {
       return {ConverterWait::kReady, pid != 0 ? pid : LookAtConverter().pid};
     }
     if (is_protected()) return {ConverterWait::kProtected};

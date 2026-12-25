@@ -14,6 +14,7 @@
 #include "absl/time/time.h"
 #include "client/client.h"
 #include "client/client_interface.h"
+#include "client/start_record.h"
 #include "client/wait_limits.h"
 #import "mac/KeyCodeMap.h"
 #include "mac/swift_input/BridgeNames.h"
@@ -355,8 +356,13 @@ std::optional<TitiqTool> Tool(Output::ToolMode mode) {
                                                               : mozc::client::kBriefWait);
 }
 
++ (uint64_t)converterTime {
+  return absl::ToInt64Nanoseconds(mozc::client::ConverterTime::Now() - absl::UnixEpoch());
+}
+
 - (void)allow:(TitiqPatience)answer
          until:(uint64_t)deadline
+      cutShort:(BOOL)cutShort
          typed:(BOOL)typed
     newSession:(BOOL)newSession {
   using mozc::client::Patience;
@@ -374,6 +380,7 @@ std::optional<TitiqTool> Tool(Output::ToolMode mode) {
       break;
   }
   patience.deadline = absl::UnixEpoch() + absl::Nanoseconds(deadline);
+  patience.cut_short = cutShort;
   patience.typed = typed;
   patience.new_session = newSession;
   client_->SetPatience(patience);

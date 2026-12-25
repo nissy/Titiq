@@ -223,12 +223,15 @@ typedef NS_CLOSED_ENUM(int32_t, TitiqPatience) {
 @property(nonatomic, readonly) BOOL japaneseLayout;
 // For how long an event may go on with this answer, in nanoseconds.
 + (uint64_t)limitFor:(TitiqPatience)answer NS_SWIFT_NAME(limit(_:));
-// Holds for every call below, until the next one. The deadline is an uptime
-// in nanoseconds.
+// The clock of those deadlines, in nanoseconds: it runs only while a converter
+// is started, waited for or asked.
++ (uint64_t)converterTime NS_SWIFT_NAME(converterTime());
+// Holds for every call below, until the next one.
 - (void)allow:(TitiqPatience)answer
          until:(uint64_t)deadline
+      cutShort:(BOOL)cutShort
          typed:(BOOL)typed
-    newSession:(BOOL)newSession NS_SWIFT_NAME(allow(_:until:typed:newSession:));
+    newSession:(BOOL)newSession NS_SWIFT_NAME(allow(_:until:cutShort:typed:newSession:));
 - (BOOL)prepare NS_SWIFT_NAME(prepare());
 // Without `bind` only the settings are read, and the field is not touched.
 - (BOOL)configureDeletion:(BOOL)deletion

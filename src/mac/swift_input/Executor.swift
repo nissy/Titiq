@@ -18,6 +18,8 @@ protocol ExecutorHost: AnyObject {
     var reconversionLength: UInt32 { get }
     // What each call to the converter from here on may wait.
     func allow(_ patience: Patience)
+    // The clock it counts by, which stands still while the application works.
+    func converterTime() -> UInt64
     func suppressSuggestion() -> Bool
     func configure(client: AnyObject, capabilities: FieldCapabilities, mode: InputMode,
                    current: () -> Bool) -> SettingsReading
@@ -348,7 +350,7 @@ extension Executor {
 
     private func within<T>(_ event: Event.Kind, _ body: () -> T) -> T {
         let policy = WaitPolicy(event, marked: core.phase.mark != nil)
-        return WaitPolicy.Budget.within(policy, from: host.now()) {
+        return WaitPolicy.Budget.within(policy, from: host.converterTime()) {
             let before = budget
             budget = $0
             defer { budget = before }

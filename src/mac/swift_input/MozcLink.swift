@@ -17,13 +17,11 @@ final class MozcLink {
     // For how long an event may go on, in nanoseconds.
     static func limit(_ answer: Patience.Answer) -> UInt64 { TitiqMozcBridge.limit(answer.bridged) }
 
-    // Once for an event: a converter replaced meanwhile extends its time.
-    private var allowed: Patience?
+    static func converterTime() -> UInt64 { TitiqMozcBridge.converterTime() }
+
     func allow(_ patience: Patience) {
-        guard patience != allowed else { return }
-        allowed = patience
-        bridge.allow(patience.answer.bridged, until: patience.deadline, typed: patience.typed,
-                     newSession: patience.newSession)
+        bridge.allow(patience.answer.bridged, until: patience.deadline, cutShort: patience.cutShort,
+                     typed: patience.typed, newSession: patience.newSession)
     }
 
     func prepare() -> Bool { bridge.prepare() }

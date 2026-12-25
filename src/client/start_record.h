@@ -20,6 +20,23 @@ absl::Time UptimeNow();
 // nullptr restores the real clock.
 void SetUptimeForTesting(std::function<absl::Time()> clock);
 
+// A clock that runs only while this process starts, waits for or talks to the
+// converter for a client with a Patience. Every such client uses it from the
+// main thread, and none of them runs in the middle of another's request.
+class ConverterTime {
+ public:
+  static absl::Time Now();
+
+  // Runs the clock while it exists.
+  class Running {
+   public:
+    Running();
+    ~Running();
+    Running(const Running&) = delete;
+    Running& operator=(const Running&) = delete;
+  };
+};
+
 // What this process knows about starting the converter (#478). All input
 // fields share it, so one that cannot start is neither waited for nor
 // requested again by each of them. Only clients with a Patience use it.

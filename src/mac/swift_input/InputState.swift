@@ -391,6 +391,7 @@ final class Core {
     }
 
     func finish(_ context: InputContext) -> Step {
+        endHalfASCII()
         if active && modeUnshown { return showMode(context, then: .finish) }
         if active && candidates.awaitsWithdrawal {
             return awaitHost(context) { (.presenting, .present(context.token, withdrawCandidates())) }

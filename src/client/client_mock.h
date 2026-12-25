@@ -92,6 +92,7 @@ class ClientMock : public client::ClientInterface {
   MOCK_METHOD(void, Reset, (), (override));
   MOCK_METHOD(bool, PingServer, (), (const, override));
   MOCK_METHOD(bool, PingServerUntil, (absl::Time), (const, override));
+  MOCK_METHOD(bool, PingServerFor, (absl::Duration), (const, override));
   MOCK_METHOD(bool, NoOperation, (), (override));
   MOCK_METHOD(void, EnableCascadingWindow, (bool enable), (override));
   MOCK_METHOD(void, set_timeout, (absl::Duration timeout), (override));

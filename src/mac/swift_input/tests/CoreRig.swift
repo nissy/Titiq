@@ -42,6 +42,8 @@ final class CoreRig {
     var owner = Owner(controller: ControllerID(1), field: FieldID(1), activation: ActivationID(1))
     // Uptime: each step and each reading of the clock takes one tick.
     var clock: UInt64 = 0
+    // What the application takes for each question.
+    var slowness: UInt64 = 0
     var log: [Action] = []
     struct Launch: Equatable { let tool: Reply.Tool; let selection: String? }
     // Tools the executor launched, with their initial text.
@@ -302,6 +304,7 @@ extension CoreRig {
     }
 
     private func queried(_ query: DocumentClient.Query) {
+        clock += slowness
         if query == .length, core.checkingDelegation {
             Issue.record("Unexpected document length query before delegating the initial key")
         }

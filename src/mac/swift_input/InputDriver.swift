@@ -183,6 +183,7 @@ extension InputDriver: ExecutorHost {
         link.configure(client: client, capabilities: capabilities, mode: mode, current: current)
     }
     func allow(_ patience: Patience) { link.allow(patience) }
+    func converterTime() -> UInt64 { MozcLink.converterTime() }
     func readSettings(capabilities: FieldCapabilities, mode: InputMode) -> InputSettings? {
         link.readSettings(capabilities: capabilities, mode: mode)
     }

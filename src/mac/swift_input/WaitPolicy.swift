@@ -10,8 +10,12 @@ struct Patience: Equatable, Sendable {
         case leave  // Send only if the converter runs.
     }
     let answer: Answer
-    // Uptime in nanoseconds, for all that the event asks.
+    // For all that the event asks, by the clock that runs only while the
+    // converter is started, waited for or asked: a slow application takes
+    // none of it (Host.converterTime).
     let deadline: UInt64
+    // Less than the event's own time, for what it interrupted had no more.
+    let cutShort: Bool
     // A key the converter converts, typed by the user.
     let typed: Bool
     // Whether a lost session may be made again.
@@ -50,7 +54,7 @@ struct WaitPolicy {
         self.newSession = newSession
     }
 
-    // One budget for an event, from when it came: its settings, what is owed
+    // One budget for an event, counted from when it came: its settings, what is owed
     // and each request share it.
     @MainActor
     struct Budget {
@@ -72,8 +76,8 @@ struct WaitPolicy {
 
         func patience(protected: Bool) -> Patience {
             let answer = protected ? policy.protected : policy.answer
-            return Patience(answer: answer,
-                            deadline: min(end, start + MozcLink.limit(answer)),
+            let own = start + MozcLink.limit(answer)
+            return Patience(answer: answer, deadline: min(end, own), cutShort: end < own,
                             typed: policy.typed, newSession: policy.newSession)
         }
     }

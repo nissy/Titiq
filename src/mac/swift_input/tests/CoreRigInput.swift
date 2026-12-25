@@ -63,6 +63,7 @@ extension CoreRig {
 // The host's part that needs nothing of the call under way.
 extension CoreRig {
     func allow(_ patience: Patience) { ended?.allow(patience) }
+    func converterTime() -> UInt64 { ended?.time() ?? 0 }
 
     func readSettings(capabilities: FieldCapabilities, mode: InputMode) -> InputSettings? {
         ended?.readsSettings() ?? true ? preparedSettings : nil

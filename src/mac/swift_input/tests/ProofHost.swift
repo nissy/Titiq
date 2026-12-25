@@ -78,6 +78,7 @@ final class ProofHost: ExecutorHost {
     }
 
     func allow(_ patience: Patience) {}
+    func converterTime() -> UInt64 { 0 }
     func readSettings(capabilities: FieldCapabilities, mode: InputMode) -> InputSettings? { rig.preparedSettings }
     func setLayout(client: AnyObject) {}
     func prepareConverter() -> Bool { true }

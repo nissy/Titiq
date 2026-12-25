@@ -50,6 +50,13 @@ final class EndedConverter {
         (starts, waits, reads) = (0, 0, 0)
     }
 
+    // Each event finds the converter's own clock a little later.
+    private(set) var spent: UInt64 = 0
+    func time() -> UInt64 {
+        spent += 1
+        return spent
+    }
+
     func allow(_ patience: Patience) {
         if starting, patience.deadline != allowed.last?.deadline { recover() }
         allowed.append(patience)

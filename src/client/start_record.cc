@@ -46,13 +46,47 @@ void SetUptimeForTesting(std::function<absl::Time()> clock) {
   TestClock() = std::move(clock);
 }
 
+namespace {
+struct Spent {
+  absl::Mutex mutex;
+  absl::Time until ABSL_GUARDED_BY(mutex) = absl::UnixEpoch();
+  // When the clock last began to run, while it does.
+  std::optional<absl::Time> since ABSL_GUARDED_BY(mutex);
+};
+Spent& GetSpent() {
+  static absl::NoDestructor<Spent> spent;
+  return *spent;
+}
+}  // namespace
+
+absl::Time ConverterTime::Now() {
+  Spent& spent = GetSpent();
+  absl::MutexLock lock(&spent.mutex);
+  return spent.since ? spent.until + (UptimeNow() - *spent.since) : spent.until;
+}
+
+ConverterTime::Running::Running() {
+  Spent& spent = GetSpent();
+  absl::MutexLock lock(&spent.mutex);
+  spent.since = UptimeNow();
+}
+
+ConverterTime::Running::~Running() {
+  Spent& spent = GetSpent();
+  absl::MutexLock lock(&spent.mutex);
+  spent.until += UptimeNow() - *std::exchange(spent.since, std::nullopt);
+}
+
 StartRecord& StartRecord::Get() {
   static absl::NoDestructor<StartRecord> record;
   return *record;
 }
 
 bool StartRecord::Connect(const Request& request, bool* waited) {
-  const Patience& patience = request.patience;
+  const ConverterTime::Running running;
+  Patience patience = request.patience;
+  // Both clocks run from here on.
+  patience.deadline = UptimeNow() + (patience.deadline - ConverterTime::Now());
   const ConverterSeen seen = Look(request.launcher);
   Step step;
   {

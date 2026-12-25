@@ -59,8 +59,12 @@ struct Patience {
   };
   Answer answer = kLeave;
   // For all that belongs to one event: the start, restoring the edit, and
-  // every send. By UptimeNow() in start_record.h.
+  // every send. By ConverterTime in start_record.h: the time the application
+  // takes in between is not the converter's.
   absl::Time deadline = absl::InfinitePast();
+  // Whether what the event interrupted left it less than its own time. That it
+  // ran out then says nothing about the converter.
+  bool cut_short = false;
   // A key the user typed, not one that stands for a command.
   bool typed = false;
   // Whether a lost session may be made again for this.
@@ -251,6 +255,8 @@ class ClientInterface {
 
   // Limit a startup probe to the time left for the entire launch.
   virtual bool PingServerUntil(absl::Time deadline) const = 0;
+  // The same, where the whole of |limit| is for this one question.
+  virtual bool PingServerFor(absl::Duration limit) const = 0;
 
   // This method is similar to PingServer(), but the internal
   // state may change. In almost all cases, you don't need to

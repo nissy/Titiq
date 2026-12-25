@@ -180,6 +180,7 @@ class Client : public ClientInterface {
   bool NoOperation() override;
   bool PingServer() const override;
   bool PingServerUntil(absl::Time deadline) const override;
+  bool PingServerFor(absl::Duration limit) const override;
 
   void Reset() override;
 
@@ -233,6 +234,10 @@ class Client : public ClientInterface {
   bool DeleteSession();
   ClearResult Clear(commands::Input::CommandType type);
   bool CallCommand(commands::Input::CommandType type);
+
+  // Asks the converter for nothing but an answer. |call| sends the request.
+  bool Ping(absl::FunctionRef<bool(IPCClientInterface&, absl::string_view)>
+                call) const;
 
   // This method automatically re-launch mozc_server and
   // re-issue session id if it is not available.

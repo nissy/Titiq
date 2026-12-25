@@ -183,6 +183,58 @@ struct OwedModeTests {
     }
 }
 
+// What the converter would have done, had it been there (#478).
+@MainActor
+struct UntoldModeTests {
+    enum End: CaseIterable, Sendable { case enterUnread, enter, submit }
+
+    // Half-width Latin is for a word. Where the word ends without the
+    // converter, the mode ends as it does with it. A field whose settings
+    // are unread refuses a request to commit, and keeps both.
+    @Test(arguments: End.allCases, [false, true])
+    func halfASCIIEndsWithItsWord(end: End, live: Bool) throws {
+        var fields: [FieldModel] = []
+        for power in [nil, EndedConverter.Power.refused] {
+            let field = try EndedConverterTests().leave(.safari, live: live, stop: end == .enterUnread ? power : nil)
+            if let power, end != .enterUnread { field.rig.ended?.stop(power) }
+            #expect(try field.press(.eisu) == .consumed && field.rig.core.mode == .halfASCII)
+            switch end {
+            case .enter, .enterUnread: #expect(try field.press(.return) == .consumed)
+            case .submit: try field.submit()
+            }
+            fields.append(field)
+        }
+        let (control, field) = (fields[0], fields[1])
+        #expect(field.doc.mark == control.doc.mark && field.doc.text == control.doc.text)
+        #expect(field.rig.core.mode == control.rig.core.mode)
+        #expect(field.rig.display.modes.last == control.rig.display.modes.last)
+        #expect(control.rig.core.modes.owed == nil)
+        for key in [KeyKind.character, .return] {
+            #expect(try field.press(key) == control.press(key), "\(key)")
+            #expect(field.doc.text == control.doc.text && field.doc.mark == control.doc.mark, "\(key)")
+            #expect(field.rig.core.mode == control.rig.core.mode, "\(key)")
+        }
+        // Kana brings Japanese back once the converter runs again.
+        field.rig.ended?.recover()
+        #expect(try field.press(.kana) == .consumed && field.press(.character) == .consumed)
+        #expect(field.rig.core.mode == .hiragana && field.doc.markedText == "a")
+    }
+
+    // The answer itself, whichever request brought it.
+    @Test func anAnswerLeavesTheModeOwed() throws {
+        for owed in [nil, InputMode.fullKatakana] {
+            let rig = try CoreRig()
+            let core = rig.core
+            core.mode = .fullKatakana
+            core.modes.owed = owed
+            let token = Token(owner: rig.owner, operation: OperationID(99), edit: nil)
+            let frame = InputContext(token: token, trigger: .key(.character), time: 1, revision: core.revision)
+            _ = core.apply(scriptedReply("あ", mode: .hiragana), frame)
+            #expect(core.mode == (owed ?? .hiragana) && core.modes.owed == owed)
+        }
+    }
+}
+
 // The menu shows what the user chose, whether or not Titiq went along (#478).
 @MainActor
 struct RefusedModeTests {
