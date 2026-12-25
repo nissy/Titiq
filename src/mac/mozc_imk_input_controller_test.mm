@@ -125,6 +125,10 @@
 @property(readonly) NSString *overriddenLayout;
 // As web views do (Safari, Chrome, VS Code): the document length is 0.
 @property(nonatomic) BOOL answersZeroLength;
+// As Chrome does: text is answered from a copy, which has no marked text.
+@property(nonatomic, copy) NSString *copiedText;
+// As Chrome does: a mark that ended is still reported, until the next write.
+@property(nonatomic) NSRange endedMarkedRange;
 // When not 0, as Chromium does: a range longer than this many UTF-16 units
 // gives nil.
 @property(nonatomic) NSUInteger readLimit;
@@ -172,6 +176,7 @@
   expectedRange = NSMakeRange(NSNotFound, NSNotFound);
   lastCharacterIndex_ = NSNotFound;
   lastMarkedSelectionRange_ = NSMakeRange(NSNotFound, NSNotFound);
+  _endedMarkedRange = NSMakeRange(NSNotFound, 0);
   return self;
 }
 
@@ -249,6 +254,7 @@
   }
   if (self.markAtCaret) return NSMakeRange(expectedRange.location, self.documentMarkedRange.length);
   if (self.hideMarkedRange) return NSMakeRange(NSNotFound, NSNotFound);
+  if (self.endedMarkedRange.length) return self.endedMarkedRange;
   if (self.document != nil) {
     return self.documentMarkedRange;
   }
@@ -290,6 +296,12 @@
     return nil;
   }
   [self.deactivateOnRead deactivateServer:self];
+  if (self.copiedText) {
+    return NSMaxRange(range) > self.copiedText.length
+               ? nil
+               : [[NSAttributedString alloc]
+                     initWithString:[self.copiedText substringWithRange:range]];
+  }
   return [attributedString_ attributedSubstringFromRange:range];
 }
 
@@ -297,6 +309,7 @@
   if (self.document == nil) {
     return;
   }
+  self.endedMarkedRange = NSMakeRange(NSNotFound, 0);
   if (range.location == NSNotFound) {
     range = self.documentMarkedRange.length ? self.documentMarkedRange : expectedRange;
   }
@@ -499,6 +512,8 @@ class MozcImkInputControllerTest : public testing::Test {
 
   void PressKana(NSTimeInterval time);
   void StartReadingBeforeFocusChange(bool live, bool list);
+  void StartInChrome(bool live, NSString *head, const char *word, NSString *tail);
+  void LeaveChromeAndReturn(bool copied);
   void CheckDeclinedUndo(std::initializer_list<NSTimeInterval> times, int attempts);
   void FailReturnAsProtectionStarts(MockClient *client, NSRange moved = NSMakeRange(NSNotFound, 0));
   void InterruptRecovery(bool live, NSRange moved = NSMakeRange(NSNotFound, 0),
@@ -1727,6 +1742,164 @@ TEST_F(MozcImkInputControllerTest, ReturningWithAMarkResumesOnlyTheSameReading) 
       }
       Mock::VerifyAndClearExpectations(mock_mozc_client_);
     }
+  }
+}
+
+// Chrome answers the text of a mark from a copy that has no mark in it: with
+// text after the mark, the answer is that text. It is not what was typed.
+void MozcImkInputControllerTest::StartInChrome(bool live, NSString *head, const char *word,
+                                               NSString *tail) {
+  mock_client_ = [[MockClient alloc] init];
+  SetUpController();
+  controller_.mode = commands::HIRAGANA;
+  controller_.useLiveConversionForTest = live;
+  mock_client_.answersZeroLength = YES;
+  mock_client_.copiedText = [head stringByAppendingString:tail];
+  SetDocument(mock_client_.copiedText, NSMakeRange(head.length, 0));
+  auto reading = PreeditOutput(word, static_cast<int>(@(word).length));
+  reading.set_live_conversion(live);
+  [controller_ processOutput:&reading client:mock_client_];
+  ASSERT_TRUE(
+      NSEqualRanges(mock_client_.documentMarkedRange, NSMakeRange(head.length, @(word).length)));
+}
+
+// Chrome ends the mark by itself when the user leaves, and still reports it.
+void MozcImkInputControllerTest::LeaveChromeAndReturn(bool copied) {
+  MockClient *other = [[MockClient alloc] init];
+  MozcImkInputController *second = OtherController(other);
+  [controller_ deactivateServer:mock_client_];
+  mock_client_.endedMarkedRange = mock_client_.documentMarkedRange;
+  mock_client_.documentMarkedRange = NSMakeRange(NSNotFound, 0);
+  if (copied) mock_client_.copiedText = mock_client_.document;
+  [second activateServer:other];
+  [second deactivateServer:other];
+  [controller_ activateServer:mock_client_];
+}
+
+TEST_F(MozcImkInputControllerTest, ReturningToChromeLeavesTheTextAfterTheWordAlone) {
+  using Command = commands::SessionCommand;
+  enum Action { kNothing, kMode, kSubmit, kCharacter, kReturn };
+  struct Word {
+    NSString *head;
+    const char *word;
+    NSString *tail;
+  };
+  const Word words[] = {
+      {@"", "きょう", @"にほn"}, {@"", "きょう", @"にほnご"}, {@"", "きょう", @"に"},
+      {@"", "きょう", @""},      {@"前", "きょう", @"にほn"}, {@"前", "きょう", @""},
+      {@"テスト", "T", @"y"},    {@"テスト", "T", @""},
+  };
+  for (bool live : {false, true}) {
+    for (bool copied : {false, true}) {
+      for (const auto &[head, word, tail] : words) {
+        for (Action action : {kNothing, kMode, kSubmit, kCharacter, kReturn}) {
+          SCOPED_TRACE(testing::Message() << live << "/" << copied << "/" << head.UTF8String << "|"
+                                          << word << "|" << tail.UTF8String << "/" << action);
+          StartInChrome(live, head, word, tail);
+          bool reset = false;
+          commands::Output commit;
+          commit.set_consumed(true);
+          commit.mutable_result()->set_type(commands::Result::STRING);
+          commit.mutable_result()->set_value(word);
+          EXPECT_CALL(*mock_mozc_client_, SendCommandWithContext(_, _, NotNull()))
+              .WillRepeatedly([&](const Command &request, const auto &, commands::Output *reply) {
+                if (request.type() == Command::RESET_CONTEXT) reset = true;
+                if (request.type() == Command::SUBMIT) *reply = commit;
+                return true;
+              });
+          EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, NotNull()))
+              .WillRepeatedly([&](const auto &key, const auto &, commands::Output *reply) {
+                const std::string next = (reset ? "" : std::string(word)) + "い";
+                *reply =
+                    key.has_special_key()
+                        ? commit
+                        : PreeditOutput(next.c_str(), static_cast<int>(@(next.c_str()).length));
+                reply->set_live_conversion(live);
+                return true;
+              });
+          LeaveChromeAndReturn(copied);
+          if (action == kMode) [controller_ switchMode:commands::HIRAGANA client:mock_client_];
+          if (action == kSubmit) [controller_ commitComposition:mock_client_];
+          if (action == kCharacter) {
+            EXPECT_TRUE(SendKeyEvent(kVK_ANSI_I, controller_, mock_client_, @"i"));
+          }
+          if (action == kReturn) SendKeyEvent(kVK_Return, controller_, mock_client_);
+          NSString *typed = action == kCharacter ? @"い" : @"";
+          NSString *expected = [NSString stringWithFormat:@"%@%@%@%@", head, @(word), typed, tail];
+          EXPECT_TRUE([mock_client_.document isEqualToString:expected])
+              << mock_client_.document.UTF8String;
+          Mock::VerifyAndClearExpectations(mock_mozc_client_);
+        }
+      }
+    }
+  }
+}
+
+// The word is still marked here: the user never left.
+TEST_F(MozcImkInputControllerTest, FailedReplayInChromeKeepsTheWordAndTheTextAfterIt) {
+  using Command = commands::SessionCommand;
+  commands::Output failed;
+  failed.set_error_code(commands::Output::RESTORE_FAILED);
+  for (bool live : {false, true}) {
+    for (NSString *head in @[ @"", @"前" ]) {
+      for (NSString *tail in @[ @"にほn", @"にほnご", @"に", @"" ]) {
+        for (bool submit : {false, true}) {
+          for (bool newer : {false, true}) {
+            SCOPED_TRACE(testing::Message() << live << "/" << head.UTF8String << "|"
+                                            << tail.UTF8String << "/" << submit << "/" << newer);
+            StartInChrome(live, head, "きょう", tail);
+            if (newer) {
+              // Asking for the length can start another edit, which stays.
+              mock_client_.onLengthRead = ^{
+                mock_client_.onLengthRead = nil;
+                const auto edit = PreeditOutput("東京", 2);
+                [controller_ processOutput:&edit client:mock_client_];
+              };
+            }
+            if (submit) {
+              EXPECT_CALL(*mock_mozc_client_,
+                          SendCommandWithContext(Type(Command::SUBMIT), _, NotNull()))
+                  .WillOnce(DoAll(SetArgPointee<2>(failed), Return(false)));
+              [controller_ commitComposition:mock_client_];
+            } else {
+              EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, NotNull()))
+                  .WillOnce(DoAll(SetArgPointee<2>(failed), Return(false)));
+              EXPECT_TRUE(SendKeyEvent(kVK_Return, controller_, mock_client_));
+            }
+            // Without an answer that differs, the length is not asked for.
+            const bool replaced = newer && !mock_client_.onLengthRead;
+            EXPECT_EQ(replaced, newer && tail.length >= 3);
+            NSString *word = replaced ? @"東京" : @"きょう";
+            NSString *expected = [NSString stringWithFormat:@"%@%@%@", head, word, tail];
+            EXPECT_TRUE([mock_client_.document isEqualToString:expected])
+                << mock_client_.document.UTF8String;
+            EXPECT_EQ(mock_client_.documentMarkedRange.length, replaced ? 2 : 0);
+            mock_client_.onLengthRead = nil;
+            Mock::VerifyAndClearExpectations(mock_mozc_client_);
+          }
+        }
+      }
+    }
+  }
+}
+
+// A known limit: the same letters after the word cannot be told from the word,
+// so the edit goes on. Where Chrome reports the right place, no text is lost.
+TEST_F(MozcImkInputControllerTest, ReturningToChromeBeforeTheSameLettersGoesOn) {
+  for (bool live : {false, true}) {
+    SCOPED_TRACE(live);
+    StartInChrome(live, @"", "きょう", @"きょうは");
+    EXPECT_CALL(*mock_mozc_client_, SendCommandWithContext(_, _, _)).Times(0);
+    LeaveChromeAndReturn(/*copied=*/false);
+    EXPECT_TRUE([mock_client_.document isEqualToString:@"きょうきょうは"]);
+    auto next = PreeditOutput("きょうい", 4);
+    next.set_live_conversion(live);
+    EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, NotNull()))
+        .WillOnce(DoAll(SetArgPointee<2>(next), Return(true)));
+    EXPECT_TRUE(SendKeyEvent(kVK_ANSI_I, controller_, mock_client_, @"i"));
+    EXPECT_TRUE([mock_client_.document isEqualToString:@"きょういきょうは"]);
+    EXPECT_TRUE(NSEqualRanges(mock_client_.documentMarkedRange, NSMakeRange(0, 4)));
+    Mock::VerifyAndClearExpectations(mock_mozc_client_);
   }
 }
 
