@@ -412,7 +412,7 @@ final class Core {
     private func leaveOwner(_ departure: EditState.Departure = .left) -> Bool {
         let detach = state.stage.needsResetOnDeparture(facts) || hasRemainder
         // Never hand an old key to the application in a different field.
-        retire(answer: state.stage.context?.disposition ?? .consumed)
+        retire(answer: .decided(state.stage.context?.disposition ?? .consumed))
         adopt(departure)
         // A list authorizes actions only within its activation (#238).
         candidates.leave()
@@ -423,7 +423,7 @@ final class Core {
     // stage offered (EditStage.repeatActivation), goes back to recovery.
     private func revokePreview(_ offered: Mark) {
         var mark = offered
-        retire(answer: .consumed)
+        retire(answer: .decided(.consumed))
         mark.anchored = true
         enterRecovery(mark)
         state.renewEvidence()
@@ -439,7 +439,7 @@ final class Core {
         case .keep: return .proceed
         case .retire(let obligation):
             let goesOn = byKey && goesOnOvertaken(state.stage.context)
-            retire(answer: goesOn ? .passThrough : state.stage.retiredAnswer(facts))
+            retire(answer: goesOn ? .unlessMarked : .decided(state.stage.retiredAnswer(facts)))
             adopt(.none)
             return obligation.replacement
         }
@@ -605,7 +605,7 @@ final class Core {
 private extension Core {
     // The retired operation keeps its outstanding completion, key answer
     // and word registration.
-    func retire(answer: Disposition) {
+    func retire(answer: ExecutionLedger.Answer) {
         guard let context = state.stage.context, let completion = state.stage.completion else { return }
         // Nothing reserved runs inside the older call this leaves (#371).
         if state.stage.blocksServer { reservations.clear() }
@@ -627,7 +627,7 @@ private extension Core {
     // An answer goes to the stage that awaits it. The answer and the stage are
     // matched in full before any state changes (#362).
     func complete(_ token: Token, _ outcome: Outcome) -> Step {
-        if let answer = ledger.settle(token, outcome) { return answer }
+        if let answer = ledger.settle(token, outcome, marked: phase.mark != nil) { return answer }
         guard isCurrent(token), let awaited = state.stage.completion,
               outcome.answers(awaited, started: state.stage.started) else { return .idle }
         switch (state.stage, outcome) {

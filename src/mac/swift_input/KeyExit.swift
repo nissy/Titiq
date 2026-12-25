@@ -95,8 +95,10 @@ extension Core {
     }
 
     // A key overtaken while the settings are unread: the converter never had
-    // it, and the word ends with the one after it.
-    func goesOnOvertaken(_ frame: InputContext?) -> Bool { settingsUnread && frame?.goesOnAfterMark == true }
+    // it, and the word ends with the one after it, unless its mark stays.
+    func goesOnOvertaken(_ frame: InputContext?) -> Bool {
+        settingsUnread && frame?.disposition == nil && frame?.goesOnAfterMark == true
+    }
 
     // The reset is owed instead of sent: what follows goes on as after one
     // that failed.

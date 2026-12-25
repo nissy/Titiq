@@ -5,9 +5,21 @@
 // completion, key answer and word registration. Never retain the client's
 // text for cleanup.
 struct ExecutionLedger {
+    // What the application is told of the key when its call returns. A key
+    // that goes on does so only where no mark is left for it to replace (#478).
+    enum Answer {
+        case decided(Disposition), unlessMarked
+
+        func disposition(marked: Bool) -> Disposition {
+            switch self {
+            case .decided(let disposition): disposition
+            case .unlessMarked: marked ? .consumed : .passThrough
+            }
+        }
+    }
     struct Entry {
         let completion: Completion
-        let answer: Disposition?
+        let answer: Answer?
         let started: Bool
         let blocksServer: Bool
         // Opening the word register does not depend on the field; the field
@@ -32,7 +44,7 @@ struct ExecutionLedger {
     // An old reply cannot authorize another operation. Consume its receipt
     // only for the answer to the call it awaits, even if the caller reuses the
     // same ID: the rule is the current operation's (Outcome.answers).
-    mutating func settle(_ token: Token, _ outcome: Outcome) -> Step? {
+    mutating func settle(_ token: Token, _ outcome: Outcome, marked: Bool) -> Step? {
         guard let entry = pending[token] else { return nil }
         guard outcome.answers(entry.completion, started: entry.started) else { return Step.idle }
         if entry.registering {
@@ -41,6 +53,6 @@ struct ExecutionLedger {
             return .perform(.external(token, .registerWord(selection: nil)))
         }
         pending.removeValue(forKey: token)
-        return entry.answer.map(Step.finish) ?? Step.idle
+        return entry.answer.map { .finish($0.disposition(marked: marked)) } ?? Step.idle
     }
 }

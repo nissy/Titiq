@@ -60,6 +60,13 @@ struct KanaKeyTests {
         #expect(doc.text == "前きょう後")
     }
 
+    // The field went away while the key was handled.
+    @Test func itStaysWhenTheFieldGoesAway() throws {
+        let rig = try CoreRig()
+        rig.duringObservation = { $0.executor.release(retaken: { false }) }
+        #expect(try kana(rig) == .consumed)
+    }
+
     // A field Titiq left, and a shortcut, are the application's.
     @Test func itIsTheApplicationsElsewhere() throws {
         let rig = try CoreRig()

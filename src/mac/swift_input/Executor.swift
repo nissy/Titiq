@@ -116,7 +116,7 @@ final class Executor<Host: ExecutorHost> {
             index += 1
             _ = drive(next.event, sender, next.key, nil, after: next.receipt)
         }
-        return keepsKana && answer == .passThrough ? .consumed : answer
+        return keepsKana ? .consumed : answer
     }
 
     private func matches(_ adapter: HostAdapter, _ sender: AnyObject, _ token: Token) -> Bool {

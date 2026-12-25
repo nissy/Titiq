@@ -145,7 +145,9 @@ struct UnreadSettingsTests {
 
     // Nothing tells that the word ended: Eisu is the application's, as
     // before, however often it is pressed, and nothing is written.
-    enum Untold: CaseIterable, Sendable { case selectionNotRead, reportHidden, placeUnknown, placeUnknownProtected }
+    enum Untold: CaseIterable, Sendable {
+        case selectionNotRead, reportHidden, placeUnknown, placeUnknownProtected, selectionUnread
+    }
     @Test(arguments: Untold.allCases, [false, true])
     func eisuIsNeverStopped(untold: Untold, live: Bool) throws {
         let rig = try CoreRig(live: live)
@@ -160,6 +162,9 @@ struct UnreadSettingsTests {
         case .reportHidden: doc.reportedMark = .unavailable
         case .placeUnknown: doc.selection = 2..<3
         case .placeUnknownProtected: doc.secure = true
+        case .selectionUnread:
+            doc.reportedLength = 0
+            doc.reportedSelection = .unavailable
         }
         rig.preparedSettings = nil
         try rig.activate(doc)
@@ -168,6 +173,15 @@ struct UnreadSettingsTests {
             #expect(try rig.drive(.key(rig.owner, .eisu), reply: nil, then: nil) == .passThrough)
         }
         #expect(doc.text == "前きょう後" && rig.writes.isEmpty && rig.requests.isEmpty && doc.protectedReads == 0)
+    }
+
+    // The word was written by its place, and the field goes on reporting it.
+    @Test(arguments: [false, true])
+    func eisuIsNotStoppedByALastingReport(live: Bool) throws {
+        let (field, text) = try returned(.safari, live: live)
+        field.doc.reportedMark = .reportedMark(location: 1, length: 3)
+        for _ in 0..<3 { #expect(try field.press(.eisu) == .passThrough) }
+        #expect(field.doc.text == text && !field.rig.writes.isEmpty)
     }
 
     // A shortcut, or a modifier alone, leaves the word for the next key.
@@ -264,20 +278,6 @@ extension UnreadSettingsTests {
         field.doc.selection = 1..<1
         #expect(try field.press(.character) == .passThrough)
         #expect(field.doc.text == "xyza" && field.rig.writes.isEmpty && field.rig.core.phase.mark == nil)
-    }
-
-    // A letter that arrives while the word is about to be written is not
-    // lost: it was the application's before.
-    @Test(arguments: [false, true])
-    func aLetterInsideTheWriteIsNotLost(live: Bool) throws {
-        let (field, _) = try returned(.safari, live: live)
-        field.rig.beforeWrite = { driver in
-            let answer = try driver.key(.character, character: "b")
-            #expect(answer == .passThrough)
-        }
-        try field.press(.character)
-        let text = field.doc.text
-        #expect(["xきょうab", "xきょうba"].contains(text) && field.doc.mark == nil, "\(text)")
     }
 
     // As in Office, whose selection is not asked for, or where the report is

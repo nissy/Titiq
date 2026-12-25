@@ -169,6 +169,8 @@ extension Core.Reduction {
         if key != .kana && key != .eisu && !modifier { core.cancelTap() }
         if admission.busy, let answer = overtake(target, key, now, trigger, modifier: modifier) { return answer }
         let context = start(target, trigger, now)
+        // Eisu is the application's there, whatever becomes of the word.
+        if core.settingsUnread && key == .eisu { context.disposition = .passThrough }
         if key == .unmapped && !core.hasRemainder { return core.delegate(context) }
         return core.observe(context)
     }

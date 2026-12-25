@@ -182,6 +182,10 @@ extension UnreadSettingsTests {
             let kept = key == .delete ? "xきょ" : key == .character ? "xきょうa" : "xきょう"
             #expect(field.doc.text == kept, "\(kind) \(live) \(field.doc.text)")
             #expect(field.doc.markedText == nil || key == .character, "\(kind) \(live)")
+            // Chrome had finished the word: nothing is written there.
+            let ends = field.rig.writes.filter(\.isCommit).map(\.target)
+            let place = try #require(DocumentRange(location: 1, length: 3))
+            #expect(ends == (kind == .chromium ? [] : [.selection(place)]))
         }
     }
 

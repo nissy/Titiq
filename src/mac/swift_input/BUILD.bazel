@@ -418,6 +418,7 @@ swift_test(
         "tests/MovedMarkTests.swift",
         "tests/MovingMarkTests.swift",
         "tests/OvertakenSelectionTests.swift",
+        "tests/OvertakenUnreadTests.swift",
         "tests/OvertakingKeyTests.swift",
         "tests/OwnershipTests.swift",
         "tests/PageExpiryTests.swift",
