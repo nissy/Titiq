@@ -33858,7 +33858,9 @@ TEST_F(RetryKeyTest, NoReadingAndNoFarWordInASentence) {
              {"kaiginosityouwookuru", {"おくる", "しちょう", "かいぎ", "佝僂"}},
              {"atarasiikikaiwosagasu", {"さがす", "あたらしいきかい"}},
              {"isiwotutaeru", {"いしを", "い死"}},
-             {"atuihigatuduku", {"つづく", "あつい", "日が続\n"}}}) {
+             {"atuihigatuduku", {"つづく", "あつい", "日が続\n", "都築"}},
+             {"kyouhaisyaniiku", {"教派"}},
+             {"kusurigakiku", {"薬香"}}}) {
       SCOPED_TRACE(absl::StrCat(keys, live));
       Open(live, /*zenz=*/false);
       Type(keys);

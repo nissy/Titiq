@@ -6,7 +6,6 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
-#include <limits>
 #include <optional>
 #include <set>
 #include <string>
@@ -220,8 +219,8 @@ bool IsCheckOf(const Tokens& tokens, absl::string_view text) {
 struct Edit {
   RetryReplacement change;
   float priority = 0;
-  // How much less likely than the word shown the dictionary finds it, 0 at
-  // most. The priority has a bound on this, for the order only.
+  // How much more likely than the word shown the dictionary finds it. The
+  // priority has a bound on this, for the order only.
   float cost_gain = 0;
   // Zenz finds it more likely than the word shown.
   bool preferred = false;
@@ -242,6 +241,10 @@ void AddEdits(const std::vector<RetrySegment>& segments, size_t begin,
   const RetrySegment& segment = segments[begin];
   std::set<std::string> seen;
   size_t rank = 0;
+  const size_t first = edits->size();
+  // The word shown is one of the segment's words, too: where no other is near
+  // the best, the segment keeps it.
+  float best = 0;
   for (const RetryAlternative& alternative : segment.alternatives) {
     const size_t span = std::max<size_t>(alternative.span, 1);
     if (rank >= kMaxAlternativesPerSegment) break;
@@ -265,9 +268,10 @@ void AddEdits(const std::vector<RetrySegment>& segments, size_t begin,
              .second) {
       continue;
     }
-    edit.cost_gain = std::min((before.cost - after.cost) / kCostPerNat, 0.0f);
-    const float dictionary =
-        std::max(edit.cost_gain, -8.0f) - 0.25f * static_cast<float>(rank);
+    edit.cost_gain = (before.cost - after.cost) / kCostPerNat;
+    best = std::max(best, edit.cost_gain);
+    const float dictionary = std::clamp(edit.cost_gain, -8.0f, 0.0f) -
+                             0.25f * static_cast<float>(rank);
     ++rank;
     edit.priority = dictionary;
     if (tokens != nullptr) {
@@ -279,6 +283,13 @@ void AddEdits(const std::vector<RetrySegment>& segments, size_t begin,
     }
     edits->push_back(std::move(edit));
   }
+  // By the dictionary: Zenz knows only the first token, and the お of おくる
+  // is that of お佝僂, too.
+  edits->erase(std::remove_if(edits->begin() + first, edits->end(),
+                              [best](const Edit& edit) {
+                                return edit.cost_gain < best - kFloor;
+                              }),
+               edits->end());
 }
 
 }  // namespace
@@ -297,13 +308,6 @@ std::vector<RetryProposal> ProposeRetries(
   for (size_t i = 0; i < segments.size(); i += SpanOf(segments[i])) {
     AddEdits(segments, i, folded, tokens, &edits);
   }
-  // Far from the best by the dictionary. Zenz cannot tell: it knows only the
-  // first token, and the お of おくる is that of お佝僂, too.
-  float best = -std::numeric_limits<float>::infinity();
-  for (const Edit& edit : edits) best = std::max(best, edit.cost_gain);
-  std::erase_if(edits, [best](const Edit& edit) {
-    return edit.cost_gain < best - kFloor;
-  });
   std::stable_sort(
       edits.begin(), edits.end(),
       [](const Edit& a, const Edit& b) { return a.priority > b.priority; });

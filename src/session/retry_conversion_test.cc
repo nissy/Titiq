@@ -177,12 +177,16 @@ TEST(RetryConversionTest, FarWorseWordsAreLeftOut) {
   // 500 is a factor of e: 6.0 below the best is the limit.
   EXPECT_EQ(Texts({Word("き", "木", {{"気", 1000}, {"機", 9000}})}),
             (List{"気"}));
-  // Not by how far from the word shown, but from the best other word.
-  EXPECT_EQ(Texts({Word("き", "木", {{"気", 6000}, {"機", 8900}})}),
+  // The best can be the word shown: nothing near it, nothing to show.
+  EXPECT_TRUE(Texts({Word("かいしゃの", "会社の",
+                          {{"會社の", 5200}, {"回社の", 6200}})})
+                  .empty());
+  // Or another word, likelier than the one shown.
+  EXPECT_EQ(Texts({Word("き", "木", {{"気", 0}, {"機", 2900}, {"器", 3100}})}),
             (List{"気", "機"}));
-  // However far, and in another segment.
-  EXPECT_EQ(Texts({Word("しちょうを", "視聴を", {{"市長を", 5500}}),
-                   Word("おくる", "送る", {{"贈る", 6500}, {"お佝僂", 9000}})}),
+  // Each segment by its own best.
+  EXPECT_EQ(Texts({Word("しちょうを", "視聴を", {{"市長を", 0}}),
+                   Word("おくる", "送る", {{"贈る", 3500}, {"お佝僂", 9000}})}),
             (List{"市長を送る", "視聴を贈る"}));
   // Zenz lists the お of おくる, not お佝僂.
   const Tokens tokens =

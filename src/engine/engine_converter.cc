@@ -2754,6 +2754,16 @@ bool IsCutShort(const converter::Candidate& candidate,
   return word.size() < shown.size() && absl::StartsWith(shown, word);
 }
 
+// Whether both words have the same particle, or none. 教派 has the reading of
+// 今日は with the particle in the word: it cuts the text in another way. One
+// that still shows the particle at its end (位師を) keeps it.
+bool HasSameParticle(const converter::Candidate& candidate,
+                     const converter::Candidate& shown) {
+  return candidate.functional_key() == shown.functional_key() ||
+         (absl::EndsWith(candidate.value, shown.functional_value()) &&
+          absl::EndsWith(shown.value, candidate.functional_value()));
+}
+
 // The list a user looks through; words further down are not proposed.
 constexpr size_t kMaxRetryCandidates = 24;
 
@@ -2810,7 +2820,10 @@ std::vector<RetrySegment> EngineConverter::GetRetrySegments() const {
           (span == retry.span ? reading : key)) {
         continue;
       }
-      if (span == retry.span && IsCutShort(candidate, shown.value)) continue;
+      if (span == retry.span && (IsCutShort(candidate, shown.value) ||
+                                 !HasSameParticle(candidate, shown))) {
+        continue;
+      }
       retry.alternatives.push_back({candidate.value, candidate.cost, span});
     }
   }

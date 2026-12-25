@@ -7630,5 +7630,49 @@ TEST_F(EngineConverterTest, RetrySegmentsLeaveOutAWordCutShort) {
   }
 }
 
+// The particle stays outside the word, whichever of the two is shown.
+TEST_F(EngineConverterTest, RetrySegmentsKeepTheParticle) {
+  struct Word {
+    const char* content_key;
+    const char* content_value;
+    const char* value;
+  };
+  const Word today{"きょう", "今日", "今日は"};
+  const Word sect{"きょうは", "教派", "教派"};
+  const Word capital{"きょう", "京", "京は"};
+  const Word whole{"きょうは", "強は", "強は"};
+  for (const auto& [words, expected] :
+       {std::pair{std::vector{today, sect, capital, whole},
+                  std::vector<std::string>{"今日は", "京は", "強は"}},
+        {std::vector{sect, today}, {"教派"}},
+        {std::vector{whole, sect, today}, {"強は", "教派", "今日は"}}}) {
+    SCOPED_TRACE(words[0].value);
+    auto mock_converter = std::make_shared<MockConverter>();
+    EngineConverter converter(mock_converter, request_, config_);
+    Segments segments;
+    Segment* const segment = segments.add_segment();
+    segment->set_key("きょうは");
+    for (const Word& word : words) {
+      converter::Candidate* const candidate = segment->add_candidate();
+      candidate->key = "きょうは";
+      candidate->value = word.value;
+      candidate->content_key = word.content_key;
+      candidate->content_value = word.content_value;
+    }
+    EXPECT_CALL(*mock_converter, StartConversion(_, _))
+        .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+    composer_->Reset();
+    composer_->InsertCharacterPreedit("きょうは");
+    ASSERT_TRUE(converter.Convert(*composer_, Context::default_instance()));
+    const std::vector<RetrySegment> shown = converter.GetRetrySegments();
+    ASSERT_EQ(shown.size(), 1);
+    std::vector<std::string> values;
+    for (const RetryAlternative& word : shown[0].alternatives) {
+      values.push_back(word.value);
+    }
+    EXPECT_EQ(values, expected);
+  }
+}
+
 }  // namespace engine
 }  // namespace mozc
