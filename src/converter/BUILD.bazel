@@ -578,8 +578,6 @@ mozc_cc_test(
         "//base:util",
         "//data_manager/testing:mock_data_manager",
         "//dictionary:dictionary_interface",
-        "//dictionary:dictionary_mock",
-        "//dictionary:dictionary_token",
         "//engine:modules",
         "//protocol:commands_cc_proto",
         "//request:conversion_request",
