@@ -33624,7 +33624,8 @@ TEST_F(RetryKeyTest, ASelectionBackIsNotLearned) {
 // Marks and numbers are not words: only the words around them change.
 TEST_F(RetryKeyTest, MarksAndNumbersStay) {
   for (const bool live : {false, true}) {
-    for (const char* keys : {"kikai.", "kikai,sityou.", "1000en", "10"}) {
+    for (const char* keys :
+         {"kikai.", "kikai,sityou.", "1000ennokikai", "10"}) {
       SCOPED_TRACE(absl::StrCat(keys, live));
       Open(live, /*zenz=*/false);
       Type(keys);
