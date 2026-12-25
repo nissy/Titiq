@@ -30,7 +30,6 @@
 // The IPC implementation using core Mach APIs.
 #ifdef __APPLE__
 
-#include <launch.h>
 #include <mach/mach.h>
 #include <servers/bootstrap.h>
 
@@ -115,47 +114,16 @@ class DefaultClientMachPortManager : public MachPortManagerInterface {
   }
 
   virtual bool IsServerRunning(absl::string_view name) const {
-    std::string server_label = MacUtil::GetLabelForSuffix("");
+    absl::string_view service = name;
     if (name == "session") {
-      server_label += "Converter";
+      service = "Converter";
     } else if (name == "renderer") {
-      server_label += "Renderer";
+      service = "Renderer";
     } else {
       LOG(ERROR) << "Unknown server name: " << name;
-      server_label.assign(MacUtil::GetLabelForSuffix(name));
     }
-
-    launch_data_t request = launch_data_alloc(LAUNCH_DATA_DICTIONARY);
-    launch_data_dict_insert(request,
-                            launch_data_new_string(server_label.c_str()),
-                            LAUNCH_KEY_GETJOB);
-    launch_data_t job = launch_msg(request);
-    launch_data_free(request);
-    if (job == nullptr) {
-      LOG(ERROR) << "Server job not found";
-      return false;
-    }
-    if (launch_data_get_type(job) != LAUNCH_DATA_DICTIONARY) {
-      LOG(ERROR) << "Something goes wrong with getting server information: "
-                 << launch_data_get_type(job);
-      launch_data_free(job);
-      return false;
-    }
-
-    launch_data_t pid_data = launch_data_dict_lookup(job, LAUNCH_JOBKEY_PID);
-    if (pid_data == nullptr ||
-        launch_data_get_type(pid_data) != LAUNCH_DATA_INTEGER) {
-      // PID information is unavailable, which means server is not running.
-      MOZC_VLOG(2)
-          << "Returned job is formatted wrongly: cannot find PID data.";
-      launch_data_free(job);
-      return false;
-    }
-
-    MOZC_VLOG(2) << "Server is running with PID "
-                 << launch_data_get_integer(pid_data);
-    launch_data_free(job);
-    return true;
+    return MacUtil::FindLaunchdJob(service).status ==
+           MacUtil::LaunchdJob::kRunning;
   }
 };
 

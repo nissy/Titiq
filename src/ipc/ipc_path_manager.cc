@@ -35,6 +35,7 @@
 #include <ctime>
 #include <ios>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -211,7 +212,10 @@ bool IPCPathManager::LoadPathName() {
   // On Windows, ShouldReload() always returns false.
   // On other platform, it returns true when timestamp of the file is different
   // from that of previous one.
-  const bool should_load = (ShouldReload() || ipc_path_info_.key().empty());
+  const bool should_load = ShouldReload() || [this] {
+    absl::MutexLock l(mutex_);
+    return ipc_path_info_.key().empty();
+  }();
   if (!should_load) {
     return true;
   }
@@ -243,6 +247,7 @@ bool IPCPathManager::GetPathName(std::string *ipc_name) const {
     return false;
   }
 
+  absl::MutexLock l(mutex_);
   if (ipc_path_info_.key().empty()) {
     LOG(ERROR) << "ipc_path_info_ is empty";
     return false;
@@ -274,15 +279,28 @@ bool IPCPathManager::GetPathName(std::string *ipc_name) const {
 }
 
 uint32_t IPCPathManager::GetServerProtocolVersion() const {
+  absl::MutexLock l(mutex_);
   return ipc_path_info_.protocol_version();
 }
 
-absl::string_view IPCPathManager::GetServerProductVersion() const {
+std::string IPCPathManager::GetServerProductVersion() const {
+  absl::MutexLock l(mutex_);
   return ipc_path_info_.product_version();
 }
 
 uint32_t IPCPathManager::GetServerProcessId() const {
+  absl::MutexLock l(mutex_);
   return ipc_path_info_.process_id();
+}
+
+std::optional<IPCServerInfo> IPCPathManager::ReadServerInfo() const {
+  InputFileStream is(GetIPCKeyFileName(name_), std::ios::binary | std::ios::in);
+  ipc::IPCPathInfo info;
+  if (!is || !info.ParseFromIstream(&is) || !info.has_process_id()) {
+    return std::nullopt;
+  }
+  return IPCServerInfo{info.process_id(), info.protocol_version(),
+                       info.product_version()};
 }
 
 void IPCPathManager::Clear() {

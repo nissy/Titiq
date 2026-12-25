@@ -33,12 +33,14 @@
 #include <cstdint>
 #include <ctime>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 
 #include "absl/strings/string_view.h"
 #include "absl/synchronization/mutex.h"
 #include "base/process_mutex.h"
+#include "ipc/ipc.h"
 #include "ipc/ipc.pb.h"
 
 namespace mozc {
@@ -84,10 +86,16 @@ class IPCPathManager {
 
   // return product version.
   // return "0.0.0.0" if product version is not defined
-  absl::string_view GetServerProductVersion() const;
+  // This is a copy: another thread can reload the file at any time.
+  std::string GetServerProductVersion() const;
 
   // return process id of the server
   uint32_t GetServerProcessId() const;
+
+  // Reads the file again, whatever its timestamp, and leaves what is loaded
+  // alone. LoadPathName compares timestamps in seconds, so it can miss a server
+  // that started right after another. nullopt if the file cannot be read.
+  std::optional<IPCServerInfo> ReadServerInfo() const;
 
   // Checks the server pid is the valid server specified with server_path.
   // server pid can be obtained by OS dependent method.

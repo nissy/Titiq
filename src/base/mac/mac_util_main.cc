@@ -49,7 +49,7 @@ ABSL_FLAG(bool, server_directory, false,
           "call GetServerDirectory when specified");
 ABSL_FLAG(bool, serial_number, false, "call GetSerialNumber when specified");
 ABSL_FLAG(bool, start_launchd_service, false,
-          "call StartLaunchdService when specified");
+          "call RequestLaunchdService when specified");
 
 ABSL_FLAG(std::string, suffix, "", "The argument for GetLabelForSuffix");
 ABSL_FLAG(std::string, service_name, "", "The service name to be launched");
@@ -91,9 +91,20 @@ int main(int argc, char **argv) {
     if (absl::GetFlag(FLAGS_service_name).empty()) {
       std::cout << "Specify the service name to be launched" << std::endl;
     } else {
-      pid_t pid;
-      MacUtil::StartLaunchdService(absl::GetFlag(FLAGS_service_name), &pid);
-      std::cout << "pid: " << pid << std::endl;
+      const MacUtil::LaunchdStart start =
+          MacUtil::RequestLaunchdService(absl::GetFlag(FLAGS_service_name));
+      switch (start.status) {
+        case MacUtil::LaunchdStart::kFailed:
+          std::cout << "failed";
+          break;
+        case MacUtil::LaunchdStart::kPending:
+          std::cout << "accepted without a pid";
+          break;
+        case MacUtil::LaunchdStart::kRunning:
+          std::cout << "pid: " << start.pid;
+          break;
+      }
+      std::cout << ", error: " << start.error << std::endl;
     }
   }
 #else   // __APPLE__

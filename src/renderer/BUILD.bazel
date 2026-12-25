@@ -49,26 +49,32 @@ load(
 package(default_visibility = ["//visibility:private"])
 
 mozc_cc_library(
-    name = "renderer_client",
-    srcs = ["renderer_client.cc"],
-    hdrs = ["renderer_client.h"],
-    visibility = [
-        "//gui:__subpackages__",
-        "//mac:__pkg__",
-        "//renderer:__subpackages__",
-        "//visibility:public",
-    ],
+    name = "renderer_link",
+    srcs = ["renderer_link.cc"],
+    hdrs = ["renderer_link.h"],
     deps = [
-        ":renderer_interface",
-        "//base:clock",
+        "//base:version",
+        "//ipc",
+        "//protocol:renderer_cc_proto",
+        "@com_google_absl//absl/base:core_headers",
+        "@com_google_absl//absl/base:no_destructor",
+        "@com_google_absl//absl/functional:function_ref",
+        "@com_google_absl//absl/log",
+        "@com_google_absl//absl/synchronization",
+        "@com_google_absl//absl/time",
+    ],
+)
+
+mozc_cc_library(
+    name = "renderer_process",
+    srcs = ["renderer_process.cc"],
+    hdrs = ["renderer_process.h"],
+    deps = [
+        ":renderer_link",
         "//base:process",
         "//base:system_util",
         "//base:thread",
-        "//base:version",
-        "//base:vlog",
-        "//client:client_interface",
         "//ipc",
-        "//ipc:named_event",
         "//protocol:renderer_cc_proto",
         "@com_google_absl//absl/base:core_headers",
         "@com_google_absl//absl/base:nullability",
@@ -82,20 +88,63 @@ mozc_cc_library(
 )
 
 mozc_cc_test(
+    name = "renderer_process_test",
+    size = "small",
+    srcs = ["renderer_process_test.cc"],
+    tags = ["noandroid"],
+    deps = [
+        ":renderer_process",
+        "//base:version",
+        "//ipc",
+        "//ipc:ipc_test_util",
+        "//protocol:renderer_cc_proto",
+        "//testing:gunit_main",
+        "//testing:mozctest",
+        "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/synchronization",
+        "@com_google_absl//absl/time",
+    ],
+)
+
+mozc_cc_library(
+    name = "renderer_client",
+    srcs = ["renderer_client.cc"],
+    hdrs = ["renderer_client.h"],
+    visibility = [
+        "//gui:__subpackages__",
+        "//mac:__pkg__",
+        "//renderer:__subpackages__",
+        "//visibility:public",
+    ],
+    deps = [
+        ":renderer_interface",
+        ":renderer_link",
+        ":renderer_process",
+        "//base:system_util",
+        "//protocol:renderer_cc_proto",
+        "@com_google_absl//absl/base:nullability",
+        "@com_google_absl//absl/strings",
+    ],
+)
+
+mozc_cc_test(
     name = "renderer_client_test",
     size = "medium",
     srcs = ["renderer_client_test.cc"],
     tags = ["noandroid"],
     deps = [
         ":renderer_client",
-        "//base:number_util",
+        ":renderer_link",
+        "//base:clock",
+        "//base:thread",
         "//base:version",
         "//ipc",
-        "//protocol:commands_cc_proto",
+        "//ipc:named_event",
         "//protocol:renderer_cc_proto",
         "//testing:gunit_main",
-        "@com_google_absl//absl/log",
+        "//testing:mozctest",
         "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/synchronization",
         "@com_google_absl//absl/time",
     ],
 )
@@ -209,7 +258,6 @@ mozc_cc_test(
     srcs = ["renderer_server_test.cc"],
     tags = ["noandroid"],
     deps = [
-        ":renderer_client",
         ":renderer_interface",
         ":renderer_server",
         ":renderer_style_handler",

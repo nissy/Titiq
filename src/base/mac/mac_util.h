@@ -81,21 +81,31 @@ class MacUtil {
     enum Status { kFailed, kPending, kRunning };
     Status status;
     pid_t pid = 0;
+    // What launchd answered to the request, for the log.
+    int error = 0;
 
     // Called only for a valid launchd job dictionary.
     static LaunchdStart FromJob(int start_error,
                                 std::optional<int64_t> reported_pid);
   };
 
+  // Requests the service from launchd.  "service_name" is a suffix for the
+  // service label (like "Converter" or "Renderer").
   // The job may be accepted before launchd publishes its process ID.
   static LaunchdStart RequestLaunchdService(absl::string_view service_name);
 
-  // Starts the specified service by using launchd.  "service_name" is
-  // a suffix for the service label (like "Converter" or "Renderer").
-  // If "pid" is non-null, it will store the pid of the launched
-  // process in it.  Returns true if it successfully launches the
-  // process.
-  static bool StartLaunchdService(const std::string &service_name, pid_t *pid);
+  struct LaunchdJob {
+    // kUnknown: launchd did not answer, or not in a way we understand.
+    enum Status { kUnknown, kNotRunning, kRunning };
+    // `reported_pid` is what launchd says about a loaded job.
+    static LaunchdJob FromJob(std::optional<int64_t> reported_pid);
+
+    Status status = kUnknown;
+    pid_t pid = 0;
+  };
+
+  // Whether the service has a process now. Never starts one.
+  static LaunchdJob FindLaunchdJob(absl::string_view service_name);
 
   // Checks if the prelauncher is set in "Login Item".
   static bool CheckPrelauncherLoginItemStatus();

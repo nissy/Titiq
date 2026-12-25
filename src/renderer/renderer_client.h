@@ -31,109 +31,53 @@
 #define MOZC_RENDERER_RENDERER_CLIENT_H_
 
 #include <memory>
-#include <string>
 
 #include "absl/base/nullability.h"
-#include "absl/strings/string_view.h"
-#include "client/client_interface.h"
-#include "ipc/ipc.h"
 #include "protocol/renderer_command.pb.h"
 #include "renderer/renderer_interface.h"
+#include "renderer/renderer_link.h"
 
 namespace mozc {
-
 namespace renderer {
 
-class RendererLauncherInterface {
- public:
-  enum RendererErrorType { RENDERER_VERSION_MISMATCH, RENDERER_FATAL };
-
-  virtual ~RendererLauncherInterface() = default;
-
-  // implement StartRenderer
-  virtual void StartRenderer(
-      absl::string_view name, absl::string_view renderer_path,
-      bool disable_renderer_path_check,
-      IPCClientFactoryInterface* client_factory_intarface) = 0;
-
-  // force to terminate the renderer
-  // do not use this method unless protocol version mismatch
-  virtual bool ForceTerminateRenderer(absl::string_view name) = 0;
-
-  // called when fatal error occurred
-  virtual void OnFatal(RendererErrorType type) = 0;
-
-  // return true if the renderer is running
-  virtual bool IsAvailable() const = 0;
-
-  // return true if client can make a IPC connection.
-  virtual bool CanConnect() const = 0;
-
-  // |command| is sent to the server just after
-  // renderer is launched.
-  virtual void SetPendingCommand(const commands::RendererCommand& command) = 0;
-
-  // Sets the flag of error dialog suppression.
-  virtual void set_suppress_error_dialog(bool suppress) = 0;
-};
-
-// IPC-based client for out-proc renderer.
+// One input field's use of the out-proc renderer. All clients of this process
+// share one RendererLink, which starts the renderer and orders the commands.
 class RendererClient final : public RendererInterface {
  public:
-  enum class RendererPathCheckMode {
-    ENABLED,
-    DISABLED,
-  };
-
   static std::unique_ptr<RendererClient> Create();
 
   static std::unique_ptr<RendererClient> CreateForTesting(
-      absl::string_view name,
-      IPCClientFactoryInterface* absl_nullable ipc_client_factory_for_testing,
-      RendererLauncherInterface* absl_nullable renderer_launcher_for_testing,
-      RendererPathCheckMode renderer_path_check_mode);
+      std::shared_ptr<RendererLink> absl_nonnull link);
 
+  RendererClient(const RendererClient&) = delete;
+  RendererClient& operator=(const RendererClient&) = delete;
+  // Hides what this client displayed. Does not wait for the watch.
   ~RendererClient() override;
 
-  // activate renderer server
+  // Has the renderer started if it is not running. Does not wait for the
+  // request. If the process ends first, its exit waits for the request.
   bool Activate() override;
 
-  // return true if the renderer is available
+  // Returns true if a renderer that has answered is running.
   bool IsAvailable() const override;
 
-  // shutdown the renderer if it is running
-  // return true if the function finishes without error.
-  // If force is true ForceTerminateRenderer is used to shutdown the renderer.
-  // Otherwise command::RendererCommand::SHUDDOWN is used.
+  // Shuts down the renderer if it is running.
+  // Returns true if the function finishes without error.
+  // If force is true, the process is killed.
+  // Otherwise RendererCommand::SHUTDOWN is used.
   bool Shutdown(bool force);
 
+  // Returns false only for a hide that is not known to have taken effect yet.
   bool ExecCommand(const commands::RendererCommand& command) override;
 
-  // Sets the flag of error dialog suppression.
+  // Sets the flag of error dialog suppression, for this process.
   void set_suppress_error_dialog(bool suppress);
 
  private:
-  RendererClient(
-      absl::string_view name,
-      IPCClientFactoryInterface* absl_nullable ipc_client_factory_for_testing,
-      RendererLauncherInterface* absl_nullable renderer_launcher_for_testing,
-      bool disable_renderer_path_check_for_testing);
+  explicit RendererClient(std::shared_ptr<RendererLink> absl_nonnull link);
 
-  IPCClientFactoryInterface* absl_nonnull GetIPCClientFactory() const;
-  RendererLauncherInterface* absl_nonnull GetRendererLauncher() const;
-
-  std::unique_ptr<IPCClientInterface> CreateIPCClient() const;
-
-  bool is_window_visible_;
-  int version_mismatch_nums_;
-  const std::string name_;
-  std::unique_ptr<RendererLauncherInterface> default_renderer_launcher_;
-
-  // Behavior overrides for testing
-  IPCClientFactoryInterface* const
-      absl_nullable ipc_client_factory_for_testing_;
-  RendererLauncherInterface* const absl_nullable renderer_launcher_for_testing_;
-  const bool disable_renderer_path_check_for_testing_;
+  const std::shared_ptr<RendererLink> absl_nonnull link_;
+  const RendererLink::FieldId field_;
 };
 
 }  // namespace renderer
