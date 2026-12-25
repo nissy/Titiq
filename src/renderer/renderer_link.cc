@@ -399,7 +399,7 @@ RendererLink::Next RendererLink::WaitForProcess() {
   }
   if (!asked_) {
     if (!want_.has_value()) return EndWatch();
-    if (!WantsHide() && MayRequest()) {
+    if (!WantsHide() && want_->has_output() && MayRequest()) {
       // The field that wants this display could not tell that nothing runs.
       request_due_ = true;
       return Next::kRequest;

@@ -404,7 +404,7 @@ The Swift controller keeps three facts apart (#238):
 
 | The renderer | Window and hide | Start and interval | Test in `RendererClientTest` |
 | --- | --- | --- | --- |
-| No process is running | The window has gone. A display that got no answer may still arrive, so its hide is kept for 30 seconds, and the next hide after that starts over. | A display requests a start. | `RequestedAtOnceAfterALongRun`, `HideFollowsADisplayThatWasStillArriving`, `HideFollowsALostDisplayAfterTheWatchEnded` |
+| No process is running | The window has gone. A display that got no answer may still arrive, so its hide is kept for 30 seconds, and the next hide after that starts over. | A display requests a start. A visible command with nothing to draw does not. | `RequestedAtOnceAfterALongRun`, `VisibleWithoutOutputNeverStarts`, `LostCommandWithoutOutputNeverStarts`, `HideFollowsADisplayThatWasStillArriving`, `HideFollowsALostDisplayAfterTheWatchEnded` |
 | launchd refuses the request | The display is dropped. A hide is kept as above. | A failure. | `KeepsTryingLessOftenAfterFailures` |
 | It was requested, but no process appears | The latest command is kept for 30 seconds since the request. | A failure after that. | `ProcessMayAppearLater`, `RequestsAgainWhenTheProcessNeverAppears` |
 | launchd does not say whether one is running | The latest command is kept for 30 seconds. | None is requested, and nothing is counted. If launchd then says that none is running, a display that is still wanted requests the start. | `SilentLaunchdIsNotAFailure`, `DisplayIsNotLostWhenLaunchdAnswersLate` |

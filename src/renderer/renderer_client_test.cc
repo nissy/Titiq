@@ -1212,6 +1212,20 @@ TEST_F(RendererClientTest, VisibleWithoutOutputNeverStarts) {
   Close(std::move(field));
 }
 
+TEST_F(RendererClientTest, LostCommandWithoutOutputNeverStarts) {
+  RendererCommand empty = Hide();
+  empty.set_visible(true);
+  auto field = NewField();
+  Connect(*field);
+  const int requests = world_.requests();
+  world_.DieOnNextDisplay();
+  EXPECT_TRUE(field->ExecCommand(empty));
+  Wait(absl::Minutes(10));
+  EXPECT_EQ(world_.requests(), requests);
+  EXPECT_EQ(world_.watches(), 0);
+  Close(std::move(field));
+}
+
 // ---- Versions
 
 TEST_F(RendererClientTest, FileOfThePreviousProcessDoesNotEndTheNewOne) {
