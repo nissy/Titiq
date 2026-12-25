@@ -191,6 +191,32 @@ struct KeyAgeTests {
         #expect(HoldOwnerTests.count("u", in: text) == 2 && HoldOwnerTests.count("i", in: text) == 1, "\(text)")
     }
 
+    // A click or Cmd ends them too when it cannot be told whether the mark is
+    // still there: what comes next may stand on text selected elsewhere.
+    @Test(arguments: [App.textEdit, .chrome], [false, true])
+    func whatIsNotShownBehindADoubtedMarkIsNotWrittenElsewhere(app: App, clicks: Bool) throws {
+        let field = try SlowField.held(app, "kyou", 1000)
+        field.rig.slowness = second * (app == .chrome ? 6 : 3) / 10
+        try field.press(.character, "u")
+        field.rig.slowness = 0
+        try #require(field.marked == "kyou")
+        let sent = field.now
+        try field.busy(4)
+        try field.press(.character, "a", sent: sent)
+        if clicks { try field.rig.notify(.click(field.rig.owner)) } else { try field.press(.unmapped) }
+        #expect(field.rig.core.unsent == nil)
+        // The application ends the mark and selects all.
+        let text = field.text
+        field.doc.mark = nil
+        field.doc.selection = 0..<text.utf16.count
+        try field.wait(1)
+        #expect(field.text == text, "\(field.text)")
+        // The application has this one, and only this one.
+        try field.press(.return)
+        try field.wait(1)
+        #expect(HoldOwnerTests.count("u", in: field.text) <= HoldOwnerTests.count("u", in: text), "\(field.text)")
+    }
+
     // Titiq answered too late there to write.
     @Test(arguments: [KeyKind.character, .space, .return, .delete])
     func aLateAnswerKeepsTheWordWhereNothingTells(key: KeyKind) throws {

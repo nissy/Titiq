@@ -160,18 +160,20 @@ final class Hold<Key>: Held {
 // ends or changes them, and what comes after they ended.
 extension Executor {
     struct Answered { let disposition: Disposition? }
-    private enum Meeting { case goesOn, adds, nothing(Disposition?), ends, drops }
+    private enum Meeting { case goesOn, adds, nothing(Disposition?), ends }
 
     // Nil: Core takes the event.
     func beforeHeld(_ event: Event, _ stroke: Hold<Host.Key>.Stroke?, _ sender: AnyObject) -> Answered? {
         guard client === sender, let owner = core.owner, event.kind.isAddressed(to: owner) else { return nil }
+        // Those not shown yet too, whatever became of the mark before them.
+        if core.unsent != nil, endsUnwritten(event.kind) {
+            core.dropUnsent()
+            return nil
+        }
         if let hold = heldNow {
             switch meeting(event.kind, stroke, hold) {
             case .goesOn: return nil
             case .nothing(let disposition): return Answered(disposition: disposition)
-            case .drops:
-                core.dropUnsent()
-                return nil
             case .adds:
                 let inside = core.currentTrigger != nil
                 // One Space at most: the next only looks for the converter again.
@@ -192,6 +194,15 @@ extension Executor {
         return nil
     }
 
+    // What comes next may stand elsewhere, or may not be read.
+    private func endsUnwritten(_ event: Event.Kind) -> Bool {
+        switch event {
+        case .input(_, .click), .input(_, .key(.unmapped)): true
+        case .input(_, .key): host.secureInput()
+        default: false
+        }
+    }
+
     private func meeting(_ event: Event.Kind, _ stroke: Hold<Host.Key>.Stroke?, _ hold: Hold<Host.Key>) -> Meeting {
         guard case .input(_, let input) = event else {
             if case .addressed(_, .candidate) = event { return .nothing(nil) }
@@ -199,9 +210,8 @@ extension Executor {
         }
         switch input {
         case .key(let key): return meeting(key, stroke, hold)
-        case .submit: return .goesOn
+        case .submit, .click: return .goesOn
         case .toolResult, .registerWord: return .ends
-        case .click: return .drops
         case .modifier: return .nothing(.passThrough)
         case .mode(let value): return core.switched(to: value) == core.mode ? .nothing(nil) : .ends
         case .cursor, .reedit: return .nothing(nil)
@@ -209,13 +219,11 @@ extension Executor {
     }
 
     private func meeting(_ key: KeyKind, _ stroke: Hold<Host.Key>.Stroke?, _ hold: Hold<Host.Key>) -> Meeting {
-        if host.secureInput() { return .drops }
         if stroke?.isLetter == true { return hold.isFull || hold.endsWord(core.settings) ? .ends : .adds }
         switch key {
         case .space: return .adds
         case .kana: return core.mode == .hiragana ? .nothing(.consumed) : .ends
         case .eisu: return .ends
-        case .unmapped: return .drops
         default: return .goesOn
         }
     }
