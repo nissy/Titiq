@@ -553,6 +553,54 @@ TEST_F(ConfigHandlerTest, KeymapMigrationUsesEngineKeyNamesAndLiveFallback) {
   EXPECT_EQ(ConfigHandler::GetCopiedConfig().custom_keymap_table(), customized);
 }
 
+// Ctrl T for the retry command: added once, only where the key is free in
+// every state.
+TEST_F(ConfigHandlerTest, CustomKeymapMigrationAddsRetryKeyWhereFree) {
+  constexpr absl::string_view kRows =
+      "Composition\tCtrl t\tRetryConversion\n"
+      "Conversion\tCtrl t\tRetryConversion\n";
+  TempDirectory dir = testing::MakeTempDirectoryOrDie();
+  const std::string file = FileUtil::JoinPath(dir.path(), "config1.db");
+  const auto migrate = [&](absl::string_view table, uint32_t version) {
+    Config legacy;
+    legacy.set_session_keymap(Config::CUSTOM);
+    legacy.set_custom_keymap_table(std::string(table));
+    legacy.set_custom_keymap_migration_version(version);
+    EXPECT_OK(FileUtil::SetContents(file, legacy.SerializeAsString()));
+    ConfigHandler::SetConfigFileNameForTesting(file);
+    return ConfigHandler::GetCopiedConfig();
+  };
+  for (absl::string_view free :
+       {"status\tkey\tcommand\nComposition\tCtrl f\tCommit\n",
+        "Conversion\tEnter\tCommit",  // Neither a header nor a last newline.
+        "\xEF\xBB\xBF"
+        "status\tkey\tcommand\r\nConversion\tEnter\tCommit\r\n",
+        "status\tkey\tcommand\n# Ctrl t\n#\tCtrl t\tCommit\n",
+        "status\tkey\tcommand\nConversion\tCtrl Shift t\tCommit\n"}) {
+    SCOPED_TRACE(free);
+    const std::string table = migrate(free, 2).custom_keymap_table();
+    EXPECT_TRUE(table.starts_with(free));
+    EXPECT_TRUE(table.ends_with(absl::StrCat("\n", kRows)));
+    // Once: taken out by the user, it stays out.
+    EXPECT_EQ(migrate(free, 3).custom_keymap_table(), free);
+    // An older version leaves the rows; there is one of each.
+    EXPECT_EQ(migrate(table, 2).custom_keymap_table(), table);
+  }
+  for (absl::string_view used :
+       {"Conversion\tCtrl t\tDisplayAsHalfAlphanumeric\n",
+        "Composition\tControl t\tCommit\n", "Suggestion\tCtrl t\tCommit\n",
+        "Prediction\tRightCtrl t\tCommit\n",
+        "Precomposition\tCtrl t\tInsertSpace\n",
+        "Conversion\tCtrl t\tSomethingLater\n", "Unknown\tCtrl t\tCommit\n",
+        "Conversion\tCtrl t\n", "Conversion\tCtrl y\tRetryConversion\n"}) {
+    SCOPED_TRACE(used);
+    const std::string table = absl::StrCat("status\tkey\tcommand\n", used);
+    EXPECT_EQ(migrate(table, 2).custom_keymap_table(), table);
+  }
+  // Without a table of its own, the setting runs on the default.
+  EXPECT_TRUE(migrate("", 2).custom_keymap_table().empty());
+}
+
 TEST_F(ConfigHandlerTest, FailedReloadMigrationMustRetryPersistence) {
   TempDirectory dir = testing::MakeTempDirectoryOrDie();
   const std::string file = FileUtil::JoinPath(dir.path(), "config1.db");

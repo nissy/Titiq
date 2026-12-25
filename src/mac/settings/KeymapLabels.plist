@@ -122,6 +122,8 @@
 	<string>再変換</string>
 	<key>ReconvertSelectionOrInsertSpace</key>
 	<string>選択文字列を再変換（未選択時は空白）</string>
+	<key>RetryConversion</key>
+	<string>やり直し変換</string>
 	<key>Reverting the Zenz correction must be used alone.</key>
 	<string>Zenz の直しを戻す操作は単独で指定してください。</string>
 	<key>Revert</key>
