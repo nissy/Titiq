@@ -61,9 +61,15 @@ class StartRecord {
   void Answered(uint32_t pid);
   // It answered a key the user typed: only this ends a row of failures.
   void AnsweredKey();
-  // A key used up its whole wait. A converter that also had to start may only
-  // have been slow; one that ran is taken to be stuck.
-  void KeyTimedOut(bool waited_for_start);
+  // A request that was sent to it at |since| used up all of |patience|.
+  // Two marks can follow, unless the patience was cut short. Both belong to
+  // that converter, last until it answers, and make MustLook true:
+  //   slow   What does not wait used up its time. Only for its like.
+  //   stuck  A key did, without a start that may only have been slow. For all.
+  void TimedOut(uint32_t pid, const Patience& patience, absl::Time since,
+                bool waited_for_start);
+  // Whether to see if it answers at all before anything is sent to it.
+  bool MustLook(const Patience& patience) const;
   // An old version was ended, and a new one started or not.
   void Replaced(bool started);
 
@@ -101,6 +107,9 @@ class StartRecord {
     bool ready_ours = false;
     bool typed = false;
     absl::Time ready_at = absl::InfinitePast();
+    bool slow = false;
+    // The first request that it did not answer, until it answers one.
+    std::optional<absl::Time> silent_since;
 
     absl::Time failed_at = absl::InfinitePast();
     absl::Time looked_at = absl::InfinitePast();
@@ -137,6 +146,12 @@ class StartRecord {
       ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
   void Fail(bool grave, absl::Time now) ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
   void Count() ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
+  bool Looks(const Patience& patience) const
+      ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
+  void Heard(absl::Time now) ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
+  // How long it ran, without the time in which it did not answer.
+  absl::Duration Ran(absl::Time now) const
+      ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
   void NoteSteadyRun(absl::Time now) ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
 
   mutable absl::Mutex mutex_;

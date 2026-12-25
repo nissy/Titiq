@@ -275,7 +275,7 @@ bool Client::ConnectWithin() {
       return false;
     case SERVER_OK:
     case SERVER_INVALID_SESSION:
-      if (!StartRecord::Get().IsStuck()) return true;
+      if (!StartRecord::Get().MustLook(*patience_)) return true;
       break;
     case SERVER_UNKNOWN:
     case SERVER_SHUTDOWN:
@@ -861,8 +861,9 @@ bool Client::GetConfig(config::Config *config) {
   InitInput(&input);
   input.set_type(commands::Input::GET_CONFIG);
 
-  // Another field's client may have found it stuck.
-  if (patience_ && StartRecord::Get().IsStuck() && !ConnectWithin()) {
+  // Another field's client may have found that it does not answer.
+  if (patience_ && StartRecord::Get().MustLook(*patience_) &&
+      !ConnectWithin()) {
     return false;
   }
 
@@ -1211,6 +1212,7 @@ bool Client::Call(const commands::Input &input, commands::Output *output) {
 }
 
 bool Client::Exchange(IPCClientInterface& client, const std::string& request) {
+  const absl::Time since = patience_ ? UptimeNow() : absl::InfinitePast();
   if (SendWithin(client, request)) {
     if (patience_) StartRecord::Get().Answered(server_process_id_);
     return true;
@@ -1223,9 +1225,9 @@ bool Client::Exchange(IPCClientInterface& client, const std::string& request) {
     return false;
   }
   server_status_ = SERVER_TIMEOUT;
-  if (patience_ && patience_->answer == Patience::kWait &&
-      !patience_->cut_short) {
-    StartRecord::Get().KeyTimedOut(waited_until_ == patience_->deadline);
+  if (patience_) {
+    StartRecord::Get().TimedOut(server_process_id_, *patience_, since,
+                                waited_until_ == patience_->deadline);
   }
   return false;
 }

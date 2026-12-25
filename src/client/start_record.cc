@@ -142,12 +142,10 @@ StartRecord::Step StartRecord::MeetRunning(const ConverterSeen& seen,
                                            absl::Time now) {
   // It never answers this client. The version check ends or refuses it.
   if (seen.other_protocol) return {Step::kConnected};
-  if (state_.phase == Phase::kStuck) {
-    if (seen.pid == state_.ready_pid) {
-      return Try(seen.pid, kLookWait, patience, now);
-    }
-    state_.phase = Phase::kIdle;
+  if (seen.pid == state_.ready_pid && Looks(patience)) {
+    return Try(seen.pid, kLookWait, patience, now);
   }
+  if (state_.phase == Phase::kStuck) state_.phase = Phase::kIdle;
   if (seen.pid == state_.ready_pid) {
     NoteSteadyRun(now);
     return {Step::kConnected};
@@ -206,7 +204,7 @@ bool StartRecord::EndedEarly(absl::Time now) {
   if (state_.ready_pid == 0) return false;
   NoteSteadyRun(now);
   const bool early =
-      state_.ready_ours && !state_.typed && now - state_.ready_at < kSteadyRun;
+      state_.ready_ours && !state_.typed && Ran(now) < kSteadyRun;
   state_.ready_pid = 0;
   if (!early) return false;
   if (state_.failures > 0 || state_.early_end) return true;
@@ -297,6 +295,7 @@ void StartRecord::Begin(uint32_t pid, bool ours, absl::Time now) {
 }
 
 void StartRecord::Ready(uint32_t pid, absl::Time now) {
+  Heard(now);
   if (pid != state_.ready_pid) {
     // A request without a process ID yet can only have become this one.
     state_.ready_ours =
@@ -320,8 +319,24 @@ void StartRecord::Fail(bool grave, absl::Time now) {
   state_.failed_at = now;
 }
 
+bool StartRecord::Looks(const Patience& patience) const {
+  return state_.phase == Phase::kStuck ||
+         (state_.slow && patience.answer != Patience::kWait);
+}
+
+void StartRecord::Heard(absl::Time now) {
+  state_.slow = false;
+  if (!state_.silent_since) return;
+  state_.ready_at += now - *state_.silent_since;
+  state_.silent_since.reset();
+}
+
+absl::Duration StartRecord::Ran(absl::Time now) const {
+  return state_.silent_since.value_or(now) - state_.ready_at;
+}
+
 void StartRecord::NoteSteadyRun(absl::Time now) {
-  if (now - state_.ready_at < kSteadyRun) return;
+  if (Ran(now) < kSteadyRun) return;
   state_.brief = false;
   state_.early_end = false;
 }
@@ -329,7 +344,10 @@ void StartRecord::NoteSteadyRun(absl::Time now) {
 void StartRecord::Answered(uint32_t pid) {
   absl::MutexLock lock(mutex_);
   if (pid == 0) return;
-  if (pid == state_.ready_pid && state_.phase == Phase::kIdle) return;
+  if (pid == state_.ready_pid && state_.phase == Phase::kIdle) {
+    Heard(UptimeNow());
+    return;
+  }
   // Not one that was asked for in vain, unless it is that very process.
   if (state_.phase == Phase::kIdle) state_.ours = false;
   Ready(pid, UptimeNow());
@@ -345,9 +363,15 @@ void StartRecord::AnsweredKey() {
   state_.reported = false;
 }
 
-void StartRecord::KeyTimedOut(bool waited_for_start) {
+void StartRecord::TimedOut(uint32_t pid, const Patience& patience,
+                           absl::Time since, bool waited_for_start) {
   absl::MutexLock lock(mutex_);
-  if (waited_for_start) {
+  const bool known = pid == state_.ready_pid;
+  if (known && !state_.silent_since) state_.silent_since = since;
+  if (patience.cut_short) return;
+  if (patience.answer != Patience::kWait) {
+    state_.slow |= known;
+  } else if (waited_for_start) {
     Count();
     state_.grave = true;
   } else {
@@ -359,6 +383,11 @@ void StartRecord::Replaced(bool started) {
   absl::MutexLock lock(mutex_);
   state_ = State();
   if (!started) Fail(/*grave=*/true, UptimeNow());
+}
+
+bool StartRecord::MustLook(const Patience& patience) const {
+  absl::MutexLock lock(mutex_);
+  return Looks(patience);
 }
 
 bool StartRecord::IsStuck() const {

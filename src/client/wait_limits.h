@@ -30,6 +30,14 @@ inline constexpr absl::Duration kRetryInterval = absl::Seconds(30);
 inline constexpr absl::Duration kLongRetryInterval = absl::Minutes(5);
 inline constexpr int kFailuresBeforeLongInterval = 5;
 
+// A look is short beside the wait that it replaces, and at one look in each
+// interval most of the time stays free.
+static_assert(kGlance < kLookWait && kLookWait < kBriefWait &&
+              kBriefWait < kKeyWait && kLookWait < kLookInterval);
+// One key alone must neither pass for a steady run nor outlast the pause.
+static_assert(kKeyWait <= kSteadyRun && kKeyWait <= kRetryInterval &&
+              kRetryInterval < kLongRetryInterval);
+
 }  // namespace mozc::client
 
 #endif  // MOZC_CLIENT_WAIT_LIMITS_H_
