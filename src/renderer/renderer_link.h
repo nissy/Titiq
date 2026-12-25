@@ -11,7 +11,6 @@
 
 #include "absl/base/thread_annotations.h"
 #include "absl/synchronization/mutex.h"
-#include "absl/synchronization/notification.h"
 #include "absl/time/time.h"
 #include "ipc/ipc.h"
 #include "protocol/renderer_command.pb.h"
@@ -50,9 +49,13 @@ class RendererProcess {
   virtual void StartWatch(std::function<void()> watch) = 0;
   // Waits for the last watch to end.
   virtual void JoinWatch() = 0;
-  // Waits between two looks. False once `cancel` is notified.
-  virtual bool Pause(absl::Duration duration,
-                     const absl::Notification& cancel) = 0;
+  // Waits between two looks. Ends early after Wake(), also one that came first.
+  virtual void Pause(absl::Duration duration) = 0;
+  virtual void Wake() = 0;
+
+  // Time that never goes back and stands still while the system sleeps: a
+  // renderer that slept as well has not used up the time it has to answer.
+  virtual absl::Duration Uptime() = 0;
 };
 
 // The one connection from this process to the renderer (#487, #488). There is
@@ -60,7 +63,8 @@ class RendererProcess {
 // which field asked for the last display, and sends in one order.
 //
 // A field's thread sends directly only to `peer_`, a process that has already
-// answered. Anything else is settled by the watch, on its own thread: it looks
+// answered, and asks launchd one thing at most: which process runs. Anything
+// else is done by the watch, on its own thread: it requests the start, looks
 // until the renderer answers a NOOP, then sends the latest command only.
 class RendererLink {
  public:
@@ -78,6 +82,9 @@ class RendererLink {
 
   // Starts the renderer if it is not running. Nothing is displayed.
   void Activate() ABSL_LOCKS_EXCLUDED(mutex_);
+  // Waits until the start asked for by then has been requested, for a process
+  // that ends right after Activate(). False on timeout.
+  bool WaitForRequest(absl::Duration timeout) ABSL_LOCKS_EXCLUDED(mutex_);
   // Whether a renderer that has answered is still running.
   bool IsAvailable() ABSL_LOCKS_EXCLUDED(mutex_);
   // False only for a hide that is not known to have taken effect. The link
@@ -91,12 +98,16 @@ class RendererLink {
 
  private:
   // Whether a window drawn for us can be on screen. kUnknown: a display was
-  // sent without an answer, and may still be drawn, even by a later process.
+  // sent without an answer, or the answer may be from a later process than the
+  // one we looked at. It may be there, or still be drawn.
   enum class Window { kNone, kShown, kUnknown };
 
   bool Show(const commands::RendererCommand& command)
       ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
-  bool Hide(FieldId field) ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
+  // `seen` is what the caller has just seen, if it looked.
+  bool Hide(FieldId field,
+            std::optional<RendererProcess::Seen> seen = std::nullopt)
+      ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
   bool SendToPeer(const commands::RendererCommand& command)
       ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
 
@@ -104,9 +115,13 @@ class RendererLink {
   RendererProcess::Seen Look() ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
   void Observe(const RendererProcess::Seen& seen)
       ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
+  bool Passed(absl::Duration since, absl::Duration interval) const
+      ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
+  // Between two requests, and between two terminations.
+  absl::Duration RetryInterval() const ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
   bool MayRequest() const ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
-  void Request() ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
-  void RecordRequest(bool accepted) ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
+  // Has the watch request a start.
+  void RequestSoon() ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
   bool WantsHide() const ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
 
   void StartWatch() ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
@@ -115,6 +130,7 @@ class RendererLink {
   bool WatchOnce() ABSL_LOCKS_EXCLUDED(mutex_);
   // What the watch does next, outside the lock.
   enum class Next { kWait, kEnd, kAsk, kReplace, kRequest, kTooNew };
+  Next Step(RendererProcess::Seen& seen) ABSL_LOCKS_EXCLUDED(mutex_);
   Next Decide(const RendererProcess::Seen& seen,
               const std::optional<IPCServerInfo>& info)
       ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
@@ -123,7 +139,9 @@ class RendererLink {
   Next Judge(uint32_t pid, const std::optional<IPCServerInfo>& info)
       ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
   void Replace(uint32_t pid) ABSL_LOCKS_EXCLUDED(mutex_);
-  Next RequestReplacement() ABSL_LOCKS_EXCLUDED(mutex_);
+  Next Request() ABSL_LOCKS_EXCLUDED(mutex_);
+  Next AskForAnswer(uint32_t pid) ABSL_LOCKS_EXCLUDED(mutex_);
+  Next ReportTooNew() ABSL_LOCKS_EXCLUDED(mutex_);
   Next WaitForProcess() ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
   Next Confirm(uint32_t pid) ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
   // Always kEnd. The last thing the watch does.
@@ -131,9 +149,9 @@ class RendererLink {
   absl::Duration Interval() ABSL_LOCKS_EXCLUDED(mutex_);
 
   const std::unique_ptr<RendererProcess> process_;
-  absl::Notification cancel_;
 
   absl::Mutex mutex_;
+  bool cancelled_ ABSL_GUARDED_BY(mutex_) = false;
   FieldId last_field_ ABSL_GUARDED_BY(mutex_) = 0;
   bool suppress_error_dialog_ ABSL_GUARDED_BY(mutex_) = false;
 
@@ -148,25 +166,30 @@ class RendererLink {
   bool watching_ ABSL_GUARDED_BY(mutex_) = false;
   // The latest command, sent once the renderer answers.
   std::optional<commands::RendererCommand> want_ ABSL_GUARDED_BY(mutex_);
+  // A start is to be requested, or is being requested.
+  bool request_due_ ABSL_GUARDED_BY(mutex_) = false;
   // A start was requested in this watch, and its process has not gone.
   bool asked_ ABSL_GUARDED_BY(mutex_) = false;
-  absl::Time watch_since_ ABSL_GUARDED_BY(mutex_);
+  absl::Duration watch_since_ ABSL_GUARDED_BY(mutex_);
   // Since when no process has been seen.
-  absl::Time absent_since_ ABSL_GUARDED_BY(mutex_);
+  absl::Duration absent_since_ ABSL_GUARDED_BY(mutex_);
   uint32_t watched_pid_ ABSL_GUARDED_BY(mutex_) = 0;
-  absl::Time watched_since_ ABSL_GUARDED_BY(mutex_);
+  absl::Duration watched_since_ ABSL_GUARDED_BY(mutex_);
   // A process we terminated and that has not gone yet.
   uint32_t ending_ ABSL_GUARDED_BY(mutex_) = 0;
 
-  // How many starts were requested, to tell what was seen before the last one.
-  uint64_t requests_ ABSL_GUARDED_BY(mutex_) = 0;
-  // Requests. A failure is counted at most once for each, and only from what
-  // the system says.
-  absl::Time last_request_ ABSL_GUARDED_BY(mutex_) = absl::InfinitePast();
+  // Requests. A failure is counted at most once for each: the system refused
+  // it, no process came, it ended early, or it was an old version again. An old
+  // process that does not end on request counts as well.
+  absl::Duration last_request_ ABSL_GUARDED_BY(mutex_) =
+      -absl::InfiniteDuration();
   bool request_open_ ABSL_GUARDED_BY(mutex_) = false;
   bool request_appeared_ ABSL_GUARDED_BY(mutex_) = false;
   int failures_ ABSL_GUARDED_BY(mutex_) = 0;
-  absl::Time last_termination_ ABSL_GUARDED_BY(mutex_) = absl::InfinitePast();
+  absl::Duration last_termination_ ABSL_GUARDED_BY(mutex_) =
+      -absl::InfiniteDuration();
+  // The last termination has neither worked nor been counted as a failure.
+  bool termination_open_ ABSL_GUARDED_BY(mutex_) = false;
   // A process newer than we can talk to.
   uint32_t too_new_ ABSL_GUARDED_BY(mutex_) = 0;
   bool mismatch_shown_ ABSL_GUARDED_BY(mutex_) = false;

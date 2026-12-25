@@ -74,10 +74,15 @@ TEST(MacUtil, LaunchdJobCanBeStartingBeforeItHasAPid) {
             Start::kFailed);
 }
 
-TEST(MacUtil, UnknownLaunchdJobIsNotRunning) {
-  const MacUtil::LaunchdJob job = MacUtil::FindLaunchdJob("NoSuchServiceForTesting");
-  EXPECT_EQ(job.status, MacUtil::LaunchdJob::kNotRunning);
-  EXPECT_EQ(job.pid, 0);
+TEST(MacUtil, LaunchdJobRunsOnlyWithAValidPid) {
+  using Job = MacUtil::LaunchdJob;
+  EXPECT_EQ(Job::FromJob(std::nullopt).status, Job::kNotRunning);
+  EXPECT_EQ(Job::FromJob(42).status, Job::kRunning);
+  EXPECT_EQ(Job::FromJob(42).pid, 42);
+  // Not taken as "not running", which would request another start.
+  EXPECT_EQ(Job::FromJob(0).status, Job::kUnknown);
+  EXPECT_EQ(Job::FromJob(-1).status, Job::kUnknown);
+  EXPECT_EQ(Job::FromJob(std::numeric_limits<int64_t>::max()).status, Job::kUnknown);
 }
 
 TEST(MacUtil, IsSuppressSuggestionWindow) {

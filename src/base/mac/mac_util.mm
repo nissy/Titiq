@@ -274,6 +274,14 @@ MacUtil::LaunchdStart MacUtil::LaunchdStart::FromJob(
   return {kRunning, static_cast<pid_t>(*reported_pid)};
 }
 
+MacUtil::LaunchdJob MacUtil::LaunchdJob::FromJob(std::optional<int64_t> reported_pid) {
+  if (!reported_pid) return {kNotRunning};
+  if (*reported_pid <= 0 || *reported_pid > std::numeric_limits<pid_t>::max()) {
+    return {kUnknown};
+  }
+  return {kRunning, static_cast<pid_t>(*reported_pid)};
+}
+
 namespace {
 launch_data_t AskLaunchd(const std::string &label, const char *key) {
   launch_data_t command = launch_data_alloc(LAUNCH_DATA_DICTIONARY);
@@ -327,12 +335,7 @@ MacUtil::LaunchdJob MacUtil::FindLaunchdJob(absl::string_view service_name) {
   if (job == nullptr) return {};
   LaunchdJob found;
   if (launch_data_get_type(job) == LAUNCH_DATA_DICTIONARY) {
-    const std::optional<int64_t> pid = ReportedPid(job);
-    if (!pid) {
-      found.status = LaunchdJob::kNotRunning;
-    } else if (*pid > 0 && *pid <= std::numeric_limits<pid_t>::max()) {
-      found = {LaunchdJob::kRunning, static_cast<pid_t>(*pid)};
-    }
+    found = LaunchdJob::FromJob(ReportedPid(job));
   } else if (launch_data_get_type(job) == LAUNCH_DATA_ERRNO &&
              launch_data_get_errno(job) == ESRCH) {
     // Not loaded.

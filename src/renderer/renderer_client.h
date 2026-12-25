@@ -54,8 +54,8 @@ class RendererClient final : public RendererInterface {
   // Hides what this client displayed. Does not wait for the watch.
   ~RendererClient() override;
 
-  // Starts the renderer if it is not running. The request has been made when
-  // this returns, so the caller's process may end at once.
+  // Has the renderer started if it is not running. Does not wait for the
+  // request. If the process ends first, its exit waits for the request.
   bool Activate() override;
 
   // Returns true if a renderer that has answered is running.

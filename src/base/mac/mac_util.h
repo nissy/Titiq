@@ -97,6 +97,9 @@ class MacUtil {
   struct LaunchdJob {
     // kUnknown: launchd did not answer, or not in a way we understand.
     enum Status { kUnknown, kNotRunning, kRunning };
+    // `reported_pid` is what launchd says about a loaded job.
+    static LaunchdJob FromJob(std::optional<int64_t> reported_pid);
+
     Status status = kUnknown;
     pid_t pid = 0;
   };

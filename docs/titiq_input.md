@@ -386,12 +386,27 @@ The Swift controller keeps three facts apart (#238):
 4. All fields of one IME process share one `RendererLink`, and only the field
    that last asked for a display can hide it. While the renderer starts, only
    the latest command is kept. The renderer is ready when it answers a `NOOP`,
-   not when a process or the shared event exists (#487, #488).
-5. A renderer that ended is requested again by the next display, at least 30
-   seconds after the previous request, and 5 minutes after five failures in a
-   row. The interval is the same for every field, and requests never stop for
-   good. Text input and conversion do not depend on it.
-   `RendererClientTest.KeepsTryingLessOftenAfterFailures`.
+   not when a process or the shared event exists (#487, #488). The input asks
+   launchd at most once for each command, and never requests a start itself.
+5. A renderer that ended is requested again by the next display, never without
+   one. Requests are at least 30 seconds apart, and 5 minutes after five
+   failures in a row. The interval is the same for every field, and requests
+   never stop for good. Time during sleep does not count. Text input and
+   conversion do not depend on it.
+
+| The renderer | Window and hide | Start and interval | Test in `RendererClientTest` |
+| --- | --- | --- | --- |
+| No process is running | The window has gone. A display that got no answer may still arrive, so its hide is kept. | The next display requests a start. | `RequestedAtOnceAfterALongRun`, `HideFollowsADisplayThatWasStillArriving` |
+| Another process than the one that answered is running | It may have drawn the display, so the hide is sent once it answers. | None is requested. | `DisplayDrawnByALaterProcessIsHidden` |
+| It ends before it receives | Nothing is sent before its file names the process, or 2 seconds have passed. The renderer writes the file after its windows are ready, just before it receives. | A failure, once for each request. | `CrashAtStartLeavesNothingInTheMailbox`, `EarlyDeathCountsOnceAsAFailure` |
+| An old version from before an update | The latest command waits for the new one. | It is ended, and the new one is requested without an interval. | `OldRendererIsReplacedOnceItHasEnded` |
+| The version we requested is old as well | The display is dropped. | It is ended. A failure, so the interval applies, and nothing happens until the next display. | `InstalledOldRendererIsNotReplacedOnItsOwn` |
+| An old version that does not end within 30 seconds | No candidates. The latest command is kept until it ends. | A failure. It is ended again after the interval. | `OldRendererThatDoesNotEndIsEndedAgain` |
+| It is frozen | The latest command is kept as long as the process runs. After 30 seconds it is tried every 5 seconds. | Neither ended nor counted. | `HideWaitsAsLongAsTheRendererIsFrozen` |
+
+A renderer that takes more than 2 seconds to fail before it writes its file
+is sent a `NOOP` that it never receives. Whether launchd then starts it again
+by itself is not measured yet.
 
 | Pointer operation | Expected behavior | Renderer or receiver test |
 | --- | --- | --- |

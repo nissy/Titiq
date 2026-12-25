@@ -63,21 +63,21 @@ RendererCommand OfType(RendererCommand::CommandType type) {
   return command;
 }
 
-// Read by the watch and the input at the same time, which ClockMock does not
-// allow.
-class SharedClock : public ClockInterface {
+// The wall clock, which the user and the system change. Nothing may depend on
+// it.
+class WallClock : public ClockInterface {
  public:
-  SharedClock() { Clock::SetClockForUnitTest(this); }
-  ~SharedClock() override { Clock::SetClockForUnitTest(nullptr); }
+  WallClock() { Clock::SetClockForUnitTest(this); }
+  ~WallClock() override { Clock::SetClockForUnitTest(nullptr); }
 
   absl::Time GetAbslTime() override {
     absl::MutexLock lock(mutex_);
     return time_;
   }
   absl::TimeZone GetTimeZone() override { return absl::UTCTimeZone(); }
-  void SetTime(absl::Time time) {
+  void Advance(absl::Duration duration) {
     absl::MutexLock lock(mutex_);
-    time_ = time;
+    time_ += duration;
   }
 
  private:
@@ -86,7 +86,7 @@ class SharedClock : public ClockInterface {
 };
 
 // launchd, the renderer it runs, the mailbox that launchd keeps for it, and the
-// file the renderer writes. The clock moves only in Advance(), which lets each
+// file the renderer writes. Time passes only in Advance(), which lets each
 // watch run whenever it is due and waits until all of them pause again.
 class World {
  public:
@@ -136,30 +136,42 @@ class World {
     die_on_display_ = true;
   }
 
+  // Between the next look and the command sent after it, the process ends and
+  // another one starts and receives.
+  void ReplaceBeforeNextCommand() {
+    absl::MutexLock lock(mutex_);
+    WaitForPauses();
+    replace_on_send_ = true;
+  }
+
   void Advance(absl::Duration duration) {
     absl::MutexLock lock(mutex_);
-    const absl::Time until = Clock::GetAbslTime() + duration;
+    const absl::Duration until = uptime_ + duration;
     WaitForPauses();
     while (true) {
       Pauser* next = nullptr;
       for (Pauser* pauser : pausers_) {
-        if (!pauser->woken && (!next || pauser->until < next->until)) {
-          next = pauser;
-        }
+        if (!next || pauser->until < next->until) next = pauser;
       }
       if (!next || next->until > until) break;
-      if (next->until > Clock::GetAbslTime()) clock_.SetTime(next->until);
-      next->woken = true;
-      ++running_;
+      SetUptime(std::max(uptime_, next->until));
+      WakeLocked(*next);
       WaitForPauses();
     }
-    clock_.SetTime(until);
+    SetUptime(until);
   }
 
-  void SetTimeBack(absl::Duration duration) {
+  // While false, launchd takes its time over a request.
+  void SetAnswersRequests(bool answers) {
+    absl::MutexLock lock(mutex_);
+    answers_requests_ = answers;
+  }
+
+  // Only the wall clock moves, as when the system sleeps.
+  void MoveWallClock(absl::Duration duration) {
     absl::MutexLock lock(mutex_);
     WaitForPauses();
-    clock_.SetTime(clock_.GetAbslTime() - duration);
+    wall_clock_.Advance(duration);
   }
 
   // From now on the watches run on their own.
@@ -172,7 +184,9 @@ class World {
 
   bool Request() {
     absl::MutexLock lock(mutex_);
+    mutex_.Await(absl::Condition(&answers_requests_));
     request_pids.push_back(pid_);
+    if (IsInput()) ++input_requests;
     if (on_request == OnRequest::kRefuse) return false;
     if (on_request == OnRequest::kStart && pid_ == 0) {
       StartLocked();
@@ -183,6 +197,7 @@ class World {
 
   Seen Look() {
     absl::MutexLock lock(mutex_);
+    if (IsInput()) ++input_looks;
     if (launchd_silent) return {Seen::kUnknown};
     const Seen seen =
         pid_ ? Seen{Seen::kRunning, pid_} : Seen{Seen::kNotRunning};
@@ -197,6 +212,12 @@ class World {
 
   bool Send(const RendererCommand& command) {
     absl::MutexLock lock(mutex_);
+    if (replace_on_send_) {
+      replace_on_send_ = false;
+      DieLocked();
+      StartLocked();
+      ReceiveLocked();
+    }
     if (command.type() == RendererCommand::NOOP) noop_pids.push_back(pid_);
     if (die_on_display_ && command.visible()) {
       die_on_display_ = false;
@@ -209,7 +230,7 @@ class World {
       DeliverLocked();
       return true;
     }
-    if (std::this_thread::get_id() == input_thread_) ++unanswered_input;
+    if (IsInput()) ++unanswered_input;
     // The mailbox is not that large.
     if (mailbox_.size() < 5) mailbox_.push_back(command);
     return false;
@@ -218,7 +239,7 @@ class World {
   void Terminate(uint32_t pid) {
     absl::MutexLock lock(mutex_);
     terminated.push_back(pid);
-    termination_times.push_back(Clock::GetAbslTime());
+    termination_times.push_back(uptime_);
     if (pid == pid_ && !ends_slowly) DieLocked();
   }
 
@@ -237,24 +258,35 @@ class World {
     --running_;
   }
 
-  bool Pause(absl::Duration duration, const absl::Notification& cancel) {
-    {
-      absl::MutexLock lock(mutex_);
-      if (!free_) {
-        Pauser pauser{Clock::GetAbslTime() + duration};
-        pauses.push_back(duration);
-        pausers_.push_back(&pauser);
-        --running_;
-        while (!pauser.woken && !cancel.HasBeenNotified()) {
-          mutex_.AwaitWithTimeout(absl::Condition(&pauser.woken),
-                                  absl::Milliseconds(1));
-        }
-        if (!pauser.woken) ++running_;
-        std::erase(pausers_, &pauser);
-        return !cancel.HasBeenNotified();
+  // `woken` is what Wake() has left for this watch.
+  void Pause(absl::Duration duration, bool& woken) {
+    absl::MutexLock lock(mutex_);
+    if (free_) {
+      mutex_.AwaitWithTimeout(absl::Condition(&woken), absl::Microseconds(100));
+    } else if (!woken) {
+      Pauser pauser{&woken, uptime_ + duration};
+      pauses.push_back(duration);
+      pausers_.push_back(&pauser);
+      --running_;
+      mutex_.Await(absl::Condition(&pauser.woken));
+    }
+    woken = false;
+  }
+
+  void Wake(bool& woken) {
+    absl::MutexLock lock(mutex_);
+    woken = true;
+    for (Pauser* pauser : pausers_) {
+      if (pauser->watch == &woken) {
+        WakeLocked(*pauser);
+        return;
       }
     }
-    return !cancel.WaitForNotificationWithTimeout(absl::Microseconds(100));
+  }
+
+  absl::Duration Uptime() {
+    absl::MutexLock lock(mutex_);
+    return uptime_;
   }
 
   // ---- What a test sees.
@@ -297,11 +329,14 @@ class World {
   std::function<void()> after_look;
 
   std::vector<uint32_t> request_pids;
+  // What the input did itself.
+  int input_requests = 0;
+  int input_looks = 0;
   int unanswered_input = 0;
   int mismatches_shown = 0;
   std::vector<uint32_t> noop_pids;
   std::vector<uint32_t> terminated;
-  std::vector<absl::Time> termination_times;
+  std::vector<absl::Duration> termination_times;
   std::vector<absl::Duration> pauses;
 
   // With the lock held, for `after_look`.
@@ -317,9 +352,23 @@ class World {
 
  private:
   struct Pauser {
-    absl::Time until;
+    const bool* watch;
+    absl::Duration until;
     bool woken = false;
   };
+
+  bool IsInput() const { return std::this_thread::get_id() == input_thread_; }
+
+  void SetUptime(absl::Duration uptime) {
+    wall_clock_.Advance(uptime - uptime_);
+    uptime_ = uptime;
+  }
+
+  void WakeLocked(Pauser& pauser) {
+    pauser.woken = true;
+    std::erase(pausers_, &pauser);
+    ++running_;
+  }
 
   void WaitForPauses() {
     if (free_) return;
@@ -346,11 +395,14 @@ class World {
   const std::string service_;
   const std::thread::id input_thread_ = std::this_thread::get_id();
   absl::Mutex mutex_;
-  SharedClock clock_;
+  WallClock wall_clock_;
+  absl::Duration uptime_ = absl::Hours(100);
   uint32_t pid_ = 0;
   uint32_t last_pid_ = 100;
   bool receiving_ = false;
+  bool answers_requests_ = true;
   bool die_on_display_ = false;
+  bool replace_on_send_ = false;
   std::deque<RendererCommand> mailbox_;
   std::string screen_;
   Labels received_;
@@ -380,13 +432,16 @@ class FakeProcess : public RendererProcess {
     });
   }
   void JoinWatch() override { watch_.reset(); }
-  bool Pause(absl::Duration duration,
-             const absl::Notification& cancel) override {
-    return world_.Pause(duration, cancel);
+  void Pause(absl::Duration duration) override {
+    world_.Pause(duration, woken_);
   }
+  void Wake() override { world_.Wake(woken_); }
+  absl::Duration Uptime() override { return world_.Uptime(); }
 
  private:
   World& world_;
+  // Guarded by the lock of `world_`.
+  bool woken_ = false;
   std::optional<Thread> watch_;
 };
 
@@ -676,15 +731,110 @@ TEST_F(RendererClientTest, EarlyDeathCountsOnceAsAFailure) {
   Close(std::move(field));
 }
 
-TEST_F(RendererClientTest, ClockSetBackDoesNotStopRequests) {
+TEST_F(RendererClientTest, WallClockDoesNotMatter) {
   world_.on_request = OnRequest::kRefuse;
   auto field = NewField();
   field->ExecCommand(Show("1"));
-  world_.SetTimeBack(absl::Hours(24));
-  world_.on_request = OnRequest::kStart;
+  world_.MoveWallClock(absl::Hours(1));
   field->ExecCommand(Show("2"));
-  Wait(absl::Seconds(10));
-  EXPECT_EQ(world_.screen(), "2");
+  EXPECT_EQ(world_.requests(), 1);
+  world_.MoveWallClock(-absl::Hours(24));
+  field->ExecCommand(Show("3"));
+  EXPECT_EQ(world_.requests(), 1);
+  Wait(absl::Seconds(30));
+  field->ExecCommand(Show("4"));
+  EXPECT_EQ(world_.requests(), 2);
+  Close(std::move(field));
+}
+
+TEST_F(RendererClientTest, SleepDoesNotGiveUpAHide) {
+  auto field = NewField();
+  Connect(*field);
+  world_.DieOnNextDisplay();
+  field->ExecCommand(Show("1"));
+  EXPECT_FALSE(field->ExecCommand(Hide()));
+  Close(std::move(field));
+  world_.MoveWallClock(absl::Hours(8));
+  Wait(absl::Seconds(2));
+  EXPECT_EQ(world_.watches(), 1);
+  world_.Start();
+  world_.Receive();
+  EXPECT_EQ(world_.screen(), "1");
+  Wait(absl::Seconds(3));
+  EXPECT_EQ(world_.screen(), "");
+}
+
+// launchd may be slow, right after login for example.
+TEST_F(RendererClientTest, InputAsksLaunchdOnceAndNeverRequests) {
+  world_.receives_at_start = false;
+  RendererCommand empty = Hide();
+  empty.set_visible(true);
+  auto field = NewField();
+  const auto run = [&](const RendererCommand& command) {
+    const int looks = world_.input_looks;
+    field->ExecCommand(command);
+    EXPECT_LE(world_.input_looks, looks + 1);
+    Wait(absl::Seconds(1));
+  };
+  const auto run_all = [&] {
+    run(OfType(RendererCommand::NOOP));
+    run(Show("1"));
+    run(empty);
+    run(Show("2"));
+    run(Hide());
+    run(Hide());
+  };
+  // Not running, starting, running, lost, and gone.
+  run_all();
+  EXPECT_EQ(world_.requests(), 1);
+  world_.Receive();
+  Wait(absl::Seconds(40));
+  run_all();
+  run(Show("3"));
+  world_.Die();
+  run(empty);
+  run_all();
+  EXPECT_EQ(world_.requests(), 2);
+  world_.Receive();
+  Wait(absl::Seconds(40));
+  run(Show("4"));
+  world_.Die();
+  world_.Start();
+  run(empty);
+  run_all();
+  EXPECT_EQ(world_.input_requests, 0);
+  Close(std::move(field));
+}
+
+TEST_F(RendererClientTest, ProcessThatEndsAfterActivateWaitsForTheRequest) {
+  EXPECT_TRUE(link_->WaitForRequest(absl::ZeroDuration()));
+  world_.SetAnswersRequests(false);
+  auto field = NewField();
+  field->Activate();
+  // Neither this nor closing the field waits for launchd.
+  field->ExecCommand(Show("1"));
+  Close(std::move(field));
+  EXPECT_FALSE(link_->WaitForRequest(absl::Milliseconds(50)));
+  world_.SetAnswersRequests(true);
+  EXPECT_TRUE(link_->WaitForRequest(absl::Seconds(5)));
+  EXPECT_EQ(world_.request_pids.size(), 1);
+}
+
+TEST_F(RendererClientTest, CrashAtStartLeavesNothingInTheMailbox) {
+  world_.receives_at_start = false;
+  auto field = NewField();
+  for (int i = 1; i <= 5; ++i) {
+    field->ExecCommand(Show("1"));
+    EXPECT_EQ(world_.requests(), i);
+    Wait(absl::Milliseconds(1500));
+    world_.Die();
+    Wait(absl::Seconds(29));
+  }
+  // launchd would start it again for anything sent.
+  EXPECT_TRUE(world_.noop_pids.empty());
+  EXPECT_EQ(world_.unanswered_input, 0);
+  field->ExecCommand(Show("2"));
+  EXPECT_EQ(world_.requests(), 5);
   Close(std::move(field));
 }
 
@@ -794,6 +944,35 @@ TEST_F(RendererClientTest, OneDisplayWaitsForTheStart) {
   Wait(absl::Seconds(3));
   EXPECT_EQ(world_.received(), Labels({"1"}));
   EXPECT_EQ(world_.requests(), 1);
+  Close(std::move(field));
+}
+
+TEST_F(RendererClientTest, DisplayDrawnByALaterProcessIsHidden) {
+  auto field = NewField();
+  Connect(*field);
+  world_.ReplaceBeforeNextCommand();
+  EXPECT_TRUE(field->ExecCommand(Show("1")));
+  EXPECT_EQ(world_.screen(), "1");
+  EXPECT_FALSE(field->ExecCommand(Hide()));
+  Wait(absl::Seconds(3));
+  EXPECT_EQ(world_.screen(), "");
+  EXPECT_TRUE(field->IsAvailable());
+  Close(std::move(field));
+}
+
+TEST_F(RendererClientTest, SoIsOneThatTookTheAnsweredOnesPlace) {
+  world_.receives_at_start = false;
+  auto field = NewField();
+  field->ExecCommand(Show("1"));
+  Wait(absl::Seconds(1));
+  world_.Receive();
+  // Right before the NOOP.
+  world_.ReplaceBeforeNextCommand();
+  Wait(absl::Seconds(1));
+  EXPECT_EQ(world_.screen(), "1");
+  EXPECT_FALSE(field->ExecCommand(Hide()));
+  Wait(absl::Seconds(3));
+  EXPECT_EQ(world_.screen(), "");
   Close(std::move(field));
 }
 
@@ -995,6 +1174,47 @@ TEST_F(RendererClientTest, OldRenderersAreReplacedAsOftenAsNeeded) {
   field->ExecCommand(Show("2"));
   Wait(absl::Seconds(6));
   EXPECT_EQ(world_.screen(), "2");
+  Close(std::move(field));
+}
+
+TEST_F(RendererClientTest, InstalledOldRendererIsNotReplacedOnItsOwn) {
+  world_.version = kOldVersion;
+  auto field = NewField();
+  field->ExecCommand(Show("1"));
+  Wait(absl::Minutes(20));
+  EXPECT_EQ(world_.requests(), 1);
+  EXPECT_EQ(world_.terminated.size(), 1);
+  EXPECT_EQ(world_.watches(), 0);
+  // While the user types, as often as any start that fails.
+  for (int i = 0; i < 4 * 60; ++i) {
+    field->ExecCommand(Show("2"));
+    Wait(absl::Seconds(5));
+  }
+  // Four more at 30 seconds, then one every 5 minutes.
+  EXPECT_EQ(world_.requests(), 1 + 4 + 3);
+  EXPECT_EQ(world_.terminated.size(), 1 + 4 + 3);
+  EXPECT_EQ(world_.received(), Labels());
+  Close(std::move(field));
+}
+
+TEST_F(RendererClientTest, OldRendererThatDoesNotEndIsEndedAgain) {
+  world_.version = kOldVersion;
+  world_.Start();
+  world_.Receive();
+  world_.version = Version::GetMozcVersion();
+  world_.ends_slowly = true;
+  auto field = NewField();
+  field->ExecCommand(Show("1"));
+  Wait(absl::Minutes(4));
+  field->ExecCommand(Show("2"));
+  EXPECT_EQ(world_.terminated.size(), 5);
+  Wait(absl::Minutes(5));
+  EXPECT_EQ(world_.terminated.size(), 6);
+  EXPECT_EQ(world_.requests(), 0);
+  EXPECT_EQ(world_.received(), Labels());
+  world_.Die();
+  Wait(absl::Seconds(10));
+  EXPECT_EQ(world_.received(), Labels({"2"}));
   Close(std::move(field));
 }
 

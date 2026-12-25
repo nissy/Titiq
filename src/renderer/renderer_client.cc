@@ -29,123 +29,24 @@
 
 #include "renderer/renderer_client.h"
 
-#include <signal.h>
-
-#include <cstddef>
-#include <cstdint>
-#include <functional>
 #include <memory>
-#include <optional>
 #include <string>
 #include <utility>
 
 #include "absl/base/no_destructor.h"
 #include "absl/base/nullability.h"
-#include "absl/log/log.h"
 #include "absl/strings/str_cat.h"
-#include "absl/strings/string_view.h"
-#include "absl/synchronization/notification.h"
 #include "absl/time/time.h"
-#include "base/process.h"
 #include "base/system_util.h"
-#include "base/thread.h"
-#include "ipc/ipc.h"
 #include "protocol/renderer_command.pb.h"
 #include "renderer/renderer_link.h"
-
-#ifdef __APPLE__
-#include "base/mac/mac_util.h"
-#endif  // __APPLE__
+#include "renderer/renderer_process.h"
 
 namespace mozc {
 namespace renderer {
 namespace {
 
-constexpr absl::Duration kIpcTimeout = absl::Milliseconds(100);
 constexpr char kServiceName[] = "renderer";
-
-class SystemRendererProcess final : public RendererProcess {
- public:
-  explicit SystemRendererProcess(absl::string_view name) : name_(name) {}
-
-#ifdef __APPLE__
-  bool Request() override {
-    return MacUtil::RequestLaunchdService("Renderer").status !=
-           MacUtil::LaunchdStart::kFailed;
-  }
-
-  Seen Look() override {
-    const MacUtil::LaunchdJob job = MacUtil::FindLaunchdJob("Renderer");
-    switch (job.status) {
-      case MacUtil::LaunchdJob::kUnknown:
-        return {Seen::kUnknown};
-      case MacUtil::LaunchdJob::kNotRunning:
-        return {Seen::kNotRunning};
-      case MacUtil::LaunchdJob::kRunning:
-        return {Seen::kRunning, static_cast<uint32_t>(job.pid)};
-    }
-    return {Seen::kUnknown};
-  }
-#else   // __APPLE__
-  bool Request() override {
-    size_t pid = 0;
-    return Process::SpawnProcess(SystemUtil::GetRendererPath(), "", &pid);
-  }
-
-  Seen Look() override {
-    const std::unique_ptr<IPCClientInterface> client = NewClient();
-    if (!client->Connected()) return {Seen::kNotRunning};
-    return {Seen::kRunning, client->GetServerProcessId()};
-  }
-#endif  // __APPLE__
-
-  std::optional<IPCServerInfo> ReadInfo() override {
-    return IPCClient::ReadServerInfo(name_);
-  }
-
-  bool Send(const commands::RendererCommand& command) override {
-    std::string request;
-    if (!command.SerializeToString(&request)) {
-      LOG(ERROR) << "SerializeToString failed";
-      return false;
-    }
-    std::string response;
-    return NewClient()->Call(request, &response, kIpcTimeout);
-  }
-
-  // The link has just seen that this is the renderer. IPCClient's own
-  // TerminateServer trusts the file alone, which can name another process.
-  void Terminate(uint32_t pid) override {
-    if (::kill(static_cast<pid_t>(pid), SIGKILL) != 0) {
-      LOG(ERROR) << "Cannot end the renderer";
-    }
-  }
-
-  void ShowVersionMismatch() override {
-    Process::LaunchErrorMessageDialog("renderer_version_mismatch");
-  }
-
-  void StartWatch(std::function<void()> watch) override {
-    JoinWatch();
-    watch_.emplace(std::move(watch));
-  }
-
-  void JoinWatch() override { watch_.reset(); }
-
-  bool Pause(absl::Duration duration,
-             const absl::Notification& cancel) override {
-    return !cancel.WaitForNotificationWithTimeout(duration);
-  }
-
- private:
-  std::unique_ptr<IPCClientInterface> NewClient() const {
-    return IPCClientFactory::GetIPCClientFactory()->NewClient(
-        name_, SystemUtil::GetRendererPath());
-  }
-
-  const std::string name_;
-  std::optional<Thread> watch_;
-};
 
 std::string ServiceName() {
   std::string name = kServiceName;
@@ -155,6 +56,19 @@ std::string ServiceName() {
   }
   return name;
 }
+
+// The start is requested on another thread. A process that ends right after
+// Activate(), such as the prelauncher, must not take the request with it.
+class RequestAtExit {
+ public:
+  explicit RequestAtExit(RendererLink& link) : link_(link) {}
+  RequestAtExit(const RequestAtExit&) = delete;
+  RequestAtExit& operator=(const RequestAtExit&) = delete;
+  ~RequestAtExit() { link_.WaitForRequest(absl::Seconds(5)); }
+
+ private:
+  RendererLink& link_;
+};
 
 }  // namespace
 
@@ -194,6 +108,7 @@ std::unique_ptr<RendererClient> RendererClient::Create() {
   static const absl::NoDestructor<std::shared_ptr<RendererLink>> link(
       std::make_shared<RendererLink>(
           std::make_unique<SystemRendererProcess>(ServiceName())));
+  static const RequestAtExit at_exit(**link);
   return CreateForTesting(*link);
 }
 

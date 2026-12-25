@@ -11,7 +11,6 @@
 #include "absl/log/log.h"
 #include "absl/synchronization/mutex.h"
 #include "absl/time/time.h"
-#include "base/clock.h"
 #include "base/version.h"
 #include "ipc/ipc.h"
 #include "protocol/renderer_command.pb.h"
@@ -23,23 +22,16 @@ namespace {
 using commands::RendererCommand;
 using Seen = RendererProcess::Seen;
 
-// Between two requests, and between two terminations.
 constexpr absl::Duration kRetryInterval = absl::Seconds(30);
-// Between two requests after kFailuresBeforeLongInterval failures in a row.
+// After kFailuresBeforeLongInterval failures in a row.
 constexpr absl::Duration kLongRetryInterval = absl::Minutes(5);
 constexpr int kFailuresBeforeLongInterval = 5;
-// How long a watch waits for a process to appear.
+// How long a watch waits for a process to appear, or to end when terminated.
 constexpr absl::Duration kAbsenceLimit = absl::Seconds(30);
 // How long a process may take to write about itself before it is asked anyway.
 // Until then it is not asked: a message left behind by a process that dies at
 // start could make launchd start it again and again.
 constexpr absl::Duration kInfoLimit = absl::Seconds(2);
-
-// Whether `interval` has passed. A clock set back must not make us wait longer.
-bool Passed(absl::Time since, absl::Duration interval) {
-  const absl::Duration elapsed = Clock::GetAbslTime() - since;
-  return elapsed < absl::ZeroDuration() || elapsed >= interval;
-}
 
 RendererCommand HideCommand() {
   RendererCommand hide;
@@ -60,7 +52,11 @@ RendererLink::RendererLink(std::unique_ptr<RendererProcess> process)
     : process_(std::move(process)) {}
 
 RendererLink::~RendererLink() {
-  cancel_.Notify();
+  {
+    absl::MutexLock lock(mutex_);
+    cancelled_ = true;
+  }
+  process_->Wake();
   process_->JoinWatch();
 }
 
@@ -81,14 +77,22 @@ void RendererLink::set_suppress_error_dialog(bool suppress) {
 
 void RendererLink::Activate() {
   absl::MutexLock lock(mutex_);
-  if (watching_ && (asked_ || ending_ != 0)) return;
+  if (watching_ && (request_due_ || asked_ || ending_ != 0)) return;
   const Seen seen = Look();
   if (seen.state == Seen::kNotRunning) {
-    if (MayRequest()) Request();
+    if (MayRequest()) RequestSoon();
   } else if (seen.state == Seen::kRunning && !watching_ && seen.pid != peer_ &&
              seen.pid != too_new_) {
     StartWatch();
   }
+}
+
+bool RendererLink::WaitForRequest(absl::Duration timeout) {
+  absl::MutexLock lock(mutex_);
+  return mutex_.AwaitWithTimeout(
+      absl::Condition(
+          +[](bool* due) { return !*due; }, &request_due_),
+      timeout);
 }
 
 bool RendererLink::IsAvailable() {
@@ -117,13 +121,14 @@ bool RendererLink::Update(FieldId field, const RendererCommand& command) {
       }
       return true;
     }
+    return Hide(field, seen);
   }
   return Hide(field);
 }
 
 bool RendererLink::Show(const RendererCommand& command) {
   // While watching, a start that is on its way needs no look.
-  if (watching_ && (asked_ || ending_ != 0)) {
+  if (watching_ && (request_due_ || asked_ || ending_ != 0)) {
     want_ = command;
     return true;
   }
@@ -131,7 +136,7 @@ bool RendererLink::Show(const RendererCommand& command) {
   if (seen.state == Seen::kNotRunning) {
     if (MayRequest()) {
       want_ = command;
-      Request();
+      RequestSoon();
     } else if (!WantsHide()) {
       want_.reset();
     }
@@ -150,21 +155,21 @@ bool RendererLink::Show(const RendererCommand& command) {
   return true;
 }
 
-bool RendererLink::Hide(FieldId field) {
+bool RendererLink::Hide(FieldId field, std::optional<Seen> seen) {
   // Another field has asked for a display since. Hiding would take it away,
   // and whatever this field left is that field's to hide.
   if (field != owner_) return true;
   if (!watching_) {
     if (window_ == Window::kNone) return true;
-    const Seen seen = Look();
+    if (!seen) seen = Look();
     // The window went with its process.
     if (window_ == Window::kNone) return true;
-    if (seen.state == Seen::kRunning && seen.pid == peer_ &&
+    if (seen->state == Seen::kRunning && seen->pid == peer_ &&
         SendToPeer(HideCommand())) {
       return true;
     }
     // It never answers us, so there is nothing to wait for.
-    if (seen.state == Seen::kRunning && seen.pid == too_new_) return false;
+    if (seen->state == Seen::kRunning && seen->pid == too_new_) return false;
     want_ = HideCommand();
     // No start only to hide. If a display is still on its way, launchd starts
     // the renderer for it.
@@ -218,7 +223,11 @@ void RendererLink::Observe(const Seen& seen) {
   const bool running = seen.state == Seen::kRunning;
   if (peer_ != 0 && (!running || seen.pid != peer_)) {
     peer_ = 0;
-    if (window_ == Window::kShown) window_ = Window::kNone;
+    // The window goes with its process. But another process may have started
+    // before the display was sent, and have drawn it.
+    if (window_ == Window::kShown) {
+      window_ = running ? Window::kUnknown : Window::kNone;
+    }
   }
   if (running) {
     request_appeared_ = true;
@@ -235,30 +244,23 @@ void RendererLink::Observe(const Seen& seen) {
   }
 }
 
-bool RendererLink::MayRequest() const {
-  return Passed(last_request_, failures_ >= kFailuresBeforeLongInterval
-                                   ? kLongRetryInterval
-                                   : kRetryInterval);
+bool RendererLink::Passed(absl::Duration since, absl::Duration interval) const {
+  return process_->Uptime() - since >= interval;
 }
 
-void RendererLink::Request() { RecordRequest(process_->Request()); }
+absl::Duration RendererLink::RetryInterval() const {
+  return failures_ >= kFailuresBeforeLongInterval ? kLongRetryInterval
+                                                  : kRetryInterval;
+}
 
-void RendererLink::RecordRequest(bool accepted) {
-  const absl::Time now = Clock::GetAbslTime();
-  ++requests_;
-  last_request_ = now;
-  request_appeared_ = false;
-  request_open_ = accepted;
-  if (!accepted) {
-    ++failures_;
-    LOG(ERROR) << "The renderer cannot be requested";
-    if (!WantsHide()) want_.reset();
-    return;
-  }
+bool RendererLink::MayRequest() const {
+  return Passed(last_request_, RetryInterval());
+}
+
+void RendererLink::RequestSoon() {
   if (!watching_) StartWatch();
-  asked_ = true;
-  watch_since_ = now;
-  absent_since_ = now;
+  request_due_ = true;
+  process_->Wake();
 }
 
 bool RendererLink::WantsHide() const {
@@ -267,10 +269,11 @@ bool RendererLink::WantsHide() const {
 
 void RendererLink::StartWatch() {
   watching_ = true;
+  request_due_ = false;
   asked_ = false;
   ending_ = 0;
   watched_pid_ = 0;
-  watch_since_ = Clock::GetAbslTime();
+  watch_since_ = process_->Uptime();
   absent_since_ = watch_since_;
   process_->StartWatch([this] { Watch(); });
 }
@@ -283,9 +286,7 @@ RendererLink::Next RendererLink::EndWatch() {
 }
 
 void RendererLink::Watch() {
-  while (WatchOnce()) {
-    if (!process_->Pause(Interval(), cancel_)) return;
-  }
+  while (WatchOnce()) process_->Pause(Interval());
 }
 
 absl::Duration RendererLink::Interval() {
@@ -296,49 +297,61 @@ absl::Duration RendererLink::Interval() {
 }
 
 // Everything asked of the process happens outside the lock, so that no field
-// waits for it. What was seen counts only if no start was requested meanwhile.
+// waits for it. What was seen before a field asked for a start is out of date.
 bool RendererLink::WatchOnce() {
-  uint64_t requests = 0;
-  {
-    absl::MutexLock lock(mutex_);
-    requests = requests_;
-  }
-  const Seen seen = process_->Look();
-  std::optional<IPCServerInfo> info;
-  if (seen.state == Seen::kRunning) info = process_->ReadInfo();
-  Next next = Next::kWait;
-  bool show_mismatch = false;
-  {
-    absl::MutexLock lock(mutex_);
-    if (requests != requests_) return true;
-    next = Decide(seen, info);
-    if (next == Next::kTooNew && !mismatch_shown_ && !suppress_error_dialog_) {
-      show_mismatch = true;
-      mismatch_shown_ = true;
-    }
-  }
+  Seen seen;
+  Next next = Step(seen);
   switch (next) {
     case Next::kWait:
-      return true;
     case Next::kEnd:
-      return false;
+      break;
     case Next::kRequest:
-      return RequestReplacement() != Next::kEnd;
+      next = Request();
+      break;
     case Next::kReplace:
       Replace(seen.pid);
-      return true;
-    case Next::kTooNew: {
-      if (show_mismatch) process_->ShowVersionMismatch();
-      absl::MutexLock lock(mutex_);
-      return EndWatch() != Next::kEnd;
-    }
+      next = Next::kWait;
+      break;
+    case Next::kTooNew:
+      next = ReportTooNew();
+      break;
     case Next::kAsk:
+      next = AskForAnswer(seen.pid);
       break;
   }
-  // Only an answer shows that it receives.
-  if (!process_->Send(TypeOnly(RendererCommand::NOOP))) return true;
+  return next != Next::kEnd;
+}
+
+RendererLink::Next RendererLink::Step(Seen& seen) {
+  {
+    absl::MutexLock lock(mutex_);
+    if (cancelled_) return Next::kEnd;
+    if (request_due_) return Next::kRequest;
+  }
+  seen = process_->Look();
+  std::optional<IPCServerInfo> info;
+  if (seen.state == Seen::kRunning) info = process_->ReadInfo();
   absl::MutexLock lock(mutex_);
-  return requests != requests_ || Confirm(seen.pid) != Next::kEnd;
+  return request_due_ ? Next::kRequest : Decide(seen, info);
+}
+
+// Only an answer shows that it receives.
+RendererLink::Next RendererLink::AskForAnswer(uint32_t pid) {
+  if (!process_->Send(TypeOnly(RendererCommand::NOOP))) return Next::kWait;
+  absl::MutexLock lock(mutex_);
+  return request_due_ ? Next::kWait : Confirm(pid);
+}
+
+RendererLink::Next RendererLink::ReportTooNew() {
+  bool show = false;
+  {
+    absl::MutexLock lock(mutex_);
+    show = !mismatch_shown_ && !suppress_error_dialog_;
+    if (show) mismatch_shown_ = true;
+  }
+  if (show) process_->ShowVersionMismatch();
+  absl::MutexLock lock(mutex_);
+  return request_due_ ? Next::kWait : EndWatch();
 }
 
 RendererLink::Next RendererLink::Decide(
@@ -349,7 +362,7 @@ RendererLink::Next RendererLink::Decide(
   }
   if (ending_ != 0) return WaitForEnd(seen);
   if (seen.state == Seen::kNotRunning) return WaitForProcess();
-  absent_since_ = Clock::GetAbslTime();
+  absent_since_ = process_->Uptime();
   return Judge(seen.pid, info);
 }
 
@@ -371,33 +384,56 @@ RendererLink::Next RendererLink::WaitForProcess() {
 }
 
 RendererLink::Next RendererLink::WaitForEnd(const Seen& seen) {
-  absent_since_ = Clock::GetAbslTime();
+  absent_since_ = process_->Uptime();
   if (seen.state == Seen::kRunning) {
-    if (seen.pid != ending_) ending_ = 0;
-    return Next::kWait;
+    if (seen.pid != ending_) {
+      ending_ = 0;
+      return Next::kWait;
+    }
+    if (termination_open_ && Passed(last_termination_, kAbsenceLimit)) {
+      termination_open_ = false;
+      ++failures_;
+      LOG(ERROR) << "The old renderer does not end";
+    }
+    return Passed(last_termination_, RetryInterval()) ? Next::kReplace
+                                                      : Next::kWait;
   }
+  ending_ = 0;
+  if (!want_.has_value()) return EndWatch();
+  if (WantsHide()) return Next::kWait;
+  // What we requested was old again: the next display may try later.
+  if (!MayRequest()) return EndWatch();
   // Requested only now: launchd takes a request for a process that is still
   // ending as one for a running process.
-  if (want_.has_value() && !WantsHide()) return Next::kRequest;
-  ending_ = 0;
-  return want_.has_value() ? Next::kWait : EndWatch();
+  request_due_ = true;
+  return Next::kRequest;
 }
 
-// `ending_` stays until the request is recorded, so that no field makes
+// `request_due_` stays until the request is recorded, so that nobody makes
 // another.
-RendererLink::Next RendererLink::RequestReplacement() {
+RendererLink::Next RendererLink::Request() {
   const bool accepted = process_->Request();
   absl::MutexLock lock(mutex_);
-  ending_ = 0;
-  RecordRequest(accepted);
-  return asked_ || want_.has_value() ? Next::kWait : EndWatch();
+  request_due_ = false;
+  last_request_ = process_->Uptime();
+  request_appeared_ = false;
+  request_open_ = accepted;
+  if (!accepted) {
+    ++failures_;
+    LOG(ERROR) << "The renderer cannot be requested";
+    return WantsHide() ? Next::kWait : EndWatch();
+  }
+  asked_ = true;
+  watch_since_ = last_request_;
+  absent_since_ = last_request_;
+  return Next::kWait;
 }
 
 RendererLink::Next RendererLink::Judge(
     uint32_t pid, const std::optional<IPCServerInfo>& info) {
   if (pid != watched_pid_) {
     watched_pid_ = pid;
-    watched_since_ = Clock::GetAbslTime();
+    watched_since_ = process_->Uptime();
   }
   if (!info || info->process_id != pid) {
     // Not written yet, or it could not be. In the latter case the version stays
@@ -412,9 +448,9 @@ RendererLink::Next RendererLink::Judge(
   if (info->protocol_version < IPC_PROTOCOL_VERSION ||
       Version::CompareVersion(info->product_version,
                               Version::GetMozcVersion())) {
-    // At most so often, in case what starts next is old as well.
-    return Passed(last_termination_, kRetryInterval) ? Next::kReplace
-                                                     : Next::kWait;
+    // At intervals, in case it does not end or what starts next is old as well.
+    return Passed(last_termination_, RetryInterval()) ? Next::kReplace
+                                                      : Next::kWait;
   }
   return Next::kAsk;
 }
@@ -425,13 +461,22 @@ void RendererLink::Replace(uint32_t pid) {
   if (seen.state != Seen::kRunning || seen.pid != pid) return;
   {
     absl::MutexLock lock(mutex_);
+    if (request_due_) return;
     LOG(WARNING) << "Ending an old renderer";
-    last_termination_ = Clock::GetAbslTime();
-    ending_ = pid;
-    // Our doing, so neither a failure nor a reason to wait.
+    last_termination_ = process_->Uptime();
+    termination_open_ = true;
     asked_ = false;
-    request_open_ = false;
-    last_request_ = absl::InfinitePast();
+    if (ending_ == pid) {
+      // Again: it does not end.
+    } else if (request_open_) {
+      // The installed renderer itself is old, so another start fails as well.
+      request_open_ = false;
+      ++failures_;
+    } else {
+      // Left from before an update: no reason to wait.
+      last_request_ = -absl::InfiniteDuration();
+    }
+    ending_ = pid;
   }
   process_->Terminate(pid);
 }

@@ -53,12 +53,52 @@ mozc_cc_library(
     srcs = ["renderer_link.cc"],
     hdrs = ["renderer_link.h"],
     deps = [
-        "//base:clock",
         "//base:version",
         "//ipc",
         "//protocol:renderer_cc_proto",
         "@com_google_absl//absl/base:core_headers",
         "@com_google_absl//absl/log",
+        "@com_google_absl//absl/synchronization",
+        "@com_google_absl//absl/time",
+    ],
+)
+
+mozc_cc_library(
+    name = "renderer_process",
+    srcs = ["renderer_process.cc"],
+    hdrs = ["renderer_process.h"],
+    deps = [
+        ":renderer_link",
+        "//base:process",
+        "//base:system_util",
+        "//base:thread",
+        "//ipc",
+        "//protocol:renderer_cc_proto",
+        "@com_google_absl//absl/base:core_headers",
+        "@com_google_absl//absl/base:nullability",
+        "@com_google_absl//absl/log",
+        "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/synchronization",
+        "@com_google_absl//absl/time",
+    ] + mozc_select(
+        apple = ["//base/mac:mac_util"],
+    ),
+)
+
+mozc_cc_test(
+    name = "renderer_process_test",
+    size = "small",
+    srcs = ["renderer_process_test.cc"],
+    tags = ["noandroid"],
+    deps = [
+        ":renderer_process",
+        "//base:version",
+        "//ipc",
+        "//ipc:ipc_test_util",
+        "//protocol:renderer_cc_proto",
+        "//testing:gunit_main",
+        "//testing:mozctest",
+        "@com_google_absl//absl/strings",
         "@com_google_absl//absl/synchronization",
         "@com_google_absl//absl/time",
     ],
@@ -77,20 +117,14 @@ mozc_cc_library(
     deps = [
         ":renderer_interface",
         ":renderer_link",
-        "//base:process",
+        ":renderer_process",
         "//base:system_util",
-        "//base:thread",
-        "//ipc",
         "//protocol:renderer_cc_proto",
         "@com_google_absl//absl/base:no_destructor",
         "@com_google_absl//absl/base:nullability",
-        "@com_google_absl//absl/log",
         "@com_google_absl//absl/strings",
-        "@com_google_absl//absl/synchronization",
         "@com_google_absl//absl/time",
-    ] + mozc_select(
-        apple = ["//base/mac:mac_util"],
-    ),
+    ],
 )
 
 mozc_cc_test(

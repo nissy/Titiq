@@ -40,9 +40,12 @@ int main(int argc, char* argv[]) {
   mozc::renderer::InitMozcRenderer(argv[0], &argc, &argv);
 
   mozc::renderer::mac::MacServer::Init();
-  mozc::renderer::mac::MacServer server(argc, (const char**)argv);
   mozc::renderer::mac::CandidateController renderer;
   mozc::renderer::mac::MacServerSendCommand send_command;
+  // Last, because it writes the file that tells clients to send. If something
+  // failed after that, launchd would start us again and again for the commands
+  // we never received.
+  mozc::renderer::mac::MacServer server(argc, (const char**)argv);
   server.SetRendererInterface(&renderer);
   renderer.SetSendCommandInterface(&send_command);
   return server.StartServer();
