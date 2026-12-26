@@ -598,10 +598,9 @@ class Session {
     std::chrono::steady_clock::time_point until;
   };
   RetryScorePause retry_score_pause_;
-  // The same for the texts of other readings: the others are still asked for.
+  // The same for other readings and particles, where a round took all the time
+  // and had none to show: they are not begun for a while.
   RetryScorePause retry_reading_pause_;
-  // And for the search for them, where converting is what is slow.
-  RetryScorePause retry_search_pause_;
   // They are waited for this much longer, once the ones of the reading typed
   // are known. Too late, none of them is shown. Longer in tests, which are not
   // optimized.
@@ -1221,7 +1220,6 @@ class Session {
       &Session::zenz_verify_unsupported_,
       &Session::retry_score_pause_,
       &Session::retry_reading_pause_,
-      &Session::retry_search_pause_,
       &Session::retry_reading_wait_,
       &Session::retry_clock_,
       &Session::zenz_password_input_,
@@ -1296,9 +1294,12 @@ class Session {
     std::vector<std::unique_ptr<ImeContext>> contexts;
     // The index is one of `contexts`.
     std::vector<PlacedReading> placed;
+    // Whether the time was over before all of them were known.
+    bool late = false;
   };
   // `retries` are the texts of the reading typed, by Zenz's scores if `scored`.
-  // None when it takes until `deadline` (real time).
+  // At `deadline` it stops: without particles then, and without any correction
+  // when not all of them have their scores.
   MadeReadings MakeReadings(const ImeContext& base, absl::string_view original,
                             const std::vector<MadeRetry>& retries,
                             converter::ReadingSearch* search,

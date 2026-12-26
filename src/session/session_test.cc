@@ -207,7 +207,6 @@ class SessionTestPeer : testing::TestPeer<Session> {
   PEER_VARIABLE(retry_reading_pause_);
   PEER_VARIABLE(retry_reading_wait_);
   PEER_VARIABLE(retry_score_pause_);
-  PEER_VARIABLE(retry_search_pause_);
   PEER_VARIABLE(retry_round_);
   PEER_VARIABLE(zenz_rejection_withheld_);
   PEER_VARIABLE(held_live_conversion_display_);
@@ -32498,8 +32497,37 @@ class RetryKeyTest : public TypingCorrectionRegressionTest {
     return Round(Shown());
   }
 
+  // For rounds with the limits of the product and the clock of the test.
+  void OpenForSlowReadings(bool zenz, const char* keys) {
+    Open(/*live=*/false, zenz);
+    peer().retry_reading_wait_() = absl::Milliseconds(50);
+    clock_ = UseFakeClock();
+    Type(keys);
+    Press("Space");
+  }
+  // How long the first press of a new round took, slow as `slow` makes it.
+  // `texts_` has what the round shows.
+  absl::Duration SlowRound(absl::FunctionRef<void()> slow) {
+    Press("Escape");
+    Press("Space");
+    const std::string text = Shown();
+    slow();
+    const absl::Time began = clock_->Now();
+    const std::string first = Retry();
+    const absl::Duration took = clock_->Now() - began;
+    clock_->look = 0;
+    texts_.clear();
+    if (first != text) {
+      texts_ = Round(text);
+      texts_.insert(texts_.begin(), first);
+    }
+    return took;
+  }
+
   std::unique_ptr<Session> session_;
   std::shared_ptr<std::atomic<int>> calls_;
+  std::shared_ptr<FakeClock> clock_;
+  std::vector<std::string> texts_;
 };
 
 // D, E and E with the list, with Zenz and without.
@@ -33030,54 +33058,111 @@ TEST_F(RetryKeyTest, NoReadingIsLearned) {
   }
 }
 
-// The search alone can take all the time: the key does not wait for it again
-// and again.
+// The search alone can take all the time.
 TEST_F(RetryKeyTest, ASlowSearchIsLeftAlone) {
   for (const bool zenz : {false, true}) {
     SCOPED_TRACE(zenz);
-    Open(/*live=*/false, zenz);
-    peer().retry_reading_wait_() = absl::Milliseconds(50);
-    const auto clock = UseFakeClock();
-    Type("asitanokaiginosityouwookurimasu");
-    Press("Space");
+    OpenForSlowReadings(zenz, "asitanokaiginosityouwookurimasu");
+    const auto& pause = peer().retry_reading_pause_();
     const auto scores = zenz ? Score({}) : std::make_shared<Scores>();
-    // How long the key took where every look at the clock takes `look`.
-    const auto round = [&](absl::Duration look) {
-      Press("Escape");
-      Press("Space");
-      clock->look = absl::ToInt64Microseconds(look);
-      const absl::Time began = clock->Now();
-      Retry();
-      clock->look = 0;
-      return clock->Now() - began;
-    };
     // The texts of the reading typed are looked for in time.
-    const absl::Duration slow = absl::Milliseconds(2);
-    const auto& pause = peer().retry_search_pause_();
-    round(slow);
+    const auto slow = [&] { clock_->look = 2000; };
+    const auto fast = [] {};
+    EXPECT_GE(SlowRound(slow), absl::Milliseconds(250));
     EXPECT_EQ(pause.late_rounds, 1);
     // One in time between starts the count again.
-    round(absl::ZeroDuration());
+    SlowRound(fast);
     EXPECT_EQ(pause.late_rounds, 0);
-    // Less time than it needs says nothing.
-    peer().retry_reading_wait_() = -absl::Milliseconds(100);
-    round(slow);
-    EXPECT_EQ(pause.late_rounds, 0);
-    peer().retry_reading_wait_() = absl::Milliseconds(50);
-    round(slow);
-    EXPECT_GE(round(slow), absl::Milliseconds(250));
+    SlowRound(slow);
+    EXPECT_GE(SlowRound(slow), absl::Milliseconds(250));
     EXPECT_GT(pause.until,
               std::chrono::steady_clock::now() + std::chrono::seconds(20));
-    EXPECT_LT(round(slow), absl::Milliseconds(200));
-    // Zenz was not late.
-    EXPECT_EQ(peer().retry_reading_pause_().late_rounds, 0);
+    EXPECT_LE(pause.until,
+              std::chrono::steady_clock::now() + std::chrono::seconds(30));
+    EXPECT_LT(SlowRound(slow), absl::Milliseconds(150));
     EXPECT_EQ(peer().retry_score_pause_().late_rounds, 0);
     for (const bool on : {!zenz, zenz}) {
       config_.set_use_zenz_live_correction(on);
       SetConfig();
     }
     EXPECT_EQ(pause.until, std::chrono::steady_clock::time_point());
+    // Nor is it for ever.
+    SlowRound(slow);
+    SlowRound(slow);
+    peer().retry_reading_pause_().until = std::chrono::steady_clock::now();
+    EXPECT_GE(SlowRound(slow), absl::Milliseconds(250));
+    EXPECT_EQ(pause.late_rounds, 1);
   }
+}
+
+// Whatever takes the time, the key does not wait again and again with nothing
+// to show for it.
+TEST_F(RetryKeyTest, WaitingForNothingEnds) {
+  const std::string meant = "会議の資料を送る";
+  struct Slow {
+    const char* what;
+    // An answer about a text.
+    int text_cost;
+    // Converting, after this many of them.
+    int look_after_texts;
+    // And from the beginning.
+    int look_usec;
+  };
+  for (const Slow& c :
+       std::vector<Slow>{{"answers", 60, -1, 0},
+                         // Neither is late by itself.
+                         {"the search, then the answers", 40, -1, 1000},
+                         {"converting after the first answer", 0, 1, 0}}) {
+    SCOPED_TRACE(c.what);
+    OpenForSlowReadings(/*zenz=*/true, "kaiginosityouwookuru");
+    const auto scores = Score({});
+    scores->clock = clock_;
+    scores->text_of = {{meant, -5}};
+    const auto slow = [&] {
+      scores->texts = 0;
+      scores->text_cost = absl::Milliseconds(c.text_cost);
+      scores->look_after_texts = c.look_after_texts;
+      clock_->look = c.look_usec;
+    };
+    for (int i = 0; i < 2; ++i) {
+      EXPECT_GE(SlowRound(slow), absl::Milliseconds(245));
+      // Not some of them, either: the first had their scores.
+      EXPECT_FALSE(absl::StrContains(absl::StrJoin(texts_, " "), "資料"));
+    }
+    scores->asked.clear();
+    EXPECT_LT(SlowRound(slow), absl::Milliseconds(100));
+    EXPECT_FALSE(texts_.empty());
+    // Zenz still orders the texts of the reading typed.
+    EXPECT_GT(scores->count(), 0);
+    EXPECT_EQ(scores->count(), scores->count_of_reading());
+  }
+}
+
+// Where the texts of the reading typed left too little time, other readings are
+// not begun. That says nothing of them.
+TEST_F(RetryKeyTest, WithLittleTimeLeftReadingsAreNotBegun) {
+  const std::string meant = "会議の資料を送る";
+  OpenForSlowReadings(/*zenz=*/true, "kaiginosityouwookuru");
+  const auto scores = Score({});
+  scores->clock = clock_;
+  scores->text_of = {{meant, -5}};
+  SlowRound([] {});
+  EXPECT_THAT(texts_, ::testing::Contains(meant));
+  const int asked = scores->count_of_reading();
+  ASSERT_GE(asked, 4);
+  for (int i = 0; i < 3; ++i) {
+    scores->asked.clear();
+    const absl::Duration took =
+        SlowRound([&] { scores->cost = absl::Milliseconds(180) / asked; });
+    EXPECT_GT(took, absl::Milliseconds(150));
+    EXPECT_LE(took, absl::Milliseconds(185));
+    EXPECT_EQ(scores->count(), scores->count_of_reading());
+    EXPECT_FALSE(texts_.empty());
+    EXPECT_EQ(peer().retry_reading_pause_().late_rounds, 0);
+  }
+  scores->cost = absl::ZeroDuration();
+  SlowRound([] {});
+  EXPECT_THAT(texts_, ::testing::Contains(meant));
 }
 
 // Whatever is slow, the key takes 0.25 seconds at most.
@@ -33142,48 +33227,34 @@ TEST_F(RetryKeyTest, ScoresOfTheReadingHaveAFifthOfASecond) {
   }
 }
 
-// Too late for the particles, the corrections already scored are shown. Zenz
-// is only to blame where it took the time.
+// Too late for the particles, the corrections already scored are shown.
 TEST_F(RetryKeyTest, LateParticlesLeaveTheCorrections) {
   const std::string meant = "会議の資料を送る";
   const std::string particle = "会議が視聴を送る";
   for (const bool slow_zenz : {false, true}) {
     SCOPED_TRACE(slow_zenz);
-    Open(/*live=*/false, /*zenz=*/true);
-    peer().retry_reading_wait_() = absl::Milliseconds(50);
-    const auto clock = UseFakeClock();
-    Type("kaiginosityouwookuru");
-    Press("Space");
-    const std::string text = Shown();
-    const auto round = [&](bool late) {
-      Press("Escape");
-      Press("Space");
-      const auto scores = Score({});
-      scores->clock = clock;
-      scores->text_of = {{meant, -5}, {particle, -5}};
-      if (late && slow_zenz) {
-        // Enough for the two compared with and the four corrections.
-        scores->text_cost = absl::Milliseconds(38);
-      }
-      if (late && !slow_zenz) {
-        // Converting is, once the corrections have their scores.
-        scores->look_after_texts = 6;
-      }
-      std::vector<std::string> texts = Round(text);
-      clock->look = 0;
-      return texts;
-    };
-    using ::testing::Contains;
-    EXPECT_THAT(round(false), Contains(meant));
-    for (int i = 0; i < 2; ++i) {
-      const std::vector<std::string> texts = round(true);
-      EXPECT_THAT(texts, Contains(meant));
-      EXPECT_THAT(texts, Contains(particle).Times(0));
+    OpenForSlowReadings(/*zenz=*/true, "kaiginosityouwookuru");
+    const auto scores = Score({});
+    scores->clock = clock_;
+    scores->text_of = {{meant, -5}, {particle, -5}};
+    SlowRound([] {});
+    EXPECT_THAT(texts_, ::testing::IsSupersetOf({meant, particle}));
+    // As often as it is: there was something to show.
+    for (int i = 0; i < 3; ++i) {
+      SlowRound([&] {
+        scores->texts = 0;
+        if (slow_zenz) {
+          // Enough for the two compared with and the four corrections.
+          scores->text_cost = absl::Milliseconds(38);
+        } else {
+          // Converting is, once the corrections have their scores.
+          scores->look_after_texts = 6;
+        }
+      });
+      EXPECT_THAT(texts_, ::testing::Contains(meant));
+      EXPECT_THAT(texts_, ::testing::Contains(particle).Times(0));
+      EXPECT_EQ(peer().retry_reading_pause_().late_rounds, 0);
     }
-    EXPECT_EQ(
-        peer().retry_reading_pause_().until > std::chrono::steady_clock::now(),
-        slow_zenz);
-    EXPECT_EQ(peer().retry_search_pause_().late_rounds, 0);
   }
 }
 

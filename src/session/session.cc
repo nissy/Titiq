@@ -222,6 +222,9 @@ constexpr int kLateRetryRounds = 2;
 constexpr std::chrono::seconds kRetryScorePause(30);
 // With less time left for them than this, being late says nothing of Zenz.
 constexpr absl::Duration kMinRetryScoreWait = absl::Milliseconds(100);
+// Other readings take about this long once the texts of the reading typed are
+// known. With less left, they are not begun: the key does not wait for nothing.
+constexpr absl::Duration kMinRetryReadingWait = absl::Milliseconds(100);
 constexpr uint32_t kDefaultZenzLiveCorrectionMinKeyLength = 2;
 
 bool IsLiveConversionTrailingDecorativeSymbol(char32_t c) {
@@ -3624,7 +3627,6 @@ void Session::SetConfig(std::shared_ptr<const config::Config> config) {
   if (correction_changed) {
     retry_score_pause_ = {};
     retry_reading_pause_ = {};
-    retry_search_pause_ = {};
   }
   if (correction_changed && !config->use_zenz_live_correction()) {
     zenz_rejection_reverted_.reset();
@@ -8585,20 +8587,20 @@ void Session::FillRetryRound(const absl::string_view original,
       base->converter().GetRetrySegments();
   std::vector<RetryProposal> proposals = ProposeRetries(segments, nullptr);
   // A selection keeps its reading, and a protected text is not looked into.
+  // After rounds that waited for nothing, there is a pause.
   const bool looks_for_readings =
       !context_->reconverting_selection() && !input_blocks_persistence_ &&
-      context_->composer().GetHandwritingCompositions().empty();
+      context_->composer().GetHandwritingCompositions().empty() &&
+      std::chrono::steady_clock::now() >= retry_reading_pause_.until;
   if (proposals.empty() && !looks_for_readings) return;
   const size_t room =
       kMaxRetryTexts - std::min(kMaxRetryTexts, round->texts.size());
   // What the keys may have been meant for is looked for while Zenz thinks of
   // the texts of this reading, which come first.
   const std::unique_ptr<converter::ReadingSearch> search =
-      looks_for_readings &&
-              std::chrono::steady_clock::now() >= retry_search_pause_.until
-          ? base->converter().SearchReadings(base->composer(),
-                                             base->client_context())
-          : nullptr;
+      looks_for_readings ? base->converter().SearchReadings(
+                               base->composer(), base->client_context())
+                         : nullptr;
   const absl::Time search_until =
       latest - kRetryWait + kReadingSearchBesideScores;
   bool scored = MayScoreRetries();
@@ -8613,9 +8615,19 @@ void Session::FillRetryRound(const absl::string_view original,
   }
   MadeReadings readings;
   const size_t texts_without_fix = round->texts.size();
-  if (looks_for_readings) {
+  const absl::Time readings_until = latest + retry_reading_wait_;
+  if (looks_for_readings &&
+      readings_until - retry_clock_() >= kMinRetryReadingWait) {
     readings = MakeReadings(*base, original, retries, search.get(), seen,
-                            scored, latest + retry_reading_wait_);
+                            scored, readings_until);
+    // Whatever took the time. With something to show it was not for nothing.
+    if (!readings.late) {
+      retry_reading_pause_ = {};
+    } else if (readings.placed.empty() &&
+               ++retry_reading_pause_.late_rounds >= kLateRetryRounds) {
+      retry_reading_pause_ = {.until = std::chrono::steady_clock::now() +
+                                       kRetryScorePause};
+    }
   }
   std::vector<bool> own;
   for (const MadeRetry& retry : retries) own.push_back(retry.proposal.own);
@@ -8643,27 +8655,14 @@ Session::MadeReadings Session::MakeReadings(
     const absl::Time deadline) {
   const absl::Time began = retry_clock_();
   size_t asked = 0;
-  absl::Duration answering;
   const auto end = [&](absl::string_view result) {
     ZenzDebugOutput(absl::StrCat(
         "[zenz] retry readings result=", result, " asked=", asked,
         " us=", absl::ToInt64Microseconds(retry_clock_() - began)));
   };
-  // Whether most of the time went to waiting for answers, not to converting.
-  const auto zenz_was_slow = [&] {
-    return answering * 2 >= retry_clock_() - began;
-  };
-  const auto count_late = [&](RetryScorePause& pause) {
-    // Not the time taken before by the texts of the reading typed.
-    if (deadline - began >= kMinRetryScoreWait &&
-        ++pause.late_rounds >= kLateRetryRounds) {
-      pause = {.until = std::chrono::steady_clock::now() + kRetryScorePause};
-    }
-  };
   const auto late = [&]() -> MadeReadings {
-    count_late(zenz_was_slow() ? retry_reading_pause_ : retry_search_pause_);
     end("timeout");
-    return {};
+    return {.late = true};
   };
   while (search != nullptr && retry_clock_() < deadline && search->Step()) {
   }
@@ -8734,10 +8733,8 @@ Session::MadeReadings Session::MakeReadings(
       if (added && refused) scores.emplace(proposals.back().text, std::nullopt);
     }
     if (retry_clock_() >= deadline) return late();
-    retry_search_pause_.late_rounds = 0;
   }
-  if (!scored ||
-      std::chrono::steady_clock::now() < retry_reading_pause_.until) {
+  if (!scored) {
     made.placed = PlaceReadingsByDictionary(proposals);
     end("dictionary");
     return made;
@@ -8753,12 +8750,10 @@ Session::MadeReadings Session::MakeReadings(
     const auto [it, added] = scores.try_emplace(text);
     if (!added || timeout) return it->second;
     ++asked;
-    const absl::Time submitted = retry_clock_();
     if (const auto answer = AskZenzForRetry(key, prompt, text, deadline,
                                             [] { return false; })) {
       it->second = RetryTextScore(*answer, text);
     }
-    answering += retry_clock_() - submitted;
     // The scorer gives up in whole milliseconds, just before.
     timeout = retry_clock_() >= deadline - absl::Milliseconds(2);
     return it->second;
@@ -8799,15 +8794,11 @@ Session::MadeReadings Session::MakeReadings(
     }
     for (const ReadingProposal& proposal : proposals) score(proposal.text);
   }
-  if (timeout || retry_clock_() >= deadline) {
+  made.late = timeout || retry_clock_() >= deadline;
+  if (made.late) {
     // Too late for a particle. The corrections had their scores in time.
     proposals.erase(proposals.begin() + corrections, proposals.end());
     made.contexts.resize(corrections);
-    if (zenz_was_slow()) {
-      count_late(retry_reading_pause_);
-    }
-  } else {
-    retry_reading_pause_.late_rounds = 0;
   }
 
   std::vector<ScoredReading> readings;

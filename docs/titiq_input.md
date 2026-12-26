@@ -268,25 +268,32 @@ marked Proposed are details that wait for the same confirmation.
   examples not used to set the limits, too few were right (`RetryReadingsTest`,
   `kReadingsFirst`).
 - **The wait for another reading.** Keep · 0.25 seconds at most from the press
-  (decided 2026-12-26). Later, no text of another reading is shown in that
-  round, and the others stay (`ALateReadingIsNotShown`,
-  `OnePressTakesAQuarterOfASecondAtMost`). Where only particles are too late, the
-  corrections scored before stay (`LateParticlesLeaveTheCorrections`). Late twice
-  running, because Zenz took most of the time, it is not asked for 30 seconds.
-  Proposed · Where the search alone took all the
-  time twice running, no mistyped key is looked for in that time; the other
-  texts and particles are (`ASlowSearchIsLeftAlone`). In a text of more than 48
-  keys no particle is looked for either (`ALongTextKeepsItsParticles`). Keep ·
-  Without the scores, one correction of kana that the dictionary finds far likelier comes after the second text
-  (`ReadingsWithoutZenz`). In a protected field there is none
-  (`AProtectedTextKeepsItsReading`).
+  (decided 2026-12-26), whatever is slow (`OnePressTakesAQuarterOfASecondAtMost`).
+  When not every correction has its score by then, none is shown in that round,
+  and the texts of the reading typed stay (`ALateReadingIsNotShown`). Where only
+  particles are too late, the corrections are shown without them
+  (`LateParticlesLeaveTheCorrections`). Proposed · With less than 0.1 seconds
+  left once the texts of the reading typed are known, neither corrections nor
+  particles are begun, and those texts are shown at once
+  (`WithLittleTimeLeftReadingsAreNotBegun`). In a text of more than 48 keys no
+  particle is looked for (`ALongTextKeepsItsParticles`). Keep · Without the
+  scores, one correction of kana that the dictionary finds far likelier comes
+  after the second text (`ReadingsWithoutZenz`). In a protected field there is
+  none (`AProtectedTextKeepsItsReading`).
+- **After waiting for nothing.** Proposed · A round that was begun, ran out of
+  time and had neither to show counts as one, whatever took the time. After two
+  running, neither is begun for 30 seconds; the texts of the reading typed are
+  shown as ever (`Session::retry_reading_pause_`, `WaitingForNothingEnds`,
+  `ASlowSearchIsLeftAlone`). Only a round that ends in time, a change of the
+  corrections setting and those 30 seconds start the count again. A round not
+  begun, or with a correction to show, does not count.
 - **Learning of another reading.** Keep · Nothing is learned of a correction or
   a particle the key chose (decided 2026-12-26): neither the next conversion
   nor the next automatic correction changes, for the keys mistyped or typed
   right, however it is committed: at once, typed on, by parts or by the field
-  losing the focus (`NoReadingIsLearned`). The other words of the text are learned as ever
-  (`WordsBesideAReadingAreLearned`). Ctrl+Delete on its row keeps it from being
-  shown again (`AReadingTurnedDown`).
+  losing the focus (`NoReadingIsLearned`). The other words of the text are
+  learned as ever (`WordsBesideAReadingAreLearned`). Ctrl+Delete on its row
+  keeps it from being shown again (`AReadingTurnedDown`).
 - **A mark, digits or letters for a reading in kana.** Proposed · They are
   replaced as any word: 1 for いち by 位置 or 市, ○ for まる by 丸, Suica for
   すいか by 西瓜, with a particle or without
