@@ -111,8 +111,8 @@ struct ScoredReading {
   std::optional<float> typed_score;
 };
 
-// The kinds shown before every text of the reading typed. Each is off until
-// new examples have shown that it is right to.
+// The kinds shown before every text of the reading typed, not after the best
+// of them. Those on have been right to with examples not used to set them.
 struct ReadingsFirst {
   // Readings with letters left in them, and of kana alone.
   bool letters = false;
@@ -121,7 +121,8 @@ struct ReadingsFirst {
   // One word with letters left in it.
   bool word_with_letters = false;
 };
-inline constexpr ReadingsFirst kReadingsFirst;
+inline constexpr ReadingsFirst kReadingsFirst = {.letters = true,
+                                                 .word_with_letters = true};
 
 struct PlacedReading {
   enum class Place { kFirst, kAfterBest, kAfterSecond };
