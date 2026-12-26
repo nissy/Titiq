@@ -574,7 +574,9 @@ static QAHostField *g_host_field;
   page_.selectedRange = NSMakeRange(text.length, 0);
 }
 - (BOOL)pageUntouched {
-  return kept_mark_.location != NSNotFound && page_.markedRange.location == NSNotFound;
+  // NSTextView can report {0, 0} after unmarkText. The copy must still
+  // name the old nonempty mark, while the actual page has no composition.
+  return kept_mark_.length > 0 && !page_.hasMarkedText && page_.markedRange.length == 0;
 }
 // Another field of the same page. The page ends the composition itself; the
 // browser drops its mark too, unless `kept`.
