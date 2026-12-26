@@ -9,6 +9,7 @@
 #   macos_sign_notarize.zsh notarize [--vm-trace] [--wait] [<pkg>]
 #   macos_sign_notarize.zsh status [--vm-trace] [<submission id>]
 #   macos_sign_notarize.zsh staple [--vm-trace] [<pkg>]
+#   macos_sign_notarize.zsh check <pkg> [<copy>...]
 #   --vm-trace selects a diagnostic package and state in dist/vm-trace/.
 #   Only use it with the disposable guest described in docs/titiq_vm.md.
 #   --secure-probe adds the measurement of #285, which crashes Chrome at a
@@ -26,6 +27,12 @@
 #             it was rejected.
 #   staple    Staples the ticket of an accepted package to it and checks it
 #             as Gatekeeper does.
+#   check     The last check before and after publishing; changes and sends
+#             nothing. <pkg> is a file of `build`, under its own name, whose
+#             commit must be in origin/main (fetch it first). Checks the
+#             input, the signatures, the ticket and Gatekeeper's answer, and
+#             that every <copy> (the renamed file to upload, the asset
+#             downloaded again) is byte for byte the same. Prints the SHA-256.
 #
 # <pkg> and <submission id> default to the last `build` and `notarize`
 # (remembered in dist/.macos_release_state, git-ignored like all of dist/).
@@ -44,7 +51,7 @@ setopt err_exit no_unset pipe_fail
 
 readonly ROOT=${0:A:h:h:h}
 readonly SRC_DIR=$ROOT/src
-(( $# )) || { sed -n '2,40p' $0; exit 2; }
+(( $# )) || { sed -n '2,48p' $0; exit 2; }
 cmd=$1; shift
 if [[ ${1:-} == --vm-trace ]]; then
   shift
@@ -84,22 +91,13 @@ notary_credentials() {
   notary_auth=(--apple-id $APPLE_ID --password $APPLE_PASSWORD --team-id $DEVELOPMENT_TEAM)
 }
 
-# Inspect the path used by Trace.mm in each executable slice. The package
-# can have been renamed between signing, submission and stapling.
-check_trace_mode() {
-  local tmp=$1 arch found
-  local binary="$tmp/expanded/Titiq.pkg/Payload/Library/Input Methods/Titiq.app/Contents/MacOS/Titiq"
-  for arch in arm64 x86_64; do
-    /usr/bin/lipo "$binary" -thin "$arch" -output "$tmp/$arch" ||
-      die "could not inspect the $arch input executable"
-    if LC_ALL=C /usr/bin/grep -aF 'TitiqSwiftInputTrace.log' "$tmp/$arch" >/dev/null; then
-      found=1
-    else
-      (( $? == 1 )) || die "could not read the $arch input executable"
-      found=0
-    fi
-    (( found == VM_TRACE )) || die "trace mode mismatch in $arch input executable"
-  done
+# Fails unless package $1 has the Swift input in both slices, recording input
+# exactly when --vm-trace was given. The package can have been renamed between
+# signing, submission and stapling, or come from an older checkout.
+check_input() {
+  local trace=no
+  if (( VM_TRACE )); then trace=yes; fi
+  "$ROOT/tools/release/check_input_package.zsh" --universal --trace=$trace "$1"
 }
 
 # Fails unless every Mach-O file of package $1 is signed by the Developer ID
@@ -108,6 +106,7 @@ check_trace_mode() {
 # notary service will ask for.
 check_signatures() {
   local pkg=$1 tmp file info bad=0
+  check_input "$pkg"
   note "checking the signatures"
   info=$(pkgutil --check-signature $pkg) || info=
   [[ $info == *'Developer ID Installer'* ]] ||
@@ -115,7 +114,6 @@ check_signatures() {
   tmp=$(mktemp -d -t titiq_release)
   {
     pkgutil --expand-full $pkg $tmp/expanded
-    check_trace_mode "$tmp"
     while IFS= read -r -d '' file; do
       [[ $(file -b $file) == *Mach-O* ]] || continue
       info=$(codesign -dvv $file 2>&1) || info=
@@ -139,7 +137,7 @@ cmd_build() {
   local word= arg
   local -a input_flags=(--define=TITIQ_DISPOSABLE_VM=$VM_TRACE)
   if (( VM_TRACE )); then
-    input_flags+=(--define=TITIQ_SWIFT_INPUT=1 --define=TITIQ_SWIFT_TRACE=1)
+    input_flags+=(--define=TITIQ_SWIFT_TRACE=1)
   fi
   for arg in "$@"; do
     case $arg in
@@ -264,15 +262,20 @@ cmd_status() {
   esac
 }
 
+# Checks the ticket on package $1, and what Gatekeeper decides when the
+# package is opened.
+check_ticket() {
+  xcrun stapler validate $1
+  spctl --assess -vv --type install $1
+}
+
 cmd_staple() {
   local pkg=${1:+${1:A}}
   [[ -n $pkg ]] || pkg=$(state_get pkg)
   [[ -f $pkg ]] || die "no package; run build first or name one"
   check_signatures "$pkg"
   xcrun stapler staple $pkg
-  xcrun stapler validate $pkg
-  # What Gatekeeper decides when the package is opened.
-  spctl --assess -vv --type install $pkg
+  check_ticket $pkg
   if (( VM_TRACE )); then
     note "for disposable VM use only: $pkg"
   else
@@ -280,10 +283,29 @@ cmd_staple() {
   fi
 }
 
+cmd_check() {
+  (( ! VM_TRACE )) || die "a --vm-trace package is never published"
+  (( $# )) || die "name the package to publish"
+  local pkg=${1:A} commit copy
+  shift
+  [[ -f $pkg ]] || die "no package: $pkg"
+  [[ ${pkg:t} =~ '_([0-9a-f]{9,40})_signed_macos_universal\.pkg$' ]] ||
+    die "the name has no commit, or a commit with local changes: ${pkg:t}"
+  commit=$match[1]
+  git -C $ROOT merge-base --is-ancestor $commit origin/main ||
+    die "commit $commit is not in origin/main"
+  check_signatures $pkg
+  check_ticket $pkg
+  for copy in "$@"; do
+    cmp -- $pkg $copy || die "not the same file as ${pkg:t}: $copy"
+  done
+  note "may be published: commit $commit, SHA-256 $(shasum -a 256 $pkg | cut -d ' ' -f 1)"
+}
+
 mode_option=
 if (( VM_TRACE )); then mode_option=" --vm-trace"; fi
 case $cmd in
-  build|notarize|status|staple) cmd_$cmd "$@" ;;
-  -h|--help) sed -n '2,40p' $0 ;;
+  build|notarize|status|staple|check) cmd_$cmd "$@" ;;
+  -h|--help) sed -n '2,48p' $0 ;;
   *) die "unknown command: $cmd" ;;
 esac

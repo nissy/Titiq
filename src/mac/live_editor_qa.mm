@@ -52,11 +52,7 @@
 #include "engine/engine.h"
 #include "mac/live_editor_run.h"
 #include "mac/renderer_receiver.h"
-#ifdef TITIQ_SWIFT_INPUT
 #include "mac/swift_input/IMKController.h"
-#else
-#include "mac/mozc_imk_input_controller.h"
-#endif
 #include "protocol/renderer_command.pb.h"
 #include "renderer/mac/CandidateController.h"
 #include "renderer/mac/PanelOrder.h"
@@ -325,7 +321,6 @@ class DirectClient : public mozc::client::Client {
 };
 static DirectClient *g_client;
 
-#ifdef TITIQ_SWIFT_INPUT
 constexpr char kInputController[] = "swift";
 // LiveEditor starts one controller per scenario process. Install its local
 // session before the Swift bridge is constructed, never a server client.
@@ -336,9 +331,6 @@ class EditorClientFactory final : public mozc::client::ClientFactoryInterface {
   }
   std::unique_ptr<DirectClient> next;
 };
-#else
-constexpr char kInputController[] = "legacy";
-#endif
 
 // Records every command the controller sends to the renderer.
 class ObservedRenderer : public mozc::renderer::mac::CandidateController {
@@ -902,19 +894,14 @@ NSString *const kSettleTimeout = @"LiveEditorSettleTimeout";
 
 // Waits for facts, not for quiet time (#282 LiveEditor). Every posted key
 // has been handled, then a marker runs on the same queue as the controller's
-// deferred candidate update (main queue in Swift, timer in legacy). This
-// says nothing about a timer due later, a Zenz reply or the panels' own
-// delays (the info list); see SettleAll. Running out of time is a failure,
-// never a settled state.
+// deferred candidate update (the main queue). This says nothing about a timer
+// due later, a Zenz reply or the panels' own delays (the info list); see
+// SettleAll. Running out of time is a failure, never a settled state.
 void SettleKeys(NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:4]) {
   while (g_handled != g_sent && deadline.timeIntervalSinceNow > 0) Pump();
   if (g_handled == g_sent) {
     __block bool reached = false;
-#ifdef TITIQ_SWIFT_INPUT
     dispatch_async(dispatch_get_main_queue(), ^{ reached = true; });
-#else
-    [NSTimer scheduledTimerWithTimeInterval:0 repeats:NO block:^(NSTimer *) { reached = true; }];
-#endif
     while (!reached && deadline.timeIntervalSinceNow > 0) Pump();
     if (reached && g_handled == g_sent) return;
   }
@@ -2073,9 +2060,7 @@ void WriteJson(const std::string &name, const std::string &status, const std::st
     @"reason" : NS(reason),
     @"safety_stop" : @(g_unsafe),
     @"input_controller" : NS(kInputController),
-#ifdef TITIQ_SWIFT_INPUT
     @"swift_keys" : @(g_controller.verifiedKeyCount),
-#endif
     @"keys_sent" : @(g_sent),
     @"keys_delivered" : @(g_delivered),
     @"checks" : checks,
@@ -2337,33 +2322,20 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
   [g_host.contentView addSubview:g_editor];
   auto client = std::make_unique<DirectClient>(std::move(session));
   g_client = client.get();
-#ifdef TITIQ_SWIFT_INPUT
   static EditorClientFactory factory;
   factory.next = std::move(client);
   mozc::client::ClientFactory::SetClientFactory(&factory);
-#endif
   g_receiver = [[RendererReceiver alloc] init];
   [MozcImkInputController setGlobalRendererReceiver:g_receiver];
   if (g_host_model.on) g_host_field = [[QAHostField alloc] initWithPage:g_editor];
   g_controller = [[MozcImkInputController alloc] initWithServer:nil delegate:nil client:g_host_field ?: (id)g_editor];
-#ifdef TITIQ_SWIFT_INPUT
   if (!g_controller || factory.next) {
     WriteJson(name, "FAIL", "Swift controller did not take the local session");
     StopScorer();
     return 2;
   }
-#else
-  [g_controller setMozcClient:std::move(client)];
-  // This client was installed after controller initialization. Advertise
-  // the same text replacement support that Undo uses in a real editor.
-  [g_controller setupCapability];
-#endif
   [g_controller setRenderer:std::make_unique<ObservedRenderer>()];
   [g_controller activateServer:g_host_field ?: (id)g_editor];
-#ifndef TITIQ_SWIFT_INPUT
-  g_controller.mode = mozc::commands::HIRAGANA;
-  [g_controller handleConfig];
-#endif
   [NSApp finishLaunching];
   if (g_manual) {
     RunManual();
@@ -2409,10 +2381,8 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
   if (finished && !g_unsafe && g_scenario_checks == 0) {
     DefinitionError("the scenario checks something of its own");
   }
-#ifdef TITIQ_SWIFT_INPUT
   Expect(g_controller.verifiedKeyCount == g_sent, "every key reached the Swift input driver",
          std::to_string(g_controller.verifiedKeyCount) + "/" + std::to_string(g_sent));
-#endif
   Expect(g_sent == g_delivered, "every posted key reached the editor",
          std::to_string(g_delivered) + "/" + std::to_string(g_sent));
   // Launching is never enabled here (#282). The window guard already stopped

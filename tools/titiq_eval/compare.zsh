@@ -17,6 +17,7 @@
 # --live-editor also runs verify.zsh's LiveEditor scenarios (editor.json),
 #   which opens LiveEditor windows: on a display no screen shows, for a ref
 #   whose LiveEditor has one (see docs/titiq_verification.md), else on yours.
+#   Both sides must have the Swift input; a ref without it is refused.
 # --quality requires the model and also compares learning, retention and ranks.
 # --no-ajimee leaves out AJIMEE-Bench, which is fetched (pinned, checked) the
 #   first time and kept in ~/Library/Caches/titiq/eval.
@@ -92,7 +93,11 @@ done
 
 targets=(//session:session_handler_main //converter:quality_regression_main
          //data_manager/oss:mozc_dataset_for_oss)
-(( live_editor )) && targets+=(//mac:live_editor_qa)
+if (( live_editor )); then
+  targets+=(//mac:live_editor_qa)
+  # Revisions from before #226 link the Swift input only when asked.
+  bazel_args+=(--define=TITIQ_SWIFT_INPUT=1)
+fi
 
 # Whether the revision in the worktree $1 has a macOS scorer that still starts
 # llama-server behind a guard (before the scorer ran the model in its own
@@ -186,6 +191,15 @@ take_checker_lock compare $ROOT || exit 2
 
 checkout_and_build base $shas[1] || die "the base did not build"
 checkout_and_build candidate $shas[2] || die "the candidate did not build"
+if (( live_editor )); then
+  for side in base candidate; do
+    # Without this flag the program would not answer; do not start it.
+    grep -q print_input $WORK/$side/src/mac/live_editor_qa.mm ||
+      die "--live-editor: the $side is from before --print_input and cannot name its input"
+    [[ $($WORK/$side-bin/mac/live_editor_qa --print_input=1 2>/dev/null) == swift ]] ||
+      die "--live-editor compares the Swift input, which the $side does not have"
+  done
+fi
 # Two Bazel servers are left running otherwise; the caches stay on disk.
 for side in base candidate; do
   (cd $WORK/$side/src && "$bazel" ${=BAZEL_STARTUP_ARGS:-} shutdown) || true

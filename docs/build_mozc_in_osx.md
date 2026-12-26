@@ -8,7 +8,8 @@ These commands build a local package. For installation on the host,
 follow the [release procedure](titiq_macos_signing.md#each-release) and
 [install the verified package](../README.md#インストール).
 Use the stapled package in `dist/` reported by `ready to hand out:`.
-Check its SHA-256 and input controller against the release record.
+Check its SHA-256 against the release record, and its
+[input controller](titiq_macos_signing.md#the-input-controller-in-the-package).
 Never install the Bazel output or a VM trace package on the host.
 For Swift, see the [trial and rollback guidance](titiq_swift_design.md#基本の仕上げから配布切替まで).
 
@@ -93,8 +94,8 @@ This step downloads the source dictionaries and generates the files.
 bazelisk build package --config release_build --define=TITIQ_INSTALLABLE=1
 ```
 
-Bazel generates `Titiq.pkg` under `src/bazel-bin/mac/`. The default input controller is
-Objective-C++. For a Swift test package, add `--define=TITIQ_SWIFT_INPUT=1`.
+Bazel generates `Titiq.pkg` under `src/bazel-bin/mac/`. The input controller is
+the Swift one; no option selects another ([#226](https://github.com/nissy/Titiq/issues/226)).
 
 #### How to specify target CPU architectures
 

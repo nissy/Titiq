@@ -11,10 +11,9 @@ SPDX-License-Identifier: BSD-3-Clause
 第2-C の統合ブランチ `codex/feature-swift-phase2c` では、その後 Swift 入力の製品変更（#257、#259〜#261、#269 など）が入った。この資料の共通の変換処理の記述は `f4b3ea25c` で照合した。Swift 側は [Swift 設計](titiq_swift_design.md)を正とする。
 旧試作 `368810600` は比較用。新しい作業は `main` から始める。
 
-Mac の入力処理は[ビルド時に一方を選ぶ](../src/mac/BUILD.bazel)（`swift_input_enabled`）。
-通常は [Objective-C++ 版](../src/mac/mozc_imk_input_controller.mm)、
-`--define=TITIQ_SWIFT_INPUT=1` で [Swift 版](../src/mac/swift_input/IMKController.mm)になる。
-両者が同じ打鍵を処理する構成ではない。変換・学習にはどちらも既存の C++ を使う。
+Mac の入力処理は [Swift 版](../src/mac/swift_input/IMKController.mm)だけを[製品に組み込む](../src/mac/BUILD.bazel)（`mozc_macos_main_lib`）。
+ビルドの指定では変えられない（[#226](https://github.com/nissy/Titiq/issues/226)）。変換・学習には既存の C++ を使う。
+[Objective-C++ 版](../src/mac/mozc_imk_input_controller.mm)は旧試験だけがビルドし、次の段で取り除く。
 コードの統合、[品質の判定](https://github.com/nissy/Titiq/issues/139)、[配布切替と旧処理の撤去](titiq_swift_design.md#旧受け口と-swift-版の併存と撤去)は別々に行う。
 
 | 知りたいこと | 最初に見る資料 |

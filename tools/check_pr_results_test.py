@@ -77,7 +77,7 @@ stage verify verify stage_verify
         self.assertEqual(self.model(), 0)
         self.assertEqual(self.commands, [
             ['tools/check.zsh', '--no-vm', '--no-verify', '--base=target'],
-            ['tools/titiq_verify/verify.zsh', '--swift-input', '--jobs=4']])
+            ['tools/titiq_verify/verify.zsh', '--jobs=4']])
         self.assertIn('INFO SKIP verify', self.log)
         self.assertIn('INFO LiveEditor input: swift', self.log)
 

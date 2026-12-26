@@ -147,18 +147,9 @@ mozc_objc_library(
     deps = ["//protocol:commands_cc_proto"],
 )
 
-config_setting(
-    name = "swift_input_enabled",
-    define_values = {"TITIQ_SWIFT_INPUT": "1"},
-)
-
 mozc_objc_library(
     name = "mozc_macos_main_lib",
     srcs = ["main.mm"],
-    copts = select({
-        ":swift_input_enabled": ["-DTITIQ_SWIFT_INPUT=1"],
-        "//conditions:default": [],
-    }),
     sdk_frameworks = [
         "Carbon",
         "Cocoa",
@@ -166,10 +157,7 @@ mozc_objc_library(
         "InputMethodKit",
     ],
     tags = ["manual"],
-    deps = select({
-        ":swift_input_enabled": ["//mac/swift_input:controller"],
-        "//conditions:default": [":mozc_imk_input_controller"],
-    }) + [
+    deps = [
         ":input_source_registration",
         ":renderer_receiver",
         "//base:const",
@@ -178,6 +166,7 @@ mozc_objc_library(
         "//base/mac:mac_process",
         "//client",
         "//config:stats_config_util",
+        "//mac/swift_input:controller",
         "@com_google_absl//absl/flags:flag",
         "@com_google_absl//absl/log",
     ],
@@ -848,20 +837,13 @@ mozc_cc_test(
 mozc_objc_library(
     name = "live_editor_qa_lib",
     srcs = ["live_editor_qa.mm"],
-    copts = select({
-        ":swift_input_enabled": ["-DTITIQ_SWIFT_INPUT=1"],
-        "//conditions:default": [],
-    }),
     sdk_frameworks = [
         "Carbon",
         "Cocoa",
         "InputMethodKit",
     ],
     tags = ["manual"],
-    deps = select({
-        ":swift_input_enabled": ["//mac/swift_input:controller"],
-        "//conditions:default": [":mozc_imk_input_controller"],
-    }) + [
+    deps = [
         ":live_editor_run",
         ":renderer_receiver",
         "//base:clock",
@@ -873,6 +855,7 @@ mozc_objc_library(
         "//config:config_handler",
         "//data_manager/oss:oss_data_manager",
         "//engine",
+        "//mac/swift_input:controller",
         "//protocol:renderer_cc_proto",
         "//protocol:user_dictionary_storage_cc_proto",
         "//renderer:mac_candidate_interaction",

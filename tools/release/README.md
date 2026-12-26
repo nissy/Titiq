@@ -3,7 +3,8 @@
 **Independent of signing providers.** This workflow generates unsigned,
 unnotarized macOS PKG **release candidates**, with audit evidence. It does not
 sign, notarize, install, or publish its packages. Signed and notarized
-packages are built locally with `macos_sign_notarize.zsh`. A successful Actions run is **not** release approval. The **exact
+packages are built locally with `macos_sign_notarize.zsh`; to publish one,
+follow [the publishing steps](../../docs/titiq_macos_signing.md#publish). A successful Actions run is **not** release approval. The **exact
 candidate bytes** may be published only after the manual promotion gate below
 is satisfied; unsigned/unnotarized status must be disclosed.
 

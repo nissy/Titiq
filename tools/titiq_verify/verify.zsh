@@ -8,14 +8,14 @@
 # every scenario gets an empty temporary profile. See
 # docs/titiq_verification.md.
 #
-#   verify.zsh [--swift-input] [--no-build] [--only=a,b] [--session-only | --editor-only]
+#   verify.zsh [--no-build] [--only=a,b] [--session-only | --editor-only]
 #              [--session=<file.json>] [--editor=<file.json>] [--jobs=N]
 #              [bazel args...]
-#   verify.zsh [--swift-input] --manual[=name=0,name=1] [--no-build]
+#   verify.zsh --manual[=name=0,name=1] [--no-build]
 #
 #   verify.zsh --learning-only   Measure choice retention and interference.
-# --swift-input selects Swift for LiveEditor. On --no-build the selected
-# controller must match the one linked in the existing executable.
+# LiveEditor links the Swift input, as the product does. --no-build refuses an
+# executable built before that, which can have the input before it (#226).
 #
 # --manual opens the LiveEditor for typing by hand instead of running the
 # scenarios: the tree's input controller, engine, renderer and Zenz, with an
@@ -58,14 +58,14 @@ readonly FAILURES=$OUT_ROOT/failures KEEP_FAILED_RUNS=20 FAILURES_MAX_MB=1024
 
 die() { print -u2 -- "verify: $*"; exit 2; }
 
-input=legacy learning=0
+learning=0
 build=1 only= run_session=1 run_editor=1 jobs=1 manual=0 manual_config=
 session_file=$HERE/scenarios/session.json
 editor_file=$HERE/scenarios/editor.json
 bazel_args=()
 for arg in "$@"; do
   case $arg in
-    --swift-input|--define=TITIQ_SWIFT_INPUT=1) input=swift ;;
+    --swift-input) ;;  # The only input now; accepted for the commands written before.
     --no-build) build=0 ;;
     --only=*) only=${arg#--only=} ;;
     --learning-only) learning=1 ;;
@@ -138,7 +138,6 @@ targets=()
 (( run_session )) && targets+=(//session:session_handler_main)
 if (( run_editor )); then
   targets+=(//mac:live_editor_qa)
-  [[ $input != swift ]] || bazel_args+=(--define=TITIQ_SWIFT_INPUT=1)
 fi
 if (( full_run || with_model )); then
   targets+=(//zenz_scorer:titiq_zenz_scorer)
@@ -197,7 +196,7 @@ readonly EDITOR_BIN=$RUN/live_editor_qa
 if (( run_editor )); then
   cp -c $BIN/mac/live_editor_qa $EDITOR_BIN 2>/dev/null || cp $BIN/mac/live_editor_qa $EDITOR_BIN
   actual=$("$EDITOR_BIN" --print_input=1) || die "cannot identify LiveEditor; rebuild it"
-  [[ $actual == $input ]] || die "requested $input LiveEditor, found $actual; rebuild it"
+  [[ $actual == swift ]] || die "LiveEditor has the $actual input, not Swift; rebuild it"
 fi
 
 rc=0

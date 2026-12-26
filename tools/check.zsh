@@ -416,19 +416,18 @@ stage_session_results() {
 }
 
 # What the package installs, what the uninstaller removes and what the
-# preinstall refuses, on temporary folders only (#311).
+# preinstall refuses, on temporary folders only (#311), and that a package
+# with the input from before Swift is refused everywhere (#226).
 stage_installer_files() {
   local python
   python=$(find_python) || return 1
   "$python" -I "$ROOT/src/mac/preflight_titiq_release_test.py" || return 1
-  "$python" -I "$ROOT/src/mac/check_package_names_test.py"
+  "$python" -I "$ROOT/src/mac/check_package_names_test.py" || return 1
+  zsh -f "$HERE/release/check_input_package_test.zsh"
 }
 
-# LiveEditor with the Swift input controller, as in the PR checklist: the
-# input the next package ships. The legacy controller lacks parts of it, such
-# as the client window level the candidate panels follow (#307).
 stage_verify() {
-  $HERE/titiq_verify/verify.zsh --swift-input
+  $HERE/titiq_verify/verify.zsh
 }
 
 # Installs the package in a throwaway VM and types into TextEdit. A simple

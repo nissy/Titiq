@@ -1,10 +1,10 @@
 # Titiq input states and keys
 
-Both Mac builds use the same Session for conversion and learning.
-The [architecture guide](titiq_architecture.md) identifies the two input paths.
-LiveEditor defaults to Objective-C++. The [local PR checks](titiq_verification.md#pull-request-checklist)
-select Swift explicitly.
-For Swift, check the [key matrix](titiq_swift_input.md) and [test mapping](titiq_swift_port.md)
+The app and LiveEditor always use the Swift input, with the C++ Session for
+conversion and learning ([#226](https://github.com/nissy/Titiq/issues/226)).
+Only the older tests still build the Objective-C++ controller; see the
+[architecture guide](titiq_architecture.md).
+Check the [key matrix](titiq_swift_input.md) and [test mapping](titiq_swift_port.md)
 for each operation under [#223](https://github.com/nissy/Titiq/issues/223).
 Trace [which choice was learned](titiq_architecture.md#同じ表記の学習方針だけを変える) separately from the text that the app displayed.
 

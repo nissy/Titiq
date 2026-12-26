@@ -50,6 +50,10 @@ REQUIRED = {
     "src/config/stats_config_util.cc": (
         ("null statistics implementation", r'typedef\s+NullStatsConfigUtilImpl\s+DefaultConfigUtilImpl\s*;'),
     ),
+    "src/mac/swift_input/MozcBridge.mm": (
+        ("mac secure event input", r'IsSecureEventInputEnabled\(\)'),
+        ("mac password context", r'context\.set_input_field_type\(Context::PASSWORD\)'),
+    ),
     "src/mac/mozc_imk_input_controller.mm": (
         ("mac secure event input", r'IsSecureEventInputEnabled\(\)'),
         ("mac password context", r'context\.set_input_field_type\(mozc::commands::Context::PASSWORD\)'),

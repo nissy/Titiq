@@ -16,6 +16,8 @@
 # ~/titiq_vm/out/. That folder is copied to --out (default:
 # tools/titiq_vm/out/<time>/, git-ignored) even when the script fails.
 # run.zsh exits with the script's status.
+# A --put file named Titiq.pkg must have the Swift input
+# (tools/release/check_input_package.zsh).
 #
 # A script that needs a new login session (for example after installing
 # something that macOS loads at login) exits with status 100: run.zsh then
@@ -40,7 +42,7 @@ while (( $# )); do
     --out=*) out=${${1#--out=}:A} ;;
     --wait=*) wait_slot=${1#--wait=} ;;
     --keep) keep=1 ;;
-    -h|--help) sed -n '2,24p' $0; exit 0 ;;
+    -h|--help) sed -n '2,26p' $0; exit 0 ;;
     -*) die "unknown option: $1" ;;
     *) break ;;
   esac
@@ -59,7 +61,15 @@ if [[ $script == "$VM_DIR/guest/e2e_textedit.zsh" || $script == "$VM_DIR/guest/s
     puts+=("$VM_DIR/guest/$helper")
   done
 fi
-for f in $puts; do [[ -f $f ]] || die "no such file: $f"; done
+for f in $puts; do
+  [[ -f $f ]] || die "no such file: $f"
+  # The guest scripts install Titiq.pkg: refuse the input from before Swift
+  # here, so that no check of it can pass (#226). Recording is allowed.
+  if [[ ${f:t} == Titiq.pkg ]]; then
+    "${VM_DIR:h}/release/check_input_package.zsh" --trace=any "$f" ||
+      die "not a package to check: $f"
+  fi
+done
 [[ -n $out ]] || out=$VM_DIR/out/$(date +%Y%m%d-%H%M%S)
 [[ -f $VM_KEY ]] || die "no key $VM_KEY; run make_golden.zsh first"
 vm_exists $VM_GOLDEN || die "no golden VM $VM_GOLDEN; run make_golden.zsh first"

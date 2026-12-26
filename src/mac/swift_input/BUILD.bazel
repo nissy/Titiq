@@ -17,7 +17,6 @@ config_setting(
     name = "trace_synthetic_input",
     define_values = {
         "TITIQ_DISPOSABLE_VM": "1",
-        "TITIQ_SWIFT_INPUT": "1",
         "TITIQ_SWIFT_TRACE": "1",
     },
 )
@@ -30,7 +29,6 @@ config_setting(
     define_values = {
         "TITIQ_DISPOSABLE_VM": "1",
         "TITIQ_SECURE_PROBE": "1",
-        "TITIQ_SWIFT_INPUT": "1",
         "TITIQ_SWIFT_TRACE": "1",
     },
 )
