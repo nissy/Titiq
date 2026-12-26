@@ -372,6 +372,7 @@ swift_test(
 TEXTEDIT_TEST_SRCS = [
     "tests/Answers.swift",
     "tests/ConverterScript.swift",
+    "tests/ConverterDelay.swift",
     "tests/CoreRig.swift",
     "tests/CoreRigInput.swift",
     "tests/EndedConverter.swift",
