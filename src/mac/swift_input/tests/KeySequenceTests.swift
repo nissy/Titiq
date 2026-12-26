@@ -206,7 +206,10 @@ struct KeySequenceTests {
     // ignored and the key goes on (decided on 2026-12-17 in #223).
     @Test(arguments: [false, true], [false, true])
     func noticeDuringTheRestoredMarkQueryKeepsTheKey(live: Bool, correction: Bool) throws {
-        let doc = FakeDocument("", selection: 0..<0)
+        // A live correction can only be reserved in a field reporting a
+        // positive length. Keep a trailing character across the undo too.
+        let tail = correction ? "後" : ""
+        let doc = FakeDocument(tail, selection: 0..<0)
         let rig = try CoreRig(doc, live: live)
         let callback = Reply.Callback(action: .correction, generation: 10, reading: "きょうは", delayMilliseconds: 10)
         try rig.key(.character, correction
@@ -226,7 +229,7 @@ struct KeySequenceTests {
             late = { try rig.notify(.candidate(page.token, choice)) }
         }
         try rig.key(.return, scriptedReply(commit: "きょうは", undoID: 42, live: live))
-        try #require(doc.text == "きょうは" && doc.mark == nil)
+        try #require(doc.text == "きょうは" + tail && doc.mark == nil)
         rig.duringSend = { preparing in
             preparing.duringSend = { _ in try #require(doc.markedText == "きょうは") }
         }
@@ -242,7 +245,7 @@ struct KeySequenceTests {
         let next = try rig.press(.text("い"))
         #expect(notices == 1 && next == .consumed)
         #expect(rig.log.contains(.key) && !rig.log.contains(.candidate) && !rig.log.contains(.correct))
-        #expect(doc.text == "きょうはい")
+        #expect(doc.text == "きょうはい" + tail)
     }
 }
 

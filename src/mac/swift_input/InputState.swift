@@ -408,7 +408,7 @@ final class Core {
     }
 
     func observeLength(_ length: Int?, for token: Token) {
-        if isCurrent(token) { facts.documentLength = length }
+        if isCurrent(token) { facts.observeLength(length) }
     }
 
     func observeSight(_ sight: MarkSight, for token: Token) {

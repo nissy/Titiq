@@ -111,6 +111,8 @@ typedef NS_CLOSED_ENUM(int32_t, TitiqTool) {
 @property(nonatomic, readonly, strong, nullable) NSNumber *generation;
 @property(nonatomic, readonly, copy, nullable) NSString *reading;
 @property(nonatomic, readonly, strong, nullable) NSNumber *delayMillisec;
+// Absent for an unknown origin. Explicit conversion is a distinct NO.
+@property(nonatomic, readonly, strong, nullable) NSNumber *automaticLiveCorrection;
 @end
 
 // Snapshot of one synchronous Client call. A missing field stays nil, even
@@ -178,6 +180,7 @@ typedef NS_CLOSED_ENUM(int32_t, TitiqKeyFamily) {
                       correction:(nullable NSString *)correction
                     privateInput:(nullable NSNumber *)privateInput
                         vertical:(BOOL)vertical
+         immediateLiveConversion:(BOOL)immediateLiveConversion
               suppressSuggestion:(BOOL)suppressSuggestion;
 @end
 

@@ -198,6 +198,8 @@ struct ZenzState {
   }
 };
 ZenzState g_zenz;
+// DirectClient and the host share one scenario in this process.
+int g_correction_polls = 0;
 
 void NoteZenz(const mozc::commands::Output &output, bool callback) {
   if (callback && !output.zenz_live_correction_pending() &&
@@ -261,6 +263,9 @@ ZenzHold g_hold;
 class DirectClient : public mozc::client::Client {
  public:
   explicit DirectClient(std::unique_ptr<mozc::session::Session> s) : session_(std::move(s)) {}
+  // The session already exists in this process. Do not probe a server in
+  // the isolated profile or defer the key waiting for it to start.
+  bool EnsureConnection() override { return true; }
   void set_client_capability(const mozc::commands::Capability &capability) override {
     session_->set_client_capability(capability);
   }
@@ -299,6 +304,9 @@ class DirectClient : public mozc::client::Client {
     c.mutable_input()->set_type(mozc::commands::Input::SEND_COMMAND);
     *c.mutable_input()->mutable_command() = command;
     *c.mutable_input()->mutable_context() = context;
+    if (command.type() == mozc::commands::SessionCommand::APPLY_ZENZ_LIVE_CORRECTION) {
+      ++g_correction_polls;
+    }
     const bool ok = session_->SendCommand(&c);
     *output = c.output();
     if (ok) NoteZenz(*output, command.type() ==
@@ -396,6 +404,8 @@ static HostModel g_host_model;
 - (instancetype)initWithPage:(QAView *)page;
 - (void)keyEnded:(BOOL)handled;
 - (void)leaveField:(BOOL)kept;
+- (void)changePage:(NSString *)text;
+@property(nonatomic, readonly) BOOL pageUntouched;
 - (void)leaveApplication;
 - (void)returnToApplication;
 @end
@@ -552,6 +562,19 @@ static QAHostField *g_host_field;
   }
   text_ = [page_.string copy];
   caret_held_ = NO;
+}
+// A script changes the page without updating the browser's reported
+// selection, mark or text copy (#548). Both writing methods clear kept_mark_.
+- (void)changePage:(NSString *)text {
+  kept_mark_ = page_.markedRange;
+  caret_ = page_.selectedRange;
+  caret_held_ = YES;
+  [page_ unmarkText];
+  page_.string = text;
+  page_.selectedRange = NSMakeRange(text.length, 0);
+}
+- (BOOL)pageUntouched {
+  return kept_mark_.location != NSNotFound && page_.markedRange.location == NSNotFound;
 }
 // Another field of the same page. The page ends the composition itself; the
 // browser drops its mark too, unless `kept`.
@@ -1483,6 +1506,13 @@ void RunChecks(NSDictionary *want, const std::string &label) {
                  RectText(w.frame) + " text=" + RectText(last));
         }
       }
+    } else if (k == "correction_scheduled") {
+      const bool expected = [v boolValue];
+      Expect(g_zenz.pending == expected && g_controller.hasDelayedSessionCommandForTest == expected,
+             at + (expected ? "correction and timer pending" : "no correction or timer"));
+    } else if (k == "page_untouched") {
+      Expect([v isEqual:@YES] && g_host_field.pageUntouched && !Pending() && !g_correction_polls,
+             at + "no write or correction poll", std::to_string(g_correction_polls) + " polls");
     } else if (k == "zenz_reason") {
       const std::string expected = Str(v);
       Expect(!g_zenz.pending && g_zenz.debug == expected, at + "Zenz reason " + expected,
@@ -1789,6 +1819,14 @@ void RunSteps(NSArray *steps) {
           MIN((NSUInteger)[use(@"select") integerValue], caret);
       g_editor.selectedRange = NSMakeRange(caret - length, length);
       SettleKeys();
+    }
+    if (NSString *text = use(@"change_page")) {
+      SettleKeys();
+      if (!g_host_field || !g_editor.markedRange.length || ![text isKindOfClass:NSString.class]) {
+        DefinitionError("change_page needs a host, a mark and a string");
+      } else {
+        [g_host_field changePage:text];
+      }
     }
     if (NSString *how = use(@"next_field")) {
       // To another field of the modelled page. "same": the application says

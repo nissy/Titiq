@@ -147,7 +147,8 @@ extension Executor {
                                                                  yenAsBackslash: settings.yenAsBackslash),
                                          capabilities: core.capabilities, text: text, privateInput: nil)
             return ask(Request(token: request.token, id: RequestID(core.number()), kind: kind,
-                               revision: request.revision, context: context), key)
+                               revision: request.revision, context: context,
+                               immediateLiveConversion: request.immediateLiveConversion), key)
         }
         let plain = RequestContext.Text.normal(preceding: nil, correctionPreceding: nil)
         core.oweReset()

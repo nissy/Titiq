@@ -608,6 +608,17 @@ unreadable value, incomplete output or inconsistent segment length fails the
 run. Session records the cause in `result.json` and `result.log`, and both
 tools keep the raw output in `output.txt` on a failure.
 
+For #548, run the five `chrome548_` cases in
+`tools/titiq_verify/scenarios/editor_chrome435.json` with the staged model.
+`change_page` replaces the page text while preserving the reported selection
+and mark. A host configured with `text` also keeps its text copy.
+`correction_scheduled` checks both the engine and the timer. After a real
+pause, `page_untouched` checks that the stale mark survived without either
+write method, the real mark has ended, and there was no correction poll in
+the scenario. The field case models a new destination behind the same client.
+Use `TITIQ_VERIFY_ZENZ_DELAY_MSEC=100` to put the change before the old
+timer when comparing revisions.
+
 **LiveEditor scenarios** (`scenarios/editor.json`) run in `//mac:live_editor_qa`.
 The [LiveEditor target](../src/mac/BUILD.bazel)（`live_editor_qa_lib`） links the same Swift
 input controller as the product. For example,

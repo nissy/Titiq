@@ -4492,7 +4492,7 @@ void Session::ReleaseUncheckedLiveDisplay(const bool check) {
   LiveText shown = ShownLiveConversionText();
   auto held = std::exchange(held_live_conversion_display_, std::nullopt);
   commands::Command scratch;
-  if (check && MaybeScheduleZenzLiveCorrection(&scratch)) {
+  if (check && held->allow_check && MaybeScheduleZenzLiveCorrection(&scratch)) {
     // As after typing: the display stays while Zenz checks the new text.
     held->since = Clock::GetAbslTime();
     held_live_conversion_display_ = std::move(held);
@@ -4578,7 +4578,10 @@ bool Session::StartLiveConversion(
 
   // Keep the words whose reading still matches and show the rest as kana.
   std::optional<HeldLiveConversionDisplay> held;
-  if (deleting || context_->GetConfig().use_zenz_live_correction()) {
+  const bool allow_check =
+      !command->input().context().immediate_live_conversion();
+  if (deleting ||
+      (allow_check && context_->GetConfig().use_zenz_live_correction())) {
     commands::Command shown;
     PendingLiveConversionPresentation stable;
     const bool kept =
@@ -4641,8 +4644,9 @@ bool Session::StartLiveConversion(
 
   // Deletion holds the display until the next edit. Typing holds it only
   // while a check runs, and starts the check even without a display to hold.
-  if ((deleting || MaybeScheduleZenzLiveCorrection(command)) &&
+  if ((deleting || (allow_check && MaybeScheduleZenzLiveCorrection(command))) &&
       held.has_value()) {
+    held->allow_check = allow_check;
     held->since = Clock::GetAbslTime();
     held_live_conversion_display_ = std::move(held);
     FillLiveDisplay(command->mutable_output());
@@ -5155,6 +5159,7 @@ void Session::PendingZenzLiveCorrection::AttachCallback(
   session_command->set_live_conversion_generation(generation);
   session_command->set_live_conversion_key(key);
   callback->set_delay_millisec(delay_msec);
+  callback->set_automatic_live_correction(!space);
 }
 
 bool Session::IsCurrentZenzLiveCorrectionCallback(

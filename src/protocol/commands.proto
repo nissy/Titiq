@@ -638,6 +638,10 @@ message Context {
   // Only a delegated Backspace can continue a pending partial learning undo.
   optional int32 revision_after_delegation = 1005;
 
+  // For a reading edited by this input, show the ordinary live conversion
+  // without scheduling an automatic rewrite. Explicit conversion is unchanged.
+  optional bool immediate_live_conversion = 1006 [default = false];
+
   // Repeated fields to be used for experimental features.
   repeated string experimental_features = 100;
 }
@@ -1598,6 +1602,10 @@ message Output {
 
     // Callback command should be sent after this delay.
     optional uint32 delay_millisec = 2;
+
+    // For APPLY_ZENZ_LIVE_CORRECTION only. True for automatic live correction,
+    // false for explicit conversion or reconversion. Absence means unknown.
+    optional bool automatic_live_correction = 3;
   }
   optional Callback callback = 18;
 

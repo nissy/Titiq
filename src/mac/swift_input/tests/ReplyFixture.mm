@@ -25,6 +25,7 @@ TitiqKeyReply *TitiqCorrectionReply(NSString *reading) {
   Output output;
   output.set_consumed(true);
   AttachCorrection(output, 7, reading.UTF8String);
+  output.mutable_callback()->set_automatic_live_correction(true);
   return [[TitiqKeyReply alloc] initWithOutput:output sent:YES];
 }
 

@@ -102,6 +102,7 @@ class SwiftMozcBridgeTest : public ::testing::Test {
                                                               correction:nil
                                                             privateInput:nil
                                                                 vertical:NO
+                                                 immediateLiveConversion:NO
                                                       suppressSuggestion:NO];
     [bridge_ key:key test:NO mode:TitiqInputModeHiragana context:context];
     testing::Mock::VerifyAndClearExpectations(mock_);
@@ -221,7 +222,7 @@ TEST_F(SwiftMozcBridgeTest, SuppressionOutlastsRepeatedConfigReads) {
 // What the bridge sends for each of its own values, by the protobuf name
 // (#356): each direction on its own, so a mix-up made the same way both
 // ways cannot pass.
-TitiqKeyContext *EmptyContext(NSNumber *next = nil) {
+TitiqKeyContext *EmptyContext(NSNumber *next = nil, BOOL immediate = NO) {
   return [[TitiqKeyContext alloc] initWithRevision:0
                            revisionAfterDelegation:next
                                             secure:NO
@@ -229,7 +230,19 @@ TitiqKeyContext *EmptyContext(NSNumber *next = nil) {
                                         correction:nil
                                       privateInput:nil
                                           vertical:NO
+                           immediateLiveConversion:immediate
                                 suppressSuggestion:NO];
+}
+
+TEST_F(SwiftMozcBridgeTest, LivePolicyBelongsToOneKey) {
+  TitiqMappedKey *key = [bridge_ mapEvent:AKey() direct:NO];
+  for (bool immediate : {true, false}) {
+    mozc::commands::Context sent;
+    EXPECT_CALL(*mock_, SendKeyWithContext(_, _, NotNull()))
+        .WillOnce(DoAll(SaveArg<1>(&sent), Return(true)));
+    [bridge_ key:key test:NO mode:TitiqInputModeHiragana context:EmptyContext(nil, immediate)];
+    EXPECT_EQ(sent.immediate_live_conversion(), immediate);
+  }
 }
 
 // The timing matrix lives in RecommitTests. Check the real key-code
@@ -270,6 +283,7 @@ TEST_F(SwiftMozcBridgeTest, ReverseConversionDefersOnlyTheRequestedSelection) {
                                                           correction:nil
                                                         privateInput:nil
                                                             vertical:NO
+                                             immediateLiveConversion:NO
                                                   suppressSuggestion:NO];
   SessionCommand command;
   EXPECT_CALL(*mock_, SendCommandWithContext(_, _, NotNull()))
@@ -292,6 +306,7 @@ TEST_F(SwiftMozcBridgeTest, ProtectedActionsDropBothPrefixes) {
                                                           correction:@"前の文"
                                                         privateInput:nil
                                                             vertical:NO
+                                             immediateLiveConversion:NO
                                                   suppressSuggestion:NO];
   for (auto type : {SessionCommand::SELECT_CANDIDATE, SessionCommand::TOGGLE_HIRAGANA_KATAKANA,
                     SessionCommand::COMMIT_RAW_TEXT}) {
