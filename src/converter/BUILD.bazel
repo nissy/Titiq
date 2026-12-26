@@ -591,6 +591,26 @@ mozc_cc_test(
 )
 
 mozc_cc_library(
+    name = "reading_search",
+    srcs = ["reading_search.cc"],
+    hdrs = ["reading_search.h"],
+    visibility = [
+        "//engine:__pkg__",
+        "//session:__pkg__",
+    ],
+    deps = [
+        ":connector",
+        ":immutable_converter_interface",
+        ":segments",
+        "//base:util",
+        "//base/strings:japanese",
+        "//request:options",
+        "@com_google_absl//absl/container:flat_hash_map",
+        "@com_google_absl//absl/strings",
+    ],
+)
+
+mozc_cc_library(
     name = "converter_interface",
     hdrs = ["converter_interface.h"],
     visibility = [
@@ -601,6 +621,7 @@ mozc_cc_library(
         "//session:__pkg__",
     ],
     deps = [
+        ":reading_search",
         ":segments",
         ":surface_prefix_constraint",
         "//request:conversion_request",
@@ -634,6 +655,7 @@ mozc_cc_library(
         ":history_reconstructor",
         ":immutable_converter_interface",
         ":inner_segment",
+        ":reading_search",
         ":reverse_converter",
         ":segments",
         ":surface_prefix_constraint",
@@ -662,6 +684,25 @@ mozc_cc_library(
         "@com_google_absl//absl/strings",
         "@com_google_absl//absl/synchronization",
         "@com_google_absl//absl/types:span",
+    ],
+)
+
+mozc_cc_test(
+    name = "reading_search_test",
+    size = "small",
+    timeout = "moderate",
+    srcs = ["reading_search_test.cc"],
+    deps = [
+        ":converter",
+        ":reading_search",
+        ":segments",
+        "//base/strings:japanese",
+        "//engine",
+        "//engine:engine_factory",
+        "//request:options",
+        "//testing:gunit_main",
+        "//testing:mozctest",
+        "@com_google_absl//absl/strings",
     ],
 )
 

@@ -623,6 +623,13 @@ void CharChunk::AddCompositionInput(CompositionInput* input) {
   AddInput(input->mutable_raw());
 }
 
+void CharChunk::FixPending() {
+  conversion_.append(pending_);
+  pending_.clear();
+  ambiguous_.clear();
+  local_length_cache_ = std::string::npos;
+}
+
 void CharChunk::SetTransliterator(
     const Transliterators::Transliterator transliterator) {
   if (transliterator == Transliterators::LOCAL) {

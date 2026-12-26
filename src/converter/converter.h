@@ -48,6 +48,7 @@
 #include "converter/converter_interface.h"
 #include "converter/history_reconstructor.h"
 #include "converter/immutable_converter_interface.h"
+#include "converter/reading_search.h"
 #include "converter/reverse_converter.h"
 #include "converter/segments.h"
 #include "dictionary/dictionary_interface.h"
@@ -214,6 +215,9 @@ class Converter final : public ConverterInterface {
     DCHECK(modules_);
     return *modules_;
   }
+
+  std::unique_ptr<converter::ReadingSearch> SearchReadings(
+      const ConversionRequest& request, const Segments& shown) const override;
 
   void LookupUserDictionaryPrefixEntries(
       absl::string_view key,

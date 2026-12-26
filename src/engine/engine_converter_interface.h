@@ -44,6 +44,7 @@
 #include "absl/types/span.h"
 #include "composer/composer.h"
 #include "converter/converter_interface.h"
+#include "converter/reading_search.h"
 #include "converter/segments.h"
 #include "engine/retry_segment.h"
 #include "protocol/commands.pb.h"
@@ -327,6 +328,13 @@ class EngineConverterInterface {
   // The conversion for the retry key: each segment with the other words of
   // the same reading. Empty when there is no conversion.
   virtual std::vector<RetrySegment> GetRetrySegments() const { return {}; }
+
+  // The readings the keys may have been meant for, instead of the one of the
+  // conversion on screen. Null without a conversion.
+  virtual std::unique_ptr<converter::ReadingSearch> SearchReadings(
+      const composer::Composer& composer) const {
+    return nullptr;
+  }
 
   // Convert(), with the words chosen and the segments resized in the
   // conversion there is now, with live conversion or without. The words the

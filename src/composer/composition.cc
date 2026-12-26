@@ -243,6 +243,10 @@ size_t Composition::GetTrailingPendingInputLength() const {
   return Util::CharsLen(chunks_.back().pending());
 }
 
+void Composition::FixTrailingPendingInput() {
+  if (!chunks_.empty()) chunks_.back().FixPending();
+}
+
 bool Composition::IsTrailingPendingInputAtCompositionStart() const {
   if (chunks_.size() != 1) {
     return false;

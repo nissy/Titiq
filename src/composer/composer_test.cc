@@ -3671,6 +3671,47 @@ TEST_F(ComposerTest, CreateComposerOperators) {
   EXPECT_EQ(copied.source_text(), moved.source_text());
 }
 
+TEST_F(ComposerTest, FixPendingInputEndsTheSyllable) {
+  ASSERT_TRUE(table_->InitializeWithRequestAndConfig(*request_, *config_));
+  for (const absl::string_view typed : {"nakusitw", "nakusitt", "nakusiky"}) {
+    SCOPED_TRACE(typed);
+    composer_->Reset();
+    composer_->InsertCharacter(std::string(typed));
+    const Composer before = *composer_;
+    composer_->FixPendingInput();
+    // Nothing on screen or in the keys has changed.
+    EXPECT_EQ(composer_->GetStringForPreedit(), before.GetStringForPreedit());
+    EXPECT_EQ(composer_->GetQueryForConversion(),
+              before.GetQueryForConversion());
+    EXPECT_EQ(composer_->GetRawString(), typed);
+    EXPECT_EQ(composer_->GetLength(), before.GetLength());
+    EXPECT_EQ(composer_->GetCursor(), before.GetCursor());
+    EXPECT_EQ(composer_->GetPendingRomanInputLength(), 0);
+
+    Composer next = *composer_;
+    next.InsertCharacter("a");
+    EXPECT_EQ(next.GetStringForPreedit(), before.GetStringForPreedit() + "あ");
+    EXPECT_EQ(next.GetRawString(), absl::StrCat(typed, "a"));
+
+    // Backspace takes one character off, as before.
+    Composer unfixed = before;
+    for (int i = 0; i < 5; ++i) {
+      composer_->Backspace();
+      unfixed.Backspace();
+      EXPECT_EQ(composer_->GetStringForPreedit(),
+                unfixed.GetStringForPreedit());
+      EXPECT_EQ(composer_->GetRawString(), unfixed.GetRawString());
+      EXPECT_EQ(composer_->GetCursor(), unfixed.GetCursor());
+    }
+  }
+  // Without letters left there is nothing to do.
+  composer_->Reset();
+  composer_->InsertCharacter("ka");
+  composer_->FixPendingInput();
+  composer_->InsertCharacter("i");
+  EXPECT_EQ(composer_->GetStringForPreedit(), "かい");
+}
+
 TEST_F(ComposerTest, CreateEmptyComposerData) {
   const ComposerData& data = Composer::EmptyComposerData();
   EXPECT_EQ(data.GetInputMode(), transliteration::HIRAGANA);

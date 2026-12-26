@@ -127,6 +127,11 @@ class CharChunk final {
   bool ShouldCommit() const;
 
   bool ShouldInsertNewChunk(const CompositionInput& input) const;
+
+  // The characters shown for the pending input stay as they are, and the next
+  // input does not combine with them. The raw input does not change.
+  void FixPending();
+
   void AddInput(std::string* input);
   void AddCompositionInput(CompositionInput* input);
 

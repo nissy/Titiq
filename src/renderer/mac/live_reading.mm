@@ -120,7 +120,7 @@ const Segment* ActiveLiveCorrection(const commands::Output& output) {
   const int count = output.preedit().segment_size();
   if (!count || !ShowCorrections(output)) return nullptr;
   const auto& last = output.preedit().segment(count - 1);
-  return IsCorrected(last) ? &last : nullptr;
+  return IsCorrected(last) && !last.shows_corrected_reading() ? &last : nullptr;
 }
 
 LiveReading BuildLiveReading(const commands::Output& output) {
@@ -146,14 +146,19 @@ LiveReading BuildLiveReading(const commands::Output& output) {
   NSUInteger units = 0;
   int index = 0;
   for (const auto& segment : output.preedit().segment()) {
-    const auto& key = segment.key().empty() ? segment.value() : segment.key();
+    const bool corrected_shown = show && segment.shows_corrected_reading() && IsCorrected(segment);
+    const auto& key = corrected_shown         ? segment.corrected_reading()
+                      : segment.key().empty() ? segment.value()
+                                              : segment.key();
     const NSUInteger length = ToNSString(key).length;
     if (units != 0 && length != 0 && index < last) starts.push_back(units);
     units += length;
     ++index;
     if (show && IsCorrected(segment)) {
       NSString* input = ToNSString(key);
-      NSString* corrected = ToNSString(segment.corrected_reading());
+      // What it is compared with: the one of the two readings not shown.
+      NSString* corrected =
+          ToNSString(corrected_shown ? segment.key() : segment.corrected_reading());
       NSRange a = NSMakeRange(0, input.length);
       NSRange b = NSMakeRange(0, corrected.length);
       TrimMatchingEnds(input, corrected, a, b);

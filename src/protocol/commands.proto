@@ -1466,6 +1466,10 @@ message Preedit {
     // |key| remains the user's original reading.
     optional string corrected_reading = 8;
     optional CandidateAttribute reading_correction_type = 9;
+    // The user asked for this correction (the retry key): the reading shown
+    // over the text is |corrected_reading| itself, instead of |key| with a
+    // line that names the correction.
+    optional bool shows_corrected_reading = 10 [default = false];
   }
 
   // The position of the first segment whose annotation is 'HIGHLIGHT'. Not set

@@ -2835,6 +2835,16 @@ std::vector<RetrySegment> EngineConverter::GetRetrySegments() const {
   return result;
 }
 
+std::unique_ptr<converter::ReadingSearch> EngineConverter::SearchReadings(
+    const composer::Composer& composer) const {
+  if (!CheckState(CONVERSION)) return nullptr;
+  return converter_->SearchReadings(
+      MakeConversionRequest(composer, commands::Context(),
+                            conversion_preferences_,
+                            /*without_side_effects=*/true),
+      segments_);
+}
+
 bool EngineConverter::ConvertKeepingEdits(
     const composer::Composer& composer, const commands::Context& context,
     const ConversionPreferences& preferences, const bool keep_retried) {

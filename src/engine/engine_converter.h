@@ -44,6 +44,7 @@
 #include "absl/types/span.h"
 #include "converter/candidate.h"
 #include "converter/converter_interface.h"
+#include "converter/reading_search.h"
 #include "converter/segments.h"
 #include "engine/candidate_list.h"
 #include "engine/engine_converter_interface.h"
@@ -137,6 +138,8 @@ class EngineConverter : public EngineConverterInterface {
     return live_conversion_ && !live_edits_.empty();
   }
   std::vector<RetrySegment> GetRetrySegments() const override;
+  std::unique_ptr<converter::ReadingSearch> SearchReadings(
+      const composer::Composer& composer) const override;
   bool ConvertKeepingEdits(const composer::Composer& composer,
                            const commands::Context& context,
                            const ConversionPreferences& preferences,

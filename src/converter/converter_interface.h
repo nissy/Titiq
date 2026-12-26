@@ -32,11 +32,13 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
+#include "converter/reading_search.h"
 #include "converter/segments.h"
 #include "converter/surface_prefix_constraint.h"
 #include "request/conversion_request.h"
@@ -234,6 +236,15 @@ class ConverterInterface {
 
   // Syncs user-modified context.
   virtual void CommitContext(const ConversionRequest& request) const = 0;
+
+  // A search for what the user meant by the keys of `request`, of which
+  // `shown` is the conversion on screen. Null where there is nothing to
+  // search. The converter must outlive it.
+  [[nodiscard]] virtual std::unique_ptr<converter::ReadingSearch>
+  SearchReadings(const ConversionRequest& request,
+                 const Segments& shown) const {
+    return nullptr;
+  }
 
  protected:
   ConverterInterface() = default;
