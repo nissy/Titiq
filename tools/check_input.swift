@@ -87,7 +87,7 @@ func violation(_ name: String, at token: TokenSyntax) -> String? {
 }
 
 // One call to Mozc, in the product's host, and one caller of the host's
-// converter call: the executor's call (#316).
+// converter call: the executor's ask (#316).
 func converterViolation(_ name: String, at token: TokenSyntax) -> String? {
     guard let reference = token.parent?.as(DeclReferenceExprSyntax.self) else { return nil }
     let scope = Scope(token)
@@ -96,8 +96,8 @@ func converterViolation(_ name: String, at token: TokenSyntax) -> String? {
               seen.insert(name).inserted else { return "send to Mozc only from InputDriver.convert" }
     }
     if name == "convert" {
-        guard scope.owner == "Executor", scope.function?.name.text == "call",
-              seen.insert(name).inserted else { return "convert only from Executor.call" }
+        guard scope.owner == "Executor", scope.function?.name.text == "ask",
+              seen.insert(name).inserted else { return "convert only from Executor.ask" }
     }
     return nil
 }

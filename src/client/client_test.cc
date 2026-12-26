@@ -356,10 +356,13 @@ TEST_F(ClientTest, ConverterProbeUsesOnlyTheRemainingStartupTime) {
   factory.call_time = absl::Milliseconds(31);
   EXPECT_FALSE(client_->PingServerUntil(factory.clock->GetAbslTime() +
                                         absl::Milliseconds(100)));
+  // Divided no further: a look has its whole length.
+  EXPECT_TRUE(client_->PingServerFor(absl::Milliseconds(200)));
+  EXPECT_EQ(factory.timeouts.back(), absl::Milliseconds(200));
   client_->set_timeout(absl::Seconds(5));
   EXPECT_TRUE(client_->PingServer());  // Other probes retain their timeout.
   client_->SetIPCClientFactory(client_factory_.get());
-  ASSERT_EQ(factory.timeouts.size(), 3);
+  ASSERT_EQ(factory.timeouts.size(), 4);
 #ifdef __APPLE__
   EXPECT_EQ(factory.timeouts[0], absl::Milliseconds(10));
 #else

@@ -9,6 +9,7 @@
 // checks as anywhere, but with nothing asked of the converter.
 extension Core {
     func route(_ frame: InputContext) -> Step {
+        if holdsUnsent, unsent?.meetsKey == true { return routeUnsent(frame) }
         if settingsUnread { return routeUnread(frame) }
         return owesReset ? payReset(frame) : routeTrigger(frame)
     }
@@ -45,14 +46,36 @@ extension Core {
         return write(.commit(mark.text), frame, then: frame.goesOnAfterMark ? .restart : .reset)
     }
 
+    // A key failed on its way, whatever the reason: the word it was typed over
+    // ends once, as it is shown. The session may still have it, unless the
+    // failure says that it was given up (restoreFailed): that is dropped
+    // before anything else is sent (#478). A mark that holds a committed part
+    // keeps the key instead (delegate).
+    func endUnsent(_ frame: InputContext) -> Step? {
+        guard case .key = frame.trigger, phase.mark != nil, heldMark == nil, !facts.restoring,
+              facts.typingTarget == nil
+        else { return nil }
+        oweReset()
+        return restoreFailed(frame)
+    }
+
+    // The same for one that was cancelled before it was sent.
+    func endCancelled(_ call: Exchange) -> Step? {
+        if case .retryCharacter = call.next { oweReset() }
+        guard case .key = call.request.kind else { return nil }
+        return endUnsent(call.context)
+    }
+
     // Nothing proved that the mark can be finished: it stays recorded, and
     // Titiq writes no text for it.
     func unsettled(_ old: Mark, _ frame: InputContext, then next: FollowUp) -> Step {
         if facts.restoring {
+            // Under protection no key is stopped (#401).
+            if frame.key != nil, facts.privacy == .protected { return delegate(frame) }
             if old.anchored { return discardSession(frame) }
             return interruptRecovery(frame)
         }
-        if settingsUnread { return unsettledUnread(old, frame) }
+        if mayHaveEnded(old) { return unsettledUnread(old, frame) }
         if stopsKey(for: old, frame) { return finish(frame) }
         // Do not let the native Return replace an unreadable mark
         // when the same key has already failed its original proof.
@@ -65,15 +88,19 @@ extension Core {
     // without one.
     func routeUnread(_ frame: InputContext) -> Step {
         guard frame.key != nil else { return finish(frame) }
-        guard var mark = phase.mark else { return delegate(frame) }
-        mark.anchored = true
+        guard var mark = phase.mark else {
+            // Executor holds the letter, or answers that nothing was sent.
+            return frame.key?.isLetter == true && showsUnsent ? send(.key, frame) : delegate(frame)
+        }
+        mark.anchorUnsent()
         recover(mark)
         return discardSession(frame, then: .resume)
     }
 
     // What the field shows leaves nothing to end there. Nil goes on.
     func leaveUnread(_ reported: ObservedRange, _ frame: InputContext) -> Step? {
-        guard settingsUnread, frame.key != nil, let mark = phase.mark, !EditProof.noMark(reported) else { return nil }
+        guard settingsUnread, !holdsUnsent, frame.key != nil, let mark = phase.mark, !EditProof.noMark(reported)
+        else { return nil }
         // As in Office, or where the report is hidden: whether the word is
         // still marked cannot be told.
         guard capabilities.contains(.selectedRange), case .value(let shown) = reported else {
@@ -85,10 +112,16 @@ extension Core {
         // had finished the word.
         if mark.absence == .lost { return release(mark, frame) }
         // The user put the caret elsewhere: that is where the key works.
-        if caret.isInside(shown) || mark.range.map(caret.isInside) == true { return nil }
+        // Chrome reports a new word at an old place, but shows the caret.
+        if caret.isInside(shown) || mark.range.map(caret.isInside) ?? mark.holds(caret) == true { return nil }
         markLeft(mark)
         return discardSession(frame, then: .route)
     }
+
+    // The user left the field with this mark, or clicked: the application may
+    // have finished the word, and nothing is known of it since. A word typed
+    // here since then only waits for the converter.
+    func mayHaveEnded(_ mark: Mark) -> Bool { settingsUnread && mark.anchoring == .doubted }
 
     func unsettledUnread(_ mark: Mark, _ frame: InputContext) -> Step {
         stopsKey(for: mark, frame) ? finish(frame) : delegate(frame)
@@ -110,8 +143,10 @@ extension Core {
     // The converter still has what an unread field ended, and would go on
     // from it: that is dropped before anything else is asked.
     func payReset(_ frame: InputContext) -> Step {
+        // An application that asks for the word gets it as it is shown.
+        if case .submit = frame.trigger, phase.mark != nil { return restoreFailed(frame) }
         if var mark = phase.mark {
-            mark.anchored = true
+            mark.anchorUnsent()
             recover(mark)
         }
         return discardSession(frame, then: frame.key == nil ? .route : .resume)
@@ -136,4 +171,19 @@ extension InputContext {
 
 private extension DocumentRange {
     func isInside(_ other: DocumentRange) -> Bool { location >= other.location && end <= other.end }
+}
+
+extension Core {
+    // What the mode is without a word.
+    var restingMode: InputMode { returnMode ?? mode }
+
+    // A word that ended without the converter leaves the mode as the converter
+    // would: a temporary one goes back by itself, as there. Half-width Latin
+    // is for a word, and without one it is direct input, which is owed.
+    func endWordMode() {
+        guard active, phase.isIdle else { return }
+        if restingMode == .halfASCII { return switchUnasked(to: .direct) }
+        guard restingMode != mode else { return }
+        (mode, returnMode) = (restingMode, nil)
+    }
 }

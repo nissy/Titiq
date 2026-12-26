@@ -306,6 +306,10 @@ setting off even with a custom Bazel configuration. Build, notarization
 and stapling check both CPU slices of the packaged input executable
 for the trace file name, independently of the package name.
 
+Add `--secure-probe` after `build --vm-trace` only to measure what a field
+states about protection (#285, the `secure.probe` lines). Chrome crashes at a
+password field when it is asked this, so the ordinary trace build does not ask.
+
 Omitting the final argument preserves the original `trace` check. The
 argument controls recording in the guest. It cannot change the controller
 in the package. Keep the build flags and package digest with each result.

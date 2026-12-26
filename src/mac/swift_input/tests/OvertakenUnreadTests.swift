@@ -32,7 +32,7 @@ struct OvertakenUnreadTests {
     // Once the write began, the mark is not known to be gone when the key
     // outside is answered: that key is dropped, never typed over the word.
     // Inside insertText this field takes no key over its mark.
-    @Test(arguments: [KeyKind.character, .return, .delete, .eisu], Moment.allCases)
+    @Test(arguments: [KeyKind.character, .return, .delete], Moment.allCases)
     func theWordStays(inner: KeyKind, moment: Moment) throws {
         for (live, outer) in [(false, KeyKind.character), (true, .character), (false, .delete), (true, .delete)] {
             let field = try returned(live: live)
@@ -57,6 +57,21 @@ struct OvertakenUnreadTests {
             #expect(try field.press(.character, character: "c") == .passThrough)
             #expect(field.doc.text == text + "c" && field.doc.mark == nil && field.rig.core.phase.mark == nil,
                     "\(live) \(outer): \(field.doc.text)")
+        }
+    }
+
+    // Eisu only switches: it neither overtakes the key outside nor is dropped.
+    @Test(arguments: Moment.allCases, [false, true])
+    func eisuInsideOnlySwitches(moment: Moment, live: Bool) throws {
+        for outer in [KeyKind.character, .delete] {
+            let field = try returned(live: live)
+            var answer: Disposition?
+            hook(moment, field.rig) { _ in answer = try field.press(.eisu) }
+            #expect(try field.press(outer) == .passThrough)
+            #expect(answer == .consumed && [.direct, .halfASCII].contains(field.rig.core.mode))
+            #expect(field.doc.text == (outer == .character ? "xきょうa" : "xきょ"), "\(field.doc.text)")
+            #expect(field.doc.mark == nil && field.rig.core.phase.mark == nil)
+            #expect(field.rig.display.modes == [field.rig.core.mode])
         }
     }
 

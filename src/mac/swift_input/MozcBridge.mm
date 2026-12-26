@@ -11,10 +11,13 @@
 #include <optional>
 #include <string>
 
+#include "absl/time/time.h"
 #include "client/client.h"
 #include "client/client_interface.h"
-#include "mac/swift_input/BridgeNames.h"
+#include "client/start_record.h"
+#include "client/wait_limits.h"
 #import "mac/KeyCodeMap.h"
+#include "mac/swift_input/BridgeNames.h"
 #include "protocol/candidate_window.pb.h"
 #include "protocol/commands.pb.h"
 #include "protocol/config.pb.h"
@@ -41,6 +44,18 @@ NSString *DecodeText(const std::string &text) {
   return [[NSString alloc] initWithBytes:text.data()
                                  length:text.size()
                                encoding:NSUTF8StringEncoding];
+}
+
+NSString *WordEnds(const mozc::config::Config &config) {
+  using mozc::config::Config;
+  NSMutableString *ends = [NSMutableString string];
+  if (!config.use_auto_conversion()) return ends;
+  const uint32_t keys = config.auto_conversion_key();
+  if (keys & Config::AUTO_CONVERSION_KUTEN) [ends appendString:@".。．"];
+  if (keys & Config::AUTO_CONVERSION_TOUTEN) [ends appendString:@",、，"];
+  if (keys & Config::AUTO_CONVERSION_QUESTION_MARK) [ends appendString:@"?？"];
+  if (keys & Config::AUTO_CONVERSION_EXCLAMATION_MARK) [ends appendString:@"!！"];
+  return ends;
 }
 
 // Preserve the renderer's native page data, including row annotations,
@@ -284,9 +299,16 @@ std::optional<TitiqTool> Tool(Output::ToolMode mode) {
 }
 
 - (instancetype)initWithKey:(const KeyEvent &)key family:(TitiqKeyFamily)family {
+  return [self initWithKey:key kana:nil family:family];
+}
+
+- (instancetype)initWithKey:(const KeyEvent &)key
+                       kana:(NSString *)kana
+                     family:(TitiqKeyFamily)family {
   self = [super init];
   if (!self) return nil;
   key_ = key;
+  _kana = [kana copy];
   _family = family;
   return self;
 }
@@ -343,8 +365,66 @@ std::optional<TitiqTool> Tool(Output::ToolMode mode) {
   self = [super init];
   if (!self) return nil;
   client_ = mozc::client::ClientFactory::NewClient();
+  _wordEnds = @"";
+  if (client_) client_->SetProtectionProbe([] { return IsSecureEventInputEnabled() != 0; });
   keyCodeMap_ = [[KeyCodeMap alloc] init];
   return self;
+}
+
++ (uint64_t)limit:(TitiqLimit)limit {
+  const auto time = [limit] {
+    switch (limit) {
+      case TitiqLimitKey:
+        return mozc::client::kKeyWait;
+      case TitiqLimitBrief:
+        return mozc::client::kBriefWait;
+      case TitiqLimitEvent:
+        return mozc::client::kEventWait;
+      case TitiqLimitWrite:
+        return mozc::client::kWriteStart;
+      case TitiqLimitMarkedWrite:
+        return mozc::client::kMarkedWriteStart;
+      case TitiqLimitStart:
+        return mozc::client::kStartWait;
+      case TitiqLimitHold:
+        return mozc::client::kHoldInterval;
+    }
+  };
+  return absl::ToInt64Nanoseconds(time());
+}
+
++ (uint64_t)converterTime {
+  return absl::ToInt64Nanoseconds(mozc::client::ConverterTime::Now() - absl::UnixEpoch());
+}
+
+- (void)allow:(TitiqPatience)answer
+         until:(uint64_t)deadline
+      cutShort:(BOOL)cutShort
+          full:(BOOL)full
+         typed:(BOOL)typed
+    newSession:(BOOL)newSession
+      replaces:(BOOL)replaces {
+  using mozc::client::Patience;
+  if (!client_) return;
+  Patience patience;
+  switch (answer) {
+    case TitiqPatienceWait:
+      patience.answer = Patience::kWait;
+      break;
+    case TitiqPatienceAsk:
+      patience.answer = Patience::kAsk;
+      break;
+    case TitiqPatienceLeave:
+      patience.answer = Patience::kLeave;
+      break;
+  }
+  patience.deadline = absl::UnixEpoch() + absl::Nanoseconds(deadline);
+  patience.cut_short = cutShort;
+  patience.full = full;
+  patience.typed = typed;
+  patience.new_session = newSession;
+  patience.replaces = replaces;
+  client_->SetPatience(patience);
 }
 
 - (BOOL)prepare {
@@ -356,6 +436,18 @@ std::optional<TitiqTool> Tool(Output::ToolMode mode) {
   return YES;
 }
 
+- (BOOL)connect {
+  return client_ && client_->EnsureConnection();
+}
+
+- (BOOL)mayAnswerLater {
+  return client_ && client_->MayAnswerLater();
+}
+
+- (void)heldEditShown {
+  if (client_) client_->HeldEditShown();
+}
+
 - (BOOL)configureDeletion:(BOOL)deletion suppressLive:(BOOL)suppress
                      bind:(BOOL (NS_NOESCAPE ^)(BOOL japaneseLayout))bind {
   using mozc::commands::Capability;
@@ -363,8 +455,10 @@ std::optional<TitiqTool> Tool(Output::ToolMode mode) {
   // Binding can reenter IMK and install a newer configuration. Publish
   // nothing until the caller confirms it still owns the same operation.
   Config config;
-  const bool loaded = client_ && client_->GetConfig(&config);
-  if (!bind(loaded && config.use_japanese_layout()) || !loaded) return NO;
+  const bool loaded = client_ && (client_->GetConfig(&config) ||
+                                  (client_->EnsureConnection() && client_->GetConfig(&config)));
+  if (bind && !bind(loaded && config.use_japanese_layout())) return NO;
+  if (!loaded) return NO;
 
   Capability capability;
   capability.set_text_deletion(deletion ? Capability::DELETE_PRECEDING_TEXT
@@ -374,6 +468,9 @@ std::optional<TitiqTool> Tool(Output::ToolMode mode) {
   keyCodeMap_.inputMode = config.preedit_method() == Config::KANA ? KANA : ASCII;
   _liveConversion = config.use_live_conversion() && !suppress;
   _correctionContext = config.use_zenz_live_correction();
+  _japaneseLayout = config.use_japanese_layout();
+  _kanaInput = config.preedit_method() == Config::KANA;
+  _wordEnds = WordEnds(config);
   _yenAsBackslash = config.yen_sign_character() == Config::BACKSLASH;
   _reconversionLength = mozc::session::GetZenzPrecedingTextRequestLength(
       config, Context::NORMAL, /*may_snapshot_client_context=*/true);
@@ -403,7 +500,29 @@ std::optional<TitiqTool> Tool(Output::ToolMode mode) {
       return nil;
     }
   }
-  return [[TitiqMappedKey alloc] initWithKey:key family:family];
+  return [[TitiqMappedKey alloc] initWithKey:key kana:[self kanaFor:event key:key] family:family];
+}
+
+- (NSString *)kanaFor:(NSEvent *)event key:(const KeyEvent &)key {
+  if (event.type != NSEventTypeKeyDown || key.has_special_key()) return nil;
+  if (key.has_key_string()) return @(key.key_string().c_str());
+  const auto method = keyCodeMap_.inputMode;
+  KeyEvent kana;
+  keyCodeMap_.inputMode = KANA;
+  const bool mapped = [keyCodeMap_ getMozcKeyCodeFromKeyEvent:event toMozcKeyEvent:&kana];
+  keyCodeMap_.inputMode = method;
+  return mapped && kana.has_key_string() ? @(kana.key_string().c_str()) : nil;
+}
+
+- (TitiqMappedKey *)remap:(TitiqMappedKey *)mapped {
+  KeyEvent key = [mapped nativeKey];
+  if (!mapped.kana) return mapped;
+  if (_kanaInput) {
+    key.set_key_string(mapped.kana.UTF8String);
+  } else {
+    key.clear_key_string();
+  }
+  return [[TitiqMappedKey alloc] initWithKey:key kana:mapped.kana family:mapped.family];
 }
 
 // All SDK observations precede this last check. A change in either direction
@@ -458,6 +577,9 @@ std::optional<TitiqTool> Tool(Output::ToolMode mode) {
       if (mode == TitiqInputModeDirect) return nil;
       command.set_type(SessionCommand::SWITCH_COMPOSITION_MODE);
       command.set_composition_mode(titiq::names::CompositionMode(mode));
+      break;
+    case TitiqActionStayOff:
+      command.set_type(SessionCommand::TURN_OFF_IME);
       break;
     case TitiqActionCommitRaw: command.set_type(SessionCommand::COMMIT_RAW_TEXT); break;
     case TitiqActionToggleKana: command.set_type(SessionCommand::TOGGLE_HIRAGANA_KATAKANA); break;

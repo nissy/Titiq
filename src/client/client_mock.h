@@ -30,8 +30,11 @@
 #ifndef MOZC_CLIENT_CLIENT_MOCK_H_
 #define MOZC_CLIENT_CLIENT_MOCK_H_
 
+#include <functional>
 #include <memory>
+#include <optional>
 #include <string>
+#include <utility>
 
 #include "absl/strings/string_view.h"
 #include "absl/time/time.h"
@@ -46,6 +49,17 @@ namespace client {
 
 class ClientMock : public client::ClientInterface {
  public:
+  void SetProtectionProbe(std::function<bool()> probe) override {
+    protection_probe = std::move(probe);
+  }
+  std::function<bool()> protection_probe;
+  void SetPatience(const Patience& next) override { patience = next; }
+  bool MayAnswerLater() const override { return may_answer_later; }
+  void HeldEditShown() override { ++held_edits_shown; }
+  bool may_answer_later = false;
+  int held_edits_shown = 0;
+  std::optional<Patience> patience;
+
   MOCK_METHOD(void, SetIPCClientFactory,
               (IPCClientFactoryInterface * client_factory), (override));
   MOCK_METHOD(void, SetServerLauncher,
@@ -82,6 +96,7 @@ class ClientMock : public client::ClientInterface {
   MOCK_METHOD(void, Reset, (), (override));
   MOCK_METHOD(bool, PingServer, (), (const, override));
   MOCK_METHOD(bool, PingServerUntil, (absl::Time), (const, override));
+  MOCK_METHOD(bool, PingServerFor, (absl::Duration), (const, override));
   MOCK_METHOD(bool, NoOperation, (), (override));
   MOCK_METHOD(void, EnableCascadingWindow, (bool enable), (override));
   MOCK_METHOD(void, set_timeout, (absl::Duration timeout), (override));

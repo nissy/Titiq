@@ -19,7 +19,7 @@ struct FieldModelTests {
         #expect(doc.underline == range(0, 1) && doc.selectedRange() == range(1, 0))
         try doc.replace("きょう", cursor: 3..<3)
         #expect(doc.underline == range(0, 3) && doc.selectedRange() == range(4, 0))
-        #expect(doc.length == 0 && !doc.readable)
+        #expect(doc.length == 0 && doc.reportedText == "x")
         try doc.replace("今日", cursor: nil)
         #expect(doc.text == "x今日" && doc.underline == .unavailable)
     }

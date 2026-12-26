@@ -87,11 +87,11 @@ extension Core {
         }
         mark.silentField = prior.mark?.silentField ?? (facts.documentLength == 0)
         if let old = prior.mark, old.version.edit == id {
-            mark.wordStart = old.wordStart == .written ? .unseen : old.wordStart
+            (mark.drift, mark.wordStart) = (old.drift, old.wordStart == .written ? .unseen : old.wordStart)
             mark.metProtection = mark.metProtection || old.metProtection
         }
         if facts.privacy == .protected { mark.allowUnplaced() }
-        return mark
+        return offerUnsent(mark)
     }
 
     func beginSplit(_ first: String, _ rest: String, _ selection: MarkedRange,

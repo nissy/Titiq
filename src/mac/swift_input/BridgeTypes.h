@@ -165,6 +165,8 @@ typedef NS_CLOSED_ENUM(int32_t, TitiqKeyFamily) {
 @interface TitiqMappedKey : NSObject
 - (instancetype)init NS_UNAVAILABLE;
 @property(nonatomic, readonly) TitiqKeyFamily family;
+// The Kana this key types with Kana input, or nil.
+@property(nonatomic, readonly, nullable) NSString *kana;
 @end
 
 @interface TitiqKeyContext : NSObject
@@ -180,8 +182,14 @@ typedef NS_CLOSED_ENUM(int32_t, TitiqKeyFamily) {
 @end
 
 typedef NS_CLOSED_ENUM(int32_t, TitiqAction) {
-  TitiqActionTurnOn, TitiqActionTurnOff, TitiqActionMode, TitiqActionSubmit, TitiqActionReset,
-  TitiqActionCommitRaw, TitiqActionToggleKana,
+  TitiqActionTurnOn,
+  TitiqActionTurnOff,
+  TitiqActionMode,
+  TitiqActionStayOff,
+  TitiqActionSubmit,
+  TitiqActionReset,
+  TitiqActionCommitRaw,
+  TitiqActionToggleKana,
 };
 
 typedef NS_CLOSED_ENUM(int32_t, TitiqRowAction) {
@@ -201,18 +209,65 @@ typedef NS_CLOSED_ENUM(int32_t, TitiqRowAction) {
 @property(nonatomic, readonly, copy) NSString *value;
 @end
 
+// client::Patience::Answer.
+typedef NS_CLOSED_ENUM(int32_t, TitiqPatience) {
+  TitiqPatienceWait,
+  TitiqPatienceAsk,
+  TitiqPatienceLeave,
+};
+
+// The times of client/wait_limits.h.
+typedef NS_CLOSED_ENUM(int32_t, TitiqLimit) {
+  TitiqLimitKey,
+  TitiqLimitBrief,
+  TitiqLimitEvent,
+  TitiqLimitWrite,
+  TitiqLimitMarkedWrite,
+  TitiqLimitStart,
+  TitiqLimitHold,
+};
+
 // One instance per IMK controller. nil means no Client call was made.
 @interface TitiqMozcBridge : NSObject
 @property(nonatomic, readonly) BOOL liveConversion;
 @property(nonatomic, readonly) BOOL correctionContext;
 @property(nonatomic, readonly) BOOL yenAsBackslash;
+@property(nonatomic, readonly) BOOL kanaInput;
+// The punctuation that starts a conversion by itself, or "".
+@property(nonatomic, readonly) NSString *wordEnds;
 @property(nonatomic, readonly) uint32_t reconversionLength;
+@property(nonatomic, readonly) BOOL japaneseLayout;
+// In nanoseconds.
++ (uint64_t)limit:(TitiqLimit)limit NS_SWIFT_NAME(limit(_:));
+// The clock of those deadlines, in nanoseconds: it runs only while a converter
+// is started, waited for or asked.
++ (uint64_t)converterTime NS_SWIFT_NAME(converterTime());
+// Holds for every call below, until the next one.
+- (void)allow:(TitiqPatience)answer
+         until:(uint64_t)deadline
+      cutShort:(BOOL)cutShort
+          full:(BOOL)full
+         typed:(BOOL)typed
+    newSession:(BOOL)newSession
+      replaces:(BOOL)replaces
+    NS_SWIFT_NAME(allow(_:until:cutShort:full:typed:newSession:replaces:));
 - (BOOL)prepare NS_SWIFT_NAME(prepare());
-- (BOOL)configureDeletion:(BOOL)deletion suppressLive:(BOOL)suppress
-                     bind:(BOOL (NS_NOESCAPE ^)(BOOL japaneseLayout))bind
+// Whether the converter can be called now, as far as is known without asking
+// one that answered last.
+- (BOOL)connect NS_SWIFT_NAME(connect());
+// Whether one that does not answer may still do so.
+- (BOOL)mayAnswerLater NS_SWIFT_NAME(mayAnswerLater());
+// What was typed meanwhile is shown converted.
+- (void)heldEditShown NS_SWIFT_NAME(heldEditShown());
+// Without `bind` only the settings are read, and the field is not touched.
+- (BOOL)configureDeletion:(BOOL)deletion
+             suppressLive:(BOOL)suppress
+                     bind:(nullable BOOL(NS_NOESCAPE ^)(BOOL japaneseLayout))bind
     NS_SWIFT_NAME(configure(deletion:suppressLive:bind:));
 - (nullable TitiqMappedKey *)mapEvent:(NSEvent *)event direct:(BOOL)direct
     NS_SWIFT_NAME(map(_:direct:));
+// The same key as the settings read since map it.
+- (TitiqMappedKey *)remap:(TitiqMappedKey *)key NS_SWIFT_NAME(remap(_:));
 - (nullable TitiqKeyReply *)key:(TitiqMappedKey *)key test:(BOOL)test mode:(TitiqInputMode)mode
                         context:(TitiqKeyContext *)context NS_SWIFT_NAME(key(_:test:mode:context:));
 - (nullable TitiqKeyReply *)action:(TitiqAction)action mode:(TitiqInputMode)mode

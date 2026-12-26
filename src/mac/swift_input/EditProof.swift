@@ -91,7 +91,7 @@ extension HostAdapter {
         var span = report
         if case .selection(let target) = plan.target { span = .value(target) }
         func matchesText() -> Bool {
-            let read = readText(client, range: held.range, text: held.text, knownLength: held.knownLength,
+            let read = readMark(client, range: held.range, text: held.text, knownLength: held.knownLength,
                                 stable: stable)
             return read.string.map { $0.utf16.elementsEqual(held.text.utf16) }
                 ?? (held.withheld && read == .unreadable && stable())

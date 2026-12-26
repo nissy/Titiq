@@ -27,9 +27,12 @@
 // (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <functional>
+#include <optional>
 #include <string>
 
 #include "absl/functional/function_ref.h"
@@ -46,6 +49,8 @@
 #include "base/vlog.h"
 #include "client/client.h"
 #include "client/client_interface.h"
+#include "client/start_record.h"
+#include "client/wait_limits.h"
 #include "ipc/ipc.h"
 #include "ipc/named_event.h"
 
@@ -59,6 +64,9 @@ namespace mozc {
 namespace client {
 namespace {
 constexpr char kServerName[] = "session";
+#if defined(__APPLE__)
+constexpr char kLaunchdJob[] = "Converter";
+#endif  // defined(__APPLE__)
 
 // Wait at most kServerWaitTimeout msec until server gets ready
 constexpr absl::Duration kServerWaitTimeout = absl::Seconds(20);
@@ -209,6 +217,69 @@ bool ServerLauncher::StartServer(ClientInterface *client) {
   LOG(ERROR) << kProductNameInEnglish << " cannot be launched";
 
   return false;
+}
+
+ConverterSeen ServerLauncher::LookAtConverter() {
+  ConverterSeen seen;
+#if defined(__APPLE__)
+  const auto job = MacUtil::FindLaunchdJob(kLaunchdJob);
+  if (job.status == MacUtil::LaunchdJob::kNotRunning) {
+    seen.state = ConverterSeen::kNotRunning;
+  }
+  if (job.status != MacUtil::LaunchdJob::kRunning) return seen;
+  seen.state = ConverterSeen::kRunning;
+  seen.pid = static_cast<uint32_t>(job.pid);
+  // The record may be from an earlier process.
+  const auto info = IPCClient::ReadServerInfo(kServerName);
+  seen.announced = info && info->process_id == seen.pid;
+  seen.other_protocol =
+      seen.announced && info->protocol_version != IPC_PROTOCOL_VERSION;
+#endif  // defined(__APPLE__)
+  return seen;
+}
+
+std::optional<uint32_t> ServerLauncher::RequestStart() {
+#if defined(__APPLE__)
+  const auto start = MacUtil::RequestLaunchdService(kLaunchdJob);
+  if (start.status != MacUtil::LaunchdStart::kFailed) {
+    return static_cast<uint32_t>(start.pid);
+  }
+#endif  // defined(__APPLE__)
+  LOG(ERROR) << "Can't start process";
+  return std::nullopt;
+}
+
+ConverterWait ServerLauncher::WaitUntilReady(
+    const ClientInterface& client, uint32_t pid, absl::Duration limit,
+    const std::function<bool()>& is_protected) {
+  const absl::Time deadline = UptimeNow() + limit;
+  // A probe and a pause together stay below one look at protection.
+  const absl::Duration kSlice = kLookInterval / 2;
+  // Before the first look, so that no notification falls in between.
+  NamedEventListener listener(kServerName);
+  while (true) {
+    const absl::Duration left = std::min(deadline - UptimeNow(), kSlice);
+    if (left < absl::Milliseconds(1)) return {ConverterWait::kTimeout};
+    if (client.PingServerFor(left)) {
+      return {ConverterWait::kReady, pid != 0 ? pid : LookAtConverter().pid};
+    }
+    if (is_protected()) return {ConverterWait::kProtected};
+    const ConverterSeen seen = LookAtConverter();
+    if (seen.state == ConverterSeen::kRunning) pid = seen.pid;
+    if (seen.state == ConverterSeen::kNotRunning && pid != 0) {
+      return {ConverterWait::kEnded};
+    }
+    // Leave time for another probe even when the event is unavailable.
+    const absl::Duration pause = std::min((deadline - UptimeNow()) / 2, kSlice);
+    if (pause < absl::Milliseconds(1)) return {ConverterWait::kTimeout};
+    if (!listener.IsAvailable()) {
+      absl::SleepFor(pause);
+    } else if (pid == 0) {
+      listener.Wait(pause);
+    } else {
+      listener.WaitEventOrProcess(pause, pid);
+    }
+  }
 }
 
 bool ServerLauncher::ForceTerminateServer(const absl::string_view name) {

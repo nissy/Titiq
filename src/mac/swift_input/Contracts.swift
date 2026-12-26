@@ -41,6 +41,7 @@ enum IDDomain {
     enum Write {}
     enum CandidateList {}
     enum Reservation {}
+    enum Hold {}
 }
 
 typealias ControllerID = Serial<IDDomain.Controller>
@@ -53,6 +54,7 @@ typealias RequestID = Serial<IDDomain.Request>
 typealias WriteOrdinal = Serial<IDDomain.Write>
 typealias ListID = Serial<IDDomain.CandidateList>
 typealias ReservationID = Serial<IDDomain.Reservation>
+typealias HoldID = Serial<IDDomain.Hold>
 
 struct Owner: Hashable, Sendable {
     let controller: ControllerID

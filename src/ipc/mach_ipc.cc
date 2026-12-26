@@ -32,11 +32,14 @@
 
 #include <mach/mach.h>
 #include <servers/bootstrap.h>
+#include <time.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <map>
 
 #include "absl/base/no_destructor.h"
+#include "absl/functional/function_ref.h"
 #include "absl/log/log.h"
 #include "absl/strings/string_view.h"
 #include "absl/time/time.h"
@@ -228,6 +231,23 @@ void IPCClient::Init(absl::string_view name,
 
 bool IPCClient::Call(absl::string_view request, std::string* response,
                      absl::Duration timeout) {
+  return Exchange(request, response, [timeout] { return timeout; });
+}
+
+bool IPCClient::CallWithin(absl::string_view request, std::string* response,
+                           absl::Duration budget) {
+  // This clock stands still while the system sleeps, as the server does.
+  const auto uptime = [] {
+    return absl::Nanoseconds(clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
+  };
+  const absl::Duration deadline = uptime() + budget;
+  return Exchange(request, response, [&] {
+    return std::max(deadline - uptime(), absl::ZeroDuration());
+  });
+}
+
+bool IPCClient::Exchange(absl::string_view request, std::string* response,
+                         absl::FunctionRef<absl::Duration()> timeout) {
   last_ipc_error_ = IPC_NO_ERROR;
   MachPortManagerInterface* manager = mach_port_manager_;
   if (manager == nullptr) {
@@ -281,7 +301,7 @@ bool IPCClient::Call(absl::string_view request, std::string* response,
                 send_header->msgh_size,             // send size
                 0,               // receive size is 0 because sending
                 MACH_PORT_NULL,  // receive port
-                absl::ToInt64Milliseconds(timeout),  // timeout in msec
+                absl::ToInt64Milliseconds(timeout()),  // timeout in msec
                 MACH_PORT_NULL);  // notoicication port in case of error
   if (kr == MACH_SEND_TIMED_OUT) {
     LOG(ERROR) << "sending message timeout";
@@ -308,9 +328,9 @@ bool IPCClient::Call(absl::string_view request, std::string* response,
     kr = mach_msg(receive_header,
                   MACH_RCV_MSG | MACH_RCV_TIMEOUT,  // receive with timeout
                   0,  // send size is 0 because receiving
-                  receive_header->msgh_size,     // receive size
-                  client_port,                   // receive port
-                  ToInt64Milliseconds(timeout),  // timeout in msec
+                  receive_header->msgh_size,       // receive size
+                  client_port,                     // receive port
+                  ToInt64Milliseconds(timeout()),  // timeout in msec
                   MACH_PORT_NULL);  // notification port in case of error
     if (kr == MACH_RCV_TIMED_OUT) {
       LOG(ERROR) << "receiving message timeout";

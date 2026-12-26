@@ -15,7 +15,16 @@ struct Mark {
     let protection: Protection
     let selection: MarkedRange
     let styling: MarkStyle
-    var anchored: Bool
+    // Why it is read again, where it was written, before it ends. The
+    // converter has nothing of it, which says nothing of what the field shows;
+    // or the application may have changed it.
+    enum Anchoring { case none, unsent, doubted }
+    private(set) var anchoring: Anchoring
+    var anchored: Bool {
+        get { anchoring != .none }
+        set { anchoring = newValue ? .doubted : .none }
+    }
+    mutating func anchorUnsent() { if anchoring == .none { anchoring = .unsent } }
     var undo: UndoEvidence?
     // Where the field reported this mark as its text was last read and found
     // to be ours. Some fields (TextEdit after an undo) report another start
@@ -41,11 +50,21 @@ struct Mark {
     var absence: Absence?
     // The field answers the document length 0: what it reports of the place
     // of this mark may be a copy. wordStart: where its caret said last that
-    // the word begins, before any click; written: nothing but its first write
-    // has been made.
+    // the word begins, before any click, and how far past it the application
+    // may have moved the word since; written: nothing but its first write has
+    // been made.
     var silentField = false
-    enum WordStart: Equatable { case written, unseen, seen(Int) }
+    enum WordStart: Equatable { case written, unseen, seen(Int, moved: Int = 0) }
     var wordStart = WordStart.written
+    // It shows letters the converter has not had (Unsent.swift).
+    var unsent: HoldID?
+    // How far the caret was last seen from where the mark as it was reported has
+    // it. Chrome reports the mark from a copy of the caret, but the caret itself.
+    // Nil: a key may have been typed there since.
+    var drift: Int? = 0
+    // So many keys the application may have typed over it, and still report
+    // it, or before it (KeyTime).
+    var overtyped = 0
     // A click, or a write not confirmed: the selection may be the user's own.
     var questioned = false
 
@@ -57,9 +76,16 @@ struct Mark {
         self.protection = protection
         self.selection = selection
         self.styling = styling
-        self.anchored = anchored
+        anchoring = anchored ? .doubted : .none
         self.undo = undo
         metProtection = protection == .protected
+    }
+
+    // Measured only with the caret at the end.
+    func drift(_ report: ObservedRange, _ caret: DocumentRange) -> Int? {
+        guard case .value(let shown) = report, shown.length == text.utf16.count,
+              selection.length == 0, selection.location == shown.length, caret.length == 0 else { return nil }
+        return caret.location - shown.location - selection.location
     }
 
     var range: DocumentRange? { place.range }

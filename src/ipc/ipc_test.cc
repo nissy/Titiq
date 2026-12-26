@@ -158,5 +158,52 @@ TEST_F(IPCTest, IPCTest) {
   con.Wait();
 }
 
+#ifdef __APPLE__
+// A message that is not an answer lets the client receive once more. Only
+// CallWithin counts what the first receive already took.
+TEST_F(IPCTest, CallWithinSharesOneBudget) {
+  TestMachPortManager manager;
+  mach_port_t server;
+  ASSERT_TRUE(manager.GetMachPort(kServerAddress, &server));
+  Thread stray([server] {
+    struct {
+      mach_msg_header_t header;
+      char body[256];
+    } request = {};
+    // One stray message for each of the two calls.
+    for (int i = 0; i < 2; ++i) {
+      if (mach_msg(&request.header, MACH_RCV_MSG, 0, sizeof(request), server,
+                   MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL) != MACH_MSG_SUCCESS) {
+        return;
+      }
+      absl::SleepFor(absl::Milliseconds(300));
+      mach_msg_header_t answer = {};
+      answer.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_MOVE_SEND, 0);
+      answer.msgh_size = sizeof(answer);
+      answer.msgh_remote_port = request.header.msgh_remote_port;
+      answer.msgh_id = IPC_PROTOCOL_VERSION + 1;
+      mach_msg(&answer, MACH_SEND_MSG, sizeof(answer), 0, MACH_PORT_NULL,
+               MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
+    }
+  });
+  const auto elapsed = [&](bool within) {
+    IPCClient client(kServerAddress, "");
+    client.SetMachPortManager(&manager);
+    std::string response;
+    const absl::Time start = absl::Now();
+    const absl::Duration limit = absl::Milliseconds(500);
+    EXPECT_FALSE(within ? client.CallWithin("request", &response, limit)
+                        : client.Call("request", &response, limit));
+    EXPECT_EQ(client.GetLastIPCError(), IPC_TIMEOUT_ERROR);
+    return absl::Now() - start;
+  };
+  EXPECT_GE(elapsed(false), absl::Milliseconds(780));
+  const absl::Duration within = elapsed(true);
+  EXPECT_GE(within, absl::Milliseconds(480));
+  EXPECT_LT(within, absl::Milliseconds(780));
+  stray.Join();
+}
+#endif  // __APPLE__
+
 }  // namespace
 }  // namespace mozc

@@ -28,6 +28,11 @@ struct FakeSession {
         self.mode = mode
     }
 
+    // A new session, or a key that brings its mode along.
+    mutating func begin(_ mode: InputMode) {
+        (self.mode, comeback) = (mode, nil)
+    }
+
     mutating func clearLog() {
         requests.removeAll()
     }

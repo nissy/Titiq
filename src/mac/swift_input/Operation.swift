@@ -14,6 +14,9 @@ enum FollowUp {
     case finish, route, retryCharacter, afterMode, delegateInitial, delegateRemainder
     // restart: the session is reset, and then the unsent key resumes.
     case present, schedule, resume, reset, restart
+    // retryAfterReset: the character of a request that failed is sent again,
+    // only to a session that no longer has the word it ended.
+    case retryAfterReset
     case applyReply, launchTool, callback, prepare, observeFreshKey
 }
 

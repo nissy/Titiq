@@ -110,12 +110,13 @@ extension Core {
         if hasRemainder { return resumeRemainder(frame, reported) }
 
         facts.report = reported
+        if let mark = doubted(by: frame) { return interruptContinuation(mark, frame) }
         if let step = routeSight(reported, frame) ?? leaveUnread(reported, frame) { return step }
         guard let mark = phase.mark else { return routeAfterObservation(reported, frame) }
         if case .recovering = phase {
             guard active, facts.splitPath != .blocked,
                   mark.canResume(reported, selection: facts.selection) || isLast(mark, frame)
-            else { return settingsUnread ? unsettledUnread(mark, frame) : finish(frame) }
+            else { return mayHaveEnded(mark) ? unsettledUnread(mark, frame) : finish(frame) }
             return finishInterruptedMark(mark, frame, report: reported, then: next)
         }
         return continueMark(mark, reported, frame)
@@ -150,6 +151,7 @@ extension Core {
                 guard facts.privacy == .normal, let range = mark.range else { return finish(frame) }
                 return check(mark.proof(range, facts.protection), .redraw, frame)
             }
+            if let caret = facts.selection { changeMark { $0.drift = $0.drift(reported, caret) } }
             guard acceptsContinuation(mark, reported) else { return interruptContinuation(mark, frame) }
             return route(frame)
         }
@@ -298,7 +300,7 @@ extension Core {
         if facts.splitPath == .blocked { return interruptRecovery(frame) }
         facts.restoring = true
         recover(mark)
-        return finishInterruptedMark(mark, frame)
+        return finishInterruptedMark(mark, frame, report: facts.report ?? .unavailable)
     }
 
     private func finishInterruptedMark(_ mark: Mark, _ frame: InputContext, report: ObservedRange = .unavailable,
@@ -307,14 +309,14 @@ extension Core {
                                   interrupted: !facts.restoring,
                                   typing: !settingsUnread && !facts.restoring && mode != .direct && frame.isTyping,
                                   replacing: endsUnplaced(mark, frame), last: isLast(mark, frame),
-                                  initialReport: report, namedOnly: settingsUnread)
+                                  initialReport: report, namedOnly: mayHaveEnded(mark))
         return awaitHost(frame, then: next) { (.recovery, .recover(frame.token, query)) }
     }
 
     func recovered(_ result: RecoveryResult, _ frame: InputContext, then next: FollowUp) -> Step {
         guard case .recovering(let old) = phase else { return finish(frame) }
         switch result {
-        case .interrupted: return settingsUnread ? unsettledUnread(old, frame) : interruptRecovery(frame)
+        case .interrupted: return mayHaveEnded(old) ? unsettledUnread(old, frame) : interruptRecovery(frame)
         case .unresolved: return unsettled(old, frame, then: next)
         case .released: return release(old, frame)
         case .ended(let report):
@@ -363,7 +365,12 @@ extension Core {
 
     private func unfinished(_ proof: RecoveryWrite, _ outcome: WriteOutcome, _ frame: InputContext) -> Step {
         if let step = leaveAttempted(outcome, frame) { return step }
-        if outcome == .targetChanged || facts.restoring { return interruptRecovery(frame) }
+        if outcome == .targetChanged || facts.restoring {
+            // Under protection no key is held (#401).
+            let passes = facts.restoring && outcome == .notAttempted && frame.key != nil
+                && facts.privacy == .protected
+            return passes ? delegate(frame) : interruptRecovery(frame)
+        }
         // Nor may the key replace the mark when the field or only its
         // protection changed after the mark was checked (#258). A field
         // that takes no named place refuses each time: no key is held.

@@ -33,6 +33,7 @@
 #define MOZC_CLIENT_CLIENT_H_
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -86,6 +87,12 @@ class ServerLauncher : public ServerLauncherInterface {
 
   void OnFatal(ServerLauncherInterface::ServerErrorType type) override;
 
+  ConverterSeen LookAtConverter() override;
+  std::optional<uint32_t> RequestStart() override;
+  ConverterWait WaitUntilReady(
+      const ClientInterface& client, uint32_t pid, absl::Duration limit,
+      const std::function<bool()>& is_protected) override;
+
   // return server program
   std::string server_program() const override;
 
@@ -109,6 +116,13 @@ class Client : public ClientInterface {
   ~Client() override;
 
   void NotifyInputOwnerChanged() override;
+
+  void SetProtectionProbe(std::function<bool()> probe) override {
+    protection_probe_ = std::move(probe);
+  }
+  void SetPatience(const Patience& patience) override { patience_ = patience; }
+  bool MayAnswerLater() const override;
+  void HeldEditShown() override;
 
   // Initializes `request_` with the flag.
   // This function should be called before EnsureSession.
@@ -168,6 +182,7 @@ class Client : public ClientInterface {
   bool NoOperation() override;
   bool PingServer() const override;
   bool PingServerUntil(absl::Time deadline) const override;
+  bool PingServerFor(absl::Duration limit) const override;
 
   void Reset() override;
 
@@ -222,9 +237,39 @@ class Client : public ClientInterface {
   ClearResult Clear(commands::Input::CommandType type);
   bool CallCommand(commands::Input::CommandType type);
 
+  // Asks the converter for nothing but an answer. |call| sends the request.
+  bool Ping(absl::FunctionRef<bool(IPCClientInterface&, absl::string_view)>
+                call) const;
+
   // This method automatically re-launch mozc_server and
   // re-issue session id if it is not available.
   bool EnsureCallCommand(commands::Input* input, commands::Output* output);
+
+  // The same as above for a client with a Patience. A failure can leave the
+  // edit as it is, and only a wrong version or answer is permanent.
+  bool ConnectWithin();
+  enum class Failed { kConnecting, kRestoring, kWithheld, kDiffers, kSending };
+  bool FailWithin(const commands::Input& input, Failed failed,
+                  commands::Output* output);
+  bool IsModeSwitch(const commands::Input& input) const;
+
+  // The steps of EnsureCallCommand. |failed| tells how far it came.
+  bool PrepareSession(Failed* failed);
+  bool PrepareFirst(Failed* failed);
+  // Protection began after the request was made. False: it must not be sent.
+  bool ProtectMidway(commands::Input* input, bool cut_history_link);
+  bool SendPrepared(commands::Input* input, bool declaration,
+                    commands::Output* output);
+
+  // The one exchange of Call, and what its end says about the server.
+  bool Exchange(IPCClientInterface& client, const std::string& request);
+  // Within the time that is left.
+  bool SendWithin(IPCClientInterface& client, const std::string& request);
+  bool AcceptReset(commands::Output* output);
+  // Tells the user once that the converter cannot be reached.
+  void ReportFailure();
+
+  bool IsProtected() const { return protection_probe_ && protection_probe_(); }
 
   // The most primitive Call method
   // This method won't change the server_status_ even
@@ -239,7 +284,8 @@ class Client : public ClientInterface {
                            commands::Output* output);
 
   // Keep request contents in memory only, to recover after a server restart.
-  bool PlaybackHistory();
+  // |withheld| tells that the field was protected before all of it was sent.
+  bool PlaybackHistory(bool* withheld);
   void DiscardSession();
   bool RestoreFailed(commands::Output* output);
   void PushHistory(const commands::Input& input,
@@ -247,6 +293,10 @@ class Client : public ClientInterface {
   // Ends the replay of an edit that Undo restored as Undo left it.
   void AddUndoneEditToHistory(const commands::Output& undone);
   void ResetHistory();
+
+  // Ends the running server. |answers| tells whether it can still be asked to.
+  bool EndOldServer(bool answers);
+  bool EndOldWithin(bool answers);
 
   // Execute |input| and check the version by seeing the
   // initial response. If a new version is available, automatically
@@ -298,6 +348,10 @@ class Client : public ClientInterface {
   // any temporary mode that belongs to the in-progress composition.
   commands::CompositionMode mode_after_composition_;
   commands::Capability client_capability_;
+  std::function<bool()> protection_probe_;
+  std::optional<Patience> patience_;
+  // The last call had no time left, so nothing was sent.
+  bool out_of_time_ = false;
 };
 
 class ClientFactory {

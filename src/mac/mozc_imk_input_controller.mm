@@ -905,6 +905,11 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
 }
 - (void)setMozcClient:(std::unique_ptr<mozc::client::ClientInterface>)newMozcClient {
   mozcClient_ = std::move(newMozcClient);
+  if (!mozcClient_) return;
+  // The controller owns the client, so the client never outlives it.
+  __unsafe_unretained MozcImkInputController *controller = self;
+  mozcClient_->SetProtectionProbe(
+      [controller] { return static_cast<bool>([controller isSecureEventInputEnabledForContext]); });
 }
 - (mozc::renderer::RendererInterface *)renderer {
   return mozcRenderer_.get();
@@ -952,7 +957,7 @@ bool FillPrecedingContext(mozc::commands::Context *context, id<IMKTextInput> cli
   // server == nil test environment.
   if (server != nil) {
     mozcRenderer_ = mozc::renderer::RendererClient::Create();
-    mozcClient_ = mozc::client::ClientFactory::NewClient();
+    [self setMozcClient:mozc::client::ClientFactory::NewClient()];
   }
   // We don't check the return value of NSBundle because it fails during tests.
   [[NSBundle mainBundle] loadNibNamed:@"Config" owner:self topLevelObjects:nil];

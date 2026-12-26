@@ -33,11 +33,14 @@
 #define MOZC_CLIENT_CLIENT_INTERFACE_H_
 
 #include <cstdint>
+#include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 
 #include "absl/strings/string_view.h"
 #include "absl/time/time.h"
+#include "client/wait_limits.h"
 #include "ipc/ipc.h"
 #include "protocol/commands.pb.h"
 #include "protocol/config.pb.h"
@@ -46,6 +49,52 @@ namespace mozc {
 
 namespace client {
 class ClientInterface;
+
+// How long a request may wait for a converter that is not running or does not
+// answer (#478). Whoever sends the request decides; the client never infers it.
+struct Patience {
+  enum Answer {
+    kWait,   // Request a start, and wait for it.
+    kAsk,    // Request a start, and go on without it.
+    kLeave,  // Send only if the converter runs.
+  };
+  Answer answer = kLeave;
+  // For all that belongs to one event: the start, restoring the edit, and
+  // every send. By ConverterTime in start_record.h: the time the application
+  // takes in between is not the converter's.
+  absl::Time deadline = absl::InfinitePast();
+  // Whether what the event interrupted left it less than its own time. That it
+  // ran out then says nothing about the converter.
+  bool cut_short = false;
+  // Whether the event may take as long as a key (kKeyWait). One that ran out
+  // of less says little about the converter.
+  bool full = false;
+  // A key the user typed, not one that stands for a command.
+  bool typed = false;
+  // Whether a lost session may be made again for this.
+  bool new_session = true;
+  // Whether a converter of an old version may be ended for this. The event
+  // does not wait for the next one.
+  bool replaces = true;
+  // What all events together wait for one start.
+  absl::Duration start_wait = kKeyWait;
+};
+
+// What the system says about the converter, without starting it.
+struct ConverterSeen {
+  enum State { kUnknown, kNotRunning, kRunning };
+  State state = kUnknown;
+  uint32_t pid = 0;
+  // This process wrote its record, so it will soon answer.
+  bool announced = false;
+  bool other_protocol = false;
+};
+
+struct ConverterWait {
+  enum End { kReady, kEnded, kTimeout, kProtected };
+  End end = kTimeout;
+  uint32_t pid = 0;
+};
 
 class ServerLauncherInterface {
  public:
@@ -60,6 +109,17 @@ class ServerLauncherInterface {
   virtual ~ServerLauncherInterface() = default;
 
   virtual bool StartServer(ClientInterface* client) = 0;
+
+  // The three steps of a start for a client with a Patience.
+  virtual ConverterSeen LookAtConverter() { return {}; }
+  // The process ID, or 0 while there is none yet. Nothing if it was refused.
+  virtual std::optional<uint32_t> RequestStart() { return std::nullopt; }
+  // Asks |is_protected| at least once a second, and then waits no longer.
+  virtual ConverterWait WaitUntilReady(
+      const ClientInterface& client, uint32_t pid, absl::Duration limit,
+      const std::function<bool()>& is_protected) {
+    return {};
+  }
 
   // terminate the server.
   // You should not call this method unless protocol version mismatch happens.
@@ -85,6 +145,23 @@ class ClientInterface {
 
   // An identified new input owner is not an ordinary composition reset.
   virtual void NotifyInputOwnerChanged() {}
+
+  // Tells whether the input is protected (a password) now. The client asks
+  // when a request arrives and again right before each send: starting the
+  // converter in between can take seconds. Without a probe it never asks.
+  virtual void SetProtectionProbe(std::function<bool()> probe) {}
+
+  // Applies to everything from now on, until the next call. A client that was
+  // never told keeps waiting as it always did.
+  virtual void SetPatience(const Patience& patience) {}
+
+  // Whether a converter that is not there now may still come: its start, or
+  // its answer, is only late and has not failed.
+  virtual bool MayAnswerLater() const { return false; }
+
+  // Letters that were held for the converter are shown converted. Only this,
+  // and not each answer on the way, ends a row of failures (#478).
+  virtual void HeldEditShown() {}
 
   // NOTE: Client class does NOT take the ownership of client_factory
   virtual void SetIPCClientFactory(
@@ -195,6 +272,8 @@ class ClientInterface {
 
   // Limit a startup probe to the time left for the entire launch.
   virtual bool PingServerUntil(absl::Time deadline) const = 0;
+  // The same, where the whole of |limit| is for this one question.
+  virtual bool PingServerFor(absl::Duration limit) const = 0;
 
   // This method is similar to PingServer(), but the internal
   // state may change. In almost all cases, you don't need to

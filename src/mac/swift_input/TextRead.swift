@@ -20,6 +20,34 @@ enum TextRead: Equatable {
 }
 
 extension HostAdapter {
+    // The one way to read a mark. Chrome answers from a copy of its text that
+    // has no mark in it, and the length 0: what it answers there stands after
+    // the mark. In such a field only text that is ours says anything, and
+    // another is no answer (#478).
+    static func readMark(_ client: AnyObject, range: DocumentRange, text: String, knownLength: Int? = nil,
+                         stable: () -> Bool) -> TextRead {
+        let read = readText(client, range: range, text: text, knownLength: knownLength, stable: stable)
+        guard let actual = read.string, !actual.utf16.elementsEqual(text.utf16), stable() else { return read }
+        let silent = hidesLength(client)
+        return stable() && !silent ? read : .unreadable
+    }
+
+    // The field answers the length 0 while it shows a mark: it does not speak
+    // of its whole text, and the places it reports may be copies too.
+    static func hidesLength(_ client: AnyObject) -> Bool { TitiqDocumentLength(client) == 0 }
+
+    // Whether the write that ends a mark names its place. Where the length is
+    // hidden the place may be a copy, and naming it would take the text next to
+    // the mark. One the application may have ended is named all the same: over
+    // the word it finished, or else that would stand twice. A doubt alone does
+    // not name a word written once: until then Chrome reports its caret from
+    // the old copy too, and nothing tells that the place is another's.
+    static func names(_ query: RecoveryQuery, _ client: AnyObject) -> Bool {
+        let mark = query.mark
+        return query.namedOnly || mark.left || (mark.anchoring == .doubted && mark.wordStart != .written)
+            || !hidesLength(client)
+    }
+
     // Known read limits are useful when an Undo restores a longer reading
     // than the committed spelling. Check stability after *every* host call.
     static func readText(_ client: AnyObject, range: DocumentRange, text: String? = nil,

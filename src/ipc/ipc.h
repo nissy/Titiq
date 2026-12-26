@@ -36,6 +36,7 @@
 #include <optional>
 #include <string>
 
+#include "absl/functional/function_ref.h"
 #include "absl/strings/string_view.h"
 #include "absl/synchronization/notification.h"
 #include "absl/time/time.h"
@@ -84,6 +85,11 @@ class IPCClientInterface {
   virtual bool Connected() const = 0;
   virtual bool Call(absl::string_view request, std::string* response,
                     absl::Duration timeout) = 0;
+  // Gives |budget| to the whole exchange, not to each step of it.
+  virtual bool CallWithin(absl::string_view request, std::string* response,
+                          absl::Duration budget) {
+    return Call(request, response, budget);
+  }
 
   virtual uint32_t GetServerProtocolVersion() const = 0;
   virtual absl::string_view GetServerProductVersion() const = 0;
@@ -152,6 +158,10 @@ class IPCClient : public IPCClientInterface {
   // cannot call the Call() function more than once.
   bool Call(absl::string_view request, std::string* response,
             absl::Duration timeout) override;
+#ifdef __APPLE__
+  bool CallWithin(absl::string_view request, std::string* response,
+                  absl::Duration budget) override;
+#endif  // __APPLE__
 
   IPCErrorType GetLastIPCError() const override { return last_ipc_error_; }
 
@@ -179,6 +189,9 @@ class IPCClient : public IPCClientInterface {
 
 #if defined(__APPLE__)
   static constexpr int kReceiveAttempts = 2;
+  // |timeout| is asked before each send and each receive.
+  bool Exchange(absl::string_view request, std::string* response,
+                absl::FunctionRef<absl::Duration()> timeout);
   std::string name_;
   MachPortManagerInterface* mach_port_manager_;
 #else  // __APPLE__

@@ -5,7 +5,8 @@ import Carbon
 import TitiqBridge
 
 // #285 measurement of what a field states about protection, for the
-// disposable VM only. Kept: which fixed combinations of case names were seen,
+// disposable VM only, and only in a trace build made with --secure-probe:
+// Chrome crashes when it is asked at a password field (#478). Kept: which fixed combinations of case names were seen,
 // never how often, so nothing tells how many keys were typed while protected.
 // Nothing about the text, the time, the process or the application is kept.
 // The client is asked only on activation, on a mode request and when a key

@@ -59,6 +59,7 @@
 #include "base/vlog.h"
 #include "client/character_renderability.h"
 #include "client/client_interface.h"
+#include "client/start_record.h"
 #include "config/config_handler.h"
 #include "ipc/ipc.h"
 #include "protocol/commands.pb.h"
@@ -121,6 +122,41 @@ bool IsPrivate(const commands::Input& input) {
          input.command().type() == commands::SessionCommand::SUBMIT;
 }
 
+// Protection began after |input| was written as ordinary input. Returns false
+// if it must not be sent: a reconversion carries the selected text, and the
+// read-only probe asks for text. A reset carries no text at all.
+bool ProtectInput(commands::Input* input) {
+  if (input->type() == commands::Input::TEST_SEND_KEY ||
+      input->command().type() == commands::SessionCommand::CONVERT_REVERSE) {
+    return false;
+  }
+  if (input->command().type() != commands::SessionCommand::RESET_CONTEXT) {
+    commands::Context* context = input->mutable_context();
+    context->clear_preceding_text();
+    context->clear_zenz_preceding_text();
+    context->set_input_field_type(commands::Context::PASSWORD);
+  }
+  return true;
+}
+
+// What a replay sends once the field is protected. Returns false for what was
+// typed before that: only the mode goes out, without the text around it.
+bool ProtectReplay(commands::Input* input) {
+  if (IsPrivate(*input)) return true;
+  if (input->command().type() !=
+      commands::SessionCommand::SWITCH_COMPOSITION_MODE) {
+    return false;
+  }
+  const commands::Context& context = input->context();
+  if (!context.preceding_text().empty()) {
+    input->mutable_context()->clear_preceding_text();
+  }
+  if (!context.zenz_preceding_text().empty()) {
+    input->mutable_context()->clear_zenz_preceding_text();
+  }
+  return true;
+}
+
 // The replay buffer can contain keystrokes, surrounding text and settings.
 // Keep the diagnostic writer independent of the actual requests and responses.
 void RecordSessionRetry(commands::Input::CommandType type,
@@ -159,6 +195,7 @@ Client::Client()
 }
 
 Client::~Client() {
+  patience_.reset();
   set_timeout(kDeleteSessionOnDestructorTimeout);
   DeleteSession();
 }
@@ -191,6 +228,7 @@ void Client::InitRequestForSvsJapanese(bool use_svs) {
 }
 
 bool Client::EnsureConnection() {
+  if (patience_) return ConnectWithin();
   switch (server_status_) {
     case SERVER_OK:
     case SERVER_INVALID_SESSION:
@@ -241,6 +279,59 @@ bool Client::EnsureConnection() {
   return true;
 }
 
+bool Client::ConnectWithin() {
+  switch (server_status_) {
+    case SERVER_FATAL:
+      return false;
+    case SERVER_BROKEN_MESSAGE:
+    case SERVER_VERSION_MISMATCH:
+      if (StartRecord::Get().TakePermanentReport()) {
+        OnFatal(server_status_ == SERVER_BROKEN_MESSAGE
+                    ? ServerLauncherInterface::SERVER_BROKEN_MESSAGE
+                    : ServerLauncherInterface::SERVER_VERSION_MISMATCH);
+      }
+      server_status_ = SERVER_FATAL;
+      return false;
+    case SERVER_OK:
+    case SERVER_INVALID_SESSION:
+      if (!StartRecord::Get().MustLook(*patience_)) return true;
+      break;
+    case SERVER_UNKNOWN:
+    case SERVER_SHUTDOWN:
+    case SERVER_TIMEOUT:
+      break;
+  }
+  if (server_launcher_ == nullptr) return false;
+  const std::function<bool()> is_protected = [this] { return IsProtected(); };
+  const bool connected = StartRecord::Get().Connect(
+      {*server_launcher_, *this, *patience_, is_protected});
+  if (!connected) {
+    ReportFailure();
+    return false;
+  }
+  if (server_status_ != SERVER_OK) server_status_ = SERVER_INVALID_SESSION;
+  return true;
+}
+
+bool Client::MayAnswerLater() const {
+  // A status past this one is permanent.
+  return server_launcher_ != nullptr && server_status_ <= SERVER_TIMEOUT &&
+         StartRecord::Get().MayComeLater();
+}
+
+void Client::HeldEditShown() { StartRecord::Get().AnsweredKey(); }
+
+void Client::ReportFailure() {
+  if (patience_->answer != Patience::kWait || !patience_->typed ||
+      IsProtected()) {
+    return;
+  }
+  StartRecord& record = StartRecord::Get();
+  if (!record.TakeReport()) return;
+  OnFatal(record.IsStuck() ? ServerLauncherInterface::SERVER_TIMEOUT
+                           : ServerLauncherInterface::SERVER_FATAL);
+}
+
 bool Client::EnsureSession() {
   if (!EnsureConnection()) {
     return false;
@@ -251,10 +342,17 @@ bool Client::EnsureSession() {
   }
   DCHECK_EQ(server_status_, SERVER_INVALID_SESSION);
 
+  if (patience_ && !patience_->new_session) {
+    return false;
+  }
+
   if (!CreateSession()) {
     LOG(ERROR) << "CreateSession failed";
     // call EnsureConnection to display error message
-    EnsureConnection();
+    if (!patience_ || server_status_ == SERVER_VERSION_MISMATCH ||
+        server_status_ == SERVER_BROKEN_MESSAGE) {
+      EnsureConnection();
+    }
     return false;
   }
 
@@ -276,7 +374,7 @@ bool Client::EnsureSession() {
   return true;
 }
 
-bool Client::PlaybackHistory() {
+bool Client::PlaybackHistory(bool* withheld) {
   if (history_inputs_.size() >= kMaxPlayBackSize) {
     return false;
   }
@@ -285,6 +383,12 @@ bool Client::PlaybackHistory() {
   MOZC_VLOG(1) << "Playback history: size=" << history_inputs_.size();
   for (size_t i = 0; i < history_inputs_.size(); ++i) {
     auto& input = history_inputs_[i];
+    // Protection can begin while the converter starts, or between two of these.
+    if (IsProtected() && !ProtectReplay(&input)) {
+      *withheld = expected_preedit_.segment_size() != 0;
+      if (*withheld) return false;
+      continue;
+    }
     input.set_id(id_);
     if (!CallAndCheckVersion(input, &output) || output.id() != id_ ||
         output.error_code() != commands::Output::SESSION_SUCCESS ||
@@ -324,6 +428,59 @@ bool Client::RestoreFailed(commands::Output* output) {
   output->set_error_code(marked ? commands::Output::RESTORE_FAILED
                                 : commands::Output::SESSION_FAILURE);
   return false;
+}
+
+bool Client::FailWithin(const commands::Input& input, Failed failed,
+                        commands::Output* output) {
+  if (server_status_ != SERVER_OK) ReportFailure();
+  // The server answered, and what it has is not this edit.
+  if (failed == Failed::kDiffers || server_status_ == SERVER_FATAL) {
+    return RestoreFailed(output);
+  }
+  const bool answered = server_status_ == SERVER_OK && !out_of_time_ &&
+                        failed == Failed::kSending;
+  // Half of an edit was restored. The next request starts again.
+  if (failed == Failed::kRestoring && server_status_ == SERVER_OK) {
+    server_status_ = SERVER_INVALID_SESSION;
+  }
+  if (input.command().type() == commands::SessionCommand::RESET_CONTEXT &&
+      !answered) {
+    // There is nothing to reset in a session that will not be used again.
+    if (server_status_ == SERVER_OK) server_status_ = SERVER_INVALID_SESSION;
+    return AcceptReset(output);
+  }
+  if (patience_->answer == Patience::kLeave) {
+    // The server reads what arrived in order. A switch that it reads late
+    // still leaves the session as the next switch or key expects it.
+    if (failed == Failed::kSending && server_status_ == SERVER_TIMEOUT &&
+        IsModeSwitch(input)) {
+      server_status_ = SERVER_OK;
+    }
+    output->Clear();
+    output->set_error_code(commands::Output::SESSION_FAILURE);
+    return false;
+  }
+  if (!answered && server_status_ == SERVER_OK) {
+    server_status_ = SERVER_INVALID_SESSION;
+  }
+  return RestoreFailed(output);
+}
+
+bool Client::IsModeSwitch(const commands::Input& input) const {
+  using C = commands::SessionCommand;
+  if (input.command().type() == C::SWITCH_COMPOSITION_MODE) return true;
+  // With an edit, these two also commit it.
+  return expected_preedit_.segment_size() == 0 &&
+         (input.command().type() == C::TURN_OFF_IME ||
+          input.key().special_key() == commands::KeyEvent::ON ||
+          input.key().special_key() == commands::KeyEvent::OFF);
+}
+
+bool Client::AcceptReset(commands::Output* output) {
+  output->Clear();
+  output->set_id(id_);
+  output->set_error_code(commands::Output::SESSION_SUCCESS);
+  return true;
 }
 
 void Client::PushHistory(const commands::Input &input,
@@ -511,8 +668,73 @@ bool Client::CheckVersionOrRestartServer() {
   return true;
 }
 
+// A new session must reproduce the edit before processing the next key,
+// whether we reconnected here or lost the old session on the first send.
+bool Client::PrepareSession(Failed* failed) {
+  *failed = Failed::kConnecting;
+  if (server_status_ == SERVER_OK) return !patience_ || EnsureConnection();
+  if (!EnsureSession()) return false;
+  *failed = Failed::kRestoring;
+  bool withheld = false;
+  if (PlaybackHistory(&withheld)) return true;
+  if (withheld) {
+    // What was restored so far is not the edit.
+    server_status_ = SERVER_INVALID_SESSION;
+    *failed = Failed::kWithheld;
+    return false;
+  }
+  if (server_status_ == SERVER_OK && !out_of_time_) {
+    *failed = Failed::kDiffers;
+  }
+  return false;
+}
+
+bool Client::PrepareFirst(Failed* failed) {
+  if (PrepareSession(failed)) return true;
+  // The server can end while it is being prepared, not only after that.
+  return patience_ && *failed == Failed::kConnecting && !out_of_time_ &&
+         server_status_ == SERVER_SHUTDOWN && PrepareSession(failed);
+}
+
+bool Client::ProtectMidway(commands::Input* input, bool cut_history_link) {
+  if (!ProtectInput(input)) return false;
+  if (cut_history_link && input->has_context()) {
+    commands::BreakPrivateHistoryLink(*input->mutable_context());
+  }
+  return true;
+}
+
+bool Client::SendPrepared(commands::Input* input, bool declaration,
+                          commands::Output* output) {
+  // A commit has no replay input. Supply the actual host restriction even
+  // in that case; never infer one from a private server response.
+  if (restore_host_privacy_ && host_private_input_ &&
+      (!declaration || !input->context().has_is_private_input()) &&
+      input->type() != commands::Input::TEST_SEND_KEY) {
+    input->mutable_context()->set_is_private_input(true);
+  }
+  InitInput(input);
+  if (!CallAndCheckVersion(*input, output)) {
+    return false;
+  }
+  if (output->id() != id_) {
+    server_status_ = SERVER_INVALID_SESSION;
+    return false;
+  }
+  if (output->error_code() != commands::Output::SESSION_SUCCESS) return false;
+  if (patience_ && patience_->typed &&
+      input->type() == commands::Input::SEND_KEY) {
+    StartRecord::Get().AnsweredKey();
+  }
+  return true;
+}
+
 bool Client::EnsureCallCommand(commands::Input *input,
                                commands::Output *output) {
+  // A request that was protected from the start stays as its caller wrote it.
+  const bool began_protected = IsProtected();
+  bool withheld = false;
+  out_of_time_ = false;
   // The old edit stops belonging to the client when it requests a reset.
   // A reconnect during this call must restore only the input mode.
   const bool reset =
@@ -530,45 +752,49 @@ bool Client::EnsureCallCommand(commands::Input *input,
   if (cut_history_link && input->has_context()) {
     commands::BreakPrivateHistoryLink(*input->mutable_context());
   }
-  // A new session must reproduce the edit before processing the next key,
-  // whether we reconnected here or lost the old session on the first send.
-  const auto ready = [&] {
-    return server_status_ == SERVER_OK || (EnsureSession() && PlaybackHistory());
-  };
-  const auto send = [&] {
-    // A commit has no replay input. Supply the actual host restriction even
-    // in that case; never infer one from a private server response.
-    if (restore_host_privacy_ && host_private_input_ &&
-        (!declaration || !input->context().has_is_private_input()) &&
-        input->type() != commands::Input::TEST_SEND_KEY) {
-      input->mutable_context()->set_is_private_input(true);
-    }
-    InitInput(input);
-    if (!CallAndCheckVersion(*input, output)) {
-      return false;
-    }
-    if (output->id() != id_) {
-      server_status_ = SERVER_INVALID_SESSION;
-      return false;
-    }
-    return output->error_code() == commands::Output::SESSION_SUCCESS;
-  };
-  if (!ready()) {
-    return RestoreFailed(output);
+  if (patience_ && reset && server_status_ != SERVER_OK &&
+      server_status_ <= SERVER_TIMEOUT) {
+    return AcceptReset(output);
   }
+  Failed failed = Failed::kConnecting;
+  const auto send = [&] {
+    failed = Failed::kSending;
+    if (!began_protected && IsProtected() &&
+        !ProtectMidway(input, cut_history_link)) {
+      withheld = true;
+      return false;
+    }
+    return SendPrepared(input, declaration, output);
+  };
+  // Nothing was sent, so the edit and its session are still the same.
+  const auto withhold = [&] {
+    output->Clear();
+    output->set_error_code(commands::Output::SESSION_FAILURE);
+    return false;
+  };
+  const auto fail = [&] {
+    if (failed == Failed::kWithheld) {
+      return ProtectInput(input) ? RestoreFailed(output) : withhold();
+    }
+    return patience_ ? FailWithin(*input, failed, output)
+                     : RestoreFailed(output);
+  };
+  if (!PrepareFirst(&failed)) return fail();
   if (!send()) {
+    if (withheld) return withhold();
     if (server_status_ != SERVER_SHUTDOWN &&
         server_status_ != SERVER_INVALID_SESSION) {
-      return RestoreFailed(output);
+      return fail();
     }
 #ifdef DEBUG
     RecordSessionRetry(input->type(), history_inputs_.size());
 #endif  // DEBUG
-    if (!ready() || !send()) {
+    if (!PrepareSession(&failed) || !send()) {
+      if (withheld) return withhold();
 #ifndef DEBUG
       RecordSessionRetry(input->type(), history_inputs_.size());
 #endif  // DEBUG
-      return RestoreFailed(output);
+      return fail();
     }
   }
 
@@ -676,12 +902,31 @@ bool Client::GetConfig(config::Config *config) {
   InitInput(&input);
   input.set_type(commands::Input::GET_CONFIG);
 
-  commands::Output output;
-  if (!Call(input, &output)) {
+  // Another field's client may have found that it does not answer.
+  if (patience_ && StartRecord::Get().MustLook(*patience_) &&
+      !ConnectWithin()) {
     return false;
   }
 
+  commands::Output output;
+  if (!Call(input, &output)) {
+    // One of an old version never answers. What may have it replaced does so
+    // here, as the first session does. Where nothing was sent, for a status
+    // that is permanent or not yet told, the version is still that of an older
+    // call.
+    if (!patience_ || patience_->answer == Patience::kLeave ||
+        !patience_->replaces || server_status_ >= SERVER_TIMEOUT ||
+        server_protocol_version_ == IPC_PROTOCOL_VERSION ||
+        !CheckVersionOrRestartServerInternal(input, &output)) {
+      return false;
+    }
+  }
+
   if (!output.has_config()) {
+    // The server cannot be the one that has our session.
+    if (patience_ && server_status_ == SERVER_OK) {
+      server_status_ = SERVER_INVALID_SESSION;
+    }
     return false;
   }
 
@@ -835,16 +1080,44 @@ bool Client::PingServerUntil(absl::Time deadline) const {
   const auto in_time = [deadline] {
     return deadline == absl::InfiniteFuture() || Clock::GetAbslTime() < deadline;
   };
-  if (client_factory_ == nullptr || !in_time()) {
-    return false;
-  }
+  if (!in_time()) return false;
+  const bool answered =
+      Ping([&](IPCClientInterface& client, absl::string_view request) {
+        std::string response;
+        absl::Duration timeout = timeout_;
+        if (deadline != absl::InfiniteFuture()) {
+          // Looking up the launchd job can itself consume part of the budget.
+          absl::Duration remaining = deadline - Clock::GetAbslTime();
+#ifdef __APPLE__
+          remaining = IPCClient::TimeoutPerOperation(remaining);
+#endif  // __APPLE__
+          if (remaining < absl::Milliseconds(1)) return false;
+          timeout = timeout < absl::ZeroDuration()
+                        ? remaining
+                        : std::min(timeout, remaining);
+        }
+        return client.Call(request, &response, timeout);
+      });
+  // Synchronous port lookup in Call has no send/receive timeout.
+  return answered && in_time();
+}
+
+bool Client::PingServerFor(absl::Duration limit) const {
+  return Ping([limit](IPCClientInterface& client, absl::string_view request) {
+    std::string response;
+    return client.CallWithin(request, &response, limit);
+  });
+}
+
+bool Client::Ping(
+    absl::FunctionRef<bool(IPCClientInterface&, absl::string_view)> call)
+    const {
+  if (client_factory_ == nullptr) return false;
 
   commands::Input input;
-
   InitInput(&input);
   input.set_type(commands::Input::NO_OPERATION);
 
-  // Call IPC
   std::unique_ptr<IPCClientInterface> client(client_factory_->NewClient(
       kServerAddress, server_launcher_->server_program()));
 
@@ -858,32 +1131,17 @@ bool Client::PingServerUntil(absl::Time deadline) const {
     return false;
   }
 
-  // Serialize
   std::string request;
-  std::string response;
   if (!input.SerializeToString(&request)) {
     LOG(ERROR) << "SerializeToString failed";
     return false;
   }
 
-  absl::Duration timeout = timeout_;
-  if (deadline != absl::InfiniteFuture()) {
-    // Looking up the launchd job can itself consume part of the budget.
-    absl::Duration remaining = deadline - Clock::GetAbslTime();
-#ifdef __APPLE__
-    remaining = IPCClient::TimeoutPerOperation(remaining);
-#endif
-    if (remaining < absl::Milliseconds(1)) return false;
-    timeout = timeout < absl::ZeroDuration() ? remaining
-                                            : std::min(timeout, remaining);
-  }
-  if (!client->Call(request, &response, timeout)) {
-    LOG(ERROR) << "IPCClient::Call failed: " << client->GetLastIPCError();
+  if (!call(*client, request)) {
+    LOG(ERROR) << "Ping failed: " << client->GetLastIPCError();
     return false;
   }
-
-  // Synchronous port lookup in Call has no send/receive timeout.
-  return in_time();
+  return true;
 }
 
 bool Client::CallCommand(commands::Input::CommandType type) {
@@ -909,6 +1167,7 @@ bool Client::CallAndCheckVersion(const commands::Input &input,
 }
 
 bool Client::Call(const commands::Input &input, commands::Output *output) {
+  out_of_time_ = false;
   MOZC_VLOG(2) << "Command type: "
                << commands::Input::CommandType_Name(input.type());
 
@@ -970,14 +1229,8 @@ bool Client::Call(const commands::Input &input, commands::Output *output) {
     return false;
   }
 
-  if (!client->Call(request, &response_, timeout_)) {
+  if (!Exchange(*client, request)) {
     LOG(ERROR) << "Call failure, command type: " << input.type();
-    if (client->GetLastIPCError() == IPC_TIMEOUT_ERROR) {
-      server_status_ = SERVER_TIMEOUT;
-    } else {
-      // server crash
-      server_status_ = SERVER_SHUTDOWN;
-    }
     return false;
   }
 
@@ -1000,6 +1253,35 @@ bool Client::Call(const commands::Input &input, commands::Output *output) {
   return true;
 }
 
+bool Client::Exchange(IPCClientInterface& client, const std::string& request) {
+  const absl::Time since = patience_ ? UptimeNow() : absl::InfinitePast();
+  if (SendWithin(client, request)) {
+    if (patience_) StartRecord::Get().Answered(server_process_id_);
+    return true;
+  }
+  // Nothing was sent.
+  if (out_of_time_) return false;
+  if (client.GetLastIPCError() != IPC_TIMEOUT_ERROR) {
+    // server crash
+    server_status_ = SERVER_SHUTDOWN;
+    return false;
+  }
+  server_status_ = SERVER_TIMEOUT;
+  if (patience_) {
+    StartRecord::Get().TimedOut(server_process_id_, *patience_, since);
+  }
+  return false;
+}
+
+bool Client::SendWithin(IPCClientInterface& client,
+                        const std::string& request) {
+  if (!patience_) return client.Call(request, &response_, timeout_);
+  const ConverterTime::Running running;
+  const absl::Duration left = patience_->deadline - ConverterTime::Now();
+  out_of_time_ = left < absl::Milliseconds(1);
+  return !out_of_time_ && client.CallWithin(request, &response_, left);
+}
+
 bool Client::StartServer() {
   if (server_launcher_ != nullptr) {
     return server_launcher_->StartServer(this);
@@ -1018,6 +1300,59 @@ void Client::InitInput(commands::Input *input) const {
   if (preferences_ != nullptr) {
     *input->mutable_config() = *preferences_;
   }
+}
+
+bool Client::EndOldServer(bool answers) {
+  if (answers) {
+    // use shutdown command if the protocol version is compatible
+    if (Shutdown()) return true;
+    LOG(ERROR) << "Shutdown command failed";
+  }
+
+  // force to terminate the process if protocol version is not compatible
+  if (!server_launcher_->ForceTerminateServer(kServerAddress)) {
+    LOG(ERROR) << "ForceTerminateProcess failed";
+    server_status_ = SERVER_BROKEN_MESSAGE;
+    return false;
+  }
+
+  if (!server_launcher_->WaitServer(server_process_id_)) {
+    LOG(ERROR) << "Cannot terminate server process";
+  }
+  return true;
+}
+
+// Whatever it does, this request comes to nothing: the next one finds the
+// converter that takes its place.
+bool Client::EndOldWithin(bool answers) {
+  server_status_ = SERVER_SHUTDOWN;
+  if (!patience_->replaces) return false;
+  StartRecord& record = StartRecord::Get();
+  switch (record.MeetOld(server_process_id_)) {
+    case StartRecord::Old::kWait:
+      return false;
+    case StartRecord::Old::kPermanent:
+      LOG(ERROR) << "Server version mismatch even after server reboot";
+      server_status_ = SERVER_BROKEN_MESSAGE;
+      return false;
+    case StartRecord::Old::kForce:
+      answers = false;
+      break;
+    case StartRecord::Old::kEnd:
+      break;
+  }
+  const uint32_t pid = server_process_id_;
+  if (answers) {
+    // One that does not answer this either is met again by the next request.
+    if (!CallCommand(commands::Input::SHUTDOWN)) return false;
+  } else if (!server_launcher_->ForceTerminateServer(kServerAddress)) {
+    LOG(ERROR) << "ForceTerminateProcess failed";
+    server_status_ = SERVER_BROKEN_MESSAGE;
+    return false;
+  }
+  server_status_ = SERVER_SHUTDOWN;
+  record.Ending(pid);
+  return false;
 }
 
 bool Client::CheckVersionOrRestartServerInternal(const commands::Input &input,
@@ -1051,28 +1386,8 @@ bool Client::CheckVersionOrRestartServerInternal(const commands::Input &input,
         return false;
       }
 
-      bool shutdown_result = true;
-      if (call_result && version_upgraded) {
-        // use shutdown command if the protocol version is compatible
-        shutdown_result = Shutdown();
-        if (!shutdown_result) {
-          LOG(ERROR) << "Shutdown command failed";
-        }
-      }
-
-      // force to terminate the process if protocol version is not compatible
-      if (!shutdown_result ||
-          (!call_result && server_protocol_version_ < IPC_PROTOCOL_VERSION)) {
-        if (!server_launcher_->ForceTerminateServer(kServerAddress)) {
-          LOG(ERROR) << "ForceTerminateProcess failed";
-          server_status_ = SERVER_BROKEN_MESSAGE;
-          return false;
-        }
-
-        if (!server_launcher_->WaitServer(server_process_id_)) {
-          LOG(ERROR) << "Cannot terminate server process";
-        }
-      }
+      if (patience_) return EndOldWithin(/*answers=*/call_result);
+      if (!EndOldServer(/*answers=*/call_result)) return false;
 
       server_status_ = SERVER_UNKNOWN;
       if (!EnsureConnection()) {

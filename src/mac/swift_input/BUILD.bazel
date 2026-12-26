@@ -22,8 +22,24 @@ config_setting(
     },
 )
 
+# The measurement of #285 asks the application more than Titiq does, and
+# Chrome crashes at a password field when asked (#478). A trace build does so
+# only on request.
+config_setting(
+    name = "trace_secure_probe",
+    define_values = {
+        "TITIQ_DISPOSABLE_VM": "1",
+        "TITIQ_SECURE_PROBE": "1",
+        "TITIQ_SWIFT_INPUT": "1",
+        "TITIQ_SWIFT_TRACE": "1",
+    },
+)
+
 TRACE_DEFINES = select({
     ":trace_synthetic_input": ["TITIQ_SWIFT_TRACE"],
+    "//conditions:default": [],
+}) + select({
+    ":trace_secure_probe": ["TITIQ_SECURE_PROBE"],
     "//conditions:default": [],
 })
 
@@ -91,6 +107,7 @@ mozc_objc_library(
         "//renderer:renderer_client",
         "//renderer:renderer_interface",
         "//session:zenz_context_request",
+        "@com_google_absl//absl/time",
     ],
 )
 
@@ -104,6 +121,8 @@ INPUT_DRIVER_SRCS = [
     "EditProof.swift",
     "Executor.swift",
     "FollowingInput.swift",
+    "Hold.swift",
+    "HoldAnswers.swift",
     "HostAdapter.swift",
     "HostContext.swift",
     "InputDriver.swift",
@@ -125,6 +144,7 @@ INPUT_DRIVER_SRCS = [
     "KeyExit.swift",
     "Interrupted.swift",
     "KeyRouting.swift",
+    "KeyTime.swift",
     "MarkLook.swift",
     "Candidates.swift",
     "Request.swift",
@@ -144,16 +164,18 @@ INPUT_DRIVER_SRCS = [
     "TextRead.swift",
     "Undo.swift",
     "UnnamedSplit.swift",
+    "Unsent.swift",
+    "WaitPolicy.swift",
     "WritePlan.swift",
 ]
 
 swift_library(
     name = "input_driver",
     srcs = INPUT_DRIVER_SRCS + select({
-        ":trace_synthetic_input": [
-            "Trace.swift",
-            "TraceWords.swift",
-        ],
+        ":trace_synthetic_input": ["TraceWords.swift"],
+        "//conditions:default": [],
+    }) + select({
+        ":trace_secure_probe": ["Trace.swift"],
         "//conditions:default": [],
     }),
     defines = TRACE_DEFINES + select({
@@ -257,6 +279,7 @@ mozc_objc_test(
         "//protocol:commands_cc_proto",
         "//protocol:config_cc_proto",
         "//testing:gunit_main_objc",
+        "@com_google_absl//absl/time",
     ],
 )
 
@@ -310,6 +333,14 @@ genrule(
     tools = [":generate_matrix"],
 )
 
+genrule(
+    name = "ended_converter_table",
+    testonly = True,
+    srcs = ["//client:converter_ended.tsv"],
+    outs = ["EndedConverterTable.swift"],
+    cmd = "(echo 'let endedConverterTable = \"\"\"'; cat $<; echo '\"\"\"') > $@",
+)
+
 mozc_objc_library(
     name = "reply_fixture",
     testonly = True,
@@ -343,6 +374,7 @@ TEXTEDIT_TEST_SRCS = [
     "tests/ConverterScript.swift",
     "tests/CoreRig.swift",
     "tests/CoreRigInput.swift",
+    "tests/EndedConverter.swift",
     "tests/FakeDocument.swift",
     "tests/FakeSession.swift",
     "tests/RigAction.swift",
@@ -371,6 +403,7 @@ swift_test(
 swift_test(
     name = "input_contract_test",
     srcs = TEXTEDIT_TEST_SRCS + [
+        "EndedConverterTable.swift",
         "GeneratedMatrix.swift",
         "tests/AdmissionTests.swift",
         "tests/BridgeNameTests.swift",
@@ -392,7 +425,9 @@ swift_test(
         "tests/EditStageTests.swift",
         "tests/EditStateTests.swift",
         "tests/EndedAwayTests.swift",
+        "tests/EndedConverterTests.swift",
         "tests/EvidenceTests.swift",
+        "tests/FailedKeyTests.swift",
         "tests/FieldModel.swift",
         "tests/FieldModelTests.swift",
         "tests/FieldPreparationTests.swift",
@@ -401,10 +436,14 @@ swift_test(
         "tests/FollowingInputRegressionTests.swift",
         "tests/GeneratedSequenceTests.swift",
         "tests/HeldPrefixTests.swift",
+        "tests/HoldLimitTests.swift",
+        "tests/HoldOwnerTests.swift",
+        "tests/HoldTests.swift",
         "tests/InterruptedMarkTests.swift",
         "tests/InterruptedProtectionTests.swift",
         "tests/InterruptedTests.swift",
         "tests/KanaKeyTests.swift",
+        "tests/KeyAgeTests.swift",
         "tests/KeyExitTests.swift",
         "tests/KeySequenceTests.swift",
         "tests/MarkEndingTests.swift",
@@ -420,6 +459,7 @@ swift_test(
         "tests/OvertakenSelectionTests.swift",
         "tests/OvertakenUnreadTests.swift",
         "tests/OvertakingKeyTests.swift",
+        "tests/OwedModeTests.swift",
         "tests/OwnershipTests.swift",
         "tests/PageExpiryTests.swift",
         "tests/PrecedingTextTests.swift",
@@ -445,10 +485,12 @@ swift_test(
         "tests/ReturnToMarkTests.swift",
         "tests/RunTests.swift",
         "tests/SeparateSelectionTests.swift",
+        "tests/SlowField.swift",
         "tests/SplitCommitTests.swift",
         "tests/SplitFixtures.swift",
         "tests/SplitReentryTests.swift",
         "tests/SplitTypingTests.swift",
+        "tests/TextAfterMarkTests.swift",
         "tests/ToolAndDisplayTests.swift",
         "tests/TransitionTests.swift",
         "tests/UnconfirmedWriteTests.swift",
@@ -461,6 +503,7 @@ swift_test(
         "tests/UnnamedSplitTests.swift",
         "tests/UnreadSettingsTests.swift",
         "tests/UnwrittenReplyTests.swift",
+        "tests/WaitPolicyTests.swift",
         "tests/WordAfterAbsenceTests.swift",
         "tests/WriteBoundaryTests.swift",
         "tests/WriteDestinationTests.swift",

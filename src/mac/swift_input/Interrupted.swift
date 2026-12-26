@@ -38,7 +38,7 @@ extension HostAdapter {
         guard case .value(let selection) = Self.selected(client), valid()
         else { return AnchoredResult(status: .unavailable) }
         if !span.identified(actual, selection: selection) { return AnchoredResult(status: .changed) }
-        let read = Self.readText(client, range: range, text: span.text, knownLength: span.knownLength,
+        let read = Self.readMark(client, range: range, text: span.text, knownLength: span.knownLength,
                                  stable: { valid() && Self.selected(client) == .value(selection) && valid() })
         let observation = Observation.normal(mark: report, selection: .value(selection))
         guard valid(), Self.mark(in: client) == report, valid() else { return AnchoredResult(status: .unavailable) }
@@ -76,12 +76,12 @@ extension HostAdapter {
     }
 
     // ResolveProtectedMark. There is no document or selection access here.
-    // A previously anchored mark may have been edited by the application.
+    // The application may have edited a mark that is in doubt.
     static func resolveProtectedMark(_ report: ObservedRange, query: RecoveryQuery) -> RecoveryResult {
         if EditProof.noMark(report) { return .ended(report) }
         guard case .value(let span) = report, span == query.mark.range,
               span.length == query.mark.text.utf16.count else { return .unresolved }
-        if query.mark.anchored {
+        if query.mark.anchoring == .doubted {
             return query.interrupted ? .endProtected(span) : .unresolved
         }
         let held = HeldText(range: span, text: query.mark.text, knownLength: nil)
@@ -141,7 +141,7 @@ extension HostAdapter {
               capabilities.contains([.selectedRange, .surroundingText]),
               case .value(let selection) = Self.selected(client), current(),
               old.staysProven(actual, selection: selection) else { return nil }
-        let read = Self.readText(client, range: range, text: old.text, knownLength: old.knownLength,
+        let read = Self.readMark(client, range: range, text: old.text, knownLength: old.knownLength,
                                  stable: { current() && Self.selected(client) == .value(selection) && current() })
         guard let text = read.string, text.utf16.elementsEqual(old.text.utf16), current() else { return nil }
         let held = HeldText(range: range, text: old.text, knownLength: old.knownLength)
@@ -155,12 +155,13 @@ extension HostAdapter {
         let canSelect = capabilities.contains(.selectedRange)
         if query.interrupted {
             if EditProof.noMark(report) { return .ended(report) }
-            guard case .value = report, canSelect else { return .unresolved }
+            guard case .value = report, canSelect || old.endsUnplaced(report) else { return .unresolved }
         }
         if old.anchored, let result = finishAnchoredMark(query, client: client, current: current) {
             return result
         }
         guard canSelect else {
+            if let ended = endedMeanwhile(query, client: client, current: current) { return ended }
             return .commit(old.text, replacing: nil, held: nil,
                            observed: .normal(mark: .forbidden, selection: .forbidden))
         }
@@ -186,7 +187,9 @@ extension HostAdapter {
             let text = query.interrupted ? old.original?.text ?? old.text : old.text
             guard let observation = result.observation else { return .unresolved }
             let held = HeldText(range: range, text: old.text, knownLength: old.knownLength, withheld: result.withheld)
-            return .commit(text, replacing: range, held: held, observed: observation)
+            let named = Self.names(query, client)
+            guard current() else { return .unresolved }
+            return .commit(text, replacing: named ? range : nil, held: held, observed: observation)
         }
     }
 
@@ -300,7 +303,9 @@ private struct CompositionProbe {
             && HostAdapter.mark(in: client) == report && current()
     }
 
-    func read(_ range: DocumentRange) -> TextRead { HostAdapter.readText(client, range: range, stable: current) }
+    func read(_ range: DocumentRange) -> TextRead {
+        HostAdapter.readMark(client, range: range, text: shown, stable: current)
+    }
 
     // A text read from a range is written back over that same span, named or
     // as the mark there.
@@ -351,6 +356,10 @@ private struct CompositionProbe {
         }
         let actual = read(range)
         guard stable(), actual != .contradicted else { return missing }
+        if let actual = actual.string, query.mark.overtyped > 0, actual != shown {
+            // The application typed over it: what reads there is its own.
+            return .ended(.absent)
+        }
         if let actual = actual.string { return finish(actual, at: marked == nil || offset ? range : nil, read: range) }
         if query.interrupted { return .unresolved }
         return range.length == shown.utf16.count ? finish(shown) : missing

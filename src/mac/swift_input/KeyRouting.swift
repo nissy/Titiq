@@ -96,7 +96,11 @@ extension Core {
         // A native edit could replace the entire mark, including the part
         // already committed by the converter (#348). Leave it for a retry.
         if case .key = frame.trigger, frame.isReplacing, heldMark != nil { return finish(frame) }
-        if case .key(let key) = frame.trigger { advanceContext(delegatingDelete: key == .delete) }
+        if case .key(let key) = frame.trigger {
+            advanceContext(delegatingDelete: key == .delete)
+            // The application may move the caret with it, as a click does.
+            changeMark { $0.questioned = $0.questioned || $0.overtyped > 0 }
+        }
         frame.disposition = .passThrough
         return finish(frame)
     }
@@ -106,7 +110,7 @@ extension Core {
     // conversion. Whether it succeeded is decided here, once (#360).
     func received(_ response: ServerResponse, _ frame: InputContext, then next: FollowUp) -> Step {
         let (reply, kind) = (response.reply, response.kind)
-        let succeeded = reply.sent && (reply.error == nil || reply.error == .success)
+        let succeeded = reply.succeeded
         switch kind {
         case .resetContext: return resetAnswered(succeeded, frame, then: next)
         case .testKey:
@@ -146,53 +150,24 @@ extension Core {
         // Even a failed reset must not skip the new field's policy.
         if !succeeded {
             frame.following = nil
-            switch next {
-            case .prepare, .route, .observeFreshKey, .present: break
-            case .resume:
-                // EnsureCallCommand invalidates history even on failure.
-                // The unsent key still needs the host-side recovery proof of
-                // a mark, if there is one.
-                guard phase.mark == nil || phase.isRecovering else { return finish(frame) }
-            case .finish, .delegateInitial, .delegateRemainder, .retryCharacter, .afterMode, .schedule,
-                 .reset, .restart, .applyReply, .launchTool, .callback: return finish(frame)
-            }
+            guard goesOnUnreset(next) else { return finish(frame) }
         }
         return advance(frame, next)
     }
 
-    // A change of mode, or a commit the host asked for.
-    private func modeAnswered(_ answer: ModeAnswer, _ reply: Reply, _ succeeded: Bool,
-                              _ frame: InputContext) -> Step {
-        if case .turnOn(let target) = answer { return send(.mode(target), frame) }
-        if reply.error == .restoreFailed && phase.mark != nil { return restoreFailed(frame) }
-        switch answer {
-        case .mode(let target):
-            resumeEisu(frame, switched: succeeded && reply.consumed != false)
-            mode = target
-            return showMode(frame)
-        case .turnOff: mode = .direct
-        case .turnOn, .submit: break
+    private func goesOnUnreset(_ next: FollowUp) -> Bool {
+        switch next {
+        case .prepare, .route, .observeFreshKey, .present: return true
+        // EnsureCallCommand invalidates history even on failure. The unsent
+        // key still needs the host-side recovery proof of a mark, if there
+        // is one.
+        case .resume: return phase.mark == nil || phase.isRecovering
+        case .retryCharacter:
+            oweReset()
+            return false
+        case .finish, .delegateInitial, .delegateRemainder, .retryAfterReset, .afterMode, .schedule,
+             .reset, .restart, .applyReply, .launchTool, .callback: return false
         }
-        // A host commit cannot carry candidates or an undo target into
-        // the field the application may be about to select.
-        facts.reply = nil
-        // A mark the user left is none of the session's: the mode changes
-        // without a write for it (Core.routeSight).
-        if phase.mark?.left == true { return present(frame) }
-        let fallback = !succeeded || (facts.modeTarget == nil && reply.result == nil)
-        if fallback, let mark = phase.mark {
-            // A held prefix still requires the original mark (#211).
-            return write(.commit(mark.text), frame, then: .reset, held: mark.held)
-        }
-        guard succeeded, let result = reply.result else {
-            if phase.mark != nil, let start = MarkedRange(cursor: 0, in: "") {
-                let (next, held) = holding(.mark("", selection: start))
-                return write(next, frame, then: .present, held: held)
-            }
-            return present(frame)
-        }
-        let (action, held) = holding(.commit(result.text))
-        return write(action, frame, then: .present, held: held)
     }
 
     // A conversion's answer: what the key, the list or the correction made.
@@ -208,7 +183,7 @@ extension Core {
         }
         guard succeeded, reply.consumed == true else {
             if case .key = kind {
-                return (succeeded ? endBefore(unused: frame) : nil) ?? delegate(frame)
+                return (succeeded ? endBefore(unused: frame) : endUnsent(frame)) ?? delegate(frame)
             }
             if case .commitRaw = kind { return switchMode(phase.mark == nil ? .direct : .halfASCII, frame) }
             return finish(frame)
@@ -228,12 +203,17 @@ extension Core {
         return apply(reply, frame)
     }
 
+    // While a mode is owed the converter's own is not the user's.
+    private func takeMode(of reply: Reply) {
+        guard modes.owed == nil, let confirmed = reply.currentMode else { return }
+        mode = confirmed
+        returnMode = reply.status?.activated == false ? nil : reply.status?.comebackMode
+    }
+
     func apply(_ reply: Reply, _ frame: InputContext) -> Step {
+        if reply.leavesMark { return schedule(frame) }
         let action = ReplyWrites(reply, replacing: phase.mark != nil && facts.typingTarget == nil)
-        if let confirmed = reply.currentMode {
-            mode = confirmed
-            returnMode = reply.status?.activated == false ? nil : reply.status?.comebackMode
-        }
+        takeMode(of: reply)
         if let mark = heldMark, let step = applyHeld(action, mark, reply, frame) { return step }
         switch action {
         case .unresolved:
@@ -372,6 +352,7 @@ extension Core {
         case .finish: return finish(frame)
         case .route: return route(frame)
         case .retryCharacter, .observeFreshKey: return observe(frame, then: next)
+        case .retryAfterReset: return discardSession(frame, then: .retryCharacter)
         case .delegateInitial, .delegateRemainder: return finish(frame)
         case .launchTool: return launchTool(frame)
         case .callback: return schedule(frame)
@@ -387,13 +368,4 @@ extension Core {
         case .restart: return discardSession(frame, then: .resume)
         }
     }
-}
-
-// The requests whose answer changes the mode or commits for the host
-// (Core.modeAnswered): only these reach its commit (#360).
-private enum ModeAnswer {
-    case turnOn(InputMode)
-    case mode(InputMode)
-    case turnOff
-    case submit
 }

@@ -6,10 +6,11 @@
 // How a field answers around a mark, as the VM traces of 2026-12-23 and 24
 // recorded it (#435, #477). The text and the caret of the document are always
 // the real ones: only the answers differ. All of them answer the length 0.
-// - chromium: no text while a mark is reported. The mark is reported from a
-//   copy of the caret, which starts at 0; the selection is the copy's after
-//   the first write of a word, and the real one after that. With no mark the
-//   report is hidden, never ended. While it still reports a mark it finished,
+// - chromium: the text it answers has no mark in it: nothing past its end,
+//   and what stands after the mark at the place of the mark (#478). The mark
+//   is reported from a copy of the caret, which starts at 0; the selection is
+//   the copy's after the first write of a word, and the real one after that.
+//   With no mark the report is hidden, never ended. While it still reports a mark it finished,
 //   a word written without a place is reported from that one's start (#504:
 //   setMarkedText then changes the length alone).
 // - claude: true places, but the text just after a mark was written is still
@@ -50,11 +51,11 @@ final class FieldModel {
     // The copy catches up with the caret at the key after a commit.
     private var lagging = false
 
-    init(_ kind: Kind, _ text: String = "x", at caret: Int = 1, live: Bool) throws {
+    init(_ kind: Kind, _ text: String = "x", at caret: Int = 1, live: Bool, probe: Bool = false) throws {
         self.kind = kind
         self.live = live
         let doc = FakeDocument(text, selection: caret..<caret)
-        rig = try CoreRig(doc, live: live)
+        rig = try CoreRig(doc, live: live, probe: probe)
         doc.reportedLength = 0
         if kind == .chromium {
             doc.reportedMark = .unavailable
@@ -80,7 +81,7 @@ final class FieldModel {
             copy = named == nil && writes == 1 ? copy + committed : doc.selection.lowerBound
             writes = 0
             lagging = true
-            doc.readable = true
+            doc.reportedText = nil
             doc.reportedMark = .unavailable
             doc.reportedSelection = .reportedMark(location: copy, length: 0)
             return
@@ -88,7 +89,7 @@ final class FieldModel {
         writes += 1
         lagging = false
         markLength = mark.count
-        doc.readable = false
+        doc.reportedText = doc.textWithoutMark
         doc.reportedMark = .reportedMark(location: copy, length: mark.count)
         let offset = doc.selection.lowerBound - mark.lowerBound
         if next {
@@ -116,7 +117,7 @@ final class FieldModel {
     }
 
     // What the field answers once the last key is over.
-    private func settle() {
+    func settle() {
         switch kind {
         case .chromium where lagging:
             lagging = false
@@ -147,7 +148,7 @@ final class FieldModel {
     }
 
     // What the field does with a key that no input method took.
-    private func pass(_ key: KeyKind, _ character: String) throws {
+    func pass(_ key: KeyKind, _ character: String) throws {
         // Measured in Safari and TextEdit, with a mark or without; not in
         // Chrome, where it did nothing (#478).
         if key == .kana, kind == .safari { return try doc.replace("\u{10}") }

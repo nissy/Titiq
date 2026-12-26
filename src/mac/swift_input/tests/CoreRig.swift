@@ -42,10 +42,16 @@ final class CoreRig {
     var owner = Owner(controller: ControllerID(1), field: FieldID(1), activation: ActivationID(1))
     // Uptime: each step and each reading of the clock takes one tick.
     var clock: UInt64 = 0
+    // What the application takes for each question.
+    var slowness: UInt64 = 0
+    // After time passed inside a call.
+    var onTime: (() -> Void)?
     var log: [Action] = []
     struct Launch: Equatable { let tool: Reply.Tool; let selection: String? }
     // Tools the executor launched, with their initial text.
     var launches: [Launch] = []
+    // How often a key was over in a field whose keyboard layout may be set.
+    var layouts = 0
     var display = ShownDisplay()
     var requests: [Request] { session.requests }
     // The plans whose write entered the field.
@@ -77,12 +83,16 @@ final class CoreRig {
     var nextWriteUnconfirmed = false
     // When it answers true, a mark query raises, as a host's can (#312).
     var markQueryRaises: (() -> Bool)?
+    // What a key shows while it is held, as in Kana input.
+    var shows: ((String) -> String)?
     // The correction length the converter asks for with a reconversion.
     var reconversionLength: UInt32 = 0
     private(set) var outcomes: [WriteOutcome] = []
     // What the adapter answered for each selection read.
     private(set) var selectionAnswers: [Observed<SelectedText>] = []
     var converter = ConverterScript()
+    // Set for a test in which the converter ends.
+    var ended: EndedConverter?
 
     private var runs: [RigRun] = []
 
@@ -135,8 +145,10 @@ final class CoreRig {
 
     // Runs the event in the product's executor on the current field.
     func drive(_ event: Event.Kind, reply: Reply?, then second: Reply?, third: Reply? = nil,
-               input: FakeSession.Input? = nil, literal: String? = nil) throws -> Disposition? {
-        try scripted([reply, second, third]) { executor.run(event, client(document), key: input, literal: literal) }
+               input: FakeSession.Input? = nil, literal: String? = nil, time: UInt64? = nil) throws -> Disposition? {
+        try scripted([reply, second, third]) {
+            executor.deliver(event, client(document), key: input, literal: literal, time: time)
+        }
     }
 
     // Each explicit call has its own script, even during synchronous reentry.
@@ -298,6 +310,8 @@ extension CoreRig {
     }
 
     private func queried(_ query: DocumentClient.Query) {
+        clock += slowness
+        onTime?()
         if query == .length, core.checkingDelegation {
             Issue.record("Unexpected document length query before delegating the initial key")
         }
@@ -314,12 +328,10 @@ extension CoreRig: ExecutorHost {
             do { try once(\.duringPrepare, in: run) } catch { report(error) }
         }
         guard current() else { return .refused }
-        guard let preparedSettings else { return .unread }
+        guard let preparedSettings, ended?.readsSettings() ?? true else { return .unread }
         session.live = preparedSettings.liveConversion
         return .read(preparedSettings)
     }
-
-    func prepareConverter() -> Bool { true }
 
     func convert(_ request: Request, key: FakeSession.Input?) -> Reply? {
         guard let run = runs.last else {
@@ -330,7 +342,8 @@ extension CoreRig: ExecutorHost {
         do {
             log.append(Action(request.kind))
             if case .reconvert(let original) = request.kind { checkReconverted(original) }
-            response = try converter.reply(to: request.kind, input: key, session: session, pending: &run.pending)
+            response = try ended?.failure(of: request, core.currentTrigger?.key, &session, key)
+                ?? converter.reply(to: request.kind, input: key, session: session, pending: &run.pending)
         } catch {
             report(error)
             return nil
@@ -346,23 +359,6 @@ extension CoreRig: ExecutorHost {
         #expect(original.range.length == document.selection.count)
         let selected = Array(document.text.utf16)[document.selection]
         #expect(selected.elementsEqual(original.text.utf16))
-    }
-
-    func open(_ url: String, from client: AnyObject, current: () -> Bool) {}
-
-    func launch(_ tool: Reply.Tool, selection: String?) {
-        launches.append(Launch(tool: tool, selection: selection))
-    }
-
-    func openEmptyWordRegister() {
-        if let tool = ExternalAction.emptyWordRegister {
-            launches.append(Launch(tool: tool.tool, selection: tool.selection))
-        }
-    }
-
-    func now() -> UInt64 {
-        clock += 1
-        return clock
     }
 
     // Held until the test fires it (fireTimer).
@@ -392,7 +388,7 @@ extension CoreRig: ExecutorHost {
         }
     }
 
-    #if TITIQ_SWIFT_TRACE
+    #if TITIQ_SECURE_PROBE
     func didRun(_ initial: Event.Kind, _ client: AnyObject) {}
     #endif
 

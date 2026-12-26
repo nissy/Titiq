@@ -90,11 +90,16 @@ extension Mark {
         wordStart = .seen(selected.location - selection.location)
     }
 
+    mutating func noteMoved(by count: Int) {
+        if case .seen(let start, let moved) = wordStart { wordStart = .seen(start, moved: moved + count) }
+    }
+
     // Whether the selection is inside the word as its caret placed it; nil
-    // when that was never seen. The highlighted clause may be selected.
+    // when that was never seen. The highlighted clause may be selected. What the
+    // application typed before the word moved it.
     func holds(_ selected: DocumentRange) -> Bool? {
-        guard case .seen(let start) = wordStart else { return nil }
-        return selected.location >= start && selected.end <= start + text.utf16.count
+        guard case .seen(let start, let moved) = wordStart else { return nil }
+        return selected.location >= start && selected.end <= start + text.utf16.count + moved + overtyped
     }
 
     mutating func contradict(_ seen: SeenPlace) {
@@ -126,7 +131,7 @@ extension HostAdapter {
             return mark.left && mark.agrees(span, selection: selection) ? .selected : .nothing
         }
         func stable() -> Bool { current() && protection == .normal && Self.selected(client) == selected && current() }
-        let read = Self.readText(client, range: span, text: mark.text, knownLength: mark.knownLength, stable: stable)
+        let read = Self.readMark(client, range: span, text: mark.text, knownLength: mark.knownLength, stable: stable)
         guard stable(), Self.mark(in: client) == report, current(), protection == .normal else { return .nothing }
         if let text = read.string, text.utf16.elementsEqual(mark.text.utf16) {
             return unlocated ? .located(SeenPlace(span, of: mark)) : .nothing

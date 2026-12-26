@@ -48,6 +48,8 @@ enum Admission {
 }
 
 extension Input {
+    var isKey: Bool { if case .key = self { true } else { false } }
+
     var admission: Admission {
         switch self {
         case .click: .activeOwner

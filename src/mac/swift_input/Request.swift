@@ -6,6 +6,7 @@ struct Request: Sendable {
     enum Kind: Sendable {
         case testKey, key, submit, resetContext
         case toggleKana, commitRaw
+        // mode(.direct) turns off what may be off already.
         case turnOn(InputMode), turnOff, mode(InputMode)
         case correct(Reply.Callback), callback(Reply.Callback)
         case candidate(CandidateAction)
@@ -19,6 +20,16 @@ struct Request: Sendable {
             case .testKey, .resetContext, .prepareUndo: false
             case .key, .submit, .toggleKana, .commitRaw, .turnOn, .turnOff, .mode, .correct, .callback,
                  .candidate, .reconvert, .undo: true
+            }
+        }
+
+        // Its answer carries the converter's mode, which Titiq takes over or a
+        // later answer depends on.
+        var mayAnswerMode: Bool {
+            switch self {
+            case .testKey, .key, .toggleKana, .commitRaw, .correct, .callback, .candidate, .reconvert,
+                 .prepareUndo, .undo: true
+            case .submit, .resetContext, .turnOn, .turnOff, .mode: false
             }
         }
 

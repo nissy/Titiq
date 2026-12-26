@@ -1,0 +1,27 @@
+# What a client with a Patience answers for a converter that has ended
+# (#478). Read by client_wait_test, which asks the client, and by the model of
+# it that the tests of the Swift input layer run on (EndedConverter.swift).
+# converter: refused = cannot start; starts = runs once it was waited for.
+# edit: a composition before the request, and whether the next key goes on
+# from it.
+#converter	answer	request	edit	sent	error	edit_after
+refused	wait	key	yes	no	restore_failed	no
+refused	wait	key	no	no	failure	no
+refused	wait	mode	yes	no	restore_failed	no
+refused	wait	candidate	yes	no	restore_failed	no
+refused	wait	reset	yes	yes	success	no
+refused	ask	key	yes	no	restore_failed	no
+refused	ask	key	no	no	failure	no
+refused	leave	mode	yes	no	failure	yes
+refused	leave	mode	no	no	failure	no
+refused	leave	submit	yes	no	failure	yes
+refused	leave	correct	yes	no	failure	yes
+refused	leave	reset	yes	yes	success	no
+starts	wait	key	yes	yes	success	yes
+starts	wait	key	no	yes	success	no
+starts	wait	mode	yes	yes	success	yes
+starts	wait	reset	yes	yes	success	no
+starts	ask	key	yes	no	restore_failed	no
+starts	ask	key	no	no	failure	no
+starts	leave	mode	yes	no	failure	yes
+starts	leave	correct	yes	no	failure	yes

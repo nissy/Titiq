@@ -39,6 +39,22 @@ final class Core {
     // is, whichever field it holds; paid only by the answer to a reset (#478).
     private(set) var owesReset = false
     func oweReset() { owesReset = true }
+    // The letters that are held, if any (Unsent.swift).
+    private(set) var unsent: Held?
+
+    func holdUnsent(_ hold: Held) {
+        unsent = hold
+        oweReset()
+    }
+
+    // The only way out. The reset stays owed until their conversion is written.
+    func dropUnsent(keepingReply: Bool = false) {
+        guard unsent != nil else { return }
+        unsent = nil
+        guard !keepingReply else { return }
+        stageCandidates(nil)
+        clearReservation()
+    }
     func interruptedMark(_ field: FieldID) -> Mark? { session.interruptedMark(field) }
     private let state: EditState
     let modes: ModeRecord
@@ -138,6 +154,29 @@ final class Core {
         modes = ModeRecord(settings.mode)
     }
 
+    // Whether this key is worth asking for settings that could not be read,
+    // between two operations. A shortcut and a key that only switches are not,
+    // nor is a letter in direct input, which has no kind (#478).
+    func readsSettings(for key: KeyKind, _ target: Owner) -> Bool {
+        settingsUnread && unsent == nil && isReady(target) && ![.unmapped, .kana, .eisu].contains(key)
+    }
+
+    // Whether a letter would begin a word here, between two operations.
+    func beginsWord(_ target: Owner) -> Bool {
+        isReady(target) && unsent == nil && phase.isIdle && mode != .direct
+            && capabilities.contains([.selectedRange, .explicitReplacement])
+    }
+
+    private func isReady(_ target: Owner) -> Bool {
+        guard active, owner == target, !ledger.blocks(target), case .ready = state.stage else { return false }
+        return true
+    }
+
+    func settingsRead(_ value: InputSettings) {
+        session.prepared(capabilities, settingsUnread: false)
+        settings = value
+    }
+
     func number() -> UInt64 {
         sequence += 1
         return sequence
@@ -197,7 +236,7 @@ final class Core {
     // mark is returned; the check and the change are one step (#370).
     func endMark(_ report: ObservedRange, for mark: Mark) -> Bool {
         guard EditProof.noMark(report) else { return false }
-        state.markEnded(mark.version)
+        forget(mark, standing: false)
         return true
     }
 
@@ -275,7 +314,15 @@ final class Core {
     }
 
     // The mark is given up as it stands in the field (leaveUnsettled).
-    func markLeft(_ mark: Mark) { state.markEnded(mark.version) }
+    func markLeft(_ mark: Mark) { forget(mark, standing: !(facts.report.map(EditProof.noMark) ?? false)) }
+
+    // The only way a mark is forgotten with no write. What is written next
+    // takes the place of a mark that still stands, so letters not shown yet
+    // go with it: the word in the field comes before them (#478).
+    private func forget(_ mark: Mark, standing: Bool) {
+        state.markEnded(mark.version)
+        if standing { dropUnsent() } else { loseShown() }
+    }
 
     func recover(_ mark: Mark) {
         guard case .ready(let prior) = state.stage, prior.mark?.version == mark.version else { return }
@@ -373,10 +420,14 @@ final class Core {
     // A mark that met protection without a proven place keeps that (#401).
     func adopt(_ protection: Protection) {
         facts.adopt(protection)
-        if protection == .protected { state.meetProtection() }
+        guard protection == .protected else { return }
+        dropUnsent()
+        state.meetProtection()
     }
 
     func finish(_ context: InputContext) -> Step {
+        if let step = settleUnsent(context) { return step }
+        endWordMode()
         if active && modeUnshown { return showMode(context, then: .finish) }
         if active && candidates.awaitsWithdrawal {
             return awaitHost(context) { (.presenting, .present(context.token, withdrawCandidates())) }
@@ -410,6 +461,7 @@ final class Core {
     // A real departure and a second activation of the current field have
     // different evidence. Only departure can detach an in-progress write.
     private func leaveOwner(_ departure: EditState.Departure = .left) -> Bool {
+        dropUnsent()
         let detach = state.stage.needsResetOnDeparture(facts) || hasRemainder
         // Never hand an old key to the application in a different field.
         retire(answer: .decided(state.stage.context?.disposition ?? .consumed))
@@ -482,6 +534,7 @@ final class Core {
     // may have left our last commit, though. Return false to prepare again.
     // The stage decides what the repeat means (EditStage.repeatActivation).
     private func repeatActivation() -> Bool {
+        if holdsUnsent, state.stage.context == nil { return true }
         if settingsUnread, state.stage.context == nil { return false }
         switch state.stage.repeatActivation {
         case .prepareAgain: return false
@@ -579,6 +632,7 @@ final class Core {
             return .finish(.consumed)
         }
         let now = event.uptimeNanoseconds
+        if case .input(let target, .mode(let shown)) = event.kind, owner == target { modes.hostShows(shown) }
         switch event.kind {
         case .focus(let target, .activate(let live)): return activate(target, live: live, now)
         case .focus(let target, .deactivate): return deactivate(target, now)
@@ -661,7 +715,10 @@ private extension Core {
     func replied(_ answer: ServerAnswer, _ call: Exchange, _ prior: EditPhase,
                  approving original: Committed?) -> Step {
         guard state.answered(call.context) else { return .idle }
-        if case .resetContext = call.request.kind, case .replied = answer { owesReset = false }
+        // Letters that came after this key are sent with a reset of their own.
+        if case .resetContext = call.request.kind, case .replied = answer, unsent?.meetsKey != true {
+            owesReset = false
+        }
         return Reduction(self).replied(answer, call, prior, approving: original)
     }
 
@@ -683,8 +740,15 @@ private extension Core {
     // meanwhile, but neither its undo nor the place of its caret.
     func wrote(_ result: WriteOutcome, _ prior: EditPhase, _ write: PlannedWrite) -> Step {
         if let mark = state.wrote(write, result) { enterRecovery(mark) }
+        if result.attempted {
+            unsent?.written()
+        }
         if let interruption = write.interruption {
             return interruptedSplit(interruption, result, write)
+        }
+        // Only now is what the session has the word that is shown.
+        if facts.reply?.unsent == .converted, result == .confirmed, case .editing(let mark) = phase, !mark.anchored {
+            owesReset = false
         }
         let receipt = AppliedCommit(write.plan, result, prior: prior)
         return written(write, result, original: prior.undoTarget, receipt: receipt)

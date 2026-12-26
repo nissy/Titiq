@@ -57,6 +57,8 @@ struct Reply: Sendable {
         // The command itself stays in Mozc's encoding, including fields
         // such as command_sequence_generation used for delayed bindings.
         var commandData: Data?
+        // Titiq's own (Unsent.swift).
+        var looksForConverter = false
     }
 
     struct Live: Sendable {
@@ -90,4 +92,8 @@ struct Reply: Sendable {
     var renderData: Data?
     var launchTool: Tool?
     var url: String?
+    // Set only on an answer about letters that are held (Hold).
+    var unsent: Unsent?
+
+    var succeeded: Bool { sent && (error == nil || error == .success) }
 }

@@ -14,6 +14,17 @@ final class MozcLink {
         renderer = TitiqRendererBridge(sink: sink)
     }
 
+    // In nanoseconds.
+    nonisolated static func limit(_ limit: TitiqLimit) -> UInt64 { TitiqMozcBridge.limit(limit) }
+
+    static func converterTime() -> UInt64 { TitiqMozcBridge.converterTime() }
+
+    func allow(_ patience: Patience) {
+        bridge.allow(patience.answer.bridged, until: patience.deadline, cutShort: patience.cutShort,
+                     full: patience.full, typed: patience.typed, newSession: patience.newSession,
+                     replaces: patience.replaces)
+    }
+
     func prepare() -> Bool { bridge.prepare() }
 
     func configure(client: AnyObject, capabilities: FieldCapabilities, mode: InputMode,
@@ -25,10 +36,41 @@ final class MozcLink {
             return bound
         }
         guard bound else { return .refused }
-        guard updated else { return .unread }
-        return .read(InputSettings(mode: mode, liveConversion: bridge.liveConversion,
-                             correctionContext: bridge.correctionContext,
-                             yenAsBackslash: bridge.yenAsBackslash))
+        layoutUnset = false
+        return updated ? .read(settings(mode)) : .unread
+    }
+
+    // The settings of a field already bound, with nothing asked of it.
+    func readSettings(capabilities: FieldCapabilities, mode: InputMode) -> InputSettings? {
+        guard bridge.configure(deletion: capabilities.contains(.selectedRange),
+                               suppressLive: capabilities.contains(.suppressLiveConversion), bind: nil)
+        else { return nil }
+        layoutUnset = bridge.japaneseLayout
+        return settings(mode)
+    }
+
+    // The keyboard layout those settings ask for, once the key is over.
+    private var layoutUnset = false
+    func setLayout(client: AnyObject) {
+        guard layoutUnset else { return }
+        layoutUnset = false
+        _ = renderer.bind(client, japaneseLayout: true)
+    }
+
+    private func settings(_ mode: InputMode) -> InputSettings {
+        InputSettings(mode: mode, liveConversion: bridge.liveConversion,
+                      correctionContext: bridge.correctionContext, yenAsBackslash: bridge.yenAsBackslash,
+                      wordEnds: bridge.wordEnds)
+    }
+
+    func connect() -> Bool { bridge.connect() }
+    var mayAnswerLater: Bool { bridge.mayAnswerLater() }
+    func heldEditShown() { bridge.heldEditShown() }
+    func remap(_ key: TitiqMappedKey) -> TitiqMappedKey { bridge.remap(key) }
+
+    // What this key shows before it is converted.
+    func letters(_ key: TitiqMappedKey?, _ literal: String?) -> String? {
+        bridge.kanaInput && literal != nil ? key?.kana ?? literal : literal
     }
 
     // Map once per physical event. The synchronous executor carries this
@@ -70,6 +112,8 @@ final class MozcLink {
             raw = bridge.action(.turnOn, mode: target.bridged, context: context)
         case .turnOff:
             raw = bridge.action(.turnOff, mode: mode, context: context)
+        case .mode(.direct):
+            raw = bridge.action(.stayOff, mode: mode, context: context)
         case .mode(let target):
             raw = bridge.action(.mode, mode: target.bridged, context: context)
         case .submit:
@@ -131,6 +175,16 @@ private extension TitiqKeyContext {
                       secure: false, preceding: preceding,
                       correction: correction, privateInput: declaration, vertical: vertical,
                       suppressSuggestion: suppress)
+        }
+    }
+}
+
+private extension Patience.Answer {
+    var bridged: TitiqPatience {
+        switch self {
+        case .wait: .wait
+        case .ask: .ask
+        case .leave: .leave
         }
     }
 }

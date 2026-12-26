@@ -16,7 +16,8 @@ extension Core {
     func leaveUnsettled(_ frame: InputContext) -> Step? {
         // The mode keys are not counted, but they too end what a stopped key
         // left before they switch.
-        let switches = phase.stopped && frame.switchesMode
+        // With the settings unread they switch and touch nothing.
+        let switches = phase.stopped && frame.switchesMode && !settingsUnread
         guard active, switches || (frame.settlesMark && frame.disposition != .passThrough) else { return nil }
         switch phase {
         case .recovering(let mark):
@@ -68,7 +69,8 @@ extension Core {
                 mode = target
                 returnMode = nil
             }
-            return inserted && frame.isTyping ? .retryCharacter : .finish
+            guard inserted, frame.isTyping else { return .finish }
+            return owesReset ? .retryAfterReset : .retryCharacter
         }
         switch frame.trigger {
         // The key that finished the mark, or let it go, did so and no more
@@ -160,13 +162,15 @@ extension HostAdapter {
             return .commit(text, replacing: nil, held: nil, observed: .normal(mark: report, selection: .forbidden))
         }
         let selection = Self.selected(client)
-        let read = Self.readText(client, range: range, text: old.text, knownLength: old.knownLength,
+        let read = Self.readMark(client, range: range, text: old.text, knownLength: old.knownLength,
                                  stable: { current() && Self.selected(client) == selection && current() })
+        let named = Self.names(query, client)
         guard current(), read != .contradicted, read.string.map({ $0.utf16.elementsEqual(old.text.utf16) }) ?? true,
               old.stands(at: range, reported: shown, selection: selection, answered: read.string != nil)
         else { return nil }
         let held = HeldText(range: range, text: old.text, knownLength: old.knownLength, withheld: read == .unreadable)
-        return .commit(text, replacing: range, held: held, observed: .normal(mark: report, selection: selection))
+        return .commit(text, replacing: named ? range : nil, held: held,
+                       observed: .normal(mark: report, selection: selection))
     }
 }
 

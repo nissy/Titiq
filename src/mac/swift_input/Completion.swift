@@ -41,7 +41,7 @@ extension Core.Reduction {
         }
         let context = call.context
         let kind = call.request.kind
-        if kind.changesSession { core.facts.fallOutOfStep() }
+        if kind.changesSession, !core.holdsUnsent { core.facts.fallOutOfStep() }
         if core.facts.followingFrom != nil, !targetValid || reply.error == .restoreFailed {
             return core.stopFollowing(context)
         }
@@ -107,6 +107,7 @@ extension Core.Reduction {
         case .reconvert, .prepareUndo, .toggleKana: return core.finish(context)
         default: break
         }
+        if let ended = core.endCancelled(call) { return ended }
         if context.key != nil && core.facts.typingTarget == nil { return core.delegate(context) }
         return core.finish(context)
     }
