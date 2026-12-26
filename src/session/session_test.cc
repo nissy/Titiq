@@ -33300,6 +33300,110 @@ TEST_F(RetryKeyTest, SettingsKeepTheTextShown) {
 }
 
 // Zenz's fix on the live text (D) and on Space's conversion (E).
+// What letters left in the reading were meant for is shown at once, the text
+// without the correction next.
+TEST_F(RetryKeyTest, WhatLettersMeantComesBeforeTheTextWithoutTheFix) {
+  std::string mozc, fixed;
+  // Zenz takes the other きかい, and finds the text meant this likely.
+  const auto start = [&](bool live, float score) {
+    engine_->ClearUserHistory();
+    const auto type = [&] {
+      Type("kikaiwowasrueta");
+      if (!live) Press("Space");
+      return Shown();
+    };
+    Open(live, /*zenz=*/false);
+    mozc = type();
+    const bool chance = absl::StartsWith(mozc, "機会");
+    ASSERT_TRUE(chance || absl::StartsWith(mozc, "機械")) << mozc;
+    const std::string from = chance ? "会" : "械", to = chance ? "械" : "会";
+    Open(live, /*zenz=*/true, {3, from, to});
+    peer().retry_reading_wait_() = absl::Seconds(5);
+    fixed = type();
+    ASSERT_EQ(fixed, absl::StrCat("機", to, mozc.substr(6)));
+    Score({})->text_of = {{absl::StrCat("機", to, "を忘れた"), score}};
+  };
+  for (const bool live : {true, false}) {
+    SCOPED_TRACE(live);
+    ASSERT_NO_FATAL_FAILURE(start(live, -5));
+    const std::string first = Retry();
+    EXPECT_EQ(first, absl::StrCat(fixed.substr(0, 6), "を忘れた"));
+    EXPECT_EQ(Retry(), mozc);
+    const std::vector<std::string> rest = Round(fixed);
+    EXPECT_LE(rest.size(), 4);
+    EXPECT_THAT(rest, ::testing::Not(::testing::Contains(first)));
+    EXPECT_THAT(rest, ::testing::Not(::testing::Contains(mozc)));
+    EXPECT_EQ(Retry(), first);
+    Press("Enter");
+    EXPECT_EQ(command_.output().result().value(), first);
+
+    ASSERT_NO_FATAL_FAILURE(start(live, -5));
+    Retry();
+    EXPECT_EQ(Retry(), mozc);
+    Press("Enter");
+    EXPECT_EQ(command_.output().result().value(), mozc);
+
+    // Not likely enough, or Zenz cannot be asked: as with any correction.
+    ASSERT_NO_FATAL_FAILURE(start(live, -10.5f));
+    EXPECT_EQ(Retry(), mozc);
+    ASSERT_NO_FATAL_FAILURE(start(live, -5));
+    Score({})->debug = "down";
+    EXPECT_EQ(Retry(), mozc);
+  }
+}
+
+// Typed on, the text of the keys as typed comes first, not another one that
+// the same letters could have been meant for.
+TEST_F(RetryKeyTest, LettersReadAreNotReadAgain) {
+  OpenForReadings(/*live=*/true, /*zenz=*/true);
+  Type("syukudaiwowasrueta");
+  const auto scores = Score({});
+  scores->text_of = {{"宿題を忘れた", -5}};
+  ASSERT_EQ(Retry(), "宿題を忘れた");
+  Type("node");
+  ASSERT_EQ(Shown(), "宿題を忘れたので");
+  scores->text_other = -5;
+  scores->text_of = {{"宿題を忘れたので", -20}};
+  const std::string text = Retry();
+  EXPECT_FALSE(absl::StrContains(text, "忘れた")) << text;
+  EXPECT_TRUE(absl::StrContains(text, "s")) << text;
+}
+
+// Where the letters are a word of the user, what the correction would give is
+// there already: no text comes twice, and that without the fix is the first.
+TEST_F(RetryKeyTest, LettersReadByAWordOfTheUserAreNotRepeated) {
+  auto& dictionary = engine_->GetModulesForTesting().GetUserDictionary();
+  dictionary.WaitForReloader();
+  user_dictionary::UserDictionaryStorage storage;
+  auto* registered = storage.add_dictionaries();
+  registered->set_id(1);
+  registered->set_name("retry");
+  auto* entry = registered->add_entries();
+  entry->set_key("わsるえた");
+  entry->set_value("忘れた");
+  entry->set_pos(user_dictionary::UserDictionary::NO_POS);
+  ASSERT_TRUE(dictionary.Load(storage));
+  const auto type = [&] {
+    Type("kikaiwowasrueta");
+    return Shown();
+  };
+  Open(/*live=*/true, /*zenz=*/false);
+  const std::string mozc = type();
+  ASSERT_TRUE(mozc == "機会を忘れた" || mozc == "機械を忘れた") << mozc;
+  const bool chance = mozc == "機会を忘れた";
+  Open(/*live=*/true, /*zenz=*/true,
+       {3, chance ? "会" : "械", chance ? "械" : "会"});
+  peer().retry_reading_wait_() = absl::Seconds(5);
+  const std::string fixed = type();
+  ASSERT_EQ(fixed, chance ? "機械を忘れた" : "機会を忘れた");
+  Score({})->text_of = {{fixed, -5}, {mozc, -5}};
+  std::vector<std::string> texts = Round(fixed);
+  ASSERT_FALSE(texts.empty());
+  EXPECT_EQ(texts.front(), mozc);
+  EXPECT_EQ(std::set<std::string>(texts.begin(), texts.end()).size(),
+            texts.size());
+}
+
 TEST_F(RetryKeyTest, TheTextBeforeTheFixComesFirst) {
   for (const auto& [live, list] :
        {std::pair{false, false}, {false, true}, {true, false}}) {

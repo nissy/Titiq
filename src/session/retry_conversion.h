@@ -130,6 +130,9 @@ struct PlacedReading {
   Place place;
   // More likely than the texts of the reading typed, and not as likely.
   bool clear = false;
+  // The likeliest of all, and letters were left in the reading: it comes even
+  // before the text without an automatic correction.
+  bool before_fix = false;
 };
 
 // Those to show, the likeliest first. `reference` is the score of the best

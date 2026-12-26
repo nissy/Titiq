@@ -525,6 +525,7 @@ std::vector<PlacedReading> PlaceReadings(
           (particle ? particles_known
                     : corrections_known && gain >= kFirstCorrection)) {
         reading.place = Place::kFirst;
+        reading.before_fix = proposal.has_letters && placed.empty();
       }
     } else if (gain >= kAsGood && !as_good_placed) {
       as_good_placed = true;

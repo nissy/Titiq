@@ -8598,6 +8598,7 @@ void Session::FillRetryRound(const absl::string_view original,
                        : MakeRetries(*base, std::move(proposals), seen, room);
   }
   MadeReadings readings;
+  const size_t texts_without_fix = round->texts.size();
   if (looks_for_readings) {
     readings = MakeReadings(*base, original, retries, search.get(), seen,
                             scored, latest + retry_reading_wait_);
@@ -8608,6 +8609,15 @@ void Session::FillRetryRound(const absl::string_view original,
     add(std::move(choice.reading ? readings.contexts[choice.index]
                                  : retries[choice.index].context),
         without_fix);
+  }
+  const auto first = std::find_if(
+      readings.placed.begin(), readings.placed.end(),
+      [](const PlacedReading& reading) { return reading.before_fix; });
+  if (first != readings.placed.end() &&
+      round->texts.size() > texts_without_fix) {
+    // It was the first one added.
+    const auto added = round->texts.begin() + texts_without_fix;
+    std::rotate(round->texts.begin(), added, added + 1);
   }
 }
 

@@ -468,7 +468,7 @@ std::string Place(const std::vector<Reading>& readings,
        PlaceReadings(scored, /*reference=*/-20, first)) {
     result += readings[placed.index].name +
               std::to_string(static_cast<int>(placed.place) + 1) +
-              (placed.clear ? "! " : " ");
+              (placed.clear ? "!" : "") + (placed.before_fix ? "^ " : " ");
   }
   return result;
 }
@@ -496,7 +496,7 @@ TEST(RetryReadingsTest, PlacesByTheScore) {
   EXPECT_EQ(Place(kinds, {.particles = true}), "a2! p1! w2! ");
   EXPECT_EQ(Place(kinds, {.word_with_letters = true}), "a2! p2! w1! ");
   const std::vector<Reading> letters = {{"l", -1, false, true, -9}};
-  EXPECT_EQ(Place(letters, {.letters = true}), "l1! ");
+  EXPECT_EQ(Place(letters, {.letters = true}), "l1!^ ");
   EXPECT_EQ(Place(letters, {.kana = true, .word_with_letters = true}), "l2! ");
 }
 
@@ -519,15 +519,24 @@ TEST(RetryReadingsTest, LettersCanBeMeant) {
   const auto word = [](float score, std::optional<float> typed, bool one) {
     return Place({{"w", score, false, true, typed, one}});
   };
-  EXPECT_EQ(word(-10, -13, true), "w1! ");
+  EXPECT_EQ(word(-10, -13, true), "w1!^ ");
   EXPECT_EQ(word(-10, -12.9f, true), "");  // macを
   EXPECT_EQ(word(-10, {}, true), "");
   EXPECT_EQ(word(-17, -20, true), "w2! ");
   EXPECT_EQ(word(-18, -21, true), "w2 ");  // as a word alone
   EXPECT_EQ(word(-21.5f, -30, true), "");
-  EXPECT_EQ(word(-10, -13, false), "w1! ");
+  EXPECT_EQ(word(-10, -13, false), "w1!^ ");
   EXPECT_EQ(word(-18, -21, false), "w3 ");
   EXPECT_EQ(word(-10, -11, false), "");
+}
+
+// Only one text goes before the one without an automatic correction.
+TEST(RetryReadingsTest, OnlyTheLikeliestIsBeforeTheFix) {
+  EXPECT_EQ(Place({{"a", -9, false, true, -30}, {"b", -2, false, true, -30}}),
+            "b1!^ a1! ");
+  EXPECT_EQ(Place({{"a", -9, false, true, -30}, {"k", -2}}), "k1! a1! ");
+  EXPECT_EQ(Place({{"a", -9, false, true, -30}, {"p", -2, true}}), "p1! a1! ");
+  EXPECT_EQ(Place({{"a", -9, false, true, -30}, {"b", {}}}), "a2! ");
 }
 
 // One text not known can be the better one.
