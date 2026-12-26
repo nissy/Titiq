@@ -111,7 +111,9 @@ Bazel output base with `-vm` appended. This also applies to `tools/check.zsh`.
 To check the package that will be handed out, pass it with
 `--pkg=/path/to/Titiq.pkg`. Record the commit, build flags and package
 SHA-256 with the result. A previous build in `src/bazel-bin` has no effect
-unless you pass it explicitly.
+unless you pass it explicitly. `run.zsh` refuses a `Titiq.pkg` whose
+[input controller](titiq_macos_signing.md#the-input-controller-in-the-package)
+is not the Swift one, before it starts a VM.
 
 In a throwaway VM, `guest/e2e_textedit.zsh` then:
 

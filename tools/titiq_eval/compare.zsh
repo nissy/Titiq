@@ -193,6 +193,9 @@ checkout_and_build base $shas[1] || die "the base did not build"
 checkout_and_build candidate $shas[2] || die "the candidate did not build"
 if (( live_editor )); then
   for side in base candidate; do
+    # Without this flag the program would not answer; do not start it.
+    grep -q print_input $WORK/$side/src/mac/live_editor_qa.mm ||
+      die "--live-editor: the $side is from before --print_input and cannot name its input"
     [[ $($WORK/$side-bin/mac/live_editor_qa --print_input=1 2>/dev/null) == swift ]] ||
       die "--live-editor compares the Swift input, which the $side does not have"
   done

@@ -416,12 +416,14 @@ stage_session_results() {
 }
 
 # What the package installs, what the uninstaller removes and what the
-# preinstall refuses, on temporary folders only (#311).
+# preinstall refuses, on temporary folders only (#311), and that a package
+# with the input from before Swift is refused everywhere (#226).
 stage_installer_files() {
   local python
   python=$(find_python) || return 1
   "$python" -I "$ROOT/src/mac/preflight_titiq_release_test.py" || return 1
-  "$python" -I "$ROOT/src/mac/check_package_names_test.py"
+  "$python" -I "$ROOT/src/mac/check_package_names_test.py" || return 1
+  zsh -f "$HERE/release/check_input_package_test.zsh"
 }
 
 stage_verify() {

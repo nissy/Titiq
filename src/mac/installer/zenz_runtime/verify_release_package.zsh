@@ -147,6 +147,11 @@ echo "SHA256  = $pkg_sha"
 /usr/sbin/pkgutil --check-signature "$pkg" || true
 
 echo
+echo "===== VERIFY INPUT ====="
+# The Swift input in both slices, and no diagnostic recording.
+"${src_root:h}/tools/release/check_input_package.zsh" --universal "$pkg"
+
+echo
 echo "===== EXPAND PACKAGE ====="
 
 /usr/sbin/pkgutil \
