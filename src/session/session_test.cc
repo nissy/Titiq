@@ -32512,7 +32512,8 @@ TEST_F(RetryKeyTest, AReconversionChangesNoParticleOrReading) {
     for (const char* text : {"機会", "視聴", "新しい機会を探す",
                              "今日は医者に行く", "会議の視聴を送る"}) {
       SCOPED_TRACE(absl::StrCat(text, zenz));
-      Open(/*live=*/true, zenz);
+      OpenForReadings(/*live=*/true, zenz);
+      const auto scores = zenz ? Score({}) : std::make_shared<Scores>();
       Select(text);
       for (const std::string& other : Round(text)) {
         for (const char* wrong : {"資料", "会社", "次回", "一回", "機会に探",
@@ -32523,6 +32524,7 @@ TEST_F(RetryKeyTest, AReconversionChangesNoParticleOrReading) {
           EXPECT_TRUE(absl::StrContains(other, "を")) << other;
         }
       }
+      EXPECT_EQ(scores->count(), scores->count_of_reading());
     }
   }
 }
@@ -32592,6 +32594,9 @@ TEST_F(RetryKeyTest, ALateReadingIsNotShown) {
   EXPECT_THAT(round(0), Contains(meant));
   EXPECT_THAT(round(400), Contains(meant).Times(0));
   EXPECT_THAT(round(0), Contains(meant));
+  // Nor when only the last ones are late.
+  EXPECT_THAT(round(170), Contains(meant).Times(0));
+  EXPECT_THAT(round(0), Contains(meant));
   EXPECT_THAT(round(400), Contains(meant).Times(0));
   EXPECT_THAT(round(400), Contains(meant).Times(0));
   // Late twice running: only these are not asked about for a while.
@@ -32624,14 +32629,18 @@ TEST_F(RetryKeyTest, ReadingsWithoutZenz) {
 }
 
 TEST_F(RetryKeyTest, AProtectedTextKeepsItsReading) {
-  OpenForReadings(/*live=*/true, /*zenz=*/false);
-  Type("kaiginosityouwookuru");
-  const std::string text = Shown();
-  for (int i = 0; i < 7; ++i) {
-    ASSERT_TRUE(SetSendKeyCommand("Ctrl t", &command_));
-    command_.mutable_input()->mutable_context()->set_is_private_input(true);
-    ASSERT_TRUE(session_->SendKey(&command_));
-    EXPECT_NE(Shown(), "会議の資料を送る");
+  for (const bool is_private : {false, true}) {
+    OpenForReadings(/*live=*/true, /*zenz=*/false);
+    Type("kyouhaarigatiu");
+    bool found = false;
+    for (int i = 0; i < 7; ++i) {
+      ASSERT_TRUE(SetSendKeyCommand("Ctrl t", &command_));
+      command_.mutable_input()->mutable_context()->set_is_private_input(
+          is_private);
+      ASSERT_TRUE(session_->SendKey(&command_));
+      found |= absl::StrContains(Shown(), "ありがとう");
+    }
+    EXPECT_NE(found, is_private);
   }
 }
 
@@ -32678,8 +32687,12 @@ TEST_F(RetryKeyTest, LettersAtTheEndAreReadWithTheWord) {
     ASSERT_TRUE(show());
     Press("Escape");
     EXPECT_EQ(session_->context().composer().GetPendingRomanInputLength(), 2);
+    const std::string cancelled = command_.output().Utf8DebugString();
     Type("a");
     EXPECT_EQ(Reading(), "さいふをなくしとぁ");
+    open();
+    Press("Escape");
+    EXPECT_EQ(cancelled, command_.output().Utf8DebugString());
   }
 }
 
@@ -32839,6 +32852,15 @@ TEST_F(RetryKeyTest, WordsBesideAReadingAreLearned) {
   OpenForReadings(/*live=*/false, /*zenz=*/false);
   Type("amehahuttekita");
   EXPECT_EQ(Press("Space"), "雨は降ってきた");
+  Press("Escape");
+  Press("Escape");
+  // As a suggestion, too.
+  Type("hutte");
+  std::vector<std::string> rows;
+  for (const auto& row : command_.output().candidate_window().candidate()) {
+    rows.push_back(row.value());
+  }
+  EXPECT_THAT(rows, ::testing::Contains("降ってきた"));
 }
 
 // Reading being edited (B, C, R_READY): as Space.

@@ -9404,8 +9404,6 @@ bool Session::ConvertCancel(commands::Command* command) {
 
   SetSessionState(ImeContext::COMPOSITION, context_.get());
   context_->mutable_converter()->Cancel();
-  // The letters a correction of the reading had taken are as typed again.
-  context_->mutable_composer()->ReopenPendingInput();
   if (Suggest(command->input())) {
     Output(command);
   } else {
