@@ -189,7 +189,7 @@ marked Proposed are details that wait for the same confirmation.
 | D | Keep · Another text. | D | `GoesRoundTheTextsOfOneReading` |
 | D · Display held after Backspace | Keep · Shows the text checked at that moment. The next press replaces it. | D | `AHeldDisplayIsShownFirst` |
 | E / RC, with or without the list | Keep · Closes the list and shows another text. | E, RC without a list | `GoesRoundTheTextsOfOneReading` |
-| D / E / RC · Correction shown | Keep · The text before the correction comes first, with the list open or closed, also when Space or an arrow took the correction from D to E. A word the user chose stays. | same, without a list | `TheTextBeforeTheFixComesFirst`, `TheFixTakenFromTheLiveTextIsPutAsideFirst`, `TheTextBeforeTheFixKeepsTheChosenWord`, `WordsChosenStayInTheTextBeforeTheFix`, `AFixMozcCannotWriteComesBackAsItWas` |
+| D / E / RC · Correction shown | Keep · The text before the correction comes first, or second where [letters left in the reading](#another-text-of-the-same-reading) are read as what was meant (decided 2026-12-26), with the list open or closed, also when Space or an arrow took the correction from D to E. A word the user chose stays. | same, without a list | `TheTextBeforeTheFixComesFirst`, `TheFixTakenFromTheLiveTextIsPutAsideFirst`, `TheTextBeforeTheFixKeepsTheChosenWord`, `WordsChosenStayInTheTextBeforeTheFix`, `AFixMozcCannotWriteComesBackAsItWas` |
 | F | Keep · Nothing. | F | `DoesNothingOnAPrediction` |
 | G | Keep · The row of the state undo came back to. | that state | `UndoBringsTheReplacedTextBack` |
 | R | Keep · Reads the selection as Space does and shows the conversion if it differs from the selection, otherwise the next text. | RC without a list | `ReplacesASelectionAndComesBackToIt` |
@@ -246,12 +246,18 @@ marked Proposed are details that wait for the same confirmation.
 - **Place of another reading.** Keep · Zenz scores the texts without their
   reading. A correction of letters left in the reading comes first when it is
   10 better than the best text of the reading typed and 3 better than the
-  letters as typed (macを for まcを); the text before an automatic correction
-  still comes before it. Otherwise what is 3 better comes after the
+  letters as typed (macを for まcを). Then it is shown at the first press, before
+  the text without an automatic correction, which is the second (decided
+  2026-12-26). Only the likeliest one is; any other comes after that text. One
+  that is the text shown, or the one without the correction, is not added
+  again. Without the scores letters are not read, and that text stays the first
+  (`WhatLettersMeantComesBeforeTheTextWithoutTheFix`,
+  `LettersReadByAWordOfTheUserAreNotRepeated`, `LettersReadAreNotReadAgain`).
+  Otherwise what is 3 better comes after the
   best text, and one that is 1 better after the second. At most two
   corrections, two particles, and three in all. For a word alone, at most two
   come after the best one, down to 1 worse; a key left out or one too many
-  costs 1 there. Proposed · Corrections of kana alone and particles do not come
+  costs 1 there: 市長, 使用, 資料 for しちょう (decided 2026-12-26). Proposed · Corrections of kana alone and particles do not come
   first: with examples not used to set the limits, too few were right
   (`RetryReadingsTest`, `kReadingsFirst`).
 - **The wait for another reading.** Keep · 0.25 seconds at most from the press
