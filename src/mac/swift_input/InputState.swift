@@ -72,6 +72,7 @@ final class Core {
         }
     }
     var phase: EditPhase { state.stage.content }
+    var writingHeld: Bool { state.stage.writingHeld }
     var beforeFollowingCharacter: InputContext? { state.stage.beforeFollowingCharacter(facts) }
     var holdsCandidates: Bool { !candidates.isEmpty }
     #if TITIQ_SWIFT_TRACE
@@ -464,6 +465,7 @@ final class Core {
         dropUnsent()
         let detach = state.stage.needsResetOnDeparture(facts) || hasRemainder
         // Never hand an old key to the application in a different field.
+        ledger.leaveOwner()
         retire(answer: .decided(state.stage.context?.disposition ?? .consumed))
         adopt(departure)
         // A list authorizes actions only within its activation (#238).
@@ -491,7 +493,7 @@ final class Core {
         case .keep: return .proceed
         case .retire(let obligation):
             let goesOn = byKey && goesOnOvertaken(state.stage.context)
-            retire(answer: goesOn ? .unlessMarked : .decided(state.stage.retiredAnswer(facts)))
+            retire(answer: goesOn ? .unlessMarked : state.stage.retiredAnswer(facts, byKey: byKey))
             adopt(.none)
             return obligation.replacement
         }
@@ -681,7 +683,7 @@ private extension Core {
     // An answer goes to the stage that awaits it. The answer and the stage are
     // matched in full before any state changes (#362).
     func complete(_ token: Token, _ outcome: Outcome) -> Step {
-        if let answer = ledger.settle(token, outcome, marked: phase.mark != nil) { return answer }
+        if let answer = ledger.settle(token, outcome, mark: phase.mark) { return answer }
         guard isCurrent(token), let awaited = state.stage.completion,
               outcome.answers(awaited, started: state.stage.started) else { return .idle }
         switch (state.stage, outcome) {

@@ -1,13 +1,27 @@
 // Copyright 2026 Titiq contributors.
 // SPDX-License-Identifier: BSD-3-Clause
 
+extension Core {
+    // A native edit during setMarkedText could erase the part the converter
+    // has already committed. After the call, mapped keys go to the converter
+    // as usual. An unmapped physical edit cannot go there (#226).
+    func keepsHeldKey(_ target: Owner, risk: KeyKind.MarkRisk, unmapped: Bool) -> Bool {
+        guard active, owner == target, writingHeld || (unmapped && (phase.mark?.held ?? 0) > 0)
+        else { return false }
+        return risk.replaces(protected: facts.privacy == .protected || phase.mark?.metProtection == true)
+    }
+}
+
 // How an input is admitted and begins (#362). Only admits judges whether an
 // input may start, by its Admission; refusal says how one turned away is
 // answered. What else an input needs is its own (accept).
 extension Core.Reduction {
-    // Inside an older call nothing new starts: decided here, before any
-    // state changes (#371). The application takes a key.
+    // Check the same rule for events that enter here directly. Inside an
+    // older call nothing new starts, before any state changes (#371).
     func begin(_ input: Input, _ target: Owner, _ now: UInt64, after: FollowingInput? = nil) -> Step {
+        if case .key(let key) = input, core.keepsHeldKey(target, risk: key.markRisk, unmapped: false) {
+            return .finish(.consumed)
+        }
         if let after {
             guard case .key(.character) = input, !blocked(target), !admission.busy,
                   admits(input, target), !core.hasRemainder, after.take(in: core)

@@ -393,5 +393,5 @@ extension Core {
 
 extension InputContext {
     var isTyping: Bool { key == .character || key == .shiftCharacter }
-    var isReplacing: Bool { isTyping || [.backslash, .space, .return, .delete].contains(key) }
+    var isReplacing: Bool { key?.markRisk.replaces(protected: true) == true }
 }

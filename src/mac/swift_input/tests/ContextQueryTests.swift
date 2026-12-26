@@ -215,3 +215,62 @@ extension ContextQueryTests {
         }
     }
 }
+
+extension ContextQueryTests {
+    enum AfterKey: CaseIterable { case same, different, differentWithMark, returned }
+
+    // The second key commits without a mark. Only the original field can
+    // receive the first key, and only if the user never left it.
+    @Test(arguments: [false, true], AfterKey.allCases)
+    func anOvertakenKeyCannotFollowTheUser(live: Bool, after: AfterKey) throws {
+        let rig = try CoreRig(live: live, probe: true)
+        let first = rig.document
+        let other = FakeDocument("別欄")
+        rig.beforeSend = { driver in
+            try driver.key(.character, scriptedReply(commit: "新", live: live))
+            if after == .same { return }
+            try driver.activate(other, deactivateFirst: after == .returned)
+            if after == .differentWithMark { try driver.key(.character, scriptedReply("別", live: live)) }
+            if after == .returned { try driver.activate(first) }
+        }
+        let answer = try rig.drive(.key(rig.owner, .character), reply: nil, then: nil)
+        #expect(answer == (after == .same ? .passThrough : .consumed))
+        #expect(first.text == "前新後" && first.mark == nil)
+        #expect(other.text == (after == .differentWithMark ? "別別欄" : "別欄"))
+        #expect(other.mark == (after == .differentWithMark ? 1..<2 : nil))
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func anOvertakenTabRespectsTheNewMarksProtection(live: Bool, secure: Bool) throws {
+        let rig = try CoreRig(live: live)
+        rig.duringObservation = { driver in
+            driver.document.secure = secure
+            try driver.key(.character, scriptedReply("新", live: live))
+        }
+        let answer = try rig.drive(.key(rig.owner, .tab), reply: nil, then: nil)
+        #expect(answer == (secure ? .passThrough : .consumed))
+        #expect(rig.document.markedText == "新" && rig.document.protectedReads == 0)
+    }
+
+    // The unsent Tab was protected. The field can now type it over the
+    // unprotected mark created by the next key.
+    @Test(arguments: [false, true])
+    func aProtectedTabCannotReplaceANewUnprotectedMark(live: Bool) throws {
+        let rig = try CoreRig(live: live)
+        let doc = rig.document
+        doc.secure = true
+        let reads = doc.selectedRangeReads
+        rig.beforeSend = { driver in
+            try #require(driver.core.facts.privacy == .protected)
+            #expect(doc.selectedRangeReads == reads && doc.protectedReads == 0)
+            doc.secure = false
+            try driver.key(.character, scriptedReply("新", live: live))
+        }
+        let answer = try rig.drive(.key(rig.owner, .tab), reply: nil, then: nil)
+        try #require(rig.core.phase.mark?.metProtection == false && doc.markedText == "新")
+        #expect(rig.requests.count == 1 && doc.protectedReads == 0)
+        #expect(answer == .consumed)
+        if answer == .passThrough { try doc.replace("\t") }
+        #expect(doc.text == "前新後" && doc.mark == 1..<2 && doc.selection == 2..<2)
+    }
+}

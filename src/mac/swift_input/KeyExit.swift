@@ -164,9 +164,29 @@ extension Event.Kind {
     }
 }
 
+extension KeyKind {
+    // Whether the application could type this key over a mark. Tab leaves
+    // protected input alone (#401). This says nothing about conversion.
+    enum MarkRisk: Sendable {
+        case none, normalOnly, always
+
+        func replaces(protected: Bool) -> Bool {
+            self == .always || (self == .normalOnly && !protected)
+        }
+    }
+
+    var markRisk: MarkRisk {
+        switch self {
+        case .character, .shiftCharacter, .backslash, .space, .return, .delete: .always
+        case .tab: .normalOnly
+        case .escape, .eisu, .kana, .other, .directCommand, .arrow, .unmapped: .none
+        }
+    }
+}
+
 extension InputContext {
     // Tab too is typed by a text view, though no conversion takes it.
-    var mayReplaceMark: Bool { isReplacing || key == .tab }
+    var mayReplaceMark: Bool { key?.markRisk.replaces(protected: false) == true }
 }
 
 private extension DocumentRange {

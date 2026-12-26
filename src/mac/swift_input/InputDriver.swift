@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 import AppKit
+import Carbon
 import InputMethodKit
 import TitiqBridge
 
@@ -109,7 +110,8 @@ public final class InputDriver: NSObject {
             verifiedKeyCount += 1
             #endif
             let plain = event.modifierFlags.isDisjoint(with: [.command, .control, .option])
-            return executor.press(owner, sender, time: time, literal: plain ? event.characters : nil) {
+            return executor.press(owner, sender, time: time, literal: plain ? event.characters : nil,
+                                  unmappedRisk: KeyKind.unmappedRisk(event)) {
                 let mapped = link.map(event, mode: core.mode)
                 return (link.classify(mapped) ?? .unmapped, mapped)
             } == .consumed
@@ -235,4 +237,21 @@ extension InputDriver: OwnershipHolder {
     func didLoseClaim() { link.renderer.releaseClaim() }
 
     func didLeave(_ field: AnyObject) { link.deactivate(client: field) }
+}
+
+extension KeyKind {
+    // Empty keyDown events can still edit a text field. Preserve just the
+    // native risk if mapping fails. Never send a synthetic key to Mozc.
+    @MainActor
+    static func unmappedRisk(_ event: NSEvent) -> MarkRisk {
+        guard event.type == .keyDown, event.modifierFlags.isDisjoint(with: [.command, .control]),
+              event.characters?.isEmpty != false else { return .none }
+        switch Int(event.keyCode) {
+        case kVK_Space: return KeyKind.space.markRisk
+        case kVK_Return, kVK_ANSI_KeypadEnter: return KeyKind.return.markRisk
+        case kVK_Delete, kVK_ForwardDelete: return KeyKind.delete.markRisk
+        case kVK_Tab: return KeyKind.tab.markRisk
+        default: return .none
+        }
+    }
 }

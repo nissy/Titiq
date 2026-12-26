@@ -95,7 +95,7 @@ extension Core {
         if facts.followingFrom != nil { return finish(frame) }
         // A native edit could replace the entire mark, including the part
         // already committed by the converter (#348). Leave it for a retry.
-        if case .key = frame.trigger, frame.isReplacing, heldMark != nil { return finish(frame) }
+        if case .key = frame.trigger, let mark = heldMark, endsUnplaced(mark, frame) { return finish(frame) }
         if case .key(let key) = frame.trigger {
             advanceContext(delegatingDelete: key == .delete)
             // The application may move the caret with it, as a click does.

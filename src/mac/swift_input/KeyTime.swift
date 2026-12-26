@@ -7,17 +7,17 @@ extension Executor {
     // is asked for them first, and the key is mapped again with what it says:
     // Kana input and the Yen key hold from the first press (#478).
     func press(_ owner: Owner, _ sender: AnyObject, time: UInt64? = nil, literal: String? = nil,
+               unmappedRisk: KeyKind.MarkRisk = .none,
                _ map: () -> (kind: KeyKind, key: Host.Key?)) -> Disposition? {
         let outermost = budget == nil
         var mapped = map()
+        // Decide before testing a late key or queueing it behind another
+        // write. An unmapped event stays unmapped on every other path.
+        let unmapped = mapped.kind == .unmapped
+        let risk = unmapped ? unmappedRisk : mapped.kind.markRisk
+        if core.keepsHeldKey(owner, risk: risk, unmapped: unmapped) { return .consumed }
         let age = age(of: time), came = host.now()
-        defer {
-            if outermost { answeredAt = host.now() }
-            // The application may have typed this key meanwhile. One that was
-            // late already was looked at below.
-            let limit = WaitPolicy.writeLimit(marked: false)
-            if (age > limit ? 0 : age) + host.now() - came > limit { core.mayHaveTyped() }
-        }
+        defer { recordAnswer(outermost: outermost, age: age, arrived: came) }
         return within(.input(owner, .key(mapped.kind)), age: age) {
             if readSettings(for: mapped.kind, owner, sender) { mapped = map() }
             switch typed(mapped.kind, literal, age: age, sender) {
@@ -40,6 +40,13 @@ extension Executor {
             if answer == .consumed, client === sender, host.holds(sender) { host.setLayout(client: sender) }
             return answer
         }
+    }
+
+    private func recordAnswer(outermost: Bool, age: UInt64, arrived: UInt64) {
+        if outermost { answeredAt = host.now() }
+        // A key late on arrival was already checked by typed.
+        let limit = WaitPolicy.writeLimit(marked: false)
+        if (age > limit ? 0 : age) + host.now() - arrived > limit { core.mayHaveTyped() }
     }
 
     // How long this input method kept the key waiting since it was pressed,

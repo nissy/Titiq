@@ -622,6 +622,9 @@ SDK オブジェクト、C++ ポインタ、可変の protobuf は所有側か�
 - **かな・英数の連打（`fa059ea06a5f`）**　[Core.tap](../src/mac/swift_input/InputState.swift) は両キーで `pendingTap` を共用し、同じキーの2度押しが成立すると待ちを消す。編集中のかな2度押しはひらがなとカタカナを切り替える。下線がないときにかな2度押しで再編集を試み、編集が成立せず、文脈が同じで新しい待ちもなければ、`Core.finish` が今回の打鍵を次の組の1回目として登録する。[連打の表](titiq_input.md#consecutive-kana-presses-on-mac)と[再試行の試験](../src/mac/swift_input/tests/RecommitTests.swift)を参照。
 - **部分確定で下線に残す前半（`3e2c819fa0fd`）**　`WritePlan.held` は下線の先頭に残す確定済みの文字の長さ（UTF-16 単位）。書き込み計画が終わっても、下線が続くときは [Core.makeMark](../src/mac/swift_input/WritePlan.swift) が `Mark.held` に引き継ぐ。候補の表示位置を前半の分だけずらし、最後の確定を取り消すときも前半を対象から外す。[前半保持の試験](../src/mac/swift_input/tests/HeldPrefixTests.swift)を参照。
 
+- **部分確定中の打鍵（#226）**　[Admission](../src/mac/swift_input/Admission.swift) は、書き込み前か書き込み予定の下線に確定済みの前半があれば、その書き込みに割り込んだ同じ欄の置換キーを消費する。書き込み後の通常の打鍵は変換に送り、未使用でも前半を上書きし得るキーを欄へ渡さない。文字列が空で変換キーに対応しない Space・Return・テンキー Enter・両 Delete も同じ前半を守る。Tab は保護に出会っていない通常欄だけを対象にする。Command・Control のショートカットはこの物理キー判定から除く。[保持中の試験](../src/mac/swift_input/tests/HeldKeyTests.swift)を参照。
+- **送信前に次の打鍵が来たとき（#226）**　欄の観測中や変換要求を送る前に、次の打鍵が元の打鍵に代わった場合、[Ledger](../src/mac/swift_input/Ledger.swift) は委譲予定だった置換キーの返答を呼び出しが戻るまで保留する。新しい下線を置き換え得る場合、または途中で欄を離れた場合は消費する。設定が未読の場合の扱い（#478）は別に保つ。[前文照会の試験](../src/mac/swift_input/tests/ContextQueryTests.swift)を参照。
+
 ### モードの表示
 
 いまのモード、一時的なモードからの戻り先、最後に表示を頼んだモードは、操作をまたぐ [`ModeRecord`](../src/mac/swift_input/Mode.swift) が 1 か所で持つ。操作ごとの証拠（`EditEvidence`）には置かない。切り替えの途中で操作が退くと一緒に消え、メニューバーの表示が前のモードのまま残るため（[#403](https://github.com/nissy/Titiq/issues/403)）。

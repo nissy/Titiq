@@ -36,7 +36,7 @@ struct HeldKeyTests: CombinedCommitFixture {
     // Fields in which Ctrl+N keeps the committed part in the mark.
     nonisolated static let fields: [Field] = [.office, .secure, .evernote, .webkit]
 
-    private func emptyKeyKind(_ code: Int) throws -> KeyKind {
+    private func emptyKey(_ code: Int, _ rig: CoreRig, flags: NSEvent.ModifierFlags = []) throws -> Disposition? {
         final class Sink: NSObject, TitiqRendererSink {
             func receiveCandidate(_ action: TitiqCandidateAction, client: Any) {}
             func receiveToolResult(_ reply: TitiqKeyReply, client: Any) {}
@@ -44,24 +44,30 @@ struct HeldKeyTests: CombinedCommitFixture {
         let sink = Sink()
         let link = MozcLink(sink: sink)
         let event = NSEvent.keyEvent(
-            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+            with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0, context: nil,
             characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: UInt16(code))
-        return link.classify(link.map(try #require(event), mode: .hiragana)) ?? .unmapped
+        let down = try #require(event)
+        return try rig.scripted([]) {
+            rig.executor.press(rig.owner, rig.client(rig.document), literal: down.characters,
+                               unmappedRisk: KeyKind.unmappedRisk(down)) {
+                (link.classify(link.map(down, mode: .hiragana)) ?? .unmapped, nil)
+            }
+        }
     }
 
     // Unused by the converter, where it is asked at all.
     private func press(_ press: Press, _ rig: CoreRig) throws -> Disposition? {
         rig.converter.replyIfKeySent = scriptedReply(consumed: false)
         defer { rig.converter.replyIfKeySent = nil }
-        let kind: KeyKind
+        let answer: Disposition?
         switch press {
-        case .bareSpace: kind = try emptyKeyKind(kVK_Space)
-        case .bareReturn: kind = try emptyKeyKind(kVK_Return)
-        case .bareDelete: kind = try emptyKeyKind(kVK_Delete)
-        case .bareForwardDelete: kind = try emptyKeyKind(kVK_ForwardDelete)
-        default: kind = press.fieldKey
+        case .bareSpace: answer = try emptyKey(kVK_Space, rig)
+        case .bareReturn: answer = try emptyKey(kVK_Return, rig)
+        case .bareDelete: answer = try emptyKey(kVK_Delete, rig)
+        case .bareForwardDelete: answer = try emptyKey(kVK_ForwardDelete, rig)
+        default:
+            answer = try rig.drive(.key(rig.owner, press.fieldKey), reply: nil, then: nil, literal: press.literal)
         }
-        let answer = try rig.drive(.key(rig.owner, kind), reply: nil, then: nil, literal: press.literal)
         if answer == .passThrough {
             try rig.document.delegated(press.fieldKey, character: press.literal ?? "å")
         }
@@ -188,5 +194,26 @@ struct HeldKeyTests: CombinedCommitFixture {
             }
             #expect((doc.selectedRangeReads, doc.textReads) == reads)
         }
+    }
+}
+
+extension HeldKeyTests {
+    @Test(arguments: [false, true])
+    func anEmptyPhysicalKeyOnlyStopsForAHeldPrefix(live: Bool) throws {
+        let ordinary = try CoreRig(live: live)
+        for code in [kVK_Space, kVK_Return, kVK_ANSI_KeypadEnter, kVK_Delete, kVK_ForwardDelete, kVK_Tab] {
+            #expect(try emptyKey(code, ordinary) == .passThrough)
+        }
+        #expect(ordinary.requests.isEmpty && ordinary.writes.isEmpty)
+        let rig = try held(.office, live: live)
+        #expect(try emptyKey(kVK_ANSI_KeypadEnter, rig) == .consumed)
+        #expect(try emptyKey(kVK_Tab, rig) == .consumed)
+        #expect(try emptyKey(kVK_Delete, rig, flags: .command) == .passThrough)
+        #expect(try emptyKey(kVK_Return, rig, flags: .control) == .passThrough)
+        #expect(try emptyKey(kVK_LeftArrow, rig) == .passThrough)
+        #expect(rig.document.markedText == "今日はいい天気" && rig.requests.isEmpty)
+        let secure = try held(.secure, live: live)
+        #expect(try emptyKey(kVK_Tab, secure) == .passThrough)
+        #expect(secure.document.markedText == "今日はいい天気" && secure.requests.isEmpty)
     }
 }
