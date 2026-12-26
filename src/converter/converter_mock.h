@@ -32,10 +32,14 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
+#include <vector>
 
+#include "absl/functional/function_ref.h"
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
 #include "converter/converter_interface.h"
+#include "converter/reading_search.h"
 #include "converter/segments.h"
 #include "request/conversion_request.h"
 #include "testing/gmock.h"
@@ -114,6 +118,15 @@ class StrictMockConverter : public ConverterInterface {
                absl::Span<const uint8_t> new_size_array),
               (const, override));
   MOCK_METHOD(void, CommitContext, (const ConversionRequest& request),
+              (const, override));
+  MOCK_METHOD(std::unique_ptr<converter::ReadingSearch>, SearchReadings,
+              (const ConversionRequest& request, const Segments& shown,
+               const std::vector<bool>& locked),
+              (const, override));
+  MOCK_METHOD(std::vector<converter::ParticleChange>, FindParticleChanges,
+              (const ConversionRequest& request, const Segments& shown,
+               const std::vector<bool>& locked,
+               absl::FunctionRef<bool()> goes_on),
               (const, override));
 };
 

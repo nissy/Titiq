@@ -51,6 +51,7 @@ void EnumerateReadingDividers(NSAttributedString* text,
 
 // Native live conversion is materialized with the caret at the end. An
 // earlier corrected segment stays highlighted but no longer owns the popover.
+// nullptr for a correction whose reading is shown as corrected.
 const commands::Preedit::Segment* ActiveLiveCorrection(const commands::Output& output);
 // The reading while typing. With live conversion, the boundaries between its
 // segments are set (no focus: no segment is being chosen), except before the

@@ -40,11 +40,14 @@
 #include <utility>
 #include <vector>
 
+#include "absl/functional/function_ref.h"
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
 #include "composer/composer.h"
 #include "converter/converter_interface.h"
+#include "converter/reading_search.h"
 #include "converter/segments.h"
+#include "engine/retry_segment.h"
 #include "protocol/commands.pb.h"
 #include "protocol/config.pb.h"
 #include "transliteration/transliteration.h"
@@ -322,6 +325,56 @@ class EngineConverterInterface {
     }
     return false;
   }
+
+  // The conversion for the retry key: each segment with the other words of
+  // the same reading. Empty when there is no conversion.
+  virtual std::vector<RetrySegment> GetRetrySegments() const { return {}; }
+
+  // The readings the keys may have been meant for, instead of the one of the
+  // conversion on screen. Null without a conversion. Words the user chose or
+  // registered, and segments with a length the user set, are left alone.
+  virtual std::unique_ptr<converter::ReadingSearch> SearchReadings(
+      const composer::Composer& composer,
+      const commands::Context& context) const {
+    return nullptr;
+  }
+  // The conversion on screen with one other particle, the likeliest first.
+  // `goes_on` is asked before each conversion: once it is false, there are
+  // none.
+  virtual std::vector<converter::ParticleChange> FindParticleChanges(
+      const composer::Composer& composer, const commands::Context& context,
+      absl::FunctionRef<bool()> goes_on) const {
+    return {};
+  }
+
+  // Convert(), with the words chosen and the segments resized in the
+  // conversion there is now, with live conversion or without. The words the
+  // retry key put there stay only with `keep_retried`.
+  virtual bool ConvertKeepingEdits(const composer::Composer& composer,
+                                   const commands::Context& context,
+                                   const ConversionPreferences& preferences,
+                                   bool keep_retried) {
+    return false;
+  }
+
+  // Replaces the words, closes the list and focuses the first of them. They
+  // count as chosen by the user, except that GetRetrySegments() does not
+  // give them as fixed. False when a word is not there: the conversion is
+  // then to be thrown away (callers work on a Clone()).
+  virtual bool ReplaceForRetry(absl::Span<const RetryReplacement> changes) {
+    return false;
+  }
+
+  // Shows the text of another reading. False, with nothing to be relied on,
+  // where that very text cannot be shown.
+  virtual bool ReplaceReadingForRetry(const RetryReadingChange& change) {
+    return false;
+  }
+  // Whether the last word shown is one put there by ReplaceReadingForRetry().
+  virtual bool ShowsRetriedReadingAtEnd() const { return false; }
+  // Shows the reading as typed where a corrected one is shown. False when
+  // there is none.
+  virtual bool RestoreTypedReadings() { return false; }
 
   // The reading of the prediction chosen now (おはよう for おはよう picked
   // after おは); empty when no prediction is chosen.

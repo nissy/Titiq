@@ -66,6 +66,7 @@
 #include "engine/engine_converter_interface.h"
 #include "engine/engine_output.h"
 #include "engine/pinned_candidate_store.h"
+#include "engine/retry_segment.h"
 #include "protocol/candidate_window.pb.h"
 #include "protocol/commands.pb.h"
 #include "protocol/config.pb.h"
@@ -457,9 +458,10 @@ ConversionRequest EngineConverter::MakeConversionRequest(
 }
 
 bool EngineConverter::HasLiveChoices() const {
-  return std::any_of(
-      live_edits_.begin(), live_edits_.end(),
-      [](const LiveEdit& edit) { return edit.IsExplicitChoice(); });
+  return live_conversion_ && std::any_of(live_edits_.begin(), live_edits_.end(),
+                                         [](const LiveEdit& edit) {
+                                           return edit.IsExplicitChoice();
+                                         });
 }
 
 EngineConverter::ReadingRange EngineConverter::ReadingFor(size_t index,
@@ -487,7 +489,7 @@ bool EngineConverter::ReadingRange::Matches(absl::string_view reading) const {
 }
 
 void EngineConverter::RememberLiveChoice(int id) {
-  if (!CheckState(CONVERSION) || !live_conversion_) {
+  if (!CheckState(CONVERSION)) {
     return;
   }
   // Restore as one editable segment. Preserve the learning signal normally
@@ -539,7 +541,7 @@ const EngineConverter::LiveEdit* EngineConverter::FindLiveEdit(
 
 bool EngineConverter::IsExplicitLiveChoice(const Segment& segment,
                                            size_t begin) const {
-  if (segment.segment_type() != Segment::FIXED_VALUE ||
+  if (!live_conversion_ || segment.segment_type() != Segment::FIXED_VALUE ||
       segment.candidates_size() == 0) {
     return false;
   }
@@ -713,6 +715,8 @@ bool EngineConverter::ConvertInternal(
     std::erase_if(live_edits_, [&](const LiveEdit& edit) {
       return !edit.reading.Matches(conversion_request.key());
     });
+  } else {
+    live_edits_.clear();
   }
 
   if (constraint != nullptr) {
@@ -1991,7 +1995,7 @@ EngineConverter::ConversionCommit EngineConverter::CommitSegmentsInternal(
   }
   candidate_list_visible_ = false;
   *consumed_key_size = key_size;
-  if (HasLiveEdits()) {
+  if (!live_edits_.empty()) {
     std::erase_if(live_edits_, [&](const LiveEdit& edit) {
       return edit.reading.begin < *consumed_key_size;
     });
@@ -2383,14 +2387,12 @@ void EngineConverter::ResizeSegmentWidth(const composer::Composer& composer,
     return;
   }
   restore_focus();
-  if (live_conversion_) {
-    RememberLiveEdit(segment_index_, /*span=*/1, std::nullopt);
-    // Resizing can recompute the remaining segments. Preserve independent
-    // edits there as well as during subsequent typing.
-    if (live_edits_.size() > 1) {
-      RestoreLiveEdits(conversion_request, &segments_);
-      restore_focus();
-    }
+  RememberLiveEdit(segment_index_, /*span=*/1, std::nullopt);
+  // Resizing can recompute the remaining segments. Preserve independent
+  // edits there as well as during subsequent typing.
+  if (live_conversion_ && live_edits_.size() > 1) {
+    RestoreLiveEdits(conversion_request, &segments_);
+    restore_focus();
   }
   PlaceKanaCandidates(segments_.conversion_segments());
   RespectFocusBoundary(segments_, segment_index_);
@@ -2718,6 +2720,389 @@ bool EngineConverter::GetSelectedSegments(
   return !segments->empty();
 }
 
+namespace {
+
+// The reading a word is of: the corrected one, where it corrects the input.
+std::string RetryReading(const converter::Candidate& candidate,
+                         absl::string_view key) {
+  if (!candidate.corrected_reading.empty()) return candidate.corrected_reading;
+  return std::string(candidate.key.empty() ? key
+                                           : absl::string_view(candidate.key));
+}
+
+// Words only: not a command (its commit changes a setting), nor what is not
+// learned (dates, times, calculations, the outside dictionaries' answers).
+bool IsRetryWord(const converter::Candidate& candidate) {
+  using converter::Attribute;
+  return !(candidate.attributes &
+           (Attribute::COMMAND_CANDIDATE | Attribute::NO_LEARNING |
+            Attribute::PARTIALLY_KEY_CONSUMED)) &&
+         !(candidate.ranking_constraints &
+           converter::RankingConstraint::NO_TOP);
+}
+
+// Whether the end of the word shown is missing: the name 続 (つづく) for the
+// verb 続く. Both have the same reading, but a letter of the text is lost.
+bool IsCutShort(const converter::Candidate& candidate,
+                absl::string_view shown) {
+  absl::string_view word = candidate.value;
+  const absl::string_view particle = candidate.functional_value();
+  if (absl::EndsWith(word, particle) && absl::EndsWith(shown, particle)) {
+    word.remove_suffix(particle.size());
+    shown.remove_suffix(particle.size());
+  }
+  return word.size() < shown.size() && absl::StartsWith(shown, word);
+}
+
+// 教派 has the reading of 今日は with the particle in the word: it cuts the
+// text in another way. One that still shows the particle at its end (位師を)
+// keeps it, and where 教派 is shown, 今日は brings the particle back.
+bool KeepsTheParticle(const converter::Candidate& candidate,
+                      const converter::Candidate& shown) {
+  return shown.functional_key().empty() ||
+         candidate.functional_key() == shown.functional_key() ||
+         (absl::EndsWith(candidate.value, shown.functional_value()) &&
+          absl::EndsWith(shown.value, candidate.functional_value()));
+}
+
+// The list a user looks through; words further down are not proposed.
+constexpr size_t kMaxRetryCandidates = 24;
+
+}  // namespace
+
+bool EngineConverter::IsFixedForRetry(size_t index) const {
+  const converter::Candidate& shown = GetSelectedCandidate(index);
+  // A command is only ever chosen, and has no record.
+  if (shown.attributes & converter::Attribute::COMMAND_CANDIDATE) return true;
+  const ReadingRange reading =
+      ReadingFor(index, shown.effective_converted_segment_count());
+  return std::any_of(
+      live_edits_.begin(), live_edits_.end(), [&](const LiveEdit& edit) {
+        return edit.choice &&
+               edit.choice->origin != LiveChoice::Origin::kRetry &&
+               edit.reading == reading &&
+               edit.choice->candidate.value == shown.value;
+      });
+}
+
+std::vector<RetrySegment> EngineConverter::GetRetrySegments() const {
+  std::vector<RetrySegment> result;
+  if (!CheckState(CONVERSION)) return result;
+  const size_t size = segments_.conversion_segments_size();
+  result.resize(size);
+  size_t next = 0;
+  bool fixed = false;
+  for (size_t i = 0; i < size; ++i) {
+    const Segment& segment = segments_.conversion_segment(i);
+    if (segment.candidates_size() == 0) return {};
+    const converter::Candidate& shown = GetSelectedCandidate(i);
+    const bool head = i == next;
+    if (head) {
+      next = i + shown.effective_converted_segment_count();
+      fixed = IsFixedForRetry(i);
+    }
+    RetrySegment& retry = result[i];
+    retry.key = std::string(segment.key());
+    retry.value = shown.value;
+    retry.cost = shown.cost;
+    retry.span = shown.effective_converted_segment_count();
+    retry.fixed = fixed;
+    retry.focused = i == segment_index_;
+    if (!head) continue;
+    retry.reading = RetryReading(shown, ReadingFor(i, retry.span).key);
+    if (fixed) continue;
+    for (size_t j = 0;
+         j < std::min(segment.candidates_size(), kMaxRetryCandidates); ++j) {
+      const converter::Candidate& candidate = segment.candidate(j);
+      const size_t span = candidate.effective_converted_segment_count();
+      if (span > size - i || !IsRetryWord(candidate)) continue;
+      const std::string key = ReadingFor(i, span).key;
+      if (RetryReading(candidate, key) !=
+          (span == retry.span ? retry.reading : key)) {
+        continue;
+      }
+      if (span == retry.span && (IsCutShort(candidate, shown.value) ||
+                                 !KeepsTheParticle(candidate, shown))) {
+        continue;
+      }
+      retry.alternatives.push_back(
+          {candidate.value, candidate.cost, span,
+           (candidate.attributes &
+            (converter::Attribute::USER_DICTIONARY |
+             converter::Attribute::USER_SEGMENT_HISTORY_REWRITER)) != 0});
+    }
+  }
+  return result;
+}
+
+std::unique_ptr<converter::ReadingSearch> EngineConverter::SearchReadings(
+    const composer::Composer& composer,
+    const commands::Context& context) const {
+  // The keys have no meaning known here in another mode or table. Asked of
+  // this config: the one of a request may come without the table.
+  if (!CheckState(CONVERSION) ||
+      composer.GetInputMode() != transliteration::HIRAGANA ||
+      config_->preedit_method() != config::Config::ROMAN ||
+      !config_->custom_roman_table().empty() ||
+      !config_->roman_table_preset_id().empty()) {
+    return nullptr;
+  }
+  return converter_->SearchReadings(
+      MakeConversionRequest(composer, context, conversion_preferences_,
+                            /*without_side_effects=*/true),
+      ShownSegments(), LockedForRetry());
+}
+
+std::vector<converter::ParticleChange> EngineConverter::FindParticleChanges(
+    const composer::Composer& composer, const commands::Context& context,
+    const absl::FunctionRef<bool()> goes_on) const {
+  if (!CheckState(CONVERSION)) return {};
+  return converter_->FindParticleChanges(
+      MakeConversionRequest(composer, context, conversion_preferences_,
+                            /*without_side_effects=*/true),
+      ShownSegments(), LockedForRetry(), goes_on);
+}
+
+Segments EngineConverter::ShownSegments() const {
+  Segments shown;
+  for (const Segment& segment : segments_.history_segments()) {
+    *shown.add_segment() = segment;
+  }
+  for (size_t i = 0; i < segments_.conversion_segments_size(); ++i) {
+    const Segment& segment = segments_.conversion_segment(i);
+    Segment* const copy = shown.add_segment();
+    copy->set_key(segment.key());
+    copy->set_segment_type(segment.segment_type());
+    if (segment.candidates_size() > 0) {
+      *copy->add_candidate() = GetSelectedCandidate(i);
+    }
+  }
+  return shown;
+}
+
+std::vector<bool> EngineConverter::LockedForRetry() const {
+  const size_t size = segments_.conversion_segments_size();
+  std::vector<bool> locked(size);
+  for (size_t i = 0; i < size;) {
+    if (segments_.conversion_segment(i).candidates_size() == 0) {
+      locked[i++] = true;
+      continue;
+    }
+    const converter::Candidate& shown = GetSelectedCandidate(i);
+    const size_t span =
+        std::max<size_t>(1, shown.effective_converted_segment_count());
+    const ReadingRange reading = ReadingFor(i, span);
+    const bool stays =
+        IsFixedForRetry(i) ||
+        (shown.attributes & converter::Attribute::USER_DICTIONARY) != 0 ||
+        std::any_of(
+            live_edits_.begin(), live_edits_.end(), [&](const LiveEdit& edit) {
+              return edit.manual_boundary && edit.reading.begin < reading.end &&
+                     reading.begin < edit.reading.end;
+            });
+    for (const size_t end = std::min(size, i + span); i < end; ++i) {
+      locked[i] = stays;
+    }
+  }
+  return locked;
+}
+
+bool EngineConverter::ConvertKeepingEdits(
+    const composer::Composer& composer, const commands::Context& context,
+    const ConversionPreferences& preferences, const bool keep_retried) {
+  if (!keep_retried) {
+    // The length the user set stays.
+    for (LiveEdit& edit : live_edits_) {
+      if (edit.choice && edit.choice->origin == LiveChoice::Origin::kRetry) {
+        edit.choice.reset();
+      }
+    }
+    std::erase_if(live_edits_, [](const LiveEdit& edit) {
+      return !edit.choice && !edit.manual_boundary;
+    });
+  }
+  // A conversion restores the edits as live conversion does.
+  const bool live_conversion = std::exchange(live_conversion_, true);
+  const bool converted = Convert(composer, context, preferences);
+  live_conversion_ = live_conversion;
+  return converted;
+}
+
+bool EngineConverter::ReplaceForRetry(
+    absl::Span<const RetryReplacement> changes) {
+  if (!CheckState(CONVERSION)) return false;
+  // From the end, so that the first one is focused.
+  for (auto change = changes.rbegin(); change != changes.rend(); ++change) {
+    if (!SelectForRetry(*change)) return false;
+  }
+  candidate_list_visible_ = false;
+  return !changes.empty();
+}
+
+bool EngineConverter::SelectForRetry(const RetryReplacement& change) {
+  if (change.segment >= segments_.conversion_segments_size()) return false;
+  SegmentFocusInternal(change.segment);
+  const auto selected = [&] {
+    const converter::Candidate& candidate =
+        GetSelectedCandidate(change.segment);
+    return candidate.value == change.value &&
+           candidate.effective_converted_segment_count() == change.span;
+  };
+  const Segment& segment = segments_.conversion_segment(change.segment);
+  for (size_t i = 0; i < segment.candidates_size(); ++i) {
+    const converter::Candidate& candidate = segment.candidate(i);
+    if (candidate.value != change.value ||
+        candidate.effective_converted_segment_count() != change.span ||
+        !IsRetryWord(candidate)) {
+      continue;
+    }
+    return SelectIdForRetry(i) && selected();
+  }
+  return false;
+}
+
+bool EngineConverter::SelectIdForRetry(const size_t id) {
+  const converter::Candidate wanted =
+      segments_.conversion_segment(segment_index_).candidate(id);
+  // The list has one row for candidates of the same spelling.
+  const auto selected = [&] {
+    const converter::Candidate& shown = GetSelectedCandidate(segment_index_);
+    return SameCandidateScope(shown, wanted) &&
+           shown.reading_correction == wanted.reading_correction &&
+           shown.corrected_reading == wanted.corrected_reading;
+  };
+  if (!candidate_list_.MoveToId(static_cast<int>(id)) || !selected()) {
+    return false;
+  }
+  ResetResult();
+  FocusSelectedCandidate();
+  const ReadingRange reading =
+      ReadingFor(segment_index_, wanted.effective_converted_segment_count());
+  for (LiveEdit& edit : live_edits_) {
+    if (edit.choice && edit.reading == reading) {
+      edit.choice->origin = LiveChoice::Origin::kRetry;
+    }
+  }
+  return selected();
+}
+
+bool EngineConverter::ReplaceReadingForRetry(const RetryReadingChange& change) {
+  if (!CheckState(CONVERSION) || change.span == 0 ||
+      change.segment + change.span > segments_.conversion_segments_size() ||
+      change.reading.empty() || change.value.empty() ||
+      change.reading == change.source ||
+      ReadingFor(change.segment, change.span).key != change.source) {
+    return false;
+  }
+  const std::vector<bool> locked = LockedForRetry();
+  size_t end = 0;
+  bool begins = false;
+  for (size_t i = 0; i < change.segment + change.span; i = end) {
+    // Words shown are replaced as a whole.
+    if (i == change.segment) begins = true;
+    if (i >= change.segment && locked[i]) return false;
+    end = i + std::max<size_t>(1, GetSegmentSpan(i));
+  }
+  if (!begins || end != change.segment + change.span) return false;
+
+  SegmentFocusInternal(change.segment);
+  Segment* const segment = segments_.mutable_conversion_segment(change.segment);
+  // The first row stays what the conversion of the reading typed was.
+  size_t id = 1;
+  bool listed = false;
+  for (size_t i = 0; i < segment->candidates_size() && !listed; ++i) {
+    const converter::Candidate& candidate = segment->candidate(i);
+    if (candidate.value != change.value ||
+        candidate.effective_converted_segment_count() != change.span) {
+      continue;
+    }
+    // A word of the reading typed is not another reading's.
+    if (!candidate.ReadsAsAnother() ||
+        candidate.corrected_reading != change.reading) {
+      return false;
+    }
+    id = i;
+    listed = true;
+  }
+  converter::Candidate corrected;
+  if (listed) {
+    corrected = segment->candidate(id);
+  } else {
+    const converter::Candidate& first = segment->candidate(0);
+    corrected.key = change.source;
+    corrected.content_key = corrected.key;
+    corrected.value = change.value;
+    corrected.content_value = corrected.value;
+    corrected.lid = first.lid;
+    corrected.rid =
+        segments_.conversion_segment(change.segment + change.span - 1)
+            .candidate(0)
+            .rid;
+    corrected.cost = first.cost;
+    corrected.wcost = first.wcost;
+    corrected.converted_segment_count = change.span;
+  }
+  // Nothing of it is learned, whichever way the row came.
+  corrected.reading_correction =
+      converter::Candidate::ReadingCorrection::kRetried;
+  corrected.typing_correction_origin.reset();
+  corrected.corrected_reading = change.reading;
+  if (!change.particle) {
+    corrected.prefix = "→ ";
+    corrected.description = absl::StrCat("<打ち間違え: ", change.reading, ">");
+  }
+  corrected.attributes |= converter::Attribute::TYPING_CORRECTION |
+                          converter::Attribute::NO_LEARNING;
+  if (listed) {
+    *segment->mutable_candidate(id) = std::move(corrected);
+  } else {
+    *segment->insert_candidate(id) = std::move(corrected);
+  }
+  UpdateCandidateList();
+  candidate_list_visible_ = false;
+  return SelectIdForRetry(id);
+}
+
+bool EngineConverter::ShowsRetriedReadingAtEnd() const {
+  if (!CheckState(CONVERSION)) return false;
+  const size_t size = segments_.conversion_segments_size();
+  size_t last = 0;
+  for (size_t i = 0; i < size; i += std::max<size_t>(1, GetSegmentSpan(i))) {
+    if (segments_.conversion_segment(i).candidates_size() == 0) return false;
+    last = i;
+  }
+  return size > 0 && GetSelectedCandidate(last).HasRetriedReading();
+}
+
+bool EngineConverter::RestoreTypedReadings() {
+  if (!CheckState(CONVERSION)) return false;
+  bool restored = false;
+  for (size_t i = segments_.conversion_segments_size(); i-- > 0;) {
+    const Segment& segment = segments_.conversion_segment(i);
+    if (segment.candidates_size() == 0) return false;
+    if (!GetSelectedCandidate(i).ReadsAsAnother() || IsFixedForRetry(i)) {
+      continue;
+    }
+    // Under a word over several segments, a later one is not shown.
+    size_t head = 0;
+    while (head < i) head += std::max<size_t>(1, GetSegmentSpan(head));
+    if (head != i) continue;
+    for (size_t j = 0; j < segment.candidates_size(); ++j) {
+      const converter::Candidate& candidate = segment.candidate(j);
+      if (candidate.effective_converted_segment_count() != 1 ||
+          !candidate.corrected_reading.empty() || !IsRetryWord(candidate)) {
+        continue;
+      }
+      SegmentFocusInternal(i);
+      if (!SelectForRetry({i, candidate.value, 1})) return false;
+      restored = true;
+      break;
+    }
+  }
+  candidate_list_visible_ = false;
+  return restored;
+}
+
 bool EngineConverter::GetSelectedProperNounSpans(
     std::vector<converter::ProperNounSpan>* spans) const {
   if (spans == nullptr) {
@@ -2882,7 +3267,7 @@ void EngineConverter::ResetResult() { result_.Clear(); }
 
 void EngineConverter::ResetState(bool keep_live_edits) {
   replacement_.reset();
-  if (!keep_live_edits) {
+  if (!keep_live_edits || !live_conversion_) {
     live_edits_.clear();
   }
   focused_suggestion_for_learning_ = false;
@@ -2984,11 +3369,9 @@ void EngineConverter::SegmentFocus(int id) {
     // A formerly explicit spelling can become the automatic answer again.
     // This promotion did not supply the signal of an explicit rerank.
     candidate->attributes &= ~converter::Attribute::RERANKED;
-    if (live_conversion_) {
-      RememberLiveEdit(
-          number.index, /*span=*/1,
-          LiveChoice{*candidate, LiveChoice::Origin::kLinkedNumberWidth});
-    }
+    RememberLiveEdit(
+        number.index, /*span=*/1,
+        LiveChoice{*candidate, LiveChoice::Origin::kLinkedNumberWidth});
   }
 }
 
@@ -3256,8 +3639,10 @@ void EngineConverter::AppendCandidateList() {
   const bool distinguish_spans =
       CheckState(CONVERSION) &&
       (segments_.resized() ||
-       std::any_of(live_edits_.begin(), live_edits_.end(),
-                   [](const LiveEdit& edit) { return edit.manual_boundary; }));
+       (live_conversion_ && std::any_of(live_edits_.begin(), live_edits_.end(),
+                                        [](const LiveEdit& edit) {
+                                          return edit.manual_boundary;
+                                        })));
   for (size_t i = candidate_list_.next_available_id();
        i < segment.candidates_size(); ++i) {
     const converter::Candidate& c = segment.candidate(i);
@@ -3553,7 +3938,7 @@ void EngineConverter::SetConfig(std::shared_ptr<const config::Config> config,
   DCHECK(config);
   config_ = std::move(config);
   live_conversion_ = live_conversion;
-  if (!live_conversion_) {
+  if (!live_conversion_ && !CheckState(CONVERSION)) {
     live_edits_.clear();
   }
   updated_command_ = converter::Candidate::DEFAULT_COMMAND;

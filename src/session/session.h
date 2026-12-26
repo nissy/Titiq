@@ -32,33 +32,42 @@
 #ifndef MOZC_SESSION_SESSION_H_
 #define MOZC_SESSION_SESSION_H_
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <variant>
 #include <vector>
 
+#include "absl/container/flat_hash_set.h"
+#include "absl/functional/function_ref.h"
 #include "absl/strings/string_view.h"
 #include "absl/time/time.h"
 #include "composer/composer.h"
 #include "composer/table.h"
+#include "converter/reading_search.h"
 #include "engine/engine_interface.h"
+#include "engine/retry_segment.h"
 #include "engine/zenz_rejection_store.h"
 #include "protocol/commands.pb.h"
 #include "protocol/config.pb.h"
 #include "session/ime_context.h"
 #include "session/keymap.h"
 #include "session/live_conversion_presentation.h"
+#include "session/retry_conversion.h"
 #include "session/zenz_context_assembler.h"
 #include "session/zenz_live_corrector.h"
-#include "session/zenz_reading_correction.h"
 #include "session/zenz_prompt_builder.h"
+#include "session/zenz_reading_correction.h"
 #include "session/zenz_verify_fixer.h"
 #include "transliteration/transliteration.h"
+#include "zenz/zenz_token_info.h"
 
 namespace mozc {
 namespace session {
@@ -389,9 +398,26 @@ class Session {
     engine::ConversionPreferences preferences;
   };
   std::optional<ZenzSpaceFix> zenz_space_fix_;
+  // Space or an arrow made Zenz's fix of the live text the conversion the user
+  // works on. Only for the retry key, which shows the text before the fix
+  // first: Ctrl+Delete acts there as on any conversion.
+  struct ZenzFixTaken {
+    std::string shown;
+    std::vector<engine::ZenzPlacedChange> changes;
+    engine::ConversionPreferences preferences;
+    bool protected_input = false;
+  };
+  std::optional<ZenzFixTaken> zenz_fix_taken_;
+  // It ends with the conversion, when another text is shown, when the
+  // correction is turned off and when the protection of the input changes.
+  void EndZenzFixTakenIfOver();
   // The changes Ctrl+Delete put back in this composition: Zenz does not make
   // them again while it is typed on.
   std::vector<engine::ZenzChange> zenz_reverted_changes_;
+  // Zenz's changes the retry key put aside, while a text without them is
+  // shown. Typing on or committing a part keeps them away for the rest of the
+  // composition (zenz_reverted_changes_); nothing is turned down for good.
+  std::vector<engine::ZenzPlacedChange> zenz_fix_put_aside_;
   // The operation being handled came while Zenz's check went on, before its
   // fix was seen (IsZenzFixUnseen() when it came).
   bool zenz_key_fix_unseen_ = false;
@@ -548,6 +574,44 @@ class Session {
     const PendingZenzLiveCorrection* const check = ZenzCheck();
     return check != nullptr && check->space;
   }
+
+  // One round of the retry key (defined with what it keeps, below).
+  struct RetryRound;
+  std::unique_ptr<RetryRound> retry_round_;
+
+  bool RetryConversion(commands::Command* command);
+  bool RetrySelection(commands::Command* command);
+  bool ShowNextRetry(commands::Command* command);
+  bool OutputRetryOriginal(commands::Command* command);
+  void ReplaceContextForRetry(const ImeContext& context);
+  std::string RetryReading() const;
+  std::string RetryScreen() const;
+  void EndRetryRoundIfChanged();
+  // Letters at the end are closed only while they are shown as corrected.
+  void ReopenInputWithoutCorrection();
+  // After several rounds in a row whose scores came too late, the retry key
+  // does not ask for them for a while. Only that, a round with its scores and
+  // turning the correction on or off change it.
+  struct RetryScorePause {
+    int late_rounds = 0;
+    // Not of the wall clock, which can be set back.
+    std::chrono::steady_clock::time_point until;
+  };
+  RetryScorePause retry_score_pause_;
+  // The same for other readings and particles, where a round took all the time
+  // and had none to show: they are not begun for a while.
+  RetryScorePause retry_reading_pause_;
+  // They are waited for this much longer, once the ones of the reading typed
+  // are known. Too late, none of them is shown. Longer in tests, which are not
+  // optimized.
+  absl::Duration retry_reading_wait_ = absl::Milliseconds(50);
+  // The time of the key's limits, which is not set back or forward. Another
+  // one in tests.
+  std::function<absl::Time()> retry_clock_ = [] {
+    return absl::UnixEpoch() +
+           absl::FromChrono(
+               std::chrono::steady_clock::now().time_since_epoch());
+  };
 
   ZenzContextAssembler zenz_context_assembler_;
   std::unique_ptr<ZenzLiveCorrector> zenz_live_corrector_;
@@ -729,6 +793,10 @@ class Session {
   bool ConvertLiveReading(commands::Command* command,
                           const std::string& live_conversion_key,
                           const std::string& live_conversion_preedit);
+  // Makes the converter's conversion the live text.
+  void ShowConversionAsLiveText(commands::Command* command,
+                                const std::string& live_conversion_key,
+                                const std::string& live_conversion_preedit);
   void RefreshPendingConversionForPrivacy();
   // After deletion or cancellation of an obsolete check, edit and commit
   // the held display. Navigation can start a fresh check on the new ranking.
@@ -753,7 +821,9 @@ class Session {
   // display's 300 ms); then what Zenz answered is shown, or Mozc's text.
   // `shown`, when given, gets the output of the check's end (what is shown
   // then); otherwise it is dropped, for the operation's own output.
-  void SettleZenzCheck(commands::Command* shown = nullptr);
+  // An operation can wait less: until `latest` (real time).
+  void SettleZenzCheck(commands::Command* shown = nullptr,
+                       absl::Time latest = absl::InfiniteFuture());
   // When SettleZenzCheck() dropped the check's end and the operation gave no
   // text, gives the check's end (what is shown now).
   void OutputSettledZenzCheckIfNone(commands::Command* command);
@@ -764,6 +834,8 @@ class Session {
   // segments and candidates works on the checked text.  False when Mozc
   // cannot write the fix (then Mozc's live text, which Zenz checked).
   bool PromoteVisibleZenzFixToConversion();
+  // The same on `context`.
+  bool WriteZenzFix(const ZenzLiveShown& fix, ImeContext* context) const;
   // Opens the list with the text shown chosen: live conversion becomes an
   // ordinary conversion of it (Zenz's fix kept when Mozc can write it).
   bool OpenListOnShownText(commands::Command* command);
@@ -852,6 +924,17 @@ class Session {
   // zenz live correction.
   bool MaybeScheduleZenzLiveCorrection(mozc::commands::Command* command);
   bool ResumeCommandSequence(mozc::commands::Command* command);
+  // Whether Zenz may be asked about this reading, for every caller: the
+  // setting, the field, the input mode, the scorer and what the reading holds.
+  struct ZenzRefusal {
+    bool refused = false;
+    // For the checker, where it is told.
+    std::string reason;
+  };
+  ZenzRefusal RefuseZenz(absl::string_view key);
+  // The prompt of a check, with the text before the cursor it may use.
+  std::string ZenzPrompt(absl::string_view corrected_key,
+                         ZenzAssembledContext* before) const;
   void BeginZenzCheck(PendingZenzLiveCorrection pending,
                       absl::string_view corrected_key,
                       engine::ConversionForCheck* space_conversion);
@@ -900,8 +983,9 @@ class Session {
   // Selection text and the lookup reading have distinct lifetimes.
   bool LoadReconversionReading(absl::string_view text, std::string original);
   bool PrepareSelectionReading();
-  bool StartReconversion(commands::Command* command);
-  bool ConvertSelection(commands::Command* command, bool use_history);
+  bool StartReconversion(commands::Command* command, bool show_list = true);
+  bool ConvertSelection(commands::Command* command, bool use_history,
+                        bool show_list = true);
   bool StartConversionWithoutHistory(commands::Command* command);
   bool LeaveTheSelectionOnFailedReconversion(commands::Command* command);
   ImeContext::State state_before_reconversion_ = ImeContext::PRECOMPOSITION;
@@ -933,6 +1017,7 @@ class Session {
   // Keeps the changes Ctrl+Delete put back, for the rest of the composition.
   void NoteZenzRevertedChanges(
       const std::vector<engine::ZenzPlacedChange>& changes);
+  void NoteZenzFixPutAside();
   // The text of the conversion on screen, its selected candidates.
   std::string SelectedConversionText() const;
   // Space's conversion shows Zenz's fix as it was made: no list is open and
@@ -1013,7 +1098,8 @@ class Session {
   LiveTextUse GetLiveTextUse(keymap::ConversionState::Commands command,
                              const commands::KeyEvent& key) const;
   // Returns whether the operation uses the result of a pending check.
-  bool PrepareLiveText(LiveTextUse use);
+  bool PrepareLiveText(LiveTextUse use,
+                       absl::Time latest = absl::InfiniteFuture());
   void FinishInput(commands::Command* command, InputHandling handling);
   bool SwitchCompositionMode(commands::Command* command);
   bool ExecuteSessionCommand(commands::Command* command);
@@ -1090,6 +1176,146 @@ class Session {
 
   // Commits the raw text of the composition.
   bool CommitRawText(commands::Command* command);
+
+  // What a round of the retry key brings back at its end, and what it leaves
+  // alone. Every member of Session is in one of these lists: adding one means
+  // deciding which (tools/check_learning.py).
+  static constexpr std::tuple kRetryRestored{
+      &Session::live_conversion_active_,
+      &Session::live_conversion_key_,
+      &Session::live_conversion_preedit_,
+      &Session::live_conversion_value_,
+      &Session::live_conversion_preedit_output_,
+      &Session::pending_live_conversion_presentation_,
+      &Session::zenz_rejection_reverted_,
+      &Session::zenz_rejection_withheld_,
+      &Session::zenz_space_fix_,
+      &Session::zenz_fix_taken_,
+      &Session::zenz_reverted_changes_,
+      &Session::zenz_fix_put_aside_,
+      &Session::pending_reranked_preedit_commit_after_convert_cancel_,
+      &Session::pending_reranked_preedit_commit_key_,
+      &Session::pending_reranked_preedit_commit_value_,
+      &Session::pending_reranked_preedit_commit_segment_keys_,
+  };
+  // In part, by SetRetryState(): not the clock and the client of the context,
+  // and of the correction only a fix shown.
+  static constexpr std::tuple kRetryRestoredInPart{
+      &Session::context_,
+      &Session::zenz_live_,
+  };
+  static constexpr std::tuple kRetryLeftAlone{
+      // Of the operation being handled, or of the screen before it.
+      &Session::pending_command_sequence_,
+      &Session::command_sequence_generation_,
+      &Session::command_sequence_waits_for_reconversion_,
+      &Session::pending_command_sequence_key_,
+      &Session::settled_zenz_check_output_,
+      &Session::zenz_key_fix_unseen_,
+      &Session::zenz_commit_segments_,
+      &Session::undo_entry_pushed_,
+      &Session::live_text_until_redraw_,
+      // Of the client, the field, the settings or the scorer.
+      &Session::suppress_live_conversion_,
+      &Session::zenz_verify_unsupported_,
+      &Session::retry_score_pause_,
+      &Session::retry_reading_pause_,
+      &Session::retry_reading_wait_,
+      &Session::retry_clock_,
+      &Session::zenz_password_input_,
+      &Session::private_input_field_,
+      &Session::input_blocks_persistence_,
+      &Session::last_input_incognito_,
+      &Session::client_revision_,
+      &Session::delegated_backspace_revision_,
+      &Session::zenz_context_assembler_,
+      &Session::zenz_live_corrector_,
+      // Drawn anew with the text, or never there when a round starts.
+      &Session::composition_holds_passive_suggestion_,
+      &Session::live_suggestion_,
+      &Session::held_live_conversion_display_,
+      // Only goes up.
+      &Session::zenz_live_generation_,
+      // Changed only by what ends the round.
+      &Session::undo_contexts_,
+      &Session::learning_outside_undo_,
+      &Session::state_before_reconversion_,
+      &Session::retry_round_,
+  };
+  template <typename... Values>
+  static std::tuple<Values...> ValuesOf(std::tuple<Values Session::*...>);
+
+  // The state the round started from, or the one a text of it is shown in.
+  struct RetryState {
+    std::unique_ptr<ImeContext> context;
+    std::optional<ZenzLiveShown> live_fix;
+    decltype(ValuesOf(kRetryRestored)) values;
+  };
+  RetryState CopyRetryState() const;
+  // The same, but for a conversion made for the round.
+  RetryState RetryStateWith(std::unique_ptr<ImeContext> context) const;
+  void SetRetryState(const RetryState& state);
+
+  // The texts the key goes through, in an order set when it starts, and the
+  // state it comes back to. It ends when anything else changes what is shown
+  // (EndRetryRoundIfChanged) or the settings, the protection or the field
+  // change.
+  struct RetryRound {
+    RetryState original;
+    std::vector<RetryState> texts;
+    // The next of `texts` to show; the original is shown at 0.
+    size_t next = 0;
+    bool protected_input = false;
+    // RetryScreen() after the key.
+    std::string screen;
+  };
+  std::unique_ptr<RetryRound> NewRetryRound() const;
+  // Adds the texts made from the conversion on screen, but not `original`.
+  // Zenz is waited for until `latest` (real time) at most.
+  void FillRetryRound(absl::string_view original, absl::Time latest,
+                      RetryRound* round);
+  struct MadeRetry {
+    RetryProposal proposal;
+    std::unique_ptr<ImeContext> context;
+  };
+  // The first `limit` texts that the converter can make, in their order.
+  std::vector<MadeRetry> MakeRetries(
+      const ImeContext& base, std::vector<RetryProposal> proposals,
+      const absl::flat_hash_set<std::string>& seen, size_t limit) const;
+  // The texts to show by Zenz's scores of them, or nullopt: Zenz may not be
+  // asked, or did not answer for all of them in time. Changes no text.
+  std::optional<std::vector<MadeRetry>> ScoreRetries(
+      const ImeContext& base, const std::vector<engine::RetrySegment>& segments,
+      const absl::flat_hash_set<std::string>& seen, absl::Time deadline,
+      absl::FunctionRef<bool()> meanwhile);
+  bool MayScoreRetries();
+  // Texts of other readings and with other particles, and where they go.
+  struct MadeReadings {
+    std::vector<std::unique_ptr<ImeContext>> contexts;
+    // The index is one of `contexts`.
+    std::vector<PlacedReading> placed;
+    // Whether the time was over before all of them were known.
+    bool late = false;
+  };
+  // `retries` are the texts of the reading typed, by Zenz's scores if `scored`.
+  // At `deadline` it stops: without particles then, and without any correction
+  // when not all of them have their scores.
+  MadeReadings MakeReadings(const ImeContext& base, absl::string_view original,
+                            const std::vector<MadeRetry>& retries,
+                            converter::ReadingSearch* search,
+                            const absl::flat_hash_set<std::string>& seen,
+                            bool scored, absl::Time deadline);
+  // Waits for the answer until `deadline` (real time). Until it is there,
+  // `meanwhile` is called for one short step after another while it is true.
+  std::optional<std::vector<zenz::ZenzTokenInfo>> AskZenzForRetry(
+      const std::string& key, const std::string& prompt,
+      const std::string& text, absl::Time deadline,
+      absl::FunctionRef<bool()> meanwhile);
+  // Zenz's fix of Space's conversion is the text on screen, whether the list
+  // is open or not (IsZenzSpaceFixShown() is about Ctrl+Delete).
+  bool IsTextOfZenzSpaceFix() const;
+  // That fix, or the one taken from the live text, while it is on screen.
+  std::optional<ZenzFixTaken> FixOfConversion() const;
 };
 
 }  // namespace session

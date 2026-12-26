@@ -399,6 +399,10 @@ the list in the checker other than `From(request)`, a context set afterwards,
 a `ConversionRequest` made without a builder, and an empty
 `commands::Context` in `src/engine` or `src/session`, however it is made. Tests and evaluation tools are left out. Add to
 the list only a lookup made on behalf of no field.
+In `src/session/session.h` it requires every member of `Session` to be in
+exactly one of the lists `kRetryRestored`, `kRetryRestoredInPart` and
+`kRetryLeftAlone`: a member added without a decision would not come back at
+the end of a round of the retry key (#541).
 These narrow checks depend on the spelling and adjacency of operations. Review
 a refactor with the fixtures and Session tests. They cannot establish runtime
 ordering through aliases, macros, other files or all conditional paths.
@@ -864,6 +868,8 @@ These fields are optional:
   (the info list): the next key comes before them, as in quick typing. A wait
   that runs out of time (4 s) fails the scenario and ends it, so that a key
   still on its way never reaches the later steps.
+- `"until": "<text>"` on a LiveEditor `key` step presses the key until the
+  composition is that text, `repeat` times at most, and fails if it never is.
 - `"fast": true` on a `type` or `key` step (LiveEditor only) posts its keys
   without that wait, as when the next key is already on its way; `pause`
   then waits exactly that many seconds. Together they time a commit against

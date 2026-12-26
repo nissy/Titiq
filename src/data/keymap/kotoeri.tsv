@@ -17,6 +17,7 @@ Composition	Ctrl Left	MoveCursorToBeginning
 Composition	Ctrl m	Commit
 Composition	Ctrl m	Commit
 Composition	Ctrl Right	MoveCursorToEnd
+Composition	Ctrl z	RetryConversion
 Composition	Delete	Delete
 Composition	Eisu	ToggleAlphanumericMode
 Composition	End	MoveCursorToEnd
@@ -136,6 +137,7 @@ Precomposition	ON	IMEOn
 Precomposition	Shift Space	InsertAlternateSpace
 Precomposition	Space	InsertSpace
 Conversion	Ctrl Delete	DeleteSelectedCandidate
+Conversion	Ctrl z	RetryConversion
 Prediction	Ctrl Delete	DeleteSelectedCandidate
 Suggestion	Ctrl n	PredictAndConvert
 Suggestion	Down	PredictAndConvert

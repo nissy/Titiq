@@ -170,6 +170,244 @@ in [the Mac controller tests](../src/mac/mozc_imk_input_controller_test.mm).
 LiveEditor checks the marked text and final document in
 `kana_pairs_after_reconversion` and `kana_pairs_after_undo`.
 
+### Another text of the same reading
+
+Ctrl+Z (`RetryConversion`) replaces a word of the text shown with another of
+the same reading, or with what was meant by a mistyped key or a wrong particle,
+without a list
+([#541](https://github.com/nissy/Titiq/issues/541)). It is bound in the macOS,
+Kotoeri and ATOK keymaps. In MS-IME, Ctrl+Z stays Cancel.
+Rows marked Keep and the Keep statements below were decided for #541. Rows
+marked Proposed are details that wait for the same confirmation.
+
+| State before the key | Ctrl+Z | State after | Tests in `RetryKeyTest` |
+| --- | --- | --- | --- |
+| DIRECT, A | Keep · Goes to the application. | same | `DoesNothingWhereThereIsNoText` |
+| B, C, D, E or G, ASCII input mode (before their rows below) | Keep · Nothing. Proposed · Also the ASCII of Shift+letter. | same | `DoesNothingInAsciiInput` |
+| R, R_READY, RC, ASCII input mode | Keep · The rows of these states: a reconversion starts in the input mode before it (decided 2026-12-25). | their rows | `ReplacesASelectionInAsciiInput` |
+| B / C, R_READY | Keep · As Space, the list included. In R_READY with an ASCII input mode, Space types a space but the key converts. | E, RC | `OnAReadingDoesWhatSpaceDoes`, `ReplacesASelectionInAsciiInput` |
+| D | Keep · Another text. | D | `GoesRoundTheTextsOfOneReading` |
+| D · Display held after Backspace | Keep · Shows the text checked at that moment. The next press replaces it. | D | `AHeldDisplayIsShownFirst` |
+| E / RC, with or without the list | Keep · Closes the list and shows another text. | E, RC without a list | `GoesRoundTheTextsOfOneReading` |
+| D / E / RC · Correction shown | Keep · The text before the correction comes first, or second where [letters left in the reading](#another-text-of-the-same-reading) are read as what was meant (decided 2026-12-26), with the list open or closed, also when Space or an arrow took the correction from D to E. A word the user chose stays. | same, without a list | `TheTextBeforeTheFixComesFirst`, `TheFixTakenFromTheLiveTextIsPutAsideFirst`, `TheTextBeforeTheFixKeepsTheChosenWord`, `WordsChosenStayInTheTextBeforeTheFix`, `AFixMozcCannotWriteComesBackAsItWas` |
+| F | Keep · Nothing. | F | `DoesNothingOnAPrediction` |
+| G | Keep · The row of the state undo came back to. | that state | `UndoBringsTheReplacedTextBack` |
+| R | Keep · Reads the selection as Space does and shows the conversion if it differs from the selection, otherwise the next text. | RC without a list | `ReplacesASelectionAndComesBackToIt` |
+
+- **One round.** Keep · At most six texts, none twice, in an order set at the
+  first press. After the last one the original comes back with its
+  segments, choices, correction and focus, and committing it is as if the key
+  was never pressed. What was turned down before stays so
+  (`ASelectionBackKeepsWhatWasTurnedDown`). Proposed · A list open before
+  stays closed: Ctrl+Delete then turns Space's correction down instead of
+  removing the candidate. Keep · A round from R ends in the selection as it was edited,
+  with its width and cursor.
+- **End of a round.** Keep · Any other operation that changes the reading,
+  text, state, segments, choice, list or input mode, new settings, a change in
+  input protection, or the end of the edit. The next press starts from the
+  text shown then. An unassigned key that changes nothing does not end it
+  (`OtherKeysEndTheRound`).
+- **Not seen, not passed over.** Keep · When the check that the key waits for
+  brings a text that was not on screen, or a change of the settings left one
+  undrawn, that press only shows it (`ATextNotSeenIsShownFirst`,
+  `ATextNotDrawnIsShownFirst`). R is the exception.
+- **A correction taken from D.** Proposed · Space or an arrow in D keeps a
+  record of the correction for this key only (`Session::zenz_fix_taken_`).
+  Moving the focus keeps it. It ends for good when another text is shown, also
+  when the user then chooses the same words again, when the text is typed on
+  or converted anew, when the correction is turned off, when the protection of
+  the input changes, and with the conversion
+  (`TheFixTakenEndsWithTheSettingAndTheProtection`). A round brings it back with its
+  original. Ctrl+Delete in E does not use it and acts as before.
+- **Words left alone.** Keep · A word chosen from the list, a changed kind of
+  characters and a linked number width. A resized segment keeps its length but
+  not its word. A word the key itself put there is replaced again. Proposed · A
+  word chosen by going back to the first row counts as chosen
+  (`LeavesTheUsersWords`).
+- **Texts never shown.** Keep · In a reconversion, another particle or reading
+  (`AReconversionChangesNoParticleOrReading`). Everywhere, the same word in
+  another width or kind of kana, and symbols, letters or digits. Proposed ·
+  Another case of the same letters, anything in place of letters, a mark or a
+  number typed as such (the reading has no kana or kanji),
+  candidates that run a command or are not learned (dates, times,
+  calculations), and another style of the same number: 1,000円 or 0x3e8円 for
+  千円 (`MarksAndNumbersStay`, `NeverShowsACommand`).
+- **Another reading.** Keep · In D and E, a text can also be of the reading one
+  key away from the one typed (しりょう for しちょう, なくした for なくしtw), or
+  have another particle (雨が for 雨は) (decided 2026-12-26). The keys stay as
+  typed. The ruby shows the reading meant and marks it; the もしかして row is not
+  used (`ShowsTheReadingMeant`). Letters left at the end are taken as a finished
+  syllable while the correction is shown: なくしtw, corrected and followed by a,
+  is なくしたあ (`LettersAtTheEndAreReadWithTheWord`). A single n there is ん
+  for good, as after Space (`ALoneNAtTheEndStaysTheSyllable`). Left and Right
+  keep the correction, and in D what is typed then goes on after it. Another
+  length of the word corrected brings the reading typed back; one of another word
+  leaves the correction. Tab goes on with predictions for the reading typed
+  (`TheSegmentsAndTabAfterAReading`). Proposed · In the candidate
+  list a mistyped word has the arrow and note of an automatic correction, a
+  particle has none. Not looked for: readings with two mistyped keys, with a
+  consonant left out, or of fewer than 4 or more than 48 keys. Words the user
+  chose or registered, capitals, digits and words typed as letters stay.
+- **Place of another reading.** Keep · Zenz scores the texts without their
+  reading. A correction of letters left in the reading comes first when it is
+  10 better than the best text of the reading typed and 3 better than the
+  letters as typed (macを for まcを). Then it is shown at the first press, before
+  the text without an automatic correction, which is the second (decided
+  2026-12-26). Only the likeliest one is; any other comes after that text. One
+  that is the text shown, or the one without the correction, is not added
+  again. Without the scores letters are not read, and that text stays the first
+  (`WhatLettersMeantComesBeforeTheTextWithoutTheFix`,
+  `LettersReadByAWordOfTheUserAreNotRepeated`, `LettersReadAreNotReadAgain`).
+  Letters left in a word typed alone come first
+  too, by the same limits: ありがとう for ありがtぷ (decided 2026-12-26).
+  Otherwise what is 3 better comes after the best text, and one that is
+  1 better after the second. At most two corrections, two particles, and three
+  in all. For a word alone in kana, at most two come after the best one, down to
+  1 worse; a key left out or one too many costs 1 there: 市長, 使用, 資料 for しちょう (decided 2026-12-26).
+  Proposed · Corrections of kana alone and particles do not come first: with
+  examples not used to set the limits, too few were right (`RetryReadingsTest`,
+  `kReadingsFirst`).
+- **The wait for another reading.** Keep · 0.25 seconds at most from the press
+  (decided 2026-12-26), whatever is slow (`OnePressTakesAQuarterOfASecondAtMost`).
+  When not every correction has its score by then, none is shown in that round,
+  and the texts of the reading typed stay (`ALateReadingIsNotShown`). Where only
+  particles are too late, the corrections are shown without them
+  (`LateParticlesLeaveTheCorrections`). Proposed · With less than 0.1 seconds
+  left once the texts of the reading typed are known, neither corrections nor
+  particles are begun, and those texts are shown at once
+  (`WithLittleTimeLeftReadingsAreNotBegun`). In a text of more than 48 keys no
+  particle is looked for (`ALongTextKeepsItsParticles`). Keep · Without the
+  scores, one correction of kana that the dictionary finds far likelier comes
+  after the second text (`ReadingsWithoutZenz`). In a protected field there is
+  none (`AProtectedTextKeepsItsReading`).
+- **After waiting for nothing.** Proposed · A round that was begun, ran out of
+  time and had neither to show counts as one, whatever took the time. After two
+  running, neither is begun for 30 seconds; the texts of the reading typed are
+  shown as ever (`Session::retry_reading_pause_`, `WaitingForNothingEnds`,
+  `ASlowSearchIsLeftAlone`). Only a round that ends in time, a change of the
+  corrections setting and those 30 seconds start the count again. A round not
+  begun, or with a correction to show, does not count.
+- **Learning of another reading.** Keep · Nothing is learned of a correction or
+  a particle the key chose (decided 2026-12-26): neither the next conversion
+  nor the next automatic correction changes, for the keys mistyped or typed
+  right, however it is committed: at once, typed on, by parts or by the field
+  losing the focus (`NoReadingIsLearned`). The other words of the text are
+  learned as ever (`WordsBesideAReadingAreLearned`). Ctrl+Delete on its row
+  keeps it from being shown again (`AReadingTurnedDown`).
+- **A mark, digits or letters for a reading in kana.** Proposed · They are
+  replaced as any word: 1 for いち by 位置 or 市, ○ for まる by 丸, Suica for
+  すいか by 西瓜, with a particle or without
+  (`RetryConversionTest.AMarkOrLettersForAReadingAreReplaced`). 一 is another
+  word only for 1 alone: 一に is not shown for 1に, nor 一人 for 1人. A reading
+  of only ー or ・ is a mark, not kana.
+- **The reading in kana.** Keep · Neither the hiragana nor the katakana of the
+  reading is a text (`RetryConversionTest.TheReadingIsNotProposed`): in real
+  sentences it took the place of the words wanted (おくる before 市長). The
+  exception is the text before a correction: where Zenz made ください 下さい,
+  ください comes first.
+- **Far or cut words.** Keep · A word far from the best one is left out.
+  Proposed · Far is more than 6.0 nats by the dictionary's costs (500 to a nat)
+  from the best word of the same segment, the one shown included. A segment
+  with no other word near stays as it is, and 極める for 決める is only in the
+  list. A word without a cost counts as near and is no measure for the others
+  (`RetryConversionTest.FarWorseWordsAreLeftOut`, `WordsWithoutACostStay`).
+  Keep · A word that lacks the end of the one shown is never a text: the name
+  続 for 続く (`EngineConverterTest.RetrySegmentsLeaveOutAWordCutShort`).
+  Proposed · Nor is one that takes the particle into the word: 教派 for 今日は.
+  The other way is: where 教派 is shown, 今日は is a text
+  (`EngineConverterTest.RetrySegmentsKeepTheParticle`).
+- **The order.** Keep · With corrections on, Zenz scores each whole text, with
+  the prompt of its check, and the likeliest comes first. A text more than 8
+  worse than the best of those with another word in the same place, the one
+  shown included, is left out, unless it is better than the one shown or the
+  text is a single word (decided 2026-12-26). Without the scores it is the
+  dictionary's order, and nothing is left out by a score. Proposed · A single
+  word is a text with one segment in kana or kanji, marks not counted
+  (`ScoresOrderTheTexts`, `RetryConversionTest.BrokenTextsAreLeftOut`,
+  `EachPlaceHasItsOwnBest`, `NothingIsLeftOutOfOneWord`).
+- **When Zenz is asked.** Keep · For the texts of the reading typed a press
+  waits 0.2 seconds at most, the check of the live text it waits for included;
+  past that it is the dictionary's order (decided 2026-12-26: 0.15 was too short
+  for long texts). From R, 0.08 for the check on Space come before it
+  (`TheCheckAndTheScoresShareTheLimit`, `ScoresOfTheReadingHaveAFifthOfASecond`).
+  Where they take so long, little is left of the 0.25 seconds for another
+  reading. A check cut short there is not
+  started again: that text gets no correction afterwards. Proposed · Once for a
+  round, at its
+  first press, and all the scores are used or none. A key typed meanwhile waits
+  and acts on the text shown. The conditions are those of the check on Space:
+  not in a password field, not with corrections off, and not in an ASCII input
+  mode (`Session::RefuseZenz`); secret mode changes nothing
+  (`ScoredInSecretMode`). Zenz is asked about the text shown first, whose
+  answer chooses at most eight texts to ask about, then about the text with
+  every word replaced that is better than the one shown, up to three. When two
+  or more answers, the first not counted, show that the rest will be late, it
+  stops at once (`WithoutEveryScoreTheOrderIsTheDictionarys`,
+  `OneSlowTextIsWaitedFor`, `NothingLeftIsRemembered`,
+  `AReconversionInAsciiIsNotScored`, `ScoresHaveThePromptOfTheCorrection`,
+  `TwoWordsZenzPrefersAreReplacedTogether`).
+- **After late scores.** Proposed · Late in two rounds running, the scores are
+  not asked for in that input field for 30 seconds
+  (`Session::retry_score_pause_`). A round with less than 0.1 seconds left for
+  them and a refusal do not count. A round with its scores starts the count
+  again, and turning corrections on or off ends the pause
+  (`ASlowScorerIsLeftAlone`).
+- **The user's own words.** Keep · A word of the user's dictionary, and one that
+  learning has put first, are left out by neither limit, however bad the score
+  (`ARegisteredWordStays`, `RetryConversionTest.TheUsersOwnWordsStay`).
+  Proposed · The best two have their places kept among the eight and the six;
+  more of them compete for the rest as any word does
+  (`RegisteredWordsDoNotTakeEveryPlace`).
+- **How the texts are made.** Proposed · Only the first 24 candidates of a word
+  are looked at, and eight of them that are not far. Nothing Zenz answered is
+  kept after the press. In E and RC, a text made from the corrected one keeps
+  the record of the correction, as moving to another candidate does.
+- **After the key.** Keep · The rows of the state after it apply. The focus is
+  on the word replaced, the first one of several. So ← in D starts from that
+  word, not from the end. Proposed · A final n has become ん, as after Space.
+- **Learning.** Keep · Only the text committed, as when chosen from the list
+  (`LearnsTheWordCommitted`). Committing the text before a correction turns
+  nothing down, but typing on it keeps the correction away for the rest of the
+  composition. Proposed · Committing the text of a correction turned down
+  before lifts that (`CommittingATextTurnedDownLiftsIt`).
+- **Settings.** Proposed · When live conversion is turned off with a text of
+  the key on screen, it stays as an explicit conversion
+  (`SettingsKeepTheTextShown`). Typed on, it returns to the reading, as any
+  live text does.
+- **Custom keymaps.** Keep · Ctrl+Z is added once to Composition and
+  Conversion if no state at all uses it, Precomposition and Suggestion
+  included; a copy of the MS-IME keymap uses it for Cancel. Rows removed later
+  stay removed. Proposed · A row that cannot be read or names an unknown
+  command counts as using the key
+  (`CustomKeymapMigrationAddsRetryKeyWhereFree`).
+
+Limits. The key acts as any other Control+letter while the rest of a partial
+commit is written, and when a second press comes before the reply to the first.
+After the converter restarts, the keys are sent again without waiting for a
+correction. With corrections on, the first Ctrl+Z then only shows a text, so
+the mark does not match (`KeysSentAgain`, Session's side only). By the code of
+the client the [recovery](titiq_swift_input.md#失敗と復旧) then ends in its
+failure path instead of committing another text; this has not been tested end
+to end.
+A word cannot be turned into its hiragana with the key (下さい to ください, 事
+to こと), nor into one written with less at its end (話し to 話). The candidate
+list has them. Other spellings of the same word (変る, 云う) take places of the
+six. The score tells how likely the letters are for the reading, not whether
+the text makes sense: 石を伝える stays, and a rare name or an old form of a
+letter (西塔さん, 庖丁) can be left out. For a single word its order says little.
+Broken texts still come: with one wrong word on screen, about a third of them
+were left out in the measurements (142 of 434). A word committed by mistake that
+learning has put first is the user's own from then on, and no limit leaves it
+out. Where 枯葉 is shown, 彼は can come, as 今日は for 教派.
+A correction can read well and not be what was meant: 打たれた for つあれた,
+船を多く for 船を漕ぐ. It can have the reading meant in other letters.
+When the scorer is late the same text can bring another order, also after the
+converter restarts.
+In E, Space's check reads a mistyped word as typed, but the scores are of the
+corrected reading.
+A user who had removed Ctrl+Z from a custom keymap before this version gets it
+once.
+
 ### Editing a selection on Mac
 
 The menu and two Kana presses request `CONVERT_REVERSE` with
@@ -185,6 +423,7 @@ Status of this table: the rows follow [#154](https://github.com/nissy/Titiq/pull
 | Editing the selection | Type or delete | Edit in place without live conversion. The next ordinary composition uses the user's setting. | `reconversion_edit_live_on`, `reconversion_edit_live_off` |
 | Editing the selection | Space | Look up the current text and open conversion on its reading. Keep the edit if lookup fails. | `reconversion_romaji_on_space`, `DeferredReconversionTest` |
 | Still editing the same selection after Esc, Ctrl+K or F7 | Space | Convert the reading with the ordinary initial-list setting and correction wait. Still use only the preceding text supplied for the selection; do not substitute the last commit. | `ReconversionKeepsOnlyItsOwnPrecedingTextUntilEscape` |
+| Editing the selection | Ctrl+Z | Look up the text as Space does, without a list. [The round](#another-text-of-the-same-reading) ends in the selection as edited. | `ReplacesASelectionAndComesBackToIt`, `AnEditedSelectionComesBackAsEdited`, `ASelectionThatCannotBeReadStays` |
 | Editing the selection | Enter or Esc | Enter accepts the displayed spelling. Esc restores the original, including its width. | `reconversion_keep_original` |
 | Candidate selected | Enter or Esc | Accept the chosen candidate, or return to the reading. A second Esc restores the original selection. | `reconversion_commits_explicit_prediction`, `reconversion_escape_gives_the_text_back` |
 
@@ -456,6 +695,7 @@ even if the previous key changed the script or moved a segment.
 | Select and submit a conversion through its focused segment | If selection succeeds and submission fails, keep the selection but do not consume reading or add learning/Undo. | Keep the new choice, not a late automatic correction. | `RejectedCandidateCommitKeepsEarlierUndo` |
 | A notification from an earlier list arrives after Space hid that list | Retire the suggestions when the list closes. The old ID and spelling no longer identify an available row, even for pin, unpin or history deletion. | Keep the original Space request and its deadline. The next Enter commits the same text as without the notification. | `ZenzCheckStateByOperationTable`, `StaleCandidateWhileSpaceCheckIsPending`, `StaleCandidateAfterListClosesKeepsChoice` |
 | Navigate the conversion by key or change page | Work on the resulting conversion and its segments. | Wait for the applicable check. Navigation can start a check on the shortened reading after deletion. | `ZenzCheckStateByOperationTable`, `LiveDisplayHeldForDeletionByOperationTable` |
+| Replace a word by Ctrl+Z | Keep the reading and the choices. Replace [another word of the same reading](#another-text-of-the-same-reading). | Wait for a running check, but only show a text not seen yet. A late reply does not replace the text, and nothing is asked of the correction again. | `ATextNotSeenIsShownFirst`, `ALateAnswerDoesNotReplaceTheText` |
 | Type or delete during live conversion | Keep only unaffected choices and boundaries. An unfinished roman syllable can retain the last visible list. | Cancel the old check. Deletion holds the surviving text and kana. Further input can start another check. | `PendingRomanDoesNotReviveDeletedSuggestion`, `LiveDisplayHeldForDeletionByOperationTable` |
 | Enter or submit | Commit once. [Learning depends on the request and the field](#when-an-input-source-says-not-to-save). | Wait for a running check. After deletion, commit the visible text without starting another check. | `ZenzCheckStateByOperationTable`, `ZenzCheckWaitEndsAtItsLimit` |
 | Change live or correction settings | Disabling live conversion returns automatic conversion to the reading. Explicit conversion stays selected. | Discard checks made under the old setting. Until redraw, a commit still uses the visible spelling. | `DisableLiveBeforeRedrawWithoutCorrection`, `ZenzCheckDroppedWhenTheSettingIsTurnedOff` |
@@ -907,6 +1147,7 @@ against an explicit Enter in both live modes. See the
   | fix | Space or ↓, Mozc writes it | none (the conversion) |
   | fix | Space or ↓, Mozc cannot write it | fix, kept: the next Space or ↓ opens Mozc's list |
   | fix | Ctrl+Delete | none (`zenz_rejection_reverted_`) |
+  | fix | Ctrl+Z | none (`zenz_fix_put_aside_` while a text without it is shown); the end of the round brings the fix back |
   | fix | commit | none |
   | fix | a password field | none; the text on screen is kept for the operation's commit |
   | fix | secret mode | fix |
@@ -939,6 +1180,16 @@ Start in [session.cc](../src/session/session.cc).
   `OpenListOnShownText` opens the list on the displayed text and makes a
   shown correction the conversion. See `InitialConversionOptionCanBeDisabled`
   and `ZenzLiveSpaceOrDownKeepsTheFixShown`.
+- **Another text of the reading.** `Session::RetryConversion` prepares the
+  converted text and `ShowNextRetry` shows the next one of `retry_round_`,
+  which holds the original and every text of the round.
+  Every member of `Session` is in one of the lists `kRetryRestored`,
+  `kRetryRestoredInPart` and `kRetryLeftAlone` in
+  [session.h](../src/session/session.h), which say what comes back.
+  `EndRetryRoundIfChanged` compares what is shown after each operation.
+  `ProposeRetries` ([retry_conversion.cc](../src/session/retry_conversion.cc))
+  makes and orders the texts and holds no state. The converter tells which
+  words are the user's (`EngineConverter::GetRetrySegments`).
 - **Correction acceptance.** `CheckZenzFix` decides whether a checked
   correction may replace the text: the privacy of the reading and of the
   text, words the user chose (each stays in its place), the typing and

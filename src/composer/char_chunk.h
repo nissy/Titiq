@@ -127,6 +127,12 @@ class CharChunk final {
   bool ShouldCommit() const;
 
   bool ShouldInsertNewChunk(const CompositionInput& input) const;
+
+  // While closed, the next input does not combine with the pending one. No
+  // text changes. A chunk split afterwards is open again.
+  void set_closed(bool closed) { closed_ = closed; }
+  bool closed() const { return closed_; }
+
   void AddInput(std::string* input);
   void AddCompositionInput(CompositionInput* input);
 
@@ -198,14 +204,14 @@ class CharChunk final {
                     lhs.display_ambiguous_result_conversion_,
                     lhs.display_ambiguous_result_ambiguous_,
                     lhs.display_ambiguous_result_attributes_,
-                    lhs.transliterator_, lhs.attributes_) ==
+                    lhs.transliterator_, lhs.attributes_, lhs.closed_) ==
            std::tie(rhs.table_, rhs.raw_, rhs.conversion_, rhs.pending_,
                     rhs.ambiguous_, rhs.display_ambiguous_as_result_,
                     rhs.display_ambiguous_result_raw_,
                     rhs.display_ambiguous_result_conversion_,
                     rhs.display_ambiguous_result_ambiguous_,
                     rhs.display_ambiguous_result_attributes_,
-                    rhs.transliterator_, rhs.attributes_);
+                    rhs.transliterator_, rhs.attributes_, rhs.closed_);
   }
 
   friend bool operator!=(const CharChunk& lhs, const CharChunk& rhs) {
@@ -283,6 +289,7 @@ class CharChunk final {
 
   Transliterators::Transliterator transliterator_;
   TableAttributes attributes_ = NO_TABLE_ATTRIBUTE;
+  bool closed_ = false;
   // for thread safety.
   mutable CopyableAtomic<std::size_t> local_length_cache_{std::string::npos};
 };

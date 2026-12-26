@@ -81,7 +81,7 @@ constexpr uint32_t kTitiqDefaultDirectCommitKey =
     Config::DIRECT_COMMIT_OPEN_BRACKET |
     Config::DIRECT_COMMIT_CLOSE_BRACKET;
 
-constexpr uint32_t kCustomKeymapMigrationVersion = 2;
+constexpr uint32_t kCustomKeymapMigrationVersion = 3;
 
 // A default may be specialized for live/Zenz conversion only if the base
 // binding is unambiguous. Use the same key identities as the running IME.
@@ -124,6 +124,30 @@ bool IsZenzSpaceRevertRow(absl::string_view line) {
   const LegacyBinding space("Space");
   return space.Overlaps(key) && KeyEventUtil::GetModifiers(space.pattern) ==
                                     KeyEventUtil::GetModifiers(key);
+}
+
+// Whether Ctrl Z is bound in any state, or a row that cannot be read names
+// it, or the retry command has a key already.
+bool UsesRetryKey(const std::string& table) {
+  const LegacyBinding ctrl_z("Ctrl z");
+  std::istringstream stream(table);
+  KeymapTableReader reader(stream);
+  std::string row;
+  while (reader.Read(row)) {
+    const std::vector<absl::string_view> cells =
+        absl::StrSplit(absl::StripAsciiWhitespace(row), '\t');
+    if (cells.size() < 2) continue;
+    commands::KeyEvent key;
+    if (KeyParser::ParseKey(absl::StripAsciiWhitespace(cells[1]), &key) &&
+        ctrl_z.Overlaps(key)) {
+      return true;
+    }
+    if (cells.size() < 3) continue;
+    for (absl::string_view step : absl::StrSplit(cells[2], '|')) {
+      if (absl::StripAsciiWhitespace(step) == "RetryConversion") return true;
+    }
+  }
+  return false;
 }
 
 bool MaybeMigrateTitiqCustomKeymap(Config* config) {
@@ -224,6 +248,14 @@ bool MaybeMigrateTitiqCustomKeymap(Config* config) {
     if (ctrl_delete.is_default && !has_zenz_ctrl_delete) {
       additions += "ZenzConversion\tCtrl Delete\tRevertZenzToMozc\n";
     }
+  }
+
+  // Version 3: Ctrl Z shows another text of the same reading, where the key
+  // is free. A row the user removes later is not added again.
+  if (!UsesRetryKey(table)) {
+    additions +=
+        "Composition\tCtrl z\tRetryConversion\n"
+        "Conversion\tCtrl z\tRetryConversion\n";
   }
 
   config->set_custom_keymap_migration_version(kCustomKeymapMigrationVersion);

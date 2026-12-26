@@ -38,13 +38,18 @@
 #include <cstdio>
 #include <cstdlib>
 #include <initializer_list>
+#include <iterator>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <variant>
 #include <vector>
 
+#include "absl/container/flat_hash_set.h"
+#include "absl/functional/function_ref.h"
 #include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "absl/random/random.h"
@@ -64,9 +69,11 @@
 #include "composer/english_input_exceptions.h"
 #include "composer/key_event_util.h"
 #include "composer/table.h"
+#include "converter/reading_search.h"
 #include "engine/engine_converter_interface.h"
 #include "engine/engine_interface.h"
 #include "engine/pinned_candidate_store.h"
+#include "engine/retry_segment.h"
 #include "engine/zenz_rejection_store.h"
 #include "protocol/commands.pb.h"
 #include "protocol/config.pb.h"
@@ -76,6 +83,7 @@
 #include "session/key_event_transformer.h"
 #include "session/keymap.h"
 #include "session/live_conversion_presentation.h"
+#include "session/retry_conversion.h"
 #include "session/vertical_writing_key_transform.h"
 #include "session/zenz_client_context.h"
 #include "session/zenz_client_factory.h"
@@ -201,6 +209,22 @@ constexpr uint32_t kZenzVerifyOnSpaceWaitMsec = 80;
 // before it answers: the answer is shown as soon as it is there, not at the
 // next ask. Keys typed meanwhile wait as long, and none is lost.
 constexpr uint32_t kZenzCheckAnswerWaitMsec = 10;
+// The retry key waits this long at most for Zenz: for the check of the live
+// text, if there is one, and the scores of its texts together. Past it the
+// texts come in the dictionary's order. A reconversion's first check has its
+// own limit before it.
+constexpr absl::Duration kRetryWait = absl::Milliseconds(200);
+// Past this much of the wait, the search for other readings makes way for the
+// answers still to come.
+constexpr absl::Duration kReadingSearchBesideScores = absl::Milliseconds(100);
+// Scores too late in this many rounds running are not asked for this long.
+constexpr int kLateRetryRounds = 2;
+constexpr std::chrono::seconds kRetryScorePause(30);
+// With less time left for them than this, being late says nothing of Zenz.
+constexpr absl::Duration kMinRetryScoreWait = absl::Milliseconds(100);
+// Other readings take about this long once the texts of the reading typed are
+// known. With less left, they are not begun: the key does not wait for nothing.
+constexpr absl::Duration kMinRetryReadingWait = absl::Milliseconds(100);
 constexpr uint32_t kDefaultZenzLiveCorrectionMinKeyLength = 2;
 
 bool IsLiveConversionTrailingDecorativeSymbol(char32_t c) {
@@ -847,6 +871,7 @@ void MarkPendingRomanTailOnPreedit(const composer::Composer& composer,
     last->set_is_pending_roman(true);
     last->clear_corrected_reading();
     last->clear_reading_correction_type();
+    last->clear_shows_corrected_reading();
     return;
   }
 
@@ -877,6 +902,7 @@ void MarkPendingRomanTailOnPreedit(const composer::Composer& composer,
   // The transient roman suffix is literal, never part of a reading fix.
   pending_segment.clear_corrected_reading();
   pending_segment.clear_reading_correction_type();
+  pending_segment.clear_shows_corrected_reading();
   if (last->has_corrected_reading()) {
     auto* reading = last->mutable_corrected_reading();
     if (reading->ends_with(pending_key)) {
@@ -884,6 +910,7 @@ void MarkPendingRomanTailOnPreedit(const composer::Composer& composer,
     } else {
       last->clear_corrected_reading();
       last->clear_reading_correction_type();
+      last->clear_shows_corrected_reading();
     }
   }
 
@@ -1632,6 +1659,11 @@ void Session::BeginInput(commands::Command* command) {
     command->mutable_input()->mutable_context()->set_is_private_input(true);
   }
   settled_zenz_check_output_.reset();
+  if (retry_round_ &&
+      retry_round_->protected_input != input_blocks_persistence_) {
+    retry_round_.reset();
+  }
+  EndZenzFixTakenIfOver();
   // Config and Request arrive separately. Only the effective mode at the
   // next key, command or callback can affect an unseen conversion.
   const bool incognito = IsIncognito(*context_);
@@ -1649,7 +1681,7 @@ void Session::CancelCommandSequence() {
 
 // Only navigation starts a new check on a held display. A commit waits
 // for an existing check or uses what the user saw.
-bool Session::PrepareLiveText(LiveTextUse use) {
+bool Session::PrepareLiveText(LiveTextUse use, const absl::Time latest) {
   const bool navigate = use == LiveTextUse::kUseConversion;
   const bool wait = navigate || use == LiveTextUse::kCommit;
   if (wait || use == LiveTextUse::kLeave) {
@@ -1657,7 +1689,7 @@ bool Session::PrepareLiveText(LiveTextUse use) {
   }
   if (ZenzCheck() != nullptr) {
     if (wait && (live_conversion_active_ || ZenzSpaceChecking())) {
-      SettleZenzCheck();
+      SettleZenzCheck(/*shown=*/nullptr, latest);
     } else if (ZenzSpaceChecking() && use != LiveTextUse::kPreserve) {
       // The command uses the kana on screen. Physical keys have already
       // waited for Space before resolving their bindings.
@@ -1678,6 +1710,7 @@ void Session::FinishInput(commands::Command* command, InputHandling handling) {
       zenz_reverted_changes_.clear();
     }
     if (context_->state() != ImeContext::CONVERSION) {
+      zenz_fix_put_aside_.clear();
       zenz_space_fix_.reset();
       live_conversion_active_ = false;
       // Space with live conversion off waits in the composition.
@@ -1687,6 +1720,8 @@ void Session::FinishInput(commands::Command* command, InputHandling handling) {
       }
     }
   }
+  EndZenzFixTakenIfOver();
+  EndRetryRoundIfChanged();
   if (handling == InputHandling::kKeepShown ||
       handling == InputHandling::kSwitchMode) {
     OutputShownWhileZenzChecks(command);
@@ -2464,6 +2499,9 @@ bool Session::ExecuteCompositionCommand(
     case keymap::CompositionState::CONVERT:
       return Convert(command);
 
+    case keymap::CompositionState::RETRY_CONVERSION:
+      return RetryConversion(command);
+
     case keymap::CompositionState::CONVERT_WITHOUT_HISTORY:
       return ConvertWithoutHistory(command);
 
@@ -2640,6 +2678,9 @@ bool Session::ExecuteConversionCommand(
 
     case keymap::ConversionState::CONVERT_PREV_PAGE:
       return ConvertPrevPage(command);
+
+    case keymap::ConversionState::RETRY_CONVERSION:
+      return RetryConversion(command);
 
     case keymap::ConversionState::PREDICT_AND_CONVERT:
       return PredictAndConvert(command);
@@ -2969,6 +3010,7 @@ struct Session::ConversionBinding {
         // While typing, there is no chosen candidate to delete.
         if (!has_fix) return Action::kEndCheck;
         break;
+      case keymap::ConversionState::RETRY_CONVERSION:
       case keymap::ConversionState::COMMIT_FIRST_SUGGESTION:
       case keymap::ConversionState::BACKSPACE:
       case keymap::ConversionState::INSERT_CHARACTER:
@@ -3049,6 +3091,9 @@ Session::LiveTextUse Session::GetLiveTextUse(
     case keymap::ConversionState::COMMIT_FIRST_SUGGESTION:
       // The result of trying the suggestion determines whether the currently
       // displayed text or its check can be discarded.
+      return LiveTextUse::kPreserve;
+    case keymap::ConversionState::RETRY_CONVERSION:
+      // It compares what is shown before and after the wait.
       return LiveTextUse::kPreserve;
     // Commit all or part of the text shown.
     case keymap::ConversionState::COMMIT:
@@ -3535,12 +3580,17 @@ void Session::SetTable(std::shared_ptr<const composer::Table> table) {
     return;
   }
   ClearUndoContext();
+  retry_round_.reset();
   context_->mutable_composer()->SetTable(std::move(table));
 }
 
 void Session::SetConfig(std::shared_ptr<const config::Config> config) {
   DCHECK(config);
   ClearUndoContext();
+  // A text the retry key put there stays as one chosen from the list does.
+  const bool retried = live_conversion_active_ && retry_round_ != nullptr &&
+                       retry_round_->next > 0;
+  retry_round_.reset();
   // Whether live conversion works here is not the user's setting: this client
   // can suppress it, and a caller can supply an unnormalized config. The
   // config stays what the user chose, for whatever shows or saves it.
@@ -3559,7 +3609,12 @@ void Session::SetConfig(std::shared_ptr<const config::Config> config) {
   LiveText shown;
   if (live_changed || correction_changed) {
     shown = ShownLiveConversionText();
-    if (live_conversion_active_ && !live) {
+    if (retried && !live) {
+      ClearZenzLiveCorrectionState();
+      live_conversion_active_ = false;
+      context_->mutable_converter()->SetCandidateListVisible(false);
+      shown = {};
+    } else if (live_conversion_active_ && !live) {
       SetSessionState(ImeContext::COMPOSITION, context_.get());
       context_->mutable_converter()->Cancel();
       ClearLiveConversionState();
@@ -3569,11 +3624,16 @@ void Session::SetConfig(std::shared_ptr<const config::Config> config) {
       ClearZenzLiveCorrectionState();
     }
   }
+  if (correction_changed) {
+    retry_score_pause_ = {};
+    retry_reading_pause_ = {};
+  }
   if (correction_changed && !config->use_zenz_live_correction()) {
     zenz_rejection_reverted_.reset();
     zenz_rejection_withheld_.clear();
   }
   context_->SetConfig(std::move(config), live);
+  if (correction_changed) EndZenzFixTakenIfOver();
   if (suggestion_policy_changed && live_suggestion_.context &&
       !HasUsableLiveSuggestion()) {
     // The settings transition, not a later redraw, retires the hidden
@@ -3586,6 +3646,7 @@ void Session::SetConfig(std::shared_ptr<const config::Config> config) {
 void Session::SetRequest(std::shared_ptr<const commands::Request> request) {
   DCHECK(request);
   ClearUndoContext();
+  retry_round_.reset();
   context_->SetRequest(std::move(request));
 }
 
@@ -3629,6 +3690,7 @@ void Session::RefreshPendingConversionForPrivacy() {
 void Session::SetKeyMapManager(
     std::shared_ptr<const mozc::keymap::KeyMapManager> key_map_manager) {
   DCHECK(key_map_manager);
+  retry_round_.reset();
   context_->SetKeyMapManager(key_map_manager);
 }
 
@@ -3750,12 +3812,13 @@ bool Session::PrepareSelectionReading() {
                                  std::string(composer.source_text()));
 }
 
-bool Session::StartReconversion(commands::Command* command) {
+bool Session::StartReconversion(commands::Command* command,
+                                const bool show_list) {
   // Resolve Space synchronously so a failed lookup cannot replace an
   // existing marked selection or show a transient reading.
   if (MaybeStartZenzVerifyOnSpace(
           command, context_->converter().conversion_preferences(),
-          /*show_candidate_window=*/true, /*initial_reconversion=*/true)) {
+          /*show_candidate_window=*/show_list, /*initial_reconversion=*/true)) {
     // FinishZenzVerifyOnSpace() gives the output: the conversion, or the
     // selection left as it is.
     SettleZenzCheck(command);
@@ -3772,7 +3835,7 @@ bool Session::StartReconversion(commands::Command* command) {
   command->mutable_output()->set_consumed(true);
 
   SetSessionState(ImeContext::CONVERSION, context_.get());
-  context_->mutable_converter()->SetCandidateListVisible(true);
+  context_->mutable_converter()->SetCandidateListVisible(show_list);
   Output(command);
   ResumeCommandSequenceAfterReconversion(command);
   return true;
@@ -4218,6 +4281,9 @@ void Session::ClearLiveConversionText() {
 }
 
 void Session::PrepareReadingEdit(ReadingEdit edit) {
+  if (edit == ReadingEdit::kInsert && live_conversion_active_) {
+    NoteZenzFixPutAside();
+  }
   if (held_live_conversion_display_) {
     // The converter has already advanced to a result that was never shown.
     // Only the visible prefix can survive, including when it was empty.
@@ -4300,6 +4366,16 @@ std::optional<composer::Composer> ResolveLoneTrailingN(
     return std::nullopt;
   }
   return resolved;
+}
+
+// What is at the end was read as it is shown: the next key starts a new
+// syllable. An n is ん then; other letters are closed as they are.
+void EndTrailingSyllable(composer::Composer* composer) {
+  if (auto resolved = ResolveLoneTrailingN(*composer,
+                                           /*after_conversion=*/true)) {
+    *composer = *std::move(resolved);
+  }
+  composer->ClosePendingInput();
 }
 
 bool IsPendingRomanSuggestionHoldKey(const commands::KeyEvent& key) {
@@ -4444,7 +4520,14 @@ bool Session::ConvertLiveReading(commands::Command* command,
           live_preferences)) {
     return false;
   }
+  ShowConversionAsLiveText(command, live_conversion_key,
+                           live_conversion_preedit);
+  return true;
+}
 
+void Session::ShowConversionAsLiveText(
+    commands::Command* command, const std::string& live_conversion_key,
+    const std::string& live_conversion_preedit) {
   // Live conversion is a temporary view of the same ongoing composition.
   // SetSessionState(CONVERSION) also calls Composer::ResetInputMode(), which
   // marks the next key as a new input. That separates a pending roman suffix
@@ -4483,7 +4566,6 @@ bool Session::ConvertLiveReading(commands::Command* command,
     live_conversion_preedit_output_.Clear();
     live_conversion_value_ = context_->composer().GetStringForSubmission();
   }
-  return true;
 }
 
 bool Session::StartLiveConversion(
@@ -4753,44 +4835,49 @@ void Session::ClearZenzLiveCorrectionState() {
   held_live_conversion_display_.reset();
 }
 
-bool Session::MaybeScheduleZenzLiveCorrection(commands::Command* command) {
+Session::ZenzRefusal Session::RefuseZenz(absl::string_view key) {
   const config::Config& config = context_->GetConfig();
-
-  if (!config.use_zenz_live_correction() || !context_->use_live_conversion()) {
-    return false;
+  // In secret mode Zenz checks as in every other scene; only the turned-down
+  // changes are neither read nor written.  Password fields are not checked.
+  if (!config.use_zenz_live_correction() || !IsZenzAllowedForInput()) {
+    return {.refused = true};
   }
-
-  if (!live_conversion_active_) {
-    return false;
+  // Letters are being typed: only a live text there is still checked.
+  const auto mode = context_->composer().GetInputMode();
+  if (!live_conversion_active_ && (mode == transliteration::HALF_ASCII ||
+                                   mode == transliteration::FULL_ASCII)) {
+    return {.refused = true};
   }
-
-  if (context_->state() != ImeContext::CONVERSION) {
-    return false;
-  }
-
-  if (!IsZenzAllowedForInput()) {
-    return false;
-  }
-
-  if (live_conversion_key_.empty() || live_conversion_value_.empty()) {
-    return false;
-  }
-
   if (IsZenzVerifyUnsupported()) {
-    SetZenzNotSentReason("zenz_verify_unsupported", command);
+    return {.refused = true, .reason = "zenz_verify_unsupported"};
+  }
+  if (const ZenzTextPrivacyDecision privacy =
+          EvaluateZenzLiveKeyPrivacy(key, kMaxZenzVerifyKeyChars);
+      !privacy.allow) {
+    return {.refused = true,
+            .reason = absl::StrCat("skipped_key_privacy_", privacy.reason)};
+  }
+  if (Util::CharsLen(key) < GetZenzLiveCorrectionMinKeyLength(config)) {
+    return {.refused = true};
+  }
+  return {};
+}
+
+bool Session::MaybeScheduleZenzLiveCorrection(commands::Command* command) {
+  if (!context_->use_live_conversion() || !live_conversion_active_ ||
+      context_->state() != ImeContext::CONVERSION ||
+      live_conversion_key_.empty() || live_conversion_value_.empty()) {
     return false;
   }
 
-  const ZenzTextPrivacyDecision key_privacy =
-      EvaluateZenzLiveKeyPrivacy(live_conversion_key_, kMaxZenzVerifyKeyChars);
-  if (!key_privacy.allow) {
-    ZenzDebugOutput(absl::StrCat(
-        "[zenz] skip key_privacy reason=",
-        key_privacy.reason,
-        " ",
-        ZenzRedactedTextStats("key", live_conversion_key_)));
-    SetZenzNotSentReason(
-        absl::StrCat("skipped_key_privacy_", key_privacy.reason), command);
+  if (const ZenzRefusal refusal = RefuseZenz(live_conversion_key_);
+      refusal.refused) {
+    if (!refusal.reason.empty()) {
+      ZenzDebugOutput(
+          absl::StrCat("[zenz] skip ", refusal.reason, " ",
+                       ZenzRedactedTextStats("key", live_conversion_key_)));
+      SetZenzNotSentReason(refusal.reason, command);
+    }
     return false;
   }
 
@@ -4806,11 +4893,6 @@ bool Session::MaybeScheduleZenzLiveCorrection(commands::Command* command) {
     SetZenzNotSentReason(absl::StrCat("skipped_mozc_value_privacy_",
                                       mozc_value_privacy.reason),
                          command);
-    return false;
-  }
-
-  if (Util::CharsLen(live_conversion_key_) <
-      GetZenzLiveCorrectionMinKeyLength(config)) {
     return false;
   }
 
@@ -4857,9 +4939,8 @@ bool Session::MaybeScheduleZenzLiveCorrection(commands::Command* command) {
   return true;
 }
 
-void Session::BeginZenzCheck(PendingZenzLiveCorrection pending,
-                             absl::string_view corrected_key,
-                             engine::ConversionForCheck* space_conversion) {
+std::string Session::ZenzPrompt(absl::string_view corrected_key,
+                                ZenzAssembledContext* before) const {
   // Only ordinary input can fall back to Mozc's last commit. A selection
   // still owns its original range after Esc or a change of character kind;
   // its reading does not make that last commit the text before the range.
@@ -4868,21 +4949,26 @@ void Session::BeginZenzCheck(PendingZenzLiveCorrection pending,
       context_->reconverting_selection()
           ? std::string()
           : context_->converter().GetHistoryValue();
-  const ZenzAssembledContext assembled_context =
-      zenz_context_assembler_.Assemble(
-          GetZenzPrecedingText(context_->client_context(), committed_before),
-          GetZenzLiveCorrectionLeftContextLength(config));
+  *before = zenz_context_assembler_.Assemble(
+      GetZenzPrecedingText(context_->client_context(), committed_before),
+      GetZenzLiveCorrectionLeftContextLength(config));
   ZenzPromptOptions prompt_options;
-  prompt_options.left_context = assembled_context.prompt_context;
+  prompt_options.left_context = before->prompt_context;
   prompt_options.profile = config.zenz_live_correction_profile();
   prompt_options.topic = config.zenz_live_correction_topic();
   prompt_options.style = config.zenz_live_correction_style();
   prompt_options.settings = config.zenz_live_correction_settings();
+  return ZenzPromptBuilder().Build(corrected_key, prompt_options);
+}
 
+void Session::BeginZenzCheck(PendingZenzLiveCorrection pending,
+                             absl::string_view corrected_key,
+                             engine::ConversionForCheck* space_conversion) {
+  ZenzAssembledContext assembled_context;
+  pending.prompt = ZenzPrompt(corrected_key, &assembled_context);
   pending.generation = ++zenz_live_generation_;
   pending.context_class = assembled_context.context_class;
-  pending.prompt = ZenzPromptBuilder().Build(corrected_key, prompt_options);
-  const bool has_context = !prompt_options.left_context.empty();
+  const bool has_context = !assembled_context.prompt_context.empty();
   pending.confidence_margin = ZenzConfidenceMarginFor(pending.key, has_context);
   pending.keep_kanji_words =
       !has_context &&
@@ -5621,32 +5707,13 @@ ConversionPreferences Session::LiveConversionPreferences() const {
 bool Session::MaybeStartZenzVerifyOnSpace(
     commands::Command* command, const ConversionPreferences& preferences,
     const bool show_candidate_window, const bool initial_reconversion) {
-  const config::Config& config = context_->GetConfig();
-  if (!config.use_zenz_live_correction() ||
-      (context_->use_live_conversion() && !initial_reconversion) ||
-      IsZenzVerifyUnsupported()) {
-    return false;
-  }
-  if (context_->state() != ImeContext::COMPOSITION) {
+  if ((context_->use_live_conversion() && !initial_reconversion) ||
+      context_->state() != ImeContext::COMPOSITION) {
     return false;
   }
   const composer::Composer& composer = context_->composer();
-  // In secret mode Zenz checks as in every other scene; only the turned-down
-  // changes are neither read nor written.  Password fields are not checked.
-  if (!IsZenzAllowedForInput()) {
-    return false;
-  }
-  if (composer.GetInputMode() == transliteration::HALF_ASCII ||
-      composer.GetInputMode() == transliteration::FULL_ASCII) {
-    return false;
-  }
   const std::string key = composer.GetQueryForConversion();
-  if (key.empty() ||
-      Util::CharsLen(key) < GetZenzLiveCorrectionMinKeyLength(config) ||
-      !EvaluateZenzLiveKeyPrivacy(key, kMaxZenzVerifyKeyChars)
-           .allow) {
-    return false;
-  }
+  if (key.empty() || RefuseZenz(key).refused) return false;
   std::optional<engine::ConversionForCheck> mozc =
       context_->converter().ConvertForCheck(
           composer, context_->client_context(), preferences, nullptr, nullptr);
@@ -5706,6 +5773,7 @@ bool Session::FinishZenzVerifyOnSpace(commands::Command* command,
   }
   CancelPendingZenzLiveCorrection();
   zenz_space_fix_.reset();
+  zenz_fix_taken_.reset();
 
   bool converted = false;
   if (!constraint.prefix.empty()) {
@@ -6159,6 +6227,7 @@ bool Session::ShowZenzLiveFix(std::string zenz_value,
   // its prompt and the segments `check` and zenz_segments pointed into. Its
   // generation is not advanced, as no request of it is still out (#338).
   zenz_live_ = std::move(shown);
+  zenz_fix_put_aside_.clear();
   pending_live_conversion_presentation_.reset();
 
   held_live_conversion_display_.reset();
@@ -6233,6 +6302,23 @@ void Session::NoteZenzRevertedChanges(
   }
 }
 
+void Session::EndZenzFixTakenIfOver() {
+  // With another text it ends for good, also when the user chooses the same
+  // again.
+  if (zenz_fix_taken_ &&
+      (context_->state() != ImeContext::CONVERSION || live_conversion_active_ ||
+       !context_->GetConfig().use_zenz_live_correction() ||
+       zenz_fix_taken_->protected_input != input_blocks_persistence_ ||
+       SelectedConversionText() != zenz_fix_taken_->shown)) {
+    zenz_fix_taken_.reset();
+  }
+}
+
+void Session::NoteZenzFixPutAside() {
+  NoteZenzRevertedChanges(zenz_fix_put_aside_);
+  zenz_fix_put_aside_.clear();
+}
+
 std::string Session::SelectedConversionText() const {
   std::vector<engine::ConversionForCheck::Segment> selected;
   std::string text;
@@ -6245,15 +6331,14 @@ std::string Session::SelectedConversionText() const {
 }
 
 bool Session::IsZenzSpaceFixShown() const {
-  return zenz_space_fix_.has_value() && !live_conversion_active_ &&
-         context_->state() == ImeContext::CONVERSION &&
-         !context_->converter().IsCandidateListVisible() &&
-         SelectedConversionText() == zenz_space_fix_->shown;
+  return !context_->converter().IsCandidateListVisible() &&
+         IsTextOfZenzSpaceFix();
 }
 
 bool Session::RevertZenzSpaceFix(commands::Command* command) {
   ZenzSpaceFix fix = std::move(*zenz_space_fix_);
   zenz_space_fix_.reset();
+  zenz_fix_taken_.reset();
   ZenzDebugOutput("[zenz] revert the fix of Space's conversion to mozc");
   command->mutable_output()->set_consumed(true);
   if (!context_->mutable_converter()->Convert(
@@ -7067,7 +7152,11 @@ bool Session::CommitInternal(commands::Command* command,
 // its own only if Undo restores its reading (CommitStringDirectly).
 bool Session::FinishCommit(commands::Command* command, CommitScope scope,
                            bool trigger_zero_query_suggest) {
-  if (scope != CommitScope::kPrefix || !context_->converter().IsActive()) {
+  if (scope == CommitScope::kPrefix && context_->converter().IsActive()) {
+    NoteZenzFixPutAside();
+  } else {
+    // The text typed in the same operation can be converted at once.
+    zenz_fix_put_aside_.clear();
     SetSessionState(ImeContext::PRECOMPOSITION, context_.get());
     if (trigger_zero_query_suggest) {
       Suggest(command->input());
@@ -7080,13 +7169,15 @@ bool Session::FinishCommit(commands::Command* command, CommitScope scope,
   return true;
 }
 
-void Session::SettleZenzCheck(commands::Command* shown) {
+void Session::SettleZenzCheck(commands::Command* shown,
+                              const absl::Time latest) {
   if (ZenzCheck() == nullptr) {
     return;
   }
   const bool space = ZenzCheck()->space;
   // A forcing key never waits past the existing display/request limit.
-  const absl::Time deadline = ToZenzWorkerDeadline(CurrentZenzCheckDeadline());
+  const absl::Time deadline =
+      std::min(ToZenzWorkerDeadline(CurrentZenzCheckDeadline()), latest);
   ZenzDebugOutput("[zenz] the operation waits for the check");
   commands::Command scratch;
   commands::Command* const output = shown != nullptr ? shown : &scratch;
@@ -7164,18 +7255,27 @@ bool Session::PromoteVisibleZenzFixToConversion() {
   if (fix == nullptr) {
     return false;
   }
+  if (!WriteZenzFix(*fix, context_.get())) return false;
+  zenz_fix_taken_ = ZenzFixTaken{.shown = SelectedConversionText(),
+                                 .changes = fix->mozc.changes,
+                                 .preferences = LiveConversionPreferences(),
+                                 .protected_input = input_blocks_persistence_};
+  return true;
+}
+
+bool Session::WriteZenzFix(const ZenzLiveShown& fix,
+                           ImeContext* context) const {
   SurfacePrefixConstraint constraint;
-  constraint.prefix = fix->value;
+  constraint.prefix = fix.value;
   auto preferences = LiveConversionPreferences();
-  preferences.checked_plan = fix->replay;
+  preferences.checked_plan = fix.replay;
   SurfacePrefixOutcome outcome = SurfacePrefixOutcome::kNotAsked;
   // With the live conversion's preferences: when Mozc cannot write the fix,
   // the converter falls back to the live text Zenz checked, not to another
   // conversion nobody checked.
-  const bool converted =
-      context_->mutable_converter()->ConvertWithSurfacePrefix(
-          context_->composer(), context_->client_context(), preferences,
-          constraint, &outcome);
+  const bool converted = context->mutable_converter()->ConvertWithSurfacePrefix(
+      context->composer(), context->client_context(), preferences, constraint,
+      &outcome);
   ZenzDebugOutput(absl::StrCat(
       "[zenz] fix kept for the conversion applied=",
       ZenzBool(converted && outcome == SurfacePrefixOutcome::kApplied)));
@@ -8311,13 +8411,672 @@ bool Session::Convert(commands::Command* command) {
   return true;
 }
 
-bool Session::ConvertSelection(commands::Command* command, bool use_history) {
+// The retry key (docs/titiq_input.md): another text of the same reading.
+
+bool Session::RetryConversion(commands::Command* command) {
+  // One press waits this long at most, the check it waits for included.
+  const absl::Time latest = retry_clock_() + kRetryWait;
+  command->mutable_output()->set_consumed(true);
+  // A reconversion starts in the input mode before it, whatever the text is.
+  const auto input_mode = context_->composer().GetInputMode();
+  const bool typing_ascii = !context_->reconverting_selection() &&
+                            (input_mode == transliteration::HALF_ASCII ||
+                             input_mode == transliteration::FULL_ASCII);
+  if (typing_ascii ||
+      context_->converter().CheckState(EngineConverterInterface::PREDICTION)) {
+    return DoNothing(command);
+  }
+  if (context_->state() == ImeContext::COMPOSITION) {
+    return context_->composer().editing_selection() ? RetrySelection(command)
+                                                    : Convert(command);
+  }
+  // A text that comes while the key waits, or that a change of the settings
+  // or the field left undrawn, is only shown: it is not passed over before it
+  // was seen.
+  const bool undrawn = HasLiveTextUntilRedraw();
+  if (live_conversion_active_) {
+    const LiveText before = ShownLiveConversionText();
+    const bool held = before.held && ZenzCheck() == nullptr;
+    // The check waits on real time.
+    PrepareLiveText(LiveTextUse::kUseConversion, absl::Now() + kRetryWait);
+    if (undrawn || held || ShownLiveConversionText().value != before.value) {
+      return OutputShownLiveConversion(command);
+    }
+  } else if (undrawn || zenz_key_fix_unseen_) {
+    return DoNothing(command);
+  }
+  if (!retry_round_) {
+    auto round = NewRetryRound();
+    FillRetryRound(live_conversion_active_ ? ShownLiveConversionText().value
+                                           : SelectedConversionText(),
+                   latest, round.get());
+    // Kept without a text, too: Zenz is not asked again about this one.
+    round->screen = RetryScreen();
+    retry_round_ = std::move(round);
+  }
+  if (retry_round_->texts.empty()) return DoNothing(command);
+  return ShowNextRetry(command);
+}
+
+bool Session::RetrySelection(commands::Command* command) {
+  if (retry_round_) return ShowNextRetry(command);
+  auto round = NewRetryRound();
+  const std::string selection = context_->composer().GetStringForPreedit();
+  commands::Command scratch;
+  *scratch.mutable_input() = command->input();
+  ConvertSelection(&scratch, /*use_history=*/true, /*show_list=*/false);
+  if (context_->state() == ImeContext::CONVERSION) {
+    if (SelectedConversionText() != selection) {
+      round->texts.push_back(CopyRetryState());
+    }
+    // Its check has a limit of its own, as on Space.
+    FillRetryRound(selection, retry_clock_() + kRetryWait, round.get());
+  }
+  retry_round_ = std::move(round);
+  return ShowNextRetry(command);
+}
+
+std::unique_ptr<Session::RetryRound> Session::NewRetryRound() const {
+  auto round = std::make_unique<RetryRound>();
+  round->protected_input = input_blocks_persistence_;
+  round->original = CopyRetryState();
+  return round;
+}
+
+Session::RetryState Session::CopyRetryState() const {
+  return RetryStateWith(std::make_unique<ImeContext>(*context_));
+}
+
+Session::RetryState Session::RetryStateWith(
+    std::unique_ptr<ImeContext> context) const {
+  RetryState state;
+  state.context = std::move(context);
+  if (const auto* const fix = std::get_if<ZenzLiveShown>(&zenz_live_)) {
+    state.live_fix = *fix;
+  }
+  std::apply(
+      [&](const auto... member) { state.values = std::tie(this->*member...); },
+      kRetryRestored);
+  return state;
+}
+
+void Session::SetRetryState(const RetryState& state) {
+  ClearZenzLiveCorrectionState();
+  ReplaceContextForRetry(*state.context);
+  std::apply(
+      [&](const auto... member) { std::tie(this->*member...) = state.values; },
+      kRetryRestored);
+  if (state.live_fix) zenz_live_ = *state.live_fix;
+}
+
+bool Session::IsTextOfZenzSpaceFix() const {
+  return zenz_space_fix_.has_value() && !live_conversion_active_ &&
+         context_->state() == ImeContext::CONVERSION &&
+         SelectedConversionText() == zenz_space_fix_->shown;
+}
+
+std::optional<Session::ZenzFixTaken> Session::FixOfConversion() const {
+  if (IsTextOfZenzSpaceFix()) {
+    return ZenzFixTaken{zenz_space_fix_->shown, zenz_space_fix_->mozc.changes,
+                        zenz_space_fix_->preferences};
+  }
+  if (zenz_fix_taken_ && !live_conversion_active_ &&
+      context_->state() == ImeContext::CONVERSION &&
+      SelectedConversionText() == zenz_fix_taken_->shown) {
+    return zenz_fix_taken_;
+  }
+  return std::nullopt;
+}
+
+void Session::FillRetryRound(const absl::string_view original,
+                             const absl::Time latest, RetryRound* const round) {
+  absl::flat_hash_set<std::string> seen{std::string(original)};
+  for (const RetryState& state : round->texts) {
+    seen.insert(RetryText(state.context->converter().GetRetrySegments()));
+  }
+  // Zenz's fix as shown now, for the texts without it.
+  std::vector<engine::ZenzPlacedChange> fix_changes;
+  const auto add = [&](std::unique_ptr<ImeContext> context,
+                       const bool without_fix) {
+    std::string text = RetryText(context->converter().GetRetrySegments());
+    if (text.empty() || !seen.insert(std::move(text)).second) return;
+    RetryState state = RetryStateWith(std::move(context));
+    state.live_fix.reset();
+    if (without_fix) {
+      std::get<std::optional<ZenzSpaceFix>>(state.values).reset();
+      std::get<std::optional<ZenzFixTaken>>(state.values).reset();
+      std::get<std::vector<engine::ZenzPlacedChange>>(state.values) =
+          fix_changes;
+    }
+    round->texts.push_back(std::move(state));
+  };
+
+  // Where Zenz's fix is shown, the text before it comes first. The others
+  // are made from the fix, or from that text when Mozc cannot write the fix.
+  auto base = std::make_unique<ImeContext>(*context_);
+  bool without_fix = false;
+  if (const ZenzLiveShown* const fix = VisibleZenzFix()) {
+    fix_changes = fix->mozc.changes;
+    add(std::make_unique<ImeContext>(*context_), /*without_fix=*/true);
+    if (!WriteZenzFix(*fix, base.get()) ||
+        RetryText(base->converter().GetRetrySegments()) != fix->value) {
+      base = std::make_unique<ImeContext>(*context_);
+      without_fix = true;
+    }
+  } else if (const auto fix = FixOfConversion()) {
+    fix_changes = fix->changes;
+    auto before = std::make_unique<ImeContext>(*context_);
+    // Words the key put there after Space's fix are not the user's. Those in
+    // a live text were there before its fix.
+    if (before->mutable_converter()->ConvertKeepingEdits(
+            before->composer(), before->client_context(), fix->preferences,
+            /*keep_retried=*/!IsTextOfZenzSpaceFix())) {
+      add(std::move(before), /*without_fix=*/true);
+    }
+  }
+
+  // Where a reading corrected by itself is shown, the text of the reading typed
+  // comes before the others, too.
+  auto typed = std::make_unique<ImeContext>(*base);
+  if (typed->mutable_converter()->RestoreTypedReadings()) {
+    typed->mutable_composer()->ReopenPendingInput();
+    add(std::move(typed), without_fix);
+  }
+
+  const std::vector<engine::RetrySegment> segments =
+      base->converter().GetRetrySegments();
+  std::vector<RetryProposal> proposals = ProposeRetries(segments, nullptr);
+  // A selection keeps its reading, and a protected text is not looked into.
+  // After rounds that waited for nothing, there is a pause.
+  const bool looks_for_readings =
+      !context_->reconverting_selection() && !input_blocks_persistence_ &&
+      context_->composer().GetHandwritingCompositions().empty() &&
+      std::chrono::steady_clock::now() >= retry_reading_pause_.until;
+  if (proposals.empty() && !looks_for_readings) return;
+  const size_t room =
+      kMaxRetryTexts - std::min(kMaxRetryTexts, round->texts.size());
+  // What the keys may have been meant for is looked for while Zenz thinks of
+  // the texts of this reading, which come first.
+  const std::unique_ptr<converter::ReadingSearch> search =
+      looks_for_readings ? base->converter().SearchReadings(
+                               base->composer(), base->client_context())
+                         : nullptr;
+  const absl::Time search_until =
+      latest - kRetryWait + kReadingSearchBesideScores;
+  bool scored = MayScoreRetries();
+  std::vector<MadeRetry> retries;
+  if (!proposals.empty()) {
+    auto by_score = ScoreRetries(*base, segments, seen, latest, [&] {
+      return search && retry_clock_() < search_until && search->Step();
+    });
+    scored = by_score.has_value();
+    retries = by_score ? *std::move(by_score)
+                       : MakeRetries(*base, std::move(proposals), seen, room);
+  }
+  MadeReadings readings;
+  const size_t texts_without_fix = round->texts.size();
+  const absl::Time readings_until = latest + retry_reading_wait_;
+  if (looks_for_readings &&
+      readings_until - retry_clock_() >= kMinRetryReadingWait) {
+    readings = MakeReadings(*base, original, retries, search.get(), seen,
+                            scored, readings_until);
+    // Whatever took the time. With something to show it was not for nothing.
+    if (!readings.late) {
+      retry_reading_pause_ = {};
+    } else if (readings.placed.empty() &&
+               ++retry_reading_pause_.late_rounds >= kLateRetryRounds) {
+      retry_reading_pause_ = {.until = std::chrono::steady_clock::now() +
+                                       kRetryScorePause};
+    }
+  }
+  std::vector<bool> own;
+  for (const MadeRetry& retry : retries) own.push_back(retry.proposal.own);
+  for (const RetryChoice& choice : ArrangeRetries(own, readings.placed, room)) {
+    add(std::move(choice.reading ? readings.contexts[choice.index]
+                                 : retries[choice.index].context),
+        without_fix);
+  }
+  const auto first = std::find_if(
+      readings.placed.begin(), readings.placed.end(),
+      [](const PlacedReading& reading) { return reading.before_fix; });
+  if (first != readings.placed.end() &&
+      round->texts.size() > texts_without_fix) {
+    // It was the first one added.
+    const auto added = round->texts.begin() + texts_without_fix;
+    std::rotate(round->texts.begin(), added, added + 1);
+  }
+}
+
+Session::MadeReadings Session::MakeReadings(
+    const ImeContext& base, const absl::string_view original,
+    const std::vector<MadeRetry>& retries,
+    converter::ReadingSearch* const search,
+    const absl::flat_hash_set<std::string>& seen, const bool scored,
+    const absl::Time deadline) {
+  const absl::Time began = retry_clock_();
+  size_t asked = 0;
+  const auto end = [&](absl::string_view result) {
+    ZenzDebugOutput(absl::StrCat(
+        "[zenz] retry readings result=", result, " asked=", asked,
+        " us=", absl::ToInt64Microseconds(retry_clock_() - began)));
+  };
+  const auto late = [&]() -> MadeReadings {
+    end("timeout");
+    return {.late = true};
+  };
+  while (search != nullptr && retry_clock_() < deadline && search->Step()) {
+  }
+  if (retry_clock_() >= deadline) return late();
+
+  std::vector<ReadingProposal> proposals;
+  // By the text. Nullopt where there is none to be had.
+  std::map<std::string, std::optional<float>> scores;
+  MadeReadings made;
+  absl::flat_hash_set<std::string> texts = seen;
+  for (const MadeRetry& retry : retries) texts.insert(retry.proposal.text);
+  const auto make = [&](const ImeContext& from, ReadingProposal proposal) {
+    const std::vector<engine::RetrySegment> segments =
+        from.converter().GetRetrySegments();
+    const engine::RetryReadingChange& change = proposal.change;
+    proposal.text =
+        RetryTextWith(segments, {change.segment, change.value, change.span});
+    if (texts.contains(proposal.text)) return false;
+    auto context = std::make_unique<ImeContext>(from);
+    // As with the other texts, only the one proposed is shown.
+    if (!context->mutable_converter()->ReplaceReadingForRetry(change) ||
+        RetryText(context->converter().GetRetrySegments()) != proposal.text) {
+      return false;
+    }
+    if (proposal.has_letters) {
+      if (!proposal.typed_text.empty()) {
+        proposal.typed_text = RetryTextWith(
+            segments, {change.segment, proposal.typed_text, change.span});
+      }
+      if (change.segment + change.span == segments.size()) {
+        // The letters at the end were read: what is typed next is not theirs.
+        EndTrailingSyllable(context->mutable_composer());
+      }
+    }
+    texts.insert(proposal.text);
+    proposals.push_back(std::move(proposal));
+    made.contexts.push_back(std::move(context));
+    return true;
+  };
+
+  const auto words = [](const ImeContext& context) {
+    const auto segments = context.converter().GetRetrySegments();
+    size_t count = 0;
+    for (size_t i = 0; i < segments.size();
+         i += std::max<size_t>(1, segments[i].span)) {
+      ++count;
+    }
+    return count;
+  };
+  const size_t shown_words = words(base);
+  if (search != nullptr) {
+    for (converter::ReadingCorrection& found : search->Take()) {
+      if (proposals.size() == kMaxReadingCorrections) break;
+      const bool refused = scored && RefuseZenz(found.reading).refused;
+      const bool added = make(
+          base,
+          {.change = {.segment = found.segment,
+                      .span = found.segment_count,
+                      .source = std::move(found.source),
+                      .reading = std::move(found.corrected_reading),
+                      .value = std::move(found.corrected_value)},
+           .has_letters = found.replaces_letters,
+           .typed_text = std::move(found.typed_value),
+           .changes_length = found.changes_length,
+           .one_word = IsOneWordCorrection(found.replaces_letters, shown_words,
+                                           found.conversion_segments),
+           .cost = found.cost});
+      if (added && refused) scores.emplace(proposals.back().text, std::nullopt);
+    }
+    if (retry_clock_() >= deadline) return late();
+  }
+  if (!scored) {
+    made.placed = PlaceReadingsByDictionary(proposals);
+    end("dictionary");
+    return made;
+  }
+
+  const std::string key = RetryReading();
+  ZenzAssembledContext before;
+  ZenzPrompt(key, &before);
+  const std::string prompt =
+      ZenzPromptBuilder().BuildForText(before.prompt_context);
+  bool timeout = false;
+  const auto score = [&](const std::string& text) -> std::optional<float> {
+    const auto [it, added] = scores.try_emplace(text);
+    if (!added || timeout) return it->second;
+    ++asked;
+    if (const auto answer = AskZenzForRetry(key, prompt, text, deadline,
+                                            [] { return false; })) {
+      it->second = RetryTextScore(*answer, text);
+    }
+    // The scorer gives up in whole milliseconds, just before.
+    timeout = retry_clock_() >= deadline - absl::Milliseconds(2);
+    return it->second;
+  };
+
+  const std::optional<float> shown = score(std::string(original));
+  const std::optional<float> best =
+      retries.empty() ? shown : score(retries.front().proposal.text);
+  if (timeout) return late();
+  if (!shown || !best) {
+    made.placed = PlaceReadingsByDictionary(proposals);
+    end("dictionary");
+    return made;
+  }
+  for (const ReadingProposal& proposal : proposals) score(proposal.text);
+  for (const ReadingProposal& proposal : proposals) {
+    if (!proposal.typed_text.empty()) score(proposal.typed_text);
+  }
+  if (timeout) return late();
+  const ImeContext& likelier =
+      *best > *shown && !retries.empty() ? *retries.front().context : base;
+  const size_t corrections = proposals.size();
+  if (words(likelier) > 1) {
+    size_t particles = 0;
+    for (converter::ParticleChange& change :
+         likelier.converter().FindParticleChanges(
+             likelier.composer(), likelier.client_context(),
+             [&] { return retry_clock_() < deadline; })) {
+      if (particles == kMaxParticleChanges) break;
+      particles +=
+          make(likelier, {.change = {.segment = change.segment,
+                                     .span = change.segment_count,
+                                     .source = std::move(change.source),
+                                     .reading = std::move(change.reading),
+                                     .value = std::move(change.value),
+                                     .particle = true},
+                          .cost = change.cost});
+    }
+    for (const ReadingProposal& proposal : proposals) score(proposal.text);
+  }
+  made.late = timeout || retry_clock_() >= deadline;
+  if (made.late) {
+    // Too late for a particle. The corrections had their scores in time.
+    proposals.erase(proposals.begin() + corrections, proposals.end());
+    made.contexts.resize(corrections);
+  }
+
+  std::vector<ScoredReading> readings;
+  for (const ReadingProposal& proposal : proposals) {
+    readings.push_back({&proposal, score(proposal.text),
+                        proposal.typed_text.empty()
+                            ? std::nullopt
+                            : score(proposal.typed_text)});
+  }
+  made.placed = PlaceReadings(readings, std::max(*shown, *best));
+  end("used");
+  return made;
+}
+
+std::vector<Session::MadeRetry> Session::MakeRetries(
+    const ImeContext& base, std::vector<RetryProposal> proposals,
+    const absl::flat_hash_set<std::string>& seen, const size_t limit) const {
+  // The best of the user's own words are among them, however far down.
+  std::map<size_t, MadeRetry> made;
+  for (const bool own : {true, false}) {
+    const size_t places = own ? std::min(limit, kMaxFavoredOwnRetries) : limit;
+    for (size_t i = 0; i < proposals.size() && made.size() < places; ++i) {
+      RetryProposal& proposal = proposals[i];
+      if ((own && !proposal.own) || made.contains(i) ||
+          seen.contains(proposal.text)) {
+        continue;
+      }
+      auto context = std::make_unique<ImeContext>(base);
+      // What the converter shows then can differ (the width of a number that
+      // follows another): only the text proposed is shown.
+      if (context->mutable_converter()->ReplaceForRetry(proposal.changes) &&
+          RetryText(context->converter().GetRetrySegments()) == proposal.text) {
+        made.emplace(i, MadeRetry{std::move(proposal), std::move(context)});
+      }
+    }
+  }
+  std::vector<MadeRetry> retries;
+  for (auto& [place, retry] : made) retries.push_back(std::move(retry));
+  return retries;
+}
+
+bool Session::MayScoreRetries() {
+  // The operation has waited for the check there was.
+  return ZenzCheck() == nullptr && !RefuseZenz(RetryReading()).refused &&
+         std::chrono::steady_clock::now() >= retry_score_pause_.until;
+}
+
+std::optional<std::vector<Session::MadeRetry>> Session::ScoreRetries(
+    const ImeContext& base, const std::vector<engine::RetrySegment>& segments,
+    const absl::flat_hash_set<std::string>& seen, const absl::Time deadline,
+    const absl::FunctionRef<bool()> meanwhile) {
+  const std::string key = RetryReading();
+  if (!MayScoreRetries()) return std::nullopt;
+  std::string reading;
+  for (const engine::RetrySegment& segment : segments) {
+    reading += segment.reading;
+  }
+  ZenzAssembledContext before;
+  const std::string prompt = ZenzPrompt(reading, &before);
+  const absl::Time began = retry_clock_();
+  size_t asked = 0;
+  const auto end = [&](absl::string_view result) {
+    // No text: how long the key waited, and for how many answers.
+    ZenzDebugOutput(absl::StrCat(
+        "[zenz] retry scores result=", result, " asked=", asked,
+        " us=", absl::ToInt64Microseconds(retry_clock_() - began)));
+  };
+  const auto late = [&](absl::string_view result) {
+    // Late again and again: the next presses do not wait for nothing.
+    if (deadline - began >= kMinRetryScoreWait &&
+        ++retry_score_pause_.late_rounds >= kLateRetryRounds) {
+      retry_score_pause_ = {.until = std::chrono::steady_clock::now() +
+                                     kRetryScorePause};
+    }
+    end(result);
+    return std::nullopt;
+  };
+  const auto fail = [&]() -> std::optional<std::vector<MadeRetry>> {
+    if (retry_clock_() >= deadline) return late("timeout");
+    end("failed");
+    return std::nullopt;
+  };
+  const auto ask = [&](const std::string& text) {
+    ++asked;
+    return AskZenzForRetry(key, prompt, text, deadline, meanwhile);
+  };
+
+  const std::string shown = RetryText(segments);
+  const auto tokens = ask(shown);
+  if (!tokens) return fail();
+  const std::optional<float> shown_score = RetryScore(*tokens, shown);
+  if (!shown_score) return fail();
+
+  std::vector<MadeRetry> retries = MakeRetries(
+      base, ProposeRetries(segments, &*tokens), seen, kMaxScoredRetries);
+  std::vector<float> scores;
+  const absl::Time first_answered = retry_clock_();
+  for (const MadeRetry& retry : retries) {
+    // The first answer above reads the text before the cursor, too, and says
+    // nothing of how long the others take. Nor does one of those.
+    if (scores.size() >= 2 && (retry_clock_() - first_answered) /
+                                      scores.size() *
+                                      (retries.size() - scores.size()) >
+                                  deadline - retry_clock_()) {
+      return late("gave_up");
+    }
+    const auto answer = ask(retry.proposal.text);
+    if (!answer) return fail();
+    const std::optional<float> score = RetryScore(*answer, retry.proposal.text);
+    if (!score) return fail();
+    scores.push_back(*score);
+  }
+  const auto scored = [&] {
+    std::vector<ScoredRetry> result;
+    for (size_t i = 0; i < retries.size(); ++i) {
+      result.push_back({&retries[i].proposal, scores[i]});
+    }
+    return result;
+  };
+  if (auto joined = JoinRetries(segments, scored(), *shown_score)) {
+    std::vector<RetryProposal> one;
+    one.push_back(*std::move(joined));
+    for (MadeRetry& retry : MakeRetries(base, std::move(one), seen, 1)) {
+      const auto answer = ask(retry.proposal.text);
+      if (!answer) return fail();
+      const std::optional<float> score =
+          RetryScore(*answer, retry.proposal.text);
+      if (!score) return fail();
+      scores.push_back(*score);
+      retries.push_back(std::move(retry));
+    }
+  }
+  std::vector<MadeRetry> result;
+  for (const size_t i : OrderRetries(segments, scored(), *shown_score)) {
+    result.push_back({retries[i].proposal, std::move(retries[i].context)});
+  }
+  retry_score_pause_.late_rounds = 0;
+  end("used");
+  return result;
+}
+
+std::optional<std::vector<zenz::ZenzTokenInfo>> Session::AskZenzForRetry(
+    const std::string& key, const std::string& prompt, const std::string& text,
+    const absl::Time deadline, const absl::FunctionRef<bool()> meanwhile) {
+  const absl::Duration left = deadline - retry_clock_();
+  if (left <= absl::ZeroDuration() ||
+      !EvaluateZenzLiveValuePrivacy(text, kMaxZenzVerifyValueChars).allow) {
+    return std::nullopt;
+  }
+  ZenzLiveRequest request;
+  request.generation = ++zenz_live_generation_;
+  request.key = key;
+  request.prompt = prompt;
+  request.pipe_name = context_->GetConfig().zenz_live_correction_pipe_name();
+  request.timeout_msec = std::max<int64_t>(1, absl::ToInt64Milliseconds(left));
+  request.verify = true;
+  request.verify_target = text;
+  ZenzLiveCorrector* const corrector = EnsureZenzLiveCorrector();
+  corrector->Submit(std::move(request));
+  // An answer that is there is taken before the next step.
+  while (
+      !corrector->WaitForResult(zenz_live_generation_, absl::InfinitePast()) &&
+      retry_clock_() < deadline && meanwhile()) {
+  }
+  corrector->WaitForResult(zenz_live_generation_,
+                           absl::Now() + (deadline - retry_clock_()));
+  std::optional<ZenzLiveResponse> response =
+      corrector->TakeResult(zenz_live_generation_);
+  // An answer still on its way is dropped.
+  if (!response) corrector->CancelPending();
+  if (!response || !response->ok || response->timeout) {
+    if (response && response->debug == "socket_verify_unsupported") {
+      zenz_verify_unsupported_ = true;
+    }
+    return std::nullopt;
+  }
+  return std::move(response->tokens);
+}
+
+std::string Session::RetryReading() const {
+  return live_conversion_active_ ? live_conversion_key_
+                                 : context_->composer().GetQueryForConversion();
+}
+
+bool Session::ShowNextRetry(commands::Command* command) {
+  RetryRound& round = *retry_round_;
+  const bool back = round.next == round.texts.size();
+  SetRetryState(back ? round.original : round.texts[round.next]);
+  if (context_->state() == ImeContext::CONVERSION && !live_conversion_active_) {
+    context_->mutable_converter()->SetCandidateListVisible(false);
+  }
+  if (back) {
+    round.next = 0;
+    OutputRetryOriginal(command);
+  } else {
+    ++round.next;
+    pending_live_conversion_presentation_.reset();
+    if (live_conversion_active_) {
+      // As after Space, the syllable has ended: a vowel typed next does not
+      // turn the ん shown into another kana.
+      if (auto resolved = ResolveLoneTrailingN(context_->composer(),
+                                               /*after_conversion=*/true)) {
+        *context_->mutable_composer() = *std::move(resolved);
+      }
+      commands::Command scratch;
+      ShowConversionAsLiveText(&scratch, std::string(live_conversion_key_),
+                               context_->composer().GetStringForPreedit());
+      OutputShownLiveConversion(command);
+    } else {
+      Output(command);
+    }
+  }
+  round.screen = RetryScreen();
+  return true;
+}
+
+bool Session::OutputRetryOriginal(commands::Command* command) {
+  command->mutable_output()->set_consumed(true);
+  if (live_conversion_active_) return OutputShownLiveConversion(command);
+  if (context_->state() == ImeContext::COMPOSITION) {
+    OutputComposition(command);
+  } else {
+    Output(command);
+  }
+  return true;
+}
+
+void Session::ReplaceContextForRetry(const ImeContext& context) {
+  auto next = std::make_unique<ImeContext>(context);
+  // Of the client and the clock, not of the text.
+  next->set_last_command_time(context_->last_command_time());
+  *next->mutable_client_capability() = context_->client_capability();
+  context_ = std::move(next);
+}
+
+std::string Session::RetryScreen() const {
+  const composer::Composer& composer = context_->composer();
+  std::string screen = absl::StrCat(
+      context_->state(), "\n", live_conversion_active_, "\n",
+      composer.GetQueryForConversion(), "\n", composer.GetStringForPreedit(),
+      "\n", composer.GetCursor(), "\n", composer.GetInputMode(), "\n",
+      composer.source_text(), "\n",
+      context_->client_context().input_field_type(), "\n",
+      context_->converter().CheckState(EngineConverterInterface::PREDICTION),
+      context_->converter().IsCandidateListVisible(), "\n",
+      ShownLiveConversionText().value, "\n");
+  if (const ZenzLiveShown* const fix = VisibleZenzFix()) {
+    absl::StrAppend(&screen, fix->kept_by_convert_next);
+  }
+  for (const auto& segment : context_->converter().GetRetrySegments()) {
+    absl::StrAppend(&screen, "\n", segment.key, "\t", segment.value, "\t",
+                    segment.span, segment.fixed, segment.focused);
+  }
+  return screen;
+}
+
+void Session::EndRetryRoundIfChanged() {
+  if (retry_round_ && retry_round_->screen != RetryScreen()) {
+    retry_round_.reset();
+  }
+  ReopenInputWithoutCorrection();
+}
+
+void Session::ReopenInputWithoutCorrection() {
+  if (!context_->composer().IsPendingInputClosed()) return;
+  if (!context_->converter().ShowsRetriedReadingAtEnd()) {
+    context_->mutable_composer()->ReopenPendingInput();
+  }
+}
+
+bool Session::ConvertSelection(commands::Command* command,
+                               const bool use_history, const bool show_list) {
   // The app already marked the selection. Commit a change of representation
   // only once conversion has succeeded, preserving the cursor on failure.
   composer::Composer selection = context_->composer();
   if (PrepareSelectionReading()) {
     if (use_history) {
-      StartReconversion(command);
+      StartReconversion(command, show_list);
     } else {
       StartConversionWithoutHistory(command);
     }

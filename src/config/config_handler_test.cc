@@ -391,6 +391,11 @@ TEST_F(ConfigHandlerTest, SetConfig) {
   EXPECT_EQ(absl::StrCat(output2), absl::StrCat(expected));
 }
 
+// What version 3 of the migration adds, at the end, where Ctrl+Z is free.
+constexpr absl::string_view kRetryRows =
+    "Composition\tCtrl z\tRetryConversion\n"
+    "Conversion\tCtrl z\tRetryConversion\n";
+
 TEST_F(ConfigHandlerTest, MigrationKeepsHeaderlessFirstBindingWithBom) {
   TempDirectory dir = testing::MakeTempDirectoryOrDie();
   const std::string file = FileUtil::JoinPath(dir.path(), "config1.db");
@@ -400,9 +405,11 @@ TEST_F(ConfigHandlerTest, MigrationKeepsHeaderlessFirstBindingWithBom) {
   config.set_custom_keymap_table(original);
   ASSERT_OK(FileUtil::SetContents(file, config.SerializeAsString()));
   ConfigHandler::SetConfigFileNameForTesting(file);
-  EXPECT_EQ(ConfigHandler::GetCopiedConfig().custom_keymap_table(), original);
+  EXPECT_EQ(ConfigHandler::GetCopiedConfig().custom_keymap_table(),
+            absl::StrCat(original, kRetryRows));
   ConfigHandler::Reload();
-  EXPECT_EQ(ConfigHandler::GetCopiedConfig().custom_keymap_table(), original);
+  EXPECT_EQ(ConfigHandler::GetCopiedConfig().custom_keymap_table(),
+            absl::StrCat(original, kRetryRows));
 }
 
 TEST_F(ConfigHandlerTest, CustomKeymapAddsCandidateHideBindingWhenFree) {
@@ -514,7 +521,8 @@ TEST_F(ConfigHandlerTest, MigrationRetainsEquivalentLegacyKeyBindings) {
     legacy.set_custom_keymap_table(table);
     ASSERT_OK(FileUtil::SetContents(file, legacy.SerializeAsString()));
     ConfigHandler::SetConfigFileNameForTesting(file);
-    EXPECT_EQ(ConfigHandler::GetCopiedConfig().custom_keymap_table(), table);
+    EXPECT_EQ(ConfigHandler::GetCopiedConfig().custom_keymap_table(),
+              absl::StrCat(table, kRetryRows));
   }
   Config legacy;
   legacy.set_session_keymap(Config::CUSTOM);
@@ -526,7 +534,8 @@ TEST_F(ConfigHandlerTest, MigrationRetainsEquivalentLegacyKeyBindings) {
   ConfigHandler::Reload();
   // Delete without Ctrl leaves Ctrl Delete on Zenz's fix to the default's.
   EXPECT_EQ(ConfigHandler::GetCopiedConfig().custom_keymap_table(),
-            table + "ZenzConversion\tCtrl Delete\tRevertZenzToMozc\n");
+            table + "ZenzConversion\tCtrl Delete\tRevertZenzToMozc\n" +
+                std::string(kRetryRows));
 }
 
 TEST_F(ConfigHandlerTest, KeymapMigrationUsesEngineKeyNamesAndLiveFallback) {
@@ -541,8 +550,10 @@ TEST_F(ConfigHandlerTest, KeymapMigrationUsesEngineKeyNamesAndLiveFallback) {
   ASSERT_OK(FileUtil::SetContents(file, legacy.SerializeAsString()));
   ConfigHandler::SetConfigFileNameForTesting(file);
   EXPECT_EQ(ConfigHandler::GetCopiedConfig().custom_keymap_table(),
-            table + "LiveConversion\tBackspace\tBackspace\n"
-                    "ZenzConversion\tCtrl Delete\tRevertZenzToMozc\n");
+            table +
+                "LiveConversion\tBackspace\tBackspace\n"
+                "ZenzConversion\tCtrl Delete\tRevertZenzToMozc\n" +
+                std::string(kRetryRows));
 
   const std::string customized =
       table + "LiveConversion\tspace\tCommit\nLiveConversion\tBS\tCommit\n"
@@ -550,7 +561,57 @@ TEST_F(ConfigHandlerTest, KeymapMigrationUsesEngineKeyNamesAndLiveFallback) {
   legacy.set_custom_keymap_table(customized);
   ASSERT_OK(FileUtil::SetContents(file, legacy.SerializeAsString()));
   ConfigHandler::Reload();
-  EXPECT_EQ(ConfigHandler::GetCopiedConfig().custom_keymap_table(), customized);
+  EXPECT_EQ(ConfigHandler::GetCopiedConfig().custom_keymap_table(),
+            absl::StrCat(customized, kRetryRows));
+}
+
+// Ctrl Z for the retry command: added once, only where the key is free in
+// every state.
+TEST_F(ConfigHandlerTest, CustomKeymapMigrationAddsRetryKeyWhereFree) {
+  constexpr absl::string_view kRows =
+      "Composition\tCtrl z\tRetryConversion\n"
+      "Conversion\tCtrl z\tRetryConversion\n";
+  TempDirectory dir = testing::MakeTempDirectoryOrDie();
+  const std::string file = FileUtil::JoinPath(dir.path(), "config1.db");
+  const auto migrate = [&](absl::string_view table, uint32_t version) {
+    Config legacy;
+    legacy.set_session_keymap(Config::CUSTOM);
+    legacy.set_custom_keymap_table(std::string(table));
+    legacy.set_custom_keymap_migration_version(version);
+    EXPECT_OK(FileUtil::SetContents(file, legacy.SerializeAsString()));
+    ConfigHandler::SetConfigFileNameForTesting(file);
+    return ConfigHandler::GetCopiedConfig();
+  };
+  for (absl::string_view free :
+       {"status\tkey\tcommand\nComposition\tCtrl f\tCommit\n",
+        "Conversion\tEnter\tCommit",  // Neither a header nor a last newline.
+        "\xEF\xBB\xBF"
+        "status\tkey\tcommand\r\nConversion\tEnter\tCommit\r\n",
+        "status\tkey\tcommand\n# Ctrl z\n#\tCtrl z\tCommit\n",
+        "status\tkey\tcommand\nConversion\tCtrl Shift z\tCommit\n"}) {
+    SCOPED_TRACE(free);
+    const std::string table = migrate(free, 2).custom_keymap_table();
+    EXPECT_TRUE(table.starts_with(free));
+    EXPECT_TRUE(table.ends_with(absl::StrCat("\n", kRows)));
+    // Once: taken out by the user, it stays out.
+    EXPECT_EQ(migrate(free, 3).custom_keymap_table(), free);
+    // An older version leaves the rows; there is one of each.
+    EXPECT_EQ(migrate(table, 2).custom_keymap_table(), table);
+  }
+  for (absl::string_view used :
+       {"Conversion\tCtrl z\tDisplayAsHalfAlphanumeric\n",
+        "Composition\tControl z\tCommit\n",
+        "Composition\tCtrl z\tCancel\nConversion\tCtrl z\tCancel\n",
+        "Suggestion\tCtrl z\tCommit\n", "Prediction\tRightCtrl z\tCommit\n",
+        "Precomposition\tCtrl z\tInsertSpace\n",
+        "Conversion\tCtrl z\tSomethingLater\n", "Unknown\tCtrl z\tCommit\n",
+        "Conversion\tCtrl z\n", "Conversion\tCtrl y\tRetryConversion\n"}) {
+    SCOPED_TRACE(used);
+    const std::string table = absl::StrCat("status\tkey\tcommand\n", used);
+    EXPECT_EQ(migrate(table, 2).custom_keymap_table(), table);
+  }
+  // Without a table of its own, the setting runs on the default.
+  EXPECT_TRUE(migrate("", 2).custom_keymap_table().empty());
 }
 
 TEST_F(ConfigHandlerTest, FailedReloadMigrationMustRetryPersistence) {
@@ -756,7 +817,8 @@ TEST_F(ConfigHandlerTest, CustomKeymapMigrationKeepsUserZenzCtrlDelete) {
   input.set_session_keymap(Config::CUSTOM);
   input.set_custom_keymap_table(table);
   ConfigHandler::SetConfig(input);
-  EXPECT_EQ(ConfigHandler::GetCopiedConfig().custom_keymap_table(), table);
+  EXPECT_EQ(ConfigHandler::GetCopiedConfig().custom_keymap_table(),
+            absl::StrCat(table, kRetryRows));
 }
 
 // Space opens the candidates of the text on screen: no migration binds it to
@@ -780,9 +842,10 @@ TEST_F(ConfigHandlerTest, CustomKeymapMigrationBindsZenzRevertToCtrlDelete) {
 
   const std::string migrated =
       ConfigHandler::GetCopiedConfig().custom_keymap_table();
-  EXPECT_EQ(migrated,
-            table + "Conversion\tCtrl Delete\tDeleteSelectedCandidate\n"
-                    "ZenzConversion\tCtrl Delete\tRevertZenzToMozc\n");
+  EXPECT_EQ(migrated, table +
+                          "Conversion\tCtrl Delete\tDeleteSelectedCandidate\n"
+                          "ZenzConversion\tCtrl Delete\tRevertZenzToMozc\n" +
+                          std::string(kRetryRows));
   ConfigHandler::Reload();
   EXPECT_EQ(ConfigHandler::GetCopiedConfig().custom_keymap_table(), migrated);
 }
@@ -821,7 +884,8 @@ TEST_F(ConfigHandlerTest, CustomKeymapMigrationRemovesZenzSpaceRevert) {
   const std::string migrated =
       ConfigHandler::GetCopiedConfig().custom_keymap_table();
   EXPECT_EQ(migrated, kept_head + kept_tail +
-                          "ZenzConversion\tCtrl Delete\tRevertZenzToMozc\n");
+                          "ZenzConversion\tCtrl Delete\tRevertZenzToMozc\n" +
+                          std::string(kRetryRows));
 
   // Stored, and not migrated again.
   ConfigHandler::Reload();
@@ -950,10 +1014,20 @@ TEST_F(ConfigHandlerTest, LiveBackspaceMigrationWithExistingLiveBindingIsNoop) {
       "LiveConversion\tBackspace\tCommit";
   Config config;
   config.set_session_keymap(Config::CUSTOM);
-  config.set_custom_keymap_table(original_table);
+  // Nothing at all to add: Ctrl+Z is in use, too.
+  const std::string complete_table =
+      absl::StrCat(original_table, "\nConversion\tCtrl z\tCommit");
+  config.set_custom_keymap_table(complete_table);
   ConfigHandler::SetConfig(config);
   ASSERT_EQ(ConfigHandler::GetCopiedConfig().custom_keymap_table(),
-            original_table);
+            complete_table);
+  // Only the retry key to add.
+  config.set_custom_keymap_table(original_table);
+  ConfigHandler::SetConfig(config);
+  const std::string migrated_table =
+      absl::StrCat(original_table, "\n", kRetryRows);
+  ASSERT_EQ(ConfigHandler::GetCopiedConfig().custom_keymap_table(),
+            migrated_table);
 
   // Verify that Reload() does not persist a needless migration.  A fixed
   // previous timestamp makes a spurious SetMetaData()/AtomicUpdate detectable.
@@ -968,7 +1042,7 @@ TEST_F(ConfigHandlerTest, LiveBackspaceMigrationWithExistingLiveBindingIsNoop) {
   }
   ConfigHandler::Reload();
   EXPECT_EQ(ConfigHandler::GetCopiedConfig().custom_keymap_table(),
-            original_table);
+            migrated_table);
   std::ifstream ifs(config_file, std::ios::binary);
   ASSERT_TRUE(ifs);
   const std::string reloaded_bytes((std::istreambuf_iterator<char>(ifs)),

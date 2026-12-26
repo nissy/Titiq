@@ -32,11 +32,14 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
+#include "absl/functional/function_ref.h"
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
+#include "converter/reading_search.h"
 #include "converter/segments.h"
 #include "converter/surface_prefix_constraint.h"
 #include "request/conversion_request.h"
@@ -234,6 +237,24 @@ class ConverterInterface {
 
   // Syncs user-modified context.
   virtual void CommitContext(const ConversionRequest& request) const = 0;
+
+  // A search for what the user meant by the keys of `request`, of which
+  // `shown` is the conversion on screen, with the candidates shown at the top.
+  // The segments `locked` stay as they are. Null where there is nothing to
+  // search. The converter must outlive it.
+  [[nodiscard]] virtual std::unique_ptr<converter::ReadingSearch>
+  SearchReadings(const ConversionRequest& request, const Segments& shown,
+                 const std::vector<bool>& locked) const {
+    return nullptr;
+  }
+  // The same segments with another particle. `goes_on` is asked before each
+  // conversion: once it is false, there are none.
+  [[nodiscard]] virtual std::vector<converter::ParticleChange>
+  FindParticleChanges(const ConversionRequest& request, const Segments& shown,
+                      const std::vector<bool>& locked,
+                      absl::FunctionRef<bool()> goes_on) const {
+    return {};
+  }
 
  protected:
   ConverterInterface() = default;

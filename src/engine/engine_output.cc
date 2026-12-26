@@ -567,7 +567,7 @@ void FillConversion(const Segments& segments, const size_t segment_index,
       if (!candidate.corrected_reading.empty() && candidate.key == key &&
           candidate.corrected_reading != key) {
         auto type = commands::DEFAULT_ATTRIBUTE;
-        if (candidate.HasTypingCorrectionReading() &&
+        if (candidate.ReadsAsAnother() &&
             (candidate.attributes & converter::Attribute::TYPING_CORRECTION)) {
           type = commands::TYPING_CORRECTION;
         } else if (candidate.reading_correction ==
@@ -581,6 +581,9 @@ void FillConversion(const Segments& segments, const size_t segment_index,
               preedit->mutable_segment(preedit->segment_size() - 1);
           displayed->set_corrected_reading(candidate.corrected_reading);
           displayed->set_reading_correction_type(type);
+          if (candidate.HasRetriedReading()) {
+            displayed->set_shows_corrected_reading(true);
+          }
         }
       }
     }

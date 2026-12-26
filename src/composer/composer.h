@@ -357,6 +357,12 @@ class Composer final {
   bool InsertCharacterKeyAndPreedit(absl::string_view key,
                                     absl::string_view preedit);
   bool InsertCharacterKeyEvent(const commands::KeyEvent& key);
+  // Letters left at the end, as "tw", stay as they are: the next key starts a
+  // new syllable. The text, the reading and the raw input do not change.
+  // Undone by ReopenPendingInput(), and by what takes a part of them away.
+  void ClosePendingInput();
+  void ReopenPendingInput();
+  bool IsPendingInputClosed() const;
   void InsertCommandCharacter(InternalCommand internal_command);
   void Delete();
   void Backspace();

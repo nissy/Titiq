@@ -74,6 +74,7 @@ std::optional<std::vector<ReadingCorrectionSpan>> ExtractReadingCorrectionSpans(
       span.value_offset = joined_value.size();
       span.value = segment.value();
       span.type = segment.reading_correction_type();
+      span.shown = segment.shows_corrected_reading();
       spans.push_back(std::move(span));
     }
     joined_key += segment.key();
@@ -166,6 +167,7 @@ bool BuildPreeditWithReadingCorrections(
         result.mutable_segment(result.segment_size() - 1);
     corrected->set_corrected_reading(span.corrected_reading);
     corrected->set_reading_correction_type(span.type);
+    if (span.shown) corrected->set_shows_corrected_reading(true);
     key_cursor = span.key_offset + span.key.size();
     value_cursor = value_offset + span.value.size();
   }

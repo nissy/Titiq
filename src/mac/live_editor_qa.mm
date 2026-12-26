@@ -1763,14 +1763,32 @@ void RunSteps(NSArray *steps) {
                        : name.size() == 1     ? CharCode(name[0])
                                               : -1;
       const int repeat = use(@"repeat") ? WholeCount(use(@"repeat"), "repeat") : 1;
+      // "until": pressed until the composition is this text, `repeat` times
+      // at most.
+      NSString *until = use(@"until");
+      if (until != nil && (![until isKindOfClass:NSString.class] || fast)) {
+        DefinitionError("until is the text of the composition, without fast");
+        until = nil;
+      }
+      const auto shown = [] {
+        const NSRange mark = g_editor.markedRange;
+        return mark.length == 0 ? std::string() : Str([g_editor.string substringWithRange:mark]);
+      };
       for (int i = 0; i < repeat; ++i) {
         if (code < 0) {
           Expect(false, "unknown key " + name);
           break;
         }
         Post(code, flags, !fast);
+        if (until != nil) {
+          SettleKeys();
+          if (shown() == Str(until)) break;
+        }
       }
       if (!fast) SettleKeys();
+      if (until != nil) {
+        Expect(shown() == Str(until), "the key brings back " + Str(until), shown());
+      }
     }
     if (use(@"insert")) {
       // Text already in the document, entered without the IME.

@@ -291,7 +291,7 @@ bool CharChunk::IsFixed() const { return pending_.empty(); }
 
 bool CharChunk::IsAppendable(Transliterators::Transliterator t12r,
                              const Table& table) const {
-  return !pending_.empty() &&
+  return !pending_.empty() && !closed_ &&
          (t12r == Transliterators::LOCAL || t12r == transliterator_) &&
          &table == table_.get();
 }
@@ -647,6 +647,7 @@ absl::StatusOr<CharChunk> CharChunk::SplitChunk(
   }
 
   local_length_cache_ = std::string::npos;
+  closed_ = false;
   std::string raw_lhs, raw_rhs, converted_lhs, converted_rhs;
   Transliterators::GetTransliterator(GetTransliterator(t12r))
       ->Split(position, DeleteSpecialKeys(raw_),

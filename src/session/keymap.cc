@@ -713,6 +713,8 @@ void KeyMapManager::InitCommandData() {
   RegisterCompositionCommand("Convert", CompositionState::CONVERT);
   RegisterCompositionCommand("ConvertWithoutHistory",
                              CompositionState::CONVERT_WITHOUT_HISTORY);
+  RegisterCompositionCommand("RetryConversion",
+                             CompositionState::RETRY_CONVERSION);
   RegisterCompositionCommand("PredictAndConvert",
                              CompositionState::PREDICT_AND_CONVERT);
   RegisterCompositionCommand("ConvertToHiragana",
@@ -808,6 +810,8 @@ void KeyMapManager::InitCommandData() {
                             ConversionState::CONVERT_NEXT_PAGE);
   RegisterConversionCommand("ConvertPrevPage",
                             ConversionState::CONVERT_PREV_PAGE);
+  RegisterConversionCommand("RetryConversion",
+                            ConversionState::RETRY_CONVERSION);
   RegisterConversionCommand("PredictAndConvert",
                             ConversionState::PREDICT_AND_CONVERT);
   RegisterConversionCommand("Commit", ConversionState::COMMIT);

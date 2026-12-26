@@ -19,6 +19,13 @@ constexpr char kZenzTopicBegin[] = "\xEE\xB8\x84";         // U+EE04
 constexpr char kZenzStyleBegin[] = "\xEE\xB8\x85";         // U+EE05
 constexpr char kZenzSettingsBegin[] = "\xEE\xB8\x86";      // U+EE06
 
+TEST(ZenzPromptBuilderTest, ForATextOnlyWhatIsBeforeIt) {
+  const ZenzPromptBuilder builder;
+  EXPECT_EQ(builder.BuildForText(""), kZenzContextBegin);
+  EXPECT_EQ(builder.BuildForText(std::string("前") + kZenzReadingBegin + "文"),
+            std::string(kZenzContextBegin) + "前文");
+}
+
 TEST(ZenzPromptBuilderCharacterizationTest,
      PreservesCurrentConditionFieldOrdering) {
   ZenzPromptOptions options;

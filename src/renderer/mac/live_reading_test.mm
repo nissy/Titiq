@@ -247,6 +247,45 @@ TEST(LiveReadingTest, PreservesUnchangedKanaBetweenTwoEdits) {
   EXPECT_EQ(Changes(reading.detail), "まげ");
 }
 
+// The retry key: the ruby itself reads as corrected.
+TEST(LiveReadingTest, ReadingAskedForIsShownCorrected) {
+  commands::Output output;
+  output.set_live_conversion(true);
+  auto* before = output.mutable_preedit()->add_segment();
+  before->set_key("かいぎの");
+  before->set_value("会議の");
+  auto* word = output.mutable_preedit()->add_segment();
+  word->set_key("しちょうを");
+  word->set_value("資料を");
+  word->set_corrected_reading("しりょうを");
+  word->set_reading_correction_type(commands::TYPING_CORRECTION);
+  word->set_shows_corrected_reading(true);
+  LiveReading reading = BuildLiveReading(output);
+  EXPECT_EQ(reading.text, "かいぎのしりょうを");
+  ASSERT_EQ(reading.highlights.size(), 1);
+  EXPECT_TRUE(NSEqualRanges(reading.highlights[0], NSMakeRange(5, 1)));
+  // No line under the text names it, and no word is measured for one.
+  EXPECT_FALSE(reading.detail);
+  EXPECT_EQ(ActiveLiveCorrection(output), nullptr);
+  // The segments after it are where the reading shown puts them.
+  word->set_corrected_reading("しりょうしつを");
+  auto* after = output.mutable_preedit()->add_segment();
+  after->set_key("おくる");
+  output.mutable_preedit()->add_segment()->set_key("ひと");
+  reading = BuildLiveReading(output);
+  EXPECT_EQ(reading.text, "かいぎのしりょうしつをおくるひと");
+  EXPECT_EQ(reading.boundaries, (std::vector<NSUInteger>{4, 11}));
+  // A key too many leaves nothing to mark.
+  word->set_key("しりょううを");
+  word->set_corrected_reading("しりょうを");
+  reading = BuildLiveReading(output);
+  EXPECT_EQ(reading.text, "かいぎのしりょうをおくるひと");
+  EXPECT_TRUE(reading.highlights.empty());
+  // Back to the reading as typed.
+  word->clear_corrected_reading();
+  EXPECT_EQ(BuildLiveReading(output).text, "かいぎのしりょううをおくるひと");
+}
+
 TEST(LiveReadingTest, DoesNotAttributePendingRomanOrCandidates) {
   commands::Output output;
   output.set_live_conversion(true);

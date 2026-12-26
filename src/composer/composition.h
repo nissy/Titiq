@@ -134,6 +134,10 @@ class Composition final {
   // state of the trailing chunk. This is semantic composition state and is
   // independent of how the pending input is rendered.
   size_t GetTrailingPendingInputLength() const;
+  // While the trailing chunk is closed, what is typed next does not combine
+  // with it, and its input is not pending.
+  void SetTrailingInputClosed(bool closed);
+  bool IsTrailingInputClosed() const;
   // Returns true when the trailing pending input is the composition's initial
   // unresolved input, with no fixed conversion before it.
   bool IsTrailingPendingInputAtCompositionStart() const;

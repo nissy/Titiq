@@ -925,6 +925,20 @@ void Composer::InsertCharacter(std::string key) {
   ProcessCompositionInput(std::move(input));
 }
 
+void Composer::ClosePendingInput() {
+  if (GetPendingRomanInputLength() > 0) {
+    composition_.SetTrailingInputClosed(true);
+  }
+}
+
+bool Composer::IsPendingInputClosed() const {
+  return composition_.IsTrailingInputClosed();
+}
+
+void Composer::ReopenPendingInput() {
+  composition_.SetTrailingInputClosed(false);
+}
+
 void Composer::InsertCommandCharacter(const InternalCommand internal_command) {
   CompositionInput input;
   switch (internal_command) {

@@ -187,14 +187,28 @@ class Candidate {
   // against the current text after a candidate is copied or edited.
   bool segment_history_match = false;
 
-  // Both correction sources share one string. Only a romaji correction
-  // participates in confirmation and typing-history learning.
-  enum class ReadingCorrection : uint8_t { kNone, kSpelling, kTyping };
+  // The sources share one string. Only kTyping participates in confirmation
+  // and typing-history learning. A reading or a particle the retry key put in
+  // the place of the one typed (kRetried) says nothing of the next text.
+  enum class ReadingCorrection : uint8_t {
+    kNone,
+    kSpelling,
+    kTyping,
+    kRetried
+  };
   ReadingCorrection reading_correction = ReadingCorrection::kNone;
   std::string corrected_reading;
   bool HasTypingCorrectionReading() const {
     return reading_correction == ReadingCorrection::kTyping &&
            !corrected_reading.empty();
+  }
+  bool HasRetriedReading() const {
+    return reading_correction == ReadingCorrection::kRetried &&
+           !corrected_reading.empty();
+  }
+  // Whether it is the text of another reading than the one typed.
+  bool ReadsAsAnother() const {
+    return HasTypingCorrectionReading() || HasRetriedReading();
   }
   // Identifies a stored correction for confirmation and history deletion.
   std::optional<TypingCorrectionOrigin> typing_correction_origin;

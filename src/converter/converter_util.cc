@@ -109,7 +109,7 @@ std::optional<prediction::Result> ConversionSegmentsToResult(
     // Preserve Titiq's ordering constraint at every resulting boundary.
     const bool blocked = candidate.attributes & Attribute::NO_SUGGEST_LEARNING;
     const bool correction =
-        blocked && candidate.HasTypingCorrectionReading() &&
+        blocked && candidate.ReadsAsAnother() &&
         (candidate.attributes & Attribute::TYPING_CORRECTION);
     if (blocked && !correction) has_other_learning_restriction = true;
     for (const InnerSegments::IteratorData& data : candidate.inner_segments()) {

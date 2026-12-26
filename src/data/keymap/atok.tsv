@@ -15,6 +15,7 @@ Composition	Ctrl p	ConvertToFullAlphanumeric
 Composition	Ctrl Right	MoveCursorToEnd
 Composition	Ctrl Space	Convert
 Composition	Ctrl u	ConvertToHiragana
+Composition	Ctrl z	RetryConversion
 Composition	Delete	Delete
 Composition	Down	Commit
 Composition	Eisu	ToggleAlphanumericMode
@@ -120,6 +121,7 @@ Prediction	Ctrl Up	ConvertPrev
 Prediction	Down	ConvertNext
 Prediction	Up	ConvertPrev
 Conversion	Ctrl Delete	DeleteSelectedCandidate
+Conversion	Ctrl z	RetryConversion
 Prediction	Ctrl Delete	DeleteSelectedCandidate
 Suggestion	Ctrl Down	PredictAndConvert
 Suggestion	Ctrl Enter	CommitFirstSuggestion

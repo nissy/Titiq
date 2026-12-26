@@ -40,13 +40,16 @@
 #include <string>
 #include <vector>
 
+#include "absl/functional/function_ref.h"
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
 #include "converter/candidate.h"
 #include "converter/converter_interface.h"
+#include "converter/reading_search.h"
 #include "converter/segments.h"
 #include "engine/candidate_list.h"
 #include "engine/engine_converter_interface.h"
+#include "engine/retry_segment.h"
 #include "protocol/commands.pb.h"
 #include "protocol/config.pb.h"
 #include "request/conversion_request.h"
@@ -132,7 +135,24 @@ class EngineConverter : public EngineConverterInterface {
   bool CanResumeLiveEditing() const override;
   void CancelForLiveEditing() override;
   bool HasLiveChoices() const override;
-  bool HasLiveEdits() const override { return !live_edits_.empty(); }
+  bool HasLiveEdits() const override {
+    return live_conversion_ && !live_edits_.empty();
+  }
+  std::vector<RetrySegment> GetRetrySegments() const override;
+  std::unique_ptr<converter::ReadingSearch> SearchReadings(
+      const composer::Composer& composer,
+      const commands::Context& context) const override;
+  std::vector<converter::ParticleChange> FindParticleChanges(
+      const composer::Composer& composer, const commands::Context& context,
+      absl::FunctionRef<bool()> goes_on) const override;
+  bool ConvertKeepingEdits(const composer::Composer& composer,
+                           const commands::Context& context,
+                           const ConversionPreferences& preferences,
+                           bool keep_retried) override;
+  bool ReplaceForRetry(absl::Span<const RetryReplacement> changes) override;
+  bool ReplaceReadingForRetry(const RetryReadingChange& change) override;
+  bool ShowsRetriedReadingAtEnd() const override;
+  bool RestoreTypedReadings() override;
 
   // Clears conversion segments and the context.
   void Reset() override;
@@ -330,7 +350,9 @@ class EngineConverter : public EngineConverterInterface {
                   std::shared_ptr<const config::Config> config);
 
   struct LiveChoice {
-    enum class Origin { kExplicit, kLinkedNumberWidth };
+    // kRetry: the retry key put it there. It is the user's choice as
+    // kExplicit is, but the key itself may replace it again.
+    enum class Origin { kExplicit, kRetry, kLinkedNumberWidth };
     converter::Candidate candidate;
     Origin origin;
   };
@@ -361,9 +383,21 @@ class EngineConverter : public EngineConverterInterface {
     bool manual_boundary = false;
 
     bool IsExplicitChoice() const {
-      return choice && choice->origin == LiveChoice::Origin::kExplicit;
+      return choice && choice->origin != LiveChoice::Origin::kLinkedNumberWidth;
     }
   };
+  // Whether the retry key leaves the word alone, or a part of it: the choice
+  // still stands as it was made.
+  bool IsFixedForRetry(size_t index) const;
+  // Focuses the segment and selects the word. False without that word.
+  bool SelectForRetry(const RetryReplacement& change);
+  // Selects the candidate of the focused segment. False when the list shows
+  // another one of the same spelling.
+  bool SelectIdForRetry(size_t id);
+  // The conversion as shown: of each segment the candidate selected.
+  Segments ShownSegments() const;
+  // The raw segments whose reading the retry key does not change.
+  std::vector<bool> LockedForRetry() const;
   void RememberLiveChoice(int id);
   void RememberLiveEdit(size_t index, size_t span,
                         std::optional<LiveChoice> choice);
@@ -592,6 +626,9 @@ class EngineConverter : public EngineConverterInterface {
 
   // Disjoint edits. Merely navigating across a segment does not make it
   // an edit, even though SegmentFix() fixes its value.
+  // Without live conversion they only tell the retry key which words are
+  // the user's, and end with the conversion: only ConvertKeepingEdits()
+  // restores them.
   std::vector<LiveEdit> live_edits_;
 
   // Indicates whether config_ will be updated by the command candidate.

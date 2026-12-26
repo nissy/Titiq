@@ -10,7 +10,7 @@ mkdir -p "$root"/{tools,src/tests}
 cp "${0:A:h}"/check_state.{zsh,swift} "${0:A:h}"/check_state_{captures,reviews}.swift "$root/tools/"
 cp "${0:A:h}/check_state_proofs.swift" "${0:A:h}/check_state_transitions.swift" "${0:A:h}/check_learning.py" "$root/tools/"
 mkdir "$root/src/session"
-cp "${0:A:h:h}/src/session/session.cc" "$root/src/session/"
+cp "${0:A:h:h}"/src/session/session.{cc,h} "$root/src/session/"
 python3 -B "${0:A:h}/check_learning_test.py"
 cd "$root"
 git init -q

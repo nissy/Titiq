@@ -241,5 +241,10 @@ std::string ZenzPromptBuilder::Build(
   return prompt;
 }
 
+std::string ZenzPromptBuilder::BuildForText(
+    const absl::string_view left_context) const {
+  return kZenzContextBegin + SanitizeConditionText(left_context, 0);
+}
+
 }  // namespace session
 }  // namespace mozc

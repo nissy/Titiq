@@ -443,6 +443,32 @@ TEST_F(KeyMapTest, BuiltinKeymapsRevertZenzFixWithCtrlDelete) {
   }
 }
 
+// Ctrl Z: another text, in the keymaps of the Mac. MS-IME has its own.
+TEST_F(KeyMapTest, BuiltinKeymapsRetryWithCtrlZ) {
+  commands::KeyEvent ctrl_z;
+  ASSERT_TRUE(KeyParser::ParseKey("Ctrl z", &ctrl_z));
+  for (const config::Config::SessionKeymap kind :
+       {config::Config::ATOK, config::Config::MSIME, config::Config::KOTOERI,
+        config::Config::MOBILE, config::Config::CHROMEOS,
+        config::Config::MACOS}) {
+    SCOPED_TRACE(config::Config::SessionKeymap_Name(kind));
+    const bool retry = kind == config::Config::ATOK ||
+                       kind == config::Config::KOTOERI ||
+                       kind == config::Config::MACOS;
+    KeyMapManager manager(GetDefaultConfig(kind));
+    CommandSequence commands;
+    for (const bool found :
+         {manager.GetCommandSequenceComposition(ctrl_z, &commands) &&
+              commands.front() == "RetryConversion",
+          manager.GetCommandSequenceConversion(ctrl_z, &commands) &&
+              commands.front() == "RetryConversion"}) {
+      EXPECT_EQ(found, retry);
+    }
+    PrecompositionState::Commands none;
+    EXPECT_FALSE(retry && manager.GetCommandPrecomposition(ctrl_z, &none));
+  }
+}
+
 TEST_F(KeyMapTest, RevertZenzToMozcMustBeStandalone) {
   KeyMapManager manager;
   KeyMapManagerTestPeer peer(manager);
@@ -1413,6 +1439,7 @@ TEST_F(KeyMapTest, MacOsKeymapFollowsCurrentMacBindings) {
   EXPECT_EQ(conversion("Backspace"), "Backspace");
   EXPECT_EQ(conversion("Ctrl h"), "Backspace");
   EXPECT_EQ(conversion("ESC"), "Cancel");
+  EXPECT_EQ(conversion("Left"), "SegmentFocusLeft");
   EXPECT_EQ(composition("Ctrl s"), "MoveCursorLeft");
   EXPECT_EQ(composition("Ctrl d"), "MoveCursorRight");
   EXPECT_EQ(composition("Clear"), "Cancel");

@@ -28,6 +28,8 @@ struct ReadingCorrectionSpan {
   size_t value_offset = 0;
   std::string value;
   commands::CandidateAttribute type = commands::DEFAULT_ATTRIBUTE;
+  // Preedit::Segment::shows_corrected_reading.
+  bool shown = false;
 };
 
 // Returns the corrected spans of |preedit|.  An empty vector means that no

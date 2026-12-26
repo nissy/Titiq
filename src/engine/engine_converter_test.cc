@@ -64,6 +64,7 @@
 #include "data_manager/testing/mock_data_manager.h"
 #include "engine/candidate_list.h"
 #include "engine/engine_converter_interface.h"
+#include "engine/retry_segment.h"
 #include "protocol/candidate_window.pb.h"
 #include "protocol/commands.pb.h"
 #include "protocol/config.pb.h"
@@ -7376,6 +7377,479 @@ TEST_F(EngineConverterTest, ConvertForCheckFailsWhereConvertWould) {
                                     converter.conversion_preferences(),
                                     nullptr, nullptr)
                    .has_value());
+}
+
+// The retry key: which words it is given, and which it leaves to the user.
+TEST_F(EngineConverterTest, RetrySegmentsAcrossSeveralSegments) {
+  for (const bool live : {false, true}) {
+    SCOPED_TRACE(live);
+    config_->set_use_live_conversion(live);
+    auto mock_converter = std::make_shared<MockConverter>();
+    EngineConverter converter(mock_converter, request_, config_);
+    Segments segments;
+    AddSegmentWithSingleCandidate(&segments, "わたしの", "私の");
+    Segment* const first = segments.mutable_conversion_segment(0);
+    const auto add = [](Segment* segment, const std::string& key,
+                        const std::string& value) {
+      converter::Candidate* const candidate = segment->add_candidate();
+      candidate->key = candidate->content_key = key;
+      candidate->value = candidate->content_value = value;
+      return candidate;
+    };
+    add(first, "わたしのなまえは", "私の名前は")->converted_segment_count = 2;
+    add(first, "わたしの", "渡しの");
+    add(first, "わたしの", "設定をオン")->attributes |=
+        converter::Attribute::COMMAND_CANDIDATE;
+    add(first, "わたしの", "20261225")->attributes |=
+        converter::Attribute::NO_LEARNING;
+    add(first, "わたくしの", "私くしの");
+    AddSegmentWithSingleCandidate(&segments, "なまえは", "名前は");
+    add(segments.mutable_conversion_segment(1), "なまえは", "生絵は");
+    EXPECT_CALL(*mock_converter, StartConversion(_, _))
+        .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+    EXPECT_CALL(*mock_converter, FocusSegmentValue(_, _, _))
+        .WillRepeatedly(Return(true));
+    EXPECT_CALL(*mock_converter, CommitSegmentValue(_, _, _))
+        .WillRepeatedly(FixSegmentValue);
+    composer_->Reset();
+    composer_->InsertCharacterPreedit("わたしのなまえは");
+    ASSERT_TRUE(converter.Convert(*composer_, Context::default_instance()));
+
+    const std::vector<RetrySegment> original = converter.GetRetrySegments();
+    ASSERT_EQ(original.size(), 2);
+    std::vector<std::string> values;
+    for (const RetryAlternative& word : original[0].alternatives) {
+      values.push_back(word.value);
+    }
+    EXPECT_THAT(values, ::testing::ElementsAre("私の", "私の名前は", "渡しの"));
+
+    // Put there by the key: replaced again by it.
+    const std::unique_ptr<EngineConverterInterface> wide(converter.Clone());
+    const std::vector<RetryReplacement> joined = {{0, "私の名前は", 2}};
+    ASSERT_TRUE(wide->ReplaceForRetry(joined));
+    EXPECT_FALSE(wide->IsCandidateListVisible());
+    std::vector<RetrySegment> shown = wide->GetRetrySegments();
+    EXPECT_EQ(shown[0].value, "私の名前は");
+    EXPECT_EQ(shown[0].span, 2);
+    EXPECT_FALSE(shown[0].fixed);
+    EXPECT_FALSE(shown[0].alternatives.empty());
+    ASSERT_TRUE(
+        wide->ReplaceForRetry(std::vector<RetryReplacement>{{0, "渡しの", 1}}));
+    EXPECT_EQ(wide->GetRetrySegments()[0].value, "渡しの");
+    // The converter it was made from is as it was.
+    EXPECT_EQ(converter.GetRetrySegments(), original);
+    // No such word.
+    for (const char* value : {"私", "設定をオン"}) {
+      const std::unique_ptr<EngineConverterInterface> copy(converter.Clone());
+      EXPECT_FALSE(
+          copy->ReplaceForRetry(std::vector<RetryReplacement>{{0, value, 1}}));
+    }
+
+    // Chosen by the user: neither it nor what it covers.
+    converter.CandidateNext(*composer_, Context::default_instance());
+    shown = converter.GetRetrySegments();
+    ASSERT_EQ(shown[0].value, "私の名前は");
+    EXPECT_TRUE(shown[0].fixed);
+    EXPECT_TRUE(shown[1].fixed);
+    EXPECT_TRUE(shown[0].alternatives.empty());
+    converter.CandidatePrev();
+    shown = converter.GetRetrySegments();
+    EXPECT_EQ(shown[0].value, "私の");
+    EXPECT_TRUE(shown[0].fixed);
+    EXPECT_FALSE(shown[1].fixed);
+  }
+}
+
+// The text of another reading, put in the list below what the reading typed
+// is converted to.
+TEST_F(EngineConverterTest, RetryShowsAnotherReading) {
+  using Change = RetryReadingChange;
+  for (const bool live : {false, true}) {
+    SCOPED_TRACE(live);
+    config_->set_use_live_conversion(live);
+    auto mock_converter = std::make_shared<MockConverter>();
+    EngineConverter converter(mock_converter, request_, config_);
+    Segments segments;
+    AddSegmentWithSingleCandidate(&segments, "かいぎの", "会議の");
+    AddSegmentWithSingleCandidate(&segments, "しちょうを", "視聴を");
+    AddSegmentWithSingleCandidate(&segments, "おくる", "送る");
+    const auto add = [&](const std::string& value) {
+      converter::Candidate* const row =
+          segments.mutable_conversion_segment(1)->add_candidate();
+      row->key = row->content_key = "しちょうを";
+      row->value = row->content_value = value;
+      return row;
+    };
+    add("市長を");
+    converter::Candidate* const listed = add("支庁を");
+    listed->reading_correction =
+        converter::Candidate::ReadingCorrection::kTyping;
+    listed->corrected_reading = "しちょおを";
+    listed->attributes |= converter::Attribute::TYPING_CORRECTION |
+                          converter::Attribute::NO_LEARNING;
+    EXPECT_CALL(*mock_converter, StartConversion(_, _))
+        .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+    EXPECT_CALL(*mock_converter, FocusSegmentValue(_, _, _))
+        .WillRepeatedly(Return(true));
+    EXPECT_CALL(*mock_converter, CommitSegmentValue(_, _, _))
+        .WillRepeatedly(FixSegmentValue);
+    composer_->Reset();
+    composer_->InsertCharacterPreedit("かいぎのしちょうをおくる");
+    ASSERT_TRUE(converter.Convert(*composer_, Context::default_instance()));
+
+    const auto shown_after = [&](const Change& change) {
+      const std::unique_ptr<EngineConverterInterface> copy(converter.Clone());
+      if (!copy->ReplaceReadingForRetry(change)) return std::string("no");
+      EXPECT_FALSE(copy->IsCandidateListVisible());
+      commands::Output output;
+      copy->FillOutput(*composer_, &output);
+      std::string text;
+      for (const auto& segment : output.preedit().segment()) {
+        absl::StrAppend(&text, segment.value());
+        if (!segment.corrected_reading().empty()) {
+          absl::StrAppend(&text, "(", segment.key(), ">",
+                          segment.corrected_reading(),
+                          segment.shows_corrected_reading() ? "" : "?", ")");
+        }
+      }
+      return text;
+    };
+    Change change = {1, 1, "しちょうを", "しりょうを", "資料を"};
+    EXPECT_EQ(shown_after(change), "会議の資料を(しちょうを>しりょうを)送る");
+    // The row that is there already.
+    EXPECT_EQ(shown_after({1, 1, "しちょうを", "しちょおを", "支庁を"}),
+              "会議の支庁を(しちょうを>しちょおを)送る");
+    // A word of the reading typed, another reading's row, another range.
+    EXPECT_EQ(shown_after({1, 1, "しちょうを", "しりょうを", "市長を"}), "no");
+    EXPECT_EQ(shown_after({1, 1, "しちょうを", "しりょうを", "支庁を"}), "no");
+    EXPECT_EQ(shown_after({0, 1, "しちょうを", "しりょうを", "資料を"}), "no");
+    EXPECT_EQ(shown_after({2, 2, "しちょうを", "しりょうを", "資料を"}), "no");
+    // Over two segments.
+    EXPECT_EQ(shown_after({0, 2, "かいぎのしちょうを", "かいぎのしりょうを",
+                           "会議の資料を"}),
+              "会議の資料を(かいぎのしちょうを>かいぎのしりょうを)送る");
+
+    // The list tells a typing error, and not a particle.
+    for (const bool particle : {false, true}) {
+      const std::unique_ptr<EngineConverterInterface> copy(converter.Clone());
+      change.particle = particle;
+      ASSERT_TRUE(copy->ReplaceReadingForRetry(change));
+      ASSERT_TRUE(copy->RestoreTypedReadings());
+      EXPECT_EQ(copy->GetRetrySegments()[1].value, "視聴を");
+      EXPECT_FALSE(copy->RestoreTypedReadings());
+      copy->SetCandidateListVisible(true);
+      commands::Output output;
+      copy->FillOutput(*composer_, &output);
+      ASSERT_GT(output.candidate_window().candidate_size(), 1);
+      EXPECT_EQ(output.candidate_window().candidate(0).value(), "視聴を");
+      const auto& row = output.candidate_window().candidate(1);
+      EXPECT_EQ(row.value(), "資料を");
+      EXPECT_EQ(row.annotation().prefix().empty(), particle);
+    }
+
+    // A word over two segments goes as a whole.
+    {
+      const std::unique_ptr<EngineConverterInterface> copy(converter.Clone());
+      ASSERT_TRUE(copy->ReplaceReadingForRetry(
+          {0, 2, "かいぎのしちょうを", "かいぎのしりょうを", "会議の資料を"}));
+      EXPECT_FALSE(copy->ReplaceReadingForRetry(change));
+    }
+
+    // Neither what the user chose nor a segment with the user's length.
+    converter.SegmentFocusRight();
+    converter.CandidateNext(*composer_, Context::default_instance());
+    EXPECT_EQ(shown_after({1, 1, "しちょうを", "しりょうを", "資料を"}), "no");
+  }
+}
+
+// A word over two segments put there by the key: a partial commit uses the
+// reading of both once and leaves only the rest.
+TEST_F(EngineConverterTest, RetryWordOverSegmentsIsCommittedOnce) {
+  auto mock_converter = std::make_shared<MockConverter>();
+  EngineConverter converter(mock_converter, request_, config_);
+  Segments segments;
+  AddSegmentWithSingleCandidate(&segments, "わたしの", "私の");
+  AddSegmentWithSingleCandidate(&segments, "なまえは", "名前は");
+  AddSegmentWithSingleCandidate(&segments, "なかの", "中野");
+  converter::Candidate* const joined =
+      segments.mutable_conversion_segment(0)->add_candidate();
+  joined->key = joined->content_key = "わたしのなまえは";
+  joined->value = joined->content_value = "渡しの名前は";
+  joined->converted_segment_count = 2;
+  EXPECT_CALL(*mock_converter, StartConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+  EXPECT_CALL(*mock_converter, FocusSegmentValue(_, _, _))
+      .WillRepeatedly(Return(true));
+  EXPECT_CALL(*mock_converter, CommitSegments(_, ::testing::ElementsAre(1)))
+      .WillOnce([](Segments* segments, absl::Span<const int>) {
+        for (int i = 0; i < 2; ++i) {
+          segments->mutable_segment(i)->set_segment_type(Segment::SUBMITTED);
+        }
+        return true;
+      });
+  composer_->Reset();
+  composer_->InsertCharacterPreedit("わたしのなまえはなかの");
+  ASSERT_TRUE(converter.Convert(*composer_, Context::default_instance()));
+  ASSERT_TRUE(converter.ReplaceForRetry(
+      std::vector<RetryReplacement>{{0, "渡しの名前は", 2}}));
+  size_t size = 0;
+  converter.CommitFirstSegment(*composer_, Context::default_instance(), &size);
+  EXPECT_EQ(size, Util::CharsLen("わたしのなまえは"));
+  commands::Output output;
+  converter.FillOutput(*composer_, &output);
+  EXPECT_EQ(output.result().value(), "渡しの名前は");
+  const std::vector<RetrySegment> rest = converter.GetRetrySegments();
+  ASSERT_EQ(rest.size(), 1);
+  EXPECT_EQ(rest[0].value, "中野");
+}
+
+// Converted again: the user's word stays, the key's own only when asked, and
+// Convert() without live conversion keeps neither.
+TEST_F(EngineConverterTest, ConvertKeepingEditsKeepsTheUsersWord) {
+  for (const bool live : {false, true}) {
+    SCOPED_TRACE(live);
+    config_->set_use_live_conversion(live);
+    auto mock_converter = std::make_shared<MockConverter>();
+    EngineConverter converter(mock_converter, request_, config_);
+    Segments segments;
+    AddSegmentWithSingleCandidate(&segments, "きかい", "機会");
+    AddSegmentWithSingleCandidate(&segments, "しちょう", "視聴");
+    for (const auto& [i, key, value] :
+         {std::tuple{0, "きかい", "機械"}, {1, "しちょう", "市長"}}) {
+      converter::Candidate* const candidate =
+          segments.mutable_conversion_segment(i)->add_candidate();
+      candidate->key = candidate->content_key = key;
+      candidate->value = candidate->content_value = value;
+    }
+    EXPECT_CALL(*mock_converter, StartConversion(_, _))
+        .WillRepeatedly(DoAll(SetArgPointee<1>(segments), Return(true)));
+    EXPECT_CALL(*mock_converter, FocusSegmentValue(_, _, _))
+        .WillRepeatedly(Return(true));
+    EXPECT_CALL(*mock_converter, CommitSegmentValue(_, _, _))
+        .WillRepeatedly(FixSegmentValue);
+    composer_->Reset();
+    composer_->InsertCharacterPreedit("きかいしちょう");
+    const Context& context = Context::default_instance();
+    ASSERT_TRUE(converter.Convert(*composer_, context));
+    converter.CandidateNext(*composer_, context);
+    ASSERT_TRUE(converter.ReplaceForRetry(
+        std::vector<RetryReplacement>{{1, "市長", 1}}));
+    for (const bool keep_retried : {false, true}) {
+      const std::unique_ptr<EngineConverterInterface> copy(converter.Clone());
+      ASSERT_TRUE(copy->ConvertKeepingEdits(
+          *composer_, context, copy->conversion_preferences(), keep_retried));
+      const std::vector<RetrySegment> shown = copy->GetRetrySegments();
+      ASSERT_EQ(shown.size(), 2);
+      EXPECT_EQ(shown[0].value, "機械");
+      EXPECT_TRUE(shown[0].fixed);
+      EXPECT_EQ(shown[1].value, keep_retried ? "市長" : "視聴");
+      EXPECT_FALSE(shown[1].fixed);
+      // Only for that conversion: the setting is as it was.
+      EXPECT_EQ(copy->HasLiveChoices(), live);
+    }
+    if (!live) {
+      ASSERT_TRUE(converter.Convert(*composer_, context));
+      EXPECT_EQ(converter.GetRetrySegments()[0].value, "機会");
+    }
+  }
+}
+
+// The key's word goes, the length the user gave the segment stays.
+TEST_F(EngineConverterTest, ConvertKeepingEditsKeepsTheLengthUnderARetry) {
+  config_->set_use_live_conversion(false);
+  auto mock_converter = std::make_shared<MockConverter>();
+  EngineConverter converter(mock_converter, request_, config_);
+  Segments joined;
+  AddSegmentWithSingleCandidate(&joined, "きかい", "機会");
+  Segments split;
+  AddSegmentWithSingleCandidate(&split, "きか", "気化");
+  converter::Candidate* const other =
+      split.mutable_conversion_segment(0)->add_candidate();
+  other->key = other->content_key = "きか";
+  other->value = other->content_value = "帰化";
+  AddSegmentWithSingleCandidate(&split, "い", "胃");
+  split.set_resized(true);
+  EXPECT_CALL(*mock_converter, StartConversion(_, _))
+      .WillRepeatedly(DoAll(SetArgPointee<1>(joined), Return(true)));
+  EXPECT_CALL(*mock_converter, ResizeSegment(_, _, _, _))
+      .WillRepeatedly(DoAll(SetArgPointee<0>(split), Return(true)));
+  EXPECT_CALL(*mock_converter, ResizeSegments(_, _, _, _))
+      .WillRepeatedly(DoAll(SetArgPointee<0>(split), Return(true)));
+  EXPECT_CALL(*mock_converter, FocusSegmentValue(_, _, _))
+      .WillRepeatedly(Return(true));
+  EXPECT_CALL(*mock_converter, CommitSegmentValue(_, _, _))
+      .WillRepeatedly(FixSegmentValue);
+  composer_->Reset();
+  composer_->InsertCharacterPreedit("きかい");
+  const Context& context = Context::default_instance();
+  ASSERT_TRUE(converter.Convert(*composer_, context));
+  converter.SegmentWidthShrink(*composer_, context);
+  ASSERT_EQ(converter.GetRetrySegments().size(), 2);
+  ASSERT_TRUE(
+      converter.ReplaceForRetry(std::vector<RetryReplacement>{{0, "帰化", 1}}));
+  ASSERT_TRUE(converter.ConvertKeepingEdits(*composer_, context,
+                                            converter.conversion_preferences(),
+                                            /*keep_retried=*/false));
+  const std::vector<RetrySegment> shown = converter.GetRetrySegments();
+  ASSERT_EQ(shown.size(), 2);
+  EXPECT_EQ(shown[0].key, "きか");
+  EXPECT_EQ(shown[0].value, "気化");
+}
+
+// A word that lacks the end of the one shown, with a particle or without. One
+// written with fewer kana inside is another spelling.
+TEST_F(EngineConverterTest, SearchesReadingsOnlyOfTheDefaultRomaji) {
+  commands::Context context;
+  context.set_is_private_input(true);
+  const auto asked = [&](const config::Config& config,
+                         transliteration::TransliterationType mode) {
+    auto mock_converter = std::make_shared<MockConverter>();
+    auto shared = std::make_shared<config::Config>(config);
+    EngineConverter converter(mock_converter, request_, shared);
+    composer_->Reset();
+    composer_->InsertCharacterPreedit("あ");
+    Segments segments;
+    AddSegmentWithSingleCandidate(&segments, "あ", "亜");
+    EXPECT_CALL(*mock_converter, StartConversion(_, _))
+        .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+    int calls = 0;
+    ON_CALL(*mock_converter, SearchReadings(_, _, _))
+        .WillByDefault([&](const ConversionRequest& request, const Segments&,
+                           const std::vector<bool>&) {
+          EXPECT_TRUE(request.context().is_private_input());
+          EXPECT_TRUE(request.options().without_side_effects);
+          ++calls;
+          return nullptr;
+        });
+    converter.SearchReadings(*composer_, context);  // Nothing is converted.
+    EXPECT_EQ(calls, 0);
+    EXPECT_TRUE(converter.Convert(*composer_, commands::Context()));
+    composer_->SetInputMode(mode);
+    converter.SearchReadings(*composer_, context);
+    return calls == 1;
+  };
+  config::Config config = *config_;
+  EXPECT_TRUE(asked(config, transliteration::HIRAGANA));
+  EXPECT_FALSE(asked(config, transliteration::HALF_ASCII));
+  EXPECT_FALSE(asked(config, transliteration::FULL_KATAKANA));
+  config.set_custom_roman_table("a\tい\n");
+  EXPECT_FALSE(asked(config, transliteration::HIRAGANA));
+  config = *config_;
+  config.set_roman_table_preset_id("azik");
+  EXPECT_FALSE(asked(config, transliteration::HIRAGANA));
+  config = *config_;
+  config.set_preedit_method(config::Config::KANA);
+  EXPECT_FALSE(asked(config, transliteration::HIRAGANA));
+}
+
+TEST_F(EngineConverterTest, RetrySegmentsLeaveOutAWordCutShort) {
+  for (const std::string& particle : {std::string(), std::string("が")}) {
+    auto mock_converter = std::make_shared<MockConverter>();
+    EngineConverter converter(mock_converter, request_, config_);
+    Segments segments;
+    AddSegmentWithSingleCandidate(&segments, "つづく" + particle,
+                                  "続く" + particle);
+    AddSegmentWithSingleCandidate(&segments, "かわる" + particle,
+                                  "変わる" + particle);
+    for (const auto& [i, key, value] : {std::tuple{0, "つづく", "続"},
+                                        {0, "つづく", "都築"},
+                                        {1, "かわる", "変る"}}) {
+      converter::Candidate* const candidate =
+          segments.mutable_conversion_segment(i)->add_candidate();
+      candidate->content_key = key;
+      candidate->content_value = value;
+      candidate->key = key + particle;
+      candidate->value = value + particle;
+    }
+    EXPECT_CALL(*mock_converter, StartConversion(_, _))
+        .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+    composer_->Reset();
+    composer_->InsertCharacterPreedit("つづく" + particle + "かわる" +
+                                      particle);
+    ASSERT_TRUE(converter.Convert(*composer_, Context::default_instance()));
+    const std::vector<RetrySegment> shown = converter.GetRetrySegments();
+    ASSERT_EQ(shown.size(), 2);
+    ASSERT_EQ(shown[0].alternatives.size(), 2);
+    EXPECT_EQ(shown[0].alternatives[1].value, "都築" + particle);
+    ASSERT_EQ(shown[1].alternatives.size(), 2);
+    EXPECT_EQ(shown[1].alternatives[1].value, "変る" + particle);
+  }
+}
+
+// The particle does not go into the word, but it can come out of it.
+TEST_F(EngineConverterTest, RetrySegmentsKeepTheParticle) {
+  struct Word {
+    const char* content_key;
+    const char* content_value;
+    const char* value;
+  };
+  const Word today{"きょう", "今日", "今日は"};
+  const Word sect{"きょうは", "教派", "教派"};
+  const Word capital{"きょう", "京", "京は"};
+  const Word whole{"きょうは", "強は", "強は"};
+  for (const auto& [words, expected] :
+       {std::pair{std::vector{today, sect, capital, whole},
+                  std::vector<std::string>{"今日は", "京は", "強は"}},
+        {std::vector{sect, today}, {"教派", "今日は"}},
+        {std::vector{whole, sect, today}, {"強は", "教派", "今日は"}}}) {
+    SCOPED_TRACE(words[0].value);
+    auto mock_converter = std::make_shared<MockConverter>();
+    EngineConverter converter(mock_converter, request_, config_);
+    Segments segments;
+    Segment* const segment = segments.add_segment();
+    segment->set_key("きょうは");
+    for (const Word& word : words) {
+      converter::Candidate* const candidate = segment->add_candidate();
+      candidate->key = "きょうは";
+      candidate->value = word.value;
+      candidate->content_key = word.content_key;
+      candidate->content_value = word.content_value;
+    }
+    EXPECT_CALL(*mock_converter, StartConversion(_, _))
+        .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+    composer_->Reset();
+    composer_->InsertCharacterPreedit("きょうは");
+    ASSERT_TRUE(converter.Convert(*composer_, Context::default_instance()));
+    const std::vector<RetrySegment> shown = converter.GetRetrySegments();
+    ASSERT_EQ(shown.size(), 1);
+    std::vector<std::string> values;
+    for (const RetryAlternative& word : shown[0].alternatives) {
+      values.push_back(word.value);
+    }
+    EXPECT_EQ(values, expected);
+  }
+}
+
+TEST_F(EngineConverterTest, RetrySegmentsTellTheUsersOwnWords) {
+  auto mock_converter = std::make_shared<MockConverter>();
+  EngineConverter converter(mock_converter, request_, config_);
+  Segments segments;
+  AddSegmentWithSingleCandidate(&segments, "ふいんき", "雰囲気");
+  Segment* const segment = segments.mutable_conversion_segment(0);
+  segment->mutable_candidate(0)->corrected_reading = "ふんいき";
+  for (const uint32_t attributes :
+       {0u, static_cast<uint32_t>(converter::Attribute::USER_DICTIONARY),
+        static_cast<uint32_t>(
+            converter::Attribute::USER_SEGMENT_HISTORY_REWRITER)}) {
+    converter::Candidate* const candidate = segment->add_candidate();
+    candidate->key = candidate->content_key = "ふんいき";
+    candidate->value = candidate->content_value =
+        absl::StrCat("語", attributes);
+    candidate->attributes = attributes;
+  }
+  EXPECT_CALL(*mock_converter, StartConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+  composer_->Reset();
+  composer_->InsertCharacterPreedit("ふいんき");
+  ASSERT_TRUE(converter.Convert(*composer_, Context::default_instance()));
+  const std::vector<RetrySegment> shown = converter.GetRetrySegments();
+  ASSERT_EQ(shown.size(), 1);
+  // What Zenz reads: the corrected reading, as its check does.
+  EXPECT_EQ(shown[0].reading, "ふんいき");
+  ASSERT_EQ(shown[0].alternatives.size(), 4);
+  EXPECT_FALSE(shown[0].alternatives[1].own);
+  EXPECT_TRUE(shown[0].alternatives[2].own);
+  EXPECT_TRUE(shown[0].alternatives[3].own);
 }
 
 }  // namespace engine

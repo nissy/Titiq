@@ -1,7 +1,8 @@
 # Copyright 2026 Titiq contributors.
 # SPDX-License-Identifier: BSD-3-Clause
-"""Check who owns undoable learning (#330, #340) and who may ask for a
-conversion without the context of the field (#483)."""
+"""Check who owns undoable learning (#330, #340), who may ask for a
+conversion without the context of the field (#483) and what a round of the
+retry key brings back (#541)."""
 
 from collections import Counter
 from pathlib import Path
@@ -223,6 +224,45 @@ def request_violations(path, stream):
             yield 1, f"expected {left} more: {use}"
 
 
+# #541. A round of the retry key ends in the state it started from. Each
+# member of Session is brought back or left alone on purpose, in one list.
+HEADER = Path("src/session/session.h")
+RETRY_LISTS = ("kRetryRestored", "kRetryRestoredInPart", "kRetryLeftAlone")
+
+
+def retry_violations(stream):
+    words = [token for token, _ in stream]
+    start = next((i for i in range(len(words)) if words[i:i+3] == ["class", "Session", "{"]), None)
+    if start is None:
+        yield 1, "class Session not found"
+        return
+    members, listed = {}, Counter()
+    nesting, parens, owner, value = 0, 0, None, False
+    for i in range(start + 2, len(stream)):
+        token, line = stream[i]
+        if nesting == 1 and token in RETRY_LISTS and words[i+1] == "{":
+            owner = token
+        if owner and words[i-3:i] == ["&", "Session", "::"]:
+            listed[token] += 1
+        parens += int(token == "(") - int(token == ")")
+        # Whatever stands around the name (an array, an annotation, another
+        # name after a comma), but not in the value given to it.
+        if nesting == 1 and not parens:
+            value = token == "=" or value and token not in (";", ",")
+            if not value and re.fullmatch(r"[A-Za-z]\w*_", token):
+                members[token] = line
+        nesting += int(token == "{") - int(token == "}")
+        if owner and token == "}":
+            owner = None
+        if not nesting:
+            break
+    for name, line in members.items():
+        if listed[name] != 1:
+            yield line, f"{name}: name it once in {', '.join(RETRY_LISTS)}"
+    if not members:
+        yield 1, "no member of Session found"
+
+
 def product_files():
     names = subprocess.run(
         ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--",
@@ -239,6 +279,7 @@ def product_files():
 
 if __name__ == "__main__":
     errors = [(SOURCE, *error) for error in violations(list(tokens(SOURCE)))]
+    errors += [(HEADER, *error) for error in retry_violations(list(tokens(HEADER)))]
     for name in product_files():
         errors += [(name, *error) for error in request_violations(name, list(tokens(name)))]
     for name, number, reason in errors:

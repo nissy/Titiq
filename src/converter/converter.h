@@ -40,6 +40,7 @@
 #include <vector>
 
 #include "absl/base/thread_annotations.h"
+#include "absl/functional/function_ref.h"
 #include "absl/log/check.h"
 #include "absl/strings/string_view.h"
 #include "absl/synchronization/mutex.h"
@@ -48,6 +49,7 @@
 #include "converter/converter_interface.h"
 #include "converter/history_reconstructor.h"
 #include "converter/immutable_converter_interface.h"
+#include "converter/reading_search.h"
 #include "converter/reverse_converter.h"
 #include "converter/segments.h"
 #include "dictionary/dictionary_interface.h"
@@ -215,11 +217,21 @@ class Converter final : public ConverterInterface {
     return *modules_;
   }
 
+  std::unique_ptr<converter::ReadingSearch> SearchReadings(
+      const ConversionRequest& request, const Segments& shown,
+      const std::vector<bool>& locked) const override;
+  std::vector<converter::ParticleChange> FindParticleChanges(
+      const ConversionRequest& request, const Segments& shown,
+      const std::vector<bool>& locked,
+      absl::FunctionRef<bool()> goes_on) const override;
+
   void LookupUserDictionaryPrefixEntries(
       absl::string_view key,
       std::vector<UserDictionaryLookupResult>* results) const override;
 
  private:
+  converter::SearchLimits LimitsOfSearch(const ConversionRequest& request,
+                                         const std::vector<bool>& locked) const;
   std::optional<Segments> VerifySuggestionSegments(
       const ConversionRequest& request, const Segments& committed) const;
 
