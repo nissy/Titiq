@@ -121,7 +121,7 @@ extension Core {
         case .key(.kana): .hiragana
         case .key(.eisu): phase.mark == nil ? .direct : .halfASCII
         case .mode(let value): switched(to: value)
-        case .key, .modifier, .submit, .reedit, .click, .cursor, .registerWord, .toolResult: nil
+        case .key, .native, .modifier, .submit, .reedit, .click, .cursor, .registerWord, .toolResult: nil
         }
     }
 

@@ -179,19 +179,76 @@ extension CombinedCommitTests {
         }
     }
 
-    // Known limitation (#435): where the field cannot say that the underline
-    // is still there, nothing tells the refusal from a success. One key is
-    // stopped, and the next one replaces the word the application kept.
-    @Test(arguments: [false, true], [Field.office, .ordinary])
-    func anUnreadableRefusalStopsOneKey(live: Bool, field: Field) throws {
+    private func refused(_ field: Field, live: Bool) throws -> CoreRig {
         let rig = try converted(.typing, in: field, live: live)
-        let doc = rig.document
         rig.nextWriteApplies = false
         try split(rig, .typing)
+        try #require(rig.document.text == "前今日は後" && rig.document.mark == 1..<4)
+        try #require(rig.document.selection == 4..<4 && !rig.log.contains(.mark))
+        rig.clearLog()
+        return rig
+    }
+
+    @Test(arguments: [false, true], [Field.office, .ordinary])
+    func anUnreadableRefusalWaitsForCancellation(live: Bool, field: Field) throws {
+        let rig = try refused(field, live: live)
+        let doc = rig.document
         rig.markQueryRaises = { true }
         #expect(try rig.press(.enter) == .consumed && doc.text == "前今日は後")
+        #expect(try rig.press(.enter) == .consumed)
+        #expect(try rig.press(.delete) == .consumed)
+        #expect(try rig.press(.text("う"), character: "u") == .consumed)
+        #expect(doc.text == "前今日は後" && doc.mark == 1..<4 && rig.writes.isEmpty)
+        #expect(try rig.press(.escape) == .consumed)
+        #expect(doc.text == "前今日は後" && rig.writes.isEmpty)
+        #expect(!rig.core.hasRemainder && rig.core.phase.mark == nil)
+    }
+
+    @Test(arguments: [Field.office, .ordinary])
+    func aContradictoryFirstReportCannotAuthorizeALaterCommit(field: Field) throws {
+        let rig = try converted(.typing, in: field, live: true)
+        let doc = rig.document
+        rig.nextWriteApplies = false
+        let changed = try #require(DocumentRange(location: 1, length: 2))
+        rig.afterWrite = { $0.document.reportedMark = .value(changed) }
+        try split(rig, .typing)
+        try #require(doc.mark == 1..<4 && doc.text == "前今日は後" && !rig.log.contains(.mark))
+        doc.reportedMark = nil
+        rig.clearLog()
+        #expect(try rig.press(.enter) == .consumed)
+        #expect(try rig.press(.enter) == .consumed)
+        #expect(rig.writes.isEmpty && doc.text == "前今日は後" && doc.mark == 1..<4)
+    }
+
+    enum RefusalChange: CaseIterable { case secondRead, refusedAgain, protected, moved, clicked }
+
+    @Test(arguments: [false, true], RefusalChange.allCases)
+    func matchingOnceDoesNotReleaseARefusedWord(live: Bool, change: RefusalChange) throws {
+        let rig = try refused(.ordinary, live: live)
+        let doc = rig.document
+        let reads = doc.selectedRangeReads
+        if change == .protected { doc.secure = true }
+        if change == .moved { doc.selection = 4..<5 }
+        if change == .clicked { try rig.notify(.click(rig.owner)) }
+        #expect(try rig.press(.enter) == .consumed)
+        if change == .protected {
+            #expect(doc.selectedRangeReads == reads && doc.protectedReads == 0)
+            doc.secure = false
+        }
+        doc.selection = 4..<4
+        if change == .secondRead { rig.duringSend = { $0.markQueryRaises = { true } } }
+        if change == .refusedAgain { rig.nextWriteApplies = false }
+        #expect(try rig.press(.enter) == .consumed)
+        if change == .secondRead { try #require(rig.markQueryRaises != nil) }
+        let attempts = change == .refusedAgain ? 1 : 0
+        #expect(rig.writes.count == attempts && doc.mark == 1..<4)
+        #expect(try rig.press(.enter) == .consumed)
+        #expect(doc.text == "前今日は後" && doc.mark == 1..<4 && rig.writes.count == attempts)
+        #expect(rig.log.filter { $0 == .reset }.count <= 1)
+        rig.markQueryRaises = nil
+        doc.mark = nil
         #expect(try rig.press(.enter) == .passThrough)
-        #expect(doc.text == "前\n後")
+        #expect(doc.text == "前今日は\n後" && doc.mark == nil)
     }
 }
 

@@ -36,7 +36,8 @@ struct HeldKeyTests: CombinedCommitFixture {
     // Fields in which Ctrl+N keeps the committed part in the mark.
     nonisolated static let fields: [Field] = [.office, .secure, .evernote, .webkit]
 
-    private func emptyKey(_ code: Int, _ rig: CoreRig, flags: NSEvent.ModifierFlags = []) throws -> Disposition? {
+    private func fieldKey(_ code: Int, _ rig: CoreRig, flags: NSEvent.ModifierFlags = [],
+                          text: String = "", sent: UInt64? = nil) throws -> Disposition? {
         final class Sink: NSObject, TitiqRendererSink {
             func receiveCandidate(_ action: TitiqCandidateAction, client: Any) {}
             func receiveToolResult(_ reply: TitiqKeyReply, client: Any) {}
@@ -45,12 +46,12 @@ struct HeldKeyTests: CombinedCommitFixture {
         let link = MozcLink(sink: sink)
         let event = NSEvent.keyEvent(
             with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0, context: nil,
-            characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: UInt16(code))
+            characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: UInt16(code))
         let down = try #require(event)
         return try rig.scripted([]) {
-            rig.executor.press(rig.owner, rig.client(rig.document), literal: down.characters,
-                               unmappedRisk: KeyKind.unmappedRisk(down)) {
-                (link.classify(link.map(down, mode: .hiragana)) ?? .unmapped, nil)
+            rig.executor.press(rig.owner, rig.client(rig.document), time: sent, literal: down.characters,
+                               physical: KeyKind.physical(down)) {
+                (link.classify(link.map(down, mode: rig.core.mode)) ?? .unmapped, nil)
             }
         }
     }
@@ -61,10 +62,10 @@ struct HeldKeyTests: CombinedCommitFixture {
         defer { rig.converter.replyIfKeySent = nil }
         let answer: Disposition?
         switch press {
-        case .bareSpace: answer = try emptyKey(kVK_Space, rig)
-        case .bareReturn: answer = try emptyKey(kVK_Return, rig)
-        case .bareDelete: answer = try emptyKey(kVK_Delete, rig)
-        case .bareForwardDelete: answer = try emptyKey(kVK_ForwardDelete, rig)
+        case .bareSpace: answer = try fieldKey(kVK_Space, rig)
+        case .bareReturn: answer = try fieldKey(kVK_Return, rig)
+        case .bareDelete: answer = try fieldKey(kVK_Delete, rig)
+        case .bareForwardDelete: answer = try fieldKey(kVK_ForwardDelete, rig)
         default:
             answer = try rig.drive(.key(rig.owner, press.fieldKey), reply: nil, then: nil, literal: press.literal)
         }
@@ -202,18 +203,87 @@ extension HeldKeyTests {
     func anEmptyPhysicalKeyOnlyStopsForAHeldPrefix(live: Bool) throws {
         let ordinary = try CoreRig(live: live)
         for code in [kVK_Space, kVK_Return, kVK_ANSI_KeypadEnter, kVK_Delete, kVK_ForwardDelete, kVK_Tab] {
-            #expect(try emptyKey(code, ordinary) == .passThrough)
+            #expect(try fieldKey(code, ordinary) == .passThrough)
         }
         #expect(ordinary.requests.isEmpty && ordinary.writes.isEmpty)
         let rig = try held(.office, live: live)
-        #expect(try emptyKey(kVK_ANSI_KeypadEnter, rig) == .consumed)
-        #expect(try emptyKey(kVK_Tab, rig) == .consumed)
-        #expect(try emptyKey(kVK_Delete, rig, flags: .command) == .passThrough)
-        #expect(try emptyKey(kVK_Return, rig, flags: .control) == .passThrough)
-        #expect(try emptyKey(kVK_LeftArrow, rig) == .passThrough)
+        #expect(try fieldKey(kVK_ANSI_KeypadEnter, rig) == .consumed)
+        #expect(try fieldKey(kVK_Tab, rig) == .consumed)
+        #expect(try fieldKey(kVK_Delete, rig, flags: .command) == .passThrough)
+        #expect(try fieldKey(kVK_Return, rig, flags: .control) == .passThrough)
+        #expect(try fieldKey(kVK_LeftArrow, rig) == .passThrough)
         #expect(rig.document.markedText == "今日はいい天気" && rig.requests.isEmpty)
         let secure = try held(.secure, live: live)
-        #expect(try emptyKey(kVK_Tab, secure) == .passThrough)
+        #expect(try fieldKey(kVK_Tab, secure) == .passThrough)
         #expect(secure.document.markedText == "今日はいい天気" && secure.requests.isEmpty)
+    }
+}
+
+extension HeldKeyTests {
+    private func refusedWord(live: Bool = true) throws -> CoreRig {
+        let rig = try converted(.typing, in: .ordinary, live: live)
+        rig.nextWriteApplies = false
+        try split(rig, .typing)
+        try #require(rig.document.markedText == "今日は")
+        rig.document.reportedMark = .unavailable
+        rig.clearLog()
+        return rig
+    }
+
+    @Test(arguments: [false, true])
+    func keypadZeroCannotReplaceARefusedWord(live: Bool) throws {
+        let rig = try refusedWord(live: live)
+        #expect(try fieldKey(kVK_ANSI_Keypad0, rig, flags: .numericPad, text: "0") == .consumed)
+        #expect(rig.writes.isEmpty && rig.document.markedText == "今日は")
+        try #require(try fieldKey(kVK_JIS_Eisu, rig, text: "\u{10}") == .consumed)
+        try #require(rig.core.mode == .direct)
+        #expect(try fieldKey(kVK_ANSI_Keypad0, rig, flags: .numericPad, text: "0") == .consumed)
+        #expect(rig.writes.isEmpty && rig.document.markedText == "今日は")
+    }
+
+    @Test(arguments: [false, true])
+    func directLetterWaitsForTheResetBeforeDelegating(interrupted: Bool) throws {
+        let rig = try refusedWord()
+        let doc = rig.document
+        try #require(try fieldKey(kVK_JIS_Eisu, rig, text: "\u{10}") == .consumed)
+        try #require(rig.core.mode == .direct)
+        doc.mark = nil
+        doc.reportedMark = nil
+        if interrupted {
+            rig.beforeSend = { driver in
+                try driver.key(.directCommand, scriptedReply("新", live: true))
+                try #require(driver.document.markedText == "新")
+            }
+        }
+        let answer = try fieldKey(kVK_ANSI_A, rig, text: "a")
+        if answer == .passThrough { try doc.delegated(.character, character: "a") }
+        #expect(answer == (interrupted ? .consumed : .passThrough))
+        #expect(doc.text == (interrupted ? "前今日は新後" : "前今日はa後"))
+        #expect(doc.markedText == (interrupted ? "新" : nil))
+    }
+
+    @Test func directKeysCannotReplaceARefusedWord() throws {
+        let rig = try refusedWord()
+        try #require(try fieldKey(kVK_JIS_Eisu, rig, text: "\u{10}") == .consumed)
+        try #require(rig.core.mode == .direct)
+        #expect(try fieldKey(kVK_ANSI_A, rig, text: "a") == .consumed)
+        #expect(try fieldKey(kVK_Return, rig, text: "\r") == .consumed)
+        #expect(try fieldKey(kVK_Escape, rig, text: "\u{1b}") == .consumed)
+        #expect(!rig.core.hasRemainder && rig.core.phase.mark == nil)
+        #expect(rig.writes.isEmpty && rig.document.text == "前今日は後")
+        #expect(try fieldKey(kVK_ANSI_A, rig, text: "a") == .passThrough)
+    }
+
+    @Test func aLateLetterCannotReplaceAProtectedRefusedWord() throws {
+        let rig = try refusedWord()
+        let doc = rig.document
+        doc.secure = true
+        let reads = doc.selectedRangeReads
+        let sent = rig.clock
+        rig.clock += WaitPolicy.writeLimit(marked: false) + 1
+        WaitPolicy.Budget.ended(from: sent, at: rig.clock)
+        #expect(try fieldKey(kVK_ANSI_A, rig, text: "a", sent: sent) == .consumed)
+        #expect(doc.selectedRangeReads == reads && doc.protectedReads == 0)
+        #expect(rig.writes.isEmpty && doc.text == "前今日は後" && doc.mark == 1..<4)
     }
 }

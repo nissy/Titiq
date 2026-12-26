@@ -17,6 +17,7 @@ extension Core {
         // The mode keys are not counted, but they too end what a stopped key
         // left before they switch.
         // With the settings unread they switch and touch nothing.
+        guard phase.refusedMark == nil else { return nil }
         let switches = phase.stopped && frame.switchesMode && !settingsUnread
         guard active, switches || (frame.settlesMark && frame.disposition != .passThrough) else { return nil }
         switch phase {
@@ -42,7 +43,8 @@ extension Core {
     // The last key wrote the word, but the field does not show that the mark
     // ended. A key that only finishes the word did all it does.
     func leaveAttempted(_ outcome: WriteOutcome, _ frame: InputContext) -> Step? {
-        guard outcome.attempted, !frame.goesOnAfterMark, case .recovering(let mark) = phase, isLast(mark, frame)
+        guard outcome.attempted, !frame.goesOnAfterMark, case .recovering(let mark) = phase,
+              mark.refusal == nil, isLast(mark, frame)
         else { return nil }
         markLeft(mark)
         return discardSession(frame)
@@ -123,6 +125,10 @@ extension HostAdapter {
 
     private func settle(_ query: RecoveryQuery, client: AnyObject, current: () -> Bool) -> RecoveryResult {
         func valid() -> Bool { current() && protection == query.protection }
+        if query.mark.refusal != nil {
+            guard query.protection == .normal, valid() else { return .interrupted }
+            return settleWhereWritten(query, client: client, current: valid) ?? .interrupted
+        }
         let result = resolve(query, client: client, current: current)
         guard query.last, valid() else { return result }
         switch result {
@@ -150,6 +156,7 @@ extension HostAdapter {
         if EditProof.noMark(report) { return .ended(report) }
         guard query.protection == .normal, case .value(let shown) = report,
               shown.length == old.text.utf16.count else { return nil }
+        guard old.refusal == nil || report == query.initialReport else { return nil }
         if let result = finishProvenMark(query, report, client: client, current: current) { return result }
         guard let range = old.range else {
             let result = Self.finishUnplaced(report, query: query)
@@ -161,7 +168,16 @@ extension HostAdapter {
             guard shown == range else { return nil }
             return .commit(text, replacing: nil, held: nil, observed: .normal(mark: report, selection: .forbidden))
         }
+        return settleSelected(query, client: client, range: range, shown: shown, current: current)
+    }
+
+    private func settleSelected(_ query: RecoveryQuery, client: AnyObject, range: DocumentRange,
+                                shown: DocumentRange, current: () -> Bool) -> RecoveryResult? {
+        let old = query.mark
+        let text = old.original?.text ?? old.text
+        let report = ObservedRange.value(shown)
         let selection = Self.selected(client)
+        if old.refusal != nil, !current() || selection != old.expectedSelection.map(ObservedRange.value) { return nil }
         let read = Self.readMark(client, range: range, text: old.text, knownLength: old.knownLength,
                                  stable: { current() && Self.selected(client) == selection && current() })
         let named = Self.names(query, client)

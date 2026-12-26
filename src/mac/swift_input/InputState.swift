@@ -259,12 +259,16 @@ final class Core {
     }
 
     private func detachAfterInterruption(_ frame: InputContext) -> Step {
+        if let mark = phase.refusedMark {
+            takeBack(mark)
+            return discardSession(frame)
+        }
         guard let proof = UnsentRemainder(frame, in: self) else { return discardSession(frame) }
         return abandon(proof, then: .finish)
     }
 
-    func waitForMarkEnd(_ frame: InputContext) -> Step {
-        state.retireDestination()
+    func waitForMarkEnd(_ frame: InputContext, occupied: Observation? = nil) -> Step {
+        state.retireDestination(occupied: facts.resumedRemainder ? nil : occupied)
         if frame.key == .arrow { frame.disposition = .passThrough }
         return finish(frame)
     }
@@ -284,13 +288,11 @@ final class Core {
             facts.selection = nil
             return abandon(proof, then: .observeFreshKey)
         case .eisu, .kana: return abandon(proof, then: .route)
-        case .space, .return, .delete:
+        case nil, .space, .return, .delete, .other, .directCommand, .tab, .unmapped, .arrow:
             // A newer edit retiring this reset must keep its own text.
-            frame.disposition = .consumed
-            return abandon(proof, then: .delegateRemainder)
-        case nil, .other, .directCommand, .tab, .unmapped, .arrow:
-            frame.disposition = .passThrough
-            return abandon(proof, then: .finish)
+            let replaces = frame.markRisk.replaces(protected: facts.protection == .protected)
+            frame.disposition = replaces ? .consumed : .passThrough
+            return abandon(proof, then: replaces ? .delegateRemainder : .finish)
         }
     }
 
@@ -500,10 +502,11 @@ final class Core {
     }
 
     private func start(_ target: Owner, _ trigger: Trigger, _ time: UInt64,
-                       afterTyping: DeferredModeKey? = nil) -> InputContext {
+                       afterTyping: DeferredModeKey? = nil, native: KeyKind? = nil) -> InputContext {
         let token = Token(owner: target, operation: OperationID(number()), edit: phase.mark?.version)
         state.renewEvidence()
-        return InputContext(token: token, trigger: trigger, time: time, revision: revision, afterTyping: afterTyping)
+        return InputContext(token: token, trigger: trigger, time: time, revision: revision,
+                            afterTyping: afterTyping, native: native)
     }
 
     // A list a click's interruption expired is hidden now, not at the next key.
@@ -555,7 +558,7 @@ final class Core {
         let changed = arrival == .differentField
         let detach = leaveOwner(arrival == .repeated ? .again : .left)
         if changed {
-            let restored = session.change(leaving: phase.mark, to: target, live: live)
+            let restored = session.change(leaving: phase.mark ?? phase.refusedMark, to: target, live: live)
             state.leaveField()
             releasePresentation()
             // The inactive field's renderer has already been withdrawn.
@@ -683,7 +686,7 @@ private extension Core {
     // An answer goes to the stage that awaits it. The answer and the stage are
     // matched in full before any state changes (#362).
     func complete(_ token: Token, _ outcome: Outcome) -> Step {
-        if let answer = ledger.settle(token, outcome, mark: phase.mark) { return answer }
+        if let answer = ledger.settle(token, outcome, mark: phase.mark ?? phase.refusedMark) { return answer }
         guard isCurrent(token), let awaited = state.stage.completion,
               outcome.answers(awaited, started: state.stage.started) else { return .idle }
         switch (state.stage, outcome) {
@@ -790,8 +793,8 @@ extension Core {
         }
         // An older call is still running for the owner (#371).
         func blocked(_ target: Owner) -> Bool { core.ledger.blocks(target) }
-        func start(_ target: Owner, _ trigger: Trigger, _ time: UInt64) -> InputContext {
-            core.start(target, trigger, time)
+        func start(_ target: Owner, _ trigger: Trigger, _ time: UInt64, native: KeyKind? = nil) -> InputContext {
+            core.start(target, trigger, time, native: native)
         }
         func beginReplacement(byKey: Bool = false) -> Replacement { core.beginReplacement(byKey: byKey) }
         func detachUnfinishedEdit(_ context: InputContext) -> Step { core.detachUnfinishedEdit(context) }

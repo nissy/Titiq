@@ -302,7 +302,7 @@ extension Core {
             facts.resumedRemainder = false
             return nil
         }
-        if outcome == .occupied { return waitForMarkEnd(frame) }
+        if case .occupied(let seen) = outcome { return waitForMarkEnd(frame, occupied: seen) }
         if plan.immediate?.unnamed != nil { return abandonRest(frame) }
         guard case .route = next else { return deferRemainder(frame) }
         return outcome == .unproven ? holdRemainder(frame) : discardRemainder(frame)

@@ -185,8 +185,12 @@ extension KeyKind {
 }
 
 extension InputContext {
+    // A native edit carries no converter key, but its effect in the
+    // application stays the same through a reset or a nested call.
+    var markRisk: KeyKind.MarkRisk { (native ?? key)?.markRisk ?? .none }
+
     // Tab too is typed by a text view, though no conversion takes it.
-    var mayReplaceMark: Bool { key?.markRisk.replaces(protected: false) == true }
+    var mayReplaceMark: Bool { markRisk.replaces(protected: false) }
 }
 
 private extension DocumentRange {

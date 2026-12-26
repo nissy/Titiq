@@ -258,7 +258,7 @@ extension HostAdapter {
             return .normal(mark: target.report, selection: .value(target.selection))
         case .endProtected(let span):
             return Self.endProtectedMark(span, plan: plan, client: client, current: current)
-        case .finish(let expected, let held):
+        case .finish(let expected, let held, _):
             return Self.finishDestination(expected, held: held, plan: plan, client: client, current: current)
         }
     }

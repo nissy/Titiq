@@ -255,8 +255,9 @@ extension EditState {
         stage = .ready(.idle(.unknown))
     }
 
-    func retireDestination() {
-        guard case .ready(.remainder(_, let wait)) = stage else { return }
+    func retireDestination(occupied: Observation?) {
+        guard case .ready(.remainder(_, var wait)) = stage else { return }
+        if let occupied, let mark = wait.mark { wait.mark?.refusal = mark.refusal(after: occupied) }
         stage = .ready(.remainder(nil, wait))
     }
 

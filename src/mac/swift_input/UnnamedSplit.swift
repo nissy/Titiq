@@ -23,11 +23,11 @@ extension HostAdapter {
         guard current(), plan.protection == .normal, case .mark(let text, let selection) = plan.action,
               MarkedRange(location: selection.location, length: selection.length, in: text) != nil,
               let raw = Self.queryMark(client), current() else { return .rejected }
-        if TitiqSplitReport(raw) == .other { return .occupied }
+        let report = ObservedRange.reportedMark(location: raw.location, length: raw.length)
+        if TitiqSplitReport(raw) == .other { return .occupied(.normal(mark: report, selection: .unavailable)) }
         let caret = Self.selected(client)
         guard current() else { return .rejected }
         if case .value(let range) = caret, range.length > 0 { return .rejected }
-        let report = ObservedRange.reportedMark(location: raw.location, length: raw.length)
         return .observed(.normal(mark: report, selection: caret))
     }
 }

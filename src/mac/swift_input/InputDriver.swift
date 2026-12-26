@@ -111,7 +111,7 @@ public final class InputDriver: NSObject {
             #endif
             let plain = event.modifierFlags.isDisjoint(with: [.command, .control, .option])
             return executor.press(owner, sender, time: time, literal: plain ? event.characters : nil,
-                                  unmappedRisk: KeyKind.unmappedRisk(event)) {
+                                  physical: KeyKind.physical(event)) {
                 let mapped = link.map(event, mode: core.mode)
                 return (link.classify(mapped) ?? .unmapped, mapped)
             } == .consumed
@@ -240,18 +240,43 @@ extension InputDriver: OwnershipHolder {
 }
 
 extension KeyKind {
-    // Empty keyDown events can still edit a text field. Preserve just the
-    // native risk if mapping fails. Never send a synthetic key to Mozc.
+    // Native actions when the converter has no mapping. Only the empty
+    // special keys also protect a held prefix outside split refusal (#226).
+    struct Physical {
+        let kind: KeyKind
+        let emptyRisk: MarkRisk
+    }
+
     @MainActor
-    static func unmappedRisk(_ event: NSEvent) -> MarkRisk {
-        guard event.type == .keyDown, event.modifierFlags.isDisjoint(with: [.command, .control]),
-              event.characters?.isEmpty != false else { return .none }
+    static func physical(_ event: NSEvent) -> Physical? {
+        guard event.type == .keyDown, event.modifierFlags.isDisjoint(with: [.command, .control]) else { return nil }
+        let kind: KeyKind
         switch Int(event.keyCode) {
-        case kVK_Space: return KeyKind.space.markRisk
-        case kVK_Return, kVK_ANSI_KeypadEnter: return KeyKind.return.markRisk
-        case kVK_Delete, kVK_ForwardDelete: return KeyKind.delete.markRisk
-        case kVK_Tab: return KeyKind.tab.markRisk
-        default: return .none
+        case kVK_Space: kind = .space
+        case kVK_Return, kVK_ANSI_KeypadEnter: kind = .return
+        case kVK_Delete, kVK_ForwardDelete: kind = .delete
+        case kVK_Tab: kind = .tab
+        case kVK_Escape: kind = .escape
+        default:
+            guard isPrintable(event) else { return nil }
+            return Physical(kind: .character, emptyRisk: .none)
+        }
+        return Physical(kind: kind, emptyRisk: event.characters?.isEmpty == false ? .none : kind.markRisk)
+    }
+
+    @MainActor
+    private static func isPrintable(_ event: NSEvent) -> Bool {
+        if let text = event.characters, !text.isEmpty {
+            return text.unicodeScalars.contains { !CharacterSet.controlCharacters.contains($0)
+                && !(0xF700...0xF8FF).contains($0.value) }
+        }
+        // Carbon's contiguous ANSI/ISO typing block, except Return and Tab.
+        return switch Int(event.keyCode) {
+        case kVK_ANSI_A...kVK_ANSI_Grave, kVK_JIS_Yen, kVK_JIS_Underscore, kVK_JIS_KeypadComma,
+             kVK_ANSI_Keypad0...kVK_ANSI_Keypad7, kVK_ANSI_Keypad8, kVK_ANSI_Keypad9,
+             kVK_ANSI_KeypadDecimal, kVK_ANSI_KeypadMultiply, kVK_ANSI_KeypadPlus,
+             kVK_ANSI_KeypadDivide, kVK_ANSI_KeypadMinus, kVK_ANSI_KeypadEquals: true
+        default: false
         }
     }
 }

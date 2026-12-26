@@ -39,13 +39,16 @@ final class InputContext {
     var revision: UInt32
     var disposition: Disposition?
     var following: FollowingInput?
+    let native: KeyKind?
     var key: KeyKind? {
         if case .key(let key) = trigger { return key }
         if case .modifier(let key) = trigger { return key }
         return nil
     }
 
-    init(token: Token, trigger: Trigger, time: UInt64, revision: UInt32, afterTyping: DeferredModeKey? = nil) {
+    init(token: Token, trigger: Trigger, time: UInt64, revision: UInt32, afterTyping: DeferredModeKey? = nil,
+         native: KeyKind? = nil) {
+        self.native = native
         self.afterTyping = afterTyping
         self.token = token
         self.trigger = trigger

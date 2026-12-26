@@ -83,7 +83,9 @@ extension Core {
         }
         facts.selection = nil
         switch report(observation, frame, then: next) {
-        case .mark(let mark): return observedMark(mark, frame, then: next)
+        case .mark(let mark):
+            if let refused = phase.refusedMark { return observeRefusal(refused, mark, frame) }
+            return observedMark(mark, frame, then: next)
         case .step(let step): return step
         }
     }
@@ -100,9 +102,7 @@ extension Core {
 
         // No text is queued. The converter still owns the first reading.
         // Bind the next request and its write to the same empty caret.
-        if let caret = facts.initialCaret {
-            return continueInitial(caret, reported, frame, next)
-        }
+        if let caret = facts.initialCaret { return continueInitial(caret, reported, frame, next) }
         if case .retryCharacter = next { return send(.key, frame) }
         if case .observeFreshKey = next {
             return EditProof.noMark(reported) ? route(frame) : delegate(frame)
@@ -303,8 +303,8 @@ extension Core {
         return finishInterruptedMark(mark, frame, report: facts.report ?? .unavailable)
     }
 
-    private func finishInterruptedMark(_ mark: Mark, _ frame: InputContext, report: ObservedRange = .unavailable,
-                                       then next: FollowUp = .finish) -> Step {
+    func finishInterruptedMark(_ mark: Mark, _ frame: InputContext, report: ObservedRange = .unavailable,
+                               then next: FollowUp = .finish) -> Step {
         let query = RecoveryQuery(mark: mark, protection: facts.protection, selection: facts.selection,
                                   interrupted: !facts.restoring,
                                   typing: !settingsUnread && !facts.restoring && mode != .direct && frame.isTyping,
@@ -329,7 +329,8 @@ extension Core {
             return finishClientMark("", at: .selection(end), proof: .endProtected(span), frame)
         case .commit(let text, let replacement, let held, let observed):
             let target = replacement.map(WriteTarget.selection) ?? .implicitMark(length: old.text.utf16.count)
-            return finishClientMark(text, at: target, proof: .finish(observed, held: held), frame)
+            let proof = RecoveryWrite.finish(observed, held: held, refused: old.refusal != nil)
+            return finishClientMark(text, at: target, proof: proof, frame)
         }
     }
 
@@ -393,5 +394,5 @@ extension Core {
 
 extension InputContext {
     var isTyping: Bool { key == .character || key == .shiftCharacter }
-    var isReplacing: Bool { key?.markRisk.replaces(protected: true) == true }
+    var isReplacing: Bool { markRisk.replaces(protected: true) }
 }

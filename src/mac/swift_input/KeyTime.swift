@@ -7,19 +7,22 @@ extension Executor {
     // is asked for them first, and the key is mapped again with what it says:
     // Kana input and the Yen key hold from the first press (#478).
     func press(_ owner: Owner, _ sender: AnyObject, time: UInt64? = nil, literal: String? = nil,
-               unmappedRisk: KeyKind.MarkRisk = .none,
+               physical: KeyKind.Physical? = nil,
                _ map: () -> (kind: KeyKind, key: Host.Key?)) -> Disposition? {
         let outermost = budget == nil
         var mapped = map()
         // Decide before testing a late key or queueing it behind another
         // write. An unmapped event stays unmapped on every other path.
         let unmapped = mapped.kind == .unmapped
-        let risk = unmapped ? unmappedRisk : mapped.kind.markRisk
+        let risk = unmapped ? (physical?.emptyRisk ?? .none) : mapped.kind.markRisk
         if core.keepsHeldKey(owner, risk: risk, unmapped: unmapped) { return .consumed }
         let age = age(of: time), came = host.now()
         defer { recordAnswer(outermost: outermost, age: age, arrived: came) }
         return within(.input(owner, .key(mapped.kind)), age: age) {
             if readSettings(for: mapped.kind, owner, sender) { mapped = map() }
+            if let native = nativeEdit(owner, mapped.kind, physical, age: age) {
+                return perform(.input(owner, .native(native)), sender, key: nil, time: time, literal: nil)
+            }
             switch typed(mapped.kind, literal, age: age, sender) {
             case .withoutMark:
                 // Letters not shown yet stay, for the timer.
@@ -35,10 +38,28 @@ extension Executor {
             case .unclear: guard core.doubtMark() else { return .consumed }
             case nil: break
             }
-            let answer = perform(.input(owner, .key(mapped.kind)), sender, key: mapped.key, time: time,
-                                 literal: literal)
-            if answer == .consumed, client === sender, host.holds(sender) { host.setLayout(client: sender) }
-            return answer
+            return dispatchKey(mapped, owner, sender, time, literal)
+        }
+    }
+
+    private func dispatchKey(_ mapped: (kind: KeyKind, key: Host.Key?), _ owner: Owner, _ sender: AnyObject,
+                             _ time: UInt64?, _ literal: String?) -> Disposition? {
+        let answer = perform(.input(owner, .key(mapped.kind)), sender, key: mapped.key, time: time, literal: literal)
+        if answer == .consumed, client === sender, host.holds(sender) { host.setLayout(client: sender) }
+        return answer
+    }
+
+    // While the split's word may still stand, even an overdue letter
+    // belongs only to the application. Never replay it through conversion.
+    private func nativeEdit(_ owner: Owner, _ key: KeyKind, _ physical: KeyKind.Physical?, age: UInt64) -> KeyKind? {
+        guard core.active, core.owner == owner, core.phase.refusedMark != nil else { return nil }
+        switch key {
+        // Conversion may know the key without naming its native effect
+        // (keypad digits, for example). Never interpret a mode or navigation key.
+        case .other, .unmapped, .directCommand: return physical?.kind
+        case .character, .shiftCharacter, .backslash, .space:
+            return age > WaitPolicy.writeLimit(marked: false) ? key : nil
+        case .return, .delete, .tab, .escape, .kana, .eisu, .arrow: return nil
         }
     }
 
