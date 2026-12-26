@@ -49,6 +49,13 @@ constexpr float kCostPerNat = 500.0f;
 constexpr float kClearlyBetter = 3.0f;
 constexpr float kAsGood = 1.0f;
 constexpr float kWordFloor = -1.0f;
+// A correction comes first only this much above, a particle when clearly
+// better: where what is meant is not found, the text typed is so odd that a
+// wrong word is better, too.
+constexpr float kFirstCorrection = 10.0f;
+// A word alone needs this much more for a key left out or one too many: the
+// wrong key is the likelier slip.
+constexpr float kWordLengthCost = 1.0f;
 constexpr size_t kMaxReadingsShown = 3;
 constexpr size_t kMaxReadingsOfAKind = 2;
 // Without Zenz, a reading must be this much more likely by the dictionary.
@@ -474,13 +481,18 @@ std::vector<PlacedReading> PlaceReadings(
     known &= reading.score.has_value() &&
              (!proposal.has_letters || reading.typed_score.has_value());
   }
+  const auto score = [&](const size_t i) {
+    const ReadingProposal& proposal = *readings[i].proposal;
+    const bool costs =
+        proposal.one_word && !proposal.has_letters && proposal.changes_length;
+    return *readings[i].score - (costs ? kWordLengthCost : 0);
+  };
   std::vector<size_t> order;
   for (size_t i = 0; i < readings.size(); ++i) {
     if (readings[i].score) order.push_back(i);
   }
-  std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
-    return *readings[a].score > *readings[b].score;
-  });
+  std::stable_sort(order.begin(), order.end(),
+                   [&](size_t a, size_t b) { return score(a) > score(b); });
 
   std::vector<PlacedReading> placed;
   size_t corrections = 0;
@@ -493,7 +505,7 @@ std::vector<PlacedReading> PlaceReadings(
     if (placed.size() == kMaxReadingsShown || of_kind == kMaxReadingsOfAKind) {
       continue;
     }
-    const float gain = *readings[i].score - reference;
+    const float gain = score(i) - reference;
     if (proposal.has_letters &&
         !(readings[i].typed_score &&
           *readings[i].score - *readings[i].typed_score >= kClearlyBetter)) {
@@ -505,11 +517,15 @@ std::vector<PlacedReading> PlaceReadings(
       if (gain < kWordFloor) continue;
     } else if (gain >= kClearlyBetter) {
       reading.clear = true;
-      const bool may_be_first =
-          particle            ? first.particles && particles_known
-          : proposal.one_word ? first.word_with_letters && corrections_known
-                              : first.corrections && corrections_known;
-      if (may_be_first) reading.place = Place::kFirst;
+      const bool may_be_first = particle               ? first.particles
+                                : proposal.one_word    ? first.word_with_letters
+                                : proposal.has_letters ? first.letters
+                                                       : first.kana;
+      if (may_be_first &&
+          (particle ? particles_known
+                    : corrections_known && gain >= kFirstCorrection)) {
+        reading.place = Place::kFirst;
+      }
     } else if (gain >= kAsGood && !as_good_placed) {
       as_good_placed = true;
       reading.place = Place::kAfterSecond;

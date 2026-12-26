@@ -87,6 +87,8 @@ struct ReadingProposal {
   // typed instead, which can be what is meant (mac).
   bool has_letters = false;
   std::string typed_text;
+  // A key was left out or is one too many.
+  bool changes_length = false;
   // No other word around it tells whether it is meant.
   bool one_word = false;
   // Language cost above that of the reading typed.
@@ -112,7 +114,9 @@ struct ScoredReading {
 // The kinds shown before every text of the reading typed. Each is off until
 // new examples have shown that it is right to.
 struct ReadingsFirst {
-  bool corrections = false;
+  // Readings with letters left in them, and of kana alone.
+  bool letters = false;
+  bool kana = false;
   bool particles = false;
   // One word with letters left in it.
   bool word_with_letters = false;

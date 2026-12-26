@@ -443,11 +443,12 @@ struct Reading {
   bool letters = false;
   std::optional<float> typed;
   bool one_word = false;
+  bool changes_length = false;
 };
 
 // Each as its name and place: 1, 2 or 3, clear ones with a mark.
 std::string Place(const std::vector<Reading>& readings,
-                  ReadingsFirst first = {true, true, true}) {
+                  ReadingsFirst first = {true, true, true, true}) {
   std::vector<ReadingProposal> proposals;
   for (const Reading& reading : readings) {
     ReadingProposal proposal;
@@ -455,6 +456,7 @@ std::string Place(const std::vector<Reading>& readings,
     proposal.change.particle = reading.particle;
     proposal.has_letters = reading.letters;
     proposal.one_word = reading.one_word;
+    proposal.changes_length = reading.changes_length;
     proposals.push_back(proposal);
   }
   std::vector<ScoredReading> scored;
@@ -472,9 +474,13 @@ std::string Place(const std::vector<Reading>& readings,
 }
 
 TEST(RetryReadingsTest, PlacesByTheScore) {
-  // +3 comes first, one of +1 after the second, the rest not at all.
-  EXPECT_EQ(Place({{"a", -18.5f}, {"b", -17}, {"c", -18}, {"d", -19.5f}}),
+  // +10 comes first, +3 after the best, one of +1 after the second, the rest
+  // not at all.
+  EXPECT_EQ(Place({{"a", -18.5f}, {"b", -10}, {"c", -18}, {"d", -19.5f}}),
             "b1! c3 ");
+  EXPECT_EQ(Place({{"a", -10.1f}, {"b", -17}}), "a2! b2! ");
+  // A particle comes first from +3 on.
+  EXPECT_EQ(Place({{"p", -17, true}, {"q", -17.1f, true}}), "p1! q3 ");
   EXPECT_EQ(Place({{"a", -17.1f}}), "a3 ");
   EXPECT_EQ(Place({{"a", -19}, {"p", -19.1f, true}}), "a3 ");
   // Two of a kind and three in all.
@@ -486,9 +492,12 @@ TEST(RetryReadingsTest, PlacesByTheScore) {
   const std::vector<Reading> kinds = {
       {"a", -1}, {"p", -2, true}, {"w", -3, false, true, -9, true}};
   EXPECT_EQ(Place(kinds, {}), "a2! p2! w2! ");
-  EXPECT_EQ(Place(kinds, {.corrections = true}), "a1! p2! w2! ");
+  EXPECT_EQ(Place(kinds, {.kana = true}), "a1! p2! w2! ");
   EXPECT_EQ(Place(kinds, {.particles = true}), "a2! p1! w2! ");
   EXPECT_EQ(Place(kinds, {.word_with_letters = true}), "a2! p2! w1! ");
+  const std::vector<Reading> letters = {{"l", -1, false, true, -9}};
+  EXPECT_EQ(Place(letters, {.letters = true}), "l1! ");
+  EXPECT_EQ(Place(letters, {.kana = true, .word_with_letters = true}), "l2! ");
 }
 
 TEST(RetryReadingsTest, AWordAloneIsNeverFirst) {
@@ -497,20 +506,28 @@ TEST(RetryReadingsTest, AWordAloneIsNeverFirst) {
                    {"c", -21, false, false, {}, true}}),
             "a2 b2 ");
   EXPECT_EQ(Place({{"a", -21.1f, false, false, {}, true}}), "");
+  // One more for another number of keys, of a word alone.
+  EXPECT_EQ(Place({{"a", -18.8f, false, false, {}, true, true},
+                   {"b", -20.1f, false, false, {}, true, true},
+                   {"c", -19.6f, false, false, {}, true}}),
+            "c2 a2 ");
+  EXPECT_EQ(Place({{"a", -20.1f, false, false, {}, true, true}}), "");
+  EXPECT_EQ(Place({{"a", -16.9f, false, false, {}, false, true}}), "a2! ");
 }
 
 TEST(RetryReadingsTest, LettersCanBeMeant) {
   const auto word = [](float score, std::optional<float> typed, bool one) {
     return Place({{"w", score, false, true, typed, one}});
   };
-  EXPECT_EQ(word(-17, -20, true), "w1! ");
-  EXPECT_EQ(word(-17, -19.9f, true), "");  // macを
-  EXPECT_EQ(word(-17, {}, true), "");
+  EXPECT_EQ(word(-10, -13, true), "w1! ");
+  EXPECT_EQ(word(-10, -12.9f, true), "");  // macを
+  EXPECT_EQ(word(-10, {}, true), "");
+  EXPECT_EQ(word(-17, -20, true), "w2! ");
   EXPECT_EQ(word(-18, -21, true), "w2 ");  // as a word alone
   EXPECT_EQ(word(-21.5f, -30, true), "");
-  EXPECT_EQ(word(-17, -20, false), "w1! ");
+  EXPECT_EQ(word(-10, -13, false), "w1! ");
   EXPECT_EQ(word(-18, -21, false), "w3 ");
-  EXPECT_EQ(word(-17, -18, false), "");
+  EXPECT_EQ(word(-10, -11, false), "");
 }
 
 // One text not known can be the better one.

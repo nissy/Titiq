@@ -8696,6 +8696,7 @@ Session::MadeReadings Session::MakeReadings(
                       .value = std::move(found.corrected_value)},
            .has_letters = found.replaces_letters,
            .typed_text = std::move(found.typed_value),
+           .changes_length = found.changes_length,
            .one_word = IsOneWordCorrection(found.replaces_letters, shown_words,
                                            found.conversion_segments),
            .cost = found.cost});

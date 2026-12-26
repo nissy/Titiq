@@ -366,8 +366,12 @@ std::vector<ReadingEdit> EditReadings(
   std::vector<ReadingEdit> result;
   const auto take = [&](const size_t segment, const size_t i) {
     Found& found = by_segment[segment][i];
-    result.push_back({std::move(found.reading), Penalty(found.edit), segment,
-                      found.last_segment});
+    result.push_back({.reading = std::move(found.reading),
+                      .penalty = Penalty(found.edit),
+                      .changes_length = found.edit == Edit::kInsertion ||
+                                        found.edit == Edit::kDeletion,
+                      .segment = segment,
+                      .last_segment = found.last_segment});
   };
   std::vector<size_t> order;
   for (size_t i = 0; i < segment_keys.size(); ++i) order.push_back(i);
@@ -523,6 +527,7 @@ bool ReadingSearch::StepWhole() {
     correction.conversion_segments = probe_.conversion_segments_size();
     correction.replaces_letters =
         HasLetter(absl::string_view(key_).substr(head, diff_end - head));
+    correction.changes_length = edit.changes_length;
     correction.typed_value = keys_.AsTyped(begin, ends_[i]);
     bool stays = false;
     for (size_t j = first; j <= i; ++j) stays |= IsLocked(j);

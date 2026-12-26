@@ -29,6 +29,8 @@ struct ReadingEdit {
   std::string reading;
   // Language cost the edit must save.
   int penalty = 0;
+  // A key was left out or is one too many, not another key in its place.
+  bool changes_length = false;
   // The segments of the text shown where it differs first and last.
   size_t segment = 0;
   size_t last_segment = 0;
@@ -104,6 +106,7 @@ struct ReadingCorrection {
   // Whether letters are among what the edit replaced: the reading typed is no
   // word of any text.
   bool replaces_letters = false;
+  bool changes_length = false;
   // The segments it replaces with the letters typed (macを for まcを), where
   // letters are left in them.
   std::string typed_value;
@@ -157,7 +160,7 @@ class ReadingSearch {
   std::vector<ReadingCorrection> Take();
 
   // As many readings are looked at, and converted as a whole.
-  static constexpr size_t kMaxReadings = 128;
+  static constexpr size_t kMaxReadings = 192;
   static constexpr size_t kMaxWholeReadings = 8;
 
  private:
