@@ -61,33 +61,37 @@ struct UndoPreviewTests {
         }
     }
 
+    // A zero length and an unavailable length are different host answers.
     @Test(arguments: [false, true], [false, true])
     func undoRequiresTheApplicationToAcceptTheMark(live: Bool, refuses: Bool) throws {
-        let rig = try committed(live)
-        rig.document.reportedMark = .absent
-        rig.nextWriteApplies = !refuses
-        try rig.notify(.reedit(rig.owner), reply: undo(), then: refuses ? nil : undo())
-        #expect(rig.document.text == (refuses ? "前日本後" : "前よみ後"))
-        #expect(rig.log.contains(.undo(42)) == !refuses)
-        #expect(rig.document.mark == (refuses ? nil : 1..<3))
+        for report in [ObservedRange.absent, .unavailable] {
+            let rig = try committed(live)
+            rig.document.reportedMark = report
+            rig.nextWriteApplies = !refuses
+            try rig.notify(.reedit(rig.owner), reply: undo(), then: refuses ? nil : undo())
+            #expect(rig.document.text == (refuses ? "前日本後" : "前よみ後"))
+            #expect(rig.log.contains(.undo(42)) == !refuses)
+            #expect(rig.document.mark == (refuses ? nil : 1..<3))
+        }
     }
 
     @Test(arguments: [false, true], [false, true])
     func undoRequiresTheSameTextInsideTheMark(live: Bool, atCaret: Bool) throws {
         let rig = try committed(live)
         let doc = rig.document
-        rig.afterWrite = { _ in
-            try doc.replace("東京", at: 1..<3, cursor: 2..<2)
+        rig.afterWrite = { [unowned doc] _ in
             if atCaret { doc.reportedMark = .value(try #require(DocumentRange(location: 3, length: 2))) }
+            doc.onMarkRead = { [unowned doc] in
+                doc.onMarkRead = nil
+                do { try doc.replace("東京", at: 1..<3, cursor: 2..<2) } catch { Issue.record(error) }
+            }
         }
         try rig.notify(.reedit(rig.owner), reply: undo())
         #expect(!rig.log.contains(.undo(42)))
         #expect(doc.text == "前東京後")
         #expect(doc.mark == nil)
         doc.reportedMark = nil
-        doc.selection = 4..<4
-        try rig.key(.character, scriptedReply(commit: "う"))
-        #expect(doc.text == "前東京後う")
+        try rig.expectNextCommitAtEnd("前東京後")
     }
 
     @Test(arguments: [false, true])
@@ -99,7 +103,7 @@ struct UndoPreviewTests {
         #expect(rig.document.markedText == "よみ")
         rig.document.readable = true
         try rig.key(.return, scriptedReply(commit: "ヨミ"))
-        #expect(rig.document.text == "前ヨミ後")
+        try rig.expectNextCommitAtEnd("前ヨミ後")
     }
 
     @Test(arguments: [false, true])
@@ -120,33 +124,42 @@ struct UndoPreviewTests {
 
     @Test(arguments: [false, true], [false, true])
     func undoWithoutMarkedRangeDoesNotLeaveAnAmbiguousMark(live: Bool, refuses: Bool) throws {
-        let rig = try committed(live)
-        rig.document.reportedMark = .absent
-        rig.nextWriteApplies = !refuses
-        try rig.notify(.reedit(rig.owner), reply: undo("日本"))
-        #expect(!rig.log.contains(.undo(42)))
-        #expect(rig.document.mark == nil)
-        #expect(rig.document.text == "前日本後")
+        for report in [ObservedRange.absent, .unavailable] {
+            let rig = try committed(live)
+            rig.document.reportedMark = report
+            rig.nextWriteApplies = !refuses
+            try rig.notify(.reedit(rig.owner), reply: undo("日本"))
+            #expect(!rig.log.contains(.undo(42)))
+            #expect(rig.document.mark == nil)
+            try rig.expectNextCommitAtEnd("前日本後")
+        }
     }
 
     @Test(arguments: [false, true], [false, true])
     func undoWithoutMarkedRangeChecksTheCaretForOverlappingText(live: Bool, refuses: Bool) throws {
-        let rig = try committed(live, suffix: "語後")
-        rig.document.reportedMark = .absent
-        rig.nextWriteApplies = !refuses
-        try rig.notify(.reedit(rig.owner), reply: undo("日本語"), then: refuses ? nil : undo("日本語"))
-        #expect(rig.log.contains(.undo(42)) == !refuses)
-        #expect(rig.document.text == (refuses ? "前日本語後" : "前日本語語後"))
+        for report in [ObservedRange.absent, .unavailable] {
+            let rig = try committed(live, suffix: "語後")
+            rig.document.reportedMark = report
+            rig.nextWriteApplies = !refuses
+            try rig.notify(.reedit(rig.owner), reply: undo("日本語"), then: refuses ? nil : undo("日本語"))
+            #expect(rig.log.contains(.undo(42)) == !refuses)
+            #expect(rig.document.text == (refuses ? "前日本語後" : "前日本語語後"))
+        }
     }
 
     @Test(arguments: [false, true], [false, true])
     func undoRestoresOnlyItsOwnMarkOnFailure(live: Bool, disconnected: Bool) throws {
         let rig = try committed(live, text: "𠮷山")
+        rig.duringSend = { preparing in
+            preparing.duringSend = { confirming in
+                #expect(confirming.log.last == .undo(42))
+                #expect(confirming.document.text == "前よみ後" && confirming.document.mark == 1..<3)
+            }
+        }
         try rig.notify(.reedit(rig.owner), reply: undo(), then: scriptedReply(sent: !disconnected))
         #expect(rig.log.contains(.undo(42)))
         #expect(rig.log.contains(.reset) == disconnected)
-        #expect(rig.document.text == "前𠮷山後")
-        #expect(rig.document.mark == nil)
+        try rig.expectNextCommitAtEnd("前𠮷山後")
     }
 
     @Test(arguments: [false, true])
@@ -282,14 +295,24 @@ extension UndoPreviewTests {
 
     @Test(arguments: [false, true])
     func undoLeavesAnInsertedMarkAloneWhenEvidenceChanges(_ live: Bool) throws {
-        enum Change { case move, edit, protect }
-        for change in [Change.move, .edit, .protect] {
+        enum Change: CaseIterable { case move, edit, protect, length }
+        for change in Change.allCases {
+            var lengthReads = 0
             let rig = try committed(live, text: "い")
             let doc = rig.document
             doc.ignoresReplacement = true
-            rig.afterWrite = { _ in
+            rig.afterWrite = { [unowned doc] _ in
                 try #require(doc.text == "前いい後" && doc.mark == 2..<3)
                 switch change {
+                case .length:
+                    doc.onLengthRead = { [unowned doc] in
+                        lengthReads += 1
+                        guard lengthReads == 2 else { return }
+                        doc.onLengthRead = nil
+                        do {
+                            try doc.replace("X", cursor: 1..<1)
+                        } catch { Issue.record(error) }
+                    }
                 case .move: doc.selection = 4..<4
                 case .edit:
                     doc.mark = nil
@@ -306,7 +329,9 @@ extension UndoPreviewTests {
             #expect(!rig.log.contains(.undo(42)))
             #expect(rig.writes.count == 1)
             #expect(doc.protectedReads == 0)
-            #expect(doc.text == (change == .edit ? "前別い後" : "前いい後"))
+            if change == .length { #expect(lengthReads == 2) }
+            let expected = change == .length ? "前いX後" : (change == .edit ? "前別い後" : "前いい後")
+            #expect(doc.text == expected)
             #expect(doc.mark == 2..<3)
             #expect(doc.selection == (change == .move ? 4..<4 : 3..<3))
         }

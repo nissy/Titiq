@@ -1,0 +1,192 @@
+// Copyright 2026 Titiq contributors.
+// SPDX-License-Identifier: BSD-3-Clause
+
+import AppKit
+import Carbon
+import Testing
+import TitiqBridge
+@testable import TitiqInput
+
+// While one mark holds a committed part with the rest, no key that would
+// replace the mark reaches the application, whatever the moment (#226).
+@MainActor
+struct HeldKeyTests: CombinedCommitFixture {
+    enum Press: CaseIterable, Sendable {
+        case letter, option, space, enter, delete, bareSpace, bareReturn, bareDelete, bareForwardDelete
+
+        var fieldKey: KeyKind {
+            switch self {
+            case .letter, .option: .character
+            case .space, .bareSpace: .space
+            case .enter, .bareReturn: .return
+            case .delete, .bareDelete, .bareForwardDelete: .delete
+            }
+        }
+        var literal: String? {
+            switch self {
+            case .option: nil
+            case .letter: "a"
+            case .space: " "
+            case .enter: "\r"
+            case .delete: "\u{7f}"
+            case .bareSpace, .bareReturn, .bareDelete, .bareForwardDelete: ""
+            }
+        }
+    }
+    // Fields in which Ctrl+N keeps the committed part in the mark.
+    nonisolated static let fields: [Field] = [.office, .secure, .evernote, .webkit]
+
+    private func emptyKeyKind(_ code: Int) throws -> KeyKind {
+        final class Sink: NSObject, TitiqRendererSink {
+            func receiveCandidate(_ action: TitiqCandidateAction, client: Any) {}
+            func receiveToolResult(_ reply: TitiqKeyReply, client: Any) {}
+        }
+        let sink = Sink()
+        let link = MozcLink(sink: sink)
+        let event = NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+            characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: UInt16(code))
+        return link.classify(link.map(try #require(event), mode: .hiragana)) ?? .unmapped
+    }
+
+    // Unused by the converter, where it is asked at all.
+    private func press(_ press: Press, _ rig: CoreRig) throws -> Disposition? {
+        rig.converter.replyIfKeySent = scriptedReply(consumed: false)
+        defer { rig.converter.replyIfKeySent = nil }
+        let kind: KeyKind
+        switch press {
+        case .bareSpace: kind = try emptyKeyKind(kVK_Space)
+        case .bareReturn: kind = try emptyKeyKind(kVK_Return)
+        case .bareDelete: kind = try emptyKeyKind(kVK_Delete)
+        case .bareForwardDelete: kind = try emptyKeyKind(kVK_ForwardDelete)
+        default: kind = press.fieldKey
+        }
+        let answer = try rig.drive(.key(rig.owner, kind), reply: nil, then: nil, literal: press.literal)
+        if answer == .passThrough {
+            try rig.document.delegated(press.fieldKey, character: press.literal ?? "å")
+        }
+        return answer
+    }
+
+    private func held(_ field: Field, live: Bool) throws -> CoreRig {
+        let rig = try converted(.clause, in: field, live: live)
+        try split(rig, .clause, commits: 0)
+        try #require(rig.document.markedText == "今日はいい天気" && rig.core.phase.mark?.held == 3)
+        rig.clearLog()
+        return rig
+    }
+
+    // EscapeCancelsOnlyTheRemainingClauseWithoutSelectionAccess of the old
+    // input. The empty-character events are tested separately.
+    @Test(arguments: [false, true], fields)
+    func escapeCancelsOnlyTheRestAfterEveryUnusedKey(live: Bool, field: Field) throws {
+        let rig = try held(field, live: live)
+        let doc = rig.document
+        let reads = (doc.selectedRangeReads, doc.textReads)
+        for key in Press.allCases where key.literal != "" {
+            #expect(try press(key, rig) == .consumed, "\(key)")
+            #expect(doc.text == "前今日はいい天気後" && doc.markedText == "今日はいい天気", "\(key)")
+            #expect(rig.writes.isEmpty && rig.core.phase.mark?.held == 3, "\(key)")
+        }
+        #expect(try rig.key(.escape, scriptedReply("", live: live)) == .consumed)
+        #expect(doc.text == "前今日は後" && doc.mark == nil && doc.selection == 4..<4)
+        #expect(rig.log.filter { $0 == .commit }.count == 1)
+        if field == .office || field == .secure { #expect((doc.selectedRangeReads, doc.textReads) == reads) }
+    }
+
+    // ReentrantKeyCannotDisplaceTheHeldClauseOrItsRetry: the key comes inside
+    // the write that begins to hold the part, or one that changes the rest.
+    @Test(arguments: Press.allCases, [Field.office, .secure])
+    func aKeyInsideAWriteCannotReplaceTheHeldPart(key: Press, field: Field) throws {
+        for live in [false, true] {
+            for updating in [false, true] {
+                for before in [false, true] {
+                    try interrupt(key, field, live: live, updating: updating, before: before)
+                }
+            }
+        }
+    }
+
+    private func interrupt(_ key: Press, _ field: Field, live: Bool, updating: Bool, before: Bool) throws {
+        let note: Comment = "live \(live) updating \(updating) before \(before)"
+        let rig = updating ? try held(field, live: live) : try converted(.clause, in: field, live: live)
+        let doc = rig.document
+        let reads = (doc.selectedRangeReads, doc.textReads)
+        var inner: Disposition?
+        let nested: CoreRig.Hook = { driver in
+            let text = doc.text
+            let mark = doc.mark
+            let selection = doc.selection
+            let start = driver.log.count
+            inner = try press(key, driver)
+            let nestedActions = Array(driver.log.dropFirst(start))
+            #expect(!nestedActions.contains(.key), note)
+            #expect(!nestedActions.contains(.reset), note)
+            #expect(doc.text == text && doc.mark == mark && doc.selection == selection, note)
+        }
+        if before { rig.duringWrite = nested } else { rig.afterWrite = nested }
+        if updating {
+            try rig.key(.space, scriptedReply("いい転機", live: live))
+        } else {
+            try rig.key(.other, scriptedReply("いい天気", commit: "今日は", live: live), character: "n")
+        }
+        #expect(inner == .consumed, note)
+        #expect(!rig.log.contains(.delegate), note)
+        let shown = updating ? "今日はいい転機" : "今日はいい天気"
+        #expect(doc.text == "前" + shown + "後", note)
+        // Use the session reading left after the nested call. A scripted
+        // complete word here could hide a reset or the loss of the suffix.
+        #expect(try rig.press(.text("あ")) == .consumed, note)
+        let expected = "前" + shown + "あ後"
+        #expect(doc.text == expected && doc.selection == 9..<9, note)
+        #expect(doc.mark == 1..<9 && !rig.log.contains(.commit), note)
+        #expect(try rig.press(.enter) == .consumed, note)
+        #expect(doc.text == expected && doc.mark == nil && doc.selection == 9..<9, note)
+        #expect(rig.log.filter { $0 == .commit }.count == 1, note)
+        #expect((doc.selectedRangeReads, doc.textReads) == reads, note)
+    }
+
+    // An empty event can still replace the entire mark when delegated.
+    // Start each key from an intact mark so one loss cannot hide another.
+    @Test(arguments: [false, true], [Field.office, .secure])
+    func emptyKeyCannotRemoveTheHeldPart(live: Bool, field: Field) throws {
+        for key in Press.allCases where key.literal == "" {
+            let rig = try held(field, live: live)
+            let doc = rig.document
+            let reads = (doc.selectedRangeReads, doc.textReads)
+            let answer = try press(key, rig)
+            #expect(answer == .consumed, "key: \(key)")
+            #expect(doc.text == "前今日はいい天気後", "key: \(key)")
+            #expect(doc.markedText == "今日はいい天気", "key: \(key)")
+            #expect(rig.writes.isEmpty && rig.core.phase.mark?.held == 3, "key: \(key)")
+            #expect((doc.selectedRangeReads, doc.textReads) == reads, "key: \(key)")
+        }
+    }
+
+    // RepeatedImplicitSplitKeepsBothPrefixesAndStopsIfProtectionChanges.
+    @Test(arguments: [false, true])
+    func aSecondHeldPartIsCommittedOnceIfProtectionChanges(live: Bool) throws {
+        let field = Field.office
+        for changes in [false, true] {
+            let rig = try held(field, live: live)
+            let doc = rig.document
+            let reads = (doc.selectedRangeReads, doc.textReads)
+            if changes { rig.duringSend = { _ in doc.secure.toggle() } }
+            try rig.key(.other, scriptedReply("天気", commit: "いい", live: live), character: "n")
+            #expect(doc.text == "前今日はいい天気後")
+            if changes {
+                #expect(doc.mark == nil && doc.selection == 8..<8 && rig.log.contains(.reset))
+                #expect(rig.log.filter { $0 == .commit }.count == 1)
+                try rig.key(.character, scriptedReply("い", live: live), character: "i")
+                #expect(doc.text == "前今日はいい天気い後" && doc.markedText == "い")
+            } else {
+                #expect(doc.markedText == "今日はいい天気" && !rig.log.contains(.commit))
+                #expect(rig.core.phase.mark?.held == 5)
+                try rig.key(.return, scriptedReply(commit: "転機", live: live))
+                #expect(doc.text == "前今日はいい転機後" && doc.mark == nil)
+                #expect(rig.log.filter { $0 == .commit }.count == 1)
+            }
+            #expect((doc.selectedRangeReads, doc.textReads) == reads)
+        }
+    }
+}

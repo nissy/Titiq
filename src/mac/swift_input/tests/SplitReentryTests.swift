@@ -28,24 +28,36 @@ struct SplitReentryTests: SplitFixture {
 
     @Test(arguments: [false, true], [false, true])
     func splitCommitCannotResumeAfterAnotherControllerTakesFocus(live: Bool, duringInsert: Bool) throws {
-        let rig = try start(live)
-        let doc = rig.document
-        rig.afterWrite = { driver in
+        let world = try OwnershipTests.World(live: live)
+        let rig = world.first
+        let doc = FakeDocument()
+        let other = FakeDocument("別欄")
+        try #require(try world.activate(rig, doc))
+        try rig.key(.character, scriptedReply("この箸"))
+        rig.clearLog()
+        rig.afterWrite = { _ in
             doc.selection = 3..<4
-            if duringInsert { try driver.deactivate() }
+            if duringInsert { try #require(try world.activate(world.second, other)) }
         }
         try split(rig)
-        if !duringInsert { try rig.deactivate() }
+        if !duringInsert { try #require(try world.activate(world.second, other)) }
+        try #require(!rig.core.active && world.second.core.active)
         doc.selection = 3..<3
-        try rig.activate(doc)
+        try #require(try world.activate(rig, doc))
         try rig.key(.character, scriptedReply("い"))
+        #expect(other.text == "別欄" && other.mark == nil)
         #expect(doc.text == "前このい後")
         #expect(rig.log.filter { $0 == .reset }.count == 1)
     }
 
     @Test(arguments: [false, true], [false, true])
     func splitCommitBlocksOthersOnceItsWriteBegins(live: Bool, duringLookup: Bool) throws {
-        let rig = try start(live)
+        let rig = try CoreRig(live: live)
+        let page = samplePage(.conversion, ["この箸"], focus: 0)
+        try rig.key(.character, scriptedReply("この箸", candidates: page, live: live))
+        let old = try #require(rig.display.page)
+        let action = CandidateAction(list: old.list, kind: .select, category: .conversion, id: 0, value: "この箸")
+        rig.clearLog()
         let native: CoreRig.Hook = { driver in
             let chosen = duringLookup ? 4..<5 : 3..<4
             driver.document.selection = chosen
@@ -59,12 +71,14 @@ struct SplitReentryTests: SplitFixture {
                     nested.document.selection = chosen
                 }
                 #expect(try driver.key(.character, scriptedReply("い", live: live)) == .consumed)
+                try driver.notify(.candidate(old.token, action))
                 // The edit of that key, not the one left outside, answers now.
                 try driver.notify(.submit(driver.owner), reply: scriptedReply(commit: "い", live: live))
                 return
             }
             let answer = try driver.key(.character, character: "i")
             #expect(answer == .passThrough)
+            try driver.notify(.candidate(old.token, action))
             try driver.notify(.submit(driver.owner))
             try driver.notify(.toolResult(driver.owner, scriptedReply(commit: "箸", undoID: 2)))
             driver.document.selection = 3..<3
@@ -73,6 +87,7 @@ struct SplitReentryTests: SplitFixture {
         try rig.key(.character, scriptedReply("箸", commit: "この"))
         #expect(rig.document.text == (duringLookup ? "前この箸い" : "前このi"))
         #expect(rig.document.mark == nil)
+        #expect(!rig.log.contains(.candidate))
         // Before the write, end the old mark before submitting the new one.
         #expect(rig.log.filter { $0 == .commit }.count == (duringLookup ? 2 : 1))
         #expect(rig.log.filter { $0 == .reset }.count == 1)
@@ -278,5 +293,24 @@ extension SplitReentryTests {
         #expect(first.selection == 4..<4)
         #expect(other.text == "別う欄")
         #expect(other.mark == 1..<2)
+    }
+}
+
+extension SplitReentryTests {
+    @Test(arguments: [false, true], [false, true])
+    func aPendingKeyCannotCrossFieldsBeforeReset(live: Bool, atObservation: Bool) throws {
+        let rig = try start(live)
+        let first = rig.document
+        rig.afterWrite = { $0.document.selection = 3..<4 }
+        try split(rig)
+        let other = FakeDocument("別欄")
+        rig.clearLog()
+        let move: CoreRig.Hook = { try $0.activate(other) }
+        if atObservation { rig.duringObservation = move } else { rig.beforeSend = move }
+        #expect(try rig.key(.character, character: "i") == .consumed)
+        #expect(rig.document === other && rig.writes.isEmpty)
+        #expect(!rig.log.contains(.key) && !rig.log.contains(.delegate))
+        #expect(first.text == "前この後" && first.mark == nil && first.selection == 3..<4)
+        #expect(other.text == "別欄" && other.mark == nil)
     }
 }

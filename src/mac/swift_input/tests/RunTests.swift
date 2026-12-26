@@ -88,3 +88,77 @@ struct RunTests {
         #expect(rig.document.markedText == marked)
     }
 }
+
+// #548: the page changes its contents without a new IMK activation.
+// Chrome still reports the previous mark and caret. Use the existing
+// Chromium model for the copy without the mark, not the new page text.
+extension RunTests {
+    enum PageChange: CaseIterable { case clear, replace, prepend, focus }
+
+    private func waitingInChrome() throws -> FieldModel {
+        let field = try FieldModel(.chromium, "", at: 0, live: true)
+        let rig = field.rig
+        let poll = Reply.Callback(action: .correction, generation: 1, reading: "きょう", delayMilliseconds: 90)
+        try rig.key(.character, scriptedReply("きょう", callback: poll, live: true))
+        try #require(field.doc.markedText == "きょう")
+        rig.clock = try #require(rig.timer.reservation).due
+        rig.clearLog()
+        return field
+    }
+
+    // A DOM edit is not an IME write. The same client can also start
+    // directing edits to another input element in the same page.
+    private func changePage(_ change: PageChange, in field: FieldModel) throws -> String {
+        let doc = field.doc
+        let word = try #require(doc.markedText)
+        let mark = doc.underline
+        let caret = doc.selectedRange()
+        let text = switch change {
+        case .clear: ""
+        case .replace: "XYZ"
+        case .prepend: "XYZ" + word
+        case .focus: "別欄"
+        }
+        let update = doc.onReplaced
+        doc.onReplaced = nil
+        defer { doc.onReplaced = update }
+        try doc.replace(text, at: 0..<doc.text.utf16.count)
+        doc.reportedMark = mark
+        doc.reportedSelection = caret
+        try #require(doc.mark == nil && doc.text == text && doc.reportedLength == 0)
+        try #require(doc.underline == mark && doc.selectedRange() == caret)
+        return text
+    }
+
+    @Test(arguments: PageChange.allCases)
+    func chromeCorrectionCannotRewriteAPageChange(change: PageChange) throws {
+        let field = try waitingInChrome()
+        let expected = try changePage(change, in: field)
+        let rig = field.rig
+        rig.converter.replyIfCorrectionSent = scriptedReply("今日", live: true)
+        try rig.fireTimer()
+        #expect(rig.writes.isEmpty)
+        #expect(field.doc.text == expected)
+        #expect(field.doc.mark == nil)
+        if change == .focus {
+            #expect(try rig.press(.text("あ"), character: "a") == .consumed)
+            #expect(field.doc.text == expected + "あ")
+            #expect(field.doc.markedText == "あ")
+        }
+    }
+
+    // The timer already ran before the page changed. Let the session
+    // supply the next reading so a stale word cannot be scripted away.
+    @Test(arguments: [PageChange.clear, .prepend])
+    func chromeTypingAfterAPageChangeStartsANewWord(change: PageChange) throws {
+        let field = try waitingInChrome()
+        let rig = field.rig
+        try rig.fireTimer(scriptedReply("今日", live: true))
+        try #require(field.doc.markedText == "今日" && rig.log.contains(.correct))
+        let text = try changePage(change, in: field)
+        rig.clearLog()
+        #expect(try rig.press(.text("あ"), character: "a") == .consumed)
+        #expect(field.doc.text == text + "あ")
+        #expect(field.doc.markedText == "あ")
+    }
+}

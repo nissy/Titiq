@@ -201,6 +201,9 @@ struct SplitCommitTests: SplitFixture {
         #expect(rig.log.filter { $0 == .commit }.count == 1)
     }
 
+}
+
+extension SplitCommitTests {
     @Test(arguments: [false, true], [false, true])
     func splitNextKeyChoosesTheCurrentRecoveryRecordOnce(live: Bool, secure: Bool) throws {
         // kKeepsMark / kEndsMark. The original candidate-only mutation is
@@ -209,6 +212,7 @@ struct SplitCommitTests: SplitFixture {
             let rig = try start(live)
             try split(rig)
             let doc = rig.document
+            let page = try #require(rig.display.page)
             try #require(doc.mark == 3..<4)
             doc.secure = secure
             if ends { doc.mark = nil }
@@ -216,10 +220,15 @@ struct SplitCommitTests: SplitFixture {
             let selections = doc.selectedRangeReads
             let reads = doc.textReads
             rig.clearLog()
+            if !ends && !secure {
+                let late = CandidateAction(list: page.list, kind: .select, category: .conversion, id: 0, value: "箸")
+                rig.duringObservation = { try $0.notify(.candidate(page.token, late)) }
+            }
             try rig.key(.character, scriptedReply(ends ? "い" : "箸い"))
+            if !ends && !secure { #expect(rig.requests.count == 1) }
             #expect(rig.log.filter { $0 == .key }.count == 1)
             #expect(rig.log.contains(.reset) == ends)
-            #expect(!rig.log.contains(.commit))
+            #expect(!rig.log.contains(.commit) && rig.display.page == nil)
             #expect(doc.text == "前この箸い後")
             #expect(doc.mark == (ends ? 4..<5 : 3..<5))
             if secure {

@@ -322,3 +322,68 @@ extension ResilienceTests {
         try InterruptedTests().checkReplay(live: live, changed: true)
     }
 }
+
+extension InterruptedTests {
+    enum ReturnMark: CaseIterable { case selected, atEnd, changedAfterRedisplay }
+
+    @Test(arguments: [false, true], ReturnMark.allCases)
+    func onlyTheSameReadingContinuesAfterRedisplay(live: Bool, report: ReturnMark) throws {
+        let rig = try CoreRig(live: live)
+        let doc = rig.document
+        let page = samplePage(.conversion, ["今日"], focus: 0)
+        try rig.key(.character, scriptedReply("きょう", candidates: page, live: live))
+        try rig.deactivate()
+        if report == .selected { doc.selection = 1..<4 }
+        if report == .atEnd {
+            doc.reportedMark = .reportedMark(location: 4, length: 3)
+            doc.onReplaced = { [weak doc] _, _ in doc?.reportedMark = nil }
+        }
+        let selection = doc.selection
+        rig.clearLog()
+        try rig.activate(doc)
+        try #require(doc.text == "前きょう後" && doc.mark == 1..<4 && doc.selection == selection)
+        try #require(rig.display.page?.candidates.rows.first?.value == "今日")
+        let changed = report == .changedAfterRedisplay
+        if changed { try doc.replace("あした", cursor: 3..<3) }
+        #expect(try rig.press(.text("い"), character: "i") == .consumed)
+        #expect(doc.text == (changed ? "前あしたい後" : "前きょうい後"))
+        #expect(doc.mark == (changed ? 4..<5 : 1..<5))
+        #expect(rig.log.filter { $0 == .reset }.count == (changed ? 1 : 0))
+        #expect(rig.log.filter { $0 == .key }.count == 1)
+    }
+
+    @Test(arguments: [false, true])
+    func failedReturnClearsThePageBeforeTheNextWord(live: Bool) throws {
+        let rig = try CoreRig(live: live)
+        let page = samplePage(.conversion, ["亜"], focus: 0)
+        try rig.key(.character, scriptedReply("あ", candidates: page, live: live))
+        try #require(rig.display.page != nil)
+        rig.clearLog()
+        rig.afterWrite = { try $0.notify(.submit($0.owner)) }
+        #expect(try rig.key(.return, failed) == .consumed)
+        #expect(rig.display.page == nil && rig.document.mark == nil)
+        #expect(!rig.log.contains(.submit) && rig.log.filter { $0 == .commit }.count == 1)
+        try rig.press(.text("い"), character: "i")
+        #expect(rig.document.text == "前あい後" && rig.document.mark == 2..<3)
+    }
+
+    @Test(arguments: [false, true])
+    func fieldSwitchDuringSecondMarkCheckStopsTheUpdate(live: Bool) throws {
+        let rig = try CoreRig(live: live)
+        let first = rig.document
+        let second = FakeDocument("別欄")
+        try rig.key(.character, scriptedReply("あ", live: live))
+        rig.clearLog()
+        rig.beforeWrite = { [unowned first] driver in
+            first.onMarkRead = { [unowned first, unowned driver] in
+                first.onMarkRead = nil
+                do { try driver.activate(second) } catch { Issue.record(error) }
+            }
+        }
+        defer { first.onMarkRead = nil }
+        try rig.key(.character, scriptedReply("あい", live: live))
+        #expect(rig.document === second && rig.writes.isEmpty)
+        #expect(first.text == "前あ後" && first.mark == 1..<2)
+        #expect(second.text == "別欄" && second.mark == nil)
+    }
+}

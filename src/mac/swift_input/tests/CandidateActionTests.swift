@@ -53,16 +53,49 @@ struct CandidateActionTests {
         try switchFields(live: live, kind: kind, deactivateFirst: false)
     }
 
+    private func choices(_ kind: CandidateAction.Kind) -> CandidatePage {
+        let pin = kind == .pin || kind == .unpin
+        let row = CandidateRow(index: 0, id: 7, value: "今日",
+                               pinned: pin ? kind == .unpin : nil, pinEligible: pin ? true : nil)
+        return CandidatePage(category: kind == .submit ? .suggestion : .conversion, rows: [row],
+                             focusedIndex: kind == .submit ? nil : 0, total: 1, pageSize: 9, position: 0)
+    }
+
+    // #226, old 1146. Even a return to the very same field with the same
+    // visible rows must distinguish the previous click from the fresh one.
+    @Test(arguments: [false, true], [CandidateAction.Kind.select, .submit, .pin, .unpin])
+    func delayedClickAfterAnotherInputHeldTheField(live: Bool, kind: CandidateAction.Kind) throws {
+        let world = try OwnershipTests.World(live: live)
+        let rig = world.first
+        let first = FakeDocument()
+        let second = FakeDocument()
+        try #require(try world.activate(rig, first))
+        let page = choices(kind)
+        let old = try show(page, in: rig, live: live, action: kind)
+        try #require(try world.activate(world.second, second))
+        _ = try show(page, in: world.second, live: live, action: kind)
+        try #require(try world.activate(rig, first))
+        let shown = try #require(rig.display.page)
+        try #require(shown.candidates.rows.first?.value == old.action.value)
+        let action = CandidateAction(list: shown.list, kind: kind, category: old.action.category,
+                                     id: old.action.id, value: old.action.value)
+        rig.clearLog()
+        try checkDelayedActions(in: rig, old: old, current: (shown.token, action))
+        let text = kind == .pin || kind == .unpin ? "きょう" : "今日"
+        let reply = kind == .submit ? scriptedReply(commit: text) : scriptedReply(text)
+        try rig.notify(.candidate(shown.token, action), reply: reply)
+        #expect(rig.requests.count == 1)
+        #expect(first.text == "前" + text + "後")
+        #expect(first.markedText == (kind == .submit ? nil : text))
+        #expect(second.text == "前きょう後" && second.mark == 1..<4)
+    }
+
     private func switchFields(live: Bool, kind: CandidateAction.Kind, deactivateFirst: Bool) throws {
         let first = FakeDocument()
         let second = FakeDocument()
         let rig = try CoreRig(first, live: live)
         let pin = kind == .pin || kind == .unpin
-        let category: CandidateCategory = kind == .submit ? .suggestion : .conversion
-        let row = CandidateRow(index: 0, id: 7, value: "今日",
-                               pinned: pin ? kind == .unpin : nil, pinEligible: pin ? true : nil)
-        let page = CandidatePage(category: category, rows: [row], focusedIndex: kind == .submit ? nil : 0,
-                                 total: 1, pageSize: 9, position: 0)
+        let page = choices(kind)
         let old = try show(page, in: rig, live: live, action: kind)
         try rig.activate(second, deactivateFirst: deactivateFirst)
         let owner = rig.owner
@@ -85,7 +118,7 @@ struct CandidateActionTests {
         #expect(rig.requests[0].context.settings.liveConversion == live)
         #expect(sent.list == current.action.list)
         #expect(sent.kind == kind)
-        #expect(sent.category == category)
+        #expect(sent.category == page.category)
         #expect(sent.id == 7)
         #expect(sent.value == "今日")
         #expect(first.text == "前きょう後")

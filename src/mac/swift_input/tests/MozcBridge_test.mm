@@ -232,6 +232,111 @@ TitiqKeyContext *EmptyContext(NSNumber *next = nil) {
                                 suppressSuggestion:NO];
 }
 
+// The timing matrix lives in RecommitTests. Check the real key-code
+// boundary once, including the command shortcut that must reach the host.
+TEST_F(SwiftMozcBridgeTest, JapaneseModeKeysAreClassifiedBeforePairing) {
+  for (unsigned short code : {kVK_JIS_Kana, kVK_JIS_Eisu}) {
+    for (bool shortcut : {false, true}) {
+      NSEvent *event = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                        location:NSZeroPoint
+                                   modifierFlags:shortcut ? NSEventModifierFlagCommand : 0
+                                       timestamp:1
+                                    windowNumber:0
+                                         context:nil
+                                      characters:@""
+                     charactersIgnoringModifiers:@""
+                                       isARepeat:NO
+                                         keyCode:code];
+      TitiqMappedKey *key = [bridge_ mapEvent:event direct:NO];
+      if (shortcut) {
+        EXPECT_TRUE(key == nil);
+      } else {
+        ASSERT_TRUE(key != nil);
+        EXPECT_EQ(key.family, code == kVK_JIS_Kana ? TitiqKeyFamilyKana : TitiqKeyFamilyEisu);
+      }
+    }
+  }
+}
+
+// A selection for explicit reconversion is distinct from surrounding text.
+// Use the current protection state without changing Secure Input on the Mac.
+TEST_F(SwiftMozcBridgeTest, ReverseConversionDefersOnlyTheRequestedSelection) {
+  using mozc::commands::SessionCommand;
+  const BOOL secure = IsSecureEventInputEnabled() != 0;
+  TitiqKeyContext *context = [[TitiqKeyContext alloc] initWithRevision:1
+                                             revisionAfterDelegation:nil
+                                                              secure:secure
+                                                           preceding:nil
+                                                          correction:nil
+                                                        privateInput:nil
+                                                            vertical:NO
+                                                  suppressSuggestion:NO];
+  SessionCommand command;
+  EXPECT_CALL(*mock_, SendCommandWithContext(_, _, NotNull()))
+      .WillOnce(DoAll(SaveArg<0>(&command), Return(true)));
+  [bridge_ reconvert:@"あ\nい" callback:nil context:context];
+  EXPECT_EQ(command.type(), SessionCommand::CONVERT_REVERSE);
+  EXPECT_EQ(command.text(), "あ\nい");
+  EXPECT_TRUE(command.defer_reconversion());
+}
+
+// Even a caller holding stale text must not put it into either context
+// field when sending the command under protection (#226, 5594 and 5609).
+TEST_F(SwiftMozcBridgeTest, ProtectedActionsDropBothPrefixes) {
+  using mozc::commands::Context;
+  using mozc::commands::SessionCommand;
+  TitiqKeyContext *context = [[TitiqKeyContext alloc] initWithRevision:1
+                                             revisionAfterDelegation:nil
+                                                              secure:YES
+                                                           preceding:@"前"
+                                                          correction:@"前の文"
+                                                        privateInput:nil
+                                                            vertical:NO
+                                                  suppressSuggestion:NO];
+  for (auto type : {SessionCommand::SELECT_CANDIDATE, SessionCommand::TOGGLE_HIRAGANA_KATAKANA,
+                    SessionCommand::COMMIT_RAW_TEXT}) {
+    Context sent;
+    SessionCommand command;
+    EXPECT_CALL(*mock_, SendCommandWithContext(_, _, NotNull()))
+        .WillOnce(DoAll(SaveArg<0>(&command), SaveArg<1>(&sent), Return(true)));
+    if (type == SessionCommand::SELECT_CANDIDATE) {
+      [bridge_ candidate:TitiqRowActionSelect category:TitiqCandidateCategoryConversion
+              identifier:1 value:@"候補" reading:nil context:context];
+    } else {
+      const auto action = type == SessionCommand::COMMIT_RAW_TEXT ? TitiqActionCommitRaw : TitiqActionToggleKana;
+      [bridge_ action:action mode:TitiqInputModeHiragana context:context];
+    }
+    testing::Mock::VerifyAndClearExpectations(mock_);
+    EXPECT_EQ(command.type(), type);
+    EXPECT_EQ(sent.input_field_type(), Context::PASSWORD);
+    EXPECT_FALSE(sent.has_preceding_text());
+    EXPECT_FALSE(sent.has_zenz_preceding_text());
+  }
+}
+
+// The restored mark and the following Return are covered by UndoPreviewTests.
+TEST_F(SwiftMozcBridgeTest, CtrlKReachesTheConverterAsAControlShortcut) {
+  using mozc::commands::KeyEvent;
+  NSEvent *event = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                    location:NSZeroPoint
+                               modifierFlags:NSEventModifierFlagControl
+                                   timestamp:0
+                                windowNumber:0
+                                     context:nil
+                                  characters:@"\x0b"
+                 charactersIgnoringModifiers:@"k"
+                                   isARepeat:NO
+                                     keyCode:kVK_ANSI_K];
+  TitiqMappedKey *key = [bridge_ mapEvent:event direct:NO];
+  ASSERT_TRUE(key != nil);
+  KeyEvent sent;
+  EXPECT_CALL(*mock_, SendKeyWithContext(_, _, NotNull())).WillOnce(DoAll(SaveArg<0>(&sent), Return(true)));
+  [bridge_ key:key test:NO mode:TitiqInputModeHiragana context:EmptyContext()];
+  EXPECT_EQ(sent.key_code(), 'k');
+  ASSERT_EQ(sent.modifier_keys_size(), 1);
+  EXPECT_EQ(sent.modifier_keys(0), KeyEvent::CTRL);
+}
+
 TEST_F(SwiftMozcBridgeTest, ForwardsOptionalDelegationRevision) {
   NSEvent *event = [NSEvent keyEventWithType:NSEventTypeKeyDown
                                     location:NSZeroPoint

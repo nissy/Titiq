@@ -53,7 +53,9 @@ struct FieldSettingsTests {
     func bundleLookupExceptionLeavesTheFieldUnprepared(_ live: Bool) throws {
         let rig = try CoreRig(live: live)
         try rig.deactivate()
-        rig.owner = Owner(controller: rig.owner.controller, field: rig.owner.field, activation: ActivationID(2))
+        rig.activation += 1
+        rig.owner = Owner(controller: rig.owner.controller, field: rig.owner.field,
+                          activation: ActivationID(rig.activation))
         guard case .perform(.prepare(let token)) = rig.step(.activate(rig.owner, live: rig.liveFields)) else {
             throw CoreRig.Failure.unexpectedCommand
         }
@@ -74,6 +76,17 @@ struct FieldSettingsTests {
         #expect(rig.writes.isEmpty)
         #expect(rig.document.text == "前i後")
         #expect(rig.document.mark == nil)
+        #expect(rig.document.selectedRangeReads == 0 && rig.document.textReads == 0)
+
+        // The host inserted the delegated i. Prepare this very field again.
+        let doc = rig.document
+        try rig.activate(doc)
+        try rig.key(.character, scriptedReply("日本", live: live))
+        try #require(doc.mark == 2..<4)
+        rig.afterWrite = { _ in doc.selection = 5..<5 }
+        try rig.key(.character, scriptedReply("い", commit: "日本", live: live, replayKeyAfterCommit: true))
+        #expect(doc.text == "前i日本後" && doc.selection == 5..<5 && doc.mark == nil)
+        #expect(rig.log.filter { $0 == .mark || $0 == .commit } == [.mark, .commit])
     }
 
     // Only a converter that did not answer leaves the field usable: one that
@@ -92,6 +105,10 @@ struct FieldSettingsTests {
     }
 
     @Test func onlyTheDictionaryToolsSuppressLiveConversion() {
+        for other in ["", "example.Tool.ConfigDialog", "com.apple.TextEdit",
+                      "org.mozc.inputmethod.Japanese.Tool.DictionaryTool"] {
+            #expect(!EditProof.capabilities(bundle: other, prefix: "example").contains(.suppressLiveConversion))
+        }
         for tool in dictionaryTools {
             let name = "example.Tool." + tool
             #expect(EditProof.capabilities(bundle: name, prefix: "example").contains(.suppressLiveConversion))

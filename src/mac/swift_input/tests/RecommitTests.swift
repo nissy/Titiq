@@ -23,17 +23,51 @@ struct RecommitTests: RecoveryFixture {
         #expect(rig.requests.isEmpty && rig.writes.isEmpty)
     }
 
-    // DoubleTapKanaStartsANewPairAfterRestoringText.
-    @Test(arguments: [false, true])
-    func restoringTheSelectionConsumesThePairOnlyOnce(live: Bool) throws {
-        let rig = try CoreRig(FakeDocument("前読み後", selection: 1..<3), live: live)
+    // DoubleTapKanaStartsANewPairAfterRestoringText. Test the boundary
+    // once, plus the two ways a third press can start during recovery.
+    enum Pair: CaseIterable { case early, boundary, afterWrite, undoEarly, undoLate }
+
+    @Test(arguments: [false, true], Pair.allCases)
+    func restoringTheSelectionConsumesThePairOnlyOnce(live: Bool, pair: Pair) throws {
+        let undo = pair == .undoEarly || pair == .undoLate
+        let doc = undo ? FakeDocument("前後", selection: 1..<1) : FakeDocument("前読み後", selection: 1..<3)
+        let rig = try CoreRig(doc, live: live)
+        if undo {
+            try rig.key(.character, scriptedReply(commit: "読み", undoID: 42, live: live))
+            rig.clearLog()
+        }
+        rig.clock = 1_000_000_000
         try rig.key(.kana)
-        try rig.key(.kana, scriptedReply("よみ"))
-        try rig.key(.kana)
-        #expect(rig.log.filter { $0 == .reconvert || $0 == .toggle } == [.reconvert])
-        try rig.key(.kana, scriptedReply("ヨミ"))
-        #expect(rig.log.filter { $0 == .toggle }.count == 1)
-        #expect(rig.document.text == "前ヨミ後")
+        rig.clock = 1_125_000_000
+        if pair == .afterWrite {
+            rig.afterWrite = { driver in
+                driver.clock = 1_250_000_000
+                try driver.key(.kana)
+            }
+        }
+        let answer = undo ? preview("よみ") : scriptedReply("よみ")
+        try rig.key(.kana, answer, then: undo ? answer : nil)
+        if pair != .afterWrite {
+            rig.clock = 1_250_000_000
+            try rig.key(.kana)
+        }
+        #expect(rig.log.filter { $0 == .reconvert || $0 == .undo(42) } == [undo ? .undo(42) : .reconvert])
+        try #require(doc.markedText == "よみ" && !rig.log.contains(.toggle))
+        let milliseconds: UInt64 = switch pair {
+        case .early: 499
+        case .boundary: 500
+        case .undoLate: 501
+        case .afterWrite, .undoEarly: 125
+        }
+        rig.clock = 1_250_000_000 + milliseconds * 1_000_000
+        let paired = milliseconds < 500
+        try rig.key(.kana, paired ? scriptedReply("ヨミ") : nil)
+        let expected = paired ? "ヨミ" : "よみ"
+        #expect(rig.log.filter { $0 == .toggle }.count == (paired ? 1 : 0))
+        #expect(rig.document.markedText == expected)
+        try rig.key(.return, scriptedReply(commit: expected))
+        #expect(rig.document.text == "前" + expected + "後" && rig.document.mark == nil)
+        #expect(rig.log.filter { $0 == .commit }.count == 1)
     }
 
     @Test(arguments: [false, true])
@@ -61,9 +95,8 @@ struct RecommitTests: RecoveryFixture {
         // Inspect the target at send time, before inserting the reply.
         let inspect: CoreRig.Hook = { driver in
             try #require(driver.log.last == .key)
-            let reset = driver.log.contains(.reset)
             #expect(doc.text == "きょうは")
-            #expect(doc.mark == (reset ? nil : 0..<4), "送信時の下線 \(String(describing: doc.mark))、操作順 \(driver.log)")
+            #expect(doc.mark == 0..<4, "送信時の下線 \(String(describing: doc.mark))、操作順 \(driver.log)")
         }
         rig.duringSend = { driver in
             if driver.log.last == .reset { driver.duringSend = inspect } else { try inspect(driver) }
@@ -74,11 +107,14 @@ struct RecommitTests: RecoveryFixture {
         #expect(sends.filter { $0 != .reset } == [.prepareUndo(42), .undo(42), .key])
         #expect(doc.text == "きょうはい",
                 "本文 \(doc.text.debugDescription)、送信順 \(sends)、書き込み \(rig.writes.map(\.action))、結果 \(rig.outcomes)")
-        #expect(doc.mark == (sends.contains(.reset) ? 4..<5 : 0..<5))
+        #expect(doc.mark == 0..<5)
         #expect(doc.selection == 5..<5)
     }
 
-    enum RecommitRoute: CaseIterable { case exactMark, caretMark, adjacentUtf16, explicitSelection }
+}
+
+extension RecommitTests {
+    enum RecommitRoute: CaseIterable { case exactMark, caretMark, adjacentUtf16, explicitSelection, directSelection }
 
     // DoubleKanaUsesTheSameSpanBeforeAndAfterRecommit, with the current
     // selection-reconversion contract for the explicitly selected input.
@@ -92,11 +128,18 @@ struct RecommitTests: RecoveryFixture {
         let span = try #require(DocumentRange(location: prefix.utf16.count, length: word.utf16.count))
         let doc = recommitDocument(route, prefix: prefix, suffix: suffix, reading: reading)
         let rig = try CoreRig(doc, live: live)
-        try prepareUndoableWord(in: rig, word: word, reading: reading, selected: route == .explicitSelection)
+        if route != .directSelection {
+            try prepareUndoableWord(in: rig, word: word, reading: reading, selected: route == .explicitSelection)
+        }
         for id in [UInt64(41), 42] {
             rig.clearLog()
-            let enter = try rig.key(.return, scriptedReply(commit: word, undoID: id))
-            #expect(enter == .consumed)
+            let result = scriptedReply(commit: word, undoID: id)
+            if id == 41 && route == .directSelection {
+                try rig.notify(.reedit(rig.owner), reply: result)
+                #expect(rig.log.contains(.reconvert))
+            } else {
+                #expect(try rig.key(.return, result) == .consumed)
+            }
             #expect(rig.log.filter { $0 == .commit }.count == 1)
             try #require(doc.text == prefix + word + suffix && doc.mark == nil)
             try #require(doc.selection == span.end..<span.end)
@@ -123,7 +166,7 @@ struct RecommitTests: RecoveryFixture {
     private func recommitDocument(_ route: RecommitRoute, prefix: String, suffix: String,
                                   reading: String) -> FakeDocument {
         let start = prefix.utf16.count
-        let selected = route == .explicitSelection ? reading : ""
+        let selected = route == .explicitSelection || route == .directSelection ? reading : ""
         let doc = FakeDocument(prefix + selected + suffix, selection: start..<(start + selected.utf16.count))
         if route != .exactMark {
             // Match MockClient.markAtCaret without moving the real underline.

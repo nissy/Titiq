@@ -197,3 +197,125 @@ extension InitialCharacterTests {
         #expect(rig.writes.count == 1 && rig.log.contains(.commit))
     }
 }
+
+extension SplitReentryTests {
+    enum EndReport: CaseIterable, Sendable { case present, unknown, ended }
+
+    // Option gives a character that is not typed as text here. It goes to the
+    // application only where the mark is known to have ended
+    // (OptionCharacterDuringRemainderRequiresAnEndedMarkToDelegate).
+    @Test(arguments: [false, true], EndReport.allCases)
+    func anOptionCharacterNeedsAnEndedMark(live: Bool, report: EndReport) throws {
+        let rig = try start(live, replyLive: live)
+        let doc = rig.document
+        var inner: Disposition?
+        rig.afterWrite = { driver in
+            driver.afterWrite = { nested in
+                try #require(doc.markedText == "箸")
+                doc.selection = 4..<5
+                switch report {
+                case .present: break
+                case .unknown: doc.reportedMark = .unavailable
+                case .ended: doc.mark = nil
+                }
+                inner = try nested.drive(.key(nested.owner, .character), reply: nil, then: nil)
+                if inner == .passThrough { try doc.replace("å") }
+            }
+        }
+        try splitDuringNativeInput(rig, live: live)
+        #expect(inner == (report == .ended ? .passThrough : .consumed))
+        #expect(doc.text == (report == .ended ? "前この箸å" : "前この箸後"))
+        #expect(doc.mark == (report == .ended ? nil : 3..<4))
+        #expect(doc.selection == (report == .ended ? 5..<5 : 4..<5))
+    }
+
+    enum Following: CaseIterable, Sendable { case clause, selectedText, caret }
+
+    // The key ends the rest first. What it was to replace changed meanwhile
+    // (NativeKeyDuringRemainderCannotReplaceChangedTextOrFollowACaret).
+    @Test(arguments: [false, true], Following.allCases)
+    func aKeyDuringTheRestLeavesWhatChangedAlone(live: Bool, change: Following) throws {
+        let rig = try start(live, replyLive: live)
+        let doc = rig.document
+        func rewrite(_ text: String, _ mark: Range<Int>?) throws {
+            doc.mark = nil
+            try doc.replace(text, at: 0..<doc.length)
+            (doc.mark, doc.selection) = (mark, 4..<5)
+        }
+        rig.afterWrite = { driver in
+            driver.afterWrite = { nested in
+                doc.selection = 4..<5
+                #expect(try nested.key(.character, character: "a") == .consumed)
+                if change == .clause { return try rewrite("前この別後", 3..<4) }
+                nested.afterWrite = { _ in
+                    try #require(doc.text == "前この箸後" && doc.mark == nil)
+                    if change == .selectedText {
+                        try rewrite("前この箸新", nil)
+                    } else {
+                        doc.selection = 0..<0
+                    }
+                }
+            }
+        }
+        try splitDuringNativeInput(rig, live: live)
+        #expect(rig.log.filter { $0 == .commit }.count == (change == .clause ? 1 : 2))
+        switch change {
+        case .clause: #expect(doc.text == "前この別後" && doc.mark == 3..<4 && doc.selection == 4..<5)
+        case .selectedText: #expect(doc.text == "前この箸新" && doc.mark == nil && doc.selection == 4..<5)
+        case .caret: #expect(doc.text == "前この箸後" && doc.mark == nil && doc.selection == 0..<0)
+        }
+        #expect(!rig.log.contains(.delegate))
+    }
+}
+
+extension SplitReentryTests {
+    enum Replacement: CaseIterable { case honors, ignores, unsupported }
+
+    @Test(arguments: [false, true], Replacement.allCases)
+    func typingAndUndoAfterASplitRespectTheFieldsReplacementSupport(live: Bool, host: Replacement) throws {
+        let doc = FakeDocument()
+        let rig = try CoreRig(doc, live: live)
+        try rig.key(.character, scriptedReply("この箸", live: live))
+        rig.clearLog()
+        rig.afterWrite = { driver in
+            driver.afterWrite = { nested in
+                try #require(doc.text == "前この箸後" && doc.mark == 3..<4)
+                doc.selection = 4..<5
+                if host == .unsupported { doc.capabilities.remove(.explicitReplacement) }
+                doc.ignoresReplacement = host != .honors
+                #expect(try nested.key(.character, character: "a") == .consumed)
+                try #require(doc.text == "前この箸後" && doc.mark == 3..<4 && doc.selection == 4..<5)
+                if host != .unsupported {
+                    nested.afterWrite = { _ in
+                        try #require(doc.text == "前この箸後" && doc.mark == nil && doc.selection == 4..<4)
+                        if host == .honors { doc.selection = 4..<5 }
+                    }
+                }
+            }
+        }
+        try splitDuringNativeInput(rig, live: live)
+        #expect(rig.log.filter { $0 == .reset }.count == 1)
+        #expect(rig.log.filter { $0 == .commit }.count == (host == .unsupported ? 1 : 3))
+        if host == .unsupported {
+            try #require(doc.text == "前この箸後" && doc.mark == 3..<4 && doc.selection == 4..<5)
+            rig.clearLog()
+            // #435 ends the hold on the next key. It may never type
+            // over the unconfirmed suffix or lose the following text.
+            #expect(try rig.press(.text("あ"), character: "a") == .consumed)
+            #expect(doc.text == "前この箸あ後")
+            #expect(doc.mark == 4..<5 && doc.selection == 5..<5)
+            #expect(rig.log.filter { $0 == .key }.count == 1)
+            return
+        }
+        let tail = host == .ignores ? "後" : ""
+        try #require(doc.text == "前この箸a" + tail && doc.mark == nil && doc.selection == 5..<5)
+        try rig.press(.text("い"), character: "i")
+        let expected = "前この箸aい" + tail
+        #expect(doc.text == expected && doc.mark == 5..<6 && doc.selection == 6..<6)
+        try rig.press(.enter)
+        #expect(doc.text == expected && doc.mark == nil && doc.selection == 6..<6)
+        try rig.undoLastCommit()
+        #expect(doc.text == expected && doc.mark == (host == .honors ? 5..<6 : nil))
+        #expect(doc.selection == 6..<6 && rig.session.undos == (host == .honors ? 1 : 0))
+    }
+}

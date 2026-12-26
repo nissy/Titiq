@@ -236,3 +236,74 @@ extension ReturnToMarkTests {
         #expect(doc.textReads == 0)
     }
 }
+
+extension ReturnToMarkTests {
+    // #543, old 1779/1888/1912. Chrome ended the actual mark while away,
+    // still reports the old one, and can answer text from either copy.
+    enum Request: CaseIterable { case mode, submit, letter, enter }
+
+    private func returned(_ head: String, _ word: String, _ tail: String, live: Bool,
+                          copied: Bool, stale: Bool = false) throws -> CoreRig {
+        let offset = head.utf16.count
+        let doc = FakeDocument(head + tail, selection: offset..<offset)
+        doc.reportedLength = 0
+        doc.reportedText = head + tail
+        if stale { doc.reportedSelection = .reportedMark(location: 0, length: 0) }
+        let rig = try CoreRig(doc, live: live)
+        try rig.key(.character, scriptedReply(word, live: live))
+        try #require(doc.text == head + word + tail && doc.markedText == word)
+        try rig.deactivate()
+        doc.reportedMark = .reportedMark(location: stale ? 0 : offset, length: word.utf16.count)
+        doc.mark = nil
+        if stale { doc.reportedSelection = .reportedMark(location: word.utf16.count, length: 0) }
+        if copied { doc.reportedText = nil }
+        rig.clearLog()
+        try rig.activate(doc)
+        try #require(doc.text == head + word + tail)
+        return rig
+    }
+
+    @Test(arguments: [false, true], Request.allCases)
+    func chromeKeepsTheTextAfterTheWord(live: Bool, request: Request) throws {
+        for (head, word, tail) in [("", "きょう", "にほn"), ("", "きょう", "にほnご"), ("", "きょう", "に"),
+                                   ("", "きょう", ""), ("前", "きょう", ""),
+                                   ("前", "きょう", "にほn"), ("テスト", "T", "y"), ("テスト", "T", "")] {
+            for copied in [false, true] {
+                let rig = try returned(head, word, tail, live: live, copied: copied)
+                switch request {
+                case .mode: try rig.notify(.mode(rig.owner, .hiragana))
+                case .submit: _ = try rig.drive(.submit(rig.owner), reply: nil, then: nil, input: .enter)
+                case .letter: #expect(try rig.press(.text("い"), character: "i") == .consumed)
+                case .enter: _ = try rig.drive(.key(rig.owner, .return), reply: nil, then: nil, input: .enter)
+                }
+                let expected = head + word + (request == .letter ? "い" : "") + tail
+                #expect(rig.document.text == expected, "copied \(copied) expected \(expected)")
+            }
+        }
+    }
+
+    // The copied text itself starts with the same word. A new i must leave
+    // the second occurrence alone. The actual session chooses the reading.
+    @Test(arguments: [false, true])
+    func chromeKeepsTheIdenticalFollowingWord(live: Bool) throws {
+        let rig = try returned("", "きょう", "きょうは", live: live, copied: false)
+        #expect(try rig.press(.text("い"), character: "i") == .consumed)
+        #expect(rig.document.text == "きょういきょうは")
+        #expect(rig.document.mark == 0..<4)
+    }
+
+    // The printed word starts one unit after its reported location. The
+    // selection is never seen absent, unlike the recorded sequence (#477).
+    @Test(arguments: [false, true], [false, true])
+    func aRequestAtAnOldPlaceWritesNothing(live: Bool, submit: Bool) throws {
+        let rig = try returned("前", "きょう", "にほn", live: live, copied: false, stale: true)
+        #expect(rig.writes.isEmpty)
+        if submit {
+            _ = try rig.drive(.submit(rig.owner), reply: nil, then: nil, input: .enter)
+        } else {
+            try rig.notify(.mode(rig.owner, .hiragana))
+        }
+        #expect(rig.document.text == "前きょうにほn")
+        #expect(rig.writes.isEmpty)
+    }
+}

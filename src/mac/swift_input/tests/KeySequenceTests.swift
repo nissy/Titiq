@@ -50,9 +50,14 @@ struct KeySequenceTests {
     // toggle carries no text before the caret but the current revision.
     @Test(arguments: [false, true], [false, true])
     func kanaPairsWhileComposingToggleTheScript(live: Bool, protected: Bool) throws {
+        try checkKanaPair(live: live, protected: protected, cursor: nil)
+        if !protected { try checkKanaPair(live: live, protected: false, cursor: 1) }
+    }
+
+    private func checkKanaPair(live: Bool, protected: Bool, cursor: UInt32?) throws {
         let rig = try CoreRig(live: live)
         rig.document.secure = protected
-        try rig.key(.character, scriptedReply("よみ", live: live))
+        try rig.key(.character, scriptedReply("よみ", preeditCursor: cursor, live: live))
         rig.clearLog()
         try rig.key(.kana)
         try rig.key(.kana, scriptedReply("ヨミ", live: live))

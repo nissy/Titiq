@@ -177,13 +177,56 @@ struct UnconfirmedWriteTests: WriteFixture {
         rig.converter.resetSucceeds = resetSucceeds
         rig.converter.replyIfKeySent = scriptedReply("い", live: live)
         let answer = try rig.key(.character, character: "i")
-        let delegated = answer == .passThrough
-        if resetSucceeds { #expect(!delegated) }
+        #expect(answer == .consumed)
         #expect(rig.log.filter { $0 == .reset }.count == 1)
-        #expect(rig.log.filter { $0 == .key || $0 == .delegate }.count == 1)
-        #expect(!rig.log.contains(.submit))
-        #expect(doc.text == (delegated ? "前日本i後" : "前日本い後"), "自己確定後の初打 \(rig.log)")
-        #expect(doc.mark == (delegated ? nil : 3..<4))
+        #expect(rig.log.filter { $0 == .key }.count == 1)
+        #expect(!rig.log.contains(.delegate) && !rig.log.contains(.submit))
+        #expect(doc.text == "前日本い後" && doc.mark == 3..<4)
         #expect(doc.selection == 4..<4)
+    }
+
+    enum Finish: CaseIterable { case enter, submit, unanswered, direct }
+
+    @Test(arguments: [false, true], Finish.allCases)
+    func commitClosesOnlyTheRequestingField(live: Bool, finish: Finish) throws {
+        for move in [false, true] {
+            let rig = try CoreRig(live: live)
+            let first = rig.document
+            let other = FakeDocument("別欄")
+            try rig.key(.character, shown(finish == .unanswered ? "日本" : "にほん", "日本"))
+            let initial = try #require(rig.display.page)
+            rig.clearLog()
+            var interrupted = false
+            rig.afterWrite = { driver in
+                interrupted = true
+                if move { try driver.activate(other) } else { try driver.notify(.submit(driver.owner)) }
+            }
+            switch finish {
+            case .enter: try rig.key(.return, scriptedReply(commit: "日本"))
+            case .submit: try rig.notify(.submit(rig.owner), reply: scriptedReply(commit: "日本"))
+            case .unanswered:
+                try rig.notify(.submit(rig.owner), reply: scriptedReply(consumed: nil, sent: false, error: nil))
+            case .direct:
+                rig.converter.nextModeReply = scriptedReply(commit: "日本", mode: nil, consumed: nil)
+                try rig.notify(.mode(rig.owner, .direct))
+            }
+            #expect(interrupted)
+            #expect(first.text == "前日本後" && first.mark == nil && first.selection == 3..<3)
+            #expect(other.text == "別欄" && other.mark == nil)
+            #expect(rig.display.page == nil)
+            #expect(rig.log.filter { $0 == .commit }.count == 1)
+            let submits = finish == .submit || finish == .unanswered
+            #expect(rig.log.filter { $0 == .submit }.count == (submits ? 1 : 0))
+            if finish == .submit && !move {
+                try rig.key(.character, shown("い", "胃"))
+                let current = try #require(rig.display.page)
+                let late = CandidateAction(list: initial.list, kind: .select, category: .conversion,
+                                           id: 0, value: "日本")
+                rig.clearLog()
+                try rig.notify(.candidate(initial.token, late))
+                #expect(rig.requests.isEmpty && rig.writes.isEmpty && rig.display.page?.list == current.list)
+                #expect(first.text == "前日本い後" && first.mark == 3..<4)
+            }
+        }
     }
 }

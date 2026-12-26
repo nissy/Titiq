@@ -3,11 +3,12 @@
 
 import Foundation
 import Testing
+import TitiqReplyFixture
 @testable import TitiqInput
 
 // Candidates, drawing and tools from the integrated version (#223, group 3).
 struct ToolAndDisplayTests {
-    enum Selection: CaseIterable { case caretOnly, unreadable, noRangeAnswer }
+    enum Selection: CaseIterable { case caretOnly, unreadable, noRangeAnswer, movedDuringRead, protectedDuringRead }
 
     // UnavailableTextOpensEmpty: with no readable selected text, the word
     // register still opens once, and empty.
@@ -20,8 +21,18 @@ struct ToolAndDisplayTests {
             case .caretOnly: break
             case .unreadable: doc.readable = false
             case .noRangeAnswer: doc.reportedSelection = .unavailable
+            case .movedDuringRead, .protectedDuringRead: break
             }
             let rig = try CoreRig(doc, live: live)
+            var interrupted = false
+            if selection == .movedDuringRead || selection == .protectedDuringRead {
+                doc.onTextRead = { [unowned doc] in
+                    guard doc.readSpans.last?.native == NSRange(location: 1, length: 2) else { return }
+                    doc.onTextRead = nil
+                    interrupted = true
+                    if selection == .movedDuringRead { doc.selection = 2..<3 } else { doc.secure = true }
+                }
+            }
             if viaKey {
                 var reply = scriptedReply(nil)
                 reply.launchTool = .wordRegister
@@ -29,8 +40,23 @@ struct ToolAndDisplayTests {
             } else {
                 try rig.notify(.registerWord(rig.owner))
             }
+            #expect(interrupted == (selection == .movedDuringRead || selection == .protectedDuringRead))
+            #expect(doc.protectedReads == 0)
             #expect(rig.launches == [CoreRig.Launch(tool: .wordRegister, selection: nil)], "\(selection)")
         }
+    }
+
+    // #226, old 3247. The Objective-C client raises inside the host call.
+    @MainActor
+    @Test func anExceptionWhileReadingTheSelectionSuppliesNoWord() {
+        let client = TitiqRaisingTextClient()
+        client.document = "前日本後"
+        client.selection = NSRange(location: 1, length: 2)
+        client.limit = 1
+        let host = HostAdapter(capabilities: [.selectedRange]) { false }
+        let result = host.selection(client, protection: .normal) { true }
+        #expect(result == .unavailable)
+        #expect(client.reads.map(\.rangeValue) == [client.selection])
     }
 
     enum ProtectionStart: CaseIterable { case already, duringSelectionRead }
@@ -264,5 +290,104 @@ extension ToolAndDisplayTests {
         // The key that finishes an interrupted mark is not sent (#435).
         try rig.key(.return, arrival == .recovering ? nil : scriptedReply(commit: "日本", live: live))
         return Outcome(text: rig.document.text, marked: rig.document.markedText, log: rig.log)
+    }
+}
+
+@MainActor
+extension ToolAndDisplayTests: RecoveryFixture {
+    // Old 2084. A mode notification returns after the next field has
+    // already requested a correction. Only the new field should change.
+    @Test(arguments: [false, true])
+    func returningFromModeDisplayKeepsTheNewFieldsCorrection(live: Bool) throws {
+        let rig = try CoreRig(live: live)
+        let first = rig.document
+        let other = FakeDocument("別欄")
+        let callback = try #require(Reply(TitiqCorrectionReply("かいぎ")).callback)
+        rig.holding.duringModeDisplay = { driver in
+            do {
+                try driver.activate(other)
+                try driver.key(.kana)
+                if !live { try driver.key(.character, scriptedReply("かいぎ")) }
+                try driver.key(live ? .character : .space, scriptedReply("かいぎ", callback: callback))
+            } catch { Issue.record(error) }
+        }
+        try rig.notify(.mode(rig.owner, .direct))
+        let pending = try #require(rig.timer.reservation)
+        #expect(rig.document === other && pending.notice.token.owner == rig.owner)
+        rig.clock = pending.due
+        try rig.fireTimer(scriptedReply("会議"))
+        #expect(first.text == "前後" && first.mark == nil)
+        #expect(other.text == "別会議欄" && other.mark == 1..<3)
+        #expect(rig.log.filter { $0 == .correct }.count == 1)
+    }
+
+    enum ReturnDuringRead: CaseIterable { case caretMark, same, changed, suspended }
+
+    // Old 2243. The field can activate again while answering the first
+    // activation. Matching positions alone cannot identify the reading.
+    @Test(arguments: [false, true], ReturnDuringRead.allCases)
+    func resumingCorrectionRechecksTheReading(live: Bool, route: ReturnDuringRead) throws {
+        let rig = try waiting(live: live, reading: "かいぎ")
+        let doc = rig.document
+        let old = try #require(rig.timer.reservation)
+        try rig.deactivate()
+        if route == .caretMark {
+            doc.reportedMark = .reportedMark(location: 4, length: 3)
+            doc.onReplaced = { [weak doc] _, _ in doc?.reportedMark = nil }
+        } else {
+            doc.onTextRead = { [unowned doc, unowned rig] in
+                doc.onTextRead = nil
+                do {
+                    if route == .changed { try doc.replace("あした", at: 1..<4, cursor: 3..<3) }
+                    if route == .suspended { try rig.deactivate() } else { try rig.activate(doc) }
+                } catch { Issue.record(error) }
+            }
+        }
+        defer { doc.onTextRead = nil }
+        try rig.activate(doc)
+        try #require(doc.onTextRead == nil)
+        if route == .suspended {
+            try #require(!rig.core.active)
+            try rig.activate(doc)
+        }
+        rig.clock = old.due
+        try rig.notify(.correctionDue(old.notice))
+        #expect(!rig.log.contains(.correct))
+        if route == .changed {
+            #expect(rig.timer.reservation == nil && rig.writes.isEmpty)
+            #expect(doc.text == "前あした後" && doc.mark == 1..<4)
+            return
+        }
+        let resumed = try #require(rig.timer.reservation)
+        #expect(resumed.notice.token.owner == rig.owner && resumed.due == old.due)
+        try rig.fireTimer(scriptedReply("会議"))
+        try rig.notify(.correctionDue(resumed.notice))
+        #expect(rig.log.filter { $0 == .correct }.count == 1)
+        #expect(doc.text == "前会議後" && doc.mark == 1..<3)
+    }
+
+    // Old 3690. A result for A loses its destination during the host
+    // query. Neither the result nor a late hide may reach B's new list.
+    @Test(arguments: [false, true])
+    func interruptedToolResultPreservesTheNewFieldsCandidates(live: Bool) throws {
+        let rig = try CoreRig(live: live)
+        let first = rig.document
+        let other = FakeDocument("別欄")
+        rig.beforeWrite = { [unowned first] driver in
+            first.onMarkRead = { [unowned first, unowned driver] in
+                first.onMarkRead = nil
+                do {
+                    try driver.activate(other)
+                    let page = samplePage(.conversion, ["新"], focus: 0)
+                    try driver.key(.character, scriptedReply("しん", candidates: page, live: live))
+                } catch { Issue.record(error) }
+            }
+        }
+        defer { first.onMarkRead = nil }
+        try rig.notify(.toolResult(rig.owner, scriptedReply(commit: "補", consumed: nil)))
+        #expect(rig.document === other && first.text == "前後" && first.mark == nil)
+        #expect(other.text == "別しん欄" && other.mark == 1..<3)
+        #expect(rig.display.page?.candidates.rows.first?.value == "新")
+        #expect(!rig.log.contains(.commit))
     }
 }

@@ -11,12 +11,10 @@ struct CombinedCommitTests: CombinedCommitFixture {
     func typingAfterConversion(live: Bool, field: Field) throws {
         try check(.typing, in: field, live: live)
     }
-
     @Test(arguments: [false, true], Field.allCases)
     func ctrlNRetainsTheRemainingClause(live: Bool, field: Field) throws {
         try check(.clause, in: field, live: live)
     }
-
     @Test(arguments: [false, true], [false, true])
     func rejectedKeyCannotReplaceTheHeldWord(live: Bool, disconnected: Bool) throws {
         for key in [KeyKind.character, .return, .space, .delete, .backslash, .shiftCharacter] {
@@ -340,5 +338,63 @@ extension CombinedCommitTests {
             #expect(rig.document.mark == nil && rig.session.reading.isEmpty)
             #expect(rig.log.filter { $0 == .commit }.count == 2)
         }
+    }
+}
+
+extension CombinedCommitTests {
+    enum PrefixChange: CaseIterable { case hidden, unreadable, raised, clicked }
+
+    @Test(arguments: [false, true], PrefixChange.allCases)
+    func theRestNeedsPermissionAfterThePrefix(live: Bool, change: PrefixChange) throws {
+        // Only these paths insert a separate prefix and enter the callback (#348).
+        for (field, operation) in [(Field.ordinary, Operation.typing), (.ordinary, .clause),
+                                    (.office, .typing), (.secure, .typing)] {
+            if change == .unreadable && field != .ordinary { continue }
+            let rig = try converted(operation, in: field, live: live)
+            let doc = rig.document
+            rig.afterWrite = { driver in
+                try #require(doc.text == "前今日は後" && doc.mark == nil)
+                switch change {
+                case .hidden: doc.reportedMark = .unavailable
+                case .unreadable: doc.readable = false
+                case .raised: driver.markQueryRaises = { true }
+                case .clicked:
+                    doc.selection = 5..<5
+                    try driver.notify(.click(driver.owner))
+                }
+            }
+            try split(rig, operation)
+            if change == .hidden {
+                doc.reportedMark = nil
+                let word = "前今日は" + operation.suffix + "後"
+                #expect(doc.text == word && doc.markedText == operation.suffix)
+                #expect(try rig.press(.enter) == .consumed)
+                #expect(doc.text == word && doc.mark == nil)
+            } else {
+                #expect(doc.text == "前今日は後" && doc.mark == nil)
+                #expect(!rig.log.contains(.mark))
+                #expect(doc.selection == (change == .clicked ? 5..<5 : 4..<4))
+                if field == .office && change == .clicked {
+                    #expect(try rig.press(.enter) == .passThrough)
+                    #expect(doc.text == "前今日は後\n" && doc.mark == nil)
+                }
+            }
+            if field != .ordinary { #expect(doc.selectedRangeReads == 0 && doc.textReads == 0) }
+        }
+    }
+    @Test(arguments: [false, true])
+    func movingTheMarkDuringTheLengthReadRevokesTheSplit(live: Bool) throws {
+        let doc = FakeDocument("前後続文")
+        let rig = try CoreRig(doc, live: live)
+        try rig.key(.character, scriptedReply("この箸", live: live))
+        rig.clearLog()
+        rig.duringSend = { [unowned doc] _ in
+            doc.onLengthRead = { [unowned doc] in
+                doc.onLengthRead = nil; doc.mark = 3..<6
+            }
+        }
+        #expect(try rig.key(.character, scriptedReply("箸", commit: "この", live: live)) == .consumed)
+        #expect(doc.text == "前この箸後続文" && doc.mark == 3..<6 && doc.selection == 4..<4)
+        #expect(rig.writes.isEmpty && rig.log.filter { $0 == .reset }.count == 1)
     }
 }

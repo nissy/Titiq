@@ -106,8 +106,10 @@ struct WriteBoundaryTests: WriteFixture {
         let last = replace ? FakeDocument() : second
         // The fewest capabilities a field has: Word's (#316).
         last.capabilities = [.surroundingText]
+        var earlier: Owner?
         rig.duringPrepare = { driver in
             let interrupted = driver.owner
+            earlier = interrupted
             #expect(driver.log == [.reset, .prepare])
             // Check IMK's answer before the host processes the native key.
             let early = try driver.drive(.key(interrupted, .character), reply: nil, then: nil)
@@ -127,6 +129,13 @@ struct WriteBoundaryTests: WriteFixture {
         #expect(rig.writes.isEmpty)
         rig.clearLog()
         try rig.key(.character, scriptedReply("い"), character: "i")
+        if replace {
+            let stale = try #require(earlier)
+            let answer = try rig.drive(.key(stale, .character), reply: nil, then: nil)
+            #expect(answer == .passThrough)
+            try rig.notify(.submit(stale))
+            #expect(rig.log.filter { $0 == .mark || $0 == .commit } == [.mark])
+        }
         #expect(rig.requests.count == 1)
         #expect(rig.requests.first?.precedingLength == nil)
         #expect(rig.requests.first?.context.capabilities == [.surroundingText])
@@ -188,21 +197,32 @@ struct WriteBoundaryTests: WriteFixture {
     // the unconsumed arrow and a character continuing an existing mark.
     @Test(arguments: [false, true], [false, true])
     func ordinaryResponseStaysWithTheSameFieldAcrossProtectionChanges(live: Bool, secure: Bool) throws {
-        for consumed in [false, true] {
+        for (consumed, immediate) in [(false, false), (true, false), (true, true)] {
             let doc = FakeDocument()
             doc.secure = secure
             let rig = try CoreRig(doc, live: live)
-            if consumed { try rig.key(.character, scriptedReply("あ")) }
+            if consumed && !immediate { try rig.key(.character, scriptedReply("あ")) }
             rig.clearLog()
             let prior = doc.selectedRangeReads
-            rig.duringSend = { $0.document.secure.toggle() }
-            let output = consumed ? scriptedReply("あい") : scriptedReply(consumed: false)
+            var reads = 0
+            rig.duringSend = { driver in
+                reads = driver.document.textReads
+                driver.document.secure.toggle()
+            }
+            let output = immediate ? scriptedReply(commit: "あ") :
+                (consumed ? scriptedReply("あい") : scriptedReply(consumed: false))
             let key = Event.Kind.key(rig.owner, consumed ? .character : .arrow)
             let answer = try rig.drive(key, reply: output, then: nil)
             #expect(answer == (consumed ? .consumed : .passThrough))
             #expect(rig.requests.count == 1)
             #expect((rig.requests.first?.context.text == .protected) == secure)
             #expect(doc.protectedReads == 0)
+            if !secure { #expect(doc.textReads == reads) }
+            if immediate {
+                #expect(doc.text == "前あ後" && doc.mark == nil && doc.selection == 2..<2)
+                #expect(rig.log.filter { $0 == .commit }.count == 1)
+                continue
+            }
             #expect(doc.text == (consumed ? "前あい後" : "前後"))
             #expect(doc.mark == (consumed ? 1..<3 : nil))
             if secure { #expect(doc.selectedRangeReads == prior) }

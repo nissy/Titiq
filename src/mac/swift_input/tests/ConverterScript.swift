@@ -11,6 +11,8 @@ struct ConverterScript {
     // A rejected edit can prevent SEND_KEY entirely. Do not require a reply
     // or skip applying a delegated key just because we prepared one.
     var replyIfKeySent: Reply?
+    // A timer may drop a stale correction before asking the converter.
+    var replyIfCorrectionSent: Reply?
     var resetSucceeds = true
     var probeSucceeds = true
 
@@ -29,6 +31,9 @@ struct ConverterScript {
         case .turnOff: return takeModeReply() ?? scriptedReply(mode: .direct)
         case .mode(let mode), .turnOn(let mode):
             return takeModeReply() ?? scriptedReply(session.reading.isEmpty ? nil : session.reading, mode: mode)
+        case .correct:
+            defer { replyIfCorrectionSent = nil }
+            return replyIfCorrectionSent
         case .key:
             defer { replyIfKeySent = nil }
             return replyIfKeySent

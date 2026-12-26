@@ -26,6 +26,23 @@ struct RemainderTests: RemainderFixture {
         #expect(doc.text == "前この箸後" && doc.mark == nil && !rig.core.hasRemainder)
     }
 
+    // A tool result starts while no suffix is pending. The field calls
+    // back during observation, and the new split must supersede that result.
+    @Test(arguments: [false, true])
+    func splitDuringToolObservationOwnsTheRemainder(live: Bool) throws {
+        let rig = try start(live, replyLive: live)
+        let doc = rig.document
+        rig.duringObservation = { driver in
+            driver.afterWrite = { $0.document.reportedSelection = .unavailable }
+            try driver.key(.other, scriptedReply("箸", commit: "この", live: live))
+        }
+        try rig.notify(.toolResult(rig.owner, scriptedReply(commit: "新", consumed: nil)))
+        try #require(pending(rig) == "箸" && doc.text == "前この後")
+        doc.reportedSelection = nil
+        try rig.key(.return, scriptedReply(commit: "箸", live: live))
+        #expect(doc.text == "前この箸後" && doc.mark == nil && !rig.core.hasRemainder)
+    }
+
     // A second activation of the same field is no departure. The rest is
     // still written once, and the key that asked for it goes on.
     @Test(arguments: [false, true])
@@ -142,6 +159,9 @@ struct RemainderTests: RemainderFixture {
         #expect(rig.document.text == "前この端後" && rig.document.mark == 3..<4)
     }
 
+}
+
+extension RemainderTests {
     // The same caret and length do not prove the text before it.
     private func changedPrefix(_ live: Bool) throws -> CoreRig {
         let rig = try unplaced(live)
@@ -292,5 +312,32 @@ struct RemainderTests: RemainderFixture {
             #expect(rig.core.mode == mode && !rig.core.hasRemainder)
             #expect(rig.document.text == "前この後")
         }
+    }
+}
+
+extension RemainderTests {
+    enum Retry: CaseIterable { case same, moved, edited }
+
+    @Test(arguments: [false, true], Retry.allCases)
+    func aSecondReturnRequiresTheOriginalCaretAndPrefix(live: Bool, retry: Retry) throws {
+        let rig = try unplaced(live)
+        let doc = rig.document
+        #expect(try rig.key(.return) == .consumed)
+        #expect(rig.writes.isEmpty && !rig.log.contains(.key) && !rig.log.contains(.reset))
+        #expect(doc.text == "前この後" && doc.mark == nil && doc.selection == 3..<3)
+        doc.reportedSelection = nil
+        switch retry {
+        case .same: break
+        case .moved: doc.selection = 4..<4
+        case .edited: try doc.replace("その", at: 1..<3)
+        }
+        let restore = retry == .same
+        let answer = try rig.key(.return, restore ? scriptedReply(commit: "箸", live: live) : nil)
+        #expect(answer == (restore ? .consumed : .passThrough))
+        #expect(doc.text == (restore ? "前この箸後" : retry == .moved ? "前この後\n" : "前その\n後"))
+        #expect(doc.mark == nil && doc.selection == (retry == .moved ? 5..<5 : 4..<4))
+        #expect(rig.log.filter { $0 == .reset }.count == (restore ? 0 : 1))
+        #expect(rig.log.filter { $0 == .key }.count == (restore ? 1 : 0))
+        #expect(rig.log.filter { $0 == .mark || $0 == .commit } == (restore ? [.mark, .commit] : []))
     }
 }

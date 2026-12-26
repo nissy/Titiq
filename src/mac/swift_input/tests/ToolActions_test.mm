@@ -4,12 +4,15 @@
 #import <AppKit/AppKit.h>
 #import <objc/runtime.h>
 
+#include <cstdlib>
+#include <optional>
 #include <string>
 
 #include "base/mac/mac_process_testing.h"
 
 #import "mac/renderer_receiver.h"
 #import "mac/swift_input/BridgeTypes.h"
+#import "mac/swift_input/HostCalls.h"
 #import "mac/swift_input/IMKController.h"
 #import "mac/swift_input/ToolActions.h"
 #import "mac/swift_input/input_driver-Swift.h"
@@ -198,10 +201,15 @@ TEST(SwiftOwnership, TheOldHoldersDisplayIsWithdrawn) {
 }
 
 @interface LayoutField : NSObject
+@property(nonatomic, copy) NSString *bundleIdentifier;
+@property(nonatomic, copy) NSString *layoutName;
+@property(nonatomic) NSUInteger layoutCount;
 @property(nonatomic, copy) void (^onOverride)(void);
 @end
 @implementation LayoutField
 - (void)overrideKeyboardWithKeyboardNamed:(NSString *)name {
+  self.layoutName = name;
+  ++self.layoutCount;
   if (self.onOverride) self.onOverride();
 }
 @end
@@ -217,9 +225,20 @@ TEST(SwiftOwnership, ABindLosesToAFieldTakenDuringTheLayoutChange) {
   TitiqInputDriver *other = d.b;
   NSObject *next = d.fieldB;
   field.onOverride = ^{ [other beginActivation:next]; };
+  EXPECT_TRUE([d.a.renderer bind:field japaneseLayout:NO]);
+  EXPECT_EQ(field.layoutCount, 0);
   EXPECT_FALSE([d.a.renderer bind:field japaneseLayout:YES]);
+  EXPECT_EQ(field.layoutCount, 1);
+  EXPECT_TRUE([field.layoutName isEqualToString:@"com.apple.keylayout.US"]);
   EXPECT_FALSE([d.a.renderer hide:1 edit:nil client:field]);
   EXPECT_TRUE([d.b claims:d.fieldB]);
+}
+
+// The controller must request clicks from IMK before the input tests
+// for invalidating undo and preserving the underline can apply.
+TEST(SwiftToolActions, ControllerRequestsLeftClicks) {
+  GoogleJapaneseInputController *controller = [[GoogleJapaneseInputController alloc] init];
+  EXPECT_NE([controller recognizedEvents:nil] & NSEventMaskLeftMouseDown, 0u);
 }
 
 // Match the selector names used by English.lproj and Japanese.lproj/Config.xib.
@@ -237,9 +256,12 @@ TEST(SwiftToolActions, MenuOutletsAndActions) {
 TEST(SwiftToolActions, LaunchesUseTheCorrectAppAndOnlyTheCurrentSelection) {
   mozc::FakeMacLauncher launcher;
   NSString *address = @"https://example.invalid/";
-  EXPECT_TRUE([TitiqToolActions open:address from:@"test.client"]);
-  EXPECT_FALSE([TitiqToolActions open:address from:@"com.apple.securityagent"]);
-  EXPECT_FALSE([TitiqToolActions open:address from:nil]);
+  LayoutField *field = [[LayoutField alloc] init];
+  field.bundleIdentifier = @"test.client";
+  EXPECT_TRUE([TitiqToolActions open:address from:TitiqFieldBundle(field)]);
+  field.bundleIdentifier = @"com.apple.securityagent";
+  EXPECT_FALSE([TitiqToolActions open:address from:TitiqFieldBundle(field)]);
+  EXPECT_FALSE([TitiqToolActions open:address from:TitiqFieldBundle([[NSObject alloc] init])]);
   EXPECT_EQ(launcher.urls, 1);
   EXPECT_TRUE([TitiqToolActions launch:TitiqToolWordRegister selection:@"　単\r語\n例 "]);
   EXPECT_TRUE([launcher.url.lastPathComponent isEqualToString:@"WordRegisterDialog.app"]);
@@ -253,4 +275,39 @@ TEST(SwiftToolActions, LaunchesUseTheCorrectAppAndOnlyTheCurrentSelection) {
   EXPECT_TRUE([TitiqToolActions launch:TitiqToolDictionary selection:nil]);
   EXPECT_TRUE([launcher.url.lastPathComponent isEqualToString:@"DictionaryTool.app"]);
   EXPECT_EQ(launcher.applications, 4);
+}
+
+// #226, old 3211. A registration selection belongs only to the launched
+// application, including during launch. Never log the parent's value.
+TEST(SwiftToolActions, RegistrationOnlySetsTheChildEnvironment) {
+  constexpr const char *key = "TITIQ_REGISTER_WORD";
+  const auto current = []() -> std::optional<std::string> {
+    if (const char *value = std::getenv(key)) return value;
+    return std::nullopt;
+  };
+  const auto saved = current();
+  mozc::FakeMacLauncher launcher;
+  @try {
+    for (bool seeded : {true, false}) {
+      SCOPED_TRACE(seeded);
+      ASSERT_EQ(seeded ? setenv(key, "parent", 1) : unsetenv(key), 0);
+      const auto parent = current();
+      launcher.on_application = [&, parent] { EXPECT_TRUE(current() == parent); };
+      for (int round = 0; round < 2; ++round) {
+        for (NSString *word in @[ @"選択", @"" ]) {
+          ASSERT_TRUE([TitiqToolActions launch:TitiqToolWordRegister selection:(word.length ? word : nil)]);
+          EXPECT_TRUE(current() == parent);
+          NSDictionary *environment = launcher.configuration.environment;
+          EXPECT_EQ(environment.count, 1u);
+          EXPECT_TRUE([environment[@"TITIQ_REGISTER_WORD"] isEqualToString:word]);
+        }
+        ASSERT_TRUE([TitiqToolActions launch:TitiqToolConfig selection:nil]);
+        EXPECT_TRUE(current() == parent);
+        EXPECT_EQ(launcher.configuration.environment.count, 0u);
+      }
+    }
+    EXPECT_EQ(launcher.applications, 12);
+  } @finally {
+    EXPECT_EQ(saved ? setenv(key, saved->c_str(), 1) : unsetenv(key), 0);
+  }
 }

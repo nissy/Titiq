@@ -29,6 +29,33 @@ struct ContextQueryTests {
         #expect(client.reads.isEmpty)
     }
 
+    // #226, 6729. Web fields may return zero for the length of a nonempty
+    // document. Never substitute the selected text for the preceding text.
+    @Test func contextUsesTheStartOfTheSelectionEvenWhenLengthIsZero() throws {
+        let client = ProofClient()
+        client.reportedLength = 0
+        client.document = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        let host = try client.preparedHost()
+        struct Row { let start: Int, length: Int, expected: String?, reads: Int }
+        let rows = [
+            Row(start: 30, length: 0, expected: "6789ABCDEFGHIJKLMNOPQRST", reads: 1),
+            Row(start: 5, length: 0, expected: "01234", reads: 1),
+            Row(start: 3, length: 5, expected: "012", reads: 1),
+            Row(start: 0, length: 0, expected: "", reads: 0),
+            Row(start: NSNotFound, length: NSNotFound, expected: nil, reads: 0),
+            Row(start: 40, length: 0, expected: nil, reads: 1)
+        ]
+        for row in rows {
+            let (start, expected) = (row.start, row.expected)
+            client.selection = NSRange(location: start, length: row.length)
+            client.reads.removeAll()
+            let answer = host.context(client, settings: settings, correctionLength: 24) { true }
+            let prefix = expected.map { String($0.suffix(20)) }
+            #expect(answer?.text == .normal(preceding: prefix, correctionPreceding: expected), "start=\(start)")
+            #expect(client.reads.count == row.reads, "start=\(start)")
+        }
+    }
+
     @Test func onePrefixReadServesBothConsumersWithoutSplittingASurrogate() {
         let prefix = "あ😀" + String(repeating: "い", count: 19)
         let plain = EditProof.contextText(prefix, ordinaryLimit: 20, correctionLength: 20)
@@ -73,15 +100,22 @@ struct ContextQueryTests {
 
     @Test(arguments: [false, true], Probe.allCases)
     func keyContextFollowsTheProbe(live: Bool, probe: Probe) throws {
+        for short in [false, true] {
+            try checkProbe(live, probe, short: short)
+        }
+    }
+
+    private func checkProbe(_ live: Bool, _ probe: Probe, short: Bool) throws {
         let rig = try CoreRig(live: live, probe: probe != .notUsed)
         let client = ProofClient()
         let field = ProofHost(rig, client)
-        let text = "abcdefghijklmnopqrstuvwxyz0123"
+        let text = short ? "前の文" : "abcdefghijklmnopqrstuvwxyz0123"
+        if short { client.reportedLength = 0 }
         client.document = text
-        client.selection = NSRange(location: 30, length: 0)
+        client.selection = NSRange(location: text.utf16.count, length: 0)
         let tested = scriptedReply(consumed: false, sent: probe == .answered, precedingLength: 24)
         let replies = (probe == .notUsed ? [] : [tested]) + [scriptedReply("あ")]
-        #expect(try field.run(.key(rig.owner, .character), replies) == .consumed)
+        #expect(try field.run(.key(rig.owner, short ? .tab : .character), replies) == .consumed)
         #expect(rig.log == (probe == .notUsed ? [.key] : [.testKey, .key]))
         if probe != .notUsed { #expect(rig.requests.first?.precedingLength == nil) }
         let request = try #require(rig.requests.last)
@@ -133,6 +167,50 @@ struct ContextQueryTests {
         case .firstRead, .shorterRead:
             client.onRead = { [unowned client] in
                 if client.reads.count == (point == .firstRead ? 1 : 2) { run() }
+            }
+        }
+    }
+}
+
+extension ContextQueryTests {
+    @Test(arguments: [false, true])
+    func aNewEditDuringTheContextReadStopsTheOriginalKey(live: Bool) throws {
+        let rig = try CoreRig(live: live)
+        let doc = rig.document
+        // Arm the interruption on the outer request, then run the
+        // nested key inside the actual read, before its answer is used.
+        var entered = false
+        rig.beforeSend = { [unowned doc] driver in
+            doc.onTextRead = { [unowned driver, unowned doc] in
+                doc.onTextRead = nil
+                entered = true
+                do { try driver.key(.character, scriptedReply("新", live: live)) } catch { Issue.record(error) }
+            }
+        }
+        let answer = try rig.drive(.key(rig.owner, .character), reply: nil, then: nil, literal: "a")
+        try #require(entered && doc.text == "前新後" && doc.mark == 1..<2)
+        #expect(answer == .consumed)
+        if answer == .passThrough { try doc.delegated(.character, character: "a") }
+        #expect(doc.text == "前新後")
+        #expect(doc.mark == 1..<2)
+        #expect(rig.log.filter { $0 == .key }.count == 1)
+        #expect(rig.writes.count == 1)
+    }
+
+    @Test func eachContextUsesTheCurrentProtectionOfTheSameField() throws {
+        var protected = false
+        let host = HostAdapter(capabilities: [.selectedRange, .surroundingText]) { protected }
+        let doc = FakeDocument()
+        let client = DocumentClient(doc)
+        for secure in [false, true, false] {
+            protected = secure
+            let reads = (doc.selectedRangeReads, doc.textReads)
+            let context = try #require(host.context(client, settings: settings, correctionLength: 0) { true })
+            if secure {
+                #expect(context.text == .protected)
+                #expect(doc.selectedRangeReads == reads.0 && doc.textReads == reads.1)
+            } else {
+                #expect(context.text == .normal(preceding: "前", correctionPreceding: nil))
             }
         }
     }

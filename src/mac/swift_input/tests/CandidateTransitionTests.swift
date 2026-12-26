@@ -1,7 +1,9 @@
 // Copyright 2026 Titiq contributors.
 // SPDX-License-Identifier: BSD-3-Clause
 
+import Foundation
 import Testing
+import TitiqBridge
 @testable import TitiqInput
 
 // The answer a Core-only rig gives a presentation: the executor's own,
@@ -92,5 +94,58 @@ struct CandidateTransitionTests {
         #expect(display.awaitsWithdrawal && display.list == ListID(1) && display.offered == nil)
         display.answer(request.id, nil)
         #expect(display.awaitsWithdrawal, "a staged list awaits no answer")
+    }
+}
+
+// #226, old 2614–2750. With no drawing data, a visible page cannot be
+// issued. A suppressed page still has to reach the bridge to withdraw an
+// earlier one. Refuse ownership there so no renderer process can start.
+// RendererBridge_test checks the commands, including the reading alone.
+extension CandidateTransitionTests {
+    private final class Sink: NSObject, TitiqRendererSink {
+        func receiveCandidate(_ action: TitiqCandidateAction, client: Any) {}
+        func receiveToolResult(_ reply: TitiqKeyReply, client: Any) {}
+    }
+
+    enum Page: CaseIterable { case suggestion, reading, converted, focused, tab, down }
+
+    @Test(arguments: [false, true])
+    func onlyAnUnfocusedSuggestionWithoutAReadingWithdraws(live: Bool) throws {
+        let link = MozcLink(sink: Sink())
+        let client = NSObject()
+        link.renderer.owner = { _ in true }
+        try #require(link.renderer.bind(client, japaneseLayout: false))
+        defer { link.renderer.deactivate(client) }
+        for page in Page.allCases {
+            var reachedBridge = false
+            link.renderer.owner = { _ in reachedBridge = true; return false }
+            var request: CandidateRequest?
+            _ = CandidateDisplay().request(token, ListID(1), displayReply(page)) { request = $0; return .idle }
+            let effect = Presentation.showCandidates(try #require(request), live: live, edit: nil, held: 0)
+            #expect(!link.present(effect, client: client))
+            #expect(reachedBridge == (live && page == .suggestion), "\(page)")
+        }
+    }
+
+    private func displayReply(_ page: Page) -> Reply {
+        let category: CandidateCategory = switch page {
+        case .tab, .down: .prediction
+        case .focused: .conversion
+        case .suggestion, .reading, .converted: .suggestion
+        }
+        let focus: UInt32? = switch page {
+        case .tab, .focused: 0
+        case .down: 1
+        default: nil
+        }
+        let rows = samplePage(category, ["ありがとう", "明日"], focus: 0).rows
+        let candidates = CandidatePage(category: category, rows: rows, focusedIndex: focus,
+                                       total: 2, pageSize: 9, position: 0)
+        return Reply(sent: true, sessionID: 1, error: .success, consumed: true, privateInput: nil,
+                     mode: .hiragana, status: nil, result: nil, preedit: page == .reading ? reply.preedit : nil,
+                     deletion: nil, candidates: candidates, callback: nil,
+                     live: .init(conversion: page == .converted, pending: nil, reading: page == .reading,
+                                 correctionPending: nil, precedingTextRequestLength: nil),
+                     replayKeyAfterCommit: nil)
     }
 }

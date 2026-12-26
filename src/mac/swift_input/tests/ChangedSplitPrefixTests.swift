@@ -151,6 +151,34 @@ extension CombinedCommitTests {
         #expect(doc.text == "前今日はう後")
     }
 
+    // RejectedPrefixProtectsTheWord (#226). A mark with both coordinates
+    // missing is a reply, not the exception below. The actual underline stays
+    // in the field until it ends it, independent of what it reports.
+    @Test(arguments: [false, true], [Field.office, .ordinary])
+    func aHiddenRefusedWordSurvivesUntilTheFieldEndsIt(live: Bool, field: Field) throws {
+        for enter in [false, true] {
+            let rig = try converted(.typing, in: field, live: live)
+            let doc = rig.document
+            rig.nextWriteApplies = false
+            try split(rig, .typing)
+            try #require(doc.text == "前今日は後" && doc.mark == 1..<4 && doc.selection == 4..<4)
+            rig.clearLog()
+            if enter { doc.reportedMark = .unavailable }
+            let first = try rig.press(enter ? .enter : .text("う"), character: enter ? "\r" : "u")
+            #expect(first == .consumed && doc.text == "前今日は後" && doc.mark == 1..<4)
+            doc.reportedMark = .unavailable
+            let second = try rig.press(.enter, character: "\r")
+            #expect(second == .consumed && !rig.log.contains(.delegate))
+            #expect(doc.text == "前今日は後")
+            #expect(doc.mark == 1..<4 && doc.selection == 4..<4)
+            #expect(rig.log.filter { $0 == .reset }.count <= 1)
+            doc.mark = nil
+            doc.reportedMark = nil
+            #expect(try rig.press(.enter, character: "\r") == .passThrough)
+            #expect(doc.text == "前今日は\n後" && doc.mark == nil && doc.selection == 5..<5)
+        }
+    }
+
     // Known limitation (#435): where the field cannot say that the underline
     // is still there, nothing tells the refusal from a success. One key is
     // stopped, and the next one replaces the word the application kept.

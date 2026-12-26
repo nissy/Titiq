@@ -8,7 +8,7 @@ import TitiqReplyFixture
 @MainActor
 struct ReceiverTests {
     enum Route: CaseIterable {
-        case key, candidate, correction, resume, kanaPair, eisuPair, submit, turnOff
+        case key, candidate, conversion, correction, resume, kanaPair, eisuPair, submit, turnOff
 
         // Kana twice redraws the mark; Eisu twice, a submit and turning
         // input off commit it.
@@ -26,13 +26,15 @@ struct ReceiverTests {
         case .key:
             try rig.key(.character, scriptedReply("かり", live: live))
             return (rig, .key(rig.owner, .character))
-        case .candidate:
-            let page = CandidatePage(category: .suggestion, rows: [
+        case .candidate, .conversion:
+            let category: CandidateCategory = route == .conversion ? .conversion : .suggestion
+            let page = CandidatePage(category: category, rows: [
                 CandidateRow(index: 0, id: 1, value: "新", pinned: nil, pinEligible: nil)
-            ], focusedIndex: nil, total: 1, pageSize: 9, position: 0)
+            ], focusedIndex: route == .conversion ? 0 : nil, total: 1, pageSize: 9, position: 0)
             try rig.key(.character, scriptedReply("かり", candidates: page, live: live))
             let displayed = try #require(rig.display.page)
-            let click = CandidateAction(list: displayed.list, kind: .submit, category: .suggestion, id: 1, value: "新")
+            let click = CandidateAction(list: displayed.list, kind: route == .conversion ? .select : .submit,
+                                        category: category, id: 1, value: "新")
             return (rig, .candidate(displayed.token, click))
         case .correction:
             let callback = try #require(Reply(TitiqCorrectionReply("かり")).callback)
@@ -125,12 +127,13 @@ struct ReceiverTests {
 
     // IgnoredCorrectionDoesNotRedrawOrReplaceTheTimer: an unused reply leaves
     // the mark and the pending correction alone.
-    @Test(arguments: [false, true])
-    func unusedReplyKeepsThePendingCorrection(live: Bool) throws {
+    @Test(arguments: [false, true], [false, true])
+    func unusedReplyKeepsThePendingCorrection(live: Bool, reading: Bool) throws {
         let (rig, due) = try prepared(.correction, live: live)
         let pending = try #require(rig.timer.reservation)
         rig.clearLog()
-        let answer = try rig.drive(.key(rig.owner, .arrow), reply: scriptedReply(consumed: false), then: nil)
+        let reply = scriptedReply(reading ? "かり" : nil, consumed: false)
+        let answer = try rig.drive(.key(rig.owner, .arrow), reply: reply, then: nil)
         #expect(answer == .passThrough)
         #expect(rig.writes.isEmpty && rig.document.text == "前かり後" && rig.document.mark == 1..<3)
         #expect(!rig.log.contains(.cancel) && !rig.log.contains(.reserve))
@@ -144,7 +147,7 @@ struct ReceiverTests {
     // the mark of きょう while another field was active. Returning resets
     // once, and no later press commits 今日. An end during the Enter itself
     // is enterCommitsOnlyWhileTheMarkLasts.
-    enum Press: CaseIterable { case enter, direct, character, submitWhileAway }
+    enum Press: CaseIterable { case enter, direct, character, submitWhileAway, submitOnReturn }
 
     @Test(arguments: [false, true], Press.allCases)
     func returningToAnEndedMarkCannotCommitTheOldEdit(live: Bool, press: Press) throws {
@@ -163,6 +166,7 @@ struct ReceiverTests {
             let key: KeyKind = press == .enter ? .return : .directCommand
             let unused = scriptedReply(consumed: false)
             #expect(try rig.drive(.key(rig.owner, key), reply: unused, then: nil) == .passThrough)
+        case .submitOnReturn: try rig.notify(.submit(rig.owner))
         case .character, .submitWhileAway: try rig.key(.character, scriptedReply("い", live: live))
         }
         #expect(!rig.log.contains(.commit) && !first.text.contains("今日"), "\(first.text)")
@@ -176,7 +180,7 @@ struct ReceiverTests {
 
     // SameFieldCommitChecksTheMarkAgainAfterTheReply: Enter commits この箸
     // once, but not after the application ended the mark meanwhile.
-    enum End: CaseIterable { case never, duringTheReply, atTheWriteCheck }
+    enum End: CaseIterable { case never, reportedAtEnd, duringTheReply, atTheWriteCheck }
 
     @Test(arguments: [false, true], End.allCases)
     func enterCommitsOnlyWhileTheMarkLasts(live: Bool, end: End) throws {
@@ -186,6 +190,10 @@ struct ReceiverTests {
         rig.clearLog()
         switch end {
         case .never: break
+        case .reportedAtEnd:
+            try rig.notify(.click(rig.owner))
+            doc.reportedMark = .reportedMark(location: 4, length: 3)
+            doc.onReplaced = { [weak doc] _, _ in doc?.reportedMark = nil }
         case .duringTheReply: rig.duringSend = { _ in doc.mark = nil }
         case .atTheWriteCheck:
             rig.beforeWrite = { [unowned doc] _ in
@@ -195,8 +203,9 @@ struct ReceiverTests {
         #expect(try rig.key(.return, scriptedReply(commit: "この箸")) == .consumed)
         doc.onMarkRead = nil
         #expect(doc.text == "前この箸後" && doc.mark == nil && doc.selection == 4..<4)
-        #expect(rig.log.filter { $0 == .commit }.count == (end == .never ? 1 : 0), "\(rig.log)")
-        #expect(rig.log.filter { $0 == .reset }.count == (end == .never ? 0 : 1), "\(rig.log)")
+        let survives = end == .never || end == .reportedAtEnd
+        #expect(rig.log.filter { $0 == .commit }.count == (survives ? 1 : 0), "\(rig.log)")
+        #expect(rig.log.filter { $0 == .reset }.count == (survives ? 0 : 1), "\(rig.log)")
         try rig.key(.character, scriptedReply("い", live: live))
         #expect(doc.text == "前この箸い後" && doc.mark == 4..<5)
     }
@@ -285,8 +294,11 @@ struct ReceiverTests {
 extension ReceiverTests {
     // While UNDO is being confirmed, a nested key must not replace the
     // preview or be replayed. The user can type it again after UNDO (#258).
-    @Test(arguments: [false, true], [false, true])
-    func newKeyWhileUndoIsSentPreservesThePreview(live: Bool, beforeSend: Bool) throws {
+    enum Confirmation: CaseIterable { case before, sending, disconnected }
+
+    @Test(arguments: [false, true], Confirmation.allCases)
+    func newKeyWhileUndoIsSentPreservesThePreview(live: Bool, confirmation: Confirmation) throws {
+        let beforeSend = confirmation == .before
         let rig = try CoreRig(FakeDocument("前後", selection: 1..<1), live: live)
         try rig.key(.character, scriptedReply(commit: "日本", undoID: 42, live: live))
         rig.clearLog()
@@ -302,9 +314,17 @@ extension ReceiverTests {
             if beforeSend { preparing.beforeSend = interrupt } else { preparing.duringSend = interrupt }
         }
         let preview = scriptedReply("にほん", deletion: .init(offset: -2, length: 2), live: live)
-        try rig.notify(.reedit(rig.owner), reply: preview, then: preview)
+        try rig.notify(.reedit(rig.owner), reply: preview, then: confirmation == .disconnected
+                       ? scriptedReply(sent: false) : preview)
         #expect(inner == .consumed)
         #expect(rig.log.filter { $0 == .undo(42) }.count == 1)
+        if confirmation == .disconnected {
+            #expect(rig.log.contains(.reset) && !rig.log.contains(.delegate) && !rig.log.contains(.key))
+            try #require(doc.text == "前日本後" && doc.mark == nil && doc.selection == 3..<3)
+            try rig.key(.character, scriptedReply("t", live: live), character: "t")
+            #expect(doc.text == "前日本t後" && doc.mark == 3..<4)
+            return
+        }
         #expect(!rig.log.contains(.reset))
         #expect(!rig.log.contains(.delegate))
         #expect(!rig.log.contains(.key))
@@ -344,5 +364,36 @@ extension ReceiverTests {
         }
         #expect(!rig.log.contains(.prepareUndo(42)))
         #expect(doc.text == "日本日本" && doc.mark == nil)
+    }
+}
+
+extension ReceiverTests {
+    enum Late: CaseIterable { case submit, cursor, correction }
+
+    @Test(arguments: [false, true], Late.allCases)
+    func anEndedWordCannotReplaceTheNewSelection(live: Bool, late: Late) throws {
+        for click in [false, true] {
+            for secure in [false, true] {
+                for zero in [false, true] {
+                    let (rig, due) = try prepared(late == .correction ? .correction : .candidate, live: live)
+                    let doc = rig.document
+                    doc.secure = secure
+                    let reads = (doc.textReads, doc.selectedRangeReads)
+                    rig.clearLog()
+                    if click { try rig.notify(.click(rig.owner)) }
+                    doc.mark = nil
+                    doc.selection = 3..<4
+                    doc.reportedMark = zero ? .reportedMark(location: 3, length: 0) : .absent
+                    switch late {
+                    case .submit: try rig.notify(.submit(rig.owner))
+                    case .cursor: try rig.notify(.cursor(rig.owner))
+                    case .correction: try rig.notify(due)
+                    }
+                    #expect(doc.text == "前かり後" && doc.mark == nil && doc.selection == 3..<4)
+                    #expect(rig.writes.isEmpty && !rig.log.contains(.submit))
+                    if secure { #expect(doc.textReads == reads.0 && doc.selectedRangeReads == reads.1) }
+                }
+            }
+        }
     }
 }
