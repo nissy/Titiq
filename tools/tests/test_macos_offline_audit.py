@@ -6,6 +6,7 @@ from __future__ import annotations
 import sys
 import tempfile
 from pathlib import Path
+import re
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -50,6 +51,23 @@ class SourceGateTest(unittest.TestCase):
             macos.write_text("::socket(AF_INET, SOCK_STREAM, 0);\n", encoding="utf-8")
             violations, _ = source_gate.check_source(root)
             self.assertTrue(any("src/zenz_scorer/main_mac.cc:" in item for item in violations))
+
+    def test_each_protection_of_the_bridge_is_required(self):
+        rel = "src/mac/swift_input/MozcBridge.mm"
+        checks = source_gate.REQUIRED[rel]
+        source = (Path(source_gate.__file__).resolve().parents[1] / rel).read_text(encoding="utf-8")
+
+        def missing(text):
+            return [name for name, rule in checks if not re.search(rule, text, flags=re.MULTILINE)]
+
+        self.assertEqual(missing(source), [])
+        # Every place that reads the protection or marks a password context.
+        for word in ("IsSecureEventInputEnabled()", "set_input_field_type(Context::PASSWORD)"):
+            parts = source.split(word)
+            self.assertGreater(len(parts), 2)
+            for i in range(1, len(parts)):
+                with self.subTest(word=word, place=i):
+                    self.assertTrue(missing(word.join(parts[:i]) + "none" + word.join(parts[i:])))
 
     def test_contract_breaks_fail_closed(self):
         with tempfile.TemporaryDirectory() as tmp:

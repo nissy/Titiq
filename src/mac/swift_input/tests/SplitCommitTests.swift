@@ -4,7 +4,7 @@
 import Testing
 @testable import TitiqInput
 
-// mozc_imk_input_controller_test.mm at 1c4a350f6. A scripted response
+// From the tests of the old controller at 1c4a350f6. A scripted response
 // supplies the two parts, not a result for the document verification.
 @MainActor
 struct SplitCommitTests: SplitFixture {

@@ -65,7 +65,6 @@ editor_file=$HERE/scenarios/editor.json
 bazel_args=()
 for arg in "$@"; do
   case $arg in
-    --swift-input) ;;  # The only input now; accepted for the commands written before.
     --no-build) build=0 ;;
     --only=*) only=${arg#--only=} ;;
     --learning-only) learning=1 ;;

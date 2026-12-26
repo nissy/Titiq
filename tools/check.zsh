@@ -268,7 +268,7 @@ print("\n".join(sorted({label(n) for n in seen} & tests)))
   return 0
 }
 
-# The four counterexamples must run even when the normal selection is empty.
+# The two counterexamples must run even when the normal selection is empty.
 # Keep their raw test failures separate from the verdict on regressions.
 stage_stress() {
   local python rc=0 events=$TMP/stress.json
@@ -277,7 +277,7 @@ stage_stress() {
   cd $SRC_DIR || return 1
   bz test $BAZEL_OPTS --features=swift.enable_testing --nocache_test_results \
     --flaky_test_attempts=1 --build_event_json_file=$events -- \
-    //mac:textedit_stress_test //mac/swift_input:textedit_stress_test >$TMP/stress.log 2>&1 || rc=$?
+    //mac/swift_input:textedit_stress_test >$TMP/stress.log 2>&1 || rc=$?
   if ! "$python" -I -B "$HERE/check_textedit_stress.py" "$events" "$rc"; then
     cat $TMP/stress.log >&2
     return 1

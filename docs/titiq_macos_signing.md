@@ -52,8 +52,8 @@ older checkout stops there:
   [signing script](../tools/release/macos_sign_notarize.zsh);
 - `verify_release_package.zsh`, which the Zenz package workflows run, and the
   package jobs of `macos.yaml`;
-- `tools/titiq_vm/run.zsh`, for every `--put` file named `Titiq.pkg`, and so
-  `e2e_textedit.zsh` and the `vm-e2e` stage.
+- `tools/titiq_vm/run.zsh`, for every `--put` package with `Titiq.app`,
+  whatever its name, and so `e2e_textedit.zsh` and the `vm-e2e` stage.
 
 `check_input_package_test.zsh` next to it tests the check and these callers.
 Older checkouts, and workflows started on older branches, have neither the
@@ -111,6 +111,7 @@ Publishing needs the owner's approval.
    `check` stops unless the commit in the name is in `origin/main` without
    local changes, both slices have the Swift input, the signatures, the ticket
    and Gatekeeper's answer are good, and the copy is byte for byte the same.
+   It says `may be published` only when a copy was named.
    The commit is read from the file name, so never rename the file in `dist/`.
 2. Record the commit and the SHA-256 that it prints in the release notes, and
    write `SHA256SUMS.txt` from the copy to upload.

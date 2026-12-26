@@ -33,6 +33,7 @@
 #             input, the signatures, the ticket and Gatekeeper's answer, and
 #             that every <copy> (the renamed file to upload, the asset
 #             downloaded again) is byte for byte the same. Prints the SHA-256.
+#             Says that a file may be published only when given a <copy>.
 #
 # <pkg> and <submission id> default to the last `build` and `notarize`
 # (remembered in dist/.macos_release_state, git-ignored like all of dist/).
@@ -51,7 +52,7 @@ setopt err_exit no_unset pipe_fail
 
 readonly ROOT=${0:A:h:h:h}
 readonly SRC_DIR=$ROOT/src
-(( $# )) || { sed -n '2,48p' $0; exit 2; }
+(( $# )) || { sed -n '2,49p' $0; exit 2; }
 cmd=$1; shift
 if [[ ${1:-} == --vm-trace ]]; then
   shift
@@ -299,13 +300,19 @@ cmd_check() {
   for copy in "$@"; do
     cmp -- $pkg $copy || die "not the same file as ${pkg:t}: $copy"
   done
-  note "may be published: commit $commit, SHA-256 $(shasum -a 256 $pkg | cut -d ' ' -f 1)"
+  local sha
+  sha=$(shasum -a 256 $pkg | cut -d ' ' -f 1)
+  if (( $# )); then
+    note "may be published: commit $commit, SHA-256 $sha: $*"
+  else
+    note "good, but no copy was compared: name the file to upload too. commit $commit, SHA-256 $sha"
+  fi
 }
 
 mode_option=
 if (( VM_TRACE )); then mode_option=" --vm-trace"; fi
 case $cmd in
   build|notarize|status|staple|check) cmd_$cmd "$@" ;;
-  -h|--help) sed -n '2,48p' $0 ;;
+  -h|--help) sed -n '2,49p' $0 ;;
   *) die "unknown command: $cmd" ;;
 esac

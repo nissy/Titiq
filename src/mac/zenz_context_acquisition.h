@@ -6,8 +6,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <string>
-#include <string_view>
 #include <vector>
 
 namespace mozc::mac {
@@ -44,11 +42,6 @@ size_t GetPrecedingReadUtf16Units(uint32_t zenz_characters);
 // before it.
 std::vector<ZenzContextNativeRange> PlanPrecedingReads(
     size_t selection_location, size_t units);
-
-// Trims UTF-8 text by Unicode character count without splitting a character,
-// keeping the end.
-std::string TakeTrailingZenzContextCharacters(std::string_view text,
-                                              size_t max_characters);
 
 }  // namespace mozc::mac
 

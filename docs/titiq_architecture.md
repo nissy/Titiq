@@ -13,8 +13,8 @@ SPDX-License-Identifier: BSD-3-Clause
 
 Mac の入力処理は [Swift 版](../src/mac/swift_input/IMKController.mm)だけを[製品に組み込む](../src/mac/BUILD.bazel)（`mozc_macos_main_lib`）。
 ビルドの指定では変えられない（[#226](https://github.com/nissy/Titiq/issues/226)）。変換・学習には既存の C++ を使う。
-[Objective-C++ 版](../src/mac/mozc_imk_input_controller.mm)は旧試験だけがビルドし、次の段で取り除く。
-コードの統合、[品質の判定](https://github.com/nissy/Titiq/issues/139)、[配布切替と旧処理の撤去](titiq_swift_design.md#旧受け口と-swift-版の併存と撤去)は別々に行う。
+作り直す前の [Objective-C++ 版](https://github.com/nissy/Titiq/blob/1750b5873/src/mac/mozc_imk_input_controller.mm)は取り除いた。その試験と Swift 側の対応は[旧試験の一覧](titiq_old_input_tests.md)で追う。
+コードの統合、[品質の判定](https://github.com/nissy/Titiq/issues/139)、[旧の入力の撤去](titiq_swift_design.md#旧受け口と-swift-版の併存と撤去)は別々に行う。
 
 | 知りたいこと | 最初に見る資料 |
 | --- | --- |
@@ -81,12 +81,12 @@ flowchart TD
 
 たとえば「今日は」を確定して「い」を続ける場合、後半は新しい打鍵から生まれる。
 先頭文節だけを確定した場合は元の変換の残りが後半になる。両者の由来は `replay_key_after_commit` で区別する。
-両版とも[共通の判定](../src/mac/split_mark.h)で、最初から位置を照会できない欄と、途中で保護や位置が変わった場合を区別する。
+Swift 版は[部分確定の判定](../src/mac/split_mark.h)で、最初から位置を照会できない欄と、途中で保護や位置が変わった場合を区別する。
 実際の反映と照会結果が一致しない場合の限界は [#211](https://github.com/nissy/Titiq/issues/211) で追跡する。
 
 ## 現行の入口と変更目標
 
-以下は共通の変換処理と、従来の Mac 入力処理に対する第2-Bの受入条件。表は第2-Bの目標として [#150 の範囲決定](https://github.com/nissy/Titiq/issues/150#issuecomment-7703243101) で合意し、#138 で実装した。部分確定の残り（[#174](https://github.com/nissy/Titiq/issues/174)）と反映と照会の不一致（[#211](https://github.com/nissy/Titiq/issues/211)）は両方の版で追跡中で、関わる行は完了とみなさない。Swift 版だけの保護の変化は [#257](https://github.com/nissy/Titiq/issues/257) で追う。
+以下は共通の変換処理と、取り除いた従来の Mac 入力処理に対する第2-Bの受入条件。表は第2-Bの目標として [#150 の範囲決定](https://github.com/nissy/Titiq/issues/150#issuecomment-7703243101) で合意し、#138 で実装した。部分確定の残り（[#174](https://github.com/nissy/Titiq/issues/174)）と反映と照会の不一致（[#211](https://github.com/nissy/Titiq/issues/211)）は Swift 版で追跡中で、関わる行は完了とみなさない。Swift 版だけの保護の変化は [#257](https://github.com/nissy/Titiq/issues/257) で追う。
 Swift での同等性を示すには、上の対応箇所と実アプリの結果も照合する。
 
 | 現行の入口 | 更新する情報と失効の境界（目標） | 変更前から比較する操作 |
@@ -96,7 +96,7 @@ Swift での同等性を示すには、上の対応箇所と実アプリの結�
 | [EngineConverter](../src/engine/engine_converter.cc) と [Converter](../src/converter/converter.cc) | 通常変換・辞書は Mozc。Titiq は読み範囲と手選択を保持。境界変更・重なる編集時に再評価し、確定した分だけ消費 | 英単語の再分割、数字連動、右文節を選んだまま先頭だけ確定 |
 | Session の AdvancePendingZenzLiveCorrection と [補正の実行](../src/session/zenz_live_corrector.cc) | Session が編集・設定・期限から応答の採否を決める。同じ編集で要求だけ更新する場合も古い応答を退ける | 期限の前後、同じ読みの再入力、取消後の応答、手選択後の遅延 |
 | Session の FillLiveDisplay、OutputPendingLiveConversion と [表示](../src/engine/engine_output.cc) | 採用済みの状態から表示。削除後の表示保留は補正要求なしでも成立。再描画は期限を延長しない | 追記、削除、保留中の確定、候補に戻せない補正 |
-| [Mac](../src/mac/mozc_imk_input_controller.mm) の applyEdit、handleEvent と [Client](../src/client/client.cc) の PushHistory | Mac は各書き込みの対象、Client は復元用の未確定分。受信と本文反映を区別。対象が変われば古い置換を止める | 同じ欄での下線終了、欄の往復、再描画、確定後の選択移動と再接続 |
+| [Mac](https://github.com/nissy/Titiq/blob/1750b5873/src/mac/mozc_imk_input_controller.mm) の applyEdit、handleEvent と [Client](../src/client/client.cc) の PushHistory | Mac は各書き込みの対象、Client は復元用の未確定分。受信と本文反映を区別。対象が変われば古い置換を止める | 同じ欄での下線終了、欄の往復、再描画、確定後の選択移動と再接続 |
 | Session の FinishCommit、Undo と [拒否記録](../src/engine/zenz_rejection_store.h) | 確定ごとに学習先と結果を区別。別の確定の履歴を代用しない。全消去後に以前の記録を戻さない | 部分確定直後の取消、学習だけ取り消した後の本文取消、二つの欄で同じ拒否 |
 
 ## 変更例と反例
@@ -235,8 +235,8 @@ Swift での同等性を示すには、上の対応箇所と実アプリの結�
 ### 同じ入力先で下線が終了した場合
 
 [#173](https://github.com/nissy/Titiq/issues/173) の境界は、入力欄が同じかではなく、元の未確定編集が続いているか。
-[Macコントローラ](../src/mac/mozc_imk_input_controller.mm) はクリック後の編集を、欄を離れたときと同じ
-`AnchoredMark` で扱う。送信と描画の両方で元の範囲を確認し、確認が取れない古い編集は変換と候補を分離する。
+[従来版](https://github.com/nissy/Titiq/blob/1750b5873/src/mac/mozc_imk_input_controller.mm)はクリック後の編集を、欄を離れたときと同じ
+`AnchoredMark` で扱った。送信と描画の両方で元の範囲を確認し、確認が取れない古い編集は変換と候補を分離する。
 照会中に新しい編集が入れば、古い返信で書き込まず、新しい編集も消さない。
 
 アプリが下線の長さをゼロと報告した場合と、範囲を取得できない場合を区別する。

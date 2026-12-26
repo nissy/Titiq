@@ -16,8 +16,8 @@
 # ~/titiq_vm/out/. That folder is copied to --out (default:
 # tools/titiq_vm/out/<time>/, git-ignored) even when the script fails.
 # run.zsh exits with the script's status.
-# A --put file named Titiq.pkg must have the Swift input
-# (tools/release/check_input_package.zsh).
+# A --put package with Titiq.app, whatever its name, must have the Swift input
+# (tools/release/check_input_package.zsh). Other packages are not looked into.
 #
 # A script that needs a new login session (for example after installing
 # something that macOS loads at login) exits with status 100: run.zsh then
@@ -63,9 +63,11 @@ if [[ $script == "$VM_DIR/guest/e2e_textedit.zsh" || $script == "$VM_DIR/guest/s
 fi
 for f in $puts; do
   [[ -f $f ]] || die "no such file: $f"
-  # The guest scripts install Titiq.pkg: refuse the input from before Swift
-  # here, so that no check of it can pass (#226). Recording is allowed.
-  if [[ ${f:t} == Titiq.pkg ]]; then
+  # Refuse the input from before Swift here, whatever the package is called,
+  # so that no check of it can pass (#226). Recording is allowed.
+  [[ ${f:t:l} == *.pkg ]] || continue
+  payload=$(/usr/sbin/pkgutil --payload-files "$f") || die "could not read the package: $f"
+  if [[ ${f:t} == Titiq.pkg || $payload == *'/Titiq.app/'* ]]; then
     "${VM_DIR:h}/release/check_input_package.zsh" --trace=any "$f" ||
       die "not a package to check: $f"
   fi

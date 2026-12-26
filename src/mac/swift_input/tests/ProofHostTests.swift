@@ -10,7 +10,7 @@ import Testing
 // lag, its mark ended, or the write itself calls back.
 @MainActor
 struct ProofHostTests {
-    // mozc_imk_input_controller.mm verifyContinuingComposition/applyEdit:
+    // The old controller (1c4a350f6) verifyContinuingComposition/applyEdit:
     // uninterrupted typing uses the host's implicit mark, not a substring.
     @Test(arguments: [false, true], [false, true])
     func delayedHostReportsDuringOrdinaryTyping(live: Bool, laggingRange: Bool) throws {
@@ -73,7 +73,7 @@ struct ProofHostTests {
         #expect(rig.log == [.key, .reset])
     }
 
-    // mozc_imk_input_controller_test.mm @ 1c4a350f6:
+    // The tests of the old controller at 1c4a350f6:
     // SameFieldEndedMarkDoesNotReplaceCurrentSelection (kTyping, no click)
     // and ReturningToAnEndedMarkCannotSubmitTheOldEdit (kType).
     @Test(arguments: [false, true], [false, true])

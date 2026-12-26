@@ -22,8 +22,8 @@ SPDX-License-Identifier: BSD-3-Clause
 
 ### 作業を再開するとき
 
-1. **対象を決める。** [全体計画 #124](https://github.com/nissy/Titiq/issues/124) から進行中の段階と個別 Issue の本文を開く。作業起点は [#222](https://github.com/nissy/Titiq/pull/222) を取り込んだ `main`。調べるコミットと、従来版・Swift 版のどちらを使ったかを記録する。コードの統合、受入検査、配布切替は別々に判断する。
-2. **変更の根拠を追う。** [共通の入力仕様](titiq_input.md)と [Swift 版の操作表](titiq_swift_input.md)で対象の操作と合意を確かめる。[責任分担図](titiq_architecture.md)から対象版の実装と回帰試験をたどり、Swift 版は[編集の設計](titiq_swift_design.md)と[試験対応表](titiq_swift_port.md)を照合する。例えば部分確定では、比較元の旧試験に加えて [#211](https://github.com/nissy/Titiq/issues/211) 後の[共通判定](../src/mac/split_mark.h)と両版の試験を確認する。
+1. **対象を決める。** [全体計画 #124](https://github.com/nissy/Titiq/issues/124) から進行中の段階と個別 Issue の本文を開く。作業起点は [#222](https://github.com/nissy/Titiq/pull/222) を取り込んだ `main`。調べるコミットを記録する。`1750b5873` までの版は、従来版・Swift 版のどちらを使ったかも記録する。コードの統合、受入検査、配布切替は別々に判断する。
+2. **変更の根拠を追う。** [共通の入力仕様](titiq_input.md)と [Swift 版の操作表](titiq_swift_input.md)で対象の操作と合意を確かめる。[責任分担図](titiq_architecture.md)から対象版の実装と回帰試験をたどり、Swift 版は[編集の設計](titiq_swift_design.md)と[試験対応表](titiq_swift_port.md)を照合する。例えば部分確定では、比較元の旧試験に加えて [#211](https://github.com/nissy/Titiq/issues/211) 後の[判定](../src/mac/split_mark.h)と Swift 版の試験を確認する。
 3. **記録の用途を分ける。** 旧試作、比較用の下書き PR、過去の引き継ぎや実験は、その版で起きたことを調べるために使う。そこにある手順や数値を現在の実装指示・合格条件には使わない。判断が割れたら[矛盾の扱い](#矛盾を見つけたら)に従う。
 
 作業先や判断が変わったら、現行の案内は Issue 本文に集め、古い指示には対象版と後継の参照先を添える。
@@ -124,7 +124,7 @@ SPDX-License-Identifier: BSD-3-Clause
 | 監査前後 | [第1段階の記録](https://github.com/nissy/Titiq/issues/142)の `3b6a84515` | 確定の取り消し、再編集、入力欄の往復、本文と学習の対応。 |
 | 監査開始時 | [v2.1.0 初回タグ](https://github.com/nissy/Titiq/tree/v2.1.0)（`85b5e2bb1`） | [#154](https://github.com/nissy/Titiq/pull/154) の選択再編集と、変更前の性能・保守性。 |
 | 公開版との比較・切り戻し | [v2.1.0 の12月14日更新版](https://github.com/nissy/Titiq/releases/tag/v2.1.0)（ビルド元 `bcd0e7451`、pkg の SHA-256 先頭 `15069f0336ed`） | [#170](https://github.com/nissy/Titiq/pull/170) を含む利用者向け配布物。版名だけでは初版と区別できない。比較時はファイルのハッシュ全体を記録する。 |
-| Swift への移行 | [統合版 `1c4a350f6`](https://github.com/nissy/Titiq/tree/1c4a350f6) の旧試験と、検証対象コミットの両ビルド | [旧試験との対応表](titiq_swift_port.md)で意図した差と未確認を区別する。旧版でも失う文字を正解にしない。 |
+| Swift への移行 | [統合版 `1c4a350f6`](https://github.com/nissy/Titiq/tree/1c4a350f6) の旧試験と、検証対象コミット | [旧試験との対応表](titiq_swift_port.md)と[旧試験の一覧](titiq_old_input_tests.md)で意図した差と未確認を区別する。旧版でも失う文字を正解にしない。 |
 | 各作業 PR | 上記の該当する基準版と、取り込み直前の対象ブランチ（#222 以後は `main`） | 最初に差が出た変更と、変更を積み重ねた結果の両方を調べる。 |
 | 変換精度の推移 | 計画開始時の `92524e288` | 第3段階の改善幅を測る基準。第2段階は既存の正解と動作を守る。 |
 
@@ -183,7 +183,7 @@ LiveEditor は製品と同じ Swift 版の入力を動かす。どの操作を�
 | [ローカル検査](titiq_verification.md#run-every-local-check) | `tools/check.zsh` は既定で差分から対象を選ぶ。全体確認では `--all` を使い、実行した対象と除外・スキップを確認する。実行対象ゼロを合格の根拠にしない。 |
 | [Session と LiveEditor](titiq_verification.md#the-two-checkers) | Session は共通の変換出力を検査する。`omitted` は省略した検査。LiveEditor の編集結果と画像は `input_controller` で対象を確認し、Swift 版は[予定打鍵数](titiq_verification.md#the-two-checkers)と送信数、`swift_keys` の一致も確かめる。 |
 | [Swift 版の模擬試験](titiq_verification.md#swift-input-tests) | 模擬した入力欄や変換応答を明記する。例えば[部分確定の試験](../src/mac/swift_input/tests/SplitCommitTests.swift)では確定文と残りを指定して本文への反映を調べる。実際の変換や学習、実アプリで同じ割り込みが起きることは別に確かめる。 |
-| [Swift 版の既存機能](https://github.com/nissy/Titiq/issues/223) | 旧試験に対応する試験と、Swift 指定で作ったパッケージを使う仮想 Mac の実操作を照合する。各操作を両モードで次の打鍵、確定、保存まで調べる。LiveEditor で Swift の打鍵を確認しても、実アプリ固有の動作は別に確認する。 |
+| [Swift 版の既存機能](https://github.com/nissy/Titiq/issues/223) | 旧試験に対応する試験と、パッケージを使う仮想 Mac の実操作を照合する。各操作を両モードで次の打鍵、確定、保存まで調べる。LiveEditor で Swift の打鍵を確認しても、実アプリ固有の動作は別に確認する。 |
 | [仮想 Mac](titiq_vm.md#run-the-check) | 標準の TextEdit 検査は新規導入と同じパッケージの再導入でライブ変換オンの `nihon` → Return の保存結果を確認する。オフでの入力と両モードでの再編集・保存は別に検査する。別の版からの更新や他アプリは試した範囲を別記する。 |
 | 実機 | ソフトウェアで送ったかなキーと物理キーの割り当てを区別する。右 Cmd の確認は [#58](https://github.com/nissy/Titiq/issues/58) で独立して追う。 |
 

@@ -53,7 +53,7 @@ Safari では、入力のたびに検索するページが一瞬の `LM` で再�
 `nil` となり、先に下線が終わると本文と範囲が一致しても同じ文字の確定で二重になった。
 
 4例とも同じ文字の確定後と X の後は `markedRange` の位置・長さがともに `NSNotFound`。
-この値だけから下線の終了は判定できない（[既存の範囲照会](../src/mac/mozc_imk_input_controller.mm)
+この値だけから下線の終了は判定できない（[既存の範囲照会](https://github.com/nissy/Titiq/blob/1750b5873/src/mac/mozc_imk_input_controller.mm)
 の `QueryClientRange` 参照）。今回は画面、次の挿入位置、最終本文を合わせて評価した。
 
 ## 設計に使える範囲

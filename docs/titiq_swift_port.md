@@ -102,7 +102,7 @@ Swift 側では [CoreRig](../src/mac/swift_input/tests/CoreRig.swift) と [FakeD
 **第2-C での追加確認**　以下は[第8回の記録](#第8回の限定レビュー後の検査211)の後に模型で確認した範囲。実際の Word で下線の報告が遅れるかどうかは [#217](https://github.com/nissy/Titiq/issues/217) に残す。
 
 - [#218](https://github.com/nissy/Titiq/issues/218)　変換の応答を待つ間に保護が切り替わり、下線が短くなると、従来版では「今日は雨」が「今日はは雨」になった。前半を書けるかどうかは後半の送信可否とは別に判断する。元の範囲と矛盾したら書かない。保護中は本文と選択を読まない。
-- [#220](https://github.com/nissy/Titiq/issues/220)　前半の確定を拒否され、旧下線が残っていれば次の文字や Return をアプリに渡さず本文を保つ。下線終了後に打ち直せる。[Swift 版](../src/mac/swift_input/tests/ChangedSplitPrefixTests.swift)と[従来版](../src/mac/mozc_imk_input_controller_test.mm)で、両ライブ設定を検査する。
+- [#220](https://github.com/nissy/Titiq/issues/220)　前半の確定を拒否され、旧下線が残っていれば次の文字や Return をアプリに渡さず本文を保つ。下線終了後に打ち直せる。[Swift 版](../src/mac/swift_input/tests/ChangedSplitPrefixTests.swift)と[従来版](https://github.com/nissy/Titiq/blob/1750b5873/src/mac/mozc_imk_input_controller_test.mm)で、両ライブ設定を検査する。
 - [#219](https://github.com/nissy/Titiq/issues/219)　[設定の取得](../src/mac/swift_input/MozcBridge.mm)と配列指定が終わり、同じ入力先と操作が有効な場合だけ、キー割り当て・円キー・変換設定などをまとめて反映する。配列指定の例外や途中の失効を検出する。アプリが正常に戻って指定を無視した場合までは判定できない。[試験](../src/mac/swift_input/tests/MozcBridge_test.mm)では拒否、再試行、入れ子の設定変更を区別する。
 
 
@@ -184,7 +184,7 @@ Swift は最適化・開発用ともに205本中201本、統合版は190本中18
 ### TextEdit の部分確定と追加入力（#211）
 
 2026-12-17、`1535a855e` からの作業ツリー。[#211](https://github.com/nissy/Titiq/issues/211) の判定は[部分確定の条件](titiq_input.md#inserting-the-rest-of-a-combined-commit-on-mac)に従う。
-[Swift の TextEditTraceReplay](../src/mac/swift_input/tests/TextEditTraceReplay.swift) と [旧受け口の同名試験](../src/mac/mozc_imk_input_controller_test.mm) は、変換結果から後半を置いて Return を押すまでを照合する。実機の打鍵、学習、ファイル保存はこの試験に含めない。
+[Swift の TextEditTraceReplay](../src/mac/swift_input/tests/TextEditTraceReplay.swift) と [旧受け口の同名試験](https://github.com/nissy/Titiq/blob/1750b5873/src/mac/mozc_imk_input_controller_test.mm) は、変換結果から後半を置いて Return を押すまでを照合する。実機の打鍵、学習、ファイル保存はこの試験に含めない。
 
 | 対象 | 位置・長さともに NSNotFound（実測2条件） | 長さ0の対照2条件 |
 | --- | --- | --- |
@@ -192,7 +192,7 @@ Swift は最適化・開発用ともに205本中201本、統合版は190本中18
 | 統合版・Swift 版の修正前 | 各2件で後半が欠落 | 各2件合格 |
 | 両受け口の修正後 | 各2件合格 | 各2件合格 |
 
-過去版はリポジトリ直下で [tools/titiq_verify/replay_textedit.zsh](../tools/titiq_verify/replay_textedit.zsh) を引数なし（元のタグ）、または `7c52585d3`（差し替え版相当）で実行する。過去の受け口を一時ディレクトリに展開し、現在の旧受け口の試験から共通の4件だけを加える。タグや作業ツリーは書き換えない。
+過去版はリポジトリ直下で [tools/titiq_verify/replay_textedit.zsh](https://github.com/nissy/Titiq/blob/1750b5873/tools/titiq_verify/replay_textedit.zsh)（旧受け口と一緒に取り除いた）を引数なし（元のタグ）、または `7c52585d3`（差し替え版相当）で実行した。過去の受け口を一時ディレクトリに展開し、当時の旧受け口の試験から共通の4件だけを加えた。
 
 追加の負例は両モードで、カーソル移動、前半の変更、古い後半の残存、初回の照合失敗と再試行などを検査した。
 初回の証拠を再利用せず、下線なしを新たに確認した後だけ後半を1回戻す。

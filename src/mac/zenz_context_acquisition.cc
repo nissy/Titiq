@@ -6,11 +6,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
-#include <string>
-#include <string_view>
 #include <vector>
-
-#include "base/util.h"
 
 namespace mozc::mac {
 namespace {
@@ -51,21 +47,6 @@ std::vector<ZenzContextNativeRange> PlanPrecedingReads(
          .length = kWebViewPrecedingUtf16Units});
   }
   return reads;
-}
-
-std::string TakeTrailingZenzContextCharacters(
-    const std::string_view text, const size_t max_characters) {
-  if (max_characters == 0 || text.empty()) {
-    return std::string();
-  }
-
-  const size_t length = Util::CharsLen(text);
-  if (length <= max_characters) {
-    return std::string(text);
-  }
-
-  return std::string(
-      Util::Utf8SubString(text, length - max_characters, max_characters));
 }
 
 }  // namespace mozc::mac
