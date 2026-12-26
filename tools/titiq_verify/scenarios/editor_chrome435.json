@@ -1,5 +1,72 @@
 [
  {
+  "name": "chrome548_clear",
+  "description": "#548 The page changes under a stale Chrome mark.",
+  "requires": ["zenz"],
+  "config": {"live_conversion": true, "zenz": true, "host": "length text ended"},
+  "steps": [
+   {"type": "kyou"},
+   {"check": {"marked": "今日", "correction_scheduled": false}, "label": "immediate"},
+   {"change_page": ""},
+   {"pause": 0.4},
+   {"wait": 1},
+   {"check": {"text": "", "marked": "", "page_untouched": true}, "label": "after change"}
+  ]
+ },
+ {
+  "name": "chrome548_replace",
+  "description": "#548 The page changes under a stale Chrome mark.",
+  "requires": ["zenz"],
+  "config": {"live_conversion": true, "zenz": true, "host": "length text ended"},
+  "steps": [
+   {"type": "kyou"},
+   {"check": {"marked": "今日", "correction_scheduled": false}, "label": "immediate"},
+   {"change_page": "XYZ"},
+   {"pause": 0.4},
+   {"wait": 1},
+   {"check": {"text": "XYZ", "marked": "", "page_untouched": true}, "label": "after change"}
+  ]
+ },
+ {
+  "name": "chrome548_prepend",
+  "description": "#548 The page changes under a stale Chrome mark.",
+  "requires": ["zenz"],
+  "config": {"live_conversion": true, "zenz": true, "host": "length text ended"},
+  "steps": [
+   {"type": "kyou"},
+   {"check": {"marked": "今日", "correction_scheduled": false}, "label": "immediate"},
+   {"change_page": "XYZ今日"},
+   {"pause": 0.4},
+   {"wait": 1},
+   {"check": {"text": "XYZ今日", "marked": "", "page_untouched": true}, "label": "after change"}
+  ]
+ },
+ {
+  "name": "chrome548_field",
+  "description": "#548 The page changes under a stale Chrome mark.",
+  "requires": ["zenz"],
+  "config": {"live_conversion": true, "zenz": true, "host": "length text ended"},
+  "steps": [
+   {"type": "kyou"},
+   {"check": {"marked": "今日", "correction_scheduled": false}, "label": "immediate"},
+   {"change_page": "別欄"},
+   {"pause": 0.4},
+   {"wait": 1},
+   {"check": {"text": "別欄", "marked": "", "page_untouched": true}, "label": "after change"}
+  ]
+ },
+ {
+  "name": "chrome548_control",
+  "description": "#548 A field reporting its length still uses correction.",
+  "requires": ["zenz"],
+  "config": {"live_conversion": true, "zenz": true, "host": "access"},
+  "steps": [
+   {"type": "kyou"},
+   {"wait_zenz": 8},
+   {"check": {"marked": "今日", "zenz_settled": true}, "label": "corrected"}
+  ]
+ },
+ {
   "name": "chrome435_shift_control.on",
   "description": "#435 text copy: control",
   "config": {

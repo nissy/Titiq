@@ -36,10 +36,42 @@ extension HostAdapter {
         return RequestContext(settings: settings, capabilities: capabilities, text: text, privateInput: nil)
     }
 
+    func preparedRequest(_ client: AnyObject, request: Request, observedPositive: Bool?,
+                         reconversionLength: UInt32, current: () -> Bool) -> Request? {
+        guard let immediate = immediateLiveConversion(client, request: request, observedPositive: observedPositive,
+                                                     current: current), current(),
+              let context = requestContext(client, request: request, reconversionLength: reconversionLength,
+                                           current: current) else { return nil }
+        var actual = request
+        actual.context = context
+        actual.immediateLiveConversion = immediate || context.text == .protected
+        return actual
+    }
+
+    // #548. A field may report the same mark after a page deleted it.
+    // Use a length already read for this key. After an intervening write,
+    // ask only where the ordinary observation could, before reading context.
+    private func immediateLiveConversion(_ client: AnyObject, request: Request, observedPositive: Bool?,
+                                         current: () -> Bool) -> Bool? {
+        switch request.kind {
+        case .key, .callback: break
+        case .correct(let callback) where callback.looksForConverter: break
+        default: return false
+        }
+        guard case .normal = request.context.text, capabilities.contains(.selectedRange) else { return true }
+        if let observedPositive { return !observedPositive }
+        guard protection == .normal else { return true }
+        switch documentLength(client, current: current) {
+        case .forbidden: return nil
+        case .value(let length): return length == 0
+        case .absent, .unavailable: return true
+        }
+    }
+
     // The context a request is sent with, read once just before the call.
     // The application and the model both build it here (#255).
-    func requestContext(_ client: AnyObject, request: Request, reconversionLength: UInt32,
-                        current: () -> Bool) -> RequestContext? {
+    private func requestContext(_ client: AnyObject, request: Request, reconversionLength: UInt32,
+                                current: () -> Bool) -> RequestContext? {
         var context = request.context
         if case .reconvert(let original) = request.kind {
             return reconversionContext(client, original: original, context: context,

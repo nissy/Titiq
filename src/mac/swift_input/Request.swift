@@ -51,6 +51,8 @@ struct Request: Sendable {
     // The Client's context revision is independent of the Mac edit identity.
     let revision: UInt32
     var context: RequestContext
+    // For a new live reading only. Explicit conversion keeps its own wait.
+    var immediateLiveConversion = false
     var reconversionCallback: Reply.Callback?
     var precedingLength: UInt32?
     var typingTarget: TypingTarget?

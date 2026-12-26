@@ -342,16 +342,15 @@ final class Executor<Host: ExecutorHost> {
             guard let target = request.typingTarget else { return true }
             return current() && adapter.matchesTypingTarget(target, client: sender, current: current)
         }
-        guard let context = adapter.requestContext(sender, request: request,
-            reconversionLength: host.reconversionLength, current: current) else { return cancelled }
-        var actual = request
-        actual.context = context
+        guard let actual = adapter.preparedRequest(sender, request: request,
+            observedPositive: core.facts.observedPositiveLength, reconversionLength: host.reconversionLength,
+            current: current) else { return cancelled }
         let held = core.holdsUnsent
-        guard sameTypingTarget(context), current(), core.beginRequest(actual) else { return cancelled }
+        guard sameTypingTarget(actual.context), current(), core.beginRequest(actual) else { return cancelled }
         // Protection ended the hold: its letters are not the session's.
         if held, !core.holdsUnsent { return cancelled }
         if let reply = answerHeld(actual, sender, adapter) {
-            let verified = sameTypingTarget(context)
+            let verified = sameTypingTarget(actual.context)
             let answer = ServerAnswer.replied(reply, protection: adapter.protection, targetValid: verified)
             return .completed(token, .server(request.id, answer))
         }
@@ -359,7 +358,7 @@ final class Executor<Host: ExecutorHost> {
         if !reply.succeeded {
             reply = holdUnanswered(actual, sender, adapter) ?? reply
         } else if case .key = actual.kind { overflowed = false }
-        let verified = sameTypingTarget(context)
+        let verified = sameTypingTarget(actual.context)
         let answer = ServerAnswer.replied(reply, protection: adapter.protection, targetValid: verified)
         return .completed(token, .server(request.id, answer))
     }
@@ -377,6 +376,7 @@ extension Executor {
             guard !last, answered?.succeeded == true else { break }
             core.modePaid()
         }
+        if request.immediateLiveConversion { answered?.discardAutomaticCorrection() }
         return answered
     }
 }

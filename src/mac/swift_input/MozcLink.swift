@@ -169,12 +169,13 @@ private extension TitiqKeyContext {
         case .protected:
             self.init(revision: request.revision, revisionAfterDelegation: next,
                       secure: true, preceding: nil, correction: nil,
-                      privateInput: declaration, vertical: vertical, suppressSuggestion: suppress)
+                      privateInput: declaration, vertical: vertical,
+                      immediateLiveConversion: true, suppressSuggestion: suppress)
         case .normal(let preceding, let correction):
             self.init(revision: request.revision, revisionAfterDelegation: next,
                       secure: false, preceding: preceding,
                       correction: correction, privateInput: declaration, vertical: vertical,
-                      suppressSuggestion: suppress)
+                      immediateLiveConversion: request.immediateLiveConversion, suppressSuggestion: suppress)
         }
     }
 }

@@ -38,6 +38,7 @@ struct ReplyTests {
     @Test func correctionCommandIsNamedByTheBridge() throws {
         let callback = try #require(Reply(TitiqCorrectionReply("かり")).callback)
         #expect(callback.action == .correction && callback.isCorrection)
+        #expect(callback.automaticLiveCorrection == true)
     }
 
     // The bridge names each tool and NO_TOOL launches nothing. The enum's

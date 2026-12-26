@@ -26228,6 +26228,7 @@ TEST_F(SessionTest, LiveDisplayHeldForDeletionByOperationTable) {
     kPunctuationAfterSwitch,
     kLetter,
     kSpace,
+    kSpaceAfterImmediateDelete,
     kEnter,
     kTab,
     kLeft,
@@ -26272,6 +26273,9 @@ TEST_F(SessionTest, LiveDisplayHeldForDeletionByOperationTable) {
        {"会議し。", "", ""}},
       {Op::kLetter, "letter", {"", "会議しあ", "会議試合", false, true}},
       {Op::kSpace, "space", {"", "会議氏", "会議氏"}},
+      {Op::kSpaceAfterImmediateDelete,
+       "space after deletion without automatic rewrites",
+       {"", "会議氏", "会議氏"}},
       {Op::kEnter, "enter", {"会議し", "", ""}},
       {Op::kTab, "tab", {"", "会議資料", "会議資料"}},
       {Op::kLeft, "left", {"", "会議氏", "会議氏"}},
@@ -26391,7 +26395,12 @@ TEST_F(SessionTest, LiveDisplayHeldForDeletionByOperationTable) {
     ASSERT_EQ(PreeditText(command), "会議室");
     ASSERT_FALSE(peer.zenz_checking());
 
-    ASSERT_TRUE(SendKey("Backspace", &session, &command));
+    ASSERT_TRUE(SetSendKeyCommand("Backspace", &command));
+    if (row.op == Op::kSpaceAfterImmediateDelete) {
+      command.mutable_input()->mutable_context()->set_immediate_live_conversion(
+          true);
+    }
+    ASSERT_TRUE(session.SendKey(&command));
     // The words left stay; し is kana.  Mozc's text is neither shown nor
     // checked.
     EXPECT_EQ(PreeditText(command), "会議し");
@@ -26432,6 +26441,7 @@ TEST_F(SessionTest, LiveDisplayHeldForDeletionByOperationTable) {
       case Op::kLetter:
         InsertCharacterChars("a", &session, &command);
         break;
+      case Op::kSpaceAfterImmediateDelete:
       case Op::kSpace:
         ASSERT_TRUE(SendKey("Space", &session, &command));
         break;
@@ -26521,7 +26531,7 @@ TEST_F(SessionTest, LiveDisplayHeldForDeletionByOperationTable) {
     EXPECT_EQ(peer.held_live_conversion_display_().has_value() &&
                   !peer.zenz_checking(),
               row.want.held);
-    if (row.want.held) {
+    if (row.want.held || row.op == Op::kSpaceAfterImmediateDelete) {
       // Nothing was checked while the reading was cut.
       EXPECT_EQ(calls->load(), checks_before);
     }
@@ -28438,14 +28448,18 @@ TEST_F(SentenceEndLearningTest, StaleCandidateWhileSpaceCheckIsPending) {
 }
 
 // The same reading can be typed again after cancellation. Its old callback
-// must not consume the new check, including when Space started the check.
+// must not consume the new check, including when Space started the check,
+// or rewrite a reading that was shown immediately without a check.
 TEST_F(SentenceEndLearningTest, OldCheckAfterRetypingSameReading) {
   auto& history = engine_->GetModulesForTesting().GetUserHistoryStorage();
   config_.set_preserve_learning_on_commit_undo(false);
   config_.set_use_zenz_live_correction(true);
   config_.set_zenz_live_correction_min_key_length(2);
-  for (const bool live : {false, true}) {
-    SCOPED_TRACE(live);
+  enum class Mode { kSpace, kLive, kImmediate };
+  for (const Mode mode : {Mode::kSpace, Mode::kLive, Mode::kImmediate}) {
+    SCOPED_TRACE(static_cast<int>(mode));
+    const bool live = mode != Mode::kSpace;
+    const bool immediate = mode == Mode::kImmediate;
     config_.set_use_live_conversion(live);
     history.Clear();
     Session session(*engine_);
@@ -28461,33 +28475,47 @@ TEST_F(SentenceEndLearningTest, OldCheckAfterRetypingSameReading) {
       ASSERT_TRUE(SendKey("Space", &session, &command_));
     }
     ASSERT_TRUE(command_.output().has_callback());
+    ASSERT_TRUE(command_.output().callback().has_automatic_live_correction());
+    EXPECT_EQ(command_.output().callback().automatic_live_correction(), live);
     const auto old = command_.output().callback().session_command();
     ASSERT_TRUE(SendCommand(commands::SessionCommand::REVERT, &session,
                             &command_));
     ASSERT_FALSE(peer.zenz_checking());
 
-    InsertCharacterChars("kyouha", &session, &command_);
+    commands::Context edit;
+    edit.set_immediate_live_conversion(immediate);
+    InsertCharacterCharsWithContext("kyouha", edit, &session, &command_);
     if (!live) {
       ASSERT_TRUE(SendKey("Space", &session, &command_));
     }
-    ASSERT_TRUE(command_.output().has_callback());
+    ASSERT_EQ(command_.output().has_callback(), !immediate);
     const auto current = command_.output().callback().session_command();
-    ASSERT_EQ(old.live_conversion_key(), current.live_conversion_key());
-    ASSERT_NE(old.live_conversion_generation(),
-              current.live_conversion_generation());
+    if (immediate) {
+      EXPECT_FALSE(command_.output().zenz_live_correction_pending());
+      EXPECT_FALSE(peer.held_live_conversion_display_().has_value());
+      EXPECT_EQ(GetComposition(command_), peer.live_conversion_value_());
+    } else {
+      ASSERT_EQ(old.live_conversion_key(), current.live_conversion_key());
+      ASSERT_NE(old.live_conversion_generation(),
+                current.live_conversion_generation());
+    }
     const std::string shown = GetComposition(command_);
     ASSERT_TRUE(SendZenzSessionCallback(&session, old, &command_));
     EXPECT_FALSE(command_.output().consumed());
     EXPECT_FALSE(command_.output().has_callback());
     EXPECT_FALSE(command_.output().has_result());
     EXPECT_EQ(GetComposition(command_), shown);
-    EXPECT_TRUE(peer.zenz_checking());
-    EXPECT_EQ(peer.zenz_check().generation,
-              current.live_conversion_generation());
+    ASSERT_EQ(peer.zenz_checking(), !immediate);
+    if (!immediate) {
+      EXPECT_EQ(peer.zenz_check().generation,
+                current.live_conversion_generation());
+    }
+    EXPECT_TRUE(history.IsEmpty());
     EXPECT_TRUE(peer.undo_contexts_().empty());
     ASSERT_TRUE(SendKey("Enter", &session, &command_));
     const auto result = command_.output().result();
     ASSERT_TRUE(result.has_undo_id());
+    if (immediate) EXPECT_EQ(result.value(), shown);
     const auto frequency = [&] {
       const auto entry = history.Lookup("きょうは", result.value());
       return entry && !entry->removed() ? entry->suggestion_freq() : 0;

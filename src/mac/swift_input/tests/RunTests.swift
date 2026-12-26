@@ -95,13 +95,16 @@ struct RunTests {
 extension RunTests {
     enum PageChange: CaseIterable { case clear, replace, prepend, focus }
 
-    private func waitingInChrome() throws -> FieldModel {
+    // The client boundary: check the actual request. Session tests cover
+    // which conversion and callback it returns for this policy.
+    private func todayInChrome() throws -> FieldModel {
         let field = try FieldModel(.chromium, "", at: 0, live: true)
         let rig = field.rig
-        let poll = Reply.Callback(action: .correction, generation: 1, reading: "きょう", delayMilliseconds: 90)
-        try rig.key(.character, scriptedReply("きょう", callback: poll, live: true))
-        try #require(field.doc.markedText == "きょう")
-        rig.clock = try #require(rig.timer.reservation).due
+        try rig.key(.character, scriptedReply("今日", live: true))
+        let key = try #require(rig.requests.last)
+        #expect(CoreRig.Action(key.kind) == .key && key.immediateLiveConversion)
+        try #require(field.doc.markedText == "今日")
+        #expect(rig.timer.reservation == nil && !rig.log.contains(.correct))
         rig.clearLog()
         return field
     }
@@ -132,33 +135,95 @@ extension RunTests {
 
     @Test(arguments: PageChange.allCases)
     func chromeCorrectionCannotRewriteAPageChange(change: PageChange) throws {
-        let field = try waitingInChrome()
+        let field = try todayInChrome()
         let expected = try changePage(change, in: field)
         let rig = field.rig
-        rig.converter.replyIfCorrectionSent = scriptedReply("今日", live: true)
-        try rig.fireTimer()
-        #expect(rig.writes.isEmpty)
+        rig.clock += 400_000_000
+        if rig.timer.fire != nil { try rig.fireTimer(scriptedReply("今日", live: true)) }
+        #expect(rig.writes.isEmpty && !rig.log.contains(.correct))
         #expect(field.doc.text == expected)
         #expect(field.doc.mark == nil)
-        if change == .focus {
-            #expect(try rig.press(.text("あ"), character: "a") == .consumed)
-            #expect(field.doc.text == expected + "あ")
-            #expect(field.doc.markedText == "あ")
-        }
     }
 
-    // The timer already ran before the page changed. Let the session
-    // supply the next reading so a stale word cannot be scripted away.
+    // No new IMK activation, even though the application now writes to a
+    // different field. Keep this independent of edits within the same field.
+    @Test func firstKeyInAnotherChromeFieldStartsANewWord() throws {
+        try typeAfterPageChange(.focus)
+    }
+
     @Test(arguments: [PageChange.clear, .prepend])
     func chromeTypingAfterAPageChangeStartsANewWord(change: PageChange) throws {
-        let field = try waitingInChrome()
+        try typeAfterPageChange(change)
+    }
+
+    // Let the session supply the next reading so a stale word cannot be
+    // scripted away.
+    private func typeAfterPageChange(_ change: PageChange) throws {
+        let field = try todayInChrome()
         let rig = field.rig
-        try rig.fireTimer(scriptedReply("今日", live: true))
-        try #require(field.doc.markedText == "今日" && rig.log.contains(.correct))
         let text = try changePage(change, in: field)
         rig.clearLog()
         #expect(try rig.press(.text("あ"), character: "a") == .consumed)
         #expect(field.doc.text == text + "あ")
         #expect(field.doc.markedText == "あ")
+    }
+
+    // A malformed reply cannot arm even a zero-delay automatic poll.
+    // Even the explicit-wait tag is inconsistent with a live display.
+    @Test(arguments: [true, false, nil] as [Bool?])
+    func immediateLiveDisplayRejectsAnyCorrectionPoll(automatic: Bool?) throws {
+        let field = try FieldModel(.chromium, "", at: 0, live: true)
+        let rig = field.rig
+        let poll = Reply.Callback(action: .correction, generation: 1, reading: "きょう",
+                                  delayMilliseconds: automatic == nil ? 0 : 90, automaticLiveCorrection: automatic)
+        try rig.key(.character, scriptedReply("今日", callback: poll, live: true))
+        #expect(rig.timer.reservation == nil && !rig.log.contains(.correct))
+        #expect(field.doc.text == "今日")
+    }
+
+    // An explicit conversion uses the same command, even on a custom key.
+    @Test(arguments: [KeyKind.space, .other])
+    func anExplicitWaitStillRunsOnAnUnverifiableField(key: KeyKind) throws {
+        let field = try FieldModel(.chromium, "", at: 0, live: false)
+        let rig = field.rig
+        try rig.key(.character, scriptedReply("きょう"))
+        let poll = Reply.Callback(action: .correction, generation: 2, reading: "きょう",
+                                  delayMilliseconds: 90, automaticLiveCorrection: false)
+        try rig.key(key, scriptedReply("きょう", callback: poll))
+        rig.clock = try #require(rig.timer.reservation).due
+        try rig.fireTimer(scriptedReply("今日"))
+        #expect(rig.log.contains(.correct) && field.doc.text == "今日")
+    }
+
+    @Test(arguments: [0, Int.max])
+    func aNewReadingRetiresAnOldPollWhenLengthIsHidden(length: Int) throws {
+        let rig = try CoreRig(live: true)
+        let poll = Reply.Callback(action: .correction, generation: 1, reading: "きょ",
+                                  delayMilliseconds: 90, automaticLiveCorrection: true)
+        try rig.key(.character, scriptedReply("きょ", callback: poll, live: true))
+        let old = try #require(rig.timer.reservation)
+        let request = try #require(rig.requests.last)
+        #expect(!request.immediateLiveConversion)
+        rig.document.reportedLength = length
+        try rig.key(.character, scriptedReply("今日", live: true))
+        #expect(rig.requests.last?.immediateLiveConversion == true)
+        let expected = rig.document.text
+        let commits = rig.session.commits
+        rig.clearLog()
+        rig.clock = old.due
+        // Writing the new mark retires the reservation in Core. The host
+        // may still deliver the already armed one-shot timer. Exercise its
+        // actual closure so the host, too, consumes it before delivery.
+        #expect(rig.core.reservation == nil)
+        if let timer = rig.timer.reservation {
+            try #require(timer.notice == old.notice)
+            try rig.fireTimer()
+        } else {
+            try rig.notify(.correctionDue(old.notice))
+        }
+        let late = scriptedReply("旧", callback: poll, live: true)
+        try rig.notify(.completed(request.token, .server(request.id, .replied(late))))
+        #expect(rig.writes.isEmpty && rig.requests.isEmpty && rig.timer.reservation == nil)
+        #expect(rig.document.text == expected && rig.session.commits == commits)
     }
 }

@@ -54,6 +54,8 @@ struct Reply: Sendable {
         let generation: UInt32?
         let reading: String?
         let delayMilliseconds: UInt32?
+        // For correction callbacks only: false identifies an explicit wait.
+        var automaticLiveCorrection: Bool?
         // The command itself stays in Mozc's encoding, including fields
         // such as command_sequence_generation used for delayed bindings.
         var commandData: Data?
@@ -86,7 +88,7 @@ struct Reply: Sendable {
     let preedit: Preedit?
     let deletion: Deletion?
     let candidates: CandidatePage?
-    let callback: Callback?
+    var callback: Callback?
     let live: Live
     let replayKeyAfterCommit: Bool?
     var renderData: Data?
@@ -94,6 +96,16 @@ struct Reply: Sendable {
     var url: String?
     // Set only on an answer about letters that are held (Hold).
     var unsent: Unsent?
+
+    // The session should not have scheduled this in the first place.
+    // Never arm (or immediately dispatch) a stray automatic correction.
+    // Explicit Space and reconversion use the same callback command.
+    mutating func discardAutomaticCorrection() {
+        // Session shows the live result for typing, only the reading for
+        // an explicit check. Match both signals, regardless of key binding.
+        guard callback?.isCorrection == true else { return }
+        if live.conversion == true || callback?.automaticLiveCorrection != false { callback = nil }
+    }
 
     var succeeded: Bool { sent && (error == nil || error == .success) }
 }

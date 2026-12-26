@@ -58,7 +58,16 @@ final class EditEvidence {
         return TitiqSplitPathForWrite(initial, protection == .protected)
     }
     var selection: DocumentRange?
-    var documentLength: Int?
+    // Predicted lengths after a write can prove a destination but never
+    // authorize a later automatic correction. Only this operation's actual
+    // length query can do that. nil means the query has not been made.
+    private(set) var observedPositiveLength: Bool?
+    var documentLength: Int? { didSet { observedPositiveLength = nil } }
+
+    func observeLength(_ length: Int?) {
+        documentLength = length
+        observedPositiveLength = (length ?? 0) > 0
+    }
     // In this operation the session went on, or the field is to get text the
     // session does not know. Until the write starts, a departure must reset
     // the one and recover the mark of the other (needsResetOnDeparture).

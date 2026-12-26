@@ -375,6 +375,9 @@ class Session {
     commands::Preedit preedit;
     absl::Time since;
     std::optional<PendingLiveConversionPresentation> prefix;
+    // Navigation after deletion can start a check for this reading. The
+    // permission belongs to the edit that made it, not the navigation key.
+    bool allow_check = true;
   };
   std::optional<HeldLiveConversionDisplay> held_live_conversion_display_;
   // The check's end that SettleZenzCheck() dropped, for an operation that

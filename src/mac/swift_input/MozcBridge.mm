@@ -208,6 +208,9 @@ std::optional<TitiqTool> Tool(Output::ToolMode mode) {
 - (instancetype)initWithCallback:(const Output::Callback &)callback {
   self = [super init];
   if (!self) return nil;
+  if (callback.has_automatic_live_correction()) {
+    _automaticLiveCorrection = @(callback.automatic_live_correction());
+  }
   if (callback.has_delay_millisec()) _delayMillisec = @(callback.delay_millisec());
   if (callback.has_session_command()) {
     const auto &command = callback.session_command();
@@ -330,6 +333,7 @@ std::optional<TitiqTool> Tool(Output::ToolMode mode) {
                       correction:(NSString *)correction
                     privateInput:(NSNumber *)privateInput
                         vertical:(BOOL)vertical
+         immediateLiveConversion:(BOOL)immediateLiveConversion
               suppressSuggestion:(BOOL)suppressSuggestion {
   self = [super init];
   if (!self) return nil;
@@ -339,6 +343,7 @@ std::optional<TitiqTool> Tool(Output::ToolMode mode) {
         static_cast<int32_t>(revisionAfterDelegation.unsignedIntValue));
   }
   if (privateInput) context_.set_is_private_input(privateInput.boolValue);
+  if (immediateLiveConversion) context_.set_immediate_live_conversion(true);
   if (vertical) context_.set_vertical_writing(true);
   if (suppressSuggestion) context_.add_experimental_features("google_search_box");
   if (secure) {
@@ -624,9 +629,12 @@ std::optional<TitiqTool> Tool(Output::ToolMode mode) {
       command.type() == SessionCommand::CONVERT_REVERSE || command.type() == SessionCommand::UNDO) {
     return nil;
   }
-  // dispatchSessionCommand uses the default context except for protection.
+  // Delayed bindings can edit a reading too. Forward only the policy and
+  // protection, never the surrounding text or the original key's revision.
+  const Context source = [request nativeContext];
   Context context;
-  if ([request nativeContext].input_field_type() == Context::PASSWORD) {
+  if (source.immediate_live_conversion()) context.set_immediate_live_conversion(true);
+  if (source.input_field_type() == Context::PASSWORD) {
     context.set_input_field_type(Context::PASSWORD);
   }
   return [self dispatchKey:nullptr test:NO command:&command nativeContext:context];

@@ -115,6 +115,7 @@ extension Reply.Callback {
         action = raw.action.flatMap { TitiqCallbackAction(rawValue: $0.int32Value) }.map(Reply.CallbackAction.init)
         generation = raw.generation?.uint32Value
         reading = raw.reading
+        automaticLiveCorrection = raw.automaticLiveCorrection?.boolValue
         delayMilliseconds = raw.delayMillisec?.uint32Value
         commandData = raw.commandData
     }
