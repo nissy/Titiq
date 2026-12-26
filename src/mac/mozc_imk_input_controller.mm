@@ -522,6 +522,18 @@ bool SelectsAnchoredMark(NSRange selection, NSRange range, NSUInteger caret) {
   return NSEqualRanges(selection, range) || NSEqualRanges(selection, NSMakeRange(caret, 0));
 }
 
+// What the client answered for the text of our mark. Chrome answers from a
+// copy without marked text, so other text can be what follows the mark. Its
+// document length is 0; where there is a length, the app changed our text.
+template <class IsCurrent>
+NSString *KnownMarkText(id<IMKTextInput> client, NSString *answer, NSString *own,
+                        const IsCurrent &current) {
+  if (!answer || [answer isEqualToString:own]) return answer;
+  if (!current()) return nil;
+  const auto length = QueryClientLength(client);
+  return length && *length == 0 ? nil : answer;
+}
+
 enum class MarkStatus { kCurrent, kUnavailable, kChanged };
 
 template <class IsCurrent>
@@ -555,7 +567,8 @@ MarkStatus CheckAnchoredMark(id<IMKTextInput> client, AnchoredMark span, NSStrin
     return MarkStatus::kChanged;
   }
   const ClientText expected{text, range, *selection};
-  NSString *actual = expected.ReadAtAnchor(client, readable, /*marked=*/false, span.origin.length);
+  NSString *answer = expected.ReadAtAnchor(client, readable, /*marked=*/false, span.origin.length);
+  NSString *actual = KnownMarkText(client, answer, text, readable);
   if (!actual || !NSEqualRanges(ReadClientRange(client, true), *mark) || !readable()) {
     return MarkStatus::kUnavailable;
   }
@@ -624,7 +637,7 @@ CompositionToFinish ResolveComposition(id<IMKTextInput> client, const ActiveEdit
   if (mark.length && !within(mark.location)) return {};
   if (caret.location != NSNotFound &&
       (!within(caret.location) || !within(NSMaxRange(caret)))) return {};
-  NSString *actual = ReadClientText(client, range);
+  NSString *actual = KnownMarkText(client, ReadClientText(client, range), displayed, current);
   if (!stable()) return {};
   if (!actual) {
     if (requireText || length != displayed.length) return {};
