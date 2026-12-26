@@ -2854,13 +2854,13 @@ std::unique_ptr<converter::ReadingSearch> EngineConverter::SearchReadings(
 }
 
 std::vector<converter::ParticleChange> EngineConverter::FindParticleChanges(
-    const composer::Composer& composer,
-    const commands::Context& context) const {
+    const composer::Composer& composer, const commands::Context& context,
+    const absl::FunctionRef<bool()> goes_on) const {
   if (!CheckState(CONVERSION)) return {};
   return converter_->FindParticleChanges(
       MakeConversionRequest(composer, context, conversion_preferences_,
                             /*without_side_effects=*/true),
-      ShownSegments(), LockedForRetry());
+      ShownSegments(), LockedForRetry(), goes_on);
 }
 
 Segments EngineConverter::ShownSegments() const {

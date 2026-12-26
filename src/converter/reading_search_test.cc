@@ -295,11 +295,13 @@ TEST_F(ReadingSearchTest, KeepsToTheLimits) {
 }
 
 TEST_F(ReadingSearchTest, ParticlesOfOneSegment) {
+  int conversions = 18;
   const auto changes = [&](absl::string_view key, SearchLimits limits = {}) {
     std::vector<std::string> texts;
     for (const ParticleChange& change :
          FindParticleChanges(Shown(key), {}, converter_->immutable_converter(),
-                             converter_->modules().GetConnector(), limits)) {
+                             converter_->modules().GetConnector(), limits,
+                             [&] { return conversions-- > 0; })) {
       EXPECT_EQ(change.segment_count, 1);
       texts.push_back(absl::StrCat(change.segment, change.source, ">",
                                    change.reading, "=", change.value));
@@ -310,6 +312,12 @@ TEST_F(ReadingSearchTest, ParticlesOfOneSegment) {
   EXPECT_THAT(found, Contains("1えきに>えきで=駅で"));
   EXPECT_THAT(found, Contains("0ともだちと>ともだちに=友達に"));
   EXPECT_EQ(found.size(), 16);
+  EXPECT_EQ(conversions, 0);
+  // Stopped on the way, there are none rather than some.
+  conversions = 17;
+  EXPECT_THAT(changes("ともだちとえきにあう"), IsEmpty());
+  EXPECT_EQ(conversions, -1);
+  conversions = 100;
   EXPECT_EQ(
       changes("ともだちとえきにあう", {.locked = {true, false, false}}).size(),
       8);

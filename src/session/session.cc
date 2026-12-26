@@ -3624,6 +3624,7 @@ void Session::SetConfig(std::shared_ptr<const config::Config> config) {
   if (correction_changed) {
     retry_score_pause_ = {};
     retry_reading_pause_ = {};
+    retry_search_pause_ = {};
   }
   if (correction_changed && !config->use_zenz_live_correction()) {
     zenz_rejection_reverted_.reset();
@@ -4363,6 +4364,16 @@ std::optional<composer::Composer> ResolveLoneTrailingN(
     return std::nullopt;
   }
   return resolved;
+}
+
+// What is at the end was read as it is shown: the next key starts a new
+// syllable. An n is ん then; other letters are closed as they are.
+void EndTrailingSyllable(composer::Composer* composer) {
+  if (auto resolved = ResolveLoneTrailingN(*composer,
+                                           /*after_conversion=*/true)) {
+    *composer = *std::move(resolved);
+  }
+  composer->ClosePendingInput();
 }
 
 bool IsPendingRomanSuggestionHoldKey(const commands::KeyEvent& key) {
@@ -8582,9 +8593,11 @@ void Session::FillRetryRound(const absl::string_view original,
   // What the keys may have been meant for is looked for while Zenz thinks of
   // the texts of this reading, which come first.
   const std::unique_ptr<converter::ReadingSearch> search =
-      looks_for_readings ? base->converter().SearchReadings(
-                               base->composer(), base->client_context())
-                         : nullptr;
+      looks_for_readings &&
+              std::chrono::steady_clock::now() >= retry_search_pause_.until
+          ? base->converter().SearchReadings(base->composer(),
+                                             base->client_context())
+          : nullptr;
   const absl::Time search_until =
       latest - kRetryWait + kReadingSearchBesideScores;
   bool scored = MayScoreRetries();
@@ -8634,19 +8647,19 @@ Session::MadeReadings Session::MakeReadings(
         absl::StrCat("[zenz] retry readings result=", result, " asked=", asked,
                      " us=", absl::ToInt64Microseconds(absl::Now() - began)));
   };
-  const auto late = [&]() -> MadeReadings {
+  const auto late = [&](RetryScorePause& pause) -> MadeReadings {
     // Not the time taken before by the texts of the reading typed.
-    if (asked > 0 && deadline - began >= kMinRetryScoreWait &&
-        ++retry_reading_pause_.late_rounds >= kLateRetryRounds) {
-      retry_reading_pause_ = {.until = std::chrono::steady_clock::now() +
-                                       kRetryScorePause};
+    if (deadline - began >= kMinRetryScoreWait &&
+        ++pause.late_rounds >= kLateRetryRounds) {
+      pause = {.until = std::chrono::steady_clock::now() + kRetryScorePause};
     }
     end("timeout");
     return {};
   };
   while (search != nullptr && absl::Now() < deadline && search->Step()) {
   }
-  if (absl::Now() >= deadline) return late();
+  // Up to the first question converting takes the time, not Zenz.
+  if (absl::Now() >= deadline) return late(retry_search_pause_);
 
   std::vector<ReadingProposal> proposals;
   // By the text. Nullopt where there is none to be had.
@@ -8674,7 +8687,7 @@ Session::MadeReadings Session::MakeReadings(
       }
       if (change.segment + change.span == segments.size()) {
         // The letters at the end were read: what is typed next is not theirs.
-        context->mutable_composer()->ClosePendingInput();
+        EndTrailingSyllable(context->mutable_composer());
       }
     }
     texts.insert(proposal.text);
@@ -8712,10 +8725,11 @@ Session::MadeReadings Session::MakeReadings(
            .cost = found.cost});
       if (added && refused) scores.emplace(proposals.back().text, std::nullopt);
     }
+    if (absl::Now() >= deadline) return late(retry_search_pause_);
+    retry_search_pause_.late_rounds = 0;
   }
   if (!scored ||
       std::chrono::steady_clock::now() < retry_reading_pause_.until) {
-    if (absl::Now() >= deadline) return late();
     made.placed = PlaceReadingsByDictionary(proposals);
     end("dictionary");
     return made;
@@ -8743,7 +8757,7 @@ Session::MadeReadings Session::MakeReadings(
   const std::optional<float> shown = score(std::string(original));
   const std::optional<float> best =
       retries.empty() ? shown : score(retries.front().proposal.text);
-  if (timeout) return late();
+  if (timeout) return late(retry_reading_pause_);
   if (!shown || !best) {
     made.placed = PlaceReadingsByDictionary(proposals);
     end("dictionary");
@@ -8753,14 +8767,15 @@ Session::MadeReadings Session::MakeReadings(
   for (const ReadingProposal& proposal : proposals) {
     if (!proposal.typed_text.empty()) score(proposal.typed_text);
   }
-  if (timeout) return late();
+  if (timeout) return late(retry_reading_pause_);
   const ImeContext& likelier =
       *best > *shown && !retries.empty() ? *retries.front().context : base;
   if (words(likelier) > 1) {
     size_t particles = 0;
     for (converter::ParticleChange& change :
-         likelier.converter().FindParticleChanges(likelier.composer(),
-                                                  likelier.client_context())) {
+         likelier.converter().FindParticleChanges(
+             likelier.composer(), likelier.client_context(),
+             [&] { return absl::Now() < deadline; })) {
       if (particles == kMaxParticleChanges) break;
       particles +=
           make(likelier, {.change = {.segment = change.segment,
@@ -8773,7 +8788,7 @@ Session::MadeReadings Session::MakeReadings(
     }
     for (const ReadingProposal& proposal : proposals) score(proposal.text);
   }
-  if (timeout || absl::Now() >= deadline) return late();
+  if (timeout || absl::Now() >= deadline) return late(retry_reading_pause_);
 
   std::vector<ScoredReading> readings;
   for (const ReadingProposal& proposal : proposals) {

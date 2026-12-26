@@ -206,6 +206,7 @@ class SessionTestPeer : testing::TestPeer<Session> {
   PEER_VARIABLE(retry_reading_pause_);
   PEER_VARIABLE(retry_reading_wait_);
   PEER_VARIABLE(retry_score_pause_);
+  PEER_VARIABLE(retry_search_pause_);
   PEER_VARIABLE(retry_round_);
   PEER_VARIABLE(zenz_rejection_withheld_);
   PEER_VARIABLE(held_live_conversion_display_);
@@ -32260,7 +32261,8 @@ class RetryKeyTest : public TypingCorrectionRegressionTest {
  protected:
   using C = commands::SessionCommand;
 
-  // Zenz agrees with every text, except for the proposal.
+  // Zenz agrees with every text, except for the proposal. There is no time for
+  // texts of other readings: with some, it would depend on the machine.
   void Open(bool live, bool zenz,
             ZenzVerifyAnswerClient::Proposal proposal = {0, "", ""}) {
     config_ = config::ConfigHandler::DefaultConfig();
@@ -32282,6 +32284,7 @@ class RetryKeyTest : public TypingCorrectionRegressionTest {
       peer().zenz_live_corrector_() =
           std::make_unique<ZenzLiveCorrector>(std::move(client));
     }
+    peer().retry_reading_wait_() = -absl::Seconds(1);
   }
 
   // The search for them is slow in a build for tests.
@@ -32507,6 +32510,30 @@ TEST_F(RetryKeyTest, GoesRoundTheTextsOfOneReading) {
 
 // A reconversion has only words of the same reading: no other particle, no
 // other reading, no katakana for it.
+// Nor is the reading in kana a text, where other readings are.
+TEST_F(RetryKeyTest, NeverShowsTheReadingInKana) {
+  for (const bool live : {true, false}) {
+    for (const bool zenz : {false, true}) {
+      for (const char* keys : {"kikai", "sityou", "atarasiikikaiwosagasu",
+                               "kyouhaisyaniiku", "kaiginosityouwookuru"}) {
+        SCOPED_TRACE(absl::StrCat(keys, live, zenz));
+        OpenForReadings(live, zenz);
+        const auto scores = zenz ? Score({}) : std::make_shared<Scores>();
+        // Any reading is as good as the one typed.
+        scores->text_other = -5;
+        Type(keys);
+        if (!live) Press("Space");
+        for (const std::string& other : Round(Shown())) {
+          for (const char* kana : {"きかい", "キカイ", "しちょう", "シチョウ",
+                                   "いしゃ", "イシャ"}) {
+            EXPECT_FALSE(absl::StrContains(other, kana)) << other;
+          }
+        }
+      }
+    }
+  }
+}
+
 TEST_F(RetryKeyTest, AReconversionChangesNoParticleOrReading) {
   for (const bool zenz : {false, true}) {
     for (const char* text : {"機会", "視聴", "新しい機会を探す",
@@ -32697,6 +32724,87 @@ TEST_F(RetryKeyTest, LettersAtTheEndAreReadWithTheWord) {
 }
 
 // What was read stays while the text goes on, until its own keys change.
+// Every particle is a conversion or more: past the length up to which other
+// readings are looked for, there are none.
+TEST_F(RetryKeyTest, ALongTextKeepsItsParticles) {
+  const std::string sentence = "amehahuttekita";
+  for (const bool is_long : {false, true}) {
+    SCOPED_TRACE(is_long);
+    OpenForReadings(/*live=*/true, /*zenz=*/true);
+    const auto scores = Score({});
+    scores->text_other = -5;
+    std::string keys = sentence;
+    if (is_long) {
+      absl::StrAppend(&keys, "node", sentence, "node", sentence);
+      ASSERT_GT(keys.size(), 48);
+    }
+    Type(keys);
+    ASSERT_TRUE(absl::StartsWith(Shown(), "雨は"));
+    Retry();
+    // Those of another reading, besides the text shown and the best of the
+    // others, which they are compared with.
+    const int others = scores->count() - scores->count_of_reading() - 2;
+    if (is_long) {
+      EXPECT_EQ(others, 0);
+    } else {
+      EXPECT_GE(others, 3);
+    }
+  }
+}
+
+// The segments of a text of another reading are gone through as any. With
+// another length, or a prediction, the reading typed is back.
+TEST_F(RetryKeyTest, TheSegmentsAndTabAfterAReading) {
+  const std::string typed = "かいぎのしちょうをおくる";
+  for (const bool live : {true, false}) {
+    for (const std::string meant : {"会議の資料を送る", "会議が視聴を送る"}) {
+      const auto show = [&] {
+        engine_->ClearUserHistory();
+        OpenForReadings(live, /*zenz=*/true);
+        const auto scores = Score({});
+        Type("kaiginosityouwookuru");
+        if (!live) Press("Space");
+        scores->text_of = {{meant, -5}};
+        for (int i = 0; i < 6 && Shown() != meant; ++i) Retry();
+        ASSERT_EQ(Shown(), meant);
+      };
+      const auto commit = [&] {
+        Press("Enter");
+        return command_.output().result().value();
+      };
+      SCOPED_TRACE(absl::StrCat(meant, live));
+      for (const char* key : {"Left", "Right"}) {
+        ASSERT_NO_FATAL_FAILURE(show());
+        for (int i = 0; i < 4; ++i) {
+          Press(key);
+          EXPECT_EQ(Shown(), meant);
+          EXPECT_EQ(Reading(), typed);
+        }
+        EXPECT_EQ(commit(), meant);
+      }
+      if (absl::StartsWith(meant, "会議が")) {
+        // Another word beside it.
+        ASSERT_NO_FATAL_FAILURE(show());
+        Press("Left");
+        Press("Left");
+        Press("Space");
+        EXPECT_NE(Shown(), meant);
+        EXPECT_TRUE(absl::StartsWith(Shown(), "会議が")) << Shown();
+      }
+      for (const char* key : {"Shift Left", "Shift Right", "Tab"}) {
+        SCOPED_TRACE(key);
+        ASSERT_NO_FATAL_FAILURE(show());
+        Press(key);
+        const std::string shown = Shown();
+        EXPECT_FALSE(absl::StrContains(shown, "資料")) << shown;
+        EXPECT_FALSE(absl::StrContains(shown, "会議が")) << shown;
+        EXPECT_EQ(Reading(), typed);
+        EXPECT_EQ(commit(), shown);
+      }
+    }
+  }
+}
+
 TEST_F(RetryKeyTest, AReadingWithTheOtherKeys) {
   const std::string meant = "会議の資料を送る";
   const std::string typed = "かいぎのしちょうをおくる";
@@ -32788,6 +32896,17 @@ TEST_F(RetryKeyTest, NoReadingIsLearned) {
     const char* meant_keys;
     const char* meant;
   };
+  const auto choose = [&](const char* keys, const std::string& meant) {
+    OpenForReadings(/*live=*/true, /*zenz=*/true);
+    const auto scores = Score({});
+    Type(keys);
+    scores->text_of = {{meant, -5}};
+    std::vector<std::string> texts;
+    do {
+      texts.push_back(Retry());
+    } while (texts.size() < 6 && texts.back() != meant);
+    ASSERT_EQ(texts.back(), meant) << absl::StrJoin(texts, " ");
+  };
   for (const Case& c : std::vector<Case>{
            {"syukudaiwowasrueta", "syukudaiwowasureta", "宿題を忘れた"},
            {"kaiginosityouwookuru", "kaiginosiryouwookuru", "会議の資料を送る"},
@@ -32817,27 +32936,85 @@ TEST_F(RetryKeyTest, NoReadingIsLearned) {
     converted(c.typed);
     const std::string before = converted(c.typed);
     const std::string meant_before = converted(c.meant_keys);
-    for (int i = 0; i < 2; ++i) {
-      OpenForReadings(/*live=*/true, /*zenz=*/true);
-      const auto scores = Score({});
-      Type(c.typed);
-      scores->text_of = {{c.meant, -5}};
-      bool shown = false;
-      std::vector<std::string> texts;
-      for (int j = 0; j < 6 && !shown; ++j) {
-        texts.push_back(Retry());
-        shown = texts.back() == c.meant;
+    // All at once, typed on, by parts, and when the field loses the focus.
+    for (const char* commit : {"Enter", "node", "VirtualEnter", "submit"}) {
+      SCOPED_TRACE(commit);
+      for (int i = 0; i < 2; ++i) {
+        ASSERT_NO_FATAL_FAILURE(choose(c.typed, c.meant));
+        const absl::string_view how = commit;
+        if (how == "node") {
+          Type("node");
+          Press("Enter");
+          ASSERT_TRUE(
+              absl::StartsWith(command_.output().result().value(), c.meant));
+        } else if (how == "submit") {
+          SendCommand(C::SUBMIT, session_.get(), &command_);
+          ASSERT_EQ(command_.output().result().value(), c.meant);
+        } else {
+          std::string committed;
+          do {
+            Press(how);
+            absl::StrAppend(&committed, command_.output().result().value());
+          } while (!Shown().empty());
+          ASSERT_EQ(committed, c.meant);
+        }
       }
-      ASSERT_TRUE(shown) << absl::StrJoin(texts, " ");
-      Press("Enter");
-      ASSERT_EQ(command_.output().result().value(), c.meant);
+      converted(c.typed);
+      EXPECT_EQ(converted(c.typed), before);
+      EXPECT_EQ(converted(c.meant_keys), meant_before);
     }
-    EXPECT_EQ(converted(c.typed), before);
-    EXPECT_EQ(converted(c.meant_keys), meant_before);
   }
 }
 
 // The other words of the text are, as in any text.
+// The search alone can take all the time: the key does not wait for it again
+// and again.
+TEST_F(RetryKeyTest, ASlowSearchIsLeftAlone) {
+  const absl::Duration wait =
+      SessionTestPeer(*std::make_unique<Session>(*engine_))
+          .retry_reading_wait_();
+  EXPECT_EQ(wait, absl::Milliseconds(100));
+  // Many readings, and a build for tests, is not done by then.
+  const char* const keys = "asitanokaiginosityouwookurimasu";
+  for (const bool zenz : {false, true}) {
+    SCOPED_TRACE(zenz);
+    OpenForReadings(/*live=*/false, zenz);
+    Type(keys);
+    Press("Space");
+    const auto scores = zenz ? Score({}) : std::make_shared<Scores>();
+    const auto round = [&](absl::Duration limit) {
+      Press("Escape");
+      Press("Space");
+      peer().retry_reading_wait_() = limit;
+      const absl::Time began = absl::Now();
+      Retry();
+      return absl::Now() - began;
+    };
+    const auto& pause = peer().retry_search_pause_();
+    round(wait);
+    EXPECT_EQ(pause.late_rounds, 1);
+    // One in time between starts the count again.
+    round(absl::Seconds(5));
+    EXPECT_EQ(pause.late_rounds, 0);
+    // Less time than it needs says nothing.
+    round(-absl::Milliseconds(100));
+    EXPECT_EQ(pause.late_rounds, 0);
+    round(wait);
+    const absl::Duration searching = round(wait);
+    EXPECT_GT(pause.until,
+              std::chrono::steady_clock::now() + std::chrono::seconds(20));
+    EXPECT_LT(round(wait), searching - absl::Milliseconds(50));
+    // Zenz was not late.
+    EXPECT_EQ(peer().retry_reading_pause_().late_rounds, 0);
+    EXPECT_EQ(peer().retry_score_pause_().late_rounds, 0);
+    for (const bool on : {!zenz, zenz}) {
+      config_.set_use_zenz_live_correction(on);
+      SetConfig();
+    }
+    EXPECT_EQ(pause.until, std::chrono::steady_clock::time_point());
+  }
+}
+
 TEST_F(RetryKeyTest, WordsBesideAReadingAreLearned) {
   OpenForReadings(/*live=*/false, /*zenz=*/true);
   Type("amehahuttekita");
@@ -33349,6 +33526,43 @@ TEST_F(RetryKeyTest, WhatLettersMeantComesBeforeTheTextWithoutTheFix) {
     ASSERT_NO_FATAL_FAILURE(start(live, -5));
     Score({})->debug = "down";
     EXPECT_EQ(Retry(), mozc);
+  }
+}
+
+// An n at the end is the ん shown, not a letter left over: neither the next
+// key nor Escape takes it back.
+TEST_F(RetryKeyTest, ALoneNAtTheEndStaysTheSyllable) {
+  for (const bool live : {true, false}) {
+    for (const char* next : {"desu", "a", "na", "Escape"}) {
+      SCOPED_TRACE(absl::StrCat(live, next));
+      engine_->ClearUserHistory();
+      OpenForReadings(live, /*zenz=*/true);
+      const auto scores = Score({});
+      Type("sumimasrn");
+      if (!live) Press("Space");
+      scores->text_of = {{"すみません", -5}};
+      ASSERT_EQ(Retry(), "すみません");
+      if (absl::string_view(next) == "Escape") {
+        Press("Escape");
+        EXPECT_EQ(Reading(), "すみまsrん");
+        Type("a");
+        EXPECT_EQ(Reading(), "すみまsrんあ");
+        continue;
+      }
+      Type(next);
+      if (live) {
+        EXPECT_TRUE(absl::StartsWith(Shown(), "すみません")) << Shown();
+        EXPECT_TRUE(absl::StartsWith(Reading(), "すみまsrん")) << Reading();
+        // What is typed is a syllable of its own.
+        EXPECT_FALSE(absl::StrContains(Reading(), "n")) << Reading();
+        Press("Enter");
+        EXPECT_TRUE(
+            absl::StartsWith(command_.output().result().value(), "すみません"));
+      } else {
+        // The word was committed by the first key.
+        EXPECT_FALSE(absl::StrContains(Reading(), "ん")) << Reading();
+      }
+    }
   }
 }
 
@@ -34541,8 +34755,7 @@ TEST_F(RetryKeyTest, ASlowScorerIsLeftAlone) {
   };
   const absl::Time began = absl::Now();
   EXPECT_EQ(retry(35), by_dictionary);
-  // With the search for other readings after it.
-  EXPECT_LT(absl::Now() - began, absl::Milliseconds(300));
+  EXPECT_LT(absl::Now() - began, absl::Milliseconds(145));
   // The text shown and two of the others.
   EXPECT_EQ(scores->count(), 3);
   // Once is not enough, nor twice with an answer in time between.
@@ -34607,7 +34820,7 @@ TEST_F(RetryKeyTest, TheCheckAndTheScoresShareTheLimit) {
     const absl::Duration waited = absl::Now() - began;
     EXPECT_EQ(Shown(), by_dictionary);
     EXPECT_GE(waited, absl::Milliseconds(100));
-    EXPECT_LT(waited, absl::Milliseconds(310));
+    EXPECT_LT(waited, absl::Milliseconds(210));
     // The scorer had no fair chance.
     EXPECT_EQ(peer().retry_score_pause_().late_rounds, 0);
   }

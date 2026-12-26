@@ -599,6 +599,8 @@ class Session {
   RetryScorePause retry_score_pause_;
   // The same for the texts of other readings: the others are still asked for.
   RetryScorePause retry_reading_pause_;
+  // And for the search for them, where converting is what is slow.
+  RetryScorePause retry_search_pause_;
   // They are waited for this much longer, once the ones of the reading typed
   // are known. Too late, none of them is shown. Longer in tests, which are not
   // optimized.
@@ -1211,6 +1213,7 @@ class Session {
       &Session::zenz_verify_unsupported_,
       &Session::retry_score_pause_,
       &Session::retry_reading_pause_,
+      &Session::retry_search_pause_,
       &Session::retry_reading_wait_,
       &Session::zenz_password_input_,
       &Session::private_input_field_,

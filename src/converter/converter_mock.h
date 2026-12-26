@@ -35,6 +35,7 @@
 #include <memory>
 #include <vector>
 
+#include "absl/functional/function_ref.h"
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
 #include "converter/converter_interface.h"
@@ -124,7 +125,8 @@ class StrictMockConverter : public ConverterInterface {
               (const, override));
   MOCK_METHOD(std::vector<converter::ParticleChange>, FindParticleChanges,
               (const ConversionRequest& request, const Segments& shown,
-               const std::vector<bool>& locked),
+               const std::vector<bool>& locked,
+               absl::FunctionRef<bool()> goes_on),
               (const, override));
 };
 

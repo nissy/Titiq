@@ -238,7 +238,8 @@ marked Proposed are details that wait for the same confirmation.
   typed. The ruby shows the reading meant and marks it; the もしかして row is not
   used (`ShowsTheReadingMeant`). Letters left at the end are taken as a finished
   syllable while the correction is shown: なくしtw, corrected and followed by a,
-  is なくしたあ (`LettersAtTheEndAreReadWithTheWord`). Proposed · In the candidate
+  is なくしたあ (`LettersAtTheEndAreReadWithTheWord`). A single n there is ん
+  for good, as after Space (`ALoneNAtTheEndStaysTheSyllable`). Proposed · In the candidate
   list a mistyped word has the arrow and note of an automatic correction, a
   particle has none. Not looked for: readings with two mistyped keys, with a
   consonant left out, or of fewer than 4 or more than 48 keys. Words the user
@@ -253,24 +254,31 @@ marked Proposed are details that wait for the same confirmation.
   again. Without the scores letters are not read, and that text stays the first
   (`WhatLettersMeantComesBeforeTheTextWithoutTheFix`,
   `LettersReadByAWordOfTheUserAreNotRepeated`, `LettersReadAreNotReadAgain`).
-  Otherwise what is 3 better comes after the
-  best text, and one that is 1 better after the second. At most two
-  corrections, two particles, and three in all. For a word alone, at most two
-  come after the best one, down to 1 worse; a key left out or one too many
-  costs 1 there: 市長, 使用, 資料 for しちょう (decided 2026-12-26). Proposed · Corrections of kana alone and particles do not come
-  first: with examples not used to set the limits, too few were right
-  (`RetryReadingsTest`, `kReadingsFirst`).
+  Letters left in a word typed alone come first
+  too, by the same limits: ありがとう for ありがtぷ (decided 2026-12-26).
+  Otherwise what is 3 better comes after the best text, and one that is 1 better after the second. At most two
+  corrections, two particles, and three in all. For a word alone in kana, at
+  most two come after the best one, down to 1 worse; a key left out or one too
+  many costs 1 there: 市長, 使用, 資料 for しちょう (decided 2026-12-26).
+  Proposed · Corrections of kana alone and particles do not come first: with
+  examples not used to set the limits, too few were right (`RetryReadingsTest`,
+  `kReadingsFirst`).
 - **The wait for another reading.** Keep · 0.25 seconds at most from the press
   (decided 2026-12-26). Later, no text of another reading is shown in that
   round, and the others stay (`ALateReadingIsNotShown`). Late twice running, it
-  is not asked for 30 seconds. Without the scores, one correction of kana that
+  is not asked for 30 seconds. Proposed · Where the search alone took all the
+  time twice running, no mistyped key is looked for in that time; the other
+  texts and particles are (`ASlowSearchIsLeftAlone`). In a text of more than 48
+  keys no particle is looked for either (`ALongTextKeepsItsParticles`). Keep ·
+  Without the scores, one correction of kana that
   the dictionary finds far likelier comes after the second text
   (`ReadingsWithoutZenz`). In a protected field there is none
   (`AProtectedTextKeepsItsReading`).
 - **Learning of another reading.** Keep · Nothing is learned of a correction or
   a particle the key chose (decided 2026-12-26): neither the next conversion
   nor the next automatic correction changes, for the keys mistyped or typed
-  right (`NoReadingIsLearned`). The other words of the text are learned as ever
+  right, however it is committed: at once, typed on, by parts or by the field
+  losing the focus (`NoReadingIsLearned`). The other words of the text are learned as ever
   (`WordsBesideAReadingAreLearned`). Ctrl+Delete on its row keeps it from being
   shown again (`AReadingTurnedDown`).
 - **A mark, digits or letters for a reading in kana.** Proposed · They are

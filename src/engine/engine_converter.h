@@ -40,6 +40,7 @@
 #include <string>
 #include <vector>
 
+#include "absl/functional/function_ref.h"
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
 #include "converter/candidate.h"
@@ -142,8 +143,8 @@ class EngineConverter : public EngineConverterInterface {
       const composer::Composer& composer,
       const commands::Context& context) const override;
   std::vector<converter::ParticleChange> FindParticleChanges(
-      const composer::Composer& composer,
-      const commands::Context& context) const override;
+      const composer::Composer& composer, const commands::Context& context,
+      absl::FunctionRef<bool()> goes_on) const override;
   bool ConvertKeepingEdits(const composer::Composer& composer,
                            const commands::Context& context,
                            const ConversionPreferences& preferences,

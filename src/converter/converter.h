@@ -40,6 +40,7 @@
 #include <vector>
 
 #include "absl/base/thread_annotations.h"
+#include "absl/functional/function_ref.h"
 #include "absl/log/check.h"
 #include "absl/strings/string_view.h"
 #include "absl/synchronization/mutex.h"
@@ -221,7 +222,8 @@ class Converter final : public ConverterInterface {
       const std::vector<bool>& locked) const override;
   std::vector<converter::ParticleChange> FindParticleChanges(
       const ConversionRequest& request, const Segments& shown,
-      const std::vector<bool>& locked) const override;
+      const std::vector<bool>& locked,
+      absl::FunctionRef<bool()> goes_on) const override;
 
   void LookupUserDictionaryPrefixEntries(
       absl::string_view key,

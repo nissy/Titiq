@@ -36,6 +36,7 @@
 #include <string>
 #include <vector>
 
+#include "absl/functional/function_ref.h"
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
 #include "converter/reading_search.h"
@@ -246,10 +247,12 @@ class ConverterInterface {
                  const std::vector<bool>& locked) const {
     return nullptr;
   }
-  // The same segments with another particle.
+  // The same segments with another particle. `goes_on` is asked before each
+  // conversion: once it is false, there are none.
   [[nodiscard]] virtual std::vector<converter::ParticleChange>
   FindParticleChanges(const ConversionRequest& request, const Segments& shown,
-                      const std::vector<bool>& locked) const {
+                      const std::vector<bool>& locked,
+                      absl::FunctionRef<bool()> goes_on) const {
     return {};
   }
 

@@ -408,10 +408,15 @@ std::unique_ptr<converter::ReadingSearch> Converter::SearchReadings(
 
 std::vector<converter::ParticleChange> Converter::FindParticleChanges(
     const ConversionRequest& request, const Segments& shown,
-    const std::vector<bool>& locked) const {
+    const std::vector<bool>& locked,
+    const absl::FunctionRef<bool()> goes_on) const {
+  if (Util::CharsLen(request.composer().GetRawString()) >
+      converter::kMaxSearchedKeys) {
+    return {};
+  }
   return converter::FindParticleChanges(
       shown, request.options(), *immutable_converter_, modules_->GetConnector(),
-      LimitsOfSearch(request, locked));
+      LimitsOfSearch(request, locked), goes_on);
 }
 
 void Converter::ForgetCorrectionSuggestion() const {

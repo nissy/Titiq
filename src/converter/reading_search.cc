@@ -29,7 +29,6 @@ namespace {
 
 constexpr absl::string_view kLetters = "abcdefghijklmnopqrstuvwxyz";
 constexpr size_t kMinKeys = 4;
-constexpr size_t kMaxKeys = 48;
 
 // In the order they are looked at in one segment.
 enum class Edit { kTransposition, kSubstitution, kInsertion, kDeletion };
@@ -290,7 +289,8 @@ std::vector<ReadingEdit> EditReadings(
     const std::vector<std::string>& segment_keys,
     const std::vector<bool>& locked) {
   const KeyAlignment keys(raw, key);
-  if (raw.size() < kMinKeys || raw.size() > kMaxKeys || segment_keys.empty()) {
+  if (raw.size() < kMinKeys || raw.size() > kMaxSearchedKeys ||
+      segment_keys.empty()) {
     return {};
   }
   struct Found {
@@ -552,7 +552,7 @@ std::vector<ReadingCorrection> ReadingSearch::Take() {
 std::vector<ParticleChange> FindParticleChanges(
     const Segments& shown, const ConversionOptions& options,
     const ImmutableConverterInterface& converter, const Connector& connector,
-    const SearchLimits& limits) {
+    const SearchLimits& limits, const absl::FunctionRef<bool()> goes_on) {
   std::vector<ParticleChange> changes;
   const size_t size = shown.conversion_segments_size();
   if (size == 0) return changes;
@@ -586,6 +586,7 @@ std::vector<ParticleChange> FindParticleChanges(
       return ConvertFrom(shown, i, absl::StrCat(reading, after), one, converter,
                          connector, probe);
     };
+    if (!goes_on()) return {};
     const std::optional<int> literal = cost_of(source);
     if (!literal) continue;
     const absl::string_view word =
@@ -602,6 +603,7 @@ std::vector<ParticleChange> FindParticleChanges(
           !limits.allows(change.source, change.reading, change.value)) {
         continue;
       }
+      if (!goes_on()) return {};
       const std::optional<int> cost = cost_of(change.reading);
       if (!cost) continue;
       change.cost = *cost - *literal;

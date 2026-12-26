@@ -17,6 +17,7 @@
 #include <utility>
 #include <vector>
 
+#include "absl/functional/function_ref.h"
 #include "absl/strings/string_view.h"
 #include "converter/connector.h"
 #include "converter/immutable_converter_interface.h"
@@ -136,11 +137,15 @@ struct SearchLimits {
 };
 
 // The likeliest first. `shown` is the conversion on screen, with the
-// candidates shown at the top.
+// candidates shown at the top. `goes_on` is asked before each conversion: once
+// it is false, there are none.
 std::vector<ParticleChange> FindParticleChanges(
     const Segments& shown, const ConversionOptions& options,
     const ImmutableConverterInterface& converter, const Connector& connector,
-    const SearchLimits& limits);
+    const SearchLimits& limits, absl::FunctionRef<bool()> goes_on);
+
+// Of more keys than this no reading or particle is looked for.
+inline constexpr size_t kMaxSearchedKeys = 48;
 
 // Searches in steps of one conversion, so that the caller can look after
 // something else in between.

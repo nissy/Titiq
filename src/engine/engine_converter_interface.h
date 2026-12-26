@@ -40,6 +40,7 @@
 #include <utility>
 #include <vector>
 
+#include "absl/functional/function_ref.h"
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
 #include "composer/composer.h"
@@ -338,9 +339,11 @@ class EngineConverterInterface {
     return nullptr;
   }
   // The conversion on screen with one other particle, the likeliest first.
+  // `goes_on` is asked before each conversion: once it is false, there are
+  // none.
   virtual std::vector<converter::ParticleChange> FindParticleChanges(
-      const composer::Composer& composer,
-      const commands::Context& context) const {
+      const composer::Composer& composer, const commands::Context& context,
+      absl::FunctionRef<bool()> goes_on) const {
     return {};
   }
 
