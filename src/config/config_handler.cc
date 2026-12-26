@@ -126,10 +126,10 @@ bool IsZenzSpaceRevertRow(absl::string_view line) {
                                     KeyEventUtil::GetModifiers(key);
 }
 
-// Whether Ctrl T is bound in any state, or a row that cannot be read names
+// Whether Ctrl S is bound in any state, or a row that cannot be read names
 // it, or the retry command has a key already.
 bool UsesRetryKey(const std::string& table) {
-  const LegacyBinding ctrl_t("Ctrl t");
+  const LegacyBinding ctrl_s("Ctrl s");
   std::istringstream stream(table);
   KeymapTableReader reader(stream);
   std::string row;
@@ -139,7 +139,7 @@ bool UsesRetryKey(const std::string& table) {
     if (cells.size() < 2) continue;
     commands::KeyEvent key;
     if (KeyParser::ParseKey(absl::StripAsciiWhitespace(cells[1]), &key) &&
-        ctrl_t.Overlaps(key)) {
+        ctrl_s.Overlaps(key)) {
       return true;
     }
     if (cells.size() < 3) continue;
@@ -250,12 +250,12 @@ bool MaybeMigrateTitiqCustomKeymap(Config* config) {
     }
   }
 
-  // Version 3: Ctrl T shows another text of the same reading, where the key
+  // Version 3: Ctrl S shows another text of the same reading, where the key
   // is free. A row the user removes later is not added again.
   if (!UsesRetryKey(table)) {
     additions +=
-        "Composition\tCtrl t\tRetryConversion\n"
-        "Conversion\tCtrl t\tRetryConversion\n";
+        "Composition\tCtrl s\tRetryConversion\n"
+        "Conversion\tCtrl s\tRetryConversion\n";
   }
 
   config->set_custom_keymap_migration_version(kCustomKeymapMigrationVersion);

@@ -391,10 +391,10 @@ TEST_F(ConfigHandlerTest, SetConfig) {
   EXPECT_EQ(absl::StrCat(output2), absl::StrCat(expected));
 }
 
-// What version 3 of the migration adds, at the end, where Ctrl+T is free.
+// What version 3 of the migration adds, at the end, where Ctrl+S is free.
 constexpr absl::string_view kRetryRows =
-    "Composition\tCtrl t\tRetryConversion\n"
-    "Conversion\tCtrl t\tRetryConversion\n";
+    "Composition\tCtrl s\tRetryConversion\n"
+    "Conversion\tCtrl s\tRetryConversion\n";
 
 TEST_F(ConfigHandlerTest, MigrationKeepsHeaderlessFirstBindingWithBom) {
   TempDirectory dir = testing::MakeTempDirectoryOrDie();
@@ -565,12 +565,12 @@ TEST_F(ConfigHandlerTest, KeymapMigrationUsesEngineKeyNamesAndLiveFallback) {
             absl::StrCat(customized, kRetryRows));
 }
 
-// Ctrl T for the retry command: added once, only where the key is free in
+// Ctrl S for the retry command: added once, only where the key is free in
 // every state.
 TEST_F(ConfigHandlerTest, CustomKeymapMigrationAddsRetryKeyWhereFree) {
   constexpr absl::string_view kRows =
-      "Composition\tCtrl t\tRetryConversion\n"
-      "Conversion\tCtrl t\tRetryConversion\n";
+      "Composition\tCtrl s\tRetryConversion\n"
+      "Conversion\tCtrl s\tRetryConversion\n";
   TempDirectory dir = testing::MakeTempDirectoryOrDie();
   const std::string file = FileUtil::JoinPath(dir.path(), "config1.db");
   const auto migrate = [&](absl::string_view table, uint32_t version) {
@@ -587,8 +587,8 @@ TEST_F(ConfigHandlerTest, CustomKeymapMigrationAddsRetryKeyWhereFree) {
         "Conversion\tEnter\tCommit",  // Neither a header nor a last newline.
         "\xEF\xBB\xBF"
         "status\tkey\tcommand\r\nConversion\tEnter\tCommit\r\n",
-        "status\tkey\tcommand\n# Ctrl t\n#\tCtrl t\tCommit\n",
-        "status\tkey\tcommand\nConversion\tCtrl Shift t\tCommit\n"}) {
+        "status\tkey\tcommand\n# Ctrl s\n#\tCtrl s\tCommit\n",
+        "status\tkey\tcommand\nConversion\tCtrl Shift s\tCommit\n"}) {
     SCOPED_TRACE(free);
     const std::string table = migrate(free, 2).custom_keymap_table();
     EXPECT_TRUE(table.starts_with(free));
@@ -599,12 +599,12 @@ TEST_F(ConfigHandlerTest, CustomKeymapMigrationAddsRetryKeyWhereFree) {
     EXPECT_EQ(migrate(table, 2).custom_keymap_table(), table);
   }
   for (absl::string_view used :
-       {"Conversion\tCtrl t\tDisplayAsHalfAlphanumeric\n",
-        "Composition\tControl t\tCommit\n", "Suggestion\tCtrl t\tCommit\n",
-        "Prediction\tRightCtrl t\tCommit\n",
-        "Precomposition\tCtrl t\tInsertSpace\n",
-        "Conversion\tCtrl t\tSomethingLater\n", "Unknown\tCtrl t\tCommit\n",
-        "Conversion\tCtrl t\n", "Conversion\tCtrl y\tRetryConversion\n"}) {
+       {"Conversion\tCtrl s\tDisplayAsHalfAlphanumeric\n",
+        "Composition\tControl s\tCommit\n", "Suggestion\tCtrl s\tCommit\n",
+        "Prediction\tRightCtrl s\tCommit\n",
+        "Precomposition\tCtrl s\tInsertSpace\n",
+        "Conversion\tCtrl s\tSomethingLater\n", "Unknown\tCtrl s\tCommit\n",
+        "Conversion\tCtrl s\n", "Conversion\tCtrl y\tRetryConversion\n"}) {
     SCOPED_TRACE(used);
     const std::string table = absl::StrCat("status\tkey\tcommand\n", used);
     EXPECT_EQ(migrate(table, 2).custom_keymap_table(), table);
@@ -1013,9 +1013,9 @@ TEST_F(ConfigHandlerTest, LiveBackspaceMigrationWithExistingLiveBindingIsNoop) {
       "LiveConversion\tBackspace\tCommit";
   Config config;
   config.set_session_keymap(Config::CUSTOM);
-  // Nothing at all to add: Ctrl+T is in use, too.
+  // Nothing at all to add: Ctrl+S is in use, too.
   const std::string complete_table =
-      absl::StrCat(original_table, "\nConversion\tCtrl t\tCommit");
+      absl::StrCat(original_table, "\nConversion\tCtrl s\tCommit");
   config.set_custom_keymap_table(complete_table);
   ConfigHandler::SetConfig(config);
   ASSERT_EQ(ConfigHandler::GetCopiedConfig().custom_keymap_table(),

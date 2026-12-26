@@ -443,10 +443,10 @@ TEST_F(KeyMapTest, BuiltinKeymapsRevertZenzFixWithCtrlDelete) {
   }
 }
 
-// Ctrl T: another text, in the keymaps of the Mac. MS-IME has its own.
-TEST_F(KeyMapTest, BuiltinKeymapsRetryWithCtrlT) {
-  commands::KeyEvent ctrl_t;
-  ASSERT_TRUE(KeyParser::ParseKey("Ctrl t", &ctrl_t));
+// Ctrl S: another text, in the keymaps of the Mac. MS-IME has its own.
+TEST_F(KeyMapTest, BuiltinKeymapsRetryWithCtrlS) {
+  commands::KeyEvent ctrl_s;
+  ASSERT_TRUE(KeyParser::ParseKey("Ctrl s", &ctrl_s));
   for (const config::Config::SessionKeymap kind :
        {config::Config::ATOK, config::Config::MSIME, config::Config::KOTOERI,
         config::Config::MOBILE, config::Config::CHROMEOS,
@@ -458,14 +458,14 @@ TEST_F(KeyMapTest, BuiltinKeymapsRetryWithCtrlT) {
     KeyMapManager manager(GetDefaultConfig(kind));
     CommandSequence commands;
     for (const bool found :
-         {manager.GetCommandSequenceComposition(ctrl_t, &commands) &&
+         {manager.GetCommandSequenceComposition(ctrl_s, &commands) &&
               commands.front() == "RetryConversion",
-          manager.GetCommandSequenceConversion(ctrl_t, &commands) &&
+          manager.GetCommandSequenceConversion(ctrl_s, &commands) &&
               commands.front() == "RetryConversion"}) {
       EXPECT_EQ(found, retry);
     }
     PrecompositionState::Commands none;
-    EXPECT_FALSE(retry && manager.GetCommandPrecomposition(ctrl_t, &none));
+    EXPECT_FALSE(retry && manager.GetCommandPrecomposition(ctrl_s, &none));
   }
 }
 
@@ -1439,7 +1439,7 @@ TEST_F(KeyMapTest, MacOsKeymapFollowsCurrentMacBindings) {
   EXPECT_EQ(conversion("Backspace"), "Backspace");
   EXPECT_EQ(conversion("Ctrl h"), "Backspace");
   EXPECT_EQ(conversion("ESC"), "Cancel");
-  EXPECT_EQ(composition("Ctrl s"), "MoveCursorLeft");
+  EXPECT_EQ(composition("Left"), "MoveCursorLeft");
   EXPECT_EQ(composition("Ctrl d"), "MoveCursorRight");
   EXPECT_EQ(composition("Clear"), "Cancel");
 

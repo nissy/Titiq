@@ -172,15 +172,17 @@ LiveEditor checks the marked text and final document in
 
 ### Another text of the same reading
 
-Ctrl+T (`RetryConversion`) replaces a word of the text shown with another of
+Ctrl+S (`RetryConversion`) replaces a word of the text shown with another of
 the same reading, or with what was meant by a mistyped key or a wrong particle,
 without a list
 ([#541](https://github.com/nissy/Titiq/issues/541)). It is bound in the macOS,
-Kotoeri and ATOK keymaps. In MS-IME, Ctrl+T stays half-width alphanumeric.
+Kotoeri and ATOK keymaps. In MS-IME, Ctrl+S keeps moving
+to the left. The macOS keymap, and Kotoeri's while converting, did so before:
+the left arrow does, and Ctrl+D still moves to the right.
 Rows marked Keep and the Keep statements below were decided for #541. Rows
 marked Proposed are details that wait for the same confirmation.
 
-| State before the key | Ctrl+T | State after | Tests in `RetryKeyTest` |
+| State before the key | Ctrl+S | State after | Tests in `RetryKeyTest` |
 | --- | --- | --- | --- |
 | DIRECT, A | Keep · Goes to the application. | same | `DoesNothingWhereThereIsNoText` |
 | B, C, D, E or G, ASCII input mode (before their rows below) | Keep · Nothing. Proposed · Also the ASCII of Shift+letter. | same | `DoesNothingInAsciiInput` |
@@ -374,8 +376,10 @@ marked Proposed are details that wait for the same confirmation.
   the key on screen, it stays as an explicit conversion
   (`SettingsKeepTheTextShown`). Typed on, it returns to the reading, as any
   live text does.
-- **Custom keymaps.** Keep · Ctrl+T is added once to Composition and
-  Conversion if it is free there. Rows removed later stay removed. Proposed ·
+- **Custom keymaps.** Keep · Ctrl+S is added once to Composition and
+  Conversion if it is free there. Rows removed later stay removed. A copy
+  of the macOS, Kotoeri or MS-IME keymap made before has Ctrl+S to the left, so
+  nothing is added to it. Proposed ·
   Free means that no state at all uses it, Precomposition and Suggestion
   included, and a row that cannot be read or names an unknown command counts
   as using the key (`CustomKeymapMigrationAddsRetryKeyWhereFree`).
@@ -383,7 +387,7 @@ marked Proposed are details that wait for the same confirmation.
 Limits. The key acts as any other Control+letter while the rest of a partial
 commit is written, and when a second press comes before the reply to the first.
 After the converter restarts, the keys are sent again without waiting for a
-correction. With corrections on, the first Ctrl+T then only shows a text, so
+correction. With corrections on, the first Ctrl+S then only shows a text, so
 the mark does not match (`KeysSentAgain`, Session's side only). By the code of
 the client the [recovery](titiq_swift_input.md#失敗と復旧) then ends in its
 failure path instead of committing another text; this has not been tested end
@@ -404,7 +408,7 @@ When the scorer is late the same text can bring another order, also after the
 converter restarts.
 In E, Space's check reads a mistyped word as typed, but the scores are of the
 corrected reading.
-A user who had removed Ctrl+T from a custom keymap before this version gets it
+A user who had removed Ctrl+S from a custom keymap before this version gets it
 once.
 
 ### Editing a selection on Mac
@@ -422,7 +426,7 @@ Status of this table: the rows follow [#154](https://github.com/nissy/Titiq/pull
 | Editing the selection | Type or delete | Edit in place without live conversion. The next ordinary composition uses the user's setting. | `reconversion_edit_live_on`, `reconversion_edit_live_off` |
 | Editing the selection | Space | Look up the current text and open conversion on its reading. Keep the edit if lookup fails. | `reconversion_romaji_on_space`, `DeferredReconversionTest` |
 | Still editing the same selection after Esc, Ctrl+K or F7 | Space | Convert the reading with the ordinary initial-list setting and correction wait. Still use only the preceding text supplied for the selection; do not substitute the last commit. | `ReconversionKeepsOnlyItsOwnPrecedingTextUntilEscape` |
-| Editing the selection | Ctrl+T | Look up the text as Space does, without a list. [The round](#another-text-of-the-same-reading) ends in the selection as edited. | `ReplacesASelectionAndComesBackToIt`, `AnEditedSelectionComesBackAsEdited`, `ASelectionThatCannotBeReadStays` |
+| Editing the selection | Ctrl+S | Look up the text as Space does, without a list. [The round](#another-text-of-the-same-reading) ends in the selection as edited. | `ReplacesASelectionAndComesBackToIt`, `AnEditedSelectionComesBackAsEdited`, `ASelectionThatCannotBeReadStays` |
 | Editing the selection | Enter or Esc | Enter accepts the displayed spelling. Esc restores the original, including its width. | `reconversion_keep_original` |
 | Candidate selected | Enter or Esc | Accept the chosen candidate, or return to the reading. A second Esc restores the original selection. | `reconversion_commits_explicit_prediction`, `reconversion_escape_gives_the_text_back` |
 
@@ -694,7 +698,7 @@ even if the previous key changed the script or moved a segment.
 | Select and submit a conversion through its focused segment | If selection succeeds and submission fails, keep the selection but do not consume reading or add learning/Undo. | Keep the new choice, not a late automatic correction. | `RejectedCandidateCommitKeepsEarlierUndo` |
 | A notification from an earlier list arrives after Space hid that list | Retire the suggestions when the list closes. The old ID and spelling no longer identify an available row, even for pin, unpin or history deletion. | Keep the original Space request and its deadline. The next Enter commits the same text as without the notification. | `ZenzCheckStateByOperationTable`, `StaleCandidateWhileSpaceCheckIsPending`, `StaleCandidateAfterListClosesKeepsChoice` |
 | Navigate the conversion by key or change page | Work on the resulting conversion and its segments. | Wait for the applicable check. Navigation can start a check on the shortened reading after deletion. | `ZenzCheckStateByOperationTable`, `LiveDisplayHeldForDeletionByOperationTable` |
-| Replace a word by Ctrl+T | Keep the reading and the choices. Replace [another word of the same reading](#another-text-of-the-same-reading). | Wait for a running check, but only show a text not seen yet. A late reply does not replace the text, and nothing is asked of the correction again. | `ATextNotSeenIsShownFirst`, `ALateAnswerDoesNotReplaceTheText` |
+| Replace a word by Ctrl+S | Keep the reading and the choices. Replace [another word of the same reading](#another-text-of-the-same-reading). | Wait for a running check, but only show a text not seen yet. A late reply does not replace the text, and nothing is asked of the correction again. | `ATextNotSeenIsShownFirst`, `ALateAnswerDoesNotReplaceTheText` |
 | Type or delete during live conversion | Keep only unaffected choices and boundaries. An unfinished roman syllable can retain the last visible list. | Cancel the old check. Deletion holds the surviving text and kana. Further input can start another check. | `PendingRomanDoesNotReviveDeletedSuggestion`, `LiveDisplayHeldForDeletionByOperationTable` |
 | Enter or submit | Commit once. [Learning depends on the request and the field](#when-an-input-source-says-not-to-save). | Wait for a running check. After deletion, commit the visible text without starting another check. | `ZenzCheckStateByOperationTable`, `ZenzCheckWaitEndsAtItsLimit` |
 | Change live or correction settings | Disabling live conversion returns automatic conversion to the reading. Explicit conversion stays selected. | Discard checks made under the old setting. Until redraw, a commit still uses the visible spelling. | `DisableLiveBeforeRedrawWithoutCorrection`, `ZenzCheckDroppedWhenTheSettingIsTurnedOff` |
@@ -1146,7 +1150,7 @@ against an explicit Enter in both live modes. See the
   | fix | Space or ↓, Mozc writes it | none (the conversion) |
   | fix | Space or ↓, Mozc cannot write it | fix, kept: the next Space or ↓ opens Mozc's list |
   | fix | Ctrl+Delete | none (`zenz_rejection_reverted_`) |
-  | fix | Ctrl+T | none (`zenz_fix_put_aside_` while a text without it is shown); the end of the round brings the fix back |
+  | fix | Ctrl+S | none (`zenz_fix_put_aside_` while a text without it is shown); the end of the round brings the fix back |
   | fix | commit | none |
   | fix | a password field | none; the text on screen is kept for the operation's commit |
   | fix | secret mode | fix |

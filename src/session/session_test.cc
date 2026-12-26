@@ -32255,7 +32255,7 @@ TEST_F(FirstConvertKeyTest, MiddleDotReplacesPendingZAfterChoice) {
   EXPECT_FALSE(command_.output().has_preedit());
 }
 
-// The retry key (Ctrl+T): another text of the same reading. The rows are of
+// The retry key (Ctrl+S): another text of the same reading. The rows are of
 // the tables in docs/titiq_input.md. Conversions are the real ones.
 class RetryKeyTest : public TypingCorrectionRegressionTest {
  protected:
@@ -32349,7 +32349,7 @@ class RetryKeyTest : public TypingCorrectionRegressionTest {
     return Shown();
   }
   std::string Retry() {
-    const std::string shown = Press("Ctrl t");
+    const std::string shown = Press("Ctrl s");
     EXPECT_TRUE(command_.output().consumed());
     EXPECT_FALSE(command_.output().has_result());
     return shown;
@@ -32722,7 +32722,7 @@ TEST_F(RetryKeyTest, AProtectedTextKeepsItsReading) {
     Type("kyouhaarigatiu");
     bool found = false;
     for (int i = 0; i < 7; ++i) {
-      ASSERT_TRUE(SetSendKeyCommand("Ctrl t", &command_));
+      ASSERT_TRUE(SetSendKeyCommand("Ctrl s", &command_));
       command_.mutable_input()->mutable_context()->set_is_private_input(
           is_private);
       ASSERT_TRUE(session_->SendKey(&command_));
@@ -33298,7 +33298,7 @@ TEST_F(RetryKeyTest, OnAReadingDoesWhatSpaceDoes) {
             Press("Esc");
             ASSERT_EQ(session_->context().state(), ImeContext::COMPOSITION);
           }
-          Press(i == 0 ? "Space" : "Ctrl t");
+          Press(i == 0 ? "Space" : "Ctrl s");
           Settle();
           outputs[i] = command_.output();
           EXPECT_EQ(session_->context().state(), ImeContext::CONVERSION);
@@ -33322,7 +33322,7 @@ TEST_F(RetryKeyTest, UnfinishedRomajiIsAsOnSpace) {
       Open(/*live=*/true, /*zenz=*/false);
       Type(absl::StrCat("kyouhaisya", suffix));
       const std::string before = Shown();
-      Press(i == 0 ? "Space" : "Ctrl t");
+      Press(i == 0 ? "Space" : "Ctrl s");
       readings[i] = Reading();
       EXPECT_FALSE(command_.output().has_result());
       EXPECT_EQ(absl::EndsWith(before, "k") || absl::EndsWith(before, "ｋ"),
@@ -33338,11 +33338,11 @@ TEST_F(RetryKeyTest, UnfinishedRomajiIsAsOnSpace) {
 // Nothing composed: the application's. ASCII input, a prediction: nothing.
 TEST_F(RetryKeyTest, DoesNothingWhereThereIsNoText) {
   Open(/*live=*/true, /*zenz=*/false);
-  EXPECT_FALSE(SendKey("Ctrl t", session_.get(), &command_) &&
+  EXPECT_FALSE(SendKey("Ctrl s", session_.get(), &command_) &&
                command_.output().consumed());
   Type("kikai");
   Press("Enter");
-  EXPECT_FALSE(SendKey("Ctrl t", session_.get(), &command_) &&
+  EXPECT_FALSE(SendKey("Ctrl s", session_.get(), &command_) &&
                command_.output().consumed());
   EXPECT_FALSE(command_.output().has_result());
 }
@@ -33688,7 +33688,7 @@ TEST_F(RetryKeyTest, ProtectedInputIsNotLearnedAndEndsTheRound) {
     EXPECT_EQ(Shown(), original);
 
     ASSERT_EQ(Retry(), text);
-    ASSERT_TRUE(SetSendKeyCommand("Ctrl t", &command_));
+    ASSERT_TRUE(SetSendKeyCommand("Ctrl s", &command_));
     command_.mutable_input()->mutable_context()->set_is_private_input(true);
     ASSERT_TRUE(session_->SendKey(&command_));
     ASSERT_NE(peer().retry_round_(), nullptr);
@@ -34017,7 +34017,7 @@ TEST_F(RetryKeyTest, ATextNotSeenIsShownFirst) {
     peer().zenz_live_corrector_() =
         std::make_unique<ZenzLiveCorrector>(std::move(client));
   }
-  ASSERT_TRUE(SendKey("Ctrl t", session_.get(), &command_));
+  ASSERT_TRUE(SendKey("Ctrl s", session_.get(), &command_));
   ASSERT_TRUE(peer().zenz_checking());
   EXPECT_EQ(Retry(), converted);
   EXPECT_EQ(peer().retry_round_(), nullptr);
@@ -34188,7 +34188,7 @@ TEST_F(RetryKeyTest, ProtectedSelectionIsNotCheckedOrLearned) {
     protect();
     ASSERT_TRUE(session_->SendKey(&command_));
   };
-  press("Ctrl t");
+  press("Ctrl s");
   EXPECT_FALSE(command_.output().has_result());
   ASSERT_EQ(Shown(), other);
   press("Enter");
@@ -34201,13 +34201,15 @@ TEST_F(RetryKeyTest, ProtectedSelectionIsNotCheckedOrLearned) {
   EXPECT_EQ(Shown(), first);
 }
 
-// MS-IME keeps its own Ctrl+T.
-TEST_F(RetryKeyTest, MsImeKeepsHalfAlphanumeric) {
+// MS-IME keeps its own Ctrl+S, which moves the cursor to the left.
+TEST_F(RetryKeyTest, MsImeKeepsMovingTheCursor) {
   Open(/*live=*/false, /*zenz=*/false);
   config_.set_session_keymap(config::Config::MSIME);
   SetConfig();
   Type("kikai");
-  EXPECT_EQ(Retry(), "kikai");
+  const std::string shown = Shown();
+  EXPECT_EQ(Retry(), shown);
+  EXPECT_EQ(command_.output().preedit().cursor(), 2);
 }
 
 // Committing the text of a fix turned down before lifts that, as choosing it
@@ -34261,7 +34263,7 @@ TEST_F(RetryKeyTest, KeysSentAgain) {
         if (!live) SendKey("Space", session_.get(), &command_);
         if (!again) Settle();
         if (!again) original = Shown();
-        SendKey("Ctrl t", session_.get(), &command_);
+        SendKey("Ctrl s", session_.get(), &command_);
         shown[again] = Shown();
       }
       EXPECT_NE(shown[0], original);
@@ -34607,7 +34609,7 @@ TEST_F(RetryKeyTest, ASelectionBackIsNotLearned) {
 
   Open(/*live=*/true, /*zenz=*/true);
   Select(other);
-  SendKey("Ctrl t", session_.get(), &command_);
+  SendKey("Ctrl s", session_.get(), &command_);
   const std::string shown = Shown();
   ASSERT_NE(shown, other);
   SendKey("Enter", session_.get(), &command_);
@@ -34801,7 +34803,7 @@ TEST_F(RetryKeyTest, TheFixTakenEndsWithTheSettingAndTheProtection) {
   EXPECT_TRUE(peer().zenz_fix_put_aside_().empty());
 
   ASSERT_NO_FATAL_FAILURE(start());
-  SetSendKeyCommand("Ctrl t", &command_);
+  SetSendKeyCommand("Ctrl s", &command_);
   command_.mutable_input()->mutable_context()->set_is_private_input(true);
   ASSERT_TRUE(session_->SendKey(&command_));
   EXPECT_FALSE(peer().zenz_fix_taken_().has_value());
@@ -34939,7 +34941,7 @@ TEST_F(RetryKeyTest, WithoutEveryScoreTheOrderIsTheDictionarys) {
       scores->asked.clear();
     }
     if (name == "password") {
-      ASSERT_TRUE(SetSendKeyCommand("Ctrl t", &command_));
+      ASSERT_TRUE(SetSendKeyCommand("Ctrl s", &command_));
       command_.mutable_input()->mutable_context()->set_input_field_type(
           commands::Context::PASSWORD);
       ASSERT_TRUE(session_->SendKey(&command_));
@@ -35060,7 +35062,7 @@ TEST_F(RetryKeyTest, TheCheckAndTheScoresShareTheLimit) {
     commands::Command scheduled;
     ASSERT_TRUE(peer().MaybeScheduleZenzLiveCorrection(&scheduled));
     const absl::Time began = absl::Now();
-    ASSERT_TRUE(SendKey("Ctrl t", session_.get(), &command_));
+    ASSERT_TRUE(SendKey("Ctrl s", session_.get(), &command_));
     const absl::Duration waited = absl::Now() - began;
     EXPECT_EQ(Shown(), by_dictionary);
     EXPECT_GE(waited, absl::Milliseconds(110));
