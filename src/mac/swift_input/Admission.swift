@@ -20,12 +20,7 @@ extension Core.Reduction {
     // Check the same rule for events that enter here directly. Inside an
     // older call nothing new starts, before any state changes (#371).
     func begin(_ input: Input, _ target: Owner, _ now: UInt64, after: FollowingInput? = nil) -> Step {
-        if case .key(let key) = input, core.keepsHeldKey(target, risk: key.markRisk, unmapped: false) {
-            return .finish(.consumed)
-        }
-        if core.active, core.owner == target, core.phase.refusedMark != nil,
-           case .key(let key) = input, admission.busy || blocked(target) || admission.preparingField,
-           key.markRisk.replaces(protected: core.facts.protection == .protected) { return .finish(.consumed) }
+        if case .key(let key) = input, keepsKey(key, target) { return .finish(.consumed) }
         if let after {
             guard case .key(.character) = input, !blocked(target), !admission.busy,
                   admits(input, target), !core.hasRemainder, after.take(in: core)
@@ -51,6 +46,14 @@ extension Core.Reduction {
         case .submit: return submit(target, now, held: true)
         default: return refusal(input)
         }
+    }
+
+    private func keepsKey(_ key: KeyKind, _ target: Owner) -> Bool {
+        let risk = press?.delegated.markRisk ?? key.markRisk
+        if core.keepsHeldKey(target, risk: risk, unmapped: key == .unmapped) { return true }
+        guard core.active, core.owner == target, core.phase.refusedMark != nil,
+              admission.busy || blocked(target) || admission.preparingField else { return false }
+        return risk.replaces(protected: core.facts.protection == .protected)
     }
 
     private func admits(_ input: Input, _ target: Owner) -> Bool {

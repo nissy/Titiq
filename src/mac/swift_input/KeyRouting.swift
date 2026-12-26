@@ -92,13 +92,16 @@ extension Core {
     }
 
     func delegate(_ frame: InputContext) -> Step {
-        if phase.refusedMark != nil, frame.markRisk.replaces(protected: facts.protection == .protected) {
+        if phase.refusedMark != nil, frame.delegationRisk.replaces(protected: facts.protection == .protected) {
             return finish(frame)
         }
         if facts.followingFrom != nil { return finish(frame) }
         // A native edit could replace the entire mark, including the part
         // already committed by the converter (#348). Leave it for a retry.
-        if case .key = frame.trigger, let mark = heldMark, endsUnplaced(mark, frame) { return finish(frame) }
+        if case .key = frame.trigger, let mark = heldMark,
+           frame.delegationRisk.replaces(protected: mark.metProtection || facts.privacy == .protected) {
+            return finish(frame)
+        }
         if case .key(let key) = frame.trigger {
             advanceContext(delegatingDelete: (frame.native ?? key) == .delete)
             // The application may move the caret with it, as a click does.

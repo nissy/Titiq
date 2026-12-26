@@ -132,7 +132,7 @@ extension Core {
             return frame.native == nil && frame.goesOnAfterMark ? route(frame) : delegate(frame)
         }
         let matches = matchesRefusal(mark, reported)
-        guard case .key = frame.trigger, frame.markRisk.replaces(protected: facts.protection == .protected) else {
+        guard case .key = frame.trigger, frame.delegationRisk.replaces(protected: facts.protection == .protected) else {
             if frame.key != nil { frame.disposition = .passThrough }
             return finish(frame)
         }

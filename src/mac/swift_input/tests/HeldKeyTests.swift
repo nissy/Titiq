@@ -10,13 +10,13 @@ import TitiqBridge
 // While one mark holds a committed part with the rest, no key that would
 // replace the mark reaches the application, whatever the moment (#226).
 @MainActor
-struct HeldKeyTests: CombinedCommitFixture {
+struct HeldKeyTests: CombinedCommitFixture, SplitFixture {
     enum Press: CaseIterable, Sendable {
-        case letter, option, space, enter, delete, bareSpace, bareReturn, bareDelete, bareForwardDelete
+        case letter, option, keypadZero, space, enter, delete, bareSpace, bareReturn, bareDelete, bareForwardDelete
 
         var fieldKey: KeyKind {
             switch self {
-            case .letter, .option: .character
+            case .letter, .option, .keypadZero: .character
             case .space, .bareSpace: .space
             case .enter, .bareReturn: .return
             case .delete, .bareDelete, .bareForwardDelete: .delete
@@ -26,6 +26,7 @@ struct HeldKeyTests: CombinedCommitFixture {
             switch self {
             case .option: nil
             case .letter: "a"
+            case .keypadZero: "0"
             case .space: " "
             case .enter: "\r"
             case .delete: "\u{7f}"
@@ -51,7 +52,9 @@ struct HeldKeyTests: CombinedCommitFixture {
         return try rig.scripted([]) {
             rig.executor.press(rig.owner, rig.client(rig.document), time: sent, literal: down.characters,
                                physical: KeyKind.physical(down)) {
-                (link.classify(link.map(down, mode: rig.core.mode)) ?? .unmapped, nil)
+                let kind = link.classify(link.map(down, mode: rig.core.mode)) ?? .unmapped
+                if code == kVK_ANSI_Keypad0, rig.core.mode == .hiragana { #expect(kind == .other) }
+                return (kind, nil)
             }
         }
     }
@@ -62,6 +65,7 @@ struct HeldKeyTests: CombinedCommitFixture {
         defer { rig.converter.replyIfKeySent = nil }
         let answer: Disposition?
         switch press {
+        case .keypadZero: return try keypadZero(rig)
         case .bareSpace: answer = try fieldKey(kVK_Space, rig)
         case .bareReturn: answer = try fieldKey(kVK_Return, rig)
         case .bareDelete: answer = try fieldKey(kVK_Delete, rig)
@@ -228,6 +232,75 @@ extension HeldKeyTests {
         rig.document.reportedMark = .unavailable
         rig.clearLog()
         return rig
+    }
+
+    // The converter calls it .other, but a field types the digit over its mark.
+    private func keypadZero(_ rig: CoreRig) throws -> Disposition? {
+        let answer = try fieldKey(kVK_ANSI_Keypad0, rig, flags: .numericPad, text: "0")
+        if answer == .passThrough { try rig.document.delegated(.character, character: "0") }
+        return answer
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func ordinaryKeypadZeroFollowsConversion(live: Bool, used: Bool) throws {
+        let rig = try CoreRig(live: live)
+        rig.converter.replyIfKeySent = scriptedReply(used ? "０" : nil, consumed: used, live: live)
+        let answer = try keypadZero(rig)
+        #expect(rig.log.filter { $0 == .key }.count == 1)
+        #expect(answer == (used ? .consumed : .passThrough))
+        #expect(rig.document.text == (used ? "前０後" : "前0後"))
+        #expect(rig.document.markedText == (used ? "０" : nil))
+    }
+
+    @Test(arguments: [false, true])
+    func keypadZeroCannotReplaceANewerWordDuringLookup(live: Bool) throws {
+        let rig = try CoreRig(live: live)
+        let doc = rig.document
+        var inner: Disposition?
+        doc.onMarkRead = { [unowned doc, unowned rig] in
+            doc.onMarkRead = nil
+            do {
+                inner = try rig.key(.character, scriptedReply("新", live: live))
+            } catch { Issue.record(error) }
+        }
+        defer { doc.onMarkRead = nil }
+        let answer = try keypadZero(rig)
+        try #require(inner == .consumed)
+        #expect(answer == .consumed)
+        #expect(doc.text == "前新後" && doc.markedText == "新")
+        #expect(rig.log.filter { $0 == .key }.count == 1)
+    }
+
+    @Test(arguments: [false, true])
+    func unusedKeypadZeroCannotReplaceAHeldPrefix(live: Bool) throws {
+        let rig = try held(.office, live: live)
+        rig.converter.replyIfKeySent = scriptedReply(consumed: false, live: live)
+        let answer = try keypadZero(rig)
+        try #require(rig.log.filter { $0 == .key }.count == 1)
+        #expect(answer == .consumed)
+        #expect(rig.document.text == "前今日はいい天気後" && rig.document.markedText == "今日はいい天気")
+        #expect(rig.writes.isEmpty && rig.core.phase.mark?.held == 3)
+        try rig.key(.escape, scriptedReply("", live: live))
+        #expect(rig.document.text == "前今日は後" && rig.document.mark == nil)
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func keypadZeroDuringRemainderRequiresAnEndedMark(live: Bool, hostEndedMark: Bool) throws {
+        let rig = try start(live, replyLive: live)
+        let doc = rig.document
+        var inner: Disposition?
+        rig.afterWrite = { driver in
+            driver.afterWrite = { nested in
+                try #require(doc.text == "前この箸後" && doc.mark == 3..<4)
+                if hostEndedMark { doc.mark = nil }
+                doc.selection = 4..<5
+                inner = try keypadZero(nested)
+            }
+        }
+        try splitDuringNativeInput(rig, live: live)
+        #expect(inner == (hostEndedMark ? .passThrough : .consumed))
+        #expect(doc.text == (hostEndedMark ? "前この箸0" : "前この箸後"))
+        #expect(rig.log.filter { $0 == .key }.count == 1)
     }
 
     @Test(arguments: [false, true])

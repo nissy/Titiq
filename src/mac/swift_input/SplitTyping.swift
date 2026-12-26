@@ -51,7 +51,7 @@ extension Core {
         if case .value(let span) = target.report, span.length > 0 {
             // Only the first plain character after returning is spent
             // ending this mark. A second key must still go on (#435).
-            let stop = old.left && !old.stopped && frame.hasLiteral
+            let stop = old.left && !old.stopped && frame.press?.hasLiteral == true
             guard old.original == nil, old.protection == .normal, capabilities.contains(.surroundingText),
                   let typing = SplitTyping(old, at: target, then: stop ? .stop : .currentKey)
             else { return interruptRecovery(frame) }

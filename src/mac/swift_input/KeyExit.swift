@@ -189,6 +189,10 @@ extension InputContext {
     // application stays the same through a reset or a nested call.
     var markRisk: KeyKind.MarkRisk { (native ?? key)?.markRisk ?? .none }
 
+    // The physical effect supplements conversion only when deciding
+    // whether the application may handle this key.
+    var delegationRisk: KeyKind.MarkRisk { press?.delegated.markRisk ?? markRisk }
+
     // Tab too is typed by a text view, though no conversion takes it.
     var mayReplaceMark: Bool { markRisk.replaces(protected: false) }
 }

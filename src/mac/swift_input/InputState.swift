@@ -290,7 +290,7 @@ final class Core {
         case .eisu, .kana: return abandon(proof, then: .route)
         case nil, .space, .return, .delete, .other, .directCommand, .tab, .unmapped, .arrow:
             // A newer edit retiring this reset must keep its own text.
-            let replaces = frame.markRisk.replaces(protected: facts.protection == .protected)
+            let replaces = frame.delegationRisk.replaces(protected: facts.protection == .protected)
             frame.disposition = replaces ? .consumed : .passThrough
             return abandon(proof, then: replaces ? .delegateRemainder : .finish)
         }
@@ -503,11 +503,11 @@ final class Core {
 
     private func start(_ target: Owner, _ trigger: Trigger, _ time: UInt64,
                        afterTyping: DeferredModeKey? = nil, native: KeyKind? = nil,
-                       hasLiteral: Bool = false) -> InputContext {
+                       press: Event.Press? = nil) -> InputContext {
         let token = Token(owner: target, operation: OperationID(number()), edit: phase.mark?.version)
         state.renewEvidence()
         return InputContext(token: token, trigger: trigger, time: time, revision: revision,
-                            afterTyping: afterTyping, native: native, hasLiteral: hasLiteral)
+                            afterTyping: afterTyping, native: native, press: press)
     }
 
     // A list a click's interruption expired is hidden now, not at the next key.
@@ -625,20 +625,20 @@ final class Core {
         return write.intercept(mark, hasLiteral, probe)
     }
 
-    func reduce(_ event: Event, literal: String? = nil, after: FollowingInput? = nil,
+    func reduce(_ event: Event, after: FollowingInput? = nil,
                 probe: ((Token, Mark) -> SplitTarget)? = nil) -> Step {
         let now = event.uptimeNanoseconds
         switch event.kind {
         case .focus(let target, .activate(let live)): return activate(target, live: live, now)
         case .focus(let target, .deactivate): return deactivate(target, now)
         case .input(let target, .key(let key)):
-            let hasLiteral = literal?.isEmpty == false
-            if owner == target, active, [.character, .shiftCharacter, .backslash].contains(key),
-               interceptTyping(hasLiteral, probe: probe) {
+            let press = after == nil ? event.press : nil
+            if owner == target, active, (press?.delegated ?? key).isLetter,
+               interceptTyping(press?.hasLiteral == true, probe: probe) {
                 cancelTap()
                 return .finish(.consumed)
             }
-            return Reduction(self, hasLiteral: hasLiteral && after == nil).begin(.key(key), target, now, after: after)
+            return Reduction(self, press: press).begin(.key(key), target, now, after: after)
         case .input(let target, let input):
             if case .mode(let shown) = input, owner == target { modes.hostShows(shown) }
             return Reduction(self).begin(input, target, now, after: after)
@@ -771,10 +771,10 @@ extension Core {
         // Stored privately: no initializer elsewhere can fill it (#360).
         private let owner: Core
         var core: Core { owner }
-        private let hasLiteral: Bool
-        fileprivate init(_ core: Core, hasLiteral: Bool = false) {
+        let press: Event.Press?
+        fileprivate init(_ core: Core, press: Event.Press? = nil) {
             owner = core
-            self.hasLiteral = hasLiteral
+            self.press = press
         }
 
         // The stage as the flows read it: values, read anew each time.
@@ -798,7 +798,7 @@ extension Core {
         // An older call is still running for the owner (#371).
         func blocked(_ target: Owner) -> Bool { core.ledger.blocks(target) }
         func start(_ target: Owner, _ trigger: Trigger, _ time: UInt64, native: KeyKind? = nil) -> InputContext {
-            core.start(target, trigger, time, native: native, hasLiteral: hasLiteral)
+            core.start(target, trigger, time, native: native, press: press)
         }
         func beginReplacement(byKey: Bool = false) -> Replacement { core.beginReplacement(byKey: byKey) }
         func detachUnfinishedEdit(_ context: InputContext) -> Step { core.detachUnfinishedEdit(context) }

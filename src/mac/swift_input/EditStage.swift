@@ -314,9 +314,9 @@ extension EditStage {
     func retiredAnswer(_ evidence: EditEvidence, byKey: Bool) -> ExecutionLedger.Answer {
         let answer = dispositionOnRetirement(evidence)
         guard byKey, answer == .passThrough, let frame = context, frame.disposition == nil,
-              case .key = frame.trigger, frame.markRisk != .none
+              case .key = frame.trigger, frame.delegationRisk != .none
         else { return .decided(answer) }
-        return .overtaken(frame.markRisk)
+        return .overtaken(frame.delegationRisk)
     }
 
     @MainActor

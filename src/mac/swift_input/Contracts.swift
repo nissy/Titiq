@@ -366,21 +366,6 @@ enum Effect: Sendable {
     case schedule(Token, CorrectionSchedule)
 }
 
-struct Event: Sendable {
-    // Who an event comes from (#362): a field gaining or losing focus, the
-    // user's input in a field, something addressed to one operation, or the
-    // answer to a call an operation made.
-    enum Kind: Sendable {
-        case focus(Owner, Focus)
-        case input(Owner, Input)
-        case addressed(Token, Addressed)
-        case completed(Token, Outcome)
-    }
-
-    let uptimeNanoseconds: UInt64
-    let kind: Kind
-}
-
 enum Step: Sendable {
     case perform(Effect)
     case finish(Disposition)
