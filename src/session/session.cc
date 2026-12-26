@@ -49,6 +49,7 @@
 #include <vector>
 
 #include "absl/container/flat_hash_set.h"
+#include "absl/functional/function_ref.h"
 #include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "absl/random/random.h"
@@ -68,6 +69,7 @@
 #include "composer/english_input_exceptions.h"
 #include "composer/key_event_util.h"
 #include "composer/table.h"
+#include "converter/reading_search.h"
 #include "engine/engine_converter_interface.h"
 #include "engine/engine_interface.h"
 #include "engine/pinned_candidate_store.h"
@@ -212,6 +214,9 @@ constexpr uint32_t kZenzCheckAnswerWaitMsec = 10;
 // texts come in the dictionary's order. A reconversion's first check has its
 // own limit before it.
 constexpr absl::Duration kRetryWait = absl::Milliseconds(150);
+// Past this much of the wait, the search for other readings makes way for the
+// answers still to come.
+constexpr absl::Duration kReadingSearchBesideScores = absl::Milliseconds(100);
 // Scores too late in this many rounds running are not asked for this long.
 constexpr int kLateRetryRounds = 2;
 constexpr std::chrono::seconds kRetryScorePause(30);
@@ -863,6 +868,7 @@ void MarkPendingRomanTailOnPreedit(const composer::Composer& composer,
     last->set_is_pending_roman(true);
     last->clear_corrected_reading();
     last->clear_reading_correction_type();
+    last->clear_shows_corrected_reading();
     return;
   }
 
@@ -893,6 +899,7 @@ void MarkPendingRomanTailOnPreedit(const composer::Composer& composer,
   // The transient roman suffix is literal, never part of a reading fix.
   pending_segment.clear_corrected_reading();
   pending_segment.clear_reading_correction_type();
+  pending_segment.clear_shows_corrected_reading();
   if (last->has_corrected_reading()) {
     auto* reading = last->mutable_corrected_reading();
     if (reading->ends_with(pending_key)) {
@@ -900,6 +907,7 @@ void MarkPendingRomanTailOnPreedit(const composer::Composer& composer,
     } else {
       last->clear_corrected_reading();
       last->clear_reading_correction_type();
+      last->clear_shows_corrected_reading();
     }
   }
 
@@ -3613,7 +3621,10 @@ void Session::SetConfig(std::shared_ptr<const config::Config> config) {
       ClearZenzLiveCorrectionState();
     }
   }
-  if (correction_changed) retry_score_pause_ = {};
+  if (correction_changed) {
+    retry_score_pause_ = {};
+    retry_reading_pause_ = {};
+  }
   if (correction_changed && !config->use_zenz_live_correction()) {
     zenz_rejection_reverted_.reset();
     zenz_rejection_withheld_.clear();
@@ -8550,26 +8561,220 @@ void Session::FillRetryRound(const absl::string_view original,
     }
   }
 
+  // Where a reading corrected by itself is shown, the text of the reading typed
+  // comes before the others, too.
+  auto typed = std::make_unique<ImeContext>(*base);
+  if (typed->mutable_converter()->RestoreTypedReadings()) {
+    typed->mutable_composer()->ReopenPendingInput();
+    add(std::move(typed), without_fix);
+  }
+
   const std::vector<engine::RetrySegment> segments =
       base->converter().GetRetrySegments();
   std::vector<RetryProposal> proposals = ProposeRetries(segments, nullptr);
-  if (proposals.empty()) return;
+  // A selection keeps its reading, and a protected text is not looked into.
+  const bool looks_for_readings =
+      !context_->reconverting_selection() && !input_blocks_persistence_ &&
+      context_->composer().GetHandwritingCompositions().empty();
+  if (proposals.empty() && !looks_for_readings) return;
   const size_t room =
       kMaxRetryTexts - std::min(kMaxRetryTexts, round->texts.size());
-  auto retries = ScoreRetries(*base, segments, seen, latest);
-  if (!retries) retries = MakeRetries(*base, std::move(proposals), seen, room);
-  size_t own = std::min<size_t>(
-      kMaxFavoredOwnRetries,
-      std::count_if(retries->begin(), retries->end(),
-                    [](const auto& retry) { return retry.proposal.own; }));
-  size_t others = room - std::min(room, own);
-  for (MadeRetry& retry : *retries) {
-    // The best of the user's own words have their places kept.
-    size_t& places = retry.proposal.own && own > 0 ? own : others;
-    if (places == 0) continue;
-    --places;
-    add(std::move(retry.context), without_fix);
+  // What the keys may have been meant for is looked for while Zenz thinks of
+  // the texts of this reading, which come first.
+  const std::unique_ptr<converter::ReadingSearch> search =
+      looks_for_readings ? base->converter().SearchReadings(
+                               base->composer(), base->client_context())
+                         : nullptr;
+  const absl::Time search_until =
+      latest - kRetryWait + kReadingSearchBesideScores;
+  bool scored = MayScoreRetries();
+  std::vector<MadeRetry> retries;
+  if (!proposals.empty()) {
+    auto by_score = ScoreRetries(*base, segments, seen, latest, [&] {
+      return search && absl::Now() < search_until && search->Step();
+    });
+    scored = by_score.has_value();
+    retries = by_score ? *std::move(by_score)
+                       : MakeRetries(*base, std::move(proposals), seen, room);
   }
+  MadeReadings readings;
+  if (looks_for_readings) {
+    readings = MakeReadings(*base, original, retries, search.get(), seen,
+                            scored, latest + retry_reading_wait_);
+  }
+  std::vector<bool> own;
+  for (const MadeRetry& retry : retries) own.push_back(retry.proposal.own);
+  for (const RetryChoice& choice : ArrangeRetries(own, readings.placed, room)) {
+    add(std::move(choice.reading ? readings.contexts[choice.index]
+                                 : retries[choice.index].context),
+        without_fix);
+  }
+}
+
+Session::MadeReadings Session::MakeReadings(
+    const ImeContext& base, const absl::string_view original,
+    const std::vector<MadeRetry>& retries,
+    converter::ReadingSearch* const search,
+    const absl::flat_hash_set<std::string>& seen, const bool scored,
+    const absl::Time deadline) {
+  const absl::Time began = absl::Now();
+  size_t asked = 0;
+  const auto end = [&](absl::string_view result) {
+    ZenzDebugOutput(
+        absl::StrCat("[zenz] retry readings result=", result, " asked=", asked,
+                     " us=", absl::ToInt64Microseconds(absl::Now() - began)));
+  };
+  const auto late = [&]() -> MadeReadings {
+    // Not the time taken before by the texts of the reading typed.
+    if (asked > 0 && deadline - began >= kMinRetryScoreWait &&
+        ++retry_reading_pause_.late_rounds >= kLateRetryRounds) {
+      retry_reading_pause_ = {.until = std::chrono::steady_clock::now() +
+                                       kRetryScorePause};
+    }
+    end("timeout");
+    return {};
+  };
+  while (search != nullptr && absl::Now() < deadline && search->Step()) {
+  }
+  if (absl::Now() >= deadline) return late();
+
+  std::vector<ReadingProposal> proposals;
+  // By the text. Nullopt where there is none to be had.
+  std::map<std::string, std::optional<float>> scores;
+  MadeReadings made;
+  absl::flat_hash_set<std::string> texts = seen;
+  for (const MadeRetry& retry : retries) texts.insert(retry.proposal.text);
+  const auto make = [&](const ImeContext& from, ReadingProposal proposal) {
+    const std::vector<engine::RetrySegment> segments =
+        from.converter().GetRetrySegments();
+    const engine::RetryReadingChange& change = proposal.change;
+    proposal.text =
+        RetryTextWith(segments, {change.segment, change.value, change.span});
+    if (texts.contains(proposal.text)) return false;
+    auto context = std::make_unique<ImeContext>(from);
+    // As with the other texts, only the one proposed is shown.
+    if (!context->mutable_converter()->ReplaceReadingForRetry(change) ||
+        RetryText(context->converter().GetRetrySegments()) != proposal.text) {
+      return false;
+    }
+    if (proposal.has_letters) {
+      if (!proposal.typed_text.empty()) {
+        proposal.typed_text = RetryTextWith(
+            segments, {change.segment, proposal.typed_text, change.span});
+      }
+      if (change.segment + change.span == segments.size()) {
+        // The letters at the end were read: what is typed next is not theirs.
+        context->mutable_composer()->ClosePendingInput();
+      }
+    }
+    texts.insert(proposal.text);
+    proposals.push_back(std::move(proposal));
+    made.contexts.push_back(std::move(context));
+    return true;
+  };
+
+  const auto words = [](const ImeContext& context) {
+    const auto segments = context.converter().GetRetrySegments();
+    size_t count = 0;
+    for (size_t i = 0; i < segments.size();
+         i += std::max<size_t>(1, segments[i].span)) {
+      ++count;
+    }
+    return count;
+  };
+  const size_t shown_words = words(base);
+  if (search != nullptr) {
+    for (converter::ReadingCorrection& found : search->Take()) {
+      if (proposals.size() == kMaxReadingCorrections) break;
+      const bool refused = scored && RefuseZenz(found.reading).refused;
+      const bool added = make(
+          base,
+          {.change = {.segment = found.segment,
+                      .span = found.segment_count,
+                      .source = std::move(found.source),
+                      .reading = std::move(found.corrected_reading),
+                      .value = std::move(found.corrected_value)},
+           .has_letters = found.replaces_letters,
+           .typed_text = std::move(found.typed_value),
+           .one_word = IsOneWordCorrection(found.replaces_letters, shown_words,
+                                           found.conversion_segments),
+           .cost = found.cost});
+      if (added && refused) scores.emplace(proposals.back().text, std::nullopt);
+    }
+  }
+  if (!scored ||
+      std::chrono::steady_clock::now() < retry_reading_pause_.until) {
+    if (absl::Now() >= deadline) return late();
+    made.placed = PlaceReadingsByDictionary(proposals);
+    end("dictionary");
+    return made;
+  }
+
+  const std::string key = RetryReading();
+  ZenzAssembledContext before;
+  ZenzPrompt(key, &before);
+  const std::string prompt =
+      ZenzPromptBuilder().BuildForText(before.prompt_context);
+  bool timeout = false;
+  const auto score = [&](const std::string& text) -> std::optional<float> {
+    const auto [it, added] = scores.try_emplace(text);
+    if (!added || timeout) return it->second;
+    ++asked;
+    if (const auto answer = AskZenzForRetry(key, prompt, text, deadline,
+                                            [] { return false; })) {
+      it->second = RetryTextScore(*answer, text);
+    }
+    // The scorer gives up in whole milliseconds, just before.
+    timeout = absl::Now() >= deadline - absl::Milliseconds(2);
+    return it->second;
+  };
+
+  const std::optional<float> shown = score(std::string(original));
+  const std::optional<float> best =
+      retries.empty() ? shown : score(retries.front().proposal.text);
+  if (timeout) return late();
+  if (!shown || !best) {
+    made.placed = PlaceReadingsByDictionary(proposals);
+    end("dictionary");
+    return made;
+  }
+  for (const ReadingProposal& proposal : proposals) score(proposal.text);
+  for (const ReadingProposal& proposal : proposals) {
+    if (!proposal.typed_text.empty()) score(proposal.typed_text);
+  }
+  if (timeout) return late();
+  const ImeContext& likelier =
+      *best > *shown && !retries.empty() ? *retries.front().context : base;
+  if (words(likelier) > 1) {
+    size_t particles = 0;
+    for (converter::ParticleChange& change :
+         likelier.converter().FindParticleChanges(likelier.composer(),
+                                                  likelier.client_context())) {
+      if (particles == kMaxParticleChanges) break;
+      particles +=
+          make(likelier, {.change = {.segment = change.segment,
+                                     .span = change.segment_count,
+                                     .source = std::move(change.source),
+                                     .reading = std::move(change.reading),
+                                     .value = std::move(change.value),
+                                     .particle = true},
+                          .cost = change.cost});
+    }
+    for (const ReadingProposal& proposal : proposals) score(proposal.text);
+  }
+  if (timeout || absl::Now() >= deadline) return late();
+
+  std::vector<ScoredReading> readings;
+  for (const ReadingProposal& proposal : proposals) {
+    readings.push_back({&proposal, score(proposal.text),
+                        proposal.typed_text.empty()
+                            ? std::nullopt
+                            : score(proposal.typed_text)});
+  }
+  made.placed = PlaceReadings(readings, std::max(*shown, *best));
+  retry_reading_pause_.late_rounds = 0;
+  end("used");
+  return made;
 }
 
 std::vector<Session::MadeRetry> Session::MakeRetries(
@@ -8599,15 +8804,18 @@ std::vector<Session::MadeRetry> Session::MakeRetries(
   return retries;
 }
 
+bool Session::MayScoreRetries() {
+  // The operation has waited for the check there was.
+  return ZenzCheck() == nullptr && !RefuseZenz(RetryReading()).refused &&
+         std::chrono::steady_clock::now() >= retry_score_pause_.until;
+}
+
 std::optional<std::vector<Session::MadeRetry>> Session::ScoreRetries(
     const ImeContext& base, const std::vector<engine::RetrySegment>& segments,
-    const absl::flat_hash_set<std::string>& seen, const absl::Time deadline) {
+    const absl::flat_hash_set<std::string>& seen, const absl::Time deadline,
+    const absl::FunctionRef<bool()> meanwhile) {
   const std::string key = RetryReading();
-  // The operation has waited for the check there was.
-  if (ZenzCheck() != nullptr || RefuseZenz(key).refused ||
-      std::chrono::steady_clock::now() < retry_score_pause_.until) {
-    return std::nullopt;
-  }
+  if (!MayScoreRetries()) return std::nullopt;
   std::string reading;
   for (const engine::RetrySegment& segment : segments) {
     reading += segment.reading;
@@ -8639,7 +8847,7 @@ std::optional<std::vector<Session::MadeRetry>> Session::ScoreRetries(
   };
   const auto ask = [&](const std::string& text) {
     ++asked;
-    return AskZenzForRetry(key, prompt, text, deadline);
+    return AskZenzForRetry(key, prompt, text, deadline, meanwhile);
   };
 
   const std::string shown = RetryText(segments);
@@ -8697,7 +8905,7 @@ std::optional<std::vector<Session::MadeRetry>> Session::ScoreRetries(
 
 std::optional<std::vector<zenz::ZenzTokenInfo>> Session::AskZenzForRetry(
     const std::string& key, const std::string& prompt, const std::string& text,
-    const absl::Time deadline) {
+    const absl::Time deadline, const absl::FunctionRef<bool()> meanwhile) {
   const absl::Duration left = deadline - absl::Now();
   if (left <= absl::ZeroDuration() ||
       !EvaluateZenzLiveValuePrivacy(text, kMaxZenzVerifyValueChars).allow) {
@@ -8713,6 +8921,11 @@ std::optional<std::vector<zenz::ZenzTokenInfo>> Session::AskZenzForRetry(
   request.verify_target = text;
   ZenzLiveCorrector* const corrector = EnsureZenzLiveCorrector();
   corrector->Submit(std::move(request));
+  // An answer that is there is taken before the next step.
+  while (
+      !corrector->WaitForResult(zenz_live_generation_, absl::InfinitePast()) &&
+      absl::Now() < deadline && meanwhile()) {
+  }
   corrector->WaitForResult(zenz_live_generation_, deadline);
   std::optional<ZenzLiveResponse> response =
       corrector->TakeResult(zenz_live_generation_);
@@ -8807,6 +9020,14 @@ std::string Session::RetryScreen() const {
 void Session::EndRetryRoundIfChanged() {
   if (retry_round_ && retry_round_->screen != RetryScreen()) {
     retry_round_.reset();
+  }
+  ReopenInputWithoutCorrection();
+}
+
+void Session::ReopenInputWithoutCorrection() {
+  if (!context_->composer().IsPendingInputClosed()) return;
+  if (!context_->converter().ShowsRetriedReadingAtEnd()) {
+    context_->mutable_composer()->ReopenPendingInput();
   }
 }
 
@@ -9183,6 +9404,8 @@ bool Session::ConvertCancel(commands::Command* command) {
 
   SetSessionState(ImeContext::COMPOSITION, context_.get());
   context_->mutable_converter()->Cancel();
+  // The letters a correction of the reading had taken are as typed again.
+  context_->mutable_composer()->ReopenPendingInput();
   if (Suggest(command->input())) {
     Output(command);
   } else {

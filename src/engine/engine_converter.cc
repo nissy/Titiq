@@ -2850,7 +2850,61 @@ std::unique_ptr<converter::ReadingSearch> EngineConverter::SearchReadings(
   return converter_->SearchReadings(
       MakeConversionRequest(composer, context, conversion_preferences_,
                             /*without_side_effects=*/true),
-      segments_);
+      ShownSegments(), LockedForRetry());
+}
+
+std::vector<converter::ParticleChange> EngineConverter::FindParticleChanges(
+    const composer::Composer& composer,
+    const commands::Context& context) const {
+  if (!CheckState(CONVERSION)) return {};
+  return converter_->FindParticleChanges(
+      MakeConversionRequest(composer, context, conversion_preferences_,
+                            /*without_side_effects=*/true),
+      ShownSegments(), LockedForRetry());
+}
+
+Segments EngineConverter::ShownSegments() const {
+  Segments shown;
+  for (const Segment& segment : segments_.history_segments()) {
+    *shown.add_segment() = segment;
+  }
+  for (size_t i = 0; i < segments_.conversion_segments_size(); ++i) {
+    const Segment& segment = segments_.conversion_segment(i);
+    Segment* const copy = shown.add_segment();
+    copy->set_key(segment.key());
+    copy->set_segment_type(segment.segment_type());
+    if (segment.candidates_size() > 0) {
+      *copy->add_candidate() = GetSelectedCandidate(i);
+    }
+  }
+  return shown;
+}
+
+std::vector<bool> EngineConverter::LockedForRetry() const {
+  const size_t size = segments_.conversion_segments_size();
+  std::vector<bool> locked(size);
+  for (size_t i = 0; i < size;) {
+    if (segments_.conversion_segment(i).candidates_size() == 0) {
+      locked[i++] = true;
+      continue;
+    }
+    const converter::Candidate& shown = GetSelectedCandidate(i);
+    const size_t span =
+        std::max<size_t>(1, shown.effective_converted_segment_count());
+    const ReadingRange reading = ReadingFor(i, span);
+    const bool stays =
+        IsFixedForRetry(i) ||
+        (shown.attributes & converter::Attribute::USER_DICTIONARY) != 0 ||
+        std::any_of(
+            live_edits_.begin(), live_edits_.end(), [&](const LiveEdit& edit) {
+              return edit.manual_boundary && edit.reading.begin < reading.end &&
+                     reading.begin < edit.reading.end;
+            });
+    for (const size_t end = std::min(size, i + span); i < end; ++i) {
+      locked[i] = stays;
+    }
+  }
+  return locked;
 }
 
 bool EngineConverter::ConvertKeepingEdits(
@@ -2902,20 +2956,151 @@ bool EngineConverter::SelectForRetry(const RetryReplacement& change) {
         !IsRetryWord(candidate)) {
       continue;
     }
-    // The list has one row for candidates of the same spelling.
-    if (!candidate_list_.MoveToId(static_cast<int>(i)) || !selected())
-      return false;
-    ResetResult();
-    FocusSelectedCandidate();
-    const ReadingRange reading = ReadingFor(change.segment, change.span);
-    for (LiveEdit& edit : live_edits_) {
-      if (edit.choice && edit.reading == reading) {
-        edit.choice->origin = LiveChoice::Origin::kRetry;
-      }
-    }
-    return selected();
+    return SelectIdForRetry(i) && selected();
   }
   return false;
+}
+
+bool EngineConverter::SelectIdForRetry(const size_t id) {
+  const converter::Candidate wanted =
+      segments_.conversion_segment(segment_index_).candidate(id);
+  // The list has one row for candidates of the same spelling.
+  const auto selected = [&] {
+    const converter::Candidate& shown = GetSelectedCandidate(segment_index_);
+    return SameCandidateScope(shown, wanted) &&
+           shown.reading_correction == wanted.reading_correction &&
+           shown.corrected_reading == wanted.corrected_reading;
+  };
+  if (!candidate_list_.MoveToId(static_cast<int>(id)) || !selected()) {
+    return false;
+  }
+  ResetResult();
+  FocusSelectedCandidate();
+  const ReadingRange reading =
+      ReadingFor(segment_index_, wanted.effective_converted_segment_count());
+  for (LiveEdit& edit : live_edits_) {
+    if (edit.choice && edit.reading == reading) {
+      edit.choice->origin = LiveChoice::Origin::kRetry;
+    }
+  }
+  return selected();
+}
+
+bool EngineConverter::ReplaceReadingForRetry(const RetryReadingChange& change) {
+  if (!CheckState(CONVERSION) || change.span == 0 ||
+      change.segment + change.span > segments_.conversion_segments_size() ||
+      change.reading.empty() || change.value.empty() ||
+      change.reading == change.source ||
+      ReadingFor(change.segment, change.span).key != change.source) {
+    return false;
+  }
+  const std::vector<bool> locked = LockedForRetry();
+  size_t end = 0;
+  bool begins = false;
+  for (size_t i = 0; i < change.segment + change.span; i = end) {
+    // Words shown are replaced as a whole.
+    if (i == change.segment) begins = true;
+    if (i >= change.segment && locked[i]) return false;
+    end = i + std::max<size_t>(1, GetSegmentSpan(i));
+  }
+  if (!begins || end != change.segment + change.span) return false;
+
+  SegmentFocusInternal(change.segment);
+  Segment* const segment = segments_.mutable_conversion_segment(change.segment);
+  // The first row stays what the conversion of the reading typed was.
+  size_t id = 1;
+  bool listed = false;
+  for (size_t i = 0; i < segment->candidates_size() && !listed; ++i) {
+    const converter::Candidate& candidate = segment->candidate(i);
+    if (candidate.value != change.value ||
+        candidate.effective_converted_segment_count() != change.span) {
+      continue;
+    }
+    // A word of the reading typed is not another reading's.
+    if (!candidate.ReadsAsAnother() ||
+        candidate.corrected_reading != change.reading) {
+      return false;
+    }
+    id = i;
+    listed = true;
+  }
+  converter::Candidate corrected;
+  if (listed) {
+    corrected = segment->candidate(id);
+  } else {
+    const converter::Candidate& first = segment->candidate(0);
+    corrected.key = change.source;
+    corrected.content_key = corrected.key;
+    corrected.value = change.value;
+    corrected.content_value = corrected.value;
+    corrected.lid = first.lid;
+    corrected.rid =
+        segments_.conversion_segment(change.segment + change.span - 1)
+            .candidate(0)
+            .rid;
+    corrected.cost = first.cost;
+    corrected.wcost = first.wcost;
+    corrected.converted_segment_count = change.span;
+  }
+  // Nothing of it is learned, whichever way the row came.
+  corrected.reading_correction =
+      converter::Candidate::ReadingCorrection::kRetried;
+  corrected.typing_correction_origin.reset();
+  corrected.corrected_reading = change.reading;
+  if (!change.particle) {
+    corrected.prefix = "→ ";
+    corrected.description = absl::StrCat("<打ち間違え: ", change.reading, ">");
+  }
+  corrected.attributes |= converter::Attribute::TYPING_CORRECTION |
+                          converter::Attribute::NO_LEARNING;
+  if (listed) {
+    *segment->mutable_candidate(id) = std::move(corrected);
+  } else {
+    *segment->insert_candidate(id) = std::move(corrected);
+  }
+  UpdateCandidateList();
+  candidate_list_visible_ = false;
+  return SelectIdForRetry(id);
+}
+
+bool EngineConverter::ShowsRetriedReadingAtEnd() const {
+  if (!CheckState(CONVERSION)) return false;
+  const size_t size = segments_.conversion_segments_size();
+  size_t last = 0;
+  for (size_t i = 0; i < size; i += std::max<size_t>(1, GetSegmentSpan(i))) {
+    if (segments_.conversion_segment(i).candidates_size() == 0) return false;
+    last = i;
+  }
+  return size > 0 && GetSelectedCandidate(last).HasRetriedReading();
+}
+
+bool EngineConverter::RestoreTypedReadings() {
+  if (!CheckState(CONVERSION)) return false;
+  bool restored = false;
+  for (size_t i = segments_.conversion_segments_size(); i-- > 0;) {
+    const Segment& segment = segments_.conversion_segment(i);
+    if (segment.candidates_size() == 0) return false;
+    if (!GetSelectedCandidate(i).ReadsAsAnother() || IsFixedForRetry(i)) {
+      continue;
+    }
+    // Under a word over several segments, a later one is not shown.
+    size_t head = 0;
+    while (head < i) head += std::max<size_t>(1, GetSegmentSpan(head));
+    if (head != i) continue;
+    for (size_t j = 0; j < segment.candidates_size(); ++j) {
+      const converter::Candidate& candidate = segment.candidate(j);
+      if (candidate.effective_converted_segment_count() != 1 ||
+          !candidate.corrected_reading.empty() || !IsRetryWord(candidate)) {
+        continue;
+      }
+      SegmentFocusInternal(i);
+      if (!SelectForRetry({i, candidate.value, 1})) return false;
+      restored = true;
+      break;
+    }
+  }
+  candidate_list_visible_ = false;
+  return restored;
 }
 
 bool EngineConverter::GetSelectedProperNounSpans(

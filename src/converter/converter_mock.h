@@ -33,6 +33,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <vector>
 
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
@@ -118,7 +119,12 @@ class StrictMockConverter : public ConverterInterface {
   MOCK_METHOD(void, CommitContext, (const ConversionRequest& request),
               (const, override));
   MOCK_METHOD(std::unique_ptr<converter::ReadingSearch>, SearchReadings,
-              (const ConversionRequest& request, const Segments& shown),
+              (const ConversionRequest& request, const Segments& shown,
+               const std::vector<bool>& locked),
+              (const, override));
+  MOCK_METHOD(std::vector<converter::ParticleChange>, FindParticleChanges,
+              (const ConversionRequest& request, const Segments& shown,
+               const std::vector<bool>& locked),
               (const, override));
 };
 

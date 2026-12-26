@@ -43,6 +43,17 @@ constexpr float kScoreFloor = 8.0f;
 // The dictionary's cost is -500 * log(probability).
 constexpr float kCostPerNat = 500.0f;
 
+// Of texts without a reading (natural log): this much above the best text of
+// the reading typed is clearly better, this much is as good, and a word alone
+// is shown down to this.
+constexpr float kClearlyBetter = 3.0f;
+constexpr float kAsGood = 1.0f;
+constexpr float kWordFloor = -1.0f;
+constexpr size_t kMaxReadingsShown = 3;
+constexpr size_t kMaxReadingsOfAKind = 2;
+// Without Zenz, a reading must be this much more likely by the dictionary.
+constexpr int kMinCostGain = 2500;
+
 std::string FoldAscii(absl::string_view text) {
   return japanese::FullWidthAsciiToHalfWidthAscii(text);
 }
@@ -340,6 +351,11 @@ std::string RetryText(const std::vector<RetrySegment>& segments) {
   return TextWith(segments, {});
 }
 
+std::string RetryTextWith(const std::vector<RetrySegment>& segments,
+                          const RetryReplacement& change) {
+  return TextWith(segments, {&change, 1});
+}
+
 std::vector<RetryProposal> ProposeRetries(
     const std::vector<RetrySegment>& segments, const Tokens* tokens) {
   const std::string text = RetryText(segments);
@@ -428,6 +444,145 @@ std::vector<size_t> OrderRetries(const std::vector<RetrySegment>& segments,
   std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
     return retries[a].score > retries[b].score;
   });
+  return order;
+}
+
+bool IsOneWordCorrection(const bool has_letters, const size_t segments,
+                         const size_t correction_segments) {
+  // The letters break up the reading typed.
+  return correction_segments <= 1 || (!has_letters && segments <= 1);
+}
+
+std::optional<float> RetryTextScore(const Tokens& tokens,
+                                    const absl::string_view text) {
+  const std::optional<float> total = RetryScore(tokens, text);
+  if (!total) return std::nullopt;
+  return *total - tokens.back().logprob;
+}
+
+std::vector<PlacedReading> PlaceReadings(
+    const absl::Span<const ScoredReading> readings, const float reference,
+    const ReadingsFirst& first) {
+  using Place = PlacedReading::Place;
+  // One text not known could be the better one: none of its kind comes first.
+  bool corrections_known = true;
+  bool particles_known = true;
+  for (const ScoredReading& reading : readings) {
+    const ReadingProposal& proposal = *reading.proposal;
+    bool& known =
+        proposal.change.particle ? particles_known : corrections_known;
+    known &= reading.score.has_value() &&
+             (!proposal.has_letters || reading.typed_score.has_value());
+  }
+  std::vector<size_t> order;
+  for (size_t i = 0; i < readings.size(); ++i) {
+    if (readings[i].score) order.push_back(i);
+  }
+  std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+    return *readings[a].score > *readings[b].score;
+  });
+
+  std::vector<PlacedReading> placed;
+  size_t corrections = 0;
+  size_t particles = 0;
+  bool as_good_placed = false;
+  for (const size_t i : order) {
+    const ReadingProposal& proposal = *readings[i].proposal;
+    const bool particle = proposal.change.particle;
+    size_t& of_kind = particle ? particles : corrections;
+    if (placed.size() == kMaxReadingsShown || of_kind == kMaxReadingsOfAKind) {
+      continue;
+    }
+    const float gain = *readings[i].score - reference;
+    if (proposal.has_letters &&
+        !(readings[i].typed_score &&
+          *readings[i].score - *readings[i].typed_score >= kClearlyBetter)) {
+      continue;
+    }
+    PlacedReading reading{.index = i, .place = Place::kAfterBest};
+    if (proposal.one_word &&
+        !(proposal.has_letters && gain >= kClearlyBetter)) {
+      if (gain < kWordFloor) continue;
+    } else if (gain >= kClearlyBetter) {
+      reading.clear = true;
+      const bool may_be_first =
+          particle            ? first.particles && particles_known
+          : proposal.one_word ? first.word_with_letters && corrections_known
+                              : first.corrections && corrections_known;
+      if (may_be_first) reading.place = Place::kFirst;
+    } else if (gain >= kAsGood && !as_good_placed) {
+      as_good_placed = true;
+      reading.place = Place::kAfterSecond;
+    } else {
+      continue;
+    }
+    ++of_kind;
+    placed.push_back(reading);
+  }
+  return placed;
+}
+
+std::vector<PlacedReading> PlaceReadingsByDictionary(
+    const absl::Span<const ReadingProposal> readings) {
+  std::optional<size_t> best;
+  for (size_t i = 0; i < readings.size(); ++i) {
+    if (readings[i].change.particle || readings[i].has_letters ||
+        -readings[i].cost < kMinCostGain) {
+      continue;
+    }
+    if (!best || readings[i].cost < readings[*best].cost) best = i;
+  }
+  if (!best) return {};
+  return {{.index = *best, .place = PlacedReading::Place::kAfterSecond}};
+}
+
+std::vector<RetryChoice> ArrangeRetries(
+    const std::vector<bool>& own,
+    const absl::Span<const PlacedReading> readings, size_t room) {
+  using Place = PlacedReading::Place;
+  std::vector<bool> takes_text(own.size());
+  std::vector<bool> takes_reading(readings.size());
+  const auto take = [&room](std::vector<bool>& taken, const size_t i) {
+    if (room == 0 || taken[i]) return;
+    taken[i] = true;
+    --room;
+  };
+  if (!own.empty()) take(takes_text, 0);
+  const auto clear =
+      std::find_if(readings.begin(), readings.end(),
+                   [](const PlacedReading& reading) { return reading.clear; });
+  if (clear != readings.end()) take(takes_reading, clear - readings.begin());
+  size_t favored = 0;
+  for (size_t i = 0; i < own.size() && favored < kMaxFavoredOwnRetries; ++i) {
+    if (!own[i]) continue;
+    ++favored;
+    take(takes_text, i);
+  }
+  for (const bool is_clear : {true, false}) {
+    for (size_t i = 0; i < readings.size(); ++i) {
+      if (readings[i].clear == is_clear) take(takes_reading, i);
+    }
+  }
+  for (size_t i = 0; i < own.size(); ++i) take(takes_text, i);
+
+  std::vector<RetryChoice> order;
+  const auto put = [&](const Place place) {
+    for (size_t i = 0; i < readings.size(); ++i) {
+      if (takes_reading[i] && readings[i].place == place) {
+        order.push_back({.reading = true, .index = readings[i].index});
+      }
+    }
+  };
+  size_t texts = 0;
+  put(Place::kFirst);
+  for (size_t i = 0; i < own.size(); ++i) {
+    if (!takes_text[i]) continue;
+    order.push_back({.reading = false, .index = i});
+    if (++texts == 1) put(Place::kAfterBest);
+    if (texts == 2) put(Place::kAfterSecond);
+  }
+  if (texts < 1) put(Place::kAfterBest);
+  if (texts < 2) put(Place::kAfterSecond);
   return order;
 }
 

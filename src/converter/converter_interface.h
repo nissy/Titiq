@@ -238,12 +238,19 @@ class ConverterInterface {
   virtual void CommitContext(const ConversionRequest& request) const = 0;
 
   // A search for what the user meant by the keys of `request`, of which
-  // `shown` is the conversion on screen. Null where there is nothing to
+  // `shown` is the conversion on screen, with the candidates shown at the top.
+  // The segments `locked` stay as they are. Null where there is nothing to
   // search. The converter must outlive it.
   [[nodiscard]] virtual std::unique_ptr<converter::ReadingSearch>
-  SearchReadings(const ConversionRequest& request,
-                 const Segments& shown) const {
+  SearchReadings(const ConversionRequest& request, const Segments& shown,
+                 const std::vector<bool>& locked) const {
     return nullptr;
+  }
+  // The same segments with another particle.
+  [[nodiscard]] virtual std::vector<converter::ParticleChange>
+  FindParticleChanges(const ConversionRequest& request, const Segments& shown,
+                      const std::vector<bool>& locked) const {
+    return {};
   }
 
  protected:

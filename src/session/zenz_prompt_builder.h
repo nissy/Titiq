@@ -25,6 +25,8 @@ class ZenzPromptBuilder {
                     absl::string_view reading_hiragana) const;
   std::string Build(absl::string_view reading_hiragana,
                     const ZenzPromptOptions& options) const;
+  // Before a text of any reading: only what it goes on from.
+  std::string BuildForText(absl::string_view left_context) const;
 
  private:
   std::string HiraganaToKatakana(absl::string_view input) const;

@@ -330,11 +330,18 @@ class EngineConverterInterface {
   virtual std::vector<RetrySegment> GetRetrySegments() const { return {}; }
 
   // The readings the keys may have been meant for, instead of the one of the
-  // conversion on screen. Null without a conversion.
+  // conversion on screen. Null without a conversion. Words the user chose or
+  // registered, and segments with a length the user set, are left alone.
   virtual std::unique_ptr<converter::ReadingSearch> SearchReadings(
       const composer::Composer& composer,
       const commands::Context& context) const {
     return nullptr;
+  }
+  // The conversion on screen with one other particle, the likeliest first.
+  virtual std::vector<converter::ParticleChange> FindParticleChanges(
+      const composer::Composer& composer,
+      const commands::Context& context) const {
+    return {};
   }
 
   // Convert(), with the words chosen and the segments resized in the
@@ -354,6 +361,17 @@ class EngineConverterInterface {
   virtual bool ReplaceForRetry(absl::Span<const RetryReplacement> changes) {
     return false;
   }
+
+  // Shows the text of another reading. False, with nothing to be relied on,
+  // where that very text cannot be shown.
+  virtual bool ReplaceReadingForRetry(const RetryReadingChange& change) {
+    return false;
+  }
+  // Whether the last word shown is one put there by ReplaceReadingForRetry().
+  virtual bool ShowsRetriedReadingAtEnd() const { return false; }
+  // Shows the reading as typed where a corrected one is shown. False when
+  // there is none.
+  virtual bool RestoreTypedReadings() { return false; }
 
   // The reading of the prediction chosen now (おはよう for おはよう picked
   // after おは); empty when no prediction is chosen.

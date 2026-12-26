@@ -55,6 +55,21 @@ struct RetryReplacement {
   bool operator==(const RetryReplacement&) const = default;
 };
 
+// The text of another reading, or with another particle, in the place of some
+// raw segments.
+struct RetryReadingChange {
+  size_t segment = 0;
+  size_t span = 1;
+  // The reading typed, and the one meant.
+  std::string source;
+  std::string reading;
+  std::string value;
+  // Only a particle is another: the list does not call it a typing error.
+  bool particle = false;
+
+  bool operator==(const RetryReadingChange&) const = default;
+};
+
 }  // namespace engine
 }  // namespace mozc
 

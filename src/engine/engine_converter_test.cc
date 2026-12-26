@@ -7460,6 +7460,108 @@ TEST_F(EngineConverterTest, RetrySegmentsAcrossSeveralSegments) {
   }
 }
 
+// The text of another reading, put in the list below what the reading typed
+// is converted to.
+TEST_F(EngineConverterTest, RetryShowsAnotherReading) {
+  using Change = RetryReadingChange;
+  for (const bool live : {false, true}) {
+    SCOPED_TRACE(live);
+    config_->set_use_live_conversion(live);
+    auto mock_converter = std::make_shared<MockConverter>();
+    EngineConverter converter(mock_converter, request_, config_);
+    Segments segments;
+    AddSegmentWithSingleCandidate(&segments, "かいぎの", "会議の");
+    AddSegmentWithSingleCandidate(&segments, "しちょうを", "視聴を");
+    AddSegmentWithSingleCandidate(&segments, "おくる", "送る");
+    const auto add = [&](const std::string& value) {
+      converter::Candidate* const row =
+          segments.mutable_conversion_segment(1)->add_candidate();
+      row->key = row->content_key = "しちょうを";
+      row->value = row->content_value = value;
+      return row;
+    };
+    add("市長を");
+    converter::Candidate* const listed = add("支庁を");
+    listed->reading_correction =
+        converter::Candidate::ReadingCorrection::kTyping;
+    listed->corrected_reading = "しちょおを";
+    listed->attributes |= converter::Attribute::TYPING_CORRECTION |
+                          converter::Attribute::NO_LEARNING;
+    EXPECT_CALL(*mock_converter, StartConversion(_, _))
+        .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+    EXPECT_CALL(*mock_converter, FocusSegmentValue(_, _, _))
+        .WillRepeatedly(Return(true));
+    EXPECT_CALL(*mock_converter, CommitSegmentValue(_, _, _))
+        .WillRepeatedly(FixSegmentValue);
+    composer_->Reset();
+    composer_->InsertCharacterPreedit("かいぎのしちょうをおくる");
+    ASSERT_TRUE(converter.Convert(*composer_, Context::default_instance()));
+
+    const auto shown_after = [&](const Change& change) {
+      const std::unique_ptr<EngineConverterInterface> copy(converter.Clone());
+      if (!copy->ReplaceReadingForRetry(change)) return std::string("no");
+      EXPECT_FALSE(copy->IsCandidateListVisible());
+      commands::Output output;
+      copy->FillOutput(*composer_, &output);
+      std::string text;
+      for (const auto& segment : output.preedit().segment()) {
+        absl::StrAppend(&text, segment.value());
+        if (!segment.corrected_reading().empty()) {
+          absl::StrAppend(&text, "(", segment.key(), ">",
+                          segment.corrected_reading(),
+                          segment.shows_corrected_reading() ? "" : "?", ")");
+        }
+      }
+      return text;
+    };
+    Change change = {1, 1, "しちょうを", "しりょうを", "資料を"};
+    EXPECT_EQ(shown_after(change), "会議の資料を(しちょうを>しりょうを)送る");
+    // The row that is there already.
+    EXPECT_EQ(shown_after({1, 1, "しちょうを", "しちょおを", "支庁を"}),
+              "会議の支庁を(しちょうを>しちょおを)送る");
+    // A word of the reading typed, another reading's row, another range.
+    EXPECT_EQ(shown_after({1, 1, "しちょうを", "しりょうを", "市長を"}), "no");
+    EXPECT_EQ(shown_after({1, 1, "しちょうを", "しりょうを", "支庁を"}), "no");
+    EXPECT_EQ(shown_after({0, 1, "しちょうを", "しりょうを", "資料を"}), "no");
+    EXPECT_EQ(shown_after({2, 2, "しちょうを", "しりょうを", "資料を"}), "no");
+    // Over two segments.
+    EXPECT_EQ(shown_after({0, 2, "かいぎのしちょうを", "かいぎのしりょうを",
+                           "会議の資料を"}),
+              "会議の資料を(かいぎのしちょうを>かいぎのしりょうを)送る");
+
+    // The list tells a typing error, and not a particle.
+    for (const bool particle : {false, true}) {
+      const std::unique_ptr<EngineConverterInterface> copy(converter.Clone());
+      change.particle = particle;
+      ASSERT_TRUE(copy->ReplaceReadingForRetry(change));
+      ASSERT_TRUE(copy->RestoreTypedReadings());
+      EXPECT_EQ(copy->GetRetrySegments()[1].value, "視聴を");
+      EXPECT_FALSE(copy->RestoreTypedReadings());
+      copy->SetCandidateListVisible(true);
+      commands::Output output;
+      copy->FillOutput(*composer_, &output);
+      ASSERT_GT(output.candidate_window().candidate_size(), 1);
+      EXPECT_EQ(output.candidate_window().candidate(0).value(), "視聴を");
+      const auto& row = output.candidate_window().candidate(1);
+      EXPECT_EQ(row.value(), "資料を");
+      EXPECT_EQ(row.annotation().prefix().empty(), particle);
+    }
+
+    // A word over two segments goes as a whole.
+    {
+      const std::unique_ptr<EngineConverterInterface> copy(converter.Clone());
+      ASSERT_TRUE(copy->ReplaceReadingForRetry(
+          {0, 2, "かいぎのしちょうを", "かいぎのしりょうを", "会議の資料を"}));
+      EXPECT_FALSE(copy->ReplaceReadingForRetry(change));
+    }
+
+    // Neither what the user chose nor a segment with the user's length.
+    converter.SegmentFocusRight();
+    converter.CandidateNext(*composer_, Context::default_instance());
+    EXPECT_EQ(shown_after({1, 1, "しちょうを", "しりょうを", "資料を"}), "no");
+  }
+}
+
 // A word over two segments put there by the key: a partial commit uses the
 // reading of both once and leaves only the rest.
 TEST_F(EngineConverterTest, RetryWordOverSegmentsIsCommittedOnce) {
@@ -7611,8 +7713,9 @@ TEST_F(EngineConverterTest, SearchesReadingsOnlyOfTheDefaultRomaji) {
     EXPECT_CALL(*mock_converter, StartConversion(_, _))
         .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
     int calls = 0;
-    ON_CALL(*mock_converter, SearchReadings(_, _))
-        .WillByDefault([&](const ConversionRequest& request, const Segments&) {
+    ON_CALL(*mock_converter, SearchReadings(_, _, _))
+        .WillByDefault([&](const ConversionRequest& request, const Segments&,
+                           const std::vector<bool>&) {
           EXPECT_TRUE(request.context().is_private_input());
           EXPECT_TRUE(request.options().without_side_effects);
           ++calls;

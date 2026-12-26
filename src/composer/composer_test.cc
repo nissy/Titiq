@@ -3671,14 +3671,14 @@ TEST_F(ComposerTest, CreateComposerOperators) {
   EXPECT_EQ(copied.source_text(), moved.source_text());
 }
 
-TEST_F(ComposerTest, FixPendingInputEndsTheSyllable) {
+TEST_F(ComposerTest, ClosedPendingInputEndsTheSyllable) {
   ASSERT_TRUE(table_->InitializeWithRequestAndConfig(*request_, *config_));
   for (const absl::string_view typed : {"nakusitw", "nakusitt", "nakusiky"}) {
     SCOPED_TRACE(typed);
     composer_->Reset();
     composer_->InsertCharacter(std::string(typed));
     const Composer before = *composer_;
-    composer_->FixPendingInput();
+    composer_->ClosePendingInput();
     // Nothing on screen or in the keys has changed.
     EXPECT_EQ(composer_->GetStringForPreedit(), before.GetStringForPreedit());
     EXPECT_EQ(composer_->GetQueryForConversion(),
@@ -3693,8 +3693,17 @@ TEST_F(ComposerTest, FixPendingInputEndsTheSyllable) {
     EXPECT_EQ(next.GetStringForPreedit(), before.GetStringForPreedit() + "あ");
     EXPECT_EQ(next.GetRawString(), absl::StrCat(typed, "a"));
 
-    // Backspace takes one character off, as before.
+    // Open again, it is as if it had never been closed.
+    Composer reopened = *composer_;
+    reopened.ReopenPendingInput();
+    reopened.InsertCharacter("a");
     Composer unfixed = before;
+    unfixed.InsertCharacter("a");
+    EXPECT_EQ(reopened.GetStringForPreedit(), unfixed.GetStringForPreedit());
+
+    // Backspace takes one character off, as before, and what is left of the
+    // letters combines again.
+    unfixed = before;
     for (int i = 0; i < 5; ++i) {
       composer_->Backspace();
       unfixed.Backspace();
@@ -3702,12 +3711,30 @@ TEST_F(ComposerTest, FixPendingInputEndsTheSyllable) {
                 unfixed.GetStringForPreedit());
       EXPECT_EQ(composer_->GetRawString(), unfixed.GetRawString());
       EXPECT_EQ(composer_->GetCursor(), unfixed.GetCursor());
+      Composer a = *composer_, b = unfixed;
+      a.InsertCharacter("a");
+      b.InsertCharacter("a");
+      EXPECT_EQ(a.GetStringForPreedit(), b.GetStringForPreedit());
     }
   }
+  // What is left of the letters is open.
+  composer_->Reset();
+  composer_->InsertCharacter("nakusitw");
+  Composer open = *composer_;
+  composer_->ClosePendingInput();
+  for (Composer* const composer : {composer_.get(), &open}) {
+    composer->MoveCursorLeft();
+    composer->MoveCursorLeft();
+    composer->Delete();
+    composer->MoveCursorToEnd();
+    composer->InsertCharacter("a");
+  }
+  EXPECT_EQ(composer_->GetStringForPreedit(), open.GetStringForPreedit());
+  EXPECT_TRUE(composer_->GetStringForPreedit().ends_with("わ"));
   // Without letters left there is nothing to do.
   composer_->Reset();
   composer_->InsertCharacter("ka");
-  composer_->FixPendingInput();
+  composer_->ClosePendingInput();
   composer_->InsertCharacter("i");
   EXPECT_EQ(composer_->GetStringForPreedit(), "かい");
 }

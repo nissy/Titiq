@@ -359,7 +359,10 @@ class Composer final {
   bool InsertCharacterKeyEvent(const commands::KeyEvent& key);
   // Letters left at the end, as "tw", stay as they are: the next key starts a
   // new syllable. The text, the reading and the raw input do not change.
-  void FixPendingInput();
+  // Undone by ReopenPendingInput(), and by what takes a part of them away.
+  void ClosePendingInput();
+  void ReopenPendingInput();
+  bool IsPendingInputClosed() const;
   void InsertCommandCharacter(InternalCommand internal_command);
   void Delete();
   void Backspace();

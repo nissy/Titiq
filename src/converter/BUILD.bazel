@@ -604,6 +604,7 @@ mozc_cc_library(
         ":segments",
         "//base:util",
         "//base/strings:japanese",
+        "//base/strings:unicode",
         "//request:options",
         "@com_google_absl//absl/container:flat_hash_map",
         "@com_google_absl//absl/strings",

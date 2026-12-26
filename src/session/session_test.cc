@@ -203,6 +203,8 @@ class SessionTestPeer : testing::TestPeer<Session> {
   PEER_VARIABLE(zenz_fix_taken_);
   PEER_VARIABLE(zenz_reverted_changes_);
   PEER_VARIABLE(zenz_fix_put_aside_);
+  PEER_VARIABLE(retry_reading_pause_);
+  PEER_VARIABLE(retry_reading_wait_);
   PEER_VARIABLE(retry_score_pause_);
   PEER_VARIABLE(retry_round_);
   PEER_VARIABLE(zenz_rejection_withheld_);
@@ -32282,6 +32284,12 @@ class RetryKeyTest : public TypingCorrectionRegressionTest {
     }
   }
 
+  // The search for them is slow in a build for tests.
+  void OpenForReadings(bool live, bool zenz) {
+    Open(live, zenz);
+    peer().retry_reading_wait_() = absl::Seconds(5);
+  }
+
   void SetConfig() {
     session_->SetConfig(config_);
     session_->SetKeyMapManager(
@@ -32359,6 +32367,10 @@ class RetryKeyTest : public TypingCorrectionRegressionTest {
     float other = -8.5f;
     // The words the answers name instead.
     std::vector<std::pair<std::string, float>> hints;
+    // Of a text without a reading.
+    std::map<std::string, float> text_of;
+    float text_other = -20.0f;
+    absl::Duration text_wait;
     // Answered with a failure, or as another text.
     std::string failed;
     std::string mistaken;
@@ -32374,6 +32386,16 @@ class RetryKeyTest : public TypingCorrectionRegressionTest {
       std::lock_guard<std::mutex> lock(mutex);
       return asked.size();
     }
+    // Those about the texts of the reading typed, which is in the prompt.
+    int count_of_reading() {
+      std::lock_guard<std::mutex> lock(mutex);
+      return std::count_if(asked.begin(), asked.end(), [](const auto& request) {
+        return HasReading(request);
+      });
+    }
+    static bool HasReading(const ZenzLiveRequest& request) {
+      return absl::StrContains(request.prompt, "\xEE\xB8\x80");
+    }
   };
   class ScoringClient final : public ZenzClient {
    public:
@@ -32388,8 +32410,10 @@ class RetryKeyTest : public TypingCorrectionRegressionTest {
         before = scores.asked.size();
         scores.asked.push_back(request);
       }
+      const bool has_reading = Scores::HasReading(request);
       const absl::Time answered =
-          absl::Now() + (before == 0                ? scores.first_wait
+          absl::Now() + (!has_reading               ? scores.text_wait
+                         : before == 0              ? scores.first_wait
                          : before == scores.slow_at ? absl::Milliseconds(30)
                                                     : scores.wait);
       while (absl::Now() < answered && !IsCancelRequested()) {
@@ -32402,14 +32426,18 @@ class RetryKeyTest : public TypingCorrectionRegressionTest {
       response.key = request.key;
       response.ok = scores.debug.empty() && text != scores.failed;
       response.debug = scores.debug;
-      const auto score = scores.of.find(text);
+      const auto& known = has_reading ? scores.of : scores.text_of;
+      const auto score = known.find(text);
       response.tokens = {
           VerifyToken(text == scores.mistaken
                           ? "別の文"
                           : japanese::FullWidthAsciiToHalfWidthAscii(text),
-                      score == scores.of.end() ? scores.other : score->second,
+                      score != known.end() ? score->second
+                      : has_reading        ? scores.other
+                                           : scores.text_other,
                       scores.hints),
-          VerifyToken("", 0.0f, {})};
+          // The end says nothing of a text without a reading.
+          VerifyToken("", has_reading ? 0.0f : -50.0f, {})};
       return response;
     }
 
@@ -32477,16 +32505,15 @@ TEST_F(RetryKeyTest, GoesRoundTheTextsOfOneReading) {
   }
 }
 
-// Only words of the same reading: no other particle, no other reading, no
-// katakana for it.
-TEST_F(RetryKeyTest, NeverChangesAParticleOrTheReading) {
+// A reconversion has only words of the same reading: no other particle, no
+// other reading, no katakana for it.
+TEST_F(RetryKeyTest, AReconversionChangesNoParticleOrReading) {
   for (const bool zenz : {false, true}) {
-    for (const char* keys : {"kikai", "sityou", "atarasiikikaiwosagasu",
-                             "kyouhaisyaniiku", "kaiginosityouwookuru"}) {
-      SCOPED_TRACE(absl::StrCat(keys, zenz));
+    for (const char* text : {"機会", "視聴", "新しい機会を探す",
+                             "今日は医者に行く", "会議の視聴を送る"}) {
+      SCOPED_TRACE(absl::StrCat(text, zenz));
       Open(/*live=*/true, zenz);
-      Type(keys);
-      const std::string text = Shown();
+      Select(text);
       for (const std::string& other : Round(text)) {
         for (const char* wrong : {"資料", "会社", "次回", "一回", "機会に探",
                                   "機械に探", "キカイ", "シチョウ"}) {
@@ -32498,6 +32525,320 @@ TEST_F(RetryKeyTest, NeverChangesAParticleOrTheReading) {
       }
     }
   }
+}
+
+// Another reading and another particle, by how well the text goes on.
+TEST_F(RetryKeyTest, ShowsTheReadingMeant) {
+  for (const bool live : {true, false}) {
+    for (const auto& [keys, reading, meant] :
+         std::vector<std::tuple<const char*, const char*, const char*>>{
+             {"kaiginosityouwookuru", "かいぎのしちょうをおくる",
+              "会議の資料を送る"},
+             {"syukudaiwowasrueta", "しゅくだいをわsるえた", "宿題を忘れた"},
+             {"amehahuttekita", "あめはふってきた", "雨が降ってきた"}}) {
+      SCOPED_TRACE(absl::StrCat(live, keys));
+      OpenForReadings(live, /*zenz=*/true);
+      const auto scores = Score({});
+      Type(keys);
+      if (!live) Press("Space");
+      const std::string text = Shown();
+      // The particle is of the likelier of the two best.
+      scores->of = {{"雨は降ってきた", -1}};
+      scores->text_of = {{meant, -8}, {"雨は降ってきた", -12}};
+      const std::vector<std::string> texts = Round(text);
+      const auto found = std::find(texts.begin(), texts.end(), meant);
+      ASSERT_NE(found, texts.end()) << absl::StrJoin(texts, " ");
+      // After the best of the reading typed.
+      EXPECT_LE(found - texts.begin(), 1);
+      EXPECT_LE(texts.size(), 6);
+      while (Shown() != meant) Retry();
+      EXPECT_EQ(Reading(), reading);
+      bool marked = false;
+      for (const auto& segment : command_.output().preedit().segment()) {
+        marked |= segment.shows_corrected_reading();
+        EXPECT_EQ(segment.shows_corrected_reading(),
+                  !segment.corrected_reading().empty());
+      }
+      EXPECT_TRUE(marked);
+      Press("Enter");
+      EXPECT_EQ(command_.output().result().value(), meant);
+      EXPECT_EQ(command_.output().result().key(), reading);
+    }
+  }
+}
+
+// Too late, no text of another reading is shown, and the others are there.
+TEST_F(RetryKeyTest, ALateReadingIsNotShown) {
+  OpenForReadings(/*live=*/false, /*zenz=*/true);
+  peer().retry_reading_wait_() = absl::Milliseconds(1500);
+  const auto scores = Score({{"会議の市長を送る", -1}});
+  scores->text_of = {{"会議の資料を送る", -10}};
+  Type("kaiginosityouwookuru");
+  Press("Space");
+  const std::string text = Shown();
+  const auto round = [&](int msec) {
+    Press("Escape");
+    Press("Space");
+    scores->asked.clear();
+    scores->text_wait = absl::Milliseconds(msec);
+    const absl::Time began = absl::Now();
+    EXPECT_EQ(Retry(), "会議の市長を送る");
+    EXPECT_LT(absl::Now() - began, absl::Milliseconds(1800));
+    scores->text_wait = absl::ZeroDuration();
+    return Round(text);
+  };
+  using ::testing::Contains;
+  const std::string meant = "会議の資料を送る";
+  EXPECT_THAT(round(0), Contains(meant));
+  EXPECT_THAT(round(400), Contains(meant).Times(0));
+  EXPECT_THAT(round(0), Contains(meant));
+  EXPECT_THAT(round(400), Contains(meant).Times(0));
+  EXPECT_THAT(round(400), Contains(meant).Times(0));
+  // Late twice running: only these are not asked about for a while.
+  round(0);
+  EXPECT_GT(scores->count(), 0);
+  EXPECT_EQ(scores->count(), scores->count_of_reading());
+  EXPECT_EQ(peer().retry_score_pause_().late_rounds, 0);
+}
+
+// Without Zenz only a reading far more likely, after the others.
+TEST_F(RetryKeyTest, ReadingsWithoutZenz) {
+  const auto by_dictionary = [&](const char* keys) {
+    OpenForReadings(/*live=*/true, /*zenz=*/false);
+    Type(keys);
+    return Round(Shown());
+  };
+  const auto texts = by_dictionary("kyouhaarigatiu");
+  const auto found = std::find_if(
+      texts.begin(), texts.end(),
+      [](const auto& text) { return absl::StrContains(text, "ありがとう"); });
+  ASSERT_NE(found, texts.end()) << absl::StrJoin(texts, " ");
+  EXPECT_EQ(found - texts.begin(), 2);
+  // Letters can be meant, and so can the particle.
+  for (const char* keys : {"syukudaiwowasrueta", "amehahuttekita"}) {
+    for (const std::string& text : by_dictionary(keys)) {
+      EXPECT_FALSE(absl::StrContains(text, "忘")) << text;
+      EXPECT_FALSE(absl::StrContains(text, "雨が")) << text;
+    }
+  }
+}
+
+TEST_F(RetryKeyTest, AProtectedTextKeepsItsReading) {
+  OpenForReadings(/*live=*/true, /*zenz=*/false);
+  Type("kaiginosityouwookuru");
+  const std::string text = Shown();
+  for (int i = 0; i < 7; ++i) {
+    ASSERT_TRUE(SetSendKeyCommand("Ctrl t", &command_));
+    command_.mutable_input()->mutable_context()->set_is_private_input(true);
+    ASSERT_TRUE(session_->SendKey(&command_));
+    EXPECT_NE(Shown(), "会議の資料を送る");
+  }
+}
+
+// Letters left at the end were read as part of the word: the next key starts
+// another syllable, but only while the word is shown.
+TEST_F(RetryKeyTest, LettersAtTheEndAreReadWithTheWord) {
+  for (const bool live : {true, false}) {
+    SCOPED_TRACE(live);
+    const auto open = [&] {
+      OpenForReadings(live, /*zenz=*/true);
+      const auto scores = Score({});
+      Type("saihuwonakusitw");
+      if (!live) Press("Space");
+      scores->text_of = {{"財布をなくした", -5}, {"財布を無くした", -5}};
+    };
+    open();
+    const std::string text = Shown();
+    const auto show = [&] {
+      for (int i = 0; i < 6; ++i) {
+        if (Retry().ends_with("くした")) return true;
+      }
+      return false;
+    };
+    ASSERT_TRUE(show()) << text;
+    const std::string meant = Shown();
+    if (live) {
+      Type("a");
+      EXPECT_EQ(Shown(), meant + "あ");
+      EXPECT_EQ(Reading(), "さいふをなくしtwあ");
+      Press("Backspace");
+      EXPECT_EQ(Shown(), meant);
+      Press("Backspace");
+      EXPECT_FALSE(Shown().ends_with("した")) << Shown();
+      Type("a");
+      EXPECT_EQ(Reading(), "さいふをなくした");
+    }
+
+    // Round to the text it started from.
+    open();
+    ASSERT_TRUE(show());
+    while (Shown() != text) Retry();
+    EXPECT_EQ(session_->context().composer().GetPendingRomanInputLength(), 2);
+    // Back to the reading.
+    ASSERT_TRUE(show());
+    Press("Escape");
+    EXPECT_EQ(session_->context().composer().GetPendingRomanInputLength(), 2);
+    Type("a");
+    EXPECT_EQ(Reading(), "さいふをなくしとぁ");
+  }
+}
+
+// What was read stays while the text goes on, until its own keys change.
+TEST_F(RetryKeyTest, AReadingWithTheOtherKeys) {
+  const std::string meant = "会議の資料を送る";
+  const std::string typed = "かいぎのしちょうをおくる";
+  const auto show = [&](bool live) {
+    OpenForReadings(live, /*zenz=*/true);
+    const auto scores = Score({});
+    scores->text_of = {{meant, -5}};
+    Type("kaiginosityouwookuru");
+    if (!live) Press("Space");
+    for (int i = 0; i < 6 && Shown() != meant; ++i) Retry();
+    ASSERT_EQ(Shown(), meant);
+  };
+  show(/*live=*/true);
+  Type("node");
+  EXPECT_EQ(Shown(), meant + "ので");
+  EXPECT_EQ(Reading(), typed + "ので");
+  // The text of the keys as typed comes first in the next round.
+  EXPECT_FALSE(absl::StrContains(Retry(), "資料")) << Shown();
+  while (Shown() != meant + "ので") Retry();
+  // While keys are deleted, the rest is not converted again.
+  for (int i = 0; i < 2; ++i) Press("Backspace");
+  EXPECT_EQ(Shown(), "会議の資料をおくる");
+  for (int i = 0; i < 4; ++i) Press("Backspace");
+  EXPECT_FALSE(absl::StrContains(Shown(), "資料")) << Shown();
+
+  for (const bool live : {true, false}) {
+    SCOPED_TRACE(live);
+    // The text shown is what Undo brings back.
+    show(live);
+    Press("Enter");
+    ASSERT_EQ(command_.output().result().value(), meant);
+    command_.Clear();
+    ASSERT_TRUE(session_->Undo(&command_));
+    EXPECT_EQ(Shown(), meant);
+
+    show(live);
+    Press("Escape");
+    EXPECT_FALSE(absl::StrContains(Shown(), "資料")) << Shown();
+    EXPECT_EQ(Reading(), typed);
+
+    // The list has it below what the reading typed gives.
+    show(live);
+    Press("Space");
+    ASSERT_TRUE(ListOpen());
+    // Without a live text it goes on to the next one, as after any text.
+    EXPECT_EQ(command_.output().candidate_window().focused_index(),
+              live ? 1 : 2);
+    if (live) EXPECT_EQ(Shown(), meant);
+    const auto& row = command_.output().candidate_window().candidate(1);
+    EXPECT_EQ(row.value(), "会議の資料を");
+    EXPECT_TRUE(absl::StrContains(row.annotation().description(),
+                                  "かいぎのしりょうを"));
+    EXPECT_TRUE(row.annotation().suppressible());
+
+    // Only that part is committed.
+    show(live);
+    Press("VirtualEnter");
+    EXPECT_EQ(command_.output().result().value(), "会議の資料を");
+    EXPECT_EQ(Shown(), "送る");
+    EXPECT_EQ(Reading(), "おくる");
+  }
+}
+
+// Turned down in the list, that text of that reading does not come again.
+TEST_F(RetryKeyTest, AReadingTurnedDown) {
+  const std::string meant = "会議の資料を送る";
+  const auto find = [&](absl::string_view keys) {
+    OpenForReadings(/*live=*/true, /*zenz=*/true);
+    const auto scores = Score({});
+    scores->text_of = {{meant, -5}};
+    Type(keys);
+    const std::string text = Shown();
+    for (int i = 0; i < 6 && Shown() != meant; ++i) Retry();
+    return Shown() == meant;
+  };
+  ASSERT_TRUE(find("kaiginosityouwookuru"));
+  Press("Space");
+  ASSERT_TRUE(SendKey("Ctrl Delete", session_.get(), &command_));
+  EXPECT_FALSE(absl::StrContains(Shown(), "資料")) << Shown();
+  EXPECT_FALSE(find("kaiginosityouwookuru"));
+  // The word itself is as before.
+  EXPECT_TRUE(find("kaiginosiryouwookuru"));
+}
+
+// Whatever the key put there is of this text only.
+TEST_F(RetryKeyTest, NoReadingIsLearned) {
+  struct Case {
+    const char* typed;
+    const char* meant_keys;
+    const char* meant;
+  };
+  for (const Case& c : std::vector<Case>{
+           {"syukudaiwowasrueta", "syukudaiwowasureta", "宿題を忘れた"},
+           {"kaiginosityouwookuru", "kaiginosiryouwookuru", "会議の資料を送る"},
+           {"kikawoeru", "kikaiwoeru", "機会を得る"},
+           {"3kainituku", "3kainitukau", "3階に使う"},
+           {"syukudaiwowasureta", "syukudaigawasureta", "宿題が忘れた"}}) {
+    SCOPED_TRACE(c.typed);
+    engine_->ClearUserHistory();
+    const auto converted = [&](const char* keys) {
+      OpenForReadings(/*live=*/false, /*zenz=*/false);
+      Type(keys);
+      std::string rows;
+      for (const auto& row : command_.output().candidate_window().candidate()) {
+        absl::StrAppend(&rows, row.value(), " ");
+      }
+      absl::StrAppend(&rows, Press("Space"));
+      for (const auto& segment : command_.output().preedit().segment()) {
+        absl::StrAppend(&rows, " ", segment.corrected_reading());
+      }
+      Press("Space");
+      for (const auto& row : command_.output().candidate_window().candidate()) {
+        absl::StrAppend(&rows, " ", row.value(), row.annotation().prefix());
+      }
+      return rows;
+    };
+    // What a conversion guesses is offered when it is typed again.
+    converted(c.typed);
+    const std::string before = converted(c.typed);
+    const std::string meant_before = converted(c.meant_keys);
+    for (int i = 0; i < 2; ++i) {
+      OpenForReadings(/*live=*/true, /*zenz=*/true);
+      const auto scores = Score({});
+      Type(c.typed);
+      scores->text_of = {{c.meant, -5}};
+      bool shown = false;
+      std::vector<std::string> texts;
+      for (int j = 0; j < 6 && !shown; ++j) {
+        texts.push_back(Retry());
+        shown = texts.back() == c.meant;
+      }
+      ASSERT_TRUE(shown) << absl::StrJoin(texts, " ");
+      Press("Enter");
+      ASSERT_EQ(command_.output().result().value(), c.meant);
+    }
+    EXPECT_EQ(converted(c.typed), before);
+    EXPECT_EQ(converted(c.meant_keys), meant_before);
+  }
+}
+
+// The other words of the text are, as in any text.
+TEST_F(RetryKeyTest, WordsBesideAReadingAreLearned) {
+  OpenForReadings(/*live=*/false, /*zenz=*/true);
+  Type("amehahuttekita");
+  ASSERT_EQ(Press("Space"), "雨は振ってきた");
+  Press("Escape");
+  const auto scores = Score({{"雨は降ってきた", -1}});
+  scores->text_of = {{"雨が降ってきた", -8}, {"雨は降ってきた", -12}};
+  Press("Space");
+  for (int i = 0; i < 6 && Shown() != "雨が降ってきた"; ++i) Retry();
+  Press("Enter");
+  ASSERT_EQ(command_.output().result().value(), "雨が降ってきた");
+  OpenForReadings(/*live=*/false, /*zenz=*/false);
+  Type("amehahuttekita");
+  EXPECT_EQ(Press("Space"), "雨は降ってきた");
 }
 
 // Reading being edited (B, C, R_READY): as Space.
@@ -33975,7 +34316,8 @@ TEST_F(RetryKeyTest, ScoresOrderTheTexts) {
     EXPECT_THAT(texts, ::testing::Contains("薬が聴く"));
     EXPECT_THAT(texts, ::testing::Not(::testing::Contains("薬が菊")));
     // Asked once for a round, one text at a time.
-    const int asked = scores->count();
+    const int asked = scores->count_of_reading();
+    const int all = scores->count();
     // Those shown, 菊 and the text on screen; in R, Space's check before.
     EXPECT_EQ(asked, static_cast<int>(texts.size()) +
                          (absl::string_view(state) == "R" ? 3 : 2));
@@ -33983,7 +34325,7 @@ TEST_F(RetryKeyTest, ScoresOrderTheTexts) {
     EXPECT_EQ(scores->asked[0].verify_target, "薬が聞く");
     EXPECT_EQ(Round("薬が聞く"), texts);
     EXPECT_EQ(Retry(), texts.front());
-    EXPECT_EQ(scores->count(), asked);
+    EXPECT_EQ(scores->count(), all);
     EXPECT_FALSE(peer().zenz_checking());
     Press("Enter");
     EXPECT_EQ(command_.output().result().value(), "薬が効く");
@@ -34073,7 +34415,8 @@ TEST_F(RetryKeyTest, ASlowScorerIsLeftAlone) {
   };
   const absl::Time began = absl::Now();
   EXPECT_EQ(retry(35), by_dictionary);
-  EXPECT_LT(absl::Now() - began, absl::Milliseconds(145));
+  // With the search for other readings after it.
+  EXPECT_LT(absl::Now() - began, absl::Milliseconds(300));
   // The text shown and two of the others.
   EXPECT_EQ(scores->count(), 3);
   // Once is not enough, nor twice with an answer in time between.
@@ -34138,7 +34481,7 @@ TEST_F(RetryKeyTest, TheCheckAndTheScoresShareTheLimit) {
     const absl::Duration waited = absl::Now() - began;
     EXPECT_EQ(Shown(), by_dictionary);
     EXPECT_GE(waited, absl::Milliseconds(100));
-    EXPECT_LT(waited, absl::Milliseconds(210));
+    EXPECT_LT(waited, absl::Milliseconds(310));
     // The scorer had no fair chance.
     EXPECT_EQ(peer().retry_score_pause_().late_rounds, 0);
   }

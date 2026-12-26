@@ -5,9 +5,11 @@
 
 #include <cmath>
 #include <cstddef>
+#include <optional>
 #include <string>
 #include <vector>
 
+#include "absl/strings/string_view.h"
 #include "engine/retry_segment.h"
 #include "testing/gunit.h"
 #include "zenz/zenz_token_info.h"
@@ -416,6 +418,165 @@ TEST(RetryConversionTest, WordsZenzPrefersAreJoined) {
 TEST(RetryConversionTest, NothingWithoutAnotherWord) {
   EXPECT_TRUE(Texts({}).empty());
   EXPECT_TRUE(Texts({Word("き", "木")}).empty());
+}
+
+TEST(RetryReadingsTest, OneWord) {
+  // Letters break up the reading typed: only the one meant counts.
+  EXPECT_TRUE(IsOneWordCorrection(false, 1, 1));   // しちょう 資料
+  EXPECT_TRUE(IsOneWordCorrection(false, 2, 1));   // くだ／だい ください
+  EXPECT_TRUE(IsOneWordCorrection(false, 1, 3));   // きかい 木か胃
+  EXPECT_FALSE(IsOneWordCorrection(false, 3, 3));  // 会議の資料を送る
+  EXPECT_TRUE(IsOneWordCorrection(true, 3, 1));    // ありがtぷ
+  EXPECT_FALSE(IsOneWordCorrection(true, 1, 2));   // 宿題を和sる江田
+}
+
+TEST(RetryReadingsTest, ScoreIsWithoutTheEnd) {
+  EXPECT_FLOAT_EQ(
+      *RetryTextScore({{"資料", -3.0f, {}}, {"", -7.0f, {}}}, "資料"), -3.0f);
+  EXPECT_FALSE(RetryTextScore({{"視聴", -3.0f, {}}, {"", -7.0f, {}}}, "資料"));
+}
+
+struct Reading {
+  std::string name;
+  std::optional<float> score;
+  bool particle = false;
+  bool letters = false;
+  std::optional<float> typed;
+  bool one_word = false;
+};
+
+// Each as its name and place: 1, 2 or 3, clear ones with a mark.
+std::string Place(const std::vector<Reading>& readings,
+                  ReadingsFirst first = {true, true, true}) {
+  std::vector<ReadingProposal> proposals;
+  for (const Reading& reading : readings) {
+    ReadingProposal proposal;
+    proposal.text = reading.name;
+    proposal.change.particle = reading.particle;
+    proposal.has_letters = reading.letters;
+    proposal.one_word = reading.one_word;
+    proposals.push_back(proposal);
+  }
+  std::vector<ScoredReading> scored;
+  for (size_t i = 0; i < readings.size(); ++i) {
+    scored.push_back({&proposals[i], readings[i].score, readings[i].typed});
+  }
+  std::string result;
+  for (const PlacedReading& placed :
+       PlaceReadings(scored, /*reference=*/-20, first)) {
+    result += readings[placed.index].name +
+              std::to_string(static_cast<int>(placed.place) + 1) +
+              (placed.clear ? "! " : " ");
+  }
+  return result;
+}
+
+TEST(RetryReadingsTest, PlacesByTheScore) {
+  // +3 comes first, one of +1 after the second, the rest not at all.
+  EXPECT_EQ(Place({{"a", -18.5f}, {"b", -17}, {"c", -18}, {"d", -19.5f}}),
+            "b1! c3 ");
+  EXPECT_EQ(Place({{"a", -17.1f}}), "a3 ");
+  EXPECT_EQ(Place({{"a", -19}, {"p", -19.1f, true}}), "a3 ");
+  // Two of a kind and three in all.
+  EXPECT_EQ(Place({{"a", -1}, {"b", -2}, {"c", -3}, {"p", -4, true}}),
+            "a1! b1! p1! ");
+  EXPECT_EQ(Place({{"a", -1}, {"b", -4}, {"p", -2, true}, {"q", -3, true}}),
+            "a1! p1! q1! ");
+  // Each kind comes first by itself.
+  const std::vector<Reading> kinds = {
+      {"a", -1}, {"p", -2, true}, {"w", -3, false, true, -9, true}};
+  EXPECT_EQ(Place(kinds, {}), "a2! p2! w2! ");
+  EXPECT_EQ(Place(kinds, {.corrections = true}), "a1! p2! w2! ");
+  EXPECT_EQ(Place(kinds, {.particles = true}), "a2! p1! w2! ");
+  EXPECT_EQ(Place(kinds, {.word_with_letters = true}), "a2! p2! w1! ");
+}
+
+TEST(RetryReadingsTest, AWordAloneIsNeverFirst) {
+  EXPECT_EQ(Place({{"a", -1, false, false, {}, true},
+                   {"b", -21, false, false, {}, true},
+                   {"c", -21, false, false, {}, true}}),
+            "a2 b2 ");
+  EXPECT_EQ(Place({{"a", -21.1f, false, false, {}, true}}), "");
+}
+
+TEST(RetryReadingsTest, LettersCanBeMeant) {
+  const auto word = [](float score, std::optional<float> typed, bool one) {
+    return Place({{"w", score, false, true, typed, one}});
+  };
+  EXPECT_EQ(word(-17, -20, true), "w1! ");
+  EXPECT_EQ(word(-17, -19.9f, true), "");  // macを
+  EXPECT_EQ(word(-17, {}, true), "");
+  EXPECT_EQ(word(-18, -21, true), "w2 ");  // as a word alone
+  EXPECT_EQ(word(-21.5f, -30, true), "");
+  EXPECT_EQ(word(-17, -20, false), "w1! ");
+  EXPECT_EQ(word(-18, -21, false), "w3 ");
+  EXPECT_EQ(word(-17, -18, false), "");
+}
+
+// One text not known can be the better one.
+TEST(RetryReadingsTest, NotFirstWithoutEveryScore) {
+  EXPECT_EQ(Place({{"a", -1}, {"b", {}}, {"p", -2, true}}), "a2! p1! ");
+  EXPECT_EQ(Place({{"a", -1}, {"p", -2, true}, {"q", {}, true}}), "a1! p2! ");
+  EXPECT_EQ(Place({{"a", -1}, {"w", -2, false, true, {}, false}}), "a2! ");
+}
+
+TEST(RetryReadingsTest, ByTheDictionaryOneFarLikelier) {
+  const auto place = [](std::vector<ReadingProposal> proposals) {
+    std::vector<size_t> places;
+    for (const PlacedReading& placed : PlaceReadingsByDictionary(proposals)) {
+      EXPECT_EQ(placed.place, PlacedReading::Place::kAfterSecond);
+      places.push_back(placed.index);
+    }
+    return places;
+  };
+  using Places = std::vector<size_t>;
+  ReadingProposal particle{.cost = -9000}, letters{.cost = -9000};
+  particle.change.particle = true;
+  letters.has_letters = true;
+  EXPECT_EQ(place({{.cost = -2499}}), Places());
+  EXPECT_EQ(place({{.cost = -2500}, {.cost = -3000}, {.cost = 0}}),
+            Places({1}));
+  EXPECT_EQ(place({particle, letters}), Places());
+}
+
+// Texts of the reading typed as digits, the user's own as letters; the
+// readings as + (clear) and - at their places.
+std::string Arrange(absl::string_view texts,
+                    const std::vector<PlacedReading>& readings,
+                    size_t room = 6) {
+  std::vector<bool> own;
+  for (const char c : texts) own.push_back(c >= 'a');
+  std::string result;
+  for (const RetryChoice& choice : ArrangeRetries(own, readings, room)) {
+    result += choice.reading ? (readings[choice.index].clear ? '+' : '-')
+                             : texts[choice.index];
+  }
+  return result;
+}
+
+TEST(RetryReadingsTest, ArrangesTheRound) {
+  using Place = PlacedReading::Place;
+  const PlacedReading first{0, Place::kFirst, true};
+  const PlacedReading clear{1, Place::kAfterBest, true};
+  const PlacedReading word{1, Place::kAfterBest, false};
+  const PlacedReading good{2, Place::kAfterSecond, false};
+  // Alone, as before: two of the user's own have places.
+  EXPECT_EQ(Arrange("12345678", {}), "123456");
+  EXPECT_EQ(Arrange("1234567abc", {}), "1234ab");
+  EXPECT_EQ(Arrange("a234567bcd", {}), "a2345b");
+  EXPECT_EQ(Arrange("12345", {}, 2), "12");
+  EXPECT_EQ(Arrange("12345", {}, 0), "");
+
+  EXPECT_EQ(Arrange("12345678", {first, clear, good}), "+1+2-3");
+  EXPECT_EQ(Arrange("12345678", {{0, Place::kAfterBest}, word}), "1--234");
+  EXPECT_EQ(Arrange("1", {first, clear, good}), "+1+-");
+  EXPECT_EQ(Arrange("", {{0, Place::kAfterBest, true}, clear, good}), "++-");
+  // The best of the reading typed, one clear reading, the user's own.
+  EXPECT_EQ(Arrange("1234567ab", {first, clear, good}, 1), "1");
+  EXPECT_EQ(Arrange("1234567ab", {first, clear, good}, 2), "+1");
+  EXPECT_EQ(Arrange("1234567ab", {first, clear, good}, 4), "+1ab");
+  EXPECT_EQ(Arrange("1234567ab", {first, clear, good}, 5), "+1+ab");
+  EXPECT_EQ(Arrange("1234567ab", {first, clear, good}), "+1+a-b");
 }
 
 }  // namespace

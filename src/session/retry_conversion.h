@@ -41,6 +41,9 @@ struct RetryProposal {
 
 // The text the segments show.
 std::string RetryText(const std::vector<engine::RetrySegment>& segments);
+// The same with one word replaced.
+std::string RetryTextWith(const std::vector<engine::RetrySegment>& segments,
+                          const engine::RetryReplacement& change);
 
 // Texts with one word replaced, the best first, as many as there are; never
 // the text shown. `tokens` is Zenz's check of that text (ASCII in half width),
@@ -70,6 +73,80 @@ std::optional<RetryProposal> JoinRetries(
 std::vector<size_t> OrderRetries(
     const std::vector<engine::RetrySegment>& segments,
     absl::Span<const ScoredRetry> retries, float shown_score);
+
+// Texts of another reading, or with another particle. Zenz scores a text
+// without a reading here: how likely it is to follow the text before it.
+
+inline constexpr size_t kMaxReadingCorrections = 4;
+inline constexpr size_t kMaxParticleChanges = 3;
+
+struct ReadingProposal {
+  engine::RetryReadingChange change;
+  std::string text;
+  // Letters were left in the reading. `typed_text` has the word as the letters
+  // typed instead, which can be what is meant (mac).
+  bool has_letters = false;
+  std::string typed_text;
+  // No other word around it tells whether it is meant.
+  bool one_word = false;
+  // Language cost above that of the reading typed.
+  int cost = 0;
+};
+
+// `segments` and `correction_segments`: the conversions of the reading typed
+// and of the one meant.
+bool IsOneWordCorrection(bool has_letters, size_t segments,
+                         size_t correction_segments);
+
+// How likely Zenz finds the text (natural log), without its end.
+std::optional<float> RetryTextScore(
+    const std::vector<zenz::ZenzTokenInfo>& tokens, absl::string_view text);
+
+struct ScoredReading {
+  const ReadingProposal* proposal;
+  // Nullopt where Zenz may not be asked or gave no answer.
+  std::optional<float> score;
+  std::optional<float> typed_score;
+};
+
+// The kinds shown before every text of the reading typed. Each is off until
+// new examples have shown that it is right to.
+struct ReadingsFirst {
+  bool corrections = false;
+  bool particles = false;
+  // One word with letters left in it.
+  bool word_with_letters = false;
+};
+inline constexpr ReadingsFirst kReadingsFirst;
+
+struct PlacedReading {
+  enum class Place { kFirst, kAfterBest, kAfterSecond };
+  size_t index;
+  Place place;
+  // More likely than the texts of the reading typed, and not as likely.
+  bool clear = false;
+};
+
+// Those to show, the likeliest first. `reference` is the score of the best
+// text of the reading typed.
+std::vector<PlacedReading> PlaceReadings(
+    absl::Span<const ScoredReading> readings, float reference,
+    const ReadingsFirst& first = kReadingsFirst);
+
+// The one to show without Zenz, if any.
+std::vector<PlacedReading> PlaceReadingsByDictionary(
+    absl::Span<const ReadingProposal> readings);
+
+struct RetryChoice {
+  // In the readings placed, or else in the texts of the reading typed.
+  bool reading;
+  size_t index;
+};
+// The texts of a round with `room` places, in their order. `own` has an entry
+// for each text of the reading typed, the best first (RetryProposal::own).
+std::vector<RetryChoice> ArrangeRetries(
+    const std::vector<bool>& own, absl::Span<const PlacedReading> readings,
+    size_t room);
 
 }  // namespace session
 }  // namespace mozc

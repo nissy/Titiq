@@ -7,12 +7,14 @@
 #include <cstddef>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
 #include "base/strings/japanese.h"
 #include "converter/converter.h"
+#include "converter/immutable_converter_interface.h"
 #include "converter/segments.h"
 #include "engine/engine.h"
 #include "engine/engine_factory.h"
@@ -86,6 +88,47 @@ TEST(EditReadingsTest, OnlyKeysOfTheDefaultTable) {
               IsEmpty());
 }
 
+TEST(EditReadingsTest, LeavesWhatWasTypedAsItIs) {
+  // The capital, the digit and the word in letters are no slips.
+  for (const auto& [raw, key] :
+       std::vector<std::pair<absl::string_view, absl::string_view>>{
+           {"3kai", "3かい"},
+           {"Akai", "Aかい"},
+           {"pdfwookuru", "pdfをおくる"}}) {
+    const auto edits = EditReadings(raw, key, {std::string(key)});
+    EXPECT_FALSE(edits.empty()) << raw;
+    const absl::string_view kept =
+        key.substr(0, key.find_first_not_of("3Apdf"));
+    for (const ReadingEdit& edit : edits) {
+      EXPECT_TRUE(edit.reading.starts_with(kept)) << edit.reading;
+    }
+  }
+  // Typed in ASCII input.
+  EXPECT_THAT(EditReadings("kaigi", "kaigi", {"kaigi"}), IsEmpty());
+}
+
+TEST(EditReadingsTest, LockedSegmentsStay) {
+  for (const ReadingEdit& edit : EditReadings(
+           "kaiginosityouwookuru", "かいぎのしちょうをおくる",
+           {"かいぎの", "しちょうを", "おくる"}, {false, true, false})) {
+    EXPECT_NE(edit.reading.find("しちょうを"), std::string::npos)
+        << edit.reading;
+  }
+}
+
+TEST(KeyAlignmentTest, TheWordAsTyped) {
+  const auto typed = [](absl::string_view raw, absl::string_view key) {
+    return KeyAlignment(raw, key).AsTyped(0, key.size());
+  };
+  EXPECT_EQ(typed("macwo", "まcを"), "macを");
+  EXPECT_EQ(typed("arigatpu", "ありがtぷ"), "arigatpu");
+  EXPECT_EQ(typed("arigatou", "ありがとう"), "");
+  EXPECT_EQ(KeyAlignment("macwokau", "まcをかう").AsTyped(0, 7), "macを");
+  // The letters are outside.
+  EXPECT_EQ(KeyAlignment("macwokau", "まcをかう").AsTyped(7, 13), "");
+  EXPECT_THAT(KeyAlignment("ka", "き").parts(), IsEmpty());
+}
+
 class ReadingSearchTest : public testing::TestWithTempUserProfile {
  protected:
   void SetUp() override {
@@ -100,10 +143,12 @@ class ReadingSearchTest : public testing::TestWithTempUserProfile {
     return shown;
   }
 
-  std::vector<ReadingCorrection> Search(absl::string_view raw) {
+  std::vector<ReadingCorrection> Search(absl::string_view raw,
+                                        SearchLimits limits = {}) {
     const Segments shown = Shown(japanese::RomanjiToHiragana(raw));
     ReadingSearch search(raw, shown, {}, converter_->immutable_converter(),
-                         converter_->modules().GetConnector());
+                         converter_->modules().GetConnector(),
+                         std::move(limits));
     steps_ = 0;
     while (search.Step()) {
       EXPECT_THAT(search.Take(), IsEmpty());
@@ -167,6 +212,112 @@ TEST_F(ReadingSearchTest, ReplacesTheFewestSegments) {
   ASSERT_NE(it, later.end());
   EXPECT_EQ(it->corrected_reading, "わすれた");
   EXPECT_EQ(it->segment, 1);
+}
+
+// Keeps what it was asked to convert.
+class RecordingConverter final : public ImmutableConverterInterface {
+ public:
+  explicit RecordingConverter(const ImmutableConverterInterface& converter)
+      : converter_(converter) {}
+  bool Convert(const ConversionOptions& options,
+               Segments* segments) const override {
+    std::string key;
+    for (const Segment& segment : segments->conversion_segments()) {
+      absl::StrAppend(&key, segment.key());
+    }
+    keys.push_back(std::move(key));
+    return converter_.Convert(options, segments);
+  }
+
+  mutable std::vector<std::string> keys;
+
+ private:
+  const ImmutableConverterInterface& converter_;
+};
+
+// A reading is judged by how the next segment goes on from it, and by no more
+// than that until the best are known.
+TEST_F(ReadingSearchTest, LooksAsFarAsTheNextSegment) {
+  const std::string raw = "kaiginosityouwohayakuokuru";
+  const std::string key = japanese::RomanjiToHiragana(raw);
+  const Segments shown = Shown(key);
+  ASSERT_EQ(shown.conversion_segments_size(), 4);
+  RecordingConverter converter(converter_->immutable_converter());
+  ReadingSearch search(raw, shown, {}, converter,
+                       converter_->modules().GetConnector());
+  while (search.Step()) {
+  }
+  EXPECT_THAT(converter.keys, Contains("かいぎのしりょうをはやく"));
+  EXPECT_THAT(converter.keys, Contains("かいぎのしりょうを").Times(0));
+  // As a whole only the best.
+  size_t whole = 0;
+  for (const std::string& converted : converter.keys) {
+    whole += converted.starts_with("かいぎの") && converted.ends_with("おくる");
+  }
+  EXPECT_LE(whole, ReadingSearch::kMaxWholeReadings + 1);
+}
+
+TEST_F(ReadingSearchTest, TellsWhatItReplaces) {
+  const auto find = [&](absl::string_view raw, absl::string_view reading) {
+    for (ReadingCorrection& found : Search(raw)) {
+      if (found.reading == reading) return std::move(found);
+    }
+    ADD_FAILURE() << raw;
+    return ReadingCorrection();
+  };
+  ReadingCorrection found = find("arigatpu", "ありがとう");
+  EXPECT_TRUE(found.replaces_letters);
+  EXPECT_EQ(found.typed_value, "arigatpu");
+  EXPECT_EQ(found.conversion_segments, 1);
+  found = find("sityou", "しりょう");
+  EXPECT_FALSE(found.replaces_letters);
+  EXPECT_EQ(found.typed_value, "");
+  // More keys only: nothing typed is replaced.
+  found = find("sikawotaberu", "しかいをたべる");
+  EXPECT_FALSE(found.replaces_letters);
+}
+
+TEST_F(ReadingSearchTest, KeepsToTheLimits) {
+  std::vector<std::string> asked;
+  const auto found =
+      Search("kaiginosityouwookuru",
+             {.allows = [&](absl::string_view source, absl::string_view reading,
+                            absl::string_view value) {
+               asked.push_back(absl::StrCat(source, "/", reading, "/", value));
+               return !reading.ends_with("しりょうを");
+             }});
+  EXPECT_THAT(asked,
+              Contains("かいぎのしちょうを/かいぎのしりょうを/会議の資料を"));
+  EXPECT_FALSE(found.empty());
+  EXPECT_THAT(found, Contains(Field(&ReadingCorrection::reading,
+                                    "かいぎのしりょうをおくる"))
+                         .Times(0));
+}
+
+TEST_F(ReadingSearchTest, ParticlesOfOneSegment) {
+  const auto changes = [&](absl::string_view key, SearchLimits limits = {}) {
+    std::vector<std::string> texts;
+    for (const ParticleChange& change :
+         FindParticleChanges(Shown(key), {}, converter_->immutable_converter(),
+                             converter_->modules().GetConnector(), limits)) {
+      EXPECT_EQ(change.segment_count, 1);
+      texts.push_back(absl::StrCat(change.segment, change.source, ">",
+                                   change.reading, "=", change.value));
+    }
+    return texts;
+  };
+  const auto found = changes("ともだちとえきにあう");
+  EXPECT_THAT(found, Contains("1えきに>えきで=駅で"));
+  EXPECT_THAT(found, Contains("0ともだちと>ともだちに=友達に"));
+  EXPECT_EQ(found.size(), 16);
+  EXPECT_EQ(
+      changes("ともだちとえきにあう", {.locked = {true, false, false}}).size(),
+      8);
+  EXPECT_THAT(changes("ともだちとえきにあう",
+                      {.allows = [](auto, absl::string_view reading,
+                                    auto) { return reading != "えきで"; }}),
+              Contains("1えきに>えきで=駅で").Times(0));
+  EXPECT_THAT(changes("わすれた"), IsEmpty());
 }
 
 TEST_F(ReadingSearchTest, NothingToSearch) {

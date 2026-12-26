@@ -141,11 +141,17 @@ class EngineConverter : public EngineConverterInterface {
   std::unique_ptr<converter::ReadingSearch> SearchReadings(
       const composer::Composer& composer,
       const commands::Context& context) const override;
+  std::vector<converter::ParticleChange> FindParticleChanges(
+      const composer::Composer& composer,
+      const commands::Context& context) const override;
   bool ConvertKeepingEdits(const composer::Composer& composer,
                            const commands::Context& context,
                            const ConversionPreferences& preferences,
                            bool keep_retried) override;
   bool ReplaceForRetry(absl::Span<const RetryReplacement> changes) override;
+  bool ReplaceReadingForRetry(const RetryReadingChange& change) override;
+  bool ShowsRetriedReadingAtEnd() const override;
+  bool RestoreTypedReadings() override;
 
   // Clears conversion segments and the context.
   void Reset() override;
@@ -384,6 +390,13 @@ class EngineConverter : public EngineConverterInterface {
   bool IsFixedForRetry(size_t index) const;
   // Focuses the segment and selects the word. False without that word.
   bool SelectForRetry(const RetryReplacement& change);
+  // Selects the candidate of the focused segment. False when the list shows
+  // another one of the same spelling.
+  bool SelectIdForRetry(size_t id);
+  // The conversion as shown: of each segment the candidate selected.
+  Segments ShownSegments() const;
+  // The raw segments whose reading the retry key does not change.
+  std::vector<bool> LockedForRetry() const;
   void RememberLiveChoice(int id);
   void RememberLiveEdit(size_t index, size_t span,
                         std::optional<LiveChoice> choice);

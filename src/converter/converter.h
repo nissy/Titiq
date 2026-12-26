@@ -217,13 +217,19 @@ class Converter final : public ConverterInterface {
   }
 
   std::unique_ptr<converter::ReadingSearch> SearchReadings(
-      const ConversionRequest& request, const Segments& shown) const override;
+      const ConversionRequest& request, const Segments& shown,
+      const std::vector<bool>& locked) const override;
+  std::vector<converter::ParticleChange> FindParticleChanges(
+      const ConversionRequest& request, const Segments& shown,
+      const std::vector<bool>& locked) const override;
 
   void LookupUserDictionaryPrefixEntries(
       absl::string_view key,
       std::vector<UserDictionaryLookupResult>* results) const override;
 
  private:
+  converter::SearchLimits LimitsOfSearch(const ConversionRequest& request,
+                                         const std::vector<bool>& locked) const;
   std::optional<Segments> VerifySuggestionSegments(
       const ConversionRequest& request, const Segments& committed) const;
 

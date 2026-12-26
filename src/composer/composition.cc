@@ -237,14 +237,18 @@ size_t Composition::GetLength() const {
 }
 
 size_t Composition::GetTrailingPendingInputLength() const {
-  if (chunks_.empty()) {
+  if (chunks_.empty() || chunks_.back().closed()) {
     return 0;
   }
   return Util::CharsLen(chunks_.back().pending());
 }
 
-void Composition::FixTrailingPendingInput() {
-  if (!chunks_.empty()) chunks_.back().FixPending();
+bool Composition::IsTrailingInputClosed() const {
+  return !chunks_.empty() && chunks_.back().closed();
+}
+
+void Composition::SetTrailingInputClosed(const bool closed) {
+  if (!chunks_.empty()) chunks_.back().set_closed(closed);
 }
 
 bool Composition::IsTrailingPendingInputAtCompositionStart() const {

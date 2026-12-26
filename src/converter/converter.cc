@@ -379,11 +379,39 @@ void Converter::RememberCorrectionSuggestion(const ConversionRequest& request,
   correction_suggestion_ = std::move(suggestion);
 }
 
+converter::SearchLimits Converter::LimitsOfSearch(
+    const ConversionRequest& request, const std::vector<bool>& locked) const {
+  // In the secret mode what was turned down is not looked up, as nothing else
+  // of the history is.
+  const bool reads_history = !request.incognito_mode();
+  return {
+      .locked = locked,
+      .allows = [this, reads_history](const absl::string_view source,
+                                      const absl::string_view reading,
+                                      const absl::string_view value) {
+        return !user_dictionary_.IsSuppressedEntry(source, value) &&
+               !user_dictionary_.IsSuppressedEntry(reading, value) &&
+               !(reads_history &&
+                 modules_->GetUserHistoryStorage().IsTypingCorrectionDeleted(
+                     source, reading, value));
+      }};
+}
+
 std::unique_ptr<converter::ReadingSearch> Converter::SearchReadings(
-    const ConversionRequest& request, const Segments& shown) const {
+    const ConversionRequest& request, const Segments& shown,
+    const std::vector<bool>& locked) const {
   return std::make_unique<converter::ReadingSearch>(
       request.composer().GetRawString(), shown, request.options(),
-      *immutable_converter_, modules_->GetConnector());
+      *immutable_converter_, modules_->GetConnector(),
+      LimitsOfSearch(request, locked));
+}
+
+std::vector<converter::ParticleChange> Converter::FindParticleChanges(
+    const ConversionRequest& request, const Segments& shown,
+    const std::vector<bool>& locked) const {
+  return converter::FindParticleChanges(
+      shown, request.options(), *immutable_converter_, modules_->GetConnector(),
+      LimitsOfSearch(request, locked));
 }
 
 void Converter::ForgetCorrectionSuggestion() const {
