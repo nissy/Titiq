@@ -13,9 +13,9 @@ Composition	Ctrl n	Commit
 Composition	Ctrl o	ConvertToHalfWidth
 Composition	Ctrl p	ConvertToFullAlphanumeric
 Composition	Ctrl Right	MoveCursorToEnd
-Composition	Ctrl s	RetryConversion
 Composition	Ctrl Space	Convert
 Composition	Ctrl u	ConvertToHiragana
+Composition	Ctrl z	RetryConversion
 Composition	Delete	Delete
 Composition	Down	Commit
 Composition	Eisu	ToggleAlphanumericMode
@@ -58,7 +58,6 @@ Conversion	Ctrl n	CommitOnlyFirstSegment
 Conversion	Ctrl o	ConvertToHalfWidth
 Conversion	Ctrl p	ConvertToFullAlphanumeric
 Conversion	Ctrl Right	SegmentFocusLast
-Conversion	Ctrl s	RetryConversion
 Conversion	Ctrl Shift Left	SegmentWidthShrink
 Conversion	Ctrl Shift Right	SegmentWidthExpand
 Conversion	Ctrl Space	ConvertNext
@@ -122,6 +121,7 @@ Prediction	Ctrl Up	ConvertPrev
 Prediction	Down	ConvertNext
 Prediction	Up	ConvertPrev
 Conversion	Ctrl Delete	DeleteSelectedCandidate
+Conversion	Ctrl z	RetryConversion
 Prediction	Ctrl Delete	DeleteSelectedCandidate
 Suggestion	Ctrl Down	PredictAndConvert
 Suggestion	Ctrl Enter	CommitFirstSuggestion

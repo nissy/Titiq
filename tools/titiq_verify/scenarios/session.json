@@ -157,16 +157,16 @@
   },
   {
     "name": "macos_keymap_delete_in_conversion",
-    "description": "macOS keymap: Delete during conversion deletes the last kana of the reading; Left and Ctrl+D move the cursor while typing.",
+    "description": "macOS keymap: Delete during conversion deletes the last kana of the reading; Ctrl+S and Ctrl+D move the cursor while typing.",
     "config": {"keymap": "MACOS", "live_conversion": false},
     "steps": [
       {"type": "kanji"},
       {"key": "Space"},
       {"key": "Backspace"},
       {"check": {"marked": "かん"}, "label": "delete removes one kana"},
-      {"key": "Left"},
+      {"key": "Ctrl+s"},
       {"type": "i"},
-      {"check": {"marked": "かいん"}, "label": "left moves left"},
+      {"check": {"marked": "かいん"}, "label": "ctrl+s moves left"},
       {"key": "Ctrl+d"},
       {"type": "ka"},
       {"check": {"marked": "かいんか"}, "label": "ctrl+d moves right"}

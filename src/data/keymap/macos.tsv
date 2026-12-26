@@ -17,7 +17,8 @@ Composition	Ctrl l	DisplayAsFullAlphanumeric
 Composition	Ctrl Left	MoveCursorToBeginning
 Composition	Ctrl m	Commit
 Composition	Ctrl Right	MoveCursorToEnd
-Composition	Ctrl s	RetryConversion
+Composition	Ctrl s	MoveCursorLeft
+Composition	Ctrl z	RetryConversion
 Composition	Delete	Delete
 Composition	Eisu	ToggleAlphanumericMode
 Composition	End	MoveCursorToEnd
@@ -76,7 +77,7 @@ Conversion	Ctrl p	ConvertPrev
 Conversion	Ctrl q	SegmentWidthShrink
 Conversion	Ctrl r	ConvertPrevPage
 Conversion	Ctrl Right	SegmentFocusLast
-Conversion	Ctrl s	RetryConversion
+Conversion	Ctrl s	SegmentFocusLeft
 Conversion	Ctrl v	ConvertNextPage
 Conversion	Ctrl w	SegmentWidthExpand
 Conversion	Ctrl x	ConvertNext
@@ -141,6 +142,7 @@ Precomposition	ON	IMEOn
 Precomposition	Shift Space	InsertAlternateSpace
 Precomposition	Space	InsertSpace
 Conversion	Ctrl Delete	DeleteSelectedCandidate
+Conversion	Ctrl z	RetryConversion
 Prediction	Ctrl Delete	DeleteSelectedCandidate
 Suggestion	Ctrl n	PredictAndConvert
 Suggestion	Down	PredictAndConvert
