@@ -239,6 +239,8 @@ print '[[ $1 == main ]] || exit 2
 exit ${QUALITY_EXIT:-0}' > $root/tools/titiq_eval/check.zsh
 touch $verify/{session_matrix_test.py,run_lock_test.zsh,verify_test.zsh}
 touch $root/src/mac/{preflight_titiq_release_test,check_package_names_test}.py
+mkdir -p $root/tools/release
+touch $root/tools/release/check_input_package_test.zsh
 print '#!/bin/sh\nexit ${XCTEST_EXIT:-0}' > $root/tools/titiq_vm/xctests_test.zsh
 print '#!/bin/sh\necho VM_CALLED' > $root/tools/titiq_vm/e2e_textedit.zsh
 chmod +x $root/tools/titiq_vm/{xctests_test,e2e_textedit}.zsh
