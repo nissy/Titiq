@@ -35,7 +35,7 @@ SPDX-License-Identifier: BSD-3-Clause
   両ライブ設定の変換・削除・取消、欄の往復と保護、切断からの再開。必要な一覧表示と操作、補正の照会、
   予測選択と選択再変換への実際の入口も含める。テストの都合で状態を直接作る入口は置かない。
 - [初回と次段階の分担](#作業の順序と完了条件)に従う。順位・学習方式の変更と
-  [Space の改善 #210](https://github.com/nissy/Titiq/issues/210) は分ける。旧受け口が配布の既定である間も新経路から旧経路へ自動退避しない。
+  [Space の改善 #210](https://github.com/nissy/Titiq/issues/210) は分ける。新経路から旧経路へ自動退避しない。
 
 ## 設計の合意方法
 
@@ -1246,13 +1246,15 @@ Word・Excel・PowerPoint では選択を読まない（異常終了を避ける
 
 #### 旧受け口と Swift 版の併存と撤去
 
-**現在の構成**　製品のビルド時に [Bazel の選択](../src/mac/BUILD.bazel)（`swift_input_enabled` と `mozc_macos_main_lib`）と [起動口](../src/mac/main.mm)（`TITIQ_SWIFT_INPUT` の分岐）で一方だけを選ぶ。`--define=TITIQ_SWIFT_INPUT=1` は Swift、既定は旧受け口。同じ打鍵を両方に送らず、失敗時も他方へ再送しない。Swift 側の [Objective-C++ の橋渡し](../src/mac/swift_input/BUILD.bazel)は IMK・描画・既存 Client と接続するために残す。
+**現在の構成**　製品（[mozc_macos_main_lib](../src/mac/BUILD.bazel)）も LiveEditor も Swift 版だけを組み込み、選ぶ指定はない。[署名の手順](titiq_macos_signing.md#the-input-controller-in-the-package)が pkg の中身も確かめる。旧受け口は旧試験だけがビルドする。Swift 側の [Objective-C++ の橋渡し](../src/mac/swift_input/BUILD.bazel)は IMK・描画・既存 Client と接続するために残す。
 
-**移行中の運用**　開発統括が [#124](https://github.com/nissy/Titiq/issues/124) の移行範囲と撤去条件を管理し、独立監査が確認する。
+**撤去の決定（2026-12-26）**　[本人の決定](https://github.com/nissy/Titiq/issues/226#issuecomment-8092044961)により、下の3の2週間を待たずに撤去する。旧の入力を組み込んだ pkg を、気づかずに先行版として配ったため。この変更で切替をなくし、旧受け口と旧試験は次の変更で消す。旧試験の移行先の照合は Git の履歴から続ける。
+
+**移行中の運用（決定の前の記録）**　開発統括が [#124](https://github.com/nissy/Titiq/issues/124) の移行範囲と撤去条件を管理し、独立監査が確認する。
 
 1. 旧受け口固有の機能追加・改善を凍結する。受け口固有の新規開発は Swift 側だけで行う。配布中の版で発生した P0 の修正に限り旧受け口を変更し、同名・同じ操作順・同じ期待値の回帰試験を両方で通す。再発防止の根拠と結果を該当 Issue に残す。
 2. Client・Session が原因なら共有部品で一度だけ直し、両方の受け口から同じ結果になることを確認する。受け口ごとに同じ修正を持たない。
-3. 起算日は⑥で Swift 版に配布を切り替えた日。先行確認期間や #222 のマージ日は含めない。本文・保護・入力継続の重大な回帰が連続2週間以上なく、同等機能、旧配布物への切り戻し、既定では旧受け口を使う [LiveEditor](../src/mac/BUILD.bazel)（`live_editor_qa`） の [Swift 版での検証](titiq_verification.md) と[旧試験](../src/mac/BUILD.bazel)（`mozc_imk_input_controller_test`）の移行先を実際に確認する。独立レビュー後に対象と影響を示し、本人の事前了承を得て旧受け口と切替用の分岐を撤去する。重大な回帰があれば修正版の配布から数え直す。2週間の経過だけで削除しない。
+3. 起算日は⑥で Swift 版に配布を切り替えた日。先行確認期間や #222 のマージ日は含めない。本文・保護・入力継続の重大な回帰が連続2週間以上なく、同等機能、旧配布物への切り戻し、当時は既定で旧受け口を使った [LiveEditor](../src/mac/BUILD.bazel)（`live_editor_qa`） の [Swift 版での検証](titiq_verification.md) と[旧試験](../src/mac/BUILD.bazel)（`mozc_imk_input_controller_test`）の移行先を実際に確認する。独立レビュー後に対象と影響を示し、本人の事前了承を得て旧受け口と切替用の分岐を撤去する。重大な回帰があれば修正版の配布から数え直す。2週間の経過だけで削除しない。
 
 #### 全体レビュー後の回帰確認
 

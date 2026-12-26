@@ -73,11 +73,11 @@ when the target differs from `origin/main`. Read [window safety](#run-it) first.
 
    ```sh
    tools/check.zsh --no-vm --no-verify --base=origin/main
-   tools/titiq_verify/verify.zsh --swift-input --jobs=4
+   tools/titiq_verify/verify.zsh --jobs=4
    ```
 
    Both results count. The first includes [C++ and conversion checks](titiq_evaluation.md#pull-request-checks).
-   The second replaces the default Objective-C++ verification run. Confirm
+   In the second, confirm
    `LiveEditor input: swift` and the expected Session and editor scenarios.
    Exit 4 is a safety stop, 1 an error, 2 requires review and 0 indicates that
    the recorded evidence passed the automated checks. Inspect individual
@@ -154,8 +154,7 @@ Splitting the run skips the scorer restart and idle checks. Record them
 as untested unless verified separately.
 
 For a full Swift run, use the `verify.zsh` command in the
-[PR checklist](#pull-request-checklist). Omitting `--swift-input` selects
-the legacy controller. Session uses the same conversion path in both runs.
+[PR checklist](#pull-request-checklist). LiveEditor always runs the Swift input.
 
 `verify.zsh` builds the two checkers, runs every scenario and ends with one line, for
 example `RESULT PASS: 18 passed, 0 failed, 1 known/fixed/skipped`. It exits
@@ -188,7 +187,6 @@ its own memory. `src/bazel-bin` is not changed.
 
 | Option | Effect |
 | :-- | :-- |
-| `--swift-input` | Link the Swift input controller in LiveEditor. The default is the legacy controller. Session runs independently of this choice. |
 | `--no-build` | Reuse existing binaries in the same output base. Build each selected target after source changes before using this option. |
 | `--only=spelling,typo_learning` | Run only these scenarios. A base name includes all of its variants. Each checker gets the names its file has and is not run if it has none; a name that none of the files being run has is an error. |
 | `--jobs=4` | Run up to this many LiveEditor scenarios side by side (1 to 8, default 1). For long scenario files such as measurements. Each slot gets its own Zenz scorer. An ordinary failed check gets one retry alone. Its first result stays in `<name>.first_try`. Crashes, missing reports and window safety stops never qualify for retries. Results are printed as scenarios finish. |
@@ -241,9 +239,8 @@ Look at the PNGs as well as the result line.
 `tools/check.zsh` includes the [full run](#run-it). When splitting it for
 safety, use `tools/check.zsh --no-verify` for the other stages.
 
-Its verify stage runs `verify.zsh --swift-input`, the same input as the
-[PR checklist](#pull-request-checklist). Run `verify.zsh` without it by hand
-to check the legacy controller.
+Its verify stage runs `verify.zsh`, as the
+[PR checklist](#pull-request-checklist) does.
 
 It checks [Swift input boundaries](#swift-input-tests) and the launch
 boundary (`tools/check_launch.zsh`, below), checks [state ownership](#swift-and-session-state-ownership), runs SwiftLint
@@ -564,9 +561,9 @@ enables `swift.enable_testing` for `@testable import` when it includes
 To run both configurations manually, use these commands from `src/`.
 
 ```sh
-bazelisk test --config=oss_macos --define=TITIQ_SWIFT_INPUT=1 -c fastbuild \
+bazelisk test --config=oss_macos -c fastbuild \
   //mac/swift_input:generate_matrix_test //mac/swift_input:input_contract_test
-bazelisk test --config=oss_macos --define=TITIQ_SWIFT_INPUT=1 -c opt \
+bazelisk test --config=oss_macos -c opt \
   --features=swift.enable_testing //mac/swift_input:input_contract_test
 ```
 
@@ -613,18 +610,18 @@ run. Session records the cause in `result.json` and `result.log`, and both
 tools keep the raw output in `output.txt` on a failure.
 
 **LiveEditor scenarios** (`scenarios/editor.json`) run in `//mac:live_editor_qa`.
-The [LiveEditor target](../src/mac/BUILD.bazel)（`live_editor_qa_lib`） links one input controller
-per build. Use the same scenarios for both implementations. For example,
+The [LiveEditor target](../src/mac/BUILD.bazel)（`live_editor_qa_lib`） links the same Swift
+input controller as the product. For example,
 
 ```sh
-tools/titiq_verify/verify.zsh --editor-only --swift-input --only=save_after_next_key
-tools/titiq_verify/verify.zsh --editor-only --swift-input --no-build --jobs=4
+tools/titiq_verify/verify.zsh --editor-only --only=save_after_next_key
+tools/titiq_verify/verify.zsh --editor-only --no-build --jobs=4
 ```
 
-The first command selects Swift with `--define=TITIQ_SWIFT_INPUT=1`. The runner
-checks the input controller of its private copy before starting any scenario,
-including with `--no-build`. Rebuild when switching implementations. The
-summary and each scenario's `input_controller` record the selection. Swift
+The runner checks the input controller of its private copy before starting any
+scenario, so that `--no-build` never uses an executable from before
+[#226](https://github.com/nissy/Titiq/issues/226) with another input. The
+summary and each scenario's `input_controller` record it. The
 runs also compare `swift_keys` counted inside InputDriver with `keys_sent`.
 The PR checker compares both counts with the scenario plan. Each character
 in `type` and each `key` sends one event, including repetitions from `repeat`
@@ -703,8 +700,7 @@ and Zenz on. `--manual=name=0,name=1` sets the names of a scenario's `config`
 (for example `--manual=zenz=0`).
 Close the window, press Cmd-Q, or press Ctrl-C in the terminal to finish.
 
-Add `--swift-input` to `--manual` to try Swift. The default is Objective-C++.
-The editor runs the selected controller, engine, renderer and Zenz in one process,
+The editor runs the Swift controller, engine, renderer and Zenz in one process,
 with an empty temporary profile: nothing is learned between runs, the
 installed IME is not involved, and no input source is registered or selected.
 It differs from an installed IME in that it is always this one editor (other
@@ -862,8 +858,8 @@ These fields are optional:
   cursor (there is no document), and `wait_zenz` sends Zenz's callbacks after
   their delay, as the input controller does, until Zenz has answered.
 - LiveEditor waits for the controller to handle the posted keys, then for
-  a marker scheduled like the deferred candidate update (on the main queue
-  for Swift, a zero-delay timer for the legacy controller). It does
+  a marker scheduled like the deferred candidate update (on the main
+  queue). It does
   not wait for a timer due later, a Zenz reply or the panels' own delays
   (the info list): the next key comes before them, as in quick typing. A wait
   that runs out of time (4 s) fails the scenario and ends it, so that a key

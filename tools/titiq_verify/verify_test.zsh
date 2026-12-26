@@ -58,7 +58,7 @@ chmod +x $TEST_BUSY
 cat > $bin/mac/live_editor_qa <<'SH'
 #!/bin/zsh -f
 if [[ $1 == --print_input=1 ]]; then
-  print "${TEST_INPUT:-legacy}"
+  print "${TEST_INPUT:-swift}"
   exit 0
 fi
 for arg; do
@@ -208,17 +208,15 @@ zsh -f $verify/verify.zsh --learning-only >$root/log 2>&1 || rc=$?
 print 'PASS learning-only'
 check_targets full-without-model "$session $editor $scorer"
 rc=0
-zsh -f $verify/verify.zsh --no-build --editor-only --swift-input >$root/log 2>&1 || rc=$?
-[[ $rc == 2 ]] && grep -q 'requested swift LiveEditor, found legacy' $root/log ||
+TEST_INPUT=legacy zsh -f $verify/verify.zsh --no-build --editor-only >$root/log 2>&1 || rc=$?
+[[ $rc == 2 ]] && grep -q 'LiveEditor has the legacy input, not Swift' $root/log ||
   fail 'wrong input implementation accepted'
 print "PASS stale-editor"
-TEST_INPUT=swift check_run swift-editor 0 0 0 no --editor-only --swift-input
+check_run swift-editor 0 0 0 no --editor-only --swift-input
 grep -q '^LiveEditor input: swift' $verify/out/latest/summary.txt || fail 'missing input implementation'
 
 # Check the outer runner too. Supply only stub tools and an empty Bazel
 # universe. A non-verify stage returning 4 must not count as a window stop.
-# The stub editor reports Swift: check.zsh must ask verify.zsh for it, and a
-# legacy request would stop on the mismatch.
 cp $here/../check.zsh $root/tools/
 touch $root/tools/check_docs.py
 print 'import os, sys; sys.exit(int(os.getenv("STRESS_EXIT", "0")))' > $root/tools/check_textedit_stress.py
@@ -247,7 +245,7 @@ chmod +x $root/tools/titiq_vm/{xctests_test,e2e_textedit}.zsh
 git -C $root init -q
 check_outer() {
   local name=outer-editor-$1-xctest-${XCTEST_EXIT:-0}-stress-${STRESS_EXIT:-0} rc=0
-  PATH=$root/bin:/usr/bin:/bin EDITOR_EXIT=$1 MARKER=no TEST_INPUT=swift \
+  PATH=$root/bin:/usr/bin:/bin EDITOR_EXIT=$1 MARKER=no \
     zsh -f $root/tools/check.zsh --all >$root/log 2>&1 || rc=$?
   [[ $rc = $2 ]] || fail "exit $rc, expected $2"
   local outcome=PASS

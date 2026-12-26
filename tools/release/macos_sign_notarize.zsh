@@ -84,14 +84,24 @@ notary_credentials() {
   notary_auth=(--apple-id $APPLE_ID --password $APPLE_PASSWORD --team-id $DEVELOPMENT_TEAM)
 }
 
-# Inspect the path used by Trace.mm in each executable slice. The package
-# can have been renamed between signing, submission and stapling.
-check_trace_mode() {
+# Inspect each slice of the input executable: that it is the Swift input, and
+# the path used by Trace.mm. The package can have been renamed between
+# signing, submission and stapling, or come from an older checkout.
+# TitiqInputDriver is the class of the Swift input; setMozcClient is a method
+# only the Objective-C++ input before it had (#226).
+check_input_executable() {
   local tmp=$1 arch found
   local binary="$tmp/expanded/Titiq.pkg/Payload/Library/Input Methods/Titiq.app/Contents/MacOS/Titiq"
   for arch in arm64 x86_64; do
     /usr/bin/lipo "$binary" -thin "$arch" -output "$tmp/$arch" ||
       die "could not inspect the $arch input executable"
+    LC_ALL=C /usr/bin/grep -aF 'TitiqInputDriver' "$tmp/$arch" >/dev/null ||
+      die "the $arch input executable is not the Swift input"
+    if LC_ALL=C /usr/bin/grep -aF 'setMozcClient' "$tmp/$arch" >/dev/null; then
+      die "the $arch input executable has the input from before Swift"
+    else
+      (( $? == 1 )) || die "could not read the $arch input executable"
+    fi
     if LC_ALL=C /usr/bin/grep -aF 'TitiqSwiftInputTrace.log' "$tmp/$arch" >/dev/null; then
       found=1
     else
@@ -115,7 +125,7 @@ check_signatures() {
   tmp=$(mktemp -d -t titiq_release)
   {
     pkgutil --expand-full $pkg $tmp/expanded
-    check_trace_mode "$tmp"
+    check_input_executable "$tmp"
     while IFS= read -r -d '' file; do
       [[ $(file -b $file) == *Mach-O* ]] || continue
       info=$(codesign -dvv $file 2>&1) || info=
@@ -139,7 +149,7 @@ cmd_build() {
   local word= arg
   local -a input_flags=(--define=TITIQ_DISPOSABLE_VM=$VM_TRACE)
   if (( VM_TRACE )); then
-    input_flags+=(--define=TITIQ_SWIFT_INPUT=1 --define=TITIQ_SWIFT_TRACE=1)
+    input_flags+=(--define=TITIQ_SWIFT_TRACE=1)
   fi
   for arg in "$@"; do
     case $arg in

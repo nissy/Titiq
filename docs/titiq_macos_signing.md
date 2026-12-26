@@ -34,23 +34,24 @@ nothing of this.
    defaults `Developer ID Application` and `Developer ID Installer` when the
    keychain holds more than one of a kind.
 
-## Select the input controller
+## The input controller in the package
 
-The [signing script](../tools/release/macos_sign_notarize.zsh)
-uses the default Objective-C++ controller unless Bazel settings override
-it. One way to select Swift without tracing for verification is to use a
-dedicated checkout with `build:release_build --define=TITIQ_SWIFT_INPUT=1` in its
-[local Bazel settings](build_mozc_in_osx.md#personal-bazel-settings).
-Leave `TITIQ_SWIFT_TRACE` unset. The setting affects **every** release build
-in that checkout. Record the chosen flags, commit and SHA-256 of the
-stapled package. The trace check alone cannot distinguish the two controllers.
+Every build has the Swift input, whatever the local Bazel settings say.
+`build`, `notarize` and `staple` of the
+[signing script](../tools/release/macos_sign_notarize.zsh) also look into the
+package and stop when either slice of `Titiq.app` is not the Swift input, or
+still has the one before it: a package from an older checkout cannot go
+through by mistake ([#226](https://github.com/nissy/Titiq/issues/226)).
+Older checkouts have neither the fixed build nor this check, so never build
+a package to hand out there. Publish only a file that this `staple` accepted,
+and record its commit and SHA-256.
 
 The [VM-only trace procedure](titiq_vm.md#trace-a-combined-commit-in-textedit)
-enables Swift and diagnostic recording together. Never distribute that package.
+enables diagnostic recording. Never distribute that package.
 
 ## Each release
 
-Complete the [one-time setup](#once) and [choose the controller](#select-the-input-controller).
+Complete the [one-time setup](#once).
 In this checkout, [prepare the dictionary](build_mozc_in_osx.md#prepare-the-dictionary)
 and [stage the Zenz model](../src/mac/installer/zenz_runtime/README.md#stage-the-model).
 The signed build requires both. Run the following steps from the repository

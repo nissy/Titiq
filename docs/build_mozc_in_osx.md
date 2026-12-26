@@ -93,8 +93,8 @@ This step downloads the source dictionaries and generates the files.
 bazelisk build package --config release_build --define=TITIQ_INSTALLABLE=1
 ```
 
-Bazel generates `Titiq.pkg` under `src/bazel-bin/mac/`. The default input controller is
-Objective-C++. For a Swift test package, add `--define=TITIQ_SWIFT_INPUT=1`.
+Bazel generates `Titiq.pkg` under `src/bazel-bin/mac/`. The input controller is
+the Swift one; no option selects another ([#226](https://github.com/nissy/Titiq/issues/226)).
 
 #### How to specify target CPU architectures
 

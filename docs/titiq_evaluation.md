@@ -18,9 +18,8 @@ temporary profile. Both sides use the dictionary files generated in this tree
 `tools/titiq_eval/out/<time>/report.txt`; `out/latest` points to the newest.
 
 The optional `compare.zsh --live-editor` comparison uses each revision's
-own checker with its default controller (Objective-C++ on this revision).
-Session exercises the shared conversion path. Run [Swift LiveEditor separately](titiq_verification.md#pull-request-checklist)
-to cover Swift input handling.
+own checker with the Swift input, and refuses a revision that does not have it.
+Session exercises the shared conversion path.
 Revisions from before [window isolation](https://github.com/nissy/Titiq/issues/64)
 can still order real windows. Use a disposable Mac VM for those comparisons.
 If LiveEditor exits 4 or leaves a `.safety-stop` marker, measurement stops.

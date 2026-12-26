@@ -241,7 +241,7 @@ def check(base):
     levels = set()
     for name, command in (
         ('local', ['tools/check.zsh', '--no-vm', '--no-verify', '--base=' + target]),
-        ('Swift', ['tools/titiq_verify/verify.zsh', '--swift-input', '--jobs=4']),
+        ('Swift', ['tools/titiq_verify/verify.zsh', '--jobs=4']),
     ):
         code, lines = run(command)
         print('ERROR' if code else 'INFO', f'{name} exit {code}')
