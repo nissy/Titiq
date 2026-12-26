@@ -291,3 +291,58 @@ struct TextAfterMarkTests {
         #expect(field.text == "きょうか" + tail, "\(field.text)")
     }
 }
+
+extension TextAfterMarkTests {
+    // FailedReplayInChromeKeepsTheWordAndTheTextAfterIt (#543). The user
+    // never left. The old direct injection of a converted reply is not
+    // a nested keystroke (#258). Check the failed restore itself here.
+    @Test(arguments: [false, true], [false, true])
+    func chromeReplayFailureKeepsTheWordAndTail(live: Bool, submit: Bool) throws {
+        for head in ["", "前"] {
+            for tail in ["", "に", "にほn", "にほnご"] {
+                try replayFailure(head, tail, live: live, submit: submit)
+                if head == "前" && tail == "にほn" {
+                    try replayFailure(head, tail, live: live, submit: submit, edited: true)
+                }
+            }
+        }
+    }
+
+    private func replayFailure(_ head: String, _ tail: String, live: Bool, submit: Bool,
+                               edited: Bool = false) throws {
+        let offset = head.utf16.count
+        let doc = FakeDocument(head + tail, selection: offset..<offset)
+        doc.reportedLength = 0
+        doc.reportedText = head + tail
+        let rig = try CoreRig(doc, live: live)
+        try rig.key(.character, scriptedReply("きょう", live: live))
+        try #require(doc.markedText == "きょう")
+        // The field itself replaces the mark during the length query.
+        // This is a new edit, not a key that might be declined by the IME.
+        var changed = false
+        if edited {
+            rig.duringSend = { [unowned doc] _ in
+                doc.onTextRead = { [unowned doc] in
+                    doc.onTextRead = nil
+                    doc.onLengthRead = { [unowned doc] in
+                        doc.onLengthRead = nil
+                        do {
+                            try doc.replace("東京", at: offset..<(offset + 3), cursor: 2..<2)
+                            doc.reportedText = nil
+                            changed = true
+                        } catch { Issue.record(error) }
+                    }
+                }
+            }
+        }
+        let failed = scriptedReply(consumed: nil, sent: false, error: .restoreFailed)
+        if submit {
+            try rig.notify(.submit(rig.owner), reply: failed)
+        } else {
+            #expect(try rig.key(.return, failed) == .consumed)
+        }
+        #expect(changed == edited)
+        #expect(doc.text == head + (edited ? "東京" : "きょう") + tail)
+        #expect(doc.mark == (edited ? offset..<(offset + 2) : nil))
+    }
+}

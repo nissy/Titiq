@@ -1,8 +1,10 @@
 // Copyright 2026 Titiq contributors.
 // SPDX-License-Identifier: BSD-3-Clause
 
-import Foundation
+import AppKit
+import Carbon
 import Testing
+import TitiqBridge
 @testable import TitiqInput
 
 // The application changed, moved or hid the interrupted mark: its own text
@@ -264,5 +266,76 @@ extension InterruptedMarkTests {
                 #expect(rig.session.commits == 0)
             }
         }
+    }
+}
+
+extension InterruptedMarkTests {
+    @Test(arguments: [false, true])
+    func aNewEditInsideTheRecoveryQuerySurvives(live: Bool) throws {
+        let rig = try interrupted(live)
+        let doc = rig.document
+        let reads = doc.selectedRangeReads
+        rig.beforeHostCall = { [unowned doc] driver in
+            doc.onMarkRead = { [unowned doc, unowned driver] in
+                doc.onMarkRead = nil
+                doc.mark = nil
+                do { try driver.key(.character, scriptedReply("新", live: live)) } catch { Issue.record(error) }
+            }
+        }
+        #expect(try rig.key(.character) == .consumed)
+        #expect(doc.text == "前きょうは新後" && doc.mark == 5..<6)
+        #expect(rig.core.phase.mark?.text == "新")
+        #expect(rig.log.filter { $0 == .key }.count == 1 && !rig.log.contains(.commit))
+        #expect(doc.selectedRangeReads == reads && doc.protectedReads == 0)
+    }
+
+    @Test(arguments: [false, true])
+    func aStaleCandidateCannotChangeTheInterruptedWord(live: Bool) throws {
+        let rig = try CoreRig(live: live)
+        let doc = rig.document
+        let page = samplePage(.conversion, ["今日は"], focus: 0)
+        try rig.key(.character, scriptedReply("きょうは", candidates: page, live: live))
+        let old = try #require(rig.display.page)
+        let action = CandidateAction(list: old.list, kind: .select, category: .conversion, id: 0, value: "今日は")
+        rig.duringSend = { _ in doc.secure = true }
+        try rig.key(.return, failed)
+        try #require(doc.mark == 1..<5 && rig.display.page == nil)
+        let reads = doc.selectedRangeReads
+        rig.clearLog()
+        try rig.notify(.candidate(old.token, action))
+        #expect(rig.requests.isEmpty && rig.display.page == nil)
+        #expect(doc.text == "前きょうは後" && doc.markedText != "今日は")
+        #expect(doc.selectedRangeReads == reads && doc.protectedReads == 0)
+        try rig.notify(.submit(rig.owner))
+        #expect(doc.text == "前きょうは後" && doc.mark == nil)
+        #expect(rig.log.filter { $0 == .commit }.count == 1 && !rig.log.contains(.candidate))
+    }
+}
+
+extension InterruptedMarkTests {
+    @Test(arguments: [false, true])
+    func onlyReleasingShiftFinishesTheInterruptedWord(live: Bool) throws {
+        final class Sink: NSObject, TitiqRendererSink {
+            func receiveCandidate(_ action: TitiqCandidateAction, client: Any) {}
+            func receiveToolResult(_ reply: TitiqKeyReply, client: Any) {}
+        }
+        let sink = Sink()
+        let link = MozcLink(sink: sink)
+        let rig = try interrupted(live)
+        let doc = rig.document
+        let reads = doc.selectedRangeReads
+        func mapped(_ flags: NSEvent.ModifierFlags) throws -> KeyKind? {
+            let event = NSEvent.keyEvent(
+                with: .flagsChanged, location: .zero, modifierFlags: flags, timestamp: 0,
+                windowNumber: 0, context: nil, characters: "", charactersIgnoringModifiers: "",
+                isARepeat: false, keyCode: UInt16(kVK_Shift))
+            return link.classify(link.map(try #require(event), mode: .hiragana))
+        }
+        #expect(try mapped(.shift) == nil)
+        let release = try #require(try mapped([]))
+        let result = try rig.drive(.modifier(rig.owner, release), reply: scriptedReply(consumed: true), then: nil)
+        #expect(result == .consumed && rig.requests.map(\.context.text) == [.protected])
+        #expect(doc.text == "前きょうは後" && doc.mark == nil)
+        #expect(rig.writes.count == 1 && doc.selectedRangeReads == reads && doc.protectedReads == 0)
     }
 }

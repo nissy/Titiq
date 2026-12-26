@@ -47,6 +47,15 @@ extension CoreRig {
         return answer
     }
 
+    // A stale replacement can survive a correct-looking rollback (#226).
+    func expectNextCommitAtEnd(_ text: String) throws {
+        try #require(document.text == text && document.mark == nil)
+        let end = text.utf16.count
+        document.selection = end..<end
+        try key(.character, scriptedReply(commit: "う"))
+        #expect(document.text == text + "う" && document.mark == nil)
+    }
+
     func undoLastCommit() throws {
         guard try drive(.reedit(owner), reply: nil, then: nil, input: .kana) == nil else {
             throw Failure.extraKeyAnswer

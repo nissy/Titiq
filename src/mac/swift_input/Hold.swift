@@ -217,6 +217,7 @@ extension Executor {
         case .submit, .click: return .goesOn
         case .toolResult, .registerWord: return .ends
         case .modifier: return .nothing(.passThrough)
+        case .native: return .nothing(.consumed)
         case .mode(let value): return core.switched(to: value) == core.mode ? .nothing(nil) : .ends
         case .cursor, .reedit: return .nothing(nil)
         }

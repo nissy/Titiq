@@ -135,8 +135,10 @@ final class Executor<Host: ExecutorHost> {
     }
 
     func perform(_ initial: Event.Kind, _ sender: AnyObject,
-                 key: Host.Key?, time: UInt64?, literal: String?) -> Disposition? {
-        let event = Event(uptimeNanoseconds: time ?? host.now(), kind: initial)
+                 key: Host.Key?, time: UInt64?, literal: String?,
+                 delegated: KeyKind? = nil) -> Disposition? {
+        let event = Event(uptimeNanoseconds: time ?? host.now(), kind: initial,
+                          hasLiteral: literal?.isEmpty == false, delegated: delegated)
         arrivals += 1
         let stroke = Hold<Host.Key>.Stroke(initial, key, literal.flatMap { host.letters(key, $0) }, order: arrivals)
         if let answered = beforeHeld(event, stroke, sender) { return answered.disposition }
@@ -152,12 +154,12 @@ final class Executor<Host: ExecutorHost> {
             waiting = previous
             if previous == nil { settleHold() }
         }
-        let answer = drive(event, sender, key, stroke, literal)
+        let answer = drive(event, sender, key, stroke)
         var index = 0
         while answer != .passThrough, index < (waiting?.count ?? 0) {
             guard let next = waiting?[index], next.receipt.completed else { break }
             index += 1
-            _ = drive(next.event, sender, next.stroke.key, next.stroke, nil, after: next.receipt)
+            _ = drive(next.event, sender, next.stroke.key, next.stroke, after: next.receipt)
         }
         return keepsKana ? .consumed : answer
     }
@@ -172,7 +174,7 @@ final class Executor<Host: ExecutorHost> {
     }
 
     private func drive(_ first: Event, _ sender: AnyObject, _ key: Host.Key?, _ stroke: Hold<Host.Key>.Stroke?,
-                       _ literal: String?, after: FollowingInput? = nil) -> Disposition? {
+                       after: FollowingInput? = nil) -> Disposition? {
         var event = first
         let before = typing
         typing = stroke
@@ -184,7 +186,7 @@ final class Executor<Host: ExecutorHost> {
             #if TITIQ_SWIFT_TRACE
             TitiqTrace("event \(Trace.event(event.kind)) \(core.traceState)")
             #endif
-            let step = core.reduce(event, literal: literal, after: after) { [self] token, mark in
+            let step = core.reduce(event, after: after) { [self] token, mark in
                 let adapter = HostAdapter(capabilities: core.capabilities, secureInput: host.secureInput)
                 return adapter.interruptedTarget(mark, client: sender) { self.current(token, sender) }
             }

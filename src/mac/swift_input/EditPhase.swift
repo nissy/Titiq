@@ -67,6 +67,14 @@ struct Mark {
     var overtyped = 0
     // A click, or a write not confirmed: the selection may be the user's own.
     var questioned = false
+    // A split found this mark still open before writing its rest. The
+    // permission to try finishing it expires before the protection does.
+    enum Refusal { case retry, wait }
+    var refusal: Refusal?
+
+    mutating func forbidRetry() {
+        if refusal != nil { refusal = .wait }
+    }
 
     init(version: EditVersion, text: String, range: DocumentRange?, protection: Protection, selection: MarkedRange,
          styling: MarkStyle, anchored: Bool, undo: UndoEvidence? = nil) {
@@ -90,7 +98,10 @@ struct Mark {
 
     var range: DocumentRange? { place.range }
     var left: Bool { absence != nil }
-    mutating func leave() { if absence != .lost { absence = .unseen } }
+    mutating func leave() {
+        forbidRetry()
+        if absence != .lost { absence = .unseen }
+    }
     var unplaced: MarkPlace.Unplaced { place.unplaced }
     var heldText: String { String(decoding: text.utf16.prefix(held), as: UTF16.self) }
 
@@ -249,7 +260,7 @@ enum EditPhase {
         return mark?.stopped == true
     }
 
-    // The same phase with its own mark changed. A split's rest has none.
+    // A refused split still protects its original mark.
     func changingMark(_ change: (inout Mark) -> Void) -> EditPhase {
         switch self {
         case .editing(var mark):
@@ -261,7 +272,12 @@ enum EditPhase {
         case .recovering(var mark):
             change(&mark)
             return .recovering(mark)
-        case .idle, .remainder: return self
+        case .remainder(let rest, var wait):
+            guard var original = wait.mark, original.refusal != nil else { return self }
+            change(&original)
+            wait.mark = original
+            return .remainder(rest, wait)
+        case .idle: return self
         }
     }
 
@@ -276,6 +292,7 @@ enum EditPhase {
         let away = if case .away = self { true } else { false }
         return changingMark {
             $0.questioned = true
+            $0.forbidRetry()
             guard !away else { return }
             $0.anchored = true
             $0.provenStart = nil
@@ -285,6 +302,7 @@ enum EditPhase {
     var meetingProtection: EditPhase {
         changingMark {
             $0.metProtection = true
+            $0.forbidRetry()
             $0.allowUnplaced()
         }
     }

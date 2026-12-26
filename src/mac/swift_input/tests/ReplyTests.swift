@@ -114,15 +114,6 @@ struct ReplyTests {
 // keys. A callback must not acquire a second disposition for the shortcut.
 @MainActor
 struct CallbackTests {
-    // Same final insertion as MozcImkInputControllerTest::ExpectNextCommitAtEnd.
-    private func expectNextCommitAtEnd(_ rig: CoreRig, _ text: String) throws {
-        #expect(rig.document.text == text)
-        let end = text.utf16.count
-        rig.document.selection = end..<end
-        try rig.key(.character, scriptedReply(commit: "う"))
-        #expect(rig.document.text == text + "う")
-    }
-
     // The old controller at 1750b5873, reconvertResultReplacesTheSelectionOnlyOnce.
     @Test(arguments: [false, true])
     func reconversionUsesTheSelectionExactlyOnce(live: Bool) throws {
@@ -131,7 +122,7 @@ struct CallbackTests {
         try rig.key(.other, scriptedReply(callback: command), then: scriptedReply(commit: "foo"))
         let span = try #require(DocumentRange(location: 1, length: 1))
         #expect(rig.writes.map(\.target) == [.selection(span)])
-        try expectNextCommitAtEnd(rig, "前foo後")
+        try rig.expectNextCommitAtEnd("前foo後")
     }
 
     // The old controller at 1750b5873, reconvertWithoutTextNeverReplacesAnEarlierSelection.
@@ -142,7 +133,11 @@ struct CallbackTests {
             let rig = try CoreRig(FakeDocument("前あ\nい後", selection: 1..<4), live: live)
             try rig.key(.other, scriptedReply(callback: command), then: result)
             #expect(rig.writes.isEmpty)
-            try expectNextCommitAtEnd(rig, "前あ\nい後")
+            let sent = rig.requests.compactMap {
+                if case .reconvert(let selection) = $0.kind { selection.text } else { nil }
+            }
+            #expect(sent == ["あ\nい"])
+            try rig.expectNextCommitAtEnd("前あ\nい後")
         }
     }
 
@@ -161,7 +156,7 @@ struct CallbackTests {
         try rig.notify(.reedit(rig.owner), reply: scriptedReply("にほん"))
         #expect(rig.log.filter { $0 == .reset }.count == 1)
         #expect(rig.writes.isEmpty)
-        try expectNextCommitAtEnd(rig, moved ? "前日本後" : "前東京後")
+        try rig.expectNextCommitAtEnd(moved ? "前日本後" : "前東京後")
     }
 
     @Test(arguments: [false, true])

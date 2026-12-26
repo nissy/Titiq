@@ -59,9 +59,8 @@ struct HeldText: Sendable {
 }
 
 enum RecoveryWrite: Sendable {
-    case finish(Observation, held: HeldText?)
+    case finish(Observation, held: HeldText?, refused: Bool = false)
     case preserve(SplitTyping)
-    case insert(SplitTyping)
     case endProtected(DocumentRange)
     case typing(TypingTarget)
 }
@@ -71,8 +70,8 @@ extension RecoveryWrite {
     // its end (EditProof.recoveryEnd); nil for a write that does not end one.
     var takesHiddenEnd: Bool? {
         switch self {
-        case .finish: return true
-        case .endProtected, .preserve, .insert: return false
+        case .finish(_, _, let refused): return !refused
+        case .endProtected, .preserve: return false
         case .typing: return nil
         }
     }

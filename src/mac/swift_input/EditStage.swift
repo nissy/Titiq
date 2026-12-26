@@ -113,6 +113,13 @@ enum EditStage {
         return false
     }
 
+    // During the SDK call the field can still contain the former mark or
+    // already show the offered one. Either can include a committed prefix.
+    var writingHeld: Bool {
+        guard case .writing(let prior, let offered, _, _) = self else { return false }
+        return (prior.mark?.held ?? 0) > 0 || (offered.mark?.held ?? 0) > 0
+    }
+
     var isSplitting: Bool { destination?.splitPrefix == true || destination?.splitMark == true }
     // A commit write that is not inside its SDK call. A request then can come
     // from the user leaving the commit; one inside the call can be its echo.
@@ -272,7 +279,9 @@ enum EditStage {
             return isCheckingMark ? .hold : .advance
         }
     }
+}
 
+extension EditStage {
     // What a second user edit owes this stage before it may go on
     // (Core.beginReplacement). A stage not prepared, still preparing or
     // awaiting its reset declines without any change; a ready one goes on
@@ -297,11 +306,21 @@ enum EditStage {
             return .retire(then: blocksServer ? .reset : .proceed)
         }
     }
+
     // What the key of an operation retired in this stage gets. An outstanding
     // SDK query has not handled a new character. A dispatched key, a write,
     // or an unresolved replacement cannot be replayed natively.
     @MainActor
-    func retiredAnswer(_ evidence: EditEvidence) -> Disposition {
+    func retiredAnswer(_ evidence: EditEvidence, byKey: Bool) -> ExecutionLedger.Answer {
+        let answer = dispositionOnRetirement(evidence)
+        guard byKey, answer == .passThrough, let frame = context, frame.disposition == nil,
+              case .key = frame.trigger, frame.delegationRisk != .none
+        else { return .decided(answer) }
+        return .overtaken(frame.delegationRisk)
+    }
+
+    @MainActor
+    private func dispositionOnRetirement(_ evidence: EditEvidence) -> Disposition {
         // A third key can already have placed its own mark when this
         // observation returns. Native replay would replace that mark.
         if owesReadingReset(evidence) { return .consumed }

@@ -1,18 +1,23 @@
 // Copyright 2026 Titiq contributors.
 // SPDX-License-Identifier: BSD-3-Clause
 
-import TitiqBridge
-
-// Only the outstanding setMarkedText owns this key. Retiring that write
-// drops the key too. A second interruption invalidates the first target.
-enum SplitInterruption { case checking, stop, type(SplitTyping) }
+// Only the outstanding setMarkedText can preserve the interrupted mark.
+// A second interruption invalidates the first target.
+enum SplitInterruption { case checking, stop, preserve(SplitTyping) }
 enum SplitTarget { case ended, unknown, selected(TypingTarget) }
 
 struct SplitTyping: Sendable {
     let held: HeldText
     let target: TypingTarget
-    enum Input: Sendable { case literal(String), currentKey }
-    let input: Input
+    enum After: Sendable { case stop, currentKey }
+    let after: After
+
+    init?(_ mark: Mark, at target: TypingTarget, then after: After) {
+        guard let range = mark.range, target.report == .value(range) else { return nil }
+        held = HeldText(range: range, text: mark.text, knownLength: mark.knownLength)
+        self.target = target
+        self.after = after
+    }
 }
 
 extension Core {
@@ -44,11 +49,14 @@ extension Core {
         // An explicit replacement range does not guarantee that a field
         // will leave a visible mark alone (#284).
         if case .value(let span) = target.report, span.length > 0 {
-            guard span == old.range, old.original == nil, old.protection == .normal,
-                  capabilities.contains(.surroundingText) else { return interruptRecovery(frame) }
-            let held = HeldText(range: span, text: old.text, knownLength: old.knownLength)
-            let typing = SplitTyping(held: held, target: target, input: .currentKey)
-            return finishClientMark(old.text, at: .selection(span), proof: .preserve(typing), frame)
+            // Only the first plain character after returning is spent
+            // ending this mark. A second key must still go on (#435).
+            let stop = old.left && !old.stopped && frame.press?.hasLiteral == true
+            guard old.original == nil, old.protection == .normal, capabilities.contains(.surroundingText),
+                  let typing = SplitTyping(old, at: target, then: stop ? .stop : .currentKey)
+            else { return interruptRecovery(frame) }
+            if stop { frame.disposition = .consumed }
+            return preserve(typing, frame)
         }
         facts.selection = target.range
         facts.typingTarget = target
@@ -62,25 +70,24 @@ extension Core {
         // A separate selection fails the ordinary in-mark caret proof.
         // Never retry that mark. The preserve write proves both ranges
         // and their exact contents independently before it can start.
-        guard case .type(let typing) = interruption, outcome == .confirmed || outcome == .unconfirmed,
+        guard case .preserve(let typing) = interruption, outcome == .confirmed || outcome == .unconfirmed,
               write.revision == revision, facts.privacy == .normal else { return discardSession(frame) }
-        return finishClientMark(typing.held.text, at: .selection(typing.held.range), proof: .preserve(typing), frame)
+        return preserve(typing, frame)
     }
 
-    func splitRecoveryWritten(_ proof: RecoveryWrite, _ frame: InputContext, _ receipt: AppliedCommit?) -> Step {
+    private func preserve(_ typing: SplitTyping, _ frame: InputContext) -> Step {
+        finishClientMark(typing.held.text, at: .selection(typing.held.range), proof: .preserve(typing), frame)
+    }
+
+    func splitRecoveryWritten(_ typing: SplitTyping, _ frame: InputContext, _ receipt: AppliedCommit?) -> Step {
         guard let receipt else { return discardSession(frame) }
         commitApplied(receipt)
-        guard case .preserve(let typing) = proof, case .idle = phase else { return discardSession(frame) }
-        switch typing.input {
-        case .literal(let text):
-            return finishClientMark(text, at: .selection(typing.target.range), proof: .insert(typing), frame)
-        case .currentKey:
-            // Ending the mark can move the selection. Observe it before
-            // asking the converter, then check the same target at the write.
-            advanceContext(within: frame)
-            facts.typingTarget = typing.target
-            return observe(frame)
-        }
+        guard case .idle = phase, case .currentKey = typing.after else { return discardSession(frame) }
+        // Ending the mark can move the selection. Observe it before
+        // asking the converter, then check the same target at the write.
+        advanceContext(within: frame)
+        facts.typingTarget = typing.target
+        return observe(frame)
     }
 }
 
@@ -121,30 +128,14 @@ extension HostAdapter {
         return .selected(target)
     }
 
-    // An input field may ignore the replacement range. End the verified
-    // mark with its own spelling first, then require the native caret to
-    // agree with the intended insertion point before typing (#174).
+    // Even when not continuing the key, a change to either place
+    // invalidates the permission to end the mark (#174, #284).
     func splitDestination(_ typing: SplitTyping, plan: WritePlan, client: AnyObject,
                           current: () -> Bool) -> Observation? {
-        let (target, held) = (typing.target, typing.held)
-        guard plan.protection == .normal, current() else { return nil }
-        if case .preserve = plan.recovery {
-            guard matchesTypingTarget(target, client: client, current: current) else { return nil }
-            let before = Observation.normal(mark: target.report, selection: .value(target.range))
-            return Self.finishDestination(before, held: held, plan: plan, client: client, current: current)
-        }
-        let report = Self.mark(in: client)
-        guard current(), EditProof.noMark(report), case .value(let caret) = Self.selected(client), current(),
-              caret.location == target.range.location, caret.length == 0 || caret == target.range,
-              TitiqSupportsReplacement(client), current() else { return nil }
-        func stable() -> Bool { current() && Self.selected(client) == .value(caret) && current() }
-        guard let text = Self.readText(client, range: held.range, stable: stable).string,
-              text.utf16.elementsEqual(held.text.utf16), stable() else { return nil }
-        let selected = target.range.length == 0 ? nil
-            : HeldText(range: target.range, text: target.text, knownLength: nil)
-        let before = Observation.normal(mark: report, selection: .value(caret))
-        guard Self.finishDestination(before, held: selected, plan: plan, client: client, current: current) != nil,
-              stable() else { return nil }
-        return before
+        let target = typing.target
+        guard plan.protection == .normal, current(),
+              matchesTypingTarget(target, client: client, current: current) else { return nil }
+        let before = Observation.normal(mark: target.report, selection: .value(target.range))
+        return Self.finishDestination(before, held: typing.held, plan: plan, client: client, current: current)
     }
 }

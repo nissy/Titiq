@@ -298,7 +298,7 @@ enum WriteOutcome: Equatable, Sendable {
     // unproven: a split cannot place its remainder. Before the prefix,
     // the required length no longer agrees. After it, the caret or the
     // end of the old mark is unknown and a later key can try again.
-    case notAttempted, unproven, occupied
+    case notAttempted, unproven, occupied(Observation)
     // protectionChanged: nothing was written because protection changed
     // after the plan was made. The Core may plan the write once more (#257).
     case protectionChanged
@@ -306,7 +306,10 @@ enum WriteOutcome: Equatable, Sendable {
     // reentered IMK and changed the target before control returned.
     case confirmed, prefix(TitiqSplitOrigin), targetChanged, unconfirmed
 
-    var attempted: Bool { ![.notAttempted, .occupied, .unproven, .protectionChanged].contains(self) }
+    var attempted: Bool {
+        if case .occupied = self { return false }
+        return ![.notAttempted, .unproven, .protectionChanged].contains(self)
+    }
 }
 
 enum Proof: Sendable {
@@ -361,21 +364,6 @@ enum Effect: Sendable {
     case write(WritePlan)
     case present(Token, Presentation)
     case schedule(Token, CorrectionSchedule)
-}
-
-struct Event: Sendable {
-    // Who an event comes from (#362): a field gaining or losing focus, the
-    // user's input in a field, something addressed to one operation, or the
-    // answer to a call an operation made.
-    enum Kind: Sendable {
-        case focus(Owner, Focus)
-        case input(Owner, Input)
-        case addressed(Token, Addressed)
-        case completed(Token, Outcome)
-    }
-
-    let uptimeNanoseconds: UInt64
-    let kind: Kind
 }
 
 enum Step: Sendable {

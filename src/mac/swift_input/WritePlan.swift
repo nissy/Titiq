@@ -94,18 +94,6 @@ extension Core {
         return offerUnsent(mark)
     }
 
-    func beginSplit(_ first: String, _ rest: String, _ selection: MarkedRange,
-                    _ reply: Reply, _ frame: InputContext, held: Int = 0) -> Step {
-        facts.reply = reply
-        let fresh = reply.replayKeyAfterCommit == true
-        let edit = fresh ? EditID(number()) : (phase.mark?.version.edit ?? EditID(number()))
-        let destination = fresh && splitsUnnamed
-            ? WritePlan.Continuation(edit: edit, path: .implicit, unnamed: facts.report)
-            : WritePlan.Continuation(edit: edit, path: facts.splitPath)
-        let suffix = WritePlan.Suffix(text: rest, selection: selection, destination: destination)
-        return write(.commit(first), frame, then: .present, suffix: suffix, held: held)
-    }
-
     private func afterPrefix(_ plan: WritePlan, _ continuation: WriteOutcome.PrefixContinuation,
                              _ frame: InputContext) -> Step {
         facts.typingTarget = nil
@@ -302,7 +290,7 @@ extension Core {
             facts.resumedRemainder = false
             return nil
         }
-        if outcome == .occupied { return waitForMarkEnd(frame) }
+        if case .occupied(let seen) = outcome { return waitForMarkEnd(frame, occupied: seen) }
         if plan.immediate?.unnamed != nil { return abandonRest(frame) }
         guard case .route = next else { return deferRemainder(frame) }
         return outcome == .unproven ? holdRemainder(frame) : discardRemainder(frame)

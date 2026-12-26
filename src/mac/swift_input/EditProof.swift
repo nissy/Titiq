@@ -101,7 +101,7 @@ extension HostAdapter {
         // The mark query can replace text without moving either
         // range. Check what this split write will overwrite again.
         switch plan.recovery {
-        case .preserve, .insert:
+        case .preserve:
             return matchesText()
         default: return true
         }
@@ -137,7 +137,8 @@ extension HostAdapter {
     func verifyCommit(_ client: AnyObject, range: DocumentRange, text: String,
                       selection: DocumentRange, documentLength: Int? = nil,
                       forRemainder: Bool = false, splitOrigin: TitiqSplitOrigin = .unknown,
-                      takesHidden: Bool = false, occupied: () -> Void = {}, current: () -> Bool) -> MarkStatus {
+                      takesHidden: Bool = false, occupied: (ObservedRange) -> Void = { _ in },
+                      selected: (ObservedRange) -> Void = { _ in }, current: () -> Bool) -> MarkStatus {
         func valid() -> Bool { current() && protection == .normal }
         let split = forRemainder || documentLength != nil
         let required: FieldCapabilities = split ? [.selectedRange, .surroundingText] : .selectedRange
@@ -155,7 +156,7 @@ extension HostAdapter {
                 }
                 guard valid(), let raw = Self.queryMark(client), valid() else { return .changed }
                 if TitiqSplitReport(raw) == .other {
-                    occupied()
+                    occupied(.reportedMark(location: raw.location, length: raw.length))
                     return .changed
                 }
                 ended = TitiqSplitMarkEnded(raw, splitOrigin) || (takesHidden && TitiqSplitReport(raw) == .hidden)
@@ -164,6 +165,7 @@ extension HostAdapter {
             let caret = Self.selected(client)
             guard valid() else { return .changed }
             if caret == .unavailable { return .unavailable }
+            selected(caret)
             return caret == .value(selection) ? .current : .changed
         }
         let before = target()
@@ -175,7 +177,7 @@ extension HostAdapter {
     }
 
     enum Destination {
-        case observed(Observation), unproven, occupied, rejected
+        case observed(Observation), unproven, occupied(Observation), rejected
     }
 
     func destination(_ plan: WritePlan, client: AnyObject, current: () -> Bool) -> Destination {
@@ -185,7 +187,11 @@ extension HostAdapter {
         if let report = plan.suffix?.destination.unnamed {
             return unnamedPrefix(plan, over: report, client: client, current: current)
         }
-        if plan.immediate?.unnamed != nil { return unnamedRest(plan, client: client, current: current) }
+        if let suffix = plan.immediate {
+            guard current(), TitiqSplitUsesImmediate(suffix.path), plan.writesRemainder else { return .rejected }
+            if suffix.unnamed != nil { return unnamedRest(plan, client: client, current: current) }
+            return immediateDestination(plan, suffix, client: client, current: current)
+        }
         return ordinaryDestination(plan, client: client, current: current).map(Destination.observed) ?? .rejected
     }
 
@@ -196,12 +202,13 @@ extension HostAdapter {
               case .selection(let span) = plan.target, span == anchor.original, span.length == 0
         else { return .rejected }
         // End successful checks with the caret itself, never a second snapshot.
-        var occupied = false
+        var occupied: ObservedRange?
+        var caret = ObservedRange.unavailable
         func verify() -> MarkStatus {
             verifyCommit(client, range: prefix.range, text: prefix.text, selection: span,
                          documentLength: anchor.documentLength, forRemainder: true,
                          splitOrigin: plan.splitOrigin, takesHidden: plan.last,
-                         occupied: { occupied = true }, current: current)
+                         occupied: { occupied = $0 }, selected: { caret = $0 }, current: current)
         }
         // Only this synchronous continuation can know that an unavailable
         // result was a transient caret failure. Never retry a write (#252).
@@ -214,8 +221,10 @@ extension HostAdapter {
         case .current: return .observed(.normal(mark: .unavailable, selection: .value(span)))
         case .unavailable: return .unproven
         case .changed:
-            if occupied { return .occupied }
-            if case .value(let mark) = Self.mark(in: client), mark.length > 0 { return .occupied }
+            if let occupied { return .occupied(.normal(mark: occupied, selection: caret)) }
+            if case .value(let mark) = Self.mark(in: client), mark.length > 0, current() {
+                return .occupied(.normal(mark: .value(mark), selection: caret))
+            }
             return .rejected
         }
     }
@@ -254,9 +263,6 @@ extension HostAdapter {
            MarkedRange(location: selection.location, length: selection.length, in: text) == nil {
             return nil
         }
-        if let suffix = plan.immediate {
-            return immediateDestination(plan, suffix, client: client, current: current)
-        }
         if plan.recovery != nil { return recoveryDestination(plan, client: client, current: current) }
         if plan.undoRollback != nil {
             return undoDestination(plan, client: client, current: current)
@@ -269,17 +275,20 @@ extension HostAdapter {
 
     // The rest of a split that does not wait for the host's next report.
     private func immediateDestination(_ plan: WritePlan, _ suffix: WritePlan.Continuation, client: AnyObject,
-                                      current: () -> Bool) -> Observation? {
-        guard current(), let raw = Self.queryMark(client), current() else { return nil }
+                                      current: () -> Bool) -> Destination {
+        guard current(), let raw = Self.queryMark(client), current() else { return .rejected }
         let none = NSRange(location: NSNotFound, length: 0)
         let report = ObservedRange.reportedMark(location: raw.location, length: raw.length)
         let selection: ObservedRange = suffix.path == .caret ? Self.selected(client) : .forbidden
         let actual: NSRange
         if case .value(let value) = selection { actual = value.native } else { actual = none }
-        guard current(), TitiqSplitAllowsImmediate(suffix.path, raw, plan.anchor?.original.native ?? none,
-                                                   actual) else { return nil }
-        return plan.protection == .protected ? .protected(mark: report) :
+        guard current() else { return .rejected }
+        let seen: Observation = plan.protection == .protected ? .protected(mark: report) :
             .normal(mark: report, selection: selection)
+        if case .value(let shown) = report, shown.length > 0 { return .occupied(seen) }
+        guard TitiqSplitAllowsImmediate(suffix.path, raw, plan.anchor?.original.native ?? none, actual)
+        else { return .rejected }
+        return .observed(seen)
     }
 
     // Ordinary typing over a mark that is not reported as ended. A hidden or

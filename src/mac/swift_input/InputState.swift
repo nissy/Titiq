@@ -72,6 +72,7 @@ final class Core {
         }
     }
     var phase: EditPhase { state.stage.content }
+    var writingHeld: Bool { state.stage.writingHeld }
     var beforeFollowingCharacter: InputContext? { state.stage.beforeFollowingCharacter(facts) }
     var holdsCandidates: Bool { !candidates.isEmpty }
     #if TITIQ_SWIFT_TRACE
@@ -258,12 +259,16 @@ final class Core {
     }
 
     private func detachAfterInterruption(_ frame: InputContext) -> Step {
+        if let mark = phase.refusedMark {
+            takeBack(mark)
+            return discardSession(frame)
+        }
         guard let proof = UnsentRemainder(frame, in: self) else { return discardSession(frame) }
         return abandon(proof, then: .finish)
     }
 
-    func waitForMarkEnd(_ frame: InputContext) -> Step {
-        state.retireDestination()
+    func waitForMarkEnd(_ frame: InputContext, occupied: Observation? = nil) -> Step {
+        state.retireDestination(occupied: facts.resumedRemainder ? nil : occupied)
         if frame.key == .arrow { frame.disposition = .passThrough }
         return finish(frame)
     }
@@ -283,13 +288,11 @@ final class Core {
             facts.selection = nil
             return abandon(proof, then: .observeFreshKey)
         case .eisu, .kana: return abandon(proof, then: .route)
-        case .space, .return, .delete:
+        case nil, .space, .return, .delete, .other, .directCommand, .tab, .unmapped, .arrow:
             // A newer edit retiring this reset must keep its own text.
-            frame.disposition = .consumed
-            return abandon(proof, then: .delegateRemainder)
-        case nil, .other, .directCommand, .tab, .unmapped, .arrow:
-            frame.disposition = .passThrough
-            return abandon(proof, then: .finish)
+            let replaces = frame.delegationRisk.replaces(protected: facts.protection == .protected)
+            frame.disposition = replaces ? .consumed : .passThrough
+            return abandon(proof, then: replaces ? .delegateRemainder : .finish)
         }
     }
 
@@ -464,6 +467,7 @@ final class Core {
         dropUnsent()
         let detach = state.stage.needsResetOnDeparture(facts) || hasRemainder
         // Never hand an old key to the application in a different field.
+        ledger.leaveOwner()
         retire(answer: .decided(state.stage.context?.disposition ?? .consumed))
         adopt(departure)
         // A list authorizes actions only within its activation (#238).
@@ -491,17 +495,19 @@ final class Core {
         case .keep: return .proceed
         case .retire(let obligation):
             let goesOn = byKey && goesOnOvertaken(state.stage.context)
-            retire(answer: goesOn ? .unlessMarked : .decided(state.stage.retiredAnswer(facts)))
+            retire(answer: goesOn ? .unlessMarked : state.stage.retiredAnswer(facts, byKey: byKey))
             adopt(.none)
             return obligation.replacement
         }
     }
 
     private func start(_ target: Owner, _ trigger: Trigger, _ time: UInt64,
-                       afterTyping: DeferredModeKey? = nil) -> InputContext {
+                       afterTyping: DeferredModeKey? = nil, native: KeyKind? = nil,
+                       press: Event.Press? = nil) -> InputContext {
         let token = Token(owner: target, operation: OperationID(number()), edit: phase.mark?.version)
         state.renewEvidence()
-        return InputContext(token: token, trigger: trigger, time: time, revision: revision, afterTyping: afterTyping)
+        return InputContext(token: token, trigger: trigger, time: time, revision: revision,
+                            afterTyping: afterTyping, native: native, press: press)
     }
 
     // A list a click's interruption expired is hidden now, not at the next key.
@@ -553,7 +559,7 @@ final class Core {
         let changed = arrival == .differentField
         let detach = leaveOwner(arrival == .repeated ? .again : .left)
         if changed {
-            let restored = session.change(leaving: phase.mark, to: target, live: live)
+            let restored = session.change(leaving: phase.mark ?? phase.refusedMark, to: target, live: live)
             state.leaveField()
             releasePresentation()
             // The inactive field's renderer has already been withdrawn.
@@ -611,32 +617,31 @@ final class Core {
         return leaveOwner()
     }
 
-    private func interceptTyping(_ literal: String?, probe: ((Token, Mark) -> SplitTarget)?) -> Bool {
-        // Delegation inside either recovery write could replace the mark
-        // or move the selection before the pending character reaches it.
-        switch state.stage.destination?.recovery {
-        case .preserve, .insert: return true
-        default: break
-        }
+    private func interceptTyping(_ hasLiteral: Bool, probe: ((Token, Mark) -> SplitTarget)?) -> Bool {
+        // A delegated key could replace the mark that is being preserved.
+        if case .preserve = state.stage.destination?.recovery { return true }
         guard case .writing(_, let offered, let write, _) = state.stage,
               let mark = offered.mark, write.plan.splitMark, let probe else { return false }
-        return write.intercept(mark, literal, probe)
+        return write.intercept(mark, hasLiteral, probe)
     }
 
-    func reduce(_ event: Event, literal: String? = nil, after: FollowingInput? = nil,
+    func reduce(_ event: Event, after: FollowingInput? = nil,
                 probe: ((Token, Mark) -> SplitTarget)? = nil) -> Step {
-        if case .input(let target, .key(let key)) = event.kind, owner == target, active,
-           [.character, .shiftCharacter, .backslash].contains(key),
-           interceptTyping(literal, probe: probe) {
-            cancelTap()
-            return .finish(.consumed)
-        }
         let now = event.uptimeNanoseconds
-        if case .input(let target, .mode(let shown)) = event.kind, owner == target { modes.hostShows(shown) }
         switch event.kind {
         case .focus(let target, .activate(let live)): return activate(target, live: live, now)
         case .focus(let target, .deactivate): return deactivate(target, now)
-        case .input(let target, let input): return Reduction(self).begin(input, target, now, after: after)
+        case .input(let target, .key(let key)):
+            let press = after == nil ? event.press : nil
+            if owner == target, active, (press?.delegated ?? key).isLetter,
+               interceptTyping(press?.hasLiteral == true, probe: probe) {
+                cancelTap()
+                return .finish(.consumed)
+            }
+            return Reduction(self, press: press).begin(.key(key), target, now, after: after)
+        case .input(let target, let input):
+            if case .mode(let shown) = input, owner == target { modes.hostShows(shown) }
+            return Reduction(self).begin(input, target, now, after: after)
         case .addressed(let token, let addressed): return Reduction(self).receive(addressed, token, now)
         case .completed(let token, let outcome): return complete(token, outcome)
         }
@@ -681,7 +686,7 @@ private extension Core {
     // An answer goes to the stage that awaits it. The answer and the stage are
     // matched in full before any state changes (#362).
     func complete(_ token: Token, _ outcome: Outcome) -> Step {
-        if let answer = ledger.settle(token, outcome, marked: phase.mark != nil) { return answer }
+        if let answer = ledger.settle(token, outcome, mark: phase.mark ?? phase.refusedMark) { return answer }
         guard isCurrent(token), let awaited = state.stage.completion,
               outcome.answers(awaited, started: state.stage.started) else { return .idle }
         switch (state.stage, outcome) {
@@ -766,7 +771,11 @@ extension Core {
         // Stored privately: no initializer elsewhere can fill it (#360).
         private let owner: Core
         var core: Core { owner }
-        fileprivate init(_ core: Core) { owner = core }
+        let press: Event.Press?
+        fileprivate init(_ core: Core, press: Event.Press? = nil) {
+            owner = core
+            self.press = press
+        }
 
         // The stage as the flows read it: values, read anew each time.
         var admission: AdmissionState { AdmissionState(core.state.stage, core.facts) }
@@ -788,8 +797,8 @@ extension Core {
         }
         // An older call is still running for the owner (#371).
         func blocked(_ target: Owner) -> Bool { core.ledger.blocks(target) }
-        func start(_ target: Owner, _ trigger: Trigger, _ time: UInt64) -> InputContext {
-            core.start(target, trigger, time)
+        func start(_ target: Owner, _ trigger: Trigger, _ time: UInt64, native: KeyKind? = nil) -> InputContext {
+            core.start(target, trigger, time, native: native, press: press)
         }
         func beginReplacement(byKey: Bool = false) -> Replacement { core.beginReplacement(byKey: byKey) }
         func detachUnfinishedEdit(_ context: InputContext) -> Step { core.detachUnfinishedEdit(context) }

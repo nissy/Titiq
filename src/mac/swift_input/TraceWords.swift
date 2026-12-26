@@ -59,7 +59,7 @@ enum Trace {
         case .undo: return "undo"
         case .insertedAtEnd: return "insertedAtEnd"
         case .unlocatedPrefix: return "unlocatedPrefix"
-        case .notAttempted, .occupied: return outcome == .occupied ? "occupied" : "notAttempted"
+        case .notAttempted, .occupied: return outcome == .notAttempted ? "notAttempted" : "occupied"
         case .protectionChanged: return "protectionChanged"
         case .unproven: return "unproven"
         case .confirmed: return "confirmed"
@@ -99,7 +99,7 @@ enum Trace {
 
     private static func name(_ input: Input) -> String {
         switch input {
-        case .key: return "key"
+        case .key, .native: return "key"
         case .modifier: return "modifier"
         case .mode: return "mode"
         case .submit: return "submit"

@@ -24,6 +24,7 @@ final class FakeDocument {
     var readLimit = Int.max
     var onMarkRead: (() -> Void)?
     var onTextRead: (() -> Void)?
+    var onLengthRead: (() -> Void)?
     // After each change of the text: the text before it, and what was named.
     var onReplaced: ((_ before: String, _ named: Range<Int>?) -> Void)?
     private(set) var selectedRangeReads = 0
@@ -292,6 +293,7 @@ final class DocumentClient: NSObject {
 
     @objc func length() -> UInt {
         let answer = UInt(document.length)
+        document.onLengthRead?()
         queried?(.length)
         return answer
     }

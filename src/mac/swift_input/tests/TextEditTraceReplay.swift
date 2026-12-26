@@ -40,7 +40,7 @@ struct TextEditTraceReplay {
         #expect(other.document.text.isEmpty && other.document.mark == nil)
     }
 
-    enum Change: CaseIterable { case moved, originalSuffix, changedPrefix, unreadable, retry }
+    enum Change: CaseIterable { case alreadyHidden, moved, originalSuffix, changedPrefix, unreadable, retry }
 
     @Test(arguments: [false, true], Change.allCases)
     func transitionAloneDoesNotAuthorizeInsertion(live: Bool, change: Change) throws {
@@ -49,10 +49,12 @@ struct TextEditTraceReplay {
         try rig.key(.character, scriptedReply("今日はいい天気", live: live))
         try #require(doc.mark == 1..<8)
         rig.clearLog()
+        if change == .alreadyHidden { doc.reportedMark = .unavailable }
         rig.afterWrite = { _ in
             try #require(doc.text == "前今日は後")
             doc.reportedMark = .unavailable
             switch change {
+            case .alreadyHidden: break
             case .moved: doc.selection = 5..<5
             case .originalSuffix:
                 try doc.replace("いい天気", at: 4..<4)
@@ -62,6 +64,10 @@ struct TextEditTraceReplay {
             }
         }
         try rig.key(.other, scriptedReply("いい天気", commit: "今日は", live: false))
+        if change == .alreadyHidden {
+            #expect(doc.selection == 4..<4)
+            #expect(rig.log.filter { $0 == .commit }.count == 1)
+        }
         if case .retry = change {
             doc.readable = true
             let navigation = try rig.drive(.key(rig.owner, .arrow), reply: nil, then: nil)

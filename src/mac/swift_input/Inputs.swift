@@ -11,6 +11,8 @@ enum Focus: Sendable {
 // Admission.
 enum Input: Sendable {
     case key(KeyKind), modifier(KeyKind)
+    // A key only the application may act on, while a refused split protects a word.
+    case native(KeyKind)
     case mode(InputMode)
     case submit
     case reedit
@@ -48,12 +50,18 @@ enum Admission {
 }
 
 extension Input {
-    var isKey: Bool { if case .key = self { true } else { false } }
+    var isKey: Bool {
+        switch self {
+        case .key, .native: true
+        default: false
+        }
+    }
 
     var admission: Admission {
         switch self {
         case .click: .activeOwner
         case .key, .modifier: .preparedOwner
+        case .native: .preparedFree
         case .mode: .preparedFree
         case .registerWord: .freeOwner
         case .cursor: .editingOwner

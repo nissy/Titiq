@@ -10,6 +10,15 @@ struct RestWait {
     var mark: Mark?
 }
 
+private extension InputContext {
+    var waitsForRemainder: Bool {
+        switch key {
+        case .space, .return, .delete, .tab, .directCommand, .other: true
+        case nil, .character, .shiftCharacter, .backslash, .escape, .eisu, .kana, .arrow, .unmapped: false
+        }
+    }
+}
+
 // The steps of a split's rest that could not be written with its first part.
 extension Core {
     func deferRemainder(_ frame: InputContext) -> Step {
@@ -27,7 +36,7 @@ extension Core {
         if case .value(let mark) = reported, mark.length > 0 {
             guard case .remainder(let rest?, _) = phase, facts.privacy == .normal,
                   facts.selection == nil || facts.selection == rest.caret,
-                  [.space, .return, .delete, .tab, .directCommand, .other].contains(frame.key)
+                  frame.waitsForRemainder
             else { return waitForMarkEnd(frame) }
         }
         guard case .remainder(let pending?, _) = phase, facts.privacy == .normal,
@@ -50,11 +59,7 @@ extension Core {
             frame.disposition = .passThrough
             return finish(frame)
         }
-        switch frame.key {
-        case .space, .return, .delete, .tab, .directCommand, .other: return finish(frame)
-        case nil, .character, .shiftCharacter, .backslash, .escape, .eisu, .kana, .arrow, .unmapped:
-            return discardRemainder(frame)
-        }
+        return frame.waitsForRemainder ? finish(frame) : discardRemainder(frame)
     }
 
     // The key after the stopped one still finds the mark the split was to
@@ -85,5 +90,76 @@ extension WritePlan {
             return MarkedRange(location: selection.location, length: selection.length, in: text) != nil
         case .commit(let text): return last && !text.isEmpty
         }
+    }
+}
+
+extension Mark {
+    // Judge the first report before a later one can hide a contradiction.
+    func refusal(after seen: Observation) -> Refusal {
+        guard !metProtection, !left, !questioned,
+              case .normal(.value(let shown), let caret) = seen,
+              matchesOriginal(shown, selects: caret != .forbidden) else { return .wait }
+        if case .value(let selected) = caret, selected != expectedSelection { return .wait }
+        return .retry
+    }
+
+    func matchesOriginal(_ shown: DocumentRange, selects: Bool) -> Bool {
+        if let range { return shown == range }
+        return !selects && shown.length == text.utf16.count
+    }
+}
+
+extension EditPhase {
+    var refusedMark: Mark? {
+        let original = if case .remainder(_, let wait) = self { wait.mark } else { mark }
+        return original?.refusal == nil ? nil : original
+    }
+}
+
+extension Core {
+    // An occupied destination in the same split can still be the entire
+    // word. Neither the first matching report nor a failed read ends it.
+    func observeRefusal(_ mark: Mark, _ reported: ObservedRange, _ frame: InputContext) -> Step {
+        facts.report = reported
+        if case .key(.escape) = frame.trigger {
+            if hasRemainder { return discardRemainder(frame) }
+            markLeft(mark)
+            return finish(frame)
+        }
+        if EditProof.noMark(reported) {
+            if hasRemainder { return discardRemainder(frame) }
+            guard endMark(reported, for: mark), frame.key != nil else { return finish(frame) }
+            return frame.native == nil && frame.goesOnAfterMark ? route(frame) : delegate(frame)
+        }
+        let matches = matchesRefusal(mark, reported)
+        guard case .key = frame.trigger, frame.delegationRisk.replaces(protected: facts.protection == .protected) else {
+            if frame.key != nil { frame.disposition = .passThrough }
+            return finish(frame)
+        }
+        guard phase.stopped else {
+            keyStopped()
+            return finish(frame)
+        }
+        guard active, frame.native == nil, matches, mark.refusal == .retry else { return finish(frame) }
+        if hasRemainder { return recoverRefusedMark(mark, frame, report: reported) ?? finish(frame) }
+        // Spend the single attempt before asking the field again: even a
+        // callback or an unconfirmed write must not authorize another one.
+        changeMark { $0.forbidRetry() }
+        return finishInterruptedMark(mark, frame, report: reported)
+    }
+
+    private func matchesRefusal(_ mark: Mark, _ reported: ObservedRange) -> Bool {
+        guard facts.privacy == .normal, mark.refusal == .retry else { return false }
+        let selects = capabilities.contains(.selectedRange)
+        if selects, let caret = facts.selection, caret != mark.expectedSelection {
+            changeMark { $0.forbidRetry() }
+            return false
+        }
+        guard case .value(let shown) = reported else { return false }
+        guard mark.matchesOriginal(shown, selects: selects) else {
+            changeMark { $0.forbidRetry() }
+            return false
+        }
+        return !selects || facts.selection != nil
     }
 }

@@ -446,6 +446,7 @@ swift_test(
         "tests/FieldSettingsTests.swift",
         "tests/FollowingInputRegressionTests.swift",
         "tests/GeneratedSequenceTests.swift",
+        "tests/HeldKeyTests.swift",
         "tests/HeldPrefixTests.swift",
         "tests/HoldLimitTests.swift",
         "tests/HoldOwnerTests.swift",

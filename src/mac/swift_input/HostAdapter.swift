@@ -130,7 +130,7 @@ extension HostAdapter {
         switch prepareWrite(plan, client: client, current: stable) {
         case .ready(let value): ready = value
         case .unproven: return .unproven
-        case .occupied: return .occupied
+        case .occupied(let seen): return .occupied(seen)
         case .conflict: return .notAttempted
         case .stopped: return unwritten()
         }
@@ -158,13 +158,13 @@ extension HostAdapter {
     }
 
     private enum Preparation {
-        case ready(ReadyWrite), unproven, occupied, conflict, stopped
+        case ready(ReadyWrite), unproven, occupied(Observation), conflict, stopped
     }
 
     private func prepareWrite(_ plan: WritePlan, client: AnyObject, current: () -> Bool) -> Preparation {
         let found = destination(plan, client: client, current: current)
         guard current(), case .observed(let before) = found else {
-            if current(), case .occupied = found { return .occupied }
+            if current(), case .occupied(let seen) = found { return .occupied(seen) }
             if current(), case .unproven = found { return .unproven }
             return .stopped
         }

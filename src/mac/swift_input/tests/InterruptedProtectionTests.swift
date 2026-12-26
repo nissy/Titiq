@@ -250,3 +250,47 @@ struct InterruptedProtectionTests: InterruptedFixture {
         return retry
     }
 }
+
+extension InterruptedProtectionTests {
+    @Test(arguments: [false, true])
+    func protectionStartsInsideTheActualCaretRead(live: Bool) throws {
+        let doc = FakeDocument("前後段")
+        let rig = try CoreRig(doc, live: live)
+        try rig.key(.character, scriptedReply("きょうは", live: live))
+        rig.clearLog()
+        let before = (doc.selectedRangeReads, doc.textReads)
+        doc.onSelectedRangeRead = { [unowned doc] in
+            doc.onSelectedRangeRead = nil
+            doc.secure = true
+        }
+        rig.duringSend = { _ in
+            try #require(doc.secure)
+            doc.mark = nil
+            doc.selection = 5..<7
+        }
+        #expect(try rig.key(.character, failed, character: "i") == .consumed)
+        #expect(rig.requests.map(\.context.text) == [.protected])
+        #expect(doc.selectedRangeReads == before.0 + 1 && doc.textReads == before.1)
+        #expect(doc.text == "前きょうは後段" && doc.mark == nil && doc.selection == 5..<7)
+        #expect(rig.writes.isEmpty)
+    }
+
+    @Test(arguments: [false, true])
+    func clearingProtectionInsideTheRestoredWriteCannotExposeTheRetry(live: Bool) throws {
+        let doc = FakeDocument()
+        doc.secure = true
+        let rig = try CoreRig(doc, live: live)
+        try rig.key(.character, scriptedReply("あい", live: live))
+        rig.clearLog()
+        // This differs from release after confirmation above. The host
+        // has applied the write, but its target is no longer confirmed.
+        rig.afterWrite = { _ in doc.secure = false }
+        rig.duringSend = { $0.converter.replyIfKeySent = scriptedReply("う", live: live) }
+        let answer = try rig.key(.character, failed, character: "u")
+        #expect(!doc.secure && doc.textReads == 0)
+        #expect(answer == .consumed)
+        #expect(rig.requests.map(\.context.text) == [.protected])
+        #expect(doc.text == "前あい後")
+        #expect(doc.mark == nil)
+    }
+}

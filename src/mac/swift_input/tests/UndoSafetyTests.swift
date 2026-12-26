@@ -1,7 +1,9 @@
 // Copyright 2026 Titiq contributors.
 // SPDX-License-Identifier: BSD-3-Clause
 
+import Foundation
 import Testing
+import TitiqReplyFixture
 @testable import TitiqInput
 
 // Undo changes text that is already committed. Each case names the old
@@ -66,6 +68,21 @@ struct UndoSafetyTests: UndoFixture {
         try rig.notify(.reedit(rig.owner))
         #expect(!rig.log.contains(.prepareUndo(42)))
         expectUntouched(rig, readable ? "東京" : "日本")
+    }
+
+    // Core already rejects unavailable proof. Exercise the exception
+    // boundary once with the same commit proof used before preparing Undo.
+    @Test func raisingCommitReadCannotAuthorizeUndo() throws {
+        let client = TitiqRaisingTextClient()
+        client.document = "日本"
+        client.selection = NSRange(location: 2, length: 0)
+        client.limit = 1
+        let span = try #require(DocumentRange(location: 0, length: 2))
+        let caret = try #require(DocumentRange(location: 2, length: 0))
+        let host = HostAdapter(capabilities: .selectedRange, secureInput: { false })
+        let result = host.check(.commit(range: span, text: "日本", selection: caret), in: client) { true }
+        #expect(result == .unavailable)
+        #expect(client.reads.first?.rangeValue == NSRange(location: 0, length: 2))
     }
 
     @Test(arguments: [false, true])

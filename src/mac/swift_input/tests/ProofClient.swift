@@ -40,6 +40,7 @@ final class ProofClient: NSObject {
     var onRead: (() -> Void)?
     var onSelection: (() -> Void)?
     var onLength: (() -> Void)?
+    var reportedLength: UInt?
     var onWrite: (() -> Void)?
 
     private(set) var supportReads = 0
@@ -55,7 +56,7 @@ final class ProofClient: NSObject {
     }
     @objc func length() -> UInt {
         onLength?()
-        return UInt(document.utf16.count)
+        return reportedLength ?? UInt(document.utf16.count)
     }
     @objc func selectedRange() -> NSRange {
         selectionReads += 1

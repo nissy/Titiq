@@ -30,6 +30,8 @@ struct PrecedingTextTests {
         let rig = try rig("前の文あいうえお", 3..<8, live: live)
         try rig.notify(.reedit(rig.owner), reply: scriptedReply("あいうえお", live: live))
         let request = try #require(reconversion(rig))
+        guard case .reconvert(let selected) = request.kind else { throw CoreRig.Failure.unexpectedCommand }
+        #expect(selected.text == "あいうえお")
         #expect(request.context.text == .normal(preceding: "前の文", correctionPreceding: nil))
     }
 
@@ -196,5 +198,20 @@ extension PrecedingTextTests {
         let context = host().context(client, settings: settings, correctionLength: 0) { true }
         #expect(client.reads.map(\.rangeValue) == [NSRange(location: 2, length: 20)])
         #expect(context?.text == .normal(preceding: rest, correctionPreceding: nil))
+    }
+}
+
+extension PrecedingTextTests {
+    @Test(arguments: [false, true])
+    func movingDuringTheSelectionReadCannotReconvertTheOldText(live: Bool) throws {
+        let rig = try rig("前の文あ", 3..<4, live: live)
+        let doc = rig.document
+        doc.onTextRead = { [unowned doc] in
+            doc.onTextRead = nil
+            doc.selection = 1..<1
+        }
+        try rig.notify(.reedit(rig.owner))
+        #expect(doc.selection == 1..<1 && doc.text == "前の文あ" && doc.mark == nil)
+        #expect(reconversion(rig) == nil && rig.writes.isEmpty)
     }
 }

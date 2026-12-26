@@ -118,10 +118,12 @@ struct CoreTests {
         let doc = FakeDocument()
         doc.secure = true
         let rig = try CoreRig(doc, live: live, probe: true)
+        #expect(try rig.key(.tab, scriptedReply(consumed: true)) == .consumed)
         try rig.key(.character, scriptedReply("あ", live: live))
         try rig.key(.tab, scriptedReply("あ", live: live))
         try rig.key(.return, scriptedReply(commit: "あ", live: live))
-        #expect(rig.requests.map(\.context.text) == [.protected, .protected, .protected])
+        #expect(rig.requests.map(\.context.text) == [.protected, .protected, .protected, .protected])
+        #expect(doc.selectedRangeReads == 0)
         #expect(doc.selectionReads == 0)
         #expect(doc.textReads == 0)
         #expect(doc.text == "前あ後")
@@ -208,6 +210,9 @@ struct CoreTests {
         #expect(rig.document.markedText == "日本")
     }
 
+}
+
+extension CoreTests {
     @Test(arguments: [false, true], [false, true])
     func sameFieldActivationDuringFirstMark(live: Bool, beforeMutation: Bool) throws {
         let rig = try CoreRig(live: live)
@@ -220,6 +225,7 @@ struct CoreTests {
         try #require(rig.document.markedText == "あ")
         #expect(rig.session.reading == "あ")
         try rig.press(.text("い"))
+        #expect(rig.document.mark == 1..<3 && rig.document.selection == 3..<3)
         #expect(rig.document.text == "前あい後", "events=\(rig.log)")
         try rig.press(.enter)
         #expect(rig.document.text == "前あい後")

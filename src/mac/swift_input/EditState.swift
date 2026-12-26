@@ -35,7 +35,7 @@ final class PlannedWrite {
         self.revision = revision
     }
 
-    func intercept(_ mark: Mark, _ literal: String?,
+    func intercept(_ mark: Mark, _ hasLiteral: Bool,
                    _ probe: (Token, Mark) -> SplitTarget) -> Bool {
         guard interruption == nil else {
             interruption = .stop
@@ -51,12 +51,11 @@ final class PlannedWrite {
             return false
         case .unknown: interruption = .stop
         case .selected(let selection):
-            guard let range = mark.range, let literal, !literal.isEmpty else {
+            guard hasLiteral, let typing = SplitTyping(mark, at: selection, then: .stop) else {
                 interruption = .stop
                 return true
             }
-            let held = HeldText(range: range, text: mark.text, knownLength: mark.knownLength)
-            interruption = .type(SplitTyping(held: held, target: selection, input: .literal(literal)))
+            interruption = .preserve(typing)
         }
         return true
     }
@@ -255,8 +254,9 @@ extension EditState {
         stage = .ready(.idle(.unknown))
     }
 
-    func retireDestination() {
-        guard case .ready(.remainder(_, let wait)) = stage else { return }
+    func retireDestination(occupied: Observation?) {
+        guard case .ready(.remainder(_, var wait)) = stage else { return }
+        if let occupied, let mark = wait.mark { wait.mark?.refusal = mark.refusal(after: occupied) }
         stage = .ready(.remainder(nil, wait))
     }
 

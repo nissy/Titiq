@@ -3,43 +3,86 @@
 
 // What an event may wait for, and the settings it needs first (#478).
 extension Executor {
+    private struct MappedPress {
+        let kind: KeyKind
+        let key: Host.Key?
+        let delegated: KeyKind
+    }
+
+    // Check each mapping before testing a late key or queueing it.
+    private func admitted(_ mapped: (kind: KeyKind, key: Host.Key?), _ owner: Owner,
+                          _ physical: KeyKind.Physical?) -> MappedPress? {
+        let delegated = mapped.kind.delegatedKind(physical)
+        guard !core.keepsHeldKey(owner, risk: delegated.markRisk, unmapped: mapped.kind == .unmapped)
+        else { return nil }
+        return MappedPress(kind: mapped.kind, key: mapped.key, delegated: delegated)
+    }
+
     // A key, as the host maps it. Where the settings are unread the converter
     // is asked for them first, and the key is mapped again with what it says:
     // Kana input and the Yen key hold from the first press (#478).
     func press(_ owner: Owner, _ sender: AnyObject, time: UInt64? = nil, literal: String? = nil,
+               physical: KeyKind.Physical? = nil,
                _ map: () -> (kind: KeyKind, key: Host.Key?)) -> Disposition? {
         let outermost = budget == nil
-        var mapped = map()
+        guard var mapped = admitted(map(), owner, physical) else { return .consumed }
         let age = age(of: time), came = host.now()
-        defer {
-            if outermost { answeredAt = host.now() }
-            // The application may have typed this key meanwhile. One that was
-            // late already was looked at below.
-            let limit = WaitPolicy.writeLimit(marked: false)
-            if (age > limit ? 0 : age) + host.now() - came > limit { core.mayHaveTyped() }
-        }
+        defer { recordAnswer(outermost: outermost, age: age, arrived: came) }
         return within(.input(owner, .key(mapped.kind)), age: age) {
-            if readSettings(for: mapped.kind, owner, sender) { mapped = map() }
-            switch typed(mapped.kind, literal, age: age, sender) {
-            case .withoutMark:
-                // Letters not shown yet stay, for the timer.
-                if core.unsent?.hasUnseen == true { return .passThrough }
-                mapped = (.unmapped, nil)
-            // The mark goes on as it was.
-            case .beforeMark(let count):
-                core.changeMark {
-                    $0.drift? += count
-                    $0.noteMoved(by: count)
-                }
-                return .consumed
-            case .unclear: guard core.doubtMark() else { return .consumed }
-            case nil: break
+            if readSettings(for: mapped.kind, owner, sender) {
+                guard let updated = admitted(map(), owner, physical) else { return .consumed }
+                mapped = updated
             }
-            let answer = perform(.input(owner, .key(mapped.kind)), sender, key: mapped.key, time: time,
-                                 literal: literal)
-            if answer == .consumed, client === sender, host.holds(sender) { host.setLayout(client: sender) }
-            return answer
+            if let native = nativeEdit(owner, mapped.kind, physical, age: age) {
+                return perform(.input(owner, .native(native)), sender, key: nil, time: time, literal: nil)
+            }
+            return dispatchKey(mapped, owner, sender, literal, timing: (time, age))
         }
+    }
+
+    private func dispatchKey(_ press: MappedPress, _ owner: Owner, _ sender: AnyObject,
+                             _ literal: String?, timing: (time: UInt64?, age: UInt64)) -> Disposition? {
+        var mapped = press
+        switch typed(mapped.kind, literal, age: timing.age, sender) {
+        case .withoutMark:
+            // Letters not shown yet stay, for the timer.
+            if core.unsent?.hasUnseen == true { return .passThrough }
+            mapped = MappedPress(kind: .unmapped, key: nil, delegated: .unmapped)
+        // The mark goes on as it was.
+        case .beforeMark(let count):
+            core.changeMark {
+                $0.drift? += count
+                $0.noteMoved(by: count)
+            }
+            return .consumed
+        case .unclear: guard core.doubtMark() else { return .consumed }
+        case nil: break
+        }
+        let answer = perform(.input(owner, .key(mapped.kind)), sender, key: mapped.key, time: timing.time,
+                             literal: literal, delegated: mapped.delegated)
+        if answer == .consumed, client === sender, host.holds(sender) { host.setLayout(client: sender) }
+        return answer
+    }
+
+    // While the split's word may still stand, even an overdue letter
+    // belongs only to the application. Never replay it through conversion.
+    private func nativeEdit(_ owner: Owner, _ key: KeyKind, _ physical: KeyKind.Physical?, age: UInt64) -> KeyKind? {
+        guard core.active, core.owner == owner, core.phase.refusedMark != nil else { return nil }
+        switch key {
+        // Conversion may know the key without naming its native effect
+        // (keypad digits, for example). Never interpret a mode or navigation key.
+        case .other, .unmapped, .directCommand: return physical?.kind
+        case .character, .shiftCharacter, .backslash, .space:
+            return age > WaitPolicy.writeLimit(marked: false) ? key : nil
+        case .return, .delete, .tab, .escape, .kana, .eisu, .arrow: return nil
+        }
+    }
+
+    private func recordAnswer(outermost: Bool, age: UInt64, arrived: UInt64) {
+        if outermost { answeredAt = host.now() }
+        // A key late on arrival was already checked by typed.
+        let limit = WaitPolicy.writeLimit(marked: false)
+        if (age > limit ? 0 : age) + host.now() - arrived > limit { core.mayHaveTyped() }
     }
 
     // How long this input method kept the key waiting since it was pressed,
@@ -102,6 +145,17 @@ extension Executor {
 }
 
 extension KeyKind {
+    // Conversion may call a printable keypad digit "other". Keep its
+    // conversion role and carry its native effect only for delegation.
+    fileprivate func delegatedKind(_ physical: Physical?) -> KeyKind {
+        guard let physical else { return self }
+        switch self {
+        case .other, .directCommand: return physical.kind
+        case .unmapped: return physical.emptyRisk == .none ? self : physical.kind
+        default: return self
+        }
+    }
+
     // Typed as text by an application that takes it.
     var isLetter: Bool {
         switch self {

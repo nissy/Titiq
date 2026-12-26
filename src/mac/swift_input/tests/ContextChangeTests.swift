@@ -291,6 +291,23 @@ struct ContextChangeTests: UndoFixture {
 }
 
 extension ContextChangeTests {
+    // #226, 7967. An unanswered caret does not tell us whether the
+    // application moved it. Only a key passed to the application can do so.
+    @Test(arguments: [false, true])
+    func arrowWithUnknownCaretSeparatesOnlyDelegatedInput(live: Bool) throws {
+        for (sent, used) in [(true, true), (true, false), (false, false)] {
+            let rig = try CoreRig(live: live)
+            rig.document.reportedSelection = .unavailable
+            let before = rig.core.revision
+            let reply = scriptedReply(consumed: used, sent: sent, error: sent ? .success : nil)
+            let answer = try rig.drive(.key(rig.owner, .arrow), reply: reply, then: nil)
+            #expect(rig.requests.last?.revision == before)
+            #expect(answer == (used ? .consumed : .passThrough))
+            #expect((rig.core.revision != before) == !used)
+            #expect(rig.writes.isEmpty)
+        }
+    }
+
     // The text is committed once, but after either of these it is no longer
     // known to be right before the caret.
     @Test(arguments: [false, true], [Notice.activation, .shortcut])
@@ -307,5 +324,21 @@ extension ContextChangeTests {
         try rig.notify(.reedit(rig.owner))
         expectUntouched(rig, "日本")
         try expectTypingAtEnd(rig, "日本")
+    }
+}
+
+extension ContextChangeTests {
+    @Test(arguments: [false, true])
+    func aClickKeepsTheTextAndItsStyling(live: Bool) throws {
+        let rig = try CoreRig(live: live)
+        try rig.key(.character, scriptedReply("あ", live: live))
+        let before = try #require(rig.core.phase.mark)
+        rig.clearLog()
+        try rig.notify(.click(rig.owner))
+        let after = try #require(rig.core.phase.mark)
+        #expect(rig.requests.isEmpty && rig.writes.isEmpty)
+        #expect(rig.document.text == "前あ後" && rig.document.mark == 1..<2)
+        #expect(after.text == before.text && after.styling.highlights == before.styling.highlights)
+        #expect(after.styling.unspecifiedSelection == before.styling.unspecifiedSelection)
     }
 }

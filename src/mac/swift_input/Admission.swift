@@ -1,13 +1,26 @@
 // Copyright 2026 Titiq contributors.
 // SPDX-License-Identifier: BSD-3-Clause
 
+extension Core {
+    // A native edit during setMarkedText could erase the part the converter
+    // has already committed. After the call, mapped keys go to the converter
+    // as usual. An unmapped physical edit cannot go there (#226).
+    func keepsHeldKey(_ target: Owner, risk: KeyKind.MarkRisk, unmapped: Bool) -> Bool {
+        guard active, owner == target else { return false }
+        guard writingHeld || (unmapped && (phase.mark?.held ?? 0) > 0)
+        else { return false }
+        return risk.replaces(protected: facts.privacy == .protected || phase.mark?.metProtection == true)
+    }
+}
+
 // How an input is admitted and begins (#362). Only admits judges whether an
 // input may start, by its Admission; refusal says how one turned away is
 // answered. What else an input needs is its own (accept).
 extension Core.Reduction {
-    // Inside an older call nothing new starts: decided here, before any
-    // state changes (#371). The application takes a key.
+    // Check the same rule for events that enter here directly. Inside an
+    // older call nothing new starts, before any state changes (#371).
     func begin(_ input: Input, _ target: Owner, _ now: UInt64, after: FollowingInput? = nil) -> Step {
+        if case .key(let key) = input, keepsKey(key, target) { return .finish(.consumed) }
         if let after {
             guard case .key(.character) = input, !blocked(target), !admission.busy,
                   admits(input, target), !core.hasRemainder, after.take(in: core)
@@ -35,6 +48,14 @@ extension Core.Reduction {
         }
     }
 
+    private func keepsKey(_ key: KeyKind, _ target: Owner) -> Bool {
+        let risk = press?.delegated.markRisk ?? key.markRisk
+        if core.keepsHeldKey(target, risk: risk, unmapped: key == .unmapped) { return true }
+        guard core.active, core.owner == target, core.phase.refusedMark != nil,
+              admission.busy || blocked(target) || admission.preparingField else { return false }
+        return risk.replaces(protected: core.facts.protection == .protected)
+    }
+
     private func admits(_ input: Input, _ target: Owner) -> Bool {
         if core.settingsUnread { return admitsUnread(input, target) }
         let owned = core.active && core.owner == target, free = owned && !admission.busy
@@ -57,9 +78,10 @@ extension Core.Reduction {
         guard core.active, core.owner == target, !admission.preparingField else { return false }
         switch input {
         case .click: return true
+        case .native: return !admission.busy && core.phase.refusedMark != nil
         case .key(.kana), .key(.eisu), .mode: return true
         case .key(.unmapped): return false
-        case .key: return core.phase.mark != nil || core.holdsUnsent
+        case .key: return core.phase.mark != nil || core.phase.refusedMark != nil || core.holdsUnsent
         case .submit: return core.holdsUnsent
         case .modifier, .cursor, .reedit, .toolResult, .registerWord: return false
         }
@@ -68,6 +90,7 @@ extension Core.Reduction {
     private func refusal(_ input: Input) -> Step {
         switch input {
         case .key, .modifier: return .finish(.passThrough)
+        case .native: return .finish(.consumed)
         // The operation under way already opens it: one request, one launch.
         case .registerWord: return admission.busy && core.facts.registering ? .idle : .openEmptyWordRegister
         case .mode, .submit, .reedit, .click, .cursor, .toolResult: return .idle
@@ -85,12 +108,12 @@ extension Core.Reduction {
     }
 
     private func accept(_ input: Input, _ target: Owner, _ now: UInt64) -> Step {
-        if core.settingsUnread, let mode = core.modeAsked(by: input) {
+        if core.settingsUnread || core.phase.refusedMark != nil, let mode = core.modeAsked(by: input) {
             return switchUnasked(to: mode, input, target, now)
         }
         switch input {
-        case .key(let kind): return key(target, kind, now, modifier: false)
-        case .modifier(let kind): return key(target, kind, now, modifier: true)
+        case .native(let kind): return nativeKey(target, kind, now)
+        case .key(let kind), .modifier(let kind): return key(target, kind, now, modifier: !input.isKey)
         case .mode(let value):
             let context = start(target, .mode(core.switched(to: value)), now)
             return core.awaitHost(context) { (.settings, .refreshSettings(context.token, core.capabilities)) }
@@ -101,6 +124,13 @@ extension Core.Reduction {
         case .registerWord: return core.registerWord(start(target, .registerWord, now))
         case .reedit: return core.observe(start(target, .reedit, now))
         }
+    }
+
+    private func nativeKey(_ target: Owner, _ kind: KeyKind, _ now: UInt64) -> Step {
+        guard core.phase.refusedMark != nil else { return .finish(.consumed) }
+        core.cancelTap()
+        let trigger = Trigger.key(kind == .escape ? .escape : .unmapped)
+        return core.observe(start(target, trigger, now, native: kind))
     }
 
     // Held inside an older call, a commit still expires the undo (#371).

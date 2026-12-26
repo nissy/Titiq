@@ -179,19 +179,31 @@ extension ReceiverTests {
     // the field is looked at or just before the write (#257).
     @Test(arguments: [false, true], [false, true])
     func toolResultIsWrittenAcrossAProtectionChange(live: Bool, duringObservation: Bool) throws {
-        for starts in [true, false] {
+        for (starts, click) in [(true, false), (false, false), (true, true)] {
+            if click && !duringObservation { continue }
             let rig = try CoreRig(live: live)
             let doc = rig.document
             doc.secure = !starts
             try rig.key(.character, scriptedReply("かり", live: live))
+            if click { try rig.notify(.click(rig.owner)) }
             rig.clearLog()
-            if duringObservation {
-                doc.onMarkRead = { [unowned doc] in doc.secure = starts; doc.onMarkRead = nil }
-            } else {
-                rig.beforeWrite = { _ in doc.secure = starts }
+            var atFlip: (Int, Int)?
+            let flip = { [unowned doc] in
+                doc.onMarkRead = nil
+                atFlip = (doc.textReads, doc.selectedRangeReads)
+                doc.secure = starts
             }
-            try rig.notify(.toolResult(rig.owner, scriptedReply(commit: "新", consumed: nil, undoID: 7)))
+            if duringObservation { doc.onMarkRead = flip } else { rig.beforeWrite = { _ in flip() } }
+            let result = scriptedReply(commit: "新", consumed: nil, undoID: 7, cursorOffset: starts ? -1 : nil)
+            try rig.notify(.toolResult(rig.owner, result))
             doc.onMarkRead = nil
+            let counts = try #require(atFlip)
+            if starts { #expect(doc.textReads == counts.0 && doc.selectedRangeReads == counts.1) }
+            if click {
+                #expect(doc.text == "前かり後" && doc.mark == 1..<3 && rig.writes.isEmpty)
+                #expect(rig.core.phase.undoTarget == nil)
+                continue
+            }
             #expect(doc.text == "前新後" && doc.mark == nil, "\(starts)")
             #expect(rig.core.phase.undoTarget == nil, "\(starts)")
             // For the reading of the mark it replaced (#402).

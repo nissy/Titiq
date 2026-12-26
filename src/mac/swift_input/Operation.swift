@@ -3,6 +3,39 @@
 
 import TitiqSplitMark
 
+struct Event: Sendable {
+    // Who an event comes from (#362): a field gaining or losing focus, the
+    // user's input in a field, something addressed to one operation, or the
+    // answer to a call an operation made.
+    enum Kind: Sendable {
+        case focus(Owner, Focus)
+        case input(Owner, Input)
+        case addressed(Token, Addressed)
+        case completed(Token, Outcome)
+    }
+
+    // Facts about the original keyDown. Keep neither the characters
+    // nor the NSEvent across an application call.
+    struct Press: Sendable {
+        let hasLiteral: Bool
+        let delegated: KeyKind
+    }
+
+    let uptimeNanoseconds: UInt64
+    let kind: Kind
+    let press: Press?
+
+    init(uptimeNanoseconds: UInt64, kind: Kind, hasLiteral: Bool = false, delegated: KeyKind? = nil) {
+        self.uptimeNanoseconds = uptimeNanoseconds
+        self.kind = kind
+        if case .input(_, .key(let key)) = kind {
+            press = Press(hasLiteral: hasLiteral, delegated: delegated ?? key)
+        } else {
+            press = nil
+        }
+    }
+}
+
 // What one operation carries from its start to its end: what began it, what
 // comes next, and the evidence it gathers on the way. Core owns the state.
 enum Trigger {
@@ -39,13 +72,18 @@ final class InputContext {
     var revision: UInt32
     var disposition: Disposition?
     var following: FollowingInput?
+    let native: KeyKind?
+    let press: Event.Press?
     var key: KeyKind? {
         if case .key(let key) = trigger { return key }
         if case .modifier(let key) = trigger { return key }
         return nil
     }
 
-    init(token: Token, trigger: Trigger, time: UInt64, revision: UInt32, afterTyping: DeferredModeKey? = nil) {
+    init(token: Token, trigger: Trigger, time: UInt64, revision: UInt32, afterTyping: DeferredModeKey? = nil,
+         native: KeyKind? = nil, press: Event.Press? = nil) {
+        self.native = native
+        self.press = press
         self.afterTyping = afterTyping
         self.token = token
         self.trigger = trigger
