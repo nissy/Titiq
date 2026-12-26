@@ -383,16 +383,17 @@ extension SplitCommitTests {
             }
         }
         try splitDuringNativeInput(rig, live: live)
-        let suffix = ignores ? "後" : ""
-        try #require(doc.text == "前この箸a" + suffix && doc.mark == nil && doc.selection == 5..<5)
+        try #require(doc.text == "前この箸後" && doc.mark == nil && doc.selection == 4..<4)
+        #expect(!rig.log.contains(.delegate))
+        doc.selection = 5..<5
         try rig.press(.text("い"))
         try rig.press(.enter)
-        try #require(doc.text == "前この箸aい" + suffix && doc.mark == nil)
+        try #require(doc.text == "前この箸後い" && doc.mark == nil)
         rig.clearLog()
         try rig.undoLastCommit()
         #expect(rig.log.contains(.prepareUndo(1)))
         #expect(rig.log.contains(.undo(1)) == !ignores)
-        #expect(doc.text == "前この箸aい" + suffix)
+        #expect(doc.text == "前この箸後い")
         #expect(doc.mark == (ignores ? nil : 5..<6))
         #expect(doc.selection == 6..<6)
     }

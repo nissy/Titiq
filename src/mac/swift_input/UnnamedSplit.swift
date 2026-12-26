@@ -5,7 +5,7 @@ import TitiqBridge
 import TitiqSplitMark
 
 // A key that commits one word and begins the next, in a field whose reported
-// places cannot be relied on (Core.splitsUnnamed): neither part names one.
+// places cannot be relied on (Core.splitDecision): neither part names one.
 extension HostAdapter {
     // The first part of an unnamed split goes over the mark only while it is
     // reported as the key found it: one that moved since is another (#264).

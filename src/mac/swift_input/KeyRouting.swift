@@ -217,83 +217,66 @@ extension Core {
         if reply.leavesMark { return schedule(frame) }
         let action = ReplyWrites(reply, replacing: phase.mark != nil && facts.typingTarget == nil)
         takeMode(of: reply)
-        if let mark = heldMark, let step = applyHeld(action, mark, reply, frame) { return step }
         switch action {
         case .unresolved:
             if let mark = phase.mark { recover(mark) }
             return discardSession(frame)
-        case .none: return present(frame)
-        case .single(let writeAction):
-            return write(writeAction, frame, then: .present)
-        case .split(let first, let rest, let selection):
-            // The remainder has no proven place once protection changed, so
-            // nothing is split: commit all of it and reset the rest still held
-            // by the session (#257). The reply's caret and Undo describe the
-            // first part only, so the whole commit carries neither.
-            guard facts.splitPath != .blocked else {
-                facts.reply = nil
-                return write(.commit(first + rest), frame, then: .reset)
-            }
-            // Before the first mark only the original caret is proven.
-            // Keep the entire reply in the one write bound to that caret.
-            if facts.initialCaret != nil {
-                return hold(first, rest, selection, after: "", frame)
-            }
-            if case .editing(let mark) = phase,
-               needsHeldPrefix(mark, reply: reply) {
-                return hold(first, rest, selection, after: "", frame)
-            }
-            return beginSplit(first, rest, selection, reply, frame)
-        }
-    }
-
-    // An immediate continuation cannot recover the clause if the caret
-    // moves after the first write (#214, #348). Keep the edit together.
-    // A zero length can also prevent proof of the prefix (#211).
-    private func needsHeldPrefix(_ mark: Mark, reply: Reply) -> Bool {
-        if reply.replayKeyAfterCommit == true { return holdsReplay(mark) }
-        if TitiqSplitUsesImmediate(facts.splitPath) { return true }
-        guard let range = mark.range else { return true }
-        return (facts.documentLength ?? -1) < range.end
-    }
-
-    // The key's own new mark stays in one with the committed part where only
-    // the caret is known, or where the field would place the rest after a
-    // first part whose own place is not known (#435).
-    private func holdsReplay(_ mark: Mark) -> Bool {
-        !splitsUnnamed && (facts.splitPath == .caret || (mark.range == nil && facts.splitPath == .located))
-    }
-
-    // The field answers the document length 0 under the mark: whatever place
-    // it reports, a key that commits this word and begins the next one writes
-    // both without naming any (#435, #477). A clause committed inside the
-    // same word (Ctrl+N) stays in one mark instead (needsHeldPrefix).
-    var splitsUnnamed: Bool {
-        phase.isEditing && facts.splitPath == .located && facts.documentLength == 0 && facts.report != nil
-    }
-
-    // A reply that continues an edit with a held prefix (#211). Nil when it
-    // cannot be placed, to recover as any other reply.
-    private func applyHeld(_ action: ReplyWrites, _ mark: Mark, _ reply: Reply,
-                           _ frame: InputContext) -> Step? {
-        switch action {
+        case .none:
+            guard let mark = heldMark else { return present(frame) }
+            return write(.commit(mark.heldText), frame, then: .present, held: mark.held)
         case .single(let single):
             let (next, held) = holding(single)
             return write(next, frame, then: .present, held: held)
         case .split(let first, let rest, let selection):
-            // A blocked split commits everything at once, as without
-            // a held prefix (#257).
-            guard facts.splitPath != .blocked else {
-                facts.reply = nil
-                return write(.commit(mark.heldText + first + rest), frame, then: .reset, held: mark.held)
+            return applySplit(first, rest, selection, reply, frame)
+        }
+    }
+
+    private enum SplitDecision {
+        case commitAll, hold
+        case split(TitiqSplitPath, edit: EditID?, unnamed: ObservedRange? = nil)
+    }
+
+    // A replay begins a new word. A clause within the same word (Ctrl+N)
+    // needs a recoverable prefix before we can let it go (#211, #348).
+    private func splitDecision(replay: Bool, holding: Bool) -> SplitDecision {
+        let path = facts.splitPath
+        guard path != .blocked else { return .commitAll }
+        if !holding && facts.initialCaret != nil { return .hold }
+        if replay {
+            if case .editing(let mark) = phase {
+                // A field answering length zero cannot locate either part (#435, #477).
+                if path == .located, facts.documentLength == 0, let report = facts.report {
+                    return .split(.implicit, edit: nil, unnamed: report)
+                }
+                if path == .caret || (path == .located && mark.range == nil) { return .hold }
             }
-            if reply.replayKeyAfterCommit == true && !holdsReplay(mark) {
-                return beginSplit(mark.heldText + first, rest, selection, reply, frame, held: mark.held)
-            }
-            return hold(first, rest, selection, after: mark.heldText, frame)
-        case .none:
-            return write(.commit(mark.heldText), frame, then: .present, held: mark.held)
-        case .unresolved: return nil
+            return .split(path, edit: nil)
+        }
+        if case .editing(let mark) = phase {
+            guard !holding, !TitiqSplitUsesImmediate(path), let range = mark.range,
+                  let length = facts.documentLength, length >= range.end else { return .hold }
+        }
+        return .split(path, edit: phase.mark?.version.edit)
+    }
+
+    private func applySplit(_ first: String, _ rest: String, _ selection: MarkedRange,
+                            _ reply: Reply, _ frame: InputContext) -> Step {
+        let mark = heldMark
+        let shown = mark?.heldText ?? ""
+        switch splitDecision(replay: reply.replayKeyAfterCommit == true, holding: mark != nil) {
+        case .commitAll:
+            // After a protection change the caret and Undo describe only
+            // the prefix. Neither applies to the entire commit (#257).
+            facts.reply = nil
+            return write(.commit(shown + first + rest), frame, then: .reset, held: mark?.held ?? 0)
+        case .hold:
+            return hold(first, rest, selection, after: shown, frame)
+        case .split(let path, let edit, let unnamed):
+            facts.reply = reply
+            let destination = WritePlan.Continuation(edit: edit ?? EditID(number()), path: path, unnamed: unnamed)
+            let suffix = WritePlan.Suffix(text: rest, selection: selection, destination: destination)
+            return write(.commit(shown + first), frame, then: .present, suffix: suffix, held: mark?.held ?? 0)
         }
     }
 

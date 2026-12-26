@@ -198,9 +198,50 @@ extension SeparateSelectionTests {
                 try #require(!driver.log.contains(.key))
                 driver.document.selection = selected
             }
+            #expect(try rig.key(.character, character: "i") == .consumed)
+            #expect(!rig.log.contains(.delegate) && !rig.log.contains(.key))
+            #expect(rig.document.text == "前きょう後" && rig.document.mark == nil)
+            #expect(rig.document.selection == selected && rig.writes.count == 1)
             try typeAndCommit(rig, live: live, selected: selected)
             #expect(rig.log.filter { $0 == .commit }.count == 2)
         }
+    }
+
+    // Option+A arrives as a character without literal text. Neither that
+    // nor an empty literal asks to stop after ending the old word.
+    @Test(arguments: [false, true])
+    func aCharacterWithoutLiteralContinuesAfterReturning(live: Bool) throws {
+        for literal in [nil, ""] {
+            let rig = try returningToOldMark(live: live, ignores: true, selection: 4..<5)
+            rig.afterWrite = { $0.document.selection = 4..<5 }
+            let answer = try rig.drive(.key(rig.owner, .character), reply: scriptedReply("å", live: live),
+                                       then: nil, literal: literal)
+            #expect(answer == .consumed)
+            #expect(rig.log.filter { $0 == .key }.count == 1)
+            #expect(rig.document.text == "前きょうå" && rig.document.mark == 4..<5)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func returningToASeparateSelectionStopsOnlyOnce(live: Bool) throws {
+        let rig = try returningToOldMark(live: live, ignores: true, selection: 4..<5)
+        rig.document.reportedSelection = .unavailable
+        try checkBlockedCharacter(rig)
+        try #require(rig.core.phase.stopped)
+        rig.document.reportedSelection = nil
+        rig.afterWrite = { $0.document.selection = 4..<5 }
+        try typeAndCommit(rig, live: live, selected: 4..<5)
+    }
+
+    @Test(arguments: [false, true])
+    func anUnconfirmedEndDoesNotReleaseTheOldMark(live: Bool) throws {
+        let rig = try returningToOldMark(live: live, ignores: true, selection: 4..<5)
+        rig.nextWriteApplies = false
+        rig.nextWriteUnconfirmed = true
+        #expect(try rig.key(.shiftCharacter, character: "I") == .consumed)
+        #expect(!rig.log.contains(.delegate) && !rig.log.contains(.key))
+        #expect(rig.writes.count == 1 && rig.core.phase.mark?.text == "きょう")
+        #expect(rig.document.text == "前きょう後" && rig.document.mark == 1..<4)
     }
 
     private func typeAndCommit(_ rig: CoreRig, live: Bool, selected: Range<Int>) throws {
@@ -225,7 +266,9 @@ extension SeparateSelectionTests {
             try #require(driver.log.last == .key)
             driver.document.mark = 4..<5
         }
-        let answer = try rig.key(.character, scriptedReply("い", live: live), character: "i")
+        // Option+A has no literal. It still reaches conversion after recovery.
+        let answer = try rig.drive(.key(rig.owner, .character), reply: scriptedReply("å", live: live), then: nil)
+        #expect(rig.log.filter { $0 == .key }.count == 1)
         #expect(answer == .consumed)
         #expect(rig.log.filter { $0 == .commit }.count == 1)
         #expect(!rig.log.contains(.mark) && !rig.log.contains(.delegate))

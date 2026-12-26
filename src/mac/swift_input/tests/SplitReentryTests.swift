@@ -117,7 +117,7 @@ struct SplitReentryTests: SplitFixture {
             let answer = try rig.key(.character)
             #expect(answer == .consumed)
         }
-        #expect(rig.document.text == "前この箸b")
+        #expect(rig.document.text == "前この箸後")
         #expect(rig.document.mark == nil)
         #expect(!rig.log.contains(.delegate))
         #expect(rig.log.filter { $0 == .key }.count == 1)
@@ -125,7 +125,7 @@ struct SplitReentryTests: SplitFixture {
         try rig.press(.text("う"), character: "u")
         #expect(rig.document.markedText == "う")
         try rig.press(.enter)
-        #expect(rig.document.text == "前この箸bう")
+        #expect(rig.document.text == "前この箸う後")
         #expect(rig.document.mark == nil)
         #expect(rig.session.commits == 2)
     }
