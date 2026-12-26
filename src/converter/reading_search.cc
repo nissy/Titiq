@@ -48,16 +48,6 @@ constexpr int Penalty(const Edit edit) {
 
 bool IsEditable(const char c) { return c == '-' || (c >= 'a' && c <= 'z'); }
 
-// As a conversion reads the keys: an n at the end is ん.
-std::string ReadingOf(const absl::string_view keys) {
-  std::string reading = japanese::RomanjiToHiragana(keys);
-  if (reading.ends_with('n')) {
-    reading.pop_back();
-    reading.append("ん");
-  }
-  return reading;
-}
-
 bool HasLetter(const absl::string_view text) {
   return text.find_first_of(kLetters) != text.npos;
 }
@@ -152,7 +142,7 @@ std::vector<ReadingEdit> EditReadings(
     const std::vector<std::string>& segment_keys) {
   if (raw.size() < kMinKeys || raw.size() > kMaxKeys || segment_keys.empty() ||
       !std::all_of(raw.begin(), raw.end(), IsEditable) ||
-      ReadingOf(raw) != key) {
+      japanese::RomanjiToHiragana(raw) != key) {
     return {};
   }
   struct Found {
@@ -165,7 +155,7 @@ std::vector<ReadingEdit> EditReadings(
   // Of a reading made in two ways, the cheaper edit counts.
   absl::flat_hash_map<std::string, Edit> best;
   const auto add = [&](const std::string& edited, const Edit edit) {
-    std::string reading = ReadingOf(edited);
+    std::string reading = japanese::RomanjiToHiragana(edited);
     if (reading.empty() || reading == key || HasLetter(reading)) return;
     const auto [it, inserted] = best.try_emplace(std::move(reading), edit);
     if (!inserted) it->second = std::min(it->second, edit);
@@ -210,24 +200,16 @@ std::vector<ReadingEdit> EditReadings(
     result.push_back({std::move(found.reading), Penalty(found.edit), segment,
                       found.last_segment});
   };
-  std::vector<size_t> others;
-  for (size_t i = 0; i < segment_keys.size(); ++i) {
-    if (HasLetter(segment_keys[i]) ||
-        (i > 0 && HasLetter(segment_keys[i - 1])) ||
-        (i + 1 < segment_keys.size() && HasLetter(segment_keys[i + 1]))) {
-      for (size_t j = 0; j < by_segment[i].size(); ++j) take(i, j);
-    } else {
-      others.push_back(i);
-    }
-  }
-  std::stable_sort(others.begin(), others.end(),
+  std::vector<size_t> order;
+  for (size_t i = 0; i < segment_keys.size(); ++i) order.push_back(i);
+  std::stable_sort(order.begin(), order.end(),
                    [&](const size_t a, const size_t b) {
                      return segment_keys[a].size() < segment_keys[b].size();
                    });
   bool left = true;
   for (size_t round = 0; left; ++round) {
     left = false;
-    for (const size_t segment : others) {
+    for (const size_t segment : order) {
       if (round >= by_segment[segment].size()) continue;
       take(segment, round);
       left = true;

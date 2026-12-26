@@ -1041,6 +1041,7 @@ mozc_cc_library(
     ],
     deps = [
         ":converter_interface",
+        ":reading_search",
         ":segments",
         "//request:conversion_request",
         "//testing:gunit",

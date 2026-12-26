@@ -36,10 +36,9 @@ struct ReadingEdit {
 };
 
 // The readings one edit of `raw` away from `key`, the reading of `raw`, that
-// leave no unfinished romaji, each once. First those at or next to a letter
-// left in `segment_keys` (the readings of the segments shown), then one of
-// each other segment in turn, the shortest segment first. Empty when `raw`
-// was not typed with the default romaji table.
+// leave no unfinished romaji, each once: one of each segment in turn, the
+// shortest segment first (`segment_keys` are the readings of the segments
+// shown). Empty when `raw` was not typed with the default romaji table.
 std::vector<ReadingEdit> EditReadings(
     absl::string_view raw, absl::string_view key,
     const std::vector<std::string>& segment_keys);

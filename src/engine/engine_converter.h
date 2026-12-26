@@ -139,7 +139,8 @@ class EngineConverter : public EngineConverterInterface {
   }
   std::vector<RetrySegment> GetRetrySegments() const override;
   std::unique_ptr<converter::ReadingSearch> SearchReadings(
-      const composer::Composer& composer) const override;
+      const composer::Composer& composer,
+      const commands::Context& context) const override;
   bool ConvertKeepingEdits(const composer::Composer& composer,
                            const commands::Context& context,
                            const ConversionPreferences& preferences,

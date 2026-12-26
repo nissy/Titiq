@@ -332,7 +332,8 @@ class EngineConverterInterface {
   // The readings the keys may have been meant for, instead of the one of the
   // conversion on screen. Null without a conversion.
   virtual std::unique_ptr<converter::ReadingSearch> SearchReadings(
-      const composer::Composer& composer) const {
+      const composer::Composer& composer,
+      const commands::Context& context) const {
     return nullptr;
   }
 

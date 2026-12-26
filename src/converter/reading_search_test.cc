@@ -55,7 +55,7 @@ TEST(EditReadingsTest, AnNAtTheEndIsAKana) {
               Contains("じかん"));
 }
 
-TEST(EditReadingsTest, LettersLeftComeFirst) {
+TEST(EditReadingsTest, LeavesNoLetter) {
   const auto edits = EditReadings("kyouhaysekida", "きょうはyせきだ",
                                   {"きょうは", "yせき", "だ"});
   ASSERT_FALSE(edits.empty());
@@ -159,6 +159,14 @@ TEST_F(ReadingSearchTest, ReplacesTheFewestSegments) {
     }
   }
   EXPECT_TRUE(found);
+  // What is before it stays out of it.
+  const auto later = Search("syukudaiwowasrueta");
+  const auto it = std::find_if(later.begin(), later.end(), [](const auto& a) {
+    return a.reading == "しゅくだいをわすれた";
+  });
+  ASSERT_NE(it, later.end());
+  EXPECT_EQ(it->corrected_reading, "わすれた");
+  EXPECT_EQ(it->segment, 1);
 }
 
 TEST_F(ReadingSearchTest, NothingToSearch) {

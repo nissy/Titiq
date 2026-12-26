@@ -7596,6 +7596,49 @@ TEST_F(EngineConverterTest, ConvertKeepingEditsKeepsTheLengthUnderARetry) {
 
 // A word that lacks the end of the one shown, with a particle or without. One
 // written with fewer kana inside is another spelling.
+TEST_F(EngineConverterTest, SearchesReadingsOnlyOfTheDefaultRomaji) {
+  commands::Context context;
+  context.set_is_private_input(true);
+  const auto asked = [&](const config::Config& config,
+                         transliteration::TransliterationType mode) {
+    auto mock_converter = std::make_shared<MockConverter>();
+    auto shared = std::make_shared<config::Config>(config);
+    EngineConverter converter(mock_converter, request_, shared);
+    composer_->Reset();
+    composer_->InsertCharacterPreedit("あ");
+    Segments segments;
+    AddSegmentWithSingleCandidate(&segments, "あ", "亜");
+    EXPECT_CALL(*mock_converter, StartConversion(_, _))
+        .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+    int calls = 0;
+    ON_CALL(*mock_converter, SearchReadings(_, _))
+        .WillByDefault([&](const ConversionRequest& request, const Segments&) {
+          EXPECT_TRUE(request.context().is_private_input());
+          EXPECT_TRUE(request.options().without_side_effects);
+          ++calls;
+          return nullptr;
+        });
+    converter.SearchReadings(*composer_, context);  // Nothing is converted.
+    EXPECT_EQ(calls, 0);
+    EXPECT_TRUE(converter.Convert(*composer_, commands::Context()));
+    composer_->SetInputMode(mode);
+    converter.SearchReadings(*composer_, context);
+    return calls == 1;
+  };
+  config::Config config = *config_;
+  EXPECT_TRUE(asked(config, transliteration::HIRAGANA));
+  EXPECT_FALSE(asked(config, transliteration::HALF_ASCII));
+  EXPECT_FALSE(asked(config, transliteration::FULL_KATAKANA));
+  config.set_custom_roman_table("a\tい\n");
+  EXPECT_FALSE(asked(config, transliteration::HIRAGANA));
+  config = *config_;
+  config.set_roman_table_preset_id("azik");
+  EXPECT_FALSE(asked(config, transliteration::HIRAGANA));
+  config = *config_;
+  config.set_preedit_method(config::Config::KANA);
+  EXPECT_FALSE(asked(config, transliteration::HIRAGANA));
+}
+
 TEST_F(EngineConverterTest, RetrySegmentsLeaveOutAWordCutShort) {
   for (const std::string& particle : {std::string(), std::string("が")}) {
     auto mock_converter = std::make_shared<MockConverter>();

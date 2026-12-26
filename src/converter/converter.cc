@@ -381,12 +381,6 @@ void Converter::RememberCorrectionSuggestion(const ConversionRequest& request,
 
 std::unique_ptr<converter::ReadingSearch> Converter::SearchReadings(
     const ConversionRequest& request, const Segments& shown) const {
-  // The keys have no meaning known here in another mode or table.
-  if (request.composer().GetInputMode() != transliteration::HIRAGANA ||
-      !request.config().custom_roman_table().empty() ||
-      !request.config().roman_table_preset_id().empty()) {
-    return nullptr;
-  }
   return std::make_unique<converter::ReadingSearch>(
       request.composer().GetRawString(), shown, request.options(),
       *immutable_converter_, modules_->GetConnector());

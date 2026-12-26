@@ -2836,11 +2836,19 @@ std::vector<RetrySegment> EngineConverter::GetRetrySegments() const {
 }
 
 std::unique_ptr<converter::ReadingSearch> EngineConverter::SearchReadings(
-    const composer::Composer& composer) const {
-  if (!CheckState(CONVERSION)) return nullptr;
+    const composer::Composer& composer,
+    const commands::Context& context) const {
+  // The keys have no meaning known here in another mode or table. Asked of
+  // this config: the one of a request may come without the table.
+  if (!CheckState(CONVERSION) ||
+      composer.GetInputMode() != transliteration::HIRAGANA ||
+      config_->preedit_method() != config::Config::ROMAN ||
+      !config_->custom_roman_table().empty() ||
+      !config_->roman_table_preset_id().empty()) {
+    return nullptr;
+  }
   return converter_->SearchReadings(
-      MakeConversionRequest(composer, commands::Context(),
-                            conversion_preferences_,
+      MakeConversionRequest(composer, context, conversion_preferences_,
                             /*without_side_effects=*/true),
       segments_);
 }
