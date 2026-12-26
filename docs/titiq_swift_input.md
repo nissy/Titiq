@@ -82,7 +82,7 @@ SPDX-License-Identifier: BSD-3-Clause
 
 ### 表の読み方
 
-- **Ctrl+T（やり直し変換）**は変換側に渡す通常のキーで、入力層に専用の処理はない。 119通りの表には含めず、同じ状態の名前で[入力表](titiq_input.md#another-text-of-the-same-reading)に載せる。 DIRECT・A はアプリ、B・C・R_READY は Space と同じ、D・E・RC・R は一覧を開かず別の案、F と英数で入力中（B〜E）は何もしない。再変換（R・R_READY・RC）は英数でも働く。
+- **Ctrl+T（やり直し変換）**は変換側に渡す通常のキーで、入力層に専用の処理はない。 119通りの表には含めず、同じ状態の名前で[入力表](titiq_input.md#another-text-of-the-same-reading)に載せる。 DIRECT・A はアプリ、B・C・R_READY は Space と同じ、D・E・RC・R は一覧を開かず別の案（D・E では打ち間違いと助詞を直した案も）、F と英数で入力中（B〜E）は何もしない。再変換（R・R_READY・RC）は英数でも働く。
 - **アプリ**は最終的に元のイベントをアプリが1回処理する期待値。Swift がキー名で先回りして渡す指示ではない。
   A の Delete は通常の本文削除。Mozc の `Revert` による学習の扱いとアプリの削除を混同しない。
   **空白**は設定した幅の空白を1個入れる。

@@ -173,7 +173,8 @@ LiveEditor checks the marked text and final document in
 ### Another text of the same reading
 
 Ctrl+T (`RetryConversion`) replaces a word of the text shown with another of
-the same reading, without a list
+the same reading, or with what was meant by a mistyped key or a wrong particle,
+without a list
 ([#541](https://github.com/nissy/Titiq/issues/541)). It is bound in the macOS,
 Kotoeri and ATOK keymaps. In MS-IME, Ctrl+T stays half-width alphanumeric.
 Rows marked Keep and the Keep statements below were decided for #541. Rows
@@ -223,14 +224,49 @@ marked Proposed are details that wait for the same confirmation.
   not its word. A word the key itself put there is replaced again. Proposed · A
   word chosen by going back to the first row counts as chosen
   (`LeavesTheUsersWords`).
-- **Texts never shown.** Keep · Another particle or reading, the same word in
+- **Texts never shown.** Keep · In a reconversion, another particle or reading
+  (`AReconversionChangesNoParticleOrReading`). Everywhere, the same word in
   another width or kind of kana, and symbols, letters or digits. Proposed ·
   Another case of the same letters, anything in place of letters, a mark or a
   number typed as such (the reading has no kana or kanji),
   candidates that run a command or are not learned (dates, times,
   calculations), and another style of the same number: 1,000円 or 0x3e8円 for
-  千円 (`MarksAndNumbersStay`, `NeverShowsACommand`,
-  `NeverChangesAParticleOrTheReading`).
+  千円 (`MarksAndNumbersStay`, `NeverShowsACommand`).
+- **Another reading.** Keep · In D and E, a text can also be of the reading one
+  key away from the one typed (しりょう for しちょう, なくした for なくしtw), or
+  have another particle (雨が for 雨は) (decided 2026-12-26). The keys stay as
+  typed. The ruby shows the reading meant and marks it; the もしかして row is not
+  used (`ShowsTheReadingMeant`). Letters left at the end are taken as a finished
+  syllable while the correction is shown: なくしtw, corrected and followed by a,
+  is なくしたあ (`LettersAtTheEndAreReadWithTheWord`). Proposed · In the candidate
+  list a mistyped word has the arrow and note of an automatic correction, a
+  particle has none. Not looked for: readings with two mistyped keys, with a
+  consonant left out, or of fewer than 4 or more than 48 keys. Words the user
+  chose or registered, capitals, digits and words typed as letters stay.
+- **Place of another reading.** Keep · Zenz scores the texts without their
+  reading. A correction of letters left in the reading comes first when it is
+  10 better than the best text of the reading typed and 3 better than the
+  letters as typed (macを for まcを); the text before an automatic correction
+  still comes before it. Otherwise what is 3 better comes after the
+  best text, and one that is 1 better after the second. At most two
+  corrections, two particles, and three in all. For a word alone, at most two
+  come after the best one, down to 1 worse; a key left out or one too many
+  costs 1 there. Proposed · Corrections of kana alone and particles do not come
+  first: with examples not used to set the limits, too few were right
+  (`RetryReadingsTest`, `kReadingsFirst`).
+- **The wait for another reading.** Keep · 0.25 seconds at most from the press
+  (decided 2026-12-26). Later, no text of another reading is shown in that
+  round, and the others stay (`ALateReadingIsNotShown`). Late twice running, it
+  is not asked for 30 seconds. Without the scores, one correction of kana that
+  the dictionary finds far likelier comes after the second text
+  (`ReadingsWithoutZenz`). In a protected field there is none
+  (`AProtectedTextKeepsItsReading`).
+- **Learning of another reading.** Keep · Nothing is learned of a correction or
+  a particle the key chose (decided 2026-12-26): neither the next conversion
+  nor the next automatic correction changes, for the keys mistyped or typed
+  right (`NoReadingIsLearned`). The other words of the text are learned as ever
+  (`WordsBesideAReadingAreLearned`). Ctrl+Delete on its row keeps it from being
+  shown again (`AReadingTurnedDown`).
 - **A mark, digits or letters for a reading in kana.** Proposed · They are
   replaced as any word: 1 for いち by 位置 or 市, ○ for まる by 丸, Suica for
   すいか by 西瓜, with a particle or without
@@ -262,7 +298,8 @@ marked Proposed are details that wait for the same confirmation.
   word is a text with one segment in kana or kanji, marks not counted
   (`ScoresOrderTheTexts`, `RetryConversionTest.BrokenTextsAreLeftOut`,
   `EachPlaceHasItsOwnBest`, `NothingIsLeftOutOfOneWord`).
-- **When Zenz is asked.** Keep · A press waits 0.15 seconds at most, the check
+- **When Zenz is asked.** Keep · For the texts of the reading typed a press
+  waits 0.15 seconds at most, the check
   of the live text it waits for included; past that it is the dictionary's
   order (decided 2026-12-26). From R, 0.08 for the check on Space come before
   it (`TheCheckAndTheScoresShareTheLimit`). A check cut short there is not
@@ -332,6 +369,8 @@ Broken texts still come: with one wrong word on screen, about a third of them
 were left out in the measurements (142 of 434). A word committed by mistake that
 learning has put first is the user's own from then on, and no limit leaves it
 out. Where 枯葉 is shown, 彼は can come, as 今日は for 教派.
+A correction can read well and not be what was meant: 打たれた for つあれた,
+船を多く for 船を漕ぐ. It can have the reading meant in other letters.
 When the scorer is late the same text can bring another order, also after the
 converter restarts.
 In E, Space's check reads a mistyped word as typed, but the scores are of the
