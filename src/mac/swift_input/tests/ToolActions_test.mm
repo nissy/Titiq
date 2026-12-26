@@ -233,7 +233,7 @@ TEST(SwiftToolActions, MenuOutletsAndActions) {
   EXPECT_TRUE([controller instancesRespondToSelector:@selector(aboutDialogClicked:)]);
 }
 
-// mozc_imk_input_controller_test.mm: OpenLink and WordRegisterScopesTheSelectionToOneLaunch.
+// From the tests of the old controller: OpenLink and WordRegisterScopesTheSelectionToOneLaunch.
 TEST(SwiftToolActions, LaunchesUseTheCorrectAppAndOnlyTheCurrentSelection) {
   mozc::FakeMacLauncher launcher;
   NSString *address = @"https://example.invalid/";

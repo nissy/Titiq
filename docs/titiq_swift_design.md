@@ -26,7 +26,7 @@ SPDX-License-Identifier: BSD-3-Clause
 - **経緯**　第4回の再構築（Swift 刷新の2回目）では、[統合版 `1c4a350f6`](https://github.com/nissy/Titiq/tree/1c4a350f674c69c24507f8bfa02efb18592bdbdf)から分岐した `codex/swift-input-v2` で基本入力を書き直した。
   [試作 `368810600`](https://github.com/nissy/Titiq/tree/368810600223eadb7c37a27c0c71702b3cc9f6cc/src/mac) は比較用。以下の「第○回レビュー」はこの書き直し中のレビューを数える。
 - **移植の比較基準**　本書の「統合版」は、版の指定がない限り `1c4a350f6` の[旧受け口](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller.mm)と[回帰試験166本](https://github.com/nissy/Titiq/blob/1c4a350f6/src/mac/mozc_imk_input_controller_test.mm)を指す。操作順と当時の確認値はここからたどる。
-- **比較後に変わった条件**　対象の操作について後から合意した修正を優先し、[現在の旧受け口](../src/mac/mozc_imk_input_controller.mm)と [Swift 版](../src/mac/swift_input)の両方で確認する。
+- **比較後に変わった条件**　対象の操作について後から合意した修正を優先し、[Swift 版](../src/mac/swift_input)で確認する。撤去した旧受け口の最後の版は [`1750b5873`](https://github.com/nissy/Titiq/blob/1750b5873/src/mac/mozc_imk_input_controller.mm)。
   例えば [#211](https://github.com/nissy/Titiq/issues/211) で[部分確定と追加入力の条件](titiq_input.md#inserting-the-rest-of-a-combined-commit-on-mac)が変わった。旧版の「下線長ゼロが必須」に戻すと TextEdit で後半が消える。
   クリック後に変更された「東京」を守る [Swift の試験と統合版の返却差](titiq_swift_input.md#復旧中の次の一打)は、引き続き次打まで要再確認。
 - **判断が分かれたとき**　要約と動作が違えば、同じ版・条件の試験と実装、合意の履歴に戻る。記載の省略を変更許可としない。根拠が矛盾する場合や、ユーザー決定・[確定仕様](titiq_input.md)・[設計原則](titiq_design_principles.md)に反する場合は、[文書の運用](titiq_quality.md#ドキュメントの運用)に従って該当する期待値だけを要再確認とする。
@@ -1131,7 +1131,7 @@ Word・Excel・PowerPoint では選択を読まない（異常終了を避ける
 | 2 | `tests/FakeSession.swift`、`tests/FakeDocument.swift`、比較・回帰・生成試験 | 変換側のモード・読み・確定とアプリの本文・報告を独立に進め、従来の比較例と第4回の順番を両モードで調べる。製品回帰、耐性試験、119件のキー表は別に集計する |
 | 3 | `InputState.swift` と状態別の遷移、`InputDriver.swift`、`HostAdapter.swift`、`Presentation.swift` など | 編集の状態機械を一括で置き換える。書き込みは `HostCalls.mm` への一経路に絞り、入れ子の返答義務と編集状態を混ぜない。送信後の設定処理や旧状態の更新口を残さない |
 | 4 | Swift 単体試験と統合版の受け口の試験 | 同じ操作の結果と回数を両モードで照合。未承認の条件は件数を分け、失敗を隠さず記録する |
-| 5 | 一括検証 | [client_reconnect_test](../src/session/client_reconnect_test.cc)・[Mac 回帰試験](../src/mac/mozc_imk_input_controller_test.mm)・[session_test](../src/session/session_test.cc) の既存の確認値と Swift を照合。仮想 Mac で[実アプリの4操作](titiq_swift_input.md#再検証が必要な実アプリの操作)を再検証する。配布版でも部分確定と選択再変換を照合し、画面から判別できない内部条件は未確認とする |
+| 5 | 一括検証 | [client_reconnect_test](../src/session/client_reconnect_test.cc)・[Mac 回帰試験](https://github.com/nissy/Titiq/blob/1750b5873/src/mac/mozc_imk_input_controller_test.mm)・[session_test](../src/session/session_test.cc) の既存の確認値と Swift を照合。仮想 Mac で[実アプリの4操作](titiq_swift_input.md#再検証が必要な実アプリの操作)を再検証する。配布版でも部分確定と選択再変換を照合し、画面から判別できない内部条件は未確認とする |
 | 6 | 全差分の独立レビュー | 双方で独立に確認する。模型・実アプリ・コードの結果を照合し、重大な指摘があれば修正前に原因と設計を議論する。修正後は再レビューする |
 
 全工程で統合版の Client と IPC は維持する。製品の起動口から IMK、Swift、既存 Client、本文反映、同期返答までの経路を試験用の入口で代替しない。
@@ -1246,15 +1246,15 @@ Word・Excel・PowerPoint では選択を読まない（異常終了を避ける
 
 #### 旧受け口と Swift 版の併存と撤去
 
-**現在の構成**　製品（[mozc_macos_main_lib](../src/mac/BUILD.bazel)）も LiveEditor も Swift 版だけを組み込み、選ぶ指定はない。[署名の手順](titiq_macos_signing.md#the-input-controller-in-the-package)が pkg の中身も確かめる。旧受け口は旧試験だけがビルドする。Swift 側の [Objective-C++ の橋渡し](../src/mac/swift_input/BUILD.bazel)は IMK・描画・既存 Client と接続するために残す。
+**現在の構成**　製品（[mozc_macos_main_lib](../src/mac/BUILD.bazel)）も LiveEditor も Swift 版だけを組み込み、選ぶ指定はない。[署名の手順](titiq_macos_signing.md#the-input-controller-in-the-package)が pkg の中身も確かめる。旧受け口と旧試験はない。Swift 側の [Objective-C++ の橋渡し](../src/mac/swift_input/BUILD.bazel)は IMK・描画・既存 Client と接続するために残す。
 
-**撤去の決定（2026-12-26）**　[本人の決定](https://github.com/nissy/Titiq/issues/226#issuecomment-8092044961)により、下の3の2週間を待たずに撤去する。旧の入力を組み込んだ pkg を、気づかずに先行版として配ったため。この変更で切替をなくし、旧受け口と旧試験は次の変更で消す。旧試験の移行先の照合は Git の履歴から続ける。
+**撤去の決定（2026-12-26）**　[本人の決定](https://github.com/nissy/Titiq/issues/226#issuecomment-8092044961)により、下の3の2週間を待たずに撤去する。旧の入力を組み込んだ pkg を、気づかずに先行版として配ったため。先に切替をなくし（[#551](https://github.com/nissy/Titiq/pull/551)）、続けて旧受け口と旧試験を消した。旧試験の移行先の照合は、[旧試験の一覧](titiq_old_input_tests.md)と Git の履歴（`1750b5873`）で続ける。
 
 **移行中の運用（決定の前の記録）**　開発統括が [#124](https://github.com/nissy/Titiq/issues/124) の移行範囲と撤去条件を管理し、独立監査が確認する。
 
 1. 旧受け口固有の機能追加・改善を凍結する。受け口固有の新規開発は Swift 側だけで行う。配布中の版で発生した P0 の修正に限り旧受け口を変更し、同名・同じ操作順・同じ期待値の回帰試験を両方で通す。再発防止の根拠と結果を該当 Issue に残す。
 2. Client・Session が原因なら共有部品で一度だけ直し、両方の受け口から同じ結果になることを確認する。受け口ごとに同じ修正を持たない。
-3. 起算日は⑥で Swift 版に配布を切り替えた日。先行確認期間や #222 のマージ日は含めない。本文・保護・入力継続の重大な回帰が連続2週間以上なく、同等機能、旧配布物への切り戻し、当時は既定で旧受け口を使った [LiveEditor](../src/mac/BUILD.bazel)（`live_editor_qa`） の [Swift 版での検証](titiq_verification.md) と[旧試験](../src/mac/BUILD.bazel)（`mozc_imk_input_controller_test`）の移行先を実際に確認する。独立レビュー後に対象と影響を示し、本人の事前了承を得て旧受け口と切替用の分岐を撤去する。重大な回帰があれば修正版の配布から数え直す。2週間の経過だけで削除しない。
+3. 起算日は⑥で Swift 版に配布を切り替えた日。先行確認期間や #222 のマージ日は含めない。本文・保護・入力継続の重大な回帰が連続2週間以上なく、同等機能、旧配布物への切り戻し、当時は既定で旧受け口を使った [LiveEditor](../src/mac/BUILD.bazel)（`live_editor_qa`） の [Swift 版での検証](titiq_verification.md) と[旧試験](https://github.com/nissy/Titiq/blob/1750b5873/src/mac/BUILD.bazel)（`mozc_imk_input_controller_test`）の移行先を実際に確認する。独立レビュー後に対象と影響を示し、本人の事前了承を得て旧受け口と切替用の分岐を撤去する。重大な回帰があれば修正版の配布から数え直す。2週間の経過だけで削除しない。
 
 #### 全体レビュー後の回帰確認
 

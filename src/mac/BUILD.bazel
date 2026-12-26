@@ -248,89 +248,12 @@ mozc_objc_library(
 )
 
 mozc_objc_library(
-    name = "mozc_imk_input_controller",
-    srcs = ["mozc_imk_input_controller.mm"],
-    hdrs = ["mozc_imk_input_controller.h"],
-    data = [
-        "English.lproj/Config.xib",
-        "Japanese.lproj/Config.xib",
-    ],
-    sdk_frameworks = [
-        "Carbon",
-        "Cocoa",
-        "InputMethodKit",
-    ],
-    tags = ["manual"],
-    deps = [
-        ":common",
-        ":keycode_map",
-        ":renderer_receiver",
-        ":split_mark",
-        ":word_register_initial",
-        ":zenz_context_acquisition",
-        "//base:const",
-        "//base:process",
-        "//base:util",
-        "//base/mac:mac_process",
-        "//base/mac:mac_util",
-        "//client",
-        "//client:client_interface",
-        "//ipc",
-        "//protocol:candidate_window_cc_proto",
-        "//protocol:commands_cc_proto",
-        "//protocol:config_cc_proto",
-        "//protocol:renderer_cc_proto",
-        "//renderer:mac_live_reading",
-        "//renderer:renderer_client",
-        "//renderer:renderer_interface",
-        "//session:zenz_context_request",
-        "@com_google_absl//absl/log",
-        "@com_google_absl//absl/strings",
-    ],
-)
-
-mozc_objc_library(
     name = "textedit_trace_fixture",
     testonly = True,
     hdrs = ["textedit_trace_fixture.h"],
     enable_modules = True,
     module_name = "TitiqTextEditFixture",
     visibility = ["//mac/swift_input:__pkg__"],
-)
-
-_CONTROLLER_TEST_DEPS = [
-    ":keycode_map",
-    ":mozc_imk_input_controller",
-    ":renderer_receiver",
-    ":split_mark",
-    ":textedit_trace_fixture",
-    "//base:const",
-    "//base/mac:mac_process",
-    "//base/mac:mac_process_testing",
-    "//base/mac:mac_util",
-    "//client:client_mock",
-    "//protocol:candidate_window_cc_proto",
-    "//renderer:renderer_interface",
-    "//testing:gunit_main_objc",
-    "@com_google_absl//absl/container:flat_hash_map",
-    "@com_google_absl//absl/log",
-    "@com_google_absl//absl/time",
-]
-
-mozc_objc_test(
-    name = "mozc_imk_input_controller_test",
-    size = "small",
-    srcs = ["mozc_imk_input_controller_test.mm"],
-    deps = _CONTROLLER_TEST_DEPS,
-)
-
-mozc_objc_test(
-    name = "textedit_stress_test",
-    size = "small",
-    srcs = ["mozc_imk_input_controller_test.mm"],
-    copts = ["-DTITIQ_TEXTEDIT_STRESS_TEST"],
-    tags = ["manual"],
-    deps = _CONTROLLER_TEST_DEPS,
 )
 
 mozc_objc_library(

@@ -1,10 +1,10 @@
 # Mac internal
 
 > Historical Mozc notes. For Titiq, start with the [input architecture](../titiq_architecture.md).
-> Both controllers handle mode notifications and read text for reconversion.
+> The controller handles mode notifications and reads text for reconversion.
 > See the Swift [IMK entry point](../../src/mac/swift_input/IMKController.mm)
 > and [text access](../../src/mac/swift_input/HostCalls.mm), and the
-> [Objective-C++ controller](../../src/mac/mozc_imk_input_controller.mm).
+> [Objective-C++ controller before it](https://github.com/nissy/Titiq/blob/1750b5873/src/mac/mozc_imk_input_controller.mm).
 
 [TOC]
 

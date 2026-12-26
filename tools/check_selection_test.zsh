@@ -53,7 +53,7 @@ DOT
   test)
     for arg in "$@"; do
       if [[ $arg == --build_event_json_file=* ]]; then
-        [[ $argv[-2] == //mac:textedit_stress_test && $argv[-1] == //mac/swift_input:textedit_stress_test ]] || exit 1
+        [[ $argv[-2] == -- && $argv[-1] == //mac/swift_input:textedit_stress_test ]] || exit 1
         print both > "${arg#*=}"
         exit 3
       fi

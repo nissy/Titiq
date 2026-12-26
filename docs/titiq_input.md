@@ -2,8 +2,7 @@
 
 The app and LiveEditor always use the Swift input, with the C++ Session for
 conversion and learning ([#226](https://github.com/nissy/Titiq/issues/226)).
-Only the older tests still build the Objective-C++ controller; see the
-[architecture guide](titiq_architecture.md).
+The Objective-C++ controller before it has been removed.
 Check the [key matrix](titiq_swift_input.md) and [test mapping](titiq_swift_port.md)
 for each operation under [#223](https://github.com/nissy/Titiq/issues/223).
 Trace [which choice was learned](titiq_architecture.md#同じ表記の学習方針だけを変える) separately from the text that the app displayed.
@@ -38,8 +37,10 @@ for Japanese romaji input with the macOS and Kotoeri keymaps.
 For a mismatch, follow the [documentation review process](titiq_quality.md#ドキュメントの運用)
 before changing the behaviour or test expectation.
 Search [session_test.cc](../src/session/session_test.cc)
-for the named Session tests. Tests marked Mac are in
-[mozc_imk_input_controller_test.mm](../src/mac/mozc_imk_input_controller_test.mm).
+for the named Session tests. Tests marked Mac, and those of the
+[Mac controller](https://github.com/nissy/Titiq/blob/1750b5873/src/mac/mozc_imk_input_controller_test.mm) named below, were removed with the old
+controller: read them at `1750b5873`, and find what checks the same in Swift
+in [the list of those tests](titiq_old_input_tests.md).
 
 | State | Key or sequence | Behaviour | Representative tests |
 | --- | --- | --- | --- |
@@ -166,7 +167,7 @@ new sequence, so the second press is not a double press
 | No edit occurred and the context stayed the same | Attempt restoration | Retry if still eligible | Retry only if the previous attempt also made no edit |
 
 See `DoubleTapKanaStartsANewPairAfterRestoringText` and the other Kana tests
-in [the Mac controller tests](../src/mac/mozc_imk_input_controller_test.mm).
+in [the Mac controller tests](https://github.com/nissy/Titiq/blob/1750b5873/src/mac/mozc_imk_input_controller_test.mm).
 LiveEditor checks the marked text and final document in
 `kana_pairs_after_reconversion` and `kana_pairs_after_undo`.
 
@@ -494,7 +495,7 @@ See `KeyContextStopsReadingWhenProtectionOrFocusChanges`,
 `ReconvertDistinguishesNoPrecedingTextFromNoAnswer`,
 `PrecedingContextRejectsAnInactiveFieldBeforeReading` and
 `ReconvertDoesNotReadTextUnderSecureInput` in the
-[Mac controller tests](../src/mac/mozc_imk_input_controller_test.mm).
+[Mac controller tests](https://github.com/nissy/Titiq/blob/1750b5873/src/mac/mozc_imk_input_controller_test.mm).
 
 ### Editing across input fields on Mac
 
@@ -533,7 +534,7 @@ apply with live conversion on or off.
 
 Status of this table: the rows follow [#173](https://github.com/nissy/Titiq/issues/173), adopted in the [#150 scope decision](https://github.com/nissy/Titiq/issues/150#issuecomment-7703243101) (Keep), and are confirmed by the tests named (Current). Rows about input protection are tracked in the open [#257](https://github.com/nissy/Titiq/issues/257) for the Swift input. The real application is re-checked in [#139](https://github.com/nissy/Titiq/issues/139).
 
-| State and operation | Behaviour | [Regression tests](../src/mac/mozc_imk_input_controller_test.mm) |
+| State and operation | Behaviour | [Regression tests](https://github.com/nissy/Titiq/blob/1750b5873/src/mac/mozc_imk_input_controller_test.mm) |
 | --- | --- | --- |
 | A click leaves the original mark, text and selection within it | Keep the existing conversion. Check the original span before sending a key or command and again before applying it. An end-caret report can still identify the same mark. | `SameFieldCommitChecksTheMarkAgainAfterTheReply` |
 | The mark ends, with or without a click notification | Do not send the old composition or reapply it to the new selection. Drop the old candidates. A normal character starts a new edit at most once. An Enter at the new selection belongs to the app if the reset IME does not use it. | `SameFieldEndedMarkDoesNotReplaceCurrentSelection` |
@@ -543,12 +544,12 @@ Status of this table: the rows follow [#173](https://github.com/nissy/Titiq/issu
 A reported zero-length mark, including one at the caret, means the mark
 has ended. An unavailable range alone cannot establish that.
 
-For an uninterrupted edit, the [Objective-C++ controller](../src/mac/mozc_imk_input_controller.mm) (`verifyContinuingComposition:afterDispatch:toolTarget:`)
-checks for the end of the mark using its range alone. [Preparing the request](../src/mac/mozc_imk_input_controller.mm) (`prepareEditingRequest:checkForEndedMark:`)
+For an uninterrupted edit, the [Objective-C++ controller](https://github.com/nissy/Titiq/blob/1750b5873/src/mac/mozc_imk_input_controller.mm) before Swift (`verifyContinuingComposition:afterDispatch:toolTarget:`)
+checks for the end of the mark using its range alone. [Preparing the request](https://github.com/nissy/Titiq/blob/1750b5873/src/mac/mozc_imk_input_controller.mm) (`prepareEditingRequest:checkForEndedMark:`)
 can separately read the selection. In Swift, [observing an ordinary key](../src/mac/swift_input/HostAdapter.swift) (`HostAdapter.observe`)
 also queries the selection when allowed. Unless that query is forbidden,
 [Executor](../src/mac/swift_input/Executor.swift) asks for the document length.
-Under protection, both paths limit this check to the marked range.
+Under protection, both limit this check to the marked range.
 
 ### Candidate windows when switching input fields on Mac
 
@@ -748,7 +749,7 @@ See the [mode and correction rules](titiq_swift_input.md#補正の確かめ中).
 | Application requests a commit | Commit the result once, or the displayed spelling if the result is unavailable. | Keep 日本あ and the new list. |
 | Switch to direct input | Commit the result or the displayed text on connection failure. A successful cancellation discards the mark. | Keep 日本あ and the mode of the new input. |
 
-The [Mac controller tests](../src/mac/mozc_imk_input_controller_test.mm)
+The [Mac controller tests](https://github.com/nissy/Titiq/blob/1750b5873/src/mac/mozc_imk_input_controller_test.mm)
 check these transitions through the next key and final commit in
 `CommitOnlyFinishesTheEditThatRequestedIt`. `OriginalKeysBelongOnlyToTheCurrentComposition`
 checks the original keystrokes after a commit, a combined commit and new
@@ -877,12 +878,12 @@ If protection begins after the first insertion, do not write the remainder
 under protection. The [Swift recovery table](titiq_swift_port.md#後半を書くか待つか捨てるか)
 distinguishes stopping this write from discarding the unwritten text.
 
-| After the first insertion | Next action | [Mac regression tests](../src/mac/mozc_imk_input_controller_test.mm) |
+| After the first insertion | Next action | [Mac regression tests](https://github.com/nissy/Titiq/blob/1750b5873/src/mac/mozc_imk_input_controller_test.mm) |
 | --- | --- | --- |
 | The original field has no mark, a verified committed prefix and the expected UTF-16 caret | Mark the remainder at that exact insertion point. | `SplitCommitNeverUsesTheMovedSelectionForItsPreedit` |
 | Immediately after our located insertion, the verified old mark changes to `{NSNotFound, NSNotFound}` | Apply the same prefix, field, protection, caret and length checks below. Only this first attempt can use the transition. | `TextEditTraceReplay` |
 | The caret moves, the app selects a suffix or protection prevents verification | Do not apply the remainder or its candidate list. Never read protected text or selection. With a known destination, arrow keys can still move the caret back without discarding the remainder. | `SplitCommitNeverUsesTheMovedSelectionForItsPreedit`, `SplitCommitChecksTheCaretAfterReadingTheLastMark` |
-| On the next key with a known destination | Both versions defer Return when the caret alone is unreadable ([#213](https://github.com/nissy/Titiq/issues/213)). Retry only after checking the original destination again. A caret known to have moved discards the remainder on Return and passes the key to the app. See [the rules by destination and key](titiq_swift_port.md#後半を書くか待つか捨てるか). | [Waiting for the caret](../src/mac/swift_input/tests/RemainderTests.swift), [last report before writing](../src/mac/swift_input/tests/RemainderReportTests.swift) |
+| On the next key with a known destination | The Swift input defers Return when the caret alone is unreadable ([#213](https://github.com/nissy/Titiq/issues/213)). Retry only after checking the original destination again. A caret known to have moved discards the remainder on Return and passes the key to the app. See [the rules by destination and key](titiq_swift_port.md#後半を書くか待つか捨てるか). | [Waiting for the caret](../src/mac/swift_input/tests/RemainderTests.swift), [last report before writing](../src/mac/swift_input/tests/RemainderReportTests.swift) |
 | The app reports the same prefix and caret but can still be showing the original longer text | Verify the expected length change as well. If the first write is unconfirmed, do not insert a second copy of the remainder. | `SplitCommitNeverUsesTheMovedSelectionForItsPreedit` |
 | An editing key arrives at the original verified caret | Restore only the unwritten mark before sending the key. With a connection, continue that conversion. If the old session cannot be reconstructed, the Mac can finish the now-verified remainder locally and try a new character once. Never submit the prefix again. | `SplitCommitRecoversOnlyTheUnwrittenPartBeforeTheNextKey`; [Client test](../src/session/client_reconnect_test.cc) `PrefixCommitIsNeverReplayedToReconstructItsRemainingMark` |
 | There is no verifiable origin, a new character starts an edit elsewhere, or another key arrives inside the first insertion | Retire the old server edit instead of disabling fresh input. Do not send the new key to the unfinished old edit. Let the application handle the key if it could still own a mark or the insertion is in flight. | `SplitCommitCannotDisableTheNextFreshKey`, `SplitCommitBlocksReentrantServerRequestsDuringFirstWrite` |
@@ -1009,7 +1010,7 @@ of the mark may also prevent a match. See `FailedReplayDoesNotReinsertAnAlreadyP
 `FailedReplayDoesNotMoveAnUnreportedCaretBackToTheMark`,
 `FailedReplayLeavesANewerEditDuringMarkLookupAlone` and
 `FailedReplayFinishesTheMarkOnceBeforeOtherActions` in the
-[Mac controller tests](../src/mac/mozc_imk_input_controller_test.mm).
+[Mac controller tests](https://github.com/nissy/Titiq/blob/1750b5873/src/mac/mozc_imk_input_controller_test.mm).
 
 ### Candidate pins and incognito mode
 
@@ -1287,7 +1288,7 @@ Start in [session.cc](../src/session/session.cc).
   `PrepareLiveChoiceForLearning` to distinguish a manual choice from a fix.
   `CommitStringDirectly` keeps the Undo entry, the direct commit and the
   result that Undo measures together. `FinishCommit` updates the session and
-  output for full, prefix and direct commits. In the [Objective-C++ controller](../src/mac/mozc_imk_input_controller.mm),
+  output for full, prefix and direct commits. In the removed [Objective-C++ controller](https://github.com/nissy/Titiq/blob/1750b5873/src/mac/mozc_imk_input_controller.mm),
   `ReportsMarkAtEnd` identifies a possible caret report
   at commit and undo. A mark that moves to another span cannot authorize
   undo. A previously verified caret can lie inside the expanded reading.

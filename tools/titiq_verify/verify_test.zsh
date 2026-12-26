@@ -212,7 +212,7 @@ TEST_INPUT=legacy zsh -f $verify/verify.zsh --no-build --editor-only >$root/log 
 [[ $rc == 2 ]] && grep -q 'LiveEditor has the legacy input, not Swift' $root/log ||
   fail 'wrong input implementation accepted'
 print "PASS stale-editor"
-check_run swift-editor 0 0 0 no --editor-only --swift-input
+check_run swift-editor 0 0 0 no --editor-only
 grep -q '^LiveEditor input: swift' $verify/out/latest/summary.txt || fail 'missing input implementation'
 
 # Check the outer runner too. Supply only stub tools and an empty Bazel

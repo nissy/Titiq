@@ -128,7 +128,7 @@ Swift 版では[一打の流れ](titiq_architecture.md#swift-で一打を追う)
 [境界の自動検査](titiq_verification.md#swift-input-tests)を通っても、外部呼び出し中に入力先や保護状態が変わった場合に書いてよいかは、動作の試験で確かめる。
 
 例えば本文を読める欄での[部分確定](titiq_input.md#inserting-the-rest-of-a-combined-commit-on-mac)で、確定直後にカーソルが移れば残りを書かず、同じ欄で確定結果・挿入位置・保護などの照合がすべて通れば残りに下線を付ける。
-[カーソルが残る場合と移る場合](https://github.com/nissy/Titiq/blob/71d02e565/src/mac/swift_input/tests/SplitSafetyTests.swift#L31-L63)の両方を試すと、後半を常に止める修正も検出できる。従来版と共有する[下線終了の判定](../src/mac/split_mark.h)を各版に書き直さず、入力先や保護が変わり得る照会の前後では同じ規則で確かめ直す。
+[カーソルが残る場合と移る場合](https://github.com/nissy/Titiq/blob/71d02e565/src/mac/swift_input/tests/SplitSafetyTests.swift#L31-L63)の両方を試すと、後半を常に止める修正も検出できる。[下線終了の判定](../src/mac/split_mark.h)を呼び出し側に書き直さず、入力先や保護が変わり得る照会の前後では同じ規則で確かめ直す。
 
 ### 5. 表示は編集状態から作る
 
@@ -159,7 +159,7 @@ Mac の `invokeUndo` は `PREPARE_UNDO` で内容を確認し、置換が成立�
 照会や置換の中断で学習を戻さない。取り消しが成立した場合、確定語の学習を残すかは設定に従う。
 確定処理中に始まった新しい入力を、前の確定の後始末で消さない。
 [再接続](titiq_input.md#reconnecting-during-input)で過去の確定や学習を再実行しない。
-[Mac の回帰テスト](../src/mac/mozc_imk_input_controller_test.mm)の
+[取り除いた従来版の試験](https://github.com/nissy/Titiq/blob/1750b5873/src/mac/mozc_imk_input_controller_test.mm)の
 `ReturningToSelectedRestoredWordKeepsTheFirstKey`、`UndoReplacesOnlyTheCommittedUtf16Range`、
 `UndoRequiresTheApplicationToAcceptTheMark` と、
 Session の `UndoLearnsAccordingToTheAppliedReplacement` を参照する。
@@ -213,8 +213,8 @@ Session の `UndoLearnsAccordingToTheAppliedReplacement` を参照する。
 - 関係する箇所のコメントには、対になる相手のファイル名・関数名と、片方を変更したときにもう片方で変更・確認する内容を書く。
 - 共有する規則の正本はリポジトリの文書に置く。理由が解消したら、対応する注意書きも撤去する。
 
-**適用例（Swift 入力への移行中）**　[旧受け口の P0 修正](titiq_swift_design.md#旧受け口と-swift-版の併存と撤去)では、旧試験と Swift 試験で共有できる入力と期待値を共有する。
-[旧試験の専用サブクラス](../src/mac/mozc_imk_input_controller_test.mm)（`client`）と Swift の試験では割り込みを起こす位置や観測できる結果が異なる。
+**適用例（Swift 入力への移行）**　[旧受け口](titiq_swift_design.md#旧受け口と-swift-版の併存と撤去)があった間は、旧試験と Swift 試験で共有できる入力と期待値を共有した。
+[旧試験の専用サブクラス](https://github.com/nissy/Titiq/blob/1750b5873/src/mac/mozc_imk_input_controller_test.mm)（`client`）と Swift の試験では割り込みを起こす位置や観測できる結果が異なっていた。
 試験名の一致だけでは、同じ操作の同じ時点を検査したと判定できない。個別に移す場合は、対応する二つの試験から相手をたどれるようにし、
 操作順・割り込み位置・次打後の本文・確定や学習の回数のうち該当する条件と両側の結果を[移植一覧](titiq_swift_port.md)と Issue で照合できるようにする。
 

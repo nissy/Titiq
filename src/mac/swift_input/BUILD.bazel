@@ -281,6 +281,18 @@ mozc_objc_test(
     ],
 )
 
+# The rules for writing the rest of a split commit, without IMK.
+mozc_objc_test(
+    name = "split_mark_test",
+    size = "small",
+    srcs = ["tests/SplitMark_test.mm"],
+    sdk_frameworks = ["Foundation"],
+    deps = [
+        "//mac:split_mark",
+        "//testing:gunit_main_objc",
+    ],
+)
+
 mozc_objc_test(
     name = "tool_actions_test",
     size = "small",

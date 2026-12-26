@@ -571,14 +571,13 @@ bazelisk test --config=oss_macos -c opt \
 
 `tools/check.zsh` runs the ordinary tests first. Every test run, including
 `--tests-only` with no affected targets, also runs
-`//mac:textedit_stress_test` and `//mac/swift_input:textedit_stress_test`
-explicitly. Lint alone does not run tests. The two manual targets retain
-the original assertions and can fail when invoked directly. Their raw
-results are in each target's Bazel `test.log`.
+`//mac/swift_input:textedit_stress_test` explicitly. Lint alone does not run
+tests. The manual target retains the original assertions and can fail when
+invoked directly. Its raw results are in its Bazel `test.log`.
 
-The comparison requires both targets to run once. It checks the four
+The comparison requires the target to run once. It checks the two
 [TextEdit counterexamples](titiq_swift_port.md#textedit-の実測と耐性試験2026-12-21)
-against the [17 diagnostics](../tools/textedit_stress_expected.txt) recorded
+against the [10 diagnostics](../tools/textedit_stress_expected.txt) recorded
 at `a76861e7a`. The tests also check the document, mark, selection and
 writes so that a different outcome cannot hide behind the same count.
 `KNOWN` identifies an unchanged failure. `FIXED` means the whole case

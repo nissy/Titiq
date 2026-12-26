@@ -51,12 +51,22 @@ REQUIRED = {
         ("null statistics implementation", r'typedef\s+NullStatsConfigUtilImpl\s+DefaultConfigUtilImpl\s*;'),
     ),
     "src/mac/swift_input/MozcBridge.mm": (
-        ("mac secure event input", r'IsSecureEventInputEnabled\(\)'),
-        ("mac password context", r'context\.set_input_field_type\(Context::PASSWORD\)'),
-    ),
-    "src/mac/mozc_imk_input_controller.mm": (
-        ("mac secure event input", r'IsSecureEventInputEnabled\(\)'),
-        ("mac password context", r'context\.set_input_field_type\(mozc::commands::Context::PASSWORD\)'),
+        # One rule for each place, so that losing one of them is noticed.
+        ("protection probe of the client",
+         r'SetProtectionProbe\(\[\] \{ return IsSecureEventInputEnabled\(\)'),
+        ("password context of a protected field",
+         r'if \(secure\) \{\s*context_\.set_input_field_type\(Context::PASSWORD\);'),
+        ("secure event input read before sending",
+         r'const bool secure = IsSecureEventInputEnabled\(\);\s*'
+         r'if \(command && command->type\(\) == SessionCommand::CONVERT_REVERSE &&'
+         r' secure != protectedRequest\) \{\s*return nil;'),
+        ("no text and a password context while protected",
+         r'if \(secure \|\| protectedRequest\) \{\s*if \(test\) return nil;\s*'
+         r'context\.clear_preceding_text\(\);\s*context\.clear_zenz_preceding_text\(\);\s*'
+         r'context\.set_input_field_type\(Context::PASSWORD\);'),
+        ("password context of a server callback",
+         r'input_field_type\(\) == Context::PASSWORD\) \{\s*'
+         r'context\.set_input_field_type\(Context::PASSWORD\);'),
     ),
 }
 

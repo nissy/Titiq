@@ -123,7 +123,7 @@ struct CallbackTests {
         #expect(rig.document.text == text + "う")
     }
 
-    // mozc_imk_input_controller_test.mm, reconvertResultReplacesTheSelectionOnlyOnce.
+    // The old controller at 1750b5873, reconvertResultReplacesTheSelectionOnlyOnce.
     @Test(arguments: [false, true])
     func reconversionUsesTheSelectionExactlyOnce(live: Bool) throws {
         let rig = try CoreRig(FakeDocument("前あ後", selection: 1..<2), live: live)
@@ -134,7 +134,7 @@ struct CallbackTests {
         try expectNextCommitAtEnd(rig, "前foo後")
     }
 
-    // mozc_imk_input_controller_test.mm, reconvertWithoutTextNeverReplacesAnEarlierSelection.
+    // The old controller at 1750b5873, reconvertWithoutTextNeverReplacesAnEarlierSelection.
     @Test(arguments: [false, true])
     func failedReconversionDoesNotLeaveAReplacementRange(live: Bool) throws {
         let command = try #require(Reply(TitiqImmediateReply(true)).callback)
@@ -146,7 +146,7 @@ struct CallbackTests {
         }
     }
 
-    // mozc_imk_input_controller_test.mm, reconvertChecksTheSelectionAndItsTextAfterTheResponse.
+    // The old controller at 1750b5873, reconvertChecksTheSelectionAndItsTextAfterTheResponse.
     @Test(arguments: [false, true], [false, true])
     func reconversionRechecksSelectionAndText(live: Bool, moved: Bool) throws {
         let rig = try CoreRig(FakeDocument("前日本後", selection: 1..<3), live: live)

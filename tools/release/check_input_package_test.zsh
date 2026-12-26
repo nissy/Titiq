@@ -63,6 +63,10 @@ package only_x86_64 swift.x86_64
 package old_only_arm64 old.arm64
 package no_program
 mkdir $tmp/broken $tmp/not_program
+mkdir -p "$tmp/other/root/Library/Input Methods/Mozc.app"
+print other > "$tmp/other/root/Library/Input Methods/Mozc.app/Mozc"
+/usr/bin/pkgbuild --quiet --root $tmp/other/root --identifier test.other.input \
+  --version 1 $tmp/other/other.pkg
 print 'not a package' > $tmp/broken/Titiq.pkg
 print 'TitiqInputDriver' > $tmp/text.arm64
 app="$tmp/not_program/root/Library/Input Methods/Titiq.app/Contents/MacOS"
@@ -135,6 +139,14 @@ expect 2 $BEFORE $CLEAN $ROOT/src/mac/installer/zenz_runtime/verify_release_pack
   $tmp/old/Titiq.pkg $tmp/audit
 expect 2 $BEFORE $CLEAN $ROOT/tools/titiq_vm/run.zsh --put=$tmp/old/Titiq.pkg \
   $ROOT/tools/titiq_vm/guest/uninstall.zsh
+cp $tmp/old/Titiq.pkg $tmp/Fix.pkg
+expect 2 $BEFORE $CLEAN $ROOT/tools/titiq_vm/run.zsh --put=$tmp/Fix.pkg \
+  $ROOT/tools/titiq_vm/guest/uninstall.zsh
+# Another input method's package goes on, a file that is no package does not.
+expect 2 'no key' $CLEAN $ROOT/tools/titiq_vm/run.zsh --put=$tmp/swift/Titiq.pkg \
+  --put=$tmp/other/other.pkg $ROOT/tools/titiq_vm/guest/uninstall.zsh
+expect 2 'could not read the package' $CLEAN $ROOT/tools/titiq_vm/run.zsh \
+  --put=$tmp/broken/Titiq.pkg $ROOT/tools/titiq_vm/guest/uninstall.zsh
 expect 2 $BEFORE $CLEAN $ROOT/tools/titiq_vm/e2e_textedit.zsh --pkg=$tmp/old/Titiq.pkg
 # The Swift input goes on to the next check of each.
 expect 2 'not signed by a Developer ID' $CLEAN $RELEASE staple $tmp/swift/Titiq.pkg
