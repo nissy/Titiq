@@ -243,11 +243,12 @@ extension ReturnToMarkTests {
     enum Request: CaseIterable { case mode, submit, letter, enter }
 
     private func returned(_ head: String, _ word: String, _ tail: String, live: Bool,
-                          copied: Bool, stale: Bool = false) throws -> CoreRig {
+                          copied: Bool, stale: Bool = false, allowsText: Bool = true) throws -> CoreRig {
         let offset = head.utf16.count
         let doc = FakeDocument(head + tail, selection: offset..<offset)
         doc.reportedLength = 0
         doc.reportedText = head + tail
+        if !allowsText { doc.capabilities.remove(.surroundingText) }
         if stale { doc.reportedSelection = .reportedMark(location: 0, length: 0) }
         let rig = try CoreRig(doc, live: live)
         try rig.key(.character, scriptedReply(word, live: live))
@@ -296,13 +297,31 @@ extension ReturnToMarkTests {
     // selection is never seen absent, unlike the recorded sequence (#477).
     @Test(arguments: [false, true], [false, true])
     func aRequestAtAnOldPlaceWritesNothing(live: Bool, submit: Bool) throws {
-        let rig = try returned("前", "きょう", "にほn", live: live, copied: false, stale: true)
+        for allowsText in [true, false] {
+            try checkOldPlace(live: live, submit: submit, allowsText: allowsText)
+        }
+    }
+
+    private func checkOldPlace(live: Bool, submit: Bool, allowsText: Bool) throws {
+        let rig = try returned("前", "きょう", "にほn", live: live, copied: false, stale: true, allowsText: allowsText)
+        let reads = rig.document.textReads
         #expect(rig.writes.isEmpty)
         if submit {
             _ = try rig.drive(.submit(rig.owner), reply: nil, then: nil, input: .enter)
         } else {
             try rig.notify(.mode(rig.owner, .hiragana))
         }
+        #expect(rig.document.text == "前きょうにほn")
+        #expect(rig.writes.isEmpty)
+
+        // A real switch, including one whose session could not be restored,
+        // must leave the same word for the next key, even after another submit.
+        if submit { rig.converter.nextModeReply = scriptedReply(consumed: nil, sent: false, error: .restoreFailed) }
+        try rig.notify(.mode(rig.owner, .fullKatakana))
+        #expect(rig.core.mode == .fullKatakana)
+        _ = try rig.drive(.submit(rig.owner), reply: nil, then: nil, input: .enter)
+        #expect(rig.core.phase.mark?.left == true)
+        if !allowsText { #expect(rig.document.textReads == reads) }
         #expect(rig.document.text == "前きょうにほn")
         #expect(rig.writes.isEmpty)
     }

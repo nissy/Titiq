@@ -153,13 +153,18 @@ extension Core {
         }
     }
 
-    // What was seen changes the mark first. A mark the application finished
-    // while the user was away is then let go by the first key in its place,
-    // and by nothing else: until then its record keeps that key from
-    // reaching the application as if there were no word. Nil goes on as usual.
-    func routeSight(_ reported: ObservedRange, _ frame: InputContext) -> Step? {
-        let sight = facts.sight
-        facts.sight = .nothing
+    // After a departure the field may answer both ranges from the same
+    // stale copy (#477). A host request or a timer cannot resume that edit.
+    func awaitsInputAfterReturn(_ mark: Mark, _ frame: InputContext) -> Bool {
+        guard mark.left, mark.silentField, facts.privacy == .normal,
+              capabilities.contains(.selectedRange) else { return false }
+        switch frame.trigger {
+        case .submit, .mode, .callback: return true
+        default: return false
+        }
+    }
+
+    private func recordSight(_ sight: MarkSight) {
         if facts.protection == .normal, let length = facts.documentLength {
             // Only an edit that goes on shows its own caret.
             let goesOn = if case .editing(let mark) = phase { !mark.anchored } else { false }
@@ -173,7 +178,18 @@ extension Core {
         case .unselected: changeMark { $0.absence = .lost }
         case .nothing, .unanswered, .anotherText: break
         }
+    }
+
+    // What was seen changes the mark first. A mark the application finished
+    // while the user was away is then let go by the first key in its place,
+    // and by nothing else: until then its record keeps that key from
+    // reaching the application as if there were no word. Nil goes on as usual.
+    func routeSight(_ reported: ObservedRange, _ frame: InputContext) -> Step? {
+        let sight = facts.sight
+        facts.sight = .nothing
+        recordSight(sight)
         guard let mark = phase.mark, mark.left, !EditProof.noMark(reported) else { return nil }
+        if awaitsInputAfterReturn(mark, frame) { return keep(mark, frame) }
         let scene = MarkScene(protection: facts.protection, report: reported, selection: facts.selection,
                               interrupted: true, last: false, sight: sight)
         if case .released = mark.ending(in: scene) { return release(mark, frame) }

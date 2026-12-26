@@ -347,7 +347,9 @@ extension Core {
                       _ frame: InputContext) -> Step {
         if case .turnOn(let target) = answer { return send(.mode(target), frame) }
         if let target = answer.mode { modes.owed = succeeded ? nil : target }
-        if reply.error == .restoreFailed && phase.mark != nil { return restoreFailed(frame) }
+        if reply.error == .restoreFailed, let mark = phase.mark, !awaitsInputAfterReturn(mark, frame) {
+            return restoreFailed(frame)
+        }
         switch answer {
         case .mode(let target):
             resumeEisu(frame, switched: succeeded && reply.consumed != false)
