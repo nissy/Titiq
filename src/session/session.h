@@ -36,6 +36,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -605,6 +606,13 @@ class Session {
   // are known. Too late, none of them is shown. Longer in tests, which are not
   // optimized.
   absl::Duration retry_reading_wait_ = absl::Milliseconds(100);
+  // The time of the key's limits, which is not set back or forward. Another
+  // one in tests.
+  std::function<absl::Time()> retry_clock_ = [] {
+    return absl::UnixEpoch() +
+           absl::FromChrono(
+               std::chrono::steady_clock::now().time_since_epoch());
+  };
 
   ZenzContextAssembler zenz_context_assembler_;
   std::unique_ptr<ZenzLiveCorrector> zenz_live_corrector_;
@@ -1215,6 +1223,7 @@ class Session {
       &Session::retry_reading_pause_,
       &Session::retry_search_pause_,
       &Session::retry_reading_wait_,
+      &Session::retry_clock_,
       &Session::zenz_password_input_,
       &Session::private_input_field_,
       &Session::input_blocks_persistence_,
