@@ -502,11 +502,12 @@ final class Core {
     }
 
     private func start(_ target: Owner, _ trigger: Trigger, _ time: UInt64,
-                       afterTyping: DeferredModeKey? = nil, native: KeyKind? = nil) -> InputContext {
+                       afterTyping: DeferredModeKey? = nil, native: KeyKind? = nil,
+                       hasLiteral: Bool = false) -> InputContext {
         let token = Token(owner: target, operation: OperationID(number()), edit: phase.mark?.version)
         state.renewEvidence()
         return InputContext(token: token, trigger: trigger, time: time, revision: revision,
-                            afterTyping: afterTyping, native: native)
+                            afterTyping: afterTyping, native: native, hasLiteral: hasLiteral)
     }
 
     // A list a click's interruption expired is hidden now, not at the next key.
@@ -616,32 +617,31 @@ final class Core {
         return leaveOwner()
     }
 
-    private func interceptTyping(_ literal: String?, probe: ((Token, Mark) -> SplitTarget)?) -> Bool {
-        // Delegation inside either recovery write could replace the mark
-        // or move the selection before the pending character reaches it.
-        switch state.stage.destination?.recovery {
-        case .preserve, .insert: return true
-        default: break
-        }
+    private func interceptTyping(_ hasLiteral: Bool, probe: ((Token, Mark) -> SplitTarget)?) -> Bool {
+        // A delegated key could replace the mark that is being preserved.
+        if case .preserve = state.stage.destination?.recovery { return true }
         guard case .writing(_, let offered, let write, _) = state.stage,
               let mark = offered.mark, write.plan.splitMark, let probe else { return false }
-        return write.intercept(mark, literal, probe)
+        return write.intercept(mark, hasLiteral, probe)
     }
 
     func reduce(_ event: Event, literal: String? = nil, after: FollowingInput? = nil,
                 probe: ((Token, Mark) -> SplitTarget)? = nil) -> Step {
-        if case .input(let target, .key(let key)) = event.kind, owner == target, active,
-           [.character, .shiftCharacter, .backslash].contains(key),
-           interceptTyping(literal, probe: probe) {
-            cancelTap()
-            return .finish(.consumed)
-        }
         let now = event.uptimeNanoseconds
-        if case .input(let target, .mode(let shown)) = event.kind, owner == target { modes.hostShows(shown) }
         switch event.kind {
         case .focus(let target, .activate(let live)): return activate(target, live: live, now)
         case .focus(let target, .deactivate): return deactivate(target, now)
-        case .input(let target, let input): return Reduction(self).begin(input, target, now, after: after)
+        case .input(let target, .key(let key)):
+            let hasLiteral = literal?.isEmpty == false
+            if owner == target, active, [.character, .shiftCharacter, .backslash].contains(key),
+               interceptTyping(hasLiteral, probe: probe) {
+                cancelTap()
+                return .finish(.consumed)
+            }
+            return Reduction(self, hasLiteral: hasLiteral && after == nil).begin(.key(key), target, now, after: after)
+        case .input(let target, let input):
+            if case .mode(let shown) = input, owner == target { modes.hostShows(shown) }
+            return Reduction(self).begin(input, target, now, after: after)
         case .addressed(let token, let addressed): return Reduction(self).receive(addressed, token, now)
         case .completed(let token, let outcome): return complete(token, outcome)
         }
@@ -771,7 +771,11 @@ extension Core {
         // Stored privately: no initializer elsewhere can fill it (#360).
         private let owner: Core
         var core: Core { owner }
-        fileprivate init(_ core: Core) { owner = core }
+        private let hasLiteral: Bool
+        fileprivate init(_ core: Core, hasLiteral: Bool = false) {
+            owner = core
+            self.hasLiteral = hasLiteral
+        }
 
         // The stage as the flows read it: values, read anew each time.
         var admission: AdmissionState { AdmissionState(core.state.stage, core.facts) }
@@ -794,7 +798,7 @@ extension Core {
         // An older call is still running for the owner (#371).
         func blocked(_ target: Owner) -> Bool { core.ledger.blocks(target) }
         func start(_ target: Owner, _ trigger: Trigger, _ time: UInt64, native: KeyKind? = nil) -> InputContext {
-            core.start(target, trigger, time, native: native)
+            core.start(target, trigger, time, native: native, hasLiteral: hasLiteral)
         }
         func beginReplacement(byKey: Bool = false) -> Replacement { core.beginReplacement(byKey: byKey) }
         func detachUnfinishedEdit(_ context: InputContext) -> Step { core.detachUnfinishedEdit(context) }

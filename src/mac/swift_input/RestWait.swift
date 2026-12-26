@@ -10,6 +10,15 @@ struct RestWait {
     var mark: Mark?
 }
 
+private extension InputContext {
+    var waitsForRemainder: Bool {
+        switch key {
+        case .space, .return, .delete, .tab, .directCommand, .other: true
+        case nil, .character, .shiftCharacter, .backslash, .escape, .eisu, .kana, .arrow, .unmapped: false
+        }
+    }
+}
+
 // The steps of a split's rest that could not be written with its first part.
 extension Core {
     func deferRemainder(_ frame: InputContext) -> Step {
@@ -27,7 +36,7 @@ extension Core {
         if case .value(let mark) = reported, mark.length > 0 {
             guard case .remainder(let rest?, _) = phase, facts.privacy == .normal,
                   facts.selection == nil || facts.selection == rest.caret,
-                  [.space, .return, .delete, .tab, .directCommand, .other].contains(frame.key)
+                  frame.waitsForRemainder
             else { return waitForMarkEnd(frame) }
         }
         guard case .remainder(let pending?, _) = phase, facts.privacy == .normal,
@@ -50,11 +59,7 @@ extension Core {
             frame.disposition = .passThrough
             return finish(frame)
         }
-        switch frame.key {
-        case .space, .return, .delete, .tab, .directCommand, .other: return finish(frame)
-        case nil, .character, .shiftCharacter, .backslash, .escape, .eisu, .kana, .arrow, .unmapped:
-            return discardRemainder(frame)
-        }
+        return frame.waitsForRemainder ? finish(frame) : discardRemainder(frame)
     }
 
     // The key after the stopped one still finds the mark the split was to

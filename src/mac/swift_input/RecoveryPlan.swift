@@ -61,7 +61,6 @@ struct HeldText: Sendable {
 enum RecoveryWrite: Sendable {
     case finish(Observation, held: HeldText?, refused: Bool = false)
     case preserve(SplitTyping)
-    case insert(SplitTyping)
     case endProtected(DocumentRange)
     case typing(TypingTarget)
 }
@@ -72,7 +71,7 @@ extension RecoveryWrite {
     var takesHiddenEnd: Bool? {
         switch self {
         case .finish(_, _, let refused): return !refused
-        case .endProtected, .preserve, .insert: return false
+        case .endProtected, .preserve: return false
         case .typing: return nil
         }
     }

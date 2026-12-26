@@ -40,6 +40,9 @@ final class InputContext {
     var disposition: Disposition?
     var following: FollowingInput?
     let native: KeyKind?
+    // Option can map to a character too. Only the original plain key
+    // supplies text, and only that fact survives admission.
+    let hasLiteral: Bool
     var key: KeyKind? {
         if case .key(let key) = trigger { return key }
         if case .modifier(let key) = trigger { return key }
@@ -47,8 +50,9 @@ final class InputContext {
     }
 
     init(token: Token, trigger: Trigger, time: UInt64, revision: UInt32, afterTyping: DeferredModeKey? = nil,
-         native: KeyKind? = nil) {
+         native: KeyKind? = nil, hasLiteral: Bool = false) {
         self.native = native
+        self.hasLiteral = hasLiteral
         self.afterTyping = afterTyping
         self.token = token
         self.trigger = trigger

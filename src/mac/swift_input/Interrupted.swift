@@ -250,7 +250,7 @@ extension HostAdapter {
     func recoveryDestination(_ plan: WritePlan, client: AnyObject, current: () -> Bool) -> Observation? {
         guard current(), let recovery = plan.recovery else { return nil }
         switch recovery {
-        case .preserve(let typing), .insert(let typing):
+        case .preserve(let typing):
             return splitDestination(typing, plan: plan, client: client, current: current)
         case .typing(let target):
             guard plan.target == .selection(target.range),

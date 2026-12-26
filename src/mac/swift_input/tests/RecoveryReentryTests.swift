@@ -142,7 +142,7 @@ struct RecoveryReentryTests: RecoveryFixture {
             }
         }
         try rig.key(.character, scriptedReply("箸", commit: "この"))
-        #expect(rig.document.text == "前この箸a後")
+        #expect(rig.document.text == "前この箸後")
         #expect(rig.document.mark == nil)
         #expect(rig.log.filter { $0 == .reset }.count == 1)
         #expect(rig.log.filter { $0 == .key }.count == 1)

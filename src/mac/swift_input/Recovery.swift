@@ -345,10 +345,7 @@ extension Core {
     func recoveryWritten(_ plan: WritePlan, _ outcome: WriteOutcome, _ frame: InputContext,
                          receipt: AppliedCommit?) -> Step? {
         guard let proof = plan.recovery else { return nil }
-        switch proof {
-        case .preserve, .insert: return splitRecoveryWritten(proof, frame, receipt)
-        default: break
-        }
+        if case .preserve(let typing) = proof { return splitRecoveryWritten(typing, frame, receipt) }
         if case .typing = proof {
             facts.typingTarget = nil
             // The ordinary response owns this new edit. On a stale target

@@ -101,7 +101,7 @@ extension HostAdapter {
         // The mark query can replace text without moving either
         // range. Check what this split write will overwrite again.
         switch plan.recovery {
-        case .preserve, .insert:
+        case .preserve:
             return matchesText()
         default: return true
         }

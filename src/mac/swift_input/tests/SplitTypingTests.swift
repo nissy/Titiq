@@ -16,7 +16,7 @@ extension SplitFixture {
 
 extension SplitReentryTests {
     @Test(arguments: [false, true], [false, true])
-    func nativeInputRechecksDestinationAfterEndingTheMark(live: Bool, protected: Bool) throws {
+    func nativeInputStopsAfterEndingTheMark(live: Bool, protected: Bool) throws {
         let rig = try start(live, replyLive: live)
         let doc = rig.document
         var reads: (selection: Int, text: Int)?
@@ -52,10 +52,9 @@ extension SplitReentryTests {
 }
 
 extension SplitReentryTests {
-    enum LastQueryChange: CaseIterable { case none, moved, replaced, changedMark }
-
-    @Test(arguments: [false, true], LastQueryChange.allCases)
-    func nativeInputChecksSelectionAfterTheLastMarkQuery(live: Bool, change: LastQueryChange) throws {
+    // Change the clause during the final check before its own write.
+    @Test(arguments: [false, true])
+    func nativeInputNeverRestoresAChangedClause(live: Bool) throws {
         let rig = try start(live, replyLive: live)
         let doc = rig.document
         doc.ignoresReplacement = true
@@ -64,60 +63,74 @@ extension SplitReentryTests {
             doc.onTextRead = nil
             doc.onMarkRead = nil
         }
-        rig.afterWrite = { driver in
-            driver.afterWrite = { nested in
+        rig.afterWrite = { [unowned doc] driver in
+            driver.afterWrite = { [unowned doc] nested in
                 try #require(doc.markedText == "箸")
                 doc.selection = 4..<5
-                if change != .changedMark {
-                    nested.afterWrite = { _ in
-                        try #require(doc.text == "前この箸後" && doc.mark == nil)
-                        // This field keeps the selection and ignores replacementRange.
-                        doc.selection = 4..<5
-                    }
-                }
-                let answer = try nested.key(.character, character: "x")
-                #expect(answer == .consumed)
-                doc.onTextRead = { [unowned doc = doc] in
-                    let preserving = change == .changedMark
-                    guard (doc.mark != nil) == preserving, let span = doc.readSpans.last,
-                          span.location == (preserving ? 3 : 4), span.length == 1 else { return }
+                #expect(try nested.key(.character, character: "x") == .consumed)
+                doc.onTextRead = { [unowned doc] in
+                    guard doc.mark != nil, let span = doc.readSpans.last,
+                          span.location == 3, span.length == 1 else { return }
                     doc.onTextRead = nil
-                    doc.onMarkRead = { [unowned doc = doc] in
+                    doc.onMarkRead = { [unowned doc] in
                         doc.onMarkRead = nil
                         queried = true
-                        switch change {
-                        case .none: break
-                        case .moved: doc.selection = 0..<1
-                        case .replaced, .changedMark:
-                            let mark = doc.mark
-                            do { try doc.replace("別") } catch { Issue.record(error) }
-                            doc.mark = mark
-                            doc.selection = 4..<5
-                        }
+                        let mark = doc.mark
+                        do { try doc.replace("別") } catch { Issue.record(error) }
+                        doc.mark = mark
+                        doc.selection = 4..<5
                     }
                 }
             }
         }
         try splitDuringNativeInput(rig, live: live)
         #expect(queried)
-        checkDocument(doc, after: change)
+        #expect(doc.text == "前この別後" && doc.mark == 3..<4 && doc.selection == 4..<5)
         #expect(!rig.log.contains(.delegate))
     }
 
-    private func checkDocument(_ doc: FakeDocument, after change: LastQueryChange) {
-        switch change {
-        case .none:
-            #expect(doc.text == "前この箸x" && doc.selection == 5..<5)
-        case .moved:
-            #expect(doc.text == "前この箸後" && doc.selection == 0..<1)
-        case .replaced:
-            #expect(doc.text == "前この箸別")
-            #expect(doc.selection == 4..<5)
-        case .changedMark:
-            #expect(doc.text == "前この別後")
-            #expect(doc.selection == 4..<5)
+    @Test(arguments: [false, true], [3, 4, 5])
+    func aCaretAtEitherEdgeEndsOnlyTheRest(live: Bool, position: Int) throws {
+        let rig = try start(live, text: "このはし", replyLive: live)
+        let doc = rig.document
+        rig.afterWrite = { driver in
+            driver.afterWrite = { nested in
+                try #require(doc.mark == 3..<5 && doc.selection == 5..<5)
+                if position != 5 { doc.selection = position..<position }
+                #expect(try nested.key(.shiftCharacter, character: "X") == .consumed)
+            }
         }
-        #expect(doc.mark == (change == .changedMark ? 3..<4 : nil))
+        try rig.key(.character, scriptedReply("はし", commit: "この", live: live))
+        #expect(doc.text == "前このはし後")
+        #expect(doc.mark == (position == 4 ? 3..<5 : nil))
+        #expect(rig.log.filter { $0 == .commit }.count == (position == 4 ? 1 : 2))
+        #expect(!rig.log.contains(.delegate))
+    }
+
+    @Test(arguments: [false, true])
+    func aSecondKeyDuringTheTargetQueryCancelsTheFirst(live: Bool) throws {
+        let rig = try start(live, replyLive: live)
+        let doc = rig.document
+        var interrupted = false
+        defer { doc.onMarkRead = nil }
+        rig.afterWrite = { [unowned doc] driver in
+            driver.afterWrite = { [unowned doc] (nested: CoreRig) throws in
+                doc.selection = 4..<5
+                doc.onMarkRead = { [unowned nested, unowned doc] in
+                    doc.onMarkRead = nil
+                    interrupted = true
+                    do {
+                        #expect(try nested.key(.character, character: "y") == .consumed)
+                    } catch { Issue.record(error) }
+                }
+                let answer = try nested.key(.backslash, character: "\\")
+                #expect(answer == .consumed)
+            }
+        }
+        try splitDuringNativeInput(rig, live: live)
+        #expect(interrupted && !rig.log.contains(.delegate))
+        #expect(doc.text == "前この箸後" && doc.mark == 3..<4)
+        #expect(rig.log.filter { $0 == .commit }.count == 1)
     }
 
     @Test(arguments: [false, true], [false, true])
@@ -144,9 +157,9 @@ extension SplitReentryTests {
         }
         try splitDuringNativeInput(rig, live: live)
         #expect(interrupted)
-        #expect(doc.text == "前この箸x")
+        #expect(doc.text == "前この箸後")
         #expect(doc.mark == nil)
-        #expect(doc.selection == 5..<5)
+        #expect(doc.selection == 4..<4)
         #expect(!rig.log.contains(.delegate))
         #expect(rig.log.filter { $0 == .key }.count == 1)
     }
@@ -231,7 +244,7 @@ extension SplitReentryTests {
 
     enum Following: CaseIterable, Sendable { case clause, selectedText, caret }
 
-    // The key ends the rest first. What it was to replace changed meanwhile
+    // Either range changes before the clause can safely be ended
     // (NativeKeyDuringRemainderCannotReplaceChangedTextOrFollowACaret).
     @Test(arguments: [false, true], Following.allCases)
     func aKeyDuringTheRestLeavesWhatChangedAlone(live: Bool, change: Following) throws {
@@ -246,23 +259,20 @@ extension SplitReentryTests {
             driver.afterWrite = { nested in
                 doc.selection = 4..<5
                 #expect(try nested.key(.character, character: "a") == .consumed)
-                if change == .clause { return try rewrite("前この別後", 3..<4) }
-                nested.afterWrite = { _ in
-                    try #require(doc.text == "前この箸後" && doc.mark == nil)
-                    if change == .selectedText {
-                        try rewrite("前この箸新", nil)
-                    } else {
-                        doc.selection = 0..<0
-                    }
+                switch change {
+                case .clause: try rewrite("前この別後", 3..<4)
+                case .selectedText: try rewrite("前この箸新", 3..<4)
+                case .caret: doc.selection = 0..<0
                 }
             }
         }
         try splitDuringNativeInput(rig, live: live)
-        #expect(rig.log.filter { $0 == .commit }.count == (change == .clause ? 1 : 2))
+        #expect(rig.log.filter { $0 == .commit }.count == 1)
+        #expect(doc.mark == 3..<4)
         switch change {
-        case .clause: #expect(doc.text == "前この別後" && doc.mark == 3..<4 && doc.selection == 4..<5)
-        case .selectedText: #expect(doc.text == "前この箸新" && doc.mark == nil && doc.selection == 4..<5)
-        case .caret: #expect(doc.text == "前この箸後" && doc.mark == nil && doc.selection == 0..<0)
+        case .clause: #expect(doc.text == "前この別後" && doc.selection == 4..<5)
+        case .selectedText: #expect(doc.text == "前この箸新" && doc.selection == 4..<5)
+        case .caret: #expect(doc.text == "前この箸後" && doc.selection == 0..<0)
         }
         #expect(!rig.log.contains(.delegate))
     }
@@ -295,7 +305,7 @@ extension SplitReentryTests {
         }
         try splitDuringNativeInput(rig, live: live)
         #expect(rig.log.filter { $0 == .reset }.count == 1)
-        #expect(rig.log.filter { $0 == .commit }.count == (host == .unsupported ? 1 : 3))
+        #expect(rig.log.filter { $0 == .commit }.count == (host == .unsupported ? 1 : 2))
         if host == .unsupported {
             try #require(doc.text == "前この箸後" && doc.mark == 3..<4 && doc.selection == 4..<5)
             rig.clearLog()
@@ -307,15 +317,17 @@ extension SplitReentryTests {
             #expect(rig.log.filter { $0 == .key }.count == 1)
             return
         }
-        let tail = host == .ignores ? "後" : ""
-        try #require(doc.text == "前この箸a" + tail && doc.mark == nil && doc.selection == 5..<5)
+        try #require(doc.text == "前この箸後" && doc.mark == nil)
+        #expect(doc.selection == (host == .honors ? 4..<5 : 4..<4))
+        #expect(!rig.log.contains(.delegate))
+        doc.selection = 4..<5
         try rig.press(.text("い"), character: "i")
-        let expected = "前この箸aい" + tail
-        #expect(doc.text == expected && doc.mark == 5..<6 && doc.selection == 6..<6)
+        let expected = "前この箸い"
+        #expect(doc.text == expected && doc.mark == 4..<5 && doc.selection == 5..<5)
         try rig.press(.enter)
-        #expect(doc.text == expected && doc.mark == nil && doc.selection == 6..<6)
+        #expect(doc.text == expected && doc.mark == nil && doc.selection == 5..<5)
         try rig.undoLastCommit()
-        #expect(doc.text == expected && doc.mark == (host == .honors ? 5..<6 : nil))
-        #expect(doc.selection == 6..<6 && rig.session.undos == (host == .honors ? 1 : 0))
+        #expect(doc.text == expected && doc.mark == (host == .honors ? 4..<5 : nil))
+        #expect(doc.selection == 5..<5 && rig.session.undos == (host == .honors ? 1 : 0))
     }
 }

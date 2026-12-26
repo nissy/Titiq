@@ -913,17 +913,18 @@ displaying its remainder and learning that result are separate events.
 **A character during the second write ([#174](https://github.com/nissy/Titiq/issues/174)).**
 In both implementations and live modes, a field that ended the mark takes
 the key. Otherwise, passing the key through could overwrite the remainder.
-Keep the character only for this write. Require explicit replacement
-support for a separate selection. After the call returns, verify both
-the mark and the separate selection, including their contents. Commit the mark
-with its own text, then check that the mark ended, the text is intact and
-the caret or selection agrees with the original destination. Insert the
-character once. A client ignoring the range may leave the selected text
-after it. If any proof fails, preserve the document and allow retyping.
-In the legacy input, a retry must also protect an interrupted split
-until the old mark can be resolved. An Option-modified character has
-no plain spelling to replay. Consume it if the mark may still be present.
-For both writes, recheck the text to be replaced and the selection after
+In Swift, consume this interrupting character without storing or replaying
+it. For a plain character with a verified separate destination, keep only
+the evidence needed to finish the remainder. An empty caret at either edge
+counts as separate even if it did not move. After the call returns, require
+explicit replacement support and verify the mark, selection and both texts.
+Commit only the mark with its own spelling. Never insert the interrupting
+character, even if the selection stays put. Let the user select again if
+needed and retype. An Option-modified character has no plain spelling and
+cannot initiate this commit. The legacy input could also insert the saved
+character after checking the destination again.
+
+Before finishing the mark, recheck its spelling and the selection after
 querying the mark. A field may change the spelling at the same range during
 that query. AppKit exposes separate reads and writes, so a change after the
 last observation cannot be ruled out. The nested key sequence remains
@@ -932,9 +933,19 @@ unconfirmed in real applications.
 **A new character outside an interrupted mark ([#284](https://github.com/nissy/Titiq/issues/284)).**
 In Swift, when the application still reports the old mark and a separate
 selection, check the original range and spelling before committing it
-unchanged. Never assume the client respects a replacement range. Convert
-the new character only after the mark ends and the destination still
-matches. Recheck before writing. If either check fails, consume the key
+unchanged. Never assume the client respects a replacement range.
+
+When returning to a field with this visible mark, consume the first plain
+character even if finishing the mark leaves the selection intact. Do not
+convert, delegate or replay that character. Retyping uses the current
+selection. This rule applies only to recovery at a separate destination.
+It does not stop a second key for the same mark or affect a character
+typed after the field has explicitly ended the mark.
+
+Without a recorded absence, for a key without a plain spelling (including
+Option), or after one stopped key, keep the existing continuation. Convert
+only after the mark ends and the destination still matches. Recheck before
+writing. If either check fails, consume the key
 and allow retyping. A visible mark also rules out delegation when the
 selection cannot be queried or the mark stops answering during the check.
 After protection ends, an outside selection cannot authorize an implicit

@@ -372,9 +372,9 @@ extension SplitCommitTests {
             }
         }
         try splitDuringNativeInput(rig, live: live)
-        #expect(doc.text == "前この箸a", "本文 \(doc.text.debugDescription) 操作 \(rig.log)")
+        #expect(doc.text == (hostEndedMark ? "前この箸a" : "前この箸後"), "本文 \(doc.text.debugDescription) 操作 \(rig.log)")
         #expect(doc.mark == nil)
-        #expect(doc.selection == 5..<5)
+        #expect(doc.selection == (hostEndedMark ? 5..<5 : 4..<4))
         #expect(rig.log.filter { $0 == .delegate }.count == (hostEndedMark ? 1 : 0))
         #expect(rig.log.filter { $0 == .key }.count == 1)
     }
