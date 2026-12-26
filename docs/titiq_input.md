@@ -262,8 +262,8 @@ marked Proposed are details that wait for the same confirmation.
   too, by the same limits: ありがとう for ありがtぷ (decided 2026-12-26).
   Otherwise what is 3 better comes after the best text, and one that is
   1 better after the second. At most two corrections, two particles, and three
-  in all. For a word alone in kana, at most two come after the best one, down to 1 worse; a key left out or one too
-  many costs 1 there: 市長, 使用, 資料 for しちょう (decided 2026-12-26).
+  in all. For a word alone in kana, at most two come after the best one, down to
+  1 worse; a key left out or one too many costs 1 there: 市長, 使用, 資料 for しちょう (decided 2026-12-26).
   Proposed · Corrections of kana alone and particles do not come first: with
   examples not used to set the limits, too few were right (`RetryReadingsTest`,
   `kReadingsFirst`).
@@ -319,10 +319,12 @@ marked Proposed are details that wait for the same confirmation.
   (`ScoresOrderTheTexts`, `RetryConversionTest.BrokenTextsAreLeftOut`,
   `EachPlaceHasItsOwnBest`, `NothingIsLeftOutOfOneWord`).
 - **When Zenz is asked.** Keep · For the texts of the reading typed a press
-  waits 0.15 seconds at most, the check
-  of the live text it waits for included; past that it is the dictionary's
-  order (decided 2026-12-26). From R, 0.08 for the check on Space come before
-  it (`TheCheckAndTheScoresShareTheLimit`). A check cut short there is not
+  waits 0.2 seconds at most, the check of the live text it waits for included;
+  past that it is the dictionary's order (decided 2026-12-26: 0.15 was too short
+  for long texts). From R, 0.08 for the check on Space come before it
+  (`TheCheckAndTheScoresShareTheLimit`, `ScoresOfTheReadingHaveAFifthOfASecond`).
+  Where they take so long, little is left of the 0.25 seconds for another
+  reading. A check cut short there is not
   started again: that text gets no correction afterwards. Proposed · Once for a
   round, at its
   first press, and all the scores are used or none. A key typed meanwhile waits

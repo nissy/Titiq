@@ -33036,7 +33036,7 @@ TEST_F(RetryKeyTest, ASlowSearchIsLeftAlone) {
   for (const bool zenz : {false, true}) {
     SCOPED_TRACE(zenz);
     Open(/*live=*/false, zenz);
-    peer().retry_reading_wait_() = absl::Milliseconds(100);
+    peer().retry_reading_wait_() = absl::Milliseconds(50);
     const auto clock = UseFakeClock();
     Type("asitanokaiginosityouwookurimasu");
     Press("Space");
@@ -33063,7 +33063,7 @@ TEST_F(RetryKeyTest, ASlowSearchIsLeftAlone) {
     peer().retry_reading_wait_() = -absl::Milliseconds(100);
     round(slow);
     EXPECT_EQ(pause.late_rounds, 0);
-    peer().retry_reading_wait_() = absl::Milliseconds(100);
+    peer().retry_reading_wait_() = absl::Milliseconds(50);
     round(slow);
     EXPECT_GE(round(slow), absl::Milliseconds(250));
     EXPECT_GT(pause.until,
@@ -33084,14 +33084,14 @@ TEST_F(RetryKeyTest, ASlowSearchIsLeftAlone) {
 TEST_F(RetryKeyTest, OnePressTakesAQuarterOfASecondAtMost) {
   EXPECT_EQ(SessionTestPeer(*std::make_unique<Session>(*engine_))
                 .retry_reading_wait_(),
-            absl::Milliseconds(100));
+            absl::Milliseconds(50));
   absl::Duration longest;
   for (const int look_usec : {0, 100, 500, 2000}) {
     for (const int cost : {0, 8, 16, 40, 400}) {
       for (const int text_cost : {0, 8, 16, 40, 400}) {
         SCOPED_TRACE(absl::StrCat(look_usec, " ", cost, " ", text_cost));
         Open(/*live=*/false, /*zenz=*/true);
-        peer().retry_reading_wait_() = absl::Milliseconds(100);
+        peer().retry_reading_wait_() = absl::Milliseconds(50);
         const auto clock = UseFakeClock();
         Type("kaiginosityouwookuru");
         Press("Space");
@@ -33113,6 +33113,35 @@ TEST_F(RetryKeyTest, OnePressTakesAQuarterOfASecondAtMost) {
   EXPECT_GE(longest, absl::Milliseconds(245));
 }
 
+// The texts of the reading typed are ordered by Zenz where all have their
+// scores in 0.2 seconds.
+TEST_F(RetryKeyTest, ScoresOfTheReadingHaveAFifthOfASecond) {
+  const std::string by_dictionary = ByDictionary("kusurigakiku").front();
+  ASSERT_NE(by_dictionary, "薬が効く");
+  Open(/*live=*/false, /*zenz=*/true);
+  const auto clock = UseFakeClock();
+  Type("kusurigakiku");
+  Press("Space");
+  const std::string text = Shown();
+  // How many are asked about.
+  auto scores = Score({{"薬が効く", -1}});
+  EXPECT_EQ(Retry(), "薬が効く");
+  const int asked = scores->count_of_reading();
+  ASSERT_GE(asked, 4);
+  for (const int total_msec : {190, 210, 400}) {
+    SCOPED_TRACE(total_msec);
+    Press("Escape");
+    Press("Space");
+    ASSERT_EQ(Shown(), text);
+    scores = Score({{"薬が効く", -1}});
+    scores->clock = clock;
+    scores->cost = absl::Milliseconds(total_msec) / asked;
+    const absl::Time began = clock->Now();
+    EXPECT_EQ(Retry(), total_msec < 200 ? "薬が効く" : by_dictionary);
+    EXPECT_LE(clock->Now() - began, absl::Milliseconds(200));
+  }
+}
+
 // Too late for the particles, the corrections already scored are shown. Zenz
 // is only to blame where it took the time.
 TEST_F(RetryKeyTest, LateParticlesLeaveTheCorrections) {
@@ -33121,7 +33150,7 @@ TEST_F(RetryKeyTest, LateParticlesLeaveTheCorrections) {
   for (const bool slow_zenz : {false, true}) {
     SCOPED_TRACE(slow_zenz);
     Open(/*live=*/false, /*zenz=*/true);
-    peer().retry_reading_wait_() = absl::Milliseconds(100);
+    peer().retry_reading_wait_() = absl::Milliseconds(50);
     const auto clock = UseFakeClock();
     Type("kaiginosityouwookuru");
     Press("Space");
@@ -34898,21 +34927,21 @@ TEST_F(RetryKeyTest, ASlowScorerIsLeftAlone) {
     return shown;
   };
   const absl::Time began = absl::Now();
-  EXPECT_EQ(retry(35), by_dictionary);
-  EXPECT_LT(absl::Now() - began, absl::Milliseconds(145));
+  EXPECT_EQ(retry(50), by_dictionary);
+  EXPECT_LT(absl::Now() - began, absl::Milliseconds(195));
   // The text shown and two of the others.
   EXPECT_EQ(scores->count(), 3);
   // Once is not enough, nor twice with an answer in time between.
   EXPECT_EQ(retry(0), "薬が効く");
-  EXPECT_EQ(retry(35), by_dictionary);
+  EXPECT_EQ(retry(50), by_dictionary);
   EXPECT_EQ(retry(0), "薬が効く");
-  EXPECT_EQ(retry(35), by_dictionary);
+  EXPECT_EQ(retry(50), by_dictionary);
   // A refusal says nothing of the time.
   scores->failed = "薬が効く";
   EXPECT_EQ(retry(0), by_dictionary);
   scores->failed.clear();
   EXPECT_EQ(peer().retry_score_pause_().late_rounds, 1);
-  EXPECT_EQ(retry(35), by_dictionary);
+  EXPECT_EQ(retry(50), by_dictionary);
   EXPECT_EQ(retry(0), by_dictionary);
   EXPECT_EQ(scores->count(), 0);
 
@@ -34925,8 +34954,8 @@ TEST_F(RetryKeyTest, ASlowScorerIsLeftAlone) {
   EXPECT_EQ(retry(0), "薬が効く");
 
   // Turning the correction off and on ends it.
-  retry(35);
-  retry(35);
+  retry(50);
+  retry(50);
   EXPECT_EQ(retry(0), by_dictionary);
   for (const bool zenz : {false, true}) {
     config_.set_use_zenz_live_correction(zenz);
@@ -34947,7 +34976,7 @@ TEST_F(RetryKeyTest, OneSlowTextIsWaitedFor) {
 // The check of the live text and the scores: one limit from the key on.
 TEST_F(RetryKeyTest, TheCheckAndTheScoresShareTheLimit) {
   const std::string by_dictionary = ByDictionary("kusurigakiku").front();
-  for (const int check_msec : {100, 600}) {
+  for (const int check_msec : {110, 600}) {
     SCOPED_TRACE(check_msec);
     Open(/*live=*/true, /*zenz=*/true);
     const auto scores = Score({{"薬が効く", -1}});
@@ -34963,8 +34992,8 @@ TEST_F(RetryKeyTest, TheCheckAndTheScoresShareTheLimit) {
     ASSERT_TRUE(SendKey("Ctrl t", session_.get(), &command_));
     const absl::Duration waited = absl::Now() - began;
     EXPECT_EQ(Shown(), by_dictionary);
-    EXPECT_GE(waited, absl::Milliseconds(100));
-    EXPECT_LT(waited, absl::Milliseconds(210));
+    EXPECT_GE(waited, absl::Milliseconds(110));
+    EXPECT_LT(waited, absl::Milliseconds(260));
     // The scorer had no fair chance.
     EXPECT_EQ(peer().retry_score_pause_().late_rounds, 0);
   }

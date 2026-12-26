@@ -213,7 +213,7 @@ constexpr uint32_t kZenzCheckAnswerWaitMsec = 10;
 // text, if there is one, and the scores of its texts together. Past it the
 // texts come in the dictionary's order. A reconversion's first check has its
 // own limit before it.
-constexpr absl::Duration kRetryWait = absl::Milliseconds(150);
+constexpr absl::Duration kRetryWait = absl::Milliseconds(200);
 // Past this much of the wait, the search for other readings makes way for the
 // answers still to come.
 constexpr absl::Duration kReadingSearchBesideScores = absl::Milliseconds(100);

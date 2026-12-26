@@ -605,7 +605,7 @@ class Session {
   // They are waited for this much longer, once the ones of the reading typed
   // are known. Too late, none of them is shown. Longer in tests, which are not
   // optimized.
-  absl::Duration retry_reading_wait_ = absl::Milliseconds(100);
+  absl::Duration retry_reading_wait_ = absl::Milliseconds(50);
   // The time of the key's limits, which is not set back or forward. Another
   // one in tests.
   std::function<absl::Time()> retry_clock_ = [] {
