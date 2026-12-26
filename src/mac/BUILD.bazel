@@ -198,7 +198,6 @@ mozc_cc_library(
     srcs = ["zenz_context_acquisition.cc"],
     hdrs = ["zenz_context_acquisition.h"],
     visibility = ["//mac/swift_input:__pkg__"],
-    deps = ["//base:util"],
 )
 
 mozc_cc_test(

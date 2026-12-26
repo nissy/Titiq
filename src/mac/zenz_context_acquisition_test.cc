@@ -62,15 +62,5 @@ TEST(ZenzContextAcquisitionTest, ReadUnitsCoverMozcAndZenz) {
   EXPECT_EQ(GetPrecedingReadUtf16Units(4096), 257u);
 }
 
-TEST(ZenzContextAcquisitionTest, TakesTrailingUnicodeCharacters) {
-  constexpr char kText[] =
-      "\xE7\x94\xB2\xF0\xA0\xAE\x9F\xE4\xB9\x99\xE4\xB8\x99";
-  constexpr char kLastTwo[] = "\xE4\xB9\x99\xE4\xB8\x99";
-
-  EXPECT_EQ(TakeTrailingZenzContextCharacters(kText, 2), kLastTwo);
-  EXPECT_EQ(TakeTrailingZenzContextCharacters(kText, 99), kText);
-  EXPECT_EQ(TakeTrailingZenzContextCharacters(kText, 0), "");
-}
-
 }  // namespace
 }  // namespace mozc::mac
