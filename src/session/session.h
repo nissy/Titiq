@@ -49,6 +49,7 @@
 #include "absl/functional/function_ref.h"
 #include "absl/strings/string_view.h"
 #include "absl/time/time.h"
+#include "base/conversion_revision.h"
 #include "composer/composer.h"
 #include "composer/table.h"
 #include "converter/reading_search.h"
@@ -446,7 +447,18 @@ class Session {
   std::string pending_reranked_preedit_commit_value_;
   std::vector<std::string> pending_reranked_preedit_commit_segment_keys_;
 
+  struct ShownConversion {
+    uint64_t revision;
+    int64_t second;
+    std::string context;
+    engine::ConversionForCheck conversion;
+  };
   struct PendingZenzLiveCorrection {
+    // Only the very first live callback may take this exact conversion.
+    // ConversionRequestOnly deliberately drops it.
+    std::optional<ShownConversion> captured;
+    // Covers all scoring rounds, including a change of focus source.
+    DictionarySnapshot dictionary;
     uint32_t generation = 0;
     std::string key;
     float confidence_margin = 0.0f;
@@ -457,6 +469,9 @@ class Session {
     // Typing/spelling corrections visible in the Mozc baseline. The prompt
     // uses their corrected reading, and the result must keep their surfaces.
     std::vector<ReadingCorrectionSpan> reading_corrections;
+    // The optional review budget starts at scheduling. A delayed live
+    // callback resets issued_at for normal verification only.
+    absl::Time scheduled_at;
     absl::Time issued_at;
     uint32_t poll_count = 0;
     bool keep_kanji_words = false;
@@ -499,6 +514,7 @@ class Session {
     PendingZenzLiveCorrection ConversionRequestOnly() const;
     uint32_t WaitMsec() const;
     absl::Time Deadline() const;
+    absl::Time ReviewDeadline() const;
     void AttachCallback(commands::Command* command, uint32_t delay_msec) const;
   };
 
@@ -802,7 +818,8 @@ class Session {
                            bool deleting);
   bool ConvertLiveReading(commands::Command* command,
                           const std::string& live_conversion_key,
-                          const std::string& live_conversion_preedit);
+                          const std::string& live_conversion_preedit,
+                          std::optional<ShownConversion>* capture = nullptr);
   // Makes the converter's conversion the live text.
   void ShowConversionAsLiveText(commands::Command* command,
                                 const std::string& live_conversion_key,
@@ -950,7 +967,12 @@ class Session {
                       engine::ConversionForCheck* space_conversion);
   bool OutputPendingZenzCheck(commands::Command* command) const;
   bool ApplyZenzLiveCorrection(mozc::commands::Command* command);
-  bool AdvancePendingZenzLiveCorrection(commands::Command* command);
+  void InvalidateShownConversion();
+  bool CanReuseShownConversion() const;
+  bool MatchesShownConversion(const ShownConversion& shown,
+                              const PendingZenzLiveCorrection& pending) const;
+  bool AdvancePendingZenzLiveCorrection(commands::Command* command,
+                                       bool live_callback = false);
   std::optional<absl::Time> HeldZenzCheckDeadline() const;
   absl::Time CurrentZenzCheckDeadline() const;
   absl::string_view ExpiredZenzCheckReason(absl::Time now) const;
@@ -989,6 +1011,7 @@ class Session {
   // `fixed`.
   std::optional<std::string> CheckZenzFix(
       absl::string_view fixed, absl::string_view prefix,
+      const engine::ConversionPreferences& preferences,
       std::vector<size_t>* reading_correction_offsets) const;
   // Selection text and the lookup reading have distinct lifetimes.
   bool LoadReconversionReading(absl::string_view text, std::string original);

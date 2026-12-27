@@ -62,6 +62,7 @@
 #include "absl/time/time.h"
 #include "absl/types/span.h"
 #include "base/clock.h"
+#include "base/conversion_revision.h"
 #include "base/date_util.h"
 #include "base/japanese_util.h"
 #include "base/number_util.h"
@@ -908,6 +909,7 @@ std::vector<std::string> GetConversions(
     absl::Span<const std::string> extra_date_formats,
     absl::Span<const std::string> extra_datetime_formats) {
   std::vector<std::string> results;
+  ConversionRevision::Invalidate();
   const absl::TimeZone tz = Clock::GetTimeZone();
   const absl::CivilMinute cm = GetCivilMinuteWithDiff(data.type, data.diff, tz);
 
@@ -1052,6 +1054,7 @@ std::vector<DateCandidate> GetWeekdayConversions(
     absl::Span<const std::string> extra_date_formats) {
   DCHECK_EQ(data.type, WEEKDAY);
 
+  ConversionRevision::Invalidate();
   const absl::TimeZone tz = Clock::GetTimeZone();
   const absl::CivilDay today = absl::ToCivilDay(Clock::GetAbslTime(), tz);
   const int today_weekday = static_cast<int>(absl::GetWeekday(today));
@@ -1635,6 +1638,7 @@ GetSeparatedDateResizeRequest(const ConversionRequest& request,
   }
 
   if (!parsed->has_year) {
+    ConversionRevision::Invalidate();
     const absl::TimeZone tz = Clock::GetTimeZone();
     const uint32_t current_year = static_cast<uint32_t>(
         absl::ToCivilDay(Clock::GetAbslTime(), tz).year());
@@ -1680,6 +1684,7 @@ bool AppendFullDateCandidates(
     return false;
   }
 
+  if (!extra_date_formats.empty()) ConversionRevision::Invalidate();
   const absl::TimeZone tz = Clock::GetTimeZone();
   const absl::Time at =
       absl::FromCivil(absl::CivilSecond(year, month, day, 0, 0, 0), tz);
@@ -1797,6 +1802,7 @@ bool DateRewriter::RewriteConsecutiveDigits(
       date_expression) {
     ParsedDateExpression parsed = *date_expression;
     if (!parsed.has_year) {
+      ConversionRevision::Invalidate();
       const absl::TimeZone tz = Clock::GetTimeZone();
       parsed.year = static_cast<uint32_t>(
           absl::ToCivilDay(Clock::GetAbslTime(), tz).year());

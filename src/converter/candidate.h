@@ -78,6 +78,8 @@ struct ProperNounSpan {
   // True only for a wholly geographic selected expression. Mixed names keep
   // the existing protection policy.
   bool is_geographic_name = false;
+
+  bool operator==(const ProperNounSpan&) const = default;
 };
 
 // User-dictionary lexical material observed on an N-best node path.

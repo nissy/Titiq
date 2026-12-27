@@ -7152,6 +7152,152 @@ TEST_F(EngineConverterTest, DoNotReplayProtectedSentences) {
   }
 }
 
+TEST_F(EngineConverterTest, LongReviewCountsDifferentSpellingsAndKeepsExclusions) {
+  auto mock = std::make_shared<MockConverter>();
+  EngineConverter engine(mock, request_, config_);
+  const std::string first = "まいにちしりょうをかくにんしていますが、";
+  for (bool long_reading : {false, true}) {
+    SCOPED_TRACE(long_reading);
+    // The reading, not the shorter displayed text, crosses 40 characters.
+    const std::string last = long_reading
+                                 ? "がみじかいためもっとじかんがほしい。"
+                                 : "がみじかいためもっとじかんがほしい";
+    composer_->Reset();
+    composer_->InsertCharacterPreedit(first + "きかん" + last);
+    Segments source;
+    AddSegmentWithSingleCandidate(&source, first, "毎日資料を確認していますが、");
+    AddSegmentWithSingleCandidate(&source, "きかん", "機関");
+    AddSegmentWithSingleCandidate(&source, last, last);
+    auto* middle = source.mutable_conversion_segment(1);
+    // The same spelling can occur on multiple dictionary paths. The
+    // ordinary pass continues to use the first eight raw positions.
+    for (const char* value : {"機関", "帰還", "帰還", "基幹", "器官",
+                              "季刊", "気管", "旗艦", "気候", "貴館",
+                              "貴館", "帰還", "期間", "奇観"}) {
+      auto* c = middle->add_candidate();
+      c->key = c->content_key = "きかん";
+      c->value = c->content_value = value;
+    }
+    auto* other = middle->mutable_candidate(9);
+    other->key = other->content_key = "きこう";
+    middle->mutable_candidate(10)->attributes |=
+        converter::Attribute::USER_DICTIONARY;
+    EXPECT_CALL(*mock, StartConversion(_, _))
+        .WillOnce(DoAll(SetArgPointee<1>(source), Return(true)));
+    const auto checked = engine.ConvertForCheck(
+        *composer_, Context(), engine.conversion_preferences(), nullptr, nullptr);
+    ASSERT_TRUE(checked);
+    ASSERT_EQ(checked->focus_groups.size(), 3);
+    EXPECT_THAT(checked->focus_groups[1],
+                ::testing::ElementsAre("機関", "機関", "帰還", "帰還",
+                                       "基幹", "器官", "季刊", "気管"));
+    if (long_reading) {
+      // The second 貴館 has no attribute. It must not resurrect the
+      // dictionary spelling or take a second slot. 期間 is raw rank 14
+      // but distinct rank 10. 奇観 is the first outside the limit.
+      ASSERT_EQ(checked->review_groups.size(), 3);
+      EXPECT_THAT(checked->review_groups[1],
+                  ::testing::ElementsAre("機関", "帰還", "基幹", "器官",
+                                         "季刊", "気管", "旗艦", "", "",
+                                         "期間"));
+    } else {
+      EXPECT_TRUE(checked->review_groups.empty());
+    }
+  }
+}
+
+TEST_F(EngineConverterTest, LongReviewKeepsNamesAndRejectsUserChoices) {
+  auto mock = std::make_shared<MockConverter>();
+  EngineConverter engine(mock, request_, config_);
+  engine.SetConfig(config_, /*live_conversion=*/true);
+  const std::string first = "やまだたろうは";
+  const std::string second = "まいにちしりょうをかくにんしていますが、";
+  const std::string last = "がみじかいためもっとじかんがほしい。";
+  composer_->InsertCharacterPreedit(first + second + "きかん" + last);
+  Segments source;
+  AddSegmentWithSingleCandidate(&source, first, "山田太郎は");
+  AddSegmentWithSingleCandidate(&source, second, "毎日資料を確認していますが、");
+  AddSegmentWithSingleCandidate(&source, "きかん", "機関");
+  AddSegmentWithSingleCandidate(&source, last, "が短いためもっと時間が欲しい。");
+  auto* name = source.mutable_conversion_segment(0)->mutable_candidate(0);
+  name->proper_noun_spans.push_back(
+      {0, 0, "やまだたろう", "山田太郎", {"やまだ", "たろう"}, true});
+  auto* period = source.mutable_conversion_segment(2)->add_candidate();
+  period->key = period->content_key = "きかん";
+  period->value = period->content_value = "期間";
+  EXPECT_CALL(*mock, StartConversion(_, _))
+      .WillRepeatedly([&](const ConversionRequest&, Segments* out) {
+        *out = source;
+        return true;
+      });
+  auto prefs = engine.conversion_preferences();
+  const auto check = [&] {
+    return engine.ConvertForCheck(*composer_, Context(), prefs, nullptr, nullptr);
+  };
+  const auto baseline = check();
+  ASSERT_TRUE(baseline);
+  ASSERT_EQ(baseline->checked_heads.size(), 4);
+  ASSERT_EQ(baseline->checked_heads[0].proper_noun_spans.size(), 1);
+  auto plan = std::make_shared<CheckedSegmentPlan>();
+  plan->original = baseline->checked_heads;
+  plan->changed = {{2, "期間"}};
+  plan->require_exact_replay = true;
+  prefs.checked_plan = plan;
+  SurfacePrefixConstraint constraint;
+  constraint.prefix = "山田太郎は毎日資料を確認していますが、期間が短いため"
+                      "もっと時間が欲しい。";
+  Segments replay = source;
+  replay.mutable_conversion_segment(2)->move_candidate(1, 0);
+  EXPECT_CALL(*mock, StartConversionWithSurfacePrefix(_, _, _, _))
+      .WillRepeatedly([&](const ConversionRequest&,
+                          const SurfacePrefixConstraint&, Segments* out,
+                          SurfacePrefixOutcome* status) {
+        *out = replay;
+        *status = SurfacePrefixOutcome::kApplied;
+        return true;
+      });
+  const auto validate = [&] {
+    SurfacePrefixOutcome outcome;
+    return engine.ConvertForCheck(*composer_, Context(), prefs, &constraint,
+                                  &outcome);
+  };
+  const auto fixed = validate();
+  ASSERT_TRUE(fixed);
+  EXPECT_EQ(fixed->value, constraint.prefix);
+  ASSERT_EQ(fixed->proper_nouns.size(), 1);
+  EXPECT_EQ(fixed->proper_nouns.front().value, "山田太郎");
+  // Same visible spelling without proof of the same name is insufficient.
+  auto* top = replay.mutable_conversion_segment(0)->mutable_candidate(0);
+  top->proper_noun_spans.clear();
+  EXPECT_FALSE(validate());
+  *top = *name;
+  top->proper_noun_spans.front().verified_personal_full_name = false;
+  EXPECT_FALSE(validate());
+  // A plan cannot itself designate the name as an edit, even if the
+  // converter would supply the exact replacement.
+  top->proper_noun_spans.clear();
+  top->value = top->content_value = "山田太朗は";
+  plan->changed.emplace_back(0, top->value);
+  constraint.prefix.replace(0, name->value.size(), top->value);
+  EXPECT_FALSE(validate());
+
+  prefs.checked_plan.reset();
+  auto* other = source.mutable_conversion_segment(1)->mutable_candidate(0);
+  other->attributes |= converter::Attribute::USER_DICTIONARY;
+  const auto dictionary = check();
+  ASSERT_TRUE(dictionary);
+  EXPECT_TRUE(dictionary->checked_heads.empty());
+  other->attributes &= ~converter::Attribute::USER_DICTIONARY;
+  ASSERT_TRUE(engine.Convert(*composer_, Context()));
+  EXPECT_CALL(*mock, CommitSegmentValue(_, _, _)).WillRepeatedly(FixSegmentValue);
+  EXPECT_CALL(*mock, FocusSegmentValue(_, 0, 0)).WillOnce(Return(true));
+  ASSERT_TRUE(engine.CandidateMoveToId(0, *composer_));
+  const auto manual = check();
+  ASSERT_TRUE(manual);
+  EXPECT_FALSE(manual->user_ranges.empty());
+  EXPECT_TRUE(manual->checked_heads.empty());
+}
+
 TEST_F(EngineConverterTest, CheckAndReplayPreserveAnUnchangedSegment) {
   auto mock = std::make_shared<MockConverter>();
   EngineConverter engine(mock, request_, config_);

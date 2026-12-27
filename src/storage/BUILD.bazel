@@ -50,6 +50,7 @@ mozc_cc_library(
     deps = [
         "//base:bits",
         "//base:clock",
+        "//base:conversion_revision",
         "//base:file_util",
         "//base:hash",
         "//base:mmap",

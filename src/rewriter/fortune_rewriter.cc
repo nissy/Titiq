@@ -42,6 +42,7 @@
 #include "absl/time/civil_time.h"
 #include "absl/time/time.h"
 #include "base/clock.h"
+#include "base/conversion_revision.h"
 #include "converter/attribute.h"
 #include "converter/candidate.h"
 #include "converter/segments.h"
@@ -198,6 +199,7 @@ bool FortuneRewriter::Rewrite(const ConversionRequest& request,
   if (key != "おみくじ") {
     return false;
   }
+  ConversionRevision::Invalidate();
   fortune_data_->ChangeFortune();
   // Insert a fortune candidate into the last of all candidates.
   return InsertCandidate(fortune_data_->fortune_type(),

@@ -47,6 +47,7 @@
 #include "absl/types/span.h"
 #include "base/bits.h"
 #include "base/config_file_stream.h"
+#include "base/conversion_revision.h"
 #include "base/number_util.h"
 #include "base/strings/assign.h"
 #include "base/strings/japanese.h"
@@ -778,6 +779,7 @@ CharacterFormManager::CharacterFormManager() : data_(std::make_unique<Data>()) {
 }
 
 void CharacterFormManager::ReloadConfig(const Config& config) {
+  ConversionRevision::Change revision_change;
   Clear();
   if (config.character_form_rules_size() > 0) {
     for (size_t i = 0; i < config.character_form_rules_size(); ++i) {
@@ -845,11 +847,13 @@ void CharacterFormManager::PrepareToLearn() {
 }
 
 bool CharacterFormManager::ClearHistory() {
+  ConversionRevision::Change revision_change;
   MOZC_VLOG(1) << "CharacterFormManager::ClearHistory() is called";
   return data_->GetFile().Erase();
 }
 
 void CharacterFormManager::Clear() {
+  ConversionRevision::Change revision_change;
   MOZC_VLOG(1) << "CharacterFormManager::Clear() is called";
   data_->GetConversionManager()->Clear();
   data_->GetPreeditManager()->Clear();
@@ -857,6 +861,7 @@ void CharacterFormManager::Clear() {
 
 void CharacterFormManager::SetCharacterForm(const absl::string_view input,
                                             Config::CharacterForm form) {
+  ConversionRevision::Change revision_change;
   // no need to call Preedit, as storage is shared
   // GetPreeditManager()->SetCharacterForm(input, form);
   PrepareToLearn();
@@ -865,6 +870,7 @@ void CharacterFormManager::SetCharacterForm(const absl::string_view input,
 
 void CharacterFormManager::GuessAndSetCharacterForm(
     const absl::string_view input) {
+  ConversionRevision::Change revision_change;
   // no need to call Preedit, as storage is shared
   // GetPreeditManager()->SetCharacterForm(input, form);
   PrepareToLearn();
@@ -873,6 +879,7 @@ void CharacterFormManager::GuessAndSetCharacterForm(
 
 void CharacterFormManager::SetLastNumberStyle(
     const NumberFormStyle& form_style) {
+  ConversionRevision::Change revision_change;
   PrepareToLearn();
   // A numeric style commit also establishes the conversion width of '0'.
   // The inner update may reconcile the *previous* style; the explicit newly
@@ -892,15 +899,18 @@ CharacterFormManager::GetLastNumberStyle() const {
 
 void CharacterFormManager::AddPreeditRule(const absl::string_view input,
                                           Config::CharacterForm form) {
+  ConversionRevision::Change revision_change;
   data_->GetPreeditManager()->AddRule(input, form);
 }
 
 void CharacterFormManager::AddConversionRule(const absl::string_view input,
                                              Config::CharacterForm form) {
+  ConversionRevision::Change revision_change;
   data_->GetConversionManager()->AddRule(input, form);
 }
 
 void CharacterFormManager::SetDefaultRule() {
+  ConversionRevision::Change revision_change;
   data_->GetPreeditManager()->SetDefaultRule();
   data_->GetConversionManager()->SetDefaultRule();
 }

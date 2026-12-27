@@ -228,6 +228,7 @@ mozc_cc_library(
         ":config_handler",
         "//base:bits",
         "//base:config_file_stream",
+        "//base:conversion_revision",
         "//base:number_util",
         "//base:util",
         "//base:vlog",

@@ -15,6 +15,7 @@
 
 #include "absl/status/status.h"
 #include "absl/strings/string_view.h"
+#include "base/conversion_revision.h"
 #include "base/file_util.h"
 #include "base/system_util.h"
 
@@ -83,6 +84,7 @@ bool PinnedCandidateStore::LoadLocked() {
   if (loaded_) return true;
   if (path_.empty()) return false;
 
+  ConversionRevision::Change revision_change;
   // A genuinely absent file is the only acceptable empty initial state:
   // permission errors and transient I/O failures must not erase old pins.
   const auto read = FileUtil::GetContentsIfExists(path_);
@@ -161,6 +163,7 @@ bool PinnedCandidateStore::Pin(absl::string_view reading,
   // A thread mutex or a unique temp filename alone cannot prevent lost edits.
   const ScopedPinFileLock file_lock(path_);
   if (!file_lock.locked()) return false;
+  ConversionRevision::Change revision_change;
   loaded_ = false;
   if (!LoadLocked()) return false;
   std::map<std::string, std::string> updated = entries_;
@@ -176,6 +179,7 @@ bool PinnedCandidateStore::Unpin(absl::string_view reading,
   std::lock_guard<std::mutex> lock(mu_);
   const ScopedPinFileLock file_lock(path_);
   if (!file_lock.locked()) return false;
+  ConversionRevision::Change revision_change;
   loaded_ = false;
   if (!LoadLocked()) return false;
   auto it = entries_.find(std::string(reading));

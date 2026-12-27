@@ -53,6 +53,7 @@
 #include "absl/time/time.h"
 #include "base/bits.h"
 #include "base/clock.h"
+#include "base/conversion_revision.h"
 #include "base/hash.h"
 #include "base/mmap.h"
 #include "base/stored_file.h"
@@ -150,6 +151,7 @@ bool LruStorage::Clear() {
   if (lru_list_.empty()) {
     return true;
   }
+  ConversionRevision::Change revision_change;
   std::fill(begin_, end_, 0);
   lru_list_.clear();
   lru_map_.clear();
@@ -216,6 +218,7 @@ bool LruStorage::Merge(const LruStorage& storage) {
   // TODO(taku): this part is not atomic.
   // If the converter process is killed while memcpy or memset is running,
   // the storage data will be broken.
+  ConversionRevision::Change revision_change;
   char* new_end = absl::c_copy_n(buf, new_size, begin_);
   if (new_size < old_size) {
     std::fill(new_end, end_, 0);
@@ -225,6 +228,7 @@ bool LruStorage::Merge(const LruStorage& storage) {
 }
 
 bool LruStorage::Open(const char* filename) {
+  ConversionRevision::Change revision_change;
   Close();
   absl::StatusOr<Mmap> mmap = Mmap::Map(filename, Mmap::READ_WRITE);
   if (!mmap.ok()) {
@@ -319,6 +323,7 @@ bool LruStorage::ReadMapped() {
 }
 
 void LruStorage::Close() {
+  ConversionRevision::Change revision_change;
   filename_.clear();
   mmap_.Close();
   lru_list_.clear();
@@ -362,6 +367,7 @@ bool LruStorage::Touch(const absl::string_view key) {
   if (it == lru_map_.end()) {
     return false;
   }
+  ConversionRevision::Change revision_change;
   Update(*it->second);
   // Move the node pointed to by it->second to the front.
   lru_list_.splice(lru_list_.begin(), lru_list_, it->second);
@@ -374,6 +380,7 @@ bool LruStorage::Insert(const absl::string_view key, const char* value) {
   }
   const uint64_t fp = LegacyFingerprintWithSeed(key, seed_);
 
+  ConversionRevision::Change revision_change;
   // If the data corresponding to |key| already exists in LRU, update it.
   {
     auto it = lru_map_.find(fp);
@@ -420,6 +427,7 @@ bool LruStorage::TryInsert(const absl::string_view key, const char* value) {
   const uint64_t fp = LegacyFingerprintWithSeed(key, seed_);
   auto it = lru_map_.find(fp);
   if (it != lru_map_.end()) {
+    ConversionRevision::Change revision_change;
     Update(*it->second, fp, value, value_size_);
     lru_list_.splice(lru_list_.begin(), lru_list_, it->second);
   }
@@ -446,6 +454,7 @@ bool LruStorage::Delete(uint64_t fp, std::list<char*>::iterator it) {
     LOG(ERROR) << "next_item_ points to invalid location (broken?)";
     return false;
   }
+  ConversionRevision::Change revision_change;
   next_item_ -= item_size();
 
   // Backup the location of mmap region to which another element will be moved.
@@ -493,6 +502,7 @@ int LruStorage::DeleteElementsBefore(uint32_t timestamp) {
 
 void LruStorage::Write(size_t i, uint64_t fp, const absl::string_view value,
                        uint32_t last_access_time) {
+  ConversionRevision::Change revision_change;
   DCHECK_LT(i, size_);
   char* ptr = begin_ + (i * item_size());
   ptr = StoreUnaligned<uint64_t>(fp, ptr);

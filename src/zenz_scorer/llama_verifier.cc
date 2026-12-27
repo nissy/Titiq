@@ -16,6 +16,8 @@
 #include <utility>
 #include <vector>
 
+#include <Accelerate/Accelerate.h>
+#include <dispatch/dispatch.h>
 #include <poll.h>
 #include <sys/socket.h>
 #include <sys/types.h>
@@ -54,21 +56,33 @@ void InitBackendOnce() {
   });
 }
 
-// log-softmax of |logits| into |row|.
-void LogSoftmax(const float* logits, int n, std::vector<float>* row) {
+}  // namespace
+
+void internal::LogSoftmax(const float* logits, int n, std::vector<float>* row) {
   row->resize(n);
-  const float max = *std::max_element(logits, logits + n);
+  if (n == 0) return;
+  float max;
+  vDSP_maxv(logits, 1, &max, n);
+  // Bound scratch space independently of vocabulary size. Keep subtraction
+  // in float and accumulate doubles in token order as in the scalar version.
+  constexpr int kBlock = 256;
+  double shifted[kBlock];
+  double weights[kBlock];
   double sum = 0.0;
-  for (int i = 0; i < n; ++i) {
-    sum += std::exp(static_cast<double>(logits[i] - max));
+  for (int start = 0; start < n;) {
+    const int count = std::min(kBlock, n - start);
+    for (int i = 0; i < count; ++i) {
+      shifted[i] = logits[start + i] - max;
+    }
+    vvexp(weights, shifted, &count);
+    for (int i = 0; i < count; ++i) sum += weights[i];
+    start += count;
   }
   const float log_sum = max + static_cast<float>(std::log(sum));
   for (int i = 0; i < n; ++i) {
     (*row)[i] = std::min(0.0f, logits[i] - log_sum);
   }
 }
-
-}  // namespace
 
 LlamaVerifier::LlamaVerifier(LlamaVerifierOptions options)
     : options_(std::move(options)) {}
@@ -234,20 +248,38 @@ std::string LlamaVerifier::Piece(int32_t token) const {
   return std::string(buffer, n);
 }
 
-void LlamaVerifier::Describe(const float* row, int32_t own,
+std::vector<int32_t> internal::TopTokenIds(const std::vector<float>& row,
+                                           int top_k) {
+  if (top_k <= 0 || row.empty()) return {};
+  const size_t k = std::min(static_cast<size_t>(top_k), row.size());
+  const auto better = [&row](int32_t a, int32_t b) {
+    return row[a] > row[b] || (row[a] == row[b] && a < b);
+  };
+  // Keep the weakest retained token at the root. Only replacements
+  // require heap work, and only k IDs are ever materialized at once.
+  std::vector<int32_t> ids(k);
+  std::iota(ids.begin(), ids.end(), 0);
+  std::make_heap(ids.begin(), ids.end(), better);
+  for (size_t i = k; i < row.size(); ++i) {
+    // IDs arrive in ascending order, so a tie cannot displace the root.
+    if (!(row[i] > row[ids.front()])) continue;
+    const auto id = static_cast<int32_t>(i);
+    std::pop_heap(ids.begin(), ids.end(), better);
+    ids.back() = id;
+    std::push_heap(ids.begin(), ids.end(), better);
+  }
+  std::sort_heap(ids.begin(), ids.end(), better);
+  return ids;
+}
+
+void LlamaVerifier::Describe(Row* row, int32_t own,
                              ::mozc::zenz::ZenzTokenInfo* info) const {
   info->bytes = Piece(own);
-  info->logprob = row[own];
-  const int k = std::min(options_.top_k, n_vocab_);
-  std::vector<int32_t> ids(n_vocab_);
-  std::iota(ids.begin(), ids.end(), 0);
-  std::partial_sort(ids.begin(), ids.begin() + k, ids.end(),
-                    [row](int32_t a, int32_t b) {
-                      return row[a] > row[b] || (row[a] == row[b] && a < b);
-                    });
+  info->logprob = row->logprobs[own];
   info->top.clear();
-  for (int i = 0; i < k; ++i) {
-    info->top.push_back({Piece(ids[i]), row[ids[i]]});
+  info->top.reserve(row->top_ids.size());
+  for (const int32_t id : row->top_ids) {
+    info->top.push_back({Piece(id), row->logprobs[id]});
   }
 }
 
@@ -269,7 +301,7 @@ bool LlamaVerifier::Extend(const std::vector<int32_t>& all, size_t first_row,
       ++start;
     }
     for (size_t pos = first_row; pos < start; ++pos) {
-      if (rows_[pos].empty()) {
+      if (rows_[pos].logprobs.empty()) {
         start = pos;
         break;
       }
@@ -331,11 +363,41 @@ bool LlamaVerifier::Extend(const std::vector<int32_t>& all, size_t first_row,
     return false;
   }
   rows_.resize(all.size());
-  for (int32_t i = 0; i < n; ++i) {
-    const size_t pos = start + i;
-    if (pos >= first_row) {
-      LogSoftmax(llama_get_logits_ith(context_, i), n_vocab_, &rows_[pos]);
+  const size_t first = std::max(start, first_row);
+  const size_t count = all.size() - first;
+  // Use at least four new rows per worker. Short suffixes stay serial.
+  const size_t parts = std::min<size_t>(std::clamp(options_.threads, 1, 4),
+                                        count / 4);
+  const auto prepare = [vocab = n_vocab_, k = options_.top_k](
+                           Row& row, const float* logits) {
+    internal::LogSoftmax(logits, vocab, &row.logprobs);
+    row.top_ids = internal::TopTokenIds(row.logprobs, k);
+  };
+  if (parts < 2) {
+    for (size_t pos = first; pos < all.size(); ++pos) {
+      prepare(rows_[pos], llama_get_logits_ith(
+                              context_, static_cast<int32_t>(pos - start)));
     }
+  } else {
+    // llama_get_logits_ith synchronizes and can reorder context-owned output.
+    // Resolve every pointer on the caller before reading this batch in parallel.
+    std::vector<const float*> logits(count);
+    for (size_t i = 0; i < count; ++i) {
+      logits[i] = llama_get_logits_ith(
+          context_, static_cast<int32_t>(first + i - start));
+    }
+    // Each worker owns a disjoint range. dispatch_apply_f joins them before
+    // the batch is freed or the context can be used for another decode.
+    auto process = [&](size_t part) {
+      const size_t end = count * (part + 1) / parts;
+      for (size_t i = count * part / parts; i < end; ++i) {
+        prepare(rows_[first + i], logits[i]);
+      }
+    };
+    dispatch_apply_f(parts, DISPATCH_APPLY_AUTO, &process,
+                     [](void* context, size_t part) {
+                       (*static_cast<decltype(process)*>(context))(part);
+                     });
   }
   llama_batch_free(batch);
   evaluated_ = all;
@@ -582,13 +644,13 @@ bool LlamaVerifier::Verify(std::string_view prompt, std::string_view target,
 
   tokens->resize(target_tokens.size() + 1);
   for (size_t i = 0; i < target_tokens.size(); ++i) {
-    Describe(rows_[first_row + i].data(), target_tokens[i], &(*tokens)[i]);
+    Describe(&rows_[first_row + i], target_tokens[i], &(*tokens)[i]);
   }
-  const float* last = rows_[all.size() - 1].data();
+  const float* last = rows_.back().logprobs.data();
   const int32_t end = *std::max_element(
       end_tokens_.begin(), end_tokens_.end(),
       [last](int32_t a, int32_t b) { return last[a] < last[b]; });
-  Describe(last, end, &tokens->back());
+  Describe(&rows_.back(), end, &tokens->back());
   tokens->back().bytes.clear();
 
   if (stats != nullptr) {

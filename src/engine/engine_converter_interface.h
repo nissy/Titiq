@@ -43,6 +43,7 @@
 #include "absl/functional/function_ref.h"
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
+#include "base/conversion_revision.h"
 #include "composer/composer.h"
 #include "converter/converter_interface.h"
 #include "converter/reading_search.h"
@@ -82,6 +83,8 @@ struct ConversionForCheck {
   std::vector<std::vector<std::string>> focus_groups;
   // Original candidates for unchanged positions in a rescored sentence.
   std::vector<converter::Candidate> checked_heads;
+  // Distinct spellings in list order. An ineligible rank stays empty.
+  std::vector<std::vector<std::string>> review_groups;
 };
 
 // Only the accepted plan survives the check for live-to-Space replay.
@@ -89,6 +92,11 @@ struct CheckedSegmentPlan {
   std::vector<converter::Candidate> original;
   // Index and exact spelling selected from the same-reading group.
   std::vector<std::pair<size_t, std::string>> changed;
+  // Context review must reproduce the approved paths even if a different
+  // segmentation would produce exactly the same text.
+  bool require_exact_replay = false;
+  // From before the first checked conversion, not when the plan was chosen.
+  DictionarySnapshot dictionary;
 };
 
 struct ConversionPreferences {
@@ -150,6 +158,17 @@ class EngineConverterInterface {
   virtual bool Convert(const composer::Composer& composer,
                        const commands::Context& context) {
     return Convert(composer, context, conversion_preferences());
+  }
+
+  // Ordinary live conversion only. Optional result from the ranked segments
+  // before presentation changes the candidate list. Implementations without
+  // this capability leave the caller on the ordinary ConvertForCheck path.
+  virtual bool ConvertAndCaptureForCheck(
+      const composer::Composer& composer, const commands::Context& context,
+      const ConversionPreferences& preferences,
+      std::optional<ConversionForCheck>* shown) {
+    shown->reset();
+    return Convert(composer, context, preferences);
   }
 
   // Convert() with the surface starting with `constraint.prefix` (Zenz's
