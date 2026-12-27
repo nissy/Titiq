@@ -410,21 +410,6 @@ bool ShouldKeepPendingLiveConversionForTransientSokuon(absl::string_view key) {
          has_transient_stem_suffix("まわ");    // 回っ...
 }
 
-size_t CountSurfaceOccurrences(absl::string_view value,
-                               absl::string_view surface) {
-  if (surface.empty()) {
-    return 0;
-  }
-
-  size_t count = 0;
-  size_t pos = 0;
-  while ((pos = value.find(surface, pos)) != absl::string_view::npos) {
-    ++count;
-    pos += surface.size();
-  }
-  return count;
-}
-
 std::vector<engine::ZenzSegment> ZenzSegmentsOf(
     const engine::ConversionForCheck& conversion) {
   std::vector<engine::ZenzSegment> segments;
@@ -443,19 +428,52 @@ std::string ReadingOfConversion(const engine::ConversionForCheck& conversion) {
   std::string reading;
   for (const engine::ConversionForCheck::Segment& segment :
        conversion.segments) {
-    reading += segment.reading.empty() ? segment.key : segment.reading;
+    reading += segment.ReadingForCheck();
   }
   return reading;
 }
 
-// The character ranges of Mozc's conversion that Zenz's check must leave as
-// they are: the user's words, and the system dictionary's proper nouns that
-// ShouldProtectSelectedSystemProperNoun() keeps.
-// `conversion`'s proper nouns are placed in ReadingOfConversion(conversion).
-std::vector<std::pair<size_t, size_t>> ZenzVerifyProtectedRanges(
+// Locate a user's word in the reading by its segment, then by its content
+// word when it is not the whole segment (see UserWordRange()).
+std::optional<size_t> UserWordReadingOffset(
+    const engine::ConversionForCheck& conversion, size_t first) {
+  size_t chars = 0;
+  size_t offset = 0;
+  for (const auto& segment : conversion.segments) {
+    const absl::string_view reading = segment.ReadingForCheck();
+    const size_t length = Util::CharsLen(segment.value);
+    if (first < chars + length) {
+      if (first > chars && !segment.content_key.empty()) {
+        const size_t at = reading.find(segment.content_key);
+        if (at != absl::string_view::npos) offset += at;
+      }
+      return offset;
+    }
+    chars += length;
+    offset += reading.size();
+  }
+  return std::nullopt;
+}
+
+struct ZenzProtection {
+  // Characters in the text for scoring, bytes in the reading for checking
+  // that a correction kept the word even when earlier spellings changed.
+  ZenzProtectedRanges ranges;
+  std::vector<std::pair<std::optional<size_t>, std::string>> words;
+};
+
+ZenzProtection ProtectionForCheck(
     const engine::ConversionForCheck& conversion) {
+  ZenzProtection result;
+  result.ranges = conversion.user_ranges;
+  result.words.reserve(result.ranges.size() + conversion.proper_nouns.size());
+  for (const auto& [first, second] : conversion.user_ranges) {
+    result.words.emplace_back(
+        UserWordReadingOffset(conversion, first),
+        Util::Utf8SubString(conversion.value, first, second - first));
+  }
+  if (conversion.proper_nouns.empty()) return result;
   const std::string key = ReadingOfConversion(conversion);
-  std::vector<std::pair<size_t, size_t>> ranges = conversion.user_ranges;
   for (const converter::ProperNounSpan& name : conversion.proper_nouns) {
     if (!kProtectSystemGeographicNames && name.is_geographic_name &&
         !name.verified_personal_full_name) {
@@ -466,7 +484,9 @@ std::vector<std::pair<size_t, size_t>> ZenzVerifyProtectedRanges(
             name.verified_personal_full_name)) {
       continue;
     }
-    if (CountSurfaceOccurrences(conversion.value, name.value) != 1 ||
+    // The selected dictionary span identifies this occurrence. Another
+    // word can contain the same spelling, or be the same name again.
+    if (name.key.empty() || name.value.empty() ||
         name.value_offset > conversion.value.size() ||
         conversion.value.compare(name.value_offset, name.value.size(),
                                  name.value) != 0 ||
@@ -476,59 +496,10 @@ std::vector<std::pair<size_t, size_t>> ZenzVerifyProtectedRanges(
     }
     const size_t first = Util::CharsLen(
         absl::string_view(conversion.value).substr(0, name.value_offset));
-    ranges.emplace_back(first, first + Util::CharsLen(name.value));
+    result.ranges.emplace_back(first, first + Util::CharsLen(name.value));
+    result.words.emplace_back(name.key_offset, name.value);
   }
-  return ranges;
-}
-
-// ZenzVerifyProtectedRanges() as (where the word starts in
-// ReadingOfConversion() (bytes), the word). A user's word is placed by its
-// segment, and in the segment by its content word when it is not the whole
-// segment (see UserWordRange()).
-std::vector<std::pair<std::optional<size_t>, std::string>>
-ZenzVerifyProtectedWords(const engine::ConversionForCheck& conversion,
-                         const ZenzProtectedRanges& ranges) {
-  std::vector<std::pair<std::optional<size_t>, std::string>> words;
-  words.reserve(ranges.size());
-  for (size_t i = 0; i < ranges.size(); ++i) {
-    const auto [first, second] = ranges[i];
-    std::optional<size_t> key_offset;
-    if (i < conversion.user_ranges.size()) {
-      size_t chars = 0;
-      size_t offset = 0;
-      for (const engine::ConversionForCheck::Segment& segment :
-           conversion.segments) {
-        const absl::string_view reading =
-            segment.reading.empty() ? segment.key : segment.reading;
-        const size_t length = Util::CharsLen(segment.value);
-        if (first < chars + length) {
-          if (first > chars && !segment.content_key.empty()) {
-            const size_t at = reading.find(segment.content_key);
-            if (at != absl::string_view::npos) {
-              offset += at;
-            }
-          }
-          key_offset = offset;
-          break;
-        }
-        chars += length;
-        offset += reading.size();
-      }
-    } else {
-      for (const converter::ProperNounSpan& name : conversion.proper_nouns) {
-        if (name.value_offset <= conversion.value.size() &&
-            Util::CharsLen(absl::string_view(conversion.value)
-                               .substr(0, name.value_offset)) == first) {
-          key_offset = name.key_offset;
-          break;
-        }
-      }
-    }
-    words.emplace_back(key_offset,
-                       std::string(Util::Utf8SubString(conversion.value, first,
-                                                       second - first)));
-  }
-  return words;
+  return result;
 }
 
 size_t GetLiveConversionMinKeyLength(const ImeContext& context) {
@@ -5146,16 +5117,16 @@ void Session::BeginZenzCheck(PendingZenzLiveCorrection pending,
 
 void Session::PendingZenzLiveCorrection::BeginVerification(
     engine::ConversionForCheck&& conversion) {
-  ZenzProtectedRanges ranges = ZenzVerifyProtectedRanges(conversion);
-  user_word_places = ZenzVerifyProtectedWords(conversion, ranges);
+  auto protection = ProtectionForCheck(conversion);
+  user_word_places = std::move(protection.words);
   sentence_segments.emplace_back(conversion.value, ZenzSegmentsOf(conversion));
   const bool enable_review =
       !initial_reconversion && reading_corrections.empty() &&
       conversion.user_ranges.empty() &&
       (conversion.proper_nouns.empty() || !conversion.checked_heads.empty()) &&
       Util::CharsLen(key) >= ZenzVerifyFixer::kMinReviewChars;
-  verify_fixer.emplace(mozc_value, confidence_margin, std::move(ranges),
-                       enable_review);
+  verify_fixer.emplace(mozc_value, confidence_margin,
+                       std::move(protection.ranges), enable_review);
   SaveChoices(std::move(conversion));
 }
 
@@ -6382,7 +6353,7 @@ void Session::CheckZenzSuggestion(PendingZenzLiveCorrection& check) {
                                            &check)) {
       result.applied = true;
       result.value = converted->value;
-      result.protected_ranges = ZenzVerifyProtectedRanges(*converted);
+      result.protected_ranges = ProtectionForCheck(*converted).ranges;
       check.SaveChoices(std::move(*converted));
     }
   } else {
@@ -6539,8 +6510,7 @@ std::optional<std::string> Session::CheckZenzFix(
         fix->value != fixed) {
       return "zenz_verify_user_word_changed";
     }
-    const auto kept =
-        ZenzVerifyProtectedWords(*fix, ZenzVerifyProtectedRanges(*fix));
+    const auto kept = ProtectionForCheck(*fix).words;
     for (const auto& word : check.user_word_places) {
       if (word.first.has_value() &&
           std::find(kept.begin(), kept.end(), word) == kept.end()) {

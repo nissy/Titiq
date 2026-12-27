@@ -286,6 +286,7 @@ Swift 版では [Recovery.swift](../src/mac/swift_input/Recovery.swift)（`obser
 | 重なる条件 | 確認した動作 | 回帰試験 |
 |---|---|---|
 | 人名・ユーザー辞書・文節履歴の一致 | 保護対象の人名は維持する。履歴得点だけでは保護せず、通常は保護しない地名もユーザー辞書にあれば守る。 | [ZenzVerifyProtectsUsersWordsAndNamesNotPlaces](../src/session/session_test.cc) |
+| 同じ人名・組織名が繰り返される場合や、別の語に同じ表記が含まれる場合（[#490](https://github.com/nissy/Titiq/issues/490)） | 辞書の保護対象を出現ごとに判定する。先行する語の表記の長さが変わっても、保護した語は同じ読み位置に同じ表記で残す。候補に読みがない文節は文節の読みで後続の位置を数える。 | [ZenzProtectsEachOccurrenceOfAName](../src/session/session_test.cc)、[NameOffsetsAfterAnEmptyCandidateKey](../src/engine/engine_converter_test.cc) |
 | 固定せず専門語「戻り値」を辞書に登録し、後ろの「方」から「型」への補正を提案 | 「戻り値」は維持する。同じ補正の拒否記録があれば「戻り値の方」、なければ「戻り値の型」で確定する。 | [ZenzCheckProtectsOnlyTheUsersWordInItsSegment](../src/session/session_test.cc) |
 | 辞書・履歴に一致する単文節を固定（[#439](https://github.com/nissy/Titiq/issues/439)） | 「戻り値の方」を固定すると「方」も維持する。固定解除後は辞書・履歴の語の範囲だけを守る。 | [PinProtectsSuffixEvenWithDictionaryOrHistory](../src/engine/pin_privacy_test.cc)、[zenz_keeps_pinned_user_word_suffix](../tools/titiq_verify/scenarios/editor.json) |
 | 打鍵「くだしあ」に訂正候補「下さい」がある | 訂正後の読み「ください」に対する固定だけではこの候補を先頭にせず、保護もしない。入力した読みに対する固定なら先頭にして全体を守る。 | [TypingCorrectionUsesThePinForTheTypedReading](../src/engine/pin_privacy_test.cc) |
