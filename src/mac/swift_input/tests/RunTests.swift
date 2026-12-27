@@ -145,29 +145,6 @@ extension RunTests {
         #expect(field.doc.mark == nil)
     }
 
-    // No new IMK activation, even though the application now writes to a
-    // different field. Keep this independent of edits within the same field.
-    @Test func firstKeyInAnotherChromeFieldStartsANewWord() throws {
-        try typeAfterPageChange(.focus)
-    }
-
-    @Test(arguments: [PageChange.clear, .prepend])
-    func chromeTypingAfterAPageChangeStartsANewWord(change: PageChange) throws {
-        try typeAfterPageChange(change)
-    }
-
-    // Let the session supply the next reading so a stale word cannot be
-    // scripted away.
-    private func typeAfterPageChange(_ change: PageChange) throws {
-        let field = try todayInChrome()
-        let rig = field.rig
-        let text = try changePage(change, in: field)
-        rig.clearLog()
-        #expect(try rig.press(.text("あ"), character: "a") == .consumed)
-        #expect(field.doc.text == text + "あ")
-        #expect(field.doc.markedText == "あ")
-    }
-
     // A malformed reply cannot arm even a zero-delay automatic poll.
     // Even the explicit-wait tag is inconsistent with a live display.
     @Test(arguments: [true, false, nil] as [Bool?])

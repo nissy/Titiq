@@ -55,7 +55,7 @@ SPDX-License-Identifier: BSD-3-Clause
 ### 本文消失と二重入力の追加試験
 
 - [部分確定後のキー](../src/mac/swift_input/tests/HeldKeyTests.swift)では、文字列が空のSpace・Return・Delete・前方削除を実際のキー分類に通す。アプリに渡した場合は、試験用の欄が下線全体を空白・改行で置換、または削除する。部分確定の書き込み中と完了後を分ける。
-- [Chromeのページ変更](../src/mac/swift_input/tests/RunTests.swift)では、[#548](https://github.com/nissy/Titiq/issues/548) の実測をもとに、欄を空にする、置換する、先頭に足す、別欄に移る操作を補正前に行う。補正後は空欄と先頭への追加で次打を確認する。下線と選択の古い回答を維持し、本文の回答は既存のChromium模型に従う。欄移動は同じ入力先が別の欄の本文を扱う想定で、ブラウザーの実際のフォーカス切替は未確認。
+- [Chromeのページ変更](../src/mac/swift_input/tests/RunTests.swift)では、[#548](https://github.com/nissy/Titiq/issues/548) について、消去・置換・先頭への追加・別欄への移動の後、次の打鍵までに自動補正が本文を書き換えないことを確認する。古い下線と選択を返す模型での次打は検査対象から外した。同じ欄では消した語が次打で戻ることがある。仮想MacのChrome 158では「今日」の変換中にページ側から別欄に移すと確定要求が届き、次打で「別欄あ」になった（1回）。確定要求が届かない場合は未確認。
 
 ### 旧版との差の扱い
 

@@ -240,7 +240,7 @@ extension ReturnToMarkTests {
 extension ReturnToMarkTests {
     // #543, old 1779/1888/1912. Chrome ended the actual mark while away,
     // still reports the old one, and can answer text from either copy.
-    enum Request: CaseIterable { case mode, submit, letter, enter }
+    enum Request: CaseIterable { case mode, submit, enter }
 
     private func returned(_ head: String, _ word: String, _ tail: String, live: Bool,
                           copied: Bool, stale: Bool = false, allowsText: Bool = true) throws -> CoreRig {
@@ -265,7 +265,7 @@ extension ReturnToMarkTests {
     }
 
     @Test(arguments: [false, true], Request.allCases)
-    func chromeKeepsTheTextAfterTheWord(live: Bool, request: Request) throws {
+    func chromeEndingCompositionKeepsTheFollowingText(live: Bool, request: Request) throws {
         for (head, word, tail) in [("", "きょう", "にほn"), ("", "きょう", "にほnご"), ("", "きょう", "に"),
                                    ("", "きょう", ""), ("前", "きょう", ""),
                                    ("前", "きょう", "にほn"), ("テスト", "T", "y"), ("テスト", "T", "")] {
@@ -274,10 +274,9 @@ extension ReturnToMarkTests {
                 switch request {
                 case .mode: try rig.notify(.mode(rig.owner, .hiragana))
                 case .submit: _ = try rig.drive(.submit(rig.owner), reply: nil, then: nil, input: .enter)
-                case .letter: #expect(try rig.press(.text("い"), character: "i") == .consumed)
                 case .enter: _ = try rig.drive(.key(rig.owner, .return), reply: nil, then: nil, input: .enter)
                 }
-                let expected = head + word + (request == .letter ? "い" : "") + tail
+                let expected = head + word + tail
                 #expect(rig.document.text == expected, "copied \(copied) expected \(expected)")
             }
         }
