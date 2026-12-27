@@ -26513,6 +26513,98 @@ TEST_F(SessionTest, ZenzVerifyProtectsUsersWordsAndNamesNotPlaces) {
   }
 }
 
+// A spelling elsewhere in the sentence is neither a reason to drop the
+// dictionary evidence nor evidence that the other occurrence is a name.
+TEST_F(SessionTest, ZenzProtectsEachOccurrenceOfAName) {
+  struct Case {
+    bool kobayashi;
+    bool first_is_name;
+    bool change_first;
+    bool change_both;
+    const char* want;
+  };
+  const Case cases[] = {
+      {false, true, true, false, "林と林"},
+      {false, true, false, false, "林と林"},
+      {true, false, false, false, "小林と林"},
+      // The earlier correction shifts the name in the text, not the reading.
+      {false, false, true, false, "囃子と林"},
+      // A proposal outside the name can still change it on reconversion.
+      {false, false, true, true, "林と林"},
+  };
+  const auto check = [&](const Case& row, bool live) {
+    SCOPED_TRACE(::testing::Message()
+                 << live << '/' << row.kobayashi << '/' << row.first_is_name
+                 << '/' << row.change_first << '/' << row.change_both);
+    MockEngine engine;
+    auto converter = CreateEngineConverterMock(&engine);
+    Session session(engine);
+    SessionTestPeer peer(session);
+    InitSessionToPrecomposition(&session);
+    config::Config config;
+    config::ConfigHandler::GetDefaultConfig(&config);
+    config.set_use_live_conversion(live);
+    config.set_use_zenz_live_correction(true);
+    session.SetConfig(config);
+
+    const std::string before = row.kobayashi ? "小林と" : "林と";
+    const std::string reading = row.kobayashi ? "こばやしと" : "はやしと";
+    const auto make = [&](bool fix) {
+      Segments result;
+      Segment* segment = result.add_segment();
+      segment->set_key(reading + "はやし");
+      auto* top = segment->add_candidate();
+      top->key = top->content_key = segment->key();
+      const bool first = fix && row.change_first;
+      const bool last = fix && (!row.change_first || row.change_both);
+      const std::string prefix = first ? "囃子と" : before;
+      top->value = top->content_value = prefix + (last ? "囃子" : "林");
+      converter::ProperNounSpan name;
+      name.key = "はやし";
+      name.value = "林";
+      name.token_readings = {"はやし"};
+      if (row.first_is_name && !first) top->proper_noun_spans.push_back(name);
+      if (!last) {
+        name.key_offset = reading.size();
+        name.value_offset = prefix.size();
+        top->proper_noun_spans.push_back(name);
+      }
+      return result;
+    };
+    EXPECT_CALL(*converter, StartConversion(_, _))
+        .WillRepeatedly(DoAll(SetArgPointee<1>(make(false)), Return(true)));
+    EXPECT_CALL(*converter, StartConversionWithSurfacePrefix(_, _, _, _))
+        .WillRepeatedly(DoAll(SetArgPointee<2>(make(true)),
+                              SetArgPointee<3>(SurfacePrefixOutcome::kApplied),
+                              Return(true)));
+    auto calls = std::make_shared<std::atomic<int>>(0);
+    auto client = std::make_unique<ZenzVerifyAnswerClient>(calls);
+    client->proposal = {row.change_first ? 0 : before.size(), "林", "囃"};
+    peer.zenz_live_corrector_() =
+        std::make_unique<ZenzLiveCorrector>(std::move(client));
+    commands::Command command;
+    InsertCharacterChars(row.kobayashi ? "kobayasitohayasi" : "hayasitohayasi",
+                         &session, &command);
+    if (!live) {
+      command.Clear();
+      ASSERT_TRUE(session.Convert(&command));
+    }
+    ASSERT_TRUE(peer.zenz_checking());
+    peer.SettleZenzCheck(&command);
+    ASSERT_GT(calls->load(), 0);
+    EXPECT_TRUE(EnsurePreedit(row.want, command));
+    command.Clear();
+    command.mutable_input()->mutable_key()->set_special_key(
+        commands::KeyEvent::ENTER);
+    ASSERT_TRUE(session.SendKey(&command));
+    EXPECT_EQ(command.output().result().value(), row.want);
+  };
+  for (const Case& row : cases) {
+    check(row, false);
+    check(row, true);
+  }
+}
+
 // Enter while the live text is checked waits for the check, but not past
 // the held display's limit: then Mozc's text is committed.
 TEST_F(SessionTest, ZenzCheckWaitEndsAtItsLimit) {

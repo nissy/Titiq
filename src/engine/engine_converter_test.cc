@@ -7520,6 +7520,38 @@ TEST_F(EngineConverterTest, ConvertForCheckReportsProperNouns) {
   EXPECT_EQ(check->proper_nouns[0].value_offset, std::string("舞台は").size());
 }
 
+TEST_F(EngineConverterTest, NameOffsetsAfterAnEmptyCandidateKey) {
+  auto mock_converter = std::make_shared<MockConverter>();
+  EngineConverter converter(mock_converter, request_, config_);
+  composer_->InsertCharacterPreedit("きょうははやしとはやし");
+  Segments result;
+  Segment* first = result.add_segment();
+  first->set_key("きょうは");
+  first->add_candidate()->value = "今日は";
+  for (const std::string suffix : {"と", ""}) {
+    Segment* segment = result.add_segment();
+    segment->set_key("はやし" + suffix);
+    auto* top = segment->add_candidate();
+    top->key = segment->key();
+    top->value = "林" + suffix;
+    converter::ProperNounSpan name;
+    name.key = "はやし";
+    name.value = "林";
+    name.token_readings = {"はやし"};
+    top->proper_noun_spans.push_back(name);
+  }
+  EXPECT_CALL(*mock_converter, StartConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(result), Return(true)));
+  const auto check = converter.ConvertForCheck(
+      *composer_, Context::default_instance(),
+      converter.conversion_preferences(), nullptr, nullptr);
+  ASSERT_TRUE(check.has_value());
+  ASSERT_EQ(check->proper_nouns.size(), 2);
+  EXPECT_EQ(check->proper_nouns[0].key_offset, std::string("きょうは").size());
+  EXPECT_EQ(check->proper_nouns[1].key_offset,
+            std::string("きょうははやしと").size());
+}
+
 TEST_F(EngineConverterTest, ConvertForCheckFailsWhereConvertWould) {
   auto mock_converter = std::make_shared<MockConverter>();
   EngineConverter converter(mock_converter, request_, config_);

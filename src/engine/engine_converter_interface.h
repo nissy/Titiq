@@ -77,6 +77,12 @@ struct ConversionForCheck {
     // The first candidate's reading: where Mozc fixed a typing or spelling
     // mistake, the fixed reading (ふんいき for a typed ふいんき).
     std::string reading;
+
+    // Byte offsets in the check use the same reading even if the candidate
+    // supplies no key. Keep the raw reading for strict replay comparisons.
+    absl::string_view ReadingForCheck() const {
+      return reading.empty() ? key : reading;
+    }
   };
   std::vector<Segment> segments;
   // The top spelling and eligible alternatives with the same reading.
