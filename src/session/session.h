@@ -473,6 +473,9 @@ class Session {
     // the check ends, then the conversion (fixed or Mozc's) is shown.
     bool space = false;
     bool space_show_candidate_window = false;
+    // Only the retry key waits for its first text. The round must not
+    // inherit a response from before a change in protection.
+    std::optional<bool> retry_protection;
     // The initial lookup runs synchronously and leaves the selection in
     // place on failure. Later checks can still be editing the same selection.
     bool initial_reconversion = false;
@@ -584,11 +587,15 @@ class Session {
 
   bool RetryConversion(commands::Command* command);
   bool RetrySelection(commands::Command* command);
+  void BeginRetryDisplay();
+  void HideRetryCandidates();
+  void StyleRetryOutput(commands::Output* output) const;
   bool ShowNextRetry(commands::Command* command);
   bool OutputRetryOriginal(commands::Command* command);
   void ReplaceContextForRetry(const ImeContext& context);
   std::string RetryReading() const;
   std::string RetryScreen() const;
+  void DiscardRetry();
   void EndRetryRoundIfChanged();
   // Letters at the end are closed only while they are shown as corrected.
   void ReopenInputWithoutCorrection();
@@ -1265,6 +1272,10 @@ class Session {
   // change.
   struct RetryRound {
     RetryState original;
+    // Show an unseen first text before looking for alternatives. An empty
+    // completed search, unlike this first display, must not run again.
+    bool alternatives_ready = false;
+    size_t focus_offset = 0;
     std::vector<RetryState> texts;
     // The next of `texts` to show; the original is shown at 0.
     size_t next = 0;

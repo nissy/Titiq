@@ -191,7 +191,9 @@ LiveReading BuildLiveReading(const commands::Output& output) {
     }
     result.text.append(key);
   }
-  if (output.live_conversion()) result.boundaries = std::move(starts);
+  if (output.live_conversion() && !output.retry_whole_text()) {
+    result.boundaries = std::move(starts);
+  }
   return result;
 }
 

@@ -41,11 +41,11 @@ entry = f"ResolveLearning ( entry . learning_id , {KEEP} ) ;"
 # required operation cannot stand in for it. No line numbers or SDK headers.
 HANDOFFS = {
     "FollowClientRevision": (
-        "expire Undo on a client revision change (#328)",
+        "expire Undo on a client revision change (#328) and discard retry (#541)",
         "const commands :: Input & input = command . input ( ) ; "
         "if ( ! input . has_context ( ) || ! input . context ( ) . has_revision ( ) ) return ; "
         "const auto delegated = std :: exchange ( delegated_backspace_revision_ , std :: nullopt ) ; "
-        "if ( ClientRevisionChanged ( command ) ) { "
+        "if ( ClientRevisionChanged ( command ) ) { DiscardRetry ( ) ; "
         "if ( delegated != input . context ( ) . revision ( ) ) { "
         "context_ -> mutable_converter ( ) -> RenewLearningContext ( FieldLearningEnd ( ) ) ; } ClearUndoContext ( ) ; } "
         "client_revision_ = input . context ( ) . revision ( ) ;",

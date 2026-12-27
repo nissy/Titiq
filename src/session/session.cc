@@ -1491,6 +1491,7 @@ void Session::FollowClientRevision(const commands::Command& command) {
   const auto delegated =
       std::exchange(delegated_backspace_revision_, std::nullopt);
   if (ClientRevisionChanged(command)) {
+    DiscardRetry();
     if (delegated != input.context().revision()) {
       context_->mutable_converter()->RenewLearningContext(FieldLearningEnd());
     }
@@ -1659,9 +1660,12 @@ void Session::BeginInput(commands::Command* command) {
     command->mutable_input()->mutable_context()->set_is_private_input(true);
   }
   settled_zenz_check_output_.reset();
-  if (retry_round_ &&
-      retry_round_->protected_input != input_blocks_persistence_) {
-    retry_round_.reset();
+  const auto* check = ZenzCheck();
+  if ((retry_round_ &&
+       retry_round_->protected_input != input_blocks_persistence_) ||
+      (check && check->retry_protection.has_value() &&
+       *check->retry_protection != input_blocks_persistence_)) {
+    DiscardRetry();
   }
   EndZenzFixTakenIfOver();
   // Config and Request arrive separately. Only the effective mode at the
@@ -1742,6 +1746,7 @@ void Session::FinishInput(commands::Command* command, InputHandling handling) {
     // Its selected text does not withdraw the restriction on the same edit.
     context_->mutable_client_context()->set_is_private_input(true);
   }
+  StyleRetryOutput(command->mutable_output());
   MarkPredictionKey(command->mutable_output());
 }
 
@@ -1798,9 +1803,12 @@ bool Session::SendCommand(commands::Command* command) {
   }
 
   if (policy.handling == InputHandling::kCandidate) {
-    const auto outcome = ExecuteCandidateCommand(command);
+    // No row, including an ID-only callback, belongs to a hidden list.
+    const auto outcome = retry_round_ ? CandidateCommandOutcome::kIgnored
+                                      : ExecuteCandidateCommand(command);
     if (outcome == CandidateCommandOutcome::kIgnored) {
       OutputUnappliedAction(command);
+      StyleRetryOutput(command->mutable_output());
       return type != commands::SessionCommand::HIGHLIGHT_CANDIDATE;
     }
     CancelCommandSequence();
@@ -1812,6 +1820,7 @@ bool Session::SendCommand(commands::Command* command) {
       !command->output().consumed()) {
     // A stale callback is a diagnostic snapshot, not a redraw. In
     // particular it must not release the last displayed text for Enter.
+    StyleRetryOutput(command->mutable_output());
     return result;
   }
   FinishInput(command, policy.handling);
@@ -2228,6 +2237,9 @@ bool Session::ExecuteCommandSequenceWithInitialOutput(
 
     command->mutable_output()->Clear();
 
+    // A compound binding can change the conversion and then ask to retry
+    // before FinishInput sees the last step.
+    if (i != 0 && retry_round_) EndRetryRoundIfChanged();
     if (!ExecuteCommandName(command_name, command)) {
       // A rejected commit has already redrawn the unchanged conversion.
       // Keep that response (and any earlier successful results) without
@@ -2668,10 +2680,12 @@ bool Session::ExecuteConversionCommand(
       return CommitSegment(command);
 
     case keymap::ConversionState::CONVERT_NEXT:
-      return ConvertNext(command);
+      // Open on the displayed word. PredictAndConvert (Tab) can also use
+      // ConvertNext, but its own binding still advances a candidate.
+      return retry_round_ ? OpenListOnShownText(command) : ConvertNext(command);
 
     case keymap::ConversionState::CONVERT_PREV:
-      return ConvertPrev(command);
+      return retry_round_ ? OpenListOnShownText(command) : ConvertPrev(command);
 
     case keymap::ConversionState::CONVERT_NEXT_PAGE:
       return ConvertNextPage(command);
@@ -3580,7 +3594,7 @@ void Session::SetTable(std::shared_ptr<const composer::Table> table) {
     return;
   }
   ClearUndoContext();
-  retry_round_.reset();
+  DiscardRetry();
   context_->mutable_composer()->SetTable(std::move(table));
 }
 
@@ -3590,7 +3604,7 @@ void Session::SetConfig(std::shared_ptr<const config::Config> config) {
   // A text the retry key put there stays as one chosen from the list does.
   const bool retried = live_conversion_active_ && retry_round_ != nullptr &&
                        retry_round_->next > 0;
-  retry_round_.reset();
+  DiscardRetry();
   // Whether live conversion works here is not the user's setting: this client
   // can suppress it, and a caller can supply an unnormalized config. The
   // config stays what the user chose, for whatever shows or saves it.
@@ -3646,7 +3660,7 @@ void Session::SetConfig(std::shared_ptr<const config::Config> config) {
 void Session::SetRequest(std::shared_ptr<const commands::Request> request) {
   DCHECK(request);
   ClearUndoContext();
-  retry_round_.reset();
+  DiscardRetry();
   context_->SetRequest(std::move(request));
 }
 
@@ -3690,7 +3704,7 @@ void Session::RefreshPendingConversionForPrivacy() {
 void Session::SetKeyMapManager(
     std::shared_ptr<const mozc::keymap::KeyMapManager> key_map_manager) {
   DCHECK(key_map_manager);
-  retry_round_.reset();
+  DiscardRetry();
   context_->SetKeyMapManager(key_map_manager);
 }
 
@@ -5102,6 +5116,7 @@ Session::PendingZenzLiveCorrection::ConversionRequestOnly() const {
   kept.space = space;
   kept.space_show_candidate_window = space_show_candidate_window;
   kept.initial_reconversion = initial_reconversion;
+  // A change of protection keeps the conversion request, not its retry round.
   return kept;
 }
 
@@ -5757,6 +5772,7 @@ bool Session::FinishZenzVerifyOnSpace(commands::Command* command,
   const auto replay = check.replay;
   const bool show_candidate_window = check.space_show_candidate_window;
   const bool initial_reconversion = check.initial_reconversion;
+  const bool starts_retry = check.retry_protection.has_value();
   SurfacePrefixConstraint constraint;
   constraint.prefix = std::move(prefix);
   constraint.keep_kanji_words = check.keep_kanji_words;
@@ -5811,7 +5827,9 @@ bool Session::FinishZenzVerifyOnSpace(commands::Command* command,
   }
   ClearPendingRerankedPreeditCommitAfterConvertCancel();
   SetSessionState(ImeContext::CONVERSION, context_.get());
-  if (show_candidate_window) {
+  if (starts_retry) {
+    BeginRetryDisplay();
+  } else if (show_candidate_window) {
     context_->mutable_converter()->SetCandidateListVisible(true);
   }
   Output(command);
@@ -8432,8 +8450,15 @@ bool Session::RetryConversion(commands::Command* command) {
     return DoNothing(command);
   }
   if (context_->state() == ImeContext::COMPOSITION) {
-    return context_->composer().editing_selection() ? RetrySelection(command)
-                                                    : Convert(command);
+    if (context_->composer().editing_selection()) return RetrySelection(command);
+    if (!Convert(command)) return false;
+    if (ZenzSpaceChecking()) {
+      ZenzCheck()->space_show_candidate_window = false;
+      ZenzCheck()->retry_protection = input_blocks_persistence_;
+    } else if (context_->state() == ImeContext::CONVERSION) {
+      BeginRetryDisplay();
+    }
+    return true;
   }
   // A text that comes while the key waits, or that a change of the settings
   // or the field left undrawn, is only shown: it is not passed over before it
@@ -8445,22 +8470,48 @@ bool Session::RetryConversion(commands::Command* command) {
     // The check waits on real time.
     PrepareLiveText(LiveTextUse::kUseConversion, absl::Now() + kRetryWait);
     if (undrawn || held || ShownLiveConversionText().value != before.value) {
+      BeginRetryDisplay();
       return OutputShownLiveConversion(command);
     }
   } else if (undrawn || zenz_key_fix_unseen_) {
+    if (!retry_round_) BeginRetryDisplay();
     return DoNothing(command);
   }
-  if (!retry_round_) {
-    auto round = NewRetryRound();
+  if (!retry_round_) BeginRetryDisplay();
+  if (!retry_round_->alternatives_ready) {
     FillRetryRound(live_conversion_active_ ? ShownLiveConversionText().value
                                            : SelectedConversionText(),
-                   latest, round.get());
-    // Kept without a text, too: Zenz is not asked again about this one.
-    round->screen = RetryScreen();
-    retry_round_ = std::move(round);
+                   latest, retry_round_.get());
   }
   if (retry_round_->texts.empty()) return DoNothing(command);
   return ShowNextRetry(command);
+}
+
+void Session::HideRetryCandidates() {
+  context_->mutable_converter()->SetCandidateListVisible(false);
+  live_suggestion_ = {};
+}
+
+void Session::BeginRetryDisplay() {
+  HideRetryCandidates();
+  retry_round_ = NewRetryRound();
+  retry_round_->screen = RetryScreen();
+}
+
+void Session::StyleRetryOutput(commands::Output* output) const {
+  if (!retry_round_ || context_->state() != ImeContext::CONVERSION) return;
+  output->clear_candidate_window();
+  if (!output->has_preedit()) return;
+  // Keep the cursor, reading, live state and segment boundaries. Only the
+  // presentation is shared by manual conversion and live conversion.
+  output->set_retry_whole_text(true);
+  auto* preedit = output->mutable_preedit();
+  preedit->clear_highlighted_position();
+  for (auto& segment : *preedit->mutable_segment()) {
+    if (segment.annotation() == commands::Preedit::Segment::HIGHLIGHT) {
+      segment.set_annotation(commands::Preedit::Segment::UNDERLINE);
+    }
+  }
 }
 
 bool Session::RetrySelection(commands::Command* command) {
@@ -8485,6 +8536,12 @@ std::unique_ptr<Session::RetryRound> Session::NewRetryRound() const {
   auto round = std::make_unique<RetryRound>();
   round->protected_input = input_blocks_persistence_;
   round->original = CopyRetryState();
+  if (context_->state() == ImeContext::CONVERSION) {
+    for (const auto& segment : context_->converter().GetRetrySegments()) {
+      if (segment.focused) break;
+      round->focus_offset += segment.key.size();
+    }
+  }
   return round;
 }
 
@@ -8535,6 +8592,7 @@ std::optional<Session::ZenzFixTaken> Session::FixOfConversion() const {
 
 void Session::FillRetryRound(const absl::string_view original,
                              const absl::Time latest, RetryRound* const round) {
+  round->alternatives_ready = true;
   absl::flat_hash_set<std::string> seen{std::string(original)};
   for (const RetryState& state : round->texts) {
     seen.insert(RetryText(state.context->converter().GetRetrySegments()));
@@ -8992,9 +9050,10 @@ bool Session::ShowNextRetry(commands::Command* command) {
   RetryRound& round = *retry_round_;
   const bool back = round.next == round.texts.size();
   SetRetryState(back ? round.original : round.texts[round.next]);
-  if (context_->state() == ImeContext::CONVERSION && !live_conversion_active_) {
-    context_->mutable_converter()->SetCandidateListVisible(false);
+  if (!back) {
+    context_->mutable_converter()->RestoreRetryFocus(round.focus_offset);
   }
+  HideRetryCandidates();
   if (back) {
     round.next = 0;
     OutputRetryOriginal(command);
@@ -9011,6 +9070,7 @@ bool Session::ShowNextRetry(commands::Command* command) {
       commands::Command scratch;
       ShowConversionAsLiveText(&scratch, std::string(live_conversion_key_),
                                context_->composer().GetStringForPreedit());
+      HideRetryCandidates();
       OutputShownLiveConversion(command);
     } else {
       Output(command);
@@ -9060,9 +9120,20 @@ std::string Session::RetryScreen() const {
   return screen;
 }
 
+void Session::DiscardRetry() {
+  retry_round_.reset();
+  // Before the first conversion is drawn the reading is still in place.
+  // Retire the request itself, so neither a callback nor a forcing key can
+  // apply its old answer. Ordinary Space and reconversion keep their policy.
+  if (const auto* check = ZenzCheck();
+      check && check->retry_protection.has_value()) {
+    CancelPendingZenzLiveCorrection();
+  }
+}
+
 void Session::EndRetryRoundIfChanged() {
   if (retry_round_ && retry_round_->screen != RetryScreen()) {
-    retry_round_.reset();
+    DiscardRetry();
   }
   ReopenInputWithoutCorrection();
 }

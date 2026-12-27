@@ -66,6 +66,7 @@ NSData *DisplayData(const Output &output) {
   if (output.has_candidate_window()) *display.mutable_candidate_window() = output.candidate_window();
   if (output.has_preedit()) *display.mutable_preedit() = output.preedit();
   if (output.has_live_conversion()) display.set_live_conversion(output.live_conversion());
+  if (output.retry_whole_text()) display.set_retry_whole_text(true);
   if (output.has_live_conversion_pending()) {
     display.set_live_conversion_pending(output.live_conversion_pending());
   }

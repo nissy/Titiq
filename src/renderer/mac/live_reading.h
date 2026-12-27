@@ -57,7 +57,7 @@ const commands::Preedit::Segment* ActiveLiveCorrection(const commands::Output& o
 // segments are set (no focus: no segment is being chosen), except before the
 // last one, which is still being typed; text typed since the last conversion
 // and unresolved roman belong to that last one.
-// Before live conversion starts, the reading is one piece.
+// Before live conversion starts and during a retry round the reading is one piece.
 LiveReading BuildLiveReading(const commands::Output& output);
 // The reading of the whole composition, one segment after another. With more
 // than one segment and one being converted (HIGHLIGHT), it is the focus and

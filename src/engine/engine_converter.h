@@ -149,6 +149,7 @@ class EngineConverter : public EngineConverterInterface {
                            const commands::Context& context,
                            const ConversionPreferences& preferences,
                            bool keep_retried) override;
+  void RestoreRetryFocus(size_t reading_offset) override;
   bool ReplaceForRetry(absl::Span<const RetryReplacement> changes) override;
   bool ReplaceReadingForRetry(const RetryReadingChange& change) override;
   bool ShowsRetriedReadingAtEnd() const override;

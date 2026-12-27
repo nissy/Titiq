@@ -357,6 +357,10 @@ class EngineConverterInterface {
     return false;
   }
 
+  // Resume navigation on the displayed word covering the previous focus.
+  // The offset is in bytes of the original reading, not the surface text.
+  virtual void RestoreRetryFocus(size_t reading_offset) {}
+
   // Replaces the words, closes the list and focuses the first of them. They
   // count as chosen by the user, except that GetRetrySegments() does not
   // give them as fixed. False when a word is not there: the conversion is

@@ -32402,6 +32402,28 @@ class RetryKeyTest : public TypingCorrectionRegressionTest {
   }
   bool ListOpen() const { return command_.output().has_candidate_window(); }
 
+  // Keep cursor, segment readings and every other part of the preedit.
+  static void RemoveFocus(commands::Preedit* preedit) {
+    preedit->clear_highlighted_position();
+    for (auto& segment : *preedit->mutable_segment()) {
+      if (segment.annotation() == commands::Preedit::Segment::HIGHLIGHT) {
+        segment.set_annotation(commands::Preedit::Segment::UNDERLINE);
+      }
+    }
+  }
+
+  void ExpectWholeText() const {
+    const commands::Output& output = command_.output();
+    EXPECT_TRUE(output.retry_whole_text());
+    EXPECT_FALSE(ListOpen());
+    EXPECT_FALSE(session_->context().converter().IsCandidateListVisible());
+    ASSERT_TRUE(output.has_preedit());
+    EXPECT_FALSE(output.preedit().has_highlighted_position());
+    for (const auto& segment : output.preedit().segment()) {
+      EXPECT_NE(segment.annotation(), commands::Preedit::Segment::HIGHLIGHT);
+    }
+  }
+
   void Select(absl::string_view text) {
     command_.Clear();
     SetupCommandForReverseConversion(text, command_.mutable_input());
@@ -32578,6 +32600,7 @@ TEST_F(RetryKeyTest, GoesRoundTheTextsOfOneReading) {
           EXPECT_EQ(peer().live_conversion_active_(), live_text);
           const std::vector<std::string> texts = Round(text);
           ASSERT_FALSE(texts.empty());
+          ExpectWholeText();  // Back at the original.
           EXPECT_LE(texts.size(), 6);
           EXPECT_EQ(std::set(texts.begin(), texts.end()).size(), texts.size());
           EXPECT_EQ(Reading(), reading);
@@ -32587,9 +32610,7 @@ TEST_F(RetryKeyTest, GoesRoundTheTextsOfOneReading) {
           EXPECT_EQ(Round(text), texts);
           EXPECT_EQ(Retry(), texts.front());
           EXPECT_EQ(command_.output().live_conversion(), live_text);
-          if (!live_text) {
-            EXPECT_FALSE(ListOpen());
-          }
+          ExpectWholeText();
           Press("Enter");
           EXPECT_EQ(command_.output().result().value(), texts.front());
           EXPECT_FALSE(command_.output().has_preedit());
@@ -32597,6 +32618,41 @@ TEST_F(RetryKeyTest, GoesRoundTheTextsOfOneReading) {
         }
       }
     }
+  }
+}
+
+// Moving among segments changes where Space should open the list, not
+// which alternative Ctrl+Z offers or what a redraw displays.
+TEST_F(RetryKeyTest, FocusChangesOnlyWhereSpaceOpensTheList) {
+  std::string first;
+  std::string alternative;
+  for (int position : {0, 1, 2}) {
+    SCOPED_TRACE(position);
+    Open(/*live=*/false, /*zenz=*/false);
+    Type("asitanokaiginosityouwookurimasu");
+    Press("Space");
+    if (position == 0) first = Shown();
+    const int count = command_.output().preedit().segment_size();
+    ASSERT_GE(count, 3);
+    const int target = position * (count - 1) / 2;
+    for (int i = 0; i < target; ++i) Press("Right");
+    ASSERT_EQ(Shown(), first);
+    ASSERT_EQ(command_.output().preedit().segment_size(), count);
+    ASSERT_EQ(command_.output().preedit().segment(target).annotation(),
+              commands::Preedit::Segment::HIGHLIGHT);
+    const std::string text = Retry();
+    ASSERT_NE(text, first);
+    if (position == 0) alternative = text;
+    EXPECT_EQ(text, alternative);
+    ExpectWholeText();
+    EXPECT_EQ(Press("Ctrl y"), text);
+    ExpectWholeText();
+    EXPECT_EQ(Press("Space"), text);
+    EXPECT_FALSE(command_.output().retry_whole_text());
+    ASSERT_TRUE(ListOpen());
+    ASSERT_EQ(command_.output().preedit().segment_size(), count);
+    EXPECT_EQ(command_.output().preedit().segment(target).annotation(),
+              commands::Preedit::Segment::HIGHLIGHT);
   }
 }
 
@@ -32969,10 +33025,8 @@ TEST_F(RetryKeyTest, AReadingWithTheOtherKeys) {
     show(live);
     Press("Space");
     ASSERT_TRUE(ListOpen());
-    // Without a live text it goes on to the next one, as after any text.
-    EXPECT_EQ(command_.output().candidate_window().focused_index(),
-              live ? 1 : 2);
-    if (live) EXPECT_EQ(Shown(), meant);
+    EXPECT_EQ(command_.output().candidate_window().focused_index(), 1);
+    EXPECT_EQ(Shown(), meant);
     const auto& row = command_.output().candidate_window().candidate(1);
     EXPECT_EQ(row.value(), "会議の資料を");
     EXPECT_TRUE(absl::StrContains(row.annotation().description(),
@@ -33312,7 +33366,7 @@ TEST_F(RetryKeyTest, WordsBesideAReadingAreLearned) {
   EXPECT_THAT(rows, ::testing::Contains("降ってきた"));
 }
 
-// Reading being edited (B, C, R_READY): as Space.
+// The first text is Space's, without its list or segment emphasis.
 TEST_F(RetryKeyTest, OnAReadingDoesWhatSpaceDoes) {
   for (const bool live : {false, true}) {
     for (const bool zenz : {false, true}) {
@@ -33332,11 +33386,21 @@ TEST_F(RetryKeyTest, OnAReadingDoesWhatSpaceDoes) {
           EXPECT_EQ(session_->context().state(), ImeContext::CONVERSION);
           outputs[i].clear_callback();
         }
+        ExpectWholeText();
+        EXPECT_FALSE(outputs[1].live_conversion());
+        // Only the focus decoration differs, not the text or cursor.
+        RemoveFocus(outputs[0].mutable_preedit());
         EXPECT_EQ(outputs[0].preedit().DebugString(),
                   outputs[1].preedit().DebugString());
-        EXPECT_EQ(outputs[0].has_candidate_window(),
-                  outputs[1].has_candidate_window());
         EXPECT_FALSE(outputs[1].has_result());
+        if (absl::string_view(keys) == "kikai") {
+          const std::string first = Shown();
+          EXPECT_FALSE(Round(first).empty());
+          ExpectWholeText();
+          EXPECT_EQ(Press("Space"), first);
+          EXPECT_TRUE(ListOpen());
+          EXPECT_FALSE(command_.output().retry_whole_text());
+        }
       }
     }
   }
@@ -33419,6 +33483,7 @@ TEST_F(RetryKeyTest, DoesNothingOnAPrediction) {
     EXPECT_EQ(Retry(), text);
     EXPECT_TRUE(session_->context().converter().CheckState(
         engine::EngineConverterInterface::PREDICTION));
+    EXPECT_FALSE(command_.output().retry_whole_text());
     EXPECT_TRUE(ListOpen());
   }
 }
@@ -33437,12 +33502,16 @@ TEST_F(RetryKeyTest, LeavesTheUsersWords) {
     const std::string chosen = Shown();
     ASSERT_NE(chosen, first);
     EXPECT_EQ(Retry(), chosen);
-    // The list stays open when nothing happens.
-    EXPECT_TRUE(ListOpen());
+    // Even when there is no alternative, leave the list. Space opens it
+    // again on the chosen word, without skipping it.
+    ExpectWholeText();
+    EXPECT_EQ(Press("Space"), chosen);
+    ASSERT_TRUE(ListOpen());
     // Going back to the first word is a choice, too (H7).
     Press("Up");
     ASSERT_EQ(Shown(), first);
     EXPECT_EQ(Retry(), first);
+    ExpectWholeText();
 
     for (const char* kind : {"F7", "Ctrl k", "F6", "F8"}) {
       SCOPED_TRACE(kind);
@@ -33474,7 +33543,9 @@ TEST_F(RetryKeyTest, LeavesTheUsersWords) {
     const std::string original = Shown();
     const std::string replaced = Retry();
     ASSERT_NE(replaced, original);
-    Press("Space");  // Ends the round.
+    EXPECT_EQ(Press("Space"), replaced);
+    EXPECT_TRUE(ListOpen());
+    EXPECT_FALSE(command_.output().retry_whole_text());
     EXPECT_EQ(peer().retry_round_(), nullptr);
   }
 }
@@ -33584,6 +33655,7 @@ TEST_F(RetryKeyTest, OtherKeysEndTheRound) {
     const std::string text = Shown();
     const std::string replaced = Retry();
     EXPECT_EQ(Press("Ctrl y"), replaced);
+    ExpectWholeText();
     EXPECT_NE(peer().retry_round_(), nullptr);
     Round(text);
   }
@@ -33625,23 +33697,29 @@ TEST_F(RetryKeyTest, PartialCommitAndUndo) {
     Open(live, /*zenz=*/false);
     Type("kaiginosityouwookuru");
     if (!live) Press("Space");
-    // A text that changes a word after the first segment.
+    // Choose an alternative that changes the uncommitted suffix. The focus
+    // now stays on the first segment even if a later word changed.
+    const auto words = session_->context().converter().GetRetrySegments();
+    ASSERT_GE(words.size(), 2);
+    const std::string original = Shown();
     std::string text;
-    std::vector<engine::RetrySegment> words;
     for (int i = 0; i < 6; ++i) {
       text = Retry();
-      words = session_->context().converter().GetRetrySegments();
-      if (!words[0].focused) break;
+      if (absl::StartsWith(text, words[0].value)) break;
     }
-    ASSERT_FALSE(words[0].focused);
+    ASSERT_NE(text, original);
+    ASSERT_TRUE(absl::StartsWith(text, words[0].value));
+    ExpectWholeText();
     Press("VirtualEnter");
     const std::string committed = command_.output().result().value();
+    EXPECT_EQ(committed, words[0].value);
     EXPECT_EQ(absl::StrCat(committed, Shown()), text);
     EXPECT_EQ(peer().retry_round_(), nullptr);
     const std::string rest = Shown();
     for (const std::string& other : Round(rest)) {
-      EXPECT_NE(other, rest);
+      EXPECT_FALSE(absl::StartsWith(other, committed)) << other;
     }
+    ExpectWholeText();
     Press("Enter");
     EXPECT_EQ(command_.output().result().value(), rest);
   }
@@ -33923,7 +34001,7 @@ TEST_F(RetryKeyTest, TheTextBeforeTheFixComesFirst) {
     };
 
     ASSERT_NO_FATAL_FAILURE(start());
-    const std::string before = command_.output().DebugString();
+    commands::Output before = command_.output();
     EXPECT_EQ(Retry(), mozc);
     EXPECT_EQ(peer().VisibleZenzFix(), nullptr);
     const std::vector<engine::ZenzChange> changes =
@@ -33934,9 +34012,13 @@ TEST_F(RetryKeyTest, TheTextBeforeTheFixComesFirst) {
     // It asks Zenz nothing, and the fix is back as it was.
     EXPECT_EQ(calls_->load(), calls);
     EXPECT_TRUE(peer().zenz_fix_put_aside_().empty());
+    ExpectWholeText();
     if (live) {
       EXPECT_NE(peer().VisibleZenzFix(), nullptr);
-      EXPECT_EQ(command_.output().DebugString(), before);
+      RemoveFocus(before.mutable_preedit());
+      before.clear_candidate_window();
+      before.set_retry_whole_text(true);
+      EXPECT_EQ(command_.output().DebugString(), before.DebugString());
     } else {
       EXPECT_TRUE(peer().zenz_space_fix_().has_value());
     }
@@ -33989,6 +34071,11 @@ TEST_F(RetryKeyTest, AFixMozcCannotWriteComesBackAsItWas) {
   EXPECT_EQ(texts.front() == mozc, false);
   ASSERT_NE(peer().VisibleZenzFix(), nullptr);
   EXPECT_TRUE(peer().zenz_fix_put_aside_().empty());
+  ExpectWholeText();
+  // The list cannot represent this fix. The first Space must preserve it.
+  EXPECT_EQ(Press("Space"), "危垣");
+  EXPECT_FALSE(ListOpen());
+  EXPECT_FALSE(command_.output().has_result());
   Press("Enter");
   EXPECT_EQ(command_.output().result().value(), "危垣");
 }
@@ -34020,7 +34107,7 @@ TEST_F(RetryKeyTest, AHeldDisplayIsShownFirst) {
     const std::string shown = Retry();
     EXPECT_EQ(Reading(), "きかい");
     EXPECT_FALSE(peer().held_live_conversion_display_().has_value());
-    EXPECT_EQ(peer().retry_round_(), nullptr);
+    ExpectWholeText();
     EXPECT_NE(Retry(), shown);
     const std::string text = Shown();
     Press("Enter");
@@ -34048,7 +34135,7 @@ TEST_F(RetryKeyTest, ATextNotSeenIsShownFirst) {
   ASSERT_TRUE(SendKey("Ctrl z", session_.get(), &command_));
   ASSERT_TRUE(peer().zenz_checking());
   EXPECT_EQ(Retry(), converted);
-  EXPECT_EQ(peer().retry_round_(), nullptr);
+  ExpectWholeText();
   EXPECT_NE(Retry(), converted);
 
   // The live text held while Zenz checks it.
@@ -34058,7 +34145,7 @@ TEST_F(RetryKeyTest, ATextNotSeenIsShownFirst) {
   ASSERT_NE(Shown(), converted);
   EXPECT_EQ(Retry(), converted);
   EXPECT_FALSE(peer().zenz_checking());
-  EXPECT_EQ(peer().retry_round_(), nullptr);
+  ExpectWholeText();
 
   // A fix that comes while the key waits: shown, then the text before it.
   Open(/*live=*/true, /*zenz=*/true,
@@ -34067,7 +34154,7 @@ TEST_F(RetryKeyTest, ATextNotSeenIsShownFirst) {
   ASSERT_TRUE(peer().zenz_checking());
   EXPECT_NE(Retry(), converted);
   EXPECT_NE(peer().VisibleZenzFix(), nullptr);
-  EXPECT_EQ(peer().retry_round_(), nullptr);
+  ExpectWholeText();
   EXPECT_EQ(Retry(), converted);
 }
 
@@ -34083,8 +34170,54 @@ TEST_F(RetryKeyTest, ATextNotDrawnIsShownFirst) {
   config_.set_use_zenz_live_correction(false);
   SetConfig();
   EXPECT_EQ(Retry(), mozc);
-  EXPECT_EQ(peer().retry_round_(), nullptr);
+  ExpectWholeText();
   EXPECT_NE(Retry(), mozc);
+}
+
+// Start a first conversion, then change only the owner or only protection
+// before delivering its callback. Neither can inherit the old retry display.
+TEST_F(RetryKeyTest, PendingRetryEndsWithTheFieldOrProtectionChange) {
+  Open(/*live=*/false, /*zenz=*/false);
+  Type("kikai");
+  const std::string ordinary = Press("Space");
+  ASSERT_TRUE(ordinary == "機会" || ordinary == "機械") << ordinary;
+  const ZenzVerifyAnswerClient::Proposal proposal{
+      3, ordinary.substr(3), ordinary == "機会" ? "械" : "会"};
+  const std::string corrected = ordinary.substr(0, 3) + proposal.to;
+  // Control: the same callback changes the text for the original field.
+  Open(/*live=*/false, /*zenz=*/true, proposal);
+  Type("kikai");
+  ASSERT_EQ(Retry(), corrected);
+  for (const bool protect : {false, true}) {
+    SCOPED_TRACE(protect);
+    Open(/*live=*/false, /*zenz=*/true, proposal);
+    Type("kikai");
+    ASSERT_TRUE(SetSendKeyCommand("Ctrl z", &command_));
+    command_.mutable_input()->mutable_context()->set_revision(1);
+    ASSERT_TRUE(session_->SendKey(&command_));
+    ASSERT_TRUE(command_.output().has_callback());
+    const C late = command_.output().callback().session_command();
+    ASSERT_EQ(late.type(), C::APPLY_ZENZ_LIVE_CORRECTION);
+
+    SetSendCommandCommand(C::SWITCH_INPUT_FIELD_TYPE, &command_);
+    auto* field = command_.mutable_input()->mutable_context();
+    field->set_input_field_type(commands::Context::NORMAL);
+    field->set_revision(protect ? 1 : 2);
+    field->set_is_private_input(protect);
+    ASSERT_TRUE(session_->SendCommand(&command_));
+    ASSERT_FALSE(command_.output().has_result());
+    ASSERT_TRUE(Shown() == "きかい" || Shown() == ordinary) << Shown();
+    const std::string before = command_.output().preedit().SerializeAsString();
+    ASSERT_TRUE(SendZenzSessionCallback(session_.get(), late, &command_));
+    EXPECT_FALSE(command_.output().consumed());
+    EXPECT_FALSE(command_.output().has_callback());
+    EXPECT_EQ(command_.output().preedit().SerializeAsString(), before);
+    EXPECT_FALSE(peer().zenz_checking());
+    EXPECT_EQ(peer().retry_round_(), nullptr);
+    EXPECT_FALSE(command_.output().retry_whole_text());
+    EXPECT_FALSE(command_.output().has_result());
+    if (protect) EXPECT_TRUE(command_.output().private_input());
+  }
 }
 
 TEST_F(RetryKeyTest, ALateAnswerDoesNotReplaceTheText) {
@@ -34133,7 +34266,7 @@ TEST_F(RetryKeyTest, ReplacesASelectionAndComesBackToIt) {
           EXPECT_EQ(command_.output().result().value(), text);
           continue;
         }
-        EXPECT_FALSE(ListOpen());
+        ExpectWholeText();
         EXPECT_EQ(session_->context().state(), ImeContext::CONVERSION);
         EXPECT_FALSE(command_.output().live_conversion());
         // Esc: the reading, then the original, in its width.
@@ -34172,8 +34305,35 @@ TEST_F(RetryKeyTest, AnEditedSelectionComesBackAsEdited) {
   Round(edited);
   EXPECT_EQ(Shown(), edited);
   EXPECT_EQ(session_->context().composer().GetCursor(), cursor);
+  EXPECT_FALSE(command_.output().retry_whole_text());
   Press("Esc");
   EXPECT_EQ(command_.output().result().value(), "機会");
+}
+
+TEST_F(RetryKeyTest, SpaceAfterReturningToAnEditReadsTheEditAgain) {
+  std::string reading;
+  std::string first;
+  for (const bool retry : {false, true}) {
+    Open(/*live=*/false, /*zenz=*/false);
+    Select("機会");
+    Press("Backspace");
+    Type("i");
+    ASSERT_EQ(Shown(), "機い");
+    if (retry) {
+      ASSERT_FALSE(Round("機い").empty());
+      ASSERT_TRUE(session_->context().composer().editing_selection());
+    }
+    Press("Space");
+    ASSERT_TRUE(ListOpen());
+    EXPECT_FALSE(command_.output().retry_whole_text());
+    if (!retry) {
+      reading = Reading();
+      first = Shown();
+    } else {
+      EXPECT_EQ(Reading(), reading);
+      EXPECT_EQ(Shown(), first);
+    }
+  }
 }
 
 TEST_F(RetryKeyTest, ASelectionThatCannotBeReadStays) {
@@ -34339,9 +34499,11 @@ TEST_F(RetryKeyTest, ReplacesASelectionInAsciiInput) {
         EXPECT_EQ(Retry(), texts[1]);
         Press("Esc");  // R_READY: the key converts, though Space is a space.
         ASSERT_EQ(session_->context().state(), ImeContext::COMPOSITION);
+        EXPECT_FALSE(command_.output().retry_whole_text());
         const std::string reading = Reading();
         const std::string shown = Retry();
         EXPECT_EQ(session_->context().state(), ImeContext::CONVERSION);
+        ExpectWholeText();
         EXPECT_NE(shown, reading);
         Press("Esc");
         EXPECT_EQ(Reading(), reading);
@@ -34489,6 +34651,7 @@ TEST_F(RetryKeyTest, NothingIsLearnedOncePrivate) {
         command_.mutable_input()->mutable_context()->set_is_private_input(true);
         ASSERT_TRUE(session_->SendKey(&command_));
       }
+      EXPECT_EQ(peer().retry_round_(), nullptr);
       SendKey("Enter", session_.get(), &command_);
       EXPECT_EQ(command_.output().result().value(), text);
       Open(live, /*zenz=*/false);
@@ -34538,7 +34701,14 @@ TEST_F(RetryKeyTest, ARowOfTheClosedListIsNotThere) {
   ASSERT_TRUE(ListOpen());
   const commands::CandidateWindow window = command_.output().candidate_window();
   const std::string text = Retry();
-  ASSERT_FALSE(ListOpen());
+  ExpectWholeText();
+  ASSERT_GT(window.candidate_size(), 0);
+  SetSendCommandCommand(C::SELECT_CANDIDATE, &command_);
+  command_.mutable_input()->mutable_command()->set_id(window.candidate(0).id());
+  session_->SendCommand(&command_);
+  EXPECT_FALSE(command_.output().has_result());
+  EXPECT_EQ(Shown(), text);
+  ExpectWholeText();
   for (const auto& row : window.candidate()) {
     SetSendCommandCommand(C::SELECT_CANDIDATE, &command_);
     auto* click = command_.mutable_input()->mutable_command();
@@ -34548,6 +34718,7 @@ TEST_F(RetryKeyTest, ARowOfTheClosedListIsNotThere) {
     session_->SendCommand(&command_);
     EXPECT_FALSE(command_.output().has_result());
     EXPECT_EQ(Shown(), text);
+    ExpectWholeText();
     EXPECT_NE(peer().retry_round_(), nullptr);
   }
   Press("Enter");

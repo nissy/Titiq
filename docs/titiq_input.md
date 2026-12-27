@@ -111,6 +111,7 @@ kind of a segment in D selects it, so the next key uses E.
 | B / C · Reading, suggestions available | Convert the reading | Select a suggestion | No selection | Select a prediction |
 | B / C · Reading, no suggestions | Convert the reading | No selection | No selection | Request predictions for the reading |
 | D · Live text | Open on the displayed text | Same as Space | Same as Space | Request predictions |
+| E / RC · Whole text during a retry round | Open on the displayed word | Same as Space | Same as Space | Next |
 | E / F · Conversion or prediction selected | Next | Next | Previous | Next |
 
 While suggestions are shown during typing, the first row has a small `tab`
@@ -186,7 +187,7 @@ marked Proposed are details that wait for the same confirmation.
 | DIRECT, A | Keep · Goes to the application. | same | `DoesNothingWhereThereIsNoText` |
 | B, C, D, E or G, ASCII input mode (before their rows below) | Keep · Nothing. Proposed · Also the ASCII of Shift+letter. | same | `DoesNothingInAsciiInput` |
 | R, R_READY, RC, ASCII input mode | Keep · The rows of these states: a reconversion starts in the input mode before it (decided 2026-12-25). | their rows | `ReplacesASelectionInAsciiInput` |
-| B / C, R_READY | Keep · As Space, the list included. In R_READY with an ASCII input mode, Space types a space but the key converts. | E, RC | `OnAReadingDoesWhatSpaceDoes`, `ReplacesASelectionInAsciiInput` |
+| B / C, R_READY | Keep · Show the usual first conversion without the list. It starts the round. In R_READY with an ASCII input mode, Space types a space but the key converts. | E, RC | `OnAReadingDoesWhatSpaceDoes`, `ReplacesASelectionInAsciiInput` |
 | D | Keep · Another text. | D | `GoesRoundTheTextsOfOneReading` |
 | D · Display held after Backspace | Keep · Shows the text checked at that moment. The next press replaces it. | D | `AHeldDisplayIsShownFirst` |
 | E / RC, with or without the list | Keep · Closes the list and shows another text. | E, RC without a list | `GoesRoundTheTextsOfOneReading` |
@@ -195,18 +196,26 @@ marked Proposed are details that wait for the same confirmation.
 | G | Keep · The row of the state undo came back to. | that state | `UndoBringsTheReplacedTextBack` |
 | R | Keep · Reads the selection as Space does and shows the conversion if it differs from the selection, otherwise the next text. | RC without a list | `ReplacesASelectionAndComesBackToIt` |
 
+- **Whole text.** Keep · While converting, show the uncommitted part as
+  one underline, without a candidate list, a highlighted segment or dividers
+  in the reading. The reading panel stays visible in explicit conversion.
+  This includes the first conversion, a newly revealed
+  correction, a round with no alternative, redraws and the original when
+  it returns. Keep the committed prefix and text outside a reconversion
+  unchanged. The selection range and live conversion mode do not change
+  to obtain this appearance.
 - **One round.** Keep · At most six texts, none twice, in an order set at the
   first press. After the last one the original comes back with its
   segments, choices, correction and focus, and committing it is as if the key
   was never pressed. What was turned down before stays so
-  (`ASelectionBackKeepsWhatWasTurnedDown`). Proposed · A list open before
-  stays closed: Ctrl+Delete then turns Space's correction down instead of
-  removing the candidate. Keep · A round from R ends in the selection as it was edited,
+  (`ASelectionBackKeepsWhatWasTurnedDown`). Keep · A list open before
+  stays closed when the original returns. Ctrl+Delete then turns Space's
+  correction down instead of removing the candidate. Keep · A round from R ends in the selection as it was edited,
   with its width and cursor.
 - **End of a round.** Keep · Any other operation that changes the reading,
   text, state, segments, choice, list or input mode, new settings, a change in
-  input protection, or the end of the edit. The next press starts from the
-  text shown then. An unassigned key that changes nothing does not end it
+  input protection, a change of owner, or the end of the edit. The next
+  press starts from the text shown then. An unassigned key that changes nothing does not end it
   (`OtherKeysEndTheRound`).
 - **Not seen, not passed over.** Keep · When the check that the key waits for
   brings a text that was not on screen, or a change of the settings left one
@@ -363,9 +372,15 @@ marked Proposed are details that wait for the same confirmation.
   are looked at, and eight of them that are not far. Nothing Zenz answered is
   kept after the press. In E and RC, a text made from the corrected one keeps
   the record of the correction, as moving to another candidate does.
-- **After the key.** Keep · The rows of the state after it apply. The focus is
-  on the word replaced, the first one of several. So ← in D starts from that
-  word, not from the end. Proposed · A final n has become ん, as after Space.
+- **After the key.** Keep · While converting, the first Space opens the
+  list on the displayed word without advancing. The existing exception
+  for a live correction that cannot be represented by a candidate still
+  applies. The first Space keeps that correction, the second opens the
+  ordinary list (D above). Tab keeps its own binding. Resume segment navigation
+  at the original position, or at the first segment for a new conversion.
+  Enter commits the displayed text once. Escape, typing on and deletion
+  follow the state after the key. Back in R, Space looks up the edited
+  selection again. Proposed · A final n has become ん, as after Space.
 - **Learning.** Keep · Only the text committed, as when chosen from the list
   (`LearnsTheWordCommitted`). Committing the text before a correction turns
   nothing down, but typing on it keeps the correction away for the rest of the
