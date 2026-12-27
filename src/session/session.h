@@ -972,7 +972,7 @@ class Session {
   bool MatchesShownConversion(const ShownConversion& shown,
                               const PendingZenzLiveCorrection& pending) const;
   bool AdvancePendingZenzLiveCorrection(commands::Command* command,
-                                       bool live_callback = false);
+                                        bool live_callback = false);
   std::optional<absl::Time> HeldZenzCheckDeadline() const;
   absl::Time CurrentZenzCheckDeadline() const;
   absl::string_view ExpiredZenzCheckReason(absl::Time now) const;

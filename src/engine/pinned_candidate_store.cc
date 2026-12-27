@@ -1,6 +1,10 @@
 // Copyright 2026 Titiq contributors.
 #include "engine/pinned_candidate_store.h"
 
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
+
 #include <cerrno>
 #include <cstddef>
 #include <map>
@@ -8,10 +12,6 @@
 #include <optional>
 #include <string>
 #include <utility>
-
-#include <fcntl.h>
-#include <sys/file.h>
-#include <unistd.h>
 
 #include "absl/status/status.h"
 #include "absl/strings/string_view.h"

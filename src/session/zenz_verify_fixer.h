@@ -129,7 +129,8 @@ class ZenzVerifyFixer {
     std::string text;
     std::vector<std::pair<size_t, std::string>> changed;
   };
-  void SupplyFocus(Groups groups, size_t source = 0, Groups review_groups = {}) {
+  void SupplyFocus(Groups groups, size_t source = 0,
+                   Groups review_groups = {}) {
     focus_groups_ = std::move(groups);
     review_groups_ = std::move(review_groups);
     focus_source_ = source;

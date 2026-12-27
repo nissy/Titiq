@@ -3656,8 +3656,10 @@ void Session::SetConfig(std::shared_ptr<const config::Config> config) {
            GetZenzLiveCorrectionLeftContextLength(*config) ||
        old.zenz_live_correction_profile() !=
            config->zenz_live_correction_profile() ||
-       old.zenz_live_correction_topic() != config->zenz_live_correction_topic() ||
-       old.zenz_live_correction_style() != config->zenz_live_correction_style() ||
+       old.zenz_live_correction_topic() !=
+           config->zenz_live_correction_topic() ||
+       old.zenz_live_correction_style() !=
+           config->zenz_live_correction_style() ||
        old.zenz_live_correction_settings() !=
            config->zenz_live_correction_settings() ||
        old.zenz_live_correction_pipe_name() !=
@@ -4591,8 +4593,9 @@ bool Session::MatchesShownConversion(
     const ShownConversion& shown,
     const PendingZenzLiveCorrection& pending) const {
   if (pending.space || pending.verify_fixer || pending.initial_reconversion ||
-      !pending.reading_corrections.empty() || pending.preferences.checked_plan ||
-      !CanReuseShownConversion() || shown.conversion.segments.size() < 2 ||
+      !pending.reading_corrections.empty() ||
+      pending.preferences.checked_plan || !CanReuseShownConversion() ||
+      shown.conversion.segments.size() < 2 ||
       pending.key != live_conversion_key_ ||
       pending.key != context_->composer().GetQueryForConversion() ||
       pending.mozc_value != live_conversion_value_ ||
@@ -4602,7 +4605,8 @@ bool Session::MatchesShownConversion(
   }
   absl::string_view remaining = pending.key;
   for (const auto& part : shown.conversion.segments) {
-    if (part.reading != part.key || !absl::ConsumePrefix(&remaining, part.key)) {
+    if (part.reading != part.key ||
+        !absl::ConsumePrefix(&remaining, part.key)) {
       return false;
     }
   }
@@ -4629,16 +4633,17 @@ bool Session::ConvertLiveReading(commands::Command* command,
     const auto second = absl::ToUnixSeconds(Clock::GetAbslTime());
     std::string context = context_->client_context().SerializeAsString();
     std::optional<engine::ConversionForCheck> shown;
-    if (!converter->ConvertAndCaptureForCheck(
-            context_->composer(), context_->client_context(), live_preferences,
-            &shown)) {
+    if (!converter->ConvertAndCaptureForCheck(context_->composer(),
+                                              context_->client_context(),
+                                              live_preferences, &shown)) {
       return false;
     }
     if (shown) {
       capture->emplace(ShownConversion{*revision, second, std::move(context),
                                        std::move(*shown)});
     }
-  } else if (!converter->Convert(context_->composer(), context_->client_context(),
+  } else if (!converter->Convert(context_->composer(),
+                                 context_->client_context(),
                                  live_preferences)) {
     return false;
   }
@@ -4771,8 +4776,8 @@ bool Session::StartLiveConversion(
 
   // Deletion holds the display until the next edit. Typing holds it only
   // while a check runs, and starts the check even without a display to hold.
-  const bool scheduled = !deleting && allow_check &&
-                         MaybeScheduleZenzLiveCorrection(command);
+  const bool scheduled =
+      !deleting && allow_check && MaybeScheduleZenzLiveCorrection(command);
   if (scheduled && captured) {
     auto& pending = *ZenzCheck();
     if (MatchesShownConversion(*captured, pending)) {
@@ -5282,9 +5287,10 @@ std::optional<absl::Time> Session::HeldZenzCheckDeadline() const {
 
 absl::Time Session::CurrentZenzCheckDeadline() const {
   const auto& check = *ZenzCheck();
-  const absl::Time request = check.verify_fixer && check.verify_fixer->reviewing()
-                                 ? check.ReviewDeadline()
-                                 : check.Deadline();
+  const absl::Time request =
+      check.verify_fixer && check.verify_fixer->reviewing()
+          ? check.ReviewDeadline()
+          : check.Deadline();
   return std::min(request, HeldZenzCheckDeadline().value_or(request));
 }
 
@@ -6168,9 +6174,8 @@ bool Session::SubmitFocusCandidate(const std::string& baseline) {
   bool first_review_request = false;
   if (fixer.CanStartContextReview() &&
       fixer.FocusSource() < check.checked.size() &&
-      !check.checked[fixer.FocusSource()].empty() &&
-      !check.retry_protection && !context_->reconverting_selection() &&
-      CanPersistPersonalization()) {
+      !check.checked[fixer.FocusSource()].empty() && !check.retry_protection &&
+      !context_->reconverting_selection() && CanPersistPersonalization()) {
     if (Clock::GetAbslTime() >= check.ReviewDeadline()) {
       ZenzDebugOutput("[zenz] context_review timeout stage=before_start");
       fixer.FinishFocus();
@@ -6218,9 +6223,10 @@ bool Session::SubmitFocusCandidate(const std::string& baseline) {
   const int64_t next_cost = fixer.reviewing() ? kZenzCheckPollMsec : cost;
   if (fixer.FocusDecided() || remaining < next_cost) {
     if (fixer.reviewing()) {
-      ZenzDebugOutput(first_review_request
-                          ? "[zenz] context_review timeout stage=start_budget"
-                          : "[zenz] context_review timeout stage=continue_budget");
+      ZenzDebugOutput(
+          first_review_request
+              ? "[zenz] context_review timeout stage=start_budget"
+              : "[zenz] context_review timeout stage=continue_budget");
     }
     // Only completed scores can proceed to full validation.
     fixer.FinishFocus();
@@ -6245,8 +6251,8 @@ bool Session::SubmitFocusCandidate(const std::string& baseline) {
     const auto& config = context_->GetConfig();
     const auto before = zenz_context_assembler_.Assemble(
         fixer.ReviewContext(), GetZenzLiveCorrectionLeftContextLength(config));
-    request.prompt = CheckedPrompt(config, fixer.ReviewReading(),
-                                   before.prompt_context);
+    request.prompt =
+        CheckedPrompt(config, fixer.ReviewReading(), before.prompt_context);
   }
   request.timeout_msec = std::min<int64_t>(remaining, check.WaitMsec());
   if (first_review_request) ZenzDebugOutput("[zenz] context_review start");
@@ -6270,7 +6276,8 @@ bool Session::ValidateFocusCandidate(const std::string& baseline,
     // name. Only the review checks these names through to Space.
     const bool review = fixer.HasReviewWinner();
     if (!source.empty() &&
-        (review || std::none_of(source.begin(), source.end(), [](const auto& c) {
+        (review ||
+         std::none_of(source.begin(), source.end(), [](const auto& c) {
            return !c.proper_noun_spans.empty();
          }))) {
       preferences.checked_plan = std::make_shared<engine::CheckedSegmentPlan>(
@@ -6301,12 +6308,12 @@ bool Session::ValidateFocusCandidate(const std::string& baseline,
     for (size_t i = 0; i < plan.original.size(); ++i) {
       const auto& part = converted->segments[i];
       const auto& old = plan.original[i];
-      const auto change = std::find_if(
-          plan.changed.begin(), plan.changed.end(),
-          [i](const auto& edit) { return edit.first == i; });
+      const auto change =
+          std::find_if(plan.changed.begin(), plan.changed.end(),
+                       [i](const auto& edit) { return edit.first == i; });
       if (part.key != old.key || part.reading != old.key ||
-          part.value != (change == plan.changed.end() ? old.value
-                                                      : change->second)) {
+          part.value !=
+              (change == plan.changed.end() ? old.value : change->second)) {
         return false;
       }
       // Name offsets in the conversion are absolute. Rebase the original
@@ -6422,7 +6429,8 @@ bool Session::AdvanceZenzVerifyCorrection(commands::Command* command) {
     request.timeout_msec = check.WaitMsec();
     request.verify = true;
     request.verify_target = step.text;
-    if (!AllowedZenzVerification(fixer, fixer.sentence(), request.verify_target)) {
+    if (!AllowedZenzVerification(fixer, fixer.sentence(),
+                                 request.verify_target)) {
       return FinishZenzCheckWithoutFix(command, "zenz_verify_value_privacy");
     }
     ZenzDebugOutput(absl::StrCat("[zenz] verify submit generation=",
@@ -6440,8 +6448,8 @@ bool Session::AdvanceZenzVerifyCorrection(commands::Command* command) {
   const bool changed = fixer.sentence() != check.mozc_value;
   std::vector<size_t> reading_correction_offsets;
   std::optional<std::string> failed =
-      changed ? CheckZenzFix(fixer.sentence(), fixer.prefix(), check.preferences,
-                             &reading_correction_offsets)
+      changed ? CheckZenzFix(fixer.sentence(), fixer.prefix(),
+                             check.preferences, &reading_correction_offsets)
               : std::nullopt;
   bool fixed = changed && !failed.has_value();
   if (!check.initial_reconversion && check.withheld.empty() &&
@@ -6525,8 +6533,8 @@ std::optional<std::string> Session::CheckZenzFix(
         constraint.prefix.empty()
             ? std::nullopt
             : context_->converter().ConvertForCheck(
-                  context_->composer(), context_->client_context(),
-                  preferences, &constraint, &outcome);
+                  context_->composer(), context_->client_context(), preferences,
+                  &constraint, &outcome);
     if (!fix.has_value() || outcome != SurfacePrefixOutcome::kApplied ||
         fix->value != fixed) {
       return "zenz_verify_user_word_changed";

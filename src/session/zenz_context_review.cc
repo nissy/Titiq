@@ -1,8 +1,6 @@
 // Copyright 2026 Titiq contributors.
 // SPDX-License-Identifier: BSD-3-Clause
 
-#include "session/zenz_verify_fixer.h"
-
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -17,6 +15,7 @@
 #include "absl/strings/string_view.h"
 #include "base/strings/japanese.h"
 #include "base/util.h"
+#include "session/zenz_verify_fixer.h"
 
 namespace mozc::session {
 namespace {
@@ -97,9 +96,9 @@ std::vector<Interval> Partition(const std::vector<std::string>& readings) {
   for (size_t end = 1; end <= n; ++end) {
     const auto word = Util::Utf8ToUtf32(readings[end - 1]);
     offset[end] = offset[end - 1] + static_cast<int>(word.size());
-    if (end < n &&
-        (no_start.find(Util::Utf8ToUtf32(readings[end]).front()) != Text::npos ||
-         no_end.find(word.back()) != Text::npos)) {
+    if (end < n && (no_start.find(Util::Utf8ToUtf32(readings[end]).front()) !=
+                        Text::npos ||
+                    no_end.find(word.back()) != Text::npos)) {
       continue;
     }
     const bool punctuation = word.back() == U'、' || word.back() == U'。';
@@ -107,7 +106,8 @@ std::vector<Interval> Partition(const std::vector<std::string>& readings) {
       if (cost[start] == std::numeric_limits<int>::max()) continue;
       const int distance = std::abs(offset[end] - offset[start] - 20);
       const int excess = std::max(0, distance - 5);
-      const int total = cost[start] + distance * distance + 3 * excess * excess +
+      const int total = cost[start] + distance * distance +
+                        3 * excess * excess +
                         (end == n || punctuation ? 0 : 100);
       if (total < cost[end]) {
         cost[end] = total;
@@ -163,8 +163,8 @@ void ZenzVerifyFixer::StartContextReview(
     if (readings[i].empty() || !Util::IsValidUtf8(readings[i]) ||
         groups[i].empty() || groups[i][0].empty() ||
         !Util::IsValidUtf8(groups[i][0]) ||
-        input.text.compare(offsets.back(), groups[i][0].size(),
-                           groups[i][0]) != 0) {
+        input.text.compare(offsets.back(), groups[i][0].size(), groups[i][0]) !=
+            0) {
       return;
     }
     chars += Util::CharsLen(readings[i]);
@@ -190,8 +190,8 @@ void ZenzVerifyFixer::StartContextReview(
     auto& window = review.windows.emplace_back();
     for (size_t i = start; i < end; ++i) window.reading += readings[i];
     window.left = input.text.substr(0, offsets[start]);
-    window.text = fold(input.text.substr(offsets[start],
-                                         offsets[end] - offsets[start]));
+    window.text =
+        fold(input.text.substr(offsets[start], offsets[end] - offsets[start]));
     for (size_t i = start; i < end; ++i) {
       const auto& group = groups[i];
       const size_t begin = position;
@@ -220,10 +220,10 @@ void ZenzVerifyFixer::StartContextReview(
         if (j < 3 && std::abs(*gain) <= std::log(30.0f)) close = true;
         if (*gain <= 0) continue;
         const auto local = fold(text.substr(
-            offsets[start], offsets[end] - offsets[start] - group[0].size() +
-                                group[j].size()));
-        review.choices.push_back({i, j + 1, review.windows.size() - 1,
-                                  local, full, false});
+            offsets[start],
+            offsets[end] - offsets[start] - group[0].size() + group[j].size()));
+        review.choices.push_back(
+            {i, j + 1, review.windows.size() - 1, local, full, false});
       }
       for (size_t j = first; j < review.choices.size(); ++j) {
         review.choices[j].first_pass = close && review.choices[j].rank <= 3;
@@ -372,9 +372,9 @@ void ZenzVerifyFixer::AdvanceReview() {
     candidate.changed.emplace_back(i, word);
   }
   if (!candidate.changed.empty()) {
-    const auto total = score(
-        0, japanese::FullWidthAsciiToHalfWidthAscii(candidate.text),
-        std::nullopt);
+    const auto total =
+        score(0, japanese::FullWidthAsciiToHalfWidthAscii(candidate.text),
+              std::nullopt);
     if (!total) return;
     if (*total >= focus_initial_) {
       finish(std::move(candidate));

@@ -21213,7 +21213,8 @@ class ZenzVerifyAnswerClient final : public ZenzClient {
 
 }  // namespace
 
-TEST_F(SessionTest, OverlappingConversionChangesNeverPublishAnIntermediateView) {
+TEST_F(SessionTest,
+       OverlappingConversionChangesNeverPublishAnIntermediateView) {
   ASSERT_TRUE(mock_data_engine_->Wait());
   const auto before = ConversionRevision::Capture();
   ASSERT_TRUE(before);
@@ -21248,17 +21249,26 @@ TEST_F(SessionTest, LiveCheckReusesOnlyAnUnchangedLongConversion) {
   auto& dictionary = writer->GetModulesForTesting().GetUserDictionary();
   ASSERT_TRUE(writer->Wait());
   enum class Event {
-    kNone, kStatus, kStale, kSecondBoundary, kWriting, kDictionary, kHistory,
-    kConfig, kPrivateCallback, kPrivateStatus, kConfigRoundTrip,
-    kRequestRoundTrip, kPassword, kDisable,
+    kNone,
+    kStatus,
+    kStale,
+    kSecondBoundary,
+    kWriting,
+    kDictionary,
+    kHistory,
+    kConfig,
+    kPrivateCallback,
+    kPrivateStatus,
+    kConfigRoundTrip,
+    kRequestRoundTrip,
+    kPassword,
+    kDisable,
   };
-  for (Event event : {Event::kNone, Event::kStatus, Event::kStale,
-                      Event::kSecondBoundary,
-                      Event::kWriting, Event::kDictionary, Event::kHistory,
-                      Event::kConfig, Event::kPrivateCallback,
-                      Event::kPrivateStatus, Event::kConfigRoundTrip,
-                      Event::kRequestRoundTrip, Event::kPassword,
-                      Event::kDisable}) {
+  for (Event event :
+       {Event::kNone, Event::kStatus, Event::kStale, Event::kSecondBoundary,
+        Event::kWriting, Event::kDictionary, Event::kHistory, Event::kConfig,
+        Event::kPrivateCallback, Event::kPrivateStatus, Event::kConfigRoundTrip,
+        Event::kRequestRoundTrip, Event::kPassword, Event::kDisable}) {
     SCOPED_TRACE(static_cast<int>(event));
     ScopedClockMock clock(absl::FromUnixSeconds(100) + absl::Milliseconds(999));
     MockEngine engine;
@@ -21278,9 +21288,12 @@ TEST_F(SessionTest, LiveCheckReusesOnlyAnUnchangedLongConversion) {
     std::string reading;
     for (const auto& [key, value] :
          {std::pair<const char*, const char*>{"あしたは", "明日は"},
-          {"あさはやくから", "朝早くから"}, {"ともだちと", "友達と"},
-          {"いっしょに", "一緒に"}, {"ちかくの", "近くの"},
-          {"としょかんまで", "図書館まで"}, {"あるいて", "歩いて"},
+          {"あさはやくから", "朝早くから"},
+          {"ともだちと", "友達と"},
+          {"いっしょに", "一緒に"},
+          {"ちかくの", "近くの"},
+          {"としょかんまで", "図書館まで"},
+          {"あるいて", "歩いて"},
           {"いくよていです", "行く予定です"}}) {
       reading += key;
       auto* segment = parts.add_segment();
@@ -21408,7 +21421,8 @@ TEST_F(SessionTest, LiveCheckReusesOnlyAnUnchangedLongConversion) {
     if (event == Event::kPrivateCallback) {
       input->mutable_context()->set_is_private_input(true);
     } else if (event == Event::kPassword) {
-      input->mutable_context()->set_input_field_type(commands::Context::PASSWORD);
+      input->mutable_context()->set_input_field_type(
+          commands::Context::PASSWORD);
     }
     ASSERT_TRUE(session.SendCommand(&command));
     EXPECT_EQ(displays, 1);
@@ -21417,8 +21431,10 @@ TEST_F(SessionTest, LiveCheckReusesOnlyAnUnchangedLongConversion) {
       EXPECT_EQ(checks, 0);
       continue;
     }
-    EXPECT_EQ(command.output().private_input(), event == Event::kPrivateCallback);
-    EXPECT_EQ(checks, (event == Event::kNone || event == Event::kStatus) ? 0 : 1);
+    EXPECT_EQ(command.output().private_input(),
+              event == Event::kPrivateCallback);
+    EXPECT_EQ(checks,
+              (event == Event::kNone || event == Event::kStatus) ? 0 : 1);
     ASSERT_TRUE(peer.zenz_checking());
     const auto& pending = peer.zenz_check();
     ASSERT_TRUE(pending.verify_fixer);
@@ -21798,12 +21814,11 @@ TEST_F(SessionTest, LongContextReviewRespectsDeadlineAndSettings) {
     kLocalPath,
     kSecondLocalPath,
   };
-  for (const Stop stop : {Stop::kBeforeReview, Stop::kLastStart,
-                          Stop::kTooLateToStart, Stop::kLastContinue,
-                          Stop::kTooLateToContinue,
-                          Stop::kDisable, Stop::kIncognito,
-                          Stop::kContextLength, Stop::kProfile,
-                          Stop::kLocalPath, Stop::kSecondLocalPath}) {
+  for (const Stop stop :
+       {Stop::kBeforeReview, Stop::kLastStart, Stop::kTooLateToStart,
+        Stop::kLastContinue, Stop::kTooLateToContinue, Stop::kDisable,
+        Stop::kIncognito, Stop::kContextLength, Stop::kProfile,
+        Stop::kLocalPath, Stop::kSecondLocalPath}) {
     SCOPED_TRACE(static_cast<int>(stop));
     ScopedClockMock clock(absl::UnixEpoch());
     MockEngine engine;
@@ -21876,8 +21891,8 @@ TEST_F(SessionTest, LongContextReviewRespectsDeadlineAndSettings) {
       peer.zenz_live_corrector_()->CancelPending();
       peer.zenz_live_corrector_() = std::make_unique<ZenzLiveCorrector>(
           std::make_unique<ZenzVerifyAnswerClient>(calls));
-      fixer.ScoreFocus({VerifyToken(fixer.FocusTarget(), -1, {}),
-                        VerifyToken("", 0, {})});
+      fixer.ScoreFocus(
+          {VerifyToken(fixer.FocusTarget(), -1, {}), VerifyToken("", 0, {})});
       ASSERT_TRUE(fixer.ReviewLocalTexts().alternative.starts_with("/"));
       command.Clear();
       ASSERT_TRUE(peer.AdvanceZenzVerifyCorrection(&command));
@@ -21885,8 +21900,8 @@ TEST_F(SessionTest, LongContextReviewRespectsDeadlineAndSettings) {
     const bool settings_changed = stop == Stop::kDisable ||
                                   stop == Stop::kContextLength ||
                                   stop == Stop::kProfile;
-    const bool continuing = stop == Stop::kLastContinue ||
-                            stop == Stop::kTooLateToContinue;
+    const bool continuing =
+        stop == Stop::kLastContinue || stop == Stop::kTooLateToContinue;
     if (stop == Stop::kLastStart || continuing || settings_changed) {
       ASSERT_TRUE(peer.zenz_checking());
       ASSERT_TRUE(peer.zenz_check().verify_fixer->reviewing());
@@ -21906,8 +21921,8 @@ TEST_F(SessionTest, LongContextReviewRespectsDeadlineAndSettings) {
         peer.zenz_live_corrector_()->CancelPending();
         clock->Advance(
             absl::Milliseconds(stop == Stop::kLastContinue ? 40 : 41));
-        fixer.ScoreFocus({VerifyToken(fixer.FocusTarget(), -1, {}),
-                          VerifyToken("", 0, {})});
+        fixer.ScoreFocus(
+            {VerifyToken(fixer.FocusTarget(), -1, {}), VerifyToken("", 0, {})});
         ASSERT_TRUE(fixer.reviewing());
         ASSERT_FALSE(fixer.ReviewReading().empty());
         command.Clear();
@@ -22131,7 +22146,8 @@ TEST_F(SessionTest, LongContextReviewOnSpacePreservesNameAndFixesOtherWord) {
     }
   };
   add("やまだたろうは", "山田太郎は", "山田太朗は");
-  add("まいにちしりょうをかくにんしていますが、", "毎日資料を確認していますが、");
+  add("まいにちしりょうをかくにんしていますが、",
+      "毎日資料を確認していますが、");
   add("きかん", "機関");
   // The target is only the second spelling, behind ten lexical paths
   // for the same first spelling. The ordinary pass cannot reach it.
@@ -22142,19 +22158,22 @@ TEST_F(SessionTest, LongContextReviewOnSpacePreservesNameAndFixesOtherWord) {
     c->value = c->content_value = i == 10 ? "期間" : "機関";
   }
   add("がみじかいためもっとじかんがほしい。", "が短いためもっと時間が欲しい。");
-  source.mutable_conversion_segment(0)->mutable_candidate(0)
+  source.mutable_conversion_segment(0)
+      ->mutable_candidate(0)
       ->proper_noun_spans.push_back(
           {0, 0, "やまだたろう", "山田太郎", {"やまだ", "たろう"}, true});
   const std::string expected =
-      "山田太郎は毎日資料を確認していますが、期間が短いためもっと時間が欲しい。";
+      "山田太郎は毎日資料を確認していますが、期間が短いためもっと時間が欲しい"
+      "。";
   const std::string fresh =
-      "山田太郎は毎日資料を確認していますが、機関が短いためもっと時間がほしい。";
+      "山田太郎は毎日資料を確認していますが、機関が短いためもっと時間がほしい"
+      "。";
   // The mock supplies the post-filtered segments. Publish a real suppression
   // entry from another engine, as another session may do while we wait.
   enum class Update { kNone, kBeforeReplay, kDuringResize };
   for (bool live : {false, true}) {
-    for (Update update : {Update::kNone, Update::kBeforeReplay,
-                          Update::kDuringResize}) {
+    for (Update update :
+         {Update::kNone, Update::kBeforeReplay, Update::kDuringResize}) {
       const bool suppress = update != Update::kNone;
       SCOPED_TRACE(live);
       SCOPED_TRACE(static_cast<int>(update));
@@ -22193,8 +22212,10 @@ TEST_F(SessionTest, LongContextReviewOnSpacePreservesNameAndFixesOtherWord) {
           .WillRepeatedly([&](const ConversionRequest&, Segments* out) {
             *out = source;
             if (updated) {
-              auto* tail = out->mutable_conversion_segment(3)->mutable_candidate(0);
-              tail->value = tail->content_value = "が短いためもっと時間がほしい。";
+              auto* tail =
+                  out->mutable_conversion_segment(3)->mutable_candidate(0);
+              tail->value = tail->content_value =
+                  "が短いためもっと時間がほしい。";
             }
             return true;
           });
@@ -22208,8 +22229,10 @@ TEST_F(SessionTest, LongContextReviewOnSpacePreservesNameAndFixesOtherWord) {
             // The constrained conversion changes an unrelated spelling. Both
             // validation and the protected-name check must replay the same
             // plan as Space, restoring 欲しい without touching 山田太郎.
-            auto* tail = out->mutable_conversion_segment(3)->mutable_candidate(0);
-            tail->value = tail->content_value = "が短いためもっと時間がほしい。";
+            auto* tail =
+                out->mutable_conversion_segment(3)->mutable_candidate(0);
+            tail->value = tail->content_value =
+                "が短いためもっと時間がほしい。";
             *outcome = SurfacePrefixOutcome::kApplied;
             return true;
           });
@@ -22225,7 +22248,8 @@ TEST_F(SessionTest, LongContextReviewOnSpacePreservesNameAndFixesOtherWord) {
               *out = source;
               auto* tail =
                   out->mutable_conversion_segment(3)->mutable_candidate(0);
-              tail->value = tail->content_value = "が短いためもっと時間がほしい。";
+              tail->value = tail->content_value =
+                  "が短いためもっと時間がほしい。";
               return true;
             }));
       }

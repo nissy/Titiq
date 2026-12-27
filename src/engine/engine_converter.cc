@@ -795,14 +795,16 @@ bool EngineConverter::ConvertInternal(
       if (!segment.candidates_size()) return FinishStartedConversion();
       const auto& top = segment.candidate(0);
       if (top.key != segment.key() ||
-          top.reading_correction != converter::Candidate::ReadingCorrection::kNone ||
+          top.reading_correction !=
+              converter::Candidate::ReadingCorrection::kNone ||
           (top.attributes & (converter::Attribute::SPELLING_CORRECTION |
                              converter::Attribute::TYPING_CORRECTION |
                              converter::Attribute::POST_CORRECTION))) {
         return FinishStartedConversion();
       }
     }
-    *shown = ExtractForCheck(preferences, conversion_request, segments_, ranking);
+    *shown =
+        ExtractForCheck(preferences, conversion_request, segments_, ranking);
   }
   return FinishStartedConversion();
 }
@@ -1086,8 +1088,8 @@ std::optional<ConversionForCheck> EngineConverter::ConvertForCheck(
 
 std::optional<ConversionForCheck> EngineConverter::ExtractForCheck(
     const ConversionPreferences& preferences,
-    const ConversionRequest& conversion_request,
-    const Segments& segments, RankingResult ranking) const {
+    const ConversionRequest& conversion_request, const Segments& segments,
+    RankingResult ranking) const {
   const bool contextual_choice = !conversion_request.incognito_mode() &&
                                  preferences.use_history &&
                                  segments.MatchesContextualChoice();

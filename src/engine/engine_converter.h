@@ -443,8 +443,8 @@ class EngineConverter : public EngineConverterInterface {
   enum class RankingResult { kFailed, kRanked, kPinned };
   std::optional<ConversionForCheck> ExtractForCheck(
       const ConversionPreferences& preferences,
-      const ConversionRequest& conversion_request,
-      const Segments& segments, RankingResult ranking) const;
+      const ConversionRequest& conversion_request, const Segments& segments,
+      RankingResult ranking) const;
   RankingResult FinishConversionRanking(
       const composer::Composer& composer, const commands::Context& context,
       const ConversionPreferences& preferences,

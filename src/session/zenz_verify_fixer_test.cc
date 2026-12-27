@@ -316,8 +316,8 @@ std::vector<std::string> LongReadings() {
 }
 
 ZenzVerifyFixer AmbiguousPeriod(int rank, const std::string& alternate,
-                               ZenzProtectedRanges ranges = {},
-                               float alternative_score = -4.5f) {
+                                ZenzProtectedRanges ranges = {},
+                                float alternative_score = -4.5f) {
   ZenzVerifyFixer fixer(std::string(kBefore) + "機関" + kAfter, 3,
                         std::move(ranges));
   std::vector<std::string> choices(rank);
@@ -370,18 +370,17 @@ TEST(ZenzVerifyFixerTest, ContextReviewNeedsBothScoresAndReusesBaseline) {
   };
   // 2.31 is just above log(10), 2.29 just below. A modest gain in both
   // contexts is enough only in the first, top-three stage.
-  for (const Case& c : {Case{10, "期間", 2.31f, 2.31f, true, true},
-                        Case{10, "期間", 2.29f, 2.31f, false, true},
-                        Case{10, "期間", 2.31f, 2.29f, false, false},
-                        Case{3, "期間", 1, 1, true, true},
-                        Case{3, "期間", 1, 0, false, false},
-                        Case{3, "期間", 2.5f, 3, true, true},
-                        Case{10, "期間", 3.3f, 2.5f, false, true},
-                        Case{4, "期間", 1, 1, false, false},
-                        Case{10, "キカン", 4, 4, false, false}}) {
-    SCOPED_TRACE(::testing::Message() << c.rank << "/" << c.alternate
-                                      << "/" << c.local_gain << "/"
-                                      << c.full_gain);
+  for (const Case& c :
+       {Case{10, "期間", 2.31f, 2.31f, true, true},
+        Case{10, "期間", 2.29f, 2.31f, false, true},
+        Case{10, "期間", 2.31f, 2.29f, false, false},
+        Case{3, "期間", 1, 1, true, true}, Case{3, "期間", 1, 0, false, false},
+        Case{3, "期間", 2.5f, 3, true, true},
+        Case{10, "期間", 3.3f, 2.5f, false, true},
+        Case{4, "期間", 1, 1, false, false},
+        Case{10, "キカン", 4, 4, false, false}}) {
+    SCOPED_TRACE(::testing::Message() << c.rank << "/" << c.alternate << "/"
+                                      << c.local_gain << "/" << c.full_gain);
     auto fixer = AmbiguousPeriod(c.rank, c.alternate);
     ASSERT_TRUE(fixer.done());
     ASSERT_FALSE(fixer.focusing());
@@ -455,7 +454,8 @@ TEST(ZenzVerifyFixerTest, ContextReviewReusesFullScoreOnlyForTheSameCheck) {
         Token(kAfter, 0, {}), End(0)});
     ASSERT_EQ(fixer.NextStep().kind, Kind::kConvert);
     fixer.OnConverted({revised, true, false});
-    fixer.OnVerified(std::vector<ZenzTokenInfo>{Token(revised, -6, {}), End(0)});
+    fixer.OnVerified(
+        std::vector<ZenzTokenInfo>{Token(revised, -6, {}), End(0)});
     ASSERT_EQ(fixer.stop(), Stop::kScoreWorse);
     fixer.StartFocus(original);
     ASSERT_EQ(fixer.FocusTarget(), revised);
