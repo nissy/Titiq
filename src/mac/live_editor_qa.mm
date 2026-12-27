@@ -106,6 +106,11 @@ NSWindow *g_host;
 // Back to front within a level. Only automatic, detached runs use this set.
 NSMutableOrderedSet<NSWindow *> *g_drawn_windows;
 int g_sent = 0, g_delivered = 0;
+struct UntilRun {
+  int presses;
+  std::string shown;
+};
+std::vector<UntilRun> g_until_runs;
 // Keys the controller finished handling.
 int g_handled = 0;
 
@@ -354,10 +359,10 @@ class ObservedRenderer : public mozc::renderer::mac::CandidateController {
   }
 };
 
-// "silent_client" in a scenario's config: the editor answers as an app does
-// that tells an input method nothing about its text (no length, no text
-// before the cursor). Many apps are like this.
-static bool g_silent_client = false;
+// A client can withhold text while still reporting its document length.
+// A zero length also disables delayed live corrections (#548).
+enum class DocumentAnswer { kText, kLengthOnly, kSilent };
+static DocumentAnswer g_document_answer = DocumentAnswer::kText;
 
 // "client_window_level" in a scenario: how the editor answers windowLevel
 // (IMKTextInput). By default it does not answer, as a client that does not
@@ -451,13 +456,14 @@ static QAHostField *g_host_field;
   // The synthetic event carries its own characters. Never change the host layout.
 }
 - (NSUInteger)length {
-  return g_silent_client ? 0 : self.string.length;
+  return g_document_answer == DocumentAnswer::kSilent ? 0 : self.string.length;
 }
 - (NSAttributedString *)attributedSubstringFromRange:(NSRange)range {
-  return g_silent_client ? nil : [self.textStorage attributedSubstringFromRange:range];
+  if (g_document_answer != DocumentAnswer::kText) return nil;
+  return [self.textStorage attributedSubstringFromRange:range];
 }
 - (NSString *)stringFromRange:(NSRange)range actualRange:(NSRange *)actual {
-  if (g_silent_client) return nil;
+  if (g_document_answer != DocumentAnswer::kText) return nil;
   NSAttributedString *text = [self.textStorage attributedSubstringFromRange:range];
   if (text && actual) *actual = range;
   return text.string;
@@ -1624,6 +1630,9 @@ void Capture(const std::string &name) {
 }
 
 void ApplyConfig(NSDictionary *c) {
+  if (c[@"silent_client"] && c[@"length_only_client"]) {
+    DefinitionError("Choose only one document answer");
+  }
   for (NSString *name in c) {
     const std::string k = Str(name);
     const bool on = [c[name] boolValue];
@@ -1652,7 +1661,9 @@ void ApplyConfig(NSDictionary *c) {
     } else if (k == "learn_typing_corrections") {
       g_config.set_learn_typing_corrections(on);
     } else if (k == "silent_client") {
-      g_silent_client = on;
+      g_document_answer = on ? DocumentAnswer::kSilent : DocumentAnswer::kText;
+    } else if (k == "length_only_client") {
+      g_document_answer = on ? DocumentAnswer::kLengthOnly : DocumentAnswer::kText;
     } else if (k == "host") {
       g_host_model = {.on = true};
       for (NSString *part in [c[name] componentsSeparatedByString:@" "]) {
@@ -1793,12 +1804,14 @@ void RunSteps(NSArray *steps) {
         const NSRange mark = g_editor.markedRange;
         return mark.length == 0 ? std::string() : Str([g_editor.string substringWithRange:mark]);
       };
+      int presses = 0;
       for (int i = 0; i < repeat; ++i) {
         if (code < 0) {
           Expect(false, "unknown key " + name);
           break;
         }
         Post(code, flags, !fast);
+        ++presses;
         if (until != nil) {
           SettleKeys();
           if (shown() == Str(until)) break;
@@ -1806,7 +1819,9 @@ void RunSteps(NSArray *steps) {
       }
       if (!fast) SettleKeys();
       if (until != nil) {
-        Expect(shown() == Str(until), "the key brings back " + Str(until), shown());
+        const auto result = shown();
+        g_until_runs.push_back({presses, result});
+        Expect(result == Str(until), "the key brings back " + Str(until), result);
       }
     }
     if (use(@"insert")) {
@@ -2088,6 +2103,10 @@ bool StopScorer() {
 }
 
 void WriteJson(const std::string &name, const std::string &status, const std::string &reason) {
+  NSMutableArray *until_runs = [NSMutableArray array];
+  for (const auto &run : g_until_runs) {
+    [until_runs addObject:@{@"presses" : @(run.presses), @"shown" : NS(run.shown)}];
+  }
   NSMutableArray *checks = [NSMutableArray array];
   for (const auto &c : g_checks) {
     [checks addObject:@{@"what" : NS(c.what), @"ok" : @(c.ok), @"detail" : NS(c.detail)}];
@@ -2103,6 +2122,7 @@ void WriteJson(const std::string &name, const std::string &status, const std::st
     @"swift_keys" : @(g_controller.verifiedKeyCount),
     @"keys_sent" : @(g_sent),
     @"keys_delivered" : @(g_delivered),
+    @"until_runs" : until_runs,
     @"checks" : checks,
     @"pngs" : pngs,
   };

@@ -540,7 +540,7 @@
   },
   {
     "name": "zenz_after_commit_in_silent_app",
-    "description": "An app that tells the input method nothing about its text: Zenz still reads what was committed just before, as Mozc does. After a committed 彼, はいしゃです stays は医者です (Zenz alone, without the 彼, answers 歯医者です). Skipped when the runtime assets are not staged.",
+    "description": "A client reporting zero length must not schedule a delayed rewrite (#548). The conversion stays visible after waiting.",
     "requires": ["zenz"],
     "config": {"zenz": true, "silent_client": true},
     "steps": [
@@ -548,9 +548,24 @@
       {"wait_zenz": 15},
       {"key": "Enter"},
       {"type": "haisyadesu"},
+      {"check": {"correction_scheduled": false, "marked": "は医者です"}, "label": "Mozc right after typing"},
+      {"wait_zenz": 15},
+      {"check": {"zenz_settled": false, "zenz_reason": "", "correction_scheduled": false, "marked": "は医者です"}, "label": "after waiting without a correction"}
+    ]
+  },
+  {
+    "name": "zenz_after_commit_in_length_only_app",
+    "description": "When only the document length is available, Zenz still answers using the preceding commit 彼. Without it, はいしゃです would become 歯医者です.",
+    "requires": ["zenz"],
+    "config": {"zenz": true, "length_only_client": true},
+    "steps": [
+      {"type": "kare"},
+      {"wait_zenz": 15},
+      {"key": "Enter"},
+      {"type": "haisyadesu"},
       {"check": {"marked": "は医者です"}, "label": "Mozc right after typing"},
       {"wait_zenz": 15},
-      {"check": {"zenz_settled": true, "marked": "は医者です"}, "label": "after Zenz"}
+      {"check": {"zenz_settled": true, "zenz_reason": "zenz_verify_mozc_stands", "marked": "は医者です"}, "label": "after Zenz"}
     ]
   },
   {

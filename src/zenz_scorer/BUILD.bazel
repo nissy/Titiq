@@ -15,6 +15,7 @@ mozc_cc_library(
     name = "llama_verifier",
     srcs = ["llama_verifier.cc"],
     hdrs = ["llama_verifier.h"],
+    linkopts = ["-framework Accelerate"],
     target_compatible_with = ["@platforms//os:macos"],
     deps = [
         ":posix_server",

@@ -52,6 +52,7 @@
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
 #include "absl/synchronization/mutex.h"
+#include "base/conversion_revision.h"
 #include "base/file_util.h"
 #include "base/hash.h"
 #include "base/strings/assign.h"
@@ -665,6 +666,8 @@ void UserDictionary::WaitForReloader() { reloader_->Wait(); }
 
 bool UserDictionary::Load(
     const user_dictionary::UserDictionaryStorage& storage) {
+  // A large dictionary temporarily publishes an empty index while rebuilding.
+  DictionarySnapshot::Change revision_change;
   const size_t size = GetTokens()->size();
 
   constexpr size_t kVeryBigUserDictionarySize = 100000;

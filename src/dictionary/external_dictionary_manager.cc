@@ -16,6 +16,7 @@
 #include "absl/status/statusor.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
+#include "base/conversion_revision.h"
 #include "base/file_util.h"
 #include "base/strings/unicode.h"
 
@@ -219,6 +220,7 @@ void ExternalDictionaryManager::RebuildSnapshotLocked() {
     // Publish only a completed snapshot. Never destroy a displaced snapshot
     // while holding the publication lock.
     std::lock_guard<std::mutex> lock(snapshot_mu_);
+    DictionarySnapshot::Change revision_change;
     snapshot_.swap(previous);
   }
   // Keep a writer-owned reference until all conversion readers have released

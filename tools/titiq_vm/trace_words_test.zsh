@@ -40,7 +40,7 @@ has HostCalls.mm 'TRACE_BEGIN("setMark");'
 has HostCalls.mm 'TRACE_BEGIN("insert");'
 has Request.swift 'case prepareUndo(UInt64), undo(UInt64)'
 has Contracts.swift 'enum WriteAction: Sendable {'
-has Contracts.swift 'var attempted: Bool { ![.notAttempted, .occupied, .unproven, .protectionChanged].contains(self) }'
+# TraceWordsTests checks the compiled WriteOutcome.attempted for each trace word.
 # Every word an event is traced as is either an initial or a result kind in
 # the awk: each case of the families of Event.Kind, focus, input and
 # addressed, and of a completion's answer, host and server by their own
@@ -63,6 +63,8 @@ kinds=(${(f)"$(cases Contracts.swift 'struct Event: Sendable {' '    let uptimeN
 kinds=(${kinds:#(focus|input|addressed|completed|host|server)})
 listed=(${=${(f)"$(sed -n '/^BEGIN {$/,/^}$/p' $awk_file | grep -oE '"[a-zA-Z ]+"' | tr -d '"')"}})
 for kind in $kinds; do
+  # TraceWordsTests verifies that both .native and .key emit "key".
+  if [[ $kind == native ]]; then kind=key; fi
   (( ${listed[(Ie)$kind]} )) || { print -u2 -r -- "FAIL event kind $kind is not classified"; exit 1; }
 done
 (( ${#kinds} >= 25 )) || { print -u2 "FAIL could not read Event.Kind and its answers"; exit 1; }
@@ -194,12 +196,12 @@ check attempted-unconfirmed 'QASplit tail=unknown moved=none text=match' 'QASpli
 check after-save-plan 'QASplit tail=waiting moved=none text=prefix' 'QASplit text=prefix saved16=3 expected16=7'
 { split_trace confirmed confirmed } > $tmp/trace
 check prefix-confirmed 'QASplit tail=written moved=none text=match' 'QASplit text=match'
-# A remaining underline prevented the write. Only the guard remains.
-{ split_trace occupied '' unlocated } > $tmp/trace
-check occupied 'QASplit tail=waiting moved=none text=prefix' 'QASplit text=prefix'
-for held in remainder unlocated; do
-  { split_trace unproven '' $held } > $tmp/trace
-  check "held $held" 'QASplit tail=waiting moved=none text=prefix' 'QASplit text=prefix'
+# No SDK call took place. Neither held state counts as a write.
+for outcome in notAttempted occupied unproven protectionChanged; do
+  for held in remainder unlocated; do
+    { split_trace $outcome '' $held } > $tmp/trace
+    check "$outcome held $held" 'QASplit tail=waiting moved=none text=prefix' 'QASplit text=prefix'
+  done
 done
 { split_trace notAttempted } > $tmp/trace
 check lost 'QASplit tail=lost moved=none text=prefix' 'QASplit text=prefix saved16=3 expected16=7'

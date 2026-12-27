@@ -5,6 +5,7 @@
 #define MOZC_SESSION_ZENZ_VERIFY_FIXER_H_
 
 #include <cstddef>
+#include <map>
 #include <optional>
 #include <set>
 #include <string>
@@ -60,6 +61,7 @@ float ZenzVerifyTotal(const std::vector<zenz::ZenzTokenInfo>& tokens);
 class ZenzVerifyFixer {
  public:
   static constexpr int kMaxFixes = 3;
+  static constexpr size_t kMinReviewChars = 41;
   // Digits Zenz may add to a number it writes in Arabic digits.
   static constexpr int kMaxNumberDigits = 12;
 
@@ -101,7 +103,8 @@ class ZenzVerifyFixer {
   // `sentence`: Mozc's conversion of the reading. `threshold`: see
   // ZenzConfidenceMarginFor.
   ZenzVerifyFixer(std::string sentence, float threshold,
-                  ZenzProtectedRanges protected_ranges = {});
+                  ZenzProtectedRanges protected_ranges = {},
+                  bool enable_review = true);
 
   Step NextStep() const;
   // Use the same per-proposal dictionary checks in Session and the evaluator.
@@ -126,18 +129,49 @@ class ZenzVerifyFixer {
     std::string text;
     std::vector<std::pair<size_t, std::string>> changed;
   };
-  void SupplyFocus(const Groups& groups, size_t source = 0) {
-    focus_groups_ = groups;
+  void SupplyFocus(Groups groups, size_t source = 0,
+                   Groups review_groups = {}) {
+    focus_groups_ = std::move(groups);
+    review_groups_ = std::move(review_groups);
     focus_source_ = source;
   }
   size_t FocusSource() const { return focus_source_; }
   const auto& FocusChanges() const { return focus_winner_.changed; }
   // Optional scoring leaves the normal answer untouched until all checks pass.
   void StartFocus(const std::string& baseline);
-  size_t FocusScored() const { return focus_index_; }
+  // Only worker responses count towards the cost of another request.
+  size_t FocusScored() const { return focus_scored_; }
+  bool HasReusableFocusScore() const;
+  bool ReuseFocusScore();
   bool FocusDecided() const;
-  void FinishFocus() { focus_queue_.resize(focus_index_); }
-  bool focusing() const { return focus_index_ < focus_queue_.size(); }
+  void FinishFocus();
+  bool focusing() const {
+    return focus_index_ < focus_queue_.size() || reviewing();
+  }
+  // Optional extension after ordinary focus finished without a winner.
+  // A nonempty reading requests a local score. The empty reading denotes
+  // the original prompt, with its original context and configuration.
+  bool CanStartContextReview() const {
+    return review_input_ && !focusing() && FocusWinner().empty();
+  }
+  void StartContextReview(const std::vector<std::string>& readings,
+                          const std::vector<size_t>& fixed_segments = {});
+  bool reviewing() const { return review_.has_value(); }
+  absl::string_view ReviewReading() const;
+  absl::string_view ReviewContext() const;
+  // Both views of the pending edit, independent of which score is requested
+  // first. A final combined sentence has no corresponding single local edit.
+  absl::string_view ReviewOriginalText() const;
+  absl::string_view ReviewFullText() const;
+  struct LocalTexts {
+    absl::string_view reading;
+    absl::string_view original;
+    absl::string_view alternative;
+  };
+  LocalTexts ReviewLocalTexts() const;
+  enum class ReviewPrune { kNone, kProtected, kFullScore };
+  ReviewPrune ReviewPruneReason() const { return review_prune_; }
+  bool HasReviewWinner() const { return review_winner_; }
   std::string FocusTarget() const;
   void ScoreFocus(const std::vector<zenz::ZenzTokenInfo>& tokens);
   void AbortFocus();
@@ -177,14 +211,55 @@ class ZenzVerifyFixer {
     ZenzProtectedRanges ranges;
     std::vector<zenz::ZenzTokenInfo> tokens;
     size_t source;
+    Groups review_groups;
   };
+  struct Window {
+    std::string reading;
+    std::string left;
+    std::string text;
+  };
+  struct Alternative {
+    size_t segment;
+    size_t rank;
+    size_t window;
+    std::string local;
+    std::string full;
+    bool first_pass;
+    float partial = 0;
+    float whole = 0;
+    bool evaluated = false;
+  };
+  struct Review {
+    std::string original;  // Full sentence in the scorer's character width.
+    std::vector<Window> windows;
+    std::vector<Alternative> choices;
+    // First-pass full scores are collected in order, before local scores.
+    size_t next_full = 0;
+    // The outstanding score may be for this edit's unchanged local baseline.
+    std::optional<size_t> active_choice;
+    // Slot zero represents the original prompt. All other slots denote
+    // distinct local contexts within this single conversion.
+    size_t slot = 0;
+    std::string target;
+  };
+  void AdvanceReview();
+  void ApplyFocusScore(float score);
+  std::optional<FocusInput> review_input_;
+  std::optional<Review> review_;
+  bool review_winner_ = false;
+  ReviewPrune review_prune_ = ReviewPrune::kNone;
+  // Full and local scores belong only to this check. Short inputs never
+  // opt into the cache or retain the baseline token list after StartFocus.
+  std::optional<std::map<std::pair<size_t, std::string>, float>> scores_;
   size_t focus_source_ = 0;
   Groups focus_groups_;
+  Groups review_groups_;
   std::vector<FocusInput> focus_inputs_;
   std::vector<FocusSentence> focus_queue_;
   float focus_initial_ = 0;
   float focus_runner_up_ = 0;
   size_t focus_index_ = 0;
+  size_t focus_scored_ = 0;
   float focus_best_ = 0;
   FocusSentence focus_winner_;
   bool focus_started_ = false;

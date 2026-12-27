@@ -86,6 +86,10 @@ class EngineConverter : public EngineConverterInterface {
   bool Convert(const composer::Composer& composer,
                const commands::Context& context,
                const ConversionPreferences& preferences) override;
+  bool ConvertAndCaptureForCheck(
+      const composer::Composer& composer, const commands::Context& context,
+      const ConversionPreferences& preferences,
+      std::optional<ConversionForCheck>* shown) override;
   bool ConvertWithSurfacePrefix(const composer::Composer& composer,
                                 const commands::Context& context,
                                 const ConversionPreferences& preferences,
@@ -411,7 +415,8 @@ class EngineConverter : public EngineConverterInterface {
                        const commands::Context& context,
                        const ConversionPreferences& preferences,
                        const SurfacePrefixConstraint* constraint,
-                       SurfacePrefixOutcome* outcome);
+                       SurfacePrefixOutcome* outcome,
+                       std::optional<ConversionForCheck>* shown = nullptr);
   // The state after the segments of a conversion are made.
   bool FinishStartedConversion();
   // The reading's hiragana and katakana on the first page of the list.
@@ -432,10 +437,14 @@ class EngineConverter : public EngineConverterInterface {
       const composer::Composer& composer, const commands::Context& context,
       const ConversionPreferences& preferences,
       bool without_side_effects) const;
-  void PreserveCheckedSegments(const CheckedSegmentPlan& plan,
+  bool PreserveCheckedSegments(const CheckedSegmentPlan& plan,
                                absl::string_view target,
                                Segments* result) const;
   enum class RankingResult { kFailed, kRanked, kPinned };
+  std::optional<ConversionForCheck> ExtractForCheck(
+      const ConversionPreferences& preferences,
+      const ConversionRequest& conversion_request, const Segments& segments,
+      RankingResult ranking) const;
   RankingResult FinishConversionRanking(
       const composer::Composer& composer, const commands::Context& context,
       const ConversionPreferences& preferences,

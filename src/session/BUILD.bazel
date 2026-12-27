@@ -79,7 +79,10 @@ mozc_cc_test(
 
 mozc_cc_library(
     name = "zenz_verify_fixer",
-    srcs = ["zenz_verify_fixer.cc"],
+    srcs = [
+        "zenz_context_review.cc",
+        "zenz_verify_fixer.cc",
+    ],
     hdrs = ["zenz_verify_fixer.h"],
     deps = [
         "//base:util",
@@ -271,6 +274,7 @@ mozc_cc_library(
         ":zenz_text_privacy_analyzer",
         ":zenz_verify_fixer",
         "//base:clock",
+        "//base:conversion_revision",
         "//base:util",
         "//base/strings:japanese",
         "//base/strings:unicode",
@@ -499,6 +503,7 @@ mozc_cc_test(
         ":keymap",
         ":session",
         "//base:clock_mock",
+        "//base:conversion_revision",
         "//base:system_util",
         "//base:util",
         "//base:vlog",

@@ -19,6 +19,14 @@ struct llama_model;
 namespace mozc {
 namespace zenz_scorer {
 
+namespace internal {
+// Normalize the n vocabulary logits for one position.
+void LogSoftmax(const float* logits, int n, std::vector<float>* row);
+
+// Highest log probabilities first, breaking ties by smaller token ID.
+std::vector<int32_t> TopTokenIds(const std::vector<float>& row, int top_k);
+}  // namespace internal
+
 struct LlamaVerifierOptions {
   std::string model_path;
   int context_size = 512;
@@ -128,7 +136,12 @@ class LlamaVerifier final {
   bool Tokenize(std::string_view text, bool is_prompt,
                 std::vector<int32_t>* tokens) const;
   std::string Piece(int32_t token) const;
-  void Describe(const float* logits, int32_t own,
+  struct Row {
+    std::vector<float> logprobs;
+    // Derived only from this row. The next token belongs to the request.
+    std::vector<int32_t> top_ids;
+  };
+  void Describe(Row* row, int32_t own,
                 ::mozc::zenz::ZenzTokenInfo* info) const;
 
   LlamaVerifierOptions options_;
@@ -143,7 +156,7 @@ class LlamaVerifier final {
   std::vector<int32_t> evaluated_;
   // rows_[i]: the log probabilities after evaluated_[i], or empty where they
   // were not asked for.
-  std::vector<std::vector<float>> rows_;
+  std::vector<Row> rows_;
 };
 
 // The scorer backend, in the scorer's own process: checks for

@@ -7,9 +7,12 @@
 #include <cmath>
 #include <cstdio>
 #include <chrono>
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
+#include <iterator>
 #include <memory>
+#include <numeric>
 #include <string>
 #include <vector>
 
@@ -45,6 +48,62 @@ bool SameTokens(const std::vector<zenz::ZenzTokenInfo>& a,
 }
 
 class LlamaVerifierTest : public ::testing::TestWithParam<bool> {};
+
+TEST(LlamaVerifierRankingTest, MatchesScalarLogSoftmaxAcrossBlocks) {
+  std::vector<float> row;
+  for (int n : {1, 255, 256, 257, 8193}) {
+    SCOPED_TRACE(n);
+    std::vector<float> logits(n);
+    for (int i = 0; i < n; ++i) {
+      logits[i] = ((37 * i) % 997 - 500) / 16.0f;
+    }
+    // A maximum only in the tail requires normalization across blocks.
+    if (n == 257) {
+      std::fill(logits.begin(), logits.end() - 1, 0.0f);
+      logits.back() = 1000.0f;
+    } else {
+      logits.back() = 32.0f;
+      if (n == 8193) logits.front() = logits.back();
+    }
+    const float max = *std::max_element(logits.begin(), logits.end());
+    double sum = 0.0;
+    for (float x : logits) sum += std::exp(static_cast<double>(x - max));
+    const float log_sum = max + static_cast<float>(std::log(sum));
+    internal::LogSoftmax(logits.data(), n, &row);
+    ASSERT_EQ(row.size(), logits.size());
+    for (int i = 0; i < n; ++i) {
+      EXPECT_EQ(row[i], std::min(0.0f, logits[i] - log_sum)) << i;
+    }
+  }
+  internal::LogSoftmax(nullptr, 0, &row);
+  EXPECT_TRUE(row.empty());
+}
+
+TEST(LlamaVerifierRankingTest, TiesKeepLowerTokenIdsAtTheCutoff) {
+  EXPECT_EQ(internal::TopTokenIds({-3, -2, -2, -2, 0, -1, -2}, 4),
+            (std::vector<int32_t>{4, 5, 1, 2}));
+  EXPECT_EQ(internal::TopTokenIds({-1, -1, -1}, 1),
+            (std::vector<int32_t>{0}));
+  EXPECT_TRUE(internal::TopTokenIds({}, 10).empty());
+  EXPECT_TRUE(internal::TopTokenIds({-1, 0}, 0).empty());
+  EXPECT_TRUE(internal::TopTokenIds({-1, 0}, -1).empty());
+}
+
+TEST(LlamaVerifierRankingTest, MatchesFullStableRanking) {
+  // Many ties, with better candidates arriving after the heap fills.
+  std::vector<float> row;
+  for (int i = 0; i < 257; ++i) row.push_back(-((37 * i + 19) % 43));
+  std::vector<int32_t> order(row.size());
+  std::iota(order.begin(), order.end(), 0);
+  std::stable_sort(order.begin(), order.end(),
+                   [&](int32_t a, int32_t b) { return row[a] > row[b]; });
+  for (int k : {1, 2, 3, 10, 16, 256, 257, 300}) {
+    SCOPED_TRACE(k);
+    auto expected = order;
+    if (k < static_cast<int>(expected.size())) expected.resize(k);
+    EXPECT_EQ(internal::TopTokenIds(row, k), expected);
+  }
+}
 
 const std::string kContext = "\xEE\xB8\x82";   // U+EE02
 const std::string kProfile = "\xEE\xB8\x83";   // U+EE03
@@ -222,6 +281,145 @@ TEST(LlamaVerifyBackendTest, LoadIsRetriedOnlyAfterTheWait) {
     }
   }
   std::filesystem::remove(link);
+}
+
+TEST_P(LlamaVerifierTest, ReusedRankingDoesNotFreezeNextTokenOrEnd) {
+  const std::string model = ModelPath();
+  if (model.empty()) {
+    GTEST_SKIP() << "TITIQ_ZENZ_TEST_MODEL is not set";
+  }
+  struct Request {
+    const char* prompt;
+    const char* target;
+  };
+  const Request requests[] = {{kPrompt, kTarget}, {kPrompt, kTarget},
+                              {kPrompt, "方がこる"}, {kPrompt, ""},
+                              {kPrompt, kTarget}, {"カタガコオル", kTarget}};
+  using Answer = std::vector<zenz::ZenzTokenInfo>;
+  std::vector<Answer> fresh;
+  for (bool reuse : {false, true}) {
+    SCOPED_TRACE(reuse);
+    LlamaVerifierOptions options;
+    options.model_path = model;
+    options.use_gpu = GetParam();
+    options.reuse_prefix = reuse;
+    LlamaVerifier verifier(options);
+    std::string error;
+    ASSERT_TRUE(verifier.Load(&error)) << error;
+    Answer got;
+    Answer previous;
+    float first_score = 0;
+    for (size_t n = 0; n < std::size(requests); ++n) {
+      SCOPED_TRACE(n);
+      const auto& [prompt, target] = requests[n];
+      LlamaVerifierStats stats;
+      ASSERT_TRUE(verifier.Verify(prompt, target, &got, &stats, &error))
+          << error;
+      ASSERT_EQ(got.size(), stats.target_tokens + 1);
+      ASSERT_TRUE(got.back().bytes.empty());
+      std::string spelled;
+      for (const auto& token : got) {
+        spelled += token.bytes;
+        ASSERT_EQ(token.top.size(), options.top_k);
+      }
+      EXPECT_EQ(spelled, target);
+      if (!reuse) {
+        EXPECT_EQ(stats.reused_tokens, 0);
+        fresh.push_back(got);
+        continue;
+      }
+      ASSERT_EQ(got.size(), fresh[n].size());
+      if (n == 0) first_score = got.front().logprob;
+      // After the first two identical requests, reusing a prefix changes
+      // the decode batch. Metal can round scores differently across batches
+      // even without the ranking cache. Always check the actual token and
+      // every rank, and compare cached rows exactly below.
+      const bool compare_scores = !stats.gpu || n <= 1;
+      if (compare_scores) {
+        ASSERT_TRUE(SameTokens(got, fresh[n]));
+      }
+      if (n == 1) {
+        EXPECT_EQ(stats.reused_tokens,
+                  stats.prompt_tokens + stats.target_tokens);
+      }
+      if (n >= 2 && n <= 4) {
+        // The first row successively predicts 肩, 方, end, then 肩 again.
+        EXPECT_GE(stats.reused_tokens, stats.prompt_tokens);
+        EXPECT_NE(got.front().bytes, previous.front().bytes);
+        EXPECT_NE(got.front().logprob, previous.front().logprob);
+      }
+      for (size_t i = 0; i < got.size(); ++i) {
+        EXPECT_EQ(got[i].bytes, fresh[n][i].bytes);
+        EXPECT_TRUE(std::isfinite(got[i].logprob));
+        if (n == 1) EXPECT_EQ(got[i].logprob, previous[i].logprob);
+        if (n == 4 && i == 0) {
+          // Returning from end to the original token on the same row
+          // must also restore that token's own score.
+          EXPECT_EQ(got[i].logprob, first_score);
+        }
+        for (size_t j = 0; j < got[i].top.size(); ++j) {
+          const auto& alt = got[i].top[j];
+          const auto& expected = fresh[n][i].top[j];
+          EXPECT_EQ(alt.bytes, expected.bytes);
+          if (compare_scores) {
+            EXPECT_NEAR(alt.logprob, expected.logprob, 1e-3);
+          }
+          if (n == 1 || (n >= 2 && n <= 4 && i == 0)) {
+            // Identical cached rows must retain every rank exactly,
+            // including the end row of the repeated sentence.
+            EXPECT_EQ(alt.bytes, previous[i].top[j].bytes);
+            EXPECT_EQ(alt.logprob, previous[i].top[j].logprob);
+          }
+        }
+      }
+      previous = got;
+    }
+  }
+}
+
+TEST_P(LlamaVerifierTest, ParallelRowsRemainInTokenOrderWhenReused) {
+  LlamaVerifierOptions options;
+  options.model_path = ModelPath();
+  if (options.model_path.empty()) {
+    GTEST_SKIP() << "TITIQ_ZENZ_TEST_MODEL is not set";
+  }
+  options.use_gpu = GetParam();
+  LlamaVerifier verifier(options);
+  std::string error;
+  ASSERT_TRUE(verifier.Load(&error)) << error;
+  const std::string target =
+      "今日は空が晴れているので、午後から近くの図書館まで歩いて行きます。";
+  std::vector<zenz::ZenzTokenInfo> first, cached;
+  LlamaVerifierStats stats;
+  ASSERT_TRUE(verifier.Verify(kPrompt, target, &first, &stats, &error)) << error;
+  ASSERT_GE(first.size(), 16);
+  // Compare against an independent serial decode of the same full batch.
+  LlamaVerifierOptions serial_options = options;
+  serial_options.threads = 1;
+  LlamaVerifier serial(serial_options);
+  ASSERT_TRUE(serial.Load(&error)) << error;
+  std::vector<zenz::ZenzTokenInfo> reference;
+  ASSERT_TRUE(serial.Verify(kPrompt, target, &reference, &stats, &error))
+      << error;
+  ASSERT_TRUE(SameTokens(first, reference));
+  ASSERT_TRUE(verifier.Verify(kPrompt, target, &cached, &stats, &error)) << error;
+  EXPECT_EQ(stats.reused_tokens, stats.prompt_tokens + stats.target_tokens);
+  ASSERT_EQ(first.size(), cached.size());
+  std::string spelled;
+  for (size_t i = 0; i < first.size(); ++i) {
+    spelled += first[i].bytes;
+    EXPECT_EQ(first[i].logprob, cached[i].logprob);
+    ASSERT_EQ(first[i].top.size(), options.top_k);
+    ASSERT_EQ(reference[i].top.size(), first[i].top.size());
+    ASSERT_EQ(cached[i].top.size(), first[i].top.size());
+    for (size_t j = 0; j < first[i].top.size(); ++j) {
+      EXPECT_EQ(first[i].top[j].bytes, reference[i].top[j].bytes);
+      EXPECT_NEAR(first[i].top[j].logprob, reference[i].top[j].logprob, 1e-3);
+      EXPECT_EQ(first[i].top[j].bytes, cached[i].top[j].bytes);
+      EXPECT_EQ(first[i].top[j].logprob, cached[i].top[j].logprob);
+    }
+  }
+  EXPECT_EQ(spelled, target);
 }
 
 TEST_P(LlamaVerifierTest, StoppedRequestLeavesTheReuseGood) {

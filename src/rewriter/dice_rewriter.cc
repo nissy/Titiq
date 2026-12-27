@@ -37,6 +37,7 @@
 #include "absl/random/random.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/string_view.h"
+#include "base/conversion_revision.h"
 #include "converter/attribute.h"
 #include "converter/candidate.h"
 #include "converter/segments.h"
@@ -112,6 +113,7 @@ bool DiceRewriter::Rewrite(const ConversionRequest& request,
 
   // Get a random number whose range is [1, kDiceFaces]
   // Insert the number at |insert_pos|
+  ConversionRevision::Invalidate();
   absl::BitGen bitgen;
   return InsertCandidate(
       absl::Uniform(absl::IntervalClosed, bitgen, 1, kDiceFaces), insert_pos,

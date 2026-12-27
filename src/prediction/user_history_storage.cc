@@ -53,6 +53,7 @@
 #include "absl/types/span.h"
 #include "base/clock.h"
 #include "base/config_file_stream.h"
+#include "base/conversion_revision.h"
 #include "base/file_util.h"
 #include "base/random.h"
 #include "base/stored_file.h"
@@ -200,16 +201,21 @@ void UserHistoryStorage::PrepareLoad() {
 }
 
 bool UserHistoryStorage::Load() {
+  ConversionRevision::Change revision_change;
   PrepareLoad();
   return TakeIn(/*start=*/true);
 }
 
 void UserHistoryStorage::AsyncLoad() {
-  if (IsSyncerRunning() || loading_.exchange(true)) return;
-  task_manager_.Schedule([this] {
+  if (IsSyncerRunning()) return;
+  // Cover the queueing interval too. IsLoading() affects lookup eligibility.
+  auto change = std::make_unique<ConversionRevision::Change>();
+  if (loading_.exchange(true)) return;
+  task_manager_.Schedule([this, change = std::move(change)]() mutable {
     PrepareLoad();
     TakeIn(/*start=*/true);
     loading_ = false;
+    change.reset();
   });
 }
 
@@ -301,6 +307,7 @@ bool UserHistoryStorage::TakeInLoaded(
     contents->set_changed(!log_.empty());
     contents->set_registration_generation(contents_->registration_generation() +
                                           1);
+    ConversionRevision::Change revision_change;
     contents_ = std::move(contents);
     ++contents_generation_;
     if (!clear_mark_ && mark.state != ClearMark::kNone) {
@@ -335,6 +342,7 @@ bool UserHistoryStorage::TakeInNothing(const ClearMark& mark,
 
   auto lock = AcquireUniqueLock();
   if (reading != reading_) return taken_in_;
+  ConversionRevision::Change revision_change;
   // Cleared in the meantime.
   if (!cleared && log_.HasClear()) erase_again = !file_->EraseBroken();
   erase_again_ |= erase_again;
@@ -460,6 +468,7 @@ bool UserHistoryStorage::Save() {
 }
 
 bool UserHistoryStorage::Clear() {
+  ConversionRevision::Change revision_change;
   canceled_ = true;
   task_manager_.Wait();
   canceled_ = false;
@@ -495,6 +504,7 @@ bool UserHistoryStorage::Clear() {
 }
 
 bool UserHistoryStorage::ClearTypingCorrections() {
+  ConversionRevision::Change revision_change;
   Wait();
   history_operation::ClearCorrections clear;
   {
@@ -557,6 +567,7 @@ bool UserHistoryStorage::NeedsEveryPart() const {
 bool UserHistoryStorage::Apply(const history_operation::CommitPart& part,
                                uint32_t correction_revision,
                                CommitReceipt& receipt) {
+  ConversionRevision::Change revision_change;
   auto lock = AcquireUniqueLock();
   receipt.contents_generation = contents_generation_;
   const bool learned = contents_->Apply(part, correction_revision, receipt);
@@ -585,6 +596,7 @@ bool UserHistoryStorage::Apply(const history_operation::CommitPart& part,
 }
 
 void UserHistoryStorage::Apply(const history_operation::AddWord& operation) {
+  ConversionRevision::Change revision_change;
   auto lock = AcquireUniqueLock();
   contents_->Apply(operation);
   Record(operation);
@@ -596,6 +608,7 @@ void UserHistoryStorage::Apply(const history_operation::AddWord& operation) {
 }
 
 bool UserHistoryStorage::Apply(history_operation::DeleteWord operation) {
+  ConversionRevision::Change revision_change;
   auto lock = AcquireUniqueLock();
   const Entry* entry = contents_->entries().LookupWithoutInsert(
       Fingerprint(operation.key, operation.value));
@@ -615,6 +628,7 @@ bool UserHistoryStorage::Apply(history_operation::DeleteWord operation) {
 
 void UserHistoryStorage::Apply(
     const history_operation::DeleteUnusedWords& operation) {
+  ConversionRevision::Change revision_change;
   auto lock = AcquireUniqueLock();
   contents_->Apply(operation);
   Record(operation);
@@ -623,6 +637,7 @@ void UserHistoryStorage::Apply(
 
 bool UserHistoryStorage::DeleteTypingCorrection(
     const converter::TypingCorrectionOrigin& origin) {
+  ConversionRevision::Change revision_change;
   auto lock = AcquireUniqueLock();
   std::optional<history_operation::DeleteCorrection> operation =
       contents_->MakeDeleteCorrection(origin);
@@ -635,6 +650,7 @@ bool UserHistoryStorage::DeleteTypingCorrection(
 UserHistoryStorage::CommitReceipt UserHistoryStorage::RevertCommit(
     const CommitReceipt& receipt, const EntryImages& committed,
     uint32_t correction_revision, EntryImages& reverted) {
+  ConversionRevision::Change revision_change;
   auto lock = AcquireUniqueLock();
   CommitReceipt undone;
   undone.contents_generation = contents_generation_;
@@ -675,6 +691,7 @@ UserHistoryStorage::CommitReceipt UserHistoryStorage::RevertCommit(
 void UserHistoryStorage::RelearnRemaining(
     const CommitReceipt& undone, absl::Span<const RemainingEntry> remaining,
     const EntryImages& reverted, uint64_t registration_generation) {
+  ConversionRevision::Change revision_change;
   auto lock = AcquireUniqueLock();
   if (!undone.aside || undone.aside->dropped) return;
 

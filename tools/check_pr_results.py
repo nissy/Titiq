@@ -155,15 +155,35 @@ def scenario_rows(summary):
     return rows, retries, missing
 
 
-def planned_keys(steps):
-    """Count the events posted by RunSteps in mac/live_editor_qa.mm."""
-    total = 0
-    for step in steps:
-        total += len(step.get('type', ''))
-        if 'key' in step:
-            total += count_of(step, 'repeat') if 'repeat' in step else 1
-        if 'times' in step:
-            total += count_of(step, 'times') * planned_keys(step['steps'])
+def planned_keys(steps, until_runs):
+    """Match RunSteps in execution order. An until repeat is an upper bound."""
+    if not isinstance(until_runs, list):
+        raise ValueError('Invalid until records')
+    runs = iter(until_runs)
+
+    def count(block):
+        total = 0
+        for step in block:
+            total += len(step.get('type', ''))
+            if 'key' in step:
+                repeat = count_of(step, 'repeat') if 'repeat' in step else 1
+                if 'until' in step:
+                    run = next(runs, None)
+                    if not isinstance(run, dict) or run.get('shown') != step['until']:
+                        raise ValueError('Missing or unmatched until result')
+                    presses = run.get('presses')
+                    if type(presses) is not int or not 1 <= presses <= repeat:
+                        raise ValueError('Invalid until press count')
+                    repeat = presses
+                total += repeat
+            if 'times' in step:
+                for _ in range(count_of(step, 'times')):
+                    total += count(step['steps'])
+        return total
+
+    total = count(steps)
+    if list(runs):
+        raise ValueError('Extra until results')
     return total
 
 
@@ -216,10 +236,14 @@ def swift(folder, head):
                 continue
             ran += 1
             if group == 'editor' and name in names:
-                expected = planned_keys(names[name]['steps'])
+                try:
+                    expected = planned_keys(names[name]['steps'], row.get('until_runs', []))
+                except ValueError as error:
+                    yield 'ERROR', f'{error}: {path}'
+                    continue
                 if (row.get('input_controller') != 'swift' or
                         any(type(row.get(key)) is not int or row[key] != expected
-                            for key in ('swift_keys', 'keys_sent'))):
+                            for key in ('swift_keys', 'keys_sent', 'keys_delivered'))):
                     yield 'ERROR', f'Swift input mismatch (expected {expected} keys): {path}'
         for name in rows:
             yield 'ERROR', f'Missing {group} result: {name}'

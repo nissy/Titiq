@@ -251,6 +251,7 @@ mozc_cc_library(
     deps = [
         ":rewriter_interface",
         "//base:clock",
+        "//base:conversion_revision",
         "//base:date_util",
         "//base:japanese_util",
         "//base:number_util",
@@ -605,6 +606,7 @@ mozc_cc_library(
     deps = [
         ":rewriter_interface",
         ":rewriter_util",
+        "//base:conversion_revision",
         "//base:vlog",
         "//converter:attribute",
         "//converter:segments",
@@ -747,6 +749,7 @@ mozc_cc_library(
     deps = [
         ":rewriter_interface",
         "//base:clock",
+        "//base:conversion_revision",
         "//converter:attribute",
         "//converter:segments",
         "//request:conversion_request",
@@ -780,6 +783,7 @@ mozc_cc_library(
     hdrs = ["dice_rewriter.h"],
     deps = [
         ":rewriter_interface",
+        "//base:conversion_revision",
         "//converter:attribute",
         "//converter:segments",
         "//request:conversion_request",

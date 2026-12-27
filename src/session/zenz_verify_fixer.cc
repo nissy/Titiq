@@ -174,11 +174,13 @@ float ZenzVerifyTotal(const std::vector<zenz::ZenzTokenInfo>& tokens) {
 }
 
 ZenzVerifyFixer::ZenzVerifyFixer(std::string sentence, float threshold,
-                                 ZenzProtectedRanges protected_ranges)
+                                 ZenzProtectedRanges protected_ranges,
+                                 bool enable_review)
     : original_(sentence),
       threshold_(threshold),
       sentence_(std::move(sentence)),
       protected_(std::move(protected_ranges)) {
+  if (enable_review) scores_.emplace();
   if (sentence_.empty()) {
     Finish(Stop::kPassed);
   }
@@ -290,15 +292,17 @@ std::vector<Edit> FocusEdits(const ZenzVerifyFixer::Groups& groups,
     if (!absl::c_any_of(ranges, [&](const auto& r) {
           return r.first < end && chars < r.second;
         })) {
-      for (size_t j = 1; j < group.size(); ++j) {
+      size_t eligible = 0;
+      for (size_t j = 1; j < group.size() && j < 8; ++j) {
         if (group[j].empty()) continue;
+        ++eligible;
         std::string alt = original;
         const auto word = Fold(group[j]);
         alt.replace(folded, folded_end - folded, word);
         if (!seen.insert(alt).second) continue;
         if (auto gain = LocalGain(tokens, original, alt,
                                   std::min(folded_end, folded + word.size()))) {
-          edits.push_back({*gain - 0.15f * (j - 1), i, group[j]});
+          edits.push_back({*gain - 0.15f * (eligible - 1), i, group[j]});
         }
       }
     }
@@ -389,12 +393,17 @@ void ZenzVerifyFixer::StartFocus(const std::string& baseline) {
     focus_best_ = focus_initial_ + 3.0f;
     const auto edits = FocusEdits(i->groups, i->ranges, i->tokens, baseline);
     focus_queue_ = FocusSentences(i->groups, edits, baseline);
+    if (scores_) {
+      if (!i->review_groups.empty()) i->groups = std::move(i->review_groups);
+      review_input_ = std::move(*i);
+    }
     break;
   }
   focus_inputs_.clear();
 }
 
 std::string ZenzVerifyFixer::FocusTarget() const {
+  if (reviewing()) return review_->target;
   return focusing() ? Fold(focus_queue_[focus_index_].text) : std::string();
 }
 
@@ -408,7 +417,16 @@ bool ZenzVerifyFixer::FocusDecided() const {
              focus_queue_[focus_index_].priority + kLead;
 }
 
+void ZenzVerifyFixer::FinishFocus() {
+  focus_queue_.resize(focus_index_);
+  review_.reset();
+  review_input_.reset();
+}
+
 void ZenzVerifyFixer::AbortFocus() {
+  review_.reset();
+  review_input_.reset();
+  review_winner_ = false;
   focus_started_ = true;
   focus_queue_.clear();
   focus_winner_ = {};
@@ -420,6 +438,28 @@ void ZenzVerifyFixer::ScoreFocus(const Tokens& tokens) {
     return;
   }
   const float score = ZenzVerifyTotal(tokens);
+  if (reviewing()) {
+    (*scores_)[{review_->slot, review_->target}] = score;
+    AdvanceReview();
+    return;
+  }
+  if (scores_) (*scores_)[{0, FocusTarget()}] = score;
+  ++focus_scored_;
+  ApplyFocusScore(score);
+}
+
+bool ZenzVerifyFixer::HasReusableFocusScore() const {
+  return scores_ && !reviewing() && focusing() && !FocusDecided() &&
+         scores_->contains({0, FocusTarget()});
+}
+
+bool ZenzVerifyFixer::ReuseFocusScore() {
+  if (!HasReusableFocusScore()) return false;
+  ApplyFocusScore(scores_->at({0, FocusTarget()}));
+  return true;
+}
+
+void ZenzVerifyFixer::ApplyFocusScore(float score) {
   if (score > focus_best_) {
     if (!FocusWinner().empty()) focus_runner_up_ = focus_best_;
     focus_best_ = score;
@@ -476,6 +516,10 @@ void ZenzVerifyFixer::OnVerified(
   }
   ++verifies_;
   const float total = ZenzVerifyTotal(*tokens);
+  if (scores_) {
+    const std::string target = Fold(sentence_);
+    if (Spells(*tokens, target)) (*scores_)[{0, target}] = total;
+  }
   if (previous_.has_value() && total <= previous_->second) {
     // Zenz likes the fixed sentence less: keep the one before.
     sentence_ = previous_->first;
@@ -491,7 +535,8 @@ void ZenzVerifyFixer::OnVerified(
                            std::move(focus_groups_),
                            {},
                            std::move(*tokens),
-                           focus_source_});
+                           focus_source_,
+                           std::move(review_groups_)});
   FindNextEdit();
 }
 

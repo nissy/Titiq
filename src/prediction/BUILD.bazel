@@ -113,6 +113,7 @@ mozc_cc_library(
         ":user_history_predictor_cc_proto",
         "//base:clock",
         "//base:config_file_stream",
+        "//base:conversion_revision",
         "//base:file_util",
         "//base:random",
         "//base:stored_file",

@@ -40,6 +40,7 @@
 #include "absl/log/log.h"
 #include "absl/random/random.h"
 #include "absl/strings/string_view.h"
+#include "base/conversion_revision.h"
 #include "base/vlog.h"
 #include "converter/attribute.h"
 #include "converter/candidate.h"
@@ -174,6 +175,7 @@ bool EmoticonRewriter::RewriteCandidate(Segments* segments) const {
       begin = dic_.begin();
       CHECK(begin != dic_.end());
       // use secure random not to predict the next emoticon.
+      ConversionRevision::Invalidate();
       absl::BitGen bitgen;
       begin += absl::Uniform(bitgen, 0u, dic_.size());
       end = begin + 1;

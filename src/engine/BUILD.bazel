@@ -498,6 +498,7 @@ mozc_cc_library(
     visibility = ["//session:__pkg__"],
     deps = [
         ":retry_segment",
+        "//base:conversion_revision",
         "//composer",
         "//converter:converter_interface",
         "//converter:reading_search",
@@ -536,6 +537,7 @@ mozc_cc_library(
         "//session:__pkg__",
     ],
     deps = [
+        "//base:conversion_revision",
         "//base:file_util",
         "//base:system_util",
         "@com_google_absl//absl/status",

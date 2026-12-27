@@ -49,6 +49,7 @@ mozc_cc_library(
     hdrs = ["external_dictionary_manager.h"],
     visibility = ["//:__subpackages__"],
     deps = [
+        "//base:conversion_revision",
         "//base:file_util",
         "//base/strings:unicode",
         "@com_google_absl//absl/status",
@@ -182,6 +183,7 @@ mozc_cc_library(
         ":user_dictionary_storage",
         ":user_dictionary_util",
         ":user_pos",
+        "//base:conversion_revision",
         "//base:file_util",
         "//base:hash",
         "//base:thread",
