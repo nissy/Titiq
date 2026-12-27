@@ -55,6 +55,8 @@ class LearningTest(unittest.TestCase):
 
         replace("ClearUndoContext ( ) ; } client_revision_ =", "} client_revision_ =",
                 "expire Undo on a client revision")
+        replace("DiscardRetry ( ) ; if ( delegated", "if ( delegated",
+                "expire Undo on a client revision")
         replace("delegated != input . context ( ) . revision ( )", "false",
                 "expire Undo on a client revision")
         replace("!= commands :: SessionCommand :: GET_STATUS ) { FollowClientRevision",

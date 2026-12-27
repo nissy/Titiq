@@ -2810,6 +2810,28 @@
       ]
     },
   {
+    "name": "retry_key_whole",
+    "description": "Ctrl+Z presents one unbroken reading. Space returns to the displayed candidate without advancing.",
+    "config": {"zenz": false, "suggest": false, "reading_alone": true},
+    "variants": {"live_off": {"live_conversion": false}, "live_on": {"live_conversion": true}},
+    "steps": [
+      {"type": "kotoshihajimetenokoukaiha"},
+      {"key": "Ctrl+z"},
+      {"check": {"list": false, "reading_focus": "", "reading_dividers": ""}, "label": "no focus or dividers"},
+      {"capture": "whole"},
+      {"key": "Escape", "repeat": 4},
+      {"type": "kaijounofuinki"},
+      {"key": "Space"},
+      {"key": "Ctrl+z"},
+      {"check": {"list": false, "reading_focus": "", "reading_dividers": ""}, "label": "the list closes"},
+      {"key": "Ctrl+z", "repeat": 7, "until": "会場の雰囲気"},
+      {"check": {"marked": "会場の雰囲気", "list": false, "reading_focus": "", "reading_dividers": ""}, "label": "the original stays whole"},
+      {"key": "Space"},
+      {"check": {"marked": "会場の雰囲気", "focused": "会場の", "list": true, "reading_focus": "かいじょうの"}, "label": "the first Space opens the list without advancing"},
+      {"capture": "space"}
+    ]
+  },
+  {
     "name": "retry_key_round",
     "description": "Ctrl+Z shows another text of the same reading without a list, comes back to the original after the last one, and Enter commits the text shown once. With live conversion off, Space converts first.",
     "variants": {"live_on": {"live_conversion": true}, "live_off": {"live_conversion": false}},
@@ -2851,18 +2873,18 @@
     "variants": {"live_on": {"live_conversion": true}, "live_off": {"live_conversion": false}},
     "config": {"zenz": false},
     "steps": [
-      {"insert": "機会"},
+      {"insert": "前機会"},
       {"select": 2},
       {"key": "Kana", "fast": true},
       {"key": "Kana"},
-      {"check": {"text": "機会", "marked": "機会", "list": false}, "label": "the selection is marked"},
+      {"check": {"text": "前機会", "marked": "機会", "list": false}, "label": "the selection is marked"},
       {"key": "Ctrl+z"},
-      {"check": {"marked": "機械", "text": "機械", "list": false}, "label": "another text"},
+      {"check": {"marked": "機械", "text": "前機械", "list": false}, "label": "another text"},
       {"key": "Ctrl+z", "repeat": 7, "until": "機会"},
-      {"check": {"marked": "機会", "text": "機会", "list": false}, "label": "back to the selection"},
+      {"check": {"marked": "機会", "text": "前機会", "list": false}, "label": "back to the selection"},
       {"key": "Ctrl+z"},
       {"key": "Enter"},
-      {"check": {"marked": "", "text": "機械"}, "label": "committed once"}
+      {"check": {"marked": "", "text": "前機械"}, "label": "committed once"}
     ]
   },
   {

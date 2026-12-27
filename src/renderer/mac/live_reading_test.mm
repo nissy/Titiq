@@ -365,6 +365,11 @@ TEST(LiveReadingTest, LiveReadingDividesTheSegmentsOfLiveConversion) {
   EXPECT_EQ(reading.text, "ことしはじめてのこうかいは");
   EXPECT_EQ(reading.focus.location, NSNotFound);
   EXPECT_EQ(reading.boundaries, (std::vector<NSUInteger>{3}));
+  // A retry leaves live conversion on, but hides even the earlier boundaries.
+  output.set_retry_whole_text(true);
+  const LiveReading whole = BuildLiveReading(output);
+  EXPECT_EQ(whole.text, reading.text);
+  EXPECT_TRUE(whole.boundaries.empty());
   // Counted in UTF-16 units; an empty segment adds no line.
   output = Segments({"𠮷の", "", "ひと", "が"}, -1);
   output.set_live_conversion(true);

@@ -2928,6 +2928,26 @@ bool EngineConverter::ConvertKeepingEdits(
   return converted;
 }
 
+void EngineConverter::RestoreRetryFocus(size_t reading_offset) {
+  if (!CheckState(CONVERSION)) return;
+  // A correction can change the boundaries, and one displayed word can
+  // span several segments. Never put the list on a hidden segment.
+  const size_t size = segments_.conversion_segments_size();
+  size_t end = 0;
+  for (size_t i = 0; i < size;) {
+    const size_t next =
+        std::min(size, i + std::max<size_t>(1, GetSegmentSpan(i)));
+    for (size_t j = i; j < next; ++j) {
+      end += segments_.conversion_segment(j).key().size();
+    }
+    if (reading_offset < end || next == size) {
+      if (segment_index_ != i) SegmentFocusInternal(i);
+      return;
+    }
+    i = next;
+  }
+}
+
 bool EngineConverter::ReplaceForRetry(
     absl::Span<const RetryReplacement> changes) {
   if (!CheckState(CONVERSION)) return false;

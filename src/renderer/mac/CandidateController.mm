@@ -338,7 +338,9 @@ bool CandidateController::ExecCommand(const RendererCommand &command) {
     // A composition with no list still gets the panel under it: the reading
     // (with the segment being converted marked).
     if (command_.has_output() && command_.output().preedit().segment_size() > 0) {
-      bool converting = false;
+      // Retry hides the focused segment, but the reading still belongs to
+      // a conversion. Keep its panel without treating it as live typing.
+      bool converting = command_.output().retry_whole_text();
       for (const auto &segment : command_.output().preedit().segment()) {
         converting |= segment.annotation() == commands::Preedit::Segment::HIGHLIGHT;
       }
