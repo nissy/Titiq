@@ -59,7 +59,8 @@ stage verify verify stage_verify
     def record(self, group, name, **changes):
         path = self.folder / group / name / 'result.json'
         path.parent.mkdir(parents=True, exist_ok=True)
-        row = dict(name=name, status='PASS', input_controller='swift', keys_sent=3, swift_keys=3)
+        row = dict(name=name, status='PASS', input_controller='swift', keys_sent=3, swift_keys=3,
+                   keys_delivered=changes.get('keys_sent', 3))
         path.write_text(json.dumps({**row, **changes}))
 
     def model(self, local=0, swift=0, versions=None):
@@ -168,6 +169,51 @@ stage verify verify stage_verify
                 self.record('editor', 'one', keys_sent=sent, swift_keys=verified)
                 self.record('editor', 'two', keys_sent=0, swift_keys=0)
                 self.assertEqual(self.model(), 1)
+
+    def test_until_counts_each_invocation_in_order(self):
+        source = self.root / 'tools/titiq_verify/scenarios/editor.json'
+        cases = json.loads(source.read_text())
+        cases[0]['steps'] = [
+            {'times': 2, 'steps': [
+                {'type': 'ka'},
+                {'key': 'Ctrl+z', 'repeat': 7, 'until': '機会'},
+            ]},
+            {'key': 'Enter'},
+        ]
+        source.write_text(json.dumps(cases))
+        first = dict(presses=1, shown='機会')
+        last = dict(presses=7, shown='機会')
+        runs = [first, last]
+        counts = dict(keys_sent=13, swift_keys=13, keys_delivered=13)
+        self.record('editor', 'one', **counts, until_runs=runs)
+        self.assertEqual(self.model(), 0)
+        # Losing one fixed key still leaves the total within the possible range.
+        self.record('editor', 'one', keys_sent=12, swift_keys=12, until_runs=runs)
+        self.assertEqual(self.model(), 1)
+        for key in counts:
+            self.record('editor', 'one', **{**counts, key: 12}, until_runs=runs)
+            self.assertEqual(self.model(), 1)
+        self.record('editor', 'one', **counts)
+        self.assertEqual(self.model(), 1)
+        for invalid in (None, {}, [first], runs + [last], [None, last],
+                        [dict(first, shown='機械'), last]):
+            with self.subTest(invalid=invalid):
+                self.record('editor', 'one', **counts, until_runs=invalid)
+                self.assertEqual(self.model(), 1)
+        for value in (0, 8, True, 1.0, '1', None):
+            with self.subTest(value=value):
+                total = 12 + (value if type(value) is int else 1)
+                self.record('editor', 'one', keys_sent=total, swift_keys=total,
+                            until_runs=[dict(first, presses=value), last])
+                self.assertEqual(self.model(), 1)
+
+    def test_until_results_follow_step_order(self):
+        steps = [{'key': 'Ctrl+z', 'repeat': 7, 'until': target}
+                 for target in ('機会', '会場の雰囲気')]
+        runs = [dict(presses=3, shown='機会'), dict(presses=1, shown='会場の雰囲気')]
+        self.assertEqual(pr.planned_keys(steps, runs), 4)
+        with self.assertRaises(ValueError):
+            pr.planned_keys(steps, runs[::-1])
 
     def test_invalid_swift_counts(self):
         for count in (None, '3', -1, True):

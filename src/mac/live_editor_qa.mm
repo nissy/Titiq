@@ -106,6 +106,11 @@ NSWindow *g_host;
 // Back to front within a level. Only automatic, detached runs use this set.
 NSMutableOrderedSet<NSWindow *> *g_drawn_windows;
 int g_sent = 0, g_delivered = 0;
+struct UntilRun {
+  int presses;
+  std::string shown;
+};
+std::vector<UntilRun> g_until_runs;
 // Keys the controller finished handling.
 int g_handled = 0;
 
@@ -1799,12 +1804,14 @@ void RunSteps(NSArray *steps) {
         const NSRange mark = g_editor.markedRange;
         return mark.length == 0 ? std::string() : Str([g_editor.string substringWithRange:mark]);
       };
+      int presses = 0;
       for (int i = 0; i < repeat; ++i) {
         if (code < 0) {
           Expect(false, "unknown key " + name);
           break;
         }
         Post(code, flags, !fast);
+        ++presses;
         if (until != nil) {
           SettleKeys();
           if (shown() == Str(until)) break;
@@ -1812,7 +1819,9 @@ void RunSteps(NSArray *steps) {
       }
       if (!fast) SettleKeys();
       if (until != nil) {
-        Expect(shown() == Str(until), "the key brings back " + Str(until), shown());
+        const auto result = shown();
+        g_until_runs.push_back({presses, result});
+        Expect(result == Str(until), "the key brings back " + Str(until), result);
       }
     }
     if (use(@"insert")) {
@@ -2094,6 +2103,10 @@ bool StopScorer() {
 }
 
 void WriteJson(const std::string &name, const std::string &status, const std::string &reason) {
+  NSMutableArray *until_runs = [NSMutableArray array];
+  for (const auto &run : g_until_runs) {
+    [until_runs addObject:@{@"presses" : @(run.presses), @"shown" : NS(run.shown)}];
+  }
   NSMutableArray *checks = [NSMutableArray array];
   for (const auto &c : g_checks) {
     [checks addObject:@{@"what" : NS(c.what), @"ok" : @(c.ok), @"detail" : NS(c.detail)}];
@@ -2109,6 +2122,7 @@ void WriteJson(const std::string &name, const std::string &status, const std::st
     @"swift_keys" : @(g_controller.verifiedKeyCount),
     @"keys_sent" : @(g_sent),
     @"keys_delivered" : @(g_delivered),
+    @"until_runs" : until_runs,
     @"checks" : checks,
     @"pngs" : pngs,
   };
