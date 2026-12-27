@@ -47,7 +47,8 @@ struct TraceWordsTests {
         let notice = try #require(timer.notice)
         let events: [(Event.Kind, String)] = [
             (.focus(owner, .activate(live: [])), "activate"), (.focus(owner, .deactivate), "deactivate"),
-            (.input(owner, .key(.character)), "key"), (.input(owner, .modifier(.kana)), "modifier"),
+            (.input(owner, .key(.character)), "key"), (.input(owner, .native(.character)), "key"),
+            (.input(owner, .modifier(.kana)), "modifier"),
             (.input(owner, .mode(.hiragana)), "mode"), (.input(owner, .submit), "submit"),
             (.input(owner, .reedit), "reedit"), (.input(owner, .click), "click"), (.input(owner, .cursor), "cursor"),
             (.input(owner, .registerWord), "registerWord"), (.input(owner, .toolResult(reply())), "toolResult"),
@@ -67,7 +68,10 @@ struct TraceWordsTests {
             (.prefix(.unknown), "prefix(\(TitiqSplitOrigin.unknown.rawValue))"),
             (.targetChanged, "targetChanged"), (.unconfirmed, "unconfirmed")
         ]
+        // trace_words.awk counts only writes that reached the host.
+        let notAttempted = ["notAttempted", "occupied", "unproven", "protectionChanged"]
         for (outcome, word) in outcomes {
+            #expect(outcome.attempted == !notAttempted.contains(word))
             #expect(Trace.event(.completed(token, .wrote(WriteOrdinal(2), outcome))) == "wrote id=2 outcome=\(word)")
         }
     }

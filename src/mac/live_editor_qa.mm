@@ -354,10 +354,10 @@ class ObservedRenderer : public mozc::renderer::mac::CandidateController {
   }
 };
 
-// "silent_client" in a scenario's config: the editor answers as an app does
-// that tells an input method nothing about its text (no length, no text
-// before the cursor). Many apps are like this.
-static bool g_silent_client = false;
+// A client can withhold text while still reporting its document length.
+// A zero length also disables delayed live corrections (#548).
+enum class DocumentAnswer { kText, kLengthOnly, kSilent };
+static DocumentAnswer g_document_answer = DocumentAnswer::kText;
 
 // "client_window_level" in a scenario: how the editor answers windowLevel
 // (IMKTextInput). By default it does not answer, as a client that does not
@@ -451,13 +451,14 @@ static QAHostField *g_host_field;
   // The synthetic event carries its own characters. Never change the host layout.
 }
 - (NSUInteger)length {
-  return g_silent_client ? 0 : self.string.length;
+  return g_document_answer == DocumentAnswer::kSilent ? 0 : self.string.length;
 }
 - (NSAttributedString *)attributedSubstringFromRange:(NSRange)range {
-  return g_silent_client ? nil : [self.textStorage attributedSubstringFromRange:range];
+  if (g_document_answer != DocumentAnswer::kText) return nil;
+  return [self.textStorage attributedSubstringFromRange:range];
 }
 - (NSString *)stringFromRange:(NSRange)range actualRange:(NSRange *)actual {
-  if (g_silent_client) return nil;
+  if (g_document_answer != DocumentAnswer::kText) return nil;
   NSAttributedString *text = [self.textStorage attributedSubstringFromRange:range];
   if (text && actual) *actual = range;
   return text.string;
@@ -1624,6 +1625,9 @@ void Capture(const std::string &name) {
 }
 
 void ApplyConfig(NSDictionary *c) {
+  if (c[@"silent_client"] && c[@"length_only_client"]) {
+    DefinitionError("Choose only one document answer");
+  }
   for (NSString *name in c) {
     const std::string k = Str(name);
     const bool on = [c[name] boolValue];
@@ -1652,7 +1656,9 @@ void ApplyConfig(NSDictionary *c) {
     } else if (k == "learn_typing_corrections") {
       g_config.set_learn_typing_corrections(on);
     } else if (k == "silent_client") {
-      g_silent_client = on;
+      g_document_answer = on ? DocumentAnswer::kSilent : DocumentAnswer::kText;
+    } else if (k == "length_only_client") {
+      g_document_answer = on ? DocumentAnswer::kLengthOnly : DocumentAnswer::kText;
     } else if (k == "host") {
       g_host_model = {.on = true};
       for (NSString *part in [c[name] componentsSeparatedByString:@" "]) {
