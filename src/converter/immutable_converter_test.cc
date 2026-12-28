@@ -1093,6 +1093,57 @@ TEST(ImmutableConverterTest, KeepsUniqueSpellingOnlyDuringSuggestionCheck) {
   EXPECT_FALSE(kept("うらみごと", "恨み言", "裏"));
 }
 
+TEST(ImmutableConverterTest, SurfacePrefixNumberAfterCompetingPaths) {
+  MockDataAndImmutableConverter fixture;
+  const auto& pos = fixture.GetPosMatcher();
+  for (const bool with_history : {false, true}) {
+    SCOPED_TRACE(with_history);
+    Lattice lattice;
+    const std::string history = with_history ? "まえ" : "";
+    lattice.SetKey(history + "えーびーさんじゅういっこを");
+    const auto add = [&](Node* prev, std::string key, std::string value,
+                         uint16_t id) {
+      Node* node = lattice.NewNode();
+      node->key = std::move(key);
+      node->value = std::move(value);
+      node->lid = node->rid = id;
+      lattice.Insert(prev->end_pos, node);
+      node->prev = prev;
+      return node;
+    };
+    Node* start = lattice.bos_node();
+    if (with_history) {
+      start = add(start, history, "前", pos.GetGeneralNounId());
+    }
+    // The first reachable predecessor still needs B, so only the later
+    // predecessors need to interpret 三十 followed by 一個 as 31個.
+    Node* wrong = add(start, "えーびー", "Ｘ", pos.GetGeneralNounId());
+    add(start, "えーびー", "Ａ", pos.GetGeneralNounId());
+    Node* first = add(start, "えーびー", "ＡＢ", pos.GetGeneralNounId());
+    Node* tied = add(start, "えーびー", "AB", pos.GetGeneralNounId());
+    Node* tens = add(first, "さんじゅう", "三十", pos.GetKanjiNumberId());
+    Node* units = add(tens, "いっこ", "一個", pos.GetKanjiNumberId());
+    Node* tail = add(units, "を", "を", pos.GetGeneralNounId());
+    lattice.eos_node()->prev = tail;
+
+    SurfacePrefixConstraint constraint;
+    constraint.prefix = "AB３１個";
+    const auto fix = [&] {
+      return fixture.GetConverterTestPeer().FixPathForSurfacePrefix(
+          constraint, history.size(), &lattice);
+    };
+    // Viterbi reached this predecessor, but the prefix search did not.
+    tens->constrained_prev = wrong;
+    EXPECT_EQ(fix(), SurfacePrefixOutcome::kNoPath);
+    tens->constrained_prev = nullptr;
+    ASSERT_EQ(fix(), SurfacePrefixOutcome::kApplied);
+    EXPECT_EQ(tens->constrained_prev, first);
+    EXPECT_NE(tens->constrained_prev, tied);
+    EXPECT_EQ(units->constrained_prev, tens);
+    EXPECT_EQ(tail->constrained_prev, nullptr);
+  }
+}
+
 TEST(ImmutableConverterTest, ConvertsWithSurfacePrefix) {
   MockDataAndImmutableConverter data_and_converter;
   ImmutableConverter* converter = data_and_converter.GetConverter();
