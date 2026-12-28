@@ -4,6 +4,7 @@
 #include "zenz_scorer/llama_verifier.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <chrono>
@@ -14,8 +15,10 @@
 #include <memory>
 #include <numeric>
 #include <string>
+#include <string_view>
 #include <vector>
 
+#include "llama.h"
 #include "testing/gunit.h"
 #include "zenz/zenz_token_info.h"
 #include "zenz/zenz_wire_protocol.h"
@@ -377,6 +380,70 @@ TEST_P(LlamaVerifierTest, ReusedRankingDoesNotFreezeNextTokenOrEnd) {
   }
 }
 
+// Reuse moves rows across the four-row boundary in the arm64 kernels.
+// Check every remainder against independent full decodes on the CPU.
+TEST(LlamaVerifierRankingTest, CpuPrefixReuseAcrossBatchBoundaries) {
+  LlamaVerifierOptions options;
+  options.model_path = ModelPath();
+  if (options.model_path.empty()) {
+    GTEST_SKIP() << "TITIQ_ZENZ_TEST_MODEL is not set";
+  }
+  options.use_gpu = false;
+  LlamaVerifier cached(options);
+  options.reuse_prefix = false;
+  LlamaVerifier full(options);
+  std::string error;
+  ASSERT_TRUE(cached.Load(&error)) << error;
+  ASSERT_TRUE(full.Load(&error)) << error;
+  bool seen[4] = {};
+  for (int length = 1; length <= 12; ++length) {
+    SCOPED_TRACE(length);
+    std::vector<zenz::ZenzTokenInfo> got, expected;
+    LlamaVerifierStats stats;
+    // Reset to the same prompt before each suffix.
+    ASSERT_TRUE(cached.Verify(kPrompt, "", &got, &stats, &error)) << error;
+    const std::string suffix(length, 'a');
+    ASSERT_TRUE(cached.Verify(kPrompt, suffix, &got, &stats, &error)) << error;
+    ASSERT_EQ(stats.reused_tokens, stats.prompt_tokens);
+    seen[stats.target_tokens % 4] = true;
+    ASSERT_TRUE(full.Verify(kPrompt, suffix, &expected, nullptr, &error))
+        << error;
+    ASSERT_TRUE(SameTokens(got, expected));
+    for (size_t i = 0; i < got.size(); ++i) {
+      ASSERT_EQ(got[i].top.size(), expected[i].top.size());
+      for (size_t j = 0; j < got[i].top.size(); ++j) {
+        EXPECT_EQ(got[i].top[j].bytes, expected[i].top[j].bytes);
+        EXPECT_NEAR(got[i].top[j].logprob, expected[i].top[j].logprob, 1e-3);
+      }
+    }
+  }
+  for (bool covered : seen) EXPECT_TRUE(covered);
+}
+
+void ExpectSettings(const ThreadSettings& actual, const ThreadSettings& want) {
+  EXPECT_EQ(actual.single, want.single);
+  EXPECT_EQ(actual.batch, want.batch);
+  EXPECT_EQ(actual.scoring, want.scoring);
+}
+
+constexpr ThreadSettings kCpuDefaults{6, 6, 4};
+constexpr ThreadSettings kMetalDefaults{4, 4, 4};
+
+TEST(LlamaVerifierSettingsTest, CpuRepackBuildMatchesArchitecture) {
+  const std::string features = llama_print_system_info();
+#if defined(__aarch64__)
+  EXPECT_NE(features.find("REPACK = 1"), std::string::npos) << features;
+#else
+  EXPECT_EQ(features.find("REPACK = 1"), std::string::npos) << features;
+#endif
+}
+
+TEST(LlamaVerifierSettingsTest, DeviceSpecificThreadDefaults) {
+  const LlamaVerifierOptions options;
+  ExpectSettings(options.cpu, kCpuDefaults);
+  ExpectSettings(options.metal, kMetalDefaults);
+}
+
 TEST_P(LlamaVerifierTest, ParallelRowsRemainInTokenOrderWhenReused) {
   LlamaVerifierOptions options;
   options.model_path = ModelPath();
@@ -393,17 +460,31 @@ TEST_P(LlamaVerifierTest, ParallelRowsRemainInTokenOrderWhenReused) {
   LlamaVerifierStats stats;
   ASSERT_TRUE(verifier.Verify(kPrompt, target, &first, &stats, &error)) << error;
   ASSERT_GE(first.size(), 16);
+  const bool gpu = stats.gpu;
+  ExpectSettings(stats.settings, gpu ? kMetalDefaults : kCpuDefaults);
+  EXPECT_EQ(stats.scoring_rows, first.size());
+  EXPECT_EQ(stats.scoring_parts, 4);
   // Compare against an independent serial decode of the same full batch.
   LlamaVerifierOptions serial_options = options;
-  serial_options.threads = 1;
+  serial_options.use_gpu = gpu;
+  serial_options.cpu = {1, 1, 1};
+  serial_options.metal = {1, 1, 1};
   LlamaVerifier serial(serial_options);
   ASSERT_TRUE(serial.Load(&error)) << error;
   std::vector<zenz::ZenzTokenInfo> reference;
   ASSERT_TRUE(serial.Verify(kPrompt, target, &reference, &stats, &error))
       << error;
+  ASSERT_EQ(stats.gpu, gpu);
+  ExpectSettings(stats.settings, {1, 1, 1});
+  EXPECT_EQ(stats.scoring_rows, reference.size());
+  EXPECT_EQ(stats.scoring_parts, 1);
   ASSERT_TRUE(SameTokens(first, reference));
   ASSERT_TRUE(verifier.Verify(kPrompt, target, &cached, &stats, &error)) << error;
   EXPECT_EQ(stats.reused_tokens, stats.prompt_tokens + stats.target_tokens);
+  EXPECT_EQ(stats.gpu, gpu);
+  ExpectSettings(stats.settings, stats.gpu ? kMetalDefaults : kCpuDefaults);
+  EXPECT_EQ(stats.scoring_rows, 0);
+  EXPECT_EQ(stats.scoring_parts, 0);
   ASSERT_EQ(first.size(), cached.size());
   std::string spelled;
   for (size_t i = 0; i < first.size(); ++i) {
@@ -420,6 +501,152 @@ TEST_P(LlamaVerifierTest, ParallelRowsRemainInTokenOrderWhenReused) {
     }
   }
   EXPECT_EQ(spelled, target);
+}
+
+TEST_P(LlamaVerifierTest, ScoringSplitsOnlyNewRowsUpToTheDeviceLimit) {
+  LlamaVerifierOptions options;
+  options.model_path = ModelPath();
+  if (options.model_path.empty()) {
+    GTEST_SKIP() << "TITIQ_ZENZ_TEST_MODEL is not set";
+  }
+  options.use_gpu = GetParam();
+  options.cpu = {1, 2, 4};
+  options.metal = {2, 4, 3};
+  LlamaVerifier verifier(options);
+  std::string error;
+  ASSERT_TRUE(verifier.Load(&error)) << error;
+  LlamaVerifierStats stats;
+  std::vector<zenz::ZenzTokenInfo> got;
+  ASSERT_TRUE(verifier.Verify(kPrompt, kTarget, &got, &stats, &error)) << error;
+  if (options.use_gpu && !stats.gpu) {
+    GTEST_SKIP() << "Metal is unavailable";
+  }
+  const bool gpu = stats.gpu;
+  const ThreadSettings expected = gpu ? options.metal : options.cpu;
+  ExpectSettings(stats.settings, expected);
+  // The shared prefix already includes the row predicting the first added
+  // character. Each extension therefore adds exactly the suffix's rows.
+  std::string target = kTarget;
+  struct Extension {
+    int rows;
+    int parts;
+  };
+  constexpr Extension steps[] = {{1, 1},  {7, 1},  {8, 2},  {11, 2},
+                                 {12, 3}, {15, 3}, {16, 4}, {0, 0}};
+  for (const Extension step : steps) {
+    SCOPED_TRACE(step.rows);
+    const int prefix = stats.prompt_tokens + stats.target_tokens;
+    target += Repeat("あ", step.rows);
+    ASSERT_TRUE(verifier.Verify(kPrompt, target, &got, &stats, &error))
+        << error;
+    EXPECT_EQ(stats.gpu, gpu);
+    EXPECT_FALSE(stats.fell_back);
+    ExpectSettings(stats.settings, expected);
+    EXPECT_EQ(stats.reused_tokens, prefix);
+    ASSERT_EQ(stats.prompt_tokens + stats.target_tokens, prefix + step.rows);
+    EXPECT_EQ(stats.scoring_rows, step.rows);
+    EXPECT_EQ(stats.scoring_parts, std::min(step.parts, expected.scoring));
+    std::string spelled;
+    for (const auto& token : got) spelled += token.bytes;
+    EXPECT_EQ(spelled, target);
+  }
+}
+
+void CheckFallback(LlamaVerifierOptions options, const ThreadSettings& cpu_want,
+                   const ThreadSettings& metal_want) {
+  options.model_path = ModelPath();
+  if (options.model_path.empty()) {
+    GTEST_SKIP() << "TITIQ_ZENZ_TEST_MODEL is not set";
+  }
+  const std::string target = "今日は空が晴れているので散歩に行きます。";
+  std::string error;
+  LlamaVerifierStats stats;
+  std::vector<zenz::ZenzTokenInfo> got, reference;
+  // Establish Metal availability before injecting the first decode failure.
+  {
+    LlamaVerifier probe(options);
+    ASSERT_TRUE(probe.Load(&error)) << error;
+    ASSERT_TRUE(probe.Verify(kPrompt, target, &got, &stats, &error)) << error;
+    if (!stats.gpu) {
+      GTEST_SKIP() << "Metal is unavailable";
+    }
+    ExpectSettings(stats.settings, metal_want);
+    EXPECT_FALSE(stats.fell_back);
+    EXPECT_EQ(stats.scoring_parts, metal_want.scoring);
+  }
+  // Load has initialized the global logger. Count only repack events in
+  // this serial test, restoring the original logger even on assertion exit.
+  struct RepackCounter {
+    ggml_log_callback previous = nullptr;
+    void* data = nullptr;
+    std::atomic<int> count{0};
+    RepackCounter() {
+      llama_log_get(&previous, &data);
+      llama_log_set(
+          [](ggml_log_level, const char* text, void* self) {
+            if (std::string_view(text).find(": repack tensor ") !=
+                std::string_view::npos) {
+              ++static_cast<RepackCounter*>(self)->count;
+            }
+          },
+          this);
+    }
+    ~RepackCounter() { llama_log_set(previous, data); }
+  } repacks;
+  // A load failure happens before Verify, so the request starts on the CPU.
+  {
+    LlamaVerifierOptions cpu = options;
+    cpu.fail_gpu_for_test = true;
+    LlamaVerifier at_load(cpu);
+    ASSERT_TRUE(at_load.Load(&error)) << error;
+    ASSERT_TRUE(at_load.Verify(kPrompt, target, &reference, &stats, &error))
+        << error;
+    EXPECT_FALSE(stats.gpu);
+    EXPECT_FALSE(stats.fell_back);
+    ExpectSettings(stats.settings, cpu_want);
+    EXPECT_EQ(stats.scoring_parts, cpu_want.scoring);
+  }
+  const int cpu_repacks = repacks.count.exchange(0);
+#if defined(__aarch64__)
+  EXPECT_GT(cpu_repacks, 0);
+#else
+  EXPECT_EQ(cpu_repacks, 0);
+#endif
+  const std::string encoded = zenz::EncodeZenzTokenInfo(reference);
+  ASSERT_FALSE(encoded.empty());
+  options.fail_gpu_decode_for_test = true;
+  LlamaVerifier verifier(options);
+  ASSERT_TRUE(verifier.Load(&error)) << error;
+  EXPECT_EQ(repacks.count.load(), 0);
+  ASSERT_TRUE(verifier.Verify(kPrompt, target, &got, &stats, &error)) << error;
+  EXPECT_TRUE(stats.fell_back);
+  EXPECT_EQ(repacks.count.load(), cpu_repacks);
+  EXPECT_FALSE(stats.gpu);
+  ExpectSettings(stats.settings, cpu_want);
+  EXPECT_EQ(stats.reused_tokens, 0);
+  EXPECT_EQ(stats.scoring_rows, reference.size());
+  EXPECT_EQ(stats.scoring_parts, cpu_want.scoring);
+  ASSERT_TRUE(SameTokens(got, reference));
+  EXPECT_EQ(zenz::EncodeZenzTokenInfo(got), encoded);
+  ASSERT_TRUE(verifier.Verify(kPrompt, target, &got, &stats, &error)) << error;
+  EXPECT_FALSE(stats.fell_back);
+  EXPECT_FALSE(stats.gpu);
+  ExpectSettings(stats.settings, cpu_want);
+  EXPECT_EQ(stats.reused_tokens, stats.prompt_tokens + stats.target_tokens);
+  EXPECT_EQ(stats.scoring_rows, 0);
+  EXPECT_EQ(stats.scoring_parts, 0);
+  EXPECT_EQ(zenz::EncodeZenzTokenInfo(got), encoded);
+}
+
+TEST(LlamaVerifierFallbackTest, UsesCpuBatchDefaultAfterMetalFailure) {
+  CheckFallback(LlamaVerifierOptions{}, kCpuDefaults, kMetalDefaults);
+}
+
+TEST(LlamaVerifierFallbackTest, DecodeFailureSwitchesSettingsOnlyOnce) {
+  LlamaVerifierOptions options;
+  options.cpu = {1, 4, 2};
+  options.metal = {2, 1, 4};
+  CheckFallback(options, options.cpu, options.metal);
 }
 
 TEST_P(LlamaVerifierTest, StoppedRequestLeavesTheReuseGood) {
@@ -542,6 +769,7 @@ TEST_P(LlamaVerifierTest, LongContextIsReusedFromKeyToKey) {
   const std::string sentence_all = Repeat("会議で決まった内容を共有します", 90);
   long total = 0, keys = 0, worst = 0, sentence = 0, moves = 0;
   long long usec = 0;
+  bool gpu = false;
   for (size_t n = 40; n <= 120; ++n) {
     const std::string prompt = context + "\xEE\xB8\x80" +
                                reading_all.substr(0, n * 3) + "\xEE\xB8\x81";
@@ -550,6 +778,9 @@ TEST_P(LlamaVerifierTest, LongContextIsReusedFromKeyToKey) {
     ASSERT_TRUE(verifier.Verify(prompt, sentence_all.substr(0, n * 3 * 3 / 4 / 3 * 3),
                                 &got, &stats, &error))
         << error;
+    if (n == 40) gpu = stats.gpu;
+    ASSERT_EQ(stats.gpu, gpu);
+    ExpectSettings(stats.settings, stats.gpu ? kMetalDefaults : kCpuDefaults);
     const long computed =
         stats.prompt_tokens + stats.target_tokens - stats.reused_tokens;
     if (n > 40) {
@@ -561,11 +792,11 @@ TEST_P(LlamaVerifierTest, LongContextIsReusedFromKeyToKey) {
       usec += stats.decode_usec;
     }
   }
-  printf("recomputed per key: mean %.1f (sentence %.1f) worst %ld, "
-         "fronts moved %ld of %ld keys, decode mean %.1f ms (%s)\n",
-         static_cast<double>(total) / keys,
-         static_cast<double>(sentence) / keys, worst, moves, keys,
-         usec / 1000.0 / keys, GetParam() ? "gpu" : "cpu");
+  printf(
+      "recomputed per key: mean %.1f (sentence %.1f) worst %ld, "
+      "fronts moved %ld of %ld keys, decode mean %.1f ms (%s)\n",
+      static_cast<double>(total) / keys, static_cast<double>(sentence) / keys,
+      worst, moves, keys, usec / 1000.0 / keys, gpu ? "gpu" : "cpu");
   // About two tokens a key: a step moves once in step / 2 keys.
   EXPECT_LE(moves, 2 * keys / LlamaVerifier::kContextDropStepChars + 1);
 }

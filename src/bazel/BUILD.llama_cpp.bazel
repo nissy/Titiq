@@ -6,7 +6,7 @@
 #
 #   BUILD_SHARED_LIBS=OFF  GGML_NATIVE=OFF  GGML_OPENMP=OFF  GGML_BLAS=OFF
 #   GGML_ACCELERATE=ON  GGML_LLAMAFILE=ON (llama.cpp's default)
-#   GGML_CPU_KLEIDIAI=OFF
+#   GGML_CPU_KLEIDIAI=OFF  GGML_CPU_REPACK=ON (arm64 only)
 #
 #   GGML_METAL=ON  GGML_METAL_EMBED_LIBRARY=ON
 #
@@ -112,13 +112,44 @@ cc_library(
 GGML_CPU_ARCH_SRCS = select({
     "@platforms//cpu:aarch64": [
         "ggml/src/ggml-cpu/arch/arm/quants.c",
-        "ggml/src/ggml-cpu/arch/arm/repack.cpp",
     ],
     "@platforms//cpu:x86_64": [
         "ggml/src/ggml-cpu/arch/x86/quants.c",
         "ggml/src/ggml-cpu/arch/x86/repack.cpp",
     ],
 })
+
+GGML_CPU_COPTS = COMMON_COPTS + [
+    "-Iexternal/+http_archive+llama_cpp/ggml/src",
+    "-Iexternal/+http_archive+llama_cpp/ggml/src/ggml-cpu",
+]
+
+GGML_CPU_DEFINES = GGML_LOCAL_DEFINES + [
+    "GGML_USE_ACCELERATE",
+    "ACCELERATE_NEW_LAPACK",
+    "ACCELERATE_LAPACK_ILP64",
+    "GGML_USE_LLAMAFILE",
+] + select({
+    "@platforms//cpu:aarch64": ["GGML_USE_CPU_REPACK"],
+    "//conditions:default": [],
+})
+
+# Reusing a prefix can move a row between the four-row GEMM and the
+# remaining GEMV operations. Allow multiply-add contraction across statement
+# boundaries in both kernels. Keep the default FP rules everywhere else.
+cc_library(
+    name = "ggml_cpu_arm_repack",
+    srcs = ["ggml/src/ggml-cpu/arch/arm/repack.cpp"] + GGML_PRIVATE_HDRS,
+    copts = GGML_CPU_COPTS,
+    cxxopts = COMMON_CXXOPTS + ["-ffp-contract=fast"],
+    linkstatic = True,
+    local_defines = GGML_CPU_DEFINES,
+    target_compatible_with = ["@platforms//cpu:aarch64"],
+    deps = [
+        ":ggml_base",
+        ":ggml_headers",
+    ],
+)
 
 cc_library(
     name = "ggml_cpu",
@@ -140,23 +171,18 @@ cc_library(
         "ggml/src/ggml-cpu/vec.cpp",
     ] + GGML_CPU_ARCH_SRCS + GGML_PRIVATE_HDRS,
     conlyopts = COMMON_CONLYOPTS,
-    copts = COMMON_COPTS + [
-        "-Iexternal/+http_archive+llama_cpp/ggml/src",
-        "-Iexternal/+http_archive+llama_cpp/ggml/src/ggml-cpu",
-    ],
+    copts = GGML_CPU_COPTS,
     cxxopts = COMMON_CXXOPTS,
     linkopts = ["-framework Accelerate"],
     linkstatic = True,
-    local_defines = GGML_LOCAL_DEFINES + [
-        "GGML_USE_ACCELERATE",
-        "ACCELERATE_NEW_LAPACK",
-        "ACCELERATE_LAPACK_ILP64",
-        "GGML_USE_LLAMAFILE",
-    ],
+    local_defines = GGML_CPU_DEFINES,
     deps = [
         ":ggml_base",
         ":ggml_headers",
-    ],
+    ] + select({
+        "@platforms//cpu:aarch64": [":ggml_cpu_arm_repack"],
+        "//conditions:default": [],
+    }),
 )
 
 # ggml/src/ggml-metal/CMakeLists.txt (GGML_METAL_EMBED_LIBRARY): every kernel

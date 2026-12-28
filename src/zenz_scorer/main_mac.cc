@@ -30,7 +30,6 @@
 
 namespace {
 
-constexpr int kThreads = 4;
 constexpr char kModelPath[] = "models/zenz-v3.2-small-Q5_K_M.gguf";
 
 #if defined(TITIQ_VERIFY_INSTANCE)
@@ -78,7 +77,6 @@ mozc::zenz_scorer::LlamaVerifierOptions LoadVerifierOptions(
     std::string_view executable_directory) {
   mozc::zenz_scorer::LlamaVerifierOptions options;
   options.model_path = std::string(executable_directory) + "/" + kModelPath;
-  options.threads = kThreads;
 #if defined(TITIQ_VERIFY_INSTANCE)
   // Checker builds only, for measuring: without the reuse of the shared
   // beginning (TITIQ_ZENZ_VERIFY_REUSE=0) and with another thread count.
@@ -86,11 +84,34 @@ mozc::zenz_scorer::LlamaVerifierOptions LoadVerifierOptions(
       reuse != nullptr && reuse[0] == '0') {
     options.reuse_prefix = false;
   }
-  if (const char* threads = std::getenv("TITIQ_ZENZ_VERIFY_THREADS");
-      threads != nullptr && threads[0] >= '1' && threads[0] <= '9' &&
-      threads[1] == '\0') {
-    options.threads = threads[0] - '0';
+  const char* legacy = std::getenv("TITIQ_ZENZ_VERIFY_THREADS");
+  const char* cpu = std::getenv("TITIQ_ZENZ_VERIFY_CPU_THREADS");
+  const char* metal = std::getenv("TITIQ_ZENZ_VERIFY_METAL_THREADS");
+  // A checker must never silently benchmark the defaults on a typo.
+  auto invalid = [] {
+    std::cerr << "invalid or conflicting checker thread settings\n";
+    std::exit(2);
+  };
+  if (legacy != nullptr) {
+    if (cpu || metal || *legacy < '1' || *legacy > '9' || legacy[1]) {
+      invalid();
+    }
+    const int n = *legacy - '0';
+    options.cpu = options.metal = {n, n, n > 4 ? 4 : n};
   }
+  auto parse = [&](const char* value, mozc::zenz_scorer::ThreadSettings& out) {
+    if (!value) return;
+    // Exactly three digits: single, batch, maximum scoring parts.
+    const std::string_view digits(value);
+    if (digits.size() != 3 ||
+        digits.find_first_not_of("123456789") != std::string_view::npos ||
+        digits[2] > '4') {
+      invalid();
+    }
+    out = {digits[0] - '0', digits[1] - '0', digits[2] - '0'};
+  };
+  parse(cpu, options.cpu);
+  parse(metal, options.metal);
   // And on the CPU alone (TITIQ_ZENZ_VERIFY_GPU=0), or with a GPU that
   // fails to load (=fail) or to evaluate (=fail-decode), to test the change
   // to the CPU.
