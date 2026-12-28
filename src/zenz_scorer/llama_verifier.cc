@@ -125,6 +125,9 @@ bool LlamaVerifier::Load(std::string* error) {
 
 bool LlamaVerifier::LoadOn(bool gpu, std::string* error) {
   llama_model_params model_params = llama_model_default_params();
+  // Allow CPU weight repacking only on the CPU path, including a reload
+  // after Metal fails. Keep Metal's host weights in the original layout.
+  model_params.use_extra_bufts = !gpu;
   // No device to offload to: the CPU alone.
   static ggml_backend_dev_t no_devices[] = {nullptr};
   if (gpu) {
@@ -148,8 +151,9 @@ bool LlamaVerifier::LoadOn(bool gpu, std::string* error) {
   params.n_batch = options_.context_size;
   params.n_ubatch = options_.context_size;
   params.n_seq_max = 1;
-  params.n_threads = options_.threads;
-  params.n_threads_batch = options_.threads;
+  const ThreadSettings& settings = gpu ? options_.metal : options_.cpu;
+  params.n_threads = settings.single;
+  params.n_threads_batch = settings.batch;
   params.no_perf = true;
   params.op_offload = gpu;
   context_ = llama_init_from_model(model_, params);
@@ -289,7 +293,7 @@ bool LlamaVerifier::Abort(void* verifier) {
 }
 
 bool LlamaVerifier::Extend(const std::vector<int32_t>& all, size_t first_row,
-                           size_t* reused, std::string* error) {
+                           LlamaVerifierStats& stats, std::string* error) {
   if (stop_ && stop_()) {
     *error = "verifier_stopped";
     return false;
@@ -314,7 +318,12 @@ bool LlamaVerifier::Extend(const std::vector<int32_t>& all, size_t first_row,
   }
   evaluated_.resize(start);
   rows_.resize(start);
-  *reused = start;
+  stats.reused_tokens = static_cast<int>(start);
+  stats.settings = Settings();
+#if defined(TITIQ_VERIFY_INSTANCE)
+  stats.settings.single = llama_n_threads(context_);
+  stats.settings.batch = llama_n_threads_batch(context_);
+#endif
   if (start >= all.size()) {
     return true;
   }
@@ -358,7 +367,9 @@ bool LlamaVerifier::Extend(const std::vector<int32_t>& all, size_t first_row,
       if (!LoadOn(/*gpu=*/false, error)) {
         return false;
       }
-      return Extend(all, first_row, reused, error);
+      stats.fell_back = true;
+      stats.failed_new_tokens = n;
+      return Extend(all, first_row, stats, error);
     }
     return false;
   }
@@ -366,13 +377,21 @@ bool LlamaVerifier::Extend(const std::vector<int32_t>& all, size_t first_row,
   const size_t first = std::max(start, first_row);
   const size_t count = all.size() - first;
   // Use at least four new rows per worker. Short suffixes stay serial.
-  const size_t parts = std::min<size_t>(std::clamp(options_.threads, 1, 4),
-                                        count / 4);
+  const size_t parts =
+      std::min<size_t>(std::clamp(Settings().scoring, 1, 4), count / 4);
+  stats.scoring_rows = static_cast<int>(count);
+  stats.scoring_parts = static_cast<int>(std::max<size_t>(1, parts));
   const auto prepare = [vocab = n_vocab_, k = options_.top_k](
                            Row& row, const float* logits) {
     internal::LogSoftmax(logits, vocab, &row.logprobs);
     row.top_ids = internal::TopTokenIds(row.logprobs, k);
   };
+  // The first access synchronizes device work. Keep it out of the
+  // checker-only CPU scoring interval without changing production timing.
+#if defined(TITIQ_VERIFY_INSTANCE)
+  llama_synchronize(context_);
+  const auto scoring_start = std::chrono::steady_clock::now();
+#endif
   if (parts < 2) {
     for (size_t pos = first; pos < all.size(); ++pos) {
       prepare(rows_[pos], llama_get_logits_ith(
@@ -399,6 +418,11 @@ bool LlamaVerifier::Extend(const std::vector<int32_t>& all, size_t first_row,
                        (*static_cast<decltype(process)*>(context))(part);
                      });
   }
+#if defined(TITIQ_VERIFY_INSTANCE)
+  stats.scoring_usec = std::chrono::duration_cast<std::chrono::microseconds>(
+                           std::chrono::steady_clock::now() - scoring_start)
+                           .count();
+#endif
   llama_batch_free(batch);
   evaluated_ = all;
   return true;
@@ -636,8 +660,8 @@ bool LlamaVerifier::Verify(std::string_view prompt, std::string_view target,
   // sentence token.
   const size_t first_row = prompt_tokens.size() - 1;
   const auto began = std::chrono::steady_clock::now();
-  size_t reused = 0;
-  if (!Extend(all, first_row, &reused, error)) {
+  LlamaVerifierStats work;
+  if (!Extend(all, first_row, work, error)) {
     return false;
   }
   const auto decoded = std::chrono::steady_clock::now();
@@ -654,9 +678,9 @@ bool LlamaVerifier::Verify(std::string_view prompt, std::string_view target,
   tokens->back().bytes.clear();
 
   if (stats != nullptr) {
+    *stats = work;
     stats->prompt_tokens = static_cast<int>(prompt_tokens.size());
     stats->target_tokens = static_cast<int>(target_tokens.size());
-    stats->reused_tokens = static_cast<int>(reused);
     stats->gpu = on_gpu_;
     stats->context_steps_dropped = static_cast<int>(cut.context_steps);
     stats->conditions_dropped = static_cast<int>(cut.conditions);
@@ -791,6 +815,16 @@ PosixZenzBackend CreateLlamaVerifyBackend(
                      " decode_us=" + std::to_string(stats.decode_usec) +
                      (stats.gpu ? " device=gpu" : " device=cpu") +
                      PromptCutStats(stats);
+#if defined(TITIQ_VERIFY_INSTANCE)
+    response.debug += " single=" + std::to_string(stats.settings.single) +
+                      " batch=" + std::to_string(stats.settings.batch) +
+                      " scoring=" + std::to_string(stats.settings.scoring) +
+                      " rows=" + std::to_string(stats.scoring_rows) +
+                      " parts=" + std::to_string(stats.scoring_parts) +
+                      " scoring_us=" + std::to_string(stats.scoring_usec) +
+                      " fallback=" + std::to_string(stats.fell_back) +
+                      " failed_new=" + std::to_string(stats.failed_new_tokens);
+#endif
     return response;
   };
 }

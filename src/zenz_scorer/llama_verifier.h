@@ -27,10 +27,19 @@ void LogSoftmax(const float* logits, int n, std::vector<float>* row);
 std::vector<int32_t> TopTokenIds(const std::vector<float>& row, int top_k);
 }  // namespace internal
 
+// llama.cpp chooses between single and batch after prefix reuse. Scoring
+// limits the number of independent row groups, not the OS thread count.
+struct ThreadSettings {
+  int single = 4;
+  int batch = 4;
+  int scoring = 4;
+};
+
 struct LlamaVerifierOptions {
   std::string model_path;
   int context_size = 512;
-  int threads = 4;
+  ThreadSettings cpu{6, 6, 4};
+  ThreadSettings metal;
   // Candidates reported at every position.
   int top_k = 10;
   // Keeps the evaluated tokens between requests and evaluates only what
@@ -47,6 +56,12 @@ struct LlamaVerifierOptions {
 };
 
 struct LlamaVerifierStats {
+  ThreadSettings settings;
+  int scoring_rows = 0;
+  int scoring_parts = 0;
+  bool fell_back = false;
+  int failed_new_tokens = 0;
+  int64_t scoring_usec = 0;
   int prompt_tokens = 0;
   int target_tokens = 0;
   // Tokens taken from the previous request instead of evaluated again.
@@ -132,7 +147,7 @@ class LlamaVerifier final {
   // with what it holds, with the log probabilities after every position from
   // `first_row` in rows_. On a GPU failure, goes on with the CPU.
   bool Extend(const std::vector<int32_t>& all, size_t first_row,
-              size_t* reused, std::string* error);
+              LlamaVerifierStats& stats, std::string* error);
   bool Tokenize(std::string_view text, bool is_prompt,
                 std::vector<int32_t>* tokens) const;
   std::string Piece(int32_t token) const;
@@ -148,6 +163,9 @@ class LlamaVerifier final {
   llama_model* model_ = nullptr;
   llama_context* context_ = nullptr;
   bool on_gpu_ = false;
+  const ThreadSettings& Settings() const {
+    return on_gpu_ ? options_.metal : options_.cpu;
+  }
   int n_vocab_ = 0;
   std::function<bool()> stop_;
   static bool Abort(void* verifier);

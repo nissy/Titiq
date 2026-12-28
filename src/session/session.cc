@@ -5811,6 +5811,10 @@ bool Session::AdvancePendingZenzLiveCorrection(commands::Command* command,
     if (pending.verify_fixer->focusing()) {
       const bool expired = Clock::GetAbslTime() >= CurrentZenzCheckDeadline();
       if (!response->ok || response->timeout || expired) {
+#if defined(TITIQ_VERIFY_INSTANCE)
+        // A timely transport reply can still miss the focus deadline.
+        if (expired) ZenzDebugOutput("[zenz] focus timeout");
+#endif
         if (pending.verify_fixer->reviewing()) {
           if (response->timeout) {
             ZenzDebugOutput("[zenz] context_review timeout stage=response");
@@ -6227,6 +6231,10 @@ bool Session::SubmitFocusCandidate(const std::string& baseline) {
   }
   request.timeout_msec = std::min<int64_t>(remaining, check.WaitMsec());
   if (first_review_request) ZenzDebugOutput("[zenz] context_review start");
+#if defined(TITIQ_VERIFY_INSTANCE)
+  ZenzDebugOutput(
+      absl::StrCat("[zenz] focus submit generation=", check.generation));
+#endif
   EnsureZenzLiveCorrector()->Submit(std::move(request));
   return true;
 }

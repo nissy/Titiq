@@ -1058,3 +1058,41 @@ Not in the repository (ignored by `tools/titiq_verify/.gitignore`):
   profiles and the staged Zenz runtime
 - `tools/titiq_verify/local/`: throwaway scenarios for a one-off check; run
   them with `--editor=` or `--session=`
+
+### Isolated scorer thread comparison (#141)
+
+Use the same optimized checker build for both binaries, a staged locked
+model and a new output directory. Run one comparison at a time. Example:
+
+```sh
+tools/titiq_verify/zenz_timing.zsh --threads "$bin" tools/titiq_verify/out/screen1 40 screen gpu:444 gpu:244 gpu:244 gpu:444
+```
+
+Each argument selects CPU or Metal, followed by three digits for one new
+token, multiple new tokens and the maximum number of scoring partitions.
+These are limits, not measurements of simultaneous CPU execution. Only the
+checker accepts TITIQ_ZENZ_VERIFY_CPU_THREADS and TITIQ_ZENZ_VERIFY_METAL_THREADS.
+The old single digit TITIQ_ZENZ_VERIFY_THREADS sets both (scoring capped
+at four). Mixing forms is an error. The harness clears inherited overrides.
+
+Compare 664 with 444, 884, 144, 244, 424, 464, 484, 441 and 442 separately per device,
+then reverse order. Use confirm for other readings. Cycle zero is excluded.
+Each synthetic case measures a different reading, one appended token and
+a full cache hit separately. samples.jsonl contains microseconds for Extend
+(including synchronized logits and scoring), not screen latency. cpu-rss.txt
+contains cumulative scorer CPU time and RSS in KiB at each boundary.
+Separate live and Space traces include rechecks and failures. Inspect
+timeouts, missing answers and the preedit and result files before drawing
+conclusions. Never pool a fallback with an uninterrupted run.
+
+The Metal default is 444 and the CPU default is 664. On arm64 the CPU
+path also repacks eligible weights in memory at load, including after a
+Metal failure. The model file is unchanged. Setting cpu:444 keeps repacking
+enabled. Use a separate baseline build to measure the combined change.
+Report startup cost and steady memory separately from growth over time.
+Measure first and stable display, commit, flicker and repeated typing.
+Separate unchanged successful displays from missing responses. For a fixed
+set of N expected visible changes use ascending rank ceil(.95*N) with
+unanswered events last. An unavailable rank, missing observation, regression
+in text, candidate order, protection, learning or undo, sustained memory growth
+or failure to reproduce an improvement blocks a default change.

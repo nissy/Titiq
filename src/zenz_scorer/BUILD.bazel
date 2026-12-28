@@ -37,6 +37,7 @@ mozc_cc_test(
         "//testing:gunit_main",
         "//zenz:token_info",
         "//zenz:wire_protocol",
+        "@llama_cpp//:llama",
     ],
 )
 

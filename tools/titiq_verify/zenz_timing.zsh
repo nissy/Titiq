@@ -11,7 +11,19 @@ setopt err_exit no_unset pipe_fail
 die() { print -u2 -- "zenz_timing: $*"; exit 2; }
 readonly here=${0:A:h}
 readonly model=zenz-v3.2-small-Q5_K_M.gguf
-if [[ ${1:-} == --guest && ${TITIQ_VM_PASS:-} == 1 && -n ${TITIQ_VM_OUT:-} ]]; then
+if [[ ${1:-} == --threads ]]; then
+  (( $# >= 6 )) || die "usage: $0 --threads <verify-bin> <new dir> <cycles> <screen|confirm> <cpu:444|gpu:444> ..."
+  session=${2:A}/session/session_handler_main
+  scorer=${2:A}/zenz_scorer/titiq_zenz_scorer
+  out=${3:A}
+  source $here/run_lock.zsh
+  take_checker_lock zenz_threads ${here:h:h}
+  mkdir $out
+  mkdir -p $out/models
+  cp $scorer $out/
+  scorer=$out/titiq_zenz_scorer
+  cp -c ${here:h:h}/src/mac/installer/zenz_runtime/models/$model $out/models/
+elif [[ ${1:-} == --guest && ${TITIQ_VM_PASS:-} == 1 && -n ${TITIQ_VM_OUT:-} ]]; then
   out=$TITIQ_VM_OUT
   session=$PWD/session_handler_main
   scorer=$PWD/titiq_zenz_scorer
@@ -41,11 +53,16 @@ for binary in $session $scorer; do
   LC_ALL=C grep -aqF TITIQ_VERIFY_ZENZ_SLOT $binary || die "not a checker build: $binary"
 done
 unset TITIQ_VERIFY_ZENZ_DELAY_MSEC TITIQ_VERIFY_ZENZ_ANSWER_WAIT_MSEC \
-  TITIQ_ZENZ_VERIFY_REUSE TITIQ_ZENZ_VERIFY_THREADS TITIQ_ZENZ_VERIFY_GPU
+  TITIQ_ZENZ_VERIFY_REUSE TITIQ_ZENZ_VERIFY_THREADS TITIQ_ZENZ_VERIFY_GPU \
+  TITIQ_ZENZ_VERIFY_CPU_THREADS TITIQ_ZENZ_VERIFY_METAL_THREADS
 export TITIQ_VERIFY_ZENZ_SCORER=${scorer:A}
 sockets=$(getconf DARWIN_USER_TEMP_DIR)
 [[ -d $sockets ]] || die "missing private temporary directory"
 readonly sockets
+if [[ $1 == --threads ]]; then
+  python3 -I $here/zenz_threads.py $session $scorer $sockets ${@:4}
+  exit
+fi
 typeset -a workers
 stop_scorers() {
   for pid in $workers; do
