@@ -3000,19 +3000,37 @@ SurfacePrefixOutcome ImmutableConverter::FixPathForSurfacePrefix(
     }
     list.push_back(state);
   };
+  // All right nodes at this position share the same reachable predecessors.
+  // Keep pointers to the mapped vectors, not iterators: relax may rehash
+  // states, but only appends to right nodes at this position.
+  struct Predecessor {
+    const Node* node;
+    const std::vector<SurfacePrefixState>* paths;  // null for BOS/history
+  };
+  std::vector<Predecessor> reachable;
   for (size_t pos = history_key_size; pos < key_size; ++pos) {
+    if (lattice->begin_nodes(pos).empty()) continue;
+    reachable.clear();
+    for (const Node* lnode : lattice->end_nodes(pos)) {
+      if (pos == history_key_size) {
+        if (lnode == bos_node || lnode->prev != nullptr) {
+          reachable.push_back({lnode, nullptr});
+        }
+      } else if (const auto it = states.find(lnode); it != states.end()) {
+        reachable.push_back({lnode, &it->second});
+      }
+    }
+    if (reachable.empty()) continue;
     for (const Node* rnode : lattice->begin_nodes(pos)) {
       if (rnode->prev == nullptr) {
         continue;  // Not reachable in Viterbi.
       }
-      const std::string value =
-          japanese_util::FullWidthAsciiToHalfWidthAscii(rnode->value);
-      absl::string_view numerals, number_suffix;
-      const bool is_number = number_parts(rnode, &numerals, &number_suffix);
-      const bool arabic_node = is_number && HasAsciiDigit(numerals);
-      const std::string suffix =
-          japanese_util::FullWidthAsciiToHalfWidthAscii(number_suffix);
-      for (const Node* lnode : lattice->end_nodes(pos)) {
+      std::optional<std::string> value;
+      std::optional<bool> is_number;
+      absl::string_view numerals;
+      bool arabic_node = false;
+      std::string suffix;
+      for (const auto& [lnode, paths] : reachable) {
         if (rnode->constrained_prev != nullptr &&
             rnode->constrained_prev != lnode) {
           continue;
@@ -3027,14 +3045,32 @@ SurfacePrefixOutcome ImmutableConverter::FixPathForSurfacePrefix(
                           s.number});
           };
           if (s.number.empty()) {
-            // As written.
-            const int next = AdvanceSurfacePrefix(prefix, s.matched, value);
+            // After the prefix, only the path cost matters.
+            if (s.matched == prefix_size) {
+              add(prefix_size, "");
+              return;
+            }
+            if (!value) {
+              value =
+                  japanese_util::FullWidthAsciiToHalfWidthAscii(rnode->value);
+            }
+            const int next = AdvanceSurfacePrefix(prefix, s.matched, *value);
             if (next >= 0) add(next, "");
           }
-          if (!is_number || s.matched == prefix_size ||
-              !IsAsciiDigit(prefix[s.matched])) {
+          if (s.matched == prefix_size || !IsAsciiDigit(prefix[s.matched])) {
             return;
           }
+          // Only a path facing a digit needs the numeric interpretation.
+          // Share even an unsuccessful parse across paths to this node.
+          if (!is_number.has_value()) {
+            absl::string_view rest;
+            is_number = number_parts(rnode, &numerals, &rest);
+            if (*is_number) {
+              arabic_node = HasAsciiDigit(numerals);
+              suffix = japanese_util::FullWidthAsciiToHalfWidthAscii(rest);
+            }
+          }
+          if (!*is_number) return;
           // As a number in Arabic digits. A node already in Arabic digits
           // is a number on its own, never part of a longer one.
           if (arabic_node && !s.number.empty()) return;
@@ -3055,17 +3091,12 @@ SurfacePrefixOutcome ImmutableConverter::FixPathForSurfacePrefix(
             add(s.matched, run);  // The number may go on.
           }
         };
-        if (pos == history_key_size) {
-          // The start: BOS, or the history, whose path is its own.
-          if (lnode == bos_node || lnode->prev != nullptr) {
-            step(SurfacePrefixState(), lnode->cost);
+        if (paths == nullptr) {
+          step(SurfacePrefixState(), lnode->cost);
+        } else {
+          for (const SurfacePrefixState& s : *paths) {
+            step(s, s.cost);
           }
-          continue;
-        }
-        const auto it = states.find(lnode);
-        if (it == states.end()) continue;
-        for (const SurfacePrefixState& s : it->second) {
-          step(s, s.cost);
         }
       }
     }
