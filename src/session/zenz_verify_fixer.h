@@ -158,14 +158,13 @@ class ZenzVerifyFixer {
   size_t FocusSource() const { return focus_source_; }
   const auto& FocusChanges() const { return focus_winner_.changed; }
   // Optional scoring leaves the normal answer untouched until all checks pass.
-  void StartFocus(const std::string& baseline, bool retain_initial = false,
-                  Groups* named_groups = nullptr);
+  void StartFocus(const std::string& baseline, bool retain_initial = false);
   // A single optional round after ordinary focus. Entry zero is the
   // already checked answer. The scorer can return only a list index.
   std::vector<std::string> StartRerank();
   static std::vector<FocusSentence> InitialAlternatives(
       const Groups& groups, const std::string& initial,
-      const std::string& answer, bool local = false);
+      const std::string& answer);
   // First index requiring both models, or the batch size if none.
   size_t FirstStrictChoice() const { return first_strict_choice_; }
   bool reranking() const { return rerank_pending_; }
@@ -226,7 +225,6 @@ class ZenzVerifyFixer {
  private:
   enum class Phase { kVerifySentence, kReadDigits, kConvert, kDone };
 
-  bool CanRestoreInitial(size_t segments, const std::string& baseline) const;
   void TryNextChoice();
   void FindNextEdit();
   void Finish(Stop stop);

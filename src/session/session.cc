@@ -6200,7 +6200,7 @@ absl::string_view DigitReading(absl::string_view reading,
 bool Session::SubmitFocusCandidate(const std::string& baseline) {
   auto& check = *ZenzCheck();
   auto& fixer = *check.verify_fixer;
-  fixer.StartFocus(baseline, CanRerankOnSpace(), &check.named_groups);
+  fixer.StartFocus(baseline, CanRerankOnSpace());
   // Reserve four polls for validation and final conversion on every round.
   constexpr int64_t kReserveMsec = 4 * kZenzCheckPollMsec;
   // A previously verified sentence can reappear after a fallback. Consume
@@ -6493,6 +6493,20 @@ bool EligiblePath(const ScorePath& path, absl::string_view reading,
   return reading.empty() && text.empty();
 }
 
+// A word left alone after hiding its neighbor can reverse the full
+// sentence's decision simply because a different homophone is common.
+// Require an unchanged content-bearing segment at one edge of the gap.
+bool SharedContext(const converter::Candidate& a,
+                   const converter::Candidate& b) {
+  if (a.key != b.key || a.value != b.value) return false;
+  for (const auto c : Util::Utf8ToUtf32(a.value)) {
+    const auto type = Util::GetScriptType(c);
+    if (type == Util::KANJI || type == Util::KATAKANA || type == Util::NUMBER)
+      return true;
+  }
+  return false;
+}
+
 std::optional<ScoreWindow> ChangedWindow(const ScorePath& initial,
                                          const ScorePath& current,
                                          const std::string& original) {
@@ -6512,7 +6526,11 @@ std::optional<ScoreWindow> ChangedWindow(const ScorePath& initial,
     }
     if (reading != next_reading) return std::nullopt;
     if (original.compare(start, offset - start, next) != 0) {
-      if (window || i - first > 3 || j - other > 3) return std::nullopt;
+      if (window || i - first < 2 || i - first > 3 || j - other < 2 ||
+          j - other > 3 ||
+          (!SharedContext(initial[first], current[other]) &&
+           !SharedContext(initial[i - 1], current[j - 1])))
+        return std::nullopt;
       window = ScoreWindow{reading, original.substr(0, start),
                            original.substr(offset), first, i};
     }
@@ -6551,7 +6569,7 @@ bool Session::SubmitNamedWindow(const std::string& baseline) {
   const auto window = ChangedWindow(initial, current, check.mozc_value);
   if (!window) return false;
   auto choices = ZenzVerifyFixer::InitialAlternatives(
-      check.named_groups, check.mozc_value, baseline, true);
+      check.named_groups, check.mozc_value, baseline);
   if (choices.size() < 2) return false;
   std::vector<std::string> values;
   for (const auto& candidate : choices) {

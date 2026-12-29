@@ -1159,42 +1159,14 @@ TEST(ZenzVerifyFixerTest, RerankRestoresOnlyOriginalOnShortPath) {
   EXPECT_EQ(fixer.FocusSource(), 0);
 }
 
-TEST(ZenzVerifyFixerTest, RerankLocalDecisionSurvivesFocusResume) {
-  ZenzVerifyFixer fixer("雨の日", 1.0f);
-  ZenzVerifyFixer::Groups original{{"雨の"}, {"日"}};
-  fixer.SupplyFocus({}, 0);
-  auto tokens = Agreeing("雨の日");
-  tokens[0] = Token("雨", -3, {{"飴", -0.1f}, {"雨", -3}});
-  fixer.OnVerified(tokens);
-  ASSERT_EQ(fixer.NextStep().kind, Kind::kConvert);
-  fixer.SupplyFocus({{"飴"}, {"の"}, {"日"}}, 1);
-  fixer.OnConverted({"飴の日", true, false});
-  fixer.OnVerified(Agreeing("飴の日"));
-  fixer.StartFocus(fixer.sentence(), false, &original);
-  ASSERT_EQ(original.size(), 2);
-  fixer.StartFocus(fixer.sentence(), false, &original);
-  EXPECT_EQ(original.size(), 2);
-}
-
-TEST(ZenzVerifyFixerTest, RerankLocalOptionsKeepDictionaryRanksAndScript) {
+TEST(ZenzVerifyFixerTest, RerankLocalOptionsKeepDictionaryRanks) {
   const auto dates = ZenzVerifyFixer::InitialAlternatives(
       {{"会社は"}, {"3月"}, {"5"}, {"課", "日", ""}}, "会社は3月5課",
-      "会社は3月5か", true);
+      "会社は3月5か");
   ASSERT_EQ(dates.size(), 3);
   EXPECT_EQ(dates[2].text, "会社は3月5日");
   ASSERT_EQ(dates[2].changed.size(), 1);
   EXPECT_EQ(dates[2].changed.front().first, 3);
-  const ZenzVerifyFixer::Groups groups{{"彼は"}, {"コーヒー店へ"}};
-  EXPECT_TRUE(ZenzVerifyFixer::InitialAlternatives(groups, "彼はコーヒー店へ",
-                                                   "彼は珈琲店へ")
-                  .empty());
-  EXPECT_EQ(ZenzVerifyFixer::InitialAlternatives(groups, "彼はコーヒー店へ",
-                                                 "彼は珈琲店へ", true)
-                .size(),
-            2);
-  EXPECT_TRUE(ZenzVerifyFixer::InitialAlternatives(groups, "彼はコーヒー店へ",
-                                                   "彼は十二店へ", true)
-                  .empty());
 }
 
 TEST(ZenzVerifyFixerTest, RerankSkipsStronglyDisfavoredShortRestoration) {

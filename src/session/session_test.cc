@@ -22147,7 +22147,7 @@ TEST_F(SessionTest, RerankOnlySendsTheUnprotectedWindow) {
       return response;
     }
   };
-  for (int mode : {0, 1, 2, 3, 4}) {
+  for (int mode : {0, 1, 2, 3, 4, 5}) {
     SCOPED_TRACE(mode);
     ScopedClockMock clock(absl::UnixEpoch());
     MockEngine engine;
@@ -22181,7 +22181,10 @@ TEST_F(SessionTest, RerankOnlySendsTheUnprotectedWindow) {
       add("あめのひ", "雨の日");
     } else {
       add("あめの", "雨の");
-      add("ひ", "日");
+      auto* tail = add("ひ", "日");
+      // A word between two opaque segments has no free neighbor.
+      if (mode == 5)
+        tail->proper_noun_spans.push_back({0, 0, "ひ", "日", {"ひ"}});
     }
     commands::Command command;
     InsertCharacterString(key, std::string(key.size(), 'a'), &session,
