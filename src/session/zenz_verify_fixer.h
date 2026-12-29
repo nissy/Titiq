@@ -111,6 +111,8 @@ class ZenzVerifyFixer {
   Step NextStep() const;
   struct FocusSentence;
   bool PreferCheckedAlternative();
+  bool PreferDistantPair();
+  const FocusSentence* DistantPair() const;
   struct LocalComparison {
     size_t segment;
     std::vector<FocusSentence> candidates;
@@ -252,6 +254,7 @@ class ZenzVerifyFixer {
     size_t source;
     Groups review_groups;
   };
+  void StartDirectComparison(const FocusInput& input, float lead);
   struct Window {
     std::string reading;
     std::string left;

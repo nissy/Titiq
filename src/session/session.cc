@@ -6317,6 +6317,8 @@ bool Session::SubmitFocusCandidate(const std::string& baseline) {
       absl::StrCat("[zenz] focus submit generation=", check.generation));
 #endif
   EnsureZenzLiveCorrector()->Submit(std::move(request));
+  if (const auto* pair = fixer.DistantPair(); pair && remaining >= kReserveMsec)
+    PrepareInitialReplay(baseline, *pair);
   return true;
 }
 
@@ -6461,7 +6463,9 @@ void Session::PrepareInitialReplay(
   auto preferences = check.preferences;
   preferences.checked_plan =
       std::make_shared<engine::CheckedSegmentPlan>(engine::CheckedSegmentPlan{
-          check.checked.front(), candidate.changed, true, check.dictionary});
+          check.checked.front(), candidate.changed, true, check.dictionary,
+          check.verify_fixer->stop() ==
+              ZenzVerifyFixer::Stop::kDirectComparison});
   auto path = CheckFocusPath(baseline, candidate.text, preferences);
   if (path && path->value == candidate.text) {
     check.prepared_replay.emplace(PendingZenzLiveCorrection::PreparedReplay{
@@ -6830,7 +6834,10 @@ bool Session::AdvanceZenzVerifyCorrection(commands::Command* command) {
     const ZenzVerifyFixer::Step step = fixer.NextStep();
     if (step.kind == ZenzVerifyFixer::Step::Kind::kConvert) {
       if (UseRerankBudgetOnSpace()) {
-        if (fixer.PreferCheckedAlternative()) break;
+        if (fixer.PreferCheckedAlternative() ||
+            (fixer.verifies() == 1 && CanRerankOnSpace() &&
+             fixer.PreferDistantPair()))
+          break;
         if (SubmitNearbySpellings()) return OutputPendingZenzCheck(command);
       }
       if (fixer.has_kept_spelling()) {

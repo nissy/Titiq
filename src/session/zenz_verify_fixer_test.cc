@@ -47,6 +47,50 @@ std::vector<ZenzTokenInfo> Agreeing(const std::string& sentence,
   return tokens;
 }
 
+TEST(ZenzVerifyFixerTest, FocusDistantPairNeedsBothEditsAndFullLead) {
+  for (int mode = 0; mode < 8; ++mode) {
+    ZenzProtectedRanges ranges;
+    if (mode == 1) ranges.emplace_back(6, 7);
+    ZenzVerifyFixer fixer("機にある日の飴に", 1.0f, ranges, mode != 2);
+    ZenzVerifyFixer::Groups groups{
+        {"機に", "期に"}, {"ある"}, {"日"}, {"の"}, {"飴に", "雨に"}};
+    if (mode == 3) groups[4][1] = "雨にて";
+    fixer.SupplyFocus({}, 0, groups);
+    auto tokens = Agreeing("機にある日の飴に");
+    tokens[0] = Token("機", -6, {{"期", -.1f}, {"機", -6}});
+    tokens[6] = Token("飴", mode == 4 ? -2 : -6, {{"雨", -.1f}});
+    fixer.OnVerified(tokens);
+    ASSERT_EQ(fixer.NextStep().kind, Kind::kConvert);
+    if (mode >= 1 && mode <= 4) {
+      EXPECT_FALSE(fixer.PreferDistantPair());
+      EXPECT_EQ(fixer.NextStep().kind, Kind::kConvert);
+      continue;
+    }
+    ASSERT_TRUE(fixer.PreferDistantPair());
+    ASSERT_NE(fixer.DistantPair(), nullptr);
+    ASSERT_EQ(fixer.FocusTarget(), "期にある日の雨に");
+    auto answer = Agreeing(fixer.FocusTarget());
+    if (mode == 5) answer[6].top.front().bytes = "飴";
+    if (mode == 6) answer[1].logprob = -5;
+    if (mode == 7) answer.clear();
+    fixer.ScoreFocus(answer);
+    EXPECT_EQ(fixer.FocusWinner(), mode == 0 ? "期にある日の雨に" : "");
+    EXPECT_EQ(fixer.HasReviewWinner(), mode == 0);
+    EXPECT_EQ(fixer.DistantPair(), nullptr);
+    EXPECT_EQ(fixer.sentence(), "機にある日の飴に");
+    if (mode == 5 || mode == 6) {
+      ASSERT_EQ(fixer.FocusTarget(), "期にある日の飴に");
+      auto first = Agreeing(fixer.FocusTarget());
+      first[6].logprob = -6;
+      fixer.ScoreFocus(first);
+      EXPECT_EQ(fixer.FocusWinner(), "期にある日の飴に");
+      EXPECT_EQ(fixer.FocusChanges().size(), 1);
+    } else {
+      EXPECT_FALSE(fixer.focusing());
+    }
+  }
+}
+
 TEST(FindZenzVerifyDisagreementTest, PassesOverProtectedWords) {
   // 今日は飴: 飴 (character 3) is the user's word.
   const std::vector<ZenzTokenInfo> tokens = {

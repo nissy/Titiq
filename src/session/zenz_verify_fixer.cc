@@ -768,6 +768,97 @@ void ZenzVerifyFixer::AddCloseAlternatives(const FocusInput& input) {
   }
 }
 
+namespace {
+
+bool ReplacesKanji(const std::string& from, const std::string& to) {
+  const auto old = Util::Utf8ToUtf32(from);
+  const auto word = Util::Utf8ToUtf32(to);
+  if (old.size() != word.size() || old == word) return false;
+  for (size_t i = 0; i < old.size(); ++i) {
+    if (old[i] != word[i] && (kNumberChars.find(old[i]) != kNumberChars.npos ||
+                              kNumberChars.find(word[i]) != kNumberChars.npos ||
+                              Util::GetScriptType(old[i]) != Util::KANJI ||
+                              Util::GetScriptType(word[i]) != Util::KANJI))
+      return false;
+  }
+  return true;
+}
+
+// A high total can mask a bad second edit. Require agreement at every
+// changed token after conditioning on the *new* prefix as well.
+bool SupportsChanges(const Tokens& tokens, absl::string_view before) {
+  for (const auto& token : tokens) {
+    if (before.size() < token.bytes.size()) return false;
+    if (!before.starts_with(token.bytes) &&
+        (token.top.empty() || token.top.front().bytes != token.bytes))
+      return false;
+    before.remove_prefix(token.bytes.size());
+  }
+  return before.empty();
+}
+
+}  // namespace
+
+// Compare one joint path instead of searching and decoding both suffixes
+// in sequence. Adjacent edits still use the ordinary focus search.
+bool ZenzVerifyFixer::PreferDistantPair() {
+  if (!scores_ || phase_ != Phase::kConvert || fixes_ || choice_ ||
+      !kept_spellings_.empty() || focus_inputs_.size() != 1 || focus_started_)
+    return false;
+  const auto& input = focus_inputs_.front();
+  const auto& groups = input.review_groups;
+  if (input.source != 0 || !input.ranges.empty() || groups.size() < 5 ||
+      !Spells(input.tokens, Fold(sentence_)))
+    return false;
+  constexpr float kLead = 3.0f;
+  FocusSentence candidate;
+  const auto edits =
+      FocusEdits(groups, input.ranges, input.tokens, sentence_, kLead);
+  if (edits.size() < 2 || absl::c_any_of(groups, [](const auto& g) {
+        return g.empty() || g.front().empty();
+      }))
+    return false;
+  for (size_t i = 0; i < groups.size(); ++i) {
+    const auto& group = groups[i];
+    const auto it = std::find_if(edits.begin(), edits.end(),
+                                 [i](const Edit& e) { return e.segment == i; });
+    if (it == edits.end()) {
+      candidate.text += group.front();
+      continue;
+    }
+    if (group.size() < 2 || it->word != group[1] ||
+        !ReplacesKanji(group.front(), it->word) ||
+        ProtectedReviewEdit(groups, i, it->word))
+      return false;
+    candidate.text += it->word;
+    candidate.changed.emplace_back(i, it->word);
+  }
+  if (candidate.changed.size() != 2 ||
+      candidate.changed.back().first - candidate.changed.front().first <= 3 ||
+      !candidate.text.starts_with(pending_text_))
+    return false;
+  // Retain the first correction in isolation. It must earn its own
+  // full score if the joint proposal fails with time left to try it.
+  FocusSentence first;
+  first.changed.push_back(candidate.changed.front());
+  for (size_t i = 0; i < groups.size(); ++i)
+    first.text += i == first.changed.front().first
+                      ? first.changed.front().second
+                      : groups[i].front();
+  if (!first.text.starts_with(pending_text_)) return false;
+  focus_queue_.push_back(std::move(candidate));
+  focus_queue_.push_back(std::move(first));
+  StartDirectComparison(input, edits.front().priority + kLead);
+  return true;
+}
+
+const ZenzVerifyFixer::FocusSentence* ZenzVerifyFixer::DistantPair() const {
+  if (stop_ != Stop::kDirectComparison || focus_index_ >= focus_queue_.size() ||
+      focus_queue_[focus_index_].changed.size() != 2)
+    return nullptr;
+  return &focus_queue_[focus_index_];
+}
+
 // After correcting a number, a new prefix search can rewrite its spelling.
 // Try a single strong, already available kana alternative in place instead.
 bool ZenzVerifyFixer::PreferCheckedAlternative() {
@@ -795,14 +886,19 @@ bool ZenzVerifyFixer::PreferCheckedAlternative() {
       old.substr(pos + 1) != next.substr(pos + 1))
     return false;
   focus_queue_ = std::move(candidates);
+  StartDirectComparison(input, 3.0f);
+  return true;
+}
+
+void ZenzVerifyFixer::StartDirectComparison(const FocusInput& input,
+                                            float lead) {
   focus_source_ = input.source;
   focus_initial_ = ZenzVerifyTotal(input.tokens);
-  focus_best_ = focus_initial_ + 3.0f;
+  focus_best_ = focus_initial_ + lead;
   focus_runner_up_ = focus_initial_;
   focus_started_ = true;
   focus_inputs_.clear();
   Finish(Stop::kDirectComparison);
-  return true;
 }
 
 void ZenzVerifyFixer::StartFocus(const std::string& baseline,
@@ -930,6 +1026,15 @@ void ZenzVerifyFixer::ScoreFocus(const Tokens& tokens) {
     return;
   }
   const float score = ZenzVerifyTotal(tokens);
+  if (DistantPair()) {
+    if (score <= focus_best_ || !SupportsChanges(tokens, Fold(sentence_))) {
+      ++focus_index_;
+      ++focus_scored_;
+      focus_best_ = focus_initial_ + 3.0f;
+      return;
+    }
+    focus_queue_.resize(1);
+  }
   if (reviewing()) {
     (*scores_)[{review_->slot, review_->target}] = score;
     AdvanceReview();
