@@ -479,6 +479,54 @@ Difference ChangedSpan(std::u32string_view a, std::u32string_view b) {
   return {left, left + a.size()};
 }
 
+// Only an exact dictionary path may undo an ASCII spelling generated
+// during verification. Never synthesize a new kana substitute.
+bool RestoreKana(const ZenzVerifyFixer::Groups& groups,
+                 std::u32string_view original, size_t left, size_t right,
+                 std::u32string_view from, std::u32string_view to) {
+  if (to.size() < 2 || from.size() < 2) return false;
+  const auto hiragana = [](char32_t c) {
+    return Util::GetScriptType(c) == Util::HIRAGANA;
+  };
+  if (right == original.size() || !hiragana(original[right])) return false;
+  size_t offset = 0;
+  bool starts_word = false;
+  size_t boundaries = 0;
+  for (const auto& group : groups) {
+    starts_word |= offset == left;
+    if (left < offset && offset < right) ++boundaries;
+    offset += Util::CharsLen(group.front());
+  }
+  // A lowercase word followed by unchanged hiragana. Do not
+  // reinterpret acronyms, mixed identifiers or parts of a longer token.
+  if (starts_word && boundaries == 0 && from.size() >= 3 &&
+      (left == 0 || hiragana(original[left - 1])) &&
+      std::all_of(from.begin(), from.end(),
+                  [](char32_t c) { return c >= U'a' && c <= U'z'; })) {
+    return std::all_of(to.begin(), to.end(), [](char32_t c) {
+      return Util::GetScriptType(c) == Util::KATAKANA || c == U'ー';
+    });
+  }
+  // A generated digit and counter can absorb the end of one segment
+  // and the start of the next. Require continuous hiragana on both sides:
+  // even an ambiguous counter can be a genuine quantity after a noun.
+  const bool split = !starts_word && boundaries == 1 && from.size() == 2 &&
+                     from.front() >= U'0' && from.front() <= U'9' &&
+                     Util::GetScriptType(from.back()) == Util::KANJI &&
+                     kNumberChars.find(from.back()) == kNumberChars.npos &&
+                     left > 0 && hiragana(original[left - 1]) &&
+                     std::all_of(to.begin(), to.end(), hiragana);
+  if (!split) return false;
+  // The same boundary also occurs in genuine counts and dates. Use the
+  // counter rules from digit prediction, including ambiguous readings.
+  const auto reading = Util::Utf32ToUtf8(to);
+  for (const auto& part : prediction::NumberDecoder::Decode(reading)) {
+    if (part.is_counter_suffix && part.consumed_key_byte_len == reading.size())
+      return false;
+  }
+  return true;
+}
+
 // A kanji numeral at the start of an ordinary dictionary compound
 // can be part of its spelling. Never reinterpret a run of numerals,
 // a digit, or an isolated counter as such a compound.
@@ -603,7 +651,7 @@ ZenzVerifyFixer::InitialAlternatives(const ZenzVerifyFixer::Groups& groups,
       (suffix.empty() || Util::GetScriptType(suffix.front()) != Util::KANJI) &&
       Util::GetScriptType(current[a]) == Util::KANJI &&
       Util::GetScriptType(original[left]) == Util::KANJI;
-  if (lexical ||
+  if (lexical || RestoreKana(groups, original, left, right, before, after) ||
       ((!compound || repetition || ending) && SafeEdit(before, after))) {
     result.push_back({.text = initial});
   }
