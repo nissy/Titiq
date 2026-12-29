@@ -1013,7 +1013,8 @@ class Session {
   std::optional<std::string> CheckZenzFix(
       absl::string_view fixed, absl::string_view prefix,
       const engine::ConversionPreferences& preferences,
-      std::vector<size_t>* reading_correction_offsets) const;
+      std::vector<size_t>* reading_correction_offsets,
+      const engine::ConversionForCheck* replay = nullptr) const;
   // Selection text and the lookup reading have distinct lifetimes.
   bool LoadReconversionReading(absl::string_view text, std::string original);
   bool PrepareSelectionReading();
@@ -1041,6 +1042,7 @@ class Session {
   bool RerankEnabledOnSpace() const;
   bool UseRerankBudgetOnSpace() const;
   bool CanRerankOnSpace() const;
+  bool SubmitNearbySpellings();
   bool SubmitRerank(const std::string& baseline);
   bool ValidateFocusCandidate(const std::string& baseline,
                               std::vector<size_t>* offsets);

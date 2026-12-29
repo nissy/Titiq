@@ -7405,6 +7405,29 @@ TEST_F(EngineConverterTest, CheckAndReplayPreserveAnUnchangedSegment) {
     ASSERT_TRUE(checked);
     EXPECT_EQ(checked->value, from_user ? "三日に橋を渡る" : "3日に橋を渡る");
   }
+  config_->set_use_rinna_reranking(true);
+  plan->require_exact_replay = true;
+  const auto exact = [&] {
+    return engine.ConvertForCheck(*composer_, Context(), prefs, &constraint,
+                                  &outcome);
+  };
+  EXPECT_FALSE(exact());
+  plan->restore_focus_source = true;
+  ASSERT_TRUE(exact());
+  EXPECT_EQ(exact()->value, constraint.prefix);
+  protect = true;
+  EXPECT_FALSE(exact());
+  protect = false;
+  auto& correction = plan->original[0].reading_correction;
+  const auto saved = correction;
+  correction = converter::Candidate::ReadingCorrection::kTyping;
+  plan->original[0].corrected_reading = "さんにちに";
+  EXPECT_FALSE(exact());
+  plan->original[0].corrected_reading.clear();
+  correction = saved;
+  plan->restore_focus_source = false;
+  plan->require_exact_replay = false;
+  config_->set_use_rinna_reranking(false);
   plan->original[0].proper_noun_spans.push_back(
       {0, 0, "みっか", "3日", {"みっか"}});
   auto protected_name = engine.ConvertForCheck(*composer_, Context(), prefs,

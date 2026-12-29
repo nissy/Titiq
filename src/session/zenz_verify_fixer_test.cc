@@ -863,6 +863,50 @@ TEST(ZenzVerifyFixerTest, DigitDraftRetriesOnlyCheckedPrefix) {
   EXPECT_EQ(fixer.NextStep().kind, Kind::kConvert);
 }
 
+TEST(ZenzVerifyFixerTest, DigitSeriesRequiresAgreementThroughLastCounter) {
+  for (const bool mismatch : {false, true}) {
+    ZenzVerifyFixer fixer("二", 1.0f);
+    fixer.OnVerified(std::vector<ZenzTokenInfo>{
+        Token("二", -6.0f, {{"2", -0.1f}, {"二", -6.0f}}), End()});
+    fixer.DraftDigits("にねんさんかげつ");
+    ASSERT_EQ(fixer.NextStep().text, "2年3ヶ月");
+    auto tokens = Agreeing(fixer.NextStep().text);
+    if (mismatch) tokens[2].top.front().bytes = "4";
+    fixer.OnVerified(tokens);
+    EXPECT_EQ(fixer.NextStep().kind, mismatch ? Kind::kVerify : Kind::kConvert);
+    EXPECT_EQ(fixer.NextStep().text, mismatch ? "2" : "2年3ヶ月");
+  }
+}
+
+TEST(ZenzVerifyFixerTest,
+     RerankNearbyRequiresTwoCloseAlternativesAndFreeContext) {
+  for (int mode : {0, 1, 2, 3}) {
+    ZenzProtectedRanges ranges{{0, 1}};
+    if (mode == 1) ranges.emplace_back(2, 4);
+    ZenzVerifyFixer fixer("彼は道を公開する", 1.0f, ranges);
+    fixer.SupplyFocus(
+        {}, 0,
+        {{"彼"}, {"は"}, {"道を"}, {"公開する", "航海する", "後悔する"}});
+    auto tokens = Agreeing(fixer.sentence());
+    tokens[4] =
+        Token("公", -6,
+              {{"航", -0.2f}, {"後", mode == 2 ? -2.0f : -0.5f}, {"公", -6}});
+    fixer.OnVerified(tokens);
+    auto plan = fixer.NearbySpellings();
+    if (mode == 1 || mode == 2) {
+      EXPECT_FALSE(plan);
+      continue;
+    }
+    ASSERT_TRUE(plan);
+    EXPECT_EQ(plan->segment, 3);
+    fixer.StartLocalComparison(std::move(*plan));
+    fixer.FinishRerank(mode == 3 ? 3 : 2);
+    EXPECT_EQ(fixer.HasReviewWinner(), mode != 3);
+    EXPECT_EQ(fixer.FocusWinner(), mode == 3 ? "" : "彼は道を後悔する");
+    EXPECT_EQ(fixer.sentence(), "彼は道を公開する");
+  }
+}
+
 TEST(ZenzVerifyFixerTest, ReadsAtMostTwelveMoreDigits) {
   ZenzVerifyFixer fixer("二", 1.0f);
   fixer.OnVerified(std::vector<ZenzTokenInfo>{

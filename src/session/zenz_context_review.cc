@@ -156,6 +156,63 @@ bool ZenzVerifyFixer::ProtectedReviewEdit(const Groups& groups, size_t index,
   return WordProtection(groups, index, word) == Protection::kAlways;
 }
 
+std::optional<ZenzVerifyFixer::LocalComparison>
+ZenzVerifyFixer::NearbySpellings() const {
+  if (phase_ != Phase::kConvert || !scores_ || fixes_ || choice_ ||
+      !kept_spellings_.empty() || focus_inputs_.size() != 1 || focus_started_)
+    return std::nullopt;
+  const auto& input = focus_inputs_.front();
+  const auto& groups = input.review_groups;
+  std::string text;
+  size_t segment = groups.size();
+  for (size_t i = 0; i < groups.size(); ++i) {
+    if (groups[i].empty() || groups[i][0].empty()) return std::nullopt;
+    if (text == head_) segment = i;
+    text += groups[i][0];
+  }
+  if (text != sentence_ || segment == 0 || segment == groups.size() ||
+      groups[segment].size() < 3)
+    return std::nullopt;
+  const auto& group = groups[segment];
+  const auto& left = groups[segment - 1][0];
+  const size_t first = Util::CharsLen(head_) - Util::CharsLen(left);
+  const size_t end = Util::CharsLen(head_) + Util::CharsLen(group[0]);
+  for (const auto& range : input.ranges) {
+    if (range.first < end && first < range.second) return std::nullopt;
+  }
+  LocalComparison result{segment, {}};
+  result.candidates.push_back({0, text, {}});
+  const auto base = japanese::FullWidthAsciiToHalfWidthAscii(text);
+  for (size_t j = 1; j <= 2; ++j) {
+    if (group[j].empty() || !Util::IsValidUtf8(group[j]) ||
+        WordProtection(groups, segment, group[j]) != Protection::kCompareScores)
+      return std::nullopt;
+    auto alt = text;
+    alt.replace(head_.size(), group[0].size(), group[j]);
+    const auto gain = TokenGain(input.tokens, base,
+                                japanese::FullWidthAsciiToHalfWidthAscii(alt));
+    if (!gain || *gain <= 0) return std::nullopt;
+    result.candidates.push_back({*gain, alt, {{segment, group[j]}}});
+  }
+  const auto& a = result.candidates[1];
+  const auto& b = result.candidates[2];
+  if (a.text == b.text ||
+      (!a.text.starts_with(pending_text_) &&
+       !b.text.starts_with(pending_text_)) ||
+      std::abs(a.priority - b.priority) > std::log(2.0f))
+    return std::nullopt;
+  return result;
+}
+
+void ZenzVerifyFixer::StartLocalComparison(LocalComparison comparison) {
+  rerank_choices_ = std::move(comparison.candidates);
+  first_strict_choice_ = 1;
+  rerank_source_ = 0;
+  rerank_pending_ = true;
+  focus_started_ = true;
+  Finish(Stop::kLocalComparison);
+}
+
 void ZenzVerifyFixer::StartContextReview(
     const std::vector<std::string>& readings,
     const std::vector<size_t>& fixed_segments) {

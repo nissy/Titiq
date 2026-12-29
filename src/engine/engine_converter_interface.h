@@ -103,6 +103,9 @@ struct CheckedSegmentPlan {
   bool require_exact_replay = false;
   // From before the first checked conversion, not when the plan was chosen.
   DictionarySnapshot dictionary;
+  // Ordinary focus may discard a temporary name on a different spelling.
+  // Require an exact replay of the selected non-name and its typed reading.
+  bool restore_focus_source = false;
 };
 
 struct ConversionPreferences {

@@ -76,6 +76,8 @@ class ZenzVerifyFixer {
     // A check could not be had: Mozc's sentence stays, even after a fix,
     // since the fixed sentence was not checked.
     kFailed,
+    kDirectComparison,
+    kLocalComparison,
   };
 
   struct Step {
@@ -107,6 +109,15 @@ class ZenzVerifyFixer {
                   bool enable_review = true);
 
   Step NextStep() const;
+  struct FocusSentence;
+  bool PreferCheckedAlternative();
+  struct LocalComparison {
+    size_t segment;
+    std::vector<FocusSentence> candidates;
+  };
+  std::optional<LocalComparison> NearbySpellings() const;
+  void StartLocalComparison(LocalComparison comparison);
+
   // An optional draft for digit verification. Only model-confirmed digits
   // may enter the conversion constraint.
   void DraftDigits(absl::string_view reading);

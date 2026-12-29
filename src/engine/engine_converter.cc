@@ -912,9 +912,16 @@ bool EngineConverter::PreserveCheckedSegments(const CheckedSegmentPlan& plan,
     // A selected name must already be the same dictionary path in this
     // segment. Never edit it or manufacture it by restoring a saved top.
     if (plan.require_exact_replay) {
-      if (!old.user_dictionary_spans.empty() ||
+      // An unselected temporary spelling can carry name metadata. Only
+      // ordinary focus restores a checked non-name in its place. The edit
+      // below must still be supplied by the converter without any name.
+      const bool restore = plan.restore_focus_source && require_typed_reading &&
+                           old.proper_noun_spans.empty() &&
+                           old.value != top.value;
+      if ((plan.restore_focus_source && !old.proper_noun_spans.empty()) ||
+          !old.user_dictionary_spans.empty() ||
           !top.user_dictionary_spans.empty() ||
-          top.proper_noun_spans != old.proper_noun_spans ||
+          (!restore && top.proper_noun_spans != old.proper_noun_spans) ||
           (!old.proper_noun_spans.empty() && top.value != old.value)) {
         return false;
       }

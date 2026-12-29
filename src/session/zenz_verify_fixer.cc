@@ -17,6 +17,7 @@
 #include "absl/strings/match.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
+#include "absl/strings/strip.h"
 #include "base/strings/japanese.h"
 #include "base/util.h"
 #include "prediction/number_decoder.h"
@@ -193,7 +194,9 @@ void ZenzVerifyFixer::DraftDigits(absl::string_view reading) {
   if (!NeedsDigitDraft()) return;
   draft_attempted_ = true;
   if (reading.empty()) return;
-  for (const auto& result : prediction::NumberDecoder::Decode(reading)) {
+  using prediction::NumberDecoder;
+  const auto results = NumberDecoder::Decode(reading);
+  for (const auto& result : results) {
     const auto& text = result.candidate;
     const size_t n = text.find_first_not_of("0123456789");
     const auto number = std::string_view(text).substr(0, n);
@@ -202,6 +205,31 @@ void ZenzVerifyFixer::DraftDigits(absl::string_view reading) {
         number.front() == pending_text_.back()) {
       digit_draft_ = number.substr(1);
     }
+  }
+  if (!protected_.empty() || !kept_spellings_.empty()) return;
+  std::string series;
+  for (int count = 0; count < 3 && !reading.empty(); ++count) {
+    std::optional<prediction::NumberDecoderResult> best;
+    for (size_t n = 2; n <= 12; ++n) {
+      const auto key = Util::Utf8SubString(reading, 0, n);
+      for (const auto& part : NumberDecoder::Decode(key)) {
+        if (part.is_counter_suffix &&
+            part.consumed_key_byte_len == key.size() &&
+            part.candidate.find_first_of("0123456789") == 0) {
+          best = part;
+          break;
+        }
+      }
+      if (key.size() == reading.size()) break;
+    }
+    if (!best) break;
+    series += best->candidate;
+    if (series.front() != pending_text_.back() ||
+        Util::CharsLen(series) > kMaxNumberDigits + 1)
+      break;
+    if (count > 0) digit_draft_ = series.substr(1);
+    reading.remove_prefix(best->consumed_key_byte_len);
+    if (reading.empty()) break;
   }
 }
 
@@ -692,6 +720,43 @@ void ZenzVerifyFixer::AddCloseAlternatives(const FocusInput& input) {
   }
 }
 
+// After correcting a number, a new prefix search can rewrite its spelling.
+// Try a single strong, already available kana alternative in place instead.
+bool ZenzVerifyFixer::PreferCheckedAlternative() {
+  if (phase_ != Phase::kConvert || fixes_ == 0 || choice_ != 0 ||
+      head_.find_first_of("0123456789") == std::string::npos ||
+      !kept_spellings_.empty() || focus_inputs_.empty())
+    return false;
+  const auto& input = focus_inputs_.back();
+  if (!input.ranges.empty() || input.review_groups.size() < 3 ||
+      !Spells(input.tokens, Fold(sentence_)))
+    return false;
+  const auto edits = FocusEdits(input.review_groups, input.ranges, input.tokens,
+                                sentence_, 3.0f);
+  if (edits.size() != 1) return false;
+  auto candidates = FocusSentences(input.review_groups, edits, sentence_);
+  if (candidates.size() != 1 ||
+      !candidates.front().text.starts_with(pending_text_))
+    return false;
+  const auto old = Util::Utf8ToUtf32(sentence_);
+  const auto next = Util::Utf8ToUtf32(candidates.front().text);
+  const size_t pos = Util::CharsLen(head_);
+  if (pos >= old.size() || old.size() != next.size() ||
+      Util::GetScriptType(old[pos]) != Util::KANJI ||
+      Util::GetScriptType(next[pos]) != Util::HIRAGANA ||
+      old.substr(pos + 1) != next.substr(pos + 1))
+    return false;
+  focus_queue_ = std::move(candidates);
+  focus_source_ = input.source;
+  focus_initial_ = ZenzVerifyTotal(input.tokens);
+  focus_best_ = focus_initial_ + 3.0f;
+  focus_runner_up_ = focus_initial_;
+  focus_started_ = true;
+  focus_inputs_.clear();
+  Finish(Stop::kDirectComparison);
+  return true;
+}
+
 void ZenzVerifyFixer::StartFocus(const std::string& baseline,
                                  bool retain_initial) {
   if (!done() || focus_started_ || stop_ == Stop::kFailed ||
@@ -842,6 +907,7 @@ void ZenzVerifyFixer::ApplyFocusScore(float score) {
   if (score > focus_best_) {
     if (!FocusWinner().empty()) focus_runner_up_ = focus_best_;
     focus_best_ = score;
+    if (stop_ == Stop::kDirectComparison) review_winner_ = true;
     focus_winner_ = std::move(focus_queue_[focus_index_]);
   } else {
     focus_runner_up_ = std::max(focus_runner_up_, score);
@@ -865,6 +931,21 @@ void ZenzVerifyFixer::OnVerified(
     }
     if (tokens && !tokens->empty()) {
       size_t row = tokens->size() - 1;
+      if (draft.find_first_not_of("0123456789") != std::string::npos) {
+        absl::string_view rest = draft;
+        while (!rest.empty() && row > 0) {
+          const auto& token = (*tokens)[--row];
+          if (!absl::ConsumeSuffix(&rest, token.bytes) || token.top.empty() ||
+              token.top.front().bytes != token.bytes)
+            return;
+        }
+        if (!rest.empty()) return;
+        choices_[choice_].first += draft;
+        phase_ = Phase::kConvert;
+        pending_text_.clear();
+        TryNextChoice();
+        return;
+      }
       if (!draft.empty()) {
         if (row < draft.size()) return;
         row -= draft.size();
