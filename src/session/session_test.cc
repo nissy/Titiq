@@ -22119,6 +22119,100 @@ TEST_F(SessionTest, RerankPreparationNeedsOrdinaryNonPrivateComposition) {
   }
 }
 
+TEST_F(SessionTest, RerankOverlapsOriginalReplayWithinSpaceDeadline) {
+  class Client final : public ZenzClient {
+   public:
+    bool IsAvailable() const override { return true; }
+    ZenzLiveResponse Convert(const ZenzLiveRequest& request) override {
+      ZenzLiveResponse response;
+      response.generation = request.generation;
+      response.key = request.key;
+      response.ok = request.verify;
+      response.debug = "verify rinna=1";
+      if (request.rerank) {
+        EXPECT_EQ(request.verify_target,
+                  std::string("C飴の町に跡が") + '\0' + "雨の町に跡が");
+        response.value.assign(1, 1);
+      } else if (request.verify_target == "雨の町にあとが") {
+        response.tokens = {VerifyToken("雨", -4, {{"飴", -0.1f}, {"雨", -4}}),
+                           VerifyToken("の町にあとが", 0, {}),
+                           VerifyToken("", 0, {})};
+      } else {
+        EXPECT_EQ(request.verify_target, "飴の町に跡が");
+        response.tokens = {VerifyToken("飴の町に跡が", 0, {}),
+                           VerifyToken("", 0, {})};
+      }
+      return response;
+    }
+  };
+  for (const int elapsed : {0, 60, 80}) {
+    SCOPED_TRACE(elapsed);
+    ScopedClockMock clock(absl::UnixEpoch());
+    MockEngine engine;
+    auto converter = CreateEngineConverterMock(&engine);
+    Session session(engine);
+    SessionTestPeer peer(session);
+    InitSessionToPrecomposition(&session);
+    auto config = session.context().GetConfig();
+    config.set_use_live_conversion(false);
+    config.set_use_zenz_live_correction(true);
+    config.set_use_rinna_reranking(true);
+    session.SetConfig(config);
+    Segments source;
+    const auto add = [&](const char* reading, const char* word,
+                         const char* alt) {
+      auto* part = source.add_segment();
+      part->set_key(reading);
+      for (const char* text : {word, alt}) {
+        if (!text) continue;
+        auto* c = part->add_candidate();
+        c->key = c->content_key = reading;
+        c->value = c->content_value = text;
+      }
+    };
+    add("あめの", "雨の", "飴の");
+    add("まちに", "町に", nullptr);
+    add("あとが", "あとが", "跡が");
+    commands::Command command;
+    InsertCharacterString("あめのまちにあとが", "amenomatiniatoga", &session,
+                          &command);
+    EXPECT_CALL(*converter, StartConversion(_, _))
+        .WillRepeatedly(DoAll(SetArgPointee<1>(source), Return(true)));
+    EXPECT_CALL(*converter, StartConversionWithSurfacePrefix(_, _, _, _))
+        .WillRepeatedly([&](const ConversionRequest&,
+                            const SurfacePrefixConstraint& constraint,
+                            Segments* out, SurfacePrefixOutcome* outcome) {
+          *out = source;
+          if (constraint.prefix.starts_with("飴"))
+            out->mutable_conversion_segment(0)->move_candidate(1, 0);
+          out->mutable_conversion_segment(2)->move_candidate(1, 0);
+          *outcome = SurfacePrefixOutcome::kApplied;
+          return true;
+        });
+    peer.zenz_live_corrector_() =
+        std::make_unique<ZenzLiveCorrector>(std::make_unique<Client>());
+    command.Clear();
+    ASSERT_TRUE(session.Convert(&command));
+    for (int i = 0; i < 3; ++i) {
+      ASSERT_TRUE(peer.zenz_checking());
+      ASSERT_TRUE(peer.zenz_live_corrector_()->WaitForResult(
+          peer.zenz_check().generation, absl::Now() + absl::Seconds(1)));
+      if (i == 1 && elapsed) clock->Advance(absl::Milliseconds(60));
+      if (i == 2) {
+        ASSERT_TRUE(peer.zenz_check().verify_fixer->reranking());
+        EXPECT_EQ(peer.zenz_check().prepared_replay.has_value(), elapsed != 0);
+        if (elapsed)
+          clock->Advance(absl::Milliseconds(elapsed == 80 ? 20 : 19));
+      }
+      command.Clear();
+      ASSERT_TRUE(peer.AdvancePendingZenzLiveCorrection(&command));
+    }
+    EXPECT_FALSE(peer.zenz_checking());
+    EXPECT_EQ(GetComposition(command),
+              elapsed == 80 ? "飴の町に跡が" : "雨の町に跡が");
+  }
+}
+
 TEST_F(SessionTest, RerankOnlySendsTheUnprotectedWindow) {
   class Client final : public ZenzClient {
    public:

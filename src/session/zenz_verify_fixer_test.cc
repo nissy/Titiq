@@ -1205,8 +1205,13 @@ TEST(ZenzVerifyFixerTest, RerankSeparatesEditsOnlyInTheSafeDirection) {
     }
     EXPECT_EQ(fixer.StartRerank(),
               (std::vector<std::string>{"飴の町に跡が", "雨の町に跡が"}));
+    ASSERT_NE(fixer.InitialReplayCandidate(), nullptr);
+    EXPECT_EQ(fixer.InitialReplayCandidate()->text, "雨の町に跡が");
+    const auto changes = fixer.InitialReplayCandidate()->changed;
     fixer.FinishRerank(1);
+    EXPECT_EQ(fixer.InitialReplayCandidate(), nullptr);
     EXPECT_EQ(fixer.FocusSource(), 0);
+    EXPECT_EQ(fixer.FocusChanges(), changes);
     ASSERT_EQ(fixer.FocusChanges().size(), 1);
     EXPECT_EQ(fixer.FocusChanges()[0].first, 2);
   }
@@ -1231,6 +1236,7 @@ TEST(ZenzVerifyFixerTest, RerankKeepsThePathOfEachMixedChoice) {
     EXPECT_EQ(fixer.StartRerank(),
               (std::vector<std::string>{"飴の町を", "雨の町を", "飴の街を"}));
     EXPECT_EQ(fixer.FirstStrictChoice(), 2);
+    EXPECT_EQ(fixer.InitialReplayCandidate(), nullptr);
     fixer.FinishRerank(winner);
     EXPECT_EQ(fixer.FocusSource(), winner - 1);
     EXPECT_EQ(fixer.FocusChanges().size(), winner - 1);

@@ -6446,17 +6446,28 @@ bool Session::SubmitNearbySpellings() {
   // Bound speculation to one conversion and keep all choices in the score.
   const auto backup = plan->candidates.back();
   if (!SubmitLocalComparison(std::move(*plan), reading, values)) return false;
+  PrepareInitialReplay(check.mozc_value, backup);
+  return true;
+}
+
+void Session::PrepareInitialReplay(
+    const std::string& baseline,
+    const ZenzVerifyFixer::FocusSentence& candidate) {
+  auto& check = *ZenzCheck();
+  if (check.prepared_replay || check.checked.empty() ||
+      check.checked.front().empty() || !check.dictionary.Current() ||
+      Clock::GetAbslTime() >= check.ReviewDeadline())
+    return;
   auto preferences = check.preferences;
   preferences.checked_plan =
       std::make_shared<engine::CheckedSegmentPlan>(engine::CheckedSegmentPlan{
-          source, backup.changed, true, check.dictionary});
-  auto path = CheckFocusPath(check.mozc_value, backup.text, preferences);
-  if (path) {
-    check.local_replay.emplace(PendingZenzLiveCorrection::LocalReplay{
-        std::move(preferences.checked_plan), std::move(*path)});
-    ZenzDebugOutput("[zenz] local replay prepared");
+          check.checked.front(), candidate.changed, true, check.dictionary});
+  auto path = CheckFocusPath(baseline, candidate.text, preferences);
+  if (path && path->value == candidate.text) {
+    check.prepared_replay.emplace(PendingZenzLiveCorrection::PreparedReplay{
+        baseline, std::move(preferences.checked_plan), std::move(*path)});
+    ZenzDebugOutput("[zenz] replay prepared");
   }
-  return true;
 }
 
 namespace {
@@ -6620,16 +6631,19 @@ bool Session::SubmitRerank(const std::string& baseline) {
     if (request.verify_target.size() > 1) request.verify_target += '\0';
     request.verify_target += text;
   }
-  // This is the final comparison. Reserve two polls for replay and
-  // still enforce the original deadline after validation. No further
-  // scoring round or model startup may extend the wait.
+  // Only overlap a dictionary replay with scoring when time is tight.
+  // All candidates still compete. A miss must pass normal validation
+  // within the same deadline, even if the worker answered in time.
   constexpr int64_t kReplayReserveMsec = 2 * kZenzCheckPollMsec;
-  const auto remaining =
-      absl::ToInt64Milliseconds(
-          std::min(check.ReviewDeadline(), CurrentZenzCheckDeadline()) -
-          Clock::GetAbslTime()) -
-      kReplayReserveMsec;
-  if (remaining < 10 ||
+  constexpr int64_t kMinScoreMsec = 10;
+  const auto budget = absl::ToInt64Milliseconds(
+      std::min(check.ReviewDeadline(), CurrentZenzCheckDeadline()) -
+      Clock::GetAbslTime());
+  const auto* backup = budget < 2 * (kMinScoreMsec + kReplayReserveMsec)
+                           ? fixer.InitialReplayCandidate()
+                           : nullptr;
+  const auto remaining = budget - (backup ? 2 : kReplayReserveMsec);
+  if (remaining < kMinScoreMsec ||
       request.verify_target.size() > zenz::kZenzWireMaxVerifyTargetBytes) {
     fixer.AbortFocus();
     return false;
@@ -6637,6 +6651,7 @@ bool Session::SubmitRerank(const std::string& baseline) {
   request.timeout_msec = remaining;
   ZenzDebugOutput("[zenz] rerank submit");
   EnsureZenzLiveCorrector()->Submit(std::move(request));
+  if (backup) PrepareInitialReplay(baseline, *backup);
   return true;
 }
 
@@ -6663,15 +6678,14 @@ bool Session::ValidateFocusCandidate(const std::string& baseline,
   auto& fixer = *check.verify_fixer;
   auto preferences = check.preferences;
   std::optional<engine::ConversionForCheck> converted;
-  if (check.local_replay && fixer.HasReviewWinner() &&
-      fixer.stop() == ZenzVerifyFixer::Stop::kLocalComparison &&
-      fixer.FocusSource() == 0 && baseline == check.mozc_value &&
-      check.local_replay->conversion.value == fixer.FocusWinner() &&
-      check.local_replay->plan->changed == fixer.FocusChanges() &&
-      check.local_replay->plan->dictionary.Current()) {
-    preferences.checked_plan = std::move(check.local_replay->plan);
-    converted = std::move(check.local_replay->conversion);
-    ZenzDebugOutput("[zenz] local replay reused");
+  if (check.prepared_replay && fixer.HasReviewWinner() &&
+      fixer.FocusSource() == 0 && baseline == check.prepared_replay->baseline &&
+      check.prepared_replay->conversion.value == fixer.FocusWinner() &&
+      check.prepared_replay->plan->changed == fixer.FocusChanges() &&
+      check.prepared_replay->plan->dictionary.Current()) {
+    preferences.checked_plan = std::move(check.prepared_replay->plan);
+    converted = std::move(check.prepared_replay->conversion);
+    ZenzDebugOutput("[zenz] replay reused");
   } else if (fixer.FocusSource() < check.checked.size()) {
     auto& source = check.checked[fixer.FocusSource()];
     // Ordinary focus never replayed a sentence containing a selected

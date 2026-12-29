@@ -167,6 +167,15 @@ class ZenzVerifyFixer {
       const std::string& answer);
   // First index requiring both models, or the batch size if none.
   size_t FirstStrictChoice() const { return first_strict_choice_; }
+  // Only a changed spelling from the original path can be replayed
+  // speculatively. Mixed batches can refer to a different segmentation.
+  const FocusSentence* InitialReplayCandidate() const {
+    if (!reranking() || rerank_choices_.size() < 2 ||
+        first_strict_choice_ != rerank_choices_.size() ||
+        rerank_choices_.back().changed.empty())
+      return nullptr;
+    return &rerank_choices_.back();
+  }
   bool reranking() const { return rerank_pending_; }
   void FinishRerank(size_t index);
   // Only worker responses count towards the cost of another request.
