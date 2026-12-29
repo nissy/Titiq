@@ -89,6 +89,7 @@ void SetTitiqProductDefaultsForTesting(Config* config) {
   config->set_use_direct_commit(false);
   config->set_direct_commit_key(kExpectedTitiqDirectCommitKey);
   config->set_use_zenz_live_correction(true);
+  config->set_use_rinna_reranking(true);
   config->set_use_realtime_conversion(false);
   // English preset values are product defaults resolved by normalization.
   // Use the same source of truth when checking SetConfig() round-tripping.
@@ -112,6 +113,7 @@ void ExpectTitiqProductDefaults(const Config& config) {
   EXPECT_EQ(config.direct_commit_key(), kExpectedTitiqDirectCommitKey);
 
   EXPECT_TRUE(config.use_zenz_live_correction());
+  EXPECT_TRUE(config.use_rinna_reranking());
   EXPECT_EQ(config.zenz_live_correction_min_key_length(), 2);
   EXPECT_EQ(config.zenz_live_correction_left_context_length(), 24);
 
@@ -1204,6 +1206,7 @@ TEST_F(ConfigHandlerTest, ZenzOffOfEarlierSettingsIsNotRead) {
   const Config output = ConfigHandler::GetCopiedConfig();
   EXPECT_FALSE(output.use_live_conversion());
   EXPECT_TRUE(output.use_zenz_live_correction());
+  EXPECT_TRUE(output.use_rinna_reranking());
 }
 
 TEST_F(ConfigHandlerTest, PunctuationConversionNormalizesLegacyConfigOnReload) {
@@ -1270,6 +1273,7 @@ TEST_F(ConfigHandlerTest, TitiqProductDefaultsPreserveExplicitSettings) {
   input.set_use_direct_commit(false);
   input.set_direct_commit_key(0);
   input.set_use_zenz_live_correction(false);
+  input.set_use_rinna_reranking(false);
   input.set_use_realtime_conversion(true);
 
   ConfigHandler::SetConfig(input);
@@ -1281,6 +1285,7 @@ TEST_F(ConfigHandlerTest, TitiqProductDefaultsPreserveExplicitSettings) {
   EXPECT_FALSE(output.use_direct_commit());
   EXPECT_EQ(output.direct_commit_key(), 0);
   EXPECT_FALSE(output.use_zenz_live_correction());
+  EXPECT_FALSE(output.use_rinna_reranking());
   EXPECT_TRUE(output.use_realtime_conversion());
 }
 

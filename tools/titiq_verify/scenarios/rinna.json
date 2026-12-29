@@ -1,8 +1,8 @@
 [
   {
-    "name": "ordinary_space_default",
+    "name": "ordinary_space_explicit_off",
     "requires": ["zenz"],
-    "config": {"live_conversion": false, "zenz": true, "suggest": true},
+    "config": {"live_conversion": false, "zenz": true, "rinna": false, "suggest": true},
     "steps": [
       {"type": "haitisi,sorewokakusannbannnitepaneruzyounikakusannsitetyokusetusyousya"},
       {"key": "Space"}, {"wait_zenz": 15},
@@ -14,7 +14,7 @@
   {
     "name": "first_optional_check_keeps_text",
     "requires": ["zenz"],
-    "config": {"live_conversion": false, "zenz": true, "rinna": true, "suggest": true},
+    "config": {"live_conversion": false, "zenz": true, "suggest": true},
     "steps": [
       {"type": "kawaisounaomoiwosaseta"},
       {"key": "Space"}, {"wait_zenz": 15},
@@ -26,7 +26,7 @@
   {
     "name": "same_reading_dictionary_path",
     "requires": ["zenz"],
-    "config": {"live_conversion": false, "zenz": true, "rinna": true, "suggest": true},
+    "config": {"live_conversion": false, "zenz": true, "suggest": true},
     "steps": [
       {"type": "haitisi,sorewokakusannbannnitepaneruzyounikakusannsitetyokusetusyousya"},
       {"key": "Space"}, {"wait_zenz": 15},
@@ -38,7 +38,7 @@
   {
     "name": "turn_down_reranked_conversion",
     "requires": ["zenz"],
-    "config": {"live_conversion": false, "zenz": true, "rinna": true, "initial_candidate_window": false, "suggest": true},
+    "config": {"live_conversion": false, "zenz": true, "initial_candidate_window": false, "suggest": true},
     "steps": [
       {"type": "haitisi,sorewokakusannbannnitepaneruzyounikakusannsitetyokusetusyousya"},
       {"key": "Space"}, {"wait_zenz": 15},
@@ -52,7 +52,7 @@
   {
     "name": "number_kept",
     "requires": ["zenz"],
-    "config": {"live_conversion": false, "zenz": true, "rinna": true, "suggest": true},
+    "config": {"live_conversion": false, "zenz": true, "suggest": true},
     "steps": [
       {"type": "dainizisekaitaisenngozyuunenn"},
       {"key": "Space"}, {"wait_zenz": 15},

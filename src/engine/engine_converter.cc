@@ -882,6 +882,11 @@ std::optional<size_t> FindOriginalCandidate(
   return segment.candidates_size();
 }
 
+bool RerankOrdinaryConversion(const Config& config) {
+  return config.use_rinna_reranking() && config.use_zenz_live_correction() &&
+         !config.use_live_conversion();
+}
+
 }  // namespace
 
 // Check the entire plan before moving anything. Only an unchanged position
@@ -896,7 +901,7 @@ bool EngineConverter::PreserveCheckedSegments(const CheckedSegmentPlan& plan,
     return false;
   }
   const bool require_typed_reading =
-      plan.require_exact_replay && config_->use_rinna_reranking();
+      plan.require_exact_replay && RerankOrdinaryConversion(*config_);
   std::vector<std::pair<size_t, size_t>> restore;
   size_t changed = 0;
   for (size_t i = 0; i < n; ++i) {
@@ -1163,7 +1168,7 @@ std::optional<ConversionForCheck> EngineConverter::ExtractForCheck(
   // Capture only an eligible source. A replay itself will not be rescored.
   // A short conversion can retain its original spelling without replaying
   // any edit. Ordinary focus and edited plans still require three segments.
-  const bool rerank = conversion_request.config().use_rinna_reranking();
+  const bool rerank = RerankOrdinaryConversion(conversion_request.config());
   if (!preferences.checked_plan &&
       (!result.focus_groups.empty() ||
        (rerank && segments.conversion_segments_size() == 2)) &&

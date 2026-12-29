@@ -417,7 +417,7 @@ message Config {
   // 1003, which the settings could turn off: such a value is no longer read.
   optional bool use_zenz_live_correction = 1095 [default = false];
 
-  // Experimental second opinion on ordinary Space conversions. Requires
+  // Defaulted on by Titiq for ordinary Space conversions. Requires
   // the optional local model and an enabled Zenz check.
   optional bool use_rinna_reranking = 1098 [default = false];
   reserved 1003;

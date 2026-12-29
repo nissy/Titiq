@@ -7154,6 +7154,8 @@ TEST_F(EngineConverterTest, DoNotReplayProtectedSentences) {
 
 TEST_F(EngineConverterTest, RerankRetainsShortPathWithoutReadingCorrections) {
   config_->set_use_rinna_reranking(true);
+  config_->set_use_live_conversion(false);
+  config_->set_use_zenz_live_correction(true);
   auto mock = std::make_shared<MockConverter>();
   EngineConverter engine(mock, request_, config_);
   composer_->InsertCharacterPreedit("あめです");
@@ -7179,6 +7181,13 @@ TEST_F(EngineConverterTest, RerankRetainsShortPathWithoutReadingCorrections) {
   ASSERT_EQ(checked->review_groups.size(), 2);
   EXPECT_THAT(checked->review_groups[0],
               ::testing::ElementsAre("雨", "", "飴"));
+  config_->set_use_live_conversion(true);
+  EXPECT_CALL(*mock, StartConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(source), Return(true)));
+  const auto live = engine.ConvertForCheck(
+      *composer_, Context(), engine.conversion_preferences(), nullptr, nullptr);
+  ASSERT_TRUE(live);
+  EXPECT_TRUE(live->review_groups.empty());
 }
 
 TEST_F(EngineConverterTest,
@@ -7303,6 +7312,8 @@ TEST_F(EngineConverterTest, LongReviewKeepsNamesAndRejectsUserChoices) {
   EXPECT_EQ(fixed->proper_nouns.front().value, "山田太郎");
   // The same key and spelling may now represent a corrected reading.
   config_->set_use_rinna_reranking(true);
+  config_->set_use_live_conversion(false);
+  config_->set_use_zenz_live_correction(true);
   auto* edited = replay.mutable_conversion_segment(2)->mutable_candidate(0);
   edited->reading_correction = converter::Candidate::ReadingCorrection::kTyping;
   edited->corrected_reading = "きがん";
@@ -7406,6 +7417,8 @@ TEST_F(EngineConverterTest, CheckAndReplayPreserveAnUnchangedSegment) {
     EXPECT_EQ(checked->value, from_user ? "三日に橋を渡る" : "3日に橋を渡る");
   }
   config_->set_use_rinna_reranking(true);
+  config_->set_use_live_conversion(false);
+  config_->set_use_zenz_live_correction(true);
   plan->require_exact_replay = true;
   const auto exact = [&] {
     return engine.ConvertForCheck(*composer_, Context(), prefs, &constraint,
