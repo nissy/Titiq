@@ -6495,7 +6495,8 @@ bool EligiblePath(const ScorePath& path, absl::string_view reading,
 
 // A word left alone after hiding its neighbor can reverse the full
 // sentence's decision simply because a different homophone is common.
-// Require an unchanged content-bearing segment at one edge of the gap.
+// Require unchanged context on each edge touching a name: context
+// across the edit cannot stand in for the hidden part of a compound.
 bool SharedContext(const converter::Candidate& a,
                    const converter::Candidate& b) {
   if (a.key != b.key || a.value != b.value) return false;
@@ -6528,7 +6529,8 @@ std::optional<ScoreWindow> ChangedWindow(const ScorePath& initial,
     if (original.compare(start, offset - start, next) != 0) {
       if (window || i - first < 2 || i - first > 3 || j - other < 2 ||
           j - other > 3 ||
-          (!SharedContext(initial[first], current[other]) &&
+          (first > 0 && !SharedContext(initial[first], current[other])) ||
+          (i < initial.size() &&
            !SharedContext(initial[i - 1], current[j - 1])))
         return std::nullopt;
       window = ScoreWindow{reading, original.substr(0, start),

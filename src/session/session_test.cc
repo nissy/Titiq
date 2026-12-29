@@ -22129,17 +22129,20 @@ TEST_F(SessionTest, RerankOnlySendsTheUnprotectedWindow) {
       response.key = request.key;
       response.ok = request.verify;
       if (request.rerank) {
-        EXPECT_EQ(request.key, "あめのひ");
-        EXPECT_EQ(request.prompt,
-                  ZenzPromptBuilder().Build("あめのひ", ZenzPromptOptions{}));
+        EXPECT_EQ(request.key, "きょうもあめのひ");
+        EXPECT_EQ(request.prompt, ZenzPromptBuilder().Build(
+                                      "きょうもあめのひ", ZenzPromptOptions{}));
         EXPECT_EQ(request.verify_target,
-                  std::string("C飴の日") + '\0' + "雨の日");
+                  std::string("C今日も飴の日") + '\0' + "今日も雨の日");
         response.value.assign(1, 1);
       } else {
         response.debug = "verify rinna=1";
-        const bool first = request.verify_target == "山田太郎は雨の日";
+        const bool first =
+            request.verify_target.find("雨") != std::string::npos;
+        const bool context =
+            request.verify_target.find("今日も") != std::string::npos;
         response.tokens = {
-            VerifyToken("山田太郎は", 0, {}),
+            VerifyToken(context ? "山田太郎は今日も" : "山田太郎は", 0, {}),
             first ? VerifyToken("雨", -9, {{"飴", -0.1f}, {"雨", -9}})
                   : VerifyToken("飴", -1, {}),
             VerifyToken("の日", 0, {}), VerifyToken("", 0, {})};
@@ -22147,7 +22150,7 @@ TEST_F(SessionTest, RerankOnlySendsTheUnprotectedWindow) {
       return response;
     }
   };
-  for (int mode : {0, 1, 2, 3, 4, 5}) {
+  for (int mode : {0, 1, 2, 3, 4, 5, 6}) {
     SCOPED_TRACE(mode);
     ScopedClockMock clock(absl::UnixEpoch());
     MockEngine engine;
@@ -22175,6 +22178,10 @@ TEST_F(SessionTest, RerankOnlySendsTheUnprotectedWindow) {
     add("やまだたろうは", "山田太郎は")
         ->proper_noun_spans.push_back(
             {0, 0, "やまだたろう", "山田太郎", {"やまだ", "たろう"}, true});
+    // A shared word on the far side cannot disambiguate an edit
+    // immediately next to a hidden name (mode 6).
+    const bool context = mode < 4;
+    if (context) add("きょうも", "今日も");
     if (mode == 4) {
       // With only two segments the checked 8-point lead rules out
       // restoration, even though the name can be excluded.
@@ -22196,7 +22203,8 @@ TEST_F(SessionTest, RerankOnlySendsTheUnprotectedWindow) {
                             const SurfacePrefixConstraint&, Segments* out,
                             SurfacePrefixOutcome* outcome) {
           *out = source;
-          auto* word = out->mutable_conversion_segment(1)->mutable_candidate(0);
+          auto* word = out->mutable_conversion_segment(context ? 2 : 1)
+                           ->mutable_candidate(0);
           word->value = word->content_value = mode == 4 ? "飴の日" : "飴の";
           if (mode == 2)
             word->proper_noun_spans.push_back({0, 0, "あめ", "飴", {"あめ"}});
@@ -22224,8 +22232,8 @@ TEST_F(SessionTest, RerankOnlySendsTheUnprotectedWindow) {
     }
     EXPECT_FALSE(peer.zenz_checking());
     if (mode < 2)
-      EXPECT_EQ(GetComposition(command),
-                mode == 0 ? "山田太郎は雨の日" : "山田太郎は飴の日");
+      EXPECT_EQ(GetComposition(command), mode == 0 ? "山田太郎は今日も雨の日"
+                                                   : "山田太郎は今日も飴の日");
   }
 }
 
