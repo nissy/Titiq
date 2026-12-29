@@ -435,17 +435,6 @@ std::vector<ZenzVerifyFixer::FocusSentence> FocusSentences(
   return result;
 }
 
-constexpr std::u32string_view kNumberChars =
-    U"0123456789〇一二三四五六七八九十百千万億兆";
-
-std::u32string NumberCharacters(std::u32string_view value) {
-  std::u32string digits;
-  for (char32_t c : value) {
-    if (kNumberChars.find(c) != kNumberChars.npos) digits += c;
-  }
-  return digits;
-}
-
 // Inspect only the changed span. Digits outside it (dates, units etc.)
 // must not prevent an unrelated correction. Never replace a numeric span,
 // introduce digits, change ASCII identifiers, or change only kana spelling.
@@ -458,8 +447,8 @@ bool SafeEdit(std::u32string_view from, std::u32string_view to) {
            Util::GetScriptType(c) == Util::KATAKANA || c == U'ー';
   };
   return !from.empty() && !to.empty() &&
-         from.find_first_not_of(kNumberChars) != from.npos &&
-         to.find_first_of(kNumberChars) == to.npos &&
+         from.find_first_not_of(kReviewNumberChars) != from.npos &&
+         to.find_first_of(kReviewNumberChars) == to.npos &&
          std::all_of(from.begin(), from.end(),
                      [&](char32_t c) {
                        return japanese(c) || (c >= U'0' && c <= U'9');
@@ -518,12 +507,13 @@ bool RestoreKana(const ZenzVerifyFixer::Groups& groups,
   // A generated digit and counter can absorb the end of one segment
   // and the start of the next. Require continuous hiragana on both sides:
   // even an ambiguous counter can be a genuine quantity after a noun.
-  const bool split = !starts_word && boundaries == 1 && from.size() == 2 &&
-                     from.front() >= U'0' && from.front() <= U'9' &&
-                     Util::GetScriptType(from.back()) == Util::KANJI &&
-                     kNumberChars.find(from.back()) == kNumberChars.npos &&
-                     left > 0 && hiragana(original[left - 1]) &&
-                     std::all_of(to.begin(), to.end(), hiragana);
+  const bool split =
+      !starts_word && boundaries == 1 && from.size() == 2 &&
+      from.front() >= U'0' && from.front() <= U'9' &&
+      Util::GetScriptType(from.back()) == Util::KANJI &&
+      kReviewNumberChars.find(from.back()) == kReviewNumberChars.npos &&
+      left > 0 && hiragana(original[left - 1]) &&
+      std::all_of(to.begin(), to.end(), hiragana);
   if (!split) return false;
   // The same boundary also occurs in genuine counts and dates. Use the
   // counter rules from digit prediction, including ambiguous readings.
@@ -540,21 +530,32 @@ bool RestoreKana(const ZenzVerifyFixer::Groups& groups,
 // a digit, or an isolated counter as such a compound.
 bool LexicalNumeral(std::u32string_view prefix, std::u32string_view before,
                     std::u32string_view after, std::u32string_view suffix) {
+  // Expanding protection must not also admit new lexical substitutions.
+  constexpr std::u32string_view lexical_digits =
+      U"〇一二三四五六七八九十百千万億兆";
   const auto ordinary = [](char32_t c) {
     return Util::GetScriptType(c) == Util::KANJI &&
-           kNumberChars.find(c) == kNumberChars.npos;
+           kReviewNumberChars.find(c) == kReviewNumberChars.npos;
   };
   return (prefix.empty() ||
-          kNumberChars.find(prefix.back()) == kNumberChars.npos) &&
+          kReviewNumberChars.find(prefix.back()) == kReviewNumberChars.npos) &&
          !before.empty() &&
          std::all_of(before.begin(), before.end(), ordinary) &&
          !after.empty() && Util::GetScriptType(after.front()) == Util::KANJI &&
-         kNumberChars.find(after.front()) != kNumberChars.npos &&
+         lexical_digits.find(after.front()) != lexical_digits.npos &&
          (after.size() == 1
               ? !suffix.empty() && ordinary(suffix.front())
               : std::all_of(after.begin() + 1, after.end(), ordinary));
 }
 }  // namespace
+
+std::u32string ZenzVerifyFixer::NumberCharacters(std::u32string_view value) {
+  std::u32string digits;
+  for (char32_t c : value) {
+    if (kReviewNumberChars.find(c) != kReviewNumberChars.npos) digits += c;
+  }
+  return digits;
+}
 
 // Two independent revisions can enclose unchanged segments. Preserve
 // one revision while restoring the other, only when both spellings are
@@ -585,8 +586,8 @@ std::vector<ZenzVerifyFixer::FocusSentence> ZenzVerifyFixer::SeparateRevisions(
     const auto before = std::u32string_view(a).substr(l, r - l);
     const auto after =
         std::u32string_view(b).substr(l, b.size() - l - (a.size() - r));
-    if (before.find_first_of(kNumberChars) != before.npos ||
-        after.find_first_of(kNumberChars) != after.npos ||
+    if (before.find_first_of(kReviewNumberChars) != before.npos ||
+        after.find_first_of(kReviewNumberChars) != after.npos ||
         (!SafeEdit(after, before) && !SafeEdit(before, after)))
       return {};
     if (SafeEdit(after, before)) restore.push_back(i);
@@ -750,7 +751,7 @@ void ZenzVerifyFixer::AddCloseAlternatives(const FocusInput& input) {
               Util::Utf8ToUtf32(Fold(std::string_view(text).substr(0, offset))),
               before, after, std::u32string_view(from).substr(right));
       if ((!SafeEdit(before, after) && !lexical) ||
-          before.find_first_of(kNumberChars) != before.npos ||
+          before.find_first_of(kReviewNumberChars) != before.npos ||
           ProtectedReviewEdit(groups, i, group[j]))
         continue;
       choices.push_back({.priority = *gain - 0.15f * j,
@@ -783,10 +784,11 @@ bool ReplacesKanji(const std::string& from, const std::string& to) {
   const auto word = Util::Utf8ToUtf32(to);
   if (old.size() != word.size() || old == word) return false;
   for (size_t i = 0; i < old.size(); ++i) {
-    if (old[i] != word[i] && (kNumberChars.find(old[i]) != kNumberChars.npos ||
-                              kNumberChars.find(word[i]) != kNumberChars.npos ||
-                              Util::GetScriptType(old[i]) != Util::KANJI ||
-                              Util::GetScriptType(word[i]) != Util::KANJI))
+    if (old[i] != word[i] &&
+        (kReviewNumberChars.find(old[i]) != kReviewNumberChars.npos ||
+         kReviewNumberChars.find(word[i]) != kReviewNumberChars.npos ||
+         Util::GetScriptType(old[i]) != Util::KANJI ||
+         Util::GetScriptType(word[i]) != Util::KANJI))
       return false;
   }
   return true;
@@ -920,7 +922,7 @@ bool CounterBoundary(const std::string& left, const std::string& right) {
   const auto attached = [](char32_t c) {
     return Util::GetScriptType(c) == Util::KANJI ||
            Util::GetScriptType(c) == Util::ALPHABET ||
-           kNumberChars.find(c) != kNumberChars.npos;
+           kReviewNumberChars.find(c) != kReviewNumberChars.npos;
   };
   return !attached(a.back()) || !attached(b.front());
 }

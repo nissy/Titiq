@@ -9,6 +9,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -17,6 +18,11 @@
 #include "zenz/zenz_token_info.h"
 
 namespace mozc::session {
+
+// NumberUtil's ordinary and formal numerals, including both spellings of
+// zero. ASCII digits are compared after folding full-width characters.
+inline constexpr std::u32string_view kReviewNumberChars =
+    U"0123456789〇零一二三四五六七八九十百千万億兆京壱弐参拾阡萬";
 
 // Where Zenz, checking a sentence, first prefers by `threshold` or more a
 // token that leaves it.
@@ -299,6 +305,7 @@ class ZenzVerifyFixer {
   void ConsiderCounter(const FocusInput& input,
                        const std::vector<std::string>& readings);
   void AddCloseAlternatives(const FocusInput& input);
+  static std::u32string NumberCharacters(std::u32string_view value);
   static bool ProtectedReviewEdit(const Groups& groups, size_t index,
                                   const std::string& word);
   void ApplyFocusScore(float score);

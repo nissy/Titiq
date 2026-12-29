@@ -62,8 +62,8 @@ Protection WordProtection(const ZenzVerifyFixer::Groups& groups, size_t segment,
   while (left > 0 && Kanji(old_word[left - 1])) --left;
   while (end < old_word.size() && Kanji(old_word[end])) ++end;
   Text run = Text(old_word).substr(left, end - left);
-  constexpr Text numbers = U"〇一二三四五六七八九十百千万億兆";
-  if (a.size() != b.size() || run.find_first_not_of(numbers) == Text::npos) {
+  if (a.size() != b.size() ||
+      run.find_first_not_of(kReviewNumberChars) == Text::npos) {
     return Protection::kAlways;
   }
   // A converter boundary can fall inside a compound (e.g. 五|壇法).
@@ -183,8 +183,14 @@ ZenzVerifyFixer::NearbySpellings() const {
   LocalComparison result{segment, {}};
   result.candidates.push_back({0, text, {}});
   const auto base = japanese::FullWidthAsciiToHalfWidthAscii(text);
+  // A counter can share a kanji run with its number. Preserve the
+  // dictionary digits in both alternatives before scoring the window.
+  const auto digits = NumberCharacters(Util::Utf8ToUtf32(
+      japanese::FullWidthAsciiToHalfWidthAscii(group.front())));
   for (size_t j = 1; j <= 2; ++j) {
     if (group[j].empty() || !Util::IsValidUtf8(group[j]) ||
+        NumberCharacters(Util::Utf8ToUtf32(
+            japanese::FullWidthAsciiToHalfWidthAscii(group[j]))) != digits ||
         WordProtection(groups, segment, group[j]) != Protection::kCompareScores)
       return std::nullopt;
     auto alt = text;

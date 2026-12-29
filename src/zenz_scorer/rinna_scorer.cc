@@ -185,6 +185,9 @@ bool RinnaScorer::Load(const std::string& path) {
   if (path.empty() || path.find('\0') != std::string::npos) return false;
   auto state = std::make_unique<State>();
   auto model_params = llama_model_default_params();
+  // Zero offloaded layers alone still lets llama.cpp initialize Metal.
+  static ggml_backend_dev_t no_devices[] = {nullptr};
+  model_params.devices = no_devices;
   model_params.n_gpu_layers = 0;
   state->model = llama_model_load_from_file(path.c_str(), model_params);
   if (!state->model || !Compatible(state->model)) return false;
@@ -195,6 +198,7 @@ bool RinnaScorer::Load(const std::string& path) {
   params.kv_unified = true;
   params.n_threads = params.n_threads_batch = 6;
   params.no_perf = true;
+  params.op_offload = false;
   state->context = llama_init_from_model(state->model, params);
   if (!state->context) return false;
   state->batch = llama_batch_init(kCapacity, 0, kMaxCandidates);

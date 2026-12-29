@@ -1072,6 +1072,32 @@ TEST(ZenzVerifyFixerTest,
   }
 }
 
+TEST(ZenzVerifyFixerTest, RerankNearbyPreservesNumbersInCompounds) {
+  struct Alternatives {
+    std::string original;
+    std::string second;
+    std::string third;
+  };
+  for (const auto& [original, second, third] :
+       std::vector<Alternatives>{{"三回", "散会", "山海"},
+                                 {"散会", "三回", "山海"},
+                                 {"零時", "例示", "励磁"},
+                                 {"例示", "励磁", "零時"}}) {
+    SCOPED_TRACE(original);
+    ZenzVerifyFixer fixer("彼は道を" + original, 1.0f, {{0, 1}});
+    fixer.SupplyFocus({}, 0,
+                      {{"彼"}, {"は"}, {"道を"}, {original, second, third}});
+    auto tokens = Agreeing(fixer.sentence());
+    const std::string first = original.substr(0, 3);
+    tokens[4] = Token(first, -6,
+                      {{second.substr(0, 3), -0.2f},
+                       {third.substr(0, 3), -0.5f},
+                       {first, -6}});
+    fixer.OnVerified(tokens);
+    EXPECT_FALSE(fixer.NearbySpellings());
+  }
+}
+
 TEST(ZenzVerifyFixerTest, ReadsAtMostTwelveMoreDigits) {
   ZenzVerifyFixer fixer("二", 1.0f);
   fixer.OnVerified(std::vector<ZenzTokenInfo>{
