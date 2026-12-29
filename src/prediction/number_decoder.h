@@ -170,27 +170,26 @@ class NumberDecoder {
   explicit NumberDecoder(
       const dictionary::PosMatcher& pos_matcher ABSL_ATTRIBUTE_LIFETIME_BOUND);
 
-  std::vector<NumberDecoderResult> Decode(absl::string_view key) const;
+  static std::vector<NumberDecoderResult> Decode(absl::string_view key);
 
   std::vector<Result> Decode(const ConversionRequest& request) const;
 
  private:
-  void DecodeAux(absl::string_view key, number_decoder_internal::State& state,
-                 std::vector<NumberDecoderResult>& results) const;
-  bool HandleUnitEntry(absl::string_view key,
-                       const number_decoder_internal::Entry& entry,
-                       number_decoder_internal::State& state,
-                       std::vector<NumberDecoderResult>& results) const;
-  bool HandleSmallDigitEntry(absl::string_view key,
-                             const number_decoder_internal::Entry& entry,
-                             number_decoder_internal::State& state,
-                             std::vector<NumberDecoderResult>& results) const;
-  bool HandleBigDigitEntry(absl::string_view key,
-                           const number_decoder_internal::Entry& entry,
-                           number_decoder_internal::State& state,
-                           std::vector<NumberDecoderResult>& results) const;
-
-  const Trie<number_decoder_internal::Entry>& entries_;
+  static void DecodeAux(absl::string_view key,
+                        number_decoder_internal::State& state,
+                        std::vector<NumberDecoderResult>& results);
+  static bool HandleUnitEntry(absl::string_view key,
+                              const number_decoder_internal::Entry& entry,
+                              number_decoder_internal::State& state,
+                              std::vector<NumberDecoderResult>& results);
+  static bool HandleSmallDigitEntry(absl::string_view key,
+                                    const number_decoder_internal::Entry& entry,
+                                    number_decoder_internal::State& state,
+                                    std::vector<NumberDecoderResult>& results);
+  static bool HandleBigDigitEntry(absl::string_view key,
+                                  const number_decoder_internal::Entry& entry,
+                                  number_decoder_internal::State& state,
+                                  std::vector<NumberDecoderResult>& results);
 
   const uint16_t kanji_number_id_;
   const uint16_t number_id_;

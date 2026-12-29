@@ -917,7 +917,7 @@ mozc_cc_library(
     hdrs = [
         "number_decoder.h",
     ],
-    visibility = ["//rewriter:__pkg__"],
+    visibility = ["//rewriter:__pkg__", "//session:__pkg__"],
     deps = [
         ":result",
         "//base:util",

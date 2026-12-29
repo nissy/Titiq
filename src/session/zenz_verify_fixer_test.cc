@@ -832,6 +832,37 @@ std::vector<ZenzTokenInfo> WritesNext(const std::string& next) {
   return {Token("2", -0.1f, {{"2", -0.1f}}), Token("", -0.1f, {{next, -0.1f}})};
 }
 
+TEST(ZenzVerifyFixerTest, DigitDraftStopsAtFirstMismatch) {
+  for (const std::string next : {"0", "7", "月"}) {
+    ZenzVerifyFixer fixer("二", 1.0f);
+    fixer.OnVerified(std::vector<ZenzTokenInfo>{
+        Token("二", -6.0f, {{"2", -0.1f}, {"二", -6.0f}}), End()});
+    fixer.DraftDigits("にせんごねん");
+    ASSERT_EQ(fixer.NextStep().text, "2005");
+    fixer.OnVerified(std::vector<ZenzTokenInfo>{
+        Token("2", -0.1f, {{"2", -0.1f}}), Token("0", -0.1f, {{"0", -0.1f}}),
+        Token("0", -0.1f, {{next, -0.1f}}), Token("5", -0.1f, {{"5", -0.1f}}),
+        Token("", -0.1f, {{"年", -0.1f}})});
+    EXPECT_EQ(fixer.NextStep().kind,
+              next == "7" ? Kind::kVerify : Kind::kConvert);
+    EXPECT_EQ(fixer.NextStep().text, next == "7"   ? "207"
+                                     : next == "0" ? "2005"
+                                                   : "20");
+  }
+}
+
+TEST(ZenzVerifyFixerTest, DigitDraftRetriesOnlyCheckedPrefix) {
+  ZenzVerifyFixer fixer("二", 1.0f);
+  fixer.OnVerified(std::vector<ZenzTokenInfo>{
+      Token("二", -6.0f, {{"2", -0.1f}, {"二", -6.0f}}), End()});
+  fixer.DraftDigits("にせんごねん");
+  fixer.OnVerified(std::vector<ZenzTokenInfo>{Token("2005", -0.1f, {}), End()});
+  EXPECT_FALSE(fixer.NeedsDigitDraft());
+  EXPECT_EQ(fixer.NextStep().text, "2");
+  fixer.OnVerified(WritesNext("年"));
+  EXPECT_EQ(fixer.NextStep().kind, Kind::kConvert);
+}
+
 TEST(ZenzVerifyFixerTest, ReadsAtMostTwelveMoreDigits) {
   ZenzVerifyFixer fixer("二", 1.0f);
   fixer.OnVerified(std::vector<ZenzTokenInfo>{

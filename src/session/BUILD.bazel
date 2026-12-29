@@ -88,6 +88,7 @@ mozc_cc_library(
         "//base:util",
         "//base/strings:japanese",
         "//converter:surface_prefix_constraint",
+        "//prediction:number_decoder",
         "//zenz:token_info",
         "//zenz:wire_protocol",
         "@com_google_absl//absl/algorithm:container",

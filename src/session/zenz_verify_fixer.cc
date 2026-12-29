@@ -19,6 +19,7 @@
 #include "absl/strings/string_view.h"
 #include "base/strings/japanese.h"
 #include "base/util.h"
+#include "prediction/number_decoder.h"
 #include "zenz/zenz_token_info.h"
 #include "zenz/zenz_wire_protocol.h"
 
@@ -188,6 +189,22 @@ ZenzVerifyFixer::ZenzVerifyFixer(std::string sentence, float threshold,
   }
 }
 
+void ZenzVerifyFixer::DraftDigits(absl::string_view reading) {
+  if (!NeedsDigitDraft()) return;
+  draft_attempted_ = true;
+  if (reading.empty()) return;
+  for (const auto& result : prediction::NumberDecoder::Decode(reading)) {
+    const auto& text = result.candidate;
+    const size_t n = text.find_first_not_of("0123456789");
+    const auto number = std::string_view(text).substr(0, n);
+    if (number.size() > digit_draft_.size() + 1 &&
+        number.size() <= kMaxNumberDigits + 1 &&
+        number.front() == pending_text_.back()) {
+      digit_draft_ = number.substr(1);
+    }
+  }
+}
+
 ZenzVerifyFixer::Step ZenzVerifyFixer::NextStep() const {
   switch (phase_) {
     case Phase::kVerifySentence:
@@ -195,7 +212,7 @@ ZenzVerifyFixer::Step ZenzVerifyFixer::NextStep() const {
       return {Step::Kind::kVerify,
               japanese::FullWidthAsciiToHalfWidthAscii(sentence_)};
     case Phase::kReadDigits:
-      return {Step::Kind::kVerify, pending_text_};
+      return {Step::Kind::kVerify, pending_text_ + digit_draft_};
     case Phase::kConvert:
       return {Step::Kind::kConvert, pending_text_};
     case Phase::kDone:
@@ -840,22 +857,34 @@ void ZenzVerifyFixer::Finish(Stop stop) {
 void ZenzVerifyFixer::OnVerified(
     std::optional<std::vector<zenz::ZenzTokenInfo>> tokens) {
   if (phase_ == Phase::kReadDigits) {
-    // The next digit Zenz writes after the number so far, from what it
-    // writes after the checked text.
-    std::string next;
-    if (tokens.has_value() && !tokens->empty()) {
-      for (const zenz::ZenzTokenAlternative& c : tokens->back().top) {
-        if (!c.bytes.empty()) {
-          next = c.bytes;
-          break;
+    // A causal score at each draft token predicts that token from
+    // the preceding prefix alone. Never read past a mismatch.
+    const std::string draft = std::exchange(digit_draft_, {});
+    if (!draft.empty() && tokens && !Spells(*tokens, pending_text_ + draft)) {
+      return;  // Retry the checked prefix without the draft.
+    }
+    if (tokens && !tokens->empty()) {
+      size_t row = tokens->size() - 1;
+      if (!draft.empty()) {
+        if (row < draft.size()) return;
+        row -= draft.size();
+        for (size_t i = 0; i < draft.size(); ++i) {
+          const auto& bytes = (*tokens)[row + i].bytes;
+          if (bytes.size() != 1 || bytes.front() != draft[i]) return;
         }
       }
-    }
-    if (IsAsciiDigitChar(next) &&
-        static_cast<int>(digits_.size()) < kMaxNumberDigits) {
-      digits_ += next;
-      pending_text_ += next;
-      return;  // Read on.
+      for (; row < tokens->size(); ++row) {
+        const auto& token = (*tokens)[row];
+        const auto best =
+            std::find_if(token.top.begin(), token.top.end(),
+                         [](const auto& c) { return !c.bytes.empty(); });
+        if (best == token.top.end() || !IsAsciiDigitChar(best->bytes) ||
+            digits_.size() >= kMaxNumberDigits)
+          break;
+        digits_ += best->bytes;
+        pending_text_ += best->bytes;
+        if (row + 1 == tokens->size() || token.bytes != best->bytes) return;
+      }
     }
     // The number ends: convert with all of it.
     choices_[choice_].first += digits_;
@@ -945,6 +974,7 @@ void ZenzVerifyFixer::TryNextChoice() {
         phase_ == Phase::kConvert && !reading_digits_done_.contains(choice_)) {
       // A number is one unit: take the whole of it as Zenz writes it.
       reading_digits_done_.insert(choice_);
+      draft_attempted_ = false;
       phase_ = Phase::kReadDigits;
       pending_text_ = absl::StrCat(
           japanese::FullWidthAsciiToHalfWidthAscii(head_), ch);

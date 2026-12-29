@@ -6148,6 +6148,27 @@ bool KeepsSelectedNames(const std::vector<converter::Candidate>& original,
   return true;
 }
 
+absl::string_view DigitReading(absl::string_view reading,
+                               const std::vector<engine::ZenzSegment>& parts,
+                               absl::string_view prefix) {
+  prefix.remove_suffix(1);  // First ASCII digit.
+  for (const auto& part : parts) {
+    if (prefix.empty()) return reading;
+    const auto value = japanese::FullWidthAsciiToHalfWidthAscii(part.value);
+    if (absl::ConsumePrefix(&prefix, value)) {
+      if (!absl::ConsumePrefix(&reading, part.key)) return {};
+      continue;
+    }
+    // A particle may be the first kana of the following number.
+    if (!absl::StartsWith(value, prefix)) return {};
+    const auto tail = absl::string_view(value).substr(prefix.size());
+    if (!absl::EndsWith(part.key, tail) || !absl::StartsWith(reading, part.key))
+      return {};
+    return reading.substr(part.key.size() - tail.size());
+  }
+  return {};
+}
+
 }  // namespace
 
 // Optional work uses the original deadline and pending generation. Never
@@ -6506,6 +6527,14 @@ bool Session::AdvanceZenzVerifyCorrection(commands::Command* command) {
     return FinishZenzCheckWithoutFix(command, "zenz_dictionary_changed");
   }
   while (!fixer.done()) {
+    if (fixer.NeedsDigitDraft() && UseRerankBudgetOnSpace() &&
+        !check.sentence_segments.empty()) {
+      const auto& [text, parts] = check.sentence_segments.back();
+      if (text == fixer.sentence()) {
+        fixer.DraftDigits(
+            DigitReading(check.key, parts, fixer.NextStep().text));
+      }
+    }
     const ZenzVerifyFixer::Step step = fixer.NextStep();
     if (step.kind == ZenzVerifyFixer::Step::Kind::kConvert) {
       if (fixer.has_kept_spelling()) {

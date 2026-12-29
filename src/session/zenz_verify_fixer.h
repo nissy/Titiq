@@ -107,6 +107,12 @@ class ZenzVerifyFixer {
                   bool enable_review = true);
 
   Step NextStep() const;
+  // An optional draft for digit verification. Only model-confirmed digits
+  // may enter the conversion constraint.
+  void DraftDigits(absl::string_view reading);
+  bool NeedsDigitDraft() const {
+    return phase_ == Phase::kReadDigits && digits_.empty() && !draft_attempted_;
+  }
   // Use the same per-proposal dictionary checks in Session and the evaluator.
   SurfacePrefixConstraint SuggestionConstraint(
       bool short_without_context) const;
@@ -314,6 +320,8 @@ class ZenzVerifyFixer {
   // A number in Arabic digits read so far; the text checked for its next
   // digit.
   std::string digits_;
+  std::string digit_draft_;
+  bool draft_attempted_ = false;
   std::string pending_text_;
   // The choices whose number has been read on.
   std::set<size_t> reading_digits_done_;

@@ -420,8 +420,7 @@ std::ostream& operator<<(std::ostream& os, const NumberDecoderResult& r) {
 }
 
 NumberDecoder::NumberDecoder(const dictionary::PosMatcher& pos_matcher)
-    : entries_(InitEntries()),
-      kanji_number_id_(pos_matcher.GetKanjiNumberId()),
+    : kanji_number_id_(pos_matcher.GetKanjiNumberId()),
       number_id_(pos_matcher.GetNumberId()),
       counter_suffix_word_id_(pos_matcher.GetCounterSuffixWordId()) {}
 
@@ -480,8 +479,7 @@ std::vector<prediction::Result> NumberDecoder::Decode(
   return results;
 }
 
-std::vector<NumberDecoderResult> NumberDecoder::Decode(
-    absl::string_view key) const {
+std::vector<NumberDecoderResult> NumberDecoder::Decode(absl::string_view key) {
   State state;
   state.key = key;
   std::vector<NumberDecoderResult> results;
@@ -495,13 +493,13 @@ std::vector<NumberDecoderResult> NumberDecoder::Decode(
 }
 
 void NumberDecoder::DecodeAux(absl::string_view key, State& state,
-                              std::vector<NumberDecoderResult>& results) const {
+                              std::vector<NumberDecoderResult>& results) {
   if (key.empty()) {
     return;
   }
   size_t key_byte_len;
   Entry e;
-  if (!entries_.LongestMatch(key, &e, &key_byte_len)) {
+  if (!InitEntries().LongestMatch(key, &e, &key_byte_len)) {
     return;
   }
   const absl::string_view matched_key = key.substr(0, key_byte_len);
@@ -570,9 +568,9 @@ void NumberDecoder::DecodeAux(absl::string_view key, State& state,
   DecodeAux(key.substr(key_byte_len), state, results);
 }
 
-bool NumberDecoder::HandleUnitEntry(
-    absl::string_view key, const Entry& entry, State& state,
-    std::vector<NumberDecoderResult>& results) const {
+bool NumberDecoder::HandleUnitEntry(absl::string_view key, const Entry& entry,
+                                    State& state,
+                                    std::vector<NumberDecoderResult>& results) {
   results.clear();
   if (!state.consumed_keys.empty() && IsSokuonKey(state.consumed_keys.back())) {
     return false;
@@ -608,7 +606,7 @@ bool NumberDecoder::HandleUnitEntry(
 
 bool NumberDecoder::HandleSmallDigitEntry(
     absl::string_view key, const Entry& entry, State& state,
-    std::vector<NumberDecoderResult>& results) const {
+    std::vector<NumberDecoderResult>& results) {
   results.clear();
   if (state.small_digit > 1 && entry.digit >= state.small_digit) {
     // Invalid: じゅうせん
@@ -683,7 +681,7 @@ bool NumberDecoder::HandleSmallDigitEntry(
 
 bool NumberDecoder::HandleBigDigitEntry(
     absl::string_view key, const Entry& entry, State& state,
-    std::vector<NumberDecoderResult>& results) const {
+    std::vector<NumberDecoderResult>& results) {
   results.clear();
   if (state.big_digit > 0 && entry.digit >= state.big_digit) {
     // Invalid: おくまん
