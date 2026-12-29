@@ -206,7 +206,9 @@ ZenzVerifyFixer::NearbySpellings() const {
 
 void ZenzVerifyFixer::StartLocalComparison(LocalComparison comparison) {
   rerank_choices_ = std::move(comparison.candidates);
-  first_strict_choice_ = 1;
+  first_strict_choice_ = comparison.policy == LocalComparison::Policy::kCombined
+                             ? rerank_choices_.size()
+                             : 1;
   rerank_source_ = 0;
   rerank_pending_ = true;
   focus_started_ = true;

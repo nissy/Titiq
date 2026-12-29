@@ -1167,8 +1167,8 @@ std::optional<ConversionForCheck> EngineConverter::ExtractForCheck(
   if (!preferences.checked_plan &&
       (!result.focus_groups.empty() ||
        (rerank && segments.conversion_segments_size() == 2)) &&
-      result.user_ranges.empty() && (extended || result.proper_nouns.empty()) &&
-      !HasLiveEdits()) {
+      result.user_ranges.empty() &&
+      (extended || rerank || result.proper_nouns.empty()) && !HasLiveEdits()) {
     result.checked_heads.reserve(segments.conversion_segments_size());
     for (const Segment& part : segments.conversion_segments()) {
       if (!CanReplay(part.candidate(0), part.key())) {

@@ -503,6 +503,8 @@ class Session {
 
     using Snapshot = std::shared_ptr<const engine::CheckedSegmentPlan>;
     std::vector<std::vector<converter::Candidate>> checked;
+    // Filtered alternatives for the original short path with fixed names.
+    ZenzVerifyFixer::Groups named_groups;
     Snapshot replay;
     // Speculative conversion for one local alternative. Never shared
     // across requests or used to decide which alternative wins.
@@ -1051,6 +1053,10 @@ class Session {
   bool CanRerankOnSpace() const;
   void MaybePrepareRerank();
   bool SubmitNearbySpellings();
+  bool SubmitLocalComparison(ZenzVerifyFixer::LocalComparison plan,
+                             const std::string& reading,
+                             const std::vector<std::string>& values);
+  bool SubmitNamedWindow(const std::string& baseline);
   std::optional<engine::ConversionForCheck> CheckFocusPath(
       const std::string& baseline, const std::string& target,
       const engine::ConversionPreferences& preferences) const;

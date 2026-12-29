@@ -5150,6 +5150,10 @@ void Session::PendingZenzLiveCorrection::BeginVerification(
 
 void Session::PendingZenzLiveCorrection::SaveChoices(
     engine::ConversionForCheck&& conversion) {
+  if (checked.empty() && !conversion.proper_nouns.empty() &&
+      Util::CharsLen(key) < ZenzVerifyFixer::kMinReviewChars) {
+    named_groups.swap(conversion.review_groups);
+  }
   verify_fixer->SupplyFocus(std::move(conversion.focus_groups), checked.size(),
                             std::move(conversion.review_groups));
   checked.push_back(std::move(conversion.checked_heads));
@@ -6196,7 +6200,7 @@ absl::string_view DigitReading(absl::string_view reading,
 bool Session::SubmitFocusCandidate(const std::string& baseline) {
   auto& check = *ZenzCheck();
   auto& fixer = *check.verify_fixer;
-  fixer.StartFocus(baseline, CanRerankOnSpace());
+  fixer.StartFocus(baseline, CanRerankOnSpace(), &check.named_groups);
   // Reserve four polls for validation and final conversion on every round.
   constexpr int64_t kReserveMsec = 4 * kZenzCheckPollMsec;
   // A previously verified sentence can reappear after a fallback. Consume
@@ -6354,6 +6358,55 @@ bool Session::CanRerankOnSpace() const {
   return true;
 }
 
+// Only these local readings and values cross the worker boundary. Full
+// candidates stay in the fixer for privacy checks and dictionary replay.
+bool Session::SubmitLocalComparison(ZenzVerifyFixer::LocalComparison plan,
+                                    const std::string& reading,
+                                    const std::vector<std::string>& values) {
+  auto& check = *ZenzCheck();
+  auto& fixer = *check.verify_fixer;
+  if (reading.empty() || !EvaluateZenzLiveKeyPrivacy(reading).allow ||
+      values.size() < 2 || values.size() != plan.candidates.size())
+    return false;
+  ZenzLiveRequest request;
+  request.generation = check.generation;
+  request.key = reading;
+  request.prompt = ZenzPromptBuilder().Build(reading, ZenzPromptOptions{});
+  request.pipe_name = context_->GetConfig().zenz_live_correction_pipe_name();
+  request.verify = true;
+  request.rerank = true;
+  const bool combined =
+      plan.policy == ZenzVerifyFixer::LocalComparison::Policy::kCombined;
+  request.verify_target = combined ? "C" : "B";
+  for (size_t i = 0; i < values.size(); ++i) {
+    const auto& local = values[i];
+    if (local.empty() || local.find('\0') != std::string::npos ||
+        !AllowedZenzVerification(fixer, fixer.sentence(), local) ||
+        !AllowedZenzVerification(
+            fixer, check.mozc_value,
+            japanese::FullWidthAsciiToHalfWidthAscii(plan.candidates[i].text)))
+      return false;
+    if (i) request.verify_target += '\0';
+    request.verify_target += local;
+  }
+  // The early comparison prepares its replay concurrently. The final
+  // comparison must reserve time for replay after the worker replies.
+  const auto remaining =
+      absl::ToInt64Milliseconds(
+          std::min(check.ReviewDeadline(), CurrentZenzCheckDeadline()) -
+          Clock::GetAbslTime()) -
+      (combined ? 2 * kZenzCheckPollMsec : 2);
+  if (remaining < (combined ? 10 : 20) ||
+      request.verify_target.size() > zenz::kZenzWireMaxVerifyTargetBytes)
+    return false;
+  request.timeout_msec = remaining;
+  fixer.StartLocalComparison(std::move(plan));
+  ZenzDebugOutput(combined ? "[zenz] rerank submit window"
+                           : "[zenz] rerank submit local");
+  EnsureZenzLiveCorrector()->Submit(std::move(request));
+  return true;
+}
+
 bool Session::SubmitNearbySpellings() {
   auto& check = *ZenzCheck();
   auto& fixer = *check.verify_fixer;
@@ -6380,47 +6433,19 @@ bool Session::SubmitNearbySpellings() {
   }
   if (!name || key != check.key || value != check.mozc_value) return false;
   const auto reading = source[i - 1].key + source[i].key;
-  if (!EvaluateZenzLiveKeyPrivacy(reading).allow) return false;
-  ZenzLiveRequest request;
-  request.generation = check.generation;
-  request.key = check.key;
-  const auto& config = context_->GetConfig();
-  request.prompt = CheckedPrompt(config, reading, "");
-  request.pipe_name = config.zenz_live_correction_pipe_name();
-  request.verify = true;
-  request.rerank = true;
-  request.verify_target = "B";
+  std::vector<std::string> values;
   for (const auto& candidate : plan->candidates) {
     const auto& word = candidate.changed.empty()
                            ? source[i].value
                            : candidate.changed.front().second;
-    const auto local =
-        japanese::FullWidthAsciiToHalfWidthAscii(source[i - 1].value + word);
-    if (local.empty() || local.find('\0') != std::string::npos ||
-        !AllowedZenzVerification(fixer, value, local) ||
-        !AllowedZenzVerification(
-            fixer, value,
-            japanese::FullWidthAsciiToHalfWidthAscii(candidate.text)))
-      return false;
-    if (request.verify_target.size() > 1) request.verify_target += '\0';
-    request.verify_target += local;
+    values.push_back(
+        japanese::FullWidthAsciiToHalfWidthAscii(source[i - 1].value + word));
   }
-  const auto remaining =
-      absl::ToInt64Milliseconds(
-          std::min(check.ReviewDeadline(), CurrentZenzCheckDeadline()) -
-          Clock::GetAbslTime()) -
-      2;
-  if (remaining < 20 ||
-      request.verify_target.size() > zenz::kZenzWireMaxVerifyTargetBytes)
-    return false;
-  request.timeout_msec = remaining;
   // The least highly ranked alternative may disappear on a prefix
   // reconversion. Check its dictionary path during the worker wait.
   // Bound speculation to one conversion and keep all choices in the score.
   const auto backup = plan->candidates.back();
-  fixer.StartLocalComparison(std::move(*plan));
-  ZenzDebugOutput("[zenz] rerank submit local");
-  EnsureZenzLiveCorrector()->Submit(std::move(request));
+  if (!SubmitLocalComparison(std::move(*plan), reading, values)) return false;
   auto preferences = check.preferences;
   preferences.checked_plan =
       std::make_shared<engine::CheckedSegmentPlan>(engine::CheckedSegmentPlan{
@@ -6432,6 +6457,113 @@ bool Session::SubmitNearbySpellings() {
     ZenzDebugOutput("[zenz] local replay prepared");
   }
   return true;
+}
+
+namespace {
+
+// Name-bearing segments are opaque, including their particles. Compare a
+// single changed gap between those anchors; other gaps must be identical.
+struct ScoreWindow {
+  std::string reading;
+  std::string prefix;
+  std::string suffix;
+  size_t first;
+  size_t limit;
+
+  std::string Extract(absl::string_view text) const {
+    if (!absl::ConsumePrefix(&text, prefix) ||
+        !absl::ConsumeSuffix(&text, suffix))
+      return {};
+    return japanese::FullWidthAsciiToHalfWidthAscii(text);
+  }
+};
+
+using ScorePath = std::vector<converter::Candidate>;
+
+bool EligiblePath(const ScorePath& path, absl::string_view reading,
+                  absl::string_view text) {
+  if (path.empty()) return false;
+  for (const auto& head : path) {
+    if (head.key.empty() || head.value.empty() || head.ReadsAsAnother() ||
+        !head.user_dictionary_spans.empty() ||
+        !absl::ConsumePrefix(&reading, head.key) ||
+        !absl::ConsumePrefix(&text, head.value))
+      return false;
+  }
+  return reading.empty() && text.empty();
+}
+
+std::optional<ScoreWindow> ChangedWindow(const ScorePath& initial,
+                                         const ScorePath& current,
+                                         const std::string& original) {
+  std::optional<ScoreWindow> window;
+  size_t i = 0, j = 0, offset = 0;
+  bool named = false;
+  while (i < initial.size() || j < current.size()) {
+    const size_t first = i, start = offset, other = j;
+    std::string reading, next_reading, next;
+    while (i < initial.size() && initial[i].proper_noun_spans.empty()) {
+      reading += initial[i].key;
+      offset += initial[i++].value.size();
+    }
+    while (j < current.size() && current[j].proper_noun_spans.empty()) {
+      next_reading += current[j].key;
+      next += current[j++].value;
+    }
+    if (reading != next_reading) return std::nullopt;
+    if (original.compare(start, offset - start, next) != 0) {
+      if (window || i - first > 3 || j - other > 3) return std::nullopt;
+      window = ScoreWindow{reading, original.substr(0, start),
+                           original.substr(offset), first, i};
+    }
+    if (i == initial.size() || j == current.size()) break;
+    named = true;
+    offset += initial[i++].value.size();
+    ++j;
+  }
+  if (!named || i != initial.size() || j != current.size()) return std::nullopt;
+  return window;
+}
+}  // namespace
+
+bool Session::SubmitNamedWindow(const std::string& baseline) {
+  auto& check = *ZenzCheck();
+  auto& fixer = *check.verify_fixer;
+  if (check.named_groups.empty() || !UseRerankBudgetOnSpace() ||
+      fixer.stop() != ZenzVerifyFixer::Stop::kPassed ||
+      fixer.has_kept_spelling() || !fixer.FocusWinner().empty() ||
+      baseline == check.mozc_value || baseline != fixer.sentence() ||
+      fixer.VerifiedSource() + 1 != check.checked.size())
+    return false;
+  const auto& initial = check.checked.front();
+  const auto& current = check.checked.back();
+  if (initial.size() != check.named_groups.size() ||
+      !EligiblePath(initial, check.key, check.mozc_value) ||
+      !EligiblePath(current, check.key, baseline))
+    return false;
+  for (const auto& path : check.checked) {
+    if (!KeepsSelectedNames(initial, path) ||
+        !KeepsSelectedNames(path, initial))
+      return false;
+    for (const auto& part : path)
+      if (part.ReadsAsAnother()) return false;
+  }
+  const auto window = ChangedWindow(initial, current, check.mozc_value);
+  if (!window) return false;
+  auto choices = ZenzVerifyFixer::InitialAlternatives(
+      check.named_groups, check.mozc_value, baseline, true);
+  if (choices.size() < 2) return false;
+  std::vector<std::string> values;
+  for (const auto& candidate : choices) {
+    for (const auto& change : candidate.changed)
+      if (change.first < window->first || change.first >= window->limit)
+        return false;
+    values.push_back(window->Extract(candidate.text));
+  }
+  return SubmitLocalComparison(
+      {window->first, std::move(choices),
+       ZenzVerifyFixer::LocalComparison::Policy::kCombined},
+      window->reading, values);
 }
 
 bool Session::SubmitRerank(const std::string& baseline) {
@@ -6728,10 +6860,14 @@ bool Session::AdvanceZenzVerifyCorrection(commands::Command* command) {
       IsZenzAllowedForInput() &&
       ExpiredZenzCheckReason(Clock::GetAbslTime()).empty()) {
     const std::string baseline = fixed ? fixer.sentence() : check.mozc_value;
-    if (SubmitFocusCandidate(baseline) || SubmitRerank(baseline))
+    if (SubmitFocusCandidate(baseline) || SubmitRerank(baseline) ||
+        SubmitNamedWindow(baseline))
       return OutputPendingZenzCheck(command);
     if (fixer.HasReviewWinner() && fixer.FocusChanges().empty() &&
-        fixer.FocusWinner() == check.mozc_value && CanRerankOnSpace() &&
+        fixer.FocusWinner() == check.mozc_value &&
+        (fixer.stop() == ZenzVerifyFixer::Stop::kLocalComparison
+             ? UseRerankBudgetOnSpace()
+             : CanRerankOnSpace()) &&
         Clock::GetAbslTime() < check.ReviewDeadline()) {
       // Keep the untouched dictionary result. No edit to reject or learn.
       fixed = false;

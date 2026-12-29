@@ -607,7 +607,7 @@ std::vector<ZenzVerifyFixer::FocusSentence> ZenzVerifyFixer::SeparateRevisions(
 std::vector<ZenzVerifyFixer::FocusSentence>
 ZenzVerifyFixer::InitialAlternatives(const ZenzVerifyFixer::Groups& groups,
                                      const std::string& initial,
-                                     const std::string& answer) {
+                                     const std::string& answer, bool local) {
   const auto original = Util::Utf8ToUtf32(Fold(initial));
   const auto current = Util::Utf8ToUtf32(Fold(answer));
   const auto [left, right] = ChangedSpan(original, current);
@@ -651,7 +651,21 @@ ZenzVerifyFixer::InitialAlternatives(const ZenzVerifyFixer::Groups& groups,
       (suffix.empty() || Util::GetScriptType(suffix.front()) != Util::KANJI) &&
       Util::GetScriptType(current[a]) == Util::KANJI &&
       Util::GetScriptType(original[left]) == Util::KANJI;
-  if (lexical || RestoreKana(groups, original, left, right, before, after) ||
+  // A local comparison can restore the original loanword spelling of
+  // a compound without relying on the adjacent name for context.
+  const bool loanword =
+      local && after.size() >= 2 && before.size() >= 2 &&
+      std::all_of(after.begin(), after.end(),
+                  [](char32_t c) {
+                    return Util::GetScriptType(c) == Util::KATAKANA ||
+                           c == U'ー';
+                  }) &&
+      std::all_of(
+          before.begin(), before.end(),
+          [](char32_t c) { return Util::GetScriptType(c) == Util::KANJI; }) &&
+      before.find_first_of(kNumberChars) == before.npos;
+  if (loanword || lexical ||
+      RestoreKana(groups, original, left, right, before, after) ||
       ((!compound || repetition || ending) && SafeEdit(before, after))) {
     result.push_back({.text = initial});
   }
@@ -805,11 +819,32 @@ bool ZenzVerifyFixer::PreferCheckedAlternative() {
   return true;
 }
 
+bool ZenzVerifyFixer::CanRestoreInitial(size_t segments,
+                                        const std::string& baseline) const {
+  if (segments >= 3) return true;
+  if (segments != 2 || focus_inputs_.empty()) return false;
+  // A short original only offers full restoration. A local score cannot
+  // override a 100:1 lead in the full sentence, even next to a name.
+  for (auto i = focus_inputs_.rbegin(); i != focus_inputs_.rend(); ++i) {
+    if (i->text == baseline) {
+      return ZenzVerifyTotal(i->tokens) -
+                 ZenzVerifyTotal(focus_inputs_.front().tokens) <
+             std::log(100.0f);
+    }
+  }
+  return false;
+}
+
 void ZenzVerifyFixer::StartFocus(const std::string& baseline,
-                                 bool retain_initial) {
+                                 bool retain_initial, Groups* named_groups) {
   if (!done() || focus_started_ || stop_ == Stop::kFailed ||
       stop_ == Stop::kKeptWord)
     return;
+  // Decide only once, before releasing the full scores. Resuming after
+  // a focus response must not discard an eligible two-segment original.
+  if (named_groups && !named_groups->empty() &&
+      !CanRestoreInitial(named_groups->size(), baseline))
+    named_groups->clear();
   focus_started_ = true;
   if (retain_initial && !focus_inputs_.empty() && protected_.empty() &&
       kept_spellings_.empty() && sentence_ == baseline) {
@@ -820,13 +855,8 @@ void ZenzVerifyFixer::StartFocus(const std::string& baseline,
           focus_inputs_.rbegin(), focus_inputs_.rend(),
           [&](const FocusInput& input) { return input.text == baseline; });
       if (current != focus_inputs_.rend()) {
-        // A two-segment original only offers full restoration. Skip that
-        // comparison if the checked sentence already leads it by 100:1.
-        // This does not suppress independent edits on the current path.
         if (first.text != baseline &&
-            (first.review_groups.size() >= 3 ||
-             ZenzVerifyTotal(current->tokens) - ZenzVerifyTotal(first.tokens) <
-                 std::log(100.0f))) {
+            CanRestoreInitial(first.review_groups.size(), baseline)) {
           rerank_choices_ =
               InitialAlternatives(first.review_groups, first.text, baseline);
         }
