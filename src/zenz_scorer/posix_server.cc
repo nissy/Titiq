@@ -573,6 +573,18 @@ bool PosixZenzScorerServer::HandleClient(int client_fd,
     return true;
   }
 
+  if (header.magic == kZenzWireMagic && header.version == kZenzWireVersion &&
+      header.kind == zenz::kZenzWireKindPrepareRerank && !header.generation &&
+      !header.timeout_msec && !header.max_output_chars && !header.prompt_size) {
+    PosixZenzRequest hint;
+    hint.prepare_rerank = true;
+    if (backend_) backend_(hint);
+    PosixZenzResponse ack;
+    ack.status = kZenzWireStatusOk;
+    SendResponse(client_fd, 0, ack);
+    return true;
+  }
+
   if (header.magic != kZenzWireMagic ||
       (header.version != kZenzWireVersion &&
        header.version != kZenzWireVersionTokenInfo &&
@@ -607,6 +619,10 @@ bool PosixZenzScorerServer::HandleClient(int client_fd,
   request.stable_prefix =
       version == kZenzWireVersionVerify &&
       header.max_output_chars == zenz::kZenzVerifyStablePrefix;
+  request.prepare_rerank =
+      request.stable_prefix ||
+      (version == kZenzWireVersionVerify &&
+       header.max_output_chars == zenz::kZenzVerifyPreload);
   request.rerank = version == zenz::kZenzWireVersionRerank;
   request.verify = version == kZenzWireVersionVerify || request.rerank;
   request.want_token_info =

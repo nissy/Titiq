@@ -28,6 +28,7 @@ struct PosixZenzRequest {
   bool rerank = false;
   // First ordinary sentence check with optional reranking enabled.
   bool stable_prefix = false;
+  bool prepare_rerank = false;
 };
 
 struct PosixZenzResponse {

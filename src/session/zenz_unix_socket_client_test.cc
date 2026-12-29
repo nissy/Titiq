@@ -319,6 +319,46 @@ TEST(ZenzUnixSocketClientTest, ChecksSentenceInVersion3) {
   EXPECT_TRUE(response.tokens[1].bytes.empty());
 }
 
+TEST(ZenzUnixSocketClientTest, RerankPreparationSendsOnlyHeaderOncePerSocket) {
+  ScopedSocketDirectory directory;
+  const int fd = CreateListeningSocket(directory.socket_path());
+  ASSERT_GE(fd, 0);
+  ZenzLiveRequest hint = MakeRequest(42, "ignored", 1000);
+  hint.prepare_rerank = true;
+  hint.verify_target = "ignored";
+  std::thread server([&] {
+    pollfd ready{fd, POLLIN, 0};
+    ASSERT_GT(::poll(&ready, 1, 2000), 0);
+    const int peer = ::accept(fd, nullptr, nullptr);
+    ASSERT_GE(peer, 0);
+    ZenzWireRequestHeader header = {};
+    EXPECT_TRUE(ReadAll(peer, &header, sizeof(header)));
+    EXPECT_EQ(header.magic, kZenzWireMagic);
+    EXPECT_EQ(header.version, kZenzWireVersion);
+    EXPECT_EQ(header.kind, zenz::kZenzWireKindPrepareRerank);
+    EXPECT_EQ(header.prompt_size, 0);
+    EXPECT_EQ(header.generation, 0);
+    EXPECT_EQ(header.timeout_msec, 0);
+    EXPECT_EQ(header.max_output_chars, 0);
+    ZenzWireResponseHeader ack = {};
+    ack.magic = kZenzWireMagic;
+    ack.version = kZenzWireVersion;
+    ack.kind = kZenzWireKindResponse;
+    ack.status = kZenzWireStatusOk;
+    EXPECT_TRUE(WriteAll(peer, &ack, sizeof(ack)));
+    char extra;
+    EXPECT_EQ(::recv(peer, &extra, 1, 0), 0);
+    ::close(peer);
+  });
+  ZenzUnixSocketClient client(directory.socket_path());
+  client.Convert(hint);
+  server.join();
+  client.Convert(hint);
+  pollfd ready{fd, POLLIN, 0};
+  EXPECT_EQ(::poll(&ready, 1, 0), 0);
+  ::close(fd);
+}
+
 TEST(ZenzUnixSocketClientTest, RerankFirstCheckKeepsVersion3) {
   ScopedSocketDirectory directory;
   const int fd = CreateListeningSocket(directory.socket_path());

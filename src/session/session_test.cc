@@ -22098,6 +22098,27 @@ TEST_F(SessionTest, FoldedDomainBlocksInitialAndLocalVerification) {
   }
 }
 
+TEST_F(SessionTest, RerankPreparationNeedsOrdinaryNonPrivateComposition) {
+  for (int mode : {0, 1, 2, 3, 4}) {
+    SCOPED_TRACE(mode);
+    MockEngine engine;
+    auto converter = CreateEngineConverterMock(&engine);
+    Session session(engine);
+    SessionTestPeer peer(session);
+    InitSessionToPrecomposition(&session);
+    auto config = session.context().GetConfig();
+    config.set_use_rinna_reranking(mode != 1);
+    config.set_use_live_conversion(mode == 2);
+    config.set_incognito_mode(mode == 3);
+    config.set_use_zenz_live_correction(mode != 4);
+    session.SetConfig(config);
+    commands::Command command;
+    ASSERT_TRUE(SendKey("k", &session, &command));
+    EXPECT_EQ(peer.zenz_live_corrector_() != nullptr, mode == 0);
+    EXPECT_FALSE(peer.zenz_checking());
+  }
+}
+
 TEST_F(SessionTest, LocalRerankChecksOnlyTheWinningPathBeforeDeadline) {
   class Client final : public ZenzClient {
    public:

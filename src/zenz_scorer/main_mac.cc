@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
+#include <future>
 #include <iostream>
 #include <memory>
 #include <string>
@@ -187,22 +188,44 @@ int main() {
       executable_directory + "/models/rinna-japanese-gpt2-xsmall-Q8_0.gguf";
   std::error_code ec;
   mozc::zenz_scorer::BatchScore score;
-  if (verifier->loaded() && std::filesystem::is_regular_file(model, ec)) {
-    // ServeOne is serial. Do not allocate the optional model on a
-    // Zenz-only run, and never retry a corrupt model on every keystroke.
-    score = [model, attempted = false,
-             rinna = std::make_shared<mozc::zenz_scorer::RinnaScorer>()](
-                auto context, const auto& choices, const auto& stop) mutable {
-      if (!attempted) {
-        attempted = true;
-        if (!rinna->Load(model))
-          std::cerr << "[titiq-zenz-scorer] optional model unavailable\n";
-      }
-      return rinna->Score(context, choices, stop);
+  using Rinna = mozc::zenz_scorer::RinnaScorer;
+  std::shared_future<std::unique_ptr<Rinna>> prepared;
+  const bool available =
+      verifier->loaded() && std::filesystem::is_regular_file(model, ec);
+  // Only the serial server starts or reads this future. The loader owns
+  // its own CPU context, never a request, client fd or the Zenz context.
+  const auto prepare = [available, &prepared, model] {
+    if (!available || prepared.valid()) return;
+    prepared =
+        std::async(std::launch::async, [model]() -> std::unique_ptr<Rinna> {
+          auto rinna = std::make_unique<Rinna>();
+          if (!rinna->Load(model)) {
+            std::cerr << "[titiq-zenz-scorer] optional model unavailable\n";
+            return nullptr;
+          }
+          return rinna;
+        }).share();
+  };
+  const auto ready = [&prepared] {
+    return prepared.valid() &&
+           prepared.wait_for(std::chrono::seconds(0)) ==
+               std::future_status::ready &&
+           prepared.get() != nullptr;
+  };
+  if (available) {
+    score = [&prepared](auto context, const auto& choices, const auto& stop) {
+      return prepared.get()->Score(context, choices, stop);
     };
   }
-  backend = mozc::zenz_scorer::CreateLlamaVerifyBackend(
-      verifier, std::chrono::seconds(60), std::move(score));
+  auto verify = mozc::zenz_scorer::CreateLlamaVerifyBackend(
+      verifier, std::chrono::seconds(60), std::move(score), ready);
+  backend = [&prepare, verify = std::move(verify)](const auto& request) {
+    if (request.prepare_rerank) {
+      prepare();
+      if (!request.verify) return mozc::zenz_scorer::PosixZenzResponse{};
+    }
+    return verify(request);
+  };
   if (!server.Start(&error)) {
     std::cerr << "[titiq-zenz-scorer] start failed: " << error << '\n';
     return 1;

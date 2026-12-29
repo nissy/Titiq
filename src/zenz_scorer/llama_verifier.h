@@ -196,7 +196,9 @@ PosixZenzBackend CreateLlamaVerifyBackend(
     std::shared_ptr<LlamaVerifier> verifier,
     std::chrono::steady_clock::duration load_retry_interval =
         std::chrono::seconds(60),
-    BatchScore rerank = {});
+    BatchScore rerank = {},
+    // Never advertise or invoke a batch scorer still being prepared.
+    std::function<bool()> rerank_ready = {});
 
 }  // namespace zenz_scorer
 }  // namespace mozc

@@ -46,6 +46,9 @@ inline constexpr uint16_t kZenzWireVersionVerify = 3;
 // to request a stable prefix on the first check. Older scorers clamp
 // this unused generation limit and return the same v3 response format.
 inline constexpr uint32_t kZenzVerifyStablePrefix = UINT32_MAX;
+// On an opted-in first check, prepare the optional CPU model even if
+// the earlier composition hint was superseded. Stable prefix implies this.
+inline constexpr uint32_t kZenzVerifyPreload = UINT32_MAX - 1;
 // Optional batch review, advertised by " rinna=1" on a successful v3
 // response. Same headers as v3. The target starts with B
 // (both models must agree), C (combined scores), or a digit 2..9 (first
@@ -57,6 +60,10 @@ inline constexpr uint32_t kMaxRerankChoices = 16;
 inline constexpr uint32_t kZenzWireMaxVerifyTargetBytes = 4096;
 inline constexpr uint16_t kZenzWireKindRequest = 1;
 inline constexpr uint16_t kZenzWireKindResponse = 2;
+// Preparation request, acknowledged by an empty response. Only the magic,
+// version and kind fields are set. No request body, model path, generation or
+// input text.
+inline constexpr uint16_t kZenzWireKindPrepareRerank = 3;
 
 inline constexpr uint32_t kZenzWireStatusOk = 0;
 inline constexpr uint32_t kZenzWireStatusError = 1;

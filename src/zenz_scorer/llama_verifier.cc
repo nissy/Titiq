@@ -1010,14 +1010,15 @@ PosixZenzResponse CompareSentences(const PosixZenzRequest& request,
 
 PosixZenzBackend CreateLlamaVerifyBackend(
     std::shared_ptr<LlamaVerifier> verifier,
-    std::chrono::steady_clock::duration load_retry_interval,
-    BatchScore rerank) {
+    std::chrono::steady_clock::duration load_retry_interval, BatchScore rerank,
+    std::function<bool()> rerank_ready) {
   struct LoadFailure {
     std::optional<std::chrono::steady_clock::time_point> at;
     std::string error;
   };
   auto failure = std::make_shared<LoadFailure>();
-  return [verifier, load_retry_interval, failure, rerank = std::move(rerank)](
+  return [verifier, load_retry_interval, failure, rerank = std::move(rerank),
+          ready = std::move(rerank_ready)](
              const PosixZenzRequest& request) -> PosixZenzResponse {
     PosixZenzResponse response;
     response.status = ::mozc::zenz::kZenzWireStatusError;
@@ -1045,7 +1046,7 @@ PosixZenzBackend CreateLlamaVerifyBackend(
     // A client that gave up is not answered: a newer request waits.
     ScopedStopOnPeerClose stop_on_close(*verifier, request.peer_fd);
     if (request.rerank) {
-      if (!rerank) return response;
+      if (!rerank || (ready && !ready())) return response;
       return CompareSentences(request, rerank, *verifier);
     }
     LlamaVerifierStats stats;
@@ -1078,7 +1079,7 @@ PosixZenzBackend CreateLlamaVerifyBackend(
                       " fallback=" + std::to_string(stats.fell_back) +
                       " failed_new=" + std::to_string(stats.failed_new_tokens);
 #endif
-    if (rerank) response.debug += " rinna=1";
+    if (rerank && (!ready || ready())) response.debug += " rinna=1";
     return response;
   };
 }

@@ -390,6 +390,7 @@ TEST(LlamaVerifyBackendTest, RerankIsOptionalAndReturnsOnlyAnIndex) {
             zenz::kZenzWireStatusOk);
   int calls = 0;
   double margin = 0;
+  bool ready = false;
   auto backend = CreateLlamaVerifyBackend(
       verifier, std::chrono::seconds(60),
       [&](auto context, const auto& words, const auto&) {
@@ -397,7 +398,18 @@ TEST(LlamaVerifyBackendTest, RerankIsOptionalAndReturnsOnlyAnIndex) {
         EXPECT_EQ(context, "運動の後は");
         EXPECT_EQ(words, (std::vector<std::string>{"型が凝る", kTarget}));
         return std::vector<double>{-100, -100 + margin};
-      });
+      },
+      [&] { return ready; });
+  PosixZenzRequest initial = request;
+  initial.rerank = false;
+  initial.verify_target = kTarget;
+  const auto pending = backend(initial);
+  EXPECT_EQ(pending.status, zenz::kZenzWireStatusOk);
+  EXPECT_EQ(pending.debug.find(" rinna=1"), std::string::npos);
+  EXPECT_NE(backend(request).status, zenz::kZenzWireStatusOk);
+  EXPECT_EQ(calls, 0);
+  ready = true;
+  EXPECT_NE(backend(initial).debug.find(" rinna=1"), std::string::npos);
   EXPECT_EQ(backend(request).value, std::string(1, 0));
   margin = 99;
   const auto response = backend(request);

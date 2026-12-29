@@ -518,6 +518,9 @@ ZenzLiveResponse ZenzUnixSocketClient::Convert(
   // The socket file of the scorer this request reaches, read before the
   // connection: a scorer that replaces it later is asked again.
   SocketIdentity socket_identity = ReadSocketIdentity(socket_path_);
+  if (request.prepare_rerank && socket_identity.exists &&
+      socket_identity == prepared_socket_)
+    return response;
   SocketConnectResult connection = OpenConnectedSocket(
       socket_path_, request_deadline, cancellation_read.get());
 
@@ -601,6 +604,22 @@ ZenzLiveResponse ZenzUnixSocketClient::Convert(
   bool timed_out = false;
 
   ZenzWireRequestHeader request_header = {};
+  if (request.prepare_rerank) {
+    request_header.magic = kZenzWireMagic;
+    request_header.version = kZenzWireVersion;
+    request_header.kind = zenz::kZenzWireKindPrepareRerank;
+    ZenzWireResponseHeader ack = {};
+    if (WriteAll(socket_fd.get(), &request_header, sizeof(request_header),
+                 request_deadline, &timed_out, cancellation_read.get()) &&
+        ReadAll(socket_fd.get(), &ack, sizeof(ack), request_deadline,
+                &timed_out, cancellation_read.get()) &&
+        ack.magic == kZenzWireMagic && ack.version == kZenzWireVersion &&
+        ack.kind == kZenzWireKindResponse && ack.generation == 0 &&
+        ack.status == kZenzWireStatusOk && !ack.value_size && !ack.debug_size) {
+      prepared_socket_ = socket_identity;
+    }
+    return response;
+  }
   // A check is answered with its tokens; text written for a continuation
   // is answered with the text alone.
   const uint16_t version = request.verify && request.rerank
@@ -615,6 +634,8 @@ ZenzLiveResponse ZenzUnixSocketClient::Convert(
   request_header.max_output_chars =
       version == kZenzWireVersionVerify && request.stable_prefix
           ? zenz::kZenzVerifyStablePrefix
+      : version == kZenzWireVersionVerify && request.preload_on_verify
+          ? zenz::kZenzVerifyPreload
           : request.max_output_chars;
   request_header.prompt_size = static_cast<uint32_t>(request.prompt.size());
 

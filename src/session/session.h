@@ -1049,6 +1049,7 @@ class Session {
   bool RerankEnabledOnSpace() const;
   bool UseRerankBudgetOnSpace() const;
   bool CanRerankOnSpace() const;
+  void MaybePrepareRerank();
   bool SubmitNearbySpellings();
   std::optional<engine::ConversionForCheck> CheckFocusPath(
       const std::string& baseline, const std::string& target,

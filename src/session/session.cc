@@ -1748,6 +1748,23 @@ void Session::FinishInput(commands::Command* command, InputHandling handling) {
   }
   StyleRetryOutput(command->mutable_output());
   MarkPredictionKey(command->mutable_output());
+  if (command->input().has_key() &&
+      context_->state() == ImeContext::COMPOSITION)
+    MaybePrepareRerank();
+}
+
+void Session::MaybePrepareRerank() {
+  // Queue the text-free hint after ending the preceding check. A new
+  // key can still cancel it, so the first ordinary check also opts in.
+  const auto& config = context_->GetConfig();
+  if (config.use_rinna_reranking() && config.use_zenz_live_correction() &&
+      !config.use_live_conversion() && context_->composer().GetLength() == 1 &&
+      !ZenzCheck() && !context_->reconverting_selection() &&
+      CanPersistPersonalization()) {
+    ZenzLiveRequest hint;
+    hint.prepare_rerank = true;
+    EnsureZenzLiveCorrector()->Submit(std::move(hint));
+  }
 }
 
 bool Session::SendCommand(commands::Command* command) {
@@ -6679,9 +6696,9 @@ bool Session::AdvanceZenzVerifyCorrection(commands::Command* command) {
     // The scorer reports availability only in its first reply.
     // Isolate only a short initial candidate with no left context. Longer
     // checks need the ordinary cache for the remaining verification steps.
+    request.preload_on_verify = fixer.verifies() == 0 && RerankEnabledOnSpace();
     request.stable_prefix =
-        fixer.verifies() == 0 && RerankEnabledOnSpace() &&
-        check.context_class == "empty" &&
+        request.preload_on_verify && check.context_class == "empty" &&
         Util::CharsLen(step.text) <= kZenzConfidenceShortKeyChars;
     request.verify_target = step.text;
     if (!AllowedZenzVerification(fixer, fixer.sentence(),
