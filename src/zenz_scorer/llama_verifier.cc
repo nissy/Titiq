@@ -321,10 +321,8 @@ bool LlamaVerifier::Extend(const std::vector<int32_t>& all, size_t first_row,
   rows_.resize(start);
   stats.reused_tokens = static_cast<int>(start);
   stats.settings = Settings();
-#if defined(TITIQ_VERIFY_INSTANCE)
   stats.settings.single = llama_n_threads(context_);
   stats.settings.batch = llama_n_threads_batch(context_);
-#endif
   if (start >= all.size()) {
     return true;
   }
@@ -694,7 +692,8 @@ class LlamaVerifier::ScopedComparison final {
 bool LlamaVerifier::Verify(std::string_view prompt, std::string_view target,
                            std::vector<::mozc::zenz::ZenzTokenInfo>* tokens,
                            LlamaVerifierStats* stats, std::string* error,
-                           bool stable_prefix) {
+                           Check check) {
+  const bool stable_prefix = check == Check::kIsolated;
   tokens->clear();
   if (context_ == nullptr) {
     *error = "verifier_not_loaded";
@@ -728,7 +727,17 @@ bool LlamaVerifier::Verify(std::string_view prompt, std::string_view target,
   // marker can retain rounding from a different CPU batch at startup.
   ScopedComparison comparison(*this, stable_prefix);
   if (!comparison.PrepareMarker(prompt, error)) return false;
-  if (!Extend(all, first_row, work, error)) return false;
+  // Only the initial Space batch benefits from higher parallelism.
+  // Restore the normal setting even when the peer cancels the decode.
+  const bool wide = check == Check::kInitialSpace && !on_gpu_ &&
+                    options_.initial_batch_threads > options_.cpu.batch;
+  if (wide)
+    llama_set_n_threads(context_, options_.cpu.single,
+                        options_.initial_batch_threads);
+  const bool success = Extend(all, first_row, work, error);
+  if (wide)
+    llama_set_n_threads(context_, options_.cpu.single, options_.cpu.batch);
+  if (!success) return false;
   if (stable_prefix && !on_gpu_ && comparison.ready()) work.reused_tokens = 0;
   const auto decoded = std::chrono::steady_clock::now();
 
@@ -1051,8 +1060,14 @@ PosixZenzBackend CreateLlamaVerifyBackend(
     }
     LlamaVerifierStats stats;
     std::vector<::mozc::zenz::ZenzTokenInfo> tokens;
+    using Check = LlamaVerifier::Check;
+    Check check = Check::kRegular;
+    if (rerank && request.stable_prefix)
+      check = Check::kIsolated;
+    else if (rerank && request.prepare_rerank)
+      check = Check::kInitialSpace;
     if (!verifier->Verify(request.prompt, request.verify_target, &tokens,
-                          &stats, &error, rerank && request.stable_prefix)) {
+                          &stats, &error, check)) {
       response.debug = error;
       return response;
     }

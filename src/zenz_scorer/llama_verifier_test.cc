@@ -297,7 +297,9 @@ TEST(LlamaVerifyBackendTest, RerankIsolatesTheFirstCheckFromOtherInputs) {
   LlamaVerifierStats stats;
   std::vector<zenz::ZenzTokenInfo> tokens;
   const auto check = [&](std::string_view prompt, bool first) {
-    return verifier.Verify(prompt, kTarget, &tokens, &stats, &error, first);
+    return verifier.Verify(prompt, kTarget, &tokens, &stats, &error,
+                           first ? LlamaVerifier::Check::kIsolated
+                                 : LlamaVerifier::Check::kRegular);
   };
   const std::string prompt = "\uEE02今日の\uEE00カタガコル\uEE01";
   ASSERT_TRUE(check("\uEE02別の\uEE00カタガコル\uEE01", false));
@@ -310,11 +312,46 @@ TEST(LlamaVerifyBackendTest, RerankIsolatesTheFirstCheckFromOtherInputs) {
   EXPECT_EQ(zenz::EncodeZenzTokenInfo(tokens), after_other);
   LlamaVerifier cold(options);
   ASSERT_TRUE(cold.Load(&error)) << error;
-  ASSERT_TRUE(cold.Verify(prompt, kTarget, &tokens, &stats, &error, true));
+  ASSERT_TRUE(cold.Verify(prompt, kTarget, &tokens, &stats, &error,
+                          LlamaVerifier::Check::kIsolated));
   EXPECT_EQ(stats.reused_tokens, 0);
   EXPECT_EQ(zenz::EncodeZenzTokenInfo(tokens), after_other);
   ASSERT_TRUE(check("\uEE02別の\uEE00カタガコル\uEE01", false));
   EXPECT_EQ(stats.reused_tokens, stats.prompt_tokens + stats.target_tokens);
+}
+
+TEST(LlamaVerifyBackendTest, RerankWidensOnlyInitialSpaceAndRestoresOnStop) {
+  if (ModelPath().empty()) GTEST_SKIP();
+  LlamaVerifierOptions options;
+  options.model_path = ModelPath();
+  options.use_gpu = false;
+  options.initial_batch_threads = 8;
+  LlamaVerifier verifier(options);
+  std::string error;
+  ASSERT_TRUE(verifier.Load(&error)) << error;
+  LlamaVerifierStats stats;
+  std::vector<zenz::ZenzTokenInfo> tokens;
+  using Check = LlamaVerifier::Check;
+  const auto check = [&](Check mode) {
+    return verifier.Verify(kPrompt, kTarget, &tokens, &stats, &error, mode);
+  };
+  ASSERT_TRUE(check(Check::kInitialSpace));
+  EXPECT_EQ(stats.settings.batch, 8);
+  EXPECT_EQ(stats.settings.single, options.cpu.single);
+  auto expected = tokens;
+  ASSERT_TRUE(check(Check::kRegular));
+  EXPECT_EQ(stats.settings.batch, options.cpu.batch);
+  EXPECT_EQ(stats.reused_tokens, stats.prompt_tokens + stats.target_tokens);
+  EXPECT_TRUE(SameTokens(tokens, expected));
+  verifier.SetStop([] { return true; });
+  EXPECT_FALSE(check(Check::kInitialSpace));
+  verifier.SetStop({});
+  ASSERT_TRUE(check(Check::kIsolated));
+  EXPECT_EQ(stats.settings.batch, options.cpu.batch);
+  EXPECT_EQ(stats.reused_tokens, 0);
+  ASSERT_TRUE(check(Check::kRegular));
+  EXPECT_EQ(stats.settings.batch, options.cpu.batch);
+  EXPECT_TRUE(SameTokens(tokens, expected));
 }
 
 TEST(LlamaVerifyBackendTest, RerankLimitsOverridesOfCheckedKanjiCompounds) {

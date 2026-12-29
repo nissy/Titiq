@@ -44,6 +44,9 @@ struct LlamaVerifierOptions {
   int context_size = 512;
   ThreadSettings cpu{6, 6, 4};
   ThreadSettings metal;
+  // Optional CPU batch width for the initial ordinary conversion check.
+  // Zero keeps the same budget as other requests.
+  int initial_batch_threads = 0;
   // Candidates reported at every position.
   int top_k = 10;
   // Keeps the evaluated tokens between requests and evaluates only what
@@ -106,10 +109,11 @@ class LlamaVerifier final {
   // with an empty function.
   void SetStop(std::function<bool()> stop) { stop_ = std::move(stop); }
 
+  enum class Check { kRegular, kInitialSpace, kIsolated };
   bool Verify(std::string_view prompt, std::string_view target,
               std::vector<::mozc::zenz::ZenzTokenInfo>* tokens,
               LlamaVerifierStats* stats, std::string* error,
-              bool stable_prefix = false);
+              Check check = Check::kRegular);
 
   // A prompt too long for the window gives way, a level at a time, until
   // it and the sentence fit. First the text before the reading (after U+EE02

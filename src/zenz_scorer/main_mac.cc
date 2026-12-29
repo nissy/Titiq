@@ -5,6 +5,7 @@
 
 #include <limits.h>
 #include <mach-o/dyld.h>
+#include <sys/sysctl.h>
 
 #include <chrono>
 #include <csignal>
@@ -80,6 +81,16 @@ std::string GetExecutableDirectory() {
 mozc::zenz_scorer::LlamaVerifierOptions LoadVerifierOptions(
     std::string_view executable_directory) {
   mozc::zenz_scorer::LlamaVerifierOptions options;
+#if defined(__arm64__)
+  // Only increase parallelism when the top performance level alone
+  // can run the whole initial batch. Unknown topology keeps the default.
+  int cores = 0;
+  size_t size = sizeof(cores);
+  if (sysctlbyname("hw.perflevel0.physicalcpu", &cores, &size, nullptr, 0) ==
+          0 &&
+      size == sizeof(cores) && cores >= 8)
+    options.initial_batch_threads = 8;
+#endif
   options.model_path = std::string(executable_directory) + "/" + kModelPath;
 #if defined(TITIQ_VERIFY_INSTANCE)
   // Checker builds only, for measuring: without the reuse of the shared
@@ -96,6 +107,7 @@ mozc::zenz_scorer::LlamaVerifierOptions LoadVerifierOptions(
     std::cerr << "invalid or conflicting checker thread settings\n";
     std::exit(2);
   };
+  if (cpu || legacy) options.initial_batch_threads = 0;
   if (legacy != nullptr) {
     if (cpu || metal || *legacy < '1' || *legacy > '9' || legacy[1]) {
       invalid();
