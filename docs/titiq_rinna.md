@@ -3,9 +3,9 @@ Copyright 2026 Titiq contributors.
 SPDX-License-Identifier: BSD-3-Clause
 -->
 
-# 通常変換での追加採点（実験中・既定オフ）
+# 通常変換での追加採点（v3.1.0 専用ブランチ・既定オン）
 
-[#140](https://github.com/nissy/Titiq/issues/140) の先行検証。通常変換でSpaceを押したとき、辞書にある同じ読みの候補を見直す。設定画面・配布物にはまだ追加していない。実験用の設定は `Config.use_rinna_reranking`（既定 false）。既存のZenzが有効で、スコアラーが対象モデルの存在を通知したときだけ使う。ライブ変換、選択範囲の再変換、読み訂正、シークレットモードでは追加採点しない。保護対象の語をrinnaに渡さない。
+[#140](https://github.com/nissy/Titiq/issues/140) の先行検証。通常変換でSpaceを押したとき、辞書にある同じ読みの候補を見直す。新規設定・既存設定とも `Config.use_rinna_reranking` の指定がなければ、Titiq の設定読み込み時にオンとする。検証用に明示したオフは保持する。設定画面には単独の切り替えを追加しない。ライブ変換の既定は変えない。既存のZenzが有効で、スコアラーが対象モデルの存在を通知したときだけ使う。ライブ変換、選択範囲の再変換、読み訂正、シークレットモードでは追加採点しない。保護対象の語をrinnaに渡さない。
 
 ## 追加モデルの準備
 
@@ -91,14 +91,13 @@ CPUで追加採点の候補がすべて両モデルの支持を必要とする�
 
 ## 手元での検証
 
-[検証手順](titiq_verification.md)に従い、生成済み辞書とZenzモデルを準備する。追加モデルは[元のモデル](https://huggingface.co/rinna/japanese-gpt2-xsmall)をUnigram語彙でGGUFに変換した検証用Q8_0。重みはリポジトリに含めない。検証スクリプトで対象ファイルのSHA-256を照合する。スコアラー側では構造・量子化・語彙を検査する。文字列は採点用のコピーだけNFKC正規化する。元のSentencePieceとの完全な分割一致は未確認。
+[検証手順](titiq_verification.md)に従い、生成済み辞書と[両モデル](../src/mac/installer/zenz_runtime/README.md#stage-the-model)を準備する。追加モデルは[元のモデル](https://huggingface.co/rinna/japanese-gpt2-xsmall)をUnigram語彙でGGUFに変換したQ8_0。重みはリポジトリに含めない。検証スクリプトで対象ファイルのSHA-256を照合する。スコアラー側では構造・量子化・語彙を検査する。文字列は採点用のコピーだけNFKC正規化する。元のSentencePieceとの完全な分割一致は未確認。
 
 ```zsh
-export TITIQ_RINNA_TEST_MODEL=/path/to/0-Q8_0.gguf
-export TITIQ_ZENZ_TEST_MODEL=/path/to/zenz-v3.2-small-Q5_K_M.gguf
+src/mac/installer/zenz_runtime/rinna_model_test.zsh
 tools/titiq_verify/rinna.zsh
 ```
 
-検査ビルドを作り、専用の出力先に両モデルとスコアラーを配置する。Sessionのテストは一時プロファイルで1件ずつ実行する。[操作試験](../tools/titiq_verify/scenarios/rinna.json)では既定の変換、初回の追加採点、表示と確定、一覧を閉じた状態の取り消し、数値の保持を確認する。Session用の設定名は `rinna`。スコアラーの実行ファイルからの相対パスは `models/rinna-japanese-gpt2-xsmall-Q8_0.gguf`。読み込み済みのモデルは無効化後もプロセス終了まで常駐する。
+検査ビルドを作り、専用の出力先に両モデルとスコアラーを配置する。Sessionのテストは一時プロファイルで1件ずつ実行する。[操作試験](../tools/titiq_verify/scenarios/rinna.json)では明示オフと既定オンの変換、初回の追加採点、表示と確定、一覧を閉じた状態の取り消し、数値の保持を確認する。Session用の設定名は `rinna`。スコアラーの実行ファイルからの相対パスは `models/rinna-japanese-gpt2-xsmall-Q8_0.gguf`。読み込み済みのモデルは無効化後もプロセス終了まで常駐する。
 
 検証環境で行った専門語の切替判定や全文の全候補探索は未移植。検証用スクリプトで得た数字を本体の実測値と混ぜない。製品のSwift入力画面、配布、署名・公証、利用者環境での切替は対象外。

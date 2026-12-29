@@ -181,6 +181,12 @@ stage_zenz() {
     cp -c $ASSETS/llama-server $2/ 2>/dev/null || cp $ASSETS/llama-server $2/
   fi
   cp -c $ASSETS/$MODEL $2/models/ 2>/dev/null || cp $ASSETS/$MODEL $2/models/
+  if [[ -f $ASSETS/rinna_model.zsh ]]; then
+    (
+      source "$ASSETS/rinna_model.zsh"
+      copy_staged_rinna "$ASSETS" "$2"
+    ) || die "cannot stage rinna"
+  fi
   chmod u+w $2/*(.)
 }
 

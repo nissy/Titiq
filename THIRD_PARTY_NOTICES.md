@@ -9,7 +9,7 @@ Platform-specific notices for bundled Zenz runtime and model files are maintaine
 
 - macOS: `src/mac/installer/zenz_runtime/licenses/THIRD_PARTY_NOTICES.md`
 
-These notices cover the bundled Zenz GGUF model, llama.cpp / ggml runtime
+These notices cover the bundled Zenz and rinna GGUF models, llama.cpp / ggml runtime
 components, and the local inference privacy note.
 
 ## Generated dictionary data
