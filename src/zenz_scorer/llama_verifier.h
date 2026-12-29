@@ -13,7 +13,6 @@
 #include "zenz/zenz_token_info.h"
 #include "zenz_scorer/posix_server.h"
 
-struct ggml_threadpool;
 struct llama_context;
 struct llama_model;
 
@@ -174,7 +173,6 @@ class LlamaVerifier final {
   LlamaVerifierOptions options_;
   llama_model* model_ = nullptr;
   llama_context* context_ = nullptr;
-  ggml_threadpool* cpu_pool_ = nullptr;
   bool on_gpu_ = false;
   const ThreadSettings& Settings() const {
     return on_gpu_ ? options_.metal : options_.cpu;
