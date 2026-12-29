@@ -22,7 +22,7 @@ verify_rinna_payload() {
 
 copy_staged_rinna() {
   local model=$1/models/$RINNA_FILE
-  if [[ ! -e "$model" && ! -L "$model" ]]; then
+  if [[ ${3:-optional} == optional && ! -e "$model" && ! -L "$model" ]]; then
     print -u2 "Zenz only. Run stage_rinna.zsh for additional scoring."
     return 0
   fi

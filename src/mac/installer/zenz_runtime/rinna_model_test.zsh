@@ -18,6 +18,11 @@ reject() {
   fi
 }
 reject missing
+if copy_staged_rinna "$tmp" "$tmp" required 2>/dev/null; then
+  print -u2 "Quality comparison accepted a missing rinna model"
+  exit 1
+fi
+copy_staged_rinna "$tmp" "$tmp" optional
 ln -s "$here/models/$RINNA_FILE" "$model"
 reject symlink
 unlink "$model"
