@@ -458,6 +458,31 @@ TEST(ZenzVerifyFixerTest,
   }
 }
 
+TEST(ZenzVerifyFixerTest, FocusCounterDoesNotTransferReplayToRerankWinner) {
+  ZenzVerifyFixer fixer("一日の雨に二時", 3, {}, false);
+  fixer.SupplyFocus({}, 0, {{"一日の"}, {"雨に"}, {"二時"}});
+  fixer.OnVerified(std::vector<ZenzTokenInfo>{
+      Token("一日の雨に", 0, {}),
+      Token("二時", -12, {{"2", -.1f}, {"二", -12}}), End(0)});
+  fixer.OnVerified(std::nullopt);
+  ASSERT_EQ(fixer.NextStep().kind, Kind::kConvert);
+  fixer.OnConverted({"一日の雨に2時", true, false});
+  fixer.SupplyFocus({}, 1, {{"一日の", "1日の"}, {"雨に", "飴に"}, {"2時"}});
+  fixer.OnVerified(std::vector<ZenzTokenInfo>{
+      Token("一", -2, {{"1", -1}, {"一", -2}}), Token("日の", 0, {}),
+      Token("雨", -1, {{"飴", -.8f}, {"雨", -1}}), Token("に2時", 0, {}),
+      End(0)});
+  fixer.StartFocus(fixer.sentence(), true, {"いちにちの", "あめに", "にじ"});
+  ASSERT_EQ(fixer.FocusTarget(), "1日の雨に2時");
+  fixer.ScoreFocus({Token("1日の雨に2時", -3, {}), End(0)});
+  ASSERT_EQ(fixer.StartRerank(),
+            (std::vector<std::string>{"一日の雨に2時", "一日の飴に2時"}));
+  fixer.FinishRerank(1);
+  EXPECT_EQ(fixer.FocusWinner(), "一日の飴に2時");
+  EXPECT_TRUE(fixer.HasReviewWinner());
+  EXPECT_EQ(fixer.stop(), Stop::kPassed);
+}
+
 TEST(ZenzVerifyFixerTest, ContextReviewRequiresLongReadingAndUnprotectedWord) {
   auto short_keys = LongReadings();
   short_keys.back() = "がみじかいためもっとじかんがほしい";
@@ -985,6 +1010,22 @@ TEST(ZenzVerifyFixerTest, DigitDraftRetriesOnlyCheckedPrefix) {
   EXPECT_EQ(fixer.NextStep().text, "2");
   fixer.OnVerified(WritesNext("年"));
   EXPECT_EQ(fixer.NextStep().kind, Kind::kConvert);
+}
+
+TEST(ZenzVerifyFixerTest, DigitDraftChecksEveryTokenOfSingleLongCounter) {
+  for (int failure : {-1, 1, 2, 3}) {
+    ZenzVerifyFixer fixer("十二", 1.0f);
+    fixer.OnVerified(std::vector<ZenzTokenInfo>{
+        Token("十二", -6.0f, {{"1", -0.1f}, {"十二", -6.0f}}), End()});
+    fixer.DraftDigits("じゅうにじかんを");
+    ASSERT_EQ(fixer.NextStep().text, "12時間");
+    auto tokens = Agreeing(fixer.NextStep().text);
+    if (failure >= 0) tokens[failure].top.front().bytes = "3";
+    fixer.OnVerified(tokens);
+    EXPECT_EQ(fixer.NextStep().kind,
+              failure >= 0 ? Kind::kVerify : Kind::kConvert);
+    EXPECT_EQ(fixer.NextStep().text, failure >= 0 ? "1" : "12時間");
+  }
 }
 
 TEST(ZenzVerifyFixerTest, DigitSeriesRequiresAgreementThroughLastCounter) {

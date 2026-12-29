@@ -228,7 +228,14 @@ void ZenzVerifyFixer::DraftDigits(absl::string_view reading) {
     if (series.front() != pending_text_.back() ||
         Util::CharsLen(series) > kMaxNumberDigits + 1)
       break;
-    if (count > 0) digit_draft_ = series.substr(1);
+    // A multi-character counter can span several conversion segments.
+    // Predict it together with the remaining digits, using the same
+    // per-token agreement check and retry as for a sequence of counts.
+    const auto suffix = series.find_first_not_of("0123456789");
+    if (count > 0 ||
+        (suffix != series.npos && suffix > 1 &&
+         Util::CharsLen(absl::string_view(series).substr(suffix)) > 1))
+      digit_draft_ = series.substr(1);
     reading.remove_prefix(best->consumed_key_byte_len);
     if (reading.empty()) break;
   }
@@ -952,8 +959,8 @@ bool SameCounter(const std::vector<std::string>& group,
 void ZenzVerifyFixer::ConsiderCounter(
     const FocusInput& input, const std::vector<std::string>& readings) {
   const auto& groups = input.review_groups;
-  if (scores_ || !rerank_choices_.empty() || !input.ranges.empty() ||
-      groups.size() != readings.size() || input.source != verified_source_ ||
+  if (scores_ || !input.ranges.empty() || groups.size() != readings.size() ||
+      input.source != verified_source_ ||
       !Spells(input.tokens, Fold(input.text)))
     return;
   FocusSentence candidate;
@@ -1073,6 +1080,9 @@ void ZenzVerifyFixer::RecordPromptCoverage(absl::string_view debug) {
 std::vector<std::string> ZenzVerifyFixer::StartRerank() {
   if (focusing() || !FocusWinner().empty() || rerank_choices_.empty())
     return {};
+  // A failed counter check may leave ordinary alternatives pending.
+  // They must not inherit the direct comparison's replay permissions.
+  if (stop_ == Stop::kDirectComparison) Finish(Stop::kPassed);
   std::vector<std::string> texts;
   for (const auto& choice : rerank_choices_) texts.push_back(Fold(choice.text));
   // The cached score cannot stand in for policy checks on mixed-script
