@@ -6,9 +6,11 @@
 #include <limits.h>
 #include <mach-o/dyld.h>
 
+#include <chrono>
 #include <csignal>
 #include <cstdint>
 #include <cstdlib>
+#include <filesystem>
 #include <iostream>
 #include <memory>
 #include <string>
@@ -27,6 +29,7 @@
 #include "zenz/zenz_unix_socket_path.h"
 #include "zenz_scorer/llama_verifier.h"
 #include "zenz_scorer/posix_server.h"
+#include "zenz_scorer/rinna_scorer.h"
 
 namespace {
 
@@ -159,9 +162,10 @@ int main() {
 
   auto verifier = std::make_shared<mozc::zenz_scorer::LlamaVerifier>(
       LoadVerifierOptions(executable_directory));
+  mozc::zenz_scorer::PosixZenzBackend backend;
   mozc::zenz_scorer::PosixZenzScorerServer server(
       socket_path,
-      mozc::zenz_scorer::CreateLlamaVerifyBackend(verifier));
+      [&backend](const auto& request) { return backend(request); });
   std::string error;
   // Only the scorer that holds the lock loads the model: a second one started
   // at the same time ends here without loading it.
@@ -177,6 +181,28 @@ int main() {
 #if defined(TITIQ_VERIFY_INSTANCE)
   if (g_shutdown_requested) return 3;
 #endif
+  // Opt in by packaging the second model alongside Zenz. Never load a
+  // path supplied by a client. A Zenz-only package keeps the v3 protocol.
+  const std::string model =
+      executable_directory + "/models/rinna-japanese-gpt2-xsmall-Q8_0.gguf";
+  std::error_code ec;
+  mozc::zenz_scorer::BatchScore score;
+  if (verifier->loaded() && std::filesystem::is_regular_file(model, ec)) {
+    // ServeOne is serial. Do not allocate the optional model on a
+    // Zenz-only run, and never retry a corrupt model on every keystroke.
+    score = [model, attempted = false,
+             rinna = std::make_shared<mozc::zenz_scorer::RinnaScorer>()](
+                auto context, const auto& choices, const auto& stop) mutable {
+      if (!attempted) {
+        attempted = true;
+        if (!rinna->Load(model))
+          std::cerr << "[titiq-zenz-scorer] optional model unavailable\n";
+      }
+      return rinna->Score(context, choices, stop);
+    };
+  }
+  backend = mozc::zenz_scorer::CreateLlamaVerifyBackend(
+      verifier, std::chrono::seconds(60), std::move(score));
   if (!server.Start(&error)) {
     std::cerr << "[titiq-zenz-scorer] start failed: " << error << '\n';
     return 1;

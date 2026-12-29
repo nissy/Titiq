@@ -286,6 +286,154 @@ TEST(LlamaVerifyBackendTest, LoadIsRetriedOnlyAfterTheWait) {
   std::filesystem::remove(link);
 }
 
+TEST(LlamaVerifyBackendTest, RerankIsolatesTheFirstCheckFromOtherInputs) {
+  if (ModelPath().empty()) GTEST_SKIP();
+  LlamaVerifierOptions options;
+  options.model_path = ModelPath();
+  options.use_gpu = false;
+  LlamaVerifier verifier(options);
+  std::string error;
+  ASSERT_TRUE(verifier.Load(&error)) << error;
+  LlamaVerifierStats stats;
+  std::vector<zenz::ZenzTokenInfo> tokens;
+  const auto check = [&](std::string_view prompt, bool first) {
+    return verifier.Verify(prompt, kTarget, &tokens, &stats, &error, first);
+  };
+  const std::string prompt = "\uEE02今日の\uEE00カタガコル\uEE01";
+  ASSERT_TRUE(check("\uEE02別の\uEE00カタガコル\uEE01", false));
+  ASSERT_TRUE(check(prompt, true));
+  EXPECT_EQ(stats.reused_tokens, 0);
+  const std::string after_other = zenz::EncodeZenzTokenInfo(tokens);
+  ASSERT_FALSE(after_other.empty());
+  ASSERT_TRUE(check(prompt, true));
+  EXPECT_EQ(stats.reused_tokens, 0);
+  EXPECT_EQ(zenz::EncodeZenzTokenInfo(tokens), after_other);
+  LlamaVerifier cold(options);
+  ASSERT_TRUE(cold.Load(&error)) << error;
+  ASSERT_TRUE(cold.Verify(prompt, kTarget, &tokens, &stats, &error, true));
+  EXPECT_EQ(stats.reused_tokens, 0);
+  EXPECT_EQ(zenz::EncodeZenzTokenInfo(tokens), after_other);
+  ASSERT_TRUE(check("\uEE02別の\uEE00カタガコル\uEE01", false));
+  EXPECT_EQ(stats.reused_tokens, stats.prompt_tokens + stats.target_tokens);
+}
+
+TEST(LlamaVerifyBackendTest, RerankLimitsOverridesOfCheckedKanjiCompounds) {
+  using internal::RequiredLead;
+  EXPECT_GT(RequiredLead("送信を", "発進を", false, 7), -2);
+  EXPECT_LT(RequiredLead("発進予定", "送信予定", false, 7), -4);
+  EXPECT_LT(RequiredLead("運航予定", "運行予定", false, 6), -2);
+  EXPECT_GT(RequiredLead("会員制", "開院税", false, 10), -5);
+  EXPECT_LT(RequiredLead("交渉を", "公称を", false, 12), -3);
+  EXPECT_DOUBLE_EQ(RequiredLead("交渉を", "公称を", true, 12), 0);
+}
+
+TEST(LlamaVerifyBackendTest, RerankIsolatesStrictScoresFromOrdinaryChecks) {
+  if (ModelPath().empty()) GTEST_SKIP();
+  LlamaVerifierOptions options;
+  options.model_path = ModelPath();
+  options.use_gpu = false;
+  auto verifier = std::make_shared<LlamaVerifier>(options);
+  std::string error;
+  ASSERT_TRUE(verifier->Load(&error)) << error;
+  auto backend = CreateLlamaVerifyBackend(
+      verifier, std::chrono::seconds(60),
+      [](auto, const auto&, const auto&) {
+        return std::vector<double>{-100, -1};
+      });
+  LlamaVerifierStats stats;
+  std::vector<zenz::ZenzTokenInfo> before, after;
+  ASSERT_TRUE(verifier->Verify(kPrompt, kTarget, &before, &stats, &error));
+  PosixZenzRequest request;
+  request.verify = request.rerank = true;
+  request.prompt = "\uEE00ハシヲワタル\uEE01";
+  request.verify_target = std::string("B箸を渡る") + '\0' + "橋を渡る";
+  ASSERT_EQ(backend(request).status, zenz::kZenzWireStatusOk);
+  ASSERT_TRUE(verifier->Verify(kPrompt, kTarget, &after, &stats, &error));
+  EXPECT_EQ(stats.reused_tokens, stats.prompt_tokens + stats.target_tokens);
+  EXPECT_TRUE(SameTokens(before, after));
+  ASSERT_TRUE(verifier->Verify(kPrompt, "肩がこります", &after, &stats, &error));
+  EXPECT_GT(stats.reused_tokens, 0);
+
+  LlamaVerifier control(options);
+  ASSERT_TRUE(control.Load(&error)) << error;
+  ASSERT_TRUE(control.Verify(kPrompt, kTarget, &before, &stats, &error));
+  ASSERT_TRUE(control.Verify(kPrompt, "肩がこります", &before, &stats, &error));
+  EXPECT_TRUE(SameTokens(before, after));
+}
+
+TEST(LlamaVerifyBackendTest, RerankRequiresEvidenceForCompoundSpellings) {
+  using internal::RequiredLead;
+  EXPECT_DOUBLE_EQ(RequiredLead("ハッカクを", "八角を", false, 6), 0);
+  EXPECT_LT(RequiredLead("ハッカクした", "発覚した", false, 8), 0);
+  EXPECT_DOUBLE_EQ(RequiredLead("けん査に", "検査に", false, 5), 0);
+  EXPECT_DOUBLE_EQ(RequiredLead("からだの", "身体の", true, 10),
+                   std::log(3.0));
+  EXPECT_LT(RequiredLead("色シロの", "色白の", false, 5), 0);
+  EXPECT_DOUBLE_EQ(RequiredLead("規格を決める", "企画をきめる", false, 5), 0);
+  EXPECT_LT(RequiredLead("原稿を校正", "原稿を構成", false, 5), 0);
+  EXPECT_LT(RequiredLead("タイヤ2個の石", "タイヤ2個の意思", false, 5), 0);
+  EXPECT_DOUBLE_EQ(RequiredLead("かえる", "帰る", true, 4), std::log(2.0));
+}
+
+TEST(LlamaVerifyBackendTest, RerankIsOptionalAndReturnsOnlyAnIndex) {
+  if (ModelPath().empty()) GTEST_SKIP();
+  LlamaVerifierOptions options;
+  options.model_path = ModelPath();
+  options.use_gpu = false;
+  auto verifier = std::make_shared<LlamaVerifier>(options);
+  PosixZenzRequest request;
+  request.verify = true;
+  request.rerank = true;
+  request.prompt = "\uEE02運動の後は\uEE03設定\uEE00カタガコル\uEE01";
+  request.verify_target = std::string("C型が凝る") + '\0' + kTarget;
+  EXPECT_NE(CreateLlamaVerifyBackend(verifier)(request).status,
+            zenz::kZenzWireStatusOk);
+  int calls = 0;
+  double margin = 0;
+  auto backend = CreateLlamaVerifyBackend(
+      verifier, std::chrono::seconds(60),
+      [&](auto context, const auto& words, const auto&) {
+        ++calls;
+        EXPECT_EQ(context, "運動の後は");
+        EXPECT_EQ(words, (std::vector<std::string>{"型が凝る", kTarget}));
+        return std::vector<double>{-100, -100 + margin};
+      });
+  EXPECT_EQ(backend(request).value, std::string(1, 0));
+  margin = 99;
+  const auto response = backend(request);
+  EXPECT_EQ(response.status, zenz::kZenzWireStatusOk);
+  EXPECT_EQ(response.value, std::string(1, 1));
+  EXPECT_TRUE(response.token_info.empty());
+  EXPECT_TRUE(response.debug.empty());
+  request.verify_target.push_back('\0');
+  EXPECT_NE(backend(request).status, zenz::kZenzWireStatusOk);
+  request.verify_target = std::string("2型が凝る") + '\0' + kTarget;
+  EXPECT_NE(backend(request).status, zenz::kZenzWireStatusOk);
+  EXPECT_EQ(calls, 2);
+}
+
+TEST(LlamaVerifyBackendTest, RepeatedCompoundRequiresLocalSupport) {
+  if (ModelPath().empty()) GTEST_SKIP();
+  LlamaVerifierOptions options;
+  options.model_path = ModelPath();
+  options.use_gpu = false;
+  auto verifier = std::make_shared<LlamaVerifier>(options);
+  std::vector<std::string> contexts;
+  auto backend = CreateLlamaVerifyBackend(
+      verifier, std::chrono::seconds(60),
+      [&](auto context, const auto&, const auto&) {
+        contexts.emplace_back(context);
+        return std::vector<double>{-10, contexts.size() == 1 ? -2.0 : -9.0};
+      });
+  PosixZenzRequest request;
+  request.verify = request.rerank = true;
+  request.prompt = "\uEE02橋の架設工事のために事務所の\uEE00カセツヒ\uEE01";
+  request.verify_target = std::string("C仮設費") + '\0' + "架設費";
+  EXPECT_EQ(backend(request).value, std::string(1, 0));
+  EXPECT_EQ(contexts, (std::vector<std::string>{"橋の架設工事のために事務所の",
+                                                "工事のために事務所の"}));
+}
+
 TEST_P(LlamaVerifierTest, ReusedRankingDoesNotFreezeNextTokenOrEnd) {
   const std::string model = ModelPath();
   if (model.empty()) {

@@ -9,6 +9,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -19,6 +20,7 @@
 #include "base/strings/japanese.h"
 #include "base/util.h"
 #include "zenz/zenz_token_info.h"
+#include "zenz/zenz_wire_protocol.h"
 
 namespace mozc::session {
 namespace {
@@ -245,7 +247,8 @@ struct Edit {
 // Compare at a token boundary inside both spellings of this segment.
 // A differing byte inside a UTF-8 character is not a token boundary.
 std::optional<float> LocalGain(const Tokens& tokens, absl::string_view original,
-                               absl::string_view alternate, size_t end) {
+                               absl::string_view alternate, size_t end,
+                               float minimum = 1.0f) {
   size_t pos = 0;
   while (pos < end && pos < alternate.size() &&
          original[pos] == alternate[pos]) {
@@ -260,7 +263,7 @@ std::optional<float> LocalGain(const Tokens& tokens, absl::string_view original,
       std::optional<float> best;
       for (const auto& alt : token.top) {
         const float gain = alt.logprob - token.logprob;
-        if (!alt.bytes.empty() && std::isfinite(gain) && gain >= 1.0f &&
+        if (!alt.bytes.empty() && std::isfinite(gain) && gain >= minimum &&
             absl::StartsWith(rest, alt.bytes) && (!best || gain > *best)) {
           best = gain;
         }
@@ -274,7 +277,8 @@ std::optional<float> LocalGain(const Tokens& tokens, absl::string_view original,
 
 std::vector<Edit> FocusEdits(const ZenzVerifyFixer::Groups& groups,
                              const ZenzProtectedRanges& ranges,
-                             const Tokens& tokens, const std::string& text) {
+                             const Tokens& tokens, const std::string& text,
+                             float minimum = 1.0f) {
   std::vector<Edit> edits;
   const std::string original = Fold(text);
   std::set<std::string> seen{original};
@@ -301,7 +305,8 @@ std::vector<Edit> FocusEdits(const ZenzVerifyFixer::Groups& groups,
         alt.replace(folded, folded_end - folded, word);
         if (!seen.insert(alt).second) continue;
         if (auto gain = LocalGain(tokens, original, alt,
-                                  std::min(folded_end, folded + word.size()))) {
+                                  std::min(folded_end, folded + word.size()),
+                                  minimum)) {
           edits.push_back({*gain - 0.15f * (eligible - 1), i, group[j]});
         }
       }
@@ -376,13 +381,337 @@ std::vector<ZenzVerifyFixer::FocusSentence> FocusSentences(
       [](const auto& a, const auto& b) { return a.priority > b.priority; });
   return result;
 }
+
+constexpr std::u32string_view kNumberChars =
+    U"0123456789〇一二三四五六七八九十百千万億兆";
+
+std::u32string NumberCharacters(std::u32string_view value) {
+  std::u32string digits;
+  for (char32_t c : value) {
+    if (kNumberChars.find(c) != kNumberChars.npos) digits += c;
+  }
+  return digits;
+}
+
+// Inspect only the changed span. Digits outside it (dates, units etc.)
+// must not prevent an unrelated correction. Never replace a numeric span,
+// introduce digits, change ASCII identifiers, or change only kana spelling.
+bool SafeEdit(std::u32string_view from, std::u32string_view to) {
+  const auto ideograph = [](char32_t c) {
+    return Util::GetScriptType(c) == Util::KANJI || c == U'々';
+  };
+  const auto japanese = [&](char32_t c) {
+    return ideograph(c) || Util::GetScriptType(c) == Util::HIRAGANA ||
+           Util::GetScriptType(c) == Util::KATAKANA || c == U'ー';
+  };
+  return !from.empty() && !to.empty() &&
+         from.find_first_not_of(kNumberChars) != from.npos &&
+         to.find_first_of(kNumberChars) == to.npos &&
+         std::all_of(from.begin(), from.end(),
+                     [&](char32_t c) {
+                       return japanese(c) || (c >= U'0' && c <= U'9');
+                     }) &&
+         std::all_of(to.begin(), to.end(), japanese) &&
+         std::any_of(to.begin(), to.end(), ideograph);
+}
+
+struct Difference {
+  size_t left;
+  size_t right;
+};
+
+Difference ChangedSpan(std::u32string_view a, std::u32string_view b) {
+  size_t left = 0;
+  while (!a.empty() && !b.empty() && a.front() == b.front()) {
+    a.remove_prefix(1);
+    b.remove_prefix(1);
+    ++left;
+  }
+  while (!a.empty() && !b.empty() && a.back() == b.back()) {
+    a.remove_suffix(1);
+    b.remove_suffix(1);
+  }
+  return {left, left + a.size()};
+}
+
+// A kanji numeral at the start of an ordinary dictionary compound
+// can be part of its spelling. Never reinterpret a run of numerals,
+// a digit, or an isolated counter as such a compound.
+bool LexicalNumeral(std::u32string_view prefix, std::u32string_view before,
+                    std::u32string_view after, std::u32string_view suffix) {
+  const auto ordinary = [](char32_t c) {
+    return Util::GetScriptType(c) == Util::KANJI &&
+           kNumberChars.find(c) == kNumberChars.npos;
+  };
+  return (prefix.empty() ||
+          kNumberChars.find(prefix.back()) == kNumberChars.npos) &&
+         !before.empty() &&
+         std::all_of(before.begin(), before.end(), ordinary) &&
+         !after.empty() && Util::GetScriptType(after.front()) == Util::KANJI &&
+         kNumberChars.find(after.front()) != kNumberChars.npos &&
+         (after.size() == 1
+              ? !suffix.empty() && ordinary(suffix.front())
+              : std::all_of(after.begin() + 1, after.end(), ordinary));
+}
 }  // namespace
 
-void ZenzVerifyFixer::StartFocus(const std::string& baseline) {
+// Two independent revisions can enclose unchanged segments. Preserve
+// one revision while restoring the other, only when both spellings are
+// visible on the original path. Never synthesize a new segmentation.
+std::vector<ZenzVerifyFixer::FocusSentence> ZenzVerifyFixer::SeparateRevisions(
+    const ZenzVerifyFixer::Groups& first, const ZenzVerifyFixer::Groups& last,
+    const std::string& initial, const std::string& answer) {
+  if (first.size() < 3 || last.size() != first.size()) return {};
+  std::string from, to;
+  std::vector<size_t> changed;
+  std::vector<size_t> restore;
+  for (size_t i = 0; i < first.size(); ++i) {
+    if (first[i].empty() || last[i].empty()) return {};
+    const auto& old = first[i][0];
+    const auto& word = last[i][0];
+    if (old.empty() || word.empty()) return {};
+    from += old;
+    to += word;
+    if (old == word) continue;
+    if (changed.size() == 2 ||
+        std::find(first[i].begin(), first[i].end(), word) == first[i].end() ||
+        ZenzVerifyFixer::ProtectedReviewEdit(first, i, word) ||
+        ZenzVerifyFixer::ProtectedReviewEdit(last, i, old))
+      return {};
+    const auto a = Util::Utf8ToUtf32(Fold(old));
+    const auto b = Util::Utf8ToUtf32(Fold(word));
+    const auto [l, r] = ChangedSpan(a, b);
+    const auto before = std::u32string_view(a).substr(l, r - l);
+    const auto after =
+        std::u32string_view(b).substr(l, b.size() - l - (a.size() - r));
+    if (before.find_first_of(kNumberChars) != before.npos ||
+        after.find_first_of(kNumberChars) != after.npos ||
+        (!SafeEdit(after, before) && !SafeEdit(before, after)))
+      return {};
+    if (SafeEdit(after, before)) restore.push_back(i);
+    changed.push_back(i);
+  }
+  if (restore.empty() || changed.size() != 2 || changed[0] + 1 == changed[1] ||
+      from != initial || to != answer ||
+      NumberCharacters(Util::Utf8ToUtf32(Fold(from))) !=
+          NumberCharacters(Util::Utf8ToUtf32(Fold(to))))
+    return {};
+  std::vector<ZenzVerifyFixer::FocusSentence> result{{.text = answer}};
+  for (size_t undo : restore) {
+    const size_t keep =
+        undo == changed.front() ? changed.back() : changed.front();
+    std::string text;
+    for (size_t i = 0; i < first.size(); ++i)
+      text += i == keep ? last[i][0] : first[i][0];
+    result.push_back(
+        {.text = std::move(text), .changed = {{keep, last[keep][0]}}});
+  }
+  return result;
+}
+
+// Only reconsider segments touched by Zenz. Keep the exact dictionary
+// spelling and its source segment separate from the folded scoring text.
+std::vector<ZenzVerifyFixer::FocusSentence>
+ZenzVerifyFixer::InitialAlternatives(const ZenzVerifyFixer::Groups& groups,
+                                     const std::string& initial,
+                                     const std::string& answer) {
+  const auto original = Util::Utf8ToUtf32(Fold(initial));
+  const auto current = Util::Utf8ToUtf32(Fold(answer));
+  const auto [left, right] = ChangedSpan(original, current);
+  if (left == right) return {};
+  // Do not unwind independent corrections spanning unrelated words.
+  size_t touched = 0;
+  std::string joined;
+  for (const auto& group : groups) {
+    if (group.empty() || group.front().empty()) return {};
+    joined += group.front();
+  }
+  if (joined != initial) return {};
+  std::vector<ZenzVerifyFixer::FocusSentence> result;
+  result.push_back({.text = answer});
+  std::set<std::string> seen{Fold(answer), Fold(initial)};
+  const auto [a, b] = ChangedSpan(current, original);
+  // Same surface key does not prove the pronunciation of a compound.
+  // Do not undo a checked single-kanji correction within a kanji run.
+  const bool compound =
+      b - a == 1 && right - left == 1 &&
+      ((left > 0 && Util::GetScriptType(original[left - 1]) == Util::KANJI) ||
+       (right < original.size() &&
+        Util::GetScriptType(original[right]) == Util::KANJI));
+  // The iteration mark repeats the preceding kanji. Restoring its
+  // dictionary spelling does not replace one kanji with another.
+  const bool repetition = left > 0 && right == left + 1 &&
+                          original[left] == U'々' && b == a + 1 &&
+                          current[a] == original[left - 1];
+  const auto before = std::u32string_view(current).substr(a, b - a);
+  const auto after = std::u32string_view(original).substr(left, right - left);
+  const auto suffix = std::u32string_view(original).substr(right);
+  const bool lexical =
+      after.size() == 1 && before.size() >= 2 && suffix.size() >= 2 &&
+      Util::GetScriptType(suffix[1]) == Util::KANJI &&
+      LexicalNumeral(std::u32string_view(original).substr(0, left), before,
+                     after, suffix);
+  const bool ending =
+      compound && left >= 2 &&
+      Util::GetScriptType(original[left - 1]) == Util::KANJI &&
+      Util::GetScriptType(original[left - 2]) == Util::KANJI &&
+      (suffix.empty() || Util::GetScriptType(suffix.front()) != Util::KANJI) &&
+      Util::GetScriptType(current[a]) == Util::KANJI &&
+      Util::GetScriptType(original[left]) == Util::KANJI;
+  if (lexical ||
+      ((!compound || repetition || ending) && SafeEdit(before, after))) {
+    result.push_back({.text = initial});
+  }
+  if (groups.size() < 3) {
+    if (result.size() < 2) return {};
+    return result;
+  }
+  size_t byte = 0, pos = 0;
+  for (size_t i = 0; i < groups.size(); ++i) {
+    const auto& group = groups[i];
+    const size_t end = pos + Util::CharsLen(group.front());
+    if (pos < right && end > left) {
+      if (++touched > 2) return {};
+      for (size_t j = 1; j < group.size() && j < 3; ++j) {
+        if (group[j].empty()) continue;
+        auto text = initial;
+        text.replace(byte, group.front().size(), group[j]);
+        const auto folded = Fold(text);
+        if (!seen.insert(folded).second) continue;
+        const auto next = Util::Utf8ToUtf32(folded);
+        // A generated digit embedded in a misconverted word can disappear,
+        // but the numbers present in the initial dictionary path cannot.
+        if (NumberCharacters(original) != NumberCharacters(next)) continue;
+        const auto [start, stop] = ChangedSpan(current, next);
+        const size_t tail = current.size() - stop;
+        if (!SafeEdit(std::u32string_view(current).substr(start, stop - start),
+                      std::u32string_view(next).substr(
+                          start, next.size() - start - tail)))
+          continue;
+        // A single-character segment immediately after an unchanged
+        // digit cannot be in the interior of a kanji run. The original
+        // numeric sequence must still match, as checked above.
+        const bool counter = start > 0 && current[start - 1] >= U'0' &&
+                             current[start - 1] <= U'9' && start == pos &&
+                             end == pos + 1 && Util::CharsLen(group[j]) == 1 &&
+                             Util::GetScriptType(next[start]) == Util::KANJI &&
+                             current[start] != next[start];
+        if (!counter &&
+            ZenzVerifyFixer::ProtectedReviewEdit(groups, i, group[j]))
+          continue;
+        if (result.size() == zenz::kMaxRerankChoices) return {};
+        result.push_back({.text = std::move(text), .changed = {{i, group[j]}}});
+      }
+    }
+    byte += group.front().size();
+    pos = end;
+  }
+  if (result.size() == 1) return {};
+  return result;
+}
+
+// Compare only single edits on a path which spells the actual answer.
+// The first differing byte can be inside a token spanning two segments.
+void ZenzVerifyFixer::AddCloseAlternatives(const FocusInput& input) {
+  const auto& groups = input.review_groups;
+  const auto& text = input.text;
+  const auto base = Fold(text);
+  if (groups.size() < 3 || !input.ranges.empty() || !Spells(input.tokens, base))
+    return;
+  std::vector<FocusSentence> choices;
+  size_t offset = 0;
+  for (size_t i = 0; i < groups.size(); ++i) {
+    const auto& group = groups[i];
+    if (group.empty() || group.front().empty() ||
+        text.compare(offset, group[0].size(), group[0]) != 0)
+      return;
+    offset += group[0].size();
+  }
+  if (offset != text.size()) return;
+  offset = 0;
+  for (size_t i = 0; i < groups.size(); ++i) {
+    const auto& group = groups[i];
+    const auto from = Util::Utf8ToUtf32(Fold(group[0]));
+    for (size_t j = 1; j < group.size() && j < 6; ++j) {
+      if (group[j].empty()) continue;
+      auto candidate = text;
+      candidate.replace(offset, group[0].size(), group[j]);
+      const auto gain = TokenGain(input.tokens, base, Fold(candidate));
+      if (!gain || *gain < -std::log(2.0f)) continue;
+      const auto to = Util::Utf8ToUtf32(Fold(group[j]));
+      const auto [left, right] = ChangedSpan(from, to);
+      const auto before = std::u32string_view(from).substr(left, right - left);
+      const auto after = std::u32string_view(to).substr(
+          left, to.size() - left - (from.size() - right));
+      const bool lexical =
+          left == 0 && after.size() >= 2 && before.size() == after.size() &&
+          LexicalNumeral(
+              Util::Utf8ToUtf32(Fold(std::string_view(text).substr(0, offset))),
+              before, after, std::u32string_view(from).substr(right));
+      if ((!SafeEdit(before, after) && !lexical) ||
+          before.find_first_of(kNumberChars) != before.npos ||
+          ProtectedReviewEdit(groups, i, group[j]))
+        continue;
+      choices.push_back({.priority = *gain - 0.15f * j,
+                         .text = std::move(candidate),
+                         .changed = {{i, group[j]}}});
+    }
+    offset += group[0].size();
+  }
+  if (choices.empty()) return;
+  std::stable_sort(
+      choices.begin(), choices.end(),
+      [](const auto& x, const auto& y) { return x.priority > y.priority; });
+  rerank_source_ = input.source;
+  for (auto& choice : choices) {
+    const auto folded = Fold(choice.text);
+    if (absl::c_any_of(rerank_choices_, [&](const auto& other) {
+          return Fold(other.text) == folded;
+        }))
+      continue;
+    if (rerank_choices_.empty()) rerank_choices_.push_back({.text = text});
+    rerank_choices_.push_back(std::move(choice));
+    if (rerank_choices_.size() >= first_strict_choice_ + 3) break;
+  }
+}
+
+void ZenzVerifyFixer::StartFocus(const std::string& baseline,
+                                 bool retain_initial) {
   if (!done() || focus_started_ || stop_ == Stop::kFailed ||
       stop_ == Stop::kKeptWord)
     return;
   focus_started_ = true;
+  if (retain_initial && !focus_inputs_.empty() && protected_.empty() &&
+      kept_spellings_.empty() && sentence_ == baseline) {
+    const auto& first = focus_inputs_.front();
+    if (first.source == 0 && first.ranges.empty() &&
+        first.review_groups.size() >= 2) {
+      const auto current = std::find_if(
+          focus_inputs_.rbegin(), focus_inputs_.rend(),
+          [&](const FocusInput& input) { return input.text == baseline; });
+      if (current != focus_inputs_.rend()) {
+        // A two-segment original only offers full restoration. Skip that
+        // comparison if the checked sentence already leads it by 100:1.
+        // This does not suppress independent edits on the current path.
+        if (first.text != baseline &&
+            (first.review_groups.size() >= 3 ||
+             ZenzVerifyTotal(current->tokens) - ZenzVerifyTotal(first.tokens) <
+                 std::log(100.0f))) {
+          rerank_choices_ =
+              InitialAlternatives(first.review_groups, first.text, baseline);
+        }
+        first_strict_choice_ = std::max<size_t>(1, rerank_choices_.size());
+        AddCloseAlternatives(*current);
+        if (rerank_choices_.empty() && current->ranges.empty() &&
+            first.text != baseline) {
+          rerank_choices_ =
+              SeparateRevisions(first.review_groups, current->review_groups,
+                                first.text, baseline);
+          first_strict_choice_ = std::max<size_t>(1, rerank_choices_.size());
+        }
+      }
+    }
+  }
   for (auto i = focus_inputs_.rbegin(); i != focus_inputs_.rend(); ++i) {
     if (i->groups.size() < 3 || i->text != baseline ||
         !Spells(i->tokens, Fold(baseline)))
@@ -393,18 +722,49 @@ void ZenzVerifyFixer::StartFocus(const std::string& baseline) {
     focus_best_ = focus_initial_ + 3.0f;
     const auto edits = FocusEdits(i->groups, i->ranges, i->tokens, baseline);
     focus_queue_ = FocusSentences(i->groups, edits, baseline);
+    // The short-input path has no review cache. Preserve the first
+    // comparison slot for a sentence we have not just rejected. This
+    // does not discard the independent rinna comparison.
+    if (retain_initial && baseline == sentence_ && !inferior_target_.empty()) {
+      std::erase_if(focus_queue_, [&](const FocusSentence& candidate) {
+        return Fold(candidate.text) == inferior_target_;
+      });
+    }
     if (scores_) {
       if (!i->review_groups.empty()) i->groups = std::move(i->review_groups);
       review_input_ = std::move(*i);
     }
     break;
   }
+  inferior_target_.clear();
   focus_inputs_.clear();
+}
+
+std::vector<std::string> ZenzVerifyFixer::StartRerank() {
+  if (focusing() || !FocusWinner().empty() || rerank_choices_.empty())
+    return {};
+  std::vector<std::string> texts;
+  for (const auto& choice : rerank_choices_) texts.push_back(Fold(choice.text));
+  rerank_pending_ = true;
+  return texts;
+}
+
+void ZenzVerifyFixer::FinishRerank(size_t index) {
+  if (!reranking()) return;
+  if (index > 0 && index < rerank_choices_.size()) {
+    focus_winner_ = std::move(rerank_choices_[index]);
+    focus_source_ = index < first_strict_choice_ ? 0 : rerank_source_;
+    review_winner_ = true;  // Require exact replay and recheck protection.
+  }
+  rerank_pending_ = false;
+  rerank_choices_.clear();
 }
 
 std::string ZenzVerifyFixer::FocusTarget() const {
   if (reviewing()) return review_->target;
-  return focusing() ? Fold(focus_queue_[focus_index_].text) : std::string();
+  return focus_index_ < focus_queue_.size()
+             ? Fold(focus_queue_[focus_index_].text)
+             : std::string();
 }
 
 bool ZenzVerifyFixer::FocusDecided() const {
@@ -424,6 +784,8 @@ void ZenzVerifyFixer::FinishFocus() {
 }
 
 void ZenzVerifyFixer::AbortFocus() {
+  rerank_pending_ = false;
+  rerank_choices_.clear();
   review_.reset();
   review_input_.reset();
   review_winner_ = false;
@@ -433,7 +795,7 @@ void ZenzVerifyFixer::AbortFocus() {
 }
 
 void ZenzVerifyFixer::ScoreFocus(const Tokens& tokens) {
-  if (!focusing() || !Spells(tokens, FocusTarget())) {
+  if (reranking() || !focusing() || !Spells(tokens, FocusTarget())) {
     AbortFocus();
     return;
   }
@@ -449,8 +811,8 @@ void ZenzVerifyFixer::ScoreFocus(const Tokens& tokens) {
 }
 
 bool ZenzVerifyFixer::HasReusableFocusScore() const {
-  return scores_ && !reviewing() && focusing() && !FocusDecided() &&
-         scores_->contains({0, FocusTarget()});
+  return scores_ && !reviewing() && focus_index_ < focus_queue_.size() &&
+         !FocusDecided() && scores_->contains({0, FocusTarget()});
 }
 
 bool ZenzVerifyFixer::ReuseFocusScore() {
@@ -522,6 +884,11 @@ void ZenzVerifyFixer::OnVerified(
   }
   if (previous_.has_value() && total <= previous_->second) {
     // Zenz likes the fixed sentence less: keep the one before.
+    if (!scores_ && !focus_inputs_.empty() &&
+        !focus_inputs_.front().review_groups.empty()) {
+      const auto target = Fold(sentence_);
+      if (Spells(*tokens, target)) inferior_target_ = target;
+    }
     sentence_ = previous_->first;
     prefix_ = previous_prefix_;
     protected_ = previous_protected_;
@@ -531,6 +898,7 @@ void ZenzVerifyFixer::OnVerified(
   previous_ = {sentence_, total};
   previous_prefix_ = prefix_;
   previous_protected_ = protected_;
+  verified_source_ = focus_source_;
   focus_inputs_.push_back({sentence_,
                            std::move(focus_groups_),
                            {},

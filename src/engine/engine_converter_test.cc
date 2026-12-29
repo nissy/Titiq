@@ -7152,6 +7152,35 @@ TEST_F(EngineConverterTest, DoNotReplayProtectedSentences) {
   }
 }
 
+TEST_F(EngineConverterTest, RerankRetainsShortPathWithoutReadingCorrections) {
+  config_->set_use_rinna_reranking(true);
+  auto mock = std::make_shared<MockConverter>();
+  EngineConverter engine(mock, request_, config_);
+  composer_->InsertCharacterPreedit("あめです");
+  Segments source;
+  AddSegmentWithSingleCandidate(&source, "あめ", "雨");
+  AddSegmentWithSingleCandidate(&source, "です", "です");
+  auto* segment = source.mutable_conversion_segment(0);
+  for (const char* value : {"豆", "飴"}) {
+    auto* c = segment->add_candidate();
+    c->key = c->content_key = "あめ";
+    c->value = c->content_value = value;
+  }
+  auto* retry = segment->mutable_candidate(1);
+  retry->reading_correction = converter::Candidate::ReadingCorrection::kRetried;
+  retry->corrected_reading = "まめ";
+  EXPECT_CALL(*mock, StartConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(source), Return(true)));
+  const auto checked = engine.ConvertForCheck(
+      *composer_, Context(), engine.conversion_preferences(), nullptr, nullptr);
+  ASSERT_TRUE(checked);
+  EXPECT_TRUE(checked->focus_groups.empty());
+  ASSERT_EQ(checked->checked_heads.size(), 2);
+  ASSERT_EQ(checked->review_groups.size(), 2);
+  EXPECT_THAT(checked->review_groups[0],
+              ::testing::ElementsAre("雨", "", "飴"));
+}
+
 TEST_F(EngineConverterTest,
        LongReviewCountsDifferentSpellingsAndKeepsExclusions) {
   auto mock = std::make_shared<MockConverter>();
@@ -7272,6 +7301,16 @@ TEST_F(EngineConverterTest, LongReviewKeepsNamesAndRejectsUserChoices) {
   EXPECT_EQ(fixed->value, constraint.prefix);
   ASSERT_EQ(fixed->proper_nouns.size(), 1);
   EXPECT_EQ(fixed->proper_nouns.front().value, "山田太郎");
+  // The same key and spelling may now represent a corrected reading.
+  config_->set_use_rinna_reranking(true);
+  auto* edited = replay.mutable_conversion_segment(2)->mutable_candidate(0);
+  edited->reading_correction = converter::Candidate::ReadingCorrection::kTyping;
+  edited->corrected_reading = "きがん";
+  EXPECT_FALSE(validate());
+  edited->reading_correction = converter::Candidate::ReadingCorrection::kNone;
+  edited->corrected_reading.clear();
+  EXPECT_TRUE(validate());
+  config_->set_use_rinna_reranking(false);
   // Same visible spelling without proof of the same name is insufficient.
   auto* top = replay.mutable_conversion_segment(0)->mutable_candidate(0);
   top->proper_noun_spans.clear();

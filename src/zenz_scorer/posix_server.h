@@ -24,6 +24,10 @@ struct PosixZenzRequest {
   // generating. want_token_info is also set.
   bool verify = false;
   std::string verify_target;
+  // Optional comparison of already checked, same-reading alternatives.
+  bool rerank = false;
+  // First ordinary sentence check with optional reranking enabled.
+  bool stable_prefix = false;
 };
 
 struct PosixZenzResponse {

@@ -21176,6 +21176,7 @@ class ZenzVerifyAnswerClient final : public ZenzClient {
   bool IsAvailable() const override { return true; }
 
   ZenzLiveResponse Convert(const ZenzLiveRequest& request) override {
+    EXPECT_FALSE(request.stable_prefix);
     absl::SleepFor(delay_);
     ZenzLiveResponse response;
     response.generation = request.generation;
@@ -22937,22 +22938,28 @@ TEST_F(SessionTest, ZenzFocusSpaceCommitAndLateCallback) {
     kExpired,
     kSubmit,
     kRechoose,
-    kRestore
+    kRestore,
+    kSlowPrompt
   };
   class Client final : public ZenzClient {
    public:
-    explicit Client(bool fail) : fail_(fail) {}
+    explicit Client(Finish finish) : finish_(finish) {}
     bool IsAvailable() const override { return true; }
     ZenzLiveResponse Convert(const ZenzLiveRequest& request) override {
+      EXPECT_EQ(request.stable_prefix,
+                finish_ == Finish::kSlowPrompt && !checked_);
+      checked_ = true;
       ZenzLiveResponse response;
       response.generation = request.generation;
       response.key = request.key;
       if (request.verify_target == "その橋です") {
         response.ok = true;
+        response.debug = "verify rinna=1";
         response.tokens = {VerifyToken("その", -2, {}),
                            VerifyToken("橋", -2, {{"箸", -1}, {"橋", -2}}),
                            VerifyToken("です", -2, {}), VerifyToken("", 0, {})};
-      } else if (!fail_ && request.verify_target == "その箸です") {
+      } else if (finish_ != Finish::kFailure &&
+                 request.verify_target == "その箸です") {
         response.ok = true;
         response.tokens = {VerifyToken("その箸です", -1, {}),
                            VerifyToken("", 0, {})};
@@ -22961,11 +22968,12 @@ TEST_F(SessionTest, ZenzFocusSpaceCommitAndLateCallback) {
     }
 
    private:
-    const bool fail_;
+    const Finish finish_;
+    bool checked_ = false;
   };
   for (const auto finish :
        {Finish::kAnswer, Finish::kFailure, Finish::kExpired, Finish::kSubmit,
-        Finish::kRechoose, Finish::kRestore}) {
+        Finish::kRechoose, Finish::kRestore, Finish::kSlowPrompt}) {
     SCOPED_TRACE(static_cast<int>(finish));
     ScopedClockMock clock(absl::UnixEpoch());
     auto& store = engine::ZenzRejectionStore::Instance();
@@ -22980,6 +22988,7 @@ TEST_F(SessionTest, ZenzFocusSpaceCommitAndLateCallback) {
     auto config = session.context().GetConfig();
     config.set_use_live_conversion(false);
     config.set_use_zenz_live_correction(true);
+    config.set_use_rinna_reranking(finish == Finish::kSlowPrompt);
     session.SetConfig(config);
     commands::Command command;
     InsertCharacterChars("sonohashidesu", &session, &command);
@@ -23016,10 +23025,12 @@ TEST_F(SessionTest, ZenzFocusSpaceCommitAndLateCallback) {
           *outcome = SurfacePrefixOutcome::kApplied;
           return true;
         });
-    peer.zenz_live_corrector_() = std::make_unique<ZenzLiveCorrector>(
-        std::make_unique<Client>(finish == Finish::kFailure));
+    peer.zenz_live_corrector_() =
+        std::make_unique<ZenzLiveCorrector>(std::make_unique<Client>(finish));
     command.Clear();
     ASSERT_TRUE(session.Convert(&command));
+    EXPECT_EQ(command.output().callback().delay_millisec(),
+              finish == Finish::kSlowPrompt ? 1 : 4);
     // One callback can consume several immediate answers. Take exactly the
     // first one to observe the outstanding comparison before settling it.
     ASSERT_TRUE(peer.zenz_checking());
@@ -23027,6 +23038,9 @@ TEST_F(SessionTest, ZenzFocusSpaceCommitAndLateCallback) {
     ASSERT_TRUE(peer.zenz_live_corrector_()->WaitForResult(
         generation, absl::Now() + absl::Seconds(1)));
     command.Clear();
+    // A slow first prompt must not price a cached comparison at 50 ms.
+    // The remaining 30 ms still covers two polls and the replay reserve.
+    if (finish == Finish::kSlowPrompt) clock->Advance(absl::Milliseconds(50));
     ASSERT_TRUE(peer.AdvancePendingZenzLiveCorrection(&command));
     ASSERT_TRUE(peer.zenz_checking());
     ASSERT_TRUE(peer.zenz_check().verify_fixer.has_value());
@@ -24708,6 +24722,7 @@ TEST_F(SessionTest, ZenzVerifyOnSpaceChecksInSecretModeWithoutTurnDowns) {
   config.set_use_live_conversion(false);
   config.set_use_zenz_live_correction(true);
   config.set_incognito_mode(true);
+  config.set_use_rinna_reranking(true);
   session.SetConfig(config);
 
   commands::Command command;

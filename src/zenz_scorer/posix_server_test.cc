@@ -159,6 +159,7 @@ TEST(PosixZenzScorerServerTest, ServesWireRequestWithPartialWrites) {
   {
     PosixZenzScorerServer server(
         socket_path, [](const PosixZenzRequest& request) {
+          EXPECT_FALSE(request.stable_prefix);
           EXPECT_EQ(request.generation, 73);
           EXPECT_EQ(request.timeout_msec, 1200);
           EXPECT_EQ(request.max_output_chars, 48);
@@ -293,6 +294,7 @@ TEST(PosixZenzScorerServerTest, ServesSentenceCheckInVersion3) {
   PosixZenzScorerServer server(
       socket_path, [](const PosixZenzRequest& request) {
         EXPECT_TRUE(request.verify);
+        EXPECT_TRUE(request.stable_prefix);
         EXPECT_TRUE(request.want_token_info);
         EXPECT_EQ(request.prompt, "prompt-data");
         EXPECT_EQ(request.verify_target, "sentence");
@@ -318,6 +320,7 @@ TEST(PosixZenzScorerServerTest, ServesSentenceCheckInVersion3) {
     request.version = ::mozc::zenz::kZenzWireVersionVerify;
     request.kind = kZenzWireKindRequest;
     request.generation = 75;
+    request.max_output_chars = ::mozc::zenz::kZenzVerifyStablePrefix;
     request.timeout_msec = 1200;
     request.prompt_size = static_cast<uint32_t>(prompt.size());
     ::mozc::zenz::ZenzWireVerifyHeader verify = {};

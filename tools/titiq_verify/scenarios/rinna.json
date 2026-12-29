@@ -1,0 +1,64 @@
+[
+  {
+    "name": "ordinary_space_default",
+    "requires": ["zenz"],
+    "config": {"live_conversion": false, "zenz": true, "suggest": true},
+    "steps": [
+      {"type": "haitisi,sorewokakusannbannnitepaneruzyounikakusannsitetyokusetusyousya"},
+      {"key": "Space"}, {"wait_zenz": 15},
+      {"check": {"zenz_settled": true}},
+      {"key": "Enter"},
+      {"check": {"committed": "配置し、それを各3番にてパネル上に拡散して直接照射"}}
+    ]
+  },
+  {
+    "name": "first_optional_check_keeps_text",
+    "requires": ["zenz"],
+    "config": {"live_conversion": false, "zenz": true, "rinna": true, "suggest": true},
+    "steps": [
+      {"type": "kawaisounaomoiwosaseta"},
+      {"key": "Space"}, {"wait_zenz": 15},
+      {"check": {"zenz_settled": true}},
+      {"key": "Enter"},
+      {"check": {"committed": "かわいそうな思いをさせた"}}
+    ]
+  },
+  {
+    "name": "same_reading_dictionary_path",
+    "requires": ["zenz"],
+    "config": {"live_conversion": false, "zenz": true, "rinna": true, "suggest": true},
+    "steps": [
+      {"type": "haitisi,sorewokakusannbannnitepaneruzyounikakusannsitetyokusetusyousya"},
+      {"key": "Space"}, {"wait_zenz": 15},
+      {"check": {"zenz_settled": true, "marked": "配置し、それを拡散板にてパネル上に拡散して直接照射"}},
+      {"key": "Enter"},
+      {"check": {"committed": "配置し、それを拡散板にてパネル上に拡散して直接照射"}}
+    ]
+  },
+  {
+    "name": "turn_down_reranked_conversion",
+    "requires": ["zenz"],
+    "config": {"live_conversion": false, "zenz": true, "rinna": true, "initial_candidate_window": false, "suggest": true},
+    "steps": [
+      {"type": "haitisi,sorewokakusannbannnitepaneruzyounikakusannsitetyokusetusyousya"},
+      {"key": "Space"}, {"wait_zenz": 15},
+      {"check": {"marked": "配置し、それを拡散板にてパネル上に拡散して直接照射"}},
+      {"key": "Ctrl+Delete"},
+      {"check": {"marked": "配置し、それを拡散版にてパネル上に拡散して直接照射"}},
+      {"key": "Enter"},
+      {"check": {"committed": "配置し、それを拡散版にてパネル上に拡散して直接照射"}}
+    ]
+  },
+  {
+    "name": "number_kept",
+    "requires": ["zenz"],
+    "config": {"live_conversion": false, "zenz": true, "rinna": true, "suggest": true},
+    "steps": [
+      {"type": "dainizisekaitaisenngozyuunenn"},
+      {"key": "Space"}, {"wait_zenz": 15},
+      {"check": {"zenz_settled": true}},
+      {"key": "Enter"},
+      {"check": {"committed": "第二次世界大戦後十年"}}
+    ]
+  }
+]

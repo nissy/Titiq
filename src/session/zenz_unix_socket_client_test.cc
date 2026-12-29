@@ -160,7 +160,8 @@ bool ServeOneRequest(int server_fd, const ZenzLiveRequest& expected_request,
   // sentence after the prompt.
   ::mozc::zenz::ZenzWireVerifyHeader verify_header = {};
   const bool verify =
-      ok && request_header.version == ::mozc::zenz::kZenzWireVersionVerify;
+      ok && (request_header.version == zenz::kZenzWireVersionVerify ||
+             request_header.version == zenz::kZenzWireVersionRerank);
   if (verify) {
     ok = ReadAll(client_fd, &verify_header, sizeof(verify_header)) &&
          verify_header.target_size <= 4096;
@@ -316,6 +317,53 @@ TEST(ZenzUnixSocketClientTest, ChecksSentenceInVersion3) {
   EXPECT_EQ(response.tokens[0].bytes, "飴");
   EXPECT_EQ(response.tokens[0].top[0].bytes, "雨");
   EXPECT_TRUE(response.tokens[1].bytes.empty());
+}
+
+TEST(ZenzUnixSocketClientTest, RerankFirstCheckKeepsVersion3) {
+  ScopedSocketDirectory directory;
+  const int fd = CreateListeningSocket(directory.socket_path());
+  ASSERT_GE(fd, 0);
+  ZenzLiveRequest request = MakeRequest(42, "prompt", 1000);
+  request.verify = true;
+  request.stable_prefix = true;
+  request.verify_target = "飴";
+  ZenzLiveRequest expected = request;
+  expected.max_output_chars = zenz::kZenzVerifyStablePrefix;
+  zenz::ZenzTokenInfo end;
+  end.logprob = -0.01f;
+  std::thread server([&] {
+    EXPECT_TRUE(ServeOneRequest(
+        fd, expected, "", "verify", zenz::kZenzWireVersionVerify,
+        zenz::kZenzWireVersionVerify, zenz::EncodeZenzTokenInfo({end})));
+  });
+  ZenzUnixSocketClient client(directory.socket_path());
+  EXPECT_TRUE(client.Convert(request).ok);
+  server.join();
+  ::close(fd);
+}
+
+TEST(ZenzUnixSocketClientTest, OptionalReviewDoesNotDisableRegularChecks) {
+  ScopedSocketDirectory directory;
+  const int fd = CreateListeningSocket(directory.socket_path());
+  ASSERT_GE(fd, 0);
+  ZenzUnixSocketClient client(directory.socket_path());
+  ZenzLiveRequest request = MakeRequest(42, "prompt", 1000);
+  request.verify = true;
+  request.rerank = true;
+  request.stable_prefix = true;  // Never put the v3 hint on a v4 request.
+  request.verify_target = std::string("C雨") + '\0' + "飴";
+  for (const auto version :
+       {zenz::kZenzWireVersionVerify, zenz::kZenzWireVersionRerank}) {
+    std::thread server([&] {
+      EXPECT_TRUE(ServeOneRequest(fd, request, std::string(1, 1), "",
+                                  zenz::kZenzWireVersionRerank, version));
+    });
+    auto response = client.Convert(request);
+    server.join();
+    EXPECT_EQ(response.ok, version == zenz::kZenzWireVersionRerank);
+    EXPECT_FALSE(client.RefusesVerify());
+  }
+  ::close(fd);
 }
 
 TEST(ZenzUnixSocketClientTest, StopsAskingForChecksAnOlderScorerRefuses) {

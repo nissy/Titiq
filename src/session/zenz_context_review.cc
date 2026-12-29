@@ -121,10 +121,13 @@ std::vector<Interval> Partition(const std::vector<std::string>& readings) {
   return result;
 }
 
+}  // namespace
+
 // One token may straddle a segment boundary. Seek the token containing the
 // first differing byte, including when a UTF-8 character spans two tokens.
-std::optional<float> TokenGain(const std::vector<zenz::ZenzTokenInfo>& tokens,
-                               absl::string_view old, absl::string_view next) {
+std::optional<float> ZenzVerifyFixer::TokenGain(
+    const std::vector<zenz::ZenzTokenInfo>& tokens, absl::string_view old,
+    absl::string_view next) {
   const size_t at =
       std::mismatch(old.begin(), old.end(), next.begin(), next.end()).first -
       old.begin();
@@ -148,7 +151,10 @@ std::optional<float> TokenGain(const std::vector<zenz::ZenzTokenInfo>& tokens,
   return std::nullopt;
 }
 
-}  // namespace
+bool ZenzVerifyFixer::ProtectedReviewEdit(const Groups& groups, size_t index,
+                                          const std::string& word) {
+  return WordProtection(groups, index, word) == Protection::kAlways;
+}
 
 void ZenzVerifyFixer::StartContextReview(
     const std::vector<std::string>& readings,

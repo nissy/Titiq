@@ -521,7 +521,7 @@ ZenzLiveResponse ZenzUnixSocketClient::Convert(
   SocketConnectResult connection = OpenConnectedSocket(
       socket_path_, request_deadline, cancellation_read.get());
 
-  if (connection.fd < 0 && !connection.timed_out &&
+  if (!request.rerank && connection.fd < 0 && !connection.timed_out &&
       (scorer_launcher_ || cancellable_scorer_launcher_) &&
       IsColdStartConnectError(connection.error)) {
     if (connection.error == ECONNREFUSED && IsScorerLockHeld(socket_path_)) {
@@ -603,14 +603,19 @@ ZenzLiveResponse ZenzUnixSocketClient::Convert(
   ZenzWireRequestHeader request_header = {};
   // A check is answered with its tokens; text written for a continuation
   // is answered with the text alone.
-  const uint16_t version =
-      request.verify ? kZenzWireVersionVerify : kZenzWireVersion;
+  const uint16_t version = request.verify && request.rerank
+                               ? zenz::kZenzWireVersionRerank
+                           : request.verify ? kZenzWireVersionVerify
+                                            : kZenzWireVersion;
   request_header.magic = kZenzWireMagic;
   request_header.version = version;
   request_header.kind = kZenzWireKindRequest;
   request_header.generation = request.generation;
   request_header.timeout_msec = request.timeout_msec;
-  request_header.max_output_chars = request.max_output_chars;
+  request_header.max_output_chars =
+      version == kZenzWireVersionVerify && request.stable_prefix
+          ? zenz::kZenzVerifyStablePrefix
+          : request.max_output_chars;
   request_header.prompt_size = static_cast<uint32_t>(request.prompt.size());
 
   bool ok = WriteAll(socket_fd.get(), &request_header, sizeof(request_header),
@@ -657,7 +662,8 @@ ZenzLiveResponse ZenzUnixSocketClient::Convert(
   if (response_header.version != version) {
     // An older scorer answers a check with an error in its own version.
     // This request is lost; no more checks are asked of it.
-    if (request.verify && response_header.version < version &&
+    if (request.verify && !request.rerank &&
+        response_header.version < version &&
         response_header.status != kZenzWireStatusOk) {
       std::lock_guard<std::mutex> lock(verify_unsupported_mutex_);
       refusing_socket_ = socket_identity;
@@ -723,7 +729,9 @@ ZenzLiveResponse ZenzUnixSocketClient::Convert(
   response.value = std::move(value);
   response.debug = std::move(debug);
   response.latency = absl::Now() - start;
-  if (request.verify && response.ok && response.tokens.empty()) {
+  if (request.rerank && response.ok) {
+    response.ok = response.value.size() == 1 && token_info.empty();
+  } else if (request.verify && response.ok && response.tokens.empty()) {
     // A check is its tokens.
     response.ok = false;
     response.debug = "socket_verify_token_info_invalid";

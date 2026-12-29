@@ -1,0 +1,42 @@
+// Copyright 2026 Titiq contributors.
+// SPDX-License-Identifier: BSD-3-Clause
+
+#ifndef MOZC_ZENZ_SCORER_RINNA_SCORER_H_
+#define MOZC_ZENZ_SCORER_RINNA_SCORER_H_
+
+#include <functional>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace mozc::zenz_scorer {
+
+// Used serially by the scorer process after llama backend initialization.
+// Owns a CPU context separate from Zenz. No history is reused across calls.
+class RinnaScorer final {
+ public:
+  RinnaScorer();
+  ~RinnaScorer();
+
+  RinnaScorer(const RinnaScorer&) = delete;
+  RinnaScorer& operator=(const RinnaScorer&) = delete;
+
+  // Replaces any previous model. A failed load disables scoring.
+  bool Load(const std::string& path);
+
+  // One log likelihood per candidate in input order. The common prefix is
+  // omitted, so only differences WITHIN this call are meaningful. Returns
+  // empty on failure, including when the entire batch does not fit.
+  std::vector<double> Score(std::string_view context,
+                            const std::vector<std::string>& candidates,
+                            std::function<bool()> stop = {});
+
+ private:
+  struct State;
+  std::unique_ptr<State> state_;
+};
+
+}  // namespace mozc::zenz_scorer
+
+#endif  // MOZC_ZENZ_SCORER_RINNA_SCORER_H_

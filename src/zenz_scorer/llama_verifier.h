@@ -25,6 +25,10 @@ void LogSoftmax(const float* logits, int n, std::vector<float>* row);
 
 // Highest log probabilities first, breaking ties by smaller token ID.
 std::vector<int32_t> TopTokenIds(const std::vector<float>& row, int top_k);
+
+// Lower bound (exclusive) on the independent Zenz log-score difference.
+double RequiredLead(std::string_view before, std::string_view after,
+                    bool strict, double margin);
 }  // namespace internal
 
 // llama.cpp chooses between single and batch after prefix reuse. Scoring
@@ -85,6 +89,8 @@ struct LlamaVerifierStats {
 // the text is reported with empty bytes.
 class LlamaVerifier final {
  public:
+  class ScopedComparison;
+
   explicit LlamaVerifier(LlamaVerifierOptions options);
   ~LlamaVerifier();
 
@@ -102,7 +108,8 @@ class LlamaVerifier final {
 
   bool Verify(std::string_view prompt, std::string_view target,
               std::vector<::mozc::zenz::ZenzTokenInfo>* tokens,
-              LlamaVerifierStats* stats, std::string* error);
+              LlamaVerifierStats* stats, std::string* error,
+              bool stable_prefix = false);
 
   // A prompt too long for the window gives way, a level at a time, until
   // it and the sentence fit. First the text before the reading (after U+EE02
@@ -177,15 +184,19 @@ class LlamaVerifier final {
   std::vector<Row> rows_;
 };
 
-// The scorer backend, in the scorer's own process: checks for
-// kZenzWireVersionVerify requests; it answers no other request. A model not
+using BatchScore = std::function<std::vector<double>(
+    std::string_view, const std::vector<std::string>&,
+    const std::function<bool()>&)>;
+
+// The scorer backend handles checks and optional batch review. A model not
 // loaded yet is loaded at a request; after a load fails, it is tried again
 // no sooner than `load_retry_interval` later, and requests until then get
 // that error at once (loading takes long and rarely succeeds right away).
 PosixZenzBackend CreateLlamaVerifyBackend(
     std::shared_ptr<LlamaVerifier> verifier,
     std::chrono::steady_clock::duration load_retry_interval =
-        std::chrono::seconds(60));
+        std::chrono::seconds(60),
+    BatchScore rerank = {});
 
 }  // namespace zenz_scorer
 }  // namespace mozc

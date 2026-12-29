@@ -135,10 +135,18 @@ class ZenzVerifyFixer {
     review_groups_ = std::move(review_groups);
     focus_source_ = source;
   }
+  size_t VerifiedSource() const { return verified_source_; }
   size_t FocusSource() const { return focus_source_; }
   const auto& FocusChanges() const { return focus_winner_.changed; }
   // Optional scoring leaves the normal answer untouched until all checks pass.
-  void StartFocus(const std::string& baseline);
+  void StartFocus(const std::string& baseline, bool retain_initial = false);
+  // A single optional round after ordinary focus. Entry zero is the
+  // already checked answer. The scorer can return only a list index.
+  std::vector<std::string> StartRerank();
+  // First index requiring both models, or the batch size if none.
+  size_t FirstStrictChoice() const { return first_strict_choice_; }
+  bool reranking() const { return rerank_pending_; }
+  void FinishRerank(size_t index);
   // Only worker responses count towards the cost of another request.
   size_t FocusScored() const { return focus_scored_; }
   bool HasReusableFocusScore() const;
@@ -146,7 +154,7 @@ class ZenzVerifyFixer {
   bool FocusDecided() const;
   void FinishFocus();
   bool focusing() const {
-    return focus_index_ < focus_queue_.size() || reviewing();
+    return focus_index_ < focus_queue_.size() || reviewing() || reranking();
   }
   // Optional extension after ordinary focus finished without a winner.
   // A nonempty reading requests a local score. The empty reading denotes
@@ -243,6 +251,18 @@ class ZenzVerifyFixer {
     std::string target;
   };
   void AdvanceReview();
+  static std::vector<FocusSentence> SeparateRevisions(
+      const Groups& first, const Groups& last, const std::string& initial,
+      const std::string& answer);
+  static std::vector<FocusSentence> InitialAlternatives(
+      const Groups& groups, const std::string& initial,
+      const std::string& answer);
+  static std::optional<float> TokenGain(
+      const std::vector<zenz::ZenzTokenInfo>& tokens, absl::string_view old,
+      absl::string_view next);
+  void AddCloseAlternatives(const FocusInput& input);
+  static bool ProtectedReviewEdit(const Groups& groups, size_t index,
+                                  const std::string& word);
   void ApplyFocusScore(float score);
   std::optional<FocusInput> review_input_;
   std::optional<Review> review_;
@@ -251,10 +271,14 @@ class ZenzVerifyFixer {
   // Full and local scores belong only to this check. Short inputs never
   // opt into the cache or retain the baseline token list after StartFocus.
   std::optional<std::map<std::pair<size_t, std::string>, float>> scores_;
+  size_t verified_source_ = 0;
   size_t focus_source_ = 0;
   Groups focus_groups_;
   Groups review_groups_;
   std::vector<FocusInput> focus_inputs_;
+  // Only for this verification. A failed revision cannot beat the
+  // baseline on a second comparison with the same full prompt.
+  std::string inferior_target_;
   std::vector<FocusSentence> focus_queue_;
   float focus_initial_ = 0;
   float focus_runner_up_ = 0;
@@ -263,6 +287,10 @@ class ZenzVerifyFixer {
   float focus_best_ = 0;
   FocusSentence focus_winner_;
   bool focus_started_ = false;
+  std::vector<FocusSentence> rerank_choices_;
+  size_t rerank_source_ = 0;
+  size_t first_strict_choice_ = 1;
+  bool rerank_pending_ = false;
   std::string original_;
   float threshold_;
   std::string sentence_;

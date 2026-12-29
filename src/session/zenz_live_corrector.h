@@ -40,6 +40,10 @@ struct ZenzLiveRequest {
   // (kZenzWireVersionVerify) answers; ZenzLiveResponse::value stays empty.
   bool verify = false;
   std::string verify_target;
+  // Optional comparison of already checked, same-reading alternatives.
+  bool rerank = false;
+  // Isolate the first check of a short candidate without context.
+  bool stable_prefix = false;
 };
 
 struct ZenzLiveResponse {
