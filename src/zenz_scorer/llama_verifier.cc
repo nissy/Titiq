@@ -24,6 +24,7 @@
 
 #include "base/util.h"
 #include "ggml-backend.h"
+#include "ggml-cpu.h"
 #include "llama.h"
 #include "zenz/zenz_token_info.h"
 #include "zenz/zenz_wire_protocol.h"
@@ -92,8 +93,13 @@ LlamaVerifier::~LlamaVerifier() { Unload(); }
 
 void LlamaVerifier::Unload() {
   if (context_ != nullptr) {
+    if (cpu_pool_) llama_detach_threadpool(context_);
     llama_free(context_);
     context_ = nullptr;
+  }
+  if (cpu_pool_) {
+    ggml_threadpool_free(cpu_pool_);
+    cpu_pool_ = nullptr;
   }
   if (model_ != nullptr) {
     llama_model_free(model_);
@@ -162,6 +168,19 @@ bool LlamaVerifier::LoadOn(bool gpu, std::string* error) {
     Unload();
     *error = "verifier_context_failed";
     return false;
+  }
+  // Without a pool ggml starts and joins workers for every CPU graph.
+  // Keep one per context, sized for the widest request. llama_set_n_threads
+  // still chooses the active width for each decode.
+  if (!gpu) {
+    const int width = std::max(
+        {settings.single, settings.batch, options_.initial_batch_threads});
+    if (width > 1) {
+      auto workers = ggml_threadpool_params_default(width);
+      workers.poll = 0;  // Sleep between keystrokes without spinning.
+      cpu_pool_ = ggml_threadpool_new(&workers);
+      if (cpu_pool_) llama_attach_threadpool(context_, cpu_pool_, cpu_pool_);
+    }
   }
   on_gpu_ = gpu;
   llama_set_abort_callback(context_, &LlamaVerifier::Abort, this);

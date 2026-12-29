@@ -352,6 +352,23 @@ TEST(LlamaVerifyBackendTest, RerankWidensOnlyInitialSpaceAndRestoresOnStop) {
   ASSERT_TRUE(check(Check::kRegular));
   EXPECT_EQ(stats.settings.batch, options.cpu.batch);
   EXPECT_TRUE(SameTokens(tokens, expected));
+
+  // Interrupt a different, wide graph, then run at both widths again.
+  int asked = 0;
+  verifier.SetStop([&asked] { return ++asked >= 2; });
+  EXPECT_FALSE(verifier.Verify("\uEE00ホカノヨミ\uEE01", "他の読み", &tokens,
+                               &stats, &error, Check::kInitialSpace));
+  EXPECT_EQ(error, "verifier_stopped");
+  EXPECT_GE(asked, 2);
+  verifier.SetStop({});
+  ASSERT_TRUE(check(Check::kIsolated));
+  EXPECT_EQ(stats.settings.batch, options.cpu.batch);
+  EXPECT_TRUE(SameTokens(tokens, expected));
+  ASSERT_TRUE(verifier.Verify("\uEE00ホカノヨミ\uEE01", "他の読み", &tokens,
+                              &stats, &error, Check::kInitialSpace));
+  EXPECT_EQ(stats.settings.batch, 8);
+  ASSERT_TRUE(check(Check::kRegular));
+  EXPECT_TRUE(SameTokens(tokens, expected));
 }
 
 TEST(LlamaVerifyBackendTest, RerankLimitsOverridesOfCheckedKanjiCompounds) {
