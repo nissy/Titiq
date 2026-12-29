@@ -504,6 +504,13 @@ class Session {
     using Snapshot = std::shared_ptr<const engine::CheckedSegmentPlan>;
     std::vector<std::vector<converter::Candidate>> checked;
     Snapshot replay;
+    // Speculative conversion for one local alternative. Never shared
+    // across requests or used to decide which alternative wins.
+    struct LocalReplay {
+      Snapshot plan;
+      engine::ConversionForCheck conversion;
+    };
+    std::optional<LocalReplay> local_replay;
     bool rerank_available = false;
     void SaveChoices(engine::ConversionForCheck&& conversion);
     void BeginVerification(engine::ConversionForCheck&& conversion);
@@ -1043,6 +1050,9 @@ class Session {
   bool UseRerankBudgetOnSpace() const;
   bool CanRerankOnSpace() const;
   bool SubmitNearbySpellings();
+  std::optional<engine::ConversionForCheck> CheckFocusPath(
+      const std::string& baseline, const std::string& target,
+      const engine::ConversionPreferences& preferences) const;
   bool SubmitRerank(const std::string& baseline);
   bool ValidateFocusCandidate(const std::string& baseline,
                               std::vector<size_t>* offsets);

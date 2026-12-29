@@ -6392,14 +6392,28 @@ bool Session::SubmitNearbySpellings() {
       absl::ToInt64Milliseconds(
           std::min(check.ReviewDeadline(), CurrentZenzCheckDeadline()) -
           Clock::GetAbslTime()) -
-      8;
-  if (remaining < 14 ||
+      2;
+  if (remaining < 20 ||
       request.verify_target.size() > zenz::kZenzWireMaxVerifyTargetBytes)
     return false;
   request.timeout_msec = remaining;
+  // The least highly ranked alternative may disappear on a prefix
+  // reconversion. Check its dictionary path during the worker wait.
+  // Bound speculation to one conversion and keep all choices in the score.
+  const auto backup = plan->candidates.back();
   fixer.StartLocalComparison(std::move(*plan));
   ZenzDebugOutput("[zenz] rerank submit local");
   EnsureZenzLiveCorrector()->Submit(std::move(request));
+  auto preferences = check.preferences;
+  preferences.checked_plan =
+      std::make_shared<engine::CheckedSegmentPlan>(engine::CheckedSegmentPlan{
+          source, backup.changed, true, check.dictionary});
+  auto path = CheckFocusPath(check.mozc_value, backup.text, preferences);
+  if (path) {
+    check.local_replay.emplace(PendingZenzLiveCorrection::LocalReplay{
+        std::move(preferences.checked_plan), std::move(*path)});
+    ZenzDebugOutput("[zenz] local replay prepared");
+  }
   return true;
 }
 
@@ -6457,17 +6471,39 @@ bool Session::SubmitRerank(const std::string& baseline) {
   return true;
 }
 
+std::optional<engine::ConversionForCheck> Session::CheckFocusPath(
+    const std::string& baseline, const std::string& target,
+    const engine::ConversionPreferences& preferences) const {
+  const auto& check = *ZenzCheck();
+  SurfacePrefixConstraint constraint;
+  constraint.prefix = target;
+  constraint.purpose = SurfacePrefixConstraint::Purpose::kCheckSuggestion;
+  constraint.keep_kanji_words = check.keep_kanji_words;
+  constraint.reviewed_value = baseline;
+  SurfacePrefixOutcome outcome = SurfacePrefixOutcome::kNotAsked;
+  auto converted = context_->converter().ConvertForCheck(
+      context_->composer(), context_->client_context(), preferences,
+      &constraint, &outcome);
+  if (outcome != SurfacePrefixOutcome::kApplied) return std::nullopt;
+  return converted;
+}
+
 bool Session::ValidateFocusCandidate(const std::string& baseline,
                                      std::vector<size_t>* offsets) {
   auto& check = *ZenzCheck();
   auto& fixer = *check.verify_fixer;
-  SurfacePrefixConstraint constraint;
-  constraint.prefix = fixer.FocusWinner();
-  constraint.purpose = SurfacePrefixConstraint::Purpose::kCheckSuggestion;
-  constraint.keep_kanji_words = check.keep_kanji_words;
-  constraint.reviewed_value = baseline;
   auto preferences = check.preferences;
-  if (fixer.FocusSource() < check.checked.size()) {
+  std::optional<engine::ConversionForCheck> converted;
+  if (check.local_replay && fixer.HasReviewWinner() &&
+      fixer.stop() == ZenzVerifyFixer::Stop::kLocalComparison &&
+      fixer.FocusSource() == 0 && baseline == check.mozc_value &&
+      check.local_replay->conversion.value == fixer.FocusWinner() &&
+      check.local_replay->plan->changed == fixer.FocusChanges() &&
+      check.local_replay->plan->dictionary.Current()) {
+    preferences.checked_plan = std::move(check.local_replay->plan);
+    converted = std::move(check.local_replay->conversion);
+    ZenzDebugOutput("[zenz] local replay reused");
+  } else if (fixer.FocusSource() < check.checked.size()) {
     auto& source = check.checked[fixer.FocusSource()];
     // Ordinary focus never replayed a sentence containing a selected
     // name. Only the review checks these names through to Space.
@@ -6483,12 +6519,9 @@ bool Session::ValidateFocusCandidate(const std::string& baseline,
               fixer.stop() == ZenzVerifyFixer::Stop::kDirectComparison});
     }
   }
-  SurfacePrefixOutcome outcome = SurfacePrefixOutcome::kNotAsked;
-  const auto converted = context_->converter().ConvertForCheck(
-      context_->composer(), context_->client_context(), preferences,
-      &constraint, &outcome);
-  if (!converted || outcome != SurfacePrefixOutcome::kApplied ||
-      converted->value != fixer.FocusWinner() ||
+  if (!converted)
+    converted = CheckFocusPath(baseline, fixer.FocusWinner(), preferences);
+  if (!converted || converted->value != fixer.FocusWinner() ||
       check.WouldRomanizeJapanese(*converted)) {
     return false;
   }
