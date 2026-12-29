@@ -42,9 +42,29 @@ inline constexpr uint32_t kZenzWireMaxTokenInfoBytes = 256 * 1024;
 // way to fit the model's window (steps of the text before the reading, and
 // conditions left out whole: settings, style, profile, topic in that order).
 inline constexpr uint16_t kZenzWireVersionVerify = 3;
+// A v3 check generates no text. Reserve this max_output_chars value
+// to request a stable prefix on the first check. Older scorers clamp
+// this unused generation limit and return the same v3 response format.
+inline constexpr uint32_t kZenzVerifyStablePrefix = UINT32_MAX;
+// On an opted-in first check, prepare the optional CPU model even if
+// the earlier composition hint was superseded. Stable prefix implies this.
+inline constexpr uint32_t kZenzVerifyPreload = UINT32_MAX - 1;
+// Optional batch review, advertised by " rinna=1" on a successful v3
+// response. Same headers as v3. The target starts with A
+// (two sentences only, the client verified a positive Zenz lead), B
+// (both models must agree), C (combined scores), or a digit 2..9 (first
+// index requiring both, earlier entries combined), then a NUL-separated list of
+// nonempty sentences (baseline first). Response value: one zero-based
+// index byte, no token information. Never ask an old scorer for v4.
+inline constexpr uint16_t kZenzWireVersionRerank = 4;
+inline constexpr uint32_t kMaxRerankChoices = 16;
 inline constexpr uint32_t kZenzWireMaxVerifyTargetBytes = 4096;
 inline constexpr uint16_t kZenzWireKindRequest = 1;
 inline constexpr uint16_t kZenzWireKindResponse = 2;
+// Preparation request, acknowledged by an empty response. Only the magic,
+// version and kind fields are set. No request body, model path, generation or
+// input text.
+inline constexpr uint16_t kZenzWireKindPrepareRerank = 3;
 
 inline constexpr uint32_t kZenzWireStatusOk = 0;
 inline constexpr uint32_t kZenzWireStatusError = 1;

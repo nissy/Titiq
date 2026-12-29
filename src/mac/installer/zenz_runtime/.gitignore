@@ -1,3 +1,4 @@
 # The model is staged locally (stage_model.zsh) and verified by its pinned
 # hash before every package build; do not commit this large file.
 /models/zenz-v3.2-small-Q5_K_M.gguf
+/models/rinna-japanese-gpt2-xsmall-Q8_0.gguf

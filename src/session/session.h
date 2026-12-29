@@ -503,7 +503,18 @@ class Session {
 
     using Snapshot = std::shared_ptr<const engine::CheckedSegmentPlan>;
     std::vector<std::vector<converter::Candidate>> checked;
+    // Filtered alternatives for the original short path with fixed names.
+    ZenzVerifyFixer::Groups named_groups;
     Snapshot replay;
+    // Speculative conversion for one original-path alternative. Never shared
+    // across requests or used to decide which alternative wins.
+    struct PreparedReplay {
+      std::string baseline;
+      Snapshot plan;
+      engine::ConversionForCheck conversion;
+    };
+    std::optional<PreparedReplay> prepared_replay;
+    bool rerank_available = false;
     void SaveChoices(engine::ConversionForCheck&& conversion);
     void BeginVerification(engine::ConversionForCheck&& conversion);
     bool WouldRomanizeJapanese(const engine::ConversionForCheck& fix) const;
@@ -1012,7 +1023,8 @@ class Session {
   std::optional<std::string> CheckZenzFix(
       absl::string_view fixed, absl::string_view prefix,
       const engine::ConversionPreferences& preferences,
-      std::vector<size_t>* reading_correction_offsets) const;
+      std::vector<size_t>* reading_correction_offsets,
+      const engine::ConversionForCheck* replay = nullptr) const;
   // Selection text and the lookup reading have distinct lifetimes.
   bool LoadReconversionReading(absl::string_view text, std::string original);
   bool PrepareSelectionReading();
@@ -1037,6 +1049,21 @@ class Session {
                                absl::string_view reason);
   void CheckZenzSuggestion(PendingZenzLiveCorrection& check);
   bool SubmitFocusCandidate(const std::string& baseline);
+  bool RerankEnabledOnSpace() const;
+  bool UseRerankBudgetOnSpace() const;
+  bool CanRerankOnSpace() const;
+  void MaybePrepareRerank();
+  bool SubmitNearbySpellings();
+  bool SubmitLocalComparison(ZenzVerifyFixer::LocalComparison plan,
+                             const std::string& reading,
+                             const std::vector<std::string>& values);
+  bool SubmitNamedWindow(const std::string& baseline);
+  std::optional<engine::ConversionForCheck> CheckFocusPath(
+      const std::string& baseline, const std::string& target,
+      const engine::ConversionPreferences& preferences) const;
+  void PrepareInitialReplay(const std::string& baseline,
+                            const ZenzVerifyFixer::FocusSentence& candidate);
+  bool SubmitRerank(const std::string& baseline);
   bool ValidateFocusCandidate(const std::string& baseline,
                               std::vector<size_t>* offsets);
   // Runs the check and fix of ZenzCheck() until it needs Zenz (then

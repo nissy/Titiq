@@ -882,6 +882,11 @@ std::optional<size_t> FindOriginalCandidate(
   return segment.candidates_size();
 }
 
+bool RerankOrdinaryConversion(const Config& config) {
+  return config.use_rinna_reranking() && config.use_zenz_live_correction() &&
+         !config.use_live_conversion();
+}
+
 }  // namespace
 
 // Check the entire plan before moving anything. Only an unchanged position
@@ -895,6 +900,8 @@ bool EngineConverter::PreserveCheckedSegments(const CheckedSegmentPlan& plan,
       result->MatchesContextualChoice()) {
     return false;
   }
+  const bool require_typed_reading =
+      plan.require_exact_replay && RerankOrdinaryConversion(*config_);
   std::vector<std::pair<size_t, size_t>> restore;
   size_t changed = 0;
   for (size_t i = 0; i < n; ++i) {
@@ -902,15 +909,24 @@ bool EngineConverter::PreserveCheckedSegments(const CheckedSegmentPlan& plan,
     if (part.candidates_size() == 0) return false;
     const auto& top = part.candidate(0);
     const auto& old = plan.original[i];
-    if (!CanReplay(top, part.key()) || !CanReplay(old, part.key())) {
+    if (!CanReplay(top, part.key()) || !CanReplay(old, part.key()) ||
+        (require_typed_reading &&
+         (top.ReadsAsAnother() || old.ReadsAsAnother()))) {
       return false;
     }
     // A selected name must already be the same dictionary path in this
     // segment. Never edit it or manufacture it by restoring a saved top.
     if (plan.require_exact_replay) {
-      if (!old.user_dictionary_spans.empty() ||
+      // An unselected temporary spelling can carry name metadata. Only
+      // ordinary focus restores a checked non-name in its place. The edit
+      // below must still be supplied by the converter without any name.
+      const bool restore = plan.restore_focus_source && require_typed_reading &&
+                           old.proper_noun_spans.empty() &&
+                           old.value != top.value;
+      if ((plan.restore_focus_source && !old.proper_noun_spans.empty()) ||
+          !old.user_dictionary_spans.empty() ||
           !top.user_dictionary_spans.empty() ||
-          top.proper_noun_spans != old.proper_noun_spans ||
+          (!restore && top.proper_noun_spans != old.proper_noun_spans) ||
           (!old.proper_noun_spans.empty() && top.value != old.value)) {
         return false;
       }
@@ -934,7 +950,9 @@ bool EngineConverter::PreserveCheckedSegments(const CheckedSegmentPlan& plan,
       auto index = FindOriginalCandidate(part, old);
       if (!index) return false;
       if (plan.require_exact_replay && *index < part.candidates_size() &&
-          !part.candidate(*index).user_dictionary_spans.empty()) {
+          (!part.candidate(*index).user_dictionary_spans.empty() ||
+           (require_typed_reading &&
+            part.candidate(*index).ReadsAsAnother()))) {
         return false;
       }
       restore.emplace_back(i, *index);
@@ -1148,9 +1166,14 @@ std::optional<ConversionForCheck> EngineConverter::ExtractForCheck(
     chars += length;
   }
   // Capture only an eligible source. A replay itself will not be rescored.
-  if (!preferences.checked_plan && !result.focus_groups.empty() &&
-      result.user_ranges.empty() && (extended || result.proper_nouns.empty()) &&
-      !HasLiveEdits()) {
+  // A short conversion can retain its original spelling without replaying
+  // any edit. Ordinary focus and edited plans still require three segments.
+  const bool rerank = RerankOrdinaryConversion(conversion_request.config());
+  if (!preferences.checked_plan &&
+      (!result.focus_groups.empty() ||
+       (rerank && segments.conversion_segments_size() == 2)) &&
+      result.user_ranges.empty() &&
+      (extended || rerank || result.proper_nouns.empty()) && !HasLiveEdits()) {
     result.checked_heads.reserve(segments.conversion_segments_size());
     for (const Segment& part : segments.conversion_segments()) {
       if (!CanReplay(part.candidate(0), part.key())) {
@@ -1159,7 +1182,7 @@ std::optional<ConversionForCheck> EngineConverter::ExtractForCheck(
       }
       result.checked_heads.push_back(part.candidate(0));
     }
-    if (extended && !result.checked_heads.empty()) {
+    if ((extended || rerank) && !result.checked_heads.empty()) {
       for (const Segment& part : segments.conversion_segments()) {
         auto& group = result.review_groups.emplace_back();
         const auto& top = part.candidate(0);
@@ -1175,6 +1198,7 @@ std::optional<ConversionForCheck> EngineConverter::ExtractForCheck(
           visible.AddCandidate(j, candidate.value);
           if (visible.size() == group.size()) continue;
           if (CanReplay(candidate, part.key()) &&
+              (!rerank || !candidate.ReadsAsAnother()) &&
               candidate.user_dictionary_spans.empty() &&
               candidate.proper_noun_spans.empty()) {
             group.push_back(candidate.value);

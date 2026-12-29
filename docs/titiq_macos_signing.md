@@ -66,7 +66,7 @@ enables diagnostic recording. Never distribute that package.
 
 Complete the [one-time setup](#once).
 In this checkout, [prepare the dictionary](build_mozc_in_osx.md#prepare-the-dictionary)
-and [stage the Zenz model](../src/mac/installer/zenz_runtime/README.md#stage-the-model).
+and [stage the Zenz and rinna models](../src/mac/installer/zenz_runtime/README.md#stage-the-model).
 The signed build requires both. Run the following steps from the repository
 root, one at a time. Stop if a step fails. Wait for Apple to accept the
 submission before stapling.

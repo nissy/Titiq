@@ -50,6 +50,7 @@ class ZenzUnixSocketClient final : public ZenzClient {
   ~ZenzUnixSocketClient() override = default;
 
   bool IsAvailable() const override;
+  bool SupportsRerankPreparation() const override { return true; }
   ZenzLiveResponse Convert(const ZenzLiveRequest& request) override;
   // A refusal holds while the socket file is the one the refusing scorer
   // served: every scorer binds a new one (posix_server.cc), so a new file,
@@ -78,6 +79,8 @@ class ZenzUnixSocketClient final : public ZenzClient {
   std::mutex verify_unsupported_mutex_;
   // The socket file of the scorer that refused.
   SocketIdentity refusing_socket_;
+  // Worker only. A replacement process needs its own preparation.
+  SocketIdentity prepared_socket_;
 };
 
 }  // namespace session

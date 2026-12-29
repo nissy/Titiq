@@ -115,6 +115,13 @@ check_signatures() {
   tmp=$(mktemp -d -t titiq_release)
   {
     pkgutil --expand-full $pkg $tmp/expanded
+    local assets=$ROOT/src/mac/installer/zenz_runtime
+    (
+      source "$assets/rinna_model.zsh"
+      verify_rinna_payload \
+        "$tmp/expanded/Titiq.pkg/Payload/Library/Input Methods/Titiq.app/Contents/Resources/ZenzRuntime" \
+        "$assets/licenses"
+    ) || die "invalid rinna payload"
     while IFS= read -r -d '' file; do
       [[ $(file -b $file) == *Mach-O* ]] || continue
       info=$(codesign -dvv $file 2>&1) || info=

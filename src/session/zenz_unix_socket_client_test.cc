@@ -160,7 +160,8 @@ bool ServeOneRequest(int server_fd, const ZenzLiveRequest& expected_request,
   // sentence after the prompt.
   ::mozc::zenz::ZenzWireVerifyHeader verify_header = {};
   const bool verify =
-      ok && request_header.version == ::mozc::zenz::kZenzWireVersionVerify;
+      ok && (request_header.version == zenz::kZenzWireVersionVerify ||
+             request_header.version == zenz::kZenzWireVersionRerank);
   if (verify) {
     ok = ReadAll(client_fd, &verify_header, sizeof(verify_header)) &&
          verify_header.target_size <= 4096;
@@ -316,6 +317,93 @@ TEST(ZenzUnixSocketClientTest, ChecksSentenceInVersion3) {
   EXPECT_EQ(response.tokens[0].bytes, "飴");
   EXPECT_EQ(response.tokens[0].top[0].bytes, "雨");
   EXPECT_TRUE(response.tokens[1].bytes.empty());
+}
+
+TEST(ZenzUnixSocketClientTest, RerankPreparationSendsOnlyHeaderOncePerSocket) {
+  ScopedSocketDirectory directory;
+  const int fd = CreateListeningSocket(directory.socket_path());
+  ASSERT_GE(fd, 0);
+  ZenzLiveRequest hint = MakeRequest(42, "ignored", 1000);
+  hint.prepare_rerank = true;
+  hint.verify_target = "ignored";
+  std::thread server([&] {
+    pollfd ready{fd, POLLIN, 0};
+    ASSERT_GT(::poll(&ready, 1, 2000), 0);
+    const int peer = ::accept(fd, nullptr, nullptr);
+    ASSERT_GE(peer, 0);
+    ZenzWireRequestHeader header = {};
+    EXPECT_TRUE(ReadAll(peer, &header, sizeof(header)));
+    EXPECT_EQ(header.magic, kZenzWireMagic);
+    EXPECT_EQ(header.version, kZenzWireVersion);
+    EXPECT_EQ(header.kind, zenz::kZenzWireKindPrepareRerank);
+    EXPECT_EQ(header.prompt_size, 0);
+    EXPECT_EQ(header.generation, 0);
+    EXPECT_EQ(header.timeout_msec, 0);
+    EXPECT_EQ(header.max_output_chars, 0);
+    ZenzWireResponseHeader ack = {};
+    ack.magic = kZenzWireMagic;
+    ack.version = kZenzWireVersion;
+    ack.kind = kZenzWireKindResponse;
+    ack.status = kZenzWireStatusOk;
+    EXPECT_TRUE(WriteAll(peer, &ack, sizeof(ack)));
+    char extra;
+    EXPECT_EQ(::recv(peer, &extra, 1, 0), 0);
+    ::close(peer);
+  });
+  ZenzUnixSocketClient client(directory.socket_path());
+  client.Convert(hint);
+  server.join();
+  client.Convert(hint);
+  pollfd ready{fd, POLLIN, 0};
+  EXPECT_EQ(::poll(&ready, 1, 0), 0);
+  ::close(fd);
+}
+
+TEST(ZenzUnixSocketClientTest, RerankFirstCheckKeepsVersion3) {
+  ScopedSocketDirectory directory;
+  const int fd = CreateListeningSocket(directory.socket_path());
+  ASSERT_GE(fd, 0);
+  ZenzLiveRequest request = MakeRequest(42, "prompt", 1000);
+  request.verify = true;
+  request.stable_prefix = true;
+  request.verify_target = "飴";
+  ZenzLiveRequest expected = request;
+  expected.max_output_chars = zenz::kZenzVerifyStablePrefix;
+  zenz::ZenzTokenInfo end;
+  end.logprob = -0.01f;
+  std::thread server([&] {
+    EXPECT_TRUE(ServeOneRequest(
+        fd, expected, "", "verify", zenz::kZenzWireVersionVerify,
+        zenz::kZenzWireVersionVerify, zenz::EncodeZenzTokenInfo({end})));
+  });
+  ZenzUnixSocketClient client(directory.socket_path());
+  EXPECT_TRUE(client.Convert(request).ok);
+  server.join();
+  ::close(fd);
+}
+
+TEST(ZenzUnixSocketClientTest, OptionalReviewDoesNotDisableRegularChecks) {
+  ScopedSocketDirectory directory;
+  const int fd = CreateListeningSocket(directory.socket_path());
+  ASSERT_GE(fd, 0);
+  ZenzUnixSocketClient client(directory.socket_path());
+  ZenzLiveRequest request = MakeRequest(42, "prompt", 1000);
+  request.verify = true;
+  request.rerank = true;
+  request.stable_prefix = true;  // Never put the v3 hint on a v4 request.
+  request.verify_target = std::string("C雨") + '\0' + "飴";
+  for (const auto version :
+       {zenz::kZenzWireVersionVerify, zenz::kZenzWireVersionRerank}) {
+    std::thread server([&] {
+      EXPECT_TRUE(ServeOneRequest(fd, request, std::string(1, 1), "",
+                                  zenz::kZenzWireVersionRerank, version));
+    });
+    auto response = client.Convert(request);
+    server.join();
+    EXPECT_EQ(response.ok, version == zenz::kZenzWireVersionRerank);
+    EXPECT_FALSE(client.RefusesVerify());
+  }
+  ::close(fd);
 }
 
 TEST(ZenzUnixSocketClientTest, StopsAskingForChecksAnOlderScorerRefuses) {

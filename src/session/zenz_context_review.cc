@@ -62,8 +62,8 @@ Protection WordProtection(const ZenzVerifyFixer::Groups& groups, size_t segment,
   while (left > 0 && Kanji(old_word[left - 1])) --left;
   while (end < old_word.size() && Kanji(old_word[end])) ++end;
   Text run = Text(old_word).substr(left, end - left);
-  constexpr Text numbers = U"〇一二三四五六七八九十百千万億兆";
-  if (a.size() != b.size() || run.find_first_not_of(numbers) == Text::npos) {
+  if (a.size() != b.size() ||
+      run.find_first_not_of(kReviewNumberChars) == Text::npos) {
     return Protection::kAlways;
   }
   // A converter boundary can fall inside a compound (e.g. 五|壇法).
@@ -121,10 +121,13 @@ std::vector<Interval> Partition(const std::vector<std::string>& readings) {
   return result;
 }
 
+}  // namespace
+
 // One token may straddle a segment boundary. Seek the token containing the
 // first differing byte, including when a UTF-8 character spans two tokens.
-std::optional<float> TokenGain(const std::vector<zenz::ZenzTokenInfo>& tokens,
-                               absl::string_view old, absl::string_view next) {
+std::optional<float> ZenzVerifyFixer::TokenGain(
+    const std::vector<zenz::ZenzTokenInfo>& tokens, absl::string_view old,
+    absl::string_view next) {
   const size_t at =
       std::mismatch(old.begin(), old.end(), next.begin(), next.end()).first -
       old.begin();
@@ -148,7 +151,75 @@ std::optional<float> TokenGain(const std::vector<zenz::ZenzTokenInfo>& tokens,
   return std::nullopt;
 }
 
-}  // namespace
+bool ZenzVerifyFixer::ProtectedReviewEdit(const Groups& groups, size_t index,
+                                          const std::string& word) {
+  return WordProtection(groups, index, word) == Protection::kAlways;
+}
+
+std::optional<ZenzVerifyFixer::LocalComparison>
+ZenzVerifyFixer::NearbySpellings() const {
+  if (phase_ != Phase::kConvert || !scores_ || fixes_ || choice_ ||
+      !kept_spellings_.empty() || focus_inputs_.size() != 1 || focus_started_)
+    return std::nullopt;
+  const auto& input = focus_inputs_.front();
+  const auto& groups = input.review_groups;
+  std::string text;
+  size_t segment = groups.size();
+  for (size_t i = 0; i < groups.size(); ++i) {
+    if (groups[i].empty() || groups[i][0].empty()) return std::nullopt;
+    if (text == head_) segment = i;
+    text += groups[i][0];
+  }
+  if (text != sentence_ || segment == 0 || segment == groups.size() ||
+      groups[segment].size() < 3)
+    return std::nullopt;
+  const auto& group = groups[segment];
+  const auto& left = groups[segment - 1][0];
+  const size_t first = Util::CharsLen(head_) - Util::CharsLen(left);
+  const size_t end = Util::CharsLen(head_) + Util::CharsLen(group[0]);
+  for (const auto& range : input.ranges) {
+    if (range.first < end && first < range.second) return std::nullopt;
+  }
+  LocalComparison result{segment, {}};
+  result.candidates.push_back({0, text, {}});
+  const auto base = japanese::FullWidthAsciiToHalfWidthAscii(text);
+  // A counter can share a kanji run with its number. Preserve the
+  // dictionary digits in both alternatives before scoring the window.
+  const auto digits = NumberCharacters(Util::Utf8ToUtf32(
+      japanese::FullWidthAsciiToHalfWidthAscii(group.front())));
+  for (size_t j = 1; j <= 2; ++j) {
+    if (group[j].empty() || !Util::IsValidUtf8(group[j]) ||
+        NumberCharacters(Util::Utf8ToUtf32(
+            japanese::FullWidthAsciiToHalfWidthAscii(group[j]))) != digits ||
+        WordProtection(groups, segment, group[j]) != Protection::kCompareScores)
+      return std::nullopt;
+    auto alt = text;
+    alt.replace(head_.size(), group[0].size(), group[j]);
+    const auto gain = TokenGain(input.tokens, base,
+                                japanese::FullWidthAsciiToHalfWidthAscii(alt));
+    if (!gain || *gain <= 0) return std::nullopt;
+    result.candidates.push_back({*gain, alt, {{segment, group[j]}}});
+  }
+  const auto& a = result.candidates[1];
+  const auto& b = result.candidates[2];
+  if (a.text == b.text ||
+      (!a.text.starts_with(pending_text_) &&
+       !b.text.starts_with(pending_text_)) ||
+      std::abs(a.priority - b.priority) > std::log(2.0f))
+    return std::nullopt;
+  return result;
+}
+
+void ZenzVerifyFixer::StartLocalComparison(LocalComparison comparison) {
+  rerank_choices_ = std::move(comparison.candidates);
+  first_strict_choice_ = comparison.policy == LocalComparison::Policy::kCombined
+                             ? rerank_choices_.size()
+                             : 1;
+  rerank_source_ = 0;
+  rerank_pending_ = true;
+  focus_started_ = true;
+  Finish(Stop::kLocalComparison);
+}
 
 void ZenzVerifyFixer::StartContextReview(
     const std::vector<std::string>& readings,
@@ -326,6 +397,18 @@ void ZenzVerifyFixer::AdvanceReview() {
     if (!full) return;
     const float gain = *full - focus_initial_;
     if (choice.first_pass ? gain <= 0 : gain < threshold) {
+      // A sole locally supported edit can already have a positive full
+      // score. Ask for independent confirmation without decoding it again.
+      if (gain > 0 && rerank_choices_.size() == 2 &&
+          first_strict_choice_ == 1 && rerank_source_ == input.source &&
+          rerank_choices_.front().text == input.text &&
+          japanese::FullWidthAsciiToHalfWidthAscii(
+              rerank_choices_.back().text) == choice.full &&
+          rerank_choices_.back().changed.size() == 1 &&
+          rerank_choices_.back().changed.front().first == choice.segment &&
+          rerank_choices_.back().changed.front().second ==
+              groups[choice.segment][choice.rank - 1])
+        confirm_scored_pair_ = true;
       review_prune_ = ReviewPrune::kFullScore;
       finish({});
       return;

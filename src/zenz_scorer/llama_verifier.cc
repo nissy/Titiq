@@ -1,11 +1,17 @@
 #include "zenz_scorer/llama_verifier.h"
 
+#include <Accelerate/Accelerate.h>
+#include <dispatch/dispatch.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <sys/types.h>
+
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
-#include <cstdio>
-#include <cerrno>
 #include <cstdint>
+#include <cstdio>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -16,12 +22,7 @@
 #include <utility>
 #include <vector>
 
-#include <Accelerate/Accelerate.h>
-#include <dispatch/dispatch.h>
-#include <poll.h>
-#include <sys/socket.h>
-#include <sys/types.h>
-
+#include "base/util.h"
 #include "ggml-backend.h"
 #include "llama.h"
 #include "zenz/zenz_token_info.h"
@@ -320,10 +321,8 @@ bool LlamaVerifier::Extend(const std::vector<int32_t>& all, size_t first_row,
   rows_.resize(start);
   stats.reused_tokens = static_cast<int>(start);
   stats.settings = Settings();
-#if defined(TITIQ_VERIFY_INSTANCE)
   stats.settings.single = llama_n_threads(context_);
   stats.settings.batch = llama_n_threads_batch(context_);
-#endif
   if (start >= all.size()) {
     return true;
   }
@@ -629,9 +628,72 @@ bool LlamaVerifier::FitPrompt(
   return true;
 }
 
+// The CPU verifier normally keeps the most recent prefix across calls.
+// An isolated CPU check must not seed unrelated later checks
+// with the new batch's rounding. Keep the ordinary prefix in memory only
+// for this synchronous comparison, including exits on cancellation.
+class LlamaVerifier::ScopedComparison final {
+ public:
+  ScopedComparison(LlamaVerifier& verifier, bool isolate) : v_(verifier) {
+    if (!isolate || v_.on_gpu_ || !v_.options_.reuse_prefix) return;
+    ready_ = false;
+    if (!v_.evaluated_.empty()) {
+      const size_t size = llama_state_seq_get_size(v_.context_, 0);
+      if (!size) return;
+      state_.resize(size);
+      if (llama_state_seq_get_data(v_.context_, state_.data(), size, 0) != size)
+        return;
+    }
+    tokens_.swap(v_.evaluated_);
+    rows_.swap(v_.rows_);
+    active_ = true;
+    ready_ = true;
+  }
+
+  bool ready() const { return ready_; }
+
+  // A marker decoded together with an arbitrary first sentence can
+  // retain that batch's rounding. Extend rechecks the actual token prefix.
+  bool PrepareMarker(std::string_view prompt, std::string* error) {
+    constexpr std::string_view marker = "\xEE\xB8\x82";
+    if (!active_ || !prompt.starts_with(marker)) return true;
+    std::vector<int32_t> ids;
+    if (!v_.Tokenize(marker, true, &ids) || ids.empty()) return true;
+    LlamaVerifierStats setup;
+    return v_.Extend(ids, ids.size() - 1, setup, error);
+  }
+
+  ~ScopedComparison() {
+    if (!active_) return;
+    v_.evaluated_.clear();
+    v_.rows_.clear();
+    if (state_.empty() ||
+        llama_state_seq_set_data(v_.context_, state_.data(), state_.size(),
+                                 0) != state_.size()) {
+      llama_memory_clear(llama_get_memory(v_.context_), true);
+      return;
+    }
+    tokens_.swap(v_.evaluated_);
+    rows_.swap(v_.rows_);
+  }
+
+  ScopedComparison(const ScopedComparison&) = delete;
+  ScopedComparison& operator=(const ScopedComparison&) = delete;
+
+ private:
+  LlamaVerifier& v_;
+  bool active_ = false;
+  bool ready_ = true;
+  std::vector<uint8_t> state_;
+  std::vector<int32_t> tokens_;
+  std::vector<Row> rows_;
+};
+
 bool LlamaVerifier::Verify(std::string_view prompt, std::string_view target,
                            std::vector<::mozc::zenz::ZenzTokenInfo>* tokens,
-                           LlamaVerifierStats* stats, std::string* error) {
+                           LlamaVerifierStats* stats, std::string* error,
+                           Check check) {
+  const bool stable_prefix = check == Check::kIsolated;
   tokens->clear();
   if (context_ == nullptr) {
     *error = "verifier_not_loaded";
@@ -661,9 +723,22 @@ bool LlamaVerifier::Verify(std::string_view prompt, std::string_view target,
   const size_t first_row = prompt_tokens.size() - 1;
   const auto began = std::chrono::steady_clock::now();
   LlamaVerifierStats work;
-  if (!Extend(all, first_row, work, error)) {
-    return false;
-  }
+  // Isolate the first short check in both directions. Even the shared
+  // marker can retain rounding from a different CPU batch at startup.
+  ScopedComparison comparison(*this, stable_prefix);
+  if (!comparison.PrepareMarker(prompt, error)) return false;
+  // Only the initial Space batch benefits from higher parallelism.
+  // Restore the normal setting even when the peer cancels the decode.
+  const bool wide = check == Check::kInitialSpace && !on_gpu_ &&
+                    options_.initial_batch_threads > options_.cpu.batch;
+  if (wide)
+    llama_set_n_threads(context_, options_.cpu.single,
+                        options_.initial_batch_threads);
+  const bool success = Extend(all, first_row, work, error);
+  if (wide)
+    llama_set_n_threads(context_, options_.cpu.single, options_.cpu.batch);
+  if (!success) return false;
+  if (stable_prefix && !on_gpu_ && comparison.ready()) work.reused_tokens = 0;
   const auto decoded = std::chrono::steady_clock::now();
 
   tokens->resize(target_tokens.size() + 1);
@@ -760,15 +835,208 @@ class ScopedStopOnPeerClose final {
 
 }  // namespace
 
+constexpr double kMinSupport = 3.5;
+
+namespace {
+
+struct LeadPolicy {
+  double minimum;
+  bool isolate_compound = false;
+};
+
+LeadPolicy ReviewPolicy(std::string_view before, std::string_view after,
+                        bool strict, double margin) {
+  const auto a = Util::Utf8ToUtf32(before);
+  const auto b = Util::Utf8ToUtf32(after);
+  auto [x, y] = std::mismatch(a.begin(), a.end(), b.begin(), b.end());
+  auto left = a.end();
+  auto right = b.end();
+  while (left != x && right != y && left[-1] == right[-1]) {
+    --left;
+    --right;
+  }
+  const auto kanji = [](char32_t c) {
+    return Util::GetScriptType(c) == Util::KANJI;
+  };
+  const auto kana = [](char32_t c) {
+    const auto type = Util::GetScriptType(c);
+    return type == Util::HIRAGANA || type == Util::KATAKANA || c == U'ー';
+  };
+  // Preserve established kana spellings when the alternative forms a
+  // compound, including a kanji shared with the unchanged suffix. Require
+  // independent support for close alternatives, or strong evidence to
+  // restore an earlier spelling on the combined-score path.
+  const bool compound = x != left && y != right && b.end() - y >= 2 &&
+                        kanji(*y) && kanji(y[1]) && std::all_of(x, left, kana);
+  // Replacing a kanji word while also rewriting a later kanji as kana
+  // risks undoing a separate correction. Do not let a small combined
+  // lead decide both changes together.
+  const bool mixed = left - x >= 2 && right - y >= 2 && kanji(*x) &&
+                     kanji(*y) && kanji(left[-1]) && kana(right[-1]);
+  if (compound || mixed) {
+    if (strict) return {std::log(3.0)};
+    if (margin < std::log(1000.0)) return {0};
+  }
+  // A frequency advantage alone is weak evidence for replacing an
+  // entire kanji compound. Limit how much contrary context the earlier
+  // dictionary path can override, discounting the admission threshold.
+  const bool whole_word =
+      (x == a.begin() || !kanji(x[-1])) && (left == a.end() || !kanji(*left));
+  if (!strict && whole_word && left - x >= 2 && right - y >= 2 &&
+      std::all_of(x, left, kanji) && std::all_of(y, right, kanji)) {
+    return {-std::max(std::log(5.0), 0.4 * (margin - kMinSupport)), true};
+  }
+  if (!strict) return {-0.7 * margin};
+  if (margin >= std::log(100.0) || x == a.end() || y == b.end() ||
+      Util::GetScriptType(*x) != Util::HIRAGANA || !kanji(*y))
+    return {0};
+  const auto end = std::find_if_not(y, b.end(), kanji);
+  return {end != b.end() && Util::GetScriptType(*end) == Util::HIRAGANA
+              ? std::log(2.0)
+              : 0};
+}
+
+}  // namespace
+
+double internal::RequiredLead(std::string_view before, std::string_view after,
+                              bool strict, double margin) {
+  return ReviewPolicy(before, after, strict, margin).minimum;
+}
+
+namespace {
+
+// If the first changed character copies a two-kanji sequence from
+// the left context, require independent support after its last occurrence.
+// A different topic can use a homophone of the preceding technical term.
+std::optional<std::string> AfterEcho(std::string_view context,
+                                     std::string_view before,
+                                     std::string_view after) {
+  if (context.empty()) return std::nullopt;
+  const auto a = Util::Utf8ToUtf32(before);
+  const auto b = Util::Utf8ToUtf32(after);
+  const size_t first =
+      std::mismatch(a.begin(), a.end(), b.begin(), b.end()).second - b.begin();
+  size_t last = std::string_view::npos;
+  for (size_t i = first ? first - 1 : 0; i <= first && i + 1 < b.size(); ++i) {
+    if (Util::GetScriptType(b[i]) != Util::KANJI ||
+        Util::GetScriptType(b[i + 1]) != Util::KANJI)
+      continue;
+    const auto pair = Util::Utf32ToUtf8(std::u32string_view(b).substr(i, 2));
+    const size_t match = context.rfind(pair);
+    if (match != context.npos &&
+        (last == context.npos || match + pair.size() > last))
+      last = match + pair.size();
+  }
+  if (last == context.npos) return std::nullopt;
+  return std::string(context.substr(last));
+}
+
+// Use only the already sanitized left context, never the user's profile,
+// style, topic or settings. Compare complete sentences under the same prompt.
+PosixZenzResponse CompareSentences(const PosixZenzRequest& request,
+                                   const BatchScore& score,
+                                   LlamaVerifier& verifier) {
+  PosixZenzResponse result;
+  std::vector<std::string> choices;
+  std::string_view rest = request.verify_target;
+  if (rest.empty()) return result;
+  const char mode = rest.front();
+  const bool mixed = mode >= '2' && mode <= '9';
+  const bool confirmed = mode == 'A';
+  if (!mixed && !confirmed && mode != 'B' && mode != 'C') return result;
+  rest.remove_prefix(1);
+  for (;;) {
+    const auto pos = rest.find('\0');
+    if (rest.empty() || pos == 0 || choices.size() >= zenz::kMaxRerankChoices)
+      return result;
+    choices.emplace_back(rest.substr(0, pos));
+    if (pos == rest.npos) break;
+    rest.remove_prefix(pos + 1);
+  }
+  const size_t strict = mixed ? static_cast<size_t>(mode - '0') : 0;
+  if ((confirmed && choices.size() != 2) || choices.size() < 2 ||
+      strict >= choices.size())
+    return result;
+  const auto stop = [fd = request.peer_fd] { return PeerClosed(fd); };
+  if (stop()) return result;
+  size_t begin, end;
+  ContextChars(request.prompt, &begin, &end);
+  const auto context =
+      std::string_view(request.prompt).substr(begin, end - begin);
+  const auto scores = score(context, choices, stop);
+  if (stop() || scores.size() != choices.size() ||
+      !std::all_of(scores.begin(), scores.end(),
+                   [](double v) { return std::isfinite(v); }))
+    return result;
+  const size_t best =
+      std::max_element(scores.begin(), scores.end()) - scores.begin();
+  const double margin = scores[best] - scores.front();
+  // Ambiguous changes keep the checked conversion without a second decode.
+  size_t selected = 0;
+  if (!std::isfinite(margin)) return result;
+  const double minimum = confirmed ? std::log(2.0) : kMinSupport;
+  if (margin >= minimum) {
+    if (auto tail = AfterEcho(context, choices.front(), choices[best])) {
+      const auto local = score(*tail, {choices.front(), choices[best]}, stop);
+      if (stop() || local.size() != 2 || !std::isfinite(local[1] - local[0]))
+        return result;
+      if (local[1] - local[0] < minimum) {
+        result.status = zenz::kZenzWireStatusOk;
+        result.value.assign(1, 0);
+        return result;
+      }
+    }
+    if (confirmed) {
+      result.status = zenz::kZenzWireStatusOk;
+      result.value.assign(1, 1);
+      return result;
+    }
+    // A strict comparison needs a stable sign. Replacing a whole kanji
+    // compound also needs a stable margin, including the first batch.
+    const bool require_both = mode == 'B' || (mixed && best >= strict);
+    const auto policy =
+        ReviewPolicy(choices.front(), choices[best], require_both, margin);
+    LlamaVerifier::ScopedComparison comparison(
+        verifier, mode == 'B' || policy.isolate_compound);
+    if (!comparison.ready()) return result;
+    if (policy.isolate_compound) {
+      std::string error;
+      if (!comparison.PrepareMarker(request.prompt, &error)) return result;
+    }
+    double totals[2] = {};
+    for (size_t i = 0; i < 2; ++i) {
+      LlamaVerifierStats stats;
+      std::string error;
+      std::vector<zenz::ZenzTokenInfo> tokens;
+      if (!verifier.Verify(request.prompt, choices[i ? best : 0], &tokens,
+                           &stats, &error) ||
+          tokens.empty() || stats.context_steps_dropped ||
+          stats.conditions_dropped)
+        return result;
+      for (const auto& token : tokens) totals[i] += token.logprob;
+      if (!std::isfinite(totals[i])) return result;
+    }
+    if (totals[1] - totals[0] > policy.minimum)
+      selected = best;
+  }
+  result.status = zenz::kZenzWireStatusOk;
+  result.value.assign(1, static_cast<char>(selected));
+  return result;
+}
+
+}  // namespace
+
 PosixZenzBackend CreateLlamaVerifyBackend(
     std::shared_ptr<LlamaVerifier> verifier,
-    std::chrono::steady_clock::duration load_retry_interval) {
+    std::chrono::steady_clock::duration load_retry_interval, BatchScore rerank,
+    std::function<bool()> rerank_ready) {
   struct LoadFailure {
     std::optional<std::chrono::steady_clock::time_point> at;
     std::string error;
   };
   auto failure = std::make_shared<LoadFailure>();
-  return [verifier, load_retry_interval, failure](
+  return [verifier, load_retry_interval, failure, rerank = std::move(rerank),
+          ready = std::move(rerank_ready)](
              const PosixZenzRequest& request) -> PosixZenzResponse {
     PosixZenzResponse response;
     response.status = ::mozc::zenz::kZenzWireStatusError;
@@ -795,10 +1063,20 @@ PosixZenzBackend CreateLlamaVerifyBackend(
     }
     // A client that gave up is not answered: a newer request waits.
     ScopedStopOnPeerClose stop_on_close(*verifier, request.peer_fd);
+    if (request.rerank) {
+      if (!rerank || (ready && !ready())) return response;
+      return CompareSentences(request, rerank, *verifier);
+    }
     LlamaVerifierStats stats;
     std::vector<::mozc::zenz::ZenzTokenInfo> tokens;
+    using Check = LlamaVerifier::Check;
+    Check check = Check::kRegular;
+    if (rerank && request.stable_prefix)
+      check = Check::kIsolated;
+    else if (rerank && request.prepare_rerank)
+      check = Check::kInitialSpace;
     if (!verifier->Verify(request.prompt, request.verify_target, &tokens,
-                          &stats, &error)) {
+                          &stats, &error, check)) {
       response.debug = error;
       return response;
     }
@@ -825,6 +1103,7 @@ PosixZenzBackend CreateLlamaVerifyBackend(
                       " fallback=" + std::to_string(stats.fell_back) +
                       " failed_new=" + std::to_string(stats.failed_new_tokens);
 #endif
+    if (rerank && (!ready || ready())) response.debug += " rinna=1";
     return response;
   };
 }

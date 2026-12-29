@@ -5,10 +5,14 @@
 
 #include <limits.h>
 #include <mach-o/dyld.h>
+#include <sys/sysctl.h>
 
+#include <chrono>
 #include <csignal>
 #include <cstdint>
 #include <cstdlib>
+#include <filesystem>
+#include <future>
 #include <iostream>
 #include <memory>
 #include <string>
@@ -27,6 +31,7 @@
 #include "zenz/zenz_unix_socket_path.h"
 #include "zenz_scorer/llama_verifier.h"
 #include "zenz_scorer/posix_server.h"
+#include "zenz_scorer/rinna_scorer.h"
 
 namespace {
 
@@ -76,6 +81,16 @@ std::string GetExecutableDirectory() {
 mozc::zenz_scorer::LlamaVerifierOptions LoadVerifierOptions(
     std::string_view executable_directory) {
   mozc::zenz_scorer::LlamaVerifierOptions options;
+#if defined(__arm64__)
+  // Only increase parallelism when the top performance level alone
+  // can run the whole initial batch. Unknown topology keeps the default.
+  int cores = 0;
+  size_t size = sizeof(cores);
+  if (sysctlbyname("hw.perflevel0.physicalcpu", &cores, &size, nullptr, 0) ==
+          0 &&
+      size == sizeof(cores) && cores >= 8)
+    options.initial_batch_threads = 8;
+#endif
   options.model_path = std::string(executable_directory) + "/" + kModelPath;
 #if defined(TITIQ_VERIFY_INSTANCE)
   // Checker builds only, for measuring: without the reuse of the shared
@@ -92,6 +107,7 @@ mozc::zenz_scorer::LlamaVerifierOptions LoadVerifierOptions(
     std::cerr << "invalid or conflicting checker thread settings\n";
     std::exit(2);
   };
+  if (cpu || legacy) options.initial_batch_threads = 0;
   if (legacy != nullptr) {
     if (cpu || metal || *legacy < '1' || *legacy > '9' || legacy[1]) {
       invalid();
@@ -159,9 +175,10 @@ int main() {
 
   auto verifier = std::make_shared<mozc::zenz_scorer::LlamaVerifier>(
       LoadVerifierOptions(executable_directory));
+  mozc::zenz_scorer::PosixZenzBackend backend;
   mozc::zenz_scorer::PosixZenzScorerServer server(
       socket_path,
-      mozc::zenz_scorer::CreateLlamaVerifyBackend(verifier));
+      [&backend](const auto& request) { return backend(request); });
   std::string error;
   // Only the scorer that holds the lock loads the model: a second one started
   // at the same time ends here without loading it.
@@ -177,6 +194,50 @@ int main() {
 #if defined(TITIQ_VERIFY_INSTANCE)
   if (g_shutdown_requested) return 3;
 #endif
+  // Opt in by packaging the second model alongside Zenz. Never load a
+  // path supplied by a client. A Zenz-only package keeps the v3 protocol.
+  const std::string model =
+      executable_directory + "/models/rinna-japanese-gpt2-xsmall-Q8_0.gguf";
+  std::error_code ec;
+  mozc::zenz_scorer::BatchScore score;
+  using Rinna = mozc::zenz_scorer::RinnaScorer;
+  std::shared_future<std::unique_ptr<Rinna>> prepared;
+  const bool available =
+      verifier->loaded() && std::filesystem::is_regular_file(model, ec);
+  // Only the serial server starts or reads this future. The loader owns
+  // its own CPU context, never a request, client fd or the Zenz context.
+  const auto prepare = [available, &prepared, model] {
+    if (!available || prepared.valid()) return;
+    prepared =
+        std::async(std::launch::async, [model]() -> std::unique_ptr<Rinna> {
+          auto rinna = std::make_unique<Rinna>();
+          if (!rinna->Load(model)) {
+            std::cerr << "[titiq-zenz-scorer] optional model unavailable\n";
+            return nullptr;
+          }
+          return rinna;
+        }).share();
+  };
+  const auto ready = [&prepared] {
+    return prepared.valid() &&
+           prepared.wait_for(std::chrono::seconds(0)) ==
+               std::future_status::ready &&
+           prepared.get() != nullptr;
+  };
+  if (available) {
+    score = [&prepared](auto context, const auto& choices, const auto& stop) {
+      return prepared.get()->Score(context, choices, stop);
+    };
+  }
+  auto verify = mozc::zenz_scorer::CreateLlamaVerifyBackend(
+      verifier, std::chrono::seconds(60), std::move(score), ready);
+  backend = [&prepare, verify = std::move(verify)](const auto& request) {
+    if (request.prepare_rerank) {
+      prepare();
+      if (!request.verify) return mozc::zenz_scorer::PosixZenzResponse{};
+    }
+    return verify(request);
+  };
   if (!server.Start(&error)) {
     std::cerr << "[titiq-zenz-scorer] start failed: " << error << '\n';
     return 1;

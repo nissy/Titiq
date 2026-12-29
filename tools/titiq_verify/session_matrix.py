@@ -47,6 +47,8 @@ T = '\t'
 CONFIG_FIELDS = {
     'suggest': ['use_history_suggest', 'use_dictionary_suggest', 'use_realtime_conversion'],
     'zenz': ['use_zenz_live_correction'],
+    'rinna': ['use_rinna_reranking'],
+    'initial_candidate_window': ['show_candidate_window_on_initial_conversion'],
     'live_conversion': ['use_live_conversion'],
     'direct_commit': ['use_direct_commit'],
     'spelling_correction': ['use_spelling_correction'],

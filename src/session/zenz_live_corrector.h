@@ -40,6 +40,13 @@ struct ZenzLiveRequest {
   // (kZenzWireVersionVerify) answers; ZenzLiveResponse::value stays empty.
   bool verify = false;
   std::string verify_target;
+  // Optional comparison of already checked, same-reading alternatives.
+  bool rerank = false;
+  // Isolate the first check of a short candidate without context.
+  bool stable_prefix = false;
+  // Fire-and-forget. Never publish a response for a preparation request.
+  bool prepare_rerank = false;
+  bool preload_on_verify = false;
 };
 
 struct ZenzLiveResponse {
@@ -62,6 +69,7 @@ class ZenzClient {
   virtual ~ZenzClient() = default;
 
   virtual bool IsAvailable() const = 0;
+  virtual bool SupportsRerankPreparation() const { return false; }
 
   virtual ZenzLiveResponse Convert(const ZenzLiveRequest& request) = 0;
 

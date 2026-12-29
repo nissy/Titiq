@@ -324,7 +324,8 @@ bool SendResponse(int fd, uint32_t generation,
     return false;
   }
   const bool with_token_info = version == kZenzWireVersionTokenInfo ||
-                               version == kZenzWireVersionVerify;
+                               version == kZenzWireVersionVerify ||
+                               version == zenz::kZenzWireVersionRerank;
   ZenzWireTokenInfoHeader token_info_header = {};
   if (with_token_info) {
     token_info_header.token_info_size =
@@ -572,10 +573,23 @@ bool PosixZenzScorerServer::HandleClient(int client_fd,
     return true;
   }
 
+  if (header.magic == kZenzWireMagic && header.version == kZenzWireVersion &&
+      header.kind == zenz::kZenzWireKindPrepareRerank && !header.generation &&
+      !header.timeout_msec && !header.max_output_chars && !header.prompt_size) {
+    PosixZenzRequest hint;
+    hint.prepare_rerank = true;
+    if (backend_) backend_(hint);
+    PosixZenzResponse ack;
+    ack.status = kZenzWireStatusOk;
+    SendResponse(client_fd, 0, ack);
+    return true;
+  }
+
   if (header.magic != kZenzWireMagic ||
       (header.version != kZenzWireVersion &&
        header.version != kZenzWireVersionTokenInfo &&
-       header.version != kZenzWireVersionVerify) ||
+       header.version != kZenzWireVersionVerify &&
+       header.version != zenz::kZenzWireVersionRerank) ||
       header.kind != kZenzWireKindRequest) {
     SendResponse(client_fd, header.generation,
                  ErrorResponse("bad_request_header"));
@@ -602,7 +616,15 @@ bool PosixZenzScorerServer::HandleClient(int client_fd,
                                    : header.max_output_chars,
       1, kMaxOutputChars);
   request.prompt.resize(header.prompt_size);
-  request.verify = version == kZenzWireVersionVerify;
+  request.stable_prefix =
+      version == kZenzWireVersionVerify &&
+      header.max_output_chars == zenz::kZenzVerifyStablePrefix;
+  request.prepare_rerank =
+      request.stable_prefix ||
+      (version == kZenzWireVersionVerify &&
+       header.max_output_chars == zenz::kZenzVerifyPreload);
+  request.rerank = version == zenz::kZenzWireVersionRerank;
+  request.verify = version == kZenzWireVersionVerify || request.rerank;
   request.want_token_info =
       version == kZenzWireVersionTokenInfo || request.verify;
 

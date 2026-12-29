@@ -7152,6 +7152,44 @@ TEST_F(EngineConverterTest, DoNotReplayProtectedSentences) {
   }
 }
 
+TEST_F(EngineConverterTest, RerankRetainsShortPathWithoutReadingCorrections) {
+  config_->set_use_rinna_reranking(true);
+  config_->set_use_live_conversion(false);
+  config_->set_use_zenz_live_correction(true);
+  auto mock = std::make_shared<MockConverter>();
+  EngineConverter engine(mock, request_, config_);
+  composer_->InsertCharacterPreedit("あめです");
+  Segments source;
+  AddSegmentWithSingleCandidate(&source, "あめ", "雨");
+  AddSegmentWithSingleCandidate(&source, "です", "です");
+  auto* segment = source.mutable_conversion_segment(0);
+  for (const char* value : {"豆", "飴"}) {
+    auto* c = segment->add_candidate();
+    c->key = c->content_key = "あめ";
+    c->value = c->content_value = value;
+  }
+  auto* retry = segment->mutable_candidate(1);
+  retry->reading_correction = converter::Candidate::ReadingCorrection::kRetried;
+  retry->corrected_reading = "まめ";
+  EXPECT_CALL(*mock, StartConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(source), Return(true)));
+  const auto checked = engine.ConvertForCheck(
+      *composer_, Context(), engine.conversion_preferences(), nullptr, nullptr);
+  ASSERT_TRUE(checked);
+  EXPECT_TRUE(checked->focus_groups.empty());
+  ASSERT_EQ(checked->checked_heads.size(), 2);
+  ASSERT_EQ(checked->review_groups.size(), 2);
+  EXPECT_THAT(checked->review_groups[0],
+              ::testing::ElementsAre("雨", "", "飴"));
+  config_->set_use_live_conversion(true);
+  EXPECT_CALL(*mock, StartConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(source), Return(true)));
+  const auto live = engine.ConvertForCheck(
+      *composer_, Context(), engine.conversion_preferences(), nullptr, nullptr);
+  ASSERT_TRUE(live);
+  EXPECT_TRUE(live->review_groups.empty());
+}
+
 TEST_F(EngineConverterTest,
        LongReviewCountsDifferentSpellingsAndKeepsExclusions) {
   auto mock = std::make_shared<MockConverter>();
@@ -7272,6 +7310,18 @@ TEST_F(EngineConverterTest, LongReviewKeepsNamesAndRejectsUserChoices) {
   EXPECT_EQ(fixed->value, constraint.prefix);
   ASSERT_EQ(fixed->proper_nouns.size(), 1);
   EXPECT_EQ(fixed->proper_nouns.front().value, "山田太郎");
+  // The same key and spelling may now represent a corrected reading.
+  config_->set_use_rinna_reranking(true);
+  config_->set_use_live_conversion(false);
+  config_->set_use_zenz_live_correction(true);
+  auto* edited = replay.mutable_conversion_segment(2)->mutable_candidate(0);
+  edited->reading_correction = converter::Candidate::ReadingCorrection::kTyping;
+  edited->corrected_reading = "きがん";
+  EXPECT_FALSE(validate());
+  edited->reading_correction = converter::Candidate::ReadingCorrection::kNone;
+  edited->corrected_reading.clear();
+  EXPECT_TRUE(validate());
+  config_->set_use_rinna_reranking(false);
   // Same visible spelling without proof of the same name is insufficient.
   auto* top = replay.mutable_conversion_segment(0)->mutable_candidate(0);
   top->proper_noun_spans.clear();
@@ -7366,6 +7416,31 @@ TEST_F(EngineConverterTest, CheckAndReplayPreserveAnUnchangedSegment) {
     ASSERT_TRUE(checked);
     EXPECT_EQ(checked->value, from_user ? "三日に橋を渡る" : "3日に橋を渡る");
   }
+  config_->set_use_rinna_reranking(true);
+  config_->set_use_live_conversion(false);
+  config_->set_use_zenz_live_correction(true);
+  plan->require_exact_replay = true;
+  const auto exact = [&] {
+    return engine.ConvertForCheck(*composer_, Context(), prefs, &constraint,
+                                  &outcome);
+  };
+  EXPECT_FALSE(exact());
+  plan->restore_focus_source = true;
+  ASSERT_TRUE(exact());
+  EXPECT_EQ(exact()->value, constraint.prefix);
+  protect = true;
+  EXPECT_FALSE(exact());
+  protect = false;
+  auto& correction = plan->original[0].reading_correction;
+  const auto saved = correction;
+  correction = converter::Candidate::ReadingCorrection::kTyping;
+  plan->original[0].corrected_reading = "さんにちに";
+  EXPECT_FALSE(exact());
+  plan->original[0].corrected_reading.clear();
+  correction = saved;
+  plan->restore_focus_source = false;
+  plan->require_exact_replay = false;
+  config_->set_use_rinna_reranking(false);
   plan->original[0].proper_noun_spans.push_back(
       {0, 0, "みっか", "3日", {"みっか"}});
   auto protected_name = engine.ConvertForCheck(*composer_, Context(), prefs,

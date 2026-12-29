@@ -32,3 +32,12 @@ This product includes third-party software and model files.
 Zenz live correction is designed to run locally. The scorer runs the model in its own process and is reached only through a private per-user Unix-domain socket; it opens no network socket. User input is not intentionally sent to external servers by this feature.
 
 Left context is sanitized before being included in prompts; sensitive-looking context such as URLs, email addresses, file paths, tokens, and long numeric identifiers is rejected before prompt construction.
+
+## rinna Japanese GPT-2 xsmall
+
+- Source: https://huggingface.co/rinna/japanese-gpt2-xsmall/tree/8e91527b3276e0565154935e84a08bf0137ed99f
+- Publisher: rinna Co., Ltd.
+- License: MIT (see rinna-MIT.txt). The model card specifies MIT without a separate copyright line. The publisher is credited here by Titiq.
+- Changes: converted the weights and SentencePiece vocabulary to GGUF, quantized via FP16 to Q8_0. No fine-tuning.
+- Included file: models/rinna-japanese-gpt2-xsmall-Q8_0.gguf
+- Used locally for a second comparison of ordinary Space conversion candidates.

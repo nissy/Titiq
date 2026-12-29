@@ -7,6 +7,7 @@ The Zenz-enabled macOS package embeds the following runtime under
 ZenzRuntime/
 ├── titiq_zenz_scorer
 ├── models/
+│   ├── rinna-japanese-gpt2-xsmall-Q8_0.gguf
 │   └── zenz-v3.2-small-Q5_K_M.gguf
 └── licenses/
 ```
@@ -18,10 +19,11 @@ model in its own process, on the GPU (Metal) where it can and on the CPU
 otherwise. It serves the private per-user Unix-domain socket and starts no
 other process. The GGUF model is architecture-neutral.
 
-The model is staged locally and is intentionally excluded from Git:
+Both models are staged locally and excluded from Git:
 
 ```text
 models/zenz-v3.2-small-Q5_K_M.gguf
+models/rinna-japanese-gpt2-xsmall-Q8_0.gguf
 ```
 
 ## Source contract
@@ -93,6 +95,22 @@ src/mac/installer/zenz_runtime/stage_model.zsh "$HOME/path/to/zenz-v3.2-small-Q5
 Either way the file must have the pinned SHA-256, and the staged copy must be
 ignored by Git.
 
+Also stage rinna. Use Python 3.12 for the isolated converter. It downloads
+the original [MIT-licensed weights and SentencePiece vocabulary](https://huggingface.co/rinna/japanese-gpt2-xsmall/tree/8e91527b3276e0565154935e84a08bf0137ed99f),
+checks both source hashes and recreates the GGUF using the FP16 intermediate
+and Q8_0 quantization. The local-file alternative requires only the exported
+GGUF. Both routes check the same output hash in `rinna_model.zsh`.
+
+```bash
+PYTHON=python3.12 src/mac/installer/zenz_runtime/stage_rinna.zsh
+# Offline alternative
+src/mac/installer/zenz_runtime/stage_rinna.zsh /path/to/rinna-japanese-gpt2-xsmall-Q8_0.gguf
+```
+
+The extra 42,196,736 bytes are for CPU scoring of ordinary conversions.
+No model download is performed by the installed app. See
+[the scoring conditions](../../../../docs/titiq_rinna.md).
+
 ## Build a Zenz-enabled Universal macOS package
 
 After staging:
@@ -108,8 +126,8 @@ bazelisk build \
   //mac:package
 ```
 
-`--define=macos_zenz_runtime=1` puts the model into the package. Without it,
-a clean checkout builds without referring to the Git-excluded model.
+`--define=macos_zenz_runtime=1` puts both models into the package. Without it,
+a clean checkout builds without referring to the Git-excluded models.
 
 For an installable, signed and notarized package use
 `tools/release/macos_sign_notarize.zsh`, which also sets
@@ -123,7 +141,7 @@ Bazel inputs:
 
 ```text
 Distribution minimum macOS and architecture policy
-ZenzRuntime contents: exactly the scorer, the model and the licenses
+ZenzRuntime contents: exactly the scorer, both models and the licenses
 model and license identities
 Universal Titiq / titiq_zenz_scorer executables, macOS 12.0 on both slices
 system-only scorer dependencies

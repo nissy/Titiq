@@ -223,6 +223,12 @@ if (( with_model )); then
   mkdir -p $zenz_runtime/models
   cp $BIN/zenz_scorer/titiq_zenz_scorer $zenz_runtime/
   cp -c $ASSETS/$MODEL $zenz_runtime/models/ 2>/dev/null || cp $ASSETS/$MODEL $zenz_runtime/models/
+  if [[ -f $ASSETS/rinna_model.zsh ]]; then
+    (
+      source "$ASSETS/rinna_model.zsh"
+      copy_staged_rinna "$ASSETS" "$zenz_runtime"
+    ) || die "cannot stage rinna"
+  fi
   chmod u+w $zenz_runtime/*(.)
 fi
 

@@ -107,11 +107,21 @@ jobs:
           set -euo pipefail
           python3 build_tools/update_deps.py
 
-      - name: Stage the pinned Zenz model
+      - name: Select Python for the rinna converter
+        id: rinna-python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+          update-environment: false
+
+      - name: Stage the pinned Zenz and rinna models
+        env:
+          PYTHON: ${{ steps.rinna-python.outputs.python-path }}
         shell: /bin/zsh {0}
         run: |
           set -euo pipefail
           src/mac/installer/zenz_runtime/stage_model.zsh
+          src/mac/installer/zenz_runtime/stage_rinna.zsh
 
       - name: Build separate installable candidate PKG (never install in CI)
         working-directory: ./src

@@ -85,10 +85,13 @@ mozc_cc_library(
     ],
     hdrs = ["zenz_verify_fixer.h"],
     deps = [
+        "//base:number_util",
         "//base:util",
         "//base/strings:japanese",
         "//converter:surface_prefix_constraint",
+        "//prediction:number_decoder",
         "//zenz:token_info",
+        "//zenz:wire_protocol",
         "@com_google_absl//absl/algorithm:container",
         "@com_google_absl//absl/strings",
     ],

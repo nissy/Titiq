@@ -21176,6 +21176,7 @@ class ZenzVerifyAnswerClient final : public ZenzClient {
   bool IsAvailable() const override { return true; }
 
   ZenzLiveResponse Convert(const ZenzLiveRequest& request) override {
+    EXPECT_FALSE(request.stable_prefix);
     absl::SleepFor(delay_);
     ZenzLiveResponse response;
     response.generation = request.generation;
@@ -22097,6 +22098,363 @@ TEST_F(SessionTest, FoldedDomainBlocksInitialAndLocalVerification) {
   }
 }
 
+TEST_F(SessionTest, RerankPreparationNeedsOrdinaryNonPrivateComposition) {
+  for (int mode : {0, 1, 2, 3, 4}) {
+    SCOPED_TRACE(mode);
+    MockEngine engine;
+    auto converter = CreateEngineConverterMock(&engine);
+    Session session(engine);
+    SessionTestPeer peer(session);
+    InitSessionToPrecomposition(&session);
+    auto config = session.context().GetConfig();
+    config.set_use_rinna_reranking(mode != 1);
+    config.set_use_live_conversion(mode == 2);
+    config.set_incognito_mode(mode == 3);
+    config.set_use_zenz_live_correction(mode != 4);
+    session.SetConfig(config);
+    commands::Command command;
+    ASSERT_TRUE(SendKey("k", &session, &command));
+    EXPECT_EQ(peer.zenz_live_corrector_() != nullptr, mode == 0);
+    EXPECT_FALSE(peer.zenz_checking());
+  }
+}
+
+TEST_F(SessionTest, RerankOverlapsOriginalReplayWithinSpaceDeadline) {
+  class Client final : public ZenzClient {
+   public:
+    bool IsAvailable() const override { return true; }
+    ZenzLiveResponse Convert(const ZenzLiveRequest& request) override {
+      ZenzLiveResponse response;
+      response.generation = request.generation;
+      response.key = request.key;
+      response.ok = request.verify;
+      response.debug = "verify rinna=1";
+      if (request.rerank) {
+        EXPECT_EQ(request.verify_target,
+                  std::string("C飴の町に跡が") + '\0' + "雨の町に跡が");
+        response.value.assign(1, 1);
+      } else if (request.verify_target == "雨の町にあとが") {
+        response.tokens = {VerifyToken("雨", -4, {{"飴", -0.1f}, {"雨", -4}}),
+                           VerifyToken("の町にあとが", 0, {}),
+                           VerifyToken("", 0, {})};
+      } else {
+        EXPECT_EQ(request.verify_target, "飴の町に跡が");
+        response.tokens = {VerifyToken("飴の町に跡が", 0, {}),
+                           VerifyToken("", 0, {})};
+      }
+      return response;
+    }
+  };
+  for (const int elapsed : {0, 60, 80}) {
+    SCOPED_TRACE(elapsed);
+    ScopedClockMock clock(absl::UnixEpoch());
+    MockEngine engine;
+    auto converter = CreateEngineConverterMock(&engine);
+    Session session(engine);
+    SessionTestPeer peer(session);
+    InitSessionToPrecomposition(&session);
+    auto config = session.context().GetConfig();
+    config.set_use_live_conversion(false);
+    config.set_use_zenz_live_correction(true);
+    config.set_use_rinna_reranking(true);
+    session.SetConfig(config);
+    Segments source;
+    const auto add = [&](const char* reading, const char* word,
+                         const char* alt) {
+      auto* part = source.add_segment();
+      part->set_key(reading);
+      for (const char* text : {word, alt}) {
+        if (!text) continue;
+        auto* c = part->add_candidate();
+        c->key = c->content_key = reading;
+        c->value = c->content_value = text;
+      }
+    };
+    add("あめの", "雨の", "飴の");
+    add("まちに", "町に", nullptr);
+    add("あとが", "あとが", "跡が");
+    commands::Command command;
+    InsertCharacterString("あめのまちにあとが", "amenomatiniatoga", &session,
+                          &command);
+    EXPECT_CALL(*converter, StartConversion(_, _))
+        .WillRepeatedly(DoAll(SetArgPointee<1>(source), Return(true)));
+    EXPECT_CALL(*converter, StartConversionWithSurfacePrefix(_, _, _, _))
+        .WillRepeatedly([&](const ConversionRequest&,
+                            const SurfacePrefixConstraint& constraint,
+                            Segments* out, SurfacePrefixOutcome* outcome) {
+          *out = source;
+          if (constraint.prefix.starts_with("飴"))
+            out->mutable_conversion_segment(0)->move_candidate(1, 0);
+          out->mutable_conversion_segment(2)->move_candidate(1, 0);
+          *outcome = SurfacePrefixOutcome::kApplied;
+          return true;
+        });
+    peer.zenz_live_corrector_() =
+        std::make_unique<ZenzLiveCorrector>(std::make_unique<Client>());
+    command.Clear();
+    ASSERT_TRUE(session.Convert(&command));
+    for (int i = 0; i < 3; ++i) {
+      ASSERT_TRUE(peer.zenz_checking());
+      ASSERT_TRUE(peer.zenz_live_corrector_()->WaitForResult(
+          peer.zenz_check().generation, absl::Now() + absl::Seconds(1)));
+      if (i == 1 && elapsed) clock->Advance(absl::Milliseconds(60));
+      if (i == 2) {
+        ASSERT_TRUE(peer.zenz_check().verify_fixer->reranking());
+        EXPECT_EQ(peer.zenz_check().prepared_replay.has_value(), elapsed != 0);
+        if (elapsed)
+          clock->Advance(absl::Milliseconds(elapsed == 80 ? 20 : 19));
+      }
+      command.Clear();
+      ASSERT_TRUE(peer.AdvancePendingZenzLiveCorrection(&command));
+    }
+    EXPECT_FALSE(peer.zenz_checking());
+    EXPECT_EQ(GetComposition(command),
+              elapsed == 80 ? "飴の町に跡が" : "雨の町に跡が");
+  }
+}
+
+TEST_F(SessionTest, RerankOnlySendsTheUnprotectedWindow) {
+  class Client final : public ZenzClient {
+   public:
+    bool IsAvailable() const override { return true; }
+    ZenzLiveResponse Convert(const ZenzLiveRequest& request) override {
+      ZenzLiveResponse response;
+      response.generation = request.generation;
+      response.key = request.key;
+      response.ok = request.verify;
+      if (request.rerank) {
+        EXPECT_EQ(request.key, "きょうもあめのひ");
+        EXPECT_EQ(request.prompt, ZenzPromptBuilder().Build(
+                                      "きょうもあめのひ", ZenzPromptOptions{}));
+        EXPECT_EQ(request.verify_target,
+                  std::string("C今日も飴の日") + '\0' + "今日も雨の日");
+        response.value.assign(1, 1);
+      } else {
+        response.debug = "verify rinna=1";
+        const bool first =
+            request.verify_target.find("雨") != std::string::npos;
+        const bool context =
+            request.verify_target.find("今日も") != std::string::npos;
+        response.tokens = {
+            VerifyToken(context ? "山田太郎は今日も" : "山田太郎は", 0, {}),
+            first ? VerifyToken("雨", -9, {{"飴", -0.1f}, {"雨", -9}})
+                  : VerifyToken("飴", -1, {}),
+            VerifyToken("の日", 0, {}), VerifyToken("", 0, {})};
+      }
+      return response;
+    }
+  };
+  for (int mode : {0, 1, 2, 3, 4, 5, 6}) {
+    SCOPED_TRACE(mode);
+    ScopedClockMock clock(absl::UnixEpoch());
+    MockEngine engine;
+    auto converter = CreateEngineConverterMock(&engine);
+    Session session(engine);
+    SessionTestPeer peer(session);
+    InitSessionToPrecomposition(&session);
+    auto config = session.context().GetConfig();
+    config.set_use_live_conversion(false);
+    config.set_use_zenz_live_correction(true);
+    config.set_use_rinna_reranking(true);
+    config.set_zenz_live_correction_profile("PRIVATE");
+    session.SetConfig(config);
+    Segments source;
+    std::string key;
+    const auto add = [&](std::string reading, const char* value) {
+      key += reading;
+      auto* part = source.add_segment();
+      part->set_key(reading);
+      auto* c = part->add_candidate();
+      c->key = c->content_key = reading;
+      c->value = c->content_value = value;
+      return c;
+    };
+    add("やまだたろうは", "山田太郎は")
+        ->proper_noun_spans.push_back(
+            {0, 0, "やまだたろう", "山田太郎", {"やまだ", "たろう"}, true});
+    // A shared word on the far side cannot disambiguate an edit
+    // immediately next to a hidden name (mode 6).
+    const bool context = mode < 4;
+    if (context) add("きょうも", "今日も");
+    if (mode == 4) {
+      // With only two segments the checked 8-point lead rules out
+      // restoration, even though the name can be excluded.
+      add("あめのひ", "雨の日");
+    } else {
+      add("あめの", "雨の");
+      auto* tail = add("ひ", "日");
+      // A word between two opaque segments has no free neighbor.
+      if (mode == 5)
+        tail->proper_noun_spans.push_back({0, 0, "ひ", "日", {"ひ"}});
+    }
+    commands::Command command;
+    InsertCharacterString(key, std::string(key.size(), 'a'), &session,
+                          &command);
+    EXPECT_CALL(*converter, StartConversion(_, _))
+        .WillRepeatedly(DoAll(SetArgPointee<1>(source), Return(true)));
+    EXPECT_CALL(*converter, StartConversionWithSurfacePrefix(_, _, _, _))
+        .WillRepeatedly([&](const ConversionRequest&,
+                            const SurfacePrefixConstraint&, Segments* out,
+                            SurfacePrefixOutcome* outcome) {
+          *out = source;
+          auto* word = out->mutable_conversion_segment(context ? 2 : 1)
+                           ->mutable_candidate(0);
+          word->value = word->content_value = mode == 4 ? "飴の日" : "飴の";
+          if (mode == 2)
+            word->proper_noun_spans.push_back({0, 0, "あめ", "飴", {"あめ"}});
+          if (mode == 3)
+            out->mutable_conversion_segment(0)
+                ->mutable_candidate(0)
+                ->proper_noun_spans.clear();
+          *outcome = SurfacePrefixOutcome::kApplied;
+          return true;
+        });
+    peer.zenz_live_corrector_() =
+        std::make_unique<ZenzLiveCorrector>(std::make_unique<Client>());
+    command.Clear();
+    ASSERT_TRUE(session.Convert(&command));
+    for (int i = 0; i < (mode < 2 ? 3 : 2); ++i) {
+      ASSERT_TRUE(peer.zenz_checking());
+      ASSERT_TRUE(peer.zenz_live_corrector_()->WaitForResult(
+          peer.zenz_check().generation, absl::Now() + absl::Seconds(1)));
+      if (i == 2) {
+        ASSERT_TRUE(peer.zenz_check().verify_fixer->reranking());
+        clock->Advance(absl::Milliseconds(mode == 1 ? 80 : 79));
+      }
+      command.Clear();
+      ASSERT_TRUE(peer.AdvancePendingZenzLiveCorrection(&command));
+    }
+    EXPECT_FALSE(peer.zenz_checking());
+    if (mode < 2)
+      EXPECT_EQ(GetComposition(command), mode == 0 ? "山田太郎は今日も雨の日"
+                                                   : "山田太郎は今日も飴の日");
+  }
+}
+
+TEST_F(SessionTest, LocalRerankChecksOnlyTheWinningPathBeforeDeadline) {
+  class Client final : public ZenzClient {
+   public:
+    explicit Client(int choice) : choice_(choice) {}
+    bool IsAvailable() const override { return true; }
+    ZenzLiveResponse Convert(const ZenzLiveRequest& request) override {
+      ZenzLiveResponse response;
+      response.generation = request.generation;
+      response.key = request.key;
+      response.ok = request.verify;
+      if (request.rerank) {
+        EXPECT_EQ(request.prompt.find("山田"), std::string::npos);
+        const std::string left = "毎日資料を確認していますが、";
+        EXPECT_EQ(request.verify_target, "B" + left + "機関" + '\0' + left +
+                                             "帰還" + '\0' + left + "期間");
+        response.value.assign(1, choice_);
+      } else {
+        response.debug = "verify rinna=1";
+        response.tokens = {
+            VerifyToken("山田太郎は", -1, {}),
+            VerifyToken("毎日資料を確認していますが、", 0, {}),
+            VerifyToken("機関", -9,
+                        {{"帰還", -0.1f}, {"期間", -0.3f}, {"機関", -9}}),
+            VerifyToken("が短いためもっと時間が欲しい。", 0, {}),
+            VerifyToken("", 0, {})};
+      }
+      return response;
+    }
+
+   private:
+    int choice_;
+  };
+  Segments source;
+  std::string key;
+  const auto add = [&](std::string reading, const char* word,
+                       const char* alternative = nullptr) {
+    key += reading;
+    auto* part = source.add_segment();
+    part->set_key(reading);
+    for (const char* value : {word, alternative}) {
+      if (!value) continue;
+      auto* c = part->add_candidate();
+      c->key = c->content_key = reading;
+      c->value = c->content_value = value;
+    }
+  };
+  add("やまだたろうは", "山田太郎は", "山田太朗は");
+  add("まいにちしりょうをかくにんしていますが、",
+      "毎日資料を確認していますが、");
+  add("きかん", "機関");
+  auto* middle = source.mutable_conversion_segment(2);
+  for (auto word : {"帰還", "期間"}) {
+    auto* c = middle->add_candidate();
+    c->key = c->content_key = "きかん";
+    c->value = c->content_value = word;
+  }
+  add("がみじかいためもっとじかんがほしい。", "が短いためもっと時間が欲しい。");
+  source.mutable_conversion_segment(0)
+      ->mutable_candidate(0)
+      ->proper_noun_spans.push_back(
+          {0, 0, "やまだたろう", "山田太郎", {"やまだ", "たろう"}, true});
+  const auto sentence = [](const std::string& word) {
+    return "山田太郎は毎日資料を確認していますが、" + word +
+           "が短いためもっと時間が欲しい。";
+  };
+  for (int mode : {0, 1, 2, 3, 4}) {
+    SCOPED_TRACE(mode);
+    ScopedClockMock clock(absl::UnixEpoch());
+    MockEngine engine;
+    auto converter = CreateEngineConverterMock(&engine);
+    Session session(engine);
+    SessionTestPeer peer(session);
+    InitSessionToPrecomposition(&session);
+    auto config = session.context().GetConfig();
+    config.set_use_live_conversion(false);
+    config.set_use_zenz_live_correction(true);
+    config.set_use_rinna_reranking(true);
+    session.SetConfig(config);
+    commands::Command command;
+    InsertCharacterString(key, std::string(key.size(), 'a'), &session,
+                          &command);
+    EXPECT_CALL(*converter, StartConversion(_, _))
+        .WillRepeatedly(DoAll(SetArgPointee<1>(source), Return(true)));
+    int probes = 0;
+    EXPECT_CALL(*converter, StartConversionWithSurfacePrefix(_, _, _, _))
+        .WillRepeatedly([&](const ConversionRequest&,
+                            const SurfacePrefixConstraint& constraint,
+                            Segments* out, SurfacePrefixOutcome* outcome) {
+          ++probes;
+          *out = source;
+          const bool backup = constraint.prefix == sentence("期間");
+          out->mutable_conversion_segment(2)->move_candidate(backup ? 2 : 1, 0);
+          if (mode == 4) {
+            out->mutable_conversion_segment(0)
+                ->mutable_candidate(0)
+                ->proper_noun_spans.clear();
+          }
+          *outcome = SurfacePrefixOutcome::kApplied;
+          return true;
+        });
+    peer.zenz_live_corrector_() = std::make_unique<ZenzLiveCorrector>(
+        std::make_unique<Client>(mode >= 3 ? 2 : mode));
+    command.Clear();
+    ASSERT_TRUE(session.Convert(&command));
+    for (int i = 0; i < 2; ++i) {
+      ASSERT_TRUE(peer.zenz_checking());
+      ASSERT_TRUE(peer.zenz_live_corrector_()->WaitForResult(
+          peer.zenz_check().generation, absl::Now() + absl::Seconds(1)));
+      if (i == 1) {
+        EXPECT_EQ(probes, 1);
+        ASSERT_TRUE(peer.zenz_check().verify_fixer->reranking());
+        clock->Advance(absl::Milliseconds(mode == 3 ? 80 : 79));
+      }
+      command.Clear();
+      ASSERT_TRUE(peer.AdvancePendingZenzLiveCorrection(&command));
+    }
+    EXPECT_FALSE(peer.zenz_checking());
+    EXPECT_EQ(GetComposition(command), sentence(mode == 2   ? "期間"
+                                                : mode == 1 ? "帰還"
+                                                            : "機関"));
+    if (mode == 2) EXPECT_EQ(probes, 2);
+  }
+}
+
 TEST_F(SessionTest, LongContextReviewOnSpacePreservesNameAndFixesOtherWord) {
   class Client final : public ZenzClient {
    public:
@@ -22937,22 +23295,28 @@ TEST_F(SessionTest, ZenzFocusSpaceCommitAndLateCallback) {
     kExpired,
     kSubmit,
     kRechoose,
-    kRestore
+    kRestore,
+    kSlowPrompt
   };
   class Client final : public ZenzClient {
    public:
-    explicit Client(bool fail) : fail_(fail) {}
+    explicit Client(Finish finish) : finish_(finish) {}
     bool IsAvailable() const override { return true; }
     ZenzLiveResponse Convert(const ZenzLiveRequest& request) override {
+      EXPECT_EQ(request.stable_prefix,
+                finish_ == Finish::kSlowPrompt && !checked_);
+      checked_ = true;
       ZenzLiveResponse response;
       response.generation = request.generation;
       response.key = request.key;
       if (request.verify_target == "その橋です") {
         response.ok = true;
+        response.debug = "verify rinna=1";
         response.tokens = {VerifyToken("その", -2, {}),
                            VerifyToken("橋", -2, {{"箸", -1}, {"橋", -2}}),
                            VerifyToken("です", -2, {}), VerifyToken("", 0, {})};
-      } else if (!fail_ && request.verify_target == "その箸です") {
+      } else if (finish_ != Finish::kFailure &&
+                 request.verify_target == "その箸です") {
         response.ok = true;
         response.tokens = {VerifyToken("その箸です", -1, {}),
                            VerifyToken("", 0, {})};
@@ -22961,11 +23325,12 @@ TEST_F(SessionTest, ZenzFocusSpaceCommitAndLateCallback) {
     }
 
    private:
-    const bool fail_;
+    const Finish finish_;
+    bool checked_ = false;
   };
   for (const auto finish :
        {Finish::kAnswer, Finish::kFailure, Finish::kExpired, Finish::kSubmit,
-        Finish::kRechoose, Finish::kRestore}) {
+        Finish::kRechoose, Finish::kRestore, Finish::kSlowPrompt}) {
     SCOPED_TRACE(static_cast<int>(finish));
     ScopedClockMock clock(absl::UnixEpoch());
     auto& store = engine::ZenzRejectionStore::Instance();
@@ -22980,6 +23345,7 @@ TEST_F(SessionTest, ZenzFocusSpaceCommitAndLateCallback) {
     auto config = session.context().GetConfig();
     config.set_use_live_conversion(false);
     config.set_use_zenz_live_correction(true);
+    config.set_use_rinna_reranking(finish == Finish::kSlowPrompt);
     session.SetConfig(config);
     commands::Command command;
     InsertCharacterChars("sonohashidesu", &session, &command);
@@ -23016,10 +23382,12 @@ TEST_F(SessionTest, ZenzFocusSpaceCommitAndLateCallback) {
           *outcome = SurfacePrefixOutcome::kApplied;
           return true;
         });
-    peer.zenz_live_corrector_() = std::make_unique<ZenzLiveCorrector>(
-        std::make_unique<Client>(finish == Finish::kFailure));
+    peer.zenz_live_corrector_() =
+        std::make_unique<ZenzLiveCorrector>(std::make_unique<Client>(finish));
     command.Clear();
     ASSERT_TRUE(session.Convert(&command));
+    EXPECT_EQ(command.output().callback().delay_millisec(),
+              finish == Finish::kSlowPrompt ? 1 : 4);
     // One callback can consume several immediate answers. Take exactly the
     // first one to observe the outstanding comparison before settling it.
     ASSERT_TRUE(peer.zenz_checking());
@@ -23027,6 +23395,9 @@ TEST_F(SessionTest, ZenzFocusSpaceCommitAndLateCallback) {
     ASSERT_TRUE(peer.zenz_live_corrector_()->WaitForResult(
         generation, absl::Now() + absl::Seconds(1)));
     command.Clear();
+    // A slow first prompt must not price a cached comparison at 50 ms.
+    // The remaining 30 ms still covers two polls and the replay reserve.
+    if (finish == Finish::kSlowPrompt) clock->Advance(absl::Milliseconds(50));
     ASSERT_TRUE(peer.AdvancePendingZenzLiveCorrection(&command));
     ASSERT_TRUE(peer.zenz_checking());
     ASSERT_TRUE(peer.zenz_check().verify_fixer.has_value());
@@ -24708,6 +25079,7 @@ TEST_F(SessionTest, ZenzVerifyOnSpaceChecksInSecretModeWithoutTurnDowns) {
   config.set_use_live_conversion(false);
   config.set_use_zenz_live_correction(true);
   config.set_incognito_mode(true);
+  config.set_use_rinna_reranking(true);
   session.SetConfig(config);
 
   commands::Command command;

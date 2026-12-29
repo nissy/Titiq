@@ -159,6 +159,7 @@ TEST(PosixZenzScorerServerTest, ServesWireRequestWithPartialWrites) {
   {
     PosixZenzScorerServer server(
         socket_path, [](const PosixZenzRequest& request) {
+          EXPECT_FALSE(request.stable_prefix);
           EXPECT_EQ(request.generation, 73);
           EXPECT_EQ(request.timeout_msec, 1200);
           EXPECT_EQ(request.max_output_chars, 48);
@@ -286,6 +287,39 @@ TEST(PosixZenzScorerServerTest, ServesTokenInfoInVersion2) {
   EXPECT_TRUE(client_ok);
 }
 
+TEST(PosixZenzScorerServerTest, RerankPreparationIsSeparateFromConversion) {
+  const ScopedTestDirectory directory;
+  const std::string path = directory.path() + "/scorer.sock";
+  int calls = 0;
+  PosixZenzScorerServer server(path, [&](const PosixZenzRequest& request) {
+    ++calls;
+    EXPECT_TRUE(request.prepare_rerank);
+    EXPECT_FALSE(request.verify);
+    EXPECT_FALSE(request.rerank);
+    EXPECT_TRUE(request.prompt.empty());
+    EXPECT_TRUE(request.verify_target.empty());
+    return PosixZenzResponse{};
+  });
+  std::string error;
+  ASSERT_TRUE(server.Start(&error));
+  for (int length : {1, 0}) {
+    const int fd = Connect(path);
+    ASSERT_GE(fd, 0);
+    ZenzWireRequestHeader header = {};
+    header.magic = kZenzWireMagic;
+    header.version = kZenzWireVersion;
+    header.kind = zenz::kZenzWireKindPrepareRerank;
+    header.prompt_size = length;
+    ASSERT_TRUE(WriteChunks(fd, &header, sizeof(header)));
+    ASSERT_TRUE(server.ServeOne(2000, &error));
+    ZenzWireResponseHeader ack = {};
+    ASSERT_TRUE(ReadAll(fd, &ack, sizeof(ack)));
+    EXPECT_EQ(ack.status == kZenzWireStatusOk, length == 0);
+    EXPECT_EQ(calls, length == 0 ? 1 : 0);
+    ::close(fd);
+  }
+}
+
 TEST(PosixZenzScorerServerTest, ServesSentenceCheckInVersion3) {
   const ScopedTestDirectory test_directory;
   const std::string socket_path = test_directory.path() + "/scorer.sock";
@@ -293,6 +327,8 @@ TEST(PosixZenzScorerServerTest, ServesSentenceCheckInVersion3) {
   PosixZenzScorerServer server(
       socket_path, [](const PosixZenzRequest& request) {
         EXPECT_TRUE(request.verify);
+        EXPECT_TRUE(request.stable_prefix);
+        EXPECT_TRUE(request.prepare_rerank);
         EXPECT_TRUE(request.want_token_info);
         EXPECT_EQ(request.prompt, "prompt-data");
         EXPECT_EQ(request.verify_target, "sentence");
@@ -318,6 +354,7 @@ TEST(PosixZenzScorerServerTest, ServesSentenceCheckInVersion3) {
     request.version = ::mozc::zenz::kZenzWireVersionVerify;
     request.kind = kZenzWireKindRequest;
     request.generation = 75;
+    request.max_output_chars = ::mozc::zenz::kZenzVerifyStablePrefix;
     request.timeout_msec = 1200;
     request.prompt_size = static_cast<uint32_t>(prompt.size());
     ::mozc::zenz::ZenzWireVerifyHeader verify = {};

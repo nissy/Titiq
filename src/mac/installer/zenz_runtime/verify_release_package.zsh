@@ -17,6 +17,7 @@ EXPECTED_MINIMUM_MACOS="12.0"
 
 script_dir="${0:A:h}"
 src_root="${script_dir:h:h:h}"
+source "$script_dir/rinna_model.zsh"
 
 pkg="${1:-}"
 output_root="${2:-}"
@@ -252,6 +253,8 @@ required_payload=(
   "$app_exec"
   "$scorer"
   "$model"
+  "$runtime/models/$RINNA_FILE"
+  "$license_dir/rinna-MIT.txt"
   "$app/Contents/Resources/DICTIONARY_NOTICES.md"
   "$app/Contents/Resources/SudachiDict-LEGAL.txt"
   "$license_dir/Apache-2.0.txt"
@@ -261,19 +264,21 @@ required_payload=(
 )
 
 for payload_file in "${required_payload[@]}"; do
-  [[ -f "$payload_file" ]] ||
+  [[ -f "$payload_file" && ! -L "$payload_file" ]] ||
     die "Required final payload missing: $payload_file"
   echo "$payload_file"
 done
 
 # The scorer runs the model in its own process: nothing else may be in the
 # runtime besides the model and the licenses.
-runtime_files=("${(@f)$(cd "$runtime" && /usr/bin/find . -type f -o -type l | /usr/bin/sort)}")
+runtime_files=("${(@f)$(cd "$runtime" && /usr/bin/find . -type f -o -type l | LC_ALL=C /usr/bin/sort)}")
 expected_files=(
   ./licenses/Apache-2.0.txt
   ./licenses/THIRD_PARTY_NOTICES.md
   ./licenses/llama.cpp-MIT.txt
+  ./licenses/rinna-MIT.txt
   ./licenses/zenz-v3.2-small-gguf.txt
+  "./models/$RINNA_FILE"
   ./models/zenz-v3.2-small-Q5_K_M.gguf
   ./titiq_zenz_scorer
 )
@@ -285,6 +290,7 @@ echo "ZenzRuntime contents = EXACT"
 echo
 echo "===== VERIFY MODEL / LICENSE IDENTITIES ====="
 
+verify_rinna_payload "$runtime" "$script_dir/licenses"
 actual_model_sha="$(sha256_file "$model")"
 
 echo "Model SHA256 = $actual_model_sha"

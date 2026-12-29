@@ -12,6 +12,31 @@ package(default_visibility = ["//visibility:private"])
 # kZenzWireVersionVerify).
 
 mozc_cc_library(
+    name = "rinna_scorer",
+    srcs = ["rinna_scorer.cc"],
+    hdrs = ["rinna_scorer.h"],
+    linkopts = [
+        "-framework Accelerate",
+        "-framework CoreFoundation",
+    ],
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = ["@llama_cpp//:llama"],
+)
+
+mozc_cc_test(
+    name = "rinna_scorer_test",
+    size = "medium",
+    srcs = ["rinna_scorer_test.cc"],
+    env_inherit = ["TITIQ_RINNA_TEST_MODEL"],
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = [
+        ":rinna_scorer",
+        "//testing:gunit_main",
+        "@llama_cpp//:llama",
+    ],
+)
+
+mozc_cc_library(
     name = "llama_verifier",
     srcs = ["llama_verifier.cc"],
     hdrs = ["llama_verifier.h"],
@@ -19,6 +44,7 @@ mozc_cc_library(
     target_compatible_with = ["@platforms//os:macos"],
     deps = [
         ":posix_server",
+        "//base:util",
         "//zenz:token_info",
         "//zenz:wire_protocol",
         "@llama_cpp//:llama",
@@ -74,6 +100,7 @@ mozc_cc_binary(
     deps = [
         ":llama_verifier",
         ":posix_server",
+        ":rinna_scorer",
         "//base/mac:verify_parent",
         "//zenz:unix_socket_path",
         "//zenz:wire_protocol",

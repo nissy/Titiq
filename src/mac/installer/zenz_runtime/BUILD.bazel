@@ -19,7 +19,10 @@ exports_files(["patches/llama-vocab-gpt2-small-japanese-char.patch"])
 filegroup(
     name = "model",
     srcs = select({
-        ":macos_with_runtime": ["models/zenz-v3.2-small-Q5_K_M.gguf"],
+        ":macos_with_runtime": [
+            "models/rinna-japanese-gpt2-xsmall-Q8_0.gguf",
+            "models/zenz-v3.2-small-Q5_K_M.gguf",
+        ],
         "//conditions:default": [],
     }),
     target_compatible_with = [
@@ -75,6 +78,9 @@ filegroup(
 
 filegroup(
     name = "zenz_model_notice",
-    srcs = ["licenses/zenz-v3.2-small-gguf.txt"],
+    srcs = [
+        "licenses/rinna-MIT.txt",
+        "licenses/zenz-v3.2-small-gguf.txt",
+    ],
     visibility = ["//mac:__pkg__"],
 )

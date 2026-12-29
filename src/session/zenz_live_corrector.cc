@@ -143,6 +143,14 @@ void ZenzLiveCorrector::WorkerLoop() {
       continue;
     }
 
+    if (request->prepare_rerank) {
+      if (client_ && client_->SupportsRerankPreparation() &&
+          client_->IsAvailable()) {
+        client_->Convert(*request);
+      }
+      continue;
+    }
+
     ZenzLiveResponse response;
     response.generation = request->generation;
     response.key = request->key;

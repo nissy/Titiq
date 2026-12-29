@@ -95,6 +95,7 @@
 #include "session/zenz_proper_noun_protection.h"
 #include "session/zenz_text_privacy_analyzer.h"
 #include "transliteration/transliteration.h"
+#include "zenz/zenz_wire_protocol.h"
 
 #ifdef __APPLE__
 #include <TargetConditionals.h>  // for TARGET_OS_IPHONE
@@ -1747,6 +1748,23 @@ void Session::FinishInput(commands::Command* command, InputHandling handling) {
   }
   StyleRetryOutput(command->mutable_output());
   MarkPredictionKey(command->mutable_output());
+  if (command->input().has_key() &&
+      context_->state() == ImeContext::COMPOSITION)
+    MaybePrepareRerank();
+}
+
+void Session::MaybePrepareRerank() {
+  // Queue the text-free hint after ending the preceding check. A new
+  // key can still cancel it, so the first ordinary check also opts in.
+  const auto& config = context_->GetConfig();
+  if (config.use_rinna_reranking() && config.use_zenz_live_correction() &&
+      !config.use_live_conversion() && context_->composer().GetLength() == 1 &&
+      !ZenzCheck() && !context_->reconverting_selection() &&
+      CanPersistPersonalization()) {
+    ZenzLiveRequest hint;
+    hint.prepare_rerank = true;
+    EnsureZenzLiveCorrector()->Submit(std::move(hint));
+  }
 }
 
 bool Session::SendCommand(commands::Command* command) {
@@ -5132,6 +5150,10 @@ void Session::PendingZenzLiveCorrection::BeginVerification(
 
 void Session::PendingZenzLiveCorrection::SaveChoices(
     engine::ConversionForCheck&& conversion) {
+  if (checked.empty() && !conversion.proper_nouns.empty() &&
+      Util::CharsLen(key) < ZenzVerifyFixer::kMinReviewChars) {
+    named_groups.swap(conversion.review_groups);
+  }
   verify_fixer->SupplyFocus(std::move(conversion.focus_groups), checked.size(),
                             std::move(conversion.review_groups));
   checked.push_back(std::move(conversion.checked_heads));
@@ -5259,7 +5281,8 @@ std::optional<absl::Time> Session::HeldZenzCheckDeadline() const {
 absl::Time Session::CurrentZenzCheckDeadline() const {
   const auto& check = *ZenzCheck();
   const absl::Time request =
-      check.verify_fixer && check.verify_fixer->reviewing()
+      check.verify_fixer && (check.verify_fixer->reviewing() ||
+                             check.verify_fixer->reranking())
           ? check.ReviewDeadline()
           : check.Deadline();
   return std::min(request, HeldZenzCheckDeadline().value_or(request));
@@ -5682,7 +5705,12 @@ bool Session::ApplyZenzLiveCorrection(commands::Command* command) {
     return true;
   }
 
-  uint32_t wait_msec = kZenzCheckAnswerWaitMsec;
+  // On an explicit Space, avoid a polling gap between the initial check
+  // and its follow-up. Keep the same overall deadline and the shorter
+  // callback bound for typing, live conversion and other requests.
+  uint32_t wait_msec = ZenzCheck() && RerankEnabledOnSpace()
+                           ? 4 * kZenzCheckPollMsec
+                           : kZenzCheckAnswerWaitMsec;
 #if defined(TITIQ_VERIFY_INSTANCE)
   // Checker builds: other waits, to compare them.
   if (const char* env = std::getenv("TITIQ_VERIFY_ZENZ_ANSWER_WAIT_MSEC")) {
@@ -5782,6 +5810,15 @@ bool Session::AdvancePendingZenzLiveCorrection(commands::Command* command,
     return FinishZenzCheckWithoutFix(command, "zenz_async_corrector_missing");
   }
 
+  const bool local_comparison =
+      pending.verify_fixer->stop() == ZenzVerifyFixer::Stop::kLocalComparison;
+  if (pending.verify_fixer->reranking() &&
+      (!(local_comparison ? UseRerankBudgetOnSpace() : CanRerankOnSpace()) ||
+       now >= CurrentZenzCheckDeadline())) {
+    zenz_live_corrector_->CancelPending();
+    pending.verify_fixer->AbortFocus();
+    return AdvanceZenzVerifyCorrection(command);
+  }
   if (pending.verify_fixer->reviewing() &&
       (now >= CurrentZenzCheckDeadline() || !CanPersistPersonalization())) {
     ZenzDebugOutput(now >= CurrentZenzCheckDeadline()
@@ -5808,6 +5845,8 @@ bool Session::AdvancePendingZenzLiveCorrection(commands::Command* command,
     }
 #endif  // TITIQ_VERIFY_INSTANCE
 
+    if (!pending.verify_fixer->reranking())
+      pending.verify_fixer->RecordPromptCoverage(response->debug);
     if (pending.verify_fixer->focusing()) {
       const bool expired = Clock::GetAbslTime() >= CurrentZenzCheckDeadline();
       if (!response->ok || response->timeout || expired) {
@@ -5824,6 +5863,13 @@ bool Session::AdvancePendingZenzLiveCorrection(commands::Command* command,
           }
         }
         pending.verify_fixer->AbortFocus();
+      } else if (pending.verify_fixer->reranking()) {
+        const size_t index =
+            response->value.size() == 1
+                ? static_cast<unsigned char>(response->value[0])
+                : 0;
+        pending.verify_fixer->FinishRerank(index);
+        ZenzDebugOutput("[zenz] rerank complete");
       } else {
         const bool reviewing = pending.verify_fixer->reviewing();
         pending.verify_fixer->ScoreFocus(response->tokens);
@@ -5840,6 +5886,7 @@ bool Session::AdvancePendingZenzLiveCorrection(commands::Command* command,
       return FinishZenzCheckWithoutFix(command, "socket_verify_unsupported");
     }
     if (response->ok && !response->timeout) {
+      pending.rerank_available = absl::EndsWith(response->debug, " rinna=1");
       pending.verify_fixer->OnVerified(std::move(response->tokens));
     } else {
       pending.verify_fixer->OnVerified(std::nullopt);
@@ -5880,7 +5927,11 @@ bool Session::AdvancePendingZenzLiveCorrection(commands::Command* command,
 
 bool Session::OutputPendingZenzCheck(commands::Command* command) const {
   OutputShownLiveConversion(command);
-  ZenzCheck()->AttachCallback(command, kZenzCheckPollMsec);
+  // The callback itself waits for the answer. A full poll interval
+  // between checks can consume the budget for the last comparison.
+  constexpr uint32_t kSpaceResumeMsec = 1;
+  ZenzCheck()->AttachCallback(
+      command, RerankEnabledOnSpace() ? kSpaceResumeMsec : kZenzCheckPollMsec);
   return true;
 }
 
@@ -6123,6 +6174,27 @@ bool KeepsSelectedNames(const std::vector<converter::Candidate>& original,
   return true;
 }
 
+absl::string_view DigitReading(absl::string_view reading,
+                               const std::vector<engine::ZenzSegment>& parts,
+                               absl::string_view prefix) {
+  prefix.remove_suffix(1);  // First ASCII digit.
+  for (const auto& part : parts) {
+    if (prefix.empty()) return reading;
+    const auto value = japanese::FullWidthAsciiToHalfWidthAscii(part.value);
+    if (absl::ConsumePrefix(&prefix, value)) {
+      if (!absl::ConsumePrefix(&reading, part.key)) return {};
+      continue;
+    }
+    // A particle may be the first kana of the following number.
+    if (!absl::StartsWith(value, prefix)) return {};
+    const auto tail = absl::string_view(value).substr(prefix.size());
+    if (!absl::EndsWith(part.key, tail) || !absl::StartsWith(reading, part.key))
+      return {};
+    return reading.substr(part.key.size() - tail.size());
+  }
+  return {};
+}
+
 }  // namespace
 
 // Optional work uses the original deadline and pending generation. Never
@@ -6130,7 +6202,28 @@ bool KeepsSelectedNames(const std::vector<converter::Candidate>& original,
 bool Session::SubmitFocusCandidate(const std::string& baseline) {
   auto& check = *ZenzCheck();
   auto& fixer = *check.verify_fixer;
-  fixer.StartFocus(baseline);
+  // A count can be checked by Zenz alone. Never pass a discarded
+  // intermediate path (or its text) to the second model.
+  std::vector<std::string> readings;
+  if (!fixer.focusing() && fixer.fixes() > 0 &&
+      fixer.stop() == ZenzVerifyFixer::Stop::kPassed &&
+      UseRerankBudgetOnSpace() &&
+      fixer.VerifiedSource() < check.checked.size() &&
+      baseline.find_first_of("0123456789") != std::string::npos) {
+    const auto eligible = [](const auto& path) {
+      return !path.empty() &&
+             std::none_of(path.begin(), path.end(), [](const auto& head) {
+               return head.ReadsAsAnother() ||
+                      !head.user_dictionary_spans.empty() ||
+                      !head.proper_noun_spans.empty();
+             });
+    };
+    const auto& current = check.checked[fixer.VerifiedSource()];
+    if (eligible(check.checked.front()) && eligible(current)) {
+      for (const auto& part : current) readings.push_back(part.key);
+    }
+  }
+  fixer.StartFocus(baseline, CanRerankOnSpace(), readings);
   // Reserve four polls for validation and final conversion on every round.
   constexpr int64_t kReserveMsec = 4 * kZenzCheckPollMsec;
   // A previously verified sentence can reappear after a fallback. Consume
@@ -6185,9 +6278,10 @@ bool Session::SubmitFocusCandidate(const std::string& baseline) {
   if (!fixer.focusing()) return false;
 
   const absl::Time now = Clock::GetAbslTime();
+  const bool direct = fixer.stop() == ZenzVerifyFixer::Stop::kDirectComparison;
   const int64_t remaining =
       absl::ToInt64Milliseconds(CurrentZenzCheckDeadline() - now) -
-      kReserveMsec;
+      (direct ? kZenzCheckPollMsec : kReserveMsec);
   const int64_t rounds = std::max<int64_t>(
       1, fixer.verifies() + static_cast<int64_t>(fixer.FocusScored()));
   const int64_t elapsed = absl::ToInt64Milliseconds(now - check.issued_at);
@@ -6195,7 +6289,17 @@ bool Session::SubmitFocusCandidate(const std::string& baseline) {
       std::max<int64_t>(kZenzCheckPollMsec, (elapsed + rounds - 1) / rounds);
   // Local requests are usually shorter than a full verification. Keep
   // the validation reserve and bound the worker by the remaining time.
-  const int64_t next_cost = fixer.reviewing() ? kZenzCheckPollMsec : cost;
+  // The first full check includes prompt decoding and converter work.
+  // Its average is a poor estimate for a same-prompt first alternative.
+  // Give it priority over the optional batch within the same deadline.
+  const bool first_on_space =
+      fixer.FocusScored() == 0 && UseRerankBudgetOnSpace();
+  const bool retry_suffix =
+      first_on_space && fixer.stop() == ZenzVerifyFixer::Stop::kNoPath;
+  const int64_t next_cost = (fixer.reviewing() || retry_suffix || direct)
+                                ? kZenzCheckPollMsec
+                            : first_on_space ? 2 * kZenzCheckPollMsec
+                                             : cost;
   if (fixer.FocusDecided() || remaining < next_cost) {
     if (fixer.reviewing()) {
       ZenzDebugOutput(
@@ -6236,20 +6340,415 @@ bool Session::SubmitFocusCandidate(const std::string& baseline) {
       absl::StrCat("[zenz] focus submit generation=", check.generation));
 #endif
   EnsureZenzLiveCorrector()->Submit(std::move(request));
+  if (const auto* pair = fixer.DistantPair(); pair && remaining >= kReserveMsec)
+    PrepareInitialReplay(baseline, *pair);
   return true;
 }
+
+bool Session::RerankEnabledOnSpace() const {
+  const auto& check = *ZenzCheck();
+  const auto& config = context_->GetConfig();
+  return check.space && config.use_rinna_reranking() &&
+         !config.use_live_conversion() && config.use_zenz_live_correction() &&
+         !check.initial_reconversion && !check.retry_protection &&
+         check.reading_corrections.empty() && check.withheld.empty() &&
+         !context_->reconverting_selection() && CanPersistPersonalization() &&
+         IsZenzAllowedForInput();
+}
+
+bool Session::UseRerankBudgetOnSpace() const {
+  return ZenzCheck()->rerank_available && RerankEnabledOnSpace();
+}
+
+bool Session::CanRerankOnSpace() const {
+  const auto& check = *ZenzCheck();
+  if (!UseRerankBudgetOnSpace() || check.checked.empty() ||
+      check.checked.front().empty())
+    return false;
+  // A rejected verification is not a source of candidates. Its heads
+  // may be absent even though every retained path can be replayed.
+  const auto& fixer = *check.verify_fixer;
+  for (size_t i = 0; i < check.checked.size(); ++i) {
+    if (fixer.stop() == ZenzVerifyFixer::Stop::kScoreWorse &&
+        i > fixer.VerifiedSource())
+      break;
+    const auto& source = check.checked[i];
+    if (source.empty()) return false;
+    for (const auto& head : source) {
+      if (head.ReadsAsAnother() || !head.user_dictionary_spans.empty() ||
+          !head.proper_noun_spans.empty())
+        return false;
+    }
+  }
+  return true;
+}
+
+// Only these local readings and values cross the worker boundary. Full
+// candidates stay in the fixer for privacy checks and dictionary replay.
+bool Session::SubmitLocalComparison(ZenzVerifyFixer::LocalComparison plan,
+                                    const std::string& reading,
+                                    const std::vector<std::string>& values) {
+  auto& check = *ZenzCheck();
+  auto& fixer = *check.verify_fixer;
+  if (reading.empty() || !EvaluateZenzLiveKeyPrivacy(reading).allow ||
+      values.size() < 2 || values.size() != plan.candidates.size())
+    return false;
+  ZenzLiveRequest request;
+  request.generation = check.generation;
+  request.key = reading;
+  request.prompt = ZenzPromptBuilder().Build(reading, ZenzPromptOptions{});
+  request.pipe_name = context_->GetConfig().zenz_live_correction_pipe_name();
+  request.verify = true;
+  request.rerank = true;
+  const bool combined =
+      plan.policy == ZenzVerifyFixer::LocalComparison::Policy::kCombined;
+  request.verify_target = combined ? "C" : "B";
+  for (size_t i = 0; i < values.size(); ++i) {
+    const auto& local = values[i];
+    if (local.empty() || local.find('\0') != std::string::npos ||
+        !AllowedZenzVerification(fixer, fixer.sentence(), local) ||
+        !AllowedZenzVerification(
+            fixer, check.mozc_value,
+            japanese::FullWidthAsciiToHalfWidthAscii(plan.candidates[i].text)))
+      return false;
+    if (i) request.verify_target += '\0';
+    request.verify_target += local;
+  }
+  // The early comparison prepares its replay concurrently. The final
+  // comparison must reserve time for replay after the worker replies.
+  const auto remaining =
+      absl::ToInt64Milliseconds(
+          std::min(check.ReviewDeadline(), CurrentZenzCheckDeadline()) -
+          Clock::GetAbslTime()) -
+      (combined ? 2 * kZenzCheckPollMsec : 2);
+  if (remaining < (combined ? 10 : 20) ||
+      request.verify_target.size() > zenz::kZenzWireMaxVerifyTargetBytes)
+    return false;
+  request.timeout_msec = remaining;
+  fixer.StartLocalComparison(std::move(plan));
+  ZenzDebugOutput(combined ? "[zenz] rerank submit window"
+                           : "[zenz] rerank submit local");
+  EnsureZenzLiveCorrector()->Submit(std::move(request));
+  return true;
+}
+
+bool Session::SubmitNearbySpellings() {
+  auto& check = *ZenzCheck();
+  auto& fixer = *check.verify_fixer;
+  if (check.checked.size() != 1 || check.checked.front().empty() ||
+      fixer.sentence() != check.mozc_value)
+    return false;
+  const auto& source = check.checked.front();
+  auto plan = fixer.NearbySpellings();
+  if (!plan || plan->segment >= source.size()) return false;
+  const size_t i = plan->segment;
+  bool name = false;
+  std::string key;
+  std::string value;
+  for (size_t j = 0; j < source.size(); ++j) {
+    const auto& part = source[j];
+    if (part.ReadsAsAnother() || !part.user_dictionary_spans.empty())
+      return false;
+    if (!part.proper_noun_spans.empty()) {
+      if (j == i || j == i - 1) return false;
+      name = true;
+    }
+    key += part.key;
+    value += part.value;
+  }
+  if (!name || key != check.key || value != check.mozc_value) return false;
+  const auto reading = source[i - 1].key + source[i].key;
+  std::vector<std::string> values;
+  for (const auto& candidate : plan->candidates) {
+    const auto& word = candidate.changed.empty()
+                           ? source[i].value
+                           : candidate.changed.front().second;
+    values.push_back(
+        japanese::FullWidthAsciiToHalfWidthAscii(source[i - 1].value + word));
+  }
+  // The least highly ranked alternative may disappear on a prefix
+  // reconversion. Check its dictionary path during the worker wait.
+  // Bound speculation to one conversion and keep all choices in the score.
+  const auto backup = plan->candidates.back();
+  if (!SubmitLocalComparison(std::move(*plan), reading, values)) return false;
+  PrepareInitialReplay(check.mozc_value, backup);
+  return true;
+}
+
+void Session::PrepareInitialReplay(
+    const std::string& baseline,
+    const ZenzVerifyFixer::FocusSentence& candidate) {
+  auto& check = *ZenzCheck();
+  if (check.prepared_replay || check.checked.empty() ||
+      check.checked.front().empty() || !check.dictionary.Current() ||
+      Clock::GetAbslTime() >= check.ReviewDeadline())
+    return;
+  auto preferences = check.preferences;
+  preferences.checked_plan =
+      std::make_shared<engine::CheckedSegmentPlan>(engine::CheckedSegmentPlan{
+          check.checked.front(), candidate.changed, true, check.dictionary,
+          check.verify_fixer->stop() ==
+              ZenzVerifyFixer::Stop::kDirectComparison});
+  auto path = CheckFocusPath(baseline, candidate.text, preferences);
+  if (path && path->value == candidate.text) {
+    check.prepared_replay.emplace(PendingZenzLiveCorrection::PreparedReplay{
+        baseline, std::move(preferences.checked_plan), std::move(*path)});
+    ZenzDebugOutput("[zenz] replay prepared");
+  }
+}
+
+namespace {
+
+// Name-bearing segments are opaque, including their particles. Compare a
+// single changed gap between those anchors; other gaps must be identical.
+struct ScoreWindow {
+  std::string reading;
+  std::string prefix;
+  std::string suffix;
+  size_t first;
+  size_t limit;
+
+  std::string Extract(absl::string_view text) const {
+    if (!absl::ConsumePrefix(&text, prefix) ||
+        !absl::ConsumeSuffix(&text, suffix))
+      return {};
+    return japanese::FullWidthAsciiToHalfWidthAscii(text);
+  }
+};
+
+using ScorePath = std::vector<converter::Candidate>;
+
+bool EligiblePath(const ScorePath& path, absl::string_view reading,
+                  absl::string_view text) {
+  if (path.empty()) return false;
+  for (const auto& head : path) {
+    if (head.key.empty() || head.value.empty() || head.ReadsAsAnother() ||
+        !head.user_dictionary_spans.empty() ||
+        !absl::ConsumePrefix(&reading, head.key) ||
+        !absl::ConsumePrefix(&text, head.value))
+      return false;
+  }
+  return reading.empty() && text.empty();
+}
+
+// A word left alone after hiding its neighbor can reverse the full
+// sentence's decision simply because a different homophone is common.
+// Require unchanged context on each edge touching a name: context
+// across the edit cannot stand in for the hidden part of a compound.
+bool SharedContext(const converter::Candidate& a,
+                   const converter::Candidate& b) {
+  if (a.key != b.key || a.value != b.value) return false;
+  for (const auto c : Util::Utf8ToUtf32(a.value)) {
+    const auto type = Util::GetScriptType(c);
+    if (type == Util::KANJI || type == Util::KATAKANA || type == Util::NUMBER)
+      return true;
+  }
+  return false;
+}
+
+std::optional<ScoreWindow> ChangedWindow(const ScorePath& initial,
+                                         const ScorePath& current,
+                                         const std::string& original) {
+  std::optional<ScoreWindow> window;
+  size_t i = 0, j = 0, offset = 0;
+  bool named = false;
+  while (i < initial.size() || j < current.size()) {
+    const size_t first = i, start = offset, other = j;
+    std::string reading, next_reading, next;
+    while (i < initial.size() && initial[i].proper_noun_spans.empty()) {
+      reading += initial[i].key;
+      offset += initial[i++].value.size();
+    }
+    while (j < current.size() && current[j].proper_noun_spans.empty()) {
+      next_reading += current[j].key;
+      next += current[j++].value;
+    }
+    if (reading != next_reading) return std::nullopt;
+    if (original.compare(start, offset - start, next) != 0) {
+      if (window || i - first < 2 || i - first > 3 || j - other < 2 ||
+          j - other > 3 ||
+          (first > 0 && !SharedContext(initial[first], current[other])) ||
+          (i < initial.size() &&
+           !SharedContext(initial[i - 1], current[j - 1])))
+        return std::nullopt;
+      window = ScoreWindow{reading, original.substr(0, start),
+                           original.substr(offset), first, i};
+    }
+    if (i == initial.size() || j == current.size()) break;
+    named = true;
+    offset += initial[i++].value.size();
+    ++j;
+  }
+  if (!named || i != initial.size() || j != current.size()) return std::nullopt;
+  return window;
+}
+}  // namespace
+
+bool Session::SubmitNamedWindow(const std::string& baseline) {
+  auto& check = *ZenzCheck();
+  auto& fixer = *check.verify_fixer;
+  if (check.named_groups.empty() || !UseRerankBudgetOnSpace() ||
+      fixer.stop() != ZenzVerifyFixer::Stop::kPassed ||
+      fixer.has_kept_spelling() || !fixer.FocusWinner().empty() ||
+      baseline == check.mozc_value || baseline != fixer.sentence() ||
+      fixer.VerifiedSource() + 1 != check.checked.size())
+    return false;
+  const auto& initial = check.checked.front();
+  const auto& current = check.checked.back();
+  if (initial.size() != check.named_groups.size() ||
+      !EligiblePath(initial, check.key, check.mozc_value) ||
+      !EligiblePath(current, check.key, baseline))
+    return false;
+  for (const auto& path : check.checked) {
+    if (!KeepsSelectedNames(initial, path) ||
+        !KeepsSelectedNames(path, initial))
+      return false;
+    for (const auto& part : path)
+      if (part.ReadsAsAnother()) return false;
+  }
+  const auto window = ChangedWindow(initial, current, check.mozc_value);
+  if (!window) return false;
+  auto choices = ZenzVerifyFixer::InitialAlternatives(
+      check.named_groups, check.mozc_value, baseline);
+  if (choices.size() < 2) return false;
+  std::vector<std::string> values;
+  for (const auto& candidate : choices) {
+    for (const auto& change : candidate.changed)
+      if (change.first < window->first || change.first >= window->limit)
+        return false;
+    values.push_back(window->Extract(candidate.text));
+  }
+  return SubmitLocalComparison(
+      {window->first, std::move(choices),
+       ZenzVerifyFixer::LocalComparison::Policy::kCombined},
+      window->reading, values);
+}
+
+bool Session::SubmitRerank(const std::string& baseline) {
+  auto& check = *ZenzCheck();
+  auto& fixer = *check.verify_fixer;
+  if (!CanRerankOnSpace() || baseline != fixer.sentence()) return false;
+  const auto choices = fixer.StartRerank();
+  if (choices.empty()) return false;
+  ZenzLiveRequest request;
+  request.generation = check.generation;
+  request.key = check.key;
+  request.prompt = check.prompt;
+  request.pipe_name = context_->GetConfig().zenz_live_correction_pipe_name();
+  request.verify = true;
+  request.rerank = true;
+  const size_t strict = fixer.FirstStrictChoice();
+  if (fixer.ConfirmScoredPair()) {
+    request.verify_target = "A";
+  } else if (strict == 1) {
+    request.verify_target = "B";
+  } else if (strict == choices.size()) {
+    request.verify_target = "C";
+  } else if (strict < choices.size() && strict <= 9) {
+    request.verify_target.assign(1, static_cast<char>('0' + strict));
+  } else {
+    fixer.AbortFocus();
+    return false;
+  }
+  for (const auto& text : choices) {
+    if (text.empty() || text.find('\0') != std::string::npos ||
+        !AllowedZenzVerification(fixer, baseline, text) ||
+        !AllowedZenzVerification(fixer, check.mozc_value, text)) {
+      fixer.AbortFocus();
+      return false;
+    }
+    if (request.verify_target.size() > 1) request.verify_target += '\0';
+    request.verify_target += text;
+  }
+  // Only overlap a dictionary replay with scoring when time is tight.
+  // All candidates still compete. A miss must pass normal validation
+  // within the same deadline, even if the worker answered in time.
+  constexpr int64_t kReplayReserveMsec = 2 * kZenzCheckPollMsec;
+  constexpr int64_t kMinScoreMsec = 10;
+  const auto budget = absl::ToInt64Milliseconds(
+      std::min(check.ReviewDeadline(), CurrentZenzCheckDeadline()) -
+      Clock::GetAbslTime());
+  const auto* backup = budget < 2 * (kMinScoreMsec + kReplayReserveMsec)
+                           ? fixer.InitialReplayCandidate()
+                           : nullptr;
+  const auto remaining = budget - (backup ? 2 : kReplayReserveMsec);
+  if (remaining < kMinScoreMsec ||
+      request.verify_target.size() > zenz::kZenzWireMaxVerifyTargetBytes) {
+    fixer.AbortFocus();
+    return false;
+  }
+  request.timeout_msec = remaining;
+  ZenzDebugOutput("[zenz] rerank submit");
+  EnsureZenzLiveCorrector()->Submit(std::move(request));
+  if (backup) PrepareInitialReplay(baseline, *backup);
+  return true;
+}
+
+std::optional<engine::ConversionForCheck> Session::CheckFocusPath(
+    const std::string& baseline, const std::string& target,
+    const engine::ConversionPreferences& preferences) const {
+  const auto& check = *ZenzCheck();
+  SurfacePrefixConstraint constraint;
+  constraint.prefix = target;
+  constraint.purpose = SurfacePrefixConstraint::Purpose::kCheckSuggestion;
+  constraint.keep_kanji_words = check.keep_kanji_words;
+  constraint.reviewed_value = baseline;
+  SurfacePrefixOutcome outcome = SurfacePrefixOutcome::kNotAsked;
+  auto converted = context_->converter().ConvertForCheck(
+      context_->composer(), context_->client_context(), preferences,
+      &constraint, &outcome);
+  if (outcome != SurfacePrefixOutcome::kApplied) return std::nullopt;
+  return converted;
+}
+
+namespace {
+
+// The first conversion can separate the number and its counter, then
+// join them after a later correction. Reuse only actual dictionary heads
+// at the same reading offset. The final replay still checks both segments.
+void RestoreCounterBoundary(const std::vector<converter::Candidate>& initial,
+                            engine::CheckedSegmentPlan& plan) {
+  if (!plan.require_exact_replay || !plan.restore_focus_source ||
+      plan.changed.size() != 1)
+    return;
+  auto& [i, value] = plan.changed.front();
+  if (i >= plan.original.size() || i + 1 >= initial.size()) return;
+  const auto n = value.find_first_not_of("0123456789");
+  if (n == 0 || n == std::string::npos) return;
+  for (size_t j = 0; j < i; ++j)
+    if (initial[j].key != plan.original[j].key ||
+        initial[j].value != plan.original[j].value)
+      return;
+  const auto& number = initial[i];
+  const auto& suffix = initial[i + 1];
+  const auto& old = plan.original[i];
+  if (number.key.empty() || suffix.key.empty() ||
+      number.key + suffix.key != old.key ||
+      number.value + suffix.value != old.value ||
+      suffix.value != value.substr(n))
+    return;
+  value.resize(n);
+  plan.original[i] = number;
+  plan.original.insert(plan.original.begin() + i + 1, suffix);
+}
+
+}  // namespace
 
 bool Session::ValidateFocusCandidate(const std::string& baseline,
                                      std::vector<size_t>* offsets) {
   auto& check = *ZenzCheck();
   auto& fixer = *check.verify_fixer;
-  SurfacePrefixConstraint constraint;
-  constraint.prefix = fixer.FocusWinner();
-  constraint.purpose = SurfacePrefixConstraint::Purpose::kCheckSuggestion;
-  constraint.keep_kanji_words = check.keep_kanji_words;
-  constraint.reviewed_value = baseline;
   auto preferences = check.preferences;
-  if (fixer.FocusSource() < check.checked.size()) {
+  std::optional<engine::ConversionForCheck> converted;
+  if (check.prepared_replay && fixer.HasReviewWinner() &&
+      fixer.FocusSource() == 0 && baseline == check.prepared_replay->baseline &&
+      check.prepared_replay->conversion.value == fixer.FocusWinner() &&
+      check.prepared_replay->plan->changed == fixer.FocusChanges() &&
+      check.prepared_replay->plan->dictionary.Current()) {
+    preferences.checked_plan = std::move(check.prepared_replay->plan);
+    converted = std::move(check.prepared_replay->conversion);
+    ZenzDebugOutput("[zenz] replay reused");
+  } else if (fixer.FocusSource() < check.checked.size()) {
     auto& source = check.checked[fixer.FocusSource()];
     // Ordinary focus never replayed a sentence containing a selected
     // name. Only the review checks these names through to Space.
@@ -6259,17 +6758,18 @@ bool Session::ValidateFocusCandidate(const std::string& baseline,
          std::none_of(source.begin(), source.end(), [](const auto& c) {
            return !c.proper_noun_spans.empty();
          }))) {
-      preferences.checked_plan = std::make_shared<engine::CheckedSegmentPlan>(
-          engine::CheckedSegmentPlan{std::move(source), fixer.FocusChanges(),
-                                     review, check.dictionary});
+      auto plan = std::make_shared<engine::CheckedSegmentPlan>(
+          engine::CheckedSegmentPlan{
+              std::move(source), fixer.FocusChanges(), review, check.dictionary,
+              fixer.stop() == ZenzVerifyFixer::Stop::kDirectComparison});
+      if (fixer.FocusSource() != 0)
+        RestoreCounterBoundary(check.checked.front(), *plan);
+      preferences.checked_plan = std::move(plan);
     }
   }
-  SurfacePrefixOutcome outcome = SurfacePrefixOutcome::kNotAsked;
-  const auto converted = context_->converter().ConvertForCheck(
-      context_->composer(), context_->client_context(), preferences,
-      &constraint, &outcome);
-  if (!converted || outcome != SurfacePrefixOutcome::kApplied ||
-      converted->value != fixer.FocusWinner() ||
+  if (!converted)
+    converted = CheckFocusPath(baseline, fixer.FocusWinner(), preferences);
+  if (!converted || converted->value != fixer.FocusWinner() ||
       check.WouldRomanizeJapanese(*converted)) {
     return false;
   }
@@ -6315,9 +6815,14 @@ bool Session::ValidateFocusCandidate(const std::string& baseline,
   std::vector<size_t> candidate_offsets;
   // Recheck protected words with the same strict plan Space would use.
   // Ordinary focus and the baseline still use the unmodified preferences.
-  if (CheckZenzFix(fixer.FocusWinner(), fixer.FocusWinner(),
-                   fixer.HasReviewWinner() ? preferences : check.preferences,
-                   &candidate_offsets)) {
+  if (CheckZenzFix(
+          fixer.FocusWinner(), fixer.FocusWinner(),
+          fixer.HasReviewWinner() ? preferences : check.preferences,
+          &candidate_offsets,
+          fixer.HasReviewWinner() &&
+                  fixer.stop() == ZenzVerifyFixer::Stop::kLocalComparison
+              ? &*converted
+              : nullptr)) {
     return false;
   }
   const size_t n = check.sentence_segments.size();
@@ -6379,8 +6884,23 @@ bool Session::AdvanceZenzVerifyCorrection(commands::Command* command) {
     return FinishZenzCheckWithoutFix(command, "zenz_dictionary_changed");
   }
   while (!fixer.done()) {
+    if (fixer.NeedsDigitDraft() && UseRerankBudgetOnSpace() &&
+        !check.sentence_segments.empty()) {
+      const auto& [text, parts] = check.sentence_segments.back();
+      if (text == fixer.sentence()) {
+        fixer.DraftDigits(
+            DigitReading(check.key, parts, fixer.NextStep().text));
+      }
+    }
     const ZenzVerifyFixer::Step step = fixer.NextStep();
     if (step.kind == ZenzVerifyFixer::Step::Kind::kConvert) {
+      if (UseRerankBudgetOnSpace()) {
+        if (fixer.PreferCheckedAlternative() ||
+            (fixer.verifies() == 1 && CanRerankOnSpace() &&
+             fixer.PreferDistantPair()))
+          break;
+        if (SubmitNearbySpellings()) return OutputPendingZenzCheck(command);
+      }
       if (fixer.has_kept_spelling()) {
         const auto reason = ExpiredZenzCheckReason(Clock::GetAbslTime());
         if (!reason.empty()) return FinishZenzCheckWithoutFix(command, reason);
@@ -6407,6 +6927,13 @@ bool Session::AdvanceZenzVerifyCorrection(commands::Command* command) {
     // The check may take as long as its answer is waited for.
     request.timeout_msec = check.WaitMsec();
     request.verify = true;
+    // The scorer reports availability only in its first reply.
+    // Isolate only a short initial candidate with no left context. Longer
+    // checks need the ordinary cache for the remaining verification steps.
+    request.preload_on_verify = fixer.verifies() == 0 && RerankEnabledOnSpace();
+    request.stable_prefix =
+        request.preload_on_verify && check.context_class == "empty" &&
+        Util::CharsLen(step.text) <= kZenzConfidenceShortKeyChars;
     request.verify_target = step.text;
     if (!AllowedZenzVerification(fixer, fixer.sentence(),
                                  request.verify_target)) {
@@ -6435,10 +6962,21 @@ bool Session::AdvanceZenzVerifyCorrection(commands::Command* command) {
       IsZenzAllowedForInput() &&
       ExpiredZenzCheckReason(Clock::GetAbslTime()).empty()) {
     const std::string baseline = fixed ? fixer.sentence() : check.mozc_value;
-    if (SubmitFocusCandidate(baseline)) return OutputPendingZenzCheck(command);
-    if (!fixer.FocusWinner().empty() &&
-        fixer.FocusWinner() != check.mozc_value &&
-        ValidateFocusCandidate(baseline, &reading_correction_offsets)) {
+    if (SubmitFocusCandidate(baseline) || SubmitRerank(baseline) ||
+        SubmitNamedWindow(baseline))
+      return OutputPendingZenzCheck(command);
+    if (fixer.HasReviewWinner() && fixer.FocusChanges().empty() &&
+        fixer.FocusWinner() == check.mozc_value &&
+        (fixer.stop() == ZenzVerifyFixer::Stop::kLocalComparison
+             ? UseRerankBudgetOnSpace()
+             : CanRerankOnSpace()) &&
+        Clock::GetAbslTime() < check.ReviewDeadline()) {
+      // Keep the untouched dictionary result. No edit to reject or learn.
+      fixed = false;
+      failed.reset();
+    } else if (!fixer.FocusWinner().empty() &&
+               fixer.FocusWinner() != check.mozc_value &&
+               ValidateFocusCandidate(baseline, &reading_correction_offsets)) {
       if (fixer.HasReviewWinner()) {
         ZenzDebugOutput("[zenz] context_review accepted");
       }
@@ -6487,7 +7025,8 @@ bool Session::AdvanceZenzVerifyCorrection(commands::Command* command) {
 std::optional<std::string> Session::CheckZenzFix(
     absl::string_view fixed, absl::string_view prefix,
     const engine::ConversionPreferences& preferences,
-    std::vector<size_t>* reading_correction_offsets) const {
+    std::vector<size_t>* reading_correction_offsets,
+    const engine::ConversionForCheck* replay) const {
   reading_correction_offsets->clear();
   const PendingZenzLiveCorrection& check = *ZenzCheck();
   const ZenzTextPrivacyDecision key_privacy =
@@ -6509,16 +7048,16 @@ std::optional<std::string> Session::CheckZenzFix(
     constraint.keep_kanji_words = check.keep_kanji_words;
     SurfacePrefixOutcome outcome = SurfacePrefixOutcome::kNotAsked;
     const std::optional<engine::ConversionForCheck> fix =
-        constraint.prefix.empty()
+        replay || constraint.prefix.empty()
             ? std::nullopt
             : context_->converter().ConvertForCheck(
                   context_->composer(), context_->client_context(), preferences,
                   &constraint, &outcome);
-    if (!fix.has_value() || outcome != SurfacePrefixOutcome::kApplied ||
-        fix->value != fixed) {
+    if (!replay && fix && outcome == SurfacePrefixOutcome::kApplied)
+      replay = &*fix;
+    if (!replay || replay->value != fixed)
       return "zenz_verify_user_word_changed";
-    }
-    const auto kept = ProtectionForCheck(*fix).words;
+    const auto kept = ProtectionForCheck(*replay).words;
     for (const auto& word : check.user_word_places) {
       if (word.first.has_value() &&
           std::find(kept.begin(), kept.end(), word) == kept.end()) {
