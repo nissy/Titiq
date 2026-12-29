@@ -85,6 +85,7 @@ mozc_cc_library(
     ],
     hdrs = ["zenz_verify_fixer.h"],
     deps = [
+        "//base:number_util",
         "//base:util",
         "//base/strings:japanese",
         "//converter:surface_prefix_constraint",

@@ -160,7 +160,12 @@ class ZenzVerifyFixer {
   size_t FocusSource() const { return focus_source_; }
   const auto& FocusChanges() const { return focus_winner_.changed; }
   // Optional scoring leaves the normal answer untouched until all checks pass.
-  void StartFocus(const std::string& baseline, bool retain_initial = false);
+  void StartFocus(const std::string& baseline, bool retain_initial = false,
+                  const std::vector<std::string>& readings = {});
+  void RecordPromptCoverage(absl::string_view debug);
+  bool ConfirmScoredPair() const {
+    return confirm_scored_pair_ && complete_prompts_;
+  }
   // A single optional round after ordinary focus. Entry zero is the
   // already checked answer. The scorer can return only a list index.
   std::vector<std::string> StartRerank();
@@ -291,6 +296,8 @@ class ZenzVerifyFixer {
   static std::optional<float> TokenGain(
       const std::vector<zenz::ZenzTokenInfo>& tokens, absl::string_view old,
       absl::string_view next);
+  void ConsiderCounter(const FocusInput& input,
+                       const std::vector<std::string>& readings);
   void AddCloseAlternatives(const FocusInput& input);
   static bool ProtectedReviewEdit(const Groups& groups, size_t index,
                                   const std::string& word);
@@ -322,6 +329,8 @@ class ZenzVerifyFixer {
   size_t rerank_source_ = 0;
   size_t first_strict_choice_ = 1;
   bool rerank_pending_ = false;
+  bool confirm_scored_pair_ = false;
+  bool complete_prompts_ = true;
   std::string original_;
   float threshold_;
   std::string sentence_;

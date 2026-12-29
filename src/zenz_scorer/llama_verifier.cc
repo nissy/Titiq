@@ -942,7 +942,8 @@ PosixZenzResponse CompareSentences(const PosixZenzRequest& request,
   if (rest.empty()) return result;
   const char mode = rest.front();
   const bool mixed = mode >= '2' && mode <= '9';
-  if (!mixed && mode != 'B' && mode != 'C') return result;
+  const bool confirmed = mode == 'A';
+  if (!mixed && !confirmed && mode != 'B' && mode != 'C') return result;
   rest.remove_prefix(1);
   for (;;) {
     const auto pos = rest.find('\0');
@@ -953,7 +954,9 @@ PosixZenzResponse CompareSentences(const PosixZenzRequest& request,
     rest.remove_prefix(pos + 1);
   }
   const size_t strict = mixed ? static_cast<size_t>(mode - '0') : 0;
-  if (choices.size() < 2 || strict >= choices.size()) return result;
+  if ((confirmed && choices.size() != 2) || choices.size() < 2 ||
+      strict >= choices.size())
+    return result;
   const auto stop = [fd = request.peer_fd] { return PeerClosed(fd); };
   if (stop()) return result;
   size_t begin, end;
@@ -971,16 +974,22 @@ PosixZenzResponse CompareSentences(const PosixZenzRequest& request,
   // Ambiguous changes keep the checked conversion without a second decode.
   size_t selected = 0;
   if (!std::isfinite(margin)) return result;
-  if (margin >= kMinSupport) {
+  const double minimum = confirmed ? std::log(2.0) : kMinSupport;
+  if (margin >= minimum) {
     if (auto tail = AfterEcho(context, choices.front(), choices[best])) {
       const auto local = score(*tail, {choices.front(), choices[best]}, stop);
       if (stop() || local.size() != 2 || !std::isfinite(local[1] - local[0]))
         return result;
-      if (local[1] - local[0] < kMinSupport) {
+      if (local[1] - local[0] < minimum) {
         result.status = zenz::kZenzWireStatusOk;
         result.value.assign(1, 0);
         return result;
       }
+    }
+    if (confirmed) {
+      result.status = zenz::kZenzWireStatusOk;
+      result.value.assign(1, 1);
+      return result;
     }
     // A strict comparison needs a stable sign. Replacing a whole kanji
     // compound also needs a stable margin, including the first batch.

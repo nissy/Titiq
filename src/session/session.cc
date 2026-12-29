@@ -5845,6 +5845,8 @@ bool Session::AdvancePendingZenzLiveCorrection(commands::Command* command,
     }
 #endif  // TITIQ_VERIFY_INSTANCE
 
+    if (!pending.verify_fixer->reranking())
+      pending.verify_fixer->RecordPromptCoverage(response->debug);
     if (pending.verify_fixer->focusing()) {
       const bool expired = Clock::GetAbslTime() >= CurrentZenzCheckDeadline();
       if (!response->ok || response->timeout || expired) {
@@ -6200,7 +6202,28 @@ absl::string_view DigitReading(absl::string_view reading,
 bool Session::SubmitFocusCandidate(const std::string& baseline) {
   auto& check = *ZenzCheck();
   auto& fixer = *check.verify_fixer;
-  fixer.StartFocus(baseline, CanRerankOnSpace());
+  // A count can be checked by Zenz alone. Never pass a discarded
+  // intermediate path (or its text) to the second model.
+  std::vector<std::string> readings;
+  if (!fixer.focusing() && fixer.fixes() > 0 &&
+      fixer.stop() == ZenzVerifyFixer::Stop::kPassed &&
+      UseRerankBudgetOnSpace() &&
+      fixer.VerifiedSource() < check.checked.size() &&
+      baseline.find_first_of("0123456789") != std::string::npos) {
+    const auto eligible = [](const auto& path) {
+      return !path.empty() &&
+             std::none_of(path.begin(), path.end(), [](const auto& head) {
+               return head.ReadsAsAnother() ||
+                      !head.user_dictionary_spans.empty() ||
+                      !head.proper_noun_spans.empty();
+             });
+    };
+    const auto& current = check.checked[fixer.VerifiedSource()];
+    if (eligible(check.checked.front()) && eligible(current)) {
+      for (const auto& part : current) readings.push_back(part.key);
+    }
+  }
+  fixer.StartFocus(baseline, CanRerankOnSpace(), readings);
   // Reserve four polls for validation and final conversion on every round.
   constexpr int64_t kReserveMsec = 4 * kZenzCheckPollMsec;
   // A previously verified sentence can reappear after a fallback. Consume
@@ -6615,7 +6638,9 @@ bool Session::SubmitRerank(const std::string& baseline) {
   request.verify = true;
   request.rerank = true;
   const size_t strict = fixer.FirstStrictChoice();
-  if (strict == 1) {
+  if (fixer.ConfirmScoredPair()) {
+    request.verify_target = "A";
+  } else if (strict == 1) {
     request.verify_target = "B";
   } else if (strict == choices.size()) {
     request.verify_target = "C";
@@ -6676,6 +6701,39 @@ std::optional<engine::ConversionForCheck> Session::CheckFocusPath(
   return converted;
 }
 
+namespace {
+
+// The first conversion can separate the number and its counter, then
+// join them after a later correction. Reuse only actual dictionary heads
+// at the same reading offset. The final replay still checks both segments.
+void RestoreCounterBoundary(const std::vector<converter::Candidate>& initial,
+                            engine::CheckedSegmentPlan& plan) {
+  if (!plan.require_exact_replay || !plan.restore_focus_source ||
+      plan.changed.size() != 1)
+    return;
+  auto& [i, value] = plan.changed.front();
+  if (i >= plan.original.size() || i + 1 >= initial.size()) return;
+  const auto n = value.find_first_not_of("0123456789");
+  if (n == 0 || n == std::string::npos) return;
+  for (size_t j = 0; j < i; ++j)
+    if (initial[j].key != plan.original[j].key ||
+        initial[j].value != plan.original[j].value)
+      return;
+  const auto& number = initial[i];
+  const auto& suffix = initial[i + 1];
+  const auto& old = plan.original[i];
+  if (number.key.empty() || suffix.key.empty() ||
+      number.key + suffix.key != old.key ||
+      number.value + suffix.value != old.value ||
+      suffix.value != value.substr(n))
+    return;
+  value.resize(n);
+  plan.original[i] = number;
+  plan.original.insert(plan.original.begin() + i + 1, suffix);
+}
+
+}  // namespace
+
 bool Session::ValidateFocusCandidate(const std::string& baseline,
                                      std::vector<size_t>* offsets) {
   auto& check = *ZenzCheck();
@@ -6700,10 +6758,13 @@ bool Session::ValidateFocusCandidate(const std::string& baseline,
          std::none_of(source.begin(), source.end(), [](const auto& c) {
            return !c.proper_noun_spans.empty();
          }))) {
-      preferences.checked_plan = std::make_shared<engine::CheckedSegmentPlan>(
+      auto plan = std::make_shared<engine::CheckedSegmentPlan>(
           engine::CheckedSegmentPlan{
               std::move(source), fixer.FocusChanges(), review, check.dictionary,
               fixer.stop() == ZenzVerifyFixer::Stop::kDirectComparison});
+      if (fixer.FocusSource() != 0)
+        RestoreCounterBoundary(check.checked.front(), *plan);
+      preferences.checked_plan = std::move(plan);
     }
   }
   if (!converted)

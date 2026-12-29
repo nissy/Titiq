@@ -391,6 +391,18 @@ void ZenzVerifyFixer::AdvanceReview() {
     if (!full) return;
     const float gain = *full - focus_initial_;
     if (choice.first_pass ? gain <= 0 : gain < threshold) {
+      // A sole locally supported edit can already have a positive full
+      // score. Ask for independent confirmation without decoding it again.
+      if (gain > 0 && rerank_choices_.size() == 2 &&
+          first_strict_choice_ == 1 && rerank_source_ == input.source &&
+          rerank_choices_.front().text == input.text &&
+          japanese::FullWidthAsciiToHalfWidthAscii(
+              rerank_choices_.back().text) == choice.full &&
+          rerank_choices_.back().changed.size() == 1 &&
+          rerank_choices_.back().changed.front().first == choice.segment &&
+          rerank_choices_.back().changed.front().second ==
+              groups[choice.segment][choice.rank - 1])
+        confirm_scored_pair_ = true;
       review_prune_ = ReviewPrune::kFullScore;
       finish({});
       return;

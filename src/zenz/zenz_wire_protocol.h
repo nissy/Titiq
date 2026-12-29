@@ -50,7 +50,8 @@ inline constexpr uint32_t kZenzVerifyStablePrefix = UINT32_MAX;
 // the earlier composition hint was superseded. Stable prefix implies this.
 inline constexpr uint32_t kZenzVerifyPreload = UINT32_MAX - 1;
 // Optional batch review, advertised by " rinna=1" on a successful v3
-// response. Same headers as v3. The target starts with B
+// response. Same headers as v3. The target starts with A
+// (two sentences only, the client verified a positive Zenz lead), B
 // (both models must agree), C (combined scores), or a digit 2..9 (first
 // index requiring both, earlier entries combined), then a NUL-separated list of
 // nonempty sentences (baseline first). Response value: one zero-based

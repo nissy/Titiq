@@ -18,6 +18,7 @@
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
 #include "absl/strings/strip.h"
+#include "base/number_util.h"
 #include "base/strings/japanese.h"
 #include "base/util.h"
 #include "prediction/number_decoder.h"
@@ -901,8 +902,94 @@ void ZenzVerifyFixer::StartDirectComparison(const FocusInput& input,
   Finish(Stop::kDirectComparison);
 }
 
+namespace {
+
+// Avoid joining adjacent numbers, identifiers and noun compounds.
+bool CounterBoundary(const std::string& left, const std::string& right) {
+  if (left.empty() || right.empty()) return true;
+  const auto a = Util::Utf8ToUtf32(Fold(left));
+  const auto b = Util::Utf8ToUtf32(Fold(right));
+  if (a.empty() || b.empty()) return false;
+  const auto attached = [](char32_t c) {
+    return Util::GetScriptType(c) == Util::KANJI ||
+           Util::GetScriptType(c) == Util::ALPHABET ||
+           kNumberChars.find(c) != kNumberChars.npos;
+  };
+  return !attached(a.back()) || !attached(b.front());
+}
+
+// Require both the same numerical value and the same spoken counter.
+bool SameCounter(const std::vector<std::string>& group,
+                 const std::string& reading) {
+  if (group.size() < 2 || group[1].empty() ||
+      !IsAsciiDigitChar(group[1].substr(0, 1)))
+    return false;
+  std::string kanji, digits, suffix;
+  if (!NumberUtil::NormalizeNumbersWithSuffix(group.front(), false, &kanji,
+                                              &digits, &suffix) ||
+      suffix.empty() || digits.empty() || digits.front() == '0' ||
+      group.front() != kanji + suffix || group[1] != digits + suffix)
+    return false;
+  auto key = Util::Utf8ToUtf32(reading);
+  auto counter = Util::Utf8ToUtf32(suffix);
+  while (!key.empty() && !counter.empty() && key.back() == counter.back() &&
+         Util::GetScriptType(counter.back()) == Util::HIRAGANA) {
+    key.pop_back();
+    counter.pop_back();
+  }
+  if (key.empty() || counter.empty()) return false;
+  const auto bare = Util::Utf32ToUtf8(key);
+  for (const auto& n : prediction::NumberDecoder::Decode(bare)) {
+    if (n.is_counter_suffix && n.consumed_key_byte_len == bare.size() &&
+        n.candidate == digits + Util::Utf32ToUtf8(counter))
+      return true;
+  }
+  return false;
+}
+
+}  // namespace
+
+void ZenzVerifyFixer::ConsiderCounter(
+    const FocusInput& input, const std::vector<std::string>& readings) {
+  const auto& groups = input.review_groups;
+  if (scores_ || !rerank_choices_.empty() || !input.ranges.empty() ||
+      groups.size() != readings.size() || input.source != verified_source_ ||
+      !Spells(input.tokens, Fold(input.text)))
+    return;
+  FocusSentence candidate;
+  std::string original;
+  for (size_t i = 0; i < groups.size(); ++i) {
+    const auto& group = groups[i];
+    if (group.empty() || group.front().empty()) return;
+    original += group.front();
+    if (!SameCounter(group, readings[i])) {
+      candidate.text += group.front();
+      continue;
+    }
+    if (!candidate.changed.empty() ||
+        !CounterBoundary(candidate.text, group.front()) ||
+        (i + 1 < groups.size() &&
+         (groups[i + 1].empty() ||
+          !CounterBoundary(group.front(), groups[i + 1].front()))))
+      return;
+    candidate.text += group[1];
+    candidate.changed.emplace_back(i, group[1]);
+  }
+  if (original != input.text || candidate.changed.empty()) return;
+  const auto gain =
+      TokenGain(input.tokens, Fold(original), Fold(candidate.text));
+  if (!gain || *gain <= 0) return;
+  focus_initial_ = ZenzVerifyTotal(input.tokens);
+  focus_source_ = input.source;
+  focus_queue_.push_back(std::move(candidate));
+  focus_best_ = focus_initial_ + std::log(2.0f);
+  focus_runner_up_ = focus_initial_;
+  Finish(Stop::kDirectComparison);
+}
+
 void ZenzVerifyFixer::StartFocus(const std::string& baseline,
-                                 bool retain_initial) {
+                                 bool retain_initial,
+                                 const std::vector<std::string>& readings) {
   if (!done() || focus_started_ || stop_ == Stop::kFailed ||
       stop_ == Stop::kKeptWord)
     return;
@@ -962,8 +1049,25 @@ void ZenzVerifyFixer::StartFocus(const std::string& baseline,
     }
     break;
   }
+  if (!readings.empty() && !focus_inputs_.empty() && focus_queue_.empty() &&
+      kept_spellings_.empty() && stop_ == Stop::kPassed && fixes_ > 0 &&
+      original_.find_first_of("0123456789") == std::string::npos &&
+      baseline.find_first_of("0123456789") != std::string::npos &&
+      baseline == sentence_ && focus_inputs_.back().text == baseline)
+    ConsiderCounter(focus_inputs_.back(), readings);
   inferior_target_.clear();
   focus_inputs_.clear();
+}
+
+// A missing field (including an older worker) must not authorize reuse.
+// Keep the ordinary two-model check if any prompt lost context.
+void ZenzVerifyFixer::RecordPromptCoverage(absl::string_view debug) {
+  constexpr absl::string_view intact =
+      " context_steps_dropped=0 conditions_dropped=0";
+  const auto pos = debug.find(intact);
+  if (!debug.starts_with("verify ") || pos == debug.npos ||
+      (pos + intact.size() < debug.size() && debug[pos + intact.size()] != ' '))
+    complete_prompts_ = false;
 }
 
 std::vector<std::string> ZenzVerifyFixer::StartRerank() {
@@ -971,6 +1075,11 @@ std::vector<std::string> ZenzVerifyFixer::StartRerank() {
     return {};
   std::vector<std::string> texts;
   for (const auto& choice : rerank_choices_) texts.push_back(Fold(choice.text));
+  // The cached score cannot stand in for policy checks on mixed-script
+  // or kana rewrites. Only confirm an equal-length kanji substitution.
+  if (confirm_scored_pair_ &&
+      (texts.size() != 2 || !ReplacesKanji(texts[0], texts[1])))
+    confirm_scored_pair_ = false;
   rerank_pending_ = true;
   return texts;
 }

@@ -459,6 +459,14 @@ TEST(LlamaVerifyBackendTest, RerankIsOptionalAndReturnsOnlyAnIndex) {
   request.verify_target = std::string("2型が凝る") + '\0' + kTarget;
   EXPECT_NE(backend(request).status, zenz::kZenzWireStatusOk);
   EXPECT_EQ(calls, 2);
+  request.verify_target.front() = 'A';
+  margin = 0.6;
+  EXPECT_EQ(backend(request).value, std::string(1, 0));
+  margin = 0.8;
+  EXPECT_EQ(backend(request).value, std::string(1, 1));
+  request.verify_target += std::string(1, '\0') + "第三案";
+  EXPECT_NE(backend(request).status, zenz::kZenzWireStatusOk);
+  EXPECT_EQ(calls, 4);
 }
 
 TEST(LlamaVerifyBackendTest, RepeatedCompoundRequiresLocalSupport) {
