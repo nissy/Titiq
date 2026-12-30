@@ -1409,12 +1409,14 @@ TEST(ZenzVerifyFixerTest, RerankLeadingWordStopsAtCompoundBoundary) {
 }
 
 TEST(ZenzVerifyFixerTest, RerankLeadingWordAfterRejectedSuffix) {
-  for (bool context : {false, true}) {
+  for (const int mode : {0, 1, 2}) {
+    const bool context = mode != 0;
     ZenzVerifyFixer fixer("公園の橋です", 1, {}, false);
     ZenzVerifyFixer::Groups groups{
         {"公園の", "講演の", "後援の", "公演の", "高円の", "公園で"},
         {"橋", "箸"},
         {"です"}};
+    if (mode == 2) groups[0].resize(2);
     fixer.SupplyFocus(groups, 0, groups);
     fixer.OnVerified(std::vector<ZenzTokenInfo>{
         Token("公園", -1,
@@ -1436,8 +1438,15 @@ TEST(ZenzVerifyFixerTest, RerankLeadingWordAfterRejectedSuffix) {
     std::vector<std::string> expected{"公園の橋です"};
     if (context) expected.push_back("講演の橋です");
     EXPECT_EQ(fixer.FirstStrictChoice(), expected.size());
-    expected.push_back("後援の橋です");
+    if (mode != 2) expected.push_back("後援の橋です");
     EXPECT_EQ(choices, expected);
+    if (mode == 2) {
+      ASSERT_NE(fixer.LeadingReplayCandidate(), nullptr);
+      EXPECT_EQ(fixer.LeadingReplayCandidate()->text, "講演の橋です");
+      fixer.FinishRerank(0);
+      EXPECT_TRUE(fixer.FocusWinner().empty());
+    }
+    EXPECT_EQ(fixer.LeadingReplayCandidate(), nullptr);
   }
 }
 

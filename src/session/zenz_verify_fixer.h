@@ -195,6 +195,15 @@ class ZenzVerifyFixer {
       return nullptr;
     return &rerank_choices_.back();
   }
+  // A leading word competing after a rejected correction may require
+  // a fresh decode of the entire prompt, even on a short sentence.
+  const FocusSentence* LeadingReplayCandidate() const {
+    const auto* candidate = InitialReplayCandidate();
+    if (stop_ != Stop::kScoreWorse || !candidate ||
+        candidate->changed.size() != 1 || candidate->changed.front().first != 0)
+      return nullptr;
+    return candidate;
+  }
   bool reranking() const { return rerank_pending_; }
   void FinishRerank(size_t index);
   // Only worker responses count towards the cost of another request.

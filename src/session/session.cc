@@ -6695,7 +6695,9 @@ bool Session::SubmitRerank(const std::string& baseline) {
       request.verify_target += '\0';
     request.verify_target += text;
   }
-  // Only overlap a dictionary replay with scoring when time is tight.
+  // Rechecking the first word after a rejected edit can require an
+  // isolated full-prompt decode. Overlap this with dictionary replay
+  // even when the first pass finished early.
   // All candidates still compete. A miss must pass normal validation
   // within the same deadline, even if the worker answered in time.
   constexpr int64_t kReplayReserveMsec = 2 * kZenzCheckPollMsec;
@@ -6704,7 +6706,7 @@ bool Session::SubmitRerank(const std::string& baseline) {
       Clock::GetAbslTime());
   const auto* backup = budget < 2 * (kMinScoreMsec + kReplayReserveMsec)
                            ? fixer.InitialReplayCandidate()
-                           : nullptr;
+                           : fixer.LeadingReplayCandidate();
   const auto remaining = budget - (backup ? 2 : kReplayReserveMsec);
   if (remaining < kMinScoreMsec ||
       request.verify_target.size() > zenz::kZenzWireMaxVerifyTargetBytes) {
