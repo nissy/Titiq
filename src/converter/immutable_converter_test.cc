@@ -68,6 +68,7 @@ class ImmutableConverterTestPeer : testing::TestPeer<ImmutableConverter> {
   PEER_METHOD(MakeLattice);
   PEER_METHOD(FixPathForSurfacePrefix);
   PEER_METHOD(Viterbi);
+  PEER_METHOD(AddParallelCompound);
   PEER_METHOD(InsertDummyCandidates);
   PEER_METHOD(ApplyFunctionalKanaGuard);
   PEER_METHOD(ApplyPrefixSuffixPenalty);
@@ -1141,6 +1142,87 @@ TEST(ImmutableConverterTest, SurfacePrefixNumberAfterCompetingPaths) {
     EXPECT_NE(tens->constrained_prev, tied);
     EXPECT_EQ(units->constrained_prev, tens);
     EXPECT_EQ(tail->constrained_prev, nullptr);
+  }
+}
+
+TEST(ImmutableConverterTest, ParallelCompoundRequiresIndependentEvidence) {
+  MockDataAndImmutableConverter fixture;
+  const auto& pos = fixture.GetPosMatcher();
+  enum Case {
+    kMatch,
+    kWrongReading,
+    kNoHint,
+    kRegistered,
+    kName,
+    kUser,
+    kHistory,
+    kThirdQuote,
+    kAmbiguous,
+    kWrongClass,
+    kNewSentence,
+    kOpen
+  };
+  for (const Case test :
+       {kMatch, kWrongReading, kNoHint, kRegistered, kName, kUser, kHistory,
+        kThirdQuote, kAmbiguous, kWrongClass, kNewSentence, kOpen}) {
+    SCOPED_TRACE(test);
+    Lattice lattice;
+    const std::string target =
+        test == kWrongReading ? "ふゆびらき" : "ふゆばれ";
+    const std::string tail = test == kOpen         ? ""
+                             : test == kThirdQuote ? "』『そら』"
+                                                   : "』";
+    const std::string separator = test == kNewSentence ? "。" : "、";
+    lattice.SetKey("『あきばれ』" + separator + "まふゆ『" + target + tail);
+    Node* last = lattice.bos_node();
+    const auto insert = [&](size_t start, std::string key, std::string value) {
+      auto* node = lattice.NewNode();
+      node->key = key;
+      node->value = value;
+      node->lid = node->rid = pos.GetGeneralNounId();
+      node->wcost = 3000;
+      lattice.Insert(start, node);
+      return node;
+    };
+    const auto append = [&](std::string key, std::string value) {
+      last->next = insert(last->end_pos, key, value);
+      last = last->next;
+    };
+    append("『", "『");
+    insert(last->end_pos, "あき", "秋");
+    append("あきばれ", "秋晴れ");
+    append("』", "』");
+    const size_t history = test == kHistory ? last->end_pos : 0;
+    append(separator, separator);
+    append("まふゆ", test == kNoHint      ? "真夏"
+                     : test == kAmbiguous ? "冬雪"
+                                          : "真冬");
+    if (test == kUser) last->attributes |= Node::USER_DICTIONARY;
+    if (test == kName) last->lid = last->rid = pos.GetFirstNameId();
+    append("『", "『");
+    const auto start = last->end_pos;
+    auto* head = insert(start, "ふゆ", "冬");
+    if (test == kWrongClass) head->lid = head->rid = pos.GetNumberId();
+    if (test == kRegistered) insert(start, target, "冬ばれ");
+    if (test == kAmbiguous) insert(start, "ふゆ", "雪");
+    append("ふゆ", "ふゆ");
+    append(target.substr(std::string("ふゆ").size()), "ばれ");
+    if (test != kOpen) append("』", "』");
+    if (test == kThirdQuote) {
+      append("『", "『");
+      append("そら", "空");
+      append("』", "』");
+    }
+    last->next = lattice.eos_node();
+    const size_t before = lattice.begin_nodes(start).size();
+    EXPECT_EQ(
+        fixture.GetConverterTestPeer().AddParallelCompound(history, &lattice),
+        test == kMatch);
+    EXPECT_EQ(lattice.begin_nodes(start).size(), before + (test == kMatch));
+    for (const auto* node : lattice.begin_nodes(start)) {
+      if (node->key == target && test == kMatch)
+        EXPECT_EQ(node->value, "冬晴れ");
+    }
   }
 }
 

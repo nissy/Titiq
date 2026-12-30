@@ -4633,6 +4633,163 @@ bool ImmutableConverter::Convert(const ConversionOptions& options,
   return Convert(options, nullptr, segments, lattice, nullptr);
 }
 
+namespace {
+// Use only delimiters actually selected as separate nodes in this input.
+// A mark embedded in another node (or nested quotes) is ambiguous.
+std::array<const Node*, 4> ParallelQuotes(const Lattice& lattice,
+                                          size_t history) {
+  const auto key = lattice.key().substr(history);
+  if (key.find("「") == key.npos && key.find("『") == key.npos) return {};
+  std::array<const Node*, 4> marks{};
+  size_t count = 0;
+  for (const Node* n = lattice.bos_node()->next; n != lattice.eos_node();
+       n = n->next) {
+    if (n->begin_pos < history) continue;
+    const auto raw =
+        lattice.key().substr(n->begin_pos, n->end_pos - n->begin_pos);
+    if (raw != n->key) return {};
+    if (raw.find("「") == raw.npos && raw.find("」") == raw.npos &&
+        raw.find("『") == raw.npos && raw.find("』") == raw.npos)
+      continue;
+    if (count == marks.size() || raw != n->value) return {};
+    marks[count++] = n;
+  }
+  if (count != marks.size() || marks[0]->key != marks[2]->key ||
+      marks[1]->key != marks[3]->key)
+    return {};
+  // Only a continuous clause can identify a parallel term. In
+  // particular, do not borrow a noun from a different sentence.
+  const auto between = lattice.key().substr(
+      marks[1]->end_pos, marks[2]->begin_pos - marks[1]->end_pos);
+  for (char32_t c : Util::Utf8ToUtf32(between)) {
+    if (c != U'、' && Util::GetScriptType(c) != Util::HIRAGANA) return {};
+  }
+  if ((marks[0]->key == "「" && marks[1]->key == "」") ||
+      (marks[0]->key == "『" && marks[1]->key == "』"))
+    return marks;
+  return {};
+}
+
+bool PlainNoun(const Node& n, const dictionary::PosMatcher& pos) {
+  return n.node_type == Node::NOR_NODE && !n.constrained_prev &&
+         n.attributes == 0 && n.lid == n.rid && pos.IsContentNoun(n.lid) &&
+         !pos.IsUniqueNoun(n.lid);
+}
+
+// A competing full entry or a user spelling takes precedence over analogy.
+bool CanExtendQuote(const Lattice& lattice, const Node& open, const Node& close,
+                    const dictionary::PosMatcher& pos) {
+  for (const Node* n = open.next; n != &close; n = n->next) {
+    if (pos.IsUniqueNoun(n->lid) || pos.IsUniqueNoun(n->rid) ||
+        pos.IsNumber(n->lid) || pos.IsKanjiNumber(n->lid) ||
+        pos.IsNumber(n->rid) || pos.IsKanjiNumber(n->rid) ||
+        n->constrained_prev ||
+        n->attributes & (Node::SPELLING_CORRECTION | Node::KEY_EXPANDED))
+      return false;
+  }
+  return !absl::c_any_of(lattice.begin_nodes(open.end_pos), [&](const Node* n) {
+    return n->end_pos == close.begin_pos;
+  });
+}
+const Node* CompoundHead(const Lattice& lattice,
+                         const dictionary::PosMatcher& pos, const Node& model,
+                         absl::string_view target, absl::string_view ending) {
+  const Node* head = nullptr;
+  for (const Node* n : lattice.begin_nodes(model.begin_pos)) {
+    if (!PlainNoun(*n, pos) ||
+        n->value != Util::Utf8SubString(model.value, 0, 1) ||
+        !StartsWithStringView(model.key, n->key))
+      continue;
+    const auto tail = absl::string_view(model.key).substr(n->key.size());
+    if (tail.size() <= ending.size() || !EndsWithStringView(target, tail))
+      continue;
+    if (head && (head->key != n->key || head->lid != n->lid)) return nullptr;
+    head = n;
+  }
+  return head;
+}
+
+const Node* ParallelHead(const Lattice& lattice,
+                         const dictionary::PosMatcher& pos,
+                         const dictionary::UserDictionaryInterface& user,
+                         const Node& head, const Node& model, const Node& close,
+                         const Node& second, absl::string_view target) {
+  const size_t start = second.end_pos;
+  const auto reading =
+      target.substr(0, target.size() - (model.key.size() - head.key.size()));
+  const Node* chosen = nullptr;
+  for (const Node* n : lattice.begin_nodes(start)) {
+    if (n->key != reading || n->lid != head.lid || !PlainNoun(*n, pos) ||
+        n->value == head.value || Util::CharsLen(n->value) != 1 ||
+        Util::GetScriptType(n->value) != Util::KANJI)
+      continue;
+    for (const Node* hint = close.next; hint != &second; hint = hint->next) {
+      if (!PlainNoun(*hint, pos) || hint->lid != n->lid ||
+          Util::GetScriptType(hint->value) != Util::KANJI ||
+          hint->value.find(n->value) == std::string::npos ||
+          user.IsSuppressedEntry(hint->key, hint->value))
+        continue;
+      if (chosen && chosen->value != n->value) return nullptr;
+      chosen = n;
+    }
+  }
+  return chosen;
+}
+}  // namespace
+
+// A compound can have a bound reading, for example a voiced second
+// element. Reuse it only across parallel quoted terms. Require the same
+// noun class for both heads and independent evidence for the replacement
+// on the original best path. Never take evidence from committed text.
+bool ImmutableConverter::AddParallelCompound(size_t history,
+                                             Lattice* lattice) const {
+  const auto [open, close, second, end] = ParallelQuotes(*lattice, history);
+  if (!open || open->next->next != close || second->next == end ||
+      !CanExtendQuote(*lattice, *second, *end, pos_matcher_))
+    return false;
+  const Node& model = *open->next;
+  if (!PlainNoun(model, pos_matcher_) || Util::CharsLen(model.value) < 3 ||
+      Util::GetScriptType(Util::Utf8SubString(model.value, 0, 2)) !=
+          Util::KANJI)
+    return false;
+  const auto ending = Util::Utf8SubString(model.value, 2);
+  if (Util::GetScriptType(ending) != Util::HIRAGANA ||
+      !EndsWithStringView(model.key, ending))
+    return false;
+  const size_t start = second->end_pos;
+  const auto target = lattice->key().substr(start, end->begin_pos - start);
+  if (target == model.key || Util::GetScriptType(target) != Util::HIRAGANA ||
+      Util::GetScriptType(model.key) != Util::HIRAGANA)
+    return false;
+
+  for (size_t i = history; i < end->end_pos; ++i) {
+    for (const Node* n : lattice->begin_nodes(i))
+      if (n->attributes & Node::USER_DICTIONARY) return false;
+  }
+  const Node* head =
+      CompoundHead(*lattice, pos_matcher_, model, target, ending);
+  if (!head) return false;
+  const Node* chosen = ParallelHead(*lattice, pos_matcher_, user_dictionary_,
+                                    *head, model, *close, *second, target);
+  if (!chosen) return false;
+  const auto value =
+      absl::StrCat(chosen->value, Util::Utf8SubString(model.value, 1));
+  if (user_dictionary_.IsSuppressedEntry(target, value) ||
+      user_dictionary_.IsSuppressedEntry(model.key, model.value) ||
+      user_dictionary_.IsSuppressedEntry(head->key, head->value) ||
+      user_dictionary_.IsSuppressedEntry(chosen->key, chosen->value))
+    return false;
+  Node* node = lattice->NewNode();
+  node->key = target;
+  node->value = value;
+  node->lid = model.lid;
+  node->rid = model.rid;
+  node->wcost = model.wcost + std::max(0, chosen->wcost - head->wcost);
+  node->node_type = Node::NOR_NODE;
+  lattice->Insert(start, node);
+  return true;
+}
+
 bool ImmutableConverter::Convert(const ConversionOptions& options,
                                  const SurfacePrefixConstraint* constraint,
                                  Segments* segments, Lattice* lattice,
@@ -4658,6 +4815,15 @@ bool ImmutableConverter::Convert(const ConversionOptions& options,
       LOG(WARNING) << "viterbi failed";
       return false;
     }
+    if (options.request_type == RequestType::CONVERSION &&
+        !options.used_in_predictor_realtime_conversion &&
+        !segments->resized() && segments->conversion_segments_size() == 1 &&
+        segments->conversion_segment(0).segment_type() == Segment::FREE &&
+        AddParallelCompound(lattice->key().size() -
+                                segments->conversion_segment(0).key().size(),
+                            lattice) &&
+        !Viterbi(options, *segments, lattice))
+      return false;
     if (constraint != nullptr && !constraint->prefix.empty()) {
       const Segments::range conversion = segments->conversion_segments();
       SurfacePrefixOutcome applied = SurfacePrefixOutcome::kUnsupported;
