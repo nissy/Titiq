@@ -359,16 +359,18 @@ TEST(ZenzUnixSocketClientTest, RerankPreparationSendsOnlyHeaderOncePerSocket) {
   ::close(fd);
 }
 
-TEST(ZenzUnixSocketClientTest, RerankFirstCheckKeepsVersion3) {
+void CheckPreload(ZenzLiveRequest::Preload preload, bool stable,
+                  uint32_t wire) {
   ScopedSocketDirectory directory;
   const int fd = CreateListeningSocket(directory.socket_path());
   ASSERT_GE(fd, 0);
   ZenzLiveRequest request = MakeRequest(42, "prompt", 1000);
   request.verify = true;
-  request.stable_prefix = true;
+  request.stable_prefix = stable;
+  request.preload = preload;
   request.verify_target = "飴";
   ZenzLiveRequest expected = request;
-  expected.max_output_chars = zenz::kZenzVerifyStablePrefix;
+  expected.max_output_chars = wire;
   zenz::ZenzTokenInfo end;
   end.logprob = -0.01f;
   std::thread server([&] {
@@ -380,6 +382,13 @@ TEST(ZenzUnixSocketClientTest, RerankFirstCheckKeepsVersion3) {
   EXPECT_TRUE(client.Convert(request).ok);
   server.join();
   ::close(fd);
+}
+
+TEST(ZenzUnixSocketClientTest, RerankFirstCheckKeepsVersion3) {
+  using Preload = ZenzLiveRequest::Preload;
+  CheckPreload(Preload::kSpace, true, zenz::kZenzVerifyStablePrefix);
+  CheckPreload(Preload::kSpace, false, zenz::kZenzVerifyPreload);
+  CheckPreload(Preload::kLive, false, zenz::kZenzVerifyLivePreload);
 }
 
 TEST(ZenzUnixSocketClientTest, OptionalReviewDoesNotDisableRegularChecks) {

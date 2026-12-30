@@ -631,12 +631,15 @@ ZenzLiveResponse ZenzUnixSocketClient::Convert(
   request_header.kind = kZenzWireKindRequest;
   request_header.generation = request.generation;
   request_header.timeout_msec = request.timeout_msec;
-  request_header.max_output_chars =
-      version == kZenzWireVersionVerify && request.stable_prefix
-          ? zenz::kZenzVerifyStablePrefix
-      : version == kZenzWireVersionVerify && request.preload_on_verify
-          ? zenz::kZenzVerifyPreload
-          : request.max_output_chars;
+  request_header.max_output_chars = request.max_output_chars;
+  if (version == kZenzWireVersionVerify) {
+    if (request.preload == ZenzLiveRequest::Preload::kLive)
+      request_header.max_output_chars = zenz::kZenzVerifyLivePreload;
+    else if (request.stable_prefix)
+      request_header.max_output_chars = zenz::kZenzVerifyStablePrefix;
+    else if (request.preload == ZenzLiveRequest::Preload::kSpace)
+      request_header.max_output_chars = zenz::kZenzVerifyPreload;
+  }
   request_header.prompt_size = static_cast<uint32_t>(request.prompt.size());
 
   bool ok = WriteAll(socket_fd.get(), &request_header, sizeof(request_header),

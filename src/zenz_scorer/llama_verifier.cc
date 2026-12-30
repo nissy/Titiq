@@ -1227,7 +1227,7 @@ PosixZenzBackend CreateLlamaVerifyBackend(
     Check check = Check::kRegular;
     if (rerank && request.stable_prefix)
       check = Check::kIsolated;
-    else if (rerank && request.prepare_rerank)
+    else if (rerank && request.initial_space_batch)
       check = Check::kInitialSpace;
     if (!verifier->Verify(request.prompt, request.verify_target, &tokens,
                           &stats, &error, check)) {

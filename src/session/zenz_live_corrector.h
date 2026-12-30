@@ -46,7 +46,8 @@ struct ZenzLiveRequest {
   bool stable_prefix = false;
   // Fire-and-forget. Never publish a response for a preparation request.
   bool prepare_rerank = false;
-  bool preload_on_verify = false;
+  enum class Preload { kNone, kSpace, kLive };
+  Preload preload = Preload::kNone;
 };
 
 struct ZenzLiveResponse {

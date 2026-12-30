@@ -7174,23 +7174,27 @@ TEST_F(EngineConverterTest, RerankRetainsShortPathWithoutReadingCorrections) {
   auto* retry = segment->mutable_candidate(1);
   retry->reading_correction = converter::Candidate::ReadingCorrection::kRetried;
   retry->corrected_reading = "まめ";
-  EXPECT_CALL(*mock, StartConversion(_, _))
-      .WillOnce(DoAll(SetArgPointee<1>(source), Return(true)));
-  const auto checked = engine.ConvertForCheck(
-      *composer_, Context(), engine.conversion_preferences(), nullptr, nullptr);
-  ASSERT_TRUE(checked);
-  EXPECT_TRUE(checked->focus_groups.empty());
-  ASSERT_EQ(checked->checked_heads.size(), 2);
-  ASSERT_EQ(checked->review_groups.size(), 2);
-  EXPECT_THAT(checked->review_groups[0],
-              ::testing::ElementsAre("雨", "", "飴"));
-  config_->set_use_live_conversion(true);
-  EXPECT_CALL(*mock, StartConversion(_, _))
-      .WillOnce(DoAll(SetArgPointee<1>(source), Return(true)));
-  const auto live = engine.ConvertForCheck(
-      *composer_, Context(), engine.conversion_preferences(), nullptr, nullptr);
-  ASSERT_TRUE(live);
-  EXPECT_TRUE(live->review_groups.empty());
+  for (bool live : {false, true}) {
+    SCOPED_TRACE(live);
+    config_->set_use_live_conversion(live);
+    for (bool enabled : {false, true}) {
+      SCOPED_TRACE(enabled);
+      config_->set_use_rinna_reranking(enabled);
+      EXPECT_CALL(*mock, StartConversion(_, _))
+          .WillOnce(DoAll(SetArgPointee<1>(source), Return(true)));
+      const auto checked = engine.ConvertForCheck(
+          *composer_, Context(), engine.conversion_preferences(), nullptr,
+          nullptr);
+      ASSERT_TRUE(checked);
+      EXPECT_TRUE(checked->focus_groups.empty());
+      ASSERT_EQ(checked->checked_heads.size(), enabled ? 2 : 0);
+      ASSERT_EQ(checked->review_groups.size(), enabled ? 2 : 0);
+      if (enabled) {
+        EXPECT_THAT(checked->review_groups[0],
+                    ::testing::ElementsAre("雨", "", "飴"));
+      }
+    }
+  }
 }
 
 TEST_F(EngineConverterTest,

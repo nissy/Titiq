@@ -21350,7 +21350,7 @@ TEST_F(SessionTest,
 // Display and check can spell exactly the same sentence even if another
 // input has just registered its first word. Count the actual lookups and
 // check which words are protected when the verifier starts.
-TEST_F(SessionTest, LiveCheckReusesOnlyAnUnchangedLongConversion) {
+TEST_F(SessionTest, LiveCheckReusesOnlyAnUnchangedConversion) {
   ASSERT_TRUE(mock_data_engine_->Wait());
   auto writer = EngineFactory::Create().value();
   ASSERT_TRUE(writer);
@@ -21372,11 +21372,8 @@ TEST_F(SessionTest, LiveCheckReusesOnlyAnUnchangedLongConversion) {
     kPassword,
     kDisable,
   };
-  for (Event event :
-       {Event::kNone, Event::kStatus, Event::kStale, Event::kSecondBoundary,
-        Event::kWriting, Event::kDictionary, Event::kHistory, Event::kConfig,
-        Event::kPrivateCallback, Event::kPrivateStatus, Event::kConfigRoundTrip,
-        Event::kRequestRoundTrip, Event::kPassword, Event::kDisable}) {
+  const auto check = [&](bool short_path, Event event) {
+    SCOPED_TRACE(short_path);
     SCOPED_TRACE(static_cast<int>(event));
     ScopedClockMock clock(absl::FromUnixSeconds(100) + absl::Milliseconds(999));
     MockEngine engine;
@@ -21386,6 +21383,7 @@ TEST_F(SessionTest, LiveCheckReusesOnlyAnUnchangedLongConversion) {
     InitSessionToPrecomposition(&session);
     auto config = session.context().GetConfig();
     config.set_use_live_conversion(false);
+    config.set_use_rinna_reranking(short_path);
     config.set_use_zenz_live_correction(true);
     config.set_use_dictionary_suggest(false);
     session.SetConfig(config);
@@ -21403,6 +21401,9 @@ TEST_F(SessionTest, LiveCheckReusesOnlyAnUnchangedLongConversion) {
           {"としょかんまで", "図書館まで"},
           {"あるいて", "歩いて"},
           {"いくよていです", "行く予定です"}}) {
+      if (short_path && !reading.empty() &&
+          absl::string_view(key) != "いくよていです")
+        continue;
       reading += key;
       auto* segment = parts.add_segment();
       segment->set_key(key);
@@ -21537,7 +21538,7 @@ TEST_F(SessionTest, LiveCheckReusesOnlyAnUnchangedLongConversion) {
     if (event == Event::kPassword || event == Event::kDisable) {
       EXPECT_FALSE(peer.zenz_checking());
       EXPECT_EQ(checks, 0);
-      continue;
+      return;
     }
     EXPECT_EQ(command.output().private_input(),
               event == Event::kPrivateCallback);
@@ -21547,14 +21548,25 @@ TEST_F(SessionTest, LiveCheckReusesOnlyAnUnchangedLongConversion) {
     const auto& pending = peer.zenz_check();
     ASSERT_TRUE(pending.verify_fixer);
     EXPECT_FALSE(pending.captured);
+    EXPECT_EQ(command.output().callback().delay_millisec(),
+              short_path && event != Event::kPrivateCallback ? 1 : 4);
     ASSERT_EQ(pending.sentence_segments.size(), 1);
-    EXPECT_EQ(pending.sentence_segments.front().second.size(), 8);
+    EXPECT_EQ(pending.sentence_segments.front().second.size(),
+              short_path ? 2 : 8);
     if (event == Event::kDictionary || event == Event::kHistory) {
       ASSERT_EQ(pending.user_word_places.size(), 1);
       EXPECT_EQ(pending.user_word_places.front().second, "明日は");
     } else {
       EXPECT_TRUE(pending.user_word_places.empty());
     }
+  };
+  for (Event event :
+       {Event::kNone, Event::kStatus, Event::kStale, Event::kSecondBoundary,
+        Event::kWriting, Event::kDictionary, Event::kHistory, Event::kConfig,
+        Event::kPrivateCallback, Event::kPrivateStatus, Event::kConfigRoundTrip,
+        Event::kRequestRoundTrip, Event::kPassword, Event::kDisable}) {
+    check(false, event);
+    check(true, event);
   }
 }
 
@@ -22205,7 +22217,7 @@ TEST_F(SessionTest, FoldedDomainBlocksInitialAndLocalVerification) {
   }
 }
 
-TEST_F(SessionTest, RerankPreparationNeedsOrdinaryNonPrivateComposition) {
+TEST_F(SessionTest, RerankPreparationNeedsNonPrivateComposition) {
   for (int mode : {0, 1, 2, 3, 4}) {
     SCOPED_TRACE(mode);
     MockEngine engine;
@@ -22221,7 +22233,7 @@ TEST_F(SessionTest, RerankPreparationNeedsOrdinaryNonPrivateComposition) {
     session.SetConfig(config);
     commands::Command command;
     ASSERT_TRUE(SendKey("k", &session, &command));
-    EXPECT_EQ(peer.zenz_live_corrector_() != nullptr, mode == 0);
+    EXPECT_EQ(peer.zenz_live_corrector_() != nullptr, mode == 0 || mode == 2);
     EXPECT_FALSE(peer.zenz_checking());
   }
 }
@@ -22316,16 +22328,34 @@ TEST_F(SessionTest, CompoundReviewRequiresDictionaryReplayBeforeScoring) {
   }
 }
 
-TEST_F(SessionTest, RerankOverlapsOriginalReplayWithinSpaceDeadline) {
+TEST_F(SessionTest, RerankRespectsSpaceAndLiveDeadlines) {
   class Client final : public ZenzClient {
    public:
+    bool ready = true;
+    bool expect_rerank = true;
+    bool live = false;
+    bool block = false;
+    std::atomic<bool> started = false;
     bool IsAvailable() const override { return true; }
     ZenzLiveResponse Convert(const ZenzLiveRequest& request) override {
+      if (request.rerank) {
+        EXPECT_TRUE(expect_rerank);
+        if (block) {
+          started = true;
+          const auto until = absl::Now() + absl::Seconds(1);
+          while (!IsCancelRequested() && absl::Now() < until)
+            absl::SleepFor(absl::Milliseconds(1));
+          EXPECT_TRUE(IsCancelRequested());
+        }
+      } else if (request.verify_target == "雨の町にあとが") {
+        EXPECT_EQ(request.preload, live ? ZenzLiveRequest::Preload::kLive
+                                        : ZenzLiveRequest::Preload::kSpace);
+      }
       ZenzLiveResponse response;
       response.generation = request.generation;
       response.key = request.key;
       response.ok = request.verify;
-      response.debug = "verify rinna=1";
+      response.debug = ready ? "verify rinna=1" : "verify";
       if (request.rerank) {
         EXPECT_EQ(request.verify_target,
                   std::string("C飴の町に跡が") + '\0' + "雨の町に跡が");
@@ -22342,7 +22372,25 @@ TEST_F(SessionTest, RerankOverlapsOriginalReplayWithinSpaceDeadline) {
       return response;
     }
   };
-  for (const int elapsed : {0, 60, 80}) {
+  enum class End {
+    kReply,
+    kSettleBefore,
+    kSettleDuring,
+    kBlocked,
+    kUnavailable
+  };
+  struct Case {
+    bool live;
+    int elapsed;
+    End end = End::kReply;
+  };
+  for (const auto [live, elapsed, end] :
+       {Case{false, 0}, Case{false, 60}, Case{false, 80}, Case{true, 99},
+        Case{true, 100}, Case{true, 0, End::kSettleBefore},
+        Case{true, 0, End::kSettleDuring}, Case{true, 0, End::kBlocked},
+        Case{true, 0, End::kUnavailable}}) {
+    SCOPED_TRACE(live);
+    SCOPED_TRACE(static_cast<int>(end));
     SCOPED_TRACE(elapsed);
     ScopedClockMock clock(absl::UnixEpoch());
     MockEngine engine;
@@ -22386,27 +22434,74 @@ TEST_F(SessionTest, RerankOverlapsOriginalReplayWithinSpaceDeadline) {
           *outcome = SurfacePrefixOutcome::kApplied;
           return true;
         });
+    auto client = std::make_unique<Client>();
+    client->live = live;
+    client->block = end == End::kBlocked;
+    auto* const worker = client.get();
+    client->ready = end != End::kUnavailable;
+    client->expect_rerank = client->ready && end != End::kSettleBefore;
     peer.zenz_live_corrector_() =
-        std::make_unique<ZenzLiveCorrector>(std::make_unique<Client>());
+        std::make_unique<ZenzLiveCorrector>(std::move(client));
     command.Clear();
-    ASSERT_TRUE(session.Convert(&command));
+    if (live) {
+      config.set_use_live_conversion(true);
+      session.SetConfig(config);
+      peer.context_()->set_state(ImeContext::CONVERSION);
+      peer.live_conversion_active_() = true;
+      peer.live_conversion_key_() = "あめのまちにあとが";
+      peer.live_conversion_value_() = "雨の町にあとが";
+      for (const auto& part : source.conversion_segments()) {
+        auto* segment = peer.live_conversion_preedit_output_().add_segment();
+        segment->set_key(part.key());
+        segment->set_value(part.candidate(0).value);
+        segment->set_value_length(Util::CharsLen(part.candidate(0).value));
+      }
+      ASSERT_TRUE(peer.MaybeScheduleZenzLiveCorrection(&command));
+      command.Clear();
+      ASSERT_TRUE(peer.AdvancePendingZenzLiveCorrection(&command));
+    } else {
+      ASSERT_TRUE(session.Convert(&command));
+    }
     for (int i = 0; i < 3; ++i) {
-      ASSERT_TRUE(peer.zenz_checking());
+      ASSERT_TRUE(peer.zenz_checking()) << i;
+      if (i == 2 && end == End::kBlocked) {
+        const auto until = absl::Now() + absl::Seconds(1);
+        while (!worker->started && absl::Now() < until)
+          absl::SleepFor(absl::Milliseconds(1));
+        ASSERT_TRUE(worker->started);
+        command.Clear();
+        const auto start = absl::Now();
+        peer.SettleZenzCheck(&command);
+        EXPECT_LT(absl::Now() - start, absl::Milliseconds(50));
+        break;
+      }
       ASSERT_TRUE(peer.zenz_live_corrector_()->WaitForResult(
           peer.zenz_check().generation, absl::Now() + absl::Seconds(1)));
+      if ((i == 1 && end == End::kSettleBefore) ||
+          (i == 2 && end == End::kSettleDuring)) {
+        command.Clear();
+        peer.SettleZenzCheck(&command);
+        break;
+      }
       if (i == 1 && elapsed) clock->Advance(absl::Milliseconds(60));
       if (i == 2) {
         ASSERT_TRUE(peer.zenz_check().verify_fixer->reranking());
-        EXPECT_EQ(peer.zenz_check().prepared_replay.has_value(), elapsed != 0);
+        EXPECT_EQ(peer.zenz_check().prepared_replay.has_value(),
+                  !live && elapsed != 0);
         if (elapsed)
-          clock->Advance(absl::Milliseconds(elapsed == 80 ? 20 : 19));
+          clock->Advance(absl::Milliseconds(live            ? elapsed - 60
+                                            : elapsed == 80 ? 20
+                                                            : 19));
       }
       command.Clear();
       ASSERT_TRUE(peer.AdvancePendingZenzLiveCorrection(&command));
+      if (i == 1 && end == End::kUnavailable) break;
     }
     EXPECT_FALSE(peer.zenz_checking());
     EXPECT_EQ(GetComposition(command),
-              elapsed == 80 ? "飴の町に跡が" : "雨の町に跡が");
+              end == End::kReply && elapsed < (live ? 100 : 80)
+                  ? "雨の町に跡が"
+                  : "飴の町に跡が");
   }
 }
 
