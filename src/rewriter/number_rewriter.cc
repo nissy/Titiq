@@ -967,8 +967,8 @@ bool NumberRewriter::ShouldRerankCandidates(const ConversionRequest& request,
     MOZC_VLOG(2) << "history learning level is NO_HISTORY";
     return false;
   }
-  if (!request.config().use_history_suggest() &&
-      request.request_type() == ConversionRequest::SUGGESTION) {
+  if (request.request_type() != ConversionRequest::CONVERSION &&
+      !request.AllowsHistoryPrediction()) {
     MOZC_VLOG(2) << "no history suggest";
     return false;
   }

@@ -33,8 +33,10 @@
 #include <atomic>
 #include <cstdint>
 #include <istream>
+#include <iterator>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <string>
@@ -53,8 +55,10 @@
 #include "absl/time/time.h"
 #include "base/clock.h"
 #include "base/config_file_stream.h"
+#include "base/file_util.h"
 #include "base/hash.h"
 #include "base/port.h"
+#include "base/process_mutex.h"
 #include "base/strings/assign.h"
 #include "base/system_util.h"
 #include "base/thread.h"
@@ -460,6 +464,51 @@ void NormalizeConfig(Config* config) {
   NormalizeRomanTablePreset(config);
 }
 
+// The unnormalized file matters: defaults and keymap migration can map
+// different files to the same effective snapshot. Only files we actually
+// read (including an empty regular file) may be replaced by recovery.
+struct ConfigSource {
+  std::string path;
+  std::optional<std::string> contents;
+  bool readable = true;
+
+  static ConfigSource Read(absl::string_view filename) {
+    ConfigSource source;
+    source.path = ConfigFileStream::GetFileName(filename);
+    if (source.path.empty()) {
+      // In-memory and built-in resources have no file to protect.
+      auto stream = ConfigFileStream::OpenReadBinary(filename);
+      if (stream && stream->peek() != std::istream::traits_type::eof()) {
+        source.contents.emplace(std::istreambuf_iterator<char>(*stream),
+                                std::istreambuf_iterator<char>());
+      }
+    } else {
+      auto file = FileUtil::GetContentsIfExists(source.path);
+      source.readable = file.ok();
+      if (file.ok()) source.contents = *std::move(file);
+    }
+    return source;
+  }
+
+  bool Matches(absl::string_view filename) const {
+    if (!readable) return false;
+    const auto current = Read(filename);
+    return current.readable && path == current.path &&
+           contents == current.contents;
+  }
+};
+
+// A legacy command can take effect without a durable write (in particular,
+// turning incognito on). Never use that path to loosen privacy restrictions.
+bool WidensHistoryAccess(const Config& before, const Config& after) {
+  return (before.incognito_mode() && !after.incognito_mode()) ||
+         (before.presentation_mode() && !after.presentation_mode()) ||
+         (before.history_learning_level() > after.history_learning_level()) ||
+         (!before.use_history_suggest() && after.use_history_suggest()) ||
+         (!before.auto_history_suggest() && after.auto_history_suggest()) ||
+         (!before.learn_typing_corrections() && after.learn_typing_corrections());
+}
+
 class ConfigHandlerImpl final {
  public:
   ConfigHandlerImpl()
@@ -474,7 +523,8 @@ class ConfigHandlerImpl final {
 
   bool SetConfig(Config config);
   ConfigHandler::UpdateResult CompareAndSetConfig(
-      const Config& expected, Config config, Config* committed);
+      const Config& expected, Config config, Config* committed,
+      bool migrate_history, bool recover_config);
   void Reload();
 
   void SetConfigFileName(absl::string_view filename)
@@ -484,11 +534,13 @@ class ConfigHandlerImpl final {
 
  private:
   void SetConfigInternal(std::shared_ptr<Config> config);
-  bool SetConfigLocked(Config config, bool require_persistence)
+  bool SetConfigLocked(Config config, bool require_persistence,
+                       bool migrate_history = false, bool recover_config = false)
       ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
   void ReloadLocked() ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
 
   std::string filename_ ABSL_GUARDED_BY(mutex_);
+  ConfigSource source_ ABSL_GUARDED_BY(mutex_);
   std::atomic<uint64_t> config_hash_ = 0;   // hash of final config.
   std::atomic<uint64_t> content_hash_ = 0;  // hash w/o metadata.
   AtomicSharedPtr<Config> config_;
@@ -522,13 +574,41 @@ bool ConfigHandlerImpl::SetConfig(Config config) {
 }
 
 ConfigHandler::UpdateResult ConfigHandlerImpl::CompareAndSetConfig(
-    const Config& expected, Config config, Config* committed) {
+    const Config& expected, Config config, Config* committed,
+    bool migrate_history, bool recover_config) {
   if (committed == nullptr) {
     return ConfigHandler::UpdateResult::kFailure;
   }
   absl::WriterMutexLock lock(mutex_);
   if (GetSharedConfig()->SerializeAsString() != expected.SerializeAsString()) {
     return ConfigHandler::UpdateResult::kConflict;
+  }
+  if (migrate_history || recover_config) {
+    if (migrate_history && recover_config) {
+      return ConfigHandler::UpdateResult::kFailure;
+    }
+    // Validate the exact authorized operation on the server. A confirmation
+    // cannot smuggle unrelated changes, including enabling learning.
+    Config allowed;
+    if (migrate_history) {
+      if (expected.use_history_suggest() ||
+          expected.history_learning_level() == Config::NO_HISTORY ||
+          expected.config_recovery_required() || config_hash_ == 0) {
+        return ConfigHandler::UpdateResult::kFailure;
+      }
+      allowed = expected;
+      allowed.set_use_history_suggest(true);
+      allowed.set_auto_history_suggest(false);
+    } else {
+      if (!expected.config_recovery_required()) {
+        return ConfigHandler::UpdateResult::kFailure;
+      }
+      allowed = ConfigHandler::GetProductDefaultConfig();
+      allowed.set_use_history_suggest(false);
+    }
+    if (config.SerializeAsString() != allowed.SerializeAsString()) {
+      return ConfigHandler::UpdateResult::kFailure;
+    }
   }
   // Both settings editors send a full replacement when the user edits or
   // imports a table. Missing bindings in that replacement are intentional.
@@ -537,15 +617,43 @@ ConfigHandler::UpdateResult ConfigHandlerImpl::CompareAndSetConfig(
       config.custom_keymap_migration_version() < kCustomKeymapMigrationVersion) {
     config.set_custom_keymap_migration_version(kCustomKeymapMigrationVersion);
   }
-  if (!SetConfigLocked(std::move(config), /*require_persistence=*/true)) {
+  if (!SetConfigLocked(std::move(config), /*require_persistence=*/true,
+                       migrate_history, recover_config)) {
     return ConfigHandler::UpdateResult::kFailure;
   }
   *committed = *GetSharedConfig();
   return ConfigHandler::UpdateResult::kSuccess;
 }
 
-bool ConfigHandlerImpl::SetConfigLocked(Config config,
-                                        bool require_persistence) {
+bool ConfigHandlerImpl::SetConfigLocked(Config config, bool require_persistence,
+                                        bool migrate_history,
+                                        bool recover_config) {
+  const auto current = GetSharedConfig();
+  if (current->config_recovery_required() != recover_config ||
+      config.config_recovery_required()) {
+    return false;
+  }
+  config.clear_config_recovery_required();
+  if (!current->use_history_suggest() && !migrate_history) {
+    config.set_use_history_suggest(false);
+  }
+
+  // The product server already holds the profile's server mutex. Also
+  // serialize writers outside that server (e.g. keymap upgrades on load).
+  ProcessMutex writer("titiq_config");
+  const std::string path = ConfigFileStream::GetFileName(filename_);
+  if (!path.empty() && !writer.Lock()) return false;
+  if (source_.path != path) {
+    // A profile switch is safe only for a new, empty profile. Never carry a
+    // confirmation to another profile.
+    if (migrate_history || recover_config ||
+        !ConfigSource{path, std::nullopt}.Matches(filename_)) {
+      return false;
+    }
+    config_hash_ = content_hash_ = 0;
+  } else if (!source_.Matches(filename_)) {
+    return false;
+  }
   MaybeMigrateTitiqCustomKeymap(&config);
 
   const uint64_t config_hash = CityFingerprint(config.SerializeAsString());
@@ -577,7 +685,7 @@ bool ConfigHandlerImpl::SetConfigLocked(Config config,
   MOZC_VLOG(1) << "Setting new config: " << filename;
   if (!ConfigFileStream::AtomicUpdate(filename, serialized)) {
     LOG(ERROR) << "Failed to persist config";
-    if (require_persistence) {
+    if (require_persistence || WidensHistoryAccess(*current, *output_config)) {
       // NormalizeConfig also changes the process-local logging level.
       mozc::internal::SetConfigVLogLevel(GetSharedConfig()->verbose_level());
     } else {
@@ -589,6 +697,7 @@ bool ConfigHandlerImpl::SetConfigLocked(Config config,
     }
     return false;
   }
+  source_ = ConfigSource{path, serialized};
   content_hash_ = content_hash;
   config_hash_ = CityFingerprint(serialized);
 
@@ -614,36 +723,49 @@ void ConfigHandlerImpl::ReloadLocked() {
   const std::string& filename = filename_;
 
   MOZC_VLOG(1) << "Reloading config file: " << filename;
-  std::unique_ptr<std::istream> is(ConfigFileStream::OpenReadBinary(filename));
-  auto input_config = std::make_shared<Config>();
-  bool persisted = false;
-
-  if (is == nullptr) {
-    LOG(ERROR) << filename << " is not found";
-  } else if (!input_config->ParseFromIstream(is.get())) {
-    LOG(ERROR) << filename << " is broken";
-    input_config->Clear();  // revert to default setting
-  } else {
-    persisted = true;
+  ConfigSource source = ConfigSource::Read(filename);
+  if (!source.path.empty() && source.path == source_.path && !source.contents &&
+      (source_.contents || !source_.readable)) {
+    // Losing an existing file during reload is not a first launch.
+    source.readable = false;
   }
-
-  // Close the input stream before AtomicUpdate() replaces the same file.
-  // Windows can reject the atomic rename while the old config file is open.
-  is.reset();
+  source_ = std::move(source);
+  auto input_config = std::make_shared<Config>();
+  bool persisted = source_.readable && source_.contents.has_value();
+  if (!source_.readable ||
+      (persisted && (source_.contents->empty() ||
+                     !input_config->ParseFromString(*source_.contents) ||
+                     input_config->has_config_recovery_required()))) {
+    LOG(ERROR) << "Cannot load settings. Learning suspended until recovery.";
+    input_config->Clear();
+    input_config->set_config_recovery_required(true);
+    input_config->set_incognito_mode(true);
+    input_config->set_history_learning_level(Config::NO_HISTORY);
+    input_config->set_use_history_suggest(false);
+    input_config->set_learn_typing_corrections(false);
+    input_config->set_use_zenz_live_correction(false);
+    input_config->set_use_rinna_reranking(false);
+    input_config->set_presentation_mode(true);
+    persisted = false;
+  }
 
   // Persist only the CUSTOM-keymap migration before normalization so
   // unrelated product defaults remain represented by field absence.
-  if (MaybeMigrateTitiqCustomKeymap(input_config.get())) {
+  if (persisted && MaybeMigrateTitiqCustomKeymap(input_config.get())) {
     SetMetaData(input_config.get());
-    if (!ConfigFileStream::AtomicUpdate(filename,
-                                        input_config->SerializeAsString())) {
+    const std::string migrated = input_config->SerializeAsString();
+    ProcessMutex writer("titiq_config");
+    if ((!source_.path.empty() && !writer.Lock()) ||
+        !source_.Matches(filename) ||
+        !ConfigFileStream::AtomicUpdate(filename, migrated)) {
       persisted = false;
       LOG(ERROR) << "Failed to persist CUSTOM keymap migration: " << filename;
     } else {
+      source_.contents = migrated;
     }
   }
 
-  // We set the default config when the file is missing or broken.
+  // Fill unset product defaults without overriding the privacy safeguards.
   NormalizeConfig(input_config.get());
 
   // Keep SetConfig()'s deduplication fingerprints synchronized with the config
@@ -687,9 +809,10 @@ bool ConfigHandler::SetConfig(Config config) {
 }
 
 ConfigHandler::UpdateResult ConfigHandler::CompareAndSetConfig(
-    const Config& expected, Config config, Config* committed) {
+    const Config& expected, Config config, Config* committed,
+    bool migrate_history, bool recover_config) {
   return GetConfigHandlerImpl()->CompareAndSetConfig(
-      expected, std::move(config), committed);
+      expected, std::move(config), committed, migrate_history, recover_config);
 }
 
 bool ConfigHandler::RequiresDisplayRefresh(const Config& requested,

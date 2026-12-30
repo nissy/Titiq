@@ -13,7 +13,7 @@ FOUNDATION_EXPORT void MKReloadQtConfig(void);
 FOUNDATION_EXPORT BOOL MKStoreQtConfig(NSData *data);
 FOUNDATION_EXPORT BOOL MKQtHasField(NSData *data, NSString *field);
 FOUNDATION_EXPORT NSDictionary<NSString *, id> * _Nullable MKQtObservedFields(NSData *data);
-FOUNDATION_EXPORT NSData * _Nullable MKQtWithHistory(NSData *data, BOOL history);
+FOUNDATION_EXPORT NSData * _Nullable MKQtWithHistoryDisplay(NSData *data, BOOL history);
 FOUNDATION_EXPORT BOOL MKQtSetSuggestionCount(int count);
 FOUNDATION_EXPORT BOOL MKQtRenameFirstSource(NSString *name);
 FOUNDATION_EXPORT BOOL MKQtSetExternalEnabled(BOOL enabled);

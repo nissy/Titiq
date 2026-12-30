@@ -719,7 +719,8 @@ bool EngineConverter::ConvertInternal(
     const SurfacePrefixConstraint* constraint, SurfacePrefixOutcome* outcome,
     std::optional<ConversionForCheck>* shown) {
   DCHECK(CheckState(COMPOSITION | SUGGESTION | CONVERSION));
-  focused_suggestion_for_learning_ = false;
+  suggestion_prefix_size_ = 0;
+  retired_prediction_ = false;
   if (outcome != nullptr) {
     *outcome = SurfacePrefixOutcome::kNotAsked;
   }
@@ -1662,6 +1663,7 @@ bool EngineConverter::Predict(const composer::Composer& composer,
   DCHECK(request_);
   DCHECK(config_);
   SetRequestType(ConversionRequest::PREDICTION, options);
+  options.explicit_prediction = true;
   options.use_actual_converter_for_realtime_conversion = true;
   const ConversionRequest conversion_request =
       RequestBuilder(context)
@@ -1689,6 +1691,26 @@ bool EngineConverter::Predict(const composer::Composer& composer,
         expanded.conversion_segment(0).candidates_size() == 0) {
       return false;
     }
+    if (suggestion_prefix_size_ != 0) {
+      // Rewriting may change even an identical-looking row's consumption,
+      // command or learning attributes. Keep the actual old rows as a prefix.
+      const Segment& held = segments_.conversion_segment(0);
+      Segment* fresh = expanded.mutable_conversion_segment(0);
+      if (fresh->key() != held.key()) return false;
+      Segment merged = held;
+      for (const auto& row : fresh->candidates()) {
+        bool duplicate = false;
+        for (const auto& existing : merged.candidates()) {
+          if (existing->value == row->value) {
+            duplicate = true;
+            break;
+          }
+        }
+        if (!duplicate) *merged.add_candidate() = *row;
+      }
+      *fresh = std::move(merged);
+      previous_suggestions_.clear();
+    }
     segments_ = std::move(expanded);
   } else {
     segments_.clear_conversion_segments();
@@ -1706,9 +1728,8 @@ bool EngineConverter::Predict(const composer::Composer& composer,
 
   KeepSuggestionsFirst();
 
-  // This marker refers to the old displayed suggestion IDs. It must only be
-  // invalidated after successfully replacing that list.
-  focused_suggestion_for_learning_ = false;
+  if (!predict_expand) suggestion_prefix_size_ = 0;
+  retired_prediction_ = false;
   segment_index_ = 0;
   state_ = PREDICTION;
   UpdateCandidateList();
@@ -1751,7 +1772,7 @@ void EngineConverter::MaybeExpandPrediction(const composer::Composer& composer,
   // A displayed suggestion can be held while a trailing romaji is pending.
   // Do not merge that stale list into a prediction for a different key.
   // On a matching key the original end-of-list expansion remains available.
-  if (focused_suggestion_for_learning_ &&
+  if (suggestion_prefix_size_ != 0 &&
       previous_suggestions_.key() != composer.GetQueryForPrediction()) {
     return;
   }
@@ -1772,9 +1793,17 @@ void EngineConverter::MaybeExpandPrediction(const composer::Composer& composer,
   }
   const converter::Candidate& previous_candidate =
       previous_segment.candidate(previous_id);
+  const bool held_prefix = suggestion_prefix_size_ != 0;
   const std::string previous_key = previous_candidate.key;
   const std::string previous_value = previous_candidate.value;
   if (!Predict(composer, context, conversion_preferences_)) {
+    return;
+  }
+
+  if (held_prefix) {
+    // The exact old prefix was copied in order, including hidden duplicates.
+    candidate_list_.MoveToId(previous_id);
+    UpdateSelectedCandidateIndex();
     return;
   }
 
@@ -1803,6 +1832,31 @@ void EngineConverter::MaybeExpandPrediction(const composer::Composer& composer,
     candidate_list_.MoveLast();
   }
   UpdateSelectedCandidateIndex();
+}
+
+void EngineConverter::InvalidatePredictions() {
+  previous_suggestions_.clear();
+  incognito_segments_.Clear();
+  if (CheckState(SUGGESTION)) {
+    Cancel();
+  } else if (CheckState(PREDICTION) && !retired_prediction_) {
+    // Keep Enter and Escape working on the same visible preedit. Remove
+    // every other row, including aliases, shortcut targets and debug output.
+    Segment* segment = segments_.mutable_conversion_segment(0);
+    const int id = candidate_list_.focused_id();
+    const bool from_suggestion =
+        id >= 0 && static_cast<size_t>(id) < suggestion_prefix_size_;
+    const converter::Candidate selected = segment->candidate(id);
+    segment->clear_candidates();
+    segment->clear_meta_candidates();
+    segment->removed_candidates_for_debug_.clear();
+    *segment->add_candidate() = selected;
+    suggestion_prefix_size_ = from_suggestion ? 1 : 0;
+    UpdateCandidateList();
+    InitializeSelectedCandidateIndices();
+    candidate_list_visible_ = false;
+    retired_prediction_ = true;
+  }
 }
 
 void EngineConverter::Cancel() {
@@ -1870,7 +1924,7 @@ EngineConverter::ConversionCommit EngineConverter::Commit(
       CheckState(CONVERSION) &&
               request_type_ == ConversionRequest::CONVERSION &&
               conversion_preferences_.use_history &&
-              !focused_suggestion_for_learning_ &&
+              suggestion_prefix_size_ == 0 &&
               !ConversionRequest::IsIncognitoMode(*config_, *request_) &&
               candidate_ids->front() == 0
           ? segments_.SingleChoiceAt(0)
@@ -1896,7 +1950,9 @@ EngineConverter::ConversionCommit EngineConverter::Commit(
     options.conversion_choice = Choice::kAccepted;
   }
   options.enable_verified_suggestion_segment_learning =
-      focused_suggestion_for_learning_ && CanLearnSuggestionSegments();
+      candidate_ids->front() >= 0 &&
+      static_cast<size_t>(candidate_ids->front()) < suggestion_prefix_size_ &&
+      CanLearnSuggestionSegments();
   const ConversionRequest conversion_request =
       RequestBuilder(context).SetComposer(composer).SetOptions(options).Build();
   converter_->FinishConversion(conversion_request, &segments_);
@@ -1928,7 +1984,7 @@ EngineConverter::SuggestionCommit EngineConverter::CommitSuggestionInternal(
     const composer::Composer& composer, const commands::Context& context,
     size_t* consumed_key_size) {
   DCHECK(consumed_key_size);
-  DCHECK(CheckState(SUGGESTION));
+  DCHECK(CheckState(SUGGESTION) || SelectedPartialPredictionId().has_value());
   ResetResult();
   const std::string preedit = composer.GetStringForPreedit();
   size_t consumed = 0;
@@ -1940,6 +1996,17 @@ EngineConverter::SuggestionCommit EngineConverter::CommitSuggestionInternal(
       segment.candidate(id).effective_converted_segment_count() != 1) {
     return SuggestionCommit::kRejected;
   }
+
+  const auto& selected = segment.candidate(id);
+  if ((selected.attributes & converter::Attribute::PARTIALLY_KEY_CONSUMED) &&
+      (selected.consumed_key_size == 0 ||
+       selected.consumed_key_size > composer.GetLength())) {
+    return SuggestionCommit::kRejected;
+  }
+  // An expanded manual row need not have come from the suggestion list.
+  const bool from_suggestion =
+      CheckState(SUGGESTION) ||
+      (id >= 0 && static_cast<size_t>(id) < suggestion_prefix_size_);
 
   if (!UpdateResult(0, end, &consumed)) {
     // UpdateResult executes command candidates without producing text. Do
@@ -1963,7 +2030,8 @@ EngineConverter::SuggestionCommit EngineConverter::CommitSuggestionInternal(
       ResetResult();
       return SuggestionCommit::kRejected;
     }
-    CommitSegmentsSize(EngineConverterInterface::SUGGESTION, context);
+    state_ = SUGGESTION;
+    CommitSegmentsSize(state_, context);
     InitializeSelectedCandidateIndices();
     // One or more segments must exist because new segment is inserted
     // just after the committed segment.
@@ -1977,14 +2045,14 @@ EngineConverter::SuggestionCommit EngineConverter::CommitSuggestionInternal(
       ResetResult();
       return SuggestionCommit::kRejected;
     }
-    CommitSegmentsSize(EngineConverterInterface::SUGGESTION, context);
+    CommitSegmentsSize(state_, context);
     DCHECK(config_);
     // Only a complete desktop suggestion commit may request a separate
     // learning view. The ordinary commit, output, and undo ownership stay
     // unchanged; mobile/mixed and zero-query commits retain their old path.
     ConversionRequest::Options options;
     options.enable_verified_suggestion_segment_learning =
-        CanLearnSuggestionSegments();
+        from_suggestion && CanLearnSuggestionSegments();
     const ConversionRequest conversion_request = RequestBuilder(context)
                                                      .SetComposer(composer)
                                                      .SetOptions(options)
@@ -2010,11 +2078,30 @@ EngineConverter::SuggestionCommit EngineConverter::CommitSuggestionByIndex(
   return CommitSuggestionInternal(composer, context, consumed_key_size);
 }
 
+std::optional<int> EngineConverter::SelectedPartialPredictionId() const {
+  if (!CheckState(PREDICTION) || segments_.conversion_segments_size() != 1 ||
+      candidate_list_.size() == 0) {
+    return std::nullopt;
+  }
+  const int id = GetCandidateIndexForConverter(0);
+  const Segment& segment = segments_.conversion_segment(0);
+  if (!segment.is_valid_index(id) ||
+      !(segment.candidate(id).attributes &
+        converter::Attribute::PARTIALLY_KEY_CONSUMED)) {
+    return std::nullopt;
+  }
+  return id;
+}
+
 EngineConverter::SuggestionCommit EngineConverter::CommitSuggestionById(
     const int id, const composer::Composer& composer,
     const commands::Context& context, size_t* consumed_key_size) {
-  DCHECK(CheckState(SUGGESTION));
   *consumed_key_size = 0;
+  if (!CheckState(SUGGESTION)) {
+    // Never resolve an old ID against an expanded or retired prediction.
+    if (SelectedPartialPredictionId() != id) return SuggestionCommit::kUnknownId;
+    return CommitSuggestionInternal(composer, context, consumed_key_size);
+  }
   // CandidateMoveToId would overwrite candidates used by EXPAND_SUGGESTION.
   if (!candidate_list_.MoveToId(id)) {
     return SuggestionCommit::kUnknownId;
@@ -2552,7 +2639,7 @@ bool EngineConverter::FocusSuggestionCandidateWithoutPrediction(const int id) {
 
   // Keep the exact displayed suggestion segments/candidate IDs.  Transition
   // only the state needed for focused candidate navigation.
-  focused_suggestion_for_learning_ = true;
+  suggestion_prefix_size_ = segments_.conversion_segment(0).candidates_size();
   state_ = PREDICTION;
   request_type_ = ConversionRequest::PREDICTION;
   segment_index_ = 0;
@@ -2564,9 +2651,7 @@ bool EngineConverter::FocusSuggestionCandidateWithoutPrediction(const int id) {
   candidate_list_visible_ = true;
 
   // Keep the displayed suggestion snapshot for normal end-of-list
-  // expansion. MaybeExpandPrediction refuses stale composer keys; an actual
-  // Predict() resets focused_suggestion_for_learning_ because the list
-  // changes and the original suggestion provenance no longer applies.
+  // expansion. Keep the original rows and their learning provenance.
 
   UpdateSelectedCandidateIndex();
   replacement_.reset();
@@ -3368,6 +3453,8 @@ void EngineConverter::FillOutput(const composer::Composer& composer,
     // Conversion on Prediction or Conversion
     FillConversion(output->mutable_preedit());
   }
+  if (retired_prediction_) return;
+
   // Candidate list
   if (CheckState(SUGGESTION | PREDICTION | CONVERSION) &&
       candidate_list_visible_) {
@@ -3417,7 +3504,8 @@ void EngineConverter::ResetState(bool keep_live_edits) {
   if (!keep_live_edits || !live_conversion_) {
     live_edits_.clear();
   }
-  focused_suggestion_for_learning_ = false;
+  suggestion_prefix_size_ = 0;
+  retired_prediction_ = false;
   state_ = COMPOSITION;
   segment_index_ = 0;
   previous_suggestions_.clear();

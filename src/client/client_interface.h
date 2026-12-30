@@ -241,6 +241,13 @@ class ClientInterface {
     return commands::Output::CONFIG_UPDATE_FAILED;
   }
 
+  // Confirmation-only actions require explicit support in the client.
+  virtual commands::Output::ConfigUpdateResult CompareAndSetConfig(
+      const config::Config&, const config::Config&, config::Config*,
+      bool /*migrate_history*/, bool /*recover_config*/ = false) {
+    return commands::Output::CONFIG_UPDATE_FAILED;
+  }
+
   // Clear history data
   enum class ClearResult {
     kCleared,

@@ -44,6 +44,12 @@ namespace config {
 
 inline constexpr int kConfigVersion = 1;
 
+inline bool CanSuggestHistory(const Config& config) {
+  return config.use_history_suggest() && config.auto_history_suggest() &&
+         config.history_learning_level() != Config::NO_HISTORY &&
+         !config.incognito_mode() && !config.presentation_mode();
+}
+
 // This is pure static class.  All public static methods are thread-safe.
 class ConfigHandler {
  public:
@@ -67,7 +73,7 @@ class ConfigHandler {
   // updated asynchronously.
   static std::shared_ptr<const config::Config> GetSharedConfig();
 
-  // Applies config in memory even if persistence fails (legacy behavior).
+  // A failed legacy write may apply in memory, but cannot widen history use.
   // Returns true if persisted or already persisted; false on write failure.
   // Use CompareAndSetConfig when publication requires successful persistence.
   static bool SetConfig(Config config);
@@ -77,8 +83,9 @@ class ConfigHandler {
   // Compares and commits under the same writer lock. On success, committed
   // receives the exact authoritative snapshot, including server metadata.
   // On conflict or failure, committed is not modified.
-  static UpdateResult CompareAndSetConfig(const Config& expected, Config config,
-                                          Config* committed);
+  static UpdateResult CompareAndSetConfig(
+      const Config& expected, Config config, Config* committed,
+      bool migrate_history = false, bool recover_config = false);
 
   // Whether a saved config differs from the displayed request, excluding
   // generated metadata and absent vs explicit zero verbose level. This is

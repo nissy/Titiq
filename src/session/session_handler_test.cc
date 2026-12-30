@@ -1737,9 +1737,21 @@ TEST_F(SessionHandlerTest, AddUserHistoryRespectsPrivacySettings) {
   update_config(config);
   EXPECT_EQ(add_history(), commands::Output::SESSION_FAILURE);
 
-  // Re-enabling all three settings restores the normal behavior.
+  // A generic write cannot resume history recording. Confirming migration
+  // permits new entries even when automatic display is off.
   config.set_use_history_suggest(true);
   update_config(config);
+  EXPECT_EQ(add_history(), commands::Output::SESSION_FAILURE);
+  commands::Command migration;
+  auto* input = migration.mutable_input();
+  input->set_type(commands::Input::MIGRATE_HISTORY_CONFIG);
+  *input->mutable_expected_config() = config::ConfigHandler::GetCopiedConfig();
+  *input->mutable_config() = input->expected_config();
+  input->mutable_config()->set_use_history_suggest(true);
+  input->mutable_config()->set_auto_history_suggest(false);
+  ASSERT_TRUE(handler.EvalCommand(&migration));
+  ASSERT_EQ(migration.output().config_update_result(),
+            commands::Output::CONFIG_UPDATE_SUCCESS);
   EXPECT_EQ(add_history(), commands::Output::SESSION_SUCCESS);
 }
 

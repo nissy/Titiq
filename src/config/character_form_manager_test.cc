@@ -755,6 +755,39 @@ TEST_F(CharacterFormManagerTest, InvalidStringTest) {
   EXPECT_EQ(output, "るる");
 }
 
+TEST_F(CharacterFormManagerTest, RecoveryIsolatesWidthsAndNumberStyles) {
+  auto* manager = CharacterFormManager::GetCharacterFormManager();
+  manager->ClearHistory();
+  Config config;
+  auto* rule = config.add_character_form_rules();
+  rule->set_group("[]");
+  rule->set_preedit_character_form(Config::LAST_FORM);
+  rule->set_conversion_character_form(Config::LAST_FORM);
+  manager->ReloadConfig(config);
+  manager->SetCharacterForm("[", Config::HALF_WIDTH);
+  manager->SetLastNumberStyle(
+      {Config::HALF_WIDTH, NumberUtil::NumberString::DEFAULT_STYLE});
+  EXPECT_EQ(manager->GetPreeditCharacterForm("]"), Config::HALF_WIDTH);
+  EXPECT_EQ(manager->GetConversionCharacterForm("]"), Config::HALF_WIDTH);
+  EXPECT_TRUE(manager->GetLastNumberStyle().has_value());
+
+  config.set_config_recovery_required(true);
+  manager->ReloadConfig(config);
+  EXPECT_EQ(manager->GetPreeditCharacterForm("]"), Config::FULL_WIDTH);
+  EXPECT_EQ(manager->GetConversionCharacterForm("]"), Config::FULL_WIDTH);
+  EXPECT_FALSE(manager->GetLastNumberStyle().has_value());
+  manager->GuessAndSetCharacterForm("［");
+  manager->SetLastNumberStyle(
+      {Config::FULL_WIDTH, NumberUtil::NumberString::DEFAULT_STYLE});
+
+  config.clear_config_recovery_required();
+  manager->ReloadConfig(config);
+  EXPECT_EQ(manager->GetConversionCharacterForm("]"), Config::HALF_WIDTH);
+  const auto restored = manager->GetLastNumberStyle();
+  EXPECT_TRUE(restored && restored->form == Config::HALF_WIDTH);
+  manager->ClearHistory();
+}
+
 TEST_F(CharacterFormManagerTest, NumberStyle) {
   CharacterFormManager* manager =
       CharacterFormManager::GetCharacterFormManager();

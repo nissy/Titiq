@@ -60,7 +60,32 @@ private final class FailingClient: MKSettingsClient {
     override func performAction(_ action: String) -> MKActionResult { result }
 }
 
+private final class LostHistoryReplyClient: MKSettingsClient {
+    private(set) var requests = 0
+    override var lastSaveNeedsReload: Bool { requests > 0 }
+    override func load() -> [String: Any]? {
+        ["history_learning_level": 0, "use_history_suggest": requests > 0, "auto_history_suggest": false]
+    }
+    override func unifyHistory() -> String? {
+        requests += 1
+        return "結果不明"
+    }
+}
+
 final class SettingsFileTest: XCTestCase {
+    func testUnknownHistoryResultIsNotRetried() {
+        let client = LostHistoryReplyClient()
+        let store = SettingsStore(client: client)
+        store.unifyHistory()
+        XCTAssertFalse(store.loaded)
+        XCTAssertEqual(store.error, "結果不明")
+        store.unifyHistory()
+        store.reload()
+        XCTAssertFalse(store.historyPending)
+        XCTAssertFalse(store.canUnifyHistory)
+        XCTAssertEqual(client.requests, 1)
+    }
+
     func testMacSettings() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
@@ -73,7 +98,7 @@ final class SettingsFileTest: XCTestCase {
         try dictionary(audit, in: dir)
         try input(audit)
         try appearance(audit)
-        try audit.switches(["use_history_suggest", "use_dictionary_suggest", "use_realtime_conversion",
+        try audit.switches(["auto_history_suggest", "use_dictionary_suggest", "use_realtime_conversion",
                             "incognito_mode", "presentation_mode"])
         try audit.values("suggestions_size", [1, 9])
         #if TITIQ_DEBUG_SETTINGS

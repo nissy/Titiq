@@ -2518,6 +2518,110 @@ TEST_F(SessionTest,
   }
 }
 
+TEST_F(SessionTest, TabCommitsOnlyTheDisplayedSuggestionPrefix) {
+  for (bool live : {false, true}) {
+    for (int action = 0; action < 4; ++action) {
+      const bool expand = action == 1;
+      SCOPED_TRACE(absl::StrCat("live=", live, ", action=", action));
+      MockEngine engine;
+      const auto converter = CreateEngineConverterMock(&engine);
+      Session session(engine);
+      commands::Request request;
+      request.set_auto_partial_suggestion(true);
+      request.set_zero_query_suggestion(false);
+      InitSessionToPrecomposition(&session, request);
+      auto config = session.context().GetConfig();
+      config.set_use_live_conversion(live);
+      config.set_live_conversion_min_key_length(2);
+      config.set_use_zenz_live_correction(false);
+      config.set_session_keymap(config::Config::MACOS);
+      session.SetConfig(config);
+      session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(config));
+
+      Segments conversion;
+      Segment* full = conversion.add_segment();
+      full->set_key("あい");
+      AddCandidate("あい", "愛", full);
+      Segments suggestions;
+      Segment* shown = suggestions.add_segment();
+      shown->set_key("あい");
+      auto* prefix = AddCandidate("あ", "亜", shown);
+      prefix->attributes |= converter::Attribute::PARTIALLY_KEY_CONSUMED;
+      prefix->consumed_key_size = 1;
+      if (live) {
+        EXPECT_CALL(*converter, StartConversion(_, _))
+            .WillOnce(DoAll(SetArgPointee<1>(conversion), Return(true)));
+      }
+      EXPECT_CALL(*converter, StartPrediction(_, _))
+          .WillRepeatedly(DoAll(SetArgPointee<1>(suggestions), Return(true)));
+      EXPECT_CALL(*converter, FocusSegmentValue(_, 0, _))
+          .WillRepeatedly(Return(true));
+      ON_CALL(*converter, PrependCandidates(_, _, _))
+          .WillByDefault(SetArgPointee<2>(suggestions));
+      commands::Command command;
+      InsertCharacterString("あい", "ai", &session, &command);
+      ASSERT_EQ(command.output().candidate_window().candidate_size(), 1);
+      ASSERT_EQ(command.output().candidate_window().candidate(0).value(), "亜");
+      command.Clear();
+      ASSERT_TRUE(SendKey("Tab", &session, &command));
+      ASSERT_TRUE(command.output().candidate_window().has_focused_index());
+      ASSERT_EQ(command.output().candidate_window().focused_index(), 0);
+      if (expand) {
+        // The new row looks identical but would consume both characters.
+        Segments expanded;
+        Segment* next = expanded.add_segment();
+        next->set_key("あい");
+        AddCandidate("あい", "亜", next);
+        AddCandidate("あい", "藍", next);
+        EXPECT_CALL(*converter, StartPredictionWithPreviousSuggestion(_, _, _))
+            .WillOnce(DoAll(SetArgPointee<2>(expanded), Return(true)));
+        command.Clear();
+        ASSERT_TRUE(SendKey("Down", &session, &command));
+        ASSERT_EQ(command.output().candidate_window().candidate_size(), 2);
+        EXPECT_PREEDIT("藍", command);
+        command.Clear();
+        ASSERT_TRUE(SendKey("Up", &session, &command));
+        ASSERT_TRUE(command.output().candidate_window().has_focused_index());
+        ASSERT_EQ(command.output().candidate_window().focused_index(), 0);
+      }
+      if (action == 2) {
+        ON_CALL(*converter, CommitSegmentValue(_, 0, 0))
+            .WillByDefault(Return(true));
+        command.Clear();
+        EXPECT_FALSE(session.IMEOff(&command));
+        EXPECT_FALSE(command.output().has_result());
+        EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
+        EXPECT_EQ(session.context().composer().GetQueryForConversion(), "あい");
+        continue;
+      }
+      Mock::VerifyAndClearExpectations(converter.get());
+      ON_CALL(*converter, CommitConversionSegments(_, _))
+          .WillByDefault(Return(true));
+      ON_CALL(*converter, CommitSegmentValue(_, 0, 0))
+          .WillByDefault(Return(true));
+      EXPECT_CALL(*converter, FinishConversion(_, _))
+          .WillOnce([](const ConversionRequest&, Segments* committed) {
+            committed->Clear();
+          });
+      command.Clear();
+      if (action == 3) {
+        SessionTestPeer peer(session);
+        peer.context_()->mutable_client_context()->set_is_private_input(true);
+        ASSERT_TRUE(SendKey("u", &session, &command));
+        EXPECT_RESULT("亜", command);
+        EXPECT_FALSE(command.output().replay_key_after_commit());
+        EXPECT_TRUE(session.context().client_context().is_private_input());
+        EXPECT_EQ(session.context().composer().GetQueryForConversion(), "いう");
+        continue;
+      }
+      ASSERT_TRUE(SendKey("Enter", &session, &command));
+      EXPECT_RESULT("亜", command);
+      EXPECT_PREEDIT("い", command);
+      EXPECT_EQ(session.context().composer().GetQueryForConversion(), "い");
+    }
+  }
+}
+
 TEST_F(SessionTest, FailedLiveSuggestionCommitKeepsVisibleZenz) {
   MockEngine engine;
   std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
@@ -17524,8 +17628,8 @@ TEST_F(SessionTest, FocusedSuggestionCanExpandMatchingPrediction) {
 }
 
 // Prediction expansion must not reuse an index from the previous suggestion
-// list after it has been rebuilt. A surviving candidate is tracked by exact
-// reading/surface, and a failed or empty expansion retains the held list.
+// list after it has been rebuilt. Preserve the held prefix even if a
+// predictor drops, reorders or rewrites the old choices.
 TEST_F(SessionTest, FocusedSuggestionExpansionSurvivesReplacementEdgeCases) {
   for (int scenario = 0; scenario < 5; ++scenario) {
     MockEngine engine;
@@ -17591,9 +17695,12 @@ TEST_F(SessionTest, FocusedSuggestionExpansionSurvivesReplacementEdgeCases) {
     EXPECT_PREEDIT(scenario == 1 ? "阿" : "亜", command);
     ASSERT_TRUE(command.output().has_candidate_window());
     EXPECT_EQ(command.output().candidate_window().candidate_size(),
-              scenario == 0 ? 2 : (scenario == 1 ? 1 : 3));
+              scenario == 1 ? 4 : 3);
+    EXPECT_EQ(command.output().candidate_window().candidate(0).value(), "亜");
+    EXPECT_EQ(command.output().candidate_window().candidate(1).value(), "青空");
+    EXPECT_EQ(command.output().candidate_window().candidate(2).value(), "朝");
 
-    if (scenario == 3) {
+    if (scenario == 0 || scenario == 3) {
       // A failed expansion still leaves this as a focused suggestion, so the
       // verified-suggestion learning provenance must survive until commit.
       EXPECT_CALL(*converter, CommitConversionSegments(_, _))
@@ -29367,8 +29474,24 @@ TEST_F(SentenceEndLearningTest, DisableLiveBeforeRedrawWithoutCorrection) {
   }
 }
 
-// A settings change does not redraw the suggestions. They must still be
-// selectable, using the privacy setting in effect at commit time.
+TEST_F(SentenceEndLearningTest, FocusedSuggestionCannotEnterPasswordField) {
+  config_.set_use_live_conversion(false);
+  Session session(*engine_);
+  Start(session, "arigatou");
+  ASSERT_TRUE(SendKey("Tab", &session, &command_));
+  ASSERT_TRUE(session.context().converter().CheckState(
+      engine::EngineConverterInterface::PREDICTION));
+  ASSERT_TRUE(SetSendKeyCommand("Enter", &command_));
+  command_.mutable_input()->mutable_context()->set_input_field_type(
+      commands::Context::PASSWORD);
+  ASSERT_TRUE(session.SendKey(&command_));
+  EXPECT_FALSE(command_.output().has_result());
+  EXPECT_FALSE(command_.output().has_preedit());
+  EXPECT_FALSE(command_.output().has_candidate_window());
+}
+
+// Remapping keys preserves the list. Changing privacy invalidates its
+// clicks immediately, even before the next redraw.
 TEST_F(SentenceEndLearningTest, LiveSuggestionUsesCurrentPrivacySetting) {
   enum class Pick { kSubmit, kSelect, kTab, kFirst };
   enum class Change { kOff, kEnable, kDisable, kRequestOnly };
@@ -29398,6 +29521,7 @@ TEST_F(SentenceEndLearningTest, LiveSuggestionUsesCurrentPrivacySetting) {
       ASSERT_EQ(window.category(), commands::SUGGESTION);
       ASSERT_GT(window.candidate_size(), 0);
       const auto row = window.candidate(0);
+      const std::string shown = GetComposition(command_);
 
       const bool in_config = change == Change::kEnable;
       const bool in_request = change == Change::kRequestOnly;
@@ -29431,9 +29555,22 @@ TEST_F(SentenceEndLearningTest, LiveSuggestionUsesCurrentPrivacySetting) {
         click->set_id(row.id());
         click->set_text(row.value());
         ASSERT_TRUE(session.SendCommand(&command_));
+        if (change != Change::kOff) {
+          EXPECT_FALSE(command_.output().has_result());
+          EXPECT_EQ(GetComposition(command_), shown);
+          EXPECT_TRUE(history.IsEmpty());
+          continue;
+        }
       } else {
         ASSERT_TRUE(SendKey(pick == Pick::kTab ? "Tab" : "Shift Enter",
                             &session, &command_));
+      }
+      if (pick == Pick::kFirst && change != Change::kOff) {
+        // CommitFirstSuggestion has no visible row after invalidation.
+        EXPECT_FALSE(command_.output().has_result());
+        EXPECT_EQ(GetComposition(command_), shown);
+        EXPECT_TRUE(history.IsEmpty());
+        continue;
       }
       if (pick == Pick::kSelect || pick == Pick::kTab) {
         ASSERT_EQ(GetComposition(command_), row.value());
@@ -29442,7 +29579,7 @@ TEST_F(SentenceEndLearningTest, LiveSuggestionUsesCurrentPrivacySetting) {
       EXPECT_EQ(command_.output().result().value(), row.value());
       EXPECT_EQ(session.context().GetConfig().incognito_mode(), in_config);
       EXPECT_EQ(session.context().GetRequest().is_incognito_mode(), in_request);
-      EXPECT_EQ(history.IsEmpty(), in_config || in_request);
+      EXPECT_EQ(history.IsEmpty(), change != Change::kOff);
     }
   }
 }

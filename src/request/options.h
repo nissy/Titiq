@@ -103,6 +103,10 @@ struct ConversionOptions {
   // Please refer to session/internal/keymap.h
   bool enable_user_history_for_conversion = true;
 
+  // Mixed and partial automatic suggestions can also use PREDICTION.
+  // Only an explicit prediction operation may bypass the display setting.
+  bool explicit_prediction = false;
+
   // The candidate was explicitly accepted from the full desktop suggestion
   // list. Only the legacy user-segment-history rewriter may use a separately
   // verified learning view. No other Finish hooks or result paths change.
