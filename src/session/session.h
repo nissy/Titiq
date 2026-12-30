@@ -462,6 +462,7 @@ class Session {
     float confidence_margin = 0.0f;
     std::string context_class;
     bool has_prompt_context = false;
+    bool empty_left_context = false;
     std::string mozc_value;
     std::string symbol_style_source;
     std::string prompt;
@@ -984,7 +985,8 @@ class Session {
   ZenzRefusal RefuseZenz(absl::string_view key);
   // The prompt of a check, with the text before the cursor it may use.
   std::string ZenzPrompt(absl::string_view corrected_key,
-                         ZenzAssembledContext* before) const;
+                         ZenzAssembledContext* before,
+                         bool* empty_left_context = nullptr) const;
   void BeginZenzCheck(PendingZenzLiveCorrection pending,
                       absl::string_view corrected_key,
                       engine::ConversionForCheck* space_conversion);

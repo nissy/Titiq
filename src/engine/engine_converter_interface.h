@@ -111,6 +111,8 @@ struct CheckedSegmentPlan {
   bool join_last_edits = false;
   // Both original words must be reproduced with their typed readings.
   bool replace_both = false;
+  // Replace one kana spelling from the original dictionary path only.
+  bool single_kana = false;
   bool MatchesJoinedPath(size_t index, absl::string_view key,
                          absl::string_view value) const {
     if (!join_last_edits || !require_exact_replay || restore_focus_source ||

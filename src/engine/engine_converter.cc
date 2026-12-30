@@ -629,7 +629,8 @@ EngineConverter::RankingResult EngineConverter::FinishConversionRanking(
     const SurfacePrefixConstraint* applied) const {
   if (applied && preferences.checked_plan &&
       (preferences.checked_plan->join_last_edits ||
-       preferences.checked_plan->replace_both) &&
+       preferences.checked_plan->replace_both ||
+       preferences.checked_plan->single_kana) &&
       !preferences.checked_plan->require_exact_replay)
     return RankingResult::kFailed;
   ContextualCandidateReranker contextual_candidate_reranker;
@@ -671,6 +672,9 @@ EngineConverter::RankingResult EngineConverter::FinishConversionRanking(
     RestoreLiveEdits(conversion_request, segments);
     pinned = lookup_pin();
   }
+  if (pinned && applied && preferences.checked_plan &&
+      preferences.checked_plan->single_kana)
+    return RankingResult::kFailed;
   if (pinned) {
     const Segment& segment = segments->conversion_segment(0);
     if (segment.candidates_size() > 0 &&
@@ -887,6 +891,35 @@ std::optional<size_t> FindOriginalCandidate(
   return segment.candidates_size();
 }
 
+bool PlainWord(const converter::Candidate& word, absl::string_view key) {
+  return CanReplay(word, key) && word.proper_noun_spans.empty() &&
+         word.user_dictionary_spans.empty() &&
+         word.reading_correction ==
+             converter::Candidate::ReadingCorrection::kNone &&
+         !(word.attributes & (converter::Attribute::SPELLING_CORRECTION |
+                              converter::Attribute::TYPING_CORRECTION |
+                              converter::Attribute::POST_CORRECTION |
+                              converter::Attribute::COMMAND_CANDIDATE));
+}
+
+bool SingleKana(const converter::Candidate& word, absl::string_view key) {
+  return PlainWord(word, key) && Util::CharsLen(key) >= 4 &&
+         Util::IsScriptType(key, Util::HIRAGANA) &&
+         (word.value == key || word.value == japanese::HiraganaToKatakana(key));
+}
+
+bool ChangesFirstKana(const converter::Candidate& word, absl::string_view key) {
+  return PlainWord(word, key) && word.key.starts_with(word.content_key) &&
+         word.value.starts_with(word.content_value) &&
+         Util::CharsLen(word.content_key) >= 2 &&
+         Util::CharsLen(word.content_key) ==
+             Util::CharsLen(word.content_value) &&
+         !word.functional_key().empty() &&
+         word.functional_key() == word.functional_value() &&
+         Util::GetFirstScriptType(word.value) == Util::KANJI &&
+         Util::Utf8SubString(word.value, 1) == Util::Utf8SubString(key, 1);
+}
+
 bool RerankConfigured(const Config& config) {
   return config.use_rinna_reranking() && config.use_zenz_live_correction();
 }
@@ -899,7 +932,17 @@ bool EngineConverter::PreserveCheckedSegments(const CheckedSegmentPlan& plan,
                                               absl::string_view target,
                                               Segments* result) const {
   const size_t n = result->conversion_segments_size();
-  if (plan.replace_both) {
+  if (plan.single_kana) {
+    if (n != 1 || plan.original.size() != 1 || plan.changed.size() != 1 ||
+        plan.changed.front().first != 0 || !plan.require_exact_replay ||
+        plan.join_last_edits || plan.restore_focus_source ||
+        plan.replace_both || !RerankConfigured(*config_))
+      return false;
+    const Segment& part = result->conversion_segment(0);
+    if (!part.candidates_size() || !SingleKana(plan.original[0], part.key()) ||
+        !ChangesFirstKana(part.candidate(0), part.key()))
+      return false;
+  } else if (plan.replace_both) {
     if (n != 2 || plan.original.size() != n || plan.changed.size() != n ||
         !plan.require_exact_replay || !RerankConfigured(*config_) ||
         plan.join_last_edits || plan.restore_focus_source ||
@@ -1201,11 +1244,21 @@ std::optional<ConversionForCheck> EngineConverter::ExtractForCheck(
     chars += length;
   }
   // Capture only an eligible source. A replay itself will not be rescored.
-  // A short conversion can retain its original spelling without replaying
-  // any edit. Ordinary focus and edited plans still require three segments.
+  // Single-word review keeps only the first two distinct spellings.
+  // Ordinary focus still requires at least three segments.
   const bool rerank = RerankConfigured(conversion_request.config());
+  const bool single = !preferences.checked_plan && rerank &&
+                      segments.conversion_segments_size() == 1;
+  if (single) {
+    const auto& part = segments.conversion_segment(0);
+    if (conversion_request.incognito_mode() || !result.user_ranges.empty() ||
+        !result.proper_nouns.empty() || HasLiveEdits() ||
+        !SingleKana(part.candidate(0), part.key()) ||
+        PinnedCandidateStore::Instance().Lookup(part.key()))
+      return result;
+  }
   if (!preferences.checked_plan &&
-      (!result.focus_groups.empty() ||
+      (single || !result.focus_groups.empty() ||
        (rerank && segments.conversion_segments_size() == 2)) &&
       result.user_ranges.empty() &&
       (extended || rerank || result.proper_nouns.empty()) && !HasLiveEdits()) {
@@ -1227,12 +1280,14 @@ std::optional<ConversionForCheck> EngineConverter::ExtractForCheck(
         // A protected or mismatched spelling still occupies its own rank.
         CandidateList visible;
         visible.AddCandidate(0, top.value);
-        for (size_t j = 1; j < part.candidates_size() && group.size() < 10;
+        const size_t limit = single ? 2 : 10;
+        for (size_t j = 1; j < part.candidates_size() && group.size() < limit;
              ++j) {
           const auto& candidate = part.candidate(j);
           visible.AddCandidate(j, candidate.value);
           if (visible.size() == group.size()) continue;
-          if (CanReplay(candidate, part.key()) &&
+          if ((!single || ChangesFirstKana(candidate, part.key())) &&
+              CanReplay(candidate, part.key()) &&
               (!rerank || !candidate.ReadsAsAnother()) &&
               candidate.user_dictionary_spans.empty() &&
               candidate.proper_noun_spans.empty()) {

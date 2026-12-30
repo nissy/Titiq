@@ -22383,6 +22383,146 @@ TEST_F(SessionTest, CompoundReviewRequiresDictionaryReplayBeforeScoring) {
   }
 }
 
+TEST_F(SessionTest, SingleKanaReviewRequiresEvidenceAndReplayBudget) {
+  enum Mode {
+    kAccept,
+    kWeak,
+    kProtected,
+    kReading,
+    kBoundary,
+    kBefore,
+    kAfter,
+    kChanged,
+    kSettle,
+    kTruncated,
+    kKeep,
+    kHidden
+  };
+  class Client final : public ZenzClient {
+   public:
+    explicit Client(Mode mode) : mode_(mode) {}
+    bool IsAvailable() const override { return true; }
+    ZenzLiveResponse Convert(const ZenzLiveRequest& request) override {
+      ZenzLiveResponse response;
+      response.generation = request.generation;
+      response.key = request.key;
+      response.ok = request.verify;
+      response.debug =
+          mode_ == kTruncated
+              ? "verify context_steps_dropped=1 conditions_dropped=0 rinna=1"
+              : "verify context_steps_dropped=0 conditions_dropped=0 rinna=1";
+      if (request.rerank) {
+        EXPECT_EQ(request.verify_target,
+                  std::string("Fかくなら") + '\0' + "書くなら");
+        EXPECT_EQ(request.timeout_msec, 10);
+        response.value.assign(1, mode_ == kKeep ? 0 : 1);
+      } else {
+        response.tokens = {VerifyToken("か", -.5,
+                                       {{"か", -.5},
+                                        {"書", mode_ == kWeak ? -2.0f : -.8f},
+                                        {"描", -.9f}}),
+                           VerifyToken("くなら", 0, {}),
+                           VerifyToken("", 0, {})};
+      }
+      return response;
+    }
+
+   private:
+    const Mode mode_;
+  };
+  for (bool live : {false, true}) {
+    for (Mode mode : {kAccept, kWeak, kProtected, kReading, kBoundary, kBefore,
+                      kAfter, kChanged, kSettle, kTruncated, kKeep, kHidden}) {
+      SCOPED_TRACE(mode);
+      SCOPED_TRACE(live);
+      ScopedClockMock clock(absl::UnixEpoch());
+      MockEngine engine;
+      auto converter = CreateEngineConverterMock(&engine);
+      Session session(engine);
+      SessionTestPeer peer(session);
+      InitSessionToPrecomposition(&session);
+      auto config = session.context().GetConfig();
+      config.set_use_live_conversion(false);
+      config.set_use_zenz_live_correction(true);
+      config.set_use_rinna_reranking(true);
+      session.SetConfig(config);
+      commands::Command command;
+      InsertCharacterString("かくなら", "kakunara", &session, &command);
+      if (mode == kHidden) {
+        auto* client = peer.context_()->mutable_client_context();
+        client->set_preceding_text("前文");
+        client->set_zenz_preceding_text("");
+      }
+      Segments source;
+      auto* part = source.add_segment();
+      part->set_key("かくなら");
+      for (const char* stem : {"かく", "書く", "描く"}) {
+        auto* c = part->add_candidate();
+        c->key = "かくなら";
+        c->content_key = "かく";
+        c->content_value = stem;
+        c->value = c->content_value + "なら";
+      }
+      if (mode == kProtected)
+        part->mutable_candidate(1)->attributes |=
+            converter::Attribute::USER_DICTIONARY;
+      EXPECT_CALL(*converter, StartConversion(_, _))
+          .WillRepeatedly(DoAll(SetArgPointee<1>(source), Return(true)));
+      bool replayed = false;
+      EXPECT_CALL(*converter, StartConversionWithSurfacePrefix(_, _, _, _))
+          .WillRepeatedly([&](const ConversionRequest&,
+                              const SurfacePrefixConstraint& constraint,
+                              Segments* out, SurfacePrefixOutcome* outcome) {
+            EXPECT_EQ(constraint.prefix, "書くなら");
+            replayed = true;
+            *out = source;
+            auto* segment = out->mutable_conversion_segment(0);
+            segment->move_candidate(1, 0);
+            auto* c = segment->mutable_candidate(0);
+            if (mode == kReading) c->key = "べつ";
+            if (mode == kBoundary) c->content_key = c->key;
+            if (mode == kAfter) clock->Advance(absl::Milliseconds(1));
+            *outcome = SurfacePrefixOutcome::kApplied;
+            return true;
+          });
+      peer.zenz_live_corrector_() =
+          std::make_unique<ZenzLiveCorrector>(std::make_unique<Client>(mode));
+      command.Clear();
+      if (live) {
+        ASSERT_NO_FATAL_FAILURE(StartLiveReview(
+            session, peer, source, "かくなら", "かくなら", command));
+      } else {
+        ASSERT_TRUE(session.Convert(&command));
+      }
+      const bool sent = mode == kAccept || mode == kChanged ||
+                        mode == kSettle || mode == kKeep;
+      for (int i = 0; i < (sent ? 2 : 1); ++i) {
+        ASSERT_TRUE(peer.zenz_checking());
+        ASSERT_TRUE(peer.zenz_live_corrector_()->WaitForResult(
+            peer.zenz_check().generation, absl::Now() + absl::Seconds(1)));
+        if (!i)
+          clock->Advance(absl::Milliseconds((live ? 100 : 80) -
+                                            (mode == kBefore ? 17 : 18)));
+        if (i && mode == kChanged) {
+          DictionarySnapshot::Change update;
+        }
+        command.Clear();
+        if (i && mode == kSettle) {
+          peer.SettleZenzCheck(&command);
+          break;
+        }
+        ASSERT_TRUE(peer.AdvancePendingZenzLiveCorrection(&command));
+      }
+      EXPECT_EQ(replayed, sent || mode == kAfter || mode == kReading ||
+                              mode == kBoundary);
+      EXPECT_FALSE(peer.zenz_checking());
+      // Space consumes the ready answer. A live forcing key discards it.
+      const bool accept = mode == kAccept || (!live && mode == kSettle);
+      EXPECT_EQ(GetComposition(command), accept ? "書くなら" : "かくなら");
+    }
+  }
+}
+
 TEST_F(SessionTest, RerankRespectsSpaceAndLiveDeadlines) {
   class Client final : public ZenzClient {
    public:
