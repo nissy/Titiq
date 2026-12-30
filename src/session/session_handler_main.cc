@@ -54,6 +54,10 @@ SHOW_LOG_BY_VALUE       ございます
 SHOW_LOG_BY_VALUE       ございました
 */
 
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
+
 #include <cstdint>
 #include <cstdio>
 #ifdef _WIN32
@@ -81,6 +85,13 @@ SHOW_LOG_BY_VALUE       ございました
 #include "protocol/candidate_window.pb.h"
 #include "protocol/commands.pb.h"
 #include "session/session_handler_tool.h"
+
+#if defined(__APPLE__) && TARGET_OS_OSX && !defined(TITIQ_VERIFY_INSTANCE)
+#include "base/file/temp_dir.h"
+#include "zenz/zenz_unix_socket_path.h"
+
+ABSL_DECLARE_FLAG(std::string, log_dir);
+#endif
 
 ABSL_DECLARE_FLAG(bool, use_history_rewriter);
 
@@ -237,6 +248,26 @@ absl::StatusOr<std::unique_ptr<Engine>> CreateEngine(
 }  // namespace mozc
 
 int main(int argc, char** argv) {
+#if defined(__APPLE__) && TARGET_OS_OSX && !defined(TITIQ_VERIFY_INSTANCE)
+  // This test-only CLI bypasses gtest_main, including in interactive mode.
+  // InitMozc opens the log. Supply private defaults before it parses flags,
+  // and keep the directory alive until the interpreter finishes cleanup.
+  // The verification build already isolates its staged scorer and profile.
+  auto sandbox = mozc::TempDirectory::Default().CreateTempDirectory();
+  if (!sandbox.ok()) {
+    std::cerr << "ERROR: cannot create session sandbox: " << sandbox.status()
+              << std::endl;
+    return 1;
+  }
+  mozc::SystemUtil::SetUserProfileDirectory(sandbox->path());
+  absl::SetFlag(&FLAGS_log_dir, sandbox->path());
+  // Never connect to the installed scorer or launch a child that inherits
+  // the caller's pipes. Keep both endpoints independent of --profile.
+  mozc::SystemUtil::SetServerDirectoryForTesting(
+      mozc::FileUtil::JoinPath(sandbox->path(), "not_installed"));
+  mozc::zenz::SetZenzUnixSocketDirectoryForTesting(
+      mozc::FileUtil::JoinPath(sandbox->path(), "zenz"));
+#endif
   mozc::InitMozc(argv[0], &argc, &argv);
   const std::string profile = absl::GetFlag(FLAGS_profile);
   const bool retain = absl::GetFlag(FLAGS_retain_test_history);
