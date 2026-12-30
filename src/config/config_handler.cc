@@ -342,6 +342,15 @@ void ApplyTitiqProductDefaults(Config* config) {
   if (!config->has_use_rinna_reranking()) {
     config->set_use_rinna_reranking(true);
   }
+  if (!config->has_show_reading_only_panel()) {
+    config->set_show_reading_only_panel(false);
+  }
+  if (!config->has_use_history_suggest()) {
+    config->set_use_history_suggest(false);
+  }
+  if (!config->has_use_dictionary_suggest()) {
+    config->set_use_dictionary_suggest(false);
+  }
   if (!config->has_use_realtime_conversion()) {
     config->set_use_realtime_conversion(false);
   }

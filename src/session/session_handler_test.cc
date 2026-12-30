@@ -965,7 +965,6 @@ TEST_F(SessionHandlerTest, CommandCandidateKeepsSettingThatWasNotWritten) {
   absl::SetFlag(&FLAGS_create_session_min_interval, 0);
   config::Config config = ConfigHandler::GetCopiedConfig();
   config.set_preedit_method(config::Config::ROMAN);
-  config.set_use_history_suggest(true);
   config.set_show_candidate_window_on_initial_conversion(true);
   config.set_use_zenz_live_correction(false);
   config.set_incognito_mode(false);
@@ -987,12 +986,20 @@ TEST_F(SessionHandlerTest, CommandCandidateKeepsSettingThatWasNotWritten) {
   config.set_incognito_mode(false);
   config.set_presentation_mode(false);
   config.set_preedit_method(config::Config::ROMAN);
-  config.set_use_history_suggest(true);
   config.set_show_candidate_window_on_initial_conversion(true);
   // The session has not been given this one yet.
   const uint32_t suggestions = config.suggestions_size() == 3 ? 4 : 3;
   config.set_suggestions_size(suggestions);
-  ConfigHandler::SetConfig(config);
+  // A failed write cannot enable history display, even for this process.
+  ASSERT_FALSE(config.use_history_suggest());
+  config.set_use_history_suggest(true);
+  ASSERT_FALSE(ConfigHandler::SetConfig(config));
+  EXPECT_FALSE(ConfigHandler::GetCopiedConfig().use_history_suggest());
+  EXPECT_NE(ConfigHandler::GetCopiedConfig().suggestions_size(), suggestions);
+
+  // Changing just the count is safe to keep in memory.
+  config.set_use_history_suggest(false);
+  ASSERT_FALSE(ConfigHandler::SetConfig(config));
 
   for (const absl::string_view value :
        {"シークレットモードをオン", "サジェスト機能の一時停止"}) {

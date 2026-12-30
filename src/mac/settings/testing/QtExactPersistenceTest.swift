@@ -98,6 +98,12 @@ extension SettingsLifecycleTest {
         }
     }
 
+    private func assertPanelDefaults(_ store: SettingsStore) {
+        for key in ["show_reading_only_panel", "use_history_suggest", "use_dictionary_suggest"] {
+            XCTAssertEqual(store.values[key] as? Bool, false, key)
+        }
+    }
+
     func testBrokenSettingsRequireConfirmationToRestoreDefaults() throws {
         try qtCase(158, broken: true) {
             let store = SettingsStore()
@@ -113,7 +119,7 @@ extension SettingsLifecycleTest {
             MKReloadQtConfig()
             let reopened = SettingsStore()
             XCTAssertFalse(reopened.needsRecovery)
-            XCTAssertTrue(reopened.bool("use_history_suggest"))
+            assertPanelDefaults(reopened)
             XCTAssertEqual(reopened.number("history_learning_level"), 0)
         }
     }
@@ -272,6 +278,7 @@ extension SettingsLifecycleTest {
             try press("初期値に戻す", in: parent)
             try dismiss("実行", sheet: XCTUnwrap(parent.attachedSheet))
             XCTAssertEqual(SettingsStore().number("suggestions_size"), 20)
+            assertPanelDefaults(store)
             let defaults = store.client.defaults()
             let observed = try XCTUnwrap(MKQtObservedFields(readControls(store)))
             XCTAssertEqual(observed["suggestions_size"] as? Int, defaults["suggestions_size"] as? Int)

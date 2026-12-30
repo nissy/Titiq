@@ -431,7 +431,8 @@
   {
     "name": "reading_alone_off",
     "description": "With the reading alone off, typing with live conversion opens no panel for the reading by itself; it comes with suggestions or the correction line, and choosing candidates keeps it.",
-    "config": {"live_conversion": true, "reading_alone": false, "suggest": false},
+    "panel_defaults": true,
+    "config": {"live_conversion": true},
     "steps": [
       {"type": "ki"},
       {"check": {"ruby": null, "list": false}, "label": "before live conversion"},

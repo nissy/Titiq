@@ -163,7 +163,13 @@ def compile_case(scenario):
   try:
     # Before a scorer is chosen for the scenario.
     case.needs_zenz = 'zenz' in needs_of(scenario)
-    case.lines = config_lines({**DEFAULTS, **scenario.get('config', {})})
+    # Match LiveEditor's scripted suggestion fixture, including when
+    # comparing unchanged scenarios from the base revision.
+    config = {**DEFAULTS, **scenario.get('config', {})}
+    if 'suggest' not in config:
+      config.setdefault('history_suggest', True)
+      config.setdefault('dictionary_suggest', True)
+    case.lines = config_lines(config)
     case.lines.append(f'SEND_KEY{T}ON')
     if 'variants' in scenario:
       raise ValueError('variants lists at least one configuration')

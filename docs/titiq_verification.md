@@ -915,11 +915,18 @@ These fields are optional:
 - `Ctrl+Delete`, `Ctrl+Backspace` and `Ctrl+<letter>`
 - LiveEditor also accepts `Kana`, `Eisu` and `Delete`.
 
+Scripted Session and LiveEditor scenarios start with history and dictionary
+suggestions enabled so the same candidate operations can be compared across
+revisions. LiveEditor scripts also start with the reading panel enabled.
+For the product's panel and suggestion defaults, use the top-level
+`"panel_defaults": true` in LiveEditor (as in `reading_alone_off`). Manual
+LiveEditor uses those product defaults. Explicit `config` values take precedence.
+
 `config` names:
 
 - `suggest` (history, dictionary and realtime suggestions together)
-- `history_suggest`, `dictionary_suggest`, `realtime_conversion` (LiveEditor
-  only, give all three to control each kind of suggestion separately)
+- `history_suggest`, `dictionary_suggest`, `realtime_conversion` (give all
+  three to control each kind of suggestion separately)
 - `reading_alone` (LiveEditor only, open the panel for the reading alone)
 - `zenz`
 - `live_conversion`

@@ -75,6 +75,8 @@ void SetLegacyInputDefaultsForScenarioTest() {
   config.set_use_direct_commit(false);
   config.set_direct_commit_key(0);
   config.set_use_zenz_live_correction(false);
+  config.set_use_history_suggest(true);
+  config.set_use_dictionary_suggest(true);
   config.set_use_realtime_conversion(true);
   // Legacy golden scenarios should not auto-switch on new English presets.
   config.set_enable_english_input_exceptions(false);

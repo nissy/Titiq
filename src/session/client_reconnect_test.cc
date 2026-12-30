@@ -257,7 +257,10 @@ class ClientReconnectTest : public session::testing::SessionHandlerTestBase,
     config.set_use_live_conversion(live());
     config.set_use_zenz_live_correction(false);
     config.set_use_auto_conversion(false);
-    config::ConfigHandler::SetConfig(config);
+    // Suggestion clicks require a visible list. Replay must use the same
+    // settings from the first ON key through Undo and reconnection.
+    config.set_use_dictionary_suggest(true);
+    ASSERT_TRUE(config::ConfigHandler::SetConfig(config));
 
     server_ = std::make_unique<LocalServer>(EngineFactory::Create().value());
     client_ = std::make_unique<client::Client>();

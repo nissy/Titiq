@@ -61,13 +61,15 @@ struct SettingsView: View {
         alert.addButton(withTitle: "閉じる")
         if let parentWindow { alert.beginSheetModal(for: parentWindow) }
     }
+    private static let resetEffects = """
+        シークレットモードが解除され、学習機能と入力履歴の記録・参照が有効になります。
+        ルビだけの入力パネルと、入力履歴・システム辞書からのサジェスト自動表示はオフになります。
+        """
     private let confirmations: [String: (title: String, message: String?)] = [
-        "reset": ("設定を初期値に戻しますか？ 個人辞書・学習データは保持されます。", """
-            シークレットモードが解除され、学習機能と入力履歴の記録・参照・自動表示が有効になります。
-            """),
+        "reset": ("設定を初期値に戻しますか？ 個人辞書・学習データは保持されます。", SettingsView.resetEffects),
         "recover": ("読み込めない設定を初期値で上書きしますか？", """
             以前の設定は失われます。初期値を直ちに保存します。
-            シークレットモードが解除され、学習機能と入力履歴の記録・参照・自動表示が有効になります。
+            \(SettingsView.resetEffects)
             """),
         "clearHistory": ("変換学習を削除しますか？", """
             入力履歴は保持されます。

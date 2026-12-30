@@ -2227,6 +2227,7 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
   const auto needs = NeedsOf(use(@"requires"));
   NSArray *steps = use(@"steps");
   NSDictionary *config = use(@"config");
+  const bool panel_defaults = [use(@"panel_defaults") boolValue];
   NSArray *user_words = use(@"user_words");
   NSNumber *width_given = use(@"width");
   NSDictionary *known_issue = use(@"known_issue");
@@ -2290,6 +2291,18 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
   [NSApp setActivationPolicy:g_manual ? NSApplicationActivationPolicyRegular
                                       : NSApplicationActivationPolicyProhibited];
   mozc::config::ConfigHandler::GetDefaultConfig(&g_config);
+  // Keep the panel fixture explicit so the renderer and session agree.
+  if (g_manual || panel_defaults) {
+    const auto defaults = mozc::config::ConfigHandler::GetProductDefaultConfig();
+    g_config.set_show_reading_only_panel(defaults.show_reading_only_panel());
+    g_config.set_use_history_suggest(defaults.use_history_suggest());
+    g_config.set_use_dictionary_suggest(defaults.use_dictionary_suggest());
+    g_config.set_use_realtime_conversion(defaults.use_realtime_conversion());
+  } else {
+    g_config.set_show_reading_only_panel(true);
+    g_config.set_use_history_suggest(true);
+    g_config.set_use_dictionary_suggest(true);
+  }
   g_config.set_use_live_conversion(true);
   g_config.set_use_zenz_live_correction(false);
   // Session uses the product's reranking default unless the scenario
