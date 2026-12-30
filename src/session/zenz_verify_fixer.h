@@ -168,6 +168,9 @@ class ZenzVerifyFixer {
                   const std::vector<std::string>& readings = {},
                   bool has_context = false,
                   const std::vector<std::string>& initial_readings = {});
+  // Requires exact dictionary replay before the proposed spelling can
+  // be submitted for additional scoring. Never changes the kept word.
+  bool OfferEarlierCompound();
   void RecordPromptCoverage(absl::string_view debug);
   size_t LinkedSourceChoice() const { return linked_source_choice_; }
   size_t FirstLinkedChoice() const { return first_linked_choice_; }

@@ -302,6 +302,52 @@ TEST(ZenzVerifyFixerTest, KeepsMozcsSentenceWithoutAPath) {
   EXPECT_TRUE(fixer.prefix().empty());
 }
 
+TEST(ZenzVerifyFixerTest, OffersOnlyOneEarlierCompoundAfterKeptWord) {
+  for (int mode = 0; mode <= 11; ++mode) {
+    SCOPED_TRACE(mode);
+    const std::string rest = mode == 4 ? "けあう" : "け合う";
+    const std::string first = "掛" + rest;
+    const std::string middle = mode == 5 ? "2人の" : "人の";
+    const std::string text = first + middle + "思想";
+    ZenzProtectedRanges ranges;
+    if (mode == 1) ranges.emplace_back(0, 1);
+    ZenzVerifyFixer fixer(text, 1, ranges, false);
+    ZenzVerifyFixer::Groups groups{{first}, {middle}, {"思想"}};
+    if (mode == 2) groups[0].push_back("駆け合う");
+    if (mode == 3) groups[1][0] = "別の";
+    if (mode == 6) groups = {{first}, {middle + "思"}, {"想"}};
+    fixer.SupplyFocus({}, mode == 8 ? 1 : 0, groups);
+    const std::string alt = mode == 9 ? "駆け" : mode == 10 ? "三" : "駆";
+    auto tokens = Agreeing(text);
+    tokens[0] = Token("掛", -1, {{"掛", -1}, {alt, mode == 7 ? -2.f : -1.4f}});
+    if (mode == 0) tokens[0].top.push_back({"書", -1.6f});
+    tokens[tokens.size() - 3] = Token("思", -5, {{"試", -1}, {"思", -5}});
+    if (mode == 11) fixer.RecordPromptCoverage("verify incomplete");
+    fixer.OnVerified(tokens);
+    ASSERT_EQ(fixer.NextStep().kind, Kind::kConvert);
+    EXPECT_FALSE(fixer.OfferEarlierCompound());
+    fixer.OnConverted({text, false, true});
+    ASSERT_EQ(fixer.stop(), Stop::kKeptWord);
+    EXPECT_EQ(fixer.OfferEarlierCompound(), mode == 0);
+    EXPECT_FALSE(fixer.OfferEarlierCompound());
+    fixer.StartFocus(text, true);
+    EXPECT_EQ(fixer.sentence(), text);
+    if (mode) {
+      EXPECT_TRUE(fixer.StartRerank().empty());
+      continue;
+    }
+    EXPECT_EQ(fixer.StartRerank(),
+              (std::vector<std::string>{text, "駆け合う人の思想"}));
+    EXPECT_EQ(fixer.FirstStrictChoice(), 2);
+    ASSERT_NE(fixer.InitialReplayCandidate(), nullptr);
+    fixer.FinishRerank(1);
+    EXPECT_EQ(fixer.FocusSource(), 0);
+    EXPECT_EQ(fixer.FocusChanges(),
+              (std::vector<std::pair<size_t, std::string>>{{0, "駆け合う"}}));
+    EXPECT_FALSE(fixer.OfferEarlierCompound());
+  }
+}
+
 TEST(ZenzVerifyFixerTest, KeepsAKanjiWordOfMozcs) {
   ZenzVerifyFixer fixer("突厥", 1.0f);
   fixer.OnVerified(std::vector<ZenzTokenInfo>{

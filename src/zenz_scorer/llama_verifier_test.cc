@@ -474,6 +474,30 @@ TEST(LlamaVerifyBackendTest, JointRevisionKeepsOrdinaryWinnerAndRequiresBoth) {
   EXPECT_EQ(backend(request).value, std::string(1, 1));
 }
 
+TEST(LlamaVerifyBackendTest, ReplayedStemNeedsContextAndExactlyTwoChoices) {
+  if (ModelPath().empty()) GTEST_SKIP();
+  LlamaVerifierOptions options;
+  options.model_path = ModelPath();
+  options.use_gpu = false;
+  auto verifier = std::make_shared<LlamaVerifier>(options);
+  int calls = 0;
+  auto backend = CreateLlamaVerifyBackend(
+      verifier, std::chrono::seconds(60),
+      [&](auto, const auto&, const auto&) {
+        ++calls;
+        return std::vector<double>{0, 1};
+      },
+      [] { return true; });
+  PosixZenzRequest request;
+  request.verify = request.rerank = true;
+  request.prompt = "\uEE02\uEE00カキダス\uEE01";
+  request.verify_target = std::string("F書き出す") + '\0' + "描き出す";
+  EXPECT_EQ(backend(request).value, std::string(1, 0));
+  request.verify_target += std::string(1, 0) + "掻き出す";
+  EXPECT_NE(backend(request).status, zenz::kZenzWireStatusOk);
+  EXPECT_EQ(calls, 1);
+}
+
 TEST(LlamaVerifyBackendTest, RetainedWordRequiresUnchangedQuantity) {
   if (ModelPath().empty()) GTEST_SKIP();
   LlamaVerifierOptions options;

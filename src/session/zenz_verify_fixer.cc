@@ -1039,7 +1039,88 @@ bool KanjiWord(std::u32string_view text) {
   return text.size() >= 2 && absl::c_all_of(text, NonNumericKanji);
 }
 
+// One kanji with a kana ending, followed by a second such component.
+bool CompoundVerb(std::u32string_view text) {
+  const auto kana = [](char32_t c) {
+    return Util::GetScriptType(c) == Util::HIRAGANA;
+  };
+  if (text.size() < 4 || !NonNumericKanji(text[0]) || !kana(text[1]))
+    return false;
+  const auto second = std::find_if_not(text.begin() + 2, text.end(), kana);
+  return text.end() - second >= 2 && NonNumericKanji(*second) &&
+         std::all_of(second + 1, text.end(), kana);
+}
+
 }  // namespace
+
+bool ZenzVerifyFixer::OfferEarlierCompound() {
+  if (stop_ != Stop::kKeptWord || fixes_ || verifies_ != 1 || focus_started_ ||
+      !complete_prompts_ || !protected_.empty() || !kept_spellings_.empty() ||
+      focus_inputs_.size() != 1 || !rerank_choices_.empty())
+    return false;
+  const auto& input = focus_inputs_.front();
+  const auto& groups = input.review_groups;
+  const auto text = Fold(sentence_);
+  if (groups.size() < 3 || input.source || !input.ranges.empty() ||
+      input.text != sentence_ || !Spells(input.tokens, text) ||
+      !NumberCharacters(Util::Utf8ToUtf32(text)).empty())
+    return false;
+
+  // Locate the rejected edit in the original segmentation. Leave at
+  // least one full segment between it and a proposed replacement.
+  size_t kept = groups.size();
+  size_t offset = 0;
+  for (size_t i = 0; i < groups.size(); ++i) {
+    const auto& group = groups[i];
+    if (group.empty() || group[0].empty() ||
+        sentence_.compare(offset, group[0].size(), group[0]) != 0)
+      return false;
+    offset += group[0].size();
+    if (kept == groups.size() && offset > head_.size()) kept = i;
+  }
+  if (offset != sentence_.size() || kept == groups.size()) return false;
+
+  FocusSentence best;
+  size_t pos = 0, token = 0;
+  offset = 0;
+  for (size_t i = 0; i + 1 < kept; ++i) {
+    const auto& group = groups[i];
+    const auto& word = group[0];
+    const size_t start = offset;
+    offset += Fold(word).size();
+    if (!CompoundVerb(Util::Utf8ToUtf32(word)) ||
+        (i && !CounterBoundary(groups[i - 1][0], word)))
+      continue;
+    while (pos < start && token < input.tokens.size())
+      pos += input.tokens[token++].bytes.size();
+    if (pos != start || token >= input.tokens.size()) continue;
+    const auto& step = input.tokens[token];
+    if (step.bytes != Util::Utf8SubString(word, 0, 1)) continue;
+    for (const auto& alt : step.top) {
+      const float gain = alt.logprob - step.logprob;
+      if (!std::isfinite(gain) || gain < -std::log(2.0f) ||
+          (!best.text.empty() && gain <= best.priority))
+        continue;
+      if (!Util::IsValidUtf8(alt.bytes)) continue;
+      const auto chars = Util::Utf8ToUtf32(alt.bytes);
+      if (chars.size() != 1 || !NonNumericKanji(chars.front())) continue;
+      const auto candidate = alt.bytes + word.substr(step.bytes.size());
+      if (absl::c_find(group, candidate) != group.end() ||
+          ProtectedReviewEdit(groups, i, candidate))
+        continue;
+      best = {.priority = gain, .changed = {{i, candidate}}};
+      for (size_t j = 0; j < groups.size(); ++j)
+        best.text += i == j ? candidate : groups[j][0];
+    }
+  }
+  if (best.text.empty()) return false;
+  rerank_choices_.push_back({.text = sentence_});
+  rerank_choices_.push_back(std::move(best));
+  first_strict_choice_ = rerank_choices_.size();
+  rerank_source_ = 0;
+  focus_started_ = true;
+  return true;
+}
 
 // A prefix constraint can freeze an earlier word. Only replay an initial
 // path if every boundary survived and exactly one segment was corrected.

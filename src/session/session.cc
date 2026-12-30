@@ -6660,6 +6660,29 @@ bool Session::SubmitRerank(const std::string& baseline) {
     fixer.AbortFocus();
     return false;
   }
+  constexpr int64_t kMinScoreMsec = 10;
+  // This spelling was suggested by a token, not a filtered dictionary
+  // group. Require its exact dictionary replay before a second model can
+  // see it. Reuse that same checked result if it wins.
+  if (fixer.stop() == ZenzVerifyFixer::Stop::kKeptWord) {
+    const auto* candidate = fixer.InitialReplayCandidate();
+    if (!candidate || check.prepared_replay ||
+        std::min(check.ReviewDeadline(), CurrentZenzCheckDeadline()) -
+                Clock::GetAbslTime() <
+            absl::Milliseconds(kMinScoreMsec)) {
+      fixer.AbortFocus();
+      return false;
+    }
+    request.verify_target = "F";
+    PrepareInitialReplay(baseline, *candidate);
+    if (!check.prepared_replay || !check.dictionary.Current() ||
+        !check.prepared_replay->conversion.user_ranges.empty() ||
+        !check.prepared_replay->conversion.proper_nouns.empty() ||
+        check.WouldRomanizeJapanese(check.prepared_replay->conversion)) {
+      fixer.AbortFocus();
+      return false;
+    }
+  }
   const size_t header_size = request.verify_target.size();
   for (const auto& text : choices) {
     if (text.empty() || text.find('\0') != std::string::npos ||
@@ -6676,7 +6699,6 @@ bool Session::SubmitRerank(const std::string& baseline) {
   // All candidates still compete. A miss must pass normal validation
   // within the same deadline, even if the worker answered in time.
   constexpr int64_t kReplayReserveMsec = 2 * kZenzCheckPollMsec;
-  constexpr int64_t kMinScoreMsec = 10;
   const auto budget = absl::ToInt64Milliseconds(
       std::min(check.ReviewDeadline(), CurrentZenzCheckDeadline()) -
       Clock::GetAbslTime());
@@ -6692,7 +6714,7 @@ bool Session::SubmitRerank(const std::string& baseline) {
   request.timeout_msec = remaining;
   ZenzDebugOutput("[zenz] rerank submit");
   EnsureZenzLiveCorrector()->Submit(std::move(request));
-  if (backup) PrepareInitialReplay(baseline, *backup);
+  if (backup && !check.prepared_replay) PrepareInitialReplay(baseline, *backup);
   return true;
 }
 
@@ -6894,6 +6916,12 @@ void Session::CheckZenzSuggestion(PendingZenzLiveCorrection& check) {
     result.kept_word = converted && outcome == SurfacePrefixOutcome::kKeptWord;
   }
   fixer.OnConverted(result);
+  // A protected later word stays untouched. A romanization veto must
+  // never start a new comparison.
+  if (result.kept_word && outcome == SurfacePrefixOutcome::kKeptWord &&
+      CanRerankOnSpace() && check.dictionary.Current() &&
+      Clock::GetAbslTime() < check.ReviewDeadline())
+    fixer.OfferEarlierCompound();
 }
 
 bool Session::AdvanceZenzVerifyCorrection(commands::Command* command) {

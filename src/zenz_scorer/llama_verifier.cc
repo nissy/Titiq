@@ -967,7 +967,9 @@ PosixZenzResponse CompareSentences(const PosixZenzRequest& request,
   const bool mixed = joint || (mode >= '2' && mode <= '9');
   const bool confirmed = mode == 'A';
   const bool retained = mode == 'D';
-  if (!mixed && !confirmed && !retained && mode != 'B' && mode != 'C')
+  const bool replayed = mode == 'F';
+  if (!replayed && !mixed && !confirmed && !retained && mode != 'B' &&
+      mode != 'C')
     return result;
   rest.remove_prefix(1);
   size_t strict = mixed && !joint ? static_cast<size_t>(mode - '0') : 0;
@@ -995,7 +997,7 @@ PosixZenzResponse CompareSentences(const PosixZenzRequest& request,
       (choices.size() != 2 || !SameQuantity(choices[0], choices[1])))
     return result;
   if (joint && ordinary >= choices.size()) return result;
-  if ((confirmed && choices.size() != 2) || choices.size() < 2 ||
+  if (((confirmed || replayed) && choices.size() != 2) || choices.size() < 2 ||
       strict >= choices.size())
     return result;
   const auto stop = [fd = request.peer_fd] { return PeerClosed(fd); };
@@ -1029,6 +1031,9 @@ PosixZenzResponse CompareSentences(const PosixZenzRequest& request,
   double minimum = confirmed ? std::log(2.0) : kMinSupport;
   // A runner-up on the original path needs 20:1 contextual support
   // and a positive combined lead. Never bypass the independent recheck.
+  // A single, locally close stem with exact dictionary replay needs
+  // 5:1 contextual support plus the usual full-sentence comparison.
+  if (replayed) minimum = std::log(5.0);
   if (retained) minimum = std::log(20.0);
   if (combined_edit) minimum = std::log(2.0);
   if (margin >= minimum) {
