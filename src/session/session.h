@@ -514,7 +514,15 @@ class Session {
       engine::ConversionForCheck conversion;
     };
     std::optional<PreparedReplay> prepared_replay;
-    bool rerank_available = false;
+    // A forcing operation closes live scoring even if a later verification
+    // reply advertises the model while that operation settles the check.
+    // A live check may spend its one comparison on either model.
+    enum class Rerank { kUnavailable, kReady, kSubmitted, kClosed };
+    bool Comparing() const;
+    void RecordComparison() {
+      if (!space) rerank = Rerank::kSubmitted;
+    }
+    Rerank rerank = Rerank::kUnavailable;
     void SaveChoices(engine::ConversionForCheck&& conversion);
     void BeginVerification(engine::ConversionForCheck&& conversion);
     bool WouldRomanizeJapanese(const engine::ConversionForCheck& fix) const;
@@ -1053,9 +1061,12 @@ class Session {
                                absl::string_view reason);
   void CheckZenzSuggestion(PendingZenzLiveCorrection& check);
   bool SubmitFocusCandidate(const std::string& baseline);
+  bool RerankEnabled() const;
   bool RerankEnabledOnSpace() const;
-  bool UseRerankBudgetOnSpace() const;
-  bool CanRerankOnSpace() const;
+  int64_t ReviewBudgetMsec() const;
+  bool ReviewAllowed() const;
+  bool CanStartReview() const;
+  bool CanRerankSentence() const;
   void MaybePrepareRerank();
   bool SubmitNearbySpellings();
   bool SubmitLocalComparison(ZenzVerifyFixer::LocalComparison plan,

@@ -167,7 +167,8 @@ class ZenzVerifyFixer {
   void StartFocus(const std::string& baseline, bool retain_initial = false,
                   const std::vector<std::string>& readings = {},
                   bool has_context = false,
-                  const std::vector<std::string>& initial_readings = {});
+                  const std::vector<std::string>& initial_readings = {},
+                  bool prune_rejected = true);
   // Requires exact dictionary replay before the proposed spelling can
   // be submitted for additional scoring. Never changes the kept word.
   bool OfferEarlierCompound();

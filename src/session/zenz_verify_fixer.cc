@@ -1309,7 +1309,7 @@ void ZenzVerifyFixer::ConsiderTwoWords(
 void ZenzVerifyFixer::StartFocus(
     const std::string& baseline, bool retain_initial,
     const std::vector<std::string>& readings, bool has_context,
-    const std::vector<std::string>& initial_readings) {
+    const std::vector<std::string>& initial_readings, bool prune_rejected) {
   if (!done() || focus_started_ || stop_ == Stop::kFailed ||
       stop_ == Stop::kKeptWord)
     return;
@@ -1370,7 +1370,8 @@ void ZenzVerifyFixer::StartFocus(
     // The short-input path has no review cache. Preserve the first
     // comparison slot for a sentence we have not just rejected. This
     // does not discard the independent rinna comparison.
-    if (retain_initial && baseline == sentence_ && !inferior_target_.empty()) {
+    if (prune_rejected && retain_initial && baseline == sentence_ &&
+        !inferior_target_.empty()) {
       std::erase_if(focus_queue_, [&](const FocusSentence& candidate) {
         return Fold(candidate.text) == inferior_target_;
       });

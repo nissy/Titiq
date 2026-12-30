@@ -33,6 +33,29 @@ class SessionHandlerMainTest(unittest.TestCase):
     return subprocess.run(args, capture_output=True, encoding='utf-8',
                           timeout=10, **source)
 
+  @unittest.skipUnless(sys.platform == 'darwin', 'macOS session sandbox')
+  def test_profile_isolation_before_retention(self):
+    # The ordinary CLI must stop if it cannot isolate itself. The verify
+    # build already has private paths, so it reaches the retention guard.
+    # Neither path may create a session or clear any history.
+    locked = self.root / 'locked'
+    locked.mkdir(mode=0o500)
+    self.addCleanup(locked.chmod, 0o700)
+    for flags in ([], ['--test', f'--profile={self.root}']):
+      with self.subTest(flags=flags):
+        result = subprocess.run(
+            [BINARY, '--retain_test_history', *flags],
+            env=dict(os.environ, TEST_TMPDIR=str(locked)), input='SHOW',
+            capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 1)
+        if os.environ.get('SESSION_TEST_BUILD') == 'verify':
+          self.assertIn('requires a dedicated test profile', result.stderr)
+          self.assertNotIn('cannot create session sandbox', result.stderr)
+        else:
+          self.assertIn('cannot create session sandbox', result.stderr)
+          self.assertNotIn('requires a dedicated test profile', result.stderr)
+        self.assertNotIn('(0)', result.stdout.splitlines())
+
   def test_retention_requires_an_explicit_dedicated_test_profile(self):
     dedicated = self.root / 'dedicated'
     dedicated.mkdir()

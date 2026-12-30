@@ -1136,6 +1136,11 @@ mozc_cc_binary(
         "@com_google_absl//absl/status:statusor",
         "@com_google_absl//absl/strings",
     ] + mozc_select(
+        macos = [
+            "//base/file:temp_dir",
+            "//zenz:unix_socket_path",
+        ],
+    ) + mozc_select(
         default = [
             "//data_manager/android:android_data_manager",
             "//data_manager/google:google_data_manager",
@@ -1150,6 +1155,10 @@ py_test(
     srcs = ["session_handler_main_test.py"],
     args = ["$(rootpath :session_handler_main)"],
     data = [":session_handler_main"],
+    env = select({
+        "//:titiq_verify_instance": {"SESSION_TEST_BUILD": "verify"},
+        "//conditions:default": {"SESSION_TEST_BUILD": "ordinary"},
+    }),
     tags = ["noandroid"],
 )
 

@@ -601,6 +601,15 @@ For key handling, find the corresponding tests in the
 composition, the corrections the session reports, the focused and listed
 candidates, and the committed text. They take about one second in all.
 
+On macOS the ordinary test-only `session_handler_main` starts with a fresh
+profile and log directory before parsing flags, also in interactive mode.
+Explicit `--profile` and `--log_dir` should point only to disposable data.
+Neither option selects the scorer. Both the server directory and the socket
+are under the private temporary root, so the installed scorer cannot inherit
+the test runner's pipes or receive requests. Failure to create the root stops
+the command. The separate verification build below keeps its own names and
+staged scorer.
+
 Session and the typing correction measurement read the same `SHOW_OUTPUT` format,
 including older binaries used for comparisons. They restore quoted text and
 escaped UTF-8 bytes before comparing. A missing composition is empty. An

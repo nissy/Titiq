@@ -619,10 +619,13 @@ bool PosixZenzScorerServer::HandleClient(int client_fd,
   request.stable_prefix =
       version == kZenzWireVersionVerify &&
       header.max_output_chars == zenz::kZenzVerifyStablePrefix;
+  request.initial_space_batch =
+      version == kZenzWireVersionVerify &&
+      header.max_output_chars == zenz::kZenzVerifyPreload;
   request.prepare_rerank =
-      request.stable_prefix ||
+      request.stable_prefix || request.initial_space_batch ||
       (version == kZenzWireVersionVerify &&
-       header.max_output_chars == zenz::kZenzVerifyPreload);
+       header.max_output_chars == zenz::kZenzVerifyLivePreload);
   request.rerank = version == zenz::kZenzWireVersionRerank;
   request.verify = version == kZenzWireVersionVerify || request.rerank;
   request.want_token_info =

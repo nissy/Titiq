@@ -795,8 +795,7 @@ bool EngineConverter::ConvertInternal(
   }
   if (shown && !constraint && !preferences.checked_plan &&
       !conversion_request.incognito_mode() && !HasLiveEdits() &&
-      segments_.conversion_segments_size() > 1 &&
-      Util::CharsLen(conversion_request.key()) >= 41) {
+      segments_.conversion_segments_size() > 1) {
     for (const Segment& segment : segments_.conversion_segments()) {
       if (!segment.candidates_size()) return FinishStartedConversion();
       const auto& top = segment.candidate(0);
@@ -888,9 +887,8 @@ std::optional<size_t> FindOriginalCandidate(
   return segment.candidates_size();
 }
 
-bool RerankOrdinaryConversion(const Config& config) {
-  return config.use_rinna_reranking() && config.use_zenz_live_correction() &&
-         !config.use_live_conversion();
+bool RerankConfigured(const Config& config) {
+  return config.use_rinna_reranking() && config.use_zenz_live_correction();
 }
 
 }  // namespace
@@ -903,7 +901,7 @@ bool EngineConverter::PreserveCheckedSegments(const CheckedSegmentPlan& plan,
   const size_t n = result->conversion_segments_size();
   if (plan.replace_both) {
     if (n != 2 || plan.original.size() != n || plan.changed.size() != n ||
-        !plan.require_exact_replay || !RerankOrdinaryConversion(*config_) ||
+        !plan.require_exact_replay || !RerankConfigured(*config_) ||
         plan.join_last_edits || plan.restore_focus_source ||
         plan.changed[0].first != 0 || plan.changed[1].first != 1)
       return false;
@@ -915,7 +913,7 @@ bool EngineConverter::PreserveCheckedSegments(const CheckedSegmentPlan& plan,
     return false;
   }
   const bool require_typed_reading =
-      plan.require_exact_replay && RerankOrdinaryConversion(*config_);
+      plan.require_exact_replay && RerankConfigured(*config_);
   if (plan.join_last_edits) {
     if (!require_typed_reading || plan.original.size() != n + 1) return false;
     const auto eligible = [](const converter::Candidate& c,
@@ -1205,7 +1203,7 @@ std::optional<ConversionForCheck> EngineConverter::ExtractForCheck(
   // Capture only an eligible source. A replay itself will not be rescored.
   // A short conversion can retain its original spelling without replaying
   // any edit. Ordinary focus and edited plans still require three segments.
-  const bool rerank = RerankOrdinaryConversion(conversion_request.config());
+  const bool rerank = RerankConfigured(conversion_request.config());
   if (!preferences.checked_plan &&
       (!result.focus_groups.empty() ||
        (rerank && segments.conversion_segments_size() == 2)) &&
