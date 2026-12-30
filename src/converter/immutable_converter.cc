@@ -525,6 +525,47 @@ bool HasRegisteredInterval(const Lattice& lattice, size_t start, size_t end) {
   return false;
 }
 
+// A change to the numeral may also consume its unit, e.g. the
+// prefix turns a tens place into a counter and strands the final
+// syllable. Require the original quantity as a whole dictionary
+// entry, and leave competing whole words to ordinary verification.
+bool PreservesCountedNumber(const Node& number, const Node& replacement,
+                            const Node& tail, const Lattice& lattice,
+                            const dictionary::PosMatcher& pos,
+                            const dictionary::UserDictionaryInterface& user) {
+  const Node& unit = *number.next;
+  if (!PlainIntervalPart(unit) || !pos.IsCounterSuffixWord(unit.lid) ||
+      unit.lid != unit.rid || !PlainIntervalPart(tail) ||
+      unit.key != tail.key || unit.value == tail.value ||
+      unit.begin_pos != tail.begin_pos || unit.end_pos != tail.end_pos ||
+      HasRegisteredInterval(lattice, number.begin_pos, unit.end_pos))
+    return false;
+  const auto key = absl::StrCat(number.key, unit.key);
+  const auto quantity = absl::StrCat(number.value, unit.value);
+  // The unforced tail need not be the spelling of the competing
+  // compound (二重 + 章 vs 二重唱). Check the forced prefix in
+  // either numeral script, even when the digit was a separate node.
+  const auto digit = Util::Utf8SubString(number.value, 0, 1);
+  const auto counter = Util::Utf8SubString(
+      replacement.value, replacement.begin_pos == number.begin_pos ? 1 : 0);
+  const auto kanji = absl::StrCat(digit, counter);
+  const auto arabic =
+      absl::StrCat(NumberUtil::KanjiNumberToArabicNumber(digit), counter);
+  bool attested = false;
+  for (const Node* entry : lattice.begin_nodes(number.begin_pos)) {
+    if (entry->key != key || entry->end_pos != unit.end_pos) continue;
+    if (StartsWithStringView(entry->value, kanji) ||
+        StartsWithStringView(
+            japanese_util::FullWidthAsciiToHalfWidthAscii(entry->value),
+            arabic))
+      return false;
+    if (PlainIntervalPart(*entry) && pos.IsKanjiNumber(entry->lid) &&
+        pos.IsCounterSuffixWord(entry->rid) && entry->value == quantity)
+      attested = true;
+  }
+  return attested && !user.IsSuppressedEntry(key, quantity);
+}
+
 bool IsOrdinaryCalendarNode(const Node& node) {
   return node.node_type == Node::NOR_NODE && !node.constrained_prev &&
          !(node.attributes & (Node::USER_DICTIONARY | Node::KEY_EXPANDED));
@@ -3288,21 +3329,28 @@ SurfacePrefixOutcome ImmutableConverter::FixPathForSurfacePrefix(
     if (word != bos_node && word->begin_pos >= history_key_size &&
         word->end_pos == fixed_end && pos_matcher_.IsKanjiNumber(word->rid) &&
         best_cost > eos_node->cost && word->next &&
-        DescribesInterval(*word->next, pos_matcher_) &&
-        !HasRegisteredInterval(*lattice, word->begin_pos,
-                               word->next->next->end_pos)) {
-      const Node* previous = nullptr;
-      for (const auto& [part, matched] : path) {
-        if (part->end_pos == fixed_end) {
-          const Node* counter = CounterReading(*part, *lattice, pos_matcher_);
-          const Node* first =
-              part->begin_pos == word->begin_pos ? counter : previous;
-          if (first && counter &&
-              DecadeAndCounter(*word, *first, *counter, pos_matcher_))
-            return SurfacePrefixOutcome::kKeptWord;
+        (DescribesInterval(*word->next, pos_matcher_) ||
+         pos_matcher_.IsCounterSuffixWord(word->next->lid))) {
+      for (size_t i = 0; i < path.size(); ++i) {
+        const Node* part = path[i].first;
+        if (part->end_pos != fixed_end) continue;
+        const Node* counter = CounterReading(*part, *lattice, pos_matcher_);
+        const Node* first = part->begin_pos == word->begin_pos ? counter
+                            : i > 0 ? path[i - 1].first
+                                    : nullptr;
+        if (!first || !counter ||
+            !DecadeAndCounter(*word, *first, *counter, pos_matcher_))
           break;
+        if (pos_matcher_.IsCounterSuffixWord(word->next->lid)) {
+          if (i + 1 < path.size() &&
+              PreservesCountedNumber(*word, *part, *path[i + 1].first, *lattice,
+                                     pos_matcher_, user_dictionary_))
+            return SurfacePrefixOutcome::kKeptWord;
+        } else if (!HasRegisteredInterval(*lattice, word->begin_pos,
+                                          word->next->next->end_pos)) {
+          return SurfacePrefixOutcome::kKeptWord;
         }
-        previous = part;
+        break;
       }
     }
     // A prefix can cross the boundary and strand the final 日 by itself

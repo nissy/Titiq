@@ -1278,6 +1278,84 @@ TEST(ImmutableConverterTest, OnlyAutomaticReviewKeepsAnIntervalNumber) {
   }
 }
 
+TEST(ImmutableConverterTest, ReviewOfCountedNumberRequiresWholeWordEvidence) {
+  MockDataAndImmutableConverter fixture;
+  const auto& pos = fixture.GetPosMatcher();
+  enum Case {
+    kWhole,
+    kSplit,
+    kManual,
+    kUnattested,
+    kCompetingWord,
+    kArabicWord,
+    kOtherTail,
+    kUser,
+    kSpelling
+  };
+  for (const auto test : {kWhole, kSplit, kManual, kUnattested, kCompetingWord,
+                          kArabicWord, kOtherTail, kUser, kSpelling}) {
+    SCOPED_TRACE(test);
+    Lattice lattice;
+    lattice.SetKey("にじゅうこ");
+    const auto insert = [&](Node* prev, std::string key, std::string value,
+                            uint16_t id) {
+      Node* n = lattice.NewNode();
+      n->key = key;
+      n->value = value;
+      n->lid = n->rid = id;
+      lattice.Insert(prev->end_pos, n);
+      n->prev = prev;
+      return n;
+    };
+    Node* bos = lattice.bos_node();
+    const auto digit = pos.GetKanjiNumberId();
+    const auto counter = pos.GetCounterSuffixWordId();
+    Node* number = insert(bos, "にじゅう", "二十", digit);
+    Node* unit = insert(number, "こ", "個", counter);
+    bos->next = number;
+    number->next = unit;
+    unit->next = lattice.eos_node();
+    lattice.eos_node()->prev = unit;
+    if (test != kUnattested) {
+      auto* quantity = insert(bos, "にじゅうこ", "二十個", digit);
+      quantity->rid = counter;
+      if (test == kUser) quantity->attributes |= Node::USER_DICTIONARY;
+    }
+    Node* alt;
+    if (test == kArabicWord) {
+      alt = insert(insert(bos, "に", "2", pos.GetNumberId()), "じゅう", "重",
+                   counter);
+    } else if (test == kSplit) {
+      alt = insert(insert(bos, "に", "二", digit), "じゅう", "重", counter);
+    } else {
+      alt = insert(bos, "にじゅう", "二重", digit);
+      alt->rid = counter;
+    }
+    alt->wcost = 8000;
+    insert(alt, "こ", "子", pos.GetGeneralNounId())->wcost = -5000;
+    if (test == kCompetingWord)
+      insert(bos, "にじゅうこ", "二重子", pos.GetGeneralNounId())->wcost =
+          20000;
+    if (test == kArabicWord || test == kOtherTail)
+      insert(bos, "にじゅうこ", test == kArabicWord ? "2重子" : "二重湖",
+             pos.GetGeneralNounId())
+          ->wcost = 20000;
+    SurfacePrefixConstraint constraint;
+    using Purpose = SurfacePrefixConstraint::Purpose;
+    constraint.purpose =
+        test == kManual ? Purpose::kConvert : Purpose::kCheckSuggestion;
+    constraint.prefix = test == kSpelling     ? "20"
+                        : test == kArabicWord ? "2重"
+                                              : "二重";
+    constraint.reviewed_value = "二十個";
+    EXPECT_EQ(fixture.GetConverterTestPeer().FixPathForSurfacePrefix(
+                  constraint, 0, &lattice),
+              test == kWhole || test == kSplit
+                  ? SurfacePrefixOutcome::kKeptWord
+                  : SurfacePrefixOutcome::kApplied);
+  }
+}
+
 TEST(ImmutableConverterTest, ParallelCompoundRequiresIndependentEvidence) {
   MockDataAndImmutableConverter fixture;
   const auto& pos = fixture.GetPosMatcher();
