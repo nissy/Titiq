@@ -303,7 +303,7 @@ TEST(ZenzVerifyFixerTest, KeepsMozcsSentenceWithoutAPath) {
 }
 
 TEST(ZenzVerifyFixerTest, OffersOnlyOneEarlierCompoundAfterKeptWord) {
-  for (int mode = 0; mode <= 11; ++mode) {
+  for (int mode = 0; mode <= 12; ++mode) {
     SCOPED_TRACE(mode);
     const std::string rest = mode == 4 ? "けあう" : "け合う";
     const std::string first = "掛" + rest;
@@ -319,7 +319,11 @@ TEST(ZenzVerifyFixerTest, OffersOnlyOneEarlierCompoundAfterKeptWord) {
     fixer.SupplyFocus({}, mode == 8 ? 1 : 0, groups);
     const std::string alt = mode == 9 ? "駆け" : mode == 10 ? "三" : "駆";
     auto tokens = Agreeing(text);
-    tokens[0] = Token("掛", -1, {{"掛", -1}, {alt, mode == 7 ? -2.f : -1.4f}});
+    tokens[0] = Token("掛", -1,
+                      {{"掛", -1},
+                       {alt, mode == 7    ? -2.2f
+                             : mode == 12 ? -2.f
+                                          : -1.4f}});
     if (mode == 0) tokens[0].top.push_back({"書", -1.6f});
     tokens[tokens.size() - 3] = Token("思", -5, {{"試", -1}, {"思", -5}});
     if (mode == 11) fixer.RecordPromptCoverage("verify incomplete");
@@ -328,11 +332,11 @@ TEST(ZenzVerifyFixerTest, OffersOnlyOneEarlierCompoundAfterKeptWord) {
     EXPECT_FALSE(fixer.OfferEarlierCompound());
     fixer.OnConverted({text, false, true});
     ASSERT_EQ(fixer.stop(), Stop::kKeptWord);
-    EXPECT_EQ(fixer.OfferEarlierCompound(), mode == 0);
+    EXPECT_EQ(fixer.OfferEarlierCompound(), mode == 0 || mode == 12);
     EXPECT_FALSE(fixer.OfferEarlierCompound());
     fixer.StartFocus(text, true);
     EXPECT_EQ(fixer.sentence(), text);
-    if (mode) {
+    if (mode && mode != 12) {
       EXPECT_TRUE(fixer.StartRerank().empty());
       continue;
     }

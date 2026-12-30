@@ -1098,7 +1098,9 @@ bool ZenzVerifyFixer::OfferEarlierCompound() {
     if (step.bytes != Util::Utf8SubString(word, 0, 1)) continue;
     for (const auto& alt : step.top) {
       const float gain = alt.logprob - step.logprob;
-      if (!std::isfinite(gain) || gain < -std::log(2.0f) ||
+      // Local odds can shift on a cold CPU batch. Admit a stem within
+      // 3:1 only for dictionary replay, never for direct replacement.
+      if (!std::isfinite(gain) || gain < -std::log(3.0f) ||
           (!best.text.empty() && gain <= best.priority))
         continue;
       if (!Util::IsValidUtf8(alt.bytes)) continue;
