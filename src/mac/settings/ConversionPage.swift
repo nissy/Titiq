@@ -19,12 +19,10 @@ struct ConversionPage: View {
 
     @ViewBuilder private var historySuggestion: some View {
         Toggle("入力履歴からのサジェスト自動表示を有効にする",
-               isOn: store.historyAvailable ? store.toggle("auto_history_suggest") : .constant(false))
-            .accessibilityIdentifier("auto_history_suggest")
+               isOn: store.historyAvailable ? store.toggle("use_history_suggest") : .constant(false))
+            .accessibilityIdentifier("use_history_suggest")
             .disabled(!store.historyAvailable)
-        if store.historyPending {
-            Note("以前の設定で入力履歴の予測を停止中です。「辞書と学習」で確認できます。")
-        } else if !store.historyAvailable {
+        if !store.historyAvailable {
             Note("「辞書と学習」で学習機能が無効になっています。")
         } else {
             Note("オフでも、入力履歴の記録と予測への利用は「辞書と学習」の設定に従います。予測の標準キーは Tab です。")

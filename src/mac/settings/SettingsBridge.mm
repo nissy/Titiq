@@ -322,22 +322,17 @@ void MKInitialize() {
   Config defaults = mozc::config::ConfigHandler::GetProductDefaultConfig();
   if (_snapshot) {
     *defaults.mutable_user_roman_table_presets() = _snapshot->user_roman_table_presets();
-    // Resetting the editor is not consent to start using history.
-    if (!_snapshot->use_history_suggest()) defaults.set_use_history_suggest(false);
   }
   return defaults;
 }
 - (NSDictionary*)defaults { return Values([self resetConfig], [self isLoginItemEnabled]); }
-- (NSString*)commitConfig:(const Config&)next migrateHistory:(BOOL)migrate recover:(BOOL)recover {
+- (NSString*)commitConfig:(const Config&)next recover:(BOOL)recover {
   _lastSaveCommittedConfig = NO;
   _lastSaveNeedsReload = NO;
   if (!_client->CheckVersionOrRestartServer()) return @"設定サーバーに接続できませんでした。";
   Config committed;
   using Output = mozc::commands::Output;
-  const auto result = migrate || recover
-      ? _client->CompareAndSetConfig(*_snapshot, next, &committed, migrate, recover)
-      : _client->CompareAndSetConfig(*_snapshot, next, &committed);
-  switch (result) {
+  switch (_client->CompareAndSetConfig(*_snapshot, next, &committed, recover)) {
     case Output::CONFIG_UPDATE_SUCCESS:
       _snapshot = committed;
       _lastSaveCommittedConfig = YES;
@@ -348,7 +343,6 @@ void MKInitialize() {
     case Output::CONFIG_UPDATE_UNKNOWN:
       _lastSaveNeedsReload = YES;
       _snapshot.reset();
-      if (migrate) return @"入力履歴の利用がすでに始まっている可能性があります。再読み込みしてください。";
       return @"保存結果が不明です。再読み込みしてください。";
     default: return @"設定サーバーに保存できませんでした。";
   }
@@ -498,23 +492,12 @@ void MKInitialize() {
   NSString* error = [self buildConfig:next changes:changes reset:reset englishRuleSources:sources
       externalSourceUnknownFields:unknownFields];
   if (error) return error;
-  return [self commitConfig:next migrateHistory:NO recover:NO];
-}
-- (NSString*)unifyHistory {
-  if (!_snapshot || _snapshot->use_history_suggest() || _snapshot->config_recovery_required() ||
-      _snapshot->history_learning_level() == Config::NO_HISTORY) {
-    return @"学習機能の設定を再読み込みしてください。";
-  }
-  Config next = *_snapshot;
-  next.set_use_history_suggest(true);
-  next.set_auto_history_suggest(false);
-  return [self commitConfig:next migrateHistory:YES recover:NO];
+  return [self commitConfig:next recover:NO];
 }
 - (NSString*)recoverConfig {
   if (!_snapshot || !_snapshot->config_recovery_required()) return @"設定を再読み込みしてください。";
   Config next = mozc::config::ConfigHandler::GetProductDefaultConfig();
-  next.set_use_history_suggest(false);
-  return [self commitConfig:next migrateHistory:NO recover:YES];
+  return [self commitConfig:next recover:YES];
 }
 - (BOOL)isLoginItemEnabled { return mozc::MacUtil::CheckPrelauncherLoginItemStatus(); }
 - (BOOL)setLoginItemEnabled:(BOOL)enabled {

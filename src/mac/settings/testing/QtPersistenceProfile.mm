@@ -67,15 +67,11 @@ class QtLocalClient final : public mozc::client::Client {
     return true;
   }
   mozc::commands::Output::ConfigUpdateResult CompareAndSetConfig(
-      const Config &expected, const Config &requested, Config *saved) override {
-    return CompareAndSetConfig(expected, requested, saved, false, false);
-  }
-  mozc::commands::Output::ConfigUpdateResult CompareAndSetConfig(
       const Config &expected, const Config &requested, Config *saved,
-      bool migrate_history, bool recover_config) override {
+      bool recover_config) override {
     using Output = mozc::commands::Output;
     switch (ConfigHandler::CompareAndSetConfig(expected, requested, saved,
-                                               migrate_history, recover_config)) {
+                                               recover_config)) {
       case ConfigHandler::UpdateResult::kSuccess: return Output::CONFIG_UPDATE_SUCCESS;
       case ConfigHandler::UpdateResult::kConflict: return Output::CONFIG_UPDATE_CONFLICT;
       default: return Output::CONFIG_UPDATE_FAILED;
@@ -107,7 +103,7 @@ BOOL MKBeginQtCase(NSInteger number, NSString *directory) {
     case 2: break;
     case 158:
       profile.set_use_history_suggest(false);
-      profile.set_settings_dialog_category(Config::SETTINGS_DICTIONARY);
+      profile.set_settings_dialog_category(Config::SETTINGS_SUGGESTIONS);
       break;
     case 3: profile.set_external_dictionary_path("/legacy.tsv"); break;
     case 5: *profile.add_character_form_rules() = LegacyForm(); break;
@@ -159,7 +155,7 @@ NSDictionary<NSString *, id> *MKQtObservedFields(NSData *data) {
     @"zenz_live_correction_profile": @(config.zenz_live_correction_profile().c_str()),
     @"external_dictionary_path": @(config.external_dictionary_path().c_str()),
     @"external_dictionary_paths_size": @(config.external_dictionary_paths_size()),
-    @"auto_history_suggest": @(config.auto_history_suggest()),
+    @"use_history_suggest": @(config.use_history_suggest()),
     @"use_auto_conversion": @(config.use_auto_conversion()),
     @"use_direct_commit": @(config.use_direct_commit()),
     @"auto_conversion_key": @(config.auto_conversion_key()),
@@ -169,7 +165,7 @@ NSDictionary<NSString *, id> *MKQtObservedFields(NSData *data) {
 NSData *MKQtWithHistoryDisplay(NSData *data, BOOL history) {
   Config config;
   if (!config.ParseFromArray(data.bytes, static_cast<int>(data.length))) return nil;
-  config.set_auto_history_suggest(history);
+  config.set_use_history_suggest(history);
   return Bytes(config);
 }
 BOOL MKQtSetSuggestionCount(int count) {

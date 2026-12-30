@@ -530,11 +530,9 @@ message Config {
   // When you type "あ", you may get "ありがとう", "朝" (あさ), "明日" (あした)
   // as suggested words.
   //
-  // Legacy false keeps history prediction and recording suspended until
-  // the user explicitly confirms migration to history_learning_level.
-  optional bool use_history_suggest = 100 [default = true];
   // Only controls automatic suggestions, never Tab or recording.
-  optional bool auto_history_suggest = 1099 [default = true];
+  optional bool use_history_suggest = 100 [default = true];
+  reserved 1099;
   // Server snapshot only. Never written to disk.
   optional bool config_recovery_required = 1100 [default = false];
 

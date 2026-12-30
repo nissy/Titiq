@@ -3711,11 +3711,10 @@ void Session::SetConfig(std::shared_ptr<const config::Config> config) {
            config->zenz_live_correction_pipe_name());
   const bool live_changed = context_->live_conversion() != live;
   const bool history_changed =
-      old.use_history_suggest() != config->use_history_suggest() ||
       old.history_learning_level() != config->history_learning_level() ||
       old.incognito_mode() != config->incognito_mode();
   if (history_changed ||
-      old.auto_history_suggest() != config->auto_history_suggest() ||
+      old.use_history_suggest() != config->use_history_suggest() ||
       old.presentation_mode() != config->presentation_mode() ||
       old.use_realtime_conversion() != config->use_realtime_conversion() ||
       old.use_dictionary_suggest() != config->use_dictionary_suggest()) {
@@ -3726,9 +3725,8 @@ void Session::SetConfig(std::shared_ptr<const config::Config> config) {
   if (history_changed &&
       (context_->state() &
        (ImeContext::COMPOSITION | ImeContext::CONVERSION)) &&
-      ((!old.use_history_suggest() && config->use_history_suggest()) ||
-       (old.history_learning_level() != config::Config::DEFAULT_HISTORY &&
-        config->history_learning_level() == config::Config::DEFAULT_HISTORY))) {
+      old.history_learning_level() != config::Config::DEFAULT_HISTORY &&
+      config->history_learning_level() == config::Config::DEFAULT_HISTORY) {
     context_->mutable_client_context()->set_is_private_input(true);
   }
   // Settings do not redraw the client. A normal conversion and a correction

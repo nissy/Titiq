@@ -1288,9 +1288,8 @@ message Input {
     // Atomically compare the current config and save the requested config.
     COMPARE_AND_SET_CONFIG = 34;
 
-    // Distinct commands so an older server cannot silently treat consent
-    // or recovery as an ordinary settings write.
-    MIGRATE_HISTORY_CONFIG = 35;
+    reserved 35;
+    // Older servers must not treat recovery as an ordinary settings write.
     RECOVER_CONFIG = 36;
 
     // Number of commands.

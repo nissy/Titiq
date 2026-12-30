@@ -505,7 +505,6 @@ bool WidensHistoryAccess(const Config& before, const Config& after) {
          (before.presentation_mode() && !after.presentation_mode()) ||
          (before.history_learning_level() > after.history_learning_level()) ||
          (!before.use_history_suggest() && after.use_history_suggest()) ||
-         (!before.auto_history_suggest() && after.auto_history_suggest()) ||
          (!before.learn_typing_corrections() && after.learn_typing_corrections());
 }
 
@@ -524,7 +523,7 @@ class ConfigHandlerImpl final {
   bool SetConfig(Config config);
   ConfigHandler::UpdateResult CompareAndSetConfig(
       const Config& expected, Config config, Config* committed,
-      bool migrate_history, bool recover_config);
+      bool recover_config);
   void Reload();
 
   void SetConfigFileName(absl::string_view filename)
@@ -535,7 +534,7 @@ class ConfigHandlerImpl final {
  private:
   void SetConfigInternal(std::shared_ptr<Config> config);
   bool SetConfigLocked(Config config, bool require_persistence,
-                       bool migrate_history = false, bool recover_config = false)
+                       bool recover_config = false)
       ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
   void ReloadLocked() ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
 
@@ -575,7 +574,7 @@ bool ConfigHandlerImpl::SetConfig(Config config) {
 
 ConfigHandler::UpdateResult ConfigHandlerImpl::CompareAndSetConfig(
     const Config& expected, Config config, Config* committed,
-    bool migrate_history, bool recover_config) {
+    bool recover_config) {
   if (committed == nullptr) {
     return ConfigHandler::UpdateResult::kFailure;
   }
@@ -583,32 +582,11 @@ ConfigHandler::UpdateResult ConfigHandlerImpl::CompareAndSetConfig(
   if (GetSharedConfig()->SerializeAsString() != expected.SerializeAsString()) {
     return ConfigHandler::UpdateResult::kConflict;
   }
-  if (migrate_history || recover_config) {
-    if (migrate_history && recover_config) {
-      return ConfigHandler::UpdateResult::kFailure;
-    }
-    // Validate the exact authorized operation on the server. A confirmation
-    // cannot smuggle unrelated changes, including enabling learning.
-    Config allowed;
-    if (migrate_history) {
-      if (expected.use_history_suggest() ||
-          expected.history_learning_level() == Config::NO_HISTORY ||
-          expected.config_recovery_required() || config_hash_ == 0) {
-        return ConfigHandler::UpdateResult::kFailure;
-      }
-      allowed = expected;
-      allowed.set_use_history_suggest(true);
-      allowed.set_auto_history_suggest(false);
-    } else {
-      if (!expected.config_recovery_required()) {
-        return ConfigHandler::UpdateResult::kFailure;
-      }
-      allowed = ConfigHandler::GetProductDefaultConfig();
-      allowed.set_use_history_suggest(false);
-    }
-    if (config.SerializeAsString() != allowed.SerializeAsString()) {
-      return ConfigHandler::UpdateResult::kFailure;
-    }
+  // Only an explicit reset to product defaults can replace a broken file.
+  if (recover_config &&
+      config.SerializeAsString() !=
+          ConfigHandler::GetProductDefaultConfig().SerializeAsString()) {
+    return ConfigHandler::UpdateResult::kFailure;
   }
   // Both settings editors send a full replacement when the user edits or
   // imports a table. Missing bindings in that replacement are intentional.
@@ -618,7 +596,7 @@ ConfigHandler::UpdateResult ConfigHandlerImpl::CompareAndSetConfig(
     config.set_custom_keymap_migration_version(kCustomKeymapMigrationVersion);
   }
   if (!SetConfigLocked(std::move(config), /*require_persistence=*/true,
-                       migrate_history, recover_config)) {
+                       recover_config)) {
     return ConfigHandler::UpdateResult::kFailure;
   }
   *committed = *GetSharedConfig();
@@ -626,7 +604,6 @@ ConfigHandler::UpdateResult ConfigHandlerImpl::CompareAndSetConfig(
 }
 
 bool ConfigHandlerImpl::SetConfigLocked(Config config, bool require_persistence,
-                                        bool migrate_history,
                                         bool recover_config) {
   const auto current = GetSharedConfig();
   if (current->config_recovery_required() != recover_config ||
@@ -634,9 +611,6 @@ bool ConfigHandlerImpl::SetConfigLocked(Config config, bool require_persistence,
     return false;
   }
   config.clear_config_recovery_required();
-  if (!current->use_history_suggest() && !migrate_history) {
-    config.set_use_history_suggest(false);
-  }
 
   // The product server already holds the profile's server mutex. Also
   // serialize writers outside that server (e.g. keymap upgrades on load).
@@ -646,7 +620,7 @@ bool ConfigHandlerImpl::SetConfigLocked(Config config, bool require_persistence,
   if (source_.path != path) {
     // A profile switch is safe only for a new, empty profile. Never carry a
     // confirmation to another profile.
-    if (migrate_history || recover_config ||
+    if (recover_config ||
         !ConfigSource{path, std::nullopt}.Matches(filename_)) {
       return false;
     }
@@ -810,9 +784,9 @@ bool ConfigHandler::SetConfig(Config config) {
 
 ConfigHandler::UpdateResult ConfigHandler::CompareAndSetConfig(
     const Config& expected, Config config, Config* committed,
-    bool migrate_history, bool recover_config) {
+    bool recover_config) {
   return GetConfigHandlerImpl()->CompareAndSetConfig(
-      expected, std::move(config), committed, migrate_history, recover_config);
+      expected, std::move(config), committed, recover_config);
 }
 
 bool ConfigHandler::RequiresDisplayRefresh(const Config& requested,

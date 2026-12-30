@@ -166,11 +166,7 @@ class Client : public ClientInterface {
   bool SetConfig(const config::Config& config) override;
   commands::Output::ConfigUpdateResult CompareAndSetConfig(
       const config::Config& expected, const config::Config& config,
-      config::Config* committed) override;
-  commands::Output::ConfigUpdateResult CompareAndSetConfig(
-      const config::Config& expected, const config::Config& config,
-      config::Config* committed, bool migrate_history,
-      bool recover_config = false) override;
+      config::Config* committed, bool recover_config = false) override;
   bool LookupDictionaryCostEntries(
       absl::string_view reading, uint32_t max_entries_per_source,
       commands::DictionaryCostLookupResult* result);

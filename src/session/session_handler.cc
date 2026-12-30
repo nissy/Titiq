@@ -343,8 +343,7 @@ bool SessionHandler::ClearUnusedUserPrediction(commands::Command* command) {
 
 bool SessionHandler::AddUserHistory(commands::Command* command) {
   if (config_->incognito_mode() ||
-      config_->history_learning_level() != config::Config::DEFAULT_HISTORY ||
-      !config_->use_history_suggest()) {
+      config_->history_learning_level() != config::Config::DEFAULT_HISTORY) {
     return false;
   }
   const auto& user_history_data = command->input().user_history_data();
@@ -434,7 +433,6 @@ bool SessionHandler::CompareAndSetConfig(commands::Command* command) {
   config::Config committed;
   const UpdateResult result = config::ConfigHandler::CompareAndSetConfig(
       command->input().expected_config(), command->input().config(), &committed,
-      command->input().type() == commands::Input::MIGRATE_HISTORY_CONFIG,
       command->input().type() == commands::Input::RECOVER_CONFIG);
   auto* output = command->mutable_output();
   switch (result) {
@@ -510,7 +508,6 @@ bool SessionHandler::EvalCommand(commands::Command* command) {
     case commands::Input::SET_CONFIG:
       eval_succeeded = SetConfig(command);
       break;
-    case commands::Input::MIGRATE_HISTORY_CONFIG:
     case commands::Input::RECOVER_CONFIG:
     case commands::Input::COMPARE_AND_SET_CONFIG:
       eval_succeeded = CompareAndSetConfig(command);

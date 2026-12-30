@@ -207,8 +207,7 @@ class ConversionRequest {
         context().input_field_type() == commands::Context::PASSWORD ||
         composer().GetInputFieldType() == commands::Context::PASSWORD ||
         config().presentation_mode() ||
-        config().history_learning_level() == config::Config::NO_HISTORY ||
-        !config().use_history_suggest()) {
+        config().history_learning_level() == config::Config::NO_HISTORY) {
       return false;
     }
     return config::CanSuggestHistory(config()) ||
