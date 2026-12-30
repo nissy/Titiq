@@ -229,7 +229,7 @@ TEST(ConversionRequestTest, IncognitoModeTest) {
 
 TEST(ConversionRequestTest, HistoryRequiresAnExplicitPredictionWhenHidden) {
   config::Config config;
-  config.set_auto_history_suggest(false);
+  config.set_use_history_suggest(false);
   ConversionRequest::Options options;
   const auto allowed = [&] {
     return ConversionRequestBuilder()
@@ -248,9 +248,6 @@ TEST(ConversionRequestTest, HistoryRequiresAnExplicitPredictionWhenHidden) {
   }
   config.set_history_learning_level(config::Config::READ_ONLY);
   EXPECT_TRUE(allowed());
-  config.set_use_history_suggest(false);
-  EXPECT_FALSE(allowed());
-  config.set_use_history_suggest(true);
   config.set_presentation_mode(true);
   EXPECT_FALSE(allowed());
   config.set_presentation_mode(false);

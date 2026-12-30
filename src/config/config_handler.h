@@ -45,7 +45,7 @@ namespace config {
 inline constexpr int kConfigVersion = 1;
 
 inline bool CanSuggestHistory(const Config& config) {
-  return config.use_history_suggest() && config.auto_history_suggest() &&
+  return config.use_history_suggest() &&
          config.history_learning_level() != Config::NO_HISTORY &&
          !config.incognito_mode() && !config.presentation_mode();
 }
@@ -85,7 +85,7 @@ class ConfigHandler {
   // On conflict or failure, committed is not modified.
   static UpdateResult CompareAndSetConfig(
       const Config& expected, Config config, Config* committed,
-      bool migrate_history = false, bool recover_config = false);
+      bool recover_config = false);
 
   // Whether a saved config differs from the displayed request, excluding
   // generated metadata and absent vs explicit zero verbose level. This is

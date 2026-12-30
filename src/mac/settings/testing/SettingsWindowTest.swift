@@ -161,7 +161,7 @@ extension EditorPersistenceTest {
 
     /// Another page has an edit not yet applied.
     @MainActor private func checkChoosingBesideOtherEdits(_ file: URL) throws {
-        let other = "auto_history_suggest"
+        let other = "use_history_suggest"
         for apply in [true, false] {
             let store = SettingsStore()
             let edited = !store.bool(other)
@@ -195,7 +195,7 @@ extension EditorPersistenceTest {
     /// saved: the other panel settings, shown as their defaults, wait with
     /// the reset.
     @MainActor private func checkChoosingWhileResetWaits(_ file: URL) throws {
-        let other = "auto_history_suggest"
+        let other = "use_history_suggest"
         for apply in [true, false] {
             let store = SettingsStore()
             let defaults = store.client.defaults()

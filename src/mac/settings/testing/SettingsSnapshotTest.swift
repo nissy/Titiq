@@ -64,10 +64,6 @@ final class SettingsSnapshotTest: XCTestCase {
         }
         try writeAppearance(store, to: outputs)
         store.reload()
-        store.set("use_history_suggest", false)
-        store.set("settings_dialog_category", Category.dictionary.rawValue)
-        show(store, dark: false)
-        try write("history_pending", to: outputs)
         store.set("config_recovery_required", true)
         show(store, dark: false)
         try write("history_recovery", to: outputs)
@@ -98,7 +94,7 @@ final class SettingsSnapshotTest: XCTestCase {
         try write("appearance_features_off", to: outputs)
         for category in [Category.conversion, .dictionary, .privacy] {
             store.set("use_live_conversion", false)
-            store.set("auto_history_suggest", false)
+            store.set("use_history_suggest", false)
             store.set("use_dictionary_suggest", false)
             store.set("use_realtime_conversion", false)
             store.set("settings_dialog_category", category.rawValue)

@@ -876,7 +876,7 @@ TEST_F(ClientTest, CompareAndSetConfigRequiresExplicitAcknowledgement) {
             commands::Output::CONFIG_UPDATE_UNKNOWN);
 }
 
-TEST_F(ClientTest, ConfirmedSettingsActionsUseDedicatedCommands) {
+TEST_F(ClientTest, RecoveryUsesDedicatedCommand) {
   ASSERT_TRUE(SetupConnection(0));
   config::Config expected, requested, committed;
   commands::Input generated;
@@ -884,11 +884,6 @@ TEST_F(ClientTest, ConfirmedSettingsActionsUseDedicatedCommands) {
   missing_reply.set_id(0);
   SetMockOutput(missing_reply);
   EXPECT_EQ(client_->CompareAndSetConfig(expected, requested, &committed, true),
-            commands::Output::CONFIG_UPDATE_UNKNOWN);
-  GetGeneratedInput(&generated);
-  EXPECT_EQ(generated.type(), commands::Input::MIGRATE_HISTORY_CONFIG);
-  EXPECT_EQ(client_->CompareAndSetConfig(expected, requested, &committed,
-                                         false, true),
             commands::Output::CONFIG_UPDATE_UNKNOWN);
   GetGeneratedInput(&generated);
   EXPECT_EQ(generated.type(), commands::Input::RECOVER_CONFIG);

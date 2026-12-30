@@ -33,7 +33,7 @@ struct PanelPreview: NSViewRepresentable {
         // Every setting that changes what the panel shows in the examples.
         let keys = [PanelAppearance.theme, PanelAppearance.fontSize, PanelAppearance.font, "use_live_conversion",
                     "show_reading_only_panel", "use_spelling_correction", "selection_shortcut",
-                    "use_history_suggest", "auto_history_suggest", "history_learning_level",
+                    "use_history_suggest", "history_learning_level",
                     "incognito_mode", "presentation_mode", "use_dictionary_suggest", "use_realtime_conversion",
                     "suggestions_size"]
         values = store.values.filter { keys.contains($0.key) }

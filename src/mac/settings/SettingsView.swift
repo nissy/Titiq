@@ -64,11 +64,10 @@ struct SettingsView: View {
     private let confirmations: [String: (title: String, message: String?)] = [
         "reset": ("設定を初期値に戻しますか？ 個人辞書・学習データは保持されます。", """
             シークレットモードが解除され、学習機能と入力履歴の記録・参照・自動表示が有効になります。
-            以前の設定で入力履歴の予測を停止していた場合は、停止を維持します。
             """),
         "recover": ("読み込めない設定を初期値で上書きしますか？", """
-            直ちに保存します。シークレットモードが解除され、変換の学習が有効になります。
-            以前の設定は失われます。入力履歴の予測と新規記録は引き続き停止します。
+            以前の設定は失われます。初期値を直ちに保存します。
+            シークレットモードが解除され、学習機能と入力履歴の記録・参照・自動表示が有効になります。
             """),
         "clearHistory": ("変換学習を削除しますか？", """
             入力履歴は保持されます。
@@ -78,27 +77,9 @@ struct SettingsView: View {
         "clearPrediction": ("すべての入力履歴を削除しますか？", nil),
         "clearUnused": ("未使用の入力履歴を削除しますか？", nil)
     ]
-    private var unifyMessage: String {
-        let change = store.number("history_learning_level") == 0
-            ? "以前の入力履歴を予測に使い、今後確定する文を記録します。"
-            : "以前の入力履歴を予測に使います。学習機能を「有効」にすると、新たな記録も始まります。"
-        return """
-            \(change)
-            入力履歴の自動表示はオフで始まります。旧版に戻すと、自動で表示されることがあります。
-
-            直ちに保存します。統一後は、入力履歴だけの記録と参照を停止する設定には戻せません。
-            """
-    }
     func confirm(_ action: String) {
         let generation = store.generation
-        let info: (title: String, message: String?)?
-        if action == "unify" {
-            guard store.canUnifyHistory else { return }
-            info = ("入力履歴の予測を学習機能に統一しますか？", unifyMessage)
-        } else {
-            info = confirmations[action]
-        }
-        guard let info, let parentWindow else { return }
+        guard let info = confirmations[action], let parentWindow else { return }
         let alert = NSAlert()
         alert.messageText = info.title
         alert.informativeText = info.message ?? ""
@@ -116,7 +97,6 @@ struct SettingsView: View {
             guard response == .alertSecondButtonReturn, store.generation == generation else { return }
             switch action {
             case "reset": store.reset()
-            case "unify": store.unifyHistory()
             case "recover": store.recoverConfig()
             default: runAction(action)
             }
@@ -235,23 +215,11 @@ extension SettingsView {
         Note("確定した文の記録です。入力履歴からのサジェストに使います。")
     }
 
-    @ViewBuilder private var historyMigration: some View {
-        Note("以前の設定で入力履歴の記録と予測を停止中です。変換の学習は「学習機能」に従います。")
-        Note("「打ち間違いを直す」が有効なら、選んだ訂正の読み・表記や前の語との関連を覚えることがあります。履歴予測を再び有効にすると、その語が出る場合があります。")
-        Button("学習機能に統一…") { confirm("unify") }.disabled(!store.canUnifyHistory)
-        if store.number("history_learning_level") == 2 {
-            Note("学習機能が無効の間は統一できません。")
-        } else if store.dirty || store.hasUnfinishedInput {
-            Note("変更を適用するか、キャンセルしてから改めて統一してください。")
-        }
-    }
-
     var dictionary: some View { dictionary(openEditor: { editor = $0 }) }
 
     @ViewBuilder func dictionary(openEditor: @escaping (Editor) -> Void) -> some View {
         Card("学習") {
             ChoiceRow("学習機能", ["有効", "有効（新規学習はしない）", "無効"], store.integer("history_learning_level"))
-            if store.historyPending { historyMigration }
             Toggle("確定してすぐ取り消した変換は覚えない", isOn: store.toggle("preserve_learning_on_commit_undo", inverted: true))
             Divider()
             historyActions

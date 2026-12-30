@@ -46,7 +46,6 @@ from session_output import parse, parse_outputs  # noqa: E402
 T = '\t'
 CONFIG_FIELDS = {
     'suggest': ['use_history_suggest', 'use_dictionary_suggest', 'use_realtime_conversion'],
-    'history_auto': ['auto_history_suggest'],
     'history_suggest': ['use_history_suggest'],
     'dictionary_suggest': ['use_dictionary_suggest'],
     'realtime_conversion': ['use_realtime_conversion'],

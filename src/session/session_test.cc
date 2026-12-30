@@ -28795,6 +28795,26 @@ class SentenceEndLearningTest : public TypingCorrectionRegressionTest {
   }
 };
 
+TEST_F(SentenceEndLearningTest, DisplayChangeDoesNotGrantOrRevokeLearning) {
+  config_.set_use_live_conversion(false);
+  auto& history = engine_->GetModulesForTesting().GetUserHistoryStorage();
+  for (auto level : {config::Config::DEFAULT_HISTORY, config::Config::READ_ONLY,
+                     config::Config::NO_HISTORY}) {
+    history.Clear();
+    config_.set_history_learning_level(level);
+    config_.set_use_history_suggest(false);
+    Session session(*engine_);
+    Start(session, "yoroshikuonegaishimasu");
+    config_.set_use_history_suggest(true);
+    config_.set_history_learning_level(config::Config::DEFAULT_HISTORY);
+    session.SetConfig(config_);
+    ASSERT_TRUE(SendKey("Space", &session, &command_));
+    ASSERT_TRUE(SendKey("Enter", &session, &command_));
+    EXPECT_EQ(Learned("よろしくおねがいします", "よろしくお願いします"),
+              level == config::Config::DEFAULT_HISTORY);
+  }
+}
+
 TEST_F(SentenceEndLearningTest, CommitPastSentenceEndIsLearnedPerSentence) {
   Commit("yoroshikuonegaishimasu.shi");
   ASSERT_EQ(command_.output().result().value(), "よろしくお願いします。し");

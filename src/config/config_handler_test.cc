@@ -1289,70 +1289,7 @@ TEST_F(ConfigHandlerTest, TitiqProductDefaultsPreserveExplicitSettings) {
   EXPECT_TRUE(output.use_realtime_conversion());
 }
 
-// Strict reading is opt-in. Missing fields must remain OFF, while an explicit
-// ON preference must survive persistence and reload.
-// A legacy on-disk config may contain only field 1011. Normalization must
-// preserve that choice for all three new fields without rewriting the file.
-TEST_F(ConfigHandlerTest, OnlyConfirmedMigrationReleasesLegacyHistory) {
-  TempDirectory dir = testing::MakeTempDirectoryOrDie();
-  const std::string file = FileUtil::JoinPath(dir.path(), "legacy.db");
-  Config legacy;
-  legacy.set_use_history_suggest(false);
-  ASSERT_OK(FileUtil::SetContents(file, legacy.SerializeAsString()));
-  ConfigHandler::SetConfigFileNameForTesting(file);
-  Config initial = ConfigHandler::GetCopiedConfig();
-  ASSERT_FALSE(initial.use_history_suggest());
-  EXPECT_EQ(initial.history_learning_level(), Config::DEFAULT_HISTORY);
-
-  // A full reset, a CAS from an old editor and a field omitted in a key
-  // command cannot consent on the user's behalf.
-  ASSERT_TRUE(ConfigHandler::SetConfig(ConfigHandler::GetProductDefaultConfig()));
-  ConfigHandler::Reload();
-  initial = ConfigHandler::GetCopiedConfig();
-  ASSERT_FALSE(initial.use_history_suggest());
-  using Result = ConfigHandler::UpdateResult;
-  Config next = initial;
-  next.clear_use_history_suggest();
-  next.set_history_learning_level(Config::NO_HISTORY);
-  Config disabled;
-  ASSERT_EQ(ConfigHandler::CompareAndSetConfig(initial, next, &disabled),
-            Result::kSuccess);
-  ASSERT_FALSE(disabled.use_history_suggest());
-  next = disabled;
-  next.set_use_history_suggest(true);
-  next.set_auto_history_suggest(false);
-  Config saved;
-  EXPECT_EQ(ConfigHandler::CompareAndSetConfig(disabled, next, &saved, true),
-            Result::kFailure);
-
-  next = disabled;
-  next.set_history_learning_level(Config::READ_ONLY);
-  ASSERT_EQ(ConfigHandler::CompareAndSetConfig(disabled, next, &initial),
-            Result::kSuccess);
-  next = initial;
-  next.set_use_history_suggest(true);
-  next.set_auto_history_suggest(false);
-  Config unrelated = next;
-  unrelated.set_history_learning_level(Config::DEFAULT_HISTORY);
-  EXPECT_EQ(ConfigHandler::CompareAndSetConfig(initial, unrelated, &saved, true),
-            Result::kFailure);
-  ASSERT_OK(FileUtil::CreateDirectory(file + ".tmp"));
-  EXPECT_EQ(ConfigHandler::CompareAndSetConfig(initial, next, &saved, true),
-            Result::kFailure);
-  EXPECT_FALSE(ConfigHandler::GetCopiedConfig().use_history_suggest());
-  ASSERT_OK(FileUtil::RemoveDirectory(file + ".tmp"));
-  ASSERT_EQ(ConfigHandler::CompareAndSetConfig(initial, next, &saved, true),
-            Result::kSuccess);
-  EXPECT_EQ(ConfigHandler::CompareAndSetConfig(initial, next, &saved, true),
-            Result::kConflict);
-  ConfigHandler::Reload();
-  const Config reopened = ConfigHandler::GetCopiedConfig();
-  EXPECT_TRUE(reopened.use_history_suggest());
-  EXPECT_FALSE(reopened.auto_history_suggest());
-  EXPECT_EQ(reopened.history_learning_level(), Config::READ_ONLY);
-}
-
-TEST_F(ConfigHandlerTest, MigrationProtectsTheOriginalFile) {
+TEST_F(ConfigHandlerTest, DisplayToggleProtectsTheOriginalFile) {
   TempDirectory dir = testing::MakeTempDirectoryOrDie();
   const std::string file = FileUtil::JoinPath(dir.path(), "original.db");
   Config legacy;
@@ -1362,14 +1299,25 @@ TEST_F(ConfigHandlerTest, MigrationProtectsTheOriginalFile) {
   const Config initial = ConfigHandler::GetCopiedConfig();
   Config next = initial;
   next.set_use_history_suggest(true);
-  next.set_auto_history_suggest(false);
   legacy.set_incognito_mode(true);
   ASSERT_OK(FileUtil::SetContents(file, legacy.SerializeAsString()));
   Config saved;
-  EXPECT_NE(ConfigHandler::CompareAndSetConfig(initial, next, &saved, true),
+  EXPECT_NE(ConfigHandler::CompareAndSetConfig(initial, next, &saved),
             ConfigHandler::UpdateResult::kSuccess);
   EXPECT_EQ(FileUtil::GetContents(file).value_or(""), legacy.SerializeAsString());
   EXPECT_FALSE(ConfigHandler::GetCopiedConfig().use_history_suggest());
+
+  // Once refreshed, an ordinary settings save can toggle display while
+  // keeping the new privacy setting intact.
+  ConfigHandler::Reload();
+  const Config refreshed = ConfigHandler::GetCopiedConfig();
+  next = refreshed;
+  next.set_use_history_suggest(true);
+  ASSERT_EQ(ConfigHandler::CompareAndSetConfig(refreshed, next, &saved),
+            ConfigHandler::UpdateResult::kSuccess);
+  EXPECT_TRUE(saved.use_history_suggest());
+  EXPECT_TRUE(saved.incognito_mode());
+  EXPECT_FALSE(CanSuggestHistory(saved));
 }
 
 TEST_F(ConfigHandlerTest, CorruptSettingsFailClosedUntilExplicitReset) {
@@ -1393,13 +1341,12 @@ TEST_F(ConfigHandlerTest, CorruptSettingsFailClosedUntilExplicitReset) {
     EXPECT_EQ(FileUtil::GetContents(file).value_or("lost"), bytes);
     ConfigHandler::Reload();
     EXPECT_TRUE(ConfigHandler::GetCopiedConfig().config_recovery_required());
-    defaults.set_use_history_suggest(false);
     ASSERT_EQ(ConfigHandler::CompareAndSetConfig(
-                  locked, defaults, &committed, false, true),
+                  locked, defaults, &committed, true),
               Result::kSuccess);
     ConfigHandler::Reload();
     EXPECT_FALSE(ConfigHandler::GetCopiedConfig().has_config_recovery_required());
-    EXPECT_FALSE(ConfigHandler::GetCopiedConfig().use_history_suggest());
+    EXPECT_TRUE(ConfigHandler::GetCopiedConfig().use_history_suggest());
   }
 }
 
