@@ -530,9 +530,11 @@ message Config {
   // When you type "あ", you may get "ありがとう", "朝" (あさ), "明日" (あした)
   // as suggested words.
   //
-  // Use history-based suggest feature.
-  // If this is true, your previously typed words are prioritized.
+  // Only controls automatic suggestions, never Tab or recording.
   optional bool use_history_suggest = 100 [default = true];
+  reserved 1099;
+  // Server snapshot only. Never written to disk.
+  optional bool config_recovery_required = 1100 [default = false];
 
   // Use dictionary-based suggest feature.
   // If this is true, words in the word dictionary are suggested even if

@@ -21,6 +21,8 @@ typedef NS_ENUM(NSInteger, MKActionResult) {
 - (nullable NSDictionary<NSString *, id> *)load;
 - (NSDictionary<NSString *, id> *)values;
 - (NSDictionary<NSString *, id> *)defaults;
+// Overwrite an unreadable configuration only after confirmation.
+- (nullable NSString *)recoverConfig;
 - (BOOL)englishRuleMetadataChangedForSources:(NSDictionary<NSString *, NSString *> *)sources
     NS_SWIFT_NAME(englishRuleMetadataChanged(sources:));
 // nil on success. The server compares the original snapshot atomically.

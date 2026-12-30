@@ -270,6 +270,8 @@ class Session {
   bool ReportBug(mozc::commands::Command* command);
 
   void SetConfig(std::shared_ptr<const mozc::config::Config> config);
+  // Drop rows retained by this edit and snapshots that Undo can restore.
+  void InvalidatePredictions();
 
   void SetKeyMapManager(
       std::shared_ptr<const mozc::keymap::KeyMapManager> key_map_manager);
@@ -330,10 +332,6 @@ class Session {
   // Captured at session creation, independent of per-command capabilities
   // and ImeContext snapshots used by Undo.
   bool suppress_live_conversion_ = false;
-
-  // True only while ordinary composition is displaying a passive suggestion
-  // that was intentionally held across unresolved trailing Roman input.
-  bool composition_holds_passive_suggestion_ = false;
 
   // True while typing, false once the user works on the conversion itself
   // (choosing a candidate, moving among segments, changing the script).
@@ -544,6 +542,9 @@ class Session {
   // Set only for the current key/command, before SUBMIT suppresses
   // prediction history. A commit can finish or replace its ImeContext.
   bool input_blocks_persistence_ = false;
+  // Only field protection transfers to the client snapshot. The origin of
+  // incognito text stays on the edit, independent of explicit pin actions.
+  bool input_protects_field_ = false;
   // The privacy mode under which the previous input's results were made.
   bool last_input_incognito_ = false;
   struct LiveText {
@@ -812,7 +813,8 @@ class Session {
   void OutputUnappliedAction(commands::Command* command) const;
   void AcceptCandidateSelection(commands::Command* command);
   bool SubmitSuggestion(commands::Command* command, ImeContext* owner,
-                        std::optional<int> row_id);
+                        std::optional<int> row_id,
+                        std::unique_ptr<ImeContext> before = nullptr);
 
   // The composer edits the reading between these two steps. A deletion
   // keeps the surviving words without scheduling another correction.
@@ -1288,13 +1290,13 @@ class Session {
       &Session::zenz_password_input_,
       &Session::private_input_field_,
       &Session::input_blocks_persistence_,
+      &Session::input_protects_field_,
       &Session::last_input_incognito_,
       &Session::client_revision_,
       &Session::delegated_backspace_revision_,
       &Session::zenz_context_assembler_,
       &Session::zenz_live_corrector_,
       // Drawn anew with the text, or never there when a round starts.
-      &Session::composition_holds_passive_suggestion_,
       &Session::live_suggestion_,
       &Session::held_live_conversion_display_,
       // Only goes up.

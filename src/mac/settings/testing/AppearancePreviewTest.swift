@@ -168,6 +168,7 @@ final class AppearancePreviewTest: XCTestCase {
         let saved = keys.map { store.values[$0] }
         defer { zip(keys, saved).forEach { store.set($0, $1 as Any) } }
         checkTypingTable()
+        checkHistoryLimits()
         checkTypingSuggestions()
         try checkTypingNothing()
     }
@@ -189,6 +190,23 @@ final class AppearancePreviewTest: XCTestCase {
             let shown = typing()
             XCTAssertEqual(shown.panel, row.panel, "panel: \(row)")
             XCTAssertEqual(shown.list, row.list, "list: \(row)")
+        }
+    }
+
+    private func checkHistoryLimits() {
+        store.set("use_live_conversion", false)
+        store.set("use_dictionary_suggest", false)
+        store.set("use_history_suggest", true)
+        let limits: [(String, Any)] = [
+            ("history_learning_level", 2),
+            ("incognito_mode", true), ("presentation_mode", true)
+        ]
+        for (key, blocked) in limits {
+            let saved = store.values[key] ?? false
+            store.set(key, blocked)
+            XCTAssertFalse(typing().list, key)
+            store.set(key, saved)
+            XCTAssertTrue(typing().list, key)
         }
     }
 

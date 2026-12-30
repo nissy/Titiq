@@ -100,10 +100,6 @@ converter::Candidate* InsertCommandCandidate(
   return candidate;
 }
 
-bool IsSuggestionEnabled(const config::Config& config) {
-  return config.use_history_suggest() || config.use_dictionary_suggest() ||
-         config.use_realtime_conversion();
-}
 }  // namespace
 
 void CommandRewriter::InsertIncognitoModeToggleCommand(
@@ -125,9 +121,7 @@ void CommandRewriter::InsertIncognitoModeToggleCommand(
 void CommandRewriter::InsertDisableAllSuggestionToggleCommand(
     const config::Config& config, Segment* segment,
     const converter::Candidate& reference, size_t insert_pos) const {
-  if (!IsSuggestionEnabled(config)) {
-    return;
-  }
+  // Manual predictions remain available even without automatic suggestions.
 
   converter::Candidate* candidate =
       InsertCommandCandidate(segment, reference, insert_pos);

@@ -17,6 +17,18 @@ struct ConversionPage: View {
         ("use_zip_code_conversion", "郵便番号変換")
     ]
 
+    @ViewBuilder private var historySuggestion: some View {
+        Toggle("入力履歴からのサジェスト自動表示を有効にする",
+               isOn: store.historyAvailable ? store.toggle("use_history_suggest") : .constant(false))
+            .accessibilityIdentifier("use_history_suggest")
+            .disabled(!store.historyAvailable)
+        if !store.historyAvailable {
+            Note("「辞書と学習」で学習機能が無効になっています。")
+        } else {
+            Note("オフでも、入力履歴の記録と予測への利用は「辞書と学習」の設定に従います。予測の標準キーは Tab です。")
+        }
+    }
+
     var body: some View {
         Card("ライブ変換") {
             rows.toggle("ライブ変換を有効にする", "use_live_conversion")
@@ -36,7 +48,7 @@ struct ConversionPage: View {
             }
         }
         Card("サジェスト") {
-            rows.toggle("入力履歴からのサジェスト自動表示を有効にする", "use_history_suggest")
+            historySuggestion
             rows.toggle("システム辞書からのサジェスト自動表示を有効にする", "use_dictionary_suggest")
             rows.toggle("変換結果をサジェストに含める", "use_realtime_conversion")
             Note("入力中のサジェストには、「システム辞書からのサジェスト」がオンのときに加わります。本文と同じ内容の 1 件だけなら出しません。")

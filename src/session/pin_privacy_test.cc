@@ -138,8 +138,8 @@ int CheckWindow(const commands::CandidateWindow& window, Privacy mode,
 }
 
 void CheckAction(Engine& engine, const std::string& path, bool live,
-                 Privacy shown, Privacy current,
-                 SessionCommand::CommandType op) {
+                 Privacy shown, Privacy current, SessionCommand::CommandType op,
+                 bool move = false) {
   const bool had_pin = op == SessionCommand::UNPIN_CANDIDATE;
   auto& store = PinnedCandidateStore::Instance();
   if (had_pin) {
@@ -166,6 +166,12 @@ void CheckAction(Engine& engine, const std::string& path, bool live,
   // Replay the original row even if the client has a stale menu or sends a
   // command that the current window does not offer.
   SwitchMode(session, config, request, current);
+  if (move) {
+    commands::Command next;
+    ASSERT_TRUE(Press(session, KeyEvent::DOWN, next));
+    ASSERT_EQ(CheckWindow(next.output().candidate_window(), current, had_pin),
+              id);
+  }
   commands::Command command;
   command.mutable_input()->set_type(commands::Input::SEND_COMMAND);
   auto* action = command.mutable_input()->mutable_command();
@@ -186,6 +192,13 @@ void CheckAction(Engine& engine, const std::string& path, bool live,
   PinnedCandidateStore disk(path);
   EXPECT_EQ(disk.Lookup(kReading).value_or(""), expected_pin ? kValue : "");
   EXPECT_EQ(disk.Lookup("profile"), SystemUtil::GetUserProfileDirectory());
+}
+
+TEST_F(PinPrivacyTest, ExplicitPinAfterLeavingIncognitoAndMovingFocus) {
+  for (auto op :
+       {SessionCommand::PIN_CANDIDATE, SessionCommand::UNPIN_CANDIDATE}) {
+    CheckAction(*engine_, path_, false, kModes[1], kModes[0], op, true);
+  }
 }
 
 TEST_F(PinPrivacyTest, PinAndUnpinUsePrivacyAtCommandTime) {

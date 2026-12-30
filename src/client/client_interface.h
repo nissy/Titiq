@@ -237,7 +237,8 @@ class ClientInterface {
   // No fallback to unconditional SET_CONFIG. Unsupported clients fail closed.
   // The output snapshot is only modified on an explicitly acknowledged success.
   virtual commands::Output::ConfigUpdateResult CompareAndSetConfig(
-      const config::Config&, const config::Config&, config::Config*) {
+      const config::Config&, const config::Config&, config::Config*,
+      bool /*recover_config*/ = false) {
     return commands::Output::CONFIG_UPDATE_FAILED;
   }
 

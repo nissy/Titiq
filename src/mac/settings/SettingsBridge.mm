@@ -320,10 +320,34 @@ void MKInitialize() {
 }
 - (Config)resetConfig {
   Config defaults = mozc::config::ConfigHandler::GetProductDefaultConfig();
-  if (_snapshot) *defaults.mutable_user_roman_table_presets() = _snapshot->user_roman_table_presets();
+  if (_snapshot) {
+    *defaults.mutable_user_roman_table_presets() = _snapshot->user_roman_table_presets();
+  }
   return defaults;
 }
 - (NSDictionary*)defaults { return Values([self resetConfig], [self isLoginItemEnabled]); }
+- (NSString*)commitConfig:(const Config&)next recover:(BOOL)recover {
+  _lastSaveCommittedConfig = NO;
+  _lastSaveNeedsReload = NO;
+  if (!_client->CheckVersionOrRestartServer()) return @"設定サーバーに接続できませんでした。";
+  Config committed;
+  using Output = mozc::commands::Output;
+  switch (_client->CompareAndSetConfig(*_snapshot, next, &committed, recover)) {
+    case Output::CONFIG_UPDATE_SUCCESS:
+      _snapshot = committed;
+      _lastSaveCommittedConfig = YES;
+      break;
+    case Output::CONFIG_UPDATE_CONFLICT:
+      _lastSaveNeedsReload = YES;
+      return @"ほかで設定が変更されました。再読み込みしてから変更してください。";
+    case Output::CONFIG_UPDATE_UNKNOWN:
+      _lastSaveNeedsReload = YES;
+      _snapshot.reset();
+      return @"保存結果が不明です。再読み込みしてください。";
+    default: return @"設定サーバーに保存できませんでした。";
+  }
+  return nil;
+}
 - (NSString*)save:(NSDictionary<NSString*,id>*)changes reset:(BOOL)reset {
   return [self save:changes reset:reset englishRuleSources:nil];
 }
@@ -468,24 +492,12 @@ void MKInitialize() {
   NSString* error = [self buildConfig:next changes:changes reset:reset englishRuleSources:sources
       externalSourceUnknownFields:unknownFields];
   if (error) return error;
-  if (!_client->CheckVersionOrRestartServer()) return @"設定サーバーに接続できませんでした。";
-  Config committed;
-  using Output = mozc::commands::Output;
-  switch (_client->CompareAndSetConfig(*_snapshot, next, &committed)) {
-    case Output::CONFIG_UPDATE_SUCCESS:
-      _snapshot = committed;
-      _lastSaveCommittedConfig = YES;
-      break;
-    case Output::CONFIG_UPDATE_CONFLICT:
-      _lastSaveNeedsReload = YES;
-      return @"ほかで設定が変更されました。再読み込みしてから変更してください。";
-    case Output::CONFIG_UPDATE_UNKNOWN:
-      _lastSaveNeedsReload = YES;
-      _snapshot.reset();
-      return @"保存結果が不明です。再読み込みしてください。";
-    default: return @"設定サーバーに保存できませんでした。";
-  }
-  return nil;
+  return [self commitConfig:next recover:NO];
+}
+- (NSString*)recoverConfig {
+  if (!_snapshot || !_snapshot->config_recovery_required()) return @"設定を再読み込みしてください。";
+  Config next = mozc::config::ConfigHandler::GetProductDefaultConfig();
+  return [self commitConfig:next recover:YES];
 }
 - (BOOL)isLoginItemEnabled { return mozc::MacUtil::CheckPrelauncherLoginItemStatus(); }
 - (BOOL)setLoginItemEnabled:(BOOL)enabled {

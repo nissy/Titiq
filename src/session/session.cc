@@ -1583,7 +1583,8 @@ struct Session::InputPersistenceScope {
   InputPersistenceScope(Session& session, commands::Command* command)
       : session(session),
         command(command),
-        previous(session.input_blocks_persistence_) {
+        previous(session.input_blocks_persistence_),
+        previous_field(session.input_protects_field_) {
     session.BeginInput(command);
   }
   ~InputPersistenceScope() {
@@ -1593,10 +1594,12 @@ struct Session::InputPersistenceScope {
       command->mutable_output()->set_private_input(true);
     }
     session.input_blocks_persistence_ = previous;
+    session.input_protects_field_ = previous_field;
   }
   Session& session;
   commands::Command* command;
   const bool previous;
+  const bool previous_field;
 };
 
 void Session::BeginInput(commands::Command* command) {
@@ -1629,17 +1632,51 @@ void Session::BeginInput(commands::Command* command) {
         commands::Context::PASSWORD);
   }
   NoteZenzInputField(input);
+  if (!IsZenzAllowedForInput()) {
+    // A focused prediction belongs to the previous field. Retiring its
+    // list alone would still let Enter commit the row (or Esc its reading).
+    if (context_->converter().CheckState(
+            EngineConverterInterface::PREDICTION)) {
+      ClearPendingRerankedPreeditCommitAfterConvertCancel();
+      context_->mutable_converter()->RenewLearningContext(FieldLearningEnd());
+      context_->mutable_converter()->Reset();
+      SetStateToPredompositionAndCancel(context_.get());
+      ClearLiveConversionState();
+      live_text_until_redraw_.reset();
+      DiscardRetry();
+    }
+    bool has_prediction_undo = false;
+    for (const auto& entry : undo_contexts_) {
+      if (entry.context && entry.context->converter().CheckState(
+                               EngineConverterInterface::PREDICTION)) {
+        has_prediction_undo = true;
+        break;
+      }
+    }
+    if (has_prediction_undo) ClearUndoContext();
+    InvalidatePredictions();
+  }
   if (!input.has_context() && zenz_password_input_) {
     command->mutable_input()->mutable_context()->set_input_field_type(
         commands::Context::PASSWORD);
   }
-  input_blocks_persistence_ = private_input_field_ || external_private ||
-                              protected_edit || !IsZenzAllowedForInput();
+  // Explicit pinning is governed by the current field and privacy mode.
+  // Leaving incognito cannot authorize automatic learning of the old edit.
+  const bool explicit_pin =
+      !input.has_key() && input.has_command() &&
+      (input.command().type() == commands::SessionCommand::PIN_CANDIDATE ||
+       input.command().type() == commands::SessionCommand::UNPIN_CANDIDATE);
+  const bool earlier_incognito = editing && context_->edited_incognito() &&
+                                 !IsIncognito(*context_) && !explicit_pin;
+  input_protects_field_ = private_input_field_ || external_private ||
+                          protected_edit || !IsZenzAllowedForInput();
+  input_blocks_persistence_ = input_protects_field_ || earlier_incognito;
   if (input_blocks_persistence_) {
     // A password field is seen when the command is sent, also for a callback:
     // unlike a declaration, it cannot be an old copy.
-    if (editing && (declaration || private_input_field_ || protected_edit ||
-                    !IsZenzAllowedForInput())) {
+    if (editing && input_protects_field_ &&
+        (declaration || private_input_field_ || protected_edit ||
+         !IsZenzAllowedForInput())) {
       context_->mutable_client_context()->set_is_private_input(true);
     }
     // The converter consumes the current request at commit, not the frozen
@@ -1737,8 +1774,12 @@ void Session::FinishInput(commands::Command* command, InputHandling handling) {
   if (handling != InputHandling::kSwitchMode) {
     UpdateLiveTextAfterOutput(command->output());
   }
-  if (input_blocks_persistence_ &&
-      handling != InputHandling::kQueryOrCallback &&
+  if (handling != InputHandling::kQueryOrCallback && IsIncognito(*context_) &&
+      (context_->state() &
+       (ImeContext::COMPOSITION | ImeContext::CONVERSION))) {
+    context_->MarkEditedIncognito();
+  }
+  if (input_protects_field_ && handling != InputHandling::kQueryOrCallback &&
       !command->output().replay_key_after_commit() &&
       (context_->state() &
        (ImeContext::COMPOSITION | ImeContext::CONVERSION))) {
@@ -3407,6 +3448,12 @@ bool Session::IMEOnWhenAlreadyOn(commands::Command* command) {
 }
 
 bool Session::CommitBeforeTurningOff(commands::Command* command) {
+  // Turning off resets the entire composer. Refuse a prefix-only commit
+  // before changing either the visible text or its learning/undo state.
+  if (context_->converter().SelectedPartialPredictionId()) {
+    Output(command);
+    return false;
+  }
   const std::optional<uint64_t> prior_id =
       HasUndoContext() ? std::optional(undo_contexts_.back().id) : std::nullopt;
   if (!Commit(command)) return false;
@@ -3616,6 +3663,15 @@ void Session::SetTable(std::shared_ptr<const composer::Table> table) {
   context_->mutable_composer()->SetTable(std::move(table));
 }
 
+void Session::InvalidatePredictions() {
+  live_suggestion_ = {};
+  context_->mutable_converter()->InvalidatePredictions();
+  for (auto& entry : undo_contexts_) {
+    if (entry.context)
+      entry.context->mutable_converter()->InvalidatePredictions();
+  }
+}
+
 void Session::SetConfig(std::shared_ptr<const config::Config> config) {
   InvalidateShownConversion();
   DCHECK(config);
@@ -3654,8 +3710,25 @@ void Session::SetConfig(std::shared_ptr<const config::Config> config) {
        old.zenz_live_correction_pipe_name() !=
            config->zenz_live_correction_pipe_name());
   const bool live_changed = context_->live_conversion() != live;
-  const bool suggestion_policy_changed =
-      old.use_dictionary_suggest() != config->use_dictionary_suggest();
+  const bool history_changed =
+      old.history_learning_level() != config->history_learning_level() ||
+      old.incognito_mode() != config->incognito_mode();
+  if (history_changed ||
+      old.use_history_suggest() != config->use_history_suggest() ||
+      old.presentation_mode() != config->presentation_mode() ||
+      old.use_realtime_conversion() != config->use_realtime_conversion() ||
+      old.use_dictionary_suggest() != config->use_dictionary_suggest()) {
+    InvalidatePredictions();
+  }
+  // A permission granted halfway through an edit is for the next edit.
+  // Reuse the existing write barrier, including for partial commits.
+  if (history_changed &&
+      (context_->state() &
+       (ImeContext::COMPOSITION | ImeContext::CONVERSION)) &&
+      old.history_learning_level() != config::Config::DEFAULT_HISTORY &&
+      config->history_learning_level() == config::Config::DEFAULT_HISTORY) {
+    context_->mutable_client_context()->set_is_private_input(true);
+  }
   // Settings do not redraw the client. A normal conversion and a correction
   // both remain visible until the next output replaces them.
   LiveText shown;
@@ -3689,12 +3762,6 @@ void Session::SetConfig(std::shared_ptr<const config::Config> config) {
     RefreshPendingConversionForPrivacy();
   }
   if (correction_changed) EndZenzFixTakenIfOver();
-  if (suggestion_policy_changed && live_suggestion_.context &&
-      !HasUsableLiveSuggestion()) {
-    // The settings transition, not a later redraw, retires the hidden
-    // suggestion. Re-enabling the setting must not resurrect its row.
-    live_suggestion_ = {};
-  }
   RememberLiveTextUntilRedraw(std::move(shown));
 }
 
@@ -3703,6 +3770,10 @@ void Session::SetRequest(std::shared_ptr<const commands::Request> request) {
   DCHECK(request);
   ClearUndoContext();
   DiscardRetry();
+  if (context_->GetRequest().is_incognito_mode() !=
+      request->is_incognito_mode()) {
+    InvalidatePredictions();
+  }
   context_->SetRequest(std::move(request));
 }
 
@@ -4149,7 +4220,8 @@ ImeContext* Session::ResolveCandidateOwner(
                ? LiveSuggestionForAction()
                : nullptr;
   }
-  if (!context_->converter().IsActive()) {
+  if (!context_->converter().IsActive() ||
+      context_->converter().HasRetiredPrediction()) {
     return nullptr;
   }
   if (!action.has_candidate_category()) {
@@ -4502,12 +4574,8 @@ bool ShouldSuppressShiftedAsciiAutoSuggestion(
     const composer::Composer& composer);
 }  // namespace
 
-void Session::OutputEditedReading(
-    commands::Command* command, ReadingEdit edit,
-    PassiveSuggestionSnapshot* held_suggestion) {
-  if (edit == ReadingEdit::kInsert) {
-    composition_holds_passive_suggestion_ = false;
-  }
+void Session::OutputEditedReading(commands::Command* command, ReadingEdit edit,
+                                  PassiveSuggestionSnapshot* held_suggestion) {
   if (MaybeStartLiveConversion(command, edit, held_suggestion)) {
     return;
   }
@@ -4518,8 +4586,6 @@ void Session::OutputEditedReading(
   if (held_suggestion != nullptr) {
     // Even an empty snapshot means the last list must stay as it was.
     // Output refreshes the reading without requesting a new prediction.
-    composition_holds_passive_suggestion_ =
-        context_->converter().CheckState(EngineConverterInterface::SUGGESTION);
     Output(command);
   } else if (Suggest(command->input())) {
     Output(command);
@@ -7815,6 +7881,22 @@ bool Session::InsertReadingCharacter(commands::Command* command) {
     const uint64_t previous_undo =
         HasUndoContext() ? undo_contexts_.back().id : 0;
     if (!CommitNotTriggeringZeroQuerySuggest(command)) return false;
+    if (command->output().has_result() &&
+        context_->state() == ImeContext::COMPOSITION &&
+        !context_->composer().Empty()) {
+      // Continue this protected reading. The prefix already owns this
+      // key's only result. Do not replay the key or start a second commit.
+      commands::Result prefix;
+      prefix.Swap(command->mutable_output()->mutable_result());
+      command->clear_output();
+      command->mutable_output()->set_consumed(true);
+      InsertKeyAndClearUndo(key);
+      Suggest(command->input());
+      Output(command);
+      prefix.Swap(command->mutable_output()->mutable_result());
+      *context_->mutable_output() = command->output();
+      return true;
+    }
     RefreshClientContextAfterCommitForNextInput(*command);
     if (key.input_style() == commands::KeyEvent::DIRECT_INPUT) {
       return InsertAndCommitDirectly(command);
@@ -8113,6 +8195,11 @@ bool Session::CommitInternal(commands::Command* command,
                              mark_preedit_as_reranked, segment_keys);
     PushUndoContext(std::move(before), converter->TakeLearningUndoId());
   } else {  // ImeContext::CONVERSION
+    if (const auto row = context_->converter().SelectedPartialPredictionId()) {
+      if (SubmitSuggestion(command, context_.get(), row)) return true;
+      Output(command);
+      return false;
+    }
     using Commit = EngineConverterInterface::ConversionCommit;
     auto before = std::make_unique<ImeContext>(*context_);
     KeepZenzCommitSegments();
@@ -8411,12 +8498,15 @@ bool Session::CommitFirstSuggestion(commands::Command* command) {
 }
 
 bool Session::SubmitSuggestion(commands::Command* command, ImeContext* owner,
-                               std::optional<int> row_id) {
+                               std::optional<int> row_id,
+                               std::unique_ptr<ImeContext> before) {
   using Result = EngineConverterInterface::SuggestionCommit;
   // Successful text/config actions are not replayed. A consumed key from
   // a rejected attempt might be; don't turn it into a new write on replay.
   if (command->input().has_expected_replay_settings() || !owner ||
-      !owner->converter().CheckState(EngineConverterInterface::SUGGESTION)) {
+      (!owner->converter().CheckState(EngineConverterInterface::SUGGESTION) &&
+       (!row_id ||
+        row_id != owner->converter().SelectedPartialPredictionId()))) {
     return false;
   }
 
@@ -8446,8 +8536,10 @@ bool Session::SubmitSuggestion(commands::Command* command, ImeContext* owner,
   const bool partial = text_commit && consumed < composer.GetLength();
   // The passive list belongs to the reading, not the live converter shown
   // behind it. Only text commits are eligible for text Undo.
-  auto before = owner == context_.get() ? std::move(context_)
-                                        : std::move(live_suggestion_.context);
+  if (!before) {
+    before = owner == context_.get() ? std::move(context_)
+                                     : std::move(live_suggestion_.context);
+  }
   context_ = std::move(committed_context);
   if (text_commit) {
     PushUndoContext(std::move(before), result == Result::kCommitted
@@ -8457,6 +8549,7 @@ bool Session::SubmitSuggestion(commands::Command* command, ImeContext* owner,
   AcceptCandidateSelection(command);
 
   if (partial) {
+    SetSessionState(ImeContext::COMPOSITION, context_.get());
     context_->mutable_composer()->DeleteRange(0, consumed);
     context_->mutable_composer()->MoveCursorToEnd();
     Suggest(command->input());
@@ -8486,6 +8579,13 @@ bool Session::CommitSegmentPrefix(commands::Command* command,
   if (command->input().has_expected_replay_settings()) {
     // An earlier failed submission can be replayed as a selection only.
     // Committing that selection now would add text/learning on reconnection.
+    Output(command);
+    return false;
+  }
+  if (const auto row = context_->converter().SelectedPartialPredictionId()) {
+    if (SubmitSuggestion(command, context_.get(), row, std::move(before))) {
+      return true;
+    }
     Output(command);
     return false;
   }
@@ -8670,8 +8770,6 @@ bool ShouldSuppressShiftedAsciiAutoSuggestion(
 }  // namespace
 
 bool Session::Suggest(const commands::Input& input) {
-  composition_holds_passive_suggestion_ = false;
-
   ConversionPreferences preferences =
       context_->converter().conversion_preferences();
   if (SuppressSuggestion(input)) {
@@ -8790,11 +8888,9 @@ bool Session::AttachPassiveSuggestionSnapshot(
 bool Session::FocusDisplayedPassiveSuggestion(commands::Command* command) {
   DCHECK(command);
 
-  // Ordinary (non-live) HOLD keeps the real converter in SUGGESTION state.
-  // Promote that exact list directly instead of calling Predict() with the
-  // newer pending-Roman composer.
-  if (composition_holds_passive_suggestion_ &&
-      context_->state() == ImeContext::COMPOSITION &&
+  // Every visible passive row owns its consumption and learning metadata.
+  // Promote the exact list, including when a pending Roman suffix held it.
+  if (context_->state() == ImeContext::COMPOSITION &&
       context_->converter().CheckState(EngineConverterInterface::SUGGESTION)) {
     commands::Output current_output;
     context_->converter().FillOutput(context_->composer(), &current_output);
@@ -8807,17 +8903,12 @@ bool Session::FocusDisplayedPassiveSuggestion(commands::Command* command) {
           current_output.candidate_window().candidate(0).id();
       if (context_->mutable_converter()
               ->FocusSuggestionCandidateWithoutPrediction(first_id)) {
-        composition_holds_passive_suggestion_ = false;
         AcceptCandidateSelection(command);
         SetSessionState(ImeContext::CONVERSION, context_.get());
         Output(command);
         return true;
       }
     }
-
-    // If the held state is no longer internally serviceable, fail open to the
-    // ordinary prediction path instead of repeatedly treating it as held.
-    composition_holds_passive_suggestion_ = false;
   }
 
   const ImeContext* suggestion_context = LiveSuggestionForAction();
@@ -8832,7 +8923,6 @@ bool Session::FocusDisplayedPassiveSuggestion(commands::Command* command) {
     return false;
   }
 
-  composition_holds_passive_suggestion_ = false;
   AcceptCandidateSelection(command);
   context_ = std::move(focused_context);
   SetSessionState(ImeContext::CONVERSION, context_.get());
@@ -9071,7 +9161,6 @@ bool Session::CompositionModeHiragana(commands::Command* command) {
     // An old suggestion belongs to the previous input mode. Drop its semantic
     // candidate list together with any passive snapshot; never hide only its
     // renderer surface while keeping an obsolete clickable candidate ID.
-    composition_holds_passive_suggestion_ = false;
     live_suggestion_ = {};
     if (context_->converter().CheckState(
             EngineConverterInterface::SUGGESTION)) {

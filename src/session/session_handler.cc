@@ -317,25 +317,33 @@ bool SessionHandler::ReloadAndWait(commands::Command* command) {
   return true;
 }
 
+void SessionHandler::InvalidatePredictions() {
+  for (SessionElement& element : *session_map_) {
+    if (element.value) element.value->InvalidatePredictions();
+  }
+}
+
 bool SessionHandler::ClearUserHistory(commands::Command* command) {
   MOZC_VLOG(1) << "Clearing user history";
+  InvalidatePredictions();
   return engine_->ClearUserHistory();
 }
 
 bool SessionHandler::ClearUserPrediction(commands::Command* command) {
   MOZC_VLOG(1) << "Clearing user prediction";
+  InvalidatePredictions();
   return engine_->ClearUserPrediction();
 }
 
 bool SessionHandler::ClearUnusedUserPrediction(commands::Command* command) {
   MOZC_VLOG(1) << "Clearing unused user prediction";
+  InvalidatePredictions();
   return engine_->ClearUnusedUserPrediction();
 }
 
 bool SessionHandler::AddUserHistory(commands::Command* command) {
   if (config_->incognito_mode() ||
-      config_->history_learning_level() != config::Config::DEFAULT_HISTORY ||
-      !config_->use_history_suggest()) {
+      config_->history_learning_level() != config::Config::DEFAULT_HISTORY) {
     return false;
   }
   const auto& user_history_data = command->input().user_history_data();
@@ -392,6 +400,10 @@ bool SessionHandler::ProcessDictionaryCostRequest(
 
 bool SessionHandler::GetConfig(commands::Command* command) {
   MOZC_VLOG(1) << "Getting config";
+  // A repaired file can restore normal operation without restarting the IME.
+  if (config::ConfigHandler::GetSharedConfig()->config_recovery_required()) {
+    config::ConfigHandler::Reload();
+  }
   // The config may have changed through another local path. Synchronize only
   // when necessary and return the same snapshot that sessions observe.
   UpdateSessions();
@@ -420,8 +432,8 @@ bool SessionHandler::CompareAndSetConfig(commands::Command* command) {
   using UpdateResult = config::ConfigHandler::UpdateResult;
   config::Config committed;
   const UpdateResult result = config::ConfigHandler::CompareAndSetConfig(
-      command->input().expected_config(), command->input().config(),
-      &committed);
+      command->input().expected_config(), command->input().config(), &committed,
+      command->input().type() == commands::Input::RECOVER_CONFIG);
   auto* output = command->mutable_output();
   switch (result) {
     case UpdateResult::kSuccess:
@@ -496,6 +508,7 @@ bool SessionHandler::EvalCommand(commands::Command* command) {
     case commands::Input::SET_CONFIG:
       eval_succeeded = SetConfig(command);
       break;
+    case commands::Input::RECOVER_CONFIG:
     case commands::Input::COMPARE_AND_SET_CONFIG:
       eval_succeeded = CompareAndSetConfig(command);
       break;

@@ -67,9 +67,11 @@ class QtLocalClient final : public mozc::client::Client {
     return true;
   }
   mozc::commands::Output::ConfigUpdateResult CompareAndSetConfig(
-      const Config &expected, const Config &requested, Config *saved) override {
+      const Config &expected, const Config &requested, Config *saved,
+      bool recover_config) override {
     using Output = mozc::commands::Output;
-    switch (ConfigHandler::CompareAndSetConfig(expected, requested, saved)) {
+    switch (ConfigHandler::CompareAndSetConfig(expected, requested, saved,
+                                               recover_config)) {
       case ConfigHandler::UpdateResult::kSuccess: return Output::CONFIG_UPDATE_SUCCESS;
       case ConfigHandler::UpdateResult::kConflict: return Output::CONFIG_UPDATE_CONFLICT;
       default: return Output::CONFIG_UPDATE_FAILED;
@@ -99,6 +101,10 @@ BOOL MKBeginQtCase(NSInteger number, NSString *directory) {
       profile.set_candidate_ruby_font_name("Legacy font");
       break;
     case 2: break;
+    case 158:
+      profile.set_use_history_suggest(false);
+      profile.set_settings_dialog_category(Config::SETTINGS_SUGGESTIONS);
+      break;
     case 3: profile.set_external_dictionary_path("/legacy.tsv"); break;
     case 5: *profile.add_character_form_rules() = LegacyForm(); break;
     case 23: {
@@ -156,7 +162,7 @@ NSDictionary<NSString *, id> *MKQtObservedFields(NSData *data) {
     @"direct_commit_key": @(config.direct_commit_key()),
   };
 }
-NSData *MKQtWithHistory(NSData *data, BOOL history) {
+NSData *MKQtWithHistoryDisplay(NSData *data, BOOL history) {
   Config config;
   if (!config.ParseFromArray(data.bytes, static_cast<int>(data.length))) return nil;
   config.set_use_history_suggest(history);

@@ -1588,6 +1588,32 @@
     ]
   },
   {
+    "name": "history_manual_without_auto",
+    "description": "With both automatic sources off, a made-up phrase committed as kana is learned and reachable with Tab. Turning automatic history on and back off changes only the list while typing, including during live conversion.",
+    "config": {"live_conversion": false, "history_suggest": false, "dictionary_suggest": false, "realtime_conversion": false},
+    "steps": [
+      {"type": "zunbarabaroba"}, {"wait": 1}, {"key": "Enter"},
+      {"check": {"text": "ずんばらばろば", "marked": ""}, "label": "learn a phrase absent from the dictionary"},
+      {"insert": "\n"},
+      {"type": "zunba"}, {"wait": 1},
+      {"check": {"list": false, "marked": "ずんば"}, "label": "no automatic history while typing"},
+      {"key": "Tab"}, {"wait": 1},
+      {"check": {"list": true, "focused": "ずんばらばろば", "marked": "ずんばらばろば"}, "label": "Tab can use the new history"},
+      {"key": "Escape", "repeat": 3},
+      {"config": {"live_conversion": true, "history_suggest": true}},
+      {"type": "zunba"}, {"wait": 1},
+      {"check": {"candidates_start": ["ずんばらばろば"]}, "label": "automatic history can show the same phrase"},
+      {"key": "Escape", "repeat": 3},
+      {"config": {"history_suggest": false}},
+      {"type": "zunba"}, {"wait": 1},
+      {"check": {"list": false, "focused": ""}, "label": "no stale automatic list in live conversion"},
+      {"key": "Tab"}, {"wait": 1},
+      {"check": {"list": true, "focused": "ずんばらばろば", "marked": "ずんばらばろば"}, "label": "Tab still uses history in live conversion"},
+      {"key": "Enter"},
+      {"check": {"text": "ずんばらばろば\nずんばらばろば", "marked": "", "list": false}, "label": "commit the displayed phrase once"}
+    ]
+  },
+  {
     "name": "history_prediction_deleted",
     "description": "Ctrl+Delete on a learned prediction removes it from the history: typing the same reading again no longer offers it, with live conversion off and on. The word is learned as kana with live conversion off.",
     "config": {"suggest": true},

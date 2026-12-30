@@ -227,6 +227,34 @@ TEST(ConversionRequestTest, IncognitoModeTest) {
   }
 }
 
+TEST(ConversionRequestTest, HistoryRequiresAnExplicitPredictionWhenHidden) {
+  config::Config config;
+  config.set_use_history_suggest(false);
+  ConversionRequest::Options options;
+  const auto allowed = [&] {
+    return ConversionRequestBuilder()
+        .SetConfig(config)
+        .SetOptions(options)
+        .Build()
+        .AllowsHistoryPrediction();
+  };
+  for (auto type : {ConversionRequest::PREDICTION,
+                    ConversionRequest::PARTIAL_PREDICTION}) {
+    options.request_type = type;
+    options.explicit_prediction = false;
+    EXPECT_FALSE(allowed());
+    options.explicit_prediction = true;
+    EXPECT_TRUE(allowed());
+  }
+  config.set_history_learning_level(config::Config::READ_ONLY);
+  EXPECT_TRUE(allowed());
+  config.set_presentation_mode(true);
+  EXPECT_FALSE(allowed());
+  config.set_presentation_mode(false);
+  config.set_history_learning_level(config::Config::NO_HISTORY);
+  EXPECT_FALSE(allowed());
+}
+
 TEST(ConversionRequestTest, PrivateInputUsesReadOnlyMozcHistory) {
   config::Config config;
   config.set_history_learning_level(config::Config::DEFAULT_HISTORY);

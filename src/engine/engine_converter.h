@@ -201,6 +201,7 @@ class EngineConverter : public EngineConverterInterface {
                                            const commands::Context& context,
                                            size_t* consumed_key_size) override;
 
+  std::optional<int> SelectedPartialPredictionId() const override;
   SuggestionCommit CommitSuggestionById(
       int id, const composer::Composer& composer,
       const commands::Context& context, size_t* consumed_key_size) override;
@@ -300,6 +301,8 @@ class EngineConverter : public EngineConverterInterface {
   bool CandidateMoveToShortcut(char shortcut) override;
 
   // Operation for the candidate list.
+  void InvalidatePredictions() override;
+  bool HasRetiredPrediction() const override { return retired_prediction_; }
   void SetCandidateListVisible(bool visible) override;
   bool IsCandidateListVisible() const override {
     return candidate_list_visible_;
@@ -614,7 +617,10 @@ class EngineConverter : public EngineConverterInterface {
   // True only for a candidate focused from the displayed suggestion list.
   // Do not confuse this with a normally generated prediction candidate.
   // Reset on new prediction/conversion, cancel, and commit.
-  bool focused_suggestion_for_learning_ = false;
+  size_t suggestion_prefix_size_ = 0;
+  // A policy change may leave one already-selected word in the preedit.
+  // It is not an actionable row or a source of further predictions.
+  bool retired_prediction_ = false;
   std::optional<Segments::SingleChoice> replacement_;
 
   // Default conversion preferences.

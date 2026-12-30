@@ -99,11 +99,17 @@ class ImeContext final {
   bool use_live_conversion() const {
     return data_.live_conversion && !reconverting_selection();
   }
+  // Keep the origin of this reading across snapshots and partial commits.
+  bool edited_incognito() const { return data_.edited_incognito; }
+  void MarkEditedIncognito() { data_.edited_incognito = true; }
   State state() const { return data_.state; }
   void set_state(State state) {
     if (state != data_.state) {
       data_.conversion_started_live =
           state == CONVERSION && use_live_conversion();
+      if (state == DIRECT || state == PRECOMPOSITION) {
+        data_.edited_incognito = false;
+      }
       data_.state = state;
     }
   }
@@ -174,6 +180,7 @@ class ImeContext final {
 
     State state;
     bool conversion_started_live = false;
+    bool edited_incognito = false;
     commands::Capability client_capability;
     commands::ApplicationInfo application_info;
     commands::Context client_context;

@@ -993,13 +993,15 @@ bool Client::SetConfig(const config::Config &config) {
 
 commands::Output::ConfigUpdateResult Client::CompareAndSetConfig(
     const config::Config& expected, const config::Config& config,
-    config::Config* committed) {
+    config::Config* committed, bool recover_config) {
   if (committed == nullptr) {
     return commands::Output::CONFIG_UPDATE_FAILED;
   }
   commands::Input input;
   InitInput(&input);
-  input.set_type(commands::Input::COMPARE_AND_SET_CONFIG);
+  // Send exactly once. Even a lost response can mean the write committed.
+  input.set_type(recover_config ? commands::Input::RECOVER_CONFIG
+                                : commands::Input::COMPARE_AND_SET_CONFIG);
   *input.mutable_expected_config() = expected;
   *input.mutable_config() = config;
 

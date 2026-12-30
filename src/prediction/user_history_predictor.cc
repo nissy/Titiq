@@ -1370,7 +1370,7 @@ bool UserHistoryPredictor::ShouldPredict(
       return false;
     }
 
-    if (!request.config().use_history_suggest()) {
+    if (!request.AllowsHistoryPrediction()) {
       MOZC_VLOG(2) << "no history suggest";
       return false;
     }
@@ -1944,14 +1944,6 @@ void UserHistoryPredictor::Finish(const ConversionRequest& request,
     return;
   }
 
-  // Without history suggestions, only typing corrections are learned: they
-  // fix the reading of a conversion and are not shown as suggestions.
-  const bool learn_history = request.config().use_history_suggest();
-  if (!learn_history && !request.AllowsLearnedTypingCorrection()) {
-    MOZC_VLOG(2) << "no history suggest";
-    return;
-  }
-
   const auto lock = storage_.AcquireLearningLock();
   if (!lock) return;
 
@@ -2022,10 +2014,7 @@ void UserHistoryPredictor::Finish(const ConversionRequest& request,
 
   // A generated correction can confirm the existing mapping without creating
   // an ordinary history entry for the mistyped reading.
-  if (!learn_history) {
-    // Keep only the correction learned above.
-  } else if (!(selected.attributes &
-               converter::Attribute::NO_SUGGEST_LEARNING)) {
+  if (!(selected.attributes & converter::Attribute::NO_SUGGEST_LEARNING)) {
     const SegmentsForLearning learning_segments =
         MakeLearningSegments(request, results);
     learn(learning_segments);

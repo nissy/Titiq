@@ -114,6 +114,7 @@ class SessionHandler {
   bool SendInput(commands::Command* command);
   // Syncs internal data to local file system and wait for finish.
   bool SyncData(commands::Command* command);
+  void InvalidatePredictions();
   bool ClearUserHistory(commands::Command* command);
   bool ClearUserPrediction(commands::Command* command);
   bool ClearUnusedUserPrediction(commands::Command* command);

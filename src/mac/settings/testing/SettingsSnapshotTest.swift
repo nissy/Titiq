@@ -63,6 +63,10 @@ final class SettingsSnapshotTest: XCTestCase {
             try write("\(category.rawValue)_\(category)_details", to: outputs)
         }
         try writeAppearance(store, to: outputs)
+        store.reload()
+        store.set("config_recovery_required", true)
+        show(store, dark: false)
+        try write("history_recovery", to: outputs)
     }
 
     private func writeAppearance(_ store: SettingsStore, to outputs: URL) throws {

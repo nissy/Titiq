@@ -273,6 +273,22 @@ final class SettingsStore: InputOwner {
     }
 }
 
+extension SettingsStore {
+    var needsRecovery: Bool { bool("config_recovery_required") }
+    var historyAvailable: Bool { number("history_learning_level") != 2 }
+
+    func recoverConfig() {
+        guard loaded && needsRecovery else { return }
+        if let failure = client.recoverConfig() {
+            if client.lastSaveNeedsReload { loaded = false }
+            error = failure
+            return
+        }
+        accept(client.values())
+        generation += 1
+    }
+}
+
 func conditionPrefix(_ text: String, limit: Int = 128) -> String {
     var units = text.utf16.prefix(limit)
     if let last = units.last, UTF16.isLeadSurrogate(last) { units = units.dropLast() }

@@ -313,6 +313,12 @@ class EngineConverterInterface {
       size_t index, const composer::Composer& composer,
       const commands::Context& context, size_t* committed_key_size) = 0;
 
+  // A focused prediction can still consume only a prefix. Submit that
+  // selection by this exact ID so the composer retains the remaining text.
+  virtual std::optional<int> SelectedPartialPredictionId() const {
+    return std::nullopt;
+  }
+
   virtual SuggestionCommit CommitSuggestionById(
       int id, const composer::Composer& composer,
       const commands::Context& context, size_t* committed_key_size) = 0;
@@ -561,6 +567,9 @@ class EngineConverterInterface {
   virtual bool CandidateMoveToShortcut(char shortcut) = 0;
 
   // Operation for the candidate list.
+  // Retire prediction rows without changing the edit or a conversion list.
+  virtual void InvalidatePredictions() {}
+  virtual bool HasRetiredPrediction() const { return false; }
   virtual void SetCandidateListVisible(bool visible) = 0;
   // Whether the candidate list is open.  Lightweight implementations never
   // open one.

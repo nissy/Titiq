@@ -876,6 +876,19 @@ TEST_F(ClientTest, CompareAndSetConfigRequiresExplicitAcknowledgement) {
             commands::Output::CONFIG_UPDATE_UNKNOWN);
 }
 
+TEST_F(ClientTest, RecoveryUsesDedicatedCommand) {
+  ASSERT_TRUE(SetupConnection(0));
+  config::Config expected, requested, committed;
+  commands::Input generated;
+  commands::Output missing_reply;
+  missing_reply.set_id(0);
+  SetMockOutput(missing_reply);
+  EXPECT_EQ(client_->CompareAndSetConfig(expected, requested, &committed, true),
+            commands::Output::CONFIG_UPDATE_UNKNOWN);
+  GetGeneratedInput(&generated);
+  EXPECT_EQ(generated.type(), commands::Input::RECOVER_CONFIG);
+}
+
 TEST_F(ClientTest, GetConfig) {
   const int mock_id = 0;
   EXPECT_TRUE(SetupConnection(mock_id));

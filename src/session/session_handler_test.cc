@@ -1751,14 +1751,12 @@ TEST_F(SessionHandlerTest, AddUserHistoryRespectsPrivacySettings) {
   update_config(config);
   EXPECT_EQ(add_history(), commands::Output::SESSION_FAILURE);
 
-  // User history suggestions disabled: no explicit history additions.
-  config.set_history_learning_level(config::Config::DEFAULT_HISTORY);
+  // The original display switch has no effect on recording permissions.
   config.set_use_history_suggest(false);
+  config.set_history_learning_level(config::Config::READ_ONLY);
   update_config(config);
   EXPECT_EQ(add_history(), commands::Output::SESSION_FAILURE);
-
-  // Re-enabling all three settings restores the normal behavior.
-  config.set_use_history_suggest(true);
+  config.set_history_learning_level(config::Config::DEFAULT_HISTORY);
   update_config(config);
   EXPECT_EQ(add_history(), commands::Output::SESSION_SUCCESS);
 }

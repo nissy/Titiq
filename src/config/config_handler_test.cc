@@ -1289,10 +1289,67 @@ TEST_F(ConfigHandlerTest, TitiqProductDefaultsPreserveExplicitSettings) {
   EXPECT_TRUE(output.use_realtime_conversion());
 }
 
-// Strict reading is opt-in. Missing fields must remain OFF, while an explicit
-// ON preference must survive persistence and reload.
-// A legacy on-disk config may contain only field 1011. Normalization must
-// preserve that choice for all three new fields without rewriting the file.
+TEST_F(ConfigHandlerTest, DisplayToggleProtectsTheOriginalFile) {
+  TempDirectory dir = testing::MakeTempDirectoryOrDie();
+  const std::string file = FileUtil::JoinPath(dir.path(), "original.db");
+  Config legacy;
+  legacy.set_use_history_suggest(false);
+  ASSERT_OK(FileUtil::SetContents(file, legacy.SerializeAsString()));
+  ConfigHandler::SetConfigFileNameForTesting(file);
+  const Config initial = ConfigHandler::GetCopiedConfig();
+  Config next = initial;
+  next.set_use_history_suggest(true);
+  legacy.set_incognito_mode(true);
+  ASSERT_OK(FileUtil::SetContents(file, legacy.SerializeAsString()));
+  Config saved;
+  EXPECT_NE(ConfigHandler::CompareAndSetConfig(initial, next, &saved),
+            ConfigHandler::UpdateResult::kSuccess);
+  EXPECT_EQ(FileUtil::GetContents(file).value_or(""), legacy.SerializeAsString());
+  EXPECT_FALSE(ConfigHandler::GetCopiedConfig().use_history_suggest());
+
+  // Once refreshed, an ordinary settings save can toggle display while
+  // keeping the new privacy setting intact.
+  ConfigHandler::Reload();
+  const Config refreshed = ConfigHandler::GetCopiedConfig();
+  next = refreshed;
+  next.set_use_history_suggest(true);
+  ASSERT_EQ(ConfigHandler::CompareAndSetConfig(refreshed, next, &saved),
+            ConfigHandler::UpdateResult::kSuccess);
+  EXPECT_TRUE(saved.use_history_suggest());
+  EXPECT_TRUE(saved.incognito_mode());
+  EXPECT_FALSE(CanSuggestHistory(saved));
+}
+
+TEST_F(ConfigHandlerTest, CorruptSettingsFailClosedUntilExplicitReset) {
+  TempDirectory dir = testing::MakeTempDirectoryOrDie();
+  const std::string file = FileUtil::JoinPath(dir.path(), "broken.db");
+  using Result = ConfigHandler::UpdateResult;
+  for (const std::string bytes : {"", "invalid"}) {
+    ASSERT_OK(FileUtil::SetContents(file, bytes));
+    ConfigHandler::SetConfigFileNameForTesting(file);
+    const Config locked = ConfigHandler::GetCopiedConfig();
+    ASSERT_TRUE(locked.config_recovery_required());
+    EXPECT_TRUE(locked.incognito_mode());
+    EXPECT_FALSE(locked.use_history_suggest());
+    EXPECT_EQ(locked.history_learning_level(), Config::NO_HISTORY);
+    EXPECT_FALSE(locked.learn_typing_corrections());
+    Config defaults = ConfigHandler::GetProductDefaultConfig();
+    Config committed;
+    EXPECT_FALSE(ConfigHandler::SetConfig(defaults));
+    EXPECT_EQ(ConfigHandler::CompareAndSetConfig(locked, defaults, &committed),
+              Result::kFailure);
+    EXPECT_EQ(FileUtil::GetContents(file).value_or("lost"), bytes);
+    ConfigHandler::Reload();
+    EXPECT_TRUE(ConfigHandler::GetCopiedConfig().config_recovery_required());
+    ASSERT_EQ(ConfigHandler::CompareAndSetConfig(
+                  locked, defaults, &committed, true),
+              Result::kSuccess);
+    ConfigHandler::Reload();
+    EXPECT_FALSE(ConfigHandler::GetCopiedConfig().has_config_recovery_required());
+    EXPECT_TRUE(ConfigHandler::GetCopiedConfig().use_history_suggest());
+  }
+}
+
 TEST_F(ConfigHandlerTest, CompareAndSetConfigReturnsCommittedSnapshot) {
   TempDirectory temp_dir = testing::MakeTempDirectoryOrDie();
   const std::string file = FileUtil::JoinPath(temp_dir.path(), "cas.db");

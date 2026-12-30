@@ -8,6 +8,7 @@
 #include <utility>
 #include <vector>
 
+#include "config/config_handler.h"
 #include "google/protobuf/json/json.h"
 #include "renderer/mac/CandidateView.h"
 #include "renderer/mac/RendererShadowWindow.h"
@@ -44,8 +45,8 @@ using Layout = mozc::renderer::mac::WindowContentLayout;
 // phrase). No more than the count set.
 commands::CandidateWindow TypingList(const config::Config &config) {
   std::vector<const char *> values;
-  if (config.use_history_suggest()) values.push_back("会場の雰囲気がいい");
-  if (config.use_dictionary_suggest() && config.use_realtime_conversion()) {
+  if (mozc::config::CanSuggestHistory(config)) values.push_back("会場の雰囲気がいい");
+  if (!config.presentation_mode() && config.use_dictionary_suggest() && config.use_realtime_conversion()) {
     values.push_back("会場の雰囲気");
   }
   values.resize(std::min<size_t>(values.size(), std::clamp<int>(config.suggestions_size(), 1, 9)));

@@ -33,11 +33,15 @@ private struct InactivePage: View {
 }
 
 extension SettingsLifecycleTest {
-    private func qtCase(_ number: Int, _ run: () throws -> Void) throws {
+    private func qtCase(_ number: Int, broken: Bool = false, _ run: () throws -> Void) throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
         defer { MKEndQtCase(); try? FileManager.default.removeItem(at: dir) }
         XCTAssertTrue(MKBeginQtCase(number, dir.path))
+        if broken {
+            try Data().write(to: dir.appendingPathComponent("config1.db"))
+            MKReloadQtConfig()
+        }
         _ = NSApplication.shared
         try run()
     }
@@ -79,6 +83,41 @@ extension SettingsLifecycleTest {
         return try XCTUnwrap(value as? NSNumber).boolValue
     }
 
+    func testHistoryDisplayOffIsEditableWithoutChangingLearning() throws {
+        try qtCase(158) {
+            let store = SettingsStore()
+            let window = parentWindow(store)
+            defer { window.close() }
+            let before = MKQtConfig()
+            XCTAssertFalse(try checked(historyLabel, in: window))
+            try press(historyLabel, in: window)
+            XCTAssertEqual(try readControls(store), MKQtWithHistoryDisplay(before, true))
+            try press("適用", in: window)
+            MKReloadQtConfig()
+            XCTAssertTrue(SettingsStore().bool("use_history_suggest"))
+        }
+    }
+
+    func testBrokenSettingsRequireConfirmationToRestoreDefaults() throws {
+        try qtCase(158, broken: true) {
+            let store = SettingsStore()
+            let window = parentWindow(store)
+            defer { window.close() }
+            XCTAssertTrue(store.needsRecovery)
+            try press("初期値に戻す…", in: window)
+            try dismiss("キャンセル", sheet: XCTUnwrap(window.attachedSheet))
+            XCTAssertTrue(store.needsRecovery)
+            try press("初期値に戻す…", in: window)
+            try dismiss("実行", sheet: XCTUnwrap(window.attachedSheet))
+            XCTAssertFalse(store.needsRecovery)
+            MKReloadQtConfig()
+            let reopened = SettingsStore()
+            XCTAssertFalse(reopened.needsRecovery)
+            XCTAssertTrue(reopened.bool("use_history_suggest"))
+            XCTAssertEqual(reopened.number("history_learning_level"), 0)
+        }
+    }
+
     func testQt01UnrelatedApplyPreservesLegacyValuesAndPresence() throws {
         try qtCase(1) {
             let expected = MKQtConfig()
@@ -88,7 +127,7 @@ extension SettingsLifecycleTest {
             defer { page.close() }
             try press(historyLabel, in: page)
             let history = try checked(historyLabel, in: page)
-            XCTAssertEqual(try readControls(store), MKQtWithHistory(expected, history))
+            XCTAssertEqual(try readControls(store), MKQtWithHistoryDisplay(expected, history))
             XCTAssertTrue(store.save())
             MKReloadQtConfig()
             let reopened = SettingsStore()
