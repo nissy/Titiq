@@ -980,13 +980,14 @@ PosixZenzResponse CompareSentences(const PosixZenzRequest& request,
   std::string_view rest = request.verify_target;
   if (rest.empty()) return result;
   const char mode = rest.front();
+  const bool two_words = mode == 'G';
   const bool joint = mode == 'E';
   const bool mixed = joint || (mode >= '2' && mode <= '9');
   const bool confirmed = mode == 'A';
   const bool retained = mode == 'D';
   const bool replayed = mode == 'F';
-  if (!replayed && !mixed && !confirmed && !retained && mode != 'B' &&
-      mode != 'C')
+  if (!two_words && !replayed && !mixed && !confirmed && !retained &&
+      mode != 'B' && mode != 'C')
     return result;
   rest.remove_prefix(1);
   size_t strict = mixed && !joint ? static_cast<size_t>(mode - '0') : 0;
@@ -1013,6 +1014,7 @@ PosixZenzResponse CompareSentences(const PosixZenzRequest& request,
   if (retained &&
       (choices.size() != 2 || !SameQuantity(choices[0], choices[1])))
     return result;
+  if (two_words && choices.size() != 3) return result;
   if (joint && ordinary >= choices.size()) return result;
   if (((confirmed || replayed) && choices.size() != 2) || choices.size() < 2 ||
       strict >= choices.size())
@@ -1023,6 +1025,7 @@ PosixZenzResponse CompareSentences(const PosixZenzRequest& request,
   ContextChars(request.prompt, &begin, &end);
   const auto context =
       std::string_view(request.prompt).substr(begin, end - begin);
+  if (two_words && context.empty()) return result;
   const auto scores = score(context, choices, stop);
   if (stop() || scores.size() != choices.size() ||
       !std::all_of(scores.begin(), scores.end(),
@@ -1031,7 +1034,9 @@ PosixZenzResponse CompareSentences(const PosixZenzRequest& request,
   // Keep the original winner if it qualified for verification. Otherwise
   // a joint revision can compete even when one of its edits alone narrowly
   // wins the language-model vote. Verify only one challenger per request.
-  const auto boundary = joint ? scores.begin() + ordinary : scores.end();
+  const auto boundary = two_words ? scores.begin() + 2
+                        : joint   ? scores.begin() + ordinary
+                                  : scores.end();
   auto winner = std::max_element(scores.begin(), boundary);
   // Require independent support for the first substitution as well.
   if (joint && *winner - scores.front() < kMinSupport &&
@@ -1039,6 +1044,12 @@ PosixZenzResponse CompareSentences(const PosixZenzRequest& request,
     const auto extra = std::max_element(boundary, scores.end());
     if (*extra >= *winner - std::log(2.0)) winner = extra;
   }
+  // Preserve an already qualified full restoration. The extra path
+  // needs positive local evidence on both words and a positive contextual
+  // lead over both existing paths.
+  if (two_words && *winner - scores.front() < kMinSupport &&
+      scores[2] > *winner)
+    winner = scores.begin() + 2;
   const size_t best = winner - scores.begin();
   const bool combined_edit = joint && best >= ordinary;
   const double margin = scores[best] - scores.front();
@@ -1053,12 +1064,14 @@ PosixZenzResponse CompareSentences(const PosixZenzRequest& request,
   if (replayed) minimum = std::log(5.0);
   if (retained) minimum = std::log(20.0);
   if (combined_edit) minimum = std::log(2.0);
+  if (two_words && best == 2) minimum = 0;
   if (margin >= minimum) {
     if (auto tail = AfterEcho(context, choices.front(), choices[best])) {
       const auto local = score(*tail, {choices.front(), choices[best]}, stop);
       if (stop() || local.size() != 2 || !std::isfinite(local[1] - local[0]))
         return result;
-      if (local[1] - local[0] < minimum) {
+      if (local[1] - local[0] < minimum ||
+          (two_words && best == 2 && local[1] <= local[0])) {
         result.status = zenz::kZenzWireStatusOk;
         result.value.assign(1, 0);
         return result;
@@ -1072,9 +1085,10 @@ PosixZenzResponse CompareSentences(const PosixZenzRequest& request,
     // A strict comparison needs a stable sign. Replacing a whole kanji
     // compound also needs a stable margin, including the first batch.
     const bool require_both = mode == 'B' || (mixed && best >= strict);
-    auto policy = retained ? LeadPolicy{-0.7 * margin, true}
-                           : ReviewPolicy(choices.front(), choices[best],
-                                          require_both, margin);
+    auto policy = two_words && best == 2 ? LeadPolicy{0}
+                  : retained ? LeadPolicy{-0.7 * margin, true}
+                             : ReviewPolicy(choices.front(), choices[best],
+                                            require_both, margin);
     if (combined_edit) policy.minimum = std::max(policy.minimum, std::log(2.0));
     LlamaVerifier::ScopedComparison comparison(
         verifier,

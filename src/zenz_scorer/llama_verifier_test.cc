@@ -509,6 +509,32 @@ TEST(LlamaVerifyBackendTest, JointRevisionKeepsOrdinaryWinnerAndRequiresBoth) {
   EXPECT_EQ(backend(request).value, std::string(1, 1));
 }
 
+TEST(LlamaVerifyBackendTest, TwoWordsRequireContextAndClearWinner) {
+  if (ModelPath().empty()) GTEST_SKIP();
+  LlamaVerifierOptions options;
+  options.use_gpu = false;
+  options.model_path = ModelPath();
+  auto verifier = std::make_shared<LlamaVerifier>(options);
+  int calls = 0;
+  auto backend = CreateLlamaVerifyBackend(
+      verifier, std::chrono::seconds(60),
+      [&](auto, const auto&, const auto&) {
+        ++calls;
+        return std::vector<double>{0, -1, 0};
+      },
+      [] { return true; });
+  PosixZenzRequest request;
+  request.verify = request.rerank = true;
+  request.prompt = "\uEE02会場で\uEE00コウエンヲキク\uEE01";
+  request.verify_target = std::string("G公園をきく") + '\0' + "公園を聞く";
+  EXPECT_NE(backend(request).status, zenz::kZenzWireStatusOk);
+  request.verify_target += std::string(1, 0) + "講演を聴く";
+  EXPECT_EQ(backend(request).value, std::string(1, 0));
+  request.prompt = "\uEE02\uEE00コウエンヲキク\uEE01";
+  EXPECT_NE(backend(request).status, zenz::kZenzWireStatusOk);
+  EXPECT_EQ(calls, 1);
+}
+
 TEST(LlamaVerifyBackendTest, ReplayedStemNeedsContextAndExactlyTwoChoices) {
   if (ModelPath().empty()) GTEST_SKIP();
   LlamaVerifierOptions options;

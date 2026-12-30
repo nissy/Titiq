@@ -61,7 +61,8 @@ inline constexpr std::u32string_view kReviewNumberChars =
 // (both models must agree), C (combined scores), D (retained word before
 // an unchanged quantity, pair only), E followed by three digits 1..9
 // (first strict index, first joint revision, corresponding single edit),
-// F (dictionary-checked compound stem, pair only), or a digit 2..9 (first
+// F (dictionary-checked compound stem, pair only), G (baseline, original,
+// two-word alternative), or a digit 2..9 (first
 // index requiring both, earlier entries combined), then a NUL-separated list of
 // nonempty sentences (baseline first). Response value: one zero-based
 // index byte, no token information. Never ask an old scorer for v4.

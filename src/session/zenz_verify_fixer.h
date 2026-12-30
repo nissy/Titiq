@@ -174,6 +174,8 @@ class ZenzVerifyFixer {
   void RecordPromptCoverage(absl::string_view debug);
   size_t LinkedSourceChoice() const { return linked_source_choice_; }
   size_t FirstLinkedChoice() const { return first_linked_choice_; }
+  // Zero unless the two original runners-up were appended as one choice.
+  size_t TwoWordChoice() const { return two_word_choice_; }
   bool ReviewsBeforeCounter() const { return before_counter_; }
   bool ConfirmScoredPair() const {
     return confirm_scored_pair_ && complete_prompts_;
@@ -239,6 +241,7 @@ class ZenzVerifyFixer {
   enum class ReviewPrune { kNone, kProtected, kFullScore };
   ReviewPrune ReviewPruneReason() const { return review_prune_; }
   bool HasLinkedWinner() const { return linked_winner_; }
+  bool HasTwoWordWinner() const { return two_word_winner_; }
   bool HasReviewWinner() const { return review_winner_; }
   std::string FocusTarget() const;
   void ScoreFocus(const std::vector<zenz::ZenzTokenInfo>& tokens);
@@ -322,6 +325,8 @@ class ZenzVerifyFixer {
                        const std::vector<std::string>& readings);
   void AddLinkedChoices(const FocusInput& first, const FocusInput& last,
                         size_t tail);
+  void ConsiderTwoWords(const FocusInput& first, const FocusInput& last,
+                        const std::vector<std::string>& readings);
   void ConsiderRetainedWord(const FocusInput& first, const FocusInput& last,
                             const std::vector<std::string>& readings);
   void AddCloseAlternatives(const FocusInput& input, bool review_head);
@@ -332,6 +337,7 @@ class ZenzVerifyFixer {
   std::optional<FocusInput> review_input_;
   std::optional<Review> review_;
   bool linked_winner_ = false;
+  bool two_word_winner_ = false;
   bool review_winner_ = false;
   ReviewPrune review_prune_ = ReviewPrune::kNone;
   // Full and local scores belong only to this check. Short inputs never
@@ -361,6 +367,7 @@ class ZenzVerifyFixer {
   size_t linked_source_choice_ =
       0;  // The single edit shared by every joint path.
   size_t first_linked_choice_ = 0;  // Zero unless a joint path was appended.
+  size_t two_word_choice_ = 0;
   bool rerank_pending_ = false;
   bool confirm_scored_pair_ = false;
   bool complete_prompts_ = true;

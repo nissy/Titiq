@@ -1258,6 +1258,54 @@ void ZenzVerifyFixer::AddLinkedChoices(const FocusInput& first,
   }
 }
 
+// A kana correction to the second word can hide both runners-up. Preserve
+// the existing restoration vote and compare at most one additional path.
+void ZenzVerifyFixer::ConsiderTwoWords(
+    const FocusInput& first, const FocusInput& last,
+    const std::vector<std::string>& readings) {
+  const auto& old = first.review_groups;
+  const auto& now = last.review_groups;
+  if (old.size() != 2 || now.size() != 2 || readings.size() != 2 ||
+      last.source != verified_source_ || rerank_choices_.size() != 2 ||
+      rerank_choices_[1].text != first.text || old[0].size() < 2 ||
+      old[1].size() < 2 || now[0].empty() || now[1].empty() ||
+      now[0][0] != old[0][0] || now[1][0] != readings[1] ||
+      now[0][0] + now[1][0] != last.text ||
+      !Spells(first.tokens, Fold(first.text)) ||
+      !Spells(last.tokens, Fold(last.text)))
+    return;
+  const auto kana = [](char32_t c) {
+    return Util::GetScriptType(c) == Util::HIRAGANA;
+  };
+  FocusSentence pair;
+  for (size_t i = 0; i < 2; ++i) {
+    const auto from = Util::Utf8ToUtf32(old[i][0]);
+    const auto to = Util::Utf8ToUtf32(old[i][1]);
+    const auto key = Util::Utf8ToUtf32(readings[i]);
+    const size_t n =
+        std::find_if_not(from.begin(), from.end(), NonNumericKanji) -
+        from.begin();
+    if (!n || n == from.size() || from.size() != to.size() ||
+        from.front() == to.front() ||
+        !std::all_of(to.begin(), to.begin() + n, NonNumericKanji) ||
+        !std::all_of(from.begin() + n, from.end(), kana) ||
+        from.substr(n) != to.substr(n) || !absl::c_all_of(key, kana) ||
+        key.size() <= from.size() - n || !key.ends_with(from.substr(n)) ||
+        ProtectedReviewEdit(old, i, old[i][1]) ||
+        ProtectedReviewEdit(now, i, old[i][1]))
+      return;
+    // Score each substitution against the original tokens. In the joint
+    // sentence the first mismatch would mask the second one.
+    const auto single = i == 0 ? old[0][1] + old[1][0] : old[0][0] + old[1][1];
+    const auto gain = TokenGain(first.tokens, first.text, single);
+    if (!gain || *gain <= 0) return;
+    pair.changed.emplace_back(i, old[i][1]);
+    pair.text += old[i][1];
+  }
+  two_word_choice_ = rerank_choices_.size();
+  rerank_choices_.push_back(std::move(pair));
+}
+
 void ZenzVerifyFixer::StartFocus(
     const std::string& baseline, bool retain_initial,
     const std::vector<std::string>& readings, bool has_context,
@@ -1275,7 +1323,7 @@ void ZenzVerifyFixer::StartFocus(
           focus_inputs_.rbegin(), focus_inputs_.rend(),
           [&](const FocusInput& input) { return input.text == baseline; });
       if (current != focus_inputs_.rend()) {
-        // A two-segment original only offers full restoration. Skip that
+        // A two-segment original starts with full restoration. Skip that
         // comparison if the checked sentence already leads it by 100:1.
         // This does not suppress independent edits on the current path.
         if (first.text != baseline &&
@@ -1300,7 +1348,10 @@ void ZenzVerifyFixer::StartFocus(
         }
         if (current->ranges.empty() && stop_ == Stop::kPassed && fixes_ == 1 &&
             complete_prompts_ && readings == initial_readings) {
-          ConsiderRetainedWord(first, *current, readings);
+          if (has_context && readings.size() == 2)
+            ConsiderTwoWords(first, *current, readings);
+          else
+            ConsiderRetainedWord(first, *current, readings);
           if (before_counter_) first_strict_choice_ = rerank_choices_.size();
         }
       }
@@ -1374,11 +1425,15 @@ void ZenzVerifyFixer::FinishRerank(size_t index) {
     focus_winner_ = std::move(rerank_choices_[index]);
     const bool linked = first_linked_choice_ && index >= first_linked_choice_;
     linked_winner_ = linked;
-    focus_source_ = linked || index < first_strict_choice_ ? 0 : rerank_source_;
+    two_word_winner_ = index == two_word_choice_;
+    focus_source_ = linked || two_word_winner_ || index < first_strict_choice_
+                        ? 0
+                        : rerank_source_;
     review_winner_ = true;  // Require exact replay and recheck protection.
   }
   rerank_pending_ = false;
   rerank_choices_.clear();
+  two_word_choice_ = 0;
   first_linked_choice_ = 0;
   linked_source_choice_ = 0;
 }
@@ -1409,6 +1464,8 @@ void ZenzVerifyFixer::FinishFocus() {
 void ZenzVerifyFixer::AbortFocus() {
   rerank_pending_ = false;
   rerank_choices_.clear();
+  two_word_choice_ = 0;
+  two_word_winner_ = false;
   first_linked_choice_ = 0;
   linked_source_choice_ = 0;
   review_.reset();

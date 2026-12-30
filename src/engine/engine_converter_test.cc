@@ -7355,6 +7355,63 @@ TEST_F(EngineConverterTest, LongReviewKeepsNamesAndRejectsUserChoices) {
   EXPECT_TRUE(manual->checked_heads.empty());
 }
 
+TEST_F(EngineConverterTest, TwoWordReplayRequiresBothExactUnprotectedEdits) {
+  config_->set_use_rinna_reranking(true);
+  config_->set_use_live_conversion(false);
+  config_->set_use_zenz_live_correction(true);
+  auto mock = std::make_shared<MockConverter>();
+  EngineConverter engine(mock, request_, config_);
+  composer_->InsertCharacterPreedit("こうえんをきく");
+  Segments initial;
+  AddSegmentWithSingleCandidate(&initial, "こうえんを", "公園を");
+  AddSegmentWithSingleCandidate(&initial, "きく", "聞く");
+  auto plan = std::make_shared<CheckedSegmentPlan>();
+  for (const auto& part : initial.conversion_segments())
+    plan->original.push_back(part.candidate(0));
+  plan->changed = {{0, "講演を"}, {1, "聴く"}};
+  plan->require_exact_replay = plan->replace_both = true;
+  Segments replay;
+  AddSegmentWithSingleCandidate(&replay, "こうえんを", "講演を");
+  AddSegmentWithSingleCandidate(&replay, "きく", "聴く");
+  EXPECT_CALL(*mock, StartConversionWithSurfacePrefix(_, _, _, _))
+      .WillRepeatedly([&](const ConversionRequest&,
+                          const SurfacePrefixConstraint&, Segments* out,
+                          SurfacePrefixOutcome* status) {
+        *out = replay;
+        *status = SurfacePrefixOutcome::kApplied;
+        return true;
+      });
+  auto prefs = engine.conversion_preferences();
+  prefs.checked_plan = plan;
+  SurfacePrefixConstraint constraint;
+  constraint.prefix = "講演を聴く";
+  const auto validate = [&] {
+    SurfacePrefixOutcome outcome;
+    return engine.ConvertForCheck(*composer_, Context(), prefs, &constraint,
+                                  &outcome);
+  };
+  ASSERT_TRUE(validate());
+  plan->replace_both = false;
+  EXPECT_FALSE(validate());
+  plan->replace_both = true;
+  plan->require_exact_replay = false;
+  EXPECT_FALSE(validate());
+  plan->require_exact_replay = true;
+  for (auto* word :
+       {&plan->original[0],
+        replay.mutable_conversion_segment(1)->mutable_candidate(0)}) {
+    const auto saved = *word;
+    word->attributes |= converter::Attribute::USER_DICTIONARY;
+    EXPECT_FALSE(validate());
+    *word = saved;
+    word->key = "べつ";
+    EXPECT_FALSE(validate());
+    *word = saved;
+  }
+  plan->changed.pop_back();
+  EXPECT_FALSE(validate());
+}
+
 TEST_F(EngineConverterTest, JoinedReplayRequiresTheExactUnprotectedPath) {
   config_->set_use_rinna_reranking(true);
   config_->set_use_live_conversion(false);

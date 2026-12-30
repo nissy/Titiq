@@ -1268,6 +1268,85 @@ ZenzVerifyFixer RerankExample(bool enabled, bool filtered = true) {
   return fixer;
 }
 
+TEST(ZenzVerifyFixerTest, TwoWordReviewKeepsTheOriginalChoices) {
+  enum Case {
+    kPair,
+    kRestore,
+    kAbort,
+    kNoContext,
+    kChangedReading,
+    kDroppedContext,
+    kProtected,
+    kFiltered,
+    kNumber,
+    kEnding,
+    kLength,
+    kFirstTie,
+    kSecondTie
+  };
+  for (auto mode : {kPair, kRestore, kAbort, kNoContext, kChangedReading,
+                    kDroppedContext, kProtected, kFiltered, kNumber, kEnding,
+                    kLength, kFirstTie, kSecondTie}) {
+    SCOPED_TRACE(mode);
+    ZenzVerifyFixer fixer("後援を聞いた", 1.0f);
+    ZenzVerifyFixer::Groups first{{"後援を", "講演を"}, {"聞いた", "聴いた"}};
+    if (mode == kFiltered) first[0] = {"後援を", "", "講演を"};
+    if (mode == kNumber) first[0][1] = "講一を";
+    if (mode == kEnding) first[1][1] = "聴いて";
+    if (mode == kLength) first[1][1] = "聴取いた";
+    fixer.SupplyFocus({}, 0, first);
+    auto tokens = Agreeing("後援を聞いた");
+    tokens[0] =
+        Token("後", -1, {{"講", mode == kFirstTie ? -1.f : -.8f}, {"後", -1}});
+    tokens[3] = Token(
+        "聞", -3,
+        {{"き", -.1f}, {"聴", mode == kSecondTie ? -3.f : -1.f}, {"聞", -3}});
+    fixer.OnVerified(tokens);
+    ASSERT_EQ(fixer.NextStep().kind, Kind::kConvert);
+    const std::string answer = "後援をきいた";
+    fixer.OnConverted({answer, true, false,
+                       mode == kProtected ? ZenzProtectedRanges{{0, 2}}
+                                          : ZenzProtectedRanges{}});
+    fixer.SupplyFocus({}, 1, {{"後援を"}, {"きいた"}});
+    fixer.OnVerified(Agreeing(answer));
+    ASSERT_EQ(fixer.stop(), Stop::kPassed);
+    const std::vector<std::string> keys{"こうえんを", "きいた"};
+    auto original = keys;
+    if (mode == kChangedReading) original[0] = "ごえんを";
+    if (mode == kDroppedContext)
+      fixer.RecordPromptCoverage("verify incomplete");
+    fixer.StartFocus(answer, true, keys, mode != kNoContext, original);
+    const auto choices = fixer.StartRerank();
+    if (mode == kProtected) {
+      EXPECT_EQ(fixer.TwoWordChoice(), 0);
+      EXPECT_TRUE(choices.empty());
+      continue;
+    }
+    std::vector<std::string> expected{answer, "後援を聞いた"};
+    const bool pair = mode == kPair || mode == kRestore || mode == kAbort;
+    if (pair) expected.push_back("講演を聴いた");
+    EXPECT_EQ(choices, expected);
+    EXPECT_EQ(fixer.TwoWordChoice(), pair ? 2 : 0);
+    EXPECT_EQ(fixer.FirstStrictChoice(), 2);
+    EXPECT_EQ(fixer.InitialReplayCandidate(), nullptr);
+    if (mode == kAbort)
+      fixer.AbortFocus();
+    else
+      fixer.FinishRerank(mode == kPair ? 2 : 1);
+    EXPECT_EQ(fixer.TwoWordChoice(), 0);
+    EXPECT_EQ(fixer.HasTwoWordWinner(), mode == kPair);
+    EXPECT_FALSE(fixer.HasLinkedWinner());
+    if (mode == kAbort) {
+      EXPECT_TRUE(fixer.FocusWinner().empty());
+      continue;
+    }
+    EXPECT_EQ(fixer.FocusSource(), 0);
+    EXPECT_TRUE(fixer.HasReviewWinner());
+    EXPECT_EQ(fixer.FocusWinner(), expected[mode == kPair ? 2 : 1]);
+    EXPECT_EQ(fixer.FocusChanges().size(), mode == kPair ? 2 : 0);
+  }
+}
+
 TEST(ZenzVerifyFixerTest, RerankLinksOnlyLostStemsWithMatchingReadings) {
   for (int mode = 0; mode <= 10; ++mode) {
     SCOPED_TRACE(mode);

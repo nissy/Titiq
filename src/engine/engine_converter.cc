@@ -628,7 +628,8 @@ EngineConverter::RankingResult EngineConverter::FinishConversionRanking(
     const ConversionRequest& conversion_request, Segments* segments,
     const SurfacePrefixConstraint* applied) const {
   if (applied && preferences.checked_plan &&
-      preferences.checked_plan->join_last_edits &&
+      (preferences.checked_plan->join_last_edits ||
+       preferences.checked_plan->replace_both) &&
       !preferences.checked_plan->require_exact_replay)
     return RankingResult::kFailed;
   ContextualCandidateReranker contextual_candidate_reranker;
@@ -899,8 +900,17 @@ bool EngineConverter::PreserveCheckedSegments(const CheckedSegmentPlan& plan,
                                               absl::string_view target,
                                               Segments* result) const {
   const size_t n = result->conversion_segments_size();
-  if (n < 3 || plan.changed.empty() || plan.changed.size() > 3 ||
-      HasLiveEdits() || result->MatchesContextualChoice()) {
+  if (plan.replace_both) {
+    if (n != 2 || plan.original.size() != n || plan.changed.size() != n ||
+        !plan.require_exact_replay || !RerankOrdinaryConversion(*config_) ||
+        plan.join_last_edits || plan.restore_focus_source ||
+        plan.changed[0].first != 0 || plan.changed[1].first != 1)
+      return false;
+  } else if (n < 3) {
+    return false;
+  }
+  if (plan.changed.empty() || plan.changed.size() > 3 || HasLiveEdits() ||
+      result->MatchesContextualChoice()) {
     return false;
   }
   const bool require_typed_reading =

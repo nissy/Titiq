@@ -6643,7 +6643,9 @@ bool Session::SubmitRerank(const std::string& baseline) {
   request.verify = true;
   request.rerank = true;
   const size_t strict = fixer.FirstStrictChoice();
-  if (const size_t linked = fixer.FirstLinkedChoice()) {
+  if (fixer.TwoWordChoice() == 2 && choices.size() == 3) {
+    request.verify_target = "G";
+  } else if (const size_t linked = fixer.FirstLinkedChoice()) {
     request.verify_target =
         absl::StrCat("E", strict, linked, fixer.LinkedSourceChoice());
   } else if (fixer.ReviewsBeforeCounter()) {
@@ -6799,6 +6801,7 @@ bool Session::ValidateFocusCandidate(const std::string& baseline,
               std::move(source), fixer.FocusChanges(), review, check.dictionary,
               fixer.stop() == ZenzVerifyFixer::Stop::kDirectComparison});
       plan->join_last_edits = fixer.HasLinkedWinner();
+      plan->replace_both = fixer.HasTwoWordWinner();
       if (fixer.FocusSource() != 0)
         RestoreCounterBoundary(check.checked.front(), *plan);
       preferences.checked_plan = std::move(plan);

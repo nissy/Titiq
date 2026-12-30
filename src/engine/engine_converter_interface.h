@@ -109,6 +109,8 @@ struct CheckedSegmentPlan {
   // Only the last two of three dictionary edits may share one segment.
   // Index refers to the constrained replay, not the original conversion.
   bool join_last_edits = false;
+  // Both original words must be reproduced with their typed readings.
+  bool replace_both = false;
   bool MatchesJoinedPath(size_t index, absl::string_view key,
                          absl::string_view value) const {
     if (!join_last_edits || !require_exact_replay || restore_focus_source ||
