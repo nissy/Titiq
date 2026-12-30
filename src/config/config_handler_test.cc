@@ -90,6 +90,9 @@ void SetTitiqProductDefaultsForTesting(Config* config) {
   config->set_direct_commit_key(kExpectedTitiqDirectCommitKey);
   config->set_use_zenz_live_correction(true);
   config->set_use_rinna_reranking(true);
+  config->set_show_reading_only_panel(false);
+  config->set_use_history_suggest(false);
+  config->set_use_dictionary_suggest(false);
   config->set_use_realtime_conversion(false);
   // English preset values are product defaults resolved by normalization.
   // Use the same source of truth when checking SetConfig() round-tripping.
@@ -119,8 +122,9 @@ void ExpectTitiqProductDefaults(const Config& config) {
 
   EXPECT_EQ(config.history_learning_level(), Config::DEFAULT_HISTORY);
   EXPECT_FALSE(config.preserve_learning_on_commit_undo());
-  EXPECT_TRUE(config.use_history_suggest());
-  EXPECT_TRUE(config.use_dictionary_suggest());
+  EXPECT_FALSE(config.show_reading_only_panel());
+  EXPECT_FALSE(config.use_history_suggest());
+  EXPECT_FALSE(config.use_dictionary_suggest());
   EXPECT_FALSE(config.use_realtime_conversion());
   EXPECT_EQ(config.suggestions_size(), 3);
 }
@@ -1274,9 +1278,13 @@ TEST_F(ConfigHandlerTest, TitiqProductDefaultsPreserveExplicitSettings) {
   input.set_direct_commit_key(0);
   input.set_use_zenz_live_correction(false);
   input.set_use_rinna_reranking(false);
+  input.set_show_reading_only_panel(true);
+  input.set_use_history_suggest(true);
+  input.set_use_dictionary_suggest(true);
   input.set_use_realtime_conversion(true);
 
-  ConfigHandler::SetConfig(input);
+  ASSERT_TRUE(ConfigHandler::SetConfig(input));
+  ConfigHandler::Reload();
   const Config output = ConfigHandler::GetCopiedConfig();
 
   EXPECT_FALSE(output.use_live_conversion());
@@ -1286,6 +1294,9 @@ TEST_F(ConfigHandlerTest, TitiqProductDefaultsPreserveExplicitSettings) {
   EXPECT_EQ(output.direct_commit_key(), 0);
   EXPECT_FALSE(output.use_zenz_live_correction());
   EXPECT_FALSE(output.use_rinna_reranking());
+  EXPECT_TRUE(output.show_reading_only_panel());
+  EXPECT_TRUE(output.use_history_suggest());
+  EXPECT_TRUE(output.use_dictionary_suggest());
   EXPECT_TRUE(output.use_realtime_conversion());
 }
 
@@ -1293,6 +1304,7 @@ TEST_F(ConfigHandlerTest, DisplayToggleProtectsTheOriginalFile) {
   TempDirectory dir = testing::MakeTempDirectoryOrDie();
   const std::string file = FileUtil::JoinPath(dir.path(), "original.db");
   Config legacy;
+  legacy.set_show_reading_only_panel(true);
   legacy.set_use_history_suggest(false);
   ASSERT_OK(FileUtil::SetContents(file, legacy.SerializeAsString()));
   ConfigHandler::SetConfigFileNameForTesting(file);
@@ -1318,6 +1330,11 @@ TEST_F(ConfigHandlerTest, DisplayToggleProtectsTheOriginalFile) {
   EXPECT_TRUE(saved.use_history_suggest());
   EXPECT_TRUE(saved.incognito_mode());
   EXPECT_FALSE(CanSuggestHistory(saved));
+  ConfigHandler::Reload();
+  const Config reloaded = ConfigHandler::GetCopiedConfig();
+  EXPECT_TRUE(reloaded.show_reading_only_panel());
+  EXPECT_TRUE(reloaded.use_history_suggest());
+  EXPECT_FALSE(reloaded.use_dictionary_suggest());
 }
 
 TEST_F(ConfigHandlerTest, CorruptSettingsFailClosedUntilExplicitReset) {
@@ -1346,7 +1363,7 @@ TEST_F(ConfigHandlerTest, CorruptSettingsFailClosedUntilExplicitReset) {
               Result::kSuccess);
     ConfigHandler::Reload();
     EXPECT_FALSE(ConfigHandler::GetCopiedConfig().has_config_recovery_required());
-    EXPECT_TRUE(ConfigHandler::GetCopiedConfig().use_history_suggest());
+    ExpectTitiqProductDefaults(ConfigHandler::GetCopiedConfig());
   }
 }
 
