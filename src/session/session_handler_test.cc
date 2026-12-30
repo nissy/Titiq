@@ -304,6 +304,26 @@ TEST_F(SessionHandlerTest, MaxSessionSizeTest) {
   Clock::SetClockForUnitTest(nullptr);
 }
 
+TEST_F(SessionHandlerTest, DirectClientGetsTheSamePrecedingTextBudget) {
+  SessionHandler handler(CreateMockDataEngine());
+  auto target = handler.NewSession();
+  config::Config settings;
+  settings.set_use_live_conversion(false);
+  settings.set_use_zenz_live_correction(true);
+  settings.set_zenz_live_correction_left_context_length(24);
+  target->SetConfig(settings);
+  commands::Command command;
+  auto* input = command.mutable_input();
+  input->set_type(commands::Input::TEST_SEND_KEY);
+  input->mutable_key()->set_key_code('a');
+  SessionHandler::TestKeyForSession(*target, &command);
+  EXPECT_EQ(command.output().zenz_preceding_text_request_length(), 24);
+  settings.set_use_zenz_live_correction(false);
+  target->SetConfig(settings);
+  SessionHandler::TestKeyForSession(*target, &command);
+  EXPECT_FALSE(command.output().has_zenz_preceding_text_request_length());
+}
+
 TEST_F(SessionHandlerTest, CreateSession_ConfigTest) {
   // Setting ATOK to ConfigHandler before all other initializations.
   //  Not using SET_CONFIG command

@@ -5175,6 +5175,7 @@ void Session::BeginZenzCheck(PendingZenzLiveCorrection pending,
   pending.generation = ++zenz_live_generation_;
   pending.context_class = assembled_context.context_class;
   const bool has_context = !assembled_context.prompt_context.empty();
+  pending.has_prompt_context = has_context;
   pending.confidence_margin = ZenzConfidenceMarginFor(pending.key, has_context);
   pending.keep_kanji_words =
       !has_context &&
@@ -6270,12 +6271,13 @@ bool Session::SubmitFocusCandidate(const std::string& baseline) {
   auto& fixer = *check.verify_fixer;
   // A count can be checked by Zenz alone. Never pass a discarded
   // intermediate path (or its text) to the second model.
-  std::vector<std::string> readings;
+  std::vector<std::string> readings, initial_readings;
   if (!fixer.focusing() && fixer.fixes() > 0 &&
       fixer.stop() == ZenzVerifyFixer::Stop::kPassed &&
       UseRerankBudgetOnSpace() &&
       fixer.VerifiedSource() < check.checked.size() &&
-      baseline.find_first_of("0123456789") != std::string::npos) {
+      (fixer.fixes() == 1 ||
+       baseline.find_first_of("0123456789") != std::string::npos)) {
     const auto eligible = [](const auto& path) {
       return !path.empty() &&
              std::none_of(path.begin(), path.end(), [](const auto& head) {
@@ -6287,9 +6289,12 @@ bool Session::SubmitFocusCandidate(const std::string& baseline) {
     const auto& current = check.checked[fixer.VerifiedSource()];
     if (eligible(check.checked.front()) && eligible(current)) {
       for (const auto& part : current) readings.push_back(part.key);
+      for (const auto& part : check.checked.front())
+        initial_readings.push_back(part.key);
     }
   }
-  fixer.StartFocus(baseline, CanRerankOnSpace(), readings);
+  fixer.StartFocus(baseline, CanRerankOnSpace(), readings,
+                   check.has_prompt_context, initial_readings);
   // Reserve four polls for validation and final conversion on every round.
   constexpr int64_t kReserveMsec = 4 * kZenzCheckPollMsec;
   // A previously verified sentence can reappear after a fallback. Consume
@@ -6407,7 +6412,7 @@ bool Session::SubmitFocusCandidate(const std::string& baseline) {
 #endif
   EnsureZenzLiveCorrector()->Submit(std::move(request));
   if (const auto* pair = fixer.DistantPair(); pair && remaining >= kReserveMsec)
-    PrepareInitialReplay(baseline, *pair);
+    PrepareReplay(baseline, *pair);
   return true;
 }
 
@@ -6537,28 +6542,29 @@ bool Session::SubmitNearbySpellings() {
   // Bound speculation to one conversion and keep all choices in the score.
   const auto backup = plan->candidates.back();
   if (!SubmitLocalComparison(std::move(*plan), reading, values)) return false;
-  PrepareInitialReplay(check.mozc_value, backup);
+  PrepareReplay(check.mozc_value, backup);
   return true;
 }
 
-void Session::PrepareInitialReplay(
-    const std::string& baseline,
-    const ZenzVerifyFixer::FocusSentence& candidate) {
+void Session::PrepareReplay(const std::string& baseline,
+                            const ZenzVerifyFixer::FocusSentence& candidate,
+                            size_t source) {
   auto& check = *ZenzCheck();
-  if (check.prepared_replay || check.checked.empty() ||
-      check.checked.front().empty() || !check.dictionary.Current() ||
+  if (check.prepared_replay || source >= check.checked.size() ||
+      check.checked[source].empty() || !check.dictionary.Current() ||
       Clock::GetAbslTime() >= check.ReviewDeadline())
     return;
   auto preferences = check.preferences;
   preferences.checked_plan =
       std::make_shared<engine::CheckedSegmentPlan>(engine::CheckedSegmentPlan{
-          check.checked.front(), candidate.changed, true, check.dictionary,
+          check.checked[source], candidate.changed, true, check.dictionary,
           check.verify_fixer->stop() ==
               ZenzVerifyFixer::Stop::kDirectComparison});
   auto path = CheckFocusPath(baseline, candidate.text, preferences);
   if (path && path->value == candidate.text) {
     check.prepared_replay.emplace(PendingZenzLiveCorrection::PreparedReplay{
-        baseline, std::move(preferences.checked_plan), std::move(*path)});
+        source, baseline, std::move(preferences.checked_plan),
+        std::move(*path)});
     ZenzDebugOutput("[zenz] replay prepared");
   }
 }
@@ -6704,7 +6710,14 @@ bool Session::SubmitRerank(const std::string& baseline) {
   request.verify = true;
   request.rerank = true;
   const size_t strict = fixer.FirstStrictChoice();
-  if (fixer.ConfirmScoredPair()) {
+  if (fixer.TwoWordChoice() == 2 && choices.size() == 3) {
+    request.verify_target = "G";
+  } else if (const size_t linked = fixer.FirstLinkedChoice()) {
+    request.verify_target =
+        absl::StrCat("E", strict, linked, fixer.LinkedSourceChoice());
+  } else if (fixer.ReviewsBeforeCounter()) {
+    request.verify_target = "D";
+  } else if (fixer.ConfirmScoredPair()) {
     request.verify_target = "A";
   } else if (strict == 1) {
     request.verify_target = "B";
@@ -6716,6 +6729,30 @@ bool Session::SubmitRerank(const std::string& baseline) {
     fixer.AbortFocus();
     return false;
   }
+  constexpr int64_t kMinScoreMsec = 10;
+  // This spelling was suggested by a token, not a filtered dictionary
+  // group. Require its exact dictionary replay before a second model can
+  // see it. Reuse that same checked result if it wins.
+  if (fixer.stop() == ZenzVerifyFixer::Stop::kKeptWord) {
+    const auto* candidate = fixer.InitialReplayCandidate();
+    if (!candidate || check.prepared_replay ||
+        std::min(check.ReviewDeadline(), CurrentZenzCheckDeadline()) -
+                Clock::GetAbslTime() <
+            absl::Milliseconds(kMinScoreMsec)) {
+      fixer.AbortFocus();
+      return false;
+    }
+    request.verify_target = "F";
+    PrepareReplay(baseline, *candidate);
+    if (!check.prepared_replay || !check.dictionary.Current() ||
+        !check.prepared_replay->conversion.user_ranges.empty() ||
+        !check.prepared_replay->conversion.proper_nouns.empty() ||
+        check.WouldRomanizeJapanese(check.prepared_replay->conversion)) {
+      fixer.AbortFocus();
+      return false;
+    }
+  }
+  const size_t header_size = request.verify_target.size();
   for (const auto& text : choices) {
     if (text.empty() || text.find('\0') != std::string::npos ||
         !AllowedZenzVerification(fixer, baseline, text) ||
@@ -6723,20 +6760,22 @@ bool Session::SubmitRerank(const std::string& baseline) {
       fixer.AbortFocus();
       return false;
     }
-    if (request.verify_target.size() > 1) request.verify_target += '\0';
+    if (request.verify_target.size() > header_size)
+      request.verify_target += '\0';
     request.verify_target += text;
   }
-  // Only overlap a dictionary replay with scoring when time is tight.
+  // Rechecking the first word after a rejected edit can require an
+  // isolated full-prompt decode. Overlap this with dictionary replay
+  // even when the first pass finished early.
   // All candidates still compete. A miss must pass normal validation
   // within the same deadline, even if the worker answered in time.
   constexpr int64_t kReplayReserveMsec = 2 * kZenzCheckPollMsec;
-  constexpr int64_t kMinScoreMsec = 10;
   const auto budget = absl::ToInt64Milliseconds(
       std::min(check.ReviewDeadline(), CurrentZenzCheckDeadline()) -
       Clock::GetAbslTime());
-  const auto* backup = budget < 2 * (kMinScoreMsec + kReplayReserveMsec)
-                           ? fixer.InitialReplayCandidate()
-                           : nullptr;
+  const bool limited = budget < 2 * (kMinScoreMsec + kReplayReserveMsec);
+  const auto* backup =
+      limited ? fixer.InitialReplayCandidate() : fixer.LeadingReplayCandidate();
   const auto remaining = budget - (backup ? 2 : kReplayReserveMsec);
   if (remaining < kMinScoreMsec ||
       request.verify_target.size() > zenz::kZenzWireMaxVerifyTargetBytes) {
@@ -6746,7 +6785,13 @@ bool Session::SubmitRerank(const std::string& baseline) {
   request.timeout_msec = remaining;
   ZenzDebugOutput("[zenz] rerank submit");
   EnsureZenzLiveCorrector()->Submit(std::move(request));
-  if (backup) PrepareInitialReplay(baseline, *backup);
+  if (backup) {
+    PrepareReplay(baseline, *backup);
+  } else if (limited) {
+    // Keep the original timeout even if the speculative lookup misses.
+    if (auto strict_choice = fixer.StrictReplayChoice())
+      PrepareReplay(baseline, strict_choice->candidate, strict_choice->source);
+  }
   return true;
 }
 
@@ -6807,7 +6852,9 @@ bool Session::ValidateFocusCandidate(const std::string& baseline,
   auto preferences = check.preferences;
   std::optional<engine::ConversionForCheck> converted;
   if (check.prepared_replay && fixer.HasReviewWinner() &&
-      fixer.FocusSource() == 0 && baseline == check.prepared_replay->baseline &&
+      fixer.FocusSource() == check.prepared_replay->source &&
+      !fixer.HasLinkedWinner() && !fixer.HasTwoWordWinner() &&
+      baseline == check.prepared_replay->baseline &&
       check.prepared_replay->conversion.value == fixer.FocusWinner() &&
       check.prepared_replay->plan->changed == fixer.FocusChanges() &&
       check.prepared_replay->plan->dictionary.Current()) {
@@ -6828,6 +6875,8 @@ bool Session::ValidateFocusCandidate(const std::string& baseline,
           engine::CheckedSegmentPlan{
               std::move(source), fixer.FocusChanges(), review, check.dictionary,
               fixer.stop() == ZenzVerifyFixer::Stop::kDirectComparison});
+      plan->join_last_edits = fixer.HasLinkedWinner();
+      plan->replace_both = fixer.HasTwoWordWinner();
       if (fixer.FocusSource() != 0)
         RestoreCounterBoundary(check.checked.front(), *plan);
       preferences.checked_plan = std::move(plan);
@@ -6846,12 +6895,20 @@ bool Session::ValidateFocusCandidate(const std::string& baseline,
       return false;
     }
     const auto& plan = *preferences.checked_plan;
-    if (converted->segments.size() != plan.original.size()) return false;
+    if (converted->segments.size() + (plan.join_last_edits ? 1 : 0) !=
+        plan.original.size())
+      return false;
     size_t key_offset = 0;
     size_t value_offset = 0;
     size_t names = 0;
-    for (size_t i = 0; i < plan.original.size(); ++i) {
+    for (size_t i = 0; i < converted->segments.size(); ++i) {
       const auto& part = converted->segments[i];
+      if (plan.join_last_edits) {
+        if (part.reading != part.key ||
+            !plan.MatchesJoinedPath(i, part.key, part.value))
+          return false;
+        continue;
+      }
       const auto& old = plan.original[i];
       const auto change =
           std::find_if(plan.changed.begin(), plan.changed.end(),
@@ -6939,6 +6996,12 @@ void Session::CheckZenzSuggestion(PendingZenzLiveCorrection& check) {
     result.kept_word = converted && outcome == SurfacePrefixOutcome::kKeptWord;
   }
   fixer.OnConverted(result);
+  // A protected later word stays untouched. A romanization veto must
+  // never start a new comparison.
+  if (result.kept_word && outcome == SurfacePrefixOutcome::kKeptWord &&
+      CanRerankOnSpace() && check.dictionary.Current() &&
+      Clock::GetAbslTime() < check.ReviewDeadline())
+    fixer.OfferEarlierCompound();
 }
 
 bool Session::AdvanceZenzVerifyCorrection(commands::Command* command) {

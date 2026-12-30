@@ -106,6 +106,33 @@ struct CheckedSegmentPlan {
   // Ordinary focus may discard a temporary name on a different spelling.
   // Require an exact replay of the selected non-name and its typed reading.
   bool restore_focus_source = false;
+  // Only the last two of three dictionary edits may share one segment.
+  // Index refers to the constrained replay, not the original conversion.
+  bool join_last_edits = false;
+  // Both original words must be reproduced with their typed readings.
+  bool replace_both = false;
+  bool MatchesJoinedPath(size_t index, absl::string_view key,
+                         absl::string_view value) const {
+    if (!join_last_edits || !require_exact_replay || restore_focus_source ||
+        changed.size() != 3 || original.size() < 4 ||
+        index >= original.size() - 1 || key.empty() || value.empty())
+      return false;
+    for (const auto& [i, word] : changed) {
+      if (i >= original.size() || word.empty() || original[i].key.empty() ||
+          original[i].value.empty() || original[i].value == word)
+        return false;
+    }
+    const size_t head = changed[0].first;
+    const size_t stem = changed[1].first;
+    const size_t tail = changed[2].first;
+    if (head + 1 >= stem || stem + 1 != tail) return false;
+    if (index == stem)
+      return key == original[stem].key + original[tail].key &&
+             value == changed[1].second + changed[2].second;
+    const auto& source = original[index > stem ? index + 1 : index];
+    return key == source.key &&
+           value == (index == head ? changed[0].second : source.value);
+  }
 };
 
 struct ConversionPreferences {

@@ -434,6 +434,153 @@ bool EndsWithStringView(absl::string_view text, absl::string_view suffix) {
          text.substr(text.size() - suffix.size()) == suffix;
 }
 
+bool PlainIntervalPart(const Node& n) {
+  return n.node_type == Node::NOR_NODE && !n.constrained_prev &&
+         n.attributes == 0;
+}
+
+// A bare decade can describe an age range. Distinguish its phases
+// from a counter followed by a predicate or another counted item.
+bool DescribesInterval(const Node& particle,
+                       const dictionary::PosMatcher& pos) {
+  if (particle.value != "も" || !PlainIntervalPart(particle) ||
+      !particle.next ||
+      !pos.IsAcceptableParticleAtBeginOfSegment(particle.lid) ||
+      particle.key != particle.value)
+    return false;
+  const Node& phase = *particle.next;
+  if (!PlainIntervalPart(phase) || phase.lid != phase.rid ||
+      !pos.IsContentNoun(phase.lid) || pos.IsUniqueNoun(phase.lid) ||
+      (phase.value != "前半" && phase.value != "半ば" &&
+       phase.value != "後半") ||
+      !phase.next)
+    return false;
+  // A time adjunct can modify a separate action (後半に出る).
+  // Require a bare phase or a predicative ending, including にして.
+  const Node& ending = *phase.next;
+  if (ending.node_type == Node::EOS_NODE) return true;
+  if (!PlainIntervalPart(ending) || !pos.IsSuffixWord(ending.lid) ||
+      ending.key != ending.value)
+    return false;
+  if (ending.value == "だ" || ending.value == "です") return true;
+  // An auxiliary after して (e.g. してほしい) makes this a request
+  // to put something in that phase, not an age description.
+  const Node* verb = ending.next;
+  if (!verb || !verb->next || !verb->next->next ||
+      pos.IsFunctional(verb->next->next->lid))
+    return false;
+  return ending.value == "に" && PlainIntervalPart(*verb) &&
+         verb->key == "し" && verb->value == verb->key &&
+         pos.IsSuffixWord(verb->lid) && PlainIntervalPart(*verb->next) &&
+         verb->next->key == "て" && verb->next->value == verb->next->key &&
+         pos.IsSuffixWord(verb->next->lid);
+}
+
+// One surface can appear both as a lexical noun and as a number
+// with a counter. Require a dictionary analysis with identical bounds.
+const Node* CounterReading(const Node& part, const Lattice& lattice,
+                           const dictionary::PosMatcher& pos) {
+  if (!PlainIntervalPart(part)) return nullptr;
+  if (pos.IsCounterSuffixWord(part.rid)) return &part;
+  if (!pos.IsGeneralNoun(part.lid) || part.lid != part.rid) return nullptr;
+  for (const Node* n : lattice.begin_nodes(part.begin_pos)) {
+    if (n->end_pos == part.end_pos && n->key == part.key &&
+        n->value == part.value && PlainIntervalPart(*n) &&
+        pos.IsKanjiNumber(n->lid) && pos.IsCounterSuffixWord(n->rid))
+      return n;
+  }
+  return nullptr;
+}
+
+// Both parses must account for the same kana and the same leading
+// digit. Only the final place value can compete with a counter.
+bool DecadeAndCounter(const Node& number, const Node& first,
+                      const Node& counter, const dictionary::PosMatcher& pos) {
+  if (!PlainIntervalPart(number) || !PlainIntervalPart(first) ||
+      !PlainIntervalPart(counter) || !pos.IsKanjiNumber(number.lid) ||
+      !pos.IsKanjiNumber(number.rid) || !pos.IsCounterSuffixWord(counter.rid) ||
+      !(pos.IsNumber(first.lid) || pos.IsKanjiNumber(first.lid)) ||
+      number.begin_pos != first.begin_pos ||
+      number.end_pos != counter.end_pos ||
+      Util::GetScriptType(number.key) != Util::HIRAGANA ||
+      Util::CharsLen(number.value) != 2 ||
+      !EndsWithStringView(number.value, "十"))
+    return false;
+  const auto stem = Util::Utf8SubString(number.value, 0, 1);
+  if (&first == &counter) {
+    return number.key == counter.key && Util::CharsLen(counter.value) == 2 &&
+           StartsWithStringView(counter.value, stem);
+  }
+  return first.end_pos == counter.begin_pos &&
+         number.key == absl::StrCat(first.key, counter.key) &&
+         Util::CharsLen(counter.value) == 1 &&
+         (first.value == stem ||
+          first.value == NumberUtil::KanjiNumberToArabicNumber(stem));
+}
+
+bool HasRegisteredInterval(const Lattice& lattice, size_t start, size_t end) {
+  for (size_t i = start; i < end; ++i)
+    for (const Node* part : lattice.begin_nodes(i))
+      if (part->attributes & Node::USER_DICTIONARY) return true;
+  return false;
+}
+
+// A change to the numeral may also consume its unit, e.g. the
+// prefix turns a tens place into a counter and strands the final
+// syllable. Require the original quantity as a whole dictionary
+// entry, and leave competing whole words to ordinary verification.
+bool PreservesCountedNumber(const Node& number, const Node& replacement,
+                            const Node& tail, const Lattice& lattice,
+                            const dictionary::PosMatcher& pos,
+                            const dictionary::UserDictionaryInterface& user) {
+  const Node& unit = *number.next;
+  if (!PlainIntervalPart(unit) || !pos.IsCounterSuffixWord(unit.lid) ||
+      unit.lid != unit.rid || !PlainIntervalPart(tail) ||
+      unit.begin_pos != tail.begin_pos || unit.value == tail.value ||
+      HasRegisteredInterval(lattice, number.begin_pos, tail.end_pos))
+    return false;
+  // The revised path may join the counter to the next particle as
+  // one kana word. Never extend the comparison into a content word.
+  if (unit.end_pos != tail.end_pos) {
+    const Node* particle = unit.next;
+    if (!particle || !PlainIntervalPart(*particle) ||
+        !pos.IsAcceptableParticleAtBeginOfSegment(particle->lid) ||
+        particle->key != particle->value || particle->end_pos != tail.end_pos ||
+        tail.key != tail.value ||
+        tail.key != absl::StrCat(unit.key, particle->key))
+      return false;
+  } else if (unit.key != tail.key) {
+    return false;
+  }
+  const auto key = absl::StrCat(number.key, unit.key);
+  const auto quantity = absl::StrCat(number.value, unit.value);
+  // The unforced tail need not be the spelling of the competing
+  // compound (二重 + 章 vs 二重唱). Check the forced prefix in
+  // either numeral script, even when the digit was a separate node.
+  const auto digit = Util::Utf8SubString(number.value, 0, 1);
+  const auto counter = Util::Utf8SubString(
+      replacement.value, replacement.begin_pos == number.begin_pos ? 1 : 0);
+  const auto kanji = absl::StrCat(digit, counter);
+  const auto arabic =
+      absl::StrCat(NumberUtil::KanjiNumberToArabicNumber(digit), counter);
+  bool attested = false;
+  for (const Node* entry : lattice.begin_nodes(number.begin_pos)) {
+    if (entry->end_pos == tail.end_pos && tail.end_pos != unit.end_pos &&
+        entry->key == absl::StrCat(number.key, tail.key))
+      return false;
+    if (entry->key != key || entry->end_pos != unit.end_pos) continue;
+    if (StartsWithStringView(entry->value, kanji) ||
+        StartsWithStringView(
+            japanese_util::FullWidthAsciiToHalfWidthAscii(entry->value),
+            arabic))
+      return false;
+    if (PlainIntervalPart(*entry) && pos.IsKanjiNumber(entry->lid) &&
+        pos.IsCounterSuffixWord(entry->rid) && entry->value == quantity)
+      attested = true;
+  }
+  return attested && !user.IsSuppressedEntry(key, quantity);
+}
+
 bool IsOrdinaryCalendarNode(const Node& node) {
   return node.node_type == Node::NOR_NODE && !node.constrained_prev &&
          !(node.attributes & (Node::USER_DICTIONARY | Node::KEY_EXPANDED));
@@ -1116,6 +1263,8 @@ bool HasNumericEvidenceAfterFunctionalPrefix(
   return false;
 }
 
+constexpr int kNumericEvidenceDiscount = 1800;
+
 int GetFunctionalKanaGuardPenalty(
     const dictionary::PosMatcher& pos_matcher,
     const Lattice& lattice,
@@ -1123,7 +1272,6 @@ int GetFunctionalKanaGuardPenalty(
     const Node& node) {
   constexpr int kBasePenalty = 3500;
   constexpr int kKanjiNumberDiscount = 700;
-  constexpr int kNumericEvidenceDiscount = 1800;
 
   int penalty = kBasePenalty;
 
@@ -3191,6 +3339,35 @@ SurfacePrefixOutcome ImmutableConverter::FixPathForSurfacePrefix(
     while (word != bos_node && word->begin_pos >= fixed_end) {
       word = word->prev;
     }
+    // A verification prefix can undo a complete numeral even when
+    // the dictionary prefers it. Never veto an explicit selection.
+    if (word != bos_node && word->begin_pos >= history_key_size &&
+        word->end_pos == fixed_end && pos_matcher_.IsKanjiNumber(word->rid) &&
+        best_cost > eos_node->cost && word->next &&
+        (DescribesInterval(*word->next, pos_matcher_) ||
+         pos_matcher_.IsCounterSuffixWord(word->next->lid))) {
+      for (size_t i = 0; i < path.size(); ++i) {
+        const Node* part = path[i].first;
+        if (part->end_pos != fixed_end) continue;
+        const Node* counter = CounterReading(*part, *lattice, pos_matcher_);
+        const Node* first = part->begin_pos == word->begin_pos ? counter
+                            : i > 0 ? path[i - 1].first
+                                    : nullptr;
+        if (!first || !counter ||
+            !DecadeAndCounter(*word, *first, *counter, pos_matcher_))
+          break;
+        if (pos_matcher_.IsCounterSuffixWord(word->next->lid)) {
+          if (i + 1 < path.size() &&
+              PreservesCountedNumber(*word, *part, *path[i + 1].first, *lattice,
+                                     pos_matcher_, user_dictionary_))
+            return SurfacePrefixOutcome::kKeptWord;
+        } else if (!HasRegisteredInterval(*lattice, word->begin_pos,
+                                          word->next->next->end_pos)) {
+          return SurfacePrefixOutcome::kKeptWord;
+        }
+        break;
+      }
+    }
     // A prefix can cross the boundary and strand the final 日 by itself
     // (今日 | 給料日 -> 供給量 | 日). Only veto that more costly split.
     if (history_key_size == 0 && path.size() >= 2 && word != bos_node &&
@@ -4633,6 +4810,196 @@ bool ImmutableConverter::Convert(const ConversionOptions& options,
   return Convert(options, nullptr, segments, lattice, nullptr);
 }
 
+namespace {
+// Use only delimiters actually selected as separate nodes in this input.
+// A mark embedded in another node (or nested quotes) is ambiguous.
+std::array<const Node*, 4> ParallelQuotes(const Lattice& lattice,
+                                          size_t history) {
+  const auto key = lattice.key().substr(history);
+  if (key.find("「") == key.npos && key.find("『") == key.npos) return {};
+  std::array<const Node*, 4> marks{};
+  size_t count = 0;
+  for (const Node* n = lattice.bos_node()->next; n != lattice.eos_node();
+       n = n->next) {
+    if (n->begin_pos < history) continue;
+    const auto raw =
+        lattice.key().substr(n->begin_pos, n->end_pos - n->begin_pos);
+    if (raw != n->key) return {};
+    if (raw.find("「") == raw.npos && raw.find("」") == raw.npos &&
+        raw.find("『") == raw.npos && raw.find("』") == raw.npos)
+      continue;
+    if (count == marks.size() || raw != n->value) return {};
+    marks[count++] = n;
+  }
+  if (count != marks.size() || marks[0]->key != marks[2]->key ||
+      marks[1]->key != marks[3]->key)
+    return {};
+  // Only a continuous clause can identify a parallel term. In
+  // particular, do not borrow a noun from a different sentence.
+  const auto between = lattice.key().substr(
+      marks[1]->end_pos, marks[2]->begin_pos - marks[1]->end_pos);
+  for (char32_t c : Util::Utf8ToUtf32(between)) {
+    if (c != U'、' && Util::GetScriptType(c) != Util::HIRAGANA) return {};
+  }
+  if ((marks[0]->key == "「" && marks[1]->key == "」") ||
+      (marks[0]->key == "『" && marks[1]->key == "』"))
+    return marks;
+  return {};
+}
+
+bool PlainNoun(const Node& n, const dictionary::PosMatcher& pos) {
+  return n.node_type == Node::NOR_NODE && !n.constrained_prev &&
+         n.attributes == 0 && n.lid == n.rid && pos.IsContentNoun(n.lid) &&
+         !pos.IsUniqueNoun(n.lid);
+}
+
+// A competing full entry or a user spelling takes precedence over analogy.
+bool CanExtendQuote(const Lattice& lattice, const Node& open, const Node& close,
+                    const dictionary::PosMatcher& pos) {
+  for (const Node* n = open.next; n != &close; n = n->next) {
+    if (pos.IsUniqueNoun(n->lid) || pos.IsUniqueNoun(n->rid) ||
+        pos.IsNumber(n->lid) || pos.IsKanjiNumber(n->lid) ||
+        pos.IsNumber(n->rid) || pos.IsKanjiNumber(n->rid) ||
+        n->constrained_prev ||
+        n->attributes & (Node::SPELLING_CORRECTION | Node::KEY_EXPANDED))
+      return false;
+  }
+  return !absl::c_any_of(lattice.begin_nodes(open.end_pos), [&](const Node* n) {
+    return n->end_pos == close.begin_pos;
+  });
+}
+const Node* CompoundHead(const Lattice& lattice,
+                         const dictionary::PosMatcher& pos, const Node& model,
+                         absl::string_view target, absl::string_view ending) {
+  const Node* head = nullptr;
+  for (const Node* n : lattice.begin_nodes(model.begin_pos)) {
+    if (!PlainNoun(*n, pos) ||
+        n->value != Util::Utf8SubString(model.value, 0, 1) ||
+        !StartsWithStringView(model.key, n->key))
+      continue;
+    const auto tail = absl::string_view(model.key).substr(n->key.size());
+    if (tail.size() <= ending.size() || !EndsWithStringView(target, tail))
+      continue;
+    if (head && (head->key != n->key || head->lid != n->lid)) return nullptr;
+    head = n;
+  }
+  return head;
+}
+
+const Node* ParallelHead(const Lattice& lattice,
+                         const dictionary::PosMatcher& pos,
+                         const dictionary::UserDictionaryInterface& user,
+                         const Node& head, const Node& model, const Node& close,
+                         const Node& second, absl::string_view target) {
+  const size_t start = second.end_pos;
+  const auto reading =
+      target.substr(0, target.size() - (model.key.size() - head.key.size()));
+  const Node* chosen = nullptr;
+  for (const Node* n : lattice.begin_nodes(start)) {
+    if (n->key != reading || n->lid != head.lid || !PlainNoun(*n, pos) ||
+        n->value == head.value || Util::CharsLen(n->value) != 1 ||
+        Util::GetScriptType(n->value) != Util::KANJI)
+      continue;
+    for (const Node* hint = close.next; hint != &second; hint = hint->next) {
+      if (!PlainNoun(*hint, pos) || hint->lid != n->lid ||
+          Util::GetScriptType(hint->value) != Util::KANJI ||
+          hint->value.find(n->value) == std::string::npos ||
+          user.IsSuppressedEntry(hint->key, hint->value))
+        continue;
+      if (chosen && chosen->value != n->value) return nullptr;
+      chosen = n;
+    }
+  }
+  return chosen;
+}
+}  // namespace
+
+bool ImmutableConverter::PreferIntervalNumbers(size_t history,
+                                               Lattice* lattice) const {
+  bool changed = false;
+  for (const Node* part = lattice->bos_node()->next;
+       part != lattice->eos_node(); part = part->next) {
+    if (part->begin_pos < history ||
+        !DescribesInterval(*part->next, pos_matcher_))
+      continue;
+    const Node* counter = CounterReading(*part, *lattice, pos_matcher_);
+    if (!counter) continue;
+    const Node* first =
+        pos_matcher_.IsKanjiNumber(counter->lid) ? part : part->prev;
+    if (first->begin_pos < history || !first->prev ||
+        HasRegisteredInterval(*lattice, first->begin_pos,
+                              part->next->next->end_pos))
+      continue;
+    for (Node* word : lattice->begin_nodes(first->begin_pos)) {
+      if (!DecadeAndCounter(*word, first == part ? *counter : *first, *counter,
+                            pos_matcher_) ||
+          !word->prev || word->prev->prev != first->prev->prev ||
+          word->prev->key != first->prev->key ||
+          word->prev->value != first->prev->value ||
+          user_dictionary_.IsSuppressedEntry(word->key, word->value))
+        continue;
+      // Reuse the numeric-evidence discount. Keep the alternative
+      // counter available and let the normal path search decide.
+      word->wcost -= kNumericEvidenceDiscount;
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+// A compound can have a bound reading, for example a voiced second
+// element. Reuse it only across parallel quoted terms. Require the same
+// noun class for both heads and independent evidence for the replacement
+// on the original best path. Never take evidence from committed text.
+bool ImmutableConverter::AddParallelCompound(size_t history,
+                                             Lattice* lattice) const {
+  const auto [open, close, second, end] = ParallelQuotes(*lattice, history);
+  if (!open || open->next->next != close || second->next == end ||
+      !CanExtendQuote(*lattice, *second, *end, pos_matcher_))
+    return false;
+  const Node& model = *open->next;
+  if (!PlainNoun(model, pos_matcher_) || Util::CharsLen(model.value) < 3 ||
+      Util::GetScriptType(Util::Utf8SubString(model.value, 0, 2)) !=
+          Util::KANJI)
+    return false;
+  const auto ending = Util::Utf8SubString(model.value, 2);
+  if (Util::GetScriptType(ending) != Util::HIRAGANA ||
+      !EndsWithStringView(model.key, ending))
+    return false;
+  const size_t start = second->end_pos;
+  const auto target = lattice->key().substr(start, end->begin_pos - start);
+  if (target == model.key || Util::GetScriptType(target) != Util::HIRAGANA ||
+      Util::GetScriptType(model.key) != Util::HIRAGANA)
+    return false;
+
+  for (size_t i = history; i < end->end_pos; ++i) {
+    for (const Node* n : lattice->begin_nodes(i))
+      if (n->attributes & Node::USER_DICTIONARY) return false;
+  }
+  const Node* head =
+      CompoundHead(*lattice, pos_matcher_, model, target, ending);
+  if (!head) return false;
+  const Node* chosen = ParallelHead(*lattice, pos_matcher_, user_dictionary_,
+                                    *head, model, *close, *second, target);
+  if (!chosen) return false;
+  const auto value =
+      absl::StrCat(chosen->value, Util::Utf8SubString(model.value, 1));
+  if (user_dictionary_.IsSuppressedEntry(target, value) ||
+      user_dictionary_.IsSuppressedEntry(model.key, model.value) ||
+      user_dictionary_.IsSuppressedEntry(head->key, head->value) ||
+      user_dictionary_.IsSuppressedEntry(chosen->key, chosen->value))
+    return false;
+  Node* node = lattice->NewNode();
+  node->key = target;
+  node->value = value;
+  node->lid = model.lid;
+  node->rid = model.rid;
+  node->wcost = model.wcost + std::max(0, chosen->wcost - head->wcost);
+  node->node_type = Node::NOR_NODE;
+  lattice->Insert(start, node);
+  return true;
+}
+
 bool ImmutableConverter::Convert(const ConversionOptions& options,
                                  const SurfacePrefixConstraint* constraint,
                                  Segments* segments, Lattice* lattice,
@@ -4657,6 +5024,17 @@ bool ImmutableConverter::Convert(const ConversionOptions& options,
     if (!Viterbi(options, *segments, lattice)) {
       LOG(WARNING) << "viterbi failed";
       return false;
+    }
+    if (options.request_type == RequestType::CONVERSION &&
+        !options.used_in_predictor_realtime_conversion &&
+        !segments->resized() && segments->conversion_segments_size() == 1 &&
+        segments->conversion_segment(0).segment_type() == Segment::FREE) {
+      const size_t history =
+          lattice->key().size() - segments->conversion_segment(0).key().size();
+      const bool numbers = PreferIntervalNumbers(history, lattice);
+      const bool compounds = AddParallelCompound(history, lattice);
+      if ((numbers || compounds) && !Viterbi(options, *segments, lattice))
+        return false;
     }
     if (constraint != nullptr && !constraint->prefix.empty()) {
       const Segments::range conversion = segments->conversion_segments();

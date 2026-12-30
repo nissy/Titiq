@@ -627,6 +627,11 @@ EngineConverter::RankingResult EngineConverter::FinishConversionRanking(
     const ConversionPreferences& preferences,
     const ConversionRequest& conversion_request, Segments* segments,
     const SurfacePrefixConstraint* applied) const {
+  if (applied && preferences.checked_plan &&
+      (preferences.checked_plan->join_last_edits ||
+       preferences.checked_plan->replace_both) &&
+      !preferences.checked_plan->require_exact_replay)
+    return RankingResult::kFailed;
   ContextualCandidateReranker contextual_candidate_reranker;
   contextual_candidate_reranker.Rerank(segments, context.preceding_text());
   if (preferences.prevent_candidate_only_english_auto_selection &&
@@ -896,13 +901,44 @@ bool EngineConverter::PreserveCheckedSegments(const CheckedSegmentPlan& plan,
                                               absl::string_view target,
                                               Segments* result) const {
   const size_t n = result->conversion_segments_size();
-  if (n < 3 || plan.original.size() != n || plan.changed.empty() ||
-      plan.changed.size() > 3 || HasLiveEdits() ||
+  if (plan.replace_both) {
+    if (n != 2 || plan.original.size() != n || plan.changed.size() != n ||
+        !plan.require_exact_replay || !RerankOrdinaryConversion(*config_) ||
+        plan.join_last_edits || plan.restore_focus_source ||
+        plan.changed[0].first != 0 || plan.changed[1].first != 1)
+      return false;
+  } else if (n < 3) {
+    return false;
+  }
+  if (plan.changed.empty() || plan.changed.size() > 3 || HasLiveEdits() ||
       result->MatchesContextualChoice()) {
     return false;
   }
   const bool require_typed_reading =
       plan.require_exact_replay && RerankOrdinaryConversion(*config_);
+  if (plan.join_last_edits) {
+    if (!require_typed_reading || plan.original.size() != n + 1) return false;
+    const auto eligible = [](const converter::Candidate& c,
+                             absl::string_view key) {
+      return !key.empty() && CanReplay(c, key) && !c.ReadsAsAnother() &&
+             c.user_dictionary_spans.empty() && c.proper_noun_spans.empty();
+    };
+    for (const auto& old : plan.original) {
+      if (!eligible(old, old.key)) return false;
+    }
+    for (size_t i = 0; i < n; ++i) {
+      const Segment& part = result->conversion_segment(i);
+      if (!part.candidates_size()) return false;
+      const auto& top = part.candidate(0);
+      if (!eligible(top, part.key()) ||
+          !plan.MatchesJoinedPath(i, part.key(), top.value) ||
+          !target.starts_with(top.value))
+        return false;
+      target.remove_prefix(top.value.size());
+    }
+    return target.empty();
+  }
+  if (plan.original.size() != n) return false;
   std::vector<std::pair<size_t, size_t>> restore;
   size_t changed = 0;
   for (size_t i = 0; i < n; ++i) {
@@ -1145,9 +1181,9 @@ std::optional<ConversionForCheck> EngineConverter::ExtractForCheck(
       selected.value_offset += result.value.size();
       result.proper_nouns.push_back(std::move(selected));
     }
-    // Secondary scoring needs alternatives only for sentences of at least
-    // three segments. Do not expose a protected choice as an alternative.
-    if (segments.conversion_segments_size() >= 3) {
+    // Replaying a checked path only needs the selected words and protection
+    // metadata. Never offer its alternatives for another scoring pass.
+    if (!preferences.checked_plan && segments.conversion_segments_size() >= 3) {
       auto& group = result.focus_groups.emplace_back();
       group.push_back(top.value);
       if (!whole_segment && !(top.attributes & kFromUser)) {

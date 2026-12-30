@@ -302,6 +302,56 @@ TEST(ZenzVerifyFixerTest, KeepsMozcsSentenceWithoutAPath) {
   EXPECT_TRUE(fixer.prefix().empty());
 }
 
+TEST(ZenzVerifyFixerTest, OffersOnlyOneEarlierCompoundAfterKeptWord) {
+  for (int mode = 0; mode <= 12; ++mode) {
+    SCOPED_TRACE(mode);
+    const std::string rest = mode == 4 ? "けあう" : "け合う";
+    const std::string first = "掛" + rest;
+    const std::string middle = mode == 5 ? "2人の" : "人の";
+    const std::string text = first + middle + "思想";
+    ZenzProtectedRanges ranges;
+    if (mode == 1) ranges.emplace_back(0, 1);
+    ZenzVerifyFixer fixer(text, 1, ranges, false);
+    ZenzVerifyFixer::Groups groups{{first}, {middle}, {"思想"}};
+    if (mode == 2) groups[0].push_back("駆け合う");
+    if (mode == 3) groups[1][0] = "別の";
+    if (mode == 6) groups = {{first}, {middle + "思"}, {"想"}};
+    fixer.SupplyFocus({}, mode == 8 ? 1 : 0, groups);
+    const std::string alt = mode == 9 ? "駆け" : mode == 10 ? "三" : "駆";
+    auto tokens = Agreeing(text);
+    tokens[0] = Token("掛", -1,
+                      {{"掛", -1},
+                       {alt, mode == 7    ? -2.2f
+                             : mode == 12 ? -2.f
+                                          : -1.4f}});
+    if (mode == 0) tokens[0].top.push_back({"書", -1.6f});
+    tokens[tokens.size() - 3] = Token("思", -5, {{"試", -1}, {"思", -5}});
+    if (mode == 11) fixer.RecordPromptCoverage("verify incomplete");
+    fixer.OnVerified(tokens);
+    ASSERT_EQ(fixer.NextStep().kind, Kind::kConvert);
+    EXPECT_FALSE(fixer.OfferEarlierCompound());
+    fixer.OnConverted({text, false, true});
+    ASSERT_EQ(fixer.stop(), Stop::kKeptWord);
+    EXPECT_EQ(fixer.OfferEarlierCompound(), mode == 0 || mode == 12);
+    EXPECT_FALSE(fixer.OfferEarlierCompound());
+    fixer.StartFocus(text, true);
+    EXPECT_EQ(fixer.sentence(), text);
+    if (mode && mode != 12) {
+      EXPECT_TRUE(fixer.StartRerank().empty());
+      continue;
+    }
+    EXPECT_EQ(fixer.StartRerank(),
+              (std::vector<std::string>{text, "駆け合う人の思想"}));
+    EXPECT_EQ(fixer.FirstStrictChoice(), 2);
+    ASSERT_NE(fixer.InitialReplayCandidate(), nullptr);
+    fixer.FinishRerank(1);
+    EXPECT_EQ(fixer.FocusSource(), 0);
+    EXPECT_EQ(fixer.FocusChanges(),
+              (std::vector<std::pair<size_t, std::string>>{{0, "駆け合う"}}));
+    EXPECT_FALSE(fixer.OfferEarlierCompound());
+  }
+}
+
 TEST(ZenzVerifyFixerTest, KeepsAKanjiWordOfMozcs) {
   ZenzVerifyFixer fixer("突厥", 1.0f);
   fixer.OnVerified(std::vector<ZenzTokenInfo>{
@@ -1218,6 +1268,271 @@ ZenzVerifyFixer RerankExample(bool enabled, bool filtered = true) {
   return fixer;
 }
 
+TEST(ZenzVerifyFixerTest, TwoWordReviewKeepsTheOriginalChoices) {
+  enum Case {
+    kPair,
+    kRestore,
+    kAbort,
+    kNoContext,
+    kChangedReading,
+    kDroppedContext,
+    kProtected,
+    kFiltered,
+    kNumber,
+    kEnding,
+    kLength,
+    kFirstTie,
+    kSecondTie
+  };
+  for (auto mode : {kPair, kRestore, kAbort, kNoContext, kChangedReading,
+                    kDroppedContext, kProtected, kFiltered, kNumber, kEnding,
+                    kLength, kFirstTie, kSecondTie}) {
+    SCOPED_TRACE(mode);
+    ZenzVerifyFixer fixer("後援を聞いた", 1.0f);
+    ZenzVerifyFixer::Groups first{{"後援を", "講演を"}, {"聞いた", "聴いた"}};
+    if (mode == kFiltered) first[0] = {"後援を", "", "講演を"};
+    if (mode == kNumber) first[0][1] = "講一を";
+    if (mode == kEnding) first[1][1] = "聴いて";
+    if (mode == kLength) first[1][1] = "聴取いた";
+    fixer.SupplyFocus({}, 0, first);
+    auto tokens = Agreeing("後援を聞いた");
+    tokens[0] =
+        Token("後", -1, {{"講", mode == kFirstTie ? -1.f : -.8f}, {"後", -1}});
+    tokens[3] = Token(
+        "聞", -3,
+        {{"き", -.1f}, {"聴", mode == kSecondTie ? -3.f : -1.f}, {"聞", -3}});
+    fixer.OnVerified(tokens);
+    ASSERT_EQ(fixer.NextStep().kind, Kind::kConvert);
+    const std::string answer = "後援をきいた";
+    fixer.OnConverted({answer, true, false,
+                       mode == kProtected ? ZenzProtectedRanges{{0, 2}}
+                                          : ZenzProtectedRanges{}});
+    fixer.SupplyFocus({}, 1, {{"後援を"}, {"きいた"}});
+    fixer.OnVerified(Agreeing(answer));
+    ASSERT_EQ(fixer.stop(), Stop::kPassed);
+    const std::vector<std::string> keys{"こうえんを", "きいた"};
+    auto original = keys;
+    if (mode == kChangedReading) original[0] = "ごえんを";
+    if (mode == kDroppedContext)
+      fixer.RecordPromptCoverage("verify incomplete");
+    fixer.StartFocus(answer, true, keys, mode != kNoContext, original);
+    const auto choices = fixer.StartRerank();
+    if (mode == kProtected) {
+      EXPECT_EQ(fixer.TwoWordChoice(), 0);
+      EXPECT_TRUE(choices.empty());
+      continue;
+    }
+    std::vector<std::string> expected{answer, "後援を聞いた"};
+    const bool pair = mode == kPair || mode == kRestore || mode == kAbort;
+    if (pair) expected.push_back("講演を聴いた");
+    EXPECT_EQ(choices, expected);
+    EXPECT_EQ(fixer.TwoWordChoice(), pair ? 2 : 0);
+    EXPECT_EQ(fixer.FirstStrictChoice(), 2);
+    EXPECT_EQ(fixer.InitialReplayCandidate(), nullptr);
+    if (mode == kAbort)
+      fixer.AbortFocus();
+    else
+      fixer.FinishRerank(mode == kPair ? 2 : 1);
+    EXPECT_EQ(fixer.TwoWordChoice(), 0);
+    EXPECT_EQ(fixer.HasTwoWordWinner(), mode == kPair);
+    EXPECT_FALSE(fixer.HasLinkedWinner());
+    if (mode == kAbort) {
+      EXPECT_TRUE(fixer.FocusWinner().empty());
+      continue;
+    }
+    EXPECT_EQ(fixer.FocusSource(), 0);
+    EXPECT_TRUE(fixer.HasReviewWinner());
+    EXPECT_EQ(fixer.FocusWinner(), expected[mode == kPair ? 2 : 1]);
+    EXPECT_EQ(fixer.FocusChanges().size(), mode == kPair ? 2 : 0);
+  }
+}
+
+TEST(ZenzVerifyFixerTest, RerankLinksOnlyLostStemsWithMatchingReadings) {
+  for (int mode = 0; mode <= 10; ++mode) {
+    SCOPED_TRACE(mode);
+    ZenzVerifyFixer fixer("快感の公園感で", 1, {}, mode == 9);
+    ZenzVerifyFixer::Groups first{
+        {"快感", "会館"},
+        {"の"},
+        {"公園", mode == 3 ? "七円" : "講演"},
+        {"感で", "艦で", mode == 4 ? "館に" : "館で"}};
+    fixer.SupplyFocus({}, 0, first);
+    fixer.OnVerified(std::vector<ZenzTokenInfo>{
+        Token("快感の公園", 0, {}), Token("感", -6, {{"艦", -1}, {"感", -6}}),
+        Token("で", 0, {}), End(0)});
+    ASSERT_EQ(fixer.NextStep().kind, Kind::kConvert);
+    const std::string answer = "快感の公園艦で";
+    fixer.OnConverted(
+        {answer, true, false,
+         mode == 5 ? ZenzProtectedRanges{{3, 5}} : ZenzProtectedRanges{}});
+    ZenzVerifyFixer::Groups last{{"快感", "会館"}, {"の"}, {"公園"}, {"艦で"}};
+    if (mode == 2) last[2].push_back("講演");
+    fixer.SupplyFocus({}, 1, last);
+    fixer.OnVerified(std::vector<ZenzTokenInfo>{
+        Token("快感", -1, {{"会館", mode == 6 ? -2.f : -1.2f}, {"快感", -1}}),
+        Token("の公園艦で", 0, {}), End(0)});
+    ASSERT_EQ(fixer.stop(), Stop::kPassed);
+    const std::vector<std::string> keys{"かいかん", "の", "こうえん", "かんで"};
+    auto original = keys;
+    if (mode == 1) original[2] = "こう";
+    if (mode == 7) fixer.RecordPromptCoverage("verify incomplete");
+    fixer.StartFocus(answer, true, keys, false, original);
+    const auto choices = fixer.StartRerank();
+    if (mode && mode != 8 && mode != 10) {
+      EXPECT_EQ(fixer.LinkedSourceChoice(), 0);
+      if (mode == 9) {
+        ASSERT_LT(fixer.FirstStrictChoice(), choices.size());
+        EXPECT_EQ(choices[fixer.FirstStrictChoice()], "会館の公園艦で");
+      }
+      EXPECT_EQ(fixer.FirstLinkedChoice(), 0);
+      continue;
+    }
+    ASSERT_NE(fixer.FirstLinkedChoice(), 0);
+    ASSERT_EQ(choices.size(), fixer.FirstLinkedChoice() + 1);
+    EXPECT_EQ(fixer.LinkedSourceChoice(), fixer.FirstStrictChoice());
+    if (mode == 10) {
+      fixer.AbortFocus();
+      EXPECT_EQ(fixer.FirstLinkedChoice(), 0);
+      EXPECT_EQ(fixer.LinkedSourceChoice(), 0);
+      continue;
+    }
+    EXPECT_EQ(choices.front(), answer);
+    EXPECT_EQ(choices[fixer.FirstStrictChoice()], "会館の公園艦で");
+    EXPECT_EQ(choices.back(), "会館の講演館で");
+    fixer.FinishRerank(mode ? fixer.FirstStrictChoice() : choices.size() - 1);
+    EXPECT_EQ(fixer.FirstLinkedChoice(), 0);
+    EXPECT_EQ(fixer.LinkedSourceChoice(), 0);
+    EXPECT_EQ(fixer.FocusSource(), mode ? 1 : 0);
+    EXPECT_EQ(fixer.HasLinkedWinner(), mode == 0);
+    EXPECT_EQ(fixer.FocusChanges().size(), mode ? 1 : 3);
+  }
+}
+
+TEST(ZenzVerifyFixerTest, RerankRestoresLostWordBeforeSameCounter) {
+  for (int mode = 0; mode <= 9; ++mode) {
+    SCOPED_TRACE(mode);
+    const std::string start = mode == 9 ? "" : mode == 5 ? "新" : "、";
+    const std::string initial = start + "公園二時";
+    const std::string final = start + "公園2時";
+    ZenzVerifyFixer fixer(initial, 1, {}, false);
+    ZenzVerifyFixer::Groups first{{start},
+                                  {"公園", mode == 4 ? "七円" : "講演"},
+                                  {"二時", mode == 3 ? "3時" : "2時"}};
+    if (mode == 9) first.erase(first.begin());
+    fixer.SupplyFocus({}, 0, first);
+    fixer.OnVerified(std::vector<ZenzTokenInfo>{
+        Token(start + "公園", 0, {}),
+        Token("二時", -12, {{"2", -.1f}, {"二", -12}}), End(0)});
+    fixer.OnVerified(std::nullopt);
+    ASSERT_EQ(fixer.NextStep().kind, Kind::kConvert);
+    fixer.OnConverted(
+        {final, true, false,
+         mode == 6 ? ZenzProtectedRanges{{1, 3}} : ZenzProtectedRanges{}});
+    ZenzVerifyFixer::Groups last{{start}, {"公園"}, {"2時"}};
+    if (mode == 2) last[1].push_back("講演");
+    if (mode == 9) last.erase(last.begin());
+    fixer.SupplyFocus({}, 1, last);
+    fixer.OnVerified(Agreeing(final));
+    std::vector<std::string> keys{start, "こうえん",
+                                  mode == 7 ? "にふん" : "にじ"};
+    if (mode == 9) keys.erase(keys.begin());
+    auto original = keys;
+    if (mode == 1) original[1] = "こう";
+    fixer.StartFocus(final, mode != 8, keys, false, original);
+    const auto choices = fixer.StartRerank();
+    EXPECT_EQ(fixer.ReviewsBeforeCounter(), mode == 0);
+    if (mode) {
+      EXPECT_TRUE(choices.empty());
+      continue;
+    }
+    EXPECT_EQ(choices, (std::vector<std::string>{final, "、講演2時"}));
+    fixer.FinishRerank(1);
+    EXPECT_TRUE(fixer.HasReviewWinner());
+    EXPECT_EQ(fixer.FocusSource(), 0);
+    EXPECT_EQ(
+        fixer.FocusChanges(),
+        (std::vector<std::pair<size_t, std::string>>{{1, "講演"}, {2, "2時"}}));
+  }
+}
+
+TEST(ZenzVerifyFixerTest, RerankSkipsOnlyStrictlyWorseCompleteSuffix) {
+  for (int mode : {0, 1, 2}) {
+    ZenzVerifyFixer fixer("公園のうえです", 1, {}, false);
+    fixer.SupplyFocus({}, 0, {{"公園の", "講演の"}, {"うえ", "上"}, {"です"}});
+    fixer.OnVerified(std::vector<ZenzTokenInfo>{
+        Token("公園", -1, {{"公園", -1}, {"講演", -2.5}}), Token("の", 0, {}),
+        Token("うえ", -5, {{"上", -1}, {"うえ", -5}}), Token("です", 0, {}),
+        End(0)});
+    ASSERT_EQ(fixer.NextStep().kind, Kind::kConvert);
+    fixer.OnConverted({"公園の上です", true, false});
+    if (mode == 2) fixer.RecordPromptCoverage("verify incomplete");
+    fixer.OnVerified(std::vector<ZenzTokenInfo>{
+        Token("公園の上です", mode == 1 ? -6 : -7, {}), End(0)});
+    ASSERT_EQ(fixer.stop(), Stop::kScoreWorse);
+    fixer.StartFocus(fixer.sentence(), true, {}, true);
+    std::vector<std::string> expected{"公園のうえです", "講演のうえです"};
+    if (mode) expected.push_back("公園の上です");
+    EXPECT_EQ(fixer.StartRerank(), expected);
+  }
+}
+
+TEST(ZenzVerifyFixerTest, RerankLeadingWordStopsAtCompoundBoundary) {
+  ZenzVerifyFixer fixer("公園管理の話", 1, {}, false);
+  ZenzVerifyFixer::Groups groups{{"公園", "講演"}, {"管理の"}, {"話", "花市"}};
+  fixer.SupplyFocus(groups, 0, groups);
+  fixer.OnVerified(std::vector<ZenzTokenInfo>{
+      Token("公園", -1, {{"公園", -1}, {"講演", -2.5}}), Token("管理の", 0, {}),
+      Token("話", -5, {{"花市", -1}, {"話", -5}}), End(0)});
+  ASSERT_EQ(fixer.NextStep().kind, Kind::kConvert);
+  fixer.OnConverted({"公園管理の花市", true, false});
+  fixer.OnVerified(Agreeing("公園管理の花市", -5));
+  ASSERT_EQ(fixer.stop(), Stop::kScoreWorse);
+  fixer.StartFocus(fixer.sentence(), true, {}, true);
+  EXPECT_EQ(fixer.FirstStrictChoice(), 1);
+}
+
+TEST(ZenzVerifyFixerTest, RerankLeadingWordAfterRejectedSuffix) {
+  for (const int mode : {0, 1, 2}) {
+    const bool context = mode != 0;
+    ZenzVerifyFixer fixer("公園の橋です", 1, {}, false);
+    ZenzVerifyFixer::Groups groups{
+        {"公園の", "講演の", "後援の", "公演の", "高円の", "公園で"},
+        {"橋", "箸"},
+        {"です"}};
+    if (mode == 2) groups[0].resize(2);
+    fixer.SupplyFocus(groups, 0, groups);
+    fixer.OnVerified(std::vector<ZenzTokenInfo>{
+        Token("公園", -1,
+              {{"公園", -1},
+               {"講演", -2.5},
+               {"後援", -1.2},
+               {"公演", -2},
+               {"高円", -5}}),
+        Token("の", 0, {}), Token("橋", -5, {{"箸", -1}, {"橋", -5}}),
+        Token("です", 0, {}), End(0)});
+    ASSERT_EQ(fixer.NextStep().kind, Kind::kConvert);
+    fixer.OnConverted({"公園の箸です", true, false});
+    fixer.OnVerified(Agreeing("公園の箸です", -5));
+    ASSERT_EQ(fixer.stop(), Stop::kScoreWorse);
+    fixer.StartFocus(fixer.sentence(), true, {}, context);
+    while (fixer.focusing())
+      fixer.ScoreFocus(Agreeing(fixer.FocusTarget(), -5));
+    const auto choices = fixer.StartRerank();
+    std::vector<std::string> expected{"公園の橋です"};
+    if (context) expected.push_back("講演の橋です");
+    EXPECT_EQ(fixer.FirstStrictChoice(), expected.size());
+    if (mode != 2) expected.push_back("後援の橋です");
+    EXPECT_EQ(choices, expected);
+    if (mode == 2) {
+      ASSERT_NE(fixer.LeadingReplayCandidate(), nullptr);
+      EXPECT_EQ(fixer.LeadingReplayCandidate()->text, "講演の橋です");
+      fixer.FinishRerank(0);
+      EXPECT_TRUE(fixer.FocusWinner().empty());
+    }
+    EXPECT_EQ(fixer.LeadingReplayCandidate(), nullptr);
+  }
+}
+
 TEST(ZenzVerifyFixerTest, RerankUsesOnlyRetainedFilteredDictionaryPaths) {
   EXPECT_TRUE(RerankExample(false).StartRerank().empty());
   EXPECT_TRUE(RerankExample(true, false).StartRerank().empty());
@@ -1409,12 +1724,13 @@ TEST(ZenzVerifyFixerTest, RerankSeparatesEditsOnlyInTheSafeDirection) {
 }
 
 TEST(ZenzVerifyFixerTest, RerankKeepsThePathOfEachMixedChoice) {
-  for (size_t winner : {1, 2}) {
+  for (size_t winner : {0, 1, 2}) {
     ZenzVerifyFixer fixer("雨の町を", 1.0f);
     ZenzVerifyFixer::Groups first{{"雨の"}, {"町を"}};
     fixer.SupplyFocus({}, 0, first);
     auto tokens = Agreeing("雨の町を");
-    tokens[0] = Token("雨", -3, {{"飴", -0.1f}, {"雨", -3}});
+    tokens[0] =
+        Token("雨", winner == 0 ? -10 : -3, {{"飴", -0.1f}, {"雨", -3}});
     fixer.OnVerified(tokens);
     ASSERT_EQ(fixer.NextStep().kind, Kind::kConvert);
     ZenzVerifyFixer::Groups last{{"飴"}, {"の"}, {"町を", "街を"}};
@@ -1424,10 +1740,28 @@ TEST(ZenzVerifyFixerTest, RerankKeepsThePathOfEachMixedChoice) {
         Token("飴", -0.1f, {}), Token("の町", -0.5f, {{"の街", -0.8f}}),
         Token("を", -0.1f, {}), End()});
     fixer.StartFocus(fixer.sentence(), true);
+    if (winner == 0) {
+      // A large score lead rules out restoring the original two segments.
+      // The only challenger uses the revised three-segment path.
+      EXPECT_FALSE(fixer.StrictReplayChoice());
+      ASSERT_EQ(fixer.StartRerank(),
+                (std::vector<std::string>{"飴の町を", "飴の街を"}));
+      const auto choice = fixer.StrictReplayChoice();
+      ASSERT_TRUE(choice);
+      EXPECT_EQ(choice->source, 1);
+      EXPECT_EQ(choice->candidate.text, "飴の街を");
+      const auto changes = choice->candidate.changed;
+      fixer.FinishRerank(1);
+      EXPECT_FALSE(fixer.StrictReplayChoice());
+      EXPECT_EQ(fixer.FocusSource(), 1);
+      EXPECT_EQ(fixer.FocusChanges(), changes);
+      continue;
+    }
     EXPECT_EQ(fixer.StartRerank(),
               (std::vector<std::string>{"飴の町を", "雨の町を", "飴の街を"}));
     EXPECT_EQ(fixer.FirstStrictChoice(), 2);
     EXPECT_EQ(fixer.InitialReplayCandidate(), nullptr);
+    EXPECT_FALSE(fixer.StrictReplayChoice());
     fixer.FinishRerank(winner);
     EXPECT_EQ(fixer.FocusSource(), winner - 1);
     EXPECT_EQ(fixer.FocusChanges().size(), winner - 1);

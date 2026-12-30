@@ -327,16 +327,29 @@ bool LlamaVerifier::Extend(const std::vector<int32_t>& all, size_t first_row,
     return true;
   }
   const int32_t n = static_cast<int32_t>(all.size() - start);
-  llama_batch batch = llama_batch_init(n, 0, 1);
-  for (int32_t i = 0; i < n; ++i) {
+  // The arm64 repacked CPU kernels multiply four rows together and
+  // evaluate each leftover row separately. Only a three-row tail pays
+  // for rounding up. In this causal model a trailing EOS cannot affect
+  // earlier rows. Never shorten the real prompt to make room for it.
+  const size_t first = std::max(start, first_row);
+  const size_t count = all.size() - first;
+  int32_t padded = n;
+#if defined(__aarch64__)
+  if (!on_gpu_ && n % 4 == 3 &&
+      all.size() < static_cast<size_t>(options_.context_size)) {
+    ++padded;
+  }
+#endif
+  llama_batch batch = llama_batch_init(padded, 0, 1);
+  for (int32_t i = 0; i < padded; ++i) {
     const size_t pos = start + i;
-    batch.token[i] = all[pos];
+    batch.token[i] = i < n ? all[pos] : end_tokens_.front();
     batch.pos[i] = static_cast<llama_pos>(pos);
     batch.n_seq_id[i] = 1;
     batch.seq_id[i][0] = 0;
-    batch.logits[i] = pos >= first_row ? 1 : 0;
+    batch.logits[i] = pos >= first_row && (i < n || count % 4 == 3);
   }
-  batch.n_tokens = n;
+  batch.n_tokens = padded;
   const int32_t status = on_gpu_ && options_.fail_gpu_decode_for_test
                              ? -3
                              : llama_decode(context_, batch);
@@ -372,9 +385,19 @@ bool LlamaVerifier::Extend(const std::vector<int32_t>& all, size_t first_row,
     }
     return false;
   }
+  // Remove the extra position before a comparison can save the KV state.
+  if (padded != n && (!llama_memory_seq_rm(
+                          memory, 0, static_cast<llama_pos>(all.size()), -1) ||
+                      llama_memory_seq_pos_max(memory, 0) !=
+                          static_cast<llama_pos>(all.size() - 1))) {
+    llama_batch_free(batch);
+    llama_memory_clear(memory, true);
+    evaluated_.clear();
+    rows_.clear();
+    *error = "verifier_trim_failed";
+    return false;
+  }
   rows_.resize(all.size());
-  const size_t first = std::max(start, first_row);
-  const size_t count = all.size() - first;
   // Use at least four new rows per worker. Short suffixes stay serial.
   const size_t parts =
       std::min<size_t>(std::clamp(Settings().scoring, 1, 4), count / 4);
@@ -652,8 +675,25 @@ class LlamaVerifier::ScopedComparison final {
 
   bool ready() const { return ready_; }
 
-  // A marker decoded together with an arbitrary first sentence can
-  // retain that batch's rounding. Extend rechecks the actual token prefix.
+  // An isolated comparison can follow a check of the same reading.
+  // Require an exact match through the boundary before the first word.
+  // Reuse only the prompt, never logits for the proposed words.
+  bool ReusePrompt(std::string_view prompt) {
+    if (!active_ || tokens_.empty()) return false;
+    std::vector<int32_t> ids;
+    if (!v_.Tokenize(prompt, true, &ids) || ids.size() < 2 ||
+        ids.size() >= tokens_.size() ||
+        !std::equal(ids.begin(), ids.end(), tokens_.begin()) ||
+        !rows_[ids.size() - 2].logprobs.empty() ||
+        rows_[ids.size() - 1].logprobs.empty())
+      return false;
+    ids.pop_back();
+    v_.evaluated_ = std::move(ids);
+    v_.rows_.resize(v_.evaluated_.size());
+    return true;
+  }
+
+  // Decode a fresh marker when an exact prompt is unavailable.
   bool PrepareMarker(std::string_view prompt, std::string* error) {
     constexpr std::string_view marker = "\xEE\xB8\x82";
     if (!active_ || !prompt.starts_with(marker)) return true;
@@ -931,6 +971,28 @@ std::optional<std::string> AfterEcho(std::string_view context,
   return std::string(context.substr(last));
 }
 
+// The retained dictionary path may change only a whole kanji word
+// immediately before the same digit sequence and suffix.
+bool SameQuantity(std::string_view before, std::string_view after) {
+  const auto a = Util::Utf8ToUtf32(before);
+  const auto b = Util::Utf8ToUtf32(after);
+  if (a.size() != b.size()) return false;
+  auto [x, y] = std::mismatch(a.begin(), a.end(), b.begin());
+  const auto kanji = [](char32_t c) {
+    return Util::GetScriptType(c) == Util::KANJI;
+  };
+  if (x != a.begin() && kanji(x[-1])) return false;
+  const auto end = std::find_if_not(x, a.end(), kanji);
+  const auto other = y + (end - x);
+  const auto numeric = [](char32_t c) {
+    return zenz::kReviewNumberChars.find(c) != std::u32string_view::npos;
+  };
+  if (std::any_of(x, end, numeric) || std::any_of(y, other, numeric))
+    return false;
+  return end - x >= 2 && end != a.end() && *end >= U'0' && *end <= U'9' &&
+         std::all_of(y, other, kanji) && std::equal(end, a.end(), other);
+}
+
 // Use only the already sanitized left context, never the user's profile,
 // style, topic or settings. Compare complete sentences under the same prompt.
 PosixZenzResponse CompareSentences(const PosixZenzRequest& request,
@@ -941,10 +1003,29 @@ PosixZenzResponse CompareSentences(const PosixZenzRequest& request,
   std::string_view rest = request.verify_target;
   if (rest.empty()) return result;
   const char mode = rest.front();
-  const bool mixed = mode >= '2' && mode <= '9';
+  const bool two_words = mode == 'G';
+  const bool joint = mode == 'E';
+  const bool mixed = joint || (mode >= '2' && mode <= '9');
   const bool confirmed = mode == 'A';
-  if (!mixed && !confirmed && mode != 'B' && mode != 'C') return result;
+  const bool retained = mode == 'D';
+  const bool replayed = mode == 'F';
+  if (!two_words && !replayed && !mixed && !confirmed && !retained &&
+      mode != 'B' && mode != 'C')
+    return result;
   rest.remove_prefix(1);
+  size_t strict = mixed && !joint ? static_cast<size_t>(mode - '0') : 0;
+  size_t ordinary = 0;
+  size_t single = 0;
+  if (joint) {
+    if (rest.size() < 3 || rest[0] < '1' || rest[0] > '9' ||
+        rest[1] <= rest[0] || rest[1] > '9' || rest[2] < rest[0] ||
+        rest[2] >= rest[1])
+      return result;
+    strict = rest[0] - '0';
+    ordinary = rest[1] - '0';
+    single = rest[2] - '0';
+    rest.remove_prefix(3);
+  }
   for (;;) {
     const auto pos = rest.find('\0');
     if (rest.empty() || pos == 0 || choices.size() >= zenz::kMaxRerankChoices)
@@ -953,8 +1034,12 @@ PosixZenzResponse CompareSentences(const PosixZenzRequest& request,
     if (pos == rest.npos) break;
     rest.remove_prefix(pos + 1);
   }
-  const size_t strict = mixed ? static_cast<size_t>(mode - '0') : 0;
-  if ((confirmed && choices.size() != 2) || choices.size() < 2 ||
+  if (retained &&
+      (choices.size() != 2 || !SameQuantity(choices[0], choices[1])))
+    return result;
+  if (two_words && choices.size() != 3) return result;
+  if (joint && ordinary >= choices.size()) return result;
+  if (((confirmed || replayed) && choices.size() != 2) || choices.size() < 2 ||
       strict >= choices.size())
     return result;
   const auto stop = [fd = request.peer_fd] { return PeerClosed(fd); };
@@ -963,24 +1048,53 @@ PosixZenzResponse CompareSentences(const PosixZenzRequest& request,
   ContextChars(request.prompt, &begin, &end);
   const auto context =
       std::string_view(request.prompt).substr(begin, end - begin);
+  if (two_words && context.empty()) return result;
   const auto scores = score(context, choices, stop);
   if (stop() || scores.size() != choices.size() ||
       !std::all_of(scores.begin(), scores.end(),
                    [](double v) { return std::isfinite(v); }))
     return result;
-  const size_t best =
-      std::max_element(scores.begin(), scores.end()) - scores.begin();
+  // Keep the original winner if it qualified for verification. Otherwise
+  // a joint revision can compete even when one of its edits alone narrowly
+  // wins the language-model vote. Verify only one challenger per request.
+  const auto boundary = two_words ? scores.begin() + 2
+                        : joint   ? scores.begin() + ordinary
+                                  : scores.end();
+  auto winner = std::max_element(scores.begin(), boundary);
+  // Require independent support for the first substitution as well.
+  if (joint && *winner - scores.front() < kMinSupport &&
+      scores[single] - scores.front() >= std::log(2.0)) {
+    const auto extra = std::max_element(boundary, scores.end());
+    if (*extra >= *winner - std::log(2.0)) winner = extra;
+  }
+  // Preserve an already qualified full restoration. The extra path
+  // needs positive local evidence on both words and a positive contextual
+  // lead over both existing paths.
+  if (two_words && *winner - scores.front() < kMinSupport &&
+      scores[2] > *winner)
+    winner = scores.begin() + 2;
+  const size_t best = winner - scores.begin();
+  const bool combined_edit = joint && best >= ordinary;
   const double margin = scores[best] - scores.front();
   // Ambiguous changes keep the checked conversion without a second decode.
   size_t selected = 0;
   if (!std::isfinite(margin)) return result;
-  const double minimum = confirmed ? std::log(2.0) : kMinSupport;
+  double minimum = confirmed ? std::log(2.0) : kMinSupport;
+  // A runner-up on the original path needs 20:1 contextual support
+  // and a positive combined lead. Never bypass the independent recheck.
+  // A single, locally close stem with exact dictionary replay needs
+  // 5:1 contextual support plus the usual full-sentence comparison.
+  if (replayed) minimum = std::log(5.0);
+  if (retained) minimum = std::log(20.0);
+  if (combined_edit) minimum = std::log(2.0);
+  if (two_words && best == 2) minimum = 0;
   if (margin >= minimum) {
     if (auto tail = AfterEcho(context, choices.front(), choices[best])) {
       const auto local = score(*tail, {choices.front(), choices[best]}, stop);
       if (stop() || local.size() != 2 || !std::isfinite(local[1] - local[0]))
         return result;
-      if (local[1] - local[0] < minimum) {
+      if (local[1] - local[0] < minimum ||
+          (two_words && best == 2 && local[1] <= local[0])) {
         result.status = zenz::kZenzWireStatusOk;
         result.value.assign(1, 0);
         return result;
@@ -994,30 +1108,70 @@ PosixZenzResponse CompareSentences(const PosixZenzRequest& request,
     // A strict comparison needs a stable sign. Replacing a whole kanji
     // compound also needs a stable margin, including the first batch.
     const bool require_both = mode == 'B' || (mixed && best >= strict);
-    const auto policy =
-        ReviewPolicy(choices.front(), choices[best], require_both, margin);
-    LlamaVerifier::ScopedComparison comparison(
-        verifier, mode == 'B' || policy.isolate_compound);
-    if (!comparison.ready()) return result;
-    if (policy.isolate_compound) {
-      std::string error;
-      if (!comparison.PrepareMarker(request.prompt, &error)) return result;
+    auto policy = two_words && best == 2 ? LeadPolicy{0}
+                  : retained ? LeadPolicy{-0.7 * margin, true}
+                             : ReviewPolicy(choices.front(), choices[best],
+                                            require_both, margin);
+    if (combined_edit) policy.minimum = std::max(policy.minimum, std::log(2.0));
+    // Quantized CPU scores can move across the decision boundary when
+    // the prompt is split into different batches. Recheck close calls
+    // in the original layout, without repeating the other model's vote.
+    const bool original_shared_head =
+        policy.isolate_compound && mode == 'C' && !context.empty() &&
+        Util::Utf8SubString(choices.front(), 0, 1) !=
+            Util::Utf8SubString(choices[best], 0, 1);
+    for (bool allow_reuse : {true, false}) {
+      LlamaVerifier::ScopedComparison comparison(
+          verifier,
+          mode == 'B' || (joint && strict == 1) || policy.isolate_compound);
+      if (!comparison.ready()) return result;
+      const bool shared_prompt =
+          allow_reuse && comparison.ReusePrompt(request.prompt);
+#if defined(TITIQ_VERIFY_INSTANCE)
+      if (shared_prompt) result.debug = "reused_prompt";
+#endif
+      if (policy.isolate_compound && !shared_prompt) {
+        std::string error;
+        if (!comparison.PrepareMarker(request.prompt, &error)) return result;
+      }
+      // A better first word alone cannot justify rewriting a later
+      // compound. Score that same first word with the old compound too.
+      const size_t indices[] = {0, best, single};
+      double totals[3] = {};
+      for (size_t i = 0; i < (combined_edit ? 3 : 2); ++i) {
+        if (stop()) return result;
+        LlamaVerifierStats stats;
+        std::string error;
+        std::vector<zenz::ZenzTokenInfo> tokens;
+        // Preserve the initial Space thread budget for compound comparisons.
+        // Subsequent choices share their prefix at the ordinary width.
+        const auto check = i == 0 && policy.isolate_compound
+                               ? LlamaVerifier::Check::kInitialSpace
+                               : LlamaVerifier::Check::kRegular;
+        if (!verifier.Verify(request.prompt, choices[indices[i]], &tokens,
+                             &stats, &error, check) ||
+            tokens.empty() || stats.context_steps_dropped ||
+            stats.conditions_dropped)
+          return result;
+        for (const auto& token : tokens) totals[i] += token.logprob;
+        if (!std::isfinite(totals[i])) return result;
+      }
+      const double lead = totals[1] - totals[0];
+      const double joint_lead = totals[1] - totals[2];
+      const double guard = std::log(2.0);
+      if (shared_prompt && !original_shared_head &&
+          (std::abs(lead - policy.minimum) <= guard ||
+           (combined_edit && std::abs(joint_lead - std::log(2.0)) <= guard))) {
+#if defined(TITIQ_VERIFY_INSTANCE)
+        result.debug = "reused_prompt rechecked";
+#endif
+        continue;
+      }
+      if (lead > policy.minimum &&
+          (!combined_edit || joint_lead > std::log(2.0)))
+        selected = best;
+      break;
     }
-    double totals[2] = {};
-    for (size_t i = 0; i < 2; ++i) {
-      LlamaVerifierStats stats;
-      std::string error;
-      std::vector<zenz::ZenzTokenInfo> tokens;
-      if (!verifier.Verify(request.prompt, choices[i ? best : 0], &tokens,
-                           &stats, &error) ||
-          tokens.empty() || stats.context_steps_dropped ||
-          stats.conditions_dropped)
-        return result;
-      for (const auto& token : tokens) totals[i] += token.logprob;
-      if (!std::isfinite(totals[i])) return result;
-    }
-    if (totals[1] - totals[0] > policy.minimum)
-      selected = best;
   }
   result.status = zenz::kZenzWireStatusOk;
   result.value.assign(1, static_cast<char>(selected));
