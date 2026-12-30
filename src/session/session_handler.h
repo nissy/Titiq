@@ -82,6 +82,11 @@ class SessionHandler {
   // Starts watch dog timer to cleanup sessions.
   void StartWatchDog();
 
+  // Include the platform read budget in TEST_SEND_KEY responses, including
+  // when a client drives a session in process without the server.
+  static bool TestKeyForSession(session::Session& target,
+                                commands::Command* command);
+
   // NewSession returns new Session.
   std::unique_ptr<session::Session> NewSession();
 

@@ -298,7 +298,7 @@ class DirectClient : public mozc::client::Client {
     c.mutable_input()->set_type(mozc::commands::Input::TEST_SEND_KEY);
     *c.mutable_input()->mutable_key() = key;
     *c.mutable_input()->mutable_context() = context;
-    const bool ok = session_->TestSendKey(&c);
+    const bool ok = mozc::SessionHandler::TestKeyForSession(*session_, &c);
     *output = c.output();
     return ok;
   }

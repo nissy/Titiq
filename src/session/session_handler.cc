@@ -625,30 +625,36 @@ bool SessionHandler::TestSendKey(commands::Command* command) {
     LOG(WARNING) << "SessionID " << id << " is not available";
     return false;
   }
-  (*session)->TestSendKey(command);
+  TestKeyForSession(**session, command);
+  return true;
+}
 
-  // Windows TSF calls TEST_SEND_KEY before the matching SEND_KEY.  Expose the
-  // bounded acquisition budget in this response so the platform can acquire
-  // extended Zenz context during the same physical key event without another
-  // config/server round trip.
+bool SessionHandler::TestKeyForSession(session::Session& target,
+                                       commands::Command* command) {
+  const bool sent = target.TestSendKey(command);
+
+  // Windows TSF and the Mac client call TEST_SEND_KEY before the matching
+  // SEND_KEY.  Expose the bounded acquisition budget in this response so the
+  // platform can acquire extended Zenz context during the same physical key
+  // event without another config/server round trip.
   //
   // Client surrounding text is snapshotted only when entering composition.
   // Avoid requesting extended platform reads while an existing composition or
   // conversion is already using its frozen snapshot. DIRECT is included to
   // cover an indirect IME-on key that can enter precomposition on SEND_KEY.
-  const session::ImeContext::State state = (*session)->context().state();
+  const session::ImeContext::State state = target.context().state();
   const bool may_snapshot_client_context =
       state == session::ImeContext::DIRECT ||
       state == session::ImeContext::PRECOMPOSITION;
 
   session::AttachZenzPrecedingTextRequest(
       session::GetZenzPrecedingTextRequestLength(
-          (*session)->context().GetConfig(),
-          (*session)->context().composer().GetInputFieldType(),
+          target.context().GetConfig(),
+          target.context().composer().GetInputFieldType(),
           may_snapshot_client_context),
       command->mutable_output());
 
-  return true;
+  return sent;
 }
 
 void SessionHandler::MaybeReloadEngine(commands::Command* command) {
