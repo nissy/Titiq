@@ -7280,6 +7280,7 @@ TEST_F(EngineConverterTest, LongReviewKeepsNamesAndRejectsUserChoices) {
   const auto baseline = check();
   ASSERT_TRUE(baseline);
   ASSERT_EQ(baseline->checked_heads.size(), 4);
+  EXPECT_EQ(baseline->focus_groups.size(), 4);
   ASSERT_EQ(baseline->checked_heads[0].proper_noun_spans.size(), 1);
   auto plan = std::make_shared<CheckedSegmentPlan>();
   plan->original = baseline->checked_heads;
@@ -7308,6 +7309,9 @@ TEST_F(EngineConverterTest, LongReviewKeepsNamesAndRejectsUserChoices) {
   const auto fixed = validate();
   ASSERT_TRUE(fixed);
   EXPECT_EQ(fixed->value, constraint.prefix);
+  EXPECT_TRUE(fixed->focus_groups.empty());
+  EXPECT_TRUE(fixed->review_groups.empty());
+  EXPECT_TRUE(fixed->checked_heads.empty());
   ASSERT_EQ(fixed->proper_nouns.size(), 1);
   EXPECT_EQ(fixed->proper_nouns.front().value, "山田太郎");
   // The same key and spelling may now represent a corrected reading.

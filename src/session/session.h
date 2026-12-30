@@ -507,9 +507,10 @@ class Session {
     // Filtered alternatives for the original short path with fixed names.
     ZenzVerifyFixer::Groups named_groups;
     Snapshot replay;
-    // Speculative conversion for one original-path alternative. Never shared
-    // across requests or used to decide which alternative wins.
+    // Speculative conversion for one alternative on a checked path. Never
+    // shared across requests or used to decide which alternative wins.
     struct PreparedReplay {
+      size_t source;
       std::string baseline;
       Snapshot plan;
       engine::ConversionForCheck conversion;
@@ -1062,8 +1063,9 @@ class Session {
   std::optional<engine::ConversionForCheck> CheckFocusPath(
       const std::string& baseline, const std::string& target,
       const engine::ConversionPreferences& preferences) const;
-  void PrepareInitialReplay(const std::string& baseline,
-                            const ZenzVerifyFixer::FocusSentence& candidate);
+  void PrepareReplay(const std::string& baseline,
+                     const ZenzVerifyFixer::FocusSentence& candidate,
+                     size_t source = 0);
   bool SubmitRerank(const std::string& baseline);
   bool ValidateFocusCandidate(const std::string& baseline,
                               std::vector<size_t>* offsets);

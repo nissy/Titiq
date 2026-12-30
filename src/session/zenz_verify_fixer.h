@@ -188,8 +188,19 @@ class ZenzVerifyFixer {
       const std::string& answer);
   // First index requiring both models, or the batch size if none.
   size_t FirstStrictChoice() const { return first_strict_choice_; }
-  // Only a changed spelling from the original path can be replayed
-  // speculatively. Mixed batches can refer to a different segmentation.
+  // Mixed batches can refer to different segmentations. Only prepare a
+  // strict substitution if it is the sole challenger, with its own source.
+  struct ReplayChoice {
+    const FocusSentence& candidate;
+    size_t source;
+  };
+  std::optional<ReplayChoice> StrictReplayChoice() const {
+    if (!reranking() || rerank_choices_.size() != 2 ||
+        first_strict_choice_ != 1 || first_linked_choice_ || two_word_choice_ ||
+        ConfirmScoredPair() || rerank_choices_[1].changed.size() != 1)
+      return std::nullopt;
+    return ReplayChoice{rerank_choices_[1], rerank_source_};
+  }
   const FocusSentence* InitialReplayCandidate() const {
     if (!reranking() || rerank_choices_.size() < 2 ||
         first_strict_choice_ != rerank_choices_.size() ||

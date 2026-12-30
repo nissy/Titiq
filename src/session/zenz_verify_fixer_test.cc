@@ -1724,12 +1724,13 @@ TEST(ZenzVerifyFixerTest, RerankSeparatesEditsOnlyInTheSafeDirection) {
 }
 
 TEST(ZenzVerifyFixerTest, RerankKeepsThePathOfEachMixedChoice) {
-  for (size_t winner : {1, 2}) {
+  for (size_t winner : {0, 1, 2}) {
     ZenzVerifyFixer fixer("雨の町を", 1.0f);
     ZenzVerifyFixer::Groups first{{"雨の"}, {"町を"}};
     fixer.SupplyFocus({}, 0, first);
     auto tokens = Agreeing("雨の町を");
-    tokens[0] = Token("雨", -3, {{"飴", -0.1f}, {"雨", -3}});
+    tokens[0] =
+        Token("雨", winner == 0 ? -10 : -3, {{"飴", -0.1f}, {"雨", -3}});
     fixer.OnVerified(tokens);
     ASSERT_EQ(fixer.NextStep().kind, Kind::kConvert);
     ZenzVerifyFixer::Groups last{{"飴"}, {"の"}, {"町を", "街を"}};
@@ -1739,10 +1740,28 @@ TEST(ZenzVerifyFixerTest, RerankKeepsThePathOfEachMixedChoice) {
         Token("飴", -0.1f, {}), Token("の町", -0.5f, {{"の街", -0.8f}}),
         Token("を", -0.1f, {}), End()});
     fixer.StartFocus(fixer.sentence(), true);
+    if (winner == 0) {
+      // A large score lead rules out restoring the original two segments.
+      // The only challenger uses the revised three-segment path.
+      EXPECT_FALSE(fixer.StrictReplayChoice());
+      ASSERT_EQ(fixer.StartRerank(),
+                (std::vector<std::string>{"飴の町を", "飴の街を"}));
+      const auto choice = fixer.StrictReplayChoice();
+      ASSERT_TRUE(choice);
+      EXPECT_EQ(choice->source, 1);
+      EXPECT_EQ(choice->candidate.text, "飴の街を");
+      const auto changes = choice->candidate.changed;
+      fixer.FinishRerank(1);
+      EXPECT_FALSE(fixer.StrictReplayChoice());
+      EXPECT_EQ(fixer.FocusSource(), 1);
+      EXPECT_EQ(fixer.FocusChanges(), changes);
+      continue;
+    }
     EXPECT_EQ(fixer.StartRerank(),
               (std::vector<std::string>{"飴の町を", "雨の町を", "飴の街を"}));
     EXPECT_EQ(fixer.FirstStrictChoice(), 2);
     EXPECT_EQ(fixer.InitialReplayCandidate(), nullptr);
+    EXPECT_FALSE(fixer.StrictReplayChoice());
     fixer.FinishRerank(winner);
     EXPECT_EQ(fixer.FocusSource(), winner - 1);
     EXPECT_EQ(fixer.FocusChanges().size(), winner - 1);

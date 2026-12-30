@@ -1180,9 +1180,9 @@ std::optional<ConversionForCheck> EngineConverter::ExtractForCheck(
       selected.value_offset += result.value.size();
       result.proper_nouns.push_back(std::move(selected));
     }
-    // Secondary scoring needs alternatives only for sentences of at least
-    // three segments. Do not expose a protected choice as an alternative.
-    if (segments.conversion_segments_size() >= 3) {
+    // Replaying a checked path only needs the selected words and protection
+    // metadata. Never offer its alternatives for another scoring pass.
+    if (!preferences.checked_plan && segments.conversion_segments_size() >= 3) {
       auto& group = result.focus_groups.emplace_back();
       group.push_back(top.value);
       if (!whole_segment && !(top.attributes & kFromUser)) {

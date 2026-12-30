@@ -6346,7 +6346,7 @@ bool Session::SubmitFocusCandidate(const std::string& baseline) {
 #endif
   EnsureZenzLiveCorrector()->Submit(std::move(request));
   if (const auto* pair = fixer.DistantPair(); pair && remaining >= kReserveMsec)
-    PrepareInitialReplay(baseline, *pair);
+    PrepareReplay(baseline, *pair);
   return true;
 }
 
@@ -6476,28 +6476,29 @@ bool Session::SubmitNearbySpellings() {
   // Bound speculation to one conversion and keep all choices in the score.
   const auto backup = plan->candidates.back();
   if (!SubmitLocalComparison(std::move(*plan), reading, values)) return false;
-  PrepareInitialReplay(check.mozc_value, backup);
+  PrepareReplay(check.mozc_value, backup);
   return true;
 }
 
-void Session::PrepareInitialReplay(
-    const std::string& baseline,
-    const ZenzVerifyFixer::FocusSentence& candidate) {
+void Session::PrepareReplay(const std::string& baseline,
+                            const ZenzVerifyFixer::FocusSentence& candidate,
+                            size_t source) {
   auto& check = *ZenzCheck();
-  if (check.prepared_replay || check.checked.empty() ||
-      check.checked.front().empty() || !check.dictionary.Current() ||
+  if (check.prepared_replay || source >= check.checked.size() ||
+      check.checked[source].empty() || !check.dictionary.Current() ||
       Clock::GetAbslTime() >= check.ReviewDeadline())
     return;
   auto preferences = check.preferences;
   preferences.checked_plan =
       std::make_shared<engine::CheckedSegmentPlan>(engine::CheckedSegmentPlan{
-          check.checked.front(), candidate.changed, true, check.dictionary,
+          check.checked[source], candidate.changed, true, check.dictionary,
           check.verify_fixer->stop() ==
               ZenzVerifyFixer::Stop::kDirectComparison});
   auto path = CheckFocusPath(baseline, candidate.text, preferences);
   if (path && path->value == candidate.text) {
     check.prepared_replay.emplace(PendingZenzLiveCorrection::PreparedReplay{
-        baseline, std::move(preferences.checked_plan), std::move(*path)});
+        source, baseline, std::move(preferences.checked_plan),
+        std::move(*path)});
     ZenzDebugOutput("[zenz] replay prepared");
   }
 }
@@ -6676,7 +6677,7 @@ bool Session::SubmitRerank(const std::string& baseline) {
       return false;
     }
     request.verify_target = "F";
-    PrepareInitialReplay(baseline, *candidate);
+    PrepareReplay(baseline, *candidate);
     if (!check.prepared_replay || !check.dictionary.Current() ||
         !check.prepared_replay->conversion.user_ranges.empty() ||
         !check.prepared_replay->conversion.proper_nouns.empty() ||
@@ -6706,9 +6707,9 @@ bool Session::SubmitRerank(const std::string& baseline) {
   const auto budget = absl::ToInt64Milliseconds(
       std::min(check.ReviewDeadline(), CurrentZenzCheckDeadline()) -
       Clock::GetAbslTime());
-  const auto* backup = budget < 2 * (kMinScoreMsec + kReplayReserveMsec)
-                           ? fixer.InitialReplayCandidate()
-                           : fixer.LeadingReplayCandidate();
+  const bool limited = budget < 2 * (kMinScoreMsec + kReplayReserveMsec);
+  const auto* backup =
+      limited ? fixer.InitialReplayCandidate() : fixer.LeadingReplayCandidate();
   const auto remaining = budget - (backup ? 2 : kReplayReserveMsec);
   if (remaining < kMinScoreMsec ||
       request.verify_target.size() > zenz::kZenzWireMaxVerifyTargetBytes) {
@@ -6718,7 +6719,13 @@ bool Session::SubmitRerank(const std::string& baseline) {
   request.timeout_msec = remaining;
   ZenzDebugOutput("[zenz] rerank submit");
   EnsureZenzLiveCorrector()->Submit(std::move(request));
-  if (backup && !check.prepared_replay) PrepareInitialReplay(baseline, *backup);
+  if (backup) {
+    PrepareReplay(baseline, *backup);
+  } else if (limited) {
+    // Keep the original timeout even if the speculative lookup misses.
+    if (auto strict_choice = fixer.StrictReplayChoice())
+      PrepareReplay(baseline, strict_choice->candidate, strict_choice->source);
+  }
   return true;
 }
 
@@ -6779,7 +6786,9 @@ bool Session::ValidateFocusCandidate(const std::string& baseline,
   auto preferences = check.preferences;
   std::optional<engine::ConversionForCheck> converted;
   if (check.prepared_replay && fixer.HasReviewWinner() &&
-      fixer.FocusSource() == 0 && baseline == check.prepared_replay->baseline &&
+      fixer.FocusSource() == check.prepared_replay->source &&
+      !fixer.HasLinkedWinner() && !fixer.HasTwoWordWinner() &&
+      baseline == check.prepared_replay->baseline &&
       check.prepared_replay->conversion.value == fixer.FocusWinner() &&
       check.prepared_replay->plan->changed == fixer.FocusChanges() &&
       check.prepared_replay->plan->dictionary.Current()) {
