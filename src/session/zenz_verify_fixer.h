@@ -16,13 +16,11 @@
 #include "absl/strings/string_view.h"
 #include "converter/surface_prefix_constraint.h"
 #include "zenz/zenz_token_info.h"
+#include "zenz/zenz_wire_protocol.h"
 
 namespace mozc::session {
 
-// NumberUtil's ordinary and formal numerals, including both spellings of
-// zero. ASCII digits are compared after folding full-width characters.
-inline constexpr std::u32string_view kReviewNumberChars =
-    U"0123456789〇零一二三四五六七八九十百千万億兆京壱弐参拾阡萬";
+using zenz::kReviewNumberChars;
 
 // Where Zenz, checking a sentence, first prefers by `threshold` or more a
 // token that leaves it.
@@ -167,8 +165,18 @@ class ZenzVerifyFixer {
   const auto& FocusChanges() const { return focus_winner_.changed; }
   // Optional scoring leaves the normal answer untouched until all checks pass.
   void StartFocus(const std::string& baseline, bool retain_initial = false,
-                  const std::vector<std::string>& readings = {});
+                  const std::vector<std::string>& readings = {},
+                  bool has_context = false,
+                  const std::vector<std::string>& initial_readings = {});
+  // Requires exact dictionary replay before the proposed spelling can
+  // be submitted for additional scoring. Never changes the kept word.
+  bool OfferEarlierCompound();
   void RecordPromptCoverage(absl::string_view debug);
+  size_t LinkedSourceChoice() const { return linked_source_choice_; }
+  size_t FirstLinkedChoice() const { return first_linked_choice_; }
+  // Zero unless the two original runners-up were appended as one choice.
+  size_t TwoWordChoice() const { return two_word_choice_; }
+  bool ReviewsBeforeCounter() const { return before_counter_; }
   bool ConfirmScoredPair() const {
     return confirm_scored_pair_ && complete_prompts_;
   }
@@ -180,14 +188,34 @@ class ZenzVerifyFixer {
       const std::string& answer);
   // First index requiring both models, or the batch size if none.
   size_t FirstStrictChoice() const { return first_strict_choice_; }
-  // Only a changed spelling from the original path can be replayed
-  // speculatively. Mixed batches can refer to a different segmentation.
+  // Mixed batches can refer to different segmentations. Only prepare a
+  // strict substitution if it is the sole challenger, with its own source.
+  struct ReplayChoice {
+    const FocusSentence& candidate;
+    size_t source;
+  };
+  std::optional<ReplayChoice> StrictReplayChoice() const {
+    if (!reranking() || rerank_choices_.size() != 2 ||
+        first_strict_choice_ != 1 || first_linked_choice_ || two_word_choice_ ||
+        ConfirmScoredPair() || rerank_choices_[1].changed.size() != 1)
+      return std::nullopt;
+    return ReplayChoice{rerank_choices_[1], rerank_source_};
+  }
   const FocusSentence* InitialReplayCandidate() const {
     if (!reranking() || rerank_choices_.size() < 2 ||
         first_strict_choice_ != rerank_choices_.size() ||
         rerank_choices_.back().changed.empty())
       return nullptr;
     return &rerank_choices_.back();
+  }
+  // A leading word competing after a rejected correction may require
+  // a fresh decode of the entire prompt, even on a short sentence.
+  const FocusSentence* LeadingReplayCandidate() const {
+    const auto* candidate = InitialReplayCandidate();
+    if (stop_ != Stop::kScoreWorse || !candidate ||
+        candidate->changed.size() != 1 || candidate->changed.front().first != 0)
+      return nullptr;
+    return candidate;
   }
   bool reranking() const { return rerank_pending_; }
   void FinishRerank(size_t index);
@@ -223,6 +251,8 @@ class ZenzVerifyFixer {
   LocalTexts ReviewLocalTexts() const;
   enum class ReviewPrune { kNone, kProtected, kFullScore };
   ReviewPrune ReviewPruneReason() const { return review_prune_; }
+  bool HasLinkedWinner() const { return linked_winner_; }
+  bool HasTwoWordWinner() const { return two_word_winner_; }
   bool HasReviewWinner() const { return review_winner_; }
   std::string FocusTarget() const;
   void ScoreFocus(const std::vector<zenz::ZenzTokenInfo>& tokens);
@@ -304,13 +334,21 @@ class ZenzVerifyFixer {
       absl::string_view next);
   void ConsiderCounter(const FocusInput& input,
                        const std::vector<std::string>& readings);
-  void AddCloseAlternatives(const FocusInput& input);
+  void AddLinkedChoices(const FocusInput& first, const FocusInput& last,
+                        size_t tail);
+  void ConsiderTwoWords(const FocusInput& first, const FocusInput& last,
+                        const std::vector<std::string>& readings);
+  void ConsiderRetainedWord(const FocusInput& first, const FocusInput& last,
+                            const std::vector<std::string>& readings);
+  void AddCloseAlternatives(const FocusInput& input, bool review_head);
   static std::u32string NumberCharacters(std::u32string_view value);
   static bool ProtectedReviewEdit(const Groups& groups, size_t index,
                                   const std::string& word);
   void ApplyFocusScore(float score);
   std::optional<FocusInput> review_input_;
   std::optional<Review> review_;
+  bool linked_winner_ = false;
+  bool two_word_winner_ = false;
   bool review_winner_ = false;
   ReviewPrune review_prune_ = ReviewPrune::kNone;
   // Full and local scores belong only to this check. Short inputs never
@@ -324,6 +362,8 @@ class ZenzVerifyFixer {
   // Only for this verification. A failed revision cannot beat the
   // baseline on a second comparison with the same full prompt.
   std::string inferior_target_;
+  bool strictly_inferior_ = false;
+  bool before_counter_ = false;
   std::vector<FocusSentence> focus_queue_;
   float focus_initial_ = 0;
   float focus_runner_up_ = 0;
@@ -335,6 +375,10 @@ class ZenzVerifyFixer {
   std::vector<FocusSentence> rerank_choices_;
   size_t rerank_source_ = 0;
   size_t first_strict_choice_ = 1;
+  size_t linked_source_choice_ =
+      0;  // The single edit shared by every joint path.
+  size_t first_linked_choice_ = 0;  // Zero unless a joint path was appended.
+  size_t two_word_choice_ = 0;
   bool rerank_pending_ = false;
   bool confirm_scored_pair_ = false;
   bool complete_prompts_ = true;

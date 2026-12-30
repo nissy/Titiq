@@ -203,6 +203,10 @@ class ImmutableConverter : public ImmutableConverterInterface {
   bool Viterbi(const ConversionOptions& options, const Segments& segments,
                Lattice* lattice) const;
 
+  bool PreferIntervalNumbers(size_t history, Lattice* lattice) const;
+
+  bool AddParallelCompound(size_t history, Lattice* lattice) const;
+
   // After Viterbi, fixes the nodes of the least-cost path whose surface
   // starts with `constraint.prefix` up to where the prefix ends, and disables
   // every other node there, so that running Viterbi again keeps the costs and

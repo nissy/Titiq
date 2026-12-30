@@ -298,7 +298,7 @@ class DirectClient : public mozc::client::Client {
     c.mutable_input()->set_type(mozc::commands::Input::TEST_SEND_KEY);
     *c.mutable_input()->mutable_key() = key;
     *c.mutable_input()->mutable_context() = context;
-    const bool ok = session_->TestSendKey(&c);
+    const bool ok = mozc::SessionHandler::TestKeyForSession(*session_, &c);
     *output = c.output();
     return ok;
   }
@@ -1648,6 +1648,8 @@ void ApplyConfig(NSDictionary *c) {
       g_config.set_use_realtime_conversion(on);
     } else if (k == "zenz") {
       g_config.set_use_zenz_live_correction(on);
+    } else if (k == "rinna") {
+      g_config.set_use_rinna_reranking(on);
     } else if (k == "live_conversion") {
       g_config.set_use_live_conversion(on);
     } else if (k == "direct_commit") {
@@ -2303,6 +2305,10 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
   }
   g_config.set_use_live_conversion(true);
   g_config.set_use_zenz_live_correction(false);
+  // Session uses the product's reranking default unless the scenario
+  // overrides it. Keep the editor's other test defaults unchanged.
+  g_config.set_use_rinna_reranking(
+      mozc::config::ConfigHandler::GetProductDefaultConfig().use_rinna_reranking());
   g_config.set_use_spelling_correction(true);
   g_config.set_learn_typing_corrections(true);
   if (config) ApplyConfig(config);
