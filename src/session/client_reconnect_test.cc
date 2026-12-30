@@ -856,6 +856,9 @@ INSTANTIATE_TEST_SUITE_P(LiveConversion, CorrectionReconnectTest,
 // A suggestion submitted by a click is committed directly too.
 TEST_P(ClientReconnectTest, UndoOfASubmittedSuggestionSurvivesAReconnect) {
   if (!live()) return;
+  config::Config config = config::ConfigHandler::GetCopiedConfig();
+  config.set_use_dictionary_suggest(true);
+  ASSERT_TRUE(client_->SetConfig(config));
   for (const char letter : std::string("kaigi")) Key(std::string(1, letter));
   ASSERT_EQ(out_.candidate_window().category(), commands::SUGGESTION);
   ASSERT_GT(out_.candidate_window().candidate_size(), 0);
