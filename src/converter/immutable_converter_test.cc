@@ -1290,13 +1290,21 @@ TEST(ImmutableConverterTest, ReviewOfCountedNumberRequiresWholeWordEvidence) {
     kArabicWord,
     kOtherTail,
     kUser,
-    kSpelling
+    kSpelling,
+    kJoinedParticle,
+    kContentWord,
+    kLongCompound,
+    kUserParticle
   };
-  for (const auto test : {kWhole, kSplit, kManual, kUnattested, kCompetingWord,
-                          kArabicWord, kOtherTail, kUser, kSpelling}) {
+  for (const auto test :
+       {kWhole, kSplit, kManual, kUnattested, kCompetingWord, kArabicWord,
+        kOtherTail, kUser, kSpelling, kJoinedParticle, kContentWord,
+        kLongCompound, kUserParticle}) {
     SCOPED_TRACE(test);
     Lattice lattice;
-    lattice.SetKey("にじゅうこ");
+    const bool joined = test == kJoinedParticle || test == kContentWord ||
+                        test == kLongCompound || test == kUserParticle;
+    lattice.SetKey(joined ? "にじゅうこの" : "にじゅうこ");
     const auto insert = [&](Node* prev, std::string key, std::string value,
                             uint16_t id) {
       Node* n = lattice.NewNode();
@@ -1314,8 +1322,17 @@ TEST(ImmutableConverterTest, ReviewOfCountedNumberRequiresWholeWordEvidence) {
     Node* unit = insert(number, "こ", "個", counter);
     bos->next = number;
     number->next = unit;
-    unit->next = lattice.eos_node();
-    lattice.eos_node()->prev = unit;
+    Node* last = unit;
+    if (joined) {
+      last = insert(unit, "の", "の",
+                    test == kContentWord
+                        ? pos.GetGeneralNounId()
+                        : pos.GetAcceptableParticleAtBeginOfSegmentId());
+      if (test == kUserParticle) last->attributes |= Node::USER_DICTIONARY;
+      unit->next = last;
+    }
+    last->next = lattice.eos_node();
+    lattice.eos_node()->prev = last;
     if (test != kUnattested) {
       auto* quantity = insert(bos, "にじゅうこ", "二十個", digit);
       quantity->rid = counter;
@@ -1332,7 +1349,12 @@ TEST(ImmutableConverterTest, ReviewOfCountedNumberRequiresWholeWordEvidence) {
       alt->rid = counter;
     }
     alt->wcost = 8000;
-    insert(alt, "こ", "子", pos.GetGeneralNounId())->wcost = -5000;
+    insert(alt, joined ? "この" : "こ", joined ? "この" : "子",
+           pos.GetGeneralNounId())
+        ->wcost = -5000;
+    if (test == kLongCompound)
+      insert(bos, "にじゅうこの", "二重湖の", pos.GetGeneralNounId())->wcost =
+          20000;
     if (test == kCompetingWord)
       insert(bos, "にじゅうこ", "二重子", pos.GetGeneralNounId())->wcost =
           20000;
@@ -1347,10 +1369,10 @@ TEST(ImmutableConverterTest, ReviewOfCountedNumberRequiresWholeWordEvidence) {
     constraint.prefix = test == kSpelling     ? "20"
                         : test == kArabicWord ? "2重"
                                               : "二重";
-    constraint.reviewed_value = "二十個";
+    constraint.reviewed_value = joined ? "二十個の" : "二十個";
     EXPECT_EQ(fixture.GetConverterTestPeer().FixPathForSurfacePrefix(
                   constraint, 0, &lattice),
-              test == kWhole || test == kSplit
+              test == kWhole || test == kSplit || test == kJoinedParticle
                   ? SurfacePrefixOutcome::kKeptWord
                   : SurfacePrefixOutcome::kApplied);
   }

@@ -536,10 +536,22 @@ bool PreservesCountedNumber(const Node& number, const Node& replacement,
   const Node& unit = *number.next;
   if (!PlainIntervalPart(unit) || !pos.IsCounterSuffixWord(unit.lid) ||
       unit.lid != unit.rid || !PlainIntervalPart(tail) ||
-      unit.key != tail.key || unit.value == tail.value ||
-      unit.begin_pos != tail.begin_pos || unit.end_pos != tail.end_pos ||
-      HasRegisteredInterval(lattice, number.begin_pos, unit.end_pos))
+      unit.begin_pos != tail.begin_pos || unit.value == tail.value ||
+      HasRegisteredInterval(lattice, number.begin_pos, tail.end_pos))
     return false;
+  // The revised path may join the counter to the next particle as
+  // one kana word. Never extend the comparison into a content word.
+  if (unit.end_pos != tail.end_pos) {
+    const Node* particle = unit.next;
+    if (!particle || !PlainIntervalPart(*particle) ||
+        !pos.IsAcceptableParticleAtBeginOfSegment(particle->lid) ||
+        particle->key != particle->value || particle->end_pos != tail.end_pos ||
+        tail.key != tail.value ||
+        tail.key != absl::StrCat(unit.key, particle->key))
+      return false;
+  } else if (unit.key != tail.key) {
+    return false;
+  }
   const auto key = absl::StrCat(number.key, unit.key);
   const auto quantity = absl::StrCat(number.value, unit.value);
   // The unforced tail need not be the spelling of the competing
@@ -553,6 +565,9 @@ bool PreservesCountedNumber(const Node& number, const Node& replacement,
       absl::StrCat(NumberUtil::KanjiNumberToArabicNumber(digit), counter);
   bool attested = false;
   for (const Node* entry : lattice.begin_nodes(number.begin_pos)) {
+    if (entry->end_pos == tail.end_pos && tail.end_pos != unit.end_pos &&
+        entry->key == absl::StrCat(number.key, tail.key))
+      return false;
     if (entry->key != key || entry->end_pos != unit.end_pos) continue;
     if (StartsWithStringView(entry->value, kanji) ||
         StartsWithStringView(
