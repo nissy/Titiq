@@ -5109,6 +5109,7 @@ void Session::BeginZenzCheck(PendingZenzLiveCorrection pending,
   pending.generation = ++zenz_live_generation_;
   pending.context_class = assembled_context.context_class;
   const bool has_context = !assembled_context.prompt_context.empty();
+  pending.has_prompt_context = has_context;
   pending.confidence_margin = ZenzConfidenceMarginFor(pending.key, has_context);
   pending.keep_kanji_words =
       !has_context &&
@@ -6223,7 +6224,8 @@ bool Session::SubmitFocusCandidate(const std::string& baseline) {
       for (const auto& part : current) readings.push_back(part.key);
     }
   }
-  fixer.StartFocus(baseline, CanRerankOnSpace(), readings);
+  fixer.StartFocus(baseline, CanRerankOnSpace(), readings,
+                   check.has_prompt_context);
   // Reserve four polls for validation and final conversion on every round.
   constexpr int64_t kReserveMsec = 4 * kZenzCheckPollMsec;
   // A previously verified sentence can reappear after a fallback. Consume

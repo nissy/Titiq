@@ -714,7 +714,8 @@ ZenzVerifyFixer::InitialAlternatives(const ZenzVerifyFixer::Groups& groups,
 
 // Compare only single edits on a path which spells the actual answer.
 // The first differing byte can be inside a token spanning two segments.
-void ZenzVerifyFixer::AddCloseAlternatives(const FocusInput& input) {
+void ZenzVerifyFixer::AddCloseAlternatives(const FocusInput& input,
+                                           bool review_head) {
   const auto& groups = input.review_groups;
   const auto& text = input.text;
   const auto base = Fold(text);
@@ -730,6 +731,8 @@ void ZenzVerifyFixer::AddCloseAlternatives(const FocusInput& input) {
     offset += group[0].size();
   }
   if (offset != text.size()) return;
+  review_head =
+      review_head && inferior_target_.starts_with(Fold(groups.front().front()));
   offset = 0;
   for (size_t i = 0; i < groups.size(); ++i) {
     const auto& group = groups[i];
@@ -739,7 +742,10 @@ void ZenzVerifyFixer::AddCloseAlternatives(const FocusInput& input) {
       auto candidate = text;
       candidate.replace(offset, group[0].size(), group[j]);
       const auto gain = TokenGain(input.tokens, base, Fold(candidate));
-      if (!gain || *gain < -std::log(2.0f)) continue;
+      if (!gain) continue;
+      const bool close = *gain >= -std::log(2.0f);
+      if (!close && (!review_head || i != 0 || *gain < -std::log(10.0f)))
+        continue;
       const auto to = Util::Utf8ToUtf32(Fold(group[j]));
       const auto [left, right] = ChangedSpan(from, to);
       const auto before = std::u32string_view(from).substr(left, right - left);
@@ -754,6 +760,27 @@ void ZenzVerifyFixer::AddCloseAlternatives(const FocusInput& input) {
           before.find_first_of(kReviewNumberChars) != before.npos ||
           ProtectedReviewEdit(groups, i, group[j]))
         continue;
+      if (!close) {
+        // Only whole, equal-length kanji words qualify for the combined
+        // sentence check. Close choices still require both models to agree.
+        const auto kanji = [](char32_t c) {
+          return Util::GetScriptType(c) == Util::KANJI;
+        };
+        // The kanji run can continue across a segment boundary. Use the
+        // same full scoring text as the verifier to find its right edge.
+        const auto sentence = Util::Utf8ToUtf32(base);
+        if (left != 0 || right < 2 || before.size() != after.size() ||
+            right >= sentence.size() || kanji(sentence[right]) ||
+            after.find_first_of(kReviewNumberChars) != after.npos ||
+            !std::all_of(before.begin(), before.end(), kanji) ||
+            !std::all_of(after.begin(), after.end(), kanji))
+          continue;
+        if (rerank_choices_.empty()) rerank_choices_.push_back({.text = text});
+        rerank_choices_.push_back(
+            {.text = std::move(candidate), .changed = {{i, group[j]}}});
+        first_strict_choice_ = rerank_choices_.size();
+        continue;
+      }
       choices.push_back({.priority = *gain - 0.15f * j,
                          .text = std::move(candidate),
                          .changed = {{i, group[j]}}});
@@ -998,7 +1025,8 @@ void ZenzVerifyFixer::ConsiderCounter(
 
 void ZenzVerifyFixer::StartFocus(const std::string& baseline,
                                  bool retain_initial,
-                                 const std::vector<std::string>& readings) {
+                                 const std::vector<std::string>& readings,
+                                 bool has_context) {
   if (!done() || focus_started_ || stop_ == Stop::kFailed ||
       stop_ == Stop::kKeptWord)
     return;
@@ -1023,7 +1051,11 @@ void ZenzVerifyFixer::StartFocus(const std::string& baseline,
               InitialAlternatives(first.review_groups, first.text, baseline);
         }
         first_strict_choice_ = std::max<size_t>(1, rerank_choices_.size());
-        AddCloseAlternatives(*current);
+        // A rejected suffix edit leaves the first dictionary word unchecked
+        // against the preceding context. Never retry the rejected path.
+        AddCloseAlternatives(
+            *current, has_context && stop_ == Stop::kScoreWorse &&
+                          current->source == 0 && first.text == baseline);
         if (rerank_choices_.empty() && current->ranges.empty() &&
             first.text != baseline) {
           rerank_choices_ =

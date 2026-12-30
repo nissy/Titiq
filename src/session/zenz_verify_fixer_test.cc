@@ -1218,6 +1218,54 @@ ZenzVerifyFixer RerankExample(bool enabled, bool filtered = true) {
   return fixer;
 }
 
+TEST(ZenzVerifyFixerTest, RerankLeadingWordStopsAtCompoundBoundary) {
+  ZenzVerifyFixer fixer("公園管理の話", 1, {}, false);
+  ZenzVerifyFixer::Groups groups{{"公園", "講演"}, {"管理の"}, {"話", "花市"}};
+  fixer.SupplyFocus(groups, 0, groups);
+  fixer.OnVerified(std::vector<ZenzTokenInfo>{
+      Token("公園", -1, {{"公園", -1}, {"講演", -2.5}}), Token("管理の", 0, {}),
+      Token("話", -5, {{"花市", -1}, {"話", -5}}), End(0)});
+  ASSERT_EQ(fixer.NextStep().kind, Kind::kConvert);
+  fixer.OnConverted({"公園管理の花市", true, false});
+  fixer.OnVerified(Agreeing("公園管理の花市", -5));
+  ASSERT_EQ(fixer.stop(), Stop::kScoreWorse);
+  fixer.StartFocus(fixer.sentence(), true, {}, true);
+  EXPECT_EQ(fixer.FirstStrictChoice(), 1);
+}
+
+TEST(ZenzVerifyFixerTest, RerankLeadingWordAfterRejectedSuffix) {
+  for (bool context : {false, true}) {
+    ZenzVerifyFixer fixer("公園の橋です", 1, {}, false);
+    ZenzVerifyFixer::Groups groups{
+        {"公園の", "講演の", "後援の", "公演の", "高円の", "公園で"},
+        {"橋", "箸"},
+        {"です"}};
+    fixer.SupplyFocus(groups, 0, groups);
+    fixer.OnVerified(std::vector<ZenzTokenInfo>{
+        Token("公園", -1,
+              {{"公園", -1},
+               {"講演", -2.5},
+               {"後援", -1.2},
+               {"公演", -2},
+               {"高円", -5}}),
+        Token("の", 0, {}), Token("橋", -5, {{"箸", -1}, {"橋", -5}}),
+        Token("です", 0, {}), End(0)});
+    ASSERT_EQ(fixer.NextStep().kind, Kind::kConvert);
+    fixer.OnConverted({"公園の箸です", true, false});
+    fixer.OnVerified(Agreeing("公園の箸です", -5));
+    ASSERT_EQ(fixer.stop(), Stop::kScoreWorse);
+    fixer.StartFocus(fixer.sentence(), true, {}, context);
+    while (fixer.focusing())
+      fixer.ScoreFocus(Agreeing(fixer.FocusTarget(), -5));
+    const auto choices = fixer.StartRerank();
+    std::vector<std::string> expected{"公園の橋です"};
+    if (context) expected.push_back("講演の橋です");
+    EXPECT_EQ(fixer.FirstStrictChoice(), expected.size());
+    expected.push_back("後援の橋です");
+    EXPECT_EQ(choices, expected);
+  }
+}
+
 TEST(ZenzVerifyFixerTest, RerankUsesOnlyRetainedFilteredDictionaryPaths) {
   EXPECT_TRUE(RerankExample(false).StartRerank().empty());
   EXPECT_TRUE(RerankExample(true, false).StartRerank().empty());

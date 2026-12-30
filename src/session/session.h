@@ -463,6 +463,7 @@ class Session {
     std::string key;
     float confidence_margin = 0.0f;
     std::string context_class;
+    bool has_prompt_context = false;
     std::string mozc_value;
     std::string symbol_style_source;
     std::string prompt;

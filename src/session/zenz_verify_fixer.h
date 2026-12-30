@@ -167,7 +167,8 @@ class ZenzVerifyFixer {
   const auto& FocusChanges() const { return focus_winner_.changed; }
   // Optional scoring leaves the normal answer untouched until all checks pass.
   void StartFocus(const std::string& baseline, bool retain_initial = false,
-                  const std::vector<std::string>& readings = {});
+                  const std::vector<std::string>& readings = {},
+                  bool has_context = false);
   void RecordPromptCoverage(absl::string_view debug);
   bool ConfirmScoredPair() const {
     return confirm_scored_pair_ && complete_prompts_;
@@ -304,7 +305,7 @@ class ZenzVerifyFixer {
       absl::string_view next);
   void ConsiderCounter(const FocusInput& input,
                        const std::vector<std::string>& readings);
-  void AddCloseAlternatives(const FocusInput& input);
+  void AddCloseAlternatives(const FocusInput& input, bool review_head);
   static std::u32string NumberCharacters(std::u32string_view value);
   static bool ProtectedReviewEdit(const Groups& groups, size_t index,
                                   const std::string& word);
