@@ -1113,43 +1113,65 @@ PosixZenzResponse CompareSentences(const PosixZenzRequest& request,
                              : ReviewPolicy(choices.front(), choices[best],
                                             require_both, margin);
     if (combined_edit) policy.minimum = std::max(policy.minimum, std::log(2.0));
-    LlamaVerifier::ScopedComparison comparison(
-        verifier,
-        mode == 'B' || (joint && strict == 1) || policy.isolate_compound);
-    if (!comparison.ready()) return result;
-    const bool shared_prompt = comparison.ReusePrompt(request.prompt);
+    // Quantized CPU scores can move across the decision boundary when
+    // the prompt is split into different batches. Recheck close calls
+    // in the original layout, without repeating the other model's vote.
+    const bool original_shared_head =
+        policy.isolate_compound && mode == 'C' && !context.empty() &&
+        Util::Utf8SubString(choices.front(), 0, 1) !=
+            Util::Utf8SubString(choices[best], 0, 1);
+    for (bool allow_reuse : {true, false}) {
+      LlamaVerifier::ScopedComparison comparison(
+          verifier,
+          mode == 'B' || (joint && strict == 1) || policy.isolate_compound);
+      if (!comparison.ready()) return result;
+      const bool shared_prompt =
+          allow_reuse && comparison.ReusePrompt(request.prompt);
 #if defined(TITIQ_VERIFY_INSTANCE)
-    if (shared_prompt) result.debug = "reused_prompt";
+      if (shared_prompt) result.debug = "reused_prompt";
 #endif
-    if (policy.isolate_compound && !shared_prompt) {
-      std::string error;
-      if (!comparison.PrepareMarker(request.prompt, &error)) return result;
+      if (policy.isolate_compound && !shared_prompt) {
+        std::string error;
+        if (!comparison.PrepareMarker(request.prompt, &error)) return result;
+      }
+      // A better first word alone cannot justify rewriting a later
+      // compound. Score that same first word with the old compound too.
+      const size_t indices[] = {0, best, single};
+      double totals[3] = {};
+      for (size_t i = 0; i < (combined_edit ? 3 : 2); ++i) {
+        if (stop()) return result;
+        LlamaVerifierStats stats;
+        std::string error;
+        std::vector<zenz::ZenzTokenInfo> tokens;
+        // Preserve the initial Space thread budget for compound comparisons.
+        // Subsequent choices share their prefix at the ordinary width.
+        const auto check = i == 0 && policy.isolate_compound
+                               ? LlamaVerifier::Check::kInitialSpace
+                               : LlamaVerifier::Check::kRegular;
+        if (!verifier.Verify(request.prompt, choices[indices[i]], &tokens,
+                             &stats, &error, check) ||
+            tokens.empty() || stats.context_steps_dropped ||
+            stats.conditions_dropped)
+          return result;
+        for (const auto& token : tokens) totals[i] += token.logprob;
+        if (!std::isfinite(totals[i])) return result;
+      }
+      const double lead = totals[1] - totals[0];
+      const double joint_lead = totals[1] - totals[2];
+      const double guard = std::log(2.0);
+      if (shared_prompt && !original_shared_head &&
+          (std::abs(lead - policy.minimum) <= guard ||
+           (combined_edit && std::abs(joint_lead - std::log(2.0)) <= guard))) {
+#if defined(TITIQ_VERIFY_INSTANCE)
+        result.debug = "reused_prompt rechecked";
+#endif
+        continue;
+      }
+      if (lead > policy.minimum &&
+          (!combined_edit || joint_lead > std::log(2.0)))
+        selected = best;
+      break;
     }
-    // A better first word alone cannot justify rewriting a later
-    // compound. Score that same first word with the old compound too.
-    const size_t indices[] = {0, best, single};
-    double totals[3] = {};
-    for (size_t i = 0; i < (combined_edit ? 3 : 2); ++i) {
-      if (stop()) return result;
-      LlamaVerifierStats stats;
-      std::string error;
-      std::vector<zenz::ZenzTokenInfo> tokens;
-      // Preserve the initial Space thread budget for compound comparisons.
-      // Subsequent choices share their prefix at the ordinary width.
-      const auto check = i == 0 && policy.isolate_compound
-                             ? LlamaVerifier::Check::kInitialSpace
-                             : LlamaVerifier::Check::kRegular;
-      if (!verifier.Verify(request.prompt, choices[indices[i]], &tokens, &stats,
-                           &error, check) ||
-          tokens.empty() || stats.context_steps_dropped ||
-          stats.conditions_dropped)
-        return result;
-      for (const auto& token : tokens) totals[i] += token.logprob;
-      if (!std::isfinite(totals[i])) return result;
-    }
-    if (totals[1] - totals[0] > policy.minimum &&
-        (!combined_edit || totals[1] - totals[2] > std::log(2.0)))
-      selected = best;
   }
   result.status = zenz::kZenzWireStatusOk;
   result.value.assign(1, static_cast<char>(selected));

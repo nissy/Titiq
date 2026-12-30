@@ -486,7 +486,7 @@ TEST(LlamaVerifyBackendTest, RerankIsolatesStrictScoresFromOrdinaryChecks) {
   EXPECT_EQ(same.value, uncached.value);
 #if defined(TITIQ_VERIFY_INSTANCE)
   EXPECT_NE(uncached.debug, "reused_prompt");
-  EXPECT_EQ(same.debug, "reused_prompt");
+  EXPECT_TRUE(same.debug.starts_with("reused_prompt"));
 #endif
   ASSERT_TRUE(verifier->Verify(kPrompt, kTarget, &after, &stats, &error));
   EXPECT_EQ(stats.reused_tokens, stats.prompt_tokens + stats.target_tokens);
@@ -507,6 +507,54 @@ TEST(LlamaVerifyBackendTest, RerankIsolatesStrictScoresFromOrdinaryChecks) {
   ASSERT_TRUE(control.Verify(kPrompt, kTarget, &before, &stats, &error));
   ASSERT_TRUE(control.Verify(kPrompt, "肩がこります", &before, &stats, &error));
   EXPECT_TRUE(SameTokens(before, after));
+}
+
+TEST(LlamaVerifyBackendTest, CloseStrictLeadUsesTheIndependentComparison) {
+  if (ModelPath().empty()) GTEST_SKIP();
+  LlamaVerifierOptions options;
+  options.model_path = ModelPath();
+  options.use_gpu = false;
+  options.initial_batch_threads = 8;
+  PosixZenzRequest request;
+  request.verify = request.rerank = true;
+  request.prompt = "\uEE02本格的だし、\uEE00ゼッタイニキクトオモウノデ\uEE01";
+  const std::string original = "絶対に聞くと思うので";
+  request.verify_target = "B" + original + '\0' + "絶対に効くと思うので";
+  std::string independent;
+  for (bool warm : {false, true}) {
+    auto verifier = std::make_shared<LlamaVerifier>(options);
+    std::string error;
+    ASSERT_TRUE(verifier->Load(&error)) << error;
+    if (warm) {
+      // Share just the context marker with a preceding request, then the
+      // entire prompt with the strict comparison.
+      LlamaVerifierStats stats;
+      std::vector<zenz::ZenzTokenInfo> tokens;
+      ASSERT_TRUE(verifier->Verify("\uEE02前文\uEE00ヨミ\uEE01", "読み",
+                                   &tokens, &stats, &error));
+      ASSERT_TRUE(verifier->Verify(request.prompt, original, &tokens, &stats,
+                                   &error,
+                                   LlamaVerifier::Check::kInitialSpace));
+    }
+    int votes = 0;
+    auto backend =
+        CreateLlamaVerifyBackend(verifier, std::chrono::seconds(60),
+                                 [&](auto, const auto&, const auto&) {
+                                   ++votes;
+                                   return std::vector<double>{-4, 0};
+                                 });
+    const auto result = backend(request);
+    ASSERT_EQ(result.status, zenz::kZenzWireStatusOk);
+    EXPECT_EQ(votes, 1);
+    if (!warm) {
+      independent = result.value;
+    } else {
+      EXPECT_EQ(result.value, independent);
+#if defined(TITIQ_VERIFY_INSTANCE) && defined(__aarch64__)
+      EXPECT_EQ(result.debug, "reused_prompt rechecked");
+#endif
+    }
+  }
 }
 
 TEST(LlamaVerifyBackendTest, HeadReviewRestoresPreviousReadingAndWords) {
