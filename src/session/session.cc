@@ -1635,7 +1635,8 @@ void Session::BeginInput(commands::Command* command) {
   if (!IsZenzAllowedForInput()) {
     // A focused prediction belongs to the previous field. Retiring its
     // list alone would still let Enter commit the row (or Esc its reading).
-    if (context_->converter().CheckState(EngineConverterInterface::PREDICTION)) {
+    if (context_->converter().CheckState(
+            EngineConverterInterface::PREDICTION)) {
       ClearPendingRerankedPreeditCommitAfterConvertCancel();
       context_->mutable_converter()->RenewLearningContext(FieldLearningEnd());
       context_->mutable_converter()->Reset();
@@ -1774,11 +1775,11 @@ void Session::FinishInput(commands::Command* command, InputHandling handling) {
     UpdateLiveTextAfterOutput(command->output());
   }
   if (handling != InputHandling::kQueryOrCallback && IsIncognito(*context_) &&
-      (context_->state() & (ImeContext::COMPOSITION | ImeContext::CONVERSION))) {
+      (context_->state() &
+       (ImeContext::COMPOSITION | ImeContext::CONVERSION))) {
     context_->MarkEditedIncognito();
   }
-  if (input_protects_field_ &&
-      handling != InputHandling::kQueryOrCallback &&
+  if (input_protects_field_ && handling != InputHandling::kQueryOrCallback &&
       !command->output().replay_key_after_commit() &&
       (context_->state() &
        (ImeContext::COMPOSITION | ImeContext::CONVERSION))) {
@@ -3666,7 +3667,8 @@ void Session::InvalidatePredictions() {
   live_suggestion_ = {};
   context_->mutable_converter()->InvalidatePredictions();
   for (auto& entry : undo_contexts_) {
-    if (entry.context) entry.context->mutable_converter()->InvalidatePredictions();
+    if (entry.context)
+      entry.context->mutable_converter()->InvalidatePredictions();
   }
 }
 
@@ -3722,7 +3724,8 @@ void Session::SetConfig(std::shared_ptr<const config::Config> config) {
   // A permission granted halfway through an edit is for the next edit.
   // Reuse the existing write barrier, including for partial commits.
   if (history_changed &&
-      (context_->state() & (ImeContext::COMPOSITION | ImeContext::CONVERSION)) &&
+      (context_->state() &
+       (ImeContext::COMPOSITION | ImeContext::CONVERSION)) &&
       ((!old.use_history_suggest() && config->use_history_suggest()) ||
        (old.history_learning_level() != config::Config::DEFAULT_HISTORY &&
         config->history_learning_level() == config::Config::DEFAULT_HISTORY))) {
@@ -3769,7 +3772,8 @@ void Session::SetRequest(std::shared_ptr<const commands::Request> request) {
   DCHECK(request);
   ClearUndoContext();
   DiscardRetry();
-  if (context_->GetRequest().is_incognito_mode() != request->is_incognito_mode()) {
+  if (context_->GetRequest().is_incognito_mode() !=
+      request->is_incognito_mode()) {
     InvalidatePredictions();
   }
   context_->SetRequest(std::move(request));
@@ -4572,9 +4576,8 @@ bool ShouldSuppressShiftedAsciiAutoSuggestion(
     const composer::Composer& composer);
 }  // namespace
 
-void Session::OutputEditedReading(
-    commands::Command* command, ReadingEdit edit,
-    PassiveSuggestionSnapshot* held_suggestion) {
+void Session::OutputEditedReading(commands::Command* command, ReadingEdit edit,
+                                  PassiveSuggestionSnapshot* held_suggestion) {
   if (MaybeStartLiveConversion(command, edit, held_suggestion)) {
     return;
   }
@@ -7817,7 +7820,8 @@ bool Session::InsertReadingCharacter(commands::Command* command) {
     const uint64_t previous_undo =
         HasUndoContext() ? undo_contexts_.back().id : 0;
     if (!CommitNotTriggeringZeroQuerySuggest(command)) return false;
-    if (command->output().has_result() && context_->state() == ImeContext::COMPOSITION &&
+    if (command->output().has_result() &&
+        context_->state() == ImeContext::COMPOSITION &&
         !context_->composer().Empty()) {
       // Continue this protected reading. The prefix already owns this
       // key's only result. Do not replay the key or start a second commit.
@@ -8440,7 +8444,8 @@ bool Session::SubmitSuggestion(commands::Command* command, ImeContext* owner,
   // a rejected attempt might be; don't turn it into a new write on replay.
   if (command->input().has_expected_replay_settings() || !owner ||
       (!owner->converter().CheckState(EngineConverterInterface::SUGGESTION) &&
-       (!row_id || row_id != owner->converter().SelectedPartialPredictionId()))) {
+       (!row_id ||
+        row_id != owner->converter().SelectedPartialPredictionId()))) {
     return false;
   }
 
@@ -8704,7 +8709,6 @@ bool ShouldSuppressShiftedAsciiAutoSuggestion(
 }  // namespace
 
 bool Session::Suggest(const commands::Input& input) {
-
   ConversionPreferences preferences =
       context_->converter().conversion_preferences();
   if (SuppressSuggestion(input)) {

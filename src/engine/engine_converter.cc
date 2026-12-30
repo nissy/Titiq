@@ -2099,7 +2099,8 @@ EngineConverter::SuggestionCommit EngineConverter::CommitSuggestionById(
   *consumed_key_size = 0;
   if (!CheckState(SUGGESTION)) {
     // Never resolve an old ID against an expanded or retired prediction.
-    if (SelectedPartialPredictionId() != id) return SuggestionCommit::kUnknownId;
+    if (SelectedPartialPredictionId() != id)
+      return SuggestionCommit::kUnknownId;
     return CommitSuggestionInternal(composer, context, consumed_key_size);
   }
   // CandidateMoveToId would overwrite candidates used by EXPAND_SUGGESTION.

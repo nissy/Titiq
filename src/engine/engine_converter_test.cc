@@ -3435,7 +3435,8 @@ TEST_F(EngineConverterTest, SuggestionLearningEligibilitySurvivesFocus) {
   }
 }
 
-TEST_F(EngineConverterTest, AppendedPredictionDoesNotInheritSuggestionLearning) {
+TEST_F(EngineConverterTest,
+       AppendedPredictionDoesNotInheritSuggestionLearning) {
   auto mock = std::make_shared<MockConverter>();
   EngineConverter converter(mock, request_, config_);
   composer_->InsertCharacterPreedit("あい");

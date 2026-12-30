@@ -138,8 +138,8 @@ int CheckWindow(const commands::CandidateWindow& window, Privacy mode,
 }
 
 void CheckAction(Engine& engine, const std::string& path, bool live,
-                 Privacy shown, Privacy current,
-                 SessionCommand::CommandType op, bool move = false) {
+                 Privacy shown, Privacy current, SessionCommand::CommandType op,
+                 bool move = false) {
   const bool had_pin = op == SessionCommand::UNPIN_CANDIDATE;
   auto& store = PinnedCandidateStore::Instance();
   if (had_pin) {
@@ -169,7 +169,8 @@ void CheckAction(Engine& engine, const std::string& path, bool live,
   if (move) {
     commands::Command next;
     ASSERT_TRUE(Press(session, KeyEvent::DOWN, next));
-    ASSERT_EQ(CheckWindow(next.output().candidate_window(), current, had_pin), id);
+    ASSERT_EQ(CheckWindow(next.output().candidate_window(), current, had_pin),
+              id);
   }
   commands::Command command;
   command.mutable_input()->set_type(commands::Input::SEND_COMMAND);
@@ -194,8 +195,8 @@ void CheckAction(Engine& engine, const std::string& path, bool live,
 }
 
 TEST_F(PinPrivacyTest, ExplicitPinAfterLeavingIncognitoAndMovingFocus) {
-  for (auto op : {SessionCommand::PIN_CANDIDATE,
-                  SessionCommand::UNPIN_CANDIDATE}) {
+  for (auto op :
+       {SessionCommand::PIN_CANDIDATE, SessionCommand::UNPIN_CANDIDATE}) {
     CheckAction(*engine_, path_, false, kModes[1], kModes[0], op, true);
   }
 }
