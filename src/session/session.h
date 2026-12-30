@@ -516,7 +516,12 @@ class Session {
     std::optional<PreparedReplay> prepared_replay;
     // A forcing operation closes live scoring even if a later verification
     // reply advertises the model while that operation settles the check.
-    enum class Rerank { kUnavailable, kReady, kClosed };
+    // A live check may spend its one comparison on either model.
+    enum class Rerank { kUnavailable, kReady, kSubmitted, kClosed };
+    bool Comparing() const;
+    void RecordComparison() {
+      if (!space) rerank = Rerank::kSubmitted;
+    }
     Rerank rerank = Rerank::kUnavailable;
     void SaveChoices(engine::ConversionForCheck&& conversion);
     void BeginVerification(engine::ConversionForCheck&& conversion);
@@ -1058,7 +1063,9 @@ class Session {
   bool SubmitFocusCandidate(const std::string& baseline);
   bool RerankEnabled() const;
   bool RerankEnabledOnSpace() const;
-  bool UseRerankBudgetOnSpace() const;
+  int64_t ReviewBudgetMsec() const;
+  bool ReviewAllowed() const;
+  bool CanStartReview() const;
   bool CanRerankSentence() const;
   void MaybePrepareRerank();
   bool SubmitNearbySpellings();

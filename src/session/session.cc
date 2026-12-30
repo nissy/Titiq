@@ -214,6 +214,8 @@ constexpr uint32_t kZenzLiveCorrectionDelayMsec = 0;
 // How often the session asks for Zenz's answer while it waits: often, as a
 // check answers in a few milliseconds and asking costs next to nothing.
 constexpr uint32_t kZenzCheckPollMsec = 4;
+constexpr int64_t kMinScoreMsec = 10;
+constexpr int64_t kReplayReserveMsec = 2 * kZenzCheckPollMsec;
 // Live conversion's text waits this long at most for Zenz's check; past it
 // the scorer is taken as not answering and Mozc's text is shown. About twice
 // the longest check measured on the CPU alone (144 ms).
@@ -5350,11 +5352,18 @@ std::optional<absl::Time> Session::HeldZenzCheckDeadline() const {
          absl::Milliseconds(check->WaitMsec());
 }
 
+bool Session::PendingZenzLiveCorrection::Comparing() const {
+  return verify_fixer &&
+         (verify_fixer->reranking() ||
+          (!space && verify_fixer->focusing() &&
+           verify_fixer->stop() == ZenzVerifyFixer::Stop::kDirectComparison));
+}
+
 absl::Time Session::CurrentZenzCheckDeadline() const {
   const auto& check = *ZenzCheck();
   const absl::Time request =
-      check.verify_fixer && (check.verify_fixer->reviewing() ||
-                             check.verify_fixer->reranking())
+      check.verify_fixer &&
+              (check.verify_fixer->reviewing() || check.Comparing())
           ? check.ReviewDeadline()
           : check.Deadline();
   return std::min(request, HeldZenzCheckDeadline().value_or(request));
@@ -5884,8 +5893,8 @@ bool Session::AdvancePendingZenzLiveCorrection(commands::Command* command,
 
   const bool local_comparison =
       pending.verify_fixer->stop() == ZenzVerifyFixer::Stop::kLocalComparison;
-  if (pending.verify_fixer->reranking() &&
-      (!(local_comparison ? UseRerankBudgetOnSpace() : CanRerankSentence()) ||
+  if (pending.Comparing() &&
+      (!(local_comparison ? ReviewAllowed() : CanRerankSentence()) ||
        now >= CurrentZenzCheckDeadline())) {
     zenz_live_corrector_->CancelPending();
     pending.verify_fixer->AbortFocus();
@@ -5959,7 +5968,8 @@ bool Session::AdvancePendingZenzLiveCorrection(commands::Command* command,
     }
     if (response->ok && !response->timeout) {
       using Rerank = PendingZenzLiveCorrection::Rerank;
-      if (pending.rerank != Rerank::kClosed) {
+      if (pending.rerank != Rerank::kClosed &&
+          pending.rerank != Rerank::kSubmitted) {
         pending.rerank = absl::EndsWith(response->debug, " rinna=1")
                              ? Rerank::kReady
                              : Rerank::kUnavailable;
@@ -6285,8 +6295,7 @@ bool Session::SubmitFocusCandidate(const std::string& baseline) {
   // intermediate path (or its text) to the second model.
   std::vector<std::string> readings, initial_readings;
   if (!fixer.focusing() && fixer.fixes() > 0 &&
-      fixer.stop() == ZenzVerifyFixer::Stop::kPassed &&
-      UseRerankBudgetOnSpace() &&
+      fixer.stop() == ZenzVerifyFixer::Stop::kPassed && CanStartReview() &&
       fixer.VerifiedSource() < check.checked.size() &&
       (fixer.fixes() == 1 ||
        baseline.find_first_of("0123456789") != std::string::npos)) {
@@ -6307,7 +6316,7 @@ bool Session::SubmitFocusCandidate(const std::string& baseline) {
   }
   fixer.StartFocus(baseline, CanRerankSentence(), readings,
                    check.has_prompt_context, initial_readings,
-                   /*prune_rejected=*/check.space);
+                   /*prune_rejected=*/check.space || ReviewAllowed());
   // Reserve four polls for validation and final conversion on every round.
   constexpr int64_t kReserveMsec = 4 * kZenzCheckPollMsec;
   // A previously verified sentence can reappear after a fallback. Consume
@@ -6363,9 +6372,16 @@ bool Session::SubmitFocusCandidate(const std::string& baseline) {
 
   const absl::Time now = Clock::GetAbslTime();
   const bool direct = fixer.stop() == ZenzVerifyFixer::Stop::kDirectComparison;
+  const bool live_direct = direct && !check.space;
+  if (live_direct && (!CanStartReview() || !CanRerankSentence())) {
+    fixer.FinishFocus();
+    return false;
+  }
   const int64_t remaining =
       absl::ToInt64Milliseconds(CurrentZenzCheckDeadline() - now) -
-      (direct ? kZenzCheckPollMsec : kReserveMsec);
+      (live_direct ? kReplayReserveMsec
+       : direct    ? kZenzCheckPollMsec
+                   : kReserveMsec);
   const int64_t rounds = std::max<int64_t>(
       1, fixer.verifies() + static_cast<int64_t>(fixer.FocusScored()));
   const int64_t elapsed = absl::ToInt64Milliseconds(now - check.issued_at);
@@ -6376,15 +6392,15 @@ bool Session::SubmitFocusCandidate(const std::string& baseline) {
   // The first full check includes prompt decoding and converter work.
   // Its average is a poor estimate for a same-prompt first alternative.
   // Give it priority over the optional batch within the same deadline.
-  const bool first_on_space =
-      fixer.FocusScored() == 0 && UseRerankBudgetOnSpace();
+  const bool first_review = fixer.FocusScored() == 0 && ReviewAllowed();
   const bool retry_suffix =
-      first_on_space && fixer.stop() == ZenzVerifyFixer::Stop::kNoPath;
+      first_review && fixer.stop() == ZenzVerifyFixer::Stop::kNoPath;
   const int64_t next_cost = (fixer.reviewing() || retry_suffix || direct)
                                 ? kZenzCheckPollMsec
-                            : first_on_space ? 2 * kZenzCheckPollMsec
-                                             : cost;
-  if (fixer.FocusDecided() || remaining < next_cost) {
+                            : first_review ? 2 * kZenzCheckPollMsec
+                                           : cost;
+  if (fixer.FocusDecided() ||
+      remaining < (live_direct ? kMinScoreMsec : next_cost)) {
     if (fixer.reviewing()) {
       ZenzDebugOutput(
           first_review_request
@@ -6424,7 +6440,9 @@ bool Session::SubmitFocusCandidate(const std::string& baseline) {
       absl::StrCat("[zenz] focus submit generation=", check.generation));
 #endif
   EnsureZenzLiveCorrector()->Submit(std::move(request));
-  if (const auto* pair = fixer.DistantPair(); pair && remaining >= kReserveMsec)
+  if (live_direct) check.RecordComparison();
+  if (const auto* pair = fixer.DistantPair();
+      check.space && pair && remaining >= kReserveMsec)
     PrepareReplay(baseline, *pair);
   return true;
 }
@@ -6447,18 +6465,37 @@ bool Session::RerankEnabledOnSpace() const {
   return ZenzCheck()->space && RerankEnabled();
 }
 
-bool Session::UseRerankBudgetOnSpace() const {
-  return ZenzCheck()->rerank == PendingZenzLiveCorrection::Rerank::kReady &&
-         RerankEnabledOnSpace();
+int64_t Session::ReviewBudgetMsec() const {
+  return absl::ToInt64Milliseconds(
+      std::min(ZenzCheck()->ReviewDeadline(), CurrentZenzCheckDeadline()) -
+      Clock::GetAbslTime());
+}
+
+bool Session::ReviewAllowed() const {
+  const auto& check = *ZenzCheck();
+  using Rerank = PendingZenzLiveCorrection::Rerank;
+  return (check.rerank == Rerank::kReady ||
+          check.rerank == Rerank::kSubmitted) &&
+         RerankEnabled() &&
+         (check.space ||
+          (!check.checked.empty() && check.checked.front().size() >= 2 &&
+           Clock::GetAbslTime() < check.ReviewDeadline()));
+}
+
+// Check the budget before replacing ordinary verification with an
+// optional comparison. Recheck it at submission after any dictionary work.
+bool Session::CanStartReview() const {
+  const auto& check = *ZenzCheck();
+  return check.rerank == PendingZenzLiveCorrection::Rerank::kReady &&
+         ReviewAllowed() &&
+         (check.space ||
+          ReviewBudgetMsec() >= kMinScoreMsec + kReplayReserveMsec);
 }
 
 bool Session::CanRerankSentence() const {
   const auto& check = *ZenzCheck();
-  if (check.rerank != PendingZenzLiveCorrection::Rerank::kReady ||
-      !RerankEnabled() || check.checked.empty() ||
-      check.checked.front().empty() ||
-      (!check.space && (check.checked.front().size() < 2 ||
-                        Clock::GetAbslTime() >= check.ReviewDeadline())))
+  if (!ReviewAllowed() || check.checked.empty() ||
+      check.checked.front().empty())
     return false;
   // A rejected verification is not a source of candidates. Its heads
   // may be absent even though every retained path can be replayed.
@@ -6485,8 +6522,9 @@ bool Session::SubmitLocalComparison(ZenzVerifyFixer::LocalComparison plan,
                                     const std::vector<std::string>& values) {
   auto& check = *ZenzCheck();
   auto& fixer = *check.verify_fixer;
-  if (reading.empty() || !EvaluateZenzLiveKeyPrivacy(reading).allow ||
-      values.size() < 2 || values.size() != plan.candidates.size())
+  if (!CanStartReview() || reading.empty() ||
+      !EvaluateZenzLiveKeyPrivacy(reading).allow || values.size() < 2 ||
+      values.size() != plan.candidates.size())
     return false;
   ZenzLiveRequest request;
   request.generation = check.generation;
@@ -6509,17 +6547,14 @@ bool Session::SubmitLocalComparison(ZenzVerifyFixer::LocalComparison plan,
     if (i) request.verify_target += '\0';
     request.verify_target += local;
   }
-  // The early comparison prepares its replay concurrently. The final
-  // comparison must reserve time for replay after the worker replies.
+  // Only Space can overlap a speculative dictionary lookup with scoring.
   const auto remaining =
-      absl::ToInt64Milliseconds(
-          std::min(check.ReviewDeadline(), CurrentZenzCheckDeadline()) -
-          Clock::GetAbslTime()) -
-      (combined ? 2 * kZenzCheckPollMsec : 2);
-  if (remaining < (combined ? 10 : 20) ||
+      ReviewBudgetMsec() - (combined || !check.space ? kReplayReserveMsec : 2);
+  if (remaining < (combined ? kMinScoreMsec : 2 * kMinScoreMsec) ||
       request.verify_target.size() > zenz::kZenzWireMaxVerifyTargetBytes)
     return false;
   request.timeout_msec = remaining;
+  check.RecordComparison();
   fixer.StartLocalComparison(std::move(plan));
   ZenzDebugOutput(combined ? "[zenz] rerank submit window"
                            : "[zenz] rerank submit local");
@@ -6566,7 +6601,7 @@ bool Session::SubmitNearbySpellings() {
   // Bound speculation to one conversion and keep all choices in the score.
   const auto backup = plan->candidates.back();
   if (!SubmitLocalComparison(std::move(*plan), reading, values)) return false;
-  PrepareReplay(check.mozc_value, backup);
+  if (check.space) PrepareReplay(check.mozc_value, backup);
   return true;
 }
 
@@ -6683,7 +6718,7 @@ std::optional<ScoreWindow> ChangedWindow(const ScorePath& initial,
 bool Session::SubmitNamedWindow(const std::string& baseline) {
   auto& check = *ZenzCheck();
   auto& fixer = *check.verify_fixer;
-  if (check.named_groups.empty() || !UseRerankBudgetOnSpace() ||
+  if (check.named_groups.empty() || !ReviewAllowed() ||
       fixer.stop() != ZenzVerifyFixer::Stop::kPassed ||
       fixer.has_kept_spelling() || !fixer.FocusWinner().empty() ||
       baseline == check.mozc_value || baseline != fixer.sentence() ||
@@ -6723,7 +6758,8 @@ bool Session::SubmitNamedWindow(const std::string& baseline) {
 bool Session::SubmitRerank(const std::string& baseline) {
   auto& check = *ZenzCheck();
   auto& fixer = *check.verify_fixer;
-  if (!CanRerankSentence() || baseline != fixer.sentence()) return false;
+  if (!CanStartReview() || !CanRerankSentence() || baseline != fixer.sentence())
+    return false;
   const auto choices = fixer.StartRerank();
   if (choices.empty()) return false;
   ZenzLiveRequest request;
@@ -6753,16 +6789,14 @@ bool Session::SubmitRerank(const std::string& baseline) {
     fixer.AbortFocus();
     return false;
   }
-  constexpr int64_t kMinScoreMsec = 10;
   // This spelling was suggested by a token, not a filtered dictionary
   // group. Require its exact dictionary replay before a second model can
   // see it. Reuse that same checked result if it wins.
   if (fixer.stop() == ZenzVerifyFixer::Stop::kKeptWord) {
     const auto* candidate = fixer.InitialReplayCandidate();
     if (!candidate || check.prepared_replay ||
-        std::min(check.ReviewDeadline(), CurrentZenzCheckDeadline()) -
-                Clock::GetAbslTime() <
-            absl::Milliseconds(kMinScoreMsec)) {
+        ReviewBudgetMsec() <
+            kMinScoreMsec + (check.space ? 0 : kReplayReserveMsec)) {
       fixer.AbortFocus();
       return false;
     }
@@ -6793,10 +6827,7 @@ bool Session::SubmitRerank(const std::string& baseline) {
   // even when the first pass finished early.
   // All candidates still compete. A miss must pass normal validation
   // within the same deadline, even if the worker answered in time.
-  constexpr int64_t kReplayReserveMsec = 2 * kZenzCheckPollMsec;
-  const auto budget = absl::ToInt64Milliseconds(
-      std::min(check.ReviewDeadline(), CurrentZenzCheckDeadline()) -
-      Clock::GetAbslTime());
+  const auto budget = ReviewBudgetMsec();
   const bool limited = budget < 2 * (kMinScoreMsec + kReplayReserveMsec);
   // Speculative dictionary work on the typing thread is Space-only.
   const auto* backup = !check.space ? nullptr
@@ -6809,6 +6840,7 @@ bool Session::SubmitRerank(const std::string& baseline) {
     return false;
   }
   request.timeout_msec = remaining;
+  check.RecordComparison();
   ZenzDebugOutput("[zenz] rerank submit");
   EnsureZenzLiveCorrector()->Submit(std::move(request));
   if (backup) {
@@ -6974,6 +7006,12 @@ bool Session::ValidateFocusCandidate(const std::string& baseline,
               : nullptr)) {
     return false;
   }
+  // A timely turn-down adds to withheld so manual selection can lift
+  // it later. Check eligibility before recording that decision, not after.
+  if (!check.space &&
+      check.rerank == PendingZenzLiveCorrection::Rerank::kSubmitted &&
+      !RerankEnabled())
+    return false;
   const size_t n = check.sentence_segments.size();
   const size_t withheld = check.withheld.size();
   const bool accepted =
@@ -7025,7 +7063,7 @@ void Session::CheckZenzSuggestion(PendingZenzLiveCorrection& check) {
   // A protected later word stays untouched. A romanization veto must
   // never start a new comparison.
   if (result.kept_word && outcome == SurfacePrefixOutcome::kKeptWord &&
-      check.space && CanRerankSentence() && check.dictionary.Current() &&
+      CanRerankSentence() && check.dictionary.Current() &&
       Clock::GetAbslTime() < check.ReviewDeadline())
     fixer.OfferEarlierCompound();
 }
@@ -7039,7 +7077,7 @@ bool Session::AdvanceZenzVerifyCorrection(commands::Command* command) {
     return FinishZenzCheckWithoutFix(command, "zenz_dictionary_changed");
   }
   while (!fixer.done()) {
-    if (fixer.NeedsDigitDraft() && UseRerankBudgetOnSpace() &&
+    if (fixer.NeedsDigitDraft() && CanStartReview() &&
         !check.sentence_segments.empty()) {
       const auto& [text, parts] = check.sentence_segments.back();
       if (text == fixer.sentence()) {
@@ -7049,10 +7087,10 @@ bool Session::AdvanceZenzVerifyCorrection(commands::Command* command) {
     }
     const ZenzVerifyFixer::Step step = fixer.NextStep();
     if (step.kind == ZenzVerifyFixer::Step::Kind::kConvert) {
-      if (UseRerankBudgetOnSpace()) {
-        if (fixer.PreferCheckedAlternative() ||
-            (fixer.verifies() == 1 && CanRerankSentence() &&
-             fixer.PreferDistantPair()))
+      if (CanStartReview()) {
+        const bool sentence = CanRerankSentence();
+        if (((check.space || sentence) && fixer.PreferCheckedAlternative()) ||
+            (fixer.verifies() == 1 && sentence && fixer.PreferDistantPair()))
           break;
         if (SubmitNearbySpellings()) return OutputPendingZenzCheck(command);
       }
@@ -7126,7 +7164,7 @@ bool Session::AdvanceZenzVerifyCorrection(commands::Command* command) {
     if (fixer.HasReviewWinner() && fixer.FocusChanges().empty() &&
         fixer.FocusWinner() == check.mozc_value &&
         (fixer.stop() == ZenzVerifyFixer::Stop::kLocalComparison
-             ? UseRerankBudgetOnSpace()
+             ? ReviewAllowed()
              : CanRerankSentence()) &&
         Clock::GetAbslTime() < check.ReviewDeadline()) {
       // Keep the untouched dictionary result. No edit to reject or learn.
@@ -8291,8 +8329,7 @@ void Session::SettleZenzCheck(commands::Command* shown,
   while (ZenzCheck() != nullptr) {
     // Advance cancels a closed comparison and finishes with the checked
     // sentence. Never wait for it, including when its reply is already queued.
-    if (space || !ZenzCheck()->verify_fixer ||
-        !ZenzCheck()->verify_fixer->reranking()) {
+    if (space || !ZenzCheck()->Comparing()) {
       WaitForZenzCheckAnswer(deadline);
     }
     output->clear_output();
