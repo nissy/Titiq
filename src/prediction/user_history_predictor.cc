@@ -1370,7 +1370,7 @@ bool UserHistoryPredictor::ShouldPredict(
       return false;
     }
 
-    if (!request.config().use_history_suggest()) {
+    if (!request.AllowsHistoryPrediction()) {
       MOZC_VLOG(2) << "no history suggest";
       return false;
     }
@@ -1944,8 +1944,8 @@ void UserHistoryPredictor::Finish(const ConversionRequest& request,
     return;
   }
 
-  // Without history suggestions, only typing corrections are learned: they
-  // fix the reading of a conversion and are not shown as suggestions.
+  // A legacy opt-out still permits separately enabled typing corrections.
+  // The automatic display setting never controls learning.
   const bool learn_history = request.config().use_history_suggest();
   if (!learn_history && !request.AllowsLearnedTypingCorrection()) {
     MOZC_VLOG(2) << "no history suggest";

@@ -273,6 +273,35 @@ final class SettingsStore: InputOwner {
     }
 }
 
+extension SettingsStore {
+    var needsRecovery: Bool { bool("config_recovery_required") }
+    var historyPending: Bool { !bool("use_history_suggest") }
+    var historyAvailable: Bool { !historyPending && number("history_learning_level") != 2 }
+    var canUnifyHistory: Bool {
+        loaded && historyPending && !needsRecovery && !dirty && !hasUnfinishedInput &&
+            [0, 1].contains(number("history_learning_level"))
+    }
+
+    // Neither operation saves a page of edits, changes the login item or retries a lost response.
+    func unifyHistory() {
+        guard canUnifyHistory else { return }
+        finishConfirmation(client.unifyHistory())
+    }
+    func recoverConfig() {
+        guard loaded && needsRecovery else { return }
+        finishConfirmation(client.recoverConfig())
+    }
+    private func finishConfirmation(_ failure: String?) {
+        if let failure {
+            if client.lastSaveNeedsReload { loaded = false }
+            error = failure
+            return
+        }
+        accept(client.values())
+        generation += 1
+    }
+}
+
 func conditionPrefix(_ text: String, limit: Int = 128) -> String {
     var units = text.utf16.prefix(limit)
     if let last = units.last, UTF16.isLeadSurrogate(last) { units = units.dropLast() }

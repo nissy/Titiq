@@ -178,16 +178,14 @@ TEST_F(CommandRewriterTest, LiveCommandCandidates) {
         reference->content_value = reference->value;
         reference->cost = 1234;
         const size_t first = count < 6 ? count : 6;
-        const size_t command_count = suggest ? 3 : 2;
+        const size_t command_count = 3;
         ASSERT_TRUE(rewriter.Rewrite(ConvReq(config_, request_), &segments));
         ASSERT_EQ(CommandCandidatesSize(*seg), command_count);
         ASSERT_EQ(seg->candidates_size(), count + command_count);
         EXPECT_EQ(seg->candidate(first).command,
                   Candidate::ENABLE_INCOGNITO_MODE);
-        if (suggest) {
-          EXPECT_EQ(seg->candidate(first + 1).command,
-                    Candidate::ENABLE_PRESENTATION_MODE);
-        }
+        EXPECT_EQ(seg->candidate(first + 1).command,
+                  Candidate::ENABLE_PRESENTATION_MODE);
         const Candidate& live_candidate =
             seg->candidate(first + command_count - 1);
         EXPECT_EQ(live_candidate.value,

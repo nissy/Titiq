@@ -118,7 +118,7 @@ final class EditorPersistenceTest: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: file), before)
 
         let other = SettingsStore()
-        other.set("use_history_suggest", !other.bool("use_history_suggest"))
+        other.set("auto_history_suggest", !other.bool("auto_history_suggest"))
         XCTAssertTrue(other.save())
         let concurrent = try Data(contentsOf: file)
         XCTAssertFalse(store.save())
@@ -126,7 +126,7 @@ final class EditorPersistenceTest: XCTestCase {
         store.reload()
         XCTAssertFalse(store.dirty)
         XCTAssertEqual(store.number("appearance_editor_window"), 2)
-        XCTAssertEqual(store.bool("use_history_suggest"), other.bool("use_history_suggest"))
+        XCTAssertEqual(store.bool("auto_history_suggest"), other.bool("auto_history_suggest"))
 
         store.reset()
         let defaultWindow = store.number("appearance_editor_window")

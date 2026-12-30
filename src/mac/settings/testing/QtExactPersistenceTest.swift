@@ -33,11 +33,15 @@ private struct InactivePage: View {
 }
 
 extension SettingsLifecycleTest {
-    private func qtCase(_ number: Int, _ run: () throws -> Void) throws {
+    private func qtCase(_ number: Int, broken: Bool = false, _ run: () throws -> Void) throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
         defer { MKEndQtCase(); try? FileManager.default.removeItem(at: dir) }
         XCTAssertTrue(MKBeginQtCase(number, dir.path))
+        if broken {
+            try Data().write(to: dir.appendingPathComponent("config1.db"))
+            MKReloadQtConfig()
+        }
         _ = NSApplication.shared
         try run()
     }
@@ -79,6 +83,60 @@ extension SettingsLifecycleTest {
         return try XCTUnwrap(value as? NSNumber).boolValue
     }
 
+    func testLegacyHistoryNeedsSeparateConfirmation() throws {
+        try qtCase(158) {
+            let store = SettingsStore()
+            let window = parentWindow(store)
+            defer { window.close() }
+            let before = MKQtConfig()
+            let button = "学習機能に統一…"
+            try press(button, in: window)
+            try dismiss("キャンセル", sheet: XCTUnwrap(window.attachedSheet))
+            XCTAssertEqual(MKQtConfig(), before)
+            XCTAssertTrue(store.historyPending)
+            store.reset()
+            store.set("settings_dialog_category", Category.dictionary.rawValue)
+            XCTAssertTrue(store.historyPending)
+            XCTAssertTrue(store.save())
+            XCTAssertTrue(SettingsStore().historyPending)
+            store.set("history_learning_level", 2)
+            XCTAssertTrue(store.save())
+            XCTAssertFalse(store.canUnifyHistory)
+            store.set("history_learning_level", 1)
+            XCTAssertFalse(store.canUnifyHistory)
+            XCTAssertTrue(store.save())
+            settle()
+            XCTAssertTrue(store.historyPending)
+            try press(button, in: window)
+            try dismiss("実行", sheet: XCTUnwrap(window.attachedSheet))
+            MKReloadQtConfig()
+            let reopened = SettingsStore()
+            XCTAssertFalse(reopened.historyPending)
+            XCTAssertFalse(reopened.bool("auto_history_suggest"))
+            XCTAssertEqual(reopened.number("history_learning_level"), 1)
+        }
+    }
+
+    func testBrokenSettingsRequireConfirmationAndKeepHistoryPending() throws {
+        try qtCase(158, broken: true) {
+            let store = SettingsStore()
+            let window = parentWindow(store)
+            defer { window.close() }
+            XCTAssertTrue(store.needsRecovery)
+            XCTAssertFalse(store.canUnifyHistory)
+            try press("初期値に戻す…", in: window)
+            try dismiss("キャンセル", sheet: XCTUnwrap(window.attachedSheet))
+            XCTAssertTrue(store.needsRecovery)
+            try press("初期値に戻す…", in: window)
+            try dismiss("実行", sheet: XCTUnwrap(window.attachedSheet))
+            XCTAssertFalse(store.needsRecovery)
+            MKReloadQtConfig()
+            let reopened = SettingsStore()
+            XCTAssertFalse(reopened.needsRecovery)
+            XCTAssertTrue(reopened.historyPending)
+        }
+    }
+
     func testQt01UnrelatedApplyPreservesLegacyValuesAndPresence() throws {
         try qtCase(1) {
             let expected = MKQtConfig()
@@ -88,7 +146,7 @@ extension SettingsLifecycleTest {
             defer { page.close() }
             try press(historyLabel, in: page)
             let history = try checked(historyLabel, in: page)
-            XCTAssertEqual(try readControls(store), MKQtWithHistory(expected, history))
+            XCTAssertEqual(try readControls(store), MKQtWithHistoryDisplay(expected, history))
             XCTAssertTrue(store.save())
             MKReloadQtConfig()
             let reopened = SettingsStore()
@@ -99,7 +157,7 @@ extension SettingsLifecycleTest {
             XCTAssertEqual(fields["external_dictionary_path"] as? String, "/legacy.tsv")
             XCTAssertEqual(fields["external_dictionary_paths_size"] as? Int, 0)
             XCTAssertFalse(MKQtHasField(saved, "ruby_window_font_name"))
-            XCTAssertEqual(fields["use_history_suggest"] as? Bool, history)
+            XCTAssertEqual(fields["auto_history_suggest"] as? Bool, history)
         }
     }
 
@@ -127,7 +185,7 @@ extension SettingsLifecycleTest {
             MKReloadQtConfig()
             let saved = SettingsStore()
             XCTAssertEqual(saved.number("suggestions_size"), 7)
-            XCTAssertEqual(saved.bool("use_history_suggest"), try checked(historyLabel, in: page))
+            XCTAssertEqual(saved.bool("auto_history_suggest"), try checked(historyLabel, in: page))
         }
     }
 
@@ -243,7 +301,7 @@ extension SettingsLifecycleTest {
             let saved = SettingsStore()
             XCTAssertEqual(saved.number("suggestions_size"), defaults["suggestions_size"] as? Int)
             XCTAssertEqual(saved.number("appearance_editor_window"), 0)
-            XCTAssertEqual(saved.bool("use_history_suggest"), try checked(historyLabel, in: suggestions))
+            XCTAssertEqual(saved.bool("auto_history_suggest"), try checked(historyLabel, in: suggestions))
             XCTAssertEqual(saved.rows("user_roman_table_presets").count, 1)
             XCTAssertEqual(saved.rows("user_roman_table_presets")[0]["id"] as? String, "saved")
         }
@@ -258,7 +316,7 @@ extension SettingsLifecycleTest {
             defer { parent.close(); suggestions.close(); dictionary.close() }
             try press(historyLabel, in: suggestions)
             XCTAssertTrue(store.save())
-            XCTAssertEqual(SettingsStore().bool("use_history_suggest"), try checked(historyLabel, in: suggestions))
+            XCTAssertEqual(SettingsStore().bool("auto_history_suggest"), try checked(historyLabel, in: suggestions))
             try press("外部 TSV 辞書を使用する", in: dictionary)
             XCTAssertTrue(store.save())
             try press("外部 TSV 辞書を使用する", in: dictionary)

@@ -15,7 +15,7 @@ extension EditorPersistenceTest {
         draft.rows[0].cells[1] = "F6"
         draft.rows[0].cells[1] = "F4"
         let other = SettingsStore()
-        other.set("use_history_suggest", !other.bool("use_history_suggest"))
+        other.set("auto_history_suggest", !other.bool("auto_history_suggest"))
         XCTAssertTrue(other.save())
         let concurrent = try Data(contentsOf: file)
         XCTAssertNil(page.stageEdits(draft))

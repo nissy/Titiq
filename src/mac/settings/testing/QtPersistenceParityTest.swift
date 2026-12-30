@@ -36,11 +36,11 @@ extension SettingsLifecycleTest {
         seed.set("settings_dialog_category", Category.conversion.rawValue)
         XCTAssertTrue(seed.save())
         let before = try Data(contentsOf: file)
-        let history = !seed.bool("use_history_suggest")
+        let history = !seed.bool("auto_history_suggest")
         let window = try normal(delegate)
         try press("入力履歴からのサジェスト自動表示を有効にする", in: window)
         try press("適用", in: window)
-        XCTAssertNil(MKSettingsFileDifference(before, try Data(contentsOf: file), ["use_history_suggest": history]))
+        XCTAssertNil(MKSettingsFileDifference(before, try Data(contentsOf: file), ["auto_history_suggest": history]))
         try press("辞書と学習", in: window)
         try press("外部 TSV 辞書を使用する", in: window)
         try press("適用", in: window)
@@ -65,10 +65,10 @@ extension SettingsLifecycleTest {
         XCTAssertEqual(element("適用", in: window)?.isAccessibilityEnabled?(), false)
         XCTAssertEqual(try Data(contentsOf: file), before)
         let toggle = "入力履歴からのサジェスト自動表示を有効にする"
-        let history = !seed.bool("use_history_suggest")
+        let history = !seed.bool("auto_history_suggest")
         try press(toggle, in: window)
         try press("適用", in: window)
-        XCTAssertNil(MKSettingsFileDifference(before, try Data(contentsOf: file), ["use_history_suggest": history]))
+        XCTAssertNil(MKSettingsFileDifference(before, try Data(contentsOf: file), ["auto_history_suggest": history]))
         let newer = SettingsStore()
         XCTAssertEqual(newer.number("suggestions_size"), 16)
         XCTAssertEqual(newer.string("zenz_live_correction_profile"), String(repeating: "a", count: 135))
@@ -86,7 +86,7 @@ extension SettingsLifecycleTest {
         try press("OK", in: window)
         XCTAssertNil(delegate.window)
         XCTAssertEqual(try Data(contentsOf: file), latest)
-        XCTAssertEqual(SettingsStore().bool("use_history_suggest"), history)
+        XCTAssertEqual(SettingsStore().bool("auto_history_suggest"), history)
     }
 
     // Qt 3. An enabled-only edit keeps a concurrent raw options row and the legacy path representation.
@@ -189,7 +189,7 @@ extension SettingsLifecycleTest {
         XCTAssertEqual(try Data(contentsOf: file), before)
         try press("適用", in: window)
         let defaults = seed.client.defaults()
-        let desiredHistory = !(defaults["use_history_suggest"] as? Bool ?? false)
+        let desiredHistory = !(defaults["auto_history_suggest"] as? Bool ?? false)
         try press("変換", in: window)
         try press("入力履歴からのサジェスト自動表示を有効にする", in: window)
         try press("適用", in: window)
@@ -197,7 +197,7 @@ extension SettingsLifecycleTest {
         let saved = SettingsStore()
         XCTAssertEqual(saved.number("suggestions_size"), defaults["suggestions_size"] as? Int)
         XCTAssertEqual(saved.number("appearance_editor_window"), 0)
-        XCTAssertEqual(saved.bool("use_history_suggest"), desiredHistory)
+        XCTAssertEqual(saved.bool("auto_history_suggest"), desiredHistory)
         XCTAssertEqual(saved.rows("user_roman_table_presets") as NSArray, [preset] as NSArray)
     }
     // Qt 29 and 33. Only the operating-system getter and setter are replaced.

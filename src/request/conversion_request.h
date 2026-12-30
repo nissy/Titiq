@@ -202,6 +202,20 @@ class ConversionRequest {
     return options_.incognito_mode || IsIncognitoMode(*config_, *request_);
   }
 
+  bool AllowsHistoryPrediction() const {
+    if (incognito_mode() ||
+        context().input_field_type() == commands::Context::PASSWORD ||
+        composer().GetInputFieldType() == commands::Context::PASSWORD ||
+        config().presentation_mode() ||
+        config().history_learning_level() == config::Config::NO_HISTORY ||
+        !config().use_history_suggest()) {
+      return false;
+    }
+    return config::CanSuggestHistory(config()) ||
+           (options_.explicit_prediction &&
+            (request_type() == PREDICTION || request_type() == PARTIAL_PREDICTION));
+  }
+
   bool AllowsLearnedTypingCorrection() const {
     // Typing correction fixes the reading, so it does not depend on whether
     // history suggestions are shown.

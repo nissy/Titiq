@@ -3435,7 +3435,8 @@ TEST_F(EngineConverterTest, SuggestionLearningEligibilitySurvivesFocus) {
   }
 }
 
-TEST_F(EngineConverterTest, ReplacedPredictionDropsSuggestionLearning) {
+TEST_F(EngineConverterTest,
+       AppendedPredictionDoesNotInheritSuggestionLearning) {
   auto mock = std::make_shared<MockConverter>();
   EngineConverter converter(mock, request_, config_);
   composer_->InsertCharacterPreedit("あい");
@@ -3452,6 +3453,8 @@ TEST_F(EngineConverterTest, ReplacedPredictionDropsSuggestionLearning) {
   AddSegmentWithSingleCandidate(&expanded, "あい", "藍");
   EXPECT_CALL(*mock, StartPredictionWithPreviousSuggestion(_, _, _))
       .WillOnce(DoAll(SetArgPointee<2>(expanded), Return(true)));
+  // The suggestion remains at index zero. The new prediction follows it.
+  EXPECT_CALL(*mock, FocusSegmentValue(_, 0, 1)).WillOnce(Return(true));
   converter.CandidateNext(*composer_, Context::default_instance());
   EXPECT_CALL(*mock, CommitConversionSegments(_, _)).WillOnce(Return(true));
   EXPECT_CALL(*mock, FinishConversion(_, _))

@@ -21,6 +21,9 @@ typedef NS_ENUM(NSInteger, MKActionResult) {
 - (nullable NSDictionary<NSString *, id> *)load;
 - (NSDictionary<NSString *, id> *)values;
 - (NSDictionary<NSString *, id> *)defaults;
+// Explicit, separately confirmed transactions on the loaded snapshot.
+- (nullable NSString *)unifyHistory;
+- (nullable NSString *)recoverConfig;
 - (BOOL)englishRuleMetadataChangedForSources:(NSDictionary<NSString *, NSString *> *)sources
     NS_SWIFT_NAME(englishRuleMetadataChanged(sources:));
 // nil on success. The server compares the original snapshot atomically.

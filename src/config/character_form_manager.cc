@@ -231,12 +231,14 @@ class NumberStyleManager {
         storage_(nullptr) {}
 
   void SetNumberStyle(const CharacterFormManager::NumberFormStyle& form_style) {
+    if (storage_ == nullptr) return;
     const NumberStyleEntry entry(form_style);
     storage_->Insert(key_, reinterpret_cast<const char*>(&entry));
   }
 
   std::optional<const CharacterFormManager::NumberFormStyle> GetNumberStyle()
       const {
+    if (storage_ == nullptr) return std::nullopt;
     const char* value = storage_->Lookup(key_);
     if (value == nullptr) {
       return std::nullopt;
@@ -745,27 +747,43 @@ class CharacterFormManager::Data {
   CharacterFormManagerImpl* GetPreeditManager() { return preedit_.get(); }
   CharacterFormManagerImpl* GetConversionManager() { return conversion_.get(); }
   NumberStyleManager* GetNumberStyleManager() { return number_style_.get(); }
-  LruStorageFile& GetFile() { return file_; }
+  LruStorageFile& GetFile();
+  void SetHistoryEnabled(bool enabled) {
+    // LAST_FORM falls back to its unlearned width with no storage. Detach
+    // number styles too, since both managers share the same history file.
+    history_enabled_ = enabled;
+    LruStorage* storage = enabled ? &GetFile().storage() : nullptr;
+    preedit_->set_storage(storage);
+    conversion_->set_storage(storage);
+    number_style_->set_storage(storage);
+  }
+  bool history_enabled() const { return history_enabled_; }
 
  private:
   std::unique_ptr<PreeditCharacterFormManagerImpl> preedit_;
   std::unique_ptr<ConversionCharacterFormManagerImpl> conversion_;
   std::unique_ptr<NumberStyleManager> number_style_;
-  LruStorageFile file_;
+  bool history_enabled_ = false;
+  std::optional<LruStorageFile> file_;
 };
 
-CharacterFormManager::Data::Data()
-    : file_(ConfigFileStream::GetFileName(kFileName),
-            {.value_size = sizeof(uint32_t),
-             .size = kLruSize,
-             .seed = kSeedValue},
-            /*has_pending=*/false) {
+// Opening the file already loads history. Defer it until the configuration
+// allows history, or the user explicitly requests erasure.
+LruStorageFile& CharacterFormManager::Data::GetFile() {
+  if (!file_) {
+    file_.emplace(ConfigFileStream::GetFileName(kFileName),
+                  LruStorage::Format{.value_size = sizeof(uint32_t),
+                                     .size = kLruSize,
+                                     .seed = kSeedValue},
+                  /*has_pending=*/false);
+  }
+  return *file_;
+}
+
+CharacterFormManager::Data::Data() {
   preedit_ = std::make_unique<PreeditCharacterFormManagerImpl>();
   conversion_ = std::make_unique<ConversionCharacterFormManagerImpl>();
   number_style_ = std::make_unique<NumberStyleManager>();
-  preedit_->set_storage(&file_.storage());
-  conversion_->set_storage(&file_.storage());
-  number_style_->set_storage(&file_.storage());
   conversion_->set_number_style_manager(number_style_.get());
 }
 
@@ -781,6 +799,7 @@ CharacterFormManager::CharacterFormManager() : data_(std::make_unique<Data>()) {
 void CharacterFormManager::ReloadConfig(const Config& config) {
   ConversionRevision::Change revision_change;
   Clear();
+  data_->SetHistoryEnabled(!config.config_recovery_required());
   if (config.character_form_rules_size() > 0) {
     for (size_t i = 0; i < config.character_form_rules_size(); ++i) {
       const absl::string_view group = config.character_form_rules(i).group();
@@ -843,7 +862,9 @@ Config::CharacterForm CharacterFormManager::GetConversionCharacterForm(
 }
 
 void CharacterFormManager::PrepareToLearn() {
-  data_->GetFile().Prepare([](LruStorage&) {});
+  if (data_->history_enabled()) {
+    data_->GetFile().Prepare([](LruStorage&) {});
+  }
 }
 
 bool CharacterFormManager::ClearHistory() {

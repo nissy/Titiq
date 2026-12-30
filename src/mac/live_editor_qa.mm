@@ -1640,6 +1640,8 @@ void ApplyConfig(NSDictionary *c) {
       g_config.set_use_history_suggest(on);
       g_config.set_use_dictionary_suggest(on);
       g_config.set_use_realtime_conversion(on);
+    } else if (k == "history_auto") {
+      g_config.set_auto_history_suggest(on);
     } else if (k == "history_suggest") {
       g_config.set_use_history_suggest(on);
     } else if (k == "dictionary_suggest") {

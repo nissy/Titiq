@@ -46,7 +46,7 @@ final class AppearancePreviewTest: XCTestCase {
         XCTAssertTrue(store.loaded)
         store.set("use_live_conversion", true)
         store.set("show_reading_only_panel", true)
-        store.set("use_history_suggest", true)
+        store.set("auto_history_suggest", true)
         store.set("use_spelling_correction", true)
         store.set("selection_shortcut", 1)
         _ = NSApplication.shared
@@ -162,12 +162,13 @@ final class AppearancePreviewTest: XCTestCase {
     /// only a list of suggestions or the correction line opens it, and a list
     /// that only repeats the text is not shown. Choosing always shows it.
     private func checkTypingPanel() throws {
-        let keys = ["use_live_conversion", "show_reading_only_panel", "use_history_suggest",
+        let keys = ["use_live_conversion", "show_reading_only_panel", "auto_history_suggest",
                     "use_dictionary_suggest", "use_realtime_conversion", "use_spelling_correction",
                     "suggestions_size"]
         let saved = keys.map { store.values[$0] }
         defer { zip(keys, saved).forEach { store.set($0, $1 as Any) } }
         checkTypingTable()
+        checkHistoryLimits()
         checkTypingSuggestions()
         try checkTypingNothing()
     }
@@ -182,7 +183,7 @@ final class AppearancePreviewTest: XCTestCase {
         for row in Self.typingTable {
             store.set("use_live_conversion", row.live)
             store.set("show_reading_only_panel", row.alone)
-            store.set("use_history_suggest", row.history)
+            store.set("auto_history_suggest", row.history)
             store.set("use_dictionary_suggest", row.results)
             store.set("use_realtime_conversion", row.results)
             store.set("use_spelling_correction", row.correction)
@@ -192,11 +193,28 @@ final class AppearancePreviewTest: XCTestCase {
         }
     }
 
+    private func checkHistoryLimits() {
+        store.set("use_live_conversion", false)
+        store.set("use_dictionary_suggest", false)
+        store.set("auto_history_suggest", true)
+        let limits: [(String, Any)] = [
+            ("use_history_suggest", false), ("history_learning_level", 2),
+            ("incognito_mode", true), ("presentation_mode", true)
+        ]
+        for (key, blocked) in limits {
+            let saved = store.values[key] ?? false
+            store.set(key, blocked)
+            XCTAssertFalse(typing().list, key)
+            store.set(key, saved)
+            XCTAssertTrue(typing().list, key)
+        }
+    }
+
     private func checkTypingSuggestions() {
         // The dictionary suggestions alone have no word for the whole phrase,
         // and the results alone are not offered.
         store.set("use_live_conversion", false)
-        store.set("use_history_suggest", false)
+        store.set("auto_history_suggest", false)
         for (dictionary, results) in [(true, false), (false, true)] {
             store.set("use_dictionary_suggest", dictionary)
             store.set("use_realtime_conversion", results)
@@ -204,7 +222,7 @@ final class AppearancePreviewTest: XCTestCase {
         }
 
         // No more suggestions than the count set: the history comes first.
-        store.set("use_history_suggest", true)
+        store.set("auto_history_suggest", true)
         store.set("use_dictionary_suggest", true)
         store.set("use_realtime_conversion", true)
         func height(_ count: Int) -> CGFloat {
@@ -220,7 +238,7 @@ final class AppearancePreviewTest: XCTestCase {
         // Nothing while typing: the choosing example stays as it was.
         store.set("use_live_conversion", true)
         store.set("show_reading_only_panel", true)
-        store.set("use_history_suggest", false)
+        store.set("auto_history_suggest", false)
         store.set("use_dictionary_suggest", false)
         store.set("use_spelling_correction", false)
         update()
