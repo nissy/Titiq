@@ -7355,6 +7355,98 @@ TEST_F(EngineConverterTest, LongReviewKeepsNamesAndRejectsUserChoices) {
   EXPECT_TRUE(manual->checked_heads.empty());
 }
 
+TEST_F(EngineConverterTest, JoinedReplayRequiresTheExactUnprotectedPath) {
+  config_->set_use_rinna_reranking(true);
+  config_->set_use_live_conversion(false);
+  config_->set_use_zenz_live_correction(true);
+  auto mock = std::make_shared<MockConverter>();
+  EngineConverter engine(mock, request_, config_);
+  composer_->InsertCharacterPreedit("かいかんのこうえんかんであう");
+  Segments initial;
+  AddSegmentWithSingleCandidate(&initial, "かいかん", "快感");
+  AddSegmentWithSingleCandidate(&initial, "の", "の");
+  AddSegmentWithSingleCandidate(&initial, "こうえん", "公園");
+  AddSegmentWithSingleCandidate(&initial, "かんで", "感で");
+  AddSegmentWithSingleCandidate(&initial, "あう", "会う");
+  auto plan = std::make_shared<CheckedSegmentPlan>();
+  for (const auto& part : initial.conversion_segments())
+    plan->original.push_back(part.candidate(0));
+  plan->changed = {{0, "会館"}, {2, "講演"}, {3, "館で"}};
+  plan->require_exact_replay = true;
+  plan->join_last_edits = true;
+  EXPECT_TRUE(plan->MatchesJoinedPath(2, "こうえんかんで", "講演館で"));
+  EXPECT_TRUE(plan->MatchesJoinedPath(3, "あう", "会う"));
+  EXPECT_FALSE(plan->MatchesJoinedPath(4, "あう", "会う"));
+  EXPECT_FALSE(plan->MatchesJoinedPath(2, "こうえん", "講演館で"));
+  EXPECT_FALSE(plan->MatchesJoinedPath(2, "こうえんかんで", "講演館"));
+  EXPECT_FALSE(plan->MatchesJoinedPath(3, "あう", "合う"));
+  const auto edits = plan->changed;
+  for (size_t stem : {0, 1, 3, 4, 5}) {
+    plan->changed[1].first = stem;
+    EXPECT_FALSE(plan->MatchesJoinedPath(0, "かいかん", "会館"));
+  }
+  plan->changed = edits;
+  plan->changed[2].second.clear();
+  EXPECT_FALSE(plan->MatchesJoinedPath(0, "かいかん", "会館"));
+  plan->changed = edits;
+  Segments replay;
+  AddSegmentWithSingleCandidate(&replay, "かいかん", "会館");
+  AddSegmentWithSingleCandidate(&replay, "の", "の");
+  AddSegmentWithSingleCandidate(&replay, "こうえんかんで", "講演館で");
+  AddSegmentWithSingleCandidate(&replay, "あう", "会う");
+  EXPECT_CALL(*mock, StartConversionWithSurfacePrefix(_, _, _, _))
+      .WillRepeatedly([&](const ConversionRequest&,
+                          const SurfacePrefixConstraint&, Segments* out,
+                          SurfacePrefixOutcome* status) {
+        *out = replay;
+        *status = SurfacePrefixOutcome::kApplied;
+        return true;
+      });
+  auto prefs = engine.conversion_preferences();
+  prefs.checked_plan = plan;
+  SurfacePrefixConstraint constraint;
+  constraint.prefix = "会館の講演館で会う";
+  const auto validate = [&] {
+    SurfacePrefixOutcome outcome;
+    return engine.ConvertForCheck(*composer_, Context(), prefs, &constraint,
+                                  &outcome);
+  };
+  ASSERT_TRUE(validate());
+  plan->join_last_edits = false;
+  EXPECT_FALSE(validate());
+  plan->join_last_edits = true;
+  plan->require_exact_replay = false;
+  EXPECT_FALSE(validate());
+  plan->require_exact_replay = true;
+  plan->restore_focus_source = true;
+  EXPECT_FALSE(validate());
+  plan->restore_focus_source = false;
+  config_->set_use_rinna_reranking(false);
+  EXPECT_FALSE(validate());
+  config_->set_use_rinna_reranking(true);
+  for (auto* word :
+       {&plan->original[3],
+        replay.mutable_conversion_segment(2)->mutable_candidate(0)}) {
+    const auto saved = *word;
+    word->attributes |= converter::Attribute::USER_DICTIONARY;
+    EXPECT_FALSE(validate());
+    *word = saved;
+    word->reading_correction = converter::Candidate::ReadingCorrection::kTyping;
+    word->corrected_reading = "かん";
+    EXPECT_FALSE(validate());
+    *word = saved;
+    word->user_dictionary_spans.push_back({0, 0, "かん", "館", 10, 11});
+    EXPECT_FALSE(validate());
+    *word = saved;
+    word->proper_noun_spans.push_back({0, 0, "かん", "館", {"かん"}});
+    EXPECT_FALSE(validate());
+    *word = saved;
+  }
+  ASSERT_TRUE(validate());
+  constraint.prefix += "。";
+  EXPECT_FALSE(validate());
+}
+
 TEST_F(EngineConverterTest, CheckAndReplayPreserveAnUnchangedSegment) {
   auto mock = std::make_shared<MockConverter>();
   EngineConverter engine(mock, request_, config_);

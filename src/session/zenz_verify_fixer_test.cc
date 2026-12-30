@@ -1218,6 +1218,67 @@ ZenzVerifyFixer RerankExample(bool enabled, bool filtered = true) {
   return fixer;
 }
 
+TEST(ZenzVerifyFixerTest, RerankLinksOnlyLostStemsWithMatchingReadings) {
+  for (int mode = 0; mode <= 10; ++mode) {
+    SCOPED_TRACE(mode);
+    ZenzVerifyFixer fixer("快感の公園感で", 1, {}, mode == 9);
+    ZenzVerifyFixer::Groups first{
+        {"快感", "会館"},
+        {"の"},
+        {"公園", mode == 3 ? "七円" : "講演"},
+        {"感で", "艦で", mode == 4 ? "館に" : "館で"}};
+    fixer.SupplyFocus({}, 0, first);
+    fixer.OnVerified(std::vector<ZenzTokenInfo>{
+        Token("快感の公園", 0, {}), Token("感", -6, {{"艦", -1}, {"感", -6}}),
+        Token("で", 0, {}), End(0)});
+    ASSERT_EQ(fixer.NextStep().kind, Kind::kConvert);
+    const std::string answer = "快感の公園艦で";
+    fixer.OnConverted(
+        {answer, true, false,
+         mode == 5 ? ZenzProtectedRanges{{3, 5}} : ZenzProtectedRanges{}});
+    ZenzVerifyFixer::Groups last{{"快感", "会館"}, {"の"}, {"公園"}, {"艦で"}};
+    if (mode == 2) last[2].push_back("講演");
+    fixer.SupplyFocus({}, 1, last);
+    fixer.OnVerified(std::vector<ZenzTokenInfo>{
+        Token("快感", -1, {{"会館", mode == 6 ? -2.f : -1.2f}, {"快感", -1}}),
+        Token("の公園艦で", 0, {}), End(0)});
+    ASSERT_EQ(fixer.stop(), Stop::kPassed);
+    const std::vector<std::string> keys{"かいかん", "の", "こうえん", "かんで"};
+    auto original = keys;
+    if (mode == 1) original[2] = "こう";
+    if (mode == 7) fixer.RecordPromptCoverage("verify incomplete");
+    fixer.StartFocus(answer, true, keys, false, original);
+    const auto choices = fixer.StartRerank();
+    if (mode && mode != 8 && mode != 10) {
+      EXPECT_EQ(fixer.LinkedSourceChoice(), 0);
+      if (mode == 9) {
+        ASSERT_LT(fixer.FirstStrictChoice(), choices.size());
+        EXPECT_EQ(choices[fixer.FirstStrictChoice()], "会館の公園艦で");
+      }
+      EXPECT_EQ(fixer.FirstLinkedChoice(), 0);
+      continue;
+    }
+    ASSERT_NE(fixer.FirstLinkedChoice(), 0);
+    ASSERT_EQ(choices.size(), fixer.FirstLinkedChoice() + 1);
+    EXPECT_EQ(fixer.LinkedSourceChoice(), fixer.FirstStrictChoice());
+    if (mode == 10) {
+      fixer.AbortFocus();
+      EXPECT_EQ(fixer.FirstLinkedChoice(), 0);
+      EXPECT_EQ(fixer.LinkedSourceChoice(), 0);
+      continue;
+    }
+    EXPECT_EQ(choices.front(), answer);
+    EXPECT_EQ(choices[fixer.FirstStrictChoice()], "会館の公園艦で");
+    EXPECT_EQ(choices.back(), "会館の講演館で");
+    fixer.FinishRerank(mode ? fixer.FirstStrictChoice() : choices.size() - 1);
+    EXPECT_EQ(fixer.FirstLinkedChoice(), 0);
+    EXPECT_EQ(fixer.LinkedSourceChoice(), 0);
+    EXPECT_EQ(fixer.FocusSource(), mode ? 1 : 0);
+    EXPECT_EQ(fixer.HasLinkedWinner(), mode == 0);
+    EXPECT_EQ(fixer.FocusChanges().size(), mode ? 1 : 3);
+  }
+}
+
 TEST(ZenzVerifyFixerTest, RerankRestoresLostWordBeforeSameCounter) {
   for (int mode = 0; mode <= 9; ++mode) {
     SCOPED_TRACE(mode);

@@ -429,6 +429,51 @@ TEST(LlamaVerifyBackendTest, RerankRequiresEvidenceForCompoundSpellings) {
   EXPECT_DOUBLE_EQ(RequiredLead("かえる", "帰る", true, 4), std::log(2.0));
 }
 
+TEST(LlamaVerifyBackendTest, JointRevisionKeepsOrdinaryWinnerAndRequiresBoth) {
+  if (ModelPath().empty()) GTEST_SKIP();
+  LlamaVerifierOptions options;
+  options.model_path = ModelPath();
+  options.use_gpu = false;
+  auto verifier = std::make_shared<LlamaVerifier>(options);
+  std::vector<double> scores{0, 1.5, 1.3};
+  int calls = 0;
+  auto backend = CreateLlamaVerifyBackend(
+      verifier, std::chrono::seconds(60),
+      [&](auto, const auto&, const auto&) {
+        ++calls;
+        return scores;
+      },
+      [] { return true; });
+  PosixZenzRequest request;
+  request.verify = request.rerank = true;
+  request.prompt = kPrompt;
+  const auto texts =
+      std::string("型が凝る") + '\0' + "肩が凍る" + '\0' + kTarget;
+  for (const auto* prefix : {"E", "E02", "E32", "E13", "E2x", "E120", "E122"}) {
+    request.verify_target = prefix + texts;
+    EXPECT_NE(backend(request).status, zenz::kZenzWireStatusOk);
+  }
+  EXPECT_EQ(calls, 0);
+  request.verify_target = "E121" + texts;
+  EXPECT_EQ(backend(request).value, std::string(1, 2));
+  scores = {0, -1, 9};
+  EXPECT_EQ(backend(request).value, std::string(1, 0));
+  scores = {0, 1.5, 0.3};
+  EXPECT_EQ(backend(request).value, std::string(1, 0));
+  scores = {0, 3.2, 1.5};
+  EXPECT_EQ(backend(request).value, std::string(1, 0));
+  request.verify_target =
+      std::string("E121") + kTarget + '\0' + "肩が凍る" + '\0' + "型が凝る";
+  scores = {0, 1, 9};
+  EXPECT_EQ(backend(request).value, std::string(1, 0));
+  request.verify_target =
+      std::string("E121型が凝る") + '\0' + kTarget + '\0' + "肩が凍る";
+  scores = {0, 1.5, 1.4};
+  EXPECT_EQ(backend(request).value, std::string(1, 0));
+  scores = {0, 6, 9};
+  EXPECT_EQ(backend(request).value, std::string(1, 1));
+}
+
 TEST(LlamaVerifyBackendTest, RetainedWordRequiresUnchangedQuantity) {
   if (ModelPath().empty()) GTEST_SKIP();
   LlamaVerifierOptions options;

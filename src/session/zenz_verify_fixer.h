@@ -169,6 +169,8 @@ class ZenzVerifyFixer {
                   bool has_context = false,
                   const std::vector<std::string>& initial_readings = {});
   void RecordPromptCoverage(absl::string_view debug);
+  size_t LinkedSourceChoice() const { return linked_source_choice_; }
+  size_t FirstLinkedChoice() const { return first_linked_choice_; }
   bool ReviewsBeforeCounter() const { return before_counter_; }
   bool ConfirmScoredPair() const {
     return confirm_scored_pair_ && complete_prompts_;
@@ -224,6 +226,7 @@ class ZenzVerifyFixer {
   LocalTexts ReviewLocalTexts() const;
   enum class ReviewPrune { kNone, kProtected, kFullScore };
   ReviewPrune ReviewPruneReason() const { return review_prune_; }
+  bool HasLinkedWinner() const { return linked_winner_; }
   bool HasReviewWinner() const { return review_winner_; }
   std::string FocusTarget() const;
   void ScoreFocus(const std::vector<zenz::ZenzTokenInfo>& tokens);
@@ -305,8 +308,10 @@ class ZenzVerifyFixer {
       absl::string_view next);
   void ConsiderCounter(const FocusInput& input,
                        const std::vector<std::string>& readings);
-  void ConsiderBeforeCounter(const FocusInput& first, const FocusInput& last,
-                             const std::vector<std::string>& readings);
+  void AddLinkedChoices(const FocusInput& first, const FocusInput& last,
+                        size_t tail);
+  void ConsiderRetainedWord(const FocusInput& first, const FocusInput& last,
+                            const std::vector<std::string>& readings);
   void AddCloseAlternatives(const FocusInput& input, bool review_head);
   static std::u32string NumberCharacters(std::u32string_view value);
   static bool ProtectedReviewEdit(const Groups& groups, size_t index,
@@ -314,6 +319,7 @@ class ZenzVerifyFixer {
   void ApplyFocusScore(float score);
   std::optional<FocusInput> review_input_;
   std::optional<Review> review_;
+  bool linked_winner_ = false;
   bool review_winner_ = false;
   ReviewPrune review_prune_ = ReviewPrune::kNone;
   // Full and local scores belong only to this check. Short inputs never
@@ -340,6 +346,9 @@ class ZenzVerifyFixer {
   std::vector<FocusSentence> rerank_choices_;
   size_t rerank_source_ = 0;
   size_t first_strict_choice_ = 1;
+  size_t linked_source_choice_ =
+      0;  // The single edit shared by every joint path.
+  size_t first_linked_choice_ = 0;  // Zero unless a joint path was appended.
   bool rerank_pending_ = false;
   bool confirm_scored_pair_ = false;
   bool complete_prompts_ = true;

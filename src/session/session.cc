@@ -6210,7 +6210,8 @@ bool Session::SubmitFocusCandidate(const std::string& baseline) {
       fixer.stop() == ZenzVerifyFixer::Stop::kPassed &&
       UseRerankBudgetOnSpace() &&
       fixer.VerifiedSource() < check.checked.size() &&
-      baseline.find_first_of("0123456789") != std::string::npos) {
+      (fixer.fixes() == 1 ||
+       baseline.find_first_of("0123456789") != std::string::npos)) {
     const auto eligible = [](const auto& path) {
       return !path.empty() &&
              std::none_of(path.begin(), path.end(), [](const auto& head) {
@@ -6642,7 +6643,10 @@ bool Session::SubmitRerank(const std::string& baseline) {
   request.verify = true;
   request.rerank = true;
   const size_t strict = fixer.FirstStrictChoice();
-  if (fixer.ReviewsBeforeCounter()) {
+  if (const size_t linked = fixer.FirstLinkedChoice()) {
+    request.verify_target =
+        absl::StrCat("E", strict, linked, fixer.LinkedSourceChoice());
+  } else if (fixer.ReviewsBeforeCounter()) {
     request.verify_target = "D";
   } else if (fixer.ConfirmScoredPair()) {
     request.verify_target = "A";
@@ -6656,6 +6660,7 @@ bool Session::SubmitRerank(const std::string& baseline) {
     fixer.AbortFocus();
     return false;
   }
+  const size_t header_size = request.verify_target.size();
   for (const auto& text : choices) {
     if (text.empty() || text.find('\0') != std::string::npos ||
         !AllowedZenzVerification(fixer, baseline, text) ||
@@ -6663,7 +6668,8 @@ bool Session::SubmitRerank(const std::string& baseline) {
       fixer.AbortFocus();
       return false;
     }
-    if (request.verify_target.size() > 1) request.verify_target += '\0';
+    if (request.verify_target.size() > header_size)
+      request.verify_target += '\0';
     request.verify_target += text;
   }
   // Only overlap a dictionary replay with scoring when time is tight.
@@ -6768,6 +6774,7 @@ bool Session::ValidateFocusCandidate(const std::string& baseline,
           engine::CheckedSegmentPlan{
               std::move(source), fixer.FocusChanges(), review, check.dictionary,
               fixer.stop() == ZenzVerifyFixer::Stop::kDirectComparison});
+      plan->join_last_edits = fixer.HasLinkedWinner();
       if (fixer.FocusSource() != 0)
         RestoreCounterBoundary(check.checked.front(), *plan);
       preferences.checked_plan = std::move(plan);
@@ -6786,12 +6793,20 @@ bool Session::ValidateFocusCandidate(const std::string& baseline,
       return false;
     }
     const auto& plan = *preferences.checked_plan;
-    if (converted->segments.size() != plan.original.size()) return false;
+    if (converted->segments.size() + (plan.join_last_edits ? 1 : 0) !=
+        plan.original.size())
+      return false;
     size_t key_offset = 0;
     size_t value_offset = 0;
     size_t names = 0;
-    for (size_t i = 0; i < plan.original.size(); ++i) {
+    for (size_t i = 0; i < converted->segments.size(); ++i) {
       const auto& part = converted->segments[i];
+      if (plan.join_last_edits) {
+        if (part.reading != part.key ||
+            !plan.MatchesJoinedPath(i, part.key, part.value))
+          return false;
+        continue;
+      }
       const auto& old = plan.original[i];
       const auto change =
           std::find_if(plan.changed.begin(), plan.changed.end(),

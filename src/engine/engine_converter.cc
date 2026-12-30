@@ -627,6 +627,10 @@ EngineConverter::RankingResult EngineConverter::FinishConversionRanking(
     const ConversionPreferences& preferences,
     const ConversionRequest& conversion_request, Segments* segments,
     const SurfacePrefixConstraint* applied) const {
+  if (applied && preferences.checked_plan &&
+      preferences.checked_plan->join_last_edits &&
+      !preferences.checked_plan->require_exact_replay)
+    return RankingResult::kFailed;
   ContextualCandidateReranker contextual_candidate_reranker;
   contextual_candidate_reranker.Rerank(segments, context.preceding_text());
   if (preferences.prevent_candidate_only_english_auto_selection &&
@@ -895,13 +899,35 @@ bool EngineConverter::PreserveCheckedSegments(const CheckedSegmentPlan& plan,
                                               absl::string_view target,
                                               Segments* result) const {
   const size_t n = result->conversion_segments_size();
-  if (n < 3 || plan.original.size() != n || plan.changed.empty() ||
-      plan.changed.size() > 3 || HasLiveEdits() ||
-      result->MatchesContextualChoice()) {
+  if (n < 3 || plan.changed.empty() || plan.changed.size() > 3 ||
+      HasLiveEdits() || result->MatchesContextualChoice()) {
     return false;
   }
   const bool require_typed_reading =
       plan.require_exact_replay && RerankOrdinaryConversion(*config_);
+  if (plan.join_last_edits) {
+    if (!require_typed_reading || plan.original.size() != n + 1) return false;
+    const auto eligible = [](const converter::Candidate& c,
+                             absl::string_view key) {
+      return !key.empty() && CanReplay(c, key) && !c.ReadsAsAnother() &&
+             c.user_dictionary_spans.empty() && c.proper_noun_spans.empty();
+    };
+    for (const auto& old : plan.original) {
+      if (!eligible(old, old.key)) return false;
+    }
+    for (size_t i = 0; i < n; ++i) {
+      const Segment& part = result->conversion_segment(i);
+      if (!part.candidates_size()) return false;
+      const auto& top = part.candidate(0);
+      if (!eligible(top, part.key()) ||
+          !plan.MatchesJoinedPath(i, part.key(), top.value) ||
+          !target.starts_with(top.value))
+        return false;
+      target.remove_prefix(top.value.size());
+    }
+    return target.empty();
+  }
+  if (plan.original.size() != n) return false;
   std::vector<std::pair<size_t, size_t>> restore;
   size_t changed = 0;
   for (size_t i = 0; i < n; ++i) {
