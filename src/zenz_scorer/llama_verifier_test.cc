@@ -429,6 +429,35 @@ TEST(LlamaVerifyBackendTest, RerankRequiresEvidenceForCompoundSpellings) {
   EXPECT_DOUBLE_EQ(RequiredLead("かえる", "帰る", true, 4), std::log(2.0));
 }
 
+TEST(LlamaVerifyBackendTest, RetainedWordRequiresUnchangedQuantity) {
+  if (ModelPath().empty()) GTEST_SKIP();
+  LlamaVerifierOptions options;
+  options.model_path = ModelPath();
+  options.use_gpu = false;
+  auto verifier = std::make_shared<LlamaVerifier>(options);
+  int calls = 0;
+  auto backend = CreateLlamaVerifyBackend(
+      verifier, std::chrono::seconds(60),
+      [&](auto, const auto&, const auto&) {
+        ++calls;
+        return std::vector<double>{0, 2};
+      },
+      [] { return true; });
+  PosixZenzRequest request;
+  request.verify = true;
+  request.rerank = true;
+  request.prompt = "\uEE02\uEE00コウエンニカイ\uEE01";
+  const auto prefix = std::string("D公園2回") + '\0';
+  for (const auto* word : {"講演3回", "講演2階", "講演", "講2回", "七円2回"}) {
+    request.verify_target = prefix + word;
+    EXPECT_NE(backend(request).status, zenz::kZenzWireStatusOk);
+  }
+  EXPECT_EQ(calls, 0);
+  request.verify_target = prefix + "講演2回";
+  EXPECT_EQ(backend(request).value, std::string(1, 0));
+  EXPECT_EQ(calls, 1);
+}
+
 TEST(LlamaVerifyBackendTest, RerankIsOptionalAndReturnsOnlyAnIndex) {
   if (ModelPath().empty()) GTEST_SKIP();
   LlamaVerifierOptions options;

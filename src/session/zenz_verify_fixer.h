@@ -16,13 +16,11 @@
 #include "absl/strings/string_view.h"
 #include "converter/surface_prefix_constraint.h"
 #include "zenz/zenz_token_info.h"
+#include "zenz/zenz_wire_protocol.h"
 
 namespace mozc::session {
 
-// NumberUtil's ordinary and formal numerals, including both spellings of
-// zero. ASCII digits are compared after folding full-width characters.
-inline constexpr std::u32string_view kReviewNumberChars =
-    U"0123456789〇零一二三四五六七八九十百千万億兆京壱弐参拾阡萬";
+using zenz::kReviewNumberChars;
 
 // Where Zenz, checking a sentence, first prefers by `threshold` or more a
 // token that leaves it.
@@ -168,8 +166,10 @@ class ZenzVerifyFixer {
   // Optional scoring leaves the normal answer untouched until all checks pass.
   void StartFocus(const std::string& baseline, bool retain_initial = false,
                   const std::vector<std::string>& readings = {},
-                  bool has_context = false);
+                  bool has_context = false,
+                  const std::vector<std::string>& initial_readings = {});
   void RecordPromptCoverage(absl::string_view debug);
+  bool ReviewsBeforeCounter() const { return before_counter_; }
   bool ConfirmScoredPair() const {
     return confirm_scored_pair_ && complete_prompts_;
   }
@@ -305,6 +305,8 @@ class ZenzVerifyFixer {
       absl::string_view next);
   void ConsiderCounter(const FocusInput& input,
                        const std::vector<std::string>& readings);
+  void ConsiderBeforeCounter(const FocusInput& first, const FocusInput& last,
+                             const std::vector<std::string>& readings);
   void AddCloseAlternatives(const FocusInput& input, bool review_head);
   static std::u32string NumberCharacters(std::u32string_view value);
   static bool ProtectedReviewEdit(const Groups& groups, size_t index,
@@ -325,6 +327,8 @@ class ZenzVerifyFixer {
   // Only for this verification. A failed revision cannot beat the
   // baseline on a second comparison with the same full prompt.
   std::string inferior_target_;
+  bool strictly_inferior_ = false;
+  bool before_counter_ = false;
   std::vector<FocusSentence> focus_queue_;
   float focus_initial_ = 0;
   float focus_runner_up_ = 0;

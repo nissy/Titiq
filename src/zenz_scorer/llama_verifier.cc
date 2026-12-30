@@ -931,6 +931,28 @@ std::optional<std::string> AfterEcho(std::string_view context,
   return std::string(context.substr(last));
 }
 
+// The retained dictionary path may change only a whole kanji word
+// immediately before the same digit sequence and suffix.
+bool SameQuantity(std::string_view before, std::string_view after) {
+  const auto a = Util::Utf8ToUtf32(before);
+  const auto b = Util::Utf8ToUtf32(after);
+  if (a.size() != b.size()) return false;
+  auto [x, y] = std::mismatch(a.begin(), a.end(), b.begin());
+  const auto kanji = [](char32_t c) {
+    return Util::GetScriptType(c) == Util::KANJI;
+  };
+  if (x != a.begin() && kanji(x[-1])) return false;
+  const auto end = std::find_if_not(x, a.end(), kanji);
+  const auto other = y + (end - x);
+  const auto numeric = [](char32_t c) {
+    return zenz::kReviewNumberChars.find(c) != std::u32string_view::npos;
+  };
+  if (std::any_of(x, end, numeric) || std::any_of(y, other, numeric))
+    return false;
+  return end - x >= 2 && end != a.end() && *end >= U'0' && *end <= U'9' &&
+         std::all_of(y, other, kanji) && std::equal(end, a.end(), other);
+}
+
 // Use only the already sanitized left context, never the user's profile,
 // style, topic or settings. Compare complete sentences under the same prompt.
 PosixZenzResponse CompareSentences(const PosixZenzRequest& request,
@@ -943,7 +965,9 @@ PosixZenzResponse CompareSentences(const PosixZenzRequest& request,
   const char mode = rest.front();
   const bool mixed = mode >= '2' && mode <= '9';
   const bool confirmed = mode == 'A';
-  if (!mixed && !confirmed && mode != 'B' && mode != 'C') return result;
+  const bool retained = mode == 'D';
+  if (!mixed && !confirmed && !retained && mode != 'B' && mode != 'C')
+    return result;
   rest.remove_prefix(1);
   for (;;) {
     const auto pos = rest.find('\0');
@@ -953,6 +977,9 @@ PosixZenzResponse CompareSentences(const PosixZenzRequest& request,
     if (pos == rest.npos) break;
     rest.remove_prefix(pos + 1);
   }
+  if (retained &&
+      (choices.size() != 2 || !SameQuantity(choices[0], choices[1])))
+    return result;
   const size_t strict = mixed ? static_cast<size_t>(mode - '0') : 0;
   if ((confirmed && choices.size() != 2) || choices.size() < 2 ||
       strict >= choices.size())
@@ -974,7 +1001,10 @@ PosixZenzResponse CompareSentences(const PosixZenzRequest& request,
   // Ambiguous changes keep the checked conversion without a second decode.
   size_t selected = 0;
   if (!std::isfinite(margin)) return result;
-  const double minimum = confirmed ? std::log(2.0) : kMinSupport;
+  double minimum = confirmed ? std::log(2.0) : kMinSupport;
+  // A runner-up on the original path needs 20:1 contextual support
+  // and a positive combined lead. Never bypass the independent recheck.
+  if (retained) minimum = std::log(20.0);
   if (margin >= minimum) {
     if (auto tail = AfterEcho(context, choices.front(), choices[best])) {
       const auto local = score(*tail, {choices.front(), choices[best]}, stop);
@@ -994,8 +1024,9 @@ PosixZenzResponse CompareSentences(const PosixZenzRequest& request,
     // A strict comparison needs a stable sign. Replacing a whole kanji
     // compound also needs a stable margin, including the first batch.
     const bool require_both = mode == 'B' || (mixed && best >= strict);
-    const auto policy =
-        ReviewPolicy(choices.front(), choices[best], require_both, margin);
+    const auto policy = retained ? LeadPolicy{-0.7 * margin, true}
+                                 : ReviewPolicy(choices.front(), choices[best],
+                                                require_both, margin);
     LlamaVerifier::ScopedComparison comparison(
         verifier, mode == 'B' || policy.isolate_compound);
     if (!comparison.ready()) return result;
@@ -1008,8 +1039,13 @@ PosixZenzResponse CompareSentences(const PosixZenzRequest& request,
       LlamaVerifierStats stats;
       std::string error;
       std::vector<zenz::ZenzTokenInfo> tokens;
+      // An isolated comparison rebuilds the entire prompt just like
+      // initial Space. Keep ordinary threading for the shared suffix.
+      const auto check = i == 0 && policy.isolate_compound
+                             ? LlamaVerifier::Check::kInitialSpace
+                             : LlamaVerifier::Check::kRegular;
       if (!verifier.Verify(request.prompt, choices[i ? best : 0], &tokens,
-                           &stats, &error) ||
+                           &stats, &error, check) ||
           tokens.empty() || stats.context_steps_dropped ||
           stats.conditions_dropped)
         return result;

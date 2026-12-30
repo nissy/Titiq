@@ -794,6 +794,11 @@ void ZenzVerifyFixer::AddCloseAlternatives(const FocusInput& input,
   rerank_source_ = input.source;
   for (auto& choice : choices) {
     const auto folded = Fold(choice.text);
+    // A strict candidate must also win on the full Zenz score. Keep
+    // ties and incomplete comparisons eligible for independent review.
+    if (review_head && first_strict_choice_ > 1 && complete_prompts_ &&
+        strictly_inferior_ && folded == inferior_target_)
+      continue;
     if (absl::c_any_of(rerank_choices_, [&](const auto& other) {
           return Fold(other.text) == folded;
         }))
@@ -1023,10 +1028,64 @@ void ZenzVerifyFixer::ConsiderCounter(
   Finish(Stop::kDirectComparison);
 }
 
-void ZenzVerifyFixer::StartFocus(const std::string& baseline,
-                                 bool retain_initial,
-                                 const std::vector<std::string>& readings,
-                                 bool has_context) {
+// A digit constraint can freeze its entire prefix. Replay the original
+// dictionary path with both substitutions, preserving the checked counter.
+void ZenzVerifyFixer::ConsiderBeforeCounter(
+    const FocusInput& first, const FocusInput& last,
+    const std::vector<std::string>& readings) {
+  const auto& old = first.review_groups;
+  const auto& now = last.review_groups;
+  if (old.size() < 3 || old.size() != readings.size() ||
+      old.size() != now.size() || last.source != verified_source_ ||
+      !Spells(first.tokens, Fold(first.text)) ||
+      !Spells(last.tokens, Fold(last.text)))
+    return;
+  std::string initial, answer;
+  size_t counter = 0;
+  for (size_t i = 0; i < old.size(); ++i) {
+    if (readings[i].empty() || old[i].empty() || old[i][0].empty() ||
+        now[i].empty() || now[i][0].empty())
+      return;
+    initial += old[i][0];
+    answer += now[i][0];
+    if (old[i][0] == now[i][0]) continue;
+    if (i == 0 || counter || !SameCounter(old[i], readings[i]) ||
+        old[i][1] != now[i][0])
+      return;
+    counter = i;
+  }
+  if (!counter || initial != first.text || answer != last.text) return;
+  const size_t i = counter - 1;
+  if (old[i].size() < 2 || old[i][1] == old[i][0] ||
+      absl::c_find(now[i], old[i][1]) != now[i].end() ||
+      (i && !CounterBoundary(now[i - 1][0], now[i][0])))
+    return;
+  const auto word = [](const std::string& value) {
+    const auto chars = Util::Utf8ToUtf32(value);
+    return chars.size() >= 2 && absl::c_all_of(chars, [](char32_t c) {
+             return Util::GetScriptType(c) == Util::KANJI &&
+                    kReviewNumberChars.find(c) == kReviewNumberChars.npos;
+           });
+  };
+  const auto& alt = old[i][1];
+  if (!word(old[i][0]) || !word(alt) ||
+      Util::Utf8ToUtf32(old[i][0]).front() == Util::Utf8ToUtf32(alt).front() ||
+      Util::CharsLen(old[i][0]) != Util::CharsLen(alt) ||
+      ProtectedReviewEdit(old, i, alt) || ProtectedReviewEdit(now, i, alt))
+    return;
+  FocusSentence candidate;
+  for (size_t j = 0; j < now.size(); ++j)
+    candidate.text += j == i ? alt : now[j][0];
+  candidate.changed = {{i, alt}, {counter, now[counter][0]}};
+  rerank_choices_.push_back({.text = last.text});
+  rerank_choices_.push_back(std::move(candidate));
+  before_counter_ = true;
+}
+
+void ZenzVerifyFixer::StartFocus(
+    const std::string& baseline, bool retain_initial,
+    const std::vector<std::string>& readings, bool has_context,
+    const std::vector<std::string>& initial_readings) {
   if (!done() || focus_started_ || stop_ == Stop::kFailed ||
       stop_ == Stop::kKeptWord)
     return;
@@ -1061,6 +1120,9 @@ void ZenzVerifyFixer::StartFocus(const std::string& baseline,
           rerank_choices_ =
               SeparateRevisions(first.review_groups, current->review_groups,
                                 first.text, baseline);
+          if (rerank_choices_.empty() && stop_ == Stop::kPassed &&
+              fixes_ == 1 && complete_prompts_ && readings == initial_readings)
+            ConsiderBeforeCounter(first, *current, readings);
           first_strict_choice_ = std::max<size_t>(1, rerank_choices_.size());
         }
       }
@@ -1303,7 +1365,10 @@ void ZenzVerifyFixer::OnVerified(
     if (!scores_ && !focus_inputs_.empty() &&
         !focus_inputs_.front().review_groups.empty()) {
       const auto target = Fold(sentence_);
-      if (Spells(*tokens, target)) inferior_target_ = target;
+      if (Spells(*tokens, target)) {
+        inferior_target_ = target;
+        strictly_inferior_ = total < previous_->second;
+      }
     }
     sentence_ = previous_->first;
     prefix_ = previous_prefix_;

@@ -2,6 +2,7 @@
 #define MOZC_ZENZ_ZENZ_WIRE_PROTOCOL_H_
 
 #include <cstdint>
+#include <string_view>
 #include <type_traits>
 
 namespace mozc {
@@ -49,10 +50,16 @@ inline constexpr uint32_t kZenzVerifyStablePrefix = UINT32_MAX;
 // On an opted-in first check, prepare the optional CPU model even if
 // the earlier composition hint was superseded. Stable prefix implies this.
 inline constexpr uint32_t kZenzVerifyPreload = UINT32_MAX - 1;
+// NumberUtil's ordinary and formal numerals, including both spellings of
+// zero. ASCII digits are compared after folding full-width characters.
+inline constexpr std::u32string_view kReviewNumberChars =
+    U"0123456789〇零一二三四五六七八九十百千万億兆京壱弐参拾阡萬";
+
 // Optional batch review, advertised by " rinna=1" on a successful v3
 // response. Same headers as v3. The target starts with A
 // (two sentences only, the client verified a positive Zenz lead), B
-// (both models must agree), C (combined scores), or a digit 2..9 (first
+// (both models must agree), C (combined scores), D (retained word before
+// an unchanged quantity, pair only), or a digit 2..9 (first
 // index requiring both, earlier entries combined), then a NUL-separated list of
 // nonempty sentences (baseline first). Response value: one zero-based
 // index byte, no token information. Never ask an old scorer for v4.

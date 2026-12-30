@@ -6205,7 +6205,7 @@ bool Session::SubmitFocusCandidate(const std::string& baseline) {
   auto& fixer = *check.verify_fixer;
   // A count can be checked by Zenz alone. Never pass a discarded
   // intermediate path (or its text) to the second model.
-  std::vector<std::string> readings;
+  std::vector<std::string> readings, initial_readings;
   if (!fixer.focusing() && fixer.fixes() > 0 &&
       fixer.stop() == ZenzVerifyFixer::Stop::kPassed &&
       UseRerankBudgetOnSpace() &&
@@ -6222,10 +6222,12 @@ bool Session::SubmitFocusCandidate(const std::string& baseline) {
     const auto& current = check.checked[fixer.VerifiedSource()];
     if (eligible(check.checked.front()) && eligible(current)) {
       for (const auto& part : current) readings.push_back(part.key);
+      for (const auto& part : check.checked.front())
+        initial_readings.push_back(part.key);
     }
   }
   fixer.StartFocus(baseline, CanRerankOnSpace(), readings,
-                   check.has_prompt_context);
+                   check.has_prompt_context, initial_readings);
   // Reserve four polls for validation and final conversion on every round.
   constexpr int64_t kReserveMsec = 4 * kZenzCheckPollMsec;
   // A previously verified sentence can reappear after a fallback. Consume
@@ -6640,7 +6642,9 @@ bool Session::SubmitRerank(const std::string& baseline) {
   request.verify = true;
   request.rerank = true;
   const size_t strict = fixer.FirstStrictChoice();
-  if (fixer.ConfirmScoredPair()) {
+  if (fixer.ReviewsBeforeCounter()) {
+    request.verify_target = "D";
+  } else if (fixer.ConfirmScoredPair()) {
     request.verify_target = "A";
   } else if (strict == 1) {
     request.verify_target = "B";
