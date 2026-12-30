@@ -5159,7 +5159,8 @@ std::string CheckedPrompt(const config::Config& config,
 }  // namespace
 
 std::string Session::ZenzPrompt(absl::string_view corrected_key,
-                                ZenzAssembledContext* before) const {
+                                ZenzAssembledContext* before,
+                                bool* empty_left_context) const {
   // Only ordinary input can fall back to Mozc's last commit. A selection
   // still owns its original range after Esc or a change of character kind;
   // its reading does not make that last commit the text before the range.
@@ -5168,9 +5169,12 @@ std::string Session::ZenzPrompt(absl::string_view corrected_key,
       context_->reconverting_selection()
           ? std::string()
           : context_->converter().GetHistoryValue();
+  const auto& client = context_->client_context();
+  const auto left = GetZenzPrecedingText(client, committed_before);
+  if (empty_left_context)
+    *empty_left_context = left.empty() && client.preceding_text().empty();
   *before = zenz_context_assembler_.Assemble(
-      GetZenzPrecedingText(context_->client_context(), committed_before),
-      GetZenzLiveCorrectionLeftContextLength(config));
+      left, GetZenzLiveCorrectionLeftContextLength(config));
   return CheckedPrompt(config, corrected_key, before->prompt_context);
 }
 
@@ -5178,7 +5182,8 @@ void Session::BeginZenzCheck(PendingZenzLiveCorrection pending,
                              absl::string_view corrected_key,
                              engine::ConversionForCheck* space_conversion) {
   ZenzAssembledContext assembled_context;
-  pending.prompt = ZenzPrompt(corrected_key, &assembled_context);
+  pending.prompt = ZenzPrompt(corrected_key, &assembled_context,
+                              &pending.empty_left_context);
   pending.generation = ++zenz_live_generation_;
   pending.context_class = assembled_context.context_class;
   const bool has_context = !assembled_context.prompt_context.empty();
@@ -5224,6 +5229,18 @@ void Session::PendingZenzLiveCorrection::BeginVerification(
 
 void Session::PendingZenzLiveCorrection::SaveChoices(
     engine::ConversionForCheck&& conversion) {
+  // A later path may confirm a kana correction, never introduce a
+  // single-word comparison into an unrelated multi-segment check.
+  if (conversion.checked_heads.size() == 1 &&
+      (!empty_left_context || has_prompt_context || context_class != "empty" ||
+       conversion.checked_heads.front().key != key ||
+       (!checked.empty() && checked.front().size() != 1) ||
+       (checked.empty() && (conversion.review_groups.size() != 1 ||
+                            conversion.review_groups[0].size() != 2 ||
+                            conversion.review_groups[0][1].empty())))) {
+    conversion.checked_heads.clear();
+    conversion.review_groups.clear();
+  }
   if (checked.empty() && !conversion.proper_nouns.empty() &&
       Util::CharsLen(key) < ZenzVerifyFixer::kMinReviewChars) {
     named_groups.swap(conversion.review_groups);
@@ -6474,12 +6491,23 @@ int64_t Session::ReviewBudgetMsec() const {
 bool Session::ReviewAllowed() const {
   const auto& check = *ZenzCheck();
   using Rerank = PendingZenzLiveCorrection::Rerank;
-  return (check.rerank == Rerank::kReady ||
-          check.rerank == Rerank::kSubmitted) &&
-         RerankEnabled() &&
-         (check.space ||
-          (!check.checked.empty() && check.checked.front().size() >= 2 &&
-           Clock::GetAbslTime() < check.ReviewDeadline()));
+  if ((check.rerank != Rerank::kReady && check.rerank != Rerank::kSubmitted) ||
+      !RerankEnabled())
+    return false;
+  if (!check.checked.empty() && check.checked.front().size() == 1) {
+    if (!check.verify_fixer || !check.verify_fixer->done() ||
+        check.verify_fixer->stop() != ZenzVerifyFixer::Stop::kPassed ||
+        check.checked.size() > 2 || check.checked.back().size() != 1 ||
+        check.checked.back().front().value != check.key ||
+        context_->converter().HasLiveEdits() ||
+        engine::PinnedCandidateStore::Instance().Lookup(check.key) ||
+        Clock::GetAbslTime() >= check.ReviewDeadline())
+      return false;
+    return true;
+  }
+  return check.space ||
+         (!check.checked.empty() && check.checked.front().size() >= 2 &&
+          Clock::GetAbslTime() < check.ReviewDeadline());
 }
 
 // Check the budget before replacing ordinary verification with an
@@ -6614,11 +6642,13 @@ void Session::PrepareReplay(const std::string& baseline,
       Clock::GetAbslTime() >= check.ReviewDeadline())
     return;
   auto preferences = check.preferences;
-  preferences.checked_plan =
-      std::make_shared<engine::CheckedSegmentPlan>(engine::CheckedSegmentPlan{
-          check.checked[source], candidate.changed, true, check.dictionary,
-          check.verify_fixer->stop() ==
-              ZenzVerifyFixer::Stop::kDirectComparison});
+  const bool restore =
+      check.verify_fixer->stop() == ZenzVerifyFixer::Stop::kDirectComparison;
+  auto plan = std::make_shared<engine::CheckedSegmentPlan>(
+      engine::CheckedSegmentPlan{check.checked[source], candidate.changed, true,
+                                 check.dictionary, restore});
+  plan->single_kana = candidate.single_kana;
+  preferences.checked_plan = std::move(plan);
   auto path = CheckFocusPath(baseline, candidate.text, preferences);
   if (path && path->value == candidate.text) {
     check.prepared_replay.emplace(PendingZenzLiveCorrection::PreparedReplay{
@@ -6789,14 +6819,13 @@ bool Session::SubmitRerank(const std::string& baseline) {
     fixer.AbortFocus();
     return false;
   }
-  // This spelling was suggested by a token, not a filtered dictionary
-  // group. Require its exact dictionary replay before a second model can
-  // see it. Reuse that same checked result if it wins.
-  if (fixer.stop() == ZenzVerifyFixer::Stop::kKeptWord) {
+  // Both stem comparisons require exact replay before scoring.
+  const bool single = check.checked.front().size() == 1;
+  if (single || fixer.stop() == ZenzVerifyFixer::Stop::kKeptWord) {
     const auto* candidate = fixer.InitialReplayCandidate();
-    if (!candidate || check.prepared_replay ||
-        ReviewBudgetMsec() <
-            kMinScoreMsec + (check.space ? 0 : kReplayReserveMsec)) {
+    const auto reserve = check.space && !single ? 0 : kReplayReserveMsec;
+    if (!candidate || candidate->single_kana != single ||
+        check.prepared_replay || ReviewBudgetMsec() < kMinScoreMsec + reserve) {
       fixer.AbortFocus();
       return false;
     }
@@ -6827,12 +6856,16 @@ bool Session::SubmitRerank(const std::string& baseline) {
   // even when the first pass finished early.
   // All candidates still compete. A miss must pass normal validation
   // within the same deadline, even if the worker answered in time.
+  if (single && (!CanRerankSentence() || !check.dictionary.Current())) {
+    fixer.AbortFocus();
+    return false;
+  }
   const auto budget = ReviewBudgetMsec();
   const bool limited = budget < 2 * (kMinScoreMsec + kReplayReserveMsec);
   // Speculative dictionary work on the typing thread is Space-only.
-  const auto* backup = !check.space ? nullptr
-                       : limited    ? fixer.InitialReplayCandidate()
-                                    : fixer.LeadingReplayCandidate();
+  const auto* backup = !check.space || single ? nullptr
+                       : limited              ? fixer.InitialReplayCandidate()
+                                              : fixer.LeadingReplayCandidate();
   const auto remaining = budget - (backup ? 2 : kReplayReserveMsec);
   if (remaining < kMinScoreMsec ||
       request.verify_target.size() > zenz::kZenzWireMaxVerifyTargetBytes) {
@@ -6909,7 +6942,11 @@ bool Session::ValidateFocusCandidate(const std::string& baseline,
   auto& fixer = *check.verify_fixer;
   auto preferences = check.preferences;
   std::optional<engine::ConversionForCheck> converted;
+  if (fixer.SingleKanaWinner() &&
+      (!CanRerankSentence() || !check.dictionary.Current()))
+    return false;
   if (check.prepared_replay && fixer.HasReviewWinner() &&
+      check.prepared_replay->plan->single_kana == fixer.SingleKanaWinner() &&
       fixer.FocusSource() == check.prepared_replay->source &&
       !fixer.HasLinkedWinner() && !fixer.HasTwoWordWinner() &&
       baseline == check.prepared_replay->baseline &&
@@ -6935,6 +6972,7 @@ bool Session::ValidateFocusCandidate(const std::string& baseline,
               fixer.stop() == ZenzVerifyFixer::Stop::kDirectComparison});
       plan->join_last_edits = fixer.HasLinkedWinner();
       plan->replace_both = fixer.HasTwoWordWinner();
+      plan->single_kana = fixer.SingleKanaWinner();
       if (fixer.FocusSource() != 0)
         RestoreCounterBoundary(check.checked.front(), *plan);
       preferences.checked_plan = std::move(plan);

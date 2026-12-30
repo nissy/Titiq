@@ -153,6 +153,7 @@ class ZenzVerifyFixer {
     float priority = 0;
     std::string text;
     std::vector<std::pair<size_t, std::string>> changed;
+    bool single_kana = false;
   };
   void SupplyFocus(Groups groups, size_t source = 0,
                    Groups review_groups = {}) {
@@ -162,6 +163,7 @@ class ZenzVerifyFixer {
   }
   size_t VerifiedSource() const { return verified_source_; }
   size_t FocusSource() const { return focus_source_; }
+  bool SingleKanaWinner() const { return focus_winner_.single_kana; }
   const auto& FocusChanges() const { return focus_winner_.changed; }
   // Optional scoring leaves the normal answer untouched until all checks pass.
   void StartFocus(const std::string& baseline, bool retain_initial = false,

@@ -1317,6 +1317,29 @@ void ZenzVerifyFixer::StartFocus(
   if (retain_initial && !focus_inputs_.empty() && protected_.empty() &&
       kept_spellings_.empty() && sentence_ == baseline) {
     const auto& first = focus_inputs_.front();
+    // The first token has not seen the inflection. Keep the original
+    // runner-up even if verification changed katakana to hiragana.
+    if (!has_context && complete_prompts_ && stop_ == Stop::kPassed &&
+        first.source == 0 && first.review_groups.size() == 1 &&
+        first.review_groups.front().size() == 2 && fixes_ <= 1 &&
+        focus_inputs_.size() == fixes_ + 1 && first.ranges.empty() &&
+        focus_inputs_.back().ranges.empty() &&
+        focus_inputs_.back().text == baseline &&
+        Spells(focus_inputs_.back().tokens, baseline)) {
+      const auto& word = first.review_groups.front()[1];
+      const auto before = Util::Utf8ToUtf32(baseline);
+      const auto after = Util::Utf8ToUtf32(word);
+      const auto gain = TokenGain(focus_inputs_.back().tokens, baseline, word);
+      if (gain && *gain >= -std::log(3.0f) && before.size() >= 4 &&
+          before.size() == after.size() &&
+          Util::IsScriptType(baseline, Util::HIRAGANA) &&
+          NonNumericKanji(after[0]) && before.substr(1) == after.substr(1)) {
+        rerank_choices_ = {
+            {.text = baseline},
+            {.text = word, .changed = {{0, word}}, .single_kana = true}};
+        first_strict_choice_ = rerank_choices_.size();
+      }
+    }
     if (first.source == 0 && first.ranges.empty() &&
         first.review_groups.size() >= 2) {
       const auto current = std::find_if(
