@@ -675,8 +675,8 @@ class LlamaVerifier::ScopedComparison final {
 
   bool ready() const { return ready_; }
 
-  // A head-word comparison immediately follows two checks of the same
-  // reading. The sequence snapshot still contains that exact prompt.
+  // An isolated comparison can follow a check of the same reading.
+  // Require an exact match through the boundary before the first word.
   // Reuse only the prompt, never logits for the proposed words.
   bool ReusePrompt(std::string_view prompt) {
     if (!active_ || tokens_.empty()) return false;
@@ -1117,15 +1117,11 @@ PosixZenzResponse CompareSentences(const PosixZenzRequest& request,
         verifier,
         mode == 'B' || (joint && strict == 1) || policy.isolate_compound);
     if (!comparison.ready()) return result;
-    const bool shared_head = policy.isolate_compound && mode == 'C' &&
-                             !context.empty() &&
-                             Util::Utf8SubString(choices.front(), 0, 1) !=
-                                 Util::Utf8SubString(choices[best], 0, 1) &&
-                             comparison.ReusePrompt(request.prompt);
+    const bool shared_prompt = comparison.ReusePrompt(request.prompt);
 #if defined(TITIQ_VERIFY_INSTANCE)
-    if (shared_head) result.debug = "reused_prompt";
+    if (shared_prompt) result.debug = "reused_prompt";
 #endif
-    if (policy.isolate_compound && !shared_head) {
+    if (policy.isolate_compound && !shared_prompt) {
       std::string error;
       if (!comparison.PrepareMarker(request.prompt, &error)) return result;
     }
@@ -1138,8 +1134,8 @@ PosixZenzResponse CompareSentences(const PosixZenzRequest& request,
       LlamaVerifierStats stats;
       std::string error;
       std::vector<zenz::ZenzTokenInfo> tokens;
-      // An isolated comparison rebuilds the entire prompt just like
-      // initial Space. Keep ordinary threading for the shared suffix.
+      // Preserve the initial Space thread budget for compound comparisons.
+      // Subsequent choices share their prefix at the ordinary width.
       const auto check = i == 0 && policy.isolate_compound
                              ? LlamaVerifier::Check::kInitialSpace
                              : LlamaVerifier::Check::kRegular;

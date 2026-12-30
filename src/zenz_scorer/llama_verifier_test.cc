@@ -467,10 +467,38 @@ TEST(LlamaVerifyBackendTest, RerankIsolatesStrictScoresFromOrdinaryChecks) {
   request.verify = request.rerank = true;
   request.prompt = "\uEE00ハシヲワタル\uEE01";
   request.verify_target = std::string("B箸を渡る") + '\0' + "橋を渡る";
-  ASSERT_EQ(backend(request).status, zenz::kZenzWireStatusOk);
+  const auto other = backend(request);
+  ASSERT_EQ(other.status, zenz::kZenzWireStatusOk);
+#if defined(TITIQ_VERIFY_INSTANCE)
+  EXPECT_NE(other.debug, "reused_prompt");
+#endif
+  request.prompt = kPrompt;
+  request.verify_target = std::string("B肩が凝る") + '\0' + kTarget;
+  const auto same = backend(request);
+  ASSERT_EQ(same.status, zenz::kZenzWireStatusOk);
+  auto fresh = std::make_shared<LlamaVerifier>(options);
+  ASSERT_TRUE(fresh->Load(&error)) << error;
+  const auto uncached = CreateLlamaVerifyBackend(
+      fresh, std::chrono::seconds(60), [](auto, const auto&, const auto&) {
+        return std::vector<double>{-100, -1};
+      })(request);
+  ASSERT_EQ(uncached.status, zenz::kZenzWireStatusOk);
+  EXPECT_EQ(same.value, uncached.value);
+#if defined(TITIQ_VERIFY_INSTANCE)
+  EXPECT_NE(uncached.debug, "reused_prompt");
+  EXPECT_EQ(same.debug, "reused_prompt");
+#endif
   ASSERT_TRUE(verifier->Verify(kPrompt, kTarget, &after, &stats, &error));
   EXPECT_EQ(stats.reused_tokens, stats.prompt_tokens + stats.target_tokens);
   EXPECT_TRUE(SameTokens(before, after));
+  ASSERT_EQ(before.size(), after.size());
+  for (size_t i = 0; i < before.size(); ++i) {
+    ASSERT_EQ(before[i].top.size(), after[i].top.size());
+    for (size_t j = 0; j < before[i].top.size(); ++j) {
+      EXPECT_EQ(before[i].top[j].bytes, after[i].top[j].bytes);
+      EXPECT_EQ(before[i].top[j].logprob, after[i].top[j].logprob);
+    }
+  }
   ASSERT_TRUE(verifier->Verify(kPrompt, "肩がこります", &after, &stats, &error));
   EXPECT_GT(stats.reused_tokens, 0);
 
