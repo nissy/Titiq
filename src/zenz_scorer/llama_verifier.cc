@@ -327,16 +327,29 @@ bool LlamaVerifier::Extend(const std::vector<int32_t>& all, size_t first_row,
     return true;
   }
   const int32_t n = static_cast<int32_t>(all.size() - start);
-  llama_batch batch = llama_batch_init(n, 0, 1);
-  for (int32_t i = 0; i < n; ++i) {
+  // The arm64 repacked CPU kernels multiply four rows together and
+  // evaluate each leftover row separately. Only a three-row tail pays
+  // for rounding up. In this causal model a trailing EOS cannot affect
+  // earlier rows. Never shorten the real prompt to make room for it.
+  const size_t first = std::max(start, first_row);
+  const size_t count = all.size() - first;
+  int32_t padded = n;
+#if defined(__aarch64__)
+  if (!on_gpu_ && n % 4 == 3 &&
+      all.size() < static_cast<size_t>(options_.context_size)) {
+    ++padded;
+  }
+#endif
+  llama_batch batch = llama_batch_init(padded, 0, 1);
+  for (int32_t i = 0; i < padded; ++i) {
     const size_t pos = start + i;
-    batch.token[i] = all[pos];
+    batch.token[i] = i < n ? all[pos] : end_tokens_.front();
     batch.pos[i] = static_cast<llama_pos>(pos);
     batch.n_seq_id[i] = 1;
     batch.seq_id[i][0] = 0;
-    batch.logits[i] = pos >= first_row ? 1 : 0;
+    batch.logits[i] = pos >= first_row && (i < n || count % 4 == 3);
   }
-  batch.n_tokens = n;
+  batch.n_tokens = padded;
   const int32_t status = on_gpu_ && options_.fail_gpu_decode_for_test
                              ? -3
                              : llama_decode(context_, batch);
@@ -372,9 +385,19 @@ bool LlamaVerifier::Extend(const std::vector<int32_t>& all, size_t first_row,
     }
     return false;
   }
+  // Remove the extra position before a comparison can save the KV state.
+  if (padded != n && (!llama_memory_seq_rm(
+                          memory, 0, static_cast<llama_pos>(all.size()), -1) ||
+                      llama_memory_seq_pos_max(memory, 0) !=
+                          static_cast<llama_pos>(all.size() - 1))) {
+    llama_batch_free(batch);
+    llama_memory_clear(memory, true);
+    evaluated_.clear();
+    rows_.clear();
+    *error = "verifier_trim_failed";
+    return false;
+  }
   rows_.resize(all.size());
-  const size_t first = std::max(start, first_row);
-  const size_t count = all.size() - first;
   // Use at least four new rows per worker. Short suffixes stay serial.
   const size_t parts =
       std::min<size_t>(std::clamp(Settings().scoring, 1, 4), count / 4);

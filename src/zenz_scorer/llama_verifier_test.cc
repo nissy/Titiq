@@ -320,6 +320,72 @@ TEST(LlamaVerifyBackendTest, RerankIsolatesTheFirstCheckFromOtherInputs) {
   EXPECT_EQ(stats.reused_tokens, stats.prompt_tokens + stats.target_tokens);
 }
 
+TEST(LlamaVerifyBackendTest, CpuTailMatchesFullWindowAndReusesOnlyRealTokens) {
+  if (ModelPath().empty()) GTEST_SKIP();
+  LlamaVerifierOptions options;
+  options.model_path = ModelPath();
+  options.use_gpu = false;
+  options.initial_batch_threads = 8;
+  using Check = LlamaVerifier::Check;
+  std::string error;
+  LlamaVerifierStats stats;
+  std::vector<zenz::ZenzTokenInfo> got, expected;
+  const auto compare = [&] {
+    ASSERT_TRUE(SameTokens(got, expected));
+    for (size_t i = 0; i < got.size(); ++i) {
+      EXPECT_TRUE(std::isfinite(got[i].logprob));
+      ASSERT_EQ(got[i].top.size(), expected[i].top.size());
+      for (size_t j = 0; j < got[i].top.size(); ++j) {
+        EXPECT_EQ(got[i].top[j].bytes, expected[i].top[j].bytes);
+        EXPECT_NEAR(got[i].top[j].logprob, expected[i].top[j].logprob, 1e-3);
+      }
+    }
+  };
+  // Compare a full window (no room to round up) with the same request
+  // in the default window. Vary how many rows need output projections.
+  constexpr int n = 31;
+  auto full = options;
+  full.reuse_prefix = false;
+  full.context_size = n;
+  LlamaVerifier exact(full);
+  ASSERT_TRUE(exact.Load(&error)) << error;
+  bool rounded_output = false, ordinary_output = false;
+  std::string prompt = kPrompt;
+  for (int i = 0; i < 4; ++i) {
+    LlamaVerifier verifier(options);
+    ASSERT_TRUE(verifier.Load(&error)) << error;
+    std::string target = kTarget;
+    ASSERT_TRUE(exact.Verify(prompt, target, &expected, &stats, &error));
+    for (int length = stats.prompt_tokens + stats.target_tokens; length < n;
+         ++length)
+      target += "あ";
+    ASSERT_TRUE(exact.Verify(prompt, target, &expected, &stats, &error,
+                             Check::kInitialSpace))
+        << error;
+    ASSERT_EQ(stats.prompt_tokens + stats.target_tokens, n);
+    rounded_output |= stats.scoring_rows % 4 == 3;
+    ordinary_output |= stats.scoring_rows % 4 != 3;
+    int asked = 0;
+    verifier.SetStop([&] { return ++asked >= 2; });
+    EXPECT_FALSE(verifier.Verify(prompt, target, &got, &stats, &error,
+                                 Check::kInitialSpace));
+    EXPECT_EQ(error, "verifier_stopped");
+    verifier.SetStop({});
+    ASSERT_TRUE(verifier.Verify(prompt, target, &got, &stats, &error,
+                                Check::kInitialSpace))
+        << error;
+    EXPECT_EQ(stats.reused_tokens, 0);
+    EXPECT_EQ(stats.scoring_rows, stats.target_tokens + 1);
+    compare();
+    ASSERT_TRUE(verifier.Verify(prompt, target, &got, &stats, &error));
+    EXPECT_EQ(stats.reused_tokens, n);
+    compare();
+    prompt.insert(3, "ア");
+  }
+  EXPECT_TRUE(rounded_output);
+  EXPECT_TRUE(ordinary_output);
+}
+
 TEST(LlamaVerifyBackendTest, RerankWidensOnlyInitialSpaceAndRestoresOnStop) {
   if (ModelPath().empty()) GTEST_SKIP();
   LlamaVerifierOptions options;
