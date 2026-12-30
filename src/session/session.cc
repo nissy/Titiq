@@ -1583,7 +1583,8 @@ struct Session::InputPersistenceScope {
   InputPersistenceScope(Session& session, commands::Command* command)
       : session(session),
         command(command),
-        previous(session.input_blocks_persistence_) {
+        previous(session.input_blocks_persistence_),
+        previous_field(session.input_protects_field_) {
     session.BeginInput(command);
   }
   ~InputPersistenceScope() {
@@ -1593,10 +1594,12 @@ struct Session::InputPersistenceScope {
       command->mutable_output()->set_private_input(true);
     }
     session.input_blocks_persistence_ = previous;
+    session.input_protects_field_ = previous_field;
   }
   Session& session;
   commands::Command* command;
   const bool previous;
+  const bool previous_field;
 };
 
 void Session::BeginInput(commands::Command* command) {
@@ -1656,13 +1659,23 @@ void Session::BeginInput(commands::Command* command) {
     command->mutable_input()->mutable_context()->set_input_field_type(
         commands::Context::PASSWORD);
   }
-  input_blocks_persistence_ = private_input_field_ || external_private ||
-                              protected_edit || !IsZenzAllowedForInput();
+  // Explicit pinning is governed by the current field and privacy mode.
+  // Leaving incognito cannot authorize automatic learning of the old edit.
+  const bool explicit_pin =
+      !input.has_key() && input.has_command() &&
+      (input.command().type() == commands::SessionCommand::PIN_CANDIDATE ||
+       input.command().type() == commands::SessionCommand::UNPIN_CANDIDATE);
+  const bool earlier_incognito = editing && context_->edited_incognito() &&
+                                 !IsIncognito(*context_) && !explicit_pin;
+  input_protects_field_ = private_input_field_ || external_private ||
+                          protected_edit || !IsZenzAllowedForInput();
+  input_blocks_persistence_ = input_protects_field_ || earlier_incognito;
   if (input_blocks_persistence_) {
     // A password field is seen when the command is sent, also for a callback:
     // unlike a declaration, it cannot be an old copy.
-    if (editing && (declaration || private_input_field_ || protected_edit ||
-                    !IsZenzAllowedForInput())) {
+    if (editing && input_protects_field_ &&
+        (declaration || private_input_field_ || protected_edit ||
+         !IsZenzAllowedForInput())) {
       context_->mutable_client_context()->set_is_private_input(true);
     }
     // The converter consumes the current request at commit, not the frozen
@@ -1760,7 +1773,11 @@ void Session::FinishInput(commands::Command* command, InputHandling handling) {
   if (handling != InputHandling::kSwitchMode) {
     UpdateLiveTextAfterOutput(command->output());
   }
-  if (input_blocks_persistence_ &&
+  if (handling != InputHandling::kQueryOrCallback && IsIncognito(*context_) &&
+      (context_->state() & (ImeContext::COMPOSITION | ImeContext::CONVERSION))) {
+    context_->MarkEditedIncognito();
+  }
+  if (input_protects_field_ &&
       handling != InputHandling::kQueryOrCallback &&
       !command->output().replay_key_after_commit() &&
       (context_->state() &
@@ -3707,7 +3724,6 @@ void Session::SetConfig(std::shared_ptr<const config::Config> config) {
   if (history_changed &&
       (context_->state() & (ImeContext::COMPOSITION | ImeContext::CONVERSION)) &&
       ((!old.use_history_suggest() && config->use_history_suggest()) ||
-       (old.incognito_mode() && !config->incognito_mode()) ||
        (old.history_learning_level() != config::Config::DEFAULT_HISTORY &&
         config->history_learning_level() == config::Config::DEFAULT_HISTORY))) {
     context_->mutable_client_context()->set_is_private_input(true);
@@ -3755,10 +3771,6 @@ void Session::SetRequest(std::shared_ptr<const commands::Request> request) {
   DiscardRetry();
   if (context_->GetRequest().is_incognito_mode() != request->is_incognito_mode()) {
     InvalidatePredictions();
-    if (!request->is_incognito_mode() &&
-        (context_->state() & (ImeContext::COMPOSITION | ImeContext::CONVERSION))) {
-      context_->mutable_client_context()->set_is_private_input(true);
-    }
   }
   context_->SetRequest(std::move(request));
 }

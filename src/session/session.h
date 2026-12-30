@@ -540,6 +540,9 @@ class Session {
   // Set only for the current key/command, before SUBMIT suppresses
   // prediction history. A commit can finish or replace its ImeContext.
   bool input_blocks_persistence_ = false;
+  // Only field protection transfers to the client snapshot. The origin of
+  // incognito text stays on the edit, independent of explicit pin actions.
+  bool input_protects_field_ = false;
   // The privacy mode under which the previous input's results were made.
   bool last_input_incognito_ = false;
   struct LiveText {
@@ -1284,6 +1287,7 @@ class Session {
       &Session::zenz_password_input_,
       &Session::private_input_field_,
       &Session::input_blocks_persistence_,
+      &Session::input_protects_field_,
       &Session::last_input_incognito_,
       &Session::client_revision_,
       &Session::delegated_backspace_revision_,
