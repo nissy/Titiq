@@ -415,6 +415,41 @@ TEST(LlamaVerifyBackendTest, RerankIsolatesStrictScoresFromOrdinaryChecks) {
   EXPECT_TRUE(SameTokens(before, after));
 }
 
+TEST(LlamaVerifyBackendTest, HeadReviewRestoresPreviousReadingAndWords) {
+  if (ModelPath().empty()) GTEST_SKIP();
+  LlamaVerifierOptions options;
+  options.model_path = ModelPath();
+  options.use_gpu = false;
+  auto verifier = std::make_shared<LlamaVerifier>(options);
+  std::string error;
+  ASSERT_TRUE(verifier->Load(&error)) << error;
+  auto backend = CreateLlamaVerifyBackend(
+      verifier, std::chrono::seconds(60), [](auto, const auto&, const auto&) {
+        return std::vector<double>{0, 8, -1};
+      });
+  const std::string prompt = "\uEE02講堂で\uEE00コウエンヲキク\uEE01";
+  LlamaVerifierStats stats;
+  std::vector<zenz::ZenzTokenInfo> before, after;
+  ASSERT_TRUE(verifier->Verify(prompt, "公園を聞く", &before, &stats, &error));
+  PosixZenzRequest request;
+  request.verify = request.rerank = true;
+  request.verify_target =
+      std::string("C公園をきく") + '\0' + "講演をきく" + '\0' + "後援をきく";
+  for (const auto& context :
+       {prompt, std::string("\uEE02外で\uEE00コウエンヲキク\uEE01")}) {
+    request.prompt = context;
+    const auto response = backend(request);
+    EXPECT_EQ(response.status, zenz::kZenzWireStatusOk);
+#if defined(TITIQ_VERIFY_INSTANCE)
+    EXPECT_EQ(response.debug == "reused_prompt", context == prompt);
+#endif
+    if (context == prompt) EXPECT_EQ(response.value, std::string(1, 1));
+    ASSERT_TRUE(verifier->Verify(prompt, "公園を聞く", &after, &stats, &error));
+    EXPECT_EQ(stats.reused_tokens, stats.prompt_tokens + stats.target_tokens);
+    EXPECT_TRUE(SameTokens(before, after));
+  }
+}
+
 TEST(LlamaVerifyBackendTest, RerankRequiresEvidenceForCompoundSpellings) {
   using internal::RequiredLead;
   EXPECT_DOUBLE_EQ(RequiredLead("ハッカクを", "八角を", false, 6), 0);

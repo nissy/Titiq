@@ -652,8 +652,25 @@ class LlamaVerifier::ScopedComparison final {
 
   bool ready() const { return ready_; }
 
-  // A marker decoded together with an arbitrary first sentence can
-  // retain that batch's rounding. Extend rechecks the actual token prefix.
+  // A head-word comparison immediately follows two checks of the same
+  // reading. The sequence snapshot still contains that exact prompt.
+  // Reuse only the prompt, never logits for the proposed words.
+  bool ReusePrompt(std::string_view prompt) {
+    if (!active_ || tokens_.empty()) return false;
+    std::vector<int32_t> ids;
+    if (!v_.Tokenize(prompt, true, &ids) || ids.size() < 2 ||
+        ids.size() >= tokens_.size() ||
+        !std::equal(ids.begin(), ids.end(), tokens_.begin()) ||
+        !rows_[ids.size() - 2].logprobs.empty() ||
+        rows_[ids.size() - 1].logprobs.empty())
+      return false;
+    ids.pop_back();
+    v_.evaluated_ = std::move(ids);
+    v_.rows_.resize(v_.evaluated_.size());
+    return true;
+  }
+
+  // Decode a fresh marker when an exact prompt is unavailable.
   bool PrepareMarker(std::string_view prompt, std::string* error) {
     constexpr std::string_view marker = "\xEE\xB8\x82";
     if (!active_ || !prompt.starts_with(marker)) return true;
@@ -1063,7 +1080,15 @@ PosixZenzResponse CompareSentences(const PosixZenzRequest& request,
         verifier,
         mode == 'B' || (joint && strict == 1) || policy.isolate_compound);
     if (!comparison.ready()) return result;
-    if (policy.isolate_compound) {
+    const bool shared_head = policy.isolate_compound && mode == 'C' &&
+                             !context.empty() &&
+                             Util::Utf8SubString(choices.front(), 0, 1) !=
+                                 Util::Utf8SubString(choices[best], 0, 1) &&
+                             comparison.ReusePrompt(request.prompt);
+#if defined(TITIQ_VERIFY_INSTANCE)
+    if (shared_head) result.debug = "reused_prompt";
+#endif
+    if (policy.isolate_compound && !shared_head) {
       std::string error;
       if (!comparison.PrepareMarker(request.prompt, &error)) return result;
     }
