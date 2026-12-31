@@ -177,6 +177,7 @@ class SessionTestPeer : testing::TestPeer<Session> {
     return value_.live_suggestion_.context;
   }
   PEER_VARIABLE(zenz_live_);
+  PEER_VARIABLE(zenz_live_generation_);
   bool zenz_checking() {
     return std::holds_alternative<Session::PendingZenzLiveCorrection>(
         value_.zenz_live_);
@@ -21877,14 +21878,24 @@ TEST_F(SessionTest, TakingALiveFixDropsItsCheck) {
       << GetComposition(command);
 }
 
-TEST_F(SessionTest, ProtectedFocusReservesOneLookupOnlyForTheFinalComparison) {
-  enum Mode { kEligible, kLate, kNoProtection, kPlan, kWriting, kFollowUp };
-  for (const auto mode :
-       {kEligible, kLate, kNoProtection, kPlan, kWriting, kFollowUp}) {
+TEST_F(SessionTest, ProtectedFocusOverlapsOnlyTheFinalComparison) {
+  enum Mode {
+    kEligible,
+    kHistory,
+    kLostWord,
+    kWrongBaseline,
+    kLate,
+    kNoProtection,
+    kPlan,
+    kWriting,
+    kFollowUp
+  };
+  for (const auto mode : {kEligible, kHistory, kLostWord, kWrongBaseline, kLate,
+                          kNoProtection, kPlan, kWriting, kFollowUp}) {
     SCOPED_TRACE(mode);
     ScopedClockMock clock(absl::UnixEpoch());
     MockEngine engine;
-    CreateEngineConverterMock(&engine);
+    auto converter = CreateEngineConverterMock(&engine);
     Session session(engine);
     SessionTestPeer peer(session);
     InitSessionToPrecomposition(&session);
@@ -21901,6 +21912,7 @@ TEST_F(SessionTest, ProtectedFocusReservesOneLookupOnlyForTheFinalComparison) {
     check.key = "あいうえお";
     check.mozc_value = mode == kFollowUp ? "あいうえお" : "愛うえお";
     check.space = true;
+    check.generation = peer.zenz_live_generation_();
     check.rerank = decltype(check.rerank)::kReady;
     check.issued_at = check.scheduled_at = absl::UnixEpoch();
     if (mode != kNoProtection) check.user_word_places.emplace_back(0, "愛");
@@ -21916,9 +21928,49 @@ TEST_F(SessionTest, ProtectedFocusReservesOneLookupOnlyForTheFinalComparison) {
     ASSERT_TRUE(fixer.done());
     std::optional<ConversionRevision::Change> writing;
     if (mode == kWriting) writing.emplace();
-    clock->Advance(absl::Milliseconds(mode == kLate ? 61 : 60));
-    EXPECT_EQ(peer.SubmitFocusCandidate(fixer.sentence()), mode == kEligible);
+    int calls = 0;
+    EXPECT_CALL(*converter, StartConversionWithSurfacePrefix(_, _, _, _))
+        .WillRepeatedly([&](const ConversionRequest&,
+                            const SurfacePrefixConstraint& constraint,
+                            Segments* out, SurfacePrefixOutcome* outcome) {
+          ++calls;
+          EXPECT_EQ(constraint.prefix, "愛宇えお");
+          EXPECT_EQ(constraint.reviewed_value, "愛うえお");
+          EXPECT_EQ(constraint.purpose,
+                    SurfacePrefixConstraint::Purpose::kCheckSuggestion);
+          const auto add = [&](const char* key, const char* word) {
+            auto* segment = out->add_segment();
+            segment->set_key(key);
+            auto* top = segment->add_candidate();
+            top->key = top->content_key = key;
+            top->value = top->content_value = word;
+            return top;
+          };
+          auto* first = add("あい", "愛");
+          if (mode != kLostWord && calls == 1)
+            first->attributes |= converter::Attribute::USER_DICTIONARY;
+          add("う", "宇");
+          add("えお", "えお");
+          *outcome = SurfacePrefixOutcome::kApplied;
+          return true;
+        });
+    clock->Advance(absl::Milliseconds(mode == kLate ? 69 : 68));
+    const bool overlap = mode == kEligible || mode == kHistory ||
+                         mode == kLostWord || mode == kWrongBaseline;
+    ASSERT_EQ(peer.SubmitFocusCandidate(fixer.sentence()), overlap);
     EXPECT_EQ(check.Deadline(), absl::UnixEpoch() + absl::Milliseconds(80));
+    EXPECT_EQ(calls, overlap ? 1 : 0);
+    if (!overlap) continue;
+    ASSERT_TRUE(check.prepared_lookup);
+    if (mode == kHistory) ConversionRevision::Invalidate();
+    if (mode == kWrongBaseline) check.prepared_lookup->baseline = "あいうえお";
+    fixer.ScoreFocus({VerifyToken("愛宇えお", -1, {}), VerifyToken("", 0, {})});
+    ASSERT_EQ(fixer.FocusWinner(), "愛宇えお");
+    std::vector<size_t> offsets;
+    EXPECT_EQ(peer.ValidateFocusCandidate(check.mozc_value, &offsets),
+              mode == kEligible);
+    EXPECT_EQ(calls, mode == kHistory || mode == kWrongBaseline ? 2 : 1);
+    EXPECT_FALSE(check.prepared_lookup);
   }
 }
 

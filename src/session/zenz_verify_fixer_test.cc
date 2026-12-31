@@ -114,6 +114,71 @@ TEST(ZenzVerifyFixerTest, VerifyAlternativeRequiresAnExactPreviousSibling) {
   }
 }
 
+TEST(ZenzVerifyFixerTest, NextWordLookupRequiresTwoMatchingDictionaryPaths) {
+  enum Case {
+    kValid,
+    kWeak,
+    kChangedReading,
+    kDifferentRank,
+    kOtherChange,
+    kProtectedBefore,
+    kProtectedAfter,
+    kProtectedFirst,
+    kSplit,
+    kInside
+  };
+  for (const auto mode :
+       {kValid, kWeak, kChangedReading, kDifferentRank, kOtherChange,
+        kProtectedBefore, kProtectedAfter, kProtectedFirst, kSplit, kInside}) {
+    SCOPED_TRACE(mode);
+    ZenzProtectedRanges before{{0, 1}}, after{{0, 1}};
+    if (mode == kProtectedBefore) before.emplace_back(6, 7);
+    if (mode == kProtectedAfter) after.emplace_back(6, 7);
+    if (mode == kProtectedFirst) after.emplace_back(2, 3);
+    ZenzVerifyFixer fixer("Ａ市場の新校を", 1, before);
+    ZenzVerifyFixer::Groups groups{{"Ａ"}, {"市場の"}, {"新校を", "振興を"}};
+    fixer.SupplyFocus({}, 0, groups);
+    auto tokens = Agreeing("A市場の新校を");
+    tokens[1] = Token("市", -6, {{"史", 0}, {"市", -6}});
+    const float cost = mode == kWeak ? -2 : -6;
+    tokens[4] = Token("新", cost, {{"振", 0}, {"新", cost}});
+    if (mode == kSplit) {
+      const std::string word = "新";
+      tokens[4].bytes = word.substr(0, 1);
+      tokens[5].bytes = word.substr(1) + "校";
+    }
+    if (mode == kInside) {
+      tokens[4] = Token("新", 0, {});
+      tokens[5] = Token("校", -6, {{"興", 0}, {"校", -6}});
+    }
+    fixer.OnVerified(tokens);
+    ASSERT_EQ(fixer.NextStep().text, "Ａ史");
+    const std::string revised =
+        mode == kOtherChange ? "Ａ史上の新興を" : "Ａ史上の新校を";
+    fixer.OnConverted(
+        {.value = revised, .applied = true, .protected_ranges = after});
+    groups[1][0] = "史上の";
+    if (mode == kOtherChange) groups[2][0] = "新興を";
+    if (mode == kDifferentRank) groups[2][1] = "進行を";
+    fixer.SupplyFocus({}, 1, groups);
+    ASSERT_EQ(fixer.NextStep().kind, Kind::kVerify);
+    const auto lookup = fixer.NextWordLookup(mode != kChangedReading);
+    ASSERT_EQ(lookup.has_value(), mode == kValid);
+    if (lookup) {
+      EXPECT_EQ(lookup->prefix, "Ａ史上の振");
+      EXPECT_EQ(lookup->value, "Ａ史上の振興を");
+    }
+    EXPECT_TRUE(fixer.VerifyAlternative(true).empty());
+    const std::string target =
+        mode == kOtherChange ? "A史上の新興を" : "A史上の新校を";
+    EXPECT_EQ(fixer.NextStep().text, target);
+    // A hypothetical follow-up cannot override an agreeing new check.
+    fixer.OnVerified(Agreeing(target));
+    EXPECT_EQ(fixer.sentence(), revised);
+    EXPECT_FALSE(fixer.NextWordLookup(true));
+  }
+}
+
 TEST(ZenzVerifyFixerTest, FocusDistantPairNeedsBothEditsAndFullLead) {
   for (int mode = 0; mode < 8; ++mode) {
     ZenzProtectedRanges ranges;
@@ -389,6 +454,7 @@ TEST(ZenzVerifyFixerTest, ScoreFallbackKeepsSpellingOutOfFocus) {
   fixer.StartFocus(fixer.sentence());
   EXPECT_EQ(fixer.FocusSource(), 4);
   EXPECT_EQ(fixer.FocusTarget(), "方の雨");
+  EXPECT_TRUE(fixer.FocusTargetUnfolded());
   fixer.ScoreFocus(Agreeing("方の雨"));
   EXPECT_FALSE(fixer.focusing());
   ASSERT_EQ(fixer.FocusChanges().size(), 1);

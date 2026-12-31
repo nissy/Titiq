@@ -118,6 +118,12 @@ class ZenzVerifyFixer {
   // Optional second score for the same prompt. This never consumes a step
   // or changes which sentence must be converted and verified next.
   std::string VerifyAlternative(bool same_readings) const;
+  // A local dictionary hint only. It must never be sent for scoring.
+  struct WordLookup {
+    std::string prefix;
+    std::string value;
+  };
+  std::optional<WordLookup> NextWordLookup(bool same_readings) const;
   struct FocusSentence;
   bool PreferCheckedAlternative();
   bool PreferDistantPair();
@@ -271,6 +277,10 @@ class ZenzVerifyFixer {
   ReviewPrune ReviewPruneReason() const { return review_prune_; }
   bool HasReviewWinner() const { return review_winner_; }
   std::string FocusTarget() const;
+  bool FocusTargetUnfolded() const {
+    return focus_index_ < focus_queue_.size() &&
+           focus_queue_[focus_index_].text == FocusTarget();
+  }
   void ScoreFocus(const std::vector<zenz::ZenzTokenInfo>& tokens);
   void AbortFocus();
   const std::string& FocusWinner() const { return focus_winner_.text; }
@@ -294,6 +304,7 @@ class ZenzVerifyFixer {
   enum class Phase { kVerifySentence, kReadDigits, kConvert, kDone };
 
   void TryNextChoice();
+  bool CanAnticipateEdit() const;
   void FindNextEdit();
   void Finish(Stop stop);
 

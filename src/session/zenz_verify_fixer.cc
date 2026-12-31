@@ -875,16 +875,97 @@ std::optional<size_t> WordStartingAt(const ZenzVerifyFixer::Groups& groups,
   return sentence.empty() ? word : std::nullopt;
 }
 
+// A whole kanji at a token boundary, with an unambiguous first choice.
+bool PredictsCharacter(const Tokens& tokens, size_t offset,
+                       absl::string_view next) {
+  for (const auto& token : tokens) {
+    if (!offset)
+      return !token.top.empty() && token.top.front().bytes == next &&
+             token.bytes == FirstChar(token.bytes) &&
+             Util::GetFirstScriptType(token.bytes) == Util::KANJI;
+    if (token.bytes.size() > offset) return false;
+    offset -= token.bytes.size();
+  }
+  return false;
+}
+
 }  // namespace
 
-std::string ZenzVerifyFixer::VerifyAlternative(bool same_readings) const {
+bool ZenzVerifyFixer::CanAnticipateEdit() const {
   if (phase_ != Phase::kVerifySentence || !fixes_ || fixes_ >= kMaxFixes ||
       has_kept_spelling() || focus_inputs_.empty() || choice_ ||
       choices_.empty() || choices_[0].second < kStrongPreference ||
       prefix_ != head_ + choices_[0].first || !sentence_.starts_with(prefix_))
-    return {};
+    return false;
   const auto& last = focus_inputs_.back();
-  if (!Spells(last.tokens, Fold(last.text))) return {};
+  return Spells(last.tokens, Fold(last.text)) &&
+         PredictsCharacter(last.tokens, Fold(head_).size(), choices_[0].first);
+}
+
+std::optional<ZenzVerifyFixer::WordLookup> ZenzVerifyFixer::NextWordLookup(
+    bool same_readings) const {
+  if (!same_readings || fixes_ != 1 || !CanAnticipateEdit())
+    return std::nullopt;
+  const auto& last = focus_inputs_.back();
+  const auto& old = last.review_groups;
+  const auto& now = review_groups_;
+  const auto changed = WordStartingAt(old, last.text, head_.size());
+  if (!changed || old.size() != now.size() ||
+      WordStartingAt(now, sentence_, head_.size()) != changed)
+    return std::nullopt;
+  // Previous token positions are usable only if a single word changed,
+  // preserving every character boundary and the entire remaining path.
+  for (size_t i = 0; i < old.size(); ++i) {
+    if (i == *changed ? !ReplacesKanji(old[i][0], now[i][0])
+                      : old[i][0] != now[i][0])
+      return std::nullopt;
+  }
+  const auto protected_word = [&](size_t begin, size_t end) {
+    const auto overlaps = [&](const auto& range) {
+      return range.first < end && range.second > begin;
+    };
+    return absl::c_any_of(last.ranges, overlaps) ||
+           absl::c_any_of(protected_, overlaps);
+  };
+  const size_t start = Util::CharsLen(head_);
+  const size_t end = start + Util::CharsLen(old[*changed][0]);
+  if (protected_word(start, end)) return std::nullopt;
+  const auto found =
+      FindZenzVerifyDisagreement(last.tokens, Fold(last.text), threshold_,
+                                 {{0, end}}, initial_collocations_);
+  if (!found || found->choices.empty() || found->margin < kStrongPreference)
+    return std::nullopt;
+  const auto& next = found->choices.front().first;
+  if (!PredictsCharacter(last.tokens, found->offset, next)) return std::nullopt;
+
+  // Predict just the first later disagreement, using the same visible
+  // dictionary runner-up on both paths. The real lookup must confirm it.
+  size_t offset = end;
+  size_t folded = Fold(head_ + old[*changed][0]).size();
+  size_t pos = head_.size() + now[*changed][0].size();
+  for (size_t i = *changed + 1; i < now.size(); ++i) {
+    const auto& word = now[i][0];
+    if (folded == found->offset) {
+      if (old[i].size() < 2 || now[i].size() < 2 || old[i][1] != now[i][1] ||
+          !now[i][1].starts_with(next) || !ReplacesKanji(word, now[i][1]) ||
+          protected_word(offset, offset + Util::CharsLen(word)) ||
+          ProtectedReviewEdit(old, i, now[i][1]) ||
+          ProtectedReviewEdit(now, i, now[i][1]))
+        return std::nullopt;
+      return WordLookup{
+          sentence_.substr(0, pos) + next,
+          std::string(sentence_).replace(pos, word.size(), now[i][1])};
+    }
+    folded += Fold(word).size();
+    pos += word.size();
+    offset += Util::CharsLen(word);
+  }
+  return std::nullopt;
+}
+
+std::string ZenzVerifyFixer::VerifyAlternative(bool same_readings) const {
+  if (!CanAnticipateEdit()) return {};
+  const auto& last = focus_inputs_.back();
   const size_t start = Util::CharsLen(head_);
   const auto overlaps = [start](const auto& range) {
     return range.first < start + 2 && range.second > start;
@@ -892,22 +973,7 @@ std::string ZenzVerifyFixer::VerifyAlternative(bool same_readings) const {
   if (absl::c_any_of(last.ranges, overlaps) ||
       absl::c_any_of(protected_, overlaps))
     return {};
-
-  // Require a complete, unambiguous first character at a token boundary.
-  size_t offset = Fold(head_).size();
   const auto& next = choices_[0].first;
-  for (const auto& token : last.tokens) {
-    if (!offset) {
-      if (token.top.empty() || token.top.front().bytes != next ||
-          token.bytes != FirstChar(token.bytes) ||
-          Util::GetFirstScriptType(token.bytes) != Util::KANJI)
-        return {};
-      break;
-    }
-    if (token.bytes.size() > offset) return {};
-    offset -= token.bytes.size();
-  }
-
   // The corrected character either split off as kana or began another
   // spelling of the same word. Never reach into an unrelated next word.
   const bool split = Util::GetFirstScriptType(next) == Util::HIRAGANA;

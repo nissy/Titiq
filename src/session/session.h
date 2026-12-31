@@ -453,6 +453,12 @@ class Session {
     // Empty for the initial live callback, otherwise the applied suggestion.
     std::string prefix = {};
   };
+  enum class LookupPurpose { kSuggestion, kFocus };
+  struct PreparedLookup {
+    LookupPurpose purpose;
+    std::string baseline;
+    CapturedConversion path;
+  };
   struct PendingZenzLiveCorrection {
     // The initial callback consumes the shown conversion. Later, only the
     // protected-word check may reuse a suggestion from this same request.
@@ -460,7 +466,7 @@ class Session {
     std::optional<CapturedConversion> captured;
     // Only the next proposal in this verification may use this lookup.
     // Never replace the captured path of the sentence still being scored.
-    std::optional<CapturedConversion> prepared_suggestion;
+    std::optional<PreparedLookup> prepared_lookup;
     // Covers all scoring rounds, including a change of focus source.
     DictionarySnapshot dictionary;
     ZenzBranch branch;
@@ -1086,8 +1092,12 @@ class Session {
   bool FinishZenzVerifyOnSpace(mozc::commands::Command* command,
                                std::string prefix,
                                absl::string_view reason);
-  void PrepareZenzSuggestion(PendingZenzLiveCorrection& check,
-                             absl::string_view alternative);
+  void PrepareZenzLookup(PendingZenzLiveCorrection& check,
+                         LookupPurpose purpose, const std::string& baseline,
+                         std::string prefix, const std::string& expected);
+  std::optional<engine::ConversionForCheck> TakeZenzLookup(
+      PendingZenzLiveCorrection& check, LookupPurpose purpose,
+      const std::string& baseline, const std::string& prefix);
   void CheckZenzSuggestion(PendingZenzLiveCorrection& check);
   bool NeedsFocusPlan() const;
   std::optional<uint64_t> CaptureFocusRevision() const;
