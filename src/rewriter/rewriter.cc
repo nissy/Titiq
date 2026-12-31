@@ -30,6 +30,7 @@
 #include "rewriter/rewriter.h"
 
 #include <memory>
+#include <utility>
 
 #include "absl/flags/flag.h"
 #include "base/container/tuple.h"
@@ -166,6 +167,11 @@ Rewriter::Rewriter(const engine::Modules& modules) {
   if (absl::GetFlag(FLAGS_use_history_rewriter)) {
     AddRewriter(
         std::make_unique<UserSegmentHistoryRewriter>(pos_matcher, pos_group));
+  }
+
+  if (auto triples = ThreeSegmentRewriter::Create(
+          pos_matcher, data_manager.GetCollocationData()[1])) {
+    AddRewriter(std::move(triples));
   }
 
   AddRewriter(std::make_unique<VariantsRewriter>(pos_matcher));

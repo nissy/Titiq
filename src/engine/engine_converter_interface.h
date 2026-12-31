@@ -106,17 +106,12 @@ struct CheckedSegmentPlan {
   // Ordinary focus may discard a temporary name on a different spelling.
   // Require an exact replay of the selected non-name and its typed reading.
   bool restore_focus_source = false;
-  // Only the last two of three dictionary edits may share one segment.
+  SegmentReplay replay = SegmentReplay::kStandard;
   // Index refers to the constrained replay, not the original conversion.
-  bool join_last_edits = false;
-  // Both original words must be reproduced with their typed readings.
-  bool replace_both = false;
-  // Replace one kana spelling from the original dictionary path only.
-  bool single_kana = false;
   bool MatchesJoinedPath(size_t index, absl::string_view key,
                          absl::string_view value) const {
-    if (!join_last_edits || !require_exact_replay || restore_focus_source ||
-        changed.size() != 3 || original.size() < 4 ||
+    if (replay != SegmentReplay::kJoinLastEdits || !require_exact_replay ||
+        restore_focus_source || changed.size() != 3 || original.size() < 4 ||
         index >= original.size() - 1 || key.empty() || value.empty())
       return false;
     for (const auto& [i, word] : changed) {

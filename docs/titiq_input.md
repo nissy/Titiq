@@ -1283,6 +1283,18 @@ Start in [session.cc](../src/session/session.cc).
   without preceding text, `keep_kanji_words` makes `ImmutableConverter`
   refuse a path that puts kana inside a word of two or more kanji on Mozc's
   own best path (a number with its counter is not such a word). Changing `CheckZenzFix` alone does not change this.
+- **Standalone predicates.** On the first automatic check of a short
+  reading, require explicit empty values for both the general and scorer
+  preceding text. Clearing private history leaves only the general field
+  present. When both are explicitly empty, keep a dictionary predicate
+  such as 夜が明ける if forcing a katakana prefix splits it into
+  a general noun and a differently spelled predicate of the same inflection
+  at a higher total path cost. The checked text must match the original
+  path, with no competing kanji spelling for the same predicate. Only
+  unchanged kana function words may follow. This does not apply to manual
+  choices, replays, corrected readings, protected words, omitted context
+  or a fallback to an empty commit history. See
+  `zenz_keep_conjugated_live` and `zenz_keep_conjugated_space`.
 - **Typing.** `InsertCharacter` gives `TryCandidateShortcut` the first
   chance to use a number in a conversion list. `CanContinueConversion`
   decides whether to resume the choice. Shifted letters can start a new

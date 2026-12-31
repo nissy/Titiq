@@ -130,6 +130,9 @@ class MockDataAndImmutableConverter {
   const dictionary::PosMatcher& GetPosMatcher() const {
     return modules_->GetPosMatcher();
   }
+  int Transition(uint16_t rid, uint16_t lid) const {
+    return modules_->GetConnector().GetTransitionCost(rid, lid);
+  }
   ImmutableConverterTestPeer GetConverterTestPeer() {
     return ImmutableConverterTestPeer(*immutable_converter_);
   }
@@ -1062,6 +1065,91 @@ TEST(ImmutableConverterTest, OnlySkipsAnUnambiguousKanaRespelling) {
       Outcome::kKeepSpelling);
   EXPECT_EQ(check("うたっ", "歌っ", "謳っ", Purpose::kCheckSuggestion),
             Outcome::kApplied);
+}
+
+TEST(ImmutableConverterTest, KeepsConjugatedWordAgainstCostlierKatakanaSplit) {
+  MockDataAndImmutableConverter fixture;
+  const auto& pos = fixture.GetPosMatcher();
+  const auto verb = pos.GetContentWordWithConjugationId();
+  const auto noun = pos.GetGeneralNounId();
+  using Purpose = SurfacePrefixConstraint::Purpose;
+  enum Case {
+    kStandalone,
+    kParticle,
+    kContent,
+    kManual,
+    kContext,
+    kLong,
+    kReplay,
+    kDifferentSource,
+    kCompeting,
+    kUser,
+    kExpanded,
+    kInflection,
+    kSameEnding,
+    kTie,
+    kCheaper
+  };
+  for (Case test : {kStandalone, kParticle, kContent, kManual, kContext, kLong,
+                    kReplay, kDifferentSource, kCompeting, kUser, kExpanded,
+                    kInflection, kSameEnding, kTie, kCheaper}) {
+    SCOPED_TRACE(test);
+    Lattice lattice;
+    const std::string tail = test == kParticle  ? "まで"
+                             : test == kContent ? "ひと"
+                                                : "";
+    lattice.SetKey("ひがくれる" + tail);
+    const auto insert = [&](Node* left, std::string key, std::string value,
+                            uint16_t id) {
+      Node* node = lattice.NewNode();
+      node->key = key;
+      node->value = value;
+      node->lid = node->rid = id;
+      lattice.Insert(left->end_pos, node);
+      node->prev = left;
+      return node;
+    };
+    Node* bos = lattice.bos_node();
+    Node* eos = lattice.eos_node();
+    Node* word = insert(bos, "ひがくれる", "日が暮れる", verb);
+    bos->next = word;
+    Node* last = word;
+    if (!tail.empty()) {
+      last = insert(word, tail, tail,
+                    test == kParticle ? pos.GetFunctionalId() : noun);
+      word->next = last;
+    }
+    last->next = eos;
+    eos->prev = last;
+    if (test == kCompeting) insert(bos, word->key, "日が昏れる", verb);
+    Node* head = insert(bos, "ひが", "ヒガ", noun);
+    Node* second =
+        insert(head, "くれる", test == kSameEnding ? "暮れる" : "昏れる",
+               test == kInflection ? noun : verb);
+    if (test == kUser) head->attributes |= Node::USER_DICTIONARY;
+    if (test == kExpanded) second->attributes |= Node::KEY_EXPANDED;
+    // Balance the two paths including the connection into each word.
+    // Both end with the same outgoing cost for the tie and cheaper cases.
+    word->wcost = fixture.Transition(0, noun) + fixture.Transition(noun, verb);
+    head->wcost = fixture.Transition(0, verb);
+    second->wcost = test == kTie ? 0 : test == kCheaper ? -1 : 5000;
+    eos->cost = fixture.Transition(0, verb) + word->wcost +
+                fixture.Transition(verb, word->next->lid);
+    if (last != word) eos->cost += fixture.Transition(last->rid, 0);
+    SurfacePrefixConstraint constraint;
+    constraint.purpose =
+        test == kManual ? Purpose::kConvert : Purpose::kCheckSuggestion;
+    constraint.keep_kanji_words = test != kLong;
+    constraint.initial_standalone = test != kContext;
+    constraint.prefix = test == kReplay ? "ヒガ昏れる" : "ヒ";
+    constraint.reviewed_value =
+        test == kDifferentSource ? "日がくれる" : word->value + tail;
+    const bool keep = test == kStandalone || test == kParticle;
+    EXPECT_EQ(fixture.GetConverterTestPeer().FixPathForSurfacePrefix(
+                  constraint, 0, &lattice),
+              keep ? SurfacePrefixOutcome::kKeptWord
+                   : SurfacePrefixOutcome::kApplied);
+  }
 }
 
 TEST(ImmutableConverterTest, KeepsUniqueSpellingOnlyDuringSuggestionCheck) {

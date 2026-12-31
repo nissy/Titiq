@@ -338,6 +338,29 @@ bool GenerateLookupTokens(const converter::Candidate& cand,
 
   const Util::ScriptType content_script_type = Util::GetScriptType(content);
 
+  // Keep the original content token and also look up the kanji noun
+  // when both readings attach the same form of する. Preserve the
+  // existing <XXし|た> rule and the separate <XXする> -> XXす lookup.
+  for (const absl::string_view ending : {"し", "する"}) {
+    if (!content.ends_with(ending) || !top_content.ends_with(ending) ||
+        aux_value != top_aux_value)
+      continue;
+    const bool past = ending == "し" && aux_value == "た";
+    const auto stem = content.substr(0, content.size() - ending.size());
+    const auto top_stem =
+        top_content.substr(0, top_content.size() - ending.size());
+    if (type == RIGHT && !stem.empty() &&
+        Util::IsScriptType(stem, Util::KANJI) &&
+        (past ||
+         (aux_value.empty() && cand.content_key == top_cand.content_key &&
+          cand.content_key.ends_with(ending) && !top_stem.empty() &&
+          Util::IsScriptType(top_stem, Util::KANJI)))) {
+      push_back_normalized_string(stem);
+    }
+    if (past) return true;
+    break;
+  }
+
   // "<XX|する>" can be rewrote using "<XXす|る>" and "<XX|する>"
   // in "<XX|する>", XX must be single script type
   {
@@ -382,24 +405,6 @@ bool GenerateLookupTokens(const converter::Candidate& cand,
         static constexpr absl::string_view kRu = "る";
         // "YYする" in addition to "YY"
         push_back_normalized_string(absl::StrCat(value, kRu));
-      }
-      return true;
-    }
-  }
-
-  // "<XXし|た>" can be rewrote using "<XX|した>"
-  {
-    static constexpr absl::string_view kShi = "し";
-    static constexpr absl::string_view kTa = "た";
-    if (content.ends_with(kShi) && aux_value == kTa &&
-        top_content.ends_with(kShi) && top_aux_value == kTa) {
-      if (type == RIGHT) {
-        const absl::string_view val =
-            Util::Utf8SubString(content, 0, content_len - 1);
-        // XX must be KANJI
-        if (Util::IsScriptType(val, Util::KANJI)) {
-          push_back_normalized_string(val);
-        }
       }
       return true;
     }
@@ -453,6 +458,66 @@ inline bool IsKeyUnknown(const Segment& seg) {
   return Util::IsScriptType(seg.key(), Util::UNKNOWN_SCRIPT);
 }
 
+// A user word may occupy just part of a compound, with no attribute
+// on the whole candidate. Never displace it or promote it by association.
+bool CanChangeRank(const Segment& segment, const converter::Candidate& row) {
+  using converter::Attribute;
+  constexpr uint32_t excluded =
+      Attribute::USER_DICTIONARY | Attribute::USER_SEGMENT_HISTORY_REWRITER |
+      Attribute::USER_HISTORY_PREDICTION | Attribute::RERANKED |
+      Attribute::NO_MODIFICATION | Attribute::COMMAND_CANDIDATE |
+      Attribute::SPELLING_CORRECTION | Attribute::TYPING_CORRECTION |
+      Attribute::TYPING_COMPLETION | Attribute::PARTIALLY_KEY_CONSUMED;
+  return segment.segment_type() == Segment::FREE && row.key == segment.key() &&
+         !row.value.empty() && row.effective_converted_segment_count() == 1 &&
+         row.user_dictionary_spans.empty() && !(row.attributes & excluded) &&
+         !(row.ranking_constraints & converter::RankingConstraint::NO_TOP);
+}
+
+// The middle spelling is ambiguous without both neighboring words.
+using WordList = absl::Span<const absl::string_view>;
+struct ThreeSegmentRule {
+  absl::string_view reading;
+  WordList alternatives;
+  absl::string_view preferred;
+  WordList left;
+  WordList right;
+};
+
+constexpr absl::string_view kPeople[] = {"男性",     "女性", "会社員", "公務員",
+                                         "自営業者", "医師", "教員"};
+constexpr absl::string_view kHomeFeatures[] = {
+    "玄関", "ドア", "扉",   "窓",   "屋根", "庭",   "敷地", "門",
+    "塀",   "居間", "寝室", "台所", "車庫", "物置", "倉庫", "土蔵"};
+constexpr absl::string_view kForms[] = {"型の", "形の"};
+constexpr ThreeSegmentRule kThreeSegmentRules[] = {
+    {"かたの", kForms, "方の", kPeople, kHomeFeatures},
+};
+
+absl::string_view SupportedByNeighbors(const std::array<Segment*, 3>& parts) {
+  const auto contains = [](WordList words, absl::string_view value) {
+    return std::find(words.begin(), words.end(), value) != words.end();
+  };
+  const auto& middle = parts[1]->candidate(0);
+  absl::string_view choice;
+  for (const auto& rule : kThreeSegmentRules) {
+    if (middle.key != rule.reading ||
+        !contains(rule.alternatives, middle.value))
+      continue;
+    // The left segment may include a preceding genitive particle.
+    absl::string_view left = parts[0]->candidate(0).value;
+    if (left.starts_with("の")) left.remove_prefix(sizeof("の") - 1);
+    const auto& right = parts[2]->candidate(0);
+    if (!contains(rule.left, left) ||
+        !right.value.starts_with(right.content_value) ||
+        !contains(rule.right, right.content_value))
+      continue;
+    if (!choice.empty() && choice != rule.preferred) return {};
+    choice = rule.preferred;
+  }
+  return choice;
+}
+
 }  // namespace
 
 bool CollocationRewriter::RewriteCollocation(Segments* segments) const {
@@ -476,13 +541,25 @@ bool CollocationRewriter::RewriteCollocation(Segments* segments) const {
       continue;
     }
 
-    if (i + 1 < segments->segments_size() &&
-        RewriteUsingNextSegment(segments->mutable_segment(i + 1),
-                                segments->mutable_segment(i))) {
-      changed = true;
-      rewrote_next = true;
-      segs_changed[i] = true;
-      segs_changed[i + 1] = true;
+    if (i + 1 < segments->segments_size()) {
+      Segment* left = segments->mutable_segment(i);
+      Segment* right = segments->mutable_segment(i + 1);
+      const auto* before_left = &left->candidate(0);
+      const auto* before_right = &right->candidate(0);
+      if (RewriteUsingNextSegment(right, left)) {
+        // move_candidate reorders candidate pointers, preserving identity.
+        auto* a = left->mutable_candidate(0);
+        auto* b = right->mutable_candidate(0);
+        if (a != before_left || b != before_right) {
+          const size_t id = converter::Candidate::CollocationId(*a, *b);
+          if (a != before_left) a->collocation_id = id;
+          if (b != before_right) b->collocation_id = id;
+        }
+        changed = true;
+        rewrote_next = true;
+        segs_changed[i] = true;
+        segs_changed[i + 1] = true;
+      }
     }
 
     if (!segs_changed[i] && !rewrote_next && i > 0 &&
@@ -524,6 +601,85 @@ bool CollocationRewriter::RewriteCollocation(Segments* segments) const {
   return changed;
 }
 
+std::unique_ptr<ThreeSegmentRewriter> ThreeSegmentRewriter::Create(
+    const dictionary::PosMatcher& pos_matcher, absl::string_view data) {
+  auto filter = SuppressionFilter::Create(data);
+  if (!filter.ok()) {
+    LOG(ERROR) << filter.status();
+    return nullptr;
+  }
+  return std::make_unique<ThreeSegmentRewriter>(pos_matcher,
+                                                std::move(*filter));
+}
+
+bool ThreeSegmentRewriter::Rewrite(const ConversionRequest& request,
+                                   Segments* segments) const {
+  using converter::Attribute;
+  if (segments->conversion_segments_size() < 3 || segments->resized() ||
+      request.request_type() != ConversionRequest::CONVERSION ||
+      request.options().used_in_predictor_realtime_conversion ||
+      DisableLaegacyRewriterInMixedConversion(request, kDisableCollocation) ||
+      DisableLegacyRewriter(request, kDisableCollocation))
+    return false;
+  for (const Segment& seg : segments->conversion_segments()) {
+    if (seg.segment_type() == Segment::FIXED_VALUE || !seg.candidates_size())
+      return false;
+  }
+  bool changed = false;
+  const auto eligible = [&](const Segment& segment,
+                            const converter::Candidate& row) {
+    return CanChangeRank(segment, row) && !row.ReadsAsAnother() &&
+           !row.segment_history_match && row.proper_noun_spans.empty() &&
+           !(row.attributes & Attribute::CONTEXT_SENSITIVE) &&
+           !row.collocation_id && row.lid != first_name_id_ &&
+           row.lid != last_name_id_ && !suppression_filter_.Exists(row);
+  };
+  for (size_t i = segments->history_segments_size();
+       i + 2 < segments->segments_size(); ++i) {
+    const std::array<Segment*, 3> parts = {segments->mutable_segment(i),
+                                           segments->mutable_segment(i + 1),
+                                           segments->mutable_segment(i + 2)};
+    const auto choice = SupportedByNeighbors(parts);
+    if (choice.empty() ||
+        !std::all_of(parts.begin(), parts.end(), [&](const Segment* part) {
+          return eligible(*part, part->candidate(0));
+        }))
+      continue;
+    Segment* target = parts[1];
+    const auto& top = target->candidate(0);
+    const size_t limit = std::min(kCandidateSize, target->candidates_size());
+    for (size_t j = 1; j < limit; ++j) {
+      const auto& row = target->candidate(j);
+      // A scored preference can remain below the head after history sorting.
+      if (row.segment_history_match) break;
+      if (row.value != choice) continue;
+      // Do not bypass a protected first occurrence of the same spelling.
+      // Both neighbors support this reading. Allow for both transitions,
+      // while keeping the ordinary bound on the context-free word cost.
+      if (static_cast<int64_t>(row.cost) - top.cost > 2 * kMaxCostDiff ||
+          static_cast<int64_t>(row.wcost) - top.wcost > kMaxCostDiff ||
+          !eligible(*target, row))
+        break;
+      // History marked the old default. Keep the display and commit paths
+      // in sync with the new head, without marking it as learned.
+      for (auto* candidate : target->candidates()) {
+        candidate->attributes &= ~Attribute::BEST_CANDIDATE;
+      }
+      target->move_candidate(j, 0);
+      auto* winner = target->mutable_candidate(0);
+      winner->attributes |=
+          Attribute::CONTEXT_SENSITIVE | Attribute::BEST_CANDIDATE;
+      winner->collocation_id = converter::Candidate::CollocationId(
+          parts[0]->candidate(0), parts[1]->candidate(0),
+          parts[2]->candidate(0));
+      i += 2;  // Keep matching windows disjoint.
+      changed = true;
+      break;
+    }
+  }
+  return changed;
+}
+
 std::unique_ptr<CollocationRewriter> CollocationRewriter::Create(
     const dictionary::DictionaryInterface& dictionary,
     dictionary::PosMatcher pos_matcher, absl::string_view collocation_data,
@@ -549,15 +705,20 @@ std::unique_ptr<CollocationRewriter> CollocationRewriter::Create(
 
 bool CollocationRewriter::Rewrite(const ConversionRequest& request,
                                   Segments* segments) const {
+  for (Segment& segment : segments->conversion_segments()) {
+    for (size_t i = 0; i < segment.candidates_size(); ++i)
+      segment.mutable_candidate(i)->collocation_id = 0;
+  }
   if (DisableLaegacyRewriterInMixedConversion(request, kDisableCollocation) ||
       DisableLegacyRewriter(request, kDisableCollocation)) {
     return false;
   }
 
+  const bool automatic =
+      request.request_type() == ConversionRequest::CONVERSION &&
+      !request.options().used_in_predictor_realtime_conversion;
   if (RewriteCollocation(segments)) return true;
-  return request.request_type() == ConversionRequest::CONVERSION &&
-         !request.options().used_in_predictor_realtime_conversion &&
-         RewriteWholePhrase(request, segments);
+  return automatic && RewriteWholePhrase(request, segments);
 }
 
 // A single dictionary entry can corroborate the spelling of two adjacent
@@ -609,22 +770,11 @@ bool CollocationRewriter::RewriteWholePhrase(const ConversionRequest& request,
 
   const auto eligible = [&](const Segment& segment,
                             const converter::Candidate& row) {
-    using converter::Attribute;
-    constexpr uint32_t excluded =
-        Attribute::USER_DICTIONARY | Attribute::USER_SEGMENT_HISTORY_REWRITER |
-        Attribute::USER_HISTORY_PREDICTION | Attribute::RERANKED |
-        Attribute::NO_MODIFICATION | Attribute::COMMAND_CANDIDATE |
-        Attribute::SPELLING_CORRECTION | Attribute::TYPING_CORRECTION |
-        Attribute::TYPING_COMPLETION | Attribute::PARTIALLY_KEY_CONSUMED;
-    return row.key == segment.key() && !row.value.empty() &&
-           row.effective_converted_segment_count() == 1 &&
-           !(row.attributes & excluded) &&
-           !(row.ranking_constraints & converter::RankingConstraint::NO_TOP) &&
-           !IsName(row) && !suppression_filter_.Exists(row);
+    return CanChangeRank(segment, row) && !IsName(row) &&
+           !suppression_filter_.Exists(row);
   };
   for (const Segment& segment : segments->conversion_segments()) {
-    if (segment.segment_type() != Segment::FREE ||
-        segment.candidates_size() == 0 || IsKeyUnknown(segment) ||
+    if (segment.candidates_size() == 0 || IsKeyUnknown(segment) ||
         !eligible(segment, segment.candidate(0))) {
       return false;
     }
@@ -704,6 +854,7 @@ bool CollocationRewriter::IsName(const converter::Candidate& cand) const {
 
 bool CollocationRewriter::RewriteFromPrevSegment(
     const converter::Candidate& prev_cand, Segment* seg) const {
+  if (!CanChangeRank(*seg, seg->candidate(0))) return false;
   std::string prev;
   CollocationUtil::GetNormalizedScript(prev_cand.value, true, &prev);
 
@@ -715,7 +866,8 @@ bool CollocationRewriter::RewriteFromPrevSegment(
     if (seg->candidate(i).cost > seg->candidate(0).cost + kMaxCostDiff) {
       continue;
     }
-    if (IsName(seg->candidate(i))) {
+    if ((i != 0 && !CanChangeRank(*seg, seg->candidate(i))) ||
+        IsName(seg->candidate(i))) {
       continue;
     }
     if (suppression_filter_.Exists(seg->candidate(i))) {
@@ -745,8 +897,15 @@ bool CollocationRewriter::RewriteFromPrevSegment(
 
 bool CollocationRewriter::RewriteUsingNextSegment(Segment* next_seg,
                                                   Segment* seg) const {
-  const size_t i_max = std::min(seg->candidates_size(), kCandidateSize);
-  const size_t j_max = std::min(next_seg->candidates_size(), kCandidateSize);
+  // A protected winner may still supply context for the other side.
+  // Do not move it or mark it as a new context-sensitive selection.
+  const bool left = CanChangeRank(*seg, seg->candidate(0));
+  const bool right = CanChangeRank(*next_seg, next_seg->candidate(0));
+  if (!left && !right) return false;
+  const size_t i_max =
+      left ? std::min(seg->candidates_size(), kCandidateSize) : 1;
+  const size_t j_max =
+      right ? std::min(next_seg->candidates_size(), kCandidateSize) : 1;
 
   // Cache the results for the next segment
   std::vector<int> next_seg_ok(j_max);  // Avoiding std::vector<bool>
@@ -754,7 +913,8 @@ bool CollocationRewriter::RewriteUsingNextSegment(Segment* next_seg,
   for (size_t j = 0; j < j_max; ++j) {
     next_seg_ok[j] = 0;
 
-    if (IsName(next_seg->candidate(j))) {
+    if ((j != 0 && !CanChangeRank(*next_seg, next_seg->candidate(j))) ||
+        IsName(next_seg->candidate(j))) {
       continue;
     }
     if (suppression_filter_.Exists(next_seg->candidate(j))) {
@@ -774,7 +934,8 @@ bool CollocationRewriter::RewriteUsingNextSegment(Segment* next_seg,
     if (seg->candidate(i).cost > seg->candidate(0).cost + kMaxCostDiff) {
       continue;
     }
-    if (IsName(seg->candidate(i))) {
+    if ((i != 0 && !CanChangeRank(*seg, seg->candidate(i))) ||
+        IsName(seg->candidate(i))) {
       continue;
     }
     if (suppression_filter_.Exists(seg->candidate(i))) {
@@ -801,12 +962,16 @@ bool CollocationRewriter::RewriteUsingNextSegment(Segment* next_seg,
             DCHECK(VerifyNaturalContent(next_seg->candidate(j),
                                         next_seg->candidate(0), RIGHT))
                 << "IsNaturalContent() should not fail here.";
-            seg->move_candidate(i, 0);
-            seg->mutable_candidate(0)->attributes |=
-                converter::Attribute::CONTEXT_SENSITIVE;
-            next_seg->move_candidate(j, 0);
-            next_seg->mutable_candidate(0)->attributes |=
-                converter::Attribute::CONTEXT_SENSITIVE;
+            if (left) {
+              seg->move_candidate(i, 0);
+              seg->mutable_candidate(0)->attributes |=
+                  converter::Attribute::CONTEXT_SENSITIVE;
+            }
+            if (right) {
+              next_seg->move_candidate(j, 0);
+              next_seg->mutable_candidate(0)->attributes |=
+                  converter::Attribute::CONTEXT_SENSITIVE;
+            }
             return true;
           }
         }

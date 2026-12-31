@@ -73,6 +73,7 @@
 #include "request/conversion_request.h"
 #include "rewriter/kana_slot_rewriter.h"
 #include "transliteration/transliteration.h"
+#include "zenz/kana_stem.h"
 
 namespace mozc {
 namespace engine {
@@ -628,9 +629,7 @@ EngineConverter::RankingResult EngineConverter::FinishConversionRanking(
     const ConversionRequest& conversion_request, Segments* segments,
     const SurfacePrefixConstraint* applied) const {
   if (applied && preferences.checked_plan &&
-      (preferences.checked_plan->join_last_edits ||
-       preferences.checked_plan->replace_both ||
-       preferences.checked_plan->single_kana) &&
+      preferences.checked_plan->replay != SegmentReplay::kStandard &&
       !preferences.checked_plan->require_exact_replay)
     return RankingResult::kFailed;
   ContextualCandidateReranker contextual_candidate_reranker;
@@ -673,7 +672,7 @@ EngineConverter::RankingResult EngineConverter::FinishConversionRanking(
     pinned = lookup_pin();
   }
   if (pinned && applied && preferences.checked_plan &&
-      preferences.checked_plan->single_kana)
+      preferences.checked_plan->replay == SegmentReplay::kSingleKana)
     return RankingResult::kFailed;
   if (pinned) {
     const Segment& segment = segments->conversion_segment(0);
@@ -908,16 +907,13 @@ bool SingleKana(const converter::Candidate& word, absl::string_view key) {
          (word.value == key || word.value == japanese::HiraganaToKatakana(key));
 }
 
-bool ChangesFirstKana(const converter::Candidate& word, absl::string_view key) {
+bool ChangesSingleKanaStem(const converter::Candidate& word,
+                           absl::string_view key) {
   return PlainWord(word, key) && word.key.starts_with(word.content_key) &&
          word.value.starts_with(word.content_value) &&
-         Util::CharsLen(word.content_key) >= 2 &&
-         Util::CharsLen(word.content_key) ==
-             Util::CharsLen(word.content_value) &&
          !word.functional_key().empty() &&
          word.functional_key() == word.functional_value() &&
-         Util::GetFirstScriptType(word.value) == Util::KANJI &&
-         Util::Utf8SubString(word.value, 1) == Util::Utf8SubString(key, 1);
+         zenz::ChangesKanaStem(word.content_key, word.content_value);
 }
 
 bool RerankConfigured(const Config& config) {
@@ -932,20 +928,24 @@ bool EngineConverter::PreserveCheckedSegments(const CheckedSegmentPlan& plan,
                                               absl::string_view target,
                                               Segments* result) const {
   const size_t n = result->conversion_segments_size();
-  if (plan.single_kana) {
+  const bool require_typed_reading =
+      plan.require_exact_replay && RerankConfigured(*config_);
+  if (plan.replay != SegmentReplay::kStandard &&
+      (!require_typed_reading || plan.restore_focus_source))
+    return false;
+  if (plan.replay == SegmentReplay::kShortPair) {
+    if (n != 2 || plan.original.size() != n || plan.changed.size() != 1)
+      return false;
+  } else if (plan.replay == SegmentReplay::kSingleKana) {
     if (n != 1 || plan.original.size() != 1 || plan.changed.size() != 1 ||
-        plan.changed.front().first != 0 || !plan.require_exact_replay ||
-        plan.join_last_edits || plan.restore_focus_source ||
-        plan.replace_both || !RerankConfigured(*config_))
+        plan.changed.front().first != 0)
       return false;
     const Segment& part = result->conversion_segment(0);
     if (!part.candidates_size() || !SingleKana(plan.original[0], part.key()) ||
-        !ChangesFirstKana(part.candidate(0), part.key()))
+        !ChangesSingleKanaStem(part.candidate(0), part.key()))
       return false;
-  } else if (plan.replace_both) {
+  } else if (plan.replay == SegmentReplay::kReplaceBoth) {
     if (n != 2 || plan.original.size() != n || plan.changed.size() != n ||
-        !plan.require_exact_replay || !RerankConfigured(*config_) ||
-        plan.join_last_edits || plan.restore_focus_source ||
         plan.changed[0].first != 0 || plan.changed[1].first != 1)
       return false;
   } else if (n < 3) {
@@ -955,10 +955,8 @@ bool EngineConverter::PreserveCheckedSegments(const CheckedSegmentPlan& plan,
       result->MatchesContextualChoice()) {
     return false;
   }
-  const bool require_typed_reading =
-      plan.require_exact_replay && RerankConfigured(*config_);
-  if (plan.join_last_edits) {
-    if (!require_typed_reading || plan.original.size() != n + 1) return false;
+  if (plan.replay == SegmentReplay::kJoinLastEdits) {
+    if (plan.original.size() != n + 1) return false;
     const auto eligible = [](const converter::Candidate& c,
                              absl::string_view key) {
       return !key.empty() && CanReplay(c, key) && !c.ReadsAsAnother() &&
@@ -1286,7 +1284,7 @@ std::optional<ConversionForCheck> EngineConverter::ExtractForCheck(
           const auto& candidate = part.candidate(j);
           visible.AddCandidate(j, candidate.value);
           if (visible.size() == group.size()) continue;
-          if ((!single || ChangesFirstKana(candidate, part.key())) &&
+          if ((!single || ChangesSingleKanaStem(candidate, part.key())) &&
               CanReplay(candidate, part.key()) &&
               (!rerank || !candidate.ReadsAsAnother()) &&
               candidate.user_dictionary_spans.empty() &&

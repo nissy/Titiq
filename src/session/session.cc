@@ -436,6 +436,15 @@ std::string ReadingOfConversion(const engine::ConversionForCheck& conversion) {
   return reading;
 }
 
+bool MatchesTypedReading(const engine::ConversionForCheck& conversion,
+                         absl::string_view key) {
+  for (const auto& part : conversion.segments) {
+    if (part.reading != part.key || !absl::ConsumePrefix(&key, part.key))
+      return false;
+  }
+  return key.empty();
+}
+
 // Locate a user's word in the reading by its segment, then by its content
 // word when it is not the whole segment (see UserWordRange()).
 std::optional<size_t> UserWordReadingOffset(
@@ -4660,14 +4669,7 @@ bool Session::MatchesShownConversion(
       shown.context != context_->client_context().SerializeAsString()) {
     return false;
   }
-  absl::string_view remaining = pending.key;
-  for (const auto& part : shown.conversion.segments) {
-    if (part.reading != part.key ||
-        !absl::ConsumePrefix(&remaining, part.key)) {
-      return false;
-    }
-  }
-  return remaining.empty() &&
+  return MatchesTypedReading(shown.conversion, pending.key) &&
          absl::ToUnixSeconds(Clock::GetAbslTime()) == shown.second &&
          ConversionRevision::Current(shown.revision);
 }
@@ -5182,12 +5184,23 @@ void Session::BeginZenzCheck(PendingZenzLiveCorrection pending,
                              absl::string_view corrected_key,
                              engine::ConversionForCheck* space_conversion) {
   ZenzAssembledContext assembled_context;
-  pending.prompt = ZenzPrompt(corrected_key, &assembled_context,
-                              &pending.empty_left_context);
+  bool empty_left_context = false;
+  pending.prompt =
+      ZenzPrompt(corrected_key, &assembled_context, &empty_left_context);
   pending.generation = ++zenz_live_generation_;
   pending.context_class = assembled_context.context_class;
   const bool has_context = !assembled_context.prompt_context.empty();
   pending.has_prompt_context = has_context;
+  if (empty_left_context && !has_context && pending.context_class == "empty") {
+    using Standalone = PendingZenzLiveCorrection::Standalone;
+    // BreakPrivateHistoryLink supplies an empty general field and clears
+    // the scorer field. Only the client can report both as explicitly empty.
+    const auto& client = context_->client_context();
+    pending.standalone =
+        client.has_preceding_text() && client.has_zenz_preceding_text()
+            ? Standalone::kReported
+            : Standalone::kInferred;
+  }
   pending.confidence_margin = ZenzConfidenceMarginFor(pending.key, has_context);
   pending.keep_kanji_words =
       !has_context &&
@@ -5214,6 +5227,11 @@ void Session::BeginZenzCheck(PendingZenzLiveCorrection pending,
 
 void Session::PendingZenzLiveCorrection::BeginVerification(
     engine::ConversionForCheck&& conversion) {
+  if (HasReportedEmptyContext() && keep_kanji_words && !initial_reconversion &&
+      reading_corrections.empty() && conversion.user_ranges.empty() &&
+      conversion.proper_nouns.empty() && MatchesTypedReading(conversion, key)) {
+    standalone = Standalone::kReportedPlainSource;
+  }
   auto protection = ProtectionForCheck(conversion);
   user_word_places = std::move(protection.words);
   sentence_segments.emplace_back(conversion.value, ZenzSegmentsOf(conversion));
@@ -5222,8 +5240,43 @@ void Session::PendingZenzLiveCorrection::BeginVerification(
       conversion.user_ranges.empty() &&
       (conversion.proper_nouns.empty() || !conversion.checked_heads.empty()) &&
       Util::CharsLen(key) >= ZenzVerifyFixer::kMinReviewChars;
+  ZenzProtectedRanges collocations;
+  const auto& heads = conversion.checked_heads;
+  if (!initial_reconversion && reading_corrections.empty() &&
+      conversion.user_ranges.empty() && conversion.value == mozc_value &&
+      heads.size() >= 2 && heads.size() == conversion.segments.size() &&
+      MatchesTypedReading(conversion, key)) {
+    absl::string_view rest = mozc_value;
+    size_t offset = 0;
+    for (size_t i = 0; i < heads.size(); ++i) {
+      const auto& head = heads[i];
+      const auto& part = conversion.segments[i];
+      // A checked head can carry a retry or a user word even when the
+      // segment still reports the typed reading. Validate the whole path.
+      if (head.ReadsAsAnother() || !head.user_dictionary_spans.empty() ||
+          head.key != part.key || head.value != part.value ||
+          !absl::ConsumePrefix(&rest, head.value)) {
+        collocations.clear();
+        break;
+      }
+      const size_t end = offset + Util::CharsLen(head.value);
+      const auto matches = [&](size_t left) {
+        return head.collocation_id == converter::Candidate::CollocationId(
+                                          heads[left], heads[left + 1]);
+      };
+      if (head.collocation_id &&
+          ((i && matches(i - 1)) || (i + 1 < heads.size() && matches(i)) ||
+           (i && i + 1 < heads.size() &&
+            head.collocation_id == converter::Candidate::CollocationId(
+                                       heads[i - 1], head, heads[i + 1]))))
+        collocations.emplace_back(offset, end);
+      offset = end;
+    }
+    if (!rest.empty()) collocations.clear();
+  }
   verify_fixer.emplace(mozc_value, confidence_margin,
-                       std::move(protection.ranges), enable_review);
+                       std::move(protection.ranges), enable_review,
+                       std::move(collocations));
   SaveChoices(std::move(conversion));
 }
 
@@ -5231,13 +5284,17 @@ void Session::PendingZenzLiveCorrection::SaveChoices(
     engine::ConversionForCheck&& conversion) {
   // A later path may confirm a kana correction, never introduce a
   // single-word comparison into an unrelated multi-segment check.
-  if (conversion.checked_heads.size() == 1 &&
-      (!empty_left_context || has_prompt_context || context_class != "empty" ||
-       conversion.checked_heads.front().key != key ||
-       (!checked.empty() && checked.front().size() != 1) ||
-       (checked.empty() && (conversion.review_groups.size() != 1 ||
-                            conversion.review_groups[0].size() != 2 ||
-                            conversion.review_groups[0][1].empty())))) {
+  const auto eligible_single = [&] {
+    if (!HasEmptyLeftContext() || conversion.checked_heads.front().key != key)
+      return false;
+    if (!checked.empty()) return checked.front().size() == 1;
+    const auto& groups = conversion.review_groups;
+    if (groups.size() != 1 || groups[0].size() != 2 || groups[0][1].empty())
+      return false;
+    return HasReportedEmptyContext() ||
+           Util::GetFirstScriptType(groups[0][1]) == Util::KANJI;
+  };
+  if (conversion.checked_heads.size() == 1 && !eligible_single()) {
     conversion.checked_heads.clear();
     conversion.review_groups.clear();
   }
@@ -6308,14 +6365,22 @@ absl::string_view DigitReading(absl::string_view reading,
 bool Session::SubmitFocusCandidate(const std::string& baseline) {
   auto& check = *ZenzCheck();
   auto& fixer = *check.verify_fixer;
+  using FocusContext = ZenzVerifyFixer::FocusContext;
+  auto context = check.has_prompt_context ? FocusContext::kWithPrompt
+                                          : FocusContext::kNoPrompt;
+  if (check.HasEmptyLeftContext() && !check.checked.empty() &&
+      check.checked.front().size() == 2 &&
+      Util::CharsLen(check.key) <= kZenzConfidenceShortKeyChars &&
+      check.checked.front()[0].key + check.checked.front()[1].key == check.key)
+    context = FocusContext::kShortStandalone;
   // A count can be checked by Zenz alone. Never pass a discarded
   // intermediate path (or its text) to the second model.
   std::vector<std::string> readings, initial_readings;
-  if (!fixer.focusing() && fixer.fixes() > 0 &&
-      fixer.stop() == ZenzVerifyFixer::Stop::kPassed && CanStartReview() &&
-      fixer.VerifiedSource() < check.checked.size() &&
-      (fixer.fixes() == 1 ||
-       baseline.find_first_of("0123456789") != std::string::npos)) {
+  if (!fixer.focusing() && fixer.stop() == ZenzVerifyFixer::Stop::kPassed &&
+      CanStartReview() && fixer.VerifiedSource() < check.checked.size() &&
+      (context == FocusContext::kShortStandalone || fixer.fixes() == 1 ||
+       (fixer.fixes() > 0 &&
+        baseline.find_first_of("0123456789") != std::string::npos))) {
     const auto eligible = [](const auto& path) {
       return !path.empty() &&
              std::none_of(path.begin(), path.end(), [](const auto& head) {
@@ -6331,8 +6396,8 @@ bool Session::SubmitFocusCandidate(const std::string& baseline) {
         initial_readings.push_back(part.key);
     }
   }
-  fixer.StartFocus(baseline, CanRerankSentence(), readings,
-                   check.has_prompt_context, initial_readings,
+  fixer.StartFocus(baseline, CanRerankSentence(), readings, context,
+                   initial_readings,
                    /*prune_rejected=*/check.space || ReviewAllowed());
   // Reserve four polls for validation and final conversion on every round.
   constexpr int64_t kReserveMsec = 4 * kZenzCheckPollMsec;
@@ -6647,7 +6712,7 @@ void Session::PrepareReplay(const std::string& baseline,
   auto plan = std::make_shared<engine::CheckedSegmentPlan>(
       engine::CheckedSegmentPlan{check.checked[source], candidate.changed, true,
                                  check.dictionary, restore});
-  plan->single_kana = candidate.single_kana;
+  plan->replay = candidate.replay;
   preferences.checked_plan = std::move(plan);
   auto path = CheckFocusPath(baseline, candidate.text, preferences);
   if (path && path->value == candidate.text) {
@@ -6824,7 +6889,8 @@ bool Session::SubmitRerank(const std::string& baseline) {
   if (single || fixer.stop() == ZenzVerifyFixer::Stop::kKeptWord) {
     const auto* candidate = fixer.InitialReplayCandidate();
     const auto reserve = check.space && !single ? 0 : kReplayReserveMsec;
-    if (!candidate || candidate->single_kana != single ||
+    if (!candidate ||
+        (candidate->replay == SegmentReplay::kSingleKana) != single ||
         check.prepared_replay || ReviewBudgetMsec() < kMinScoreMsec + reserve) {
       fixer.AbortFocus();
       return false;
@@ -6942,13 +7008,14 @@ bool Session::ValidateFocusCandidate(const std::string& baseline,
   auto& fixer = *check.verify_fixer;
   auto preferences = check.preferences;
   std::optional<engine::ConversionForCheck> converted;
-  if (fixer.SingleKanaWinner() &&
+  const auto replay = fixer.WinnerReplay();
+  if ((replay == SegmentReplay::kSingleKana ||
+       replay == SegmentReplay::kShortPair) &&
       (!CanRerankSentence() || !check.dictionary.Current()))
     return false;
   if (check.prepared_replay && fixer.HasReviewWinner() &&
-      check.prepared_replay->plan->single_kana == fixer.SingleKanaWinner() &&
+      check.prepared_replay->plan->replay == replay &&
       fixer.FocusSource() == check.prepared_replay->source &&
-      !fixer.HasLinkedWinner() && !fixer.HasTwoWordWinner() &&
       baseline == check.prepared_replay->baseline &&
       check.prepared_replay->conversion.value == fixer.FocusWinner() &&
       check.prepared_replay->plan->changed == fixer.FocusChanges() &&
@@ -6970,9 +7037,7 @@ bool Session::ValidateFocusCandidate(const std::string& baseline,
           engine::CheckedSegmentPlan{
               std::move(source), fixer.FocusChanges(), review, check.dictionary,
               fixer.stop() == ZenzVerifyFixer::Stop::kDirectComparison});
-      plan->join_last_edits = fixer.HasLinkedWinner();
-      plan->replace_both = fixer.HasTwoWordWinner();
-      plan->single_kana = fixer.SingleKanaWinner();
+      plan->replay = replay;
       if (fixer.FocusSource() != 0)
         RestoreCounterBoundary(check.checked.front(), *plan);
       preferences.checked_plan = std::move(plan);
@@ -6991,15 +7056,15 @@ bool Session::ValidateFocusCandidate(const std::string& baseline,
       return false;
     }
     const auto& plan = *preferences.checked_plan;
-    if (converted->segments.size() + (plan.join_last_edits ? 1 : 0) !=
-        plan.original.size())
+    const bool joined = replay == SegmentReplay::kJoinLastEdits;
+    if (converted->segments.size() + (joined ? 1 : 0) != plan.original.size())
       return false;
     size_t key_offset = 0;
     size_t value_offset = 0;
     size_t names = 0;
     for (size_t i = 0; i < converted->segments.size(); ++i) {
       const auto& part = converted->segments[i];
-      if (plan.join_last_edits) {
+      if (joined) {
         if (part.reading != part.key ||
             !plan.MatchesJoinedPath(i, part.key, part.value))
           return false;
@@ -7073,7 +7138,14 @@ bool Session::ValidateFocusCandidate(const std::string& baseline,
 // Check one prefix without changing the composition or its learning.
 void Session::CheckZenzSuggestion(PendingZenzLiveCorrection& check) {
   auto& fixer = *check.verify_fixer;
-  const auto constraint = fixer.SuggestionConstraint(check.keep_kanji_words);
+  auto constraint = fixer.SuggestionConstraint(check.keep_kanji_words);
+  constraint.initial_standalone =
+      check.standalone ==
+          PendingZenzLiveCorrection::Standalone::kReportedPlainSource &&
+      fixer.verifies() == 1 && !fixer.fixes() && !fixer.has_kept_spelling() &&
+      !check.retry_protection && !context_->reconverting_selection() &&
+      !context_->converter().HasLiveEdits() &&
+      !context_->converter().HasLiveChoices();
   SurfacePrefixOutcome outcome = SurfacePrefixOutcome::kNotAsked;
   auto converted = context_->converter().ConvertForCheck(
       context_->composer(), context_->client_context(), check.preferences,

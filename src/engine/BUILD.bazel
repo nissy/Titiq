@@ -628,6 +628,7 @@ mozc_cc_library(
         "//request:conversion_request",
         "//rewriter:kana_slot_rewriter",
         "//transliteration",
+        "//zenz:kana_stem",
         "@com_google_absl//absl/functional:function_ref",
         "@com_google_absl//absl/log",
         "@com_google_absl//absl/log:check",

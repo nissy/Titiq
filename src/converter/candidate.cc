@@ -39,6 +39,7 @@
 #include <tuple>
 #include <vector>
 
+#include "absl/hash/hash.h"
 #include "absl/log/check.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/string_view.h"
@@ -52,6 +53,16 @@
 
 namespace mozc {
 namespace converter {
+
+size_t Candidate::CollocationId(const Candidate& left, const Candidate& right) {
+  return absl::HashOf(left.key, left.value, right.key, right.value);
+}
+
+size_t Candidate::CollocationId(const Candidate& left, const Candidate& middle,
+                                const Candidate& right) {
+  return absl::HashOf(left.key, left.value, middle.key, middle.value, right.key,
+                      right.value);
+}
 
 void Candidate::Clear() {
   key.clear();
@@ -74,6 +85,7 @@ void Candidate::Clear() {
   usage_id = 0;
   attributes = 0;
   ranking_constraints = RankingConstraint::NONE;
+  collocation_id = 0;
   segment_history_match = false;
   reading_correction = ReadingCorrection::kNone;
   corrected_reading.clear();

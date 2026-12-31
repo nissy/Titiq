@@ -7380,7 +7380,8 @@ TEST_F(EngineConverterTest, TwoWordReplayRequiresBothExactUnprotectedEdits) {
   for (const auto& part : initial.conversion_segments())
     plan->original.push_back(part.candidate(0));
   plan->changed = {{0, "講演を"}, {1, "聴く"}};
-  plan->require_exact_replay = plan->replace_both = true;
+  plan->require_exact_replay = true;
+  plan->replay = SegmentReplay::kReplaceBoth;
   Segments replay;
   AddSegmentWithSingleCandidate(&replay, "こうえんを", "講演を");
   AddSegmentWithSingleCandidate(&replay, "きく", "聴く");
@@ -7402,9 +7403,9 @@ TEST_F(EngineConverterTest, TwoWordReplayRequiresBothExactUnprotectedEdits) {
                                   &outcome);
   };
   ASSERT_TRUE(validate());
-  plan->replace_both = false;
+  plan->replay = SegmentReplay::kStandard;
   EXPECT_FALSE(validate());
-  plan->replace_both = true;
+  plan->replay = SegmentReplay::kReplaceBoth;
   plan->require_exact_replay = false;
   EXPECT_FALSE(validate());
   plan->require_exact_replay = true;
@@ -7420,6 +7421,22 @@ TEST_F(EngineConverterTest, TwoWordReplayRequiresBothExactUnprotectedEdits) {
     *word = saved;
   }
   plan->changed.pop_back();
+  EXPECT_FALSE(validate());
+
+  // A separately scored single edit must replay from its own source.
+  plan->original[1] = replay.conversion_segment(1).candidate(0);
+  plan->replay = SegmentReplay::kStandard;
+  EXPECT_FALSE(validate());
+  plan->replay = SegmentReplay::kShortPair;
+  ASSERT_TRUE(validate());
+  plan->require_exact_replay = false;
+  EXPECT_FALSE(validate());
+  plan->require_exact_replay = true;
+  plan->restore_focus_source = true;
+  EXPECT_FALSE(validate());
+  plan->restore_focus_source = false;
+  auto* edited = replay.mutable_conversion_segment(0)->mutable_candidate(0);
+  edited->value = edited->content_value = "公園を";
   EXPECT_FALSE(validate());
 }
 
@@ -7441,7 +7458,7 @@ TEST_F(EngineConverterTest, JoinedReplayRequiresTheExactUnprotectedPath) {
     plan->original.push_back(part.candidate(0));
   plan->changed = {{0, "会館"}, {2, "講演"}, {3, "館で"}};
   plan->require_exact_replay = true;
-  plan->join_last_edits = true;
+  plan->replay = SegmentReplay::kJoinLastEdits;
   EXPECT_TRUE(plan->MatchesJoinedPath(2, "こうえんかんで", "講演館で"));
   EXPECT_TRUE(plan->MatchesJoinedPath(3, "あう", "会う"));
   EXPECT_FALSE(plan->MatchesJoinedPath(4, "あう", "会う"));
@@ -7480,9 +7497,9 @@ TEST_F(EngineConverterTest, JoinedReplayRequiresTheExactUnprotectedPath) {
                                   &outcome);
   };
   ASSERT_TRUE(validate());
-  plan->join_last_edits = false;
+  plan->replay = SegmentReplay::kStandard;
   EXPECT_FALSE(validate());
-  plan->join_last_edits = true;
+  plan->replay = SegmentReplay::kJoinLastEdits;
   plan->require_exact_replay = false;
   EXPECT_FALSE(validate());
   plan->require_exact_replay = true;

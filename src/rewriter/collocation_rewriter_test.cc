@@ -44,8 +44,10 @@
 #include "data_manager/testing/mock_data_manager.h"
 #include "dictionary/dictionary_interface.h"
 #include "dictionary/dictionary_token.h"
+#include "dictionary/pos_group.h"
 #include "dictionary/pos_matcher.h"
 #include "request/conversion_request.h"
+#include "rewriter/user_segment_history_rewriter.h"
 #include "storage/existence_filter.h"
 #include "testing/gunit.h"
 #include "testing/mozctest.h"
@@ -191,6 +193,7 @@ TEST_F(CollocationRewriterTest, ExactCompoundNeedsUniqueUnprotectedMatch) {
                                    Token::NONE);
   EXPECT_TRUE(Rewrite(&segments));
   EXPECT_EQ(GetTopValue(segments), "化学反応");
+  EXPECT_EQ(segments.segment(0).candidate(0).collocation_id, 0);
   EXPECT_EQ(segments.segment(0).candidate(1).value, "科学");
   EXPECT_EQ(segments.conversion_segments_size(), 2);
 
@@ -294,6 +297,360 @@ TEST_F(CollocationRewriterTest, WholePhraseDoesNotPromoteTheReadingItself) {
   }
 }
 
+TEST_F(CollocationRewriterTest, MatchesSahenStemWithTheSameInflection) {
+  auto filter = storage::ExistenceFilterBuilder::CreateOptimal(64, 2);
+  filter.Insert("原因を追究");
+  filter.Insert("原因を究明し");
+  const std::string data = filter.SerializeAsString();
+  const auto rewriter = CollocationRewriter::Create(
+      dictionary_, pos_matcher_, data, data_manager_.GetCollocationData()[1]);
+  ASSERT_NE(rewriter, nullptr);
+  const uint16_t id = pos_matcher_.GetUnknownId();
+  struct Case {
+    const char* reading;
+    const char* stem_reading;
+    const char* top;
+    const char* next;
+    const char* top_content;
+    const char* next_content;
+    bool promote;
+  };
+  const Case cases[] = {
+      {"ついきゅうし", "ついきゅうし", "追求し", "追究し", "追求し", "追究し",
+       true},
+      {"ついきゅうする", "ついきゅうする", "追求する", "追究する", "追求する",
+       "追究する", true},
+      {"ついきゅうした", "ついきゅうし", "追求した", "追究した", "追求し",
+       "追究し", true},
+      {"ついきゅうし", "ついきゅうし", "追求士", "追究し", "追求士", "追究し",
+       false},
+      // The inflected entry still works without a separate stem entry.
+      {"きゅうめいし", "きゅうめいし", "救命し", "究明し", "救命し", "究明し",
+       true},
+  };
+  for (const Case& test : cases) {
+    SCOPED_TRACE(test.top);
+    const CandidateData cause[] = {
+        {"げんいんを", "げんいん", "原因を", "原因", 0, id, id}};
+    const CandidateData verbs[] = {{test.reading, test.stem_reading, test.top,
+                                    test.top_content, 0, id, id},
+                                   {test.reading, test.stem_reading, test.next,
+                                    test.next_content, 100, id, id}};
+    Segments segments;
+    MakeSegment({"げんいんを", cause}, segments.add_segment());
+    MakeSegment({test.reading, verbs}, segments.add_segment());
+    EXPECT_EQ(rewriter->Rewrite(ConversionRequest(), &segments), test.promote);
+    EXPECT_EQ(segments.segment(1).candidate(0).value,
+              test.promote ? test.next : test.top);
+  }
+}
+
+TEST_F(CollocationRewriterTest, BothNeighborsSupportOnlyTheMiddleSpelling) {
+  using converter::Attribute;
+  using converter::Candidate;
+  const auto triples = ThreeSegmentRewriter::Create(
+      pos_matcher_, data_manager_.GetCollocationData()[1]);
+  ASSERT_NE(triples, nullptr);
+  const ConversionRequest request;
+  const uint16_t id = pos_matcher_.GetGeneralNounId();
+  constexpr int limit = 3453;
+  const CandidateData left[] = {
+      {"のじょせい", "のじょせい", "の女性", "の女性", 0, id, id}};
+  const CandidateData middle[] = {
+      {"かたの", "かた", "型の", "型", 0, id, id},
+      {"かたの", "かた", "方の", "方", 2 * limit, id, id}};
+  const CandidateData right[] = {
+      {"げんかんから", "げんかん", "玄関から", "玄関", 0, id, id}};
+  Segments original;
+  MakeSegment({"のじょせい", left}, original.add_segment());
+  MakeSegment({"かたの", middle}, original.add_segment());
+  MakeSegment({"げんかんから", right}, original.add_segment());
+  original.mutable_segment(1)->mutable_candidate(1)->wcost = limit;
+
+  Segments normal = original;
+  normal.mutable_segment(1)->mutable_candidate(0)->attributes |=
+      Attribute::BEST_CANDIDATE;
+  ASSERT_TRUE(triples->Rewrite(request, &normal));
+  EXPECT_EQ(GetTopValue(normal), "の女性方の玄関から");
+  const auto& a = normal.segment(0).candidate(0);
+  const auto& b = normal.segment(1).candidate(0);
+  const auto& c = normal.segment(2).candidate(0);
+  EXPECT_TRUE(b.attributes & Attribute::BEST_CANDIDATE);
+  EXPECT_FALSE(normal.segment(1).candidate(1).attributes &
+               Attribute::BEST_CANDIDATE);
+  EXPECT_EQ(a.collocation_id, 0);
+  EXPECT_NE(b.collocation_id, 0);
+  EXPECT_EQ(b.collocation_id, Candidate::CollocationId(a, b, c));
+  EXPECT_EQ(c.collocation_id, 0);
+
+  const auto keep = [&](auto change) {
+    Segments probe = original;
+    change(probe);
+    const std::string before = GetTopValue(probe);
+    EXPECT_FALSE(triples->Rewrite(request, &probe)) << before;
+    EXPECT_EQ(GetTopValue(probe), before);
+    EXPECT_EQ(probe.segment(1).candidate(0).collocation_id, 0);
+  };
+  keep([](Segments& s) {
+    auto* seg = s.mutable_segment(0);
+    seg->set_key("さんかく");
+    auto* row = seg->mutable_candidate(0);
+    row->key = row->content_key = "さんかく";
+    row->value = row->content_value = "三角";
+  });
+  keep([](Segments& s) {
+    auto* seg = s.mutable_segment(2);
+    seg->set_key("だつもうしょう");
+    auto* row = seg->mutable_candidate(0);
+    row->key = row->content_key = "だつもうしょう";
+    row->value = row->content_value = "脱毛症";
+  });
+  keep([](Segments& s) { s.set_resized(true); });
+  keep([](Segments& s) {
+    s.mutable_segment(0)->set_segment_type(Segment::HISTORY);
+  });
+  keep([](Segments& s) {
+    s.mutable_segment(2)->mutable_candidate(0)->attributes |=
+        Attribute::CONTEXT_SENSITIVE;
+  });
+  keep([](Segments& s) {
+    Segment* seg = s.mutable_segment(1);
+    const Candidate duplicate = seg->candidate(1);
+    seg->mutable_candidate(1)->attributes |= Attribute::NO_MODIFICATION;
+    *seg->add_candidate() = duplicate;
+  });
+  keep([](Segments& s) {
+    Segment* seg = s.mutable_segment(1);
+    auto* other = seg->insert_candidate(1);
+    *other = seg->candidate(0);
+    other->value = "形の";
+    other->content_value = "形";
+    other->segment_history_match = true;
+  });
+  keep([](Segments& s) { ++s.mutable_segment(1)->mutable_candidate(1)->cost; });
+  keep(
+      [](Segments& s) { ++s.mutable_segment(1)->mutable_candidate(1)->wcost; });
+  keep([](Segments& s) {
+    s.mutable_segment(1)->mutable_candidate(1)->ranking_constraints |=
+        converter::RankingConstraint::NO_TOP;
+  });
+  keep([](Segments& s) {
+    s.mutable_segment(1)->mutable_candidate(0)->attributes |=
+        converter::Attribute::USER_SEGMENT_HISTORY_REWRITER;
+  });
+  keep([](Segments& s) {
+    s.mutable_segment(0)->mutable_candidate(0)->segment_history_match = true;
+  });
+  keep([](Segments& s) {
+    auto* row = s.mutable_segment(2)->mutable_candidate(0);
+    row->reading_correction = Candidate::ReadingCorrection::kRetried;
+    row->corrected_reading = "げんかから";
+  });
+  keep([](Segments& s) {
+    s.mutable_segment(1)->mutable_candidate(1)->user_dictionary_spans.push_back(
+        {0, 0, "かた", "方"});
+  });
+  keep([](Segments& s) {
+    s.mutable_segment(0)->mutable_candidate(0)->proper_noun_spans.push_back(
+        {3, 3, "じょせい", "女性", {"じょせい"}});
+  });
+  keep([&](Segments& s) {
+    s.mutable_segment(1)->mutable_candidate(1)->lid =
+        pos_matcher_.GetLastNameId();
+  });
+  const auto prediction = ConversionRequestBuilder()
+                              .SetRequestType(ConversionRequest::PREDICTION)
+                              .Build();
+  EXPECT_FALSE(triples->Rewrite(prediction, &original));
+  EXPECT_EQ(GetTopValue(original), "の女性型の玄関から");
+}
+
+TEST_F(CollocationRewriterTest, ThreeSegmentsRespectLearnedUnigram) {
+  using converter::Attribute;
+  const dictionary::PosGroup group(data_manager_.GetPosGroupData());
+  UserSegmentHistoryRewriter history(pos_matcher_, group);
+  history.Clear();
+  const auto triples = ThreeSegmentRewriter::Create(
+      pos_matcher_, data_manager_.GetCollocationData()[1]);
+  ASSERT_NE(triples, nullptr);
+  const ConversionRequest request;
+  const uint16_t id = pos_matcher_.GetGeneralNounId();
+  const CandidateData person[] = {{"いし", "いし", "医師", "医師", 0, id, id}};
+  const CandidateData spelling[] = {
+      {"かたの", "かた", "型の", "型", 0, id, id},
+      {"かたの", "かた", "方の", "方", 100, id, id}};
+  const CandidateData door[] = {{"とびら", "とびら", "扉", "扉", 0, id, id}};
+
+  for (bool learned : {false, true}) {
+    SCOPED_TRACE(learned);
+    if (learned) {
+      // Learn just the word, without either neighbor. An early contextual
+      // promotion would disable this unigram lookup in GetScore().
+      Segments committed;
+      Segment* segment = committed.add_segment();
+      MakeSegment({"かたの", spelling}, segment);
+      segment->mutable_candidate(1)->attributes |= Attribute::BEST_CANDIDATE;
+      segment->mutable_candidate(0)->attributes |= Attribute::RERANKED;
+      segment->set_segment_type(Segment::FIXED_VALUE);
+      history.Finish(request, committed);
+    }
+    Segments probe;
+    MakeSegment({"いし", person}, probe.add_segment());
+    MakeSegment({"かたの", spelling}, probe.add_segment());
+    MakeSegment({"とびら", door}, probe.add_segment());
+    ASSERT_FALSE(Rewrite(&probe, request));
+    history.Rewrite(request, &probe);
+    EXPECT_EQ(probe.segment(1).candidate(0).segment_history_match, learned);
+    EXPECT_EQ(triples->Rewrite(request, &probe), !learned);
+    const auto& top = probe.segment(1).candidate(0);
+    EXPECT_EQ(top.value, learned ? "型の" : "方の");
+    EXPECT_TRUE(top.attributes & Attribute::BEST_CANDIDATE);
+    EXPECT_FALSE(probe.segment(1).candidate(1).attributes &
+                 Attribute::BEST_CANDIDATE);
+    EXPECT_EQ(top.collocation_id == 0, learned);
+  }
+}
+
+TEST_F(CollocationRewriterTest, ProtectRankingsOnBothSidesAndAfterHistory) {
+  using converter::Attribute;
+  auto filter = storage::ExistenceFilterBuilder::CreateOptimal(64, 2);
+  filter.Insert("法定の義務");
+  filter.Insert("責任を負わ");
+  const std::string data = filter.SerializeAsString();
+  const auto rewriter = CollocationRewriter::Create(
+      dictionary_, pos_matcher_, data, data_manager_.GetCollocationData()[1]);
+  ASSERT_NE(rewriter, nullptr);
+  const uint16_t id = pos_matcher_.GetUnknownId();
+  const CandidateData court[] = {
+      {"ほうていの", "ほうてい", "法廷の", "法廷", 0, id, id},
+      {"ほうていの", "ほうてい", "法定の", "法定", 100, id, id},
+  };
+  const CandidateData duty[] = {
+      {"ぎむを", "ぎむ", "義務を", "義務", 0, id, id},
+  };
+  const CandidateData liability[] = {
+      {"せきにんを", "せきにん", "責任を", "責任", 0, id, id},
+  };
+  const CandidateData verb[] = {
+      {"おわない", "おわ", "追わない", "追わ", 0, id, id},
+      {"おわない", "おわ", "負わない", "負わ", 100, id, id},
+  };
+  const uint16_t adverb_id = pos_matcher_.GetAdverbId();
+  const CandidateData adverb[] = {
+      {"まったく", "まったく", "全く", "全く", 0, adverb_id, adverb_id},
+  };
+  // The right segment has a suffix, so whole-phrase fallback cannot
+  // conceal a missing guard in the regular collocation lookup.
+  enum Target { kLeft, kRight, kAfterHistory, kAcrossAdverb };
+  for (const auto target : {kLeft, kRight, kAfterHistory, kAcrossAdverb}) {
+    SCOPED_TRACE(target);
+    Segments source;
+    if (target == kLeft) {
+      MakeSegment({"ほうていの", court}, source.add_segment());
+      MakeSegment({"ぎむを", duty}, source.add_segment());
+    } else {
+      MakeSegment({"せきにんを", liability}, source.add_segment());
+      if (target == kAcrossAdverb)
+        MakeSegment({"まったく", adverb}, source.add_segment());
+      MakeSegment({"おわない", verb}, source.add_segment());
+      if (target == kAfterHistory)
+        source.mutable_segment(0)->set_segment_type(Segment::HISTORY);
+    }
+    const size_t index = target == kLeft ? 0 : source.segments_size() - 1;
+    Segments normal = source;
+    EXPECT_TRUE(rewriter->Rewrite(ConversionRequest(), &normal));
+    EXPECT_EQ(normal.segment(index).candidate(0).value,
+              source.segment(index).candidate(1).value);
+
+    const auto& winner = normal.segment(index).candidate(0);
+    if (target == kLeft || target == kRight) {
+      const auto& left = normal.segment(0).candidate(0);
+      const auto& right = normal.segment(1).candidate(0);
+      EXPECT_NE(winner.collocation_id, 0);
+      EXPECT_EQ(winner.collocation_id,
+                converter::Candidate::CollocationId(left, right));
+      EXPECT_EQ(normal.segment(1 - index).candidate(0).collocation_id, 0);
+      auto copy = left;
+      copy.value += "別";
+      EXPECT_NE(winner.collocation_id,
+                converter::Candidate::CollocationId(copy, right));
+      copy = winner;
+      copy.Clear();
+      EXPECT_EQ(copy.collocation_id, 0);
+      // A second rewrite already starts with the collocation on top.
+      Segments repeated = normal;
+      EXPECT_TRUE(rewriter->Rewrite(ConversionRequest(), &repeated));
+      EXPECT_EQ(repeated.segment(index).candidate(0).collocation_id, 0);
+    } else {
+      EXPECT_EQ(winner.collocation_id, 0);
+    }
+
+    // Promoting the third candidate preserves the relative order of
+    // the previous winner and the protected runner-up, not their indices.
+    Segments middle = source;
+    auto* protected_row = middle.mutable_segment(index)->insert_candidate(1);
+    protected_row->key = protected_row->value = source.segment(index).key();
+    protected_row->content_key = protected_row->content_value =
+        source.segment(index).candidate(0).content_key;
+    protected_row->cost = 50;
+    protected_row->lid = protected_row->rid = id;
+    protected_row->attributes = Attribute::NO_MODIFICATION;
+    EXPECT_TRUE(rewriter->Rewrite(ConversionRequest(), &middle));
+    const auto& ranked = middle.segment(index);
+    ASSERT_EQ(ranked.candidates_size(), 3);
+    EXPECT_EQ(ranked.candidate(0).value,
+              source.segment(index).candidate(1).value);
+    EXPECT_EQ(ranked.candidate(1).value,
+              source.segment(index).candidate(0).value);
+    EXPECT_EQ(ranked.candidate(2).value, source.segment(index).key());
+    EXPECT_EQ(ranked.candidate(2).attributes, Attribute::NO_MODIFICATION);
+
+    // The unmodified neighbor is still usable as read-only context.
+    Segments neighbor = source;
+    const size_t other = target == kLeft ? 1 : 0;
+    neighbor.mutable_segment(other)->mutable_candidate(0)->attributes |=
+        Attribute::NO_MODIFICATION;
+    EXPECT_TRUE(rewriter->Rewrite(ConversionRequest(), &neighbor));
+    EXPECT_EQ(GetTopValue(neighbor), GetTopValue(normal));
+    EXPECT_EQ(neighbor.segment(other).candidate(0).attributes,
+              Attribute::NO_MODIFICATION);
+
+    const auto check = [&](Segments probe) {
+      EXPECT_FALSE(rewriter->Rewrite(ConversionRequest(), &probe));
+      EXPECT_EQ(GetTopValue(probe), GetTopValue(source));
+      EXPECT_EQ(probe.segment(index).candidate(1).value,
+                source.segment(index).candidate(1).value);
+    };
+    for (const auto flag :
+         {Attribute::USER_DICTIONARY, Attribute::NO_MODIFICATION,
+          Attribute::RERANKED, Attribute::USER_SEGMENT_HISTORY_REWRITER}) {
+      SCOPED_TRACE(flag);
+      for (int rank : {0, 1}) {
+        SCOPED_TRACE(rank);
+        Segments protected_order = source;
+        protected_order.mutable_segment(index)
+            ->mutable_candidate(rank)
+            ->attributes |= flag;
+        check(protected_order);
+      }
+    }
+    for (int rank : {0, 1}) {
+      SCOPED_TRACE(rank);
+      Segments span = source;
+      auto* row = span.mutable_segment(index)->mutable_candidate(rank);
+      row->user_dictionary_spans.push_back(
+          {0, 0, row->content_key, row->content_value, id, id});
+      check(span);
+
+      Segments barred = source;
+      barred.mutable_segment(index)
+          ->mutable_candidate(rank)
+          ->ranking_constraints |= converter::RankingConstraint::NO_TOP;
+      check(barred);
+    }
+  }
+}
+
 TEST_F(CollocationRewriterTest, KeepProtectedOrUnrelatedPhraseOrder) {
   const auto prediction = ConversionRequestBuilder()
                               .SetRequestType(ConversionRequest::PREDICTION)
@@ -315,6 +672,14 @@ TEST_F(CollocationRewriterTest, KeepProtectedOrUnrelatedPhraseOrder) {
     custom.mutable_segment(0)->mutable_candidate(0)->attributes |=
         converter::Attribute::USER_DICTIONARY;
     check(custom);
+
+    for (int rank : {0, 1}) {
+      Segments span = original;
+      auto* row = span.mutable_segment(0)->mutable_candidate(rank);
+      row->user_dictionary_spans.push_back(
+          {0, 0, row->content_key, row->content_value, row->lid, row->rid});
+      check(span);
+    }
 
     Segments costly = original;
     costly.mutable_segment(0)->mutable_candidate(1)->cost = 10000;
