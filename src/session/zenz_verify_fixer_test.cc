@@ -810,6 +810,69 @@ TEST(ZenzVerifyFixerTest, ContextReviewStopsOnlyWhenBothPassesMustFail) {
   }
 }
 
+TEST(ZenzVerifyFixerTest, ContextReviewSkipsImpossiblePassesAfterFullChecks) {
+  const std::string original = std::string(kBefore) + "機関" + kAfter;
+  const float threshold = std::log(10.0f);
+  for (const bool unknown : {false, true}) {
+    SCOPED_TRACE(unknown);
+    ZenzVerifyFixer fixer(original, 3);
+    std::vector<std::string> words = {"機関", "基幹", "キカン"};
+    if (unknown) words.push_back("期間");
+    fixer.SupplyFocus({{kBefore}, words, {kAfter}});
+    fixer.OnVerified(std::vector<ZenzTokenInfo>{Token(kBefore, 0, {}),
+                                                Token("機関", -threshold,
+                                                      {{"基幹", -2},
+                                                       {"キカン", -2.1f},
+                                                       {"期間", -2.2f},
+                                                       {"機関", -threshold}}),
+                                                Token(kAfter, 0, {}), End(0)});
+    fixer.StartFocus(original);
+    fixer.StartContextReview(LongReadings());
+    const auto supply = [&](const std::string& target, float score) {
+      ASSERT_TRUE(fixer.reviewing());
+      ASSERT_EQ(fixer.FocusTarget(), target);
+      fixer.ScoreFocus({Token(target, score, {}), End(0)});
+    };
+    // Neither a tie with the original nor an always protected spelling
+    // can win pass one. Both full checks belong to this very review.
+    supply(std::string(kBefore) + "基幹" + kAfter, -threshold);
+    supply(std::string(kBefore) + "キカン" + kAfter, 0);
+    const std::string local = std::string("期間") + kAfter;
+    if (unknown) {
+      // The fourth-ranked edit still needs independent local support
+      // before its full score. Equality at log(10) suffices in both.
+      supply(std::string("機関") + kAfter, -threshold);
+      supply(local, 0);
+      supply(kBefore + local, 0);
+    }
+    EXPECT_FALSE(fixer.reviewing());
+    EXPECT_EQ(fixer.FocusWinner(), unknown ? kBefore + local : "");
+  }
+}
+
+TEST(ZenzVerifyFixerTest, CachedFullScoreDoesNotBypassReviewOfLocalWindow) {
+  const std::string original = std::string(kBefore) + "機関" + kAfter;
+  const std::string local = std::string("期間") + kAfter;
+  ZenzVerifyFixer fixer(original, 3);
+  fixer.SupplyFocus({{kBefore}, {"機関", "期間", "基幹"}, {kAfter}});
+  fixer.OnVerified(std::vector<ZenzTokenInfo>{
+      Token(kBefore, 0, {}),
+      Token("機関", -5, {{"期間", -3.5f}, {"基幹", -4.5f}, {"機関", -5}}),
+      Token(kAfter, 0, {}), End(0)});
+  fixer.StartFocus(original);
+  ASSERT_EQ(fixer.FocusTarget(), kBefore + local);
+  fixer.ScoreFocus({Token(kBefore + local, -6, {}), End(0)});
+  ASSERT_FALSE(fixer.focusing());
+  fixer.StartContextReview(LongReadings());
+  const std::string fresh = std::string(kBefore) + "基幹" + kAfter;
+  ASSERT_EQ(fixer.FocusTarget(), fresh);
+  fixer.ScoreFocus({Token(fresh, -6, {}), End(0)});
+  // Neither edit can win. Only the fresh request screened its local texts.
+  ASSERT_TRUE(fixer.reviewing());
+  EXPECT_EQ(fixer.FocusTarget(), std::string("機関") + kAfter);
+  EXPECT_EQ(fixer.ReviewLocalTexts().alternative, local);
+}
+
 TEST(ZenzVerifyFixerTest, ContextReviewMultipleChoicesStillFilterLocally) {
   const std::string original = std::string(kBefore) + "機関" + kAfter;
   ZenzVerifyFixer fixer(original, 3);

@@ -6422,7 +6422,7 @@ bool Session::SubmitFocusCandidate(const std::string& baseline) {
   fixer.StartFocus(baseline, CanRerankSentence(), readings, context,
                    initial_readings,
                    /*prune_rejected=*/check.space || ReviewAllowed());
-  // Reserve four polls for validation and final conversion on every round.
+  // Normally reserve four polls for validation and final conversion.
   constexpr int64_t kReserveMsec = 4 * kZenzCheckPollMsec;
   // A previously verified sentence can reappear after a fallback. Consume
   // hits one at a time so the ordinary stopping rule still runs between them.
@@ -6482,11 +6482,18 @@ bool Session::SubmitFocusCandidate(const std::string& baseline) {
     fixer.FinishFocus();
     return false;
   }
+  // If neither SubmitRerank nor SubmitNamedWindow has a follow-up on
+  // Space, this context review can use the same reserve as a final rerank.
+  const bool final_review =
+      check.space && !direct && fixer.reviewing() &&
+      !fixer.HasRerankChoices() &&
+      (check.named_groups.empty() || baseline == check.mozc_value) &&
+      ReviewAllowed();
   const int64_t remaining =
       absl::ToInt64Milliseconds(CurrentZenzCheckDeadline() - now) -
-      (live_direct ? kReplayReserveMsec
-       : direct    ? kZenzCheckPollMsec
-                   : kReserveMsec);
+      (live_direct || final_review ? kReplayReserveMsec
+       : direct                    ? kZenzCheckPollMsec
+                                   : kReserveMsec);
   const int64_t rounds = std::max<int64_t>(
       1, fixer.verifies() + static_cast<int64_t>(fixer.FocusScored()));
   const int64_t elapsed = absl::ToInt64Milliseconds(now - check.issued_at);

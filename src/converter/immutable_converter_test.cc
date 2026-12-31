@@ -1186,8 +1186,10 @@ TEST(ImmutableConverterTest, KeepsUniqueSpellingOnlyDuringSuggestionCheck) {
 TEST(ImmutableConverterTest, SurfacePrefixNumberAfterCompetingPaths) {
   MockDataAndImmutableConverter fixture;
   const auto& pos = fixture.GetPosMatcher();
-  for (const bool with_history : {false, true}) {
+  enum Case { kMixedLength, kTied, kCheaperLater, kForced, kMixedNumber };
+  const auto check_path = [&](Case test, bool with_history) {
     SCOPED_TRACE(with_history);
+    SCOPED_TRACE(test);
     Lattice lattice;
     const std::string history = with_history ? "まえ" : "";
     lattice.SetKey(history + "えーびーさんじゅういっこを");
@@ -1204,13 +1206,24 @@ TEST(ImmutableConverterTest, SurfacePrefixNumberAfterCompetingPaths) {
     Node* start = lattice.bos_node();
     if (with_history) {
       start = add(start, history, "前", pos.GetGeneralNounId());
+      start->cost = 1;
+      add(lattice.bos_node(), history, "まえ", pos.GetGeneralNounId());
     }
-    // The first reachable predecessor still needs B, so only the later
-    // predecessors need to interpret 三十 followed by 一個 as 31個.
     Node* wrong = add(start, "えーびー", "Ｘ", pos.GetGeneralNounId());
-    add(start, "えーびー", "Ａ", pos.GetGeneralNounId());
+    if (test == kMixedLength) {
+      // Only the later predecessors are ready to match the number.
+      add(start, "えーびー", "Ａ", pos.GetGeneralNounId());
+    }
     Node* first = add(start, "えーびー", "ＡＢ", pos.GetGeneralNounId());
-    Node* tied = add(start, "えーびー", "AB", pos.GetGeneralNounId());
+    Node* second = add(start, "えーびー", "AB", pos.GetGeneralNounId());
+    if (test == kCheaperLater) {
+      // The second spelling can use the cheaper history node.
+      if (with_history) {
+        first->constrained_prev = start;
+      } else {
+        first->wcost = 1;
+      }
+    }
     Node* tens = add(first, "さんじゅう", "三十", pos.GetKanjiNumberId());
     Node* units = add(tens, "いっこ", "一個", pos.GetKanjiNumberId());
     Node* tail = add(units, "を", "を", pos.GetGeneralNounId());
@@ -1225,12 +1238,24 @@ TEST(ImmutableConverterTest, SurfacePrefixNumberAfterCompetingPaths) {
     // Viterbi reached this predecessor, but the prefix search did not.
     tens->constrained_prev = wrong;
     EXPECT_EQ(fix(), SurfacePrefixOutcome::kNoPath);
-    tens->constrained_prev = nullptr;
+    tens->constrained_prev = test == kForced ? second : nullptr;
+    if (test != kForced) {
+      // The two number nodes share a left ID. Only pending 三十 can
+      // match 31個, even when 四十 has the lower incoming path cost.
+      const bool mixed = test == kMixedNumber;
+      add(first, "さんじゅう", mixed ? "四十" : "三十", pos.GetKanjiNumberId());
+      if (mixed) tens->wcost = 1;
+    }
     ASSERT_EQ(fix(), SurfacePrefixOutcome::kApplied);
-    EXPECT_EQ(tens->constrained_prev, first);
-    EXPECT_NE(tens->constrained_prev, tied);
+    EXPECT_EQ(tens->constrained_prev,
+              test == kCheaperLater || test == kForced ? second : first);
     EXPECT_EQ(units->constrained_prev, tens);
     EXPECT_EQ(tail->constrained_prev, nullptr);
+  };
+  for (const Case test :
+       {kMixedLength, kTied, kCheaperLater, kForced, kMixedNumber}) {
+    check_path(test, false);
+    check_path(test, true);
   }
 }
 

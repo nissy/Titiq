@@ -23691,6 +23691,91 @@ TEST_F(SessionTest, LongContextReviewOnSpacePreservesNameAndFixesOtherWord) {
   }
 }
 
+TEST_F(SessionTest, SpaceContextReviewUsesOnlyUnclaimedRerankTime) {
+  enum class Next { kFinish, kReview, kRerank };
+  struct Case {
+    bool ready;
+    int remaining;
+    Next next;
+    bool follow_up = false;
+  };
+  for (const Case test :
+       {Case{true, 12, Next::kReview}, Case{true, 11, Next::kFinish},
+        Case{false, 19, Next::kFinish}, Case{false, 20, Next::kReview},
+        Case{true, 19, Next::kRerank, true},
+        Case{true, 20, Next::kReview, true}}) {
+    SCOPED_TRACE(test.follow_up);
+    SCOPED_TRACE(test.remaining);
+    ScopedClockMock clock(absl::UnixEpoch());
+    MockEngine engine;
+    auto converter = CreateEngineConverterMock(&engine);
+    Session session(engine);
+    SessionTestPeer peer(session);
+    InitSessionToPrecomposition(&session);
+    auto config = session.context().GetConfig();
+    config.set_use_live_conversion(false);
+    config.set_use_zenz_live_correction(true);
+    config.set_use_rinna_reranking(true);
+    session.SetConfig(config);
+    commands::Command command;
+    Segments source;
+    ZenzVerifyFixer::Groups groups;
+    for (int i = 0; i < 12; ++i) {
+      InsertCharacterChars("aiueo", &session, &command);
+      auto* segment = source.add_segment();
+      segment->set_key("あいうえお");
+      auto* c = segment->add_candidate();
+      c->key = c->value = c->content_key = c->content_value = "あいうえお";
+      groups.push_back({c->value});
+    }
+    EXPECT_CALL(*converter, StartConversion(_, _))
+        .WillRepeatedly(DoAll(SetArgPointee<1>(source), Return(true)));
+    peer.zenz_live_corrector_() = std::make_unique<ZenzLiveCorrector>(
+        std::make_unique<UnansweredZenzClient>());
+    command.Clear();
+    ASSERT_TRUE(session.Convert(&command));
+    ASSERT_TRUE(peer.zenz_checking());
+    auto& check = peer.zenz_check();
+    ASSERT_TRUE(check.space);
+    ASSERT_FALSE(check.checked.empty());
+    peer.zenz_live_corrector_()->CancelPending();
+    check.rerank = test.ready ? decltype(check.rerank)::kReady
+                              : decltype(check.rerank)::kUnavailable;
+    // When the same edit is available for reranking, keep the 16 ms
+    // reserve. At 19 ms the next request must go directly to reranking.
+    groups[4].push_back("愛うえお");
+    const std::string shown = check.mozc_value;
+    const size_t at = std::string("あいうえお").size() * 4;
+    check.verify_fixer.emplace(shown, 3.0f);
+    check.verify_fixer->SupplyFocus(
+        groups, 0, test.follow_up ? groups : ZenzVerifyFixer::Groups{});
+    check.verify_fixer->OnVerified(std::vector<zenz::ZenzTokenInfo>{
+        VerifyToken(shown.substr(0, at), 0, {}),
+        VerifyToken("あ", -2, {{"愛", -1.5f}, {"あ", -2}}),
+        VerifyToken(shown.substr(at + std::string("あ").size()), -1, {}),
+        VerifyToken("", 0, {})});
+    ASSERT_TRUE(check.verify_fixer->done());
+    clock->Advance(absl::Milliseconds(80 - test.remaining));
+    command.Clear();
+    ASSERT_TRUE(peer.AdvanceZenzVerifyCorrection(&command));
+    ASSERT_EQ(peer.zenz_checking(), test.next != Next::kFinish);
+    if (test.next != Next::kFinish) {
+      const auto& fixer = *peer.zenz_check().verify_fixer;
+      EXPECT_EQ(fixer.HasRerankChoices(), test.follow_up);
+      EXPECT_EQ(fixer.reviewing(), test.next == Next::kReview);
+      EXPECT_EQ(fixer.reranking(), test.next == Next::kRerank);
+      ASSERT_TRUE(command.output().has_callback());
+      clock->Advance(absl::Milliseconds(test.remaining));
+      command.Clear();
+      ASSERT_TRUE(peer.AdvancePendingZenzLiveCorrection(&command));
+    }
+    EXPECT_FALSE(peer.zenz_checking());
+    EXPECT_FALSE(peer.zenz_fix_taken());
+    EXPECT_EQ(GetComposition(command), shown);
+    EXPECT_FALSE(command.output().has_result());
+  }
+}
+
 TEST_F(SessionTest, LongContextReviewSettingsKeepSpaceButForgetPrompt) {
   MockEngine engine;
   auto converter = CreateEngineConverterMock(&engine);

@@ -424,6 +424,15 @@ void ZenzVerifyFixer::AdvanceReview() {
     }
   }
 
+  // Only a fresh full reply establishes that the session screened both
+  // the full edit and its local window. Preserve requests for cached or
+  // unknown edits. Pass two accepts equality at the threshold.
+  const auto ruled_out = [&](const Alternative& edit, bool first_pass) {
+    return edit.full_checked &&
+           ((first_pass ? edit.whole <= 0 : edit.whole < threshold) ||
+            protection(edit) == Protection::kAlways);
+  };
+
   // Pass one: pick the best mean gain among close top-three candidates.
   // Each edit must improve the whole sentence and do at least as well
   // locally. If combined, the full combination must also be verified.
@@ -432,13 +441,19 @@ void ZenzVerifyFixer::AdvanceReview() {
   // in the same segment can overturn an otherwise disqualifying edit.
   FocusSentence candidate;
   size_t next = 0;
-  bool rejected = false;
+  // A losing edit can block a competing winner on the sum of scores.
+  // Skip the entire pass only when no edit could be accepted.
+  bool rejected = std::none_of(
+      state.choices.begin(), state.choices.end(), [&](const Alternative& edit) {
+        return edit.first_pass && !ruled_out(edit, /*first_pass=*/true);
+      });
   for (size_t i = 0; i < groups.size(); ++i) {
     const Alternative* best = nullptr;
     while (next < state.choices.size() && state.choices[next].segment == i) {
       const size_t index = next++;
       const auto& choice = state.choices[index];
       if (!choice.first_pass) continue;
+      if (rejected && ruled_out(choice, /*first_pass=*/false)) continue;
       if (!evaluate(index)) return;
       if (choice.whole + choice.partial >
           (best ? best->whole + best->partial : 0.0f)) {
@@ -489,6 +504,7 @@ void ZenzVerifyFixer::AdvanceReview() {
   float strength = threshold;
   for (size_t i = 0; i < state.choices.size(); ++i) {
     const auto& choice = state.choices[i];
+    if (ruled_out(choice, /*first_pass=*/false)) continue;
     if (!evaluate(i)) return;
     const float gain = std::min(choice.whole, choice.partial);
     if (gain >= strength && !protected_word(choice)) {

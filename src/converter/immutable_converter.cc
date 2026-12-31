@@ -3198,8 +3198,10 @@ SurfacePrefixOutcome ImmutableConverter::FixPathForSurfacePrefix(
     const std::vector<SurfacePrefixState>* paths;  // null for BOS/history
   };
   std::vector<Predecessor> reachable;
+  std::unordered_map<uint16_t, const Predecessor*> best_by_lid;
   for (size_t pos = history_key_size; pos < key_size; ++pos) {
     if (lattice->begin_nodes(pos).empty()) continue;
+    best_by_lid.clear();  // Entries point into reachable at this position.
     reachable.clear();
     for (const Node* lnode : lattice->end_nodes(pos)) {
       if (pos == history_key_size) {
@@ -3211,16 +3213,46 @@ SurfacePrefixOutcome ImmutableConverter::FixPathForSurfacePrefix(
       }
     }
     if (reachable.empty()) continue;
+    // With a single common matching state, every predecessor permits the
+    // same next states. Only the incoming cost varies, and the word cost
+    // is independent of the predecessor. BOS/history all start at zero
+    // matched bytes with no pending number.
+    const bool shared = reachable.size() > 1 &&
+                        (pos == history_key_size ||
+                         absl::c_all_of(reachable, [&](const Predecessor& p) {
+                           const auto& first = reachable.front().paths->front();
+                           return p.paths->size() == 1 &&
+                                  p.paths->front().matched == first.matched &&
+                                  p.paths->front().number == first.number;
+                         }));
     for (const Node* rnode : lattice->begin_nodes(pos)) {
       if (rnode->prev == nullptr) {
         continue;  // Not reachable in Viterbi.
+      }
+      absl::Span<const Predecessor> incoming = reachable;
+      if (shared && rnode->constrained_prev == nullptr) {
+        auto& best = best_by_lid[rnode->lid];
+        if (best == nullptr) {
+          int minimum = INT_MAX;
+          // Keep the first predecessor on ties, just like relax.
+          for (const auto& p : reachable) {
+            const int base = p.paths ? p.paths->front().cost : p.node->cost;
+            const int cost =
+                base + connector_.GetTransitionCost(p.node->rid, rnode->lid);
+            if (cost < minimum || best == nullptr) {
+              minimum = cost;
+              best = &p;
+            }
+          }
+        }
+        incoming = {best, 1};
       }
       std::optional<std::string> value;
       std::optional<bool> is_number;
       absl::string_view numerals;
       bool arabic_node = false;
       std::string suffix;
-      for (const auto& [lnode, paths] : reachable) {
+      for (const auto& [lnode, paths] : incoming) {
         if (rnode->constrained_prev != nullptr &&
             rnode->constrained_prev != lnode) {
           continue;

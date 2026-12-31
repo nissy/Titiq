@@ -1542,6 +1542,11 @@ void ZenzVerifyFixer::ScoreFocus(const Tokens& tokens) {
   }
   if (reviewing()) {
     (*scores_)[{review_->slot, review_->target}] = score;
+    if (review_->slot == 0 && review_->active_choice) {
+      auto& edit = review_->choices[*review_->active_choice];
+      edit.whole = score - focus_initial_;
+      edit.full_checked = true;
+    }
     AdvanceReview();
     return;
   }

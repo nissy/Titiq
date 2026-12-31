@@ -226,6 +226,7 @@ class ZenzVerifyFixer {
       return nullptr;
     return candidate;
   }
+  bool HasRerankChoices() const { return !rerank_choices_.empty(); }
   bool reranking() const { return rerank_pending_; }
   void FinishRerank(size_t index);
   // Only worker responses count towards the cost of another request.
@@ -317,6 +318,9 @@ class ZenzVerifyFixer {
     bool first_pass;
     float partial = 0;
     float whole = 0;
+    // A cached score alone does not establish that both views of this
+    // particular edit passed the current review's privacy checks.
+    bool full_checked = false;
     bool evaluated = false;
   };
   struct Review {
