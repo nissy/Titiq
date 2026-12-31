@@ -644,12 +644,11 @@ ZenzLiveResponse ZenzUnixSocketClient::Convert(
   }
   // A check is answered with its tokens; text written for a continuation
   // is answered with the text alone.
-  const uint16_t version = request.verify && request.rerank
-                               ? zenz::kZenzWireVersionRerank
-                           : request.verify ? kZenzWireVersionVerify
-                                            : kZenzWireVersion;
+  uint16_t version = request.verify && request.rerank
+                         ? zenz::kZenzWireVersionRerank
+                     : request.verify ? kZenzWireVersionVerify
+                                      : kZenzWireVersion;
   request_header.magic = kZenzWireMagic;
-  request_header.version = version;
   request_header.kind = kZenzWireKindRequest;
   request_header.generation = request.generation;
   request_header.timeout_msec = request.timeout_msec;
@@ -671,14 +670,29 @@ ZenzLiveResponse ZenzUnixSocketClient::Convert(
     else if (request.preload == ZenzLiveRequest::Preload::kSpace)
       request_header.max_output_chars = zenz::kZenzVerifyPreload;
   }
+  std::string batch;
+  std::string_view target = request.verify_target;
+  const auto& alternative = request.verify_alternative;
+  if (version == kZenzWireVersionVerify &&
+      zenz::IsZenzBranchId(request_header.max_output_chars) &&
+      request.branch.batch_verify && !alternative.empty() && !target.empty() &&
+      alternative.size() < kZenzWireMaxVerifyTargetBytes - target.size() &&
+      target.find('\0') == target.npos &&
+      alternative.find('\0') == alternative.npos) {
+    batch = request.verify_target;
+    batch.push_back('\0');
+    batch.append(alternative);
+    target = batch;
+    version = zenz::kZenzWireVersionBatchVerify;
+  }
+  request_header.version = version;
   request_header.prompt_size = static_cast<uint32_t>(request.prompt.size());
 
   bool ok = WriteAll(socket_fd.get(), &request_header, sizeof(request_header),
                      request_deadline, &timed_out, cancellation_read.get());
   if (ok && request.verify) {
     ZenzWireVerifyHeader verify_header = {};
-    verify_header.target_size =
-        static_cast<uint32_t>(request.verify_target.size());
+    verify_header.target_size = static_cast<uint32_t>(target.size());
     ok = WriteAll(socket_fd.get(), &verify_header, sizeof(verify_header),
                   request_deadline, &timed_out, cancellation_read.get());
   }
@@ -687,10 +701,10 @@ ZenzLiveResponse ZenzUnixSocketClient::Convert(
                   static_cast<uint32_t>(request.prompt.size()),
                   request_deadline, &timed_out, cancellation_read.get());
   }
-  if (ok && request.verify && !request.verify_target.empty()) {
-    ok = WriteAll(socket_fd.get(), request.verify_target.data(),
-                  static_cast<uint32_t>(request.verify_target.size()),
-                  request_deadline, &timed_out, cancellation_read.get());
+  if (ok && request.verify && !target.empty()) {
+    ok = WriteAll(socket_fd.get(), target.data(),
+                  static_cast<uint32_t>(target.size()), request_deadline,
+                  &timed_out, cancellation_read.get());
   }
   if (!ok) {
     response.timeout = timed_out;
@@ -717,7 +731,7 @@ ZenzLiveResponse ZenzUnixSocketClient::Convert(
   if (response_header.version != version) {
     // An older scorer answers a check with an error in its own version.
     // This request is lost; no more checks are asked of it.
-    if (request.verify && !request.rerank &&
+    if (version == kZenzWireVersionVerify &&
         response_header.version < version &&
         response_header.status != kZenzWireStatusOk) {
       std::lock_guard<std::mutex> lock(verify_unsupported_mutex_);
@@ -794,7 +808,13 @@ ZenzLiveResponse ZenzUnixSocketClient::Convert(
   if (response.ok && request.verify && !request.rerank && peer.pid > 0 &&
       request.preload != ZenzLiveRequest::Preload::kNone) {
     peer.id = BranchId(response.debug);
-    if (peer.id) response.branch = peer;
+    if (peer.id) {
+      peer.batch_verify =
+          request.preload == ZenzLiveRequest::Preload::kSpace &&
+          (response.debug.ends_with(" batch_verify=1") ||
+           response.debug.find(" batch_verify=1 ") != std::string::npos);
+      response.branch = peer;
+    }
   }
   return response;
 }

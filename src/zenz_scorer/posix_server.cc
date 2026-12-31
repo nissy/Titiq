@@ -325,6 +325,7 @@ bool SendResponse(int fd, uint32_t generation,
   }
   const bool with_token_info = version == kZenzWireVersionTokenInfo ||
                                version == kZenzWireVersionVerify ||
+                               version == zenz::kZenzWireVersionBatchVerify ||
                                version == zenz::kZenzWireVersionRerank;
   ZenzWireTokenInfoHeader token_info_header = {};
   if (with_token_info) {
@@ -598,6 +599,7 @@ bool PosixZenzScorerServer::HandleClient(int client_fd,
       (header.version != kZenzWireVersion &&
        header.version != kZenzWireVersionTokenInfo &&
        header.version != kZenzWireVersionVerify &&
+       header.version != zenz::kZenzWireVersionBatchVerify &&
        header.version != zenz::kZenzWireVersionRerank) ||
       header.kind != kZenzWireKindRequest) {
     SendResponse(client_fd, header.generation,
@@ -636,7 +638,8 @@ bool PosixZenzScorerServer::HandleClient(int client_fd,
       (version == kZenzWireVersionVerify &&
        header.max_output_chars == zenz::kZenzVerifyLivePreload);
   request.rerank = version == zenz::kZenzWireVersionRerank;
-  request.verify = version == kZenzWireVersionVerify || request.rerank;
+  const bool batch = version == zenz::kZenzWireVersionBatchVerify;
+  request.verify = version == kZenzWireVersionVerify || request.rerank || batch;
   if (request.verify && zenz::IsZenzBranchId(header.max_output_chars))
     request.branch_id = header.max_output_chars;
   request.want_token_info =
@@ -672,6 +675,20 @@ bool PosixZenzScorerServer::HandleClient(int client_fd,
                                          : "prompt_read_failed"),
                  version);
     return true;
+  }
+
+  if (batch) {
+    auto& target = request.verify_target;
+    const auto split = target.find('\0');
+    if (!request.branch_id || split == target.npos || split == 0 ||
+        split + 1 == target.size() ||
+        target.find('\0', split + 1) != target.npos) {
+      SendResponse(client_fd, request.generation,
+                   ErrorResponse("invalid_verify_batch"), version);
+      return true;
+    }
+    request.verify_alternative = target.substr(split + 1);
+    target.resize(split);
   }
 
   // The synchronous backend can monitor peer closure while it waits for

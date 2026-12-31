@@ -1140,6 +1140,7 @@ TEST(LlamaVerifyBackendTest, SameGenerationDoesNotAuthorizeBranchReuse) {
     auto debug = run(kTarget, true, 0);
     constexpr std::string_view field = " branch_id=";
     const auto pos = debug.find(field);
+    EXPECT_EQ(debug.find(" batch_verify=1") != debug.npos, pos != debug.npos);
     if (pos == debug.npos) return uint32_t{0};
     return static_cast<uint32_t>(
         std::strtoul(debug.c_str() + pos + field.size(), nullptr, 10));
@@ -1163,6 +1164,65 @@ TEST(LlamaVerifyBackendTest, SameGenerationDoesNotAuthorizeBranchReuse) {
     count = count.substr(0, count.find(' '));
     EXPECT_NE(debug.find(" reused=" + count + " "), std::string::npos);
   }
+}
+
+TEST_P(LlamaVerifierTest, VerifiesAlternativeOnlyOnAnActiveMatchingPath) {
+  LlamaVerifierOptions options;
+  options.model_path = ModelPath();
+  if (options.model_path.empty()) GTEST_SKIP();
+  options.use_gpu = GetParam();
+  LlamaVerifier verifier(options);
+  std::string error;
+  ASSERT_TRUE(verifier.Load(&error)) << error;
+  std::vector<zenz::ZenzTokenInfo> got;
+  LlamaVerifierStats stats;
+  constexpr char primary[] = "型が凝る";
+  constexpr char alternative[] = "型がこる";
+  const auto check = [&](std::string_view target, std::string_view extra = {},
+                         uint32_t id = 1, std::string_view prompt = kPrompt) {
+    return verifier.Verify(prompt, target, &got, &stats, &error,
+                           LlamaVerifier::Check::kRegular, id, extra);
+  };
+  // Independent results for both suffixes, including the prediction of EOS.
+  ASSERT_TRUE(check(primary)) << error;
+  const auto expected_primary = got;
+  ASSERT_TRUE(check(alternative)) << error;
+  const auto expected_other = got;
+  const auto expect_result = [&](const auto& expected) {
+    ASSERT_EQ(got.size(), expected.size());
+    for (size_t i = 0; i < got.size(); ++i) {
+      EXPECT_EQ(got[i].bytes, expected[i].bytes);
+      // Metal can round the same logits differently across batch widths.
+      EXPECT_NEAR(got[i].logprob, expected[i].logprob, 0.1);
+      ASSERT_FALSE(got[i].top.empty());
+      EXPECT_EQ(got[i].top.front().bytes, expected[i].top.front().bytes);
+    }
+  };
+  verifier.BeginConversion(1);
+  ASSERT_TRUE(check(kTarget, primary)) << error;
+  EXPECT_EQ(stats.batch_extra, 0);
+  const bool gpu = stats.gpu;
+  ASSERT_TRUE(check(primary, alternative)) << error;
+  EXPECT_EQ(stats.gpu, gpu);
+  const int extra = stats.batch_extra;
+  EXPECT_EQ(extra > 0, gpu);
+  expect_result(expected_primary);
+  ASSERT_TRUE(check(alternative)) << error;
+  EXPECT_EQ(stats.branch_saved, extra);
+  EXPECT_EQ(stats.scoring_rows == 0, gpu);
+  expect_result(expected_other);
+
+  ASSERT_TRUE(check(kTarget, primary)) << error;
+  EXPECT_EQ(stats.batch_extra > 0, gpu);
+  ASSERT_TRUE(check(primary, alternative, 2)) << error;
+  EXPECT_EQ(stats.branch_saved, 0);
+  EXPECT_EQ(stats.batch_extra, 0);
+  EXPECT_GT(stats.scoring_rows, 0);
+  verifier.BeginConversion(2);
+  ASSERT_TRUE(check(kTarget, {}, 2)) << error;
+  ASSERT_TRUE(check(primary, alternative, 2, "前文カタガコル"))
+      << error;
+  EXPECT_EQ(stats.batch_extra, 0);
 }
 
 TEST_P(LlamaVerifierTest, DisplacedSuffixIsScopedToOneConversion) {

@@ -25,6 +25,7 @@ struct ZenzBranch {
   uint32_t id = 0;
   int32_t pid = 0;
   int32_t pid_version = 0;
+  bool batch_verify = false;
 };
 
 struct ZenzLiveRequest {
@@ -57,6 +58,9 @@ struct ZenzLiveRequest {
   enum class Preload { kNone, kSpace, kLive };
   Preload preload = Preload::kNone;
   ZenzBranch branch;
+  // Optional second sentence for the next check, with the same privacy
+  // requirements as verify_target. Only the main check gets a response.
+  std::string verify_alternative;
 };
 
 struct ZenzLiveResponse {

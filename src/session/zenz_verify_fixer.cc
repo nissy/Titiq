@@ -861,7 +861,101 @@ bool SupportsChanges(const Tokens& tokens, absl::string_view before) {
   return before.empty();
 }
 
+// Locate a word by its surface start only if the entire path agrees.
+std::optional<size_t> WordStartingAt(const ZenzVerifyFixer::Groups& groups,
+                                     absl::string_view sentence, size_t start) {
+  std::optional<size_t> word;
+  const size_t size = sentence.size();
+  for (size_t i = 0; i < groups.size(); ++i) {
+    if (size - sentence.size() == start) word = i;
+    if (groups[i].empty() || groups[i].front().empty() ||
+        !absl::ConsumePrefix(&sentence, groups[i].front()))
+      return std::nullopt;
+  }
+  return sentence.empty() ? word : std::nullopt;
+}
+
 }  // namespace
+
+std::string ZenzVerifyFixer::VerifyAlternative(bool same_readings) const {
+  if (phase_ != Phase::kVerifySentence || !fixes_ || fixes_ >= kMaxFixes ||
+      has_kept_spelling() || focus_inputs_.empty() || choice_ ||
+      choices_.empty() || choices_[0].second < kStrongPreference ||
+      prefix_ != head_ + choices_[0].first || !sentence_.starts_with(prefix_))
+    return {};
+  const auto& last = focus_inputs_.back();
+  if (!Spells(last.tokens, Fold(last.text))) return {};
+  const size_t start = Util::CharsLen(head_);
+  const auto overlaps = [start](const auto& range) {
+    return range.first < start + 2 && range.second > start;
+  };
+  if (absl::c_any_of(last.ranges, overlaps) ||
+      absl::c_any_of(protected_, overlaps))
+    return {};
+
+  // Require a complete, unambiguous first character at a token boundary.
+  size_t offset = Fold(head_).size();
+  const auto& next = choices_[0].first;
+  for (const auto& token : last.tokens) {
+    if (!offset) {
+      if (token.top.empty() || token.top.front().bytes != next ||
+          token.bytes != FirstChar(token.bytes) ||
+          Util::GetFirstScriptType(token.bytes) != Util::KANJI)
+        return {};
+      break;
+    }
+    if (token.bytes.size() > offset) return {};
+    offset -= token.bytes.size();
+  }
+
+  // The corrected character either split off as kana or began another
+  // spelling of the same word. Never reach into an unrelated next word.
+  const bool split = Util::GetFirstScriptType(next) == Util::HIRAGANA;
+  if (!split &&
+      (!same_readings || Util::GetFirstScriptType(next) != Util::KANJI))
+    return {};
+  const auto old = WordStartingAt(last.review_groups, last.text, head_.size());
+  const size_t begin = split ? prefix_.size() : head_.size();
+  const auto now = WordStartingAt(review_groups_, sentence_, begin);
+  if (!old || !now) return {};
+  const auto& before = last.review_groups[*old];
+  const auto& after = review_groups_[*now];
+  const auto& word = after.front();
+  const size_t pos = split ? 0 : next.size();
+  if (Util::CharsLen(before.front()) < 2 ||
+      absl::string_view(last.text).substr(head_.size() +
+                                          before.front().size()) !=
+          absl::string_view(sentence_).substr(begin + word.size()))
+    return {};
+  if (split) {
+    if (Util::Utf8SubString(before.front(), 1) != word) return {};
+  } else if (*old != *now || before.size() < 2 || before[1] != word ||
+             Util::Utf8SubString(before.front(), 2) !=
+                 Util::Utf8SubString(word, 2) ||
+             !ReplacesKanji(before.front(), word)) {
+    return {};
+  }
+  // A fixed prefix can displace a sibling from the new list. Only the
+  // immediate sibling of this exact spelling in the previous list qualifies.
+  const auto candidate = [&](const std::string& alt) -> std::string {
+    if (!alt.starts_with(word.substr(0, pos)) || !ReplacesKanji(word, alt) ||
+        Util::Utf8SubString(word, split ? 1 : 2) !=
+            Util::Utf8SubString(alt, split ? 1 : 2) ||
+        ProtectedReviewEdit(review_groups_, *now, alt))
+      return {};
+    return Fold(
+        absl::StrCat(absl::string_view(sentence_).substr(0, begin), alt,
+                     absl::string_view(sentence_).substr(begin + word.size())));
+  };
+  if (after.size() >= 2) {
+    auto current = candidate(after[1]);
+    if (!current.empty()) return current;
+  }
+  if (split || before.size() < 3 || before[2].empty() ||
+      ProtectedReviewEdit(last.review_groups, *old, before[2]))
+    return {};
+  return candidate(before[2]);
+}
 
 // Compare one joint path instead of searching and decoding both suffixes
 // in sequence. Adjacent edits still use the ordinary focus search.

@@ -115,6 +115,9 @@ class ZenzVerifyFixer {
                   ZenzProtectedRanges collocations = {});
 
   Step NextStep() const;
+  // Optional second score for the same prompt. This never consumes a step
+  // or changes which sentence must be converted and verified next.
+  std::string VerifyAlternative(bool same_readings) const;
   struct FocusSentence;
   bool PreferCheckedAlternative();
   bool PreferDistantPair();

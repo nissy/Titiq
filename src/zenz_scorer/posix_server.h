@@ -31,6 +31,7 @@ struct PosixZenzRequest {
   bool prepare_rerank = false;
   bool initial_space_batch = false;
   uint32_t branch_id = 0;
+  std::string verify_alternative;
 };
 
 struct PosixZenzResponse {

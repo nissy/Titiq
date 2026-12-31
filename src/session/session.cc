@@ -7306,6 +7306,25 @@ bool Session::AdvanceZenzVerifyCorrection(commands::Command* command) {
                                  request.verify_target)) {
       return FinishZenzCheckWithoutFix(command, "zenz_verify_value_privacy");
     }
+    // Only warm the scorer's branch. Every correction, including a hit,
+    // still goes through CheckZenzSuggestion and its own verification.
+    if (check.branch.batch_verify && check.checked.size() >= 2 &&
+        check.dictionary.Current() && CanStartReview() &&
+        Clock::GetAbslTime() < check.ReviewDeadline()) {
+      const auto& before = check.checked[check.checked.size() - 2];
+      const auto& after = check.checked.back();
+      if (EligiblePath(after, check.key, fixer.sentence()) &&
+          KeepsSelectedNames(before, after) &&
+          KeepsSelectedNames(after, before)) {
+        const bool same_readings = std::equal(
+            before.begin(), before.end(), after.begin(), after.end(),
+            [](const auto& a, const auto& b) { return a.key == b.key; });
+        auto alternative = fixer.VerifyAlternative(same_readings);
+        if (!alternative.empty() &&
+            AllowedZenzVerification(fixer, fixer.sentence(), alternative))
+          request.verify_alternative = std::move(alternative);
+      }
+    }
     ZenzDebugOutput(absl::StrCat("[zenz] verify submit generation=",
                                  check.generation,
                                  " space=", ZenzBool(check.space)));

@@ -22882,6 +22882,85 @@ TEST_F(SessionTest, SingleKanaReviewRequiresEvidenceAndReplayBudget) {
   }
 }
 
+TEST_F(SessionTest, BatchVerificationKeepsTheIntermediateRequest) {
+  struct Client final : ZenzClient {
+    explicit Client(bool enabled) : enabled(enabled) {}
+    const bool enabled;
+    bool IsAvailable() const override { return true; }
+    ZenzLiveResponse Convert(const ZenzLiveRequest& request) override {
+      ZenzLiveResponse response;
+      response.generation = request.generation;
+      response.key = request.key;
+      response.debug = "verify rinna=1";
+      if (request.verify_target == "町出会えた") {
+        EXPECT_TRUE(request.verify_alternative.empty());
+        response.branch = {42, 123, 1};
+        response.branch.batch_verify = enabled;
+        response.ok = true;
+        response.tokens = {VerifyToken("町", 0, {}),
+                           VerifyToken("出", -8, {{"で", 0}, {"出", -8}}),
+                           VerifyToken("会えた", 0, {}),
+                           VerifyToken("", 0, {})};
+      } else {
+        EXPECT_EQ(request.verify_target, "町で会えた");
+        EXPECT_EQ(request.verify_alternative, enabled ? "町で和えた" : "");
+        // A failed intermediate check must never expose the second spelling.
+        response.ok = false;
+      }
+      return response;
+    }
+  };
+  for (const bool enabled : {false, true}) {
+    ScopedClockMock clock(absl::UnixEpoch());
+    MockEngine engine;
+    auto converter = CreateEngineConverterMock(&engine);
+    Session session(engine);
+    SessionTestPeer peer(session);
+    InitSessionToPrecomposition(&session);
+    auto config = session.context().GetConfig();
+    config.set_use_live_conversion(false);
+    config.set_use_zenz_live_correction(true);
+    config.set_use_rinna_reranking(true);
+    session.SetConfig(config);
+    Segments original, revised;
+    const auto add = [](Segments& path, const char* key, const char* value) {
+      auto* segment = path.add_segment();
+      segment->set_key(key);
+      auto* top = segment->add_candidate();
+      top->key = top->content_key = key;
+      top->value = top->content_value = value;
+    };
+    add(original, "まち", "町");
+    add(original, "であえた", "出会えた");
+    add(revised, "まちで", "町で");
+    add(revised, "あえた", "会えた");
+    auto* alt = revised.mutable_conversion_segment(1)->add_candidate();
+    alt->key = alt->content_key = "あえた";
+    alt->value = alt->content_value = "和えた";
+    commands::Command command;
+    InsertCharacterString("まちであえた", "matideaeta", &session, &command);
+    EXPECT_CALL(*converter, StartConversion(_, _))
+        .WillRepeatedly(DoAll(SetArgPointee<1>(original), Return(true)));
+    EXPECT_CALL(*converter, StartConversionWithSurfacePrefix(_, _, _, _))
+        .WillOnce(DoAll(SetArgPointee<2>(revised),
+                        SetArgPointee<3>(SurfacePrefixOutcome::kApplied),
+                        Return(true)));
+    peer.zenz_live_corrector_() =
+        std::make_unique<ZenzLiveCorrector>(std::make_unique<Client>(enabled));
+    command.Clear();
+    ASSERT_TRUE(session.Convert(&command));
+    for (int i = 0; i < 2; ++i) {
+      ASSERT_TRUE(peer.zenz_checking());
+      ASSERT_TRUE(peer.zenz_live_corrector_()->WaitForResult(
+          peer.zenz_check().generation, absl::Now() + absl::Seconds(1)));
+      command.Clear();
+      ASSERT_TRUE(peer.AdvancePendingZenzLiveCorrection(&command));
+    }
+    EXPECT_FALSE(peer.zenz_checking());
+    EXPECT_EQ(GetComposition(command), "町出会えた");
+  }
+}
+
 TEST_F(SessionTest, RerankRespectsSpaceAndLiveDeadlines) {
   class Client final : public ZenzClient {
    public:

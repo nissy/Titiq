@@ -49,6 +49,71 @@ std::vector<ZenzTokenInfo> Agreeing(const std::string& sentence,
   return tokens;
 }
 
+TEST(ZenzVerifyFixerTest, VerifyAlternativeUsesOnlyTheNewlySplitWord) {
+  using Groups = ZenzVerifyFixer::Groups;
+  for (const bool protected_word : {false, true}) {
+    ZenzVerifyFixer fixer("町出会えた", 1);
+    fixer.SupplyFocus({}, 0, {{"町"}, {"出会えた"}});
+    fixer.OnVerified(std::vector{Token("町", 0, {}),
+                                 Token("出", -8, {{"で", 0}, {"出", -8}}),
+                                 Token("会えた", 0, {}), End()});
+    ASSERT_EQ(fixer.NextStep().text, "町で");
+    ZenzProtectedRanges ranges;
+    if (protected_word) ranges.emplace_back(2, 3);
+    fixer.OnConverted(
+        {.value = "町で会えた", .applied = true, .protected_ranges = ranges});
+    for (const auto& invalid :
+         {Groups{{"町で"}, {"会えた", "和えたよ"}},
+          Groups{{"町で"}, {"会えた", "あえた"}},
+          Groups{{"町で"}, {"会えた", "", "和えた"}},
+          Groups{{"町で"}, {"会えた", "和えた"}, {"よ"}}}) {
+      fixer.SupplyFocus({}, 1, invalid);
+      EXPECT_TRUE(fixer.VerifyAlternative(false).empty());
+    }
+    fixer.SupplyFocus({}, 1, {{"町で"}, {"会えた", "和えた"}});
+    EXPECT_EQ(fixer.VerifyAlternative(false),
+              protected_word ? "" : "町で和えた");
+    EXPECT_EQ(fixer.NextStep().text, "町で会えた");
+    // A losing intermediate sentence must still revert unconditionally.
+    fixer.OnVerified(Agreeing("町で会えた", -10));
+    EXPECT_EQ(fixer.stop(), Stop::kScoreWorse);
+    EXPECT_EQ(fixer.sentence(), "町出会えた");
+  }
+}
+
+TEST(ZenzVerifyFixerTest, VerifyAlternativeRequiresAnExactPreviousSibling) {
+  enum Case { kValid, kSplitToken, kProtected, kOtherWord, kDifferentPath };
+  for (const auto mode :
+       {kValid, kSplitToken, kProtected, kOtherWord, kDifferentPath}) {
+    SCOPED_TRACE(mode);
+    ZenzProtectedRanges ranges{{0, 1}};
+    if (mode == kProtected) ranges.emplace_back(2, 3);
+    ZenzVerifyFixer fixer("が思考され", 1, ranges);
+    fixer.SupplyFocus({}, 0, {{"が"}, {"思考され", "施工され", "施行され"}});
+    const std::string word = "思";
+    const size_t n = mode == kSplitToken ? 1 : word.size();
+    fixer.OnVerified(std::vector{
+        Token("が", 0, {}),
+        Token(word.substr(0, n), -8, {{"施", 0}, {word.substr(0, n), -8}}),
+        Token(word.substr(n) + "考され", 0, {}), End()});
+    ASSERT_EQ(fixer.NextStep().text, "が施");
+    const std::string revised = mode == kOtherWord ? "施行され" : "施工され";
+    fixer.OnConverted({.value = "が" + revised, .applied = true});
+    fixer.SupplyFocus({}, 1, {{"が"}, {revised, "しこうされ"}});
+    EXPECT_EQ(fixer.VerifyAlternative(mode != kDifferentPath),
+              mode == kValid ? "が施行され" : "");
+    if (mode != kValid) continue;
+    fixer.OnVerified(std::vector{Token("が施", 0, {}),
+                                 Token("工", -4, {{"行", 0}, {"工", -4}}),
+                                 Token("され", 0, {}), End()});
+    EXPECT_EQ(fixer.NextStep().kind, Kind::kConvert);
+    EXPECT_EQ(fixer.NextStep().text, "が施行");
+    fixer.OnConverted({.kept_word = true});
+    EXPECT_EQ(fixer.sentence(), "が施工され");
+    EXPECT_EQ(fixer.stop(), Stop::kKeptWord);
+  }
+}
+
 TEST(ZenzVerifyFixerTest, FocusDistantPairNeedsBothEditsAndFullLead) {
   for (int mode = 0; mode < 8; ++mode) {
     ZenzProtectedRanges ranges;

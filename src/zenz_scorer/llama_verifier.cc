@@ -375,8 +375,41 @@ void LlamaVerifier::BeginConversion(uint32_t branch_id) {
   branch_id_ = on_gpu_ && options_.reuse_prefix ? branch_id : 0;
 }
 
+// Use the same spare sequence as the displaced suffix. Only fork beyond
+// the cached prefix, without cutting either prompt or growing the KV arena.
+int LlamaVerifier::PrepareAlternative(const std::vector<int32_t>& all,
+                                      size_t start,
+                                      std::string_view alternative) {
+  if (alternative.empty() || start >= all.size()) return 0;
+  std::vector<int32_t> target;
+  if (!Tokenize(alternative, false, &target) ||
+      target.size() + 1 > zenz::kMaxZenzTokenInfoTokens)
+    return 0;
+  const auto [main, other] = std::mismatch(
+      all.begin() + prompt_size_, all.end(), target.begin(), target.end());
+  const size_t split = main - all.begin();
+  const size_t extra = target.end() - other;
+  if (split < start || main == all.end() || !extra ||
+      all.size() + extra > static_cast<size_t>(options_.context_size) ||
+      all.size() - start + extra >
+          std::min(llama_n_batch(context_), llama_n_ubatch(context_)))
+    return 0;
+  branch_.begin = split;
+  branch_.suffix.assign(other, target.end());
+  auto memory = llama_get_memory(context_);
+  llama_memory_seq_cp(memory, 0, 1, 0, start);
+  if (llama_memory_seq_pos_min(memory, 1) != 0 ||
+      llama_memory_seq_pos_max(memory, 1) !=
+          static_cast<llama_pos>(start - 1)) {
+    DropBranch();
+    return 0;
+  }
+  return static_cast<int>(extra);
+}
+
 size_t LlamaVerifier::SelectPrefix(const std::vector<int32_t>& all,
-                                   size_t start, LlamaVerifierStats& stats) {
+                                   size_t start, LlamaVerifierStats& stats,
+                                   std::string_view alternative) {
   if (start == all.size() && start == evaluated_.size()) return start;
   auto memory = llama_get_memory(context_);
   const size_t split = branch_.begin;
@@ -413,7 +446,9 @@ size_t LlamaVerifier::SelectPrefix(const std::vector<int32_t>& all,
   }
   DropBranch();
   if (evaluated_.empty()) return 0;
-  if (start == evaluated_.size() ||
+  stats.batch_extra = PrepareAlternative(all, start, alternative);
+  if (evaluated_.empty()) return 0;
+  if (stats.batch_extra || start == evaluated_.size() ||
       evaluated_.size() - start + all.size() >
           static_cast<size_t>(options_.context_size))
     return start;
@@ -432,7 +467,8 @@ size_t LlamaVerifier::SelectPrefix(const std::vector<int32_t>& all,
 }
 
 bool LlamaVerifier::Extend(const std::vector<int32_t>& all, size_t first_row,
-                           LlamaVerifierStats& stats, std::string* error) {
+                           LlamaVerifierStats& stats, std::string* error,
+                           std::string_view alternative) {
   if (stop_ && stop_()) {
     *error = "verifier_stopped";
     return false;
@@ -454,7 +490,7 @@ bool LlamaVerifier::Extend(const std::vector<int32_t>& all, size_t first_row,
     // An exact prompt requires both its boundary and all its token IDs.
     // Never retain the text of the preceding context separately.
     if (prompt_size_ == first_row + 1 && start >= prompt_size_) {
-      start = SelectPrefix(all, start, stats);
+      start = SelectPrefix(all, start, stats, alternative);
     } else {
       DropBranch();
       if (evaluated_.empty()) start = 0;
@@ -465,6 +501,7 @@ bool LlamaVerifier::Extend(const std::vector<int32_t>& all, size_t first_row,
     llama_memory_clear(memory, true);
     branch_ = {};
     stats.branch_saved = 0;
+    stats.batch_extra = 0;
     start = 0;
   }
   evaluated_.resize(start);
@@ -482,7 +519,8 @@ bool LlamaVerifier::Extend(const std::vector<int32_t>& all, size_t first_row,
   // for rounding up. In this causal model a trailing EOS cannot affect
   // earlier rows. Never shorten the real prompt to make room for it.
   const size_t first = std::max(start, first_row);
-  const size_t count = all.size() - first;
+  const int32_t extra = stats.batch_extra;
+  const size_t count = all.size() - first + extra;
   int32_t padded = n;
 #if defined(__aarch64__)
   if (!on_gpu_ && n % 4 == 3 &&
@@ -490,24 +528,39 @@ bool LlamaVerifier::Extend(const std::vector<int32_t>& all, size_t first_row,
     ++padded;
   }
 #endif
-  llama_batch batch = llama_batch_init(padded, 0, 1);
+  llama_batch batch = llama_batch_init(padded + extra, 0, extra ? 2 : 1);
   for (int32_t i = 0; i < padded; ++i) {
     const size_t pos = start + i;
     batch.token[i] = i < n ? all[pos] : end_tokens_.front();
     batch.pos[i] = static_cast<llama_pos>(pos);
-    batch.n_seq_id[i] = 1;
+    const bool shared = extra && pos < branch_.begin;
+    batch.n_seq_id[i] = shared ? 2 : 1;
     batch.seq_id[i][0] = 0;
+    if (shared) batch.seq_id[i][1] = 1;
     batch.logits[i] = pos >= first_row && (i < n || count % 4 == 3);
   }
-  batch.n_tokens = padded;
+  for (int32_t i = 0; i < extra; ++i) {
+    batch.token[n + i] = branch_.suffix[i];
+    batch.pos[n + i] = static_cast<llama_pos>(branch_.begin + i);
+    batch.n_seq_id[n + i] = 1;
+    batch.seq_id[n + i][0] = 1;
+    batch.logits[n + i] = true;
+  }
+  batch.n_tokens = padded + extra;
   const int32_t status = on_gpu_ && options_.fail_gpu_decode_for_test
                              ? -3
                              : llama_decode(context_, batch);
-  if (status == 1 && !branch_.suffix.empty()) {
-    // Fragmentation can prevent an otherwise fitting batch. Retry once
-    // without the fork before considering a GPU fallback.
+  if (!branch_.suffix.empty() && (status == 1 || (extra && status < 0))) {
+    // Retry the original request alone. Only a capacity failure guarantees
+    // that no partial work was committed on a failed decode.
     llama_batch_free(batch);
     DropBranch();
+    stats.batch_extra = 0;
+    if (status != 1) {
+      llama_memory_clear(memory, true);
+      evaluated_.clear();
+      rows_.clear();
+    }
     return Extend(all, first_row, stats, error);
   }
   if (status == 2) {
@@ -555,7 +608,8 @@ bool LlamaVerifier::Extend(const std::vector<int32_t>& all, size_t first_row,
     *error = "verifier_trim_failed";
     return false;
   }
-  rows_.resize(all.size());
+  // Output order is the main path followed by the independent suffix.
+  rows_.resize(all.size() + extra);
   // Use at least four new rows per worker. Short suffixes stay serial.
   const size_t parts =
       std::min<size_t>(std::clamp(Settings().scoring, 1, 4), count / 4);
@@ -573,7 +627,7 @@ bool LlamaVerifier::Extend(const std::vector<int32_t>& all, size_t first_row,
   const auto scoring_start = std::chrono::steady_clock::now();
 #endif
   if (parts < 2) {
-    for (size_t pos = first; pos < all.size(); ++pos) {
+    for (size_t pos = first; pos < rows_.size(); ++pos) {
       prepare(rows_[pos], llama_get_logits_ith(
                               context_, static_cast<int32_t>(pos - start)));
     }
@@ -604,6 +658,21 @@ bool LlamaVerifier::Extend(const std::vector<int32_t>& all, size_t first_row,
                            .count();
 #endif
   llama_batch_free(batch);
+  if (extra) {
+    if (!llama_memory_seq_rm(memory, 1, 0, branch_.begin) ||
+        llama_memory_seq_pos_min(memory, 1) !=
+            static_cast<llama_pos>(branch_.begin) ||
+        llama_memory_seq_pos_max(memory, 1) !=
+            static_cast<llama_pos>(branch_.begin + extra - 1)) {
+      DropBranch();
+      stats.batch_extra = 0;
+      if (evaluated_.empty()) return Extend(all, first_row, stats, error);
+    } else {
+      branch_.rows.assign(std::make_move_iterator(rows_.begin() + all.size()),
+                          std::make_move_iterator(rows_.end()));
+    }
+    rows_.resize(all.size());
+  }
   evaluated_ = all;
   return true;
 }
@@ -890,7 +959,8 @@ class LlamaVerifier::ScopedComparison final {
 bool LlamaVerifier::Verify(std::string_view prompt, std::string_view target,
                            std::vector<::mozc::zenz::ZenzTokenInfo>* tokens,
                            LlamaVerifierStats* stats, std::string* error,
-                           Check check, uint32_t branch_id) {
+                           Check check, uint32_t branch_id,
+                           std::string_view alternative) {
   const bool stable_prefix = check == Check::kIsolated;
   tokens->clear();
   const auto fail = [&] {
@@ -939,7 +1009,8 @@ bool LlamaVerifier::Verify(std::string_view prompt, std::string_view target,
                         options_.initial_batch_threads);
   if (branch_id_ && (cut.context_steps || cut.conditions || prompt.empty()))
     BeginConversion(0);
-  const bool success = Extend(all, first_row, work, error);
+  if (check != Check::kRegular) alternative = {};
+  const bool success = Extend(all, first_row, work, error, alternative);
   if (success && branch_id_) prompt_size_ = prompt_tokens.size();
   if (wide)
     llama_set_n_threads(context_, options_.cpu.single, options_.cpu.batch);
@@ -1408,7 +1479,8 @@ PosixZenzBackend CreateLlamaVerifyBackend(
     else if (rerank && request.initial_space_batch)
       check = Check::kInitialSpace;
     if (!verifier->Verify(request.prompt, request.verify_target, &tokens,
-                          &stats, &error, check, branch_id)) {
+                          &stats, &error, check, branch_id,
+                          request.verify_alternative)) {
       response.debug = error;
       return response;
     }
@@ -1435,6 +1507,8 @@ PosixZenzBackend CreateLlamaVerifyBackend(
                       " scoring_us=" + std::to_string(stats.scoring_usec) +
                       " fallback=" + std::to_string(stats.fell_back) +
                       " failed_new=" + std::to_string(stats.failed_new_tokens);
+    if (stats.batch_extra)
+      response.debug += " batch_extra=" + std::to_string(stats.batch_extra);
     if (stats.branch_saved) {
       response.debug += " branch_saved=" + std::to_string(stats.branch_saved) +
                         " full=" + std::to_string(stats.scoring_rows == 0);
@@ -1442,7 +1516,8 @@ PosixZenzBackend CreateLlamaVerifyBackend(
 #endif
     if (request.prepare_rerank && branch_id && stats.gpu &&
         !stats.conditions_dropped && !stats.context_steps_dropped)
-      response.debug += " branch_id=" + std::to_string(branch_id);
+      response.debug +=
+          " branch_id=" + std::to_string(branch_id) + " batch_verify=1";
     if (rerank && (!ready || ready())) response.debug += " rinna=1";
     return response;
   };

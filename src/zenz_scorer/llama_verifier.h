@@ -79,6 +79,8 @@ struct LlamaVerifierStats {
   // Additional tokens reused from the preceding fork instead of the latest
   // path.
   int branch_saved = 0;
+  // Additional suffix rows decoded alongside the requested verification.
+  int batch_extra = 0;
   int64_t decode_usec = 0;
   // Whether the GPU evaluated it.
   bool gpu = false;
@@ -123,7 +125,8 @@ class LlamaVerifier final {
   bool Verify(std::string_view prompt, std::string_view target,
               std::vector<::mozc::zenz::ZenzTokenInfo>* tokens,
               LlamaVerifierStats* stats, std::string* error,
-              Check check = Check::kRegular, uint32_t branch_id = 0);
+              Check check = Check::kRegular, uint32_t branch_id = 0,
+              std::string_view alternative = {});
 
   // A prompt too long for the window gives way, a level at a time, until
   // it and the sentence fit. First the text before the reading (after U+EE02
@@ -168,7 +171,8 @@ class LlamaVerifier final {
   // with what it holds, with the log probabilities after every position from
   // `first_row` in rows_. On a GPU failure, goes on with the CPU.
   bool Extend(const std::vector<int32_t>& all, size_t first_row,
-              LlamaVerifierStats& stats, std::string* error);
+              LlamaVerifierStats& stats, std::string* error,
+              std::string_view alternative = {});
   bool Tokenize(std::string_view text, bool is_prompt,
                 std::vector<int32_t>* tokens) const;
   std::string Piece(int32_t token) const;
@@ -198,7 +202,7 @@ class LlamaVerifier final {
   std::vector<Row> rows_;
 
   // On Metal both sequences use the same KV arena. Sequence 1 holds only
-  // the suffix displaced from sequence 0, for one more divergent request.
+  // a displaced or predicted suffix for one more divergent request.
   struct Branch {
     size_t begin = 0;
     std::vector<int32_t> suffix;
@@ -209,7 +213,9 @@ class LlamaVerifier final {
   size_t prompt_size_ = 0;
   void DropBranch();
   size_t SelectPrefix(const std::vector<int32_t>& all, size_t start,
-                      LlamaVerifierStats& stats);
+                      LlamaVerifierStats& stats, std::string_view alternative);
+  int PrepareAlternative(const std::vector<int32_t>& all, size_t start,
+                         std::string_view alternative);
 };
 
 using BatchScore = std::function<std::vector<double>(
