@@ -1118,6 +1118,36 @@ bool IsPureModifierKeyEvent(const commands::KeyEvent& key) {
   return true;
 }
 
+// In temporary ASCII input, the reading before the ASCII phrase is
+// still editable. A committed prefix (including live text) does not count.
+bool HasMixedAsciiEnding(const ImeContext& context,
+                         const commands::Input& input,
+                         absl::string_view query) {
+  const auto& composer = context.composer();
+  if (query.ends_with(' ') || context.use_live_conversion() ||
+      context.reconverting_selection() ||
+      context.GetRequest().space_on_alphanumeric() !=
+          commands::Request::SPACE_OR_CONVERT_KEEPING_COMPOSITION ||
+      context.GetConfig().session_keymap() == config::Config::CUSTOM ||
+      input.context().input_field_type() != commands::Context::NORMAL ||
+      composer.GetInputFieldType() != commands::Context::NORMAL ||
+      composer.editing_selection() ||
+      composer.GetCursor() != composer.GetLength() ||
+      composer.GetInputMode() != transliteration::HALF_ASCII ||
+      composer.GetComebackInputMode() == transliteration::HALF_ASCII ||
+      composer.GetComebackInputMode() == transliteration::FULL_ASCII) {
+    return false;
+  }
+  // Include internal spaces in the ASCII suffix. The last word can be
+  // entirely numeric (Windows 11), but a trailing space keeps its own action.
+  bool has_letter = false;
+  while (!query.empty() && absl::ascii_isprint(query.back())) {
+    has_letter |= absl::ascii_isalpha(query.back());
+    query.remove_suffix(1);
+  }
+  return has_letter && ContainsJapaneseScriptSignal(query);
+}
+
 bool IsPureSpaceKey(const commands::KeyEvent& key) {
   if (key.has_key_code()) {
     return false;
@@ -2972,6 +3002,14 @@ bool Session::SendKeyCompositionState(const commands::KeyEvent& binding_key,
   }
   keymap::CommandSequence command_sequence;
   if (!ResolveCompositionBinding(binding_key, &command_sequence)) {
+    // The Mac layouts leave Shift+Space unbound. Use the same ASCII space
+    // insertion as layouts that bind Shift+Space to Convert.
+    if (binding_key.special_key() == commands::KeyEvent::SPACE &&
+        KeyEventUtil::IsShift(KeyEventUtil::GetModifiers(binding_key)) &&
+        HasMixedAsciiEnding(*context_, command->input(),
+                            context_->composer().GetQueryForConversion())) {
+      return Convert(command);
+    }
     return DoNothing(command);
   }
   return ExecuteCommandSequence(command_sequence, command);
@@ -9872,10 +9910,16 @@ bool Session::Convert(commands::Command* command) {
       key.special_key() == commands::KeyEvent::SPACE &&
       (composer.GetInputMode() == transliteration::HALF_ASCII ||
        composer.GetInputMode() == transliteration::FULL_ASCII);
-  const bool convert_after_space =
-      ascii_space && composer.GetLength() == composer.GetCursor() &&
-      composer.GetQueryForConversion().ends_with(' ');
-  if (ascii_space && !convert_after_space) {
+  const std::string query =
+      ascii_space && composer.GetLength() == composer.GetCursor()
+          ? composer.GetQueryForConversion()
+          : std::string();
+  const bool convert_after_space = query.ends_with(' ');
+  const bool convert_mixed =
+      ascii_space && !key.has_key_code() &&
+      KeyEventUtil::GetModifiers(key) == 0 &&
+      HasMixedAsciiEnding(*context_, command->input(), query);
+  if (ascii_space && !convert_after_space && !convert_mixed) {
     if (context_->GetRequest().space_on_alphanumeric() ==
         commands::Request::COMMIT) {
       context_->mutable_composer()->InsertCharacterPreedit(" ");

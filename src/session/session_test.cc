@@ -10822,6 +10822,193 @@ TEST_F(SessionTest, ComposeVoicedSoundMarkAfterUndoIssue5369632) {
   EXPECT_EQ(GetComposition(command), "ぢ");
 }
 
+TEST_F(SessionTest, MixedAsciiSpaceConvertsTheWholeReading) {
+  for (const auto layout : {config::Config::KOTOERI, config::Config::MACOS,
+                            config::Config::MSIME, config::Config::ATOK}) {
+    SCOPED_TRACE(layout);
+    struct Example {
+      const char* input;
+      const char* reading;
+      const char* value;
+    };
+    for (const auto& [input, reading, value] :
+         {Example{"aI", "あI", "あI"},
+          Example{"atarasiiOS", "あたらしいOS", "新しいOS"},
+          Example{"yousihaA4", "ようしはA4", "用紙はA4"}}) {
+      SCOPED_TRACE(input);
+      MockEngine engine;
+      auto backend = CreateEngineConverterMock(&engine);
+      Session session(engine);
+      InitSessionToPrecomposition(&session);
+      config::Config config;
+      config::ConfigHandler::GetDefaultConfig(&config);
+      config.set_session_keymap(layout);
+      config.set_use_live_conversion(false);
+      session.SetConfig(config);
+      session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(config));
+      commands::Command command;
+      InsertCharacterChars(input, &session, &command);
+      ASSERT_EQ(GetComposition(command), reading);
+      EXPECT_CALL(*backend, StartConversion(_, _))
+          .WillOnce([&](const ConversionRequest& request, Segments* segments) {
+            EXPECT_EQ(request.key(), reading);
+            segments->InitForConvert(request.key());
+            AddCandidate(request.key(), value,
+                         segments->mutable_conversion_segment(0));
+            return true;
+          });
+      command.Clear();
+      ASSERT_TRUE(SendKey("Space", &session, &command));
+      EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
+      EXPECT_FALSE(command.output().has_result());
+      EXPECT_EQ(GetComposition(command), value);
+    }
+  }
+}
+
+TEST_F(SessionTest, MixedAsciiSpaceKeepsWordsTogetherWithShift) {
+  struct Example {
+    const char* input;
+    const char* first;
+    const char* second;
+    bool insert_another_space;
+    const char* third;
+  };
+  for (const auto& example :
+       {Example{"korehaNew", "これはNew", "York", false, ""},
+        Example{"korehaNew", "これはNew", "York", true, ""},
+        Example{"korehaWindows", "これはWindows", "11", false, ""},
+        Example{"korehaWindows", "これはWindows", "11", true, "Pro"}}) {
+    SCOPED_TRACE(example.input);
+    SCOPED_TRACE(example.insert_another_space);
+    MockEngine engine;
+    auto backend = CreateEngineConverterMock(&engine);
+    Session session(engine);
+    InitSessionToPrecomposition(&session);
+    config::Config config;
+    config::ConfigHandler::GetDefaultConfig(&config);
+    config.set_session_keymap(config::Config::KOTOERI);
+    config.set_use_live_conversion(false);
+    session.SetConfig(config);
+    session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(config));
+    commands::Command command;
+    InsertCharacterChars(example.input, &session, &command);
+    command.Clear();
+    ASSERT_TRUE(SendKey("Shift Space", &session, &command));
+    EXPECT_FALSE(command.output().has_result());
+    std::string reading = absl::StrCat(example.first, " ");
+    ASSERT_EQ(GetComposition(command), reading);
+    InsertCharacterChars(example.second, &session, &command);
+    reading += example.second;
+    ASSERT_EQ(GetComposition(command), reading);
+    if (example.insert_another_space) {
+      command.Clear();
+      ASSERT_TRUE(SendKey("Shift Space", &session, &command));
+      EXPECT_FALSE(command.output().has_result());
+      ASSERT_EQ(GetComposition(command), reading + " ");
+      if (*example.third != '\0') {
+        InsertCharacterChars(example.third, &session, &command);
+        reading += absl::StrCat(" ", example.third);
+        ASSERT_EQ(GetComposition(command), reading);
+      }
+    }
+    EXPECT_CALL(*backend, StartConversion(_, _))
+        .WillOnce([&](const ConversionRequest& request, Segments* segments) {
+          EXPECT_EQ(request.key(), reading);
+          segments->InitForConvert(request.key());
+          AddCandidate(request.key(), request.key(),
+                       segments->mutable_conversion_segment(0));
+          return true;
+        });
+    command.Clear();
+    ASSERT_TRUE(SendKey("Space", &session, &command));
+    EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
+    EXPECT_FALSE(command.output().has_result());
+    EXPECT_EQ(GetComposition(command), reading);
+  }
+}
+
+TEST_F(SessionTest, MixedAsciiSpaceLeavesAsciiOnlyWordsEditable) {
+  MockEngine engine;
+  auto backend = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  InitSessionToPrecomposition(&session);
+  commands::Command command;
+  EXPECT_CALL(*backend, StartConversion(_, _)).Times(0);
+  InsertCharacterChars("Windows", &session, &command);
+  ASSERT_TRUE(SendKey("Space", &session, &command));
+  ASSERT_EQ(GetComposition(command), "Windows ");
+  InsertCharacterChars("11", &session, &command);
+  ASSERT_TRUE(SendKey("Space", &session, &command));
+  EXPECT_FALSE(command.output().has_result());
+  EXPECT_EQ(GetComposition(command), "Windows 11 ");
+}
+
+TEST_F(SessionTest, MixedAsciiSpacePreservesPasswordInput) {
+  for (const bool on_key : {false, true}) {
+    SCOPED_TRACE(on_key);
+    MockEngine engine;
+    auto backend = CreateEngineConverterMock(&engine);
+    Session session(engine);
+    InitSessionToPrecomposition(&session);
+    config::Config config;
+    config::ConfigHandler::GetDefaultConfig(&config);
+    config.set_session_keymap(config::Config::KOTOERI);
+    config.set_use_live_conversion(false);
+    session.SetConfig(config);
+    session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(config));
+    commands::Command command;
+    InsertCharacterChars("aOS", &session, &command);
+    ASSERT_EQ(GetComposition(command), "あOS");
+    if (!on_key) {
+      SwitchInputFieldType(commands::Context::PASSWORD, &session);
+    }
+    EXPECT_CALL(*backend, StartConversion(_, _)).Times(0);
+    for (const absl::string_view key : {"Shift Space", "Space"}) {
+      SCOPED_TRACE(key);
+      ASSERT_TRUE(SetSendKeyCommand(key, &command));
+      if (on_key) {
+        command.mutable_input()->mutable_context()->set_input_field_type(
+            commands::Context::PASSWORD);
+      }
+      ASSERT_TRUE(session.SendKey(&command));
+      EXPECT_EQ(session.context().state(), ImeContext::COMPOSITION);
+      if (key == "Shift Space") {
+        EXPECT_FALSE(command.output().has_result());
+        EXPECT_EQ(GetComposition(command), "あOS");
+      } else if (on_key) {
+        EXPECT_FALSE(command.output().has_result());
+        EXPECT_EQ(GetComposition(command), "あOS ");
+      } else {
+        // In a password field ShouldCommitHead keeps only the last character.
+        EXPECT_RESULT("あOS", command);
+        EXPECT_EQ(GetComposition(command), " ");
+      }
+    }
+  }
+}
+
+TEST_F(SessionTest, MixedAsciiSpacePreservesCustomBindings) {
+  MockEngine engine;
+  auto backend = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  InitSessionToPrecomposition(&session);
+  SetCustomKeymapForSession(
+      "status\tkey\tcommand\n"
+      "Composition\tSpace\tInsertFullSpace\n"
+      "Composition\tShift Space\tCommit\n",
+      &session);
+  commands::Command command;
+  InsertCharacterChars("aOS", &session, &command);
+  ASSERT_EQ(GetComposition(command), "あOS");
+  command.Clear();
+  ASSERT_TRUE(SendKey("Space", &session, &command));
+  EXPECT_EQ(GetComposition(command), "あOS　");
+  command.Clear();
+  ASSERT_TRUE(SendKey("Shift Space", &session, &command));
+  EXPECT_RESULT("あOS　", command);
+}
+
 TEST_F(SessionTest, SpaceOnAlphanumeric) {
   commands::Request request;
   commands::Command command;
@@ -15482,7 +15669,12 @@ TEST_F(SessionTest, Issue1518994) {
     EXPECT_TRUE(SendKey("I", &session, &command));
     EXPECT_EQ(GetComposition(command), "あI");
 
-    EXPECT_TRUE(SendKey("Space", &session, &command));
+    // Explicit ASCII mode above inserts a space with Space. In temporary
+    // ASCII after Japanese, Space converts and Shift+Space inserts a space.
+    EXPECT_CALL(*converter, StartConversion(_, _)).Times(0);
+    ASSERT_TRUE(SendKey("Shift Space", &session, &command));
+    EXPECT_FALSE(command.output().has_result());
+    EXPECT_EQ(session.context().state(), ImeContext::COMPOSITION);
     EXPECT_EQ(GetComposition(command), "あI ");
   }
 }
