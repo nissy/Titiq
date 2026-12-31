@@ -6064,6 +6064,8 @@ bool Session::AdvancePendingZenzLiveCorrection(commands::Command* command,
       return FinishZenzCheckWithoutFix(command, "socket_verify_unsupported");
     }
     if (response->ok && !response->timeout) {
+      if (pending.verify_fixer->verifies() == 0)
+        pending.branch = response->branch;
       using Rerank = PendingZenzLiveCorrection::Rerank;
       if (pending.rerank != Rerank::kClosed &&
           pending.rerank != Rerank::kSubmitted) {
@@ -6532,6 +6534,7 @@ bool Session::SubmitFocusCandidate(const std::string& baseline) {
 
   ZenzLiveRequest request;
   request.generation = check.generation;
+  request.branch = check.branch;
   request.key = check.key;
   request.prompt = check.prompt;
   request.pipe_name = context_->GetConfig().zenz_live_correction_pipe_name();
@@ -6657,6 +6660,7 @@ bool Session::SubmitLocalComparison(ZenzVerifyFixer::LocalComparison plan,
     return false;
   ZenzLiveRequest request;
   request.generation = check.generation;
+  request.branch = check.branch;
   request.key = reading;
   request.prompt = ZenzPromptBuilder().Build(reading, ZenzPromptOptions{});
   request.pipe_name = context_->GetConfig().zenz_live_correction_pipe_name();
@@ -6895,6 +6899,7 @@ bool Session::SubmitRerank(const std::string& baseline) {
   if (choices.empty()) return false;
   ZenzLiveRequest request;
   request.generation = check.generation;
+  request.branch = check.branch;
   request.key = check.key;
   request.prompt = check.prompt;
   request.pipe_name = context_->GetConfig().zenz_live_correction_pipe_name();
@@ -7279,6 +7284,7 @@ bool Session::AdvanceZenzVerifyCorrection(commands::Command* command) {
     const config::Config& config = context_->GetConfig();
     ZenzLiveRequest request;
     request.generation = check.generation;
+    request.branch = check.branch;
     request.key = check.key;
     request.prompt = check.prompt;
     request.pipe_name = config.zenz_live_correction_pipe_name();

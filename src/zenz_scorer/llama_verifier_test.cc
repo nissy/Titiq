@@ -1118,6 +1118,167 @@ TEST(LlamaVerifierSettingsTest, DeviceSpecificThreadDefaults) {
   ExpectSettings(options.metal, kMetalDefaults);
 }
 
+TEST(LlamaVerifyBackendTest, SameGenerationDoesNotAuthorizeBranchReuse) {
+  LlamaVerifierOptions options;
+  options.model_path = ModelPath();
+  if (options.model_path.empty()) GTEST_SKIP();
+  auto verifier = std::make_shared<LlamaVerifier>(options);
+  auto backend = CreateLlamaVerifyBackend(verifier);
+  PosixZenzRequest request;
+  request.verify = true;
+  request.prompt = kPrompt;
+  request.generation = 42;
+  const auto run = [&](const std::string& target, bool initial, uint32_t id) {
+    request.prepare_rerank = initial;
+    request.verify_target = target;
+    request.branch_id = id;
+    auto response = backend(request);
+    EXPECT_EQ(response.status, zenz::kZenzWireStatusOk);
+    return response.debug;
+  };
+  const auto start = [&] {
+    auto debug = run(kTarget, true, 0);
+    constexpr std::string_view field = " branch_id=";
+    const auto pos = debug.find(field);
+    if (pos == debug.npos) return uint32_t{0};
+    return static_cast<uint32_t>(
+        std::strtoul(debug.c_str() + pos + field.size(), nullptr, 10));
+  };
+  const auto first = start();
+  if (!first) {
+    ASSERT_NE(run(kTarget, true, 0).find("device=cpu"), std::string::npos);
+    GTEST_SKIP() << "Metal is unavailable";
+  }
+  ASSERT_TRUE(zenz::IsZenzBranchId(first));
+  for (auto stale : {uint32_t{0}, first}) {
+    const auto second = start();
+    ASSERT_NE(first, second);
+    run("型が凝る", false, second);
+    // The prompt, generation and target all match. A different session
+    // without an ID, or carrying the old ID, must still decode the suffix.
+    const auto debug = run(kTarget, false, stale);
+    constexpr std::string_view prefix = "verify prompt_tokens=";
+    ASSERT_TRUE(debug.starts_with(prefix));
+    auto count = debug.substr(prefix.size());
+    count = count.substr(0, count.find(' '));
+    EXPECT_NE(debug.find(" reused=" + count + " "), std::string::npos);
+  }
+}
+
+TEST_P(LlamaVerifierTest, DisplacedSuffixIsScopedToOneConversion) {
+  LlamaVerifierOptions options;
+  options.model_path = ModelPath();
+  if (options.model_path.empty())
+    GTEST_SKIP() << "TITIQ_ZENZ_TEST_MODEL is not set";
+  options.use_gpu = GetParam();
+  LlamaVerifier verifier(options);
+  std::string error;
+  ASSERT_TRUE(verifier.Load(&error)) << error;
+  std::vector<zenz::ZenzTokenInfo> got;
+  LlamaVerifierStats stats;
+  constexpr char other[] = "型が凝る";
+  const auto check = [&](std::string_view target, uint32_t generation = 1,
+                         std::string_view prompt = kPrompt) {
+    return verifier.Verify(prompt, target, &got, &stats, &error,
+                           LlamaVerifier::Check::kRegular, generation);
+  };
+  verifier.BeginConversion(1);
+  ASSERT_TRUE(check(kTarget)) << error;
+  const bool gpu = stats.gpu;
+  const auto original = zenz::EncodeZenzTokenInfo(got);
+  ASSERT_FALSE(original.empty());
+  ASSERT_TRUE(check(other)) << error;
+  ASSERT_TRUE(check(other)) << error;
+  EXPECT_EQ(stats.scoring_rows, 0);
+  ASSERT_TRUE(check(kTarget)) << error;
+  EXPECT_EQ(stats.gpu, gpu);
+  EXPECT_EQ(stats.branch_saved > 0, gpu);
+  EXPECT_EQ(stats.scoring_rows == 0, gpu);
+  if (gpu) EXPECT_EQ(zenz::EncodeZenzTokenInfo(got), original);
+
+  // A later edit shares only part of the displaced answer. The model
+  // still needs to predict the new suffix and the new end-of-text row.
+  ASSERT_TRUE(check(other)) << error;
+  const std::string extended = std::string(kTarget) + "ので";
+  ASSERT_TRUE(check(extended)) << error;
+  EXPECT_EQ(stats.branch_saved > 0, gpu);
+  EXPECT_GT(stats.scoring_rows, 0);
+  std::string spelled;
+  for (const auto& token : got) spelled += token.bytes;
+  EXPECT_EQ(spelled, extended);
+  if (gpu) {
+    // Compare with an independent, branch-free run. Use the same batch
+    // boundary as the restored path to avoid Metal batch rounding.
+    LlamaVerifier fresh(options);
+    ASSERT_TRUE(fresh.Load(&error)) << error;
+    std::vector<zenz::ZenzTokenInfo> expected;
+    ASSERT_TRUE(fresh.Verify(kPrompt, kTarget, &expected, nullptr, &error));
+    ASSERT_TRUE(fresh.Verify(kPrompt, extended, &expected, nullptr, &error));
+    ASSERT_TRUE(SameTokens(got, expected));
+    ASSERT_TRUE(got.back().bytes.empty());
+    for (size_t i = 0; i < got.size(); ++i) {
+      ASSERT_EQ(got[i].top.size(), expected[i].top.size());
+      for (size_t j = 0; j < got[i].top.size(); ++j) {
+        EXPECT_EQ(got[i].top[j].bytes, expected[i].top[j].bytes);
+        EXPECT_NEAR(got[i].top[j].logprob, expected[i].top[j].logprob, 1e-3);
+      }
+    }
+  }
+  ASSERT_TRUE(check(other)) << error;
+  verifier.SetStop([] { return true; });
+  ASSERT_FALSE(check(extended));
+  EXPECT_EQ(error, "verifier_stopped");
+  EXPECT_TRUE(got.empty());
+  verifier.SetStop({});
+  ASSERT_TRUE(check(extended)) << error;
+  EXPECT_EQ(stats.branch_saved, 0);
+  EXPECT_GT(stats.scoring_rows, 0);
+  verifier.BeginConversion(1);
+  ASSERT_TRUE(check(extended)) << error;
+
+  // A new first request invalidates the fork even if IDs are recycled.
+  ASSERT_TRUE(check(other)) << error;
+  verifier.BeginConversion(1);
+  ASSERT_TRUE(check(extended)) << error;
+  EXPECT_EQ(stats.branch_saved, 0);
+  EXPECT_GT(stats.scoring_rows, 0);
+  ASSERT_TRUE(check(other)) << error;
+  ASSERT_TRUE(check(extended, 1, "前文カタガコル")) << error;
+  EXPECT_EQ(stats.branch_saved, 0);
+  ASSERT_TRUE(check(kTarget)) << error;
+  ASSERT_TRUE(check(other)) << error;
+  ASSERT_TRUE(check(kTarget, 2)) << error;
+  EXPECT_EQ(stats.branch_saved, 0);
+  EXPECT_GT(stats.scoring_rows, 0);
+}
+
+TEST_P(LlamaVerifierTest, DisplacedSuffixNeverShortensThePrompt) {
+  LlamaVerifierOptions options;
+  options.model_path = ModelPath();
+  if (options.model_path.empty())
+    GTEST_SKIP() << "TITIQ_ZENZ_TEST_MODEL is not set";
+  options.use_gpu = GetParam();
+  options.context_size = 128;
+  LlamaVerifier verifier(options);
+  std::string error;
+  ASSERT_TRUE(verifier.Load(&error)) << error;
+  std::vector<zenz::ZenzTokenInfo> got;
+  LlamaVerifierStats stats;
+  verifier.BeginConversion(1);
+  for (const auto& text :
+       {Repeat("あ", 80), Repeat("い", 80), Repeat("あ", 80)}) {
+    ASSERT_TRUE(verifier.Verify(kPrompt, text, &got, &stats, &error,
+                                LlamaVerifier::Check::kRegular, 1))
+        << error;
+    EXPECT_EQ(stats.branch_saved, 0);
+    EXPECT_EQ(stats.scoring_rows,
+              stats.target_tokens + (stats.reused_tokens == 0));
+    EXPECT_EQ(stats.context_steps_dropped, 0);
+    EXPECT_EQ(stats.conditions_dropped, 0);
+    EXPECT_FALSE(stats.fell_back);
+  }
+}
+
 TEST_P(LlamaVerifierTest, ParallelRowsRemainInTokenOrderWhenReused) {
   LlamaVerifierOptions options;
   options.model_path = ModelPath();

@@ -1,21 +1,5 @@
 #include "session/zenz_unix_socket_client.h"
 
-#include <algorithm>
-#include <cerrno>
-#include <cstddef>
-#include <cstdint>
-#include <cstdlib>
-#include <cstring>
-#include <limits>
-#include <string>
-#include <utility>
-
-#include "absl/time/clock.h"
-#include "absl/time/time.h"
-#include "zenz/zenz_token_info.h"
-#include "zenz/zenz_unix_socket_path.h"
-#include "zenz/zenz_wire_protocol.h"
-
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/file.h>
@@ -23,6 +7,24 @@
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
+
+#include <algorithm>
+#include <cerrno>
+#include <charconv>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <limits>
+#include <string>
+#include <string_view>
+#include <utility>
+
+#include "absl/time/clock.h"
+#include "absl/time/time.h"
+#include "zenz/zenz_token_info.h"
+#include "zenz/zenz_unix_socket_path.h"
+#include "zenz/zenz_wire_protocol.h"
 
 #if defined(__APPLE__)
 #include <bsm/libbsm.h>
@@ -382,24 +384,26 @@ bool IsPrivateSocketDirectory(const std::string& socket_path) {
          (status.st_mode & 07777) == 0700;
 }
 
-bool IsTrustedScorerPeer(int fd, const std::string& expected_executable) {
+bool IsTrustedScorerPeer(int fd, const std::string& expected_executable,
+                         ZenzBranch* peer) {
   uid_t uid = 0;
   gid_t gid = 0;
   if (::getpeereid(fd, &uid, &gid) != 0 || uid != ::geteuid()) {
     return false;
   }
-  if (expected_executable.empty()) {
-    return true;
-  }
-
   // Not LOCAL_PEERPID + proc_pidpath(): the audit token carries the PID
   // version, so a recycled PID cannot impersonate the original scorer.
   audit_token_t token = {};
   socklen_t length = sizeof(token);
   if (::getsockopt(fd, SOL_LOCAL, LOCAL_PEERTOKEN, &token, &length) != 0 ||
       length != sizeof(token) || ::audit_token_to_euid(token) != ::geteuid()) {
-    return false;
+    // Without a required executable retain the UID-only policy, but do
+    // not use the optional branch without an authenticated process ID.
+    return expected_executable.empty();
   }
+  peer->pid = ::audit_token_to_pid(token);
+  peer->pid_version = ::audit_token_to_pidversion(token);
+  if (expected_executable.empty()) return true;
   char image[PROC_PIDPATHINFO_MAXSIZE] = {};
   if (::proc_pidpath_audittoken(&token, image, sizeof(image)) <= 0 ||
       std::memchr(image, '\0', sizeof(image)) == nullptr) {
@@ -412,6 +416,23 @@ bool IsTrustedScorerPeer(int fd, const std::string& expected_executable) {
   return std::strcmp(image, expected) == 0;
 }
 #endif  // __APPLE__
+
+uint32_t BranchId(std::string_view debug) {
+  constexpr std::string_view field = " branch_id=";
+  const auto pos = debug.find(field);
+  if (!debug.starts_with("verify ") || pos == debug.npos ||
+      pos != debug.rfind(field))
+    return 0;
+  debug.remove_prefix(pos + field.size());
+  const auto value = debug.substr(0, debug.find(' '));
+  uint32_t id = 0;
+  const char* end = value.data() + value.size();
+  const auto result = std::from_chars(value.data(), end, id);
+  return result.ec == std::errc() && result.ptr == end &&
+                 zenz::IsZenzBranchId(id)
+             ? id
+             : 0;
+}
 
 }  // namespace
 
@@ -592,11 +613,12 @@ ZenzLiveResponse ZenzUnixSocketClient::Convert(
   }
 
   ScopedFd socket_fd(connection.fd);
+  ZenzBranch peer;
 #if defined(__APPLE__)
   // Never send the user's text before the endpoint is proven to be ours, even
   // when the path looks private: a later path swap must not redirect input.
   if (!IsPrivateSocketDirectory(socket_path_) ||
-      !IsTrustedScorerPeer(socket_fd.get(), expected_peer_executable_)) {
+      !IsTrustedScorerPeer(socket_fd.get(), expected_peer_executable_, &peer)) {
     response.debug = "socket_peer_untrusted";
     return response;
   }
@@ -632,6 +654,15 @@ ZenzLiveResponse ZenzUnixSocketClient::Convert(
   request_header.generation = request.generation;
   request_header.timeout_msec = request.timeout_msec;
   request_header.max_output_chars = request.max_output_chars;
+  if (request.verify) {
+    // Never interpret an ordinary caller's output limit as a branch ID.
+    if (zenz::IsZenzBranchId(request_header.max_output_chars))
+      request_header.max_output_chars = 0;
+    if (peer.pid > 0 && peer.pid == request.branch.pid &&
+        peer.pid_version == request.branch.pid_version &&
+        zenz::IsZenzBranchId(request.branch.id))
+      request_header.max_output_chars = request.branch.id;
+  }
   if (version == kZenzWireVersionVerify) {
     if (request.preload == ZenzLiveRequest::Preload::kLive)
       request_header.max_output_chars = zenz::kZenzVerifyLivePreload;
@@ -759,6 +790,11 @@ ZenzLiveResponse ZenzUnixSocketClient::Convert(
     // A check is its tokens.
     response.ok = false;
     response.debug = "socket_verify_token_info_invalid";
+  }
+  if (response.ok && request.verify && !request.rerank && peer.pid > 0 &&
+      request.preload != ZenzLiveRequest::Preload::kNone) {
+    peer.id = BranchId(response.debug);
+    if (peer.id) response.branch = peer;
   }
   return response;
 }

@@ -30,6 +30,7 @@ struct PosixZenzRequest {
   bool stable_prefix = false;
   bool prepare_rerank = false;
   bool initial_space_batch = false;
+  uint32_t branch_id = 0;
 };
 
 struct PosixZenzResponse {

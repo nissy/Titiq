@@ -22910,6 +22910,14 @@ TEST_F(SessionTest, RerankRespectsSpaceAndLiveDeadlines) {
       response.key = request.key;
       response.ok = request.verify;
       response.debug = ready ? "verify rinna=1" : "verify";
+      if (request.preload != ZenzLiveRequest::Preload::kNone) {
+        EXPECT_EQ(request.branch.id, 0);
+        response.branch = {2147483648u, 42, 1};
+      } else {
+        EXPECT_EQ(request.branch.id, 2147483648u);
+        EXPECT_EQ(request.branch.pid, 42);
+        EXPECT_EQ(request.branch.pid_version, 1);
+      }
       if (request.rerank) {
         EXPECT_EQ(request.verify_target,
                   std::string("C飴の町に跡が") + '\0' + "雨の町に跡が");

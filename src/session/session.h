@@ -460,6 +460,7 @@ class Session {
     std::optional<CapturedConversion> captured;
     // Covers all scoring rounds, including a change of focus source.
     DictionarySnapshot dictionary;
+    ZenzBranch branch;
     uint32_t generation = 0;
     std::string key;
     float confidence_margin = 0.0f;

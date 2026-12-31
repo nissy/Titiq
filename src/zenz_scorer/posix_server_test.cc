@@ -320,7 +320,8 @@ TEST(PosixZenzScorerServerTest, RerankPreparationIsSeparateFromConversion) {
   }
 }
 
-void CheckSentencePreload(uint32_t hint, bool isolated, bool wide) {
+void CheckSentencePreload(uint32_t hint, bool isolated, bool wide,
+                          bool continuation = false) {
   const ScopedTestDirectory test_directory;
   const std::string socket_path = test_directory.path() + "/scorer.sock";
 
@@ -329,7 +330,10 @@ void CheckSentencePreload(uint32_t hint, bool isolated, bool wide) {
                                  EXPECT_TRUE(request.verify);
                                  EXPECT_EQ(request.initial_space_batch, wide);
                                  EXPECT_EQ(request.stable_prefix, isolated);
-                                 EXPECT_TRUE(request.prepare_rerank);
+                                 EXPECT_EQ(request.prepare_rerank,
+                                           !continuation);
+                                 EXPECT_EQ(request.branch_id,
+                                           continuation ? hint : 0);
                                  EXPECT_TRUE(request.want_token_info);
                                  EXPECT_EQ(request.prompt, "prompt-data");
                                  EXPECT_EQ(request.verify_target, "sentence");
@@ -392,6 +396,7 @@ TEST(PosixZenzScorerServerTest, ServesSentenceCheckInVersion3) {
   CheckSentencePreload(zenz::kZenzVerifyStablePrefix, true, false);
   CheckSentencePreload(zenz::kZenzVerifyPreload, false, true);
   CheckSentencePreload(zenz::kZenzVerifyLivePreload, false, false);
+  CheckSentencePreload(zenz::kFirstZenzBranchId, false, false, true);
 }
 
 TEST(PosixZenzScorerServerTest, RejectsSecondServerForSameUserEndpoint) {

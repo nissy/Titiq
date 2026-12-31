@@ -52,6 +52,12 @@ inline constexpr uint32_t kZenzVerifyStablePrefix = UINT32_MAX;
 inline constexpr uint32_t kZenzVerifyPreload = UINT32_MAX - 1;
 // Load the model without requesting the initial Space CPU batch width.
 inline constexpr uint32_t kZenzVerifyLivePreload = UINT32_MAX - 2;
+// v3/v4 generate no text. Only continuations may echo the scorer's
+// branch_id in this reserved range of the otherwise unused limit.
+inline constexpr uint32_t kFirstZenzBranchId = uint32_t{1} << 31;
+inline constexpr bool IsZenzBranchId(uint32_t value) {
+  return value >= kFirstZenzBranchId && value < kZenzVerifyLivePreload;
+}
 // NumberUtil's ordinary and formal numerals, including both spellings of
 // zero. ASCII digits are compared after folding full-width characters.
 inline constexpr std::u32string_view kReviewNumberChars =

@@ -637,6 +637,8 @@ bool PosixZenzScorerServer::HandleClient(int client_fd,
        header.max_output_chars == zenz::kZenzVerifyLivePreload);
   request.rerank = version == zenz::kZenzWireVersionRerank;
   request.verify = version == kZenzWireVersionVerify || request.rerank;
+  if (request.verify && zenz::IsZenzBranchId(header.max_output_chars))
+    request.branch_id = header.max_output_chars;
   request.want_token_info =
       version == kZenzWireVersionTokenInfo || request.verify;
 
