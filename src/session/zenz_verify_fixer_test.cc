@@ -161,6 +161,43 @@ TEST(FindZenzVerifyDisagreementTest, RefusesTokensThatDoNotSpellTheSentence) {
   EXPECT_FALSE(FindZenzVerifyDisagreement(Agreeing("雨"), "飴だ", 1.0f));
 }
 
+TEST(ZenzVerifyFixerTest, CollocationMarginOnlyAppliesToFirstCheck) {
+  auto first = Agreeing("過熱と飴");
+  first[0] = Token("過", -2, {{"加", 0}, {"過", -2}});
+  first[3] = Token("飴", -2, {{"雨", 0}, {"飴", -2}});
+  ZenzVerifyFixer ordinary("過熱と飴", 1.0f);
+  ordinary.OnVerified(first);
+  ASSERT_EQ(ordinary.NextStep().text, "加");
+
+  ZenzVerifyFixer fixer("過熱と飴", 1.0f, {}, true, {{0, 2}});
+  fixer.OnVerified(first);
+  // Skip the weak proposal, but keep checking beyond the promoted word.
+  ASSERT_EQ(fixer.NextStep().text, "過熱と雨");
+  fixer.OnConverted({"過熱と雨", true, false});
+  ASSERT_EQ(fixer.NextStep().kind, Kind::kVerify);
+  auto second = Agreeing("過熱と雨");
+  second[0] = first[0];
+  fixer.OnVerified(second);
+  EXPECT_EQ(fixer.NextStep().text, "加");
+}
+
+TEST(ZenzVerifyFixerTest, CollocationMarginDoesNotOverrideProtection) {
+  const std::vector<ZenzTokenInfo> tokens = {
+      Token("過", -3, {{"加", 0}, {"火", -1}, {"過", -3}}), End()};
+  ZenzVerifyFixer fixer("過", 1.0f, {}, true, {{0, 1}});
+  fixer.OnVerified(tokens);
+  ASSERT_EQ(fixer.NextStep().text, "加");
+  fixer.OnConverted({"過", false, false});
+  EXPECT_EQ(fixer.NextStep().kind, Kind::kDone);
+
+  ZenzVerifyFixer strict("過", 4.0f, {}, true, {{0, 1}});
+  strict.OnVerified(tokens);
+  EXPECT_EQ(strict.stop(), Stop::kPassed);
+  ZenzVerifyFixer user("過", 1.0f, {{0, 1}}, true, {{0, 1}});
+  user.OnVerified(tokens);
+  EXPECT_EQ(user.stop(), Stop::kPassed);
+}
+
 TEST(ZenzVerifyFixerTest, DictionaryCheckUsesEachProposalsMargin) {
   ZenzVerifyFixer fixer("飴", 1.0f);
   using Check = SurfacePrefixConstraint::SpellingCheck;

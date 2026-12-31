@@ -338,6 +338,27 @@ bool GenerateLookupTokens(const converter::Candidate& cand,
 
   const Util::ScriptType content_script_type = Util::GetScriptType(content);
 
+  // Keep the original content token and also look up the kanji noun
+  // when both readings attach the same form of する. Preserve the
+  // existing <XXし|た> rule and the separate <XXする> -> XXす lookup.
+  for (const absl::string_view ending : {"し", "する"}) {
+    if (!content.ends_with(ending) || !top_content.ends_with(ending) ||
+        aux_value != top_aux_value)
+      continue;
+    const bool past = ending == "し" && aux_value == "た";
+    const auto stem = content.substr(0, content.size() - ending.size());
+    const auto top_stem =
+        top_content.substr(0, top_content.size() - ending.size());
+    if (type == RIGHT && !stem.empty() && Util::IsScriptType(stem, Util::KANJI) &&
+        (past || (aux_value.empty() && cand.content_key == top_cand.content_key &&
+                  cand.content_key.ends_with(ending) && !top_stem.empty() &&
+                  Util::IsScriptType(top_stem, Util::KANJI)))) {
+      push_back_normalized_string(stem);
+    }
+    if (past) return true;
+    break;
+  }
+
   // "<XX|する>" can be rewrote using "<XXす|る>" and "<XX|する>"
   // in "<XX|する>", XX must be single script type
   {
@@ -382,24 +403,6 @@ bool GenerateLookupTokens(const converter::Candidate& cand,
         static constexpr absl::string_view kRu = "る";
         // "YYする" in addition to "YY"
         push_back_normalized_string(absl::StrCat(value, kRu));
-      }
-      return true;
-    }
-  }
-
-  // "<XXし|た>" can be rewrote using "<XX|した>"
-  {
-    static constexpr absl::string_view kShi = "し";
-    static constexpr absl::string_view kTa = "た";
-    if (content.ends_with(kShi) && aux_value == kTa &&
-        top_content.ends_with(kShi) && top_aux_value == kTa) {
-      if (type == RIGHT) {
-        const absl::string_view val =
-            Util::Utf8SubString(content, 0, content_len - 1);
-        // XX must be KANJI
-        if (Util::IsScriptType(val, Util::KANJI)) {
-          push_back_normalized_string(val);
-        }
       }
       return true;
     }
@@ -492,13 +495,25 @@ bool CollocationRewriter::RewriteCollocation(Segments* segments) const {
       continue;
     }
 
-    if (i + 1 < segments->segments_size() &&
-        RewriteUsingNextSegment(segments->mutable_segment(i + 1),
-                                segments->mutable_segment(i))) {
-      changed = true;
-      rewrote_next = true;
-      segs_changed[i] = true;
-      segs_changed[i + 1] = true;
+    if (i + 1 < segments->segments_size()) {
+      Segment* left = segments->mutable_segment(i);
+      Segment* right = segments->mutable_segment(i + 1);
+      const auto* before_left = &left->candidate(0);
+      const auto* before_right = &right->candidate(0);
+      if (RewriteUsingNextSegment(right, left)) {
+        // move_candidate reorders candidate pointers, preserving identity.
+        auto* a = left->mutable_candidate(0);
+        auto* b = right->mutable_candidate(0);
+        if (a != before_left || b != before_right) {
+          const size_t id = converter::Candidate::CollocationId(*a, *b);
+          if (a != before_left) a->collocation_id = id;
+          if (b != before_right) b->collocation_id = id;
+        }
+        changed = true;
+        rewrote_next = true;
+        segs_changed[i] = true;
+        segs_changed[i + 1] = true;
+      }
     }
 
     if (!segs_changed[i] && !rewrote_next && i > 0 &&
@@ -565,6 +580,10 @@ std::unique_ptr<CollocationRewriter> CollocationRewriter::Create(
 
 bool CollocationRewriter::Rewrite(const ConversionRequest& request,
                                   Segments* segments) const {
+  for (Segment& segment : segments->conversion_segments()) {
+    for (size_t i = 0; i < segment.candidates_size(); ++i)
+      segment.mutable_candidate(i)->collocation_id = 0;
+  }
   if (DisableLaegacyRewriterInMixedConversion(request, kDisableCollocation) ||
       DisableLegacyRewriter(request, kDisableCollocation)) {
     return false;

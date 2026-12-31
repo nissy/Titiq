@@ -191,6 +191,7 @@ TEST_F(CollocationRewriterTest, ExactCompoundNeedsUniqueUnprotectedMatch) {
                                    Token::NONE);
   EXPECT_TRUE(Rewrite(&segments));
   EXPECT_EQ(GetTopValue(segments), "化学反応");
+  EXPECT_EQ(segments.segment(0).candidate(0).collocation_id, 0);
   EXPECT_EQ(segments.segment(0).candidate(1).value, "科学");
   EXPECT_EQ(segments.conversion_segments_size(), 2);
 
@@ -294,6 +295,53 @@ TEST_F(CollocationRewriterTest, WholePhraseDoesNotPromoteTheReadingItself) {
   }
 }
 
+TEST_F(CollocationRewriterTest, MatchesSahenStemWithTheSameInflection) {
+  auto filter = storage::ExistenceFilterBuilder::CreateOptimal(64, 2);
+  filter.Insert("原因を追究");
+  filter.Insert("原因を究明し");
+  const std::string data = filter.SerializeAsString();
+  const auto rewriter = CollocationRewriter::Create(
+      dictionary_, pos_matcher_, data, data_manager_.GetCollocationData()[1]);
+  ASSERT_NE(rewriter, nullptr);
+  const uint16_t id = pos_matcher_.GetUnknownId();
+  struct Case {
+    const char* reading;
+    const char* stem_reading;
+    const char* top;
+    const char* next;
+    const char* top_content;
+    const char* next_content;
+    bool promote;
+  };
+  const Case cases[] = {
+      {"ついきゅうし", "ついきゅうし", "追求し", "追究し",
+       "追求し", "追究し", true},
+      {"ついきゅうする", "ついきゅうする", "追求する", "追究する",
+       "追求する", "追究する", true},
+      {"ついきゅうした", "ついきゅうし", "追求した", "追究した",
+       "追求し", "追究し", true},
+      {"ついきゅうし", "ついきゅうし", "追求士", "追究し",
+       "追求士", "追究し", false},
+      // The inflected entry still works without a separate stem entry.
+      {"きゅうめいし", "きゅうめいし", "救命し", "究明し",
+       "救命し", "究明し", true},
+  };
+  for (const Case& test : cases) {
+    SCOPED_TRACE(test.top);
+    const CandidateData cause[] = {
+        {"げんいんを", "げんいん", "原因を", "原因", 0, id, id}};
+    const CandidateData verbs[] = {
+        {test.reading, test.stem_reading, test.top, test.top_content, 0, id, id},
+        {test.reading, test.stem_reading, test.next, test.next_content, 100, id, id}};
+    Segments segments;
+    MakeSegment({"げんいんを", cause}, segments.add_segment());
+    MakeSegment({test.reading, verbs}, segments.add_segment());
+    EXPECT_EQ(rewriter->Rewrite(ConversionRequest(), &segments), test.promote);
+    EXPECT_EQ(segments.segment(1).candidate(0).value,
+              test.promote ? test.next : test.top);
+  }
+}
+
 TEST_F(CollocationRewriterTest, ProtectRankingsOnBothSidesAndAfterHistory) {
   using converter::Attribute;
   auto filter = storage::ExistenceFilterBuilder::CreateOptimal(64, 2);
@@ -344,6 +392,29 @@ TEST_F(CollocationRewriterTest, ProtectRankingsOnBothSidesAndAfterHistory) {
     EXPECT_TRUE(rewriter->Rewrite(ConversionRequest(), &normal));
     EXPECT_EQ(normal.segment(index).candidate(0).value,
               source.segment(index).candidate(1).value);
+
+    const auto& winner = normal.segment(index).candidate(0);
+    if (target == kLeft || target == kRight) {
+      const auto& left = normal.segment(0).candidate(0);
+      const auto& right = normal.segment(1).candidate(0);
+      EXPECT_NE(winner.collocation_id, 0);
+      EXPECT_EQ(winner.collocation_id,
+                converter::Candidate::CollocationId(left, right));
+      EXPECT_EQ(normal.segment(1 - index).candidate(0).collocation_id, 0);
+      auto copy = left;
+      copy.value += "別";
+      EXPECT_NE(winner.collocation_id,
+                converter::Candidate::CollocationId(copy, right));
+      copy = winner;
+      copy.Clear();
+      EXPECT_EQ(copy.collocation_id, 0);
+      // A second rewrite already starts with the collocation on top.
+      Segments repeated = normal;
+      EXPECT_TRUE(rewriter->Rewrite(ConversionRequest(), &repeated));
+      EXPECT_EQ(repeated.segment(index).candidate(0).collocation_id, 0);
+    } else {
+      EXPECT_EQ(winner.collocation_id, 0);
+    }
 
     // Promoting the third candidate preserves the relative order of
     // the previous winner and the protected runner-up, not their indices.

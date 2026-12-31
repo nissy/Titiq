@@ -29,6 +29,8 @@
 namespace mozc::session {
 namespace {
 
+constexpr float kStrongPreference = 3.0f;
+
 // The byte length of the UTF-8 character at the start of `text`; 0 when it
 // is not a whole character (a token may hold part of one).
 size_t WholeCharLen(absl::string_view text) {
@@ -104,7 +106,8 @@ bool SameTextPrefix(absl::string_view value, absl::string_view prefix) {
 
 std::optional<ZenzVerifyDisagreement> FindZenzVerifyDisagreement(
     const std::vector<zenz::ZenzTokenInfo>& tokens, absl::string_view sentence,
-    float threshold, const ZenzProtectedRanges& protected_ranges) {
+    float threshold, const ZenzProtectedRanges& protected_ranges,
+    const ZenzProtectedRanges& collocations) {
   if (tokens.empty()) {
     return std::nullopt;
   }
@@ -148,14 +151,19 @@ std::optional<ZenzVerifyDisagreement> FindZenzVerifyDisagreement(
     }
     const float path = seen.value_or(least);
     const float margin = tops.front()->logprob - path;
-    if (margin < threshold) {
+    const bool promoted = absl::c_any_of(collocations, [&](const auto& range) {
+      return range.first <= at_char && at_char < range.second;
+    });
+    const float minimum =
+        promoted ? std::max(threshold, kStrongPreference) : threshold;
+    if (margin < minimum) {
       continue;
     }
     ZenzVerifyDisagreement found;
     found.offset = sentence.size() - rest.size();
     found.margin = margin;
     for (const zenz::ZenzTokenAlternative* c : tops) {
-      if (Continues(c->bytes, rest) || c->logprob - path < threshold) {
+      if (Continues(c->bytes, rest) || c->logprob - path < minimum) {
         continue;
       }
       std::string ch = FirstChar(c->bytes);
@@ -181,10 +189,12 @@ float ZenzVerifyTotal(const std::vector<zenz::ZenzTokenInfo>& tokens) {
 
 ZenzVerifyFixer::ZenzVerifyFixer(std::string sentence, float threshold,
                                  ZenzProtectedRanges protected_ranges,
-                                 bool enable_review)
+                                 bool enable_review,
+                                 ZenzProtectedRanges collocations)
     : original_(sentence),
       threshold_(threshold),
       sentence_(std::move(sentence)),
+      initial_collocations_(std::move(collocations)),
       protected_(std::move(protected_ranges)) {
   if (enable_review) scores_.emplace();
   if (sentence_.empty()) {
@@ -263,7 +273,6 @@ SurfacePrefixConstraint ZenzVerifyFixer::SuggestionConstraint(
   if (phase_ != Phase::kConvert) return {};
   // A margin of 3 corresponds to about 20:1 in token likelihood. The
   // proposal may differ from the first choice if that choice had no path.
-  constexpr float kStrongPreference = 3.0f;
   using Check = SurfacePrefixConstraint::SpellingCheck;
   const bool check_whole =
       short_without_context || choices_[choice_].second < kStrongPreference;
@@ -1635,7 +1644,7 @@ void ZenzVerifyFixer::OnVerified(
     Finish(Stop::kFailed);
     return;
   }
-  ++verifies_;
+  if (++verifies_ > 1) initial_collocations_.clear();
   const float total = ZenzVerifyTotal(*tokens);
   if (scores_) {
     const std::string target = Fold(sentence_);
@@ -1679,8 +1688,8 @@ void ZenzVerifyFixer::FindNextEdit() {
     if (sentence_.starts_with(prefix)) input.ranges.emplace_back(pos, pos + 1);
   }
   const std::string checked = Fold(sentence_);
-  const auto found = FindZenzVerifyDisagreement(input.tokens, checked,
-                                                threshold_, input.ranges);
+  const auto found = FindZenzVerifyDisagreement(
+      input.tokens, checked, threshold_, input.ranges, initial_collocations_);
   if (!found.has_value()) {
     Finish(Stop::kPassed);
     return;

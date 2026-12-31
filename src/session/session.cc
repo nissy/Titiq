@@ -5240,8 +5240,40 @@ void Session::PendingZenzLiveCorrection::BeginVerification(
       conversion.user_ranges.empty() &&
       (conversion.proper_nouns.empty() || !conversion.checked_heads.empty()) &&
       Util::CharsLen(key) >= ZenzVerifyFixer::kMinReviewChars;
+  ZenzProtectedRanges collocations;
+  const auto& heads = conversion.checked_heads;
+  if (!initial_reconversion && reading_corrections.empty() &&
+      conversion.user_ranges.empty() && conversion.value == mozc_value &&
+      heads.size() >= 2 && heads.size() == conversion.segments.size() &&
+      MatchesTypedReading(conversion, key)) {
+    absl::string_view rest = mozc_value;
+    size_t offset = 0;
+    for (size_t i = 0; i < heads.size(); ++i) {
+      const auto& head = heads[i];
+      const auto& part = conversion.segments[i];
+      // A checked head can carry a retry or a user word even when the
+      // segment still reports the typed reading. Validate the whole path.
+      if (head.ReadsAsAnother() || !head.user_dictionary_spans.empty() ||
+          head.key != part.key || head.value != part.value ||
+          !absl::ConsumePrefix(&rest, head.value)) {
+        collocations.clear();
+        break;
+      }
+      const size_t end = offset + Util::CharsLen(head.value);
+      const auto matches = [&](size_t left) {
+        return head.collocation_id == converter::Candidate::CollocationId(
+                                          heads[left], heads[left + 1]);
+      };
+      if (head.collocation_id &&
+          ((i && matches(i - 1)) || (i + 1 < heads.size() && matches(i))))
+        collocations.emplace_back(offset, end);
+      offset = end;
+    }
+    if (!rest.empty()) collocations.clear();
+  }
   verify_fixer.emplace(mozc_value, confidence_margin,
-                       std::move(protection.ranges), enable_review);
+                       std::move(protection.ranges), enable_review,
+                       std::move(collocations));
   SaveChoices(std::move(conversion));
 }
 

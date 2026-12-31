@@ -46,7 +46,8 @@ using ZenzProtectedRanges = std::vector<std::pair<size_t, size_t>>;
 // or when the tokens do not spell the sentence.
 std::optional<ZenzVerifyDisagreement> FindZenzVerifyDisagreement(
     const std::vector<zenz::ZenzTokenInfo>& tokens, absl::string_view sentence,
-    float threshold, const ZenzProtectedRanges& protected_ranges = {});
+    float threshold, const ZenzProtectedRanges& protected_ranges = {},
+    const ZenzProtectedRanges& collocations = {});
 
 // The sum of the log probabilities of the sentence's tokens and of the end
 // after it: how much Zenz likes the whole sentence.
@@ -110,7 +111,8 @@ class ZenzVerifyFixer {
   // ZenzConfidenceMarginFor.
   ZenzVerifyFixer(std::string sentence, float threshold,
                   ZenzProtectedRanges protected_ranges = {},
-                  bool enable_review = true);
+                  bool enable_review = true,
+                  ZenzProtectedRanges collocations = {});
 
   Step NextStep() const;
   struct FocusSentence;
@@ -398,6 +400,7 @@ class ZenzVerifyFixer {
   // The sentence before the last fix and Zenz's total for it.
   std::optional<std::pair<std::string, float>> previous_;
   std::string previous_prefix_;
+  ZenzProtectedRanges initial_collocations_;
   ZenzProtectedRanges protected_;
   ZenzProtectedRanges previous_protected_;
   std::set<std::string> seen_prefixes_;

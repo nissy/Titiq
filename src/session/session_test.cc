@@ -21922,6 +21922,88 @@ TEST_F(SessionTest, ZenzFocusTimeoutKeepsCheckedLiveFix) {
   EXPECT_EQ(peer.zenz_fix().value, "愛うえお");
 }
 
+TEST_F(SessionTest, ZenzUsesOnlyCurrentCollocationsOnAnUncorrectedPath) {
+  using Row = converter::Candidate;
+  enum Case {
+    kMatch, kNoPromotion, kChangedNeighbor, kRetriedNeighbor, kTyping,
+    kUserSpan, kOtherKey, kOtherValue, kMissingSegment,
+  };
+  for (bool live : {false, true}) {
+    SCOPED_TRACE(live);
+    MockEngine engine;
+    CreateEngineConverterMock(&engine);
+    Session session(engine);
+    SessionTestPeer peer(session);
+    auto config = session.context().GetConfig();
+    config.set_use_live_conversion(live);
+    config.set_use_zenz_live_correction(true);
+    config.set_use_rinna_reranking(true);
+    session.SetConfig(config);
+    for (const auto test : {kMatch, kNoPromotion, kChangedNeighbor,
+                            kRetriedNeighbor, kTyping, kUserSpan, kOtherKey,
+                            kOtherValue, kMissingSegment}) {
+      SCOPED_TRACE(test);
+      auto& pending = peer.start_zenz_check();
+      pending.space = !live;
+      pending.confidence_margin = 1.0f;
+      engine::ConversionForCheck source;
+      source.checked_heads.resize(3);
+      auto& left = source.checked_heads[0];
+      auto& right = source.checked_heads[1];
+      auto& tail = source.checked_heads[2];
+      left.key = "いじょうな";
+      left.value = "異常な";
+      right.key = "かねつ";
+      right.value = "過熱";
+      tail.key = "です";
+      tail.value = "です";
+      if (test != kNoPromotion)
+        right.collocation_id = Row::CollocationId(left, right);
+      if (test == kChangedNeighbor) left.value = "異状な";
+      for (auto& head : source.checked_heads) {
+        pending.key += head.key;
+        source.value += head.value;
+        head.content_key = head.key;
+        head.content_value = head.value;
+        source.segments.push_back(
+            {head.key, head.value, head.key, head.value, head.key});
+      }
+      // The segment readings still match. A checked head can carry
+      // independent correction or user-word evidence even after the pair.
+      if (test == kRetriedNeighbor) {
+        left.reading_correction = Row::ReadingCorrection::kRetried;
+        left.corrected_reading = "いじょな";
+      }
+      if (test == kTyping) {
+        tail.reading_correction = Row::ReadingCorrection::kTyping;
+        tail.corrected_reading = "でし";
+      }
+      if (test == kUserSpan)
+        tail.user_dictionary_spans.push_back({0, 0, "です", "です"});
+      if (test == kOtherKey) tail.key = "でし";
+      if (test == kOtherValue) source.segments.back().value = "でし";
+      if (test == kMissingSegment) {
+        source.segments[1].key += tail.key;
+        source.segments[1].reading += tail.key;
+        source.segments[1].value += tail.value;
+        source.segments.pop_back();
+      }
+      const std::string prefix = left.value;
+      pending.mozc_value = source.value;
+      pending.BeginVerification(std::move(source));
+      pending.verify_fixer->OnVerified(std::vector<zenz::ZenzTokenInfo>{
+          VerifyToken(prefix, 0, {}),
+          VerifyToken("過", -2, {{"加", 0}, {"過", -2}}),
+          VerifyToken("熱です", 0, {}), VerifyToken("", 0, {})});
+      if (test == kMatch) {
+        EXPECT_TRUE(pending.verify_fixer->done());
+      } else {
+        EXPECT_EQ(pending.verify_fixer->NextStep().text, prefix + "加");
+      }
+    }
+  }
+}
+
 TEST_F(SessionTest, LongContextReviewRespectsDeadlineAndSettings) {
   enum class Stop {
     kBeforeReview,

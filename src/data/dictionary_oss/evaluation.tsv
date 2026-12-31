@@ -337,7 +337,7 @@ FAILED:	よとういっきょう	与党一興	Conversion Expected	与党一強	2
 OK:	もどりち	戻り値	Conversion Expected	戻り値	2.30.5432
 OK:	こころここにあらず	心ここにあらず	Conversion Expected	心ここにあらず	2.30.5520
 OK:	ほっけ	ホッケ	Conversion Expected 9	𩸽	2.30.5490
-FAILED:	じょうきょうをちゅうしする	状況を中止する	Conversion Expected	状況を注視する	2.30.5490
+OK:	じょうきょうをちゅうしする	状況を注視する	Conversion Expected	状況を注視する	3.33.6153
 OK:	かんじょうば	勘定場	Conversion Expected 9	勘定場	2.30.5490
 OK:	かくしゃ	各社	Conversion Expected 9	覚者	2.30.5490
 FAILED:	こうせき	功績	Conversion Expected 99	効績	2.30.5490
@@ -466,7 +466,7 @@ OK:	こうそけんのらんよう	公訴権の濫用	Conversion Expected	公訴
 FAILED:	だいじょうぶか	大丈夫化	Conversion Expected	大丈夫か	2.30.5618
 OK:	じみんとうそうさいせん	自民党総裁選	Conversion Expected	自民党総裁選	2.30.5618
 OK:	せっていかえるか	設定変えるか	Conversion Expected	設定変えるか	2.30.5618
-FAILED:	じょうきょうをちゅうしする	状況を中止する	Conversion Expected	状況を注視する	2.30.5490
+OK:	じょうきょうをちゅうしする	状況を注視する	Conversion Expected	状況を注視する	3.33.6153
 OK:	とくにはございません	特にはございません	Conversion Expected	特にはございません	3.33.6140
 OK:	とくにはありません	特にはありません	Conversion Expected	特にはありません	3.33.6140
 FAILED:	めのまえ	眼の前	Conversion Expected	目の前	2.30.5618
