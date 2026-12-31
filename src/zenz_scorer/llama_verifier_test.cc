@@ -5,13 +5,15 @@
 
 #include <algorithm>
 #include <atomic>
-#include <cmath>
-#include <cstdio>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <numeric>
 #include <string>
@@ -22,6 +24,7 @@
 #include "testing/gunit.h"
 #include "zenz/zenz_token_info.h"
 #include "zenz/zenz_wire_protocol.h"
+#include "zenz_scorer/metal_weights.h"
 
 namespace mozc::zenz_scorer {
 namespace {
@@ -48,6 +51,94 @@ bool SameTokens(const std::vector<zenz::ZenzTokenInfo>& a,
     }
   }
   return true;
+}
+
+// Exercise uneven worker partitions, partial scratch chunks and a trailing
+// unquantized tensor that must move when both preceding tensors grow.
+class MetalWeightsTest : public ::testing::Test {
+ protected:
+  static constexpr int kCount = 67 * 256;
+  std::unique_ptr<gguf_context, decltype(&gguf_free)> meta{gguf_init_empty(),
+                                                           gguf_free};
+  std::vector<uint8_t> bytes;
+
+  void SetUp() override {
+    std::unique_ptr<ggml_context, decltype(&ggml_free)> ctx(
+        ggml_init({3 * ggml_tensor_overhead(), nullptr, true}), ggml_free);
+    ASSERT_NE(ctx, nullptr);
+    auto add = [&](const char* name, ggml_type type) {
+      auto* tensor = ggml_new_tensor_1d(ctx.get(), type, kCount);
+      ggml_set_name(tensor, name);
+      gguf_add_tensor(meta.get(), tensor);
+    };
+    add("first", GGML_TYPE_Q5_K);
+    add("second", GGML_TYPE_Q6_K);
+    add("last", GGML_TYPE_F32);
+    const size_t header = gguf_get_meta_size(meta.get());
+    bytes.resize(header + gguf_get_tensor_offset(meta.get(), 2) +
+                 gguf_get_tensor_size(meta.get(), 2));
+    gguf_get_meta_data(meta.get(), bytes.data());
+    std::vector<float> values(kCount);
+    for (int i = 0; i < kCount; ++i) values[i] = (i % 23 - 11) * 0.25f;
+    for (int i = 0; i < 2; ++i) {
+      const auto* traits =
+          ggml_get_type_traits(gguf_get_tensor_type(meta.get(), i));
+      ASSERT_NE(traits->from_float_ref, nullptr);
+      traits->from_float_ref(values.data(), Data(i), kCount);
+    }
+    std::memcpy(Data(2), values.data(), values.size() * sizeof(float));
+  }
+
+  uint8_t* Data(int i) {
+    return bytes.data() + gguf_get_meta_size(meta.get()) +
+           gguf_get_tensor_offset(meta.get(), i);
+  }
+};
+
+TEST_F(MetalWeightsTest, ExpandsWholeRowsAndPreservesFloatTensor) {
+  const auto original = bytes;
+  const auto image = internal::ExpandMetalWeights(bytes);
+  ASSERT_NE(image, nullptr);
+  EXPECT_EQ(bytes, original);
+  const size_t size = image.get_deleter().size;
+  decltype(meta) out(gguf_init_from_buffer(image.get(), size, {true, nullptr}),
+                     gguf_free);
+  ASSERT_NE(out, nullptr);
+  ASSERT_EQ(gguf_get_n_tensors(out.get()), 3);
+  const size_t header = gguf_get_data_offset(out.get());
+  ASSERT_EQ(size,
+            header + 2 * kCount * sizeof(ggml_fp16_t) + kCount * sizeof(float));
+  for (int i = 0; i < 3; ++i) {
+    EXPECT_STREQ(gguf_get_tensor_name(out.get(), i),
+                 gguf_get_tensor_name(meta.get(), i));
+    ASSERT_EQ(gguf_get_tensor_offset(out.get(), i),
+              i * kCount * sizeof(ggml_fp16_t));
+    const uint8_t* result =
+        image.get() + header + gguf_get_tensor_offset(out.get(), i);
+    if (i == 2) {
+      EXPECT_EQ(gguf_get_tensor_type(out.get(), i), GGML_TYPE_F32);
+      EXPECT_EQ(std::memcmp(result, Data(i), kCount * sizeof(float)), 0);
+      continue;
+    }
+    EXPECT_EQ(gguf_get_tensor_type(out.get(), i), GGML_TYPE_F16);
+    std::vector<float> decoded(kCount);
+    std::vector<ggml_fp16_t> expected(kCount);
+    ggml_get_type_traits(gguf_get_tensor_type(meta.get(), i))
+        ->to_float(Data(i), decoded.data(), kCount);
+    ggml_fp32_to_fp16_row(decoded.data(), expected.data(), kCount);
+    EXPECT_EQ(
+        std::memcmp(result, expected.data(), kCount * sizeof(ggml_fp16_t)), 0);
+  }
+}
+
+TEST_F(MetalWeightsTest, RejectsCorruptionAndTruncation) {
+  EXPECT_FALSE(internal::ExpandMetalWeights({}));
+  EXPECT_FALSE(internal::ExpandMetalWeights({bytes.data(), bytes.size() - 1}));
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  std::memcpy(Data(2), &nan, sizeof(nan));
+  EXPECT_FALSE(internal::ExpandMetalWeights(bytes));
+  bytes[0] = 0;
+  EXPECT_FALSE(internal::ExpandMetalWeights(bytes));
 }
 
 class LlamaVerifierTest : public ::testing::TestWithParam<bool> {};
@@ -90,6 +181,23 @@ TEST(LlamaVerifierRankingTest, TiesKeepLowerTokenIdsAtTheCutoff) {
   EXPECT_TRUE(internal::TopTokenIds({}, 10).empty());
   EXPECT_TRUE(internal::TopTokenIds({-1, 0}, 0).empty());
   EXPECT_TRUE(internal::TopTokenIds({-1, 0}, -1).empty());
+}
+
+TEST(LlamaVerifierRankingTest, FindsSingleImprovementInEveryLaneAndTail) {
+  // The first block only ties the cutoff. A one-ULP improvement in the
+  // next block must win even if it is followed by an equally good token.
+  constexpr int k = 3;
+  for (int lane = 0; lane < 16; ++lane) {
+    SCOPED_TRACE(lane);
+    const int id = k + 16 + lane;
+    std::vector<float> row(k + 32 + lane, -1.0f);
+    row[id] = std::nextafter(-1.0f, 0.0f);
+    if (lane > 0) row.back() = row[id];
+    const std::vector<int32_t> expected =
+        lane == 0 ? std::vector<int32_t>{id, 0, 1}
+                  : std::vector<int32_t>{id, k + 31 + lane, 0};
+    EXPECT_EQ(internal::TopTokenIds(row, k), expected);
+  }
 }
 
 TEST(LlamaVerifierRankingTest, MatchesFullStableRanking) {
@@ -245,6 +353,45 @@ TEST(LlamaVerifierFitTest, TrimmedFrontIsStableAsTheReadingGrows) {
   EXPECT_GE(moves, 1);
 }
 
+TEST_P(LlamaVerifierTest, RejectsNonFiniteOriginalWeights) {
+  if (ModelPath().empty()) GTEST_SKIP();
+  LlamaVerifierOptions options;
+  options.use_gpu = GetParam();
+  options.model_path =
+      std::string(::testing::TempDir()) +
+      (options.use_gpu ? "/zenz_nan_gpu.gguf" : "/zenz_nan_cpu.gguf");
+  // Never overwrite an existing file or follow a symlink to the real model.
+  ASSERT_TRUE(std::filesystem::copy_file(ModelPath(), options.model_path));
+  struct RemoveCopy {
+    const std::string& path;
+    ~RemoveCopy() { std::remove(path.c_str()); }
+  } cleanup{options.model_path};
+  {
+    std::unique_ptr<gguf_context, decltype(&gguf_free)> meta(
+        gguf_init_from_file(options.model_path.c_str(), {true, nullptr}),
+        gguf_free);
+    ASSERT_NE(meta, nullptr);
+    const int64_t count = gguf_get_n_tensors(meta.get());
+    int64_t i = 0;
+    while (i < count && gguf_get_tensor_type(meta.get(), i) != GGML_TYPE_F32)
+      ++i;
+    ASSERT_LT(i, count);
+    const size_t offset = gguf_get_data_offset(meta.get()) +
+                          gguf_get_tensor_offset(meta.get(), i);
+    std::unique_ptr<FILE, decltype(&fclose)> file(
+        fopen(options.model_path.c_str(), "r+b"), fclose);
+    ASSERT_NE(file, nullptr);
+    ASSERT_EQ(fseek(file.get(), offset, SEEK_SET), 0);
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    ASSERT_EQ(fwrite(&nan, sizeof(nan), 1, file.get()), 1);
+    ASSERT_EQ(fflush(file.get()), 0);
+  }
+  LlamaVerifier verifier(options);
+  std::string error;
+  EXPECT_FALSE(verifier.Load(&error));
+  EXPECT_EQ(error, "verifier_model_load_failed");
+}
+
 // A model that could not load is not loaded again at every request: requests
 // get the error at once until the wait has passed.
 TEST(LlamaVerifyBackendTest, LoadIsRetriedOnlyAfterTheWait) {
@@ -266,6 +413,8 @@ TEST(LlamaVerifyBackendTest, LoadIsRetriedOnlyAfterTheWait) {
     LlamaVerifierOptions options;
     options.model_path = link;
     options.use_gpu = false;
+    int preparations = 0;
+    options.on_first_context = [&] { ++preparations; };
     const PosixZenzBackend backend = CreateLlamaVerifyBackend(
         std::make_shared<LlamaVerifier>(options),
         wait ? std::chrono::steady_clock::duration(std::chrono::hours(1))
@@ -273,9 +422,11 @@ TEST(LlamaVerifyBackendTest, LoadIsRetriedOnlyAfterTheWait) {
     PosixZenzResponse response = backend(request);
     EXPECT_EQ(response.status, zenz::kZenzWireStatusError);
     EXPECT_EQ(response.debug, "verifier_model_load_failed");
+    EXPECT_EQ(preparations, 0);
     // The model is there now.
     std::filesystem::create_symlink(model, link);
     response = backend(request);
+    EXPECT_EQ(preparations, wait ? 0 : 1);
     if (wait) {
       EXPECT_EQ(response.status, zenz::kZenzWireStatusError);
       EXPECT_EQ(response.debug, "verifier_model_load_failed");
@@ -967,6 +1118,227 @@ TEST(LlamaVerifierSettingsTest, DeviceSpecificThreadDefaults) {
   ExpectSettings(options.metal, kMetalDefaults);
 }
 
+TEST(LlamaVerifyBackendTest, SameGenerationDoesNotAuthorizeBranchReuse) {
+  LlamaVerifierOptions options;
+  options.model_path = ModelPath();
+  if (options.model_path.empty()) GTEST_SKIP();
+  auto verifier = std::make_shared<LlamaVerifier>(options);
+  auto backend = CreateLlamaVerifyBackend(verifier);
+  PosixZenzRequest request;
+  request.verify = true;
+  request.prompt = kPrompt;
+  request.generation = 42;
+  const auto run = [&](const std::string& target, bool initial, uint32_t id) {
+    request.prepare_rerank = initial;
+    request.verify_target = target;
+    request.branch_id = id;
+    auto response = backend(request);
+    EXPECT_EQ(response.status, zenz::kZenzWireStatusOk);
+    return response.debug;
+  };
+  const auto start = [&] {
+    auto debug = run(kTarget, true, 0);
+    constexpr std::string_view field = " branch_id=";
+    const auto pos = debug.find(field);
+    EXPECT_EQ(debug.find(" batch_verify=1") != debug.npos, pos != debug.npos);
+    if (pos == debug.npos) return uint32_t{0};
+    return static_cast<uint32_t>(
+        std::strtoul(debug.c_str() + pos + field.size(), nullptr, 10));
+  };
+  const auto first = start();
+  if (!first) {
+    ASSERT_NE(run(kTarget, true, 0).find("device=cpu"), std::string::npos);
+    GTEST_SKIP() << "Metal is unavailable";
+  }
+  ASSERT_TRUE(zenz::IsZenzBranchId(first));
+  for (auto stale : {uint32_t{0}, first}) {
+    const auto second = start();
+    ASSERT_NE(first, second);
+    run("型が凝る", false, second);
+    // The prompt, generation and target all match. A different session
+    // without an ID, or carrying the old ID, must still decode the suffix.
+    const auto debug = run(kTarget, false, stale);
+    constexpr std::string_view prefix = "verify prompt_tokens=";
+    ASSERT_TRUE(debug.starts_with(prefix));
+    auto count = debug.substr(prefix.size());
+    count = count.substr(0, count.find(' '));
+    EXPECT_NE(debug.find(" reused=" + count + " "), std::string::npos);
+  }
+}
+
+TEST_P(LlamaVerifierTest, VerifiesAlternativeOnlyOnAnActiveMatchingPath) {
+  LlamaVerifierOptions options;
+  options.model_path = ModelPath();
+  if (options.model_path.empty()) GTEST_SKIP();
+  options.use_gpu = GetParam();
+  LlamaVerifier verifier(options);
+  std::string error;
+  ASSERT_TRUE(verifier.Load(&error)) << error;
+  std::vector<zenz::ZenzTokenInfo> got;
+  LlamaVerifierStats stats;
+  constexpr char primary[] = "型が凝る";
+  constexpr char alternative[] = "型がこる";
+  const auto check = [&](std::string_view target, std::string_view extra = {},
+                         uint32_t id = 1, std::string_view prompt = kPrompt) {
+    return verifier.Verify(prompt, target, &got, &stats, &error,
+                           LlamaVerifier::Check::kRegular, id, extra);
+  };
+  // Independent results for both suffixes, including the prediction of EOS.
+  ASSERT_TRUE(check(primary)) << error;
+  const auto expected_primary = got;
+  ASSERT_TRUE(check(alternative)) << error;
+  const auto expected_other = got;
+  const auto expect_result = [&](const auto& expected) {
+    ASSERT_EQ(got.size(), expected.size());
+    for (size_t i = 0; i < got.size(); ++i) {
+      EXPECT_EQ(got[i].bytes, expected[i].bytes);
+      // Metal can round the same logits differently across batch widths.
+      EXPECT_NEAR(got[i].logprob, expected[i].logprob, 0.1);
+      ASSERT_FALSE(got[i].top.empty());
+      EXPECT_EQ(got[i].top.front().bytes, expected[i].top.front().bytes);
+    }
+  };
+  verifier.BeginConversion(1);
+  ASSERT_TRUE(check(kTarget, primary)) << error;
+  EXPECT_EQ(stats.batch_extra, 0);
+  const bool gpu = stats.gpu;
+  ASSERT_TRUE(check(primary, alternative)) << error;
+  EXPECT_EQ(stats.gpu, gpu);
+  const int extra = stats.batch_extra;
+  EXPECT_EQ(extra > 0, gpu);
+  expect_result(expected_primary);
+  ASSERT_TRUE(check(alternative)) << error;
+  EXPECT_EQ(stats.branch_saved, extra);
+  EXPECT_EQ(stats.scoring_rows == 0, gpu);
+  expect_result(expected_other);
+
+  ASSERT_TRUE(check(kTarget, primary)) << error;
+  EXPECT_EQ(stats.batch_extra > 0, gpu);
+  ASSERT_TRUE(check(primary, alternative, 2)) << error;
+  EXPECT_EQ(stats.branch_saved, 0);
+  EXPECT_EQ(stats.batch_extra, 0);
+  EXPECT_GT(stats.scoring_rows, 0);
+  verifier.BeginConversion(2);
+  ASSERT_TRUE(check(kTarget, {}, 2)) << error;
+  ASSERT_TRUE(check(primary, alternative, 2, "前文カタガコル"))
+      << error;
+  EXPECT_EQ(stats.batch_extra, 0);
+}
+
+TEST_P(LlamaVerifierTest, DisplacedSuffixIsScopedToOneConversion) {
+  LlamaVerifierOptions options;
+  options.model_path = ModelPath();
+  if (options.model_path.empty())
+    GTEST_SKIP() << "TITIQ_ZENZ_TEST_MODEL is not set";
+  options.use_gpu = GetParam();
+  LlamaVerifier verifier(options);
+  std::string error;
+  ASSERT_TRUE(verifier.Load(&error)) << error;
+  std::vector<zenz::ZenzTokenInfo> got;
+  LlamaVerifierStats stats;
+  constexpr char other[] = "型が凝る";
+  const auto check = [&](std::string_view target, uint32_t generation = 1,
+                         std::string_view prompt = kPrompt) {
+    return verifier.Verify(prompt, target, &got, &stats, &error,
+                           LlamaVerifier::Check::kRegular, generation);
+  };
+  verifier.BeginConversion(1);
+  ASSERT_TRUE(check(kTarget)) << error;
+  const bool gpu = stats.gpu;
+  const auto original = zenz::EncodeZenzTokenInfo(got);
+  ASSERT_FALSE(original.empty());
+  ASSERT_TRUE(check(other)) << error;
+  ASSERT_TRUE(check(other)) << error;
+  EXPECT_EQ(stats.scoring_rows, 0);
+  ASSERT_TRUE(check(kTarget)) << error;
+  EXPECT_EQ(stats.gpu, gpu);
+  EXPECT_EQ(stats.branch_saved > 0, gpu);
+  EXPECT_EQ(stats.scoring_rows == 0, gpu);
+  if (gpu) EXPECT_EQ(zenz::EncodeZenzTokenInfo(got), original);
+
+  // A later edit shares only part of the displaced answer. The model
+  // still needs to predict the new suffix and the new end-of-text row.
+  ASSERT_TRUE(check(other)) << error;
+  const std::string extended = std::string(kTarget) + "ので";
+  ASSERT_TRUE(check(extended)) << error;
+  EXPECT_EQ(stats.branch_saved > 0, gpu);
+  EXPECT_GT(stats.scoring_rows, 0);
+  std::string spelled;
+  for (const auto& token : got) spelled += token.bytes;
+  EXPECT_EQ(spelled, extended);
+  if (gpu) {
+    // Compare with an independent, branch-free run. Use the same batch
+    // boundary as the restored path to avoid Metal batch rounding.
+    LlamaVerifier fresh(options);
+    ASSERT_TRUE(fresh.Load(&error)) << error;
+    std::vector<zenz::ZenzTokenInfo> expected;
+    ASSERT_TRUE(fresh.Verify(kPrompt, kTarget, &expected, nullptr, &error));
+    ASSERT_TRUE(fresh.Verify(kPrompt, extended, &expected, nullptr, &error));
+    ASSERT_TRUE(SameTokens(got, expected));
+    ASSERT_TRUE(got.back().bytes.empty());
+    for (size_t i = 0; i < got.size(); ++i) {
+      ASSERT_EQ(got[i].top.size(), expected[i].top.size());
+      for (size_t j = 0; j < got[i].top.size(); ++j) {
+        EXPECT_EQ(got[i].top[j].bytes, expected[i].top[j].bytes);
+        EXPECT_NEAR(got[i].top[j].logprob, expected[i].top[j].logprob, 1e-3);
+      }
+    }
+  }
+  ASSERT_TRUE(check(other)) << error;
+  verifier.SetStop([] { return true; });
+  ASSERT_FALSE(check(extended));
+  EXPECT_EQ(error, "verifier_stopped");
+  EXPECT_TRUE(got.empty());
+  verifier.SetStop({});
+  ASSERT_TRUE(check(extended)) << error;
+  EXPECT_EQ(stats.branch_saved, 0);
+  EXPECT_GT(stats.scoring_rows, 0);
+  verifier.BeginConversion(1);
+  ASSERT_TRUE(check(extended)) << error;
+
+  // A new first request invalidates the fork even if IDs are recycled.
+  ASSERT_TRUE(check(other)) << error;
+  verifier.BeginConversion(1);
+  ASSERT_TRUE(check(extended)) << error;
+  EXPECT_EQ(stats.branch_saved, 0);
+  EXPECT_GT(stats.scoring_rows, 0);
+  ASSERT_TRUE(check(other)) << error;
+  ASSERT_TRUE(check(extended, 1, "前文カタガコル")) << error;
+  EXPECT_EQ(stats.branch_saved, 0);
+  ASSERT_TRUE(check(kTarget)) << error;
+  ASSERT_TRUE(check(other)) << error;
+  ASSERT_TRUE(check(kTarget, 2)) << error;
+  EXPECT_EQ(stats.branch_saved, 0);
+  EXPECT_GT(stats.scoring_rows, 0);
+}
+
+TEST_P(LlamaVerifierTest, DisplacedSuffixNeverShortensThePrompt) {
+  LlamaVerifierOptions options;
+  options.model_path = ModelPath();
+  if (options.model_path.empty())
+    GTEST_SKIP() << "TITIQ_ZENZ_TEST_MODEL is not set";
+  options.use_gpu = GetParam();
+  options.context_size = 128;
+  LlamaVerifier verifier(options);
+  std::string error;
+  ASSERT_TRUE(verifier.Load(&error)) << error;
+  std::vector<zenz::ZenzTokenInfo> got;
+  LlamaVerifierStats stats;
+  verifier.BeginConversion(1);
+  for (const auto& text :
+       {Repeat("あ", 80), Repeat("い", 80), Repeat("あ", 80)}) {
+    ASSERT_TRUE(verifier.Verify(kPrompt, text, &got, &stats, &error,
+                                LlamaVerifier::Check::kRegular, 1))
+        << error;
+    EXPECT_EQ(stats.branch_saved, 0);
+    EXPECT_EQ(stats.scoring_rows,
+              stats.target_tokens + (stats.reused_tokens == 0));
+    EXPECT_EQ(stats.context_steps_dropped, 0);
+    EXPECT_EQ(stats.conditions_dropped, 0);
+    EXPECT_FALSE(stats.fell_back);
+  }
+}
+
 TEST_P(LlamaVerifierTest, ParallelRowsRemainInTokenOrderWhenReused) {
   LlamaVerifierOptions options;
   options.model_path = ModelPath();
@@ -1138,11 +1510,15 @@ void CheckFallback(LlamaVerifierOptions options, const ThreadSettings& cpu_want,
   const std::string encoded = zenz::EncodeZenzTokenInfo(reference);
   ASSERT_FALSE(encoded.empty());
   options.fail_gpu_decode_for_test = true;
+  int preparations = 0;
+  options.on_first_context = [&] { ++preparations; };
   LlamaVerifier verifier(options);
   ASSERT_TRUE(verifier.Load(&error)) << error;
+  EXPECT_EQ(preparations, 1);
   EXPECT_EQ(repacks.count.load(), 0);
   ASSERT_TRUE(verifier.Verify(kPrompt, target, &got, &stats, &error)) << error;
   EXPECT_TRUE(stats.fell_back);
+  EXPECT_EQ(preparations, 1);
   EXPECT_EQ(repacks.count.load(), cpu_repacks);
   EXPECT_FALSE(stats.gpu);
   ExpectSettings(stats.settings, cpu_want);

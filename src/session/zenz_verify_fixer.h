@@ -115,6 +115,15 @@ class ZenzVerifyFixer {
                   ZenzProtectedRanges collocations = {});
 
   Step NextStep() const;
+  // Optional second score for the same prompt. This never consumes a step
+  // or changes which sentence must be converted and verified next.
+  std::string VerifyAlternative(bool same_readings) const;
+  // A local dictionary hint only. It must never be sent for scoring.
+  struct WordLookup {
+    std::string prefix;
+    std::string value;
+  };
+  std::optional<WordLookup> NextWordLookup(bool same_readings) const;
   struct FocusSentence;
   bool PreferCheckedAlternative();
   bool PreferDistantPair();
@@ -226,6 +235,7 @@ class ZenzVerifyFixer {
       return nullptr;
     return candidate;
   }
+  bool HasRerankChoices() const { return !rerank_choices_.empty(); }
   bool reranking() const { return rerank_pending_; }
   void FinishRerank(size_t index);
   // Only worker responses count towards the cost of another request.
@@ -243,8 +253,6 @@ class ZenzVerifyFixer {
   bool CanStartContextReview() const {
     return review_input_ && !focusing() && FocusWinner().empty();
   }
-  void StartContextReview(const std::vector<std::string>& readings,
-                          const std::vector<size_t>& fixed_segments = {});
   bool reviewing() const { return review_.has_value(); }
   absl::string_view ReviewReading() const;
   absl::string_view ReviewContext() const;
@@ -257,11 +265,22 @@ class ZenzVerifyFixer {
     absl::string_view original;
     absl::string_view alternative;
   };
+  // The optional preflight only authorizes changing the request order.
+  // Every actual request still passes the usual checks in Session.
+  using ReviewPermission = bool (*)(absl::string_view original,
+                                    absl::string_view full, LocalTexts local);
+  void StartContextReview(const std::vector<std::string>& readings,
+                          const std::vector<size_t>& fixed_segments = {},
+                          ReviewPermission allowed = nullptr);
   LocalTexts ReviewLocalTexts() const;
   enum class ReviewPrune { kNone, kProtected, kFullScore };
   ReviewPrune ReviewPruneReason() const { return review_prune_; }
   bool HasReviewWinner() const { return review_winner_; }
   std::string FocusTarget() const;
+  bool FocusTargetUnfolded() const {
+    return focus_index_ < focus_queue_.size() &&
+           focus_queue_[focus_index_].text == FocusTarget();
+  }
   void ScoreFocus(const std::vector<zenz::ZenzTokenInfo>& tokens);
   void AbortFocus();
   const std::string& FocusWinner() const { return focus_winner_.text; }
@@ -285,6 +304,7 @@ class ZenzVerifyFixer {
   enum class Phase { kVerifySentence, kReadDigits, kConvert, kDone };
 
   void TryNextChoice();
+  bool CanAnticipateEdit() const;
   void FindNextEdit();
   void Finish(Stop stop);
 
@@ -317,13 +337,22 @@ class ZenzVerifyFixer {
     bool first_pass;
     float partial = 0;
     float whole = 0;
+    // A cached score alone does not establish that both views of this
+    // particular edit passed the current review's privacy checks.
+    bool full_checked = false;
     bool evaluated = false;
   };
   struct Review {
     std::string original;  // Full sentence in the scorer's character width.
     std::vector<Window> windows;
     std::vector<Alternative> choices;
-    // First-pass full scores are collected in order, before local scores.
+    LocalTexts Local(const Alternative& edit) const {
+      const auto& window = windows[edit.window];
+      return {window.reading, window.text, edit.local};
+    }
+    // Only the first full requests use this permutation. Keep choices in
+    // dictionary order for ranking, local requests and ties.
+    std::vector<size_t> full_order;
     size_t next_full = 0;
     // The outstanding score may be for this edit's unchanged local baseline.
     std::optional<size_t> active_choice;

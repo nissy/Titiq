@@ -223,7 +223,7 @@ void ZenzVerifyFixer::StartLocalComparison(LocalComparison comparison) {
 
 void ZenzVerifyFixer::StartContextReview(
     const std::vector<std::string>& readings,
-    const std::vector<size_t>& fixed_segments) {
+    const std::vector<size_t>& fixed_segments, ReviewPermission allowed) {
   if (!CanStartContextReview()) return;
   const auto& input = *review_input_;
   const auto& groups = input.groups;
@@ -301,6 +301,27 @@ void ZenzVerifyFixer::StartContextReview(
       }
     }
   }
+  for (size_t i = 0; i < review.choices.size(); ++i) {
+    if (review.choices[i].first_pass) review.full_order.push_back(i);
+  }
+  const auto segment = [&](size_t i) { return review.choices[i].segment; };
+  if (allowed && !review.full_order.empty() &&
+      segment(review.full_order.front()) != segment(review.full_order.back())) {
+    // An edit near the end preserves more of the original prompt. Do not
+    // move any request ahead of a privacy rejection, or change which edit
+    // owns the fresh response for a shared, width-folded sentence.
+    std::set<absl::string_view> distinct;
+    if (std::all_of(review.full_order.begin(), review.full_order.end(),
+                    [&](size_t i) {
+                      const auto& edit = review.choices[i];
+                      return distinct.insert(edit.full).second &&
+                             allowed(base, edit.full, review.Local(edit));
+                    })) {
+      std::stable_sort(
+          review.full_order.begin(), review.full_order.end(),
+          [&](size_t a, size_t b) { return segment(a) > segment(b); });
+    }
+  }
   AdvanceReview();
 }
 
@@ -327,9 +348,7 @@ absl::string_view ZenzVerifyFixer::ReviewFullText() const {
 
 ZenzVerifyFixer::LocalTexts ZenzVerifyFixer::ReviewLocalTexts() const {
   if (!review_ || !review_->active_choice) return {};
-  const auto& choice = review_->choices[*review_->active_choice];
-  const auto& window = review_->windows[choice.window];
-  return {window.reading, window.text, choice.local};
+  return review_->Local(review_->choices[*review_->active_choice]);
 }
 
 // A missing score suspends evaluation until ScoreFocus supplies the answer.
@@ -417,40 +436,73 @@ void ZenzVerifyFixer::AdvanceReview() {
     // Every pass-one edit requires a full score. Keep that prompt hot
     // without changing the order used to rank edits or combine them.
     // Pass-two-only edits still need local evidence before a full request.
-    while (state.next_full < state.choices.size()) {
-      const auto& choice = state.choices[state.next_full];
-      if (choice.first_pass && !score(0, choice.full, state.next_full)) return;
+    while (state.next_full < state.full_order.size()) {
+      const size_t index = state.full_order[state.next_full];
+      if (!score(0, state.choices[index].full, index)) return;
       ++state.next_full;
     }
   }
 
+  // Only a fresh full reply establishes that the session screened both
+  // the full edit and its local window. Preserve requests for cached or
+  // unknown edits. Pass two accepts equality at the threshold.
+  const auto ruled_out = [&](const Alternative& edit, bool first_pass) {
+    return edit.full_checked &&
+           ((first_pass ? edit.whole <= 0 : edit.whole < threshold) ||
+            protection(edit) == Protection::kAlways);
+  };
+
   // Pass one: pick the best mean gain among close top-three candidates.
   // Each edit must improve the whole sentence and do at least as well
   // locally. If combined, the full combination must also be verified.
-  std::vector<const Alternative*> picks(groups.size());
-  for (size_t i = 0; i < state.choices.size(); ++i) {
-    const auto& choice = state.choices[i];
-    if (!choice.first_pass) continue;
-    if (!evaluate(i)) return;
-    auto& best = picks[choice.segment];
-    if (choice.whole + choice.partial >
-        (best ? best->whole + best->partial : 0.0f)) {
-      best = &choice;
-    }
-  }
+  // Partition and StartContextReview append choices in segment order.
+  // Finish ranking a segment before testing its winner: a later choice
+  // in the same segment can overturn an otherwise disqualifying edit.
   FocusSentence candidate;
+  size_t next = 0;
+  // A losing edit can block a competing winner on the sum of scores.
+  // Skip the entire pass only when no edit could be accepted.
+  bool rejected = std::none_of(
+      state.choices.begin(), state.choices.end(), [&](const Alternative& edit) {
+        return edit.first_pass && !ruled_out(edit, /*first_pass=*/true);
+      });
   for (size_t i = 0; i < groups.size(); ++i) {
-    const auto* choice = picks[i];
-    if (!choice) {
+    const Alternative* best = nullptr;
+    while (next < state.choices.size() && state.choices[next].segment == i) {
+      const size_t index = next++;
+      const auto& choice = state.choices[index];
+      if (!choice.first_pass) continue;
+      if (rejected && ruled_out(choice, /*first_pass=*/false)) continue;
+      if (!evaluate(index)) return;
+      if (choice.whole + choice.partial >
+          (best ? best->whole + best->partial : 0.0f)) {
+        best = &choice;
+      }
+    }
+    if (rejected) continue;
+    if (!best) {
       candidate.text += groups[i].front();
       continue;
     }
-    if (choice->whole <= 0 || choice->partial < choice->whole ||
-        protected_word(*choice) || candidate.changed.size() == 3) {
+    if (best->whole <= 0 || best->partial < best->whole ||
+        protected_word(*best) || candidate.changed.size() == 3) {
       candidate.changed.clear();
-      break;
+      rejected = true;
+      // No combination can survive. Pass two requires at least the
+      // threshold on both scores. Preserve request order if any full
+      // score is unknown or still allows a win, including a tie.
+      if (std::all_of(state.choices.begin(), state.choices.end(),
+                      [&](const Alternative& edit) {
+                        const auto it = scores_->find({0, edit.full});
+                        return it != scores_->end() &&
+                               it->second - focus_initial_ < threshold;
+                      })) {
+        finish({});
+        return;
+      }
+      continue;
     }
-    const auto& word = groups[i][choice->rank - 1];
+    const auto& word = groups[i][best->rank - 1];
     candidate.text += word;
     candidate.changed.emplace_back(i, word);
   }
@@ -471,6 +523,7 @@ void ZenzVerifyFixer::AdvanceReview() {
   float strength = threshold;
   for (size_t i = 0; i < state.choices.size(); ++i) {
     const auto& choice = state.choices[i];
+    if (ruled_out(choice, /*first_pass=*/false)) continue;
     if (!evaluate(i)) return;
     const float gain = std::min(choice.whole, choice.partial);
     if (gain >= strength && !protected_word(choice)) {

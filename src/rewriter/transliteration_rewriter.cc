@@ -248,20 +248,18 @@ bool TransliterationRewriter::FillT13nsFromComposer(
     return SetTransliterations(t13ns, key, segment);
   }
 
+  std::vector<size_t> lengths;
+  lengths.reserve(segments->conversion_segments_size());
+  for (const Segment& segment : segments->conversion_segments()) {
+    lengths.push_back(segment.key_len());
+  }
+  auto values = request.composer().GetSegmentTransliterations(lengths);
   bool modified = false;
-  size_t composition_pos = 0;
-  for (Segment& segment : segments->conversion_segments()) {
-    const size_t composition_len = segment.key_len();
-    if (composition_len == 0) {
-      continue;
-    }
-    std::vector<std::string> t13ns;
-    request.composer().GetSubTransliterations(composition_pos, composition_len,
-                                              &t13ns);
-    composition_pos += composition_len;
-
-    ModifyT13ns(request, segment, &t13ns);
-    modified |= SetTransliterations(t13ns, segment.key(), &segment);
+  for (size_t i = 0; i < lengths.size(); ++i) {
+    if (lengths[i] == 0) continue;
+    Segment& segment = *segments->mutable_conversion_segment(i);
+    ModifyT13ns(request, segment, &values[i]);
+    modified |= SetTransliterations(values[i], segment.key(), &segment);
   }
   return modified;
 }

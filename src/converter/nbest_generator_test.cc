@@ -62,6 +62,45 @@ class NBestGeneratorTestPeer
   explicit NBestGeneratorTestPeer(NBestGenerator<CachingConnector<true>>& g)
       : testing::TestPeer<NBestGenerator<CachingConnector<true>>>(g) {}
   PEER_METHOD(MakeCandidate);
+  PEER_DECLARE(QueueElement);
+  bool TryAlternative(const ConversionRequest& request, const Node& node,
+                      Candidate& candidate) {
+    const QueueElement end{value_.end_node_, nullptr, 0, 0, 0, 0};
+    const QueueElement word{&node, &end, 0, 0, 0, 0};
+    const QueueElement start{value_.begin_node_, &word, 0, 0, 0, 0};
+    value_.viterbi_result_checked_ = true;
+    value_.top_nodes_ = {&node};
+    value_.agenda_.Clear();
+    value_.agenda_.Push(&start);
+    return value_.Next(request.options(), node.key, candidate);
+  }
+  const QueueElement* ExpandOne(const QueueElement& path) {
+    value_.agenda_.Clear();
+    value_.Expand(path);
+    if (value_.agenda_.IsEmpty()) return nullptr;
+    const auto* top = value_.agenda_.Top();
+    value_.agenda_.Pop();
+    EXPECT_TRUE(value_.agenda_.IsEmpty());
+    return top;
+  }
+  bool HasBoundary(const Node& left, const Node& right) const {
+    return value_.segmenter_.IsBoundary(left, right, false);
+  }
+  bool HasCached(const Node* right) const {
+    for (const auto& entry : value_.connections_)
+      if (entry.right == right) return true;
+    return false;
+  }
+  std::vector<const Node*> ExpandNodes(const QueueElement& path) {
+    value_.agenda_.Clear();
+    value_.Expand(path);
+    std::vector<const Node*> result;
+    while (!value_.agenda_.IsEmpty()) {
+      result.push_back(value_.agenda_.Top()->node);
+      value_.agenda_.Pop();
+    }
+    return result;
+  }
 };
 
 class ImmutableConverterTestPeer : testing::TestPeer<ImmutableConverter> {
@@ -141,6 +180,202 @@ class NBestGeneratorTest : public ::testing::Test {
     return end_node;
   }
 };
+
+TEST_F(NBestGeneratorTest, LeftEdgeReusesOnlyEquivalentConnections) {
+  using Generator = NBestGenerator<CachingConnector<true>>;
+  using Element = NBestGeneratorTestPeer::QueueElement;
+  MockDataAndImmutableConverter data;
+  Lattice lattice;
+  lattice.SetKey("ab");
+  Node* first = lattice.NewNode();
+  Node* second = lattice.NewNode();
+  for (Node* left : {first, second}) {
+    left->key = "a";
+    lattice.Insert(0, left);
+    left->cost = 700;
+    // Force a weak connection in ONLY_MID and no connection in STRICT.
+    left->attributes = Node::STARTS_WITH_PARTICLE;
+  }
+  first->rid = 1;
+  second->rid = 2;
+  const auto add_right = [&](int cost, Node* previous, Node::NodeType type) {
+    Node* right = lattice.NewNode();
+    right->key = "b";
+    lattice.Insert(1, right);
+    right->lid = 1;
+    right->wcost = cost;
+    right->constrained_prev = previous;
+    right->node_type = type;
+    return right;
+  };
+  // A predecessor outside the two choices gives both the same transition
+  // penalty. First in lattice order wins the tie.
+  Node* a = add_right(31, lattice.bos_node(), Node::NOR_NODE);
+  Node* b = add_right(89, lattice.bos_node(), Node::NOR_NODE);
+  Node* constrained = add_right(31, second, Node::NOR_NODE);
+  Node* direct = add_right(31, lattice.bos_node(), Node::CON_NODE);
+  auto generator = data.CreateNBestGenerator(
+      lattice, ConvReq(ConversionRequest::CONVERSION));
+  NBestGeneratorTestPeer peer(*generator);
+  const Element path_a{a, nullptr, 0, 13, 17, 19};
+  const Element path_b{b, nullptr, 0, 23, 29, 37};
+  const Element path_constrained{constrained, nullptr, 0, 13, 17, 19};
+  const Element path_direct{direct, nullptr, 0, 13, 17, 19};
+
+  generator->Reset(*first, *lattice.eos_node(), {Generator::ONLY_MID});
+  const auto* initial = peer.ExpandOne(path_a);
+  ASSERT_NE(initial, nullptr);
+  EXPECT_EQ(initial->node, first);
+  const auto* reused = peer.ExpandOne(path_b);
+  ASSERT_NE(reused, nullptr);
+  EXPECT_TRUE(peer.HasCached(a));
+  EXPECT_FALSE(peer.HasCached(b));
+  EXPECT_EQ(reused->node, first);
+  EXPECT_EQ(reused->next, &path_b);
+  EXPECT_EQ(reused->gx, 100000 + 3453 + 89 + 23);
+  EXPECT_EQ(reused->fx, 700 + reused->gx);
+  EXPECT_EQ(reused->structure_gx, 29 + 3453 / 2);
+  EXPECT_EQ(reused->w_gx, 37 + 89 + 3453 / 2);
+
+  const auto* changed = peer.ExpandOne(path_constrained);
+  ASSERT_NE(changed, nullptr);
+  EXPECT_EQ(changed->node, second);
+  ASSERT_NE(peer.ExpandOne(path_a), nullptr);
+  generator->Reset(*first, *lattice.eos_node(), {Generator::STRICT});
+  EXPECT_EQ(peer.ExpandOne(path_a), nullptr);
+  // A constrained node bypasses the grammatical boundary test.
+  const auto* bypass = peer.ExpandOne(path_direct);
+  ASSERT_NE(bypass, nullptr);
+  EXPECT_EQ(bypass->node, first);
+  EXPECT_EQ(bypass->gx, 100000 + 31 + 13);
+  EXPECT_EQ(peer.ExpandOne(path_b), nullptr);
+}
+
+TEST_F(NBestGeneratorTest, InteriorAndRightEdgeUseCurrentPathCosts) {
+  using Generator = NBestGenerator<CachingConnector<true>>;
+  using Element = NBestGeneratorTestPeer::QueueElement;
+  MockDataAndImmutableConverter data;
+  Lattice lattice;
+  lattice.SetKey("abc");
+  Node* left = lattice.NewNode();
+  left->key = "a";
+  left->attributes = Node::STARTS_WITH_PARTICLE;
+  lattice.Insert(0, left);
+  const auto add_right = [&](const char* key, int cost) {
+    Node* right = lattice.NewNode();
+    right->key = key;
+    lattice.Insert(1, right);
+    right->constrained_prev = lattice.bos_node();
+    right->wcost = cost;
+    right->cost = 2 * cost;
+    return right;
+  };
+  Node* a = add_right("1", 31);
+  Node* b = add_right("2", 89);
+  Node* letter = add_right("b", 89);
+  auto generator = data.CreateNBestGenerator(
+      lattice, ConvReq(ConversionRequest::CONVERSION));
+  NBestGeneratorTestPeer peer(*generator);
+  const Element first{a, nullptr, 0, 13, 17, 19};
+  const Element second{b, nullptr, 0, 23, 29, 37};
+  const Element alphabet{letter, nullptr, 0, 23, 29, 37};
+  generator->Reset(*lattice.bos_node(), *lattice.eos_node(),
+                   {Generator::STRICT});
+  ASSERT_NE(peer.ExpandOne(first), nullptr);
+  const auto* inside = peer.ExpandOne(second);
+  ASSERT_NE(inside, nullptr);
+  EXPECT_TRUE(peer.HasCached(a));
+  EXPECT_FALSE(peer.HasCached(b));
+  EXPECT_EQ(inside->node, left);
+  EXPECT_EQ(inside->next, &second);
+  EXPECT_EQ(inside->gx, 100000 + 89 + 23);
+  EXPECT_EQ(inside->structure_gx, 100000 + 29);
+  EXPECT_EQ(inside->w_gx, 100000 + 89 + 37);
+  EXPECT_EQ(peer.ExpandOne(alphabet), nullptr);
+  ASSERT_NE(peer.ExpandOne(second), nullptr);
+
+  // At the right edge the connection becomes weak. Use the difference
+  // from the end node's cost instead of the right node's word cost.
+  generator->Reset(*lattice.bos_node(), *a, {Generator::ONLY_MID});
+  ASSERT_NE(peer.ExpandOne(first), nullptr);
+  const auto* edge = peer.ExpandOne(second);
+  ASSERT_NE(edge, nullptr);
+  EXPECT_EQ(edge->gx, 100000 + (178 - 62) + 3453 + 23);
+  EXPECT_EQ(edge->structure_gx, 29 + 3453 / 2);
+  EXPECT_EQ(edge->w_gx, 37 + 3453 / 2);
+}
+
+TEST_F(NBestGeneratorTest, SameRightIdPreservesIndividualConnections) {
+  using Generator = NBestGenerator<CachingConnector<true>>;
+  MockDataAndImmutableConverter data;
+  Lattice lattice;
+  lattice.SetKey("1b");
+  const auto add = [&](int cost) {
+    Node* left = lattice.NewNode();
+    left->key = "1";
+    left->rid = data.GetPosMatcher().GetGeneralNounId();
+    left->attributes = Node::STARTS_WITH_PARTICLE;
+    lattice.Insert(0, left);
+    left->cost = cost;
+    return left;
+  };
+  Node* first = add(1);
+  Node* chosen = add(4);
+  Node* last = add(2);
+  Node* letter = add(5);
+  letter->key = "a";
+  Node* history = add(6);
+  history->node_type = Node::HIS_NODE;
+  Node* particle = add(3);
+  Node* ordinary = add(7);
+  ordinary->attributes = 0;
+  Node* right = lattice.NewNode();
+  right->key = "b";
+  right->constrained_prev = chosen;
+  lattice.Insert(1, right);
+  auto generator = data.CreateNBestGenerator(
+      lattice, ConvReq(ConversionRequest::CONVERSION));
+  NBestGeneratorTestPeer peer(*generator);
+  // Find a grammar boundary where only STARTS_WITH_PARTICLE allows the
+  // interior connection. The same ID must not make the ordinary node valid.
+  while (right->lid < 2048 && !peer.HasBoundary(*ordinary, *right))
+    ++right->lid;
+  ASSERT_LT(right->lid, 2048);
+  generator->Reset(*lattice.bos_node(), *lattice.eos_node(),
+                   {Generator::STRICT});
+  const NBestGeneratorTestPeer::QueueElement path{right, nullptr, 0, 0, 0, 0};
+  const std::vector<const Node*> expected = {chosen, first, last, particle};
+  EXPECT_EQ(peer.ExpandNodes(path), expected);
+  EXPECT_EQ(peer.ExpandNodes(path), expected);
+}
+
+TEST_F(NBestGeneratorTest, LargeConnectionListsAreNeverTruncated) {
+  using Generator = NBestGenerator<CachingConnector<true>>;
+  MockDataAndImmutableConverter data;
+  Lattice lattice;
+  lattice.SetKey("ab");
+  for (int i = 0; i < 64; ++i) {
+    Node* left = lattice.NewNode();
+    left->key = "a";
+    lattice.Insert(0, left);
+    left->cost = i;
+  }
+  Node* right = lattice.NewNode();
+  right->key = "b";
+  right->node_type = Node::CON_NODE;
+  lattice.Insert(1, right);
+  auto generator = data.CreateNBestGenerator(
+      lattice, ConvReq(ConversionRequest::CONVERSION));
+  NBestGeneratorTestPeer peer(*generator);
+  generator->Reset(*lattice.bos_node(), *lattice.eos_node(),
+                   {Generator::STRICT});
+  const NBestGeneratorTestPeer::QueueElement path{right, nullptr, 0, 0, 0, 0};
+  const auto nodes = peer.ExpandNodes(path);
+  ASSERT_EQ(nodes.size(), 64);
+  for (size_t i = 0; i < nodes.size(); ++i)
+    EXPECT_EQ(nodes[i], lattice.end_nodes(1)[i]);
+  EXPECT_EQ(peer.ExpandNodes(path), nodes);
+}
 
 TEST_F(NBestGeneratorTest, MultiSegmentConnectionTest) {
   auto data_and_converter = std::make_unique<MockDataAndImmutableConverter>();
@@ -946,6 +1181,52 @@ TEST_F(NBestGeneratorTest, SingleAmbiguousGivenNameIsNotStrongFullName) {
   EXPECT_FALSE(candidate.proper_noun_spans[0].verified_personal_full_name);
 }
 
+TEST_F(NBestGeneratorTest, AlternativePathKeepsOnlyItsOwnNameEvidence) {
+  MockDataAndImmutableConverter data;
+  const auto& pos = data.GetPosMatcher();
+  Lattice lattice;
+  lattice.SetKey("みかみあい");
+  const auto add = [&](size_t offset, const char* key, const char* value,
+                       uint16_t id) {
+    Node* node = lattice.NewNode();
+    node->key = key;
+    node->value = value;
+    node->lid = node->rid = id;
+    lattice.Insert(offset, node);
+    return node;
+  };
+  Node* surname = add(0, "みかみ", "見上", pos.GetLastNameId());
+  add(surname->key.size(), "あい", "愛", pos.GetFirstNameId());
+  Node* other = add(0, "みかみあい", "三上愛", pos.GetGeneralNounId());
+  Node* name = add(0, "みかみあい", "見上愛", pos.GetGeneralNounId());
+  const auto request = ConvReq(ConversionRequest::CONVERSION);
+  auto generator = data.CreateNBestGenerator(lattice, request);
+  NBestGeneratorTestPeer peer(*generator);
+  generator->Reset(*lattice.bos_node(), *lattice.eos_node(), {});
+  Candidate first;
+  ASSERT_TRUE(peer.TryAlternative(request, *other, first));
+  EXPECT_TRUE(first.proper_noun_spans.empty());
+
+  Candidate accepted;
+  ASSERT_TRUE(peer.TryAlternative(request, *name, accepted));
+  const std::vector<converter::ProperNounSpan> expected = {
+      {0, 0, "みかみあい", "見上愛", {"みかみ", "あい"}, true, false}};
+  EXPECT_EQ(accepted.proper_noun_spans, expected);
+  Candidate duplicate;
+  EXPECT_FALSE(peer.TryAlternative(request, *name, duplicate));
+#ifdef MOZC_CANDIDATE_DEBUG
+  EXPECT_EQ(duplicate.proper_noun_spans, expected);
+#else
+  EXPECT_TRUE(duplicate.proper_noun_spans.empty());
+#endif
+
+  // The same position in a new search may no longer have lexical evidence.
+  surname->attributes |= Node::USER_DICTIONARY;
+  generator->Reset(*lattice.bos_node(), *lattice.eos_node(), {});
+  ASSERT_TRUE(peer.TryAlternative(request, *name, duplicate));
+  EXPECT_TRUE(duplicate.proper_noun_spans.empty());
+  EXPECT_EQ(accepted.proper_noun_spans, expected);
+}
 
 // v8.2: Evidence must survive a following particle, without protecting it.
 TEST_F(NBestGeneratorTest, GeneralNounFullNameBeforeParticle) {

@@ -60,6 +60,9 @@ struct LlamaVerifierOptions {
   // sentence, to test the change to the CPU.
   bool fail_gpu_for_test = false;
   bool fail_gpu_decode_for_test = false;
+  // Called once after the first context is created, before its warmup.
+  // Optional work must not block or access the verifier.
+  std::function<void()> on_first_context;
 };
 
 struct LlamaVerifierStats {
@@ -73,6 +76,11 @@ struct LlamaVerifierStats {
   int target_tokens = 0;
   // Tokens taken from the previous request instead of evaluated again.
   int reused_tokens = 0;
+  // Additional tokens reused from the preceding fork instead of the latest
+  // path.
+  int branch_saved = 0;
+  // Additional suffix rows decoded alongside the requested verification.
+  int batch_extra = 0;
   int64_t decode_usec = 0;
   // Whether the GPU evaluated it.
   bool gpu = false;
@@ -109,11 +117,16 @@ class LlamaVerifier final {
   // with an empty function.
   void SetStop(std::function<bool()> stop) { stop_ = std::move(stop); }
 
+  // The extra path may only be used during one marked conversion. Zero
+  // ends the conversion; the ordinary cross-request prefix is unaffected.
+  void BeginConversion(uint32_t branch_id);
+
   enum class Check { kRegular, kInitialSpace, kIsolated };
   bool Verify(std::string_view prompt, std::string_view target,
               std::vector<::mozc::zenz::ZenzTokenInfo>* tokens,
               LlamaVerifierStats* stats, std::string* error,
-              Check check = Check::kRegular);
+              Check check = Check::kRegular, uint32_t branch_id = 0,
+              std::string_view alternative = {});
 
   // A prompt too long for the window gives way, a level at a time, until
   // it and the sentence fit. First the text before the reading (after U+EE02
@@ -158,7 +171,8 @@ class LlamaVerifier final {
   // with what it holds, with the log probabilities after every position from
   // `first_row` in rows_. On a GPU failure, goes on with the CPU.
   bool Extend(const std::vector<int32_t>& all, size_t first_row,
-              LlamaVerifierStats& stats, std::string* error);
+              LlamaVerifierStats& stats, std::string* error,
+              std::string_view alternative = {});
   bool Tokenize(std::string_view text, bool is_prompt,
                 std::vector<int32_t>* tokens) const;
   std::string Piece(int32_t token) const;
@@ -186,6 +200,22 @@ class LlamaVerifier final {
   // rows_[i]: the log probabilities after evaluated_[i], or empty where they
   // were not asked for.
   std::vector<Row> rows_;
+
+  // On Metal both sequences use the same KV arena. Sequence 1 holds only
+  // a displaced or predicted suffix for one more divergent request.
+  struct Branch {
+    size_t begin = 0;
+    std::vector<int32_t> suffix;
+    std::vector<Row> rows;
+  } branch_;
+  uint32_t branch_id_ = 0;
+  // The prompt itself is already represented by evaluated_[0..prompt_size_).
+  size_t prompt_size_ = 0;
+  void DropBranch();
+  size_t SelectPrefix(const std::vector<int32_t>& all, size_t start,
+                      LlamaVerifierStats& stats, std::string_view alternative);
+  int PrepareAlternative(const std::vector<int32_t>& all, size_t start,
+                         std::string_view alternative);
 };
 
 using BatchScore = std::function<std::vector<double>(

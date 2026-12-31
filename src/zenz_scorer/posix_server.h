@@ -30,6 +30,8 @@ struct PosixZenzRequest {
   bool stable_prefix = false;
   bool prepare_rerank = false;
   bool initial_space_batch = false;
+  uint32_t branch_id = 0;
+  std::string verify_alternative;
 };
 
 struct PosixZenzResponse {
@@ -58,6 +60,8 @@ class PosixZenzScorerServer final {
   // costly, such as loading the model, in a scorer that would not serve.
   bool Lock(std::string* error);
 
+  // On failure, releases only a lock acquired by this call. A prior Lock()
+  // keeps other scorers out until this server is destroyed.
   bool Start(std::string* error);
 
   // Waits for at most |timeout_msec| and serves one client when available.
@@ -74,7 +78,9 @@ class PosixZenzScorerServer final {
 
  private:
   bool HandleClient(int client_fd, std::string* error);
-  void Reset();
+  bool StartListener(std::string* error);
+  void ResetListener();
+  void ReleaseLock();
 
   std::string socket_path_;
   std::string directory_path_;

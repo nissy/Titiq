@@ -320,7 +320,67 @@ TEST(PosixZenzScorerServerTest, RerankPreparationIsSeparateFromConversion) {
   }
 }
 
-void CheckSentencePreload(uint32_t hint, bool isolated, bool wide) {
+TEST(PosixZenzScorerServerTest, BatchVerifyRequiresBranchAndTwoSentences) {
+  const ScopedTestDirectory directory;
+  const std::string path = directory.path() + "/scorer.sock";
+  int calls = 0;
+  PosixZenzScorerServer server(path, [&](const PosixZenzRequest& request) {
+    ++calls;
+    EXPECT_TRUE(request.verify);
+    EXPECT_TRUE(request.want_token_info);
+    EXPECT_FALSE(request.prepare_rerank);
+    EXPECT_FALSE(request.rerank);
+    EXPECT_EQ(request.branch_id, zenz::kFirstZenzBranchId);
+    EXPECT_EQ(request.verify_target, "a");
+    EXPECT_EQ(request.verify_alternative, "b");
+    PosixZenzResponse response;
+    response.status = kZenzWireStatusOk;
+    response.token_info = "info";
+    return response;
+  });
+  std::string error;
+  ASSERT_TRUE(server.Start(&error)) << error;
+  const auto check = [&](uint32_t branch, const std::string& target,
+                         bool valid) {
+    const int fd = Connect(path);
+    ASSERT_GE(fd, 0);
+    ZenzWireRequestHeader request = {};
+    request.magic = kZenzWireMagic;
+    request.version = zenz::kZenzWireVersionBatchVerify;
+    request.kind = kZenzWireKindRequest;
+    request.max_output_chars = branch;
+    request.prompt_size = 1;
+    zenz::ZenzWireVerifyHeader header = {static_cast<uint32_t>(target.size())};
+    ASSERT_TRUE(WriteChunks(fd, &request, sizeof(request)));
+    ASSERT_TRUE(WriteChunks(fd, &header, sizeof(header)));
+    ASSERT_TRUE(WriteChunks(fd, "p", 1));
+    ASSERT_TRUE(WriteChunks(fd, target.data(), target.size()));
+    ASSERT_TRUE(server.ServeOne(2000, &error)) << error;
+    ZenzWireResponseHeader response = {};
+    ASSERT_TRUE(ReadAll(fd, &response, sizeof(response)));
+    EXPECT_EQ(response.version, request.version);
+    EXPECT_EQ(response.status,
+              valid ? kZenzWireStatusOk : zenz::kZenzWireStatusError);
+    zenz::ZenzWireTokenInfoHeader info = {};
+    ASSERT_TRUE(ReadAll(fd, &info, sizeof(info)));
+    EXPECT_EQ(info.token_info_size, valid ? 4 : 0);
+    ::close(fd);
+  };
+  const auto branch = zenz::kFirstZenzBranchId;
+  const std::string pair("a\0b", 3);
+  check(0, pair, false);
+  check(zenz::kZenzVerifyPreload, pair, false);
+  check(branch, "a", false);
+  check(branch, std::string("a\0", 2), false);
+  check(branch, std::string("\0b", 2), false);
+  check(branch, std::string("a\0b\0c", 5), false);
+  EXPECT_EQ(calls, 0);
+  check(branch, pair, true);
+  EXPECT_EQ(calls, 1);
+}
+
+void CheckSentencePreload(uint32_t hint, bool isolated, bool wide,
+                          bool continuation = false) {
   const ScopedTestDirectory test_directory;
   const std::string socket_path = test_directory.path() + "/scorer.sock";
 
@@ -329,7 +389,10 @@ void CheckSentencePreload(uint32_t hint, bool isolated, bool wide) {
                                  EXPECT_TRUE(request.verify);
                                  EXPECT_EQ(request.initial_space_batch, wide);
                                  EXPECT_EQ(request.stable_prefix, isolated);
-                                 EXPECT_TRUE(request.prepare_rerank);
+                                 EXPECT_EQ(request.prepare_rerank,
+                                           !continuation);
+                                 EXPECT_EQ(request.branch_id,
+                                           continuation ? hint : 0);
                                  EXPECT_TRUE(request.want_token_info);
                                  EXPECT_EQ(request.prompt, "prompt-data");
                                  EXPECT_EQ(request.verify_target, "sentence");
@@ -392,6 +455,7 @@ TEST(PosixZenzScorerServerTest, ServesSentenceCheckInVersion3) {
   CheckSentencePreload(zenz::kZenzVerifyStablePrefix, true, false);
   CheckSentencePreload(zenz::kZenzVerifyPreload, false, true);
   CheckSentencePreload(zenz::kZenzVerifyLivePreload, false, false);
+  CheckSentencePreload(zenz::kFirstZenzBranchId, false, false, true);
 }
 
 TEST(PosixZenzScorerServerTest, RejectsSecondServerForSameUserEndpoint) {
@@ -426,6 +490,35 @@ TEST(PosixZenzScorerServerTest, LockComesBeforeStartAndKeepsOthersOut) {
   EXPECT_TRUE(first.Start(&error)) << error;
   EXPECT_FALSE(first.Start(&error));
   EXPECT_EQ(error, "already_started");
+}
+
+TEST(PosixZenzScorerServerTest, FailedStartReleasesOnlyItsOwnLock) {
+  const ScopedTestDirectory test_directory;
+  ASSERT_EQ(::mkdir(test_directory.path().c_str(), 0700), 0);
+  const std::string socket_path = test_directory.path() + "/scorer.sock";
+  const int fd = ::open(socket_path.c_str(), O_CREAT | O_EXCL | O_WRONLY, 0600);
+  ASSERT_GE(fd, 0);
+  ASSERT_EQ(::close(fd), 0);
+
+  for (const bool lock_first : {true, false}) {
+    PosixZenzScorerServer second(socket_path, {});
+    std::string error;
+    {
+      PosixZenzScorerServer first(socket_path, {});
+      if (lock_first) {
+        ASSERT_TRUE(first.Lock(&error)) << error;
+      }
+      ASSERT_FALSE(first.Start(&error));
+      ASSERT_EQ(error, "socket_path_not_socket");
+      if (lock_first) {
+        EXPECT_FALSE(second.Lock(&error));
+        EXPECT_EQ(error, "lock_busy");
+      } else {
+        EXPECT_TRUE(second.Lock(&error)) << error;
+      }
+    }
+    EXPECT_TRUE(second.Lock(&error)) << error;
+  }
 }
 
 // A client checks with a shared lock, held for a moment, whether a scorer

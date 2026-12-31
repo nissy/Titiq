@@ -325,6 +325,7 @@ bool SendResponse(int fd, uint32_t generation,
   }
   const bool with_token_info = version == kZenzWireVersionTokenInfo ||
                                version == kZenzWireVersionVerify ||
+                               version == zenz::kZenzWireVersionBatchVerify ||
                                version == zenz::kZenzWireVersionRerank;
   ZenzWireTokenInfoHeader token_info_header = {};
   if (with_token_info) {
@@ -363,7 +364,10 @@ PosixZenzScorerServer::PosixZenzScorerServer(
     std::string socket_path, PosixZenzBackend backend)
     : socket_path_(std::move(socket_path)), backend_(std::move(backend)) {}
 
-PosixZenzScorerServer::~PosixZenzScorerServer() { Reset(); }
+PosixZenzScorerServer::~PosixZenzScorerServer() {
+  ResetListener();
+  ReleaseLock();
+}
 
 bool PosixZenzScorerServer::IsTransientListenerError(
     const std::string& error) {
@@ -378,7 +382,6 @@ bool PosixZenzScorerServer::Lock(std::string* error) {
   if (lock_fd_ >= 0) {
     return true;
   }
-  Reset();
 
   if (!::mozc::zenz::IsValidZenzUnixSocketPath(socket_path_)) {
     *error = "invalid_socket_path";
@@ -407,11 +410,23 @@ bool PosixZenzScorerServer::Start(std::string* error) {
     *error = "already_started";
     return false;
   }
+  const bool already_locked = lock_fd_ >= 0;
   if (!Lock(error)) {
     return false;
   }
+  if (StartListener(error)) {
+    return true;
+  }
+  ResetListener();
+  // A caller that locked before Start may still be loading a model.
+  if (!already_locked) {
+    ReleaseLock();
+  }
+  return false;
+}
+
+bool PosixZenzScorerServer::StartListener(std::string* error) {
   if (!RemoveOwnedSocket(socket_path_, true, error)) {
-    Reset();
     return false;
   }
 
@@ -420,7 +435,6 @@ bool PosixZenzScorerServer::Start(std::string* error) {
       !DisableSigPipe(listen_fd_)) {
     *error = listen_fd_ < 0 ? ErrnoTag("socket_create_failed")
                             : ErrnoTag("socket_configure_failed");
-    Reset();
     return false;
   }
 
@@ -441,19 +455,17 @@ bool PosixZenzScorerServer::Start(std::string* error) {
   ::umask(old_umask);
   if (bind_result != 0) {
     *error = ErrnoTag("socket_bind_failed");
-    Reset();
     return false;
   }
   // Snapshot the filesystem identity of the socket we just bound.  A
-  // different socket may later occupy this pathname; Reset() must not unlink
-  // that replacement.  This is an accidental-replacement guard, not a
+  // different socket may later occupy this pathname; ResetListener() must not
+  // unlink that replacement.  This is an accidental-replacement guard, not a
   // security boundary against other processes running under the same UID.
   struct stat bound_socket = {};
   if (::lstat(socket_path_.c_str(), &bound_socket) != 0 ||
       !S_ISSOCK(bound_socket.st_mode) ||
       bound_socket.st_uid != ::geteuid()) {
     *error = "socket_post_bind_invalid";
-    Reset();
     return false;
   }
   socket_device_ = bound_socket.st_dev;
@@ -462,12 +474,10 @@ bool PosixZenzScorerServer::Start(std::string* error) {
 
   if (::chmod(socket_path_.c_str(), 0600) != 0) {
     *error = ErrnoTag("socket_chmod_failed");
-    Reset();
     return false;
   }
   if (::listen(listen_fd_, kListenBacklog) != 0) {
     *error = ErrnoTag("socket_listen_failed");
-    Reset();
     return false;
   }
   return true;
@@ -589,6 +599,7 @@ bool PosixZenzScorerServer::HandleClient(int client_fd,
       (header.version != kZenzWireVersion &&
        header.version != kZenzWireVersionTokenInfo &&
        header.version != kZenzWireVersionVerify &&
+       header.version != zenz::kZenzWireVersionBatchVerify &&
        header.version != zenz::kZenzWireVersionRerank) ||
       header.kind != kZenzWireKindRequest) {
     SendResponse(client_fd, header.generation,
@@ -627,7 +638,10 @@ bool PosixZenzScorerServer::HandleClient(int client_fd,
       (version == kZenzWireVersionVerify &&
        header.max_output_chars == zenz::kZenzVerifyLivePreload);
   request.rerank = version == zenz::kZenzWireVersionRerank;
-  request.verify = version == kZenzWireVersionVerify || request.rerank;
+  const bool batch = version == zenz::kZenzWireVersionBatchVerify;
+  request.verify = version == kZenzWireVersionVerify || request.rerank || batch;
+  if (request.verify && zenz::IsZenzBranchId(header.max_output_chars))
+    request.branch_id = header.max_output_chars;
   request.want_token_info =
       version == kZenzWireVersionTokenInfo || request.verify;
 
@@ -663,6 +677,20 @@ bool PosixZenzScorerServer::HandleClient(int client_fd,
     return true;
   }
 
+  if (batch) {
+    auto& target = request.verify_target;
+    const auto split = target.find('\0');
+    if (!request.branch_id || split == target.npos || split == 0 ||
+        split + 1 == target.size() ||
+        target.find('\0', split + 1) != target.npos) {
+      SendResponse(client_fd, request.generation,
+                   ErrorResponse("invalid_verify_batch"), version);
+      return true;
+    }
+    request.verify_alternative = target.substr(split + 1);
+    target.resize(split);
+  }
+
   // The synchronous backend can monitor peer closure while it waits for
   // the model. A disconnected client must not occupy the serial scorer.
   request.peer_fd = client_fd;
@@ -696,7 +724,7 @@ bool PosixZenzScorerServer::HandleClient(int client_fd,
   return true;
 }
 
-void PosixZenzScorerServer::Reset() {
+void PosixZenzScorerServer::ResetListener() {
   if (listen_fd_ >= 0) {
     ::close(listen_fd_);
     listen_fd_ = -1;
@@ -716,6 +744,9 @@ void PosixZenzScorerServer::Reset() {
     socket_device_ = 0;
     socket_inode_ = 0;
   }
+}
+
+void PosixZenzScorerServer::ReleaseLock() {
   if (lock_fd_ >= 0) {
     ::flock(lock_fd_, LOCK_UN);
     ::close(lock_fd_);

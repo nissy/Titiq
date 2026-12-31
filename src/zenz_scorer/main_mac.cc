@@ -12,7 +12,6 @@
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
-#include <future>
 #include <iostream>
 #include <memory>
 #include <string>
@@ -173,8 +172,6 @@ int main() {
     return 1;
   }
 
-  auto verifier = std::make_shared<mozc::zenz_scorer::LlamaVerifier>(
-      LoadVerifierOptions(executable_directory));
   mozc::zenz_scorer::PosixZenzBackend backend;
   mozc::zenz_scorer::PosixZenzScorerServer server(
       socket_path,
@@ -186,6 +183,29 @@ int main() {
     std::cerr << "[titiq-zenz-scorer] start failed: " << error << '\n';
     return 1;
   }
+  // Opt in by packaging the second model alongside Zenz. Never load a
+  // path supplied by a client. A Zenz-only package keeps the v3 protocol.
+  const std::string model =
+      executable_directory + "/models/rinna-japanese-gpt2-xsmall-Q8_0.gguf";
+  std::error_code ec;
+  mozc::zenz_scorer::BatchScore score;
+  // The serial server only borrows this future. Release its final owner
+  // (and join a pending load) before the server drops its process lock.
+  mozc::zenz_scorer::RinnaLoad prepared;
+  auto options = LoadVerifierOptions(executable_directory);
+  if (std::filesystem::is_regular_file(model, ec)) {
+    // Overlap the independent CPU load with Zenz warmup. A rapid first
+    // conversion can arrive before the client's prepare hint is delivered.
+    options.on_first_context = [&prepared, model] {
+      prepared = mozc::zenz_scorer::StartRinnaLoad(model);
+    };
+    score = [&prepared](auto context, const auto& choices, const auto& stop) {
+      // CreateLlamaVerifyBackend checks readiness before scoring.
+      return prepared.get()->Score(context, choices, stop);
+    };
+  }
+  auto verifier =
+      std::make_shared<mozc::zenz_scorer::LlamaVerifier>(std::move(options));
   // Loads the model before the socket appears. A model that cannot load is
   // tried again at a request (see CreateLlamaVerifyBackend).
   if (!verifier->Load(&error)) {
@@ -194,48 +214,12 @@ int main() {
 #if defined(TITIQ_VERIFY_INSTANCE)
   if (g_shutdown_requested) return 3;
 #endif
-  // Opt in by packaging the second model alongside Zenz. Never load a
-  // path supplied by a client. A Zenz-only package keeps the v3 protocol.
-  const std::string model =
-      executable_directory + "/models/rinna-japanese-gpt2-xsmall-Q8_0.gguf";
-  std::error_code ec;
-  mozc::zenz_scorer::BatchScore score;
-  using Rinna = mozc::zenz_scorer::RinnaScorer;
-  std::shared_future<std::unique_ptr<Rinna>> prepared;
-  const bool available =
-      verifier->loaded() && std::filesystem::is_regular_file(model, ec);
-  // Only the serial server starts or reads this future. The loader owns
-  // its own CPU context, never a request, client fd or the Zenz context.
-  const auto prepare = [available, &prepared, model] {
-    if (!available || prepared.valid()) return;
-    prepared =
-        std::async(std::launch::async, [model]() -> std::unique_ptr<Rinna> {
-          auto rinna = std::make_unique<Rinna>();
-          if (!rinna->Load(model)) {
-            std::cerr << "[titiq-zenz-scorer] optional model unavailable\n";
-            return nullptr;
-          }
-          return rinna;
-        }).share();
-  };
-  const auto ready = [&prepared] {
-    return prepared.valid() &&
-           prepared.wait_for(std::chrono::seconds(0)) ==
-               std::future_status::ready &&
-           prepared.get() != nullptr;
-  };
-  if (available) {
-    score = [&prepared](auto context, const auto& choices, const auto& stop) {
-      return prepared.get()->Score(context, choices, stop);
-    };
-  }
   auto verify = mozc::zenz_scorer::CreateLlamaVerifyBackend(
-      verifier, std::chrono::seconds(60), std::move(score), ready);
-  backend = [&prepare, verify = std::move(verify)](const auto& request) {
-    if (request.prepare_rerank) {
-      prepare();
-      if (!request.verify) return mozc::zenz_scorer::PosixZenzResponse{};
-    }
+      verifier, std::chrono::seconds(60), std::move(score),
+      [&prepared] { return mozc::zenz_scorer::IsRinnaReady(prepared); });
+  backend = [verify = std::move(verify)](const auto& request) {
+    if (request.prepare_rerank && !request.verify)
+      return mozc::zenz_scorer::PosixZenzResponse{};
     return verify(request);
   };
   if (!server.Start(&error)) {
