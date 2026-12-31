@@ -129,6 +129,28 @@ class CollocationRewriter : public RewriterInterface {
   collocation_rewriter_internal::SuppressionFilter suppression_filter_;
 };
 
+// Runs after user history so that a contextual choice cannot mask learning.
+class ThreeSegmentRewriter final : public RewriterInterface {
+ public:
+  ThreeSegmentRewriter(
+      const dictionary::PosMatcher& pos_matcher,
+      collocation_rewriter_internal::SuppressionFilter suppression_filter)
+      : first_name_id_(pos_matcher.GetFirstNameId()),
+        last_name_id_(pos_matcher.GetLastNameId()),
+        suppression_filter_(std::move(suppression_filter)) {}
+
+  static std::unique_ptr<ThreeSegmentRewriter> Create(
+      const dictionary::PosMatcher& pos_matcher, absl::string_view data);
+
+  bool Rewrite(const ConversionRequest& request,
+               Segments* segments) const override;
+
+ private:
+  const uint16_t first_name_id_;
+  const uint16_t last_name_id_;
+  collocation_rewriter_internal::SuppressionFilter suppression_filter_;
+};
+
 }  // namespace mozc
 
 #endif  // MOZC_REWRITER_COLLOCATION_REWRITER_H_

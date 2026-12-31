@@ -44,8 +44,10 @@
 #include "data_manager/testing/mock_data_manager.h"
 #include "dictionary/dictionary_interface.h"
 #include "dictionary/dictionary_token.h"
+#include "dictionary/pos_group.h"
 #include "dictionary/pos_matcher.h"
 #include "request/conversion_request.h"
+#include "rewriter/user_segment_history_rewriter.h"
 #include "storage/existence_filter.h"
 #include "testing/gunit.h"
 #include "testing/mozctest.h"
@@ -339,6 +341,171 @@ TEST_F(CollocationRewriterTest, MatchesSahenStemWithTheSameInflection) {
     EXPECT_EQ(rewriter->Rewrite(ConversionRequest(), &segments), test.promote);
     EXPECT_EQ(segments.segment(1).candidate(0).value,
               test.promote ? test.next : test.top);
+  }
+}
+
+TEST_F(CollocationRewriterTest, BothNeighborsSupportOnlyTheMiddleSpelling) {
+  using converter::Attribute;
+  using converter::Candidate;
+  const auto triples = ThreeSegmentRewriter::Create(
+      pos_matcher_, data_manager_.GetCollocationData()[1]);
+  ASSERT_NE(triples, nullptr);
+  const ConversionRequest request;
+  const uint16_t id = pos_matcher_.GetGeneralNounId();
+  constexpr int limit = 3453;
+  const CandidateData left[] = {
+      {"のじょせい", "のじょせい", "の女性", "の女性", 0, id, id}};
+  const CandidateData middle[] = {
+      {"かたの", "かた", "型の", "型", 0, id, id},
+      {"かたの", "かた", "方の", "方", 2 * limit, id, id}};
+  const CandidateData right[] = {
+      {"げんかんから", "げんかん", "玄関から", "玄関", 0, id, id}};
+  Segments original;
+  MakeSegment({"のじょせい", left}, original.add_segment());
+  MakeSegment({"かたの", middle}, original.add_segment());
+  MakeSegment({"げんかんから", right}, original.add_segment());
+  original.mutable_segment(1)->mutable_candidate(1)->wcost = limit;
+
+  Segments normal = original;
+  normal.mutable_segment(1)->mutable_candidate(0)->attributes |=
+      Attribute::BEST_CANDIDATE;
+  ASSERT_TRUE(triples->Rewrite(request, &normal));
+  EXPECT_EQ(GetTopValue(normal), "の女性方の玄関から");
+  const auto& a = normal.segment(0).candidate(0);
+  const auto& b = normal.segment(1).candidate(0);
+  const auto& c = normal.segment(2).candidate(0);
+  EXPECT_TRUE(b.attributes & Attribute::BEST_CANDIDATE);
+  EXPECT_FALSE(normal.segment(1).candidate(1).attributes & Attribute::BEST_CANDIDATE);
+  EXPECT_EQ(a.collocation_id, 0);
+  EXPECT_NE(b.collocation_id, 0);
+  EXPECT_EQ(b.collocation_id, Candidate::CollocationId(a, b, c));
+  EXPECT_EQ(c.collocation_id, 0);
+
+  const auto keep = [&](auto change) {
+    Segments probe = original;
+    change(probe);
+    const std::string before = GetTopValue(probe);
+    EXPECT_FALSE(triples->Rewrite(request, &probe)) << before;
+    EXPECT_EQ(GetTopValue(probe), before);
+    EXPECT_EQ(probe.segment(1).candidate(0).collocation_id, 0);
+  };
+  keep([](Segments& s) {
+    auto* seg = s.mutable_segment(0);
+    seg->set_key("さんかく");
+    auto* row = seg->mutable_candidate(0);
+    row->key = row->content_key = "さんかく";
+    row->value = row->content_value = "三角";
+  });
+  keep([](Segments& s) {
+    auto* seg = s.mutable_segment(2);
+    seg->set_key("だつもうしょう");
+    auto* row = seg->mutable_candidate(0);
+    row->key = row->content_key = "だつもうしょう";
+    row->value = row->content_value = "脱毛症";
+  });
+  keep([](Segments& s) { s.set_resized(true); });
+  keep([](Segments& s) {
+    s.mutable_segment(0)->set_segment_type(Segment::HISTORY);
+  });
+  keep([](Segments& s) {
+    s.mutable_segment(2)->mutable_candidate(0)->attributes |=
+        Attribute::CONTEXT_SENSITIVE;
+  });
+  keep([](Segments& s) {
+    Segment* seg = s.mutable_segment(1);
+    const Candidate duplicate = seg->candidate(1);
+    seg->mutable_candidate(1)->attributes |= Attribute::NO_MODIFICATION;
+    *seg->add_candidate() = duplicate;
+  });
+  keep([](Segments& s) {
+    Segment* seg = s.mutable_segment(1);
+    auto* other = seg->insert_candidate(1);
+    *other = seg->candidate(0);
+    other->value = "形の";
+    other->content_value = "形";
+    other->segment_history_match = true;
+  });
+  keep([](Segments& s) { ++s.mutable_segment(1)->mutable_candidate(1)->cost; });
+  keep([](Segments& s) { ++s.mutable_segment(1)->mutable_candidate(1)->wcost; });
+  keep([](Segments& s) {
+    s.mutable_segment(1)->mutable_candidate(1)->ranking_constraints |=
+        converter::RankingConstraint::NO_TOP;
+  });
+  keep([](Segments& s) {
+    s.mutable_segment(1)->mutable_candidate(0)->attributes |=
+        converter::Attribute::USER_SEGMENT_HISTORY_REWRITER;
+  });
+  keep([](Segments& s) {
+    s.mutable_segment(0)->mutable_candidate(0)->segment_history_match = true;
+  });
+  keep([](Segments& s) {
+    auto* row = s.mutable_segment(2)->mutable_candidate(0);
+    row->reading_correction = Candidate::ReadingCorrection::kRetried;
+    row->corrected_reading = "げんかから";
+  });
+  keep([](Segments& s) {
+    s.mutable_segment(1)->mutable_candidate(1)->user_dictionary_spans.push_back(
+        {0, 0, "かた", "方"});
+  });
+  keep([](Segments& s) {
+    s.mutable_segment(0)->mutable_candidate(0)->proper_noun_spans.push_back(
+        {3, 3, "じょせい", "女性", {"じょせい"}});
+  });
+  keep([&](Segments& s) {
+    s.mutable_segment(1)->mutable_candidate(1)->lid = pos_matcher_.GetLastNameId();
+  });
+  const auto prediction = ConversionRequestBuilder()
+                              .SetRequestType(ConversionRequest::PREDICTION)
+                              .Build();
+  EXPECT_FALSE(triples->Rewrite(prediction, &original));
+  EXPECT_EQ(GetTopValue(original), "の女性型の玄関から");
+}
+
+TEST_F(CollocationRewriterTest, ThreeSegmentsRespectLearnedUnigram) {
+  using converter::Attribute;
+  const dictionary::PosGroup group(data_manager_.GetPosGroupData());
+  UserSegmentHistoryRewriter history(pos_matcher_, group);
+  history.Clear();
+  const auto triples = ThreeSegmentRewriter::Create(
+      pos_matcher_, data_manager_.GetCollocationData()[1]);
+  ASSERT_NE(triples, nullptr);
+  const ConversionRequest request;
+  const uint16_t id = pos_matcher_.GetGeneralNounId();
+  const CandidateData person[] = {
+      {"いし", "いし", "医師", "医師", 0, id, id}};
+  const CandidateData spelling[] = {
+      {"かたの", "かた", "型の", "型", 0, id, id},
+      {"かたの", "かた", "方の", "方", 100, id, id}};
+  const CandidateData door[] = {
+      {"とびら", "とびら", "扉", "扉", 0, id, id}};
+
+  for (bool learned : {false, true}) {
+    SCOPED_TRACE(learned);
+    if (learned) {
+      // Learn just the word, without either neighbor. An early contextual
+      // promotion would disable this unigram lookup in GetScore().
+      Segments committed;
+      Segment* segment = committed.add_segment();
+      MakeSegment({"かたの", spelling}, segment);
+      segment->mutable_candidate(1)->attributes |= Attribute::BEST_CANDIDATE;
+      segment->mutable_candidate(0)->attributes |= Attribute::RERANKED;
+      segment->set_segment_type(Segment::FIXED_VALUE);
+      history.Finish(request, committed);
+    }
+    Segments probe;
+    MakeSegment({"いし", person}, probe.add_segment());
+    MakeSegment({"かたの", spelling}, probe.add_segment());
+    MakeSegment({"とびら", door}, probe.add_segment());
+    ASSERT_FALSE(Rewrite(&probe, request));
+    history.Rewrite(request, &probe);
+    EXPECT_EQ(probe.segment(1).candidate(0).segment_history_match, learned);
+    EXPECT_EQ(triples->Rewrite(request, &probe), !learned);
+    const auto& top = probe.segment(1).candidate(0);
+    EXPECT_EQ(top.value, learned ? "型の" : "方の");
+    EXPECT_TRUE(top.attributes & Attribute::BEST_CANDIDATE);
+    EXPECT_FALSE(probe.segment(1).candidate(1).attributes &
+                 Attribute::BEST_CANDIDATE);
+    EXPECT_EQ(top.collocation_id == 0, learned);
   }
 }
 

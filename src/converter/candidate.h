@@ -184,10 +184,12 @@ class Candidate {
   // that score/history changes cannot violate hard candidate-ordering policy.
   uint8_t ranking_constraints = RankingConstraint::NONE;
 
-  // Transient evidence for a promotion by a pair of adjacent segments.
-  // A copied candidate is not evidence unless the same pair still wins.
+  // Transient evidence for a promotion by adjacent segments. All the
+  // supporting readings and spellings must still match after copying.
   size_t collocation_id = 0;
   static size_t CollocationId(const Candidate& left, const Candidate& right);
+  static size_t CollocationId(const Candidate& left, const Candidate& middle,
+                              const Candidate& right);
 
   // Positive segment-history score at the last rewrite, even if this row
   // stayed in place. This does not establish an explicit choice or a match

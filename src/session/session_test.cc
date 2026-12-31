@@ -21927,6 +21927,7 @@ TEST_F(SessionTest, ZenzUsesOnlyCurrentCollocationsOnAnUncorrectedPath) {
   enum Case {
     kMatch, kNoPromotion, kChangedNeighbor, kRetriedNeighbor, kTyping,
     kUserSpan, kOtherKey, kOtherValue, kMissingSegment,
+    kThree, kThreeLeftChanged, kThreeRightChanged,
   };
   for (bool live : {false, true}) {
     SCOPED_TRACE(live);
@@ -21941,7 +21942,8 @@ TEST_F(SessionTest, ZenzUsesOnlyCurrentCollocationsOnAnUncorrectedPath) {
     session.SetConfig(config);
     for (const auto test : {kMatch, kNoPromotion, kChangedNeighbor,
                             kRetriedNeighbor, kTyping, kUserSpan, kOtherKey,
-                            kOtherValue, kMissingSegment}) {
+                            kOtherValue, kMissingSegment, kThree,
+                            kThreeLeftChanged, kThreeRightChanged}) {
       SCOPED_TRACE(test);
       auto& pending = peer.start_zenz_check();
       pending.space = !live;
@@ -21957,8 +21959,14 @@ TEST_F(SessionTest, ZenzUsesOnlyCurrentCollocationsOnAnUncorrectedPath) {
       right.value = "過熱";
       tail.key = "です";
       tail.value = "です";
-      if (test != kNoPromotion)
+      if (test == kThree || test == kThreeLeftChanged ||
+          test == kThreeRightChanged) {
+        right.collocation_id = Row::CollocationId(left, right, tail);
+        if (test == kThreeLeftChanged) left.value = "異状な";
+        if (test == kThreeRightChanged) tail.key = "でしゅ";
+      } else if (test != kNoPromotion) {
         right.collocation_id = Row::CollocationId(left, right);
+      }
       if (test == kChangedNeighbor) left.value = "異状な";
       for (auto& head : source.checked_heads) {
         pending.key += head.key;
@@ -21995,7 +22003,7 @@ TEST_F(SessionTest, ZenzUsesOnlyCurrentCollocationsOnAnUncorrectedPath) {
           VerifyToken(prefix, 0, {}),
           VerifyToken("過", -2, {{"加", 0}, {"過", -2}}),
           VerifyToken("熱です", 0, {}), VerifyToken("", 0, {})});
-      if (test == kMatch) {
+      if (test == kMatch || test == kThree) {
         EXPECT_TRUE(pending.verify_fixer->done());
       } else {
         EXPECT_EQ(pending.verify_fixer->NextStep().text, prefix + "加");

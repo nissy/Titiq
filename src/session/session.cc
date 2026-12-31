@@ -5265,7 +5265,10 @@ void Session::PendingZenzLiveCorrection::BeginVerification(
                                           heads[left], heads[left + 1]);
       };
       if (head.collocation_id &&
-          ((i && matches(i - 1)) || (i + 1 < heads.size() && matches(i))))
+          ((i && matches(i - 1)) || (i + 1 < heads.size() && matches(i)) ||
+           (i && i + 1 < heads.size() &&
+            head.collocation_id == converter::Candidate::CollocationId(
+                                       heads[i - 1], head, heads[i + 1]))))
         collocations.emplace_back(offset, end);
       offset = end;
     }

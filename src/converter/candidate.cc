@@ -58,6 +58,12 @@ size_t Candidate::CollocationId(const Candidate& left, const Candidate& right) {
   return absl::HashOf(left.key, left.value, right.key, right.value);
 }
 
+size_t Candidate::CollocationId(const Candidate& left, const Candidate& middle,
+                                const Candidate& right) {
+  return absl::HashOf(left.key, left.value, middle.key, middle.value, right.key,
+                      right.value);
+}
+
 void Candidate::Clear() {
   key.clear();
   value.clear();
