@@ -199,7 +199,7 @@ bool LlamaVerifier::LoadOn(bool gpu, std::string* error) {
   }
 #if defined(TITIQ_VERIFY_INSTANCE)
   const char* weights = gpu ? "metal_original" : "cpu_original";
-  fprintf(stderr, "zenz_weights=%s\n", expanded ? "metal_fp16" : weights);
+  fprintf(stderr, "zenz_weights=%s\n", expanded ? "metal_mixed" : weights);
 #endif
   return true;
 }
