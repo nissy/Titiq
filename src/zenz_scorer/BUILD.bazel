@@ -38,8 +38,14 @@ mozc_cc_test(
 
 mozc_cc_library(
     name = "llama_verifier",
-    srcs = ["llama_verifier.cc"],
-    hdrs = ["llama_verifier.h"],
+    srcs = [
+        "llama_verifier.cc",
+        "metal_weights.cc",
+    ],
+    hdrs = [
+        "llama_verifier.h",
+        "metal_weights.h",
+    ],
     linkopts = ["-framework Accelerate"],
     target_compatible_with = ["@platforms//os:macos"],
     deps = [

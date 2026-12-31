@@ -5,13 +5,15 @@
 
 #include <algorithm>
 #include <atomic>
-#include <cmath>
-#include <cstdio>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <numeric>
 #include <string>
@@ -22,6 +24,7 @@
 #include "testing/gunit.h"
 #include "zenz/zenz_token_info.h"
 #include "zenz/zenz_wire_protocol.h"
+#include "zenz_scorer/metal_weights.h"
 
 namespace mozc::zenz_scorer {
 namespace {
@@ -48,6 +51,94 @@ bool SameTokens(const std::vector<zenz::ZenzTokenInfo>& a,
     }
   }
   return true;
+}
+
+// Exercise uneven worker partitions, partial scratch chunks and a trailing
+// unquantized tensor that must move when both preceding tensors grow.
+class MetalWeightsTest : public ::testing::Test {
+ protected:
+  static constexpr int kCount = 67 * 256;
+  std::unique_ptr<gguf_context, decltype(&gguf_free)> meta{gguf_init_empty(),
+                                                           gguf_free};
+  std::vector<uint8_t> bytes;
+
+  void SetUp() override {
+    std::unique_ptr<ggml_context, decltype(&ggml_free)> ctx(
+        ggml_init({3 * ggml_tensor_overhead(), nullptr, true}), ggml_free);
+    ASSERT_NE(ctx, nullptr);
+    auto add = [&](const char* name, ggml_type type) {
+      auto* tensor = ggml_new_tensor_1d(ctx.get(), type, kCount);
+      ggml_set_name(tensor, name);
+      gguf_add_tensor(meta.get(), tensor);
+    };
+    add("first", GGML_TYPE_Q5_K);
+    add("second", GGML_TYPE_Q6_K);
+    add("last", GGML_TYPE_F32);
+    const size_t header = gguf_get_meta_size(meta.get());
+    bytes.resize(header + gguf_get_tensor_offset(meta.get(), 2) +
+                 gguf_get_tensor_size(meta.get(), 2));
+    gguf_get_meta_data(meta.get(), bytes.data());
+    std::vector<float> values(kCount);
+    for (int i = 0; i < kCount; ++i) values[i] = (i % 23 - 11) * 0.25f;
+    for (int i = 0; i < 2; ++i) {
+      const auto* traits =
+          ggml_get_type_traits(gguf_get_tensor_type(meta.get(), i));
+      ASSERT_NE(traits->from_float_ref, nullptr);
+      traits->from_float_ref(values.data(), Data(i), kCount);
+    }
+    std::memcpy(Data(2), values.data(), values.size() * sizeof(float));
+  }
+
+  uint8_t* Data(int i) {
+    return bytes.data() + gguf_get_meta_size(meta.get()) +
+           gguf_get_tensor_offset(meta.get(), i);
+  }
+};
+
+TEST_F(MetalWeightsTest, ExpandsWholeRowsAndPreservesFloatTensor) {
+  const auto original = bytes;
+  const auto image = internal::ExpandMetalWeights(bytes);
+  ASSERT_NE(image, nullptr);
+  EXPECT_EQ(bytes, original);
+  const size_t size = image.get_deleter().size;
+  decltype(meta) out(gguf_init_from_buffer(image.get(), size, {true, nullptr}),
+                     gguf_free);
+  ASSERT_NE(out, nullptr);
+  ASSERT_EQ(gguf_get_n_tensors(out.get()), 3);
+  const size_t header = gguf_get_data_offset(out.get());
+  ASSERT_EQ(size,
+            header + 2 * kCount * sizeof(ggml_fp16_t) + kCount * sizeof(float));
+  for (int i = 0; i < 3; ++i) {
+    EXPECT_STREQ(gguf_get_tensor_name(out.get(), i),
+                 gguf_get_tensor_name(meta.get(), i));
+    ASSERT_EQ(gguf_get_tensor_offset(out.get(), i),
+              i * kCount * sizeof(ggml_fp16_t));
+    const uint8_t* result =
+        image.get() + header + gguf_get_tensor_offset(out.get(), i);
+    if (i == 2) {
+      EXPECT_EQ(gguf_get_tensor_type(out.get(), i), GGML_TYPE_F32);
+      EXPECT_EQ(std::memcmp(result, Data(i), kCount * sizeof(float)), 0);
+      continue;
+    }
+    EXPECT_EQ(gguf_get_tensor_type(out.get(), i), GGML_TYPE_F16);
+    std::vector<float> decoded(kCount);
+    std::vector<ggml_fp16_t> expected(kCount);
+    ggml_get_type_traits(gguf_get_tensor_type(meta.get(), i))
+        ->to_float(Data(i), decoded.data(), kCount);
+    ggml_fp32_to_fp16_row(decoded.data(), expected.data(), kCount);
+    EXPECT_EQ(
+        std::memcmp(result, expected.data(), kCount * sizeof(ggml_fp16_t)), 0);
+  }
+}
+
+TEST_F(MetalWeightsTest, RejectsCorruptionAndTruncation) {
+  EXPECT_FALSE(internal::ExpandMetalWeights({}));
+  EXPECT_FALSE(internal::ExpandMetalWeights({bytes.data(), bytes.size() - 1}));
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  std::memcpy(Data(2), &nan, sizeof(nan));
+  EXPECT_FALSE(internal::ExpandMetalWeights(bytes));
+  bytes[0] = 0;
+  EXPECT_FALSE(internal::ExpandMetalWeights(bytes));
 }
 
 class LlamaVerifierTest : public ::testing::TestWithParam<bool> {};
@@ -243,6 +334,45 @@ TEST(LlamaVerifierFitTest, TrimmedFrontIsStableAsTheReadingGrows) {
   const int step = LlamaVerifier::kContextDropStepChars;
   EXPECT_LE(moves, 2 * keys / step + 1) << "of " << keys;
   EXPECT_GE(moves, 1);
+}
+
+TEST_P(LlamaVerifierTest, RejectsNonFiniteOriginalWeights) {
+  if (ModelPath().empty()) GTEST_SKIP();
+  LlamaVerifierOptions options;
+  options.use_gpu = GetParam();
+  options.model_path =
+      std::string(::testing::TempDir()) +
+      (options.use_gpu ? "/zenz_nan_gpu.gguf" : "/zenz_nan_cpu.gguf");
+  // Never overwrite an existing file or follow a symlink to the real model.
+  ASSERT_TRUE(std::filesystem::copy_file(ModelPath(), options.model_path));
+  struct RemoveCopy {
+    const std::string& path;
+    ~RemoveCopy() { std::remove(path.c_str()); }
+  } cleanup{options.model_path};
+  {
+    std::unique_ptr<gguf_context, decltype(&gguf_free)> meta(
+        gguf_init_from_file(options.model_path.c_str(), {true, nullptr}),
+        gguf_free);
+    ASSERT_NE(meta, nullptr);
+    const int64_t count = gguf_get_n_tensors(meta.get());
+    int64_t i = 0;
+    while (i < count && gguf_get_tensor_type(meta.get(), i) != GGML_TYPE_F32)
+      ++i;
+    ASSERT_LT(i, count);
+    const size_t offset = gguf_get_data_offset(meta.get()) +
+                          gguf_get_tensor_offset(meta.get(), i);
+    std::unique_ptr<FILE, decltype(&fclose)> file(
+        fopen(options.model_path.c_str(), "r+b"), fclose);
+    ASSERT_NE(file, nullptr);
+    ASSERT_EQ(fseek(file.get(), offset, SEEK_SET), 0);
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    ASSERT_EQ(fwrite(&nan, sizeof(nan), 1, file.get()), 1);
+    ASSERT_EQ(fflush(file.get()), 0);
+  }
+  LlamaVerifier verifier(options);
+  std::string error;
+  EXPECT_FALSE(verifier.Load(&error));
+  EXPECT_EQ(error, "verifier_model_load_failed");
 }
 
 // A model that could not load is not loaded again at every request: requests

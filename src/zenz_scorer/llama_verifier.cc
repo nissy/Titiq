@@ -27,6 +27,7 @@
 #include "llama.h"
 #include "zenz/zenz_token_info.h"
 #include "zenz/zenz_wire_protocol.h"
+#include "zenz_scorer/metal_weights.h"
 #include "zenz_scorer/posix_server.h"
 
 namespace mozc {
@@ -127,7 +128,7 @@ bool LlamaVerifier::Load(std::string* error) {
 bool LlamaVerifier::LoadOn(bool gpu, std::string* error) {
   llama_model_params model_params = llama_model_default_params();
   // Allow CPU weight repacking only on the CPU path, including a reload
-  // after Metal fails. Keep Metal's host weights in the original layout.
+  // after Metal fails.
   model_params.use_extra_bufts = !gpu;
   // No device to offload to: the CPU alone.
   static ggml_backend_dev_t no_devices[] = {nullptr};
@@ -137,12 +138,21 @@ bool LlamaVerifier::LoadOn(bool gpu, std::string* error) {
       *error = "verifier_gpu_failed_for_test";
       return false;
     }
+    model_ = internal::LoadMetalWeights(options_.model_path, model_params);
   } else {
     model_params.n_gpu_layers = 0;
     model_params.devices = no_devices;
   }
-  model_ = llama_model_load_from_file(options_.model_path.c_str(),
-                                      model_params);
+#if defined(TITIQ_VERIFY_INSTANCE)
+  const bool expanded = model_ != nullptr;
+#endif
+  if (!model_) {
+    // Expansion validates the weights. The original loader must also reject
+    // non-finite values, including when expansion failed on corrupt data.
+    model_params.check_tensors = true;
+    model_ =
+        llama_model_load_from_file(options_.model_path.c_str(), model_params);
+  }
   if (model_ == nullptr) {
     *error = "verifier_model_load_failed";
     return false;
@@ -187,6 +197,10 @@ bool LlamaVerifier::LoadOn(bool gpu, std::string* error) {
     *error = "verifier_warmup_failed";
     return false;
   }
+#if defined(TITIQ_VERIFY_INSTANCE)
+  const char* weights = gpu ? "metal_original" : "cpu_original";
+  fprintf(stderr, "zenz_weights=%s\n", expanded ? "metal_fp16" : weights);
+#endif
   return true;
 }
 
