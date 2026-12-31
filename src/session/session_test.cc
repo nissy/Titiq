@@ -22178,8 +22178,11 @@ TEST_F(SessionTest, LongContextReviewRespectsDeadlineAndSettings) {
 TEST_F(SessionTest, LongContextReviewChecksDomainBeforeLocalScore) {
   // Only joining the end of window one with the proposed start of window
   // two gives a domain. Neither the original text nor "jp" alone is private.
-  for (const bool domain : {false, true}) {
+  for (const auto& [domain, full] :
+       {std::pair{false, false}, std::pair{true, false}, std::pair{false, true},
+        std::pair{true, true}}) {
     SCOPED_TRACE(domain);
+    SCOPED_TRACE(full);
     ScopedClockMock clock(absl::UnixEpoch());
     MockEngine engine;
     CreateEngineConverterMock(&engine);
@@ -22204,9 +22207,15 @@ TEST_F(SessionTest, LongContextReviewChecksDomainBeforeLocalScore) {
       source.focus_groups.push_back({c.value});
       source.value += c.value;
     }
-    // Ranks four and five force the local-first pass, with two contenders.
     source.review_groups = source.focus_groups;
-    source.review_groups[4] = {"あいうえお", "", "", "jpうえお", "愛うえお"};
+    if (full) {
+      // Only the safe input may send the later edit before the first.
+      source.review_groups[4] = {"あいうえお", "jpうえお"};
+      source.review_groups[8] = {"あいうえお", "愛うえお"};
+    } else {
+      // Ranks four and five force the local-first pass.
+      source.review_groups[4] = {"あいうえお", "", "", "jpうえお", "愛うえお"};
+    }
     const std::string shown = source.value;
     peer.live_conversion_value_() = shown;
     auto calls = std::make_shared<std::atomic<int>>(0);
@@ -22217,11 +22226,19 @@ TEST_F(SessionTest, LongContextReviewChecksDomainBeforeLocalScore) {
     auto& pending = peer.zenz_check();
     pending.BeginVerification(std::move(source));
     const size_t at = std::string("あいうえお").size() * 3 + 5;
-    pending.verify_fixer->OnVerified(std::vector<zenz::ZenzTokenInfo>{
+    const size_t later = at + 4 * std::string("あいうえお").size();
+    size_t next = at + std::string("あ").size();
+    std::vector<zenz::ZenzTokenInfo> tokens{
         VerifyToken(shown.substr(0, at), 0, {}),
-        VerifyToken("あ", -2, {{"jp", -1.5f}, {"愛", -1.6f}, {"あ", -2}}),
-        VerifyToken(shown.substr(at + std::string("あ").size()), -1, {}),
-        VerifyToken("", 0, {})});
+        VerifyToken("あ", -2, {{"jp", -1.5f}, {"愛", -1.6f}, {"あ", -2}})};
+    if (full) {
+      tokens.push_back(VerifyToken(shown.substr(next, later - next), 0, {}));
+      tokens.push_back(VerifyToken("あ", -2, {{"愛", -1.6f}, {"あ", -2}}));
+      next = later + std::string("あ").size();
+    }
+    tokens.push_back(VerifyToken(shown.substr(next), -1, {}));
+    tokens.push_back(VerifyToken("", 0, {}));
+    pending.verify_fixer->OnVerified(tokens);
     ASSERT_TRUE(pending.verify_fixer->done());
     command.Clear();
     ASSERT_TRUE(peer.AdvanceZenzVerifyCorrection(&command));
@@ -22229,7 +22246,12 @@ TEST_F(SessionTest, LongContextReviewChecksDomainBeforeLocalScore) {
       ASSERT_TRUE(peer.zenz_live_corrector_()->WaitForResult(
           peer.zenz_check().generation, absl::Now() + absl::Seconds(1)));
       ASSERT_TRUE(peer.zenz_check().verify_fixer->reviewing());
-      EXPECT_FALSE(peer.zenz_check().verify_fixer->ReviewReading().empty());
+      EXPECT_EQ(peer.zenz_check().verify_fixer->ReviewReading().empty(), full);
+      if (full) {
+        EXPECT_EQ(peer.zenz_check().verify_fixer->FocusTarget(),
+                  shown.substr(0, later) + "愛うえお" +
+                      shown.substr(later + std::string("あいうえお").size()));
+      }
     }
     EXPECT_EQ(calls->load(), domain ? 0 : 1);
     EXPECT_EQ(peer.zenz_checking(), !domain);

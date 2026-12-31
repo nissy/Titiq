@@ -183,6 +183,23 @@ TEST(LlamaVerifierRankingTest, TiesKeepLowerTokenIdsAtTheCutoff) {
   EXPECT_TRUE(internal::TopTokenIds({-1, 0}, -1).empty());
 }
 
+TEST(LlamaVerifierRankingTest, FindsSingleImprovementInEveryLaneAndTail) {
+  // The first block only ties the cutoff. A one-ULP improvement in the
+  // next block must win even if it is followed by an equally good token.
+  constexpr int k = 3;
+  for (int lane = 0; lane < 16; ++lane) {
+    SCOPED_TRACE(lane);
+    const int id = k + 16 + lane;
+    std::vector<float> row(k + 32 + lane, -1.0f);
+    row[id] = std::nextafter(-1.0f, 0.0f);
+    if (lane > 0) row.back() = row[id];
+    const std::vector<int32_t> expected =
+        lane == 0 ? std::vector<int32_t>{id, 0, 1}
+                  : std::vector<int32_t>{id, k + 31 + lane, 0};
+    EXPECT_EQ(internal::TopTokenIds(row, k), expected);
+  }
+}
+
 TEST(LlamaVerifierRankingTest, MatchesFullStableRanking) {
   // Many ties, with better candidates arriving after the heap fills.
   std::vector<float> row;

@@ -754,6 +754,94 @@ TEST(ZenzVerifyFixerTest, ContextReviewFirstPassScoresFullBeforeLocal) {
   }
 }
 
+TEST(ZenzVerifyFixerTest, ContextReviewReordersFullRequestsOnlyAfterPreflight) {
+  const std::string before = "毎日資料を照会していますが、";
+  const std::string changed = "毎日資料を紹介していますが、";
+  const std::string after = std::string("機関") + kAfter;
+  const std::string first = std::string("基幹") + kAfter;
+  const std::string second = std::string("期間") + kAfter;
+  const ZenzVerifyFixer::ReviewPermission allow =
+      [](absl::string_view, absl::string_view, ZenzVerifyFixer::LocalTexts) {
+        return true;
+      };
+  const ZenzVerifyFixer::ReviewPermission reject_first =
+      [](absl::string_view, absl::string_view,
+         ZenzVerifyFixer::LocalTexts local) {
+        return local.alternative != "毎日資料を紹介していますが、";
+      };
+  for (auto permission :
+       {allow, reject_first, ZenzVerifyFixer::ReviewPermission{}}) {
+    SCOPED_TRACE(permission == allow);
+    ZenzVerifyFixer fixer(before + after, 3);
+    fixer.SupplyFocus({{before, changed}, {"機関", "基幹", "期間"}, {kAfter}});
+    fixer.OnVerified(std::vector<ZenzTokenInfo>{
+        Token("毎日資料を", 0, {}),
+        Token("照会", -2.5f, {{"紹介", -2}, {"照会", -2.5f}}),
+        Token("していますが、", 0, {}),
+        Token("機関", -2.5f, {{"基幹", -2}, {"期間", -2.1f}, {"機関", -2.5f}}),
+        Token(kAfter, 0, {}), End(0)});
+    fixer.StartFocus(fixer.sentence());
+    auto readings = LongReadings();
+    readings[0] = "まいにちしりょうをしょうかいしていますが、";
+    fixer.StartContextReview(readings, {}, permission);
+    if (permission == reject_first) {
+      // Leave the blocked request first for the session to reject.
+      ASSERT_TRUE(fixer.reviewing());
+      EXPECT_EQ(fixer.FocusTarget(), changed + after);
+      fixer.AbortFocus();
+      EXPECT_TRUE(fixer.FocusWinner().empty());
+      continue;
+    }
+    const auto supply = [&](const std::string& target, float score) {
+      ASSERT_TRUE(fixer.reviewing());
+      ASSERT_EQ(fixer.FocusTarget(), target);
+      fixer.ScoreFocus({Token(target, score, {}), End(0)});
+    };
+    if (!permission) supply(changed + after, -2);
+    supply(before + first, -2);
+    supply(before + second, -2);
+    if (permission) supply(changed + after, -2);
+    // Local windows stay in source order. Pass one keeps the first tied
+    // edit, whereas pass two keeps the last after the combination loses.
+    supply(before, -5);
+    supply(changed, -2);
+    supply(after, -5);
+    supply(first, -2);
+    supply(second, -2);
+    supply(changed + first, -6);
+    EXPECT_FALSE(fixer.reviewing());
+    EXPECT_EQ(fixer.FocusWinner(), before + second);
+  }
+}
+
+TEST(ZenzVerifyFixerTest, ContextReviewKeepsFirstOwnerOfFoldedFullScore) {
+  const std::string original = std::string(kBefore) + "機関" + kAfter;
+  ZenzVerifyFixer fixer(original, 3);
+  // Inserting a wide F at the end of window one or an ASCII F at the
+  // start of window two gives the same wire sentence, but different locals.
+  fixer.SupplyFocus({{kBefore}, {"機関"}, {kAfter}}, 0,
+                    {{kBefore, std::string(kBefore) + "Ｆ"},
+                     {"機関", "F機関", "期間"},
+                     {kAfter}});
+  fixer.OnVerified(std::vector<ZenzTokenInfo>{
+      Token(kBefore, 0, {}),
+      Token("機関", -2.5f, {{"F", -2}, {"期間", -2.1f}, {"機関", -2.5f}}),
+      Token(kAfter, 0, {}), End(0)});
+  fixer.StartFocus(original);
+  const auto readings = LongReadings();
+  fixer.StartContextReview(readings, {},
+                           [](absl::string_view, absl::string_view,
+                              ZenzVerifyFixer::LocalTexts) { return true; });
+  ASSERT_TRUE(fixer.reviewing());
+  EXPECT_EQ(fixer.FocusTarget(), std::string(kBefore) + "F機関" + kAfter);
+  EXPECT_EQ(fixer.ReviewLocalTexts().reading, readings[0]);
+  EXPECT_EQ(fixer.ReviewLocalTexts().alternative, std::string(kBefore) + "F");
+  fixer.ScoreFocus({Token(fixer.FocusTarget(), -3, {}), End(0)});
+  ASSERT_TRUE(fixer.reviewing());
+  EXPECT_EQ(fixer.FocusTarget(), std::string(kBefore) + "期間" + kAfter);
+  EXPECT_EQ(fixer.ReviewLocalTexts().reading, readings[1] + readings[2]);
+}
+
 TEST(ZenzVerifyFixerTest, ContextReviewStopsOnlyWhenBothPassesMustFail) {
   const std::string before = "毎日資料を照会していますが、";
   const std::string changed = "毎日資料を紹介していますが、";

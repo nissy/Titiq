@@ -6,6 +6,10 @@
 #include <sys/socket.h>
 #include <sys/types.h>
 
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
+
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
@@ -284,14 +288,31 @@ std::vector<int32_t> internal::TopTokenIds(const std::vector<float>& row,
   std::vector<int32_t> ids(k);
   std::iota(ids.begin(), ids.end(), 0);
   std::make_heap(ids.begin(), ids.end(), better);
-  for (size_t i = k; i < row.size(); ++i) {
+  const auto consider = [&](size_t i) {
     // IDs arrive in ascending order, so a tie cannot displace the root.
-    if (!(row[i] > row[ids.front()])) continue;
+    if (!(row[i] > row[ids.front()])) return;
     const auto id = static_cast<int32_t>(i);
     std::pop_heap(ids.begin(), ids.end(), better);
     ids.back() = id;
     std::push_heap(ids.begin(), ids.end(), better);
+  };
+  size_t i = k;
+#if defined(__aarch64__)
+  // The cutoff only rises. Reject a whole block if no score beats it,
+  // otherwise recheck each ID in order against the updated heap.
+  constexpr size_t kBlock = 16;
+  for (; row.size() - i >= kBlock; i += kBlock) {
+    const float32x4_t cutoff = vdupq_n_f32(row[ids.front()]);
+    const auto beats = [&](size_t offset) {
+      return vcgtq_f32(vld1q_f32(row.data() + i + offset), cutoff);
+    };
+    const uint32x4_t mask = vorrq_u32(vorrq_u32(beats(0), beats(4)),
+                                      vorrq_u32(beats(8), beats(12)));
+    if (vmaxvq_u32(mask) == 0) continue;
+    for (size_t j = 0; j < kBlock; ++j) consider(i + j);
   }
+#endif
+  for (; i < row.size(); ++i) consider(i);
   std::sort_heap(ids.begin(), ids.end(), better);
   return ids;
 }

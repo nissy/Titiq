@@ -6310,29 +6310,35 @@ bool Session::TakeZenzFixUnlessTurnedDown(
 
 namespace {
 
+bool AllowedZenzText(absl::string_view text) {
+  return EvaluateZenzLiveValuePrivacy(text, kMaxZenzVerifyValueChars).allow;
+}
+
+bool AllowedZenzReview(absl::string_view original, absl::string_view full,
+                       ZenzVerifyFixer::LocalTexts local) {
+  return AllowedZenzText(original) && AllowedZenzText(full) &&
+         (local.reading.empty() ||
+          (EvaluateZenzLiveKeyPrivacy(local.reading).allow &&
+           AllowedZenzText(local.original) &&
+           AllowedZenzText(local.alternative)));
+}
+
 // Width folding can turn adjacent words into a domain. Inspect the exact
 // wire target and the whole source in the same width, even when the target
 // is a prefix or an edit that would remove the sensitive part.
 bool AllowedZenzVerification(const ZenzVerifyFixer& fixer,
                              absl::string_view original,
                              absl::string_view target) {
-  const auto allowed = [](absl::string_view text) {
-    return EvaluateZenzLiveValuePrivacy(text, kMaxZenzVerifyValueChars).allow;
-  };
-  if (!allowed(target)) return false;
-  const auto also_allowed = [&](absl::string_view text) {
-    return text == target || allowed(text);
-  };
   if (!fixer.reviewing()) {
-    return also_allowed(japanese::FullWidthAsciiToHalfWidthAscii(original));
+    const auto folded = japanese::FullWidthAsciiToHalfWidthAscii(original);
+    return AllowedZenzText(target) &&
+           (folded == target || AllowedZenzText(folded));
   }
   // Check both views of each edit before even its first local score.
   const auto local = fixer.ReviewLocalTexts();
-  return also_allowed(fixer.ReviewOriginalText()) &&
-         also_allowed(fixer.ReviewFullText()) &&
-         (local.reading.empty() ||
-          (EvaluateZenzLiveKeyPrivacy(local.reading).allow &&
-           also_allowed(local.original) && also_allowed(local.alternative)));
+  const auto full = fixer.ReviewFullText();
+  return (target == full || AllowedZenzText(target)) &&
+         AllowedZenzReview(fixer.ReviewOriginalText(), full, local);
 }
 
 // An earlier verification can have selected a different source. Locate
@@ -6468,7 +6474,7 @@ bool Session::SubmitFocusCandidate(const std::string& baseline) {
       readings.push_back(head.key);
     }
     if (key == check.key && value == baseline) {
-      fixer.StartContextReview(readings, fixed_segments);
+      fixer.StartContextReview(readings, fixed_segments, AllowedZenzReview);
       first_review_request = fixer.reviewing();
       if (!first_review_request) LogReviewPrune(fixer);
     }

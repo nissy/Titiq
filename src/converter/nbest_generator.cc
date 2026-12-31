@@ -145,6 +145,9 @@ void NBestGenerator<TConnector>::Reset(const Node& begin_node,
   for (auto& entry : connections_) entry.right = nullptr;
   arena_.Clear();
   top_nodes_.clear();
+  path_nodes_.clear();
+  surname_position_.reset();
+  surnames_.clear();
   filter_.Reset();
   viterbi_result_checked_ = false;
   options_ = options;
@@ -170,7 +173,15 @@ void NBestGenerator<TConnector>::Reset(const Node& begin_node,
 template <typename TConnector>
 void NBestGenerator<TConnector>::MakeCandidate(
     Candidate& candidate, int32_t cost, int32_t structure_cost, int32_t wcost,
-    absl::Span<const Node* absl_nonnull const> nodes) const {
+    absl::Span<const Node* const absl_nonnull> nodes) {
+  BuildCandidateFields(candidate, cost, structure_cost, wcost, nodes);
+  FillProperNounSpans(candidate, nodes);
+}
+
+template <typename TConnector>
+void NBestGenerator<TConnector>::BuildCandidateFields(
+    Candidate& candidate, int32_t cost, int32_t structure_cost, int32_t wcost,
+    absl::Span<const Node* const absl_nonnull> nodes) const {
   DCHECK(!nodes.empty());
 
   candidate.Clear();
@@ -241,7 +252,35 @@ void NBestGenerator<TConnector>::MakeCandidate(
   if (options_.candidate_mode & CandidateMode::FILL_INNER_SEGMENT_INFO) {
     FillInnerSegmentInfo(nodes, candidate);
   }
+}
 
+template <typename TConnector>
+absl::Span<const Node* const> NBestGenerator<TConnector>::SurnamesAt(
+    uint16_t position) {
+  // Paths through the same position share the lexical alternatives until
+  // Reset. Keep lattice order and duplicates. Surface matching, ambiguity
+  // and the matching-path limit still apply independently to each candidate.
+  if (surname_position_ != position) {
+    surname_position_ = position;
+    surnames_.clear();
+    for (const Node* node : lattice_.begin_nodes(position)) {
+      if (node->node_type == Node::NOR_NODE &&
+          !(node->attributes &
+            (Node::USER_DICTIONARY | Node::SPELLING_CORRECTION)) &&
+          pos_matcher_.IsLastName(node->lid) &&
+          pos_matcher_.IsLastName(node->rid) && !node->key.empty() &&
+          !node->value.empty() && node->end_pos > position &&
+          node->end_pos < lattice_.key().size()) {
+        surnames_.push_back(node);
+      }
+    }
+  }
+  return surnames_;
+}
+
+template <typename TConnector>
+void NBestGenerator<TConnector>::FillProperNounSpans(
+    Candidate& candidate, absl::Span<const Node* const absl_nonnull> nodes) {
   // Keep selected-path evidence for both single- and multi-segment
   // conversion modes. Zenz may inspect either, so a realtime-only flag would
   // silently lose protection on ordinary multi-segment conversion paths.
@@ -406,16 +445,8 @@ void NBestGenerator<TConnector>::MakeCandidate(
       // If there are too many matches, fail closed (no name protection).
       constexpr size_t kMaxMatchingNamePaths = 64;
       size_t matching_name_paths = 0;
-      for (const Node* surname : lattice_.begin_nodes(selected->begin_pos)) {
-        if (surname->node_type != Node::NOR_NODE ||
-            (surname->attributes &
-             (Node::USER_DICTIONARY | Node::SPELLING_CORRECTION)) ||
-            !pos_matcher_.IsLastName(surname->lid) ||
-            !pos_matcher_.IsLastName(surname->rid) ||
-            surname->key.empty() || surname->value.empty() ||
-            surname->end_pos <= selected->begin_pos ||
-            surname->end_pos >= lattice_.key().size() ||
-            !key_tail.starts_with(surname->key) ||
+      for (const Node* surname : SurnamesAt(selected->begin_pos)) {
+        if (!key_tail.starts_with(surname->key) ||
             !value_tail.starts_with(surname->value)) {
           continue;
         }
@@ -577,7 +608,10 @@ NBestGenerator<TConnector>::MakeCandidateFromElement(
     const ConversionOptions& options, absl::string_view original_key,
     const typename NBestGenerator<TConnector>::QueueElement& element,
     Candidate& candidate) {
-  std::vector<const Node* absl_nonnull> nodes;
+  // Reuse the temporary path between queue entries. The filter retains
+  // the top candidate, never the alternative path.
+  auto& nodes = path_nodes_;
+  nodes.clear();
 
   if (element.next == nullptr) {
     return CandidateFilter::BAD_CANDIDATE;
@@ -600,7 +634,7 @@ NBestGenerator<TConnector>::MakeCandidateFromElement(
     const int cost = element.gx - elm->gx;
     const int structure_cost = element.structure_gx - elm->structure_gx;
     const int wcost = element.w_gx - elm->w_gx;
-    MakeCandidate(candidate, cost, structure_cost, wcost, nodes);
+    BuildCandidateFields(candidate, cost, structure_cost, wcost, nodes);
   } else {
     for (const QueueElement* absl_nonnull elm = element.next;
          elm->next != nullptr; elm = elm->next) {
@@ -610,12 +644,19 @@ NBestGenerator<TConnector>::MakeCandidateFromElement(
     DCHECK(!nodes.empty());
     DCHECK(!top_nodes_.empty());
 
-    MakeCandidate(candidate, element.gx, element.structure_gx, element.w_gx,
-                  nodes);
+    BuildCandidateFields(candidate, element.gx, element.structure_gx,
+                         element.w_gx, nodes);
   }
 
-  return filter_.FilterCandidate(options, original_key, &candidate, top_nodes_,
-                                 nodes);
+  // Filtering depends on the lexical fields and nodes, not name evidence.
+  // Rejected paths need no name search unless exposed as debug candidates.
+  const auto result = filter_.FilterCandidate(options, original_key, &candidate,
+                                              top_nodes_, nodes);
+#ifndef MOZC_CANDIDATE_DEBUG
+  if (result != CandidateFilter::GOOD_CANDIDATE) return result;
+#endif
+  FillProperNounSpans(candidate, nodes);
+  return result;
 }
 
 // Set candidates.

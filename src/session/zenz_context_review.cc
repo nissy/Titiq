@@ -223,7 +223,7 @@ void ZenzVerifyFixer::StartLocalComparison(LocalComparison comparison) {
 
 void ZenzVerifyFixer::StartContextReview(
     const std::vector<std::string>& readings,
-    const std::vector<size_t>& fixed_segments) {
+    const std::vector<size_t>& fixed_segments, ReviewPermission allowed) {
   if (!CanStartContextReview()) return;
   const auto& input = *review_input_;
   const auto& groups = input.groups;
@@ -301,6 +301,27 @@ void ZenzVerifyFixer::StartContextReview(
       }
     }
   }
+  for (size_t i = 0; i < review.choices.size(); ++i) {
+    if (review.choices[i].first_pass) review.full_order.push_back(i);
+  }
+  const auto segment = [&](size_t i) { return review.choices[i].segment; };
+  if (allowed && !review.full_order.empty() &&
+      segment(review.full_order.front()) != segment(review.full_order.back())) {
+    // An edit near the end preserves more of the original prompt. Do not
+    // move any request ahead of a privacy rejection, or change which edit
+    // owns the fresh response for a shared, width-folded sentence.
+    std::set<absl::string_view> distinct;
+    if (std::all_of(review.full_order.begin(), review.full_order.end(),
+                    [&](size_t i) {
+                      const auto& edit = review.choices[i];
+                      return distinct.insert(edit.full).second &&
+                             allowed(base, edit.full, review.Local(edit));
+                    })) {
+      std::stable_sort(
+          review.full_order.begin(), review.full_order.end(),
+          [&](size_t a, size_t b) { return segment(a) > segment(b); });
+    }
+  }
   AdvanceReview();
 }
 
@@ -327,9 +348,7 @@ absl::string_view ZenzVerifyFixer::ReviewFullText() const {
 
 ZenzVerifyFixer::LocalTexts ZenzVerifyFixer::ReviewLocalTexts() const {
   if (!review_ || !review_->active_choice) return {};
-  const auto& choice = review_->choices[*review_->active_choice];
-  const auto& window = review_->windows[choice.window];
-  return {window.reading, window.text, choice.local};
+  return review_->Local(review_->choices[*review_->active_choice]);
 }
 
 // A missing score suspends evaluation until ScoreFocus supplies the answer.
@@ -417,9 +436,9 @@ void ZenzVerifyFixer::AdvanceReview() {
     // Every pass-one edit requires a full score. Keep that prompt hot
     // without changing the order used to rank edits or combine them.
     // Pass-two-only edits still need local evidence before a full request.
-    while (state.next_full < state.choices.size()) {
-      const auto& choice = state.choices[state.next_full];
-      if (choice.first_pass && !score(0, choice.full, state.next_full)) return;
+    while (state.next_full < state.full_order.size()) {
+      const size_t index = state.full_order[state.next_full];
+      if (!score(0, state.choices[index].full, index)) return;
       ++state.next_full;
     }
   }

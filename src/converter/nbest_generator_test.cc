@@ -63,6 +63,17 @@ class NBestGeneratorTestPeer
       : testing::TestPeer<NBestGenerator<CachingConnector<true>>>(g) {}
   PEER_METHOD(MakeCandidate);
   PEER_DECLARE(QueueElement);
+  bool TryAlternative(const ConversionRequest& request, const Node& node,
+                      Candidate& candidate) {
+    const QueueElement end{value_.end_node_, nullptr, 0, 0, 0, 0};
+    const QueueElement word{&node, &end, 0, 0, 0, 0};
+    const QueueElement start{value_.begin_node_, &word, 0, 0, 0, 0};
+    value_.viterbi_result_checked_ = true;
+    value_.top_nodes_ = {&node};
+    value_.agenda_.Clear();
+    value_.agenda_.Push(&start);
+    return value_.Next(request.options(), node.key, candidate);
+  }
   const QueueElement* ExpandOne(const QueueElement& path) {
     value_.agenda_.Clear();
     value_.Expand(path);
@@ -1123,6 +1134,52 @@ TEST_F(NBestGeneratorTest, SingleAmbiguousGivenNameIsNotStrongFullName) {
   EXPECT_FALSE(candidate.proper_noun_spans[0].verified_personal_full_name);
 }
 
+TEST_F(NBestGeneratorTest, AlternativePathKeepsOnlyItsOwnNameEvidence) {
+  MockDataAndImmutableConverter data;
+  const auto& pos = data.GetPosMatcher();
+  Lattice lattice;
+  lattice.SetKey("みかみあい");
+  const auto add = [&](size_t offset, const char* key, const char* value,
+                       uint16_t id) {
+    Node* node = lattice.NewNode();
+    node->key = key;
+    node->value = value;
+    node->lid = node->rid = id;
+    lattice.Insert(offset, node);
+    return node;
+  };
+  Node* surname = add(0, "みかみ", "見上", pos.GetLastNameId());
+  add(surname->key.size(), "あい", "愛", pos.GetFirstNameId());
+  Node* other = add(0, "みかみあい", "三上愛", pos.GetGeneralNounId());
+  Node* name = add(0, "みかみあい", "見上愛", pos.GetGeneralNounId());
+  const auto request = ConvReq(ConversionRequest::CONVERSION);
+  auto generator = data.CreateNBestGenerator(lattice, request);
+  NBestGeneratorTestPeer peer(*generator);
+  generator->Reset(*lattice.bos_node(), *lattice.eos_node(), {});
+  Candidate first;
+  ASSERT_TRUE(peer.TryAlternative(request, *other, first));
+  EXPECT_TRUE(first.proper_noun_spans.empty());
+
+  Candidate accepted;
+  ASSERT_TRUE(peer.TryAlternative(request, *name, accepted));
+  const std::vector<converter::ProperNounSpan> expected = {
+      {0, 0, "みかみあい", "見上愛", {"みかみ", "あい"}, true, false}};
+  EXPECT_EQ(accepted.proper_noun_spans, expected);
+  Candidate duplicate;
+  EXPECT_FALSE(peer.TryAlternative(request, *name, duplicate));
+#ifdef MOZC_CANDIDATE_DEBUG
+  EXPECT_EQ(duplicate.proper_noun_spans, expected);
+#else
+  EXPECT_TRUE(duplicate.proper_noun_spans.empty());
+#endif
+
+  // The same position in a new search may no longer have lexical evidence.
+  surname->attributes |= Node::USER_DICTIONARY;
+  generator->Reset(*lattice.bos_node(), *lattice.eos_node(), {});
+  ASSERT_TRUE(peer.TryAlternative(request, *name, duplicate));
+  EXPECT_TRUE(duplicate.proper_noun_spans.empty());
+  EXPECT_EQ(accepted.proper_noun_spans, expected);
+}
 
 // v8.2: Evidence must survive a following particle, without protecting it.
 TEST_F(NBestGeneratorTest, GeneralNounFullNameBeforeParticle) {

@@ -34,6 +34,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include "absl/base/nullability.h"
@@ -188,7 +189,13 @@ class NBestGenerator {
 
   void MakeCandidate(converter::Candidate& candidate, int32_t cost,
                      int32_t structure_cost, int32_t wcost,
-                     absl::Span<const Node* absl_nonnull const> nodes) const;
+                     absl::Span<const Node* const absl_nonnull> nodes);
+  void BuildCandidateFields(
+      converter::Candidate& candidate, int32_t cost, int32_t structure_cost,
+      int32_t wcost, absl::Span<const Node* const absl_nonnull> nodes) const;
+  void FillProperNounSpans(converter::Candidate& candidate,
+                           absl::Span<const Node* const absl_nonnull> nodes);
+  absl::Span<const Node* const> SurnamesAt(uint16_t position);
 
   converter::CandidateFilter::ResultType MakeCandidateFromElement(
       const ConversionOptions& options, absl::string_view original_key,
@@ -244,6 +251,9 @@ class NBestGenerator {
   Agenda agenda_;
   Arena<QueueElement> arena_;
   std::vector<const Node* absl_nonnull> top_nodes_;
+  std::vector<const Node* absl_nonnull> path_nodes_;
+  std::optional<uint16_t> surname_position_;
+  std::vector<const Node* absl_nonnull> surnames_;
   converter::CandidateFilter filter_;
   bool viterbi_result_checked_ = false;
   Options options_;
