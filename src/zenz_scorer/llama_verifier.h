@@ -60,6 +60,9 @@ struct LlamaVerifierOptions {
   // sentence, to test the change to the CPU.
   bool fail_gpu_for_test = false;
   bool fail_gpu_decode_for_test = false;
+  // Called once after the first context is created, before its warmup.
+  // Optional work must not block or access the verifier.
+  std::function<void()> on_first_context;
 };
 
 struct LlamaVerifierStats {

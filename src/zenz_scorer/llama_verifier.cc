@@ -163,6 +163,11 @@ bool LlamaVerifier::LoadOn(bool gpu, std::string* error) {
     *error = "verifier_context_failed";
     return false;
   }
+  // Consume before warmup: a failed GPU warmup or decode may load the
+  // verifier again on the CPU. Neither should restart optional work.
+  if (options_.on_first_context) {
+    std::exchange(options_.on_first_context, {})();
+  }
   on_gpu_ = gpu;
   llama_set_abort_callback(context_, &LlamaVerifier::Abort, this);
   const llama_vocab* vocab = llama_model_get_vocab(model_);

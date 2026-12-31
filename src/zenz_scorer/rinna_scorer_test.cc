@@ -3,8 +3,11 @@
 
 #include "zenz_scorer/rinna_scorer.h"
 
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <future>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -22,6 +25,20 @@ TEST(RinnaScorerTest, UnavailableModelDoesNotReturnScores) {
   EXPECT_TRUE(scorer.Score("早い", {"朝", "麻"}).empty());
 }
 
+TEST(RinnaScorerTest, UnavailableOrPendingLoadIsNotAdvertised) {
+  EXPECT_FALSE(IsRinnaReady({}));
+  std::promise<std::unique_ptr<RinnaScorer>> pending;
+  const auto load = pending.get_future().share();
+  EXPECT_FALSE(IsRinnaReady(load));
+  pending.set_value(nullptr);
+  EXPECT_FALSE(IsRinnaReady(load));
+  const auto failed = StartRinnaLoad("");
+  ASSERT_TRUE(failed.valid());
+  ASSERT_EQ(failed.wait_for(std::chrono::seconds(5)),
+            std::future_status::ready);
+  EXPECT_FALSE(IsRinnaReady(failed));
+}
+
 class LoadedRinnaTest : public testing::Test {
  protected:
   static void SetUpTestSuite() { llama_backend_init(); }
@@ -35,6 +52,15 @@ class LoadedRinnaTest : public testing::Test {
 
   RinnaScorer scorer_;
 };
+
+TEST_F(LoadedRinnaTest, StartsBeforeAnyRequestAndStaysReady) {
+  const auto load = StartRinnaLoad(std::getenv("TITIQ_RINNA_TEST_MODEL"));
+  ASSERT_TRUE(load.valid());
+  ASSERT_EQ(load.wait_for(std::chrono::seconds(30)), std::future_status::ready);
+  ASSERT_TRUE(IsRinnaReady(load));
+  EXPECT_EQ(load.get()->Score("甘い", {"雨", "飴"}).size(), 2);
+  EXPECT_TRUE(IsRinnaReady(load));
+}
 
 TEST_F(LoadedRinnaTest, SharedPrefixAndIndependentCalls) {
   // Adding an unrelated alternative shortens the prefix we can skip. The

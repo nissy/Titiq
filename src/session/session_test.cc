@@ -27917,12 +27917,15 @@ TEST_F(SessionTest, ZenzVerifyProtectsUsersWordsAndNamesNotPlaces) {
 // A spelling elsewhere in the sentence is neither a reason to drop the
 // dictionary evidence nor evidence that the other occurrence is a name.
 TEST_F(SessionTest, ZenzProtectsEachOccurrenceOfAName) {
+  ASSERT_TRUE(mock_data_engine_->Wait());
+  ScopedClockMock clock(absl::FromUnixSeconds(100));
   struct Case {
     bool kobayashi;
     bool first_is_name;
     bool change_first;
     bool change_both;
     const char* want;
+    bool invalidate = false;
   };
   const Case cases[] = {
       {false, true, true, false, "林と林"},
@@ -27930,13 +27933,16 @@ TEST_F(SessionTest, ZenzProtectsEachOccurrenceOfAName) {
       {true, false, false, false, "小林と林"},
       // The earlier correction shifts the name in the text, not the reading.
       {false, false, true, false, "囃子と林"},
+      // A history change during the lookup invalidates the protected span.
+      {false, false, true, false, "林と林", true},
       // A proposal outside the name can still change it on reconversion.
       {false, false, true, true, "林と林"},
   };
   const auto check = [&](const Case& row, bool live) {
     SCOPED_TRACE(::testing::Message()
                  << live << '/' << row.kobayashi << '/' << row.first_is_name
-                 << '/' << row.change_first << '/' << row.change_both);
+                 << '/' << row.change_first << '/' << row.change_both << '/'
+                 << row.invalidate);
     MockEngine engine;
     auto converter = CreateEngineConverterMock(&engine);
     Session session(engine);
@@ -27974,10 +27980,29 @@ TEST_F(SessionTest, ZenzProtectsEachOccurrenceOfAName) {
     };
     EXPECT_CALL(*converter, StartConversion(_, _))
         .WillRepeatedly(DoAll(SetArgPointee<1>(make(false)), Return(true)));
+    int suggestions = 0;
+    int rechecks = 0;
     EXPECT_CALL(*converter, StartConversionWithSurfacePrefix(_, _, _, _))
-        .WillRepeatedly(DoAll(SetArgPointee<2>(make(true)),
-                              SetArgPointee<3>(SurfacePrefixOutcome::kApplied),
-                              Return(true)));
+        .WillRepeatedly([&](const ConversionRequest& request,
+                            const SurfacePrefixConstraint& constraint,
+                            Segments* out, SurfacePrefixOutcome* outcome) {
+          *out = make(true);
+          *outcome = SurfacePrefixOutcome::kApplied;
+          if (constraint.purpose ==
+              SurfacePrefixConstraint::Purpose::kCheckSuggestion) {
+            ++suggestions;
+            if (row.invalidate) ConversionRevision::Invalidate();
+          } else if (request.options().without_side_effects) {
+            ++rechecks;
+            if (row.invalidate) {
+              // Same spelling, but no longer the protected name at this offset.
+              out->mutable_conversion_segment(0)
+                  ->mutable_candidate(0)
+                  ->proper_noun_spans.clear();
+            }
+          }
+          return true;
+        });
     auto calls = std::make_shared<std::atomic<int>>(0);
     auto client = std::make_unique<ZenzVerifyAnswerClient>(calls);
     client->proposal = {row.change_first ? 0 : before.size(), "林", "囃"};
@@ -27993,6 +28018,10 @@ TEST_F(SessionTest, ZenzProtectsEachOccurrenceOfAName) {
     ASSERT_TRUE(peer.zenz_checking());
     peer.SettleZenzCheck(&command);
     ASSERT_GT(calls->load(), 0);
+    if (!row.first_is_name && row.change_first && !row.change_both) {
+      EXPECT_GT(suggestions, 0);
+      EXPECT_EQ(rechecks, row.invalidate ? 1 : 0);
+    }
     EXPECT_TRUE(EnsurePreedit(row.want, command));
     command.Clear();
     command.mutable_input()->mutable_key()->set_special_key(

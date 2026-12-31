@@ -8,9 +8,12 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <future>
+#include <iostream>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -176,6 +179,33 @@ struct RinnaScorer::State {
     if (model) llama_model_free(model);
   }
 };
+
+RinnaLoad StartRinnaLoad(const std::string& model_path) {
+  const auto load =
+      [](const std::string& path) -> std::unique_ptr<RinnaScorer> {
+    try {
+      auto scorer = std::make_unique<RinnaScorer>();
+      if (scorer->Load(path)) return scorer;
+    } catch (...) {
+      // Keep a loader exception out of the verification path.
+    }
+    std::cerr << "[titiq-zenz-scorer] optional model unavailable\n";
+    return nullptr;
+  };
+  try {
+    return std::async(std::launch::async, load, model_path).share();
+  } catch (...) {
+    // A worker may be unavailable. Do not load on the server thread.
+    std::cerr << "[titiq-zenz-scorer] optional loader unavailable\n";
+    return {};
+  }
+}
+
+bool IsRinnaReady(const RinnaLoad& load) {
+  return load.valid() &&
+         load.wait_for(std::chrono::seconds(0)) == std::future_status::ready &&
+         load.get() != nullptr;
+}
 
 RinnaScorer::RinnaScorer() = default;
 RinnaScorer::~RinnaScorer() = default;

@@ -4643,7 +4643,7 @@ void Session::InvalidateShownConversion() {
   if (auto* pending = ZenzCheck()) pending->captured.reset();
 }
 
-bool Session::CanReuseShownConversion() const {
+bool Session::CanReuseConversion() const {
 #if defined(TITIQ_VERIFY_INSTANCE)
   const char* mode = std::getenv("TITIQ_VERIFY_REUSE_SHOWN");
   if (mode && absl::string_view(mode) == "0") return false;
@@ -4655,23 +4655,46 @@ bool Session::CanReuseShownConversion() const {
          !context_->converter().HasLiveChoices();
 }
 
-bool Session::MatchesShownConversion(
-    const ShownConversion& shown,
+bool Session::MatchesConversion(
+    const CapturedConversion& capture,
     const PendingZenzLiveCorrection& pending) const {
-  if (pending.space || pending.verify_fixer || pending.initial_reconversion ||
-      !pending.reading_corrections.empty() ||
-      pending.preferences.checked_plan || !CanReuseShownConversion() ||
-      shown.conversion.segments.size() < 2 ||
-      pending.key != live_conversion_key_ ||
-      pending.key != context_->composer().GetQueryForConversion() ||
-      pending.mozc_value != live_conversion_value_ ||
-      pending.mozc_value != shown.conversion.value ||
-      shown.context != context_->client_context().SerializeAsString()) {
-    return false;
+  return !pending.initial_reconversion && pending.reading_corrections.empty() &&
+         !pending.preferences.checked_plan && CanReuseConversion() &&
+         pending.key == context_->composer().GetQueryForConversion() &&
+         capture.context == context_->client_context().SerializeAsString() &&
+         MatchesTypedReading(capture.conversion, pending.key) &&
+         absl::ToUnixSeconds(Clock::GetAbslTime()) == capture.second &&
+         ConversionRevision::Current(capture.revision);
+}
+
+bool Session::MatchesShownConversion(
+    const CapturedConversion& shown,
+    const PendingZenzLiveCorrection& pending) const {
+  return shown.prefix.empty() && !pending.space && !pending.verify_fixer &&
+         shown.conversion.segments.size() >= 2 &&
+         pending.key == live_conversion_key_ &&
+         pending.mozc_value == live_conversion_value_ &&
+         pending.mozc_value == shown.conversion.value &&
+         MatchesConversion(shown, pending);
+}
+
+const engine::ConversionForCheck* Session::ReusableSuggestion(
+    const PendingZenzLiveCorrection& pending) const {
+  if (pending.user_word_places.empty()) return nullptr;
+  const auto& capture = pending.captured;
+  const auto& fixer = *pending.verify_fixer;
+  // kCheckSuggestion adds vetoes to kConvert, never a different path on
+  // kApplied. Preferences and keep_kanji_words belong to the same request.
+  if (capture && !capture->prefix.empty() &&
+      capture->prefix == fixer.prefix() &&
+      capture->conversion.value == fixer.sentence() &&
+      !pending.retry_protection && IsZenzAllowedForInput() &&
+      pending.dictionary.Current() && MatchesConversion(*capture, pending)) {
+    ZenzDebugOutput("[zenz] protected_reuse hit");
+    return &capture->conversion;
   }
-  return MatchesTypedReading(shown.conversion, pending.key) &&
-         absl::ToUnixSeconds(Clock::GetAbslTime()) == shown.second &&
-         ConversionRevision::Current(shown.revision);
+  ZenzDebugOutput("[zenz] protected_reuse fallback");
+  return nullptr;
 }
 
 // Both the initial conversion and a refresh of an unseen result must
@@ -4679,7 +4702,7 @@ bool Session::MatchesShownConversion(
 bool Session::ConvertLiveReading(commands::Command* command,
                                  const std::string& live_conversion_key,
                                  const std::string& live_conversion_preedit,
-                                 std::optional<ShownConversion>* capture) {
+                                 std::optional<CapturedConversion>* capture) {
   // Keep ZIP lookup enabled during live conversion, while keeping the
   // numeric literal first. Space can then navigate the SAME candidate set.
   const ConversionPreferences live_preferences = LiveConversionPreferences();
@@ -4698,8 +4721,8 @@ bool Session::ConvertLiveReading(commands::Command* command,
       return false;
     }
     if (shown) {
-      capture->emplace(ShownConversion{*revision, second, std::move(context),
-                                       std::move(*shown)});
+      capture->emplace(CapturedConversion{*revision, second, std::move(context),
+                                          std::move(*shown)});
     }
   } else if (!converter->Convert(context_->composer(),
                                  context_->client_context(),
@@ -4792,7 +4815,7 @@ bool Session::StartLiveConversion(
 
   const commands::Input live_conversion_suggestion_input = command->input();
 
-  std::optional<ShownConversion> captured;
+  std::optional<CapturedConversion> captured;
   // The session chooses when the ranked path can save a second lookup.
   // The converter rejects single segments and corrected readings.
   const auto& config = context_->GetConfig();
@@ -4801,7 +4824,7 @@ bool Session::StartLiveConversion(
       config.use_zenz_live_correction() &&
       (config.use_rinna_reranking() || Util::CharsLen(live_conversion_key) >=
                                            ZenzVerifyFixer::kMinReviewChars) &&
-      CanReuseShownConversion();
+      CanReuseConversion();
   if (!ConvertLiveReading(command, live_conversion_key, live_conversion_preedit,
                           capture ? &captured : nullptr)) {
     if (ShouldKeepPendingLiveConversionForTransientSokuon(live_conversion_key) &&
@@ -7146,6 +7169,17 @@ void Session::CheckZenzSuggestion(PendingZenzLiveCorrection& check) {
       !check.retry_protection && !context_->reconverting_selection() &&
       !context_->converter().HasLiveEdits() &&
       !context_->converter().HasLiveChoices();
+  check.captured.reset();
+  const auto revision =
+      !check.user_word_places.empty() && !check.retry_protection &&
+              !check.initial_reconversion &&
+              check.reading_corrections.empty() &&
+              !check.preferences.checked_plan && CanReuseConversion()
+          ? ConversionRevision::Capture()
+          : std::nullopt;
+  const auto second = revision ? absl::ToUnixSeconds(Clock::GetAbslTime()) : 0;
+  std::string context =
+      revision ? context_->client_context().SerializeAsString() : std::string();
   SurfacePrefixOutcome outcome = SurfacePrefixOutcome::kNotAsked;
   auto converted = context_->converter().ConvertForCheck(
       context_->composer(), context_->client_context(), check.preferences,
@@ -7164,7 +7198,15 @@ void Session::CheckZenzSuggestion(PendingZenzLiveCorrection& check) {
       result.applied = true;
       result.value = converted->value;
       result.protected_ranges = ProtectionForCheck(*converted).ranges;
-      check.SaveChoices(std::move(*converted));
+      if (revision) {
+        check.captured.emplace(CapturedConversion{
+            *revision, second, std::move(context), std::move(*converted),
+            std::move(constraint.prefix)});
+      }
+      // SaveChoices takes only the alternatives, leaving the selected
+      // segments and protected ranges for CheckZenzFix.
+      check.SaveChoices(
+          std::move(revision ? check.captured->conversion : *converted));
     }
   } else {
     result.kept_word = converted && outcome == SurfacePrefixOutcome::kKeptWord;
@@ -7260,9 +7302,10 @@ bool Session::AdvanceZenzVerifyCorrection(commands::Command* command) {
   const bool changed = fixer.sentence() != check.mozc_value;
   std::vector<size_t> reading_correction_offsets;
   std::optional<std::string> failed =
-      changed ? CheckZenzFix(fixer.sentence(), fixer.prefix(),
-                             check.preferences, &reading_correction_offsets)
-              : std::nullopt;
+      changed
+          ? CheckZenzFix(fixer.sentence(), fixer.prefix(), check.preferences,
+                         &reading_correction_offsets, ReusableSuggestion(check))
+          : std::nullopt;
   bool fixed = changed && !failed.has_value();
   if (!check.initial_reconversion && check.withheld.empty() &&
       IsZenzAllowedForInput() &&

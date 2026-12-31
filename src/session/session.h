@@ -445,16 +445,19 @@ class Session {
   std::string pending_reranked_preedit_commit_value_;
   std::vector<std::string> pending_reranked_preedit_commit_segment_keys_;
 
-  struct ShownConversion {
+  struct CapturedConversion {
     uint64_t revision;
     int64_t second;
     std::string context;
     engine::ConversionForCheck conversion;
+    // Empty for the initial live callback, otherwise the applied suggestion.
+    std::string prefix = {};
   };
   struct PendingZenzLiveCorrection {
-    // Only the very first live callback may take this exact conversion.
-    // ConversionRequestOnly deliberately drops it.
-    std::optional<ShownConversion> captured;
+    // The initial callback consumes the shown conversion. Later, only the
+    // protected-word check may reuse a suggestion from this same request.
+    // ConversionRequestOnly deliberately drops both.
+    std::optional<CapturedConversion> captured;
     // Covers all scoring rounds, including a change of focus source.
     DictionarySnapshot dictionary;
     uint32_t generation = 0;
@@ -857,7 +860,7 @@ class Session {
   bool ConvertLiveReading(commands::Command* command,
                           const std::string& live_conversion_key,
                           const std::string& live_conversion_preedit,
-                          std::optional<ShownConversion>* capture = nullptr);
+                          std::optional<CapturedConversion>* capture = nullptr);
   // Makes the converter's conversion the live text.
   void ShowConversionAsLiveText(commands::Command* command,
                                 const std::string& live_conversion_key,
@@ -1007,8 +1010,12 @@ class Session {
   bool OutputPendingZenzCheck(commands::Command* command) const;
   bool ApplyZenzLiveCorrection(mozc::commands::Command* command);
   void InvalidateShownConversion();
-  bool CanReuseShownConversion() const;
-  bool MatchesShownConversion(const ShownConversion& shown,
+  bool CanReuseConversion() const;
+  bool MatchesConversion(const CapturedConversion& capture,
+                         const PendingZenzLiveCorrection& pending) const;
+  const engine::ConversionForCheck* ReusableSuggestion(
+      const PendingZenzLiveCorrection& pending) const;
+  bool MatchesShownConversion(const CapturedConversion& shown,
                               const PendingZenzLiveCorrection& pending) const;
   bool AdvancePendingZenzLiveCorrection(commands::Command* command,
                                         bool live_callback = false);

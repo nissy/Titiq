@@ -428,6 +428,35 @@ TEST(PosixZenzScorerServerTest, LockComesBeforeStartAndKeepsOthersOut) {
   EXPECT_EQ(error, "already_started");
 }
 
+TEST(PosixZenzScorerServerTest, FailedStartReleasesOnlyItsOwnLock) {
+  const ScopedTestDirectory test_directory;
+  ASSERT_EQ(::mkdir(test_directory.path().c_str(), 0700), 0);
+  const std::string socket_path = test_directory.path() + "/scorer.sock";
+  const int fd = ::open(socket_path.c_str(), O_CREAT | O_EXCL | O_WRONLY, 0600);
+  ASSERT_GE(fd, 0);
+  ASSERT_EQ(::close(fd), 0);
+
+  for (const bool lock_first : {true, false}) {
+    PosixZenzScorerServer second(socket_path, {});
+    std::string error;
+    {
+      PosixZenzScorerServer first(socket_path, {});
+      if (lock_first) {
+        ASSERT_TRUE(first.Lock(&error)) << error;
+      }
+      ASSERT_FALSE(first.Start(&error));
+      ASSERT_EQ(error, "socket_path_not_socket");
+      if (lock_first) {
+        EXPECT_FALSE(second.Lock(&error));
+        EXPECT_EQ(error, "lock_busy");
+      } else {
+        EXPECT_TRUE(second.Lock(&error)) << error;
+      }
+    }
+    EXPECT_TRUE(second.Lock(&error)) << error;
+  }
+}
+
 // A client checks with a shared lock, held for a moment, whether a scorer
 // runs. A scorer starting at that moment must not give up.
 TEST(PosixZenzScorerServerTest, LockWaitsOutClientsBriefCheck) {

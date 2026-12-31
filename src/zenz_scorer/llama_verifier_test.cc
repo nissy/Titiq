@@ -266,6 +266,8 @@ TEST(LlamaVerifyBackendTest, LoadIsRetriedOnlyAfterTheWait) {
     LlamaVerifierOptions options;
     options.model_path = link;
     options.use_gpu = false;
+    int preparations = 0;
+    options.on_first_context = [&] { ++preparations; };
     const PosixZenzBackend backend = CreateLlamaVerifyBackend(
         std::make_shared<LlamaVerifier>(options),
         wait ? std::chrono::steady_clock::duration(std::chrono::hours(1))
@@ -273,9 +275,11 @@ TEST(LlamaVerifyBackendTest, LoadIsRetriedOnlyAfterTheWait) {
     PosixZenzResponse response = backend(request);
     EXPECT_EQ(response.status, zenz::kZenzWireStatusError);
     EXPECT_EQ(response.debug, "verifier_model_load_failed");
+    EXPECT_EQ(preparations, 0);
     // The model is there now.
     std::filesystem::create_symlink(model, link);
     response = backend(request);
+    EXPECT_EQ(preparations, wait ? 0 : 1);
     if (wait) {
       EXPECT_EQ(response.status, zenz::kZenzWireStatusError);
       EXPECT_EQ(response.debug, "verifier_model_load_failed");
@@ -1138,11 +1142,15 @@ void CheckFallback(LlamaVerifierOptions options, const ThreadSettings& cpu_want,
   const std::string encoded = zenz::EncodeZenzTokenInfo(reference);
   ASSERT_FALSE(encoded.empty());
   options.fail_gpu_decode_for_test = true;
+  int preparations = 0;
+  options.on_first_context = [&] { ++preparations; };
   LlamaVerifier verifier(options);
   ASSERT_TRUE(verifier.Load(&error)) << error;
+  EXPECT_EQ(preparations, 1);
   EXPECT_EQ(repacks.count.load(), 0);
   ASSERT_TRUE(verifier.Verify(kPrompt, target, &got, &stats, &error)) << error;
   EXPECT_TRUE(stats.fell_back);
+  EXPECT_EQ(preparations, 1);
   EXPECT_EQ(repacks.count.load(), cpu_repacks);
   EXPECT_FALSE(stats.gpu);
   ExpectSettings(stats.settings, cpu_want);
