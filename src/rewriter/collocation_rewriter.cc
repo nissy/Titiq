@@ -453,6 +453,22 @@ inline bool IsKeyUnknown(const Segment& seg) {
   return Util::IsScriptType(seg.key(), Util::UNKNOWN_SCRIPT);
 }
 
+// A user word may occupy just part of a compound, with no attribute
+// on the whole candidate. Never displace it or promote it by association.
+bool CanChangeRank(const Segment& segment, const converter::Candidate& row) {
+  using converter::Attribute;
+  constexpr uint32_t excluded =
+      Attribute::USER_DICTIONARY | Attribute::USER_SEGMENT_HISTORY_REWRITER |
+      Attribute::USER_HISTORY_PREDICTION | Attribute::RERANKED |
+      Attribute::NO_MODIFICATION | Attribute::COMMAND_CANDIDATE |
+      Attribute::SPELLING_CORRECTION | Attribute::TYPING_CORRECTION |
+      Attribute::TYPING_COMPLETION | Attribute::PARTIALLY_KEY_CONSUMED;
+  return segment.segment_type() == Segment::FREE && row.key == segment.key() &&
+         !row.value.empty() && row.effective_converted_segment_count() == 1 &&
+         row.user_dictionary_spans.empty() && !(row.attributes & excluded) &&
+         !(row.ranking_constraints & converter::RankingConstraint::NO_TOP);
+}
+
 }  // namespace
 
 bool CollocationRewriter::RewriteCollocation(Segments* segments) const {
@@ -609,22 +625,11 @@ bool CollocationRewriter::RewriteWholePhrase(const ConversionRequest& request,
 
   const auto eligible = [&](const Segment& segment,
                             const converter::Candidate& row) {
-    using converter::Attribute;
-    constexpr uint32_t excluded =
-        Attribute::USER_DICTIONARY | Attribute::USER_SEGMENT_HISTORY_REWRITER |
-        Attribute::USER_HISTORY_PREDICTION | Attribute::RERANKED |
-        Attribute::NO_MODIFICATION | Attribute::COMMAND_CANDIDATE |
-        Attribute::SPELLING_CORRECTION | Attribute::TYPING_CORRECTION |
-        Attribute::TYPING_COMPLETION | Attribute::PARTIALLY_KEY_CONSUMED;
-    return row.key == segment.key() && !row.value.empty() &&
-           row.effective_converted_segment_count() == 1 &&
-           !(row.attributes & excluded) &&
-           !(row.ranking_constraints & converter::RankingConstraint::NO_TOP) &&
-           !IsName(row) && !suppression_filter_.Exists(row);
+    return CanChangeRank(segment, row) && !IsName(row) &&
+           !suppression_filter_.Exists(row);
   };
   for (const Segment& segment : segments->conversion_segments()) {
-    if (segment.segment_type() != Segment::FREE ||
-        segment.candidates_size() == 0 || IsKeyUnknown(segment) ||
+    if (segment.candidates_size() == 0 || IsKeyUnknown(segment) ||
         !eligible(segment, segment.candidate(0))) {
       return false;
     }
@@ -704,6 +709,7 @@ bool CollocationRewriter::IsName(const converter::Candidate& cand) const {
 
 bool CollocationRewriter::RewriteFromPrevSegment(
     const converter::Candidate& prev_cand, Segment* seg) const {
+  if (!CanChangeRank(*seg, seg->candidate(0))) return false;
   std::string prev;
   CollocationUtil::GetNormalizedScript(prev_cand.value, true, &prev);
 
@@ -715,7 +721,8 @@ bool CollocationRewriter::RewriteFromPrevSegment(
     if (seg->candidate(i).cost > seg->candidate(0).cost + kMaxCostDiff) {
       continue;
     }
-    if (IsName(seg->candidate(i))) {
+    if ((i != 0 && !CanChangeRank(*seg, seg->candidate(i))) ||
+        IsName(seg->candidate(i))) {
       continue;
     }
     if (suppression_filter_.Exists(seg->candidate(i))) {
@@ -745,8 +752,15 @@ bool CollocationRewriter::RewriteFromPrevSegment(
 
 bool CollocationRewriter::RewriteUsingNextSegment(Segment* next_seg,
                                                   Segment* seg) const {
-  const size_t i_max = std::min(seg->candidates_size(), kCandidateSize);
-  const size_t j_max = std::min(next_seg->candidates_size(), kCandidateSize);
+  // A protected winner may still supply context for the other side.
+  // Do not move it or mark it as a new context-sensitive selection.
+  const bool left = CanChangeRank(*seg, seg->candidate(0));
+  const bool right = CanChangeRank(*next_seg, next_seg->candidate(0));
+  if (!left && !right) return false;
+  const size_t i_max =
+      left ? std::min(seg->candidates_size(), kCandidateSize) : 1;
+  const size_t j_max =
+      right ? std::min(next_seg->candidates_size(), kCandidateSize) : 1;
 
   // Cache the results for the next segment
   std::vector<int> next_seg_ok(j_max);  // Avoiding std::vector<bool>
@@ -754,7 +768,8 @@ bool CollocationRewriter::RewriteUsingNextSegment(Segment* next_seg,
   for (size_t j = 0; j < j_max; ++j) {
     next_seg_ok[j] = 0;
 
-    if (IsName(next_seg->candidate(j))) {
+    if ((j != 0 && !CanChangeRank(*next_seg, next_seg->candidate(j))) ||
+        IsName(next_seg->candidate(j))) {
       continue;
     }
     if (suppression_filter_.Exists(next_seg->candidate(j))) {
@@ -774,7 +789,8 @@ bool CollocationRewriter::RewriteUsingNextSegment(Segment* next_seg,
     if (seg->candidate(i).cost > seg->candidate(0).cost + kMaxCostDiff) {
       continue;
     }
-    if (IsName(seg->candidate(i))) {
+    if ((i != 0 && !CanChangeRank(*seg, seg->candidate(i))) ||
+        IsName(seg->candidate(i))) {
       continue;
     }
     if (suppression_filter_.Exists(seg->candidate(i))) {
@@ -801,12 +817,16 @@ bool CollocationRewriter::RewriteUsingNextSegment(Segment* next_seg,
             DCHECK(VerifyNaturalContent(next_seg->candidate(j),
                                         next_seg->candidate(0), RIGHT))
                 << "IsNaturalContent() should not fail here.";
-            seg->move_candidate(i, 0);
-            seg->mutable_candidate(0)->attributes |=
-                converter::Attribute::CONTEXT_SENSITIVE;
-            next_seg->move_candidate(j, 0);
-            next_seg->mutable_candidate(0)->attributes |=
-                converter::Attribute::CONTEXT_SENSITIVE;
+            if (left) {
+              seg->move_candidate(i, 0);
+              seg->mutable_candidate(0)->attributes |=
+                  converter::Attribute::CONTEXT_SENSITIVE;
+            }
+            if (right) {
+              next_seg->move_candidate(j, 0);
+              next_seg->mutable_candidate(0)->attributes |=
+                  converter::Attribute::CONTEXT_SENSITIVE;
+            }
             return true;
           }
         }

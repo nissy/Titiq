@@ -294,6 +294,121 @@ TEST_F(CollocationRewriterTest, WholePhraseDoesNotPromoteTheReadingItself) {
   }
 }
 
+TEST_F(CollocationRewriterTest, ProtectRankingsOnBothSidesAndAfterHistory) {
+  using converter::Attribute;
+  auto filter = storage::ExistenceFilterBuilder::CreateOptimal(64, 2);
+  filter.Insert("法定の義務");
+  filter.Insert("責任を負わ");
+  const std::string data = filter.SerializeAsString();
+  const auto rewriter = CollocationRewriter::Create(
+      dictionary_, pos_matcher_, data, data_manager_.GetCollocationData()[1]);
+  ASSERT_NE(rewriter, nullptr);
+  const uint16_t id = pos_matcher_.GetUnknownId();
+  const CandidateData court[] = {
+      {"ほうていの", "ほうてい", "法廷の", "法廷", 0, id, id},
+      {"ほうていの", "ほうてい", "法定の", "法定", 100, id, id},
+  };
+  const CandidateData duty[] = {
+      {"ぎむを", "ぎむ", "義務を", "義務", 0, id, id},
+  };
+  const CandidateData liability[] = {
+      {"せきにんを", "せきにん", "責任を", "責任", 0, id, id},
+  };
+  const CandidateData verb[] = {
+      {"おわない", "おわ", "追わない", "追わ", 0, id, id},
+      {"おわない", "おわ", "負わない", "負わ", 100, id, id},
+  };
+  const uint16_t adverb_id = pos_matcher_.GetAdverbId();
+  const CandidateData adverb[] = {
+      {"まったく", "まったく", "全く", "全く", 0, adverb_id, adverb_id},
+  };
+  // The right segment has a suffix, so whole-phrase fallback cannot
+  // conceal a missing guard in the regular collocation lookup.
+  enum Target { kLeft, kRight, kAfterHistory, kAcrossAdverb };
+  for (const auto target : {kLeft, kRight, kAfterHistory, kAcrossAdverb}) {
+    SCOPED_TRACE(target);
+    Segments source;
+    if (target == kLeft) {
+      MakeSegment({"ほうていの", court}, source.add_segment());
+      MakeSegment({"ぎむを", duty}, source.add_segment());
+    } else {
+      MakeSegment({"せきにんを", liability}, source.add_segment());
+      if (target == kAcrossAdverb)
+        MakeSegment({"まったく", adverb}, source.add_segment());
+      MakeSegment({"おわない", verb}, source.add_segment());
+      if (target == kAfterHistory)
+        source.mutable_segment(0)->set_segment_type(Segment::HISTORY);
+    }
+    const size_t index = target == kLeft ? 0 : source.segments_size() - 1;
+    Segments normal = source;
+    EXPECT_TRUE(rewriter->Rewrite(ConversionRequest(), &normal));
+    EXPECT_EQ(normal.segment(index).candidate(0).value,
+              source.segment(index).candidate(1).value);
+
+    // Promoting the third candidate preserves the relative order of
+    // the previous winner and the protected runner-up, not their indices.
+    Segments middle = source;
+    auto* protected_row = middle.mutable_segment(index)->insert_candidate(1);
+    protected_row->key = protected_row->value = source.segment(index).key();
+    protected_row->content_key = protected_row->content_value =
+        source.segment(index).candidate(0).content_key;
+    protected_row->cost = 50;
+    protected_row->lid = protected_row->rid = id;
+    protected_row->attributes = Attribute::NO_MODIFICATION;
+    EXPECT_TRUE(rewriter->Rewrite(ConversionRequest(), &middle));
+    const auto& ranked = middle.segment(index);
+    ASSERT_EQ(ranked.candidates_size(), 3);
+    EXPECT_EQ(ranked.candidate(0).value,
+              source.segment(index).candidate(1).value);
+    EXPECT_EQ(ranked.candidate(1).value,
+              source.segment(index).candidate(0).value);
+    EXPECT_EQ(ranked.candidate(2).value, source.segment(index).key());
+    EXPECT_EQ(ranked.candidate(2).attributes, Attribute::NO_MODIFICATION);
+
+    // The unmodified neighbor is still usable as read-only context.
+    Segments neighbor = source;
+    const size_t other = target == kLeft ? 1 : 0;
+    neighbor.mutable_segment(other)->mutable_candidate(0)->attributes |=
+        Attribute::NO_MODIFICATION;
+    EXPECT_TRUE(rewriter->Rewrite(ConversionRequest(), &neighbor));
+    EXPECT_EQ(GetTopValue(neighbor), GetTopValue(normal));
+    EXPECT_EQ(neighbor.segment(other).candidate(0).attributes,
+              Attribute::NO_MODIFICATION);
+
+    const auto check = [&](Segments probe) {
+      EXPECT_FALSE(rewriter->Rewrite(ConversionRequest(), &probe));
+      EXPECT_EQ(GetTopValue(probe), GetTopValue(source));
+      EXPECT_EQ(probe.segment(index).candidate(1).value,
+                source.segment(index).candidate(1).value);
+    };
+    for (const auto flag : {Attribute::USER_DICTIONARY,
+                            Attribute::NO_MODIFICATION, Attribute::RERANKED,
+                            Attribute::USER_SEGMENT_HISTORY_REWRITER}) {
+      SCOPED_TRACE(flag);
+      for (int rank : {0, 1}) {
+        SCOPED_TRACE(rank);
+        Segments protected_order = source;
+        protected_order.mutable_segment(index)->mutable_candidate(rank)
+            ->attributes |= flag;
+        check(protected_order);
+      }
+    }
+    for (int rank : {0, 1}) {
+      SCOPED_TRACE(rank);
+      Segments span = source;
+      auto* row = span.mutable_segment(index)->mutable_candidate(rank);
+      row->user_dictionary_spans.push_back(
+          {0, 0, row->content_key, row->content_value, id, id});
+      check(span);
+
+      Segments barred = source;
+      barred.mutable_segment(index)->mutable_candidate(rank)
+          ->ranking_constraints |= converter::RankingConstraint::NO_TOP;
+      check(barred);
+    }
+  }
+}
+
 TEST_F(CollocationRewriterTest, KeepProtectedOrUnrelatedPhraseOrder) {
   const auto prediction = ConversionRequestBuilder()
                               .SetRequestType(ConversionRequest::PREDICTION)
@@ -315,6 +430,14 @@ TEST_F(CollocationRewriterTest, KeepProtectedOrUnrelatedPhraseOrder) {
     custom.mutable_segment(0)->mutable_candidate(0)->attributes |=
         converter::Attribute::USER_DICTIONARY;
     check(custom);
+
+    for (int rank : {0, 1}) {
+      Segments span = original;
+      auto* row = span.mutable_segment(0)->mutable_candidate(rank);
+      row->user_dictionary_spans.push_back(
+          {0, 0, row->content_key, row->content_value, row->lid, row->rid});
+      check(span);
+    }
 
     Segments costly = original;
     costly.mutable_segment(0)->mutable_candidate(1)->cost = 10000;
