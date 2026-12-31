@@ -11,7 +11,6 @@
 #include <cstdio>
 #include <cstring>
 #include <memory>
-#include <string_view>
 
 #include "llama.h"
 
@@ -21,7 +20,7 @@ void UnmapWeights::operator()(uint8_t* data) const { munmap(data, size); }
 namespace {
 
 // Bound both temporary images and the work of rewriting tensor offsets.
-// The small model has 149 tensors, 71 MiB on disk, 184 MiB fully expanded.
+// The shipped small model has 149 tensors, 71 MiB on disk, 184 MiB expanded.
 constexpr size_t kInputLimit = 96 << 20;
 constexpr size_t kImageLimit = 224 << 20;
 using File = std::unique_ptr<FILE, decltype(&fclose)>;
@@ -48,12 +47,6 @@ WeightImage ReadWeights(const std::string& path) {
       fread(bytes.get(), 1, size, file.get()) != static_cast<size_t>(size))
     return {};
   return bytes;
-}
-
-// The bundled model only looks up rows of the input embedding. Expanding
-// the large down projections also buys little speed for the memory cost.
-bool ShouldExpandWeight(std::string_view name) {
-  return name != "token_embd.weight" && !name.ends_with(".ffn_down.weight");
 }
 
 // The two K formats use blocks of 256 elements. Split only at complete
@@ -115,7 +108,6 @@ WeightImage ExpandMetalWeights(std::span<const uint8_t> source) {
     if (!traits.to_float || traits.blck_size != 256 ||
         bytes % traits.type_size != 0)
       return {};
-    if (!ShouldExpandWeight(name)) continue;
     gguf_set_tensor_type(output.get(), name, GGML_TYPE_F16);
     changed = true;
   }
