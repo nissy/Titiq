@@ -302,6 +302,10 @@ class EngineConverter : public EngineConverterInterface {
 
   // Operation for the candidate list.
   void InvalidatePredictions() override;
+  bool ProjectSuggestions(const commands::Preedit& preedit,
+                          bool pending) override;
+  bool OnlyRepeatedPreedit() const override;
+  bool IsOmittedSuggestion(int id) const override;
   bool HasRetiredPrediction() const override { return retired_prediction_; }
   void SetCandidateListVisible(bool visible) override;
   bool IsCandidateListVisible() const override {
@@ -526,7 +530,7 @@ class EngineConverter : public EngineConverterInterface {
 
   // If focus_id is pointing to the last of suggestions,
   // call StartPrediction().
-  void MaybeExpandPrediction(const composer::Composer& composer,
+  bool MaybeExpandPrediction(const composer::Composer& composer,
                              const commands::Context& context);
 
   // Returns the value of candidate to be used by the converter.
@@ -618,6 +622,9 @@ class EngineConverter : public EngineConverterInterface {
   // Do not confuse this with a normally generated prediction candidate.
   // Reset on new prediction/conversion, cancel, and commit.
   size_t suggestion_prefix_size_ = 0;
+  // Original segment IDs, never row numbers. Keep the segment intact for
+  // clicks, learning, clones and a new preedit after a live correction.
+  std::vector<size_t> echo_ids_;
   // A policy change may leave one already-selected word in the preedit.
   // It is not an actionable row or a source of further predictions.
   bool retired_prediction_ = false;

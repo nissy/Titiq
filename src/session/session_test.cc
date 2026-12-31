@@ -36,6 +36,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <initializer_list>
 #include <iostream>
 #include <iterator>
 #include <map>
@@ -64,6 +65,7 @@
 #include "absl/types/span.h"
 #include "base/clock_mock.h"
 #include "base/conversion_revision.h"
+#include "base/port.h"
 #include "base/strings/assign.h"
 #include "base/strings/japanese.h"
 #include "base/strings/unicode.h"
@@ -1994,7 +1996,7 @@ TEST_F(SessionTest, StaleLiveSuggestionSnapshotCannotCommit) {
 
   EXPECT_CALL(*converter, CommitSegmentValue(_, 0, _)).Times(0);
   command.Clear();
-  ASSERT_TRUE(session.CommitFirstSuggestion(&command));
+  ASSERT_FALSE(session.CommitFirstSuggestion(&command));
   EXPECT_TRUE(command.output().consumed());
   EXPECT_FALSE(command.output().has_result());
   EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
@@ -2522,6 +2524,372 @@ TEST_F(SessionTest,
     }
   }
 }
+
+#if defined(__APPLE__)
+// Keep the same reading in both modes, but compare suggestions with what
+// the user sees: あ while composing, 亜 after live conversion.
+class PassiveSuggestionTest : public SessionTest,
+                              public ::testing::WithParamInterface<bool> {
+ protected:
+  void SetUp() override {
+    SessionTest::SetUp();
+    converter_ = CreateEngineConverterMock(&engine_);
+    session_ = std::make_unique<Session>(engine_);
+    InitSessionToPrecomposition(session_.get());
+    config::Config config = config::ConfigHandler::DefaultConfig();
+    config.set_use_live_conversion(GetParam());
+    config.set_live_conversion_min_key_length(1);
+    config.set_use_zenz_live_correction(false);
+    config.set_use_dictionary_suggest(true);
+    config.set_suggestions_size(9);
+    config.set_session_keymap(config::Config::MACOS);
+    session_->SetConfig(config);
+    session_->SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(config));
+    if (GetParam()) {
+      Segments conversion;
+      auto* word = conversion.add_segment();
+      word->set_key("あ");
+      AddCandidate("あ", "亜", word);
+      EXPECT_CALL(*converter_, StartConversion(_, _))
+          .WillOnce(DoAll(SetArgPointee<1>(conversion), Return(true)));
+    }
+    EXPECT_CALL(*converter_, FocusSegmentValue(_, 0, _))
+        .WillRepeatedly(Return(true));
+    EXPECT_CALL(*converter_, FinishConversion(_, _)).Times(0);
+    EXPECT_CALL(*converter_, CommitSegmentValue(_, _, _)).Times(0);
+    EXPECT_CALL(*converter_, CommitConversionSegments(_, _)).Times(0);
+    EXPECT_CALL(*converter_, StartPredictionWithPreviousSuggestion(_, _, _))
+        .Times(0);
+    EXPECT_CALL(*converter_, PrependCandidates(_, _, _)).Times(0);
+  }
+
+  absl::string_view Shown() const { return GetParam() ? "亜" : "あ"; }
+
+  Segments Suggestions(std::initializer_list<absl::string_view> values) {
+    Segments suggestions;
+    auto* rows = suggestions.add_segment();
+    rows->set_key("あ");
+    for (const auto value : values) AddCandidate("あ", value, rows);
+    return suggestions;
+  }
+
+  void Type(std::initializer_list<absl::string_view> values) {
+    const auto suggestions = Suggestions(values);
+    EXPECT_CALL(*converter_, StartPrediction(_, _))
+        .WillOnce(DoAll(SetArgPointee<1>(suggestions), Return(true)));
+    InsertCharacterString("あ", "a", session_.get(), &command_);
+    EXPECT_EQ(GetComposition(command_), Shown());
+    EXPECT_FALSE(command_.output().has_result());
+  }
+
+  void SelectWithTab(int index, absl::string_view text) {
+    ASSERT_TRUE(SendKey("Tab", session_.get(), &command_));
+    ASSERT_FALSE(command_.output().has_result());
+    EXPECT_EQ(GetComposition(command_), text);
+    const auto& list = command_.output().candidate_window();
+    ASSERT_TRUE(list.has_focused_index());
+    ASSERT_EQ(list.focused_index(), index);
+    ASSERT_GT(list.candidate_size(), index);
+    EXPECT_EQ(list.candidate(index).value(), text);
+  }
+
+  void BindDirectCommitThenIMEOff() {
+    auto config = session_->context().GetConfig();
+    config.set_session_keymap(config::Config::CUSTOM);
+    config.set_custom_keymap_table(
+        "status\tkey\tcommand\n"
+        "Composition\tShift Enter\tCommitFirstSuggestion|IMEOff\n"
+        "Suggestion\tShift Enter\tCommitFirstSuggestion|IMEOff\n"
+        "LiveConversion\tShift Enter\tCommitFirstSuggestion|IMEOff\n");
+    session_->SetConfig(config);
+    session_->SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(config));
+  }
+
+  void ExpectSequenceStopped() {
+    const auto before = session_->context().state();
+    ASSERT_TRUE(SendKey("Shift Enter", session_.get(), &command_));
+    EXPECT_TRUE(command_.output().consumed());
+    EXPECT_FALSE(command_.output().has_result());
+    EXPECT_FALSE(command_.output().has_callback());
+    EXPECT_EQ(session_->context().state(), before);
+    EXPECT_EQ(GetComposition(command_), Shown());
+    EXPECT_EQ(session_->context().composer().GetQueryForConversion(), "あ");
+  }
+
+  void PrepareClick(int index) {
+    const auto& list = command_.output().candidate_window();
+    ASSERT_GT(list.candidate_size(), index);
+    const auto row = list.candidate(index);
+    const auto category = list.category();
+    using Action = commands::SessionCommand;
+    SetSendCommandCommand(category == commands::SUGGESTION
+                              ? Action::SUBMIT_CANDIDATE
+                              : Action::SELECT_CANDIDATE,
+                          &command_);
+    auto* click = command_.mutable_input()->mutable_command();
+    click->set_id(row.id());
+    click->set_candidate_category(category);
+    click->set_text(row.value());
+  }
+
+  // Emulate the converter moving the chosen row to the front for learning.
+  // Inspect the actual row chosen by ID, independent of how IDs are assigned.
+  void ExpectCommit(absl::string_view value, bool direct, bool suggested) {
+    if (direct) {
+      EXPECT_CALL(*converter_, CommitSegmentValue(_, 0, _))
+          .WillOnce([](Segments* segments, size_t, int id) {
+            segments->mutable_conversion_segment(0)->move_candidate(id, 0);
+            return true;
+          });
+    } else {
+      EXPECT_CALL(*converter_, CommitConversionSegments(_, _))
+          .WillOnce([](Segments* segments, absl::Span<const int> ids) {
+            if (ids.size() != 1) return false;
+            segments->mutable_conversion_segment(0)->move_candidate(ids[0], 0);
+            return true;
+          });
+    }
+    EXPECT_CALL(*converter_, FinishConversion(_, _))
+        .WillOnce([value, suggested](const ConversionRequest& request,
+                                     Segments* segments) {
+          EXPECT_EQ(
+              request.options().enable_verified_suggestion_segment_learning,
+              suggested);
+          EXPECT_EQ(segments->conversion_segment(0).candidate(0).value, value);
+          segments->Clear();
+        });
+  }
+
+  MockEngine engine_;
+  std::shared_ptr<MockConverter> converter_;
+  std::unique_ptr<Session> session_;
+  commands::Command command_;
+};
+
+INSTANTIATE_TEST_SUITE_P(LiveConversion, PassiveSuggestionTest,
+                         ::testing::Bool());
+
+TEST_P(PassiveSuggestionTest, TabFollowsVisibleRowsAcrossAnOmittedMiddle) {
+  Type({"ありがとう", Shown(), "朝"});
+  const auto& list = command_.output().candidate_window();
+  ASSERT_EQ(list.candidate_size(), 2);
+  EXPECT_EQ(list.candidate(0).annotation().shortcut(), "tab");
+  EXPECT_EQ(list.candidate(1).value(), "朝");
+  ASSERT_NO_FATAL_FAILURE(SelectWithTab(0, "ありがとう"));
+  ASSERT_NO_FATAL_FAILURE(SelectWithTab(1, "朝"));
+  ExpectCommit("朝", /*direct=*/false, /*suggested=*/true);
+  ASSERT_TRUE(SendKey("Enter", session_.get(), &command_));
+  EXPECT_RESULT("朝", command_);
+}
+
+TEST_P(PassiveSuggestionTest, ClickCommitsTheSecondVisibleSuggestion) {
+  Type({Shown(), "ありがとう", "朝"});
+  const auto& list = command_.output().candidate_window();
+  ASSERT_EQ(list.candidate_size(), 2);
+  EXPECT_EQ(list.candidate(0).value(), "ありがとう");
+  EXPECT_EQ(list.candidate(0).annotation().shortcut(), "tab");
+  EXPECT_EQ(list.candidate(1).value(), "朝");
+  ExpectCommit("朝", /*direct=*/true, /*suggested=*/true);
+  ASSERT_NO_FATAL_FAILURE(PrepareClick(1));
+  ASSERT_TRUE(session_->SendCommand(&command_));
+  EXPECT_RESULT("朝", command_);
+}
+
+TEST_P(PassiveSuggestionTest,
+       ClickAfterTabOnlySelectsAndEscapeRestoresReading) {
+  Type({Shown(), "ありがとう", "朝"});
+  ASSERT_NO_FATAL_FAILURE(SelectWithTab(0, "ありがとう"));
+  ASSERT_NO_FATAL_FAILURE(PrepareClick(1));
+  ASSERT_TRUE(session_->SendCommand(&command_));
+  EXPECT_FALSE(command_.output().has_result());
+  EXPECT_EQ(GetComposition(command_), "朝");
+  EXPECT_CALL(*converter_, StartPrediction(_, _)).WillRepeatedly(Return(false));
+  ASSERT_TRUE(
+      SendSpecialKey(commands::KeyEvent::ESCAPE, session_.get(), &command_));
+  EXPECT_FALSE(command_.output().has_result());
+  EXPECT_EQ(GetComposition(command_), "あ");
+}
+
+TEST_P(PassiveSuggestionTest, DirectCommitUsesFirstVisibleText) {
+  Type({Shown(), "ありがとう", "朝"});
+  ExpectCommit("ありがとう", /*direct=*/true, /*suggested=*/true);
+  command_.Clear();
+  ASSERT_TRUE(session_->CommitFirstSuggestion(&command_));
+  EXPECT_RESULT("ありがとう", command_);
+}
+
+TEST_P(PassiveSuggestionTest,
+       OnlyEchoRequiresExplicitSelectionBeforeExpansion) {
+  Type({Shown()});
+  EXPECT_EQ(command_.output().candidate_window().candidate_size(), 0);
+  command_.Clear();
+  session_->CommitFirstSuggestion(&command_);
+  EXPECT_FALSE(command_.output().has_result());
+  EXPECT_EQ(session_->context().composer().GetQueryForConversion(), "あ");
+  ASSERT_NO_FATAL_FAILURE(SelectWithTab(0, Shown()));
+  const auto expanded = Suggestions({"朝", Shown()});
+  EXPECT_CALL(*converter_, StartPredictionWithPreviousSuggestion(_, _, _))
+      .WillOnce(DoAll(SetArgPointee<2>(expanded), Return(true)));
+  ASSERT_NO_FATAL_FAILURE(SelectWithTab(1, "朝"));
+  ExpectCommit("朝", /*direct=*/false, /*suggested=*/false);
+  ASSERT_TRUE(SendKey("Enter", session_.get(), &command_));
+  EXPECT_RESULT("朝", command_);
+}
+
+TEST_P(PassiveSuggestionTest, OnlyEchoStopsDirectCommitBeforeIMEOff) {
+  BindDirectCommitThenIMEOff();
+  Type({Shown()});
+  ASSERT_EQ(command_.output().candidate_window().candidate_size(), 0);
+  ExpectSequenceStopped();
+}
+
+TEST_P(PassiveSuggestionTest, RetiredListStopsDirectCommitBeforeIMEOff) {
+  BindDirectCommitThenIMEOff();
+  Type({"朝", "明日"});
+  ASSERT_EQ(command_.output().candidate_window().candidate_size(), 2);
+  auto config = session_->context().GetConfig();
+  config.set_suggestions_size(1);
+  session_->SetConfig(config);
+  ExpectSequenceStopped();
+}
+
+TEST_P(PassiveSuggestionTest,
+       HistoryDeletionRejectsOmittedIdBeforeAndAfterTab) {
+  // ID-only requests must not bypass the filter. The omitted row still
+  // exists in the source segment between the two visible suggestions.
+  Type({"ありがとう", Shown(), "朝"});
+  auto remove = [&](int id) {
+    SetSendCommandCommand(
+        commands::SessionCommand::DELETE_CANDIDATE_FROM_HISTORY, &command_);
+    command_.mutable_input()->mutable_command()->set_id(id);
+    session_->SendCommand(&command_);
+    EXPECT_FALSE(command_.output().has_result());
+  };
+  EXPECT_CALL(*converter_, DeleteCandidateFromHistory(_, _, _)).Times(0);
+  for (bool selected : {false, true}) {
+    SCOPED_TRACE(selected);
+    if (selected) {
+      ASSERT_NO_FATAL_FAILURE(SelectWithTab(0, "ありがとう"));
+    }
+    const auto& list = command_.output().candidate_window();
+    ASSERT_EQ(list.candidate_size(), 2);
+    ASSERT_EQ(list.candidate(1).value(), "朝");
+    const int visible = list.candidate(1).id();
+    ASSERT_NE(visible, 1);
+    remove(1);
+    EXPECT_EQ(GetComposition(command_), selected ? "ありがとう" : Shown());
+    // Decline the first permitted deletion in the backend so Tab can
+    // promote the same list. Let the second permitted deletion succeed.
+    EXPECT_CALL(*converter_, DeleteCandidateFromHistory(_, 0, visible))
+        .WillOnce(Return(selected));
+    if (selected) {
+      EXPECT_CALL(*converter_, StartPrediction(_, _))
+          .WillRepeatedly(Return(false));
+    }
+    remove(visible);
+  }
+}
+
+TEST_P(PassiveSuggestionTest, OnlyEchoKeepsItsOriginWhenChosenWithTab) {
+  Type({Shown()});
+  ASSERT_EQ(command_.output().candidate_window().candidate_size(), 0);
+  ASSERT_NO_FATAL_FAILURE(SelectWithTab(0, Shown()));
+  ExpectCommit(Shown(), /*direct=*/false, /*suggested=*/true);
+  ASSERT_TRUE(SendKey("Enter", session_.get(), &command_));
+  EXPECT_EQ(command_.output().result().value(), Shown());
+}
+
+TEST_P(PassiveSuggestionTest, PasswordTabCannotPromoteTheRetainedEcho) {
+  Type({Shown()});
+  ASSERT_EQ(command_.output().candidate_window().candidate_size(), 0);
+  ASSERT_TRUE(SetSendKeyCommand("Tab", &command_));
+  command_.mutable_input()->mutable_context()->set_input_field_type(
+      commands::Context::PASSWORD);
+  ASSERT_TRUE(session_->SendKey(&command_));
+  EXPECT_TRUE(command_.output().private_input());
+  EXPECT_FALSE(command_.output().has_result());
+  EXPECT_FALSE(command_.output().has_candidate_window());
+  EXPECT_EQ(GetComposition(command_), Shown());
+  EXPECT_EQ(session_->context().composer().GetQueryForConversion(), "あ");
+}
+
+TEST_P(PassiveSuggestionTest, ExpansionFailureKeepsTheLastVisibleChoice) {
+  Type({Shown(), "ありがとう", "朝"});
+  ASSERT_NO_FATAL_FAILURE(SelectWithTab(0, "ありがとう"));
+  ASSERT_NO_FATAL_FAILURE(SelectWithTab(1, "朝"));
+  EXPECT_CALL(*converter_, StartPredictionWithPreviousSuggestion(_, _, _))
+      .WillOnce(Return(false));
+  ASSERT_NO_FATAL_FAILURE(SelectWithTab(1, "朝"));
+  ExpectCommit("朝", /*direct=*/false, /*suggested=*/true);
+  ASSERT_TRUE(SendKey("Enter", session_.get(), &command_));
+  EXPECT_RESULT("朝", command_);
+}
+
+TEST_P(PassiveSuggestionTest, ReintroducedEchoIsAnExplicitPrediction) {
+  Type({Shown(), "朝"});
+  ASSERT_NO_FATAL_FAILURE(SelectWithTab(0, "朝"));
+  const auto expanded = Suggestions({Shown(), "朝"});
+  EXPECT_CALL(*converter_, StartPredictionWithPreviousSuggestion(_, _, _))
+      .WillOnce(DoAll(SetArgPointee<2>(expanded), Return(true)));
+  ASSERT_NO_FATAL_FAILURE(SelectWithTab(1, Shown()));
+  ExpectCommit(Shown(), /*direct=*/false, /*suggested=*/false);
+  ASSERT_TRUE(SendKey("Enter", session_.get(), &command_));
+  EXPECT_EQ(command_.output().result().value(), Shown());
+}
+
+TEST_P(PassiveSuggestionTest, SuccessfulExpansionWithOnlyDuplicatesWraps) {
+  Type({"ありがとう", "朝"});
+  ASSERT_NO_FATAL_FAILURE(SelectWithTab(0, "ありがとう"));
+  ASSERT_NO_FATAL_FAILURE(SelectWithTab(1, "朝"));
+  const auto expanded = Suggestions({"朝", "ありがとう"});
+  EXPECT_CALL(*converter_, StartPredictionWithPreviousSuggestion(_, _, _))
+      .WillOnce(DoAll(SetArgPointee<2>(expanded), Return(true)));
+  ASSERT_NO_FATAL_FAILURE(SelectWithTab(0, "ありがとう"));
+  EXPECT_EQ(command_.output().candidate_window().candidate_size(), 2);
+}
+
+TEST_P(PassiveSuggestionTest, LowerLimitKeepsManualNavigation) {
+  Type({"ありがとう", "朝", "明日"});
+  ASSERT_NO_FATAL_FAILURE(SelectWithTab(0, "ありがとう"));
+  ASSERT_NO_FATAL_FAILURE(SelectWithTab(1, "朝"));
+  auto config = session_->context().GetConfig();
+  config.set_suggestions_size(1);
+  session_->SetConfig(config);
+  ASSERT_NO_FATAL_FAILURE(SelectWithTab(2, "明日"));
+  ExpectCommit("明日", /*direct=*/false, /*suggested=*/true);
+  ASSERT_TRUE(SendKey("Enter", session_.get(), &command_));
+  EXPECT_RESULT("明日", command_);
+}
+
+TEST_P(PassiveSuggestionTest, LowerLimitInvalidatesTheOldPassiveClick) {
+  Type({"ありがとう", "朝", "明日"});
+  const auto& list = command_.output().candidate_window();
+  ASSERT_EQ(list.candidate_size(), 3);
+  ASSERT_NO_FATAL_FAILURE(PrepareClick(1));
+  auto config = session_->context().GetConfig();
+  config.set_suggestions_size(1);
+  session_->SetConfig(config);
+  session_->SendCommand(&command_);
+  EXPECT_FALSE(command_.output().has_result());
+  EXPECT_EQ(GetComposition(command_), Shown());
+  EXPECT_EQ(session_->context().composer().GetQueryForConversion(), "あ");
+}
+
+TEST_P(PassiveSuggestionTest, OldClickCannotCommitAfterProtectionStarts) {
+  Type({Shown(), "ありがとう", "朝"});
+  const auto& list = command_.output().candidate_window();
+  ASSERT_EQ(list.candidate_size(), 2);
+  ASSERT_NO_FATAL_FAILURE(PrepareClick(1));
+  command_.mutable_input()->mutable_context()->set_input_field_type(
+      commands::Context::PASSWORD);
+  session_->SendCommand(&command_);
+  EXPECT_TRUE(command_.output().private_input());
+  EXPECT_FALSE(command_.output().has_result());
+  EXPECT_EQ(GetComposition(command_), Shown());
+  EXPECT_EQ(session_->context().composer().GetQueryForConversion(), "あ");
+}
+
+#endif  // __APPLE__
 
 TEST_F(SessionTest, TabCommitsOnlyTheDisplayedSuggestionPrefix) {
   for (bool live : {false, true}) {
@@ -11568,8 +11936,9 @@ TEST_F(SessionTest, TypingCorrectionDoesNotDependOnSuggestions) {
 }
 
 // While typing with live conversion, a guessed correction is offered as the
-// second suggestion. Picking it there counts like picking it after Space.
-TEST_F(SessionTest, GuessedTypingCorrectionIsOfferedAsSecondSuggestion) {
+// first visible suggestion when the matching live text is omitted. Picking it
+// there counts like picking it after Space.
+TEST_F(SessionTest, GuessedTypingCorrectionFollowsTheLiveResult) {
   auto engine = EngineFactory::Create().value();
   ASSERT_TRUE(engine->ClearUserHistory());
   ASSERT_TRUE(engine->ClearUserPrediction());
@@ -11591,7 +11960,7 @@ TEST_F(SessionTest, GuessedTypingCorrectionIsOfferedAsSecondSuggestion) {
     const auto& window = command.output().candidate_window();
     for (int i = 0; i < window.candidate_size(); ++i) {
       if (window.candidate(i).value() != "ください") continue;
-      EXPECT_EQ(i, 1);
+      EXPECT_EQ(i, port::IsMacos() ? 0 : 1);
       EXPECT_EQ(window.candidate(i).annotation().description(),
                 "<打ち間違え: ください>");
       return window.candidate(i).id();
@@ -11636,12 +12005,11 @@ TEST_F(SessionTest, DeletingSuggestedCorrectionHidesOnlyTheCorrection) {
     InitSessionToPrecomposition(&session);
     InsertCharacterChars("kudasia", &session, &command);
     const auto& window = command.output().candidate_window();
-    ASSERT_GT(window.candidate_size(), 1);
-    ASSERT_EQ(window.candidate(1).value(), "ください");
-    // Tab goes into the predictions (↓ opens the conversion candidates while
-    // typing with live conversion); ↓ moves to ください there.
+    const int correction = port::IsMacos() ? 0 : 1;
+    ASSERT_GT(window.candidate_size(), correction);
+    ASSERT_EQ(window.candidate(correction).value(), "ください");
     ASSERT_TRUE(SendKey("Tab", &session, &command));
-    for (int i = 0; i < 10 && GetComposition(command) != "ください"; ++i) {
+    if (correction != 0) {
       ASSERT_TRUE(SendKey("Down", &session, &command));
     }
     ASSERT_EQ(GetComposition(command), "ください");
@@ -15285,7 +15653,8 @@ TEST_F(SessionTest, ImeOnFromShiftAsciiInvalidatesOldSuggestions) {
       .WillRepeatedly(Invoke([](const ConversionRequest& request,
                                 Segments* output) {
         output->InitForConvert(request.key());
-        AddCandidate(request.key(), request.composer().GetRawString(),
+        AddCandidate(request.key(),
+                     absl::StrCat(request.composer().GetRawString(), " tools"),
                      output->mutable_conversion_segment(0));
         return true;
       }));
@@ -15328,7 +15697,8 @@ TEST_F(SessionTest, SwitchToHiraganaCommandClearsAsciiSuggestion) {
       .WillRepeatedly(Invoke([](const ConversionRequest& request,
                                 Segments* output) {
         output->InitForConvert(request.key());
-        AddCandidate(request.key(), request.composer().GetRawString(),
+        AddCandidate(request.key(),
+                     absl::StrCat(request.composer().GetRawString(), " tools"),
                      output->mutable_conversion_segment(0));
         return true;
       }));
@@ -17697,7 +18067,11 @@ TEST_F(SessionTest, FocusedSuggestionExpansionSurvivesReplacementEdgeCases) {
     ASSERT_TRUE(SendKey("Down", &session, &command));
     EXPECT_TRUE(command.output().consumed());
     EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
-    EXPECT_PREEDIT(scenario == 1 ? "阿" : "亜", command);
+    // Duplicate-only expansion wraps. Failure leaves the last choice intact.
+    const int focus = scenario == 0 ? 0 : (scenario == 1 ? 3 : 2);
+    EXPECT_EQ(command.output().candidate_window().focused_index(), focus);
+    EXPECT_PREEDIT(scenario == 0 ? "亜" : (scenario == 1 ? "阿" : "朝"),
+                   command);
     ASSERT_TRUE(command.output().has_candidate_window());
     EXPECT_EQ(command.output().candidate_window().candidate_size(),
               scenario == 1 ? 4 : 3);
@@ -17721,7 +18095,8 @@ TEST_F(SessionTest, FocusedSuggestionExpansionSurvivesReplacementEdgeCases) {
       command.Clear();
       SetSendCommandCommand(commands::SessionCommand::SUBMIT_CANDIDATE,
                             &command);
-      command.mutable_input()->mutable_command()->set_id(0);
+      command.mutable_input()->mutable_command()->set_id(
+          scenario == 0 ? 0 : last_id);
       ASSERT_TRUE(session.SendCommand(&command));
       EXPECT_TRUE(saw_learning);
     }
@@ -20082,7 +20457,18 @@ TEST_F(SessionTest, ModeChangeOfConvertAtPunctuations) {
 }
 
 TEST_F(SessionTest, SuppressSuggestion) {
-  Session session(*mock_data_engine_);
+  // Always offer a distinct completion: an echo alone has no visible row.
+  MockEngine engine;
+  auto converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  EXPECT_CALL(*converter, StartPrediction(_, _))
+      .WillRepeatedly(
+          Invoke([](const ConversionRequest& request, Segments* output) {
+            output->InitForConvert(request.key());
+            AddCandidate(request.key(), absl::StrCat(request.key(), "です"),
+                         output->mutable_conversion_segment(0));
+            return true;
+          }));
   InitSessionToPrecomposition(&session);
 
   commands::Command command;
@@ -24111,6 +24497,47 @@ TEST_F(SessionTest, SpaceContextReviewUsesOnlyUnclaimedRerankTime) {
   }
 }
 
+TEST_F(SessionTest, LiveCorrectionUsesOnlyFieldAndReadingMinimum) {
+  MockEngine engine;
+  const auto converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SessionTestPeer peer(session);
+  InitSessionToPrecomposition(&session);
+  auto config = session.context().GetConfig();
+  config.set_use_live_conversion(true);
+  config.set_use_zenz_live_correction(true);
+  config.set_live_conversion_min_key_length(3);
+  config.set_zenz_live_correction_min_key_length(5);
+  config.set_zenz_live_correction_profile("医療・看護");
+  config.set_zenz_live_correction_topic("旧題材");
+  config.set_zenz_live_correction_style("旧文体");
+  config.set_zenz_live_correction_settings("旧設定");
+  session.SetConfig(config);
+  commands::Command command;
+  SetLongLiveConversion(&peer, 1);
+  peer.live_conversion_key_() = "あいうえ";
+  peer.live_conversion_value_() = "あいうえ";
+  auto* shown = peer.live_conversion_preedit_output_().mutable_segment(0);
+  shown->set_key(peer.live_conversion_key_());
+  shown->set_value(peer.live_conversion_value_());
+  shown->set_value_length(4);
+  EXPECT_FALSE(peer.MaybeScheduleZenzLiveCorrection(&command));
+  SetLongLiveConversion(&peer, 1);
+  ASSERT_TRUE(peer.MaybeScheduleZenzLiveCorrection(&command));
+  const std::string prompt = peer.zenz_check().prompt;
+  EXPECT_THAT(prompt, ::testing::HasSubstr("医療・看護"));
+  EXPECT_THAT(prompt, ::testing::Not(::testing::HasSubstr("旧")));
+  config.clear_zenz_live_correction_topic();
+  config.clear_zenz_live_correction_style();
+  config.clear_zenz_live_correction_settings();
+  session.SetConfig(config);
+  ASSERT_TRUE(peer.zenz_checking());
+  EXPECT_EQ(peer.zenz_check().prompt, prompt);
+  config.set_zenz_live_correction_min_key_length(6);
+  session.SetConfig(config);
+  EXPECT_FALSE(peer.zenz_checking());
+}
+
 TEST_F(SessionTest, LongContextReviewSettingsKeepSpaceButForgetPrompt) {
   MockEngine engine;
   auto converter = CreateEngineConverterMock(&engine);
@@ -24121,6 +24548,9 @@ TEST_F(SessionTest, LongContextReviewSettingsKeepSpaceButForgetPrompt) {
   config.set_use_live_conversion(false);
   config.set_use_zenz_live_correction(true);
   config.set_zenz_live_correction_profile("日記");
+  config.set_zenz_live_correction_topic("旧題材");
+  config.set_zenz_live_correction_style("旧文体");
+  config.set_zenz_live_correction_settings("旧設定");
   session.SetConfig(config);
   commands::Command command;
   Segments source;
@@ -24145,6 +24575,14 @@ TEST_F(SessionTest, LongContextReviewSettingsKeepSpaceButForgetPrompt) {
   ASSERT_THAT(peer.zenz_check().prompt, ::testing::HasSubstr("日記"));
   ASSERT_TRUE(command.output().has_callback());
   const auto callback = command.output().callback().session_command();
+  const std::string prompt = peer.zenz_check().prompt;
+  EXPECT_THAT(prompt, ::testing::Not(::testing::HasSubstr("旧")));
+  config.clear_zenz_live_correction_topic();
+  config.clear_zenz_live_correction_style();
+  config.clear_zenz_live_correction_settings();
+  session.SetConfig(config);
+  ASSERT_TRUE(peer.zenz_checking());
+  EXPECT_EQ(peer.zenz_check().prompt, prompt);
   config.set_zenz_live_correction_profile("報告書");
   session.SetConfig(config);
   ASSERT_TRUE(peer.zenz_checking());

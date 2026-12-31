@@ -1639,13 +1639,10 @@ void ApplyConfig(NSDictionary *c) {
     if (k == "suggest") {
       g_config.set_use_history_suggest(on);
       g_config.set_use_dictionary_suggest(on);
-      g_config.set_use_realtime_conversion(on);
     } else if (k == "history_suggest") {
       g_config.set_use_history_suggest(on);
     } else if (k == "dictionary_suggest") {
       g_config.set_use_dictionary_suggest(on);
-    } else if (k == "realtime_conversion") {
-      g_config.set_use_realtime_conversion(on);
     } else if (k == "zenz") {
       g_config.set_use_zenz_live_correction(on);
     } else if (k == "rinna") {
@@ -2297,7 +2294,6 @@ int RunScenario(NSDictionary *scenario, const fs::path &dir) {
     g_config.set_show_reading_only_panel(defaults.show_reading_only_panel());
     g_config.set_use_history_suggest(defaults.use_history_suggest());
     g_config.set_use_dictionary_suggest(defaults.use_dictionary_suggest());
-    g_config.set_use_realtime_conversion(defaults.use_realtime_conversion());
   } else {
     g_config.set_show_reading_only_panel(true);
     g_config.set_use_history_suggest(true);

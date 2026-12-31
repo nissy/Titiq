@@ -566,6 +566,13 @@ class EngineConverterInterface {
   // Operation for the candidate list.
   // Retire prediction rows without changing the edit or a conversion list.
   virtual void InvalidatePredictions() {}
+  // Project passive rows onto the final preedit. A list consisting only
+  // of echoes remains available to explicit prediction, never direct commit.
+  virtual bool ProjectSuggestions(const commands::Preedit&, bool) {
+    return false;
+  }
+  virtual bool IsOmittedSuggestion(int) const { return false; }
+  virtual bool OnlyRepeatedPreedit() const { return false; }
   virtual bool HasRetiredPrediction() const { return false; }
   virtual void SetCandidateListVisible(bool visible) = 0;
   // Whether the candidate list is open.  Lightweight implementations never

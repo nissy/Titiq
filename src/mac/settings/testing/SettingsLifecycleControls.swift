@@ -112,6 +112,21 @@ extension SettingsLifecycleTest {
         return try XCTUnwrap(delegate.window)
     }
 
+    func checked(_ label: String, in window: NSWindow) throws -> Bool {
+        let control = try XCTUnwrap(element(label, in: window) as? NSObject)
+        let value = control.perform(NSSelectorFromString("accessibilityValue"))?.takeUnretainedValue()
+        return try XCTUnwrap(value as? NSNumber).boolValue
+    }
+
+    func checkWarning(_ sheet: NSWindow, contains fragments: [String]) throws {
+        func labels(_ view: NSView) -> [String] {
+            if let field = view as? NSTextField { return [field.stringValue] }
+            return view.subviews.flatMap(labels)
+        }
+        let message = labels(try XCTUnwrap(sheet.contentView)).joined(separator: "\n")
+        for fragment in fragments { XCTAssertTrue(message.contains(fragment), "\(fragment): \(message)") }
+    }
+
     func cancelWithKeys(_ label: String, in window: NSWindow) throws {
         for (characters, code) in [("\r", UInt16(36)), ("\u{1b}", UInt16(53))] {
             try press(label, in: window)

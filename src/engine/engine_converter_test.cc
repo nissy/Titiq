@@ -3333,6 +3333,30 @@ TEST_F(EngineConverterTest, PredictIsNotCalledInPredictionState) {
 }
 
 // #521: the rewriters can add a candidate before the suggestions shown.
+TEST_F(EngineConverterTest, PendingSuffixCannotPromoteEarlierOmissions) {
+  auto backend = std::make_shared<MockConverter>();
+  EngineConverter converter(backend, request_, config_);
+  composer_->InsertCharacterPreedit("あ");
+  Segments rows;
+  auto* segment = rows.add_segment();
+  segment->set_key("あ");
+  for (auto value : {"あ", "あｓ"}) {
+    auto* row = segment->add_candidate();
+    row->key = row->content_key = "あ";
+    row->value = row->content_value = value;
+  }
+  EXPECT_CALL(*backend, StartPrediction(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(rows), Return(true)));
+  ASSERT_TRUE(converter.Suggest(*composer_, Context::default_instance()));
+  commands::Preedit text;
+  text.add_segment()->set_value("あ");
+  ASSERT_TRUE(converter.ProjectSuggestions(text, false));
+  text.add_segment()->set_value("ｓ");
+  ASSERT_TRUE(converter.ProjectSuggestions(text, true));
+  EXPECT_FALSE(converter.OnlyRepeatedPreedit());
+  EXPECT_FALSE(converter.IsActive());
+}
+
 TEST_F(EngineConverterTest, PredictKeepsTheSuggestionsShownFirst) {
   const auto make_segments = [](const std::vector<std::string>& values) {
     Segments segments;

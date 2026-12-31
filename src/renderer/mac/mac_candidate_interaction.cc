@@ -29,7 +29,6 @@
 #include "renderer/mac/mac_candidate_interaction.h"
 
 #include <optional>
-#include <string>
 #include <utility>
 
 #include "protocol/candidate_window.pb.h"
@@ -43,20 +42,6 @@ bool IsPassiveSuggestionCandidateWindow(
          candidate_window.category() == commands::SUGGESTION &&
          candidate_window.candidate_size() > 0 &&
          !candidate_window.has_focused_index();
-}
-
-bool IsPassiveSuggestionEchoingComposition(const commands::Output& output) {
-  if (!output.has_candidate_window() || !output.has_preedit()) return false;
-  const commands::CandidateWindow& window = output.candidate_window();
-  if (!IsPassiveSuggestionCandidateWindow(window) ||
-      window.candidate_size() != 1 || window.size() > 1) {
-    return false;
-  }
-  std::string composition;
-  for (const auto& segment : output.preedit().segment()) {
-    composition.append(segment.value());
-  }
-  return !composition.empty() && window.candidate(0).value() == composition;
 }
 
 bool ShowsPanelWhileTyping(bool live, bool reading_alone, bool has_suggestions,

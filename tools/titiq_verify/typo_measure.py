@@ -47,7 +47,7 @@ CORPORA = {
 CONFIG = [
     ('use_live_conversion', 'true'), ('use_zenz_live_correction', 'false'),
     ('use_history_suggest', 'true'), ('use_dictionary_suggest', 'true'),
-    ('use_realtime_conversion', 'true'), ('learn_typing_corrections', 'true'),
+    ('learn_typing_corrections', 'true'),
 ]
 
 ROWS = {

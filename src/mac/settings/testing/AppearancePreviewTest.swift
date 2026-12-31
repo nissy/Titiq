@@ -137,34 +137,32 @@ final class AppearancePreviewTest: XCTestCase {
 
     /// A setting of the typing panel and what it shows while typing.
     private struct Row {
-        let live, alone, history, results, correction, panel, list: Bool
+        let live, alone, history, dictionary, correction, panel, list: Bool
     }
 
-    // results: the conversion result among the suggestions (the
-    // dictionary suggestions with the results included).
+    // The dictionary contributes the conversion of the whole example.
     private static let typingTable = [
-        Row(live: false, alone: false, history: false, results: false, correction: false, panel: false, list: false),
-        Row(live: false, alone: true, history: false, results: false, correction: false, panel: false, list: false),
-        Row(live: false, alone: true, history: false, results: false, correction: true, panel: false, list: false),
-        Row(live: false, alone: false, history: true, results: false, correction: false, panel: true, list: true),
-        Row(live: false, alone: false, history: false, results: true, correction: false, panel: true, list: true),
-        Row(live: true, alone: true, history: false, results: false, correction: false, panel: true, list: false),
-        Row(live: true, alone: false, history: false, results: false, correction: false, panel: false, list: false),
-        Row(live: true, alone: false, history: false, results: true, correction: false, panel: false, list: false),
-        Row(live: true, alone: false, history: true, results: false, correction: false, panel: true, list: true),
-        Row(live: true, alone: false, history: false, results: false, correction: true, panel: true, list: false),
-        Row(live: true, alone: false, history: true, results: true, correction: false, panel: true, list: true)
+        Row(live: false, alone: false, history: false, dictionary: false, correction: false, panel: false, list: false),
+        Row(live: false, alone: true, history: false, dictionary: false, correction: false, panel: false, list: false),
+        Row(live: false, alone: true, history: false, dictionary: false, correction: true, panel: false, list: false),
+        Row(live: false, alone: false, history: true, dictionary: false, correction: false, panel: true, list: true),
+        Row(live: false, alone: false, history: false, dictionary: true, correction: false, panel: true, list: true),
+        Row(live: true, alone: true, history: false, dictionary: false, correction: false, panel: true, list: false),
+        Row(live: true, alone: false, history: false, dictionary: false, correction: false, panel: false, list: false),
+        Row(live: true, alone: false, history: false, dictionary: true, correction: false, panel: false, list: false),
+        Row(live: true, alone: false, history: true, dictionary: false, correction: false, panel: true, list: true),
+        Row(live: true, alone: false, history: false, dictionary: false, correction: true, panel: true, list: false),
+        Row(live: true, alone: false, history: true, dictionary: true, correction: false, panel: true, list: true)
     ]
 
     /// While typing, the example shows what the IME shows with these settings
     /// (CandidateController, ShowsPanelWhileTyping): the panel opens with the
     /// reading alone only with live conversion and when set so; otherwise
-    /// only a list of suggestions or the correction line opens it, and a list
-    /// that only repeats the text is not shown. Choosing always shows it.
+    /// only new suggestions or the correction line open it. Choosing always shows it.
     private func checkTypingPanel() throws {
         let keys = ["use_live_conversion", "show_reading_only_panel", "use_history_suggest",
                     "use_dictionary_suggest", "use_realtime_conversion", "use_spelling_correction",
-                    "suggestions_size"]
+                    "suggestions_size", "presentation_mode"]
         let saved = keys.map { store.values[$0] }
         defer { zip(keys, saved).forEach { store.set($0, $1 as Any) } }
         checkTypingTable()
@@ -184,8 +182,7 @@ final class AppearancePreviewTest: XCTestCase {
             store.set("use_live_conversion", row.live)
             store.set("show_reading_only_panel", row.alone)
             store.set("use_history_suggest", row.history)
-            store.set("use_dictionary_suggest", row.results)
-            store.set("use_realtime_conversion", row.results)
+            store.set("use_dictionary_suggest", row.dictionary)
             store.set("use_spelling_correction", row.correction)
             let shown = typing()
             XCTAssertEqual(shown.panel, row.panel, "panel: \(row)")
@@ -211,20 +208,25 @@ final class AppearancePreviewTest: XCTestCase {
     }
 
     private func checkTypingSuggestions() {
-        // The dictionary suggestions alone have no word for the whole phrase,
-        // and the results alone are not offered.
+        // The stored flag no longer controls the presence of the conversion.
         store.set("use_live_conversion", false)
         store.set("use_history_suggest", false)
-        for (dictionary, results) in [(true, false), (false, true)] {
-            store.set("use_dictionary_suggest", dictionary)
-            store.set("use_realtime_conversion", results)
-            XCTAssertFalse(typing().panel, "dictionary \(dictionary), results \(results)")
+        store.set("use_spelling_correction", false)
+        for previous in [false, true] {
+            store.set("use_realtime_conversion", previous)
+            XCTAssertNil(PanelPreview(store: store).values["use_realtime_conversion"])
+            for dictionary in [false, true] {
+                store.set("use_dictionary_suggest", dictionary)
+                XCTAssertEqual(typing().list, dictionary)
+            }
         }
+        store.set("presentation_mode", true)
+        XCTAssertFalse(typing().panel)
+        store.set("presentation_mode", false)
 
         // No more suggestions than the count set: the history comes first.
         store.set("use_history_suggest", true)
         store.set("use_dictionary_suggest", true)
-        store.set("use_realtime_conversion", true)
         func height(_ count: Int) -> CGFloat {
             store.set("suggestions_size", count)
             update()
@@ -232,6 +234,14 @@ final class AppearancePreviewTest: XCTestCase {
         }
         XCTAssertLessThan(height(1), height(2))
         XCTAssertEqual(height(2), height(9))
+
+        // With live conversion the second row repeats the preedit. The
+        // first remains visible, with a single row even at the largest limit.
+        store.set("use_live_conversion", true)
+        XCTAssertTrue(typing().list)
+        XCTAssertEqual(height(1), height(9))
+        store.set("use_history_suggest", false)
+        XCTAssertFalse(typing().list)
     }
 
     private func checkTypingNothing() throws {

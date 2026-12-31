@@ -32,6 +32,11 @@ extension SettingsView {
                 Button("編集…") { editor = .keys }.accessibilityLabel("キー設定を編集")
             }
             Divider()
+            VStack(alignment: .leading, spacing: 4) {
+                ChoiceRow("候補を選ぶキー", ["なし", "1〜9", "ASDFGHJKL"], store.integer("selection_shortcut"))
+                Note("候補の右に表示されたキーで選べます。")
+                Divider()
+            }
             SettingRow("ローマ字テーブル") {
                 Picker("ローマ字テーブル", selection: Binding(get: { romanSelection(store) }, set: { id in
                     if id == "custom" { applyRomanPreset(id, store); return }
@@ -63,14 +68,6 @@ extension SettingsView {
             CharacterFormTable(store: store)
         }
         Card("入力の補助") {
-            rows.toggle("句読点変換を有効にする", "use_auto_conversion")
-            rows.marks("auto_conversion_key", labels: ["。", "、", "？", "！"])
-                .disabled(!store.bool("use_auto_conversion"))
-            rows.toggle("句読点・記号の単打確定を有効にする", "use_direct_commit")
-            rows.marks("direct_commit_key", labels: ["。", "、", "？", "！", "（", "）", "「", "」", "・"])
-                .disabled(!store.bool("use_direct_commit"))
-            Note("句読点変換は、ライブ変換や単打確定と同時には使えません。オンにすると、その 2 つはオフになります。")
-            Divider()
             rows.toggle("自動英数変換を有効にする", "auto_switch_composition_mode")
         }
         startup

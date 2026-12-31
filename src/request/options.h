@@ -107,6 +107,10 @@ struct ConversionOptions {
   // Only an explicit prediction operation may bypass the display setting.
   bool explicit_prediction = false;
 
+  // Titiq desktop predictions include conversions independently of the
+  // automatic dictionary display preference. Other callers keep their policy.
+  bool include_conversion_results = false;
+
   // The candidate was explicitly accepted from the full desktop suggestion
   // list. Only the legacy user-segment-history rewriter may use a separately
   // verified learning view. No other Finish hooks or result paths change.

@@ -63,6 +63,7 @@
 #include "absl/time/time.h"
 #include "base/clock.h"
 #include "base/conversion_revision.h"
+#include "base/port.h"
 #include "base/strings/japanese.h"
 #include "base/strings/unicode.h"
 #include "base/util.h"
@@ -1799,6 +1800,7 @@ void Session::FinishInput(commands::Command* command, InputHandling handling) {
     context_->mutable_client_context()->set_is_private_input(true);
   }
   StyleRetryOutput(command->mutable_output());
+  ProjectPassiveSuggestions(command->mutable_output());
   MarkPredictionKey(command->mutable_output());
   if (command->input().has_key() &&
       context_->state() == ImeContext::COMPOSITION)
@@ -3712,12 +3714,6 @@ void Session::SetConfig(std::shared_ptr<const config::Config> config) {
            GetZenzLiveCorrectionLeftContextLength(*config) ||
        old.zenz_live_correction_profile() !=
            config->zenz_live_correction_profile() ||
-       old.zenz_live_correction_topic() !=
-           config->zenz_live_correction_topic() ||
-       old.zenz_live_correction_style() !=
-           config->zenz_live_correction_style() ||
-       old.zenz_live_correction_settings() !=
-           config->zenz_live_correction_settings() ||
        old.zenz_live_correction_pipe_name() !=
            config->zenz_live_correction_pipe_name());
   const bool live_changed = context_->live_conversion() != live;
@@ -3727,9 +3723,19 @@ void Session::SetConfig(std::shared_ptr<const config::Config> config) {
   if (history_changed ||
       old.use_history_suggest() != config->use_history_suggest() ||
       old.presentation_mode() != config->presentation_mode() ||
-      old.use_realtime_conversion() != config->use_realtime_conversion() ||
+      (!port::IsMacos() &&
+       old.use_realtime_conversion() != config->use_realtime_conversion()) ||
       old.use_dictionary_suggest() != config->use_dictionary_suggest()) {
     InvalidatePredictions();
+  } else if (std::clamp<int>(old.suggestions_size(), 1, 9) !=
+             std::clamp<int>(config->suggestions_size(), 1, 9)) {
+    // Invalidate only passive rows. Tab may already have selected a row
+    // from this list; the manual list has no automatic display limit.
+    live_suggestion_ = {};
+    if (context_->converter().CheckState(
+            EngineConverterInterface::SUGGESTION)) {
+      context_->mutable_converter()->InvalidatePredictions();
+    }
   }
   // A permission granted halfway through an edit is for the next edit.
   // Reuse the existing write barrier, including for partial commits.
@@ -4224,6 +4230,11 @@ ImeContext* Session::ResolveCandidateOwner(
                                       EngineConverterInterface::PREDICTION))) {
     return nullptr;
   }
+  // Even ID-only clients must not act on an omitted row.
+  const auto* owner =
+      live_conversion_active_ ? live_suggestion_.context.get() : context_.get();
+  if (owner && owner->converter().IsOmittedSuggestion(action.id()))
+    return nullptr;
   // While typing, the visible suggestions belong to a separate converter.
   // The underlying live conversion can have a different word at the same ID.
   if (live_conversion_active_) {
@@ -4595,6 +4606,11 @@ void Session::OutputEditedReading(commands::Command* command, ReadingEdit edit,
   // the live minimum. Retyping must not resurrect a discarded spelling.
   ClearLiveConversionText();
   if (held_suggestion != nullptr) {
+    if (!held_suggestion->context &&
+        context_->converter().CheckState(
+            EngineConverterInterface::SUGGESTION)) {
+      context_->mutable_converter()->InvalidatePredictions();
+    }
     // Even an empty snapshot means the last list must stay as it was.
     // Output refreshes the reading without requesting a new prediction.
     Output(command);
@@ -5178,10 +5194,9 @@ std::string CheckedPrompt(const config::Config& config,
                           const std::string& left_context) {
   ZenzPromptOptions prompt_options;
   prompt_options.left_context = left_context;
+  // Only the field of interest is editable. Older topic, style and settings
+  // values stay in Config but never affect a check or its invalidation.
   prompt_options.profile = config.zenz_live_correction_profile();
-  prompt_options.topic = config.zenz_live_correction_topic();
-  prompt_options.style = config.zenz_live_correction_style();
-  prompt_options.settings = config.zenz_live_correction_settings();
   return ZenzPromptBuilder().Build(corrected_key, prompt_options);
 }
 }  // namespace
@@ -8901,18 +8916,15 @@ bool Session::CommitFirstSuggestion(commands::Command* command) {
       !(context_->state() == ImeContext::COMPOSITION ||
         context_->state() == ImeContext::PRECOMPOSITION ||
         active_live_suggestion)) {
-    return DoNothing(command);
+    DoNothing(command);
+    return false;
   }
 
   ImeContext* owner =
       active_live_suggestion ? LiveSuggestionForAction() : context_.get();
   if (SubmitSuggestion(command, owner, std::nullopt)) return true;
-  if (!owner ||
-      !owner->converter().CheckState(EngineConverterInterface::SUGGESTION)) {
-    return DoNothing(command);
-  }
-  // Consume the physical binding, but do not tell a command sequence it may
-  // continue after the commit failed. The same visible edit can be retried.
+  // A retired list also has no target. Never advance a compound binding
+  // unless the preceding commit actually succeeded.
   if (active_live_suggestion) {
     OutputShownLiveConversion(command);
   } else {
@@ -9279,6 +9291,8 @@ Session::SuggestionsToHoldForKey(const commands::KeyEvent& key) const {
   }
   const auto& owner =
       live_conversion_active_ ? live_suggestion_.context : context_;
+  if (owner->converter().OnlyRepeatedPreedit())
+    return PassiveSuggestionSnapshot{};
   return PassiveSuggestionSnapshot{window, std::make_unique<ImeContext>(*owner)};
 }
 
@@ -11169,6 +11183,46 @@ bool Session::TabEntersPredictions() const {
       ResolveConversionBinding(tab, tab, /*toggle_hiragana_katakana=*/false);
   return binding.sequence.size() == 1 &&
          binding.first == keymap::ConversionState::PREDICT_AND_CONVERT;
+}
+
+// The text to compare is known only after FillLiveDisplay, pending checks
+// and spelling adjustments. Change the owning list, not just the pixels:
+// Tab, clicks and the direct-commit key must see the same first row.
+void Session::ProjectPassiveSuggestions(commands::Output* output) {
+  if (!port::IsMacos() || !output->has_preedit() ||
+      !IsPassiveLiveSuggestionCandidateWindow(output->candidate_window())) {
+    return;
+  }
+  ImeContext* owner =
+      live_conversion_active_ ? live_suggestion_.context.get() : context_.get();
+  if (!owner ||
+      !owner->converter().CheckState(EngineConverterInterface::SUGGESTION)) {
+    return;
+  }
+  if (owner->mutable_converter()->ProjectSuggestions(
+          output->preedit(),
+          context_->composer().GetPendingRomanInputLength() != 0)) {
+    if (!owner->converter().CheckState(EngineConverterInterface::SUGGESTION)) {
+      if (live_conversion_active_) live_suggestion_ = {};
+      output->clear_candidate_window();
+      output->clear_all_candidate_words();
+      return;
+    }
+    commands::Output projected;
+    owner->converter().FillOutput(owner->composer(), &projected);
+    if (live_conversion_active_) {
+      live_suggestion_.candidate_window = projected.candidate_window();
+    } else {
+      output->mutable_all_candidate_words()->Swap(
+          projected.mutable_all_candidate_words());
+    }
+    output->mutable_candidate_window()->Swap(
+        projected.mutable_candidate_window());
+  }
+  if (owner->converter().OnlyRepeatedPreedit()) {
+    output->clear_candidate_window();
+    output->clear_all_candidate_words();
+  }
 }
 
 void Session::MarkPredictionKey(commands::Output* output) const {

@@ -933,9 +933,9 @@ LiveEditor uses those product defaults. Explicit `config` values take precedence
 
 `config` names:
 
-- `suggest` (history, dictionary and realtime suggestions together)
-- `history_suggest`, `dictionary_suggest`, `realtime_conversion` (give all
-  three to control each kind of suggestion separately)
+- `suggest` (automatic history and dictionary suggestions together)
+- `history_suggest`, `dictionary_suggest` (control the two sources separately.
+  Dictionary suggestions and manual predictions include conversions.)
 - `reading_alone` (LiveEditor only, open the panel for the reading alone)
 - `zenz`
 - `live_conversion`
@@ -1007,7 +1007,8 @@ LiveEditor rejects checks it does not support.
 | `focused_index` | ✓ | ✓ | The focused candidate index, counting from 0. With no focus, Session reports `null` and LiveEditor reports `-1`. |
 | `candidate_at` | ✓ | | The listed page has the given rows at zero-based positions, for example `{"2":"トウキョウ"}`. |
 | `candidates_start` | ✓ | ✓ | The candidate list starts with these rows. In the LiveEditor, the window must also be visible. |
-| `second_candidate` | ✓ | ✓ | The second row of the candidate list is this, where a guessed correction is offered. In the LiveEditor, the window must also be visible. |
+| `candidate_count` | ✓ | | Number of rows on the displayed page, including zero when no candidates are shown. |
+| `second_candidate` | ✓ | ✓ | The second row of the candidate list is this. In the LiveEditor, the window must also be visible. |
 | `mistyped` | | ✓ | The ruby marks exactly these runs as mistyped, and the mark is visible: drawing them unmarked changes the ruby window's pixels. |
 | `correction_window` | | ✓ | The line of the panel that names the correction (in vertical writing, the window below the composition) shows exactly this text (`null`: none). |
 | `list` | | ✓ | `true`: a list (suggestions, or candidates being chosen) is on screen. `false`: none. |

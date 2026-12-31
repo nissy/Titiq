@@ -10,7 +10,7 @@ struct InputRows {
         Toggle(label, isOn: store.toggle(key)).accessibilityIdentifier(key)
     }
     /// One check box for each bit of |key|.
-    func marks(_ key: String, labels: [String]) -> some View {
+    @ViewBuilder func marks(_ key: String, labels: [String]) -> some View {
         HStack {
             ForEach(labels.indices, id: \.self) { index in
                 let bit = 1 << index
@@ -19,6 +19,9 @@ struct InputRows {
                     store.set(key, enabled ? value | bit : value & ~bit)
                 })).accessibilityIdentifier("\(key).\(index)")
             }
+        }
+        if store.number(key) & ((1 << labels.count) - 1) == 0 {
+            Note("対象の文字が選ばれていません。")
         }
     }
     func number(_ label: String, _ key: String, _ range: ClosedRange<Int>,
@@ -106,43 +109,11 @@ struct SettingsNumberRow: View {
     }
 }
 
-private final class ConditionFormatter: Formatter {
-    override func string(for obj: Any?) -> String? { obj as? String }
-
-    override func getObjectValue(_ obj: AutoreleasingUnsafeMutablePointer<AnyObject?>?,
-                                 for string: String,
-                                 errorDescription error: AutoreleasingUnsafeMutablePointer<NSString?>?) -> Bool {
-        obj?.pointee = string as NSString
-        return true
-    }
-
-    override func isPartialStringValid(_ proposed: AutoreleasingUnsafeMutablePointer<NSString>,
-                                       proposedSelectedRange selection: NSRangePointer?,
-                                       originalString original: String, originalSelectedRange replaced: NSRange,
-                                       errorDescription error: AutoreleasingUnsafeMutablePointer<NSString?>?) -> Bool {
-        guard proposed.pointee.length > 128 else { return true }
-        // Limit the insertion, preserving the text to the right of the selection.
-        let suffix = (original as NSString).substring(from: NSMaxRange(replaced))
-        let prefix = conditionPrefix(proposed.pointee as String, limit: 128 - suffix.utf16.count)
-        proposed.pointee = (prefix + suffix) as NSString
-        selection?.pointee = NSRange(location: prefix.utf16.count, length: 0)
-        return false
-    }
-}
-
-struct ConditionField: View {
-    let store: SettingsStore
-    let label: String
-    let key: String
-    var body: some View {
-        InputField(owner: store, label: label, text: store.zenzCondition(key), formatter: ConditionFormatter())
-    }
-}
-
 /// A text field of the settings, in the window or in a sheet with values of its own.
 ///
 /// - Text that can be saved becomes the value as it is typed.
-/// - For text |problem| refuses, the value is the one from before the edit:
+/// - Invalid free text stays in the draft for correction. For an invalid
+///   number, the value is the one from before the edit:
 ///   the "1" on the way from "15" to "" is nobody's choice.
 /// - Text an input method has not committed changes nothing yet.
 /// - The owner knows of text that is not the value. `finishInput` settles it
@@ -155,7 +126,6 @@ struct InputField: NSViewRepresentable {
     /// The value as the field shows it.
     @Binding var text: String
     var isNumber = false
-    var formatter: Formatter?
     /// Why a text cannot be saved.
     var problem: (String) -> String? = { _ in nil }
 
@@ -188,7 +158,7 @@ struct InputField: NSViewRepresentable {
         /// Makes committed |text| the value.
         private func take(_ text: String) {
             refusal = parent.problem(text)
-            let value = refusal == nil ? text : before
+            let value = parent.isNumber && refusal != nil ? before : text
             if !value.utf8.elementsEqual(agreed.utf8) {
                 parent.text = value
                 agreed = parent.text
@@ -281,13 +251,10 @@ struct InputField: NSViewRepresentable {
         field.stringValue = text
         field.placeholderString = label
         field.setAccessibilityLabel(label)
-        if isNumber {
-            field.alignment = .right
-            field.usesSingleLineMode = true
-            field.cell?.wraps = false
-            field.cell?.isScrollable = true
-        }
-        field.formatter = formatter
+        if isNumber { field.alignment = .right }
+        field.usesSingleLineMode = true
+        field.cell?.wraps = false
+        field.cell?.isScrollable = true
         field.delegate = context.coordinator
         field.setContentHuggingPriority(.defaultLow, for: .horizontal)
         return field

@@ -100,6 +100,35 @@ Ctrl+Down in the MS-IME keymap: Return in the default macOS keymap commits
 the whole conversion. Submitting a candidate through the focused segment
 similarly leaves any uncommitted later choices alone.
 
+### Conversion settings on Mac
+
+Punctuation has one action. The two underlying switches and the separate
+sets of marks keep their existing meanings. Changing the action does not
+change either set of marks. Only Apply or OK saves the change.
+
+| Action in Settings | Live conversion afterwards | Punctuation afterwards |
+| --- | --- | --- |
+| Choose conversion | Off | Convert |
+| Choose commit or no action | Unchanged | Commit or no action |
+| Turn live conversion on | On | Convert becomes no action, otherwise unchanged |
+| Turn live conversion off | Off | Unchanged |
+
+The live conversion threshold (1–20) and correction threshold (2–20) are
+independent lengths of the reading. Both default to two. Correction also
+applies to conversion with Space. An optional field of interest supplies
+the existing profile string. A new value may contain at most 64 Unicode
+scalars. Longer stored strings survive unrelated edits. Old topic, style and
+settings strings remain stored but neither enter the prompt nor invalidate a
+pending check. Changing the field or correction threshold still invalidates
+work started with the old settings. See `LiveCorrectionUsesOnlyFieldAndReadingMinimum`
+and `LongContextReviewSettingsKeepSpaceButForgetPrompt`.
+
+Reading-only display, the first conversion list and examples or dictionary
+comments are on 表示と外観. They use Apply and OK. Theme, font and font
+size are still saved immediately. The selection shortcut is on 一般.
+See [the input page tests](../src/mac/settings/testing/InputPageParityTest.swift)
+and [the settings window tests](../src/mac/settings/testing/SettingsLifecycleTest.swift).
+
 ### Candidate keys by state
 
 These are the horizontal macOS and Kotoeri bindings in Titiq. Use the
@@ -118,11 +147,23 @@ While suggestions are shown during typing, the first row has a small `tab`
 key at its right end if the current bindings let Tab enter the predictions.
 After selection, the rows show their number keys, if enabled, in that place.
 Conversion lists, vertical writing and a list outside the panel have no `tab`
-key. The example in the settings always shows it. Tab selects that first row:
+key. The settings preview illustrates the default binding. Tab selects that first row:
 the suggestions shown that are still candidates stay at the front of the
 predictions, in their order
 ([#521](https://github.com/nissy/Titiq/issues/521)). If the suggestions are
 hidden for a new reading, Tab predicts for that reading.
+
+On Mac, dictionary suggestions and manual predictions include conversions
+regardless of the former separate switch. During typing, omit full text
+candidates identical to the marked text, keeping partial and command rows.
+For example, with 食べる in the text and 食べる, 食べるな, タベルナ in
+the results, Tab selects 食べるな and the next Tab selects タベルナ.
+If only the matching text remains, hide the panel but let Tab select that
+text first. Tab alone never commits it. After selection, expanding the list
+can add the same spelling at the end. A failed expansion keeps the selection.
+Changing the automatic limit retires passive rows only.
+See `PassiveSuggestionTest` in [session_test.cc](../src/session/session_test.cc).
+
 See `FirstSuggestionShowsTabWhileTabEntersPredictions` in
 [session_test.cc](../src/session/session_test.cc),
 `SuppressedSuggestionDropsTheListOfTheLastReading` in the same file,

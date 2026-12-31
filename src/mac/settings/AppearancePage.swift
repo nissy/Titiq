@@ -34,8 +34,7 @@ struct PanelPreview: NSViewRepresentable {
         let keys = [PanelAppearance.theme, PanelAppearance.fontSize, PanelAppearance.font, "use_live_conversion",
                     "show_reading_only_panel", "use_spelling_correction", "selection_shortcut",
                     "use_history_suggest", "history_learning_level",
-                    "incognito_mode", "presentation_mode", "use_dictionary_suggest", "use_realtime_conversion",
-                    "suggestions_size"]
+                    "incognito_mode", "presentation_mode", "use_dictionary_suggest", "suggestions_size"]
         values = store.values.filter { keys.contains($0.key) }
     }
 
@@ -59,6 +58,8 @@ struct AppearancePage: View {
     private var fontSize: Binding<Int> { control(PanelAppearance.fontSize, display: PanelAppearance.fontSize) }
 
     var body: some View {
+        let live = store.bool("use_live_conversion")
+        let rows = InputRows(store: store)
         Card("プレビュー") {
             PanelPreview(store: store)
                 // Room for the examples, which grow with the text.
@@ -66,8 +67,9 @@ struct AppearancePage: View {
                 .frame(maxWidth: .infinity)
                 .background(Color(nsColor: .textBackgroundColor))
                 .accessibilityLabel("入力パネルのプレビュー")
+            Note("Tab は初期設定での表示例です。")
         }
-        Card("見た目") {
+        Card("外観") {
             SettingRow("配色") {
                 Picker("配色", selection: control(PanelAppearance.theme, display: PanelAppearance.theme)) {
                     ForEach(PanelAppearance.themes, id: \.0) { Text($0.1).tag($0.0) }
@@ -78,7 +80,24 @@ struct AppearancePage: View {
                     ForEach(PanelAppearance.fontSizes, id: \.self) { Text("\($0) pt").tag($0) }
                 }.labelsHidden().fixedSize().accessibilityIdentifier(PanelAppearance.fontSize)
             })
-            Note("ルビ、訂正内容、候補のすべてに使います。番号キーは、OS 標準のフォントで出します。選ぶとすぐ入力パネルに反映されます。")
+            Note("読みがな、訂正内容、候補に使います。候補を選ぶキーには OS 標準のフォントを使います。")
+            Note("配色・フォント・文字サイズはすぐに保存されます。キャンセルしても元に戻りません。")
+        }
+        Card("入力パネル") {
+            Note("入力パネルと変換候補の設定は「適用」または「OK」で保存します。")
+            Toggle("読みがなだけでも入力パネルを表示する",
+                   isOn: live ? store.toggle("show_reading_only_panel") : .constant(false))
+                .accessibilityIdentifier("show_reading_only_panel")
+                .disabled(!live)
+            Note(live ? "オフの場合は、予測候補や訂正内容があるときに読みがなを表示します。"
+                      : "ライブ変換がオフの間は使いません。")
+        }
+        Card("変換候補") {
+            rows.toggle("1回目の変換で候補一覧を表示する", "show_candidate_window_on_initial_conversion")
+                .disabled(live)
+            if live { Note("ライブ変換中は、この設定にかかわらず1回目の変換で候補一覧を表示します。") }
+            rows.toggle("候補の用例やユーザー辞書のコメントを表示する", "information_list_config.use_local_usage_dictionary")
+            Note("用例やコメントがある候補を選ぶと表示します。")
         }
     }
 }

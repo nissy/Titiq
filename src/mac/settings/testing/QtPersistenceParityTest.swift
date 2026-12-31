@@ -38,7 +38,7 @@ extension SettingsLifecycleTest {
         let before = try Data(contentsOf: file)
         let history = !seed.bool("use_history_suggest")
         let window = try normal(delegate)
-        try press("入力履歴からのサジェスト自動表示を有効にする", in: window)
+        try press("入力履歴から表示する", in: window)
         try press("適用", in: window)
         XCTAssertNil(MKSettingsFileDifference(before, try Data(contentsOf: file), ["use_history_suggest": history]))
         try press("辞書と学習", in: window)
@@ -64,7 +64,7 @@ extension SettingsLifecycleTest {
         let window = try normal(delegate)
         XCTAssertEqual(element("適用", in: window)?.isAccessibilityEnabled?(), false)
         XCTAssertEqual(try Data(contentsOf: file), before)
-        let toggle = "入力履歴からのサジェスト自動表示を有効にする"
+        let toggle = "入力履歴から表示する"
         let history = !seed.bool("use_history_suggest")
         try press(toggle, in: window)
         try press("適用", in: window)
@@ -105,7 +105,11 @@ extension SettingsLifecycleTest {
     }
 
     func openFormMenu(_ field: String, in window: NSWindow, select title: String?) throws {
-        let opened = expectation(description: field)
+        try openPicker("character_form.0." + field, in: window, select: title)
+    }
+
+    func openPicker(_ identifier: String, in window: NSWindow, select title: String?) throws {
+        let opened = expectation(description: identifier)
         let observer = NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification,
                                                               object: nil, queue: nil) { note in
             guard let menu = note.object as? NSMenu else { return }
@@ -120,7 +124,7 @@ extension SettingsLifecycleTest {
             }
         }
         defer { NotificationCenter.default.removeObserver(observer) }
-        try press("character_form.0." + field, in: window)
+        try press(identifier, in: window)
         wait(for: [opened], timeout: 2)
     }
 
@@ -159,13 +163,13 @@ extension SettingsLifecycleTest {
         seed.set("use_auto_conversion", true)
         seed.set("auto_conversion_key", autoKeys)
         seed.set("direct_commit_key", directKeys)
-        seed.set("settings_dialog_category", Category.general.rawValue)
+        seed.set("settings_dialog_category", Category.conversion.rawValue)
         XCTAssertTrue(seed.save())
         let before = try Data(contentsOf: file)
         let window = try normal(delegate)
         scrollToBottom(try XCTUnwrap(window.contentView))
         settle()
-        try press("use_direct_commit", in: window)
+        try press("確定する", in: window)
         try press("OK", in: window)
         XCTAssertNil(MKSettingsFileDifference(before, try Data(contentsOf: file),
                                               ["use_direct_commit": true, "use_auto_conversion": false]))
@@ -185,13 +189,13 @@ extension SettingsLifecycleTest {
         let before = try Data(contentsOf: file)
         let window = try normal(delegate)
         try press("初期値に戻す", in: window)
-        try dismiss("実行", sheet: XCTUnwrap(window.attachedSheet))
+        try dismiss("初期値に戻す", sheet: XCTUnwrap(window.attachedSheet))
         XCTAssertEqual(try Data(contentsOf: file), before)
         try press("適用", in: window)
         let defaults = seed.client.defaults()
         let desiredHistory = !(defaults["use_history_suggest"] as? Bool ?? false)
         try press("変換", in: window)
-        try press("入力履歴からのサジェスト自動表示を有効にする", in: window)
+        try press("入力履歴から表示する", in: window)
         try press("適用", in: window)
         try press("OK", in: window)
         let saved = SettingsStore()

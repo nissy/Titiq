@@ -71,16 +71,10 @@ extension SettingsLifecycleTest {
         return window
     }
 
-    private var historyLabel: String { "入力履歴からのサジェスト自動表示を有効にする" }
+    private var historyLabel: String { "入力履歴から表示する" }
 
     private func readControls(_ store: SettingsStore) throws -> Data {
         try XCTUnwrap(store.projectedConfig())
-    }
-
-    private func checked(_ label: String, in window: NSWindow) throws -> Bool {
-        let control = try XCTUnwrap(element(label, in: window) as? NSObject)
-        let value = control.perform(NSSelectorFromString("accessibilityValue"))?.takeUnretainedValue()
-        return try XCTUnwrap(value as? NSNumber).boolValue
     }
 
     func testHistoryDisplayOffIsEditableWithoutChangingLearning() throws {
@@ -114,13 +108,19 @@ extension SettingsLifecycleTest {
             try dismiss("キャンセル", sheet: XCTUnwrap(window.attachedSheet))
             XCTAssertTrue(store.needsRecovery)
             try press("初期値に戻す…", in: window)
-            try dismiss("実行", sheet: XCTUnwrap(window.attachedSheet))
+            let recovery = try XCTUnwrap(window.attachedSheet)
+            XCTAssertEqual(recovery.defaultButtonCell?.title, "キャンセル")
+            try checkWarning(recovery, contains: ["以前の設定は失われます", "すぐに保存",
+                                                  "シークレットモードとプレゼンテーションモードが解除"])
+            try dismiss("初期値で上書き", sheet: recovery)
             XCTAssertFalse(store.needsRecovery)
             MKReloadQtConfig()
             let reopened = SettingsStore()
             XCTAssertFalse(reopened.needsRecovery)
             assertPanelDefaults(reopened)
             XCTAssertEqual(reopened.number("history_learning_level"), 0)
+            XCTAssertFalse(reopened.bool("incognito_mode"))
+            XCTAssertFalse(reopened.bool("presentation_mode"))
         }
     }
 
@@ -276,7 +276,7 @@ extension SettingsLifecycleTest {
             let suggestions = pageWindow(InactivePage(store: store, category: .conversion))
             defer { parent.close(); suggestions.close() }
             try press("初期値に戻す", in: parent)
-            try dismiss("実行", sheet: XCTUnwrap(parent.attachedSheet))
+            try dismiss("初期値に戻す", sheet: XCTUnwrap(parent.attachedSheet))
             XCTAssertEqual(SettingsStore().number("suggestions_size"), 20)
             assertPanelDefaults(store)
             let defaults = store.client.defaults()
@@ -324,7 +324,7 @@ extension SettingsLifecycleTest {
             let before = try XCTUnwrap(MKQtObservedFields(readControls(store)))
             XCTAssertEqual(before["auto_conversion_key"] as? Int, auto)
             XCTAssertEqual(before["direct_commit_key"] as? Int, direct)
-            try press("use_direct_commit", in: input)
+            try press("確定する", in: input)
             let switched = try readControls(store)
             let fields = try XCTUnwrap(MKQtObservedFields(switched))
             XCTAssertEqual(fields["use_direct_commit"] as? Bool, true)

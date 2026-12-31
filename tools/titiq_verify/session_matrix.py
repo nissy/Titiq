@@ -45,10 +45,9 @@ from session_output import parse, parse_outputs  # noqa: E402
 
 T = '\t'
 CONFIG_FIELDS = {
-    'suggest': ['use_history_suggest', 'use_dictionary_suggest', 'use_realtime_conversion'],
+    'suggest': ['use_history_suggest', 'use_dictionary_suggest'],
     'history_suggest': ['use_history_suggest'],
     'dictionary_suggest': ['use_dictionary_suggest'],
-    'realtime_conversion': ['use_realtime_conversion'],
     'zenz': ['use_zenz_live_correction'],
     'rinna': ['use_rinna_reranking'],
     'initial_candidate_window': ['show_candidate_window_on_initial_conversion'],
@@ -280,6 +279,8 @@ def judge(key, want, got):
     rows = got['candidates']
     second = rows[1] if len(rows) > 1 else ''
     return second == want, f'second candidate is {want}', second
+  if key == 'candidate_count':
+    return len(got['candidates']) == want, f'candidate row count: {want}', str(got['candidates'][:6])
   if key == 'candidates_start':
     if not want:
       return False, 'candidates_start needs at least one row', ''
