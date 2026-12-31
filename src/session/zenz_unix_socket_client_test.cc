@@ -161,7 +161,8 @@ bool ServeOneRequest(int server_fd, const ZenzLiveRequest& expected_request,
   ::mozc::zenz::ZenzWireVerifyHeader verify_header = {};
   const bool verify =
       ok && (request_header.version == zenz::kZenzWireVersionVerify ||
-             request_header.version == zenz::kZenzWireVersionRerank);
+             request_header.version == zenz::kZenzWireVersionRerank ||
+             request_header.version == zenz::kZenzWireVersionBatchVerify);
   if (verify) {
     ok = ReadAll(client_fd, &verify_header, sizeof(verify_header)) &&
          verify_header.target_size <= 4096;
@@ -390,6 +391,91 @@ TEST(ZenzUnixSocketClientTest, RerankFirstCheckKeepsVersion3) {
   CheckPreload(Preload::kSpace, false, zenz::kZenzVerifyPreload);
   CheckPreload(Preload::kLive, false, zenz::kZenzVerifyLivePreload);
 }
+
+#if defined(__APPLE__)
+TEST(ZenzUnixSocketClientTest, BranchIdBelongsToOneScorerProcess) {
+  ScopedSocketDirectory directory;
+  const int fd = CreateListeningSocket(directory.socket_path());
+  ASSERT_GE(fd, 0);
+  ZenzUnixSocketClient client(directory.socket_path());
+  ZenzLiveRequest request = MakeRequest(42, "prompt", 1000);
+  request.verify = true;
+  request.verify_target = "飴";
+  request.preload = ZenzLiveRequest::Preload::kSpace;
+  const auto exchange = [&](uint32_t hint, const std::string& debug,
+                            bool batch = false, bool reject = false) {
+    ZenzLiveRequest expected = request;
+    expected.max_output_chars = hint;
+    if (batch) {
+      expected.verify_target.push_back('\0');
+      expected.verify_target += request.verify_alternative;
+    }
+    zenz::ZenzTokenInfo end;
+    end.logprob = -0.01f;
+    const auto version = batch            ? zenz::kZenzWireVersionBatchVerify
+                         : request.rerank ? zenz::kZenzWireVersionRerank
+                                          : zenz::kZenzWireVersionVerify;
+    std::thread server([&] {
+      EXPECT_TRUE(ServeOneRequest(
+          fd, expected, request.rerank ? std::string(1, 0) : "", debug, version,
+          reject ? zenz::kZenzWireVersion : version,
+          request.rerank || reject ? "" : zenz::EncodeZenzTokenInfo({end})));
+    });
+    auto response = client.Convert(request);
+    server.join();
+    EXPECT_EQ(response.ok, !reject);
+    return response;
+  };
+  for (const std::string debug :
+       {"verify", "verify branch_id=1", "verify branch_id=4294967295",
+        "verify branch_id=2147483648x",
+        "verify branch_id=2147483648 branch_id=2147483649"}) {
+    EXPECT_EQ(exchange(zenz::kZenzVerifyPreload, debug).branch.id, 0);
+  }
+  request.branch =
+      exchange(zenz::kZenzVerifyPreload, "verify branch_id=2147483648 rinna=1")
+          .branch;
+  EXPECT_EQ(request.branch.id, zenz::kFirstZenzBranchId);
+  EXPECT_EQ(request.branch.pid, ::getpid());
+  EXPECT_FALSE(request.branch.batch_verify);
+  request.verify_alternative = "雨";
+  request.preload = ZenzLiveRequest::Preload::kNone;
+  EXPECT_EQ(
+      exchange(request.branch.id, "verify branch_id=2147483649").branch.id, 0);
+  constexpr auto supported =
+      "verify branch_id=2147483648 batch_verify=1 rinna=1";
+  request.preload = ZenzLiveRequest::Preload::kLive;
+  EXPECT_FALSE(
+      exchange(zenz::kZenzVerifyLivePreload, supported).branch.batch_verify);
+  request.preload = ZenzLiveRequest::Preload::kSpace;
+  EXPECT_FALSE(exchange(zenz::kZenzVerifyPreload,
+                        "verify branch_id=2147483648 batch_verify=10")
+                   .branch.batch_verify);
+  request.branch = exchange(zenz::kZenzVerifyPreload, supported).branch;
+  EXPECT_TRUE(request.branch.batch_verify);
+  request.preload = ZenzLiveRequest::Preload::kNone;
+  exchange(request.branch.id, "verify", true);
+  exchange(request.branch.id, "", true, true);
+  EXPECT_FALSE(client.RefusesVerify());
+  request.verify_alternative.assign(
+      zenz::kZenzWireMaxVerifyTargetBytes - request.verify_target.size(), 'a');
+  exchange(request.branch.id, "");
+  request.verify_alternative.pop_back();
+  exchange(request.branch.id, "", true);
+  request.verify_alternative = std::string("a\0b", 3);
+  exchange(request.branch.id, "");
+  request.verify_alternative = "雨";
+  request.rerank = true;
+  exchange(request.branch.id, "");
+  // Same PID but a different process incarnation.
+  request.branch.pid_version ^= 1;
+  exchange(request.max_output_chars, "");
+  request.rerank = false;
+  request.max_output_chars = zenz::kFirstZenzBranchId;
+  exchange(0, "");
+  ::close(fd);
+}
+#endif  // __APPLE__
 
 TEST(ZenzUnixSocketClientTest, OptionalReviewDoesNotDisableRegularChecks) {
   ScopedSocketDirectory directory;

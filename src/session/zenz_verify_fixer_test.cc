@@ -3,6 +3,7 @@
 
 #include "session/zenz_verify_fixer.h"
 
+#include <cmath>
 #include <optional>
 #include <string>
 #include <utility>
@@ -46,6 +47,136 @@ std::vector<ZenzTokenInfo> Agreeing(const std::string& sentence,
   }
   tokens.push_back(End());
   return tokens;
+}
+
+TEST(ZenzVerifyFixerTest, VerifyAlternativeUsesOnlyTheNewlySplitWord) {
+  using Groups = ZenzVerifyFixer::Groups;
+  for (const bool protected_word : {false, true}) {
+    ZenzVerifyFixer fixer("町出会えた", 1);
+    fixer.SupplyFocus({}, 0, {{"町"}, {"出会えた"}});
+    fixer.OnVerified(std::vector{Token("町", 0, {}),
+                                 Token("出", -8, {{"で", 0}, {"出", -8}}),
+                                 Token("会えた", 0, {}), End()});
+    ASSERT_EQ(fixer.NextStep().text, "町で");
+    ZenzProtectedRanges ranges;
+    if (protected_word) ranges.emplace_back(2, 3);
+    fixer.OnConverted(
+        {.value = "町で会えた", .applied = true, .protected_ranges = ranges});
+    for (const auto& invalid :
+         {Groups{{"町で"}, {"会えた", "和えたよ"}},
+          Groups{{"町で"}, {"会えた", "あえた"}},
+          Groups{{"町で"}, {"会えた", "", "和えた"}},
+          Groups{{"町で"}, {"会えた", "和えた"}, {"よ"}}}) {
+      fixer.SupplyFocus({}, 1, invalid);
+      EXPECT_TRUE(fixer.VerifyAlternative(false).empty());
+    }
+    fixer.SupplyFocus({}, 1, {{"町で"}, {"会えた", "和えた"}});
+    EXPECT_EQ(fixer.VerifyAlternative(false),
+              protected_word ? "" : "町で和えた");
+    EXPECT_EQ(fixer.NextStep().text, "町で会えた");
+    // A losing intermediate sentence must still revert unconditionally.
+    fixer.OnVerified(Agreeing("町で会えた", -10));
+    EXPECT_EQ(fixer.stop(), Stop::kScoreWorse);
+    EXPECT_EQ(fixer.sentence(), "町出会えた");
+  }
+}
+
+TEST(ZenzVerifyFixerTest, VerifyAlternativeRequiresAnExactPreviousSibling) {
+  enum Case { kValid, kSplitToken, kProtected, kOtherWord, kDifferentPath };
+  for (const auto mode :
+       {kValid, kSplitToken, kProtected, kOtherWord, kDifferentPath}) {
+    SCOPED_TRACE(mode);
+    ZenzProtectedRanges ranges{{0, 1}};
+    if (mode == kProtected) ranges.emplace_back(2, 3);
+    ZenzVerifyFixer fixer("が思考され", 1, ranges);
+    fixer.SupplyFocus({}, 0, {{"が"}, {"思考され", "施工され", "施行され"}});
+    const std::string word = "思";
+    const size_t n = mode == kSplitToken ? 1 : word.size();
+    fixer.OnVerified(std::vector{
+        Token("が", 0, {}),
+        Token(word.substr(0, n), -8, {{"施", 0}, {word.substr(0, n), -8}}),
+        Token(word.substr(n) + "考され", 0, {}), End()});
+    ASSERT_EQ(fixer.NextStep().text, "が施");
+    const std::string revised = mode == kOtherWord ? "施行され" : "施工され";
+    fixer.OnConverted({.value = "が" + revised, .applied = true});
+    fixer.SupplyFocus({}, 1, {{"が"}, {revised, "しこうされ"}});
+    EXPECT_EQ(fixer.VerifyAlternative(mode != kDifferentPath),
+              mode == kValid ? "が施行され" : "");
+    if (mode != kValid) continue;
+    fixer.OnVerified(std::vector{Token("が施", 0, {}),
+                                 Token("工", -4, {{"行", 0}, {"工", -4}}),
+                                 Token("され", 0, {}), End()});
+    EXPECT_EQ(fixer.NextStep().kind, Kind::kConvert);
+    EXPECT_EQ(fixer.NextStep().text, "が施行");
+    fixer.OnConverted({.kept_word = true});
+    EXPECT_EQ(fixer.sentence(), "が施工され");
+    EXPECT_EQ(fixer.stop(), Stop::kKeptWord);
+  }
+}
+
+TEST(ZenzVerifyFixerTest, NextWordLookupRequiresTwoMatchingDictionaryPaths) {
+  enum Case {
+    kValid,
+    kWeak,
+    kChangedReading,
+    kDifferentRank,
+    kOtherChange,
+    kProtectedBefore,
+    kProtectedAfter,
+    kProtectedFirst,
+    kSplit,
+    kInside
+  };
+  for (const auto mode :
+       {kValid, kWeak, kChangedReading, kDifferentRank, kOtherChange,
+        kProtectedBefore, kProtectedAfter, kProtectedFirst, kSplit, kInside}) {
+    SCOPED_TRACE(mode);
+    ZenzProtectedRanges before{{0, 1}}, after{{0, 1}};
+    if (mode == kProtectedBefore) before.emplace_back(6, 7);
+    if (mode == kProtectedAfter) after.emplace_back(6, 7);
+    if (mode == kProtectedFirst) after.emplace_back(2, 3);
+    ZenzVerifyFixer fixer("Ａ市場の新校を", 1, before);
+    ZenzVerifyFixer::Groups groups{{"Ａ"}, {"市場の"}, {"新校を", "振興を"}};
+    fixer.SupplyFocus({}, 0, groups);
+    auto tokens = Agreeing("A市場の新校を");
+    tokens[1] = Token("市", -6, {{"史", 0}, {"市", -6}});
+    const float cost = mode == kWeak ? -2 : -6;
+    tokens[4] = Token("新", cost, {{"振", 0}, {"新", cost}});
+    if (mode == kSplit) {
+      const std::string word = "新";
+      tokens[4].bytes = word.substr(0, 1);
+      tokens[5].bytes = word.substr(1) + "校";
+    }
+    if (mode == kInside) {
+      tokens[4] = Token("新", 0, {});
+      tokens[5] = Token("校", -6, {{"興", 0}, {"校", -6}});
+    }
+    fixer.OnVerified(tokens);
+    ASSERT_EQ(fixer.NextStep().text, "Ａ史");
+    const std::string revised =
+        mode == kOtherChange ? "Ａ史上の新興を" : "Ａ史上の新校を";
+    fixer.OnConverted(
+        {.value = revised, .applied = true, .protected_ranges = after});
+    groups[1][0] = "史上の";
+    if (mode == kOtherChange) groups[2][0] = "新興を";
+    if (mode == kDifferentRank) groups[2][1] = "進行を";
+    fixer.SupplyFocus({}, 1, groups);
+    ASSERT_EQ(fixer.NextStep().kind, Kind::kVerify);
+    const auto lookup = fixer.NextWordLookup(mode != kChangedReading);
+    ASSERT_EQ(lookup.has_value(), mode == kValid);
+    if (lookup) {
+      EXPECT_EQ(lookup->prefix, "Ａ史上の振");
+      EXPECT_EQ(lookup->value, "Ａ史上の振興を");
+    }
+    EXPECT_TRUE(fixer.VerifyAlternative(true).empty());
+    const std::string target =
+        mode == kOtherChange ? "A史上の新興を" : "A史上の新校を";
+    EXPECT_EQ(fixer.NextStep().text, target);
+    // A hypothetical follow-up cannot override an agreeing new check.
+    fixer.OnVerified(Agreeing(target));
+    EXPECT_EQ(fixer.sentence(), revised);
+    EXPECT_FALSE(fixer.NextWordLookup(true));
+  }
 }
 
 TEST(ZenzVerifyFixerTest, FocusDistantPairNeedsBothEditsAndFullLead) {
@@ -323,6 +454,7 @@ TEST(ZenzVerifyFixerTest, ScoreFallbackKeepsSpellingOutOfFocus) {
   fixer.StartFocus(fixer.sentence());
   EXPECT_EQ(fixer.FocusSource(), 4);
   EXPECT_EQ(fixer.FocusTarget(), "方の雨");
+  EXPECT_TRUE(fixer.FocusTargetUnfolded());
   fixer.ScoreFocus(Agreeing("方の雨"));
   EXPECT_FALSE(fixer.focusing());
   ASSERT_EQ(fixer.FocusChanges().size(), 1);
@@ -712,8 +844,11 @@ TEST(ZenzVerifyFixerTest, ContextReviewFirstPassScoresFullBeforeLocal) {
   const std::string original = std::string(kBefore) + "機関" + kAfter;
   const std::string first = std::string("基幹") + kAfter;
   const std::string second = std::string("期間") + kAfter;
-  for (bool conflicting : {false, true}) {
-    SCOPED_TRACE(conflicting);
+  // A losing first choice can either yield to a better choice in the
+  // same segment or block it by winning on the sum of the two scores.
+  for (float first_local : {-4.0f, -2.5f, 0.0f}) {
+    SCOPED_TRACE(first_local);
+    const bool conflicting = first_local == 0;
     ZenzVerifyFixer fixer(original, 3);
     fixer.SupplyFocus({{kBefore}, {"機関", "基幹", "期間"}, {kAfter}});
     fixer.OnVerified(std::vector<ZenzTokenInfo>{
@@ -741,13 +876,220 @@ TEST(ZenzVerifyFixerTest, ContextReviewFirstPassScoresFullBeforeLocal) {
       ASSERT_EQ(fixer.FocusTarget(), word);
       EXPECT_EQ(fixer.ReviewReading(), readings[1] + readings[2]);
       float score = -5;
-      if (word == first) score = conflicting ? 0 : -4;
+      if (word == first) score = first_local;
       if (word == second) score = conflicting ? -3.5f : -3;
       fixer.ScoreFocus({Token(word, score, {}), End(0)});
     }
     EXPECT_FALSE(fixer.focusing());
     EXPECT_EQ(fixer.FocusWinner(), conflicting ? "" : kBefore + second);
   }
+}
+
+TEST(ZenzVerifyFixerTest, ContextReviewReordersFullRequestsOnlyAfterPreflight) {
+  const std::string before = "毎日資料を照会していますが、";
+  const std::string changed = "毎日資料を紹介していますが、";
+  const std::string after = std::string("機関") + kAfter;
+  const std::string first = std::string("基幹") + kAfter;
+  const std::string second = std::string("期間") + kAfter;
+  const ZenzVerifyFixer::ReviewPermission allow =
+      [](absl::string_view, absl::string_view, ZenzVerifyFixer::LocalTexts) {
+        return true;
+      };
+  const ZenzVerifyFixer::ReviewPermission reject_first =
+      [](absl::string_view, absl::string_view,
+         ZenzVerifyFixer::LocalTexts local) {
+        return local.alternative != "毎日資料を紹介していますが、";
+      };
+  for (auto permission :
+       {allow, reject_first, ZenzVerifyFixer::ReviewPermission{}}) {
+    SCOPED_TRACE(permission == allow);
+    ZenzVerifyFixer fixer(before + after, 3);
+    fixer.SupplyFocus({{before, changed}, {"機関", "基幹", "期間"}, {kAfter}});
+    fixer.OnVerified(std::vector<ZenzTokenInfo>{
+        Token("毎日資料を", 0, {}),
+        Token("照会", -2.5f, {{"紹介", -2}, {"照会", -2.5f}}),
+        Token("していますが、", 0, {}),
+        Token("機関", -2.5f, {{"基幹", -2}, {"期間", -2.1f}, {"機関", -2.5f}}),
+        Token(kAfter, 0, {}), End(0)});
+    fixer.StartFocus(fixer.sentence());
+    auto readings = LongReadings();
+    readings[0] = "まいにちしりょうをしょうかいしていますが、";
+    fixer.StartContextReview(readings, {}, permission);
+    if (permission == reject_first) {
+      // Leave the blocked request first for the session to reject.
+      ASSERT_TRUE(fixer.reviewing());
+      EXPECT_EQ(fixer.FocusTarget(), changed + after);
+      fixer.AbortFocus();
+      EXPECT_TRUE(fixer.FocusWinner().empty());
+      continue;
+    }
+    const auto supply = [&](const std::string& target, float score) {
+      ASSERT_TRUE(fixer.reviewing());
+      ASSERT_EQ(fixer.FocusTarget(), target);
+      fixer.ScoreFocus({Token(target, score, {}), End(0)});
+    };
+    if (!permission) supply(changed + after, -2);
+    supply(before + first, -2);
+    supply(before + second, -2);
+    if (permission) supply(changed + after, -2);
+    // Local windows stay in source order. Pass one keeps the first tied
+    // edit, whereas pass two keeps the last after the combination loses.
+    supply(before, -5);
+    supply(changed, -2);
+    supply(after, -5);
+    supply(first, -2);
+    supply(second, -2);
+    supply(changed + first, -6);
+    EXPECT_FALSE(fixer.reviewing());
+    EXPECT_EQ(fixer.FocusWinner(), before + second);
+  }
+}
+
+TEST(ZenzVerifyFixerTest, ContextReviewKeepsFirstOwnerOfFoldedFullScore) {
+  const std::string original = std::string(kBefore) + "機関" + kAfter;
+  ZenzVerifyFixer fixer(original, 3);
+  // Inserting a wide F at the end of window one or an ASCII F at the
+  // start of window two gives the same wire sentence, but different locals.
+  fixer.SupplyFocus({{kBefore}, {"機関"}, {kAfter}}, 0,
+                    {{kBefore, std::string(kBefore) + "Ｆ"},
+                     {"機関", "F機関", "期間"},
+                     {kAfter}});
+  fixer.OnVerified(std::vector<ZenzTokenInfo>{
+      Token(kBefore, 0, {}),
+      Token("機関", -2.5f, {{"F", -2}, {"期間", -2.1f}, {"機関", -2.5f}}),
+      Token(kAfter, 0, {}), End(0)});
+  fixer.StartFocus(original);
+  const auto readings = LongReadings();
+  fixer.StartContextReview(readings, {},
+                           [](absl::string_view, absl::string_view,
+                              ZenzVerifyFixer::LocalTexts) { return true; });
+  ASSERT_TRUE(fixer.reviewing());
+  EXPECT_EQ(fixer.FocusTarget(), std::string(kBefore) + "F機関" + kAfter);
+  EXPECT_EQ(fixer.ReviewLocalTexts().reading, readings[0]);
+  EXPECT_EQ(fixer.ReviewLocalTexts().alternative, std::string(kBefore) + "F");
+  fixer.ScoreFocus({Token(fixer.FocusTarget(), -3, {}), End(0)});
+  ASSERT_TRUE(fixer.reviewing());
+  EXPECT_EQ(fixer.FocusTarget(), std::string(kBefore) + "期間" + kAfter);
+  EXPECT_EQ(fixer.ReviewLocalTexts().reading, readings[1] + readings[2]);
+}
+
+TEST(ZenzVerifyFixerTest, ContextReviewStopsOnlyWhenBothPassesMustFail) {
+  const std::string before = "毎日資料を照会していますが、";
+  const std::string changed = "毎日資料を紹介していますが、";
+  const std::string after = std::string("機関") + kAfter;
+  const std::string revised = std::string("期間") + kAfter;
+  const float threshold = std::log(10.0f);
+  struct Case {
+    float second;
+    bool local_first;
+  };
+  for (const auto& [second, local_first] :
+       {Case{-threshold - 1, false}, Case{-threshold, false},
+        Case{-threshold + 1, false}, Case{-threshold, true}}) {
+    SCOPED_TRACE(second);
+    SCOPED_TRACE(local_first);
+    ZenzVerifyFixer fixer(before + after, 3);
+    // A fourth-ranked edit has no full score until it passes locally.
+    std::vector<std::string> alternatives(local_first ? 4 : 2);
+    alternatives.front() = "機関";
+    alternatives.back() = "期間";
+    fixer.SupplyFocus({{before, changed}, alternatives, {kAfter}});
+    fixer.OnVerified(std::vector<ZenzTokenInfo>{
+        Token("毎日資料を", 0, {}),
+        Token("照会", -threshold, {{"紹介", -2}, {"照会", -threshold}}),
+        Token("していますが、", 0, {}),
+        Token("機関", -threshold, {{"期間", -2}, {"機関", -threshold}}),
+        Token(kAfter, 0, {}), End(0)});
+    fixer.StartFocus(fixer.sentence());
+    auto readings = LongReadings();
+    readings[0] = "まいにちしりょうをしょうかいしていますが、";
+    fixer.StartContextReview(readings);
+    const auto supply = [&](const std::string& target, float score) {
+      ASSERT_TRUE(fixer.reviewing());
+      ASSERT_EQ(fixer.FocusTarget(), target);
+      fixer.ScoreFocus({Token(target, score, {}), End(0)});
+    };
+    supply(changed + after, -2 * threshold + 1.5f);
+    if (!local_first) supply(before + revised, second);
+    // Local support exceeds the whole gain by more than log(2). The
+    // protected winner invalidates every combination in pass one.
+    supply(before, -3);
+    supply(changed, -0.5f);
+    if (second < -threshold) {
+      EXPECT_FALSE(fixer.reviewing());
+      EXPECT_TRUE(fixer.FocusWinner().empty());
+    } else {
+      // The second segment alone can still win, even exactly at log(10).
+      supply(after, -2 * threshold);
+      supply(revised, second);
+      if (local_first) supply(before + revised, second);
+      EXPECT_FALSE(fixer.reviewing());
+      EXPECT_EQ(fixer.FocusWinner(), before + revised);
+    }
+  }
+}
+
+TEST(ZenzVerifyFixerTest, ContextReviewSkipsImpossiblePassesAfterFullChecks) {
+  const std::string original = std::string(kBefore) + "機関" + kAfter;
+  const float threshold = std::log(10.0f);
+  for (const bool unknown : {false, true}) {
+    SCOPED_TRACE(unknown);
+    ZenzVerifyFixer fixer(original, 3);
+    std::vector<std::string> words = {"機関", "基幹", "キカン"};
+    if (unknown) words.push_back("期間");
+    fixer.SupplyFocus({{kBefore}, words, {kAfter}});
+    fixer.OnVerified(std::vector<ZenzTokenInfo>{Token(kBefore, 0, {}),
+                                                Token("機関", -threshold,
+                                                      {{"基幹", -2},
+                                                       {"キカン", -2.1f},
+                                                       {"期間", -2.2f},
+                                                       {"機関", -threshold}}),
+                                                Token(kAfter, 0, {}), End(0)});
+    fixer.StartFocus(original);
+    fixer.StartContextReview(LongReadings());
+    const auto supply = [&](const std::string& target, float score) {
+      ASSERT_TRUE(fixer.reviewing());
+      ASSERT_EQ(fixer.FocusTarget(), target);
+      fixer.ScoreFocus({Token(target, score, {}), End(0)});
+    };
+    // Neither a tie with the original nor an always protected spelling
+    // can win pass one. Both full checks belong to this very review.
+    supply(std::string(kBefore) + "基幹" + kAfter, -threshold);
+    supply(std::string(kBefore) + "キカン" + kAfter, 0);
+    const std::string local = std::string("期間") + kAfter;
+    if (unknown) {
+      // The fourth-ranked edit still needs independent local support
+      // before its full score. Equality at log(10) suffices in both.
+      supply(std::string("機関") + kAfter, -threshold);
+      supply(local, 0);
+      supply(kBefore + local, 0);
+    }
+    EXPECT_FALSE(fixer.reviewing());
+    EXPECT_EQ(fixer.FocusWinner(), unknown ? kBefore + local : "");
+  }
+}
+
+TEST(ZenzVerifyFixerTest, CachedFullScoreDoesNotBypassReviewOfLocalWindow) {
+  const std::string original = std::string(kBefore) + "機関" + kAfter;
+  const std::string local = std::string("期間") + kAfter;
+  ZenzVerifyFixer fixer(original, 3);
+  fixer.SupplyFocus({{kBefore}, {"機関", "期間", "基幹"}, {kAfter}});
+  fixer.OnVerified(std::vector<ZenzTokenInfo>{
+      Token(kBefore, 0, {}),
+      Token("機関", -5, {{"期間", -3.5f}, {"基幹", -4.5f}, {"機関", -5}}),
+      Token(kAfter, 0, {}), End(0)});
+  fixer.StartFocus(original);
+  ASSERT_EQ(fixer.FocusTarget(), kBefore + local);
+  fixer.ScoreFocus({Token(kBefore + local, -6, {}), End(0)});
+  ASSERT_FALSE(fixer.focusing());
+  fixer.StartContextReview(LongReadings());
+  const std::string fresh = std::string(kBefore) + "基幹" + kAfter;
+  ASSERT_EQ(fixer.FocusTarget(), fresh);
+  fixer.ScoreFocus({Token(fresh, -6, {}), End(0)});
+  // Neither edit can win. Only the fresh request screened its local texts.
+  ASSERT_TRUE(fixer.reviewing());
+  EXPECT_EQ(fixer.FocusTarget(), std::string("機関") + kAfter);
+  EXPECT_EQ(fixer.ReviewLocalTexts().alternative, local);
 }
 
 TEST(ZenzVerifyFixerTest, ContextReviewMultipleChoicesStillFilterLocally) {

@@ -179,6 +179,7 @@ class SessionTestPeer : testing::TestPeer<Session> {
     return value_.live_suggestion_.context;
   }
   PEER_VARIABLE(zenz_live_);
+  PEER_VARIABLE(zenz_live_generation_);
   bool zenz_checking() {
     return std::holds_alternative<Session::PendingZenzLiveCorrection>(
         value_.zenz_live_);
@@ -225,6 +226,8 @@ class SessionTestPeer : testing::TestPeer<Session> {
   PEER_METHOD(UpdateZenzRejections);
   PEER_METHOD(AdvancePendingZenzLiveCorrection);
   PEER_METHOD(AdvanceZenzVerifyCorrection);
+  PEER_METHOD(ValidateFocusCandidate);
+  PEER_METHOD(SubmitFocusCandidate);
   PEER_METHOD(OutputSettledZenzCheckIfNone);
   PEER_VARIABLE(pending_reranked_preedit_commit_after_convert_cancel_);
   PEER_VARIABLE(pending_command_sequence_);
@@ -22261,6 +22264,171 @@ TEST_F(SessionTest, TakingALiveFixDropsItsCheck) {
       << GetComposition(command);
 }
 
+TEST_F(SessionTest, ProtectedFocusOverlapsOnlyTheFinalComparison) {
+  enum Mode {
+    kEligible,
+    kHistory,
+    kLostWord,
+    kWrongBaseline,
+    kLate,
+    kNoProtection,
+    kPlan,
+    kWriting,
+    kFollowUp
+  };
+  for (const auto mode : {kEligible, kHistory, kLostWord, kWrongBaseline, kLate,
+                          kNoProtection, kPlan, kWriting, kFollowUp}) {
+    SCOPED_TRACE(mode);
+    ScopedClockMock clock(absl::UnixEpoch());
+    MockEngine engine;
+    auto converter = CreateEngineConverterMock(&engine);
+    Session session(engine);
+    SessionTestPeer peer(session);
+    InitSessionToPrecomposition(&session);
+    auto config = session.context().GetConfig();
+    config.set_use_live_conversion(false);
+    config.set_use_zenz_live_correction(true);
+    config.set_use_rinna_reranking(true);
+    session.SetConfig(config);
+    peer.zenz_live_corrector_() = std::make_unique<ZenzLiveCorrector>(
+        std::make_unique<UnansweredZenzClient>());
+    commands::Command command;
+    InsertCharacterString("あいうえお", "aiueo", &session, &command);
+    auto& check = peer.start_zenz_check();
+    check.key = "あいうえお";
+    check.mozc_value = mode == kFollowUp ? "あいうえお" : "愛うえお";
+    check.space = true;
+    check.generation = peer.zenz_live_generation_();
+    check.rerank = decltype(check.rerank)::kReady;
+    check.issued_at = check.scheduled_at = absl::UnixEpoch();
+    if (mode != kNoProtection) check.user_word_places.emplace_back(0, "愛");
+    if (mode == kPlan) check.checked.emplace_back(3);
+    if (mode == kFollowUp)
+      check.named_groups = {{"愛"}, {"う", "宇"}, {"えお"}};
+    auto& fixer = check.verify_fixer.emplace("愛うえお", 2.0f);
+    fixer.SupplyFocus({{"愛"}, {"う", "宇"}, {"えお"}});
+    fixer.OnVerified(
+        std::vector{VerifyToken("愛", -5, {}),
+                    VerifyToken("う", -2, {{"宇", -1}, {"う", -2}}),
+                    VerifyToken("えお", -1, {}), VerifyToken("", 0, {})});
+    ASSERT_TRUE(fixer.done());
+    std::optional<ConversionRevision::Change> writing;
+    if (mode == kWriting) writing.emplace();
+    int calls = 0;
+    EXPECT_CALL(*converter, StartConversionWithSurfacePrefix(_, _, _, _))
+        .WillRepeatedly([&](const ConversionRequest&,
+                            const SurfacePrefixConstraint& constraint,
+                            Segments* out, SurfacePrefixOutcome* outcome) {
+          ++calls;
+          EXPECT_EQ(constraint.prefix, "愛宇えお");
+          EXPECT_EQ(constraint.reviewed_value, "愛うえお");
+          EXPECT_EQ(constraint.purpose,
+                    SurfacePrefixConstraint::Purpose::kCheckSuggestion);
+          const auto add = [&](const char* key, const char* word) {
+            auto* segment = out->add_segment();
+            segment->set_key(key);
+            auto* top = segment->add_candidate();
+            top->key = top->content_key = key;
+            top->value = top->content_value = word;
+            return top;
+          };
+          auto* first = add("あい", "愛");
+          if (mode != kLostWord && calls == 1)
+            first->attributes |= converter::Attribute::USER_DICTIONARY;
+          add("う", "宇");
+          add("えお", "えお");
+          *outcome = SurfacePrefixOutcome::kApplied;
+          return true;
+        });
+    clock->Advance(absl::Milliseconds(mode == kLate ? 69 : 68));
+    const bool overlap = mode == kEligible || mode == kHistory ||
+                         mode == kLostWord || mode == kWrongBaseline;
+    ASSERT_EQ(peer.SubmitFocusCandidate(fixer.sentence()), overlap);
+    EXPECT_EQ(check.Deadline(), absl::UnixEpoch() + absl::Milliseconds(80));
+    EXPECT_EQ(calls, overlap ? 1 : 0);
+    if (!overlap) continue;
+    ASSERT_TRUE(check.prepared_lookup);
+    if (mode == kHistory) ConversionRevision::Invalidate();
+    if (mode == kWrongBaseline) check.prepared_lookup->baseline = "あいうえお";
+    fixer.ScoreFocus({VerifyToken("愛宇えお", -1, {}), VerifyToken("", 0, {})});
+    ASSERT_EQ(fixer.FocusWinner(), "愛宇えお");
+    std::vector<size_t> offsets;
+    EXPECT_EQ(peer.ValidateFocusCandidate(check.mozc_value, &offsets),
+              mode == kEligible);
+    EXPECT_EQ(calls, mode == kHistory || mode == kWrongBaseline ? 2 : 1);
+    EXPECT_FALSE(check.prepared_lookup);
+  }
+}
+
+TEST_F(SessionTest, OrdinaryFocusRechecksProtectionOnTheSameFullPath) {
+  enum Mode { kMatch, kLostWord, kHistory, kSecond };
+  for (const auto mode : {kMatch, kLostWord, kHistory, kSecond}) {
+    SCOPED_TRACE(mode);
+    ScopedClockMock clock(absl::UnixEpoch() + absl::Milliseconds(999));
+    MockEngine engine;
+    auto converter = CreateEngineConverterMock(&engine);
+    Session session(engine);
+    SessionTestPeer peer(session);
+    InitSessionToPrecomposition(&session);
+    auto config = session.context().GetConfig();
+    config.set_use_live_conversion(false);
+    config.set_use_zenz_live_correction(true);
+    session.SetConfig(config);
+    commands::Command command;
+    InsertCharacterString("あいうえお", "aiueo", &session, &command);
+    auto& check = peer.start_zenz_check();
+    check.key = "あいうえお";
+    check.mozc_value = "愛うえお";
+    check.space = true;
+    check.issued_at = absl::UnixEpoch() + absl::Milliseconds(999);
+    check.user_word_places.emplace_back(0, "愛");
+    auto& fixer = check.verify_fixer.emplace(check.mozc_value, 2.0f);
+    fixer.SupplyFocus({{"愛"}, {"う", "宇"}, {"えお"}});
+    fixer.OnVerified(
+        std::vector{VerifyToken("愛", -5, {}),
+                    VerifyToken("う", -2, {{"宇", -1}, {"う", -2}}),
+                    VerifyToken("えお", -1, {}), VerifyToken("", 0, {})});
+    fixer.StartFocus(check.mozc_value);
+    ASSERT_EQ(fixer.FocusTarget(), "愛宇えお");
+    fixer.ScoreFocus({VerifyToken("愛宇えお", -1, {}), VerifyToken("", 0, {})});
+    ASSERT_EQ(fixer.FocusWinner(), "愛宇えお");
+    int calls = 0;
+    EXPECT_CALL(*converter, StartConversionWithSurfacePrefix(_, _, _, _))
+        .WillRepeatedly([&](const ConversionRequest&,
+                            const SurfacePrefixConstraint& constraint,
+                            Segments* out, SurfacePrefixOutcome* outcome) {
+          ++calls;
+          EXPECT_EQ(constraint.prefix, "愛宇えお");
+          EXPECT_EQ(constraint.purpose,
+                    calls == 1
+                        ? SurfacePrefixConstraint::Purpose::kCheckSuggestion
+                        : SurfacePrefixConstraint::Purpose::kConvert);
+          const auto add = [&](const char* key, const char* word) {
+            auto* segment = out->add_segment();
+            segment->set_key(key);
+            auto* top = segment->add_candidate();
+            top->key = top->content_key = key;
+            top->value = top->content_value = word;
+            return top;
+          };
+          auto* first = add("あい", "愛");
+          if (mode != kLostWord && calls == 1)
+            first->attributes |= converter::Attribute::USER_DICTIONARY;
+          add("う", "宇");
+          add("えお", "えお");
+          *outcome = SurfacePrefixOutcome::kApplied;
+          if (mode == kHistory) ConversionRevision::Invalidate();
+          if (mode == kSecond) clock->Advance(absl::Milliseconds(2));
+          return true;
+        });
+    std::vector<size_t> offsets;
+    EXPECT_EQ(peer.ValidateFocusCandidate(check.mozc_value, &offsets),
+              mode == kMatch);
+    EXPECT_EQ(calls, mode == kHistory || mode == kSecond ? 2 : 1);
+    EXPECT_EQ(fixer.sentence(), mode == kMatch ? "愛宇えお" : "愛うえお");
+  }
+}
+
 TEST_F(SessionTest, ZenzFocusTimeoutKeepsCheckedLiveFix) {
   ScopedClockMock clock(absl::UnixEpoch());
   MockEngine engine;
@@ -22564,8 +22732,11 @@ TEST_F(SessionTest, LongContextReviewRespectsDeadlineAndSettings) {
 TEST_F(SessionTest, LongContextReviewChecksDomainBeforeLocalScore) {
   // Only joining the end of window one with the proposed start of window
   // two gives a domain. Neither the original text nor "jp" alone is private.
-  for (const bool domain : {false, true}) {
+  for (const auto& [domain, full] :
+       {std::pair{false, false}, std::pair{true, false}, std::pair{false, true},
+        std::pair{true, true}}) {
     SCOPED_TRACE(domain);
+    SCOPED_TRACE(full);
     ScopedClockMock clock(absl::UnixEpoch());
     MockEngine engine;
     CreateEngineConverterMock(&engine);
@@ -22590,9 +22761,15 @@ TEST_F(SessionTest, LongContextReviewChecksDomainBeforeLocalScore) {
       source.focus_groups.push_back({c.value});
       source.value += c.value;
     }
-    // Ranks four and five force the local-first pass, with two contenders.
     source.review_groups = source.focus_groups;
-    source.review_groups[4] = {"あいうえお", "", "", "jpうえお", "愛うえお"};
+    if (full) {
+      // Only the safe input may send the later edit before the first.
+      source.review_groups[4] = {"あいうえお", "jpうえお"};
+      source.review_groups[8] = {"あいうえお", "愛うえお"};
+    } else {
+      // Ranks four and five force the local-first pass.
+      source.review_groups[4] = {"あいうえお", "", "", "jpうえお", "愛うえお"};
+    }
     const std::string shown = source.value;
     peer.live_conversion_value_() = shown;
     auto calls = std::make_shared<std::atomic<int>>(0);
@@ -22603,11 +22780,19 @@ TEST_F(SessionTest, LongContextReviewChecksDomainBeforeLocalScore) {
     auto& pending = peer.zenz_check();
     pending.BeginVerification(std::move(source));
     const size_t at = std::string("あいうえお").size() * 3 + 5;
-    pending.verify_fixer->OnVerified(std::vector<zenz::ZenzTokenInfo>{
+    const size_t later = at + 4 * std::string("あいうえお").size();
+    size_t next = at + std::string("あ").size();
+    std::vector<zenz::ZenzTokenInfo> tokens{
         VerifyToken(shown.substr(0, at), 0, {}),
-        VerifyToken("あ", -2, {{"jp", -1.5f}, {"愛", -1.6f}, {"あ", -2}}),
-        VerifyToken(shown.substr(at + std::string("あ").size()), -1, {}),
-        VerifyToken("", 0, {})});
+        VerifyToken("あ", -2, {{"jp", -1.5f}, {"愛", -1.6f}, {"あ", -2}})};
+    if (full) {
+      tokens.push_back(VerifyToken(shown.substr(next, later - next), 0, {}));
+      tokens.push_back(VerifyToken("あ", -2, {{"愛", -1.6f}, {"あ", -2}}));
+      next = later + std::string("あ").size();
+    }
+    tokens.push_back(VerifyToken(shown.substr(next), -1, {}));
+    tokens.push_back(VerifyToken("", 0, {}));
+    pending.verify_fixer->OnVerified(tokens);
     ASSERT_TRUE(pending.verify_fixer->done());
     command.Clear();
     ASSERT_TRUE(peer.AdvanceZenzVerifyCorrection(&command));
@@ -22615,7 +22800,12 @@ TEST_F(SessionTest, LongContextReviewChecksDomainBeforeLocalScore) {
       ASSERT_TRUE(peer.zenz_live_corrector_()->WaitForResult(
           peer.zenz_check().generation, absl::Now() + absl::Seconds(1)));
       ASSERT_TRUE(peer.zenz_check().verify_fixer->reviewing());
-      EXPECT_FALSE(peer.zenz_check().verify_fixer->ReviewReading().empty());
+      EXPECT_EQ(peer.zenz_check().verify_fixer->ReviewReading().empty(), full);
+      if (full) {
+        EXPECT_EQ(peer.zenz_check().verify_fixer->FocusTarget(),
+                  shown.substr(0, later) + "愛うえお" +
+                      shown.substr(later + std::string("あいうえお").size()));
+      }
     }
     EXPECT_EQ(calls->load(), domain ? 0 : 1);
     EXPECT_EQ(peer.zenz_checking(), !domain);
@@ -23246,6 +23436,143 @@ TEST_F(SessionTest, SingleKanaReviewRequiresEvidenceAndReplayBudget) {
   }
 }
 
+TEST_F(SessionTest, BatchVerificationKeepsTheIntermediateRequest) {
+  enum Mode {
+    kDisabled,
+    kFailed,
+    kBoth,
+    kWord,
+    kHistory,
+    kSecond,
+    kVeto,
+    kDifferent
+  };
+  struct Client final : ZenzClient {
+    explicit Client(Mode mode) : mode(mode) {}
+    const Mode mode;
+    bool IsAvailable() const override { return true; }
+    ZenzLiveResponse Convert(const ZenzLiveRequest& request) override {
+      ZenzLiveResponse response;
+      response.generation = request.generation;
+      response.key = request.key;
+      response.debug = "verify rinna=1";
+      if (request.verify_target == "小さな町出会えた") {
+        EXPECT_TRUE(request.verify_alternative.empty());
+        response.branch = {2147483648u, 123, 1};
+        response.branch.batch_verify = mode != kDisabled;
+        response.ok = true;
+        response.tokens = {VerifyToken("小さな町", 0, {}),
+                           VerifyToken("出", -8, {{"で", 0}, {"出", -8}}),
+                           VerifyToken("会えた", 0, {}),
+                           VerifyToken("", 0, {})};
+      } else if (request.verify_target == "小さな町で会えた") {
+        EXPECT_EQ(request.verify_alternative,
+                  mode == kDisabled ? "" : "小さな町で和えた");
+        response.ok = mode != kDisabled && mode != kFailed;
+        const float score = mode == kBoth ? -2.5f : -5.0f;
+        response.tokens = {
+            VerifyToken("小さな町で", 0, {}),
+            VerifyToken("会", score,
+                        {{mode == kDifferent ? "合" : "和", 0}, {"会", score}}),
+            VerifyToken("えた", 0, {}), VerifyToken("", 0, {})};
+      } else {
+        EXPECT_EQ(request.verify_target,
+                  mode == kDifferent ? "小さな町で合えた" : "小さな町で和えた");
+        // The prepared lookup must never stand in for a missing score.
+        response.ok = false;
+      }
+      return response;
+    }
+  };
+  for (const Mode mode : {kDisabled, kFailed, kBoth, kWord, kHistory, kSecond,
+                          kVeto, kDifferent}) {
+    SCOPED_TRACE(mode);
+    ScopedClockMock clock(absl::UnixEpoch() + absl::Milliseconds(999));
+    MockEngine engine;
+    auto converter = CreateEngineConverterMock(&engine);
+    Session session(engine);
+    SessionTestPeer peer(session);
+    InitSessionToPrecomposition(&session);
+    auto config = session.context().GetConfig();
+    config.set_use_live_conversion(false);
+    config.set_use_zenz_live_correction(true);
+    config.set_use_rinna_reranking(true);
+    session.SetConfig(config);
+    Segments original, revised;
+    const auto add = [](Segments& path, const char* key, const char* value) {
+      auto* segment = path.add_segment();
+      segment->set_key(key);
+      auto* top = segment->add_candidate();
+      top->key = top->content_key = key;
+      top->value = top->content_value = value;
+    };
+    add(original, "ちいさなまち", "小さな町");
+    add(original, "であえた", "出会えた");
+    add(revised, "ちいさなまちで", "小さな町で");
+    add(revised, "あえた", "会えた");
+    auto* alt = revised.mutable_conversion_segment(1)->add_candidate();
+    alt->key = alt->content_key = "あえた";
+    alt->value = alt->content_value = "和えた";
+    commands::Command command;
+    InsertCharacterString("ちいさなまちであえた", "tiisanamatideaeta", &session,
+                          &command);
+    EXPECT_CALL(*converter, StartConversion(_, _))
+        .WillRepeatedly(DoAll(SetArgPointee<1>(original), Return(true)));
+    int lookups = 0;
+    EXPECT_CALL(*converter, StartConversionWithSurfacePrefix(_, _, _, _))
+        .WillRepeatedly([&](const ConversionRequest&,
+                            const SurfacePrefixConstraint& constraint,
+                            Segments* out, SurfacePrefixOutcome* outcome) {
+          using Check = SurfacePrefixConstraint::SpellingCheck;
+          *out = revised;
+          *outcome = SurfacePrefixOutcome::kApplied;
+          if (constraint.prefix == "小さな町で") return true;
+          ++lookups;
+          EXPECT_EQ(constraint.reviewed_value, "小さな町で会えた");
+          if (lookups == 1) {
+            EXPECT_EQ(constraint.spelling_check, Check::kBoth);
+            if (mode == kVeto) {
+              *outcome = SurfacePrefixOutcome::kKeepSpelling;
+              return true;
+            }
+          } else {
+            EXPECT_EQ(constraint.spelling_check, Check::kWord);
+          }
+          auto* word = out->mutable_conversion_segment(1);
+          word->move_candidate(1, 0);
+          if (constraint.prefix == "小さな町で合") {
+            auto* top = word->mutable_candidate(0);
+            top->value = top->content_value = "合えた";
+          } else {
+            EXPECT_EQ(constraint.prefix, "小さな町で和");
+          }
+          return true;
+        });
+    peer.zenz_live_corrector_() =
+        std::make_unique<ZenzLiveCorrector>(std::make_unique<Client>(mode));
+    command.Clear();
+    ASSERT_TRUE(session.Convert(&command));
+    const int rounds = mode == kDisabled || mode == kFailed ? 2 : 3;
+    for (int i = 0; i < rounds; ++i) {
+      ASSERT_TRUE(peer.zenz_checking());
+      ASSERT_TRUE(peer.zenz_live_corrector_()->WaitForResult(
+          peer.zenz_check().generation, absl::Now() + absl::Seconds(1)));
+      if (i == 1) {
+        EXPECT_EQ(lookups, mode == kDisabled ? 0 : 1);
+        if (mode == kHistory) ConversionRevision::Invalidate();
+        if (mode == kSecond) clock->Advance(absl::Milliseconds(2));
+      }
+      command.Clear();
+      ASSERT_TRUE(peer.AdvancePendingZenzLiveCorrection(&command));
+    }
+    const bool retry = mode == kHistory || mode == kSecond || mode == kVeto ||
+                       mode == kDifferent;
+    EXPECT_EQ(lookups, mode == kDisabled ? 0 : retry ? 2 : 1);
+    EXPECT_FALSE(peer.zenz_checking());
+    EXPECT_EQ(GetComposition(command), "小さな町出会えた");
+  }
+}
+
 TEST_F(SessionTest, RerankRespectsSpaceAndLiveDeadlines) {
   class Client final : public ZenzClient {
    public:
@@ -23274,6 +23601,14 @@ TEST_F(SessionTest, RerankRespectsSpaceAndLiveDeadlines) {
       response.key = request.key;
       response.ok = request.verify;
       response.debug = ready ? "verify rinna=1" : "verify";
+      if (request.preload != ZenzLiveRequest::Preload::kNone) {
+        EXPECT_EQ(request.branch.id, 0);
+        response.branch = {2147483648u, 42, 1};
+      } else {
+        EXPECT_EQ(request.branch.id, 2147483648u);
+        EXPECT_EQ(request.branch.pid, 42);
+        EXPECT_EQ(request.branch.pid_version, 1);
+      }
       if (request.rerank) {
         EXPECT_EQ(request.verify_target,
                   std::string("C飴の町に跡が") + '\0' + "雨の町に跡が");
@@ -24074,6 +24409,91 @@ TEST_F(SessionTest, LongContextReviewOnSpacePreservesNameAndFixesOtherWord) {
       EXPECT_EQ(GetComposition(command), suppress ? fresh : expected);
       EXPECT_FALSE(command.output().has_result());
     }
+  }
+}
+
+TEST_F(SessionTest, SpaceContextReviewUsesOnlyUnclaimedRerankTime) {
+  enum class Next { kFinish, kReview, kRerank };
+  struct Case {
+    bool ready;
+    int remaining;
+    Next next;
+    bool follow_up = false;
+  };
+  for (const Case test :
+       {Case{true, 12, Next::kReview}, Case{true, 11, Next::kFinish},
+        Case{false, 19, Next::kFinish}, Case{false, 20, Next::kReview},
+        Case{true, 19, Next::kRerank, true},
+        Case{true, 20, Next::kReview, true}}) {
+    SCOPED_TRACE(test.follow_up);
+    SCOPED_TRACE(test.remaining);
+    ScopedClockMock clock(absl::UnixEpoch());
+    MockEngine engine;
+    auto converter = CreateEngineConverterMock(&engine);
+    Session session(engine);
+    SessionTestPeer peer(session);
+    InitSessionToPrecomposition(&session);
+    auto config = session.context().GetConfig();
+    config.set_use_live_conversion(false);
+    config.set_use_zenz_live_correction(true);
+    config.set_use_rinna_reranking(true);
+    session.SetConfig(config);
+    commands::Command command;
+    Segments source;
+    ZenzVerifyFixer::Groups groups;
+    for (int i = 0; i < 12; ++i) {
+      InsertCharacterChars("aiueo", &session, &command);
+      auto* segment = source.add_segment();
+      segment->set_key("あいうえお");
+      auto* c = segment->add_candidate();
+      c->key = c->value = c->content_key = c->content_value = "あいうえお";
+      groups.push_back({c->value});
+    }
+    EXPECT_CALL(*converter, StartConversion(_, _))
+        .WillRepeatedly(DoAll(SetArgPointee<1>(source), Return(true)));
+    peer.zenz_live_corrector_() = std::make_unique<ZenzLiveCorrector>(
+        std::make_unique<UnansweredZenzClient>());
+    command.Clear();
+    ASSERT_TRUE(session.Convert(&command));
+    ASSERT_TRUE(peer.zenz_checking());
+    auto& check = peer.zenz_check();
+    ASSERT_TRUE(check.space);
+    ASSERT_FALSE(check.checked.empty());
+    peer.zenz_live_corrector_()->CancelPending();
+    check.rerank = test.ready ? decltype(check.rerank)::kReady
+                              : decltype(check.rerank)::kUnavailable;
+    // When the same edit is available for reranking, keep the 16 ms
+    // reserve. At 19 ms the next request must go directly to reranking.
+    groups[4].push_back("愛うえお");
+    const std::string shown = check.mozc_value;
+    const size_t at = std::string("あいうえお").size() * 4;
+    check.verify_fixer.emplace(shown, 3.0f);
+    check.verify_fixer->SupplyFocus(
+        groups, 0, test.follow_up ? groups : ZenzVerifyFixer::Groups{});
+    check.verify_fixer->OnVerified(std::vector<zenz::ZenzTokenInfo>{
+        VerifyToken(shown.substr(0, at), 0, {}),
+        VerifyToken("あ", -2, {{"愛", -1.5f}, {"あ", -2}}),
+        VerifyToken(shown.substr(at + std::string("あ").size()), -1, {}),
+        VerifyToken("", 0, {})});
+    ASSERT_TRUE(check.verify_fixer->done());
+    clock->Advance(absl::Milliseconds(80 - test.remaining));
+    command.Clear();
+    ASSERT_TRUE(peer.AdvanceZenzVerifyCorrection(&command));
+    ASSERT_EQ(peer.zenz_checking(), test.next != Next::kFinish);
+    if (test.next != Next::kFinish) {
+      const auto& fixer = *peer.zenz_check().verify_fixer;
+      EXPECT_EQ(fixer.HasRerankChoices(), test.follow_up);
+      EXPECT_EQ(fixer.reviewing(), test.next == Next::kReview);
+      EXPECT_EQ(fixer.reranking(), test.next == Next::kRerank);
+      ASSERT_TRUE(command.output().has_callback());
+      clock->Advance(absl::Milliseconds(test.remaining));
+      command.Clear();
+      ASSERT_TRUE(peer.AdvancePendingZenzLiveCorrection(&command));
+    }
+    EXPECT_FALSE(peer.zenz_checking());
+    EXPECT_FALSE(peer.zenz_fix_taken());
+    EXPECT_EQ(GetComposition(command), shown);
+    EXPECT_FALSE(command.output().has_result());
   }
 }
 
@@ -28355,12 +28775,15 @@ TEST_F(SessionTest, ZenzVerifyProtectsUsersWordsAndNamesNotPlaces) {
 // A spelling elsewhere in the sentence is neither a reason to drop the
 // dictionary evidence nor evidence that the other occurrence is a name.
 TEST_F(SessionTest, ZenzProtectsEachOccurrenceOfAName) {
+  ASSERT_TRUE(mock_data_engine_->Wait());
+  ScopedClockMock clock(absl::FromUnixSeconds(100));
   struct Case {
     bool kobayashi;
     bool first_is_name;
     bool change_first;
     bool change_both;
     const char* want;
+    bool invalidate = false;
   };
   const Case cases[] = {
       {false, true, true, false, "林と林"},
@@ -28368,13 +28791,16 @@ TEST_F(SessionTest, ZenzProtectsEachOccurrenceOfAName) {
       {true, false, false, false, "小林と林"},
       // The earlier correction shifts the name in the text, not the reading.
       {false, false, true, false, "囃子と林"},
+      // A history change during the lookup invalidates the protected span.
+      {false, false, true, false, "林と林", true},
       // A proposal outside the name can still change it on reconversion.
       {false, false, true, true, "林と林"},
   };
   const auto check = [&](const Case& row, bool live) {
     SCOPED_TRACE(::testing::Message()
                  << live << '/' << row.kobayashi << '/' << row.first_is_name
-                 << '/' << row.change_first << '/' << row.change_both);
+                 << '/' << row.change_first << '/' << row.change_both << '/'
+                 << row.invalidate);
     MockEngine engine;
     auto converter = CreateEngineConverterMock(&engine);
     Session session(engine);
@@ -28412,10 +28838,29 @@ TEST_F(SessionTest, ZenzProtectsEachOccurrenceOfAName) {
     };
     EXPECT_CALL(*converter, StartConversion(_, _))
         .WillRepeatedly(DoAll(SetArgPointee<1>(make(false)), Return(true)));
+    int suggestions = 0;
+    int rechecks = 0;
     EXPECT_CALL(*converter, StartConversionWithSurfacePrefix(_, _, _, _))
-        .WillRepeatedly(DoAll(SetArgPointee<2>(make(true)),
-                              SetArgPointee<3>(SurfacePrefixOutcome::kApplied),
-                              Return(true)));
+        .WillRepeatedly([&](const ConversionRequest& request,
+                            const SurfacePrefixConstraint& constraint,
+                            Segments* out, SurfacePrefixOutcome* outcome) {
+          *out = make(true);
+          *outcome = SurfacePrefixOutcome::kApplied;
+          if (constraint.purpose ==
+              SurfacePrefixConstraint::Purpose::kCheckSuggestion) {
+            ++suggestions;
+            if (row.invalidate) ConversionRevision::Invalidate();
+          } else if (request.options().without_side_effects) {
+            ++rechecks;
+            if (row.invalidate) {
+              // Same spelling, but no longer the protected name at this offset.
+              out->mutable_conversion_segment(0)
+                  ->mutable_candidate(0)
+                  ->proper_noun_spans.clear();
+            }
+          }
+          return true;
+        });
     auto calls = std::make_shared<std::atomic<int>>(0);
     auto client = std::make_unique<ZenzVerifyAnswerClient>(calls);
     client->proposal = {row.change_first ? 0 : before.size(), "林", "囃"};
@@ -28431,6 +28876,10 @@ TEST_F(SessionTest, ZenzProtectsEachOccurrenceOfAName) {
     ASSERT_TRUE(peer.zenz_checking());
     peer.SettleZenzCheck(&command);
     ASSERT_GT(calls->load(), 0);
+    if (!row.first_is_name && row.change_first && !row.change_both) {
+      EXPECT_GT(suggestions, 0);
+      EXPECT_EQ(rechecks, row.invalidate ? 1 : 0);
+    }
     EXPECT_TRUE(EnsurePreedit(row.want, command));
     command.Clear();
     command.mutable_input()->mutable_key()->set_special_key(

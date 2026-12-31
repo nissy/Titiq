@@ -5,6 +5,7 @@
 #define MOZC_ZENZ_SCORER_RINNA_SCORER_H_
 
 #include <functional>
+#include <future>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -36,6 +37,13 @@ class RinnaScorer final {
   struct State;
   std::unique_ptr<State> state_;
 };
+
+// Start once after Zenz initialized the backend. No request owns the load.
+using RinnaLoad = std::shared_future<std::unique_ptr<RinnaScorer>>;
+RinnaLoad StartRinnaLoad(const std::string& model_path);
+
+// Nonblocking. Only a successfully loaded scorer may be advertised.
+bool IsRinnaReady(const RinnaLoad& load);
 
 }  // namespace mozc::zenz_scorer
 

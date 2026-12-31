@@ -445,18 +445,31 @@ class Session {
   std::string pending_reranked_preedit_commit_value_;
   std::vector<std::string> pending_reranked_preedit_commit_segment_keys_;
 
-  struct ShownConversion {
+  struct CapturedConversion {
     uint64_t revision;
     int64_t second;
     std::string context;
     engine::ConversionForCheck conversion;
+    // Empty for the initial live callback, otherwise the applied suggestion.
+    std::string prefix = {};
+  };
+  enum class LookupPurpose { kSuggestion, kFocus };
+  struct PreparedLookup {
+    LookupPurpose purpose;
+    std::string baseline;
+    CapturedConversion path;
   };
   struct PendingZenzLiveCorrection {
-    // Only the very first live callback may take this exact conversion.
-    // ConversionRequestOnly deliberately drops it.
-    std::optional<ShownConversion> captured;
+    // The initial callback consumes the shown conversion. Later, only the
+    // protected-word check may reuse a suggestion from this same request.
+    // ConversionRequestOnly deliberately drops both.
+    std::optional<CapturedConversion> captured;
+    // Only the next proposal in this verification may use this lookup.
+    // Never replace the captured path of the sentence still being scored.
+    std::optional<PreparedLookup> prepared_lookup;
     // Covers all scoring rounds, including a change of focus source.
     DictionarySnapshot dictionary;
+    ZenzBranch branch;
     uint32_t generation = 0;
     std::string key;
     float confidence_margin = 0.0f;
@@ -857,7 +870,7 @@ class Session {
   bool ConvertLiveReading(commands::Command* command,
                           const std::string& live_conversion_key,
                           const std::string& live_conversion_preedit,
-                          std::optional<ShownConversion>* capture = nullptr);
+                          std::optional<CapturedConversion>* capture = nullptr);
   // Makes the converter's conversion the live text.
   void ShowConversionAsLiveText(commands::Command* command,
                                 const std::string& live_conversion_key,
@@ -1007,8 +1020,12 @@ class Session {
   bool OutputPendingZenzCheck(commands::Command* command) const;
   bool ApplyZenzLiveCorrection(mozc::commands::Command* command);
   void InvalidateShownConversion();
-  bool CanReuseShownConversion() const;
-  bool MatchesShownConversion(const ShownConversion& shown,
+  bool CanReuseConversion() const;
+  bool MatchesConversion(const CapturedConversion& capture,
+                         const PendingZenzLiveCorrection& pending) const;
+  const engine::ConversionForCheck* ReusableSuggestion(
+      const PendingZenzLiveCorrection& pending) const;
+  bool MatchesShownConversion(const CapturedConversion& shown,
                               const PendingZenzLiveCorrection& pending) const;
   bool AdvancePendingZenzLiveCorrection(commands::Command* command,
                                         bool live_callback = false);
@@ -1075,7 +1092,15 @@ class Session {
   bool FinishZenzVerifyOnSpace(mozc::commands::Command* command,
                                std::string prefix,
                                absl::string_view reason);
+  void PrepareZenzLookup(PendingZenzLiveCorrection& check,
+                         LookupPurpose purpose, const std::string& baseline,
+                         std::string prefix, const std::string& expected);
+  std::optional<engine::ConversionForCheck> TakeZenzLookup(
+      PendingZenzLiveCorrection& check, LookupPurpose purpose,
+      const std::string& baseline, const std::string& prefix);
   void CheckZenzSuggestion(PendingZenzLiveCorrection& check);
+  bool NeedsFocusPlan() const;
+  std::optional<uint64_t> CaptureFocusRevision() const;
   bool SubmitFocusCandidate(const std::string& baseline);
   bool RerankEnabled() const;
   bool RerankEnabledOnSpace() const;

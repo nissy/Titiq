@@ -5,12 +5,16 @@
 
 #include <Accelerate/Accelerate.h>
 #include <CoreFoundation/CoreFoundation.h>
+#include <dispatch/dispatch.h>
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <future>
+#include <iostream>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -129,27 +133,83 @@ class CandidateBatch {
     return true;
   }
 
+#if defined(__aarch64__)
+  // The repacked CPU kernels handle four rows together and each remaining
+  // row separately. Round up only a tail of three, independently for the
+  // transformer and the output projection.
+  void PadRows(llama_seq_id last, llama_pos next, llama_token eos) {
+    if (batch_.n_tokens % 4 == 3 && batch_.n_tokens < kCapacity &&
+        next < kCapacity) {
+      // Only the final sequence can see this row, and its real rows all
+      // precede it. The next request clears the cache before decoding.
+      const int row = batch_.n_tokens++;
+      batch_.token[row] = eos;
+      batch_.pos[row] = next;
+      batch_.n_seq_id[row] = 1;
+      batch_.seq_id[row][0] = last;
+      batch_.logits[row] = false;
+    }
+    int outputs = 0;
+    int unused = -1;
+    for (int i = 0; i < batch_.n_tokens; ++i) {
+      if (batch_.logits[i]) {
+        ++outputs;
+      } else {
+        unused = i;
+      }
+    }
+    // No target is attached to the extra output, so it is never scored.
+    if (outputs % 4 == 3 && unused >= 0) batch_.logits[unused] = true;
+  }
+#endif
+
   std::vector<double> Evaluate(llama_context* ctx, size_t count) const {
     llama_memory_clear(llama_get_memory(ctx), false);
     if (llama_decode(ctx, batch_) != 0) return {};
-    std::vector<double> scores(count, 0);
-    std::vector<float> weights(kVocabSize);
+    struct Prediction {
+      int row;
+      const float* logits;
+      double log_z;
+    };
+    std::array<Prediction, kCapacity> predictions;
+    size_t n = 0;
     for (int row = 0; row < batch_.n_tokens; ++row) {
       if (targets_[row].empty()) continue;
       const float* logits = llama_get_logits_ith(ctx, row);
       if (!logits) return {};
-      // Normalize once per shared prediction, in the same precision as the
-      // CPU calibration runs. Only the requested tokens need log scores.
-      float maximum;
-      vDSP_maxv(logits, 1, &maximum, kVocabSize);
-      const float shift = -maximum;
-      vDSP_vsadd(logits, 1, &shift, weights.data(), 1, kVocabSize);
-      vvexpf(weights.data(), weights.data(), &kVocabSize);
-      float sum;
-      vDSP_sve(weights.data(), 1, &sum, kVocabSize);
-      const double log_z = maximum + std::log(static_cast<double>(sum));
-      for (const auto& [seq, token] : targets_[row]) {
-        scores[seq] += logits[token] - log_z;
+      predictions[n++] = {row, logits, 0};
+    }
+    // The context is accessed serially. Only independent, complete rows
+    // are normalized in parallel, with one scratch buffer per partition.
+    const size_t parts = std::clamp<size_t>(n, 1, 4);
+    auto scratch = std::make_unique_for_overwrite<float[]>(parts * kVocabSize);
+    auto normalize = [&](size_t part) {
+      float* weights = scratch.get() + part * kVocabSize;
+      for (size_t i = n * part / parts; i < n * (part + 1) / parts; ++i) {
+        const float* logits = predictions[i].logits;
+        float maximum;
+        vDSP_maxv(logits, 1, &maximum, kVocabSize);
+        const float shift = -maximum;
+        vDSP_vsadd(logits, 1, &shift, weights, 1, kVocabSize);
+        vvexpf(weights, weights, &kVocabSize);
+        float sum;
+        vDSP_sve(weights, 1, &sum, kVocabSize);
+        predictions[i].log_z = maximum + std::log(static_cast<double>(sum));
+      }
+    };
+    if (parts == 1) {
+      normalize(0);
+    } else {
+      dispatch_apply_f(parts, DISPATCH_APPLY_AUTO, &normalize,
+                       [](void* p, size_t part) {
+                         (*static_cast<decltype(normalize)*>(p))(part);
+                       });
+    }
+    std::vector<double> scores(count, 0);
+    for (size_t i = 0; i < n; ++i) {
+      const auto& prediction = predictions[i];
+      for (const auto& [seq, token] : targets_[prediction.row]) {
+        scores[seq] += prediction.logits[token] - prediction.log_z;
         if (!std::isfinite(scores[seq])) return {};
       }
     }
@@ -177,6 +237,33 @@ struct RinnaScorer::State {
   }
 };
 
+RinnaLoad StartRinnaLoad(const std::string& model_path) {
+  const auto load =
+      [](const std::string& path) -> std::unique_ptr<RinnaScorer> {
+    try {
+      auto scorer = std::make_unique<RinnaScorer>();
+      if (scorer->Load(path)) return scorer;
+    } catch (...) {
+      // Keep a loader exception out of the verification path.
+    }
+    std::cerr << "[titiq-zenz-scorer] optional model unavailable\n";
+    return nullptr;
+  };
+  try {
+    return std::async(std::launch::async, load, model_path).share();
+  } catch (...) {
+    // A worker may be unavailable. Do not load on the server thread.
+    std::cerr << "[titiq-zenz-scorer] optional loader unavailable\n";
+    return {};
+  }
+}
+
+bool IsRinnaReady(const RinnaLoad& load) {
+  return load.valid() &&
+         load.wait_for(std::chrono::seconds(0)) == std::future_status::ready &&
+         load.get() != nullptr;
+}
+
 RinnaScorer::RinnaScorer() = default;
 RinnaScorer::~RinnaScorer() = default;
 
@@ -196,7 +283,9 @@ bool RinnaScorer::Load(const std::string& path) {
   params.n_ctx = params.n_batch = params.n_ubatch = kCapacity;
   params.n_seq_max = kMaxCandidates;
   params.kv_unified = true;
-  params.n_threads = params.n_threads_batch = 6;
+  // Limit the workers that must reach each ggml barrier together.
+  // With six threads, more reranks miss their deadline under CPU contention.
+  params.n_threads = params.n_threads_batch = 4;
   params.no_perf = true;
   params.op_offload = false;
   state->context = llama_init_from_model(state->model, params);
@@ -244,6 +333,11 @@ std::vector<double> RinnaScorer::Score(
   for (size_t i = 0; i < rows.size(); ++i) {
     if (!batch.Add(rows[i], begin, i)) return {};
   }
+#if defined(__aarch64__)
+  // Add leaves the last token as a target, not a decoded row.
+  batch.PadRows(rows.size() - 1, rows.back().size() - 1,
+                llama_vocab_eos(vocab));
+#endif
   if (stop && stop()) return {};
   llama_set_abort_callback(
       state_->context,

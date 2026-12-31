@@ -2619,11 +2619,17 @@ namespace {
 // calculated based on kVeryBigCost.
 constexpr int kVeryBigCost = (INT_MAX >> 2);
 
+// At a given position unconstrained right nodes with the same left ID
+// have the same incoming costs, including any particle-omission bonus. Keep
+// one previously evaluated node per slot for this Viterbi pass. Collisions
+// only cause a new search. Do not reuse across passes that change constraints.
+using IncomingPaths = std::array<const Node*, 32>;
+
 // Runs viterbi algorithm at position |pos|.
 // |right_boundary| is the boundary of the current segment.
 template <typename TConnector>
 inline void ViterbiInternal(TConnector& conn, size_t pos, size_t right_boundary,
-                            Lattice* lattice) {
+                            Lattice* lattice, IncomingPaths& incoming) {
   for (Node* rnode : lattice->begin_nodes(pos)) {
     if (rnode->end_pos > right_boundary) {
       // Invalid rnode.
@@ -2631,19 +2637,27 @@ inline void ViterbiInternal(TConnector& conn, size_t pos, size_t right_boundary,
       continue;
     }
 
-    conn.ResetCacheIfNecessary(rnode->lid);
-
     if (rnode->constrained_prev != nullptr) {
       // Constrained node.
       if (rnode->constrained_prev->prev == nullptr) {
         rnode->prev = nullptr;
       } else {
+        conn.ResetCacheIfNecessary(rnode->lid);
         rnode->prev = rnode->constrained_prev;
         rnode->cost = rnode->prev->cost + rnode->wcost +
                       conn.GetTransitionCost(rnode->prev->rid, rnode->lid);
       }
       continue;
     }
+
+    const Node*& same = incoming[rnode->lid % incoming.size()];
+    if (same && same->begin_pos == pos && same->lid == rnode->lid) {
+      rnode->prev = same->prev;
+      rnode->cost = same->cost - same->wcost + rnode->wcost;
+      continue;
+    }
+    same = rnode;
+    conn.ResetCacheIfNecessary(rnode->lid);
 
     // Find a valid node which connects to the rnode with minimum cost.
     int best_cost = kVeryBigCost;
@@ -2701,6 +2715,7 @@ bool ImmutableConverter::Viterbi(const ConversionOptions& options,
   size_t left_boundary = 0;
 
   auto run_viterbi_loop = [&](auto& conn) {
+    IncomingPaths incoming{};
     // Specialization for the first segment.
     // Don't run on the left boundary (the connection with BOS node),
     // because it is already run above.
@@ -2708,7 +2723,7 @@ bool ImmutableConverter::Viterbi(const ConversionOptions& options,
       const size_t right_boundary =
           left_boundary + segments.segment(0).key().size();
       for (size_t pos = left_boundary + 1; pos < right_boundary; ++pos) {
-        ViterbiInternal(conn, pos, right_boundary, lattice);
+        ViterbiInternal(conn, pos, right_boundary, lattice, incoming);
       }
       left_boundary = right_boundary;
     }
@@ -2717,7 +2732,7 @@ bool ImmutableConverter::Viterbi(const ConversionOptions& options,
       // Run Viterbi for each position the segment.
       const size_t right_boundary = left_boundary + segment.key().size();
       for (size_t pos = left_boundary; pos < right_boundary; ++pos) {
-        ViterbiInternal(conn, pos, right_boundary, lattice);
+        ViterbiInternal(conn, pos, right_boundary, lattice, incoming);
       }
       left_boundary = right_boundary;
     }
@@ -3198,8 +3213,14 @@ SurfacePrefixOutcome ImmutableConverter::FixPathForSurfacePrefix(
     const std::vector<SurfacePrefixState>* paths;  // null for BOS/history
   };
   std::vector<Predecessor> reachable;
+  struct Incoming {
+    const Predecessor* from = nullptr;
+    int transition = 0;
+  };
+  std::unordered_map<uint16_t, Incoming> best_by_lid;
   for (size_t pos = history_key_size; pos < key_size; ++pos) {
     if (lattice->begin_nodes(pos).empty()) continue;
+    best_by_lid.clear();  // Entries point into reachable at this position.
     reachable.clear();
     for (const Node* lnode : lattice->end_nodes(pos)) {
       if (pos == history_key_size) {
@@ -3211,22 +3232,56 @@ SurfacePrefixOutcome ImmutableConverter::FixPathForSurfacePrefix(
       }
     }
     if (reachable.empty()) continue;
+    // With a single common matching state, every predecessor permits the
+    // same next states. Only the incoming cost varies, and the word cost
+    // is independent of the predecessor. BOS/history all start at zero
+    // matched bytes with no pending number.
+    const bool shared = reachable.size() > 1 &&
+                        (pos == history_key_size ||
+                         absl::c_all_of(reachable, [&](const Predecessor& p) {
+                           const auto& first = reachable.front().paths->front();
+                           return p.paths->size() == 1 &&
+                                  p.paths->front().matched == first.matched &&
+                                  p.paths->front().number == first.number;
+                         }));
     for (const Node* rnode : lattice->begin_nodes(pos)) {
       if (rnode->prev == nullptr) {
         continue;  // Not reachable in Viterbi.
+      }
+      absl::Span<const Predecessor> incoming = reachable;
+      const Incoming* cached = nullptr;
+      if (shared && rnode->constrained_prev == nullptr) {
+        auto& best = best_by_lid[rnode->lid];
+        if (best.from == nullptr) {
+          int minimum = INT_MAX;
+          // Keep the first predecessor on ties, just like relax.
+          for (const auto& p : reachable) {
+            const int base = p.paths ? p.paths->front().cost : p.node->cost;
+            const int transition =
+                connector_.GetTransitionCost(p.node->rid, rnode->lid);
+            const int cost = base + transition;
+            if (cost < minimum || best.from == nullptr) {
+              minimum = cost;
+              best = {&p, transition};
+            }
+          }
+        }
+        incoming = {best.from, 1};
+        cached = &best;
       }
       std::optional<std::string> value;
       std::optional<bool> is_number;
       absl::string_view numerals;
       bool arabic_node = false;
       std::string suffix;
-      for (const auto& [lnode, paths] : reachable) {
+      for (const auto& [lnode, paths] : incoming) {
         if (rnode->constrained_prev != nullptr &&
             rnode->constrained_prev != lnode) {
           continue;
         }
         const int transition =
-            connector_.GetTransitionCost(lnode->rid, rnode->lid) +
+            (cached ? cached->transition
+                    : connector_.GetTransitionCost(lnode->rid, rnode->lid)) +
             rnode->wcost;
         auto step = [&](const SurfacePrefixState& s, int base_cost) {
           const int cost = base_cost + transition;

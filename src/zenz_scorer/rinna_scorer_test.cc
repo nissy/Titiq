@@ -3,8 +3,12 @@
 
 #include "zenz_scorer/rinna_scorer.h"
 
+#include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <future>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -22,6 +26,20 @@ TEST(RinnaScorerTest, UnavailableModelDoesNotReturnScores) {
   EXPECT_TRUE(scorer.Score("早い", {"朝", "麻"}).empty());
 }
 
+TEST(RinnaScorerTest, UnavailableOrPendingLoadIsNotAdvertised) {
+  EXPECT_FALSE(IsRinnaReady({}));
+  std::promise<std::unique_ptr<RinnaScorer>> pending;
+  const auto load = pending.get_future().share();
+  EXPECT_FALSE(IsRinnaReady(load));
+  pending.set_value(nullptr);
+  EXPECT_FALSE(IsRinnaReady(load));
+  const auto failed = StartRinnaLoad("");
+  ASSERT_TRUE(failed.valid());
+  ASSERT_EQ(failed.wait_for(std::chrono::seconds(5)),
+            std::future_status::ready);
+  EXPECT_FALSE(IsRinnaReady(failed));
+}
+
 class LoadedRinnaTest : public testing::Test {
  protected:
   static void SetUpTestSuite() { llama_backend_init(); }
@@ -35,6 +53,15 @@ class LoadedRinnaTest : public testing::Test {
 
   RinnaScorer scorer_;
 };
+
+TEST_F(LoadedRinnaTest, StartsBeforeAnyRequestAndStaysReady) {
+  const auto load = StartRinnaLoad(std::getenv("TITIQ_RINNA_TEST_MODEL"));
+  ASSERT_TRUE(load.valid());
+  ASSERT_EQ(load.wait_for(std::chrono::seconds(30)), std::future_status::ready);
+  ASSERT_TRUE(IsRinnaReady(load));
+  EXPECT_EQ(load.get()->Score("甘い", {"雨", "飴"}).size(), 2);
+  EXPECT_TRUE(IsRinnaReady(load));
+}
 
 TEST_F(LoadedRinnaTest, SharedPrefixAndIndependentCalls) {
   // Adding an unrelated alternative shortens the prefix we can skip. The
@@ -52,6 +79,134 @@ TEST_F(LoadedRinnaTest, SharedPrefixAndIndependentCalls) {
   const auto batch = scorer_.Score("今日は", {b, "夕方の空", a});
   ASSERT_EQ(batch.size(), 3);
   EXPECT_NEAR(pair[0] - pair[1], batch[2] - batch[0], 0.05);
+}
+
+TEST_F(LoadedRinnaTest, PrefixChainsAcrossFourRowBoundary) {
+  // Check the actual tokenizer before reasoning about batch dimensions.
+  auto params = llama_model_default_params();
+  params.vocab_only = true;
+  static ggml_backend_dev_t no_devices[] = {nullptr};
+  params.devices = no_devices;
+  std::unique_ptr<llama_model, decltype(&llama_model_free)> model(
+      llama_model_load_from_file(std::getenv("TITIQ_RINNA_TEST_MODEL"), params),
+      llama_model_free);
+  ASSERT_NE(model, nullptr);
+  const llama_vocab* vocab = llama_model_get_vocab(model.get());
+  // Find a stable token prefix chain without assuming a character is a token.
+  const std::vector<std::string> units = {"朝",  "雨", "猫", "海", "鳥", "星",
+                                          "the", "a",  "I",  "to", "in", "of"};
+  std::vector<std::string> chain;
+  for (const std::string& unit : units) {
+    chain.clear();
+    std::string text;
+    std::vector<llama_token> previous;
+    for (int i = 1; i <= 5; ++i) {
+      if (i > 1) text += " ";
+      text += unit;
+      llama_token tokens[8];
+      if (llama_tokenize(vocab, text.data(), text.size(), tokens, 8, false,
+                         false) != i ||
+          !std::equal(previous.begin(), previous.end(), tokens))
+        break;
+      previous.assign(tokens, tokens + i);
+      chain.push_back(text);
+    }
+    if (chain.size() == 5) break;
+  }
+  ASSERT_EQ(chain.size(), 5);
+  // The last token is predicted but not decoded. With a one-token candidate
+  // the scorer starts at the first prediction and returns all output rows.
+  // BOS gives 3/3, a two-token context gives 4/3 (input/output rows).
+  for (const std::string& context : {std::string(), chain[1]}) {
+    const auto pair = scorer_.Score(context, {chain[0], chain[2]});
+    ASSERT_EQ(pair.size(), 2);
+    const auto reversed =
+        scorer_.Score(context, {chain[2], chain[2], chain[0]});
+    ASSERT_EQ(reversed.size(), 3);
+    EXPECT_DOUBLE_EQ(reversed[0], reversed[1]);
+    EXPECT_DOUBLE_EQ(reversed[0], pair[1]);
+    EXPECT_DOUBLE_EQ(reversed[2], pair[0]);
+    // Growing the same branch adds one real row without changing the
+    // earlier predictions. The short candidate is now the last sequence.
+    const auto extended =
+        scorer_.Score(context, {chain[3], chain[2], chain[0]});
+    ASSERT_EQ(extended.size(), 3);
+    EXPECT_NEAR(extended[1], pair[1], 0.001);
+    EXPECT_NEAR(extended[2], pair[0], 0.001);
+  }
+  // Three input rows but only one requested output, at the final position.
+  const auto single = scorer_.Score("", {chain[2]});
+  const auto duplicate = scorer_.Score("", {chain[2], chain[2]});
+  ASSERT_EQ(single.size(), 1);
+  ASSERT_EQ(duplicate.size(), 2);
+  EXPECT_DOUBLE_EQ(single[0], duplicate[0]);
+  EXPECT_DOUBLE_EQ(single[0], duplicate[1]);
+
+  // Five output rows do not split evenly across four workers. The fifth
+  // prediction alone must equal the increment over the four-token prefix.
+  const auto five = scorer_.Score("", {chain[0], chain[3], chain[4]});
+  const auto last = scorer_.Score("", {chain[4]});
+  ASSERT_EQ(five.size(), 3);
+  ASSERT_EQ(last.size(), 1);
+  EXPECT_NEAR(five[2] - five[1], last[0], 0.001);
+
+  // Each two-token candidate contributes one decoded row to the shared
+  // 510-token context, provided their initial tokens are distinct.
+  std::string context = chain[0];
+  for (int i = 1; i < 510; ++i) context += " " + chain[0];
+  llama_token tokens[512];
+  ASSERT_EQ(llama_tokenize(vocab, context.data(), context.size(), tokens, 512,
+                           false, false),
+            510);
+  std::vector<llama_token> first;
+  std::vector<std::string> branches;
+  for (const auto& unit : units) {
+    const std::string text = unit + " " + chain[0];
+    if (llama_tokenize(vocab, text.data(), text.size(), tokens, 512, false,
+                       false) != 2 ||
+        std::find(first.begin(), first.end(), tokens[0]) != first.end()) {
+      continue;
+    }
+    first.push_back(tokens[0]);
+    branches.push_back(text);
+    if (branches.size() == 3) break;
+  }
+  ASSERT_EQ(branches.size(), 3);
+  const auto& a = branches[0];
+  const auto& b = branches[1];
+  const auto below = scorer_.Score(context, {a});
+  ASSERT_EQ(below.size(), 1);
+  EXPECT_TRUE(std::isfinite(below[0]));
+  const auto repeated = scorer_.Score(context, {a, a});
+  ASSERT_EQ(repeated.size(), 2);
+  EXPECT_DOUBLE_EQ(repeated[0], below[0]);
+  EXPECT_DOUBLE_EQ(repeated[1], below[0]);
+  const auto full = scorer_.Score(context, {a, b});
+  ASSERT_EQ(full.size(), 2);
+  EXPECT_TRUE(scorer_.Score(context, branches).empty());
+  const auto recovered = scorer_.Score(context, {b, a, b});
+  ASSERT_EQ(recovered.size(), 3);
+  EXPECT_NEAR(recovered[0], full[1], 0.001);
+  EXPECT_NEAR(recovered[1], full[0], 0.001);
+  EXPECT_DOUBLE_EQ(recovered[0], recovered[2]);
+}
+
+TEST_F(LoadedRinnaTest, InterruptedDecodeDoesNotAffectNextBatch) {
+  const std::vector<std::string> candidates = {"朝", "朝の電車",
+                                               "朝の電車が遅れた"};
+  const auto expected = scorer_.Score("今日は", candidates);
+  ASSERT_EQ(expected.size(), candidates.size());
+  // The first check precedes decode. Cancel from the graph callback.
+  int checks = 0;
+  const auto stopped = scorer_.Score("昨日は", {"夕方の空", "夕方の雲"},
+                                     [&] { return ++checks >= 2; });
+  EXPECT_GE(checks, 2);
+  EXPECT_TRUE(stopped.empty());
+  const auto next = scorer_.Score("今日は", candidates);
+  ASSERT_EQ(next.size(), expected.size());
+  for (size_t i = 0; i < expected.size(); ++i) {
+    EXPECT_DOUBLE_EQ(next[i], expected[i]);
+  }
 }
 
 TEST_F(LoadedRinnaTest, NormalizationOnlyAffectsModelInput) {

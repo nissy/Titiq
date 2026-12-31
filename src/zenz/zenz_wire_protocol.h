@@ -52,6 +52,12 @@ inline constexpr uint32_t kZenzVerifyStablePrefix = UINT32_MAX;
 inline constexpr uint32_t kZenzVerifyPreload = UINT32_MAX - 1;
 // Load the model without requesting the initial Space CPU batch width.
 inline constexpr uint32_t kZenzVerifyLivePreload = UINT32_MAX - 2;
+// v3/v4/v5 generate no text. Only continuations may echo the scorer's
+// branch_id in this reserved range of the otherwise unused limit.
+inline constexpr uint32_t kFirstZenzBranchId = uint32_t{1} << 31;
+inline constexpr bool IsZenzBranchId(uint32_t value) {
+  return value >= kFirstZenzBranchId && value < kZenzVerifyLivePreload;
+}
 // NumberUtil's ordinary and formal numerals, including both spellings of
 // zero. ASCII digits are compared after folding full-width characters.
 inline constexpr std::u32string_view kReviewNumberChars =
@@ -69,6 +75,11 @@ inline constexpr std::u32string_view kReviewNumberChars =
 // nonempty sentences (baseline first). Response value: one zero-based
 // index byte, no token information. Never ask an old scorer for v4.
 inline constexpr uint16_t kZenzWireVersionRerank = 4;
+// A v3 Space check advertising " batch_verify=1" allows continuations
+// on its branch to send two nonempty sentences separated by a single NUL.
+// Same headers and combined target limit as v3. Only the first sentence
+// is answered. The second is a speculative check, never a replacement.
+inline constexpr uint16_t kZenzWireVersionBatchVerify = 5;
 inline constexpr uint32_t kMaxRerankChoices = 16;
 inline constexpr uint32_t kZenzWireMaxVerifyTargetBytes = 4096;
 inline constexpr uint16_t kZenzWireKindRequest = 1;

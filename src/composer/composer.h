@@ -151,6 +151,11 @@ class ComposerData {
   void GetSubTransliterations(size_t position, size_t size,
                               transliteration::Transliterations* t13ns) const;
 
+  // One set of transliterations per consecutive range, starting at zero.
+  // Lengths count characters in the composition, not the resulting text.
+  std::vector<transliteration::Transliterations> GetSegmentTransliterations(
+      absl::Span<const size_t> lengths) const;
+
   absl::string_view source_text() const { return source_text_; }
 
  private:

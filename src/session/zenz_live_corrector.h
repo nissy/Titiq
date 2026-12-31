@@ -19,6 +19,15 @@
 namespace mozc {
 namespace session {
 
+// Assigned by one scorer process for a single pending check. Never carry
+// the number over to another process, including one with a recycled PID.
+struct ZenzBranch {
+  uint32_t id = 0;
+  int32_t pid = 0;
+  int32_t pid_version = 0;
+  bool batch_verify = false;
+};
+
 struct ZenzLiveRequest {
   uint32_t generation = 0;
 
@@ -48,6 +57,10 @@ struct ZenzLiveRequest {
   bool prepare_rerank = false;
   enum class Preload { kNone, kSpace, kLive };
   Preload preload = Preload::kNone;
+  ZenzBranch branch;
+  // Optional second sentence for the next check, with the same privacy
+  // requirements as verify_target. Only the main check gets a response.
+  std::string verify_alternative;
 };
 
 struct ZenzLiveResponse {
@@ -63,6 +76,7 @@ struct ZenzLiveResponse {
 
   // For a verify request, the checked tokens (see ZenzLiveRequest::verify).
   std::vector<zenz::ZenzTokenInfo> tokens;
+  ZenzBranch branch;
 };
 
 class ZenzClient {

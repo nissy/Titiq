@@ -30,9 +30,11 @@
 #ifndef MOZC_CONVERTER_NBEST_GENERATOR_H_
 #define MOZC_CONVERTER_NBEST_GENERATOR_H_
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include "absl/base/nullability.h"
@@ -187,7 +189,13 @@ class NBestGenerator {
 
   void MakeCandidate(converter::Candidate& candidate, int32_t cost,
                      int32_t structure_cost, int32_t wcost,
-                     absl::Span<const Node* absl_nonnull const> nodes) const;
+                     absl::Span<const Node* const absl_nonnull> nodes);
+  void BuildCandidateFields(
+      converter::Candidate& candidate, int32_t cost, int32_t structure_cost,
+      int32_t wcost, absl::Span<const Node* const absl_nonnull> nodes) const;
+  void FillProperNounSpans(converter::Candidate& candidate,
+                           absl::Span<const Node* const absl_nonnull> nodes);
+  absl::Span<const Node* const> SurnamesAt(uint16_t position);
 
   converter::CandidateFilter::ResultType MakeCandidateFromElement(
       const ConversionOptions& options, absl::string_view original_key,
@@ -216,6 +224,20 @@ class NBestGenerator {
       const Node* absl_nonnull node, const QueueElement* absl_nullable next,
       int32_t fx, int32_t gx, int32_t structure_gx, int32_t w_gx);
 
+  // Only connections are shared, never path costs or agenda elements.
+  struct Connection {
+    const Node* absl_nonnull left;
+    int cost;
+    int penalty;
+  };
+  struct Connections {
+    const Node* absl_nullable right = nullptr;
+    size_t size = 0;
+    std::array<Connection, 16> links;
+  };
+  std::array<Connections, 16> connections_;
+  void Expand(const QueueElement& top);
+
   // References to relevant modules.
   const dictionary::UserDictionaryInterface& user_dictionary_;
   const Segmenter& segmenter_;
@@ -229,6 +251,9 @@ class NBestGenerator {
   Agenda agenda_;
   Arena<QueueElement> arena_;
   std::vector<const Node* absl_nonnull> top_nodes_;
+  std::vector<const Node* absl_nonnull> path_nodes_;
+  std::optional<uint16_t> surname_position_;
+  std::vector<const Node* absl_nonnull> surnames_;
   converter::CandidateFilter filter_;
   bool viterbi_result_checked_ = false;
   Options options_;

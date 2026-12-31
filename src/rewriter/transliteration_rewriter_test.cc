@@ -266,6 +266,10 @@ TEST_F(TransliterationRewriterTest, T13nWithMultiSegmentsTest) {
     const Segment& seg = segments.conversion_segment(1);
     EXPECT_EQ(seg.meta_candidate(transliteration::HIRAGANA).value, "いんぼう");
     EXPECT_EQ(seg.meta_candidate(transliteration::HALF_ASCII).value, "inbou");
+    EXPECT_EQ(seg.meta_candidate(transliteration::HALF_ASCII_CAPITALIZED).value,
+              "Inbou");
+    EXPECT_EQ(seg.meta_candidate(transliteration::HALF_KATAKANA).value,
+              "ｲﾝﾎﾞｳ");
   }
 }
 
