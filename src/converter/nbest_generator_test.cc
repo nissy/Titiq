@@ -83,6 +83,9 @@ class NBestGeneratorTestPeer
     EXPECT_TRUE(value_.agenda_.IsEmpty());
     return top;
   }
+  bool HasBoundary(const Node& left, const Node& right) const {
+    return value_.segmenter_.IsBoundary(left, right, false);
+  }
   bool HasCached(const Node* right) const {
     for (const auto& entry : value_.connections_)
       if (entry.right == right) return true;
@@ -300,6 +303,50 @@ TEST_F(NBestGeneratorTest, InteriorAndRightEdgeUseCurrentPathCosts) {
   EXPECT_EQ(edge->gx, 100000 + (178 - 62) + 3453 + 23);
   EXPECT_EQ(edge->structure_gx, 29 + 3453 / 2);
   EXPECT_EQ(edge->w_gx, 37 + 3453 / 2);
+}
+
+TEST_F(NBestGeneratorTest, SameRightIdPreservesIndividualConnections) {
+  using Generator = NBestGenerator<CachingConnector<true>>;
+  MockDataAndImmutableConverter data;
+  Lattice lattice;
+  lattice.SetKey("1b");
+  const auto add = [&](int cost) {
+    Node* left = lattice.NewNode();
+    left->key = "1";
+    left->rid = data.GetPosMatcher().GetGeneralNounId();
+    left->attributes = Node::STARTS_WITH_PARTICLE;
+    lattice.Insert(0, left);
+    left->cost = cost;
+    return left;
+  };
+  Node* first = add(1);
+  Node* chosen = add(4);
+  Node* last = add(2);
+  Node* letter = add(5);
+  letter->key = "a";
+  Node* history = add(6);
+  history->node_type = Node::HIS_NODE;
+  Node* particle = add(3);
+  Node* ordinary = add(7);
+  ordinary->attributes = 0;
+  Node* right = lattice.NewNode();
+  right->key = "b";
+  right->constrained_prev = chosen;
+  lattice.Insert(1, right);
+  auto generator = data.CreateNBestGenerator(
+      lattice, ConvReq(ConversionRequest::CONVERSION));
+  NBestGeneratorTestPeer peer(*generator);
+  // Find a grammar boundary where only STARTS_WITH_PARTICLE allows the
+  // interior connection. The same ID must not make the ordinary node valid.
+  while (right->lid < 2048 && !peer.HasBoundary(*ordinary, *right))
+    ++right->lid;
+  ASSERT_LT(right->lid, 2048);
+  generator->Reset(*lattice.bos_node(), *lattice.eos_node(),
+                   {Generator::STRICT});
+  const NBestGeneratorTestPeer::QueueElement path{right, nullptr, 0, 0, 0, 0};
+  const std::vector<const Node*> expected = {chosen, first, last, particle};
+  EXPECT_EQ(peer.ExpandNodes(path), expected);
+  EXPECT_EQ(peer.ExpandNodes(path), expected);
 }
 
 TEST_F(NBestGeneratorTest, LargeConnectionListsAreNeverTruncated) {

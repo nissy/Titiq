@@ -79,9 +79,12 @@ bool StartsWithAlphabetKey(const Node& node) {
   return !node.key.empty() && absl::ascii_isalpha(node.key.front());
 }
 
+bool EndsWithAlphabetKey(const Node& node) {
+  return !node.key.empty() && absl::ascii_isalpha(node.key.back());
+}
+
 bool IsBetweenAlphabetKeys(const Node& left, const Node& right) {
-  return !left.key.empty() && absl::ascii_isalpha(left.key.back()) &&
-         StartsWithAlphabetKey(right);
+  return EndsWithAlphabetKey(left) && StartsWithAlphabetKey(right);
 }
 
 }  // namespace
@@ -725,6 +728,13 @@ void NBestGenerator<TConnector>::Expand(const QueueElement& top) {
   }
   entry.right = &right;
   entry.size = 0;
+  // Consecutive homophones often have identical grammar. Within this
+  // expansion the right node and edge are fixed. Share only the boundary
+  // and transition, never the left node, its path cost or its adjustment.
+  const bool check_alphabet = !edge && StartsWithAlphabetKey(right);
+  const Node* previous = nullptr;
+  BoundaryCheckResult boundary = INVALID;
+  int transition = 0;
   for (const Node* left : lattice_.end_nodes(right.begin_pos)) {
     // Skip nodes overlapping the start of this segment.
     if (left->begin_pos < begin_node_->end_pos &&
@@ -734,10 +744,20 @@ void NBestGenerator<TConnector>::Expand(const QueueElement& top) {
     if (left_edge && (delta > kCostDiff ||
                       (left != begin_node_ && left->rid == begin_node_->rid)))
       continue;
-    const BoundaryCheckResult boundary = BoundaryCheck(*left, right, edge);
+    if (!previous || previous->rid != left->rid ||
+        previous->node_type != left->node_type ||
+        ((previous->attributes ^ left->attributes) &
+         Node::STARTS_WITH_PARTICLE) ||
+        (check_alphabet &&
+         EndsWithAlphabetKey(*previous) != EndsWithAlphabetKey(*left)) ||
+        right.constrained_prev == left || right.constrained_prev == previous) {
+      previous = left;
+      boundary = BoundaryCheck(*left, right, edge);
+      if (boundary != INVALID) transition = GetTransitionCost(*left, right);
+    }
     if (boundary == INVALID) continue;
     const Connection link{
-        left, GetTransitionCost(*left, right) + delta,
+        left, transition + delta,
         boundary == VALID_WEAK_CONNECTED ? kWeakConnectedPenalty : 0};
     if (left_edge) {
       // Compare fx without the common right.wcost + top.gx, preserving

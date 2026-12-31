@@ -458,6 +458,9 @@ class Session {
     // protected-word check may reuse a suggestion from this same request.
     // ConversionRequestOnly deliberately drops both.
     std::optional<CapturedConversion> captured;
+    // Only the next proposal in this verification may use this lookup.
+    // Never replace the captured path of the sentence still being scored.
+    std::optional<CapturedConversion> prepared_suggestion;
     // Covers all scoring rounds, including a change of focus source.
     DictionarySnapshot dictionary;
     ZenzBranch branch;
@@ -1083,7 +1086,11 @@ class Session {
   bool FinishZenzVerifyOnSpace(mozc::commands::Command* command,
                                std::string prefix,
                                absl::string_view reason);
+  void PrepareZenzSuggestion(PendingZenzLiveCorrection& check,
+                             absl::string_view alternative);
   void CheckZenzSuggestion(PendingZenzLiveCorrection& check);
+  bool NeedsFocusPlan() const;
+  std::optional<uint64_t> CaptureFocusRevision() const;
   bool SubmitFocusCandidate(const std::string& baseline);
   bool RerankEnabled() const;
   bool RerankEnabledOnSpace() const;

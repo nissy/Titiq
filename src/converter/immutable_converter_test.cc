@@ -29,7 +29,9 @@
 
 #include "converter/immutable_converter.h"
 
+#include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <memory>
 #include <string>
@@ -360,6 +362,55 @@ TEST(ImmutableConverterTest, MakeLatticeKatakana) {
   const Node* node = lattice.begin_nodes(0).back();
   EXPECT_EQ(node->key, "カタカナ");
   EXPECT_EQ(node->value, "カタカナ");
+}
+
+TEST(ImmutableConverterTest,
+     SharedIncomingCostsRespectConstraintsAndBoundaries) {
+  MockDataAndImmutableConverter fixture;
+  const auto& pos = fixture.GetPosMatcher();
+  const auto noun = pos.GetGeneralNounId();
+  const auto verb = pos.GetContentWordWithConjugationId();
+  Segments segments;
+  Segment* first = segments.add_segment();
+  first->set_segment_type(Segment::FIXED_BOUNDARY);
+  first->set_key("ab");
+  segments.add_segment()->set_key("c");
+  Lattice lattice;
+  lattice.SetKey("abc");
+  const auto add = [&](size_t start, std::string key, uint16_t id, int cost) {
+    Node* node = lattice.NewNode();
+    node->key = std::move(key);
+    node->lid = node->rid = id;
+    node->wcost = cost;
+    lattice.Insert(start, node);
+    return node;
+  };
+  Node* left = add(0, "a", noun, 0);
+  Node* tied = add(0, "a", noun, 0);
+  Node* right = add(1, "b", verb, 10);
+  Node* forced = add(1, "b", verb, 20);
+  forced->constrained_prev = tied;
+  Node* crossing = add(1, "bc", verb, -100);
+  Node* cheaper = add(1, "b", verb, -5);
+  Node* last = add(2, "c", verb, 1);
+
+  for (int bonus : {0, 500}) {
+    ConversionOptions options;
+    options.particle_omission_transition_cost_bonus = bonus;
+    ASSERT_TRUE(
+        fixture.GetConverterTestPeer().Viterbi(options, segments, &lattice));
+    const int incoming =
+        left->cost + std::max(0, fixture.Transition(noun, verb) - bonus);
+    EXPECT_EQ(right->prev, left);
+    EXPECT_EQ(right->cost, incoming + 10);
+    EXPECT_EQ(forced->prev, tied);
+    EXPECT_EQ(forced->cost, incoming + 20);
+    EXPECT_EQ(crossing->prev, nullptr);
+    EXPECT_EQ(cheaper->prev, left);
+    EXPECT_EQ(cheaper->cost, incoming - 5);
+    EXPECT_EQ(last->prev, cheaper);
+    EXPECT_EQ(last->cost, cheaper->cost + fixture.Transition(verb, verb) + 1);
+  }
 }
 
 TEST(ImmutableConverterTest, NotConnectedTest) {
