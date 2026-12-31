@@ -22510,7 +22510,6 @@ TEST_F(SessionTest, ZenzUsesOnlyCurrentCollocationsOnAnUncorrectedPath) {
       SCOPED_TRACE(test);
       auto& pending = peer.start_zenz_check();
       pending.space = !live;
-      pending.confidence_margin = 1.0f;
       engine::ConversionForCheck source;
       source.checked_heads.resize(3);
       auto& left = source.checked_heads[0];
@@ -22934,6 +22933,139 @@ void StartLiveReview(Session& session, SessionTestPeer& peer,
   ASSERT_TRUE(peer.MaybeScheduleZenzLiveCorrection(&command));
   command.Clear();
   ASSERT_TRUE(peer.AdvancePendingZenzLiveCorrection(&command));
+}
+
+TEST_F(SessionTest, ContextualKanjiRequiresPlainWordAndCompletePrompt) {
+  enum Mode {
+    kPlain,
+    kHidden,
+    kTruncated,
+    kLearned,
+    kSplit,
+    kRetry,
+    kTyping,
+    kCorrected,
+    kLongTarget,
+    kMixedTarget,
+    kOtherReading,
+    kStrong
+  };
+  struct Client final : ZenzClient {
+    explicit Client(Mode mode) : mode(mode) {}
+    const Mode mode;
+    bool IsAvailable() const override { return true; }
+    ZenzLiveResponse Convert(const ZenzLiveRequest& request) override {
+      ZenzLiveResponse response;
+      response.ok = request.verify;
+      response.generation = request.generation;
+      response.key = request.key;
+      response.debug =
+          mode == kTruncated
+              ? "verify context_steps_dropped=1 conditions_dropped=0"
+              : "verify context_steps_dropped=0 conditions_dropped=0";
+      if (request.verify_target == "機械") {
+        response.tokens = {
+            VerifyToken("機", 0, {}),
+            VerifyToken("械", -1,
+                        {{"会", mode == kStrong ? 0.0f : -.5f}, {"械", -1}}),
+            VerifyToken("", 0, {})};
+      } else {
+        EXPECT_EQ(request.verify_target, mode == kStrong ? "機会費" : "機会");
+        response.tokens = {VerifyToken(request.verify_target, 0, {}),
+                           VerifyToken("", 0, {})};
+      }
+      return response;
+    }
+  };
+  for (bool live : {false, true}) {
+    for (Mode mode :
+         {kPlain, kHidden, kTruncated, kLearned, kSplit, kRetry, kTyping,
+          kCorrected, kLongTarget, kMixedTarget, kOtherReading, kStrong}) {
+      SCOPED_TRACE(mode);
+      SCOPED_TRACE(live);
+      ScopedClockMock clock(absl::UnixEpoch());
+      MockEngine engine;
+      auto converter = CreateEngineConverterMock(&engine);
+      Session session(engine);
+      SessionTestPeer peer(session);
+      InitSessionToPrecomposition(&session);
+      auto config = session.context().GetConfig();
+      config.set_use_live_conversion(false);
+      config.set_use_zenz_live_correction(true);
+      config.set_zenz_live_correction_left_context_length(20);
+      session.SetConfig(config);
+      commands::Command command;
+      InsertCharacterString("きかい", "kikai", &session, &command);
+      auto* client = peer.context_()->mutable_client_context();
+      client->set_preceding_text("またの");
+      client->set_zenz_preceding_text(mode == kHidden ? "" : "またの");
+      Segments source;
+      const auto add = [&](const char* reading, const char* word) {
+        auto* part = source.add_segment();
+        part->set_key(reading);
+        auto* c = part->add_candidate();
+        c->key = c->content_key = reading;
+        c->value = c->content_value = word;
+        if (mode == kLearned)
+          c->attributes |= converter::Attribute::USER_SEGMENT_HISTORY_REWRITER;
+        // The candidate key still equals the typed reading in both cases.
+        if (mode == kTyping)
+          c->reading_correction =
+              converter::Candidate::ReadingCorrection::kTyping;
+        if (mode == kTyping || mode == kCorrected)
+          c->corrected_reading = "きがい";
+      };
+      if (mode == kSplit) {
+        add("き", "機");
+        add("かい", "械");
+      } else {
+        add("きかい", "機械");
+      }
+      EXPECT_CALL(*converter, StartConversion(_, _))
+          .WillRepeatedly(DoAll(SetArgPointee<1>(source), Return(true)));
+      EXPECT_CALL(*converter, StartConversionWithSurfacePrefix(_, _, _, _))
+          .WillRepeatedly([&](const ConversionRequest&,
+                              const SurfacePrefixConstraint& constraint,
+                              Segments* out, SurfacePrefixOutcome* outcome) {
+            EXPECT_TRUE(mode == kPlain || mode == kLongTarget ||
+                        mode == kMixedTarget || mode == kOtherReading ||
+                        mode == kStrong);
+            EXPECT_EQ(constraint.prefix, "機会");
+            *out = source;
+            auto* c = out->mutable_conversion_segment(0)->mutable_candidate(0);
+            c->value = c->content_value = mode == kLongTarget || mode == kStrong
+                                              ? "機会費"
+                                          : mode == kMixedTarget ? "機会に"
+                                                                 : "機会";
+            if (mode == kOtherReading) c->key = "べつ";
+            *outcome = SurfacePrefixOutcome::kApplied;
+            return true;
+          });
+      peer.zenz_live_corrector_() =
+          std::make_unique<ZenzLiveCorrector>(std::make_unique<Client>(mode));
+      command.Clear();
+      if (live) {
+        ASSERT_NO_FATAL_FAILURE(
+            StartLiveReview(session, peer, source, "きかい", "機械", command));
+      } else {
+        ASSERT_TRUE(session.Convert(&command));
+      }
+      ASSERT_TRUE(peer.zenz_checking());
+      EXPECT_EQ(peer.zenz_check().has_prompt_context, mode != kHidden);
+      if (mode == kRetry) peer.zenz_check().retry_protection = false;
+      for (int i = 0; i < (mode == kPlain || mode == kStrong ? 2 : 1); ++i) {
+        ASSERT_TRUE(peer.zenz_checking());
+        ASSERT_TRUE(peer.zenz_live_corrector_()->WaitForResult(
+            peer.zenz_check().generation, absl::Now() + absl::Seconds(1)));
+        command.Clear();
+        ASSERT_TRUE(peer.AdvancePendingZenzLiveCorrection(&command));
+      }
+      EXPECT_FALSE(peer.zenz_checking());
+      EXPECT_EQ(GetComposition(command), mode == kStrong  ? "機会費"
+                                         : mode == kPlain ? "機会"
+                                                          : "機械");
+    }
+  }
 }
 
 TEST_F(SessionTest, CompoundReviewRequiresDictionaryReplayBeforeScoring) {

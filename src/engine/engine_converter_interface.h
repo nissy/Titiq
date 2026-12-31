@@ -91,6 +91,9 @@ struct ConversionForCheck {
   std::vector<converter::Candidate> checked_heads;
   // Distinct spellings in list order. An ineligible rank stays empty.
   std::vector<std::vector<std::string>> review_groups;
+  // Only extraction can certify the original candidate. Its reading alone
+  // does not distinguish a typing correction from an ordinary word.
+  bool plain_single_word = false;
 };
 
 // Only the accepted plan survives the check for live-to-Space replay.

@@ -446,6 +446,14 @@ bool MatchesTypedReading(const engine::ConversionForCheck& conversion,
   return key.empty();
 }
 
+bool PlainSingleWordWithReading(const engine::ConversionForCheck& conversion,
+                                absl::string_view key) {
+  return conversion.plain_single_word && conversion.segments.size() == 1 &&
+         conversion.segments.front().value == conversion.value &&
+         conversion.user_ranges.empty() && conversion.proper_nouns.empty() &&
+         MatchesTypedReading(conversion, key);
+}
+
 // Locate a user's word in the reading by its segment, then by its content
 // word when it is not the whole segment (see UserWordRange()).
 std::optional<size_t> UserWordReadingOffset(
@@ -4667,6 +4675,10 @@ bool Session::CanReuseConversion() const {
   const char* mode = std::getenv("TITIQ_VERIFY_REUSE_SHOWN");
   if (mode && absl::string_view(mode) == "0") return false;
 #endif
+  return HasPlainConversionInput();
+}
+
+bool Session::HasPlainConversionInput() const {
   return FieldLearningEnd() == LearningEnd::kNow &&
          !context_->reconverting_selection() &&
          context_->composer().source_text().empty() &&
@@ -5242,7 +5254,6 @@ void Session::BeginZenzCheck(PendingZenzLiveCorrection pending,
             ? Standalone::kReported
             : Standalone::kInferred;
   }
-  pending.confidence_margin = ZenzConfidenceMarginFor(pending.key, has_context);
   pending.keep_kanji_words =
       !has_context &&
       Util::CharsLen(pending.key) <= kZenzConfidenceShortKeyChars;
@@ -5315,9 +5326,13 @@ void Session::PendingZenzLiveCorrection::BeginVerification(
     }
     if (!rest.empty()) collocations.clear();
   }
-  verify_fixer.emplace(mozc_value, confidence_margin,
-                       std::move(protection.ranges), enable_review,
-                       std::move(collocations));
+  contextual_word = has_prompt_context && !initial_reconversion &&
+                    reading_corrections.empty() &&
+                    conversion.value == mozc_value &&
+                    PlainSingleWordWithReading(conversion, key);
+  verify_fixer.emplace(
+      mozc_value, ZenzConfidenceMarginFor(key, has_prompt_context),
+      std::move(protection.ranges), enable_review, std::move(collocations));
   SaveChoices(std::move(conversion));
 }
 
@@ -6094,7 +6109,15 @@ bool Session::AdvancePendingZenzLiveCorrection(commands::Command* command,
                              ? Rerank::kReady
                              : Rerank::kUnavailable;
       }
-      pending.verify_fixer->OnVerified(std::move(response->tokens));
+      // A retry can take ownership after the initial conversion was made.
+      std::optional<float> initial_margin;
+      if (pending.contextual_word && pending.verify_fixer->verifies() == 0 &&
+          !pending.retry_protection && HasPlainConversionInput()) {
+        initial_margin = ZenzConfidenceMarginFor(
+            pending.key, pending.has_prompt_context, pending.mozc_value);
+      }
+      pending.verify_fixer->OnVerified(std::move(response->tokens),
+                                       initial_margin);
     } else {
       pending.verify_fixer->OnVerified(std::nullopt);
     }
@@ -7361,6 +7384,14 @@ void Session::CheckZenzSuggestion(PendingZenzLiveCorrection& check) {
   }
   ZenzVerifyFixer::ConversionResult result;
   if (converted && outcome == SurfacePrefixOutcome::kApplied) {
+    // A prefix alone cannot certify the complete spelling or its reading.
+    // Reject the path before recording any changes or offering it for review.
+    if (fixer.IsContextualProposal() &&
+        (!IsZenzKanjiPair(converted->value) ||
+         !PlainSingleWordWithReading(*converted, check.key))) {
+      fixer.OnConverted(result);
+      return;
+    }
     // Romanization is never a user rejection.
     if (check.WouldRomanizeJapanese(*converted)) {
       result.kept_word = true;

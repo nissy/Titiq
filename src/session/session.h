@@ -472,7 +472,7 @@ class Session {
     ZenzBranch branch;
     uint32_t generation = 0;
     std::string key;
-    float confidence_margin = 0.0f;
+    bool contextual_word = false;
     std::string context_class;
     bool has_prompt_context = false;
     // An empty history is sufficient for the original first-kana and
@@ -1020,6 +1020,7 @@ class Session {
   bool OutputPendingZenzCheck(commands::Command* command) const;
   bool ApplyZenzLiveCorrection(mozc::commands::Command* command);
   void InvalidateShownConversion();
+  bool HasPlainConversionInput() const;
   bool CanReuseConversion() const;
   bool MatchesConversion(const CapturedConversion& capture,
                          const PendingZenzLiveCorrection& pending) const;

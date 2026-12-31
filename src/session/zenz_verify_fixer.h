@@ -150,8 +150,15 @@ class ZenzVerifyFixer {
   // of this sentence without accepting a fix or requesting another score.
   void OnKeptSpelling();
   bool has_kept_spelling() const { return !kept_spellings_.empty(); }
+  // Only the contextual fallback can propose a below-threshold edit.
+  bool IsContextualProposal() const {
+    return phase_ == Phase::kConvert && choice_ < choices_.size() &&
+           choices_[choice_].second < threshold_;
+  }
   // The answer to a kVerify step: its tokens, or nullopt if it failed.
-  void OnVerified(std::optional<std::vector<zenz::ZenzTokenInfo>> tokens);
+  // A contextual margin is only valid for the first complete prompt.
+  void OnVerified(std::optional<std::vector<zenz::ZenzTokenInfo>> tokens,
+                  std::optional<float> initial_margin = std::nullopt);
   // The answer to a kConvert step.
   void OnConverted(const ConversionResult& result);
 
@@ -305,7 +312,7 @@ class ZenzVerifyFixer {
 
   void TryNextChoice();
   bool CanAnticipateEdit() const;
-  void FindNextEdit();
+  void FindNextEdit(std::optional<float> initial_margin = std::nullopt);
   void Finish(Stop stop);
 
   struct KeptSpelling {

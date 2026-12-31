@@ -1204,6 +1204,12 @@ std::optional<ConversionForCheck> EngineConverter::ExtractForCheck(
     const bool whole_segment = ranking == RankingResult::kPinned ||
                                contextual_choice ||
                                IsExplicitLiveChoice(segment, reading_offset);
+    if (segments.conversion_segments_size() == 1 && !whole_segment &&
+        !preferences.checked_plan && PlainWord(top, segment.key()) &&
+        top.corrected_reading.empty() && !top.typing_correction_origin &&
+        !top.typing_correction_scope) {
+      result.plain_single_word = true;
+    }
     if ((whole_segment || (top.attributes & kFromUser) != 0) && length > 0) {
       result.user_ranges.push_back(
           UserWordRange(top, chars, length, whole_segment));

@@ -1744,7 +1744,8 @@ void ZenzVerifyFixer::Finish(Stop stop) {
 }
 
 void ZenzVerifyFixer::OnVerified(
-    std::optional<std::vector<zenz::ZenzTokenInfo>> tokens) {
+    std::optional<std::vector<zenz::ZenzTokenInfo>> tokens,
+    std::optional<float> initial_margin) {
   if (phase_ == Phase::kReadDigits) {
     // A causal score at each draft token predicts that token from
     // the preceding prefix alone. Never read past a mismatch.
@@ -1841,10 +1842,10 @@ void ZenzVerifyFixer::OnVerified(
                            std::move(*tokens),
                            focus_source_,
                            std::move(review_groups_)});
-  FindNextEdit();
+  FindNextEdit(initial_margin);
 }
 
-void ZenzVerifyFixer::FindNextEdit() {
+void ZenzVerifyFixer::FindNextEdit(std::optional<float> initial_margin) {
   auto& input = focus_inputs_.back();
   // Never carry a position into a different prefix. Keep these ranges
   // local to scoring, separate from user choices and dictionary entries.
@@ -1853,8 +1854,22 @@ void ZenzVerifyFixer::FindNextEdit() {
     if (sentence_.starts_with(prefix)) input.ranges.emplace_back(pos, pos + 1);
   }
   const std::string checked = Fold(sentence_);
-  const auto found = FindZenzVerifyDisagreement(
-      input.tokens, checked, threshold_, input.ranges, initial_collocations_);
+  auto found = FindZenzVerifyDisagreement(input.tokens, checked, threshold_,
+                                          input.ranges, initial_collocations_);
+  // A weak early proposal with no dictionary path must not displace a
+  // stronger one later in the word, or add choices to an ordinary edit.
+  if (!found && initial_margin && *initial_margin < threshold_ &&
+      verifies_ == 1 && complete_prompts_ && input.ranges.empty()) {
+    found = FindZenzVerifyDisagreement(input.tokens, checked, *initial_margin,
+                                       input.ranges, initial_collocations_);
+    if (found) {
+      // Avoid a digit draft or kana lookup for a kanji-only proposal.
+      std::erase_if(found->choices, [](const auto& choice) {
+        return !Util::IsScriptType(choice.first, Util::KANJI);
+      });
+      if (found->choices.empty()) found.reset();
+    }
+  }
   if (!found.has_value()) {
     Finish(Stop::kPassed);
     return;

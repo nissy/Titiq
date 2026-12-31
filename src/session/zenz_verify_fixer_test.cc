@@ -49,6 +49,52 @@ std::vector<ZenzTokenInfo> Agreeing(const std::string& sentence,
   return tokens;
 }
 
+TEST(ZenzVerifyFixerTest, ContextMarginNeverDisplacesAnOrdinaryEdit) {
+  ZenzVerifyFixer fixer("機械", 1);
+  fixer.RecordPromptCoverage(
+      "verify context_steps_dropped=0 conditions_dropped=0");
+  fixer.OnVerified(
+      std::vector{Token("機", -1, {{"奇", -.5}, {"機", -1}}),
+                  Token("械", -2, {{"会", -1}, {"界", -1.5}, {"械", -2}}),
+                  End()},
+      0.5f);
+  ASSERT_EQ(fixer.NextStep().kind, Kind::kConvert);
+  ASSERT_EQ(fixer.NextStep().text, "機会");
+  EXPECT_FALSE(fixer.IsContextualProposal());
+  // Even when the ordinary candidate fails, do not append a weaker one.
+  fixer.OnConverted({"機械", false, false});
+  EXPECT_EQ(fixer.stop(), Stop::kNoPath);
+  EXPECT_EQ(fixer.sentence(), "機械");
+}
+
+TEST(ZenzVerifyFixerTest, ContextMarginOnlyProposesTheFirstRevision) {
+  for (const bool truncated : {false, true}) {
+    ZenzVerifyFixer fixer("機械", 1);
+    fixer.RecordPromptCoverage(
+        truncated ? "verify context_steps_dropped=1 conditions_dropped=0"
+                  : "verify context_steps_dropped=0 conditions_dropped=0");
+    fixer.OnVerified(std::vector{Token("機", -2, {{"奇", -1.5}, {"機", -2}}),
+                                 Token("械", -2, {}), End()},
+                     0.5f);
+    if (truncated) {
+      EXPECT_EQ(fixer.stop(), Stop::kPassed);
+      EXPECT_EQ(fixer.sentence(), "機械");
+      continue;
+    }
+    ASSERT_EQ(fixer.NextStep().kind, Kind::kConvert);
+    ASSERT_EQ(fixer.NextStep().text, "奇");
+    EXPECT_TRUE(fixer.IsContextualProposal());
+    fixer.OnConverted({.value = "奇怪", .applied = true});
+    ASSERT_EQ(fixer.NextStep().kind, Kind::kVerify);
+    fixer.OnVerified(
+        std::vector{Token("奇", -1, {}),
+                    Token("怪", -1, {{"会", -.5}, {"怪", -1}}), End()},
+        0.5f);
+    EXPECT_EQ(fixer.stop(), Stop::kPassed);
+    EXPECT_EQ(fixer.sentence(), "奇怪");
+  }
+}
+
 TEST(ZenzVerifyFixerTest, VerifyAlternativeUsesOnlyTheNewlySplitWord) {
   using Groups = ZenzVerifyFixer::Groups;
   for (const bool protected_word : {false, true}) {
