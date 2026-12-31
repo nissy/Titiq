@@ -1,8 +1,7 @@
 [
   {
-    "name": "two_kana_completion",
-    "config": {"suggest": true},
-    "variants": {"live_off": {"live_conversion": false}, "live_on": {"live_conversion": true}},
+    "name": "two_kana_completion.live_off",
+    "config": {"suggest": true, "live_conversion": false},
     "steps": [
       {"type": "yoro"}, {"key": "Tab"},
       {"check": {"marked": "よろしく", "focused_index": 0}, "label": "complete the reading"},
@@ -12,8 +11,28 @@
       {"type": "omo"}, {"key": "Tab"},
       {"check": {"marked": "思う"}, "label": "another common completion"},
       {"key": "Escape", "repeat": 3},
-      {"type": "neko"}, {"key": "Tab"},
-      {"check": {"marked": "猫"}, "label": "a common whole word can still win"}
+      {"type": "neko"},
+      {"check": {"marked": "ねこ", "focused": "", "candidates_start": ["猫"]}, "label": "text and first suggestion before Tab"},
+      {"key": "Tab"},
+      {"check": {"marked": "猫", "focused": "猫", "focused_index": 0, "candidates_start": ["猫"], "committed": ""}, "label": "Tab selects the first suggestion shown"}
+    ]
+  },
+  {
+    "name": "two_kana_completion.live_on",
+    "config": {"suggest": true, "live_conversion": true},
+    "steps": [
+      {"type": "yoro"}, {"key": "Tab"},
+      {"check": {"marked": "よろしく", "focused_index": 0}, "label": "complete the reading"},
+      {"key": "Space"},
+      {"check": {"focused_index": 1}, "label": "advance within predictions"},
+      {"key": "Escape", "repeat": 3},
+      {"type": "omo"}, {"key": "Tab"},
+      {"check": {"marked": "思う"}, "label": "another common completion"},
+      {"key": "Escape", "repeat": 3},
+      {"type": "neko"},
+      {"check": {"marked": "猫", "focused": "", "candidates_start": ["ネコ"]}, "label": "text and first suggestion before Tab"},
+      {"key": "Tab"},
+      {"check": {"marked": "ネコ", "focused": "ネコ", "focused_index": 0, "candidates_start": ["ネコ"], "committed": ""}, "label": "Tab selects the first suggestion shown"}
     ]
   },
   {
