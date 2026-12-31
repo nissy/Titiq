@@ -283,7 +283,9 @@ bool RinnaScorer::Load(const std::string& path) {
   params.n_ctx = params.n_batch = params.n_ubatch = kCapacity;
   params.n_seq_max = kMaxCandidates;
   params.kv_unified = true;
-  params.n_threads = params.n_threads_batch = 6;
+  // Limit the workers that must reach each ggml barrier together.
+  // With six threads, more reranks miss their deadline under CPU contention.
+  params.n_threads = params.n_threads_batch = 4;
   params.no_perf = true;
   params.op_offload = false;
   state->context = llama_init_from_model(state->model, params);
