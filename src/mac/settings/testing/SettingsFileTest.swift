@@ -176,17 +176,29 @@ extension SettingsFileTest {
 
     private func input(_ audit: FileAudit) throws {
         try audit.edit(["use_live_conversion": true])
-        try audit.edit(["use_auto_conversion": true], also: ["use_live_conversion": false])
+        try audit.edit(["use_auto_conversion": true], also: ["use_live_conversion": false]) {
+            audit.store.punctuationAction = .convert
+        }
         for index in 0..<4 { try audit.edit(["auto_conversion_key": 1 << index]) }
         try audit.edit(["auto_conversion_key": 5])
-        try audit.edit(["use_direct_commit": true], also: ["use_auto_conversion": false])
+        try audit.edit(["use_direct_commit": true], also: ["use_auto_conversion": false]) {
+            audit.store.punctuationAction = .commit
+        }
         XCTAssertEqual(audit.store.number("auto_conversion_key"), 5)
         for index in 0..<9 { try audit.edit(["direct_commit_key": 1 << index]) }
         try audit.edit(["direct_commit_key": 257])
-        try audit.edit(["use_auto_conversion": true], also: ["use_direct_commit": false])
+        try audit.edit(["use_auto_conversion": true], also: ["use_direct_commit": false]) {
+            audit.store.punctuationAction = .convert
+        }
         XCTAssertEqual(audit.store.number("direct_commit_key"), 257)
         XCTAssertEqual(audit.store.number("auto_conversion_key"), 5)
         try audit.edit(["use_live_conversion": true], also: ["use_auto_conversion": false])
+        XCTAssertEqual(audit.store.punctuationAction, .none)
+        try audit.edit(["use_direct_commit": true]) { audit.store.punctuationAction = .commit }
+        XCTAssertTrue(audit.store.bool("use_live_conversion"))
+        try audit.edit(["use_direct_commit": false]) { audit.store.punctuationAction = .none }
+        XCTAssertEqual(audit.store.number("direct_commit_key"), 257)
+        XCTAssertEqual(audit.store.number("auto_conversion_key"), 5)
         try audit.values("shift_key_mode_switch", [0, 1, 2])
         try audit.switches([
             "use_japanese_layout", "auto_switch_composition_mode", "show_candidate_window_on_initial_conversion",
@@ -198,13 +210,19 @@ extension SettingsFileTest {
         ] {
             try audit.values(key, [min, max])
         }
-        for suffix in ["profile", "topic", "style", "settings"] {
-            let key = "zenz_live_correction_" + suffix
-            let kana = String(repeating: "あ", count: 127)
-            let emoji = String(repeating: "🍎", count: 64)
-            for (typed, saved) in [(kana + "い", kana + "い"), (emoji + "🍎", emoji), (kana + "🍎", kana), ("", "")] {
-                try audit.edit([key: saved]) { audit.store.zenzCondition(key).wrappedValue = typed }
-            }
+        // The retired fields must survive unrelated edits, including changes of field.
+        for suffix in ["topic", "style", "settings"] {
+            try audit.edit(["zenz_live_correction_" + suffix: "保存済みの" + suffix])
+        }
+        let profile = "zenz_live_correction_profile"
+        let limit = String(repeating: "🍎", count: 64)
+        try audit.values(profile, ["医療・看護", "自動車整備", limit])
+        // The last two scalars form one displayed character.
+        try audit.rejected(profile, String(repeating: "あ", count: 63) + "か\u{3099}")
+        try audit.rejected(profile, limit + "🍎")
+        try audit.edit([profile: ""])
+        for suffix in ["topic", "style", "settings"] {
+            XCTAssertEqual(audit.store.string("zenz_live_correction_" + suffix), "保存済みの" + suffix)
         }
         try characterForms(audit)
     }
@@ -237,7 +255,7 @@ extension SettingsFileTest {
         let store = SettingsStore(client: failing)
         let left = "一部の学習が残っている可能性があります。もう一度お試しください。"
         for (action, failed, noAnswer) in [
-            ("clearHistory", "学習履歴を消去できませんでした。", "変換サーバーが応答しません。設定を反映できませんでした。"),
+            ("clearHistory", "変換の学習データを削除できませんでした。", "変換サーバーが応答しません。設定を反映できませんでした。"),
             ("clearUnused", "未使用の入力履歴を削除できませんでした。",
              "変換サーバーが応答しません。未使用の入力履歴を削除できませんでした。"),
             ("clearPrediction", "入力履歴を削除できませんでした。", "変換サーバーが応答しません。設定を反映できませんでした。")

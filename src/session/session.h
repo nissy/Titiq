@@ -1137,6 +1137,7 @@ class Session {
   void MaybeUpdateCandidateActionFooter(mozc::commands::Output* output) const;
   // Marks the first of the suggestions shown while typing with Tab, as the
   // chosen rows are with their numbers, while Tab enters the predictions.
+  void ProjectPassiveSuggestions(mozc::commands::Output* output);
   void MarkPredictionKey(mozc::commands::Output* output) const;
   bool TabEntersPredictions() const;
   void OutputMode(mozc::commands::Command* command) const;

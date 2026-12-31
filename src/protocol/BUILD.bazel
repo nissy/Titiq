@@ -186,3 +186,12 @@ cc_proto_library(
     name = "engine_builder_cc_proto",
     deps = [":engine_builder_proto"],
 )
+
+cc_library(
+    name = "passive_suggestion",
+    hdrs = ["passive_suggestion.h"],
+    deps = [
+        ":commands_cc_proto",
+        "@com_google_absl//absl/strings:string_view",
+    ],
+)

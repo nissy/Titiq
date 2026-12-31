@@ -39,13 +39,6 @@ namespace mozc::renderer::mac {
 bool IsPassiveSuggestionCandidateWindow(
     const commands::CandidateWindow& candidate_window);
 
-// True when the passive suggestions are a single row that reads exactly as
-// the composition on screen does (with live conversion, its own result
-// offered again). Such a list tells nothing new, so it is not shown. A list
-// with any other row is shown whole: the rows keep the places the keys and
-// the mouse pick them by.
-bool IsPassiveSuggestionEchoingComposition(const commands::Output& output);
-
 // Whether the input panel opens while typing (choosing candidates always
 // opens it). |live|: live conversion shows the text converted, so the
 // reading tells something; without it the composition is the kana and the

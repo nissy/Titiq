@@ -10,6 +10,7 @@
 
 #include "config/config_handler.h"
 #include "google/protobuf/json/json.h"
+#include "protocol/passive_suggestion.h"
 #include "renderer/mac/CandidateView.h"
 #include "renderer/mac/RendererShadowWindow.h"
 #include "renderer/mac/WindowContent.h"
@@ -30,7 +31,6 @@ using mozc::renderer::mac::CreateRubyView;
 using mozc::renderer::mac::AttachToRubyPanel;
 using mozc::renderer::mac::CreateShadowImage;
 using mozc::renderer::mac::DetachFromRubyPanel;
-using mozc::renderer::mac::IsPassiveSuggestionEchoingComposition;
 using mozc::renderer::mac::LayoutRubyContent;
 using mozc::renderer::mac::PanelLeadingInset;
 using mozc::renderer::mac::SetRubyPanel;
@@ -38,29 +38,29 @@ using mozc::renderer::mac::SetRubyPanelJoinEdge;
 using mozc::renderer::mac::ShowsPanelWhileTyping;
 using Layout = mozc::renderer::mac::WindowContentLayout;
 
-// The suggestions for the example typed, かいじょうのふいんき, as the
-// predictor gives them: first a phrase typed before, from the history; then
-// the conversion result, which comes with the dictionary suggestions when
-// the results are included (no word of the dictionary reads as the whole
-// phrase). No more than the count set.
-commands::CandidateWindow TypingList(const config::Config &config) {
+// The example offers one history completion, then the dictionary conversion.
+// Like Session, cap the list before omitting repetitions of the displayed text.
+commands::CandidateWindow TypingList(const config::Config &config,
+                                     const commands::Preedit &preedit) {
   std::vector<const char *> values;
   if (mozc::config::CanSuggestHistory(config)) values.push_back("会場の雰囲気がいい");
-  if (!config.presentation_mode() && config.use_dictionary_suggest() && config.use_realtime_conversion()) {
+  if (!config.presentation_mode() && config.use_dictionary_suggest()) {
     values.push_back("会場の雰囲気");
   }
   values.resize(std::min<size_t>(values.size(), std::clamp<int>(config.suggestions_size(), 1, 9)));
   commands::CandidateWindow list;
   list.set_position(0);
   list.set_category(commands::SUGGESTION);
-  list.set_size(values.size());
   for (int i = 0; i < static_cast<int>(values.size()); ++i) {
+    if (commands::RepeatsPreedit(preedit, values[i])) continue;
+    const int index = list.candidate_size();
     auto *row = list.add_candidate();
-    row->set_index(i);
+    row->set_index(index);
     row->set_id(i);
     row->set_value(values[i]);
-    if (i == 0) row->mutable_annotation()->set_shortcut("tab");
+    if (index == 0) row->mutable_annotation()->set_shortcut("tab");
   }
+  list.set_size(list.candidate_size());
   return list;
 }
 
@@ -185,16 +185,10 @@ constexpr CGFloat kCaptionGap = 6;
   [_preedit sizeToFit];
   _preedit.frameOrigin = NSMakePoint(0, NSMaxY(_caption.frame) + kCaptionGap);
 
-  // What the renderer gets, and what it makes of it (CandidateController).
-  // While typing, a list that only repeats the text is not shown, and the
-  // panel opens only as ShowsPanelWhileTyping says.
-  commands::Output output;
-  output.mutable_preedit()->add_segment()->set_value(text.UTF8String);
-  *output.mutable_candidate_window() =
-      choosing ? ChoosingList(config.selection_shortcut()) : TypingList(config);
-  const auto &list = output.candidate_window();
-  const bool listed = list.candidate_size() > 0 &&
-                      (choosing || !IsPassiveSuggestionEchoingComposition(output));
+  commands::Preedit preedit;
+  preedit.add_segment()->set_value(text.UTF8String);
+  const auto list = choosing ? ChoosingList(config.selection_shortcut()) : TypingList(config, preedit);
+  const bool listed = list.candidate_size() > 0;
   // The correction line comes with live conversion while typing.
   const bool corrected = !choosing && live && config.use_spelling_correction();
   if (!choosing && !ShowsPanelWhileTyping(live, styles.ruby.reading_alone, listed, corrected)) {

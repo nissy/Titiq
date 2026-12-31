@@ -91,6 +91,10 @@ final class SettingsStore: InputOwner {
     }
     @discardableResult func save() -> Bool {
         guard loaded else { return false }
+        if let problem = profileProblem(string(Self.profileKey)) {
+            error = problem
+            return false
+        }
         guard dirty else {
             pendingExternalUnknownFields = nil
             return true
@@ -116,6 +120,10 @@ final class SettingsStore: InputOwner {
     /// the reset keeps them.
     @discardableResult func save(only keys: Set<String>) -> Bool {
         guard loaded else { return false }
+        if keys.contains(Self.profileKey), let problem = profileProblem(string(Self.profileKey)) {
+            error = problem
+            return false
+        }
         let saved = client.values()
         let edits = values.filter { key, value in
             keys.contains(key) && Self.isConfigKey(key) && !(saved[key] as? NSObject ?? NSNull()).isEqual(value)
@@ -185,19 +193,16 @@ final class SettingsStore: InputOwner {
             pendingEnglishRuleSources.removeAll()
             englishRuleSourceInputs = nil
         }
-        values[key] = value
-        if value as? Bool == true {
-            switch key {
-            case "use_live_conversion": values["use_auto_conversion"] = false
-            case "use_direct_commit":
-                values["use_auto_conversion"] = false
-            case "use_auto_conversion":
-                values["use_live_conversion"] = false
-                values["use_direct_commit"] = false
-            default: break
-            }
+        switch (key, value as? Bool) {
+        case ("use_auto_conversion", true): punctuationAction = .convert
+        case ("use_direct_commit", true): punctuationAction = .commit
+        case ("use_live_conversion", true) where punctuationAction == .convert:
+            punctuationAction = .none
+            values[key] = true
+        default: values[key] = value
         }
     }
+
     func bool(_ key: String) -> Bool { (values[key] as? NSNumber)?.boolValue ?? false }
     func number(_ key: String) -> Int { (values[key] as? NSNumber)?.intValue ?? 0 }
     func string(_ key: String) -> String { values[key] as? String ?? "" }
@@ -249,19 +254,12 @@ final class SettingsStore: InputOwner {
     func text(_ key: String) -> Binding<String> {
         Binding(get: { self.string(key) }, set: { self.set(key, $0) })
     }
-    func zenzCondition(_ key: String) -> Binding<String> {
-        Binding(get: { conditionPrefix(self.string(key)) }, set: { text in
-            let saved = self.baselineString(key)
-            let edited = conditionPrefix(text)
-            self.set(key, edited.utf8.elementsEqual(conditionPrefix(saved).utf8) ? saved : edited)
-        })
-    }
     // What to show when the action failed.
     func action(_ name: String) -> (title: String, message: String)? {
         let left = "一部の学習が残っている可能性があります。もう一度お試しください。"
         switch (client.performAction(name), name) {
         case (.done, _): return nil
-        case (.failed, "clearHistory"): return ("学習履歴を消去できませんでした。", left)
+        case (.failed, "clearHistory"): return ("変換の学習データを削除できませんでした。", left)
         case (.failed, "clearUnused"): return ("未使用の入力履歴を削除できませんでした。", left)
         case (.failed, "clearPrediction"): return ("入力履歴を削除できませんでした。", left)
         case (_, "clearHistory"), (_, "clearPrediction"):
@@ -289,12 +287,6 @@ extension SettingsStore {
     }
 }
 
-func conditionPrefix(_ text: String, limit: Int = 128) -> String {
-    var units = text.utf16.prefix(limit)
-    if let last = units.last, UTF16.isLeadSurrogate(last) { units = units.dropLast() }
-    return String(decoding: units, as: UTF16.self)
-}
-
 // Keep a leading BOM in the displayed text and replace malformed sequences with U+FFFD.
 func tableText(repairingUTF8 data: Data) -> String {
     String(unsafeUninitializedCapacity: data.count) { data.copyBytes(to: $0) }
@@ -309,3 +301,30 @@ func decodeTable(_ encoded: String) -> String {
     Data(base64Encoded: encoded).flatMap(decodeTableBytes) ?? ""
 }
 func encodeTable(_ text: String) -> String { Data(text.utf8).base64EncodedString() }
+
+extension SettingsStore {
+    enum PunctuationAction { case none, convert, commit }
+    var punctuationAction: PunctuationAction {
+        get {
+            if bool("use_auto_conversion") { return .convert }
+            return bool("use_direct_commit") ? .commit : .none
+        }
+        set {
+            var updated = values
+            updated["use_auto_conversion"] = newValue == .convert
+            updated["use_direct_commit"] = newValue == .commit
+            if newValue == .convert { updated["use_live_conversion"] = false }
+            values = updated
+        }
+    }
+
+    static let profileKey = "zenz_live_correction_profile"
+    static let profileLimit = 64
+
+    /// An untouched, longer profile can still be saved with unrelated edits.
+    func profileProblem(_ text: String) -> String? {
+        guard text.unicodeScalars.count > Self.profileLimit,
+              !text.utf8.elementsEqual(baselineString(Self.profileKey).utf8) else { return nil }
+        return "「よく使う分野」は、\(Self.profileLimit)文字（Unicode コードポイント）以内で入力してください。"
+    }
+}

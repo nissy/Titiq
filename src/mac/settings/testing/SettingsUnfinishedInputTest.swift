@@ -6,14 +6,11 @@ import XCTest
 /// What the fields of the settings window show is what 適用 and OK save.
 extension SettingsLifecycleTest {
     private static let numbers = [
-        ("ライブ変換開始の最小文字数", "live_conversion_min_key_length"),
-        ("サジェストの最大候補数", "suggestions_size"),
-        ("文脈で直し始める文字数", "zenz_live_correction_min_key_length")
+        ("ライブ変換を開始する文字数", "live_conversion_min_key_length"),
+        ("自動で表示する候補の最大数", "suggestions_size"),
+        ("補正を開始する文字数", "zenz_live_correction_min_key_length")
     ]
-    private static let conditions = [
-        ("プロファイル", "zenz_live_correction_profile"), ("トピック", "zenz_live_correction_topic"),
-        ("スタイル", "zenz_live_correction_style"), ("設定", "zenz_live_correction_settings")
-    ]
+    private static let profile = ("分野を入力", "zenz_live_correction_profile")
     private struct Typing {
         let button: String, label: String, key: String, text: String, composing: Bool
         var name: String { "\(button) \(label) \(text) \(composing ? "composing" : "committed")" }
@@ -37,7 +34,10 @@ extension SettingsLifecycleTest {
                            as: 5 as NSNumber, delegate)
             try checkRefused(Typing(button: "OK", label: label, key: key, text: "99", composing: false), delegate)
         }
-        for ((label, key), button) in zip(Self.conditions, ["OK", "適用", "OK", "適用"]) {
+        try checkProfileChoices(delegate)
+        try checkProfileLimit(delegate)
+        for button in ["OK", "適用"] {
+            let (label, key) = Self.profile
             try checkSaved(Typing(button: button, label: label, key: key, text: "医療", composing: true),
                            as: "医療" as NSString, delegate)
         }
@@ -55,7 +55,7 @@ extension SettingsLifecycleTest {
         store.set("settings_dialog_category", Category.conversion.rawValue)
         store.set("use_live_conversion", true)
         for (_, key) in Self.numbers { store.set(key, 3) }
-        for (_, key) in Self.conditions { store.set(key, "") }
+        store.set(Self.profile.1, "")
         XCTAssertTrue(store.save(), store.error ?? "")
         return store
     }
@@ -73,7 +73,11 @@ extension SettingsLifecycleTest {
 
     /// Types |text| over the whole field: key by key, or still composed by the input method.
     private func type(_ text: String, composing: Bool, into label: String, of window: NSWindow) throws -> NSTextField {
-        let field = try XCTUnwrap(fields(XCTUnwrap(window.contentView)).first { $0.placeholderString == label }, label)
+        let root = try XCTUnwrap(window.contentView)
+        if label == Self.profile.0 && !fields(root).contains(where: { $0.placeholderString == label }) {
+            try openPicker(Self.profile.1, in: window, select: "自分で入力…")
+        }
+        let field = try XCTUnwrap(fields(root).first { $0.placeholderString == label }, label)
         XCTAssertTrue(window.makeFirstResponder(field))
         let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
         editor.selectAll(nil)
@@ -122,10 +126,62 @@ extension SettingsLifecycleTest {
         XCTAssertEqual(SettingsStore().number(typing.key), 7, typing.name)
     }
 
+    private func checkProfileChoices(_ delegate: SettingsDelegate) throws {
+        _ = try seed()
+        let window = try conversion(delegate)
+        let (label, key) = Self.profile
+        let presets = ["IT・プログラミング", "医療・看護", "法律・行政", "金融・会計",
+                       "建築・不動産", "教育・研究", "デザイン・制作", "製造・工業"]
+        for choice in presets {
+            try openPicker(key, in: window, select: choice)
+            try press("適用", in: window)
+            XCTAssertEqual(SettingsStore().string(key), choice)
+        }
+        // The input must remain editable even when it exactly matches a preset.
+        let field = try type("医療・看護", composing: false, into: label, of: window)
+        XCTAssertTrue(field.window === window)
+        _ = try type("自動車整備", composing: false, into: label, of: window)
+        try openPicker(key, in: window, select: "法律・行政")
+        try openPicker(key, in: window, select: "自分で入力…")
+        XCTAssertEqual(fields(try XCTUnwrap(window.contentView)).first {
+            $0.placeholderString == label
+        }?.stringValue, "自動車整備")
+        try press("適用", in: window)
+        XCTAssertEqual(SettingsStore().string(key), "自動車整備")
+        try openPicker(key, in: window, select: "指定なし")
+        try press("キャンセル", in: window)
+        XCTAssertEqual(SettingsStore().string(key), "自動車整備")
+        let reopened = try conversion(delegate)
+        try openPicker(key, in: reopened, select: "指定なし")
+        try press("OK", in: reopened)
+        XCTAssertEqual(SettingsStore().string(key), "")
+    }
+
+    private func checkProfileLimit(_ delegate: SettingsDelegate) throws {
+        let (label, key) = Self.profile
+        let limit = String(repeating: "🍎", count: 64)
+        for composing in [false, true] {
+            _ = try seed()
+            let window = try conversion(delegate)
+            let field = try type(limit + "あ", composing: composing, into: label, of: window)
+            try press(composing ? "適用" : "OK", in: window)
+            XCTAssertTrue(delegate.window === window)
+            XCTAssertEqual(SettingsStore().string(key), "")
+            let alert = try XCTUnwrap(window.attachedSheet)
+            try checkWarning(alert, contains: ["よく使う分野", "64"])
+            try dismiss("閉じる", sheet: alert)
+            XCTAssertEqual(field.stringValue, limit + "あ")
+            _ = try type(limit, composing: false, into: label, of: window)
+            try press("OK", in: window)
+            XCTAssertNil(delegate.window)
+            XCTAssertEqual(SettingsStore().string(key), limit)
+        }
+    }
+
     private func checkCancelledComposition(_ delegate: SettingsDelegate) throws {
         _ = try seed()
         let window = try conversion(delegate)
-        let (label, key) = Self.conditions[0]
+        let (label, key) = Self.profile
         let field = try type("医療", composing: true, into: label, of: window)
         XCTAssertEqual(element("適用", in: window)?.isAccessibilityEnabled?(), true)
         let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
@@ -232,7 +288,7 @@ extension SettingsLifecycleTest {
 
     /// The defaults replace whatever a field shows.
     private func checkReset(_ delegate: SettingsDelegate) throws {
-        let (number, condition) = (Self.numbers[1], Self.conditions[0])
+        let (number, condition) = (Self.numbers[1], Self.profile)
         for (label, key, text, composing) in [
             (number.0, number.1, "99", false), (number.0, number.1, "5", true),
             (condition.0, condition.1, "医療", false), (condition.0, condition.1, "医療", true)
@@ -241,9 +297,14 @@ extension SettingsLifecycleTest {
             let window = try conversion(delegate)
             let field = try type(text, composing: composing, into: label, of: window)
             try press("初期値に戻す", in: window)
-            try dismiss("実行", sheet: XCTUnwrap(window.attachedSheet))
+            try dismiss("初期値に戻す", sheet: XCTUnwrap(window.attachedSheet))
             let expected = label == number.0 ? "3" : ""
-            XCTAssertEqual(field.stringValue, expected, text)
+            if label == number.0 {
+                XCTAssertEqual(field.stringValue, expected, text)
+            } else {
+                // Reset chooses 指定なし and removes the free-form editor.
+                XCTAssertFalse(fields(try XCTUnwrap(window.contentView)).contains { $0.placeholderString == label })
+            }
             try press("OK", in: window)
             XCTAssertNil(delegate.window, text)
             XCTAssertEqual("\(SettingsStore().values[key] ?? "")", expected, text)

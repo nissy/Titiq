@@ -117,7 +117,7 @@
 	<key>PredictAndConvert</key>
 	<string>予測変換（候補内では次候補）</string>
 	<key>Prediction</key>
-	<string>サジェスト選択中</string>
+	<string>予測候補の選択中</string>
 	<key>Reconvert</key>
 	<string>再変換</string>
 	<key>ReconvertSelectionOrInsertSpace</key>
@@ -143,7 +143,7 @@
 	<key>SegmentWidthShrink</key>
 	<string>文節を縮める</string>
 	<key>Suggestion</key>
-	<string>サジェスト表示中</string>
+	<string>予測候補の自動表示中</string>
 	<key>SwitchKanaType</key>
 	<string>ひらがな・カタカナを切替</string>
 	<key>ToggleAlphanumericMode</key>

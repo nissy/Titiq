@@ -108,16 +108,16 @@
   },
   {
     "name": "typo_offered_as_suggestion",
-    "description": "While typing, a guessed correction is the second suggestion. Picking it there twice (Tab, then ↓) makes it the conversion itself.",
+    "description": "While typing, a guessed correction is the first visible suggestion. Picking it there twice (Tab, then Enter) makes it the conversion itself.",
     "config": {"suggest": true},
     "steps": [
       {"type": "kudasia"},
-      {"check": {"marked": "下しあ", "second_candidate": "ください", "correction": []}, "label": "offered as suggestion"},
-      {"key": "Tab"}, {"key": "Down"},
+      {"check": {"marked": "下しあ", "candidates_start": ["ください"], "correction": []}, "label": "offered as suggestion"},
+      {"key": "Tab"},
       {"check": {"focused": "ください"}, "label": "focused in suggestions"},
       {"key": "Enter"},
       {"check": {"committed": "ください"}, "label": "picked"},
-      {"type": "kudasia"}, {"key": "Tab"}, {"key": "Down"}, {"key": "Enter"},
+      {"type": "kudasia"}, {"key": "Tab"}, {"key": "Enter"},
       {"type": "kudasia"},
       {"check": {"marked": "ください", "correction": ["TYPING_CORRECTION"]}, "label": "first by itself"}
     ]
@@ -128,12 +128,12 @@
     "config": {"suggest": true},
     "steps": [
       {"type": "kudasia"},
-      {"key": "Tab"}, {"key": "Down"},
+      {"key": "Tab"},
       {"check": {"focused": "ください"}, "label": "focused in suggestions"},
       {"key": "Ctrl+Delete"},
       {"key": "Escape", "repeat": 3},
       {"type": "kudasia"},
-      {"check": {"second_candidate": "", "correction": []}, "label": "no longer offered"},
+      {"check": {"candidate_count": 0, "correction": []}, "label": "no longer offered"},
       {"key": "Escape", "repeat": 3},
       {"type": "kudasai"},
       {"check": {"marked": "ください"}, "label": "word unaffected"}
@@ -406,16 +406,29 @@
     ]
   },
   {
-    "name": "tab_selects_first_suggestion_shown",
-    "description": "Tab selects the first suggestion on the screen, live conversion on or off, not the raw keys that an explicit prediction would put before it (#521).",
-    "config": {"suggest": true, "zenz": false},
-    "variants": {"live_on": {"live_conversion": true}, "live_off": {"live_conversion": false}},
+    "name": "tab_selects_first_suggestion_shown.live_off",
+    "description": "Tab selects the first suggestion on the screen, live conversion off, not the raw keys that an explicit prediction would put before it (#521).",
+    "config": {"suggest": true, "zenz": false, "live_conversion": false},
     "steps": [
       {"type": "AIdekaihatusuruto"}, {"key": "Space"}, {"key": "Enter"},
       {"type": "AIdekaihatusuruto"},
       {"check": {"candidates_start": ["AIで開発すると"]}, "label": "suggested from the history"},
       {"key": "Tab"},
-      {"check": {"marked": "AIで開発すると", "focused_index": 0}, "label": "Tab: the first row shown"},
+      {"check": {"marked": "AIで開発すると", "focused": "AIで開発すると", "focused_index": 0, "committed": ""}, "label": "Tab: the first row shown"},
+      {"key": "Enter"},
+      {"check": {"committed": "AIで開発すると"}, "label": "committed"}
+    ]
+  },
+  {
+    "name": "tab_selects_first_suggestion_shown.live_on",
+    "description": "Live conversion already shows the learned phrase. Hide its only repetition, then select that phrase on Tab before the raw spelling (#521).",
+    "config": {"suggest": true, "zenz": false, "live_conversion": true},
+    "steps": [
+      {"type": "AIdekaihatusuruto"}, {"key": "Space"}, {"key": "Enter"},
+      {"type": "AIdekaihatusuruto"},
+      {"check": {"marked": "AIで開発すると", "candidate_count": 0}, "label": "no repeated row"},
+      {"key": "Tab"},
+      {"check": {"marked": "AIで開発すると", "focused": "AIで開発すると", "focused_index": 0, "committed": ""}, "label": "Tab: matching phrase selected"},
       {"key": "Enter"},
       {"check": {"committed": "AIで開発すると"}, "label": "committed"}
     ]

@@ -13,7 +13,7 @@ enum Category: Int, CaseIterable {
     var label: (title: String, symbol: String) {
         switch self {
         case .general: return ("一般", "gearshape")
-        case .appearance: return ("入力外観", "textformat")
+        case .appearance: return ("表示と外観", "textformat")
         case .conversion: return ("変換", "arrow.triangle.2.circlepath")
         case .dictionary: return ("辞書と学習", "book")
         case .privacy: return ("プライバシー", "hand.raised")
@@ -62,31 +62,61 @@ struct SettingsView: View {
         if let parentWindow { alert.beginSheetModal(for: parentWindow) }
     }
     private static let resetEffects = """
-        シークレットモードが解除され、学習機能と入力履歴の記録・参照が有効になります。
-        ルビだけの入力パネルと、入力履歴・システム辞書からのサジェスト自動表示はオフになります。
+        シークレットモードとプレゼンテーションモードが解除され、学習、入力履歴の記録・利用、キーによる予測が有効になります。
+        読みがなだけの表示と予測候補の自動表示はオフになります。
         """
-    private let confirmations: [String: (title: String, message: String?)] = [
-        "reset": ("設定を初期値に戻しますか？ 個人辞書・学習データは保持されます。", SettingsView.resetEffects),
-        "recover": ("読み込めない設定を初期値で上書きしますか？", """
-            以前の設定は失われます。初期値を直ちに保存します。
-            \(SettingsView.resetEffects)
-            """),
-        "clearHistory": ("変換学習を削除しますか？", """
-            入力履歴は保持されます。
+    private static let deletionEffects = """
+        「削除」を押すとすぐに削除されます。環境設定でキャンセルしても元に戻せません。
+        """
+    private struct Confirmation {
+        let title: String
+        let message: String
+        let button: String
+        init(_ title: String, _ message: String, _ button: String) {
+            self.title = title
+            self.message = message
+            self.button = button
+        }
+    }
+    private static let confirmations: [String: Confirmation] = [
+        "reset": Confirmation("設定を初期値に戻しますか？", """
+            カスタムキー設定、使用中のローマ字テーブル、英字表記辞書、外部辞書の登録設定も初期化されます。
+            ユーザー辞書、保存したローマ字の個人プリセット、学習データと入力履歴は残ります。
 
-            入力履歴を削除するには、「全入力履歴を削除…」を選んでください。
-            """),
-        "clearPrediction": ("すべての入力履歴を削除しますか？", nil),
-        "clearUnused": ("未使用の入力履歴を削除しますか？", nil)
+            \(resetEffects)
+
+            「適用」または「OK」を押すと初期値が保存されます。
+            """, "初期値に戻す"),
+        "recover": Confirmation("読み込めない設定を初期値で上書きしますか？", """
+            以前の設定は失われます。上書きするとすぐに保存されます。
+
+            \(resetEffects)
+            """, "初期値で上書き"),
+        "clearHistory": Confirmation("変換の学習データを削除しますか？", """
+            選んだ候補の学習、打ち間違いの訂正、元に戻した補正の記録を削除します。
+            読み込める入力履歴とユーザー辞書は残ります。破損して読めない入力履歴は削除されることがあります。
+
+            \(deletionEffects)
+            """, "削除"),
+        "clearPrediction": Confirmation("すべての入力履歴を削除しますか？", """
+            すべての入力履歴と、打ち間違いの訂正を学習した記録を削除します。
+
+            \(deletionEffects)
+            """, "削除"),
+        "clearUnused": Confirmation("未使用の入力履歴を削除しますか？", """
+            使用回数が0回と記録されている入力履歴が対象です。最近の履歴も含まれます。
+
+            \(deletionEffects)
+            """, "削除")
     ]
     func confirm(_ action: String) {
         let generation = store.generation
-        guard let info = confirmations[action], let parentWindow else { return }
+        guard let info = Self.confirmations[action], let parentWindow else { return }
         let alert = NSAlert()
         alert.messageText = info.title
-        alert.informativeText = info.message ?? ""
+        alert.informativeText = info.message
         let cancel = alert.addButton(withTitle: "キャンセル")
-        alert.addButton(withTitle: "実行")
+        alert.addButton(withTitle: info.button)
         // An AppKit button has one key equivalent. Escape also cancels this sheet.
         let monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             guard event.window === alert.window, event.charactersIgnoringModifiers == "\u{1b}",
@@ -206,30 +236,26 @@ struct SettingsView: View {
 
 extension SettingsView {
     @ViewBuilder private var historyActions: some View {
-        SettingRow("変換学習") {
-            Button("学習履歴のクリア…") { confirm("clearHistory") }
+        SettingRow("変換の学習") {
+            Button("変換の学習データを削除…") { confirm("clearHistory") }
         }
         Note("変換で選んだ候補を覚えた記録です。次の変換で先に出すのに使います。")
         SettingRow("入力履歴") {
-            Button("未使用の履歴を削除…") { confirm("clearUnused") }
-            Button("全入力履歴を削除…") { confirm("clearPrediction") }
+            Button("未使用の入力履歴を削除…") { confirm("clearUnused") }
+            Button("すべての入力履歴を削除…") { confirm("clearPrediction") }
         }
-        Note("確定した文の記録です。入力履歴からのサジェストに使います。")
+        Note("確定した文の記録です。予測候補の自動表示や、手動で呼び出す予測に使います。")
     }
 
     var dictionary: some View { dictionary(openEditor: { editor = $0 }) }
 
     @ViewBuilder func dictionary(openEditor: @escaping (Editor) -> Void) -> some View {
-        Card("学習") {
-            ChoiceRow("学習機能", ["有効", "有効（新規学習はしない）", "無効"], store.integer("history_learning_level"))
-            Toggle("確定してすぐ取り消した変換は覚えない", isOn: store.toggle("preserve_learning_on_commit_undo", inverted: true))
-            Divider()
-            historyActions
-            Divider()
-            Note("非表示にした候補は、ユーザー辞書の「非表示候補」に登録されます。再表示するには、その辞書から該当する単語を削除してください。")
-        }
         Card("ユーザー辞書") {
             Button("ユーザー辞書を編集…") { runAction("dictionary_tool") }
+        }
+        Card("英字表記辞書") {
+            Toggle("英字表記辞書を有効にする", isOn: store.toggle("enable_english_input_exceptions"))
+            Button("表記辞書を管理…") { openEditor(.english) }
         }
         Card("外部辞書") {
             HStack {
@@ -239,20 +265,29 @@ extension SettingsView {
             Text("登録済み：\(store.rows("external_dictionary_source_options").count) ファイル")
                 .font(.caption).foregroundStyle(.secondary)
         }
-        Card("英字表記辞書") {
-            Toggle("英字表記辞書を有効にする", isOn: store.toggle("enable_english_input_exceptions"))
-            Button("表記辞書を管理…") { openEditor(.english) }
+        Card("学習") {
+            Picker("変換の学習と入力履歴", selection: store.integer("history_learning_level")) {
+                Text("学習する").tag(0)
+                Text("これまでの学習結果だけを使う").tag(1)
+                Text("学習結果を使わず、新たに記録しない").tag(2)
+            }.pickerStyle(.radioGroup)
+            Note("「これまでの学習結果だけを使う」では、以前の入力履歴を手動の予測にも使います。")
+            Toggle("確定直後に取り消した変換は学習しない", isOn: store.toggle("preserve_learning_on_commit_undo", inverted: true))
         }
-        Card("用例辞書") { Toggle("同音異義語辞書", isOn: store.toggle("information_list_config.use_local_usage_dictionary")) }
+        Card("履歴の管理") {
+            historyActions
+            Divider()
+            Note("非表示にした候補は、ユーザー辞書の「非表示候補」に登録されます。再表示するには、その辞書から該当する単語を削除してください。")
+        }
     }
     @ViewBuilder private var privacy: some View {
         Card("シークレットモード") {
             Toggle("シークレットモードを有効にする", isOn: store.toggle("incognito_mode"))
-            Text("一時的に学習機能（文脈での直しの学習を含む）、入力履歴からのサジェスト機能、ユーザー辞書機能を無効にします。").foregroundStyle(.secondary)
+            Text("学習と入力履歴の記録・利用を一時停止し、ユーザー辞書を使わないようにします。").foregroundStyle(.secondary)
         }
         Card("プレゼンテーションモード") {
-            Toggle("一時的にすべてのサジェスト機能を無効にする", isOn: store.toggle("presentation_mode"))
-            Note("Tab で呼び出す予測も停止します。学習の設定は変わりません。")
+            Toggle("予測候補の表示を一時停止する", isOn: store.toggle("presentation_mode"))
+            Note("入力中の予測候補と、Tab キーなどで呼び出す予測を一時停止します。学習と入力履歴の記録は「辞書と学習」の設定に従います。シークレットモード中は記録しません。")
         }
     }
 }

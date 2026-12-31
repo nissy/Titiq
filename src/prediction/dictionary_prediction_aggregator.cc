@@ -523,6 +523,7 @@ bool DictionaryPredictionAggregator::ShouldAggregateRealTimeConversionResults(
   }
 
   return (request.request_type() == ConversionRequest::PARTIAL_SUGGESTION ||
+          request.options().include_conversion_results ||
           request.config().use_realtime_conversion() ||
           IsMixedConversionEnabled(request));
 }

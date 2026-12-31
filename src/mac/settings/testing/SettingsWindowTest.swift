@@ -111,7 +111,7 @@ extension EditorPersistenceTest {
         let store = SettingsStore()
         var settings = SettingsWindow(store: store)
         defer { settings.window.close() }
-        try settings.press("入力外観")
+        try settings.press("表示と外観")
         // A size of no choice is shown as the nearest one (15 → 16).
         XCTAssertEqual(try shownFontSize(settings), "16 pt")
         // Choosing the size it is shown as keeps the stored value.
@@ -146,7 +146,7 @@ extension EditorPersistenceTest {
         XCTAssertFalse(settings.window.isVisible)
         XCTAssertEqual(try Data(contentsOf: file), large)
         settings = SettingsWindow()
-        try settings.press("入力外観")
+        try settings.press("表示と外観")
         XCTAssertEqual(try shownFontSize(settings), "24 pt")
         // Choosing what is shown saves nothing.
         try selectFontSize(24, in: settings)
@@ -168,7 +168,7 @@ extension EditorPersistenceTest {
             store.set(other, edited)
             let settings = SettingsWindow(store: store)
             defer { settings.window.close() }
-            try settings.press("入力外観")
+            try settings.press("表示と外観")
             let before = try Data(contentsOf: file)
             let size = store.number(PanelAppearance.fontSize) == 12 ? 13 : 12
             try selectFontSize(size, in: settings)
@@ -203,13 +203,15 @@ extension EditorPersistenceTest {
             let defaultTheme = try XCTUnwrap(defaults[PanelAppearance.theme] as? Int)
             let theme = defaultTheme == 1 ? 0 : 1
             store.set(other, !initial)
+            store.set("incognito_mode", true)
+            store.set("presentation_mode", true)
             store.set(PanelAppearance.theme, theme)
             XCTAssertTrue(store.save(), store.error ?? "")
             let size = store.number(PanelAppearance.fontSize) == 18 ? 20 : 18
             store.reset()
             let settings = SettingsWindow(store: store)
             defer { settings.window.close() }
-            try settings.press("入力外観")
+            try settings.press("表示と外観")
             let before = try Data(contentsOf: file)
             try selectFontSize(size, in: settings)
             // The panel takes the size at once, alone; the reset still waits.
@@ -222,6 +224,8 @@ extension EditorPersistenceTest {
                 let reset = SettingsStore()
                 XCTAssertEqual(reset.number(PanelAppearance.fontSize), size, "the reset keeps the choice")
                 XCTAssertEqual(reset.bool(other), initial)
+                XCTAssertFalse(reset.bool("incognito_mode"))
+                XCTAssertFalse(reset.bool("presentation_mode"))
                 XCTAssertEqual(reset.number(PanelAppearance.theme), defaultTheme)
                 XCTAssertFalse(store.dirty)
             } else {
@@ -231,6 +235,8 @@ extension EditorPersistenceTest {
                 let kept = SettingsStore()
                 XCTAssertEqual(kept.number(PanelAppearance.fontSize), size)
                 XCTAssertEqual(kept.bool(other), !initial)
+                XCTAssertTrue(kept.bool("incognito_mode"))
+                XCTAssertTrue(kept.bool("presentation_mode"))
                 XCTAssertEqual(kept.number(PanelAppearance.theme), theme, "the reset was not applied")
             }
         }

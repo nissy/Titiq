@@ -190,12 +190,7 @@ bool CandidateController::ExecCommand(const RendererCommand &command) {
     return false;
   }
   command_.CopyFrom(command);
-  // A suggestion that only repeats the composition is not shown: the reading
-  // row stands alone, as with no suggestion. The session keeps the list, so
-  // Space and Tab open it as before.
-  if (command_.has_output() && IsPassiveSuggestionEchoingComposition(command_.output())) {
-    command_.mutable_output()->clear_candidate_window();
-  }
+  // Session owns the visible rows and their selection order, including Tab.
   candidates_in_panel_ = false;
   list_only_panel_ = false;
   // Resolve the host writing direction before any candidate window performs

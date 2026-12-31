@@ -49,6 +49,7 @@
 #include "absl/strings/match.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
+#include "base/port.h"
 #include "base/strings/japanese.h"
 #include "base/text_normalizer.h"
 #include "base/util.h"
@@ -70,6 +71,7 @@
 #include "protocol/candidate_window.pb.h"
 #include "protocol/commands.pb.h"
 #include "protocol/config.pb.h"
+#include "protocol/passive_suggestion.h"
 #include "request/conversion_request.h"
 #include "rewriter/kana_slot_rewriter.h"
 #include "transliteration/transliteration.h"
@@ -728,6 +730,7 @@ bool EngineConverter::ConvertInternal(
     std::optional<ConversionForCheck>* shown) {
   DCHECK(CheckState(COMPOSITION | SUGGESTION | CONVERSION));
   suggestion_prefix_size_ = 0;
+  echo_ids_.clear();
   retired_prediction_ = false;
   if (outcome != nullptr) {
     *outcome = SurfacePrefixOutcome::kNotAsked;
@@ -1714,6 +1717,7 @@ bool EngineConverter::Suggest(const composer::Composer& composer,
   // Copy current suggestions so that we can merge
   // prediction/suggestions later
   previous_suggestions_ = segments_.conversion_segment(0);
+  echo_ids_.clear();
 
   // Overwrite the request type to SUGGESTION.
   // Without this logic, a candidate gets focused that is unexpected behavior.
@@ -1725,6 +1729,52 @@ bool EngineConverter::Suggest(const composer::Composer& composer,
   UpdateCandidateList();
   candidate_list_visible_ = true;
   InitializeSelectedCandidateIndices();
+  return true;
+}
+
+bool EngineConverter::IsOmittedSuggestion(int id) const {
+  return id >= 0 && std::binary_search(echo_ids_.begin(), echo_ids_.end(),
+                                       static_cast<size_t>(id));
+}
+
+bool EngineConverter::OnlyRepeatedPreedit() const {
+  return CheckState(SUGGESTION) && !echo_ids_.empty() &&
+         segments_.conversion_segments_size() == 1 &&
+         echo_ids_.size() == segments_.conversion_segment(0).candidates_size();
+}
+
+bool EngineConverter::ProjectSuggestions(const commands::Preedit& preedit,
+                                         bool pending) {
+  if (!CheckState(SUGGESTION) || segments_.conversion_segments_size() != 1 ||
+      request_->mixed_conversion()) {
+    return false;
+  }
+  const Segment& segment = segments_.conversion_segment(0);
+  std::vector<size_t> omitted;
+  for (size_t i = 0; i < segment.candidates_size(); ++i) {
+    const auto& row = segment.candidate(i);
+    if ((row.attributes & (converter::Attribute::PARTIALLY_KEY_CONSUMED |
+                           converter::Attribute::COMMAND_CANDIDATE)) == 0 &&
+        row.effective_converted_segment_count() == 1 &&
+        (commands::RepeatsPreedit(preedit, row.value) ||
+         (pending && IsOmittedSuggestion(i)))) {
+      omitted.push_back(i);
+    }
+  }
+  // A held list can lose its last visible row to a pending suffix. An
+  // earlier omission is not an exact match for the new text. Never promote
+  // that stale list on Tab: request predictions for the current reading.
+  if (pending && !omitted.empty() &&
+      omitted.size() == segment.candidates_size() &&
+      std::any_of(omitted.begin(), omitted.end(), [&](size_t i) {
+        return !commands::RepeatsPreedit(preedit, segment.candidate(i).value);
+      })) {
+    InvalidatePredictions();
+    return true;
+  }
+  if (echo_ids_ == omitted) return false;
+  echo_ids_ = std::move(omitted);
+  UpdateCandidateList();
   return true;
 }
 
@@ -1787,8 +1837,9 @@ bool EngineConverter::Predict(const composer::Composer& composer,
       Segment merged = held;
       for (const auto& row : fresh->candidates()) {
         bool duplicate = false;
-        for (const auto& existing : merged.candidates()) {
-          if (existing->value == row->value) {
+        for (size_t i = 0; i < merged.candidates_size(); ++i) {
+          if (!IsOmittedSuggestion(i) &&
+              merged.candidate(i).value == row->value) {
             duplicate = true;
             break;
           }
@@ -1815,7 +1866,10 @@ bool EngineConverter::Predict(const composer::Composer& composer,
 
   KeepSuggestionsFirst();
 
-  if (!predict_expand) suggestion_prefix_size_ = 0;
+  if (!predict_expand) {
+    suggestion_prefix_size_ = 0;
+    echo_ids_.clear();
+  }
   retired_prediction_ = false;
   segment_index_ = 0;
   state_ = PREDICTION;
@@ -1846,7 +1900,7 @@ void EngineConverter::KeepSuggestionsFirst() {
   }
 }
 
-void EngineConverter::MaybeExpandPrediction(const composer::Composer& composer,
+bool EngineConverter::MaybeExpandPrediction(const composer::Composer& composer,
                                             const commands::Context& context) {
   DCHECK(CheckState(PREDICTION | CONVERSION));
 
@@ -1854,14 +1908,14 @@ void EngineConverter::MaybeExpandPrediction(const composer::Composer& composer,
   if (!CheckState(PREDICTION) || IsEmptySegment(previous_suggestions_) ||
       !candidate_list_.focused() ||
       candidate_list_.focused_index() != candidate_list_.last_index()) {
-    return;
+    return true;
   }
   // A displayed suggestion can be held while a trailing romaji is pending.
   // Do not merge that stale list into a prediction for a different key.
   // On a matching key the original end-of-list expansion remains available.
   if (suggestion_prefix_size_ != 0 &&
       previous_suggestions_.key() != composer.GetQueryForPrediction()) {
-    return;
+    return true;
   }
 
   DCHECK(CheckState(PREDICTION));
@@ -1871,12 +1925,12 @@ void EngineConverter::MaybeExpandPrediction(const composer::Composer& composer,
   // Preserve the focused candidate by its reading and surface, rather than
   // interpreting an old index as a candidate in a newly generated list.
   if (segments_.conversion_segments_size() != 1) {
-    return;
+    return true;
   }
   const Segment& previous_segment = segments_.conversion_segment(0);
   const int previous_id = candidate_list_.focused_id();
   if (!previous_segment.is_valid_index(previous_id)) {
-    return;
+    return true;
   }
   const converter::Candidate& previous_candidate =
       previous_segment.candidate(previous_id);
@@ -1884,14 +1938,14 @@ void EngineConverter::MaybeExpandPrediction(const composer::Composer& composer,
   const std::string previous_key = previous_candidate.key;
   const std::string previous_value = previous_candidate.value;
   if (!Predict(composer, context, conversion_preferences_)) {
-    return;
+    return false;
   }
 
   if (held_prefix) {
     // The exact old prefix was copied in order, including hidden duplicates.
     candidate_list_.MoveToId(previous_id);
     UpdateSelectedCandidateIndex();
-    return;
+    return true;
   }
 
   // Successful expansion always has a nonempty regular candidate list (the
@@ -1919,6 +1973,7 @@ void EngineConverter::MaybeExpandPrediction(const composer::Composer& composer,
     candidate_list_.MoveLast();
   }
   UpdateSelectedCandidateIndex();
+  return true;
 }
 
 void EngineConverter::InvalidatePredictions() {
@@ -1938,6 +1993,7 @@ void EngineConverter::InvalidatePredictions() {
     segment->clear_meta_candidates();
     segment->removed_candidates_for_debug_.clear();
     *segment->add_candidate() = selected;
+    echo_ids_.clear();
     suggestion_prefix_size_ = from_suggestion ? 1 : 0;
     UpdateCandidateList();
     InitializeSelectedCandidateIndices();
@@ -2157,7 +2213,7 @@ EngineConverter::SuggestionCommit EngineConverter::CommitSuggestionByIndex(
     const commands::Context& context, size_t* consumed_key_size) {
   DCHECK(CheckState(SUGGESTION));
   *consumed_key_size = 0;
-  if (index >= candidate_list_.size() ||
+  if (OnlyRepeatedPreedit() || index >= candidate_list_.size() ||
       !candidate_list_.MoveToPageIndex(index)) {
     return SuggestionCommit::kUnknownId;
   }
@@ -2190,6 +2246,7 @@ EngineConverter::SuggestionCommit EngineConverter::CommitSuggestionById(
       return SuggestionCommit::kUnknownId;
     return CommitSuggestionInternal(composer, context, consumed_key_size);
   }
+  if (IsOmittedSuggestion(id)) return SuggestionCommit::kUnknownId;
   // CandidateMoveToId would overwrite candidates used by EXPAND_SUGGESTION.
   if (!candidate_list_.MoveToId(id)) {
     return SuggestionCommit::kUnknownId;
@@ -2528,6 +2585,7 @@ bool EngineConverter::DeleteCandidateFromHistory(std::optional<int> id) {
     }
   }
   DCHECK(id.has_value());
+  if (IsOmittedSuggestion(*id)) return false;
   return converter_->DeleteCandidateFromHistory(
       segments_, segments_.history_segments_size() + segment_index_, *id);
 }
@@ -2545,6 +2603,7 @@ bool EngineConverter::DeleteOrSuppressCandidate(std::optional<int> id) {
   }
 
   const Segment& segment = segments_.conversion_segment(segment_index_);
+  if (IsOmittedSuggestion(*id)) return false;
   switch (GetCandidateDeletionAction(segment, *id,
                                      AllowsLastCandidateSuppression())) {
     case CandidateDeletionAction::kDeleteHistory:
@@ -2727,6 +2786,7 @@ bool EngineConverter::FocusSuggestionCandidateWithoutPrediction(const int id) {
 
   // Keep the exact displayed suggestion segments/candidate IDs.  Transition
   // only the state needed for focused candidate navigation.
+  if (OnlyRepeatedPreedit()) echo_ids_.clear();
   suggestion_prefix_size_ = segments_.conversion_segment(0).candidates_size();
   state_ = PREDICTION;
   request_type_ = ConversionRequest::PREDICTION;
@@ -2738,8 +2798,11 @@ bool EngineConverter::FocusSuggestionCandidateWithoutPrediction(const int id) {
   candidate_list_.set_focused(true);
   candidate_list_visible_ = true;
 
-  // Keep the displayed suggestion snapshot for normal end-of-list
-  // expansion. Keep the original rows and their learning provenance.
+  // Only shown rows seed the next search. Keep the original segment intact
+  // so that held IDs and their learning attributes remain valid.
+  for (auto it = echo_ids_.rbegin(); it != echo_ids_.rend(); ++it) {
+    previous_suggestions_.erase_candidate(*it);
+  }
 
   UpdateSelectedCandidateIndex();
   replacement_.reset();
@@ -2752,7 +2815,7 @@ void EngineConverter::CandidateNext(const composer::Composer& composer,
   DCHECK(CheckState(PREDICTION | CONVERSION));
   ResetResult();
 
-  MaybeExpandPrediction(composer, context);
+  if (!MaybeExpandPrediction(composer, context)) return;
   // A kind of characters picked by F6 to F10 is in the hidden entry, the
   // last: the next candidate is the first of the list, as after the last.
   if (candidate_list_.focused_candidate().HasSubcandidateList()) {
@@ -2798,6 +2861,7 @@ void EngineConverter::CandidatePrevPage() {
 
 bool EngineConverter::CandidateMoveToId(const int id,
                                         const composer::Composer& composer) {
+  if (IsOmittedSuggestion(id)) return false;
   DCHECK(CheckState(SUGGESTION | PREDICTION | CONVERSION));
 
   if (CheckState(SUGGESTION)) {
@@ -2921,7 +2985,8 @@ bool EngineConverter::CanPinCandidate(int candidate_id,
   // This predicate is shared by the renderer annotation and the Session
   // write guard. Do not persist an entry the converter cannot promote.
   if (!CanUseCandidatePins() || segment_index_ != 0 ||
-      !candidate_list_visible_ || candidate_id < 0) {
+      !candidate_list_visible_ || candidate_id < 0 ||
+      IsOmittedSuggestion(candidate_id)) {
     return false;
   }
   const Segment& segment = segments_.conversion_segment(0);
@@ -3593,6 +3658,7 @@ void EngineConverter::ResetState(bool keep_live_edits) {
     live_edits_.clear();
   }
   suggestion_prefix_size_ = 0;
+  echo_ids_.clear();
   retired_prediction_ = false;
   state_ = COMPOSITION;
   segment_index_ = 0;
@@ -3968,6 +4034,11 @@ void EngineConverter::AppendCandidateList() {
                                         })));
   for (size_t i = candidate_list_.next_available_id();
        i < segment.candidates_size(); ++i) {
+    // Keep original IDs even when the first or a middle row is omitted.
+    // The only-echo list stays addressable by Tab, not by passive actions.
+    if (!OnlyRepeatedPreedit() && IsOmittedSuggestion(i)) {
+      continue;
+    }
     const converter::Candidate& c = segment.candidate(i);
     candidate_list_.AddCandidate(
         i, c.value, distinguish_spans ? c.effective_converted_segment_count() : 1);
@@ -4408,6 +4479,10 @@ void EngineConverter::SetRequestType(
     ConversionRequest::Options& options) {
   request_type_ = request_type;
   options.request_type = request_type;
+  options.include_conversion_results =
+      port::IsMacos() && !request_->mixed_conversion() &&
+      (request_type == ConversionRequest::SUGGESTION ||
+       request_type == ConversionRequest::PREDICTION);
 }
 
 }  // namespace engine

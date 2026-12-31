@@ -96,7 +96,6 @@ final class SettingsSnapshotTest: XCTestCase {
             store.set("use_live_conversion", false)
             store.set("use_history_suggest", false)
             store.set("use_dictionary_suggest", false)
-            store.set("use_realtime_conversion", false)
             store.set("settings_dialog_category", category.rawValue)
             show(store, dark: false)
             try write("off_\(category)", to: outputs)

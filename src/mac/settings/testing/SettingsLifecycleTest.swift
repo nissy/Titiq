@@ -51,6 +51,7 @@ final class SettingsLifecycleTest: XCTestCase {
         try checkFailedExternalSave(delegate, file: file)
         try checkQtPersistence(delegate, file: file)
         try checkShownInputIsSaved(delegate)
+        try checkLearningLevels(delegate)
     }
 }
 
@@ -172,6 +173,8 @@ extension SettingsLifecycleTest {
         try press("初期値に戻す", in: parent)
         let confirmation = try XCTUnwrap(parent.attachedSheet)
         XCTAssertEqual(confirmation.defaultButtonCell?.title, "キャンセル")
+        try checkWarning(confirmation, contains: ["シークレットモードとプレゼンテーションモードが解除",
+                                                   "学習データと入力履歴は残ります", "「適用」または「OK」"])
         let editor = try external(delegate)
         XCTAssertTrue(parent.attachedSheet === confirmation)
         try press("キャンセル", in: editor)
@@ -179,7 +182,7 @@ extension SettingsLifecycleTest {
         try dismiss("キャンセル", sheet: confirmation)
         XCTAssertEqual(element("適用", in: parent)?.isAccessibilityEnabled?(), false)
         try press("初期値に戻す", in: parent)
-        try dismiss("実行", sheet: XCTUnwrap(parent.attachedSheet))
+        try dismiss("初期値に戻す", sheet: XCTUnwrap(parent.attachedSheet))
         XCTAssertEqual(try Data(contentsOf: file), before)
         try press("OK", in: parent)
         XCTAssertTrue(parent.isVisible)
@@ -252,6 +255,37 @@ extension SettingsLifecycleTest {
         return window
     }
 
+    private func checkLearningLevels(_ delegate: SettingsDelegate) throws {
+        let store = SettingsStore()
+        store.set("use_history_suggest", true)
+        XCTAssertTrue(store.save())
+        let window = try normal(delegate)
+        let historyLabel = "入力履歴から表示する"
+        for (choice, level) in [("学習結果を使わず、新たに記録しない", 2),
+                                ("これまでの学習結果だけを使う", 1), ("学習する", 0)] {
+            try press("辞書と学習", in: window)
+            try press(choice, in: window)
+            try press("変換", in: window)
+            XCTAssertEqual(element(historyLabel, in: window)?.isAccessibilityEnabled?(), level != 2)
+            XCTAssertEqual(try checked(historyLabel, in: window), level != 2)
+            try press("適用", in: window)
+            let saved = SettingsStore()
+            XCTAssertEqual(saved.number("history_learning_level"), level)
+            XCTAssertTrue(saved.bool("use_history_suggest"))
+        }
+        try press("キャンセル", in: window)
+    }
+
+    private func checkDeletionWarning(_ confirmation: NSWindow, action: String) throws {
+        let scope = [
+            "clearHistory": ["読み込める入力履歴とユーザー辞書は残ります", "破損して読めない入力履歴"],
+            "clearUnused": ["使用回数が0回", "最近の履歴も含まれます"],
+            "clearPrediction": ["すべての入力履歴", "打ち間違いの訂正を学習した記録"]
+        ]
+        try checkWarning(confirmation, contains: try XCTUnwrap(scope[action]) +
+                         ["すぐに削除", "キャンセルしても元に戻せません"])
+    }
+
     private func checkActionFailures(_ file: URL) throws {
         let before = try Data(contentsOf: file)
         let client = FailingActionClient()
@@ -268,17 +302,17 @@ extension SettingsLifecycleTest {
         XCTAssertNil(element("辞書コスト検索（読み取り専用）…", in: window))
         // Both kinds of history are cleared on 辞書と学習, next to each other.
         for failed in [
-            FailedClear(label: "学習履歴のクリア…", action: "clearHistory", result: .noAnswer,
+            FailedClear(label: "変換の学習データを削除…", action: "clearHistory", result: .noAnswer,
                         message: "変換サーバーが応答しません。設定を反映できませんでした。"),
-            FailedClear(label: "未使用の履歴を削除…", action: "clearUnused", result: .noAnswer,
+            FailedClear(label: "未使用の入力履歴を削除…", action: "clearUnused", result: .noAnswer,
                         message: "変換サーバーが応答しません。未使用の入力履歴を削除できませんでした。"),
-            FailedClear(label: "全入力履歴を削除…", action: "clearPrediction", result: .noAnswer,
+            FailedClear(label: "すべての入力履歴を削除…", action: "clearPrediction", result: .noAnswer,
                         message: "変換サーバーが応答しません。設定を反映できませんでした。"),
-            FailedClear(label: "学習履歴のクリア…", action: "clearHistory", result: .failed,
-                        message: "学習履歴を消去できませんでした。"),
-            FailedClear(label: "未使用の履歴を削除…", action: "clearUnused", result: .failed,
+            FailedClear(label: "変換の学習データを削除…", action: "clearHistory", result: .failed,
+                        message: "変換の学習データを削除できませんでした。"),
+            FailedClear(label: "未使用の入力履歴を削除…", action: "clearUnused", result: .failed,
                         message: "未使用の入力履歴を削除できませんでした。"),
-            FailedClear(label: "全入力履歴を削除…", action: "clearPrediction", result: .failed,
+            FailedClear(label: "すべての入力履歴を削除…", action: "clearPrediction", result: .failed,
                         message: "入力履歴を削除できませんでした。")
         ] {
             let (label, action) = (failed.label, failed.action)
@@ -289,7 +323,8 @@ extension SettingsLifecycleTest {
             try press(label, in: window)
             let confirmation = try XCTUnwrap(window.attachedSheet)
             XCTAssertEqual(confirmation.defaultButtonCell?.title, "キャンセル")
-            try dismiss("実行", sheet: confirmation)
+            try checkDeletionWarning(confirmation, action: action)
+            try dismiss("削除", sheet: confirmation)
             XCTAssertEqual(client.actions.last, action)
             let failure = try XCTUnwrap(window.attachedSheet, action)
             XCTAssertNotNil(element(failed.message, in: failure), action)

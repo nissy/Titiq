@@ -571,11 +571,11 @@
   },
   {
     "name": "typo_offered_as_suggestion",
-    "description": "While typing, the suggestion window shows the guessed correction as its second row.",
+    "description": "While typing, the suggestion window shows the guessed correction as its first visible row.",
     "config": {"suggest": true},
     "steps": [
       {"type": "kudasia"},
-      {"check": {"marked": "下しあ", "second_candidate": "ください", "correction": [], "correction_window": null, "layout": true}, "label": "offered as suggestion"},
+      {"check": {"marked": "下しあ", "candidates_start": ["ください"], "correction": [], "correction_window": null, "layout": true}, "label": "offered as suggestion"},
       {"capture": "suggested"}
     ]
   },
@@ -672,8 +672,25 @@
     ]
   },
   {
+    "name": "tab_visible_suggestions",
+    "description": "Tab selects the first and second visible predictions without committing the matching live text.",
+    "config": {"live_conversion": true, "suggest": true},
+    "steps": [
+      {"type": "taberu"},
+      {"wait": 1},
+      {"check": {"marked": "食べる", "list": true}, "label": "live text"},
+      {"capture": "passive"},
+      {"key": "Tab"},
+      {"check": {"marked": "食べるな", "focused": "食べるな", "focused_index": 0}, "label": "first visible row"},
+      {"key": "Tab"},
+      {"check": {"marked": "タベルナ", "focused": "タベルナ", "focused_index": 1}, "label": "next visible row"},
+      {"key": "Enter"},
+      {"check": {"text": "タベルナ", "marked": ""}, "label": "committed once"}
+    ]
+  },
+  {
     "name": "suggestion_repeating_the_text",
-    "description": "Live conversion: a suggestion that only repeats the composition is not listed, so the reading row stands alone, and Space still opens the candidates of the text. Once a longer phrase is in the history the list is shown whole, with the row that repeats the text.",
+    "description": "Live conversion: a suggestion that only repeats the composition is not listed, so the reading row stands alone, and Space still opens the candidates of the text. Once a longer phrase is in the history it is shown without the row that repeats the text.",
     "config": {"live_conversion": true, "suggest": true},
     "steps": [
       {"type": "kaijounofuinki"},
@@ -696,7 +713,7 @@
   {
     "name": "word_ending_in_n",
     "description": "Live conversion reads a lone trailing n as ん, and so do the suggestions under it: nihon shows 日本 with 日本 as the first row, so Tab right away takes 日本 and then the rows after it. A list held from にほ would offer 二歩 here. The n itself stays unresolved: a vowel after it makes な, a consonant fixes the ん.",
-    "config": {"live_conversion": true, "suggest": true, "realtime_conversion": false},
+    "config": {"live_conversion": true, "suggest": true},
     "variants": {"zenz_on": {"zenz": true}, "zenz_off": {"zenz": false}},
     "steps": [
       {"type": "nihon"},
@@ -1618,7 +1635,7 @@
   {
     "name": "history_manual_without_auto",
     "description": "With both automatic sources off, a made-up phrase committed as kana is learned and reachable with Tab. Turning automatic history on and back off changes only the list while typing, including during live conversion.",
-    "config": {"live_conversion": false, "history_suggest": false, "dictionary_suggest": false, "realtime_conversion": false},
+    "config": {"live_conversion": false, "history_suggest": false, "dictionary_suggest": false},
     "steps": [
       {"type": "zunbarabaroba"}, {"wait": 1}, {"key": "Enter"},
       {"check": {"text": "ずんばらばろば", "marked": ""}, "label": "learn a phrase absent from the dictionary"},
@@ -2425,7 +2442,7 @@
     "description": "Tab predicts the same reading before and after switching to katakana.",
     "config": {"live_conversion": false},
     "variants": {
-      "history_only": {"history_suggest": true, "dictionary_suggest": false, "realtime_conversion": false},
+      "history_only": {"history_suggest": true, "dictionary_suggest": false},
       "suggest_off": {"suggest": false},
       "suggest_on": {"suggest": true}
     },
