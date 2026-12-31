@@ -30,6 +30,16 @@ struct SurfacePrefixConstraint {
   SpellingCheck spelling_check = SpellingCheck::kWholeReading;
 };
 
+// Exact dictionary replay required for a scored surface. A path has only
+// one shape, shared by the proposed spelling and the final conversion.
+enum class SegmentReplay {
+  kStandard,
+  kSingleKana,     // Replace a kana spelling on the original one-word path.
+  kShortPair,      // One supported change on a verified two-segment path.
+  kReplaceBoth,    // Replace both words of the original two-segment path.
+  kJoinLastEdits,  // Join only the last two of three dictionary edits.
+};
+
 enum class SurfacePrefixOutcome {
   kNotAsked,      // No constraint, or an empty prefix.
   kApplied,       // Converted along the best path with the prefix.

@@ -5232,8 +5232,7 @@ void Session::PendingZenzLiveCorrection::SaveChoices(
   // A later path may confirm a kana correction, never introduce a
   // single-word comparison into an unrelated multi-segment check.
   if (conversion.checked_heads.size() == 1 &&
-      (!empty_left_context || has_prompt_context || context_class != "empty" ||
-       conversion.checked_heads.front().key != key ||
+      (!HasEmptyLeftContext() || conversion.checked_heads.front().key != key ||
        (!checked.empty() && checked.front().size() != 1) ||
        (checked.empty() && (conversion.review_groups.size() != 1 ||
                             conversion.review_groups[0].size() != 2 ||
@@ -6308,14 +6307,22 @@ absl::string_view DigitReading(absl::string_view reading,
 bool Session::SubmitFocusCandidate(const std::string& baseline) {
   auto& check = *ZenzCheck();
   auto& fixer = *check.verify_fixer;
+  using FocusContext = ZenzVerifyFixer::FocusContext;
+  auto context = check.has_prompt_context ? FocusContext::kWithPrompt
+                                          : FocusContext::kNoPrompt;
+  if (check.HasEmptyLeftContext() && !check.checked.empty() &&
+      check.checked.front().size() == 2 &&
+      Util::CharsLen(check.key) <= kZenzConfidenceShortKeyChars &&
+      check.checked.front()[0].key + check.checked.front()[1].key == check.key)
+    context = FocusContext::kShortStandalone;
   // A count can be checked by Zenz alone. Never pass a discarded
   // intermediate path (or its text) to the second model.
   std::vector<std::string> readings, initial_readings;
-  if (!fixer.focusing() && fixer.fixes() > 0 &&
-      fixer.stop() == ZenzVerifyFixer::Stop::kPassed && CanStartReview() &&
-      fixer.VerifiedSource() < check.checked.size() &&
-      (fixer.fixes() == 1 ||
-       baseline.find_first_of("0123456789") != std::string::npos)) {
+  if (!fixer.focusing() && fixer.stop() == ZenzVerifyFixer::Stop::kPassed &&
+      CanStartReview() && fixer.VerifiedSource() < check.checked.size() &&
+      (context == FocusContext::kShortStandalone || fixer.fixes() == 1 ||
+       (fixer.fixes() > 0 &&
+        baseline.find_first_of("0123456789") != std::string::npos))) {
     const auto eligible = [](const auto& path) {
       return !path.empty() &&
              std::none_of(path.begin(), path.end(), [](const auto& head) {
@@ -6331,8 +6338,8 @@ bool Session::SubmitFocusCandidate(const std::string& baseline) {
         initial_readings.push_back(part.key);
     }
   }
-  fixer.StartFocus(baseline, CanRerankSentence(), readings,
-                   check.has_prompt_context, initial_readings,
+  fixer.StartFocus(baseline, CanRerankSentence(), readings, context,
+                   initial_readings,
                    /*prune_rejected=*/check.space || ReviewAllowed());
   // Reserve four polls for validation and final conversion on every round.
   constexpr int64_t kReserveMsec = 4 * kZenzCheckPollMsec;
@@ -6647,7 +6654,7 @@ void Session::PrepareReplay(const std::string& baseline,
   auto plan = std::make_shared<engine::CheckedSegmentPlan>(
       engine::CheckedSegmentPlan{check.checked[source], candidate.changed, true,
                                  check.dictionary, restore});
-  plan->single_kana = candidate.single_kana;
+  plan->replay = candidate.replay;
   preferences.checked_plan = std::move(plan);
   auto path = CheckFocusPath(baseline, candidate.text, preferences);
   if (path && path->value == candidate.text) {
@@ -6824,7 +6831,8 @@ bool Session::SubmitRerank(const std::string& baseline) {
   if (single || fixer.stop() == ZenzVerifyFixer::Stop::kKeptWord) {
     const auto* candidate = fixer.InitialReplayCandidate();
     const auto reserve = check.space && !single ? 0 : kReplayReserveMsec;
-    if (!candidate || candidate->single_kana != single ||
+    if (!candidate ||
+        (candidate->replay == SegmentReplay::kSingleKana) != single ||
         check.prepared_replay || ReviewBudgetMsec() < kMinScoreMsec + reserve) {
       fixer.AbortFocus();
       return false;
@@ -6942,13 +6950,14 @@ bool Session::ValidateFocusCandidate(const std::string& baseline,
   auto& fixer = *check.verify_fixer;
   auto preferences = check.preferences;
   std::optional<engine::ConversionForCheck> converted;
-  if (fixer.SingleKanaWinner() &&
+  const auto replay = fixer.WinnerReplay();
+  if ((replay == SegmentReplay::kSingleKana ||
+       replay == SegmentReplay::kShortPair) &&
       (!CanRerankSentence() || !check.dictionary.Current()))
     return false;
   if (check.prepared_replay && fixer.HasReviewWinner() &&
-      check.prepared_replay->plan->single_kana == fixer.SingleKanaWinner() &&
+      check.prepared_replay->plan->replay == replay &&
       fixer.FocusSource() == check.prepared_replay->source &&
-      !fixer.HasLinkedWinner() && !fixer.HasTwoWordWinner() &&
       baseline == check.prepared_replay->baseline &&
       check.prepared_replay->conversion.value == fixer.FocusWinner() &&
       check.prepared_replay->plan->changed == fixer.FocusChanges() &&
@@ -6970,9 +6979,7 @@ bool Session::ValidateFocusCandidate(const std::string& baseline,
           engine::CheckedSegmentPlan{
               std::move(source), fixer.FocusChanges(), review, check.dictionary,
               fixer.stop() == ZenzVerifyFixer::Stop::kDirectComparison});
-      plan->join_last_edits = fixer.HasLinkedWinner();
-      plan->replace_both = fixer.HasTwoWordWinner();
-      plan->single_kana = fixer.SingleKanaWinner();
+      plan->replay = replay;
       if (fixer.FocusSource() != 0)
         RestoreCounterBoundary(check.checked.front(), *plan);
       preferences.checked_plan = std::move(plan);
@@ -6991,15 +6998,15 @@ bool Session::ValidateFocusCandidate(const std::string& baseline,
       return false;
     }
     const auto& plan = *preferences.checked_plan;
-    if (converted->segments.size() + (plan.join_last_edits ? 1 : 0) !=
-        plan.original.size())
+    const bool joined = replay == SegmentReplay::kJoinLastEdits;
+    if (converted->segments.size() + (joined ? 1 : 0) != plan.original.size())
       return false;
     size_t key_offset = 0;
     size_t value_offset = 0;
     size_t names = 0;
     for (size_t i = 0; i < converted->segments.size(); ++i) {
       const auto& part = converted->segments[i];
-      if (plan.join_last_edits) {
+      if (joined) {
         if (part.reading != part.key ||
             !plan.MatchesJoinedPath(i, part.key, part.value))
           return false;

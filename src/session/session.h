@@ -463,6 +463,10 @@ class Session {
     std::string context_class;
     bool has_prompt_context = false;
     bool empty_left_context = false;
+    bool HasEmptyLeftContext() const {
+      return empty_left_context && !has_prompt_context &&
+             context_class == "empty";
+    }
     std::string mozc_value;
     std::string symbol_style_source;
     std::string prompt;

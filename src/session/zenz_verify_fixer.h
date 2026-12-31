@@ -153,7 +153,7 @@ class ZenzVerifyFixer {
     float priority = 0;
     std::string text;
     std::vector<std::pair<size_t, std::string>> changed;
-    bool single_kana = false;
+    SegmentReplay replay = SegmentReplay::kStandard;
   };
   void SupplyFocus(Groups groups, size_t source = 0,
                    Groups review_groups = {}) {
@@ -163,12 +163,16 @@ class ZenzVerifyFixer {
   }
   size_t VerifiedSource() const { return verified_source_; }
   size_t FocusSource() const { return focus_source_; }
-  bool SingleKanaWinner() const { return focus_winner_.single_kana; }
+  SegmentReplay WinnerReplay() const { return focus_winner_.replay; }
   const auto& FocusChanges() const { return focus_winner_.changed; }
+  // A missing prompt can also mean that the preceding text was omitted.
+  // Only a confirmed empty context permits short two-segment comparisons.
+  enum class FocusContext { kNoPrompt, kWithPrompt, kShortStandalone };
+
   // Optional scoring leaves the normal answer untouched until all checks pass.
   void StartFocus(const std::string& baseline, bool retain_initial = false,
                   const std::vector<std::string>& readings = {},
-                  bool has_context = false,
+                  FocusContext context = FocusContext::kNoPrompt,
                   const std::vector<std::string>& initial_readings = {},
                   bool prune_rejected = true);
   // Requires exact dictionary replay before the proposed spelling can
@@ -254,8 +258,6 @@ class ZenzVerifyFixer {
   LocalTexts ReviewLocalTexts() const;
   enum class ReviewPrune { kNone, kProtected, kFullScore };
   ReviewPrune ReviewPruneReason() const { return review_prune_; }
-  bool HasLinkedWinner() const { return linked_winner_; }
-  bool HasTwoWordWinner() const { return two_word_winner_; }
   bool HasReviewWinner() const { return review_winner_; }
   std::string FocusTarget() const;
   void ScoreFocus(const std::vector<zenz::ZenzTokenInfo>& tokens);
@@ -343,15 +345,14 @@ class ZenzVerifyFixer {
                         const std::vector<std::string>& readings);
   void ConsiderRetainedWord(const FocusInput& first, const FocusInput& last,
                             const std::vector<std::string>& readings);
-  void AddCloseAlternatives(const FocusInput& input, bool review_head);
+  enum class EditScope { kOrdinary, kReviewHead, kShortPair };
+  void AddCloseAlternatives(const FocusInput& input, EditScope scope);
   static std::u32string NumberCharacters(std::u32string_view value);
   static bool ProtectedReviewEdit(const Groups& groups, size_t index,
                                   const std::string& word);
   void ApplyFocusScore(float score);
   std::optional<FocusInput> review_input_;
   std::optional<Review> review_;
-  bool linked_winner_ = false;
-  bool two_word_winner_ = false;
   bool review_winner_ = false;
   ReviewPrune review_prune_ = ReviewPrune::kNone;
   // Full and local scores belong only to this check. Short inputs never
