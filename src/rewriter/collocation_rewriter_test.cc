@@ -316,25 +316,26 @@ TEST_F(CollocationRewriterTest, MatchesSahenStemWithTheSameInflection) {
     bool promote;
   };
   const Case cases[] = {
-      {"ついきゅうし", "ついきゅうし", "追求し", "追究し",
-       "追求し", "追究し", true},
-      {"ついきゅうする", "ついきゅうする", "追求する", "追究する",
-       "追求する", "追究する", true},
-      {"ついきゅうした", "ついきゅうし", "追求した", "追究した",
-       "追求し", "追究し", true},
-      {"ついきゅうし", "ついきゅうし", "追求士", "追究し",
-       "追求士", "追究し", false},
+      {"ついきゅうし", "ついきゅうし", "追求し", "追究し", "追求し", "追究し",
+       true},
+      {"ついきゅうする", "ついきゅうする", "追求する", "追究する", "追求する",
+       "追究する", true},
+      {"ついきゅうした", "ついきゅうし", "追求した", "追究した", "追求し",
+       "追究し", true},
+      {"ついきゅうし", "ついきゅうし", "追求士", "追究し", "追求士", "追究し",
+       false},
       // The inflected entry still works without a separate stem entry.
-      {"きゅうめいし", "きゅうめいし", "救命し", "究明し",
-       "救命し", "究明し", true},
+      {"きゅうめいし", "きゅうめいし", "救命し", "究明し", "救命し", "究明し",
+       true},
   };
   for (const Case& test : cases) {
     SCOPED_TRACE(test.top);
     const CandidateData cause[] = {
         {"げんいんを", "げんいん", "原因を", "原因", 0, id, id}};
-    const CandidateData verbs[] = {
-        {test.reading, test.stem_reading, test.top, test.top_content, 0, id, id},
-        {test.reading, test.stem_reading, test.next, test.next_content, 100, id, id}};
+    const CandidateData verbs[] = {{test.reading, test.stem_reading, test.top,
+                                    test.top_content, 0, id, id},
+                                   {test.reading, test.stem_reading, test.next,
+                                    test.next_content, 100, id, id}};
     Segments segments;
     MakeSegment({"げんいんを", cause}, segments.add_segment());
     MakeSegment({test.reading, verbs}, segments.add_segment());
@@ -375,7 +376,8 @@ TEST_F(CollocationRewriterTest, BothNeighborsSupportOnlyTheMiddleSpelling) {
   const auto& b = normal.segment(1).candidate(0);
   const auto& c = normal.segment(2).candidate(0);
   EXPECT_TRUE(b.attributes & Attribute::BEST_CANDIDATE);
-  EXPECT_FALSE(normal.segment(1).candidate(1).attributes & Attribute::BEST_CANDIDATE);
+  EXPECT_FALSE(normal.segment(1).candidate(1).attributes &
+               Attribute::BEST_CANDIDATE);
   EXPECT_EQ(a.collocation_id, 0);
   EXPECT_NE(b.collocation_id, 0);
   EXPECT_EQ(b.collocation_id, Candidate::CollocationId(a, b, c));
@@ -426,7 +428,8 @@ TEST_F(CollocationRewriterTest, BothNeighborsSupportOnlyTheMiddleSpelling) {
     other->segment_history_match = true;
   });
   keep([](Segments& s) { ++s.mutable_segment(1)->mutable_candidate(1)->cost; });
-  keep([](Segments& s) { ++s.mutable_segment(1)->mutable_candidate(1)->wcost; });
+  keep(
+      [](Segments& s) { ++s.mutable_segment(1)->mutable_candidate(1)->wcost; });
   keep([](Segments& s) {
     s.mutable_segment(1)->mutable_candidate(1)->ranking_constraints |=
         converter::RankingConstraint::NO_TOP;
@@ -452,7 +455,8 @@ TEST_F(CollocationRewriterTest, BothNeighborsSupportOnlyTheMiddleSpelling) {
         {3, 3, "じょせい", "女性", {"じょせい"}});
   });
   keep([&](Segments& s) {
-    s.mutable_segment(1)->mutable_candidate(1)->lid = pos_matcher_.GetLastNameId();
+    s.mutable_segment(1)->mutable_candidate(1)->lid =
+        pos_matcher_.GetLastNameId();
   });
   const auto prediction = ConversionRequestBuilder()
                               .SetRequestType(ConversionRequest::PREDICTION)
@@ -471,13 +475,11 @@ TEST_F(CollocationRewriterTest, ThreeSegmentsRespectLearnedUnigram) {
   ASSERT_NE(triples, nullptr);
   const ConversionRequest request;
   const uint16_t id = pos_matcher_.GetGeneralNounId();
-  const CandidateData person[] = {
-      {"いし", "いし", "医師", "医師", 0, id, id}};
+  const CandidateData person[] = {{"いし", "いし", "医師", "医師", 0, id, id}};
   const CandidateData spelling[] = {
       {"かたの", "かた", "型の", "型", 0, id, id},
       {"かたの", "かた", "方の", "方", 100, id, id}};
-  const CandidateData door[] = {
-      {"とびら", "とびら", "扉", "扉", 0, id, id}};
+  const CandidateData door[] = {{"とびら", "とびら", "扉", "扉", 0, id, id}};
 
   for (bool learned : {false, true}) {
     SCOPED_TRACE(learned);
@@ -619,14 +621,15 @@ TEST_F(CollocationRewriterTest, ProtectRankingsOnBothSidesAndAfterHistory) {
       EXPECT_EQ(probe.segment(index).candidate(1).value,
                 source.segment(index).candidate(1).value);
     };
-    for (const auto flag : {Attribute::USER_DICTIONARY,
-                            Attribute::NO_MODIFICATION, Attribute::RERANKED,
-                            Attribute::USER_SEGMENT_HISTORY_REWRITER}) {
+    for (const auto flag :
+         {Attribute::USER_DICTIONARY, Attribute::NO_MODIFICATION,
+          Attribute::RERANKED, Attribute::USER_SEGMENT_HISTORY_REWRITER}) {
       SCOPED_TRACE(flag);
       for (int rank : {0, 1}) {
         SCOPED_TRACE(rank);
         Segments protected_order = source;
-        protected_order.mutable_segment(index)->mutable_candidate(rank)
+        protected_order.mutable_segment(index)
+            ->mutable_candidate(rank)
             ->attributes |= flag;
         check(protected_order);
       }
@@ -640,7 +643,8 @@ TEST_F(CollocationRewriterTest, ProtectRankingsOnBothSidesAndAfterHistory) {
       check(span);
 
       Segments barred = source;
-      barred.mutable_segment(index)->mutable_candidate(rank)
+      barred.mutable_segment(index)
+          ->mutable_candidate(rank)
           ->ranking_constraints |= converter::RankingConstraint::NO_TOP;
       check(barred);
     }

@@ -349,10 +349,12 @@ bool GenerateLookupTokens(const converter::Candidate& cand,
     const auto stem = content.substr(0, content.size() - ending.size());
     const auto top_stem =
         top_content.substr(0, top_content.size() - ending.size());
-    if (type == RIGHT && !stem.empty() && Util::IsScriptType(stem, Util::KANJI) &&
-        (past || (aux_value.empty() && cand.content_key == top_cand.content_key &&
-                  cand.content_key.ends_with(ending) && !top_stem.empty() &&
-                  Util::IsScriptType(top_stem, Util::KANJI)))) {
+    if (type == RIGHT && !stem.empty() &&
+        Util::IsScriptType(stem, Util::KANJI) &&
+        (past ||
+         (aux_value.empty() && cand.content_key == top_cand.content_key &&
+          cand.content_key.ends_with(ending) && !top_stem.empty() &&
+          Util::IsScriptType(top_stem, Util::KANJI)))) {
       push_back_normalized_string(stem);
     }
     if (past) return true;
@@ -482,11 +484,11 @@ struct ThreeSegmentRule {
   WordList right;
 };
 
-constexpr absl::string_view kPeople[] = {
-    "男性", "女性", "会社員", "公務員", "自営業者", "医師", "教員"};
+constexpr absl::string_view kPeople[] = {"男性",     "女性", "会社員", "公務員",
+                                         "自営業者", "医師", "教員"};
 constexpr absl::string_view kHomeFeatures[] = {
-    "玄関", "ドア", "扉", "窓", "屋根", "庭", "敷地", "門", "塀",
-    "居間", "寝室", "台所", "車庫", "物置", "倉庫", "土蔵"};
+    "玄関", "ドア", "扉",   "窓",   "屋根", "庭",   "敷地", "門",
+    "塀",   "居間", "寝室", "台所", "車庫", "物置", "倉庫", "土蔵"};
 constexpr absl::string_view kForms[] = {"型の", "形の"};
 constexpr ThreeSegmentRule kThreeSegmentRules[] = {
     {"かたの", kForms, "方の", kPeople, kHomeFeatures},
@@ -606,7 +608,8 @@ std::unique_ptr<ThreeSegmentRewriter> ThreeSegmentRewriter::Create(
     LOG(ERROR) << filter.status();
     return nullptr;
   }
-  return std::make_unique<ThreeSegmentRewriter>(pos_matcher, std::move(*filter));
+  return std::make_unique<ThreeSegmentRewriter>(pos_matcher,
+                                                std::move(*filter));
 }
 
 bool ThreeSegmentRewriter::Rewrite(const ConversionRequest& request,
@@ -633,9 +636,9 @@ bool ThreeSegmentRewriter::Rewrite(const ConversionRequest& request,
   };
   for (size_t i = segments->history_segments_size();
        i + 2 < segments->segments_size(); ++i) {
-    const std::array<Segment*, 3> parts = {
-        segments->mutable_segment(i), segments->mutable_segment(i + 1),
-        segments->mutable_segment(i + 2)};
+    const std::array<Segment*, 3> parts = {segments->mutable_segment(i),
+                                           segments->mutable_segment(i + 1),
+                                           segments->mutable_segment(i + 2)};
     const auto choice = SupportedByNeighbors(parts);
     if (choice.empty() ||
         !std::all_of(parts.begin(), parts.end(), [&](const Segment* part) {
@@ -667,7 +670,8 @@ bool ThreeSegmentRewriter::Rewrite(const ConversionRequest& request,
       winner->attributes |=
           Attribute::CONTEXT_SENSITIVE | Attribute::BEST_CANDIDATE;
       winner->collocation_id = converter::Candidate::CollocationId(
-          parts[0]->candidate(0), parts[1]->candidate(0), parts[2]->candidate(0));
+          parts[0]->candidate(0), parts[1]->candidate(0),
+          parts[2]->candidate(0));
       i += 2;  // Keep matching windows disjoint.
       changed = true;
       break;
@@ -710,8 +714,9 @@ bool CollocationRewriter::Rewrite(const ConversionRequest& request,
     return false;
   }
 
-  const bool automatic = request.request_type() == ConversionRequest::CONVERSION &&
-                         !request.options().used_in_predictor_realtime_conversion;
+  const bool automatic =
+      request.request_type() == ConversionRequest::CONVERSION &&
+      !request.options().used_in_predictor_realtime_conversion;
   if (RewriteCollocation(segments)) return true;
   return automatic && RewriteWholePhrase(request, segments);
 }

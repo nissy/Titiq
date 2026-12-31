@@ -21925,9 +21925,18 @@ TEST_F(SessionTest, ZenzFocusTimeoutKeepsCheckedLiveFix) {
 TEST_F(SessionTest, ZenzUsesOnlyCurrentCollocationsOnAnUncorrectedPath) {
   using Row = converter::Candidate;
   enum Case {
-    kMatch, kNoPromotion, kChangedNeighbor, kRetriedNeighbor, kTyping,
-    kUserSpan, kOtherKey, kOtherValue, kMissingSegment,
-    kThree, kThreeLeftChanged, kThreeRightChanged,
+    kMatch,
+    kNoPromotion,
+    kChangedNeighbor,
+    kRetriedNeighbor,
+    kTyping,
+    kUserSpan,
+    kOtherKey,
+    kOtherValue,
+    kMissingSegment,
+    kThree,
+    kThreeLeftChanged,
+    kThreeRightChanged,
   };
   for (bool live : {false, true}) {
     SCOPED_TRACE(live);
@@ -21940,10 +21949,10 @@ TEST_F(SessionTest, ZenzUsesOnlyCurrentCollocationsOnAnUncorrectedPath) {
     config.set_use_zenz_live_correction(true);
     config.set_use_rinna_reranking(true);
     session.SetConfig(config);
-    for (const auto test : {kMatch, kNoPromotion, kChangedNeighbor,
-                            kRetriedNeighbor, kTyping, kUserSpan, kOtherKey,
-                            kOtherValue, kMissingSegment, kThree,
-                            kThreeLeftChanged, kThreeRightChanged}) {
+    for (const auto test :
+         {kMatch, kNoPromotion, kChangedNeighbor, kRetriedNeighbor, kTyping,
+          kUserSpan, kOtherKey, kOtherValue, kMissingSegment, kThree,
+          kThreeLeftChanged, kThreeRightChanged}) {
       SCOPED_TRACE(test);
       auto& pending = peer.start_zenz_check();
       pending.space = !live;
