@@ -1055,6 +1055,33 @@
     ]
   },
   {
+    "name": "zenz_keep_conjugated_live",
+    "description": "A katakana prefix cannot split a standalone dictionary verb into a noun and a different verb.",
+    "config": {"zenz": true, "live_conversion": true},
+    "zenz_response": {"target": "夜が明ける", "prefer": "ヨ"},
+    "steps": [
+      {"type": "yogaakeru"},
+      {"wait_zenz": 2},
+      {"check": {"zenz_settled": true, "zenz_reason": "zenz_verify_mozc_stands", "marked": "夜が明ける"}, "label": "live"},
+      {"key": "Enter"},
+      {"check": {"text": "夜が明ける", "marked": ""}, "label": "committed"}
+    ]
+  },
+  {
+    "name": "zenz_keep_conjugated_space",
+    "description": "An unchanged auxiliary after the dictionary verb still permits protection against a katakana split.",
+    "config": {"zenz": true, "live_conversion": false},
+    "zenz_response": {"target": "夜が明けた", "prefer": "ヨ"},
+    "steps": [
+      {"type": "yogaaketa"},
+      {"key": "Space"},
+      {"wait_zenz": 2},
+      {"check": {"zenz_settled": true, "zenz_reason": "zenz_verify_mozc_stands", "marked": "夜が明けた"}, "label": "converted"},
+      {"key": "Enter"},
+      {"check": {"text": "夜が明けた", "marked": ""}, "label": "committed"}
+    ]
+  },
+  {
     "name": "zenz_keep_particle_live",
     "description": "A proposed katakana spelling must not absorb the particle after the noun for height.",
     "config": {"zenz": true, "live_conversion": true},

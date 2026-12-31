@@ -93,6 +93,7 @@
 #include "protocol/candidate_window.pb.h"
 #include "protocol/commands.pb.h"
 #include "protocol/config.pb.h"
+#include "protocol/input_privacy.h"
 #include "protocol/user_dictionary_storage.pb.h"
 #include "request/conversion_request.h"
 #include "request/request_test_util.h"
@@ -22503,6 +22504,83 @@ TEST_F(SessionTest, ShortPairRequiresEmptyContextAndScoredReplay) {
   }
 }
 
+TEST_F(SessionTest, StandalonePredicateRequiresReportedEmptyContext) {
+  class Client final : public ZenzClient {
+   public:
+    bool IsAvailable() const override { return true; }
+    ZenzLiveResponse Convert(const ZenzLiveRequest& request) override {
+      ZenzLiveResponse response;
+      response.generation = request.generation;
+      response.key = request.key;
+      response.ok = request.verify;
+      response.tokens = {VerifyToken("夜", -8, {{"ヨ", -.1}, {"夜", -8}}),
+                         VerifyToken("が明ける", 0, {}),
+                         VerifyToken("", 0, {})};
+      return response;
+    }
+  };
+  enum class Left { kEmpty, kMissing, kHidden, kAfterPrivate };
+  for (bool live : {false, true}) {
+    for (Left left :
+         {Left::kEmpty, Left::kMissing, Left::kHidden, Left::kAfterPrivate}) {
+      SCOPED_TRACE(live);
+      SCOPED_TRACE(static_cast<int>(left));
+      ScopedClockMock clock(absl::UnixEpoch());
+      MockEngine engine;
+      auto converter = CreateEngineConverterMock(&engine);
+      Session session(engine);
+      SessionTestPeer peer(session);
+      InitSessionToPrecomposition(&session);
+      auto config = session.context().GetConfig();
+      config.set_use_live_conversion(false);
+      config.set_use_zenz_live_correction(true);
+      session.SetConfig(config);
+      commands::Command command;
+      InsertCharacterString("よがあける", "yogaakeru", &session, &command);
+      auto* client = peer.context_()->mutable_client_context();
+      client->clear_preceding_text();
+      client->clear_zenz_preceding_text();
+      if (left != Left::kMissing) {
+        client->set_preceding_text(left == Left::kEmpty ? "" : "前文");
+        client->set_zenz_preceding_text("");
+      }
+      if (left == Left::kAfterPrivate)
+        commands::BreakPrivateHistoryLink(*client);
+      Segments source;
+      auto* part = source.add_segment();
+      part->set_key("よがあける");
+      AddCandidate("よがあける", "夜が明ける", part);
+      EXPECT_CALL(*converter, StartConversion(_, _))
+          .WillRepeatedly(DoAll(SetArgPointee<1>(source), Return(true)));
+      EXPECT_CALL(*converter, StartConversionWithSurfacePrefix(_, _, _, _))
+          .WillOnce([&](const ConversionRequest&,
+                        const SurfacePrefixConstraint& constraint,
+                        Segments* out, SurfacePrefixOutcome* outcome) {
+            EXPECT_EQ(constraint.prefix, "ヨ");
+            EXPECT_EQ(constraint.initial_standalone, left == Left::kEmpty);
+            *out = source;
+            *outcome = SurfacePrefixOutcome::kKeptWord;
+            return true;
+          });
+      peer.zenz_live_corrector_() =
+          std::make_unique<ZenzLiveCorrector>(std::make_unique<Client>());
+      command.Clear();
+      if (live) {
+        ASSERT_NO_FATAL_FAILURE(StartLiveReview(
+            session, peer, source, "よがあける", "夜が明ける", command));
+      } else {
+        ASSERT_TRUE(session.Convert(&command));
+      }
+      ASSERT_TRUE(peer.zenz_checking());
+      ASSERT_TRUE(peer.zenz_live_corrector_()->WaitForResult(
+          peer.zenz_check().generation, absl::Now() + absl::Seconds(1)));
+      command.Clear();
+      ASSERT_TRUE(peer.AdvancePendingZenzLiveCorrection(&command));
+      EXPECT_FALSE(peer.zenz_checking());
+    }
+  }
+}
+
 TEST_F(SessionTest, SingleKanaReviewRequiresEvidenceAndReplayBudget) {
   enum Mode {
     kAccept,
@@ -22516,11 +22594,22 @@ TEST_F(SessionTest, SingleKanaReviewRequiresEvidenceAndReplayBudget) {
     kSettle,
     kTruncated,
     kKeep,
-    kHidden
+    kHidden,
+    kPrefixed,
+    kPrefixedMissing,
+    kPrefixedHidden,
+    kPrefixedAfterPrivate,
+    kNoOkuri,
+    kLostOkuri
   };
   class Client final : public ZenzClient {
    public:
     explicit Client(Mode mode) : mode_(mode) {}
+    static bool Prefixed(Mode mode) {
+      return mode == kPrefixed || mode == kPrefixedMissing ||
+             mode == kPrefixedHidden || mode == kPrefixedAfterPrivate ||
+             mode == kNoOkuri || mode == kLostOkuri;
+    }
     bool IsAvailable() const override { return true; }
     ZenzLiveResponse Convert(const ZenzLiveRequest& request) override {
       ZenzLiveResponse response;
@@ -22532,10 +22621,17 @@ TEST_F(SessionTest, SingleKanaReviewRequiresEvidenceAndReplayBudget) {
               ? "verify context_steps_dropped=1 conditions_dropped=0 rinna=1"
               : "verify context_steps_dropped=0 conditions_dropped=0 rinna=1";
       if (request.rerank) {
-        EXPECT_EQ(request.verify_target,
-                  std::string("Fかくなら") + '\0' + "書くなら");
+        const auto expected =
+            Prefixed(mode_) ? std::string("Fおかきなら") + '\0' + "お書きなら"
+                            : std::string("Fかくなら") + '\0' + "書くなら";
+        EXPECT_EQ(request.verify_target, expected);
         EXPECT_EQ(request.timeout_msec, 10);
         response.value.assign(1, mode_ == kKeep ? 0 : 1);
+      } else if (Prefixed(mode_)) {
+        response.tokens = {VerifyToken("お", 0, {}),
+                           VerifyToken("か", -.5, {{"か", -.5}, {"書", -.8}}),
+                           VerifyToken("きなら", 0, {}),
+                           VerifyToken("", 0, {})};
       } else {
         response.tokens = {VerifyToken("か", -.5,
                                        {{"か", -.5},
@@ -22552,7 +22648,9 @@ TEST_F(SessionTest, SingleKanaReviewRequiresEvidenceAndReplayBudget) {
   };
   for (bool live : {false, true}) {
     for (Mode mode : {kAccept, kWeak, kProtected, kReading, kBoundary, kBefore,
-                      kAfter, kChanged, kSettle, kTruncated, kKeep, kHidden}) {
+                      kAfter, kChanged, kSettle, kTruncated, kKeep, kHidden,
+                      kPrefixed, kPrefixedMissing, kPrefixedHidden,
+                      kPrefixedAfterPrivate, kNoOkuri, kLostOkuri}) {
       SCOPED_TRACE(mode);
       SCOPED_TRACE(live);
       ScopedClockMock clock(absl::UnixEpoch());
@@ -22567,22 +22665,40 @@ TEST_F(SessionTest, SingleKanaReviewRequiresEvidenceAndReplayBudget) {
       config.set_use_rinna_reranking(true);
       session.SetConfig(config);
       commands::Command command;
-      InsertCharacterString("かくなら", "kakunara", &session, &command);
-      if (mode == kHidden) {
-        auto* client = peer.context_()->mutable_client_context();
+      const bool prefixed = Client::Prefixed(mode);
+      const std::string key = prefixed ? "おかきなら" : "かくなら";
+      const std::string word = prefixed ? "お書きなら" : "書くなら";
+      InsertCharacterString(key, prefixed ? "okakinara" : "kakunara", &session,
+                            &command);
+      auto* client = peer.context_()->mutable_client_context();
+      client->clear_preceding_text();
+      client->clear_zenz_preceding_text();
+      if (prefixed && mode != kPrefixedMissing) {
+        client->set_preceding_text("");
+        client->set_zenz_preceding_text("");
+      }
+      if (mode == kHidden || mode == kPrefixedHidden) {
         client->set_preceding_text("前文");
         client->set_zenz_preceding_text("");
       }
+      if (mode == kPrefixedAfterPrivate || mode == kKeep)
+        commands::BreakPrivateHistoryLink(*client);
       Segments source;
       auto* part = source.add_segment();
-      part->set_key("かくなら");
-      for (const char* stem : {"かく", "書く", "描く"}) {
+      part->set_key(key);
+      const std::string third = prefixed ? "お描きなら" : "描くなら";
+      for (const auto& value : {key, word, third}) {
         auto* c = part->add_candidate();
-        c->key = "かくなら";
-        c->content_key = "かく";
-        c->content_value = stem;
-        c->value = c->content_value + "なら";
+        c->key = key;
+        c->value = value;
+        c->content_key = Util::Utf8SubString(key, 0, prefixed ? 3 : 2);
+        c->content_value = Util::Utf8SubString(value, 0, prefixed ? 3 : 2);
       }
+      const auto remove_okuri = [](converter::Candidate* c) {
+        c->content_key = "おか";
+        c->content_value = "お書";
+      };
+      if (mode == kNoOkuri) remove_okuri(part->mutable_candidate(1));
       if (mode == kProtected)
         part->mutable_candidate(1)->attributes |=
             converter::Attribute::USER_DICTIONARY;
@@ -22593,13 +22709,14 @@ TEST_F(SessionTest, SingleKanaReviewRequiresEvidenceAndReplayBudget) {
           .WillRepeatedly([&](const ConversionRequest&,
                               const SurfacePrefixConstraint& constraint,
                               Segments* out, SurfacePrefixOutcome* outcome) {
-            EXPECT_EQ(constraint.prefix, "書くなら");
+            EXPECT_EQ(constraint.prefix, word);
             replayed = true;
             *out = source;
             auto* segment = out->mutable_conversion_segment(0);
             segment->move_candidate(1, 0);
             auto* c = segment->mutable_candidate(0);
             if (mode == kReading) c->key = "べつ";
+            if (mode == kLostOkuri) remove_okuri(c);
             if (mode == kBoundary) c->content_key = c->key;
             if (mode == kAfter) clock->Advance(absl::Milliseconds(1));
             *outcome = SurfacePrefixOutcome::kApplied;
@@ -22609,13 +22726,13 @@ TEST_F(SessionTest, SingleKanaReviewRequiresEvidenceAndReplayBudget) {
           std::make_unique<ZenzLiveCorrector>(std::make_unique<Client>(mode));
       command.Clear();
       if (live) {
-        ASSERT_NO_FATAL_FAILURE(StartLiveReview(
-            session, peer, source, "かくなら", "かくなら", command));
+        ASSERT_NO_FATAL_FAILURE(
+            StartLiveReview(session, peer, source, key, key, command));
       } else {
         ASSERT_TRUE(session.Convert(&command));
       }
       const bool sent = mode == kAccept || mode == kChanged ||
-                        mode == kSettle || mode == kKeep;
+                        mode == kSettle || mode == kKeep || mode == kPrefixed;
       for (int i = 0; i < (sent ? 2 : 1); ++i) {
         ASSERT_TRUE(peer.zenz_checking());
         ASSERT_TRUE(peer.zenz_live_corrector_()->WaitForResult(
@@ -22634,11 +22751,12 @@ TEST_F(SessionTest, SingleKanaReviewRequiresEvidenceAndReplayBudget) {
         ASSERT_TRUE(peer.AdvancePendingZenzLiveCorrection(&command));
       }
       EXPECT_EQ(replayed, sent || mode == kAfter || mode == kReading ||
-                              mode == kBoundary);
+                              mode == kBoundary || mode == kLostOkuri);
       EXPECT_FALSE(peer.zenz_checking());
       // Space consumes the ready answer. A live forcing key discards it.
-      const bool accept = mode == kAccept || (!live && mode == kSettle);
-      EXPECT_EQ(GetComposition(command), accept ? "書くなら" : "かくなら");
+      const bool accept =
+          mode == kAccept || mode == kPrefixed || (!live && mode == kSettle);
+      EXPECT_EQ(GetComposition(command), accept ? word : key);
     }
   }
 }

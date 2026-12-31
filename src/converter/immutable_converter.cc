@@ -434,7 +434,7 @@ bool EndsWithStringView(absl::string_view text, absl::string_view suffix) {
          text.substr(text.size() - suffix.size()) == suffix;
 }
 
-bool PlainIntervalPart(const Node& n) {
+bool IsPlainDictionaryNode(const Node& n) {
   return n.node_type == Node::NOR_NODE && !n.constrained_prev &&
          n.attributes == 0;
 }
@@ -443,13 +443,13 @@ bool PlainIntervalPart(const Node& n) {
 // from a counter followed by a predicate or another counted item.
 bool DescribesInterval(const Node& particle,
                        const dictionary::PosMatcher& pos) {
-  if (particle.value != "も" || !PlainIntervalPart(particle) ||
+  if (particle.value != "も" || !IsPlainDictionaryNode(particle) ||
       !particle.next ||
       !pos.IsAcceptableParticleAtBeginOfSegment(particle.lid) ||
       particle.key != particle.value)
     return false;
   const Node& phase = *particle.next;
-  if (!PlainIntervalPart(phase) || phase.lid != phase.rid ||
+  if (!IsPlainDictionaryNode(phase) || phase.lid != phase.rid ||
       !pos.IsContentNoun(phase.lid) || pos.IsUniqueNoun(phase.lid) ||
       (phase.value != "前半" && phase.value != "半ば" &&
        phase.value != "後半") ||
@@ -459,7 +459,7 @@ bool DescribesInterval(const Node& particle,
   // Require a bare phase or a predicative ending, including にして.
   const Node& ending = *phase.next;
   if (ending.node_type == Node::EOS_NODE) return true;
-  if (!PlainIntervalPart(ending) || !pos.IsSuffixWord(ending.lid) ||
+  if (!IsPlainDictionaryNode(ending) || !pos.IsSuffixWord(ending.lid) ||
       ending.key != ending.value)
     return false;
   if (ending.value == "だ" || ending.value == "です") return true;
@@ -469,9 +469,9 @@ bool DescribesInterval(const Node& particle,
   if (!verb || !verb->next || !verb->next->next ||
       pos.IsFunctional(verb->next->next->lid))
     return false;
-  return ending.value == "に" && PlainIntervalPart(*verb) &&
+  return ending.value == "に" && IsPlainDictionaryNode(*verb) &&
          verb->key == "し" && verb->value == verb->key &&
-         pos.IsSuffixWord(verb->lid) && PlainIntervalPart(*verb->next) &&
+         pos.IsSuffixWord(verb->lid) && IsPlainDictionaryNode(*verb->next) &&
          verb->next->key == "て" && verb->next->value == verb->next->key &&
          pos.IsSuffixWord(verb->next->lid);
 }
@@ -480,12 +480,12 @@ bool DescribesInterval(const Node& particle,
 // with a counter. Require a dictionary analysis with identical bounds.
 const Node* CounterReading(const Node& part, const Lattice& lattice,
                            const dictionary::PosMatcher& pos) {
-  if (!PlainIntervalPart(part)) return nullptr;
+  if (!IsPlainDictionaryNode(part)) return nullptr;
   if (pos.IsCounterSuffixWord(part.rid)) return &part;
   if (!pos.IsGeneralNoun(part.lid) || part.lid != part.rid) return nullptr;
   for (const Node* n : lattice.begin_nodes(part.begin_pos)) {
     if (n->end_pos == part.end_pos && n->key == part.key &&
-        n->value == part.value && PlainIntervalPart(*n) &&
+        n->value == part.value && IsPlainDictionaryNode(*n) &&
         pos.IsKanjiNumber(n->lid) && pos.IsCounterSuffixWord(n->rid))
       return n;
   }
@@ -496,8 +496,8 @@ const Node* CounterReading(const Node& part, const Lattice& lattice,
 // digit. Only the final place value can compete with a counter.
 bool DecadeAndCounter(const Node& number, const Node& first,
                       const Node& counter, const dictionary::PosMatcher& pos) {
-  if (!PlainIntervalPart(number) || !PlainIntervalPart(first) ||
-      !PlainIntervalPart(counter) || !pos.IsKanjiNumber(number.lid) ||
+  if (!IsPlainDictionaryNode(number) || !IsPlainDictionaryNode(first) ||
+      !IsPlainDictionaryNode(counter) || !pos.IsKanjiNumber(number.lid) ||
       !pos.IsKanjiNumber(number.rid) || !pos.IsCounterSuffixWord(counter.rid) ||
       !(pos.IsNumber(first.lid) || pos.IsKanjiNumber(first.lid)) ||
       number.begin_pos != first.begin_pos ||
@@ -534,8 +534,8 @@ bool PreservesCountedNumber(const Node& number, const Node& replacement,
                             const dictionary::PosMatcher& pos,
                             const dictionary::UserDictionaryInterface& user) {
   const Node& unit = *number.next;
-  if (!PlainIntervalPart(unit) || !pos.IsCounterSuffixWord(unit.lid) ||
-      unit.lid != unit.rid || !PlainIntervalPart(tail) ||
+  if (!IsPlainDictionaryNode(unit) || !pos.IsCounterSuffixWord(unit.lid) ||
+      unit.lid != unit.rid || !IsPlainDictionaryNode(tail) ||
       unit.begin_pos != tail.begin_pos || unit.value == tail.value ||
       HasRegisteredInterval(lattice, number.begin_pos, tail.end_pos))
     return false;
@@ -543,7 +543,7 @@ bool PreservesCountedNumber(const Node& number, const Node& replacement,
   // one kana word. Never extend the comparison into a content word.
   if (unit.end_pos != tail.end_pos) {
     const Node* particle = unit.next;
-    if (!particle || !PlainIntervalPart(*particle) ||
+    if (!particle || !IsPlainDictionaryNode(*particle) ||
         !pos.IsAcceptableParticleAtBeginOfSegment(particle->lid) ||
         particle->key != particle->value || particle->end_pos != tail.end_pos ||
         tail.key != tail.value ||
@@ -574,7 +574,7 @@ bool PreservesCountedNumber(const Node& number, const Node& replacement,
             japanese_util::FullWidthAsciiToHalfWidthAscii(entry->value),
             arabic))
       return false;
-    if (PlainIntervalPart(*entry) && pos.IsKanjiNumber(entry->lid) &&
+    if (IsPlainDictionaryNode(*entry) && pos.IsKanjiNumber(entry->lid) &&
         pos.IsCounterSuffixWord(entry->rid) && entry->value == quantity)
       attested = true;
   }
@@ -2819,6 +2819,13 @@ struct SurfacePrefixState {
 // the proposed neighbours on both sides, not the costs of two sentences.
 using PrefixPath = absl::Span<const std::pair<const Node*, int>>;
 
+bool IsKatakanaNounReading(const Node& kana,
+                           const dictionary::PosMatcher& pos) {
+  return pos.IsGeneralNoun(kana.lid) && kana.rid == kana.lid &&
+         Util::GetScriptType(kana.value) == Util::KATAKANA &&
+         japanese_util::HiraganaToKatakana(kana.key) == kana.value;
+}
+
 // A single kana can be an intermediate step to an unrelated name. Only
 // compare when the rest of the original construction is still present.
 bool ReplacesKanjiWithKana(const Node& word, PrefixPath parts,
@@ -2826,9 +2833,7 @@ bool ReplacesKanjiWithKana(const Node& word, PrefixPath parts,
                            const dictionary::PosMatcher& pos) {
   const Node& kana = *parts.front().first;
   if (parts.size() > 2 || Util::CharsLen(kana.value) != 1 ||
-      Util::GetScriptType(kana.value) != Util::KATAKANA ||
-      japanese_util::HiraganaToKatakana(kana.key) != kana.value ||
-      !pos.IsGeneralNoun(kana.lid) || kana.rid != kana.lid ||
+      !IsKatakanaNounReading(kana, pos) ||
       ((word.attributes | kana.attributes) &
        (Node::SPELLING_CORRECTION | Node::KEY_EXPANDED)) ||
       Util::GetScriptType(word.value) != Util::KANJI) {
@@ -2995,6 +3000,43 @@ bool HasCompetingSpelling(const Lattice& lattice, const Node& word) {
     }
   }
   return false;
+}
+
+// A forced first kana can split a dictionary predicate into an unrelated
+// noun and another predicate. Compare the complete paths only when every
+// following node is the very same functional word on both paths.
+bool SplitsStandalonePredicate(const Node& word, PrefixPath path,
+                               const Lattice& lattice,
+                               const dictionary::PosMatcher& pos,
+                               absl::string_view reviewed) {
+  if (path.size() < 2 || word.prev != lattice.bos_node() ||
+      !IsPlainDictionaryNode(word) || word.lid != word.rid ||
+      !pos.IsContentWordWithConjugation(word.lid) ||
+      !Util::ContainsScriptType(word.value, Util::KANJI) ||
+      !Util::ContainsScriptType(word.value, Util::HIRAGANA) ||
+      !absl::ConsumePrefix(&reviewed, word.value))
+    return false;
+
+  const Node& head = *path[0].first;
+  const Node& predicate = *path[1].first;
+  if (!IsPlainDictionaryNode(head) || !IsKatakanaNounReading(head, pos) ||
+      !IsPlainDictionaryNode(predicate) || predicate.lid != word.lid ||
+      predicate.rid != word.rid || predicate.end_pos != word.end_pos ||
+      word.key != absl::StrCat(head.key, predicate.key) ||
+      word.value.ends_with(predicate.value) ||
+      HasCompetingSpelling(lattice, word))
+    return false;
+
+  const Node* next = word.next;
+  for (const auto& [part, unused] : path.subspan(2)) {
+    if (part != next || !IsPlainDictionaryNode(*part) ||
+        !IsKanaFunctionalNode(pos, *part) || !pos.IsFunctional(part->lid) ||
+        !pos.IsFunctional(part->rid) ||
+        !absl::ConsumePrefix(&reviewed, part->value))
+      return false;
+    next = part->next;
+  }
+  return next == lattice.eos_node() && reviewed.empty();
 }
 
 // The two paths must use the same reading span. A change of boundaries
@@ -3338,6 +3380,14 @@ SurfacePrefixOutcome ImmutableConverter::FixPathForSurfacePrefix(
     const Node* word = lattice->eos_node()->prev;
     while (word != bos_node && word->begin_pos >= fixed_end) {
       word = word->prev;
+    }
+    if (constraint.initial_standalone && constraint.keep_kanji_words &&
+        history_key_size == 0 && word != bos_node &&
+        best_cost > eos_node->cost &&
+        path.front().first->end_pos == fixed_end &&
+        SplitsStandalonePredicate(*word, path, *lattice, pos_matcher_,
+                                  constraint.reviewed_value)) {
+      return SurfacePrefixOutcome::kKeptWord;
     }
     // A verification prefix can undo a complete numeral even when
     // the dictionary prefers it. Never veto an explicit selection.

@@ -12,6 +12,20 @@ mozc_cc_library(
 )
 
 mozc_cc_library(
+    name = "kana_stem",
+    hdrs = ["kana_stem.h"],
+    visibility = [
+        "//engine:__pkg__",
+        "//session:__pkg__",
+    ],
+    deps = [
+        ":wire_protocol",
+        "//base:util",
+        "@com_google_absl//absl/strings",
+    ],
+)
+
+mozc_cc_library(
     name = "unix_socket_path",
     srcs = ["zenz_unix_socket_path.cc"],
     hdrs = ["zenz_unix_socket_path.h"],

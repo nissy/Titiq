@@ -1539,6 +1539,31 @@ TEST(ZenzVerifyFixerTest, RerankLeadingWordAfterRejectedSuffix) {
   }
 }
 
+TEST(ZenzVerifyFixerTest, SingleKanaAllowsAtMostOneLeadingKana) {
+  for (const std::string word :
+       {"お待たせしました", "おま他せしました", "お万たせしました",
+        "お待たせ致しました", "お待たせしましたか", "御待たせしました"}) {
+    SCOPED_TRACE(word);
+    const std::string original = "おまたせしました";
+    ZenzVerifyFixer fixer(original, 2.0f, {}, false);
+    fixer.SupplyFocus({}, 0, {{original, word}});
+    // Even a token spanning the prefix and the changed character counts.
+    fixer.OnVerified(std::vector<ZenzTokenInfo>{
+        Token(original, -.5, {{original, -.5}, {word, -.8}}), End()});
+    ASSERT_EQ(fixer.stop(), Stop::kPassed);
+    fixer.StartFocus(original, true);
+    const auto choices = fixer.StartRerank();
+    if (word == "お待たせしました") {
+      ASSERT_EQ(choices, (std::vector<std::string>{original, word}));
+      ASSERT_NE(fixer.InitialReplayCandidate(), nullptr);
+      EXPECT_EQ(fixer.InitialReplayCandidate()->replay,
+                SegmentReplay::kSingleKana);
+    } else {
+      EXPECT_TRUE(choices.empty());
+    }
+  }
+}
+
 TEST(ZenzVerifyFixerTest, ShortPairRequiresLocalEvidenceAndMatchingReadings) {
   enum Mode { kAccept, kHidden, kContext, kWeak, kRank, kReading, kTruncated };
   for (Mode mode :

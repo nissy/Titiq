@@ -28,6 +28,9 @@ struct SurfacePrefixConstraint {
   // also checks the word at the end of the proposed prefix.
   enum class SpellingCheck { kWholeReading, kWord, kBoth };
   SpellingCheck spelling_check = SpellingCheck::kWholeReading;
+  // An initial suggestion with a confirmed empty preceding context.
+  // An omitted prompt or a later replay cannot establish this.
+  bool initial_standalone = false;
 };
 
 // Exact dictionary replay required for a scored surface. A path has only

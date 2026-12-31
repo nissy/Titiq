@@ -22,6 +22,7 @@
 #include "base/strings/japanese.h"
 #include "base/util.h"
 #include "prediction/number_decoder.h"
+#include "zenz/kana_stem.h"
 #include "zenz/zenz_token_info.h"
 #include "zenz/zenz_wire_protocol.h"
 
@@ -1042,10 +1043,7 @@ void ZenzVerifyFixer::ConsiderCounter(
 
 namespace {
 
-bool NonNumericKanji(char32_t c) {
-  return Util::GetScriptType(c) == Util::KANJI &&
-         kReviewNumberChars.find(c) == kReviewNumberChars.npos;
-}
+using zenz::NonNumericKanji;
 
 bool KanjiWord(std::u32string_view text) {
   return text.size() >= 2 && absl::c_all_of(text, NonNumericKanji);
@@ -1330,8 +1328,8 @@ void ZenzVerifyFixer::StartFocus(
   if (retain_initial && !focus_inputs_.empty() && protected_.empty() &&
       kept_spellings_.empty() && sentence_ == baseline) {
     const auto& first = focus_inputs_.front();
-    // The first token has not seen the inflection. Keep the original
-    // runner-up even if verification changed katakana to hiragana.
+    // The token at the first difference may not include the inflection.
+    // Keep the runner-up even after a katakana-to-hiragana correction.
     if (!has_context && complete_prompts_ && stop_ == Stop::kPassed &&
         first.source == 0 && first.review_groups.size() == 1 &&
         first.review_groups.front().size() == 2 && fixes_ <= 1 &&
@@ -1340,13 +1338,9 @@ void ZenzVerifyFixer::StartFocus(
         focus_inputs_.back().text == baseline &&
         Spells(focus_inputs_.back().tokens, baseline)) {
       const auto& word = first.review_groups.front()[1];
-      const auto before = Util::Utf8ToUtf32(baseline);
-      const auto after = Util::Utf8ToUtf32(word);
       const auto gain = TokenGain(focus_inputs_.back().tokens, baseline, word);
-      if (gain && *gain >= -std::log(3.0f) && before.size() >= 4 &&
-          before.size() == after.size() &&
-          Util::IsScriptType(baseline, Util::HIRAGANA) &&
-          NonNumericKanji(after[0]) && before.substr(1) == after.substr(1)) {
+      if (gain && *gain >= -std::log(3.0f) && Util::CharsLen(baseline) >= 4 &&
+          zenz::ChangesKanaStem(baseline, word)) {
         rerank_choices_ = {{.text = baseline},
                            {.text = word,
                             .changed = {{0, word}},

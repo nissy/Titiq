@@ -462,10 +462,20 @@ class Session {
     float confidence_margin = 0.0f;
     std::string context_class;
     bool has_prompt_context = false;
-    bool empty_left_context = false;
-    bool HasEmptyLeftContext() const {
-      return empty_left_context && !has_prompt_context &&
-             context_class == "empty";
+    // An empty history is sufficient for the original first-kana and
+    // two-segment reviews. Prefixed stems and standalone predicates
+    // require both preceding-text fields to be explicitly empty.
+    enum class Standalone {
+      kNone,
+      kInferred,
+      kReported,
+      kReportedPlainSource,
+    };
+    Standalone standalone = Standalone::kNone;
+    bool HasEmptyLeftContext() const { return standalone != Standalone::kNone; }
+    bool HasReportedEmptyContext() const {
+      return standalone == Standalone::kReported ||
+             standalone == Standalone::kReportedPlainSource;
     }
     std::string mozc_value;
     std::string symbol_style_source;

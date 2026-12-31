@@ -73,6 +73,7 @@
 #include "request/conversion_request.h"
 #include "rewriter/kana_slot_rewriter.h"
 #include "transliteration/transliteration.h"
+#include "zenz/kana_stem.h"
 
 namespace mozc {
 namespace engine {
@@ -906,16 +907,13 @@ bool SingleKana(const converter::Candidate& word, absl::string_view key) {
          (word.value == key || word.value == japanese::HiraganaToKatakana(key));
 }
 
-bool ChangesFirstKana(const converter::Candidate& word, absl::string_view key) {
+bool ChangesSingleKanaStem(const converter::Candidate& word,
+                           absl::string_view key) {
   return PlainWord(word, key) && word.key.starts_with(word.content_key) &&
          word.value.starts_with(word.content_value) &&
-         Util::CharsLen(word.content_key) >= 2 &&
-         Util::CharsLen(word.content_key) ==
-             Util::CharsLen(word.content_value) &&
          !word.functional_key().empty() &&
          word.functional_key() == word.functional_value() &&
-         Util::GetFirstScriptType(word.value) == Util::KANJI &&
-         Util::Utf8SubString(word.value, 1) == Util::Utf8SubString(key, 1);
+         zenz::ChangesKanaStem(word.content_key, word.content_value);
 }
 
 bool RerankConfigured(const Config& config) {
@@ -944,7 +942,7 @@ bool EngineConverter::PreserveCheckedSegments(const CheckedSegmentPlan& plan,
       return false;
     const Segment& part = result->conversion_segment(0);
     if (!part.candidates_size() || !SingleKana(plan.original[0], part.key()) ||
-        !ChangesFirstKana(part.candidate(0), part.key()))
+        !ChangesSingleKanaStem(part.candidate(0), part.key()))
       return false;
   } else if (plan.replay == SegmentReplay::kReplaceBoth) {
     if (n != 2 || plan.original.size() != n || plan.changed.size() != n ||
@@ -1286,7 +1284,7 @@ std::optional<ConversionForCheck> EngineConverter::ExtractForCheck(
           const auto& candidate = part.candidate(j);
           visible.AddCandidate(j, candidate.value);
           if (visible.size() == group.size()) continue;
-          if ((!single || ChangesFirstKana(candidate, part.key())) &&
+          if ((!single || ChangesSingleKanaStem(candidate, part.key())) &&
               CanReplay(candidate, part.key()) &&
               (!rerank || !candidate.ReadsAsAnother()) &&
               candidate.user_dictionary_spans.empty() &&
