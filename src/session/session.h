@@ -473,6 +473,7 @@ class Session {
     uint32_t generation = 0;
     std::string key;
     bool contextual_word = false;
+    bool complete_compound_context = false;
     std::string context_class;
     bool has_prompt_context = false;
     // An empty history is sufficient for the original first-kana and

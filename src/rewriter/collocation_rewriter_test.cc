@@ -163,6 +163,11 @@ class CollocationRewriterTest : public testing::TestWithTempUserProfile {
           break;
       }
     }
+    bool HasValue(absl::string_view value) const override {
+      for (const auto& token : entries)
+        if (token.value == value) return true;
+      return false;
+    }
     std::vector<dictionary::Token> entries;
   } dictionary_;
   PosMatcher pos_matcher_;
@@ -345,11 +350,60 @@ TEST_F(CollocationRewriterTest, MatchesSahenStemWithTheSameInflection) {
   }
 }
 
+TEST_F(CollocationRewriterTest, UniqueCompoundKeepsDictionaryOrder) {
+  using converter::Attribute;
+  using dictionary::Token;
+  const auto rewriter = PostHistoryCollocationRewriter::Create(
+      dictionary_, pos_matcher_, data_manager_.GetCollocationData()[1]);
+  ASSERT_NE(rewriter, nullptr);
+  const uint16_t id = pos_matcher_.GetGeneralNounId();
+  const CandidateData words[] = {
+      {"しょうか", "しょうか", "消化", "消化", 0, id, id},
+      {"しょうか", "しょうか", "唱歌", "唱歌", 100, id, id}};
+  dictionary_.entries.emplace_back("がっこうしょうか", "学校唱歌", 0, id, id,
+                                   Token::NONE);
+  enum Mode { kMatch, kHidden, kPrivate, kMinimum, kLearned, kTyping, kBoth };
+  for (Mode mode :
+       {kMatch, kHidden, kPrivate, kMinimum, kLearned, kTyping, kBoth}) {
+    SCOPED_TRACE(mode);
+    Segments segments;
+    auto* part = segments.add_segment();
+    MakeSegment({"しょうか", words}, part);
+    part->mutable_candidate(0)->attributes |= Attribute::BEST_CANDIDATE;
+    if (mode == kLearned)
+      part->mutable_candidate(0)->segment_history_match = true;
+    if (mode == kTyping)
+      part->mutable_candidate(1)->corrected_reading = "しょうが";
+    if (mode == kBoth)
+      dictionary_.entries.emplace_back("がっこうしょうか", "学校消化", 0, id,
+                                       id, Token::NONE);
+    commands::Context context;
+    context.set_preceding_text("学校");
+    context.set_zenz_preceding_text(mode == kHidden ? "" : "学校");
+    context.set_is_private_input(mode == kPrivate);
+    config::Config config;
+    config.set_use_zenz_live_correction(true);
+    config.set_zenz_live_correction_left_context_length(8);
+    config.set_zenz_live_correction_min_key_length(mode == kMinimum ? 5 : 2);
+    const auto request = ConversionRequestBuilder()
+                             .SetContext(context)
+                             .SetConfig(config)
+                             .SetKey("しょうか")
+                             .Build();
+    EXPECT_EQ(rewriter->Rewrite(request, &segments), mode == kMatch);
+    EXPECT_EQ(part->candidate(0).value, "消化");
+    EXPECT_TRUE(part->candidate(0).attributes & Attribute::BEST_CANDIDATE);
+    EXPECT_EQ(part->candidate(1).value, "唱歌");
+    EXPECT_FALSE(part->candidate(1).attributes & Attribute::CONTEXT_SENSITIVE);
+    EXPECT_EQ(part->candidate(1).preceding_compound_id != 0, mode == kMatch);
+  }
+}
+
 TEST_F(CollocationRewriterTest, BothNeighborsSupportOnlyTheMiddleSpelling) {
   using converter::Attribute;
   using converter::Candidate;
-  const auto triples = ThreeSegmentRewriter::Create(
-      pos_matcher_, data_manager_.GetCollocationData()[1]);
+  const auto triples = PostHistoryCollocationRewriter::Create(
+      dictionary_, pos_matcher_, data_manager_.GetCollocationData()[1]);
   ASSERT_NE(triples, nullptr);
   const ConversionRequest request;
   const uint16_t id = pos_matcher_.GetGeneralNounId();
@@ -470,8 +524,8 @@ TEST_F(CollocationRewriterTest, ThreeSegmentsRespectLearnedUnigram) {
   const dictionary::PosGroup group(data_manager_.GetPosGroupData());
   UserSegmentHistoryRewriter history(pos_matcher_, group);
   history.Clear();
-  const auto triples = ThreeSegmentRewriter::Create(
-      pos_matcher_, data_manager_.GetCollocationData()[1]);
+  const auto triples = PostHistoryCollocationRewriter::Create(
+      dictionary_, pos_matcher_, data_manager_.GetCollocationData()[1]);
   ASSERT_NE(triples, nullptr);
   const ConversionRequest request;
   const uint16_t id = pos_matcher_.GetGeneralNounId();

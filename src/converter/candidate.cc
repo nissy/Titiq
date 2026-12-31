@@ -64,6 +64,13 @@ size_t Candidate::CollocationId(const Candidate& left, const Candidate& middle,
                       right.value);
 }
 
+size_t Candidate::PrecedingCompoundId(absl::string_view left,
+                                      absl::string_view key,
+                                      absl::string_view original,
+                                      absl::string_view value) {
+  return absl::HashOf(left, key, original, value);
+}
+
 void Candidate::Clear() {
   key.clear();
   value.clear();
@@ -86,6 +93,7 @@ void Candidate::Clear() {
   attributes = 0;
   ranking_constraints = RankingConstraint::NONE;
   collocation_id = 0;
+  preceding_compound_id = 0;
   segment_history_match = false;
   reading_correction = ReadingCorrection::kNone;
   corrected_reading.clear();

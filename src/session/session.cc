@@ -5244,6 +5244,9 @@ void Session::BeginZenzCheck(PendingZenzLiveCorrection pending,
   pending.context_class = assembled_context.context_class;
   const bool has_context = !assembled_context.prompt_context.empty();
   pending.has_prompt_context = has_context;
+  pending.complete_compound_context =
+      has_context && assembled_context.prompt_context ==
+                         context_->client_context().preceding_text();
   if (empty_left_context && !has_context && pending.context_class == "empty") {
     using Standalone = PendingZenzLiveCorrection::Standalone;
     // BreakPrivateHistoryLink supplies an empty general field and clears
@@ -5333,6 +5336,11 @@ void Session::PendingZenzLiveCorrection::BeginVerification(
   verify_fixer.emplace(
       mozc_value, ZenzConfidenceMarginFor(key, has_prompt_context),
       std::move(protection.ranges), enable_review, std::move(collocations));
+  if (contextual_word && complete_compound_context &&
+      Util::CharsLen(key) <= kZenzConfidenceShortKeyChars &&
+      IsZenzKanjiPair(mozc_value) &&
+      IsZenzKanjiPair(conversion.preceding_compound))
+    verify_fixer->OfferCompound(std::move(conversion.preceding_compound));
   SaveChoices(std::move(conversion));
 }
 
@@ -6116,8 +6124,11 @@ bool Session::AdvancePendingZenzLiveCorrection(commands::Command* command,
         initial_margin = ZenzConfidenceMarginFor(
             pending.key, pending.has_prompt_context, pending.mozc_value);
       }
+      const bool compound = pending.verify_fixer->checking_compound();
       pending.verify_fixer->OnVerified(std::move(response->tokens),
                                        initial_margin);
+      if (compound && !pending.verify_fixer->fixes())
+        pending.sentence_segments.pop_back();
     } else {
       pending.verify_fixer->OnVerified(std::nullopt);
     }
@@ -7336,6 +7347,11 @@ std::optional<engine::ConversionForCheck> Session::TakeZenzLookup(
 // Check one prefix without changing the composition or its learning.
 void Session::CheckZenzSuggestion(PendingZenzLiveCorrection& check) {
   auto& fixer = *check.verify_fixer;
+  if (fixer.checking_compound() &&
+      (check.retry_protection || !HasPlainConversionInput())) {
+    fixer.OnConverted({});
+    return;
+  }
   auto constraint = fixer.SuggestionConstraint(check.keep_kanji_words);
   constraint.initial_standalone =
       check.standalone ==
@@ -7388,6 +7404,7 @@ void Session::CheckZenzSuggestion(PendingZenzLiveCorrection& check) {
     // Reject the path before recording any changes or offering it for review.
     if (fixer.IsContextualProposal() &&
         (!IsZenzKanjiPair(converted->value) ||
+         (fixer.checking_compound() && converted->value != constraint.prefix) ||
          !PlainSingleWordWithReading(*converted, check.key))) {
       fixer.OnConverted(result);
       return;
@@ -7407,8 +7424,9 @@ void Session::CheckZenzSuggestion(PendingZenzLiveCorrection& check) {
       }
       // SaveChoices takes only the alternatives, leaving the selected
       // segments and protected ranges for CheckZenzFix.
-      check.SaveChoices(
-          std::move(revision ? check.captured->conversion : *converted));
+      if (!fixer.checking_compound())
+        check.SaveChoices(
+            std::move(revision ? check.captured->conversion : *converted));
     }
   } else {
     result.kept_word = converted && outcome == SurfacePrefixOutcome::kKeptWord;

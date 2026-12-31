@@ -22948,7 +22948,10 @@ TEST_F(SessionTest, ContextualKanjiRequiresPlainWordAndCompletePrompt) {
     kLongTarget,
     kMixedTarget,
     kOtherReading,
-    kStrong
+    kStrong,
+    kCompound,
+    kRejectedCompound,
+    kStaleCompound
   };
   struct Client final : ZenzClient {
     explicit Client(Mode mode) : mode(mode) {}
@@ -22963,7 +22966,13 @@ TEST_F(SessionTest, ContextualKanjiRequiresPlainWordAndCompletePrompt) {
           mode == kTruncated
               ? "verify context_steps_dropped=1 conditions_dropped=0"
               : "verify context_steps_dropped=0 conditions_dropped=0";
-      if (request.verify_target == "機械") {
+      if (mode == kCompound || mode == kRejectedCompound ||
+          mode == kStaleCompound) {
+        EXPECT_EQ(request.verify_target, mode == kCompound ? "機会" : "機械");
+        response.tokens = {
+            VerifyToken(request.verify_target, 0, {{request.verify_target, 0}}),
+            VerifyToken("", 0, {})};
+      } else if (request.verify_target == "機械") {
         response.tokens = {
             VerifyToken("機", 0, {}),
             VerifyToken("械", -1,
@@ -22980,7 +22989,8 @@ TEST_F(SessionTest, ContextualKanjiRequiresPlainWordAndCompletePrompt) {
   for (bool live : {false, true}) {
     for (Mode mode :
          {kPlain, kHidden, kTruncated, kLearned, kSplit, kRetry, kTyping,
-          kCorrected, kLongTarget, kMixedTarget, kOtherReading, kStrong}) {
+          kCorrected, kLongTarget, kMixedTarget, kOtherReading, kStrong,
+          kCompound, kRejectedCompound, kStaleCompound}) {
       SCOPED_TRACE(mode);
       SCOPED_TRACE(live);
       ScopedClockMock clock(absl::UnixEpoch());
@@ -23021,6 +23031,19 @@ TEST_F(SessionTest, ContextualKanjiRequiresPlainWordAndCompletePrompt) {
       } else {
         add("きかい", "機械");
       }
+      const engine::ZenzChange change{"きかい", "機械", "機会"};
+      auto& store = engine::ZenzRejectionStore::Instance();
+      if (mode == kCompound || mode == kRejectedCompound ||
+          mode == kStaleCompound) {
+        store.Clear();
+        if (mode == kRejectedCompound) store.Record({change});
+        auto* row = source.mutable_segment(0)->add_candidate();
+        row->key = row->content_key = "きかい";
+        row->value = row->content_value = "機会";
+        row->preceding_compound_id = converter::Candidate::PrecedingCompoundId(
+            mode == kStaleCompound ? "別の" : "またの", "きかい", "機械",
+            "機会");
+      }
       EXPECT_CALL(*converter, StartConversion(_, _))
           .WillRepeatedly(DoAll(SetArgPointee<1>(source), Return(true)));
       EXPECT_CALL(*converter, StartConversionWithSurfacePrefix(_, _, _, _))
@@ -23029,7 +23052,8 @@ TEST_F(SessionTest, ContextualKanjiRequiresPlainWordAndCompletePrompt) {
                               Segments* out, SurfacePrefixOutcome* outcome) {
             EXPECT_TRUE(mode == kPlain || mode == kLongTarget ||
                         mode == kMixedTarget || mode == kOtherReading ||
-                        mode == kStrong);
+                        mode == kStrong || mode == kCompound ||
+                        mode == kRejectedCompound);
             EXPECT_EQ(constraint.prefix, "機会");
             *out = source;
             auto* c = out->mutable_conversion_segment(0)->mutable_candidate(0);
@@ -23061,9 +23085,21 @@ TEST_F(SessionTest, ContextualKanjiRequiresPlainWordAndCompletePrompt) {
         ASSERT_TRUE(peer.AdvancePendingZenzLiveCorrection(&command));
       }
       EXPECT_FALSE(peer.zenz_checking());
-      EXPECT_EQ(GetComposition(command), mode == kStrong  ? "機会費"
-                                         : mode == kPlain ? "機会"
-                                                          : "機械");
+      const bool changed = mode == kPlain || mode == kCompound;
+      EXPECT_EQ(GetComposition(command), mode == kStrong ? "機会費"
+                                         : changed       ? "機会"
+                                                         : "機械");
+      if (mode == kCompound) {
+        command.Clear();
+        ASSERT_TRUE(SendKey("Ctrl Delete", &session, &command));
+        EXPECT_TRUE(command.output().consumed());
+        EXPECT_PREEDIT("機械", command);
+        EXPECT_THAT(peer.zenz_reverted_changes_(),
+                    ::testing::ElementsAre(change));
+      } else if (mode == kRejectedCompound) {
+        EXPECT_TRUE(store.Contains(change));
+        store.Clear();
+      }
     }
   }
 }

@@ -94,6 +94,8 @@ struct ConversionForCheck {
   // Only extraction can certify the original candidate. Its reading alone
   // does not distinguish a typing correction from an ordinary word.
   bool plain_single_word = false;
+  // An alternative, never the default. Requires a full check before use.
+  std::string preceding_compound;
 };
 
 // Only the accepted plan survives the check for live-to-Space replay.

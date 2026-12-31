@@ -1209,6 +1209,23 @@ std::optional<ConversionForCheck> EngineConverter::ExtractForCheck(
         top.corrected_reading.empty() && !top.typing_correction_origin &&
         !top.typing_correction_scope) {
       result.plain_single_word = true;
+      const auto& left = conversion_request.context().preceding_text();
+      if (!left.empty() && left.size() <= 32 && !top.segment_history_match &&
+          !top.collocation_id && !conversion_request.incognito_mode() &&
+          !conversion_request.context().is_private_input() &&
+          !(top.attributes & converter::Attribute::CONTEXT_SENSITIVE) &&
+          Util::CharsLen(segment.key()) <= 8) {
+        for (size_t i = 1; i < segment.candidates_size(); ++i) {
+          const auto& row = segment.candidate(i);
+          if (!row.preceding_compound_id) continue;
+          if (PlainWord(row, segment.key()) && !row.segment_history_match &&
+              row.preceding_compound_id ==
+                  converter::Candidate::PrecedingCompoundId(
+                      left, segment.key(), top.value, row.value))
+            result.preceding_compound = row.value;
+          break;
+        }
+      }
     }
     if ((whole_segment || (top.attributes & kFromUser) != 0) && length > 0) {
       result.user_ranges.push_back(

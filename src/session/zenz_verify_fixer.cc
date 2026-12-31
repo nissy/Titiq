@@ -102,12 +102,12 @@ bool SameTextPrefix(absl::string_view value, absl::string_view prefix) {
   return absl::StartsWith(Fold(value), Fold(prefix));
 }
 
-}  // namespace
+enum class MissingContinuation { kLeastReported, kScoredToken };
 
-std::optional<ZenzVerifyDisagreement> FindZenzVerifyDisagreement(
+std::optional<ZenzVerifyDisagreement> FindDisagreement(
     const std::vector<zenz::ZenzTokenInfo>& tokens, absl::string_view sentence,
     float threshold, const ZenzProtectedRanges& protected_ranges,
-    const ZenzProtectedRanges& collocations) {
+    const ZenzProtectedRanges& collocations, MissingContinuation fallback) {
   if (tokens.empty()) {
     return std::nullopt;
   }
@@ -140,7 +140,8 @@ std::optional<ZenzVerifyDisagreement> FindZenzVerifyDisagreement(
     if (tops.empty() || Continues(tops.front()->bytes, rest)) {
       continue;
     }
-    // The sentence's own token, or less than the least likely reported.
+    // Prefer the best continuation, even when token boundaries differ.
+    // A compound has an exact, finite score from Spells even off the list.
     std::optional<float> seen;
     float least = 0.0f;
     for (const zenz::ZenzTokenAlternative& c : step.top) {
@@ -149,7 +150,8 @@ std::optional<ZenzVerifyDisagreement> FindZenzVerifyDisagreement(
         seen = std::max(seen.value_or(c.logprob), c.logprob);
       }
     }
-    const float path = seen.value_or(least);
+    const float path = seen.value_or(
+        fallback == MissingContinuation::kScoredToken ? step.logprob : least);
     const float margin = tops.front()->logprob - path;
     const bool promoted = absl::c_any_of(collocations, [&](const auto& range) {
       return range.first <= at_char && at_char < range.second;
@@ -177,6 +179,16 @@ std::optional<ZenzVerifyDisagreement> FindZenzVerifyDisagreement(
     return found;
   }
   return std::nullopt;
+}
+
+}  // namespace
+
+std::optional<ZenzVerifyDisagreement> FindZenzVerifyDisagreement(
+    const std::vector<zenz::ZenzTokenInfo>& tokens, absl::string_view sentence,
+    float threshold, const ZenzProtectedRanges& protected_ranges,
+    const ZenzProtectedRanges& collocations) {
+  return FindDisagreement(tokens, sentence, threshold, protected_ranges,
+                          collocations, MissingContinuation::kLeastReported);
 }
 
 float ZenzVerifyTotal(const std::vector<zenz::ZenzTokenInfo>& tokens) {
@@ -1491,7 +1503,7 @@ void ZenzVerifyFixer::StartFocus(
     const std::vector<std::string>& initial_readings, bool prune_rejected) {
   const bool has_context = context == FocusContext::kWithPrompt;
   if (!done() || focus_started_ || stop_ == Stop::kFailed ||
-      stop_ == Stop::kKeptWord)
+      stop_ == Stop::kKeptWord || stop_ == Stop::kCompoundRejected)
     return;
   focus_started_ = true;
   if (retain_initial && !focus_inputs_.empty() && protected_.empty() &&
@@ -1743,6 +1755,17 @@ void ZenzVerifyFixer::Finish(Stop stop) {
   phase_ = Phase::kDone;
 }
 
+void ZenzVerifyFixer::OfferCompound(std::string value) {
+  if (phase_ != Phase::kVerifySentence || verifies_ || fixes_ ||
+      !protected_.empty() || !initial_collocations_.empty() || value.empty() ||
+      value == original_)
+    return;
+  checking_compound_ = true;
+  choices_ = {{std::move(value), 0.0f}};
+  phase_ = Phase::kConvert;
+  TryNextChoice();
+}
+
 void ZenzVerifyFixer::OnVerified(
     std::optional<std::vector<zenz::ZenzTokenInfo>> tokens,
     std::optional<float> initial_margin) {
@@ -1808,6 +1831,46 @@ void ZenzVerifyFixer::OnVerified(
     sentence_ = original_;
     prefix_.clear();
     Finish(Stop::kFailed);
+    return;
+  }
+  if (checking_compound_) {
+    checking_compound_ = false;
+    // The dictionary compared the spellings. Check its unique match once,
+    // without treating it as the original or scoring the original as well.
+    if (!initial_margin || !complete_prompts_ || !Spells(*tokens, sentence_) ||
+        absl::c_any_of(*tokens, [](const auto& token) {
+          if (token.bytes.empty()) return false;  // EOS
+          bool has_text = false;
+          for (const auto& choice : token.top) {
+            if (!std::isfinite(choice.logprob)) return true;
+            if (!choice.bytes.empty()) has_text = true;
+          }
+          return !has_text;
+        })) {
+      sentence_ = original_;
+      Finish(Stop::kFailed);
+      return;
+    }
+    if (const auto against =
+            FindDisagreement(*tokens, sentence_, kStrongPreference, protected_,
+                             {}, MissingContinuation::kScoredToken)) {
+      sentence_ = original_;
+      // Only a unique first token spelling the entire original can rule
+      // out another edit. Otherwise start the ordinary check from scratch.
+      const auto& top = tokens->front().top;
+      if (against->offset == 0 && top.front().bytes == original_ &&
+          std::all_of(top.begin() + 1, top.end(), [&](const auto& choice) {
+            return choice.logprob < top.front().logprob;
+          })) {
+        ++verifies_;
+        Finish(Stop::kCompoundRejected);
+      }
+      return;
+    }
+    ++verifies_;
+    ++fixes_;
+    prefix_ = sentence_;
+    Finish(Stop::kPassed);
     return;
   }
   if (++verifies_ > 1) initial_collocations_.clear();
@@ -1915,6 +1978,7 @@ void ZenzVerifyFixer::TryNextChoice() {
 }
 
 void ZenzVerifyFixer::OnKeptSpelling() {
+  if (checking_compound_) return OnConverted({});
   if (phase_ != Phase::kConvert || pending_text_.empty()) return;
   pending_text_.clear();
   // Bound skipped positions independently of accepted fixes.
@@ -1935,6 +1999,15 @@ void ZenzVerifyFixer::OnConverted(const ConversionResult& result) {
   }
   const std::string prefix = std::move(pending_text_);
   pending_text_.clear();
+  if (checking_compound_) {
+    checking_compound_ = result.applied && !result.kept_word &&
+                         result.value == prefix &&
+                         result.protected_ranges.empty();
+    if (checking_compound_) sentence_ = result.value;
+    choices_.clear();
+    phase_ = Phase::kVerifySentence;
+    return;
+  }
   if (result.kept_word) {
     // Keep the preceding sentence, including any earlier accepted fixes.
     Finish(Stop::kKeptWord);

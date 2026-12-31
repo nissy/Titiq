@@ -169,9 +169,9 @@ Rewriter::Rewriter(const engine::Modules& modules) {
         std::make_unique<UserSegmentHistoryRewriter>(pos_matcher, pos_group));
   }
 
-  if (auto triples = ThreeSegmentRewriter::Create(
-          pos_matcher, data_manager.GetCollocationData()[1])) {
-    AddRewriter(std::move(triples));
+  if (auto after_history = PostHistoryCollocationRewriter::Create(
+          dictionary, pos_matcher, data_manager.GetCollocationData()[1])) {
+    AddRewriter(std::move(after_history));
   }
 
   AddRewriter(std::make_unique<VariantsRewriter>(pos_matcher));

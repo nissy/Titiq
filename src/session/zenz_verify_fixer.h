@@ -83,6 +83,8 @@ class ZenzVerifyFixer {
     kFailed,
     kDirectComparison,
     kLocalComparison,
+    // Only the proposed compound was scored. Keep the unscored original.
+    kCompoundRejected,
   };
 
   struct Step {
@@ -150,10 +152,14 @@ class ZenzVerifyFixer {
   // of this sentence without accepting a fix or requesting another score.
   void OnKeptSpelling();
   bool has_kept_spelling() const { return !kept_spellings_.empty(); }
-  // Only the contextual fallback can propose a below-threshold edit.
+  // Offer a dictionary alternative before the first model request. It
+  // must pass the same conversion and rejection checks as any other edit.
+  void OfferCompound(std::string value);
+  bool checking_compound() const { return checking_compound_; }
+  // The contextual proposals must preserve the reading of a single word.
   bool IsContextualProposal() const {
     return phase_ == Phase::kConvert && choice_ < choices_.size() &&
-           choices_[choice_].second < threshold_;
+           (checking_compound_ || choices_[choice_].second < threshold_);
   }
   // The answer to a kVerify step: its tokens, or nullopt if it failed.
   // A contextual margin is only valid for the first complete prompt.
@@ -430,6 +436,7 @@ class ZenzVerifyFixer {
   std::string prefix_;
   Phase phase_ = Phase::kVerifySentence;
   Stop stop_ = Stop::kNone;
+  bool checking_compound_ = false;
   int verifies_ = 0;
   int fixes_ = 0;
 
