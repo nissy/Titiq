@@ -1,5 +1,5 @@
 <p align="left">
-  <img src="src/data/images/icon.svg" width="112" height="112" alt="Titiq">
+  <img src="src/data/images/icon.svg" width="250" height="250" alt="Titiq">
 </p>
 
 Titiq（ティティック）は、macOS 向けの日本語入力ソフトです。
