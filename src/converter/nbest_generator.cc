@@ -72,12 +72,16 @@ using ::mozc::dictionary::PosMatcher;
 using ::mozc::dictionary::UserDictionaryInterface;
 
 constexpr int kArenaChunkSize = 512;
+constexpr int kWeakConnectedPenalty = 3453;  // log prob of 1/1000
 constexpr int kCostDiff = 3453;  // log prob of 1/1000
 
+bool StartsWithAlphabetKey(const Node& node) {
+  return !node.key.empty() && absl::ascii_isalpha(node.key.front());
+}
+
 bool IsBetweenAlphabetKeys(const Node& left, const Node& right) {
-  return !left.key.empty() && !right.key.empty() &&
-         absl::ascii_isalpha(left.key.back()) &&
-         absl::ascii_isalpha(right.key.front());
+  return !left.key.empty() && absl::ascii_isalpha(left.key.back()) &&
+         StartsWithAlphabetKey(right);
 }
 
 }  // namespace
@@ -138,6 +142,7 @@ void NBestGenerator<TConnector>::Reset(const Node& begin_node,
                                        const Node& end_node,
                                        const Options options) {
   agenda_.Clear();
+  for (auto& entry : connections_) entry.right = nullptr;
   arena_.Clear();
   top_nodes_.clear();
   filter_.Reset();
@@ -648,6 +653,75 @@ void NBestGenerator<TConnector>::SetCandidates(const ConversionOptions& options,
 }
 
 template <typename TConnector>
+void NBestGenerator<TConnector>::Expand(const QueueElement& top) {
+  const Node& right = *top.node;
+  const bool left_edge = right.begin_pos == begin_node_->end_pos;
+  const bool right_edge = right.begin_pos == end_node_->begin_pos;
+  DCHECK(!(left_edge && right_edge));
+  const bool edge = left_edge || right_edge;
+  const int word = right_edge ? 0 : right.wcost;
+  const int adjustment = right_edge ? right.cost - end_node_->cost : word;
+  const auto push = [&](const Connection& link) {
+    const int gx = link.cost + adjustment + link.penalty + top.gx;
+    const int structure = (edge ? 0 : link.cost) + link.penalty / 2;
+    agenda_.Push(CreateNewElement(link.left, &top, link.left->cost + gx, gx,
+                                  top.structure_gx + structure,
+                                  top.w_gx + word + structure));
+  };
+
+  // Until Reset the position fixes the left nodes and their order. The
+  // only other right-side inputs to BoundaryCheck and GetTransitionCost
+  // are node type, lid, predecessor constraint and an initial ASCII letter.
+  auto& entry =
+      connections_[(right.begin_pos + right.lid) % connections_.size()];
+  const Node* cached = entry.right;
+  if (cached && cached->begin_pos == right.begin_pos &&
+      cached->lid == right.lid && cached->node_type == right.node_type &&
+      cached->constrained_prev == right.constrained_prev &&
+      StartsWithAlphabetKey(*cached) == StartsWithAlphabetKey(right)) {
+    for (size_t i = 0; i < entry.size; ++i) push(entry.links[i]);
+    return;
+  }
+  entry.right = &right;
+  entry.size = 0;
+  for (const Node* left : lattice_.end_nodes(right.begin_pos)) {
+    // Skip nodes overlapping the start of this segment.
+    if (left->begin_pos < begin_node_->end_pos &&
+        begin_node_->end_pos < left->end_pos)
+      continue;
+    const int delta = left_edge ? left->cost - begin_node_->cost : 0;
+    if (left_edge && (delta > kCostDiff ||
+                      (left != begin_node_ && left->rid == begin_node_->rid)))
+      continue;
+    const BoundaryCheckResult boundary = BoundaryCheck(*left, right, edge);
+    if (boundary == INVALID) continue;
+    const Connection link{
+        left, GetTransitionCost(*left, right) + delta,
+        boundary == VALID_WEAK_CONNECTED ? kWeakConnectedPenalty : 0};
+    if (left_edge) {
+      // Compare fx without the common right.wcost + top.gx, preserving
+      // the first minimum. Only that connection enters the agenda.
+      const auto score = [](const Connection& c) {
+        return static_cast<int64_t>(c.left->cost) + c.cost + c.penalty;
+      };
+      if (!entry.size || score(link) < score(entry.links[0])) {
+        entry.links[0] = link;
+        entry.size = 1;
+      }
+    } else {
+      // Never truncate the search. A list too large to cache is streamed
+      // in full and cannot be reused on a subsequent expansion.
+      push(link);
+      if (entry.size < entry.links.size())
+        entry.links[entry.size++] = link;
+      else
+        entry.right = nullptr;
+    }
+  }
+  if (left_edge && entry.size) push(entry.links[0]);
+}
+
+template <typename TConnector>
 bool NBestGenerator<TConnector>::Next(const ConversionOptions& options,
                                       absl::string_view original_key,
                                       Candidate& candidate) {
@@ -736,116 +810,7 @@ bool NBestGenerator<TConnector>::Next(const ConversionOptions& options,
 
     DCHECK_NE(rnode->end_pos, begin_node_->end_pos);
 
-    const QueueElement* best_left_elm = nullptr;
-    const bool is_right_edge = rnode->begin_pos == end_node_->begin_pos;
-    const bool is_left_edge = rnode->begin_pos == begin_node_->end_pos;
-    DCHECK(!(is_right_edge && is_left_edge));
-
-    // is_edge is true if current lnode/rnode has same boundary as
-    // begin/end node regardless of its value.
-    const bool is_edge = (is_right_edge || is_left_edge);
-
-    for (const Node* lnode : lattice_.end_nodes(rnode->begin_pos)) {
-      // is_invalid_position is true if the lnode's location is invalid
-      //  1.   |<-- begin_node_-->|
-      //                    |<--lnode-->|  <== overlapped.
-      //
-      //  2.   |<-- begin_node_-->|
-      //         |<--lnode-->|    <== exceeds begin_node.
-      // This case can't be happened because the |rnode| is always at just
-      // right of the |lnode|. By avoiding case1, this can't be happen.
-      //  2'.  |<-- begin_node_-->|
-      //         |<--lnode-->||<--rnode-->|
-      const bool is_valid_position =
-          !((lnode->begin_pos < begin_node_->end_pos &&
-             begin_node_->end_pos < lnode->end_pos));
-      if (!is_valid_position) {
-        continue;
-      }
-
-      // If left_node is left edge, there is a cost-based constraint.
-      const bool is_valid_cost = (lnode->cost - begin_node_->cost) <= kCostDiff;
-      if (is_left_edge && !is_valid_cost) {
-        continue;
-      }
-
-      // We can omit the search for the node which has the
-      // same rid with |begin_node_| because:
-      //  1. |begin_node_| is the part of the best route.
-      //  2. The cost diff of 'LEFT_EDGE' is decided only by
-      //     transition_cost for lnode.
-      // Actually, checking for each rid once is enough.
-      const bool can_omit_search =
-          lnode->rid == begin_node_->rid && lnode != begin_node_;
-      if (is_left_edge && can_omit_search) {
-        continue;
-      }
-
-      const BoundaryCheckResult boundary_result =
-          BoundaryCheck(*lnode, *rnode, is_edge);
-      if (boundary_result == INVALID) {
-        continue;
-      }
-
-      // We can expand candidates from |rnode| to |lnode|.
-      const int transition_cost = GetTransitionCost(*lnode, *rnode);
-
-      // How likely the costs get increased after expanding rnode.
-      int cost_diff = 0;
-      int structure_cost_diff = 0;
-      int wcost_diff = 0;
-
-      if (is_right_edge) {
-        // use |rnode->cost - end_node_->cost| is an approximation
-        // of marginalized word cost.
-        cost_diff = transition_cost + (rnode->cost - end_node_->cost);
-        structure_cost_diff = 0;
-        wcost_diff = 0;
-      } else if (is_left_edge) {
-        // use |lnode->cost - begin_node_->cost| is an approximation
-        // of marginalized word cost.
-        cost_diff =
-            transition_cost + rnode->wcost + (lnode->cost - begin_node_->cost);
-        structure_cost_diff = 0;
-        wcost_diff = rnode->wcost;
-      } else {
-        // use rnode->wcost.
-        cost_diff = transition_cost + rnode->wcost;
-        structure_cost_diff = transition_cost;
-        wcost_diff = transition_cost + rnode->wcost;
-      }
-
-      if (boundary_result == VALID_WEAK_CONNECTED) {
-        constexpr int kWeakConnectedPenalty = 3453;  // log prob of 1/1000
-        cost_diff += kWeakConnectedPenalty;
-        structure_cost_diff += kWeakConnectedPenalty / 2;
-        wcost_diff += kWeakConnectedPenalty / 2;
-      }
-
-      const int32_t gx = cost_diff + top->gx;
-      // |lnode->cost| is heuristics function of A* search, h(x).
-      // After Viterbi search, we already know an exact value of h(x).
-      // f(x) = h(x) + g(x): cost for the path
-      const int32_t fx = lnode->cost + gx;
-      const int32_t structure_gx = structure_cost_diff + top->structure_gx;
-      const int32_t w_gx = wcost_diff + top->w_gx;
-      if (is_left_edge) {
-        // We only need to only 1 left node here.
-        // Even if expand all left nodes, all the |value| part should
-        // be identical. Here, we simply use the best left edge node.
-        // This hack reduces the number of redundant calls of pop().
-        if (best_left_elm == nullptr || best_left_elm->fx > fx) {
-          best_left_elm =
-              CreateNewElement(lnode, top, fx, gx, structure_gx, w_gx);
-        }
-      } else {
-        agenda_.Push(CreateNewElement(lnode, top, fx, gx, structure_gx, w_gx));
-      }
-    }
-
-    if (best_left_elm != nullptr) {
-      agenda_.Push(best_left_elm);
-    }
+    Expand(*top);
   }
 
   return false;

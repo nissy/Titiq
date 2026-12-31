@@ -3,6 +3,7 @@
 
 #include "session/zenz_verify_fixer.h"
 
+#include <cmath>
 #include <optional>
 #include <string>
 #include <utility>
@@ -712,8 +713,11 @@ TEST(ZenzVerifyFixerTest, ContextReviewFirstPassScoresFullBeforeLocal) {
   const std::string original = std::string(kBefore) + "機関" + kAfter;
   const std::string first = std::string("基幹") + kAfter;
   const std::string second = std::string("期間") + kAfter;
-  for (bool conflicting : {false, true}) {
-    SCOPED_TRACE(conflicting);
+  // A losing first choice can either yield to a better choice in the
+  // same segment or block it by winning on the sum of the two scores.
+  for (float first_local : {-4.0f, -2.5f, 0.0f}) {
+    SCOPED_TRACE(first_local);
+    const bool conflicting = first_local == 0;
     ZenzVerifyFixer fixer(original, 3);
     fixer.SupplyFocus({{kBefore}, {"機関", "基幹", "期間"}, {kAfter}});
     fixer.OnVerified(std::vector<ZenzTokenInfo>{
@@ -741,12 +745,68 @@ TEST(ZenzVerifyFixerTest, ContextReviewFirstPassScoresFullBeforeLocal) {
       ASSERT_EQ(fixer.FocusTarget(), word);
       EXPECT_EQ(fixer.ReviewReading(), readings[1] + readings[2]);
       float score = -5;
-      if (word == first) score = conflicting ? 0 : -4;
+      if (word == first) score = first_local;
       if (word == second) score = conflicting ? -3.5f : -3;
       fixer.ScoreFocus({Token(word, score, {}), End(0)});
     }
     EXPECT_FALSE(fixer.focusing());
     EXPECT_EQ(fixer.FocusWinner(), conflicting ? "" : kBefore + second);
+  }
+}
+
+TEST(ZenzVerifyFixerTest, ContextReviewStopsOnlyWhenBothPassesMustFail) {
+  const std::string before = "毎日資料を照会していますが、";
+  const std::string changed = "毎日資料を紹介していますが、";
+  const std::string after = std::string("機関") + kAfter;
+  const std::string revised = std::string("期間") + kAfter;
+  const float threshold = std::log(10.0f);
+  struct Case {
+    float second;
+    bool local_first;
+  };
+  for (const auto& [second, local_first] :
+       {Case{-threshold - 1, false}, Case{-threshold, false},
+        Case{-threshold + 1, false}, Case{-threshold, true}}) {
+    SCOPED_TRACE(second);
+    SCOPED_TRACE(local_first);
+    ZenzVerifyFixer fixer(before + after, 3);
+    // A fourth-ranked edit has no full score until it passes locally.
+    std::vector<std::string> alternatives(local_first ? 4 : 2);
+    alternatives.front() = "機関";
+    alternatives.back() = "期間";
+    fixer.SupplyFocus({{before, changed}, alternatives, {kAfter}});
+    fixer.OnVerified(std::vector<ZenzTokenInfo>{
+        Token("毎日資料を", 0, {}),
+        Token("照会", -threshold, {{"紹介", -2}, {"照会", -threshold}}),
+        Token("していますが、", 0, {}),
+        Token("機関", -threshold, {{"期間", -2}, {"機関", -threshold}}),
+        Token(kAfter, 0, {}), End(0)});
+    fixer.StartFocus(fixer.sentence());
+    auto readings = LongReadings();
+    readings[0] = "まいにちしりょうをしょうかいしていますが、";
+    fixer.StartContextReview(readings);
+    const auto supply = [&](const std::string& target, float score) {
+      ASSERT_TRUE(fixer.reviewing());
+      ASSERT_EQ(fixer.FocusTarget(), target);
+      fixer.ScoreFocus({Token(target, score, {}), End(0)});
+    };
+    supply(changed + after, -2 * threshold + 1.5f);
+    if (!local_first) supply(before + revised, second);
+    // Local support exceeds the whole gain by more than log(2). The
+    // protected winner invalidates every combination in pass one.
+    supply(before, -3);
+    supply(changed, -0.5f);
+    if (second < -threshold) {
+      EXPECT_FALSE(fixer.reviewing());
+      EXPECT_TRUE(fixer.FocusWinner().empty());
+    } else {
+      // The second segment alone can still win, even exactly at log(10).
+      supply(after, -2 * threshold);
+      supply(revised, second);
+      if (local_first) supply(before + revised, second);
+      EXPECT_FALSE(fixer.reviewing());
+      EXPECT_EQ(fixer.FocusWinner(), before + revised);
+    }
   }
 }
 

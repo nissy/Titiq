@@ -427,30 +427,48 @@ void ZenzVerifyFixer::AdvanceReview() {
   // Pass one: pick the best mean gain among close top-three candidates.
   // Each edit must improve the whole sentence and do at least as well
   // locally. If combined, the full combination must also be verified.
-  std::vector<const Alternative*> picks(groups.size());
-  for (size_t i = 0; i < state.choices.size(); ++i) {
-    const auto& choice = state.choices[i];
-    if (!choice.first_pass) continue;
-    if (!evaluate(i)) return;
-    auto& best = picks[choice.segment];
-    if (choice.whole + choice.partial >
-        (best ? best->whole + best->partial : 0.0f)) {
-      best = &choice;
-    }
-  }
+  // Partition and StartContextReview append choices in segment order.
+  // Finish ranking a segment before testing its winner: a later choice
+  // in the same segment can overturn an otherwise disqualifying edit.
   FocusSentence candidate;
+  size_t next = 0;
+  bool rejected = false;
   for (size_t i = 0; i < groups.size(); ++i) {
-    const auto* choice = picks[i];
-    if (!choice) {
+    const Alternative* best = nullptr;
+    while (next < state.choices.size() && state.choices[next].segment == i) {
+      const size_t index = next++;
+      const auto& choice = state.choices[index];
+      if (!choice.first_pass) continue;
+      if (!evaluate(index)) return;
+      if (choice.whole + choice.partial >
+          (best ? best->whole + best->partial : 0.0f)) {
+        best = &choice;
+      }
+    }
+    if (rejected) continue;
+    if (!best) {
       candidate.text += groups[i].front();
       continue;
     }
-    if (choice->whole <= 0 || choice->partial < choice->whole ||
-        protected_word(*choice) || candidate.changed.size() == 3) {
+    if (best->whole <= 0 || best->partial < best->whole ||
+        protected_word(*best) || candidate.changed.size() == 3) {
       candidate.changed.clear();
-      break;
+      rejected = true;
+      // No combination can survive. Pass two requires at least the
+      // threshold on both scores. Preserve request order if any full
+      // score is unknown or still allows a win, including a tie.
+      if (std::all_of(state.choices.begin(), state.choices.end(),
+                      [&](const Alternative& edit) {
+                        const auto it = scores_->find({0, edit.full});
+                        return it != scores_->end() &&
+                               it->second - focus_initial_ < threshold;
+                      })) {
+        finish({});
+        return;
+      }
+      continue;
     }
-    const auto& word = groups[i][choice->rank - 1];
+    const auto& word = groups[i][best->rank - 1];
     candidate.text += word;
     candidate.changed.emplace_back(i, word);
   }

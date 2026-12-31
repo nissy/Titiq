@@ -430,16 +430,45 @@ std::string GetSubTransliteration(
   return Transliterate(type, result);
 }
 
+// Adjacent case variants use the same transliterator. Render its entire
+// input once and share each boundary between consecutive segments. Apply
+// case changes after slicing, so capitalization starts anew in each segment.
+void AppendTransliterations(
+    const Composition& composition, size_t position,
+    absl::Span<const size_t> lengths,
+    absl::Span<transliteration::Transliterations> output) {
+  DCHECK_EQ(lengths.size(), output.size());
+  if (lengths.empty()) return;
+  const auto& types = transliteration::TransliterationTypeArray;
+  for (auto& values : output) values.reserve(values.size() + std::size(types));
+  for (size_t first = 0; first < std::size(types);) {
+    const auto mode = GetTransliterator(types[first]);
+    size_t limit = first + 1;
+    while (limit < std::size(types) && GetTransliterator(types[limit]) == mode)
+      ++limit;
+    const std::string text = composition.GetStringWithTransliterator(mode);
+    size_t pos = position;
+    size_t start =
+        composition.ConvertPosition(pos, Transliterators::LOCAL, mode);
+    for (size_t i = 0; i < lengths.size(); ++i) {
+      pos += lengths[i];
+      const size_t end =
+          composition.ConvertPosition(pos, Transliterators::LOCAL, mode);
+      const auto part = Util::Utf8SubString(text, start, end - start);
+      for (size_t j = first; j < limit; ++j) {
+        output[i].push_back(Transliterate(types[j], part));
+      }
+      start = end;
+    }
+    first = limit;
+  }
+}
+
 void GetSubTransliterations(
     const Composition& composition, const size_t position, const size_t size,
     transliteration::Transliterations* transliterations) {
-  for (size_t i = 0; i < transliteration::NUM_T13N_TYPES; ++i) {
-    const transliteration::TransliterationType t13n_type =
-        transliteration::TransliterationTypeArray[i];
-    const std::string t13n =
-        GetSubTransliteration(composition, t13n_type, position, size);
-    transliterations->push_back(t13n);
-  }
+  AppendTransliterations(composition, position, {&size, 1},
+                         absl::MakeSpan(transliterations, 1));
 }
 
 void GetTransliterations(const Composition& composition,
@@ -635,6 +664,15 @@ void ComposerData::GetSubTransliterations(
     const size_t position, const size_t size,
     transliteration::Transliterations* t13ns) const {
   common::GetSubTransliterations(composition_, position, size, t13ns);
+}
+
+std::vector<transliteration::Transliterations>
+ComposerData::GetSegmentTransliterations(
+    absl::Span<const size_t> lengths) const {
+  std::vector<transliteration::Transliterations> result(lengths.size());
+  common::AppendTransliterations(composition_, 0, lengths,
+                                 absl::MakeSpan(result));
+  return result;
 }
 
 // Composer

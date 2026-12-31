@@ -30,6 +30,7 @@
 #ifndef MOZC_CONVERTER_NBEST_GENERATOR_H_
 #define MOZC_CONVERTER_NBEST_GENERATOR_H_
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -215,6 +216,20 @@ class NBestGenerator {
   const QueueElement* absl_nonnull CreateNewElement(
       const Node* absl_nonnull node, const QueueElement* absl_nullable next,
       int32_t fx, int32_t gx, int32_t structure_gx, int32_t w_gx);
+
+  // Only connections are shared, never path costs or agenda elements.
+  struct Connection {
+    const Node* absl_nonnull left;
+    int cost;
+    int penalty;
+  };
+  struct Connections {
+    const Node* absl_nullable right = nullptr;
+    size_t size = 0;
+    std::array<Connection, 16> links;
+  };
+  std::array<Connections, 16> connections_;
+  void Expand(const QueueElement& top);
 
   // References to relevant modules.
   const dictionary::UserDictionaryInterface& user_dictionary_;

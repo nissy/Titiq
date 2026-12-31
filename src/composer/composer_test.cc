@@ -547,6 +547,30 @@ TEST_F(ComposerTest, GetSubTransliterations) {
   EXPECT_EQ(transliterations[transliteration::HALF_KATAKANA], "ﾀﾞﾝｶ");
 }
 
+TEST_F(ComposerTest, SegmentTransliterationsMatchIndividualRanges) {
+  table_->AddRule("da", "だ", "");
+  table_->AddRule("kya", "きゃ", "");
+  table_->AddRule("ka", "か", "");
+  composer_->InsertCharacter("dakyadak");
+  const ComposerData data = composer_->CreateComposerData();
+  EXPECT_TRUE(data.GetSegmentTransliterations({}).empty());
+  // A voiced kana expands in half width. Split inside a multi-character
+  // chunk, keep an empty segment and include the unfinished roman input.
+  const size_t lengths[] = {1, 1, 0, 1, 2, 3};
+  const auto result = data.GetSegmentTransliterations(lengths);
+  ASSERT_EQ(result.size(), std::size(lengths));
+  size_t position = 0;
+  for (size_t i = 0; i < result.size(); ++i) {
+    transliteration::Transliterations expected;
+    for (const auto type : transliteration::TransliterationTypeArray) {
+      expected.push_back(
+          composer_->GetSubTransliteration(type, position, lengths[i]));
+    }
+    EXPECT_EQ(result[i], expected) << i;
+    position += lengths[i];
+  }
+}
+
 TEST_F(ComposerTest, GetStringFunctions) {
   table_->AddRule("ka", "か", "");
   table_->AddRule("n", "ん", "");
