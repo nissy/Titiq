@@ -1,9 +1,11 @@
-<p align="left">
-  <img src="src/data/images/icon.svg" width="250" height="250" alt="Titiq">
-</p>
+# Titiq
 
 Titiq（ティティック）は、macOS 向けの日本語入力ソフトです。
 ライブ変換とスペースキーによる変換に対応し、AI による補正も含めて Mac 上で処理します。
+
+<p align="left">
+  <img src="src/data/images/icon.svg" width="250" height="250" alt="Titiq">
+</p>
 
 ## 選んだ言葉を残して、続きを書く
 
