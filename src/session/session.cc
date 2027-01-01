@@ -6576,19 +6576,23 @@ bool Session::SubmitFocusCandidate(const std::string& baseline) {
   using FocusContext = ZenzVerifyFixer::FocusContext;
   auto context = check.has_prompt_context ? FocusContext::kWithPrompt
                                           : FocusContext::kNoPrompt;
-  if (check.HasEmptyLeftContext() && !check.checked.empty() &&
-      check.checked.front().size() == 2 &&
-      Util::CharsLen(check.key) <= kZenzConfidenceShortKeyChars &&
-      check.checked.front()[0].key + check.checked.front()[1].key == check.key)
-    context = FocusContext::kShortStandalone;
   // A count can be checked by Zenz alone. Never pass a discarded
   // intermediate path (or its text) to the second model.
   std::vector<std::string> readings, initial_readings;
   if (!fixer.focusing() && fixer.stop() == ZenzVerifyFixer::Stop::kPassed &&
-      CanStartReview() && fixer.VerifiedSource() < check.checked.size() &&
-      (context == FocusContext::kShortStandalone || fixer.fixes() == 1 ||
-       (fixer.fixes() > 0 &&
-        baseline.find_first_of("0123456789") != std::string::npos))) {
+      CanStartReview() && fixer.VerifiedSource() < check.checked.size()) {
+    const auto& first = check.checked.front();
+    const auto& current = check.checked[fixer.VerifiedSource()];
+    // After a correction, only a short pair can propose another local edit.
+    const bool standalone =
+        check.HasEmptyLeftContext() && first.size() >= 2 &&
+        ((fixer.verifies() == 1 && !fixer.fixes()) ||
+         (first.size() == 2 &&
+          Util::CharsLen(check.key) <= kZenzConfidenceShortKeyChars));
+    const bool needs_readings =
+        fixer.fixes() == 1 ||
+        (fixer.fixes() > 0 &&
+         baseline.find_first_of("0123456789") != std::string::npos);
     const auto eligible = [](const auto& path) {
       return !path.empty() &&
              std::none_of(path.begin(), path.end(), [](const auto& head) {
@@ -6597,11 +6601,20 @@ bool Session::SubmitFocusCandidate(const std::string& baseline) {
                       !head.proper_noun_spans.empty();
              });
     };
-    const auto& current = check.checked[fixer.VerifiedSource()];
-    if (eligible(check.checked.front()) && eligible(current)) {
-      for (const auto& part : current) readings.push_back(part.key);
-      for (const auto& part : check.checked.front())
-        initial_readings.push_back(part.key);
+    if ((standalone || needs_readings) && eligible(first) &&
+        (fixer.VerifiedSource() == 0 || eligible(current))) {
+      const auto matches_key = [&] {
+        absl::string_view reading = check.key;
+        for (const auto& part : first)
+          if (!absl::ConsumePrefix(&reading, part.key)) return false;
+        return reading.empty();
+      };
+      if (standalone && matches_key()) context = FocusContext::kStandalone;
+      if (needs_readings ||
+          (context == FocusContext::kStandalone && first.size() == 2)) {
+        for (const auto& part : current) readings.push_back(part.key);
+        for (const auto& part : first) initial_readings.push_back(part.key);
+      }
     }
   }
   fixer.StartFocus(baseline, CanRerankSentence(), readings, context,

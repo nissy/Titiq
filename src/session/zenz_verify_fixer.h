@@ -195,8 +195,8 @@ class ZenzVerifyFixer {
   SegmentReplay WinnerReplay() const { return focus_winner_.replay; }
   const auto& FocusChanges() const { return focus_winner_.changed; }
   // A missing prompt can also mean that the preceding text was omitted.
-  // Only a confirmed empty context permits short two-segment comparisons.
-  enum class FocusContext { kNoPrompt, kWithPrompt, kShortStandalone };
+  // Standalone requires an empty context and a matching dictionary path.
+  enum class FocusContext { kNoPrompt, kWithPrompt, kStandalone };
 
   // Optional scoring leaves the normal answer untouched until all checks pass.
   void StartFocus(const std::string& baseline, bool retain_initial = false,
@@ -394,8 +394,9 @@ class ZenzVerifyFixer {
                         const std::vector<std::string>& readings);
   void ConsiderRetainedWord(const FocusInput& first, const FocusInput& last,
                             const std::vector<std::string>& readings);
-  enum class EditScope { kOrdinary, kReviewHead, kShortPair };
-  void AddCloseAlternatives(const FocusInput& input, EditScope scope);
+  enum class EditScope { kOrdinary, kReviewHead, kStandalonePair };
+  void AddCloseAlternatives(const FocusInput& input, EditScope scope,
+                            bool allow_hiragana);
   static std::u32string NumberCharacters(std::u32string_view value);
   static bool ProtectedReviewEdit(const Groups& groups, size_t index,
                                   const std::string& word);

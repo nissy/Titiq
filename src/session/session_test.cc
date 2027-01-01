@@ -23738,13 +23738,21 @@ TEST_F(SessionTest, CompoundReviewRequiresDictionaryReplayBeforeScoring) {
 }
 
 TEST_F(SessionTest, ShortPairRequiresEmptyContextAndScoredReplay) {
-  enum Mode { kAccept, kKeep, kHidden, kChangedReading, kEight, kNine };
+  enum Mode {
+    kAccept,
+    kKeep,
+    kHidden,
+    kChangedReading,
+    kEight,
+    kNine,
+    kNineAfterFix
+  };
   class Client final : public ZenzClient {
    public:
     explicit Client(Mode mode) : mode_(mode) {}
     static std::string Ending(Mode mode) {
       if (mode == kEight) return "りました";
-      if (mode == kNine) return "りましたね";
+      if (mode == kNine || mode == kNineAfterFix) return "りましたね";
       return "る";
     }
     bool IsAvailable() const override { return true; }
@@ -23758,11 +23766,19 @@ TEST_F(SessionTest, ShortPairRequiresEmptyContextAndScoredReplay) {
       const auto ending = Ending(mode_);
       if (request.rerank) {
         EXPECT_NE(mode_, kHidden);
-        EXPECT_NE(mode_, kNine);
+        EXPECT_NE(mode_, kNineAfterFix);
         EXPECT_EQ(request.verify_target,
                   "B雨がふ" + ending + '\0' + "雨が降" + ending);
         response.value.assign(1, mode_ == kKeep ? 0 : 1);
+      } else if (mode_ == kNineAfterFix &&
+                 request.verify_target == "飴がふ" + ending) {
+        // The new score leads by more than ln(100), so no restoration
+        // request can hide an incorrect second edit on the longer pair.
+        response.tokens = {VerifyToken("飴", -8, {{"雨", 0}, {"飴", -8}}),
+                           VerifyToken("がふ" + ending, 0, {}),
+                           VerifyToken("", 0, {})};
       } else {
+        EXPECT_EQ(request.verify_target, "雨がふ" + ending);
         response.tokens = {VerifyToken("雨が", 0, {}),
                            VerifyToken("ふ", -.5, {{"降", -.4}, {"ふ", -.5}}),
                            VerifyToken(ending, 0, {}), VerifyToken("", 0, {})};
@@ -23774,8 +23790,8 @@ TEST_F(SessionTest, ShortPairRequiresEmptyContextAndScoredReplay) {
     const Mode mode_;
   };
   for (bool live : {false, true}) {
-    for (Mode mode :
-         {kAccept, kKeep, kHidden, kChangedReading, kEight, kNine}) {
+    for (Mode mode : {kAccept, kKeep, kHidden, kChangedReading, kEight, kNine,
+                      kNineAfterFix}) {
       SCOPED_TRACE(mode);
       SCOPED_TRACE(live);
       ScopedClockMock clock(absl::UnixEpoch());
@@ -23792,13 +23808,15 @@ TEST_F(SessionTest, ShortPairRequiresEmptyContextAndScoredReplay) {
       commands::Command command;
       const auto ending = Client::Ending(mode);
       const auto key = "あめがふ" + ending;
-      const auto original = "雨がふ" + ending;
+      const bool after_fix = mode == kNineAfterFix;
+      const bool nine = mode == kNine || after_fix;
+      const auto original = (after_fix ? "飴がふ" : "雨がふ") + ending;
       const auto proposed = "雨が降" + ending;
       if (mode == kEight) ASSERT_EQ(Util::CharsLen(key), 8);
-      if (mode == kNine) ASSERT_EQ(Util::CharsLen(key), 9);
+      if (nine) ASSERT_EQ(Util::CharsLen(key), 9);
       const char* roman = "amegahuru";
       if (mode == kEight) roman = "amegahurimasita";
-      if (mode == kNine) roman = "amegahurimasitane";
+      if (nine) roman = "amegahurimasitane";
       InsertCharacterString(key, roman, &session, &command);
       if (mode == kHidden) {
         auto* client = peer.context_()->mutable_client_context();
@@ -23810,10 +23828,13 @@ TEST_F(SessionTest, ShortPairRequiresEmptyContextAndScoredReplay) {
       first->set_key("あめが");
       auto* top = first->add_candidate();
       top->key = top->content_key = "あめが";
-      top->value = top->content_value = "雨が";
+      top->value = top->content_value = after_fix ? "飴が" : "雨が";
       auto* last = source.add_segment();
       last->set_key("ふ" + ending);
-      for (const char* word : {"ふ", "降"}) {
+      // The nine-character reading needs the third spelling. The second
+      // spelling has no local support and must not enter the comparison.
+      for (const char* word : {"ふ", "振", "降"}) {
+        if (!nine && word == absl::string_view("振")) continue;
         auto* c = last->add_candidate();
         c->key = c->content_key = "ふ" + ending;
         c->value = c->content_value = word + ending;
@@ -23824,10 +23845,18 @@ TEST_F(SessionTest, ShortPairRequiresEmptyContextAndScoredReplay) {
           .WillRepeatedly([&](const ConversionRequest&,
                               const SurfacePrefixConstraint& constraint,
                               Segments* out, SurfacePrefixOutcome* outcome) {
-            EXPECT_EQ(constraint.prefix, proposed);
             *out = source;
+            if (after_fix) {
+              EXPECT_EQ(constraint.prefix, "雨");
+              auto* row =
+                  out->mutable_conversion_segment(0)->mutable_candidate(0);
+              row->value = row->content_value = "雨が";
+              *outcome = SurfacePrefixOutcome::kApplied;
+              return true;
+            }
+            EXPECT_EQ(constraint.prefix, proposed);
             auto* part = out->mutable_conversion_segment(1);
-            part->move_candidate(1, 0);
+            part->move_candidate(mode == kNine ? 2 : 1, 0);
             if (mode == kChangedReading)
               part->mutable_candidate(0)->key = "おりる";
             *outcome = SurfacePrefixOutcome::kApplied;
@@ -23842,8 +23871,8 @@ TEST_F(SessionTest, ShortPairRequiresEmptyContextAndScoredReplay) {
       } else {
         ASSERT_TRUE(session.Convert(&command));
       }
-      const bool compare = mode != kHidden && mode != kNine;
-      for (int i = 0; i < (compare ? 2 : 1); ++i) {
+      const int requests = mode == kHidden ? 1 : 2;
+      for (int i = 0; i < requests; ++i) {
         ASSERT_TRUE(peer.zenz_checking());
         ASSERT_TRUE(peer.zenz_live_corrector_()->WaitForResult(
             peer.zenz_check().generation, absl::Now() + absl::Seconds(1)));
@@ -23851,8 +23880,10 @@ TEST_F(SessionTest, ShortPairRequiresEmptyContextAndScoredReplay) {
         ASSERT_TRUE(peer.AdvancePendingZenzLiveCorrection(&command));
       }
       EXPECT_FALSE(peer.zenz_checking());
-      EXPECT_EQ(GetComposition(command),
-                mode == kAccept || mode == kEight ? proposed : original);
+      const bool accept = mode == kAccept || mode == kEight || mode == kNine;
+      EXPECT_EQ(GetComposition(command), accept      ? proposed
+                                         : after_fix ? "雨がふ" + ending
+                                                     : original);
     }
   }
 }

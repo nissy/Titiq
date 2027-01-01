@@ -2235,7 +2235,7 @@ TEST(ZenzVerifyFixerTest, ShortPairRequiresLocalEvidenceAndMatchingReadings) {
     fixer.OnVerified(tokens);
     ASSERT_EQ(fixer.stop(), Stop::kPassed);
     if (mode == kTruncated) fixer.RecordPromptCoverage("verify incomplete");
-    auto context = FocusContext::kShortStandalone;
+    auto context = FocusContext::kStandalone;
     if (mode == kContext) context = FocusContext::kWithPrompt;
     if (mode == kHidden) context = FocusContext::kNoPrompt;
     fixer.StartFocus(fixer.sentence(), true, {"あめが", "ふる"}, context,
@@ -2251,6 +2251,112 @@ TEST(ZenzVerifyFixerTest, ShortPairRequiresLocalEvidenceAndMatchingReadings) {
     EXPECT_EQ(fixer.WinnerReplay(), SegmentReplay::kShortPair);
     EXPECT_TRUE(fixer.HasReviewWinner());
     EXPECT_EQ(fixer.FocusWinner(), "雨が降る");
+  }
+}
+
+TEST(ZenzVerifyFixerTest, StandalonePairHiraganaRequiresMatchingReadings) {
+  for (bool match : {true, false}) {
+    SCOPED_TRACE(match);
+    ZenzVerifyFixer fixer("雨が降る", 2.0f, {}, false);
+    fixer.SupplyFocus({}, 0, {{"雨が"}, {"降る", "ふる"}});
+    auto tokens = Agreeing("雨が降る");
+    tokens[2] = Token("降", -1, {{"ふ", -.2f}, {"降", -1}});
+    fixer.OnVerified(tokens);
+    ASSERT_EQ(fixer.stop(), Stop::kPassed);
+    fixer.StartFocus(fixer.sentence(), true, {"あめが", "ふる"},
+                     FocusContext::kStandalone,
+                     {match ? "あめが" : "あめ", "ふる"});
+    const auto choices = fixer.StartRerank();
+    if (!match) {
+      EXPECT_TRUE(choices.empty());
+      continue;
+    }
+    ASSERT_EQ(choices, (std::vector<std::string>{"雨が降る", "雨がふる"}));
+    EXPECT_EQ(fixer.FirstStrictChoice(), 1);
+    fixer.FinishRerank(1);
+    EXPECT_TRUE(fixer.HasReviewWinner());
+    EXPECT_EQ(fixer.WinnerReplay(), SegmentReplay::kShortPair);
+    EXPECT_EQ(fixer.FocusWinner(), "雨がふる");
+  }
+}
+
+TEST(ZenzVerifyFixerTest, StandaloneHiraganaRejectsFoldedAffixes) {
+  for (const auto& [from, to] :
+       std::vector<std::pair<std::string, std::string>>{
+           {"Ａ機会", "Aきかい"},
+           {"機会A", "きかいＡ"},
+           {"Ａ機会", "Ａきかい"}}) {
+    SCOPED_TRACE(from);
+    SCOPED_TRACE(to);
+    ZenzVerifyFixer fixer("彼は" + from + "を待つ", 2.0f, {}, false);
+    fixer.SupplyFocus({}, 0, {{"彼は"}, {from, to}, {"を待つ"}});
+    const bool prefix = from.starts_with("Ａ");
+    auto tokens = Agreeing(prefix ? "彼はA機会を待つ" : "彼は機会Aを待つ");
+    tokens[prefix ? 3 : 2] = Token("機", -1, {{"き", -.2f}, {"機", -1}});
+    fixer.OnVerified(tokens);
+    ASSERT_EQ(fixer.stop(), Stop::kPassed);
+    fixer.StartFocus(fixer.sentence(), true, {}, FocusContext::kStandalone);
+    EXPECT_TRUE(fixer.StartRerank().empty());
+  }
+}
+
+TEST(ZenzVerifyFixerTest, StandaloneHiraganaOnlyWhenNoOtherEditQualifies) {
+  enum Mode {
+    kSecond,
+    kThird,
+    kFourth,
+    kWeak,
+    kHidden,
+    kContext,
+    kTruncated,
+    kNumber,
+    kSymbol,
+    kKanjiFirst,
+    kKanjiLast
+  };
+  for (Mode mode : {kSecond, kThird, kFourth, kWeak, kHidden, kContext,
+                    kTruncated, kNumber, kSymbol, kKanjiFirst, kKanjiLast}) {
+    SCOPED_TRACE(mode);
+    const std::string word = mode == kNumber ? "一度" : "機会";
+    const std::string text = "彼は" + word + "を待つ";
+    ZenzVerifyFixer fixer(text, 2.0f, {}, false);
+    ZenzVerifyFixer::Groups groups{{"彼は"}, {word, "きかい"}, {"を待つ"}};
+    if (mode == kThird) groups[1] = {word, "", "きかい"};
+    if (mode == kFourth) groups[1] = {word, "", "", "きかい"};
+    if (mode == kNumber) groups[1] = {word, "いちど"};
+    if (mode == kSymbol) groups[1] = {word, "きかい！"};
+    if (mode == kKanjiFirst) groups[1] = {word, "器械", "きかい"};
+    if (mode == kKanjiLast) groups[1] = {word, "きかい", "器械"};
+    fixer.SupplyFocus({}, 0, groups);
+    auto tokens = Agreeing(text);
+    // Rank two is exactly at the threshold. Check both neighbors as well.
+    const float threshold = std::log(2.0f);
+    const float gain = mode == kWeak     ? std::nextafter(threshold, 0.0f)
+                       : mode == kSecond ? threshold
+                                         : std::nextafter(threshold, 1.0f);
+    tokens[2] = Token("機", -1, {{"き", gain - 1}, {"器", -.9f}, {"機", -1}});
+    if (mode == kNumber)
+      tokens[2] = Token("一", -1, {{"い", -.2f}, {"一", -1}});
+    fixer.OnVerified(tokens);
+    ASSERT_EQ(fixer.stop(), Stop::kPassed);
+    if (mode == kTruncated) fixer.RecordPromptCoverage("verify incomplete");
+    auto context = FocusContext::kStandalone;
+    if (mode == kContext) context = FocusContext::kWithPrompt;
+    if (mode == kHidden) context = FocusContext::kNoPrompt;
+    fixer.StartFocus(fixer.sentence(), true, {}, context);
+    const auto choices = fixer.StartRerank();
+    const bool kanji = mode == kKanjiFirst || mode == kKanjiLast;
+    if (!kanji && mode != kSecond && mode != kThird) {
+      EXPECT_TRUE(choices.empty());
+      continue;
+    }
+    // A locally stronger kana choice cannot take a slot alongside a kanji edit.
+    const std::string expected = kanji ? "彼は器械を待つ" : "彼はきかいを待つ";
+    ASSERT_EQ(choices, (std::vector<std::string>{text, expected}));
+    EXPECT_EQ(fixer.FirstStrictChoice(), 1);
+    fixer.FinishRerank(1);
+    EXPECT_TRUE(fixer.HasReviewWinner());
+    EXPECT_EQ(fixer.FocusWinner(), expected);
   }
 }
 
@@ -2274,8 +2380,8 @@ TEST(ZenzVerifyFixerTest, ShortPairKeepsRestorationOnOriginalPath) {
     fixer.OnVerified(tokens);
     ASSERT_EQ(fixer.stop(), Stop::kPassed);
     const std::vector<std::string> keys{"あめが", "ふる"};
-    fixer.StartFocus(fixer.sentence(), true, keys,
-                     FocusContext::kShortStandalone, keys);
+    fixer.StartFocus(fixer.sentence(), true, keys, FocusContext::kStandalone,
+                     keys);
     const auto choices = fixer.StartRerank();
     // An original path omitted by the 100:1 rule must not reappear as a
     // strict edit, even if its spelling is locally supported.

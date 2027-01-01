@@ -752,15 +752,17 @@ ZenzVerifyFixer::InitialAlternatives(const ZenzVerifyFixer::Groups& groups,
 // Compare only single edits on a path which spells the actual answer.
 // The first differing byte can be inside a token spanning two segments.
 void ZenzVerifyFixer::AddCloseAlternatives(const FocusInput& input,
-                                           EditScope scope) {
+                                           EditScope scope,
+                                           bool allow_hiragana) {
   const auto& groups = input.review_groups;
   const auto& text = input.text;
   const auto base = Fold(text);
   const bool pair = groups.size() == 2;
-  if ((groups.size() < 3 && !(pair && scope == EditScope::kShortPair)) ||
+  if ((groups.size() < 3 && !(pair && scope == EditScope::kStandalonePair)) ||
       !input.ranges.empty() || !Spells(input.tokens, base))
     return;
   std::vector<FocusSentence> choices;
+  std::vector<FocusSentence> kana_choices;
   size_t offset = 0;
   for (size_t i = 0; i < groups.size(); ++i) {
     const auto& group = groups[i];
@@ -779,7 +781,8 @@ void ZenzVerifyFixer::AddCloseAlternatives(const FocusInput& input,
   offset = 0;
   for (size_t i = 0; i < groups.size(); ++i) {
     const auto& group = groups[i];
-    const auto from = Util::Utf8ToUtf32(Fold(group[0]));
+    const auto folded_from = Fold(group[0]);
+    const auto from = Util::Utf8ToUtf32(folded_from);
     for (size_t j = 1; j < group.size() && j < limit; ++j) {
       if (group[j].empty()) continue;
       auto candidate = text;
@@ -789,7 +792,8 @@ void ZenzVerifyFixer::AddCloseAlternatives(const FocusInput& input,
       const bool close = *gain >= -std::log(2.0f);
       if (!close && (!review_head || i != 0 || *gain < -std::log(10.0f)))
         continue;
-      const auto to = Util::Utf8ToUtf32(Fold(group[j]));
+      const auto folded_to = Fold(group[j]);
+      const auto to = Util::Utf8ToUtf32(folded_to);
       const auto [left, right] = ChangedSpan(from, to);
       const auto before = std::u32string_view(from).substr(left, right - left);
       const auto after = std::u32string_view(to).substr(
@@ -800,7 +804,22 @@ void ZenzVerifyFixer::AddCloseAlternatives(const FocusInput& input,
           LexicalNumeral(
               Util::Utf8ToUtf32(Fold(std::string_view(text).substr(0, offset))),
               before, after, std::u32string_view(from).substr(right));
-      if ((!SafeEdit(before, after) && !lexical) ||
+      // Folding can hide a width change outside the differing span.
+      const bool hiragana =
+          allow_hiragana && choices.empty() && j < 3 &&
+          *gain >= std::log(2.0f) && folded_from == group[0] &&
+          folded_to == group[j] && !before.empty() && !after.empty() &&
+          std::all_of(
+              before.begin(), before.end(),
+              [](char32_t c) {
+                return Util::GetScriptType(c) == Util::KANJI;
+              }) &&
+          std::all_of(
+              after.begin(), after.end(),
+              [](char32_t c) {
+                return Util::GetScriptType(c) == Util::HIRAGANA;
+              });
+      if ((!SafeEdit(before, after) && !lexical && !hiragana) ||
           before.find_first_of(kReviewNumberChars) != before.npos ||
           ProtectedReviewEdit(groups, i, group[j]))
         continue;
@@ -825,14 +844,17 @@ void ZenzVerifyFixer::AddCloseAlternatives(const FocusInput& input,
         first_strict_choice_ = rerank_choices_.size();
         continue;
       }
-      choices.push_back({.priority = *gain - 0.15f * j,
-                         .text = std::move(candidate),
-                         .changed = {{i, group[j]}},
-                         .replay = pair ? SegmentReplay::kShortPair
-                                        : SegmentReplay::kStandard});
+      auto& destination = hiragana ? kana_choices : choices;
+      destination.push_back({.priority = *gain - 0.15f * j,
+                             .text = std::move(candidate),
+                             .changed = {{i, group[j]}},
+                             .replay = pair ? SegmentReplay::kShortPair
+                                            : SegmentReplay::kStandard});
     }
     offset += group[0].size();
   }
+  // Kana spellings must never displace another supported edit.
+  if (choices.empty() && rerank_choices_.empty()) choices.swap(kana_choices);
   if (choices.empty()) return;
   std::stable_sort(
       choices.begin(), choices.end(),
@@ -1567,14 +1589,18 @@ void ZenzVerifyFixer::StartFocus(
         if (has_context && stop_ == Stop::kScoreWorse && current->source == 0 &&
             first.text == baseline) {
           scope = EditScope::kReviewHead;
-        } else if (context == FocusContext::kShortStandalone &&
+        } else if (context == FocusContext::kStandalone &&
                    stop_ == Stop::kPassed && complete_prompts_ &&
                    first.review_groups.size() == 2 &&
                    current->source == verified_source_ &&
                    readings.size() == 2 && readings == initial_readings) {
-          scope = EditScope::kShortPair;
+          scope = EditScope::kStandalonePair;
         }
-        AddCloseAlternatives(*current, scope);
+        const bool allow_hiragana =
+            context == FocusContext::kStandalone && complete_prompts_ &&
+            stop_ == Stop::kPassed && verifies_ == 1 && !fixes_ &&
+            current->source == 0 && baseline == original_;
+        AddCloseAlternatives(*current, scope, allow_hiragana);
         if (rerank_choices_.empty() && current->ranges.empty() &&
             first.text != baseline) {
           rerank_choices_ =
