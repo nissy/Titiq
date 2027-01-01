@@ -1213,6 +1213,63 @@ double internal::RequiredLead(std::string_view before, std::string_view after,
   return ReviewPolicy(before, after, strict, margin).minimum;
 }
 
+size_t internal::SelectHomophone(const std::vector<std::string>& words,
+                                 const std::vector<ContextScore>& scores) {
+  if (words.size() < 2 || words.size() > zenz::kMaxHomophones ||
+      scores.size() != words.size())
+    return 0;
+  size_t best = 0;
+  bool tied = false;
+  for (size_t i = 0; i < scores.size(); ++i) {
+    if (!std::isfinite(scores[i].gain) ||
+        !std::isfinite(scores[i].with_context))
+      return 0;
+    if (i == 0) continue;
+    if (scores[i].gain > scores[best].gain) {
+      best = i;
+      tied = false;
+    } else if (scores[i].gain == scores[best].gain) {
+      tied = true;
+    }
+  }
+  const double margin = scores[best].gain - scores[0].gain;
+  if (tied || !std::isfinite(margin) || margin < 1.5) return 0;
+  const auto kanji_pair = [](std::string_view word) {
+    return Util::CharsLen(word) == 2 && Util::IsScriptType(word, Util::KANJI);
+  };
+  if (!kanji_pair(words[0]) || !kanji_pair(words[best])) return best;
+  // An unusually low standalone score can inflate gain when the first
+  // kanji is unchanged. A rejected winner must never unlock a runner-up.
+  const auto supported = [&](size_t i) {
+    return Util::Utf8SubString(words[0], 0, 1) !=
+               Util::Utf8SubString(words[i], 0, 1) ||
+           scores[i].with_context > scores[0].with_context;
+  };
+  if (!supported(best)) return 0;
+
+  // Only close competitors ranked earlier by the dictionary can displace
+  // the gain winner. Compare differences to retain the small rank bonus.
+  size_t selected = best;
+  double lead = 0;
+  for (size_t i = 1; i < best; ++i) {
+    const double gap = scores[best].gain - scores[i].gain;
+    if (gap > 1 || scores[i].gain - scores[0].gain < 1.5 ||
+        !kanji_pair(words[i]) || !supported(i))
+      continue;
+    const double delta =
+        0.5 * (scores[i].with_context - scores[best].with_context) - gap +
+        (best - i) / 16.0;
+    if (!std::isfinite(delta)) return 0;
+    if (delta > lead) {
+      selected = i;
+      lead = delta;
+    } else if (delta == lead) {
+      selected = best;
+    }
+  }
+  return lead >= 1.25 ? selected : best;
+}
+
 namespace {
 
 // If the first changed character copies a two-kanji sequence from
@@ -1553,35 +1610,7 @@ class ContextComparison {
     };
     if (stop()) return 0;
     const auto scores = score(context, words, stop);
-    if (scores.size() != words.size() || stop()) return 0;
-    size_t best = 0;
-    bool tied = false;
-    for (size_t i = 0; i < scores.size(); ++i) {
-      if (!std::isfinite(scores[i].gain) ||
-          !std::isfinite(scores[i].with_context))
-        return 0;
-      if (i == 0) continue;
-      if (scores[i].gain > scores[best].gain) {
-        best = i;
-        tied = false;
-      } else if (scores[i].gain == scores[best].gain) {
-        tied = true;
-      }
-    }
-    const double margin = scores[best].gain - scores[0].gain;
-    if (tied || !std::isfinite(margin) || margin < 1.5) return 0;
-    // If the kanji touching the context is unchanged, an unusually low
-    // standalone score can inflate the gain. Require the winner itself to
-    // beat the original in context. Never promote a runner-up.
-    const auto kanji_pair = [](std::string_view word) {
-      return Util::CharsLen(word) == 2 && Util::IsScriptType(word, Util::KANJI);
-    };
-    if (kanji_pair(words[0]) && kanji_pair(words[best]) &&
-        Util::Utf8SubString(words[0], 0, 1) ==
-            Util::Utf8SubString(words[best], 0, 1) &&
-        scores[best].with_context <= scores[0].with_context)
-      return 0;
-    return best;
+    return stop() ? 0 : internal::SelectHomophone(words, scores);
   }
 
   std::atomic<bool> cancel_{false};

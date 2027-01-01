@@ -886,6 +886,53 @@ TEST(LlamaVerifyBackendTest, RetainedWordRequiresUnchangedQuantity) {
   EXPECT_EQ(calls, 1);
 }
 
+TEST(LlamaVerifyBackendTest, HomophonesRequireCompleteScores) {
+  using internal::SelectHomophone;
+  EXPECT_EQ(SelectHomophone({}, {}), 0);
+  EXPECT_EQ(SelectHomophone({"修復"}, {{1, -3}}), 0);
+  EXPECT_EQ(SelectHomophone({"修復", "修福"}, {{1, -3}}), 0);
+  std::vector<std::string> words(9, "修復");
+  std::vector<ContextScore> scores(9, {1, -3});
+  words[1] = "修福";
+  scores[1] = {3, -2};
+  EXPECT_EQ(SelectHomophone(words, scores), 0);
+  words.pop_back();
+  scores.pop_back();
+  EXPECT_EQ(SelectHomophone(words, scores), 1);
+}
+
+TEST(LlamaVerifyBackendTest, HomophonesCompareCloseDictionaryCandidates) {
+  std::vector<std::string> words = {"修復", "修福", "習服"};
+  const auto check = [&](const std::vector<ContextScore>& scores,
+                         size_t expected) {
+    EXPECT_EQ(internal::SelectHomophone(words, scores), expected);
+  };
+  const double inf = std::numeric_limits<double>::infinity();
+  check({{1, -3}, {2.5, inf}, {3, -9}}, 0);
+  check({{1, -3}, {2.5, -2}, {2.5, -9}}, 0);
+  // At both gain limits, 4.375 / 2 - 1 + 1/16 gives exactly 1.25.
+  check({{1, -3}, {2.5, -2}, {3.5, -6.375}}, 1);
+  check({{1, -3}, {2.5, -2}, {3.5, -6.374}}, 2);
+  check({{1, -3}, {2.5, -2}, {3.51, -9}}, 2);
+  check({{1, -3}, {2.49, -2}, {3, -9}}, 2);
+  // The challenger shares the original's first kanji. A tie in context
+  // disqualifies it, even if the combined score would win.
+  check({{1, -3}, {2.5, -3}, {3, -9}}, 2);
+  // A later dictionary entry cannot displace an earlier gain winner.
+  check({{1, -10}, {3, -9}, {2.5, -2}}, 1);
+  words = {"修復", "修ふく", "習服"};
+  check({{1, -3}, {2.5, -2}, {3, -9}}, 2);
+  std::swap(words[1], words[2]);
+  check({{1, -3}, {2.5, -2}, {3, -9}}, 2);
+  words = {"修復", "修福", "秋服", "習服"};
+  // One rank offsets 1/16 of gain. Keep the gain winner on a combined tie.
+  check({{1, -3}, {2.5, -2}, {2.5625, -2}, {3.5, -9}}, 3);
+  check({{1, -3}, {2.5, -2}, {2.5625, -1}, {3.5, -9}}, 2);
+  // A rejected gain winner cannot be rescued by either earlier candidate.
+  std::swap(words[1], words[3]);
+  check({{1, -3}, {2.5, -2}, {2.5625, -1}, {3.5, -9}}, 0);
+}
+
 TEST(LlamaVerifyBackendTest, HomophonesCompareContextGainWithinInitialCheck) {
   if (ModelPath().empty()) GTEST_SKIP();
   LlamaVerifierOptions options;
@@ -941,6 +988,7 @@ TEST(LlamaVerifyBackendTest, HomophonesCompareContextGainWithinInitialCheck) {
   check(true, {{1, -3}, {inf, -2}, {4, -4}}, 0);
   check(true, {{1, -3}, {3, inf}, {2, -4}}, 0);
   check(true, {}, 0);
+  check(true, {{1, -3}, {2.5, -2}, {3.5, -6.375}}, 1);
   request.prompt = kPrompt;
   check(true, winner, 0);
 }

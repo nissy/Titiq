@@ -30,6 +30,10 @@ std::vector<int32_t> TopTokenIds(const std::vector<float>& row, int top_k);
 // Lower bound (exclusive) on the independent Zenz log-score difference.
 double RequiredLead(std::string_view before, std::string_view after,
                     bool strict, double margin);
+
+// Return the selected dictionary index, or zero to keep the original.
+size_t SelectHomophone(const std::vector<std::string>& words,
+                       const std::vector<ContextScore>& scores);
 }  // namespace internal
 
 // llama.cpp chooses between single and batch after prefix reuse. Scoring
