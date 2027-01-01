@@ -21,6 +21,7 @@
 #include "base/number_util.h"
 #include "base/strings/japanese.h"
 #include "base/util.h"
+#include "converter/particle_reading.h"
 #include "prediction/number_decoder.h"
 #include "zenz/kana_stem.h"
 #include "zenz/zenz_token_info.h"
@@ -107,7 +108,8 @@ enum class MissingContinuation { kLeastReported, kScoredToken };
 std::optional<ZenzVerifyDisagreement> FindDisagreement(
     const std::vector<zenz::ZenzTokenInfo>& tokens, absl::string_view sentence,
     float threshold, const ZenzProtectedRanges& protected_ranges,
-    const ZenzProtectedRanges& collocations, MissingContinuation fallback) {
+    const ZenzProtectedRanges& collocations, MissingContinuation fallback,
+    std::optional<ZenzVerifyDisagreement>* weak = nullptr) {
   if (tokens.empty()) {
     return std::nullopt;
   }
@@ -159,6 +161,15 @@ std::optional<ZenzVerifyDisagreement> FindDisagreement(
     const float minimum =
         promoted ? std::max(threshold, kStrongPreference) : threshold;
     if (margin < minimum) {
+      // Keep the first weaker suggestion only in case the ordinary scan
+      // finds no actionable disagreement anywhere in the sentence.
+      constexpr float kBoundaryMargin = 0.5f;
+      if (weak && !*weak && margin >= kBoundaryMargin) {
+        weak->emplace(
+            ZenzVerifyDisagreement{sentence.size() - rest.size(),
+                                   margin,
+                                   {{FirstChar(tops.front()->bytes), margin}}});
+      }
       continue;
     }
     ZenzVerifyDisagreement found;
@@ -922,6 +933,21 @@ std::optional<size_t> WordStartingAt(const ZenzVerifyFixer::Groups& groups,
       return std::nullopt;
   }
   return sentence.empty() ? word : std::nullopt;
+}
+
+std::optional<ZenzVerifyFixer::BoundaryShift> ProposedShift(
+    const ZenzVerifyFixer::Groups& groups, absl::string_view sentence,
+    const ZenzVerifyDisagreement& found) {
+  const auto& kana = found.choices.front().first;
+  char32_t from;
+  if (!converter::IsParticleReading(kana) ||
+      !Util::SplitFirstChar32(sentence.substr(found.offset), &from, nullptr) ||
+      !(zenz::NonNumericKanji(from) ||
+        Util::GetScriptType(from) == Util::KATAKANA))
+    return std::nullopt;
+  const auto right = WordStartingAt(groups, sentence, found.offset);
+  if (!right || *right == 0) return std::nullopt;
+  return ZenzVerifyFixer::BoundaryShift{*right, kana};
 }
 
 // A whole kanji at a token boundary, with an unambiguous first choice.
@@ -1902,7 +1928,9 @@ void ZenzVerifyFixer::OnVerified(
   if (phase_ != Phase::kVerifySentence) {
     return;
   }
-  if (!tokens.has_value() || tokens->empty()) {
+  if (!tokens.has_value() || tokens->empty() ||
+      (boundary_shift_ &&
+       (!complete_prompts_ || !CompleteWordScore(*tokens, sentence_)))) {
     // The sentence is not checked: only checked text is shown, and a fix
     // stands only if its own check finds it better. Mozc's sentence stays.
     sentence_ = original_;
@@ -1964,7 +1992,15 @@ void ZenzVerifyFixer::OnVerified(
     sentence_ = previous_->first;
     prefix_ = previous_prefix_;
     protected_ = previous_protected_;
+    boundary_shift_.reset();
     Finish(Stop::kScoreWorse);
+    return;
+  }
+  // The shift was the sole fallback on an otherwise unchanged path.
+  // Its evidence covers this exact segmentation, never a chain of edits.
+  if (boundary_shift_) {
+    verified_source_ = focus_source_;
+    Finish(Stop::kPassed);
     return;
   }
   previous_ = {sentence_, total};
@@ -1989,8 +2025,16 @@ void ZenzVerifyFixer::FindNextEdit(std::optional<float> initial_margin) {
     if (sentence_.starts_with(prefix)) input.ranges.emplace_back(pos, pos + 1);
   }
   const std::string checked = Fold(sentence_);
-  auto found = FindZenzVerifyDisagreement(input.tokens, checked, threshold_,
-                                          input.ranges, initial_collocations_);
+  boundary_shift_.reset();
+  std::optional<ZenzVerifyDisagreement> weak;
+  const bool allow_shift =
+      !initial_margin && verifies_ == 1 && !fixes_ && complete_prompts_ &&
+      input.source == 0 && input.ranges.empty() &&
+      initial_collocations_.empty() && input.review_groups.size() >= 2 &&
+      checked == sentence_;
+  auto found = FindDisagreement(
+      input.tokens, checked, threshold_, input.ranges, initial_collocations_,
+      MissingContinuation::kLeastReported, allow_shift ? &weak : nullptr);
   // A weak early proposal with no dictionary path must not displace a
   // stronger one later in the word, or add choices to an ordinary edit.
   if (!found && initial_margin && *initial_margin < threshold_ &&
@@ -2004,6 +2048,10 @@ void ZenzVerifyFixer::FindNextEdit(std::optional<float> initial_margin) {
       });
       if (found->choices.empty()) found.reset();
     }
+  }
+  if (!found && weak && CompleteWordScore(input.tokens, checked)) {
+    boundary_shift_ = ProposedShift(input.review_groups, checked, *weak);
+    if (boundary_shift_) found = std::move(weak);
   }
   if (!found.has_value()) {
     Finish(Stop::kPassed);
@@ -2045,6 +2093,12 @@ void ZenzVerifyFixer::TryNextChoice() {
     pending_text_ = std::move(prefix);
     phase_ = Phase::kConvert;
     return;  // Ask for the conversion.
+  }
+  // A missed optional shift must not suppress review of the original.
+  if (boundary_shift_) {
+    boundary_shift_.reset();
+    Finish(Stop::kPassed);
+    return;
   }
   Finish(Stop::kNoPath);
 }

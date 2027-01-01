@@ -5568,7 +5568,8 @@ absl::Time Session::CurrentZenzCheckDeadline() const {
   const auto& check = *ZenzCheck();
   const absl::Time request =
       check.verify_fixer &&
-              (check.verify_fixer->reviewing() || check.Comparing())
+              (check.verify_fixer->reviewing() || check.Comparing() ||
+               check.verify_fixer->boundary_shift())
           ? check.ReviewDeadline()
           : check.Deadline();
   return std::min(request, HeldZenzCheckDeadline().value_or(request));
@@ -6101,6 +6102,11 @@ bool Session::AdvancePendingZenzLiveCorrection(commands::Command* command,
     return FinishZenzCheckWithoutFix(command, "zenz_async_corrector_missing");
   }
 
+  if (pending.verify_fixer->boundary_shift() &&
+      (!RerankEnabled() || now >= CurrentZenzCheckDeadline())) {
+    zenz_live_corrector_->CancelPending();
+    return FinishZenzCheckWithoutFix(command, "zenz_verify_mozc_stands");
+  }
   const bool local_comparison =
       pending.verify_fixer->stop() == ZenzVerifyFixer::Stop::kLocalComparison;
   if (pending.Comparing() &&
@@ -6357,6 +6363,7 @@ bool Session::FinishZenzVerifyOnSpace(commands::Command* command,
   zenz_fix_taken_.reset();
 
   bool converted = false;
+  bool missed_shift = false;
   if (!constraint.prefix.empty()) {
     SurfacePrefixOutcome outcome = SurfacePrefixOutcome::kNotAsked;
     // Keep the plan local to this conversion, outside the undo record.
@@ -6368,6 +6375,8 @@ bool Session::FinishZenzVerifyOnSpace(commands::Command* command,
     ZenzDebugOutput(absl::StrCat(
         "[zenz] verify on space applied=",
         ZenzBool(outcome == SurfacePrefixOutcome::kApplied)));
+    missed_shift = replay && replay->replay == SegmentReplay::kBoundaryShift &&
+                   outcome != SurfacePrefixOutcome::kApplied;
     if (converted && outcome == SurfacePrefixOutcome::kApplied &&
         turn_down.has_value() && !turn_down->changes.empty()) {
       zenz_space_fix_ = ZenzSpaceFix{SelectedConversionText(),
@@ -6394,7 +6403,7 @@ bool Session::FinishZenzVerifyOnSpace(commands::Command* command,
   }
   Output(command);
   command->mutable_output()->set_zenz_live_correction_debug(
-      std::string(reason));
+      missed_shift ? "zenz_verify_mozc_stands" : std::string(reason));
   if (initial_reconversion) {
     ResumeCommandSequenceAfterReconversion(command);
   }
@@ -7018,6 +7027,46 @@ bool EligiblePath(const ScorePath& path, absl::string_view reading,
   return reading.empty() && text.empty();
 }
 
+// A kana prefix can also match a simple respelling of the second word.
+// Require the dictionary to move exactly that kana across the boundary.
+bool MatchesBoundaryShift(const ZenzVerifyFixer::BoundaryShift& shift,
+                          const ScorePath& before,
+                          const engine::ConversionForCheck& after,
+                          absl::string_view key, absl::string_view original) {
+  if (!shift.right || shift.right >= before.size() ||
+      before.size() != after.segments.size() ||
+      before.size() != after.checked_heads.size() ||
+      !after.user_ranges.empty() || !after.proper_nouns.empty() ||
+      !MatchesTypedReading(after, key) ||
+      !EligiblePath(before, key, original) ||
+      !EligiblePath(after.checked_heads, key, after.value))
+    return false;
+  using engine::CheckedSegmentPlan;
+  for (size_t i = 0; i < before.size(); ++i) {
+    const auto& old = before[i];
+    const auto& part = after.segments[i];
+    const auto& head = after.checked_heads[i];
+    if (!CheckedSegmentPlan::IsBoundaryWord(old) ||
+        !CheckedSegmentPlan::IsBoundaryWord(head) || part.key != head.key ||
+        part.value != head.value)
+      return false;
+    if (i + 1 == shift.right) {
+      if (part.key != absl::StrCat(old.key, shift.kana) ||
+          part.value != absl::StrCat(old.value, shift.kana))
+        return false;
+    } else if (i == shift.right) {
+      char32_t first;
+      if (old.key != absl::StrCat(shift.kana, part.key) ||
+          !Util::SplitFirstChar32(part.value, &first, nullptr) ||
+          !zenz::NonNumericKanji(first))
+        return false;
+    } else if (old.key != part.key || old.value != part.value) {
+      return false;
+    }
+  }
+  return true;
+}
+
 // A word left alone after hiding its neighbor can reverse the full
 // sentence's decision simply because a different homophone is common.
 // Require unchanged context on each edge touching a name: context
@@ -7480,6 +7529,16 @@ std::optional<engine::ConversionForCheck> Session::TakeZenzLookup(
 // Check one prefix without changing the composition or its learning.
 void Session::CheckZenzSuggestion(PendingZenzLiveCorrection& check) {
   auto& fixer = *check.verify_fixer;
+  if (fixer.boundary_shift() &&
+      (!check.HasEmptyLeftContext() || !RerankEnabled() ||
+       !HasPlainConversionInput() || check.checked.size() != 1 ||
+       !check.dictionary.Current() ||
+       ReviewBudgetMsec() < kMinScoreMsec + kReplayReserveMsec ||
+       !std::all_of(check.checked.front().begin(), check.checked.front().end(),
+                    engine::CheckedSegmentPlan::IsBoundaryWord))) {
+    fixer.OnConverted({});
+    return;
+  }
   if (fixer.checking_compound() &&
       (check.retry_protection || !HasPlainConversionInput())) {
     fixer.OnConverted({});
@@ -7526,6 +7585,16 @@ void Session::CheckZenzSuggestion(PendingZenzLiveCorrection& check) {
     converted = context_->converter().ConvertForCheck(
         context_->composer(), context_->client_context(), check.preferences,
         &constraint, &outcome);
+  }
+  // This optional proposal must not suppress a comparison that the
+  // untouched sentence already qualified for, even on a spelling veto.
+  if (fixer.boundary_shift() &&
+      (ReviewBudgetMsec() < kMinScoreMsec + kReplayReserveMsec || !converted ||
+       outcome != SurfacePrefixOutcome::kApplied ||
+       !MatchesBoundaryShift(*fixer.boundary_shift(), check.checked.front(),
+                             *converted, check.key, check.mozc_value))) {
+    fixer.OnConverted({});
+    return;
   }
   if (converted && outcome == SurfacePrefixOutcome::kKeepSpelling) {
     fixer.OnKeptSpelling();
@@ -7598,7 +7667,7 @@ bool Session::AdvanceZenzVerifyCorrection(commands::Command* command) {
     }
     const ZenzVerifyFixer::Step step = fixer.NextStep();
     if (step.kind == ZenzVerifyFixer::Step::Kind::kConvert) {
-      if (CanStartReview()) {
+      if (!fixer.boundary_shift() && CanStartReview()) {
         const bool sentence = CanRerankSentence();
         if (((check.space || sentence) && fixer.PreferCheckedAlternative()) ||
             (fixer.verifies() == 1 && sentence && fixer.PreferDistantPair()))
@@ -7633,6 +7702,12 @@ bool Session::AdvanceZenzVerifyCorrection(commands::Command* command) {
     request.pipe_name = config.zenz_live_correction_pipe_name();
     // The check may take as long as its answer is waited for.
     request.timeout_msec = check.WaitMsec();
+    if (fixer.boundary_shift()) {
+      const auto remaining = ReviewBudgetMsec() - kReplayReserveMsec;
+      if (!RerankEnabled() || remaining < kMinScoreMsec)
+        return FinishZenzCheckWithoutFix(command, "zenz_verify_mozc_stands");
+      request.timeout_msec = remaining;
+    }
     request.verify = true;
     // The scorer reports availability only in its first reply.
     // Isolate only a short initial candidate with no left context. Longer
@@ -7661,9 +7736,9 @@ bool Session::AdvanceZenzVerifyCorrection(commands::Command* command) {
     // Warm the scorer and dictionary. Every correction, including a hit,
     // still goes through CheckZenzSuggestion and its own verification.
     std::optional<ZenzVerifyFixer::WordLookup> lookup;
-    if (check.branch.batch_verify && check.checked.size() >= 2 &&
-        check.dictionary.Current() && CanStartReview() &&
-        Clock::GetAbslTime() < check.ReviewDeadline()) {
+    if (!fixer.boundary_shift() && check.branch.batch_verify &&
+        check.checked.size() >= 2 && check.dictionary.Current() &&
+        CanStartReview() && Clock::GetAbslTime() < check.ReviewDeadline()) {
       const auto& before = check.checked[check.checked.size() - 2];
       const auto& after = check.checked.back();
       if (EligiblePath(after, check.key, fixer.sentence()) &&
@@ -7717,8 +7792,8 @@ bool Session::AdvanceZenzVerifyCorrection(commands::Command* command) {
                          &reading_correction_offsets, ReusableSuggestion(check))
           : std::nullopt;
   bool fixed = changed && !failed.has_value();
-  if (!check.initial_reconversion && check.withheld.empty() &&
-      IsZenzAllowedForInput() &&
+  if (!fixer.boundary_shift() && !check.initial_reconversion &&
+      check.withheld.empty() && IsZenzAllowedForInput() &&
       ExpiredZenzCheckReason(Clock::GetAbslTime()).empty()) {
     const std::string baseline = fixed ? fixer.sentence() : check.mozc_value;
     // Consume the decision once, even if a later review resumes here.
@@ -7780,9 +7855,23 @@ bool Session::AdvanceZenzVerifyCorrection(commands::Command* command) {
   if (!fixed) {
     return FinishZenzCheckWithoutFix(command, stop_reason);
   }
+  if (fixer.boundary_shift()) {
+    if (check.checked.size() != 2 || !RerankEnabled() ||
+        !HasPlainConversionInput() ||
+        !EligiblePath(check.checked.back(), check.key, fixer.sentence()) ||
+        Clock::GetAbslTime() >= CurrentZenzCheckDeadline())
+      return FinishZenzCheckWithoutFix(command, "zenz_verify_mozc_stands");
+    auto plan =
+        std::make_shared<engine::CheckedSegmentPlan>(engine::CheckedSegmentPlan{
+            std::move(check.checked.back()), {}, true, check.dictionary});
+    plan->replay = SegmentReplay::kBoundaryShift;
+    if (check.space) plan->publish_before = CurrentZenzCheckDeadline();
+    check.replay = std::move(plan);
+  }
   if (check.space) {
-    return FinishZenzVerifyOnSpace(command, fixer.prefix(),
-                                   "zenz_verify_space_fixed");
+    return FinishZenzVerifyOnSpace(
+        command, fixer.boundary_shift() ? fixer.sentence() : fixer.prefix(),
+        "zenz_verify_space_fixed");
   }
   return ShowZenzLiveFix(fixer.sentence(),
                          std::move(reading_correction_offsets), command);
@@ -7917,6 +8006,10 @@ bool Session::ShowZenzLiveFix(std::string zenz_value,
   // The check is answered: the fix takes its place, and the check goes with
   // its prompt and the segments `check` and zenz_segments pointed into. Its
   // generation is not advanced, as no request of it is still out (#338).
+  if (shown.replay && shown.replay->replay == SegmentReplay::kBoundaryShift &&
+      (!shown.replay->dictionary.Current() ||
+       Clock::GetAbslTime() >= CurrentZenzCheckDeadline()))
+    return FinishZenzCheckWithoutFix(command, "zenz_verify_mozc_stands");
   zenz_live_ = std::move(shown);
   zenz_fix_put_aside_.clear();
   pending_live_conversion_presentation_.reset();
@@ -8899,7 +8992,9 @@ void Session::SettleZenzCheck(commands::Command* shown,
   while (ZenzCheck() != nullptr) {
     // Advance cancels a closed comparison and finishes with the checked
     // sentence. Never wait for it, including when its reply is already queued.
-    if (space || !ZenzCheck()->Comparing()) {
+    if (space || !ZenzCheck()->verify_fixer ||
+        (!ZenzCheck()->Comparing() &&
+         !ZenzCheck()->verify_fixer->boundary_shift())) {
       WaitForZenzCheckAnswer(deadline);
     }
     output->clear_output();

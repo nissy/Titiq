@@ -161,10 +161,20 @@ class ZenzVerifyFixer {
   bool OfferScoredHomophone(std::vector<std::string> words, uint8_t index,
                             uint8_t lower_mask = 0);
   bool checking_compound() const { return checking_compound_; }
+  // A weak proposal can instead move the first kana of a later reading
+  // into the preceding segment. Its dictionary path must prove the shift.
+  struct BoundaryShift {
+    size_t right;
+    std::string kana;
+  };
+  const std::optional<BoundaryShift>& boundary_shift() const {
+    return boundary_shift_;
+  }
   // The contextual proposals must preserve the reading of a single word.
   bool IsContextualProposal() const {
     return phase_ == Phase::kConvert && choice_ < choices_.size() &&
-           (checking_compound_ || choices_[choice_].second < threshold_);
+           (checking_compound_ ||
+            (!boundary_shift_ && choices_[choice_].second < threshold_));
   }
   // The answer to a kVerify step: its tokens, or nullopt if it failed.
   // A contextual margin is only valid for the first complete prompt.
@@ -445,6 +455,7 @@ class ZenzVerifyFixer {
   Phase phase_ = Phase::kVerifySentence;
   Stop stop_ = Stop::kNone;
   bool checking_compound_ = false;
+  std::optional<BoundaryShift> boundary_shift_;
   int verifies_ = 0;
   int fixes_ = 0;
 

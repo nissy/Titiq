@@ -49,6 +49,8 @@
 #include "absl/strings/match.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
+#include "absl/strings/strip.h"
+#include "base/clock.h"
 #include "base/port.h"
 #include "base/strings/japanese.h"
 #include "base/text_normalizer.h"
@@ -693,6 +695,14 @@ EngineConverter::RankingResult EngineConverter::FinishConversionRanking(
     // invalidate that permission for both validation and replay on Space.
     const auto& plan = *preferences.checked_plan;
     if (!plan.dictionary.Current()) return RankingResult::kFailed;
+    if (plan.replay == SegmentReplay::kBoundaryShift) {
+      absl::string_view reading = conversion_request.key();
+      for (const auto& head : plan.original) {
+        if (!absl::ConsumePrefix(&reading, head.key))
+          return RankingResult::kFailed;
+      }
+      if (!reading.empty()) return RankingResult::kFailed;
+    }
     const bool kept = PreserveCheckedSegments(plan, applied->prefix, segments);
     if ((!kept && plan.require_exact_replay) || !plan.dictionary.Current()) {
       return RankingResult::kFailed;
@@ -773,7 +783,10 @@ bool EngineConverter::ConvertInternal(
       AddFreeCandidates(conversion_request, &fixed);
       // ResizeSegments may have overlapped a new suppression entry. Discard
       // the entire tentative list before publishing and convert normally.
-      if (dictionary.Current()) {
+      if (dictionary.Current() &&
+          (!preferences.checked_plan ||
+           preferences.checked_plan->replay != SegmentReplay::kBoundaryShift ||
+           Clock::GetAbslTime() < preferences.checked_plan->publish_before)) {
         segments_ = std::move(fixed);
         if (outcome != nullptr) {
           *outcome = SurfacePrefixOutcome::kApplied;
@@ -948,21 +961,62 @@ bool HasSegmentHistoryMatch(const Segment& part) {
 }
 
 void CollectHomophones(const Segment& part, const zenz::HomophoneForm& form,
+                       absl::string_view context,
                        std::vector<std::string>& words) {
   // The head already passed the same eligibility check. Test duplicates
   // only for the few eligible spellings we need, including earlier vetoes.
+  const auto eligible = [&](size_t i) {
+    const auto& row = part.candidate(i);
+    if (!PlainHomophone(row, part.key())) return false;
+    size_t first = 0;
+    while (part.candidate(first).value != row.value) ++first;
+    return first == i;
+  };
   words.reserve(zenz::kMaxHomophones);
   words.push_back(part.candidate(0).value);
-  for (size_t i = 1;
-       i < part.candidates_size() && words.size() < zenz::kMaxHomophones; ++i) {
+  size_t i = 1;
+  for (; i < part.candidates_size() && words.size() < zenz::kMaxHomophones;
+       ++i) {
     const auto& row = part.candidate(i);
-    if (!PlainHomophone(row, part.key())) continue;
     // Two-kanji checks retain competitors of other forms, as before.
     if (!form.IsKanjiPair() && zenz::HomophoneForm::Parse(row.value) != form)
       continue;
-    size_t first = 0;
-    while (part.candidate(first).value != row.value) ++first;
-    if (first == i) words.push_back(row.value);
+    if (eligible(i)) words.push_back(row.value);
+  }
+
+  // Let one lower-ranked compound compete on a shared kanji. Bound both
+  // scans, including rejected dictionary entries, and keep dictionary order.
+  constexpr size_t kSearchLimit = 4 * zenz::kMaxHomophones;
+  const size_t end = std::min<size_t>(part.candidates_size(), kSearchLimit);
+  if (i >= end || !form.IsKanjiPair() || words.size() != zenz::kMaxHomophones)
+    return;
+  absl::string_view rest = context;
+  for (int n = 0; n < 8 && !rest.empty(); ++n) {
+    char32_t c;
+    if (!Util::SplitLastChar32(rest, &rest, &c)) return;
+  }
+  context.remove_prefix(rest.size());
+  const auto shares_kanji = [&](absl::string_view word) {
+    while (!word.empty()) {
+      char32_t c;
+      absl::string_view suffix;
+      if (!Util::SplitFirstChar32(word, &c, &suffix)) return false;
+      if (zenz::NonNumericKanji(c) &&
+          context.find(word.substr(0, word.size() - suffix.size())) !=
+              context.npos)
+        return true;
+      word = suffix;
+    }
+    return false;
+  };
+  if (shares_kanji(words.back())) return;
+  for (; i < end; ++i) {
+    const auto& value = part.candidate(i).value;
+    if (zenz::HomophoneForm::Parse(value) == form &&
+        shares_kanji(Util::Utf8SubString(value, 0, 1)) && eligible(i)) {
+      words.back() = value;
+      return;
+    }
   }
 }
 
@@ -998,6 +1052,28 @@ bool EngineConverter::PreserveCheckedSegments(const CheckedSegmentPlan& plan,
   if (plan.replay != SegmentReplay::kStandard &&
       (!require_typed_reading || plan.restore_focus_source))
     return false;
+  if (plan.replay == SegmentReplay::kBoundaryShift) {
+    // The plan holds the approved *post-shift* path. Matching the surface
+    // alone would allow a different split. Never restore missing words here.
+    if (n < 2 || n != plan.original.size() || !plan.changed.empty() ||
+        HasLiveEdits() || result->MatchesContextualChoice())
+      return false;
+    for (size_t i = 0; i < n; ++i) {
+      const auto& expected = plan.original[i];
+      const Segment& part = result->conversion_segment(i);
+      if (!part.candidates_size() || part.key().empty() ||
+          part.key() != expected.key ||
+          !CheckedSegmentPlan::IsBoundaryWord(expected))
+        return false;
+      const auto& head = part.candidate(0);
+      if (!CanReplay(head, part.key()) ||
+          !CheckedSegmentPlan::IsBoundaryWord(head) ||
+          head.value != expected.value ||
+          !absl::ConsumePrefix(&target, head.value))
+        return false;
+    }
+    return target.empty();
+  }
   if (plan.replay == SegmentReplay::kShortPair) {
     if (n != 2 || plan.original.size() != n || plan.changed.size() != 1)
       return false;
@@ -1365,7 +1441,8 @@ std::optional<ConversionForCheck> EngineConverter::ExtractForCheck(
         !PinnedCandidateStore::Instance().Lookup(part.key())) {
       result.plain_homophone = true;
       if (collect_homophones && result.preceding_compound.empty())
-        CollectHomophones(part, *form, result.homophones);
+        CollectHomophones(part, *form, context.preceding_text(),
+                          result.homophones);
     }
     if (!SingleKana(top, part.key()) ||
         PinnedCandidateStore::Instance().Lookup(part.key()))

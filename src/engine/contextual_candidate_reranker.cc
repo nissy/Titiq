@@ -10,6 +10,7 @@
 #include "absl/strings/string_view.h"
 #include "base/util.h"
 #include "converter/candidate.h"
+#include "converter/particle_reading.h"
 #include "converter/segments.h"
 
 namespace mozc {
@@ -17,6 +18,7 @@ namespace engine {
 namespace {
 
 using ::mozc::converter::Candidate;
+using ::mozc::converter::IsParticleReading;
 using ::mozc::converter::Segment;
 using ::mozc::converter::Segments;
 
@@ -92,12 +94,6 @@ bool StartsWith(absl::string_view text, absl::string_view prefix) {
 bool EndsWith(absl::string_view text, absl::string_view suffix) {
   return text.size() >= suffix.size() &&
          text.substr(text.size() - suffix.size()) == suffix;
-}
-
-bool IsParticleReading(absl::string_view key) {
-  return key == "に" || key == "を" || key == "が" || key == "は" ||
-         key == "へ" || key == "で" || key == "と" || key == "の" ||
-         key == "も";
 }
 
 bool IsFunctionalParticleExpressionKey(absl::string_view key) {

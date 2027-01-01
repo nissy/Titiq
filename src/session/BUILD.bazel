@@ -88,6 +88,7 @@ mozc_cc_library(
         "//base:number_util",
         "//base:util",
         "//base/strings:japanese",
+        "//converter:particle_reading",
         "//converter:surface_prefix_constraint",
         "//prediction:number_decoder",
         "//zenz:kana_stem",

@@ -478,6 +478,100 @@ TEST(ZenzVerifyFixerTest, FocusDistantPairNeedsBothEditsAndFullLead) {
   }
 }
 
+TEST(ZenzVerifyFixerTest, BoundaryShiftOnlyAfterOrdinaryScanAndBeforeReplay) {
+  enum Mode {
+    kShift,
+    kNonParticle,
+    kBelow,
+    kLater,
+    kInside,
+    kProtected,
+    kLinked,
+    kDropped,
+    kDigit,
+    kSingle,
+    kWeakWord,
+    kRollback,
+    kFailed
+  };
+  for (Mode mode :
+       {kShift, kNonParticle, kBelow, kLater, kInside, kProtected, kLinked,
+        kDropped, kDigit, kSingle, kWeakWord, kRollback, kFailed}) {
+    SCOPED_TRACE(mode);
+    ZenzProtectedRanges protected_words, linked;
+    if (mode == kProtected) protected_words.emplace_back(0, 1);
+    if (mode == kLinked) linked.emplace_back(1, 2);
+    const std::string right = mode == kDigit ? "二" : "入";
+    const std::string original = "彼" + right + "っていた";
+    ZenzVerifyFixer fixer(original, 1, protected_words, true, linked);
+    ZenzVerifyFixer::Groups groups{{"彼"}, {right + "っていた"}};
+    // A kana alternative for the same span can also begin with a particle.
+    if (mode == kShift) groups[1].push_back("はいっていた");
+    if (mode == kSingle) groups = {{original}};
+    if (mode == kInside) groups = {{"彼入って"}, {"いた"}};
+    fixer.SupplyFocus({}, 0, groups);
+    if (mode == kDropped) fixer.RecordPromptCoverage("verify incomplete");
+    auto tokens = Agreeing(original);
+    tokens[1] =
+        Token(right, -1, {{"は", mode == kBelow ? -.51f : -.5f}, {right, -1}});
+    if (mode == kNonParticle)
+      tokens[1] = Token(right, -1, {{"ふ", -.5f}, {right, -1}});
+    if (mode == kLater) tokens[4] = Token("い", -2, {{"居", -.5f}, {"い", -2}});
+    fixer.OnVerified(
+        tokens, mode == kWeakWord ? std::optional<float>{.5f} : std::nullopt);
+    if (mode == kLater) {
+      EXPECT_FALSE(fixer.boundary_shift());
+      EXPECT_EQ(fixer.NextStep().text, "彼入って居");
+    } else if (mode == kShift || mode == kRollback || mode == kFailed) {
+      ASSERT_TRUE(fixer.boundary_shift());
+      EXPECT_EQ(fixer.boundary_shift()->right, 1);
+      EXPECT_EQ(fixer.boundary_shift()->kana, "は");
+      EXPECT_EQ(fixer.NextStep().text, "彼は");
+      EXPECT_FALSE(fixer.IsContextualProposal());
+      EXPECT_FALSE(fixer.SuggestionConstraint(false).strong_split_evidence);
+      if (mode == kShift) {
+        fixer.OnConverted({});
+        EXPECT_EQ(fixer.stop(), Stop::kPassed);
+        EXPECT_FALSE(fixer.boundary_shift());
+      } else {
+        fixer.OnConverted({.value = "彼は言っていた", .applied = true});
+        if (mode == kFailed)
+          fixer.OnVerified(std::nullopt);
+        else
+          fixer.OnVerified(Agreeing("彼は言っていた", -2));
+        EXPECT_EQ(fixer.stop(),
+                  mode == kFailed ? Stop::kFailed : Stop::kScoreWorse);
+      }
+    } else {
+      EXPECT_FALSE(fixer.boundary_shift());
+      EXPECT_EQ(fixer.stop(), Stop::kPassed);
+    }
+    EXPECT_EQ(fixer.sentence(), original);
+  }
+}
+
+TEST(ZenzVerifyFixerTest, BoundaryShiftRequiresCompleteRecheckAndEndsTheEdit) {
+  enum Mode { kComplete, kMissing, kDifferent };
+  for (Mode mode : {kComplete, kMissing, kDifferent}) {
+    ZenzVerifyFixer fixer("全てハムになる", 1);
+    fixer.SupplyFocus({}, 0, {{"全て"}, {"ハムになる"}});
+    auto tokens = Agreeing("全てハムになる");
+    tokens[2] = Token("ハ", -2, {{"は", -1.5f}, {"ハ", -2}});
+    fixer.OnVerified(tokens);
+    ASSERT_TRUE(fixer.boundary_shift());
+    fixer.OnConverted({.value = "全ては無になる", .applied = true});
+    if (mode == kMissing) fixer.RecordPromptCoverage("verify incomplete");
+    auto result =
+        Agreeing(mode == kDifferent ? "全ては霧になる" : "全ては無になる");
+    // No further edit may change the newly verified boundary.
+    result[2] = Token("は", -1.2f, {{"が", 0}, {"は", -1.2f}});
+    fixer.OnVerified(result);
+    EXPECT_EQ(fixer.stop(), mode == kComplete ? Stop::kPassed : Stop::kFailed);
+    EXPECT_EQ(fixer.sentence(),
+              mode == kComplete ? "全ては無になる" : "全てハムになる");
+  }
+}
+
 TEST(FindZenzVerifyDisagreementTest, PassesOverProtectedWords) {
   // 今日は飴: 飴 (character 3) is the user's word.
   const std::vector<ZenzTokenInfo> tokens = {
