@@ -50,6 +50,7 @@
 #include "absl/log/log.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
+#include "absl/strings/strip.h"
 #include "absl/types/span.h"
 #include "base/container/trie.h"
 #include "base/japanese_util.h"
@@ -3054,6 +3055,91 @@ bool SplitsStandalonePredicate(const Node& word, PrefixPath path,
   return next == lattice.eos_node() && reviewed.empty();
 }
 
+bool IsKanjiHiraganaMix(absl::string_view value) {
+  bool kanji = false;
+  bool kana = false;
+  for (const char32_t c : Utf8AsChars32(value)) {
+    const auto script = Util::GetScriptType(c);
+    if (script == Util::KANJI) {
+      kanji = true;
+    } else if (script == Util::HIRAGANA) {
+      kana = true;
+    } else {
+      return false;
+    }
+  }
+  return kanji && kana;
+}
+
+// Strip whole proposed words from either end. The only change allowed
+// here is a kana/kanji respelling of one noninitial word (身にしみる →
+// 身に染みる). The first word can instead be an unrelated homophone.
+bool PreservesExpression(absl::string_view text, PrefixPath path) {
+  size_t i = 0;
+  while (i < path.size() && absl::ConsumePrefix(&text, path[i].first->value))
+    ++i;
+  if (i == path.size()) return text.empty();
+  if (i == 0) return false;
+  for (size_t end = path.size(); end > i + 1; --end) {
+    if (!absl::ConsumeSuffix(&text, path[end - 1].first->value)) return false;
+  }
+  const Node& part = *path[i].first;
+  if (text.empty() || !Util::IsScriptType(part.key, Util::HIRAGANA))
+    return false;
+  return (text == part.key &&
+          Util::ContainsScriptType(part.value, Util::KANJI)) ||
+         (part.value == part.key && Util::IsScriptType(text, Util::KANJI));
+}
+
+// A single dictionary entry can lose its meaning when a prefix forces an
+// unrelated phrase with the same reading. Compare the entire proposed path,
+// including the portion beyond the prefix, against the word under review.
+bool SplitsDictionaryExpression(const Node& word, PrefixPath path,
+                                absl::string_view reading,
+                                const dictionary::PosMatcher& pos,
+                                SurfacePrefixConstraint::SpellingCheck check) {
+  const auto excluded = [&](uint16_t id) {
+    return pos.IsUniqueNoun(id) || pos.IsNumber(id) || pos.IsKanjiNumber(id);
+  };
+  if (path.size() < 2 || !IsPlainDictionaryNode(word) || word.key != reading ||
+      excluded(word.lid) || excluded(word.rid))
+    return false;
+
+  const size_t length = Util::CharsLen(word.value);
+  if (length < 4) return false;
+  const bool compound = Util::IsScriptType(word.value, Util::KANJI);
+  if (!compound) {
+    // A short expression can also be a literal phrase (気になる / 木になる).
+    if (length == 4 && check == SurfacePrefixConstraint::SpellingCheck::kWord)
+      return false;
+    if (path.size() < 3 || !IsKanjiHiraganaMix(word.value) ||
+        PreservesExpression(word.value, path))
+      return false;
+  }
+
+  absl::flat_hash_set<char32_t> original;
+  if (compound) {
+    for (char32_t c : Utf8AsChars32(word.value)) original.insert(c);
+  }
+  bool functional = false;
+  bool kana = false;
+  for (const auto& [part, unused] : path) {
+    if (!IsPlainDictionaryNode(*part) ||
+        !absl::ConsumePrefix(&reading, part->key))
+      return false;
+    if (!compound) {
+      functional |= IsKanaFunctionalNode(pos, *part);
+      continue;
+    }
+    for (char32_t c : Utf8AsChars32(part->value)) {
+      if (original.contains(c)) return false;
+      const auto script = Util::GetScriptType(c);
+      kana |= script == Util::HIRAGANA || script == Util::KATAKANA;
+    }
+  }
+  return reading.empty() && (compound ? kana : functional);
+}
+
 // The two paths must use the same reading span. A change of boundaries
 // (e.g. 痛い to い + たい) can correct the meaning, not just the spelling.
 bool IsKanaRespelling(const Node& original, const Node& proposal,
@@ -3081,19 +3167,7 @@ bool IsKanaRespelling(const Node& original, const Node& proposal,
         (pos.IsFunctional(original.lid) && pos.IsFunctional(original.rid)))) {
     return false;
   }
-  bool kanji = false;
-  bool kana = false;
-  for (const char32_t c : Utf8AsChars32(original.value)) {
-    const auto script = Util::GetScriptType(c);
-    if (script == Util::KANJI) {
-      kanji = true;
-    } else if (script == Util::HIRAGANA) {
-      kana = true;
-    } else {
-      return false;
-    }
-  }
-  return kanji && kana;
+  return IsKanjiHiraganaMix(original.value);
 }
 
 // Only the node completing the proposed prefix can veto this edit.
@@ -3435,6 +3509,15 @@ SurfacePrefixOutcome ImmutableConverter::FixPathForSurfacePrefix(
     const Node* word = lattice->eos_node()->prev;
     while (word != bos_node && word->begin_pos >= fixed_end) {
       word = word->prev;
+    }
+    if (!constraint.strong_split_evidence && word != bos_node &&
+        word == eos_node->prev && word->begin_pos == history_key_size &&
+        word->value == constraint.reviewed_value &&
+        best_cost > eos_node->cost &&
+        SplitsDictionaryExpression(*word, path,
+                                   lattice->key().substr(history_key_size),
+                                   pos_matcher_, constraint.spelling_check)) {
+      return SurfacePrefixOutcome::kKeptWord;
     }
     if (constraint.initial_standalone && constraint.keep_kanji_words &&
         history_key_size == 0 && word != bos_node &&

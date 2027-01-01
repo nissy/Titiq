@@ -286,13 +286,16 @@ SurfacePrefixConstraint ZenzVerifyFixer::SuggestionConstraint(
   // A margin of 3 corresponds to about 20:1 in token likelihood. The
   // proposal may differ from the first choice if that choice had no path.
   using Check = SurfacePrefixConstraint::SpellingCheck;
-  const bool check_whole =
-      short_without_context || choices_[choice_].second < kStrongPreference;
+  const float margin = choices_[choice_].second;
+  const bool check_whole = short_without_context || margin < kStrongPreference;
   return {.prefix = pending_text_,
           .keep_kanji_words = short_without_context,
           .purpose = SurfacePrefixConstraint::Purpose::kCheckSuggestion,
           .reviewed_value = sentence_,
-          .spelling_check = check_whole ? Check::kBoth : Check::kWord};
+          .spelling_check = check_whole ? Check::kBoth : Check::kWord,
+          .strong_split_evidence = !short_without_context &&
+                                   std::isfinite(margin) &&
+                                   margin >= 2 * kStrongPreference};
 }
 
 namespace {

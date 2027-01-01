@@ -31,6 +31,9 @@ struct SurfacePrefixConstraint {
   // An initial suggestion with a confirmed empty preceding context.
   // An omitted prompt or a later replay cannot establish this.
   bool initial_standalone = false;
+  // Only a scored suggestion can relax the whole-expression split veto.
+  // A speculative lookup must still pass the stricter check.
+  bool strong_split_evidence = false;
 };
 
 // Exact dictionary replay required for a scored surface. A path has only

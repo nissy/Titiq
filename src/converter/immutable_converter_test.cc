@@ -1118,6 +1118,157 @@ TEST(ImmutableConverterTest, OnlySkipsAnUnambiguousKanaRespelling) {
             Outcome::kApplied);
 }
 
+TEST(ImmutableConverterTest,
+     KeepsWholeDictionaryExpressionAgainstCostlierSplit) {
+  MockDataAndImmutableConverter fixture;
+  const auto& pos = fixture.GetPosMatcher();
+  const auto noun = pos.GetGeneralNounId();
+  const auto verb = pos.GetContentWordWithConjugationId();
+  const auto particle = pos.GetFunctionalId();
+  using Purpose = SurfacePrefixConstraint::Purpose;
+  using Outcome = SurfacePrefixOutcome;
+  struct Part {
+    std::string key;
+    std::string value;
+    uint16_t id;
+  };
+  enum Case {
+    kPlain,
+    kHistory,
+    kManual,
+    kOtherText,
+    kName,
+    kNumber,
+    kUser,
+    kExpanded,
+    kTie,
+    kCheaper,
+    kBoth,
+    kWord,
+    kStrongSplit
+  };
+  const auto check = [&](std::string value, const std::vector<Part>& parts,
+                         Case test = kPlain) {
+    std::string reading;
+    for (const auto& part : parts) reading += part.key;
+    const std::string history = test == kHistory ? "いま" : "";
+    Lattice lattice;
+    lattice.SetKey(history + reading);
+    const auto insert = [&](Node* left, const Part& part) {
+      Node* node = lattice.NewNode();
+      node->key = part.key;
+      node->value = part.value;
+      node->lid = node->rid = part.id;
+      lattice.Insert(left->end_pos, node);
+      node->prev = left;
+      return node;
+    };
+    Node* left = lattice.bos_node();
+    if (!history.empty()) {
+      left = insert(left, {history, "今", noun});
+      left->node_type = Node::HIS_NODE;
+    }
+    Node* word = insert(left, {reading, value, noun});
+    if (test == kName) word->rid = pos.GetUniqueNounId();
+    if (test == kNumber) word->lid = pos.GetKanjiNumberId();
+    if (test == kUser) word->attributes |= Node::USER_DICTIONARY;
+    left->next = word;
+    word->next = lattice.eos_node();
+    word->next->prev = word;
+
+    int cost = left->cost;
+    for (const auto& part : parts) {
+      cost += fixture.Transition(left->rid, part.id);
+      left = insert(left, part);
+    }
+    if (test == kExpanded) left->attributes |= Node::KEY_EXPANDED;
+    cost += fixture.Transition(left->rid, 0);
+    lattice.eos_node()->cost = cost + (test == kTie       ? 0
+                                       : test == kCheaper ? 1
+                                                          : -1);
+    SurfacePrefixConstraint constraint;
+    constraint.purpose =
+        test == kManual ? Purpose::kConvert : Purpose::kCheckSuggestion;
+    using Check = SurfacePrefixConstraint::SpellingCheck;
+    if (test == kBoth) constraint.spelling_check = Check::kBoth;
+    if (test == kWord || test == kStrongSplit)
+      constraint.spelling_check = Check::kWord;
+    if (test == kStrongSplit) constraint.strong_split_evidence = true;
+    for (const auto& part : parts) {
+      constraint.prefix += part.value;
+      if (!value.starts_with(constraint.prefix)) break;
+    }
+    constraint.reviewed_value = test == kOtherText ? "波にのる" : value;
+    return fixture.GetConverterTestPeer().FixPathForSurfacePrefix(
+        constraint, history.size(), &lattice);
+  };
+
+  const std::vector<Part> phrase = {
+      {"なみ", "並", noun}, {"に", "に", particle}, {"のる", "乗る", verb}};
+  for (Case test : {kPlain, kHistory, kManual, kOtherText, kName, kNumber,
+                    kUser, kExpanded, kTie, kCheaper}) {
+    SCOPED_TRACE(test);
+    EXPECT_EQ(check("波に乗る", phrase, test),
+              test == kPlain || test == kHistory ? Outcome::kKeptWord
+                                                 : Outcome::kApplied);
+  }
+  auto content = phrase;
+  content[1].id = noun;
+  EXPECT_EQ(check("波に乗る", content), Outcome::kApplied);
+  EXPECT_EQ(
+      check("眼の前",
+            {{"め", "目", noun}, {"の", "の", particle}, {"まえ", "前", noun}}),
+      Outcome::kApplied);
+  EXPECT_EQ(check("寝落ち電話",
+                  {{"ねおち", "寝落ち", noun}, {"つうわ", "通話", noun}}),
+            Outcome::kApplied);
+  // Only the middle or final word changes between kana and kanji.
+  const std::vector<Part> ending = {
+      {"み", "身", noun}, {"に", "に", particle}, {"しみる", "染みる", verb}};
+  EXPECT_EQ(check("身にしみる", ending), Outcome::kApplied);
+  EXPECT_EQ(check("身に沁みる", ending), Outcome::kKeptWord);
+  std::vector<Part> middle = {{"くさい", "臭い", verb}, {"もの", "もの", noun},
+                              {"に", "に", particle},   {"ふた", "蓋", noun},
+                              {"を", "を", particle},   {"する", "する", verb}};
+  EXPECT_EQ(check("臭い物に蓋をする", middle), Outcome::kApplied);
+  middle[3].value = "ふた";
+  EXPECT_EQ(check("臭い物に蓋をする", middle), Outcome::kKeptWord);
+  auto initial = phrase;
+  initial.front().value = "なみ";
+  EXPECT_EQ(check("波に乗る", initial), Outcome::kKeptWord);
+  // A speculative lookup must not preempt the actual proposal's margin.
+  const std::vector<Part> tree = {
+      {"き", "木", noun}, {"に", "に", particle}, {"なる", "なる", verb}};
+  EXPECT_EQ(check("気になる", tree, kBoth), Outcome::kKeptWord);
+  EXPECT_EQ(check("気になる", tree, kWord), Outcome::kApplied);
+  EXPECT_EQ(
+      check(
+          "気に入る",
+          {{"き", "木", noun}, {"に", "に", particle}, {"いる", "いる", verb}},
+          kWord),
+      Outcome::kApplied);
+  const std::vector<Part> event = {{"かいさい", "開催", noun},
+                                   {"を", "を", particle},
+                                   {"さけぶ", "叫ぶ", verb}};
+  EXPECT_EQ(check("快哉を叫ぶ", event, kWord), Outcome::kKeptWord);
+  EXPECT_EQ(check("快哉を叫ぶ", event, kStrongSplit), Outcome::kApplied);
+  const std::vector<Part> compound = {{"かんかん", "カンカン", noun},
+                                      {"がくがく", "ガクガク", noun}};
+  EXPECT_EQ(check("侃々諤々", compound, kWord), Outcome::kKeptWord);
+  EXPECT_EQ(check("侃々諤々", compound, kStrongSplit), Outcome::kApplied);
+  EXPECT_EQ(check("意馬心猿", {{"い", "い", verb},
+                               {"ば", "場", noun},
+                               {"しんえん", "深淵", noun}}),
+            Outcome::kKeptWord);
+  // Even a single original kanji at a different position allows
+  // reconsideration.
+  EXPECT_EQ(check("意馬心猿", {{"い", "い", verb},
+                               {"ば", "ば", particle},
+                               {"しん", "しん", noun},
+                               {"えん", "猿", noun}}),
+            Outcome::kApplied);
+}
+
 TEST(ImmutableConverterTest, KeepsConjugatedWordAgainstCostlierKatakanaSplit) {
   MockDataAndImmutableConverter fixture;
   const auto& pos = fixture.GetPosMatcher();

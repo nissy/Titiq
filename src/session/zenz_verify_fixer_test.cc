@@ -564,6 +564,28 @@ TEST(ZenzVerifyFixerTest, DictionaryCheckUsesEachProposalsMargin) {
   EXPECT_EQ(fixer.SuggestionConstraint(false).reviewed_value, "飴");
 }
 
+TEST(ZenzVerifyFixerTest, SplitEvidenceRequiresCurrentFiniteMargin) {
+  ZenzVerifyFixer fixer("飴", 1.0f);
+  EXPECT_FALSE(fixer.SuggestionConstraint(false).strong_split_evidence);
+  fixer.OnVerified(std::vector{
+      Token("飴", -6.5f, {{"雨", -0.5f}, {"天", -0.51f}, {"飴", -6.5f}}),
+      End()});
+  ASSERT_EQ(fixer.NextStep().text, "雨");
+  EXPECT_TRUE(fixer.SuggestionConstraint(false).strong_split_evidence);
+  EXPECT_FALSE(fixer.SuggestionConstraint(true).strong_split_evidence);
+  fixer.OnConverted({"飴", false, false});
+  ASSERT_EQ(fixer.NextStep().text, "天");
+  EXPECT_EQ(fixer.SuggestionConstraint(false).spelling_check,
+            SurfacePrefixConstraint::SpellingCheck::kWord);
+  EXPECT_FALSE(fixer.SuggestionConstraint(false).strong_split_evidence);
+
+  ZenzVerifyFixer invalid("飴", 1.0f);
+  const float inf = std::numeric_limits<float>::infinity();
+  invalid.OnVerified(
+      std::vector{Token("飴", -7, {{"雨", inf}, {"飴", -7}}), End()});
+  EXPECT_FALSE(invalid.SuggestionConstraint(false).strong_split_evidence);
+}
+
 TEST(ZenzVerifyFixerTest, KeepsTheSentenceZenzAgreesWith) {
   ZenzVerifyFixer fixer("雨だ", 1.0f);
   ZenzVerifyFixer::Step step = fixer.NextStep();
