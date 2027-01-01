@@ -3,6 +3,9 @@
 
 #include "zenz_scorer/llama_verifier.h"
 
+#include <sys/socket.h>
+#include <unistd.h>
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -12,12 +15,14 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <future>
 #include <iterator>
 #include <limits>
 #include <memory>
 #include <numeric>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "llama.h"
@@ -881,6 +886,223 @@ TEST(LlamaVerifyBackendTest, RetainedWordRequiresUnchangedQuantity) {
   EXPECT_EQ(calls, 1);
 }
 
+TEST(LlamaVerifyBackendTest, HomophonesCompareContextGainWithinInitialCheck) {
+  if (ModelPath().empty()) GTEST_SKIP();
+  LlamaVerifierOptions options;
+  options.model_path = ModelPath();
+  options.use_gpu = false;
+  auto verifier = std::make_shared<LlamaVerifier>(options);
+  PosixZenzRequest request;
+  request.verify = true;
+  request.prepare_rerank = true;
+  request.timeout_msec = 2000;
+  request.prompt = "\uEE02壊れた箇所の\uEE03設定\uEE00シュウフク\uEE01";
+  request.verify_target = "修復";
+  request.homophones = {"修復", "修福", "習服"};
+  const auto check = [&](bool ready, std::vector<ContextScore> gains,
+                         size_t expected) {
+    std::atomic<int> calls{0};
+    {
+      auto backend = CreateLlamaVerifyBackend(
+          verifier, std::chrono::seconds(60),
+          [](auto, const auto&, const auto&) {
+            ADD_FAILURE() << "unexpected ordinary rerank";
+            return std::vector<double>{};
+          },
+          [ready] { return ready; },
+          [&](auto prefix, const auto& words, const auto&) {
+            ++calls;
+            EXPECT_EQ(words, request.homophones);
+            EXPECT_EQ(prefix, "壊れた箇所の");
+            return gains;
+          });
+      const auto answer = backend(request);
+      EXPECT_EQ(answer.status, zenz::kZenzWireStatusOk);
+      EXPECT_FALSE(answer.token_info.empty());
+      EXPECT_EQ(answer.value, std::string(1, static_cast<char>(expected)));
+      EXPECT_EQ(answer.debug.ends_with(" rinna=1"), ready);
+    }
+    EXPECT_EQ(calls.load(), ready && request.prompt != kPrompt ? 1 : 0);
+  };
+  const std::vector<ContextScore> winner = {{1, -3}, {2.5, -2}, {2, -4}};
+  check(false, winner, 0);
+  check(true, winner, 1);
+  check(true, {{1, -3}, {2.49, -2}, {2, -4}}, 0);
+  check(true, {{1, -3}, {3, -2}, {3, -4}}, 0);
+  // The gain winner has a different first kanji, so it need not win
+  // on the absolute score as well.
+  check(true, {{1, -3}, {3, -2}, {4, -4}}, 2);
+  // Sharing the first kanji requires a strict contextual advantage.
+  // The eligible runner-up must never replace a rejected gain winner.
+  check(true, {{0.09, -8.3}, {4.84, -10.48}, {3, -7}}, 0);
+  check(true, {{0.09, -8.3}, {4.84, -8.3}, {3, -7}}, 0);
+  check(true, {{0.09, -8.3}, {4.84, -8.29}, {3, -7}}, 1);
+  const double inf = std::numeric_limits<double>::infinity();
+  check(true, {{1, -3}, {inf, -2}, {4, -4}}, 0);
+  check(true, {{1, -3}, {3, inf}, {2, -4}}, 0);
+  check(true, {}, 0);
+  request.prompt = kPrompt;
+  check(true, winner, 0);
+}
+
+#if defined(__APPLE__)
+TEST(LlamaVerifyBackendTest, HomophonesReuseOnlyConsecutiveExactGpuChecks) {
+  if (ModelPath().empty()) GTEST_SKIP();
+  LlamaVerifierOptions options;
+  options.model_path = ModelPath();
+  auto verifier = std::make_shared<LlamaVerifier>(options);
+  std::string error;
+  ASSERT_TRUE(verifier->Load(&error)) << error;
+  if (!verifier->reuses_gpu_prefix()) GTEST_SKIP() << "Metal is unavailable";
+
+  PosixZenzRequest initial;
+  initial.verify = true;
+  initial.prepare_rerank = true;
+  initial.timeout_msec = 2000;
+  initial.prompt = "\uEE02壊れた箇所の\uEE03設定\uEE00シュウフク\uEE01";
+  initial.verify_target = "修復";
+  initial.homophones = {"修復", "修福", "習服"};
+  enum Change {
+    kOrder,
+    kWord,
+    kCount,
+    kBoundary,
+    kContext,
+    kCondition,
+    kDisconnect
+  };
+  for (auto change :
+       {kOrder, kWord, kCount, kBoundary, kContext, kCondition, kDisconnect}) {
+    SCOPED_TRACE(change);
+    // Populate an unrelated prefix so the first comparison runs alongside
+    // real Metal work, just as it does on the first input.
+    std::vector<zenz::ZenzTokenInfo> tokens;
+    ASSERT_TRUE(verifier->Verify(kPrompt, kTarget, &tokens, nullptr, &error))
+        << error;
+    std::atomic<int> calls{0};
+    {
+      auto backend = CreateLlamaVerifyBackend(
+          verifier, std::chrono::seconds(60),
+          [](auto, const auto&, const auto&) { return std::vector<double>{}; },
+          [] { return true; },
+          [&](auto, const auto&, const auto&) {
+            // Only the first call provides a winner. A missed cache hit
+            // cannot pass just because the recomputed position was equal.
+            if (++calls == 1)
+              return std::vector<ContextScore>{{1, -3}, {3, -2}, {2, -4}};
+            return std::vector<ContextScore>{};
+          });
+      const auto first = backend(initial);
+      ASSERT_EQ(first.status, zenz::kZenzWireStatusOk);
+      ASSERT_EQ(first.value, std::string(1, 1)) << first.debug;
+      ASSERT_FALSE(first.token_info.empty());
+      for (int i = 0; i < 2; ++i) {
+        auto repeated = initial;
+        repeated.generation = i + 1;
+        const auto hit = backend(repeated);
+        ASSERT_EQ(hit.status, zenz::kZenzWireStatusOk);
+        ASSERT_EQ(hit.value, first.value) << hit.debug;
+        EXPECT_EQ(hit.token_info, first.token_info);
+        EXPECT_EQ(calls.load(), 1);
+      }
+      auto changed = initial;
+      switch (change) {
+        case kOrder:
+          std::swap(changed.homophones[1], changed.homophones[2]);
+          break;
+        case kWord:
+          changed.homophones[2] = "秋服";
+          break;
+        case kCount:
+          changed.homophones.pop_back();
+          break;
+        case kBoundary:
+          changed.homophones = {"修復", "修福習", "服"};
+          break;
+        case kContext:
+          changed.prompt = "\uEE02破れた箇所の\uEE03設定\uEE00シュウフク\uEE01";
+          break;
+        case kCondition:
+          changed.prompt = "\uEE02壊れた箇所の\uEE03条件\uEE00シュウフク\uEE01";
+          break;
+        case kDisconnect: {
+          int sockets[2];
+          ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets), 0);
+          close(sockets[1]);
+          changed.peer_fd = sockets[0];
+          const auto failure = backend(changed);
+          close(sockets[0]);
+          ASSERT_EQ(failure.status, zenz::kZenzWireStatusError);
+          EXPECT_EQ(calls.load(), 1);
+          // The failed request must consume the previous winner even
+          // though the verifier's ordinary GPU prefix is still reusable.
+          changed = initial;
+          break;
+        }
+      }
+      const auto miss = backend(changed);
+      EXPECT_EQ(miss.status, zenz::kZenzWireStatusOk);
+      EXPECT_EQ(miss.value, std::string(1, 0)) << miss.debug;
+    }
+    EXPECT_EQ(calls.load(), 2);
+  }
+}
+#endif
+
+TEST(LlamaVerifyBackendTest,
+     BlockedHomophonesDoNotBlockOrdinaryChecksOrOverlapRerank) {
+  if (ModelPath().empty()) GTEST_SKIP();
+  LlamaVerifierOptions options;
+  options.model_path = ModelPath();
+  options.use_gpu = false;
+  auto verifier = std::make_shared<LlamaVerifier>(options);
+  PosixZenzRequest request;
+  request.verify = true;
+  request.prepare_rerank = true;
+  request.timeout_msec = 2000;
+  request.prompt = "\uEE02音楽の\uEE00コウエン\uEE01";
+  request.verify_target = "公園";
+  request.homophones = {"公園", "公演"};
+  std::promise<void> release;
+  auto gate = release.get_future();
+  std::atomic<int> starts{0};
+  std::atomic<bool> finished{false};
+  {
+    auto backend = CreateLlamaVerifyBackend(
+        verifier, std::chrono::seconds(60),
+        [](auto, const auto&, const auto&) {
+          ADD_FAILURE() << "ordinary rerank overlaps blocked worker";
+          return std::vector<double>{};
+        },
+        [] { return true; },
+        [&](auto, const auto&, const auto& stop) {
+          ++starts;
+          // Hold the worker even after cancellation. A future destroyed
+          // in the ordinary request would wait for the safety timeout.
+          EXPECT_EQ(gate.wait_for(std::chrono::seconds(3)),
+                    std::future_status::ready);
+          EXPECT_TRUE(stop());
+          finished = true;
+          return std::vector<ContextScore>{{0, -3}, {5, -2}};
+        });
+    for (int i = 0; i < 2; ++i) {
+      const auto answer = backend(request);
+      EXPECT_EQ(answer.status, zenz::kZenzWireStatusOk);
+      EXPECT_FALSE(answer.token_info.empty());
+      EXPECT_EQ(answer.value, std::string(1, 0));
+      EXPECT_FALSE(finished.load());
+    }
+    request.prepare_rerank = false;
+    request.homophones.clear();
+    request.rerank = true;
+    request.verify_target = std::string("B公園") + '\0' + "公演";
+    EXPECT_NE(backend(request).status, zenz::kZenzWireStatusOk);
+    release.set_value();
+  }
+  EXPECT_TRUE(finished.load());
+  EXPECT_EQ(starts.load(), 1);
+}
+
 TEST(LlamaVerifyBackendTest, RerankIsOptionalAndReturnsOnlyAnIndex) {
   if (ModelPath().empty()) GTEST_SKIP();
   LlamaVerifierOptions options;
@@ -1396,6 +1618,82 @@ TEST_P(LlamaVerifierTest, ParallelRowsRemainInTokenOrderWhenReused) {
     }
   }
   EXPECT_EQ(spelled, target);
+}
+
+TEST_P(LlamaVerifierTest, MetalPaddingPreservesRealRowsAndTrimsBeforeReuse) {
+  LlamaVerifierOptions options;
+  options.model_path = ModelPath();
+  if (options.model_path.empty()) GTEST_SKIP();
+  options.use_gpu = GetParam();
+  options.context_size = 128;
+  LlamaVerifier verifier(options);
+  std::string error;
+  ASSERT_TRUE(verifier.Load(&error)) << error;
+  LlamaVerifierStats stats;
+  std::vector<zenz::ZenzTokenInfo> got;
+  std::string text;
+  ASSERT_TRUE(verifier.Verify(kPrompt, text, &got, &stats, &error)) << error;
+  if (options.use_gpu && !stats.gpu) GTEST_SKIP() << "Metal is unavailable";
+  const bool gpu = stats.gpu;
+  // At the last extension only the real suffix fits. A retained EOS
+  // would also corrupt the scores when extending the previous prefix.
+  for (int n : {16, 17, 31, 32, 17}) {
+    SCOPED_TRACE(n);
+    const int prefix = stats.prompt_tokens + stats.target_tokens;
+    ASSERT_LE(prefix + n, options.context_size);
+    text += Repeat("あ", n);
+    ASSERT_TRUE(verifier.Verify(kPrompt, text, &got, &stats, &error)) << error;
+    ASSERT_EQ(stats.reused_tokens, prefix);
+    EXPECT_EQ(stats.gpu, gpu);
+    EXPECT_FALSE(stats.padding_retry);
+    EXPECT_EQ(stats.metal_padding,
+              gpu && n > 16 && n < 32 && prefix + 32 <= options.context_size
+                  ? 32 - n
+                  : 0);
+    EXPECT_EQ(stats.scoring_rows, n);
+    EXPECT_EQ(stats.prompt_tokens + stats.target_tokens, prefix + n);
+    ASSERT_EQ(got.size(), stats.target_tokens + 1);
+    EXPECT_TRUE(got.back().bytes.empty());
+    std::string spelled;
+    for (const auto& token : got) spelled += token.bytes;
+    EXPECT_EQ(spelled, text);
+    const auto encoded = zenz::EncodeZenzTokenInfo(got);
+    ASSERT_TRUE(verifier.Verify(kPrompt, text, &got, &stats, &error)) << error;
+    EXPECT_EQ(stats.reused_tokens, prefix + n);
+    EXPECT_EQ(stats.metal_padding, 0);
+    EXPECT_EQ(zenz::EncodeZenzTokenInfo(got), encoded);
+  }
+}
+
+TEST(LlamaVerifierFallbackTest, MetalPaddingRetriesRealLengthBeforeCpu) {
+  LlamaVerifierOptions options;
+  options.model_path = ModelPath();
+  if (options.model_path.empty()) GTEST_SKIP();
+  std::vector<zenz::ZenzTokenInfo> expected, got;
+  std::string error;
+  LlamaVerifierStats stats;
+  const auto target = Repeat("あ", 12);
+  {
+    LlamaVerifier verifier(options);
+    ASSERT_TRUE(verifier.Load(&error)) << error;
+    ASSERT_TRUE(verifier.Verify(kPrompt, target, &expected, &stats, &error))
+        << error;
+    if (!stats.gpu) GTEST_SKIP() << "Metal is unavailable";
+    ASSERT_GT(stats.metal_padding, 0);
+  }
+  options.fail_metal_padding_for_test = true;
+  LlamaVerifier verifier(options);
+  ASSERT_TRUE(verifier.Load(&error)) << error;
+  ASSERT_TRUE(verifier.Verify(kPrompt, target, &got, &stats, &error)) << error;
+  EXPECT_TRUE(stats.padding_retry);
+  EXPECT_TRUE(stats.gpu);
+  EXPECT_FALSE(stats.fell_back);
+  EXPECT_EQ(stats.metal_padding, 0);
+  ASSERT_EQ(got.size(), expected.size());
+  for (size_t i = 0; i < got.size(); ++i) {
+    EXPECT_EQ(got[i].bytes, expected[i].bytes);
+    EXPECT_NEAR(got[i].logprob, expected[i].logprob, 0.1);
+  }
 }
 
 TEST_P(LlamaVerifierTest, ScoringSplitsOnlyNewRowsUpToTheDeviceLimit) {

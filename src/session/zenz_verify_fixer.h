@@ -155,6 +155,9 @@ class ZenzVerifyFixer {
   // Offer a dictionary alternative before the first model request. It
   // must pass the same conversion and rejection checks as any other edit.
   void OfferCompound(std::string value);
+  // A score returned with the original verification is usable only if
+  // ordinary edits left the original unchanged and no later score ran.
+  bool OfferScoredHomophone(std::string value);
   bool checking_compound() const { return checking_compound_; }
   // The contextual proposals must preserve the reading of a single word.
   bool IsContextualProposal() const {

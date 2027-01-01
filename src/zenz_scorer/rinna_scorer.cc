@@ -303,6 +303,28 @@ bool RinnaScorer::Load(const std::string& path) {
 std::vector<double> RinnaScorer::Score(
     std::string_view context, const std::vector<std::string>& candidates,
     std::function<bool()> stop) {
+  return Evaluate(context, candidates, stop, false);
+}
+
+std::vector<ContextScore> RinnaScorer::ContextGains(
+    std::string_view context, const std::vector<std::string>& candidates,
+    std::function<bool()> stop) {
+  if (context.empty() || candidates.size() < 2 ||
+      candidates.size() > kMaxCandidates / 2)
+    return {};
+  const auto scores = Evaluate(context, candidates, stop, true);
+  const size_t n = candidates.size();
+  if (scores.size() != 2 * n || (stop && stop())) return {};
+  std::vector<ContextScore> result;
+  result.reserve(n);
+  for (size_t i = 0; i < n; ++i)
+    result.push_back({scores[i] - scores[i + n], scores[i]});
+  return result;
+}
+
+std::vector<double> RinnaScorer::Evaluate(
+    std::string_view context, const std::vector<std::string>& candidates,
+    std::function<bool()>& stop, bool paired) {
   if (!state_ || candidates.empty() || candidates.size() > kMaxCandidates) {
     return {};
   }
@@ -313,7 +335,8 @@ std::vector<double> RinnaScorer::Score(
                                         : Tokenize(vocab, context);
   if (prefix.empty()) return {};
   std::vector<Tokens> rows;
-  rows.reserve(candidates.size());
+  const size_t n = candidates.size();
+  rows.reserve(paired ? 2 * n : n);
   size_t begin = kCapacity;
   for (const std::string& candidate : candidates) {
     const Tokens suffix = Tokenize(vocab, candidate);
@@ -329,9 +352,19 @@ std::vector<double> RinnaScorer::Score(
         row.begin();
   }
 
+  // Both groups have identical suffixes, tokenized independently of
+  // the prefix. The shared suffix length therefore stays the same.
+  if (paired) {
+    if (stop && stop()) return {};
+    for (size_t i = 0; i < n; ++i) {
+      auto& row = rows.emplace_back(1, llama_vocab_bos(vocab));
+      row.insert(row.end(), rows[i].begin() + prefix.size(), rows[i].end());
+    }
+  }
   CandidateBatch batch(state_->batch);
   for (size_t i = 0; i < rows.size(); ++i) {
-    if (!batch.Add(rows[i], begin, i)) return {};
+    const size_t start = i < n ? begin : begin - prefix.size() + 1;
+    if (!batch.Add(rows[i], start, i)) return {};
   }
 #if defined(__aarch64__)
   // Add leaves the last token as a target, not a decoded row.
@@ -346,9 +379,11 @@ std::vector<double> RinnaScorer::Score(
         return cancelled && cancelled();
       },
       &stop);
-  auto scores = batch.Evaluate(state_->context, candidates.size());
-  llama_set_abort_callback(state_->context, nullptr, nullptr);
-  return scores;
+  struct ResetAbort {
+    llama_context* ctx;
+    ~ResetAbort() { llama_set_abort_callback(ctx, nullptr, nullptr); }
+  } reset{state_->context};
+  return batch.Evaluate(state_->context, rows.size());
 }
 
 }  // namespace mozc::zenz_scorer

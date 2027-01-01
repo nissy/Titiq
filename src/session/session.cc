@@ -454,6 +454,14 @@ bool PlainSingleWordWithReading(const engine::ConversionForCheck& conversion,
          MatchesTypedReading(conversion, key);
 }
 
+bool HasHomophonePair(const engine::ConversionForCheck& conversion) {
+  const auto& words = conversion.homophones;
+  return conversion.plain_homophone && IsZenzKanjiPair(conversion.value) &&
+         words.size() >= 2 && words.size() <= 8 &&
+         words.front() == conversion.value &&
+         std::any_of(words.begin() + 1, words.end(), IsZenzKanjiPair);
+}
+
 // Locate a user's word in the reading by its segment, then by its content
 // word when it is not the whole segment (see UserWordRange()).
 std::optional<size_t> UserWordReadingOffset(
@@ -1825,6 +1833,7 @@ void Session::MaybePrepareRerank() {
       CanPersistPersonalization()) {
     ZenzLiveRequest hint;
     hint.prepare_rerank = true;
+    hint.probe_homophones = true;
     EnsureZenzLiveCorrector()->Submit(std::move(hint));
   }
 }
@@ -4702,7 +4711,10 @@ bool Session::MatchesShownConversion(
     const CapturedConversion& shown,
     const PendingZenzLiveCorrection& pending) const {
   return shown.prefix.empty() && !pending.space && !pending.verify_fixer &&
-         shown.conversion.segments.size() >= 2 &&
+         (shown.conversion.segments.size() >= 2 ||
+          (HasHomophonePair(shown.conversion) &&
+           pending.complete_compound_context && RerankEnabled() &&
+           Clock::GetAbslTime() < pending.ReviewDeadline())) &&
          pending.key == live_conversion_key_ &&
          pending.mozc_value == live_conversion_value_ &&
          pending.mozc_value == shown.conversion.value &&
@@ -4848,7 +4860,7 @@ bool Session::StartLiveConversion(
 
   std::optional<CapturedConversion> captured;
   // The session chooses when the ranked path can save a second lookup.
-  // The converter rejects single segments and corrected readings.
+  // A single segment is reusable only for a contextual homophone check.
   const auto& config = context_->GetConfig();
   const bool capture =
       !deleting && allow_check && command->input().has_key() &&
@@ -5341,6 +5353,9 @@ void Session::PendingZenzLiveCorrection::BeginVerification(
       IsZenzKanjiPair(mozc_value) &&
       IsZenzKanjiPair(conversion.preceding_compound))
     verify_fixer->OfferCompound(std::move(conversion.preceding_compound));
+  if (contextual_word && complete_compound_context &&
+      !verify_fixer->checking_compound() && HasHomophonePair(conversion))
+    homophones = std::move(conversion.homophones);
   SaveChoices(std::move(conversion));
 }
 
@@ -6006,12 +6021,14 @@ bool Session::AdvancePendingZenzLiveCorrection(commands::Command* command,
     std::optional<engine::ConversionForCheck> shown;
     if (live_callback && pending.captured &&
         MatchesShownConversion(*pending.captured, pending)) {
+      pending.homophone_revision = pending.captured->revision;
       shown = std::move(pending.captured->conversion);
       ZenzDebugOutput("[zenz] shown_reuse hit");
     }
     pending.captured.reset();
     if (!shown) {
       ZenzDebugOutput("[zenz] shown_reuse fallback");
+      pending.homophone_revision = ConversionRevision::Capture();
       shown = context_->converter().ConvertForCheck(
           context_->composer(), context_->client_context(), pending.preferences,
           nullptr, nullptr);
@@ -6124,6 +6141,12 @@ bool Session::AdvancePendingZenzLiveCorrection(commands::Command* command,
         initial_margin = ZenzConfidenceMarginFor(
             pending.key, pending.has_prompt_context, pending.mozc_value);
       }
+      const size_t index = response->homophone_index;
+      if (initial_margin && index && index < pending.homophones.size() &&
+          pending.rerank == Rerank::kReady && CanCompareHomophones() &&
+          IsZenzKanjiPair(pending.homophones[index]))
+        pending.scored_homophone = std::move(pending.homophones[index]);
+      pending.homophones.clear();
       const bool compound = pending.verify_fixer->checking_compound();
       pending.verify_fixer->OnVerified(std::move(response->tokens),
                                        initial_margin);
@@ -6199,6 +6222,19 @@ bool Session::MaybeStartZenzVerifyOnSpace(
   const std::string key = composer.GetQueryForConversion();
   if (key.empty() || RefuseZenz(key).refused) return false;
   PendingZenzLiveCorrection pending;
+  // Space may be the first conversion in this process. Loading the pin
+  // store during ranking would otherwise stale the first lookup itself.
+  const auto& client = context_->client_context();
+  if (!initial_reconversion && context_->GetConfig().use_rinna_reranking() &&
+      !client.preceding_text().empty() && HasPlainConversionInput() &&
+      client.input_field_type() == commands::Context::NORMAL &&
+      composer.GetInputFieldType() == commands::Context::NORMAL &&
+      (!client.has_zenz_preceding_text() ||
+       client.zenz_preceding_text() == client.preceding_text()) &&
+      Util::CharsLen(key) <= 12 && Util::IsScriptType(key, Util::HIRAGANA)) {
+    pending.homophone_revision =
+        engine::PinnedCandidateStore::Instance().CaptureUnpinnedRevision(key);
+  }
   std::optional<engine::ConversionForCheck> mozc =
       context_->converter().ConvertForCheck(
           composer, context_->client_context(), preferences, nullptr, nullptr);
@@ -6679,6 +6715,21 @@ bool Session::RerankEnabled() const {
          IsZenzAllowedForInput();
 }
 
+bool Session::CanCompareHomophones() const {
+  const auto& check = *ZenzCheck();
+  const auto& client = context_->client_context();
+  return check.homophone_revision &&
+         ConversionRevision::Current(*check.homophone_revision) &&
+         RerankEnabled() && HasPlainConversionInput() &&
+         !client.preceding_text().empty() &&
+         (!client.has_zenz_preceding_text() ||
+          client.zenz_preceding_text() == client.preceding_text()) &&
+         check.prompt == CheckedPrompt(context_->GetConfig(), check.key,
+                                       client.preceding_text()) &&
+         check.dictionary.Current() && ReviewBudgetMsec() > 0 &&
+         !engine::PinnedCandidateStore::Instance().Lookup(check.key);
+}
+
 bool Session::RerankEnabledOnSpace() const {
   return ZenzCheck()->space && RerankEnabled();
 }
@@ -7092,13 +7143,15 @@ bool Session::SubmitRerank(const std::string& baseline) {
 
 std::optional<engine::ConversionForCheck> Session::CheckFocusPath(
     const std::string& baseline, const std::string& target,
-    const engine::ConversionPreferences& preferences) const {
+    const engine::ConversionPreferences& preferences, bool homophone) const {
   const auto& check = *ZenzCheck();
   SurfacePrefixConstraint constraint;
   constraint.prefix = target;
   constraint.purpose = SurfacePrefixConstraint::Purpose::kCheckSuggestion;
   constraint.keep_kanji_words = check.keep_kanji_words;
   constraint.reviewed_value = baseline;
+  if (homophone)
+    constraint.spelling_check = SurfacePrefixConstraint::SpellingCheck::kBoth;
   SurfacePrefixOutcome outcome = SurfacePrefixOutcome::kNotAsked;
   auto converted = context_->converter().ConvertForCheck(
       context_->composer(), context_->client_context(), preferences,
@@ -7141,7 +7194,8 @@ void RestoreCounterBoundary(const std::vector<converter::Candidate>& initial,
 }  // namespace
 
 bool Session::ValidateFocusCandidate(const std::string& baseline,
-                                     std::vector<size_t>* offsets) {
+                                     std::vector<size_t>* offsets,
+                                     bool homophone) {
   auto& check = *ZenzCheck();
   auto& fixer = *check.verify_fixer;
   auto preferences = check.preferences;
@@ -7184,8 +7238,12 @@ bool Session::ValidateFocusCandidate(const std::string& baseline,
     converted = TakeZenzLookup(check, LookupPurpose::kFocus, baseline,
                                fixer.FocusWinner());
   if (!converted)
-    converted = CheckFocusPath(baseline, fixer.FocusWinner(), preferences);
+    converted =
+        CheckFocusPath(baseline, fixer.FocusWinner(), preferences, homophone);
   if (!converted || converted->value != fixer.FocusWinner() ||
+      (homophone && (!converted->plain_homophone ||
+                     !PlainSingleWordWithReading(*converted, check.key) ||
+                     !CanCompareHomophones())) ||
       check.WouldRomanizeJapanese(*converted)) {
     return false;
   }
@@ -7266,6 +7324,9 @@ bool Session::ValidateFocusCandidate(const std::string& baseline,
   const bool accepted =
       TakeZenzFixUnlessTurnedDown(baseline, *converted, &check);
   if (!ExpiredZenzCheckReason(Clock::GetAbslTime()).empty() ||
+      (homophone &&
+       (ReviewBudgetMsec() <= 0 || !check.homophone_revision ||
+        !ConversionRevision::Current(*check.homophone_revision))) ||
       (fixer.HasReviewWinner() &&
        (Clock::GetAbslTime() >= check.ReviewDeadline() ||
         !CanPersistPersonalization()))) {
@@ -7506,6 +7567,16 @@ bool Session::AdvanceZenzVerifyCorrection(commands::Command* command) {
           Util::CharsLen(step.text) <= kZenzConfidenceShortKeyChars;
     }
     request.verify_target = step.text;
+    if (!check.homophones.empty()) {
+      if (fixer.verifies() == 0 && step.text == check.mozc_value &&
+          CanCompareHomophones() &&
+          ReviewBudgetMsec() >= kMinScoreMsec + kReplayReserveMsec &&
+          std::all_of(check.homophones.begin(), check.homophones.end(),
+                      AllowedZenzText))
+        request.homophones = check.homophones;
+      else
+        check.homophones.clear();
+    }
     if (!AllowedZenzVerification(fixer, fixer.sentence(),
                                  request.verify_target)) {
       return FinishZenzCheckWithoutFix(command, "zenz_verify_value_privacy");
@@ -7573,8 +7644,11 @@ bool Session::AdvanceZenzVerifyCorrection(commands::Command* command) {
       IsZenzAllowedForInput() &&
       ExpiredZenzCheckReason(Clock::GetAbslTime()).empty()) {
     const std::string baseline = fixed ? fixer.sentence() : check.mozc_value;
-    if (SubmitFocusCandidate(baseline) || SubmitRerank(baseline) ||
-        SubmitNamedWindow(baseline))
+    const bool homophone =
+        !check.scored_homophone.empty() && CanCompareHomophones() &&
+        fixer.OfferScoredHomophone(std::move(check.scored_homophone));
+    if (!homophone && (SubmitFocusCandidate(baseline) ||
+                       SubmitRerank(baseline) || SubmitNamedWindow(baseline)))
       return OutputPendingZenzCheck(command);
     if (fixer.HasReviewWinner() && fixer.FocusChanges().empty() &&
         fixer.FocusWinner() == check.mozc_value &&
@@ -7587,7 +7661,8 @@ bool Session::AdvanceZenzVerifyCorrection(commands::Command* command) {
       failed.reset();
     } else if (!fixer.FocusWinner().empty() &&
                fixer.FocusWinner() != check.mozc_value &&
-               ValidateFocusCandidate(baseline, &reading_correction_offsets)) {
+               ValidateFocusCandidate(baseline, &reading_correction_offsets,
+                                      homophone)) {
       if (fixer.HasReviewWinner()) {
         ZenzDebugOutput("[zenz] context_review accepted");
       }

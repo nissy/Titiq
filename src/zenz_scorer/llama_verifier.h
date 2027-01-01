@@ -12,6 +12,7 @@
 
 #include "zenz/zenz_token_info.h"
 #include "zenz_scorer/posix_server.h"
+#include "zenz_scorer/rinna_scorer.h"
 
 struct llama_context;
 struct llama_model;
@@ -60,6 +61,7 @@ struct LlamaVerifierOptions {
   // sentence, to test the change to the CPU.
   bool fail_gpu_for_test = false;
   bool fail_gpu_decode_for_test = false;
+  bool fail_metal_padding_for_test = false;
   // Called once after the first context is created, before its warmup.
   // Optional work must not block or access the verifier.
   std::function<void()> on_first_context;
@@ -81,6 +83,9 @@ struct LlamaVerifierStats {
   int branch_saved = 0;
   // Additional suffix rows decoded alongside the requested verification.
   int batch_extra = 0;
+  // Temporary causal tail, never part of the prompt or returned scores.
+  int metal_padding = 0;
+  bool padding_retry = false;
   int64_t decode_usec = 0;
   // Whether the GPU evaluated it.
   bool gpu = false;
@@ -110,6 +115,7 @@ class LlamaVerifier final {
 
   bool Load(std::string* error);
   bool loaded() const { return model_ != nullptr; }
+  bool reuses_gpu_prefix() const { return on_gpu_ && options_.reuse_prefix; }
 
   // Asked now and then while the model computes, and before it starts: when
   // it says to stop, the request is dropped (Verify() fails with
@@ -222,6 +228,10 @@ using BatchScore = std::function<std::vector<double>(
     std::string_view, const std::vector<std::string>&,
     const std::function<bool()>&)>;
 
+using ContextBatchScore = std::function<std::vector<ContextScore>(
+    std::string_view, const std::vector<std::string>&,
+    const std::function<bool()>&)>;
+
 // The scorer backend handles checks and optional batch review. A model not
 // loaded yet is loaded at a request; after a load fails, it is tried again
 // no sooner than `load_retry_interval` later, and requests until then get
@@ -232,7 +242,8 @@ PosixZenzBackend CreateLlamaVerifyBackend(
         std::chrono::seconds(60),
     BatchScore rerank = {},
     // Never advertise or invoke a batch scorer still being prepared.
-    std::function<bool()> rerank_ready = {});
+    std::function<bool()> rerank_ready = {},
+    ContextBatchScore context_gains = {});
 
 }  // namespace zenz_scorer
 }  // namespace mozc

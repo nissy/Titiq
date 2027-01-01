@@ -313,6 +313,18 @@ bool Spells(const Tokens& tokens, absl::string_view expected) {
   return expected.empty();
 }
 
+bool CompleteWordScore(const Tokens& tokens, absl::string_view value) {
+  return Spells(tokens, value) && absl::c_all_of(tokens, [](const auto& token) {
+           if (token.bytes.empty()) return true;  // EOS
+           bool has_text = false;
+           for (const auto& choice : token.top) {
+             if (!std::isfinite(choice.logprob)) return false;
+             if (!choice.bytes.empty()) has_text = true;
+           }
+           return has_text;
+         });
+}
+
 struct Edit {
   float priority;
   size_t segment;
@@ -1755,6 +1767,18 @@ void ZenzVerifyFixer::Finish(Stop stop) {
   phase_ = Phase::kDone;
 }
 
+bool ZenzVerifyFixer::OfferScoredHomophone(std::string value) {
+  if ((stop_ != Stop::kPassed && stop_ != Stop::kNoPath) || verifies_ != 1 ||
+      fixes_ || !complete_prompts_ || has_kept_spelling() ||
+      !protected_.empty() || sentence_ != original_ || value.empty() ||
+      value == original_ || focus_started_ || !FocusWinner().empty() ||
+      focus_inputs_.size() != 1 ||
+      !CompleteWordScore(focus_inputs_.front().tokens, original_))
+    return false;
+  focus_winner_.text = std::move(value);
+  return true;
+}
+
 void ZenzVerifyFixer::OfferCompound(std::string value) {
   if (phase_ != Phase::kVerifySentence || verifies_ || fixes_ ||
       !protected_.empty() || !initial_collocations_.empty() || value.empty() ||
@@ -1837,16 +1861,8 @@ void ZenzVerifyFixer::OnVerified(
     checking_compound_ = false;
     // The dictionary compared the spellings. Check its unique match once,
     // without treating it as the original or scoring the original as well.
-    if (!initial_margin || !complete_prompts_ || !Spells(*tokens, sentence_) ||
-        absl::c_any_of(*tokens, [](const auto& token) {
-          if (token.bytes.empty()) return false;  // EOS
-          bool has_text = false;
-          for (const auto& choice : token.top) {
-            if (!std::isfinite(choice.logprob)) return true;
-            if (!choice.bytes.empty()) has_text = true;
-          }
-          return !has_text;
-        })) {
+    if (!initial_margin || !complete_prompts_ ||
+        !CompleteWordScore(*tokens, sentence_)) {
       sentence_ = original_;
       Finish(Stop::kFailed);
       return;

@@ -801,7 +801,10 @@ bool EngineConverter::ConvertInternal(
   }
   if (shown && !constraint && !preferences.checked_plan &&
       !conversion_request.incognito_mode() && !HasLiveEdits() &&
-      segments_.conversion_segments_size() > 1) {
+      (segments_.conversion_segments_size() > 1 ||
+       (segments_.conversion_segments_size() == 1 &&
+        conversion_request.config().use_rinna_reranking() &&
+        !context.preceding_text().empty()))) {
     for (const Segment& segment : segments_.conversion_segments()) {
       if (!segment.candidates_size()) return FinishStartedConversion();
       const auto& top = segment.candidate(0);
@@ -815,7 +818,11 @@ bool EngineConverter::ConvertInternal(
       }
     }
     *shown =
-        ExtractForCheck(preferences, conversion_request, segments_, ranking);
+        ExtractForCheck(preferences, conversion_request, segments_, ranking,
+                        /*collect_homophones=*/true);
+    if (segments_.conversion_segments_size() == 1 && *shown &&
+        (!(*shown)->plain_homophone || (*shown)->homophones.size() < 2))
+      shown->reset();
   }
   return FinishStartedConversion();
 }
@@ -902,6 +909,45 @@ bool PlainWord(const converter::Candidate& word, absl::string_view key) {
                               converter::Attribute::TYPING_CORRECTION |
                               converter::Attribute::POST_CORRECTION |
                               converter::Attribute::COMMAND_CANDIDATE));
+}
+
+bool PlainHomophone(const converter::Candidate& row, absl::string_view key) {
+  using converter::Attribute;
+  constexpr uint32_t excluded =
+      Attribute::CONTEXT_SENSITIVE | Attribute::RERANKED |
+      Attribute::NO_MODIFICATION | Attribute::TYPING_COMPLETION |
+      Attribute::PARTIALLY_KEY_CONSUMED;
+  if (!PlainWord(row, key) || row.content_key != key ||
+      !row.corrected_reading.empty() || row.typing_correction_origin ||
+      row.typing_correction_scope || row.segment_history_match ||
+      row.collocation_id || (row.attributes & excluded) ||
+      (row.ranking_constraints & converter::RankingConstraint::NO_TOP))
+    return false;
+
+  bool kanji = false;
+  for (ConstChar32Iterator it(row.value); !it.Done(); it.Next()) {
+    const auto script = Util::GetScriptType(it.Get());
+    if (script == Util::KANJI)
+      kanji = true;
+    else if (script != Util::HIRAGANA && script != Util::KATAKANA &&
+             it.Get() != U'ー')
+      return false;
+  }
+  return kanji;
+}
+
+void CollectHomophones(const Segment& part, std::vector<std::string>& words) {
+  // The head already passed the same eligibility check. Test duplicates
+  // only for the few eligible spellings we need, including earlier vetoes.
+  words.reserve(8);
+  words.push_back(part.candidate(0).value);
+  for (size_t i = 1; i < part.candidates_size() && words.size() < 8; ++i) {
+    const auto& row = part.candidate(i);
+    if (!PlainHomophone(row, part.key())) continue;
+    size_t first = 0;
+    while (part.candidate(first).value != row.value) ++first;
+    if (first == i) words.push_back(row.value);
+  }
 }
 
 bool SingleKana(const converter::Candidate& word, absl::string_view key) {
@@ -1180,13 +1226,14 @@ std::optional<ConversionForCheck> EngineConverter::ConvertForCheck(
       !MarkSurfacePrefixSegments(constraint->prefix, &segments)) {
     *outcome = SurfacePrefixOutcome::kNoPath;
   }
-  return ExtractForCheck(preferences, conversion_request, segments, ranking);
+  return ExtractForCheck(preferences, conversion_request, segments, ranking,
+                         /*collect_homophones=*/constraint == nullptr);
 }
 
 std::optional<ConversionForCheck> EngineConverter::ExtractForCheck(
     const ConversionPreferences& preferences,
     const ConversionRequest& conversion_request, const Segments& segments,
-    RankingResult ranking) const {
+    RankingResult ranking, bool collect_homophones) const {
   const bool contextual_choice = !conversion_request.incognito_mode() &&
                                  preferences.use_history &&
                                  segments.MatchesContextualChoice();
@@ -1276,8 +1323,36 @@ std::optional<ConversionForCheck> EngineConverter::ExtractForCheck(
   if (single) {
     const auto& part = segments.conversion_segment(0);
     if (conversion_request.incognito_mode() || !result.user_ranges.empty() ||
-        !result.proper_nouns.empty() || HasLiveEdits() ||
-        !SingleKana(part.candidate(0), part.key()) ||
+        !result.proper_nouns.empty() || HasLiveEdits())
+      return result;
+    const auto& top = part.candidate(0);
+    const auto& context = conversion_request.context();
+    if (result.plain_single_word && !context.preceding_text().empty() &&
+        !context.is_private_input() &&
+        !conversion_request.config().presentation_mode() &&
+        context.input_field_type() == commands::Context::NORMAL &&
+        conversion_request.composer().GetInputFieldType() ==
+            commands::Context::NORMAL &&
+        conversion_request.composer().source_text().empty() &&
+        conversion_request.composer().GetHandwritingCompositions().empty() &&
+        (!context.has_zenz_preceding_text() ||
+         context.zenz_preceding_text() == context.preceding_text()) &&
+        !segments.resized() && part.segment_type() == Segment::FREE &&
+        part.key_len() >= 2 && part.key_len() <= 12 &&
+        part.key() == conversion_request.key() &&
+        Util::IsScriptType(part.key(), Util::HIRAGANA) &&
+        Util::CharsLen(top.value) == 2 &&
+        Util::IsScriptType(top.value, Util::KANJI) &&
+        PlainHomophone(top, part.key()) &&
+        std::none_of(
+            part.candidates().begin(), part.candidates().end(),
+            [](const auto* row) { return row->segment_history_match; }) &&
+        !PinnedCandidateStore::Instance().Lookup(part.key())) {
+      result.plain_homophone = true;
+      if (collect_homophones && result.preceding_compound.empty())
+        CollectHomophones(part, result.homophones);
+    }
+    if (!SingleKana(top, part.key()) ||
         PinnedCandidateStore::Instance().Lookup(part.key()))
       return result;
   }

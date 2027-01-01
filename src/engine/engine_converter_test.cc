@@ -7153,6 +7153,52 @@ TEST_F(EngineConverterTest, ConvertForCheckChangesNothing) {
   EXPECT_EQ(kept.segment(0).key(), "きょう");
 }
 
+TEST_F(EngineConverterTest, HomophonesKeepTheFirstEligibleEightSpellings) {
+  config_->set_use_zenz_live_correction(true);
+  config_->set_use_rinna_reranking(true);
+  auto mock = std::make_shared<MockConverter>();
+  EngineConverter engine(mock, request_, config_);
+  composer_->InsertCharacterPreedit("こうしょう");
+  Context context;
+  context.set_preceding_text("価格の");
+  Segments source;
+  auto* part = source.add_segment();
+  part->set_key("こうしょう");
+  for (const char* value :
+       {"交渉", "工廠", "工廠", "こうしょう", "考証", "高尚", "口承", "公称",
+        "公称", "鉱床", "校章", "校正", "交渉中", "高翔", "工商", "工匠"}) {
+    auto* row = part->add_candidate();
+    row->key = row->content_key = "こうしょう";
+    row->value = row->content_value = value;
+  }
+  part->mutable_candidate(1)->attributes |=
+      converter::Attribute::USER_DICTIONARY;
+  part->mutable_candidate(4)->proper_noun_spans.push_back(
+      {0, 0, "こうしょう", "考証", {"こうしょう"}});
+  part->mutable_candidate(5)->corrected_reading = "べつ";
+  part->mutable_candidate(6)->content_key = "こう";
+  const auto collect = [&] {
+    EXPECT_CALL(*mock, StartConversion(_, _))
+        .WillOnce(DoAll(SetArgPointee<1>(source), Return(true)));
+    return engine.ConvertForCheck(
+        *composer_, context, engine.conversion_preferences(), nullptr, nullptr);
+  };
+  auto initial = collect();
+  ASSERT_TRUE(initial);
+  EXPECT_THAT(initial->homophones,
+              ::testing::ElementsAre("交渉", "公称", "鉱床", "校章", "校正",
+                                     "交渉中", "高翔", "工商"));
+  part->mutable_candidate(15)->segment_history_match = true;
+  auto learned = collect();
+  ASSERT_TRUE(learned);
+  EXPECT_TRUE(learned->homophones.empty());
+  part->mutable_candidate(15)->segment_history_match = false;
+  context.set_is_private_input(true);
+  auto hidden = collect();
+  ASSERT_TRUE(hidden);
+  EXPECT_TRUE(hidden->homophones.empty());
+}
+
 TEST_F(EngineConverterTest, DoNotReplayProtectedSentences) {
   auto mock = std::make_shared<MockConverter>();
   EngineConverter engine(mock, request_, config_);

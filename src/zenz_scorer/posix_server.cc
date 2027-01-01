@@ -1,5 +1,13 @@
 #include "zenz_scorer/posix_server.h"
 
+#include <fcntl.h>
+#include <poll.h>
+#include <sys/file.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <unistd.h>
+
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
@@ -8,15 +16,8 @@
 #include <cstring>
 #include <limits>
 #include <string>
+#include <string_view>
 #include <utility>
-
-#include <fcntl.h>
-#include <poll.h>
-#include <sys/file.h>
-#include <sys/socket.h>
-#include <sys/stat.h>
-#include <sys/un.h>
-#include <unistd.h>
 
 #include "zenz/zenz_unix_socket_path.h"
 #include "zenz/zenz_wire_protocol.h"
@@ -325,6 +326,7 @@ bool SendResponse(int fd, uint32_t generation,
   }
   const bool with_token_info = version == kZenzWireVersionTokenInfo ||
                                version == kZenzWireVersionVerify ||
+                               version == zenz::kZenzWireVersionHomophones ||
                                version == zenz::kZenzWireVersionBatchVerify ||
                                version == zenz::kZenzWireVersionRerank;
   ZenzWireTokenInfoHeader token_info_header = {};
@@ -595,8 +597,18 @@ bool PosixZenzScorerServer::HandleClient(int client_fd,
     return true;
   }
 
+  if (header.magic == kZenzWireMagic && header.version == kZenzWireVersion &&
+      header.kind == zenz::kZenzWireKindProbeHomophones && !header.generation &&
+      !header.timeout_msec && !header.max_output_chars && !header.prompt_size) {
+    PosixZenzResponse ack;
+    ack.status = kZenzWireStatusOk;
+    ack.value.assign(1, zenz::kZenzWireVersionHomophones);
+    SendResponse(client_fd, 0, ack);
+    return true;
+  }
+  const bool homophones = header.version == zenz::kZenzWireVersionHomophones;
   if (header.magic != kZenzWireMagic ||
-      (header.version != kZenzWireVersion &&
+      (!homophones && header.version != kZenzWireVersion &&
        header.version != kZenzWireVersionTokenInfo &&
        header.version != kZenzWireVersionVerify &&
        header.version != zenz::kZenzWireVersionBatchVerify &&
@@ -631,15 +643,16 @@ bool PosixZenzScorerServer::HandleClient(int client_fd,
       version == kZenzWireVersionVerify &&
       header.max_output_chars == zenz::kZenzVerifyStablePrefix;
   request.initial_space_batch =
-      version == kZenzWireVersionVerify &&
+      (version == kZenzWireVersionVerify || homophones) &&
       header.max_output_chars == zenz::kZenzVerifyPreload;
   request.prepare_rerank =
       request.stable_prefix || request.initial_space_batch ||
-      (version == kZenzWireVersionVerify &&
+      ((version == kZenzWireVersionVerify || homophones) &&
        header.max_output_chars == zenz::kZenzVerifyLivePreload);
   request.rerank = version == zenz::kZenzWireVersionRerank;
   const bool batch = version == zenz::kZenzWireVersionBatchVerify;
-  request.verify = version == kZenzWireVersionVerify || request.rerank || batch;
+  request.verify = version == kZenzWireVersionVerify || request.rerank ||
+                   batch || homophones;
   if (request.verify && zenz::IsZenzBranchId(header.max_output_chars))
     request.branch_id = header.max_output_chars;
   request.want_token_info =
@@ -677,6 +690,24 @@ bool PosixZenzScorerServer::HandleClient(int client_fd,
     return true;
   }
 
+  if (homophones) {
+    std::string_view rest = request.verify_target;
+    auto& choices = request.homophones;
+    for (;;) {
+      const auto pos = rest.find('\0');
+      if (!request.prepare_rerank || rest.empty() || pos == 0 ||
+          choices.size() >= zenz::kMaxHomophones ||
+          (choices.empty() && pos == rest.npos)) {
+        SendResponse(client_fd, request.generation,
+                     ErrorResponse("invalid_homophones"), version);
+        return true;
+      }
+      choices.emplace_back(rest.substr(0, pos));
+      if (pos == rest.npos) break;
+      rest.remove_prefix(pos + 1);
+    }
+    request.verify_target = choices.front();
+  }
   if (batch) {
     auto& target = request.verify_target;
     const auto split = target.find('\0');

@@ -3,6 +3,7 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -55,12 +56,16 @@ struct ZenzLiveRequest {
   bool stable_prefix = false;
   // Fire-and-forget. Never publish a response for a preparation request.
   bool prepare_rerank = false;
+  // Let the text-free preparation also discover initial batch support.
+  bool probe_homophones = false;
   enum class Preload { kNone, kSpace, kLive };
   Preload preload = Preload::kNone;
   ZenzBranch branch;
   // Optional second sentence for the next check, with the same privacy
   // requirements as verify_target. Only the main check gets a response.
   std::string verify_alternative;
+  // Optional initial comparison. Index zero must be verify_target.
+  std::vector<std::string> homophones;
 };
 
 struct ZenzLiveResponse {
@@ -77,6 +82,7 @@ struct ZenzLiveResponse {
   // For a verify request, the checked tokens (see ZenzLiveRequest::verify).
   std::vector<zenz::ZenzTokenInfo> tokens;
   ZenzBranch branch;
+  size_t homophone_index = 0;
 };
 
 class ZenzClient {

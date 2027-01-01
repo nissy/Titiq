@@ -16,6 +16,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -67,6 +68,10 @@ class ScopedFd {
   ScopedFd& operator=(const ScopedFd&) = delete;
 
   int get() const { return fd_; }
+  void Reset(int fd) {
+    if (fd_ >= 0) ::close(fd_);
+    fd_ = fd;
+  }
 
  private:
   int fd_;
@@ -417,6 +422,55 @@ bool IsTrustedScorerPeer(int fd, const std::string& expected_executable,
 }
 #endif  // __APPLE__
 
+std::string HomophoneBatch(const ZenzLiveRequest& request) {
+  const auto& choices = request.homophones;
+  if (!request.verify || request.rerank || request.stable_prefix ||
+      request.preload == ZenzLiveRequest::Preload::kNone ||
+      !request.verify_alternative.empty() || choices.size() < 2 ||
+      choices.size() > zenz::kMaxHomophones ||
+      choices.front() != request.verify_target)
+    return {};
+  std::string batch;
+  for (const auto& choice : choices) {
+    if (!batch.empty()) batch.push_back('\0');
+    if (choice.empty() || choice.find('\0') != choice.npos ||
+        batch.size() >= kZenzWireMaxVerifyTargetBytes ||
+        choice.size() > kZenzWireMaxVerifyTargetBytes - batch.size())
+      return {};
+    batch += choice;
+  }
+  return batch;
+}
+
+std::optional<bool> ProbeHomophones(int fd, absl::Time deadline, int cancel) {
+  ZenzWireRequestHeader probe = {};
+  probe.magic = kZenzWireMagic;
+  probe.version = kZenzWireVersion;
+  probe.kind = zenz::kZenzWireKindProbeHomophones;
+  ZenzWireResponseHeader ack = {};
+  uint8_t version = 0;
+  bool timeout = false;
+  if (!WriteAll(fd, &probe, sizeof(probe), deadline, &timeout, cancel) ||
+      !ReadAll(fd, &ack, sizeof(ack), deadline, &timeout, cancel) ||
+      ack.magic != kZenzWireMagic || ack.version != kZenzWireVersion ||
+      ack.kind != kZenzWireKindResponse || ack.generation)
+    return std::nullopt;
+  // Cache a definite refusal, never a timeout or a truncated response.
+  if (ack.status == zenz::kZenzWireStatusError && !ack.value_size &&
+      ack.debug_size == sizeof("bad_request_header") - 1) {
+    std::string error(ack.debug_size, ' ');
+    if (ReadAll(fd, error.data(), ack.debug_size, deadline, &timeout, cancel) &&
+        error == "bad_request_header")
+      return false;
+  }
+  if (ack.status != kZenzWireStatusOk || ack.value_size != 1 ||
+      ack.debug_size ||
+      !ReadAll(fd, &version, sizeof(version), deadline, &timeout, cancel) ||
+      version != zenz::kZenzWireVersionHomophones)
+    return std::nullopt;
+  return true;
+}
+
 uint32_t BranchId(std::string_view debug) {
   constexpr std::string_view field = " branch_id=";
   const auto pos = debug.find(field);
@@ -614,18 +668,70 @@ ZenzLiveResponse ZenzUnixSocketClient::Convert(
 
   ScopedFd socket_fd(connection.fd);
   ZenzBranch peer;
+  auto authenticate = [&] {
+    peer = {};
 #if defined(__APPLE__)
-  // Never send the user's text before the endpoint is proven to be ours, even
-  // when the path looks private: a later path swap must not redirect input.
-  if (!IsPrivateSocketDirectory(socket_path_) ||
-      !IsTrustedScorerPeer(socket_fd.get(), expected_peer_executable_, &peer)) {
+    return IsPrivateSocketDirectory(socket_path_) &&
+           IsTrustedScorerPeer(socket_fd.get(), expected_peer_executable_,
+                               &peer);
+#else
+    return true;
+#endif
+  };
+  if (!authenticate()) {
     response.debug = "socket_peer_untrusted";
     return response;
   }
-#endif  // __APPLE__
   bool timed_out = false;
 
   ZenzWireRequestHeader request_header = {};
+  std::string batch =
+      request.prepare_rerank ? std::string() : HomophoneBatch(request);
+  if (!batch.empty() || (request.prepare_rerank && request.probe_homophones)) {
+    const auto probed = [&] {
+      return peer.pid > 0 && peer.pid == probed_peer_.pid &&
+             peer.pid_version == probed_peer_.pid_version;
+    };
+    if (peer.pid > 0 && !probed()) {
+      // Old servers reject the empty probe and still receive an ordinary
+      // v3 verification. Reauthenticate even if the socket path is unchanged.
+      const auto supported = ProbeHomophones(
+          socket_fd.get(),
+          std::min(request_deadline, absl::Now() + probe_timeout_),
+          cancellation_read.get());
+      socket_fd.Reset(-1);
+      if (IsCancelled(cancellation_read.get())) {
+        response.debug = "socket_cancelled";
+        return response;
+      }
+      if (supported.has_value()) {
+        probed_peer_ = peer;
+        supports_homophones_ = *supported;
+      }
+      // A supported scorer already starts loading on launch. Only a
+      // definite legacy refusal needs the old prepare-only handshake.
+      if (request.prepare_rerank) {
+        if (!supported.has_value()) return response;
+        if (*supported) {
+          prepared_socket_ = socket_identity;
+          return response;
+        }
+      }
+      connection = OpenConnectedSocket(socket_path_, request_deadline,
+                                       cancellation_read.get());
+      if (connection.fd < 0) {
+        response.timeout = connection.timed_out;
+        response.debug = "socket_connect_failed";
+        return response;
+      }
+      socket_fd.Reset(connection.fd);
+      if (!authenticate()) {
+        response.debug = "socket_peer_untrusted";
+        return response;
+      }
+    }
+    if (!probed() || !supports_homophones_) batch.clear();
+  }
   if (request.prepare_rerank) {
     request_header.magic = kZenzWireMagic;
     request_header.version = kZenzWireVersion;
@@ -670,8 +776,11 @@ ZenzLiveResponse ZenzUnixSocketClient::Convert(
     else if (request.preload == ZenzLiveRequest::Preload::kSpace)
       request_header.max_output_chars = zenz::kZenzVerifyPreload;
   }
-  std::string batch;
   std::string_view target = request.verify_target;
+  if (!batch.empty()) {
+    target = batch;
+    version = zenz::kZenzWireVersionHomophones;
+  }
   const auto& alternative = request.verify_alternative;
   if (version == kZenzWireVersionVerify &&
       zenz::IsZenzBranchId(request_header.max_output_chars) &&
@@ -804,6 +913,12 @@ ZenzLiveResponse ZenzUnixSocketClient::Convert(
     // A check is its tokens.
     response.ok = false;
     response.debug = "socket_verify_token_info_invalid";
+  }
+  if (version == zenz::kZenzWireVersionHomophones) {
+    if (response.ok && response.value.size() == 1 &&
+        static_cast<uint8_t>(response.value[0]) < request.homophones.size())
+      response.homophone_index = static_cast<uint8_t>(response.value[0]);
+    response.value.clear();
   }
   if (response.ok && request.verify && !request.rerank && peer.pid > 0 &&
       request.preload != ZenzLiveRequest::Preload::kNone) {

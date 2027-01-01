@@ -155,6 +155,15 @@ std::optional<std::string> PinnedCandidateStore::Lookup(
   return it->second;
 }
 
+std::optional<uint64_t> PinnedCandidateStore::CaptureUnpinnedRevision(
+    absl::string_view reading) {
+  if (!IsValidField(reading)) return std::nullopt;
+  std::lock_guard<std::mutex> lock(mu_);
+  if (!LoadLocked() || entries_.contains(std::string(reading)))
+    return std::nullopt;
+  return ConversionRevision::Capture();
+}
+
 bool PinnedCandidateStore::Pin(absl::string_view reading,
                                absl::string_view value) {
   if (!IsValidField(reading) || !IsValidField(value)) return false;

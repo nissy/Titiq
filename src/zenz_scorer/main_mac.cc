@@ -189,6 +189,7 @@ int main() {
       executable_directory + "/models/rinna-japanese-gpt2-xsmall-Q8_0.gguf";
   std::error_code ec;
   mozc::zenz_scorer::BatchScore score;
+  mozc::zenz_scorer::ContextBatchScore gains;
   // The serial server only borrows this future. Release its final owner
   // (and join a pending load) before the server drops its process lock.
   mozc::zenz_scorer::RinnaLoad prepared;
@@ -203,6 +204,9 @@ int main() {
       // CreateLlamaVerifyBackend checks readiness before scoring.
       return prepared.get()->Score(context, choices, stop);
     };
+    gains = [&prepared](auto context, const auto& choices, const auto& stop) {
+      return prepared.get()->ContextGains(context, choices, stop);
+    };
   }
   auto verifier =
       std::make_shared<mozc::zenz_scorer::LlamaVerifier>(std::move(options));
@@ -214,9 +218,16 @@ int main() {
 #if defined(TITIQ_VERIFY_INSTANCE)
   if (g_shutdown_requested) return 3;
 #endif
+  // Destroy the backend (and join its optional worker) before releasing
+  // the borrowed model and before the server gives up its process lock.
   auto verify = mozc::zenz_scorer::CreateLlamaVerifyBackend(
       verifier, std::chrono::seconds(60), std::move(score),
-      [&prepared] { return mozc::zenz_scorer::IsRinnaReady(prepared); });
+      [&prepared] { return mozc::zenz_scorer::IsRinnaReady(prepared); },
+      std::move(gains));
+  struct ResetBackend {
+    mozc::zenz_scorer::PosixZenzBackend& callback;
+    ~ResetBackend() { callback = nullptr; }
+  } reset{backend};
   backend = [verify = std::move(verify)](const auto& request) {
     if (request.prepare_rerank && !request.verify)
       return mozc::zenz_scorer::PosixZenzResponse{};

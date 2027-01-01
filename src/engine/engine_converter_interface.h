@@ -96,6 +96,9 @@ struct ConversionForCheck {
   bool plain_single_word = false;
   // An alternative, never the default. Requires a full check before use.
   std::string preceding_compound;
+  // Recheck the winner on its own path without collecting a second list.
+  bool plain_homophone = false;
+  std::vector<std::string> homophones;
 };
 
 // Only the accepted plan survives the check for live-to-Space replay.

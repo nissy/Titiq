@@ -50,6 +50,43 @@ std::vector<ZenzTokenInfo> Agreeing(const std::string& sentence,
   return tokens;
 }
 
+TEST(ZenzVerifyFixerTest, ScoredHomophoneWaitsForOrdinarySuggestions) {
+  for (bool found : {false, true}) {
+    ZenzVerifyFixer fixer("機械", 1);
+    fixer.OnVerified(
+        std::vector{Token("機械", -4, {{"奇怪", -1}, {"機械", -4}}), End()});
+    ASSERT_EQ(fixer.NextStep().kind, Kind::kConvert);
+    EXPECT_FALSE(fixer.OfferScoredHomophone("機会"));
+    fixer.OnConverted({.value = "奇怪", .applied = found});
+    if (found) {
+      fixer.OnVerified(Agreeing("奇怪"));
+      EXPECT_FALSE(fixer.OfferScoredHomophone("機会"));
+      EXPECT_EQ(fixer.sentence(), "奇怪");
+    } else {
+      ASSERT_EQ(fixer.stop(), Stop::kNoPath);
+      EXPECT_TRUE(fixer.OfferScoredHomophone("機会"));
+      EXPECT_EQ(fixer.NextStep().kind, Kind::kDone);
+      EXPECT_EQ(fixer.verifies(), 1);
+      EXPECT_EQ(fixer.sentence(), "機械");
+      EXPECT_EQ(fixer.FocusWinner(), "機会");
+    }
+  }
+}
+
+TEST(ZenzVerifyFixerTest, ScoredHomophoneNeedsCompleteOriginalScore) {
+  ZenzVerifyFixer truncated("機械", 1);
+  truncated.RecordPromptCoverage(
+      "verify context_steps_dropped=1 conditions_dropped=0");
+  truncated.OnVerified(Agreeing("機械"));
+  EXPECT_FALSE(truncated.OfferScoredHomophone("機会"));
+  ZenzVerifyFixer wrong("機械", 1);
+  wrong.OnVerified(Agreeing("機会"));
+  EXPECT_FALSE(wrong.OfferScoredHomophone("機会"));
+  ZenzVerifyFixer incomplete("機械", 1);
+  incomplete.OnVerified(std::vector{Token("機械", -1, {}), End()});
+  EXPECT_FALSE(incomplete.OfferScoredHomophone("機会"));
+}
+
 TEST(ZenzVerifyFixerTest, CompoundRestartsOnStrongPartialDisagreement) {
   for (int lead : {2, 3}) {
     ZenzVerifyFixer fixer("機械", 1);

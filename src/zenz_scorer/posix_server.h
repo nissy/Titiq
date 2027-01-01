@@ -1,11 +1,12 @@
 #ifndef MOZC_ZENZ_SCORER_POSIX_SERVER_H_
 #define MOZC_ZENZ_SCORER_POSIX_SERVER_H_
 
+#include <sys/types.h>
+
 #include <cstdint>
 #include <functional>
 #include <string>
-
-#include <sys/types.h>
+#include <vector>
 
 namespace mozc {
 namespace zenz_scorer {
@@ -32,6 +33,8 @@ struct PosixZenzRequest {
   bool initial_space_batch = false;
   uint32_t branch_id = 0;
   std::string verify_alternative;
+  // Optional initial comparison. Index zero must be verify_target.
+  std::vector<std::string> homophones;
 };
 
 struct PosixZenzResponse {

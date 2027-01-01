@@ -50,6 +50,7 @@ mozc_cc_library(
     target_compatible_with = ["@platforms//os:macos"],
     deps = [
         ":posix_server",
+        ":rinna_scorer",
         "//base:util",
         "//zenz:token_info",
         "//zenz:wire_protocol",
