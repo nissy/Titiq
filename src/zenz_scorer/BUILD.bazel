@@ -52,6 +52,7 @@ mozc_cc_library(
         ":posix_server",
         ":rinna_scorer",
         "//base:util",
+        "//zenz:kana_stem",
         "//zenz:token_info",
         "//zenz:wire_protocol",
         "@llama_cpp//:llama",

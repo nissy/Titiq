@@ -23193,6 +23193,9 @@ TEST_F(SessionTest, InitialHomophoneNeedsAnUnchangedPathAndExactReplay) {
   ASSERT_TRUE(writer->Wait());
   enum Mode {
     kMatch,
+    kVerb,
+    kCompound,
+    kChangedStem,
     kOff,
     kNoContext,
     kTruncated,
@@ -23222,17 +23225,23 @@ TEST_F(SessionTest, InitialHomophoneNeedsAnUnchangedPathAndExactReplay) {
               ? "verify context_steps_dropped=1 conditions_dropped=0 rinna=1"
               : "verify context_steps_dropped=0 conditions_dropped=0 rinna=1";
       const auto& value = request.verify_target;
-      if (mode == kOff || mode == kNoContext || mode == kHistoryDuringLookup ||
-          value != "機械") {
+      if (value == "収める") {
+        EXPECT_THAT(request.homophones,
+                    ::testing::ElementsAre("収める", "納める"));
+      } else if (value == "公証人") {
+        EXPECT_THAT(request.homophones,
+                    ::testing::ElementsAre("公証人", "交渉人"));
+      } else if (mode == kOff || mode == kNoContext ||
+                 mode == kHistoryDuringLookup || value != "機械") {
         EXPECT_TRUE(request.homophones.empty());
       } else {
         EXPECT_THAT(request.homophones,
                     ::testing::ElementsAre("機械", "木かい", "機会", "奇怪"));
       }
       // Even a forged winner for an unsent list must be ignored.
-      response.homophone_index = mode == kMixedWinner ? 1
-                                 : mode == kUnknown   ? 8
-                                                      : 2;
+      response.homophone_index = mode == kUnknown                          ? 8
+                                 : mode == kMixedWinner || value != "機械" ? 1
+                                                                           : 2;
       if (mode == kPriorCorrection && value == "機械") {
         response.tokens = {VerifyToken("機械", -4, {{"奇怪", 0}, {"機械", -4}}),
                            VerifyToken("", 0, {})};
@@ -23245,14 +23254,19 @@ TEST_F(SessionTest, InitialHomophoneNeedsAnUnchangedPathAndExactReplay) {
   };
   for (bool live : {false, true}) {
     for (Mode mode :
-         {kMatch, kOff, kNoContext, kTruncated, kUnknown, kMixedWinner,
-          kRejected, kOtherReading, kLearned, kLearnedAlternative,
-          kHistoryDuringLookup, kHistoryWhileWaiting, kHistoryDuringReplay,
-          kLate, kPriorCorrection}) {
+         {kMatch, kVerb, kCompound, kChangedStem, kOff, kNoContext, kTruncated,
+          kUnknown, kMixedWinner, kRejected, kOtherReading, kLearned,
+          kLearnedAlternative, kHistoryDuringLookup, kHistoryWhileWaiting,
+          kHistoryDuringReplay, kLate, kPriorCorrection}) {
       SCOPED_TRACE(live);
       SCOPED_TRACE(mode);
       ScopedClockMock clock(absl::UnixEpoch());
-      const engine::ZenzChange change{"きかい", "機械", "機会"};
+      const bool verb = mode == kVerb || mode == kChangedStem;
+      const engine::ZenzChange change =
+          verb ? engine::ZenzChange{"おさめる", "収める", "納める"}
+          : mode == kCompound
+              ? engine::ZenzChange{"こうしょうにん", "公証人", "交渉人"}
+              : engine::ZenzChange{"きかい", "機械", "機会"};
       auto& store = engine::ZenzRejectionStore::Instance();
       store.Clear();
       if (mode == kRejected) store.Record({change});
@@ -23268,18 +23282,26 @@ TEST_F(SessionTest, InitialHomophoneNeedsAnUnchangedPathAndExactReplay) {
       config.set_zenz_live_correction_left_context_length(20);
       session.SetConfig(config);
       commands::Command command;
-      InsertCharacterString("きかい", "kikai", &session, &command);
+      InsertCharacterString(change.reading,
+                            verb                ? "osameru"
+                            : mode == kCompound ? "koushounin"
+                                                : "kikai",
+                            &session, &command);
       auto* client = peer.context_()->mutable_client_context();
       client->set_preceding_text("またの");
       client->set_zenz_preceding_text(mode == kNoContext ? "" : "またの");
       Segments source;
       auto* part = source.add_segment();
-      part->set_key("きかい");
-      for (const char* value : {"機械", "木かい", "機会", "奇怪"}) {
+      part->set_key(change.reading);
+      const auto add = [&](const std::string& value) {
         auto* row = part->add_candidate();
-        row->key = row->content_key = "きかい";
+        row->key = row->content_key = change.reading;
         row->value = row->content_value = value;
-      }
+      };
+      add(change.mozc);
+      if (!verb && mode != kCompound) add("木かい");
+      add(change.zenz);
+      if (!verb && mode != kCompound) add("奇怪");
       EXPECT_CALL(*converter, StartConversion(_, _))
           .WillRepeatedly([&](const ConversionRequest& request, Segments* out) {
             if (mode == kHistoryDuringLookup &&
@@ -23298,8 +23320,9 @@ TEST_F(SessionTest, InitialHomophoneNeedsAnUnchangedPathAndExactReplay) {
               EXPECT_EQ(constraint.prefix, "奇");
               row->value = row->content_value = "奇怪";
             } else {
-              EXPECT_EQ(constraint.prefix, "機会");
-              row->value = row->content_value = "機会";
+              EXPECT_EQ(constraint.prefix, change.zenz);
+              row->value = row->content_value = change.zenz;
+              if (mode == kChangedStem) row->content_key = "おさ";
             }
             if (mode == kOtherReading) row->key = "べつ";
             if (mode == kLearned) row->segment_history_match = true;
@@ -23316,8 +23339,8 @@ TEST_F(SessionTest, InitialHomophoneNeedsAnUnchangedPathAndExactReplay) {
           std::make_unique<ZenzLiveCorrector>(std::make_unique<Client>(mode));
       command.Clear();
       if (live) {
-        ASSERT_NO_FATAL_FAILURE(
-            StartLiveReview(session, peer, source, "きかい", "機械", command));
+        ASSERT_NO_FATAL_FAILURE(StartLiveReview(
+            session, peer, source, change.reading, change.mozc, command));
       } else {
         // Exercise Space through the real key and input persistence guards.
         ASSERT_TRUE(SetSendKeyCommand("Space", &command));
@@ -23336,13 +23359,14 @@ TEST_F(SessionTest, InitialHomophoneNeedsAnUnchangedPathAndExactReplay) {
         ASSERT_TRUE(peer.AdvancePendingZenzLiveCorrection(&command));
       }
       EXPECT_FALSE(peer.zenz_checking());
+      const bool applied = mode == kMatch || mode == kVerb || mode == kCompound;
       EXPECT_EQ(GetComposition(command), mode == kPriorCorrection ? "奇怪"
-                                         : mode == kMatch         ? "機会"
-                                                                  : "機械");
-      if (mode == kMatch) {
+                                         : applied ? change.zenz
+                                                   : change.mozc);
+      if (applied) {
         command.Clear();
         ASSERT_TRUE(SendKey("Ctrl Delete", &session, &command));
-        EXPECT_PREEDIT("機械", command);
+        EXPECT_PREEDIT(change.mozc, command);
         EXPECT_THAT(peer.zenz_reverted_changes_(),
                     ::testing::ElementsAre(change));
       }

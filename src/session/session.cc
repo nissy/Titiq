@@ -96,6 +96,7 @@
 #include "session/zenz_proper_noun_protection.h"
 #include "session/zenz_text_privacy_analyzer.h"
 #include "transliteration/transliteration.h"
+#include "zenz/kana_stem.h"
 #include "zenz/zenz_wire_protocol.h"
 
 #ifdef __APPLE__
@@ -454,12 +455,19 @@ bool PlainSingleWordWithReading(const engine::ConversionForCheck& conversion,
          MatchesTypedReading(conversion, key);
 }
 
-bool HasHomophonePair(const engine::ConversionForCheck& conversion) {
+bool HasHomophonePair(const engine::ConversionForCheck& conversion,
+                      absl::string_view key) {
   const auto& words = conversion.homophones;
-  return conversion.plain_homophone && IsZenzKanjiPair(conversion.value) &&
-         words.size() >= 2 && words.size() <= 8 &&
-         words.front() == conversion.value &&
-         std::any_of(words.begin() + 1, words.end(), IsZenzKanjiPair);
+  if (!conversion.plain_homophone || words.size() < 2 ||
+      words.size() > zenz::kMaxHomophones || words.front() != conversion.value)
+    return false;
+  const auto form = zenz::HomophoneForm::Parse(words.front());
+  if (!form || !form->MatchesReading(key)) return false;
+  if (form->IsKanjiPair())
+    return std::any_of(words.begin() + 1, words.end(), IsZenzKanjiPair);
+  return std::all_of(words.begin() + 1, words.end(), [&](const auto& word) {
+    return zenz::HomophoneForm::Parse(word) == form;
+  });
 }
 
 // Locate a user's word in the reading by its segment, then by its content
@@ -4712,7 +4720,7 @@ bool Session::MatchesShownConversion(
     const PendingZenzLiveCorrection& pending) const {
   return shown.prefix.empty() && !pending.space && !pending.verify_fixer &&
          (shown.conversion.segments.size() >= 2 ||
-          (HasHomophonePair(shown.conversion) &&
+          (HasHomophonePair(shown.conversion, pending.key) &&
            pending.complete_compound_context && RerankEnabled() &&
            Clock::GetAbslTime() < pending.ReviewDeadline())) &&
          pending.key == live_conversion_key_ &&
@@ -5354,7 +5362,7 @@ void Session::PendingZenzLiveCorrection::BeginVerification(
       IsZenzKanjiPair(conversion.preceding_compound))
     verify_fixer->OfferCompound(std::move(conversion.preceding_compound));
   if (contextual_word && complete_compound_context &&
-      !verify_fixer->checking_compound() && HasHomophonePair(conversion))
+      !verify_fixer->checking_compound() && HasHomophonePair(conversion, key))
     homophones = std::move(conversion.homophones);
   SaveChoices(std::move(conversion));
 }
@@ -6143,9 +6151,12 @@ bool Session::AdvancePendingZenzLiveCorrection(commands::Command* command,
       }
       const size_t index = response->homophone_index;
       if (initial_margin && index && index < pending.homophones.size() &&
-          pending.rerank == Rerank::kReady && CanCompareHomophones() &&
-          IsZenzKanjiPair(pending.homophones[index]))
-        pending.scored_homophone = std::move(pending.homophones[index]);
+          pending.rerank == Rerank::kReady && CanCompareHomophones()) {
+        const auto form = zenz::HomophoneForm::Parse(pending.mozc_value);
+        if (form &&
+            form == zenz::HomophoneForm::Parse(pending.homophones[index]))
+          pending.scored_homophone = std::move(pending.homophones[index]);
+      }
       pending.homophones.clear();
       const bool compound = pending.verify_fixer->checking_compound();
       pending.verify_fixer->OnVerified(std::move(response->tokens),

@@ -40,6 +40,7 @@
 #include "base/util.h"
 #include "ggml-backend.h"
 #include "llama.h"
+#include "zenz/kana_stem.h"
 #include "zenz/zenz_token_info.h"
 #include "zenz/zenz_wire_protocol.h"
 #include "zenz_scorer/metal_weights.h"
@@ -1234,10 +1235,24 @@ size_t internal::SelectHomophone(const std::vector<std::string>& words,
   }
   const double margin = scores[best].gain - scores[0].gain;
   if (tied || !std::isfinite(margin) || margin < 1.5) return 0;
-  const auto kanji_pair = [](std::string_view word) {
-    return Util::CharsLen(word) == 2 && Util::IsScriptType(word, Util::KANJI);
-  };
-  if (!kanji_pair(words[0]) || !kanji_pair(words[best])) return best;
+  const auto form = zenz::HomophoneForm::Parse(words.front());
+  if (!form) return 0;
+  if (!form->IsKanjiPair()) {
+    // A rare spelling in isolation can have a large gain even if context
+    // still favors the original. Also require separation from the runner-up.
+    double runner_up = scores[0].gain;
+    for (size_t i = 1; i < words.size(); ++i) {
+      if (zenz::HomophoneForm::Parse(words[i]) != form) return 0;
+      if (i != best) runner_up = std::max(runner_up, scores[i].gain);
+    }
+    const double lead = scores[best].gain - runner_up;
+    const double loss = scores[0].with_context - scores[best].with_context;
+    if (!std::isfinite(lead) || lead < std::log(2.0) || !std::isfinite(loss) ||
+        loss >= 2)
+      return 0;
+    return best;
+  }
+  if (zenz::HomophoneForm::Parse(words[best]) != form) return best;
   // An unusually low standalone score can inflate gain when the first
   // kanji is unchanged. A rejected winner must never unlock a runner-up.
   const auto supported = [&](size_t i) {
@@ -1254,7 +1269,7 @@ size_t internal::SelectHomophone(const std::vector<std::string>& words,
   for (size_t i = 1; i < best; ++i) {
     const double gap = scores[best].gain - scores[i].gain;
     if (gap > 1 || scores[i].gain - scores[0].gain < 1.5 ||
-        !kanji_pair(words[i]) || !supported(i))
+        zenz::HomophoneForm::Parse(words[i]) != form || !supported(i))
       continue;
     const double delta =
         0.5 * (scores[i].with_context - scores[best].with_context) - gap +

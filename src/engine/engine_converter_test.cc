@@ -7199,6 +7199,52 @@ TEST_F(EngineConverterTest, HomophonesKeepTheFirstEligibleEightSpellings) {
   EXPECT_TRUE(hidden->homophones.empty());
 }
 
+TEST_F(EngineConverterTest, HomophonesKeepKanjiCountAndExactKanaEnding) {
+  config_->set_use_zenz_live_correction(true);
+  config_->set_use_rinna_reranking(true);
+  auto mock = std::make_shared<MockConverter>();
+  EngineConverter engine(mock, request_, config_);
+  Context context;
+  context.set_preceding_text("税を");
+  const auto collect = [&](const std::string& key,
+                           const std::vector<std::string>& words) {
+    composer_->Reset();
+    composer_->InsertCharacterPreedit(key);
+    Segments source;
+    auto* part = source.add_segment();
+    part->set_key(key);
+    for (const auto& value : words) {
+      auto* row = part->add_candidate();
+      row->key = row->content_key = key;
+      row->value = row->content_value = value;
+    }
+    if (key == "おさめる") {
+      part->mutable_candidate(1)->content_key = "おさ";
+      part->mutable_candidate(3)->corrected_reading = "べつ";
+    }
+    EXPECT_CALL(*mock, StartConversion(_, _))
+        .WillOnce(DoAll(SetArgPointee<1>(source), Return(true)));
+    auto result = engine.ConvertForCheck(
+        *composer_, context, engine.conversion_preferences(), nullptr, nullptr);
+    EXPECT_TRUE(result);
+    return result ? result->homophones : std::vector<std::string>{};
+  };
+  EXPECT_THAT(collect("おさめる", {"収める", "治める", "治める", "修める",
+                                   "収まる", "納める", "納メル", "収納める"}),
+              ::testing::ElementsAre("収める", "納める"));
+  EXPECT_THAT(
+      collect("こうしょうにん", {"公証人", "交渉", "交渉にん", "交渉人"}),
+      ::testing::ElementsAre("公証人", "交渉人"));
+  EXPECT_TRUE(collect("おさまる", {"収める", "納める"}).empty());
+  EXPECT_TRUE(collect("にせんえんさつ", {"二千円札", "弐千円札"}).empty());
+  EXPECT_TRUE(collect("かきだす", {"書き出す", "描き出す"}).empty());
+  EXPECT_TRUE(collect("こうしょうにん", {"公証人候補", "交渉人候補"}).empty());
+  EXPECT_THAT(collect("かいてください", {"書いてください", "描いてください"}),
+              ::testing::IsEmpty());
+  EXPECT_THAT(collect("かいてほしい", {"書いてほしい", "描いてほしい"}),
+              ::testing::ElementsAre("書いてほしい", "描いてほしい"));
+}
+
 TEST_F(EngineConverterTest, DoNotReplayProtectedSentences) {
   auto mock = std::make_shared<MockConverter>();
   EngineConverter engine(mock, request_, config_);

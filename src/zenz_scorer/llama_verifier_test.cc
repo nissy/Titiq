@@ -933,6 +933,36 @@ TEST(LlamaVerifyBackendTest, HomophonesCompareCloseDictionaryCandidates) {
   check({{1, -3}, {2.5, -2}, {2.5625, -1}, {3.5, -9}}, 0);
 }
 
+TEST(LlamaVerifyBackendTest, ExtendedHomophonesNeedSeparatedContextGain) {
+  using internal::SelectHomophone;
+  const std::vector<std::string> verbs = {"収める", "納める", "治める"};
+  std::vector<ContextScore> scores = {
+      {-1.5, -3}, {0, -4.99}, {-std::log(2.0), -4}};
+  EXPECT_EQ(SelectHomophone(verbs, scores), 1);
+  scores[1].with_context = -5;
+  EXPECT_EQ(SelectHomophone(verbs, scores), 0);
+  scores[1].with_context = -2;
+  scores[2].gain = -0.69;
+  EXPECT_EQ(SelectHomophone(verbs, scores), 0);
+  scores[2].gain = -1;
+  scores[0].gain = -1.49;
+  EXPECT_EQ(SelectHomophone(verbs, scores), 0);
+  scores[0].gain = -2;
+  scores[2].gain = std::numeric_limits<double>::quiet_NaN();
+  EXPECT_EQ(SelectHomophone(verbs, scores), 0);
+
+  const std::vector<ContextScore> pair = {{0, -1}, {2, -2}};
+  EXPECT_EQ(SelectHomophone({"公証人", "交渉人"}, pair), 1);
+  EXPECT_EQ(SelectHomophone({"公証人", "交渉人"}, {{0, -1}, {2, -3}}), 0);
+  EXPECT_EQ(SelectHomophone({"収める", "治まる"}, pair), 0);
+  EXPECT_EQ(SelectHomophone({"収める", "納税する"}, pair), 0);
+  EXPECT_EQ(SelectHomophone({"二千円札", "日本銀行"}, pair), 0);
+  // The original two-kanji comparison has neither of the new vetoes.
+  EXPECT_EQ(
+      SelectHomophone({"千円", "公園", "講演"}, {{0, -1}, {2, -5}, {1.99, -5}}),
+      1);
+}
+
 TEST(LlamaVerifyBackendTest, HomophonesCompareContextGainWithinInitialCheck) {
   if (ModelPath().empty()) GTEST_SKIP();
   LlamaVerifierOptions options;

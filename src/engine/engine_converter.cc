@@ -936,14 +936,19 @@ bool PlainHomophone(const converter::Candidate& row, absl::string_view key) {
   return kanji;
 }
 
-void CollectHomophones(const Segment& part, std::vector<std::string>& words) {
+void CollectHomophones(const Segment& part, const zenz::HomophoneForm& form,
+                       std::vector<std::string>& words) {
   // The head already passed the same eligibility check. Test duplicates
   // only for the few eligible spellings we need, including earlier vetoes.
-  words.reserve(8);
+  words.reserve(zenz::kMaxHomophones);
   words.push_back(part.candidate(0).value);
-  for (size_t i = 1; i < part.candidates_size() && words.size() < 8; ++i) {
+  for (size_t i = 1;
+       i < part.candidates_size() && words.size() < zenz::kMaxHomophones; ++i) {
     const auto& row = part.candidate(i);
     if (!PlainHomophone(row, part.key())) continue;
+    // Two-kanji checks retain competitors of other forms, as before.
+    if (!form.IsKanjiPair() && zenz::HomophoneForm::Parse(row.value) != form)
+      continue;
     size_t first = 0;
     while (part.candidate(first).value != row.value) ++first;
     if (first == i) words.push_back(row.value);
@@ -1327,7 +1332,11 @@ std::optional<ConversionForCheck> EngineConverter::ExtractForCheck(
       return result;
     const auto& top = part.candidate(0);
     const auto& context = conversion_request.context();
-    if (result.plain_single_word && !context.preceding_text().empty() &&
+    const auto form =
+        result.plain_single_word && !context.preceding_text().empty()
+            ? zenz::HomophoneForm::Parse(top.value)
+            : std::nullopt;
+    if (form && form->MatchesReading(part.key()) &&
         !context.is_private_input() &&
         !conversion_request.config().presentation_mode() &&
         context.input_field_type() == commands::Context::NORMAL &&
@@ -1341,8 +1350,6 @@ std::optional<ConversionForCheck> EngineConverter::ExtractForCheck(
         part.key_len() >= 2 && part.key_len() <= 12 &&
         part.key() == conversion_request.key() &&
         Util::IsScriptType(part.key(), Util::HIRAGANA) &&
-        Util::CharsLen(top.value) == 2 &&
-        Util::IsScriptType(top.value, Util::KANJI) &&
         PlainHomophone(top, part.key()) &&
         std::none_of(
             part.candidates().begin(), part.candidates().end(),
@@ -1350,7 +1357,7 @@ std::optional<ConversionForCheck> EngineConverter::ExtractForCheck(
         !PinnedCandidateStore::Instance().Lookup(part.key())) {
       result.plain_homophone = true;
       if (collect_homophones && result.preceding_compound.empty())
-        CollectHomophones(part, result.homophones);
+        CollectHomophones(part, *form, result.homophones);
     }
     if (!SingleKana(top, part.key()) ||
         PinnedCandidateStore::Instance().Lookup(part.key()))
