@@ -25312,19 +25312,27 @@ TEST_F(SessionTest, LongContextReviewOnSpacePreservesNameAndFixesOtherWord) {
   }
 }
 
-TEST_F(SessionTest, SpaceContextReviewUsesOnlyUnclaimedRerankTime) {
+TEST_F(SessionTest, SpaceAndLiveContextReviewUseOnlyUnclaimedRerankTime) {
   enum class Next { kFinish, kReview, kRerank };
   struct Case {
     bool ready;
     int remaining;
     Next next;
     bool follow_up = false;
+    bool live = false;
   };
   for (const Case test :
        {Case{true, 12, Next::kReview}, Case{true, 11, Next::kFinish},
         Case{false, 19, Next::kFinish}, Case{false, 20, Next::kReview},
         Case{true, 19, Next::kRerank, true},
-        Case{true, 20, Next::kReview, true}}) {
+        Case{true, 20, Next::kReview, true},
+        Case{true, 12, Next::kReview, false, true},
+        Case{true, 11, Next::kFinish, false, true},
+        Case{false, 19, Next::kFinish, false, true},
+        Case{false, 20, Next::kReview, false, true},
+        Case{true, 19, Next::kRerank, true, true},
+        Case{true, 20, Next::kReview, true, true}}) {
+    SCOPED_TRACE(test.live);
     SCOPED_TRACE(test.follow_up);
     SCOPED_TRACE(test.remaining);
     ScopedClockMock clock(absl::UnixEpoch());
@@ -25354,10 +25362,17 @@ TEST_F(SessionTest, SpaceContextReviewUsesOnlyUnclaimedRerankTime) {
     peer.zenz_live_corrector_() = std::make_unique<ZenzLiveCorrector>(
         std::make_unique<UnansweredZenzClient>());
     command.Clear();
-    ASSERT_TRUE(session.Convert(&command));
+    if (test.live) {
+      std::string text;
+      for (const auto& group : groups) text += group.front();
+      ASSERT_NO_FATAL_FAILURE(
+          StartLiveReview(session, peer, source, text, text, command));
+    } else {
+      ASSERT_TRUE(session.Convert(&command));
+    }
     ASSERT_TRUE(peer.zenz_checking());
     auto& check = peer.zenz_check();
-    ASSERT_TRUE(check.space);
+    ASSERT_EQ(check.space, !test.live);
     ASSERT_FALSE(check.checked.empty());
     peer.zenz_live_corrector_()->CancelPending();
     check.rerank = test.ready ? decltype(check.rerank)::kReady
@@ -25376,7 +25391,7 @@ TEST_F(SessionTest, SpaceContextReviewUsesOnlyUnclaimedRerankTime) {
         VerifyToken(shown.substr(at + std::string("あ").size()), -1, {}),
         VerifyToken("", 0, {})});
     ASSERT_TRUE(check.verify_fixer->done());
-    clock->Advance(absl::Milliseconds(80 - test.remaining));
+    clock->Advance(absl::Milliseconds((test.live ? 100 : 80) - test.remaining));
     command.Clear();
     ASSERT_TRUE(peer.AdvanceZenzVerifyCorrection(&command));
     ASSERT_EQ(peer.zenz_checking(), test.next != Next::kFinish);

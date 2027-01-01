@@ -200,9 +200,10 @@ int main() {
     options.on_first_context = [&prepared, model] {
       prepared = mozc::zenz_scorer::StartRinnaLoad(model);
     };
-    score = [&prepared](auto context, const auto& choices, const auto& stop) {
+    score = [&prepared](auto context, const auto& choices, const auto& stop,
+                        auto rerank_budget_msec) {
       // CreateLlamaVerifyBackend checks readiness before scoring.
-      return prepared.get()->Score(context, choices, stop);
+      return prepared.get()->Score(context, choices, stop, rerank_budget_msec);
     };
     gains = [&prepared](auto context, const auto& choices, const auto& stop) {
       return prepared.get()->ContextGains(context, choices, stop);

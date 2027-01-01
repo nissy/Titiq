@@ -1393,7 +1393,8 @@ PosixZenzResponse CompareSentences(const PosixZenzRequest& request,
   if (two_words && context.empty()) return result;
   constexpr std::chrono::microseconds kReviewInterval{100};
   const auto scores = score(
-      context, choices, PollPeerAtIntervals(request.peer_fd, kReviewInterval));
+      context, choices, PollPeerAtIntervals(request.peer_fd, kReviewInterval),
+      request.rerank_budget_msec);
   if (stop() || scores.size() != choices.size() ||
       !std::all_of(scores.begin(), scores.end(),
                    [](double v) { return std::isfinite(v); }))
@@ -1436,7 +1437,8 @@ PosixZenzResponse CompareSentences(const PosixZenzRequest& request,
     if (auto tail = AfterEcho(context, choices.front(), choices[best])) {
       const auto local =
           score(*tail, {choices.front(), choices[best]},
-                PollPeerAtIntervals(request.peer_fd, kReviewInterval));
+                PollPeerAtIntervals(request.peer_fd, kReviewInterval),
+                request.rerank_budget_msec);
       if (stop() || local.size() != 2 || !std::isfinite(local[1] - local[0]))
         return result;
       if (local[1] - local[0] < minimum ||

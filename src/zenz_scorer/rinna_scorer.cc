@@ -26,6 +26,10 @@
 namespace mozc::zenz_scorer {
 namespace {
 
+constexpr int kDefaultThreads = 4;
+constexpr int kShortReviewThreads = 1;
+// Use the client's positive budget before any transport timeout adjustment.
+constexpr uint32_t kShortReviewMsec = 40;
 constexpr int kVocabSize = 32000;
 constexpr int kCapacity = 512;
 constexpr int kMaxCandidates = 16;
@@ -267,6 +271,12 @@ bool IsRinnaReady(const RinnaLoad& load) {
 RinnaScorer::RinnaScorer() = default;
 RinnaScorer::~RinnaScorer() = default;
 
+std::pair<int, int> RinnaScorer::ThreadCountsForTesting() const {
+  if (!state_) return {};
+  return {llama_n_threads(state_->context),
+          llama_n_threads_batch(state_->context)};
+}
+
 bool RinnaScorer::Load(const std::string& path) {
   state_.reset();
   if (path.empty() || path.find('\0') != std::string::npos) return false;
@@ -285,7 +295,7 @@ bool RinnaScorer::Load(const std::string& path) {
   params.kv_unified = true;
   // Limit the workers that must reach each ggml barrier together.
   // With six threads, more reranks miss their deadline under CPU contention.
-  params.n_threads = params.n_threads_batch = 4;
+  params.n_threads = params.n_threads_batch = kDefaultThreads;
   params.no_perf = true;
   params.op_offload = false;
   state->context = llama_init_from_model(state->model, params);
@@ -302,7 +312,18 @@ bool RinnaScorer::Load(const std::string& path) {
 
 std::vector<double> RinnaScorer::Score(
     std::string_view context, const std::vector<std::string>& candidates,
-    std::function<bool()> stop) {
+    std::function<bool()> stop, uint32_t rerank_budget_msec) {
+  if (!state_ || !rerank_budget_msec || rerank_budget_msec > kShortReviewMsec)
+    return Evaluate(context, candidates, stop, false);
+  // Keep the smaller barrier local to this comparison, even on cancellation.
+  struct RestoreThreads {
+    llama_context* ctx;
+    ~RestoreThreads() {
+      llama_set_n_threads(ctx, kDefaultThreads, kDefaultThreads);
+    }
+  } restore{state_->context};
+  llama_set_n_threads(state_->context, kShortReviewThreads,
+                      kShortReviewThreads);
   return Evaluate(context, candidates, stop, false);
 }
 

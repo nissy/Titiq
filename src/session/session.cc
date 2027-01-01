@@ -6689,15 +6689,15 @@ bool Session::SubmitFocusCandidate(const std::string& baseline) {
     fixer.FinishFocus();
     return false;
   }
-  // If neither SubmitRerank nor SubmitNamedWindow has a follow-up on
-  // Space, this context review can use the same reserve as a final rerank.
-  const bool final_space =
-      check.space && !direct && !fixer.HasRerankChoices() &&
+  // Without a follow-up in SubmitRerank or SubmitNamedWindow, a context
+  // review needs only the same validation reserve as a final rerank.
+  const bool no_follow_up =
+      !direct && !fixer.HasRerankChoices() &&
       (check.named_groups.empty() || baseline == check.mozc_value) &&
       ReviewAllowed();
-  const bool final_review = final_space && fixer.reviewing();
+  const bool final_review = no_follow_up && fixer.reviewing();
   // With one full lookup instead of two, keep three polls for validation.
-  const bool one_lookup = final_space && !fixer.reviewing() &&
+  const bool one_lookup = check.space && no_follow_up && !fixer.reviewing() &&
                           fixer.FocusScored() == 0 &&
                           fixer.stop() != ZenzVerifyFixer::Stop::kNoPath &&
                           CaptureFocusRevision() && !NeedsFocusPlan();

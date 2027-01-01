@@ -4,11 +4,13 @@
 #ifndef MOZC_ZENZ_SCORER_RINNA_SCORER_H_
 #define MOZC_ZENZ_SCORER_RINNA_SCORER_H_
 
+#include <cstdint>
 #include <functional>
 #include <future>
 #include <memory>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace mozc::zenz_scorer {
@@ -36,13 +38,17 @@ class RinnaScorer final {
   // empty on failure, including when the entire batch does not fit.
   std::vector<double> Score(std::string_view context,
                             const std::vector<std::string>& candidates,
-                            std::function<bool()> stop = {});
+                            std::function<bool()> stop = {},
+                            uint32_t rerank_budget_msec = 0);
 
   // One batch with and without the context. Compare the returned scores
   // only within this set of candidates, like the original log scores.
   std::vector<ContextScore> ContextGains(
       std::string_view context, const std::vector<std::string>& candidates,
       std::function<bool()> stop = {});
+
+  // Single-token and batched decode settings on the active llama context.
+  std::pair<int, int> ThreadCountsForTesting() const;
 
  private:
   std::vector<double> Evaluate(std::string_view context,

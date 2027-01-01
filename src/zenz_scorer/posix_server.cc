@@ -650,6 +650,7 @@ bool PosixZenzScorerServer::HandleClient(int client_fd,
       ((version == kZenzWireVersionVerify || homophones) &&
        header.max_output_chars == zenz::kZenzVerifyLivePreload);
   request.rerank = version == zenz::kZenzWireVersionRerank;
+  if (request.rerank) request.rerank_budget_msec = header.timeout_msec;
   const bool batch = version == zenz::kZenzWireVersionBatchVerify;
   request.verify = version == kZenzWireVersionVerify || request.rerank ||
                    batch || homophones;
