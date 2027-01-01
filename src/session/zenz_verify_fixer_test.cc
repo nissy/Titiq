@@ -4,6 +4,7 @@
 #include "session/zenz_verify_fixer.h"
 
 #include <cmath>
+#include <limits>
 #include <optional>
 #include <string>
 #include <utility>
@@ -47,6 +48,223 @@ std::vector<ZenzTokenInfo> Agreeing(const std::string& sentence,
   }
   tokens.push_back(End());
   return tokens;
+}
+
+TEST(ZenzVerifyFixerTest, ScoredHomophoneWaitsForOrdinarySuggestions) {
+  for (bool found : {false, true}) {
+    ZenzVerifyFixer fixer("機械", 1);
+    fixer.OnVerified(
+        std::vector{Token("機械", -4, {{"奇怪", -1}, {"機械", -4}}), End()});
+    ASSERT_EQ(fixer.NextStep().kind, Kind::kConvert);
+    EXPECT_FALSE(fixer.OfferScoredHomophone("機会"));
+    fixer.OnConverted({.value = "奇怪", .applied = found});
+    if (found) {
+      fixer.OnVerified(Agreeing("奇怪"));
+      EXPECT_FALSE(fixer.OfferScoredHomophone("機会"));
+      EXPECT_EQ(fixer.sentence(), "奇怪");
+    } else {
+      ASSERT_EQ(fixer.stop(), Stop::kNoPath);
+      EXPECT_TRUE(fixer.OfferScoredHomophone("機会"));
+      EXPECT_EQ(fixer.NextStep().kind, Kind::kDone);
+      EXPECT_EQ(fixer.verifies(), 1);
+      EXPECT_EQ(fixer.sentence(), "機械");
+      EXPECT_EQ(fixer.FocusWinner(), "機会");
+    }
+  }
+}
+
+TEST(ZenzVerifyFixerTest, ScoredHomophoneNeedsCompleteOriginalScore) {
+  ZenzVerifyFixer truncated("機械", 1);
+  truncated.RecordPromptCoverage(
+      "verify context_steps_dropped=1 conditions_dropped=0");
+  truncated.OnVerified(Agreeing("機械"));
+  EXPECT_FALSE(truncated.OfferScoredHomophone("機会"));
+  ZenzVerifyFixer wrong("機械", 1);
+  wrong.OnVerified(Agreeing("機会"));
+  EXPECT_FALSE(wrong.OfferScoredHomophone("機会"));
+  ZenzVerifyFixer incomplete("機械", 1);
+  incomplete.OnVerified(std::vector{Token("機械", -1, {}), End()});
+  EXPECT_FALSE(incomplete.OfferScoredHomophone("機会"));
+}
+
+TEST(ZenzVerifyFixerTest, CompoundRestartsOnStrongPartialDisagreement) {
+  for (int lead : {2, 3}) {
+    ZenzVerifyFixer fixer("機械", 1);
+    fixer.OfferCompound("機会");
+    ASSERT_EQ(fixer.NextStep().kind, Kind::kConvert);
+    EXPECT_EQ(fixer.NextStep().text, "機会");
+    EXPECT_TRUE(fixer.IsContextualProposal());
+    EXPECT_EQ(fixer.sentence(), "機械");
+    fixer.OnConverted({.value = "機会", .applied = true});
+    ASSERT_EQ(fixer.NextStep().kind, Kind::kVerify);
+    EXPECT_EQ(fixer.NextStep().text, "機会");
+    fixer.RecordPromptCoverage(
+        "verify context_steps_dropped=0 conditions_dropped=0");
+    fixer.OnVerified(
+        std::vector{Token("機", 0, {{"機", 0}}),
+                    Token("会", -3, {{"械", lead - 3.0f}, {"会", -3}}), End()},
+        .5f);
+    if (lead == 2) {
+      EXPECT_EQ(fixer.stop(), Stop::kPassed);
+      EXPECT_EQ(fixer.prefix(), "機会");
+      EXPECT_EQ(fixer.fixes(), 1);
+      EXPECT_EQ(fixer.verifies(), 1);
+    } else {
+      EXPECT_EQ(fixer.NextStep().kind, Kind::kVerify);
+      EXPECT_EQ(fixer.NextStep().text, "機械");
+      EXPECT_TRUE(fixer.prefix().empty());
+      EXPECT_EQ(fixer.fixes(), 0);
+      EXPECT_EQ(fixer.verifies(), 0);
+    }
+  }
+}
+
+TEST(ZenzVerifyFixerTest, CompoundDoesNotSuppressAThirdSpelling) {
+  for (const bool tied : {false, true}) {
+    SCOPED_TRACE(tied);
+    ZenzVerifyFixer fixer("機械", 1);
+    fixer.OfferCompound("機会");
+    fixer.OnConverted({.value = "機会", .applied = true});
+    const auto first = tied ? Token("機会", -9, {{"機械", -2}, {"奇怪", -2}})
+                            : Token("機会", -9, {{"奇怪", -2}, {"機械", -4}});
+    fixer.OnVerified(std::vector{first, End()}, .5f);
+    ASSERT_EQ(fixer.NextStep().kind, Kind::kVerify);
+    EXPECT_EQ(fixer.NextStep().text, "機械");
+    EXPECT_EQ(fixer.verifies(), 0);
+    // The ordinary check can still propose and verify a third spelling.
+    fixer.OnVerified(
+        std::vector{Token("機械", -4, {{"奇怪", -2}, {"機械", -4}}), End()},
+        .5f);
+    ASSERT_EQ(fixer.NextStep().kind, Kind::kConvert);
+    EXPECT_EQ(fixer.NextStep().text, "奇");
+    fixer.OnConverted({.value = "奇怪", .applied = true});
+    ASSERT_EQ(fixer.NextStep().kind, Kind::kVerify);
+    fixer.OnVerified(Agreeing("奇怪"));
+    EXPECT_EQ(fixer.stop(), Stop::kPassed);
+    EXPECT_EQ(fixer.sentence(), "奇怪");
+  }
+}
+
+TEST(ZenzVerifyFixerTest, CompoundUsesActualScoreOffTheList) {
+  const std::vector tokens{Token("機会", -9, {{"機械", -2}, {"奇怪", -4}}),
+                           End()};
+  // The ordinary check still measures a lead of two and passes.
+  EXPECT_FALSE(FindZenzVerifyDisagreement(tokens, "機会", 3));
+  ZenzVerifyFixer fixer("機械", 1);
+  fixer.OfferCompound("機会");
+  fixer.OnConverted({.value = "機会", .applied = true});
+  fixer.OnVerified(tokens, .5f);
+  // The proposal trails by seven. No second request for the original.
+  EXPECT_EQ(fixer.NextStep().kind, Kind::kDone);
+  EXPECT_EQ(fixer.stop(), Stop::kCompoundRejected);
+  EXPECT_EQ(fixer.verifies(), 1);
+  EXPECT_EQ(fixer.fixes(), 0);
+  EXPECT_EQ(fixer.sentence(), "機械");
+
+  // A shorter token continuing the proposed spelling takes precedence.
+  ZenzVerifyFixer split("機械", 1);
+  split.OfferCompound("機会");
+  split.OnConverted({.value = "機会", .applied = true});
+  split.OnVerified(
+      std::vector{Token("機会", -9, {{"機械", -2}, {"機", -4}}), End()}, .5f);
+  EXPECT_EQ(split.stop(), Stop::kPassed);
+  EXPECT_EQ(split.sentence(), "機会");
+}
+
+TEST(ZenzVerifyFixerTest, CompoundRejectsNonfiniteTokenScores) {
+  using Limits = std::numeric_limits<float>;
+  for (float score :
+       {Limits::quiet_NaN(), Limits::infinity(), -Limits::infinity()}) {
+    ZenzVerifyFixer fixer("機械", 1);
+    fixer.OfferCompound("機会");
+    fixer.OnConverted({.value = "機会", .applied = true});
+    fixer.OnVerified(
+        std::vector{Token("機会", score, {{"機械", -2}, {"奇怪", -4}}), End()},
+        .5f);
+    EXPECT_EQ(fixer.stop(), Stop::kFailed);
+    EXPECT_EQ(fixer.fixes(), 0);
+    EXPECT_EQ(fixer.sentence(), "機械");
+  }
+}
+
+TEST(ZenzVerifyFixerTest, CompoundNeedsExactPathAndIntactAnswer) {
+  enum Mode { kTruncated, kNoChoices, kOnlyEnd };
+  for (Mode mode : {kTruncated, kNoChoices, kOnlyEnd}) {
+    SCOPED_TRACE(mode);
+    ZenzVerifyFixer fixer("機械", 1);
+    fixer.OfferCompound("機会");
+    fixer.OnConverted({.value = "機会", .applied = true});
+    if (mode == kNoChoices) {
+      fixer.OnVerified(std::vector{Token("機会", 0, {}), End()}, .5f);
+    } else if (mode == kOnlyEnd) {
+      fixer.OnVerified(std::vector{Token("機会", 0, {{"", 0}}), End()}, .5f);
+    } else {
+      fixer.RecordPromptCoverage(
+          "verify context_steps_dropped=1 conditions_dropped=0");
+      fixer.OnVerified(Agreeing("機会"), .5f);
+    }
+    EXPECT_EQ(fixer.stop(), Stop::kFailed);
+    EXPECT_EQ(fixer.NextStep().kind, Kind::kDone);
+    EXPECT_EQ(fixer.verifies(), 0);
+    EXPECT_EQ(fixer.sentence(), "機械");
+    EXPECT_EQ(fixer.fixes(), 0);
+  }
+  // A dictionary miss consumes no model request. Check the original as usual.
+  ZenzVerifyFixer fixer("機械", 1);
+  fixer.OfferCompound("機会");
+  fixer.OnConverted({.value = "機会費", .applied = true});
+  EXPECT_EQ(fixer.verifies(), 0);
+  EXPECT_EQ(fixer.NextStep().kind, Kind::kVerify);
+  EXPECT_EQ(fixer.NextStep().text, "機械");
+  fixer.OnVerified(Agreeing("機械"), .5f);
+  EXPECT_EQ(fixer.stop(), Stop::kPassed);
+  EXPECT_EQ(fixer.verifies(), 1);
+}
+
+TEST(ZenzVerifyFixerTest, ContextMarginNeverDisplacesAnOrdinaryEdit) {
+  ZenzVerifyFixer fixer("機械", 1);
+  fixer.RecordPromptCoverage(
+      "verify context_steps_dropped=0 conditions_dropped=0");
+  fixer.OnVerified(
+      std::vector{Token("機", -1, {{"奇", -.5}, {"機", -1}}),
+                  Token("械", -2, {{"会", -1}, {"界", -1.5}, {"械", -2}}),
+                  End()},
+      0.5f);
+  ASSERT_EQ(fixer.NextStep().kind, Kind::kConvert);
+  ASSERT_EQ(fixer.NextStep().text, "機会");
+  EXPECT_FALSE(fixer.IsContextualProposal());
+  // Even when the ordinary candidate fails, do not append a weaker one.
+  fixer.OnConverted({"機械", false, false});
+  EXPECT_EQ(fixer.stop(), Stop::kNoPath);
+  EXPECT_EQ(fixer.sentence(), "機械");
+}
+
+TEST(ZenzVerifyFixerTest, ContextMarginOnlyProposesTheFirstRevision) {
+  for (const bool truncated : {false, true}) {
+    ZenzVerifyFixer fixer("機械", 1);
+    fixer.RecordPromptCoverage(
+        truncated ? "verify context_steps_dropped=1 conditions_dropped=0"
+                  : "verify context_steps_dropped=0 conditions_dropped=0");
+    fixer.OnVerified(std::vector{Token("機", -2, {{"奇", -1.5}, {"機", -2}}),
+                                 Token("械", -2, {}), End()},
+                     0.5f);
+    if (truncated) {
+      EXPECT_EQ(fixer.stop(), Stop::kPassed);
+      EXPECT_EQ(fixer.sentence(), "機械");
+      continue;
+    }
+    ASSERT_EQ(fixer.NextStep().kind, Kind::kConvert);
+    ASSERT_EQ(fixer.NextStep().text, "奇");
+    EXPECT_TRUE(fixer.IsContextualProposal());
+    fixer.OnConverted({.value = "奇怪", .applied = true});
+    ASSERT_EQ(fixer.NextStep().kind, Kind::kVerify);
+    fixer.OnVerified(
+        std::vector{Token("奇", -1, {}),
+                    Token("怪", -1, {{"会", -.5}, {"怪", -1}}), End()},
+        0.5f);
+    EXPECT_EQ(fixer.stop(), Stop::kPassed);
+    EXPECT_EQ(fixer.sentence(), "奇怪");
+  }
 }
 
 TEST(ZenzVerifyFixerTest, VerifyAlternativeUsesOnlyTheNewlySplitWord) {
@@ -344,6 +562,28 @@ TEST(ZenzVerifyFixerTest, DictionaryCheckUsesEachProposalsMargin) {
   ASSERT_EQ(fixer.NextStep().text, "天");
   EXPECT_EQ(fixer.SuggestionConstraint(false).spelling_check, Check::kBoth);
   EXPECT_EQ(fixer.SuggestionConstraint(false).reviewed_value, "飴");
+}
+
+TEST(ZenzVerifyFixerTest, SplitEvidenceRequiresCurrentFiniteMargin) {
+  ZenzVerifyFixer fixer("飴", 1.0f);
+  EXPECT_FALSE(fixer.SuggestionConstraint(false).strong_split_evidence);
+  fixer.OnVerified(std::vector{
+      Token("飴", -6.5f, {{"雨", -0.5f}, {"天", -0.51f}, {"飴", -6.5f}}),
+      End()});
+  ASSERT_EQ(fixer.NextStep().text, "雨");
+  EXPECT_TRUE(fixer.SuggestionConstraint(false).strong_split_evidence);
+  EXPECT_FALSE(fixer.SuggestionConstraint(true).strong_split_evidence);
+  fixer.OnConverted({"飴", false, false});
+  ASSERT_EQ(fixer.NextStep().text, "天");
+  EXPECT_EQ(fixer.SuggestionConstraint(false).spelling_check,
+            SurfacePrefixConstraint::SpellingCheck::kWord);
+  EXPECT_FALSE(fixer.SuggestionConstraint(false).strong_split_evidence);
+
+  ZenzVerifyFixer invalid("飴", 1.0f);
+  const float inf = std::numeric_limits<float>::infinity();
+  invalid.OnVerified(
+      std::vector{Token("飴", -7, {{"雨", inf}, {"飴", -7}}), End()});
+  EXPECT_FALSE(invalid.SuggestionConstraint(false).strong_split_evidence);
 }
 
 TEST(ZenzVerifyFixerTest, KeepsTheSentenceZenzAgreesWith) {

@@ -81,6 +81,30 @@ TEST_F(LoadedRinnaTest, SharedPrefixAndIndependentCalls) {
   EXPECT_NEAR(pair[0] - pair[1], batch[2] - batch[0], 0.05);
 }
 
+TEST_F(LoadedRinnaTest, HomophoneGainsMatchTwoIndependentPasses) {
+  const std::string context = "小説家の";
+  const auto compare = [&](const std::vector<std::string>& words) {
+    const auto with = scorer_.Score(context, words);
+    const auto without = scorer_.Score("", words);
+    const auto gains = scorer_.ContextGains(context, words);
+    ASSERT_EQ(with.size(), words.size());
+    ASSERT_EQ(without.size(), words.size());
+    ASSERT_EQ(gains.size(), words.size());
+    for (size_t i = 0; i < words.size(); ++i) {
+      EXPECT_NEAR(gains[i].gain, with[i] - without[i], 0.05);
+      EXPECT_NEAR(gains[i].with_context, with[i], 0.05);
+    }
+  };
+  compare({"朝の電車が遅れた", "朝の電車が送れた"});
+  compare({"講演", "公園", "公演", "後援", "口演", "好演", "高遠", "公苑"});
+  EXPECT_TRUE(
+      scorer_.ContextGains(context, std::vector<std::string>(9, "朝")).empty());
+  EXPECT_TRUE(scorer_.ContextGains("", {"雨", "飴"}).empty());
+  EXPECT_TRUE(
+      scorer_.ContextGains(context, {"雨", "飴"}, [] { return true; }).empty());
+  compare({"朝", "朝の電車", "朝の電車が"});
+}
+
 TEST_F(LoadedRinnaTest, PrefixChainsAcrossFourRowBoundary) {
   // Check the actual tokenizer before reasoning about batch dimensions.
   auto params = llama_model_default_params();

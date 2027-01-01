@@ -13,6 +13,11 @@
 
 namespace mozc::zenz_scorer {
 
+struct ContextScore {
+  double gain;
+  double with_context;
+};
+
 // Used serially by the scorer process after llama backend initialization.
 // Owns a CPU context separate from Zenz. No history is reused across calls.
 class RinnaScorer final {
@@ -33,7 +38,16 @@ class RinnaScorer final {
                             const std::vector<std::string>& candidates,
                             std::function<bool()> stop = {});
 
+  // One batch with and without the context. Compare the returned scores
+  // only within this set of candidates, like the original log scores.
+  std::vector<ContextScore> ContextGains(
+      std::string_view context, const std::vector<std::string>& candidates,
+      std::function<bool()> stop = {});
+
  private:
+  std::vector<double> Evaluate(std::string_view context,
+                               const std::vector<std::string>& candidates,
+                               std::function<bool()>& stop, bool paired);
   struct State;
   std::unique_ptr<State> state_;
 };

@@ -451,7 +451,7 @@ class EngineConverter : public EngineConverterInterface {
   std::optional<ConversionForCheck> ExtractForCheck(
       const ConversionPreferences& preferences,
       const ConversionRequest& conversion_request, const Segments& segments,
-      RankingResult ranking) const;
+      RankingResult ranking, bool collect_homophones) const;
   RankingResult FinishConversionRanking(
       const composer::Composer& composer, const commands::Context& context,
       const ConversionPreferences& preferences,

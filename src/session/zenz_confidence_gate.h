@@ -13,7 +13,12 @@ inline constexpr float kZenzConfidenceMargin = 1.0f;
 inline constexpr float kZenzConfidenceMarginShortWithoutContext = 2.0f;
 inline constexpr size_t kZenzConfidenceShortKeyChars = 8;
 
-float ZenzConfidenceMarginFor(absl::string_view key, bool has_left_context);
+// Both the original and the proposed spelling must be a two-kanji word.
+bool IsZenzKanjiPair(absl::string_view value);
+
+// Pass a plain dictionary word only for the initial check of an exact reading.
+float ZenzConfidenceMarginFor(absl::string_view key, bool has_left_context,
+                              absl::string_view initial_word = {});
 
 }  // namespace mozc::session
 

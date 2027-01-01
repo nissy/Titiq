@@ -74,6 +74,9 @@ class ImmutableConverterTestPeer : testing::TestPeer<ImmutableConverter> {
   PEER_METHOD(PreferIntervalNumbers);
   PEER_METHOD(InsertDummyCandidates);
   PEER_METHOD(ApplyFunctionalKanaGuard);
+  PEER_METHOD(ApplyAdministrativeRitsuGuard);
+  PEER_METHOD(ApplyPlaceSuffixGuard);
+  PEER_METHOD(ApplyAdverbialNiGuard);
   PEER_METHOD(ApplyPrefixSuffixPenalty);
 };
 
@@ -1054,6 +1057,65 @@ TEST(ImmutableConverterTest, FunctionalNiShikaDoesNotBiasLongNumericReading) {
   }
 }
 
+TEST(ImmutableConverterTest, GrammarGuardsUseNodeReadingsAndInputBoundaries) {
+  MockDataAndImmutableConverter fixture;
+  const auto& pos = fixture.GetPosMatcher();
+  const auto noun = pos.GetGeneralNounId();
+  auto peer = fixture.GetConverterTestPeer();
+  Lattice lattice;
+  const auto add = [&](size_t start, std::string key, std::string value,
+                       uint16_t id) {
+    Node* node = lattice.NewNode();
+    node->key = std::move(key);
+    node->value = std::move(value);
+    node->lid = node->rid = id;
+    lattice.Insert(start, node);
+    return node;
+  };
+
+  // The node's corrected reading can differ from the literal input.
+  for (bool particle : {false, true}) {
+    lattice.SetKey("しがおき");
+    Node* split = add(0, "し", "子", noun);
+    Node* fused = add(0, "しが", "子が", noun);
+    add(0, "しが", "滋賀", pos.GetUniqueNounId());
+    add(fused->end_pos, "えき", "駅", noun);
+    if (particle) {
+      // Duplicate paths must not multiply the penalty.
+      add(split->end_pos, "が", "が", pos.GetFunctionalId());
+      add(split->end_pos, "が", "が", pos.GetFunctionalId());
+    }
+    peer.ApplyPlaceSuffixGuard("", &lattice);
+    EXPECT_EQ(split->wcost, particle ? 2600 : 0);
+    EXPECT_EQ(fused->wcost, 2600);
+  }
+
+  for (const std::string tail :
+       {"にはありません", "にはございません", "にはできない", "にはいかない",
+        "にもかかわらず", "にはならない"}) {
+    SCOPED_TRACE(tail);
+    lattice.SetKey("にどく" + tail);
+    const std::string history = "に";
+    Node* before = add(0, "にとく", "二得", noun);
+    add(0, "にとくに", "二特に", noun);
+    Node* target = add(history.size(), "とく", "得", noun);
+    add(history.size(), "とくに", "特に", noun);
+    peer.ApplyAdverbialNiGuard(history, &lattice);
+    EXPECT_EQ(before->wcost, 0);
+    EXPECT_EQ(target->wcost, tail == "にはならない" ? 0 : 4500);
+  }
+
+  for (bool suffix : {false, true}) {
+    lattice.SetKey("けんりず");
+    Node* history = add(0, "けん", "県", noun);
+    history->node_type = Node::HIS_NODE;
+    Node* rate = add(history->end_pos, "りつ", "率", noun);
+    if (suffix) add(history->end_pos, "りつ", "立", noun);
+    peer.ApplyAdministrativeRitsuGuard(history->key, &lattice);
+    EXPECT_EQ(rate->wcost, suffix ? 2200 : 0);
+  }
+}
+
 namespace {
 
 std::string ConversionValue(const Segments& segments) {
@@ -1115,6 +1177,157 @@ TEST(ImmutableConverterTest, OnlySkipsAnUnambiguousKanaRespelling) {
       check("あずけ", "預け", "", Purpose::kCheckSuggestion, Check::kBoth),
       Outcome::kKeepSpelling);
   EXPECT_EQ(check("うたっ", "歌っ", "謳っ", Purpose::kCheckSuggestion),
+            Outcome::kApplied);
+}
+
+TEST(ImmutableConverterTest,
+     KeepsWholeDictionaryExpressionAgainstCostlierSplit) {
+  MockDataAndImmutableConverter fixture;
+  const auto& pos = fixture.GetPosMatcher();
+  const auto noun = pos.GetGeneralNounId();
+  const auto verb = pos.GetContentWordWithConjugationId();
+  const auto particle = pos.GetFunctionalId();
+  using Purpose = SurfacePrefixConstraint::Purpose;
+  using Outcome = SurfacePrefixOutcome;
+  struct Part {
+    std::string key;
+    std::string value;
+    uint16_t id;
+  };
+  enum Case {
+    kPlain,
+    kHistory,
+    kManual,
+    kOtherText,
+    kName,
+    kNumber,
+    kUser,
+    kExpanded,
+    kTie,
+    kCheaper,
+    kBoth,
+    kWord,
+    kStrongSplit
+  };
+  const auto check = [&](std::string value, const std::vector<Part>& parts,
+                         Case test = kPlain) {
+    std::string reading;
+    for (const auto& part : parts) reading += part.key;
+    const std::string history = test == kHistory ? "いま" : "";
+    Lattice lattice;
+    lattice.SetKey(history + reading);
+    const auto insert = [&](Node* left, const Part& part) {
+      Node* node = lattice.NewNode();
+      node->key = part.key;
+      node->value = part.value;
+      node->lid = node->rid = part.id;
+      lattice.Insert(left->end_pos, node);
+      node->prev = left;
+      return node;
+    };
+    Node* left = lattice.bos_node();
+    if (!history.empty()) {
+      left = insert(left, {history, "今", noun});
+      left->node_type = Node::HIS_NODE;
+    }
+    Node* word = insert(left, {reading, value, noun});
+    if (test == kName) word->rid = pos.GetUniqueNounId();
+    if (test == kNumber) word->lid = pos.GetKanjiNumberId();
+    if (test == kUser) word->attributes |= Node::USER_DICTIONARY;
+    left->next = word;
+    word->next = lattice.eos_node();
+    word->next->prev = word;
+
+    int cost = left->cost;
+    for (const auto& part : parts) {
+      cost += fixture.Transition(left->rid, part.id);
+      left = insert(left, part);
+    }
+    if (test == kExpanded) left->attributes |= Node::KEY_EXPANDED;
+    cost += fixture.Transition(left->rid, 0);
+    lattice.eos_node()->cost = cost + (test == kTie       ? 0
+                                       : test == kCheaper ? 1
+                                                          : -1);
+    SurfacePrefixConstraint constraint;
+    constraint.purpose =
+        test == kManual ? Purpose::kConvert : Purpose::kCheckSuggestion;
+    using Check = SurfacePrefixConstraint::SpellingCheck;
+    if (test == kBoth) constraint.spelling_check = Check::kBoth;
+    if (test == kWord || test == kStrongSplit)
+      constraint.spelling_check = Check::kWord;
+    if (test == kStrongSplit) constraint.strong_split_evidence = true;
+    for (const auto& part : parts) {
+      constraint.prefix += part.value;
+      if (!value.starts_with(constraint.prefix)) break;
+    }
+    constraint.reviewed_value = test == kOtherText ? "波にのる" : value;
+    return fixture.GetConverterTestPeer().FixPathForSurfacePrefix(
+        constraint, history.size(), &lattice);
+  };
+
+  const std::vector<Part> phrase = {
+      {"なみ", "並", noun}, {"に", "に", particle}, {"のる", "乗る", verb}};
+  for (Case test : {kPlain, kHistory, kManual, kOtherText, kName, kNumber,
+                    kUser, kExpanded, kTie, kCheaper}) {
+    SCOPED_TRACE(test);
+    EXPECT_EQ(check("波に乗る", phrase, test),
+              test == kPlain || test == kHistory ? Outcome::kKeptWord
+                                                 : Outcome::kApplied);
+  }
+  auto content = phrase;
+  content[1].id = noun;
+  EXPECT_EQ(check("波に乗る", content), Outcome::kApplied);
+  EXPECT_EQ(
+      check("眼の前",
+            {{"め", "目", noun}, {"の", "の", particle}, {"まえ", "前", noun}}),
+      Outcome::kApplied);
+  EXPECT_EQ(check("寝落ち電話",
+                  {{"ねおち", "寝落ち", noun}, {"つうわ", "通話", noun}}),
+            Outcome::kApplied);
+  // Only the middle or final word changes between kana and kanji.
+  const std::vector<Part> ending = {
+      {"み", "身", noun}, {"に", "に", particle}, {"しみる", "染みる", verb}};
+  EXPECT_EQ(check("身にしみる", ending), Outcome::kApplied);
+  EXPECT_EQ(check("身に沁みる", ending), Outcome::kKeptWord);
+  std::vector<Part> middle = {{"くさい", "臭い", verb}, {"もの", "もの", noun},
+                              {"に", "に", particle},   {"ふた", "蓋", noun},
+                              {"を", "を", particle},   {"する", "する", verb}};
+  EXPECT_EQ(check("臭い物に蓋をする", middle), Outcome::kApplied);
+  middle[3].value = "ふた";
+  EXPECT_EQ(check("臭い物に蓋をする", middle), Outcome::kKeptWord);
+  auto initial = phrase;
+  initial.front().value = "なみ";
+  EXPECT_EQ(check("波に乗る", initial), Outcome::kKeptWord);
+  // A speculative lookup must not preempt the actual proposal's margin.
+  const std::vector<Part> tree = {
+      {"き", "木", noun}, {"に", "に", particle}, {"なる", "なる", verb}};
+  EXPECT_EQ(check("気になる", tree, kBoth), Outcome::kKeptWord);
+  EXPECT_EQ(check("気になる", tree, kWord), Outcome::kApplied);
+  EXPECT_EQ(
+      check(
+          "気に入る",
+          {{"き", "木", noun}, {"に", "に", particle}, {"いる", "いる", verb}},
+          kWord),
+      Outcome::kApplied);
+  const std::vector<Part> event = {{"かいさい", "開催", noun},
+                                   {"を", "を", particle},
+                                   {"さけぶ", "叫ぶ", verb}};
+  EXPECT_EQ(check("快哉を叫ぶ", event, kWord), Outcome::kKeptWord);
+  EXPECT_EQ(check("快哉を叫ぶ", event, kStrongSplit), Outcome::kApplied);
+  const std::vector<Part> compound = {{"かんかん", "カンカン", noun},
+                                      {"がくがく", "ガクガク", noun}};
+  EXPECT_EQ(check("侃々諤々", compound, kWord), Outcome::kKeptWord);
+  EXPECT_EQ(check("侃々諤々", compound, kStrongSplit), Outcome::kApplied);
+  EXPECT_EQ(check("意馬心猿", {{"い", "い", verb},
+                               {"ば", "場", noun},
+                               {"しんえん", "深淵", noun}}),
+            Outcome::kKeptWord);
+  // Even a single original kanji at a different position allows
+  // reconsideration.
+  EXPECT_EQ(check("意馬心猿", {{"い", "い", verb},
+                               {"ば", "ば", particle},
+                               {"しん", "しん", noun},
+                               {"えん", "猿", noun}}),
             Outcome::kApplied);
 }
 

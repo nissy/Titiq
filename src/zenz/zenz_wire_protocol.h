@@ -80,6 +80,11 @@ inline constexpr uint16_t kZenzWireVersionRerank = 4;
 // Same headers and combined target limit as v3. Only the first sentence
 // is answered. The second is a speculative check, never a replacement.
 inline constexpr uint16_t kZenzWireVersionBatchVerify = 5;
+// Initial verification only. The NUL-separated target starts with the
+// ordinary verification target. The ordinary token response also carries
+// one index byte (zero keeps the original). Probe before sending choices.
+inline constexpr uint16_t kZenzWireVersionHomophones = 6;
+inline constexpr uint32_t kMaxHomophones = 8;
 inline constexpr uint32_t kMaxRerankChoices = 16;
 inline constexpr uint32_t kZenzWireMaxVerifyTargetBytes = 4096;
 inline constexpr uint16_t kZenzWireKindRequest = 1;
@@ -88,6 +93,10 @@ inline constexpr uint16_t kZenzWireKindResponse = 2;
 // version and kind fields are set. No request body, model path, generation or
 // input text.
 inline constexpr uint16_t kZenzWireKindPrepareRerank = 3;
+
+// Empty v1 request. A supporting peer returns the version in one value
+// byte. No text, generation, or model state is involved in this exchange.
+inline constexpr uint16_t kZenzWireKindProbeHomophones = 4;
 
 inline constexpr uint32_t kZenzWireStatusOk = 0;
 inline constexpr uint32_t kZenzWireStatusError = 1;

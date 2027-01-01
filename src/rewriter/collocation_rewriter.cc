@@ -601,26 +601,107 @@ bool CollocationRewriter::RewriteCollocation(Segments* segments) const {
   return changed;
 }
 
-std::unique_ptr<ThreeSegmentRewriter> ThreeSegmentRewriter::Create(
+bool PostHistoryCollocationRewriter::RewriteAfterText(
+    const ConversionRequest& request, Segment* segment) const {
+  using converter::Attribute;
+  const auto& context = request.context();
+  const auto& config = request.config();
+  const absl::string_view left = context.preceding_text();
+  // Use only the generic field. An explicitly empty or different extended
+  // answer can signal a boundary. Never retrieve history to fill a gap.
+  if (left.empty() || left.size() > 32 || request.incognito_mode() ||
+      context.is_private_input() ||
+      context.input_field_type() != commands::Context::NORMAL ||
+      request.composer().GetInputFieldType() != commands::Context::NORMAL ||
+      !request.composer().source_text().empty() ||
+      !request.composer().GetHandwritingCompositions().empty() ||
+      !config.use_zenz_live_correction() || config.presentation_mode() ||
+      (context.has_zenz_preceding_text() &&
+       context.zenz_preceding_text() != left) ||
+      segment->candidates_size() < 2 || segment->key() != request.key() ||
+      !Util::IsScriptType(segment->key(), Util::HIRAGANA))
+    return false;
+  const size_t key_length = Util::CharsLen(segment->key());
+  if (key_length > 8 ||
+      key_length <
+          std::max<uint32_t>(2, config.zenz_live_correction_min_key_length()))
+    return false;
+  const size_t length = Util::CharsLen(left);
+  if (length < 2 || length > 8 ||
+      length > config.zenz_live_correction_left_context_length())
+    return false;
+  for (ConstChar32Iterator it(left); !it.Done(); it.Next()) {
+    const auto script = Util::GetScriptType(it.Get());
+    if (script != Util::KANJI && script != Util::HIRAGANA &&
+        script != Util::KATAKANA)
+      return false;
+  }
+  const auto eligible = [&](const converter::Candidate& row) {
+    return CanChangeRank(*segment, row) && !row.collocation_id &&
+           !(row.attributes &
+             (Attribute::CONTEXT_SENSITIVE | Attribute::POST_CORRECTION)) &&
+           row.reading_correction ==
+               converter::Candidate::ReadingCorrection::kNone &&
+           row.corrected_reading.empty() && !row.typing_correction_origin &&
+           !row.typing_correction_scope && row.proper_noun_spans.empty() &&
+           !pos_matcher_.IsUniqueNoun(row.lid) &&
+           !pos_matcher_.IsUniqueNoun(row.rid) && row.lid != first_name_id_ &&
+           row.lid != last_name_id_ && row.content_value == row.value &&
+           row.content_key == row.key && Util::CharsLen(row.value) == 2 &&
+           Util::IsScriptType(row.value, Util::KANJI) &&
+           !suppression_filter_.Exists(row);
+  };
+  const auto& top = segment->candidate(0);
+  if (!eligible(top)) return false;
+  const size_t limit = std::min(segment->candidates_size(), kCandidateSize);
+  size_t winner = limit;
+  for (size_t j = 0; j < limit; ++j) {
+    const auto& row = segment->candidate(j);
+    if (row.segment_history_match) return false;
+    if (static_cast<int64_t>(row.cost) - top.cost > kMaxCostDiff ||
+        !eligible(row))
+      continue;
+    size_t first = 0;
+    while (segment->candidate(first).value != row.value) ++first;
+    if (first != j || !dictionary_.HasValue(absl::StrCat(left, row.value)))
+      continue;
+    if (winner != limit) return false;
+    winner = j;
+  }
+  if (winner == limit || winner == 0) return false;
+  // This is only a suggestion. The original head must remain available
+  // for user rejection, undo, and failure of the model check.
+  auto* selected = segment->mutable_candidate(winner);
+  selected->preceding_compound_id = converter::Candidate::PrecedingCompoundId(
+      left, selected->key, top.value, selected->value);
+  return true;
+}
+
+std::unique_ptr<PostHistoryCollocationRewriter>
+PostHistoryCollocationRewriter::Create(
+    const dictionary::DictionaryInterface& dictionary,
     const dictionary::PosMatcher& pos_matcher, absl::string_view data) {
   auto filter = SuppressionFilter::Create(data);
   if (!filter.ok()) {
     LOG(ERROR) << filter.status();
     return nullptr;
   }
-  return std::make_unique<ThreeSegmentRewriter>(pos_matcher,
-                                                std::move(*filter));
+  return std::make_unique<PostHistoryCollocationRewriter>(
+      dictionary, pos_matcher, std::move(*filter));
 }
 
-bool ThreeSegmentRewriter::Rewrite(const ConversionRequest& request,
-                                   Segments* segments) const {
+bool PostHistoryCollocationRewriter::Rewrite(const ConversionRequest& request,
+                                             Segments* segments) const {
   using converter::Attribute;
-  if (segments->conversion_segments_size() < 3 || segments->resized() ||
+  if (segments->resized() ||
       request.request_type() != ConversionRequest::CONVERSION ||
       request.options().used_in_predictor_realtime_conversion ||
       DisableLaegacyRewriterInMixedConversion(request, kDisableCollocation) ||
       DisableLegacyRewriter(request, kDisableCollocation))
     return false;
+  if (segments->conversion_segments_size() == 1)
+    return RewriteAfterText(request, segments->mutable_conversion_segment(0));
+  if (segments->conversion_segments_size() < 3) return false;
   for (const Segment& seg : segments->conversion_segments()) {
     if (seg.segment_type() == Segment::FIXED_VALUE || !seg.candidates_size())
       return false;
@@ -706,8 +787,10 @@ std::unique_ptr<CollocationRewriter> CollocationRewriter::Create(
 bool CollocationRewriter::Rewrite(const ConversionRequest& request,
                                   Segments* segments) const {
   for (Segment& segment : segments->conversion_segments()) {
-    for (size_t i = 0; i < segment.candidates_size(); ++i)
-      segment.mutable_candidate(i)->collocation_id = 0;
+    for (auto* row : segment.candidates()) {
+      row->collocation_id = 0;
+      row->preceding_compound_id = 0;
+    }
   }
   if (DisableLaegacyRewriterInMixedConversion(request, kDisableCollocation) ||
       DisableLegacyRewriter(request, kDisableCollocation)) {

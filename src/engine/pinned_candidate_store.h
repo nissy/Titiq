@@ -3,6 +3,7 @@
 #ifndef MOZC_ENGINE_PINNED_CANDIDATE_STORE_H_
 #define MOZC_ENGINE_PINNED_CANDIDATE_STORE_H_
 
+#include <cstdint>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -20,6 +21,9 @@ class PinnedCandidateStore final {
   static PinnedCandidateStore& Instance();
 
   std::optional<std::string> Lookup(absl::string_view reading);
+  // Complete lazy initialization before taking the stamp for a dictionary
+  // comparison. Neither a pinned reading nor a failed load permits reuse.
+  std::optional<uint64_t> CaptureUnpinnedRevision(absl::string_view reading);
   bool Pin(absl::string_view reading, absl::string_view value);
   // Never remove a newer pin because of a stale candidate-window command.
   bool Unpin(absl::string_view reading, absl::string_view expected_value);

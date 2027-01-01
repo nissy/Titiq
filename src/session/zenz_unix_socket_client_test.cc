@@ -162,6 +162,7 @@ bool ServeOneRequest(int server_fd, const ZenzLiveRequest& expected_request,
   const bool verify =
       ok && (request_header.version == zenz::kZenzWireVersionVerify ||
              request_header.version == zenz::kZenzWireVersionRerank ||
+             request_header.version == zenz::kZenzWireVersionHomophones ||
              request_header.version == zenz::kZenzWireVersionBatchVerify);
   if (verify) {
     ok = ReadAll(client_fd, &verify_header, sizeof(verify_header)) &&
@@ -393,6 +394,129 @@ TEST(ZenzUnixSocketClientTest, RerankFirstCheckKeepsVersion3) {
 }
 
 #if defined(__APPLE__)
+TEST(ZenzUnixSocketClientTest, HomophonePreparationAlsoAuthorizesFirstBatch) {
+  ScopedSocketDirectory directory;
+  const int fd = CreateListeningSocket(directory.socket_path());
+  ASSERT_GE(fd, 0);
+  ZenzUnixSocketClient client(directory.socket_path());
+  client.SetProbeTimeoutForTesting(absl::Seconds(1));
+  ZenzLiveRequest hint = MakeRequest(1, "not sent", 1000);
+  hint.prepare_rerank = true;
+  hint.probe_homophones = true;
+  ZenzLiveRequest request = MakeRequest(2, "prompt", 1000);
+  request.verify = true;
+  request.verify_target = "漢字";
+  request.preload = ZenzLiveRequest::Preload::kSpace;
+  request.homophones = {"漢字", "幹事"};
+  std::thread server([&] {
+    pollfd ready{fd, POLLIN, 0};
+    ASSERT_GT(::poll(&ready, 1, 2000), 0);
+    const int peer = ::accept(fd, nullptr, nullptr);
+    ASSERT_GE(peer, 0);
+    ZenzWireRequestHeader header = {};
+    EXPECT_TRUE(ReadAll(peer, &header, sizeof(header)));
+    EXPECT_EQ(header.kind, zenz::kZenzWireKindProbeHomophones);
+    EXPECT_EQ(header.prompt_size, 0);
+    EXPECT_EQ(header.generation, 0);
+    ZenzWireResponseHeader ack = {};
+    ack.magic = kZenzWireMagic;
+    ack.version = kZenzWireVersion;
+    ack.kind = kZenzWireKindResponse;
+    ack.status = kZenzWireStatusOk;
+    ack.value_size = 1;
+    const uint8_t version = zenz::kZenzWireVersionHomophones;
+    EXPECT_TRUE(WriteAll(peer, &ack, sizeof(ack)));
+    EXPECT_TRUE(WriteAll(peer, &version, 1));
+    ::close(peer);
+    ZenzLiveRequest expected = request;
+    expected.max_output_chars = zenz::kZenzVerifyPreload;
+    expected.verify_target += std::string(1, '\0') + "幹事";
+    zenz::ZenzTokenInfo end;
+    end.logprob = -0.01f;
+    EXPECT_TRUE(ServeOneRequest(fd, expected, std::string(1, 1),
+                                "verify rinna=1", version, version,
+                                zenz::EncodeZenzTokenInfo({end})));
+  });
+  client.Convert(hint);
+  const auto response = client.Convert(request);
+  server.join();
+  EXPECT_TRUE(response.ok);
+  EXPECT_EQ(response.homophone_index, 1);
+  ::close(fd);
+}
+
+TEST(ZenzUnixSocketClientTest, ProbeBeforeHomophonesAndRetryAfterDisconnect) {
+  for (const bool supported : {false, true}) {
+    ScopedSocketDirectory directory;
+    const int fd = CreateListeningSocket(directory.socket_path());
+    ASSERT_GE(fd, 0);
+    ZenzUnixSocketClient client(directory.socket_path());
+    // The response policy is under test, not thread scheduling latency.
+    client.SetProbeTimeoutForTesting(absl::Seconds(1));
+    ZenzLiveRequest request = MakeRequest(42, "prompt", 1000);
+    request.verify = true;
+    request.verify_target = "漢字";
+    request.preload = ZenzLiveRequest::Preload::kLive;
+    request.homophones = {"漢字", "幹事"};
+    zenz::ZenzTokenInfo end;
+    end.logprob = -0.01f;
+    std::thread server([&] {
+      for (int i = 0; i < 3; ++i) {
+        if (i < 2) {
+          pollfd ready{fd, POLLIN, 0};
+          ASSERT_GT(::poll(&ready, 1, 2000), 0);
+          const int peer = ::accept(fd, nullptr, nullptr);
+          ASSERT_GE(peer, 0);
+          ZenzWireRequestHeader header = {};
+          EXPECT_TRUE(ReadAll(peer, &header, sizeof(header)));
+          EXPECT_EQ(header.kind, zenz::kZenzWireKindProbeHomophones);
+          EXPECT_EQ(header.prompt_size, 0);
+          EXPECT_EQ(header.generation, 0);
+          EXPECT_EQ(header.timeout_msec, 0);
+          EXPECT_EQ(header.max_output_chars, 0);
+          if (i == 1) {
+            ZenzWireResponseHeader ack = {};
+            ack.magic = kZenzWireMagic;
+            ack.version = kZenzWireVersion;
+            ack.kind = kZenzWireKindResponse;
+            const std::string data =
+                supported ? std::string(1, zenz::kZenzWireVersionHomophones)
+                          : "bad_request_header";
+            ack.status =
+                supported ? kZenzWireStatusOk : zenz::kZenzWireStatusError;
+            if (supported)
+              ack.value_size = data.size();
+            else
+              ack.debug_size = data.size();
+            EXPECT_TRUE(WriteAll(peer, &ack, sizeof(ack)));
+            EXPECT_TRUE(WriteAll(peer, data.data(), data.size()));
+          }
+          ::close(peer);
+        }
+        const bool batch = supported && i > 0;
+        const auto version = batch ? zenz::kZenzWireVersionHomophones
+                                   : zenz::kZenzWireVersionVerify;
+        ZenzLiveRequest expected = request;
+        expected.max_output_chars = zenz::kZenzVerifyLivePreload;
+        if (batch) expected.verify_target += std::string(1, '\0') + "幹事";
+        EXPECT_TRUE(ServeOneRequest(
+            fd, expected, batch ? std::string(1, i) : "", "verify rinna=1",
+            version, version, zenz::EncodeZenzTokenInfo({end})));
+      }
+    });
+    for (int i = 0; i < 3; ++i) {
+      const auto response = client.Convert(request);
+      EXPECT_TRUE(response.ok);
+      EXPECT_EQ(response.tokens.size(), 1);
+      EXPECT_TRUE(response.value.empty());
+      // The third response's index is out of range.
+      EXPECT_EQ(response.homophone_index, supported && i == 1 ? 1 : 0);
+    }
+    server.join();
+    ::close(fd);
+  }
+}
+
 TEST(ZenzUnixSocketClientTest, BranchIdBelongsToOneScorerProcess) {
   ScopedSocketDirectory directory;
   const int fd = CreateListeningSocket(directory.socket_path());

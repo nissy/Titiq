@@ -211,6 +211,51 @@ TEST_F(VariantsRewriterTest, RewriteTest) {
   }
 }
 
+TEST_F(VariantsRewriterTest, FixedWidthJapaneseKeepsContentAndDescriptions) {
+  VariantsRewriter rewriter(pos_matcher_);
+  Segments segments;
+  Segment* seg = segments.push_back_segment();
+  seg->set_key("かんじに");
+  auto* word = seg->add_candidate();
+  word->key = "かんじに";
+  word->content_key = "かんじ";
+  word->value = "漢字に";
+  word->content_value = "漢字";
+  word->description = "説明";
+  auto* kana = seg->add_candidate();
+  kana->key = kana->content_key = "かんじに";
+  kana->value = kana->content_value = "かんじに";
+
+  EXPECT_FALSE(rewriter.Rewrite(ConversionRequest(), &segments));
+  ASSERT_EQ(seg->candidates_size(), 2);
+  EXPECT_EQ(word->value, "漢字に");
+  EXPECT_EQ(word->content_value, "漢字");
+  EXPECT_EQ(word->content_key, "かんじ");
+  EXPECT_TRUE(word->inner_segment_boundary.empty());
+  EXPECT_EQ(word->description, "説明");
+  EXPECT_EQ(kana->description, VariantsRewriter::kHiragana);
+  EXPECT_TRUE(word->attributes & converter::Attribute::NO_EXTRA_DESCRIPTION);
+  EXPECT_TRUE(kana->attributes & converter::Attribute::NO_EXTRA_DESCRIPTION);
+}
+
+TEST_F(VariantsRewriterTest, VariableWidthAfterJapaneseStillExpands) {
+  VariantsRewriter rewriter(pos_matcher_);
+  Segments segments;
+  Segment* seg = segments.push_back_segment();
+  auto* word = seg->add_candidate();
+  word->key = "ばんごう3";
+  word->content_key = "ばんごう";
+  word->value = "番号3";
+  word->content_value = "番号";
+
+  EXPECT_TRUE(rewriter.Rewrite(ConversionRequest(), &segments));
+  ASSERT_EQ(seg->candidates_size(), 2);
+  EXPECT_EQ(seg->candidate(0).value, "番号３");
+  EXPECT_EQ(seg->candidate(1).value, "番号3");
+  EXPECT_EQ(seg->candidate(0).content_value, "番号");
+  EXPECT_EQ(seg->candidate(1).content_value, "番号");
+}
+
 TEST_F(VariantsRewriterTest, RewriteTestManyCandidates) {
   std::unique_ptr<VariantsRewriter> rewriter(CreateVariantsRewriter());
   Segments segments;

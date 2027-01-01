@@ -191,6 +191,14 @@ class Candidate {
   static size_t CollocationId(const Candidate& left, const Candidate& middle,
                               const Candidate& right);
 
+  // Only a unique dictionary match across the cursor sets this. Never
+  // serialize the evidence or retain the preceding text in the candidate.
+  size_t preceding_compound_id = 0;
+  static size_t PrecedingCompoundId(absl::string_view left,
+                                    absl::string_view key,
+                                    absl::string_view original,
+                                    absl::string_view value);
+
   // Positive segment-history score at the last rewrite, even if this row
   // stayed in place. This does not establish an explicit choice or a match
   // against the current text after a candidate is copied or edited.

@@ -6,11 +6,19 @@
 #include <sys/socket.h>
 #include <sys/types.h>
 
+#if defined(__APPLE__)
+#include <CommonCrypto/CommonDigest.h>
+#include <CommonCrypto/CommonHMAC.h>
+#include <stdlib.h>
+#include <string.h>
+#endif
+
 #if defined(__aarch64__)
 #include <arm_neon.h>
 #endif
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
@@ -18,6 +26,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <functional>
+#include <future>
 #include <iterator>
 #include <memory>
 #include <mutex>
@@ -31,6 +40,7 @@
 #include "base/util.h"
 #include "ggml-backend.h"
 #include "llama.h"
+#include "zenz/kana_stem.h"
 #include "zenz/zenz_token_info.h"
 #include "zenz/zenz_wire_protocol.h"
 #include "zenz_scorer/metal_weights.h"
@@ -521,7 +531,16 @@ bool LlamaVerifier::Extend(const std::vector<int32_t>& all, size_t first_row,
   const size_t first = std::max(start, first_row);
   const int32_t extra = stats.batch_extra;
   const size_t count = all.size() - first + extra;
-  int32_t padded = n;
+  // With the pinned Metal backend, the few-row MMA path ends at 16.
+  // Fill just the first 32-row MM tile, without cutting context, changing
+  // the output projection, or occupying cells reserved for another path.
+  constexpr int32_t kTile = 32;
+  const bool pad_metal =
+      on_gpu_ && !stats.padding_retry && n > 16 && n < kTile && !extra &&
+      branch_.suffix.empty() && alternative.empty() &&
+      start + kTile <= static_cast<size_t>(options_.context_size) &&
+      kTile <= std::min(llama_n_batch(context_), llama_n_ubatch(context_));
+  int32_t padded = pad_metal ? kTile : n;
 #if defined(__aarch64__)
   if (!on_gpu_ && n % 4 == 3 &&
       all.size() < static_cast<size_t>(options_.context_size)) {
@@ -537,7 +556,8 @@ bool LlamaVerifier::Extend(const std::vector<int32_t>& all, size_t first_row,
     batch.n_seq_id[i] = shared ? 2 : 1;
     batch.seq_id[i][0] = 0;
     if (shared) batch.seq_id[i][1] = 1;
-    batch.logits[i] = pos >= first_row && (i < n || count % 4 == 3);
+    batch.logits[i] =
+        pos >= first_row && (i < n || (!on_gpu_ && count % 4 == 3));
   }
   for (int32_t i = 0; i < extra; ++i) {
     batch.token[n + i] = branch_.suffix[i];
@@ -547,9 +567,21 @@ bool LlamaVerifier::Extend(const std::vector<int32_t>& all, size_t first_row,
     batch.logits[n + i] = true;
   }
   batch.n_tokens = padded + extra;
-  const int32_t status = on_gpu_ && options_.fail_gpu_decode_for_test
-                             ? -3
-                             : llama_decode(context_, batch);
+  const bool fail_decode = (on_gpu_ && options_.fail_gpu_decode_for_test) ||
+                           (pad_metal && options_.fail_metal_padding_for_test);
+  const int32_t status = fail_decode ? -3 : llama_decode(context_, batch);
+  // A failed padded decode or trim cannot supply a trustworthy prefix.
+  // Restart once with just the real input. A cancellation is never retried.
+  const auto retry_unpadded = [&] {
+    llama_batch_free(batch);
+    llama_memory_clear(memory, true);
+    evaluated_.clear();
+    rows_.clear();
+    stats.branch_saved = 0;
+    stats.padding_retry = true;
+    return Extend(all, first_row, stats, error);
+  };
+  if (pad_metal && status != 0 && status != 2) return retry_unpadded();
   if (!branch_.suffix.empty() && (status == 1 || (extra && status < 0))) {
     // Retry the original request alone. Only a capacity failure guarantees
     // that no partial work was committed on a failed decode.
@@ -596,11 +628,12 @@ bool LlamaVerifier::Extend(const std::vector<int32_t>& all, size_t first_row,
     }
     return false;
   }
-  // Remove the extra position before a comparison can save the KV state.
+  // Remove every extra position before a comparison can save the KV state.
   if (padded != n && (!llama_memory_seq_rm(
                           memory, 0, static_cast<llama_pos>(all.size()), -1) ||
                       llama_memory_seq_pos_max(memory, 0) !=
                           static_cast<llama_pos>(all.size() - 1))) {
+    if (pad_metal) return retry_unpadded();
     llama_batch_free(batch);
     llama_memory_clear(memory, true);
     evaluated_.clear();
@@ -608,6 +641,7 @@ bool LlamaVerifier::Extend(const std::vector<int32_t>& all, size_t first_row,
     *error = "verifier_trim_failed";
     return false;
   }
+  if (pad_metal) stats.metal_padding = padded - n;
   // Output order is the main path followed by the independent suffix.
   rows_.resize(all.size() + extra);
   // Use at least four new rows per worker. Short suffixes stay serial.
@@ -1180,6 +1214,77 @@ double internal::RequiredLead(std::string_view before, std::string_view after,
   return ReviewPolicy(before, after, strict, margin).minimum;
 }
 
+size_t internal::SelectHomophone(const std::vector<std::string>& words,
+                                 const std::vector<ContextScore>& scores) {
+  if (words.size() < 2 || words.size() > zenz::kMaxHomophones ||
+      scores.size() != words.size())
+    return 0;
+  size_t best = 0;
+  bool tied = false;
+  for (size_t i = 0; i < scores.size(); ++i) {
+    if (!std::isfinite(scores[i].gain) ||
+        !std::isfinite(scores[i].with_context))
+      return 0;
+    if (i == 0) continue;
+    if (scores[i].gain > scores[best].gain) {
+      best = i;
+      tied = false;
+    } else if (scores[i].gain == scores[best].gain) {
+      tied = true;
+    }
+  }
+  const double margin = scores[best].gain - scores[0].gain;
+  if (tied || !std::isfinite(margin) || margin < 1.5) return 0;
+  const auto form = zenz::HomophoneForm::Parse(words.front());
+  if (!form) return 0;
+  if (!form->IsKanjiPair()) {
+    // A rare spelling in isolation can have a large gain even if context
+    // still favors the original. Also require separation from the runner-up.
+    double runner_up = scores[0].gain;
+    for (size_t i = 1; i < words.size(); ++i) {
+      if (zenz::HomophoneForm::Parse(words[i]) != form) return 0;
+      if (i != best) runner_up = std::max(runner_up, scores[i].gain);
+    }
+    const double lead = scores[best].gain - runner_up;
+    const double loss = scores[0].with_context - scores[best].with_context;
+    if (!std::isfinite(lead) || lead < std::log(2.0) || !std::isfinite(loss) ||
+        loss >= 2)
+      return 0;
+    return best;
+  }
+  if (zenz::HomophoneForm::Parse(words[best]) != form) return best;
+  // An unusually low standalone score can inflate gain when the first
+  // kanji is unchanged. A rejected winner must never unlock a runner-up.
+  const auto supported = [&](size_t i) {
+    return Util::Utf8SubString(words[0], 0, 1) !=
+               Util::Utf8SubString(words[i], 0, 1) ||
+           scores[i].with_context > scores[0].with_context;
+  };
+  if (!supported(best)) return 0;
+
+  // Only close competitors ranked earlier by the dictionary can displace
+  // the gain winner. Compare differences to retain the small rank bonus.
+  size_t selected = best;
+  double lead = 0;
+  for (size_t i = 1; i < best; ++i) {
+    const double gap = scores[best].gain - scores[i].gain;
+    if (gap > 1 || scores[i].gain - scores[0].gain < 1.5 ||
+        zenz::HomophoneForm::Parse(words[i]) != form || !supported(i))
+      continue;
+    const double delta =
+        0.5 * (scores[i].with_context - scores[best].with_context) - gap +
+        (best - i) / 16.0;
+    if (!std::isfinite(delta)) return 0;
+    if (delta > lead) {
+      selected = i;
+      lead = delta;
+    } else if (delta == lead) {
+      selected = best;
+    }
+  }
+  return lead >= 1.25 ? selected : best;
+}
+
 namespace {
 
 // If the first changed character copies a two-kanji sequence from
@@ -1421,24 +1526,136 @@ PosixZenzResponse CompareSentences(const PosixZenzRequest& request,
   return result;
 }
 
+// Remember only a winning position and a process-keyed tag, never a
+// second copy of the prompt or the candidates. Lengths delimit raw bytes,
+// including the prompt boundary and every candidate in dictionary order.
+struct LastComparison {
+  size_t index = 0;
+#if defined(__APPLE__)
+  using Tag = std::array<unsigned char, CC_SHA256_DIGEST_LENGTH>;
+  Tag tag{};
+
+  void Identify(const PosixZenzRequest& request) {
+    static const Tag key = [] {
+      Tag random;
+      arc4random_buf(random.data(), random.size());
+      return random;
+    }();
+    CCHmacContext context;
+    CCHmacInit(&context, kCCHmacAlgSHA256, key.data(), key.size());
+    const auto add = [&](std::string_view text) {
+      const size_t size = text.size();
+      CCHmacUpdate(&context, &size, sizeof(size));
+      CCHmacUpdate(&context, text.data(), size);
+    };
+    add(request.prompt);
+    const size_t count = request.homophones.size();
+    CCHmacUpdate(&context, &count, sizeof(count));
+    for (const auto& word : request.homophones) add(word);
+    CCHmacFinal(&context, tag.data());
+  }
+
+  bool Matches(const LastComparison& other) const {
+    return timingsafe_bcmp(tag.data(), other.tag.data(), tag.size()) == 0;
+  }
+#else
+  void Identify(const PosixZenzRequest&) {}
+  bool Matches(const LastComparison&) const { return false; }
+#endif
+};
+
+// The serialized backend owns the future across calls. Missing a deadline
+// never destroys a live async future on the ordinary verification path.
+// Only shutdown joins an outstanding task. No peer or request is borrowed.
+class ContextComparison {
+ public:
+  using Clock = std::chrono::steady_clock;
+
+  LastComparison last;  // Accessed only by the serialized backend.
+
+  bool Busy() {
+    if (!work_.valid()) return false;
+    if (work_.wait_for(Clock::duration::zero()) != std::future_status::ready)
+      return true;
+    work_ = {};  // Discard an expired result.
+    return false;
+  }
+
+  bool Start(const ContextBatchScore& score, const PosixZenzRequest& request) {
+    size_t begin, end;
+    if (!ContextChars(request.prompt, &begin, &end) || Busy()) return false;
+    cancel_.store(false);
+    deadline_ = Clock::now() + std::chrono::milliseconds(std::min<uint32_t>(
+                                   12, request.timeout_msec));
+    try {
+      work_ = std::async(
+          std::launch::async,
+          [this, score, context = request.prompt.substr(begin, end - begin),
+           words = request.homophones]() mutable {
+            // Release text before marking the task ready, including on errors.
+            return Compare(score, std::move(context), std::move(words));
+          });
+      return true;
+    } catch (...) {
+      return false;
+    }
+  }
+
+  void Cancel() { cancel_.store(true); }
+
+  size_t Take() {
+    const auto until =
+        std::min(deadline_, Clock::now() + std::chrono::microseconds(500));
+    if (work_.wait_until(until) != std::future_status::ready) {
+      Cancel();
+      return 0;
+    }
+    try {
+      return work_.get();
+    } catch (...) {
+      return 0;
+    }
+  }
+
+ private:
+  size_t Compare(const ContextBatchScore& score, std::string context,
+                 std::vector<std::string> words) const {
+    const auto stop = [this] {
+      return cancel_.load() || Clock::now() >= deadline_;
+    };
+    if (stop()) return 0;
+    const auto scores = score(context, words, stop);
+    return stop() ? 0 : internal::SelectHomophone(words, scores);
+  }
+
+  std::atomic<bool> cancel_{false};
+  Clock::time_point deadline_;
+  // Destroy first: the worker reads the cancellation flag and deadline.
+  std::future<size_t> work_;
+};
+
 }  // namespace
 
 PosixZenzBackend CreateLlamaVerifyBackend(
     std::shared_ptr<LlamaVerifier> verifier,
     std::chrono::steady_clock::duration load_retry_interval, BatchScore rerank,
-    std::function<bool()> rerank_ready) {
+    std::function<bool()> rerank_ready, ContextBatchScore context_gains) {
   struct LoadFailure {
     std::optional<std::chrono::steady_clock::time_point> at;
     std::string error;
   };
   auto failure = std::make_shared<LoadFailure>();
   return [verifier, load_retry_interval, failure, rerank = std::move(rerank),
-          ready = std::move(rerank_ready)](
+          ready = std::move(rerank_ready), gains = std::move(context_gains),
+          comparison = std::make_shared<ContextComparison>()](
              const PosixZenzRequest& request) -> PosixZenzResponse {
     PosixZenzResponse response;
     response.status = ::mozc::zenz::kZenzWireStatusError;
+    // Consume on every call, including failures and unrelated checks.
+    const auto previous = std::exchange(comparison->last, LastComparison{});
+    const bool loaded = verifier->loaded();
     std::string error;
-    if (!verifier->loaded()) {
+    if (!loaded) {
       const auto now = std::chrono::steady_clock::now();
       if (failure->at.has_value() &&
           now - *failure->at < load_retry_interval) {
@@ -1464,7 +1681,7 @@ PosixZenzBackend CreateLlamaVerifyBackend(
         request.prepare_rerank ? NextBranchId() : request.branch_id;
     if (request.prepare_rerank) verifier->BeginConversion(branch_id);
     if (request.rerank) {
-      if (rerank && (!ready || ready())) {
+      if (rerank && (!ready || ready()) && !comparison->Busy()) {
         response = CompareSentences(request, rerank, *verifier);
       }
       verifier->BeginConversion(0);
@@ -1478,11 +1695,38 @@ PosixZenzBackend CreateLlamaVerifyBackend(
       check = Check::kIsolated;
     else if (rerank && request.initial_space_batch)
       check = Check::kInitialSpace;
+    const bool eligible = request.prepare_rerank &&
+                          request.homophones.size() >= 2 &&
+                          request.homophones.size() <= zenz::kMaxHomophones &&
+                          request.homophones.front() == request.verify_target &&
+                          rerank && gains && (!ready || ready());
+    LastComparison current;
+    const bool cacheable =
+        eligible && verifier->reuses_gpu_prefix() && request.timeout_msec > 0;
+    if (cacheable) current.Identify(request);
+    const bool matched =
+        cacheable && loaded && previous.index && current.Matches(previous);
+    const bool comparing =
+        eligible && !matched && comparison->Start(gains, request);
     if (!verifier->Verify(request.prompt, request.verify_target, &tokens,
                           &stats, &error, check, branch_id,
                           request.verify_alternative)) {
+      if (comparing) comparison->Cancel();
       response.debug = error;
       return response;
+    }
+    if (!request.homophones.empty()) {
+      if (stats.context_steps_dropped || stats.conditions_dropped ||
+          PeerClosed(request.peer_fd)) {
+        if (comparing) comparison->Cancel();
+      } else if (matched && stats.gpu &&
+                 stats.reused_tokens ==
+                     stats.prompt_tokens + stats.target_tokens) {
+        current.index = previous.index;
+      } else if (comparing) {
+        current.index = comparison->Take();
+      }
+      response.value.assign(1, static_cast<char>(current.index));
     }
     response.token_info = ::mozc::zenz::EncodeZenzTokenInfo(tokens);
     if (response.token_info.empty()) {
@@ -1507,6 +1751,17 @@ PosixZenzBackend CreateLlamaVerifyBackend(
                       " scoring_us=" + std::to_string(stats.scoring_usec) +
                       " fallback=" + std::to_string(stats.fell_back) +
                       " failed_new=" + std::to_string(stats.failed_new_tokens);
+    if (!request.homophones.empty()) {
+      response.debug +=
+          " homophones=" + std::to_string(request.homophones.size()) +
+          " homophone_started=" + std::to_string(comparing) +
+          " homophone_reused=" + std::to_string(matched && current.index) +
+          " homophone_index=" +
+          std::to_string(static_cast<unsigned char>(response.value.front()));
+    }
+    if (stats.metal_padding)
+      response.debug += " metal_padding=" + std::to_string(stats.metal_padding);
+    if (stats.padding_retry) response.debug += " padding_retry=1";
     if (stats.batch_extra)
       response.debug += " batch_extra=" + std::to_string(stats.batch_extra);
     if (stats.branch_saved) {
@@ -1518,7 +1773,12 @@ PosixZenzBackend CreateLlamaVerifyBackend(
         !stats.conditions_dropped && !stats.context_steps_dropped)
       response.debug +=
           " branch_id=" + std::to_string(branch_id) + " batch_verify=1";
-    if (rerank && (!ready || ready())) response.debug += " rinna=1";
+    if (rerank && (!ready || ready())) {
+      response.debug += " rinna=1";
+      if (cacheable && stats.gpu && current.index &&
+          !PeerClosed(request.peer_fd))
+        comparison->last = current;
+    }
     return response;
   };
 }

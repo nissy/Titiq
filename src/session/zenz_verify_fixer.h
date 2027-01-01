@@ -83,6 +83,8 @@ class ZenzVerifyFixer {
     kFailed,
     kDirectComparison,
     kLocalComparison,
+    // Only the proposed compound was scored. Keep the unscored original.
+    kCompoundRejected,
   };
 
   struct Step {
@@ -150,8 +152,22 @@ class ZenzVerifyFixer {
   // of this sentence without accepting a fix or requesting another score.
   void OnKeptSpelling();
   bool has_kept_spelling() const { return !kept_spellings_.empty(); }
+  // Offer a dictionary alternative before the first model request. It
+  // must pass the same conversion and rejection checks as any other edit.
+  void OfferCompound(std::string value);
+  // A score returned with the original verification is usable only if
+  // ordinary edits left the original unchanged and no later score ran.
+  bool OfferScoredHomophone(std::string value);
+  bool checking_compound() const { return checking_compound_; }
+  // The contextual proposals must preserve the reading of a single word.
+  bool IsContextualProposal() const {
+    return phase_ == Phase::kConvert && choice_ < choices_.size() &&
+           (checking_compound_ || choices_[choice_].second < threshold_);
+  }
   // The answer to a kVerify step: its tokens, or nullopt if it failed.
-  void OnVerified(std::optional<std::vector<zenz::ZenzTokenInfo>> tokens);
+  // A contextual margin is only valid for the first complete prompt.
+  void OnVerified(std::optional<std::vector<zenz::ZenzTokenInfo>> tokens,
+                  std::optional<float> initial_margin = std::nullopt);
   // The answer to a kConvert step.
   void OnConverted(const ConversionResult& result);
 
@@ -305,7 +321,7 @@ class ZenzVerifyFixer {
 
   void TryNextChoice();
   bool CanAnticipateEdit() const;
-  void FindNextEdit();
+  void FindNextEdit(std::optional<float> initial_margin = std::nullopt);
   void Finish(Stop stop);
 
   struct KeptSpelling {
@@ -423,6 +439,7 @@ class ZenzVerifyFixer {
   std::string prefix_;
   Phase phase_ = Phase::kVerifySentence;
   Stop stop_ = Stop::kNone;
+  bool checking_compound_ = false;
   int verifies_ = 0;
   int fixes_ = 0;
 

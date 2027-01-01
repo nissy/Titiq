@@ -449,6 +449,35 @@ TEST_F(EnglishVariantsRewriterTest, DoNotAddDuplicatedCandidates) {
   }
 }
 
+TEST_F(EnglishVariantsRewriterTest, FirstExpansionSeesSkippedOriginals) {
+  Segments segments;
+  Segment* seg = segments.push_back_segment();
+  seg->set_key("てすとを");
+  const auto add = [&](const std::string& stem) {
+    auto* row = seg->add_candidate();
+    row->key = "てすとを";
+    row->content_key = "てすと";
+    row->value = stem + "を";
+    row->content_value = stem;
+    return row;
+  };
+  add("試験");
+  add("test");
+  // The reverse scan skips both rows before the first expansion. The
+  // protected uppercase spelling must still suppress its duplicate.
+  add("TEST")->attributes |= converter::Attribute::NO_VARIANTS_EXPANSION;
+  add("テスト");
+
+  EXPECT_TRUE(rewriter_->Rewrite(ConversionRequest(), &segments));
+  ASSERT_EQ(seg->candidates_size(), 5);
+  EXPECT_EQ(seg->candidate(0).value, "試験を");
+  EXPECT_EQ(seg->candidate(1).value, "testを");
+  EXPECT_EQ(seg->candidate(2).value, "Testを");
+  EXPECT_EQ(seg->candidate(2).content_value, "Test");
+  EXPECT_EQ(seg->candidate(3).value, "TESTを");
+  EXPECT_EQ(seg->candidate(4).value, "テストを");
+}
+
 TEST_F(EnglishVariantsRewriterTest, KeepRank) {
   Segments segments;
   const ConversionRequest request;

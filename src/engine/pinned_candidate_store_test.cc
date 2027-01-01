@@ -48,6 +48,7 @@ void CheckInvalidFileIsPreserved(const std::string& contents) {
   ASSERT_TRUE(FileUtil::SetContents(path, contents).ok());
 
   PinnedCandidateStore store(path);
+  EXPECT_FALSE(store.CaptureUnpinnedRevision("こうしょう"));
   EXPECT_FALSE(store.Lookup("こうしょう").has_value());
   EXPECT_FALSE(store.Pin("こうしょう", "考証"));
   EXPECT_FALSE(store.Unpin("こうしょう", "交渉"));
@@ -110,6 +111,22 @@ TEST(PinnedCandidateStoreTest, MaximumEntriesAllowsReplacementNotInsertion) {
   EXPECT_TRUE(*unchanged == contents);
   EXPECT_TRUE(store.Pin("key0", "replacement"));
   EXPECT_EQ(store.Lookup("key0"), "replacement");
+}
+
+TEST(PinnedCandidateStoreTest, FirstUnpinnedRevisionIncludesLazyLoad) {
+  auto temp_dir = mozc::TempDirectory::Default().CreateTempDirectory();
+  ASSERT_TRUE(temp_dir.ok());
+  const std::string path = FileUtil::JoinPath(temp_dir->path(), "pins.tsv");
+  PinnedCandidateStore store(path);
+  const auto first = store.CaptureUnpinnedRevision("かんき");
+  ASSERT_TRUE(first);
+  EXPECT_FALSE(store.Lookup("かんき"));
+  EXPECT_EQ(store.CaptureUnpinnedRevision("かんき"), first);
+  ASSERT_TRUE(store.Pin("かんき", "換気"));
+  EXPECT_FALSE(store.CaptureUnpinnedRevision("かんき"));
+  EXPECT_NE(store.CaptureUnpinnedRevision("きかい"), first);
+  PinnedCandidateStore reopened(path);
+  EXPECT_FALSE(reopened.CaptureUnpinnedRevision("かんき"));
 }
 
 TEST(PinnedCandidateStoreTest, MissingFileCanBeCreated) {

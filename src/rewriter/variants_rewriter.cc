@@ -65,6 +65,19 @@ using ::mozc::converter::Attribute;
 using ::mozc::converter::Candidate;
 using ::mozc::dictionary::PosMatcher;
 
+// CharacterFormManager leaves these scripts unchanged in both the
+// preferred and alternative forms. Check each character, including symbols
+// that a whole-string script classification could skip.
+bool HasFixedJapaneseWidth(absl::string_view value) {
+  const Utf8AsChars32 chars(value);
+  for (auto it = chars.begin(); it != chars.end(); ++it) {
+    if (!it.ok()) return false;
+    const auto script = Util::GetScriptType(*it);
+    if (script != Util::KANJI && script != Util::HIRAGANA) return false;
+  }
+  return !value.empty();
+}
+
 // Returns true if |full| has the corresponding half width form.
 bool IsConvertibleToHalfWidthForm(const absl::string_view full) {
   // TODO(b/209357879): remove this line once FullWidthToHalfWidth() itself will
@@ -592,6 +605,13 @@ bool VariantsRewriter::GenerateAlternatives(
   secondary_content_value->clear();
   primary_inner_segment_boundary->clear();
   secondary_inner_segment_boundary->clear();
+
+  // Leave inner segments and independent content spellings to the normal
+  // conversion path. The caller still assigns the original description.
+  if (original.inner_segment_boundary.empty() &&
+      original.value.starts_with(original.content_value) &&
+      HasFixedJapaneseWidth(original.value))
+    return false;
 
   const config::CharacterFormManager* manager =
       CharacterFormManager::GetCharacterFormManager();

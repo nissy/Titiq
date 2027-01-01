@@ -472,7 +472,12 @@ class Session {
     ZenzBranch branch;
     uint32_t generation = 0;
     std::string key;
-    float confidence_margin = 0.0f;
+    bool contextual_word = false;
+    bool complete_compound_context = false;
+    // From before the first dictionary lookup, including a reused live path.
+    std::optional<uint64_t> homophone_revision;
+    std::vector<std::string> homophones;
+    std::string scored_homophone;
     std::string context_class;
     bool has_prompt_context = false;
     // An empty history is sufficient for the original first-kana and
@@ -1020,6 +1025,7 @@ class Session {
   bool OutputPendingZenzCheck(commands::Command* command) const;
   bool ApplyZenzLiveCorrection(mozc::commands::Command* command);
   void InvalidateShownConversion();
+  bool HasPlainConversionInput() const;
   bool CanReuseConversion() const;
   bool MatchesConversion(const CapturedConversion& capture,
                          const PendingZenzLiveCorrection& pending) const;
@@ -1104,6 +1110,7 @@ class Session {
   bool SubmitFocusCandidate(const std::string& baseline);
   bool RerankEnabled() const;
   bool RerankEnabledOnSpace() const;
+  bool CanCompareHomophones() const;
   int64_t ReviewBudgetMsec() const;
   bool ReviewAllowed() const;
   bool CanStartReview() const;
@@ -1116,13 +1123,15 @@ class Session {
   bool SubmitNamedWindow(const std::string& baseline);
   std::optional<engine::ConversionForCheck> CheckFocusPath(
       const std::string& baseline, const std::string& target,
-      const engine::ConversionPreferences& preferences) const;
+      const engine::ConversionPreferences& preferences,
+      bool homophone = false) const;
   void PrepareReplay(const std::string& baseline,
                      const ZenzVerifyFixer::FocusSentence& candidate,
                      size_t source = 0);
   bool SubmitRerank(const std::string& baseline);
   bool ValidateFocusCandidate(const std::string& baseline,
-                              std::vector<size_t>* offsets);
+                              std::vector<size_t>* offsets,
+                              bool homophone = false);
   // Runs the check and fix of ZenzCheck() until it needs Zenz (then
   // asks and waits) or ends (then shows the result).
   bool AdvanceZenzVerifyCorrection(mozc::commands::Command* command);

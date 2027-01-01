@@ -17,6 +17,7 @@ mozc_cc_library(
     visibility = [
         "//engine:__pkg__",
         "//session:__pkg__",
+        "//zenz_scorer:__pkg__",
     ],
     deps = [
         ":wire_protocol",

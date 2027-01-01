@@ -49,6 +49,9 @@ class ZenzUnixSocketClient final : public ZenzClient {
                        absl::Duration startup_timeout);
   ~ZenzUnixSocketClient() override = default;
 
+  void SetProbeTimeoutForTesting(absl::Duration timeout) {
+    probe_timeout_ = timeout;
+  }
   bool IsAvailable() const override;
   bool SupportsRerankPreparation() const override { return true; }
   ZenzLiveResponse Convert(const ZenzLiveRequest& request) override;
@@ -81,6 +84,10 @@ class ZenzUnixSocketClient final : public ZenzClient {
   SocketIdentity refusing_socket_;
   // Worker only. A replacement process needs its own preparation.
   SocketIdentity prepared_socket_;
+  // Worker only. A probe never authorizes a different process.
+  absl::Duration probe_timeout_ = absl::Milliseconds(5);
+  ZenzBranch probed_peer_;
+  bool supports_homophones_ = false;
 };
 
 }  // namespace session

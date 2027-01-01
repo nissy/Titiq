@@ -299,6 +299,7 @@ mozc_cc_library(
         "//protocol:input_privacy",
         "//request:conversion_request",
         "//transliteration",
+        "//zenz:kana_stem",
         "//zenz:token_info",
         "//zenz:unix_socket_path",
         "//zenz:wire_protocol",

@@ -130,22 +130,30 @@ class CollocationRewriter : public RewriterInterface {
 };
 
 // Runs after user history so that a contextual choice cannot mask learning.
-class ThreeSegmentRewriter final : public RewriterInterface {
+class PostHistoryCollocationRewriter final : public RewriterInterface {
  public:
-  ThreeSegmentRewriter(
+  PostHistoryCollocationRewriter(
+      const dictionary::DictionaryInterface& dictionary,
       const dictionary::PosMatcher& pos_matcher,
       collocation_rewriter_internal::SuppressionFilter suppression_filter)
-      : first_name_id_(pos_matcher.GetFirstNameId()),
+      : dictionary_(dictionary),
+        pos_matcher_(pos_matcher),
+        first_name_id_(pos_matcher.GetFirstNameId()),
         last_name_id_(pos_matcher.GetLastNameId()),
         suppression_filter_(std::move(suppression_filter)) {}
 
-  static std::unique_ptr<ThreeSegmentRewriter> Create(
+  static std::unique_ptr<PostHistoryCollocationRewriter> Create(
+      const dictionary::DictionaryInterface& dictionary,
       const dictionary::PosMatcher& pos_matcher, absl::string_view data);
 
   bool Rewrite(const ConversionRequest& request,
                Segments* segments) const override;
 
  private:
+  bool RewriteAfterText(const ConversionRequest& request,
+                        Segment* segment) const;
+  const dictionary::DictionaryInterface& dictionary_;
+  const dictionary::PosMatcher pos_matcher_;
   const uint16_t first_name_id_;
   const uint16_t last_name_id_;
   collocation_rewriter_internal::SuppressionFilter suppression_filter_;
