@@ -320,6 +320,53 @@ TEST(PosixZenzScorerServerTest, RerankPreparationIsSeparateFromConversion) {
   }
 }
 
+TEST(PosixZenzScorerServerTest, RerankBudgetIsIndependentOfTransportTimeout) {
+  const ScopedTestDirectory directory;
+  const std::string path = directory.path() + "/scorer.sock";
+  PosixZenzRequest received;
+  PosixZenzScorerServer server(path, [&](const PosixZenzRequest& request) {
+    received = request;
+    PosixZenzResponse response;
+    response.status = kZenzWireStatusOk;
+    return response;
+  });
+  std::string error;
+  ASSERT_TRUE(server.Start(&error));
+  const auto check = [&](bool rerank, uint32_t budget, uint32_t transport) {
+    SCOPED_TRACE(budget);
+    const int fd = Connect(path);
+    ASSERT_GE(fd, 0);
+    ZenzWireRequestHeader header = {};
+    header.magic = kZenzWireMagic;
+    header.kind = kZenzWireKindRequest;
+    header.version =
+        rerank ? zenz::kZenzWireVersionRerank : zenz::kZenzWireVersionVerify;
+    header.timeout_msec = budget;
+    header.prompt_size = 1;
+    const std::string target = rerank ? std::string("Ba\0b", 4) : "a";
+    zenz::ZenzWireVerifyHeader size = {static_cast<uint32_t>(target.size())};
+    ASSERT_TRUE(WriteChunks(fd, &header, sizeof(header)));
+    ASSERT_TRUE(WriteChunks(fd, &size, sizeof(size)));
+    ASSERT_TRUE(WriteChunks(fd, "p", 1));
+    ASSERT_TRUE(WriteChunks(fd, target.data(), target.size()));
+    ASSERT_TRUE(server.ServeOne(2000, &error));
+    ZenzWireResponseHeader response = {};
+    ASSERT_TRUE(ReadAll(fd, &response, sizeof(response)));
+    ::close(fd);
+    EXPECT_EQ(response.status, kZenzWireStatusOk);
+    EXPECT_EQ(received.rerank, rerank);
+    EXPECT_EQ(received.timeout_msec, transport);
+    EXPECT_EQ(received.rerank_budget_msec, rerank ? budget : 0);
+  };
+  check(true, 0, 30000);
+  check(true, 1, 50);
+  check(true, 40, 50);
+  check(true, 41, 50);
+  check(true, 51, 51);
+  check(true, 30001, 30000);
+  check(false, 40, 50);
+}
+
 TEST(PosixZenzScorerServerTest, HomophonesRequireInitialCheckAndBoundedList) {
   const ScopedTestDirectory directory;
   const std::string path = directory.path() + "/scorer.sock";

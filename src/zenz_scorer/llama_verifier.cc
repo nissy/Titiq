@@ -1114,25 +1114,26 @@ bool PeerClosed(int fd) {
   return read == 0;
 }
 
-// Stops the verifier's work while `fd`'s client is gone, asking at most
-// every kPeerCheckInterval.
+// ggml asks its first CPU worker after each operation. Poll the socket on
+// the first callback and then at intervals, retaining a detected disconnect.
+// Each synchronous inference owns its check. Check boundaries directly.
+auto PollPeerAtIntervals(int fd, std::chrono::microseconds interval) {
+  return [fd, interval, next = std::chrono::steady_clock::time_point(),
+          closed = false]() mutable {
+    if (closed) return true;
+    const auto now = std::chrono::steady_clock::now();
+    if (now < next) return false;
+    next = now + interval;
+    closed = PeerClosed(fd);
+    return closed;
+  };
+}
+
 class ScopedStopOnPeerClose final {
  public:
   ScopedStopOnPeerClose(LlamaVerifier& verifier, int fd)
       : verifier_(verifier) {
-    verifier_.SetStop([fd, next = std::chrono::steady_clock::time_point(),
-                       closed = false]() mutable {
-      if (closed) {
-        return true;
-      }
-      const auto now = std::chrono::steady_clock::now();
-      if (now < next) {
-        return false;
-      }
-      next = now + kPeerCheckInterval;
-      closed = PeerClosed(fd);
-      return closed;
-    });
+    verifier_.SetStop(PollPeerAtIntervals(fd, std::chrono::microseconds(500)));
   }
   ~ScopedStopOnPeerClose() { verifier_.SetStop(nullptr); }
 
@@ -1140,7 +1141,6 @@ class ScopedStopOnPeerClose final {
   ScopedStopOnPeerClose& operator=(const ScopedStopOnPeerClose&) = delete;
 
  private:
-  static constexpr std::chrono::microseconds kPeerCheckInterval{500};
   LlamaVerifier& verifier_;
 };
 
@@ -1391,7 +1391,10 @@ PosixZenzResponse CompareSentences(const PosixZenzRequest& request,
   const auto context =
       std::string_view(request.prompt).substr(begin, end - begin);
   if (two_words && context.empty()) return result;
-  const auto scores = score(context, choices, stop);
+  constexpr std::chrono::microseconds kReviewInterval{100};
+  const auto scores = score(
+      context, choices, PollPeerAtIntervals(request.peer_fd, kReviewInterval),
+      request.rerank_budget_msec);
   if (stop() || scores.size() != choices.size() ||
       !std::all_of(scores.begin(), scores.end(),
                    [](double v) { return std::isfinite(v); }))
@@ -1432,7 +1435,10 @@ PosixZenzResponse CompareSentences(const PosixZenzRequest& request,
   if (two_words && best == 2) minimum = 0;
   if (margin >= minimum) {
     if (auto tail = AfterEcho(context, choices.front(), choices[best])) {
-      const auto local = score(*tail, {choices.front(), choices[best]}, stop);
+      const auto local =
+          score(*tail, {choices.front(), choices[best]},
+                PollPeerAtIntervals(request.peer_fd, kReviewInterval),
+                request.rerank_budget_msec);
       if (stop() || local.size() != 2 || !std::isfinite(local[1] - local[0]))
         return result;
       if (local[1] - local[0] < minimum ||
@@ -1526,11 +1532,39 @@ PosixZenzResponse CompareSentences(const PosixZenzRequest& request,
   return result;
 }
 
-// Remember only a winning position and a process-keyed tag, never a
+struct HomophoneDecision {
+  size_t index = 0;
+  uint8_t lower_mask = 0;
+};
+
+// An ordinary correction can end on any of the original alternatives.
+// Require the selected word itself (including after dictionary tie-breaking)
+// to lead every competitor on gain, and beat that baseline in context.
+HomophoneDecision CompareHomophones(const std::vector<std::string>& words,
+                                    const std::vector<ContextScore>& scores) {
+  static_assert(zenz::kMaxHomophones <= 8);
+  const size_t index = internal::SelectHomophone(words, scores);
+  if (!index) return {};
+  HomophoneDecision result{index};
+  if (zenz::HomophoneForm::Parse(words[index]) !=
+      zenz::HomophoneForm::Parse(words.front()))
+    return result;
+  uint8_t mask = 0;
+  for (size_t i = 0; i < scores.size(); ++i) {
+    if (i == index) continue;
+    const double lead = scores[index].gain - scores[i].gain;
+    if (!std::isfinite(lead) || lead < std::log(2.0)) return result;
+    if (scores[index].with_context > scores[i].with_context) mask |= 1u << i;
+  }
+  result.lower_mask = mask;
+  return result;
+}
+
+// Remember only positions and a process-keyed tag, never a
 // second copy of the prompt or the candidates. Lengths delimit raw bytes,
 // including the prompt boundary and every candidate in dictionary order.
 struct LastComparison {
-  size_t index = 0;
+  HomophoneDecision decision;
 #if defined(__APPLE__)
   using Tag = std::array<unsigned char, CC_SHA256_DIGEST_LENGTH>;
   Tag tag{};
@@ -1603,35 +1637,37 @@ class ContextComparison {
 
   void Cancel() { cancel_.store(true); }
 
-  size_t Take() {
+  HomophoneDecision Take() {
     const auto until =
         std::min(deadline_, Clock::now() + std::chrono::microseconds(500));
     if (work_.wait_until(until) != std::future_status::ready) {
       Cancel();
-      return 0;
+      return {};
     }
     try {
       return work_.get();
     } catch (...) {
-      return 0;
+      return {};
     }
   }
 
  private:
-  size_t Compare(const ContextBatchScore& score, std::string context,
-                 std::vector<std::string> words) const {
+  HomophoneDecision Compare(const ContextBatchScore& score, std::string context,
+                            std::vector<std::string> words) const {
     const auto stop = [this] {
       return cancel_.load() || Clock::now() >= deadline_;
     };
-    if (stop()) return 0;
+    if (stop()) return {};
     const auto scores = score(context, words, stop);
-    return stop() ? 0 : internal::SelectHomophone(words, scores);
+    if (stop()) return {};
+    const auto decision = CompareHomophones(words, scores);
+    return stop() ? HomophoneDecision{} : decision;
   }
 
   std::atomic<bool> cancel_{false};
   Clock::time_point deadline_;
   // Destroy first: the worker reads the cancellation flag and deadline.
-  std::future<size_t> work_;
+  std::future<HomophoneDecision> work_;
 };
 
 }  // namespace
@@ -1704,8 +1740,8 @@ PosixZenzBackend CreateLlamaVerifyBackend(
     const bool cacheable =
         eligible && verifier->reuses_gpu_prefix() && request.timeout_msec > 0;
     if (cacheable) current.Identify(request);
-    const bool matched =
-        cacheable && loaded && previous.index && current.Matches(previous);
+    const bool matched = cacheable && loaded && previous.decision.index &&
+                         current.Matches(previous);
     const bool comparing =
         eligible && !matched && comparison->Start(gains, request);
     if (!verifier->Verify(request.prompt, request.verify_target, &tokens,
@@ -1722,11 +1758,14 @@ PosixZenzBackend CreateLlamaVerifyBackend(
       } else if (matched && stats.gpu &&
                  stats.reused_tokens ==
                      stats.prompt_tokens + stats.target_tokens) {
-        current.index = previous.index;
+        current.decision = previous.decision;
       } else if (comparing) {
-        current.index = comparison->Take();
+        current.decision = comparison->Take();
       }
-      response.value.assign(1, static_cast<char>(current.index));
+      response.value.assign(1, static_cast<char>(current.decision.index));
+      if (current.decision.lower_mask)
+        response.value.push_back(
+            static_cast<char>(current.decision.lower_mask));
     }
     response.token_info = ::mozc::zenz::EncodeZenzTokenInfo(tokens);
     if (response.token_info.empty()) {
@@ -1755,7 +1794,8 @@ PosixZenzBackend CreateLlamaVerifyBackend(
       response.debug +=
           " homophones=" + std::to_string(request.homophones.size()) +
           " homophone_started=" + std::to_string(comparing) +
-          " homophone_reused=" + std::to_string(matched && current.index) +
+          " homophone_reused=" +
+          std::to_string(matched && current.decision.index) +
           " homophone_index=" +
           std::to_string(static_cast<unsigned char>(response.value.front()));
     }
@@ -1775,7 +1815,7 @@ PosixZenzBackend CreateLlamaVerifyBackend(
           " branch_id=" + std::to_string(branch_id) + " batch_verify=1";
     if (rerank && (!ready || ready())) {
       response.debug += " rinna=1";
-      if (cacheable && stats.gpu && current.index &&
+      if (cacheable && stats.gpu && current.decision.index &&
           !PeerClosed(request.peer_fd))
         comparison->last = current;
     }

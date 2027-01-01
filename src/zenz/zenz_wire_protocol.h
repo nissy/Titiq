@@ -82,7 +82,9 @@ inline constexpr uint16_t kZenzWireVersionRerank = 4;
 inline constexpr uint16_t kZenzWireVersionBatchVerify = 5;
 // Initial verification only. The NUL-separated target starts with the
 // ordinary verification target. The ordinary token response also carries
-// one index byte (zero keeps the original). Probe before sending choices.
+// one index byte (zero keeps the original). An optional nonzero second
+// byte marks lower-scoring baselines by position for conflicts with later
+// corrections. Probe before sending choices.
 inline constexpr uint16_t kZenzWireVersionHomophones = 6;
 inline constexpr uint32_t kMaxHomophones = 8;
 inline constexpr uint32_t kMaxRerankChoices = 16;

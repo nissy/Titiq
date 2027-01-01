@@ -76,13 +76,14 @@ struct ZenzLiveResponse {
 
   bool ok = false;
   bool timeout = false;
+  uint8_t homophone_index = 0;
+  uint8_t homophone_lower_mask = 0;
 
   absl::Duration latency = absl::ZeroDuration();
 
   // For a verify request, the checked tokens (see ZenzLiveRequest::verify).
   std::vector<zenz::ZenzTokenInfo> tokens;
   ZenzBranch branch;
-  size_t homophone_index = 0;
 };
 
 class ZenzClient {

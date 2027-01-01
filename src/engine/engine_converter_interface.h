@@ -42,9 +42,11 @@
 
 #include "absl/functional/function_ref.h"
 #include "absl/strings/string_view.h"
+#include "absl/time/time.h"
 #include "absl/types/span.h"
 #include "base/conversion_revision.h"
 #include "composer/composer.h"
+#include "converter/attribute.h"
 #include "converter/converter_interface.h"
 #include "converter/reading_search.h"
 #include "converter/segments.h"
@@ -115,6 +117,38 @@ struct CheckedSegmentPlan {
   // Require an exact replay of the selected non-name and its typed reading.
   bool restore_focus_source = false;
   SegmentReplay replay = SegmentReplay::kStandard;
+  // A Space conversion still has to publish the result before the review
+  // expires. Later conversion of an already visible live fix is not timed.
+  absl::Time publish_before = absl::InfiniteFuture();
+  // A homophone can be verified without a focus candidate list. Keep only
+  // the approved reading and spelling, never a candidate to reinsert.
+  struct Homophone {
+    std::string key;
+    std::string value;
+    // A later key ages conversion history. Recheck a displayed live word
+    // under a fresh, stable revision while retaining the dictionary stamp.
+    std::optional<uint64_t> initial_revision;
+  };
+  std::optional<Homophone> homophone = std::nullopt;
+  bool ChecksPublication() const {
+    return homophone.has_value() || replay == SegmentReplay::kBoundaryShift;
+  }
+
+  // ReadsAsAnother alone misses spelling corrections and partial metadata.
+  static bool IsBoundaryWord(const converter::Candidate& head) {
+    using converter::Attribute;
+    return head.reading_correction ==
+               converter::Candidate::ReadingCorrection::kNone &&
+           head.corrected_reading.empty() && !head.typing_correction_origin &&
+           !head.typing_correction_scope && !head.segment_history_match &&
+           !head.collocation_id && head.user_dictionary_spans.empty() &&
+           head.proper_noun_spans.empty() &&
+           !(head.attributes &
+             (Attribute::SPELLING_CORRECTION | Attribute::TYPING_CORRECTION |
+              Attribute::TYPING_COMPLETION | Attribute::POST_CORRECTION |
+              Attribute::COMMAND_CANDIDATE));
+  }
+
   // Index refers to the constrained replay, not the original conversion.
   bool MatchesJoinedPath(size_t index, absl::string_view key,
                          absl::string_view value) const {

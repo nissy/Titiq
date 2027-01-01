@@ -10,6 +10,7 @@
 #include <future>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "llama.h"
@@ -79,6 +80,57 @@ TEST_F(LoadedRinnaTest, SharedPrefixAndIndependentCalls) {
   const auto batch = scorer_.Score("今日は", {b, "夕方の空", a});
   ASSERT_EQ(batch.size(), 3);
   EXPECT_NEAR(pair[0] - pair[1], batch[2] - batch[0], 0.05);
+}
+
+TEST_F(LoadedRinnaTest, ShortReviewDoesNotAffectFollowingRequests) {
+  const std::vector<std::string> words{"朝の電車が遅れた", "朝の電車が送れた"};
+  const auto initial = scorer_.Score("今日は", words);
+  const auto gains = scorer_.ContextGains("今日は", words);
+  ASSERT_EQ(initial.size(), 2);
+  ASSERT_EQ(gains.size(), 2);
+  const std::pair normal{4, 4};
+  ASSERT_EQ(scorer_.ThreadCountsForTesting(), normal);
+  for (auto budget : {40u, 41u, 50u, 1u, 0u}) {
+    SCOPED_TRACE(budget);
+    const auto expected = budget && budget <= 40 ? std::pair{1, 1} : normal;
+    // The first stop check precedes decode. Observe the actual llama
+    // settings from its abort callback without changing the model.
+    std::pair<int, int> observed;
+    int checks = 0;
+    int first_graph_check = 2;
+    const auto observe = [&] {
+      if (++checks == first_graph_check)
+        observed = scorer_.ThreadCountsForTesting();
+      return false;
+    };
+    const auto pair = scorer_.Score("今日は", words, observe, budget);
+    EXPECT_EQ(observed, expected);
+    EXPECT_EQ(scorer_.ThreadCountsForTesting(), normal);
+    ASSERT_EQ(pair.size(), 2);
+    EXPECT_NEAR(pair[0] - pair[1], initial[0] - initial[1], 0.05);
+    EXPECT_EQ(pair[0] > pair[1], initial[0] > initial[1]);
+    checks = 0;
+    observed = {};
+    const auto cancel = [&] {
+      observe();
+      return checks >= first_graph_check;
+    };
+    EXPECT_TRUE(scorer_.Score("昨日は", words, cancel, budget).empty());
+    EXPECT_EQ(observed, expected);
+    EXPECT_EQ(scorer_.ThreadCountsForTesting(), normal);
+    EXPECT_EQ(scorer_.Score("今日は", words), initial);
+    // Paired scoring has two checks before the graph callback.
+    checks = 0;
+    first_graph_check = 3;
+    observed = {};
+    const auto next = scorer_.ContextGains("今日は", words, observe);
+    EXPECT_EQ(observed, normal);
+    ASSERT_EQ(next.size(), gains.size());
+    for (size_t i = 0; i < next.size(); ++i) {
+      EXPECT_DOUBLE_EQ(next[i].gain, gains[i].gain);
+      EXPECT_DOUBLE_EQ(next[i].with_context, gains[i].with_context);
+    }
+  }
 }
 
 TEST_F(LoadedRinnaTest, HomophoneGainsMatchTwoIndependentPasses) {

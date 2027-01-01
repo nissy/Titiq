@@ -431,8 +431,9 @@ class EngineConverter : public EngineConverterInterface {
   // The segments of the conversion with a surface prefix list only the
   // candidates on the prefix's path: adds those of the same segments
   // converted freely (Mozc's own word first) after the prefix's candidate.
-  void AddFreeCandidates(const ConversionRequest& request,
-                         Segments* segments) const;
+  // Return false only if history vetoes a homophone before merging.
+  bool AddFreeCandidates(const ConversionRequest& request, Segments* segments,
+                         bool reject_history) const;
   // Check the prefix after ranking and exclude its automatic choices
   // from learning.
   bool MarkSurfacePrefixSegments(absl::string_view prefix,

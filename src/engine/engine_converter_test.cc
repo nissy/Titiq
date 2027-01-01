@@ -7153,7 +7153,7 @@ TEST_F(EngineConverterTest, ConvertForCheckChangesNothing) {
   EXPECT_EQ(kept.segment(0).key(), "きょう");
 }
 
-TEST_F(EngineConverterTest, HomophonesKeepTheFirstEligibleEightSpellings) {
+TEST_F(EngineConverterTest, HomophonesKeepEligibleSpellingsAndRespectHistory) {
   config_->set_use_zenz_live_correction(true);
   config_->set_use_rinna_reranking(true);
   auto mock = std::make_shared<MockConverter>();
@@ -7207,6 +7207,64 @@ TEST_F(EngineConverterTest, HomophonesKeepTheFirstEligibleEightSpellings) {
   EXPECT_EQ(unlearned->homophones, initial->homophones);
   context.set_is_private_input(true);
   auto hidden = collect();
+  ASSERT_TRUE(hidden);
+  EXPECT_TRUE(hidden->homophones.empty());
+}
+
+TEST_F(EngineConverterTest, HomophonesUseRecentKanjiOnlyInTheFinalSlot) {
+  config_->set_use_zenz_live_correction(true);
+  config_->set_use_rinna_reranking(true);
+  auto mock = std::make_shared<MockConverter>();
+  EngineConverter engine(mock, request_, config_);
+  composer_->InsertCharacterPreedit("こうしょう");
+  Context context;
+  Segments source;
+  auto* part = source.add_segment();
+  part->set_key("こうしょう");
+  const auto add = [&](const char* value) {
+    auto* row = part->add_candidate();
+    row->key = row->content_key = "こうしょう";
+    row->value = row->content_value = value;
+  };
+  for (const char* word :
+       {"交渉", "公証", "公称", "考証", "鉱床", "高尚", "工廠", "口承", "交渉",
+        "校章", "校章", "校章入り", "校正", "工商", "工匠"})
+    add(word);
+  part->mutable_candidate(9)->attributes |=
+      converter::Attribute::USER_DICTIONARY;
+  part->mutable_candidate(12)->corrected_reading = "こうせい";
+  const auto expect = [&](const char* left, const char* last) {
+    SCOPED_TRACE(left);
+    context.set_preceding_text(left);
+    EXPECT_CALL(*mock, StartConversion(_, _))
+        .WillOnce(DoAll(SetArgPointee<1>(source), Return(true)));
+    auto result = engine.ConvertForCheck(
+        *composer_, context, engine.conversion_preferences(), nullptr, nullptr);
+    ASSERT_TRUE(result);
+    EXPECT_THAT(result->homophones,
+                ::testing::ElementsAre("交渉", "公証", "公称", "考証", "鉱床",
+                                       "高尚", "工廠", last));
+  };
+  expect("職人の匠の", "口承");
+  expect("工業の", "工商");
+  expect("口の工事", "口承");
+  expect("工事の承諾を", "口承");
+  // A repeated head, a rejected spelling and its duplicate, another form,
+  // and a reading correction cannot supply the final slot.
+  expect("学校での交流", "口承");
+  expect("工あいうえおかき", "工商");
+  expect("工あいうえおかきく", "口承");
+  while (part->candidates_size() < 31) add("交渉");
+  add("高翔");
+  add("公傷");
+  expect("高く", "高翔");
+  expect("公務での", "口承");
+  context.set_zenz_preceding_text("別の前文");
+  context.set_preceding_text("工業の");
+  EXPECT_CALL(*mock, StartConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(source), Return(true)));
+  auto hidden = engine.ConvertForCheck(
+      *composer_, context, engine.conversion_preferences(), nullptr, nullptr);
   ASSERT_TRUE(hidden);
   EXPECT_TRUE(hidden->homophones.empty());
 }

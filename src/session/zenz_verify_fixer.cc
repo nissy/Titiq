@@ -21,6 +21,7 @@
 #include "base/number_util.h"
 #include "base/strings/japanese.h"
 #include "base/util.h"
+#include "converter/particle_reading.h"
 #include "prediction/number_decoder.h"
 #include "zenz/kana_stem.h"
 #include "zenz/zenz_token_info.h"
@@ -107,7 +108,8 @@ enum class MissingContinuation { kLeastReported, kScoredToken };
 std::optional<ZenzVerifyDisagreement> FindDisagreement(
     const std::vector<zenz::ZenzTokenInfo>& tokens, absl::string_view sentence,
     float threshold, const ZenzProtectedRanges& protected_ranges,
-    const ZenzProtectedRanges& collocations, MissingContinuation fallback) {
+    const ZenzProtectedRanges& collocations, MissingContinuation fallback,
+    std::optional<ZenzVerifyDisagreement>* weak = nullptr) {
   if (tokens.empty()) {
     return std::nullopt;
   }
@@ -159,6 +161,15 @@ std::optional<ZenzVerifyDisagreement> FindDisagreement(
     const float minimum =
         promoted ? std::max(threshold, kStrongPreference) : threshold;
     if (margin < minimum) {
+      // Keep the first weaker suggestion only in case the ordinary scan
+      // finds no actionable disagreement anywhere in the sentence.
+      constexpr float kBoundaryMargin = 0.5f;
+      if (weak && !*weak && margin >= kBoundaryMargin) {
+        weak->emplace(
+            ZenzVerifyDisagreement{sentence.size() - rest.size(),
+                                   margin,
+                                   {{FirstChar(tops.front()->bytes), margin}}});
+      }
       continue;
     }
     ZenzVerifyDisagreement found;
@@ -752,15 +763,17 @@ ZenzVerifyFixer::InitialAlternatives(const ZenzVerifyFixer::Groups& groups,
 // Compare only single edits on a path which spells the actual answer.
 // The first differing byte can be inside a token spanning two segments.
 void ZenzVerifyFixer::AddCloseAlternatives(const FocusInput& input,
-                                           EditScope scope) {
+                                           EditScope scope,
+                                           bool allow_hiragana) {
   const auto& groups = input.review_groups;
   const auto& text = input.text;
   const auto base = Fold(text);
   const bool pair = groups.size() == 2;
-  if ((groups.size() < 3 && !(pair && scope == EditScope::kShortPair)) ||
+  if ((groups.size() < 3 && !(pair && scope == EditScope::kStandalonePair)) ||
       !input.ranges.empty() || !Spells(input.tokens, base))
     return;
   std::vector<FocusSentence> choices;
+  std::vector<FocusSentence> kana_choices;
   size_t offset = 0;
   for (size_t i = 0; i < groups.size(); ++i) {
     const auto& group = groups[i];
@@ -779,7 +792,8 @@ void ZenzVerifyFixer::AddCloseAlternatives(const FocusInput& input,
   offset = 0;
   for (size_t i = 0; i < groups.size(); ++i) {
     const auto& group = groups[i];
-    const auto from = Util::Utf8ToUtf32(Fold(group[0]));
+    const auto folded_from = Fold(group[0]);
+    const auto from = Util::Utf8ToUtf32(folded_from);
     for (size_t j = 1; j < group.size() && j < limit; ++j) {
       if (group[j].empty()) continue;
       auto candidate = text;
@@ -789,7 +803,8 @@ void ZenzVerifyFixer::AddCloseAlternatives(const FocusInput& input,
       const bool close = *gain >= -std::log(2.0f);
       if (!close && (!review_head || i != 0 || *gain < -std::log(10.0f)))
         continue;
-      const auto to = Util::Utf8ToUtf32(Fold(group[j]));
+      const auto folded_to = Fold(group[j]);
+      const auto to = Util::Utf8ToUtf32(folded_to);
       const auto [left, right] = ChangedSpan(from, to);
       const auto before = std::u32string_view(from).substr(left, right - left);
       const auto after = std::u32string_view(to).substr(
@@ -800,7 +815,22 @@ void ZenzVerifyFixer::AddCloseAlternatives(const FocusInput& input,
           LexicalNumeral(
               Util::Utf8ToUtf32(Fold(std::string_view(text).substr(0, offset))),
               before, after, std::u32string_view(from).substr(right));
-      if ((!SafeEdit(before, after) && !lexical) ||
+      // Folding can hide a width change outside the differing span.
+      const bool hiragana =
+          allow_hiragana && choices.empty() && j < 3 &&
+          *gain >= std::log(2.0f) && folded_from == group[0] &&
+          folded_to == group[j] && !before.empty() && !after.empty() &&
+          std::all_of(
+              before.begin(), before.end(),
+              [](char32_t c) {
+                return Util::GetScriptType(c) == Util::KANJI;
+              }) &&
+          std::all_of(
+              after.begin(), after.end(),
+              [](char32_t c) {
+                return Util::GetScriptType(c) == Util::HIRAGANA;
+              });
+      if ((!SafeEdit(before, after) && !lexical && !hiragana) ||
           before.find_first_of(kReviewNumberChars) != before.npos ||
           ProtectedReviewEdit(groups, i, group[j]))
         continue;
@@ -825,14 +855,17 @@ void ZenzVerifyFixer::AddCloseAlternatives(const FocusInput& input,
         first_strict_choice_ = rerank_choices_.size();
         continue;
       }
-      choices.push_back({.priority = *gain - 0.15f * j,
-                         .text = std::move(candidate),
-                         .changed = {{i, group[j]}},
-                         .replay = pair ? SegmentReplay::kShortPair
-                                        : SegmentReplay::kStandard});
+      auto& destination = hiragana ? kana_choices : choices;
+      destination.push_back({.priority = *gain - 0.15f * j,
+                             .text = std::move(candidate),
+                             .changed = {{i, group[j]}},
+                             .replay = pair ? SegmentReplay::kShortPair
+                                            : SegmentReplay::kStandard});
     }
     offset += group[0].size();
   }
+  // Kana spellings must never displace another supported edit.
+  if (choices.empty() && rerank_choices_.empty()) choices.swap(kana_choices);
   if (choices.empty()) return;
   std::stable_sort(
       choices.begin(), choices.end(),
@@ -900,6 +933,21 @@ std::optional<size_t> WordStartingAt(const ZenzVerifyFixer::Groups& groups,
       return std::nullopt;
   }
   return sentence.empty() ? word : std::nullopt;
+}
+
+std::optional<ZenzVerifyFixer::BoundaryShift> ProposedShift(
+    const ZenzVerifyFixer::Groups& groups, absl::string_view sentence,
+    const ZenzVerifyDisagreement& found) {
+  const auto& kana = found.choices.front().first;
+  char32_t from;
+  if (!converter::IsParticleReading(kana) ||
+      !Util::SplitFirstChar32(sentence.substr(found.offset), &from, nullptr) ||
+      !(zenz::NonNumericKanji(from) ||
+        Util::GetScriptType(from) == Util::KATAKANA))
+    return std::nullopt;
+  const auto right = WordStartingAt(groups, sentence, found.offset);
+  if (!right || *right == 0) return std::nullopt;
+  return ZenzVerifyFixer::BoundaryShift{*right, kana};
 }
 
 // A whole kanji at a token boundary, with an unambiguous first choice.
@@ -1567,14 +1615,18 @@ void ZenzVerifyFixer::StartFocus(
         if (has_context && stop_ == Stop::kScoreWorse && current->source == 0 &&
             first.text == baseline) {
           scope = EditScope::kReviewHead;
-        } else if (context == FocusContext::kShortStandalone &&
+        } else if (context == FocusContext::kStandalone &&
                    stop_ == Stop::kPassed && complete_prompts_ &&
                    first.review_groups.size() == 2 &&
                    current->source == verified_source_ &&
                    readings.size() == 2 && readings == initial_readings) {
-          scope = EditScope::kShortPair;
+          scope = EditScope::kStandalonePair;
         }
-        AddCloseAlternatives(*current, scope);
+        const bool allow_hiragana =
+            context == FocusContext::kStandalone && complete_prompts_ &&
+            stop_ == Stop::kPassed && verifies_ == 1 && !fixes_ &&
+            current->source == 0 && baseline == original_;
+        AddCloseAlternatives(*current, scope, allow_hiragana);
         if (rerank_choices_.empty() && current->ranges.empty() &&
             first.text != baseline) {
           rerank_choices_ =
@@ -1770,14 +1822,38 @@ void ZenzVerifyFixer::Finish(Stop stop) {
   phase_ = Phase::kDone;
 }
 
-bool ZenzVerifyFixer::OfferScoredHomophone(std::string value) {
-  if ((stop_ != Stop::kPassed && stop_ != Stop::kNoPath) || verifies_ != 1 ||
-      fixes_ || !complete_prompts_ || has_kept_spelling() ||
-      !protected_.empty() || sentence_ != original_ || value.empty() ||
-      value == original_ || focus_started_ || !FocusWinner().empty() ||
-      focus_inputs_.size() != 1 ||
+bool ZenzVerifyFixer::OfferScoredHomophone(std::vector<std::string> words,
+                                           uint8_t index, uint8_t lower_mask) {
+  if (!index || index >= words.size() || words.size() > zenz::kMaxHomophones ||
+      words.front() != original_)
+    return false;
+  auto& value = words[index];
+  if (!complete_prompts_ || has_kept_spelling() || !protected_.empty() ||
+      value.empty() || value == original_ || value == sentence_ ||
+      focus_started_ || !FocusWinner().empty() || focus_inputs_.empty() ||
       !CompleteWordScore(focus_inputs_.front().tokens, original_))
     return false;
+  if (verifies_ == 1) {
+    if ((stop_ != Stop::kPassed && stop_ != Stop::kNoPath) || fixes_ ||
+        sentence_ != original_ || focus_inputs_.size() != 1)
+      return false;
+  } else {
+    const bool rollback = stop_ == Stop::kScoreWorse &&
+                          sentence_ == original_ && complete_rollback_score_;
+    const auto baseline = std::find(words.begin(), words.end(), sentence_);
+    if ((!rollback && stop_ != Stop::kPassed) || !fixes_ ||
+        baseline == words.end() ||
+        !(lower_mask & (1u << (baseline - words.begin()))) ||
+        focus_inputs_.size() + rollback != static_cast<size_t>(verifies_) ||
+        focus_inputs_.back().text != sentence_)
+      return false;
+    for (size_t i = 0; i < focus_inputs_.size(); ++i) {
+      const auto& input = focus_inputs_[i];
+      if (!input.ranges.empty() ||
+          (i && !CompleteWordScore(input.tokens, input.text)))
+        return false;
+    }
+  }
   focus_winner_.text = std::move(value);
   return true;
 }
@@ -1852,7 +1928,9 @@ void ZenzVerifyFixer::OnVerified(
   if (phase_ != Phase::kVerifySentence) {
     return;
   }
-  if (!tokens.has_value() || tokens->empty()) {
+  if (!tokens.has_value() || tokens->empty() ||
+      (boundary_shift_ &&
+       (!complete_prompts_ || !CompleteWordScore(*tokens, sentence_)))) {
     // The sentence is not checked: only checked text is shown, and a fix
     // stands only if its own check finds it better. Mozc's sentence stays.
     sentence_ = original_;
@@ -1908,10 +1986,21 @@ void ZenzVerifyFixer::OnVerified(
         strictly_inferior_ = total < previous_->second;
       }
     }
+    complete_rollback_score_ = previous_->first == original_ &&
+                               protected_.empty() &&
+                               CompleteWordScore(*tokens, sentence_);
     sentence_ = previous_->first;
     prefix_ = previous_prefix_;
     protected_ = previous_protected_;
+    boundary_shift_.reset();
     Finish(Stop::kScoreWorse);
+    return;
+  }
+  // The shift was the sole fallback on an otherwise unchanged path.
+  // Its evidence covers this exact segmentation, never a chain of edits.
+  if (boundary_shift_) {
+    verified_source_ = focus_source_;
+    Finish(Stop::kPassed);
     return;
   }
   previous_ = {sentence_, total};
@@ -1936,8 +2025,16 @@ void ZenzVerifyFixer::FindNextEdit(std::optional<float> initial_margin) {
     if (sentence_.starts_with(prefix)) input.ranges.emplace_back(pos, pos + 1);
   }
   const std::string checked = Fold(sentence_);
-  auto found = FindZenzVerifyDisagreement(input.tokens, checked, threshold_,
-                                          input.ranges, initial_collocations_);
+  boundary_shift_.reset();
+  std::optional<ZenzVerifyDisagreement> weak;
+  const bool allow_shift =
+      !initial_margin && verifies_ == 1 && !fixes_ && complete_prompts_ &&
+      input.source == 0 && input.ranges.empty() &&
+      initial_collocations_.empty() && input.review_groups.size() >= 2 &&
+      checked == sentence_;
+  auto found = FindDisagreement(
+      input.tokens, checked, threshold_, input.ranges, initial_collocations_,
+      MissingContinuation::kLeastReported, allow_shift ? &weak : nullptr);
   // A weak early proposal with no dictionary path must not displace a
   // stronger one later in the word, or add choices to an ordinary edit.
   if (!found && initial_margin && *initial_margin < threshold_ &&
@@ -1951,6 +2048,10 @@ void ZenzVerifyFixer::FindNextEdit(std::optional<float> initial_margin) {
       });
       if (found->choices.empty()) found.reset();
     }
+  }
+  if (!found && weak && CompleteWordScore(input.tokens, checked)) {
+    boundary_shift_ = ProposedShift(input.review_groups, checked, *weak);
+    if (boundary_shift_) found = std::move(weak);
   }
   if (!found.has_value()) {
     Finish(Stop::kPassed);
@@ -1992,6 +2093,12 @@ void ZenzVerifyFixer::TryNextChoice() {
     pending_text_ = std::move(prefix);
     phase_ = Phase::kConvert;
     return;  // Ask for the conversion.
+  }
+  // A missed optional shift must not suppress review of the original.
+  if (boundary_shift_) {
+    boundary_shift_.reset();
+    Finish(Stop::kPassed);
+    return;
   }
   Finish(Stop::kNoPath);
 }

@@ -21,6 +21,7 @@
 #include "converter/candidate.h"
 #include "converter/connector.h"
 #include "converter/immutable_converter_interface.h"
+#include "converter/particle_reading.h"
 #include "converter/segments.h"
 #include "request/options.h"
 
@@ -54,9 +55,6 @@ bool HasLetter(const absl::string_view text) {
 
 // As many letters in a row are a word (pdf), not what a slip leaves.
 constexpr size_t kMinLettersOfWord = 3;
-
-constexpr absl::string_view kParticles[] = {"は", "が", "を", "に", "で",
-                                            "と", "も", "へ", "の"};
 
 // What follows a word in letters in one segment.
 constexpr absl::string_view kAfterLetters[] = {
@@ -577,9 +575,7 @@ std::vector<ParticleChange> FindParticleChanges(
     const absl::string_view particle = candidate.functional_key();
     if (stays || candidate.content_value.empty() ||
         candidate.functional_value() != particle ||
-        !source.ends_with(particle) ||
-        std::find(std::begin(kParticles), std::end(kParticles), particle) ==
-            std::end(kParticles)) {
+        !source.ends_with(particle) || !IsParticleReading(particle)) {
       continue;
     }
     const auto cost_of = [&](const absl::string_view reading) {
@@ -591,7 +587,7 @@ std::vector<ParticleChange> FindParticleChanges(
     if (!literal) continue;
     const absl::string_view word =
         absl::string_view(source).substr(0, source.size() - particle.size());
-    for (const absl::string_view other : kParticles) {
+    for (const absl::string_view other : kParticleReadings) {
       if (other == particle) continue;
       ParticleChange change;
       change.segment = i;

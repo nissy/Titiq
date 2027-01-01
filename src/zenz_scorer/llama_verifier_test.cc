@@ -611,11 +611,11 @@ TEST(LlamaVerifyBackendTest, RerankIsolatesStrictScoresFromOrdinaryChecks) {
   auto verifier = std::make_shared<LlamaVerifier>(options);
   std::string error;
   ASSERT_TRUE(verifier->Load(&error)) << error;
-  auto backend = CreateLlamaVerifyBackend(
-      verifier, std::chrono::seconds(60),
-      [](auto, const auto&, const auto&) {
-        return std::vector<double>{-100, -1};
-      });
+  auto backend =
+      CreateLlamaVerifyBackend(verifier, std::chrono::seconds(60),
+                               [](auto, const auto&, const auto&, uint32_t) {
+                                 return std::vector<double>{-100, -1};
+                               });
   LlamaVerifierStats stats;
   std::vector<zenz::ZenzTokenInfo> before, after;
   ASSERT_TRUE(verifier->Verify(kPrompt, kTarget, &before, &stats, &error));
@@ -634,10 +634,11 @@ TEST(LlamaVerifyBackendTest, RerankIsolatesStrictScoresFromOrdinaryChecks) {
   ASSERT_EQ(same.status, zenz::kZenzWireStatusOk);
   auto fresh = std::make_shared<LlamaVerifier>(options);
   ASSERT_TRUE(fresh->Load(&error)) << error;
-  const auto uncached = CreateLlamaVerifyBackend(
-      fresh, std::chrono::seconds(60), [](auto, const auto&, const auto&) {
-        return std::vector<double>{-100, -1};
-      })(request);
+  const auto uncached =
+      CreateLlamaVerifyBackend(fresh, std::chrono::seconds(60),
+                               [](auto, const auto&, const auto&, uint32_t) {
+                                 return std::vector<double>{-100, -1};
+                               })(request);
   ASSERT_EQ(uncached.status, zenz::kZenzWireStatusOk);
   EXPECT_EQ(same.value, uncached.value);
 #if defined(TITIQ_VERIFY_INSTANCE)
@@ -695,7 +696,7 @@ TEST(LlamaVerifyBackendTest, CloseStrictLeadUsesTheIndependentComparison) {
     int votes = 0;
     auto backend =
         CreateLlamaVerifyBackend(verifier, std::chrono::seconds(60),
-                                 [&](auto, const auto&, const auto&) {
+                                 [&](auto, const auto&, const auto&, uint32_t) {
                                    ++votes;
                                    return std::vector<double>{-4, 0};
                                  });
@@ -721,10 +722,11 @@ TEST(LlamaVerifyBackendTest, HeadReviewRestoresPreviousReadingAndWords) {
   auto verifier = std::make_shared<LlamaVerifier>(options);
   std::string error;
   ASSERT_TRUE(verifier->Load(&error)) << error;
-  auto backend = CreateLlamaVerifyBackend(
-      verifier, std::chrono::seconds(60), [](auto, const auto&, const auto&) {
-        return std::vector<double>{0, 8, -1};
-      });
+  auto backend =
+      CreateLlamaVerifyBackend(verifier, std::chrono::seconds(60),
+                               [](auto, const auto&, const auto&, uint32_t) {
+                                 return std::vector<double>{0, 8, -1};
+                               });
   const std::string prompt = "\uEE02講堂で\uEE00コウエンヲキク\uEE01";
   LlamaVerifierStats stats;
   std::vector<zenz::ZenzTokenInfo> before, after;
@@ -772,7 +774,7 @@ TEST(LlamaVerifyBackendTest, JointRevisionKeepsOrdinaryWinnerAndRequiresBoth) {
   int calls = 0;
   auto backend = CreateLlamaVerifyBackend(
       verifier, std::chrono::seconds(60),
-      [&](auto, const auto&, const auto&) {
+      [&](auto, const auto&, const auto&, uint32_t) {
         ++calls;
         return scores;
       },
@@ -816,7 +818,7 @@ TEST(LlamaVerifyBackendTest, TwoWordsRequireContextAndClearWinner) {
   int calls = 0;
   auto backend = CreateLlamaVerifyBackend(
       verifier, std::chrono::seconds(60),
-      [&](auto, const auto&, const auto&) {
+      [&](auto, const auto&, const auto&, uint32_t) {
         ++calls;
         return std::vector<double>{0, -1, 0};
       },
@@ -842,7 +844,7 @@ TEST(LlamaVerifyBackendTest, ReplayedStemNeedsContextAndExactlyTwoChoices) {
   int calls = 0;
   auto backend = CreateLlamaVerifyBackend(
       verifier, std::chrono::seconds(60),
-      [&](auto, const auto&, const auto&) {
+      [&](auto, const auto&, const auto&, uint32_t) {
         ++calls;
         return std::vector<double>{0, 1};
       },
@@ -866,7 +868,7 @@ TEST(LlamaVerifyBackendTest, RetainedWordRequiresUnchangedQuantity) {
   int calls = 0;
   auto backend = CreateLlamaVerifyBackend(
       verifier, std::chrono::seconds(60),
-      [&](auto, const auto&, const auto&) {
+      [&](auto, const auto&, const auto&, uint32_t) {
         ++calls;
         return std::vector<double>{0, 2};
       },
@@ -977,12 +979,12 @@ TEST(LlamaVerifyBackendTest, HomophonesCompareContextGainWithinInitialCheck) {
   request.verify_target = "修復";
   request.homophones = {"修復", "修福", "習服"};
   const auto check = [&](bool ready, std::vector<ContextScore> gains,
-                         size_t expected) {
+                         size_t expected, uint8_t lower = 0) {
     std::atomic<int> calls{0};
     {
       auto backend = CreateLlamaVerifyBackend(
           verifier, std::chrono::seconds(60),
-          [](auto, const auto&, const auto&) {
+          [](auto, const auto&, const auto&, uint32_t) {
             ADD_FAILURE() << "unexpected ordinary rerank";
             return std::vector<double>{};
           },
@@ -996,7 +998,9 @@ TEST(LlamaVerifyBackendTest, HomophonesCompareContextGainWithinInitialCheck) {
       const auto answer = backend(request);
       EXPECT_EQ(answer.status, zenz::kZenzWireStatusOk);
       EXPECT_FALSE(answer.token_info.empty());
-      EXPECT_EQ(answer.value, std::string(1, static_cast<char>(expected)));
+      std::string decision(1, static_cast<char>(expected));
+      if (lower) decision.push_back(static_cast<char>(lower));
+      EXPECT_EQ(answer.value, decision);
       EXPECT_EQ(answer.debug.ends_with(" rinna=1"), ready);
     }
     EXPECT_EQ(calls.load(), ready && request.prompt != kPrompt ? 1 : 0);
@@ -1013,7 +1017,11 @@ TEST(LlamaVerifyBackendTest, HomophonesCompareContextGainWithinInitialCheck) {
   // The eligible runner-up must never replace a rejected gain winner.
   check(true, {{0.09, -8.3}, {4.84, -10.48}, {3, -7}}, 0);
   check(true, {{0.09, -8.3}, {4.84, -8.3}, {3, -7}}, 0);
-  check(true, {{0.09, -8.3}, {4.84, -8.29}, {3, -7}}, 1);
+  check(true, {{0.09, -8.3}, {4.84, -8.29}, {3, -7}}, 1, 1);
+  // Strong gain only authorizes overriding strictly weaker scores.
+  check(true, {{1, -3}, {3, -2}, {2, -2}}, 1, 1);
+  check(true, {{1, -3}, {3, -2}, {2, -4}}, 1, 5);
+  check(true, {{1, -3}, {3, -2}, {2.4, -4}}, 1);
   const double inf = std::numeric_limits<double>::infinity();
   check(true, {{1, -3}, {inf, -2}, {4, -4}}, 0);
   check(true, {{1, -3}, {3, inf}, {2, -4}}, 0);
@@ -1061,7 +1069,9 @@ TEST(LlamaVerifyBackendTest, HomophonesReuseOnlyConsecutiveExactGpuChecks) {
     {
       auto backend = CreateLlamaVerifyBackend(
           verifier, std::chrono::seconds(60),
-          [](auto, const auto&, const auto&) { return std::vector<double>{}; },
+          [](auto, const auto&, const auto&, uint32_t) {
+            return std::vector<double>{};
+          },
           [] { return true; },
           [&](auto, const auto&, const auto&) {
             // Only the first call provides a winner. A missed cache hit
@@ -1072,7 +1082,7 @@ TEST(LlamaVerifyBackendTest, HomophonesReuseOnlyConsecutiveExactGpuChecks) {
           });
       const auto first = backend(initial);
       ASSERT_EQ(first.status, zenz::kZenzWireStatusOk);
-      ASSERT_EQ(first.value, std::string(1, 1)) << first.debug;
+      ASSERT_EQ(first.value, (std::string{1, 5})) << first.debug;
       ASSERT_FALSE(first.token_info.empty());
       for (int i = 0; i < 2; ++i) {
         auto repeated = initial;
@@ -1148,7 +1158,7 @@ TEST(LlamaVerifyBackendTest,
   {
     auto backend = CreateLlamaVerifyBackend(
         verifier, std::chrono::seconds(60),
-        [](auto, const auto&, const auto&) {
+        [](auto, const auto&, const auto&, uint32_t) {
           ADD_FAILURE() << "ordinary rerank overlaps blocked worker";
           return std::vector<double>{};
         },
@@ -1199,7 +1209,7 @@ TEST(LlamaVerifyBackendTest, RerankIsOptionalAndReturnsOnlyAnIndex) {
   bool ready = false;
   auto backend = CreateLlamaVerifyBackend(
       verifier, std::chrono::seconds(60),
-      [&](auto context, const auto& words, const auto&) {
+      [&](auto context, const auto& words, const auto&, uint32_t) {
         ++calls;
         EXPECT_EQ(context, "運動の後は");
         EXPECT_EQ(words, (std::vector<std::string>{"型が凝る", kTarget}));
@@ -1238,6 +1248,63 @@ TEST(LlamaVerifyBackendTest, RerankIsOptionalAndReturnsOnlyAnIndex) {
   EXPECT_EQ(calls, 4);
 }
 
+TEST(LlamaVerifyBackendTest, RerankStopsAtDisconnectEvenBetweenPolls) {
+  if (ModelPath().empty()) GTEST_SKIP();
+  LlamaVerifierOptions options;
+  options.model_path = ModelPath();
+  options.use_gpu = false;
+  auto verifier = std::make_shared<LlamaVerifier>(options);
+  PosixZenzRequest request;
+  request.verify = request.rerank = true;
+  request.prompt = "\uEE02橋の架設工事のために事務所の\uEE00カセツヒ\uEE01";
+  request.verify_target = std::string("C仮設費") + '\0' + "架設費";
+  int calls = 0;
+  int disconnect = 0;
+  int peer = -1;
+  bool during = false;
+  auto backend = CreateLlamaVerifyBackend(
+      verifier, std::chrono::seconds(60),
+      [&](auto, const auto&, const auto& stop, uint32_t) {
+        EXPECT_FALSE(stop());
+        if (++calls == disconnect) {
+          EXPECT_EQ(shutdown(peer, SHUT_WR), 0);
+          if (during) {
+            const auto limit =
+                std::chrono::steady_clock::now() + std::chrono::seconds(1);
+            while (!stop() && std::chrono::steady_clock::now() < limit) {
+            }
+            EXPECT_TRUE(stop());
+            EXPECT_TRUE(stop());
+          }
+        }
+        // Even if the scorer finishes before another callback, neither
+        // the full nor the local comparison may accept a stale answer.
+        return std::vector<double>{-10, calls == 1 ? -2.0 : -9.0};
+      });
+  for (int at : {1, 2, 0}) {
+    for (bool in_decode : {false, true}) {
+      int sockets[2];
+      ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets), 0);
+      request.peer_fd = sockets[0];
+      peer = sockets[1];
+      calls = 0;
+      disconnect = at;
+      during = in_decode;
+      const auto response = backend(request);
+      close(peer);
+      close(request.peer_fd);
+      EXPECT_EQ(calls, at ? at : 2);
+      if (at) {
+        EXPECT_EQ(response.status, zenz::kZenzWireStatusError);
+        EXPECT_TRUE(response.value.empty());
+      } else {
+        EXPECT_EQ(response.status, zenz::kZenzWireStatusOk);
+        EXPECT_EQ(response.value, std::string(1, 0));
+      }
+    }
+  }
+}
+
 TEST(LlamaVerifyBackendTest, RepeatedCompoundRequiresLocalSupport) {
   if (ModelPath().empty()) GTEST_SKIP();
   LlamaVerifierOptions options;
@@ -1247,12 +1314,15 @@ TEST(LlamaVerifyBackendTest, RepeatedCompoundRequiresLocalSupport) {
   std::vector<std::string> contexts;
   auto backend = CreateLlamaVerifyBackend(
       verifier, std::chrono::seconds(60),
-      [&](auto context, const auto&, const auto&) {
+      [&](auto context, const auto&, const auto&, uint32_t rerank_budget_msec) {
+        EXPECT_EQ(rerank_budget_msec, 40u);
         contexts.emplace_back(context);
         return std::vector<double>{-10, contexts.size() == 1 ? -2.0 : -9.0};
       });
   PosixZenzRequest request;
   request.verify = request.rerank = true;
+  request.timeout_msec = 50;
+  request.rerank_budget_msec = 40;
   request.prompt = "\uEE02橋の架設工事のために事務所の\uEE00カセツヒ\uEE01";
   request.verify_target = std::string("C仮設費") + '\0' + "架設費";
   EXPECT_EQ(backend(request).value, std::string(1, 0));

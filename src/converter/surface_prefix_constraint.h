@@ -40,6 +40,7 @@ struct SurfacePrefixConstraint {
 // one shape, shared by the proposed spelling and the final conversion.
 enum class SegmentReplay {
   kStandard,
+  kBoundaryShift,  // Verify all moved heads in place, without inserting any.
   kSingleKana,     // Replace a kana spelling on the original one-word path.
   kShortPair,      // One supported change on a verified two-segment path.
   kReplaceBoth,    // Replace both words of the original two-segment path.

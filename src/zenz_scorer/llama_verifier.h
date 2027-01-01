@@ -230,7 +230,7 @@ class LlamaVerifier final {
 
 using BatchScore = std::function<std::vector<double>(
     std::string_view, const std::vector<std::string>&,
-    const std::function<bool()>&)>;
+    const std::function<bool()>&, uint32_t)>;
 
 using ContextBatchScore = std::function<std::vector<ContextScore>(
     std::string_view, const std::vector<std::string>&,

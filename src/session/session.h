@@ -474,10 +474,12 @@ class Session {
     std::string key;
     bool contextual_word = false;
     bool complete_compound_context = false;
+    // Positions refer only to the initial verification's dictionary list.
+    uint8_t homophone_index = 0;
+    uint8_t homophone_lower_mask = 0;
     // From before the first dictionary lookup, including a reused live path.
     std::optional<uint64_t> homophone_revision;
     std::vector<std::string> homophones;
-    std::string scored_homophone;
     std::string context_class;
     bool has_prompt_context = false;
     // An empty history is sufficient for the original first-kana and

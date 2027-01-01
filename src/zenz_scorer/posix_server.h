@@ -27,6 +27,9 @@ struct PosixZenzRequest {
   std::string verify_target;
   // Optional comparison of already checked, same-reading alternatives.
   bool rerank = false;
+  // Original client budget for choosing rerank parallelism only. Zero means
+  // unspecified. The server always uses timeout_msec for transport deadlines.
+  uint32_t rerank_budget_msec = 0;
   // First ordinary sentence check with optional reranking enabled.
   bool stable_prefix = false;
   bool prepare_rerank = false;

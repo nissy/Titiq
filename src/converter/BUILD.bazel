@@ -592,6 +592,16 @@ mozc_cc_test(
 )
 
 mozc_cc_library(
+    name = "particle_reading",
+    hdrs = ["particle_reading.h"],
+    visibility = [
+        "//engine:__pkg__",
+        "//session:__pkg__",
+    ],
+    deps = ["@com_google_absl//absl/strings:string_view"],
+)
+
+mozc_cc_library(
     name = "reading_search",
     srcs = ["reading_search.cc"],
     hdrs = ["reading_search.h"],
@@ -602,6 +612,7 @@ mozc_cc_library(
     deps = [
         ":connector",
         ":immutable_converter_interface",
+        ":particle_reading",
         ":segments",
         "//base:util",
         "//base/strings:japanese",
