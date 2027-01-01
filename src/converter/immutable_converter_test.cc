@@ -74,6 +74,9 @@ class ImmutableConverterTestPeer : testing::TestPeer<ImmutableConverter> {
   PEER_METHOD(PreferIntervalNumbers);
   PEER_METHOD(InsertDummyCandidates);
   PEER_METHOD(ApplyFunctionalKanaGuard);
+  PEER_METHOD(ApplyAdministrativeRitsuGuard);
+  PEER_METHOD(ApplyPlaceSuffixGuard);
+  PEER_METHOD(ApplyAdverbialNiGuard);
   PEER_METHOD(ApplyPrefixSuffixPenalty);
 };
 
@@ -1051,6 +1054,65 @@ TEST(ImmutableConverterTest, FunctionalNiShikaDoesNotBiasLongNumericReading) {
     lattice.Insert(std::string("に").size(), shika);
     fixture->GetConverterTestPeer().ApplyFunctionalKanaGuard("", &lattice);
     EXPECT_EQ(numeral->wcost, 0) << std::string(key);
+  }
+}
+
+TEST(ImmutableConverterTest, GrammarGuardsUseNodeReadingsAndInputBoundaries) {
+  MockDataAndImmutableConverter fixture;
+  const auto& pos = fixture.GetPosMatcher();
+  const auto noun = pos.GetGeneralNounId();
+  auto peer = fixture.GetConverterTestPeer();
+  Lattice lattice;
+  const auto add = [&](size_t start, std::string key, std::string value,
+                       uint16_t id) {
+    Node* node = lattice.NewNode();
+    node->key = std::move(key);
+    node->value = std::move(value);
+    node->lid = node->rid = id;
+    lattice.Insert(start, node);
+    return node;
+  };
+
+  // The node's corrected reading can differ from the literal input.
+  for (bool particle : {false, true}) {
+    lattice.SetKey("しがおき");
+    Node* split = add(0, "し", "子", noun);
+    Node* fused = add(0, "しが", "子が", noun);
+    add(0, "しが", "滋賀", pos.GetUniqueNounId());
+    add(fused->end_pos, "えき", "駅", noun);
+    if (particle) {
+      // Duplicate paths must not multiply the penalty.
+      add(split->end_pos, "が", "が", pos.GetFunctionalId());
+      add(split->end_pos, "が", "が", pos.GetFunctionalId());
+    }
+    peer.ApplyPlaceSuffixGuard("", &lattice);
+    EXPECT_EQ(split->wcost, particle ? 2600 : 0);
+    EXPECT_EQ(fused->wcost, 2600);
+  }
+
+  for (const std::string tail :
+       {"にはありません", "にはございません", "にはできない", "にはいかない",
+        "にもかかわらず", "にはならない"}) {
+    SCOPED_TRACE(tail);
+    lattice.SetKey("にどく" + tail);
+    const std::string history = "に";
+    Node* before = add(0, "にとく", "二得", noun);
+    add(0, "にとくに", "二特に", noun);
+    Node* target = add(history.size(), "とく", "得", noun);
+    add(history.size(), "とくに", "特に", noun);
+    peer.ApplyAdverbialNiGuard(history, &lattice);
+    EXPECT_EQ(before->wcost, 0);
+    EXPECT_EQ(target->wcost, tail == "にはならない" ? 0 : 4500);
+  }
+
+  for (bool suffix : {false, true}) {
+    lattice.SetKey("けんりず");
+    Node* history = add(0, "けん", "県", noun);
+    history->node_type = Node::HIS_NODE;
+    Node* rate = add(history->end_pos, "りつ", "率", noun);
+    if (suffix) add(history->end_pos, "りつ", "立", noun);
+    peer.ApplyAdministrativeRitsuGuard(history->key, &lattice);
+    EXPECT_EQ(rate->wcost, suffix ? 2200 : 0);
   }
 }
 

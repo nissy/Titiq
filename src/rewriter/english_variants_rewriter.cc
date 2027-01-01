@@ -552,10 +552,6 @@ bool EnglishVariantsRewriter::ExpandEnglishVariantsWithSegment(
   absl::flat_hash_set<std::string> expanded_t13n_candidates;
   absl::flat_hash_set<std::string> original_candidates;
 
-  for (size_t i = 0; i < seg->candidates_size(); ++i) {
-    original_candidates.insert(seg->candidate(i).value);
-  }
-
   for (int i = seg->candidates_size() - 1; i >= 0; --i) {
     converter::Candidate* original_candidate = seg->mutable_candidate(i);
     DCHECK(original_candidate);
@@ -604,6 +600,14 @@ bool EnglishVariantsRewriter::ExpandEnglishVariantsWithSegment(
             original_candidate->content_value, &variants);
       }
       if (expanded) {
+        // Snapshot every original spelling just before the first expansion.
+        // Earlier iterations could only have changed attributes.
+        if (original_candidates.empty()) {
+          original_candidates.reserve(seg->candidates_size());
+          for (const auto* row : seg->candidates()) {
+            original_candidates.insert(row->value);
+          }
+        }
         CHECK(!variants.empty());
         for (auto it = variants.rbegin(); it != variants.rend(); ++it) {
           const std::string new_value =

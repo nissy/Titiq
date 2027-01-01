@@ -316,15 +316,8 @@ bool IsOneKanaOneKanjiNode(const dictionary::PosMatcher& pos_matcher,
     return false;
   }
 
-  if (Util::GetScriptType(node.key) != Util::HIRAGANA) {
-    return false;
-  }
-
-  if (Util::CharsLen(node.key) != 1) {
-    return false;
-  }
-
-  if (Util::CharsLen(node.value) != 1) {
+  if (Util::CharsLen(node.key) != 1 || Util::CharsLen(node.value) != 1 ||
+      Util::GetScriptType(node.key) != Util::HIRAGANA) {
     return false;
   }
 
@@ -1895,39 +1888,13 @@ bool IsOneKanaOneKanjiGaFusedNode(const Node& node) {
     return false;
   }
 
-  if (node.key.empty() || node.value.empty()) {
-    return false;
-  }
-
-  if (Util::GetScriptType(node.key) != Util::HIRAGANA) {
-    return false;
-  }
-
-  constexpr absl::string_view kGa = "が";
-
-  if (!EndsWithLiteral(node.key, kGa) ||
-      !EndsWithLiteral(node.value, kGa)) {
-    return false;
-  }
-
-  const absl::string_view content_key =
-      node.key.substr(0, node.key.size() - kGa.size());
-  const absl::string_view content_value =
-      node.value.substr(0, node.value.size() - kGa.size());
-
-  if (content_key.empty() || content_value.empty()) {
-    return false;
-  }
-
-  if (Util::GetScriptType(content_key) != Util::HIRAGANA) {
-    return false;
-  }
-
-  if (Util::CharsLen(content_key) != 1) {
-    return false;
-  }
-
-  if (Util::CharsLen(content_value) != 1) {
+  absl::string_view content_key = node.key;
+  absl::string_view content_value = node.value;
+  if (!absl::ConsumeSuffix(&content_key, "が") ||
+      !absl::ConsumeSuffix(&content_value, "が") ||
+      Util::CharsLen(content_key) != 1 || Util::CharsLen(content_value) != 1 ||
+      Util::GetScriptType(node.key) != Util::HIRAGANA ||
+      Util::GetScriptType(content_key) != Util::HIRAGANA) {
     return false;
   }
 
@@ -4313,11 +4280,8 @@ void ImmutableConverter::ApplyAdministrativeRitsuGuard(
   constexpr int kAdministrativeRitsuPenalty = 2200;
 
   for (size_t pos = conversion_begin_pos; pos < key_size; ++pos) {
-    if (!HasAdministrativePredecessor(*lattice, pos)) {
-      continue;
-    }
-
-    if (!HasRitsuSuffixCandidate(*lattice, pos)) {
+    if (!HasRitsuSuffixCandidate(*lattice, pos) ||
+        !HasAdministrativePredecessor(*lattice, pos)) {
       continue;
     }
 
@@ -4347,80 +4311,39 @@ void ImmutableConverter::ApplyPlaceSuffixGuard(
   absl::flat_hash_set<Node*> penalized;
   constexpr int kPlaceSuffixSplitPenalty = 2600;
 
-  for (size_t pos = conversion_begin_pos; pos < key_size; ++pos) {
-    for (Node* left : lattice->begin_nodes(pos)) {
-      // Case 1:
-      //   fused content+particle node
-      //
-      // Example:
-      //   node: しが -> 子が
-      //   same span candidate: しが -> 滋賀
-      //   suffix: ほうめん -> 方面
-      //
-      // Candidate logs show this as:
-      //   key=しが ckey=し val=子が cval=子
-      if (IsOneKanaOneKanjiGaFusedNode(*left)) {
-        if (left->end_pos <= left->begin_pos || left->end_pos >= key_size) {
-          continue;
-        }
+  // Group left candidates by their end position. All share the same
+  // following nodes, even when a corrected reading differs from the input.
+  for (size_t pos = conversion_begin_pos + 1; pos < key_size; ++pos) {
+    const auto preceding = lattice->end_nodes(pos);
+    if (preceding.empty()) continue;
 
-        if (!HasPlaceSuffixEvidence(*lattice, left->end_pos)) {
-          continue;
-        }
+    // Fused しが → 子が before a place suffix, competing with 滋賀.
+    for (Node* left : preceding) {
+      if (left->begin_pos < conversion_begin_pos || left->begin_pos >= pos ||
+          !IsOneKanaOneKanjiGaFusedNode(*left))
+        continue;
+      if (HasPlaceSuffixEvidence(*lattice, pos) &&
+          HasSameSpanPlaceCandidate(pos_matcher_, *lattice, left->begin_pos,
+                                    pos) &&
+          penalized.insert(left).second)
+        left->wcost += kPlaceSuffixSplitPenalty;
+    }
 
-        if (!HasSameSpanPlaceCandidate(
-                pos_matcher_, *lattice, left->begin_pos, left->end_pos)) {
+    // Split し → 子 followed by が. Check the particle and its suffix
+    // once per path before inspecting any single-kanji predecessors.
+    for (const Node* ga : lattice->begin_nodes(pos)) {
+      if (!ga || ga->end_pos <= pos || ga->end_pos >= key_size ||
+          !IsGaParticleNode(pos_matcher_, *ga) ||
+          !HasPlaceSuffixEvidence(*lattice, ga->end_pos))
+        continue;
+      for (Node* left : preceding) {
+        if (left->begin_pos < conversion_begin_pos || left->begin_pos >= pos ||
+            !IsOneKanaOneKanjiNode(pos_matcher_, *left))
           continue;
-        }
-
-        if (penalized.insert(left).second) {
+        if (HasSameSpanPlaceCandidate(pos_matcher_, *lattice, left->begin_pos,
+                                      ga->end_pos) &&
+            penalized.insert(left).second)
           left->wcost += kPlaceSuffixSplitPenalty;
-        }
-
-        continue;
-      }
-
-      // Case 2:
-      //   split content + particle path
-      //
-      // Example:
-      //   left: し -> 子
-      //   ga:   が -> が
-      //   same span candidate: しが -> 滋賀
-      //   suffix: ほうめん -> 方面
-      if (!IsOneKanaOneKanjiNode(pos_matcher_, *left)) {
-        continue;
-      }
-
-      if (left->end_pos <= left->begin_pos || left->end_pos >= key_size) {
-        continue;
-      }
-
-      for (const Node* ga : lattice->begin_nodes(left->end_pos)) {
-        if (ga == nullptr) {
-          continue;
-        }
-
-        if (!IsGaParticleNode(pos_matcher_, *ga)) {
-          continue;
-        }
-
-        if (ga->end_pos <= ga->begin_pos || ga->end_pos >= key_size) {
-          continue;
-        }
-
-        if (!HasPlaceSuffixEvidence(*lattice, ga->end_pos)) {
-          continue;
-        }
-
-        if (!HasSameSpanPlaceCandidate(
-                pos_matcher_, *lattice, left->begin_pos, ga->end_pos)) {
-          continue;
-        }
-
-        if (penalized.insert(left).second) {
-          left->wcost += kPlaceSuffixSplitPenalty;
-        }
       }
     }
   }
@@ -4439,35 +4362,22 @@ void ImmutableConverter::ApplyAdverbialNiGuard(
     return;
   }
 
-  for (size_t pos = conversion_begin_pos; pos < key_size; ++pos) {
-    for (Node* node : lattice->begin_nodes(pos)) {
-      if (!IsContentKanjiNodeForAdverbialGuard(pos_matcher_, *node)) {
+  // Only the following text is literal. The preceding node may carry
+  // a corrected key, so still check its own reading and spelling below.
+  constexpr absl::string_view kNi = "に";
+  const absl::string_view key = lattice->key();
+  for (size_t pos = key.find(kNi, conversion_begin_pos + 1);
+       pos != absl::string_view::npos; pos = key.find(kNi, pos + kNi.size())) {
+    // Avoid broad "には" demotion: "得にはならない" can be valid.
+    if (!HasAnyPrefix(key.substr(pos + kNi.size()),
+                      {"はありません", "はございません", "はできない",
+                       "はいかない", "もかかわらず"}))
+      continue;
+    for (Node* node : lattice->end_nodes(pos)) {
+      if (node->begin_pos < conversion_begin_pos || node->begin_pos >= pos ||
+          !IsContentKanjiNodeForAdverbialGuard(pos_matcher_, *node) ||
+          !HasSameStartAdverbialNiCandidate(pos_matcher_, *lattice, *node))
         continue;
-      }
-
-      if (node->end_pos <= node->begin_pos || node->end_pos >= key_size) {
-        continue;
-      }
-
-      const absl::string_view rest = lattice->key().substr(node->end_pos);
-
-      // High-precision contexts.  Avoid broad "には" demotion because phrases
-      // such as "得にはならない" can be valid.
-      if (!HasAnyPrefix(rest, {
-              "にはありません",
-              "にはございません",
-              "にはできない",
-              "にはいかない",
-              "にもかかわらず",
-          })) {
-        continue;
-      }
-
-      if (!HasSameStartAdverbialNiCandidate(
-              pos_matcher_, *lattice, *node)) {
-        continue;
-      }
-
       constexpr int kAdverbialNiGuardPenalty = 4500;
       node->wcost += kAdverbialNiGuardPenalty;
     }
