@@ -915,9 +915,18 @@ ZenzLiveResponse ZenzUnixSocketClient::Convert(
     response.debug = "socket_verify_token_info_invalid";
   }
   if (version == zenz::kZenzWireVersionHomophones) {
-    if (response.ok && response.value.size() == 1 &&
-        static_cast<uint8_t>(response.value[0]) < request.homophones.size())
-      response.homophone_index = static_cast<uint8_t>(response.value[0]);
+    const size_t count = request.homophones.size();
+    if (response.ok && count <= zenz::kMaxHomophones &&
+        (response.value.size() == 1 || response.value.size() == 2)) {
+      const auto index = static_cast<uint8_t>(response.value.front());
+      const auto mask = static_cast<uint8_t>(response.value.back());
+      if (index < count &&
+          (response.value.size() == 1 ||
+           (index && mask && !(mask >> count) && !(mask & (1u << index))))) {
+        response.homophone_index = index;
+        if (response.value.size() == 2) response.homophone_lower_mask = mask;
+      }
+    }
     response.value.clear();
   }
   if (response.ok && request.verify && !request.rerank && peer.pid > 0 &&

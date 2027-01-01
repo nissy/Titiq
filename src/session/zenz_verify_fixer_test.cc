@@ -56,15 +56,15 @@ TEST(ZenzVerifyFixerTest, ScoredHomophoneWaitsForOrdinarySuggestions) {
     fixer.OnVerified(
         std::vector{Token("機械", -4, {{"奇怪", -1}, {"機械", -4}}), End()});
     ASSERT_EQ(fixer.NextStep().kind, Kind::kConvert);
-    EXPECT_FALSE(fixer.OfferScoredHomophone("機会"));
+    EXPECT_FALSE(fixer.OfferScoredHomophone({"機械", "機会"}, 1));
     fixer.OnConverted({.value = "奇怪", .applied = found});
     if (found) {
       fixer.OnVerified(Agreeing("奇怪"));
-      EXPECT_FALSE(fixer.OfferScoredHomophone("機会"));
+      EXPECT_FALSE(fixer.OfferScoredHomophone({"機械", "機会"}, 1));
       EXPECT_EQ(fixer.sentence(), "奇怪");
     } else {
       ASSERT_EQ(fixer.stop(), Stop::kNoPath);
-      EXPECT_TRUE(fixer.OfferScoredHomophone("機会"));
+      EXPECT_TRUE(fixer.OfferScoredHomophone({"機械", "機会"}, 1));
       EXPECT_EQ(fixer.NextStep().kind, Kind::kDone);
       EXPECT_EQ(fixer.verifies(), 1);
       EXPECT_EQ(fixer.sentence(), "機械");
@@ -73,18 +73,55 @@ TEST(ZenzVerifyFixerTest, ScoredHomophoneWaitsForOrdinarySuggestions) {
   }
 }
 
+TEST(ZenzVerifyFixerTest, HomophoneComparesAgainstSurvivingCheckedWord) {
+  enum Case { kHigher, kRollback, kIncomplete, kTruncated, kFailed };
+  for (Case mode : {kHigher, kRollback, kIncomplete, kTruncated, kFailed}) {
+    SCOPED_TRACE(mode);
+    ZenzVerifyFixer fixer("機械", 1);
+    fixer.OnVerified(
+        std::vector{Token("機械", -4, {{"奇怪", -1}, {"機械", -4}}), End()});
+    ASSERT_EQ(fixer.NextStep().kind, Kind::kConvert);
+    fixer.OnConverted({.value = "奇怪", .applied = true});
+    if (mode == kTruncated)
+      fixer.RecordPromptCoverage(
+          "verify context_steps_dropped=0 conditions_dropped=1");
+    if (mode == kFailed)
+      fixer.OnVerified(std::nullopt);
+    else if (mode == kIncomplete)
+      fixer.OnVerified(Agreeing("別語", -10));
+    else
+      fixer.OnVerified(Agreeing("奇怪", mode == kRollback ? -10 : -0.1f));
+    const std::vector<std::string> words = {"機械", "奇怪", "機会"};
+    if (mode == kIncomplete || mode == kTruncated || mode == kFailed) {
+      EXPECT_FALSE(fixer.OfferScoredHomophone(words, 2, 3));
+      continue;
+    }
+    const bool rollback = mode == kRollback;
+    ASSERT_EQ(fixer.stop(), rollback ? Stop::kScoreWorse : Stop::kPassed);
+    EXPECT_FALSE(fixer.OfferScoredHomophone(words, 2, rollback ? 2 : 1));
+    ASSERT_TRUE(fixer.OfferScoredHomophone(words, 2, rollback ? 1 : 2));
+    // Until the dictionary and rejection checks pass, preserve both
+    // the ordinary result and its replay prefix.
+    EXPECT_EQ(fixer.sentence(), rollback ? "機械" : "奇怪");
+    EXPECT_EQ(fixer.prefix(), rollback ? "" : "奇");
+    fixer.UseFocusWinner();
+    EXPECT_EQ(fixer.sentence(), "機会");
+    EXPECT_EQ(fixer.prefix(), "機会");
+  }
+}
+
 TEST(ZenzVerifyFixerTest, ScoredHomophoneNeedsCompleteOriginalScore) {
   ZenzVerifyFixer truncated("機械", 1);
   truncated.RecordPromptCoverage(
       "verify context_steps_dropped=1 conditions_dropped=0");
   truncated.OnVerified(Agreeing("機械"));
-  EXPECT_FALSE(truncated.OfferScoredHomophone("機会"));
+  EXPECT_FALSE(truncated.OfferScoredHomophone({"機械", "機会"}, 1));
   ZenzVerifyFixer wrong("機械", 1);
   wrong.OnVerified(Agreeing("機会"));
-  EXPECT_FALSE(wrong.OfferScoredHomophone("機会"));
+  EXPECT_FALSE(wrong.OfferScoredHomophone({"機械", "機会"}, 1));
   ZenzVerifyFixer incomplete("機械", 1);
   incomplete.OnVerified(std::vector{Token("機械", -1, {}), End()});
-  EXPECT_FALSE(incomplete.OfferScoredHomophone("機会"));
+  EXPECT_FALSE(incomplete.OfferScoredHomophone({"機械", "機会"}, 1));
 }
 
 TEST(ZenzVerifyFixerTest, CompoundRestartsOnStrongPartialDisagreement) {

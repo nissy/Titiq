@@ -977,7 +977,7 @@ TEST(LlamaVerifyBackendTest, HomophonesCompareContextGainWithinInitialCheck) {
   request.verify_target = "修復";
   request.homophones = {"修復", "修福", "習服"};
   const auto check = [&](bool ready, std::vector<ContextScore> gains,
-                         size_t expected) {
+                         size_t expected, uint8_t lower = 0) {
     std::atomic<int> calls{0};
     {
       auto backend = CreateLlamaVerifyBackend(
@@ -996,7 +996,9 @@ TEST(LlamaVerifyBackendTest, HomophonesCompareContextGainWithinInitialCheck) {
       const auto answer = backend(request);
       EXPECT_EQ(answer.status, zenz::kZenzWireStatusOk);
       EXPECT_FALSE(answer.token_info.empty());
-      EXPECT_EQ(answer.value, std::string(1, static_cast<char>(expected)));
+      std::string decision(1, static_cast<char>(expected));
+      if (lower) decision.push_back(static_cast<char>(lower));
+      EXPECT_EQ(answer.value, decision);
       EXPECT_EQ(answer.debug.ends_with(" rinna=1"), ready);
     }
     EXPECT_EQ(calls.load(), ready && request.prompt != kPrompt ? 1 : 0);
@@ -1013,7 +1015,11 @@ TEST(LlamaVerifyBackendTest, HomophonesCompareContextGainWithinInitialCheck) {
   // The eligible runner-up must never replace a rejected gain winner.
   check(true, {{0.09, -8.3}, {4.84, -10.48}, {3, -7}}, 0);
   check(true, {{0.09, -8.3}, {4.84, -8.3}, {3, -7}}, 0);
-  check(true, {{0.09, -8.3}, {4.84, -8.29}, {3, -7}}, 1);
+  check(true, {{0.09, -8.3}, {4.84, -8.29}, {3, -7}}, 1, 1);
+  // Strong gain only authorizes overriding strictly weaker scores.
+  check(true, {{1, -3}, {3, -2}, {2, -2}}, 1, 1);
+  check(true, {{1, -3}, {3, -2}, {2, -4}}, 1, 5);
+  check(true, {{1, -3}, {3, -2}, {2.4, -4}}, 1);
   const double inf = std::numeric_limits<double>::infinity();
   check(true, {{1, -3}, {inf, -2}, {4, -4}}, 0);
   check(true, {{1, -3}, {3, inf}, {2, -4}}, 0);
@@ -1072,7 +1078,7 @@ TEST(LlamaVerifyBackendTest, HomophonesReuseOnlyConsecutiveExactGpuChecks) {
           });
       const auto first = backend(initial);
       ASSERT_EQ(first.status, zenz::kZenzWireStatusOk);
-      ASSERT_EQ(first.value, std::string(1, 1)) << first.debug;
+      ASSERT_EQ(first.value, (std::string{1, 5})) << first.debug;
       ASSERT_FALSE(first.token_info.empty());
       for (int i = 0; i < 2; ++i) {
         auto repeated = initial;

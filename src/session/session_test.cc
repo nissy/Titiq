@@ -23401,9 +23401,21 @@ TEST_F(SessionTest, InitialHomophoneNeedsAnUnchangedPathAndExactReplay) {
     kHistoryWhileWaiting,
     kHistoryDuringReplay,
     kLate,
-    kPriorCorrection
+    kPriorCorrection,
+    kConflict,
+    kLowerOriginalOnly,
+    kRejectedFromCorrection,
+    kRejectedFromOriginal,
+    kConflictWrongReading,
+    kConflictLearnedDuringCorrection,
   };
   struct Client final : ZenzClient {
+    static bool PriorCorrection(Mode m) {
+      return m == kPriorCorrection || m == kConflict ||
+             m == kLowerOriginalOnly || m == kRejectedFromCorrection ||
+             m == kRejectedFromOriginal || m == kConflictWrongReading ||
+             m == kConflictLearnedDuringCorrection;
+    }
     explicit Client(Mode mode) : mode(mode) {}
     const Mode mode;
     bool IsAvailable() const override { return true; }
@@ -23434,7 +23446,9 @@ TEST_F(SessionTest, InitialHomophoneNeedsAnUnchangedPathAndExactReplay) {
       response.homophone_index = mode == kUnknown                          ? 8
                                  : mode == kMixedWinner || value != "機械" ? 1
                                                                            : 2;
-      if (mode == kPriorCorrection && value == "機械") {
+      if (PriorCorrection(mode) && value == "機械") {
+        if (mode != kPriorCorrection)
+          response.homophone_lower_mask = mode == kLowerOriginalOnly ? 1 : 8;
         response.tokens = {VerifyToken("機械", -4, {{"奇怪", 0}, {"機械", -4}}),
                            VerifyToken("", 0, {})};
       } else {
@@ -23445,11 +23459,30 @@ TEST_F(SessionTest, InitialHomophoneNeedsAnUnchangedPathAndExactReplay) {
     }
   };
   for (bool live : {false, true}) {
-    for (Mode mode :
-         {kMatch, kVerb, kCompound, kChangedStem, kOff, kNoContext, kTruncated,
-          kUnknown, kMixedWinner, kRejected, kOtherReading, kLearned,
-          kLearnedAlternative, kHistoryDuringLookup, kHistoryWhileWaiting,
-          kHistoryDuringReplay, kLate, kPriorCorrection}) {
+    for (Mode mode : {kMatch,
+                      kVerb,
+                      kCompound,
+                      kChangedStem,
+                      kOff,
+                      kNoContext,
+                      kTruncated,
+                      kUnknown,
+                      kMixedWinner,
+                      kRejected,
+                      kOtherReading,
+                      kLearned,
+                      kLearnedAlternative,
+                      kHistoryDuringLookup,
+                      kHistoryWhileWaiting,
+                      kHistoryDuringReplay,
+                      kLate,
+                      kPriorCorrection,
+                      kConflict,
+                      kLowerOriginalOnly,
+                      kRejectedFromCorrection,
+                      kRejectedFromOriginal,
+                      kConflictWrongReading,
+                      kConflictLearnedDuringCorrection}) {
       SCOPED_TRACE(live);
       SCOPED_TRACE(mode);
       ScopedClockMock clock(absl::UnixEpoch());
@@ -23461,7 +23494,11 @@ TEST_F(SessionTest, InitialHomophoneNeedsAnUnchangedPathAndExactReplay) {
               : engine::ZenzChange{"きかい", "機械", "機会"};
       auto& store = engine::ZenzRejectionStore::Instance();
       store.Clear();
-      if (mode == kRejected) store.Record({change});
+      const bool prior = Client::PriorCorrection(mode);
+      if (mode == kRejected || mode == kRejectedFromOriginal)
+        store.Record({change});
+      if (mode == kRejectedFromCorrection)
+        store.Record({engine::ZenzChange{change.reading, "奇怪", change.zenz}});
       MockEngine engine;
       auto converter = CreateEngineConverterMock(&engine);
       Session session(engine);
@@ -23508,17 +23545,22 @@ TEST_F(SessionTest, InitialHomophoneNeedsAnUnchangedPathAndExactReplay) {
                               Segments* out, SurfacePrefixOutcome* outcome) {
             *out = source;
             auto* row = out->mutable_segment(0)->mutable_candidate(0);
-            if (mode == kPriorCorrection) {
-              EXPECT_EQ(constraint.prefix, "奇");
+            if (prior && constraint.prefix == "奇") {
               row->value = row->content_value = "奇怪";
             } else {
               EXPECT_EQ(constraint.prefix, change.zenz);
               row->value = row->content_value = change.zenz;
               if (mode == kChangedStem) row->content_key = "おさ";
             }
-            if (mode == kOtherReading) row->key = "べつ";
+            if (mode == kOtherReading || (mode == kConflictWrongReading &&
+                                          constraint.prefix == change.zenz))
+              row->key = "べつ";
             if (mode == kLearned) row->segment_history_match = true;
-            if (mode == kLearnedAlternative)
+            // The original and the final replay are both clean. Only
+            // the intervening ordinary correction has a history match.
+            if (mode == kLearnedAlternative ||
+                (mode == kConflictLearnedDuringCorrection &&
+                 constraint.prefix == "奇"))
               out->mutable_segment(0)
                   ->mutable_candidate(3)
                   ->segment_history_match = true;
@@ -23539,7 +23581,7 @@ TEST_F(SessionTest, InitialHomophoneNeedsAnUnchangedPathAndExactReplay) {
         *command.mutable_input()->mutable_context() = *client;
         ASSERT_TRUE(session.SendKey(&command));
       }
-      for (int i = 0; i < (mode == kPriorCorrection ? 2 : 1); ++i) {
+      for (int i = 0; i < (prior ? 2 : 1); ++i) {
         ASSERT_TRUE(peer.zenz_checking());
         ASSERT_TRUE(peer.zenz_live_corrector_()->WaitForResult(
             peer.zenz_check().generation, absl::Now() + absl::Seconds(1)));
@@ -23551,10 +23593,11 @@ TEST_F(SessionTest, InitialHomophoneNeedsAnUnchangedPathAndExactReplay) {
         ASSERT_TRUE(peer.AdvancePendingZenzLiveCorrection(&command));
       }
       EXPECT_FALSE(peer.zenz_checking());
-      const bool applied = mode == kMatch || mode == kVerb || mode == kCompound;
-      EXPECT_EQ(GetComposition(command), mode == kPriorCorrection ? "奇怪"
-                                         : applied ? change.zenz
-                                                   : change.mozc);
+      const bool applied = mode == kMatch || mode == kVerb ||
+                           mode == kCompound || mode == kConflict;
+      EXPECT_EQ(GetComposition(command), applied ? change.zenz
+                                         : prior ? "奇怪"
+                                                 : change.mozc);
       if (applied) {
         command.Clear();
         ASSERT_TRUE(SendKey("Ctrl Delete", &session, &command));
@@ -23562,7 +23605,8 @@ TEST_F(SessionTest, InitialHomophoneNeedsAnUnchangedPathAndExactReplay) {
         EXPECT_THAT(peer.zenz_reverted_changes_(),
                     ::testing::ElementsAre(change));
       }
-      if (mode == kRejected) {
+      if (mode == kRejected || mode == kRejectedFromOriginal ||
+          mode == kRejectedFromCorrection) {
         EXPECT_EQ(peer.zenz_rejection_withheld_().size(), 1);
         store.Clear();
       }

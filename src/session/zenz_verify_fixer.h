@@ -5,6 +5,7 @@
 #define MOZC_SESSION_ZENZ_VERIFY_FIXER_H_
 
 #include <cstddef>
+#include <cstdint>
 #include <map>
 #include <optional>
 #include <set>
@@ -155,9 +156,10 @@ class ZenzVerifyFixer {
   // Offer a dictionary alternative before the first model request. It
   // must pass the same conversion and rejection checks as any other edit.
   void OfferCompound(std::string value);
-  // A score returned with the original verification is usable only if
-  // ordinary edits left the original unchanged and no later score ran.
-  bool OfferScoredHomophone(std::string value);
+  // A later verification requires a direct comparison against the
+  // surviving baseline in the same batch. Do not change it until replay.
+  bool OfferScoredHomophone(std::vector<std::string> words, uint8_t index,
+                            uint8_t lower_mask = 0);
   bool checking_compound() const { return checking_compound_; }
   // The contextual proposals must preserve the reading of a single word.
   bool IsContextualProposal() const {
@@ -433,6 +435,8 @@ class ZenzVerifyFixer {
   bool rerank_pending_ = false;
   bool confirm_scored_pair_ = false;
   bool complete_prompts_ = true;
+  // kScoreWorse drops the losing score instead of saving a focus input.
+  bool complete_rollback_score_ = false;
   std::string original_;
   float threshold_;
   std::string sentence_;

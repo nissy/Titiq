@@ -1770,14 +1770,38 @@ void ZenzVerifyFixer::Finish(Stop stop) {
   phase_ = Phase::kDone;
 }
 
-bool ZenzVerifyFixer::OfferScoredHomophone(std::string value) {
-  if ((stop_ != Stop::kPassed && stop_ != Stop::kNoPath) || verifies_ != 1 ||
-      fixes_ || !complete_prompts_ || has_kept_spelling() ||
-      !protected_.empty() || sentence_ != original_ || value.empty() ||
-      value == original_ || focus_started_ || !FocusWinner().empty() ||
-      focus_inputs_.size() != 1 ||
+bool ZenzVerifyFixer::OfferScoredHomophone(std::vector<std::string> words,
+                                           uint8_t index, uint8_t lower_mask) {
+  if (!index || index >= words.size() || words.size() > zenz::kMaxHomophones ||
+      words.front() != original_)
+    return false;
+  auto& value = words[index];
+  if (!complete_prompts_ || has_kept_spelling() || !protected_.empty() ||
+      value.empty() || value == original_ || value == sentence_ ||
+      focus_started_ || !FocusWinner().empty() || focus_inputs_.empty() ||
       !CompleteWordScore(focus_inputs_.front().tokens, original_))
     return false;
+  if (verifies_ == 1) {
+    if ((stop_ != Stop::kPassed && stop_ != Stop::kNoPath) || fixes_ ||
+        sentence_ != original_ || focus_inputs_.size() != 1)
+      return false;
+  } else {
+    const bool rollback = stop_ == Stop::kScoreWorse &&
+                          sentence_ == original_ && complete_rollback_score_;
+    const auto baseline = std::find(words.begin(), words.end(), sentence_);
+    if ((!rollback && stop_ != Stop::kPassed) || !fixes_ ||
+        baseline == words.end() ||
+        !(lower_mask & (1u << (baseline - words.begin()))) ||
+        focus_inputs_.size() + rollback != static_cast<size_t>(verifies_) ||
+        focus_inputs_.back().text != sentence_)
+      return false;
+    for (size_t i = 0; i < focus_inputs_.size(); ++i) {
+      const auto& input = focus_inputs_[i];
+      if (!input.ranges.empty() ||
+          (i && !CompleteWordScore(input.tokens, input.text)))
+        return false;
+    }
+  }
   focus_winner_.text = std::move(value);
   return true;
 }
@@ -1908,6 +1932,9 @@ void ZenzVerifyFixer::OnVerified(
         strictly_inferior_ = total < previous_->second;
       }
     }
+    complete_rollback_score_ = previous_->first == original_ &&
+                               protected_.empty() &&
+                               CompleteWordScore(*tokens, sentence_);
     sentence_ = previous_->first;
     prefix_ = previous_prefix_;
     protected_ = previous_protected_;

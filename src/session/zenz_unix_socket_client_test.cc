@@ -433,15 +433,23 @@ TEST(ZenzUnixSocketClientTest, HomophonePreparationAlsoAuthorizesFirstBatch) {
     expected.verify_target += std::string(1, '\0') + "幹事";
     zenz::ZenzTokenInfo end;
     end.logprob = -0.01f;
-    EXPECT_TRUE(ServeOneRequest(fd, expected, std::string(1, 1),
-                                "verify rinna=1", version, version,
-                                zenz::EncodeZenzTokenInfo({end})));
+    for (const auto& payload :
+         {std::string{1, 1}, std::string{1, 2}, std::string{1, 4},
+          std::string{0, 1}, std::string{1, 0}, std::string{1, 1, 1}}) {
+      EXPECT_TRUE(ServeOneRequest(fd, expected, payload, "verify rinna=1",
+                                  version, version,
+                                  zenz::EncodeZenzTokenInfo({end})));
+    }
   });
   client.Convert(hint);
-  const auto response = client.Convert(request);
+  for (int i = 0; i < 6; ++i) {
+    const auto response = client.Convert(request);
+    EXPECT_TRUE(response.ok);
+    EXPECT_EQ(response.tokens.size(), 1);
+    EXPECT_EQ(response.homophone_index, i == 0 ? 1 : 0);
+    EXPECT_EQ(response.homophone_lower_mask, i == 0 ? 1 : 0);
+  }
   server.join();
-  EXPECT_TRUE(response.ok);
-  EXPECT_EQ(response.homophone_index, 1);
   ::close(fd);
 }
 

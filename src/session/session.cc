@@ -455,6 +455,12 @@ bool PlainSingleWordWithReading(const engine::ConversionForCheck& conversion,
          MatchesTypedReading(conversion, key);
 }
 
+bool PlainHomophoneWithReading(const engine::ConversionForCheck& conversion,
+                               absl::string_view key) {
+  return conversion.plain_homophone &&
+         PlainSingleWordWithReading(conversion, key);
+}
+
 bool HasHomophonePair(const engine::ConversionForCheck& conversion,
                       absl::string_view key) {
   const auto& words = conversion.homophones;
@@ -6187,15 +6193,20 @@ bool Session::AdvancePendingZenzLiveCorrection(commands::Command* command,
         initial_margin = ZenzConfidenceMarginFor(
             pending.key, pending.has_prompt_context, pending.mozc_value);
       }
-      const size_t index = response->homophone_index;
-      if (initial_margin && index && index < pending.homophones.size() &&
-          pending.rerank == Rerank::kReady && CanCompareHomophones()) {
-        const auto form = zenz::HomophoneForm::Parse(pending.mozc_value);
-        if (form &&
-            form == zenz::HomophoneForm::Parse(pending.homophones[index]))
-          pending.scored_homophone = std::move(pending.homophones[index]);
+      // A subsequent verification never sends or replaces this batch.
+      if (!pending.homophones.empty() && !pending.verify_fixer->verifies()) {
+        const uint8_t index = response->homophone_index;
+        if (initial_margin && index && index < pending.homophones.size() &&
+            pending.rerank == Rerank::kReady && CanCompareHomophones()) {
+          const auto form = zenz::HomophoneForm::Parse(pending.mozc_value);
+          if (form &&
+              form == zenz::HomophoneForm::Parse(pending.homophones[index])) {
+            pending.homophone_index = index;
+            pending.homophone_lower_mask = response->homophone_lower_mask;
+          }
+        }
+        if (!pending.homophone_index) pending.homophones.clear();
       }
-      pending.homophones.clear();
       const bool compound = pending.verify_fixer->checking_compound();
       pending.verify_fixer->OnVerified(std::move(response->tokens),
                                        initial_margin);
@@ -7290,8 +7301,7 @@ bool Session::ValidateFocusCandidate(const std::string& baseline,
     converted =
         CheckFocusPath(baseline, fixer.FocusWinner(), preferences, homophone);
   if (!converted || converted->value != fixer.FocusWinner() ||
-      (homophone && (!converted->plain_homophone ||
-                     !PlainSingleWordWithReading(*converted, check.key) ||
+      (homophone && (!PlainHomophoneWithReading(*converted, check.key) ||
                      !CanCompareHomophones())) ||
       check.WouldRomanizeJapanese(*converted)) {
     return false;
@@ -7524,6 +7534,12 @@ void Session::CheckZenzSuggestion(PendingZenzLiveCorrection& check) {
       result.kept_word = true;
     } else if (TakeZenzFixUnlessTurnedDown(fixer.sentence(), *converted,
                                            &check)) {
+      // A later replay cannot certify an intermediate dictionary path.
+      // Keep ordinary corrections, but permanently disallow overriding
+      // them if any step (including a rolled-back one) loses eligibility.
+      if (check.homophone_lower_mask &&
+          !PlainHomophoneWithReading(*converted, check.key))
+        check.homophone_lower_mask = 0;
       result.applied = true;
       result.value = converted->value;
       result.protected_ranges = ProtectionForCheck(*converted).ranges;
@@ -7616,9 +7632,8 @@ bool Session::AdvanceZenzVerifyCorrection(commands::Command* command) {
           Util::CharsLen(step.text) <= kZenzConfidenceShortKeyChars;
     }
     request.verify_target = step.text;
-    if (!check.homophones.empty()) {
-      if (fixer.verifies() == 0 && step.text == check.mozc_value &&
-          CanCompareHomophones() &&
+    if (!check.homophones.empty() && !fixer.verifies()) {
+      if (step.text == check.mozc_value && CanCompareHomophones() &&
           ReviewBudgetMsec() >= kMinScoreMsec + kReplayReserveMsec &&
           std::all_of(check.homophones.begin(), check.homophones.end(),
                       AllowedZenzText))
@@ -7693,9 +7708,12 @@ bool Session::AdvanceZenzVerifyCorrection(commands::Command* command) {
       IsZenzAllowedForInput() &&
       ExpiredZenzCheckReason(Clock::GetAbslTime()).empty()) {
     const std::string baseline = fixed ? fixer.sentence() : check.mozc_value;
+    // Consume the decision once, even if a later review resumes here.
+    const uint8_t index = std::exchange(check.homophone_index, 0);
     const bool homophone =
-        !check.scored_homophone.empty() && CanCompareHomophones() &&
-        fixer.OfferScoredHomophone(std::move(check.scored_homophone));
+        index && !failed && CanCompareHomophones() &&
+        fixer.OfferScoredHomophone(std::move(check.homophones), index,
+                                   check.homophone_lower_mask);
     if (!homophone && (SubmitFocusCandidate(baseline) ||
                        SubmitRerank(baseline) || SubmitNamedWindow(baseline)))
       return OutputPendingZenzCheck(command);
