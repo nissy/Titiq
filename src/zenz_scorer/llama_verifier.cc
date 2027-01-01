@@ -1659,7 +1659,9 @@ class ContextComparison {
     };
     if (stop()) return {};
     const auto scores = score(context, words, stop);
-    return stop() ? HomophoneDecision{} : CompareHomophones(words, scores);
+    if (stop()) return {};
+    const auto decision = CompareHomophones(words, scores);
+    return stop() ? HomophoneDecision{} : decision;
   }
 
   std::atomic<bool> cancel_{false};

@@ -120,6 +120,19 @@ struct CheckedSegmentPlan {
   // A Space conversion still has to publish the result before the review
   // expires. Later conversion of an already visible live fix is not timed.
   absl::Time publish_before = absl::InfiniteFuture();
+  // A homophone can be verified without a focus candidate list. Keep only
+  // the approved reading and spelling, never a candidate to reinsert.
+  struct Homophone {
+    std::string key;
+    std::string value;
+    // A later key ages conversion history. Recheck a displayed live word
+    // under a fresh, stable revision while retaining the dictionary stamp.
+    std::optional<uint64_t> initial_revision;
+  };
+  std::optional<Homophone> homophone = std::nullopt;
+  bool ChecksPublication() const {
+    return homophone.has_value() || replay == SegmentReplay::kBoundaryShift;
+  }
 
   // ReadsAsAnother alone misses spelling corrections and partial metadata.
   static bool IsBoundaryWord(const converter::Candidate& head) {

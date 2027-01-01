@@ -6363,7 +6363,7 @@ bool Session::FinishZenzVerifyOnSpace(commands::Command* command,
   zenz_fix_taken_.reset();
 
   bool converted = false;
-  bool missed_shift = false;
+  bool missed_replay = false;
   if (!constraint.prefix.empty()) {
     SurfacePrefixOutcome outcome = SurfacePrefixOutcome::kNotAsked;
     // Keep the plan local to this conversion, outside the undo record.
@@ -6375,8 +6375,8 @@ bool Session::FinishZenzVerifyOnSpace(commands::Command* command,
     ZenzDebugOutput(absl::StrCat(
         "[zenz] verify on space applied=",
         ZenzBool(outcome == SurfacePrefixOutcome::kApplied)));
-    missed_shift = replay && replay->replay == SegmentReplay::kBoundaryShift &&
-                   outcome != SurfacePrefixOutcome::kApplied;
+    missed_replay = replay && replay->ChecksPublication() &&
+                    outcome != SurfacePrefixOutcome::kApplied;
     if (converted && outcome == SurfacePrefixOutcome::kApplied &&
         turn_down.has_value() && !turn_down->changes.empty()) {
       zenz_space_fix_ = ZenzSpaceFix{SelectedConversionText(),
@@ -6403,7 +6403,7 @@ bool Session::FinishZenzVerifyOnSpace(commands::Command* command,
   }
   Output(command);
   command->mutable_output()->set_zenz_live_correction_debug(
-      missed_shift ? "zenz_verify_mozc_stands" : std::string(reason));
+      missed_replay ? "zenz_verify_mozc_stands" : std::string(reason));
   if (initial_reconversion) {
     ResumeCommandSequenceAfterReconversion(command);
   }
@@ -7457,6 +7457,18 @@ bool Session::ValidateFocusCandidate(const std::string& baseline,
   }
   // Keep a timely rejection so a manual selection can lift it on commit.
   if (!accepted) return false;
+  if (homophone) {
+    auto plan = std::make_shared<engine::CheckedSegmentPlan>();
+    plan->dictionary = check.dictionary;
+    plan->require_exact_replay = true;
+    plan->homophone = engine::CheckedSegmentPlan::Homophone{
+        check.key, fixer.FocusWinner(),
+        check.space ? check.homophone_revision : std::nullopt};
+    if (check.space)
+      plan->publish_before =
+          std::min(check.ReviewDeadline(), CurrentZenzCheckDeadline());
+    preferences.checked_plan = std::move(plan);
+  }
   check.replay = std::move(preferences.checked_plan);
   fixer.UseFocusWinner();
   *offsets = std::move(candidate_offsets);
@@ -8006,8 +8018,9 @@ bool Session::ShowZenzLiveFix(std::string zenz_value,
   // The check is answered: the fix takes its place, and the check goes with
   // its prompt and the segments `check` and zenz_segments pointed into. Its
   // generation is not advanced, as no request of it is still out (#338).
-  if (shown.replay && shown.replay->replay == SegmentReplay::kBoundaryShift &&
-      (!shown.replay->dictionary.Current() ||
+  if (shown.replay && shown.replay->ChecksPublication() &&
+      ((shown.replay->homophone && !CanCompareHomophones()) ||
+       !shown.replay->dictionary.Current() ||
        Clock::GetAbslTime() >= CurrentZenzCheckDeadline()))
     return FinishZenzCheckWithoutFix(command, "zenz_verify_mozc_stands");
   zenz_live_ = std::move(shown);

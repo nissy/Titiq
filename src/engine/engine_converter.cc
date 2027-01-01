@@ -86,6 +86,8 @@ namespace {
 using ::mozc::commands::Request;
 using ::mozc::config::Config;
 
+bool HasSegmentHistoryMatch(const Segment& part);
+
 constexpr uint32_t kFromUser =
     converter::Attribute::USER_DICTIONARY |
     converter::Attribute::USER_SEGMENT_HISTORY_REWRITER |
@@ -695,6 +697,25 @@ EngineConverter::RankingResult EngineConverter::FinishConversionRanking(
     // invalidate that permission for both validation and replay on Space.
     const auto& plan = *preferences.checked_plan;
     if (!plan.dictionary.Current()) return RankingResult::kFailed;
+    if (plan.homophone) {
+      const auto& word = *plan.homophone;
+      if (!plan.require_exact_replay || !plan.original.empty() ||
+          !plan.changed.empty() || plan.restore_focus_source ||
+          plan.replay != SegmentReplay::kStandard ||
+          word.key != conversion_request.key() ||
+          word.value != applied->prefix ||
+          segments->conversion_segments_size() != 1 || HasLiveChoices())
+        return RankingResult::kFailed;
+      // Apply exactly the same single-word, reading, context and protection
+      // checks as the original validation. Do not collect another batch.
+      auto plain = preferences;
+      plain.checked_plan.reset();
+      const auto path = ExtractForCheck(plain, conversion_request, *segments,
+                                        RankingResult::kRanked, false);
+      return path && path->plain_homophone && path->value == word.value
+                 ? RankingResult::kRanked
+                 : RankingResult::kFailed;
+    }
     if (plan.replay == SegmentReplay::kBoundaryShift) {
       absl::string_view reading = conversion_request.key();
       for (const auto& head : plan.original) {
@@ -770,6 +791,12 @@ bool EngineConverter::ConvertInternal(
     const auto dictionary = preferences.checked_plan
                                 ? preferences.checked_plan->dictionary
                                 : DictionarySnapshot{};
+    const auto* plan = preferences.checked_plan.get();
+    std::optional<uint64_t> revision;
+    if (plan && plan->homophone) {
+      revision = plan->homophone->initial_revision;
+      if (!revision) revision = ConversionRevision::Capture();
+    }
     Segments fixed = segments_;
     SurfacePrefixOutcome applied = SurfacePrefixOutcome::kNotAsked;
     if (converter_->StartConversionWithSurfacePrefix(
@@ -780,13 +807,17 @@ bool EngineConverter::ConvertInternal(
                                 constraint) != RankingResult::kFailed &&
         MarkSurfacePrefixSegments(constraint->prefix, &fixed)) {
       // After the ranking: the prefix's candidates stay first.
-      AddFreeCandidates(conversion_request, &fixed);
+      const bool homophone = plan && plan->homophone;
+      const bool allowed =
+          AddFreeCandidates(conversion_request, &fixed, homophone);
       // ResizeSegments may have overlapped a new suppression entry. Discard
       // the entire tentative list before publishing and convert normally.
-      if (dictionary.Current() &&
-          (!preferences.checked_plan ||
-           preferences.checked_plan->replay != SegmentReplay::kBoundaryShift ||
-           Clock::GetAbslTime() < preferences.checked_plan->publish_before)) {
+      if (allowed &&
+          (!homophone ||
+           (revision && ConversionRevision::Current(*revision))) &&
+          dictionary.Current() &&
+          (!plan || !plan->ChecksPublication() ||
+           Clock::GetAbslTime() < plan->publish_before)) {
         segments_ = std::move(fixed);
         if (outcome != nullptr) {
           *outcome = SurfacePrefixOutcome::kApplied;
@@ -840,15 +871,16 @@ bool EngineConverter::ConvertInternal(
   return FinishStartedConversion();
 }
 
-void EngineConverter::AddFreeCandidates(const ConversionRequest& request,
-                                        Segments* segments) const {
+bool EngineConverter::AddFreeCandidates(const ConversionRequest& request,
+                                        Segments* segments,
+                                        bool reject_history) const {
   // The user chooses among these as from any conversion: the word the fix
   // replaced is there to be picked (and the fix turned down).
   std::vector<uint8_t> sizes;
   for (const Segment& segment : segments->conversion_segments()) {
     const size_t length = Util::CharsLen(segment.key());
     if (length == 0 || length > std::numeric_limits<uint8_t>::max()) {
-      return;
+      return true;
     }
     sizes.push_back(static_cast<uint8_t>(length));
   }
@@ -856,7 +888,7 @@ void EngineConverter::AddFreeCandidates(const ConversionRequest& request,
   if (sizes.empty() ||
       !converter_->ResizeSegments(&free, request, 0, sizes) ||
       free.conversion_segments_size() != segments->conversion_segments_size()) {
-    return;
+    return true;
   }
   for (size_t i = 0; i < sizes.size(); ++i) {
     Segment* segment = segments->mutable_conversion_segment(i);
@@ -864,6 +896,9 @@ void EngineConverter::AddFreeCandidates(const ConversionRequest& request,
     if (segment->candidates_size() == 0 || segment->key() != added.key()) {
       continue;
     }
+    // Duplicate spellings and meta candidates disappear in the merge.
+    // Respect history on both paths before dropping any evidence.
+    if (reject_history && HasSegmentHistoryMatch(added)) return false;
     // The prefix's candidate, then the free conversion's in its order, then
     // the rest of the path's.
     std::vector<converter::Candidate> path;
@@ -887,6 +922,7 @@ void EngineConverter::AddFreeCandidates(const ConversionRequest& request,
       add(candidate);
     }
   }
+  return true;
 }
 
 namespace {

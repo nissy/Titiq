@@ -23402,6 +23402,16 @@ TEST_F(SessionTest, InitialHomophoneNeedsAnUnchangedPathAndExactReplay) {
     kHistoryDuringLookup,
     kHistoryWhileWaiting,
     kHistoryDuringReplay,
+    kPublishMatch,
+    kPublishReading,
+    kPublishSplit,
+    kPublishHistory,
+    kPublishDuplicateHistory,
+    kPublishMetaHistory,
+    kPublishRevision,
+    kPublishDictionary,
+    kPublishLate,
+    kPublishSuffix,
     kLate,
     kPriorCorrection,
     kConflict,
@@ -23477,6 +23487,16 @@ TEST_F(SessionTest, InitialHomophoneNeedsAnUnchangedPathAndExactReplay) {
                       kHistoryDuringLookup,
                       kHistoryWhileWaiting,
                       kHistoryDuringReplay,
+                      kPublishMatch,
+                      kPublishReading,
+                      kPublishSplit,
+                      kPublishHistory,
+                      kPublishDuplicateHistory,
+                      kPublishMetaHistory,
+                      kPublishRevision,
+                      kPublishDictionary,
+                      kPublishLate,
+                      kPublishSuffix,
                       kLate,
                       kPriorCorrection,
                       kConflict,
@@ -23485,6 +23505,8 @@ TEST_F(SessionTest, InitialHomophoneNeedsAnUnchangedPathAndExactReplay) {
                       kRejectedFromOriginal,
                       kConflictWrongReading,
                       kConflictLearnedDuringCorrection}) {
+      if (live && mode == kPublishLate) continue;
+      const bool publish = mode >= kPublishMatch && mode <= kPublishSuffix;
       SCOPED_TRACE(live);
       SCOPED_TRACE(mode);
       ScopedClockMock clock(absl::UnixEpoch());
@@ -23533,6 +23555,22 @@ TEST_F(SessionTest, InitialHomophoneNeedsAnUnchangedPathAndExactReplay) {
       if (!verb && mode != kCompound) add("木かい");
       add(change.zenz);
       if (!verb && mode != kCompound) add("奇怪");
+      if (mode == kPublishDuplicateHistory || mode == kPublishMetaHistory) {
+        // Only the unconstrained lookup has a history match. Neither the
+        // duplicate winner nor a meta candidate survives the merge.
+        Segments free = source;
+        auto* segment = free.mutable_segment(0);
+        auto* match = mode == kPublishDuplicateHistory
+                          ? segment->mutable_candidate(2)
+                          : segment->add_meta_candidate();
+        match->segment_history_match = true;
+        if (mode == kPublishMetaHistory) {
+          match->key = match->content_key = change.reading;
+          match->value = match->content_value = "キカイ";
+        }
+        EXPECT_CALL(*converter, ResizeSegments(_, _, _, _))
+            .WillOnce(DoAll(SetArgPointee<0>(free), Return(true)));
+      }
       EXPECT_CALL(*converter, StartConversion(_, _))
           .WillRepeatedly([&](const ConversionRequest& request, Segments* out) {
             if (mode == kHistoryDuringLookup &&
@@ -23542,7 +23580,7 @@ TEST_F(SessionTest, InitialHomophoneNeedsAnUnchangedPathAndExactReplay) {
             return true;
           });
       EXPECT_CALL(*converter, StartConversionWithSurfacePrefix(_, _, _, _))
-          .WillRepeatedly([&](const ConversionRequest&,
+          .WillRepeatedly([&](const ConversionRequest& request,
                               const SurfacePrefixConstraint& constraint,
                               Segments* out, SurfacePrefixOutcome* outcome) {
             *out = source;
@@ -23566,6 +23604,33 @@ TEST_F(SessionTest, InitialHomophoneNeedsAnUnchangedPathAndExactReplay) {
               out->mutable_segment(0)
                   ->mutable_candidate(3)
                   ->segment_history_match = true;
+            // The validation lookup was exact. Only the final display lookup
+            // differs, including a split with identical concatenated text.
+            if (publish && !request.options().without_side_effects) {
+              if (mode == kPublishReading) row->key = "べつ";
+              if (mode == kPublishSuffix)
+                row->value = row->content_value = "機会に";
+              if (mode == kPublishHistory)
+                out->mutable_segment(0)
+                    ->mutable_candidate(3)
+                    ->segment_history_match = true;
+              if (mode == kPublishRevision) ConversionRevision::Invalidate();
+              if (mode == kPublishDictionary) {
+                DictionarySnapshot::Change update;
+              }
+              if (mode == kPublishLate) clock->Advance(absl::Milliseconds(80));
+              if (mode == kPublishSplit) {
+                out->Clear();
+                for (const auto& [key, value] :
+                     {std::pair{"き", "機"}, std::pair{"かい", "会"}}) {
+                  auto* segment = out->add_segment();
+                  segment->set_key(key);
+                  auto* head = segment->add_candidate();
+                  head->key = head->content_key = key;
+                  head->value = head->content_value = value;
+                }
+              }
+            }
             if (mode == kHistoryDuringReplay) ConversionRevision::Invalidate();
             if (mode == kLate) clock->Advance(absl::Milliseconds(101));
             *outcome = SurfacePrefixOutcome::kApplied;
@@ -23595,6 +23660,41 @@ TEST_F(SessionTest, InitialHomophoneNeedsAnUnchangedPathAndExactReplay) {
         ASSERT_TRUE(peer.AdvancePendingZenzLiveCorrection(&command));
       }
       EXPECT_FALSE(peer.zenz_checking());
+      if (publish) {
+        const bool accepted = mode == kPublishMatch;
+        if (live) {
+          ASSERT_EQ(GetComposition(command), change.zenz);
+          // Normal key operations invalidate capture reuse. The already
+          // displayed spelling still has to be reproducible on Space.
+          clock->Advance(absl::Seconds(1));
+          if (accepted || mode == kPublishReading) {
+            auto space = [&] {
+              command.Clear();
+              ASSERT_TRUE(SetSendKeyCommand("Space", &command));
+              *command.mutable_input()->mutable_context() =
+                  session.context().client_context();
+              ASSERT_TRUE(session.SendKey(&command));
+            };
+            ASSERT_NO_FATAL_FAILURE(space());
+            EXPECT_EQ(GetComposition(command), change.zenz);
+            if (!accepted) {
+              // A failed promotion keeps the visible text for the first
+              // Space. The next Space opens the ordinary candidate list.
+              EXPECT_FALSE(peer.zenz_fix_taken_().has_value());
+              ASSERT_NO_FATAL_FAILURE(space());
+              EXPECT_EQ(GetComposition(command), change.mozc);
+            }
+          } else {
+            ConversionRevision::Invalidate();
+            EXPECT_FALSE(peer.PromoteVisibleZenzFixToConversion());
+          }
+        }
+        EXPECT_EQ(peer.SelectedConversionText(),
+                  accepted ? change.zenz : change.mozc);
+        EXPECT_EQ(peer.zenz_space_fix_().has_value(), !live && accepted);
+        EXPECT_EQ(peer.zenz_fix_taken_().has_value(), live && accepted);
+        continue;
+      }
       const bool applied = mode == kMatch || mode == kVerb ||
                            mode == kCompound || mode == kConflict;
       EXPECT_EQ(GetComposition(command), applied ? change.zenz
