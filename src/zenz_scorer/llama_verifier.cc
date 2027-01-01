@@ -1114,25 +1114,26 @@ bool PeerClosed(int fd) {
   return read == 0;
 }
 
-// Stops the verifier's work while `fd`'s client is gone, asking at most
-// every kPeerCheckInterval.
+// ggml asks its first CPU worker after each operation. Poll the socket on
+// the first callback and then at intervals, retaining a detected disconnect.
+// Each synchronous inference owns its check. Check boundaries directly.
+auto PollPeerAtIntervals(int fd, std::chrono::microseconds interval) {
+  return [fd, interval, next = std::chrono::steady_clock::time_point(),
+          closed = false]() mutable {
+    if (closed) return true;
+    const auto now = std::chrono::steady_clock::now();
+    if (now < next) return false;
+    next = now + interval;
+    closed = PeerClosed(fd);
+    return closed;
+  };
+}
+
 class ScopedStopOnPeerClose final {
  public:
   ScopedStopOnPeerClose(LlamaVerifier& verifier, int fd)
       : verifier_(verifier) {
-    verifier_.SetStop([fd, next = std::chrono::steady_clock::time_point(),
-                       closed = false]() mutable {
-      if (closed) {
-        return true;
-      }
-      const auto now = std::chrono::steady_clock::now();
-      if (now < next) {
-        return false;
-      }
-      next = now + kPeerCheckInterval;
-      closed = PeerClosed(fd);
-      return closed;
-    });
+    verifier_.SetStop(PollPeerAtIntervals(fd, std::chrono::microseconds(500)));
   }
   ~ScopedStopOnPeerClose() { verifier_.SetStop(nullptr); }
 
@@ -1140,7 +1141,6 @@ class ScopedStopOnPeerClose final {
   ScopedStopOnPeerClose& operator=(const ScopedStopOnPeerClose&) = delete;
 
  private:
-  static constexpr std::chrono::microseconds kPeerCheckInterval{500};
   LlamaVerifier& verifier_;
 };
 
@@ -1391,7 +1391,9 @@ PosixZenzResponse CompareSentences(const PosixZenzRequest& request,
   const auto context =
       std::string_view(request.prompt).substr(begin, end - begin);
   if (two_words && context.empty()) return result;
-  const auto scores = score(context, choices, stop);
+  constexpr std::chrono::microseconds kReviewInterval{100};
+  const auto scores = score(
+      context, choices, PollPeerAtIntervals(request.peer_fd, kReviewInterval));
   if (stop() || scores.size() != choices.size() ||
       !std::all_of(scores.begin(), scores.end(),
                    [](double v) { return std::isfinite(v); }))
@@ -1432,7 +1434,9 @@ PosixZenzResponse CompareSentences(const PosixZenzRequest& request,
   if (two_words && best == 2) minimum = 0;
   if (margin >= minimum) {
     if (auto tail = AfterEcho(context, choices.front(), choices[best])) {
-      const auto local = score(*tail, {choices.front(), choices[best]}, stop);
+      const auto local =
+          score(*tail, {choices.front(), choices[best]},
+                PollPeerAtIntervals(request.peer_fd, kReviewInterval));
       if (stop() || local.size() != 2 || !std::isfinite(local[1] - local[0]))
         return result;
       if (local[1] - local[0] < minimum ||

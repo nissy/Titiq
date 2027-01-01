@@ -1244,6 +1244,63 @@ TEST(LlamaVerifyBackendTest, RerankIsOptionalAndReturnsOnlyAnIndex) {
   EXPECT_EQ(calls, 4);
 }
 
+TEST(LlamaVerifyBackendTest, RerankStopsAtDisconnectEvenBetweenPolls) {
+  if (ModelPath().empty()) GTEST_SKIP();
+  LlamaVerifierOptions options;
+  options.model_path = ModelPath();
+  options.use_gpu = false;
+  auto verifier = std::make_shared<LlamaVerifier>(options);
+  PosixZenzRequest request;
+  request.verify = request.rerank = true;
+  request.prompt = "\uEE02橋の架設工事のために事務所の\uEE00カセツヒ\uEE01";
+  request.verify_target = std::string("C仮設費") + '\0' + "架設費";
+  int calls = 0;
+  int disconnect = 0;
+  int peer = -1;
+  bool during = false;
+  auto backend = CreateLlamaVerifyBackend(
+      verifier, std::chrono::seconds(60),
+      [&](auto, const auto&, const auto& stop) {
+        EXPECT_FALSE(stop());
+        if (++calls == disconnect) {
+          EXPECT_EQ(shutdown(peer, SHUT_WR), 0);
+          if (during) {
+            const auto limit =
+                std::chrono::steady_clock::now() + std::chrono::seconds(1);
+            while (!stop() && std::chrono::steady_clock::now() < limit) {
+            }
+            EXPECT_TRUE(stop());
+            EXPECT_TRUE(stop());
+          }
+        }
+        // Even if the scorer finishes before another callback, neither
+        // the full nor the local comparison may accept a stale answer.
+        return std::vector<double>{-10, calls == 1 ? -2.0 : -9.0};
+      });
+  for (int at : {1, 2, 0}) {
+    for (bool in_decode : {false, true}) {
+      int sockets[2];
+      ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets), 0);
+      request.peer_fd = sockets[0];
+      peer = sockets[1];
+      calls = 0;
+      disconnect = at;
+      during = in_decode;
+      const auto response = backend(request);
+      close(peer);
+      close(request.peer_fd);
+      EXPECT_EQ(calls, at ? at : 2);
+      if (at) {
+        EXPECT_EQ(response.status, zenz::kZenzWireStatusError);
+        EXPECT_TRUE(response.value.empty());
+      } else {
+        EXPECT_EQ(response.status, zenz::kZenzWireStatusOk);
+        EXPECT_EQ(response.value, std::string(1, 0));
+      }
+    }
+  }
+}
+
 TEST(LlamaVerifyBackendTest, RepeatedCompoundRequiresLocalSupport) {
   if (ModelPath().empty()) GTEST_SKIP();
   LlamaVerifierOptions options;
