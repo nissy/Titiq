@@ -936,6 +936,17 @@ bool PlainHomophone(const converter::Candidate& row, absl::string_view key) {
   return kanji;
 }
 
+// UserSegmentHistoryRewriter scores both ordinary and meta candidates.
+bool HasSegmentHistoryMatch(const Segment& part) {
+  for (const auto* row : part.candidates()) {
+    if (row->segment_history_match) return true;
+  }
+  for (const auto& row : part.meta_candidates()) {
+    if (row.segment_history_match) return true;
+  }
+  return false;
+}
+
 void CollectHomophones(const Segment& part, const zenz::HomophoneForm& form,
                        std::vector<std::string>& words) {
   // The head already passed the same eligibility check. Test duplicates
@@ -1350,10 +1361,7 @@ std::optional<ConversionForCheck> EngineConverter::ExtractForCheck(
         part.key_len() >= 2 && part.key_len() <= 12 &&
         part.key() == conversion_request.key() &&
         Util::IsScriptType(part.key(), Util::HIRAGANA) &&
-        PlainHomophone(top, part.key()) &&
-        std::none_of(
-            part.candidates().begin(), part.candidates().end(),
-            [](const auto* row) { return row->segment_history_match; }) &&
+        PlainHomophone(top, part.key()) && !HasSegmentHistoryMatch(part) &&
         !PinnedCandidateStore::Instance().Lookup(part.key())) {
       result.plain_homophone = true;
       if (collect_homophones && result.preceding_compound.empty())

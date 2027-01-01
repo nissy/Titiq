@@ -7193,6 +7193,18 @@ TEST_F(EngineConverterTest, HomophonesKeepTheFirstEligibleEightSpellings) {
   ASSERT_TRUE(learned);
   EXPECT_TRUE(learned->homophones.empty());
   part->mutable_candidate(15)->segment_history_match = false;
+  auto* meta = part->add_meta_candidate();
+  meta->key = meta->content_key = "こうしょう";
+  meta->value = meta->content_value = "コウショウ";
+  meta->segment_history_match = true;
+  auto learned_meta = collect();
+  ASSERT_TRUE(learned_meta);
+  EXPECT_FALSE(learned_meta->plain_homophone);
+  EXPECT_TRUE(learned_meta->homophones.empty());
+  meta->segment_history_match = false;
+  auto unlearned = collect();
+  ASSERT_TRUE(unlearned);
+  EXPECT_EQ(unlearned->homophones, initial->homophones);
   context.set_is_private_input(true);
   auto hidden = collect();
   ASSERT_TRUE(hidden);
