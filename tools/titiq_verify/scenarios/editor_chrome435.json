@@ -6,9 +6,9 @@
   "steps": [
    {"type": "imachattowoutteite"},
    {"check": {"marked": "今チャットを打っていて", "correction_scheduled": false}, "label": "verb"},
-   {"type": "kin"},
-   {"check": {"never_marked": "今チャットを売っていてk", "correction_scheduled": false}, "label": "pending_k"},
-   {"type": "inattanod"},
+   {"type": "k"},
+   {"check": {"marked": "今チャットを打っていてk", "never_marked": "今チャットを売っていてk", "correction_scheduled": false}, "label": "pending_k"},
+   {"type": "ininattanod"},
    {"check": {"marked": "今チャットを打っていて気になったのd", "correction_scheduled": false}, "label": "pending_d"},
    {"type": "esuga,"},
    {"check": {"marked": "今チャットを打っていて気になったのですが、", "correction_scheduled": false}, "label": "continued"},
