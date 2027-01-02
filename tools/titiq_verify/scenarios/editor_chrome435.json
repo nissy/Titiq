@@ -6,7 +6,11 @@
   "steps": [
    {"type": "imachattowoutteite"},
    {"check": {"marked": "今チャットを打っていて", "correction_scheduled": false}, "label": "verb"},
-   {"type": "kininattanodesuga,"},
+   {"type": "kin"},
+   {"check": {"never_marked": "今チャットを売っていてk", "correction_scheduled": false}, "label": "pending_k"},
+   {"type": "inattanod"},
+   {"check": {"marked": "今チャットを打っていて気になったのd", "correction_scheduled": false}, "label": "pending_d"},
+   {"type": "esuga,"},
    {"check": {"marked": "今チャットを打っていて気になったのですが、", "correction_scheduled": false}, "label": "continued"},
    {"key": "Enter"},
    {"check": {"text": "今チャットを打っていて気になったのですが、", "marked": ""}, "label": "commit"}
@@ -32,7 +36,9 @@
   "steps": [
    {"type": "ki-woutte"},
    {"check": {"marked": "キーを打って", "correction_scheduled": false}, "label": "verb"},
-   {"type": "nyuuryokushita"},
+   {"type": "nyuuryokushit"},
+   {"check": {"marked": "キーを打って入力しt", "correction_scheduled": false}, "label": "pending_t"},
+   {"type": "a"},
    {"check": {"marked": "キーを打って入力した", "correction_scheduled": false}, "label": "continued"},
    {"key": "Enter"},
    {"check": {"text": "キーを打って入力した", "marked": ""}, "label": "commit"}

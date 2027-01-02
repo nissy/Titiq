@@ -83,6 +83,13 @@ ImeContext::ImeContext(const ImeContext& src) : data_(src.data_) {
   }
 }
 
+std::unique_ptr<ImeContext> ImeContext::CloneForSuggestion() const {
+  auto copy = std::make_unique<ImeContext>(converter().CloneForSuggestion());
+  copy->data_ = data_;
+  copy->set_state(COMPOSITION);
+  return copy;
+}
+
 void ImeContext::RefreshSuggestionInput(const ImeContext& input) {
   // A suggestion can outlive a settings change. CommitSuggestionById may
   // learn immediately, so update its converter before the selection.

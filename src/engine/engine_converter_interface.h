@@ -654,6 +654,13 @@ class EngineConverterInterface {
   // Callee object doesn't have the ownership of the cloned instance.
   virtual EngineConverterInterface* Clone() const = 0;
 
+  // Equivalent to cloning and cancelling before a passive suggestion.
+  virtual std::unique_ptr<EngineConverterInterface> CloneForSuggestion() const {
+    std::unique_ptr<EngineConverterInterface> copy(Clone());
+    if (copy->IsActive()) copy->Cancel();
+    return copy;
+  }
+
   virtual void set_selection_shortcut(
       config::Config::SelectionShortcut selection_shortcut) = 0;
 

@@ -4563,6 +4563,35 @@ TEST_F(EngineConverterTest, GetAndSetSegments) {
             src.history_segment(2).candidate(0).value);
 }
 
+TEST_F(EngineConverterTest, ImmediateLiveSuggestionCopiesOnlyHistory) {
+  auto mock = std::make_shared<MockConverter>();
+  EngineConverter src(mock, request_, config_);
+  Segments segments;
+  SetKamaboko(&segments);
+  EXPECT_CALL(*mock, StartConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+  ASSERT_TRUE(src.Convert(*composer_, Context()));
+  auto* previous = segments.insert_segment(0);
+  previous->set_segment_type(Segment::HISTORY);
+  previous->set_key("まえ");
+  previous->add_candidate()->value = "前";
+  segments.set_revert_id(17);
+  segments.set_max_history_segments_size(2);
+  SetSegments(segments, &src);
+  std::unique_ptr<EngineConverter> expected(src.Clone());
+  EXPECT_CALL(*mock, CancelConversion(_))
+      .WillOnce([](Segments* parts) { parts->clear_conversion_segments(); });
+  expected->Cancel();
+  auto copy = src.CloneForSuggestion();
+  const auto& actual = static_cast<const EngineConverter&>(*copy);
+  ExpectSameEngineConverter(*expected, actual);
+  EXPECT_EQ(GetSegments(actual).history_value(), "前");
+  EXPECT_EQ(GetSegments(actual).revert_id(), 17);
+  EXPECT_EQ(GetSegments(actual).max_history_segments_size(), 2);
+  EXPECT_TRUE(src.IsActive());
+  EXPECT_EQ(GetSegments(src).segments_size(), segments.segments_size());
+}
+
 TEST_F(EngineConverterTest, Clone) {
   auto mock_converter = std::make_shared<MockConverter>();
   EngineConverter src(mock_converter, request_, config_);
@@ -7201,7 +7230,7 @@ TEST_F(EngineConverterTest, ImmediateLiveRanksOnlyUnprotectedCurrentWords) {
     EXPECT_EQ(result.candidate(0).value, expected);
     EXPECT_EQ(result.candidate(0).attributes & converter::Attribute::RERANKED,
               0);
-    ASSERT_EQ(result.candidates_size(), 2);
+    ASSERT_EQ(result.candidates_size(), head->candidates_size());
     EXPECT_NE(
         result.candidate(0).attributes & converter::Attribute::BEST_CANDIDATE,
         0);
@@ -7226,6 +7255,9 @@ TEST_F(EngineConverterTest, ImmediateLiveRanksOnlyUnprotectedCurrentWords) {
   check(true, "昨日を");
   config_->set_presentation_mode(false);
   check(true, "機能を");
+  *head->add_candidate() = head->candidate(1);
+  check(true, "昨日を");
+  head->erase_candidate(2);
   head->mutable_candidate(0)->segment_history_match = true;
   check(true, "昨日を");
   head->mutable_candidate(0)->segment_history_match = false;
@@ -7264,6 +7296,10 @@ TEST_F(EngineConverterTest, ImmediateLiveRequiresWholeLeftWordAndVerbStem) {
     kLeft,
     kVerb,
     kRight,
+    kDuplicate,
+    kProtectedDuplicate,
+    kLiteral,
+    kSplit,
     kManualLeft,
     kManualRight,
     kMultiple
@@ -7275,6 +7311,9 @@ TEST_F(EngineConverterTest, ImmediateLiveRequiresWholeLeftWordAndVerbStem) {
     const std::string pair = std::string(reading) + verb;
     composer_->InsertCharacterPreedit(
         (guard == Guard::kMultiple ? pair + pair : pair) + suffix);
+    if (guard == Guard::kLiteral) composer_->ClosePendingInput();
+    SCOPED_TRACE(suffix);
+    SCOPED_TRACE(composer_->GetPendingRomanInputLength());
     Segments source;
     auto* noun = source.add_segment();
     noun->set_key(reading);
@@ -7288,6 +7327,12 @@ TEST_F(EngineConverterTest, ImmediateLiveRequiresWholeLeftWordAndVerbStem) {
       row->key = row->content_key = verb;
       row->value = row->content_value = word;
     }
+    if (guard == Guard::kDuplicate || guard == Guard::kProtectedDuplicate) {
+      auto* duplicate = part->add_candidate();
+      *duplicate = part->candidate(1);
+      if (guard == Guard::kProtectedDuplicate)
+        duplicate->attributes |= converter::Attribute::USER_DICTIONARY;
+    }
     part->mutable_candidate(0)->segment_history_match = guard == Guard::kVerb;
     first->segment_history_match = guard == Guard::kLeft;
     if (guard == Guard::kManualLeft)
@@ -7296,7 +7341,20 @@ TEST_F(EngineConverterTest, ImmediateLiveRequiresWholeLeftWordAndVerbStem) {
       *source.add_segment() = *noun;
       *source.add_segment() = *part;
     }
-    if (*suffix) {
+    if (guard == Guard::kSplit) {
+      ASSERT_EQ(composer_->GetPendingRomanInputLength(), 1);
+      const auto add = [&](const char* key, const char* value) {
+        auto* part = source.add_segment();
+        part->set_key(key);
+        auto* row = part->add_candidate();
+        row->key = row->content_key = key;
+        row->value = row->content_value = value;
+      };
+      add("きに", "気に");
+      add("なった", "なった");
+      const char* pending = absl::string_view(suffix).ends_with("n") ? "ん" : "k";
+      add(pending, pending);
+    } else if (*suffix) {
       auto* tail = source.add_segment();
       tail->set_key(suffix);
       auto* row = tail->add_candidate();
@@ -7318,7 +7376,9 @@ TEST_F(EngineConverterTest, ImmediateLiveRequiresWholeLeftWordAndVerbStem) {
       EXPECT_EQ(GetSegments(engine).conversion_segment(3).candidate(0).value,
                 expected);
     }
-    ASSERT_EQ(result.candidates_size(), 2);
+    ASSERT_EQ(result.candidates_size(),
+              guard == Guard::kDuplicate || guard == Guard::kProtectedDuplicate
+                  ? 3 : 2);
     EXPECT_EQ(result.candidate(0).value, expected);
     EXPECT_EQ(result.candidate(0).attributes & converter::Attribute::RERANKED,
               0);
@@ -7332,6 +7392,18 @@ TEST_F(EngineConverterTest, ImmediateLiveRequiresWholeLeftWordAndVerbStem) {
     }
   };
   check("キーを", "きーを", "うって", "打って");
+  check("キーを", "きーを", "うって", "打って", "", Guard::kDuplicate);
+  check("キーを", "きーを", "うって", "売って", "", Guard::kProtectedDuplicate);
+  check("キーを", "きーを", "うって", "打って", "にゅう");
+  check("キーを", "きーを", "うって", "売って", "にゅう", Guard::kRight);
+  check("キーを", "きーを", "うって", "売って", "にゅうきん");
+  check("キーを", "きーを", "うって", "売って", "にゅうりょくし");
+  check("チャットを", "ちゃっとを", "うって", "売って", "きん");
+  check("チャットを", "ちゃっとを", "うって", "打って", "きになったn",
+        Guard::kSplit);
+  check("チャットを", "ちゃっとを", "うって", "打って", "きになったk",
+        Guard::kSplit);
+  check("チャットを", "ちゃっとを", "うって", "売って", "k", Guard::kLiteral);
   check("クッキーを", "くっきーを", "うって", "売って");
   check("キーを", "きーを", "うっちゃって", "売って");
   check("チャットを", "ちゃっとを", "うって", "打って", "。");

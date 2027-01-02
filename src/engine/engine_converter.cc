@@ -90,7 +90,7 @@ using ::mozc::commands::Request;
 using ::mozc::config::Config;
 
 bool HasSegmentHistoryMatch(const Segment& part);
-void RankImmediateLive(Segments* segments);
+void RankImmediateLive(Segments* segments, const composer::ComposerData& input);
 
 constexpr uint32_t kFromUser =
     converter::Attribute::USER_DICTIONARY |
@@ -667,7 +667,7 @@ EngineConverter::RankingResult EngineConverter::FinishConversionRanking(
       conversion_request.composer().source_text().empty() &&
       conversion_request.composer().GetHandwritingCompositions().empty() &&
       !conversion_request.config().presentation_mode()) {
-    RankImmediateLive(segments);
+    RankImmediateLive(segments, conversion_request.composer());
   }
 
   // Explicit user pin has higher priority than history, contextual reranking,
@@ -966,8 +966,8 @@ std::optional<size_t> FindOriginalCandidate(
   return segment.candidates_size();
 }
 
-bool PlainWord(const converter::Candidate& word, absl::string_view key) {
-  return CanReplay(word, key) && word.proper_noun_spans.empty() &&
+bool PlainReading(const converter::Candidate& word, absl::string_view key) {
+  return CanReplay(word, key) &&
          word.user_dictionary_spans.empty() &&
          word.reading_correction ==
              converter::Candidate::ReadingCorrection::kNone &&
@@ -975,6 +975,10 @@ bool PlainWord(const converter::Candidate& word, absl::string_view key) {
                               converter::Attribute::TYPING_CORRECTION |
                               converter::Attribute::POST_CORRECTION |
                               converter::Attribute::COMMAND_CANDIDATE));
+}
+
+bool PlainWord(const converter::Candidate& word, absl::string_view key) {
+  return word.proper_noun_spans.empty() && PlainReading(word, key);
 }
 
 bool PlainContextRow(const converter::Candidate& row, absl::string_view key) {
@@ -1026,16 +1030,21 @@ struct InitialContextRule {
   absl::string_view kanji;
   bool recommendation = false;
   bool before_punctuation = false;
+  absl::string_view following_reading = {};
 };
 
-bool PlainVerbNeighbor(const Segment& part) {
+bool PlainVerbReading(const Segment& part) {
   const auto& row = part.candidate(0);
-  return PlainWord(row, part.key()) && !row.ReadsAsAnother() &&
+  return PlainReading(row, part.key()) && !row.ReadsAsAnother() &&
          row.corrected_reading.empty() && !row.typing_correction_origin &&
          !row.typing_correction_scope &&
          !(row.attributes & (converter::Attribute::RERANKED |
                              converter::Attribute::NO_MODIFICATION)) &&
          !HasSegmentHistoryMatch(part);
+}
+
+bool PlainVerbNeighbor(const Segment& part) {
+  return part.candidate(0).proper_noun_spans.empty() && PlainVerbReading(part);
 }
 
 bool FinalPunctuation(const Segments& segments, size_t index) {
@@ -1049,10 +1058,9 @@ bool FinalPunctuation(const Segments& segments, size_t index) {
 // A match can end at a word boundary or before that word's particles,
 // never in the middle of a compound such as 追加料金.
 bool MatchesFollowing(const Segments& segments, size_t index,
-                      const InitialContextRule& rule) {
+                      const InitialContextRule& rule, size_t end) {
   absl::string_view right = rule.right;
-  for (; !right.empty() && index < segments.conversion_segments_size();
-       ++index) {
+  for (; !right.empty() && index < end; ++index) {
     const auto& part = segments.conversion_segment(index);
     const auto& row = part.candidate(0);
     // A verb's right context can include the beginning of a functional
@@ -1061,8 +1069,7 @@ bool MatchesFollowing(const Segments& segments, size_t index,
       if (!PlainVerbNeighbor(part) || row.content_value.empty()) return false;
       if (right.starts_with(row.content_value) && row.value.starts_with(right)) {
         // A further word can change the interpretation (入力した金額).
-        return index + 1 == segments.conversion_segments_size() ||
-               FinalPunctuation(segments, index + 1);
+        return index + 1 == end || FinalPunctuation(segments, index + 1);
       }
     } else if (!rule.recommendation && row.content_value == right &&
                row.value.starts_with(right))
@@ -1108,7 +1115,8 @@ bool MatchesInitialRule(const InitialContextRule& rule,
   const auto key = segments.conversion_segment(index).key();
   if (rule.left.empty()) {
     return !rule.right.empty() && key == rule.reading &&
-           MatchesFollowing(segments, index + 1, rule);
+           MatchesFollowing(segments, index + 1, rule,
+                            segments.conversion_segments_size());
   }
   // A verb's lookup key includes the first kana of the inflection.
   // Match the entire previous segment so クッキーを cannot match キーを.
@@ -1120,9 +1128,9 @@ bool MatchesInitialRule(const InitialContextRule& rule,
   return key.substr(0, stem_bytes + first.size()) == rule.reading;
 }
 
-absl::string_view InitialStem(const Segments& segments, size_t index,
-                              absl::string_view& ending,
-                              FollowingVerb& fallback) {
+const InitialContextRule* InitialStem(const Segments& segments, size_t index,
+                                      absl::string_view& ending,
+                                      FollowingVerb& fallback) {
   static constexpr InitialContextRule rules[] = {
 #include "engine/initial_context_data.inc"
   };
@@ -1139,7 +1147,7 @@ absl::string_view InitialStem(const Segments& segments, size_t index,
   }();
   const auto& part = segments.conversion_segment(index);
   const auto key = part.key();
-  absl::string_view wanted;
+  const InitialContextRule* match = nullptr;
   std::optional<zenz::HomophoneForm> form;
   for (size_t i = 0; i < next.size();) {
     if (!key.starts_with(rules[i].reading)) {
@@ -1148,7 +1156,7 @@ absl::string_view InitialStem(const Segments& segments, size_t index,
     }
     if (!form) {
       form = zenz::HomophoneForm::Parse(part.candidate(0).value);
-      if (!form || !form->MatchesReading(key)) return {};
+      if (!form || !form->MatchesReading(key)) return nullptr;
       ending = form->ending;
     }
     const auto& rule = rules[i++];
@@ -1161,14 +1169,15 @@ absl::string_view InitialStem(const Segments& segments, size_t index,
       }
       continue;
     }
-    if (!wanted.empty() && wanted != rule.kanji) return {};
-    wanted = rule.kanji;
+    if (match && match->kanji != rule.kanji) return nullptr;
+    match = &rule;
   }
-  return wanted;
+  return match;
 }
 
 void ApplyInitialStem(Segment& part, absl::string_view ending,
-                      absl::string_view wanted) {
+                      const InitialContextRule& rule) {
+  const auto wanted = rule.kanji;
   const auto& top = part.candidate(0);
   if (!PlainContextRow(top, part.key())) return;
   const size_t limit =
@@ -1179,10 +1188,18 @@ void ApplyInitialStem(Segment& part, absl::string_view ending,
     if (row.value.size() != wanted.size() + ending.size() ||
         !row.value.starts_with(wanted) || !row.value.ends_with(ending))
       continue;
-    if (selected || !PlainContextRow(row, part.key()) ||
+    if (!PlainContextRow(row, part.key()) ||
         row.content_key != top.content_key ||
         row.functional_value() != top.functional_value())
       return;
+    // Inflections may have several dictionary analyses with the same
+    // spelling and split. Preserve their order and veto any protected row.
+    if (selected) {
+      if (rule.left.empty() ||
+          row.content_value != part.candidate(*selected).content_value)
+        return;
+      continue;
+    }
     selected = j;
   }
   // Only a real promotion needs a history scan or a pin-store lookup.
@@ -1200,7 +1217,48 @@ void ApplyInitialStem(Segment& part, absl::string_view ending,
       converter::Attribute::BEST_CANDIDATE;
 }
 
-void RankImmediateLive(Segments* segments) {
+// A pending consonant can appear as a final segment of its own, or
+// as ん in the last reading. Never trim literal Latin text or a fixed ん.
+bool MatchesTyping(const Segments& segments, size_t start,
+                   const InitialContextRule& rule,
+                   const composer::ComposerData& input) {
+  if (rule.following_reading.empty()) return false;
+  size_t end = segments.conversion_segments_size();
+  const auto& last = segments.conversion_segment(end - 1);
+  const auto pending = input.GetPendingRomanInputLength();
+  const bool pending_n = pending == 1 && last.key().ends_with("ん") &&
+                         input.GetRawString().ends_with("n");
+  const bool separate =
+      pending && last.candidate(0).value == last.key() &&
+      ((last.key().size() == pending && Util::IsLowerAscii(last.key())) ||
+       (pending_n && last.key() == "ん"));
+  if (separate) {
+    if (!PlainVerbNeighbor(last)) return false;
+    if (--end == start) return true;
+    if (MatchesFollowing(segments, start, rule, end)) return true;
+  }
+  auto rest = rule.following_reading;
+  for (size_t i = start; i < end; ++i) {
+    const auto& part = segments.conversion_segment(i);
+    // A partial reading (にゅう in にゅうりょく) may temporarily
+    // yield a name. Do not consult its spelling or move that candidate.
+    if (!PlainVerbReading(part)) return false;
+    absl::string_view key = part.key();
+    if (i + 1 == end && !separate && pending) {
+      if (pending_n) {
+        absl::ConsumeSuffix(&key, "ん");
+      } else if (key.size() > pending &&
+                 Util::IsLowerAscii(key.substr(key.size() - pending))) {
+        key.remove_suffix(pending);
+      }
+    }
+    if (!absl::ConsumePrefix(&rest, key)) return false;
+  }
+  // A complete reading needs the original spelling and boundary checks.
+  return !rest.empty();
+}
+
+void RankImmediateLive(Segments* segments, const composer::ComposerData& input) {
   const size_t count = segments->conversion_segments_size();
   if (count < 2) return;
   for (const auto& part : segments->conversion_segments()) {
@@ -1211,9 +1269,9 @@ void RankImmediateLive(Segments* segments) {
     Segment& part = *segments->mutable_conversion_segment(i);
     if (part.candidates_size() < 2) continue;
     absl::string_view ending;
-    const auto wanted = InitialStem(*segments, i, ending, fallback);
-    if (wanted.empty()) continue;
-    ApplyInitialStem(part, ending, wanted);
+    const auto* match = InitialStem(*segments, i, ending, fallback);
+    if (!match) continue;
+    ApplyInitialStem(part, ending, *match);
     return;
   }
   if (!fallback.rule || fallback.ambiguous) return;
@@ -1222,11 +1280,11 @@ void RankImmediateLive(Segments* segments) {
   const bool punctuation =
       rule.before_punctuation && FinalPunctuation(*segments, i + 1);
   if (!punctuation &&
-      (rule.right.empty() || !MatchesFollowing(*segments, i + 1, rule)))
+      (rule.right.empty() || (!MatchesFollowing(*segments, i + 1, rule, count) &&
+                              !MatchesTyping(*segments, i + 1, rule, input))))
     return;
   if (!PlainVerbNeighbor(segments->conversion_segment(i - 1))) return;
-  ApplyInitialStem(*segments->mutable_conversion_segment(i), fallback.ending,
-                   rule.kanji);
+  ApplyInitialStem(*segments->mutable_conversion_segment(i), fallback.ending, rule);
 }
 
 void CollectHomophones(const Segment& part, const zenz::HomophoneForm& form,
@@ -4097,6 +4155,31 @@ void EngineConverter::FillOutput(const composer::Composer& composer,
         segments_.conversion_segment(segment_index_),
         output->mutable_removed_candidate_words_for_debug());
   }
+}
+
+std::unique_ptr<EngineConverterInterface>
+EngineConverter::CloneForSuggestion() const {
+  if (!CheckState(CONVERSION)) {
+    return EngineConverterInterface::CloneForSuggestion();
+  }
+  // Cancel clears all current candidates. Copy only what survives it,
+  // including the same learning lifetime and undo identifier.
+  std::unique_ptr<EngineConverter> copy(
+      new EngineConverter(learning_context_, request_, config_));
+  copy->live_conversion_ = live_conversion_;
+  copy->client_revision_ = client_revision_;
+  copy->conversion_preferences_ = conversion_preferences_;
+  copy->request_type_ = request_type_;
+  copy->selection_shortcut_ = selection_shortcut_;
+  copy->use_cascading_window_ = use_cascading_window_;
+  copy->updated_command_ = updated_command_;
+  copy->segments_.set_max_history_segments_size(
+      segments_.max_history_segments_size());
+  copy->segments_.set_revert_id(segments_.revert_id());
+  for (const auto& part : segments_.history_segments()) {
+    *copy->segments_.add_segment() = part;
+  }
+  return copy;
 }
 
 EngineConverter* EngineConverter::Clone() const {

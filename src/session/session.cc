@@ -4844,11 +4844,13 @@ void Session::ShowConversionAsLiveText(
   context_->set_state(ImeContext::CONVERSION);
   live_conversion_active_ = true;
 
-  // Keep the candidate list visible internally so that the Windows renderer is
-  // updated.
-  context_->mutable_converter()->SetCandidateListVisible(true);
-
+  // Immediate output replaces the conversion window with a passive list.
+  // Skip building the discarded window, but keep it ready for Space.
+  const bool immediate = command->input().context().immediate_live_conversion();
+  auto* converter = context_->mutable_converter();
+  converter->SetCandidateListVisible(!immediate);
   Output(command);
+  if (immediate) converter->SetCandidateListVisible(true);
 
   if (command->output().has_preedit()) {
     RestorePreeditSegmentKeysForSymbolStyle(
@@ -9716,11 +9718,7 @@ bool Session::AttachLiveConversionSuggestionCandidateWindow(
   // copy only candidate_window to the live-conversion output.  The real
   // converter state, live_conversion_active_, selected segment, and Zenz state
   // are left untouched.
-  auto suggestion_context = std::make_unique<ImeContext>(*context_);
-  if (suggestion_context->converter().IsActive()) {
-    suggestion_context->mutable_converter()->Cancel();
-  }
-  suggestion_context->set_state(ImeContext::COMPOSITION);
+  auto suggestion_context = context_->CloneForSuggestion();
 
   // Suggest from the reading the live conversion shows: a lone trailing "n"
   // counts as ん. The stored context keeps the composer as typed.

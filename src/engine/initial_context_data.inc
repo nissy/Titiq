@@ -1,15 +1,15 @@
 // Copyright 2027 Titiq contributors.
 // SPDX-License-Identifier: BSD-3-Clause
 //
-// Left segment, reading, right segment(s), proposed stem, recommendation, before punctuation.
+// Left segment, reading, right segment(s), proposed stem, recommendation, before punctuation, reading.
 // Only conversion segments participate. No client text or learned history.
 // See docs/titiq_architecture.md for the checks on these collocations.
-{"キーを", "うっ", "入力し", "打"},
-{"チャット", "うっ", "気になった", "打", false, true},
-{"チャットを", "うっ", "気になった", "打", false, true},
-{"メールを", "うっ", "気になった", "打", false, true},
-{"メッセージを", "うっ", "気になった", "打", false, true},
-{"文字を", "うっ", "気になった", "打", false, true},
+{"キーを", "うっ", "入力し", "打", false, false, "にゅうりょくし"},
+{"チャット", "うっ", "気になった", "打", false, true, "きになった"},
+{"チャットを", "うっ", "気になった", "打", false, true, "きになった"},
+{"メールを", "うっ", "気になった", "打", false, true, "きになった"},
+{"メッセージを", "うっ", "気になった", "打", false, true, "きになった"},
+{"文字を", "うっ", "気になった", "打", false, true, "きになった"},
 {"電報を", "うっ", "", "打"},
 {"返事を", "うっ", "", "打"},
 {"中古車を", "うっ", "", "売"},
