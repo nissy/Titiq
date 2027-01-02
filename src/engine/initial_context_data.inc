@@ -1,7 +1,7 @@
 // Copyright 2027 Titiq contributors.
 // SPDX-License-Identifier: BSD-3-Clause
 //
-// Left segment, reading, right segment(s), proposed stem.
+// Left segment, reading, right segment(s), proposed stem, optional recommendation flag.
 // Only conversion segments participate. No client text or learned history.
 // See docs/titiq_architecture.md for the checks on these collocations.
 {"キーを", "うっ", "", "打"},
@@ -31,12 +31,12 @@
 {"", "きのうを", "実装", "機能"},
 {"", "きのうを", "搭載", "機能"},
 {"", "きのうを", "使いたい", "機能"},
-{"", "きのう", "入れないほうが", "機能"},
-{"", "きのう", "入れない方が", "機能"},
-{"", "きのう", "つけないほうが", "機能"},
-{"", "きのう", "つけない方が", "機能"},
-{"", "きのう", "使わないほうが", "機能"},
-{"", "きのう", "使わない方が", "機能"},
+{"", "きのう", "入れないほうが", "機能", true},
+{"", "きのう", "入れない方が", "機能", true},
+{"", "きのう", "つけないほうが", "機能", true},
+{"", "きのう", "つけない方が", "機能", true},
+{"", "きのう", "使わないほうが", "機能", true},
+{"", "きのう", "使わない方が", "機能", true},
 {"", "きのう", "帰った", "昨日"},
 {"", "きのう", "帰りました", "昨日"},
 {"", "きのう", "遊んだ", "昨日"},

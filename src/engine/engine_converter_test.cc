@@ -7174,12 +7174,10 @@ TEST_F(EngineConverterTest, ImmediateLiveRanksOnlyUnprotectedCurrentWords) {
   auto* added = tail->add_candidate();
   added->key = added->content_key = "ついか";
   added->value = added->content_value = "追加";
-  const auto check = [&](bool immediate, bool restricted,
-                         const char* expected) {
+  Context context;
+  const auto check = [&](bool immediate, const char* expected) {
     auto mock = std::make_shared<MockConverter>();
     EngineConverter engine(mock, request_, config_);
-    Context context;
-    context.set_is_private_input(restricted);
     auto preferences = engine.conversion_preferences();
     preferences.rank_immediate_live = immediate;
     EXPECT_CALL(*mock, StartConversion(_, _))
@@ -7200,15 +7198,29 @@ TEST_F(EngineConverterTest, ImmediateLiveRanksOnlyUnprotectedCurrentWords) {
                converter::Attribute::CONTEXT_SENSITIVE) != 0,
               result.candidate(0).value == "機能を");
   };
-  check(false, false, "昨日を");
-  check(true, true, "昨日を");
-  check(true, false, "機能を");
+  check(false, "昨日を");
+  context.set_is_private_input(true);
+  check(true, "昨日を");
+  context.set_is_private_input(false);
+  context.set_input_field_type(Context::PASSWORD);
+  check(true, "昨日を");
+  context.set_input_field_type(Context::NORMAL);
+  config_->set_incognito_mode(true);
+  check(true, "昨日を");
+  config_->set_incognito_mode(false);
+  config_->set_presentation_mode(true);
+  check(true, "昨日を");
+  config_->set_presentation_mode(false);
+  check(true, "機能を");
+  head->mutable_candidate(0)->segment_history_match = true;
+  check(true, "昨日を");
+  head->mutable_candidate(0)->segment_history_match = false;
   head->mutable_candidate(1)->segment_history_match = true;
-  check(true, false, "昨日を");
+  check(true, "昨日を");
   head->mutable_candidate(1)->segment_history_match = false;
   head->mutable_candidate(1)->attributes |=
       converter::Attribute::USER_DICTIONARY;
-  check(true, false, "昨日を");
+  check(true, "昨日を");
   head->mutable_candidate(1)->attributes &=
       ~converter::Attribute::USER_DICTIONARY;
   composer_->Reset();
@@ -7216,7 +7228,7 @@ TEST_F(EngineConverterTest, ImmediateLiveRanksOnlyUnprotectedCurrentWords) {
   tail->set_key("ついかりょうきん");
   added->key = added->content_key = "ついかりょうきん";
   added->value = added->content_value = "追加料金";
-  check(true, false, "昨日を");
+  check(true, "昨日を");
   composer_->Reset();
   composer_->InsertCharacterPreedit("きのうからついか");
   head->set_key("きのうから");
@@ -7227,7 +7239,7 @@ TEST_F(EngineConverterTest, ImmediateLiveRanksOnlyUnprotectedCurrentWords) {
   tail->set_key("ついか");
   added->key = added->content_key = "ついか";
   added->value = added->content_value = "追加";
-  check(true, false, "昨日から");
+  check(true, "昨日から");
 }
 
 TEST_F(EngineConverterTest, ImmediateLiveRequiresWholeLeftWordAndVerbStem) {

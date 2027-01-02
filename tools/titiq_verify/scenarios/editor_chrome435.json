@@ -1,5 +1,34 @@
 [
  {
+  "name": "chrome548_immediate_question",
+  "description": "A final question mark preserves the initial choice without a callback.",
+  "requires": ["zenz"],
+  "config": {"live_conversion": true, "zenz": true, "rinna": true, "host": "length ended"},
+  "steps": [
+   {"type": "yaharikono"},
+   {"key": "Enter"},
+   {"type": "kinouirenaihougaiideshouka"},
+   {"key": "Shift+/"},
+   {"check": {"marked": "機能入れないほうがいいでしょうか？", "correction_scheduled": false}, "label": "question"},
+   {"key": "Enter"},
+   {"check": {"text": "やはりこの機能入れないほうがいいでしょうか？", "marked": ""}, "label": "commit"}
+  ]
+ },
+ {
+  "name": "chrome548_immediate_past",
+  "description": "Reconsider the initial homophone when the sentence becomes retrospective.",
+  "requires": ["zenz"],
+  "config": {"live_conversion": true, "zenz": true, "rinna": true, "suggest": true, "host": "length ended"},
+  "steps": [
+   {"type": "kinoutukawanaihouga"},
+   {"check": {"marked": "機能使わないほうが", "correction_scheduled": false}, "label": "initial"},
+   {"type": "yokatta"},
+   {"check": {"marked": "昨日使わないほうが良かった", "correction_scheduled": false}, "label": "past"},
+   {"key": "Enter"},
+   {"check": {"text": "昨日使わないほうが良かった", "marked": ""}, "label": "commit"}
+  ]
+ },
+ {
   "name": "chrome548_immediate_context",
   "description": "Rank within the live reading. Keep the displayed word on Space and Enter.",
   "requires": ["zenz"],

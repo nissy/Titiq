@@ -40,6 +40,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -1021,19 +1022,43 @@ struct InitialContextRule {
   absl::string_view reading;
   absl::string_view right;
   absl::string_view kanji;
+  bool recommendation = false;
 };
 
 // A match can end at a word boundary or before that word's particles,
 // never in the middle of a compound such as 追加料金.
 bool MatchesFollowing(const Segments& segments, size_t index,
-                      absl::string_view right) {
+                      const InitialContextRule& rule) {
+  absl::string_view right = rule.right;
   for (; !right.empty() && index < segments.conversion_segments_size();
        ++index) {
     const auto& row = segments.conversion_segment(index).candidate(0);
-    if (row.content_value == right && row.value.starts_with(right)) return true;
+    if (!rule.recommendation && row.content_value == right &&
+        row.value.starts_with(right)) return true;
     if (!absl::ConsumePrefix(&right, row.value)) return false;
   }
-  return right.empty();
+  if (!right.empty()) return false;
+  if (!rule.recommendation) return true;
+
+  // Distinguish a recommendation from 昨日…ほうが良かった or
+  // 昨日…ほうがいいと言った. Check the remaining reading across segments.
+  const auto matches_tail = [&](std::u32string_view tail) {
+    bool at_end = false;
+    for (size_t i = index; i < segments.conversion_segments_size(); ++i) {
+      const auto key = segments.conversion_segment(i).key();
+      for (ConstChar32Iterator it(key); !it.Done(); it.Next()) {
+        if (std::u32string_view(U"。．.！？!?").find(it.Get()) !=
+            std::u32string_view::npos) {
+          at_end = true;
+          continue;
+        }
+        if (at_end || tail.empty() || tail.front() != it.Get()) return false;
+        tail.remove_prefix(1);
+      }
+    }
+    return true;
+  };
+  return matches_tail(U"いいでしょうか") || matches_tail(U"いいですか");
 }
 
 bool MatchesInitialRule(const InitialContextRule& rule,
@@ -1055,7 +1080,7 @@ bool MatchesInitialRule(const InitialContextRule& rule,
   }
   if (rule.right.empty())
     return index + 1 == segments.conversion_segments_size();
-  return MatchesFollowing(segments, index + 1, rule.right);
+  return MatchesFollowing(segments, index + 1, rule);
 }
 
 absl::string_view InitialStem(const Segments& segments, size_t index,
@@ -1075,9 +1100,7 @@ absl::string_view InitialStem(const Segments& segments, size_t index,
 void ApplyInitialStem(Segment& part, absl::string_view ending,
                       absl::string_view wanted) {
   const auto& top = part.candidate(0);
-  if (!PlainContextRow(top, part.key()) || HasSegmentHistoryMatch(part) ||
-      !PinnedCandidateStore::Instance().CaptureUnpinnedRevision(part.key()))
-    return;
+  if (!PlainContextRow(top, part.key())) return;
   const size_t limit =
       std::min<size_t>(part.candidates_size(), zenz::kMaxHomophones);
   std::optional<size_t> selected;
@@ -1092,7 +1115,10 @@ void ApplyInitialStem(Segment& part, absl::string_view ending,
       return;
     selected = j;
   }
-  if (!selected || !*selected) return;
+  // Only a real promotion needs a history scan or a pin-store lookup.
+  if (!selected || !*selected || HasSegmentHistoryMatch(part) ||
+      !PinnedCandidateStore::Instance().CaptureUnpinnedRevision(part.key()))
+    return;
   // Keep the new default consistent with the history rewriter's marker.
   // Moving a candidate automatically is not a user's RERANKED selection.
   for (auto* candidate : part.candidates()) {
