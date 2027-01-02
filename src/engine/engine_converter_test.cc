@@ -7259,10 +7259,22 @@ TEST_F(EngineConverterTest, ImmediateLiveRanksOnlyUnprotectedCurrentWords) {
 TEST_F(EngineConverterTest, ImmediateLiveRequiresWholeLeftWordAndVerbStem) {
   config_->set_use_live_conversion(true);
   config_->set_use_zenz_live_correction(true);
+  enum class Guard {
+    kNone,
+    kLeft,
+    kVerb,
+    kRight,
+    kManualLeft,
+    kManualRight,
+    kMultiple
+  };
   const auto check = [&](const char* left, const char* reading,
-                         const char* verb, const char* expected) {
+                         const char* verb, const char* expected,
+                         const char* suffix = "", Guard guard = Guard::kNone) {
     composer_->Reset();
-    composer_->InsertCharacterPreedit(std::string(reading) + verb);
+    const std::string pair = std::string(reading) + verb;
+    composer_->InsertCharacterPreedit(
+        (guard == Guard::kMultiple ? pair + pair : pair) + suffix);
     Segments source;
     auto* noun = source.add_segment();
     noun->set_key(reading);
@@ -7276,6 +7288,24 @@ TEST_F(EngineConverterTest, ImmediateLiveRequiresWholeLeftWordAndVerbStem) {
       row->key = row->content_key = verb;
       row->value = row->content_value = word;
     }
+    part->mutable_candidate(0)->segment_history_match = guard == Guard::kVerb;
+    first->segment_history_match = guard == Guard::kLeft;
+    if (guard == Guard::kManualLeft)
+      first->attributes |= converter::Attribute::RERANKED;
+    if (guard == Guard::kMultiple) {
+      *source.add_segment() = *noun;
+      *source.add_segment() = *part;
+    }
+    if (*suffix) {
+      auto* tail = source.add_segment();
+      tail->set_key(suffix);
+      auto* row = tail->add_candidate();
+      row->key = row->content_key = suffix;
+      row->value = row->content_value = suffix;
+      row->segment_history_match = guard == Guard::kRight;
+      if (guard == Guard::kManualRight)
+        row->attributes |= converter::Attribute::RERANKED;
+    }
     auto mock = std::make_shared<MockConverter>();
     EngineConverter engine(mock, request_, config_);
     auto preferences = engine.conversion_preferences();
@@ -7283,12 +7313,41 @@ TEST_F(EngineConverterTest, ImmediateLiveRequiresWholeLeftWordAndVerbStem) {
     EXPECT_CALL(*mock, StartConversion(_, _))
         .WillOnce(DoAll(SetArgPointee<1>(source), Return(true)));
     ASSERT_TRUE(engine.Convert(*composer_, Context(), preferences));
-    EXPECT_EQ(GetSegments(engine).conversion_segment(1).candidate(0).value,
-              expected);
+    const auto& result = GetSegments(engine).conversion_segment(1);
+    if (guard == Guard::kMultiple) {
+      EXPECT_EQ(GetSegments(engine).conversion_segment(3).candidate(0).value,
+                expected);
+    }
+    ASSERT_EQ(result.candidates_size(), 2);
+    EXPECT_EQ(result.candidate(0).value, expected);
+    EXPECT_EQ(result.candidate(0).attributes & converter::Attribute::RERANKED,
+              0);
+    if (result.candidate(0).value == "打って") {
+      EXPECT_NE(result.candidate(0).attributes &
+                    converter::Attribute::CONTEXT_SENSITIVE,
+                0);
+      EXPECT_NE(
+          result.candidate(0).attributes & converter::Attribute::BEST_CANDIDATE,
+          0);
+    }
   };
   check("キーを", "きーを", "うって", "打って");
   check("クッキーを", "くっきーを", "うって", "売って");
   check("キーを", "きーを", "うっちゃって", "売って");
+  check("チャットを", "ちゃっとを", "うって", "打って", "。");
+  check("チャットを", "ちゃっとを", "うって", "打って", "、");
+  for (const auto guard :
+       {Guard::kLeft, Guard::kVerb, Guard::kRight, Guard::kManualLeft,
+        Guard::kManualRight, Guard::kMultiple}) {
+    check("チャットを", "ちゃっとを", "うって", "売って", "。", guard);
+  }
+  config_->set_incognito_mode(true);
+  check("チャットを", "ちゃっとを", "うって", "売って", "。");
+  config_->set_incognito_mode(false);
+  check("クッキーを", "くっきーを", "うって", "売って", "。");
+  check("キーを", "きーを", "うって", "売って", "、");
+  check("キーを", "きーを", "うって", "売って", "りえきをえた");
+  check("チャットを", "ちゃっとを", "うって", "売って", "いるおみせ");
 }
 
 TEST_F(EngineConverterTest, HomophonesKeepEligibleSpellingsAndRespectHistory) {

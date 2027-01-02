@@ -32,10 +32,12 @@
 #include "engine/engine_converter.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -1023,7 +1025,26 @@ struct InitialContextRule {
   absl::string_view right;
   absl::string_view kanji;
   bool recommendation = false;
+  bool before_punctuation = false;
 };
+
+bool PlainVerbNeighbor(const Segment& part) {
+  const auto& row = part.candidate(0);
+  return PlainWord(row, part.key()) && !row.ReadsAsAnother() &&
+         row.corrected_reading.empty() && !row.typing_correction_origin &&
+         !row.typing_correction_scope &&
+         !(row.attributes & (converter::Attribute::RERANKED |
+                             converter::Attribute::NO_MODIFICATION)) &&
+         !HasSegmentHistoryMatch(part);
+}
+
+bool FinalPunctuation(const Segments& segments, size_t index) {
+  if (index + 1 != segments.conversion_segments_size()) return false;
+  const auto& part = segments.conversion_segment(index);
+  const auto key = part.key();
+  return (key == "。" || key == "、" || key == "！" || key == "？") &&
+         part.candidate(0).value == key && PlainVerbNeighbor(part);
+}
 
 // A match can end at a word boundary or before that word's particles,
 // never in the middle of a compound such as 追加料金.
@@ -1032,9 +1053,20 @@ bool MatchesFollowing(const Segments& segments, size_t index,
   absl::string_view right = rule.right;
   for (; !right.empty() && index < segments.conversion_segments_size();
        ++index) {
-    const auto& row = segments.conversion_segment(index).candidate(0);
-    if (!rule.recommendation && row.content_value == right &&
-        row.value.starts_with(right)) return true;
+    const auto& part = segments.conversion_segment(index);
+    const auto& row = part.candidate(0);
+    // A verb's right context can include the beginning of a functional
+    // suffix (気になった + のですが). Never split a compound's content.
+    if (!rule.left.empty()) {
+      if (!PlainVerbNeighbor(part) || row.content_value.empty()) return false;
+      if (right.starts_with(row.content_value) && row.value.starts_with(right)) {
+        // A further word can change the interpretation (入力した金額).
+        return index + 1 == segments.conversion_segments_size() ||
+               FinalPunctuation(segments, index + 1);
+      }
+    } else if (!rule.recommendation && row.content_value == right &&
+               row.value.starts_with(right))
+      return true;
     if (!absl::ConsumePrefix(&right, row.value)) return false;
   }
   if (!right.empty()) return false;
@@ -1061,36 +1093,74 @@ bool MatchesFollowing(const Segments& segments, size_t index,
   return matches_tail(U"いいでしょうか") || matches_tail(U"いいですか");
 }
 
+// Preserve the existing first match, even if its candidate cannot move.
+// A non-final verb is only a fallback after all original rules have run.
+struct FollowingVerb {
+  size_t index = 0;
+  const InitialContextRule* rule = nullptr;
+  absl::string_view ending;
+  bool ambiguous = false;
+};
+
 bool MatchesInitialRule(const InitialContextRule& rule,
                         const Segments& segments, size_t index,
                         const zenz::HomophoneForm& form) {
   const auto key = segments.conversion_segment(index).key();
-  if (!key.starts_with(rule.reading)) return false;
   if (rule.left.empty()) {
-    if (rule.right.empty() || key != rule.reading) return false;
-  } else {
-    // A verb's lookup key includes the first kana of the inflection.
-    // Match the entire previous segment so クッキーを cannot match キーを.
-    if (!index || form.ending.empty() ||
-        segments.conversion_segment(index - 1).candidate(0).value != rule.left)
-      return false;
-    const auto stem_bytes = key.size() - form.ending.size();
-    const auto first = Util::Utf8SubString(form.ending, 0, 1);
-    if (key.substr(0, stem_bytes + first.size()) != rule.reading) return false;
+    return !rule.right.empty() && key == rule.reading &&
+           MatchesFollowing(segments, index + 1, rule);
   }
-  if (rule.right.empty())
-    return index + 1 == segments.conversion_segments_size();
-  return MatchesFollowing(segments, index + 1, rule);
+  // A verb's lookup key includes the first kana of the inflection.
+  // Match the entire previous segment so クッキーを cannot match キーを.
+  if (!index || form.ending.empty() ||
+      segments.conversion_segment(index - 1).candidate(0).value != rule.left)
+    return false;
+  const auto stem_bytes = key.size() - form.ending.size();
+  const auto first = Util::Utf8SubString(form.ending, 0, 1);
+  return key.substr(0, stem_bytes + first.size()) == rule.reading;
 }
 
 absl::string_view InitialStem(const Segments& segments, size_t index,
-                              const zenz::HomophoneForm& form) {
+                              absl::string_view& ending,
+                              FollowingVerb& fallback) {
   static constexpr InitialContextRule rules[] = {
 #include "engine/initial_context_data.inc"
   };
+  // Skip a run of identical readings with one prefix check. The table
+  // need not be sorted and no index is built on the typing path.
+  static constexpr auto next = [] {
+    std::array<size_t, std::size(rules)> result{};
+    size_t end = result.size();
+    for (size_t i = result.size(); i > 0; --i) {
+      result[i - 1] = end;
+      if (i > 1 && rules[i - 2].reading != rules[i - 1].reading) end = i - 1;
+    }
+    return result;
+  }();
+  const auto& part = segments.conversion_segment(index);
+  const auto key = part.key();
   absl::string_view wanted;
-  for (const auto& rule : rules) {
-    if (!MatchesInitialRule(rule, segments, index, form)) continue;
+  std::optional<zenz::HomophoneForm> form;
+  for (size_t i = 0; i < next.size();) {
+    if (!key.starts_with(rules[i].reading)) {
+      i = next[i];
+      continue;
+    }
+    if (!form) {
+      form = zenz::HomophoneForm::Parse(part.candidate(0).value);
+      if (!form || !form->MatchesReading(key)) return {};
+      ending = form->ending;
+    }
+    const auto& rule = rules[i++];
+    if (!MatchesInitialRule(rule, segments, index, *form)) continue;
+    if (!rule.left.empty() && index + 1 < segments.conversion_segments_size()) {
+      if (fallback.rule) {
+        fallback.ambiguous = true;
+      } else {
+        fallback = {index, &rule, ending};
+      }
+      continue;
+    }
     if (!wanted.empty() && wanted != rule.kanji) return {};
     wanted = rule.kanji;
   }
@@ -1136,16 +1206,27 @@ void RankImmediateLive(Segments* segments) {
   for (const auto& part : segments->conversion_segments()) {
     if (part.segment_type() != Segment::FREE || !part.candidates_size()) return;
   }
+  FollowingVerb fallback;
   for (size_t i = 0; i < count; ++i) {
     Segment& part = *segments->mutable_conversion_segment(i);
     if (part.candidates_size() < 2) continue;
-    const auto form = zenz::HomophoneForm::Parse(part.candidate(0).value);
-    if (!form || !form->MatchesReading(part.key())) continue;
-    const auto wanted = InitialStem(*segments, i, *form);
+    absl::string_view ending;
+    const auto wanted = InitialStem(*segments, i, ending, fallback);
     if (wanted.empty()) continue;
-    ApplyInitialStem(part, form->ending, wanted);
+    ApplyInitialStem(part, ending, wanted);
     return;
   }
+  if (!fallback.rule || fallback.ambiguous) return;
+  const auto& rule = *fallback.rule;
+  const size_t i = fallback.index;
+  const bool punctuation =
+      rule.before_punctuation && FinalPunctuation(*segments, i + 1);
+  if (!punctuation &&
+      (rule.right.empty() || !MatchesFollowing(*segments, i + 1, rule)))
+    return;
+  if (!PlainVerbNeighbor(segments->conversion_segment(i - 1))) return;
+  ApplyInitialStem(*segments->mutable_conversion_segment(i), fallback.ending,
+                   rule.kanji);
 }
 
 void CollectHomophones(const Segment& part, const zenz::HomophoneForm& form,

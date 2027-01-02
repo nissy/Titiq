@@ -1,5 +1,83 @@
 [
  {
+  "name": "chrome548_verb_typing",
+  "requires": ["zenz"],
+  "config": {"live_conversion": true, "zenz": true, "rinna": true, "suggest": true, "host": "length text ended"},
+  "steps": [
+   {"type": "imachattowoutteite"},
+   {"check": {"marked": "今チャットを打っていて", "correction_scheduled": false}, "label": "verb"},
+   {"type": "kininattanodesuga,"},
+   {"check": {"marked": "今チャットを打っていて気になったのですが、", "correction_scheduled": false}, "label": "continued"},
+   {"key": "Enter"},
+   {"check": {"text": "今チャットを打っていて気になったのですが、", "marked": ""}, "label": "commit"}
+  ]
+ },
+ {
+  "name": "chrome548_verb_comma",
+  "requires": ["zenz"],
+  "config": {"live_conversion": true, "zenz": true, "rinna": true, "suggest": true, "host": "length text ended"},
+  "steps": [
+   {"type": "chattowoutteite"},
+   {"check": {"marked": "チャットを打っていて", "correction_scheduled": false}, "label": "verb"},
+   {"type": ","},
+   {"check": {"marked": "チャットを打っていて、", "correction_scheduled": false}, "label": "continued"},
+   {"key": "Enter"},
+   {"check": {"text": "チャットを打っていて、", "marked": ""}, "label": "commit"}
+  ]
+ },
+ {
+  "name": "chrome548_verb_key_input",
+  "requires": ["zenz"],
+  "config": {"live_conversion": true, "zenz": true, "rinna": true, "suggest": true, "host": "length text ended"},
+  "steps": [
+   {"type": "ki-woutte"},
+   {"check": {"marked": "キーを打って", "correction_scheduled": false}, "label": "verb"},
+   {"type": "nyuuryokushita"},
+   {"check": {"marked": "キーを打って入力した", "correction_scheduled": false}, "label": "continued"},
+   {"key": "Enter"},
+   {"check": {"text": "キーを打って入力した", "marked": ""}, "label": "commit"}
+  ]
+ },
+ {
+  "name": "chrome548_verb_later_noun",
+  "requires": ["zenz"],
+  "config": {"live_conversion": true, "zenz": true, "rinna": true, "suggest": true, "host": "length text ended"},
+  "steps": [
+   {"type": "ki-woutte"},
+   {"check": {"marked": "キーを打って", "correction_scheduled": false}, "label": "verb"},
+   {"type": "nyuuryokushitakingakuwokakunin"},
+   {"check": {"marked": "キーを売って入力した金額を確認", "correction_scheduled": false}, "label": "continued"},
+   {"key": "Enter"},
+   {"check": {"text": "キーを売って入力した金額を確認", "marked": ""}, "label": "commit"}
+  ]
+ },
+ {
+  "name": "chrome548_verb_sale",
+  "requires": ["zenz"],
+  "config": {"live_conversion": true, "zenz": true, "rinna": true, "suggest": true, "host": "length text ended"},
+  "steps": [
+   {"type": "ki-woutte"},
+   {"check": {"marked": "キーを打って", "correction_scheduled": false}, "label": "verb"},
+   {"type": "riekiwoeta"},
+   {"check": {"marked": "キーを売って利益を得た", "correction_scheduled": false}, "label": "continued"},
+   {"key": "Enter"},
+   {"check": {"text": "キーを売って利益を得た", "marked": ""}, "label": "commit"}
+  ]
+ },
+ {
+  "name": "chrome548_verb_compound",
+  "requires": ["zenz"],
+  "config": {"live_conversion": true, "zenz": true, "rinna": true, "suggest": true, "host": "length text ended"},
+  "steps": [
+   {"type": "ki-woutte"},
+   {"check": {"marked": "キーを打って", "correction_scheduled": false}, "label": "verb"},
+   {"type": "nyuuryokukikiwokatta"},
+   {"check": {"marked": "キーを売って入力機器を買った", "correction_scheduled": false}, "label": "continued"},
+   {"key": "Enter"},
+   {"check": {"text": "キーを売って入力機器を買った", "marked": ""}, "label": "commit"}
+  ]
+ },
+ {
   "name": "chrome548_immediate_question",
   "description": "A final question mark preserves the initial choice without a callback.",
   "requires": ["zenz"],
