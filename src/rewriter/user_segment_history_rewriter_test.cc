@@ -1382,6 +1382,36 @@ TEST_F(UserSegmentHistoryRewriterTest, RankChoicesByCommittedContext) {
   EXPECT_TRUE(convert("精密な").MatchesContextualChoice());
 }
 
+TEST_F(UserSegmentHistoryRewriterTest, AcceptedDefaultRejectsRepeatedReading) {
+  ScopedClockMock clock(Clock::GetAbslTime());
+  auto rewriter = CreateUserSegmentHistoryRewriter();
+  rewriter->Clear();
+  const auto request = CreateConversionRequest();
+  Segments accepted = ChoiceSegments("橋", "はし", "箸");
+  accepted.mutable_segment(0)->set_key("きょう");
+  accepted.mutable_conversion_segment(0)->set_segment_type(
+      Segment::FIXED_VALUE);
+  accepted.set_revert_id(1);
+  rewriter->Finish(ChoiceRequest(request, Choice::kAccepted), accepted);
+  clock->Advance(absl::Seconds(1));
+  Segments chosen = ChoiceSegments("川の", "はし", "橋");
+  FixChoice(&chosen);
+  rewriter->Finish(ChoiceRequest(request, Choice::kReplaced), chosen);
+
+  const auto probe = [&](const char* reading) {
+    Segments text = ChoiceSegments("橋", "はし", "箸");
+    text.mutable_segment(0)->set_key(reading);
+    auto* other = text.mutable_conversion_segment(0)->add_candidate();
+    other->key = other->content_key = "はし";
+    other->value = other->content_value = "橋";
+    rewriter->Rewrite(request, &text);
+    return text.conversion_segment(0).candidate(0).value;
+  };
+  EXPECT_EQ(probe("きょう"), "箸");
+  EXPECT_EQ(probe("はし"), "橋");
+  EXPECT_EQ(probe("橋"), "橋");
+}
+
 TEST_F(UserSegmentHistoryRewriterTest, AcceptedDefaultOnlyKeepsItsOwnLead) {
   auto rewriter = CreateUserSegmentHistoryRewriter();
   rewriter->Clear();

@@ -468,9 +468,28 @@ UserSegmentHistoryRewriter::~UserSegmentHistoryRewriter() {
       [this](LruStorage& storage) { RemoveDeleted(storage); });
 }
 
+// For one conversion segment, every nonempty feature ends in the
+// normalized spelling. Build its prefix once using the storage key builder.
+// The scratch strings live only for the candidate loop, never across edits.
+struct UserSegmentHistoryRewriter::ScoreKeys {
+  ScoreKeys(const Segments& segments, const PosMatcher& matcher, size_t i)
+      : feature(segments, matcher, i) {}
+
+  void Prepare(absl::string_view key) {
+    left_left = feature.LeftLeft(key, "");
+    left = feature.Left(key, "");
+    number = feature.LeftNumber(key, "");
+    single = feature.Single(key, "");
+    current = feature.Current(key, "");
+  }
+
+  FeatureKey feature;
+  std::string left_left, left, number, single, current;
+};
+
 UserSegmentHistoryRewriter::Score UserSegmentHistoryRewriter::GetScore(
     const ConversionRequest& request, const Segments& segments,
-    size_t segment_index, int candidate_index) const {
+    size_t segment_index, int candidate_index, ScoreKeys& keys) const {
   const size_t segments_size = segments.conversion_segments_size();
   const converter::Candidate& top_candidate =
       segments.segment(segment_index).candidate(0);
@@ -496,7 +515,28 @@ UserSegmentHistoryRewriter::Score UserSegmentHistoryRewriter::GetScore(
   const uint32_t single_weight = (segments_size == 1) ? kSingleWordWeight : 15;
 
   Score score = {0, 0};
-  FeatureKey fkey(segments, *pos_matcher_, segment_index);
+  const bool is_replaceable = Replaceable(request, top_candidate, candidate);
+  const bool whole = all_key == content_key && all_value == content_value;
+  if (segments_size == 1 && whole) {
+    if (keys.single.empty()) keys.Prepare(all_key);
+    const auto spelling = NormalizeValue(all_value);
+    const auto lookup = [&](std::string& key, uint32_t weight) {
+      if (key.empty()) return;
+      const size_t prefix_size = key.size();
+      key.append(spelling);
+      score.Update(Fetch(key, weight));
+      key.resize(prefix_size);
+    };
+    lookup(keys.left_left, trigram_weight);
+    lookup(keys.left, bigram_weight);
+    lookup(keys.single, single_weight);
+    lookup(keys.number, bigram_number_weight);
+    if (!context_sensitive && is_replaceable)
+      lookup(keys.current, unigram_weight);
+    return score;
+  }
+
+  const auto& fkey = keys.feature;
   score.Update(Fetch(fkey.LeftRight(all_key, all_value), trigram_weight));
   score.Update(Fetch(fkey.LeftLeft(all_key, all_value), trigram_weight));
   score.Update(Fetch(fkey.RightRight(all_key, all_value), trigram_weight));
@@ -508,12 +548,13 @@ UserSegmentHistoryRewriter::Score UserSegmentHistoryRewriter::GetScore(
   score.Update(Fetch(fkey.RightNumber(content_key, content_value),
                      bigram_number_weight));
 
-  const bool is_replaceable = Replaceable(request, top_candidate, candidate);
   if (!context_sensitive && is_replaceable) {
     score.Update(Fetch(fkey.Current(all_key, all_value), unigram_weight));
   }
 
-  if (!is_replaceable) {
+  // Score::Update takes maxima for both weight and timestamp. An identical
+  // content key can only repeat the same lookups at half weight.
+  if (!is_replaceable || whole) {
     return score;
   }
 
@@ -528,11 +569,7 @@ UserSegmentHistoryRewriter::Score UserSegmentHistoryRewriter::GetScore(
       Fetch(fkey.Right(content_key, content_value), bigram_weight / 2));
   score.Update(
       Fetch(fkey.Single(content_key, content_value), single_weight / 2));
-  score.Update(Fetch(fkey.LeftNumber(content_key, content_value),
-                     bigram_number_weight / 2));
-  score.Update(Fetch(fkey.RightNumber(content_key, content_value),
-                     bigram_number_weight / 2));
-
+  // Number features already used the content word above.
   if (!context_sensitive) {
     score.Update(
         Fetch(fkey.Current(content_key, content_value), unigram_weight / 2));
@@ -1021,9 +1058,10 @@ bool UserSegmentHistoryRewriter::Rewrite(const ConversionRequest& request,
 
     // for each all candidates expanded
     std::vector<ScoreCandidate> scores;
+    ScoreKeys keys(*segments, *pos_matcher_, i);
     const auto score_candidate = [&](int index) {
       Score score =
-          ordinary ? GetScore(request, *segments, i, index) : Score{0, 0};
+          ordinary ? GetScore(request, *segments, i, index, keys) : Score{0, 0};
       if (index >= 0 && score.score < kSingleWordWeight &&
           !segments->resized() && matches_choice(index)) {
         const auto& row = segment->candidate(index);
@@ -1081,15 +1119,13 @@ bool UserSegmentHistoryRewriter::Rewrite(const ConversionRequest& request,
     // An accepted default may keep its place, but cannot promote a different
     // row or acquire the AI protection of a deliberate replacement.
     const auto& top = segment->candidate(0);
-    if (use_choice && scores.front().candidate->value != top.value &&
-        !CouldRepeatReading(*segments)) {
+    if (use_choice && choice.empty() &&
+        scores.front().candidate->value != top.value) {
       const FeatureKey fkey(*segments, *pos_matcher_, i);
       const auto key = fkey.ChoiceKey(0, &request, Choice::kAccepted);
       if (!key.empty() &&
           storage_->LookupAsString(key) == ChoiceRecord(top.value) &&
-          storage_
-              ->LookupAsString(fkey.ChoiceKey(0, &request, Choice::kReplaced))
-              .empty()) {
+          !CouldRepeatReading(*segments)) {
         scores.insert(scores.begin(), ScoreCandidate(scores.front(), &top));
       }
     }
