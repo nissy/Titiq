@@ -293,7 +293,8 @@ class EngineConverter : public EngineConverterInterface {
   bool FocusSuggestionCandidateWithoutPrediction(int id) override;
 
   // Moves the focus to the candidate represented by the id.
-  bool CandidateMoveToId(int id, const composer::Composer& composer) override;
+  bool CandidateMoveToId(int id, const composer::Composer& composer,
+                         bool explicit_selection = false) override;
   // Moves the focus to the index from the beginning of the current page.
   void CandidateMoveToPageIndex(size_t index) override;
   // Moves the focus to the candidate represented by the shortcut.  If
@@ -473,7 +474,7 @@ class EngineConverter : public EngineConverterInterface {
   void ResetState(bool keep_live_edits = false);
 
   // Notifies the converter that the current segment is focused.
-  void FocusSelectedCandidate();
+  void FocusSelectedCandidate(bool explicit_selection = false);
   void SegmentFocus(int id);
 
   // Notifies the converter that the current segment is fixed.

@@ -600,8 +600,8 @@ class EngineConverterInterface {
 
   // Move the focus to the candidate represented by the id. Return false
   // without changing the conversion or its result if the id is missing.
-  virtual bool CandidateMoveToId(int id,
-                                 const composer::Composer& composer) = 0;
+  virtual bool CandidateMoveToId(int id, const composer::Composer& composer,
+                                 bool explicit_selection = false) = 0;
   // Move the focus to the index from the beginning of the current page.
   virtual void CandidateMoveToPageIndex(size_t index) = 0;
   // Move the focus to the candidate represented by the shortcut.  If

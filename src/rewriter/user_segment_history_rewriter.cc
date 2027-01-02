@@ -80,6 +80,7 @@ constexpr uint32_t kMaxCandidatesSize = 255;
 // Note, if sorting operation is called twice, up to 10 (= 5 * 2) candidates
 // could be reranked in total.
 constexpr size_t kMaxRerankSize = 5;
+constexpr uint32_t kSingleWordWeight = 90;
 
 constexpr char kFileName[] = "user://segment.db";
 
@@ -492,7 +493,7 @@ UserSegmentHistoryRewriter::Score UserSegmentHistoryRewriter::GetScore(
   const uint32_t bigram_weight = (segments_size == 2) ? 60 : 10;
   const uint32_t bigram_number_weight = (segments_size == 2) ? 50 : 8;
   const uint32_t unigram_weight = (segments_size == 1) ? 36 : 6;
-  const uint32_t single_weight = (segments_size == 1) ? 90 : 15;
+  const uint32_t single_weight = (segments_size == 1) ? kSingleWordWeight : 15;
 
   Score score = {0, 0};
   FeatureKey fkey(segments, *pos_matcher_, segment_index);
@@ -780,9 +781,27 @@ void UserSegmentHistoryRewriter::Finish(const ConversionRequest& request,
        i < target_segments.segments_size(); ++i) {
     const Segment& segment = target_segments.segment(i);
     if (segment.candidates_size() <= 0 ||
-        segment.segment_type() != Segment::FIXED_VALUE ||
-        segment.candidate(0).attributes &
-            converter::Attribute::NO_HISTORY_LEARNING) {
+        segment.segment_type() != Segment::FIXED_VALUE) {
+      continue;
+    }
+    const auto& row = segment.candidate(0);
+    if (row.attributes & converter::Attribute::NO_HISTORY_LEARNING) {
+      // Leave NO_LEARNING intact for prediction and all ordinary features.
+      // Only a deliberate choice of this exact replayed surface may use the
+      // existing exact choice record, with the usual undo and deletion
+      // semantics.
+      if (row.automatic_surface &&
+          request.options().conversion_choice == Choice::kReplaced &&
+          !request.context().is_private_input() &&
+          !CouldRepeatReading(target_segments) && !IsNumberSegment(segment) &&
+          !IsPunctuation(segment, row)) {
+        const FeatureKey fk(target_segments, *pos_matcher_, i);
+        const auto key = fk.ChoiceKey(0, &request, Choice::kReplaced);
+        if (!key.empty()) {
+          commit.value = row.value;
+          undo_.Store(key, ChoiceRecord(row.value), row.value.size(), commit);
+        }
+      }
       continue;
     }
     const size_t value_begin = commit.value.size();
@@ -924,9 +943,11 @@ bool UserSegmentHistoryRewriter::Rewrite(const ConversionRequest& request,
   for (Segment& segment : *segments) {
     for (auto* candidate : segment.candidates()) {
       candidate->segment_history_match = false;
+      candidate->automatic_surface = false;
     }
     for (auto& candidate : *segment.mutable_meta_candidates()) {
       candidate.segment_history_match = false;
+      candidate.automatic_surface = false;
     }
   }
 
@@ -950,13 +971,22 @@ bool UserSegmentHistoryRewriter::Rewrite(const ConversionRequest& request,
       request.request_type() == ConversionRequest::CONVERSION &&
       segments->conversion_segments_size() == 1 &&
       segments->history_segments_size() > 0;
+  // The lookup key depends on the preceding word and reading, not the
+  // spelling. Validate the winning row again after any reordering.
+  absl::string_view choice;
+  if (use_choice) {
+    const FeatureKey fk(*segments, *pos_matcher_,
+                        segments->history_segments_size());
+    const auto key = fk.ChoiceKey(0, &request, Choice::kReplaced);
+    if (!key.empty()) choice = storage_->LookupAsString(key);
+    if (!choice.empty() && CouldRepeatReading(*segments)) choice = {};
+  }
   const auto matches_choice = [&](int index) {
-    const FeatureKey fkey(*segments, *pos_matcher_,
-                          segments->history_segments_size());
-    const auto key = fkey.ChoiceKey(index, &request, Choice::kReplaced);
-    if (key.empty()) return false;
+    if (choice.empty()) return false;
     const auto& row = segments->conversion_segment(0).candidate(index);
-    return storage_->LookupAsString(key) == ChoiceRecord(row.value);
+    return choice == ChoiceRecord(row.value) &&
+           segments->SingleChoiceAt(index) &&
+           !absl::StrContains(row.value, '\t');
   };
 
   bool modified = false;
@@ -979,9 +1009,10 @@ bool UserSegmentHistoryRewriter::Rewrite(const ConversionRequest& request,
     }
 
     size_t max_candidates_size = 0;
-    if (!ShouldRewrite(*segment, &max_candidates_size)) {
-      continue;
-    }
+    const bool ordinary = ShouldRewrite(*segment, &max_candidates_size);
+    // An explicitly confirmed automatic surface has only a LatestChoice
+    // record. It must not enable ordinary history for this or another word.
+    if (!ordinary && choice.empty()) continue;
 
     if (segment->candidates_size() < max_candidates_size) {
       MOZC_DVLOG(2)
@@ -991,7 +1022,28 @@ bool UserSegmentHistoryRewriter::Rewrite(const ConversionRequest& request,
     // for each all candidates expanded
     std::vector<ScoreCandidate> scores;
     const auto score_candidate = [&](int index) {
-      const Score score = GetScore(request, *segments, i, index);
+      Score score =
+          ordinary ? GetScore(request, *segments, i, index) : Score{0, 0};
+      if (index >= 0 && score.score < kSingleWordWeight &&
+          !segments->resized() && matches_choice(index)) {
+        const auto& row = segment->candidate(index);
+        const auto& top = segment->candidate(0);
+        using converter::Attribute;
+        constexpr uint32_t excluded =
+            Attribute::NO_LEARNING | Attribute::USER_DICTIONARY |
+            Attribute::USER_HISTORY_PREDICTION | Attribute::NO_MODIFICATION |
+            Attribute::COMMAND_CANDIDATE | Attribute::TYPING_CORRECTION |
+            Attribute::SPELLING_CORRECTION;
+        if (!((row.attributes | top.attributes) & excluded) &&
+            !(row.ranking_constraints & converter::RankingConstraint::NO_TOP) &&
+            row.user_dictionary_spans.empty() &&
+            top.user_dictionary_spans.empty() && !row.ReadsAsAnother()) {
+          int first;
+          if (GetSameValueCandidatePosition(segment, &row, &first) &&
+              first == index)
+            score.score = kSingleWordWeight;
+        }
+      }
       if (score.score > 0) {
         auto* candidate = segment->mutable_candidate(index);
         candidate->segment_history_match = true;
@@ -1013,8 +1065,8 @@ bool UserSegmentHistoryRewriter::Rewrite(const ConversionRequest& request,
 
     // Break ties before recency, without changing the score gap used by
     // SortCandidates. Check the actual row it moves for duplicate spellings.
-    if (use_choice && scores.size() > 1 && scores[0].score == scores[1].score &&
-        !CouldRepeatReading(*segments)) {
+    if (!choice.empty() && scores.size() > 1 &&
+        scores[0].score == scores[1].score) {
       for (auto it = scores.begin(); it != scores.end(); ++it) {
         if (it->score != scores.front().score) break;
         int index;
@@ -1060,8 +1112,7 @@ bool UserSegmentHistoryRewriter::Rewrite(const ConversionRequest& request,
     const Segment& segment = segments->conversion_segment(0);
     if (segment.segment_type() != Segment::FIXED_VALUE &&
         !IsNumberSegment(segment) &&
-        !IsPunctuation(segment, segment.candidate(0)) && matches_choice(0) &&
-        !CouldRepeatReading(*segments)) {
+        !IsPunctuation(segment, segment.candidate(0)) && matches_choice(0)) {
       segments->RememberContextualChoice();
     }
   }

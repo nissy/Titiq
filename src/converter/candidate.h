@@ -203,6 +203,9 @@ class Candidate {
   // stayed in place. This does not establish an explicit choice or a match
   // against the current text after a candidate is copied or edited.
   bool segment_history_match = false;
+  // Only the AI prefix imposed NO_LEARNING on this otherwise eligible row.
+  // This is not evidence of a user selection.
+  bool automatic_surface = false;
 
   // The sources share one string. Only kTyping participates in confirmation
   // and typing-history learning. A reading or a particle the retry key put in
