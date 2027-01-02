@@ -1401,6 +1401,10 @@ bool EngineConverter::MarkSurfacePrefixSegments(absl::string_view prefix,
     }
     converter::Candidate* top = segment.mutable_candidate(0);
     if (!IsExplicitLiveChoice(segment, reading_offset)) {
+      top->automatic_surface =
+          segments->conversion_segments_size() == 1 &&
+          !(top->attributes & converter::Attribute::NO_LEARNING) &&
+          PlainWord(*top, segment.key()) && !top->ReadsAsAnother();
       top->attributes |= converter::Attribute::NO_LEARNING;
     }
     reading_offset += segment.key_len();
@@ -3238,7 +3242,8 @@ void EngineConverter::CandidatePrevPage() {
 }
 
 bool EngineConverter::CandidateMoveToId(const int id,
-                                        const composer::Composer& composer) {
+                                        const composer::Composer& composer,
+                                        bool explicit_selection) {
   if (IsOmittedSuggestion(id)) return false;
   DCHECK(CheckState(SUGGESTION | PREDICTION | CONVERSION));
 
@@ -3254,7 +3259,7 @@ bool EngineConverter::CandidateMoveToId(const int id,
   if (!candidate_list_.MoveToId(id)) return false;
   ResetResult();
   candidate_list_visible_ = false;
-  FocusSelectedCandidate();
+  FocusSelectedCandidate(explicit_selection);
   return true;
 }
 
@@ -3295,7 +3300,7 @@ bool EngineConverter::CandidateMoveToShortcut(const char shortcut) {
     return false;
   }
   ResetResult();
-  FocusSelectedCandidate();
+  FocusSelectedCandidate(/*explicit_selection=*/true);
   return true;
 }
 
@@ -4048,7 +4053,7 @@ void EngineConverter::ResetState(bool keep_live_edits) {
   incognito_segments_.Clear();
 }
 
-void EngineConverter::FocusSelectedCandidate() {
+void EngineConverter::FocusSelectedCandidate(bool explicit_selection) {
   UpdateSelectedCandidateIndex();
   // A click or keyboard selection of the first correction is explicit even
   // when it shares the top spelling of the ordinary dictionary candidate.
@@ -4061,7 +4066,13 @@ void EngineConverter::FocusSelectedCandidate() {
     }
   }
   replacement_.reset();
-  if (id > 0 && CheckState(CONVERSION) &&
+  const bool confirmed_surface =
+      explicit_selection && id == 0 && CheckState(CONVERSION) &&
+      request_type_ == ConversionRequest::CONVERSION &&
+      conversion_preferences_.use_history && suggestion_prefix_size_ == 0 &&
+      segments_.conversion_segments_size() == 1 &&
+      segments_.conversion_segment(0).candidate(0).automatic_surface;
+  if ((id > 0 || confirmed_surface) && CheckState(CONVERSION) &&
       !ConversionRequest::IsIncognitoMode(*config_, *request_)) {
     replacement_ = segments_.SingleChoiceAt(id);
   }

@@ -1163,6 +1163,107 @@ void FixChoice(Segments* segments) {
   segments->set_revert_id(427);
 }
 
+TEST_F(UserSegmentHistoryRewriterTest, ConfirmedSurfaceOnlyAppliesInContext) {
+  auto rewriter = CreateUserSegmentHistoryRewriter();
+  rewriter->Clear();
+  const auto request = CreateConversionRequest();
+  const auto selected = ChoiceRequest(request, Choice::kReplaced);
+  auto hair = ChoiceSegments("頭の", "かみ", "髪");
+  FixChoice(&hair);
+  rewriter->Finish(selected, hair);
+  auto paper = ChoiceSegments("印刷する", "かみ", "紙");
+  paper.set_revert_id(428);
+  auto* part = paper.mutable_conversion_segment(0);
+  part->set_segment_type(Segment::FIXED_VALUE);
+  auto* row = part->mutable_candidate(0);
+  row->attributes = converter::Attribute::NO_LEARNING;
+  const auto probe = [&](absl::string_view left) {
+    auto text = ChoiceSegments(left, "かみ", "上");
+    for (const char* spelling : {"紙", "髪"}) {
+      auto* candidate = text.mutable_conversion_segment(0)->add_candidate();
+      candidate->key = candidate->content_key = "かみ";
+      candidate->value = candidate->content_value = spelling;
+    }
+    rewriter->Rewrite(request, &text);
+    return text;
+  };
+  auto first = [&](absl::string_view left) {
+    return probe(left).conversion_segment(0).candidate(0).value;
+  };
+  rewriter->Finish(selected, paper);
+  EXPECT_EQ(first("印刷する"), "髪");
+  row->automatic_surface = true;
+  commands::Context context;
+  context.set_is_private_input(true);
+  rewriter->Finish(ConversionRequestBuilder()
+                       .SetConversionRequestView(selected)
+                       .SetContext(context)
+                       .Build(),
+                   paper);
+  EXPECT_EQ(first("印刷する"), "髪");
+  context.clear_is_private_input();
+  context.set_preceding_text("異なる前文");
+  rewriter->Finish(ConversionRequestBuilder()
+                       .SetConversionRequestView(selected)
+                       .SetContext(context)
+                       .Build(),
+                   paper);
+  EXPECT_EQ(first("印刷する"), "髪");
+  rewriter->Finish(ChoiceRequest(request, Choice::kAccepted), paper);
+  EXPECT_EQ(first("印刷する"), "髪");
+  rewriter->Finish(selected, paper);
+  auto chosen = probe("印刷する");
+  EXPECT_EQ(chosen.conversion_segment(0).candidate(0).value, "紙");
+  EXPECT_TRUE(chosen.MatchesContextualChoice());
+  EXPECT_EQ(first("頭の"), "髪");
+  EXPECT_EQ(first("別の"), "髪");
+  EXPECT_EQ(first(""), "髪");
+  rewriter->Revert(paper, /*revert_all=*/true);
+  EXPECT_EQ(first("印刷する"), "髪");
+  paper.set_revert_id(429);
+  rewriter->Finish(selected, paper);
+  ASSERT_TRUE(rewriter->ClearHistoryEntry(chosen, 1, 0));
+  EXPECT_EQ(first("印刷する"), "髪");
+  EXPECT_TRUE(probe("頭の").MatchesContextualChoice());
+}
+
+TEST_F(UserSegmentHistoryRewriterTest,
+       ConfirmedSurfaceDoesNotEnableOtherHistory) {
+  auto rewriter = CreateUserSegmentHistoryRewriter();
+  rewriter->Clear();
+  const auto request = CreateConversionRequest();
+  auto ordinary = ChoiceSegments("前", "かみ", "髪");
+  ordinary.set_revert_id(1);
+  ordinary.mutable_conversion_segment(0)->set_segment_type(
+      Segment::FIXED_VALUE);
+  rewriter->Finish(ChoiceRequest(request, Choice::kAccepted), ordinary);
+  auto paper = ChoiceSegments("Ａ", "かみ", "紙");
+  paper.set_revert_id(2);
+  auto* part = paper.mutable_conversion_segment(0);
+  part->set_segment_type(Segment::FIXED_VALUE);
+  auto* row = part->mutable_candidate(0);
+  row->attributes = converter::Attribute::NO_LEARNING;
+  row->automatic_surface = true;
+  auto probe = [&](absl::string_view left) {
+    auto text = ChoiceSegments(left, "かみ", "上");
+    for (const char* spelling : {"紙", "髪"}) {
+      auto* candidate = text.mutable_conversion_segment(0)->add_candidate();
+      candidate->key = candidate->content_key = "かみ";
+      candidate->value = candidate->content_value = spelling;
+    }
+    rewriter->Rewrite(request, &text);
+    return text.conversion_segment(0).candidate(0).value;
+  };
+  ASSERT_EQ(probe("A"), "上");
+  rewriter->Finish(ChoiceRequest(request, Choice::kReplaced), paper);
+  EXPECT_EQ(probe("Ａ"), "紙");
+  EXPECT_EQ(probe("A"), "上");
+  EXPECT_EQ(probe(""), "上");
+  rewriter->Revert(paper, /*revert_all=*/true);
+  EXPECT_EQ(probe("Ａ"), "上");
+  EXPECT_EQ(probe(""), "上");
+}
+
 TEST_F(UserSegmentHistoryRewriterTest, ContextualChoiceRequiresExactMatch) {
   auto rewriter = CreateUserSegmentHistoryRewriter();
   rewriter->Clear();
@@ -1279,6 +1380,36 @@ TEST_F(UserSegmentHistoryRewriterTest, RankChoicesByCommittedContext) {
   EXPECT_EQ(cleared.conversion_segment(0).candidate(0).value, "機械");
   EXPECT_FALSE(cleared.MatchesContextualChoice());
   EXPECT_TRUE(convert("精密な").MatchesContextualChoice());
+}
+
+TEST_F(UserSegmentHistoryRewriterTest, AcceptedDefaultRejectsRepeatedReading) {
+  ScopedClockMock clock(Clock::GetAbslTime());
+  auto rewriter = CreateUserSegmentHistoryRewriter();
+  rewriter->Clear();
+  const auto request = CreateConversionRequest();
+  Segments accepted = ChoiceSegments("橋", "はし", "箸");
+  accepted.mutable_segment(0)->set_key("きょう");
+  accepted.mutable_conversion_segment(0)->set_segment_type(
+      Segment::FIXED_VALUE);
+  accepted.set_revert_id(1);
+  rewriter->Finish(ChoiceRequest(request, Choice::kAccepted), accepted);
+  clock->Advance(absl::Seconds(1));
+  Segments chosen = ChoiceSegments("川の", "はし", "橋");
+  FixChoice(&chosen);
+  rewriter->Finish(ChoiceRequest(request, Choice::kReplaced), chosen);
+
+  const auto probe = [&](const char* reading) {
+    Segments text = ChoiceSegments("橋", "はし", "箸");
+    text.mutable_segment(0)->set_key(reading);
+    auto* other = text.mutable_conversion_segment(0)->add_candidate();
+    other->key = other->content_key = "はし";
+    other->value = other->content_value = "橋";
+    rewriter->Rewrite(request, &text);
+    return text.conversion_segment(0).candidate(0).value;
+  };
+  EXPECT_EQ(probe("きょう"), "箸");
+  EXPECT_EQ(probe("はし"), "橋");
+  EXPECT_EQ(probe("橋"), "橋");
 }
 
 TEST_F(UserSegmentHistoryRewriterTest, AcceptedDefaultOnlyKeepsItsOwnLead) {

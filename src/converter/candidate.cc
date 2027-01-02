@@ -95,6 +95,7 @@ void Candidate::Clear() {
   collocation_id = 0;
   preceding_compound_id = 0;
   segment_history_match = false;
+  automatic_surface = false;
   reading_correction = ReadingCorrection::kNone;
   corrected_reading.clear();
   typing_correction_origin.reset();

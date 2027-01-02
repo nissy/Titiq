@@ -126,8 +126,10 @@ class UserSegmentHistoryRewriter : public RewriterInterface {
 
   bool IsAvailable(const ConversionRequest& request,
                    const Segments& segments) const;
+  struct ScoreKeys;
   Score GetScore(const ConversionRequest& request, const Segments& segments,
-                 size_t segment_index, int candidate_index) const;
+                 size_t segment_index, int candidate_index,
+                 ScoreKeys& keys) const;
   bool Replaceable(const ConversionRequest& request,
                    const converter::Candidate& best_candidate,
                    const converter::Candidate& target_candidate) const;

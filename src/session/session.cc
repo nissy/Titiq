@@ -4459,8 +4459,9 @@ Session::CandidateCommandOutcome Session::ExecuteCandidateCommand(
                                                          : Outcome::kIgnored;
   }
   auto before = submit ? std::make_unique<ImeContext>(*owner) : nullptr;
-  if (!owner->mutable_converter()->CandidateMoveToId(action.id(),
-                                                     owner->composer())) {
+  if (!owner->mutable_converter()->CandidateMoveToId(
+          action.id(), owner->composer(),
+          action.type() == Action::SELECT_CANDIDATE || submit)) {
     return Outcome::kIgnored;
   }
   if (owner != context_.get()) {

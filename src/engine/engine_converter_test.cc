@@ -2122,13 +2122,16 @@ TEST_F(EngineConverterTest, ClassifyCommittedConversionChoice) {
     kDisplay,
     kInvalid,
     kFirst,
+    kHighlightSurface,
+    kSelectSurface,
     kReplace,
     kChanged,
     kPrivate
   };
   for (bool live : {false, true}) {
     for (Action action :
-         {Action::kDisplay, Action::kInvalid, Action::kFirst, Action::kReplace,
+         {Action::kDisplay, Action::kInvalid, Action::kFirst,
+          Action::kHighlightSurface, Action::kSelectSurface, Action::kReplace,
           Action::kChanged, Action::kPrivate}) {
       SCOPED_TRACE(::testing::Message() << live << '/' << int(action));
       config_->set_use_live_conversion(live);
@@ -2139,6 +2142,14 @@ TEST_F(EngineConverterTest, ClassifyCommittedConversionChoice) {
       AddSegmentWithSingleCandidate(&segments, "新しい", "新しい");
       segments.mutable_segment(0)->set_segment_type(Segment::HISTORY);
       AddSegmentWithSingleCandidate(&segments, "きかい", "機械");
+      const bool surface = action == Action::kHighlightSurface ||
+                           action == Action::kSelectSurface;
+      if (surface) {
+        auto* top =
+            segments.mutable_conversion_segment(0)->mutable_candidate(0);
+        top->automatic_surface = true;
+        top->attributes |= converter::Attribute::NO_LEARNING;
+      }
       auto* other = segments.mutable_conversion_segment(0)->add_candidate();
       other->key = other->content_key = "きかい";
       other->value = other->content_value = "機会";
@@ -2151,9 +2162,10 @@ TEST_F(EngineConverterTest, ClassifyCommittedConversionChoice) {
       if (action == Action::kInvalid) {
         EXPECT_FALSE(converter.CandidateMoveToId(999, *composer_));
       } else if (action != Action::kDisplay) {
-        const int id = action == Action::kFirst ? 0 : 1;
+        const int id = (action == Action::kFirst || surface) ? 0 : 1;
         EXPECT_CALL(*mock, FocusSegmentValue(_, 0, id)).WillOnce(Return(true));
-        ASSERT_TRUE(converter.CandidateMoveToId(id, *composer_));
+        ASSERT_TRUE(converter.CandidateMoveToId(
+            id, *composer_, action != Action::kHighlightSurface));
       }
       EXPECT_CALL(*mock, CommitConversionSegments(_, _))
           .WillOnce([&](Segments* current, absl::Span<const int> ids) {
@@ -2171,9 +2183,11 @@ TEST_F(EngineConverterTest, ClassifyCommittedConversionChoice) {
             switch (action) {
               case Action::kDisplay:
               case Action::kInvalid:
+              case Action::kHighlightSurface:
               case Action::kFirst:
                 EXPECT_EQ(choice, Choice::kAccepted);
                 break;
+              case Action::kSelectSurface:
               case Action::kReplace:
                 EXPECT_EQ(choice, Choice::kReplaced);
                 break;
