@@ -7153,6 +7153,118 @@ TEST_F(EngineConverterTest, ConvertForCheckChangesNothing) {
   EXPECT_EQ(kept.segment(0).key(), "きょう");
 }
 
+TEST_F(EngineConverterTest, ImmediateLiveRanksOnlyUnprotectedCurrentWords) {
+  config_->set_use_live_conversion(true);
+  config_->set_use_zenz_live_correction(true);
+  composer_->InsertCharacterPreedit("きのうをついか");
+  Segments source;
+  Segment* head = source.add_segment();
+  head->set_key("きのうを");
+  for (const char* word : {"昨日", "機能"}) {
+    auto* row = head->add_candidate();
+    row->key = "きのうを";
+    row->value = std::string(word) + "を";
+    row->content_key = "きのう";
+    row->content_value = word;
+  }
+  head->mutable_candidate(0)->attributes |=
+      converter::Attribute::BEST_CANDIDATE;
+  Segment* tail = source.add_segment();
+  tail->set_key("ついか");
+  auto* added = tail->add_candidate();
+  added->key = added->content_key = "ついか";
+  added->value = added->content_value = "追加";
+  const auto check = [&](bool immediate, bool restricted,
+                         const char* expected) {
+    auto mock = std::make_shared<MockConverter>();
+    EngineConverter engine(mock, request_, config_);
+    Context context;
+    context.set_is_private_input(restricted);
+    auto preferences = engine.conversion_preferences();
+    preferences.rank_immediate_live = immediate;
+    EXPECT_CALL(*mock, StartConversion(_, _))
+        .WillOnce(DoAll(SetArgPointee<1>(source), Return(true)));
+    ASSERT_TRUE(engine.Convert(*composer_, context, preferences));
+    const auto& result = GetSegments(engine).conversion_segment(0);
+    EXPECT_EQ(result.candidate(0).value, expected);
+    EXPECT_EQ(result.candidate(0).attributes & converter::Attribute::RERANKED,
+              0);
+    ASSERT_EQ(result.candidates_size(), 2);
+    EXPECT_NE(
+        result.candidate(0).attributes & converter::Attribute::BEST_CANDIDATE,
+        0);
+    EXPECT_EQ(
+        result.candidate(1).attributes & converter::Attribute::BEST_CANDIDATE,
+        0);
+    EXPECT_EQ((result.candidate(0).attributes &
+               converter::Attribute::CONTEXT_SENSITIVE) != 0,
+              result.candidate(0).value == "機能を");
+  };
+  check(false, false, "昨日を");
+  check(true, true, "昨日を");
+  check(true, false, "機能を");
+  head->mutable_candidate(1)->segment_history_match = true;
+  check(true, false, "昨日を");
+  head->mutable_candidate(1)->segment_history_match = false;
+  head->mutable_candidate(1)->attributes |=
+      converter::Attribute::USER_DICTIONARY;
+  check(true, false, "昨日を");
+  head->mutable_candidate(1)->attributes &=
+      ~converter::Attribute::USER_DICTIONARY;
+  composer_->Reset();
+  composer_->InsertCharacterPreedit("きのうをついかりょうきん");
+  tail->set_key("ついかりょうきん");
+  added->key = added->content_key = "ついかりょうきん";
+  added->value = added->content_value = "追加料金";
+  check(true, false, "昨日を");
+  composer_->Reset();
+  composer_->InsertCharacterPreedit("きのうからついか");
+  head->set_key("きのうから");
+  for (auto* row : head->candidates()) {
+    row->key = "きのうから";
+    row->value = row->content_value + "から";
+  }
+  tail->set_key("ついか");
+  added->key = added->content_key = "ついか";
+  added->value = added->content_value = "追加";
+  check(true, false, "昨日から");
+}
+
+TEST_F(EngineConverterTest, ImmediateLiveRequiresWholeLeftWordAndVerbStem) {
+  config_->set_use_live_conversion(true);
+  config_->set_use_zenz_live_correction(true);
+  const auto check = [&](const char* left, const char* reading,
+                         const char* verb, const char* expected) {
+    composer_->Reset();
+    composer_->InsertCharacterPreedit(std::string(reading) + verb);
+    Segments source;
+    auto* noun = source.add_segment();
+    noun->set_key(reading);
+    auto* first = noun->add_candidate();
+    first->key = first->content_key = reading;
+    first->value = first->content_value = left;
+    auto* part = source.add_segment();
+    part->set_key(verb);
+    for (const char* word : {"売って", "打って"}) {
+      auto* row = part->add_candidate();
+      row->key = row->content_key = verb;
+      row->value = row->content_value = word;
+    }
+    auto mock = std::make_shared<MockConverter>();
+    EngineConverter engine(mock, request_, config_);
+    auto preferences = engine.conversion_preferences();
+    preferences.rank_immediate_live = true;
+    EXPECT_CALL(*mock, StartConversion(_, _))
+        .WillOnce(DoAll(SetArgPointee<1>(source), Return(true)));
+    ASSERT_TRUE(engine.Convert(*composer_, Context(), preferences));
+    EXPECT_EQ(GetSegments(engine).conversion_segment(1).candidate(0).value,
+              expected);
+  };
+  check("キーを", "きーを", "うって", "打って");
+  check("クッキーを", "くっきーを", "うって", "売って");
+  check("キーを", "きーを", "うっちゃって", "売って");
+}
+
 TEST_F(EngineConverterTest, HomophonesKeepEligibleSpellingsAndRespectHistory) {
   config_->set_use_zenz_live_correction(true);
   config_->set_use_rinna_reranking(true);

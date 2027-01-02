@@ -87,6 +87,7 @@ using ::mozc::commands::Request;
 using ::mozc::config::Config;
 
 bool HasSegmentHistoryMatch(const Segment& part);
+void RankImmediateLive(Segments* segments);
 
 constexpr uint32_t kFromUser =
     converter::Attribute::USER_DICTIONARY |
@@ -653,6 +654,19 @@ EngineConverter::RankingResult EngineConverter::FinishConversionRanking(
     PreferStandalonePostalLiteral(composer, segments);
   }
 
+  if (preferences.rank_immediate_live && !applied &&
+      !preferences.checked_plan && !HasLiveEdits() && !segments->resized() &&
+      !segments->MatchesContextualChoice() &&
+      !conversion_request.incognito_mode() && !context.is_private_input() &&
+      context.input_field_type() == commands::Context::NORMAL &&
+      conversion_request.composer().GetInputFieldType() ==
+          commands::Context::NORMAL &&
+      conversion_request.composer().source_text().empty() &&
+      conversion_request.composer().GetHandwritingCompositions().empty() &&
+      !conversion_request.config().presentation_mode()) {
+    RankImmediateLive(segments);
+  }
+
   // Explicit user pin has higher priority than history, contextual reranking,
   // and the normal one-segment ranking.
   const auto lookup_pin = [&]() -> std::optional<std::string> {
@@ -960,16 +974,16 @@ bool PlainWord(const converter::Candidate& word, absl::string_view key) {
                               converter::Attribute::COMMAND_CANDIDATE));
 }
 
-bool PlainHomophone(const converter::Candidate& row, absl::string_view key) {
+bool PlainContextRow(const converter::Candidate& row, absl::string_view key) {
   using converter::Attribute;
   constexpr uint32_t excluded =
       Attribute::CONTEXT_SENSITIVE | Attribute::RERANKED |
       Attribute::NO_MODIFICATION | Attribute::TYPING_COMPLETION |
       Attribute::PARTIALLY_KEY_CONSUMED;
-  if (!PlainWord(row, key) || row.content_key != key ||
-      !row.corrected_reading.empty() || row.typing_correction_origin ||
-      row.typing_correction_scope || row.segment_history_match ||
-      row.collocation_id || (row.attributes & excluded) ||
+  if (!PlainWord(row, key) || !row.corrected_reading.empty() ||
+      row.typing_correction_origin || row.typing_correction_scope ||
+      row.segment_history_match || row.collocation_id ||
+      (row.attributes & excluded) ||
       (row.ranking_constraints & converter::RankingConstraint::NO_TOP))
     return false;
 
@@ -985,6 +999,10 @@ bool PlainHomophone(const converter::Candidate& row, absl::string_view key) {
   return kanji;
 }
 
+bool PlainHomophone(const converter::Candidate& row, absl::string_view key) {
+  return row.content_key == key && PlainContextRow(row, key);
+}
+
 // UserSegmentHistoryRewriter scores both ordinary and meta candidates.
 bool HasSegmentHistoryMatch(const Segment& part) {
   for (const auto* row : part.candidates()) {
@@ -994,6 +1012,114 @@ bool HasSegmentHistoryMatch(const Segment& part) {
     if (row.segment_history_match) return true;
   }
   return false;
+}
+
+// A rule sees only this conversion's own words. In particular, neither
+// HISTORY segments nor a previous key's client text may supply a missing side.
+struct InitialContextRule {
+  absl::string_view left;
+  absl::string_view reading;
+  absl::string_view right;
+  absl::string_view kanji;
+};
+
+// A match can end at a word boundary or before that word's particles,
+// never in the middle of a compound such as 追加料金.
+bool MatchesFollowing(const Segments& segments, size_t index,
+                      absl::string_view right) {
+  for (; !right.empty() && index < segments.conversion_segments_size();
+       ++index) {
+    const auto& row = segments.conversion_segment(index).candidate(0);
+    if (row.content_value == right && row.value.starts_with(right)) return true;
+    if (!absl::ConsumePrefix(&right, row.value)) return false;
+  }
+  return right.empty();
+}
+
+bool MatchesInitialRule(const InitialContextRule& rule,
+                        const Segments& segments, size_t index,
+                        const zenz::HomophoneForm& form) {
+  const auto key = segments.conversion_segment(index).key();
+  if (!key.starts_with(rule.reading)) return false;
+  if (rule.left.empty()) {
+    if (rule.right.empty() || key != rule.reading) return false;
+  } else {
+    // A verb's lookup key includes the first kana of the inflection.
+    // Match the entire previous segment so クッキーを cannot match キーを.
+    if (!index || form.ending.empty() ||
+        segments.conversion_segment(index - 1).candidate(0).value != rule.left)
+      return false;
+    const auto stem_bytes = key.size() - form.ending.size();
+    const auto first = Util::Utf8SubString(form.ending, 0, 1);
+    if (key.substr(0, stem_bytes + first.size()) != rule.reading) return false;
+  }
+  if (rule.right.empty())
+    return index + 1 == segments.conversion_segments_size();
+  return MatchesFollowing(segments, index + 1, rule.right);
+}
+
+absl::string_view InitialStem(const Segments& segments, size_t index,
+                              const zenz::HomophoneForm& form) {
+  static constexpr InitialContextRule rules[] = {
+#include "engine/initial_context_data.inc"
+  };
+  absl::string_view wanted;
+  for (const auto& rule : rules) {
+    if (!MatchesInitialRule(rule, segments, index, form)) continue;
+    if (!wanted.empty() && wanted != rule.kanji) return {};
+    wanted = rule.kanji;
+  }
+  return wanted;
+}
+
+void ApplyInitialStem(Segment& part, absl::string_view ending,
+                      absl::string_view wanted) {
+  const auto& top = part.candidate(0);
+  if (!PlainContextRow(top, part.key()) || HasSegmentHistoryMatch(part) ||
+      !PinnedCandidateStore::Instance().CaptureUnpinnedRevision(part.key()))
+    return;
+  const size_t limit =
+      std::min<size_t>(part.candidates_size(), zenz::kMaxHomophones);
+  std::optional<size_t> selected;
+  for (size_t j = 0; j < limit; ++j) {
+    const auto& row = part.candidate(j);
+    if (row.value.size() != wanted.size() + ending.size() ||
+        !row.value.starts_with(wanted) || !row.value.ends_with(ending))
+      continue;
+    if (selected || !PlainContextRow(row, part.key()) ||
+        row.content_key != top.content_key ||
+        row.functional_value() != top.functional_value())
+      return;
+    selected = j;
+  }
+  if (!selected || !*selected) return;
+  // Keep the new default consistent with the history rewriter's marker.
+  // Moving a candidate automatically is not a user's RERANKED selection.
+  for (auto* candidate : part.candidates()) {
+    candidate->attributes &= ~converter::Attribute::BEST_CANDIDATE;
+  }
+  part.move_candidate(*selected, 0);
+  part.mutable_candidate(0)->attributes |=
+      converter::Attribute::CONTEXT_SENSITIVE |
+      converter::Attribute::BEST_CANDIDATE;
+}
+
+void RankImmediateLive(Segments* segments) {
+  const size_t count = segments->conversion_segments_size();
+  if (count < 2) return;
+  for (const auto& part : segments->conversion_segments()) {
+    if (part.segment_type() != Segment::FREE || !part.candidates_size()) return;
+  }
+  for (size_t i = 0; i < count; ++i) {
+    Segment& part = *segments->mutable_conversion_segment(i);
+    if (part.candidates_size() < 2) continue;
+    const auto form = zenz::HomophoneForm::Parse(part.candidate(0).value);
+    if (!form || !form->MatchesReading(part.key())) continue;
+    const auto wanted = InitialStem(*segments, i, *form);
+    if (wanted.empty()) continue;
+    ApplyInitialStem(part, form->ending, wanted);
+    return;
+  }
 }
 
 void CollectHomophones(const Segment& part, const zenz::HomophoneForm& form,
