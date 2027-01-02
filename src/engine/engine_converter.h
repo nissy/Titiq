@@ -337,6 +337,7 @@ class EngineConverter : public EngineConverterInterface {
 
   // Copies EngineConverter
   EngineConverter* Clone() const override;
+  std::unique_ptr<EngineConverterInterface> CloneForSuggestion() const override;
 
   void set_selection_shortcut(
       config::Config::SelectionShortcut selection_shortcut) override {

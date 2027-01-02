@@ -52,6 +52,7 @@ class ImeContext final {
   explicit ImeContext(
       std::unique_ptr<engine::EngineConverterInterface> converter);
   explicit ImeContext(const ImeContext& src);
+  std::unique_ptr<ImeContext> CloneForSuggestion() const;
 
   ImeContext& operator=(const ImeContext&) = delete;
 
