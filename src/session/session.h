@@ -877,7 +877,8 @@ class Session {
   bool ConvertLiveReading(commands::Command* command,
                           const std::string& live_conversion_key,
                           const std::string& live_conversion_preedit,
-                          std::optional<CapturedConversion>* capture = nullptr);
+                          std::optional<CapturedConversion>* capture = nullptr,
+                          bool rank_immediate_live = false);
   // Makes the converter's conversion the live text.
   void ShowConversionAsLiveText(commands::Command* command,
                                 const std::string& live_conversion_key,

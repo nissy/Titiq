@@ -1,5 +1,65 @@
 [
  {
+  "name": "chrome548_immediate_question",
+  "description": "A final question mark preserves the initial choice without a callback.",
+  "requires": ["zenz"],
+  "config": {"live_conversion": true, "zenz": true, "rinna": true, "host": "length ended"},
+  "steps": [
+   {"type": "yaharikono"},
+   {"key": "Enter"},
+   {"type": "kinouirenaihougaiideshouka"},
+   {"key": "Shift+/"},
+   {"check": {"marked": "機能入れないほうがいいでしょうか？", "correction_scheduled": false}, "label": "question"},
+   {"key": "Enter"},
+   {"check": {"text": "やはりこの機能入れないほうがいいでしょうか？", "marked": ""}, "label": "commit"}
+  ]
+ },
+ {
+  "name": "chrome548_immediate_past",
+  "description": "Reconsider the initial homophone when the sentence becomes retrospective.",
+  "requires": ["zenz"],
+  "config": {"live_conversion": true, "zenz": true, "rinna": true, "suggest": true, "host": "length ended"},
+  "steps": [
+   {"type": "kinoutukawanaihouga"},
+   {"check": {"marked": "機能使わないほうが", "correction_scheduled": false}, "label": "initial"},
+   {"type": "yokatta"},
+   {"check": {"marked": "昨日使わないほうが良かった", "correction_scheduled": false}, "label": "past"},
+   {"key": "Enter"},
+   {"check": {"text": "昨日使わないほうが良かった", "marked": ""}, "label": "commit"}
+  ]
+ },
+ {
+  "name": "chrome548_immediate_context",
+  "description": "Rank within the live reading. Keep the displayed word on Space and Enter.",
+  "requires": ["zenz"],
+  "config": {"live_conversion": true, "zenz": true, "rinna": true, "host": "length ended"},
+  "steps": [
+   {"type": "yaharikono"},
+   {"key": "Enter"},
+   {"check": {"text": "やはりこの"}, "label": "prefix"},
+   {"type": "kinouirenaihougaiideshouka"},
+   {"check": {"marked": "機能入れないほうがいいでしょうか", "correction_scheduled": false}, "label": "immediate"},
+   {"key": "Space"},
+   {"check": {"focused": "機能", "list": true}, "label": "shown choice"},
+   {"key": "Enter"},
+   {"check": {"text": "やはりこの機能入れないほうがいいでしょうか", "marked": ""}, "label": "commit"}
+  ]
+ },
+ {
+  "name": "chrome548_immediate_clear",
+  "description": "No callback after an inline homophone decision, even if the page clears the text.",
+  "requires": ["zenz"],
+  "config": {"live_conversion": true, "zenz": true, "rinna": true, "host": "length text ended"},
+  "steps": [
+   {"type": "chattowoutteite"},
+   {"check": {"marked": "チャットを打っていて", "correction_scheduled": false}, "label": "immediate"},
+   {"change_page": ""},
+   {"pause": 0.4},
+   {"wait": 1},
+   {"check": {"text": "", "marked": "", "page_untouched": true}, "label": "after change"}
+  ]
+ },
+ {
   "name": "chrome548_clear",
   "description": "#548 The page changes under a stale Chrome mark.",
   "requires": ["zenz"],

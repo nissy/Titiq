@@ -4797,10 +4797,12 @@ const engine::ConversionForCheck* Session::ReusableSuggestion(
 bool Session::ConvertLiveReading(commands::Command* command,
                                  const std::string& live_conversion_key,
                                  const std::string& live_conversion_preedit,
-                                 std::optional<CapturedConversion>* capture) {
+                                 std::optional<CapturedConversion>* capture,
+                                 bool rank_immediate_live) {
   // Keep ZIP lookup enabled during live conversion, while keeping the
   // numeric literal first. Space can then navigate the SAME candidate set.
-  const ConversionPreferences live_preferences = LiveConversionPreferences();
+  ConversionPreferences live_preferences = LiveConversionPreferences();
+  live_preferences.rank_immediate_live = rank_immediate_live;
   // Use the same client context as ordinary conversion.  The compatibility
   // ConvertWithPreferences wrapper supplies an empty Context, which discards
   // preceding_text needed by the contextual particle reranker in live mode.
@@ -4920,8 +4922,15 @@ bool Session::StartLiveConversion(
       (config.use_rinna_reranking() || Util::CharsLen(live_conversion_key) >=
                                            ZenzVerifyFixer::kMinReviewChars) &&
       CanReuseConversion();
+  const auto& input = command->input();
+  const bool rank_immediate_live =
+      !allow_check && !deleting && input.has_key() &&
+      config.use_zenz_live_correction() &&
+      !input.context().is_private_input() &&
+      input.context().input_field_type() == commands::Context::NORMAL &&
+      HasPlainConversionInput();
   if (!ConvertLiveReading(command, live_conversion_key, live_conversion_preedit,
-                          capture ? &captured : nullptr)) {
+                          capture ? &captured : nullptr, rank_immediate_live)) {
     if (ShouldKeepPendingLiveConversionForTransientSokuon(live_conversion_key) &&
         OutputPendingLiveConversion(command)) {
       ClearZenzLiveCorrectionState();

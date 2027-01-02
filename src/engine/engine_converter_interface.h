@@ -197,6 +197,9 @@ struct ConversionPreferences {
   // Ordinary explicit conversion and suggestion do not set this option.
   bool prevent_candidate_only_english_auto_selection = false;
   std::shared_ptr<const CheckedSegmentPlan> checked_plan;
+  // Only the current key may request an inline decision. Never infer this
+  // from client_context(), which may still describe the first keystroke.
+  bool rank_immediate_live = false;
 };
 
 // Class handling ConverterInterface with a session state.  This class

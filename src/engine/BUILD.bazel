@@ -603,7 +603,10 @@ mozc_cc_library(
 
 mozc_cc_library(
     name = "engine_converter",
-    srcs = ["engine_converter.cc"],
+    srcs = [
+        "engine_converter.cc",
+        "initial_context_data.inc",
+    ],
     hdrs = ["engine_converter.h"],
     visibility = ["//session:__pkg__"],
     deps = [
